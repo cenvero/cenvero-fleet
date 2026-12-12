@@ -958,7 +958,8 @@ func TestMisplacedPinnedFlag(t *testing.T) {
 // at-rest hash or the name, and refuses a reference that is empty, too short
 // or shared by more than one token.
 func TestRevokeRefWithoutTheSecret(t *testing.T) {
-	store := NewTokenStore(t.TempDir())
+	dir := t.TempDir()
+	store := NewTokenStore(dir)
 	mk := func(name string) Token {
 		t.Helper()
 		tok, err := store.Create(Token{Name: name})
@@ -995,7 +996,9 @@ func TestRevokeRefWithoutTheSecret(t *testing.T) {
 			t.Fatalf("RevokeRef(%q) revoked something", ref)
 		}
 	}
-	twin1, twin2 := mk("twin"), mk("twin")
+	// Create refuses a second token with a name in use (FND-0179), so the
+	// twins are written the way a store from before that check holds them.
+	twin1, twin2 := seedTokenRecord(t, dir, "twin"), seedTokenRecord(t, dir, "twin")
 	if _, err := store.RevokeRef("twin"); err == nil || !strings.Contains(err.Error(), "2 tokens match") {
 		t.Fatalf("a shared name: err = %v, want an ambiguity refusal", err)
 	}
@@ -1004,5 +1007,94 @@ func TestRevokeRefWithoutTheSecret(t *testing.T) {
 	}
 	if _, err := store.RevokeRef(twin1.Prefix); err != nil || !gone(twin1) || gone(twin2) {
 		t.Fatalf("the twin's own prefix: %v", err)
+	}
+}
+
+// seedTokenRecord writes a token straight into tokens.json, bypassing
+// Create's checks, the way an older store can hold it. It returns the token
+// with its bearer secret.
+func seedTokenRecord(t *testing.T, dir, name string) Token {
+	t.Helper()
+	store := NewTokenStore(dir)
+	id, err := newTokenID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := Token{ID: id, Hash: hashTokenID(id), Prefix: tokenIDPrefix(id), Name: name, Created: time.Now().UTC()}
+	doc, err := store.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := tok
+	stored.ID = ""
+	doc.Tokens[tok.Hash] = stored
+	if err := store.write(doc); err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
+// FND-0175: Create accepted a name with a leading '.', '_' or '-', which the
+// CLI then refused on every use. Create now applies the same pattern.
+func TestCreateRefusesNamesTheCLIWouldRefuse(t *testing.T) {
+	store := NewTokenStore(t.TempDir())
+	for _, name := range []string{"_ci", ".deploy", "-x", "", strings.Repeat("a", 65), "a b", "a/b", "ci\n"} {
+		if _, err := store.Create(Token{Name: name}); err == nil {
+			t.Errorf("Create(%q) succeeded, want a refusal", name)
+		}
+	}
+	for _, name := range []string{"ci", "0day", "deploy.prod_v2-a", strings.Repeat("a", 64)} {
+		if _, err := store.Create(Token{Name: name}); err != nil {
+			t.Errorf("Create(%q): %v", name, err)
+		}
+	}
+	list, err := store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 4 {
+		t.Fatalf("stored %d tokens, want only the 4 valid names", len(list))
+	}
+}
+
+// FND-0179: the audit log names a token only as "token:<name>", so Create
+// refuses a second token with a name in use. Tokens that already share a name
+// (written before the check) still authenticate and can be revoked by id.
+func TestCreateRefusesDuplicateNames(t *testing.T) {
+	dir := t.TempDir()
+	store := NewTokenStore(dir)
+	first, err := store.Create(Token{Name: "ci", Servers: []string{"web-01"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.Create(Token{Name: "ci"})
+	if err == nil || !strings.Contains(err.Error(), "already exists") || !strings.Contains(err.Error(), first.Prefix) {
+		t.Fatalf("second Create(ci): err = %v, want a duplicate-name refusal naming the existing id", err)
+	}
+	if list, _ := store.List(); len(list) != 1 {
+		t.Fatalf("a refused Create stored a token: %d tokens", len(list))
+	}
+	// After the old one is revoked, the name is free again.
+	if err := store.Revoke(first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Create(Token{Name: "ci"}); err != nil {
+		t.Fatalf("Create(ci) after revoking the old ci: %v", err)
+	}
+
+	// Legacy duplicates keep working.
+	legacyDir := t.TempDir()
+	a, b := seedTokenRecord(t, legacyDir, "old"), seedTokenRecord(t, legacyDir, "old")
+	legacy := NewTokenStore(legacyDir)
+	for _, tok := range []Token{a, b} {
+		if got, err := legacy.Get(tok.ID); err != nil || got.Name != "old" {
+			t.Fatalf("Get legacy duplicate: %+v %v", got, err)
+		}
+	}
+	if _, err := legacy.RevokeRef(a.Prefix); err != nil {
+		t.Fatalf("revoke a legacy duplicate by id: %v", err)
+	}
+	if _, err := legacy.Get(b.ID); err != nil {
+		t.Fatalf("revoking one duplicate removed the other: %v", err)
 	}
 }

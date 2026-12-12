@@ -51,6 +51,33 @@ const secretEncInfo = "cenvero-fleet:secret-encryption:v1" // #nosec G101 -- HKD
 // value. Records without it are treated as legacy plaintext (see secret.go).
 const secretEncMarker = "aesgcm-v1" // #nosec G101 -- on-disk format marker, not a credential
 
+// secretBoundPrefix starts a sealed value that is bound to its secret's name
+// (FND-0235). The record marker stays secretEncMarker, because the cipher is
+// the same and key rotation (key_rotation.go) re-seals any record carrying
+// that marker; the value itself says which form it is:
+//
+//	unbound (legacy):  base64(nonce||ciphertext), sealed with no associated data
+//	bound:             "n1:" + name + ":" + base64(nonce||ciphertext), sealed
+//	                   with associated data secretBoundAAD(name)
+//
+// ':' is not in the base64 alphabet, so the two forms cannot be confused. The
+// name is carried in the value so a caller that does not know which record a
+// value came from (decryptValue: key-source adoption and key rotation) can
+// still open it; decryptSecretValue, which Get uses, also requires the carried
+// name to be the record's own. A value moved to another name, or a carried name
+// edited to match, therefore fails to open.
+const secretBoundPrefix = "n1:"
+
+// secretBoundAADLabel is the fixed part of a bound value's associated data. It
+// names the format version as well as the purpose, so a later format cannot be
+// confused with this one.
+const secretBoundAADLabel = "cenvero-fleet:secret-value:n1" // #nosec G101 -- AEAD label, not a credential
+
+// secretBoundAAD is the associated data a bound value for name is sealed with.
+func secretBoundAAD(name string) []byte {
+	return []byte(secretBoundAADLabel + "\x00" + name)
+}
+
 // secretKeyFile is the dedicated fallback key, relative to <configDir>/keys.
 const secretKeyFile = "secret.key"
 
@@ -522,7 +549,9 @@ func loadOrCreateSecretKeyFile(keysDir string) ([]byte, error) {
 }
 
 // encryptValue seals plaintext with AES-256-GCM under key, returning the
-// base64(nonce||ciphertext) string stored on the record.
+// unbound base64(nonce||ciphertext) form, which any record can carry. Only key
+// rotation (resealSecretsLocked) still writes it; SecretStore seals with
+// sealSecretValue, which binds the value to its name.
 //
 // SECURITY — nonce strategy and its bound: this uses a fresh 96-bit RANDOM nonce
 // (no monotonic counter). With random nonces under a single AES-GCM key, the
@@ -550,43 +579,101 @@ func loadOrCreateSecretKeyFile(keysDir string) ([]byte, error) {
 // approached 2^32 per key, switch to salted per-record subkeys behind a new
 // record marker so legacy records still decrypt under the old path.
 func encryptValue(key []byte, plaintext string) (string, error) {
-	block, err := aes.NewCipher(key)
+	return sealGCM(key, plaintext, nil)
+}
+
+// sealSecretValue seals plaintext for the secret called name: the value only
+// opens as that name's (see secretBoundPrefix). SecretStore writes every value
+// this way.
+func sealSecretValue(key []byte, name, plaintext string) (string, error) {
+	sealed, err := sealGCM(key, plaintext, secretBoundAAD(name))
 	if err != nil {
-		return "", fmt.Errorf("init cipher: %w", err)
+		return "", err
 	}
-	gcm, err := cipher.NewGCM(block)
+	return secretBoundPrefix + name + ":" + sealed, nil
+}
+
+// sealGCM seals plaintext with AES-256-GCM and a fresh random nonce, returning
+// base64(nonce||ciphertext).
+func sealGCM(key []byte, plaintext string, aad []byte) (string, error) {
+	gcm, err := newSecretGCM(key)
 	if err != nil {
-		return "", fmt.Errorf("init gcm: %w", err)
+		return "", err
 	}
 	nonce := make([]byte, gcm.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
 		return "", fmt.Errorf("read nonce: %w", err)
 	}
-	sealed := gcm.Seal(nonce, nonce, []byte(plaintext), nil)
+	sealed := gcm.Seal(nonce, nonce, []byte(plaintext), aad)
 	return base64.StdEncoding.EncodeToString(sealed), nil
 }
 
-// decryptValue opens a base64(nonce||ciphertext) string sealed by encryptValue.
+// decryptValue opens a value sealed by encryptValue or sealSecretValue,
+// whichever secret it was sealed for. Use decryptSecretValue when the record's
+// name is known.
 func decryptValue(key []byte, encoded string) (string, error) {
+	if rest, ok := strings.CutPrefix(encoded, secretBoundPrefix); ok {
+		i := strings.LastIndexByte(rest, ':')
+		if i < 0 {
+			return "", fmt.Errorf("decode secret: malformed sealed value")
+		}
+		return openGCM(key, rest[i+1:], secretBoundAAD(rest[:i]))
+	}
+	return openGCM(key, encoded, nil)
+}
+
+// decryptSecretValue opens the value stored as the secret called name. A bound
+// value must have been sealed for name; a value sealed for another name (one
+// record's value copied over another's) is refused. An unbound value, from
+// before values were bound or re-sealed by a key rotation, opens as before.
+func decryptSecretValue(key []byte, name, encoded string) (string, error) {
+	if rest, ok := strings.CutPrefix(encoded, secretBoundPrefix); ok {
+		i := strings.LastIndexByte(rest, ':')
+		if i < 0 {
+			return "", fmt.Errorf("decode secret: malformed sealed value")
+		}
+		if rest[:i] != name {
+			return "", fmt.Errorf("decrypt secret %q: the stored value was sealed for a different secret; secrets.json was edited — set it again (fleet secret set %s)", name, name)
+		}
+		return openGCM(key, rest[i+1:], secretBoundAAD(name))
+	}
+	return openGCM(key, encoded, nil)
+}
+
+// secretValueBound reports whether a sealed value is bound to its name.
+func secretValueBound(encoded string) bool {
+	return strings.HasPrefix(encoded, secretBoundPrefix)
+}
+
+// openGCM opens base64(nonce||ciphertext) with AES-256-GCM.
+func openGCM(key []byte, encoded string, aad []byte) (string, error) {
 	sealed, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil {
 		return "", fmt.Errorf("decode secret: %w", err)
 	}
-	block, err := aes.NewCipher(key)
+	gcm, err := newSecretGCM(key)
 	if err != nil {
-		return "", fmt.Errorf("init cipher: %w", err)
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return "", fmt.Errorf("init gcm: %w", err)
+		return "", err
 	}
 	if len(sealed) < gcm.NonceSize() {
 		return "", fmt.Errorf("ciphertext too short")
 	}
 	nonce, ct := sealed[:gcm.NonceSize()], sealed[gcm.NonceSize():]
-	plaintext, err := gcm.Open(nil, nonce, ct, nil)
+	plaintext, err := gcm.Open(nil, nonce, ct, aad)
 	if err != nil {
 		return "", fmt.Errorf("decrypt secret: %w", err)
 	}
 	return string(plaintext), nil
+}
+
+func newSecretGCM(key []byte) (cipher.AEAD, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, fmt.Errorf("init cipher: %w", err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, fmt.Errorf("init gcm: %w", err)
+	}
+	return gcm, nil
 }

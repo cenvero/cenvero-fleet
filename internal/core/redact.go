@@ -17,11 +17,13 @@ const RedactPlaceholder = "***REDACTED***"
 
 // defaultSecretPatterns are conservative, secret-ish defaults that callers may
 // opt into via SetRedactDefaults(true). They aim to catch obvious credentials
-// without being so broad that they mangle ordinary output.
+// without being so broad that they mangle ordinary output. Like all output
+// redaction they are a best-effort guard rail, not a guarantee: a value printed
+// in a shape none of them knows still gets through.
 var defaultSecretPatterns = []string{
-	`(?i)(password|passwd|pwd)\s*[:=]\s*\S+`,
-	`(?i)(secret|api[_-]?key|token)\s*[:=]\s*\S+`,
-	`(?i)authorization:\s*bearer\s+\S+`,
+	// Private keys run first, so a keyword match inside a key body (a base64
+	// line ending in "token=") cannot split the block before it is masked.
+	//
 	// Match the WHOLE PEM block, not just the BEGIN line. Go's regexp is
 	// line-oriented and `.` does not cross a newline without the `s` flag, so a
 	// header-only pattern masks the header and lets the base64 key body through
@@ -30,9 +32,23 @@ var defaultSecretPatterns = []string{
 	// two concatenated keys are redacted separately rather than as one blob.
 	`(?is)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`,
 	// Fallback for a truncated/unterminated key (no END line): the block pattern
-	// above cannot match, so still mask the header. Ordering matters — the block
+	// above cannot match, and masking only the header would leave the body, so
+	// mask from the header to the end of the text. Ordering matters — the block
 	// pattern runs first and consumes a complete key before this one is tried.
-	`(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`,
+	`(?is)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*`,
+	// keyword=value and keyword: value. The keyword may continue as part of a
+	// longer name joined by '_', '.' or '-' (AWS_SECRET_ACCESS_KEY=,
+	// SECRET_KEY=, GITHUB_TOKEN=, db.password=) and may be quoted ("password":
+	// in JSON). A quoted value is masked up to its closing quote. An unquoted
+	// value after '=' (an environment or shell assignment, which a command
+	// line can carry with more after it) ends at whitespace; after ':' (a
+	// config or header line) it runs to the end of the line, since such a
+	// value can contain spaces (`password: a b`). Neither crosses a line
+	// break, so an empty value (`secret:` in YAML, a `Password:` prompt)
+	// leaves the next line alone.
+	`(?i)(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)(?:[_.-][a-z0-9]+)*\\?["']?[ \t]*=[ \t]*(?:"(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*'|\S+)`,
+	`(?i)(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)(?:[_.-][a-z0-9]+)*\\?["']?[ \t]*:[ \t]*(?:"(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*'|\S[^\r\n]*)`,
+	`(?i)authorization:\s*bearer\s+\S+`,
 	// High-specificity credential shapes. Each is narrow enough not to mangle
 	// ordinary output: AWS key IDs have a fixed prefix+length, a JWT has three
 	// base64url segments, and URL credentials require the `user:pass@` form.
@@ -89,34 +105,44 @@ func (s *RedactStore) withWriteLock(fn func() error) error {
 
 // load reads and compiles the policy document, replacing in-memory state.
 func (s *RedactStore) load() error {
+	doc, compiled, err := s.readDocument()
+	if err != nil {
+		return err
+	}
+	s.apply(doc, compiled)
+	return nil
+}
+
+// readDocument reads and compiles the policy document on disk. A missing or
+// empty file is an empty policy; a corrupt or uncompilable one is an error.
+func (s *RedactStore) readDocument() (redactDocument, []*regexp.Regexp, error) {
+	doc := redactDocument{}
 	data, err := os.ReadFile(s.path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			s.mu.Lock()
-			s.patterns = nil
-			s.compiled = nil
-			s.useDefaults = false
-			s.mu.Unlock()
-			return nil
+			return doc, nil, nil
 		}
-		return fmt.Errorf("read policy: %w", err)
+		return doc, nil, fmt.Errorf("read policy: %w", err)
 	}
-	doc := redactDocument{}
 	if len(data) > 0 {
 		if err := json.Unmarshal(data, &doc); err != nil {
-			return fmt.Errorf("decode policy: %w", err)
+			return doc, nil, fmt.Errorf("decode policy: %w", err)
 		}
 	}
 	compiled, err := compilePatterns(doc.RedactPatterns)
 	if err != nil {
-		return fmt.Errorf("policy %s: %w", s.path, err)
+		return doc, nil, fmt.Errorf("policy %s: %w", s.path, err)
 	}
+	return doc, compiled, nil
+}
+
+// apply replaces the in-memory state with doc.
+func (s *RedactStore) apply(doc redactDocument, compiled []*regexp.Regexp) {
 	s.mu.Lock()
 	s.patterns = append([]string(nil), doc.RedactPatterns...)
 	s.compiled = compiled
 	s.useDefaults = doc.UseDefaults
 	s.mu.Unlock()
-	return nil
 }
 
 // compilePatterns compiles each pattern, returning a clear error naming the
@@ -142,6 +168,10 @@ func compilePatterns(patterns []string) ([]*regexp.Regexp, error) {
 
 // SetPatterns replaces the user redaction patterns. Bad regexes are rejected
 // (nothing is persisted) with a clear error. Empty entries are dropped.
+//
+// The document is re-read under the write lock and only the patterns are
+// changed, so a redact-defaults change another process made since this store
+// was opened is kept rather than written back to its old value (FND-0238).
 func (s *RedactStore) SetPatterns(patterns []string) error {
 	cleaned := make([]string, 0, len(patterns))
 	for _, p := range patterns {
@@ -154,23 +184,34 @@ func (s *RedactStore) SetPatterns(patterns []string) error {
 		return err
 	}
 	return s.withWriteLock(func() error {
-		s.mu.Lock()
-		s.patterns = cleaned
-		s.compiled = compiled
-		useDefaults := s.useDefaults
-		s.mu.Unlock()
-		return s.persist(cleaned, useDefaults)
+		doc, _, err := s.readDocument()
+		if err != nil {
+			return err
+		}
+		doc.RedactPatterns = cleaned
+		if err := s.persist(doc.RedactPatterns, doc.UseDefaults); err != nil {
+			return err
+		}
+		s.apply(doc, compiled)
+		return nil
 	})
 }
 
-// SetDefaults toggles redaction of the known secret-ish default patterns.
+// SetDefaults toggles redaction of the known secret-ish default patterns. Like
+// SetPatterns it re-reads the document under the write lock and changes only
+// its own field, so patterns another process just set are kept.
 func (s *RedactStore) SetDefaults(enabled bool) error {
 	return s.withWriteLock(func() error {
-		s.mu.Lock()
-		s.useDefaults = enabled
-		patterns := append([]string(nil), s.patterns...)
-		s.mu.Unlock()
-		return s.persist(patterns, enabled)
+		doc, compiled, err := s.readDocument()
+		if err != nil {
+			return err
+		}
+		doc.UseDefaults = enabled
+		if err := s.persist(doc.RedactPatterns, doc.UseDefaults); err != nil {
+			return err
+		}
+		s.apply(doc, compiled)
+		return nil
 	})
 }
 

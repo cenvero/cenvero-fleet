@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -35,9 +36,19 @@ import (
 // are the single place that wrap/unwrap.
 //
 // Migration: a legacy secrets.json with plaintext values (records without the
-// "enc" marker) is read as-is for back-compat, and every value is transparently
-// re-encrypted on the next write (Set/Generate/Rotate/Remove all rewrite the
-// whole document), so no secret is ever lost.
+// "enc" marker, written before encryption at rest) is still read, and the first
+// Get of such a value encrypts the whole document and prints a warning (as
+// does any write: Set/Generate/Rotate/Remove rewrite the whole document), so no
+// secret is lost and none stays unencrypted (FND-0236). fleet never writes a
+// plaintext record next to encrypted ones, so a store holding both was edited:
+// its plaintext records are refused by Get and left as they are by writes,
+// rather than trusted or sealed.
+//
+// Each value is sealed for its own name (sealSecretValue): a value copied onto
+// another name fails to open (FND-0235). Values sealed before that, or
+// re-sealed by a controller key rotation, are unbound; they still open and are
+// bound on the next write. Putting back a whole older record for the same name
+// cannot be detected from secrets.json alone.
 type SecretStore struct {
 	path string
 	mu   sync.Mutex
@@ -111,26 +122,30 @@ func (s *SecretStore) encKey() ([]byte, error) {
 }
 
 // sealRecord returns a secretRecord with value encrypted at rest under the
-// store's AES key. The caller must hold s.mu.
-func (s *SecretStore) sealRecord(value string, created time.Time) (secretRecord, error) {
+// store's AES key and bound to name. The caller must hold s.mu.
+func (s *SecretStore) sealRecord(name, value string, created time.Time) (secretRecord, error) {
 	key, err := s.encKey()
 	if err != nil {
 		return secretRecord{}, err
 	}
-	enc, err := encryptValue(key, value)
+	enc, err := sealSecretValue(key, name, value)
 	if err != nil {
 		return secretRecord{}, err
 	}
 	return secretRecord{Value: enc, Enc: secretEncMarker, Created: created}, nil
 }
 
-// openRecord returns the plaintext value of rec, decrypting AES-256-GCM records
-// and passing legacy plaintext (no Enc marker) through unchanged. The caller
-// must hold s.mu.
-func (s *SecretStore) openRecord(rec secretRecord) (string, error) {
+// openRecord returns the plaintext value of the record stored as name,
+// decrypting AES-256-GCM records. A plaintext record (no Enc marker) is
+// returned only from a legacy store, one with no encrypted records at all. The
+// caller must hold s.mu.
+func (s *SecretStore) openRecord(doc secretsDocument, name string, rec secretRecord) (string, error) {
 	if rec.Enc == "" {
-		// Legacy plaintext record (pre-encryption file): read as-is. It will be
-		// re-encrypted on the next write of the document.
+		if hasEncryptedRecords(doc) {
+			return "", fmt.Errorf("secret %q is stored unencrypted in %s next to encrypted secrets, which fleet never writes: the file was edited or only partly restored, so its value is not used; set it again (fleet secret set %s)", name, s.path, name)
+		}
+		// Legacy plaintext record (pre-encryption file): read as-is. Get
+		// encrypts the document straight after.
 		return rec.Value, nil
 	}
 	if rec.Enc != secretEncMarker {
@@ -140,8 +155,24 @@ func (s *SecretStore) openRecord(rec secretRecord) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return decryptValue(key, rec.Value)
+	return decryptSecretValue(key, name, rec.Value)
 }
+
+// hasEncryptedRecords reports whether doc holds any encrypted record. A store
+// that does is past its plaintext-to-encrypted migration, so a plaintext
+// record in it was not written by fleet.
+func hasEncryptedRecords(doc secretsDocument) bool {
+	for _, rec := range doc.Secrets {
+		if rec.Enc != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// secretWarnings receives the warning Get prints when it encrypts a legacy
+// plaintext store. Tests replace it.
+var secretWarnings io.Writer = os.Stderr
 
 // ValidateSecretName enforces a charset-safe name with no path separators or
 // traversal. The accepted charset is [A-Za-z0-9._-]; a leading "." (e.g. "..")
@@ -227,17 +258,45 @@ func (s *SecretStore) write(doc secretsDocument) error {
 	return nil
 }
 
-// upgradeAndWrite encrypts any legacy plaintext records in doc (records without
-// the Enc marker, left over from a pre-encryption secrets.json) before writing,
-// so that every persisted value ends up AES-256-GCM sealed. This makes any
-// mutating call (Set/Generate/Rotate/Remove) transparently migrate the whole
-// document forward with no risk of losing a secret. The caller must hold s.mu.
-func (s *SecretStore) upgradeAndWrite(doc secretsDocument) error {
+// upgradeAndWrite brings doc forward before writing it, so any mutating call
+// (Set/Generate/Rotate/Remove) migrates the whole document with no risk of
+// losing a secret:
+//
+//   - legacy plaintext records are sealed, but only when legacy is true: the
+//     document as read held no encrypted record (see openRecord). A plaintext
+//     record in an encrypted store was not written by fleet; it is left as it
+//     is (Get keeps refusing it) rather than sealed into a trusted value;
+//   - unbound sealed values that open under the current key are re-sealed
+//     bound to their name. One that does not open (a store left mixed by an
+//     interrupted key rotation) is left for the rotation to finish.
+//
+// The caller must hold s.mu.
+func (s *SecretStore) upgradeAndWrite(doc secretsDocument, legacy bool) error {
 	for name, rec := range doc.Secrets {
-		if rec.Enc != "" {
-			continue // already encrypted
+		var plain string
+		switch {
+		case rec.Enc == "":
+			if !legacy {
+				continue
+			}
+			plain = rec.Value
+		case rec.Enc == secretEncMarker && !secretValueBound(rec.Value):
+			// Binding is an upgrade, not a requirement: a value that cannot
+			// be opened now (no key, or not this key) is written back as it
+			// is, so a Remove that needs no key does not start failing.
+			key, err := s.encKey()
+			if err != nil {
+				continue
+			}
+			opened, err := decryptValue(key, rec.Value)
+			if err != nil {
+				continue
+			}
+			plain = opened
+		default:
+			continue // already bound, or a format this build does not know
 		}
-		sealed, err := s.sealRecord(rec.Value, rec.Created)
+		sealed, err := s.sealRecord(name, plain, rec.Created)
 		if err != nil {
 			return err
 		}
@@ -260,16 +319,17 @@ func (s *SecretStore) Set(name, value string) error {
 		if err != nil {
 			return err
 		}
+		legacy := !hasEncryptedRecords(doc)
 		created := time.Now().UTC()
 		if existing, ok := doc.Secrets[name]; ok && !existing.Created.IsZero() {
 			created = existing.Created
 		}
-		rec, err := s.sealRecord(value, created)
+		rec, err := s.sealRecord(name, value, created)
 		if err != nil {
 			return err
 		}
 		doc.Secrets[name] = rec
-		return s.upgradeAndWrite(doc)
+		return s.upgradeAndWrite(doc, legacy)
 	})
 }
 
@@ -324,21 +384,71 @@ func (s *SecretStore) Generate(name string, length int) error {
 // Get returns the secret value for name. This is the ONLY accessor that exposes
 // a value; callers (exec --secret resolution) must add the value to the
 // redaction set so it can never leak into output.
+//
+// Reading a legacy plaintext store encrypts it on the spot and prints a
+// warning (FND-0236). That step is best effort: if it fails, the value is
+// still returned and the warning says so.
 func (s *SecretStore) Get(name string) (string, error) {
 	if err := ValidateSecretName(name); err != nil {
 		return "", err
 	}
+	value, legacy, err := s.get(name)
+	if err != nil {
+		return "", err
+	}
+	if legacy {
+		s.encryptLegacyStore()
+	}
+	return value, nil
+}
+
+// get opens name's value; legacy reports that it came from a legacy
+// plaintext store, which Get then encrypts.
+func (s *SecretStore) get(name string) (value string, legacy bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	doc, err := s.read()
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	rec, ok := doc.Secrets[name]
 	if !ok {
-		return "", fmt.Errorf("secret %q not found", name)
+		return "", false, fmt.Errorf("secret %q not found", name)
 	}
-	return s.openRecord(rec)
+	value, err = s.openRecord(doc, name, rec)
+	if err != nil {
+		return "", false, err
+	}
+	return value, rec.Enc == "", nil
+}
+
+// encryptLegacyStore seals every record of a legacy plaintext store and warns
+// about it. It re-reads the store under the write lock and does nothing if it
+// is no longer a legacy one.
+func (s *SecretStore) encryptLegacyStore() {
+	count := 0
+	err := s.withWriteLock(func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		doc, err := s.read()
+		if err != nil {
+			return err
+		}
+		if hasEncryptedRecords(doc) {
+			return nil
+		}
+		count = len(doc.Secrets)
+		if count == 0 {
+			return nil
+		}
+		return s.upgradeAndWrite(doc, true)
+	})
+	switch {
+	case err != nil:
+		fmt.Fprintf(secretWarnings, "warning: %s stores secrets unencrypted (written before encryption at rest) and they could not be encrypted now: %v; any `fleet secret set` encrypts them\n", s.path, err)
+	case count > 0:
+		fmt.Fprintf(secretWarnings, "warning: %s stored %d secret(s) unencrypted (written before encryption at rest); they are now encrypted. Copies of the old file, such as backups taken before now, still hold them in plain text\n", s.path, count)
+	}
 }
 
 // List returns value-free metadata (name + created) for every stored secret,
@@ -379,13 +489,14 @@ func (s *SecretStore) Rotate(name string, length int) error {
 		if _, ok := doc.Secrets[name]; !ok {
 			return fmt.Errorf("secret %q not found", name)
 		}
+		legacy := !hasEncryptedRecords(doc)
 		// Rotation refreshes both the value and the creation/rotation timestamp.
-		rec, err := s.sealRecord(value, time.Now().UTC())
+		rec, err := s.sealRecord(name, value, time.Now().UTC())
 		if err != nil {
 			return err
 		}
 		doc.Secrets[name] = rec
-		return s.upgradeAndWrite(doc)
+		return s.upgradeAndWrite(doc, legacy)
 	})
 }
 
@@ -417,17 +528,22 @@ func (s *SecretStore) Rekey(oldKey, newKey []byte) error {
 
 		// Phase 1: decrypt every value under the OLD key into memory. Abort on the
 		// first failure so nothing is written if the old key is wrong.
+		legacy := !hasEncryptedRecords(doc)
 		plaintexts := make(map[string]string, len(doc.Secrets))
 		for name, rec := range doc.Secrets {
 			if rec.Enc == "" {
-				// Legacy plaintext: carry the value forward to be sealed under newKey.
-				plaintexts[name] = rec.Value
+				// Legacy plaintext: carry the value forward to be sealed under
+				// newKey. In an encrypted store a plaintext record was not
+				// written by fleet; leave it as it is (see openRecord).
+				if legacy {
+					plaintexts[name] = rec.Value
+				}
 				continue
 			}
 			if rec.Enc != secretEncMarker {
 				return fmt.Errorf("rekey secret %q: unsupported encryption format %q", name, rec.Enc)
 			}
-			plain, err := decryptValue(oldKey, rec.Value)
+			plain, err := decryptSecretValue(oldKey, name, rec.Value)
 			if err != nil {
 				return fmt.Errorf("rekey secret %q: decrypt under old key: %w", name, err)
 			}
@@ -436,7 +552,7 @@ func (s *SecretStore) Rekey(oldKey, newKey []byte) error {
 
 		// Phase 2: re-seal every value under the NEW key, preserving timestamps.
 		for name, plain := range plaintexts {
-			enc, err := encryptValue(newKey, plain)
+			enc, err := sealSecretValue(newKey, name, plain)
 			if err != nil {
 				return fmt.Errorf("rekey secret %q: encrypt under new key: %w", name, err)
 			}
@@ -471,7 +587,8 @@ func (s *SecretStore) Remove(name string) error {
 		if _, ok := doc.Secrets[name]; !ok {
 			return fmt.Errorf("secret %q not found", name)
 		}
+		legacy := !hasEncryptedRecords(doc)
 		delete(doc.Secrets, name)
-		return s.upgradeAndWrite(doc)
+		return s.upgradeAndWrite(doc, legacy)
 	})
 }

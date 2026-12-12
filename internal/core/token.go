@@ -178,13 +178,18 @@ func newTokenID() (string, error) {
 // carries the in-memory ID so the caller can show the bearer secret exactly once.
 // tokenNamePattern restricts token names to a safe label charset — the name
 // flows into audit attribution (the acting-operator field), so it must carry no
-// shell or control characters. Validated at Create time, not only at use.
-var tokenNamePattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+// shell or control characters. Validated at Create time, not only at use. It
+// is the same pattern the CLI checks a token's name against on every use
+// (validateTokenName in internal/cli/root.go), so a name Create accepts can
+// also be used: a leading '.', '_' or '-' was accepted here and then refused
+// on every invocation (FND-0175).
+// DUPLICATE: keep in step with tokenNamePattern in internal/cli/root.go.
+var tokenNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 // ValidateTokenName reports whether name is a safe token label.
 func ValidateTokenName(name string) error {
 	if !tokenNamePattern.MatchString(name) {
-		return fmt.Errorf("token name %q must be 1-64 chars of letters, digits, '.', '_' or '-'", name)
+		return fmt.Errorf("token name %q must be 1-64 chars of letters, digits, '.', '_' or '-', starting with a letter or digit", name)
 	}
 	return nil
 }
@@ -214,6 +219,19 @@ func (s *TokenStore) Create(t Token) (Token, error) {
 		if _, exists := doc.Tokens[t.Hash]; exists {
 			// Astronomically unlikely with 128 bits of entropy, but be explicit.
 			return fmt.Errorf("token id collision; please retry")
+		}
+		// The audit log names the acting token as "token:<name>", so two
+		// tokens sharing a name could not be told apart there (FND-0179).
+		// Tokens created before this check may still share a name; they keep
+		// working and RevokeRef refuses an ambiguous name.
+		for _, existing := range doc.Tokens {
+			if existing.Name == t.Name {
+				ref := existing.Prefix
+				if ref == "" {
+					ref = existing.Name
+				}
+				return fmt.Errorf("a token named %q already exists; token names must be unique so the audit log can tell tokens apart: pick another name, or revoke the old token first (fleet token revoke %s)", t.Name, ref)
+			}
 		}
 		// Persist WITHOUT the cleartext id: the on-disk record keeps only Hash+Prefix.
 		stored := t

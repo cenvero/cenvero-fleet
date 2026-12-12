@@ -4,9 +4,13 @@
 package core
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -266,10 +270,17 @@ func TestSecretStoreListNeverExposesValue(t *testing.T) {
 	if strings.Contains(m.Name, secret) {
 		t.Fatal("List meta name exposed the secret value")
 	}
-	// SecretMeta has exactly Name + Created; rendering it must not include value.
-	rendered := m.Name + m.Created.String()
-	if strings.Contains(rendered, secret) {
-		t.Fatal("List meta rendering exposed the secret value")
+	// Render every field of the metadata, however it is printed (FND-0724): a
+	// field added to SecretMeta and filled with the value must fail here, not
+	// only Name and Created.
+	asJSON, err := json.Marshal(metas)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rendered := range []string{string(asJSON), fmt.Sprintf("%+v", metas), fmt.Sprintf("%#v", metas)} {
+		if strings.Contains(rendered, secret) {
+			t.Fatalf("List metadata exposed the secret value: %s", rendered)
+		}
 	}
 }
 
@@ -491,6 +502,8 @@ func TestSecretStoreLegacyPlaintextMigration(t *testing.T) {
 		t.Fatal("test setup: legacy file is not plaintext as expected")
 	}
 
+	var warnings strings.Builder
+	captureSecretWarnings(t, &warnings)
 	store := NewSecretStore(dir)
 
 	// Back-compat: legacy plaintext reads correctly.
@@ -794,6 +807,291 @@ func TestSecretKeyMissingPinWithNoMatchingSourceFailsClosed(t *testing.T) {
 	for _, name := range []string{secretKeySourceFile, secretKeyFile} {
 		if _, err := os.Stat(filepath.Join(keysDir, name)); !os.IsNotExist(err) {
 			t.Fatalf("%s was written although no source opens the secrets (stat err = %v)", name, err)
+		}
+	}
+}
+
+// captureSecretWarnings sends the store's warnings to w for the test.
+func captureSecretWarnings(t *testing.T, w io.Writer) {
+	t.Helper()
+	orig := secretWarnings
+	secretWarnings = w
+	t.Cleanup(func() { secretWarnings = orig })
+}
+
+// writeLegacySecrets writes a secrets.json from before encryption at rest:
+// records with only a value and a creation time.
+func writeLegacySecrets(t *testing.T, dir string, values map[string]string) {
+	t.Helper()
+	doc := secretsDocument{Secrets: map[string]secretRecord{}}
+	for name, value := range values {
+		doc.Secrets[name] = secretRecord{Value: value, Created: time.Now().UTC()}
+	}
+	if err := NewSecretStore(dir).write(doc); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// editSecrets rewrites secrets.json through fn, the way someone with write
+// access to the file could.
+func editSecrets(t *testing.T, dir string, fn func(doc *secretsDocument)) {
+	t.Helper()
+	store := NewSecretStore(dir)
+	doc, err := store.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fn(&doc)
+	if err := store.write(doc); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// FND-0236: a legacy plaintext store stayed plaintext until a mutating secret
+// command ran. The first Get now encrypts the whole store and warns.
+func TestSecretStoreGetEncryptsLegacyPlaintextStore(t *testing.T) {
+	dir := t.TempDir()
+	writeLegacySecrets(t, dir, map[string]string{"a": "legacy-value-A", "b": "legacy-value-B"})
+	var warnings strings.Builder
+	captureSecretWarnings(t, &warnings)
+
+	if got, err := NewSecretStore(dir).Get("a"); err != nil || got != "legacy-value-A" {
+		t.Fatalf("Get(a) = %q, %v", got, err)
+	}
+	raw, err := os.ReadFile(SecretsPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, plain := range []string{"legacy-value-A", "legacy-value-B"} {
+		if strings.Contains(string(raw), plain) {
+			t.Fatalf("after Get, secrets.json still holds %q in plain text:\n%s", plain, raw)
+		}
+	}
+	if !strings.Contains(warnings.String(), "2 secret(s) unencrypted") || !strings.Contains(warnings.String(), "now encrypted") {
+		t.Fatalf("warning = %q, want one saying 2 secrets were encrypted", warnings.String())
+	}
+	warnings.Reset()
+	for name, want := range map[string]string{"a": "legacy-value-A", "b": "legacy-value-B"} {
+		if got, err := NewSecretStore(dir).Get(name); err != nil || got != want {
+			t.Fatalf("after migration Get(%s) = %q, %v", name, got, err)
+		}
+	}
+	if warnings.Len() != 0 {
+		t.Fatalf("an encrypted store warned again: %q", warnings.String())
+	}
+}
+
+// Encrypting a legacy store on read is best effort: when it cannot be written
+// the value is still returned, with a warning.
+func TestSecretStoreGetLegacyStoreMigrationFailureStillReturnsValue(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a directory the test user cannot write to")
+	}
+	dir := t.TempDir()
+	writeLegacySecrets(t, dir, map[string]string{"a": "legacy-value-A"})
+	var warnings strings.Builder
+	captureSecretWarnings(t, &warnings)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	if got, err := NewSecretStore(dir).Get("a"); err != nil || got != "legacy-value-A" {
+		t.Fatalf("Get(a) = %q, %v; want the value despite the failed migration", got, err)
+	}
+	if !strings.Contains(warnings.String(), "could not be encrypted now") {
+		t.Fatalf("warning = %q, want one saying the store is still unencrypted", warnings.String())
+	}
+}
+
+// FND-0236: fleet never writes a plaintext record next to encrypted ones, so
+// one there was put in by editing the file. Get refuses its value, and a
+// write of another secret does not seal it into a trusted one.
+func TestSecretStoreRefusesPlaintextRecordInEncryptedStore(t *testing.T) {
+	dir := t.TempDir()
+	store := NewSecretStore(dir)
+	if err := store.Set("real", "real-value"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Set("target", "target-value"); err != nil {
+		t.Fatal(err)
+	}
+	editSecrets(t, dir, func(doc *secretsDocument) {
+		doc.Secrets["target"] = secretRecord{Value: "injected-value", Created: time.Now().UTC()}
+	})
+
+	if got, err := NewSecretStore(dir).Get("target"); err == nil || !strings.Contains(err.Error(), "stored unencrypted") {
+		t.Fatalf("Get(target) = %q, %v; want a refusal of the injected plaintext record", got, err)
+	}
+	if err := NewSecretStore(dir).Set("other", "other-value"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewSecretStore(dir).Get("target"); err == nil {
+		t.Fatal("a write of another secret sealed the injected plaintext record into a trusted value")
+	}
+	if got, err := NewSecretStore(dir).Get("real"); err != nil || got != "real-value" {
+		t.Fatalf("Get(real) = %q, %v", got, err)
+	}
+	// Setting the secret again replaces the injected record.
+	if err := NewSecretStore(dir).Set("target", "fresh-value"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := NewSecretStore(dir).Get("target"); err != nil || got != "fresh-value" {
+		t.Fatalf("after set again Get(target) = %q, %v", got, err)
+	}
+}
+
+// FND-0235 / FND-0725: a sealed value is bound to its secret's name. Copying
+// one record's value onto another name, putting back an older value of
+// another secret, editing the name the value carries, or flipping a byte of
+// the ciphertext all fail to open instead of returning the wrong plaintext.
+func TestSecretStoreSealedValuesAreBoundToTheirName(t *testing.T) {
+	dir := t.TempDir()
+	store := NewSecretStore(dir)
+	for name, value := range map[string]string{"a": "value-of-a", "b": "value-of-b"} {
+		if err := store.Set(name, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	doc, err := store.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := doc.Secrets
+	if !secretValueBound(original["a"].Value) || !secretValueBound(original["b"].Value) {
+		t.Fatalf("Set wrote unbound values: %+v", original)
+	}
+	if err := store.Rotate("b", 32); err != nil {
+		t.Fatal(err)
+	}
+	oldB := original["b"]
+
+	cases := map[string]func(doc *secretsDocument){
+		"swap b onto a": func(doc *secretsDocument) { doc.Secrets["a"] = doc.Secrets["b"] },
+		"old b onto a":  func(doc *secretsDocument) { doc.Secrets["a"] = oldB },
+		"carried name edited": func(doc *secretsDocument) {
+			rec := doc.Secrets["b"]
+			rec.Value = secretBoundPrefix + "a" + strings.TrimPrefix(rec.Value, secretBoundPrefix+"b")
+			doc.Secrets["a"] = rec
+		},
+		"ciphertext byte flipped": func(doc *secretsDocument) {
+			rec := original["a"]
+			i := strings.LastIndexByte(rec.Value, ':')
+			sealed, err := base64.StdEncoding.DecodeString(rec.Value[i+1:])
+			if err != nil {
+				t.Fatal(err)
+			}
+			sealed[len(sealed)-1] ^= 0x01
+			rec.Value = rec.Value[:i+1] + base64.StdEncoding.EncodeToString(sealed)
+			doc.Secrets["a"] = rec
+		},
+	}
+	for label, edit := range cases {
+		t.Run(label, func(t *testing.T) {
+			editSecrets(t, dir, func(doc *secretsDocument) {
+				doc.Secrets["a"] = original["a"]
+				edit(doc)
+			})
+			got, err := NewSecretStore(dir).Get("a")
+			if err == nil {
+				t.Fatalf("Get(a) = %q, want an error", got)
+			}
+			if strings.Contains(err.Error(), "value-of-") {
+				t.Fatalf("error carries a secret value: %v", err)
+			}
+		})
+	}
+	editSecrets(t, dir, func(doc *secretsDocument) { doc.Secrets["a"] = original["a"] })
+	if got, err := NewSecretStore(dir).Get("a"); err != nil || got != "value-of-a" {
+		t.Fatalf("restored Get(a) = %q, %v", got, err)
+	}
+}
+
+// Values sealed before name binding (and those a controller key rotation
+// re-seals) carry no name. They still open, and the next write binds them.
+func TestSecretStoreUnboundValuesStillOpenAndAreBoundOnWrite(t *testing.T) {
+	dir := t.TempDir()
+	store := NewSecretStore(dir)
+	if err := store.Set("a", "placeholder"); err != nil {
+		t.Fatal(err)
+	}
+	key, err := DeriveSecretKey(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	editSecrets(t, dir, func(doc *secretsDocument) {
+		for name, value := range map[string]string{"a": "value-of-a", "b": "value-of-b"} {
+			enc, err := encryptValue(key, value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc.Secrets[name] = secretRecord{Value: enc, Enc: secretEncMarker, Created: time.Now().UTC()}
+		}
+	})
+	for name, want := range map[string]string{"a": "value-of-a", "b": "value-of-b"} {
+		if got, err := NewSecretStore(dir).Get(name); err != nil || got != want {
+			t.Fatalf("unbound Get(%s) = %q, %v", name, got, err)
+		}
+	}
+	if err := NewSecretStore(dir).Set("c", "value-of-c"); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := NewSecretStore(dir).read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, rec := range doc.Secrets {
+		if !secretValueBound(rec.Value) {
+			t.Fatalf("after a write %s is still unbound", name)
+		}
+	}
+	for name, want := range map[string]string{"a": "value-of-a", "b": "value-of-b", "c": "value-of-c"} {
+		if got, err := NewSecretStore(dir).Get(name); err != nil || got != want {
+			t.Fatalf("after binding Get(%s) = %q, %v", name, got, err)
+		}
+	}
+}
+
+// Key rotation (key_rotation.go) re-seals records with the name-less
+// helpers. It must still open name-bound values, and what it writes must
+// still open.
+func TestSecretStoreBoundValuesSurviveKeyRotationReseal(t *testing.T) {
+	dir := t.TempDir()
+	keysDir := writeControllerKey(t, dir)
+	store := NewSecretStore(dir)
+	for name, value := range map[string]string{"a": "value-of-a", "b": "value-of-b"} {
+		if err := store.Set(name, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldKey, err := DeriveSecretKey(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	promoteFreshControllerKey(t, keysDir)
+	if err := resealSecretsForKeyOnDisk(dir, [][]byte{oldKey}); err != nil {
+		t.Fatalf("re-seal after rotation: %v", err)
+	}
+	for name, want := range map[string]string{"a": "value-of-a", "b": "value-of-b"} {
+		if got, err := NewSecretStore(dir).Get(name); err != nil || got != want {
+			t.Fatalf("after re-seal Get(%s) = %q, %v", name, got, err)
+		}
+	}
+	// SecretStore.Rekey binds what it re-seals.
+	newKey, err := DeriveSecretKey(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := NewSecretStore(dir).Rekey(newKey, newKey); err != nil {
+		t.Fatalf("Rekey: %v", err)
+	}
+	doc, err := NewSecretStore(dir).read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, rec := range doc.Secrets {
+		if !secretValueBound(rec.Value) {
+			t.Fatalf("Rekey left %s unbound", name)
 		}
 	}
 }

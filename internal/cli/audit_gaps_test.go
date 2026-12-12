@@ -6,6 +6,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -19,6 +20,10 @@ import (
 // TestAuditCoversExecApprovalsSecretsTokensPolicies: exec, approval decisions,
 // policy changes, secret and token changes wrote no audit entries. They now do,
 // and no entry ever carries a secret value or a token's bearer id.
+//
+// FND-0686: the leak scan also covers the value `secret rotate` generates,
+// and output that matches a configured redact pattern, from a command and
+// from its --on-fail command, is checked in what the operator sees.
 func TestAuditCoversExecApprovalsSecretsTokensPolicies(t *testing.T) {
 	const secret = "Sup3r-Secret-Value"
 	dir, _ := setupExecFanout(t, map[string]fakeExecBehavior{"web": {}}, nil)
@@ -27,7 +32,17 @@ func TestAuditCoversExecApprovalsSecretsTokensPolicies(t *testing.T) {
 			if env.Action == proto.ActionFileDelete {
 				return proto.Envelope{Error: &proto.Error{Code: "delete_failed", Message: "outside file root"}}, nil
 			}
-			return proto.Envelope{Payload: proto.ExecResult{ExitCode: 3}}, nil
+			// The fake agent prints its environment and command, plus the
+			// secret on request, so the test sees what would leak.
+			payload, err := proto.DecodePayload[proto.ExecPayload](env.Payload)
+			if err != nil {
+				return proto.Envelope{}, err
+			}
+			out := fmt.Sprintf("env=%v command=%q\n", payload.Env, payload.Command)
+			if strings.Contains(payload.Command, "print-credentials") {
+				out += "credentials: " + secret + "\n"
+			}
+			return proto.Envelope{Payload: proto.ExecResult{ExitCode: 3, Stdout: out}}, nil
 		}
 	}
 	must := func(args ...string) fleetRun {
@@ -37,7 +52,20 @@ func TestAuditCoversExecApprovalsSecretsTokensPolicies(t *testing.T) {
 	}
 	must("secret", "set", "tok", "--value", secret)
 	must("secret", "rotate", "tok")
-	must("exec", "web", "--secret", "TOK=@tok", "--", "printenv TOK")
+	rotated, err := core.NewSecretStore(dir).Get("tok")
+	if err != nil || rotated == "" || rotated == secret {
+		t.Fatalf("rotated secret = %q, %v", rotated, err)
+	}
+	leaks := func(text string) bool {
+		return strings.Contains(text, secret) || strings.Contains(text, rotated)
+	}
+	withSecret := must("exec", "web", "--secret", "TOK=@tok", "--", "printenv TOK")
+	if leaks(withSecret.combined) {
+		t.Fatalf("exec --secret output shows the secret value: %q", withSecret.combined)
+	}
+	if !strings.Contains(withSecret.stdout, "TOK=@tok") && !strings.Contains(withSecret.stdout, core.RedactPlaceholder) {
+		t.Fatalf("fake agent output missing, the check above saw nothing: %q", withSecret.stdout)
+	}
 	staged := must("exec", "web", "--require-approval", "--", "uptime")
 	id := regexp.MustCompile(`staged approval (\S+)`).FindStringSubmatch(staged.stdout)
 	if id == nil {
@@ -49,6 +77,15 @@ func TestAuditCoversExecApprovalsSecretsTokensPolicies(t *testing.T) {
 	must("token", "revoke", bearer)
 	must("cmd-policy", "set", "deny", "mkfs")
 	must("policy", "set", "redact-pattern", secret)
+	// Output matching the pattern is masked, from the command and from its
+	// --on-fail command (the fake agent exits 3, so on-fail runs).
+	patterned := must("exec", "web", "--on-fail", "print-credentials again", "--", "print-credentials")
+	if leaks(patterned.combined) {
+		t.Fatalf("output matching a redact pattern was shown: %q", patterned.combined)
+	}
+	if n := strings.Count(patterned.stdout, "credentials: "+core.RedactPlaceholder); n != 2 {
+		t.Fatalf("want the command's and the on-fail command's output masked (2 placeholders), got %d: %q", n, patterned.stdout)
+	}
 	must("secret", "rm", "tok")
 	must("file", "rm", "web", "/etc/x")
 
@@ -59,7 +96,7 @@ func TestAuditCoversExecApprovalsSecretsTokensPolicies(t *testing.T) {
 	byAction := map[string][]logs.AuditEntry{}
 	for _, e := range entries {
 		raw, _ := json.Marshal(e)
-		if strings.Contains(string(raw), secret) || (len(bearer) > 8 && strings.Contains(string(raw), bearer)) {
+		if leaks(string(raw)) || (len(bearer) > 8 && strings.Contains(string(raw), bearer)) {
 			t.Fatalf("audit entry leaks a secret or bearer token: %s", raw)
 		}
 		byAction[e.Action] = append(byAction[e.Action], e)
