@@ -867,7 +867,7 @@ func TestApplyRollbackStateFailureRestoresExecutable(t *testing.T) {
 		}},
 	}
 	ops := defaultUpdateFileOps()
-	ops.writeRollbackState = func(string, rollbackState) error { return os.ErrPermission }
+	ops.writeRollbackState = func(string, rollbackStateRecord) error { return os.ErrPermission }
 	_, err := Apply(context.Background(), ApplyOptions{
 		Channel: "stable", ConfigDir: configDir, ExecutablePath: executablePath,
 		CurrentVersion: "v1.0.0", AllowUnsigned: true, fileOps: ops,
@@ -885,16 +885,13 @@ func TestApplyRollbackStateFailureRestoresExecutable(t *testing.T) {
 
 func TestRecoverInterruptedApplyRestoresOriginal(t *testing.T) {
 	t.Parallel()
-	configDir := t.TempDir()
+	configDir := trustedTestConfigDir(t)
 	executablePath := filepath.Join(t.TempDir(), runtimeExecutableName())
 	original := []byte("original-before-crash")
 	if err := os.WriteFile(executablePath, []byte("replacement-before-crash"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	recoveryPath := filepath.Join(t.TempDir(), "original.bak")
-	if err := os.WriteFile(recoveryPath, original, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	recoveryPath := writeTestUpdateBackup(t, configDir, runtimeExecutableName()+".20260101T000000.000000000Z.bak", original)
 	statePath := rollbackStatePath(configDir)
 	journal := updateJournal{
 		Operation:         transactionApply,
@@ -907,8 +904,12 @@ func TestRecoverInterruptedApplyRestoresOriginal(t *testing.T) {
 	if err := writeJSONAtomic(updateJournalPath(configDir), journal, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := recoverInterruptedUpdate(configDir, defaultUpdateFileOps()); err == nil || !strings.Contains(err.Error(), "recovered interrupted") {
-		t.Fatalf("expected recovery notice, got %v", err)
+	ops := defaultUpdateFileOps()
+	ops.executablePath = executablePath
+	// A completed recovery is not an error: the apply or rollback that ran it
+	// carries on (FND-0112).
+	if err := recoverInterruptedUpdate(configDir, ops); err != nil {
+		t.Fatalf("recovery of an interrupted apply returned %v, want nil", err)
 	}
 	got, err := os.ReadFile(executablePath)
 	if err != nil || !bytes.Equal(got, original) {

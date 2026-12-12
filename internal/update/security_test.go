@@ -9,8 +9,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 type fixedUpdateResolver map[string][]net.IP
@@ -113,4 +115,183 @@ func TestApplyRejectsMalformedMinimumVersionDespiteOverrides(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "invalid minimum supported version") {
 		t.Fatalf("malformed min_supported did not fail closed: %v", err)
 	}
+}
+
+// FND-0109: the journal is read from the config dir, so a journal that names
+// a backup outside backups/updates must not get that file installed.
+func TestRecoveryRefusesJournalBackupOutsideUpdateDir(t *testing.T) {
+	t.Parallel()
+	configDir := trustedTestConfigDir(t)
+	executablePath := writeTestExecutable(t, []byte("fleet-current"), 0o755)
+	planted := filepath.Join(t.TempDir(), runtimeExecutableName()+".evil.bak")
+	if err := os.WriteFile(planted, []byte("attacker-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	journal := updateJournal{
+		Operation:         transactionApply,
+		ExecutablePath:    executablePath,
+		RecoveryPath:      planted,
+		RollbackStatePath: rollbackStatePath(configDir),
+		AppliedVersion:    "v9.9.9",
+	}
+	if err := writeJSONAtomic(updateJournalPath(configDir), journal, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Rollback(configDir, executablePath); err == nil {
+		t.Fatal("rollback accepted a journal whose backup is outside backups/updates")
+	}
+	assertFileContent(t, executablePath, []byte("fleet-current"), "journal with a planted backup")
+}
+
+// FND-0109: recovery restores only the executable it was given; a journal
+// naming any other file must not get that file overwritten.
+func TestRecoveryRefusesJournalForAnotherExecutable(t *testing.T) {
+	t.Parallel()
+	configDir := trustedTestConfigDir(t)
+	executablePath := writeTestExecutable(t, []byte("fleet-current"), 0o755)
+	victim := writeTestExecutable(t, []byte("unrelated-file"), 0o644)
+	backup := writeTestUpdateBackup(t, configDir, filepath.Base(victim)+".20260101T000000.000000000Z.bak", []byte("attacker-binary"))
+	journal := updateJournal{
+		Operation:         transactionApply,
+		ExecutablePath:    victim,
+		RecoveryPath:      backup,
+		RollbackStatePath: rollbackStatePath(configDir),
+		AppliedVersion:    "v9.9.9",
+	}
+	if err := writeJSONAtomic(updateJournalPath(configDir), journal, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Rollback(configDir, executablePath); err == nil {
+		t.Fatal("rollback accepted a journal for another executable")
+	}
+	assertFileContent(t, victim, []byte("unrelated-file"), "file named by the journal")
+	assertFileContent(t, executablePath, []byte("fleet-current"), "running executable")
+}
+
+// FND-0109 / FND-0115: rollback must not switch to the executable path stored
+// in update-rollback.json.
+func TestRollbackRefusesStateForAnotherExecutable(t *testing.T) {
+	t.Parallel()
+	configDir := trustedTestConfigDir(t)
+	executablePath := writeTestExecutable(t, []byte("fleet-current"), 0o755)
+	victim := writeTestExecutable(t, []byte("unrelated-file"), 0o644)
+	backup := writeTestUpdateBackup(t, configDir, runtimeExecutableName()+".20260101T000000.000000000Z.bak", []byte("attacker-binary"))
+	state := rollbackState{ExecutablePath: victim, BackupPath: backup, PreviousVersion: "v1.0.0", AppliedVersion: "v2.0.0"}
+	if err := writeJSONAtomic(rollbackStatePath(configDir), state, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Rollback(configDir, executablePath); err == nil {
+		t.Fatal("rollback followed the executable path stored in the rollback state")
+	}
+	assertFileContent(t, victim, []byte("unrelated-file"), "file named by the rollback state")
+	assertFileContent(t, executablePath, []byte("fleet-current"), "running executable")
+}
+
+// FND-0109: rollback installs only a backup from backups/updates.
+func TestRollbackRefusesBackupOutsideUpdateDir(t *testing.T) {
+	t.Parallel()
+	configDir := trustedTestConfigDir(t)
+	executablePath := writeTestExecutable(t, []byte("fleet-current"), 0o755)
+	planted := filepath.Join(t.TempDir(), "planted.bak")
+	if err := os.WriteFile(planted, []byte("attacker-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	state := rollbackState{ExecutablePath: executablePath, BackupPath: planted, PreviousVersion: "v1.0.0", AppliedVersion: "v2.0.0"}
+	if err := writeJSONAtomic(rollbackStatePath(configDir), state, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Rollback(configDir, executablePath); err == nil {
+		t.Fatal("rollback installed a backup from outside backups/updates")
+	}
+	assertFileContent(t, executablePath, []byte("fleet-current"), "rollback to a planted backup")
+}
+
+// FND-0109: a backup whose content changed after the apply recorded its
+// SHA-256 is refused.
+func TestRollbackRefusesModifiedBackup(t *testing.T) {
+	t.Parallel()
+	configDir := trustedTestConfigDir(t)
+	executablePath := writeTestExecutable(t, []byte("fleet-v1"), 0o755)
+	result, err := applyTestBinary(t, configDir, executablePath, "v2.0.0", []byte("fleet-v2"), time.Now(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(result.BackupPath, []byte("attacker-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Rollback(configDir, executablePath); err == nil || !strings.Contains(err.Error(), "SHA-256") {
+		t.Fatalf("rollback with a modified backup returned %v, want a SHA-256 refusal", err)
+	}
+	assertFileContent(t, executablePath, []byte("fleet-v2"), "rollback to a modified backup")
+}
+
+// FND-0109: when the config dir or the files in it can be written by someone
+// other than the user running fleet, rollback and recovery refuse to use them.
+func TestRollbackRefusesGroupOrWorldWritableUpdateData(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX ownership and permission bits")
+	}
+	for _, tc := range []struct {
+		name string
+		path func(configDir string, result ApplyResult) string
+		mode os.FileMode
+	}{
+		{"config dir", func(configDir string, _ ApplyResult) string { return configDir }, 0o777},
+		{"backups dir", func(configDir string, _ ApplyResult) string { return updateBackupDir(configDir) }, 0o770},
+		{"rollback state", func(_ string, result ApplyResult) string { return result.RollbackState }, 0o666},
+		{"backup", func(_ string, result ApplyResult) string { return result.BackupPath }, 0o777},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			configDir := trustedTestConfigDir(t)
+			executablePath := writeTestExecutable(t, []byte("fleet-v1"), 0o755)
+			result, err := applyTestBinary(t, configDir, executablePath, "v2.0.0", []byte("fleet-v2"), time.Now(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(tc.path(configDir, result), tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Rollback(configDir, executablePath); err == nil {
+				t.Fatalf("rollback trusted a %s with mode %04o", tc.name, tc.mode)
+			}
+			assertFileContent(t, executablePath, []byte("fleet-v2"), "rollback with writable "+tc.name)
+		})
+	}
+}
+
+// FND-0115: rollback refuses when the executable is no longer the binary that
+// update apply installed (for example after a reinstall with install.sh).
+func TestRollbackRefusesWhenExecutableReplacedSinceApply(t *testing.T) {
+	t.Parallel()
+	configDir := trustedTestConfigDir(t)
+	executablePath := writeTestExecutable(t, []byte("fleet-v1"), 0o755)
+	if _, err := applyTestBinary(t, configDir, executablePath, "v2.0.0", []byte("fleet-v2"), time.Now(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(executablePath, []byte("fleet-v3-reinstalled"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Rollback(configDir, executablePath); err == nil || !strings.Contains(err.Error(), "no longer") {
+		t.Fatalf("rollback over a reinstalled executable returned %v, want a refusal", err)
+	}
+	assertFileContent(t, executablePath, []byte("fleet-v3-reinstalled"), "rollback over a reinstalled executable")
+}
+
+// Rollback states written before the hashes existed still roll back.
+func TestRollbackAcceptsLegacyStateWithoutHashes(t *testing.T) {
+	t.Parallel()
+	configDir := trustedTestConfigDir(t)
+	executablePath := writeTestExecutable(t, []byte("fleet-v2"), 0o755)
+	backup := writeTestUpdateBackup(t, configDir, runtimeExecutableName()+".20260101T000000.000000000Z.bak", []byte("fleet-v1"))
+	state := rollbackState{ExecutablePath: executablePath, BackupPath: backup, PreviousVersion: "v1.0.0", AppliedVersion: "v2.0.0"}
+	if err := writeJSONAtomic(rollbackStatePath(configDir), state, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Rollback(configDir, executablePath)
+	if err != nil || !result.Restored {
+		t.Fatalf("legacy rollback = %+v, %v", result, err)
+	}
+	assertFileContent(t, executablePath, []byte("fleet-v1"), "legacy rollback")
 }
