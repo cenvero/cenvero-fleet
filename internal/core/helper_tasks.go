@@ -324,6 +324,21 @@ func helperAgentSync(ctx context.Context, app *App) error {
 		helperSay(ctx, "next run due %s", previous.LastStartedAt.Add(AgentAutoSyncInterval).UTC().Format(time.RFC3339))
 		return nil
 	}
+	// updates.policy and the auto-sync switch, as config.toml says now,
+	// decide before the hourly slot is claimed: a run that would only be
+	// refused must not take the slot (or stamp a run that never happened).
+	// Under a report-only policy the helper still says how many agents are
+	// behind.
+	if err := app.agentAutoUpdateGate(); err != nil {
+		if errors.Is(err, ErrAgentAutoUpdatePolicy) {
+			if stale, _ := app.AgentsNeedingSync(); len(stale) > 0 {
+				helperSay(ctx, "report only: %v; %d agent(s) differ from the controller's version (fleet sync-agent updates them)", err, len(stale))
+				return nil
+			}
+		}
+		helperSay(ctx, "skipped: %v", err)
+		return nil
+	}
 	if !ClaimAgentAutoSync(app.ConfigDir, "helper", now) {
 		helperSay(ctx, "another fleet process started this run")
 		return nil

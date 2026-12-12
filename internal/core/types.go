@@ -158,6 +158,16 @@ type DashboardSnapshot struct {
 	Templates         []string           `json:"templates"`
 	RollbackAvailable bool               `json:"rollback_available"`
 	GeneratedAt       time.Time          `json:"generated_at"`
+	// UnreadableServers lists the server records that could not be read and
+	// are therefore missing from Servers.
+	UnreadableServers []UnreadableServerInfo `json:"unreadable_servers,omitempty"`
+}
+
+// UnreadableServerInfo is a server record that could not be read, as a
+// dashboard shows it. Error is safe to print on a terminal.
+type UnreadableServerInfo struct {
+	Name  string `json:"name"`
+	Error string `json:"error"`
 }
 
 type CachedLogPreview struct {
@@ -188,6 +198,12 @@ type ServerRecord struct {
 	FileTransfer FileTransferDefaults  `toml:"file_transfer,omitempty" json:"file_transfer,omitempty"`
 	CreatedAt    time.Time             `toml:"created_at" json:"created_at"`
 	UpdatedAt    time.Time             `toml:"updated_at" json:"updated_at"`
+
+	// EnrollSecretExpires is when the pending enrollment token expires: the
+	// expiry the token carries, or, for a token minted before tokens carried
+	// one, DefaultEnrollSecretTTL after this release first wrote the record.
+	// Zero when there is no pending token.
+	EnrollSecretExpires time.Time `toml:"enroll_secret_expires,omitempty" json:"enroll_secret_expires,omitempty"`
 }
 
 // WithoutEnrollSecret returns a copy safe for scoped-token read output. The
@@ -239,6 +255,9 @@ type ServiceRecord struct {
 	ActiveState string `toml:"active_state,omitempty" json:"active_state,omitempty"`
 	SubState    string `toml:"sub_state,omitempty" json:"sub_state,omitempty"`
 	Description string `toml:"description,omitempty" json:"description,omitempty"`
+	// ObservedAt is when the load/active/sub states above were read from the
+	// server; zero when they never were.
+	ObservedAt time.Time `toml:"observed_at,omitempty" json:"observed_at,omitempty"`
 }
 
 type FirewallState struct {

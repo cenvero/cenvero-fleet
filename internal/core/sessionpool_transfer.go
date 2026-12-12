@@ -149,9 +149,11 @@ func sessionCapabilities(s *transport.Session) []string {
 }
 
 // acquireTransferLease borrows one channel from the pool, dialling the pooled
-// connection if there is none.
+// connection if there is none. A pooled connection made for another target
+// than server's record names now is retired, not used (see
+// acquireTargetContext).
 func (a *App) acquireTransferLease(server ServerRecord) (*lease, error) {
-	if l, ok := a.sessions.acquire(server.Name); ok {
+	if l, ok := a.sessions.acquireTargetContext(context.Background(), server); ok {
 		return l, nil
 	}
 	return a.dialPooledContext(context.Background(), server)
@@ -183,7 +185,7 @@ func (tc *transferChannels) grow(want int) {
 	}
 	var added []*lease
 	for len(added) < want-have {
-		l, ok := tc.app.sessions.acquire(tc.server.Name)
+		l, ok := tc.app.sessions.acquireTargetContext(context.Background(), tc.server)
 		if !ok {
 			break
 		}
@@ -206,8 +208,11 @@ func (tc *transferChannels) grow(want int) {
 					return // fewer streams than asked for is fine
 				}
 				// Tie the lease to the connection it rides on, so release never
-				// hands this channel to a replacement connection.
+				// hands this channel to a replacement connection, and count it as a
+				// call in progress there, so the pool does not retire the connection
+				// as idle while the transfer uses it.
 				opened[i] = &lease{pool: base.pool, name: base.name, sess: child, fromNew: true, entry: base.entry}
+				base.pool.trackLease(opened[i])
 			}(i)
 		}
 		wg.Wait()
@@ -291,6 +296,10 @@ func (tc *transferChannels) retire(slot int, l *lease) {
 		tc.leases[slot] = nil
 	}
 	tc.mu.Unlock()
+	// The broken channel never goes back to the pool (release would re-pool
+	// it, discard would close the whole connection), so the pool's record of
+	// it as handed out ends here.
+	l.pool.untrackLease(l)
 	sess := l.session()
 	if sess.Channel != nil {
 		// Close only this channel: Session.Close on the pool's root session
@@ -304,7 +313,9 @@ func (tc *transferChannels) retire(slot int, l *lease) {
 	}
 	tc.mu.Lock()
 	if tc.leases[slot] == nil {
-		tc.leases[slot] = &lease{pool: l.pool, name: l.name, sess: fresh, fromNew: true, entry: l.entry}
+		repl := &lease{pool: l.pool, name: l.name, sess: fresh, fromNew: true, entry: l.entry}
+		l.pool.trackLease(repl)
+		tc.leases[slot] = repl
 		fresh = nil
 	}
 	tc.mu.Unlock()
@@ -330,6 +341,7 @@ func (tc *transferChannels) close() {
 			if ch := l.session().Channel; ch != nil {
 				_ = ch.Close()
 			}
+			l.pool.untrackLease(l)
 			continue
 		}
 		l.release()
@@ -344,6 +356,28 @@ func (tc *transferChannels) close() {
 //
 // These read sessionPool/pooledServer fields directly so sessionpool.go stays
 // untouched; they belong there as methods if the pool grows equivalent API.
+
+// trackLease records l, a channel opened on its pooled connection outside
+// acquire, as handed out, like acquire does for its own leases.
+func (sp *sessionPool) trackLease(l *lease) {
+	if sp == nil || l == nil || l.entry == nil {
+		return
+	}
+	sp.mu.Lock()
+	l.entry.trackLocked(l)
+	sp.mu.Unlock()
+}
+
+// untrackLease forgets l as handed out without returning its channel, for a
+// lease that is being dropped (its channel closed by the caller).
+func (sp *sessionPool) untrackLease(l *lease) {
+	if sp == nil || l == nil || l.entry == nil {
+		return
+	}
+	sp.mu.Lock()
+	delete(l.entry.out, l)
+	sp.mu.Unlock()
+}
 
 // touchConn refreshes the idle timer of serverName's pooled connection if it is
 // still backed by client.

@@ -34,7 +34,7 @@ type RecoverOptions struct {
 // reports what it found. It does NOT move or copy any files — it simply
 // validates that the existing config dir is usable and prints next steps.
 func Recover(opts RecoverOptions, out io.Writer) error {
-	fromDir := filepath.Clean(opts.FromDir)
+	fromDir := absConfigDirOrClean(opts.FromDir)
 
 	// 1. Verify the source directory has a valid config.
 	if !IsInitialized(fromDir) {
@@ -87,18 +87,22 @@ func Recover(opts RecoverOptions, out io.Writer) error {
 		backend = store.BackendSQLite
 	}
 
+	warnings := recoverMovedPaths(oldCfg, fromDir, out)
 	switch backend {
 	case store.BackendSQLite:
-		dbDir := filepath.Join(fromDir, "data")
+		// The controller opens the database paths config.toml names, which
+		// need not be under fromDir (a moved directory keeps the old paths),
+		// so those are the ones checked.
+		sqlite := oldCfg.Database.SQLite
 		missing := []string{}
-		for _, name := range []string{"state.db", "metrics.db", "events.db"} {
-			p := filepath.Join(dbDir, name)
+		for _, p := range []string{sqlite.StatePath, sqlite.MetricsPath, sqlite.EventsPath} {
 			if _, err := os.Stat(p); os.IsNotExist(err) {
-				missing = append(missing, name)
+				missing = append(missing, p)
 			}
 		}
 		if len(missing) > 0 {
-			fmt.Fprintf(out, "Warning: the following SQLite database files are missing from %s:\n", dbDir)
+			warnings++
+			fmt.Fprintln(out, "Warning: these SQLite database files, which config.toml names and fleet will open, do not exist:")
 			for _, m := range missing {
 				fmt.Fprintf(out, "  - %s\n", m)
 			}
@@ -130,11 +134,15 @@ func Recover(opts RecoverOptions, out io.Writer) error {
 		// For remote DBs, we don't attempt a live connection here —
 		// that requires the full app stack. Just confirm the DSN is set.
 		fmt.Fprintf(out, "Database backend : %s\n", backend)
-		fmt.Fprintf(out, "DSN              : %s\n", maskDSN(dsn))
+		fmt.Fprintf(out, "DSN              : %s\n", redactDSN(dsn))
 	}
 
 	// 4. Print results and next steps.
-	fmt.Fprintf(out, "\nRecovery check passed for: %s\n\n", fromDir)
+	if warnings > 0 {
+		fmt.Fprintf(out, "\nRecovery check finished with warnings for: %s (see above)\n\n", fromDir)
+	} else {
+		fmt.Fprintf(out, "\nRecovery check passed for: %s\n\n", fromDir)
+	}
 	fmt.Fprintf(out, "  Running version   : %s\n", currentVer)
 	if lastVer != "" {
 		fmt.Fprintf(out, "  Last used version : %s\n", lastVer)
@@ -159,6 +167,48 @@ func Recover(opts RecoverOptions, out io.Writer) error {
 		fmt.Fprintf(out, "\n  export FLEET_CONFIG_DIR=%s\n", fromDir)
 	}
 	return nil
+}
+
+// recoverMovedPaths warns about the paths config.toml stores when the config
+// directory was moved (or copied) from where it was initialized: fleet uses
+// those paths as stored, so they still point at the old location. It
+// returns how many warnings it printed.
+func recoverMovedPaths(cfg Config, fromDir string, out io.Writer) int {
+	stored := absConfigDirOrClean(cfg.ConfigDir)
+	if stored == fromDir {
+		return 0
+	}
+	type storedPath struct{ setting, path string }
+	paths := []storedPath{
+		{"crypto.known_hosts_path", cfg.Crypto.KnownHostsPath},
+		{"crypto.rotation_directory", cfg.Crypto.RotationDirectory},
+		{"runtime.data_dir", cfg.Runtime.DataDir},
+		{"runtime.log_dir", cfg.Runtime.LogDir},
+		{"runtime.aggregated_log_dir", cfg.Runtime.AggregatedLogDir},
+	}
+	if cfg.Database.Backend == "" || cfg.Database.Backend == store.BackendSQLite {
+		paths = append(paths,
+			storedPath{"database.sqlite.state_path", cfg.Database.SQLite.StatePath},
+			storedPath{"database.sqlite.metrics_path", cfg.Database.SQLite.MetricsPath},
+			storedPath{"database.sqlite.events_path", cfg.Database.SQLite.EventsPath},
+		)
+	}
+	var outside []storedPath
+	for _, p := range paths {
+		if p.path != "" && !pathWithinBase(fromDir, absConfigDirOrClean(p.path)) {
+			outside = append(outside, p)
+		}
+	}
+	fmt.Fprintf(out, "Warning: config.toml was written for %s (config_dir), not %s.\n", stored, fromDir)
+	if len(outside) > 0 {
+		fmt.Fprintln(out, "Fleet uses the paths config.toml stores, and these point outside the directory being recovered:")
+		for _, p := range outside {
+			fmt.Fprintf(out, "  - %s = %s\n", p.setting, p.path)
+		}
+		fmt.Fprintf(out, "Edit them (and config_dir) to point into %s before using it, or fleet will use the files at the old location.\n", fromDir)
+	}
+	fmt.Fprintln(out)
+	return 1
 }
 
 // maskDSN hides the password part of a DSN for safe display.

@@ -6,6 +6,7 @@ package core
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,10 +17,12 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BurntSushi/toml"
 	"github.com/cenvero/fleet/internal/logs"
+	"github.com/cenvero/fleet/internal/safetext"
 	"github.com/cenvero/fleet/internal/store"
 	"github.com/cenvero/fleet/internal/update"
 	"github.com/cenvero/fleet/internal/version"
@@ -86,17 +89,53 @@ func DefaultConfigDir(home string) string {
 	return platformDefaultConfigDir(runtime.GOOS, home, os.Getenv)
 }
 
+// AbsConfigDir returns dir as an absolute, clean path. A leading "~" (alone
+// or followed by a path separator) is the user's home directory, as a shell
+// would expand it; a relative path is taken from the current directory. Every
+// path fleet stores in config.toml is built from the config dir, and the
+// background helper starts inside it, so it must never stay relative: a
+// command run from another directory would otherwise find (or create) a
+// different controller.
+func AbsConfigDir(dir string) (string, error) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return "", errors.New("the config directory is empty")
+	}
+	if dir == "~" || strings.HasPrefix(dir, "~/") || (runtime.GOOS == "windows" && strings.HasPrefix(dir, `~\`)) {
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			return "", fmt.Errorf("cannot expand %q: the home directory is not known; give an absolute path", dir)
+		}
+		dir = filepath.Join(home, dir[1:])
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", fmt.Errorf("resolve the config directory %q: %w", dir, err)
+	}
+	return filepath.Clean(abs), nil
+}
+
+// absConfigDirOrClean is AbsConfigDir for callers that cannot fail: when the
+// path cannot be made absolute it is only cleaned, as before.
+func absConfigDirOrClean(dir string) string {
+	if abs, err := AbsConfigDir(dir); err == nil {
+		return abs
+	}
+	return filepath.Clean(dir)
+}
+
 // ResolveConfigDir applies controller directory precedence for a command:
 // explicit flag, FLEET_CONFIG_DIR, saved active selection, initialized native
-// default, initialized legacy directory, then the native default.
+// default, initialized legacy directory, then the native default. The result
+// is absolute (see AbsConfigDir).
 func ResolveConfigDir(explicit string) string {
 	if explicit = strings.TrimSpace(explicit); explicit != "" {
-		return filepath.Clean(explicit)
+		return absConfigDirOrClean(explicit)
 	}
 	if env := strings.TrimSpace(os.Getenv("FLEET_CONFIG_DIR")); env != "" {
-		return filepath.Clean(env)
+		return absConfigDirOrClean(env)
 	}
-	native := DefaultConfigDir("")
+	native := absConfigDirOrClean(DefaultConfigDir(""))
 	locator := filepath.Join(native, activeConfigFileName)
 	if data, err := os.ReadFile(locator); err == nil { // #nosec G304 -- locator is a fixed filename under the resolved user-native config directory
 		active := strings.TrimSpace(string(data))
@@ -107,8 +146,8 @@ func ResolveConfigDir(explicit string) string {
 	if IsInitialized(native) {
 		return native
 	}
-	legacy := legacyConfigDir("")
-	if filepath.Clean(legacy) != filepath.Clean(native) && IsInitialized(legacy) {
+	legacy := absConfigDirOrClean(legacyConfigDir(""))
+	if legacy != native && IsInitialized(legacy) {
 		return legacy
 	}
 	return native
@@ -214,17 +253,72 @@ func DefaultConfig(configDir string) Config {
 	}
 }
 
+// LoadConfig reads config.toml. A key or table fleet does not know (most
+// often a misspelling, which would otherwise silently fall back to the
+// default) is reported on stderr, once per process, and otherwise ignored, so
+// an old or hand-edited config never stops fleet from running. Use
+// LoadConfigStrict where a config is being checked before it is saved.
 func LoadConfig(path string) (Config, error) {
-	var cfg Config
-	if _, err := toml.DecodeFile(path, &cfg); err != nil {
-		return Config{}, fmt.Errorf("decode config: %w", err)
+	cfg, unknown, err := loadConfigFile(path)
+	if err != nil {
+		return cfg, err
+	}
+	warnUnknownConfigKeys(path, unknown)
+	return cfg, cfg.Validate()
+}
+
+// LoadConfigStrict is LoadConfig for checking a config before it is saved
+// (`fleet config edit`): an unknown key or table is an error.
+func LoadConfigStrict(path string) (Config, error) {
+	cfg, unknown, err := loadConfigFile(path)
+	if err != nil {
+		return cfg, err
+	}
+	if len(unknown) > 0 {
+		return cfg, fmt.Errorf("unknown setting(s) in %s: %s (misspelled, or not a fleet setting)", path, strings.Join(unknown, ", "))
+	}
+	return cfg, cfg.Validate()
+}
+
+// loadConfigFile decodes path and fills in defaults. unknown lists the keys
+// the decoder did not use, made safe to print.
+func loadConfigFile(path string) (cfg Config, unknown []string, err error) {
+	md, err := toml.DecodeFile(path, &cfg)
+	if err != nil {
+		return Config{}, nil, fmt.Errorf("decode config: %w", err)
+	}
+	for _, key := range md.Undecoded() {
+		unknown = append(unknown, safetext.Bound(safetext.Terminal(key.String(), false), 200))
 	}
 	if cfg.ConfigDir == "" {
 		cfg.ConfigDir = filepath.Dir(path)
 	}
 	cfg.Database = store.WithDefaults(cfg.Database, cfg.ConfigDir)
 	cfg.Runtime = withRuntimeDefaults(cfg.Runtime, DefaultConfig(cfg.ConfigDir).Runtime)
-	return cfg, cfg.Validate()
+	return cfg, unknown, nil
+}
+
+// configWarnings receives the unknown-key warnings; a variable so tests can
+// capture it.
+var (
+	configWarnings      io.Writer = os.Stderr
+	configWarnedMu      sync.Mutex
+	configWarnedUnknown = map[string]bool{}
+)
+
+func warnUnknownConfigKeys(path string, unknown []string) {
+	if len(unknown) == 0 {
+		return
+	}
+	key := path + "\x00" + strings.Join(unknown, "\x00")
+	configWarnedMu.Lock()
+	defer configWarnedMu.Unlock()
+	if configWarnedUnknown[key] {
+		return
+	}
+	configWarnedUnknown[key] = true
+	fmt.Fprintf(configWarnings, "fleet: ignoring unknown setting(s) in %s: %s (misspelled? those settings keep their defaults)\n",
+		safetext.Terminal(path, false), strings.Join(unknown, ", "))
 }
 
 func withRuntimeDefaults(cfg RuntimeConfig, defaults RuntimeConfig) RuntimeConfig {
@@ -383,16 +477,69 @@ func ConfigPath(configDir string) string {
 	return filepath.Join(configDir, "config.toml")
 }
 
+// errConfigUnchanged is returned by a ModifyConfig mutation that found nothing
+// to change; nothing is written.
+var errConfigUnchanged = errors.New("config unchanged")
+
+// ModifyConfig changes config.toml as it is on disk now: it takes the
+// key-migration lock (which every writer of the crypto section holds), loads
+// the file, applies mutate and saves the result. A caller that saved a copy
+// it loaded earlier could write back a crypto section a key migration or
+// retirement has since replaced, and put the controller back on a key no
+// agent authorizes any more; it would also undo any other change made since.
+// mutate changes only the fields its caller owns.
+func ModifyConfig(configDir string, mutate func(*Config) error) (Config, error) {
+	release, err := acquireKeyMigrationLockWait(context.Background(), configDir)
+	if err != nil {
+		return Config{}, fmt.Errorf("lock config.toml: %w", err)
+	}
+	defer release()
+	return modifyConfigLocked(configDir, mutate)
+}
+
+// modifyConfigLocked is ModifyConfig for a caller that holds the
+// key-migration lock.
+func modifyConfigLocked(configDir string, mutate func(*Config) error) (Config, error) {
+	path := ConfigPath(configDir)
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		return Config{}, err
+	}
+	if err := mutate(&cfg); err != nil {
+		if errors.Is(err, errConfigUnchanged) {
+			return cfg, nil
+		}
+		return Config{}, err
+	}
+	if err := SaveConfig(path, cfg); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
 // StampLastSeenVersion writes the running binary's version into the config file
 // so that 'fleet recover' can detect version mismatches later.
 // It is a best-effort write — errors are silently ignored to avoid disrupting
-// normal command execution.
+// normal command execution. Only that one field is written, into the config
+// as it is on disk now (see ModifyConfig); when a key migration holds the
+// config's lock the stamp is left for a later command rather than waiting.
 func StampLastSeenVersion(configPath string, cfg Config) {
 	if cfg.LastSeenVersion == version.Version {
 		return // already up to date, avoid a pointless write
 	}
-	cfg.LastSeenVersion = version.Version
-	_ = SaveConfig(configPath, cfg)
+	configDir := filepath.Dir(configPath)
+	release, err := acquireKeyMigrationLock(configDir)
+	if err != nil {
+		return
+	}
+	defer release()
+	_, _ = modifyConfigLocked(configDir, func(disk *Config) error {
+		if disk.LastSeenVersion == version.Version {
+			return errConfigUnchanged
+		}
+		disk.LastSeenVersion = version.Version
+		return nil
+	})
 }
 
 // IsInitialized reports whether the config directory has been set up by `fleet init`.
@@ -688,8 +835,8 @@ func preRestorePath(output string, now time.Time) (string, error) {
 // command may be probing for an instant (status checks take it briefly).
 var restoreLockWait = time.Second
 
-// restoreLocks are the daemon, console and helper locks of the directory
-// being replaced, held by the restore.
+// restoreLocks are the daemon, console, helper and key-migration locks of the
+// directory being replaced, held by the restore.
 type restoreLocks struct {
 	files []*os.File
 }
@@ -701,10 +848,12 @@ func (l *restoreLocks) release() {
 	l.files = nil
 }
 
-// claimRestoreLocks takes the daemon, console and helper locks of configDir,
-// or reports which of them a running process holds. While the restore holds
-// them a daemon or console cannot claim the directory and the helper is not
-// relaunched (EnsureHelper sees its lock held). The lock files are created
+// claimRestoreLocks takes the daemon, console, helper and key-migration locks
+// of configDir, or reports which of them a running process holds. While the
+// restore holds them a daemon or console cannot claim the directory, the
+// helper is not relaunched (EnsureHelper sees its lock held), and no key
+// migration, retirement, agent install or config write can change which
+// controller keys are in use underneath it. The lock files are created
 // only inside an existing data/ directory: a directory without one has never
 // run any of these processes, and the restore must not add to a directory it
 // is about to move aside. data/ is followed if it is a symlink, as those
@@ -740,6 +889,9 @@ func claimRestoreLocks(configDir string) (*restoreLocks, error) {
 				return fmt.Errorf("%w for %s (pid %d) and could not be stopped; wait for it to exit, then run the restore again", ErrHelperRunning, configDir, pid)
 			}
 			return fmt.Errorf("%w for %s and could not be stopped; wait for it to exit, then run the restore again", ErrHelperRunning, configDir)
+		}},
+		{keyMigrationLockPath(configDir), func() error {
+			return fmt.Errorf("%w (for %s); nothing was changed", ErrKeyMigrationBusy, configDir)
 		}},
 	}
 	for _, lock := range busy {

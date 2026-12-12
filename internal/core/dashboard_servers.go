@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/cenvero/fleet/internal/safetext"
 )
 
 // serverCacheRacyWindow is how long after a file's modification time a decode
@@ -56,9 +58,30 @@ func (e serverCacheEntry) fresh(info os.FileInfo) bool {
 // listServersCached is ListServers served through a cache. With a nil cache it
 // is ListServers.
 func (a *App) listServersCached(c *ServerListCache) ([]ServerRecord, error) {
-	if c == nil {
-		return a.ListServers()
+	servers, problems, err := a.listServerRecordsCached(c)
+	if err != nil {
+		return nil, err
 	}
+	warnUnreadableServerRecords(problems)
+	return servers, nil
+}
+
+// listServerRecordsCached is ListServerRecords served through a cache: the
+// readable records, and the ones that could not be read, for the caller to
+// show (a dashboard cannot have a warning written over it on stderr). With a
+// nil cache it is ListServerRecords.
+func (a *App) listServerRecordsCached(c *ServerListCache) ([]ServerRecord, []UnreadableServerRecord, error) {
+	if c == nil {
+		return a.ListServerRecords()
+	}
+	servers, problems, err := a.listServerRecordsCachedLocked(c)
+	if err == nil {
+		a.stampLegacyEnrollSecrets(legacyEnrollNames(servers))
+	}
+	return servers, problems, err
+}
+
+func (a *App) listServerRecordsCachedLocked(c *ServerListCache) ([]ServerRecord, []UnreadableServerRecord, error) {
 	// Same locking as ListServers: no in-process writer can replace a file
 	// between the directory listing and the reads.
 	a.serverMu.RLock()
@@ -68,9 +91,9 @@ func (a *App) listServersCached(c *ServerListCache) ([]ServerRecord, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return nil, fmt.Errorf("read servers directory: %w", err)
+		return nil, nil, fmt.Errorf("read servers directory: %w", err)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -120,8 +143,22 @@ func (a *App) listServersCached(c *ServerListCache) ([]ServerRecord, error) {
 	slices.SortFunc(servers, func(a, b ServerRecord) int {
 		return strings.Compare(a.Name, b.Name)
 	})
-	warnUnreadableServerRecords(problems)
-	return servers, nil
+	return servers, problems, nil
+}
+
+// unreadableServerInfos is problems as a dashboard snapshot carries them.
+func unreadableServerInfos(problems []UnreadableServerRecord) []UnreadableServerInfo {
+	if len(problems) == 0 {
+		return nil
+	}
+	out := make([]UnreadableServerInfo, 0, len(problems))
+	for _, problem := range problems {
+		out = append(out, UnreadableServerInfo{
+			Name:  safetext.Terminal(problem.Name, false),
+			Error: boundServerRecordError(problem.Error(), false),
+		})
+	}
+	return out
 }
 
 // cloneServerRecord copies the slices of a record so a cached record is never

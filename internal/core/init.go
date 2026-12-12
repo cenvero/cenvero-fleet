@@ -33,6 +33,14 @@ func Initialize(opts InitOptions) (InitResult, error) {
 	if opts.ConfigDir == "" {
 		opts.ConfigDir = DefaultConfigDir("")
 	}
+	// Every path written into config.toml is built from the config dir, so a
+	// relative or "~/..." dir (typed at the custom-path prompt, or the default
+	// when HOME is unset) is made absolute first.
+	configDir, err := AbsConfigDir(opts.ConfigDir)
+	if err != nil {
+		return InitResult{}, err
+	}
+	opts.ConfigDir = configDir
 	if opts.Alias == "" {
 		opts.Alias = "fleet"
 	}
@@ -319,6 +327,11 @@ func RunInitInteractive(in io.Reader, out io.Writer, executablePath string) (Ini
 		if err != nil {
 			return InitResult{}, err
 		}
+	}
+	// A relative or "~/..." answer is resolved now, so everything after this
+	// (and config.toml) uses the directory the operator meant.
+	if configDir, err = AbsConfigDir(configDir); err != nil {
+		return InitResult{}, err
 	}
 
 	alias := "fleet"

@@ -4,9 +4,13 @@
 package core
 
 import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/cenvero/fleet/internal/logs"
 	"github.com/cenvero/fleet/internal/store"
@@ -83,6 +87,16 @@ func shiftDatabaseToTarget(configDir string, cfg Config, target store.DatabaseCo
 	cfg.Database = store.WithDefaults(cfg.Database, configDir)
 	target = store.WithDefaults(target, configDir)
 
+	// The shift replaces the target's contents. Settings that differ as text
+	// can still name the database in use (the same Postgres database with
+	// another password or sslmode, a DSN in another form, an SQLite path
+	// through a symlink), and replacing it would first delete what is to be
+	// copied. So the two are compared by what they hold, before anything is
+	// written to the target.
+	if err := refuseSameDatabase(cfg.Database, target); err != nil {
+		return DatabaseShiftResult{}, err
+	}
+
 	stateEntries, err := migrateStateWorkload(cfg.Database, target, store.WorkloadState)
 	if err != nil {
 		return DatabaseShiftResult{}, fmt.Errorf("migrate state workload: %w", err)
@@ -101,8 +115,12 @@ func shiftDatabaseToTarget(configDir string, cfg Config, target store.DatabaseCo
 	}
 
 	previous := cfg.Database.Backend
-	cfg.Database = target
-	if err := SaveConfig(ConfigPath(configDir), cfg); err != nil {
+	// Only the database section is written, into config.toml as it is now
+	// (see ModifyConfig): the copy loaded before the migration may be stale.
+	if _, err := ModifyConfig(configDir, func(disk *Config) error {
+		disk.Database = target
+		return nil
+	}); err != nil {
 		return DatabaseShiftResult{}, fmt.Errorf("save shifted database config: %w", err)
 	}
 
@@ -169,9 +187,15 @@ func migrateStateWorkload(sourceCfg, targetCfg store.DatabaseConfig, workload st
 	}
 	defer target.Close()
 
-	entries, err := source.ListStateEntries()
+	all, err := source.ListStateEntries()
 	if err != nil {
 		return 0, err
+	}
+	entries := all[:0:0]
+	for _, entry := range all {
+		if !strings.HasPrefix(entry.Key, shiftProbePrefix) {
+			entries = append(entries, entry)
+		}
 	}
 	if err := target.ReplaceStateEntries(entries); err != nil {
 		return 0, err
@@ -200,6 +224,75 @@ func migrateEventWorkload(sourceCfg, targetCfg store.DatabaseConfig) (int, error
 		return 0, err
 	}
 	return len(entries), nil
+}
+
+// shiftProbePrefix names the state keys refuseSameDatabase writes. They are
+// never copied by a shift.
+const shiftProbePrefix = "fleet.shift-probe."
+
+// errSameDatabase refuses a shift whose target is the database in use.
+var errSameDatabase = errors.New("the target database is the one fleet uses now (the settings differ only in how they name it); nothing was changed")
+
+// refuseSameDatabase fails with errSameDatabase when target names a database
+// source already uses. For each state-like workload it writes a random value
+// under a probe key through the source and looks for it through the target;
+// SQLite files are also compared as files, which covers the events database.
+func refuseSameDatabase(source, target store.DatabaseConfig) error {
+	if source.Backend == store.BackendSQLite && target.Backend == store.BackendSQLite {
+		for _, pair := range [][2]string{
+			{source.SQLite.StatePath, target.SQLite.StatePath},
+			{source.SQLite.MetricsPath, target.SQLite.MetricsPath},
+			{source.SQLite.EventsPath, target.SQLite.EventsPath},
+		} {
+			if sameExistingFile(pair[0], pair[1]) {
+				return errSameDatabase
+			}
+		}
+	}
+	for _, workload := range []store.Workload{store.WorkloadState, store.WorkloadMetrics} {
+		same, err := sameStateDatabase(source, target, workload)
+		if err != nil {
+			return fmt.Errorf("compare the source and target databases: %w", err)
+		}
+		if same {
+			return errSameDatabase
+		}
+	}
+	return nil
+}
+
+func sameExistingFile(a, b string) bool {
+	ai, aerr := os.Stat(a)
+	bi, berr := os.Stat(b)
+	return aerr == nil && berr == nil && os.SameFile(ai, bi)
+}
+
+// sameStateDatabase reports whether the source's and target's stores for a
+// state-like workload are one database.
+func sameStateDatabase(sourceCfg, targetCfg store.DatabaseConfig, workload store.Workload) (bool, error) {
+	source, err := store.Open(sourceCfg, workload)
+	if err != nil {
+		return false, err
+	}
+	defer source.Close()
+	target, err := store.Open(targetCfg, workload)
+	if err != nil {
+		return false, err
+	}
+	defer target.Close()
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		return false, err
+	}
+	token := hex.EncodeToString(raw)
+	key := shiftProbePrefix + token
+	if err := source.PutState(key, token); err != nil {
+		return false, err
+	}
+	// The store has no delete; an emptied probe is skipped by every shift.
+	defer func() { _ = source.PutState(key, "") }()
+	value, err := target.GetState(key)
+	return err == nil && value == token, nil
 }
 
 func equivalentDatabaseConfig(a, b store.DatabaseConfig) bool {

@@ -12,9 +12,11 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -244,10 +246,16 @@ func (a *App) UpdateChannel(channel string) error {
 	if channel != "stable" && channel != "beta" {
 		return fmt.Errorf("unknown update channel %q (want stable or beta)", channel)
 	}
-	a.Config.Updates.Channel = channel
-	if err := SaveConfig(ConfigPath(a.ConfigDir), a.Config); err != nil {
+	// Only the channel is written, into config.toml as it is now: saving this
+	// App's whole copy could undo a key migration or any other change made
+	// since it was opened (see ModifyConfig).
+	if _, err := ModifyConfig(a.ConfigDir, func(cfg *Config) error {
+		cfg.Updates.Channel = channel
+		return nil
+	}); err != nil {
 		return err
 	}
+	a.Config.Updates.Channel = channel
 	return a.AuditLog.Append(logs.AuditEntry{
 		Action:   "update.channel",
 		Target:   channel,
@@ -417,7 +425,90 @@ func decodeServerFile(path string) (ServerRecord, error) {
 	if _, err := toml.Decode(string(data), &server); err != nil {
 		return ServerRecord{}, err
 	}
+	expireLegacyEnrollSecret(&server, time.Now())
 	return server, nil
+}
+
+// legacyEnrollSecret reports whether the record holds a pending enrollment
+// token minted before tokens carried their own expiry (see
+// GenerateEnrollSecretTTL).
+func legacyEnrollSecret(server ServerRecord) bool {
+	if server.EnrollSecret == "" {
+		return false
+	}
+	_, embedded := EnrollSecretExpiry(server.EnrollSecret)
+	return !embedded
+}
+
+// expireLegacyEnrollSecret drops a pending token without an expiry of its own
+// once the expiry stamped on its record (see stampEnrollSecretExpiry) has
+// passed: every reader, the reverse listener among them, then sees no pending
+// token, and the agent needs a new one from `fleet server enroll-token`.
+func expireLegacyEnrollSecret(server *ServerRecord, now time.Time) {
+	if legacyEnrollSecret(*server) && !server.EnrollSecretExpires.IsZero() && !now.Before(server.EnrollSecretExpires) {
+		server.EnrollSecret = ""
+	}
+}
+
+// stampEnrollSecretExpiry records on a server record when its pending
+// enrollment token expires: the expiry a token carries, or, for a token
+// minted before tokens carried one, DefaultEnrollSecretTTL from the first
+// time this release writes the record. A record without a token has none.
+func stampEnrollSecretExpiry(server *ServerRecord, now time.Time) {
+	switch {
+	case server.EnrollSecret == "":
+		server.EnrollSecretExpires = time.Time{}
+	case !legacyEnrollSecret(*server):
+		expires, _ := EnrollSecretExpiry(server.EnrollSecret)
+		server.EnrollSecretExpires = expires.UTC()
+	case server.EnrollSecretExpires.IsZero():
+		server.EnrollSecretExpires = now.Add(DefaultEnrollSecretTTL).UTC().Truncate(time.Second)
+	}
+}
+
+// needsEnrollSecretStamp reports whether a record read from disk still holds
+// a token from before tokens expired, with no expiry stamped yet.
+func needsEnrollSecretStamp(server ServerRecord) bool {
+	return legacyEnrollSecret(server) && server.EnrollSecretExpires.IsZero()
+}
+
+// stampLegacyEnrollSecrets gives each named record's token without an expiry
+// one (see stampEnrollSecretExpiry), so tokens minted before tokens expired
+// stop working DefaultEnrollSecretTTL after the first read by this release
+// instead of never. Best effort, and never waits: when another fleet process
+// holds the records lock the stamp is left to a later read.
+func (a *App) stampLegacyEnrollSecrets(names []string) {
+	if len(names) == 0 {
+		return
+	}
+	_, _ = tryAdvisoryFileLockOnce(a.serverRecordsLockPath(), func() error {
+		for _, name := range names {
+			current, err := a.readServerRecord(name)
+			if err != nil || !needsEnrollSecretStamp(current) {
+				continue
+			}
+			_ = a.saveServerLocked(current, false)
+		}
+		return nil
+	})
+}
+
+// tryAdvisoryFileLockOnce runs fn under the advisory lock at path if it can
+// be taken right now, and reports whether fn ran.
+func tryAdvisoryFileLockOnce(path string, fn func() error) (bool, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return false, err
+	}
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600) // #nosec G304 -- fixed lock file inside the controller's own config dir
+	if err != nil {
+		return false, err
+	}
+	defer file.Close()
+	acquired, err := tryAdvisoryFileLock(file)
+	if err != nil || !acquired {
+		return false, err
+	}
+	return true, fn()
 }
 
 // serverRecordWarnings receives one warning per unreadable server record per
@@ -479,6 +570,14 @@ func (a *App) ListServersStrict() ([]ServerRecord, error) {
 // the records it could not read. A record removed while the listing runs is
 // neither.
 func (a *App) ListServerRecords() ([]ServerRecord, []UnreadableServerRecord, error) {
+	servers, problems, err := a.listServerRecords()
+	if err == nil {
+		a.stampLegacyEnrollSecrets(legacyEnrollNames(servers))
+	}
+	return servers, problems, err
+}
+
+func (a *App) listServerRecords() ([]ServerRecord, []UnreadableServerRecord, error) {
 	// Hold the lock for the entire operation — ReadDir + all file reads —
 	// so a concurrent SaveServer/RemoveServer in this process cannot delete
 	// or replace a file between the directory listing and the reads.
@@ -520,14 +619,23 @@ func (a *App) ListServerRecords() ([]ServerRecord, []UnreadableServerRecord, err
 	return servers, problems, nil
 }
 
+// legacyEnrollNames lists the records that still need an enrollment-token
+// expiry stamped (see stampLegacyEnrollSecrets).
+func legacyEnrollNames(servers []ServerRecord) []string {
+	var names []string
+	for _, server := range servers {
+		if needsEnrollSecretStamp(server) {
+			names = append(names, server.Name)
+		}
+	}
+	return names
+}
+
 func (a *App) GetServer(name string) (ServerRecord, error) {
 	if err := validateSafeName(name); err != nil {
 		return ServerRecord{}, fmt.Errorf("server %q not found — server names are letters, digits, hyphens, underscores and dots", name)
 	}
-	path := filepath.Join(a.ConfigDir, "servers", name+".toml")
-	a.serverMu.RLock()
-	server, err := decodeServerFile(path)
-	a.serverMu.RUnlock()
+	server, err := a.readServerRecord(name)
 	if err != nil {
 		if os.IsNotExist(err) {
 			if suggestion := a.suggestServer(name); suggestion != "" {
@@ -537,7 +645,18 @@ func (a *App) GetServer(name string) (ServerRecord, error) {
 		}
 		return ServerRecord{}, &ServerRecordDecodeError{Name: name, Err: err}
 	}
+	if needsEnrollSecretStamp(server) {
+		a.stampLegacyEnrollSecrets([]string{name})
+	}
 	return server, nil
+}
+
+// readServerRecord decodes one record (a safe name) as it is on disk now.
+func (a *App) readServerRecord(name string) (ServerRecord, error) {
+	path := filepath.Join(a.ConfigDir, "servers", name+".toml")
+	a.serverMu.RLock()
+	defer a.serverMu.RUnlock()
+	return decodeServerFile(path)
 }
 
 // suggestServer returns the closest matching server name using simple edit distance.
@@ -600,14 +719,113 @@ func min3(a, b, c int) int {
 	return c
 }
 
+// SaveServer writes a server record, ordered against every other record
+// writer and removal by the records lock (across fleet processes).
+//
+// A record read from disk (one with UpdatedAt set) is saved only while the
+// server still exists: saving a copy of a server removed since would bring it
+// back (ErrServerRemoved). It is refused as well when another command has
+// since re-pointed the server, that is, changed where or as whom it is
+// reached, or its pending enrollment token, which saving the older copy would
+// undo (ErrServerRecordConflict); the caller reads the record again. Other
+// fields of the copy are written as they are, so callers that hold a copy
+// across other work should prefer UpdateServer, which changes the record as
+// it is on disk.
+//
+// The address, user and port of a record read from disk are checked as
+// AddServer checks them when the caller changed them. A record without
+// UpdatedAt is written as given, creating it if needed: AddServer is the way
+// to add a server, and Import checks every record it writes.
 func (a *App) SaveServer(server ServerRecord) error {
+	if err := validateSafeName(server.Name); err != nil {
+		return fmt.Errorf("server name: %w", err)
+	}
+	return withAdvisoryFileLock(a.serverRecordsLockPath(), func() error {
+		return a.saveServerLocked(server, server.UpdatedAt.IsZero())
+	})
+}
+
+// ErrServerRemoved reports a save of a server record that was removed after
+// the caller read it.
+var ErrServerRemoved = errors.New("the server was removed")
+
+// ErrServerRecordConflict reports a save of a server record that another
+// fleet command re-pointed after the caller read it.
+var ErrServerRecordConflict = errors.New("the server record was changed by another fleet command since it was read; read it again and retry")
+
+// errServerGone is returned by updateExistingServer when the record was
+// removed before the update could be applied.
+var errServerGone = ErrServerRemoved
+
+// saveServerLocked is SaveServer for a caller that holds the records lock.
+// mayCreate allows writing a record that does not exist.
+func (a *App) saveServerLocked(server ServerRecord, mayCreate bool) error {
+	disk, err := a.readServerRecord(server.Name)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		if !mayCreate {
+			return fmt.Errorf("save server %s: %w", server.Name, ErrServerRemoved)
+		}
+	case err != nil:
+		// The record on disk cannot be read; the caller's copy replaces it.
+	case !server.UpdatedAt.IsZero():
+		if disk.UpdatedAt.After(server.UpdatedAt) && serverRepointed(disk, server) {
+			return fmt.Errorf("save server %s: %w", server.Name, ErrServerRecordConflict)
+		}
+		if err := validateServerTarget(server, &disk); err != nil {
+			return err
+		}
+	}
 	server.UpdatedAt = time.Now().UTC()
 	return a.writeServerFile(server)
 }
 
-// errServerGone is returned by updateExistingServer when the record was
-// removed before the update could be applied.
-var errServerGone = errors.New("the server was removed")
+// serverRepointed reports whether two copies of a record differ in where or
+// as whom the server is reached, or in its pending enrollment token.
+func serverRepointed(x, y ServerRecord) bool {
+	return x.Mode != y.Mode || x.Address != y.Address || x.Port != y.Port || x.User != y.User ||
+		x.KeyPath != y.KeyPath || x.EnrollSecret != y.EnrollSecret
+}
+
+// validateServerTarget checks the address, user and port of a record as
+// AddServer does: all of them for a new record (previous nil), otherwise
+// only those that differ from previous, so a record stored by an older
+// release keeps saving.
+func validateServerTarget(server ServerRecord, previous *ServerRecord) error {
+	if previous == nil || server.Address != previous.Address {
+		if err := validateServerAddress(server.Address); err != nil {
+			return err
+		}
+	}
+	if previous == nil || server.User != previous.User {
+		if err := validateServerUser(server.User); err != nil {
+			return err
+		}
+	}
+	if (previous == nil || server.Port != previous.Port) && (server.Port < 0 || server.Port > 65535) {
+		return fmt.Errorf("invalid agent port %d: must be 1-65535", server.Port)
+	}
+	return nil
+}
+
+// UpdateServer applies mutate to the server's record as it is on disk now
+// and saves it, under the records lock: nothing changed since the caller's
+// last read is undone, and a server removed meanwhile is not brought back
+// (ErrServerRemoved). An error from mutate saves nothing and is returned.
+func (a *App) UpdateServer(name string, mutate func(*ServerRecord) error) error {
+	var mutateErr error
+	err := a.updateExistingServer(name, func(server *ServerRecord) bool {
+		mutateErr = mutate(server)
+		return mutateErr == nil
+	})
+	if mutateErr != nil {
+		return mutateErr
+	}
+	if errors.Is(err, ErrServerRemoved) {
+		return fmt.Errorf("server %q: %w", name, ErrServerRemoved)
+	}
+	return err
+}
 
 // serverRecordsLockPath orders background record updates against a removal,
 // across fleet processes (a daemon polling while the CLI removes a server).
@@ -626,18 +844,17 @@ func (a *App) updateExistingServer(name string, mutate func(*ServerRecord) bool)
 		return err
 	}
 	return withAdvisoryFileLock(a.serverRecordsLockPath(), func() error {
-		path := filepath.Join(a.ConfigDir, "servers", name+".toml")
-		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		current, err := a.readServerRecord(name)
+		if errors.Is(err, os.ErrNotExist) {
 			return errServerGone
 		}
-		current, err := a.GetServer(name)
 		if err != nil {
-			return err
+			return &ServerRecordDecodeError{Name: name, Err: err}
 		}
-		if !mutate(&current) {
+		if !mutate(&current) && !needsEnrollSecretStamp(current) {
 			return nil
 		}
-		return a.SaveServer(current)
+		return a.saveServerLocked(current, false)
 	})
 }
 
@@ -709,6 +926,7 @@ func (a *App) writeServerFile(server ServerRecord) error {
 	}
 	dir := filepath.Join(a.ConfigDir, "servers")
 	path := filepath.Join(dir, server.Name+".toml")
+	stampEnrollSecretExpiry(&server, time.Now())
 	a.serverMu.Lock()
 	defer a.serverMu.Unlock()
 	// Atomic write: temp file → Chmod 0o600 → encode → close → rename.
@@ -744,6 +962,7 @@ func (a *App) writeServerFile(server ServerRecord) error {
 func (a *App) writeNewServerFile(server ServerRecord) error {
 	dir := filepath.Join(a.ConfigDir, "servers")
 	path := filepath.Join(dir, server.Name+".toml")
+	stampEnrollSecretExpiry(&server, time.Now())
 	a.serverMu.Lock()
 	defer a.serverMu.Unlock()
 
@@ -889,6 +1108,7 @@ func (a *App) RemoveServerWithOptions(name string, opts RemoveOptions) error {
 		_ = transport.RemoveKnownHost(a.Config.Crypto.KnownHostsPath, addr)
 	}
 	_ = os.Remove(filepath.Join(a.ConfigDir, "keys", "agents", name+".pub"))
+	forgetErr := a.forgetRemovedServer(name)
 
 	details := "agent_managed=false"
 	if server.Agent.Managed {
@@ -898,12 +1118,74 @@ func (a *App) RemoveServerWithOptions(name string, opts RemoveOptions) error {
 			details = "agent_managed=true teardown=ok"
 		}
 	}
-	return errors.Join(teardownAuditErr, a.AuditLog.Append(logs.AuditEntry{
+	return errors.Join(teardownAuditErr, forgetErr, a.AuditLog.Append(logs.AuditEntry{
 		Action:   "server.remove",
 		Target:   name,
 		Operator: a.operator(),
 		Details:  details,
 	}))
+}
+
+// forgetRemovedServer drops what the controller keeps about a server beyond
+// its record, once the record is gone, so a server added later under the
+// same name starts clean: its alerts, tags and edit history, its presence
+// (online/offline debounce) and metrics-replay budget state, and the
+// daemon's live reverse session. The record and the agent's pinned key are
+// removed first: an agent the daemon disconnects then cannot get back in,
+// and the daemon's disconnect handling finds no record to write to. Only
+// failing to close a live reverse session is reported; the rest is best
+// effort.
+func (a *App) forgetRemovedServer(name string) error {
+	disconnectErr := a.disconnectRemovedReverseSession(name)
+	if a.Alerts != nil {
+		if list, err := a.Alerts.ListFiltered(name, ""); err == nil {
+			for _, alert := range list {
+				if alert.Server == name {
+					_ = a.Alerts.Delete(alert.ID)
+				}
+			}
+		}
+	}
+	tags := NewTagStore(a.ConfigDir)
+	if current := tags.GetTags(name); len(current) > 0 {
+		clear := make(map[string]string, len(current))
+		for key := range current {
+			clear[key] = ""
+		}
+		_ = tags.SetTags(name, clear)
+	}
+	_ = os.RemoveAll(filepath.Join(a.editHistory().dir, hashName(name)))
+	// The state store has no delete: an empty value reads as "nothing stored"
+	// for both keys.
+	presenceFallback.Delete(a.ConfigDir + "\x00" + name)
+	for _, kv := range []struct {
+		db  *store.Store
+		key string
+	}{{a.StateDB, presenceStateKey(name)}, {a.MetricsDB, replayBudgetKey(name)}} {
+		if kv.db == nil {
+			continue
+		}
+		if value, err := kv.db.GetState(kv.key); err == nil && value != "" {
+			_ = kv.db.PutState(kv.key, "")
+		}
+	}
+	return disconnectErr
+}
+
+// disconnectRemovedReverseSession asks the daemon to close the reverse
+// session it holds under a removed server's name. Without it, the removed
+// host's agent stays connected (keepalives keep it up) and a server added
+// again under that name is served by it until it disconnects. No daemon, or
+// no session for the name, is the normal case.
+func (a *App) disconnectRemovedReverseSession(name string) error {
+	if a.ReverseDisconnect == nil && !daemonLockHeld(a.ConfigDir) {
+		return nil
+	}
+	err := a.reverseDisconnect(name)
+	if err == nil || strings.Contains(err.Error(), "is not connected") || strings.Contains(err.Error(), "daemon is not running") {
+		return nil
+	}
+	return fmt.Errorf("server %s was removed, but the daemon could not close the reverse session it still holds for that name (%w); restart the daemon (`fleet stop`, then `fleet start`) before adding a server named %s again", name, err, name)
 }
 
 // removeUnreadableServer deletes a server record that exists but cannot be
@@ -916,12 +1198,13 @@ func (a *App) removeUnreadableServer(name string) error {
 		return fmt.Errorf("remove server %s: %w", name, err)
 	}
 	_ = os.Remove(filepath.Join(a.ConfigDir, "keys", "agents", name+".pub"))
-	return a.AuditLog.Append(logs.AuditEntry{
+	forgetErr := a.forgetRemovedServer(name)
+	return errors.Join(forgetErr, a.AuditLog.Append(logs.AuditEntry{
 		Action:   "server.remove",
 		Target:   name,
 		Operator: a.operator(),
 		Details:  "record_unreadable=true force=true (agent state unknown)",
-	})
+	}))
 }
 
 // teardownAgentWithPassword is like TeardownAgent but accepts an optional
@@ -966,6 +1249,16 @@ func (a *App) ProbeAgent(ctx context.Context, name string) (proto.HelloPayload, 
 }
 
 func (a *App) ReconnectServer(name string, acceptNewHostKey bool) error {
+	return a.ReconnectServerExpecting(name, acceptNewHostKey, "")
+}
+
+// ReconnectServerExpecting is ReconnectServer for an operator who verified the
+// server's host key out of band: with acceptNewHostKey, a changed host key is
+// re-pinned only when its SHA256 fingerprint is expectedFingerprint (empty
+// accepts whatever key the server presents, as ReconnectServer does). The
+// audit entry records what happened to the host key: known, pinned (first
+// contact) or replaced.
+func (a *App) ReconnectServerExpecting(name string, acceptNewHostKey bool, expectedFingerprint string) error {
 	server, err := a.GetServer(name)
 	if err != nil {
 		return err
@@ -990,7 +1283,10 @@ func (a *App) ReconnectServer(name string, acceptNewHostKey bool) error {
 			Details:  fmt.Sprintf("reachable=true host_key=%s payload=%s", info.HostKeyFingerprint, string(payload)),
 		})
 	}
-	session, hello, err := a.openDirectSession(server, acceptNewHostKey)
+	session, hello, err := a.openDirectSessionDial(context.Background(), server, a.serverPrivateKeyPath(server), a.serverFallbackKeyPaths(server), directDialOptions{
+		acceptNewHostKey: acceptNewHostKey,
+		expectedHostKey:  strings.TrimSpace(expectedFingerprint),
+	})
 	if err != nil {
 		return err
 	}
@@ -1008,17 +1304,27 @@ func (a *App) ReconnectServer(name string, acceptNewHostKey bool) error {
 		Action:   "server.reconnect",
 		Target:   name,
 		Operator: a.operator(),
-		Details:  fmt.Sprintf("reachable=true host_key=%s payload=%s", session.HostKeyFingerprint, string(payload)),
+		Details:  fmt.Sprintf("reachable=true host_key=%s host_key_outcome=%s payload=%s", session.HostKeyFingerprint, hostKeyOutcome(session), string(payload)),
 	})
 }
 
+// hostKeyOutcome is what the dial did with the server's host key, for audit
+// entries: known, pinned or replaced.
+func hostKeyOutcome(session *transport.Session) string {
+	if session == nil || session.HostKeyOutcome == "" {
+		return "unknown"
+	}
+	return session.HostKeyOutcome
+}
+
 func (a *App) SetServerMode(name string, mode transport.Mode) error {
-	server, err := a.GetServer(name)
-	if err != nil {
+	if _, err := a.GetServer(name); err != nil {
 		return err
 	}
-	server.Mode = mode
-	if err := a.SaveServer(server); err != nil {
+	if err := a.UpdateServer(name, func(server *ServerRecord) error {
+		server.Mode = mode
+		return nil
+	}); err != nil {
 		return err
 	}
 	return a.AuditLog.Append(logs.AuditEntry{
@@ -1030,29 +1336,26 @@ func (a *App) SetServerMode(name string, mode transport.Mode) error {
 }
 
 func (a *App) AddService(serverName, serviceName, logPath string, critical bool) error {
-	server, err := a.GetServer(serverName)
-	if err != nil {
+	if _, err := a.GetServer(serverName); err != nil {
 		return err
 	}
-	updated := false
-	for i := range server.Services {
-		if server.Services[i].Name == serviceName {
-			server.Services[i].LogPath = logPath
-			server.Services[i].Critical = critical
-			server.Services[i].LastAction = "registered"
-			updated = true
-			break
+	if err := a.UpdateServer(serverName, func(server *ServerRecord) error {
+		for i := range server.Services {
+			if server.Services[i].Name == serviceName {
+				server.Services[i].LogPath = logPath
+				server.Services[i].Critical = critical
+				server.Services[i].LastAction = "registered"
+				return nil
+			}
 		}
-	}
-	if !updated {
 		server.Services = append(server.Services, ServiceRecord{
 			Name:       serviceName,
 			LogPath:    logPath,
 			Critical:   critical,
 			LastAction: "registered",
 		})
-	}
-	if err := a.SaveServer(server); err != nil {
+		return nil
+	}); err != nil {
 		return err
 	}
 	return a.AuditLog.Append(logs.AuditEntry{
@@ -1257,7 +1560,16 @@ func (a *App) SetPortGuarded(serverName string, port int, open bool, opts Firewa
 	}
 	if !open {
 		if err := a.firewallGate(server, "port.close", fmt.Sprintf("close port %d", port), opts, func(link AgentLink) *AgentLockoutError {
-			return portCloseLockout(link, port)
+			if refusal := portCloseLockout(link, port); refusal != nil || link.reverse() {
+				return refusal
+			}
+			// Behind port forwarding the server's firewall sees the port the
+			// agent listens on there, not the record's: closing that one
+			// locks fleet out just the same.
+			if host := a.hostAgentLink(link); host.Port != link.Port {
+				return portCloseLockout(host, port)
+			}
+			return nil
 		}); err != nil {
 			return err
 		}
@@ -1411,11 +1723,21 @@ func (a *App) AddFirewallRuleGuarded(serverName, rule string, opts FirewallGuard
 	if err := a.firewallGate(server, "firewall.rule.add", fmt.Sprintf("add firewall rule %q", rule), opts, func(link AgentLink) *AgentLockoutError {
 		impact, why := classifyFirewallRule(rule, link.Port)
 		var st *firewallGuardState
-		if impact == ruleBlocksBroadly {
+		if impact == ruleBlocksBroadly || (impact == ruleBlocksOther && !link.reverse()) {
 			read := a.ufwGuardState(link)
 			st = &read
 		}
-		return ruleLockout(link, rule, impact, why, st, FixPortOpenCommand(link.Server, link.Port))
+		// Behind port forwarding the agent listens on another port than the
+		// record's, and that is the one the server's firewall filters: a rule
+		// blocking it blocks the agent, and the fix opens that port.
+		guarded := link
+		if st != nil && st.recordPort != 0 && !link.reverse() {
+			guarded.Port = st.agentPort
+			if impact == ruleBlocksOther {
+				impact, why = classifyFirewallRule(rule, guarded.Port)
+			}
+		}
+		return ruleLockout(guarded, rule, impact, why, st, FixPortOpenCommand(link.Server, guarded.Port))
 	}); err != nil {
 		return err
 	}
@@ -1536,6 +1858,17 @@ func (a *App) FirewallExec(serverName string) FirewallExec {
 	}
 }
 
+// hostAgentLink is link with the port the agent listens on as the server sees
+// it, which port forwarding can make differ from the record's (see
+// hostAgentPort). When that cannot be read it is link unchanged.
+func (a *App) hostAgentLink(link AgentLink) AgentLink {
+	st := a.ufwGuardState(link)
+	if st.recordPort != 0 && st.agentPort > 0 {
+		link.Port = st.agentPort
+	}
+	return link
+}
+
 // ufwGuardState reads, without changing anything, the ufw state the agent's
 // firewall manager drives. The firewall RPC's status shows no rules while ufw
 // is inactive, so this uses the fw engine's read-only probe over shell.exec.
@@ -1572,15 +1905,76 @@ func (a *App) ExecCommandContext(ctx context.Context, serverName, command string
 // arbitrary values safely, so the call is refused. Errors name variables only,
 // never values.
 func (a *App) ExecCommandEnvContext(ctx context.Context, serverName, command string, env map[string]string) (proto.ExecResult, error) {
+	result, _, err := a.ExecCommandEnvDeliveryContext(ctx, serverName, command, env)
+	return result, err
+}
+
+// ExecEnvDelivery says how ExecCommandEnvDeliveryContext passed the
+// environment variables.
+type ExecEnvDelivery string
+
+const (
+	// ExecEnvNone: there were no variables.
+	ExecEnvNone ExecEnvDelivery = ""
+	// ExecEnvProcess: the agent set them on the process (exec.env); the
+	// values were not on any command line.
+	ExecEnvProcess ExecEnvDelivery = "process-environment"
+	// ExecEnvShellExport: the agent does not support exec.env, so the values
+	// were sent as an `export NAME='value';` prefix of the command, which
+	// puts them on the agent's /bin/sh command line (visible to other users
+	// of the server in its process list while the command runs).
+	ExecEnvShellExport ExecEnvDelivery = "shell-export-prefix"
+)
+
+// ExecCommandEnvDeliveryContext is ExecCommandEnvContext and also reports how
+// the variables were delivered, so the caller can tell the operator when they
+// went on a command line. The choice follows what the agent running now
+// says it supports: when the server's record does not list exec.env (no
+// hello recorded yet, or recorded before an agent update), the agent is
+// asked first.
+func (a *App) ExecCommandEnvDeliveryContext(ctx context.Context, serverName, command string, env map[string]string) (proto.ExecResult, ExecEnvDelivery, error) {
 	server, err := a.GetServer(serverName)
 	if err != nil {
-		return proto.ExecResult{}, err
+		return proto.ExecResult{}, ExecEnvNone, err
+	}
+	if len(env) > 0 && !slices.Contains(server.Capabilities, proto.CapabilityExecEnv) {
+		a.refreshAgentCapabilities(ctx, &server)
 	}
 	payload, err := execPayloadWithEnv(server, command, env)
 	if err != nil {
-		return proto.ExecResult{}, err
+		return proto.ExecResult{}, ExecEnvNone, err
 	}
-	return a.execPayloadContext(ctx, server, payload)
+	delivery := ExecEnvNone
+	switch {
+	case len(env) == 0:
+	case payload.Env != nil:
+		delivery = ExecEnvProcess
+	default:
+		delivery = ExecEnvShellExport
+	}
+	result, err := a.execPayloadContext(ctx, server, payload)
+	return result, delivery, err
+}
+
+// refreshAgentCapabilities replaces the capabilities and OS on server (a
+// copy) with what the agent's hello says now. On any failure the copy keeps
+// what the record says.
+func (a *App) refreshAgentCapabilities(ctx context.Context, server *ServerRecord) {
+	resp, err := a.callRPCContext(ctx, *server, proto.Envelope{
+		Action:  "hello",
+		Payload: map[string]any{"controller_id": a.Config.InstanceID},
+	})
+	if err != nil || resp.Error != nil {
+		return
+	}
+	hello, err := proto.DecodeHelloPayload(resp.Payload)
+	if err != nil {
+		return
+	}
+	server.Capabilities = hello.Capabilities
+	if strings.TrimSpace(hello.OS) != "" {
+		server.Observed.OS = hello.OS
+	}
 }
 
 // execPayloadWithEnv builds the shell.exec payload for command + env, choosing
@@ -1734,6 +2128,17 @@ func (a *App) ListTemplates() ([]string, error) {
 }
 
 func (a *App) Backup(outputPath string) (string, error) {
+	result, err := a.BackupDetailed(outputPath)
+	if err != nil {
+		return "", err
+	}
+	return result.OutputPath, nil
+}
+
+// BackupDetailed is Backup returning the whole result, including the SQLite
+// databases configured outside the config directory (ExternalDatabases),
+// which the operator should be told about.
+func (a *App) BackupDetailed(outputPath string) (BackupResult, error) {
 	result, err := Backup(a.ConfigDir, BackupOptions{
 		OutputPath: outputPath,
 		SQLiteStores: map[store.Workload]*store.Store{
@@ -1742,7 +2147,7 @@ func (a *App) Backup(outputPath string) (string, error) {
 		},
 	})
 	if err != nil {
-		return "", err
+		return BackupResult{}, err
 	}
 	// Best-effort: backup is already written; don't fail on audit log error.
 	_ = a.AuditLog.Append(logs.AuditEntry{
@@ -1750,16 +2155,95 @@ func (a *App) Backup(outputPath string) (string, error) {
 		Target:   result.OutputPath,
 		Operator: a.operator(),
 	})
-	return result.OutputPath, nil
+	return result, nil
 }
 
+// Export returns the controller's config and server records, as `fleet
+// config export` prints them. Secrets are left out: database DSN passwords
+// are replaced by redactedSecret and pending enrollment tokens are dropped.
+// Import keeps the importing controller's own values for both.
 func (a *App) Export() (ConfigExport, error) {
 	// An export that silently left out a server would lose it on import.
 	servers, err := a.ListServersStrict()
 	if err != nil {
 		return ConfigExport{}, err
 	}
-	return ConfigExport{Config: a.Config, Servers: servers}, nil
+	for i := range servers {
+		servers[i] = servers[i].WithoutEnrollSecret()
+		servers[i].EnrollSecretExpires = time.Time{}
+	}
+	cfg := a.Config
+	cfg.Database = redactDatabaseSecrets(cfg.Database)
+	return ConfigExport{Config: cfg, Servers: servers}, nil
+}
+
+// redactedSecret replaces a secret in exported output.
+const redactedSecret = "REDACTED"
+
+// redactDatabaseSecrets returns db with the password of every DSN redacted.
+func redactDatabaseSecrets(db store.DatabaseConfig) store.DatabaseConfig {
+	db.Postgres.DSN = redactDSN(db.Postgres.DSN)
+	db.MySQL.DSN = redactDSN(db.MySQL.DSN)
+	db.MariaDB.DSN = redactDSN(db.MariaDB.DSN)
+	return db
+}
+
+var dsnPasswordSetting = regexp.MustCompile(`(?i)\b(password|passwd|pwd)(\s*=\s*)('(?:[^'\\]|\\.)*'|[^\s;]*)`)
+
+// redactDSN replaces the password in a database DSN with redactedSecret: in a
+// URL ("postgres://user:pw@host/db"), in key=value settings ("host=h
+// password=pw"), and in the Go MySQL form ("user:pw@tcp(host)/db").
+func redactDSN(dsn string) string {
+	if dsn == "" {
+		return ""
+	}
+	if strings.Contains(dsn, "://") {
+		if u, err := url.Parse(dsn); err == nil && u.User != nil {
+			if _, has := u.User.Password(); has {
+				u.User = url.UserPassword(u.User.Username(), redactedSecret)
+			}
+			if q := u.Query(); q.Has("password") {
+				q.Set("password", redactedSecret)
+				u.RawQuery = q.Encode()
+			}
+			return u.String()
+		}
+		// Unparseable: cut the user info out by hand.
+		scheme, rest, _ := strings.Cut(dsn, "://")
+		if at := strings.LastIndex(rest, "@"); at >= 0 {
+			if colon := strings.Index(rest[:at], ":"); colon >= 0 {
+				return scheme + "://" + rest[:colon+1] + redactedSecret + rest[at:]
+			}
+		}
+		return dsn
+	}
+	if dsnPasswordSetting.MatchString(dsn) {
+		return dsnPasswordSetting.ReplaceAllString(dsn, "${1}${2}"+redactedSecret)
+	}
+	// Go MySQL driver form: [user[:password]@][net[(addr)]]/dbname[?params].
+	end := strings.LastIndex(dsn, "/")
+	if end < 0 {
+		end = len(dsn)
+	}
+	if at := strings.LastIndex(dsn[:end], "@"); at >= 0 {
+		if colon := strings.Index(dsn[:at], ":"); colon >= 0 {
+			return dsn[:colon+1] + redactedSecret + dsn[at:]
+		}
+	}
+	return dsn
+}
+
+// importDSN is the DSN an import keeps: the imported one, unless it is an
+// export's redacted copy of the DSN in use now, which is kept as it is. A
+// redacted DSN for another database cannot be used and is refused.
+func importDSN(imported, current, backend string) (string, error) {
+	if !strings.Contains(imported, redactedSecret) || redactDSN(imported) != imported {
+		return imported, nil
+	}
+	if imported == redactDSN(current) {
+		return current, nil
+	}
+	return "", fmt.Errorf("import refused: the %s DSN in the export has its password redacted and names another database than the one in use; put the full DSN in the export file, or set it after the import with `fleet database shift`", backend)
 }
 
 func (a *App) Import(export ConfigExport) error {
@@ -1775,17 +2259,53 @@ func (a *App) Import(export ConfigExport) error {
 			return fmt.Errorf("import refused: server %q appears twice", server.Name)
 		}
 		seen[server.Name] = true
-	}
-	export.Config.ConfigDir = a.ConfigDir
-	if err := SaveConfig(ConfigPath(a.ConfigDir), export.Config); err != nil {
-		return err
-	}
-	for _, server := range export.Servers {
-		if err := a.SaveServer(server); err != nil {
-			return err
+		if err := validateServerTarget(server, nil); err != nil {
+			return fmt.Errorf("import refused: server %q: %w", server.Name, err)
 		}
 	}
-	a.Config = export.Config
+	imported := export.Config
+	current := a.Config.Database
+	var err error
+	if imported.Database.Postgres.DSN, err = importDSN(imported.Database.Postgres.DSN, current.Postgres.DSN, "postgres"); err != nil {
+		return err
+	}
+	if imported.Database.MySQL.DSN, err = importDSN(imported.Database.MySQL.DSN, current.MySQL.DSN, "mysql"); err != nil {
+		return err
+	}
+	if imported.Database.MariaDB.DSN, err = importDSN(imported.Database.MariaDB.DSN, current.MariaDB.DSN, "mariadb"); err != nil {
+		return err
+	}
+	// The crypto section names this controller's own key files, which an
+	// export does not carry, and a key migration may have retired the key an
+	// older export names: importing it could put the controller on a key no
+	// agent accepts. It stays as it is on disk (see ModifyConfig).
+	saved, err := ModifyConfig(a.ConfigDir, func(disk *Config) error {
+		crypto := disk.Crypto
+		*disk = imported
+		disk.Crypto = crypto
+		disk.ConfigDir = a.ConfigDir
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if err := withAdvisoryFileLock(a.serverRecordsLockPath(), func() error {
+		for _, server := range export.Servers {
+			// An export carries no pending enrollment token; one pending
+			// here stays.
+			if existing, err := a.readServerRecord(server.Name); err == nil && server.EnrollSecret == "" {
+				server.EnrollSecret, server.EnrollSecretExpires = existing.EnrollSecret, existing.EnrollSecretExpires
+			}
+			server.UpdatedAt = time.Now().UTC()
+			if err := a.writeServerFile(server); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	a.Config = saved
 	// Best-effort: the import is already applied; don't fail on audit log error.
 	_ = a.AuditLog.Append(logs.AuditEntry{
 		Action:   "config.import",
@@ -1917,7 +2437,10 @@ func (a *App) callRPCContextRaw(ctx context.Context, server ServerRecord, env pr
 // dialing only when nothing reusable is cached.
 
 func (a *App) callDirectPooledContext(ctx context.Context, server ServerRecord, env proto.Envelope) (proto.Envelope, error) {
-	if l, ok := a.sessions.acquireContext(ctx, server.Name); ok {
+	// Only a connection made for the target the record names now: one dialled
+	// before the server was re-pointed (another address, port, user or key)
+	// is retired, not used.
+	if l, ok := a.sessions.acquireTargetContext(ctx, server); ok {
 		resendable := safeToResend(env.Action)
 		// A request that must not run twice cannot be re-sent if the pooled
 		// connection turns out to be dead, so check a connection that has
@@ -1995,7 +2518,7 @@ func (a *App) dialPooledContext(ctx context.Context, server ServerRecord) (*leas
 	defer dialMu.Unlock()
 
 	// Re-check: whoever held the lock before us has just published a connection.
-	if l, ok := a.sessions.acquireContext(ctx, server.Name); ok {
+	if l, ok := a.sessions.acquireTargetContext(ctx, server); ok {
 		return l, nil
 	}
 	// Connection setup (TCP, SSH handshake, channel open, hello) is bounded even
@@ -2012,7 +2535,7 @@ func (a *App) dialPooledContext(ctx context.Context, server ServerRecord) (*leas
 	if err != nil {
 		return nil, err
 	}
-	return a.sessions.adopt(server.Name, session), nil
+	return a.sessions.adoptTarget(server, session), nil
 }
 
 // DisconnectPooledSessions closes every reused SSH connection without shutting
@@ -2088,6 +2611,20 @@ func (a *App) openDirectSessionWithKeyContext(ctx context.Context, server Server
 }
 
 func (a *App) openDirectSessionWithKeysContext(ctx context.Context, server ServerRecord, privateKeyPath string, fallbackKeyPaths []string, acceptNewHostKey bool) (*transport.Session, proto.HelloPayload, error) {
+	return a.openDirectSessionDial(ctx, server, privateKeyPath, fallbackKeyPaths, directDialOptions{acceptNewHostKey: acceptNewHostKey})
+}
+
+// directDialOptions controls how a direct dial treats the server's host key.
+type directDialOptions struct {
+	// acceptNewHostKey re-pins a host key that differs from the pinned one.
+	acceptNewHostKey bool
+	// expectedHostKey, when set with acceptNewHostKey, is the only SHA256
+	// fingerprint a changed host key may be re-pinned to.
+	expectedHostKey string
+}
+
+func (a *App) openDirectSessionDial(ctx context.Context, server ServerRecord, privateKeyPath string, fallbackKeyPaths []string, opts directDialOptions) (*transport.Session, proto.HelloPayload, error) {
+	acceptNewHostKey := opts.acceptNewHostKey
 	if server.Mode != transport.ModeDirect {
 		a.noteServerUnreachable(server.Name, fmt.Sprintf("mode %s is not implemented yet for live direct actions", server.Mode))
 		return nil, proto.HelloPayload{}, fmt.Errorf("server %q is configured for %s mode; only direct mode is implemented right now", server.Name, server.Mode)
@@ -2109,11 +2646,25 @@ func (a *App) openDirectSessionWithKeysContext(ctx context.Context, server Serve
 		AcceptNewHostKey:     acceptNewHostKey,
 		NetworkDialContext:   a.NetworkDialContext,
 	}
+	if acceptNewHostKey {
+		connector.ExpectedHostKeyFingerprint = opts.expectedHostKey
+	}
 
 	session, err := connector.DialContext(ctx, target)
 	if err != nil {
 		a.noteServerUnreachable(server.Name, err.Error())
 		return nil, proto.HelloPayload{}, err
+	}
+
+	// A host key pinned on first contact, or replaced on the operator's
+	// say-so, changes what fleet trusts for this server: record it.
+	if outcome := session.HostKeyOutcome; outcome == "pinned" || outcome == "replaced" {
+		_ = a.AuditLog.Append(logs.AuditEntry{
+			Action:   "server.host_key." + outcome,
+			Target:   server.Name,
+			Operator: a.operator(),
+			Details:  fmt.Sprintf("address=%s port=%d host_key=%s", server.Address, server.Port, session.HostKeyFingerprint),
+		})
 	}
 
 	hello, err := session.Hello(ctx, a.Config.InstanceID)
@@ -2144,23 +2695,14 @@ func (a *App) openDirectSessionWithKeysContext(ctx context.Context, server Serve
 		return true
 	})
 
-	// Inside the daemon an out-of-date agent goes to agent auto-sync. Otherwise
-	// auto-update it only when the policy permits it: notify_only and disabled
-	// must not trigger unsolicited binary replacements from here.
-	if !a.queueConnectedAgentSync(server.Name, hello.AgentVersion) &&
-		hello.AgentVersion != "" && version.Canonical(hello.AgentVersion) != version.Canonical(version.Version) &&
-		agentSupportsUnattendedUpdateActivation(hello.OS) &&
-		a.Config.Updates.Policy == update.PolicyAutoUpdate {
-		go func() { // #nosec G118 -- policy-approved auto-update intentionally outlives the discovery RPC
-			_ = a.AuditLog.Append(logs.AuditEntry{
-				Action:   "agent.auto-update",
-				Target:   server.Name,
-				Operator: "system",
-				Details:  fmt.Sprintf("agent=%s controller=%s", hello.AgentVersion, version.Version),
-			})
-			a.applyAgentUpdate(context.Background(), server)
-		}()
-	}
+	// An older agent is updated on connect only by the daemon's agent
+	// auto-sync: once per server per AgentAutoSyncInterval, under
+	// updates.policy and the auto-sync switch (agentAutoUpdateGate), with the
+	// canary gate of a sync run. Any other process (a CLI command, a probe,
+	// a key rotation) leaves it to the daemon or the background helper's
+	// hourly sync instead of starting an unbounded update of its own that
+	// would die with the process.
+	a.queueConnectedAgentSync(server.Name, hello.AgentVersion)
 
 	return session, hello, nil
 }
@@ -2172,6 +2714,7 @@ func mergeLiveServices(tracked []ServiceRecord, live []proto.ServiceInfo) []Serv
 	}
 
 	merged := make([]ServiceRecord, 0, len(live))
+	now := time.Now().UTC()
 	for _, service := range live {
 		record := ServiceRecord{
 			Name:        service.Name,
@@ -2179,6 +2722,7 @@ func mergeLiveServices(tracked []ServiceRecord, live []proto.ServiceInfo) []Serv
 			ActiveState: service.ActiveState,
 			SubState:    service.SubState,
 			Description: service.Description,
+			ObservedAt:  now,
 		}
 		if trackedRecord, ok := lookup[service.Name]; ok {
 			record.LogPath = trackedRecord.LogPath
@@ -2191,6 +2735,7 @@ func mergeLiveServices(tracked []ServiceRecord, live []proto.ServiceInfo) []Serv
 }
 
 func upsertTrackedService(services []ServiceRecord, serviceName, action string, info proto.ServiceInfo) []ServiceRecord {
+	now := time.Now().UTC()
 	for i := range services {
 		if services[i].Name == serviceName {
 			services[i].LastAction = action
@@ -2198,6 +2743,7 @@ func upsertTrackedService(services []ServiceRecord, serviceName, action string, 
 			services[i].ActiveState = info.ActiveState
 			services[i].SubState = info.SubState
 			services[i].Description = info.Description
+			services[i].ObservedAt = now
 			return services
 		}
 	}
@@ -2208,5 +2754,6 @@ func upsertTrackedService(services []ServiceRecord, serviceName, action string, 
 		ActiveState: info.ActiveState,
 		SubState:    info.SubState,
 		Description: info.Description,
+		ObservedAt:  now,
 	})
 }

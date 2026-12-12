@@ -166,7 +166,10 @@ func (a *App) DashboardSnapshot() (DashboardSnapshot, error) {
 func (a *App) DashboardData(opts DashboardOptions) (DashboardData, error) {
 	opts = opts.withDefaults()
 
-	servers, err := a.listServersCached(opts.ServerCache)
+	// Records that cannot be read travel in the snapshot (UnreadableServers)
+	// for the dashboard to show, rather than as a warning on stderr, which
+	// would be drawn over it.
+	servers, unreadable, err := a.listServerRecordsCached(opts.ServerCache)
 	if err != nil {
 		return DashboardData{}, err
 	}
@@ -227,6 +230,7 @@ func (a *App) DashboardData(opts DashboardOptions) (DashboardData, error) {
 			Templates:         templates,
 			RollbackAvailable: rollbackAvailable(a.ConfigDir),
 			GeneratedAt:       now,
+			UnreadableServers: unreadableServerInfos(unreadable),
 		},
 		Alerts:     allAlerts,
 		AlertStats: stats,

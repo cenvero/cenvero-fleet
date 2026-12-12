@@ -372,7 +372,16 @@ func TestHelperExitsWhenItsExecutableChanges(t *testing.T) {
 	fastHelper(t)
 	configDir := newHelperTestConfig(t)
 	exe := fakeExecutable(t)
-	_, done := runHelperInBackground(t, configDir, HelperOptions{Tasks: []HelperTask{}, Executable: exe})
+	// The helper takes its lock before it records which executable it runs
+	// from; replacing the file in between would not be a change it can see.
+	// Its "started" log line comes after that, so wait for it.
+	started := &startedWriter{t: t, started: make(chan struct{})}
+	_, done := runHelperInBackground(t, configDir, HelperOptions{Tasks: []HelperTask{}, Executable: exe, Log: started})
+	select {
+	case <-started.started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the helper never logged that it started")
+	}
 
 	// An upgrade writes a new binary over (or renames one onto) the old path.
 	replacement := exe + ".new"
@@ -472,4 +481,81 @@ func TestStopHelper(t *testing.T) {
 	if stopped || err == nil || !strings.Contains(err.Error(), "refusing to signal") {
 		t.Fatalf("StopHelper on a non-helper process = %v, %v", stopped, err)
 	}
+}
+
+// FND-0468: a task error (which can quote what an agent sent) is one escaped,
+// bounded helper.log line, and helper.log is rotated by size while the helper
+// runs, not only when it is launched.
+func TestHelperLogLinesAreEscapedBoundedAndRotated(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "helper.log")
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	r := &helperRunner{log: f}
+	r.useLogFile(path, 4096)
+	forged := "refused\n2026-01-01T00:00:00Z helper: task jobs ok\x1b[2J" + strings.Repeat("x", 200000)
+	r.logf("task %s failed: %v", "jobs", errors.New(forged))
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n"); len(lines) != 1 {
+		t.Fatalf("one task error became %d log lines", len(lines))
+	}
+	if strings.Contains(string(data), "\x1b") {
+		t.Fatal("an escape sequence reached helper.log")
+	}
+	if len(data) > helperLogLineLimit+64 {
+		t.Fatalf("log line is %d bytes", len(data))
+	}
+	for i := 0; i < 200; i++ {
+		r.logf("task jobs failed: attempt %d %s", i, strings.Repeat("y", 100))
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() > 4096+helperLogLineLimit+64 {
+		t.Fatalf("helper.log grew to %d bytes; it was never rotated", info.Size())
+	}
+	if _, err := os.Stat(path + ".1"); err != nil {
+		t.Fatalf("no rotated helper.log.1: %v", err)
+	}
+}
+
+// U205 follow-up: the hourly agent sync checks updates.policy before it
+// claims the shared hourly slot, so a report-only policy never records a run.
+func TestHelperAgentSyncChecksThePolicyBeforeClaimingTheRun(t *testing.T) {
+	setControllerVersion(t, "v2.7.0")
+	t.Setenv("FLEET_AGENT_AUTOSYNC", "")
+	configDir := newHelperTestConfig(t) // updates.policy = notify-only
+	app, err := Open(configDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	if err := helperAgentSync(context.Background(), app); err != nil {
+		t.Fatalf("helperAgentSync() = %v", err)
+	}
+	if state := ReadAgentSyncState(configDir); !state.LastStartedAt.IsZero() {
+		t.Fatalf("a report-only policy claimed the hourly run at %v", state.LastStartedAt)
+	}
+}
+
+// startedWriter logs the helper's lines to the test and closes started at
+// its "started" line.
+type startedWriter struct {
+	t       *testing.T
+	once    sync.Once
+	started chan struct{}
+}
+
+func (w *startedWriter) Write(p []byte) (int, error) {
+	w.t.Log(strings.TrimRight(string(p), "\n"))
+	if strings.Contains(string(p), "helper: started") {
+		w.once.Do(func() { close(w.started) })
+	}
+	return len(p), nil
 }

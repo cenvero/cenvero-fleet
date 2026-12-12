@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cenvero/fleet/internal/safetext"
 	"github.com/cenvero/fleet/internal/version"
 )
 
@@ -65,8 +66,12 @@ const HelperCommand = "__helper"
 
 const (
 	// helperLogRotateBytes rotates helper.log to helper.log.1 when the helper
-	// is started and finds it larger than this.
+	// is started and finds it larger than this, and while it runs (see
+	// helperRunner.rotateLog).
 	helperLogRotateBytes = 5 << 20
+	// helperLogLineLimit bounds one helper.log line. Task errors quote what
+	// servers and agents sent, so a line is escaped and cut to this size.
+	helperLogLineLimit = 4 << 10
 	// helperStatusFormat is HelperStatus.Format.
 	helperStatusFormat = 1
 	// helperLaunchThrottle stops commands run in quick succession (or a
@@ -482,6 +487,13 @@ func StartHelperProcess(configDir string) error {
 	if runningAsGoTest() {
 		return errors.New("a test binary never starts the background helper")
 	}
+	// The child starts inside the config dir and is also given it as
+	// --config-dir: a relative dir would be resolved a second time from
+	// inside itself, so it must be absolute.
+	configDir, err := AbsConfigDir(configDir)
+	if err != nil {
+		return err
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("locate the fleet binary: %w", err)
@@ -498,9 +510,8 @@ func StartHelperProcess(configDir string) error {
 	if err != nil {
 		return err
 	}
-	defer logFile.Close()                              // the child holds its own descriptor
-	cmd := exec.Command(exe, HelperArgs(configDir)...) // #nosec G204 -- this binary with fixed, credential-free arguments
-	cmd.Dir = configDir
+	defer logFile.Close() // the child holds its own descriptor
+	cmd := helperCommand(exe, configDir)
 	cmd.Env = env
 	cmd.Stdin = nil
 	cmd.Stdout = logFile
@@ -513,6 +524,14 @@ func StartHelperProcess(configDir string) error {
 	// otherwise it is simply re-parented when this process exits.
 	go func() { _ = cmd.Wait() }()
 	return nil
+}
+
+// helperCommand is the helper's command line for an absolute configDir: it
+// runs inside configDir, which it is also given as --config-dir.
+func helperCommand(exe, configDir string) *exec.Cmd {
+	cmd := exec.Command(exe, HelperArgs(configDir)...) // #nosec G204 -- this binary with fixed, credential-free arguments
+	cmd.Dir = configDir
+	return cmd
 }
 
 // StopHelper asks the config dir's helper to exit (SIGTERM; on Windows the
@@ -678,6 +697,9 @@ func RunHelper(ctx context.Context, configDir string, opts HelperOptions) error 
 	}
 	if r.log == nil {
 		r.log = os.Stderr
+		if stderrIsHelperLog(configDir) {
+			r.useLogFile(HelperLogPath(configDir), helperLogRotateBytes)
+		}
 	}
 	if r.exe == "" {
 		if r.exe, err = os.Executable(); err != nil {
@@ -708,12 +730,99 @@ type helperRunner struct {
 	changed   chan struct{} // a task finished
 	persistMu sync.Mutex    // keeps snapshots reaching the file in order
 	logMu     sync.Mutex    // tasks log from their own goroutines
+
+	// logPath is the file log appends to when that is helper.log, which is
+	// then rotated by size while the helper runs; "" when log is something
+	// else (a terminal, a test's buffer). logRotateAt is the size.
+	logPath     string
+	logRotateAt int64
 }
 
-func (r *helperRunner) logf(format string, args ...any) {
+// useLogFile tells the runner that its log appends to the file at path, to be
+// kept under rotateAt bytes (helperLogRotateBytes when 0).
+func (r *helperRunner) useLogFile(path string, rotateAt int64) {
 	r.logMu.Lock()
 	defer r.logMu.Unlock()
-	fmt.Fprintf(r.log, "%s helper: "+format+"\n", append([]any{time.Now().UTC().Format(time.RFC3339)}, args...)...)
+	r.logPath, r.logRotateAt = path, rotateAt
+}
+
+// logf writes one line to the helper's log. The text is escaped (a task
+// error can quote what a server or agent sent, which must not be able to
+// start a line of its own or drive a terminal) and bounded.
+func (r *helperRunner) logf(format string, args ...any) {
+	r.logLine(fmt.Sprintf(format, args...))
+}
+
+func (r *helperRunner) logLine(text string) {
+	text = safetext.Terminal(safetext.Bound(text, 4*helperLogLineLimit), false)
+	if len(text) > helperLogLineLimit {
+		text = safetext.Bound(text, helperLogLineLimit-3) + "..."
+	}
+	r.logMu.Lock()
+	defer r.logMu.Unlock()
+	r.rotateLog()
+	fmt.Fprintf(r.log, "%s helper: %s\n", time.Now().UTC().Format(time.RFC3339), text)
+}
+
+// rotateLog keeps helper.log bounded while the helper runs. The helper's
+// stdout and stderr are the same file (inherited from its launcher), so it is
+// not renamed away from under them: it is copied to helper.log.1 and then
+// truncated, and every descriptor, opened for appending, carries on at its
+// new end. Callers hold logMu.
+func (r *helperRunner) rotateLog() {
+	if r.logPath == "" {
+		return
+	}
+	limit := r.logRotateAt
+	if limit <= 0 {
+		limit = helperLogRotateBytes
+	}
+	info, err := os.Stat(r.logPath)
+	if err != nil || info.Size() <= limit {
+		return
+	}
+	if err := copyLogFile(r.logPath, r.logPath+".1"); err != nil {
+		return
+	}
+	_ = os.Truncate(r.logPath, 0)
+}
+
+// copyLogFile replaces dst with a private copy of src.
+func copyLogFile(src, dst string) error {
+	in, err := os.Open(src) // #nosec G304 -- the helper's own log inside the config dir
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".helper-log-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := io.Copy(tmp, in); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, dst)
+}
+
+// stderrIsHelperLog reports whether this process's stderr is configDir's
+// helper.log (as StartHelperProcess sets it up).
+func stderrIsHelperLog(configDir string) bool {
+	stderr, err := os.Stderr.Stat()
+	if err != nil || !stderr.Mode().IsRegular() {
+		return false
+	}
+	logInfo, err := os.Stat(HelperLogPath(configDir))
+	return err == nil && os.SameFile(stderr, logInfo)
 }
 
 // errHelperStopped is the exit reason when the helper is asked to stop.
@@ -843,7 +952,12 @@ func (r *helperRunner) runTask(ctx context.Context, t HelperTask) {
 func (r *helperRunner) invoke(ctx context.Context, t HelperTask, now time.Time) (message string, skipped bool, err error) {
 	defer func() {
 		if p := recover(); p != nil {
-			r.logf("task %s panicked: %v\n%s", t.Name, p, debug.Stack())
+			r.logf("task %s panicked: %v", t.Name, p)
+			// The stack is this binary's own text; it keeps its lines.
+			r.logMu.Lock()
+			r.rotateLog()
+			_, _ = r.log.Write(debug.Stack())
+			r.logMu.Unlock()
 			err = fmt.Errorf("panic: %v", p)
 		}
 	}()
