@@ -519,10 +519,10 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	// says so instead of quietly reusing a stored token.
 	launchToken, launchState := "", ""
 	if code := r.URL.Query().Get("c"); code != "" {
-		// FND-0010 (U301): the token must be the one read with the outcome,
-		// under launch.mu; replace this line with
-		// `outcome, token := s.redeemLaunchCodeToken(code)` once it exists.
-		outcome, token := s.redeemLaunchCode(code), s.Token()
+		// The token is the one read together with the outcome, under
+		// launch.mu, so a reuse racing this request cannot hand out the
+		// token it just replaced (FND-0010).
+		outcome, token := s.redeemLaunchCodeToken(code)
 		switch outcome {
 		case launchRedeemed:
 			launchToken, launchState = token, "ok"
