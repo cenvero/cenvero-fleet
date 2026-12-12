@@ -257,8 +257,15 @@ func (au *activeUpload) sortedRecords(limit int) []proto.FileRangeChecksum {
 }
 
 type fileManager struct {
+	// mu guards the maps below and the finalizing flags. It is held only for
+	// map operations, never across filesystem I/O, so one slow destination
+	// cannot stall the writes, finalizes and probes of every other transfer.
 	mu     sync.Mutex
 	active map[string]*activeUpload
+	// opening holds the transfer ids whose open_write is running its I/O
+	// without mu. Meanwhile a finalize or a second open_write of the same id
+	// answers transfer_busy and the idle sweep leaves the id alone.
+	opening map[string]struct{}
 	// now is the clock (time.Now when nil); tests move it.
 	now func() time.Time
 	// sweep, while uploads are open, runs evictIdleUploads.
@@ -303,6 +310,9 @@ func (m *fileManager) evictIdleUploads() {
 	m.mu.Lock()
 	m.sweep = nil
 	for id, au := range m.active {
+		if _, opening := m.opening[id]; opening {
+			continue
+		}
 		if au.finalizing || now.Sub(time.Unix(0, au.lastUsed.Load())) < uploadIdleTTL {
 			continue
 		}
@@ -343,7 +353,7 @@ func defaultFileManager() FileManager {
 // process-wide singleton (defaultFileManager); tests use this to get isolated
 // upload state.
 func NewFileManager() FileManager {
-	return &fileManager{active: make(map[string]*activeUpload)}
+	return &fileManager{active: make(map[string]*activeUpload), opening: make(map[string]struct{})}
 }
 
 // ---- buffers ----
@@ -852,6 +862,32 @@ func randomTempID() (string, error) {
 	return hex.EncodeToString(b[:]), nil
 }
 
+// maxTempNameBytes is the longest file name the common file systems take
+// (NAME_MAX). On Windows the limit is 255 UTF-16 units, which a name of at
+// most 255 bytes never exceeds.
+const maxTempNameBytes = 255
+
+// uploadTempRel names the temp file an upload, put or copy to finalRel is
+// assembled in, beside it: <name>.fleet-<id>.part. When that would be longer
+// than a file name may be (a destination name over about 210 bytes) it is
+// .fleet-<hash>.part instead, the hash taken over the name and the id, so
+// the name stays the same for every attempt of one transfer (resume, abort,
+// probe) and differs between transfers. Both shapes contain ".fleet-" and end
+// in ".part", which is what the stale-temp sweep looks for.
+func uploadTempRel(finalRel, id string) string {
+	dir, base := filepath.Dir(finalRel), filepath.Base(finalRel)
+	name := base + ".fleet-" + id + ".part"
+	if len(name) > maxTempNameBytes {
+		sum := sha256.Sum256([]byte(base + "\x00" + id))
+		name = ".fleet-" + hex.EncodeToString(sum[:16]) + ".part"
+	}
+	return filepath.Join(dir, name)
+}
+
+// testHookOpenWriteIO, when set by a test, runs once open_write has reserved
+// its transfer id and before it touches the filesystem.
+var testHookOpenWriteIO func(transferID string)
+
 // blockedRootInfo caches the lstat of each blocked top-level directory (nil
 // when it does not exist) for the identity comparison in blockedAlias.
 var blockedRootInfo = sync.OnceValue(func() map[string]os.FileInfo {
@@ -978,26 +1014,12 @@ const stalePartMaxAge = 24 * time.Hour
 // best-effort and runs lazily when a new upload to dir begins, so orphaned temps
 // from interrupted transfers don't accumulate.
 func reapStaleParts(dir, keepName string, now time.Time) {
-	entries, err := os.ReadDir(dir)
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return
 	}
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		if name == keepName || !strings.Contains(name, ".fleet-") || !strings.HasSuffix(name, ".part") {
-			continue
-		}
-		info, err := e.Info()
-		if err != nil {
-			continue
-		}
-		if now.Sub(info.ModTime()) > stalePartMaxAge {
-			_ = os.Remove(filepath.Join(dir, name))
-		}
-	}
+	defer root.Close()
+	reapStalePartsRoot(root, ".", keepName, now)
 }
 
 // reapInterval spaces out stale-temp sweeps of one directory. Every upload
@@ -1010,6 +1032,9 @@ var (
 	reapLast = map[string]time.Time{}
 )
 
+// maxReapDirs bounds reapLast.
+const maxReapDirs = 4096
+
 // maybeReapStalePartsRoot runs reapStalePartsRoot at most once per
 // reapInterval for a directory.
 func maybeReapStalePartsRoot(root *os.Root, dirRel, keepName string, now time.Time) {
@@ -1019,11 +1044,18 @@ func maybeReapStalePartsRoot(root *os.Root, dirRel, keepName string, now time.Ti
 		reapMu.Unlock()
 		return
 	}
-	if len(reapLast) >= 4096 {
+	if len(reapLast) >= maxReapDirs {
 		for k, t := range reapLast {
 			if now.Sub(t) >= reapInterval {
 				delete(reapLast, k)
 			}
+		}
+		// Still mostly fresh: forget them all rather than scan the whole
+		// map again on every later call. The cost is at most an early
+		// sweep of a directory, and a scan now happens at most once per
+		// maxReapDirs/2 new directories.
+		if len(reapLast) > maxReapDirs/2 {
+			clear(reapLast)
 		}
 	}
 	reapLast[key] = now
@@ -1036,14 +1068,22 @@ func reapStalePartsRoot(root *os.Root, dirRel, keepName string, now time.Time) {
 	if err != nil {
 		return
 	}
-	var stale []string
+	type staleTemp struct {
+		name string
+		info os.FileInfo
+	}
+	var stale []staleTemp
 	err = readDirBatches(dir, func(entry fs.DirEntry) error {
 		name := entry.Name()
-		if entry.IsDir() || name == keepName || !strings.Contains(name, ".fleet-") || !strings.HasSuffix(name, ".part") {
+		if !entry.Type().IsRegular() || name == keepName || !strings.Contains(name, ".fleet-") || !strings.HasSuffix(name, ".part") {
 			return nil
 		}
-		if info, err := entry.Info(); err == nil && now.Sub(info.ModTime()) > stalePartMaxAge {
-			stale = append(stale, name)
+		// Only a temp the agent itself could have left: a regular file it
+		// owns, with no second name. Anyone can create a file with such a
+		// name (and set its mtime) in a shared directory; the agent must not
+		// delete it for them.
+		if info, err := entry.Info(); err == nil && exclusivelyOwned(info) && now.Sub(info.ModTime()) > stalePartMaxAge {
+			stale = append(stale, staleTemp{name: name, info: info})
 		}
 		return nil
 	})
@@ -1051,8 +1091,8 @@ func reapStalePartsRoot(root *os.Root, dirRel, keepName string, now time.Time) {
 	if err != nil {
 		return
 	}
-	for _, name := range stale {
-		_ = root.Remove(filepath.Join(dirRel, name))
+	for _, s := range stale {
+		removeIfSame(root, filepath.Join(dirRel, s.name), s.info)
 	}
 }
 
@@ -1395,7 +1435,10 @@ const (
 	maxTreeReplyBytes = 10 * 1024 * 1024
 )
 
-func (m *fileManager) Tree(_ context.Context, p proto.FileTreePayload) (proto.FileTreeResult, error) {
+func (m *fileManager) Tree(ctx context.Context, p proto.FileTreePayload) (proto.FileTreeResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	real, rerr := validateTransferPath(p.Path)
 	if rerr != nil {
 		return proto.FileTreeResult{}, rerr
@@ -1427,6 +1470,9 @@ func (m *fileManager) Tree(_ context.Context, p proto.FileTreePayload) (proto.Fi
 	budget := maxTreeReplyBytes
 	stack := []dirItem{{rel: rel, abs: real}}
 	for len(stack) > 0 {
+		if err := ctx.Err(); err != nil {
+			return proto.FileTreeResult{}, canceledError(err)
+		}
 		item := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		if testHookBeforeTreeOpen != nil {
@@ -1437,6 +1483,20 @@ func (m *fileManager) Tree(_ context.Context, p proto.FileTreePayload) (proto.Fi
 		// another directory, after it was listed is refused, not opened or
 		// walked.
 		dir, _, err := openNonBlocking(root, item.rel, item.info, true)
+		if err != nil && item.info != nil {
+			switch {
+			case errors.Is(err, fs.ErrNotExist):
+				// Removed since its parent was listed: nothing below it
+				// to report.
+				continue
+			case errors.Is(err, fs.ErrPermission):
+				// One unreadable subdirectory must not fail the whole
+				// walk, nor be reported as empty (sync would take that
+				// as "delete everything in it"). Truncated sends the
+				// controller to per-directory listing, which reports it.
+				return truncated()
+			}
+		}
 		if err != nil {
 			return proto.FileTreeResult{}, &RPCError{Code: "list_failed", Message: err.Error()}
 		}
@@ -1464,6 +1524,9 @@ func (m *fileManager) Tree(_ context.Context, p proto.FileTreePayload) (proto.Fi
 			name := entry.Name()
 			abs := filepath.Join(item.abs, name)
 			info, err := entry.Info() // lstat semantics: never follows a symlink
+			if errors.Is(err, fs.ErrNotExist) {
+				continue // removed since the directory was read
+			}
 			if err != nil {
 				return proto.FileTreeResult{}, &RPCError{Code: "list_failed", Message: err.Error()}
 			}
@@ -1477,9 +1540,13 @@ func (m *fileManager) Tree(_ context.Context, p proto.FileTreePayload) (proto.Fi
 					return truncated()
 				}
 				// Descending must honour exactly what a file.list of this
-				// directory would: pseudo filesystems stay off limits.
-				if rerr := checkBlockedTransferPath(abs); rerr != nil {
-					return proto.FileTreeResult{}, rerr
+				// directory would: pseudo filesystems stay off limits. The
+				// walk is not failed for it (a tree of / meets /dev), and
+				// the directory is not reported as empty either: Truncated
+				// sends the controller to per-directory listing, where
+				// file.list gives its usual answer for it.
+				if checkBlockedTransferPath(abs) != nil {
+					return truncated()
 				}
 				subdirs = append(subdirs, dirItem{rel: filepath.Join(item.rel, name), abs: abs, depth: item.depth + 1, info: info})
 			}
@@ -1534,13 +1601,18 @@ type pooledFileReader interface {
 // handleFileRead serves file.read, recycling the chunk buffer after the reply
 // is on the wire. Other FileManager implementations are served unchanged.
 func handleFileRead(encode func(proto.Envelope) error, request proto.Envelope, fm FileManager) {
+	handleFileReadContext(context.Background(), encode, request, fm)
+}
+
+// handleFileReadContext is handleFileRead with the request's context.
+func handleFileReadContext(ctx context.Context, encode func(proto.Envelope) error, request proto.Envelope, fm FileManager) {
 	pr, ok := fm.(pooledFileReader)
 	if !ok {
-		handleFileRPC(encode, request, fm.Read)
+		handleFileRPCContext(ctx, encode, request, fm.Read)
 		return
 	}
 	release := noRelease
-	handleFileRPC(encode, request, func(ctx context.Context, p proto.FileReadPayload) (proto.FileReadResult, error) {
+	handleFileRPCContext(ctx, encode, request, func(ctx context.Context, p proto.FileReadPayload) (proto.FileReadResult, error) {
 		res, rel, err := pr.readPooled(ctx, p)
 		release = rel
 		return res, err
@@ -1668,7 +1740,7 @@ func openUploadSidecar(root *os.Root, finalRel, tempRel string) (*os.File, strin
 	if err != nil {
 		return nil, "", nil, &RPCError{Code: "internal_error", Message: err.Error()}
 	}
-	fresh := finalRel + ".fleet-" + id + ".part"
+	fresh := uploadTempRel(finalRel, id)
 	if filepath.Dir(fresh) != filepath.Dir(finalRel) {
 		return nil, "", nil, invalidTransferID()
 	}
@@ -1721,8 +1793,16 @@ func installTemp(root *os.Root, tempRel, finalRel string, info os.FileInfo) *RPC
 		}
 		return &RPCError{Code: "temp_replaced", Message: "upload temp file was replaced while it was being installed"}
 	}
+	// The data was synced before the rename; sync the directory too, so a
+	// crash right after a reported success cannot bring the old file (or no
+	// file) back, as file.edit already guarantees.
+	syncInstalledDir(root, finalRel)
 	return nil
 }
+
+// syncInstalledDir flushes the directory entry an install renamed. A variable
+// so a test can see it run.
+var syncInstalledDir = syncParentDir
 
 // uploadMode is the mode an upload or put installs its file with. Mode 0 is
 // "not given" (0644) unless the controller says it was given (ModeSet): a
@@ -1746,15 +1826,40 @@ func (m *fileManager) OpenWrite(_ context.Context, p proto.FileOpenWritePayload)
 		return proto.FileOpenWriteResult{}, rerr
 	}
 
+	// Reserve the transfer id under mu, then do every filesystem step without
+	// it: holding mu across the I/O (and across the wait for an upload's own
+	// lock below) stalled every other transfer on the agent.
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if existing, ok := m.active[p.TransferID]; ok {
+	if _, busy := m.opening[p.TransferID]; busy {
+		m.mu.Unlock()
+		return proto.FileOpenWriteResult{}, transferBusy()
+	}
+	existing := m.active[p.TransferID]
+	if existing != nil {
 		if existing.finalizing {
+			m.mu.Unlock()
 			return proto.FileOpenWriteResult{}, transferBusy()
 		}
 		if existing.finalPath != real || existing.totalSize != p.TotalSize {
+			m.mu.Unlock()
 			return proto.FileOpenWriteResult{}, &RPCError{Code: "transfer_conflict", Message: "transfer_id is already bound to a different destination or size"}
 		}
+	}
+	if m.opening == nil {
+		m.opening = make(map[string]struct{})
+	}
+	m.opening[p.TransferID] = struct{}{}
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		delete(m.opening, p.TransferID)
+		m.mu.Unlock()
+	}()
+	if testHookOpenWriteIO != nil {
+		testHookOpenWriteIO(p.TransferID)
+	}
+
+	if existing != nil {
 		if info, ok := existing.intact(); ok {
 			existing.touch(m.clock())
 			return proto.FileOpenWriteResult{TempPath: existing.tempPath, ResumeOffset: info.Size(), Chunks: existing.sortedRecords(maxReportedChunks)}, nil
@@ -1763,18 +1868,24 @@ func (m *fileManager) OpenWrite(_ context.Context, p proto.FileOpenWritePayload)
 		// last attempt; it could never be installed. Forget it (without
 		// touching whatever now has its name) and start afresh.
 		existing.mu.Lock()
-		existing.done = true
-		_ = existing.f.Close()
-		_ = existing.root.Close()
+		if !existing.done {
+			existing.done = true
+			_ = existing.f.Close()
+			_ = existing.root.Close()
+		}
 		existing.mu.Unlock()
-		delete(m.active, p.TransferID)
+		m.mu.Lock()
+		if m.active[p.TransferID] == existing {
+			delete(m.active, p.TransferID)
+		}
+		m.mu.Unlock()
 	}
 
 	root, finalRel, rerr := openTransferParent(real)
 	if rerr != nil {
 		return proto.FileOpenWriteResult{}, rerr
 	}
-	tempRel := finalRel + ".fleet-" + p.TransferID + ".part"
+	tempRel := uploadTempRel(finalRel, p.TransferID)
 	if filepath.Dir(tempRel) != filepath.Dir(finalRel) || !validTransferID(p.TransferID) {
 		_ = root.Close()
 		return proto.FileOpenWriteResult{}, invalidTransferID()
@@ -1800,8 +1911,13 @@ func (m *fileManager) OpenWrite(_ context.Context, p proto.FileOpenWritePayload)
 		totalSize: p.TotalSize, mode: uploadMode(p.Mode, p.ModeSet),
 	}
 	au.touch(m.clock())
+	// No other open_write of this id can have registered one meanwhile (it
+	// answered transfer_busy), and finalize, abort and the sweep only ever
+	// remove entries.
+	m.mu.Lock()
 	m.active[p.TransferID] = au
 	m.scheduleSweepLocked()
+	m.mu.Unlock()
 	return proto.FileOpenWriteResult{TempPath: temp, ResumeOffset: info.Size()}, nil
 }
 
@@ -1903,7 +2019,17 @@ func (m *fileManager) Finalize(_ context.Context, p proto.FileFinalizePayload) (
 	if rerr != nil {
 		return proto.FileFinalizeResult{}, rerr
 	}
+	if !p.Abort && p.ChunkDigest == "" && p.WholeSHA256 == "" {
+		// Chunks may be written without a checksum, so without one of these
+		// nothing would vouch for a single byte of the file. Refused before
+		// the upload is claimed: a retry with a digest can still install it.
+		return proto.FileFinalizeResult{}, &RPCError{Code: "checksum_required", Message: "finalize needs whole_sha256 or chunk_digest"}
+	}
 	m.mu.Lock()
+	if _, busy := m.opening[p.TransferID]; busy {
+		m.mu.Unlock()
+		return proto.FileFinalizeResult{}, transferBusy()
+	}
 	au, ok := m.active[p.TransferID]
 	if !ok {
 		m.mu.Unlock()
@@ -2025,7 +2151,7 @@ func (m *fileManager) abortInactive(real, transferID string) (proto.FileFinalize
 		return proto.FileFinalizeResult{}, rerr
 	}
 	defer root.Close()
-	tempRel := finalRel + ".fleet-" + transferID + ".part"
+	tempRel := uploadTempRel(finalRel, transferID)
 	if filepath.Dir(tempRel) != filepath.Dir(finalRel) {
 		return proto.FileFinalizeResult{}, invalidTransferID()
 	}
@@ -2053,7 +2179,7 @@ func (m *fileManager) Probe(_ context.Context, p proto.FileProbePayload) (proto.
 	defer root.Close()
 	var au *activeUpload
 	if p.TransferID != "" {
-		tempRel := rel + ".fleet-" + p.TransferID + ".part"
+		tempRel := uploadTempRel(rel, p.TransferID)
 		if filepath.Dir(tempRel) != filepath.Dir(rel) {
 			return proto.FileProbeResult{}, invalidTransferID()
 		}
@@ -2221,7 +2347,7 @@ func writeAtomically(root *os.Root, finalRel string, mode os.FileMode, fill func
 	if err != nil {
 		return 0, &RPCError{Code: "internal_error", Message: err.Error()}
 	}
-	tempRel := finalRel + ".fleet-" + id + ".part"
+	tempRel := uploadTempRel(finalRel, id)
 	if filepath.Dir(tempRel) != filepath.Dir(finalRel) {
 		return 0, invalidTransferID()
 	}
@@ -2274,7 +2400,10 @@ func writeAtomically(root *os.Root, finalRel string, mode os.FileMode, fill func
 // Copy duplicates a regular file on this host without the bytes leaving it.
 // The source is resolved like a read (symlinks followed, sandbox enforced); the
 // destination is written like an upload.
-func (m *fileManager) Copy(_ context.Context, p proto.FileCopyPayload) (proto.FileFinalizeResult, error) {
+func (m *fileManager) Copy(ctx context.Context, p proto.FileCopyPayload) (proto.FileFinalizeResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	src, rerr := validateTransferPath(p.From)
 	if rerr != nil {
 		return proto.FileFinalizeResult{}, rerr
@@ -2311,13 +2440,18 @@ func (m *fileManager) Copy(_ context.Context, p proto.FileCopyPayload) (proto.Fi
 	want := srcInfo.Size()
 	h := sha256.New()
 	size, rerr := writeAtomically(dstRoot, dstRel, mode, func(f *os.File) (int64, error) {
-		bufp := ioBufPool.Get().(*[]byte)
-		defer ioBufPool.Put(bufp)
 		// Copy exactly the size seen at open: a file that shrinks underneath
 		// us is an error, one that grows is copied as it was.
-		n, err := io.CopyBuffer(io.MultiWriter(f, h), io.NewSectionReader(in, 0, want), *bufp)
+		n, err := copySparse(ctx, f, in, want, h)
 		if err == nil && n != want {
-			err = &RPCError{Code: "source_changed", Message: fmt.Sprintf("source shrank during copy: copied %d of %d bytes", n, want)}
+			err = sourceShrank(n, want)
+		}
+		if err == nil {
+			// A hole read back as zeros once the file shrank: the size
+			// tells.
+			if st, serr := in.Stat(); serr == nil && st.Size() < want {
+				err = sourceShrank(st.Size(), want)
+			}
 		}
 		return n, err
 	})
@@ -2325,6 +2459,120 @@ func (m *fileManager) Copy(_ context.Context, p proto.FileCopyPayload) (proto.Fi
 		return proto.FileFinalizeResult{}, rerr
 	}
 	return proto.FileFinalizeResult{Path: dst, Size: size, SHA256: hex.EncodeToString(h.Sum(nil))}, nil
+}
+
+func sourceShrank(n, want int64) *RPCError {
+	return &RPCError{Code: "source_changed", Message: fmt.Sprintf("source shrank during copy: copied %d of %d bytes", n, want)}
+}
+
+func canceledError(err error) *RPCError {
+	return &RPCError{Code: "canceled", Message: err.Error()}
+}
+
+// seekData and seekHole are the lseek whence values (SEEK_DATA, SEEK_HOLE)
+// that find a file's data and holes, on the platforms that have them; 0
+// elsewhere. The numbers differ between Linux/FreeBSD and Darwin.
+var seekData, seekHole = func() (int, int) {
+	switch runtime.GOOS {
+	case "linux", "android", "freebsd":
+		return 3, 4
+	case "darwin", "ios":
+		return 4, 3
+	}
+	return 0, 0
+}()
+
+// zeroBlock is what a hole reads as, hashed in its place.
+var zeroBlock [64 << 10]byte
+
+// copySparse copies the first size bytes of src to the same offsets of dst
+// and hashes them into h. Where the platform can find holes, a hole of src is
+// skipped instead of written, so a sparse file stays sparse (and does not
+// fill the disk); it is still hashed as the zeros it reads as. Without hole
+// support, or once a seek fails, the rest is copied byte for byte. It
+// returns how many bytes it covered, fewer than size when src turned out
+// shorter, and stops with a canceled error once ctx is done.
+func copySparse(ctx context.Context, dst, src *os.File, size int64, h io.Writer) (int64, error) {
+	bufp := ioBufPool.Get().(*[]byte)
+	defer ioBufPool.Put(bufp)
+	sparse := seekData != 0
+	var off int64
+	for off < size {
+		end := size
+		if sparse {
+			data, err := src.Seek(off, seekData)
+			if errors.Is(err, syscall.ENXIO) {
+				data = size // nothing but a hole is left
+			} else if err != nil || data < off {
+				sparse, data = false, off
+			}
+			data = min(data, size)
+			if err := hashZeros(ctx, h, data-off); err != nil {
+				return off, err
+			}
+			off = data
+			if off >= size {
+				break
+			}
+			if sparse {
+				if hole, err := src.Seek(off, seekHole); err == nil && hole > off {
+					end = min(hole, size)
+				} else {
+					sparse = false
+				}
+			}
+		}
+		n, err := copyRange(ctx, dst, src, off, end-off, h, *bufp)
+		off += n
+		if err != nil || off < end {
+			return off, err // off < end: the source is shorter than it was
+		}
+	}
+	// A trailing hole was never written; the size still has to be right.
+	if err := dst.Truncate(size); err != nil {
+		return off, err
+	}
+	return off, nil
+}
+
+// copyRange copies n bytes at off from src to the same offset of dst, hashing
+// them into h. It returns fewer than n bytes, and no error, at the end of src.
+func copyRange(ctx context.Context, dst *os.File, src io.ReaderAt, off, n int64, h io.Writer, buf []byte) (int64, error) {
+	r := io.NewSectionReader(src, off, n)
+	w := io.MultiWriter(io.NewOffsetWriter(dst, off), h)
+	var done int64
+	for done < n {
+		if err := ctx.Err(); err != nil {
+			return done, canceledError(err)
+		}
+		k, err := io.ReadFull(r, buf[:min(int64(len(buf)), n-done)])
+		if k > 0 {
+			if _, werr := w.Write(buf[:k]); werr != nil {
+				return done, werr
+			}
+			done += int64(k)
+		}
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return done, nil
+		}
+		if err != nil {
+			return done, err
+		}
+	}
+	return done, nil
+}
+
+// hashZeros writes n zero bytes to h.
+func hashZeros(ctx context.Context, h io.Writer, n int64) error {
+	for n > 0 {
+		if err := ctx.Err(); err != nil {
+			return canceledError(err)
+		}
+		k := min(n, int64(len(zeroBlock)))
+		_, _ = h.Write(zeroBlock[:k])
+		n -= k
+	}
+	return nil
 }
 
 func (m *fileManager) Mkdir(_ context.Context, p proto.FileMkdirPayload) (proto.FileOpResult, error) {

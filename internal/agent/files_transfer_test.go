@@ -27,6 +27,21 @@ func sumHex(b []byte) string {
 	return hex.EncodeToString(s[:])
 }
 
+// recvWithin receives from ch, failing the test if nothing arrives within d,
+// so a regression fails instead of hanging the package until go test's
+// timeout.
+func recvWithin[T any](t *testing.T, ch <-chan T, d time.Duration, what string) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(d):
+		t.Fatalf("%s did not finish within %s", what, d)
+		var zero T
+		return zero
+	}
+}
+
 func rpcCode(err error) string {
 	if rerr, ok := err.(*RPCError); ok {
 		return rerr.Code
@@ -329,12 +344,21 @@ func TestOpenWriteDuringFinalizeIsBusy(t *testing.T) {
 		_, err := m.Finalize(ctx, proto.FileFinalizePayload{TransferID: id, Path: dest, TotalSize: int64(len(data)), WholeSHA256: sumHex(data)})
 		finalized <- err
 	}()
-	for {
+	for deadline := time.Now().Add(10 * time.Second); ; {
 		m.mu.Lock()
 		claimed := au.finalizing
 		m.mu.Unlock()
 		if claimed {
 			break
+		}
+		if time.Now().After(deadline) {
+			au.mu.RUnlock()
+			select {
+			case err := <-finalized:
+				t.Fatalf("Finalize returned (err = %v) without claiming the upload", err)
+			case <-time.After(10 * time.Second):
+			}
+			t.Fatal("Finalize never claimed the upload")
 		}
 		runtime.Gosched()
 	}
@@ -343,7 +367,7 @@ func TestOpenWriteDuringFinalizeIsBusy(t *testing.T) {
 		t.Fatalf("OpenWrite during finalize error = %v, want transfer_busy", err)
 	}
 	au.mu.RUnlock()
-	if err := <-finalized; err != nil {
+	if err := recvWithin(t, finalized, 10*time.Second, "Finalize"); err != nil {
 		t.Fatalf("Finalize: %v", err)
 	}
 	// Once finished, the same transfer can be uploaded again from scratch.
@@ -674,7 +698,13 @@ func TestOverlappingWritesKeepRecordsConsistent(t *testing.T) {
 
 	aDone := make(chan error, 1)
 	go func() { aDone <- writeChunk(t, m, id, dest, 0, []byte("AAAAAAAA")) }()
-	<-aWrote
+	select {
+	case <-aWrote:
+	case err := <-aDone:
+		t.Fatalf("write A returned (err = %v) without reaching the hook", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("write A never reached the hook after its WriteAt")
+	}
 	bDone := make(chan error, 1)
 	go func() { bDone <- writeChunk(t, m, id, dest, 4, []byte("BBBBBBBB")) }() // overlaps A at 4..8
 	select {
@@ -685,10 +715,10 @@ func TestOverlappingWritesKeepRecordsConsistent(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 	close(releaseA)
-	if err := <-aDone; err != nil {
+	if err := recvWithin(t, aDone, 10*time.Second, "write A"); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-bDone; err != nil {
+	if err := recvWithin(t, bDone, 10*time.Second, "write B"); err != nil {
 		t.Fatal(err)
 	}
 	assertRecordsMatchDisk(t, au)

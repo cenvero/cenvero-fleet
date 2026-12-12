@@ -63,8 +63,12 @@ func TestFileManagerUploadRoundTrip(t *testing.T) {
 
 	content := []byte("hello world, this is a chunked upload test payload")
 	transferID := "tid-roundtrip"
-	if _, err := m.OpenWrite(ctx, proto.FileOpenWritePayload{Path: dest, TotalSize: int64(len(content)), TransferID: transferID}); err != nil {
+	ow, err := m.OpenWrite(ctx, proto.FileOpenWritePayload{Path: dest, TotalSize: int64(len(content)), TransferID: transferID})
+	if err != nil {
 		t.Fatalf("OpenWrite: %v", err)
+	}
+	if _, err := os.Stat(ow.TempPath); err != nil {
+		t.Fatalf("temp file %s should exist while the upload is open: %v", ow.TempPath, err)
 	}
 	// Two out-of-order chunks to exercise WriteAt offsets.
 	split := 20
@@ -87,8 +91,13 @@ func TestFileManagerUploadRoundTrip(t *testing.T) {
 	if string(got) != string(content) {
 		t.Fatalf("content mismatch: %q", got)
 	}
-	if _, err := os.Stat(dest + ".fleetpart"); !os.IsNotExist(err) {
-		t.Fatalf("temp file should be gone after finalize")
+	// The temp is <name>.fleet-<id>.part; nothing of that shape (nor the
+	// path open_write reported) may be left beside the installed file.
+	if _, err := os.Lstat(ow.TempPath); !os.IsNotExist(err) {
+		t.Fatalf("temp file %s should be gone after finalize: %v", ow.TempPath, err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "*.fleet-*.part")); len(left) != 0 {
+		t.Fatalf("temp files left after finalize: %v", left)
 	}
 }
 
@@ -273,18 +282,39 @@ func TestFileManagerWriteFinalizeConcurrent(t *testing.T) {
 		}
 		sum := sha256.Sum256(data)
 		var wg sync.WaitGroup
+		var writeErr, finalErr error
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			_, _ = m.Write(ctx, proto.FileWritePayload{TransferID: "t", Path: dest, Offset: 0, Data: data, SHA256: hex.EncodeToString(sum[:])})
+			_, writeErr = m.Write(ctx, proto.FileWritePayload{TransferID: "t", Path: dest, Offset: 0, Data: data, SHA256: hex.EncodeToString(sum[:])})
 		}()
 		go func() {
 			defer wg.Done()
 			whole := sha256.Sum256(data)
-			_, _ = m.Finalize(ctx, proto.FileFinalizePayload{TransferID: "t", Path: dest, TotalSize: int64(len(data)), WholeSHA256: hex.EncodeToString(whole[:])})
+			_, finalErr = m.Finalize(ctx, proto.FileFinalizePayload{TransferID: "t", Path: dest, TotalSize: int64(len(data)), WholeSHA256: hex.EncodeToString(whole[:])})
 		}()
 		wg.Wait()
-		_ = iter
+		// A write that loses the race is refused as finalized (or unknown,
+		// once the finalize is done); it never reaches a closed file, which
+		// would show as write_failed.
+		if writeErr != nil {
+			if code := rpcCode(writeErr); code != "upload_finalized" && code != "unknown_transfer" {
+				t.Fatalf("iteration %d: Write error = %v, want success, upload_finalized or unknown_transfer", iter, writeErr)
+			}
+		}
+		// The finalize succeeds exactly when the write landed first; the
+		// file it installs is then the data.
+		switch {
+		case writeErr == nil && finalErr != nil:
+			t.Fatalf("iteration %d: the write landed but Finalize failed: %v", iter, finalErr)
+		case writeErr != nil && rpcCode(finalErr) != "size_mismatch":
+			t.Fatalf("iteration %d: the write was refused but Finalize = %v, want size_mismatch", iter, finalErr)
+		case finalErr == nil:
+			got, err := os.ReadFile(dest)
+			if err != nil || string(got) != string(data) {
+				t.Fatalf("iteration %d: installed %q, %v; want %q", iter, got, err, data)
+			}
+		}
 	}
 }
 
