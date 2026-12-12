@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -67,6 +68,11 @@ const (
 	termIdleTimeout = 15 * time.Minute
 	// termReapInterval is how often idle sessions are looked for.
 	termReapInterval = 30 * time.Second
+	// termStopDelay is how long a session's `fleet ssh` has to end after it is
+	// asked to stop (SIGTERM) before it is killed. It uses that time to tell
+	// the agent to end the remote shell, so the shell does not wait out the
+	// reconnect grace (`fleet ssh` gives the agent at most 1s to answer).
+	termStopDelay = 2 * time.Second
 )
 
 // termPTY is the controller-side end of a session's pseudo-terminal.
@@ -361,13 +367,21 @@ func (s *Server) handleTermOpen(w http.ResponseWriter, r *http.Request) {
 		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	// Every way a session ends (Close, the idle reaper, the UI shutting down)
+	// cancels ctx. `fleet ssh` takes SIGTERM as the operator leaving and ends
+	// the remote shell; a SIGKILL would look to the agent like a dropped
+	// connection and leave the shell running for the reconnect grace. os/exec
+	// kills the child if it is still there termStopDelay later.
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
 			return nil
 		}
-		return cmd.Process.Kill()
+		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			return cmd.Process.Kill()
+		}
+		return nil
 	}
-	cmd.WaitDelay = 2 * time.Second
+	cmd.WaitDelay = termStopDelay
 	pty, err := startTermPTY(cmd, cols, rows)
 	if err != nil {
 		cancel()

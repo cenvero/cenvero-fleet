@@ -117,8 +117,9 @@ func serveShell(channel ssh.Channel, requests <-chan *ssh.Request, sessionID, sh
 
 			// Interactive shell — use the persistent session store.
 			// If a session already exists (e.g. after a network drop), attach to it.
-			// If not, create a new one. The session survives disconnects for up to
-			// sessionIdleTimeout (10 min) before the shell is sent SIGHUP.
+			// If not, create a new one. The session survives a dropped connection
+			// for the reconnect grace (sessionIdleTimeout, 10 min, by default)
+			// before the shell is sent SIGHUP; an end-session request ends it at once.
 			replyReq(req, true)
 			runPersistentShell(channel, requests, shellPath, env, cols, rows, sessionID, grace)
 			return
@@ -212,28 +213,15 @@ func runPersistentShell(channel ssh.Channel, requests <-chan *ssh.Request, shell
 		}
 		_ = pts.Close()
 
-		s := &persistentSession{
+		// getOrCreate starts the goroutines that read its output and reap it.
+		return &persistentSession{
 			ptm:    ptm,
 			cmd:    cmd,
 			replay: &replayBuffer{},
 			done:   make(chan struct{}),
 			exited: make(chan struct{}),
 			grace:  grace,
-		}
-		// Reap the process once it exits (keeps the PTY output loop from
-		// leaking) and keep its exit code for the exit-status reply.
-		go func() {
-			code := 0
-			if err := cmd.Wait(); err != nil {
-				code = -1
-				if exitErr, ok := err.(*exec.ExitError); ok {
-					code = exitErr.ExitCode()
-				}
-			}
-			s.exitCode = code
-			close(s.exited)
-		}()
-		return s, nil
+		}, nil
 	})
 	if err != nil {
 		sendExitStatus(channel, 1)
@@ -242,42 +230,66 @@ func runPersistentShell(channel ssh.Channel, requests <-chan *ssh.Request, shell
 
 	_ = isNew // both paths use the same attach flow
 
-	// Wire the channel to the (new or existing) session.
-	// detached is closed when the channel's input goroutine exits (network drop
-	// or clean disconnect). Using the returned signal avoids a second competing
-	// reader on the same channel — which would steal bytes including Ctrl+C.
-	detached, err := session.attach(channel, cols, rows, globalStore, sessionID)
-	if err != nil {
-		sendExitStatus(channel, 1)
-		return
-	}
+	// Wire the channel to the (new or existing) session. A channel still
+	// attached to it (a connection the agent has not yet seen drop) is
+	// replaced. The attachment's gone channel closes when this channel's input
+	// ends (network drop or clean disconnect) or a newer channel replaces it.
+	// Using it avoids a second competing reader on the same channel — which
+	// would steal bytes including Ctrl+C.
+	attachment := session.attach(channel, cols, rows, globalStore, sessionID)
+	defer attachment.end()
 
-	// Handle window-change requests while this channel is connected.
+	// Handle channel requests while this channel is connected.
 	// This reads from `requests`, not from `channel`, so no race.
 	go func() {
 		for req := range requests {
-			if req.Type == "window-change" {
+			ok := false
+			switch req.Type {
+			case "window-change":
 				var p windowChangePayload
-				if err := ssh.Unmarshal(req.Payload, &p); err == nil {
-					_ = pty.Setsize(session.ptm, ptyWinsize(p.Rows, p.Columns))
+				if err := ssh.Unmarshal(req.Payload, &p); err == nil && session.isActive(attachment) {
+					session.resize(p.Rows, p.Columns)
+					ok = true
 				}
+			case "signal":
+				var p signalPayload
+				ok = ssh.Unmarshal(req.Payload, &p) == nil && session.isActive(attachment) && session.signalShell(p.Signal)
+			case endSessionRequest:
+				// The client is leaving on purpose: end the shell now rather
+				// than keeping it for a reconnect that will not come.
+				ok = session.isActive(attachment) && globalStore.kill(sessionID)
 			}
-			if req.WantReply {
-				_ = req.Reply(true, nil)
-			}
+			// Anything else is refused rather than acknowledged and ignored.
+			replyReq(req, ok)
 		}
 	}()
 
-	// Block until the shell exits or the channel disconnects.
+	// Block until the session ends or the channel disconnects.
 	select {
 	case <-session.done:
-		// Shell exited (user typed exit / process died): report its status.
+		// The shell exited (user typed exit / process died) or the session was
+		// ended: send the last output, then report the shell's status.
+		attachment.flush()
 		sendExitStatus(channel, session.exitStatus(shellExitStatusWait))
 		_ = channel.CloseWrite()
-	case <-detached:
-		// Channel closed — network drop or deliberate disconnect.
-		// Shell keeps running; idle timer started inside detach().
+	case <-attachment.gone:
+		// Channel closed — network drop or deliberate disconnect — or
+		// replaced by a newer one. The shell keeps running; the idle timer is
+		// started inside detach().
 	}
+}
+
+// endSessionRequest is the channel request a client sends when the operator
+// ends a session on purpose (closes the web terminal, or `fleet ssh` exits on
+// a signal). The agent then ends the shell at once instead of keeping it for
+// the reconnect grace. An agent that predates it ignores it, and the session
+// then waits out the grace as a dropped one does. The same name is defined in
+// internal/core/sshclient.go.
+const endSessionRequest = "fleet-end-session"
+
+// signalPayload is the RFC 4254 §6.9 "signal" channel request.
+type signalPayload struct {
+	Signal string
 }
 
 // runWithPTY allocates a PTY pair, starts the shell with the slave as its
@@ -319,18 +331,23 @@ func runWithPTY(channel ssh.Channel, requests <-chan *ssh.Request, cmd *exec.Cmd
 	}
 	_ = pts.Close() // parent closes slave after fork — shell holds its own ref
 
-	// Handle window-change requests while the shell is running.
+	// Handle window-change and signal requests while the shell is running.
 	go func() {
 		for req := range requests {
-			if req.Type == "window-change" {
+			ok := false
+			switch req.Type {
+			case "window-change":
 				var p windowChangePayload
 				if err := ssh.Unmarshal(req.Payload, &p); err == nil {
 					_ = pty.Setsize(ptm, ptyWinsize(p.Rows, p.Columns))
+					ok = true
 				}
+			case "signal":
+				var p signalPayload
+				ok = ssh.Unmarshal(req.Payload, &p) == nil && signalProcess(cmd.Process, p.Signal)
 			}
-			if req.WantReply {
-				_ = req.Reply(true, nil)
-			}
+			// Anything else is refused rather than acknowledged and ignored.
+			replyReq(req, ok)
 		}
 	}()
 

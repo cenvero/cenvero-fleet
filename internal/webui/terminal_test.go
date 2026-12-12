@@ -15,8 +15,10 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -30,6 +32,18 @@ import (
 func TestTermHelperProcess(t *testing.T) {
 	if os.Getenv("FLEET_TERM_HELPER") != "1" {
 		return
+	}
+	switch os.Getenv("FLEET_TERM_HELPER_SIGTERM") {
+	case "exit":
+		// As `fleet ssh` does: SIGTERM means "end the session", cleanly.
+		sigs := make(chan os.Signal, 1)
+		signal.Notify(sigs, syscall.SIGTERM)
+		go func() {
+			<-sigs
+			os.Exit(5)
+		}()
+	case "ignore":
+		signal.Ignore(syscall.SIGTERM)
 	}
 	fmt.Printf("ready on %s (tty=%v)\r\n", os.Args[len(os.Args)-1], term.IsTerminal(int(os.Stdin.Fd())))
 	sc := bufio.NewScanner(os.Stdin)
@@ -375,5 +389,54 @@ func TestTerminalStreamLimit(t *testing.T) {
 	res.Body.Close()
 	if res.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("stream %d: status %d, want 429", maxTermStreams+1, res.StatusCode)
+	}
+}
+
+// setTermHelperSIGTERM makes the terminal's child handle SIGTERM as mode says
+// ("exit": exit 5, as `fleet ssh` ends the remote shell and exits; "ignore").
+func setTermHelperSIGTERM(s *Server, mode string) {
+	s.SetTerminal(func(ctx context.Context, server string) (*exec.Cmd, error) {
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestTermHelperProcess$", "--", server)
+		cmd.Env = append(os.Environ(), "FLEET_TERM_HELPER=1", "FLEET_TERM_HELPER_SIGTERM="+mode)
+		return cmd, nil
+	})
+}
+
+func closeTermAndWait(t *testing.T, s *Server, base string, wait time.Duration) termSummary {
+	t.Helper()
+	id := openTerm(t, s, base, "web")
+	tr := followTerm(t, s, base, id)
+	tr.waitFor(t, "ready on web")
+	if code, body := termPost(t, s, base, "/api/term/close", url.Values{"id": {id}}, ""); code != http.StatusOK {
+		t.Fatalf("close: %d %s", code, body)
+	}
+	select {
+	case sum := <-tr.exit:
+		return sum
+	case <-time.After(wait):
+		t.Fatal("session did not end")
+		return termSummary{}
+	}
+}
+
+// FND-0063 / D16: Close asks the `fleet ssh` child to stop with SIGTERM, which
+// it handles by ending the remote shell, instead of SIGKILL, which the agent
+// can only see as a dropped connection.
+func TestTerminalCloseSendsSIGTERM(t *testing.T) {
+	s, base, _ := newTermServer(t)
+	setTermHelperSIGTERM(s, "exit")
+	sum := closeTermAndWait(t, s, base, 15*time.Second)
+	if sum.State != "exited" || sum.ExitCode != 5 {
+		t.Fatalf("summary %+v; want the child to exit 5 from its SIGTERM handler", sum)
+	}
+}
+
+// A child that ignores SIGTERM is still killed after termStopDelay.
+func TestTerminalCloseKillsChildIgnoringSIGTERM(t *testing.T) {
+	s, base, _ := newTermServer(t)
+	setTermHelperSIGTERM(s, "ignore")
+	sum := closeTermAndWait(t, s, base, termStopDelay+15*time.Second)
+	if sum.State != "exited" || sum.ExitCode != -1 {
+		t.Fatalf("summary %+v; want the child killed", sum)
 	}
 }

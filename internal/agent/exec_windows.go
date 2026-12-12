@@ -6,13 +6,15 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"os/exec"
 	"strconv"
-	"sync/atomic"
+	"sync"
+	"syscall"
 	"time"
+
+	"golang.org/x/sys/windows"
 
 	"github.com/cenvero/fleet/pkg/proto"
 )
@@ -26,39 +28,110 @@ const (
 	execWaitDelay = 2 * time.Second
 )
 
+// windowsCappedBuffer keeps at most maxExecOutputBytesWindows bytes of a
+// stream. It has only Write: os/exec copies a stream with io.Copy, which
+// would use a ReadFrom method instead (embedding bytes.Buffer brought one in)
+// and so read to EOF with no cap.
 type windowsCappedBuffer struct {
-	bytes.Buffer
+	buf       []byte
 	truncated bool
 }
 
 func (b *windowsCappedBuffer) Write(p []byte) (int, error) {
 	original := len(p)
-	remaining := maxExecOutputBytesWindows - b.Len()
+	remaining := maxExecOutputBytesWindows - len(b.buf)
 	if remaining <= 0 {
-		b.truncated = true
+		if original > 0 {
+			b.truncated = true
+		}
 		return original, nil
 	}
 	if len(p) > remaining {
 		p = p[:remaining]
 		b.truncated = true
 	}
-	_, err := b.Buffer.Write(p)
-	return original, err
+	b.buf = append(b.buf, p...)
+	return original, nil
 }
 
 func (b *windowsCappedBuffer) String() string {
-	out := b.Buffer.String()
+	out := string(b.buf)
 	if b.truncated {
 		out += truncationMarker
 	}
 	return out
 }
 
+// windowsShellCommand runs command through cmd.exe exactly as typed. The
+// command line is given verbatim: Go's own argument quoting follows the C
+// runtime rules, which cmd.exe does not use, and would put a backslash before
+// every quote in the command. With /S, cmd.exe removes only the outer pair of
+// quotes added here and runs the rest unchanged.
+func windowsShellCommand(command string) *exec.Cmd {
+	cmd := exec.Command("cmd.exe") // #nosec G204 -- authenticated shell.exec RPC intentionally executes the operator command
+	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: `cmd.exe /S /C "` + command + `"`}
+	return cmd
+}
+
+// execJob is a Windows job object holding a command and every process it
+// starts, so the whole tree can be ended without naming any process by PID
+// (a PID can be reused once the process has been waited for).
+type execJob struct {
+	handle windows.Handle
+}
+
+// newExecJob puts the started cmd in a new job object. Processes the command
+// starts later join the job too. A process it starts before this returns is
+// outside the job; the taskkill fallback still covers it.
+func newExecJob(cmd *exec.Cmd) (*execJob, error) {
+	job, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	var assignErr error
+	if err := cmd.Process.WithHandle(func(h uintptr) {
+		assignErr = windows.AssignProcessToJobObject(job, windows.Handle(h))
+	}); err != nil {
+		assignErr = err
+	}
+	if assignErr != nil {
+		_ = windows.CloseHandle(job)
+		return nil, assignErr
+	}
+	return &execJob{handle: job}, nil
+}
+
+// terminate ends every process in the job.
+func (j *execJob) terminate() error {
+	return windows.TerminateJobObject(j.handle, 1)
+}
+
+// close releases the job handle. Processes still in the job keep running.
+func (j *execJob) close() {
+	_ = windows.CloseHandle(j.handle)
+}
+
+// killExecTree ends the command and everything it started, on a deadline or
+// a cancel. The job object ends the tree even when cmd.exe itself has already
+// exited. Without a job, taskkill walks the tree from cmd.exe's PID, but only
+// while that PID is still cmd.exe's: WithHandle fails once Wait has released
+// the process, and the handle held during the call keeps the PID from being
+// reused.
+func killExecTree(cmd *exec.Cmd, job *execJob) {
+	if job != nil && job.terminate() == nil {
+		return
+	}
+	_ = cmd.Process.WithHandle(func(uintptr) {
+		_ = exec.Command("taskkill", "/PID", strconv.Itoa(cmd.Process.Pid), "/T", "/F").Run() //nolint:gosec
+		_ = cmd.Process.Kill()
+	})
+}
+
 func runShellExec(ctx context.Context, payload proto.ExecPayload) (proto.ExecResult, error) {
 	runCtx, cancel := context.WithTimeout(ctx, defaultExecTimeoutWindows)
 	defer cancel()
 
-	cmd := exec.Command("cmd.exe", "/C", payload.Command) // #nosec G204 -- authenticated shell.exec RPC intentionally executes the operator command
+	cmd := windowsShellCommand(payload.Command)
 	if len(payload.Env) > 0 {
 		env, err := execEnvironment(payload.Env)
 		if err != nil {
@@ -73,24 +146,41 @@ func runShellExec(ctx context.Context, payload proto.ExecPayload) (proto.ExecRes
 	if err := cmd.Start(); err != nil {
 		return proto.ExecResult{}, err
 	}
+	job, _ := newExecJob(cmd) // nil when unavailable: killExecTree falls back to taskkill
+	if job != nil {
+		defer job.close()
+	}
 
+	// Watchdog: on the deadline or a cancel, end the command's whole tree.
+	// mu and finished stop it once Wait has returned. Until then it may still
+	// fire after cmd.exe has exited (Wait then waits up to execWaitDelay for a
+	// leftover process holding the output), which killExecTree handles without
+	// using a PID that may have been reused.
 	waitDone := make(chan struct{})
-	var killed atomic.Bool
+	var (
+		mu       sync.Mutex
+		finished bool // Wait has returned
+		killed   bool // the watchdog ended the tree while Wait was pending
+	)
 	go func() {
 		select {
 		case <-runCtx.Done():
-			if cmd.Process != nil {
-				killed.Store(true)
-				// /T terminates descendants as well as the command shell. Ignore the
-				// helper's output and then kill the root as a final fallback.
-				_ = exec.Command("taskkill", "/PID", strconv.Itoa(cmd.Process.Pid), "/T", "/F").Run() //nolint:gosec
-				_ = cmd.Process.Kill()
+			mu.Lock()
+			defer mu.Unlock()
+			if finished || cmd.Process == nil {
+				return
 			}
+			killed = true
+			killExecTree(cmd, job)
 		case <-waitDone:
 		}
 	}()
 
 	err := cmd.Wait()
+	mu.Lock()
+	finished = true
+	wasKilled := killed
+	mu.Unlock()
 	close(waitDone)
 	exitCode := 0
 	if err != nil {
@@ -105,8 +195,9 @@ func runShellExec(ctx context.Context, payload proto.ExecPayload) (proto.ExecRes
 			return proto.ExecResult{}, err
 		}
 	}
-	// taskkill /F leaves exit code 1, so a deadline kill is recognised from the
-	// watchdog having fired on an expired deadline rather than from the code.
-	timedOut := killed.Load() && errors.Is(runCtx.Err(), context.DeadlineExceeded)
+	// The kill leaves exit code 1, so a deadline kill is recognised from the
+	// watchdog having fired on an expired deadline while Wait was pending
+	// rather than from the code.
+	timedOut := wasKilled && errors.Is(runCtx.Err(), context.DeadlineExceeded)
 	return proto.ExecResult{Stdout: stdout.String(), Stderr: stderr.String(), ExitCode: exitCode, TimedOut: timedOut}, nil
 }

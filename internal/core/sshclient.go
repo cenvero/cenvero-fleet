@@ -5,14 +5,18 @@ package core
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -27,7 +31,18 @@ const (
 	sshKeepaliveTimeout  = 15 * time.Second
 	sshReconnectDelay    = 5 * time.Second
 	sshMaxRetries        = 3
+	// sshEndSessionWait bounds how long ending a session on purpose waits for
+	// the agent to confirm. The web terminal kills its `fleet ssh` child 2s
+	// after asking it to stop, so this must stay well inside that.
+	sshEndSessionWait = time.Second
 )
+
+// sshEndSessionRequest is the channel request that tells the agent the
+// operator is leaving on purpose, so it ends the remote shell at once instead
+// of keeping it for the reconnect grace. Agents that predate it ignore it (and
+// the shell then waits out the grace, as before). The same name is defined in
+// internal/agent/shell_unix.go.
+const sshEndSessionRequest = "fleet-end-session"
 
 // SSH wire-format structs for PTY and window-change channel requests (RFC 4254).
 // These are sent as channel requests on the fleet-shell channel — same wire
@@ -85,7 +100,21 @@ func (e *RemoteExitError) Error() string {
 // If an established connection drops it retries up to 3 times before giving
 // up; a first connection that fails is reported at once. A non-zero remote
 // exit status comes back as *RemoteExitError.
+//
+// SIGINT, SIGTERM and SIGHUP (a closed terminal window, or the web console
+// closing its terminal) end the session on purpose: the remote shell is ended
+// at once rather than kept for a reconnect (see RunSSHSessionContext).
 func (a *App) RunSSHSession(serverName string, out io.Writer) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+	return a.RunSSHSessionContext(ctx, serverName, out)
+}
+
+// RunSSHSessionContext is RunSSHSession ended by ctx instead of by signals.
+// When ctx is done the operator is leaving on purpose: the agent is asked to
+// end the remote shell now (only a dropped connection keeps the reconnect
+// grace), nothing is retried, and the returned error wraps context.Cause(ctx).
+func (a *App) RunSSHSessionContext(ctx context.Context, serverName string, out io.Writer) error {
 	server, err := a.GetServer(serverName)
 	if err != nil {
 		return err
@@ -120,9 +149,16 @@ func (a *App) RunSSHSession(serverName string, out io.Writer) error {
 		fmt.Fprintf(out, "   New fingerprint: %s\n", newFP)
 		fmt.Fprintf(out, "\nThis could indicate a server rebuild or a man-in-the-middle attack.\n")
 		fmt.Fprintf(out, "Accept the new key? Type 'yes' to continue: ")
-		reader := bufio.NewReader(os.Stdin)
-		resp := transport.ReadLine(reader)
-		return strings.ToLower(resp) == "yes"
+		// The answer is read aside so a signal while waiting for it rejects
+		// the key instead of leaving `fleet ssh` stuck on stdin.
+		answer := make(chan string, 1)
+		go func() { answer <- transport.ReadLine(bufio.NewReader(os.Stdin)) }()
+		select {
+		case resp := <-answer:
+			return strings.ToLower(resp) == "yes"
+		case <-ctx.Done():
+			return false
+		}
 	}
 
 	user := server.User
@@ -153,19 +189,27 @@ func (a *App) RunSSHSession(serverName string, out io.Writer) error {
 
 	established := false
 	for attempt := 0; attempt <= sshMaxRetries; attempt++ {
+		if ctx.Err() != nil {
+			// Ended while reconnecting: there is no channel to ask the agent
+			// to end the shell on, so it keeps the reconnect grace.
+			return sshSessionEnded(ctx)
+		}
 		if attempt > 0 {
 			fmt.Fprintf(out, "\r\nReconnecting... (attempt %d/%d)\r\n", attempt, sshMaxRetries)
 		}
 
-		connected, err := a.runSSHOnce(addr, clientConfig, knownHostsPath, promptFn, resumeID, out, func(kex string) {
+		connected, err := a.runSSHOnce(ctx, addr, clientConfig, knownHostsPath, promptFn, resumeID, out, func(kex string) {
 			a.recordKeyExchange(serverName, kex)
 		})
 		if err == nil {
 			return nil
 		}
 		var exitErr *RemoteExitError
-		if errors.As(err, &exitErr) || isTerminalSSHError(err) {
+		if errors.As(err, &exitErr) || isTerminalSSHError(err) || errors.Is(err, ErrSSHSessionEnded) {
 			return err
+		}
+		if ctx.Err() != nil {
+			return sshSessionEnded(ctx)
 		}
 		established = established || connected
 		if !established {
@@ -176,7 +220,13 @@ func (a *App) RunSSHSession(serverName string, out io.Writer) error {
 		if attempt < sshMaxRetries {
 			fmt.Fprintf(out, "\r\nConnection lost. Reconnecting in %ds... (%d/%d)\r\n",
 				int(sshReconnectDelay.Seconds()), attempt+1, sshMaxRetries)
-			time.Sleep(sshReconnectDelay)
+			delay := time.NewTimer(sshReconnectDelay)
+			select {
+			case <-delay.C:
+			case <-ctx.Done():
+				delay.Stop()
+				return sshSessionEnded(ctx)
+			}
 		}
 	}
 
@@ -199,10 +249,37 @@ func (a *App) recordKeyExchange(serverName, kex string) {
 	})
 }
 
+// ErrSSHSessionEnded marks a session the operator ended on purpose (a signal,
+// or the context of RunSSHSessionContext): the remote shell was asked to end.
+// The error wraps it together with context.Cause.
+var ErrSSHSessionEnded = errors.New("the remote shell was ended")
+
+// sshSessionEnded is the error for a session ended because ctx is done.
+func sshSessionEnded(ctx context.Context) error {
+	return fmt.Errorf("%w: %w", ErrSSHSessionEnded, context.Cause(ctx))
+}
+
+// endRemoteSession asks the agent to end the shell behind channel now, and
+// waits at most wait for its answer.
+func endRemoteSession(channel ssh.Channel, wait time.Duration) {
+	answered := make(chan struct{})
+	go func() {
+		defer close(answered)
+		_, _ = channel.SendRequest(sshEndSessionRequest, true, nil)
+	}()
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-answered:
+	case <-timer.C:
+	}
+}
+
 // runSSHOnce runs one connection's worth of the shell. established reports
 // whether the shell was actually started, so the caller knows whether there
-// is a session to reconnect to.
-func (a *App) runSSHOnce(addr string, cfg *ssh.ClientConfig, knownHostsPath string, promptFn func(string, string, string) bool, resumeID string, out io.Writer, onConnected func(kex string)) (established bool, err error) {
+// is a session to reconnect to. When ctx is done it ends the remote shell and
+// returns an error wrapping ErrSSHSessionEnded.
+func (a *App) runSSHOnce(ctx context.Context, addr string, cfg *ssh.ClientConfig, knownHostsPath string, promptFn func(string, string, string) bool, resumeID string, out io.Writer, onConnected func(kex string)) (established bool, err error) {
 	// Fresh callback on every attempt: re-reads known_hosts from disk so a
 	// host pinned in attempt N is visible to attempt N+1 and won't be re-pinned.
 	var state transport.HostKeyState
@@ -212,11 +289,31 @@ func (a *App) runSSHOnce(addr string, cfg *ssh.ClientConfig, knownHostsPath stri
 	}
 	cfg.HostKeyCallback = hostKeyCallback
 
-	client, err := ssh.Dial("tcp", addr, cfg)
+	// As ssh.Dial, but a done ctx stops the dial and the handshake.
+	dialer := net.Dialer{Timeout: cfg.Timeout}
+	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
+		if ctx.Err() != nil {
+			return false, sshSessionEnded(ctx)
+		}
 		return false, err
 	}
+	stopHandshake := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	clientConn, chans, globalReqs, err := ssh.NewClientConn(conn, addr, cfg)
+	stopHandshake()
+	if err != nil {
+		_ = conn.Close()
+		if ctx.Err() != nil {
+			return false, sshSessionEnded(ctx)
+		}
+		return false, err
+	}
+	client := ssh.NewClient(clientConn, chans, globalReqs)
 	defer client.Close()
+	// Until the shell has started there is no remote shell to end: a done ctx
+	// just closes the connection, which unblocks any request still waiting.
+	stopSetup := context.AfterFunc(ctx, func() { _ = client.Close() })
+	defer stopSetup()
 	if onConnected != nil {
 		onConnected(transport.NegotiatedKEX(client))
 	}
@@ -327,11 +424,31 @@ func (a *App) runSSHOnce(addr string, cfg *ssh.ClientConfig, knownHostsPath stri
 
 	ok, err := channel.SendRequest("shell", true, nil)
 	if err != nil {
+		if ctx.Err() != nil {
+			return false, sshSessionEnded(ctx)
+		}
 		return false, fmt.Errorf("shell request: %w", err)
 	}
 	if !ok {
 		return false, fmt.Errorf("agent rejected shell request")
 	}
+	if !stopSetup() {
+		// ctx was done while the shell was starting and the connection is
+		// closed; the agent keeps the shell for the reconnect grace.
+		return true, sshSessionEnded(ctx)
+	}
+
+	// From here on the operator leaving (ctx done) ends the remote shell, then
+	// closes the connection, which unblocks the copy below.
+	go func() {
+		select {
+		case <-ctx.Done():
+			endRemoteSession(channel, sshEndSessionWait)
+			_ = channel.Close()
+			_ = client.Close()
+		case <-done:
+		}
+	}()
 
 	// Proxy I/O between the local terminal and the remote shell.
 	go func() { _, _ = io.Copy(channel, os.Stdin) }()
@@ -344,6 +461,12 @@ func (a *App) runSSHOnce(addr string, cfg *ssh.ClientConfig, knownHostsPath stri
 	// closing the channel, so by the time reqs is closed, exit-status has been
 	// processed and cleanExit will be set if this was a clean shell exit.
 	<-reqsDone
+
+	// Ended on purpose: the agent was asked to end the shell, so its exit
+	// status is not the shell's own and nothing is retried.
+	if ctx.Err() != nil {
+		return true, sshSessionEnded(ctx)
+	}
 
 	// If the agent sent exit-status before closing, it was a clean shell exit — no reconnect.
 	select {

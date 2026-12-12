@@ -7,9 +7,11 @@ package agent
 
 import (
 	"bytes"
-	"errors"
 	"io"
+	"os"
+	"sync"
 	"testing"
+	"time"
 )
 
 // TestReplayBufferSnapshotAndClear proves the scrollback is replayed at most
@@ -50,23 +52,101 @@ func TestReplayBufferCapAfterClear(t *testing.T) {
 	}
 }
 
-type attachmentTestChannel struct{}
+// blockingTestChannel is a channel whose peer has gone silent: Read and Write
+// block until the test ends, and a local Close does not release them, as
+// with an x/crypto/ssh channel on a connection that died without a reset.
+type blockingTestChannel struct {
+	release chan struct{}
+	writing chan struct{} // receives once a write has started
+	mu      sync.Mutex
+	closed  bool
+}
 
-func (*attachmentTestChannel) Read([]byte) (int, error)                       { return 0, io.EOF }
-func (*attachmentTestChannel) Write(p []byte) (int, error)                    { return len(p), nil }
-func (*attachmentTestChannel) Close() error                                   { return nil }
-func (*attachmentTestChannel) CloseWrite() error                              { return nil }
-func (*attachmentTestChannel) SendRequest(string, bool, []byte) (bool, error) { return true, nil }
-func (*attachmentTestChannel) Stderr() io.ReadWriter                          { return &bytes.Buffer{} }
+func newBlockingTestChannel(t *testing.T) *blockingTestChannel {
+	c := &blockingTestChannel{release: make(chan struct{}), writing: make(chan struct{}, 1)}
+	t.Cleanup(func() { close(c.release) })
+	return c
+}
 
-func TestPersistentSessionRejectsSecondActiveAttachment(t *testing.T) {
-	first := &attachmentTestChannel{}
-	second := &attachmentTestChannel{}
-	s := &persistentSession{activeConn: first}
-	if _, err := s.attach(second, 80, 24, &sessionStore{}, "resume-id"); !errors.Is(err, errSessionAlreadyAttached) {
-		t.Fatalf("second active attachment error = %v, want %v", err, errSessionAlreadyAttached)
+func (c *blockingTestChannel) Read([]byte) (int, error) { <-c.release; return 0, io.EOF }
+func (c *blockingTestChannel) Write([]byte) (int, error) {
+	select {
+	case c.writing <- struct{}{}:
+	default:
 	}
-	if s.activeConn != first {
-		t.Fatal("second attachment must not replace the active channel")
+	<-c.release
+	return 0, io.ErrClosedPipe
+}
+func (c *blockingTestChannel) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.closed = true
+	return nil
+}
+func (c *blockingTestChannel) wasClosed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
+}
+func (*blockingTestChannel) CloseWrite() error                              { return nil }
+func (*blockingTestChannel) SendRequest(string, bool, []byte) (bool, error) { return true, nil }
+func (*blockingTestChannel) Stderr() io.ReadWriter                          { return &bytes.Buffer{} }
+
+// pipeTestChannel is a live channel: Read returns what the test writes to in.
+type pipeTestChannel struct {
+	in  *io.PipeReader
+	out bytes.Buffer
+	mu  sync.Mutex
+}
+
+func (c *pipeTestChannel) Read(p []byte) (int, error) { return c.in.Read(p) }
+func (c *pipeTestChannel) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.out.Write(p)
+}
+func (c *pipeTestChannel) Close() error                                 { return c.in.Close() }
+func (*pipeTestChannel) CloseWrite() error                              { return nil }
+func (*pipeTestChannel) SendRequest(string, bool, []byte) (bool, error) { return true, nil }
+func (*pipeTestChannel) Stderr() io.ReadWriter                          { return &bytes.Buffer{} }
+
+// A newer channel replaces one still attached (the agent has not noticed its
+// connection died): the old attachment ends and its channel is closed, and
+// the newer one's keystrokes reach the shell.
+func TestPersistentSessionNewerAttachmentReplacesStaleOne(t *testing.T) {
+	ptmR, ptmW, err := os.Pipe() // stands in for the pty master
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ptmR.Close()
+	defer ptmW.Close()
+	s := &persistentSession{ptm: ptmW, replay: &replayBuffer{}, done: make(chan struct{})}
+	store := &sessionStore{sessions: map[string]*persistentSession{"resume-id": s}}
+
+	stale := newBlockingTestChannel(t)
+	first := s.attach(stale, 80, 24, store, "resume-id")
+
+	inR, inW := io.Pipe()
+	defer inW.Close()
+	fresh := &pipeTestChannel{in: inR}
+	second := s.attach(fresh, 80, 24, store, "resume-id")
+
+	select {
+	case <-first.gone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the replaced attachment did not end")
+	}
+	if !stale.wasClosed() {
+		t.Fatal("the replaced channel was not closed")
+	}
+	if !s.isActive(second) {
+		t.Fatal("the newer channel is not the active one")
+	}
+	if _, err := inW.Write([]byte("typed\n")); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, len("typed\n"))
+	if _, err := io.ReadFull(ptmR, got); err != nil || string(got) != "typed\n" {
+		t.Fatalf("shell input = %q, %v; want the newer channel's keystrokes", got, err)
 	}
 }
