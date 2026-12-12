@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	fleetcrypto "github.com/cenvero/fleet/internal/crypto"
 	"github.com/cenvero/fleet/internal/logs"
@@ -55,8 +56,11 @@ import (
 // lock.
 var ErrKeyMigrationBusy = errors.New("another key migration run is in progress (the background helper may be continuing the migration); run this again when it has finished")
 
-// keyMigrationLockPath serialises migration and retirement runs across
-// processes: the CLI, adjust-init and the background helper.
+// keyMigrationLockPath serialises every change to which controller keys are
+// configured and authorized, across processes: migration and retirement runs
+// (the CLI, adjust-init's rollout, the background helper), adjust-init's own
+// key switch and config save, and agent installs (which decide the keys a new
+// agent authorizes).
 func keyMigrationLockPath(configDir string) string {
 	return filepath.Join(configDir, "data", "key-migration.lock")
 }
@@ -83,6 +87,38 @@ func acquireKeyMigrationLock(configDir string) (func(), error) {
 	}
 	return func() { _ = file.Close() }, nil
 }
+
+// keyMigrationLockWait bounds how long acquireKeyMigrationLockWait waits for
+// a run that holds the lock. Tests shorten it.
+var keyMigrationLockWait = 2 * time.Minute
+
+// acquireKeyMigrationLockWait takes the key-migration lock, waiting (up to
+// keyMigrationLockWait, or until ctx ends) for a run that holds it. It is for
+// callers that only need the lock briefly, or that an operator would rather
+// see wait than fail: adjust-init saving its answers, an agent install.
+func acquireKeyMigrationLockWait(ctx context.Context, configDir string) (func(), error) {
+	deadline := time.Now().Add(keyMigrationLockWait)
+	for {
+		release, err := acquireKeyMigrationLock(configDir)
+		if !errors.Is(err, ErrKeyMigrationBusy) || !time.Now().Before(deadline) {
+			return release, err
+		}
+		timer := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, fmt.Errorf("%w (%v)", ErrKeyMigrationBusy, ctx.Err())
+		case <-timer.C:
+		}
+	}
+}
+
+// keyMigrationCallTimeout bounds every exchange a migration or retirement run
+// has with one server: a login check, a hello, an authorized-keys change. An
+// agent that accepts the connection and then never answers must not hold the
+// key-migration lock (and with it every later run) indefinitely. Tests
+// shorten it.
+var keyMigrationCallTimeout = time.Minute
 
 // reloadCryptoConfig replaces a.Config.Crypto with what config.toml says now:
 // another process may have moved the migration on since this App was opened.
@@ -179,14 +215,16 @@ func (a *App) resolvedServerMode(server ServerRecord) transport.Mode {
 // "no" is an expected answer for a server that has not been given the key
 // yet. So, unlike openDirectSession, it records nothing — a refusal must not
 // mark a working server unreachable.
-func (a *App) acceptsControllerKey(server ServerRecord, keyPath string) error {
+func (a *App) acceptsControllerKey(ctx context.Context, server ServerRecord, keyPath string) error {
+	ctx, cancel := context.WithTimeout(ctx, keyMigrationCallTimeout)
+	defer cancel()
 	session, err := transport.Connector{
 		Mode:               transport.ModeDirect,
 		Username:           server.User,
 		PrivateKeyPath:     keyPath,
 		KnownHostsPath:     a.Config.Crypto.KnownHostsPath,
 		NetworkDialContext: a.NetworkDialContext,
-	}.DialContext(context.Background(), transport.ServerTarget{
+	}.DialContext(ctx, transport.ServerTarget{
 		Name:    server.Name,
 		Address: server.Address,
 		Port:    server.Port,
@@ -199,24 +237,67 @@ func (a *App) acceptsControllerKey(server ServerRecord, keyPath string) error {
 	return session.Close()
 }
 
-// usesControllerKey reports whether a direct-mode server authenticates the
-// controller with the controller's own key, as opposed to a key of its own.
-// A key_path that merely spells out the old or new default key counts: such a
-// server would otherwise be left on the previous key for good, and cut off
-// the day that key is retired or rotated.
-func usesControllerKey(server ServerRecord, newKeyPath, oldKeyPath string) bool {
-	return server.KeyPath == "" || server.KeyPath == newKeyPath || server.KeyPath == oldKeyPath
+// helloWithKey opens a session authenticated with exactly keyPath and returns
+// the agent's hello, within keyMigrationCallTimeout.
+func (a *App) helloWithKey(ctx context.Context, server ServerRecord, keyPath string) (proto.HelloPayload, error) {
+	ctx, cancel := context.WithTimeout(ctx, keyMigrationCallTimeout)
+	defer cancel()
+	session, hello, err := a.openDirectSessionWithKeyContext(ctx, server, keyPath, false)
+	if err != nil {
+		return proto.HelloPayload{}, err
+	}
+	_ = session.Close()
+	return hello, nil
 }
 
-// dropPreviousKeyPath clears a key_path that spells out the previous default
-// key, once the server accepts the new one, so the server follows the
-// controller's primary key (and its fallback) like every other.
+// updateAuthorizedKeysContext is updateAuthorizedKeys bounded by ctx and by
+// keyMigrationCallTimeout: the session is opened and the auth.update_keys
+// call is answered within it, or the call fails.
+func (a *App) updateAuthorizedKeysContext(ctx context.Context, server ServerRecord, privateKeyPath string, addKeys, removeKeys []string) error {
+	ctx, cancel := context.WithTimeout(ctx, keyMigrationCallTimeout)
+	defer cancel()
+	session, _, err := a.openDirectSessionWithKeyContext(ctx, server, privateKeyPath, false)
+	if err != nil {
+		return err
+	}
+	defer session.Close()
+	response, err := session.Call(ctx, proto.Envelope{
+		Action: "auth.update_keys",
+		Payload: proto.AuthorizedKeysPayload{
+			AddKeys:    addKeys,
+			RemoveKeys: removeKeys,
+		},
+	})
+	if err != nil {
+		return err
+	}
+	if response.Error != nil {
+		return fmt.Errorf("%s: %s", response.Error.Code, response.Error.Message)
+	}
+	_, err = proto.DecodePayload[proto.AuthorizedKeysResult](response.Payload)
+	return err
+}
+
+// usesControllerKey reports whether a direct-mode server authenticates the
+// controller with the controller's own key, as opposed to a key of its own.
+// A key_path that merely names the old or new default key counts, however it
+// is spelled (another path to the same file, a link, a copy of the key): such
+// a server would otherwise be left on the previous key for good, and cut off
+// the day that key is retired or rotated.
+func usesControllerKey(server ServerRecord, newKeyPath, oldKeyPath string) bool {
+	return server.KeyPath == "" || sameControllerKey(server.KeyPath, newKeyPath) || sameControllerKey(server.KeyPath, oldKeyPath)
+}
+
+// dropPreviousKeyPath clears a key_path that names the previous default key,
+// once the server accepts the new one, so the server follows the controller's
+// primary key (and its fallback) like every other.
 func (a *App) dropPreviousKeyPath(server ServerRecord, oldKeyPath string) error {
-	if server.KeyPath == "" || server.KeyPath != oldKeyPath {
+	if server.KeyPath == "" || !sameControllerKey(server.KeyPath, oldKeyPath) {
 		return nil
 	}
+	pinned := server.KeyPath
 	return a.updateExistingServer(server.Name, func(s *ServerRecord) bool {
-		if s.KeyPath != oldKeyPath {
+		if s.KeyPath != pinned {
 			return false
 		}
 		s.KeyPath = ""
@@ -230,6 +311,13 @@ func (a *App) dropPreviousKeyPath(server ServerRecord, oldKeyPath string) error 
 // go to progress (nil for none). It is safe to interrupt and safe to repeat:
 // see the comment at the top of this file.
 func (a *App) MigrateToPostQuantumKey(progress io.Writer) (KeyMigrationResult, error) {
+	return a.MigrateToPostQuantumKeyContext(context.Background(), progress)
+}
+
+// MigrateToPostQuantumKeyContext is MigrateToPostQuantumKey stopped by ctx:
+// the servers not yet checked when it ends count as pending, so nothing is
+// retired. Every exchange with a server is bounded on its own as well.
+func (a *App) MigrateToPostQuantumKeyContext(ctx context.Context, progress io.Writer) (KeyMigrationResult, error) {
 	if !fleetcrypto.PostQuantumSignaturesAvailable() {
 		return KeyMigrationResult{}, errors.New("this build cannot use ssh-mldsa44-ed25519 keys (it needs Go 1.27 or newer, outside FIPS 140 mode)")
 	}
@@ -241,7 +329,7 @@ func (a *App) MigrateToPostQuantumKey(progress io.Writer) (KeyMigrationResult, e
 	if err := a.reloadCryptoConfig(); err != nil {
 		return KeyMigrationResult{}, err
 	}
-	return a.migrateToPostQuantumKeyLocked(context.Background(), progress, "cli", true)
+	return a.migrateToPostQuantumKeyLocked(ctx, progress, "cli", true)
 }
 
 // ContinueKeyMigration is the background helper's half of a migration: when
@@ -250,7 +338,9 @@ func (a *App) MigrateToPostQuantumKey(progress io.Writer) (KeyMigrationResult, e
 // server has the new key, retires the previous one. It never starts a
 // migration, and it does nothing (ran is false) while another run holds the
 // lock. When ctx ends, the servers not yet checked count as pending (so
-// nothing is retired) and the run stops early.
+// nothing is retired) and the run stops early; a call in flight is cut off
+// then too, and no single exchange with a server outlasts
+// keyMigrationCallTimeout.
 func (a *App) ContinueKeyMigration(ctx context.Context, progress io.Writer) (result KeyMigrationResult, ran bool, err error) {
 	if !fleetcrypto.PostQuantumSignaturesAvailable() {
 		return KeyMigrationResult{}, false, nil
@@ -333,6 +423,9 @@ func (a *App) migrateToPostQuantumKeyLocked(ctx context.Context, progress io.Wri
 		return result, nil
 	}
 	oldKeyPath := filepath.Join(keysDir, cc.PreviousPrimaryKey)
+	if previousKeyIsPrimary(keysDir, cc) {
+		return result, errPreviousKeyIsPrimary(cc)
+	}
 	newPub, err := readPublicKeyLine(newKeyPath + ".pub")
 	if err != nil {
 		return result, fmt.Errorf("read the new controller public key: %w", err)
@@ -373,7 +466,7 @@ func (a *App) migrateToPostQuantumKeyLocked(ctx context.Context, progress io.Wri
 		server.Mode = transport.ModeDirect
 
 		// 1. Already done? Only the server can say: log in with the new key alone.
-		if a.acceptsControllerKey(server, newKeyPath) == nil {
+		if a.acceptsControllerKey(ctx, server, newKeyPath) == nil {
 			if err := a.dropPreviousKeyPath(server, oldKeyPath); err != nil {
 				result.Failed = append(result.Failed, KeyMigrationFailure{Server: server.Name, Error: "accepts the new key, but its key_path could not be cleared: " + err.Error()})
 				continue
@@ -385,13 +478,12 @@ func (a *App) migrateToPostQuantumKeyLocked(ctx context.Context, progress io.Wri
 		// 2. Ask the agent itself, over a session authenticated with the old
 		// key, whether it can read the new key type. The capabilities stored
 		// in the server record may predate an agent update or a downgrade.
-		session, hello, err := a.openDirectSessionWithKey(server, oldKeyPath, false)
+		hello, err := a.helloWithKey(ctx, server, oldKeyPath)
 		if err != nil {
 			result.Failed = append(result.Failed, KeyMigrationFailure{Server: server.Name, Error: err.Error()})
 			say("  %s: not reachable with the previous key (%v); left unchanged.", server.Name, err)
 			continue
 		}
-		_ = session.Close()
 		if !slices.Contains(hello.Capabilities, proto.CapabilityAuthMLDSA44Ed25519) {
 			result.PendingAgentUpdate = append(result.PendingAgentUpdate, server.Name)
 			say("  %s: pending agent update (agent %s cannot read the new key type); left on the previous key.", server.Name, hello.AgentVersion)
@@ -399,12 +491,12 @@ func (a *App) migrateToPostQuantumKeyLocked(ctx context.Context, progress io.Wri
 		}
 
 		// 3. Add the new key next to the old one, then prove it works.
-		if err := a.updateAuthorizedKeys(server, oldKeyPath, []string{newPub}, nil); err != nil {
+		if err := a.updateAuthorizedKeysContext(ctx, server, oldKeyPath, []string{newPub}, nil); err != nil {
 			result.Failed = append(result.Failed, KeyMigrationFailure{Server: server.Name, Error: err.Error()})
 			say("  %s: could not add the new key (%v); left on the previous key.", server.Name, err)
 			continue
 		}
-		if err := a.acceptsControllerKey(server, newKeyPath); err != nil {
+		if err := a.acceptsControllerKey(ctx, server, newKeyPath); err != nil {
 			result.Failed = append(result.Failed, KeyMigrationFailure{Server: server.Name, Error: "the new key was added but a login with it failed: " + err.Error()})
 			say("  %s: the new key was added but a login with it failed (%v); the previous key still works.", server.Name, err)
 			continue
@@ -447,7 +539,7 @@ func (a *App) migrateToPostQuantumKeyLocked(ctx context.Context, progress io.Wri
 	// changes nothing) if one no longer accepts the new key or a record has
 	// become unreadable since.
 	say("Every direct-mode server accepts the post-quantum key: retiring the previous key.")
-	retired, err := a.retirePreviousControllerKeyLocked(progress, operator)
+	retired, err := a.retirePreviousControllerKeyLocked(ctx, progress, operator)
 	result.OldKeyRemoved = retired.OldKeyRemoved
 	if err != nil {
 		result.Complete = false
@@ -475,6 +567,13 @@ func (a *App) migrateToPostQuantumKeyLocked(ctx context.Context, progress io.Wri
 // key. Re-running after a partial failure is safe; removing a key that is
 // already gone changes nothing.
 func (a *App) RetirePreviousControllerKey(progress io.Writer) (KeyMigrationResult, error) {
+	return a.RetirePreviousControllerKeyContext(context.Background(), progress)
+}
+
+// RetirePreviousControllerKeyContext is RetirePreviousControllerKey stopped
+// by ctx: a server it could not check or change in time keeps the previous
+// key configured and offered.
+func (a *App) RetirePreviousControllerKeyContext(ctx context.Context, progress io.Writer) (KeyMigrationResult, error) {
 	release, err := acquireKeyMigrationLock(a.ConfigDir)
 	if err != nil {
 		return KeyMigrationResult{}, err
@@ -483,12 +582,12 @@ func (a *App) RetirePreviousControllerKey(progress io.Writer) (KeyMigrationResul
 	if err := a.reloadCryptoConfig(); err != nil {
 		return KeyMigrationResult{}, err
 	}
-	return a.retirePreviousControllerKeyLocked(progress, a.operator())
+	return a.retirePreviousControllerKeyLocked(ctx, progress, a.operator())
 }
 
 // retirePreviousControllerKeyLocked is RetirePreviousControllerKey for a
 // caller that holds the key-migration lock.
-func (a *App) retirePreviousControllerKeyLocked(progress io.Writer, operator string) (KeyMigrationResult, error) {
+func (a *App) retirePreviousControllerKeyLocked(ctx context.Context, progress io.Writer, operator string) (KeyMigrationResult, error) {
 	if progress == nil {
 		progress = io.Discard
 	}
@@ -510,6 +609,10 @@ func (a *App) retirePreviousControllerKeyLocked(progress io.Writer, operator str
 	keysDir := filepath.Join(a.ConfigDir, "keys")
 	newKeyPath := filepath.Join(keysDir, cc.PrimaryKey)
 	oldKeyPath := filepath.Join(keysDir, cc.PreviousPrimaryKey)
+	// The key removed below must never be the one the controller keeps.
+	if previousKeyIsPrimary(keysDir, cc) {
+		return result, errPreviousKeyIsPrimary(cc)
+	}
 	oldPub, err := readPublicKeyLine(filepath.Join(keysDir, cc.PreviousPrimaryKey+".pub"))
 	if err != nil {
 		return result, fmt.Errorf("read the previous controller public key: %w", err)
@@ -531,13 +634,17 @@ func (a *App) retirePreviousControllerKeyLocked(progress io.Writer, operator str
 			continue
 		}
 		server.Mode = transport.ModeDirect
-		if err := a.acceptsControllerKey(server, newKeyPath); err != nil {
+		if err := ctx.Err(); err != nil {
+			result.Failed = append(result.Failed, KeyMigrationFailure{Server: server.Name, Error: "not checked: the run was stopped (" + err.Error() + ")"})
+			continue
+		}
+		if err := a.acceptsControllerKey(ctx, server, newKeyPath); err != nil {
 			result.Failed = append(result.Failed, KeyMigrationFailure{Server: server.Name, Error: err.Error()})
 			continue
 		}
 		// A record still pinned to the previous key by key_path would stop
 		// working the moment that key is removed from the server.
-		if server.KeyPath == oldKeyPath {
+		if server.KeyPath != "" && sameControllerKey(server.KeyPath, oldKeyPath) {
 			result.Failed = append(result.Failed, KeyMigrationFailure{Server: server.Name, Error: "its record still names the previous key as key_path"})
 			continue
 		}
@@ -557,7 +664,12 @@ func (a *App) retirePreviousControllerKeyLocked(progress io.Writer, operator str
 		}
 	}()
 	for _, server := range targets {
-		if err := a.updateAuthorizedKeys(server, newKeyPath, nil, []string{oldPub}); err != nil {
+		if err := ctx.Err(); err != nil {
+			result.Failed = append(result.Failed, KeyMigrationFailure{Server: server.Name, Error: "not changed: the run was stopped (" + err.Error() + ")"})
+			say("  %s: the previous key was not removed: the run was stopped.", server.Name)
+			continue
+		}
+		if err := a.updateAuthorizedKeysContext(ctx, server, newKeyPath, nil, []string{oldPub}); err != nil {
 			result.Failed = append(result.Failed, KeyMigrationFailure{Server: server.Name, Error: err.Error()})
 			say("  %s: could not remove the previous key (%v).", server.Name, err)
 			continue

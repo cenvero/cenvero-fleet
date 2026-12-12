@@ -5,11 +5,15 @@ package core
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
+	"os/user"
+	"path/filepath"
 	"strings"
 
 	fleetcrypto "github.com/cenvero/fleet/internal/crypto"
+	"github.com/cenvero/fleet/internal/logs"
 	"github.com/cenvero/fleet/internal/store"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/internal/update"
@@ -32,9 +36,10 @@ type initChange struct {
 	Field       string // config field name, for display
 	Kind        string // "removed" or "added"
 	Description string
-	// Prompt is called for changes that need user input.
+	// Prompt is called for changes that need user input. interactive says
+	// whether the input is a terminal.
 	// nil means the change is informational / auto-applied.
-	Prompt func(cfg *Config, reader *bufio.Reader, out io.Writer) error
+	Prompt func(cfg *Config, reader *bufio.Reader, out io.Writer, interactive bool) error
 }
 
 type initMigration struct {
@@ -56,7 +61,7 @@ var initMigrations = []initMigration{
 				Kind:  "removed",
 				Description: "'fleet' is now always the binary name — " +
 					"the custom-alias step has been removed from the wizard.",
-				Prompt: func(cfg *Config, reader *bufio.Reader, out io.Writer) error {
+				Prompt: func(cfg *Config, reader *bufio.Reader, out io.Writer, _ bool) error {
 					if cfg.Alias == "" || cfg.Alias == "fleet" {
 						return nil
 					}
@@ -82,7 +87,7 @@ var initMigrations = []initMigration{
 				Field:       "runtime.job_log_retention",
 				Kind:        "added",
 				Description: "How long detached job logs are kept before auto-deletion (controller + servers).",
-				Prompt: func(cfg *Config, reader *bufio.Reader, out io.Writer) error {
+				Prompt: func(cfg *Config, reader *bufio.Reader, out io.Writer, _ bool) error {
 					def := cfg.Runtime.JobLogRetention
 					if def == "" {
 						def = DefaultJobLogRetention
@@ -103,7 +108,7 @@ var initMigrations = []initMigration{
 				Field:       "runtime.session_reconnect_grace",
 				Kind:        "added",
 				Description: "How long a session stays alive after an unexpected disconnect so you can reconnect.",
-				Prompt: func(cfg *Config, reader *bufio.Reader, out io.Writer) error {
+				Prompt: func(cfg *Config, reader *bufio.Reader, out io.Writer, _ bool) error {
 					def := cfg.Runtime.SessionReconnectGrace
 					if def == "" {
 						def = DefaultSessionReconnectGrace
@@ -134,7 +139,7 @@ var initMigrations = []initMigration{
 				Kind:  "changed",
 				Description: "A post-quantum controller key (ML-DSA-44 + Ed25519 hybrid) is now available and is\n" +
 					"      the default. Re-select the key algorithm for this controller.",
-				Prompt: func(cfg *Config, reader *bufio.Reader, out io.Writer) error {
+				Prompt: func(cfg *Config, reader *bufio.Reader, out io.Writer, interactive bool) error {
 					current := fleetcrypto.Algorithm(cfg.Crypto.Algorithm)
 					if current.PostQuantum() {
 						fmt.Fprintln(out, "  This controller already uses the post-quantum key — nothing to do.")
@@ -147,7 +152,7 @@ var initMigrations = []initMigration{
 					fmt.Fprintln(out, "  server has the new key, the current one is retired from the servers automatically")
 					fmt.Fprintln(out, "  (its file stays: it still protects stored secrets).")
 					fmt.Fprintln(out)
-					algo, err := keyChooser{reader: reader, out: out, indent: "  ", current: current, requireAnswer: true}.choose()
+					algo, err := keyChooser{reader: reader, out: out, indent: "  ", current: current, requireAnswer: true, interactive: interactive}.choose()
 					if err != nil {
 						return err
 					}
@@ -395,6 +400,8 @@ func adjustInit(configDir string, in io.Reader, out io.Writer, outcome *AdjustIn
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
+	loadedCrypto := cfg.Crypto
+	interactive := inputIsTerminal(in)
 
 	manager := RuntimeInstallManager()
 	structural := configStructuralIssues(&cfg, manager)
@@ -449,7 +456,7 @@ func adjustInit(configDir string, in io.Reader, out io.Writer, outcome *AdjustIn
 				fmt.Fprintf(out, "  [%s] %s (%s)\n", icon, ch.Field, ch.Kind)
 				fmt.Fprintf(out, "      %s\n\n", ch.Description)
 				if ch.Prompt != nil {
-					if err := ch.Prompt(&cfg, reader, out); err != nil {
+					if err := ch.Prompt(&cfg, reader, out, interactive); err != nil {
 						return err
 					}
 					fmt.Fprintln(out)
@@ -460,13 +467,40 @@ func adjustInit(configDir string, in io.Reader, out io.Writer, outcome *AdjustIn
 		cfg.InitVersion = CurrentInitVersion
 	}
 
+	// The prompts above may have waited a long time on the operator, and a
+	// key migration may have run meanwhile (`fleet key migrate`, the
+	// background helper): it may have switched the controller key, or retired
+	// the previous one from every agent. So the crypto section is never
+	// written from the copy loaded before the prompts. The key switch and the
+	// save happen under the key-migration lock, on the crypto section as it is
+	// on disk now: an answer of "keep" leaves whatever is there, an answer of
+	// "post-quantum" switches only a controller that is still classical, and
+	// a structural fix of a crypto field applies only if the field is still
+	// missing.
+	release, err := acquireKeyMigrationLockWait(context.Background(), configDir)
+	if err != nil {
+		return fmt.Errorf("save the updated config (nothing was changed): %w", err)
+	}
+	defer release()
+	disk, err := LoadConfig(configPath)
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+	cfg.Crypto = mergeAdjustedCrypto(loadedCrypto, cfg.Crypto, disk.Crypto)
+
+	startedHere := false
 	if cfg.pendingPostQuantumKey {
-		generated, err := preparePostQuantumKey(configDir, &cfg)
-		if err != nil {
-			return fmt.Errorf("prepare the post-quantum controller key: %w", err)
-		}
-		if generated {
-			fmt.Fprintf(out, "Generated the post-quantum controller key keys/%s.\n", cfg.Crypto.PrimaryKey)
+		if cfg.Crypto.PostQuantumKey() {
+			fmt.Fprintln(out, "The controller already uses the post-quantum key (another run switched it meanwhile).")
+		} else {
+			generated, err := preparePostQuantumKey(configDir, &cfg)
+			if err != nil {
+				return fmt.Errorf("prepare the post-quantum controller key: %w", err)
+			}
+			if generated {
+				fmt.Fprintf(out, "Generated the post-quantum controller key keys/%s.\n", cfg.Crypto.PrimaryKey)
+			}
+			startedHere = true
 		}
 		outcome.StartKeyMigration = true
 	}
@@ -474,10 +508,49 @@ func adjustInit(configDir string, in io.Reader, out io.Writer, outcome *AdjustIn
 	if err := SaveConfig(configPath, cfg); err != nil {
 		return fmt.Errorf("save updated config: %w", err)
 	}
+	if startedHere {
+		auditKeyMigrationStart(configDir, cfg, "adjust-init")
+	}
 
 	if changed {
 		fmt.Fprintln(out, "Config saved successfully.")
 	}
 	fmt.Fprintf(out, "init_version is now %d — all checks passed.\n", CurrentInitVersion)
 	return nil
+}
+
+// mergeAdjustedCrypto is the crypto section adjust-init saves: the one on
+// disk now (current), with adjust-init's own fixes of crypto fields that were
+// missing when it loaded the config (loaded) applied only where they are
+// still missing. adjusted is the loaded copy after the prompts and fixes.
+func mergeAdjustedCrypto(loaded, adjusted, current CryptoConfig) CryptoConfig {
+	merged := current
+	if merged.Algorithm == "" && loaded.Algorithm == "" && adjusted.Algorithm != "" {
+		merged.Algorithm = adjusted.Algorithm
+		if merged.PrimaryKey == "" && loaded.PrimaryKey == "" {
+			merged.PrimaryKey = adjusted.PrimaryKey
+		}
+	}
+	if merged.PrimaryKey == "" && loaded.PrimaryKey == "" && adjusted.PrimaryKey != "" {
+		merged.PrimaryKey = fleetcrypto.Algorithm(merged.Algorithm).PrimaryKeyFile()
+	}
+	return merged
+}
+
+// auditKeyMigrationStart records that adjust-init switched the controller to
+// the post-quantum key, as a migration run does for its own switch.
+func auditKeyMigrationStart(configDir string, cfg Config, trigger string) {
+	operator := cfg.Operator
+	if operator == "" {
+		operator = "unknown"
+		if current, err := user.Current(); err == nil {
+			operator = current.Username
+		}
+	}
+	_ = logs.NewAuditLog(filepath.Join(configDir, "logs", "_audit.log")).Append(logs.AuditEntry{
+		Action:   "key.migrate.start",
+		Target:   cfg.Crypto.PrimaryKey,
+		Operator: operator,
+		Details:  fmt.Sprintf("trigger=%s previous=%s host_key=%s", trigger, cfg.Crypto.PreviousPrimaryKey, cfg.Crypto.HostKey),
+	})
 }

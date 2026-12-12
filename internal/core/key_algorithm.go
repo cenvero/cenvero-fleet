@@ -6,6 +6,7 @@ package core
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -14,7 +15,9 @@ import (
 	"strings"
 
 	fleetcrypto "github.com/cenvero/fleet/internal/crypto"
+	"github.com/cenvero/fleet/internal/logs"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/term"
 )
 
 // This file holds what the controller key algorithm decides: which key file
@@ -79,9 +82,12 @@ func (a *App) serverFallbackKeyPaths(server ServerRecord) []string {
 	if server.KeyPath != "" {
 		return nil
 	}
+	// config.toml as it is now decides which previous key is still in use: a
+	// previous key this process remembers but another process has retired
+	// since is no longer authorized anywhere, so it is not offered.
 	candidates := []string{a.Config.Crypto.PreviousPrimaryKey}
 	if disk, ok := a.currentDiskCrypto(); ok {
-		candidates = append(candidates, disk.PrimaryKey, disk.PreviousPrimaryKey)
+		candidates = []string{disk.PrimaryKey, disk.PreviousPrimaryKey}
 	}
 	seen := map[string]bool{"": true, a.Config.Crypto.PrimaryKey: true}
 	var paths []string
@@ -114,7 +120,15 @@ func (a *App) controllerAuthorizedKeys() ([]byte, error) {
 	if disk, ok := a.currentDiskCrypto(); ok {
 		cc = disk
 	}
-	keysDir := filepath.Join(a.ConfigDir, "keys")
+	return authorizedKeysFor(filepath.Join(a.ConfigDir, "keys"), cc, false)
+}
+
+// authorizedKeysFor builds the authorized_keys content for cc: the primary
+// public key, then the previous one while a move is in progress. With
+// requirePrevious a previous key whose .pub is missing is an error instead of
+// being left out: an agent install must never get the primary line alone when
+// it was meant to get a key it can always read next to it.
+func authorizedKeysFor(keysDir string, cc CryptoConfig, requirePrevious bool) ([]byte, error) {
 	primary, err := os.ReadFile(filepath.Join(keysDir, cc.PrimaryKey+".pub")) // #nosec G304 -- fixed controller public key beneath the config dir
 	if err != nil {
 		return nil, err
@@ -125,7 +139,7 @@ func (a *App) controllerAuthorizedKeys() ([]byte, error) {
 	}
 	old, err := os.ReadFile(filepath.Join(keysDir, previous+".pub")) // #nosec G304 -- fixed controller public key beneath the config dir
 	if err != nil {
-		if os.IsNotExist(err) {
+		if os.IsNotExist(err) && !requirePrevious {
 			return primary, nil
 		}
 		return nil, err
@@ -135,11 +149,303 @@ func (a *App) controllerAuthorizedKeys() ([]byte, error) {
 	return append(out, '\n'), nil
 }
 
+// primaryKeyIsPostQuantum reports whether the controller authenticates to
+// direct-mode agents with the hybrid key, by algorithm or by key file name (a
+// hand-edited config may have one without the other).
+func primaryKeyIsPostQuantum(cc CryptoConfig) bool {
+	return cc.PostQuantumKey() || cc.PrimaryKey == fleetcrypto.KeyFileMLDSA44Ed25519
+}
+
+// controllerKeyType is the SSH key type a controller key file of this name
+// holds, or "" for a name this package does not generate.
+func controllerKeyType(name string) string {
+	switch name {
+	case fleetcrypto.KeyFileMLDSA44Ed25519:
+		return ssh.KeyAlgoMLDSA44Ed25519
+	case fleetcrypto.KeyFileEd25519:
+		return ssh.KeyAlgoED25519
+	case fleetcrypto.KeyFileRSA4096:
+		return ssh.KeyAlgoRSA
+	}
+	return ""
+}
+
+// readPublicKey parses the first key of an authorized_keys-format file.
+func readPublicKey(path string) (ssh.PublicKey, error) {
+	data, err := os.ReadFile(path) // #nosec G304 -- controller or server key file chosen by the operator's config
+	if err != nil {
+		return nil, err
+	}
+	key, _, _, _, err := ssh.ParseAuthorizedKey(data)
+	if err != nil {
+		return nil, fmt.Errorf("parse public key %s: %w", path, err)
+	}
+	return key, nil
+}
+
+// sameKeyFile reports whether two key paths name the same file: the same
+// path once made absolute and cleaned, or the same file on disk (a symlink or
+// hard link to it).
+func sameKeyFile(x, y string) bool {
+	if x == "" || y == "" {
+		return false
+	}
+	if x == y {
+		return true
+	}
+	ax, errX := filepath.Abs(x)
+	ay, errY := filepath.Abs(y)
+	if errX == nil && errY == nil && ax == ay {
+		return true
+	}
+	ix, errX := os.Stat(x)
+	iy, errY := os.Stat(y)
+	return errX == nil && errY == nil && os.SameFile(ix, iy)
+}
+
+// keyFileIdentity is the public key a private key file holds, marshalled, or
+// "" when it cannot be loaded.
+func keyFileIdentity(path string) string {
+	signer, err := fleetcrypto.LoadPrivateKeySigner(path, nil)
+	if err != nil {
+		return ""
+	}
+	return string(signer.PublicKey().Marshal())
+}
+
+// sameControllerKey reports whether keyPath is the controller key at
+// controllerKeyPath: the same file (see sameKeyFile) or a copy of it (the
+// same public key).
+func sameControllerKey(keyPath, controllerKeyPath string) bool {
+	if sameKeyFile(keyPath, controllerKeyPath) {
+		return true
+	}
+	if keyPath == "" || controllerKeyPath == "" {
+		return false
+	}
+	id := keyFileIdentity(keyPath)
+	return id != "" && id == keyFileIdentity(controllerKeyPath)
+}
+
+// previousKeyIsPrimary reports whether cc's previous key is the primary key
+// itself, by name, by file or by public key. Retiring such a "previous" key
+// would remove the controller's only key from every agent.
+func previousKeyIsPrimary(keysDir string, cc CryptoConfig) bool {
+	if cc.PreviousPrimaryKey == "" {
+		return false
+	}
+	previous := filepath.Join(keysDir, cc.PreviousPrimaryKey)
+	primary := filepath.Join(keysDir, cc.PrimaryKey)
+	if cc.PreviousPrimaryKey == cc.PrimaryKey || sameKeyFile(previous, primary) {
+		return true
+	}
+	oldPub, errOld := readPublicKey(previous + ".pub")
+	newPub, errNew := readPublicKey(primary + ".pub")
+	if errOld == nil && errNew == nil && bytes.Equal(oldPub.Marshal(), newPub.Marshal()) {
+		return true
+	}
+	id := keyFileIdentity(previous)
+	return id != "" && id == keyFileIdentity(primary)
+}
+
+// errPreviousKeyIsPrimary is the refusal for a config whose previous key is
+// the primary key itself.
+func errPreviousKeyIsPrimary(cc CryptoConfig) error {
+	return fmt.Errorf("refused, nothing was changed: crypto.previous_primary_key (%q) is the same key as crypto.primary_key (%q), so retiring it would remove the controller's only key from every server; clear previous_primary_key in config.toml", cc.PreviousPrimaryKey, cc.PrimaryKey)
+}
+
+// classicalBridgeKey is the name of the classical controller key a
+// direct-mode agent can always read, installed next to a post-quantum
+// primary key on a new agent: the previous key while a move is in progress,
+// otherwise the reverse-mode host key (Ed25519 on a post-quantum install).
+// It is "" when the primary key is classical (every agent reads it) or no
+// such key is named.
+func classicalBridgeKey(cc CryptoConfig) string {
+	if !primaryKeyIsPostQuantum(cc) {
+		return ""
+	}
+	for _, name := range []string{cc.PreviousPrimaryKey, cc.hostKeyName()} {
+		if name != "" && name != cc.PrimaryKey && name != fleetcrypto.KeyFileMLDSA44Ed25519 {
+			return name
+		}
+	}
+	return ""
+}
+
+// checkClassicalKeyFile proves keys/<name> is a usable classical key pair:
+// the private key exists and its public key parses as a classical type.
+func checkClassicalKeyFile(keysDir, name string) error {
+	if _, err := os.Stat(filepath.Join(keysDir, name)); err != nil {
+		return err
+	}
+	pub, err := readPublicKey(filepath.Join(keysDir, name+".pub"))
+	if err != nil {
+		return err
+	}
+	if pub.Type() == ssh.KeyAlgoMLDSA44Ed25519 {
+		return fmt.Errorf("keys/%s is a post-quantum key", name)
+	}
+	return nil
+}
+
+// loginFallbackKeyPaths lists the controller keys offered, after loginKeyPath,
+// to a target's own sshd for a bootstrap, install or teardown login with the
+// controller's key. A stock sshd may not accept the hybrid post-quantum key
+// type, so when loginKeyPath is the post-quantum primary key the classical
+// controller keys (the previous key, the Ed25519 host key) are offered too,
+// in the same handshake. A login key of the operator's own gets nothing.
+func (a *App) loginFallbackKeyPaths(loginKeyPath string) []string {
+	if loginKeyPath == "" {
+		return nil
+	}
+	keysDir := filepath.Join(a.ConfigDir, "keys")
+	configs := []CryptoConfig{a.Config.Crypto}
+	if disk, ok := a.currentDiskCrypto(); ok {
+		configs = append(configs, disk)
+	}
+	var paths []string
+	seen := map[string]bool{}
+	for _, cc := range configs {
+		if !primaryKeyIsPostQuantum(cc) || !sameKeyFile(loginKeyPath, filepath.Join(keysDir, cc.PrimaryKey)) {
+			continue
+		}
+		for _, name := range []string{cc.PreviousPrimaryKey, cc.hostKeyName()} {
+			if name == "" || name == cc.PrimaryKey || seen[name] {
+				continue
+			}
+			seen[name] = true
+			if checkClassicalKeyFile(keysDir, name) != nil {
+				continue
+			}
+			path := filepath.Join(keysDir, name)
+			if !sameKeyFile(path, loginKeyPath) {
+				paths = append(paths, path)
+			}
+		}
+	}
+	return paths
+}
+
+// agentInstallKeys is what an agent install puts into the new agent's
+// authorized_keys.
+type agentInstallKeys struct {
+	// Content is the authorized_keys file.
+	Content []byte
+	// primary and bridge are the post-quantum primary key and the classical
+	// key installed next to it ("" when the primary key is classical).
+	primary, bridge string
+}
+
+// prepareAgentInstallKeys decides the authorized_keys content for a new
+// agent. direct says the agent will be reached in direct mode, so the
+// controller must be able to log in to it.
+//
+// The binary that ends up on the target (a local build, a fleet-agent found
+// on PATH, a FIPS-only build) may be too old to read the hybrid post-quantum
+// key type, and an agent skips a line it cannot parse: given the hybrid line
+// alone it would authorize nothing and lock the controller out. So when the
+// primary key is post-quantum the file always holds a classical key next to
+// it — the previous key while a move is in progress, otherwise the Ed25519
+// host key — and, for a direct-mode agent, that key is recorded as
+// crypto.previous_primary_key. The controller then offers it to direct-mode
+// agents after the primary key, and the ordinary migration takes over: a run
+// (`fleet key migrate`, or the background helper hourly) proves which servers
+// accept the post-quantum key alone, gives it to capable agents that do not,
+// and retires the classical key from every agent once every server has the
+// post-quantum one. The decision is made under the key-migration lock; the
+// install itself runs without it (it can take minutes, or wait on a prompt),
+// and keepAgentInstallBridgeKey re-asserts the record afterwards.
+func (a *App) prepareAgentInstallKeys(ctx context.Context, direct bool) (*agentInstallKeys, error) {
+	release, err := acquireKeyMigrationLockWait(ctx, a.ConfigDir)
+	if err != nil {
+		return nil, fmt.Errorf("an agent install changes which controller keys are authorized: %w", err)
+	}
+	defer release()
+	path := ConfigPath(a.ConfigDir)
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		return nil, fmt.Errorf("load config: %w", err)
+	}
+	keysDir := filepath.Join(a.ConfigDir, "keys")
+	cc := cfg.Crypto
+	keys := &agentInstallKeys{}
+	if primaryKeyIsPostQuantum(cc) {
+		bridge := classicalBridgeKey(cc)
+		if bridge == "" {
+			return nil, errors.New("no classical controller key is configured to install next to the post-quantum key; an agent that cannot read ssh-mldsa44-ed25519 keys would be locked out, so nothing was installed")
+		}
+		if err := checkClassicalKeyFile(keysDir, bridge); err != nil {
+			return nil, fmt.Errorf("the classical controller key %s cannot be installed next to the post-quantum key (an agent that cannot read ssh-mldsa44-ed25519 keys would be locked out), so nothing was installed: %w", bridge, err)
+		}
+		keys.primary, keys.bridge = cc.PrimaryKey, bridge
+		if cc.PreviousPrimaryKey == "" {
+			if direct {
+				if err := a.recordInstallBridgeKey(path, cfg, bridge); err != nil {
+					return nil, err
+				}
+			}
+			cc.PreviousPrimaryKey = bridge
+		}
+	}
+	keys.Content, err = authorizedKeysFor(keysDir, cc, keys.bridge != "")
+	if err != nil {
+		return nil, err
+	}
+	return keys, nil
+}
+
+// recordInstallBridgeKey saves bridge as the previous key; the caller holds
+// the key-migration lock and loaded cfg under it.
+func (a *App) recordInstallBridgeKey(path string, cfg Config, bridge string) error {
+	cfg.Crypto.PreviousPrimaryKey = bridge
+	if err := SaveConfig(path, cfg); err != nil {
+		return fmt.Errorf("save config: %w", err)
+	}
+	_ = a.AuditLog.Append(logs.AuditEntry{
+		Action:   "key.migrate.start",
+		Target:   cfg.Crypto.PrimaryKey,
+		Operator: a.operator(),
+		Details:  fmt.Sprintf("trigger=agent-install previous=%s (installed next to the post-quantum key until the agent is proven to accept it alone)", bridge),
+	})
+	return nil
+}
+
+// keepAgentInstallBridgeKey runs after a direct-mode agent install (whether
+// or not it reported success: the target may hold the new agent either way).
+// A retirement that ran while the install did may have checked the server's
+// previous agent, found it on the post-quantum key, and stopped offering the
+// classical key the new agent was just given; if the new binary cannot read
+// the post-quantum key, that would lock it out. So, with the same primary key
+// still configured and no previous key, the classical key is recorded again,
+// and the next migration run retires it once the agent is proven to accept
+// the post-quantum key alone.
+func (a *App) keepAgentInstallBridgeKey(ctx context.Context, keys *agentInstallKeys) error {
+	if keys == nil || keys.bridge == "" {
+		return nil
+	}
+	release, err := acquireKeyMigrationLockWait(ctx, a.ConfigDir)
+	if err != nil {
+		return fmt.Errorf("record the classical controller key installed on the agent: %w", err)
+	}
+	defer release()
+	path := ConfigPath(a.ConfigDir)
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+	if cfg.Crypto.PrimaryKey != keys.primary || cfg.Crypto.PreviousPrimaryKey != "" {
+		return nil
+	}
+	return a.recordInstallBridgeKey(path, cfg, keys.bridge)
+}
+
 // ensureControllerKeyFile makes sure the named controller key pair exists in
 // keysDir, generating it when it does not. An existing private key is never
-// replaced: it is loaded to prove it is usable, and its .pub is rewritten
-// only if missing (a run interrupted between the two files). generated says
-// whether a new key was made.
+// replaced: it is loaded to prove it is usable and of the type its name
+// promises, and its .pub is rewritten only if missing (a run interrupted
+// between the two files); a .pub that names another key is refused. generated
+// says whether a new key was made. Callers hold the key-migration lock (or
+// own the config dir outright, as init does).
 func ensureControllerKeyFile(keysDir, name string) (generated bool, err error) {
 	privPath := filepath.Join(keysDir, name)
 	if _, statErr := os.Lstat(privPath); statErr == nil {
@@ -147,11 +453,18 @@ func ensureControllerKeyFile(keysDir, name string) (generated bool, err error) {
 		if err != nil {
 			return false, fmt.Errorf("the existing key %s cannot be used: %w", privPath, err)
 		}
+		if want := controllerKeyType(name); want != "" && signer.PublicKey().Type() != want {
+			return false, fmt.Errorf("the existing key %s is a %s key, not %s; move it away and run this again", privPath, signer.PublicKey().Type(), want)
+		}
 		pubPath := privPath + ".pub"
 		if _, err := os.Stat(pubPath); os.IsNotExist(err) {
 			if err := os.WriteFile(pubPath, ssh.MarshalAuthorizedKey(signer.PublicKey()), 0o644); err != nil { // #nosec G306 -- public key is intentionally world-readable
 				return false, fmt.Errorf("write public key %s: %w", pubPath, err)
 			}
+		} else if pub, err := readPublicKey(pubPath); err != nil {
+			return false, fmt.Errorf("the existing public key %s cannot be used: %w", pubPath, err)
+		} else if !bytes.Equal(pub.Marshal(), signer.PublicKey().Marshal()) {
+			return false, fmt.Errorf("the existing public key %s does not belong to %s; move it away and run this again", pubPath, privPath)
 		}
 		return false, nil
 	} else if !os.IsNotExist(statErr) {
@@ -170,7 +483,13 @@ func ensureControllerKeyFile(keysDir, name string) (generated bool, err error) {
 // hybrid post-quantum key: it makes sure the new key exists and points cfg at
 // it, keeping the current key as the reverse-mode host key and as the
 // previous key that agents still accept. It never touches a server, never
-// removes a key, and is safe to repeat. The caller saves cfg.
+// removes a key, and is safe to repeat. The caller holds the key-migration
+// lock and saves cfg.
+//
+// The previous key is never set to the new key itself: a config whose
+// primary key already is the post-quantum key (an algorithm edited back by
+// hand) only gets its algorithm corrected, so a later retirement cannot
+// remove the controller's only key from the agents.
 func preparePostQuantumKey(configDir string, cfg *Config) (generated bool, err error) {
 	if cfg.Crypto.PostQuantumKey() {
 		return false, nil
@@ -181,13 +500,23 @@ func preparePostQuantumKey(configDir string, cfg *Config) (generated bool, err e
 	if cfg.Crypto.PrimaryKey == "" {
 		return false, errors.New("crypto.primary_key is not set; run 'fleet adjust-init' first")
 	}
-	generated, err = ensureControllerKeyFile(filepath.Join(configDir, "keys"), fleetcrypto.KeyFileMLDSA44Ed25519)
+	keysDir := filepath.Join(configDir, "keys")
+	generated, err = ensureControllerKeyFile(keysDir, fleetcrypto.KeyFileMLDSA44Ed25519)
 	if err != nil {
 		return false, err
 	}
-	// Order matters: the host key is read from the still-classical config.
-	cfg.Crypto.HostKey = cfg.Crypto.hostKeyName()
-	cfg.Crypto.PreviousPrimaryKey = cfg.Crypto.PrimaryKey
+	current := cfg.Crypto.PrimaryKey
+	alreadyPrimary := current == fleetcrypto.KeyFileMLDSA44Ed25519 ||
+		sameControllerKey(filepath.Join(keysDir, current), filepath.Join(keysDir, fleetcrypto.KeyFileMLDSA44Ed25519))
+	if alreadyPrimary {
+		if cfg.Crypto.PreviousPrimaryKey == current || cfg.Crypto.PreviousPrimaryKey == fleetcrypto.KeyFileMLDSA44Ed25519 {
+			cfg.Crypto.PreviousPrimaryKey = ""
+		}
+	} else {
+		// Order matters: the host key is read from the still-classical config.
+		cfg.Crypto.HostKey = cfg.Crypto.hostKeyName()
+		cfg.Crypto.PreviousPrimaryKey = current
+	}
 	cfg.Crypto.PrimaryKey = fleetcrypto.KeyFileMLDSA44Ed25519
 	cfg.Crypto.Algorithm = string(fleetcrypto.AlgorithmMLDSA44Ed25519)
 	return generated, nil
@@ -197,6 +526,18 @@ func preparePostQuantumKey(configDir string, cfg *Config) (generated bool, err e
 
 // errNoKeyChoice means the input ended before a key algorithm was chosen.
 var errNoKeyChoice = errors.New("no key algorithm was chosen (input ended); nothing was changed")
+
+// errKeyChoiceNotInteractive means an empty answer came from input that is
+// not a terminal, where it is not taken as the default: a script feeding
+// blank lines to accept defaults must not start a key rotation.
+var errKeyChoiceNotInteractive = errors.New("no key algorithm was chosen: the input is not a terminal, so an empty answer does not select the default; answer 1 or 2 explicitly (or use 'fleet key migrate --yes'); nothing was changed")
+
+// inputIsTerminal reports whether in is an interactive terminal. Tests
+// replace it.
+var inputIsTerminal = func(in io.Reader) bool {
+	file, ok := in.(*os.File)
+	return ok && term.IsTerminal(int(file.Fd())) // #nosec G115 -- a file descriptor fits in int
+}
 
 type keyChooser struct {
 	reader *bufio.Reader
@@ -211,6 +552,9 @@ type keyChooser struct {
 	// requireAnswer makes input that ends without an answer an error instead
 	// of the default. It is set wherever a choice starts a key rotation.
 	requireAnswer bool
+	// interactive says the input is a terminal. With requireAnswer, an empty
+	// line selects the default only there; elsewhere it is an error.
+	interactive bool
 }
 
 // readLine prints label and reads one line. eof is true when the input ended
@@ -276,6 +620,9 @@ func (k keyChooser) choose() (fleetcrypto.Algorithm, error) {
 			return "", errNoKeyChoice
 		}
 		if line == "" {
+			if k.requireAnswer && !k.interactive {
+				return "", errKeyChoiceNotInteractive
+			}
 			line = def
 		}
 		var picked fleetcrypto.Algorithm
@@ -371,7 +718,9 @@ func (k keyChooser) chooseLegacy() (fleetcrypto.Algorithm, error) {
 // controller which key algorithm to use. Only the current algorithm (keep) or
 // the post-quantum one can come back; input that ends unanswered is an error,
 // never a silent default, because the post-quantum answer starts a rotation.
+// For the same reason an empty answer takes the default only at a terminal.
 func ChooseKeyAlgorithmForExistingInstall(cfg Config, in io.Reader, out io.Writer) (string, error) {
+	interactive := inputIsTerminal(in)
 	reader, ok := in.(*bufio.Reader)
 	if !ok {
 		reader = bufio.NewReader(in)
@@ -382,6 +731,7 @@ func ChooseKeyAlgorithmForExistingInstall(cfg Config, in io.Reader, out io.Write
 		indent:        "  ",
 		current:       fleetcrypto.Algorithm(cfg.Crypto.Algorithm),
 		requireAnswer: true,
+		interactive:   interactive,
 	}.choose()
 	return string(algo), err
 }

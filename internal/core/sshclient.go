@@ -106,13 +106,11 @@ func (a *App) RunSSHSession(serverName string, out io.Writer) error {
 	}
 	// While the fleet is being moved to a new controller key algorithm, an
 	// agent that has not taken the new key yet still accepts the previous one.
-	signers := []ssh.Signer{signer}
-	for _, path := range a.serverFallbackKeyPaths(server) {
-		fallback, err := crypto.LoadPrivateKeySigner(path, nil)
-		if err != nil {
-			return fmt.Errorf("load previous private key: %w", err)
-		}
-		signers = append(signers, fallback)
+	// A previous key that cannot be loaded is skipped with a warning: the
+	// primary key must still get its chance.
+	signers, skipped := transport.LoadFallbackSigners(signer, a.serverFallbackKeyPaths(server), nil)
+	if skipped != nil {
+		fmt.Fprintf(out, "warning: %v\n", skipped)
 	}
 
 	knownHostsPath := a.Config.Crypto.KnownHostsPath
@@ -159,7 +157,9 @@ func (a *App) RunSSHSession(serverName string, out io.Writer) error {
 			fmt.Fprintf(out, "\r\nReconnecting... (attempt %d/%d)\r\n", attempt, sshMaxRetries)
 		}
 
-		connected, err := a.runSSHOnce(addr, clientConfig, knownHostsPath, promptFn, resumeID, out)
+		connected, err := a.runSSHOnce(addr, clientConfig, knownHostsPath, promptFn, resumeID, out, func(kex string) {
+			a.recordKeyExchange(serverName, kex)
+		})
 		if err == nil {
 			return nil
 		}
@@ -183,10 +183,26 @@ func (a *App) RunSSHSession(serverName string, out io.Writer) error {
 	return fmt.Errorf("disconnected — could not reconnect after %d attempts", sshMaxRetries)
 }
 
+// recordKeyExchange stores the key exchange an interactive session
+// negotiated with a server, as every other direct-mode connection does, so a
+// server that only falls back to a classical key exchange is reported.
+func (a *App) recordKeyExchange(serverName, kex string) {
+	if kex == "" {
+		return
+	}
+	_ = a.updateExistingServer(serverName, func(s *ServerRecord) bool {
+		if s.Observed.KeyExchange == kex {
+			return false
+		}
+		s.Observed.KeyExchange = kex
+		return true
+	})
+}
+
 // runSSHOnce runs one connection's worth of the shell. established reports
 // whether the shell was actually started, so the caller knows whether there
 // is a session to reconnect to.
-func (a *App) runSSHOnce(addr string, cfg *ssh.ClientConfig, knownHostsPath string, promptFn func(string, string, string) bool, resumeID string, out io.Writer) (established bool, err error) {
+func (a *App) runSSHOnce(addr string, cfg *ssh.ClientConfig, knownHostsPath string, promptFn func(string, string, string) bool, resumeID string, out io.Writer, onConnected func(kex string)) (established bool, err error) {
 	// Fresh callback on every attempt: re-reads known_hosts from disk so a
 	// host pinned in attempt N is visible to attempt N+1 and won't be re-pinned.
 	var state transport.HostKeyState
@@ -201,6 +217,9 @@ func (a *App) runSSHOnce(addr string, cfg *ssh.ClientConfig, knownHostsPath stri
 		return false, err
 	}
 	defer client.Close()
+	if onConnected != nil {
+		onConnected(transport.NegotiatedKEX(client))
+	}
 
 	// Only show fingerprint the very first time a host is pinned (TOFU).
 	// Already-known hosts show nothing. Host-key changes trigger the warning

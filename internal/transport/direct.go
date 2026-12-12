@@ -145,14 +145,7 @@ func (c Connector) DialContext(ctx context.Context, target ServerTarget) (*Sessi
 	// does not accept (or cannot parse) the primary key type answers it with an
 	// ordinary authentication failure and the next key is tried, so offering a
 	// post-quantum key first never costs a connection to an older agent.
-	signers := []ssh.Signer{signer}
-	for _, path := range c.ExtraPrivateKeyPaths {
-		extra, err := crypto.LoadPrivateKeySigner(path, c.PrivateKeyPassphr)
-		if err != nil {
-			return nil, err
-		}
-		signers = append(signers, extra)
-	}
+	signers, skipped := LoadFallbackSigners(signer, c.ExtraPrivateKeyPaths, c.PrivateKeyPassphr)
 
 	// The host key is checked during key exchange, but a first-use pin or an
 	// operator re-pin is only written (pinner.commit below) once the peer has
@@ -201,6 +194,11 @@ func (c Connector) DialContext(ctx context.Context, target ServerTarget) (*Sessi
 	sshConn, chans, reqs, err := ssh.NewClientConn(rawConn, address, config)
 	if err != nil {
 		_ = rawConn.Close()
+		if skipped != nil {
+			// The warning for a fallback key that could not be offered goes
+			// with the failure it may explain.
+			return nil, fmt.Errorf("establish ssh connection to %s: %w (warning: %v)", address, err, skipped)
+		}
 		return nil, fmt.Errorf("establish ssh connection to %s: %w", address, err)
 	}
 	if err := rawConn.SetDeadline(time.Time{}); err != nil {
@@ -234,6 +232,33 @@ func (c Connector) DialContext(ctx context.Context, target ServerTarget) (*Sessi
 		Client:             client,
 		Channel:            channel,
 	}, nil
+}
+
+// LoadFallbackSigners returns primary followed by the keys at extraPaths, in
+// order, for one handshake. A fallback key that cannot be loaded (wrong
+// permissions, a passphrase, a truncated or corrupt file) is left out rather
+// than failing the connection: the primary key, and every other fallback,
+// must still get their chance. skipped describes the keys left out, or is nil
+// when there are none.
+func LoadFallbackSigners(primary ssh.Signer, extraPaths []string, passphrase []byte) (signers []ssh.Signer, skipped error) {
+	signers = []ssh.Signer{primary}
+	var problems []string
+	for _, path := range extraPaths {
+		extra, err := crypto.LoadPrivateKeySigner(path, passphrase)
+		if err != nil {
+			problem := err.Error()
+			if !strings.Contains(problem, path) {
+				problem = path + ": " + problem
+			}
+			problems = append(problems, problem)
+			continue
+		}
+		signers = append(signers, extra)
+	}
+	if len(problems) > 0 {
+		skipped = fmt.Errorf("fallback key(s) not offered because they cannot be loaded: %s", strings.Join(problems, "; "))
+	}
+	return signers, skipped
 }
 
 func (s *Session) Call(ctx context.Context, env proto.Envelope) (proto.Envelope, error) {

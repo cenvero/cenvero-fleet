@@ -180,10 +180,14 @@ func (a *App) AutoInstallAgentContext(ctx context.Context, serverName, loginUser
 		sudo = "sudo "
 	}
 
-	pubKeyData, err := a.controllerAuthorizedKeys()
+	// Decides the keys the new agent authorizes, always including one it can
+	// read (see prepareAgentInstallKeys).
+	direct := a.resolvedServerMode(server) == transport.ModeDirect
+	installKeys, err := a.prepareAgentInstallKeys(ctx, direct)
 	if err != nil {
 		return fmt.Errorf("read controller public key: %w", err)
 	}
+	pubKeyData := installKeys.Content
 
 	serviceUnit, err := buildAgentServiceUnit(server, resolvedBootstrapConfig{
 		serviceName:     serviceName,
@@ -254,13 +258,16 @@ func (a *App) AutoInstallAgentContext(ctx context.Context, serverName, loginUser
 	if executor == nil {
 		executor = sshBootstrapExecutor{networkDialContext: a.NetworkDialContext}
 	}
+	var loginKEX string
 	req := BootstrapRequest{
-		Address:        server.Address,
-		Port:           loginPort,
-		User:           loginUser,
-		PrivateKeyPath: loginKeyPath,
-		Password:       loginPassword,
-		KnownHostsPath: filepath.Join(a.ConfigDir, "keys", "bootstrap_known_hosts"),
+		Address:              server.Address,
+		Port:                 loginPort,
+		User:                 loginUser,
+		PrivateKeyPath:       loginKeyPath,
+		ExtraPrivateKeyPaths: a.loginFallbackKeyPaths(loginKeyPath),
+		ObserveKeyExchange:   func(kex string) { loginKEX = kex },
+		Password:             loginPassword,
+		KnownHostsPath:       filepath.Join(a.ConfigDir, "keys", "bootstrap_known_hosts"),
 		// SECURITY (host-key TOFU): never silently force-replace a pinned host key
 		// during a (re-)bootstrap. AcceptNewHostKey maps to forceReplace in the TOFU
 		// callback, which on a MISMATCH against an existing pin overwrites it instead
@@ -282,7 +289,13 @@ func (a *App) AutoInstallAgentContext(ctx context.Context, serverName, loginUser
 		RunCommand:           "/bin/sh " + shellQuote(tempScriptPath),
 		StagingDir:           stagingDir,
 	}
-	if err := executor.Bootstrap(ctx, req); err != nil {
+	err = executor.Bootstrap(ctx, req)
+	if direct {
+		if keepErr := a.keepAgentInstallBridgeKey(context.WithoutCancel(ctx), installKeys); keepErr != nil && err == nil {
+			err = keepErr
+		}
+	}
+	if err != nil {
 		return fmt.Errorf("agent install: %w", err)
 	}
 
@@ -310,7 +323,7 @@ func (a *App) AutoInstallAgentContext(ctx context.Context, serverName, loginUser
 		Action:   "agent.install",
 		Target:   serverName,
 		Operator: a.operator(),
-		Details:  fmt.Sprintf("version=%s service=%s port=%d login=%s:%d", version.Version, serviceName, agentPort, loginUser, loginPort),
+		Details:  fmt.Sprintf("version=%s service=%s port=%d login=%s:%d", version.Version, serviceName, agentPort, loginUser, loginPort) + loginKEXDetail(loginKEX),
 	}); err != nil {
 		return &AgentInstallCompletionError{ManagedStateSaved: true, Err: err}
 	}
@@ -488,13 +501,16 @@ func (a *App) TeardownAgentWithPassword(server ServerRecord, password string) er
 	tempTeardownPath := teardownStagingDir + "/teardown.sh"
 	script := buildAgentTeardownScript(server.Agent.ServiceName, sudo, tempTeardownPath, 0)
 	executor := sshBootstrapExecutor{networkDialContext: a.NetworkDialContext}
+	var loginKEX string
 	req := BootstrapRequest{
-		Address:        server.Address,
-		Port:           loginPort,
-		User:           loginUser,
-		PrivateKeyPath: loginKeyPath,
-		Password:       password,
-		KnownHostsPath: filepath.Join(a.ConfigDir, "keys", "bootstrap_known_hosts"),
+		Address:              server.Address,
+		Port:                 loginPort,
+		User:                 loginUser,
+		PrivateKeyPath:       loginKeyPath,
+		ExtraPrivateKeyPaths: a.loginFallbackKeyPaths(loginKeyPath),
+		ObserveKeyExchange:   func(kex string) { loginKEX = kex },
+		Password:             password,
+		KnownHostsPath:       filepath.Join(a.ConfigDir, "keys", "bootstrap_known_hosts"),
 		// SECURITY (host-key TOFU): same rule as AutoInstallAgent — never silently
 		// force-replace a pinned host key. Setting AcceptNewHostKey=false still pins a
 		// never-seen host on first use but REQUIRES a matching key when a pin already
@@ -515,6 +531,7 @@ func (a *App) TeardownAgentWithPassword(server ServerRecord, password string) er
 		Action:   "agent.teardown",
 		Target:   server.Name,
 		Operator: a.operator(),
+		Details:  strings.TrimSpace(loginKEXDetail(loginKEX)),
 	})
 }
 

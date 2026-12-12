@@ -56,13 +56,21 @@ type BootstrapAgentRelease struct {
 }
 
 type BootstrapRequest struct {
-	Address          string
-	Port             int
-	User             string
-	PrivateKeyPath   string
-	Password         string
-	KnownHostsPath   string
-	AcceptNewHostKey bool
+	Address        string
+	Port           int
+	User           string
+	PrivateKeyPath string
+	// ExtraPrivateKeyPaths are further keys offered after PrivateKeyPath in
+	// the same handshake: the controller's classical keys when the login key
+	// is its post-quantum key, which a stock sshd may not accept (see
+	// App.loginFallbackKeyPaths). A key that cannot be loaded is skipped.
+	ExtraPrivateKeyPaths []string
+	// ObserveKeyExchange, when set, is told the key exchange each login
+	// negotiated.
+	ObserveKeyExchange func(kex string)
+	Password           string
+	KnownHostsPath     string
+	AcceptNewHostKey   bool
 	// HostKeyChangedPrompt, when non-nil, makes the bootstrap host-key check
 	// INTERACTIVE: a never-seen host is still pinned (TOFU), but a host whose key
 	// no longer matches its pin invokes this prompt — returning true re-pins and
@@ -160,8 +168,18 @@ func (a *App) BootstrapServer(name string, opts BootstrapOptions) (BootstrapResu
 	}
 
 	authorizedKeys := []byte(nil)
+	var installKeys *agentInstallKeys
 	if server.Mode == transport.ModeDirect {
-		authorizedKeys, err = a.controllerAuthorizedKeys()
+		if opts.PrintScript {
+			authorizedKeys, err = a.controllerAuthorizedKeys()
+		} else {
+			// Decides the keys the new agent authorizes, always including
+			// one it can read (see prepareAgentInstallKeys).
+			installKeys, err = a.prepareAgentInstallKeys(context.Background(), true)
+			if installKeys != nil {
+				authorizedKeys = installKeys.Content
+			}
+		}
 		if err != nil {
 			return BootstrapResult{}, fmt.Errorf("read controller public key: %w", err)
 		}
@@ -190,11 +208,14 @@ func (a *App) BootstrapServer(name string, opts BootstrapOptions) (BootstrapResu
 		executor = sshBootstrapExecutor{networkDialContext: a.NetworkDialContext}
 	}
 
+	var loginKEX string
 	request := BootstrapRequest{
 		Address:              server.Address,
 		Port:                 resolved.loginPort,
 		User:                 resolved.loginUser,
 		PrivateKeyPath:       resolved.loginKeyPath,
+		ExtraPrivateKeyPaths: a.loginFallbackKeyPaths(resolved.loginKeyPath),
+		ObserveKeyExchange:   func(kex string) { loginKEX = kex },
 		KnownHostsPath:       filepath.Join(a.ConfigDir, "keys", "bootstrap_known_hosts"),
 		AcceptNewHostKey:     resolved.acceptNewHostKey,
 		HostKeyChangedPrompt: a.HostKeyChangedPrompt,
@@ -225,7 +246,11 @@ func (a *App) BootstrapServer(name string, opts BootstrapOptions) (BootstrapResu
 		Content: []byte(script),
 	})
 
-	if err := executor.Bootstrap(context.Background(), request); err != nil {
+	err = executor.Bootstrap(context.Background(), request)
+	if keepErr := a.keepAgentInstallBridgeKey(context.Background(), installKeys); keepErr != nil && err == nil {
+		err = keepErr
+	}
+	if err != nil {
 		return BootstrapResult{}, err
 	}
 
@@ -257,7 +282,7 @@ func (a *App) BootstrapServer(name string, opts BootstrapOptions) (BootstrapResu
 		Action:   "server.bootstrap",
 		Target:   server.Name,
 		Operator: a.operator(),
-		Details:  fmt.Sprintf("mode=%s login=%s:%d service=%s", server.Mode, resolved.loginUser, resolved.loginPort, resolved.serviceName),
+		Details:  fmt.Sprintf("mode=%s login=%s:%d service=%s", server.Mode, resolved.loginUser, resolved.loginPort, resolved.serviceName) + loginKEXDetail(loginKEX),
 	}); err != nil {
 		return BootstrapResult{}, err
 	}
@@ -572,6 +597,15 @@ func buildBootstrapScript(server ServerRecord, cfg resolvedBootstrapConfig, incl
 	return strings.Join(lines, "\n") + "\n"
 }
 
+// loginKEXDetail is the audit detail for the key exchange a bootstrap,
+// install or teardown login negotiated with the target's sshd.
+func loginKEXDetail(kex string) string {
+	if kex == "" {
+		return ""
+	}
+	return " kex=" + kex
+}
+
 type sshBootstrapExecutor struct {
 	networkDialContext func(context.Context, string, string) (net.Conn, error)
 	// releasePublicKey verifies agent releases in place of the embedded
@@ -624,6 +658,9 @@ func (e sshBootstrapExecutor) connect(ctx context.Context, req BootstrapRequest,
 	if err != nil {
 		return nil, fmt.Errorf("establish bootstrap ssh connection to %s: %w", address, err)
 	}
+	if req.ObserveKeyExchange != nil {
+		req.ObserveKeyExchange(transport.NegotiatedKEX(sshConn))
+	}
 	if err := rawConn.SetDeadline(time.Time{}); err != nil {
 		_ = sshConn.Close()
 		return nil, fmt.Errorf("clear bootstrap ssh handshake deadline: %w", err)
@@ -636,6 +673,7 @@ func (e sshBootstrapExecutor) Bootstrap(ctx context.Context, req BootstrapReques
 		return err
 	}
 	var authMethods []ssh.AuthMethod
+	var skipped error // fallback keys that could not be loaded
 	if req.Password != "" {
 		authMethods = append(authMethods, ssh.Password(req.Password))
 	}
@@ -644,7 +682,12 @@ func (e sshBootstrapExecutor) Bootstrap(ctx context.Context, req BootstrapReques
 		if err != nil {
 			return err
 		}
-		authMethods = append(authMethods, ssh.PublicKeys(signer))
+		// The controller's classical keys, if any, follow its post-quantum
+		// key in the same handshake: a target sshd that cannot verify the
+		// hybrid type refuses it and the next key is tried.
+		var signers []ssh.Signer
+		signers, skipped = transport.LoadFallbackSigners(signer, req.ExtraPrivateKeyPaths, nil)
+		authMethods = append(authMethods, ssh.PublicKeys(signers...))
 	}
 	if len(authMethods) == 0 {
 		return fmt.Errorf("bootstrap: no authentication method provided (need --login-key or --login-password)")
@@ -652,6 +695,9 @@ func (e sshBootstrapExecutor) Bootstrap(ctx context.Context, req BootstrapReques
 
 	client, err := e.connect(ctx, req, authMethods)
 	if err != nil {
+		if skipped != nil {
+			return fmt.Errorf("%w (warning: %v)", err, skipped)
+		}
 		return err
 	}
 	defer client.Close()

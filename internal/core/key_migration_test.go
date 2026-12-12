@@ -43,6 +43,9 @@ func runChooser(input string, current fleetcrypto.Algorithm, requireAnswer bool)
 		indent:        "  ",
 		current:       current,
 		requireAnswer: requireAnswer,
+		// As at a terminal; TestKeyChooserEmptyLineNeedsTerminal covers
+		// piped input.
+		interactive: true,
 	}.choose()
 	return algo, out.String(), err
 }
@@ -186,7 +189,10 @@ func TestInitializeDefaultsToPostQuantumAndGatesLegacy(t *testing.T) {
 	if extra := app.serverFallbackKeyPaths(ServerRecord{}); len(extra) != 0 {
 		t.Fatalf("a new install offers a fallback key: %v", extra)
 	}
-	// Only the hybrid key is installed on a new agent — not the host key.
+	// Only the hybrid key is authorized by the controller's own key set —
+	// not the host key. (An agent install adds the classical host key next
+	// to it until the new agent is proven to read the hybrid key: see
+	// TestBootstrapOnPostQuantumControllerKeepsAnOldAgentReachable.)
 	authorized, err := app.controllerAuthorizedKeys()
 	if err != nil || strings.Count(strings.TrimSpace(string(authorized)), "\n") != 0 || !strings.HasPrefix(string(authorized), ssh.KeyAlgoMLDSA44Ed25519+" ") {
 		t.Fatalf("authorized keys for a new agent = %q, %v", authorized, err)
@@ -611,13 +617,14 @@ func TestAdjustInitReselectsKeyAlgorithm(t *testing.T) {
 		t.Fatalf("still nagged after an explicit choice: %+v", n)
 	}
 
-	// Choosing the post-quantum key (Enter = default): key generated, config
-	// flipped, server records untouched, and the caller is told to roll out.
+	// Choosing the post-quantum key: key generated, config flipped, server
+	// records untouched, and the caller is told to roll out. (Piped input
+	// must answer explicitly; Enter takes the default only at a terminal.)
 	g := newMigrationFleet(t, "node")
 	storeRotationSecret(t, g.configDir)
 	recordBefore, _ := os.ReadFile(filepath.Join(g.configDir, "servers", "node.toml"))
 	out.Reset()
-	outcome, err = AdjustInitWithOutcome(g.configDir, strings.NewReader("\n"), &out)
+	outcome, err = AdjustInitWithOutcome(g.configDir, strings.NewReader("1\n"), &out)
 	if err != nil || !outcome.StartKeyMigration {
 		t.Fatalf("AdjustInit choose post-quantum = %+v, %v\n%s", outcome, err, out.String())
 	}

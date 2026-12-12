@@ -75,9 +75,18 @@ func TestKeyMigrateCommand(t *testing.T) {
 		t.Fatal("a key was generated although the current algorithm was kept")
 	}
 
-	// Choosing the post-quantum key (Enter takes the default): the operator
-	// is told the rotation is starting and it runs.
-	stdout, stderr, err = runFleetStdin(t, configDir, "\n", "key", "migrate")
+	// A piped empty line is not an answer: Enter takes the default only at a
+	// terminal, and nothing is generated.
+	if _, _, err := runFleetStdin(t, configDir, "\n", "key", "migrate"); err == nil || !strings.Contains(err.Error(), "not a terminal") {
+		t.Fatalf("key migrate with a piped empty line: err = %v", err)
+	}
+	if _, err := os.Stat(pqKey); err == nil {
+		t.Fatal("a key was generated from a piped empty line")
+	}
+
+	// Choosing the post-quantum key: the operator is told the rotation is
+	// starting and it runs.
+	stdout, stderr, err = runFleetStdin(t, configDir, "1\n", "key", "migrate")
 	if err != nil {
 		t.Fatalf("key migrate: %v\n%s", err, stderr)
 	}
@@ -161,8 +170,8 @@ func TestInitCryptoFlag(t *testing.T) {
 }
 
 // TestAdjustInitStartsKeyRotation is the upgrade path end to end: a controller
-// left by 2.7.0 (init version 3, Ed25519 key) runs `fleet adjust-init`, takes
-// the default, is told the rotation is starting, and ends up on the
+// left by 2.7.0 (init version 3, Ed25519 key) runs `fleet adjust-init`, picks
+// the post-quantum key, is told the rotation is starting, and ends up on the
 // post-quantum key with its old key and records intact.
 func TestAdjustInitStartsKeyRotation(t *testing.T) {
 	if !fleetcrypto.PostQuantumSignaturesAvailable() {
@@ -191,7 +200,15 @@ func TestAdjustInitStartsKeyRotation(t *testing.T) {
 		t.Fatalf("config changed without an answer: init %d, %+v", cfg.InitVersion, cfg.Crypto)
 	}
 
-	stdout, stderr, err := runFleetStdin(t, configDir, "\n", "adjust-init")
+	// A piped empty line is not an answer either.
+	if _, _, err := runFleetStdin(t, configDir, "\n", "adjust-init"); err == nil || !strings.Contains(err.Error(), "not a terminal") {
+		t.Fatalf("adjust-init with a piped empty line: err = %v", err)
+	}
+	if cfg, _ := core.LoadConfig(core.ConfigPath(configDir)); cfg.InitVersion != 3 || cfg.Crypto.Algorithm != "ed25519" {
+		t.Fatalf("config changed by a piped empty line: init %d, %+v", cfg.InitVersion, cfg.Crypto)
+	}
+
+	stdout, stderr, err := runFleetStdin(t, configDir, "1\n", "adjust-init")
 	if err != nil {
 		t.Fatalf("adjust-init: %v\n%s%s", err, stdout, stderr)
 	}
