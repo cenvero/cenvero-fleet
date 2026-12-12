@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/cenvero/fleet/pkg/proto"
@@ -370,17 +371,18 @@ func validateTransferPath(path string) (string, *RPCError) {
 
 // validateWriteTarget resolves a path that may NOT exist yet (upload
 // destination, mkdir, rename target). The final component can't always be
-// resolved, so we resolve the parent directory's symlinks and rejoin — that
-// prevents a symlinked parent (e.g. /tmp/x -> /proc) from escaping the block
-// list.
+// resolved, so we resolve the parent directory's symlinks (resolveParentDir)
+// and rejoin — that prevents a symlinked parent (e.g. /tmp/x -> /proc) from
+// escaping the block list.
 //
 // Crucially we also lstat the FINAL component: if an attacker has pre-planted a
 // symlink AT the destination (e.g. /root/upload -> /etc/cron.d/evil), the join
 // above would validate the symlink's own path (inside the sandbox) while the
 // subsequent write/mkdir/rename follows the link to an arbitrary location. So
 // when the final component is itself a symlink we fully resolve it and
-// re-validate the real target; callers that perform the actual write should
-// also use O_NOFOLLOW where they can to close the residual TOCTOU window.
+// re-validate the real target. O_NOFOLLOW does not close the remaining window
+// for opens through an os.Root (see oNoFollow); only an O_CREATE|O_EXCL open
+// refuses a link swapped in at the final name.
 func validateWriteTarget(path string) (string, *RPCError) {
 	if path == "" {
 		return "", &RPCError{Code: "missing_path", Message: "path is required"}
@@ -392,10 +394,9 @@ func validateWriteTarget(path string) (string, *RPCError) {
 		return "", dotComponentError()
 	}
 	clean := filepath.Clean(path)
-	dir := filepath.Dir(clean)
-	realDir := dir
-	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
-		realDir = resolved
+	realDir, rerr := resolveParentDir(filepath.Dir(clean))
+	if rerr != nil {
+		return "", rerr
 	}
 	real := filepath.Join(realDir, filepath.Base(clean))
 	if err := checkBlockedTransferPath(real); err != nil {
@@ -421,9 +422,11 @@ func validateWriteTarget(path string) (string, *RPCError) {
 // os.Rename, os.Remove*). validateWriteTarget/validateTransferPath already Lstat
 // the final component, but a local attacker can swap a benign target for a
 // symlink in the window between that check and the syscall (a TOCTOU). The
-// upload write path closes this with O_NOFOLLOW; MkdirAll/Rename/RemoveAll have
-// no such flag, so we re-Lstat here and refuse if the final component is now a
-// symlink that resolves outside the allowed roots (or into a blocked prefix).
+// upload write path closes this by creating its temp file with O_EXCL and
+// renaming it over the name; MkdirAll has no such option (O_NOFOLLOW does not
+// help through an os.Root, see oNoFollow), so we re-Lstat here and refuse if
+// the final component is now a symlink that resolves outside the allowed roots
+// (or into a blocked prefix).
 //
 // This shrinks the TOCTOU window to the few instructions between this Lstat and
 // the syscall; it does not eliminate it, but it removes the practical, planted-
@@ -462,15 +465,253 @@ func validateTransferEntryPath(name string) (string, *RPCError) {
 		return "", dotComponentError()
 	}
 	clean := filepath.Clean(name)
-	parent := filepath.Dir(clean)
-	if resolved, err := filepath.EvalSymlinks(parent); err == nil {
-		parent = resolved
+	parent, rerr := resolveParentDir(filepath.Dir(clean))
+	if rerr != nil {
+		return "", rerr
 	}
 	real := filepath.Join(parent, filepath.Base(clean))
 	if err := checkBlockedTransferPath(real); err != nil {
 		return "", err
 	}
 	return real, nil
+}
+
+// linkOwnerTrusted reports whether a symlink (described by its lstat) may be
+// followed in the directory part of a path the agent creates, replaces or
+// removes an entry in while no --file-root is set: only links owned by root or
+// by the agent's own user are. Anyone else who owns a link above the target
+// could otherwise point the agent's write or delete anywhere on the host. It
+// is set on platforms that report file owners (nofollow_unix.go); nil means
+// owners are unknown and parent links are followed as before.
+var linkOwnerTrusted func(os.FileInfo) bool
+
+// maxPathLinks bounds how many symlinks one path resolution follows.
+const maxPathLinks = 255
+
+// parentLinksOwnerChecked reports whether parent directories are resolved and
+// opened with the symlink owner check: on platforms that know file owners and
+// while no --file-root sandbox confines the operation.
+func parentLinksOwnerChecked() bool {
+	return linkOwnerTrusted != nil && len(allowedFileRoots) == 0
+}
+
+// splitPathComponents splits the part of a path after its volume name into
+// its non-empty components.
+func splitPathComponents(p string) []string {
+	var out []string
+	for _, c := range strings.Split(filepath.ToSlash(p), "/") {
+		if c != "" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// resolveParentDir resolves the symlinks in dir, the directory an entry will be
+// created, replaced or removed in. Components that do not exist yet (a nested
+// mkdir) are kept as typed after the deepest existing one is resolved, so the
+// block list and the sandbox see the real location.
+//
+// Without --file-root a symlink is followed only when it is owned by root or
+// the agent's user (linkOwnerTrusted); any other is refused.
+func resolveParentDir(dir string) (string, *RPCError) {
+	if linkOwnerTrusted == nil {
+		return evalExistingPrefix(dir), nil
+	}
+	requireTrusted := len(allowedFileRoots) == 0
+	vol := filepath.VolumeName(dir)
+	resolved := vol + string(filepath.Separator)
+	pending := splitPathComponents(dir[len(vol):])
+	links := 0
+	for len(pending) > 0 {
+		c := pending[0]
+		pending = pending[1:]
+		switch c {
+		case ".":
+			continue
+		case "..":
+			// resolved contains no symlinks, so its parent is exact.
+			resolved = filepath.Dir(resolved)
+			continue
+		}
+		next := filepath.Join(resolved, c)
+		info, err := os.Lstat(next)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+				// Nothing below a missing entry can be a link yet; the
+				// operation itself fails if a file stands in the way.
+				return filepath.Join(append([]string{next}, pending...)...), nil
+			}
+			return "", &RPCError{Code: "invalid_path", Message: err.Error()}
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			resolved = next
+			continue
+		}
+		if requireTrusted && !linkOwnerTrusted(info) {
+			return "", &RPCError{Code: "invalid_path", Message: fmt.Sprintf("%s is a symlink owned by another user; give the real path instead", next)}
+		}
+		if links++; links > maxPathLinks {
+			return "", &RPCError{Code: "invalid_path", Message: "too many levels of symbolic links"}
+		}
+		target, err := os.Readlink(next)
+		if err != nil {
+			return "", &RPCError{Code: "invalid_path", Message: err.Error()}
+		}
+		// The link read must be the one whose owner was checked.
+		if again, err := os.Lstat(next); err != nil || !os.SameFile(info, again) {
+			return "", &RPCError{Code: "invalid_path", Message: fmt.Sprintf("%s changed while it was being resolved", next)}
+		}
+		// The target's components are walked like the rest, so a ".."
+		// after a link in it goes to that link's real parent, as in the
+		// kernel. A relative target starts in the link's own directory,
+		// which is resolved.
+		if filepath.IsAbs(target) {
+			vol = filepath.VolumeName(target)
+			resolved = vol + string(filepath.Separator)
+			target = target[len(vol):]
+		}
+		pending = append(splitPathComponents(target), pending...)
+	}
+	return resolved, nil
+}
+
+// evalExistingPrefix is filepath.EvalSymlinks for a directory whose trailing
+// components may not exist yet: the deepest existing ancestor is resolved and
+// the missing rest is appended as typed.
+func evalExistingPrefix(dir string) string {
+	p, tail := dir, ""
+	for {
+		if resolved, err := filepath.EvalSymlinks(p); err == nil {
+			return filepath.Join(resolved, tail)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return dir
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return dir
+		}
+		tail = filepath.Join(filepath.Base(p), tail)
+		p = parent
+	}
+}
+
+// openDirNoFollow opens dir by descending one component at a time from the
+// volume root, never following a symlink: each component is lstat'ed, opened
+// as a root of its own and checked to still be the directory that was
+// lstat'ed. A directory swapped for a symlink after validation is refused
+// instead of followed. dir must already be resolved (resolveParentDir). It
+// stops at the first component that does not exist and returns the rest, to be
+// created beneath the returned root.
+func openDirNoFollow(dir string) (*os.Root, string, *RPCError) {
+	vol := filepath.VolumeName(dir)
+	root, err := os.OpenRoot(vol + string(filepath.Separator))
+	if err != nil {
+		return nil, "", &RPCError{Code: "open_failed", Message: err.Error()}
+	}
+	parts := splitPathComponents(dir[len(vol):])
+	for i, c := range parts {
+		info, err := root.Lstat(c)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return root, filepath.Join(parts[i:]...), nil
+			}
+			_ = root.Close()
+			return nil, "", &RPCError{Code: "open_failed", Message: err.Error()}
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			_ = root.Close()
+			return nil, "", &RPCError{Code: "invalid_path", Message: fmt.Sprintf("%s became a symlink after it was checked", filepath.Join(root.Name(), c))}
+		}
+		if !info.IsDir() {
+			// Let the operation report that a file stands in the way.
+			return root, filepath.Join(parts[i:]...), nil
+		}
+		next, err := root.OpenRoot(c)
+		if err != nil {
+			_ = root.Close()
+			return nil, "", &RPCError{Code: "open_failed", Message: err.Error()}
+		}
+		got, err := next.Stat(".")
+		_ = root.Close()
+		if err != nil || !os.SameFile(info, got) {
+			_ = next.Close()
+			return nil, "", &RPCError{Code: "invalid_path", Message: fmt.Sprintf("%s changed after it was checked", filepath.Join(vol+string(filepath.Separator), filepath.Join(parts[:i+1]...)))}
+		}
+		root = next
+	}
+	return root, "", nil
+}
+
+// openTransferParent is openTransferRoot for an operation that creates,
+// replaces or removes the entry real (whose final component is never
+// followed). Without --file-root the root is the entry's own directory, opened
+// without following symlinks, so no directory above the entry can be swapped
+// for a link between validation and the operation.
+func openTransferParent(real string) (*os.Root, string, *RPCError) {
+	dir := filepath.Dir(real)
+	if !parentLinksOwnerChecked() || dir == real {
+		return openTransferRoot(real)
+	}
+	root, missing, rerr := openDirNoFollow(dir)
+	if rerr != nil {
+		return nil, "", rerr
+	}
+	return root, filepath.Join(missing, filepath.Base(real)), nil
+}
+
+// commonDir returns the deepest directory that contains both a and b.
+func commonDir(a, b string) string {
+	vol := filepath.VolumeName(a)
+	if !strings.EqualFold(vol, filepath.VolumeName(b)) {
+		return ""
+	}
+	pa := splitPathComponents(a[len(vol):])
+	pb := splitPathComponents(b[len(filepath.VolumeName(b)):])
+	n := 0
+	for n < len(pa) && n < len(pb) && pa[n] == pb[n] {
+		n++
+	}
+	return filepath.Join(append([]string{vol + string(filepath.Separator)}, pa[:n]...)...)
+}
+
+// openRenameRoot opens one root holding both entries of a rename and returns
+// their paths beneath it. Within one directory (the usual case) the rename
+// runs on that directory's descriptor; across directories it runs beneath
+// their deepest common directory, so only the components below it are
+// resolved by path again.
+func openRenameRoot(from, to string) (*os.Root, string, string, *RPCError) {
+	if !parentLinksOwnerChecked() {
+		fromRoot, fromRel, rerr := openTransferRoot(from)
+		if rerr != nil {
+			return nil, "", "", rerr
+		}
+		toRoot, toRel, rerr := openTransferRoot(to)
+		if rerr != nil {
+			_ = fromRoot.Close()
+			return nil, "", "", rerr
+		}
+		defer toRoot.Close()
+		if fromRoot.Name() != toRoot.Name() {
+			_ = fromRoot.Close()
+			return nil, "", "", &RPCError{Code: "rename_failed", Message: "cross-root rename is not permitted"}
+		}
+		return fromRoot, fromRel, toRel, nil
+	}
+	common := commonDir(filepath.Dir(from), filepath.Dir(to))
+	if common == "" {
+		return nil, "", "", &RPCError{Code: "rename_failed", Message: "cross-volume rename is not permitted"}
+	}
+	fromRel, err1 := filepath.Rel(common, from)
+	toRel, err2 := filepath.Rel(common, to)
+	if err1 != nil || err2 != nil {
+		return nil, "", "", &RPCError{Code: "invalid_path", Message: "rename paths could not be related"}
+	}
+	root, missing, rerr := openDirNoFollow(common)
+	if rerr != nil {
+		return nil, "", "", rerr
+	}
+	return root, filepath.Join(missing, fromRel), filepath.Join(missing, toRel), nil
 }
 
 // openTransferRoot returns a descriptor-backed root and a relative path beneath
@@ -542,9 +783,49 @@ func randomTempID() (string, error) {
 	return hex.EncodeToString(b[:]), nil
 }
 
+// blockedRootInfo caches the lstat of each blocked top-level directory (nil
+// when it does not exist) for the identity comparison in blockedAlias.
+var blockedRootInfo = sync.OnceValue(func() map[string]os.FileInfo {
+	infos := make(map[string]os.FileInfo, len(blockedTransferPrefixes))
+	for _, blocked := range blockedTransferPrefixes {
+		dir := strings.TrimSuffix(blocked, "/")
+		if info, err := os.Lstat(dir); err == nil {
+			infos[blocked] = info
+		}
+	}
+	return infos
+})
+
+// blockedAlias reports whether real's first component names the blocked
+// top-level directory blocked under another spelling. On a case-insensitive
+// volume (the macOS default) /DEV/rdisk0 opens the real /dev node although
+// its bytes do not start with /dev/. A first component that matches a blocked
+// name ignoring case is refused when it is that same directory on disk (or
+// cannot be told apart from it); on a case-sensitive volume a distinct /DEV is
+// left alone. Exact spellings are matched by the prefix test, with no syscall.
+func blockedAlias(real, blocked string) bool {
+	if !strings.HasPrefix(real, "/") {
+		return false
+	}
+	first, _, _ := strings.Cut(real[1:], "/")
+	name := strings.Trim(blocked, "/")
+	if first == name || !strings.EqualFold(first, name) {
+		return false
+	}
+	want, ok := blockedRootInfo()[blocked]
+	if !ok {
+		return false // the blocked directory does not exist on this host
+	}
+	got, err := os.Lstat("/" + first)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	return err != nil || os.SameFile(want, got)
+}
+
 func checkBlockedTransferPath(real string) *RPCError {
 	for _, blocked := range blockedTransferPrefixes {
-		if real == strings.TrimSuffix(blocked, "/") || strings.HasPrefix(real, blocked) {
+		if real == strings.TrimSuffix(blocked, "/") || strings.HasPrefix(real, blocked) || blockedAlias(real, blocked) {
 			return &RPCError{
 				Code:    "invalid_path",
 				Message: fmt.Sprintf("access to %s is not permitted", blocked),
@@ -569,13 +850,16 @@ var allowedFileRoots []string
 
 // SetAllowedFileRoots configures the file-operation sandbox. Each root is made
 // absolute and symlink-resolved. An empty list (the default) imposes no limit.
-// Call before the agent begins serving.
-func SetAllowedFileRoots(roots []string) {
+// A blank or whitespace-only root (typically an unset variable in
+// `--file-root "$ROOT"`) is an error and leaves the configuration unchanged:
+// dropping it would silently turn the sandbox off. Call before the agent
+// begins serving and refuse to start if it fails.
+func SetAllowedFileRoots(roots []string) error {
 	resolved := make([]string, 0, len(roots))
 	for _, r := range roots {
 		r = strings.TrimSpace(r)
 		if r == "" {
-			continue
+			return errors.New("--file-root must not be empty; omit the flag to allow the whole filesystem")
 		}
 		abs := filepath.Clean(r)
 		if !filepath.IsAbs(abs) {
@@ -589,6 +873,7 @@ func SetAllowedFileRoots(roots []string) {
 		resolved = append(resolved, abs)
 	}
 	allowedFileRoots = resolved
+	return nil
 }
 
 // firstAllowedFileRoot returns the first normalized sandbox root for
@@ -1127,7 +1412,7 @@ func (m *fileManager) OpenWrite(_ context.Context, p proto.FileOpenWritePayload)
 		delete(m.active, p.TransferID)
 	}
 
-	root, finalRel, rerr := openTransferRoot(real)
+	root, finalRel, rerr := openTransferParent(real)
 	if rerr != nil {
 		return proto.FileOpenWriteResult{}, rerr
 	}
@@ -1377,7 +1662,7 @@ func (m *fileManager) Finalize(_ context.Context, p proto.FileFinalizePayload) (
 // abortInactive removes the temp file of an upload this process has no open
 // state for (for example after an agent restart).
 func (m *fileManager) abortInactive(real, transferID string) (proto.FileFinalizeResult, error) {
-	root, finalRel, rerr := openTransferRoot(real)
+	root, finalRel, rerr := openTransferParent(real)
 	if rerr != nil {
 		return proto.FileFinalizeResult{}, rerr
 	}
@@ -1548,7 +1833,7 @@ func (m *fileManager) Put(_ context.Context, p proto.FilePutPayload) (proto.File
 	if p.SHA256 == "" || p.SHA256 != digest {
 		return proto.FileFinalizeResult{}, &RPCError{Code: "checksum_mismatch", Message: "file checksum mismatch"}
 	}
-	root, finalRel, rerr := openTransferRoot(real)
+	root, finalRel, rerr := openTransferParent(real)
 	if rerr != nil {
 		return proto.FileFinalizeResult{}, rerr
 	}
@@ -1658,7 +1943,7 @@ func (m *fileManager) Copy(_ context.Context, p proto.FileCopyPayload) (proto.Fi
 	if !srcInfo.Mode().IsRegular() {
 		return proto.FileFinalizeResult{}, &RPCError{Code: "not_regular", Message: "copy source is not a regular file"}
 	}
-	dstRoot, dstRel, rerr := openTransferRoot(dst)
+	dstRoot, dstRel, rerr := openTransferParent(dst)
 	if rerr != nil {
 		return proto.FileFinalizeResult{}, rerr
 	}
@@ -1707,12 +1992,20 @@ func (m *fileManager) Mkdir(_ context.Context, p proto.FileMkdirPayload) (proto.
 	if rerr := recheckFinalComponent(real); rerr != nil {
 		return proto.FileOpResult{}, rerr
 	}
-	root, rel, rerr := openTransferRoot(real)
+	root, rel, rerr := openTransferParent(real)
 	if rerr != nil {
 		return proto.FileOpResult{}, rerr
 	}
 	defer root.Close()
 	if err := root.MkdirAll(rel, os.FileMode(mode)); err != nil {
+		// An existing symlink to a directory elsewhere (already vetted by
+		// recheckFinalComponent) means there is nothing to create; the root
+		// opened at the parent just cannot follow it there.
+		if info, lerr := root.Lstat(rel); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+			if st, serr := os.Stat(real); serr == nil && st.IsDir() {
+				return proto.FileOpResult{Path: real}, nil
+			}
+		}
 		return proto.FileOpResult{}, &RPCError{Code: "mkdir_failed", Message: err.Error()}
 	}
 	return proto.FileOpResult{Path: real}, nil
@@ -1723,7 +2016,7 @@ func (m *fileManager) Delete(_ context.Context, p proto.FileDeletePayload) (prot
 	if rerr != nil {
 		return proto.FileOpResult{}, rerr
 	}
-	root, rel, rerr := openTransferRoot(real)
+	root, rel, rerr := openTransferParent(real)
 	if rerr != nil {
 		return proto.FileOpResult{}, rerr
 	}
@@ -1754,19 +2047,11 @@ func (m *fileManager) Rename(_ context.Context, p proto.FileRenamePayload) (prot
 	if rerr != nil {
 		return proto.FileOpResult{}, rerr
 	}
-	fromRoot, fromRel, rerr := openTransferRoot(from)
+	fromRoot, fromRel, toRel, rerr := openRenameRoot(from, to)
 	if rerr != nil {
 		return proto.FileOpResult{}, rerr
 	}
 	defer fromRoot.Close()
-	toRoot, toRel, rerr := openTransferRoot(to)
-	if rerr != nil {
-		return proto.FileOpResult{}, rerr
-	}
-	defer toRoot.Close()
-	if fromRoot.Name() != toRoot.Name() {
-		return proto.FileOpResult{}, &RPCError{Code: "rename_failed", Message: "cross-root rename is not permitted"}
-	}
 	if fromRel == "." || toRel == "." {
 		return proto.FileOpResult{}, &RPCError{Code: "invalid_path", Message: "refusing to rename a file root"}
 	}

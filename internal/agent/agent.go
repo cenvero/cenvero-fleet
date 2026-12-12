@@ -148,7 +148,9 @@ func NewRootCommand() *cobra.Command {
 		Short: "Print the initial hello payload as JSON",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cmd.SilenceUsage = true
-			SetAllowedFileRoots(fileRoots)
+			if err := SetAllowedFileRoots(fileRoots); err != nil {
+				return err
+			}
 			parsedMode, err := transport.ParseMode(mode)
 			if err != nil {
 				return err
@@ -166,7 +168,9 @@ func NewRootCommand() *cobra.Command {
 		Short: "Run the direct-mode SSH transport listener",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cmd.SilenceUsage = true
-			SetAllowedFileRoots(fileRoots)
+			if err := SetAllowedFileRoots(fileRoots); err != nil {
+				return err
+			}
 			listener, err := net.Listen("tcp", listenAddress)
 			if err != nil {
 				return err
@@ -186,7 +190,9 @@ func NewRootCommand() *cobra.Command {
 		Short: "Connect outward to a reverse-mode controller and serve RPCs over the tunnel",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cmd.SilenceUsage = true
-			SetAllowedFileRoots(fileRoots)
+			if err := SetAllowedFileRoots(fileRoots); err != nil {
+				return err
+			}
 			server := Server{
 				Mode:                     transport.ModeReverse,
 				HostKeyPath:              hostKeyPath,
