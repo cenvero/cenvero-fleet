@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"debug/elf"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -157,9 +159,20 @@ func (a *App) BootstrapServer(name string, opts BootstrapOptions) (BootstrapResu
 		return BootstrapResult{}, err
 	}
 
-	binaryData, err := os.ReadFile(resolved.agentBinaryPath)
-	if err != nil {
-		return BootstrapResult{}, fmt.Errorf("read agent binary %s: %w", resolved.agentBinaryPath, err)
+	// A local binary is uploaded only when the operator named one with
+	// --agent-binary, or in a development build. A release build otherwise has
+	// the target download the matching signed release, which the controller
+	// verifies before it is installed (see BootstrapAgentRelease).
+	var binaryData []byte
+	if resolved.agentBinaryPath != "" {
+		binaryData, err = os.ReadFile(resolved.agentBinaryPath) // #nosec G304 -- the operator's --agent-binary, or the dev build's own agent
+		if err != nil {
+			return BootstrapResult{}, fmt.Errorf("read agent binary %s: %w", resolved.agentBinaryPath, err)
+		}
+		resolved.agentArchs, err = agentBinaryArchitectures(binaryData)
+		if err != nil {
+			return BootstrapResult{}, fmt.Errorf("agent binary %s: %w", resolved.agentBinaryPath, err)
+		}
 	}
 
 	serviceUnit, err := buildAgentServiceUnit(server, resolved)
@@ -219,13 +232,15 @@ func (a *App) BootstrapServer(name string, opts BootstrapOptions) (BootstrapResu
 		KnownHostsPath:       filepath.Join(a.ConfigDir, "keys", "bootstrap_known_hosts"),
 		AcceptNewHostKey:     resolved.acceptNewHostKey,
 		HostKeyChangedPrompt: a.HostKeyChangedPrompt,
-		Uploads: []BootstrapUpload{
-			{Path: resolved.tempBinaryPath, Mode: 0o700, Content: binaryData},
-			{Path: resolved.tempUnitPath, Mode: 0o600, Content: []byte(serviceUnit)},
-		},
-		RunCommand: "/bin/sh " + shellQuote(resolved.tempScriptPath),
-		StagingDir: resolved.stagingDir,
+		RunCommand:           "/bin/sh " + shellQuote(resolved.tempScriptPath),
+		StagingDir:           resolved.stagingDir,
 	}
+	if resolved.agentBinaryPath != "" {
+		request.Uploads = append(request.Uploads, BootstrapUpload{Path: resolved.tempBinaryPath, Mode: 0o700, Content: binaryData})
+	} else {
+		request.AgentRelease = &BootstrapAgentRelease{Version: version.Version, DestinationPath: resolved.tempBinaryPath}
+	}
+	request.Uploads = append(request.Uploads, BootstrapUpload{Path: resolved.tempUnitPath, Mode: 0o600, Content: []byte(serviceUnit)})
 	if len(authorizedKeys) > 0 {
 		request.Uploads = append(request.Uploads, BootstrapUpload{
 			Path:    resolved.tempAuthorizedKeysPath,
@@ -292,10 +307,15 @@ func (a *App) BootstrapServer(name string, opts BootstrapOptions) (BootstrapResu
 }
 
 type resolvedBootstrapConfig struct {
-	loginUser              string
-	loginPort              int
-	loginKeyPath           string
-	agentBinaryPath        string
+	loginUser    string
+	loginPort    int
+	loginKeyPath string
+	// agentBinaryPath is the local agent binary to upload; empty when the
+	// target downloads the verified release instead.
+	agentBinaryPath string
+	// agentArchs are the `uname -m` names of the machine the local binary was
+	// built for, when its format told (see agentBinaryArchitectures).
+	agentArchs             []string
 	agentListenAddr        string
 	agentPort              int
 	controllerAddress      string
@@ -344,9 +364,13 @@ func (a *App) resolveBootstrapConfig(server ServerRecord, opts BootstrapOptions)
 		loginKeyPath = a.serverPrivateKeyPath(server)
 	}
 
-	agentBinaryPath, err := resolveAgentBinaryPath(opts.AgentBinaryPath)
-	if err != nil {
-		return resolvedBootstrapConfig{}, err
+	agentBinaryPath := ""
+	if strings.TrimSpace(opts.AgentBinaryPath) != "" || version.Version == "dev" {
+		var err error
+		agentBinaryPath, err = resolveAgentBinaryPath(opts.AgentBinaryPath)
+		if err != nil {
+			return resolvedBootstrapConfig{}, err
+		}
 	}
 
 	serviceName := strings.TrimSpace(opts.ServiceName)
@@ -465,16 +489,31 @@ func randomBootstrapToken(entropy io.Reader) (string, error) {
 	return hex.EncodeToString(b[:]), nil
 }
 
+// resolveAgentBinaryPath picks the local agent binary to upload. An override
+// (--agent-binary) is used as given and never replaced by another file when it
+// is missing. Without one (development builds only; a release build downloads
+// the signed release instead) it takes fleet-agent beside the running fleet
+// executable, then fleet-agent on PATH. A path relative to the current
+// directory, such as dist/fleet-agent, is used only when named explicitly:
+// whoever can write the directory the operator happens to be in must not
+// choose the binary that runs as root on the target.
 func resolveAgentBinaryPath(override string) (string, error) {
-	candidates := make([]string, 0, 4)
-	if strings.TrimSpace(override) != "" {
-		candidates = append(candidates, strings.TrimSpace(override))
+	if override = strings.TrimSpace(override); override != "" {
+		info, err := os.Stat(override)
+		if err != nil {
+			return "", fmt.Errorf("agent binary %s: %w", override, err)
+		}
+		if info.IsDir() {
+			return "", fmt.Errorf("agent binary %s is a directory", override)
+		}
+		return override, nil
 	}
+	candidates := make([]string, 0, 2)
 	if executable, err := os.Executable(); err == nil {
 		candidates = append(candidates, filepath.Join(filepath.Dir(executable), "fleet-agent"))
 	}
-	candidates = append(candidates, filepath.Join("dist", "fleet-agent"))
-	if path, err := exec.LookPath("fleet-agent"); err == nil {
+	// LookPath refuses a match found through a relative PATH entry.
+	if path, err := exec.LookPath("fleet-agent"); err == nil && filepath.IsAbs(path) {
 		candidates = append(candidates, path)
 	}
 
@@ -485,6 +524,56 @@ func resolveAgentBinaryPath(override string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("could not find a local fleet-agent binary; pass --agent-binary")
+}
+
+// agentBinaryArchitectures checks that a local agent binary can be a Linux
+// agent and returns the `uname -m` names of the machine it was built for. It
+// refuses a macOS or Windows executable and an ELF file that is not a Linux
+// program for a supported architecture. A file in no format it knows gets no
+// names and no error: the install script still refuses it on the target
+// when it does not run there (see buildBootstrapScript).
+func agentBinaryArchitectures(data []byte) ([]string, error) {
+	if len(data) >= 4 {
+		switch string(data[:4]) {
+		case "\xfe\xed\xfa\xce", "\xfe\xed\xfa\xcf", "\xce\xfa\xed\xfe", "\xcf\xfa\xed\xfe", "\xca\xfe\xba\xbe":
+			return nil, fmt.Errorf("is a macOS executable; the agent runs on Linux (build it with GOOS=linux, or omit --agent-binary to install the signed release)")
+		}
+	}
+	if len(data) >= 2 && string(data[:2]) == "MZ" {
+		return nil, fmt.Errorf("is a Windows executable; the agent runs on Linux (build it with GOOS=linux, or omit --agent-binary to install the signed release)")
+	}
+	if len(data) < 4 || string(data[:4]) != elf.ELFMAG {
+		return nil, nil
+	}
+	if len(data) < 20 {
+		return nil, fmt.Errorf("is a truncated ELF file")
+	}
+	var order binary.ByteOrder
+	switch elf.Data(data[elf.EI_DATA]) {
+	case elf.ELFDATA2LSB:
+		order = binary.LittleEndian
+	case elf.ELFDATA2MSB:
+		order = binary.BigEndian
+	default:
+		return nil, fmt.Errorf("is an ELF file of unknown byte order")
+	}
+	if abi := elf.OSABI(data[elf.EI_OSABI]); abi != elf.ELFOSABI_NONE && abi != elf.ELFOSABI_LINUX {
+		return nil, fmt.Errorf("is an ELF executable for %s, not Linux", abi)
+	}
+	if kind := elf.Type(order.Uint16(data[16:18])); kind != elf.ET_EXEC && kind != elf.ET_DYN {
+		return nil, fmt.Errorf("is an ELF %s file, not an executable", kind)
+	}
+	class := elf.Class(data[elf.EI_CLASS])
+	switch machine := elf.Machine(order.Uint16(data[18:20])); {
+	case machine == elf.EM_X86_64 && class == elf.ELFCLASS64:
+		return []string{"x86_64", "amd64"}, nil
+	case machine == elf.EM_AARCH64 && class == elf.ELFCLASS64:
+		return []string{"aarch64", "arm64"}, nil
+	case machine == elf.EM_ARM && class == elf.ELFCLASS32:
+		return []string{"armv7l", "armv7"}, nil
+	default:
+		return nil, fmt.Errorf("is built for %s (%s); the agent supports linux/amd64, linux/arm64 and linux/armv7", machine, class)
+	}
 }
 
 func portFromAddress(addr string) (int, error) {
@@ -548,6 +637,18 @@ func buildAgentServiceUnit(server ServerRecord, cfg resolvedBootstrapConfig) (st
 		"ExecStart=" + execStart,
 		"Restart=always",
 		"RestartSec=5",
+		// A stop or restart (bootstrap, agent update) signals the agent
+		// process only. With the default control-group mode systemd would
+		// also kill everything else in the unit's cgroup, which includes
+		// work the agent detached on purpose: a guard's or firewall
+		// self-revert armed with setsid where no systemd timer is available,
+		// and setsid background jobs. Those must outlive an agent restart
+		// (a revert that dies with the agent leaves the risky change in
+		// place). The agent's own children stay manageable: they remain in
+		// this cgroup, so `systemctl status` lists them and `systemctl kill`
+		// reaches them, and a shell session gets a hangup when the agent
+		// holding its terminal exits.
+		"KillMode=process",
 		"",
 		"[Install]",
 		"WantedBy=multi-user.target",
@@ -574,11 +675,38 @@ func buildBootstrapScript(server ServerRecord, cfg resolvedBootstrapConfig, incl
 		"TEMP_UNIT=" + shellQuote(cfg.tempUnitPath),
 		"TEMP_SCRIPT=" + shellQuote(cfg.tempScriptPath),
 		"TEMP_ENROLL=" + shellQuote(cfg.tempEnrollTokenPath),
+		"NEW_BIN=\"$BIN_PATH.new\"",
 		"",
-		sudo + "mkdir -p \"$BIN_DIR\" \"$STATE_DIR\" \"$CONFIG_DIR\"",
-		sudo + "install -m 0755 \"$TEMP_BIN\" \"$BIN_PATH\"",
-		sudo + "install -m 0644 \"$TEMP_UNIT\" /etc/systemd/system/\"$SERVICE_NAME\".service",
 	}
+	if len(cfg.agentArchs) > 0 {
+		// The local binary's ELF header named its machine: refuse a host of
+		// another architecture before anything is changed.
+		lines = append(lines,
+			`HOST_ARCH="$(uname -m)"`,
+			`case "$HOST_ARCH" in`,
+			"  "+strings.Join(cfg.agentArchs, "|")+") ;;",
+			"  *) echo "+shellQuote("the agent binary is built for "+cfg.agentArchs[0]+", but this host is ")+`"$HOST_ARCH" >&2; exit 1 ;;`,
+			`esac`,
+		)
+	}
+	lines = append(lines,
+		sudo+"mkdir -p \"$BIN_DIR\" \"$STATE_DIR\" \"$CONFIG_DIR\"",
+		// The new binary goes in beside the old one and must start on this
+		// host (--version only prints the version) before it replaces the
+		// running agent's binary; a binary for another architecture or OS
+		// leaves the installed agent untouched. It is tried from the agent
+		// directory rather than the staging dir, which may sit on a noexec
+		// /tmp, and as the user the service runs as: the directory may not
+		// be open to the login user under a strict umask.
+		sudo+"install -m 0755 \"$TEMP_BIN\" \"$NEW_BIN\"",
+		"if ! "+sudo+`"$NEW_BIN" --version >/dev/null 2>&1; then`,
+		"  "+sudo+`rm -f "$NEW_BIN"`,
+		`  echo "the agent binary does not run on this host ($(uname -s)/$(uname -m)); the installed agent was left as it was" >&2`,
+		`  exit 1`,
+		`fi`,
+		sudo+"mv -f \"$NEW_BIN\" \"$BIN_PATH\"",
+		sudo+"install -m 0644 \"$TEMP_UNIT\" /etc/systemd/system/\"$SERVICE_NAME\".service",
+	)
 	if includeAuthorizedKeys {
 		lines = append(lines, sudo+"install -m 0600 "+shellQuote(cfg.tempAuthorizedKeysPath)+" "+shellQuote(defaultDirectAuthorizedKeysPath()))
 	}
@@ -587,7 +715,22 @@ func buildBootstrapScript(server ServerRecord, cfg resolvedBootstrapConfig, incl
 	}
 	lines = append(lines,
 		sudo+"systemctl daemon-reload",
-		sudo+"systemctl enable --now \"$SERVICE_NAME\".service",
+		sudo+"systemctl enable \"$SERVICE_NAME\".service",
+		// restart, not `enable --now`: on a re-bootstrap the agent is already
+		// running, and starting an active unit does nothing, so the old
+		// process would keep its old binary, port and controller settings
+		// while the controller records the new ones. restart also starts a
+		// unit that is not running.
+		sudo+"systemctl restart \"$SERVICE_NAME\".service",
+		// A Type=simple unit is "active" as soon as it is forked; one that
+		// exits at once is back in "activating" (waiting to restart) or
+		// "failed" a moment later.
+		"sleep 3",
+		"if ! systemctl is-active --quiet \"$SERVICE_NAME\".service; then",
+		"  echo \"the agent service $SERVICE_NAME did not stay running after the restart:\" >&2",
+		"  "+sudo+"systemctl status --no-pager --lines=20 \"$SERVICE_NAME\".service >&2 || true",
+		"  exit 1",
+		"fi",
 		"rm -f \"$TEMP_BIN\" \"$TEMP_UNIT\" \"$TEMP_SCRIPT\" \"$TEMP_ENROLL\"",
 	)
 	if includeAuthorizedKeys {

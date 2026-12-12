@@ -50,18 +50,32 @@ download_site_file() {
   done
 }
 
+# Everything the wrapper downloads (the installer, curl's headers and partial
+# file) goes in a fresh owner-only directory, never at a guessable name in the
+# shared temp dir, where another local user could plant a symlink for curl to
+# write through or swap the installer before it runs. mktemp -d creates the
+# directory atomically with mode 0700; the template ends in XXXXXX, which every
+# mktemp (GNU, BSD/macOS, BusyBox) randomizes. The umask applies only to that
+# subshell, so the installer itself runs with the caller's umask.
+make_private_dir() {
+  work_dir="$(umask 077 && mktemp -d "${TMPDIR:-/tmp}/fleet-install.XXXXXX")" || fail "could not create a private temporary directory"
+  [ -n "$work_dir" ] && [ -d "$work_dir" ] && [ ! -L "$work_dir" ] || fail "could not create a private temporary directory"
+  trap 'rm -rf "$work_dir"' EXIT
+  trap 'rm -rf "$work_dir"; exit 1' INT TERM HUP
+}
+
 run_unix_installer() {
   need curl
-  tmp="$(mktemp "${TMPDIR:-/tmp}/fleet-install.XXXXXX.sh")"
-  trap 'rm -f "$tmp"' EXIT INT TERM HUP
+  make_private_dir
+  tmp="$work_dir/install.sh"
   download_site_file install.sh "$tmp"
   FLEET_CHANNEL="$CHANNEL" sh "$tmp"
 }
 
 run_windows_installer() {
   need curl
-  tmp="$(mktemp "${TMPDIR:-/tmp}/fleet-install.XXXXXX.ps1")"
-  trap 'rm -f "$tmp"' EXIT INT TERM HUP
+  make_private_dir
+  tmp="$work_dir/install.ps1"
   download_site_file install.ps1 "$tmp"
 
   if command -v pwsh >/dev/null 2>&1; then FLEET_CHANNEL="$CHANNEL" pwsh -NoLogo -NoProfile -ExecutionPolicy Bypass -File "$tmp"

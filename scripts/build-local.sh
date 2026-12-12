@@ -4,8 +4,9 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT_DIR}"
 
-export GOCACHE="${GOCACHE:-/tmp/cenvero-go-build-cache}"
-export GOMODCACHE="${GOMODCACHE:-/tmp/cenvero-go-mod-cache}"
+# GOCACHE and GOMODCACHE stay Go's per-user defaults unless the caller sets
+# them: a fixed directory in the shared /tmp could be created, and filled, by
+# another local user first.
 
 mkdir -p dist
 

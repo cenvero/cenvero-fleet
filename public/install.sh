@@ -123,6 +123,56 @@ pkg_install() {
   fi
 }
 
+# >>> install-target helpers
+# is_homebrew_path PATH: whether PATH lies in a Homebrew prefix or keg. Fleet
+# classifies its own executable the same way (internal/core/install_manager.go)
+# and leaves such a copy to brew for updates and removal, so this installer
+# must neither put its own copy there nor replace a Homebrew link.
+is_homebrew_path() {
+  _lower="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  case "${_lower}" in */homebrew/*|*/cellar/*|*/linuxbrew/*) return 0 ;; esac
+  return 1
+}
+
+# homebrew_owns PATH: whether PATH is, or is a link into, a Homebrew install.
+homebrew_owns() {
+  is_homebrew_path "$1" && return 0
+  if [ -L "$1" ]; then
+    _link="$(readlink "$1" 2>/dev/null || true)"
+    case "${_link}" in /*) ;; *) _link="$(dirname "$1")/${_link}" ;; esac
+    is_homebrew_path "${_link}" && return 0
+  fi
+  return 1
+}
+
+# choose_darwin_install_dir SYSTEM_DIR USER_DIR sets INSTALL_DIR and
+# INSTALL_HOW: the system directory (/usr/local/bin) when the user can write it
+# (direct) or has sudo (sudo), else the user's own bin directory (user).
+# Homebrew's /opt/homebrew/bin is never chosen: a copy there counts as
+# Homebrew-managed, so Fleet would never update or remove it, and brew does not
+# know it either.
+choose_darwin_install_dir() {
+  if [ -d "$1" ] && [ -w "$1" ]; then INSTALL_DIR="$1"; INSTALL_HOW="direct"
+  elif command -v sudo >/dev/null 2>&1; then INSTALL_DIR="$1"; INSTALL_HOW="sudo"
+  else INSTALL_DIR="$2"; INSTALL_HOW="user"
+  fi
+}
+
+# install_fleet_binary SOURCE DIR HOW installs SOURCE as DIR/fleet, refusing
+# to replace a Homebrew-managed fleet (that one is updated with brew).
+install_fleet_binary() {
+  _target="$2/fleet"
+  if homebrew_owns "${_target}"; then
+    die "${_target} is managed by Homebrew; update it with 'brew upgrade cenvero-fleet' (or 'brew uninstall cenvero-fleet' first to switch to this installer)"
+  fi
+  case "$3" in
+    sudo) sudo mkdir -p "$2" && sudo install -m 0755 "$1" "${_target}" ;;
+    user) mkdir -p "$2" && install -m 0755 "$1" "${_target}" ;;
+    *) install -m 0755 "$1" "${_target}" ;;
+  esac
+}
+# <<< install-target helpers
+
 printf '\n%s  Cenvero Fleet installer%s%s  fleet.cenvero.org%s\n' "${BOLD}" "${RESET}" "${DIM}" "${RESET}"
 printf '%s  ─────────────────────────────────────────────────%s\n\n' "${DIM}" "${RESET}"
 
@@ -206,17 +256,18 @@ tar -xOzf "${ARCHIVE_PATH}" fleet >"${SOURCE_FILE}"
 [ -s "${SOURCE_FILE}" ] || die "fleet binary not found in archive"
 
 step "Installing fleet"
-INSTALL_DIR="/usr/local/bin"
 if [ "$OS" = "linux" ]; then
   INSTALL_DIR="/usr/bin"
-  if [ "$(id -u)" = "0" ]; then install -m 0755 "${SOURCE_FILE}" "${INSTALL_DIR}/fleet"
-  else sudo install -m 0755 "${SOURCE_FILE}" "${INSTALL_DIR}/fleet"
-  fi
-elif [ -w "${INSTALL_DIR}" ]; then install -m 0755 "${SOURCE_FILE}" "${INSTALL_DIR}/fleet"
-elif [ -d "/opt/homebrew/bin" ] && [ -w "/opt/homebrew/bin" ]; then INSTALL_DIR="/opt/homebrew/bin"; install -m 0755 "${SOURCE_FILE}" "${INSTALL_DIR}/fleet"
-else sudo install -m 0755 "${SOURCE_FILE}" "${INSTALL_DIR}/fleet"
+  if [ "$(id -u)" = "0" ]; then INSTALL_HOW="direct"; else INSTALL_HOW="sudo"; fi
+else
+  choose_darwin_install_dir /usr/local/bin "${HOME}/.local/bin"
 fi
+install_fleet_binary "${SOURCE_FILE}" "${INSTALL_DIR}" "${INSTALL_HOW}" || die "could not install fleet into ${INSTALL_DIR}"
 ok "Installed to ${INSTALL_DIR}/fleet"
+_found="$(command -v fleet 2>/dev/null || true)"
+if [ -n "${_found}" ] && [ "${_found}" != "${INSTALL_DIR}/fleet" ] && homebrew_owns "${_found}"; then
+  warn "A Homebrew-managed fleet at ${_found} may come first in PATH; remove it with 'brew uninstall cenvero-fleet'."
+fi
 
 case ":${PATH}:" in *":${INSTALL_DIR}:"*) ;; *) warn "${INSTALL_DIR} is not in PATH." ;; esac
 printf '\n%s%s  ✓  Cenvero Fleet %s installed successfully!%s\n\n' "${BOLD}" "${GREEN}" "${VERSION}" "${RESET}"

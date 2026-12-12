@@ -87,8 +87,10 @@ func TestBootstrapServerDirectUploadsAgentAndUpdatesServer(t *testing.T) {
 	if result.Script != "" {
 		t.Fatalf("expected executed bootstrap result to omit the raw script payload")
 	}
-	if !strings.Contains(string(executor.requests[0].Uploads[len(executor.requests[0].Uploads)-1].Content), "systemctl enable --now") {
-		t.Fatalf("expected uploaded bootstrap script to enable systemd service")
+	uploadedScript := string(executor.requests[0].Uploads[len(executor.requests[0].Uploads)-1].Content)
+	if !strings.Contains(uploadedScript, `systemctl enable "$SERVICE_NAME".service`) ||
+		!strings.Contains(uploadedScript, `systemctl restart "$SERVICE_NAME".service`) {
+		t.Fatalf("expected uploaded bootstrap script to enable and restart the systemd service:\n%s", uploadedScript)
 	}
 
 	server, err := app.GetServer("web-01")

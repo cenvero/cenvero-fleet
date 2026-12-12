@@ -66,6 +66,10 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y minisign
+      # Post-quantum release signing (decision D11) adds an ML-DSA-87
+      # signature next to the minisign one. Its signing step belongs in this
+      # job, which is the only one that holds a private signing key, and its
+      # key must come from the release environment like the minisign key.
       - name: Release with GoReleaser v2.17.1
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
         with:
@@ -97,7 +101,10 @@ jobs:
   update-manifest:
     name: Update manifest
     runs-on: ubuntu-latest
-    needs: goreleaser
+    # The manifest is what controllers, agents and installers follow, so it is
+    # published only for a release whose assets passed the smoke test. A
+    # release that fails it stays on GitHub but is never advertised.
+    needs: [goreleaser, smoke-test]
     environment: release
     permissions:
       actions: read
@@ -133,6 +140,8 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y minisign
+      # Signing the manifest itself (decision D11) goes after it is generated
+      # and validated, still inside this release-environment job.
       - name: Generate and validate manifest
         env:
           FLEET_MINISIGN_PUBLIC_KEY: ${{ secrets.MINISIGN_PUBLIC_KEY }}
@@ -165,6 +174,9 @@ jobs:
     name: Smoke test release
     runs-on: ubuntu-latest
     needs: goreleaser
+    # Reads the minisign public key, which lives with the other release
+    # signing values in the release environment.
+    environment: release
     permissions:
       contents: read
     steps:

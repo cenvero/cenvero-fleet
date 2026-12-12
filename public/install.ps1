@@ -116,6 +116,63 @@ function Resolve-Minisign([string] $TempDirectory, [string] $Architecture) {
   return $bootstrapExecutable
 }
 
+# >>> path helpers
+# The user PATH lives in HKCU\Environment\Path, normally as REG_EXPAND_SZ with
+# entries such as %USERPROFILE%\AppData\Local\Microsoft\WindowsApps.
+# [Environment]::GetEnvironmentVariable("PATH", "User") returns it with every
+# %VAR% already expanded, and SetEnvironmentVariable writes it back as REG_SZ,
+# so reading and rewriting it that way freezes (or, for a variable this process
+# lacks, breaks) every such entry for good. These helpers read the raw value
+# and append to it, keeping its entries and its value kind.
+
+# Add-PathEntry returns $RawPath with $Directory appended, or $null when an
+# entry already names $Directory (compared after expansion, ignoring case and
+# a trailing backslash).
+function Add-PathEntry([AllowNull()][string] $RawPath, [string] $Directory) {
+  $wanted = $Directory.Trim().TrimEnd("\")
+  if (-not [string]::IsNullOrEmpty($RawPath)) {
+    foreach ($entry in $RawPath.Split(";")) {
+      if ([string]::IsNullOrWhiteSpace($entry)) { continue }
+      $expanded = [Environment]::ExpandEnvironmentVariables($entry.Trim()).TrimEnd("\")
+      if ($expanded -ieq $wanted -or $entry.Trim().TrimEnd("\") -ieq $wanted) { return $null }
+    }
+  }
+  if ([string]::IsNullOrWhiteSpace($RawPath)) { return $Directory }
+  return $RawPath.TrimEnd(";") + ";" + $Directory
+}
+
+# Add-UserPathDirectory appends $Directory to the Path value of $Key (the
+# HKCU\Environment registry key) and returns whether it changed anything.
+function Add-UserPathDirectory($Key, [string] $Directory) {
+  $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+  $raw = ""
+  if (@($Key.GetValueNames()) -contains "Path") {
+    $raw = [string]$Key.GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    if ($Key.GetValueKind("Path") -eq [Microsoft.Win32.RegistryValueKind]::String) { $kind = [Microsoft.Win32.RegistryValueKind]::String }
+  }
+  $updated = Add-PathEntry $raw $Directory
+  if ($null -eq $updated) { return $false }
+  $Key.SetValue("Path", $updated, $kind)
+  return $true
+}
+
+# Send-EnvironmentChange tells running programs (Explorer, new terminals) that
+# the environment changed, as SetEnvironmentVariable would have.
+function Send-EnvironmentChange {
+  try {
+    if (-not ("CenveroFleetInstall.NativeMethods" -as [type])) {
+      Add-Type -Namespace CenveroFleetInstall -Name NativeMethods -MemberDefinition '[DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);'
+    }
+    $result = [UIntPtr]::Zero
+    # HWND_BROADCAST, WM_SETTINGCHANGE, SMTO_ABORTIFHUNG, 5 seconds.
+    [void][CenveroFleetInstall.NativeMethods]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [UIntPtr]::Zero, "Environment", 2, 5000, [ref]$result)
+  }
+  catch {
+    Write-Warning "The user PATH was updated; open a new terminal (or sign out and in) for it to apply."
+  }
+}
+# <<< path helpers
+
 $archMap = @{ "AMD64" = "amd64"; "ARM64" = "arm64" }
 # PROCESSOR_ARCHITEW6432 reports the native architecture when a 32-bit or x64
 # PowerShell process is running under Windows-on-Windows emulation.
@@ -186,19 +243,19 @@ try {
   Copy-Item $sourcePath (Join-Path $installDir "fleet.exe") -Force
   Write-Host "Installed Cenvero Fleet $version to $installDir\fleet.exe"
 
-  $currentPath = [Environment]::GetEnvironmentVariable("PATH", "User")
   $normalizedInstallDir = $installDir.TrimEnd("\")
-  $pathEntries = @($currentPath -split ";" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim().TrimEnd("\") })
-  if ($pathEntries -notcontains $normalizedInstallDir) {
-    try {
-      $newPath = @($currentPath, $installDir) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
-      [Environment]::SetEnvironmentVariable("PATH", ($newPath -join ";"), "User")
+  try {
+    $environmentKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Environment")
+    try { $pathChanged = Add-UserPathDirectory $environmentKey $installDir }
+    finally { $environmentKey.Dispose() }
+    if ($pathChanged) {
+      Send-EnvironmentChange
       Write-Host "Added $installDir to your user PATH."
     }
-    catch {
-      Write-Warning "Fleet was installed, but the user PATH could not be updated: $($_.Exception.Message)"
-      Write-Host "Add this directory to your user PATH manually: $installDir"
-    }
+  }
+  catch {
+    Write-Warning "Fleet was installed, but the user PATH could not be updated: $($_.Exception.Message)"
+    Write-Host "Add this directory to your user PATH manually: $installDir"
   }
 
   # Make fleet available immediately in the PowerShell process that invoked the

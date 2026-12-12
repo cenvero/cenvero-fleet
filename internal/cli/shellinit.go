@@ -21,9 +21,12 @@ func newShellInitCommand() *cobra.Command {
 			"it, so every new terminal loads the latest stored automation (update it with\n" +
 			"'fleet automation set'). With --install, append it to your rc idempotently.\n" +
 			"Default name: 'default'.\n\n" +
+			"The snippet is written for the shell in $SHELL: fish gets fish syntax in\n" +
+			"~/.config/fish/config.fish, other shells POSIX sh syntax.\n\n" +
 			"  fleet shell-init             # print the snippet\n" +
 			"  fleet shell-init --install   # add it to your shell rc\n" +
-			"  eval \"$(fleet shell-init deploy)\"   # load it into the current shell now",
+			"  eval \"$(fleet shell-init deploy)\"   # load it into the current shell now\n" +
+			"  fleet shell-init deploy | source     # the same in fish",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := "default"
@@ -33,14 +36,27 @@ func newShellInitCommand() *cobra.Command {
 			if err := validAutomationName(name); err != nil {
 				return err
 			}
-			snippet := shellInitSnippet(name)
+			shell := currentShellName()
+			snippet := shellInitSnippetFor(shell, name)
 			if !install {
 				fmt.Fprint(cmd.OutOrStdout(), snippet)
 				return nil
 			}
-			rc, err := shellRCPath()
+			rc, err := shellRCPathFor(shell)
 			if err != nil {
 				return err
+			}
+			if shell == "fish" {
+				// An older fleet wrote the POSIX block into config.fish,
+				// which fish cannot parse; swap it for the fish one.
+				replaced, err := replaceShellInitBlock(rc, name, snippet)
+				if err != nil {
+					return err
+				}
+				if replaced {
+					fmt.Fprintf(cmd.OutOrStdout(), "replaced the Fleet automation loader %q in %s with fish syntax\nOpen a new shell or run: source %s\n", name, rc, rc)
+					return nil
+				}
 			}
 			added, err := appendOnce(rc, shellInitMarker(name), snippet)
 			if err != nil {
@@ -70,6 +86,81 @@ fi
 `, m, name, m)
 }
 
+// shellInitSnippetFor is the loader in the syntax of shell sh (a $SHELL base
+// name). fish cannot parse POSIX if/then/fi or $(...) (before 3.4), and one
+// parse error makes it skip the whole config.fish, so fish gets its own
+// if/end block that pipes the automation into `source`. The markers are the
+// same, so --install still finds a loader it added before.
+func shellInitSnippetFor(sh, name string) string {
+	if sh != "fish" {
+		return shellInitSnippet(name)
+	}
+	m := shellInitMarker(name)
+	return fmt.Sprintf(`# >>> %s >>>
+if type -q fleet
+  fleet automation get %s 2>/dev/null | source
+end
+# <<< %s <<<
+`, m, name, m)
+}
+
+// replaceShellInitBlock replaces the loader block for name in path with
+// snippet when the file has one that differs, and reports whether it did. The
+// file is rewritten through a temp file in its directory (a symlinked rc file
+// is followed, not replaced) and keeps its permissions.
+func replaceShellInitBlock(path, name, snippet string) (bool, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	data, err := os.ReadFile(resolved) // #nosec G304 -- the operator's own shell rc file
+	if err != nil {
+		return false, err
+	}
+	m := shellInitMarker(name)
+	begin, end := "# >>> "+m+" >>>\n", "# <<< "+m+" <<<\n"
+	text := string(data)
+	i := strings.Index(text, begin)
+	if i < 0 {
+		return false, nil
+	}
+	j := strings.Index(text[i:], end)
+	if j < 0 {
+		return false, nil
+	}
+	j += i + len(end)
+	if text[i:j] == snippet {
+		return false, nil
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return false, err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(resolved), "."+filepath.Base(resolved)+".fleet-*")
+	if err != nil {
+		return false, err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.WriteString(text[:i] + snippet + text[j:]); err != nil {
+		_ = tmp.Close()
+		return false, err
+	}
+	if err := tmp.Chmod(info.Mode().Perm()); err != nil {
+		_ = tmp.Close()
+		return false, err
+	}
+	if err := tmp.Close(); err != nil {
+		return false, err
+	}
+	if err := os.Rename(tmp.Name(), resolved); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // ---- shared shell helpers (also used by autocomplete) ----
 
 func currentShellName() string { return filepath.Base(os.Getenv("SHELL")) }
@@ -91,8 +182,6 @@ func shellRCPathFor(sh string) (string, error) {
 		return filepath.Join(home, ".profile"), nil
 	}
 }
-
-func shellRCPath() (string, error) { return shellRCPathFor(currentShellName()) }
 
 // appendOnce appends content to path if marker isn't already present. Returns
 // whether it added anything.
