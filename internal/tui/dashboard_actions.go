@@ -5,7 +5,6 @@ package tui
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"io"
 	"os"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/cenvero/fleet/internal/core"
 	tea "github.com/charmbracelet/bubbletea"
+	zone "github.com/lrstanley/bubblezone"
 )
 
 // Dashboard actions never mutate controller state in-process. Each one runs the
@@ -26,9 +26,6 @@ import (
 // cmd-policy is configured), host-key pinning (reconnect never passes
 // --accept-new-host-key), and audit attribution. There is deliberately no
 // free-form command entry: the argv is always one of the fixed shapes below.
-
-// dashActionTimeout bounds a non-interactive action.
-const dashActionTimeout = 2 * time.Minute
 
 // dashAction is one fixed CLI invocation.
 type dashAction struct {
@@ -227,6 +224,23 @@ func (m *model) handlePromptKey(key string) tea.Cmd {
 	return nil
 }
 
+// handlePromptMouse handles the mouse while a prompt is open: a click on one
+// of its choice chips picks that choice; everything else (wheel, tab and row
+// clicks) is ignored, as keys other than the prompt's are.
+func (m *model) handlePromptMouse(msg tea.MouseMsg) (tea.Cmd, bool) {
+	p := m.prompt
+	if p == nil || msg.Button != tea.MouseButtonLeft || msg.Action != tea.MouseActionPress {
+		return nil, false
+	}
+	for i := range p.choices {
+		if zone.Get(dashPromptID(i)).InBounds(msg) {
+			m.prompt = nil
+			return m.runAction(p.withChoice(i)), true
+		}
+	}
+	return nil, false
+}
+
 func (p *dashPrompt) withChoice(i int) dashAction {
 	a := p.action
 	if len(p.choices) == 0 {
@@ -270,8 +284,12 @@ func (rt *dashRuntime) childEnv() []string {
 	return env
 }
 
-// command builds the child process for an interactive action (no timeout: the
-// operator ends the session).
+// command builds the child process for an action. There is no timeout, for
+// background actions either: the child is the same `fleet` command an operator
+// would run, and it writes its audit entry only after the agent answers (a
+// service restart can legitimately take minutes). Killing it at a deadline
+// could leave a change made on the server with no audit entry, so the action
+// runs until the child exits, and the footer shows how long it has run.
 func (rt *dashRuntime) command(args []string) (*exec.Cmd, error) {
 	if rt.exe == "" {
 		return nil, errors.New("cannot locate the fleet executable")
@@ -281,22 +299,12 @@ func (rt *dashRuntime) command(args []string) (*exec.Cmd, error) {
 	return cmd, nil
 }
 
-// commandContext builds the child process for a background action.
-func (rt *dashRuntime) commandContext(ctx context.Context, args []string) (*exec.Cmd, error) {
-	if rt.exe == "" {
-		return nil, errors.New("cannot locate the fleet executable")
-	}
-	cmd := exec.CommandContext(ctx, rt.exe, rt.childArgv(args)...) // #nosec G204 -- our own binary with a fixed subcommand argv; names are passed after "--", no shell
-	cmd.Env = rt.childEnv()
-	return cmd, nil
-}
-
 func (m *model) runAction(a dashAction) tea.Cmd {
 	if m.rt == nil {
 		return nil
 	}
 	if m.busy != "" && !a.interactive {
-		m.setFlash("still "+m.busy+" — try again when it finishes", true)
+		m.setFlash("still "+m.busy+m.busyFor()+" — try again when it finishes", true)
 		return nil
 	}
 	rt := m.rt
@@ -316,12 +324,10 @@ func (m *model) runAction(a dashAction) tea.Cmd {
 			return dashActionMsg{action: a, err: err, output: tail.String()}
 		})
 	}
-	m.busy = a.label
+	m.busy, m.busyAt = a.label, m.clock()
 	m.setFlash(a.label+"…", false)
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), dashActionTimeout)
-		defer cancel()
-		cmd, err := rt.commandContext(ctx, a.args)
+		cmd, err := rt.command(a.args)
 		if err != nil {
 			return dashActionMsg{action: a, err: err}
 		}
@@ -363,6 +369,19 @@ func (m *model) applyAction(msg dashActionMsg) tea.Cmd {
 	// Reflect the change (and anything else that moved while we were away).
 	m.lastStart = time.Time{}
 	return m.startRefresh()
+}
+
+// busyFor is " (for 3m)" once the running background action has taken a
+// minute or more, else "".
+func (m *model) busyFor() string {
+	if m.busy == "" || m.busyAt.IsZero() {
+		return ""
+	}
+	d := m.clock().Sub(m.busyAt)
+	if d < time.Minute {
+		return ""
+	}
+	return " (for " + dashAge(m.busyAt.Add(d), m.busyAt) + ")"
 }
 
 // lastLine returns the last non-empty line of CLI output, without the

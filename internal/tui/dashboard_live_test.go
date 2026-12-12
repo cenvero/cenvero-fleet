@@ -4,6 +4,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	fleetalerts "github.com/cenvero/fleet/internal/alerts"
 	"github.com/cenvero/fleet/internal/core"
@@ -24,7 +26,6 @@ import (
 	"github.com/cenvero/fleet/pkg/proto"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	zone "github.com/lrstanley/bubblezone"
 	"github.com/muesli/termenv"
 )
 
@@ -127,13 +128,19 @@ func testDashData(n int, now time.Time) core.DashboardData {
 
 func newTestDash(t testing.TB, n, w, h int) model {
 	t.Helper()
+	return newTestDashWith(t, testDashData(n, dashTestNow), w, h)
+}
+
+// newTestDashWith is newTestDash over a given dataset.
+func newTestDashWith(t testing.TB, data core.DashboardData, w, h int) model {
+	t.Helper()
 	// A closed loader: commands that would read the controller fail fast
 	// instead of touching a real config dir.
 	rt := newDashRuntime(&dashLoader{closed: true}, true, "", "", "/cfg")
 	m := newDashboardModel(rt, 0)
 	m.now = dashTestNow
 	next, _ := m.Update(tea.WindowSizeMsg{Width: w, Height: h})
-	next, _ = next.Update(dashboardLoadedMsg{data: testDashData(n, dashTestNow), full: true})
+	next, _ = next.Update(dashboardLoadedMsg{data: data, full: true})
 	return next.(model)
 }
 
@@ -300,6 +307,10 @@ func TestServerFilterIsIncrementalAndCombinesTerms(t *testing.T) {
 		t.Fatalf("role=db matched %d, want 30", got)
 	}
 	m = typeText(m, " env=prod")
+	// role=db is i%3 == 1 and env=prod is i%2 == 0: i%6 == 4, 15 of 90.
+	if got := len(m.views.servers); got != 15 {
+		t.Fatalf("role=db env=prod matched %d, want 15", got)
+	}
 	for _, name := range visibleServerNames(&m) {
 		var i int
 		fmt.Sscanf(name, "node-%03d", &i)
@@ -427,22 +438,75 @@ func TestDashboardColorProfileUsesPalette(t *testing.T) {
 	}
 }
 
+// Agent-written (and hand-edited record) text reaches the screen without
+// control sequences, bidi controls or zero-width characters, and is still
+// drawn. Each hostile field carries a marker word the frame must show.
 func TestDashboardSanitizesUntrustedText(t *testing.T) {
 	data := testDashData(3, dashTestNow)
-	data.Alerts[0].Message = "evil \x1b]0;pwned\x07 \x1b[2J\x1b[31mred\u009b line"
-	data.CachedLogs[0].Lines[11].Text = "log \x1b[2J\x1b]52;c;ZXZpbA==\x07 tail"
+	data.Alerts[0].Message = "evil \x1b]0;pwned\x07 \x1b[2J\x1b[31mred\u009b \u202eline\u200b"
+	data.CachedLogs[0].Lines[11].Text = "log \x1b[2J\x1b]52;c;ZXZpbA==\x07 \u2066tail\u2069\u200f"
+	s := &data.Servers[0]
+	s.Address = "10.9.8.7\x1b[2J\u202e"
+	s.User = "op\x1b]0;x\x07er\u200b"
+	s.Observed.NodeName = "n\u202eod"
+	s.Observed.OS = "lin\u2067ux"
+	s.Services[0].Description = "descr\u202eiption\x1b[31m"
+	s.Services[0].ActiveState = "fai\u200bled"
 	rt := newDashRuntime(nil, true, "", "", "/cfg")
 	m := newDashboardModel(rt, 0)
 	m.now = dashTestNow
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 160, Height: 45})
-	next, _ = next.Update(dashboardLoadedMsg{data: data})
+	// full: a partial load would list the log sources without their lines,
+	// and the hostile log line would never be drawn.
+	next, _ = next.Update(dashboardLoadedMsg{data: data, full: true})
 	m = next.(model)
-	for _, tab := range []string{"1", "4", "5"} {
-		frame := dashPress(m, tab).View()
+	m.busy = "restarting \x1b[2Jbusy\u202esvc"
+
+	want := map[string][]string{
+		"1": {"evil", "pwned", "red", "line"},
+		"2": {"10.9.8.7", "]0;x", "node nod", "linux/amd64", "restarting"},
+		"3": {"description", "fai"},
+		"4": {"tail"},
+		"5": {"evil", "pwned"},
+		"6": {"FLEET"},
+	}
+	for _, tab := range []string{"1", "2", "3", "4", "5", "6"} {
+		mm := dashPress(m, tab)
+		// Each tab is pressed from the same model, so every copy has the same
+		// revision: drop the shared frame cache or View returns tab 1 again.
+		mm.rt.frameOK = false
+		frame := mm.View()
 		for _, bad := range []string{"\x1b]", "\x1b[2J", "\x07", "\u009b", "\x1b[31m"} {
 			if strings.Contains(frame, bad) {
 				t.Fatalf("tab %s: frame leaks %q", tab, bad)
 			}
+		}
+		for _, r := range frame {
+			if unicode.Is(unicode.Cf, r) || (r < 0x20 && r != '\n' && r != 0x1b) || (r >= 0x80 && r < 0xa0) {
+				t.Fatalf("tab %s: frame contains %U", tab, r)
+			}
+		}
+		plain := strings.Join(plainLines(frame), "\n")
+		for _, w := range want[tab] {
+			if !strings.Contains(plain, w) {
+				t.Fatalf("tab %s: hostile text was not drawn (missing %q):\n%s", tab, w, plain)
+			}
+		}
+	}
+}
+
+// The format-character filter keeps emoji sequences (zero-width joiner) and
+// plain text intact.
+func TestDashStripFormatChars(t *testing.T) {
+	for in, want := range map[string]string{
+		"plain ascii":                         "plain ascii",
+		"a\u202eb\u2066c\u2069\u200bd\ufeffe": "abcde",
+		"soft\u00adhyphen":                    "softhyphen",
+		"family \U0001F468\u200d\U0001F469":   "family \U0001F468\u200d\U0001F469",
+		"box ╭─╮ ● ◐":                         "box ╭─╮ ● ◐",
+	} {
+		if got := dashStripFormatChars(in); got != want {
+			t.Fatalf("dashStripFormatChars(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
@@ -734,18 +798,33 @@ func TestAlertActionsRunTheCLIWithConfigDirAndToken(t *testing.T) {
 		t.Fatalf("a finished action should trigger a refresh")
 	}
 
-	// Suppress offers durations; "1" picks one hour.
-	m.inflight = false
+	// The refresh arrives with alert-00 acknowledged: it sorts below the open
+	// alerts and the cursor, kept in place, lands on the next one to triage.
+	refreshed := testDashData(30, dashTestNow)
+	acked := dashTestNow
+	refreshed.Alerts[0].AcknowledgedAt = &acked
+	next, _ = m.Update(dashboardLoadedMsg{data: refreshed})
+	m = next.(model)
+	if m.inflight {
+		t.Fatalf("the refresh should have been applied")
+	}
+	sel := m.selectedAlert()
+	if sel == nil || sel.ID != "alert-02" {
+		t.Fatalf("after the refresh the cursor is on %v, want alert-02 (newest open critical)", sel)
+	}
+
+	// Suppress offers durations; "1" picks one hour, for the alert under the
+	// cursor.
 	m = dashPress(m, "z")
-	if m.prompt == nil || len(m.prompt.choices) != 4 {
-		t.Fatalf("z should offer suppression durations")
+	if m.prompt == nil || len(m.prompt.choices) != 4 || !strings.Contains(m.prompt.question, "alert-02") {
+		t.Fatalf("z should offer suppression durations for alert-02 (prompt %+v)", m.prompt)
 	}
 	next, cmd = m.Update(keyMsg("1"))
 	m = next.(model)
 	dashRunCmd(t, cmd)
 	data, _ = os.ReadFile(out)
-	if !strings.Contains(string(data), "alerts\nsuppress\n--for\n1h0m0s\n--\n") {
-		t.Fatalf("suppress argv = %q", data)
+	if want := "--config-dir\n/etc/fleet-test\nalerts\nsuppress\n--for\n1h0m0s\n--\nalert-02\nTOKEN=tok-123\n"; string(data) != want {
+		t.Fatalf("suppress argv/env =\n%s\nwant\n%s", data, want)
 	}
 }
 
@@ -945,8 +1024,7 @@ func drainBatch(cmd tea.Cmd) []tea.Msg {
 func TestMouseZonesCoverWholePanels(t *testing.T) {
 	m := newTestDash(t, 12, 160, 45)
 	m = dashPress(m, "4")
-	_ = m.View()
-	var z = waitZone(t, dashViewerID())
+	z := waitFrameZone(t, &m, dashViewerID())
 	if z.EndY-z.StartY < 10 {
 		t.Fatalf("viewer zone spans rows %d..%d, want the whole pane", z.StartY, z.EndY)
 	}
@@ -955,24 +1033,11 @@ func TestMouseZonesCoverWholePanels(t *testing.T) {
 		t.Fatalf("a click in the middle of the log viewer should focus it")
 	}
 	m = dashPress(m, "esc", "1")
-	_ = m.View()
-	z = waitZone(t, dashOverviewBoxID(1))
+	z = waitFrameZone(t, &m, dashOverviewBoxID(1))
 	inside := tea.MouseMsg{X: z.StartX + 3, Y: z.StartY + 3, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress}
 	if !m.handleMouse(inside) || m.activeTab != tabAlerts {
 		t.Fatalf("a click inside the Alerts KPI box should open the Alerts tab")
 	}
-}
-
-func waitZone(t *testing.T, id string) *zone.ZoneInfo {
-	t.Helper()
-	for range 250 {
-		if z := zone.Get(id); !z.IsZero() {
-			return z
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
-	t.Fatalf("zone %q not registered", id)
-	return nil
 }
 
 // Keys that arrive together in one read come as one multi-rune message.
@@ -996,5 +1061,204 @@ func TestCoalescedKeysAreHandledOneByOne(t *testing.T) {
 	m = next.(model)
 	if m.filters[tabServers] != "node-01" {
 		t.Fatalf("filter = %q", m.filters[tabServers])
+	}
+}
+
+// FND-0622: on a narrow Overview the combined "Hot spots" box orders servers by
+// their highest metric; a click on a row opens the server drawn on that row,
+// not the one at that position of the Top CPU list.
+func TestNarrowOverviewHotSpotClickOpensTheServerOnThatRow(t *testing.T) {
+	data := testDashData(60, dashTestNow)
+	data.Servers[5].Metrics.CPUPercent = 1
+	data.Servers[5].Metrics.MemoryPercent = 100
+	m := newTestDashWith(t, data, 80, 40)
+	list := m.hotCombinedList()
+	if len(list) < 3 || list[0] == m.base.fleet.topCPU[0] {
+		t.Fatalf("the test data should put a memory hot spot first: combined %v, cpu %v", list[:3], m.base.fleet.topCPU[:3])
+	}
+	for row := range 3 {
+		mm := m
+		z := waitFrameZone(t, &mm, dashHotID(dashHotCombined, row))
+		drawn := plainLines(mm.View())[z.StartY]
+		if !mm.handleMouse(tea.MouseMsg{X: z.StartX, Y: z.StartY, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress}) {
+			t.Fatalf("row %d: hot spot click not handled", row)
+		}
+		s, _ := mm.selectedServer()
+		want := m.snapshot.Servers[m.base.rows[list[row]].idx].Name
+		if s == nil || s.Name != want || !strings.Contains(drawn, want) {
+			t.Fatalf("row %d %q: selected %v, want %s", row, drawn, s, want)
+		}
+	}
+}
+
+// FND-0624: Reachable is what the last contact found. A server whose last
+// sighting is older than the stale window is "stale", not "online", and its
+// stored metrics leave the fleet aggregates.
+func TestServerWithOldSightingIsStaleNotOnline(t *testing.T) {
+	data := testDashData(10, dashTestNow)
+	data.Servers[3].Observed.LastSeen = dashTestNow.Add(-72 * time.Hour)
+	data.Servers[3].Metrics.CPUPercent = 99
+	m := newTestDashWith(t, data, 160, 45)
+	r := m.base.rows[m.base.byName["node-003"]]
+	if r.status != dsStale {
+		t.Fatalf("node-003 seen 3 days ago has status %q, want stale", r.status.label())
+	}
+	f := m.base.fleet
+	if f.stale != 1 || f.online+f.degraded+f.stale+f.offline != 10 {
+		t.Fatalf("fleet counts online=%d degraded=%d stale=%d offline=%d", f.online, f.degraded, f.stale, f.offline)
+	}
+	if slices.Contains(f.topCPU, m.base.byName["node-003"]) {
+		t.Fatalf("a stale server's stored metrics should not rank as a hot spot")
+	}
+	m = dashPress(m, "2", "j", "j", "j")
+	if s, _ := m.selectedServer(); s == nil || s.Name != "node-003" {
+		t.Fatalf("selected %v, want node-003", s)
+	}
+	frame := strings.Join(plainLines(m.View()), "\n")
+	if !strings.Contains(frame, "◌ stale") || !strings.Contains(frame, "3d ago") {
+		t.Fatalf("the stale server should read stale with its age:\n%s", frame)
+	}
+	if !strings.Contains(plainLines(m.View())[1], "◌1") {
+		t.Fatalf("the tab bar should count stale servers: %q", plainLines(m.View())[1])
+	}
+
+	// The window follows the metrics poll interval the load reports.
+	data = testDashData(10, dashTestNow)
+	data.Servers[3].Observed.LastSeen = dashTestNow.Add(-30 * time.Minute)
+	next, _ := m.Update(dashboardLoadedMsg{data: data, staleAfter: time.Hour})
+	m = next.(model)
+	if st := m.base.rows[m.base.byName["node-003"]].status; st == dsStale {
+		t.Fatalf("seen 30m ago with a 1h window should not be stale")
+	}
+}
+
+func TestDashStaleAfterFollowsThePollInterval(t *testing.T) {
+	for in, want := range map[string]time.Duration{
+		"":      dashStaleFloor,
+		"bogus": dashStaleFloor,
+		"-1m":   dashStaleFloor,
+		"1m":    dashStaleFloor,
+		"10m":   30 * time.Minute,
+		"9999h": 72 * time.Hour,
+		" 2h ":  6 * time.Hour,
+	} {
+		if got := dashStaleAfter(in); got != want {
+			t.Fatalf("dashStaleAfter(%q) = %v, want %v", in, got, want)
+		}
+	}
+}
+
+// FND-0625: the metrics timestamp is the agent's clock. One that runs ahead of
+// the controller's last sighting is reported as skewed, never as "0s ago".
+func TestMetricsAgeFromAFastAgentClockIsFlagged(t *testing.T) {
+	data := testDashData(5, dashTestNow)
+	data.Servers[0].Metrics.Timestamp = dashTestNow.Add(24 * time.Hour)
+	m := newTestDashWith(t, data, 160, 45)
+	m = dashPress(m, "2")
+	frame := strings.Join(plainLines(m.View()), "\n")
+	if strings.Contains(frame, "metrics 0s ago") || !strings.Contains(frame, "metrics time ahead of this clock") {
+		t.Fatalf("a future metrics timestamp should be flagged:\n%s", frame)
+	}
+	// An ordinary timestamp still shows its age.
+	m = dashPress(m, "j")
+	if frame := strings.Join(plainLines(m.View()), "\n"); !strings.Contains(frame, "metrics 30s ago") {
+		t.Fatalf("expected the normal metrics age:\n%s", frame)
+	}
+}
+
+// FND-0637: a background action is not killed at a deadline (the child audits
+// only after the agent answers); the footer says how long it has been running.
+func TestBackgroundActionHasNoDeadlineAndShowsItsAge(t *testing.T) {
+	rt := newDashRuntime(nil, true, "/opt/fleet/bin/fleet", "", "/cfg")
+	cmd, err := rt.command([]string{"service", "restart", "--", "a", "b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmd.Cancel != nil || cmd.WaitDelay != 0 {
+		t.Fatalf("action child is tied to a deadline")
+	}
+	exe, _ := fakeFleet(t, 0, "")
+	m := newTestDash(t, 12, 160, 45)
+	m.rt.exe = exe
+	m = dashPress(m, "3", "R")
+	next, run := m.Update(keyMsg("y"))
+	m = next.(model)
+	if m.busy == "" || run == nil {
+		t.Fatalf("restart should be running")
+	}
+	m.now = dashTestNow.Add(4 * time.Minute)
+	m.flash = "" // the "restarting …" flash has expired; the footer shows the busy line
+	m.rev++
+	if footer := plainLines(m.View())[44]; !strings.Contains(footer, "(for 4m)") {
+		t.Fatalf("footer should show how long the action has run: %q", footer)
+	}
+	m = dashPress(m, "R", "y")
+	if !strings.Contains(m.flash, "(for 4m)") || !strings.Contains(m.flash, "try again when it finishes") {
+		t.Fatalf("flash = %q", m.flash)
+	}
+}
+
+// FND-0638: a store read that stalls neither queues later reads forever nor
+// keeps Close (and so `q`) from returning; the stalled read closes the App
+// itself when it finally returns.
+func TestStalledReadDoesNotBlockLaterReadsOrClose(t *testing.T) {
+	configDir := filepath.Join(t.TempDir(), "fleet")
+	if _, err := core.Initialize(core.InitOptions{ConfigDir: configDir, Alias: "fleet", DefaultMode: transport.ModeDirect,
+		CryptoAlgorithm: "ed25519", UpdateChannel: "stable", UpdatePolicy: update.PolicyNotifyOnly}); err != nil {
+		t.Fatal(err)
+	}
+	app, err := core.Open(configDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevRead, prevClose := dashReadTimeout, dashCloseWait
+	dashReadTimeout, dashCloseWait = 200*time.Millisecond, 100*time.Millisecond
+	t.Cleanup(func() { dashReadTimeout, dashCloseWait = prevRead, prevClose })
+
+	l := newDashLoader(configDir, app)
+	started, unblock := make(chan struct{}), make(chan struct{})
+	first := make(chan error, 1)
+	go func() {
+		_, err := dashRead(l, func(*core.App) (int, error) {
+			close(started)
+			<-unblock
+			return 1, nil
+		})
+		first <- err
+	}()
+	<-started
+	select {
+	case err := <-first:
+		if !errors.Is(err, errDashReadTimeout) {
+			t.Fatalf("stalled read returned %v, want a timeout", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("a stalled read never gave up")
+	}
+	start := time.Now()
+	if _, err := l.load(false); !errors.Is(err, errDashReadBusy) {
+		t.Fatalf("refresh behind a stalled read returned %v, want busy", err)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("refresh behind a stalled read waited %v", d)
+	}
+	closed := make(chan struct{})
+	go func() { l.Close(); close(closed) }()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("Close hung behind a stalled read")
+	}
+	if _, err := l.load(false); !errors.Is(err, errDashboardClosed) {
+		t.Fatalf("load after Close returned %v", err)
+	}
+	close(unblock)
+	select {
+	case l.slotChan() <- struct{}{}:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the stalled read never released the App")
+	}
+	if l.app != nil {
+		t.Fatalf("the read that outlived Close should have closed the App")
 	}
 }

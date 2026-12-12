@@ -175,6 +175,9 @@ type model struct {
 	interval   time.Duration
 	paused     bool
 	now        time.Time
+	// staleAfter is how old a reachable server's last sighting may be before
+	// it is shown as stale (from the metrics poll interval; 0 = default).
+	staleAfter time.Duration
 
 	// Derived data (immutable; rebuilt on load / filter / sort changes).
 	base  *dashBase
@@ -201,6 +204,7 @@ type model struct {
 	flashErr    bool
 	flashAt     time.Time
 	busy        string
+	busyAt      time.Time // when the running background action started
 
 	rt  *dashRuntime
 	rev uint64
@@ -303,9 +307,12 @@ func newDashboardModel(rt *dashRuntime, interval time.Duration) model {
 
 type dashboardLoadedMsg struct {
 	data core.DashboardData
-	err  error
-	seq  uint64
-	took time.Duration
+	// staleAfter comes with the data (see dashLoadResult); 0 keeps the
+	// current setting.
+	staleAfter time.Duration
+	err        error
+	seq        uint64
+	took       time.Duration
 	// full is set when log previews were read (see dashLoader.load).
 	full bool
 }
@@ -346,8 +353,8 @@ func (m model) loadCmd(seq uint64, full bool) tea.Cmd {
 	loader := m.rt.loader
 	return func() tea.Msg {
 		start := time.Now()
-		data, err := loader.load(full)
-		return dashboardLoadedMsg{data: data, err: err, seq: seq, took: time.Since(start), full: full}
+		res, err := loader.loadResult(full)
+		return dashboardLoadedMsg{data: res.data, staleAfter: res.staleAfter, err: err, seq: seq, took: time.Since(start), full: full}
 	}
 }
 
@@ -412,6 +419,9 @@ func (m *model) update(msg tea.Msg) (tea.Cmd, bool) {
 		if msg.Action == tea.MouseActionMotion || msg.Action == tea.MouseActionRelease {
 			return nil, false
 		}
+		if m.prompt != nil {
+			return m.handlePromptMouse(msg)
+		}
 		if !m.handleMouse(msg) {
 			return nil, false
 		}
@@ -460,6 +470,9 @@ func (m *model) applyLoad(msg dashboardLoadedMsg) tea.Cmd {
 	stats := msg.data.AlertStats
 	m.alertStats = &stats
 	m.tags = msg.data.Tags
+	if msg.staleAfter > 0 {
+		m.staleAfter = msg.staleAfter
+	}
 	m.err, m.lastErr = nil, nil
 	m.loading = false
 	m.gen++
@@ -504,7 +517,7 @@ func (m *model) onClock(t time.Time) tea.Cmd {
 // aggregates (after a load); otherwise only filter/sort orders are rebuilt.
 func (m *model) rebuild(base bool) {
 	if base || m.base == nil {
-		m.base = dashBuildBase(&m.snapshot, m.alertsAll, m.alertStats, m.tags, m.clock())
+		m.base = dashBuildBaseStale(&m.snapshot, m.alertsAll, m.alertStats, m.tags, m.clock(), m.staleAfter)
 	}
 	m.views = dashBuildViews(m, m.base)
 	m.restoreSelections()
@@ -784,11 +797,8 @@ func (m *model) fetchHistory(server string) tea.Cmd {
 	m.rt.histBusy[server] = true
 	loader := m.rt.loader
 	return func() tea.Msg {
-		var points []core.MetricPoint
-		err := loader.with(func(app *core.App) error {
-			var err error
-			points, err = app.RecentMetricHistory(server, dashHistoryPoints)
-			return err
+		points, err := dashRead(loader, func(app *core.App) ([]core.MetricPoint, error) {
+			return app.RecentMetricHistory(server, dashHistoryPoints)
 		})
 		return dashHistMsg{server: server, stamp: stamp, points: points, err: err}
 	}
@@ -828,11 +838,8 @@ func (m *model) fetchLogTail(key string) tea.Cmd {
 	m.rt.logBusy[key] = true
 	loader := m.rt.loader
 	return func() tea.Msg {
-		var preview core.CachedLogPreview
-		err := loader.with(func(app *core.App) error {
-			var err error
-			preview, err = app.DashboardLogTail(server, service, dashLogTailLines)
-			return err
+		preview, err := dashRead(loader, func(app *core.App) (core.CachedLogPreview, error) {
+			return app.DashboardLogTail(server, service, dashLogTailLines)
 		})
 		return dashLogMsg{key: key, stamp: stamp, gen: gen, preview: preview, err: err}
 	}
@@ -1174,6 +1181,12 @@ func (m *model) handleMouse(msg tea.MouseMsg) bool {
 	if msg.Action == tea.MouseActionMotion {
 		return false
 	}
+	if m.prompt != nil {
+		// The prompt acts on the target chosen when it opened: moving the
+		// selection or switching tabs now would show a different target from
+		// the one y/enter acts on (choice chips: handlePromptMouse).
+		return false
+	}
 	m.ensureDerived()
 	switch {
 	case msg.Button == tea.MouseButtonWheelUp && msg.Action == tea.MouseActionPress:
@@ -1200,9 +1213,6 @@ func (m *model) handleMouse(msg tea.MouseMsg) bool {
 				m.switchTab(dashboardTab(i))
 				return true
 			}
-		}
-		if m.prompt != nil {
-			return false
 		}
 		if zone.Get(dashRefreshToggleID()).InBounds(msg) {
 			m.paused = !m.paused
@@ -1260,7 +1270,10 @@ func (m *model) handleMouse(msg tea.MouseMsg) bool {
 
 func (m *model) clickOverview(msg tea.MouseMsg) bool {
 	f := &m.base.fleet
-	for metric, list := range [][]int{f.topCPU, f.topMem, f.topDisk} {
+	for metric, list := range [][]int{f.topCPU, f.topMem, f.topDisk, nil} {
+		if metric == dashHotCombined {
+			list = m.hotCombinedList()
+		}
 		for i := range list {
 			if zone.Get(dashHotID(metric, i)).InBounds(msg) {
 				m.jumpToServer(m.snapshot.Servers[m.base.rows[list[i]].idx].Name)

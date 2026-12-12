@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	fleetalerts "github.com/cenvero/fleet/internal/alerts"
 	"github.com/cenvero/fleet/internal/core"
@@ -150,11 +151,22 @@ func (m model) View() string {
 }
 
 func (m *model) renderFrame() string {
+	r := m.newFrameCtx()
+	frame := m.drawFrame(r)
+	m.registerZones(r)
+	return frame
+}
+
+func (m *model) newFrameCtx() *drctx {
 	dark := true
 	if m.rt != nil {
 		dark = m.rt.dark
 	}
-	r := &drctx{p: dashPaletteFor(dark), now: m.clock()}
+	return &drctx{p: dashPaletteFor(dark), now: m.clock()}
+}
+
+// drawFrame draws one frame, recording its clickable zones in r.
+func (m *model) drawFrame(r *drctx) string {
 	W, H := m.width, m.height
 	if W <= 0 || H <= 0 {
 		return ""
@@ -176,8 +188,37 @@ func (m *model) renderFrame() string {
 		lines = append(lines, m.renderBody(r, body)...)
 		lines = append(lines, m.renderFooter(r, W, H-1))
 	}
-	m.registerZones(r)
-	return strings.Join(lines, "\n")
+	return dashStripFormatChars(strings.Join(lines, "\n"))
+}
+
+// dashStripFormatChars removes Unicode format characters (category Cf: bidi
+// embeddings, overrides and isolates, LRM/RLM, zero-width space and joiners,
+// word joiner, BOM, soft hyphen, tag characters) from a finished frame. Much of
+// what the dashboard draws is written by agents — log lines, alert messages,
+// service descriptions, node names — and the shared text cleaner only removes
+// control characters, so an RLO in a log line would otherwise reverse the rest
+// of the screen line and zero-width characters could hide text. Every such
+// character is zero cells wide, so removing it from the finished frame keeps
+// the layout exactly as drawn. The zero-width joiner is kept: it is part of
+// emoji sequences, and removing it would widen them past their cells.
+func dashStripFormatChars(frame string) string {
+	cut := strings.IndexFunc(frame, dashStripRune)
+	if cut < 0 {
+		return frame
+	}
+	var b strings.Builder
+	b.Grow(len(frame))
+	b.WriteString(frame[:cut])
+	for _, r := range frame[cut:] {
+		if !dashStripRune(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func dashStripRune(r rune) bool {
+	return r >= 0xad && r != 0x200d && unicode.Is(unicode.Cf, r)
 }
 
 // registerZones hands this frame's clickable regions to bubblezone. Instead of
@@ -481,8 +522,11 @@ func (m *model) renderTabs(r *drctx, W int) string {
 	health := []dseg{
 		{sOK, "●"}, {sMuted, strconv.Itoa(f.online) + " "},
 		{sWarn, "◐"}, {sMuted, strconv.Itoa(f.degraded) + " "},
-		{sCrit, "○"}, {sMuted, strconv.Itoa(f.offline) + " "},
 	}
+	if f.stale > 0 {
+		health = append(health, dseg{dsStale.style(), dsStale.glyph()}, dseg{sMuted, strconv.Itoa(f.stale) + " "})
+	}
+	health = append(health, dseg{sCrit, "○"}, dseg{sMuted, strconv.Itoa(f.offline) + " "})
 	if hw := dsegsWidth(health); l.room() >= hw+2 && !m.snapshot.GeneratedAt.IsZero() {
 		l.pad(sNone, l.room()-hw)
 		for _, s := range health {
@@ -593,7 +637,7 @@ func (m *model) renderFooter(r *drctx, W, y int) string {
 		l.put(st, msg)
 		l.pad(sNone, 3)
 	} else if m.busy != "" {
-		l.put(sMuted, "⟳ "+m.busy+"…")
+		l.put(sMuted, "⟳ "+dashClean(m.busy)+"…"+m.busyFor())
 		l.pad(sNone, 3)
 	}
 	// "? help" is pinned to the right edge; other hints fill what is left.
@@ -1080,13 +1124,18 @@ func (m *model) fleetBox(r *drctx, w, h int) []string {
 	full := []dseg{
 		{sOK, "● "}, {sBold, strconv.Itoa(f.online)}, {sMuted, " online   "},
 		{sWarn, "◐ "}, {sBold, strconv.Itoa(f.degraded)}, {sMuted, " degraded   "},
-		{sCrit, "○ "}, {sBold, strconv.Itoa(f.offline)}, {sMuted, " offline"},
 	}
-	l.putFit(full, []dseg{
+	short := []dseg{
 		{sOK, "●"}, {sBold, strconv.Itoa(f.online)}, {sMuted, " up  "},
 		{sWarn, "◐"}, {sBold, strconv.Itoa(f.degraded)}, {sMuted, " deg  "},
-		{sCrit, "○"}, {sBold, strconv.Itoa(f.offline)}, {sMuted, " down"},
-	})
+	}
+	if f.stale > 0 {
+		full = append(full, dseg{dsStale.style(), dsStale.glyph() + " "}, dseg{sBold, strconv.Itoa(f.stale)}, dseg{sMuted, " stale   "})
+		short = append(short, dseg{dsStale.style(), dsStale.glyph()}, dseg{sBold, strconv.Itoa(f.stale)}, dseg{sMuted, " old  "})
+	}
+	full = append(full, dseg{sCrit, "○ "}, dseg{sBold, strconv.Itoa(f.offline)}, dseg{sMuted, " offline"})
+	short = append(short, dseg{sCrit, "○"}, dseg{sBold, strconv.Itoa(f.offline)}, dseg{sMuted, " down"})
+	l.putFit(full, short)
 	lines = append(lines, l.String())
 
 	// Stacked health bar.
@@ -1098,10 +1147,11 @@ func (m *model) fleetBox(r *drctx, w, h int) []string {
 			}
 			return max(n*iw/f.total, 1)
 		}
-		deg, off := cells(f.degraded), cells(f.offline)
-		on := iw - deg - off
+		deg, stale, off := cells(f.degraded), cells(f.stale), cells(f.offline)
+		on := max(iw-deg-stale-off, 0)
 		l.putW(sOK, dashRunFull.n(on), on)
 		l.putW(sWarn, dashRunMid.n(deg), deg)
+		l.putW(dsStale.style(), dashRunMid.n(stale), stale)
 		l.putW(sCrit, dashRunTrack.n(off), off)
 	} else {
 		l.put(sMuted, "no servers yet")
@@ -1109,6 +1159,8 @@ func (m *model) fleetBox(r *drctx, w, h int) []string {
 	lines = append(lines, l.String())
 
 	l.reset(iw)
+	// Service states are the ones recorded at the last start/stop/restart
+	// (ServiceRecord), not a live reading: the failed count says so.
 	svcLine := func(label string) []dseg {
 		segs := []dseg{{sBold, strconv.Itoa(f.services)}, {sMuted, label}}
 		if f.failedSvc > 0 {
@@ -1116,6 +1168,9 @@ func (m *model) fleetBox(r *drctx, w, h int) []string {
 		}
 		if f.startingSvc > 0 {
 			segs = append(segs, dseg{sMuted, " · "}, dseg{sWarn, strconv.Itoa(f.startingSvc) + " starting"})
+		}
+		if f.failedSvc > 0 || f.startingSvc > 0 {
+			segs = append(segs, dseg{sDim, " (last known)"})
 		}
 		return segs
 	}
@@ -1277,10 +1332,15 @@ func (m *model) hotBox(r *drctx, body, at drect, metric int, title string, list 
 	return b.render()
 }
 
-func (m *model) hotCombinedBox(r *drctx, body, at drect) []string {
+// dashHotCombined is the dashHotID metric of the combined "Hot spots" box
+// (narrow Overview): its rows are in their own order, not the Top CPU order.
+const dashHotCombined = 3
+
+// hotCombinedList is the combined box's row order: the top CPU, memory and
+// disk servers without duplicates, highest peak first. The box and the click
+// handler both use it, so a click lands on the server drawn on that row.
+func (m *model) hotCombinedList() []int {
 	f := &m.base.fleet
-	b := &dbox{p: r.p, w: at.w, h: at.h, title: "Hot spots", meta: "highest of cpu/mem/disk"}
-	iw, ih := b.inner()
 	seen := map[int]bool{}
 	var list []int
 	for _, lst := range [][]int{f.topCPU, f.topMem, f.topDisk} {
@@ -1296,6 +1356,13 @@ func (m *model) hotCombinedBox(r *drctx, body, at drect) []string {
 		return dashMax64(s.Metrics.CPUPercent, s.Metrics.MemoryPercent, s.Metrics.DiskPercent)
 	}
 	sort.SliceStable(list, func(a, c int) bool { return peak(list[a]) > peak(list[c]) })
+	return list
+}
+
+func (m *model) hotCombinedBox(r *drctx, body, at drect) []string {
+	b := &dbox{p: r.p, w: at.w, h: at.h, title: "Hot spots", meta: "highest of cpu/mem/disk"}
+	iw, ih := b.inner()
+	list := m.hotCombinedList()
 	if len(list) == 0 {
 		b.lines = dashEmptyBody(r, iw, ih, "no metrics reported yet", sDim)
 		return b.render()
@@ -1319,9 +1386,36 @@ func (m *model) hotCombinedBox(r *drctx, body, at drect) []string {
 			l.textR(dashPctStyle(mv.v, mv.warn, mv.crit), dashPct(mv.v), 4)
 		}
 		b.lines = append(b.lines, l.String())
-		r.zone(dashHotID(0, i), body.x+at.x+1, body.x+at.x+at.w-2, body.y+at.y+1+i)
+		r.zone(dashHotID(dashHotCombined, i), body.x+at.x+1, body.x+at.x+at.w-2, body.y+at.y+1+i)
 	}
 	return b.render()
+}
+
+// dashSeenStyle colours a "last seen" age by what it means for the status.
+func dashSeenStyle(s dashSrvStatus) dstyle {
+	switch s {
+	case dsOffline:
+		return sCrit
+	case dsStale:
+		return sWarn
+	}
+	return sMuted
+}
+
+// dashMetricsClockSkew is how far an agent's metrics timestamp may run ahead
+// of the controller's last sighting before it is reported as a skewed clock.
+const dashMetricsClockSkew = time.Minute
+
+// dashMetricsClockAhead reports whether the metrics timestamp (taken by the
+// agent's clock) is later than the controller could have received it: after
+// the last sighting (or, with none recorded, after now) plus a tolerance.
+// Showing its age would read "0s ago" for as long as the skew lasts.
+func dashMetricsClockAhead(s *core.ServerRecord, now time.Time) bool {
+	ref := s.Observed.LastSeen
+	if ref.IsZero() || ref.After(now) {
+		ref = now
+	}
+	return s.Metrics.Timestamp.After(ref.Add(dashMetricsClockSkew))
 }
 
 // dashLoad formats a load average in at most 5 cells.
@@ -1530,7 +1624,8 @@ func (m *model) serverListBox(r *drctx, body, at drect) []string {
 }
 
 func (m *model) serverCell(r *drctx, l *dline, c dcol, s *core.ServerRecord, sr *dashSrvRow, sel bool) {
-	stale := !s.Observed.Reachable
+	// Offline or stale: the stored metrics are not a current reading.
+	stale := !sr.status.current()
 	pct := func(v, warn, crit float64) {
 		st := dashPctStyle(v, warn, crit)
 		if stale {
@@ -1597,11 +1692,7 @@ func (m *model) serverCell(r *drctx, l *dline, c dcol, s *core.ServerRecord, sr 
 		}
 		dashCell(l, c, st, sr.agent, sel)
 	case scSeen:
-		st := sMuted
-		if stale {
-			st = sCrit
-		}
-		dashCell(l, c, st, dashAge(r.now, s.Observed.LastSeen), sel)
+		dashCell(l, c, dashSeenStyle(sr.status), dashAge(r.now, s.Observed.LastSeen), sel)
 	case scTags:
 		dashCell(l, c, sDim, sr.tags, sel)
 	}
@@ -1653,9 +1744,11 @@ func (m *model) serverInfoLines(r *drctx, s *core.ServerRecord, sr *dashSrvRow, 
 	var lines []string
 	emit := func() { lines = append(lines, l.String()); l = newDLine(r.p, cw) }
 
-	l.put(sMuted, string(s.Mode)+" · ")
-	l.put(sNone, s.Address+":"+strconv.Itoa(s.Port))
-	l.put(sMuted, " · "+dashIfEmpty(s.User))
+	// Address, user and mode come from the server record, which `server add`
+	// and hand edits can fill with anything: clean them like agent text.
+	l.put(sMuted, dashClean(string(s.Mode))+" · ")
+	l.put(sNone, dashClean(s.Address)+":"+strconv.Itoa(s.Port))
+	l.put(sMuted, " · "+dashClean(dashIfEmpty(s.User)))
 	if s.Observed.NodeName != "" {
 		l.put(sMuted, " · node ")
 		l.put(sNone, dashClean(s.Observed.NodeName))
@@ -1678,13 +1771,19 @@ func (m *model) serverInfoLines(r *drctx, s *core.ServerRecord, sr *dashSrvRow, 
 	}
 	emit()
 	l.put(sMuted, "last seen ")
-	seenSt := sNone
-	if !s.Observed.Reachable {
-		seenSt = sCrit
+	seenSt := dashSeenStyle(sr.status)
+	if seenSt == sMuted {
+		seenSt = sNone
 	}
 	l.put(seenSt, dashAge(r.now, s.Observed.LastSeen)+" ago")
 	if !s.Metrics.Timestamp.IsZero() {
-		l.put(sMuted, " · metrics "+dashAge(r.now, s.Metrics.Timestamp)+" ago")
+		if dashMetricsClockAhead(s, r.now) {
+			// The timestamp is the agent's own clock; metrics cannot be newer
+			// than the controller's last sighting, so this one is skewed.
+			l.put(sWarn, " · metrics time ahead of this clock")
+		} else {
+			l.put(sMuted, " · metrics "+dashAge(r.now, s.Metrics.Timestamp)+" ago")
+		}
 	}
 	emit()
 	if s.Observed.LastError != "" && !s.Observed.Reachable {
@@ -1737,7 +1836,7 @@ func (m *model) serverInfoLines(r *drctx, s *core.ServerRecord, sr *dashSrvRow, 
 	metricRow := func(name string, v float64, series []float64, warn, crit float64, extra string) {
 		l.put(sMuted, name)
 		st := dashPctStyle(v, warn, crit)
-		if !s.Observed.Reachable {
+		if !sr.status.current() {
 			st = sDim
 		}
 		if haveHist {
@@ -1996,7 +2095,7 @@ func (m *model) renderServicesTab(r *drctx, body drect) []string {
 		case vcServer:
 			st := sNone
 			if !sv.Reachable {
-				st = sCrit
+				st = m.base.rows[sv.srv].status.style() // offline or stale
 			}
 			dashCell(l, c, st, sv.Server.Name, sel)
 		case vcService:
@@ -2043,7 +2142,7 @@ func (m *model) serviceDetailBox(r *drctx, w, h int) []string {
 	var lines []string
 	emit := func() { lines = append(lines, l.String()); l = newDLine(r.p, iw) }
 	l.put(sMuted, "server ")
-	l.put(sBold, sv.Server.Name)
+	l.put(sBold, dashClean(sv.Server.Name))
 	sStatus := dsOnline
 	if m.base != nil {
 		if i, ok := m.base.byName[sv.Server.Name]; ok {

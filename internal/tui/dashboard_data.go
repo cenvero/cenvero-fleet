@@ -28,19 +28,42 @@ import (
 // dashRecentAudit is how many audit entries the live console keeps (Ops tab).
 const dashRecentAudit = 200
 
-var errDashboardClosed = errors.New("dashboard is closing")
+var (
+	errDashboardClosed = errors.New("dashboard is closing")
+	errDashReadBusy    = errors.New("an earlier read of the controller database is still running")
+	errDashReadTimeout = errors.New("the controller database did not answer in time")
+)
+
+// Store reads take no context, so a read that stalls (a hung MySQL/Postgres
+// connection, a locked SQLite file) cannot be cancelled. These bound how long a
+// refresh, history or log-tail read waits — for the App and for its own result
+// — and how long Close waits for a read in progress. Variables so tests can
+// shorten them.
+var (
+	dashReadTimeout = 90 * time.Second
+	dashCloseWait   = 2 * time.Second
+)
 
 // dashLoader owns the single core.App the dashboard reads through. Every
-// refresh, history and log-tail read runs in a tea.Cmd goroutine; the mutex
-// serialises them (and Close) so the App is never used concurrently with its
-// own shutdown. The App is reopened only when config.toml changes on disk (for
-// example after `fleet database shift`), never per refresh.
+// refresh, history and log-tail read runs in a tea.Cmd goroutine; a one-token
+// slot serialises them (and Close) so the App is never used concurrently with
+// its own shutdown. Waiting for the slot and for a read's result are both
+// bounded, so a stalled read neither freezes later refreshes forever nor stops
+// the dashboard from quitting. The App is reopened only when config.toml
+// changes on disk (for example after `fleet database shift`), never per
+// refresh.
 type dashLoader struct {
-	mu        sync.Mutex
+	// stateMu guards closed only; it is never held during a read.
+	stateMu sync.Mutex
+	closed  bool
+
+	slotOnce sync.Once
+	slot     chan struct{} // holds one token while the App is in use
+
+	// Used only by the holder of the slot.
 	configDir string
 	app       *core.App
 	stamp     dashFileStamp
-	closed    bool
 	// servers skips re-decoding unchanged server files between refreshes.
 	servers core.ServerListCache
 }
@@ -86,40 +109,134 @@ func (l *dashLoader) ensure() error {
 	return nil
 }
 
-// with runs fn against the shared App.
-func (l *dashLoader) with(fn func(*core.App) error) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.closed {
-		return errDashboardClosed
-	}
-	if err := l.ensure(); err != nil {
-		return err
-	}
-	return fn(l.app)
+func (l *dashLoader) isClosed() bool {
+	l.stateMu.Lock()
+	defer l.stateMu.Unlock()
+	return l.closed
 }
 
+func (l *dashLoader) slotChan() chan struct{} {
+	l.slotOnce.Do(func() { l.slot = make(chan struct{}, 1) })
+	return l.slot
+}
+
+// release gives the slot back. A read that outlived Close closes the App
+// itself, since Close stopped waiting for it.
+func (l *dashLoader) release() {
+	if l.isClosed() && l.app != nil {
+		_ = l.app.Close()
+		l.app = nil
+	}
+	<-l.slotChan()
+}
+
+// dashRead runs fn against the shared App and returns its result. It waits at
+// most dashReadTimeout in all: when the slot or the result does not come in
+// time it returns an error, and a read still running finishes (and releases
+// the slot) in the background. The result travels over a channel, so a read
+// that is given up on never writes to anything the caller still uses.
+func dashRead[T any](l *dashLoader, fn func(*core.App) (T, error)) (T, error) {
+	var zero T
+	if l.isClosed() {
+		return zero, errDashboardClosed
+	}
+	timer := time.NewTimer(dashReadTimeout)
+	defer timer.Stop()
+	slot := l.slotChan()
+	select {
+	case slot <- struct{}{}:
+	case <-timer.C:
+		return zero, errDashReadBusy
+	}
+	type result struct {
+		v   T
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		defer l.release()
+		if l.isClosed() {
+			done <- result{err: errDashboardClosed}
+			return
+		}
+		if err := l.ensure(); err != nil {
+			done <- result{err: err}
+			return
+		}
+		v, err := fn(l.app)
+		done <- result{v: v, err: err}
+	}()
+	select {
+	case r := <-done:
+		return r.v, r.err
+	case <-timer.C:
+		return zero, errDashReadTimeout
+	}
+}
+
+// Close stops further reads and closes the App. It never waits more than
+// dashCloseWait for a read in progress: if that read is stalled, it closes the
+// App itself when (if ever) it returns.
 func (l *dashLoader) Close() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
+	l.stateMu.Lock()
 	l.closed = true
+	l.stateMu.Unlock()
+	wait := time.NewTimer(dashCloseWait)
+	defer wait.Stop()
+	select {
+	case l.slotChan() <- struct{}{}:
+	case <-wait.C:
+		return
+	}
+	// The token is kept: nothing may use the App again.
 	if l.app != nil {
 		_ = l.app.Close()
 		l.app = nil
 	}
 }
 
+// dashLoadResult is one dashboard dataset plus the settings read with it.
+type dashLoadResult struct {
+	data core.DashboardData
+	// staleAfter is how old a server's last sighting may be before the
+	// dashboard stops calling it online (from the metrics poll interval).
+	staleAfter time.Duration
+}
+
 // load reads a dashboard dataset. Only a full load reads every tracked
 // service's cached log for the previews; periodic refreshes list the log
 // sources and leave the reading to the one log on screen.
 func (l *dashLoader) load(full bool) (core.DashboardData, error) {
-	var data core.DashboardData
-	err := l.with(func(app *core.App) error {
-		var err error
-		data, err = app.DashboardData(core.DashboardOptions{RecentAudit: dashRecentAudit, SkipLogPreviews: !full, ServerCache: &l.servers})
-		return err
+	res, err := l.loadResult(full)
+	return res.data, err
+}
+
+func (l *dashLoader) loadResult(full bool) (dashLoadResult, error) {
+	return dashRead(l, func(app *core.App) (dashLoadResult, error) {
+		data, err := app.DashboardData(core.DashboardOptions{RecentAudit: dashRecentAudit, SkipLogPreviews: !full, ServerCache: &l.servers})
+		return dashLoadResult{data: data, staleAfter: dashStaleAfter(app.Config.Runtime.MetricsPollInterval)}, err
 	})
-	return data, err
+}
+
+// dashStaleFloor is the shortest time without a sighting after which a server
+// that was reachable at its last contact is shown as stale instead of online.
+const dashStaleFloor = 5 * time.Minute
+
+// dashStaleAfter is three metrics-poll intervals (`fleet daemon` refreshes
+// every server's last sighting once per interval), never less than
+// dashStaleFloor. With polling off or unparsable the floor applies.
+func dashStaleAfter(pollInterval string) time.Duration {
+	d, err := time.ParseDuration(strings.TrimSpace(pollInterval))
+	if err != nil || d <= 0 {
+		return dashStaleFloor
+	}
+	if d > 24*time.Hour {
+		d = 24 * time.Hour
+	}
+	if 3*d < dashStaleFloor {
+		return dashStaleFloor
+	}
+	return 3 * d
 }
 
 // ---------------------------------------------------------------------------
@@ -128,9 +245,14 @@ func (l *dashLoader) load(full bool) (core.DashboardData, error) {
 
 type dashSrvStatus uint8
 
+// Server statuses, best to worst (the status sort relies on this order).
+// dsStale is a server that was reachable at its last contact, but that contact
+// is too old to say anything about now (no `fleet daemon` polling it, or the
+// poll keeps failing to save).
 const (
 	dsOnline dashSrvStatus = iota
 	dsDegraded
+	dsStale
 	dsOffline
 )
 
@@ -138,6 +260,8 @@ func (s dashSrvStatus) label() string {
 	switch s {
 	case dsDegraded:
 		return "degraded"
+	case dsStale:
+		return "stale"
 	case dsOffline:
 		return "offline"
 	default:
@@ -149,6 +273,8 @@ func (s dashSrvStatus) glyph() string {
 	switch s {
 	case dsDegraded:
 		return "◐"
+	case dsStale:
+		return "◌"
 	case dsOffline:
 		return "○"
 	default:
@@ -160,12 +286,18 @@ func (s dashSrvStatus) style() dstyle {
 	switch s {
 	case dsDegraded:
 		return sWarn
+	case dsStale:
+		return sMuted
 	case dsOffline:
 		return sCrit
 	default:
 		return sOK
 	}
 }
+
+// current reports whether the server's stored observation and metrics can be
+// shown as live (it is neither offline nor stale).
+func (s dashSrvStatus) current() bool { return s == dsOnline || s == dsDegraded }
 
 // srvRow is the per-server data every frame needs, computed once per load.
 type dashSrvRow struct {
@@ -195,16 +327,16 @@ type serviceRow struct {
 
 // fleetAgg holds the overview numbers.
 type dashFleetAgg struct {
-	total, online, degraded, offline int
-	services, failedSvc, startingSvc int
-	reporting                        int
-	avgCPU, avgMem, avgDisk          float64
-	p95CPU, p95Mem, p95Disk          float64
-	hotCPU, hotMem, hotDisk          int
-	topCPU, topMem, topDisk          []int // row indices, hottest first
-	newestAgent                      string
-	agentOld, agentUnknown, agentDev int
-	alertingServers                  int
+	total, online, degraded, stale, offline int
+	services, failedSvc, startingSvc        int
+	reporting                               int
+	avgCPU, avgMem, avgDisk                 float64
+	p95CPU, p95Mem, p95Disk                 float64
+	hotCPU, hotMem, hotDisk                 int
+	topCPU, topMem, topDisk                 []int // row indices, hottest first
+	newestAgent                             string
+	agentOld, agentUnknown, agentDev        int
+	alertingServers                         int
 }
 
 // dashBase is everything derived from one loaded dataset (independent of
@@ -231,6 +363,15 @@ type dashViews struct {
 }
 
 func dashBuildBase(snap *core.DashboardSnapshot, allAlerts []fleetalerts.Alert, stats *core.AlertStats, tags map[string]map[string]string, now time.Time) *dashBase {
+	return dashBuildBaseStale(snap, allAlerts, stats, tags, now, dashStaleFloor)
+}
+
+// dashBuildBaseStale is dashBuildBase with the age after which a reachable
+// server's last sighting no longer counts as online.
+func dashBuildBaseStale(snap *core.DashboardSnapshot, allAlerts []fleetalerts.Alert, stats *core.AlertStats, tags map[string]map[string]string, now time.Time, staleAfter time.Duration) *dashBase {
+	if staleAfter <= 0 {
+		staleAfter = dashStaleFloor
+	}
 	if allAlerts == nil {
 		allAlerts = snap.RecentAlerts
 	}
@@ -308,6 +449,11 @@ func dashBuildBase(snap *core.DashboardSnapshot, allAlerts []fleetalerts.Alert, 
 		case !s.Observed.Reachable:
 			r.status = dsOffline
 			b.fleet.offline++
+		case s.Observed.LastSeen.IsZero() || now.Sub(s.Observed.LastSeen) > staleAfter:
+			// Reachable is only what the last contact found; with no recent
+			// contact it says nothing about now.
+			r.status = dsStale
+			b.fleet.stale++
 		case r.failedSvc > 0 || agg.worst == fleetalerts.SeverityCritical || agg.worst == fleetalerts.SeverityWarning:
 			r.status = dsDegraded
 			b.fleet.degraded++
@@ -333,7 +479,7 @@ func dashBuildBase(snap *core.DashboardSnapshot, allAlerts []fleetalerts.Alert, 
 		}
 		r.tags = dashFormatTags(tags[s.Name])
 		r.hasMetrics = !s.Metrics.Timestamp.IsZero() || s.Metrics.CPUPercent > 0 || s.Metrics.MemoryPercent > 0 || s.Metrics.DiskPercent > 0
-		if r.hasMetrics && s.Observed.Reachable {
+		if r.hasMetrics && r.status.current() {
 			b.fleet.reporting++
 			cpus = append(cpus, s.Metrics.CPUPercent)
 			mems = append(mems, s.Metrics.MemoryPercent)
@@ -370,7 +516,7 @@ func dashBuildBase(snap *core.DashboardSnapshot, allAlerts []fleetalerts.Alert, 
 			b.services = append(b.services, serviceRow{
 				Server:    s,
 				Service:   svc,
-				Reachable: s.Observed.Reachable,
+				Reachable: b.rows[i].status.current(),
 				srv:       i,
 				rank:      dashSvcRank(*svc),
 				search:    strings.ToLower(s.Name + " " + svc.Name + " " + serviceState(*svc) + " " + svc.Description),
@@ -465,7 +611,7 @@ func dashTopRows(snap *core.DashboardSnapshot, rows []dashSrvRow, metric func(*c
 	top := make([]hot, 0, dashTopN+1)
 	for i := range rows {
 		s := &snap.Servers[rows[i].idx]
-		if !rows[i].hasMetrics || !s.Observed.Reachable {
+		if !rows[i].hasMetrics || !rows[i].status.current() {
 			continue
 		}
 		h := hot{v: metric(s), name: s.Name, i: i}
@@ -639,7 +785,7 @@ func dashCompareServers(snap *core.DashboardSnapshot, a, b *dashSrvRow, col serv
 	sa, sb := &snap.Servers[a.idx], &snap.Servers[b.idx]
 	switch col {
 	case ssStatus:
-		// Worst first in ascending order: offline, degraded, online.
+		// Worst first in ascending order: offline, stale, degraded, online.
 		return int(b.status) - int(a.status)
 	case ssCPU:
 		return dashCmpFloat(dashMetricOrNeg(a, sa.Metrics.CPUPercent), dashMetricOrNeg(b, sb.Metrics.CPUPercent))
