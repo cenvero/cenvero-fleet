@@ -686,3 +686,506 @@ func TestExtractNonArchiveReportsFriendlyError(t *testing.T) {
 		}
 	}
 }
+
+// assertNoCompressStaging fails if a compress left its private staging
+// directory behind in dir.
+func assertNoCompressStaging(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".fleet-compress-") {
+			t.Fatalf("staging directory %s left behind in %s", e.Name(), dir)
+		}
+	}
+}
+
+// Compressing a single selected archive under its own name (the name the TUI
+// used to suggest) deleted the original with zip ("Nothing to do!") and
+// truncated it to an empty archive with tar. It must be refused, leaving the
+// original untouched.
+func TestCompressPathsLocalRefusesSelectedItemAsArchive(t *testing.T) {
+	app := newTransferRig(t).app
+	original := []byte("important backup contents")
+	original = append(original, '\n') // 26 bytes, as reproduced
+	for _, tc := range []struct{ name, format, tool string }{
+		{"backup.zip", "zip", "zip"},
+		{"x.tar", "tar", "tar"},
+	} {
+		t.Run(tc.format, func(t *testing.T) {
+			if _, err := exec.LookPath(tc.tool); err != nil {
+				t.Skipf("%s not available", tc.tool)
+			}
+			dir := t.TempDir()
+			p := filepath.Join(dir, tc.name)
+			if err := os.WriteFile(p, original, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			for _, overwrite := range []bool{false, true} {
+				err := app.CompressPathsWithOptions("", dir, []string{tc.name}, tc.name, tc.format, CompressOptions{Overwrite: overwrite})
+				got, rerr := os.ReadFile(p)
+				if rerr != nil {
+					t.Fatalf("overwrite=%v (compress err = %v): original is gone: %v", overwrite, err, rerr)
+				}
+				if !bytes.Equal(got, original) {
+					t.Fatalf("overwrite=%v (compress err = %v): original %d bytes changed to %d bytes", overwrite, err, len(original), len(got))
+				}
+				if err == nil || !strings.Contains(err.Error(), "one of the selected items") {
+					t.Fatalf("overwrite=%v: err = %v, want selected-item refusal", overwrite, err)
+				}
+			}
+			assertNoCompressStaging(t, dir)
+
+			// The suggested default no longer collides and archives the original.
+			suggested := SuggestArchiveName([]string{tc.name}, tc.format)
+			if suggested == tc.name {
+				t.Fatalf("SuggestArchiveName suggested the selected name %q", suggested)
+			}
+			if err := app.CompressPaths("", dir, []string{tc.name}, suggested, tc.format); err != nil {
+				t.Fatalf("CompressPaths(%s): %v", suggested, err)
+			}
+			if got, err := os.ReadFile(p); err != nil || !bytes.Equal(got, original) {
+				t.Fatalf("original after compress = %q, %v", got, err)
+			}
+			if fi, err := os.Stat(filepath.Join(dir, suggested)); err != nil || fi.Size() == 0 {
+				t.Fatalf("archive %s: %v", suggested, err)
+			}
+			assertNoCompressStaging(t, dir)
+		})
+	}
+}
+
+// An unrelated file already holding the archive's name is not replaced unless
+// overwrite is requested.
+func TestCompressPathsLocalRefusesExistingArchive(t *testing.T) {
+	if _, err := exec.LookPath("zip"); err != nil {
+		t.Skip("zip not available")
+	}
+	app := newTransferRig(t).app
+	dir := t.TempDir()
+	for name, body := range map[string]string{"a.txt": "alpha", "b.txt": "bravo", "archive.zip": "unrelated"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	existing := filepath.Join(dir, "archive.zip")
+	err := app.CompressPaths("", dir, []string{"a.txt", "b.txt"}, "archive.zip", "zip")
+	if err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("err = %v, want already-exists refusal", err)
+	}
+	if got, _ := os.ReadFile(existing); string(got) != "unrelated" {
+		t.Fatalf("existing archive.zip changed to %q", got)
+	}
+	// A dangling symlink holding the name counts as existing too.
+	if err := os.Symlink(filepath.Join(dir, "missing"), filepath.Join(dir, "dangling.zip")); err == nil {
+		if err := app.CompressPaths("", dir, []string{"a.txt"}, "dangling.zip", "zip"); err == nil || !strings.Contains(err.Error(), "already exists") {
+			t.Fatalf("dangling link err = %v, want already-exists refusal", err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "missing")); !os.IsNotExist(err) {
+			t.Fatalf("compress wrote through a dangling link: %v", err)
+		}
+	}
+	assertNoCompressStaging(t, dir)
+
+	if err := app.CompressPathsWithOptions("", dir, []string{"a.txt", "b.txt"}, "archive.zip", "zip", CompressOptions{Overwrite: true}); err != nil {
+		t.Fatalf("overwrite: %v", err)
+	}
+	zr, err := zip.OpenReader(existing)
+	if err != nil {
+		t.Fatalf("overwritten archive is not a zip: %v", err)
+	}
+	defer zr.Close()
+	members := map[string]bool{}
+	for _, f := range zr.File {
+		members[strings.TrimPrefix(f.Name, "./")] = true
+	}
+	if !members["a.txt"] || !members["b.txt"] {
+		t.Fatalf("overwritten archive members = %v", members)
+	}
+	assertNoCompressStaging(t, dir)
+}
+
+// The archive gets exactly the requested name: zip used to append ".zip" to an
+// extensionless output name.
+func TestCompressPathsLocalUsesExactArchiveName(t *testing.T) {
+	if _, err := exec.LookPath("zip"); err != nil {
+		t.Skip("zip not available")
+	}
+	app := newTransferRig(t).app
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("alpha"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.CompressPaths("", dir, []string{"a.txt"}, "bundle", "zip"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := zip.OpenReader(filepath.Join(dir, "bundle")); err != nil {
+		t.Fatalf("bundle: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "bundle.zip")); !os.IsNotExist(err) {
+		t.Fatalf("bundle.zip created instead of bundle: %v", err)
+	}
+}
+
+// Symlinks inside a local selection are stored as links, never followed out of
+// the selection, by both zip and tar.
+func TestCompressPathsLocalStoresSymlinksAsLinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("zip -y is not used on Windows; see TestRefuseLocalArchiveLinks")
+	}
+	app := newTransferRig(t).app
+	outside := t.TempDir()
+	secret := "TOP-SECRET-KEY-MATERIAL"
+	if err := os.WriteFile(filepath.Join(outside, "id_key"), []byte(secret), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(outside, "keys"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "keys", "inner"), []byte(secret), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	proj := filepath.Join(dir, "proj")
+	if err := os.Mkdir(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(proj, "readme"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "id_key"), filepath.Join(proj, "k")); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "keys"), filepath.Join(proj, "d")); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("zip", func(t *testing.T) {
+		if _, err := exec.LookPath("zip"); err != nil {
+			t.Skip("zip not available")
+		}
+		if err := app.CompressPaths("", dir, []string{"proj"}, "proj.zip", "zip"); err != nil {
+			t.Fatal(err)
+		}
+		zr, err := zip.OpenReader(filepath.Join(dir, "proj.zip"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer zr.Close()
+		seen := map[string]bool{}
+		for _, f := range zr.File {
+			name := strings.TrimSuffix(strings.TrimPrefix(f.Name, "./"), "/")
+			seen[name] = true
+			if name == "proj/k" || name == "proj/d" {
+				if f.Mode()&os.ModeSymlink == 0 {
+					t.Errorf("%s stored as %v, want a symlink", name, f.Mode())
+				}
+			}
+			if strings.HasPrefix(name, "proj/d/") {
+				t.Errorf("zip followed the directory link: %s", name)
+			}
+			rc, err := f.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, _ := io.ReadAll(rc)
+			_ = rc.Close()
+			if strings.Contains(string(body), secret) {
+				t.Errorf("zip member %s carries the link target's contents", name)
+			}
+		}
+		if !seen["proj/k"] || !seen["proj/d"] || !seen["proj/readme"] {
+			t.Fatalf("zip members = %v", seen)
+		}
+	})
+
+	t.Run("tar", func(t *testing.T) {
+		if _, err := exec.LookPath("tar"); err != nil {
+			t.Skip("tar not available")
+		}
+		if err := app.CompressPaths("", dir, []string{"proj"}, "proj.tar", "tar"); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(filepath.Join(dir, "proj.tar"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		tr := tar.NewReader(f)
+		seen := map[string]bool{}
+		for {
+			hdr, err := tr.Next()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			name := strings.TrimSuffix(strings.TrimPrefix(hdr.Name, "./"), "/")
+			seen[name] = true
+			if (name == "proj/k" || name == "proj/d") && hdr.Typeflag != tar.TypeSymlink {
+				t.Errorf("%s stored as type %q, want a symlink", name, hdr.Typeflag)
+			}
+			if strings.HasPrefix(name, "proj/d/") {
+				t.Errorf("tar followed the directory link: %s", name)
+			}
+			body, _ := io.ReadAll(tr)
+			if strings.Contains(string(body), secret) {
+				t.Errorf("tar member %s carries the link target's contents", name)
+			}
+		}
+		if !seen["proj/k"] || !seen["proj/d"] {
+			t.Fatalf("tar members = %v", seen)
+		}
+	})
+}
+
+func TestCompressArgvZipStoresSymlinks(t *testing.T) {
+	tool, args, err := compressArgv([]string{"proj"}, "proj.zip", "zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasY := false
+	for _, a := range args {
+		if a == "-y" {
+			hasY = true
+		}
+	}
+	if tool != "zip" || hasY != zipStoresSymlinks {
+		t.Fatalf("zip argv = %s %v, want -y present=%v", tool, args, zipStoresSymlinks)
+	}
+	for _, format := range []string{"tar", "tar.gz", "tar.bz2", "tar.xz"} {
+		_, args, err := compressArgv([]string{"proj"}, "proj.tar", format)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range args {
+			if a == "-h" || a == "-L" || a == "--dereference" {
+				t.Fatalf("%s argv %v follows links", format, args)
+			}
+		}
+	}
+}
+
+// Where zip cannot store links (-y), a selection containing one is refused.
+func TestRefuseLocalArchiveLinks(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "clean", "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "clean", "sub", "f"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := refuseLocalArchiveLinks(dir, []string{"clean"}); err != nil {
+		t.Fatalf("clean tree refused: %v", err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "dirty"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "clean"), filepath.Join(dir, "dirty", "l")); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	if err := refuseLocalArchiveLinks(dir, []string{"clean", "dirty"}); err == nil {
+		t.Fatal("tree with a link was not refused")
+	}
+	if err := refuseLocalArchiveLinks(dir, []string{"dirty/l"}); err == nil {
+		t.Fatal("selected link was not refused")
+	}
+}
+
+func TestSuggestArchiveNameAvoidsSelectionAndTaken(t *testing.T) {
+	cases := []struct {
+		names  []string
+		format string
+		taken  []string
+		want   string
+	}{
+		{[]string{"backup.zip"}, "zip", nil, "backup-1.zip"},
+		{[]string{"x.tar"}, "tar", nil, "x-1.tar"},
+		{[]string{"Backup.ZIP"}, "zip", nil, "Backup-1.zip"},
+		{[]string{"site"}, "tar.gz", nil, "site.tar.gz"},
+		{[]string{"a.txt"}, "zip", nil, "a.zip"},
+		{[]string{"a", "b"}, "zip", []string{"archive.zip", "ARCHIVE-1.zip"}, "archive-2.zip"},
+		{[]string{"archive.tar", "b"}, "tar", nil, "archive-1.tar"},
+	}
+	for _, c := range cases {
+		if got := SuggestArchiveName(c.names, c.format, c.taken...); got != c.want {
+			t.Errorf("SuggestArchiveName(%v, %q, %v) = %q, want %q", c.names, c.format, c.taken, got, c.want)
+		}
+	}
+}
+
+// A remote member named like the controller's staging output used to be
+// deleted (zip) or truncated (tar) while building and left out of the archive.
+func TestCompressPathsRemoteRelayKeepsMemberNamedLikeStagingOutput(t *testing.T) {
+	rig := newTransferRig(t)
+	go func() {
+		for range rig.errCh {
+		}
+	}()
+	for _, format := range []string{"tar", "zip"} {
+		t.Run(format, func(t *testing.T) {
+			if _, err := exec.LookPath(format); err != nil {
+				t.Skipf("%s not available", format)
+			}
+			remoteDir := t.TempDir()
+			staged := "fleet-archive" + archiveFormatExtension(format)
+			memberBody := "member that shares the staging name"
+			if err := os.WriteFile(filepath.Join(remoteDir, staged), []byte(memberBody), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(remoteDir, "a.txt"), []byte("alpha"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			out := "out" + archiveFormatExtension(format)
+			if err := rig.app.CompressPaths("loopback", remoteDir, []string{staged, "a.txt"}, out, format); err != nil {
+				t.Fatalf("CompressPaths: %v", err)
+			}
+			got := map[string]string{}
+			archivePath := filepath.Join(remoteDir, out)
+			if format == "zip" {
+				zr, err := zip.OpenReader(archivePath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer zr.Close()
+				for _, f := range zr.File {
+					rc, err := f.Open()
+					if err != nil {
+						t.Fatal(err)
+					}
+					body, _ := io.ReadAll(rc)
+					_ = rc.Close()
+					got[strings.TrimPrefix(f.Name, "./")] = string(body)
+				}
+			} else {
+				f, err := os.Open(archivePath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer f.Close()
+				tr := tar.NewReader(f)
+				for {
+					hdr, err := tr.Next()
+					if err == io.EOF {
+						break
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					body, _ := io.ReadAll(tr)
+					got[strings.TrimPrefix(hdr.Name, "./")] = string(body)
+				}
+			}
+			if got[staged] != memberBody || got["a.txt"] != "alpha" {
+				t.Fatalf("archive members = %q", got)
+			}
+			if b, _ := os.ReadFile(filepath.Join(remoteDir, staged)); string(b) != memberBody {
+				t.Fatalf("remote member changed to %q", b)
+			}
+		})
+	}
+}
+
+// A remote archive name that already exists, or is a selected item, is refused
+// before anything is staged; Overwrite replaces an unrelated existing file only.
+func TestCompressPathsRemoteRefusesExistingArchive(t *testing.T) {
+	if _, err := exec.LookPath("tar"); err != nil {
+		t.Skip("tar not available")
+	}
+	rig := newTransferRig(t)
+	go func() {
+		for range rig.errCh {
+		}
+	}()
+	remoteDir := t.TempDir()
+	for name, body := range map[string]string{"a.txt": "alpha", "bundle.tar": "unrelated"} {
+		if err := os.WriteFile(filepath.Join(remoteDir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	existing := filepath.Join(remoteDir, "bundle.tar")
+	if err := rig.app.CompressPaths("loopback", remoteDir, []string{"a.txt"}, "bundle.tar", "tar"); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("err = %v, want already-exists refusal", err)
+	}
+	if b, _ := os.ReadFile(existing); string(b) != "unrelated" {
+		t.Fatalf("existing remote archive changed to %q", b)
+	}
+	if err := rig.app.CompressPathsWithOptions("loopback", remoteDir, []string{"bundle.tar"}, "bundle.tar", "tar", CompressOptions{Overwrite: true}); err == nil || !strings.Contains(err.Error(), "one of the selected items") {
+		t.Fatalf("err = %v, want selected-item refusal", err)
+	}
+	if err := rig.app.CompressPathsWithOptions("loopback", remoteDir, []string{"a.txt"}, "bundle.tar", "tar", CompressOptions{Overwrite: true}); err != nil {
+		t.Fatalf("overwrite: %v", err)
+	}
+	f, err := os.Open(existing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	hdr, err := tar.NewReader(f).Next()
+	if err != nil || strings.TrimPrefix(hdr.Name, "./") != "a.txt" {
+		t.Fatalf("overwritten archive first member = %v, %v", hdr, err)
+	}
+}
+
+// Where zip runs without -y (Windows), compress refuses a selection holding a
+// link before zip can follow it; tar of the same tree is unaffected.
+func TestCompressPathsLocalZipWithoutSymlinkSupportRefusesLinks(t *testing.T) {
+	for _, tool := range []string{"zip", "tar"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s not available", tool)
+		}
+	}
+	old := zipStoresSymlinks
+	zipStoresSymlinks = false
+	t.Cleanup(func() { zipStoresSymlinks = old })
+	app := newTransferRig(t).app
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret"), []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "proj"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "secret"), filepath.Join(dir, "proj", "k")); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	if err := app.CompressPaths("", dir, []string{"proj"}, "proj.zip", "zip"); err == nil || !strings.Contains(err.Error(), "links and special files") {
+		t.Fatalf("err = %v, want link refusal", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "proj.zip")); !os.IsNotExist(err) {
+		t.Fatalf("proj.zip created despite refusal: %v", err)
+	}
+	assertNoCompressStaging(t, dir)
+	if err := app.CompressPaths("", dir, []string{"proj"}, "proj.tar", "tar"); err != nil {
+		t.Fatalf("tar of the same tree: %v", err)
+	}
+}
+
+// On a case-insensitive filesystem an archive name that differs from a
+// selected item only in case is that item, and is refused even with Overwrite.
+func TestCompressPathsLocalRefusesCaseOnlyCollisionWithSelection(t *testing.T) {
+	if _, err := exec.LookPath("zip"); err != nil {
+		t.Skip("zip not available")
+	}
+	app := newTransferRig(t).app
+	dir := t.TempDir()
+	p := filepath.Join(dir, "backup.zip")
+	if err := os.WriteFile(p, []byte("original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "BACKUP.ZIP")); err != nil {
+		t.Skip("case-sensitive filesystem")
+	}
+	err := app.CompressPathsWithOptions("", dir, []string{"backup.zip"}, "BACKUP.ZIP", "zip", CompressOptions{Overwrite: true})
+	if err == nil || !strings.Contains(err.Error(), "one of the selected items") {
+		t.Fatalf("err = %v, want selected-item refusal", err)
+	}
+	if b, err := os.ReadFile(p); err != nil || string(b) != "original" {
+		t.Fatalf("original = %q, %v", b, err)
+	}
+	assertNoCompressStaging(t, dir)
+}

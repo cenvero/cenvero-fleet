@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -226,6 +227,19 @@ func extractCmdToDir(archiveFile, destDir string) string {
 // "./"-prefixed and tar gets a "--" terminator so a flag-shaped file name is
 // always treated as a path, never an option.
 func compressArgv(names []string, archive, format string) (tool string, args []string, err error) {
+	return compressArgvOut(names, "./"+path.Base(archive), format)
+}
+
+// zipStoresSymlinks reports whether zip is run with -y (store symbolic links as
+// links). Info-ZIP documents -y for Unix-like systems only, so on Windows it is
+// not passed and the selection is checked for links before zip runs instead
+// (refuseLocalArchiveLinks).
+var zipStoresSymlinks = runtime.GOOS != "windows"
+
+// compressArgvOut is compressArgv with the output operand given verbatim. out
+// must be a relative path that starts with "./" or "../", so it can never be
+// read as an option or, by GNU tar, as a host:file remote archive.
+func compressArgvOut(names []string, out, format string) (tool string, args []string, err error) {
 	if len(names) == 0 {
 		return "", nil, fmt.Errorf("nothing selected to compress")
 	}
@@ -233,10 +247,16 @@ func compressArgv(names []string, archive, format string) (tool string, args []s
 	for _, n := range names {
 		ops = append(ops, "./"+path.Base(n))
 	}
-	out := "./" + path.Base(archive)
 	switch format {
 	case "zip":
-		return "zip", append([]string{"-r", "-q", out}, ops...), nil
+		// Without -y, zip -r follows symlinks in the selection and stores the
+		// contents of whatever they point at, outside the selection. tar stores
+		// links as links by default (no -h), so it needs no flag.
+		flags := []string{"-r", "-q"}
+		if zipStoresSymlinks {
+			flags = append(flags, "-y")
+		}
+		return "zip", append(append(flags, out), ops...), nil
 	case "tar.gz", "tgz":
 		return "tar", append([]string{"-czf", out, "--"}, ops...), nil
 	case "tar.bz2":
@@ -259,26 +279,33 @@ func extractArgv(archivePath, dir string) (tool string, args []string) {
 	return "tar", []string{"-xf", archivePath, "-C", dir}
 }
 
-// CompressPaths creates an archive of `names` inside `dir`. Local archives use
-// controller tools directly; remote archives relay selected members through a
-// private controller directory so no target shell or POSIX utility is required.
+// CompressOptions controls CompressPathsWithOptions.
+type CompressOptions struct {
+	// Overwrite lets the new archive replace an existing entry with the same
+	// name. An archive name that is one of the selected items is refused even
+	// with Overwrite.
+	Overwrite bool
+}
+
+// CompressPaths creates an archive of `names` inside `dir`. It refuses an
+// archive name that already exists there or that is one of the selected items;
+// see CompressPathsWithOptions to replace an existing archive.
 func (a *App) CompressPaths(server, dir string, names []string, archiveName, format string) error {
+	return a.CompressPathsWithOptions(server, dir, names, archiveName, format, CompressOptions{})
+}
+
+// CompressPathsWithOptions creates an archive of `names` inside `dir`. Local
+// archives use controller tools directly; remote archives relay selected
+// members through a private controller directory so no target shell or POSIX
+// utility is required. Either way the archive is built away from the selected
+// items and only then put in place, so no input is ever truncated or removed.
+func (a *App) CompressPathsWithOptions(server, dir string, names []string, archiveName, format string, opts CompressOptions) error {
 	if server == "" {
-		if format == "zip" {
-			// Security: dir is the operator-chosen working directory (the web UI
-			// vets it with cleanLocalWrite and checkLocalCompress) and Base keeps
-			// the archive name a single entry inside it.
-			// codeql[go/path-injection] operator-chosen controller path (a CLI/TUI argument, or a web UI path already vetted by cleanLocal and the protected-path guard), not attacker input
-			_ = os.Remove(filepath.Join(dir, filepath.Base(archiveName))) // zip appends; start fresh
-		}
-		tool, args, err := compressArgv(names, archiveName, format)
+		final, err := compressLocal(dir, names, archiveName, format, opts.Overwrite)
 		if err != nil {
 			return err
 		}
-		if err := runLocalTool(dir, tool, args); err != nil {
-			return err
-		}
-		a.auditArchive("file.compress", server, filepath.Join(dir, archiveName))
+		a.auditArchive("file.compress", server, final)
 		return nil
 	}
 
@@ -358,14 +385,37 @@ func (a *App) CompressPaths(server, dir string, names []string, archiveName, for
 	if err := ValidateTargetPathComponent(style, localArchiveName); err != nil {
 		return fmt.Errorf("invalid archive name: %w", err)
 	}
+	remoteArchive := style.Join(dir, localArchiveName)
+	if selectedKeys[archiveKey(localArchiveName)] {
+		return errArchiveIsSelected(localArchiveName)
+	}
+	if !opts.Overwrite {
+		// The listing covers the common case; the stat also catches a name
+		// that differs only in case on a case-insensitive target filesystem.
+		_, exists := listed[archiveKey(localArchiveName)]
+		if !exists {
+			_, statErr := a.StatRemoteFile(server, remoteArchive)
+			exists = statErr == nil
+		}
+		if exists {
+			return errArchiveExists(remoteArchive)
+		}
+	}
 
 	stageDir, err := os.MkdirTemp("", "fleet-remote-compress-*")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(stageDir)
+	// Members are staged in their own subdirectory and the archive is built
+	// beside it, so a member that happens to share the archive's staging name
+	// can never be the tool's output.
+	membersDir := filepath.Join(stageDir, "members")
+	if err := os.Mkdir(membersDir, 0o700); err != nil {
+		return err
+	}
 	for _, member := range selected {
-		localPath := filepath.Join(stageDir, member.base)
+		localPath := filepath.Join(membersDir, member.base)
 		if member.isDir {
 			if _, err := a.DownloadDir(server, member.remotePath, localPath, FileTransferOptions{}, nil); err != nil {
 				return fmt.Errorf("download archive directory %s: %w", member.remotePath, err)
@@ -376,21 +426,157 @@ func (a *App) CompressPaths(server, dir string, names []string, archiveName, for
 	}
 
 	localOutputName := "fleet-archive" + archiveFormatExtension(format)
-	if format == "zip" {
-		_ = os.Remove(filepath.Join(stageDir, localOutputName))
-	}
-	tool, args, err := compressArgv(localNames, localOutputName, format)
+	tool, args, err := compressArgvOut(localNames, "../"+localOutputName, format)
 	if err != nil {
 		return err
 	}
-	if err := runLocalTool(stageDir, tool, args); err != nil {
+	if err := runLocalTool(membersDir, tool, args); err != nil {
 		return err
 	}
-	remoteArchive := style.Join(dir, localArchiveName)
 	if _, err := a.UploadFile(server, filepath.Join(stageDir, localOutputName), remoteArchive, FileTransferOptions{}, nil); err != nil {
 		return fmt.Errorf("upload remote archive: %w", err)
 	}
 	a.auditArchive("file.compress", server, remoteArchive)
+	return nil
+}
+
+func errArchiveIsSelected(name string) error {
+	return fmt.Errorf("archive name %q is one of the selected items; choose another name", name)
+}
+
+func errArchiveExists(p string) error {
+	return fmt.Errorf("%s already exists; choose another archive name", p)
+}
+
+// compressLocal builds a controller-local archive of names (entries of dir)
+// and returns the archive's final path. The tool writes into a private
+// directory created inside dir, never onto an existing entry; the finished
+// archive is then linked into place, which fails rather than replace anything
+// unless overwrite is set. A selected item is never replaced.
+func compressLocal(dir string, names []string, archiveName, format string, overwrite bool) (string, error) {
+	base := filepath.Base(archiveName)
+	if base == "." || base == ".." || base == string(filepath.Separator) {
+		return "", fmt.Errorf("invalid archive name %q", archiveName)
+	}
+	stagedName := "fleet-archive" + archiveFormatExtension(format)
+	if _, _, err := compressArgv(names, stagedName, format); err != nil {
+		return "", err
+	}
+	// Security: dir is the operator-chosen working directory (the web UI vets
+	// it with cleanLocalWrite and checkLocalCompress) and Base keeps the
+	// archive name a single entry inside it.
+	// codeql[go/path-injection] operator-chosen controller path (a CLI/TUI argument, or a web UI path already vetted by cleanLocal and the protected-path guard), not attacker input
+	final := filepath.Join(dir, base)
+	for _, n := range names {
+		switch filepath.Base(n) {
+		case ".", "..", string(filepath.Separator):
+			return "", fmt.Errorf("invalid archive member name %q", n)
+		case base:
+			return "", errArchiveIsSelected(base)
+		}
+	}
+	if existing, err := os.Lstat(final); err == nil {
+		// Also catches a name that differs from a selected item only in case
+		// on a case-insensitive filesystem.
+		for _, n := range names {
+			if member, err := os.Lstat(filepath.Join(dir, filepath.Base(n))); err == nil && os.SameFile(existing, member) {
+				return "", errArchiveIsSelected(base)
+			}
+		}
+		if !overwrite {
+			return "", errArchiveExists(final)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	if format == "zip" && !zipStoresSymlinks {
+		if err := refuseLocalArchiveLinks(dir, names); err != nil {
+			return "", err
+		}
+	}
+
+	stageDir, err := os.MkdirTemp(dir, ".fleet-compress-*")
+	if err != nil {
+		return "", fmt.Errorf("prepare archive staging directory: %w", err)
+	}
+	defer os.RemoveAll(stageDir)
+	tool, args, err := compressArgvOut(names, "./"+filepath.Base(stageDir)+"/"+stagedName, format)
+	if err != nil {
+		return "", err
+	}
+	if err := runLocalTool(dir, tool, args); err != nil {
+		return "", err
+	}
+	staged := filepath.Join(stageDir, stagedName)
+	if overwrite {
+		if err := os.Rename(staged, final); err != nil {
+			return "", fmt.Errorf("place archive %s: %w", final, err)
+		}
+		return final, nil
+	}
+	if err := os.Link(staged, final); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return "", errArchiveExists(final)
+		}
+		// No hard links on this filesystem: claim the name exclusively and copy.
+		if err := copyLocalFileExclusive(staged, final); err != nil {
+			return "", err
+		}
+	}
+	return final, nil
+}
+
+// copyLocalFileExclusive copies src to a dst that must not exist yet. O_EXCL
+// refuses any existing entry, including a symlink, so nothing is replaced.
+func copyLocalFileExclusive(src, dst string) error {
+	in, err := os.Open(src) // #nosec G304 -- archive staged by compressLocal in its private directory
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	info, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	// codeql[go/path-injection] operator-chosen controller path (a CLI/TUI argument, or a web UI path already vetted by cleanLocal and the protected-path guard), not attacker input
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm()) // #nosec G304 -- operator-chosen archive path
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return errArchiveExists(dst)
+		}
+		return fmt.Errorf("place archive %s: %w", dst, err)
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = os.Remove(dst)
+		return fmt.Errorf("place archive %s: %w", dst, err)
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(dst)
+		return fmt.Errorf("place archive %s: %w", dst, err)
+	}
+	return nil
+}
+
+// refuseLocalArchiveLinks refuses a selection that contains a symlink or other
+// non-regular entry anywhere in its trees. It stands in for zip -y where the
+// controller's zip lacks it, so zip never follows a link out of the selection.
+func refuseLocalArchiveLinks(dir string, names []string) error {
+	for _, n := range names {
+		root := filepath.Join(dir, filepath.Base(n))
+		// WalkDir never follows links, including at the root.
+		if err := filepath.WalkDir(root, func(p string, d os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if !d.IsDir() && !d.Type().IsRegular() {
+				return fmt.Errorf("refusing to zip %s: links and special files would be followed; use a tar format", p)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -1127,8 +1313,12 @@ func (a *App) auditArchive(action, server, target string) {
 	})
 }
 
-// SuggestArchiveName proposes a default archive base name for a selection.
-func SuggestArchiveName(names []string, format string) string {
+// SuggestArchiveName proposes a default archive base name for a selection. It
+// never proposes one of the selected names (a single backup.zip with format zip
+// gives backup-1.zip), nor any name in taken, which callers that know the
+// directory's entries can pass. Names compare case-insensitively, so the
+// suggestion is also free on case-insensitive filesystems.
+func SuggestArchiveName(names []string, format string, taken ...string) string {
 	base := "archive"
 	if len(names) == 1 {
 		base = strings.TrimSuffix(path.Base(names[0]), filepath.Ext(names[0]))
@@ -1136,5 +1326,13 @@ func SuggestArchiveName(names []string, format string) string {
 			base = "archive"
 		}
 	}
-	return base + "." + format
+	used := make(map[string]bool, len(names)+len(taken))
+	for _, n := range append(append([]string(nil), names...), taken...) {
+		used[strings.ToLower(path.Base(n))] = true
+	}
+	name := base + "." + format
+	for i := 1; used[strings.ToLower(name)]; i++ {
+		name = base + "-" + strconv.Itoa(i) + "." + format
+	}
+	return name
 }
