@@ -131,8 +131,14 @@ func (s *Server) buildOverview() (overviewPayload, int, error) {
 		out.TagsRestricted = true
 	}
 
+	// The CLI refuses `fleet alerts` to every scoped token (its RBAC
+	// backstop admits only server-targeting and a few local commands), but
+	// the authorizer the UI is given runs only the per-command checks, under
+	// which a command-scoped token passes. It cannot tell a scoped token from
+	// an unscoped one either, so under any launch token the fleet-wide alert
+	// list stays out, as `fleet alerts` would for a scoped token (FND-0016).
 	perServer := map[string]*overviewAlertCounts{}
-	if s.authorize("alerts") == nil {
+	if s.authorizer == nil {
 		list, err := s.app.ListAlerts("", "")
 		if err != nil {
 			return overviewPayload{}, http.StatusBadGateway, err

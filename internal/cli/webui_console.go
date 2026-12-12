@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/cenvero/fleet/internal/core"
@@ -72,9 +73,80 @@ var webUnavailable = map[string]string{ // #nosec G101 -- command names and refu
 	"audit reseal":        "it accepts the audit log as it is now and clears any reported tampering, a decision for an operator at a terminal. Run `fleet audit reseal` there",
 }
 
+// webAllowed is the explicit list of commands the Control view runs. Anything
+// else, including every command added to the CLI later, stays terminal-only
+// until it is reviewed and listed here: a browser tab must never reach the
+// controller's keys, tokens, stored secrets or enrolment secrets, and a block
+// list misses whatever it does not name. Entries in webUnavailable keep their
+// own reason; webAllowed must not name them.
+var webAllowed = map[string]bool{
+	// Servers and the fleet
+	"server add": true, "server list": true, "server show": true, "server metrics": true,
+	"server mode": true, "server reconnect": true, "server remove": true, "server bootstrap": true,
+	"status": true, "inventory": true, "doctor": true, "drift": true, "drift capture": true,
+	"tag": true, "template apply": true, "template list": true, "health": true, "top": true,
+	"report": true, "errors": true, "version": true, "context": true, "ai": true, "skill list": true,
+	// Alerts and notifications (`notify list`, `notify rm` and `notify test`
+	// print stored webhook URLs, which carry credentials)
+	"alerts": true, "alerts ack": true, "alerts suppress": true, "alerts unsuppress": true,
+	"notify add": true,
+	// Services and logs
+	"service add": true, "service list": true, "service logs": true, "service restart": true,
+	"service start": true, "service stop": true, "svc disable": true, "svc enable": true,
+	"svc restart": true, "svc start": true, "svc status": true, "svc stop": true,
+	"journal": true, "logs": true,
+	// Commands, jobs and approvals
+	"exec": true, "job logs": true, "job run": true, "job status": true, "job wait": true,
+	"jobs": true, "run": true, "guard": true, "confirm": true, "revert": true,
+	"cron add": true, "cron list": true, "cron rm": true, "tunnel": true,
+	"automation get": true, "automation list": true,
+	"approvals": true, "approvals list": true, "approvals reject": true,
+	// Files
+	"file cat": true, "file compress": true, "file copy": true, "file defaults set": true,
+	"file defaults show": true, "file diff": true, "file download": true, "file edit": true,
+	"file extract": true, "file list": true, "file mkdir": true, "file move": true, "file mv": true,
+	"file rm": true, "file stat": true, "file tail": true, "file upload": true, "file view": true,
+	"cp": true, "sync": true,
+	// Security (names, prefixes and fingerprints only)
+	"firewall add": true, "firewall disable": true, "firewall enable": true, "firewall status": true,
+	"fw allow": true, "fw enable": true, "fw status": true,
+	"port close": true, "port list": true, "port open": true,
+	"key audit": true, "key export-pub": true, "key fingerprint": true,
+	"token list": true, "secret list": true, "cmd-policy show": true, "policy show": true,
+	"audit verify": true,
+	// Agents, updates and the controller
+	"agent update": true, "agent version": true, "update apply": true, "update channel": true,
+	"update check": true, "update rollback": true, "sync-agent": true, "sync-agent auto": true,
+	"start": true, "stop": true, "helper status": true, "console status": true,
+	"config agent-port": true, "config set": true, "config validate": true,
+}
+
+// webNotAllowedReason is shown for a command that is not on webAllowed.
+const webNotAllowedReason = "the web console runs only the commands on its list, and this one is not on it. Run it in a terminal"
+
 // webTerminalOnlyFlag is the agent-lockout override: never offered to, or
 // accepted from, the browser.
 const webTerminalOnlyFlag = "force-i-have-console"
+
+// webRefusedFlags are flags of otherwise allowed commands that the browser is
+// never offered and the launcher refuses, with the reason.
+var webRefusedFlags = map[string]map[string]string{
+	// The secret's value goes into the remote command's environment, where the
+	// command can print it back past the redaction.
+	"exec": {"secret": "--secret puts a stored secret where the command can print it, and stored secrets never reach the browser. Run it in a terminal"},
+	// The generated script carries a reverse-mode server's enrolment secret.
+	"server bootstrap": {"print-script": "--print-script prints the server's enrolment secret, which never reaches the browser. Run it in a terminal"},
+	"update apply":     {"allow-unsigned": "--allow-unsigned turns off the release signature check, a decision for an operator at a terminal"},
+	// --show-secret prints a reverse-mode server's pending enrolment secret.
+	"server show": {"show-secret": "--show-secret prints the server's enrolment secret, which never reaches the browser. Run it in a terminal"},
+	"server list": {"show-secret": "--show-secret prints pending enrolment secrets, which never reach the browser. Run it in a terminal"},
+}
+
+// webConfirmedYes are commands that ask on a terminal and need --yes when
+// run without one. The browser has already asked (they are destructive, so
+// the page confirms before it starts them), so the launcher adds --yes when
+// the command has that flag.
+var webConfirmedYes = map[string]bool{"update apply": true}
 
 const (
 	webCredentialReason = "it reads or writes the controller's keys, tokens or secrets, which a browser tab must never reach. Run it in a terminal" // #nosec G101 -- a refusal message, not a credential
@@ -147,8 +219,14 @@ func webCommandSpec(c *cobra.Command, path []string) webui.CommandSpec {
 		Stdin:       webStdinCommands[key],
 		Unavailable: webUnavailable[key],
 	}
+	if spec.Unavailable == "" && !webAllowed[key] {
+		spec.Unavailable = webNotAllowedReason
+	}
 	c.LocalFlags().VisitAll(func(f *pflag.Flag) {
 		if f.Hidden || f.Deprecated != "" || f.Name == "help" || f.Name == "token" || f.Name == "config-dir" || f.Name == webTerminalOnlyFlag {
+			return
+		}
+		if _, refused := webRefusedFlags[key][f.Name]; refused {
 			return
 		}
 		required := false
@@ -314,7 +392,7 @@ func webConsoleLauncher(root *cobra.Command, configDir, tokenID string, catalog 
 	}
 	return func(ctx context.Context, path, args []string) (*exec.Cmd, error) {
 		requested := strings.Join(path, " ")
-		if !available[requested] {
+		if !available[requested] || !webAllowed[requested] {
 			return nil, fmt.Errorf("fleet %s cannot run from the web UI", requested)
 		}
 		for _, a := range args {
@@ -346,6 +424,13 @@ func webConsoleLauncher(root *cobra.Command, configDir, tokenID string, catalog 
 		if configDir == "" {
 			return nil, errors.New("the controller config dir is unknown")
 		}
+		dir := webChildDir(configDir)
+		if err := webVetRun(configDir, dir, requested, argv); err != nil {
+			return nil, err
+		}
+		if webConfirmedYes[requested] && webCommandHasFlag(requested, "yes") && !webArgsSetFlag(args, "yes") {
+			argv = append(append(append([]string(nil), path...), "--yes"), args...)
+		}
 		// --config-dir goes first, before the command path. Placed after the
 		// operator's arguments, a trailing value-taking flag ("--format") would
 		// swallow it as its value and the child would fall back to another
@@ -353,9 +438,192 @@ func webConsoleLauncher(root *cobra.Command, configDir, tokenID string, catalog 
 		full := append([]string{"--config-dir=" + configDir}, argv...)
 		cmd := exec.CommandContext(ctx, exe, full...) // #nosec G204 -- this binary, args checked above
 		cmd.Env = webChildEnv(os.Environ(), tokenID, configDir)
-		cmd.Dir = configDir
+		if webLocalPathCommands[requested] {
+			// The child refuses local paths that reach the controller's own
+			// files (see refuseScopedProtectedPath), token or not.
+			cmd.Env = append(cmd.Env, webConsoleRunEnv+"=1")
+		}
+		// Relative paths and an omitted local destination resolve in the
+		// operator's home, never in the controller's config dir.
+		cmd.Dir = dir
 		return cmd, nil
 	}
+}
+
+// webLocalPathCommands read or write a controller-local path the operator
+// names. Run from the browser, their children apply the protected-location
+// guard whatever the token (FND-0556, FND-0557).
+var webLocalPathCommands = map[string]bool{
+	"file upload": true, "file download": true, "file edit": true, "sync": true, "service logs": true,
+}
+
+// webChildDir is the working directory of a browser-started child: the
+// operator's home, or the temp dir when there is none. Never the config dir,
+// where a download with no local path would land on the controller's own
+// files.
+func webChildDir(configDir string) string {
+	candidates := []string{}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		candidates = append(candidates, home)
+	}
+	candidates = append(candidates, os.TempDir())
+	for _, dir := range candidates {
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			continue
+		}
+		if info, err := os.Stat(abs); err != nil || !info.IsDir() {
+			continue
+		}
+		if pathWithin(configDir, abs) {
+			continue
+		}
+		return abs
+	}
+	return os.TempDir()
+}
+
+// webVetRun checks the arguments of an allowed command for the parts the
+// browser must not use: flags that print a secret or loosen a guardrail,
+// output that would carry a pending enrolment secret, and controller-local
+// paths that commands without their own guard would read or write. The
+// arguments are parsed on a fresh command tree (never the running one), the
+// way the child will parse them; dir is the child's working directory.
+func webVetRun(configDir, dir, requested string, argv []string) error {
+	fresh := NewRootCommand()
+	target, rest, err := fresh.Find(argv)
+	if err != nil {
+		return err
+	}
+	if err := target.ParseFlags(rest); err != nil {
+		// The child parses the same arguments the same way before it does
+		// anything, so it fails with this error itself (and says so in the
+		// run's output).
+		return nil
+	}
+	fl := target.Flags()
+	for name, reason := range webRefusedFlags[requested] {
+		if f := fl.Lookup(name); f != nil && f.Changed {
+			return fmt.Errorf("fleet %s --%s cannot run from the web UI: %s", requested, name, reason)
+		}
+	}
+	if requested == "server add" {
+		// A reverse-mode add prints a one-time join secret. Without --mode the
+		// controller's default transport mode decides, which may be reverse.
+		mode := ""
+		if f := fl.Lookup("mode"); f != nil && f.Changed {
+			mode = f.Value.String()
+		} else {
+			mode = webDefaultServerMode(configDir)
+		}
+		if !strings.EqualFold(strings.TrimSpace(mode), "direct") {
+			return errors.New("a reverse-mode server is added in a terminal (`fleet server add <name> --mode reverse`): it prints a one-time join secret, which the web UI does not keep in its run history; from here, add a direct-mode server with --mode direct")
+		}
+	}
+	pos := fl.Args()
+	localPath := func(p string) string {
+		if p == "" || filepath.IsAbs(p) {
+			return p
+		}
+		return filepath.Join(dir, p)
+	}
+	var local []string
+	switch requested {
+	case "run":
+		if len(pos) > 0 {
+			local = append(local, localPath(pos[0]))
+		}
+	case "logs":
+		if v, _ := fl.GetString("export"); v != "" {
+			local = append(local, localPath(v))
+		}
+	case "server bootstrap":
+		if v, _ := fl.GetString("agent-binary"); v != "" {
+			local = append(local, localPath(v))
+		}
+	case "server list", "server show", "server reconnect":
+		if requested == "server list" {
+			if format, _ := fl.GetString("format"); strings.EqualFold(strings.TrimSpace(format), "table") {
+				return nil // the table has no enrolment secret
+			}
+		}
+		return webRefusePendingEnrolment(configDir, requested, pos)
+	}
+	if len(local) == 0 {
+		return nil
+	}
+	app, err := openApp(configDir)
+	if err != nil {
+		return err
+	}
+	defer app.Close()
+	for _, p := range local {
+		if err := checkProtectedLocalPath(app, p, false); err != nil {
+			return fmt.Errorf("fleet %s cannot use %s from the web UI: %w", requested, p, err)
+		}
+	}
+	return nil
+}
+
+// webDefaultServerMode is the transport mode `server add` uses without
+// --mode: the controller's default_transport_mode, or "" (treated as not
+// direct) when the config cannot be read or names none.
+func webDefaultServerMode(configDir string) string {
+	cfg, err := core.LoadConfig(core.ConfigPath(configDir))
+	if err != nil {
+		return ""
+	}
+	return string(cfg.DefaultMode)
+}
+
+// webCommandHasFlag reports whether the command at requested has a flag
+// called name in this build.
+func webCommandHasFlag(requested, name string) bool {
+	target, _, err := NewRootCommand().Find(strings.Fields(requested))
+	return err == nil && target.Flags().Lookup(name) != nil
+}
+
+// webArgsSetFlag reports whether args set --name before any "--".
+func webArgsSetFlag(args []string, name string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if a == "--"+name || strings.HasPrefix(a, "--"+name+"=") {
+			return true
+		}
+	}
+	return false
+}
+
+// webRefusePendingEnrolment refuses a server listing, show or reconnect whose
+// JSON output would carry a reverse-mode server's pending enrolment secret
+// (without a scoped token the CLI prints it).
+func webRefusePendingEnrolment(configDir, requested string, pos []string) error {
+	app, err := openApp(configDir)
+	if err != nil {
+		return err
+	}
+	defer app.Close()
+	var records []core.ServerRecord
+	if requested == "server list" {
+		records, _, err = app.ListServerRecords()
+		if err != nil {
+			return err
+		}
+	} else if len(pos) > 0 {
+		rec, err := app.GetServer(pos[0])
+		if err != nil {
+			return nil // the child reports the unknown server
+		}
+		records = append(records, rec)
+	}
+	for _, rec := range records {
+		if rec.EnrollSecret != "" {
+			return fmt.Errorf("fleet %s cannot run from the web UI while %s has a pending enrolment secret, which it would print; run it in a terminal (or `fleet server list` as a table)", requested, rec.Name)
+		}
+	}
+	return nil
 }
 
 // webChildEnv is the parent's environment with the token pinned to the one
@@ -396,7 +664,7 @@ func webTerminalLauncher(configDir, tokenID string) webui.TerminalLauncher {
 		}
 		cmd := exec.CommandContext(ctx, exe, "--config-dir="+configDir, "ssh", "--", server) // #nosec G204 -- this binary; server checked against the server list
 		cmd.Env = webTerminalEnv(os.Environ(), tokenID, configDir)
-		cmd.Dir = configDir
+		cmd.Dir = webChildDir(configDir)
 		return cmd, nil
 	}
 }

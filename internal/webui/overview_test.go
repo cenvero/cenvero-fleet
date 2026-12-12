@@ -148,3 +148,29 @@ func TestServerStatusMatchesCLI(t *testing.T) {
 		}
 	}
 }
+
+// FND-0016: the CLI refuses `fleet alerts` to every scoped token, but the UI
+// authorizer passes a command-scoped token (say --read-only-default, or
+// --deny exec) for "alerts". Under any launch token the overview leaves the
+// fleet-wide alert list out; without one it shows it.
+func TestOverviewLeavesAlertsOutUnderAnyLaunchToken(t *testing.T) {
+	t.Parallel()
+	s, ts := newTestServer(t)
+	seedOverview(t, s)
+	s.SetCommandAuthorizer(func(string) error { return nil }) // what a command-scoped token gets
+	code, out, raw := getOverview(t, s, ts.URL)
+	if code != http.StatusOK {
+		t.Fatalf("status %d: %s", code, raw)
+	}
+	if !out.AlertsRestricted || len(out.Alerts) != 0 || out.Summary.Alerts.Critical+out.Summary.Alerts.Warning+out.Summary.Alerts.Info != 0 {
+		t.Fatalf("alerts reached a token-launched overview: %s", raw)
+	}
+	for _, srv := range out.Servers {
+		if srv.Alerts.Critical+srv.Alerts.Warning+srv.Alerts.Info != 0 {
+			t.Fatalf("per-server alert counts reached a token-launched overview: %+v", srv)
+		}
+	}
+	if out.TagsRestricted || len(out.Servers) != 2 {
+		t.Fatalf("the rest of the overview should stay: %s", raw)
+	}
+}

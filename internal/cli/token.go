@@ -62,9 +62,11 @@ func newTokenCreateCommand(configDir *string) *cobra.Command {
 			"  --read-only-default   deny non-read commands unless explicitly allowed\n" +
 			"  --destructive         permit destructive ops (server remove, file rm, ...)\n\n" +
 			"Examples:\n" +
-			"  fleet token create --name ci --allow exec --group role=web --read-only-default\n" +
+			"  fleet token create --name ci --allow exec --group role=web --read-only-default --destructive\n" +
 			"  fleet token create --name ops --servers web-01,web-02 --destructive\n" +
-			"  fleet token create --name deploy --allow exec --allow-secret deploy_key",
+			"  fleet token create --name deploy --allow exec --allow-secret deploy_key --destructive\n\n" +
+			"exec counts as destructive for a scoped token, so a token that runs commands\n" +
+			"needs --destructive.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			store := core.NewTokenStore(*configDir)
@@ -134,20 +136,21 @@ func newTokenListCommand(configDir *string) *cobra.Command {
 
 func newTokenRevokeCommand(configDir *string) *cobra.Command {
 	return &cobra.Command{
-		Use:   "revoke <id>",
-		Short: "Revoke (delete) a token by ID",
-		Args:  cobra.ExactArgs(1),
+		Use:   "revoke <id|name|secret>",
+		Short: "Revoke (delete) a token by the ID `token list` shows, its name, or its secret",
+		Long: "Revoke (delete) a token. Name it by the ID prefix `fleet token list` shows,\n" +
+			"by its name, or by the secret printed when it was created. An ID prefix or name\n" +
+			"that more than one token shares is refused.",
+		Example: "  fleet token revoke 1a2b3c4d\n  fleet token revoke ci",
+		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			store := core.NewTokenStore(*configDir)
-			name := ""
-			if t, gerr := store.Get(args[0]); gerr == nil {
-				name = t.Name
-			}
-			if err := store.Revoke(args[0]); err != nil {
+			revoked, err := store.RevokeRef(args[0])
+			if err != nil {
 				return err
 			}
-			auditLocal(*configDir, "token.revoke", name, "id="+tokenPrefix(args[0]))
-			fmt.Fprintf(cmd.OutOrStdout(), "revoked token %s\n", tokenPrefix(args[0]))
+			auditLocal(*configDir, "token.revoke", revoked.Name, "id="+tokenPrefix(revoked.Prefix))
+			fmt.Fprintf(cmd.OutOrStdout(), "revoked token %s (%s)\n", tokenPrefix(revoked.Prefix), revoked.Name)
 			return nil
 		},
 	}

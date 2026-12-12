@@ -94,21 +94,22 @@ func TestWebConsoleCatalogCoversTheCLI(t *testing.T) {
 func TestWebConsoleLauncherPinsConfigDirAndToken(t *testing.T) {
 	root := NewRootCommand()
 	catalog := webConsoleCatalog(root)
-	launch := webConsoleLauncher(root, t.TempDir(), "tok-123", catalog)
+	configDir := t.TempDir()
+	launch := webConsoleLauncher(root, configDir, "tok-123", catalog)
 
-	cmd, err := launch(context.Background(), []string{"server", "list"}, []string{"--format", "json"})
+	cmd, err := launch(context.Background(), []string{"server", "list"}, []string{"--format", "table"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	args := cmd.Args[1:]
-	if args[0] != "--config-dir="+cmd.Dir || strings.Join(args[1:], " ") != "server list --format json" {
+	if args[0] != "--config-dir="+configDir || strings.Join(args[1:], " ") != "server list --format table" {
 		t.Fatalf("config dir not pinned first: %v", args)
 	}
 	env := strings.Join(cmd.Env, "\n")
 	if !strings.Contains(env, "FLEET_TOKEN=tok-123") || strings.Count(env, "FLEET_TOKEN=") != 1 {
 		t.Fatalf("token not pinned exactly once: %v", cmd.Env)
 	}
-	if !strings.Contains(env, "FLEET_CONFIG_DIR="+cmd.Dir) || strings.Count(env, "FLEET_CONFIG_DIR=") != 1 {
+	if !strings.Contains(env, "FLEET_CONFIG_DIR="+configDir) || strings.Count(env, "FLEET_CONFIG_DIR=") != 1 {
 		t.Fatalf("config dir not pinned in the env exactly once: %v", cmd.Env)
 	}
 	if !strings.Contains(env, "NO_COLOR=1") {
@@ -121,7 +122,7 @@ func TestWebConsoleLauncherPinsConfigDirAndToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := cmd.Args[1:]; got[0] != "--config-dir="+cmd.Dir || got[len(got)-1] != "--format" {
+	if got := cmd.Args[1:]; got[0] != "--config-dir="+configDir || got[len(got)-1] != "--format" {
 		t.Fatalf("args %v", got)
 	}
 

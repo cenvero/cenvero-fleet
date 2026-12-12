@@ -952,3 +952,57 @@ func TestMisplacedPinnedFlag(t *testing.T) {
 		}
 	}
 }
+
+// FND-0174: Revoke needed the full bearer secret, which is shown once and
+// never stored. RevokeRef also takes the id prefix `token list` shows, the
+// at-rest hash or the name, and refuses a reference that is empty, too short
+// or shared by more than one token.
+func TestRevokeRefWithoutTheSecret(t *testing.T) {
+	store := NewTokenStore(t.TempDir())
+	mk := func(name string) Token {
+		t.Helper()
+		tok, err := store.Create(Token{Name: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+	gone := func(tok Token) bool {
+		_, err := store.Get(tok.ID)
+		return err != nil
+	}
+
+	a := mk("a")
+	if got, err := store.RevokeRef(a.ID[:8] + "…"); err != nil || got.Name != "a" || !gone(a) {
+		t.Fatalf("by listed prefix: %+v %v", got, err)
+	}
+	b := mk("b")
+	if got, err := store.RevokeRef(strings.ToUpper(b.Hash)); err != nil || got.Name != "b" || !gone(b) {
+		t.Fatalf("by at-rest id: %+v %v", got, err)
+	}
+	c := mk("c")
+	if got, err := store.RevokeRef("c"); err != nil || got.Name != "c" || !gone(c) {
+		t.Fatalf("by name: %+v %v", got, err)
+	}
+	d := mk("d")
+	if got, err := store.RevokeRef(d.ID); err != nil || got.Name != "d" || got.ID != "" || !gone(d) {
+		t.Fatalf("by secret: %+v %v", got, err)
+	}
+
+	e := mk("e")
+	for _, ref := range []string{"", "  ", "…", e.ID[:4], e.ID[:7], e.ID[:9]} {
+		if _, err := store.RevokeRef(ref); err == nil {
+			t.Fatalf("RevokeRef(%q) revoked something", ref)
+		}
+	}
+	twin1, twin2 := mk("twin"), mk("twin")
+	if _, err := store.RevokeRef("twin"); err == nil || !strings.Contains(err.Error(), "2 tokens match") {
+		t.Fatalf("a shared name: err = %v, want an ambiguity refusal", err)
+	}
+	if gone(twin1) || gone(twin2) || gone(e) {
+		t.Fatal("a refused revoke removed a token")
+	}
+	if _, err := store.RevokeRef(twin1.Prefix); err != nil || !gone(twin1) || gone(twin2) {
+		t.Fatalf("the twin's own prefix: %v", err)
+	}
+}

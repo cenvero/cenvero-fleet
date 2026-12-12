@@ -4,6 +4,7 @@
 package webui
 
 import (
+	"bufio"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -295,5 +296,67 @@ func TestShutdownEndpointNeedsTheLaunchKey(t *testing.T) {
 	case <-stopped:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the console was not asked to stop")
+	}
+}
+
+// FND-0009: when a reused launch code replaces the session token, a stream
+// already open with the old token ends too; it does not keep sending until
+// its own lifetime runs out.
+func TestReusedLaunchCodeEndsStreamsOnTheOldToken(t *testing.T) {
+	t.Parallel()
+	s, ts := newTestServer(t)
+	oldToken := s.Token()
+	res, err := http.Get(ts.URL + "/api/transfers/stream?t=" + oldToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("open the stream: %d", res.StatusCode)
+	}
+	br := bufio.NewReader(res.Body)
+	if _, err := br.ReadString('\n'); err != nil {
+		t.Fatalf("the stream sent nothing: %v", err)
+	}
+	ended := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, br)
+		close(ended)
+	}()
+	select {
+	case <-ended:
+		t.Fatal("the stream ended before the token was replaced")
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	code, err := s.NewLaunchCode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	getPage(t, ts.URL, "?c="+code)
+	getPage(t, ts.URL, "?c="+code) // reused: the token is replaced
+	if s.Token() == oldToken {
+		t.Fatal("the reused launch code did not replace the token")
+	}
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a stream opened with the replaced token is still open")
+	}
+
+	// A stream opened with the new token is not ended by anything above.
+	res2, err := http.Get(ts.URL + "/api/transfers/stream?t=" + s.Token())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res2.Body.Close()
+	if res2.StatusCode != http.StatusOK {
+		t.Fatalf("the new token cannot open a stream: %d", res2.StatusCode)
+	}
+	s.launch.liveMu.Lock()
+	live := len(s.launch.live)
+	s.launch.liveMu.Unlock()
+	if live != 1 {
+		t.Fatalf("%d requests registered on the current token, want 1 (the new stream)", live)
 	}
 }

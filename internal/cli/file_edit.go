@@ -6,6 +6,7 @@ package cli
 import (
 	"bufio"
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -76,16 +78,7 @@ func newFileViewCommand(configDir *string) *cobra.Command {
 				return err
 			}
 			if jsonOut {
-				var content strings.Builder
-				for _, l := range lines[max(start-1, 0):end] {
-					content.WriteString(l)
-				}
-				return writeJSON(cmd, struct {
-					core.FileView
-					Start   int    `json:"start"`
-					End     int    `json:"end"`
-					Content string `json:"content"`
-				}{view, start, end, content.String()})
+				return writeJSON(cmd, fileViewJSON(view, start, end, lines))
 			}
 			out := cmd.OutOrStdout()
 			endings := ""
@@ -124,6 +117,34 @@ func terminalSafeLines(s string) string {
 }
 
 // splitViewLines splits content into lines that keep their line endings.
+// fileViewOutput is `file view --json`. A JSON string can only hold UTF-8:
+// encoding/json would turn every other byte into U+FFFD, so content written
+// back with the sha256 beside it would pass the hash check and corrupt the
+// file. Bytes that are not valid UTF-8 are therefore sent as content_base64
+// instead, with content left out (FND-0547).
+type fileViewOutput struct {
+	core.FileView
+	Start         int     `json:"start"`
+	End           int     `json:"end"`
+	Content       *string `json:"content,omitempty"`
+	ContentBase64 string  `json:"content_base64,omitempty"`
+}
+
+func fileViewJSON(view core.FileView, start, end int, lines []string) fileViewOutput {
+	var content strings.Builder
+	for _, l := range lines[max(start-1, 0):end] {
+		content.WriteString(l)
+	}
+	out := fileViewOutput{FileView: view, Start: start, End: end}
+	text := content.String()
+	if utf8.ValidString(text) {
+		out.Content = &text
+	} else {
+		out.ContentBase64 = base64.StdEncoding.EncodeToString([]byte(text))
+	}
+	return out
+}
+
 func splitViewLines(content []byte) []string {
 	if len(content) == 0 {
 		return nil
@@ -524,6 +545,19 @@ func printEditResult(cmd *cobra.Command, server, remotePath string, res core.Edi
 // safe in-place edit, conditional on the version that was opened. If the save
 // fails, the edited copy is kept and its path printed, so no work is lost.
 func runInteractiveEdit(cmd *cobra.Command, app *core.App, configDir, server, remotePath string, f fileEditFlags) error {
+	// The editor runs here, on the controller, as the controller's user, and
+	// every editor can run a shell or open any file (vi's :!sh, nano's
+	// execute). A scoped token holder must not get that: it would act with
+	// every key and no scope at all (FND-0546).
+	tok, err := currentVerifiedToken(cmd, configDir)
+	if err != nil {
+		return err
+	}
+	if tok != nil && tok.IsScoped() {
+		core.AuditDeniedAccess(configDir, "token:"+tok.Name,
+			fmt.Sprintf("file edit %s:%s: interactive editing starts a local editor", server, remotePath))
+		return fmt.Errorf("denied: a scoped token cannot edit interactively: the editor runs on the controller, where it can start a shell; say what to change with --old/--new, --insert-after, --edits or --content")
+	}
 	if !term.IsTerminal(int(os.Stdin.Fd())) { // #nosec G115 -- a file descriptor fits in int
 		return fmt.Errorf("interactive editing needs a terminal; say what to change with --old/--new, --insert-after, --edits or --content")
 	}
@@ -545,7 +579,7 @@ func runInteractiveEdit(cmd *cobra.Command, app *core.App, configDir, server, re
 	if err != nil {
 		return err
 	}
-	tmpPath := filepath.Join(tmpDir, core.TargetPathStyleForServer(record).Base(remotePath))
+	tmpPath := filepath.Join(tmpDir, editTempName(core.TargetPathStyleForServer(record).Base(remotePath)))
 	if err := os.WriteFile(tmpPath, view.Content, 0o600); err != nil {
 		return err
 	}
@@ -598,4 +632,21 @@ func runInteractiveEdit(cmd *cobra.Command, app *core.App, configDir, server, re
 		return fmt.Errorf("%w (your edited copy is kept at %s)", err, tmpPath)
 	}
 	return printEditResult(cmd, server, remotePath, res, false, "saved")
+}
+
+// editTempName is the name of the interactive editor's local copy: the
+// remote file's base name (so the editor picks its syntax), as one component
+// of this controller's own paths. The base comes from the server's path
+// style, so to a Windows controller a POSIX name such as `..\..\x` or
+// `C:\x` would be a path out of the temp folder (FND-0551).
+func editTempName(remoteBase string) string {
+	name := remoteBase
+	if i := strings.LastIndexAny(name, `/\`); i >= 0 {
+		name = name[i+1:]
+	}
+	name = strings.TrimPrefix(name, filepath.VolumeName(name))
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, ":\x00") {
+		return "file"
+	}
+	return name
 }

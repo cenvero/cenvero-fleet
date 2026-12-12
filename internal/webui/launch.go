@@ -4,6 +4,7 @@
 package webui
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -39,6 +40,15 @@ type launchCodes struct {
 	// spent remembers redeemed codes for their lifetime: one presented again
 	// was used by two parties, so the session token is replaced.
 	spent map[[32]byte]time.Time
+
+	// live holds a cancel function for every API request in flight that
+	// authenticated with the current session token. Replacing the token
+	// cancels them all, so a stream opened with a token that leaked (a run's
+	// output, a terminal, transfers) ends with it instead of running on
+	// (FND-0009). liveMu is taken before tokenMu, never the other way round.
+	liveMu  sync.Mutex
+	live    map[uint64]context.CancelFunc
+	liveSeq uint64
 }
 
 // What redeeming a launch code found.
@@ -118,16 +128,29 @@ func (s *Server) redeemLaunchCode(code string) launchOutcome {
 }
 
 // rotateToken replaces the session token with a fresh one: every page and
-// link that carried the old one stops working.
+// link that carried the old one stops working, every request still running
+// on it (streams included) is cancelled, and every terminal session, all of
+// them opened with the old token, is closed. Control runs keep going; only a
+// holder of the new token can see their output.
 func (s *Server) rotateToken() {
 	token, err := randomToken()
 	if err != nil {
 		// Without randomness, do not keep serving a token that leaked.
 		token = ""
 	}
+	s.launch.liveMu.Lock()
 	s.tokenMu.Lock()
 	s.token = token
 	s.tokenMu.Unlock()
+	for id, cancel := range s.launch.live {
+		cancel()
+		delete(s.launch.live, id)
+	}
+	s.launch.liveMu.Unlock()
+	if s.terminal != nil {
+		// A shell the other party opened must not outlive the token it used.
+		go s.terminal.closeAll(3 * time.Second)
+	}
 	if s.onTokenReset != nil {
 		s.onTokenReset()
 	}
@@ -239,6 +262,8 @@ var passivePaths = map[string]bool{
 
 func (s *Server) trackActivity(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r, release := s.bindToToken(r)
+		defer release()
 		if !s.countsAsUse(r) {
 			next.ServeHTTP(w, r)
 			return
@@ -272,6 +297,36 @@ func (s *Server) countsAsUse(r *http.Request) bool {
 }
 
 func (s *Server) markUsed() { s.activity.last.Store(time.Now().UnixNano()) }
+
+// bindToToken ties an API request that carries the current session token to
+// that token: its context is cancelled when rotateToken replaces the token.
+// The token is checked and the request registered under liveMu, which
+// rotateToken holds while it swaps the token, so no request can pass the
+// check with the old token and miss the cancellation. Other requests (the
+// page, static files, launch-key calls) are returned unchanged.
+func (s *Server) bindToToken(r *http.Request) (*http.Request, func()) {
+	if !strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api/launch-code" || r.URL.Path == "/api/shutdown" {
+		return r, func() {}
+	}
+	s.launch.liveMu.Lock()
+	defer s.launch.liveMu.Unlock()
+	if !s.tokenOK(r) {
+		return r, func() {}
+	}
+	ctx, cancel := context.WithCancel(r.Context())
+	if s.launch.live == nil {
+		s.launch.live = map[uint64]context.CancelFunc{}
+	}
+	s.launch.liveSeq++
+	id := s.launch.liveSeq
+	s.launch.live[id] = cancel
+	return r.WithContext(ctx), func() {
+		s.launch.liveMu.Lock()
+		delete(s.launch.live, id)
+		s.launch.liveMu.Unlock()
+		cancel()
+	}
+}
 
 // IdleFor reports how long it has been since someone last used the UI
 // (zero while a request of theirs, such as an upload, is still running).

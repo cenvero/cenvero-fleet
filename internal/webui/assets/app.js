@@ -1228,6 +1228,16 @@ function openPaneMenu(p, anchor) {
 
 // ----------------------------------------------------------------- navigation
 
+// navigateAt opens path of the source `at` was taken from in pane p, first
+// switching the pane back to that source if it shows another one by now.
+function navigateAt(p, at, path) {
+  if (p.server === at.server) { navigate(p, path); return; }
+  applyPaneSource(p, at.server, { path });
+  if (p.el) { p.el.server.value = at.server; renderSourceChrome(p); p.el.filterInput.value = ""; }
+  loadListing(p);
+  saveLayout();
+}
+
 function navigate(p, path, opts = {}) {
   path = cleanPath(path, p.pathStyle);
   if (path === p.path && !opts.force) return;
@@ -2381,24 +2391,27 @@ async function promptMkdir(p) {
 }
 
 async function promptNewFile(p) {
+  const at = paneAt(p);
   const name = await promptDialog({
     title: "New file",
-    message: h("span", null, "Create an empty file in ", h("strong", { text: locationLabel(p.server, p.path) })),
+    message: h("span", null, "Create an empty file in ", h("strong", { text: locationLabel(at.server, at.path) })),
     value: "untitled.txt", okLabel: "Create file",
     validate: nameValidator(p, ""),
   });
   if (name === null) return;
   try {
-    await postJSON("/api/touch", { server: p.server, dir: p.path, name });
+    await postJSON("/api/touch", { server: at.server, dir: at.path, name });
   } catch (e) {
-    toast("Couldn't create “" + name + "”: " + friendlyError(e, p.server), "error");
+    toast("Couldn't create “" + name + "”: " + friendlyError(e, at.server), "error");
     return;
   }
-  await loadListing(p, { keepScroll: true, focusName: name, quiet: true });
-  const i = vis(p).index.get(name);
-  if (i !== undefined) selectOnly(p, i);
+  if (stillAt(p, at)) {
+    await loadListing(p, { keepScroll: true, focusName: name, quiet: true });
+    const i = vis(p).index.get(name);
+    if (i !== undefined) selectOnly(p, i);
+  } else refreshPanesAt(at.server, at.path, at.pathStyle);
   toast("Created “" + name + "”", "success");
-  if (isTextFile(name)) openEditor(p, { name, is_dir: false, size: 0 });
+  if (isTextFile(name)) openEditor(at, { name, is_dir: false, size: 0 });
 }
 
 async function undoRemove(server, path, recursive, label) {
@@ -2524,6 +2537,7 @@ async function loadArchiveFormats() {
 }
 
 async function actCompress(p) {
+  const at = paneAt(p);
   const items = selectedItems(p);
   if (!items.length) { toast("Select items to compress", "error"); return; }
   for (const item of items) {
@@ -2537,7 +2551,14 @@ async function actCompress(p) {
   const input = h("input", { id: nameId, class: "text-input", type: "text", spellcheck: "false", "aria-describedby": errId });
   const err = h("div", { id: errId, class: "field-error", "aria-live": "polite" });
   let edited = false;
-  const apply = () => { if (!edited) input.value = base + "." + select.value; };
+  // Never suggest the name of an item being archived ("x.tar" from "x.tar"
+  // as .tar): the archive would replace its own input.
+  const same = (a, b) => (p.caseInsensitive ? a.toLowerCase() === b.toLowerCase() : a === b);
+  const apply = () => {
+    if (edited) return;
+    const name = base + "." + select.value;
+    input.value = items.some((it) => same(it.name, name)) ? base + "-archive." + select.value : name;
+  };
   apply();
   select.addEventListener("change", apply);
   const validate = () => {
@@ -2568,8 +2589,8 @@ async function actCompress(p) {
   });
   if (!result) return;
   const params = new URLSearchParams();
-  params.set("server", p.server);
-  params.set("dir", p.path);
+  params.set("server", at.server);
+  params.set("dir", at.path);
   params.set("archive", result.archive);
   params.set("format", result.format);
   for (const it of items) params.append("name", it.name);
@@ -2578,37 +2599,41 @@ async function actCompress(p) {
     await postForm("/api/compress", params);
   } catch (e) {
     dismiss();
-    toast("Compress failed: " + friendlyError(e, p.server), "error");
+    toast("Compress failed: " + friendlyError(e, at.server), "error");
     return;
   }
   dismiss();
-  await loadListing(p, { keepScroll: true, focusName: result.archive, quiet: true });
-  const i = vis(p).index.get(result.archive);
-  if (i !== undefined) selectOnly(p, i);
+  if (stillAt(p, at)) {
+    await loadListing(p, { keepScroll: true, focusName: result.archive, quiet: true });
+    const i = vis(p).index.get(result.archive);
+    if (i !== undefined) selectOnly(p, i);
+  } else refreshPanesAt(at.server, at.path, at.pathStyle);
+  // Download the archive made here, even after the pane moves on.
   toast("Created “" + result.archive + "”", "success", {
-    action: { label: "Download", run: () => { const it = p.byName.get(result.archive); if (it) downloadItems(p, [it]); } },
+    action: { label: "Download", run: () => downloadItems(at, [(stillAt(p, at) && p.byName.get(result.archive)) || { name: result.archive, is_dir: false }]) },
   });
 }
 
 async function actExtract(p, item) {
+  const at = paneAt(p);
   const ok = await confirmDialog({
     title: "Extract “" + item.name + "”?",
-    message: h("span", null, "Unpacks the archive into ", h("strong", { text: locationLabel(p.server, p.path) }), "."),
+    message: h("span", null, "Unpacks the archive into ", h("strong", { text: locationLabel(at.server, at.path) }), "."),
     extra: [callout("warn", "alert", "Files in the archive replace existing files with the same names in this folder.")],
     okLabel: "Extract here",
   });
   if (!ok) return;
   const dismiss = toast("Extracting “" + item.name + "”…");
   try {
-    await postJSON("/api/extract", { server: p.server, path: fullPath(p, item) });
+    await postJSON("/api/extract", { server: at.server, path: fullPath(at, item) });
   } catch (e) {
     dismiss();
-    toast("Extract failed: " + friendlyError(e, p.server), "error");
+    toast("Extract failed: " + friendlyError(e, at.server), "error");
     return;
   }
   dismiss();
   toast("Extracted “" + item.name + "”", "success");
-  loadListing(p, { keepScroll: true, quiet: true });
+  refreshPanesAt(at.server, at.path, at.pathStyle);
 }
 
 async function actChmod(p, item) {
@@ -2947,18 +2972,39 @@ function setupFileDropZone(p) {
   });
 }
 
+// existingNames looks names up in a folder listing the way the server's file
+// system compares them: case-folded when it ignores case.
+function existingNames(entries, caseInsensitive) {
+  const key = (name) => (caseInsensitive ? name.toLowerCase() : name);
+  const byKey = new Map(entries.map((e) => [key(e.name), e]));
+  return { has: (name) => byKey.has(key(name)), get: (name) => byKey.get(key(name)) };
+}
+
 async function uploadFiles(p, files) {
   const namespaceError = batchNamespaceError(files.map((f) => ({ name: f.name })), p.pathStyle, p.caseInsensitive);
   if (namespaceError) { toast(namespaceError, "error"); return; }
-  // State exactly what will be replaced before overwriting anything.
-  const clash = files.filter((f) => p.byName.has(f.name));
+  // The upload goes where the pane is now, even if it moves while we ask.
+  const dest = { server: p.server, dir: p.path, pathStyle: p.pathStyle };
+  // State exactly what will be replaced before overwriting anything. Ask the
+  // server what is there now, hidden files included: the pane's listing may
+  // leave dotfiles out, still be loading, or be out of date, and on a
+  // case-insensitive server "Readme.md" replaces "README.md" (FND-0312).
+  let existing;
+  try {
+    const now = await getJSON("/api/list", { server: dest.server, path: dest.dir, hidden: "1" });
+    existing = existingNames(now.entries || [], typeof now.case_insensitive === "boolean" ? now.case_insensitive : p.caseInsensitive);
+  } catch (e) {
+    toast("Couldn't check what is already in " + locationLabel(dest.server, dest.dir) + ", so nothing was uploaded: " + friendlyError(e, dest.server), "error");
+    return;
+  }
+  const clash = files.filter((f) => existing.has(f.name));
   let todo = files;
   if (clash.length) {
     const choice = await dialog({
       title: "Replace " + plural(clash.length, "file") + "?",
       body: [
-        h("p", { class: "modal-desc" }, "These already exist in ", h("strong", { text: locationLabel(p.server, p.path) }), ":"),
-        itemList(clash.map((f) => p.byName.get(f.name))),
+        h("p", { class: "modal-desc" }, "These already exist in ", h("strong", { text: locationLabel(dest.server, dest.dir) }), ":"),
+        itemList(clash.map((f) => existing.get(f.name))),
         callout("warn", "alert", "Replacing overwrites the existing files. Skipping uploads only the " + plural(files.length - clash.length, "new file") + "."),
       ],
       actions: [
@@ -2968,9 +3014,8 @@ async function uploadFiles(p, files) {
       ],
     });
     if (!choice) return;
-    if (choice === "skip") todo = files.filter((f) => !p.byName.has(f.name));
+    if (choice === "skip") todo = files.filter((f) => !existing.has(f.name));
   }
-  const dest = { server: p.server, dir: p.path, pathStyle: p.pathStyle };
   for (const file of todo) queueUpload(dest, file);
   if (todo.length) toast("Uploading " + plural(todo.length, "file") + " to " + locationLabel(dest.server, dest.dir), "", { action: { label: "View", run: openTransfers } });
 }
@@ -3398,12 +3443,12 @@ function openPreview(p, item, { keepFocus = false } = {}) {
   const actions = $("#preview-actions");
   actions.replaceChildren();
   const regular = !item.is_dir && !item.is_symlink;
-  if (item.is_dir) actions.append(h("button", { class: "btn sm primary", type: "button", onclick: () => navigate(p, full) }, icon("arrow-right"), "Open folder"));
+  if (item.is_dir) actions.append(h("button", { class: "btn sm primary", type: "button", onclick: () => navigateAt(p, at, full) }, icon("arrow-right"), "Open folder"));
   if (regular) actions.append(h("button", { class: "btn sm primary", type: "button", onclick: () => downloadItems(at, [item]) }, icon("download"), "Download"));
-  if (regular && isTextFile(item.name)) actions.append(h("button", { class: "btn sm", type: "button", onclick: () => openEditor(p, item) }, icon("edit"), "Edit"));
-  if (item.is_symlink) actions.append(h("button", { class: "btn sm primary", type: "button", onclick: () => navigate(p, full) }, icon("folder"), "Open as folder"));
-  actions.append(h("button", { class: "btn sm", type: "button", onclick: () => copyPath(p, item) }, icon("copy"), "Copy path"));
-  if (regular) actions.append(h("button", { class: "btn sm", type: "button", onclick: () => actChecksum(p, item) }, icon("hash"), "SHA-256"));
+  if (regular && isTextFile(item.name)) actions.append(h("button", { class: "btn sm", type: "button", onclick: () => openEditor(at, item) }, icon("edit"), "Edit"));
+  if (item.is_symlink) actions.append(h("button", { class: "btn sm primary", type: "button", onclick: () => navigateAt(p, at, full) }, icon("folder"), "Open as folder"));
+  actions.append(h("button", { class: "btn sm", type: "button", onclick: () => copyPath(at, item) }, icon("copy"), "Copy path"));
+  if (regular) actions.append(h("button", { class: "btn sm", type: "button", onclick: () => actChecksum(at, item) }, icon("hash"), "SHA-256"));
 
   // Metadata (for everything)
   const meta = $("#preview-meta");
@@ -4592,6 +4637,9 @@ function hlCSS(src) {
 const editor = {
   open: false,
   p: null,
+  at: null, // where the file was opened: { server, path, pathStyle } of its folder
+  full: "", // the file's path there
+  seq: 0, // which open the editor shows; a late answer to an earlier one is ignored
   item: null,
   original: "",
   base: "", // sha256 of the file as opened/last saved (conflict check)
@@ -4602,12 +4650,16 @@ const editor = {
 };
 
 async function openEditor(p, item) {
-  const full = fullPath(p, item);
+  // The editor reads and saves the file where it was opened, even if the
+  // pane shows another folder or source by the time it saves.
+  const at = paneAt(p);
+  const full = fullPath(at, item);
+  const seq = ++editor.seq;
   const overlay = $("#editor-overlay");
   const ta = $("#ed-input");
   editor.lastFocus = document.activeElement;
   $("#ed-name").textContent = item.name;
-  $("#ed-name").title = locationLabel(p.server, full);
+  $("#ed-name").title = locationLabel(at.server, full);
   $("#ed-lang").textContent = langLabel(item.name);
   $("#ed-meta").textContent = "Loading…";
   ta.value = "";
@@ -4618,19 +4670,24 @@ async function openEditor(p, item) {
   closeMenu(false);
   editor.open = true;
   editor.p = p;
+  editor.at = at;
+  editor.full = full;
   editor.item = item;
   editor.lang = langFor(item.name);
 
   let data;
   try {
-    data = await getJSON("/api/read", { server: p.server, path: full });
+    data = await getJSON("/api/read", { server: at.server, path: full });
   } catch (e) {
+    // Closed, or showing another file, while this one loaded: that file and
+    // its edits are not this request's to close (FND-0313).
+    if (!editor.open || editor.seq !== seq) return;
     $("#ed-meta").textContent = "";
-    toast("Couldn't open “" + item.name + "”: " + friendlyError(e, p.server), "error");
+    toast("Couldn't open “" + item.name + "”: " + friendlyError(e, at.server), "error");
     closeEditor();
     return;
   }
-  if (!editor.open || editor.item !== item) return; // closed while loading
+  if (!editor.open || editor.seq !== seq) return; // closed or replaced while loading
   // A textarea turns every line break into "\n"; remember a CRLF file so the
   // save can put its line endings back instead of rewriting the whole file.
   const raw = data.content || "";
@@ -4639,7 +4696,7 @@ async function openEditor(p, item) {
   editor.original = raw.replace(/\r\n/g, "\n");
   ta.value = editor.original;
   ta.disabled = false;
-  $("#ed-meta").textContent = humanSize(data.size || editor.original.length) + " · " + locationLabel(p.server, p.path);
+  $("#ed-meta").textContent = humanSize(data.size || editor.original.length) + " · " + locationLabel(at.server, at.path);
   syncEditorView();
   setDirty(false);
   ta.focus();
@@ -4689,6 +4746,8 @@ function closeEditor() {
   $("#editor-overlay").hidden = true;
   editor.open = false;
   editor.item = null;
+  editor.at = null;
+  editor.full = "";
   const p = editor.p;
   editor.p = null;
   $("#ed-input").value = "";
@@ -4700,17 +4759,17 @@ function closeEditor() {
 
 async function saveEditor(inPlace = false) {
   if (!editor.open) return;
-  const p = editor.p;
+  const at = editor.at;
   const item = editor.item;
   const ta = $("#ed-input");
   const content = ta.value;
   const body = editor.crlf ? content.replace(/\r?\n/g, "\r\n") : content;
-  const full = fullPath(p, item);
+  const full = editor.full;
   const saveBtn = $("#ed-save");
   saveBtn.disabled = true;
   saveBtn.textContent = "Saving…";
   try {
-    const params = { server: p.server, path: full };
+    const params = { server: at.server, path: full };
     if (editor.base) params.base = editor.base;
     if (inPlace) params.in_place = "1";
     const res = await fetch(api("/api/write", params), {
@@ -4738,7 +4797,7 @@ async function saveEditor(inPlace = false) {
       $("#ed-input").focus();
       return;
     }
-    toast("Save failed: " + friendlyError(e, p.server), "error");
+    toast("Save failed: " + friendlyError(e, at.server), "error");
     return;
   }
   editor.original = content;
@@ -4746,7 +4805,7 @@ async function saveEditor(inPlace = false) {
   saveBtn.disabled = false;
   saveBtn.textContent = "Save";
   toast("Saved “" + item.name + "”", "success");
-  loadListing(p, { keepScroll: true, quiet: true });
+  refreshPanesAt(at.server, at.path, at.pathStyle);
 }
 
 function setupEditor() {
@@ -5838,6 +5897,32 @@ function runsChanged() {
   else if (k === "home" && !$("#ctl-filter").value) renderHome();
 }
 
+// The server keeps the newest 4 MiB / 20000 chunks of each run's output; the
+// page keeps no more than that either, or a command that streams for long (a
+// --follow) grows the tab until it stalls (FND-0301). Past the limit the
+// oldest output is dropped down to three quarters of it, so dropping (and
+// redrawing the output) stays rare.
+const RUN_KEEP_BYTES = 4 << 20;
+const RUN_KEEP_CHUNKS = 20000;
+
+// keepRunChunk adds chunk c to run output o and reports whether older output
+// had to be dropped.
+function keepRunChunk(o, c) {
+  const size = (x) => (x && typeof x.text === "string" ? x.text.length : 0);
+  if (typeof o.bytes !== "number") o.bytes = o.chunks.reduce((n, x) => n + size(x), 0);
+  o.chunks.push(c);
+  o.bytes += size(c);
+  if (o.bytes <= RUN_KEEP_BYTES && o.chunks.length <= RUN_KEEP_CHUNKS) return false;
+  let drop = 0;
+  while (drop < o.chunks.length - 1 && (o.bytes > RUN_KEEP_BYTES * 0.75 || o.chunks.length - drop > RUN_KEEP_CHUNKS * 0.75)) {
+    o.bytes -= size(o.chunks[drop]);
+    drop++;
+  }
+  o.chunks.splice(0, drop);
+  o.truncated = true;
+  return true;
+}
+
 function streamRun(id) {
   if (ctl.streams.has(id)) return;
   const o = ctl.out.get(id) || { chunks: [], lastSeq: 0 };
@@ -5850,8 +5935,10 @@ function streamRun(id) {
     try { c = JSON.parse(ev.data); } catch { return; }
     if (c.seq <= o.lastSeq) return;
     o.lastSeq = c.seq;
-    o.chunks.push(c);
-    if (id === ctl.active) appendTerm(c);
+    const dropped = keepRunChunk(o, c);
+    if (id !== ctl.active) return;
+    if (dropped) { renderTerm(); renderRunHeader(); }
+    else appendTerm(c);
   });
   es.addEventListener("status", (ev) => {
     let run;
@@ -5972,7 +6059,8 @@ function renderRunHeader() {
   pill.replaceChildren(runIcon(run), h("span", { text: runStateLabel(run) + (run.state === "running" ? "" : " · " + runDuration(run)) }));
   $("#ctl-out-cancel").hidden = run.state !== "running";
   $("#ctl-out-rerun").hidden = run.state === "running" || !ctl.requests.has(run.id);
-  $("#ctl-out-trunc").hidden = !run.truncated;
+  const o = ctl.out.get(run.id);
+  $("#ctl-out-trunc").hidden = !run.truncated && !(o && o.truncated);
 }
 
 function appendTerm(c) {
@@ -6203,6 +6291,20 @@ function runText(id, stream) {
   return stripAnsi(o.chunks.filter((c) => !stream || c.stream === stream).map((c) => c.text).join(""));
 }
 
+// runTail is the last n characters or so of a run's output, without joining
+// all of it.
+function runTail(id, n) {
+  const o = ctl.out.get(id);
+  if (!o) return "";
+  const parts = [];
+  let len = 0;
+  for (let i = o.chunks.length - 1; i >= 0 && len < n; i--) {
+    parts.push(o.chunks[i].text);
+    len += o.chunks[i].text.length;
+  }
+  return stripAnsi(parts.reverse().join(""));
+}
+
 function lastLines(text, n) {
   return text.split("\n").map((l) => l.trimEnd()).filter((l) => l.trim()).slice(-n).join("\n");
 }
@@ -6280,7 +6382,7 @@ async function runInline(spec, req, mode, slot, onDone) {
   let timer = 0;
   if (mode === "action") {
     timer = setInterval(() => {
-      const t = runText(run.id);
+      const t = runTail(run.id, 6000);
       if (t.trim()) { live.hidden = false; live.textContent = t.length > 6000 ? "…" + t.slice(-6000) : t; live.scrollTop = live.scrollHeight; }
     }, 400);
   } else {
@@ -6608,13 +6710,26 @@ function renderAddServer(prefill = {}) {
     const spec = ctl.byKey.get("server add");
     const req = request();
     w.password = ""; // sent once; not kept in the page
+    // Which servers exist right before the add decides whether a failed add
+    // left a record of its own behind: one that was already there (added from
+    // a terminal or another tab since this page last looked) is never offered
+    // for removal (FND-0302).
+    const before = await serverNamesNow();
+    if (before && before.has(w.name)) {
+      slot.replaceChildren(callout("danger", "circle-x", h("p", { class: "inline-msg", text: "You already have a server called " + w.name + ". Nothing was changed." })));
+      done.hidden = false;
+      done.replaceChildren(h("button", { type: "button", class: "btn lg", onclick: () => { w.step = 1; stepServer(); } }, icon("chevron-left"), "Choose another name"), h("span"));
+      loadOverview();
+      return;
+    }
     const final = await runInline(spec, req, "action", slot);
     // A fetch already in flight began before the add finished: wait it
     // out, then load again so the list says whether the record remains.
     await loadOverview();
     await loadOverview();
     done.hidden = false;
-    const added = serverRows().some((s) => s.name === w.name);
+    const listed = serverRows().some((s) => s.name === w.name);
+    const added = wizardCreatedServer(before, w.name, listed, final ? runText(final.id) : "");
     if (final && final.state === "ok") {
       done.replaceChildren(h("span"), h("div", { class: "cmd-actions" },
         h("button", { type: "button", class: "btn lg", onclick: () => renderAddServer() }, icon("plus"), "Add another"),
@@ -6631,12 +6746,38 @@ function renderAddServer(prefill = {}) {
           if (res && res.run.state === "ok") { w.step = 2; stepAgent(); }
           else toast("Couldn't remove " + w.name + ": " + (lastLines(res ? res.text : "", 2) || "unknown error"), "error");
         } }, icon("chevron-left"), "Remove it and edit the details")));
+    } else if (listed) {
+      // A server with this name exists, but this add may not have made it:
+      // leave it alone.
+      done.replaceChildren(
+        h("button", { type: "button", class: "btn lg", onclick: () => { w.step = 2; stepAgent(); } }, icon("chevron-left"), "Edit the details"),
+        h("button", { type: "button", class: "btn lg", onclick: () => showControl({ kind: "server", id: w.name }) }, "Open " + w.name));
     } else {
       done.replaceChildren(h("button", { type: "button", class: "btn lg", onclick: () => { w.step = 2; stepAgent(); } }, icon("chevron-left"), "Edit the details"), h("span"));
     }
   };
 
   stepServer();
+}
+
+// serverNamesNow asks the controller which servers exist right now, or
+// returns null when it cannot tell.
+async function serverNamesNow() {
+  try {
+    const d = await getJSON("/api/servers");
+    const list = Array.isArray(d) ? d : (d && d.servers) || [];
+    return new Set(list.map((s) => s.name));
+  } catch {
+    return null;
+  }
+}
+
+// wizardCreatedServer reports whether a failed `server add` itself left the
+// record named name: it was not there just before (and that was known), it is
+// there now, and the add did not stop because the name was taken.
+function wizardCreatedServer(before, name, listedNow, output) {
+  if (!before || before.has(name) || !listedNow) return false;
+  return !/already exists/i.test(output || "");
 }
 
 // probeTerminal asks once whether this console has the Terminal view, so the

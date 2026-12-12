@@ -325,6 +325,70 @@ func (s *TokenStore) Revoke(id string) error {
 	})
 }
 
+// RevokeRef deletes the token that ref names, and returns it. The bearer
+// secret is shown once, at creation, and never stored, so a token whose
+// secret was not kept could otherwise only be removed by editing tokens.json
+// (FND-0174). ref may be:
+//
+//   - the bearer secret itself;
+//   - the token's at-rest id (the 64-hex SHA-256 of the secret);
+//   - the 8-character id prefix `token list` shows (a trailing "…" is
+//     ignored); or
+//   - the token's name.
+//
+// A prefix or name that more than one token shares is refused, naming how
+// many match, so a revoke never removes a token the operator did not mean.
+func (s *TokenStore) RevokeRef(ref string) (Token, error) {
+	ref = strings.TrimSpace(ref)
+	ref = strings.TrimSpace(strings.TrimSuffix(strings.TrimSuffix(ref, "…"), "..."))
+	if ref == "" {
+		return Token{}, fmt.Errorf("say which token to revoke: its id (the prefix `fleet token list` shows), its name, or its secret")
+	}
+	var revoked Token
+	err := s.withWriteLock(func() error {
+		doc, err := s.read()
+		if err != nil {
+			return err
+		}
+		key, err := tokenKeyForRef(doc, ref)
+		if err != nil {
+			return err
+		}
+		revoked = doc.Tokens[key]
+		delete(doc.Tokens, key)
+		return s.write(doc)
+	})
+	if err != nil {
+		return Token{}, err
+	}
+	revoked.ID = ""
+	return revoked, nil
+}
+
+// tokenKeyForRef finds the one stored token ref names (see RevokeRef).
+func tokenKeyForRef(doc tokensDocument, ref string) (string, error) {
+	if _, ok := doc.Tokens[hashTokenID(ref)]; ok {
+		return hashTokenID(ref), nil // the bearer secret
+	}
+	if _, ok := doc.Tokens[strings.ToLower(ref)]; ok && len(ref) == sha256.Size*2 {
+		return strings.ToLower(ref), nil // the at-rest id
+	}
+	var matches []string
+	for key, t := range doc.Tokens {
+		byPrefix := len(t.Prefix) >= 8 && len(ref) == len(t.Prefix) && strings.EqualFold(t.Prefix, ref)
+		if byPrefix || (t.Name != "" && t.Name == ref) {
+			matches = append(matches, key)
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return "", fmt.Errorf("token not found")
+	case 1:
+		return matches[0], nil
+	}
+	return "", fmt.Errorf("%d tokens match %q (by id prefix or name); revoke the one you mean by its id prefix from `fleet token list`, or by its secret", len(matches), ref)
+}
+
 // readCommands is the set of top-level command names that only read controller
 // or fleet state and never mutate a managed server. Used by Authorize when a
 // token sets ReadOnlyDefault: anything outside this set is denied unless it is
