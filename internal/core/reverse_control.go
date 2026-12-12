@@ -75,7 +75,6 @@ import (
 
 const (
 	maxControlRequestBytes = 32 << 20
-	controlIOTimeout       = 30 * time.Second
 	// maxControlPreAuthBytes bounds what the daemon reads from a connection
 	// before its peer has proved it holds the token: the auth hello, then the
 	// first member of the request (its client proof), or — for a legacy
@@ -101,6 +100,15 @@ const (
 	// batch of `exec -- sleep`) starved every other control request, even a
 	// status lookup, and later callers were dropped.
 	maxInFlightControlCalls = 128
+	// maxControlCallDuration caps how long the daemon runs one relayed
+	// reverse-mode call. The caller's own deadline applies below it (a call
+	// is bounded exactly as it would be made in-process, `fleet exec
+	// --timeout` included); this is only a backstop for a call with no
+	// deadline or an absurd one. A caller hanging up still cancels at once.
+	maxControlCallDuration = 24 * time.Hour
+	// controlCallGrace is how long past a call's deadline the daemon keeps
+	// the connection open to deliver the reply.
+	controlCallGrace = 5 * time.Second
 )
 
 const (
@@ -111,6 +119,19 @@ const (
 	// falls back to sending it in the clear.
 	controlTokenMutualAuthPrefix = "ma1-"
 )
+
+// controlIOTimeout bounds control-socket I/O that is not waiting for a call
+// to finish: the authenticated request read, the caller's handshake and
+// request write, writing a reply, and status/disconnect exchanges. A variable
+// so tests can shorten it.
+var controlIOTimeout = 30 * time.Second
+
+// controlSocketGrace is how far a caller's socket read deadline trails its
+// context deadline. The context closes the connection the moment it ends,
+// which is what reports context.DeadlineExceeded; the socket deadline trails
+// it so it never races that and surfaces a bare "i/o timeout" instead. It
+// only matters if the daemon stops answering.
+const controlSocketGrace = 2 * time.Second
 
 // controlSlotWait is how long a queued connection waits for a handler slot
 // before the daemon answers "busy". Excess connections used to be closed on the
@@ -474,8 +495,15 @@ func (h *ReverseHub) handleControl(conn net.Conn, releaseReadSlot func()) {
 	var respAttachment []byte
 	switch req.Type {
 	case controlTypeCall, controlTypeCallFramed:
+		// The call runs under the caller's deadline (capped), not the
+		// socket's I/O timeout, so the connection stays open that long: the
+		// hang-up watcher in runControlCall reads it, and a read deadline
+		// passing would look like a hang-up.
+		deadline := controlCallDeadline(req.Envelope.DeadlineUnixMilli, time.Now())
+		_ = conn.SetDeadline(deadline.Add(controlCallGrace))
 		releaseCall, ok := h.acquireCallSlot(true)
 		if !ok {
+			_ = conn.SetWriteDeadline(time.Now().Add(controlIOTimeout))
 			resp.Error = &proto.Error{Code: "control_busy", Message: "fleet daemon has too many calls in progress; try again", Retry: true}
 			break
 		}
@@ -483,10 +511,11 @@ func (h *ReverseHub) handleControl(conn net.Conn, releaseReadSlot func()) {
 		if attachment != nil {
 			env.Binary = attachment
 		}
-		out, err := runControlCall(conn, req.Envelope.DeadlineUnixMilli, true, func(ctx context.Context) (proto.Envelope, error) {
+		out, err := runControlCall(conn, deadline.UnixMilli(), func(ctx context.Context) (proto.Envelope, error) {
 			return h.CallContext(ctx, req.Server, env)
 		})
 		releaseCall()
+		_ = conn.SetWriteDeadline(time.Now().Add(controlIOTimeout))
 		if err != nil {
 			code := "reverse_call_failed"
 			if transport.RequestNotSent(err) {
@@ -516,7 +545,7 @@ func (h *ReverseHub) handleControl(conn net.Conn, releaseReadSlot func()) {
 		} else {
 			_ = conn.SetDeadline(time.Time{})
 		}
-		out, err := runControlCall(conn, req.Envelope.DeadlineUnixMilli, false, func(ctx context.Context) (proto.Envelope, error) {
+		out, err := runControlCall(conn, req.Envelope.DeadlineUnixMilli, func(ctx context.Context) (proto.Envelope, error) {
 			return h.app.relayDirectCall(ctx, req.Server, req.Direct, env)
 		})
 		releaseCall()
@@ -557,25 +586,31 @@ func (h *ReverseHub) handleControl(conn net.Conn, releaseReadSlot func()) {
 	_ = writeControlResponse(conn, resp, respAttachment)
 }
 
-// runControlCall runs fn under the caller's deadline — capped at
-// controlIOTimeout when capped is set — and cancels it if the caller hangs up.
-func runControlCall(conn net.Conn, deadlineUnixMilli int64, capped bool, fn func(context.Context) (proto.Envelope, error)) (proto.Envelope, error) {
-	callCtx, cancel := context.WithCancel(context.Background())
-	if capped {
-		cancel()
-		callCtx, cancel = context.WithTimeout(context.Background(), controlIOTimeout)
-	}
+// controlCallDeadline is when a relayed reverse-mode call must end: the
+// caller's deadline (sent in the envelope), but never later than
+// maxControlCallDuration from now, which also applies when the caller set none.
+func controlCallDeadline(deadlineUnixMilli int64, now time.Time) time.Time {
+	limit := now.Add(maxControlCallDuration)
 	if deadlineUnixMilli > 0 {
-		requested := time.UnixMilli(deadlineUnixMilli)
-		if current, ok := callCtx.Deadline(); !ok || requested.Before(current) {
-			cancel()
-			callCtx, cancel = context.WithDeadline(context.Background(), requested)
+		if requested := time.UnixMilli(deadlineUnixMilli); requested.Before(limit) {
+			return requested
 		}
+	}
+	return limit
+}
+
+// runControlCall runs fn under the given deadline (none when zero) and
+// cancels it if the caller hangs up.
+func runControlCall(conn net.Conn, deadlineUnixMilli int64, fn func(context.Context) (proto.Envelope, error)) (proto.Envelope, error) {
+	callCtx, cancel := context.WithCancel(context.Background())
+	if deadlineUnixMilli > 0 {
+		cancel()
+		callCtx, cancel = context.WithDeadline(context.Background(), time.UnixMilli(deadlineUnixMilli))
 	}
 	// The CLI closes this loopback connection when its context is cancelled.
 	// Continue reading after the one complete request solely to observe that
-	// close and cancel the daemon-side call; otherwise a deadline-free Ctrl-C
-	// would leave the remote process running until controlIOTimeout.
+	// close and cancel the daemon-side call; otherwise a Ctrl-C would leave
+	// the remote process running until its deadline.
 	go func() {
 		_, _ = io.Copy(io.Discard, conn)
 		cancel()
@@ -845,8 +880,10 @@ func (s controlRequestSpec) build(caps []string, legacy bool) (reverseControlReq
 	return req, s.env.Binary
 }
 
-// controlDial connects to the daemon's control socket and arms the deadlines
-// appropriate for kind. The returned stop releases the context hook.
+// controlDial connects to the daemon's control socket and arms the deadline
+// for the handshake and request (kind no longer changes it: a call's reply
+// deadline is set by readControlReply). The returned stop releases the
+// context hook.
 func (a *App) controlDial(ctx context.Context, kind string) (net.Conn, func(), error) {
 	address := a.Config.Runtime.ControlAddress
 	if err := validateLoopbackControlAddress(address); err != nil {
@@ -864,28 +901,15 @@ func (a *App) controlDial(ctx context.Context, kind string) (net.Conn, func(), e
 		return nil, nil, &controlNotSentError{err: &controlDialError{err: dialErr}}
 	}
 	stopCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	requested, hasDeadline := ctx.Deadline()
-	// The caller's context closes the connection the moment it ends (the
-	// AfterFunc above), which is what reports context.DeadlineExceeded. The
-	// socket deadline trails it slightly so it never races that and surfaces a
-	// bare "i/o timeout" instead; it only matters if the daemon stops answering.
-	const socketGrace = 2 * time.Second
-	var deadlineErr error
-	if kind == controlTypeCallDirect {
-		// A relayed direct call is bounded by the caller's own deadline only,
-		// exactly as the call would be if this process made it itself.
-		deadline := time.Time{}
-		if hasDeadline {
-			deadline = requested.Add(socketGrace)
-		}
-		deadlineErr = errors.Join(conn.SetReadDeadline(deadline), conn.SetWriteDeadline(time.Now().Add(controlIOTimeout)))
-	} else {
-		deadline := time.Now().Add(controlIOTimeout)
-		if hasDeadline && requested.Before(deadline) {
-			deadline = requested.Add(socketGrace)
-		}
-		deadlineErr = conn.SetDeadline(deadline)
+	// The handshake and the request write are bounded by the I/O timeout (or
+	// the caller's earlier deadline) whatever the kind; a call's reply read
+	// gets the caller's own deadline once the request is written (see
+	// readControlReply).
+	deadline := time.Now().Add(controlIOTimeout)
+	if requested, ok := ctx.Deadline(); ok && requested.Before(deadline) {
+		deadline = requested.Add(controlSocketGrace)
 	}
+	deadlineErr := conn.SetDeadline(deadline)
 	if deadlineErr != nil {
 		stopCancel()
 		_ = conn.Close()
@@ -982,6 +1006,21 @@ func readControlReply(ctx context.Context, conn net.Conn, reader io.Reader, req 
 		}
 		return reverseControlResponse{}, nil, err
 	}
+	switch req.Type {
+	case controlTypeCall, controlTypeCallFramed, controlTypeCallDirect:
+		// The reply to a call comes when the call ends, so waiting for it is
+		// bounded by the caller's own deadline only (none without one),
+		// exactly as the call would be if this process made it itself. The
+		// daemon caps a reverse-mode call it relays; one from before that
+		// caps it at 30s and answers then.
+		replyDeadline := time.Time{}
+		if requested, ok := ctx.Deadline(); ok {
+			replyDeadline = requested.Add(controlSocketGrace)
+		}
+		if err := conn.SetReadDeadline(replyDeadline); err != nil {
+			return reverseControlResponse{}, nil, err
+		}
+	}
 	decoder := json.NewDecoder(reader)
 	var resp reverseControlResponse
 	if err := decoder.Decode(&resp); err != nil {
@@ -1008,6 +1047,13 @@ func readControlReply(ctx context.Context, conn net.Conn, reader io.Reader, req 
 // reverse agent or "call.direct" for a direct-mode server relayed over the
 // daemon's pool (which requires a daemon that proved itself and supports it).
 func (a *App) controlCall(ctx context.Context, kind, serverName string, env proto.Envelope, direct *controlDirectTarget) (proto.Envelope, error) {
+	// The daemon runs the call under the deadline the envelope carries; make
+	// sure it carries this caller's.
+	if deadline, ok := ctx.Deadline(); ok {
+		if ms := proto.DeadlineMillis(deadline); env.DeadlineUnixMilli <= 0 || ms < env.DeadlineUnixMilli {
+			env.DeadlineUnixMilli = ms
+		}
+	}
 	spec := controlRequestSpec{kind: kind, server: serverName, env: &env, direct: direct}
 	if kind == controlTypeCallDirect {
 		spec.requireMutualAuth = true

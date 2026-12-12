@@ -7,7 +7,9 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"strconv"
 	"strings"
@@ -261,19 +263,36 @@ func LoadFallbackSigners(primary ssh.Signer, extraPaths []string, passphrase []b
 	return signers, skipped
 }
 
+// cancelReplyTimeout bounds how long Call waits, once the caller's context has
+// ended, for the request.cancel frame to be written and for the cancelled
+// request's terminal reply. A variable so tests can shorten it.
+var cancelReplyTimeout = 5 * time.Second
+
+// errSessionAbandoned is what Call returns on a session whose RPC channel an
+// earlier call gave up on.
+var errSessionAbandoned = errors.New("transport session was abandoned by an earlier call that outlived its context")
+
 func (s *Session) Call(ctx context.Context, env proto.Envelope) (proto.Envelope, error) {
 	if s == nil || s.Channel == nil {
 		return proto.Envelope{}, NotSent(fmt.Errorf("transport session is not open"))
 	}
-	s.callMu.Lock()
-	defer s.callMu.Unlock()
+	release, err := s.acquireCall(ctx)
+	if err != nil {
+		return proto.Envelope{}, err
+	}
+	defer release()
+	if s.abandoned.Load() {
+		return proto.Envelope{}, NotSent(errSessionAbandoned)
+	}
+	// Every failure up to the write below happens before anything reaches the
+	// channel, so the session stays usable (see SessionUsableAfterError).
 	if err := ctx.Err(); err != nil {
-		return proto.Envelope{}, NotSent(err)
+		return proto.Envelope{}, notSentUntouched(err)
 	}
 	if env.RequestID == "" {
 		requestID, err := newRequestID()
 		if err != nil {
-			return proto.Envelope{}, NotSent(err)
+			return proto.Envelope{}, notSentUntouched(err)
 		}
 		env.RequestID = requestID
 	}
@@ -286,41 +305,55 @@ func (s *Session) Call(ctx context.Context, env proto.Envelope) (proto.Envelope,
 
 	canCancel := s.SupportsCapability(proto.CapabilityRequestCancel)
 	if strings.EqualFold(env.Action, "shell.exec") && ctx.Done() != nil && !hasDeadline && !canCancel {
-		return proto.Envelope{}, NotSent(fmt.Errorf("agent does not advertise %s; refusing deadline-free cancellable execution until it is upgraded", proto.CapabilityRequestCancel))
+		return proto.Envelope{}, notSentUntouched(fmt.Errorf("agent does not advertise %s; refusing deadline-free cancellable execution until it is upgraded", proto.CapabilityRequestCancel))
 	}
 
-	// A failed write leaves at most a partial frame, which the agent can never
-	// decode into a request, so it counts as not sent.
-	if err := s.encode(env); err != nil {
-		return proto.Envelope{}, NotSent(fmt.Errorf("encode rpc request: %w", err))
-	}
-
-	decode := func() (proto.Envelope, error) {
-		resp, err := proto.Decode(s.Channel)
-		if err != nil {
-			return proto.Envelope{}, fmt.Errorf("decode rpc response: %w", err)
-		}
-		if resp.RequestID != "" && resp.RequestID != env.RequestID {
-			return proto.Envelope{}, fmt.Errorf("rpc response request id %q does not match %q", resp.RequestID, env.RequestID)
-		}
-		neutraliseAgentError(resp.Error)
-		return resp, nil
-	}
-
-	// Background/TODO cannot be cancelled, so avoid a goroutine on transfer hot
-	// paths. Cancellable calls use a read goroutine while this method retains the
-	// logical-call lock; request.cancel is the only frame allowed to bypass it.
 	if ctx.Done() == nil {
-		return decode()
+		// Background/TODO cannot be cancelled, so avoid goroutines on transfer
+		// hot paths: write and read inline.
+		if w := s.encode(env); w.err != nil {
+			return proto.Envelope{}, s.writeFailure(w)
+		}
+		return s.decodeReply(env.RequestID)
 	}
 
+	// The write runs on its own goroutine so the caller's context bounds it.
+	// ssh.Channel.Write waits for the peer to grant window, so an agent that
+	// stops reading (or never grants any) could otherwise hold this call, and
+	// every caller queued behind it, past any deadline.
+	written := make(chan writeResult, 1)
+	go func() { written <- s.encode(env) }()
+	var w writeResult
+	select {
+	case w = <-written:
+	case <-ctx.Done():
+		select {
+		case w = <-written:
+			// The write finished as the context ended; carry on as for any
+			// written request (the cancel path below handles the context).
+		default:
+			// The write is stuck. Give the channel up (closing it stops any
+			// more of the frame from going out). Part of the frame may
+			// already be on the wire and there is no telling whether all of
+			// it is, so this is not reported as "not sent": the request may
+			// have run.
+			s.abandon()
+			return proto.Envelope{}, &callContextError{err: ctx.Err()}
+		}
+	}
+	if w.err != nil {
+		return proto.Envelope{}, s.writeFailure(w)
+	}
+
+	// A read goroutine waits for the reply while this method keeps the
+	// logical-call slot; request.cancel is the only frame allowed to bypass it.
 	type result struct {
 		response proto.Envelope
 		err      error
 	}
 	done := make(chan result, 1)
 	go func() {
-		resp, err := decode()
+		resp, err := s.decodeReply(env.RequestID)
 		done <- result{response: resp, err: err}
 	}()
 
@@ -328,47 +361,132 @@ func (s *Session) Call(ctx context.Context, env proto.Envelope) (proto.Envelope,
 	case out := <-done:
 		return out.response, out.err
 	case <-ctx.Done():
-		if !canCancel {
-			_ = s.Channel.Close()
-			go func() { <-done }()
-			return proto.Envelope{}, &callContextError{err: ctx.Err()}
-		}
-		cancelEnv := proto.Envelope{
-			Type:            proto.EnvelopeTypeEvent,
-			ProtocolVersion: proto.CurrentProtocolVersion,
-			Action:          proto.ActionRequestCancel,
-			Payload:         proto.CancelRequestPayload{RequestID: env.RequestID},
-		}
-		if err := s.encode(cancelEnv); err != nil {
-			_ = s.Channel.Close()
-			go func() { <-done }()
-			return proto.Envelope{}, &callContextError{err: ctx.Err()}
-		}
+	}
+	if !canCancel {
+		s.abandon()
+		return proto.Envelope{}, &callContextError{err: ctx.Err()}
+	}
+	cancelEnv := proto.Envelope{
+		Type:            proto.EnvelopeTypeEvent,
+		ProtocolVersion: proto.CurrentProtocolVersion,
+		Action:          proto.ActionRequestCancel,
+		Payload:         proto.CancelRequestPayload{RequestID: env.RequestID},
+	}
+	// The bound starts now and covers the cancel write too: that write waits
+	// for window like any other, so it must not get a clock of its own.
+	timer := time.NewTimer(cancelReplyTimeout)
+	defer timer.Stop()
+	cancelWritten := make(chan writeResult, 1)
+	go func() { cancelWritten <- s.encode(cancelEnv) }()
 
-		// Do not return while the original response is still on the wire: the next
-		// pooled caller could otherwise consume it. A capable agent kills the
-		// process group and replies promptly. If it lies about the capability,
-		// close only this RPC channel and mark it unusable.
-		timer := time.NewTimer(5 * time.Second)
-		defer timer.Stop()
+	// Do not return the channel while the original response is still on the
+	// wire, or while the cancel frame is still being written: the next pooled
+	// caller could otherwise consume that response, or have its own request
+	// interleaved with the cancel. A capable agent kills the process group
+	// and replies promptly. If it does not, give the channel up.
+	sentCancel, replied := false, false
+	for !sentCancel || !replied {
 		select {
-		case out := <-done:
-			if out.err != nil {
+		case w := <-cancelWritten:
+			if w.err != nil {
+				s.abandon()
 				return proto.Envelope{}, &callContextError{err: ctx.Err()}
 			}
-			return proto.Envelope{}, &callContextError{err: ctx.Err(), sessionUsable: true}
+			sentCancel = true
+		case out := <-done:
+			if out.err != nil {
+				s.abandon()
+				return proto.Envelope{}, &callContextError{err: ctx.Err()}
+			}
+			replied = true
 		case <-timer.C:
-			_ = s.Channel.Close()
-			go func() { <-done }()
+			s.abandon()
 			return proto.Envelope{}, &callContextError{err: ctx.Err()}
 		}
 	}
+	return proto.Envelope{}, &callContextError{err: ctx.Err(), sessionUsable: true}
 }
 
-func (s *Session) encode(env proto.Envelope) error {
+// acquireCall takes the session's logical-call slot, or gives up when ctx
+// ends first. A caller that gives up has sent nothing.
+func (s *Session) acquireCall(ctx context.Context) (release func(), err error) {
+	s.callOnce.Do(func() { s.callSlot = make(chan struct{}, 1) })
+	slot := s.callSlot
+	select {
+	case slot <- struct{}{}:
+		return func() { <-slot }, nil
+	default:
+	}
+	select {
+	case slot <- struct{}{}:
+		return func() { <-slot }, nil
+	case <-ctx.Done():
+		return nil, notSentUntouched(ctx.Err())
+	}
+}
+
+// abandon gives up on the RPC channel: it marks the session so every later
+// call fails at once, and closes the channel in the background (closing waits
+// on the SSH transport, which may be the very thing that is stuck).
+func (s *Session) abandon() {
+	if s.abandoned.Swap(true) {
+		return
+	}
+	channel := s.Channel
+	go func() { _ = channel.Close() }()
+}
+
+// writeFailure classifies a failed request write. Nothing written (the
+// envelope could not be marshalled or is too large) leaves the channel as it
+// was. A failed write leaves at most a partial frame, which the agent can
+// never decode into a request, so it counts as not sent; but the channel is
+// no longer in step with the agent, so later calls on it fail at once. The
+// caller, told the session is not usable, closes it.
+func (s *Session) writeFailure(w writeResult) error {
+	err := fmt.Errorf("encode rpc request: %w", w.err)
+	if !w.touched {
+		return notSentUntouched(err)
+	}
+	s.abandoned.Store(true)
+	return NotSent(err)
+}
+
+func (s *Session) decodeReply(requestID string) (proto.Envelope, error) {
+	resp, err := proto.Decode(s.Channel)
+	if err != nil {
+		return proto.Envelope{}, fmt.Errorf("decode rpc response: %w", err)
+	}
+	if resp.RequestID != "" && resp.RequestID != requestID {
+		return proto.Envelope{}, fmt.Errorf("rpc response request id %q does not match %q", resp.RequestID, requestID)
+	}
+	neutraliseAgentError(resp.Error)
+	return resp, nil
+}
+
+// writeResult is the outcome of one frame write. touched reports whether
+// anything was handed to the channel at all.
+type writeResult struct {
+	err     error
+	touched bool
+}
+
+// touchWriter records whether its writer was ever written to.
+type touchWriter struct {
+	w       io.Writer
+	touched bool
+}
+
+func (t *touchWriter) Write(p []byte) (int, error) {
+	t.touched = true
+	return t.w.Write(p)
+}
+
+func (s *Session) encode(env proto.Envelope) writeResult {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	return proto.Encode(s.Channel, env)
+	w := &touchWriter{w: s.Channel}
+	err := proto.Encode(w, env)
+	return writeResult{err: err, touched: w.touched}
 }
 
 func (s *Session) Hello(ctx context.Context, controllerID string) (proto.HelloPayload, error) {

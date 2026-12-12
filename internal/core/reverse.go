@@ -4,6 +4,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -15,6 +16,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -22,6 +24,7 @@ import (
 
 	fleetcrypto "github.com/cenvero/fleet/internal/crypto"
 	"github.com/cenvero/fleet/internal/logs"
+	"github.com/cenvero/fleet/internal/safetext"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/internal/update"
 	"github.com/cenvero/fleet/internal/version"
@@ -245,6 +248,15 @@ type ReverseHub struct {
 	bgMu     sync.Mutex
 	bgClosed bool
 	bg       sync.WaitGroup
+
+	// refusals bounds the audit entries written for connections that anyone
+	// who can reach the listener can cause (refused keys, unknown names), so
+	// a flood of them cannot flood the audit log.
+	refusals auditRateLimiter
+
+	// replayDone, when set (tests), is called once a connection's queued
+	// metrics replay has finished, successfully or not.
+	replayDone func(server string, replayed int, err error)
 }
 
 // reverseControlRequest is the JSON wrapper a CLI process sends over the local
@@ -373,6 +385,10 @@ func (h *ReverseHub) Serve(ctx context.Context, listener net.Listener) error {
 			releaseHandshake := func() { once.Do(func() { <-reverseHandshakeSlots }) }
 			defer releaseHandshake()
 			defer guardPanic("reverse agent connection")
+			// serveConnAfterAuth audits the failures worth an operator's
+			// attention itself (refused keys, enrollment, capacity, a
+			// broken controller key); what is left is an ordinary end of a
+			// connection or a peer that never got as far as a key.
 			_ = h.serveConnAfterAuth(conn, releaseHandshake)
 		}()
 	}
@@ -434,18 +450,22 @@ func (h *ReverseHub) ServeConn(rawConn net.Conn) error {
 func (h *ReverseHub) serveConnAfterAuth(rawConn net.Conn, authenticated func()) error {
 	defer rawConn.Close()
 
+	remote := rawConn.RemoteAddr()
 	signer, err := fleetcrypto.LoadPrivateKeySigner(h.app.controllerPrivateKeyPath(), nil)
 	if err != nil {
+		// This fails every reverse connection until it is fixed.
+		h.auditRefusal("server.reverse.failed", "", fmt.Sprintf("remote=%s error=controller host key unusable: %v", remote, err))
 		return err
 	}
 
+	keys := &agentKeyCheck{hub: h}
 	config := &ssh.ServerConfig{
 		Config: ssh.Config{
 			Ciphers:      transport.SupportedCiphers(),
 			KeyExchanges: transport.SupportedKEX(),
 			MACs:         transport.SupportedMACs(),
 		},
-		PublicKeyCallback: h.authorizeAgent,
+		PublicKeyCallback: keys.check,
 	}
 	config.AddHostKey(signer)
 
@@ -455,6 +475,18 @@ func (h *ReverseHub) serveConnAfterAuth(rawConn net.Conn, authenticated func()) 
 	_ = rawConn.SetDeadline(time.Now().Add(reverseHandshakeTimeout))
 	conn, chans, reqs, err := ssh.NewServerConn(rawConn, config)
 	if err != nil {
+		switch {
+		case keys.refusal != nil:
+			name, _ := splitReverseUser(keys.refusedUser)
+			h.auditRefusal("server.reverse.refused", auditableServerName(name),
+				fmt.Sprintf("remote=%s user=%s reason=%s", remote, auditText(name), auditText(keys.refusal.Error())))
+		case keys.lookups > 0:
+			// A key was accepted but authentication still failed: the peer
+			// could not sign with it (it holds the public half only).
+			name, _ := splitReverseUser(keys.user)
+			h.auditRefusal("server.reverse.refused", auditableServerName(name),
+				fmt.Sprintf("remote=%s user=%s reason=%s", remote, auditText(name), auditText("authentication failed after the key was accepted: "+err.Error())))
+		}
 		return err
 	}
 	if authenticated != nil {
@@ -463,7 +495,9 @@ func (h *ReverseHub) serveConnAfterAuth(rawConn net.Conn, authenticated func()) 
 	serverName := conn.Permissions.Extensions["server"]
 	if !h.acquireAuthenticated(serverName) {
 		_ = conn.Close()
-		return fmt.Errorf("too many authenticated reverse connections for %q", serverName)
+		err := fmt.Errorf("too many authenticated reverse connections for %q", serverName)
+		h.auditRefusal("server.reverse.refused", serverName, fmt.Sprintf("remote=%s reason=%s", remote, err))
+		return err
 	}
 	defer h.releaseAuthenticated(serverName)
 	_ = rawConn.SetDeadline(time.Now().Add(reverseFirstChannelTimeout))
@@ -505,6 +539,16 @@ func (h *ReverseHub) serveConnAfterAuth(rawConn net.Conn, authenticated func()) 
 		cancelHello()
 		if err != nil {
 			_ = session.Close()
+			h.auditRefusal("server.reverse.failed", serverName, fmt.Sprintf("remote=%s error=hello: %s", conn.RemoteAddr(), auditText(err.Error())))
+			return err
+		}
+
+		// A connection admitted by a key that has since been replaced (a
+		// re-key while this one was saying hello) must not register and
+		// displace the agent that now holds the pin.
+		if err := h.stillPinned(serverName, conn.Permissions.Extensions["fingerprint"]); err != nil {
+			_ = session.Close()
+			h.auditRefusal("server.reverse.refused", serverName, fmt.Sprintf("remote=%s reason=%s", conn.RemoteAddr(), auditText(err.Error())))
 			return err
 		}
 
@@ -546,6 +590,9 @@ func (h *ReverseHub) serveConnAfterAuth(rawConn net.Conn, authenticated func()) 
 func (h *ReverseHub) replayAfterConnect(serverName string, session *transport.Session, capabilities []string) {
 	defer guardPanic("reverse metrics replay")
 	replayed, err := h.replayQueuedMetrics(serverName, session, capabilities)
+	if h.replayDone != nil {
+		defer h.replayDone(serverName, replayed, err)
+	}
 	if replayed > 0 {
 		h.noteReplayedMetrics(serverName, session, replayed)
 	}
@@ -604,7 +651,8 @@ func (h *ReverseHub) CallContext(ctx context.Context, server string, env proto.E
 	// single agent-opened channel and behaves exactly as it always did.
 	releaseLane, err := current.acquireLane(ctx)
 	if err != nil {
-		return proto.Envelope{}, err
+		// Waiting for a lane sends nothing.
+		return proto.Envelope{}, transport.NotSent(err)
 	}
 	defer releaseLane()
 	sess, pooled, err := current.leaseChannel(ctx)
@@ -613,10 +661,14 @@ func (h *ReverseHub) CallContext(ctx context.Context, server string, env proto.E
 			// The connection could not answer a channel open: it is dead.
 			h.clearSession(server, err.Error(), current.session)
 		}
-		return proto.Envelope{}, err
+		// No channel, so nothing was sent.
+		return proto.Envelope{}, transport.NotSent(err)
 	}
 	response, err := sess.Call(ctx, env)
 	if err != nil {
+		// A call that failed before writing anything (the caller's deadline
+		// passed while it queued for the channel, the request could not be
+		// encoded) leaves the channel as it was: keep it, and the session.
 		if transport.SessionUsableAfterError(err) {
 			if pooled {
 				current.releaseChannel(sess, true)
@@ -668,15 +720,22 @@ func (h *ReverseHub) Close() {
 	h.bgClosed = true
 	h.bgMu.Unlock()
 
+	// Take the sessions out under the lock and close them after it: closing
+	// can wait on a connection whose peer stopped reading, and every reverse
+	// call, status lookup and registration needs h.mu.
 	h.mu.Lock()
+	closing := make([]*reverseSession, 0, len(h.sessions))
 	for name, session := range h.sessions {
+		closing = append(closing, session)
+		delete(h.sessions, name)
+	}
+	h.mu.Unlock()
+	for _, session := range closing {
 		session.closeExtraChannels()
 		if session.session != nil {
 			_ = session.session.Close()
 		}
-		delete(h.sessions, name)
 	}
-	h.mu.Unlock()
 	// Closing each connection ends its Wait, so this does not block on a
 	// live agent; it waits only for writes already under way.
 	h.bg.Wait()
@@ -698,101 +757,398 @@ func (h *ReverseHub) goTracked(fn func()) bool {
 	return true
 }
 
-func (h *ReverseHub) authorizeAgent(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-	// The SSH username is "<serverName>" or, during first-time enrollment,
-	// "<serverName>:<enroll-token>". Server names never contain a colon, so split
-	// on the first one. The token rides the already-encrypted SSH auth phase.
-	raw := conn.User()
-	serverName, secret := raw, ""
+// maxReverseKeyLookups bounds how many presented keys one connection may have
+// checked. An agent presents exactly one.
+const maxReverseKeyLookups = 2
+
+// agentKeyCheck is one connection's public-key callback. A client may present
+// several keys, each costing a record lookup, and a failed key query costs it
+// no authentication attempt, so the lookups are bounded per connection. It
+// also remembers the last refusal, for the audit log. The SSH server calls it
+// from the connection's handshake goroutine only.
+type agentKeyCheck struct {
+	hub         *ReverseHub
+	lookups     int
+	refusal     error
+	refusedUser string
+	user        string // the username of the last key presented
+}
+
+func (c *agentKeyCheck) check(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+	c.lookups++
+	c.user = meta.User()
+	if c.lookups > maxReverseKeyLookups {
+		err := fmt.Errorf("too many keys presented on one connection")
+		c.refusal, c.refusedUser = err, meta.User()
+		return nil, err
+	}
+	perms, err := c.hub.authorizeAgent(meta, key)
+	if err != nil {
+		c.refusal, c.refusedUser = err, meta.User()
+	}
+	return perms, err
+}
+
+// splitReverseUser splits the SSH username "<serverName>" or, during
+// enrollment, "<serverName>:<enroll-token>". Server names never contain a
+// colon, so it splits on the first one.
+func splitReverseUser(raw string) (serverName, secret string) {
+	serverName = raw
 	if i := strings.IndexByte(raw, ':'); i >= 0 {
 		serverName, secret = raw[:i], raw[i+1:]
 	}
+	return serverName, secret
+}
+
+// lookupReverseServer reads a server record for the reverse hub. Unlike
+// GetServer it never suggests a similar name: the name comes from an
+// unauthenticated peer, and a suggestion reads and decodes every record in
+// the fleet (and would let the peer time which names exist). Duplicates the
+// lookup half of App.GetServer (app.go), which this unit does not own.
+func (h *ReverseHub) lookupReverseServer(name string) (ServerRecord, error) {
+	if err := validateSafeName(name); err != nil {
+		return ServerRecord{}, err
+	}
+	path := filepath.Join(h.app.ConfigDir, "servers", name+".toml")
+	h.app.serverMu.RLock()
+	server, err := decodeServerFile(path)
+	h.app.serverMu.RUnlock()
+	if err != nil {
+		if os.IsNotExist(err) {
+			return ServerRecord{}, fmt.Errorf("server %q not found", name)
+		}
+		return ServerRecord{}, &ServerRecordDecodeError{Name: name, Err: err}
+	}
+	return server, nil
+}
+
+func (h *ReverseHub) agentKeyPath(serverName string) string {
+	return filepath.Join(h.app.ConfigDir, "keys", "agents", serverName+".pub")
+}
+
+// readPinnedAgentKey returns the key pinned for serverName, or nil when none
+// is pinned yet.
+func (h *ReverseHub) readPinnedAgentKey(serverName string) (ssh.PublicKey, error) {
+	data, err := os.ReadFile(h.agentKeyPath(serverName)) // #nosec G304 -- path is the controller-configured public key file
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read pinned reverse key for %s: %w", serverName, err)
+	}
+	pinned, _, _, _, err := ssh.ParseAuthorizedKey(data)
+	if err != nil {
+		return nil, fmt.Errorf("parse pinned reverse key for %s: %w", serverName, err)
+	}
+	return pinned, nil
+}
+
+// stillPinned reports an error unless fingerprint is the key pinned for
+// serverName now.
+func (h *ReverseHub) stillPinned(serverName, fingerprint string) error {
+	pinned, err := h.readPinnedAgentKey(serverName)
+	if err != nil {
+		return err
+	}
+	if pinned == nil || ssh.FingerprintSHA256(pinned) != fingerprint {
+		return fmt.Errorf("the key this agent authenticated with is no longer pinned for %s", serverName)
+	}
+	return nil
+}
+
+// checkEnrollSecret verifies a presented enrollment token against the
+// record's pending one.
+func checkEnrollSecret(server ServerRecord, secret string, now time.Time) error {
+	if server.EnrollSecret == "" {
+		return fmt.Errorf("server %q has no pending enrollment token — mint one with 'fleet server enroll-token %s' and start the agent with --enroll-token", server.Name, server.Name)
+	}
+	if subtle.ConstantTimeCompare([]byte(secret), []byte(server.EnrollSecret)) != 1 {
+		return fmt.Errorf("invalid enrollment token for %s", server.Name)
+	}
+	// The expiry is read from the record's copy of the token, never from the
+	// presented one (they are equal here anyway).
+	if expires, ok := EnrollSecretExpiry(server.EnrollSecret); ok && !now.Before(expires) {
+		return fmt.Errorf("the enrollment token for %s expired at %s — mint a new one with 'fleet server enroll-token %s'", server.Name, expires.UTC().Format(time.RFC3339), server.Name)
+	}
+	return nil
+}
+
+// authorizeAgent is the reverse listener's public-key callback.
+//
+//   - A key that matches the pinned key is accepted, whatever else the
+//     username carries. This path takes no hub-wide lock.
+//   - With no key pinned, a valid pending enrollment token enrolls the key.
+//   - A key that does not match the pin is accepted only with a valid pending
+//     enrollment token (`fleet server enroll-token`), and then replaces the
+//     pin: an agent re-installed after losing its key, or a key that has to
+//     be revoked. Without one it is refused.
+//
+// Like first enrollment always has, a re-key pins when the key is offered,
+// which can be before the handshake has proved the agent holds it.
+func (h *ReverseHub) authorizeAgent(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+	// The token rides the already-encrypted SSH auth phase.
+	serverName, secret := splitReverseUser(conn.User())
 	if serverName == "" {
 		return nil, fmt.Errorf("reverse agent must provide a server name as the SSH username")
 	}
 	// The (attacker-controlled) SSH username becomes a filesystem path
 	// (keys/agents/<name>.pub) and a server lookup, so reject path separators /
-	// traversal up front — defense in depth beyond the GetServer lookup below.
+	// traversal up front.
 	if err := validateSafeName(serverName); err != nil {
 		return nil, fmt.Errorf("invalid reverse server name: %w", err)
 	}
-	server, err := h.app.GetServer(serverName)
+	server, err := h.lookupReverseServer(serverName)
 	if err != nil {
 		return nil, fmt.Errorf("reverse server %q is not registered: %w", serverName, err)
 	}
 	if server.Mode != transport.ModeReverse && server.Mode != transport.ModePerNode {
 		return nil, fmt.Errorf("server %q is not configured for reverse mode", serverName)
 	}
+	pinned, err := h.readPinnedAgentKey(serverName)
+	if err != nil {
+		return nil, err
+	}
+	if pinned != nil && bytes.Equal(pinned.Marshal(), key.Marshal()) {
+		return reversePermissions(serverName, key), nil
+	}
+	if pinned != nil && secret == "" {
+		return nil, fmt.Errorf("reverse agent key mismatch for %s", serverName)
+	}
+	// Check the token on the record already read, so only a valid one takes
+	// the hub-wide enrollment lock (enrollAgent checks it again under it).
+	if err := checkEnrollSecret(server, secret, time.Now()); err != nil {
+		if pinned != nil {
+			return nil, fmt.Errorf("reverse agent key mismatch for %s, and the enrollment token it presented cannot replace the pinned key: %w", serverName, err)
+		}
+		return nil, err
+	}
+	return h.enrollAgent(conn, serverName, secret, key)
+}
 
-	path := filepath.Join(h.app.ConfigDir, "keys", "agents", serverName+".pub")
+func reversePermissions(serverName string, key ssh.PublicKey) *ssh.Permissions {
+	return &ssh.Permissions{Extensions: map[string]string{
+		"server":      serverName,
+		"fingerprint": ssh.FingerprintSHA256(key),
+	}}
+}
 
-	// Serialize the whole read-pin → verify-token → write-pin → clear-token
-	// sequence so two connections racing the SAME one-time enrollment token can't
-	// both observe "no pin", both pass the token compare, and both write a key
-	// (last-writer-wins). The lock makes token consumption atomic: exactly one
-	// connection enrolls; the loser sees the freshly written pin (key match) or a
-	// consumed token (mismatch). Re-read the server record under the lock so the
-	// EnrollSecret seen here can't be stale relative to a concurrent enrollment.
+// enrollAgent pins key for serverName on a valid pending enrollment token,
+// replacing any pinned key, and consumes the token.
+//
+// The whole read-pin → verify-token → write-pin → clear-token sequence runs
+// under enrollMu, with the record and the pin read again under it, so two
+// connections racing the SAME one-time token can't both observe "no pin",
+// both pass the token compare, and both write a key (last writer wins): the
+// lock makes token consumption atomic, exactly one connection enrolls, and
+// the loser sees the freshly written pin (key match) or a consumed token.
+// The token is checked BEFORE anything is pinned, so a rogue agent that
+// merely knows the server name and can reach the listener cannot win the
+// key-pin race.
+func (h *ReverseHub) enrollAgent(conn ssh.ConnMetadata, serverName, secret string, key ssh.PublicKey) (*ssh.Permissions, error) {
 	h.enrollMu.Lock()
 	defer h.enrollMu.Unlock()
 
-	if fresh, ferr := h.app.GetServer(serverName); ferr == nil {
-		server = fresh
+	server, err := h.lookupReverseServer(serverName)
+	if err != nil {
+		return nil, fmt.Errorf("reverse server %q is not registered: %w", serverName, err)
+	}
+	pinned, err := h.readPinnedAgentKey(serverName)
+	if err != nil {
+		return nil, err
+	}
+	if pinned != nil && bytes.Equal(pinned.Marshal(), key.Marshal()) {
+		return reversePermissions(serverName, key), nil
+	}
+	if err := checkEnrollSecret(server, secret, time.Now()); err != nil {
+		if pinned != nil {
+			return nil, fmt.Errorf("reverse agent key mismatch for %s, and the enrollment token it presented cannot replace the pinned key: %w", serverName, err)
+		}
+		return nil, err
 	}
 
-	data, readErr := os.ReadFile(path) // #nosec G304 -- path is the controller-configured public key file
-	switch {
-	case readErr == nil:
-		// Already enrolled: the presented key MUST match the pinned key.
-		existing, _, _, _, parseErr := ssh.ParseAuthorizedKey(data)
-		if parseErr != nil {
-			return nil, fmt.Errorf("parse pinned reverse key for %s: %w", serverName, parseErr)
+	path := h.agentKeyPath(serverName)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, fmt.Errorf("create reverse agent key directory: %w", err)
+	}
+	if err := writePublicFileAtomic(path, ssh.MarshalAuthorizedKey(key)); err != nil {
+		return nil, fmt.Errorf("pin reverse agent key for %s: %w", serverName, err)
+	}
+	// Consume the one-time token so a stolen token can't be replayed: only
+	// the token this agent used, on the record as it is now.
+	used := server.EnrollSecret
+	if err := h.app.updateExistingServer(serverName, func(s *ServerRecord) bool {
+		if s.EnrollSecret != used {
+			return false
 		}
-		if string(existing.Marshal()) != string(key.Marshal()) {
-			return nil, fmt.Errorf("reverse agent key mismatch for %s", serverName)
-		}
-	case os.IsNotExist(readErr):
-		// First contact: require a valid one-time enrollment token BEFORE pinning,
-		// so a rogue agent that merely knows the server name and can reach the
-		// listener cannot win the key-pin race. These checks (and the directory
-		// creation) run only after a name passes the cheap GetServer/mode gate,
-		// so an unknown or ineligible name does no enrollment disk work.
-		if server.EnrollSecret == "" {
-			return nil, fmt.Errorf("server %q has no pending enrollment token — mint one with 'fleet server enroll-token %s' and start the agent with --enroll-token", serverName, serverName)
-		}
-		if subtle.ConstantTimeCompare([]byte(secret), []byte(server.EnrollSecret)) != 1 {
-			return nil, fmt.Errorf("invalid enrollment token for %s", serverName)
-		}
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			return nil, fmt.Errorf("create reverse agent key directory: %w", err)
-		}
-		if err := os.WriteFile(path, ssh.MarshalAuthorizedKey(key), 0o644); err != nil { // #nosec G306 -- public key is intentionally world-readable
-			return nil, fmt.Errorf("pin reverse agent key for %s: %w", serverName, err)
-		}
-		// Consume the one-time token so a stolen token can't be replayed.
-		server.EnrollSecret = ""
-		if err := h.app.SaveServer(server); err != nil {
-			return nil, fmt.Errorf("clear enrollment token for %s: %w", serverName, err)
-		}
-	default:
-		return nil, fmt.Errorf("read pinned reverse key for %s: %w", serverName, readErr)
+		s.EnrollSecret = ""
+		return true
+	}); err != nil {
+		return nil, fmt.Errorf("clear enrollment token for %s: %w", serverName, err)
 	}
 
-	return &ssh.Permissions{
-		Extensions: map[string]string{
-			"server":      serverName,
-			"fingerprint": ssh.FingerprintSHA256(key),
-		},
-	}, nil
+	fingerprint := ssh.FingerprintSHA256(key)
+	if pinned == nil {
+		h.auditReverse("server.reverse.enroll", serverName, fmt.Sprintf("remote=%s fingerprint=%s", conn.RemoteAddr(), fingerprint))
+		return reversePermissions(serverName, key), nil
+	}
+	h.auditReverse("server.reverse.rekey", serverName, fmt.Sprintf("remote=%s fingerprint=%s replaced=%s",
+		conn.RemoteAddr(), fingerprint, ssh.FingerprintSHA256(pinned)))
+	// A session still connected with the replaced key must not keep
+	// receiving this server's calls until it happens to disconnect.
+	h.dropSession(serverName, "agent key replaced by enrollment")
+	return reversePermissions(serverName, key), nil
 }
 
-// GenerateEnrollSecret mints a random reverse-mode enrollment token.
+// writePublicFileAtomic replaces path with data (mode 0644: a public key) by
+// way of a temporary file and a rename, so a reader never sees a torn pin.
+func writePublicFileAtomic(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".pin-*.pub")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath) // no-op after the rename
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil { // #nosec G302 -- a public key is intentionally world-readable
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, path)
+}
+
+// DefaultEnrollSecretTTL is how long a newly minted reverse enrollment token
+// stays valid.
+const DefaultEnrollSecretTTL = 7 * 24 * time.Hour
+
+// maxEnrollSecretTTL caps a requested token lifetime.
+const maxEnrollSecretTTL = 365 * 24 * time.Hour
+
+// GenerateEnrollSecret mints a random reverse-mode enrollment token that
+// expires after DefaultEnrollSecretTTL.
 func GenerateEnrollSecret() (string, error) {
+	return GenerateEnrollSecretTTL(DefaultEnrollSecretTTL)
+}
+
+// GenerateEnrollSecretTTL mints a random reverse-mode enrollment token that
+// expires after ttl (capped at a year).
+//
+// The expiry travels inside the token: "<48 hex>.<unix seconds>". The
+// controller reads it from its own stored copy, and the agent sends the whole
+// token back verbatim, so the agent needs no change and the expiry cannot be
+// altered without invalidating the token. Tokens minted before expiry
+// existed (48 hex, no suffix) carry none and never expire.
+func GenerateEnrollSecretTTL(ttl time.Duration) (string, error) {
+	if ttl <= 0 {
+		return "", fmt.Errorf("enrollment token lifetime must be positive")
+	}
+	ttl = min(ttl, maxEnrollSecretTTL)
 	raw := make([]byte, 24)
 	if _, err := rand.Read(raw); err != nil {
 		return "", fmt.Errorf("generate enrollment secret: %w", err)
 	}
-	return hex.EncodeToString(raw), nil
+	expires := time.Now().Add(ttl).Unix()
+	return hex.EncodeToString(raw) + "." + strconv.FormatInt(expires, 10), nil
+}
+
+// EnrollSecretExpiry returns when an enrollment token minted by
+// GenerateEnrollSecretTTL expires. ok is false for a token that carries no
+// expiry.
+func EnrollSecretExpiry(secret string) (expires time.Time, ok bool) {
+	random, stamp, found := strings.Cut(secret, ".")
+	if !found || len(random) != 48 || len(stamp) == 0 || len(stamp) > 12 {
+		return time.Time{}, false
+	}
+	if _, err := hex.DecodeString(random); err != nil {
+		return time.Time{}, false
+	}
+	seconds, err := strconv.ParseInt(stamp, 10, 64)
+	if err != nil || seconds <= 0 {
+		return time.Time{}, false
+	}
+	return time.Unix(seconds, 0), true
+}
+
+// auditReverse records a reverse-hub event caused by an authenticated agent.
+func (h *ReverseHub) auditReverse(action, server, details string) {
+	if h.app == nil || h.app.AuditLog == nil {
+		return
+	}
+	_ = h.app.AuditLog.Append(logs.AuditEntry{
+		Action:   action,
+		Target:   server,
+		Operator: "system",
+		Details:  details,
+	})
+}
+
+// auditRefusal records a refused or failed agent connection. Anyone who can
+// reach the listener can cause these, so they are rate-limited; the next
+// entry written says how many were left out.
+func (h *ReverseHub) auditRefusal(action, server, details string) {
+	allowed, suppressed := h.refusals.allow(time.Now())
+	if !allowed {
+		return
+	}
+	if suppressed > 0 {
+		details += fmt.Sprintf(" (%d similar entries not recorded)", suppressed)
+	}
+	h.auditReverse(action, server, details)
+}
+
+// auditText bounds and neutralises peer-controlled text for the audit log.
+func auditText(s string) string {
+	return strconv.Quote(safetext.Bound(s, 256))
+}
+
+// auditableServerName returns name if it is a valid server name, or "" (an
+// attacker-chosen username is not used as an audit target).
+func auditableServerName(name string) string {
+	if validateSafeName(name) != nil {
+		return ""
+	}
+	return name
+}
+
+// Refusal entries allowed per window, and the window.
+const (
+	reverseRefusalAuditBurst  = 20
+	reverseRefusalAuditWindow = time.Minute
+)
+
+// auditRateLimiter allows a burst of entries per fixed window and counts the
+// ones it turns away.
+type auditRateLimiter struct {
+	mu         sync.Mutex
+	windowEnds time.Time
+	used       int
+	suppressed int
+}
+
+func (l *auditRateLimiter) allow(now time.Time) (bool, int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !now.Before(l.windowEnds) {
+		l.windowEnds = now.Add(reverseRefusalAuditWindow)
+		l.used = 0
+	}
+	if l.used >= reverseRefusalAuditBurst {
+		l.suppressed++
+		return false, 0
+	}
+	l.used++
+	suppressed := l.suppressed
+	l.suppressed = 0
+	return true, suppressed
 }
 
 func (h *ReverseHub) setSession(serverName string, session *transport.Session, info ReverseSessionInfo, conn ssh.Conn) {
@@ -800,14 +1156,20 @@ func (h *ReverseHub) setSession(serverName string, session *transport.Session, i
 		session.SetCapabilities(info.Hello.Capabilities)
 	}
 	h.mu.Lock()
-	if existing := h.sessions[serverName]; existing != nil {
+	existing := h.sessions[serverName]
+	h.sessions[serverName] = newReverseSession(session, conn, info)
+	h.mu.Unlock()
+	// The replaced session is closed after the lock is released: closing can
+	// wait on a connection whose peer stopped reading, and every reverse call
+	// to every server needs h.mu.
+	if existing != nil {
 		existing.closeExtraChannels()
 		if existing.session != nil {
 			_ = existing.session.Close()
 		}
+		h.auditReverse("server.reverse.replaced", serverName, fmt.Sprintf("remote=%s fingerprint=%s replaced_by=%s",
+			sessionRemote(existing.session), existing.info.HostKeyFingerprint, sessionRemote(session)))
 	}
-	h.sessions[serverName] = newReverseSession(session, conn, info)
-	h.mu.Unlock()
 
 	server, err := h.app.GetServer(serverName)
 	if err != nil {
@@ -834,7 +1196,7 @@ func (h *ReverseHub) setSession(serverName string, session *transport.Session, i
 		Action:   "server.reverse.connect",
 		Target:   serverName,
 		Operator: h.app.operator(),
-		Details:  fmt.Sprintf("fingerprint=%s capabilities=%d", info.HostKeyFingerprint, len(info.Hello.Capabilities)),
+		Details:  fmt.Sprintf("remote=%s fingerprint=%s capabilities=%d", sessionRemote(session), info.HostKeyFingerprint, len(info.Hello.Capabilities)),
 	})
 
 	// An out-of-date agent goes to the daemon's agent auto-sync. With auto-sync
@@ -869,6 +1231,12 @@ func (h *ReverseHub) clearSession(serverName, lastError string, expected *transp
 	if current.session != nil {
 		_ = current.session.Close()
 	}
+	reason := lastError
+	if reason == "" {
+		reason = "connection closed"
+	}
+	h.auditReverse("server.reverse.disconnect", serverName, fmt.Sprintf("remote=%s fingerprint=%s reason=%s",
+		sessionRemote(current.session), current.info.HostKeyFingerprint, auditText(reason)))
 
 	server, err := h.app.GetServer(serverName)
 	if err != nil {
@@ -878,6 +1246,24 @@ func (h *ReverseHub) clearSession(serverName, lastError string, expected *transp
 	server.Observed.LastSeen = time.Now().UTC()
 	server.Observed.LastError = lastError
 	_ = h.app.SaveServer(server)
+}
+
+// dropSession disconnects whatever session is registered for serverName.
+func (h *ReverseHub) dropSession(serverName, reason string) {
+	h.mu.RLock()
+	current := h.sessions[serverName]
+	h.mu.RUnlock()
+	if current != nil {
+		h.clearSession(serverName, reason, current.session)
+	}
+}
+
+// sessionRemote is the agent's address on a session, for audit entries.
+func sessionRemote(session *transport.Session) string {
+	if session == nil || session.RemoteAddr == nil {
+		return "unknown"
+	}
+	return session.RemoteAddr.String()
 }
 
 func (a *App) reverseStatus(serverName string) (ReverseSessionInfo, error) {

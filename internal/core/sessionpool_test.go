@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/cenvero/fleet/internal/agent"
 	"github.com/cenvero/fleet/internal/testutil"
@@ -165,4 +166,113 @@ func TestRemoveServerDropsPooledSession(t *testing.T) {
 		t.Fatal("pooled connection survived server removal")
 	}
 	drainAgentServeErrs(t, errCh)
+}
+
+// makePoolQuiet backdates the last time a lease came back to sp's entry for
+// name, as if the connection had been quiet for longer than the idle TTL.
+func makePoolQuiet(sp *sessionPool, name string) {
+	sp.mu.Lock()
+	sp.entries[name].lastUsed = wallNow().Add(-2 * sessionIdleTTL)
+	sp.mu.Unlock()
+}
+
+// FND-0436: a connection with a call still in progress (a lease out) is not
+// idle, however long ago a lease last came back; an acquire must not retire
+// it and kill that call. Once nothing is out, idle expiry still applies.
+func TestPooledConnectionInUseIsNotRetiredAsIdle(t *testing.T) {
+	sp := newSessionPool()
+	long := sp.adopt("srv", &transport.Session{}) // a long call holds the root channel
+	sp.mu.Lock()
+	sp.entries["srv"].idle = append(sp.entries["srv"].idle, &transport.Session{})
+	sp.mu.Unlock()
+	makePoolQuiet(sp, "srv")
+
+	other, ok := sp.acquire("srv")
+	if !ok {
+		t.Fatal("an acquire retired a connection whose lease is still out")
+	}
+	sp.mu.Lock()
+	entry, present := sp.entries["srv"]
+	dead := present && entry.dead
+	sp.mu.Unlock()
+	if !present || dead {
+		t.Fatal("the connection under a running call was retired")
+	}
+	if !sp.has("srv") {
+		t.Fatal("has() reports a busy connection as gone")
+	}
+
+	other.release()
+	long.release()
+	makePoolQuiet(sp, "srv")
+	if _, ok := sp.acquire("srv"); ok {
+		t.Fatal("an idle connection past the TTL was handed out")
+	}
+}
+
+// FND-0437: a pooled connection remembers the target it was dialled for; a
+// lookup for a record that now names another address, port, user or key
+// retires it instead of sending the request to the old host.
+func TestPooledConnectionFollowsTheRecordsTarget(t *testing.T) {
+	sp := newSessionPool()
+	record := ServerRecord{Name: "web", Address: "10.0.0.1", Port: 22, User: "cenvero-agent", Mode: transport.ModeDirect}
+	sp.adoptTarget(record, &transport.Session{}).release()
+
+	l, ok := sp.acquireTargetContext(context.Background(), record)
+	if !ok {
+		t.Fatal("the unchanged record did not get its pooled connection")
+	}
+	l.release()
+
+	for _, change := range []func(*ServerRecord){
+		func(r *ServerRecord) { r.Address = "10.0.0.2" },
+		func(r *ServerRecord) { r.Port = 2222 },
+		func(r *ServerRecord) { r.User = "root" },
+		func(r *ServerRecord) { r.KeyPath = "/keys/other" },
+	} {
+		sp.adoptTarget(record, &transport.Session{}).release()
+		moved := record
+		change(&moved)
+		if _, ok := sp.acquireTargetContext(context.Background(), moved); ok {
+			t.Fatalf("record re-pointed to %q got the old connection", poolIdentity(moved))
+		}
+		sp.mu.Lock()
+		_, still := sp.entries["web"]
+		sp.mu.Unlock()
+		if still {
+			t.Fatalf("the connection for the old target stayed pooled after re-pointing to %q", poolIdentity(moved))
+		}
+	}
+
+	// A connection dialled for the new target replaces one for the old.
+	sp.adoptTarget(record, &transport.Session{}).release()
+	moved := record
+	moved.Address = "10.0.0.9"
+	fresh := &transport.Session{}
+	sp.adoptTarget(moved, fresh).release()
+	l, ok = sp.acquireTargetContext(context.Background(), moved)
+	if !ok || l.session() != fresh {
+		t.Fatal("the connection for the new target did not replace the old one")
+	}
+	l.release()
+}
+
+// FND-0436: a lease its holder dropped without releasing it stops protecting
+// its connection from idle expiry after maxLeaseHold.
+func TestDroppedLeaseStopsPinningTheConnection(t *testing.T) {
+	sp := newSessionPool()
+	dropped := sp.adopt("srv", &transport.Session{})
+	makePoolQuiet(sp, "srv")
+	if !sp.has("srv") {
+		t.Fatal("a connection with a fresh lease out reported idle")
+	}
+	sp.mu.Lock()
+	sp.entries["srv"].out[dropped] = time.Now().Add(-maxLeaseHold - time.Minute)
+	sp.mu.Unlock()
+	if sp.has("srv") {
+		t.Fatal("a lease dropped long ago still keeps the connection from idle expiry")
+	}
+	if _, ok := sp.acquire("srv"); ok {
+		t.Fatal("an idle connection was handed out")
+	}
 }

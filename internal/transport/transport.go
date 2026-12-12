@@ -11,6 +11,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -120,10 +121,18 @@ type Session struct {
 	// only its own channel — closing the shared client would kill every sibling
 	// channel. The parent session owns the client lifecycle.
 	childOfClient bool
-	callMu        sync.Mutex
-	writeMu       sync.Mutex
-	capMu         sync.RWMutex
-	capabilities  []string
+	// callSlot admits one logical call at a time (created on first use, so a
+	// Session built as a literal works). It is a channel rather than a mutex
+	// so a caller queued behind a stuck call gives up when its context ends.
+	callOnce sync.Once
+	callSlot chan struct{}
+	// abandoned is set once a call gave up on the RPC channel mid-exchange
+	// (a write or reply that outlived the caller's context). The channel is
+	// closed and every later call fails at once, as not sent.
+	abandoned    atomic.Bool
+	writeMu      sync.Mutex
+	capMu        sync.RWMutex
+	capabilities []string
 }
 
 type Connector struct {
@@ -191,7 +200,16 @@ func (e *callContextError) Unwrap() error { return e.err }
 
 // requestNotSentError marks a failure that happened before the request reached
 // the agent, so the request certainly did not run and may be sent again.
-type requestNotSentError struct{ err error }
+//
+// untouched additionally says that nothing at all was written to the RPC
+// channel (the caller's context had already ended, the request could not be
+// encoded, or Call refused it), so the channel and its connection are exactly
+// as they were and stay usable. Without it a "not sent" failure may still have
+// left part of a frame on the channel, and the channel must be dropped.
+type requestNotSentError struct {
+	err       error
+	untouched bool
+}
 
 func (e *requestNotSentError) Error() string        { return e.err.Error() }
 func (e *requestNotSentError) Unwrap() error        { return e.err }
@@ -207,6 +225,15 @@ func NotSent(err error) error {
 	return &requestNotSentError{err: err}
 }
 
+// notSentUntouched marks a failure that happened before Call wrote anything
+// to the channel: the request did not run and the session is still usable.
+func notSentUntouched(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &requestNotSentError{err: err, untouched: true}
+}
+
 // RequestNotSent reports whether err is from a call whose request never
 // reached the agent, so sending it again cannot make it run twice. Any other
 // failure after the request was written (a dropped connection while waiting
@@ -217,31 +244,49 @@ func RequestNotSent(err error) bool {
 	return errors.As(err, &ns) && ns.RequestNotSent()
 }
 
-// SessionUsableAfterError reports that Call consumed the cancelled request's
-// terminal response, so the RPC channel can safely be returned to its pool.
+// SessionUsableAfterError reports that the session Call failed on is still
+// in a clean state, so it can be kept (returned to its pool, left registered)
+// rather than torn down: either Call consumed the cancelled request's
+// terminal response, or it failed before writing anything to the channel.
+// Every other error means the channel, and possibly the connection, is
+// suspect.
 func SessionUsableAfterError(err error) bool {
 	var callErr *callContextError
-	return errors.As(err, &callErr) && callErr.sessionUsable
+	if errors.As(err, &callErr) {
+		return callErr.sessionUsable
+	}
+	var notSent *requestNotSentError
+	return errors.As(err, &notSent) && notSent.untouched
 }
 
+// Close closes the session. A session that owns its connection closes the
+// connection first and the RPC channel after it: closing the channel sends a
+// close message through the SSH transport, which waits behind any write
+// stalled on a peer that stopped reading, and closing the connection is what
+// frees such a write. The other order could block for as long as the peer
+// stays silent.
 func (s *Session) Close() error {
 	if s == nil {
 		return nil
 	}
+	// A child session shares its parent's client — never close it here.
+	if s.childOfClient {
+		if s.Channel != nil {
+			_ = s.Channel.Close()
+		}
+		return nil
+	}
+	var err error
+	switch {
+	case s.Client != nil:
+		err = s.Client.Close()
+	case s.Closer != nil:
+		err = s.Closer.Close()
+	}
 	if s.Channel != nil {
 		_ = s.Channel.Close()
 	}
-	// A child session shares its parent's client — never close it here.
-	if s.childOfClient {
-		return nil
-	}
-	if s.Client != nil {
-		return s.Client.Close()
-	}
-	if s.Closer != nil {
-		return s.Closer.Close()
-	}
-	return nil
+	return err
 }
 
 // OpenChannelSession opens an additional fleet-rpc channel on this session's

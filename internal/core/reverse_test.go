@@ -424,6 +424,17 @@ func (q *persistenceCheckingMetricsQueue) Acknowledge(batchID string) error {
 	return nil
 }
 
+// ackCountingMetricsQueue counts the batches the controller acknowledged.
+type ackCountingMetricsQueue struct {
+	agent.MetricsQueue
+	acknowledgements atomic.Int32
+}
+
+func (q *ackCountingMetricsQueue) Acknowledge(batchID string) error {
+	q.acknowledgements.Add(1)
+	return q.MetricsQueue.Acknowledge(batchID)
+}
+
 func TestReverseNoDeadlineCancellationKillsProcessAndKeepsSession(t *testing.T) {
 	configDir := filepath.Join(t.TempDir(), "fleet")
 	if _, err := Initialize(InitOptions{
@@ -603,6 +614,19 @@ func TestReverseMetricsPersistenceFailureLeavesAgentQueue(t *testing.T) {
 	}
 	hub := NewReverseHub(app, "test-token")
 	defer hub.Close()
+	// The replay runs after the session is registered, on its own goroutine;
+	// the queue is only inspected once it has finished (FND-0719).
+	type replayOutcome struct {
+		replayed int
+		err      error
+	}
+	replayDone := make(chan replayOutcome, 1)
+	hub.replayDone = func(server string, replayed int, err error) {
+		if server == "persist-fail" {
+			replayDone <- replayOutcome{replayed, err}
+		}
+	}
+	countingQueue := &ackCountingMetricsQueue{MetricsQueue: queue}
 	clientConn, serverConn := testutil.NewBufferedConnPair("127.0.0.1:41004", "127.0.0.1:9443")
 	runCtx, stopAgent := context.WithCancel(context.Background())
 	defer stopAgent()
@@ -618,9 +642,22 @@ func TestReverseMetricsPersistenceFailureLeavesAgentQueue(t *testing.T) {
 			ControllerAddress: "127.0.0.1:9443", ServerName: "persist-fail",
 			KnownHostsPath:     knownHostsPath,
 			NetworkDialContext: func(context.Context, string, string) (net.Conn, error) { return clientConn, nil },
-		}, agent.Server{Mode: transport.ModeReverse, HostKeyPath: agentKeyPath, MetricsQueue: queue})
+		}, agent.Server{Mode: transport.ModeReverse, HostKeyPath: agentKeyPath, MetricsQueue: countingQueue})
 	}()
 	waitForReverseSession(t, hub, "persist-fail")
+
+	var outcome replayOutcome
+	select {
+	case outcome = <-replayDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the metrics replay did not finish")
+	}
+	if outcome.err == nil || outcome.replayed != 0 {
+		t.Fatalf("replay with the metrics database closed: replayed=%d err=%v; want a failure that stored nothing", outcome.replayed, outcome.err)
+	}
+	if n := countingQueue.acknowledgements.Load(); n != 0 {
+		t.Fatalf("the agent was told to drop %d batch(es) the controller failed to store", n)
+	}
 
 	batch, err := queue.Peek()
 	if err != nil {

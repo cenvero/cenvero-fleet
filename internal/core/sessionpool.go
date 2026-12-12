@@ -5,6 +5,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"sync"
 	"time"
@@ -18,6 +19,14 @@ import (
 // eviction, or a firewall idle timeout. Redialing after a quiet period is
 // cheaper than surfacing a stale-connection error to the operator.
 const sessionIdleTTL = 2 * time.Minute
+
+// maxLeaseHold is how long a lease that has not come back still counts as a
+// call in progress, keeping its connection from being retired as idle. It is
+// above the longest single call (an agent bounds shell.exec at 10 minutes) and
+// also bounds the effect of a lease its holder dropped without releasing it
+// (sessionpool_transfer.go's retire does that today): such a lease keeps its
+// connection from idle expiry for at most this long.
+const maxLeaseHold = 30 * time.Minute
 
 // wallNow is the current time without its monotonic reading, so durations
 // measured from it are wall-clock time. The monotonic clock stops while a
@@ -83,6 +92,49 @@ type pooledServer struct {
 	// from handing the connection out again.
 	dead          bool
 	stopKeepalive func()
+	// out holds the leases this pool handed out on the connection that have
+	// not come back yet, with when each was taken. A connection with a call
+	// in progress is not idle, however long ago a lease last came back.
+	out map[*lease]time.Time
+	// identity is where and as whom the connection was dialled (see
+	// poolIdentity), or "" when the caller did not say. A lookup for a
+	// record that no longer matches retires the connection.
+	identity string
+}
+
+// poolIdentity describes the connection a server record asks for. Two records
+// with the same name but a different identity must not share a connection.
+func poolIdentity(server ServerRecord) string {
+	return fmt.Sprintf("%s\x00%s\x00%d\x00%s\x00%s", server.Mode, server.Address, server.Port, server.User, server.KeyPath)
+}
+
+// trackLocked records l as handed out on p. sp.mu must be held.
+func (p *pooledServer) trackLocked(l *lease) {
+	if p.out == nil {
+		p.out = make(map[*lease]time.Time)
+	}
+	p.out[l] = time.Now()
+}
+
+// busyLocked reports whether a call is in progress on p's connection.
+// sp.mu must be held.
+func (p *pooledServer) busyLocked(now time.Time) bool {
+	for _, taken := range p.out {
+		if now.Sub(taken) < maxLeaseHold {
+			return true
+		}
+	}
+	return false
+}
+
+// expiredLocked reports whether p must not be handed out again: its keepalive
+// gave up, or it has been idle (no call in progress, none finished) for
+// longer than sessionIdleTTL. sp.mu must be held.
+func (p *pooledServer) expiredLocked(now time.Time) bool {
+	if p.dead {
+		return true
+	}
+	return !p.busyLocked(now) && time.Since(p.lastUsed) > sessionIdleTTL
 }
 
 func newSessionPool() *sessionPool {
@@ -151,6 +203,9 @@ func (l *lease) release() {
 	}
 	l.pool.mu.Lock()
 	defer l.pool.mu.Unlock()
+	if l.entry != nil {
+		delete(l.entry.out, l)
+	}
 	entry, ok := l.pool.entries[l.name]
 	if !ok || l.pool.closed || (l.entry != nil && entry != l.entry) || entry.dead {
 		_ = l.sess.Close()
@@ -177,11 +232,13 @@ func (l *lease) discard() {
 	}
 	_ = l.sess.Close()
 	entry := l.entry
+	l.pool.mu.Lock()
 	if entry == nil {
-		l.pool.mu.Lock()
 		entry = l.pool.entries[l.name]
-		l.pool.mu.Unlock()
+	} else {
+		delete(entry.out, l)
 	}
+	l.pool.mu.Unlock()
 	// Only the entry this channel came from is retired; a replacement installed
 	// since is a different, healthy connection.
 	l.pool.retire(l.name, entry)
@@ -251,6 +308,18 @@ func (sp *sessionPool) acquire(serverName string) (*lease, bool) {
 // the agent to confirm it, and the caller's cancellation or deadline applies to
 // that wait as well as the pool's own channel-open timeout.
 func (sp *sessionPool) acquireContext(ctx context.Context, serverName string) (*lease, bool) {
+	return sp.acquireIdentified(ctx, serverName, "")
+}
+
+// acquireTargetContext is acquireContext for the connection server's record
+// asks for now: a pooled connection dialled for a different address, port,
+// user or key (the name was re-pointed, possibly by another process) is
+// retired instead of being handed out.
+func (sp *sessionPool) acquireTargetContext(ctx context.Context, server ServerRecord) (*lease, bool) {
+	return sp.acquireIdentified(ctx, server.Name, poolIdentity(server))
+}
+
+func (sp *sessionPool) acquireIdentified(ctx context.Context, serverName, identity string) (*lease, bool) {
 	if sp == nil {
 		return nil, false
 	}
@@ -265,8 +334,12 @@ func (sp *sessionPool) acquireContext(ctx context.Context, serverName string) (*
 		return nil, false
 	}
 	// A connection that has been quiet for a while may have been dropped by the
-	// far side or an intermediary without a FIN we ever noticed. Retire it.
-	if entry.dead || time.Since(entry.lastUsed) > sessionIdleTTL {
+	// far side or an intermediary without a FIN we ever noticed. Retire it —
+	// but not while a call is still running on it: that call's lease has not
+	// come back, so the quiet is only apparent. A connection made for another
+	// target than the record now names is retired too.
+	stale := identity != "" && entry.identity != "" && entry.identity != identity
+	if stale || entry.expiredLocked(time.Now()) {
 		delete(sp.entries, serverName)
 		idle := entry.detachLocked()
 		sp.mu.Unlock()
@@ -277,8 +350,10 @@ func (sp *sessionPool) acquireContext(ctx context.Context, serverName string) (*
 		sess := entry.idle[n-1]
 		entry.idle = entry.idle[:n-1]
 		quiet := time.Since(entry.lastUsed)
+		l := &lease{pool: sp, name: serverName, sess: sess, entry: entry, quiet: quiet}
+		entry.trackLocked(l)
 		sp.mu.Unlock()
-		return &lease{pool: sp, name: serverName, sess: sess, entry: entry, quiet: quiet}, true
+		return l, true
 	}
 	root := entry.root
 	sp.mu.Unlock()
@@ -291,7 +366,11 @@ func (sp *sessionPool) acquireContext(ctx context.Context, serverName string) (*
 	// agent's confirmation, so it runs without the pool lock.
 	child, err := root.OpenChannelSessionContext(ctx, pooledChannelOpenTimeout)
 	if err == nil {
-		return &lease{pool: sp, name: serverName, sess: child, fromNew: true, entry: entry}, true
+		l := &lease{pool: sp, name: serverName, sess: child, fromNew: true, entry: entry}
+		sp.mu.Lock()
+		entry.trackLocked(l)
+		sp.mu.Unlock()
+		return l, true
 	}
 	switch {
 	case ctx.Err() != nil:
@@ -311,6 +390,17 @@ func (sp *sessionPool) acquireContext(ctx context.Context, serverName string) (*
 // goroutine raced us), the newcomer is kept as an extra channel source and the
 // loser is closed, so we never leak a connection.
 func (sp *sessionPool) adopt(serverName string, sess *transport.Session) *lease {
+	return sp.adoptIdentified(serverName, "", sess)
+}
+
+// adoptTarget is adopt for a session dialled from server's record; the pooled
+// connection remembers the record's target (see acquireTargetContext), and
+// replaces a pooled connection made for a different one.
+func (sp *sessionPool) adoptTarget(server ServerRecord, sess *transport.Session) *lease {
+	return sp.adoptIdentified(server.Name, poolIdentity(server), sess)
+}
+
+func (sp *sessionPool) adoptIdentified(serverName, identity string, sess *transport.Session) *lease {
 	if sess == nil {
 		return nil
 	}
@@ -326,13 +416,20 @@ func (sp *sessionPool) adopt(serverName string, sess *transport.Session) *lease 
 		return &lease{pool: nil, name: serverName, sess: sess}
 	}
 	if existing, ok := sp.entries[serverName]; ok && existing.root != nil && !existing.dead {
-		// Someone else already established the pooled connection. Hand this one
-		// back to the caller as a one-shot; release() will close it because the
-		// entry it belongs to is not this one.
-		existing.lastUsed = wallNow()
-		return &lease{pool: nil, name: serverName, sess: sess}
+		if identity == "" || existing.identity == "" || existing.identity == identity {
+			// Someone else already established the pooled connection. Hand
+			// this one back to the caller as a one-shot; release() will close
+			// it because the entry it belongs to is not this one.
+			existing.lastUsed = wallNow()
+			return &lease{pool: nil, name: serverName, sess: sess}
+		}
+		// The pooled connection was made for a target the record no longer
+		// names: this one replaces it.
+		delete(sp.entries, serverName)
+		idle := existing.detachLocked()
+		go existing.shutdown(idle)
 	}
-	entry := &pooledServer{root: sess, lastUsed: wallNow(), established: time.Now()}
+	entry := &pooledServer{root: sess, lastUsed: wallNow(), established: time.Now(), identity: identity}
 	// Probe the connection while it is pooled. When the probe gives up it has
 	// already closed the connection; retiring the entry right away means the
 	// next caller redials instead of tripping over the corpse.
@@ -340,7 +437,9 @@ func (sp *sessionPool) adopt(serverName string, sess *transport.Session) *lease 
 		sp.retire(serverName, entry)
 	})
 	sp.entries[serverName] = entry
-	return &lease{pool: sp, name: serverName, sess: sess, entry: entry}
+	l := &lease{pool: sp, name: serverName, sess: sess, entry: entry}
+	entry.trackLocked(l)
+	return l
 }
 
 // evict drops any pooled connection for a server. Call after anything that
@@ -371,7 +470,7 @@ func (sp *sessionPool) has(serverName string) bool {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	entry, ok := sp.entries[serverName]
-	return ok && !entry.dead && time.Since(entry.lastUsed) <= sessionIdleTTL
+	return ok && !entry.expiredLocked(time.Now())
 }
 
 // evictIfCredentialsChanged drops the pooled connection for serverName when
