@@ -30,12 +30,18 @@ func linkCount(info os.FileInfo) uint64 {
 // check an agent could replace a file it has no permission to write. Opening
 // the file for writing proves the permission and changes nothing (no
 // O_TRUNC). ETXTBSY (a running executable) is only reported after the
-// permission check passed, and renaming over a running program is safe.
+// permission check passed, and renaming over a running program is safe. The
+// probe never follows a symlink put at the name since it was read
+// (openEditFile).
 func checkEditWritable(root *os.Root, rel string) *RPCError {
-	w, err := root.OpenFile(rel, os.O_WRONLY|oNoFollow|oNonBlock, 0)
+	w, _, err := openEditFile(root, rel, os.O_WRONLY)
 	if err == nil {
 		_ = w.Close()
 		return nil
+	}
+	var re *RPCError
+	if errors.As(err, &re) {
+		return re
 	}
 	if errors.Is(err, syscall.ETXTBSY) {
 		return nil

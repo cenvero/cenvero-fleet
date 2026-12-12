@@ -37,6 +37,11 @@ var testHookBeforeEditInstall func()
 // write and before it is read back (to simulate a write that went wrong).
 var testHookBeforeInPlaceVerify func(*os.File)
 
+// testHookBeforeEditOpen, when set by a test, runs after an edit's path has
+// been resolved and checked and before anything is opened (to swap a link in
+// after the checks). Production code never sets it.
+var testHookBeforeEditOpen func()
+
 // maxEditDiffBytes caps the diff returned with an edit.
 const maxEditDiffBytes = 64 * 1024
 
@@ -213,36 +218,105 @@ func (m *fileManager) Edit(_ context.Context, p proto.FileEditPayload) (proto.Fi
 	return res, nil
 }
 
+// resolveEditTarget resolves the existing file an edit changes. Like a text
+// editor, an edit through a symlink changes the file it points to and leaves
+// the link in place; the resolved target is what the block list and the
+// --file-root sandbox are checked against.
+//
+// Without --file-root (on platforms that know file owners) every link on the
+// way, the final one included, is followed only when root or the agent's user
+// owns it (resolveParentDir): anyone else's link could point the agent's write
+// at any file on the host.
+func resolveEditTarget(path string) (string, *RPCError) {
+	if !parentLinksOwnerChecked() {
+		return validateTransferPath(path)
+	}
+	if path == "" {
+		return "", &RPCError{Code: "missing_path", Message: "path is required"}
+	}
+	if !filepath.IsAbs(path) {
+		return "", &RPCError{Code: "invalid_path", Message: "path must be absolute"}
+	}
+	real, rerr := resolveParentDir(filepath.Clean(path))
+	if rerr != nil {
+		return "", rerr
+	}
+	if rerr := checkBlockedTransferPath(real); rerr != nil {
+		return "", rerr
+	}
+	return real, nil
+}
+
+// openEditFile opens the existing file rel beneath root without following a
+// symlink at its final name. O_NOFOLLOW cannot do that through an os.Root,
+// which follows a final link inside the root whatever the flags say (see
+// oNoFollow), so the name is lstat'ed first and must not be a link, and the
+// opened descriptor must be the file that was lstat'ed. A link (or another
+// file) put at the name after the edit's path was resolved is refused instead
+// of read or written. One swapped in between the lstat and the open is still
+// opened (inside root only, which without --file-root is the file's own
+// directory), but that descriptor is closed before anything is read or
+// written. Errors from Lstat and OpenFile are returned as they are.
+func openEditFile(root *os.Root, rel string, flag int) (*os.File, os.FileInfo, error) {
+	named, err := root.Lstat(rel)
+	if err != nil {
+		return nil, nil, err
+	}
+	if named.Mode()&os.ModeSymlink != 0 {
+		// A dangling link (which validateTransferPath leaves unresolved) is
+		// a missing file, as it was when the open followed it.
+		if _, err := root.Stat(rel); errors.Is(err, fs.ErrNotExist) {
+			return nil, nil, err
+		}
+		return nil, nil, &RPCError{Code: "invalid_path", Message: fmt.Sprintf("%s became a symlink after it was checked; nothing was changed", filepath.Join(root.Name(), rel))}
+	}
+	f, err := root.OpenFile(rel, flag|oNoFollow|oNonBlock, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, &RPCError{Code: "stat_failed", Message: err.Error()}
+	}
+	if !sameInode(named, info) {
+		_ = f.Close()
+		return nil, nil, &RPCError{Code: "edit_conflict", Message: "the file was replaced while it was being opened; nothing was changed — read it again and redo the edit"}
+	}
+	return f, info, nil
+}
+
 func (m *fileManager) editExisting(p proto.FileEditPayload, limit int64) (proto.FileEditResult, *RPCError) {
-	// Resolve symlinks: like a text editor, an edit through a symlink changes
-	// the file it points to and leaves the link in place. The resolved target
-	// is what the block list and --file-root sandbox are checked against.
-	real, rerr := validateTransferPath(p.Path)
+	real, rerr := resolveEditTarget(p.Path)
 	if rerr != nil {
 		return proto.FileEditResult{}, rerr
 	}
 	unlock := lockEditPath(real)
 	defer unlock()
-	root, rel, rerr := openTransferRoot(real)
+	if testHookBeforeEditOpen != nil {
+		testHookBeforeEditOpen()
+	}
+	// Without --file-root the root is the file's own directory, opened
+	// without following links, so no directory above it can be swapped for
+	// a link after the checks above.
+	root, rel, rerr := openTransferParent(real)
 	if rerr != nil {
 		return proto.FileEditResult{}, rerr
 	}
 	defer root.Close()
 
-	// The path was fully resolved above, so a symlink at the final name now
-	// was put there since; O_NOFOLLOW refuses it rather than following it.
-	f, err := root.OpenFile(rel, os.O_RDONLY|oNoFollow|oNonBlock, 0)
+	f, info, err := openEditFile(root, rel, os.O_RDONLY)
 	if err != nil {
+		var re *RPCError
+		if errors.As(err, &re) {
+			return proto.FileEditResult{}, re
+		}
 		if errors.Is(err, fs.ErrNotExist) {
 			return proto.FileEditResult{}, &RPCError{Code: "not_found", Message: "the file does not exist (create it by giving its full content with create)"}
 		}
 		return proto.FileEditResult{}, &RPCError{Code: "open_failed", Message: err.Error()}
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return proto.FileEditResult{}, &RPCError{Code: "stat_failed", Message: err.Error()}
-	}
 	if !info.Mode().IsRegular() {
 		return proto.FileEditResult{}, &RPCError{Code: "not_regular", Message: "only regular files can be edited"}
 	}
@@ -342,7 +416,13 @@ func (m *fileManager) editCreate(p proto.FileEditPayload) (proto.FileEditResult,
 	}
 	unlock := lockEditPath(real)
 	defer unlock()
-	root, rel, rerr := openTransferRoot(real)
+	if testHookBeforeEditOpen != nil {
+		testHookBeforeEditOpen()
+	}
+	// As in editExisting: the new file's own directory, opened without
+	// following links. The temp file is created there exclusively and
+	// hard-linked into place, and neither follows a link at its name.
+	root, rel, rerr := openTransferParent(real)
 	if rerr != nil {
 		return proto.FileEditResult{}, rerr
 	}
@@ -521,8 +601,12 @@ func cannotReplace(reason string) *RPCError {
 // for an in-place write, so an agent that dies mid-write still leaves a
 // version to restore.
 func installInPlace(root *os.Root, rel string, origInfo os.FileInfo, before, data []byte, sum string) *RPCError {
-	w, err := root.OpenFile(rel, os.O_RDWR|oNoFollow|oNonBlock, 0)
+	w, _, err := openEditFile(root, rel, os.O_RDWR)
 	if err != nil {
+		var re *RPCError
+		if errors.As(err, &re) {
+			return re
+		}
 		if errors.Is(err, fs.ErrPermission) {
 			return &RPCError{Code: "permission_denied", Message: fmt.Sprintf("the agent may not write this file (%v); nothing was changed", err)}
 		}
