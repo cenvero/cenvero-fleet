@@ -7,6 +7,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -441,5 +443,235 @@ func TestFileManagerFinalizeReplacesFinalSymlinkEntry(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(dest); string(got) != "uploaded" {
 		t.Fatalf("uploaded content mismatch: %q", got)
+	}
+}
+
+// listAllPages reads a directory page by page with file.list's Limit.
+func listAllPages(t *testing.T, m FileManager, dir string, limit int, hidden bool) ([]proto.FileEntry, int) {
+	t.Helper()
+	var all []proto.FileEntry
+	cursor := ""
+	pages := 0
+	for {
+		res, err := m.List(context.Background(), proto.FileListPayload{Path: dir, Limit: limit, Cursor: cursor, ShowHidden: hidden})
+		if err != nil {
+			t.Fatalf("page %d: %v", pages, err)
+		}
+		pages++
+		if len(res.Entries) > limit {
+			t.Fatalf("page %d has %d entries, over the limit %d", pages, len(res.Entries), limit)
+		}
+		all = append(all, res.Entries...)
+		if !res.More {
+			if res.Cursor != "" {
+				t.Fatalf("last page carries a cursor %q", res.Cursor)
+			}
+			return all, pages
+		}
+		if res.Cursor == "" || pages > 1000 {
+			t.Fatalf("page %d: More without a usable cursor (%q)", pages, res.Cursor)
+		}
+		cursor = res.Cursor
+	}
+}
+
+// FND-0146: a paged file.list returns every entry exactly once, in name
+// order, at most Limit per page; hidden entries stay hidden.
+func TestListPagesThroughALargeDirectory(t *testing.T) {
+	dir := t.TempDir()
+	const n = 2345
+	for i := range n {
+		name := fmt.Sprintf("f%05d", (i*7919)%n) // created out of order
+		if i%10 == 0 {
+			name = "." + name
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(dir, "zdir"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m := NewFileManager()
+	for _, hidden := range []bool{false, true} {
+		got, pages := listAllPages(t, m, dir, 1000, hidden)
+		whole, err := m.List(context.Background(), proto.FileListPayload{Path: dir, ShowHidden: hidden})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != len(whole.Entries) || pages != (len(whole.Entries)+999)/1000 {
+			t.Fatalf("hidden=%v: %d entries in %d pages, whole listing has %d", hidden, len(got), pages, len(whole.Entries))
+		}
+		seen := map[string]bool{}
+		for i, e := range got {
+			if seen[e.Name] || (i > 0 && got[i-1].Name >= e.Name) {
+				t.Fatalf("hidden=%v: entry %d %q repeated or out of order", hidden, i, e.Name)
+			}
+			seen[e.Name] = true
+			if !hidden && strings.HasPrefix(e.Name, ".") {
+				t.Fatalf("hidden entry %q listed", e.Name)
+			}
+			if e.Path != filepath.Join(whole.Path, e.Name) || (e.Name == "zdir") != e.IsDir {
+				t.Fatalf("entry %+v", e)
+			}
+		}
+	}
+	if _, err := m.List(context.Background(), proto.FileListPayload{Path: dir, Limit: 10, Cursor: "!!"}); rpcCode(err) != "invalid_cursor" {
+		t.Fatalf("bad cursor: err = %v", err)
+	}
+}
+
+// FND-0146: a page stops early when its entries would not fit in the reply
+// budget (measured as encoded JSON, where < takes six bytes), and a whole
+// listing that does not fit fails at once instead of building an envelope the
+// codec refuses.
+func TestListStaysInsideTheReplyBudget(t *testing.T) {
+	dir := t.TempDir()
+	name := strings.Repeat("<", 200)
+	for i := range 40 {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%s%02d", name, i)), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saved := maxListReplyBytes
+	maxListReplyBytes = 20 * 6 * 220 // about 20 escaped names, not 40
+	t.Cleanup(func() { maxListReplyBytes = saved })
+	m := NewFileManager()
+	res, err := m.List(context.Background(), proto.FileListPayload{Path: dir, Limit: 1000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.More || len(res.Entries) == 0 || len(res.Entries) >= 20 {
+		t.Fatalf("budgeted page: %d entries, more=%v", len(res.Entries), res.More)
+	}
+	encoded, err := json.Marshal(res.Entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(encoded) > maxListReplyBytes {
+		t.Fatalf("page encodes to %d bytes, over the %d budget", len(encoded), maxListReplyBytes)
+	}
+	got, _ := listAllPages(t, m, dir, 1000, false)
+	if len(got) != 40 {
+		t.Fatalf("pages gave %d entries, want 40", len(got))
+	}
+	// Unpaged, the same directory is still listed whole while it can fit in
+	// an envelope, and refused at once when it cannot.
+	if res, err := m.List(context.Background(), proto.FileListPayload{Path: dir}); err != nil || len(res.Entries) != 40 {
+		t.Fatalf("whole listing: %d entries, err = %v", len(res.Entries), err)
+	}
+	savedWhole := maxListWholeBytes
+	maxListWholeBytes = 20 * 6 * 220
+	t.Cleanup(func() { maxListWholeBytes = savedWhole })
+	if _, err := m.List(context.Background(), proto.FileListPayload{Path: dir}); rpcCode(err) != "list_too_large" {
+		t.Fatalf("whole listing that cannot fit: err = %v, want list_too_large", err)
+	}
+}
+
+// listEntryMinCost never exceeds what an entry really encodes to (plus its
+// comma), so an unpaged listing is refused only when it truly cannot fit.
+func TestListEntryMinCostIsALowerBound(t *testing.T) {
+	for _, fe := range []proto.FileEntry{
+		{},
+		{Name: "a", Path: "/a"},
+		{Name: "<&>\"\n", Path: "/d/<&>\"\n", Type: proto.FileEntryTypeRegular, Size: 1 << 40, Mode: 0o755, IsDir: true, IsSymlink: true},
+		withRawNames(proto.FileEntry{Name: "caf\xe9", Path: "/d/caf\xe9"}),
+	} {
+		data, err := json.Marshal(fe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lower := listEntryMinCost(fe.Name, fe.Path); lower > len(data)+1 {
+			t.Fatalf("lower bound %d over the real %d (+1) for %s", lower, len(data), data)
+		}
+	}
+	if data, _ := json.Marshal(proto.FileEntry{}); len(data)+1 != listEntryMinBytes {
+		t.Fatalf("an empty entry encodes to %d bytes, listEntryMinBytes is %d", len(data), listEntryMinBytes)
+	}
+}
+
+// Follow-up of FND-0673: file.list and file.stat keep to --file-root, refuse
+// the pseudo filesystems, and do not follow a link out of the root.
+func TestListAndStatAreConfined(t *testing.T) {
+	resolvedTempDir := func() string {
+		dir, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	root := resolvedTempDir()
+	outside := resolvedTempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret"), []byte("s"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "out")); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "secret"), filepath.Join(root, "secret-link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetAllowedFileRoots([]string{root}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = SetAllowedFileRoots(nil) })
+	m := NewFileManager()
+	ctx := context.Background()
+	for _, p := range []string{outside, filepath.Join(root, "out"), filepath.Join(root, "out", "secret"), filepath.Join(root, "secret-link"), "/dev", "/etc"} {
+		if _, err := m.List(ctx, proto.FileListPayload{Path: p}); rpcCode(err) != "invalid_path" {
+			t.Fatalf("list %s: err = %v, want invalid_path", p, err)
+		}
+		if _, err := m.List(ctx, proto.FileListPayload{Path: p, Limit: 10}); rpcCode(err) != "invalid_path" {
+			t.Fatalf("paged list %s: err = %v, want invalid_path", p, err)
+		}
+		if _, err := m.Stat(ctx, proto.FileStatPayload{Path: p}); rpcCode(err) != "invalid_path" {
+			t.Fatalf("stat %s: err = %v, want invalid_path", p, err)
+		}
+	}
+	// Inside the root a link is listed as a link and never followed.
+	res, err := m.List(ctx, proto.FileListPayload{Path: root})
+	if err != nil || len(res.Entries) != 2 {
+		t.Fatalf("list root = %+v, %v", res, err)
+	}
+	for _, e := range res.Entries {
+		if !e.IsSymlink || e.Type != proto.FileEntryTypeSymlink || e.IsDir {
+			t.Fatalf("link entry %+v", e)
+		}
+	}
+}
+
+// FND-0232: a name or path that is not UTF-8 is carried byte for byte beside
+// the JSON string, which can only hold it as U+FFFD.
+func TestEntriesCarryNamesThatAreNotUTF8(t *testing.T) {
+	fe := withRawNames(proto.FileEntry{Name: "caf\xe9.txt", Path: "/d/caf\xe9.txt"})
+	data, err := json.Marshal(fe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back proto.FileEntry
+	if err := json.Unmarshal(data, &back); err != nil {
+		t.Fatal(err)
+	}
+	if back.Name == "caf\xe9.txt" || back.RawName() != "caf\xe9.txt" || back.RawPath() != "/d/caf\xe9.txt" {
+		t.Fatalf("decoded %+v (raw %q %q)", back, back.RawName(), back.RawPath())
+	}
+	if plain := withRawNames(proto.FileEntry{Name: "café", Path: "/d/café"}); plain.NameB64 != nil || plain.PathB64 != nil {
+		t.Fatalf("a UTF-8 name got raw copies: %+v", plain)
+	}
+
+	// On disk, where the filesystem allows such a name.
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "caf\xe9.txt"), nil, 0o600); err != nil {
+		t.Skipf("this filesystem refuses a name that is not UTF-8: %v", err)
+	}
+	m := NewFileManager()
+	for _, limit := range []int{0, 10} {
+		res, err := m.List(context.Background(), proto.FileListPayload{Path: dir, Limit: limit})
+		if err != nil || len(res.Entries) != 1 {
+			t.Fatalf("list = %+v, %v", res, err)
+		}
+		if e := res.Entries[0]; string(e.NameB64) != "caf\xe9.txt" || string(e.PathB64) != filepath.Join(res.Path, "caf\xe9.txt") {
+			t.Fatalf("entry %+v", e)
+		}
 	}
 }

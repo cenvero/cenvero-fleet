@@ -39,6 +39,11 @@ const (
 	FileEntryTypeOther     = "other"
 )
 
+// CapabilityFileModeSet is advertised by agents that honour ModeSet on
+// file.open_write, file.finalize and file.put: with it, a Mode of 0 means
+// permissions 0000 rather than "not given".
+const CapabilityFileModeSet = "file.mode_set"
+
 // FileEntry describes a single directory entry on a managed node.
 type FileEntry struct {
 	Name      string    `json:"name"`
@@ -49,6 +54,30 @@ type FileEntry struct {
 	IsDir     bool      `json:"is_dir"`
 	IsSymlink bool      `json:"is_symlink,omitempty"`
 	ModTime   time.Time `json:"mod_time"`
+	// NameB64 and PathB64 carry Name and Path byte for byte (base64 in JSON)
+	// when they are not valid UTF-8. A JSON string cannot hold such bytes:
+	// each one arrives in Name and Path as U+FFFD, which names a different
+	// file (or none). Agents that predate these fields omit them.
+	NameB64 []byte `json:"name_b64,omitempty"`
+	PathB64 []byte `json:"path_b64,omitempty"`
+}
+
+// RawName returns the entry's name as it is on disk: NameB64 when it is set,
+// otherwise Name.
+func (e FileEntry) RawName() string {
+	if len(e.NameB64) > 0 {
+		return string(e.NameB64)
+	}
+	return e.Name
+}
+
+// RawPath returns the entry's path as it is on disk: PathB64 when it is set,
+// otherwise Path.
+func (e FileEntry) RawPath() string {
+	if len(e.PathB64) > 0 {
+		return string(e.PathB64)
+	}
+	return e.Path
 }
 
 // --- listing / stat ---
@@ -56,12 +85,27 @@ type FileEntry struct {
 type FileListPayload struct {
 	Path       string `json:"path"`
 	ShowHidden bool   `json:"show_hidden,omitempty"`
+	// Limit, when set, asks for one page of at most Limit entries (the agent
+	// may return fewer, to keep the reply inside MaxEnvelopeSize) in byte
+	// order of their names, starting after Cursor. Without it the agent lists
+	// the whole directory or, if that does not fit in one reply, fails with
+	// list_too_large. Agents that predate paging ignore both fields and list
+	// everything.
+	Limit int `json:"limit,omitempty"`
+	// Cursor is the Cursor of the previous page; empty for the first.
+	Cursor string `json:"cursor,omitempty"`
 }
 
 type FileListResult struct {
 	Path            string      `json:"path"`
 	Entries         []FileEntry `json:"entries"`
 	CaseInsensitive *bool       `json:"case_insensitive,omitempty"`
+	// More is set on a page (see FileListPayload.Limit) that does not reach
+	// the end of the directory; ask again with Cursor for the rest. Entries
+	// created or removed between pages may be missed or seen once more, as
+	// with any listing of a changing directory.
+	More   bool   `json:"more,omitempty"`
+	Cursor string `json:"cursor,omitempty"`
 }
 
 type FileStatPayload struct {
@@ -120,6 +164,10 @@ type FileOpenWritePayload struct {
 	TotalSize  int64  `json:"total_size"`
 	Mode       uint32 `json:"mode,omitempty"` // final mode; default 0o644
 	TransferID string `json:"transfer_id"`    // ties the temp file across channels
+	// ModeSet says that Mode was given, so that a Mode of 0 installs the file
+	// with permissions 0000 instead of the default. Without it 0 means "not
+	// given". Only agents advertising CapabilityFileModeSet honour it.
+	ModeSet bool `json:"mode_set,omitempty"`
 }
 
 type FileOpenWriteResult struct {
@@ -162,6 +210,7 @@ type FileFinalizePayload struct {
 	TransferID  string `json:"transfer_id"`
 	Path        string `json:"path"`
 	Mode        uint32 `json:"mode,omitempty"`
+	ModeSet     bool   `json:"mode_set,omitempty"` // see FileOpenWritePayload.ModeSet
 	WholeSHA256 string `json:"whole_sha256"`
 	TotalSize   int64  `json:"total_size"`
 	// ChunkDigest is ChunkListDigest over the transfer's ordered chunk plan.
@@ -240,10 +289,11 @@ type FileOpResult struct {
 // open_write/write/finalize, in one round trip instead of three. The result is
 // a FileFinalizeResult.
 type FilePutPayload struct {
-	Path   string `json:"path"`
-	Mode   uint32 `json:"mode,omitempty"` // final mode; default 0o644
-	Data   []byte `json:"data,omitempty"` // empty when the bytes travel as a binary frame
-	SHA256 string `json:"sha256"`         // required: SHA-256 of Data
+	Path    string `json:"path"`
+	Mode    uint32 `json:"mode,omitempty"`     // final mode; default 0o644
+	ModeSet bool   `json:"mode_set,omitempty"` // see FileOpenWritePayload.ModeSet
+	Data    []byte `json:"data,omitempty"`     // empty when the bytes travel as a binary frame
+	SHA256  string `json:"sha256"`             // required: SHA-256 of Data
 }
 
 // TakeBinary/PutBinary let the file ride as a binary frame attachment.

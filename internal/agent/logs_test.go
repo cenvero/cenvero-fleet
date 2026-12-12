@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cenvero/fleet/internal/logtail"
 	"github.com/cenvero/fleet/pkg/proto"
 )
 
@@ -34,6 +36,42 @@ func legacyRead(t *testing.T, path, search string, tail int) ([]proto.LogLine, b
 		t.Fatal(err)
 	}
 	return lines, truncated
+}
+
+// scanLogStream is the original forward scan of log.read, kept as the oracle
+// for the offset-based reader. It returns the last tailLines lines matching
+// search.
+func scanLogStream(file *os.File, search string, tailLines int) ([]proto.LogLine, bool, error) {
+	search = strings.ToLower(strings.TrimSpace(search))
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 0, 64*1024), logtail.MaxLineBytes)
+
+	ring := make([]proto.LogLine, tailLines)
+	matched := 0
+	lineNumber := 0
+	for scanner.Scan() {
+		lineNumber++
+		line := scanner.Text()
+		if search != "" && !strings.Contains(strings.ToLower(line), search) {
+			continue
+		}
+		ring[matched%tailLines] = proto.LogLine{Number: lineNumber, Text: line}
+		matched++
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, false, err
+	}
+
+	n := min(matched, tailLines)
+	out := make([]proto.LogLine, n)
+	start := 0
+	if matched > tailLines {
+		start = matched % tailLines
+	}
+	for i := range n {
+		out[i] = ring[(start+i)%tailLines]
+	}
+	return out, matched > tailLines, nil
 }
 
 func readLog(t *testing.T, payload proto.LogReadPayload) proto.LogReadResult {
@@ -329,11 +367,138 @@ func TestLogReadLongLineErrorsLikeBefore(t *testing.T) {
 	}
 }
 
-func TestLogReadNonRegularFileUsesStreamScan(t *testing.T) {
+func TestLogReadRefusesNonRegularFiles(t *testing.T) {
 	dir := t.TempDir()
-	// A directory cannot be read: same error path as before.
+	// A directory has no log to read; it is refused before it is opened.
 	_, err := defaultLogReader().Read(context.Background(), proto.LogReadPayload{Path: dir})
-	if rpcErr, ok := err.(*RPCError); !ok || rpcErr.Code != "log_read_failed" {
-		t.Fatalf("directory read err = %v", err)
+	if rpcErr, ok := err.(*RPCError); !ok || rpcErr.Code != "not_regular" {
+		t.Fatalf("directory read err = %v, want not_regular", err)
+	}
+}
+
+// FND-0190: boundedTail, which reads a large log window by window, gives
+// exactly what logtail.Tail gives (lines, numbers, Truncated, end position)
+// whenever the reply fits, for windows far smaller than the file.
+func TestBoundedTailMatchesTail(t *testing.T) {
+	saved := logTailWindow
+	t.Cleanup(func() { logTailWindow = saved })
+	dir := t.TempDir()
+	rng := rand.New(rand.NewPCG(3, 4))
+	words := []string{"INFO ok", "ERROR boom", "error again", "", "\r", "x\xff", "GET /a 200", "warn"}
+	for iter := 0; iter < 40; iter++ {
+		var b strings.Builder
+		for n := rng.IntN(800); n > 0; n-- {
+			b.WriteString(words[rng.IntN(len(words))])
+			b.WriteString(strings.Repeat("y", rng.IntN(60)))
+			b.WriteString("\n")
+		}
+		if rng.IntN(3) == 0 {
+			b.WriteString("unterminated")
+		}
+		path := filepath.Join(dir, fmt.Sprintf("app-%d.log", iter))
+		writeLog(t, path, b.String())
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		size := mustStat(t, path).Size()
+		for _, window := range []int64{100, 333, 4096, 1 << 20} {
+			logTailWindow = window
+			for _, n := range []int{0, 1, 7, 200, 5000} {
+				for _, search := range []string{"", "error", "200", "zzz"} {
+					m := logtail.NewMatcher(search)
+					want, werr := logtail.Tail(f, size, n, m)
+					got, gerr := boundedTail(f, size, n, m)
+					if werr != nil || gerr != nil {
+						t.Fatalf("errors: tail %v, bounded %v", werr, gerr)
+					}
+					if len(want.Lines) == 0 {
+						want.Lines = []logtail.Line{}
+					}
+					if !reflect.DeepEqual(got, want) {
+						t.Fatalf("iter %d window %d n %d search %q:\n got %+v\nwant %+v", iter, window, n, search, got, want)
+					}
+				}
+			}
+		}
+		_ = f.Close()
+	}
+}
+
+// FND-0190: a tail whose lines would encode past the reply budget returns its
+// newest lines that fit, marked Truncated, instead of an envelope the codec
+// refuses (response_too_large). Lines of '<' escape to six bytes each.
+func TestLogTailStaysInsideTheReplyBudget(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.log")
+	var b strings.Builder
+	const n = 400
+	for i := 1; i <= n; i++ {
+		fmt.Fprintf(&b, "%06d %s\n", i, strings.Repeat("<", 4000))
+	}
+	writeLog(t, path, b.String())
+	saved := logTailWindow
+	logTailWindow = 256 << 10 // several windows over this 1.6 MB log
+	t.Cleanup(func() { logTailWindow = saved })
+	res := readLog(t, proto.LogReadPayload{Path: path, TailLines: maxLogTailLines})
+	encoded, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(encoded) > maxLogReplyBytes+4096 {
+		t.Fatalf("reply encodes to %d bytes, over the %d budget", len(encoded), maxLogReplyBytes)
+	}
+	if !res.Truncated || len(res.Lines) == 0 || len(res.Lines) == n {
+		t.Fatalf("got %d of %d lines, truncated %v", len(res.Lines), n, res.Truncated)
+	}
+	last := res.Lines[len(res.Lines)-1]
+	if last.Number != n || !strings.HasPrefix(last.Text, fmt.Sprintf("%06d ", n)) {
+		t.Fatalf("newest line = %d:%.10q, want line %d", last.Number, last.Text, n)
+	}
+	for i, l := range res.Lines {
+		if want := n - len(res.Lines) + 1 + i; l.Number != want || !strings.HasPrefix(l.Text, fmt.Sprintf("%06d ", want)) {
+			t.Fatalf("line %d = %d:%.10q, want line %d", i, l.Number, l.Text, want)
+		}
+	}
+	if res.Cursor == nil || res.Cursor.Line != n || res.Cursor.Offset != int64(b.Len()) {
+		t.Fatalf("cursor = %+v", res.Cursor)
+	}
+}
+
+// FND-0190: a follow page is bounded by its encoded size too, and the next
+// page carries on from the first line left out.
+func TestLogCursorPageStaysInsideTheReplyBudget(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.log")
+	writeLog(t, path, "start\n")
+	cur := readLog(t, proto.LogReadPayload{Path: path}).Cursor
+	var b strings.Builder
+	const n = 1000
+	for i := 1; i <= n; i++ {
+		fmt.Fprintf(&b, "%06d %s\n", i, strings.Repeat("&", 4000))
+	}
+	appendLog(t, path, b.String())
+	seen, pages := 0, 0
+	for {
+		res := readLog(t, proto.LogReadPayload{Path: path, Cursor: cur})
+		pages++
+		encoded, err := json.Marshal(res)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(encoded) > maxLogReplyBytes+4096 {
+			t.Fatalf("page %d encodes to %d bytes, over the %d budget", pages, len(encoded), maxLogReplyBytes)
+		}
+		for _, l := range res.Lines {
+			seen++
+			if l.Number != seen+1 || !strings.HasPrefix(l.Text, fmt.Sprintf("%06d ", seen)) {
+				t.Fatalf("line %d = %d:%.10q", seen, l.Number, l.Text)
+			}
+		}
+		cur = res.Cursor
+		if !res.More {
+			break
+		}
+	}
+	if seen != n || pages < 2 {
+		t.Fatalf("read %d lines in %d pages, want %d over several", seen, pages, n)
 	}
 }

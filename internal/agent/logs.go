@@ -4,7 +4,7 @@
 package agent
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -12,16 +12,31 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/cenvero/fleet/internal/logtail"
 	"github.com/cenvero/fleet/pkg/proto"
 )
 
-// maxLogTailLines caps how many log lines are buffered/returned for a single
-// read, bounding the agent's memory regardless of the requested tail or file
-// size.
+// maxLogTailLines caps how many log lines are returned for a single read.
+// Lines can be up to logtail.MaxLineBytes long, so the reply (and what the
+// agent holds to build it) is also bounded by maxLogReplyBytes of encoded
+// text; a tail that does not fit returns its newest lines and Truncated.
 const maxLogTailLines = 100_000
+
+// maxLogReplyBytes bounds the encoded lines of one log.read reply, well inside
+// proto.MaxEnvelopeSize. It is measured as JSON writes the text (control
+// bytes, <, > and & take six bytes each), not as the raw bytes.
+const maxLogReplyBytes = 8 << 20
+
+// logLineOverhead is the JSON around one line's text: {"number":N,"text":""},
+const logLineOverhead = 40
+
+// logTailWindow is how much of a large log one logtail.Tail call reads. The
+// tail is gathered window by window from the end, so the agent never holds
+// more than one window's matches beyond the reply budget. It must exceed
+// logtail.MaxLineBytes so that a window always holds a whole line; a variable
+// for tests.
+var logTailWindow int64 = 4 << 20
 
 // A cursor read (follow polling) is paged so that a burst of appended lines can
 // neither build an oversized response envelope nor hold the RPC channel for
@@ -87,7 +102,18 @@ func (fileLogReader) Read(_ context.Context, payload proto.LogReadPayload) (prot
 		}
 	}
 
-	file, err := os.Open(realPath)
+	// Only regular files are read. A FIFO would hold this RPC channel: a
+	// plain open waits until something opens it for writing, and a read waits
+	// for a writer that may never close it, taking away the data it sends. A
+	// device or directory has no log to tail either. The stat never blocks;
+	// the open does not block (O_NONBLOCK, which a regular file ignores), and
+	// the descriptor is checked again in case the path changed in between.
+	if named, err := os.Stat(realPath); err != nil {
+		return proto.LogReadResult{}, &RPCError{Code: "log_open_failed", Message: err.Error()}
+	} else if !named.Mode().IsRegular() {
+		return proto.LogReadResult{}, logNotRegular(payload.Path)
+	}
+	file, err := os.OpenFile(realPath, os.O_RDONLY|oNonBlock, 0)
 	if err != nil {
 		return proto.LogReadResult{}, &RPCError{
 			Code:    "log_open_failed",
@@ -107,13 +133,7 @@ func (fileLogReader) Read(_ context.Context, payload proto.LogReadPayload) (prot
 		return proto.LogReadResult{}, logReadFailed(err)
 	}
 	if !info.Mode().IsRegular() {
-		// Pipes, character devices, directories: no size to seek from, so keep
-		// the original streaming scan (and its exact errors). No cursor.
-		lines, truncated, err := scanLogStream(file, payload.Search, tailLines)
-		if err != nil {
-			return proto.LogReadResult{}, logReadFailed(err)
-		}
-		return proto.LogReadResult{Path: payload.Path, Lines: lines, Truncated: truncated}, nil
+		return proto.LogReadResult{}, logNotRegular(payload.Path)
 	}
 
 	matcher := logtail.NewMatcher(payload.Search)
@@ -150,13 +170,23 @@ func readLogFile(file *os.File, info os.FileInfo, payload proto.LogReadPayload, 
 			from, reset = logtail.Position{}, true
 		}
 		if ok || reset {
-			next, err := logtail.Forward(file, from, size, matcher, logtail.ForwardLimits{
+			limits := logtail.ForwardLimits{
 				MaxLines: maxLogTailLines,
 				MaxBytes: maxLogFollowBytes,
 				MaxScan:  maxLogFollowScan,
-			})
+			}
+			next, err := logtail.Forward(file, from, size, matcher, limits)
 			if err != nil {
 				return proto.LogReadResult{}, err
+			}
+			// MaxBytes counts raw bytes; escaped, a page can grow sixfold.
+			// Stop the page before the first line over the reply budget, so
+			// the cursor resumes there.
+			if fit := fitLogLines(next.Lines); fit < len(next.Lines) {
+				limits.MaxLines = fit
+				if next, err = logtail.Forward(file, from, size, matcher, limits); err != nil {
+					return proto.LogReadResult{}, err
+				}
 			}
 			return proto.LogReadResult{
 				Path:   payload.Path,
@@ -170,7 +200,7 @@ func readLogFile(file *os.File, info os.FileInfo, payload proto.LogReadPayload, 
 		reset = true
 	}
 
-	tail, err := logtail.Tail(file, size, tailLines, matcher)
+	tail, err := boundedTail(file, size, tailLines, matcher)
 	if err != nil {
 		return proto.LogReadResult{}, err
 	}
@@ -185,6 +215,131 @@ func readLogFile(file *os.File, info os.FileInfo, payload proto.LogReadPayload, 
 
 func logReadFailed(err error) *RPCError {
 	return &RPCError{Code: "log_read_failed", Message: err.Error()}
+}
+
+// logNotRegular refuses a log path that is not a regular file. It is not
+// log_open_failed, which a following controller retries.
+func logNotRegular(path string) *RPCError {
+	return &RPCError{Code: "not_regular", Message: path + " is not a regular file; only regular log files can be read"}
+}
+
+// fitLogLines returns how many of lines, from the first, fit in the reply
+// budget; at least one (a single line, under logtail.MaxLineBytes, always
+// does).
+func fitLogLines(lines []logtail.Line) int {
+	cost := 0
+	for i, line := range lines {
+		if cost += jsonStringCost(line.Text) + logLineOverhead; cost > maxLogReplyBytes {
+			return max(i, 1)
+		}
+	}
+	return len(lines)
+}
+
+// boundedTail is logtail.Tail (the same lines, numbers, Truncated and End)
+// with bounded memory and reply: the last n matching lines are gathered window
+// by window back from the end of the file, and once their encoded text would
+// pass maxLogReplyBytes the older ones are left out and Truncated is set.
+func boundedTail(r io.ReaderAt, size int64, n int, m *logtail.Matcher) (logtail.TailResult, error) {
+	type window struct {
+		start int64
+		lines []logtail.Line // newest first, numbered within the window
+		total int            // lines in the window
+	}
+	var (
+		windows   []window
+		newest    logtail.TailResult // the Tail of the window at the end of the file
+		end       = size
+		need      = max(n, 0)
+		cost      int
+		truncated bool
+	)
+	for end > 0 {
+		start, err := logWindowStart(r, end)
+		if err != nil {
+			return logtail.TailResult{}, err
+		}
+		res, err := logtail.Tail(io.NewSectionReader(r, start, end-start), end-start, need, m)
+		if err != nil {
+			return logtail.TailResult{}, err
+		}
+		if len(windows) == 0 {
+			newest = res
+		}
+		w := window{start: start, total: res.TotalLines}
+		full := false
+		for i := len(res.Lines) - 1; i >= 0; i-- {
+			c := jsonStringCost(res.Lines[i].Text) + logLineOverhead
+			if cost+c > maxLogReplyBytes {
+				full = true
+				break
+			}
+			cost += c
+			w.lines = append(w.lines, res.Lines[i])
+		}
+		windows = append(windows, w)
+		need -= len(w.lines)
+		end = start
+		// Once n lines are in, a window is read only to find one more match,
+		// which settles Truncated (Tail with n = 0 keeps nothing).
+		if full || res.Truncated {
+			truncated = true
+			break
+		}
+	}
+	// The windows lie end to end back from the end of the file, each but the
+	// newest ending just past a '\n', so the lines before a window are those
+	// before the oldest one plus the newline counts of the windows between.
+	base, err := logtail.CountLines(r, end)
+	if err != nil {
+		return logtail.TailResult{}, err
+	}
+	out := logtail.TailResult{Truncated: truncated, Lines: make([]logtail.Line, 0, max(n, 0)-need)}
+	for k := len(windows) - 1; k >= 0; k-- {
+		for i := len(windows[k].lines) - 1; i >= 0; i-- {
+			line := windows[k].lines[i]
+			line.Number += base
+			out.Lines = append(out.Lines, line)
+		}
+		if k > 0 {
+			base += windows[k].total
+		}
+	}
+	if len(windows) > 0 {
+		out.TotalLines = base + newest.TotalLines
+		out.End = logtail.Position{Offset: windows[0].start + newest.End.Offset, Lines: base + newest.End.Lines}
+	}
+	return out, nil
+}
+
+// logWindowStart returns where the window of the log that ends at end (the
+// file's size, or a line start) begins: at the first line that starts within
+// logTailWindow bytes of end, or at 0. A line longer than the window is longer
+// than logtail.MaxLineBytes, which Tail would refuse too.
+func logWindowStart(r io.ReaderAt, end int64) (int64, error) {
+	from := end - logTailWindow
+	if from <= 0 {
+		return 0, nil
+	}
+	buf := make([]byte, 64<<10)
+	for off := from - 1; off < end; {
+		k := min(int64(len(buf)), end-off)
+		got, err := r.ReadAt(buf[:k], off)
+		if i := bytes.IndexByte(buf[:got], '\n'); i >= 0 {
+			if start := off + int64(i) + 1; start < end {
+				return start, nil
+			}
+			return 0, logtail.ErrLineTooLong
+		}
+		if int64(got) < k {
+			if err == nil || errors.Is(err, io.EOF) {
+				err = io.ErrUnexpectedEOF // the file shrank under us
+			}
+			return 0, err
+		}
+		off += k
+	}
+	return 0, logtail.ErrLineTooLong
 }
 
 // toProtoLines converts to the wire type, always returning a non-nil slice so
@@ -239,41 +394,4 @@ func logCursorSum(file *os.File, offset int64) (string, bool, error) {
 	_, _ = h.Write(buf)
 	atBoundary := len(buf) == 0 || buf[len(buf)-1] == '\n'
 	return hex.EncodeToString(h.Sum(nil)), atBoundary, nil
-}
-
-// scanLogStream is the original forward scan, kept for files that cannot be
-// read by offset. It returns the last tailLines lines matching search.
-func scanLogStream(file *os.File, search string, tailLines int) ([]proto.LogLine, bool, error) {
-	search = strings.ToLower(strings.TrimSpace(search))
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 0, 64*1024), logtail.MaxLineBytes)
-
-	// Bounded ring buffer: keep only the last tailLines matching lines so that
-	// reading a multi-gigabyte log cannot balloon the agent's memory.
-	ring := make([]proto.LogLine, tailLines)
-	matched := 0
-	lineNumber := 0
-	for scanner.Scan() {
-		lineNumber++
-		line := scanner.Text()
-		if search != "" && !strings.Contains(strings.ToLower(line), search) {
-			continue
-		}
-		ring[matched%tailLines] = proto.LogLine{Number: lineNumber, Text: line}
-		matched++
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, false, err
-	}
-
-	n := min(matched, tailLines)
-	out := make([]proto.LogLine, n)
-	start := 0
-	if matched > tailLines {
-		start = matched % tailLines
-	}
-	for i := range n {
-		out[i] = ring[(start+i)%tailLines]
-	}
-	return out, matched > tailLines, nil
 }

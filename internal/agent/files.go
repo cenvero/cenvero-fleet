@@ -4,9 +4,11 @@
 package agent
 
 import (
+	"container/heap"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -18,8 +20,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cenvero/fleet/pkg/proto"
 )
@@ -61,6 +65,7 @@ func fileCapabilities() []string {
 		proto.CapabilityFileCopy,
 		proto.CapabilityFileTree,
 		proto.CapabilityFileEdit,
+		proto.CapabilityFileModeSet,
 	}
 }
 
@@ -95,6 +100,9 @@ type activeUpload struct {
 	// claimed the upload; open_write and a second finalize then answer
 	// transfer_busy until it has finished.
 	finalizing bool
+	// lastUsed is when the upload was last opened, written or probed (Unix
+	// nanoseconds); an upload idle for uploadIdleTTL is evicted.
+	lastUsed atomic.Int64
 
 	// records remembers every verified chunk (offset -> length/checksum) so
 	// finalize can check the assembled file against the controller's chunk
@@ -251,6 +259,67 @@ func (au *activeUpload) sortedRecords(limit int) []proto.FileRangeChecksum {
 type fileManager struct {
 	mu     sync.Mutex
 	active map[string]*activeUpload
+	// now is the clock (time.Now when nil); tests move it.
+	now func() time.Time
+	// sweep, while uploads are open, runs evictIdleUploads.
+	sweep *time.Timer
+}
+
+func (m *fileManager) clock() time.Time {
+	if m.now != nil {
+		return m.now()
+	}
+	return time.Now()
+}
+
+// uploadIdleTTL is how long an upload may go without an open_write, write or
+// probe before the agent forgets it. A controller that is killed, loses its
+// connection for good or gives up on a transfer sends no abort, and each
+// upload it leaves behind holds its temp file and directory open. An evicted
+// upload's temp file stays where it is, as after an agent restart: open_write
+// for the same transfer resumes it (where its owner can be checked), and the
+// stale-temp sweep removes it once it is a day old. A variable for tests.
+var uploadIdleTTL = time.Hour
+
+// touch records that the upload is in use.
+func (au *activeUpload) touch(now time.Time) { au.lastUsed.Store(now.UnixNano()) }
+
+// scheduleSweepLocked arms the idle sweep while any upload is open. Called
+// with m.mu held.
+func (m *fileManager) scheduleSweepLocked() {
+	if m.sweep == nil && len(m.active) > 0 {
+		m.sweep = time.AfterFunc(max(uploadIdleTTL/4, time.Millisecond), m.evictIdleUploads)
+	}
+}
+
+// evictIdleUploads forgets every upload idle for longer than uploadIdleTTL
+// and closes its descriptors. Uploads being finalized are left alone. The
+// descriptors are closed after m.mu is released, each under its upload's own
+// lock, so a write still running on one finishes first and a later one finds
+// the upload done.
+func (m *fileManager) evictIdleUploads() {
+	now := m.clock()
+	var idle []*activeUpload
+	m.mu.Lock()
+	m.sweep = nil
+	for id, au := range m.active {
+		if au.finalizing || now.Sub(time.Unix(0, au.lastUsed.Load())) < uploadIdleTTL {
+			continue
+		}
+		delete(m.active, id)
+		idle = append(idle, au)
+	}
+	m.scheduleSweepLocked()
+	m.mu.Unlock()
+	for _, au := range idle {
+		au.mu.Lock()
+		if !au.done {
+			au.done = true
+			_ = au.f.Close()
+			_ = au.root.Close()
+		}
+		au.mu.Unlock()
+	}
 }
 
 // The default file manager holds upload state (the `active` map) that must
@@ -963,24 +1032,27 @@ func maybeReapStalePartsRoot(root *os.Root, dirRel, keepName string, now time.Ti
 }
 
 func reapStalePartsRoot(root *os.Root, dirRel, keepName string, now time.Time) {
-	dir, err := root.Open(dirRel)
+	dir, _, err := openNonBlocking(root, dirRel, nil, true)
 	if err != nil {
 		return
 	}
-	entries, err := dir.ReadDir(-1)
+	var stale []string
+	err = readDirBatches(dir, func(entry fs.DirEntry) error {
+		name := entry.Name()
+		if entry.IsDir() || name == keepName || !strings.Contains(name, ".fleet-") || !strings.HasSuffix(name, ".part") {
+			return nil
+		}
+		if info, err := entry.Info(); err == nil && now.Sub(info.ModTime()) > stalePartMaxAge {
+			stale = append(stale, name)
+		}
+		return nil
+	})
 	_ = dir.Close()
 	if err != nil {
 		return
 	}
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || name == keepName || !strings.Contains(name, ".fleet-") || !strings.HasSuffix(name, ".part") {
-			continue
-		}
-		info, err := entry.Info()
-		if err == nil && now.Sub(info.ModTime()) > stalePartMaxAge {
-			_ = root.Remove(filepath.Join(dirRel, name))
-		}
+	for _, name := range stale {
+		_ = root.Remove(filepath.Join(dirRel, name))
 	}
 }
 
@@ -998,7 +1070,7 @@ func fileEntryType(mode os.FileMode) string {
 }
 
 func fileEntryFromInfo(name, path string, info os.FileInfo) proto.FileEntry {
-	return proto.FileEntry{
+	return withRawNames(proto.FileEntry{
 		Name:      name,
 		Path:      path,
 		Size:      info.Size(),
@@ -1007,6 +1079,185 @@ func fileEntryFromInfo(name, path string, info os.FileInfo) proto.FileEntry {
 		IsDir:     info.IsDir(),
 		IsSymlink: info.Mode()&os.ModeSymlink != 0,
 		ModTime:   info.ModTime().UTC(),
+	})
+}
+
+// withRawNames sets NameB64/PathB64 for a name or path that is not valid
+// UTF-8, which its JSON string cannot carry.
+func withRawNames(fe proto.FileEntry) proto.FileEntry {
+	if !utf8.ValidString(fe.Name) {
+		fe.NameB64 = []byte(fe.Name)
+	}
+	if !utf8.ValidString(fe.Path) {
+		fe.PathB64 = []byte(fe.Path)
+	}
+	return fe
+}
+
+var (
+	errNotRegular   = errors.New("not a regular file")
+	errNotDirectory = errors.New("not a directory")
+)
+
+// openNonBlocking opens rel beneath root for reading. A plain open of a FIFO
+// waits in open(2) until something opens it for writing, which would hold the
+// RPC channel serving the request; one that gets through reads (and takes
+// away) what the FIFO's writer sends. So the path is classified with a stat
+// first, which never blocks, and anything other than a regular file (or a
+// directory, with dir) is refused without being opened. The open itself then
+// uses O_NONBLOCK, which a regular file or directory ignores, and the
+// descriptor must still be of that kind and the very file the stat described,
+// so a FIFO, device or link swapped in between is refused too.
+//
+// named is that stat when the caller already has it: an lstat, or a stat
+// where a final symlink inside root is meant to be followed. When nil, rel is
+// lstat'ed here, and a symlink at it (which validateTransferPath leaves only
+// when it does not resolve) yields the error the open would have given.
+func openNonBlocking(root *os.Root, rel string, named os.FileInfo, dir bool) (*os.File, os.FileInfo, error) {
+	if named == nil {
+		var err error
+		if named, err = root.Lstat(rel); err != nil {
+			return nil, nil, err
+		}
+		if named.Mode()&os.ModeSymlink != 0 {
+			if _, err := root.Stat(rel); err != nil {
+				return nil, nil, err
+			}
+			return nil, nil, fmt.Errorf("%s became a symlink after it was checked", filepath.Join(root.Name(), rel))
+		}
+	}
+	if err := checkOpenKind(named, dir); err != nil {
+		return nil, nil, err
+	}
+	f, err := root.OpenFile(rel, os.O_RDONLY|oNonBlock, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := f.Stat()
+	if err == nil {
+		err = checkOpenKind(info, dir)
+	}
+	if err == nil && !sameInode(named, info) {
+		err = fmt.Errorf("%s changed while it was being opened", filepath.Join(root.Name(), rel))
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, err
+	}
+	return f, info, nil
+}
+
+func checkOpenKind(info os.FileInfo, dir bool) error {
+	switch {
+	case dir && !info.IsDir():
+		return errNotDirectory
+	case !dir && !info.Mode().IsRegular():
+		return errNotRegular
+	}
+	return nil
+}
+
+// openRPCError reports a failed openNonBlocking: not_regular for a path that
+// is not a regular file, code for anything else.
+func openRPCError(err error, code string) *RPCError {
+	if errors.Is(err, errNotRegular) {
+		return &RPCError{Code: "not_regular", Message: "not a regular file"}
+	}
+	return &RPCError{Code: code, Message: err.Error()}
+}
+
+// file.list bounds. The directory is read in batches and the reply budgeted
+// by its encoded size, so neither the agent's memory nor the reply grows with
+// the directory. Without FileListPayload.Limit the whole directory is listed,
+// or the list fails as soon as it certainly cannot fit in one envelope
+// (maxListWholeBytes): a controller that does not page takes a listing as
+// complete (sync deletes what it lacks), so it must never get part of one.
+const (
+	maxListPageEntries = 10_000
+	listEntryOverhead  = 192 // JSON field names, size, mode, type and timestamp
+	listReadBatch      = 1024
+)
+
+// maxListReplyBytes bounds the encoded entries of one file.list page, well
+// inside proto.MaxEnvelopeSize. A variable for tests.
+var maxListReplyBytes = 12 << 20
+
+// maxListWholeBytes is where an unpaged listing gives up: its entries'
+// smallest possible encoding (listEntryMinCost) passes the envelope limit, so
+// the reply could never be sent. Anything that might fit is still listed, as
+// before paging existed. A variable for tests.
+var maxListWholeBytes = proto.MaxEnvelopeSize
+
+// listEntryMinBytes is the smallest encoding of an entry apart from its name
+// and path: {"name":"","path":"","size":0,"mode":0,"is_dir":false,
+// "mod_time":"0001-01-01T00:00:00Z"} and a comma. A test pins it to the
+// encoder.
+const listEntryMinBytes = 89
+
+// listEntryMinCost is a lower bound of what one entry adds to an encoded
+// listing.
+func listEntryMinCost(name, path string) int {
+	cost := jsonStringCost(name) + jsonStringCost(path) + listEntryMinBytes
+	for _, s := range []string{name, path} {
+		if !utf8.ValidString(s) {
+			cost += base64.StdEncoding.EncodedLen(len(s)) + len(`,"name_b64":""`)
+		}
+	}
+	return cost
+}
+
+// listEntryCost is roughly what one entry adds to an encoded listing: its
+// name and path as JSON strings (escapes included), the raw copies of either
+// that is not UTF-8, and the fixed fields.
+func listEntryCost(name, path string) int {
+	cost := jsonStringCost(name) + jsonStringCost(path) + listEntryOverhead
+	for _, s := range []string{name, path} {
+		if !utf8.ValidString(s) {
+			cost += base64.StdEncoding.EncodedLen(len(s)) + 16
+		}
+	}
+	return cost
+}
+
+func listTooLarge() *RPCError {
+	return &RPCError{Code: "list_too_large", Message: "the directory has too many entries to list in one reply; list it in pages (needs a controller that pages file.list)"}
+}
+
+// listEntry describes one entry of the directory real. Its metadata comes
+// from an lstat, so a symlink is reported as a link.
+func listEntry(real string, entry fs.DirEntry) proto.FileEntry {
+	name := entry.Name()
+	fe := proto.FileEntry{
+		Name:  name,
+		Path:  filepath.Join(real, name),
+		IsDir: entry.IsDir(),
+	}
+	if info, err := entry.Info(); err == nil {
+		fe.Size = info.Size()
+		fe.Mode = uint32(info.Mode())
+		fe.ModTime = info.ModTime().UTC()
+		fe.IsSymlink = info.Mode()&os.ModeSymlink != 0
+		fe.Type = fileEntryType(info.Mode())
+	}
+	return withRawNames(fe)
+}
+
+// readDirBatches calls fn with each entry of dir, read listReadBatch at a
+// time. fn returning an error stops the read with that error.
+func readDirBatches(dir *os.File, fn func(fs.DirEntry) error) error {
+	for {
+		batch, err := dir.ReadDir(listReadBatch)
+		for _, entry := range batch {
+			if ferr := fn(entry); ferr != nil {
+				return ferr
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 	}
 }
 
@@ -1020,34 +1271,37 @@ func (m *fileManager) List(_ context.Context, p proto.FileListPayload) (proto.Fi
 		return proto.FileListResult{}, rerr
 	}
 	defer root.Close()
-	dir, err := root.Open(rel)
+	dir, _, err := openNonBlocking(root, rel, nil, true)
 	if err != nil {
 		return proto.FileListResult{}, &RPCError{Code: "list_failed", Message: err.Error()}
 	}
-	entries, err := dir.ReadDir(-1)
-	_ = dir.Close()
+	defer dir.Close()
+	if p.Limit > 0 {
+		return listPage(dir, real, p)
+	}
+	var entries []fs.DirEntry
+	cost := 0
+	err = readDirBatches(dir, func(entry fs.DirEntry) error {
+		name := entry.Name()
+		if !p.ShowHidden && strings.HasPrefix(name, ".") {
+			return nil
+		}
+		if cost += listEntryMinCost(name, filepath.Join(real, name)); cost > maxListWholeBytes {
+			return listTooLarge()
+		}
+		entries = append(entries, entry)
+		return nil
+	})
 	if err != nil {
+		var re *RPCError
+		if errors.As(err, &re) {
+			return proto.FileListResult{}, re
+		}
 		return proto.FileListResult{}, &RPCError{Code: "list_failed", Message: err.Error()}
 	}
 	result := proto.FileListResult{Path: real, Entries: make([]proto.FileEntry, 0, len(entries))}
 	for _, entry := range entries {
-		name := entry.Name()
-		if !p.ShowHidden && strings.HasPrefix(name, ".") {
-			continue
-		}
-		fe := proto.FileEntry{
-			Name:  name,
-			Path:  filepath.Join(real, name),
-			IsDir: entry.IsDir(),
-		}
-		if info, err := entry.Info(); err == nil {
-			fe.Size = info.Size()
-			fe.Mode = uint32(info.Mode())
-			fe.ModTime = info.ModTime().UTC()
-			fe.IsSymlink = info.Mode()&os.ModeSymlink != 0
-			fe.Type = fileEntryType(info.Mode())
-		}
-		result.Entries = append(result.Entries, fe)
+		result.Entries = append(result.Entries, listEntry(real, entry))
 	}
 	sort.Slice(result.Entries, func(i, j int) bool {
 		a, b := result.Entries[i], result.Entries[j]
@@ -1059,6 +1313,79 @@ func (m *fileManager) List(_ context.Context, p proto.FileListPayload) (proto.Fi
 	return result, nil
 }
 
+// listPage answers a paged file.list: the entries whose names follow the
+// cursor in byte order (a total order, unlike the case-folded order of a
+// whole listing), at most p.Limit of them and no more than fit in the reply
+// budget. Only that many entries are held while the directory is read. The
+// cursor is the last name returned, base64-encoded because a name need not
+// be UTF-8.
+func listPage(dir *os.File, real string, p proto.FileListPayload) (proto.FileListResult, error) {
+	limit := min(p.Limit, maxListPageEntries)
+	var after string
+	if p.Cursor != "" {
+		b, err := base64.RawURLEncoding.DecodeString(p.Cursor)
+		if err != nil || len(b) == 0 {
+			return proto.FileListResult{}, &RPCError{Code: "invalid_cursor", Message: "the list cursor is not one this agent issued"}
+		}
+		after = string(b)
+	}
+	// A max-heap of the smallest names seen so far.
+	var page dirEntryHeap
+	more := false
+	err := readDirBatches(dir, func(entry fs.DirEntry) error {
+		name := entry.Name()
+		if (!p.ShowHidden && strings.HasPrefix(name, ".")) || (p.Cursor != "" && name <= after) {
+			return nil
+		}
+		if page.Len() < limit {
+			heap.Push(&page, entry)
+			return nil
+		}
+		more = true
+		if name < page[0].Name() {
+			page[0] = entry
+			heap.Fix(&page, 0)
+		}
+		return nil
+	})
+	if err != nil {
+		return proto.FileListResult{}, &RPCError{Code: "list_failed", Message: err.Error()}
+	}
+	sort.Slice(page, func(i, j int) bool { return page[i].Name() < page[j].Name() })
+	result := proto.FileListResult{Path: real, Entries: make([]proto.FileEntry, 0, len(page))}
+	cost := 0
+	for i, entry := range page {
+		if cost += listEntryCost(entry.Name(), filepath.Join(real, entry.Name())); cost > maxListReplyBytes && i > 0 {
+			more = true
+			break
+		}
+		result.Entries = append(result.Entries, listEntry(real, entry))
+	}
+	if more {
+		last := page[len(result.Entries)-1].Name()
+		result.More, result.Cursor = true, base64.RawURLEncoding.EncodeToString([]byte(last))
+	}
+	return result, nil
+}
+
+// dirEntryHeap is a container/heap of directory entries, largest name first.
+type dirEntryHeap []fs.DirEntry
+
+func (h dirEntryHeap) Len() int           { return len(h) }
+func (h dirEntryHeap) Less(i, j int) bool { return h[i].Name() > h[j].Name() }
+func (h dirEntryHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *dirEntryHeap) Push(x any)        { *h = append(*h, x.(fs.DirEntry)) }
+func (h *dirEntryHeap) Pop() any {
+	old := *h
+	x := old[len(old)-1]
+	*h = old[:len(old)-1]
+	return x
+}
+
+// testHookBeforeTreeOpen, when set by a test, runs before file.tree opens each
+// directory it walks (to swap one after it was listed).
+var testHookBeforeTreeOpen func(abs string)
+
 // Tree bounds for file.tree. The byte budget keeps the reply well inside
 // proto.MaxEnvelopeSize however long the paths are; a tree that does not fit
 // is reported as truncated and the controller lists it directory by directory.
@@ -1066,7 +1393,6 @@ const (
 	maxTreeEntries    = 50_000
 	maxTreeDepth      = 64
 	maxTreeReplyBytes = 10 * 1024 * 1024
-	treeEntryOverhead = 192 // JSON field names, mode, size and timestamp
 )
 
 func (m *fileManager) Tree(_ context.Context, p proto.FileTreePayload) (proto.FileTreeResult, error) {
@@ -1091,22 +1417,44 @@ func (m *fileManager) Tree(_ context.Context, p proto.FileTreePayload) (proto.Fi
 	type dirItem struct {
 		rel, abs string
 		depth    int
+		info     os.FileInfo // its lstat when it was listed; nil for the top
 	}
 	result := proto.FileTreeResult{Path: real}
 	truncated := func() (proto.FileTreeResult, error) {
 		return proto.FileTreeResult{Path: real, Truncated: true}, nil
 	}
+	errTreeFull := errors.New("tree is over its entry limit")
 	budget := maxTreeReplyBytes
 	stack := []dirItem{{rel: rel, abs: real}}
 	for len(stack) > 0 {
 		item := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		dir, err := root.Open(item.rel)
+		if testHookBeforeTreeOpen != nil {
+			testHookBeforeTreeOpen(item.abs)
+		}
+		// Opened without blocking and checked to be the directory that was
+		// listed: a subdirectory swapped for a FIFO, or for a link to
+		// another directory, after it was listed is refused, not opened or
+		// walked.
+		dir, _, err := openNonBlocking(root, item.rel, item.info, true)
 		if err != nil {
 			return proto.FileTreeResult{}, &RPCError{Code: "list_failed", Message: err.Error()}
 		}
-		entries, err := dir.ReadDir(-1)
+		var entries []fs.DirEntry
+		err = readDirBatches(dir, func(entry fs.DirEntry) error {
+			if !p.ShowHidden && strings.HasPrefix(entry.Name(), ".") {
+				return nil
+			}
+			if len(result.Entries)+len(entries) >= maxEntries {
+				return errTreeFull
+			}
+			entries = append(entries, entry)
+			return nil
+		})
 		_ = dir.Close()
+		if errors.Is(err, errTreeFull) {
+			return truncated()
+		}
 		if err != nil {
 			return proto.FileTreeResult{}, &RPCError{Code: "list_failed", Message: err.Error()}
 		}
@@ -1114,15 +1462,12 @@ func (m *fileManager) Tree(_ context.Context, p proto.FileTreePayload) (proto.Fi
 		var subdirs []dirItem
 		for _, entry := range entries {
 			name := entry.Name()
-			if !p.ShowHidden && strings.HasPrefix(name, ".") {
-				continue
-			}
 			abs := filepath.Join(item.abs, name)
 			info, err := entry.Info() // lstat semantics: never follows a symlink
 			if err != nil {
 				return proto.FileTreeResult{}, &RPCError{Code: "list_failed", Message: err.Error()}
 			}
-			budget -= len(abs) + len(name) + treeEntryOverhead
+			budget -= listEntryCost(name, abs)
 			if len(result.Entries) >= maxEntries || budget < 0 {
 				return truncated()
 			}
@@ -1136,7 +1481,7 @@ func (m *fileManager) Tree(_ context.Context, p proto.FileTreePayload) (proto.Fi
 				if rerr := checkBlockedTransferPath(abs); rerr != nil {
 					return proto.FileTreeResult{}, rerr
 				}
-				subdirs = append(subdirs, dirItem{rel: filepath.Join(item.rel, name), abs: abs, depth: item.depth + 1})
+				subdirs = append(subdirs, dirItem{rel: filepath.Join(item.rel, name), abs: abs, depth: item.depth + 1, info: info})
 			}
 		}
 		// Push in reverse so directories are visited in name order.
@@ -1222,11 +1567,13 @@ func (m *fileManager) read(_ context.Context, p proto.FileReadPayload, pooled bo
 	}
 	defer root.Close()
 	var entry *proto.FileEntry
+	var statInfo os.FileInfo
 	if p.Stat {
 		info, err := root.Lstat(rel)
 		if err != nil {
 			return proto.FileReadResult{}, noRelease, &RPCError{Code: "stat_failed", Message: err.Error()}
 		}
+		statInfo = info
 		fe := fileEntryFromInfo(info.Name(), real, info)
 		entry = &fe
 		if !info.Mode().IsRegular() {
@@ -1235,15 +1582,15 @@ func (m *fileManager) read(_ context.Context, p proto.FileReadPayload, pooled bo
 			return proto.FileReadResult{Offset: p.Offset, EOF: true, Entry: entry}, noRelease, nil
 		}
 	}
-	file, err := root.Open(rel)
+	var named os.FileInfo
+	if entry != nil {
+		named = statInfo
+	}
+	file, info, err := openNonBlocking(root, rel, named, false)
 	if err != nil {
-		return proto.FileReadResult{}, noRelease, &RPCError{Code: "open_failed", Message: err.Error()}
+		return proto.FileReadResult{}, noRelease, openRPCError(err, "open_failed")
 	}
 	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return proto.FileReadResult{}, noRelease, &RPCError{Code: "stat_failed", Message: err.Error()}
-	}
 	if p.Offset >= info.Size() {
 		return proto.FileReadResult{Offset: p.Offset, Length: 0, EOF: true, Entry: entry}, noRelease, nil
 	}
@@ -1377,6 +1724,16 @@ func installTemp(root *os.Root, tempRel, finalRel string, info os.FileInfo) *RPC
 	return nil
 }
 
+// uploadMode is the mode an upload or put installs its file with. Mode 0 is
+// "not given" (0644) unless the controller says it was given (ModeSet): a
+// source file with permissions 0000 must not arrive readable by everyone.
+func uploadMode(mode uint32, set bool) uint32 {
+	if mode == 0 && !set {
+		return 0o644
+	}
+	return mode
+}
+
 func (m *fileManager) OpenWrite(_ context.Context, p proto.FileOpenWritePayload) (proto.FileOpenWriteResult, error) {
 	if !validTransferID(p.TransferID) {
 		return proto.FileOpenWriteResult{}, invalidTransferID()
@@ -1399,6 +1756,7 @@ func (m *fileManager) OpenWrite(_ context.Context, p proto.FileOpenWritePayload)
 			return proto.FileOpenWriteResult{}, &RPCError{Code: "transfer_conflict", Message: "transfer_id is already bound to a different destination or size"}
 		}
 		if info, ok := existing.intact(); ok {
+			existing.touch(m.clock())
 			return proto.FileOpenWriteResult{TempPath: existing.tempPath, ResumeOffset: info.Size(), Chunks: existing.sortedRecords(maxReportedChunks)}, nil
 		}
 		// The temp file was unlinked, replaced or linked elsewhere since the
@@ -1436,15 +1794,14 @@ func (m *fileManager) OpenWrite(_ context.Context, p proto.FileOpenWritePayload)
 		return proto.FileOpenWriteResult{}, rerr
 	}
 	temp := filepath.Join(root.Name(), tempRel)
-	mode := p.Mode
-	if mode == 0 {
-		mode = 0o644
-	}
-	m.active[p.TransferID] = &activeUpload{
+	au := &activeUpload{
 		f: f, root: root, tempPath: temp, finalPath: real, rawPath: p.Path,
 		tempRel: tempRel, finalRel: finalRel,
-		totalSize: p.TotalSize, mode: mode,
+		totalSize: p.TotalSize, mode: uploadMode(p.Mode, p.ModeSet),
 	}
+	au.touch(m.clock())
+	m.active[p.TransferID] = au
+	m.scheduleSweepLocked()
 	return proto.FileOpenWriteResult{TempPath: temp, ResumeOffset: info.Size()}, nil
 }
 
@@ -1509,6 +1866,7 @@ func (m *fileManager) Write(_ context.Context, p proto.FileWritePayload) (proto.
 	if au.done {
 		return proto.FileWriteResult{}, &RPCError{Code: "upload_finalized", Message: "upload has already been finalized"}
 	}
+	au.touch(m.clock())
 	au.lockRange(p.Offset, dataLen)
 	defer au.unlockRange(p.Offset, dataLen)
 	// Forget the old checksum of these bytes before changing them, so a
@@ -1645,7 +2003,7 @@ func (m *fileManager) Finalize(_ context.Context, p proto.FileFinalizePayload) (
 	}
 
 	mode := au.mode
-	if p.Mode != 0 {
+	if p.Mode != 0 || p.ModeSet {
 		mode = p.Mode
 	}
 	_ = au.f.Chmod(os.FileMode(mode)) // best effort; some filesystems disallow
@@ -1729,12 +2087,15 @@ func (m *fileManager) Probe(_ context.Context, p proto.FileProbePayload) (proto.
 		if au.done {
 			return proto.FileProbeResult{}, &RPCError{Code: "upload_finalized", Message: "upload has already been finalized"}
 		}
+		au.touch(m.clock())
 		st, err := au.f.Stat()
 		if err != nil {
 			return proto.FileProbeResult{}, &RPCError{Code: "stat_failed", Message: err.Error()}
 		}
 		file, info = au.f, st
 	} else {
+		// A stat, which follows a final link inside the root as the open
+		// always did; the open below must find the very file it describes.
 		st, err := root.Stat(rel)
 		if err != nil {
 			if os.IsNotExist(err) {
@@ -1754,12 +2115,12 @@ func (m *fileManager) Probe(_ context.Context, p proto.FileProbePayload) (proto.
 		ranges = ranges[:maxProbeRanges]
 	}
 	if file == nil {
-		opened, err := root.Open(rel)
+		opened, st, err := openNonBlocking(root, rel, info, false)
 		if err != nil {
-			return proto.FileProbeResult{}, &RPCError{Code: "open_failed", Message: err.Error()}
+			return proto.FileProbeResult{}, openRPCError(err, "open_failed")
 		}
 		defer opened.Close()
-		file = opened
+		file, info = opened, st
 	}
 
 	sums := make([]string, len(ranges))
@@ -1838,11 +2199,7 @@ func (m *fileManager) Put(_ context.Context, p proto.FilePutPayload) (proto.File
 		return proto.FileFinalizeResult{}, rerr
 	}
 	defer root.Close()
-	mode := p.Mode
-	if mode == 0 {
-		mode = 0o644
-	}
-	size, err := writeAtomically(root, finalRel, os.FileMode(mode), func(f *os.File) (int64, error) {
+	size, err := writeAtomically(root, finalRel, os.FileMode(uploadMode(p.Mode, p.ModeSet)), func(f *os.File) (int64, error) {
 		n, err := f.Write(p.Data)
 		return int64(n), err
 	})
@@ -1931,18 +2288,14 @@ func (m *fileManager) Copy(_ context.Context, p proto.FileCopyPayload) (proto.Fi
 		return proto.FileFinalizeResult{}, rerr
 	}
 	defer srcRoot.Close()
-	in, err := srcRoot.Open(srcRel)
+	in, srcInfo, err := openNonBlocking(srcRoot, srcRel, nil, false)
 	if err != nil {
+		if errors.Is(err, errNotRegular) {
+			return proto.FileFinalizeResult{}, &RPCError{Code: "not_regular", Message: "copy source is not a regular file"}
+		}
 		return proto.FileFinalizeResult{}, &RPCError{Code: "open_failed", Message: err.Error()}
 	}
 	defer in.Close()
-	srcInfo, err := in.Stat()
-	if err != nil {
-		return proto.FileFinalizeResult{}, &RPCError{Code: "stat_failed", Message: err.Error()}
-	}
-	if !srcInfo.Mode().IsRegular() {
-		return proto.FileFinalizeResult{}, &RPCError{Code: "not_regular", Message: "copy source is not a regular file"}
-	}
 	dstRoot, dstRel, rerr := openTransferParent(dst)
 	if rerr != nil {
 		return proto.FileFinalizeResult{}, rerr

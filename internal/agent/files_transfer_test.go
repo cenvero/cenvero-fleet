@@ -745,3 +745,151 @@ func TestRecordOverlapWhenFirstRecordIsUnaligned(t *testing.T) {
 		t.Fatalf("records after an overlapping write = %+v", got)
 	}
 }
+
+// FND-0136: a source file with permissions 0000 arrives as Mode 0. With
+// ModeSet the agent installs it as 0000 (open_write/finalize and put alike)
+// instead of the 0644 default that made it readable by every local user.
+// Without ModeSet, 0 still means "not given", as older controllers send it.
+func TestUploadKeepsAnExplicitModeOfZero(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no permission bits to keep")
+	}
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	m := NewFileManager()
+	data := []byte("secret")
+	upload := func(name string, open proto.FileOpenWritePayload, final proto.FileFinalizePayload) string {
+		dest := filepath.Join(dir, name)
+		open.Path, open.TotalSize, open.TransferID = dest, int64(len(data)), "tid-"+name
+		if _, err := m.OpenWrite(ctx, open); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeChunk(t, m, open.TransferID, dest, 0, data); err != nil {
+			t.Fatal(err)
+		}
+		final.Path, final.TotalSize, final.TransferID, final.WholeSHA256 = dest, int64(len(data)), open.TransferID, sumHex(data)
+		if _, err := m.Finalize(ctx, final); err != nil {
+			t.Fatal(err)
+		}
+		return dest
+	}
+	perm := func(path string) os.FileMode {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.Mode().Perm()
+	}
+	if got := perm(upload("zero", proto.FileOpenWritePayload{ModeSet: true}, proto.FileFinalizePayload{ModeSet: true})); got != 0 {
+		t.Fatalf("upload of a 0000 file installed %04o, want 0000", got)
+	}
+	if got := perm(upload("zero-open", proto.FileOpenWritePayload{ModeSet: true}, proto.FileFinalizePayload{})); got != 0 {
+		t.Fatalf("upload with the mode given at open only installed %04o, want 0000", got)
+	}
+	if got := perm(upload("legacy", proto.FileOpenWritePayload{}, proto.FileFinalizePayload{})); got != 0o644 {
+		t.Fatalf("upload without a mode installed %04o, want the 0644 default", got)
+	}
+	if got := perm(upload("given", proto.FileOpenWritePayload{Mode: 0o640, ModeSet: true}, proto.FileFinalizePayload{Mode: 0o640, ModeSet: true})); got != 0o640 {
+		t.Fatalf("upload with mode 0640 installed %04o", got)
+	}
+	put := filepath.Join(dir, "put")
+	if _, err := m.Put(ctx, proto.FilePutPayload{Path: put, Data: data, SHA256: sumHex(data), ModeSet: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := perm(put); got != 0 {
+		t.Fatalf("put of a 0000 file installed %04o, want 0000", got)
+	}
+	found := false
+	for _, c := range fileCapabilities() {
+		found = found || c == proto.CapabilityFileModeSet
+	}
+	if !found {
+		t.Fatal("the agent does not advertise that it honours mode_set")
+	}
+}
+
+// FND-0137: an upload nobody finalizes or aborts (a controller that was
+// killed or gave up) is forgotten once it has been idle for uploadIdleTTL, and
+// its temp file and directory descriptors are closed. The temp file itself
+// stays for a later resume or the stale-temp sweep.
+func TestIdleUploadIsEvictedAndItsFilesClosed(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "abandoned.bin")
+	clock := time.Now()
+	var clockMu sync.Mutex
+	m := NewFileManager().(*fileManager)
+	m.now = func() time.Time { clockMu.Lock(); defer clockMu.Unlock(); return clock }
+	advance := func(d time.Duration) { clockMu.Lock(); clock = clock.Add(d); clockMu.Unlock() }
+
+	for _, id := range []string{"tid-idle", "tid-busy", "tid-final"} {
+		if _, err := m.OpenWrite(ctx, proto.FileOpenWritePayload{Path: dest + id, TotalSize: 8, TransferID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.mu.Lock()
+	idle, final := m.active["tid-idle"], m.active["tid-final"]
+	final.finalizing = true // a finalize is running; never evicted under it
+	m.mu.Unlock()
+
+	advance(uploadIdleTTL / 2)
+	if err := writeChunk(t, m, "tid-busy", dest+"tid-busy", 0, []byte("abcd")); err != nil {
+		t.Fatal(err)
+	}
+	advance(uploadIdleTTL/2 + time.Second)
+	m.evictIdleUploads()
+
+	m.mu.Lock()
+	_, idleKept := m.active["tid-idle"]
+	_, busyKept := m.active["tid-busy"]
+	_, finalKept := m.active["tid-final"]
+	m.mu.Unlock()
+	if idleKept || !busyKept || !finalKept {
+		t.Fatalf("after the TTL: idle kept=%v, recently written kept=%v, finalizing kept=%v", idleKept, busyKept, finalKept)
+	}
+	if _, err := idle.f.Stat(); err == nil {
+		t.Fatal("the evicted upload's temp file is still open")
+	}
+	if _, err := idle.root.Stat("."); err == nil {
+		t.Fatal("the evicted upload's directory is still open")
+	}
+	if _, err := os.Stat(idle.tempPath); err != nil {
+		t.Fatalf("the evicted upload's temp file was removed: %v", err)
+	}
+	if err := writeChunk(t, m, "tid-idle", dest+"tid-idle", 0, []byte("abcd")); rpcCode(err) != "unknown_transfer" {
+		t.Fatalf("write to an evicted upload: err = %v, want unknown_transfer", err)
+	}
+	// Opening it again resumes in a fresh registration.
+	if _, err := m.OpenWrite(ctx, proto.FileOpenWritePayload{Path: dest + "tid-idle", TotalSize: 8, TransferID: "tid-idle"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeChunk(t, m, "tid-idle", dest+"tid-idle", 0, []byte("abcd")); err != nil {
+		t.Fatalf("write after reopening: %v", err)
+	}
+}
+
+// FND-0137: the eviction runs by itself, without another upload arriving.
+func TestIdleUploadSweepRunsOnItsOwn(t *testing.T) {
+	saved := uploadIdleTTL
+	uploadIdleTTL = 40 * time.Millisecond
+	t.Cleanup(func() { uploadIdleTTL = saved })
+	dest := filepath.Join(t.TempDir(), "out.bin")
+	m := NewFileManager().(*fileManager)
+	if _, err := m.OpenWrite(context.Background(), proto.FileOpenWritePayload{Path: dest, TotalSize: 4, TransferID: "tid-sweep"}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		m.mu.Lock()
+		n, armed := len(m.active), m.sweep != nil
+		m.mu.Unlock()
+		if n == 0 && !armed {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("idle upload still registered (%d open, sweep armed %v)", n, armed)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

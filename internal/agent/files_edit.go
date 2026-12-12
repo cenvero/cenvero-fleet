@@ -212,11 +212,33 @@ func (m *fileManager) Edit(_ context.Context, p proto.FileEditPayload) (proto.Fi
 	if rerr != nil {
 		return proto.FileEditResult{}, rerr
 	}
+	return res, nil
+}
+
+// The edit's result is remembered under its EditID while the file's edit lock
+// is still held, and the cache is checked again once the lock is taken. A
+// retry that arrives while the first attempt is still running (the controller
+// resends after a lost connection, and the first attempt carries on) waits on
+// the lock and then gets the first result, instead of applying the edit a
+// second time to the file the first attempt already changed.
+//
+// cachedEdit returns the remembered result of an edit with p's EditID; call it
+// with the file's edit lock held.
+func cachedEdit(p proto.FileEditPayload) (proto.FileEditResult, bool) {
+	return editResults.get(p.EditID, p.Path, time.Now())
+}
+
+// rememberEdit records an applied edit's result; call it before the file's
+// edit lock is released.
+func rememberEdit(p proto.FileEditPayload, res proto.FileEditResult) {
 	if res.Changed && !res.DryRun {
 		editResults.put(p.EditID, p.Path, res, time.Now())
 	}
-	return res, nil
 }
+
+// fileLinkCount, when set, reads how many names an open file has where its
+// os.FileInfo does not say (Windows); linkCount is used otherwise.
+var fileLinkCount func(*os.File) (uint64, error)
 
 // resolveEditTarget resolves the existing file an edit changes. Like a text
 // editor, an edit through a symlink changes the file it points to and leaves
@@ -293,6 +315,9 @@ func (m *fileManager) editExisting(p proto.FileEditPayload, limit int64) (proto.
 	}
 	unlock := lockEditPath(real)
 	defer unlock()
+	if cached, ok := cachedEdit(p); ok {
+		return cached, nil
+	}
 	if testHookBeforeEditOpen != nil {
 		testHookBeforeEditOpen()
 	}
@@ -323,7 +348,13 @@ func (m *fileManager) editExisting(p proto.FileEditPayload, limit int64) (proto.
 	if info.Size() > limit {
 		return proto.FileEditResult{}, &RPCError{Code: textedit.CodeFileTooLarge, Message: fmt.Sprintf("the file is %d bytes, over the %d-byte edit limit; transfer it with file upload/download instead", info.Size(), limit)}
 	}
-	if n := linkCount(info); n > 1 {
+	n := linkCount(info)
+	if fileLinkCount != nil {
+		if n, err = fileLinkCount(f); err != nil {
+			return proto.FileEditResult{}, &RPCError{Code: "stat_failed", Message: fmt.Sprintf("cannot read the file's link count: %v", err)}
+		}
+	}
+	if n > 1 {
 		why := "replacing it would split them apart"
 		if p.InPlace {
 			// Also refused in place: the other names may lie outside the
@@ -403,6 +434,7 @@ func (m *fileManager) editExisting(p proto.FileEditPayload, limit int64) (proto.
 	if p.ReturnOriginal {
 		res.Original = content
 	}
+	rememberEdit(p, res)
 	return res, nil
 }
 
@@ -416,6 +448,9 @@ func (m *fileManager) editCreate(p proto.FileEditPayload) (proto.FileEditResult,
 	}
 	unlock := lockEditPath(real)
 	defer unlock()
+	if cached, ok := cachedEdit(p); ok {
+		return cached, nil
+	}
 	if testHookBeforeEditOpen != nil {
 		testHookBeforeEditOpen()
 	}
@@ -468,6 +503,7 @@ func (m *fileManager) editCreate(p proto.FileEditPayload) (proto.FileEditResult,
 	if installed, err := root.Lstat(rel); err == nil {
 		describeFile(&res, installed)
 	}
+	rememberEdit(p, res)
 	return res, nil
 }
 
@@ -664,7 +700,7 @@ func overwriteFile(w *os.File, data []byte, sum string) error {
 // syncParentDir flushes the directory entry change of a rename to disk. It is
 // best effort: some platforms and filesystems cannot fsync a directory.
 func syncParentDir(root *os.Root, rel string) {
-	if d, err := root.Open(filepath.Dir(rel)); err == nil {
+	if d, _, err := openNonBlocking(root, filepath.Dir(rel), nil, true); err == nil {
 		_ = d.Sync()
 		_ = d.Close()
 	}

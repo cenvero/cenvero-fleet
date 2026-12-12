@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
-//go:build unix && !linux
+//go:build unix && !linux && !darwin
 
 package agent
 
 import "os"
 
-// copyXattrs is a no-op outside Linux: extended attributes there do not carry
-// permissions (macOS ACLs are not exposed as extended attributes).
+// copyXattrs is a no-op on the BSDs and other Unix systems: their extended
+// attributes are not copied (Linux and macOS have their own copyXattrs).
 func copyXattrs(_, _ *os.File) ([]string, *RPCError) { return nil, nil }
