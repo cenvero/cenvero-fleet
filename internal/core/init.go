@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -24,6 +25,9 @@ import (
 	"github.com/cenvero/fleet/internal/update"
 	"github.com/cenvero/fleet/internal/version"
 )
+
+// ErrInitPassphraseUnsupported is init's refusal of a key passphrase (D15).
+var ErrInitPassphraseUnsupported = errors.New("passphrase-protected controller keys are not supported yet; Fleet could not load such a key, so it could not connect to any server. Nothing was created; run init again without --passphrase")
 
 func Initialize(opts InitOptions) (InitResult, error) {
 	if opts.ConfigDir == "" {
@@ -53,6 +57,12 @@ func Initialize(opts InitOptions) (InitResult, error) {
 		}
 	}
 
+	// D15: Fleet cannot load passphrase-protected controller keys yet, so an
+	// install with one could never connect to a server.
+	if opts.Passphrase != "" {
+		return InitResult{}, ErrInitPassphraseUnsupported
+	}
+
 	if err := EnsureLayout(opts.ConfigDir); err != nil {
 		return InitResult{}, err
 	}
@@ -75,7 +85,6 @@ func Initialize(opts InitOptions) (InitResult, error) {
 	cfg.DefaultMode = opts.DefaultMode
 	cfg.Operator = opts.Operator
 	cfg.Crypto.Algorithm = opts.CryptoAlgorithm
-	cfg.Crypto.PassphraseProtected = opts.Passphrase != ""
 	cfg.Updates.Channel = opts.UpdateChannel
 	cfg.Updates.Policy = opts.UpdatePolicy
 	cfg.Database.Backend = opts.DatabaseBackend
@@ -116,7 +125,14 @@ func Initialize(opts InitOptions) (InitResult, error) {
 		// Recorded explicitly so the role split is visible in config.toml.
 		cfg.Crypto.HostKey = algo.HostKeyFile()
 	}
-	if err := crypto.GenerateKeySet(filepath.Join(opts.ConfigDir, "keys"), algo, []byte(opts.Passphrase)); err != nil {
+	// Validate before any key exists (SaveConfig checks the same): a key set
+	// left behind by a refused config makes every later init fail with "file
+	// exists".
+	if err := cfg.Validate(); err != nil {
+		return InitResult{}, err
+	}
+	keysDir := filepath.Join(opts.ConfigDir, "keys")
+	if err := crypto.GenerateKeySet(keysDir, algo, nil); err != nil {
 		return InitResult{}, err
 	}
 
@@ -360,7 +376,6 @@ func RunInitInteractive(in io.Reader, out io.Writer, executablePath string) (Ini
 		return InitResult{}, err
 	}
 	algo := string(chosenAlgo)
-	passphrase := ""
 
 	channel := "stable"
 	policy := update.PolicyNotifyOnly
@@ -478,7 +493,6 @@ func RunInitInteractive(in io.Reader, out io.Writer, executablePath string) (Ini
 		DefaultMode:           mode,
 		CryptoAlgorithm:       algo,
 		AcceptLegacyCrypto:    chosenAlgo.Legacy(), // confirmed three times in the chooser
-		Passphrase:            passphrase,
 		UpdateChannel:         channel,
 		UpdatePolicy:          policy,
 		DatabaseBackend:       backend,

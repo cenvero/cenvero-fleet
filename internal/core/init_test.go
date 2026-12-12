@@ -5,8 +5,13 @@ package core
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/cenvero/fleet/internal/transport"
+	"github.com/cenvero/fleet/internal/update"
 )
 
 func TestInitConfigChoicesLinuxUnchanged(t *testing.T) {
@@ -102,5 +107,45 @@ func TestInitConfigChoicesDarwinUseApplicationSupport(t *testing.T) {
 		if strings.Contains(strings.ToLower(output), forbidden) {
 			t.Fatalf("macOS menu contains Linux guidance %q:\n%s", forbidden, output)
 		}
+	}
+}
+
+// FND-0067: a config SaveConfig would refuse (here: a bad alias) is refused
+// before any key is generated, so the retry with a valid one succeeds instead
+// of failing with "file exists" on the keys the first run left behind.
+func TestInitializeValidatesTheConfigBeforeGeneratingKeys(t *testing.T) {
+	configDir := filepath.Join(t.TempDir(), "fleet")
+	opts := InitOptions{
+		ConfigDir: configDir, Alias: "not a valid alias", DefaultMode: transport.ModeDirect,
+		CryptoAlgorithm: "ed25519", UpdateChannel: "stable", UpdatePolicy: update.PolicyNotifyOnly,
+	}
+	if _, err := Initialize(opts); err == nil || !strings.Contains(err.Error(), "alias") {
+		t.Fatalf("Initialize() with a bad alias error = %v", err)
+	}
+	for _, name := range []string{"id_ed25519", "id_ed25519.pub"} {
+		if _, err := os.Stat(filepath.Join(configDir, "keys", name)); !os.IsNotExist(err) {
+			t.Fatalf("a refused init left keys/%s behind: %v", name, err)
+		}
+	}
+	opts.Alias = "fleet"
+	if _, err := Initialize(opts); err != nil {
+		t.Fatalf("Initialize() retry with a valid alias error = %v", err)
+	}
+}
+
+// D15: a key passphrase is refused before anything is created (Fleet cannot
+// load passphrase-protected keys, so the install could reach no server).
+func TestInitializeRefusesAPassphrase(t *testing.T) {
+	configDir := filepath.Join(t.TempDir(), "fleet")
+	_, err := Initialize(InitOptions{
+		ConfigDir: configDir, Alias: "fleet", DefaultMode: transport.ModeDirect,
+		CryptoAlgorithm: "ed25519", UpdateChannel: "stable", UpdatePolicy: update.PolicyNotifyOnly,
+		Passphrase: "secret",
+	})
+	if err == nil || !strings.Contains(err.Error(), "passphrase-protected controller keys are not supported yet") {
+		t.Fatalf("Initialize() with a passphrase error = %v", err)
+	}
+	if _, err := os.Stat(configDir); !os.IsNotExist(err) {
+		t.Fatalf("a refused init created %s: %v", configDir, err)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/update"
 	"github.com/spf13/cobra"
 )
 
@@ -56,7 +57,15 @@ effect for a helper that is already running after ` + "`fleet helper restart`" +
 					return err
 				}
 				if on {
-					fmt.Fprintln(out, "Agent auto-sync is on: agents are synced to the controller's version every hour.")
+					cfg, err := core.LoadConfig(core.ConfigPath(*configDir))
+					switch {
+					case err == nil && !cfg.Updates.AgentAutoUpdateAllowed():
+						// D10: under notify-only or disabled the hourly run
+						// only reports.
+						fmt.Fprintf(out, "Agent auto-sync is on, but updates.policy is %s: the hourly run only reports out-of-date agents and does not update them. Run `fleet sync-agent` to update them, or set updates.policy to auto-update in config.toml.\n", policyName(cfg.Updates.Policy))
+					default:
+						fmt.Fprintln(out, "Agent auto-sync is on: agents are synced to the controller's version every hour.")
+					}
 				} else {
 					fmt.Fprintln(out, "Agent auto-sync is off. Run `fleet sync-agent` to sync agents yourself.")
 				}
@@ -89,8 +98,16 @@ func printAgentAutoSyncStatus(w io.Writer, s core.AgentAutoSyncStatus) {
 		state = "unavailable in this development build"
 	case !s.Enabled:
 		state = "off (turn on: fleet sync-agent auto on)"
+	case !s.AutoUpdates:
+		state = "on, report only (updates.policy does not allow automatic agent updates)"
 	}
 	fmt.Fprintf(w, "Agent auto-sync:  %s\n", state)
+	fmt.Fprintf(w, "Update policy:    %s\n", policyName(s.Policy))
+	if s.AutoUpdates {
+		fmt.Fprintln(w, "Auto updates:     allowed (out-of-date agents are updated, one canary first)")
+	} else {
+		fmt.Fprintln(w, "Auto updates:     not allowed: out-of-date agents are only reported (update them with `fleet sync-agent`; automatic updates need auto-sync on and updates.policy = auto-update in config.toml)")
+	}
 	fmt.Fprintf(w, "Interval:         %s\n", s.Interval)
 	if s.State.LastStartedAt.IsZero() {
 		fmt.Fprintln(w, "Last run:         never")
@@ -126,4 +143,13 @@ func printAgentAutoSyncStatus(w io.Writer, s core.AgentAutoSyncStatus) {
 		fmt.Fprintln(w, "Running now:      yes")
 	}
 	fmt.Fprintf(w, "Log:              %s\n", s.LogPath)
+}
+
+// policyName is updates.policy for display; unset reads as notify-only's
+// behaviour (report only), so it is named as unset rather than guessed.
+func policyName(p update.Policy) string {
+	if p == "" {
+		return "(unset)"
+	}
+	return string(p)
 }

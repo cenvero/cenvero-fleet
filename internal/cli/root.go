@@ -961,11 +961,11 @@ func newInitCommand(configDir *string) *cobra.Command {
 		Short: "Run the first-time setup flow",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			executable, _ := os.Executable()
-			if passphrase != "" {
-				// D15 says init refuses --passphrase until passphrase-protected
-				// keys are supported; existing tests still initialise with one
-				// (see the commit notes), so for now it is a loud warning.
-				fmt.Fprintln(cmd.ErrOrStderr(), "warning: --passphrase: fleet cannot use passphrase-protected controller keys yet (connections that need the key will fail); a later release refuses this flag. It is also on the command line, where other local users can see it.")
+			// D15: refused, before anything is created, until Fleet can load
+			// passphrase-protected keys. The flag stays so the user gets this
+			// message rather than "unknown flag".
+			if cmd.Flags().Changed("passphrase") {
+				return fmt.Errorf("--passphrase: %w", core.ErrInitPassphraseUnsupported)
 			}
 			if nonInteractive {
 				parsedMode, err := transport.ParseMode(mode)
@@ -983,7 +983,6 @@ func newInitCommand(configDir *string) *cobra.Command {
 					CryptoAlgorithm: algorithm,
 					// A legacy algorithm needs --accept-legacy-crypto; Initialize refuses without it.
 					AcceptLegacyCrypto: acceptLegacy,
-					Passphrase:         passphrase,
 					UpdateChannel:      channel,
 					UpdatePolicy:       update.Policy(policy),
 					DatabaseBackend:    store.Backend(strings.TrimSpace(strings.ToLower(dbBackend))),
@@ -1020,7 +1019,7 @@ func newInitCommand(configDir *string) *cobra.Command {
 	cmd.Flags().BoolVar(&acceptLegacy, "accept-legacy-crypto", false, "acknowledge that a legacy --crypto algorithm (rsa-4096, both) is not quantum-safe, is slower, and is kept only for old peers")
 	cmd.Flags().StringVar(&channel, "channel", "stable", "default update channel")
 	cmd.Flags().StringVar(&policy, "policy", string(update.PolicyNotifyOnly), "update policy")
-	cmd.Flags().StringVar(&passphrase, "passphrase", "", "passphrase for private keys in non-interactive mode (not usable yet: fleet cannot load passphrase-protected keys)")
+	cmd.Flags().StringVar(&passphrase, "passphrase", "", "not supported yet: init refuses it (fleet cannot load passphrase-protected keys)")
 	cmd.Flags().StringVar(&dbBackend, "db-backend", "sqlite", "database backend: sqlite, postgres, mysql, mariadb")
 	cmd.Flags().StringVar(&dbDSN, "db-dsn", "", "database DSN for postgres, mysql, or mariadb (on the command line other local users can see it; prefer --db-dsn-file)")
 	cmd.Flags().StringVar(&dbDSNFile, "db-dsn-file", "", "read the database DSN from this file ('-' = standard input)")
@@ -2978,9 +2977,15 @@ it refuses while any server still needs the previous key.`,
 	return cmd
 }
 
-func newKeyCommand(configDir *string) *cobra.Command {
-	keyCmd := &cobra.Command{Use: "key", Short: "Manage controller keys"}
-	keyCmd.AddCommand(&cobra.Command{
+// newKeyRotateCommand is `fleet key rotate`. Without --yes it shows what the
+// rotation will do and asks first (D8, through confirmRisky). A plan blocker
+// refuses before asking, unless an earlier rotation did not finish: the run
+// then finishes or rolls that back first, which the blockers (reasons not to
+// START a rotation) do not stop, and RotateKeys still refuses a new one
+// afterwards for them.
+func newKeyRotateCommand(configDir *string) *cobra.Command {
+	var yes bool
+	cmd := &cobra.Command{
 		Use:   "rotate",
 		Short: "Rotate controller keys and roll them out to all managed servers (direct and reverse)",
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -2989,13 +2994,57 @@ func newKeyCommand(configDir *string) *cobra.Command {
 				return err
 			}
 			defer app.Close()
+			if !yes {
+				plan, err := app.PlanKeyRotation()
+				if err != nil {
+					return err
+				}
+				if len(plan.Blockers) > 0 && !plan.Interrupted {
+					return fmt.Errorf("key rotation refused, nothing was changed: %s", strings.Join(plan.Blockers, "; "))
+				}
+				if stdinIsTerminal() {
+					printKeyRotationPlan(cmd.ErrOrStderr(), plan)
+				}
+				if !confirmRisky(cmd, yes, "key rotate", "Rotate the controller key now?") {
+					return nil
+				}
+			}
 			result, err := app.RotateKeys()
 			if err != nil {
-				return err
+				return err // *core.KeyRotationError's message already lists every server and step
 			}
 			return writeJSON(cmd, result)
 		},
-	})
+	}
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "rotate without asking to confirm")
+	return cmd
+}
+
+// printKeyRotationPlan describes a key rotation before confirmRisky asks.
+func printKeyRotationPlan(w io.Writer, plan core.KeyRotationPlan) {
+	if plan.Interrupted {
+		if len(plan.Blockers) > 0 {
+			fmt.Fprintln(w, "An earlier key rotation did not finish: this run tries to finish it or roll it back first, and refuses, changing nothing, if the key configuration changed since it started.")
+			fmt.Fprintf(w, "A new rotation would be refused: %s\n", strings.Join(plan.Blockers, "; "))
+		} else {
+			fmt.Fprintln(w, "An earlier key rotation did not finish: this run finishes it or rolls it back first.")
+		}
+	}
+	fmt.Fprintf(w, "This replaces the controller key %s (%s) and rolls the new key out to %d direct and %d reverse server(s)",
+		plan.PrimaryKey, plan.Algorithm, len(plan.Direct), len(plan.Reverse))
+	if names := append(append([]string{}, plan.Direct...), plan.Reverse...); len(names) > 0 {
+		fmt.Fprintf(w, ": %s", strings.Join(names, ", "))
+	}
+	fmt.Fprintln(w, ".")
+	if len(plan.Skipped) > 0 {
+		fmt.Fprintf(w, "Left alone (they use a key of their own): %s\n", strings.Join(plan.Skipped, ", "))
+	}
+	fmt.Fprintln(w, "The previous key is taken off every server once the new one works; a failure rolls back.")
+}
+
+func newKeyCommand(configDir *string) *cobra.Command {
+	keyCmd := &cobra.Command{Use: "key", Short: "Manage controller keys"}
+	keyCmd.AddCommand(newKeyRotateCommand(configDir))
 	keyCmd.AddCommand(newKeyMigrateCommand(configDir))
 	keyCmd.AddCommand(&cobra.Command{
 		Use:   "fingerprint",

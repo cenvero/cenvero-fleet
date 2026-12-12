@@ -301,7 +301,7 @@ func buildFleetBinary(t *testing.T) string {
 func initConfigDir(t *testing.T, bin string) string {
 	t.Helper()
 	dir := t.TempDir()
-	cmd := exec.Command(bin, "--config-dir", dir, "init", "--non-interactive", "--passphrase", "test-pass")
+	cmd := exec.Command(bin, "--config-dir", dir, "init", "--non-interactive")
 	cmd.Env = testutil.EnvWithHome(t.TempDir())
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("fleet init failed: %v\n%s", err, out)

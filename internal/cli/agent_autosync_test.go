@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/update"
 )
 
 // newAutoSyncTestConfig initializes a controller in a temp dir and pins
@@ -62,5 +63,43 @@ func TestSyncAgentAutoOffAndOn(t *testing.T) {
 
 	if _, err := runFleetIn(t, configDir, "sync-agent", "auto", "sideways"); err == nil {
 		t.Fatal("accepted an unknown argument")
+	}
+}
+
+// D10: under notify-only the hourly run only reports, so `auto status` (and
+// the `auto on` confirmation) must not just say "on": they show the policy
+// and whether automatic agent updates are allowed.
+func TestSyncAgentAutoStatusShowsThePolicy(t *testing.T) {
+	configDir := newAutoSyncTestConfig(t)
+	fakeHelperLaunches(t)
+
+	out, err := runFleetIn(t, configDir, "sync-agent", "auto", "on")
+	if err != nil || !strings.Contains(out, "notify-only") || !strings.Contains(out, "only reports") {
+		t.Fatalf("auto on under notify-only: %q, %v", out, err)
+	}
+	out, err = runFleetIn(t, configDir, "sync-agent", "auto", "status")
+	if err != nil || !strings.Contains(out, "report only") || !strings.Contains(out, "Update policy:    notify-only") || !strings.Contains(out, "Auto updates:     not allowed") {
+		t.Fatalf("status under notify-only: %q, %v", out, err)
+	}
+	out, err = runFleetIn(t, configDir, "sync-agent", "auto", "status", "--json")
+	if err != nil || !strings.Contains(out, `"policy": "notify-only"`) || !strings.Contains(out, `"auto_updates": false`) {
+		t.Fatalf("JSON status under notify-only: %q, %v", out, err)
+	}
+
+	cfg, err := core.LoadConfig(core.ConfigPath(configDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Updates.Policy = update.PolicyAutoUpdate
+	if err := core.SaveConfig(core.ConfigPath(configDir), cfg); err != nil {
+		t.Fatal(err)
+	}
+	out, err = runFleetIn(t, configDir, "sync-agent", "auto", "on")
+	if err != nil || !strings.Contains(out, "agents are synced to the controller's version every hour") {
+		t.Fatalf("auto on under auto-update: %q, %v", out, err)
+	}
+	out, err = runFleetIn(t, configDir, "sync-agent", "auto", "status")
+	if err != nil || !strings.Contains(out, "Agent auto-sync:  on\n") || !strings.Contains(out, "Update policy:    auto-update") || !strings.Contains(out, "Auto updates:     allowed") {
+		t.Fatalf("status under auto-update: %q, %v", out, err)
 	}
 }

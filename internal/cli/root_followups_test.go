@@ -333,6 +333,98 @@ func TestUpdateApplyAsksOnATerminal(t *testing.T) {
 	}
 }
 
+// D8: `key rotate` shows what it will do and asks on a terminal, defaulting
+// to no; --yes skips the question; a non-interactive run without --yes warns
+// and goes ahead (this release only).
+func TestKeyRotateAsksOnATerminal(t *testing.T) {
+	dir := newServerCommandTestConfig(t)
+	keyPath := filepath.Join(dir, "keys", "id_ed25519.pub")
+	readKey := func() string {
+		t.Helper()
+		b, err := os.ReadFile(keyPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	before := readKey()
+
+	fakeTerminal(t, true)
+	_, stderr, _, err := runRoot(t, dir, "\n", "key", "rotate")
+	if err != nil || !strings.Contains(stderr, "[y/N]") || !strings.Contains(stderr, "Cancelled") {
+		t.Fatalf("default answer: err %v\n%s", err, stderr)
+	}
+	if !strings.Contains(stderr, "id_ed25519") || !strings.Contains(stderr, "0 direct") || !strings.Contains(stderr, "0 reverse") {
+		t.Fatalf("the question does not show the plan:\n%s", stderr)
+	}
+	if readKey() != before {
+		t.Fatal("the key was rotated without consent")
+	}
+
+	if _, stderr, _, err := runRoot(t, dir, "y\n", "key", "rotate"); err != nil {
+		t.Fatalf("answer y: %v\n%s", err, stderr)
+	}
+	after := readKey()
+	if after == before {
+		t.Fatal("answer y did not rotate the key")
+	}
+	if _, stderr, _, err := runRoot(t, dir, "", "key", "rotate", "--yes"); err != nil || strings.Contains(stderr, "[y/N]") {
+		t.Fatalf("--yes: %v\n%s", err, stderr)
+	}
+	if readKey() == after {
+		t.Fatal("--yes did not rotate the key")
+	}
+
+	fakeTerminal(t, false)
+	after = readKey()
+	if _, stderr, _, err := runRoot(t, dir, "", "key", "rotate"); err != nil || !strings.Contains(stderr, "without --yes") || strings.Contains(stderr, "[y/N]") {
+		t.Fatalf("non-interactive: %v\n%s", err, stderr)
+	}
+	if readKey() == after {
+		t.Fatal("a non-interactive run without --yes did not go ahead")
+	}
+}
+
+// D8: a plan blocker refuses before asking; an unfinished earlier rotation is
+// shown and does not refuse (rotate finishes or rolls it back first).
+func TestKeyRotateRefusesOnBlockersAndShowsAnInterruptedRotation(t *testing.T) {
+	dir := newServerCommandTestConfig(t)
+	cfg, err := core.LoadConfig(core.ConfigPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Crypto.PreviousPrimaryKey = "id_rsa4096"
+	if err := core.SaveConfig(core.ConfigPath(dir), cfg); err != nil {
+		t.Fatal(err)
+	}
+	fakeTerminal(t, true)
+	_, stderr, _, err := runRoot(t, dir, "y\n", "key", "rotate")
+	if err == nil || !strings.Contains(err.Error(), "fleet key migrate") || strings.Contains(stderr, "[y/N]") {
+		t.Fatalf("blocked rotation: err %v\n%s", err, stderr)
+	}
+
+	// An unfinished rotation (the journal exists) with the same blocker: the
+	// blocker applies only to a new rotation, so `key rotate` (the fix the
+	// notices point to) must still offer to finish it. The answer is no, so
+	// the command only shows it.
+	journal := filepath.Join(dir, "data", "key-rotation.json")
+	if err := os.WriteFile(journal, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, _, err = runRoot(t, dir, "\n", "key", "rotate")
+	if err != nil || !strings.Contains(stderr, "tries to finish it") || !strings.Contains(stderr, "[y/N]") || !strings.Contains(stderr, "fleet key migrate") {
+		t.Fatalf("interrupted rotation: err %v\n%s", err, stderr)
+	}
+	// Answering yes hands over to RotateKeys, which cannot resume this
+	// journal and refuses, keeping it.
+	if _, stderr, _, err = runRoot(t, dir, "y\n", "key", "rotate"); err == nil {
+		t.Fatalf("an unresumable rotation was accepted:\n%s", stderr)
+	}
+	if _, statErr := os.Stat(journal); statErr != nil {
+		t.Fatalf("the journal was dropped: %v", statErr)
+	}
+}
+
 // Follow-up (U107): `config restore` did not say where the replaced
 // configuration (with the old keys and secrets) was kept.
 func TestConfigRestorePrintsThePreviousDirectory(t *testing.T) {

@@ -335,9 +335,9 @@ func TestDSNFromFileAndInitResultMasked(t *testing.T) {
 	}
 }
 
-// The init flag that takes a DSN has a file form, and the passphrase flag
-// warns that it cannot be used (D15; see the commit notes).
-func TestInitDSNFileFlagAndPassphraseWarning(t *testing.T) {
+// The init flag that takes a DSN has a file form, and --passphrase is refused
+// with nothing created (D15: Fleet cannot load passphrase-protected keys).
+func TestInitDSNFileFlagAndPassphraseRefusal(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "ctl")
 	root := NewRootCommand()
 	var out, errb strings.Builder
@@ -345,11 +345,12 @@ func TestInitDSNFileFlagAndPassphraseWarning(t *testing.T) {
 	root.SetErr(&errb)
 	root.SetArgs([]string{"--config-dir", dir, "init", "--non-interactive", "--init-config-dir", dir, "--crypto", "ed25519", "--passphrase", "x"})
 	t.Setenv("HOME", t.TempDir())
-	if err := root.Execute(); err != nil {
-		t.Fatalf("init: %v\n%s", err, errb.String())
+	err := root.Execute()
+	if err == nil || !strings.Contains(err.Error(), "passphrase-protected controller keys are not supported yet") {
+		t.Fatalf("init --passphrase: err %v\n%s", err, errb.String())
 	}
-	if !strings.Contains(errb.String(), "cannot use passphrase-protected controller keys") {
-		t.Fatalf("no passphrase warning: %q", errb.String())
+	if _, statErr := os.Stat(dir); !os.IsNotExist(statErr) {
+		t.Fatalf("a refused init created %s: %v", dir, statErr)
 	}
 	if root, _, err := NewRootCommand().Find([]string{"init"}); err != nil || root.Flags().Lookup("db-dsn-file") == nil {
 		t.Fatal("init has no --db-dsn-file")

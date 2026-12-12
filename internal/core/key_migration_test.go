@@ -416,6 +416,9 @@ func TestMigrateToPostQuantumKeyGatesOnAgentCapability(t *testing.T) {
 	if notices["key-migration"].Fix != "fleet key migrate" {
 		t.Fatalf("unfinished migration is not reported: %+v", notices)
 	}
+	if !strings.Contains(notices["key-migration"].Detail, "records it as the previous key") {
+		t.Fatalf("the notice does not explain the classical key recorded by agent installs: %q", notices["key-migration"].Detail)
+	}
 	if _, stillAsked := notices["key-algorithm"]; stillAsked {
 		t.Fatal("still told to re-select after choosing the post-quantum key")
 	}
@@ -1003,4 +1006,140 @@ func TestBackupRestoreKeepsPostQuantumKeys(t *testing.T) {
 		t.Fatalf("restored crypto config: %+v", c)
 	}
 	assertRotationSecretSurvives(t, restored)
+}
+
+// A key migration (or retirement) must not start or continue while a key
+// rotation is unfinished: it would move the key files the rotation restores
+// or promotes, after which the rotation fails closed for good. Each refuses,
+// changing nothing, and points at `fleet key rotate`; a notice says so too.
+func TestKeyMigrationRefusesWhileARotationIsInterrupted(t *testing.T) {
+	skipWithoutPostQuantum(t)
+	t.Parallel()
+	f := newDirectRotationFixture(t, ServerRecord{})
+	setRotationCheckpoint(t, f.configDir, func(step string) error {
+		if step == "staged:loopback" {
+			panic("injected: process killed")
+		}
+		return nil
+	})
+	if !rotateUntilCrash(f.app) {
+		t.Fatal("the checkpoint did not fire")
+	}
+	keyRotationCheckpoints.Delete(f.configDir)
+	if !KeyRotationInterrupted(f.configDir) {
+		t.Fatal("setup: no journal")
+	}
+
+	n := noticeIDs(CollectNotices(f.configDir))
+	if n["key-rotation"].Fix != "fleet key rotate" {
+		t.Fatalf("no notice for the unfinished rotation: %+v", n)
+	}
+
+	if _, err := f.app.MigrateToPostQuantumKey(nil); err == nil || !strings.Contains(err.Error(), "fleet key rotate") {
+		t.Fatalf("MigrateToPostQuantumKey() during an unfinished rotation error = %v", err)
+	}
+	cfg, err := LoadConfig(ConfigPath(f.configDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Crypto.Algorithm != "ed25519" || cfg.Crypto.PreviousPrimaryKey != "" {
+		t.Fatalf("a refused migration changed the crypto config: %+v", cfg.Crypto)
+	}
+	if _, err := os.Stat(filepath.Join(f.configDir, "keys", "id_mldsa44_ed25519")); !os.IsNotExist(err) {
+		t.Fatalf("a refused migration generated the post-quantum key: %v", err)
+	}
+	if _, err := f.app.RetirePreviousControllerKey(nil); err == nil || !strings.Contains(err.Error(), "fleet key rotate") {
+		t.Fatalf("RetirePreviousControllerKey() during an unfinished rotation error = %v", err)
+	}
+
+	// A migration that is already under way (as adjust-init or an agent
+	// install can record one) is not continued either, by the CLI or by the
+	// background helper: the rotation cannot be finished across it, so the
+	// helper reports the failure and skips the migration.
+	if err := fleetcrypto.GenerateKeyFile(filepath.Join(f.configDir, "keys"), fleetcrypto.KeyFileMLDSA44Ed25519, nil); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Crypto.Algorithm = string(fleetcrypto.AlgorithmMLDSA44Ed25519)
+	cfg.Crypto.PrimaryKey = fleetcrypto.KeyFileMLDSA44Ed25519
+	cfg.Crypto.HostKey = fleetcrypto.KeyFileEd25519
+	cfg.Crypto.PreviousPrimaryKey = fleetcrypto.KeyFileEd25519
+	if err := SaveConfig(ConfigPath(f.configDir), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.app.ContinueKeyMigration(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "manual repair") {
+		t.Fatalf("ContinueKeyMigration() during an unfinished rotation error = %v", err)
+	}
+	// Both under way: the rotation fails closed too, and the notice says so
+	// instead of promising that `fleet key rotate` resolves it.
+	if d := noticeIDs(CollectNotices(f.configDir))["key-rotation"].Detail; !strings.Contains(d, "manual repair") {
+		t.Fatalf("key-rotation notice with a migration under way: %q", d)
+	}
+	if _, err := runHelperTask(t, helperKeyMigration, f.app); err == nil || !strings.Contains(err.Error(), "fleet key rotate") {
+		t.Fatalf("helper key-migration task during an unfinished rotation error = %v", err)
+	}
+	after, err := LoadConfig(ConfigPath(f.configDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Crypto.PreviousPrimaryKey != fleetcrypto.KeyFileEd25519 || !KeyRotationInterrupted(f.configDir) {
+		t.Fatalf("a refused run changed the migration or dropped the journal: %+v", after.Crypto)
+	}
+}
+
+// The helper's key-migration task finishes or rolls back an unfinished key
+// rotation first, as `fleet key rotate` would, and then goes on.
+func TestHelperKeyMigrationFinishesAnInterruptedRotationFirst(t *testing.T) {
+	t.Parallel()
+	f := newDirectRotationFixture(t, ServerRecord{})
+	setRotationCheckpoint(t, f.configDir, func(step string) error {
+		if step == "staged:loopback" {
+			panic("injected: process killed")
+		}
+		return nil
+	})
+	if !rotateUntilCrash(f.app) {
+		t.Fatal("the checkpoint did not fire")
+	}
+	keyRotationCheckpoints.Delete(f.configDir)
+
+	msg, err := runHelperTask(t, helperKeyMigration, f.app)
+	if err != nil || !strings.Contains(msg, "rolled back") {
+		t.Fatalf("helper key-migration task: %q, %v", msg, err)
+	}
+	if KeyRotationInterrupted(f.configDir) {
+		t.Fatal("the unfinished rotation was left in place")
+	}
+	f.assertAgentTrustsOnly(t, f.oldKey)
+	if n := noticeIDs(CollectNotices(f.configDir)); n["key-rotation"].ID != "" {
+		t.Fatal("the rotation notice stays after the rotation was rolled back")
+	}
+}
+
+// While another run holds the key-migration lock, the helper's task skips an
+// unfinished rotation (and the migration) without failing.
+func TestHelperKeyMigrationSkipsWhileTheLockIsHeld(t *testing.T) {
+	t.Parallel()
+	f := newDirectRotationFixture(t, ServerRecord{})
+	setRotationCheckpoint(t, f.configDir, func(step string) error {
+		if step == "staged:loopback" {
+			panic("injected: process killed")
+		}
+		return nil
+	})
+	if !rotateUntilCrash(f.app) {
+		t.Fatal("the checkpoint did not fire")
+	}
+	keyRotationCheckpoints.Delete(f.configDir)
+	release, err := acquireKeyMigrationLock(f.configDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	msg, err := runHelperTask(t, helperKeyMigration, f.app)
+	if err != nil || !strings.Contains(msg, "skipped") {
+		t.Fatalf("helper key-migration task with the lock held: %q, %v", msg, err)
+	}
+	if !KeyRotationInterrupted(f.configDir) {
+		t.Fatal("the journal went away while another run held the lock")
+	}
 }

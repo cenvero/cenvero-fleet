@@ -56,6 +56,30 @@ import (
 // lock.
 var ErrKeyMigrationBusy = errors.New("another key migration run is in progress (the background helper may be continuing the migration); run this again when it has finished")
 
+// ErrKeyRotationInterrupted reports that a key migration or retirement was
+// refused because a `fleet key rotate` run did not finish: data/
+// key-rotation.json still records it. A migration started now would move the
+// very key files the rotation restores or promotes, and the rotation could
+// then never be finished or rolled back (it fails closed once a previous key
+// is configured).
+var ErrKeyRotationInterrupted = errors.New("an earlier `fleet key rotate` did not finish (data/key-rotation.json records it)")
+
+// refuseDuringInterruptedRotation is the check every migration and
+// retirement run makes once it holds the key-migration lock (a rotation in
+// progress holds the same lock, so the journal seen here is one that was left
+// behind). cc is the crypto config as it is on disk now.
+func refuseDuringInterruptedRotation(configDir string, cc CryptoConfig) error {
+	if !KeyRotationInterrupted(configDir) {
+		return nil
+	}
+	if cc.PreviousPrimaryKey != "" {
+		// The rotation cannot be resumed either: it fails closed while a
+		// previous key is configured. No command resolves this yet.
+		return fmt.Errorf("%w, and a move to a new controller key is under way too (previous key %q); neither can go on safely, so nothing was changed. `fleet key rotate` will refuse as well and lists the rotation's files; this needs manual repair", ErrKeyRotationInterrupted, cc.PreviousPrimaryKey)
+	}
+	return fmt.Errorf("%w, so the key migration was not started or continued and nothing was changed; run `fleet key rotate` to finish that rotation or roll it back, then run this again", ErrKeyRotationInterrupted)
+}
+
 // keyMigrationLockPath serialises every change to which controller keys are
 // configured and authorized, across processes: migration and retirement runs
 // (the CLI, adjust-init's rollout, the background helper), adjust-init's own
@@ -367,6 +391,9 @@ func (a *App) ContinueKeyMigration(ctx context.Context, progress io.Writer) (res
 // key-migration lock. start allows it to begin a migration on a classical
 // controller (generate the key and switch the config to it).
 func (a *App) migrateToPostQuantumKeyLocked(ctx context.Context, progress io.Writer, trigger string, start bool) (KeyMigrationResult, error) {
+	if err := refuseDuringInterruptedRotation(a.ConfigDir, a.Config.Crypto); err != nil {
+		return KeyMigrationResult{}, err
+	}
 	if progress == nil {
 		progress = io.Discard
 	}
@@ -588,6 +615,9 @@ func (a *App) RetirePreviousControllerKeyContext(ctx context.Context, progress i
 // retirePreviousControllerKeyLocked is RetirePreviousControllerKey for a
 // caller that holds the key-migration lock.
 func (a *App) retirePreviousControllerKeyLocked(ctx context.Context, progress io.Writer, operator string) (KeyMigrationResult, error) {
+	if err := refuseDuringInterruptedRotation(a.ConfigDir, a.Config.Crypto); err != nil {
+		return KeyMigrationResult{Algorithm: a.Config.Crypto.Algorithm, PrimaryKey: a.Config.Crypto.PrimaryKey, PreviousKey: a.Config.Crypto.PreviousPrimaryKey}, err
+	}
 	if progress == nil {
 		progress = io.Discard
 	}

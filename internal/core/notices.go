@@ -95,11 +95,27 @@ func CollectNotices(configDir string) []Notice {
 			Fix:    "fleet adjust-init",
 		})
 	}
+	// data/key-rotation.json exists from the start of a rotation until it
+	// finishes, so this is also shown while one runs.
+	if KeyRotationInterrupted(configDir) {
+		detail := "data/key-rotation.json records a 'fleet key rotate' run that has not finished. If none is running now, it was interrupted, and some servers may still authorize both the old and the new key: run 'fleet key rotate' to finish it or roll it back (it does that before anything else). Until then the move to the post-quantum key does not start or continue."
+		if cfg.Crypto.PreviousPrimaryKey != "" {
+			// resumeKeyRotation fails closed while a previous key is
+			// configured, and the migration refuses while the journal exists.
+			detail = "data/key-rotation.json records a 'fleet key rotate' run that has not finished, and a move to a new controller key (previous key " + safetext.Bound(safetext.Terminal(cfg.Crypto.PreviousPrimaryKey, false), 60) + ") is under way as well. Neither can go on safely: 'fleet key rotate' refuses to resume across the key change and lists the rotation's files, and the key migration refuses while the rotation is unfinished. This needs manual repair."
+		}
+		notices = append(notices, Notice{
+			ID: "key-rotation", Severity: NoticeError,
+			Title:  "A controller key rotation has not finished",
+			Detail: detail,
+			Fix:    "fleet key rotate",
+		})
+	}
 	if cfg.Crypto.PreviousPrimaryKey != "" {
 		notices = append(notices, Notice{
 			ID: "key-migration", Severity: NoticeWarning,
 			Title:  "The move to the post-quantum controller key is not finished",
-			Detail: "The previous key is still offered to servers and authorized on them. Update the agents of the servers still pending ('fleet sync-agent') or fix their errors; the migration continues by itself (the background helper re-runs it hourly, or run 'fleet key migrate') and retires the previous key as soon as every server has the new one.",
+			Detail: "The previous key is still offered to servers and authorized on them. Update the agents of the servers still pending ('fleet sync-agent') or fix their errors; the migration continues by itself (the background helper re-runs it hourly, or run 'fleet key migrate') and retires the previous key as soon as every server has the new one. Installing a direct-mode agent on a post-quantum controller also installs a classical key next to the post-quantum one and records it as the previous key until that agent is shown to accept the post-quantum key alone, so this notice can appear after an install and then clears by itself.",
 			Fix:    "fleet key migrate",
 		})
 	}

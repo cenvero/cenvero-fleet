@@ -365,20 +365,40 @@ func keyMigrationPending(configDir string, _ time.Time) bool {
 }
 
 // helperKeyMigration is the "key-migration" task: one ContinueKeyMigration
-// run, which retires the previous key once every server has the new one.
+// run, which retires the previous key once every server has the new one. A
+// key rotation left unfinished (data/key-rotation.json) is finished or rolled
+// back first, the way `fleet key rotate` would; while that cannot be done the
+// migration is skipped (it refuses to run then anyway).
 func helperKeyMigration(ctx context.Context, app *App) error {
+	// What this run did about an unfinished rotation leads the task's report.
+	prefix := ""
+	if KeyRotationInterrupted(app.ConfigDir) {
+		finished, found, err := app.FinishInterruptedKeyRotation()
+		switch {
+		case errors.Is(err, ErrKeyRotationBusy):
+			helperSay(ctx, "skipped: a key rotation or key migration holds the lock")
+			return nil
+		case err != nil:
+			return fmt.Errorf("a key rotation did not finish and this run could not finish or roll it back, so the move to the post-quantum key was skipped (`fleet key rotate` tries the same and says why): %w", err)
+		case found && finished.Recovered != "":
+			prefix = finished.Recovered + "; "
+		case found:
+			prefix = "finished a key rotation an earlier run left unfinished; "
+		}
+	}
+	say := func(format string, args ...any) { helperSay(ctx, "%s%s", prefix, fmt.Sprintf(format, args...)) }
 	result, ran, err := app.ContinueKeyMigration(ctx, nil)
 	switch {
 	case err != nil:
-		return fmt.Errorf("continue the move to the post-quantum key: %w", err)
+		return fmt.Errorf("%scontinue the move to the post-quantum key: %w", prefix, err)
 	case !ran:
-		helperSay(ctx, "nothing to do, or another key migration run holds the lock")
+		say("nothing to do, or another key migration run holds the lock")
 	case result.OldKeyRetired:
-		helperSay(ctx, "every server has the post-quantum key; the previous key was retired")
+		say("every server has the post-quantum key; the previous key was retired")
 	case result.RetireError != "":
-		return fmt.Errorf("every server has the post-quantum key, but the previous key could not be retired yet: %s", result.RetireError)
+		return fmt.Errorf("%severy server has the post-quantum key, but the previous key could not be retired yet: %s", prefix, result.RetireError)
 	default:
-		helperSay(ctx, "%d server(s) moved this run; %d pending agent update, %d failed; the previous key stays until every server has the new one",
+		say("%d server(s) moved this run; %d pending agent update, %d failed; the previous key stays until every server has the new one",
 			len(result.Migrated), len(result.PendingAgentUpdate), len(result.Failed))
 	}
 	return nil
