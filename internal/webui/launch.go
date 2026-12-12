@@ -32,14 +32,26 @@ import (
 const (
 	launchCodeTTL  = 30 * time.Second
 	maxLaunchCodes = 32
+	// spentCodeMemory is how long a redeemed code is remembered. It is well
+	// past launchCodeTTL: a browser that starts slowly can present the code
+	// after the other party redeemed it and after the code's own lifetime,
+	// and that second presentation must still replace the token and say
+	// "already used", not "expired".
+	spentCodeMemory = 10 * time.Minute
+	// maxSpentCodes bounds that memory; the oldest entries go first.
+	maxSpentCodes = 1024
 )
 
 type launchCodes struct {
 	mu    sync.Mutex
 	codes map[[32]byte]time.Time // sha256(code) -> expiry
-	// spent remembers redeemed codes for their lifetime: one presented again
-	// was used by two parties, so the session token is replaced.
-	spent map[[32]byte]time.Time
+	// spent remembers redeemed codes for spentCodeMemory: one presented
+	// again was used by two parties, so the session token is replaced.
+	spent map[[32]byte]spentCode // keyed by sha256(code)
+
+	// cbMu guards the Server's launchKey, onTokenReset and shutdownFn,
+	// which their setters may change while requests read them.
+	cbMu sync.RWMutex
 
 	// live holds a cancel function for every API request in flight that
 	// authenticated with the current session token. Replacing the token
@@ -49,6 +61,16 @@ type launchCodes struct {
 	liveMu  sync.Mutex
 	live    map[uint64]context.CancelFunc
 	liveSeq uint64
+}
+
+// spentCode is a redeemed launch code, remembered until forget. rotated is
+// set once a second presentation has replaced the session token: the token
+// that code handed out is dead by then, so later presentations are reported
+// as reused but replace nothing (else anyone who saw the code could end the
+// operator's session over and over).
+type spentCode struct {
+	forget  time.Time
+	rotated bool
 }
 
 // What redeeming a launch code found.
@@ -86,45 +108,87 @@ func (s *Server) NewLaunchCode() (string, error) {
 	return code, nil
 }
 
-// redeemLaunchCode consumes code. Codes are looked up by their hash, so the
-// lookup reveals nothing about a valid code's bytes.
-//
-// A code presented a second time within its lifetime was used by two
-// parties: the browser it was opened for and something else on this machine
-// that read it from the browser's command line (or the other way round).
-// Whoever came first holds the session token, so it is replaced: the copy
-// handed out stops working, and the operator, who sees "this link was
-// already used", opens the console again with a fresh code.
+// redeemLaunchCode consumes code and reports what it found. A caller that
+// hands the session token out must use redeemLaunchCodeToken instead, which
+// returns the token together with the outcome.
 func (s *Server) redeemLaunchCode(code string) launchOutcome {
+	outcome, _ := s.redeemLaunchCodeToken(code)
+	return outcome
+}
+
+// redeemLaunchCodeToken consumes code. Codes are looked up by their hash, so
+// the lookup reveals nothing about a valid code's bytes.
+//
+// For a valid code it also returns the session token, read under the same
+// lock that a reused code takes to replace the token: whoever redeemed the
+// code first gets the token as it was, never the replacement made because
+// someone presented the code again (FND-0010).
+//
+// A code presented a second time was used by two parties: the browser it was
+// opened for and something else on this machine that read it from the
+// browser's command line (or the other way round). Whoever came first holds
+// the session token, so it is replaced: the copy handed out stops working,
+// and the operator, who sees "this link was already used", opens the console
+// again with a fresh code. The token-reset callback runs after the lock is
+// released, so it may call back into the launch-code API.
+func (s *Server) redeemLaunchCodeToken(code string) (launchOutcome, string) {
 	if code == "" || len(code) > 128 {
-		return launchInvalid
+		return launchInvalid, ""
 	}
 	key := sha256.Sum256([]byte(code))
-	now := time.Now()
+	outcome, token, after := s.redeemLocked(key, time.Now())
+	if after != nil {
+		after()
+	}
+	return outcome, token
+}
+
+func (s *Server) redeemLocked(key [32]byte, now time.Time) (launchOutcome, string, func()) {
 	s.launch.mu.Lock()
 	defer s.launch.mu.Unlock()
 	if s.launch.spent == nil {
-		s.launch.spent = map[[32]byte]time.Time{}
+		s.launch.spent = map[[32]byte]spentCode{}
 	}
-	for k, exp := range s.launch.spent {
-		if now.After(exp) {
+	for k, sc := range s.launch.spent {
+		if now.After(sc.forget) {
 			delete(s.launch.spent, k)
 		}
 	}
-	if _, reused := s.launch.spent[key]; reused {
-		s.rotateToken()
-		return launchReused
+	if sc, reused := s.launch.spent[key]; reused {
+		if sc.rotated {
+			return launchReused, "", nil
+		}
+		sc.rotated = true
+		s.launch.spent[key] = sc
+		return launchReused, "", s.swapToken()
 	}
 	exp, ok := s.launch.codes[key]
 	if !ok {
-		return launchInvalid
+		return launchInvalid, "", nil
 	}
 	delete(s.launch.codes, key)
 	if now.After(exp) {
-		return launchInvalid
+		return launchInvalid, "", nil
 	}
-	s.launch.spent[key] = exp
-	return launchRedeemed
+	s.rememberSpentLocked(key, now)
+	return launchRedeemed, s.Token(), nil
+}
+
+// rememberSpentLocked records a redeemed code for spentCodeMemory, dropping
+// the entries closest to being forgotten when the memory is full.
+func (s *Server) rememberSpentLocked(key [32]byte, now time.Time) {
+	for len(s.launch.spent) >= maxSpentCodes {
+		var oldest [32]byte
+		var oldestAt time.Time
+		first := true
+		for k, sc := range s.launch.spent {
+			if first || sc.forget.Before(oldestAt) {
+				oldest, oldestAt, first = k, sc.forget, false
+			}
+		}
+		delete(s.launch.spent, oldest)
+	}
+	s.launch.spent[key] = spentCode{forget: now.Add(spentCodeMemory)}
 }
 
 // rotateToken replaces the session token with a fresh one: every page and
@@ -133,6 +197,13 @@ func (s *Server) redeemLaunchCode(code string) launchOutcome {
 // them opened with the old token, is closed. Control runs keep going; only a
 // holder of the new token can see their output.
 func (s *Server) rotateToken() {
+	s.swapToken()()
+}
+
+// swapToken puts a fresh session token in place and cancels the requests on
+// the old one. It returns the rest of the rotation (closing terminals,
+// telling the console), which the caller runs once it holds no lock.
+func (s *Server) swapToken() func() {
 	token, err := randomToken()
 	if err != nil {
 		// Without randomness, do not keep serving a token that leaked.
@@ -147,18 +218,31 @@ func (s *Server) rotateToken() {
 		delete(s.launch.live, id)
 	}
 	s.launch.liveMu.Unlock()
-	if s.terminal != nil {
-		// A shell the other party opened must not outlive the token it used.
-		go s.terminal.closeAll(3 * time.Second)
-	}
-	if s.onTokenReset != nil {
-		s.onTokenReset()
+	return func() {
+		if s.terminal != nil {
+			// A shell the other party opened must not outlive the token it used.
+			go s.terminal.closeAll(3 * time.Second)
+		}
+		if fn := s.tokenResetHook(); fn != nil {
+			fn()
+		}
 	}
 }
 
 // SetOnTokenReset runs fn after a reused launch code replaced the session
-// token (the console tells its operator, or its log).
-func (s *Server) SetOnTokenReset(fn func()) { s.onTokenReset = fn }
+// token (the console tells its operator, or its log). fn runs without any of
+// the launch-code locks held.
+func (s *Server) SetOnTokenReset(fn func()) {
+	s.launch.cbMu.Lock()
+	s.onTokenReset = fn
+	s.launch.cbMu.Unlock()
+}
+
+func (s *Server) tokenResetHook() func() {
+	s.launch.cbMu.RLock()
+	defer s.launch.cbMu.RUnlock()
+	return s.onTokenReset
+}
 
 // LaunchURL is the address that opens the UI in a browser without the
 // session token: base is the server's root URL ("http://127.0.0.1:9445/")
@@ -176,7 +260,24 @@ func LaunchURL(base, code, view string) string {
 // a fresh code. `fleet console open` uses it to open a console that runs in
 // the background; the key lives in a 0600 file in the controller's data
 // directory, never the session token, which stays in memory only.
-func (s *Server) SetLaunchKey(key string) { s.launchKey = key }
+func (s *Server) SetLaunchKey(key string) {
+	s.launch.cbMu.Lock()
+	s.launchKey = key
+	s.launch.cbMu.Unlock()
+}
+
+// currentLaunchKey is the launch key, or "" when none is set.
+func (s *Server) currentLaunchKey() string {
+	s.launch.cbMu.RLock()
+	defer s.launch.cbMu.RUnlock()
+	return s.launchKey
+}
+
+// launchKeyOK reports whether provided is this server's launch key.
+func (s *Server) launchKeyOK(provided string) bool {
+	key := s.currentLaunchKey()
+	return key != "" && provided != "" && subtle.ConstantTimeCompare([]byte(provided), []byte(key)) == 1
+}
 
 // handleLaunchCode answers POST /api/launch-code for a caller holding the
 // launch key. It has the same loopback, Host and Origin checks as every
@@ -197,7 +298,11 @@ func (s *Server) handleLaunchCode(w http.ResponseWriter, r *http.Request) {
 // (POST /api/shutdown): `fleet console stop` stops a background console that
 // way, so the runs and terminals it started are ended cleanly, which a
 // terminated process (on Windows, the only other way) cannot do.
-func (s *Server) SetShutdown(fn func()) { s.shutdownFn = fn }
+func (s *Server) SetShutdown(fn func()) {
+	s.launch.cbMu.Lock()
+	s.shutdownFn = fn
+	s.launch.cbMu.Unlock()
+}
 
 // handleShutdown answers POST /api/shutdown for a caller holding the launch
 // key, with the same checks as /api/launch-code.
@@ -205,12 +310,15 @@ func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {
 	if !s.launchKeyRequestOK(w, r) {
 		return
 	}
-	if s.shutdownFn == nil {
+	s.launch.cbMu.RLock()
+	shutdown := s.shutdownFn
+	s.launch.cbMu.RUnlock()
+	if shutdown == nil {
 		http.Error(w, "this console cannot be stopped this way", http.StatusNotImplemented)
 		return
 	}
 	writeJSON(w, map[string]bool{"stopping": true})
-	go s.shutdownFn()
+	go shutdown()
 }
 
 // launchKeyRequestOK applies the checks every launch-key endpoint shares and
@@ -233,8 +341,7 @@ func (s *Server) launchKeyRequestOK(w http.ResponseWriter, r *http.Request) bool
 		http.Error(w, "forbidden: bad origin", http.StatusForbidden)
 		return false
 	}
-	provided := r.Header.Get("X-Fleet-Launch-Key")
-	if s.launchKey == "" || provided == "" || subtle.ConstantTimeCompare([]byte(provided), []byte(s.launchKey)) != 1 {
+	if !s.launchKeyOK(r.Header.Get("X-Fleet-Launch-Key")) {
 		http.Error(w, "unauthorized: missing or bad launch key", http.StatusUnauthorized)
 		return false
 	}
@@ -249,7 +356,9 @@ type activity struct {
 	inFlight atomic.Int64
 }
 
-// passivePaths are requests the page makes by itself.
+// passivePaths are requests the page makes by itself. GET /api/runs, the
+// page's poll of the run list while a command runs, is passive too (see
+// countsAsUse); starting a run (POST /api/runs) is not.
 var passivePaths = map[string]bool{
 	"/api/progress":         true,
 	"/api/overview":         true,
@@ -287,9 +396,10 @@ func (s *Server) countsAsUse(r *http.Request) bool {
 	switch {
 	case passivePaths[r.URL.Path]:
 		return false
+	case r.URL.Path == "/api/runs" && r.Method == http.MethodGet:
+		return false
 	case r.URL.Path == "/api/launch-code" || r.URL.Path == "/api/shutdown":
-		provided := r.Header.Get("X-Fleet-Launch-Key")
-		return s.launchKey != "" && provided != "" && subtle.ConstantTimeCompare([]byte(provided), []byte(s.launchKey)) == 1
+		return s.launchKeyOK(r.Header.Get("X-Fleet-Launch-Key"))
 	case strings.HasPrefix(r.URL.Path, "/api/"):
 		return s.tokenOK(r)
 	}

@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,6 +17,8 @@ import (
 	"os/exec"
 	"os/signal"
 	"reflect"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -51,6 +54,15 @@ func TestConsoleHelperProcess(t *testing.T) {
 		os.Stdout.Sync()
 		time.Sleep(50 * time.Millisecond)
 		os.Stdout.Write([]byte{0x93, '\n'}) // ✓
+	case "gate":
+		// args[1] gets this process's pid; it exits 0, without output, once
+		// args[2] exists.
+		_ = os.WriteFile(args[1], []byte(strconv.Itoa(os.Getpid())), 0o600)
+		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if _, err := os.Stat(args[2]); err == nil {
+				break
+			}
+		}
 	case "sleep":
 		ch := make(chan os.Signal, 1)
 		signal.Notify(ch, os.Interrupt)
@@ -72,8 +84,13 @@ func helperLauncher(t *testing.T, seen *[][]string) CommandLauncher {
 		if seen != nil {
 			*seen = append(*seen, append([]string(nil), args...))
 		}
-		if args[0] == "refuse" {
-			return nil, fmt.Errorf("refused by launcher")
+		switch args[0] {
+		case "refuse":
+			return nil, fmt.Errorf("refused by launcher: %s", strings.Join(rest, " "))
+		case "panic":
+			panic("launcher panic")
+		case "nilcmd":
+			return nil, nil
 		}
 		cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestConsoleHelperProcess$", "--"}, args...)...)
 		cmd.Env = append(os.Environ(), "FLEET_CONSOLE_HELPER=1")
@@ -88,6 +105,11 @@ var testCatalog = []CommandSpec{
 	{Path: []string{"utf8"}, Use: "utf8"},
 	{Path: []string{"sleep"}, Use: "sleep"},
 	{Path: []string{"refuse"}, Use: "refuse"},
+	{Path: []string{"panic"}, Use: "panic"},
+	{Path: []string{"nilcmd"}, Use: "nilcmd"},
+	{Path: []string{"gate"}, Use: "gate <pidfile> <gatefile>"},
+	{Path: []string{"change"}, Use: "change", Mutating: true},
+	{Path: []string{"wipe"}, Use: "wipe", Destructive: true},
 	{Path: []string{"dashboard"}, Use: "dashboard", Unavailable: "interactive terminal UI"},
 	{Path: []string{"secret", "set"}, Use: "set <name>", Flags: []CommandFlag{{Name: "value", Shorthand: "v", Type: "string"}}},
 }
@@ -245,8 +267,12 @@ func TestConsoleCancelInterruptsRun(t *testing.T) {
 	if final.State != "cancelled" {
 		t.Fatalf("final %+v", final)
 	}
-	if !strings.Contains(stdout, "interrupted") && final.ExitCode != -1 {
-		t.Fatalf("expected a graceful interrupt, stdout %q final %+v", stdout, final)
+	// Outside Windows a cancel interrupts first: the helper traps the
+	// interrupt, says so and exits 130. A kill (exit -1, no message) is not a
+	// graceful interrupt (FND-0646). Windows has no interrupt to send, so
+	// there the child is killed.
+	if runtime.GOOS != "windows" && (!strings.Contains(stdout, "interrupted") || final.ExitCode != 130) {
+		t.Fatalf("expected a graceful interrupt (\"interrupted\", exit 130), stdout %q final %+v", stdout, final)
 	}
 	if code, _ := postAPI(t, s, base, "/api/runs/cancel", url.Values{"id": {id}}, base); code != http.StatusConflict {
 		t.Fatalf("second cancel: %d, want 409", code)
@@ -339,7 +365,7 @@ func TestConsoleRunPostRequiresSameOrigin(t *testing.T) {
 }
 
 func TestConsoleHistoryMasksSensitiveFlags(t *testing.T) {
-	spec := testCatalog[len(testCatalog)-1]
+	spec := catalogSpec(t, "secret", "set")
 	cases := map[string][]string{
 		"--value hunter2": {"db", "--value", "••••"},
 		"--value=hunter2": {"db", "--value=••••"},
@@ -357,6 +383,34 @@ func TestConsoleHistoryMasksSensitiveFlags(t *testing.T) {
 	if got := displayArgs(custom, []string{"--api-key", "k"}); got[1] != "••••" {
 		t.Fatalf("custom sensitive flag not masked: %v", got)
 	}
+	// exec --secret VAR=literal carries the secret itself (FND-0004): it is
+	// masked whether or not the catalog describes the flag, and whether or
+	// not the catalog marked it sensitive.
+	if !IsSensitiveFlag("secret") {
+		t.Fatal("--secret is not on the sensitive-flag list")
+	}
+	described := CommandSpec{Path: []string{"exec"}, Flags: []CommandFlag{{Name: "secret", Type: "stringArray"}}}
+	for _, spec := range []CommandSpec{described, {Path: []string{"exec"}}} {
+		for args, want := range map[string][]string{
+			"web --secret DB_PASS=hunter2 env": {"web", "--secret", "••••", "env"},
+			"web --secret=DB_PASS=hunter2 env": {"web", "--secret=••••", "env"},
+		} {
+			if got := displayArgs(spec, strings.Fields(args)); !reflect.DeepEqual(got, want) {
+				t.Fatalf("flags %v, %q: got %v want %v", spec.Flags, args, got, want)
+			}
+		}
+	}
+}
+
+func catalogSpec(t *testing.T, path ...string) CommandSpec {
+	t.Helper()
+	for _, spec := range testCatalog {
+		if reflect.DeepEqual(spec.Path, path) {
+			return spec
+		}
+	}
+	t.Fatalf("no %v in the test catalog", path)
+	return CommandSpec{}
 }
 
 func TestConsoleCatalogAndHistoryEndpoints(t *testing.T) {
@@ -382,26 +436,48 @@ func TestConsoleCatalogAndHistoryEndpoints(t *testing.T) {
 	_, out := postRun(t, s, base, runRequest{Path: []string{"secret", "set"}, Args: []string{"db", "--value", "hunter2"}})
 	id := runID(t, out)
 	streamRun(t, s, base, id)
+	// The history must answer, list the run, and show it with the value
+	// masked: an error body or an empty list also "contains no secret"
+	// (FND-0645).
+	wantCommand := []string{"fleet", "secret", "set", "db", "--value", "••••"}
 	res, err = http.Get(base + "/api/runs?t=" + s.Token())
 	if err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := io.ReadAll(res.Body)
 	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/runs: %d %s", res.StatusCode, raw)
+	}
 	if strings.Contains(string(raw), "hunter2") {
 		t.Fatalf("history leaked a sensitive value: %s", raw)
+	}
+	var list struct {
+		Runs []runSummary `json:"runs"`
+	}
+	if err := json.Unmarshal(raw, &list); err != nil {
+		t.Fatalf("decode the history: %v (%s)", err, raw)
+	}
+	if len(list.Runs) != 1 || list.Runs[0].ID != id || !reflect.DeepEqual(list.Runs[0].Command, wantCommand) {
+		t.Fatalf("history %+v, want run %s shown as %v", list.Runs, id, wantCommand)
 	}
 	res, err = http.Get(base + "/api/runs?id=" + id + "&t=" + s.Token())
 	if err != nil {
 		t.Fatal(err)
 	}
+	raw, _ = io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || strings.Contains(string(raw), "hunter2") {
+		t.Fatalf("GET /api/runs?id=: %d %s", res.StatusCode, raw)
+	}
 	var one struct {
 		Run    runSummary `json:"run"`
 		Output []runChunk `json:"output"`
 	}
-	_ = json.NewDecoder(res.Body).Decode(&one)
-	res.Body.Close()
-	if one.Run.ID != id || one.Run.State != "ok" {
+	if err := json.Unmarshal(raw, &one); err != nil {
+		t.Fatalf("decode the run: %v (%s)", err, raw)
+	}
+	if one.Run.ID != id || one.Run.State != "ok" || !reflect.DeepEqual(one.Run.Command, wantCommand) {
 		t.Fatalf("run lookup: %+v", one.Run)
 	}
 	if code, body := postAPI(t, s, base, "/api/runs/clear", url.Values{}, base); code != http.StatusOK || !strings.Contains(body, `"removed":1`) {
@@ -464,5 +540,149 @@ func TestBackgroundRunsAreEvictedFirst(t *testing.T) {
 	}
 	if _, ok := h.runs["bg-0"]; ok {
 		t.Fatal("the oldest background run was kept")
+	}
+}
+
+// FND-0005: only a cancel that reached the process makes a run "cancelled";
+// one that arrived after the command had ended keeps its real result.
+func TestConsoleFinishKeepsTheRealOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		err         error
+		interrupted bool
+		state       string
+		exit        int
+	}{
+		{"exited 0, late cancel", nil, false, "ok", 0},
+		{"interrupted", context.Canceled, true, "cancelled", -1},
+		{"start-up error", errors.New("boom"), false, "failed", -1},
+	} {
+		r := &commandRun{state: "running", changed: make(chan struct{})}
+		r.finishLocked(tc.err, tc.interrupted)
+		if r.state != tc.state || r.exitCode != tc.exit || r.ended.IsZero() {
+			t.Fatalf("%s: state %q exit %d, want %q %d", tc.name, r.state, r.exitCode, tc.state, tc.exit)
+		}
+	}
+}
+
+// FND-0006: hub.mu is released however a run fails to start, even when the
+// launcher panics or hands back no command.
+func TestConsoleLauncherFailureReleasesTheLock(t *testing.T) {
+	s, base, _ := newConsoleServer(t)
+	body, _ := json.Marshal(runRequest{Path: []string{"panic"}})
+	hr, _ := http.NewRequest(http.MethodPost, base+"/api/runs?t="+s.Token(), bytes.NewReader(body))
+	hr.Header.Set("Origin", base)
+	if res, err := http.DefaultClient.Do(hr); err == nil {
+		res.Body.Close() // the server drops the connection of a panicking handler
+	}
+	if !s.console.runs.mu.TryLock() {
+		t.Fatal("a panicking launcher left the run hub locked")
+	}
+	s.console.runs.mu.Unlock()
+
+	if status, out := postRun(t, s, base, runRequest{Path: []string{"nilcmd"}}); status != http.StatusBadRequest {
+		t.Fatalf("a launcher returning no command: %d %v", status, out)
+	}
+	if !s.console.runs.mu.TryLock() {
+		t.Fatal("a launcher returning no command left the run hub locked")
+	}
+	s.console.runs.mu.Unlock()
+
+	// The Control view still works.
+	status, out := postRun(t, s, base, runRequest{Path: []string{"echo"}, Args: []string{"after"}})
+	if status != http.StatusOK {
+		t.Fatalf("run after the failures: %d %v", status, out)
+	}
+	if stdout, _, final := streamRun(t, s, base, runID(t, out)); stdout != "after\n" || final.State != "ok" {
+		t.Fatalf("run after the failures: %q %+v", stdout, final)
+	}
+}
+
+// FND-0007: refused run requests, cancels and history clears are audited
+// with the command path and a fixed reason, never the arguments.
+func TestConsoleAuditsRefusalsCancelsAndClears(t *testing.T) {
+	s, base, _ := newConsoleServer(t)
+	refused := []runRequest{
+		{Path: []string{"nope"}},
+		{Path: []string{"dashboard"}},
+		{Path: []string{"echo"}, Args: []string{"--token=hunter2"}},
+		{Path: []string{"echo"}, Stdin: "hunter2"},
+		{Path: []string{"refuse"}, Args: []string{"hunter2"}},
+	}
+	for _, req := range refused {
+		if status, out := postRun(t, s, base, req); status != http.StatusBadRequest {
+			t.Fatalf("%v: %d %v", req, status, out)
+		}
+	}
+	_, out := postRun(t, s, base, runRequest{Path: []string{"sleep"}})
+	id := runID(t, out)
+	if code, body := postAPI(t, s, base, "/api/runs/cancel", url.Values{"id": {id}}, base); code != http.StatusOK {
+		t.Fatalf("cancel: %d %s", code, body)
+	}
+	streamRun(t, s, base, id)
+	if code, body := postAPI(t, s, base, "/api/runs/cancel", url.Values{"id": {id}}, base); code != http.StatusConflict {
+		t.Fatalf("second cancel: %d %s", code, body)
+	}
+	if code, body := postAPI(t, s, base, "/api/runs/clear", url.Values{}, base); code != http.StatusOK || !strings.Contains(body, `"removed":1`) {
+		t.Fatalf("clear: %d %s", code, body)
+	}
+	// Nothing left to clear: no entry.
+	if code, body := postAPI(t, s, base, "/api/runs/clear", url.Values{}, base); code != http.StatusOK {
+		t.Fatalf("second clear: %d %s", code, body)
+	}
+
+	entries, err := s.app.AuditLog.ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Action, "webui.command") {
+			continue
+		}
+		if strings.Contains(e.Target+e.Details, "hunter2") {
+			t.Fatalf("an audit entry carries an argument: %+v", e)
+		}
+		got = append(got, e.Action+" "+e.Target+" "+strings.ReplaceAll(e.Details, id, "<id>"))
+	}
+	want := []string{
+		"webui.command.refused nope reason=unknown command",
+		"webui.command.refused dashboard reason=unavailable",
+		"webui.command.refused echo reason=bad arguments",
+		"webui.command.refused echo reason=stdin not accepted",
+		"webui.command.refused refuse reason=launcher refused",
+		"webui.command sleep run=<id>",
+		"webui.command.cancel sleep run=<id>",
+		"webui.command.clear  removed=1",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("audit entries:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// FND-0008: the client's Background flag is honoured only for read-only
+// commands; a run that changes anything always shows in the activity list.
+func TestConsoleBackgroundOnlyForReadOnlyCommands(t *testing.T) {
+	s, base, _ := newConsoleServer(t)
+	for _, tc := range []struct {
+		path []string
+		want bool
+	}{
+		{[]string{"echo"}, true},
+		{[]string{"change"}, false},
+		{[]string{"wipe"}, false},
+	} {
+		status, out := postRun(t, s, base, runRequest{Path: tc.path, Background: true})
+		if status != http.StatusOK {
+			t.Fatalf("%v: %d %v", tc.path, status, out)
+		}
+		id := runID(t, out)
+		if run, _ := out["run"].(map[string]any); (run["background"] == true) != tc.want {
+			t.Fatalf("%v: background %v, want %v", tc.path, run["background"], tc.want)
+		}
+		_, _, final := streamRun(t, s, base, id)
+		if final.Background != tc.want {
+			t.Fatalf("%v: final background %v, want %v", tc.path, final.Background, tc.want)
+		}
 	}
 }

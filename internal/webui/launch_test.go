@@ -5,11 +5,13 @@ package webui
 
 import (
 	"bufio"
+	"crypto/sha256"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -57,14 +59,16 @@ func TestLaunchCodeWorksOnce(t *testing.T) {
 	if s.Token() == oldToken || s.Token() == "" {
 		t.Fatal("a reused launch code did not replace the session token")
 	}
+	// Nor does the second presenter get the replacement (FND-0650).
+	if strings.Contains(page, s.Token()) || strings.Contains(page, `name="fleet-launch-token" content="`+s.Token()) {
+		t.Fatal("the page for a reused launch code carries the new session token")
+	}
 	if code, _ := consoleGet(t, ts.URL+"/api/servers?t="+oldToken); code != http.StatusUnauthorized {
 		t.Fatalf("the token handed out with the reused code still works: %d", code)
 	}
 	if code, _ := consoleGet(t, ts.URL+"/api/servers?t="+s.Token()); code != http.StatusOK {
 		t.Fatalf("the new token does not work: %d", code)
 	}
-	tokenMeta = `name="fleet-launch-token" content="` + s.Token() + `"`
-	_ = tokenMeta
 	if page := getPage(t, ts.URL, "?c=not-a-code"); strings.Contains(page, s.Token()) {
 		t.Fatal("an unknown code opened the page")
 	}
@@ -359,4 +363,203 @@ func TestReusedLaunchCodeEndsStreamsOnTheOldToken(t *testing.T) {
 	if live != 1 {
 		t.Fatalf("%d requests registered on the current token, want 1 (the new stream)", live)
 	}
+}
+
+// FND-0010: redeeming a code returns the session token under the same lock a
+// reused code takes to replace it, so whoever redeemed first gets the token
+// as it was, never the replacement, however the presentations interleave.
+func TestRedeemLaunchCodeTokenIsAtomic(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestServer(t)
+	for round := 0; round < 20; round++ {
+		code, err := s.NewLaunchCode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := s.Token()
+		var wg sync.WaitGroup
+		type result struct {
+			outcome launchOutcome
+			token   string
+		}
+		results := make(chan result, 4)
+		for i := 0; i < 4; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				o, tok := s.redeemLaunchCodeToken(code)
+				results <- result{o, tok}
+			}()
+		}
+		wg.Wait()
+		close(results)
+		redeemed := 0
+		for r := range results {
+			switch r.outcome {
+			case launchRedeemed:
+				redeemed++
+				if r.token != before {
+					t.Fatalf("round %d: the first redeemer got %q, not the token it redeemed (%q)", round, r.token, before)
+				}
+			case launchReused:
+				if r.token != "" {
+					t.Fatal("a reused code handed out a token")
+				}
+			default:
+				t.Fatalf("round %d: outcome %v", round, r.outcome)
+			}
+		}
+		if redeemed != 1 || s.Token() == before {
+			t.Fatalf("round %d: %d redeemed; token replaced: %v", round, redeemed, s.Token() != before)
+		}
+	}
+}
+
+// FND-0011: a spent code is remembered well past its own lifetime, so a late
+// second presentation still replaces the token and says "already used".
+func TestSpentLaunchCodeIsRememberedPastItsLifetime(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestServer(t)
+	code, err := s.NewLaunchCode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o := s.redeemLaunchCode(code); o != launchRedeemed {
+		t.Fatalf("first redeem: %v", o)
+	}
+	key := sha256.Sum256([]byte(code))
+	s.launch.mu.Lock()
+	spent, ok := s.launch.spent[key]
+	s.launch.mu.Unlock()
+	forget := spent.forget
+	if !ok || forget.Before(time.Now().Add(launchCodeTTL+time.Minute)) {
+		t.Fatalf("the spent code is forgotten at %v (in %s), within a minute of the code's own lifetime", forget, time.Until(forget))
+	}
+	// Presented two minutes later: still a reuse, and the token is replaced.
+	before := s.Token()
+	if o, _, after := s.redeemLocked(key, time.Now().Add(2*time.Minute)); o != launchReused {
+		t.Fatalf("late second presentation: %v, want reused", o)
+	} else if after != nil {
+		after()
+	}
+	if s.Token() == before {
+		t.Fatal("a late second presentation did not replace the token")
+	}
+	// A third presentation is still reported, but replaces nothing: the
+	// token the code gave out is already dead, and anyone who saw the code
+	// must not be able to end the operator's session over and over.
+	before = s.Token()
+	if o, _, after := s.redeemLocked(key, time.Now().Add(3*time.Minute)); o != launchReused || after != nil {
+		t.Fatalf("third presentation: %v (rotates: %v), want reused without a rotation", o, after != nil)
+	}
+	if s.Token() != before {
+		t.Fatal("a third presentation replaced the token again")
+	}
+	// Forgotten after spentCodeMemory.
+	if o, _, _ := s.redeemLocked(key, time.Now().Add(spentCodeMemory+time.Minute)); o != launchInvalid {
+		t.Fatalf("after spentCodeMemory: %v, want invalid", o)
+	}
+
+	// The memory is bounded.
+	s.launch.mu.Lock()
+	now := time.Now()
+	for i := 0; i < maxSpentCodes+10; i++ {
+		s.rememberSpentLocked(sha256.Sum256([]byte{byte(i), byte(i >> 8)}), now.Add(time.Duration(i)*time.Millisecond))
+	}
+	n := len(s.launch.spent)
+	s.launch.mu.Unlock()
+	if n > maxSpentCodes {
+		t.Fatalf("%d spent codes remembered, limit %d", n, maxSpentCodes)
+	}
+}
+
+// FND-0012: the page's poll of the run list while a command runs is not use;
+// starting a run is.
+func TestIdleIgnoresTheRunListPoll(t *testing.T) {
+	t.Parallel()
+	s, base, _ := newConsoleServer(t)
+	old := time.Now().Add(-time.Hour).UnixNano()
+	s.activity.last.Store(old)
+	for i := 0; i < 3; i++ {
+		if code, body := consoleGet(t, base+"/api/runs?t="+s.Token()); code != http.StatusOK {
+			t.Fatalf("GET /api/runs: %d %s", code, body)
+		}
+	}
+	if got := s.IdleFor(); got < 59*time.Minute {
+		t.Fatalf("the run-list poll counted as use (idle %s)", got)
+	}
+	status, out := postRun(t, s, base, runRequest{Path: []string{"echo"}, Args: []string{"x"}})
+	if status != http.StatusOK {
+		t.Fatalf("start a run: %d %v", status, out)
+	}
+	streamRun(t, s, base, runID(t, out))
+	if got := s.IdleFor(); got > time.Minute {
+		t.Fatalf("starting a run did not count as use (idle %s)", got)
+	}
+}
+
+// FND-0013: the token-reset callback runs without the launch-code lock held,
+// so it may use the launch-code API; and the callback and key setters are
+// safe while requests read them.
+func TestTokenResetCallbackMayReenterAndSettersAreSafe(t *testing.T) {
+	t.Parallel()
+	s, ts := newTestServer(t)
+	fresh := make(chan string, 1)
+	s.SetOnTokenReset(func() {
+		code, err := s.NewLaunchCode()
+		if err != nil {
+			t.Errorf("NewLaunchCode in the callback: %v", err)
+		}
+		fresh <- code
+	})
+	code, err := s.NewLaunchCode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.redeemLaunchCode(code)
+	done := make(chan launchOutcome, 1)
+	go func() { done <- s.redeemLaunchCode(code) }()
+	select {
+	case o := <-done:
+		if o != launchReused {
+			t.Fatalf("second presentation: %v", o)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a callback that asks for a launch code deadlocked the token reset")
+	}
+	if c := <-fresh; c == "" {
+		t.Fatal("the callback got no code")
+	}
+
+	// Setters racing with requests that read the same fields (run with -race).
+	u, _ := url.Parse(ts.URL)
+	origin := "http://" + u.Host
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			s.SetLaunchKey("k3y")
+			s.SetShutdown(func() {})
+			s.SetOnTokenReset(func() {})
+		}
+	}()
+	for i := 0; i < 20; i++ {
+		for _, p := range []string{"/api/launch-code", "/api/shutdown"} {
+			req, _ := http.NewRequest(http.MethodPost, ts.URL+p, nil)
+			req.Header.Set("X-Fleet-Launch-Key", "k3y")
+			req.Header.Set("Origin", origin)
+			if res, err := http.DefaultClient.Do(req); err == nil {
+				res.Body.Close()
+			}
+		}
+	}
+	close(stop)
+	wg.Wait()
 }

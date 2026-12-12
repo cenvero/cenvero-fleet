@@ -32,6 +32,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -159,10 +160,11 @@ const errConsoleOff = "the Control view is off in this console. To turn it on, r
 
 // sensitiveFlagNames have values that are masked in the run history and shown
 // as password fields. It is the one list: the CLI's catalog asks
-// IsSensitiveFlag rather than keeping its own copy.
+// IsSensitiveFlag rather than keeping its own copy. "secret" is exec's
+// --secret VAR=literal, whose value may be the secret itself.
 var sensitiveFlagNames = map[string]bool{ // #nosec G101 -- flag names, not credentials
 	"value": true, "password": true, "login-password": true, "dsn": true, "db-dsn": true,
-	"secret-value": true, "passphrase": true,
+	"secret-value": true, "passphrase": true, "secret": true,
 }
 
 // IsSensitiveFlag reports whether a flag's value must never be echoed in the UI.
@@ -175,22 +177,26 @@ type runChunk struct {
 }
 
 type commandRun struct {
-	id         string
-	path       []string
-	display    []string
-	started    time.Time
-	ended      time.Time
-	state      string // running, ok, failed, cancelled
-	exitCode   int
-	errText    string
-	chunks     []runChunk
-	bytes      int
-	truncated  bool
-	nextSeq    uint64
-	cancel     context.CancelFunc
-	cancelled  bool
-	changed    chan struct{}
-	background bool
+	id        string
+	path      []string
+	display   []string
+	started   time.Time
+	ended     time.Time
+	state     string // running, ok, failed, cancelled
+	exitCode  int
+	errText   string
+	chunks    []runChunk
+	bytes     int
+	truncated bool
+	nextSeq   uint64
+	cancel    context.CancelFunc
+	// interrupted is set when a cancel actually reached the process: the
+	// interrupt (or, on Windows, the kill) was delivered before the process
+	// was reaped. A cancel that lands after the command ended by itself does
+	// not set it, so the run keeps its real outcome.
+	interrupted atomic.Bool
+	changed     chan struct{}
+	background  bool
 }
 
 // runSummary is the JSON shape of a run (without its output).
@@ -344,15 +350,23 @@ func (h *runHub) clearFinished() int {
 	return removed
 }
 
+// cancelLocked asks a running run to stop and reports whether it was still
+// running. Whether the run ends up "cancelled" is decided when it exits: only
+// if the interrupt reached the process (see commandRun.interrupted).
+func (h *runHub) cancelLocked(r *commandRun) bool {
+	if r.state != "running" || r.cancel == nil {
+		return false
+	}
+	r.cancel()
+	return true
+}
+
 // cancelAll interrupts every running command (UI shutdown) and waits up to
 // grace for them to exit.
 func (h *runHub) cancelAll(grace time.Duration) {
 	h.mu.Lock()
 	for _, r := range h.runs {
-		if r.state == "running" && r.cancel != nil {
-			r.cancelled = true
-			r.cancel()
-		}
+		h.cancelLocked(r)
 	}
 	h.mu.Unlock()
 	done := make(chan struct{})
@@ -463,7 +477,10 @@ func displayArgs(spec CommandSpec, args []string) []string {
 			}
 		}
 		if name != "" {
-			if key, _, hasValue := strings.Cut(name, "="); sensitive[key] {
+			// A long flag on the shared list is masked even when the catalog
+			// does not describe it (a flag the catalog leaves out, such as one
+			// the launcher refuses, still must not reach the history).
+			if key, _, hasValue := strings.Cut(name, "="); sensitive[key] || sensitiveFlagNames[key] {
 				if hasValue {
 					out = append(out, "--"+key+"=••••")
 				} else {
@@ -484,8 +501,41 @@ type runRequest struct {
 	Stdin string   `json:"stdin"`
 	// Background marks a run a page started to show its data (a server
 	// list, a status): it stays out of the activity list and is the first
-	// dropped from the history.
+	// dropped from the history. It is ignored for a command that changes
+	// anything (see backgroundAllowed).
 	Background bool `json:"background"`
+}
+
+// backgroundAllowed reports whether a run of spec may be kept as a page's
+// background run. Only read-only commands qualify: a command that changes
+// anything always shows in the activity list and is kept like any other,
+// whatever the client asked for.
+func backgroundAllowed(spec CommandSpec, requested bool) bool {
+	return requested && !spec.Mutating && !spec.Destructive
+}
+
+// Audit actions for the Control view. Records name the command path only:
+// arguments can carry secrets, and the child audits its own action in full
+// (with its own redaction) anyway.
+const (
+	auditRunStarted   = "webui.command"
+	auditRunRefused   = "webui.command.refused"
+	auditRunCancelled = "webui.command.cancel"
+	auditRunsCleared  = "webui.command.clear"
+)
+
+// maxAuditedPathBytes bounds the command path recorded for a refused request
+// whose path is not in the catalog (it is whatever the client sent).
+const maxAuditedPathBytes = 128
+
+// auditRunRefused records a run request the server turned down. reason is a
+// fixed category, never the error text, which can quote the arguments.
+func (s *Server) auditRunRefused(path []string, reason string) {
+	target := strings.ToValidUTF8(strings.Join(path, " "), "?")
+	if len(target) > maxAuditedPathBytes {
+		target = strings.ToValidUTF8(target[:maxAuditedPathBytes], "") + "…"
+	}
+	s.audit(auditRunRefused, target, "reason="+reason)
 }
 
 func (s *Server) handleCommands(w http.ResponseWriter, r *http.Request) {
@@ -531,15 +581,18 @@ func (s *Server) startRun(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRunRequestBytes))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
+		s.auditRunRefused(nil, "invalid request")
 		http.Error(w, "invalid run request: "+err.Error(), http.StatusBadRequest)
 		return
 	}
 	spec, ok := s.console.byPath[strings.Join(req.Path, " ")]
 	if !ok {
+		s.auditRunRefused(req.Path, "unknown command")
 		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "unknown command: fleet " + strings.Join(req.Path, " ")})
 		return
 	}
 	if spec.Unavailable != "" {
+		s.auditRunRefused(spec.Path, "unavailable")
 		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "fleet " + strings.Join(spec.Path, " ") + " cannot run from the web UI: " + spec.Unavailable})
 		return
 	}
@@ -547,6 +600,7 @@ func (s *Server) startRun(w http.ResponseWriter, r *http.Request) {
 		req.Args = []string{}
 	}
 	if err := validateRunArgs(req.Args); err != nil {
+		s.auditRunRefused(spec.Path, "bad arguments")
 		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
@@ -554,22 +608,68 @@ func (s *Server) startRun(w http.ResponseWriter, r *http.Request) {
 	// runs with stdin at EOF, so a prompt the browser cannot see fails closed
 	// instead of being answered by text sent along with the run.
 	if req.Stdin != "" && !spec.Stdin {
+		s.auditRunRefused(spec.Path, "stdin not accepted")
 		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "fleet " + strings.Join(spec.Path, " ") + " does not read input from stdin"})
 		return
 	}
 
 	hub := s.console.runs
-	hub.mu.Lock()
-	if hub.running() >= maxConcurrentRuns {
-		hub.mu.Unlock()
-		writeJSONStatus(w, http.StatusTooManyRequests, map[string]string{"error": fmt.Sprintf("%d commands are already running; wait for one to finish or cancel it", maxConcurrentRuns)})
+	started, refused := s.launchRun(hub, spec, req)
+	if refused != nil {
+		s.auditRunRefused(spec.Path, refused.reason)
+		writeJSONStatus(w, refused.status, map[string]string{"error": refused.err.Error()})
 		return
+	}
+	run, cmd, stdout, stderr := started.run, started.cmd, started.stdout, started.stderr
+
+	s.audit(auditRunStarted, strings.Join(spec.Path, " "), "run="+run.id)
+
+	go func() {
+		defer hub.wg.Done()
+		err := cmd.Wait()
+		stdout.flush()
+		stderr.flush()
+		hub.mu.Lock()
+		defer hub.mu.Unlock()
+		// cmd.Wait has returned, so the Cancel hook can no longer run:
+		// interrupted is final, and it is set only when a cancel reached
+		// the process before it was reaped.
+		run.finishLocked(err, run.interrupted.Load())
+		run.cancel()
+		run.notifyLocked()
+	}()
+	writeJSON(w, map[string]any{"run": started.summary})
+}
+
+// launchedRun is a run whose child process has started.
+type launchedRun struct {
+	run            *commandRun
+	cmd            *exec.Cmd
+	stdout, stderr *runWriter
+	summary        runSummary
+}
+
+// runRefusal is why a run did not start: the HTTP status, a fixed reason for
+// the audit log and the error for the browser.
+type runRefusal struct {
+	status int
+	reason string
+	err    error
+}
+
+// launchRun starts the child for one run and registers it, all under hub.mu
+// (so the concurrency cap holds), which is released however this returns,
+// including when the launcher panics. When it refuses, the run's context is
+// cancelled.
+func (s *Server) launchRun(hub *runHub, spec CommandSpec, req runRequest) (*launchedRun, *runRefusal) {
+	hub.mu.Lock()
+	defer hub.mu.Unlock()
+	if hub.running() >= maxConcurrentRuns {
+		return nil, &runRefusal{http.StatusTooManyRequests, "too many running", fmt.Errorf("%d commands are already running; wait for one to finish or cancel it", maxConcurrentRuns)}
 	}
 	id, err := randomToken()
 	if err != nil {
-		hub.mu.Unlock()
-		writeJSONStatus(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
+		return nil, &runRefusal{http.StatusInternalServerError, "internal error", err}
 	}
 	id = id[:16]
 	base := s.baseCtx
@@ -577,17 +677,23 @@ func (s *Server) startRun(w http.ResponseWriter, r *http.Request) {
 		base = context.Background()
 	}
 	ctx, cancel := context.WithCancel(base) // #nosec G118 -- run lifetime outlives the request by design
+	started := false
+	defer func() {
+		if !started {
+			cancel()
+		}
+	}()
 	run := &commandRun{
 		id: id, path: spec.Path, display: append(append([]string{"fleet"}, spec.Path...), displayArgs(spec, req.Args)...),
 		started: time.Now().UTC(), state: "running", cancel: cancel, changed: make(chan struct{}),
-		background: req.Background,
+		background: backgroundAllowed(spec, req.Background),
 	}
 	cmd, err := s.console.launch(ctx, append([]string(nil), spec.Path...), append([]string(nil), req.Args...))
+	if err == nil && cmd == nil {
+		err = errors.New("the launcher returned no command")
+	}
 	if err != nil {
-		hub.mu.Unlock()
-		cancel()
-		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
+		return nil, &runRefusal{http.StatusBadRequest, "launcher refused", err}
 	}
 	stdout := &runWriter{hub: hub, run: run, stream: "out"}
 	stderr := &runWriter{hub: hub, run: run, stream: "err"}
@@ -601,60 +707,55 @@ func (s *Server) startRun(w http.ResponseWriter, r *http.Request) {
 		if cmd.Process == nil {
 			return nil
 		}
+		var err error
 		if runtime.GOOS == "windows" {
-			return cmd.Process.Kill()
+			err = cmd.Process.Kill()
+		} else {
+			err = cmd.Process.Signal(os.Interrupt)
 		}
-		return cmd.Process.Signal(os.Interrupt)
+		// os/exec calls this only while it has not yet reaped the process,
+		// and a process already gone answers os.ErrProcessDone.
+		if err == nil {
+			run.interrupted.Store(true)
+		}
+		return err
 	}
 	cmd.WaitDelay = runCancelGrace
 	if err := cmd.Start(); err != nil {
-		hub.mu.Unlock()
-		cancel()
-		writeJSONStatus(w, http.StatusInternalServerError, map[string]string{"error": "could not start fleet: " + err.Error()})
-		return
+		return nil, &runRefusal{http.StatusInternalServerError, "could not start", fmt.Errorf("could not start fleet: %w", err)}
 	}
+	started = true
 	hub.runs[id] = run
 	hub.order = append(hub.order, id)
 	hub.evictLocked()
 	hub.wg.Add(1)
-	sum := run.summaryLocked()
-	hub.mu.Unlock()
+	return &launchedRun{run: run, cmd: cmd, stdout: stdout, stderr: stderr, summary: run.summaryLocked()}, nil
+}
 
-	// Record the command path only: arguments can carry secrets, and the child
-	// audits its own action in full (with its own redaction) anyway.
-	s.audit("webui.command", strings.Join(spec.Path, " "), "run="+id)
-
-	go func() {
-		defer hub.wg.Done()
-		err := cmd.Wait()
-		stdout.flush()
-		stderr.flush()
-		hub.mu.Lock()
-		defer hub.mu.Unlock()
-		run.ended = time.Now().UTC()
-		run.exitCode = 0
-		var exitErr *exec.ExitError
-		switch {
-		case run.cancelled:
-			run.state = "cancelled"
-			run.exitCode = -1
-			if errors.As(err, &exitErr) {
-				run.exitCode = exitErr.ExitCode()
-			}
-		case err == nil:
-			run.state = "ok"
-		case errors.As(err, &exitErr):
-			run.state = "failed"
-			run.exitCode = exitErr.ExitCode()
-		default:
-			run.state = "failed"
-			run.exitCode = -1
-			run.errText = err.Error()
+// finishLocked records how a run ended. interrupted says whether a cancel
+// reached the process; a cancel that arrived after the command had already
+// ended does not turn its result into "cancelled".
+func (r *commandRun) finishLocked(err error, interrupted bool) {
+	r.ended = time.Now().UTC()
+	r.exitCode = 0
+	var exitErr *exec.ExitError
+	switch {
+	case interrupted:
+		r.state = "cancelled"
+		r.exitCode = -1
+		if errors.As(err, &exitErr) {
+			r.exitCode = exitErr.ExitCode()
 		}
-		cancel()
-		run.notifyLocked()
-	}()
-	writeJSON(w, map[string]any{"run": sum})
+	case err == nil:
+		r.state = "ok"
+	case errors.As(err, &exitErr):
+		r.state = "failed"
+		r.exitCode = exitErr.ExitCode()
+	default:
+		r.state = "failed"
+		r.exitCode = -1
+		r.errText = err.Error()
+	}
 }
 
 func (s *Server) handleRunCancel(w http.ResponseWriter, r *http.Request) {
@@ -669,13 +770,13 @@ func (s *Server) handleRunCancel(w http.ResponseWriter, r *http.Request) {
 	}
 	hub := s.console.runs
 	hub.mu.Lock()
-	defer hub.mu.Unlock()
-	if run.state != "running" {
+	running := hub.cancelLocked(run)
+	hub.mu.Unlock()
+	if !running {
 		writeJSONStatus(w, http.StatusConflict, map[string]string{"error": "this command has already finished"})
 		return
 	}
-	run.cancelled = true
-	run.cancel()
+	s.audit(auditRunCancelled, strings.Join(run.path, " "), "run="+run.id)
 	writeJSON(w, map[string]string{"status": "cancelling"})
 }
 
@@ -684,7 +785,11 @@ func (s *Server) handleRunsClear(w http.ResponseWriter, r *http.Request) {
 		writeJSONStatus(w, http.StatusNotFound, map[string]string{"error": errConsoleOff})
 		return
 	}
-	writeJSON(w, map[string]int{"removed": s.console.runs.clearFinished()})
+	removed := s.console.runs.clearFinished()
+	if removed > 0 {
+		s.audit(auditRunsCleared, "", fmt.Sprintf("removed=%d", removed))
+	}
+	writeJSON(w, map[string]int{"removed": removed})
 }
 
 // handleRunStream streams one run's output as SSE: "chunk" events carry
