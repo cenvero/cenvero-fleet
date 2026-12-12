@@ -192,12 +192,12 @@ func TestSyncReconcileRetriesFailedCopyWithoutSourceChange(t *testing.T) {
 		}
 	}
 
-	if syncReconcile(writer, nil, map[string]fileMeta{}, false, SyncOptions{}, plan, pending, events) {
+	if syncReconcile(context.Background(), writer, nil, map[string]fileMeta{}, false, SyncOptions{}, plan, pending, events) {
 		t.Fatal("failed copy reported a complete reconciliation")
 	}
 	// Simulate SyncDir advancing its source snapshot. The second pass must still
 	// retry solely because the operation remains pending.
-	if !syncReconcile(writer, nil, writer, false, SyncOptions{}, plan, pending, events) {
+	if !syncReconcile(context.Background(), writer, nil, writer, false, SyncOptions{}, plan, pending, events) {
 		t.Fatal("successful retry did not complete reconciliation")
 	}
 	if attempts != 2 || copied != 1 {
@@ -209,8 +209,10 @@ func TestSyncReconcileRetriesFailedCopyWithoutSourceChange(t *testing.T) {
 }
 
 func TestSyncReconcileRetriesFailedDeleteWithoutSourceChange(t *testing.T) {
-	previous := map[string]fileMeta{"gone.txt": {modUnixNano: 1, size: 5}}
-	writer := map[string]fileMeta{}
+	// keep.txt stays on the writer: an empty writer would hold every deletion
+	// back (see TestSyncReconcileHoldsDeletesForEmptyWriter).
+	previous := map[string]fileMeta{"gone.txt": {modUnixNano: 1, size: 5}, "keep.txt": {modUnixNano: 1, size: 4}}
+	writer := map[string]fileMeta{"keep.txt": {modUnixNano: 1, size: 4}}
 	pending := newSyncPending()
 	attempts := 0
 	var deleted int
@@ -230,11 +232,11 @@ func TestSyncReconcileRetriesFailedDeleteWithoutSourceChange(t *testing.T) {
 		}
 	}
 
-	if syncReconcile(writer, nil, previous, false, SyncOptions{}, plan, pending, events) {
+	if syncReconcile(context.Background(), writer, nil, previous, false, SyncOptions{}, plan, pending, events) {
 		t.Fatal("failed delete reported a complete reconciliation")
 	}
 	// The source snapshot is now unchanged and no longer mentions the path.
-	if !syncReconcile(writer, nil, writer, false, SyncOptions{}, plan, pending, events) {
+	if !syncReconcile(context.Background(), writer, nil, writer, false, SyncOptions{}, plan, pending, events) {
 		t.Fatal("successful delete retry did not complete reconciliation")
 	}
 	if attempts != 2 || deleted != 1 {
@@ -299,6 +301,9 @@ func TestRelativeKeyJoinsEndpointStylesIndependently(t *testing.T) {
 }
 
 func TestSyncInvalidWriterSnapshotCannotDeleteReplica(t *testing.T) {
+	if NativePathStyle().IsWindows() {
+		t.Skip("fixture uses a POSIX-valid backslash name")
+	}
 	rig := newTransferRig(t)
 	go func() {
 		for range rig.errCh {
@@ -307,6 +312,7 @@ func TestSyncInvalidWriterSnapshotCannotDeleteReplica(t *testing.T) {
 	localDir := t.TempDir()
 	remoteDir := filepath.Join(t.TempDir(), "replica")
 	syncWrite(t, filepath.Join(localDir, "keep.txt"), "keep")
+	syncWrite(t, filepath.Join(localDir, "other.txt"), "other")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -321,28 +327,35 @@ func TestSyncInvalidWriterSnapshotCannotDeleteReplica(t *testing.T) {
 	syncAssertFile(t, filepath.Join(remoteDir, "keep.txt"), "keep")
 
 	// Make the next writer tree invalid before omitting keep.txt. The scanner may
-	// have accumulated entries before it reaches the link, but must discard that
-	// partial snapshot and never turn the omission into a replica deletion.
-	if err := os.Symlink(filepath.Join(localDir, "keep.txt"), filepath.Join(localDir, "link")); err != nil {
-		t.Skipf("symlink unsupported: %v", err)
-	}
+	// have accumulated entries before it reaches the bad name, but must discard
+	// that partial snapshot and never turn the omission into a replica deletion.
+	syncWrite(t, filepath.Join(localDir, `bad\name.txt`), "bad")
 	if err := os.Remove(filepath.Join(localDir, "keep.txt")); err != nil {
 		t.Fatal(err)
 	}
+	// Wait for the failing scan, then for two more completed passes, so the
+	// assertion covers later passes too (no sleep-based timing).
 	deadline := time.After(5 * time.Second)
-	for {
+	scanErrors, passesAfter := 0, 0
+	for passesAfter < 2 {
 		select {
 		case event := <-events:
-			if event.Kind == SyncError && strings.Contains(event.Err.Error(), "symlink") {
-				goto observed
+			switch event.Kind {
+			case SyncError:
+				if event.Path == "" {
+					scanErrors++
+				}
+			case SyncPass:
+				if scanErrors > 0 {
+					passesAfter++
+				}
+			case SyncDelete:
+				t.Fatalf("invalid writer snapshot deleted %q", event.Path)
 			}
 		case <-deadline:
-			t.Fatal("timed out waiting for invalid writer scan error")
+			t.Fatal("timed out waiting for invalid writer scan passes")
 		}
 	}
-
-observed:
-	time.Sleep(80 * time.Millisecond)
 	syncAssertFile(t, filepath.Join(remoteDir, "keep.txt"), "keep")
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
@@ -350,7 +363,11 @@ observed:
 	}
 }
 
-func TestSyncReconcileNoDeleteResolvesDirectoryToFileConflictInDepthOrder(t *testing.T) {
+// TestSyncReconcileNoDeleteSkipsDirectoryToFileConflict: --no-delete never
+// deletes. A writer file where the replica has a directory is reported once and
+// skipped, on the first pass and on later passes, and the replica-only files
+// inside that directory survive (FND-0259/FND-0727).
+func TestSyncReconcileNoDeleteSkipsDirectoryToFileConflict(t *testing.T) {
 	writer := map[string]fileMeta{"tree": {kind: fileKindRegular, size: 1}}
 	replica := map[string]fileMeta{
 		"tree":          {kind: fileKindDirectory},
@@ -368,12 +385,53 @@ func TestSyncReconcileNoDeleteResolvesDirectoryToFileConflictInDepthOrder(t *tes
 			return 1, nil
 		},
 	}
-	if !syncReconcile(writer, replica, nil, true, SyncOptions{NoDelete: true}, plan, newSyncPending(), func(SyncEvent) {}) {
-		t.Fatal("type-conflict reconciliation did not complete")
+	var skips []string
+	events := func(e SyncEvent) {
+		if e.Kind == SyncSkip {
+			skips = append(skips, e.Path)
+		}
 	}
-	want := []string{"remove tree/file.txt", "remove tree/empty", "remove tree", "copy tree"}
-	if strings.Join(operations, "|") != strings.Join(want, "|") {
-		t.Fatalf("operations = %v, want %v", operations, want)
+	pending := newSyncPending()
+	opts := SyncOptions{NoDelete: true}
+	if !syncReconcile(context.Background(), writer, replica, nil, true, opts, plan, pending, events) {
+		t.Fatal("a skipped no-delete conflict made the pass incomplete")
+	}
+	// A later pass where the writer file changes must not copy it into the
+	// replica directory either.
+	changed := map[string]fileMeta{"tree": {kind: fileKindRegular, size: 2, modUnixNano: 2}}
+	syncReconcile(context.Background(), changed, nil, writer, false, opts, plan, pending, events)
+	if len(operations) != 0 {
+		t.Fatalf("--no-delete changed the replica: %v", operations)
+	}
+	if strings.Join(skips, "|") != "tree" {
+		t.Fatalf("conflict reports = %v, want one for tree", skips)
+	}
+	// Once the writer has a directory there again, its content flows.
+	back := map[string]fileMeta{"tree": {kind: fileKindDirectory}, "tree/new.txt": {kind: fileKindRegular, size: 3}}
+	syncReconcile(context.Background(), back, nil, changed, false, opts, plan, pending, events)
+	if strings.Join(operations, "|") != "copy tree|copy tree/new.txt" {
+		t.Fatalf("operations after the conflict cleared = %v", operations)
+	}
+}
+
+// TestSyncReconcileNoDeleteSkipsFileToDirectoryConflict covers the reverse
+// conflict: the replica has a file where the writer has a directory.
+func TestSyncReconcileNoDeleteSkipsFileToDirectoryConflict(t *testing.T) {
+	writer := map[string]fileMeta{"d": {kind: fileKindDirectory}, "d/x.txt": {kind: fileKindRegular, size: 1}, "ok.txt": {kind: fileKindRegular, size: 1}}
+	replica := map[string]fileMeta{"d": {kind: fileKindRegular, size: 9}, "extra.txt": {kind: fileKindRegular, size: 1}}
+	var operations []string
+	plan := syncPlan{
+		remove: func(rel string, _ fileMeta) error { operations = append(operations, "remove "+rel); return nil },
+		copy: func(rel string, _ fileMeta) (int64, error) {
+			operations = append(operations, "copy "+rel)
+			return 1, nil
+		},
+	}
+	if !syncReconcile(context.Background(), writer, replica, nil, true, SyncOptions{NoDelete: true}, plan, newSyncPending(), func(SyncEvent) {}) {
+		t.Fatal("pass incomplete")
+	}
+	if strings.Join(operations, "|") != "copy ok.txt" {
+		t.Fatalf("operations = %v, want only copy ok.txt", operations)
 	}
 }
 
