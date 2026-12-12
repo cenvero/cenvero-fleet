@@ -107,6 +107,7 @@ type Session struct {
 	LocalAddr          net.Addr
 	RemoteAddr         net.Addr
 	HostKeyFingerprint string
+	HostKeyOutcome     string // what DialContext did with the host key: "known", "pinned" or "replaced"
 	Client             *ssh.Client
 	Channel            ssh.Channel
 	Closer             io.Closer
@@ -129,6 +130,11 @@ type Connector struct {
 	AcceptNewHostKey   bool
 	PrivateKeyPassphr  []byte
 	NetworkDialContext func(context.Context, string, string) (net.Conn, error)
+
+	// ExpectedHostKeyFingerprint, when set, is the SHA256 fingerprint the
+	// operator verified out of band: a new or replacement pin is written only
+	// for a key with this fingerprint.
+	ExpectedHostKeyFingerprint string
 }
 
 func CapabilitySupported(caps []string, capability string) bool {

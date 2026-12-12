@@ -93,8 +93,11 @@ func (c Connector) DialContext(ctx context.Context, target ServerTarget) (*Sessi
 		return nil, err
 	}
 
-	hostKeyState := &HostKeyState{}
-	hostKeyCallback, err := NewTOFUHostKeyCallback(c.KnownHostsPath, c.AcceptNewHostKey, hostKeyState)
+	// The host key is checked during key exchange, but a first-use pin or an
+	// operator re-pin is only written (pinner.commit below) once the peer has
+	// accepted the controller key and opened the fleet RPC channel, so a
+	// connection that reaches some other SSH server never leaves a pin behind.
+	pinner, err := newHostKeyPinner(c.KnownHostsPath, c.AcceptNewHostKey, c.ExpectedHostKeyFingerprint, &HostKeyState{})
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +111,7 @@ func (c Connector) DialContext(ctx context.Context, target ServerTarget) (*Sessi
 		},
 		User:              username,
 		Auth:              []ssh.AuthMethod{ssh.PublicKeys(signer)},
-		HostKeyCallback:   hostKeyCallback,
+		HostKeyCallback:   pinner.verifyDeferred,
 		HostKeyAlgorithms: SupportedHostKeyAlgos(),
 		Timeout:           10 * time.Second,
 	}
@@ -153,12 +156,19 @@ func (c Connector) DialContext(ctx context.Context, target ServerTarget) (*Sessi
 		return nil, fmt.Errorf("open %s channel: %w", RPCChannelType, err)
 	}
 	go ssh.DiscardRequests(requests)
+	if err := pinner.commit(); err != nil {
+		_ = channel.Close()
+		_ = client.Close()
+		return nil, fmt.Errorf("pin host key for %s: %w", address, err)
+	}
+	hostKey := pinner.snapshot()
 
 	return &Session{
 		Mode:               target.Mode,
 		LocalAddr:          sshConn.LocalAddr(),
 		RemoteAddr:         sshConn.RemoteAddr(),
-		HostKeyFingerprint: hostKeyState.Fingerprint,
+		HostKeyFingerprint: hostKey.Fingerprint,
+		HostKeyOutcome:     hostKey.Outcome,
 		Client:             client,
 		Channel:            channel,
 	}, nil

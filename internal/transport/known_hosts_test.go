@@ -6,6 +6,7 @@ package transport
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -13,8 +14,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 )
 
 // testPublicKey generates a fresh ed25519 SSH public key for host-key tests.
@@ -157,9 +160,10 @@ func TestTOFUForceReplace(t *testing.T) {
 	}
 }
 
-// TestConcurrentPinNoDoublePin exercises the TOCTOU fix: many goroutines pin the
-// same new host concurrently. The mutex + re-check must ensure exactly one entry
-// is written, never duplicates, and the file stays parseable.
+// TestConcurrentPinNoDoublePin has many goroutines pin the same new host with
+// the SAME key concurrently: exactly one entry must be written, never
+// duplicates, and the file stays parseable. It does not cover racing different
+// keys; TestConcurrentPinDistinctKeysOneWins does.
 func TestConcurrentPinNoDoublePin(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "known_hosts")
@@ -246,5 +250,349 @@ func TestConcurrentDistinctHostsPin(t *testing.T) {
 		if c := strings.Count(string(data), token); c != 1 {
 			t.Fatalf("host h%d pinned %d times, want 1", i, c)
 		}
+	}
+}
+
+// entryLine is a known_hosts line naming hosts (written as-is) for key.
+func entryLine(hosts string, key ssh.PublicKey) string {
+	return hosts + " " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
+}
+
+// lookupHostKey asks the knownhosts library (not the code under test) what the
+// file says about host and key: "known", "unknown" or "mismatch".
+func lookupHostKey(t *testing.T, path, host string, key ssh.PublicKey) string {
+	t.Helper()
+	cb, err := knownhosts.New(path)
+	if err != nil {
+		t.Fatalf("knownhosts.New(%s): %v", path, err)
+	}
+	err = cb(host, testRemoteAddr, key)
+	if err == nil {
+		return "known"
+	}
+	var keyErr *knownhosts.KeyError
+	if !errors.As(err, &keyErr) {
+		t.Fatalf("lookup %s: %v", host, err)
+	}
+	if len(keyErr.Want) == 0 {
+		return "unknown"
+	}
+	return "mismatch"
+}
+
+func writeKnownHosts(t *testing.T, path string, lines ...string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestTOFUStaleCallbackRejectsDifferentKey: a callback built before another
+// dial pinned the host (a stale view of the file) must compare against the
+// pin on disk, not accept any key because "an entry exists" (FND-0075). The
+// same holds for a rekey on the connection that made the pin.
+func TestTOFUStaleCallbackRejectsDifferentKey(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "known_hosts")
+	host := "stale.example:2222"
+	k1, k2 := testPublicKey(t), testPublicKey(t)
+
+	cbA, err := NewTOFUHostKeyCallback(path, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stateB HostKeyState
+	cbB, err := NewTOFUHostKeyCallback(path, false, &stateB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cbA(host, testRemoteAddr, k1); err != nil {
+		t.Fatalf("first-use pin: %v", err)
+	}
+	err = cbB(host, testRemoteAddr, k2)
+	if err == nil || !strings.Contains(err.Error(), "possible MITM") {
+		t.Fatalf("stale callback accepted a different key: err=%v outcome=%q", err, stateB.Outcome)
+	}
+	if err := cbA(host, testRemoteAddr, k2); err == nil {
+		t.Fatal("rekey presenting a different key was accepted")
+	}
+	if got := lookupHostKey(t, path, host, k1); got != "known" {
+		t.Fatalf("pinned key lookup = %s, want known", got)
+	}
+	data, _ := os.ReadFile(path)
+	if strings.Contains(string(data), keyToken(t, k2)) {
+		t.Fatal("rejected key was written to known_hosts")
+	}
+}
+
+// TestConcurrentPinDistinctKeysOneWins races first-use pins of one host with
+// DIFFERENT keys, each from a callback built before any pin exists. Exactly
+// one may be accepted, and it must be the key on disk (FND-0075, FND-0661).
+func TestConcurrentPinDistinctKeysOneWins(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "known_hosts")
+	host := "race-distinct.example:2222"
+	const racers = 16
+	keys := make([]ssh.PublicKey, racers)
+	cbs := make([]ssh.HostKeyCallback, racers)
+	for i := range keys {
+		keys[i] = testPublicKey(t)
+		cb, err := NewTOFUHostKeyCallback(path, false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cbs[i] = cb
+	}
+	results := make([]error, racers)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range cbs {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			results[i] = cbs[i](host, testRemoteAddr, keys[i])
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	winner := -1
+	for i, err := range results {
+		if err == nil {
+			if winner >= 0 {
+				t.Fatalf("keys %d and %d were both accepted for %s", winner, i, host)
+			}
+			winner = i
+		}
+	}
+	if winner < 0 {
+		t.Fatalf("no racer was accepted: %v", results)
+	}
+	if got := lookupHostKey(t, path, host, keys[winner]); got != "known" {
+		t.Fatalf("accepted key lookup = %s, want known", got)
+	}
+}
+
+// TestTOFUUnparsableEntryFailsClosed: a line naming the host that the
+// knownhosts parser skips must not make the host look pinned (accepting any
+// key) or unpinned (pinning any key); the dial is refused (FND-0088).
+func TestTOFUUnparsableEntryFailsClosed(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "known_hosts")
+	writeKnownHosts(t, path,
+		entryLine("other.example", testPublicKey(t)),
+		"[bad.example]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGarbage!!",
+	)
+	before, _ := os.ReadFile(path)
+
+	var state HostKeyState
+	cb, err := NewTOFUHostKeyCallback(path, false, &state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cb("bad.example:2222", testRemoteAddr, testPublicKey(t)); err == nil {
+		t.Fatalf("host with an unparsable entry accepted a key (outcome %q)", state.Outcome)
+	}
+	after, _ := os.ReadFile(path)
+	if string(before) != string(after) {
+		t.Fatalf("known_hosts changed on refusal:\nbefore=%q\nafter=%q", before, after)
+	}
+}
+
+// TestTOFUPinAfterFileWithoutTrailingNewline: a first-use pin appended to a
+// file whose last line has no newline must start a new line instead of
+// corrupting that entry (FND-0088).
+func TestTOFUPinAfterFileWithoutTrailingNewline(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "known_hosts")
+	k1, k2 := testPublicKey(t), testPublicKey(t)
+	if err := os.WriteFile(path, []byte(entryLine("[a.example]:2222", k1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cb, err := NewTOFUHostKeyCallback(path, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cb("b.example:2222", testRemoteAddr, k2); err != nil {
+		t.Fatalf("pin b: %v", err)
+	}
+	if got := lookupHostKey(t, path, "a.example:2222", k1); got != "known" {
+		t.Fatalf("existing pin lookup = %s, want known", got)
+	}
+	if got := lookupHostKey(t, path, "b.example:2222", k2); got != "known" {
+		t.Fatalf("new pin lookup = %s, want known", got)
+	}
+}
+
+// TestRemoveKnownHostDropsEveryForm: removing a host must leave no line that
+// still vouches for a key for it, whatever form names it (FND-0090), and must
+// keep other hosts pinned.
+func TestRemoveKnownHostDropsEveryForm(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "known_hosts")
+	kHashed, kShared, kWild, kPort22 := testPublicKey(t), testPublicKey(t), testPublicKey(t), testPublicKey(t)
+	writeKnownHosts(t, path,
+		"# managed by hand",
+		entryLine(knownhosts.HashHostname("[t.example]:2222"), kHashed),
+		entryLine("[o.example]:2222,[t.example]:2222", kShared),
+		entryLine("[*.example]:2222", kWild),
+		"[t.example]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGarbage!!",
+		entryLine("[p.example]:22", kPort22),
+	)
+	if err := RemoveKnownHost(path, "t.example:2222"); err != nil {
+		t.Fatalf("RemoveKnownHost: %v", err)
+	}
+	if err := RemoveKnownHost(path, "p.example:22"); err != nil {
+		t.Fatalf("RemoveKnownHost: %v", err)
+	}
+	for name, key := range map[string]ssh.PublicKey{"hashed": kHashed, "comma list": kShared, "wildcard": kWild} {
+		if got := lookupHostKey(t, path, "t.example:2222", key); got != "unknown" {
+			t.Errorf("after remove, %s entry still answers for t.example: %s", name, got)
+		}
+	}
+	if got := lookupHostKey(t, path, "p.example:22", kPort22); got != "unknown" {
+		t.Errorf("after remove, [p.example]:22 entry still answers for p.example: %s", got)
+	}
+	if got := lookupHostKey(t, path, "o.example:2222", kShared); got != "known" {
+		t.Errorf("comma-list sibling o.example lost its pin: %s", got)
+	}
+	if got := lookupHostKey(t, path, "s.example:2222", kWild); got != "known" {
+		t.Errorf("wildcard sibling s.example lost its pin: %s", got)
+	}
+	data, _ := os.ReadFile(path)
+	if strings.Contains(string(data), "Garbage") {
+		t.Errorf("unparsable entry for the host was kept:\n%s", data)
+	}
+	if !strings.Contains(string(data), "# managed by hand") {
+		t.Errorf("comment was dropped:\n%s", data)
+	}
+}
+
+// TestTOFUForceReplaceDropsHashedEntry: after an operator re-pin, an old key
+// held in a hashed entry must no longer authenticate the host (FND-0090).
+func TestTOFUForceReplaceDropsHashedEntry(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "known_hosts")
+	host := "t.example:2222"
+	oldKey, newKey := testPublicKey(t), testPublicKey(t)
+	writeKnownHosts(t, path, entryLine(knownhosts.HashHostname("[t.example]:2222"), oldKey))
+
+	cb, err := NewTOFUHostKeyCallback(path, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cb(host, testRemoteAddr, newKey); err != nil {
+		t.Fatalf("force re-pin: %v", err)
+	}
+	if got := lookupHostKey(t, path, host, newKey); got != "known" {
+		t.Fatalf("new key lookup = %s, want known", got)
+	}
+	if got := lookupHostKey(t, path, host, oldKey); got == "known" {
+		t.Fatal("old hashed key still authenticates the host after re-pin")
+	}
+}
+
+// TestRemoveKnownHostIPv6 removes a pin given the "%s:%d" address the
+// controller builds for an IPv6 server (FND-0091).
+func TestRemoveKnownHostIPv6(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "known_hosts")
+	cb, err := NewTOFUHostKeyCallback(path, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct{ ip, port string }{{"2001:db8::1", "2222"}, {"2001:db8::2", "22"}}
+	keys := make([]ssh.PublicKey, len(cases))
+	for i, c := range cases {
+		keys[i] = testPublicKey(t)
+		if err := cb(net.JoinHostPort(c.ip, c.port), testRemoteAddr, keys[i]); err != nil {
+			t.Fatalf("pin %s: %v", c.ip, err)
+		}
+	}
+	for i, c := range cases {
+		if err := RemoveKnownHost(path, fmt.Sprintf("%s:%s", c.ip, c.port)); err != nil {
+			t.Fatalf("RemoveKnownHost(%s): %v", c.ip, err)
+		}
+		if got := lookupHostKey(t, path, net.JoinHostPort(c.ip, c.port), keys[i]); got != "unknown" {
+			t.Errorf("pin for %s port %s survived removal: %s", c.ip, c.port, got)
+		}
+	}
+}
+
+// TestKnownHostsRewriteKeepsSymlink: removal and re-pin rewrite the file a
+// symlinked known_hosts points to, and keep the link (FND-0092).
+func TestKnownHostsRewriteKeepsSymlink(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	target := filepath.Join(dir, "shared", "known_hosts")
+	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "keys", "known_hosts")
+	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	isLink := func(step string) {
+		t.Helper()
+		info, err := os.Lstat(link)
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("after %s, %s is no longer a symlink (err %v)", step, link, err)
+		}
+	}
+	host := "l.example:2222"
+	k1, k2 := testPublicKey(t), testPublicKey(t)
+	pin, err := NewTOFUHostKeyCallback(link, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pin(host, testRemoteAddr, k1); err != nil {
+		t.Fatal(err)
+	}
+	repin, err := NewTOFUHostKeyCallback(link, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repin(host, testRemoteAddr, k2); err != nil {
+		t.Fatal(err)
+	}
+	isLink("re-pin")
+	if got := lookupHostKey(t, target, host, k2); got != "known" {
+		t.Fatalf("re-pin did not reach the link target: %s", got)
+	}
+	if err := RemoveKnownHost(link, host); err != nil {
+		t.Fatal(err)
+	}
+	isLink("remove")
+	if got := lookupHostKey(t, target, host, k2); got != "unknown" {
+		t.Fatalf("remove did not reach the link target: %s", got)
+	}
+}
+
+// TestRemoveKnownHostTakesPinLock: removal must serialize with pinning instead
+// of rewriting the file while a pin is in progress (FND-0089). This test holds
+// the in-process lock; TestKnownHostsLockExcludesOtherProcesses covers the
+// cross-process one.
+func TestRemoveKnownHostTakesPinLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "known_hosts")
+	writeKnownHosts(t, path, entryLine("[r.example]:2222", testPublicKey(t)))
+	pinMu.Lock()
+	done := make(chan error, 1)
+	go func() { done <- RemoveKnownHost(path, "r.example:2222") }()
+	select {
+	case err := <-done:
+		pinMu.Unlock()
+		t.Fatalf("RemoveKnownHost rewrote known_hosts without the pin lock (err %v)", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	pinMu.Unlock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
