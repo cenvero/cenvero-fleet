@@ -33,9 +33,10 @@ const logLineOverhead = 40
 
 // logTailWindow is how much of a large log one logtail.Tail call reads. The
 // tail is gathered window by window from the end, so the agent never holds
-// more than one window's matches beyond the reply budget. It must exceed
-// logtail.MaxLineBytes so that a window always holds a whole line; a variable
-// for tests.
+// more than one window's matches beyond the reply budget. A line longer than
+// the window (so, at the default size, longer than logtail.MaxLineBytes) is a
+// window of its own, which Tail reads as its placeholder without holding it;
+// a variable for tests.
 var logTailWindow int64 = 4 << 20
 
 // A cursor read (follow polling) is paged so that a burst of appended lines can
@@ -314,8 +315,11 @@ func boundedTail(r io.ReaderAt, size int64, n int, m *logtail.Matcher) (logtail.
 
 // logWindowStart returns where the window of the log that ends at end (the
 // file's size, or a line start) begins: at the first line that starts within
-// logTailWindow bytes of end, or at 0. A line longer than the window is longer
-// than logtail.MaxLineBytes, which Tail would refuse too.
+// logTailWindow bytes of end, or at 0. When no line starts there, the line
+// that ends at end is longer than the window: the window is that one line,
+// whose start is found by walking back one buffer at a time. logtail.Tail then
+// reads it as a placeholder (a line of logtail.MaxLineBytes or more) without
+// holding it, so memory stays bounded however long the line is.
 func logWindowStart(r io.ReaderAt, end int64) (int64, error) {
 	from := end - logTailWindow
 	if from <= 0 {
@@ -329,17 +333,35 @@ func logWindowStart(r io.ReaderAt, end int64) (int64, error) {
 			if start := off + int64(i) + 1; start < end {
 				return start, nil
 			}
-			return 0, logtail.ErrLineTooLong
+			break // only the '\n' that ends the long line
 		}
 		if int64(got) < k {
-			if err == nil || errors.Is(err, io.EOF) {
-				err = io.ErrUnexpectedEOF // the file shrank under us
-			}
-			return 0, err
+			return 0, logShrank(err)
 		}
 		off += k
 	}
-	return 0, logtail.ErrLineTooLong
+	// No '\n' in [from-1, end-1): walk back from from-1 to the line's start.
+	for off := from - 1; off > 0; {
+		k := min(int64(len(buf)), off)
+		off -= k
+		got, err := r.ReadAt(buf[:k], off)
+		if int64(got) < k {
+			return 0, logShrank(err)
+		}
+		if i := bytes.LastIndexByte(buf[:k], '\n'); i >= 0 {
+			return off + int64(i) + 1, nil
+		}
+	}
+	return 0, nil
+}
+
+// logShrank is the error for a read at an offset below the size the file had:
+// it shrank under us, which the caller answers by reading it again.
+func logShrank(err error) error {
+	if err == nil || errors.Is(err, io.EOF) {
+		return io.ErrUnexpectedEOF
+	}
+	return err
 }
 
 // toProtoLines converts to the wire type, always returning a non-nil slice so

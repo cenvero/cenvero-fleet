@@ -172,7 +172,7 @@ func TestWebConsoleCatalogKeepsCredentialCommandsOff(t *testing.T) {
 		"backup", "config backup", "config restore", "config import", "config export", "config show",
 		"database show", "database shift", "token create", "token revoke", "secret set", "secret rotate",
 		"secret rm", "key rotate", "server enroll-token", "automation set", "automation rm",
-		"cmd-policy set", "policy set", "approve", "adjust-init",
+		"cmd-policy set", "policy set", "approve", "adjust-init", "audit reseal",
 	} {
 		spec, ok := byPath[key]
 		if !ok {
@@ -183,7 +183,7 @@ func TestWebConsoleCatalogKeepsCredentialCommandsOff(t *testing.T) {
 		}
 	}
 	// Reading names and fingerprints is fine.
-	for _, key := range []string{"token list", "secret list", "key fingerprint", "server list", "approvals"} {
+	for _, key := range []string{"token list", "secret list", "key fingerprint", "server list", "approvals", "audit verify"} {
 		if spec, ok := byPath[key]; ok && spec.Unavailable != "" {
 			t.Fatalf("%q should stay available: %s", key, spec.Unavailable)
 		}

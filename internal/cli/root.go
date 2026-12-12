@@ -276,6 +276,7 @@ func NewRootCommand() *cobra.Command {
 	root.AddCommand(newFirewallSafeCommand(&configDir))
 	root.AddCommand(newApprovalsCommand(&configDir))
 	root.AddCommand(newApproveCommand(&configDir))
+	root.AddCommand(newAuditCommand(&configDir))
 	root.AddCommand(newAICommand())
 	root.AddCommand(newSkillCommand())
 	installUnknownSubcommandCheck(root)
@@ -526,6 +527,14 @@ func enforceToken(cmd *cobra.Command, configDir, tokenFlag string) error {
 			// future widening of scopedLocalCommands.)
 			fmt.Fprintln(cmd.ErrOrStderr(), "denied: a scoped token cannot run 'approve' (approvals need an operator)")
 			AuditDeniedHardExit(configDir, token.Name, "approve (scoped token may not approve staged commands)")
+			os.Exit(1)
+		case top == "audit":
+			// The audit log records what every credential did: a constrained
+			// credential must not reseal it (re-anchor its head record and
+			// clear a reported tampering) nor read the controller-wide trail.
+			// (The RBAC v1 backstop below denies it too; this states the rule.)
+			fmt.Fprintf(cmd.ErrOrStderr(), "denied: a scoped token cannot run 'audit %s' (the audit log is for an operator)\n", sub)
+			AuditDeniedHardExit(configDir, token.Name, fmt.Sprintf("audit %s (scoped token may not verify or reseal the audit log)", sub))
 			os.Exit(1)
 		case top == "token":
 			// Any token mutation beyond create/revoke (already handled above).

@@ -418,6 +418,7 @@ var commandMutationClassifications = map[string]bool{
 	"health":    false,
 	"fw status": false, "fw allow": true, "fw enable": true,
 	"approvals": false, "approvals list": false, "approvals reject": true, "approve": true,
+	"audit verify": false, "audit reseal": true,
 	"skill list": false, "skill claude": true, "skill codex": true, "skill agents": true,
 	// Cobra adds these when the command runs: `help`, the `completion <shell>`
 	// script generators, and `__complete`, which the shell calls on every TAB.

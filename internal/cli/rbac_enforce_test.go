@@ -167,7 +167,7 @@ func TestMutatingLeavesRequireDestructivePermission(t *testing.T) {
 		"server add", "server enroll-token", "service add", "file mkdir",
 		"file download", "file defaults set", "firewall add", "alerts ack",
 		"database shift", "config backup", "exec", "ssh", "job run",
-		"notify test", "skill claude", "key migrate",
+		"notify test", "skill claude", "key migrate", "audit reseal",
 	} {
 		if mutating, known := core.ClassifyCommandMutation(path, nil); !known || !mutating {
 			t.Errorf("%q classification = mutating:%v known:%v, want true,true", path, mutating, known)

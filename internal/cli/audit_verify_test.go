@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -77,5 +78,47 @@ func TestAuditVerifyCommand(t *testing.T) {
 	tail, err := logs.NewAuditLog(path).Tail(1)
 	if err != nil || len(tail) != 1 || tail[0].Action != "audit.reseal" || !strings.Contains(tail[0].Details, "previous_head=") {
 		t.Fatalf("reseal not audited: %+v, %v", tail, err)
+	}
+}
+
+// TestAuditCommandRegisteredAndRefusedToScopedTokens: `fleet audit` is on the
+// root command, runs without a token, and a scoped token may neither reseal
+// the audit log nor read it through verify, even when allowed `audit` and
+// destructive commands.
+func TestAuditCommandRegisteredAndRefusedToScopedTokens(t *testing.T) {
+	if testing.Short() {
+		t.Skip("subprocess RBAC test skipped in -short mode")
+	}
+	bin := buildFleetBinary(t)
+	dir := initConfigDir(t, bin)
+
+	out, err := exec.Command(bin, "--config-dir", dir, "audit", "verify").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "Result       : intact") {
+		t.Fatalf("unscoped audit verify: err=%v out=%q", err, out)
+	}
+
+	scoped, err := core.NewTokenStore(dir).Create(core.Token{
+		Name:               "agent",
+		AllowCommands:      []string{"audit"},
+		DestructiveAllowed: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "logs", "_audit.log")
+	for _, sub := range []string{"reseal", "verify"} {
+		out, err := exec.Command(bin, "--config-dir", dir, "--token", scoped.ID, "audit", sub).CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "scoped token cannot run 'audit "+sub+"'") {
+			t.Fatalf("scoped audit %s: err=%v out=%q, want the scoped-token denial", sub, err, out)
+		}
+	}
+	entries, err := logs.NewAuditLog(path).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Action == "audit.reseal" {
+			t.Fatalf("a denied reseal still resealed the log: %+v", e)
+		}
 	}
 }

@@ -8,10 +8,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -357,13 +359,31 @@ func TestLogReadCursorKeepsSandbox(t *testing.T) {
 	}
 }
 
-func TestLogReadLongLineErrorsLikeBefore(t *testing.T) {
+// FND-0574: a line of logtail.MaxLineBytes or more no longer fails log.read.
+// It reads as a placeholder giving its length, the numbering stays exact, and
+// the same holds when the line is longer than the tail window, which is then
+// found by walking back to the line's start.
+func TestLogReadLongLineReadsAsPlaceholder(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "long.log")
-	writeLog(t, path, "ok\n"+strings.Repeat("x", 1024*1024)+"\n")
-	_, err := defaultLogReader().Read(context.Background(), proto.LogReadPayload{Path: path})
-	rpcErr, ok := err.(*RPCError)
-	if !ok || rpcErr.Code != "log_read_failed" || rpcErr.Message != "bufio.Scanner: token too long" {
-		t.Fatalf("err = %#v", err)
+	content := "ok\n" + strings.Repeat("x", 1024*1024) + "\n"
+	writeLog(t, path, content)
+	saved := logTailWindow
+	t.Cleanup(func() { logTailWindow = saved })
+	for _, window := range []int64{saved, 64 << 10} {
+		logTailWindow = window
+		res, err := defaultLogReader().Read(context.Background(), proto.LogReadPayload{Path: path})
+		if err != nil {
+			t.Fatalf("window %d: err = %v", window, err)
+		}
+		if len(res.Lines) != 2 || res.Truncated || res.Lines[0] != (proto.LogLine{Number: 1, Text: "ok"}) {
+			t.Fatalf("window %d: lines = %.200v truncated %v", window, res.Lines, res.Truncated)
+		}
+		if long := res.Lines[1]; long.Number != 2 || !strings.HasPrefix(long.Text, "[fleet: line of 1048576 bytes not shown") {
+			t.Fatalf("window %d: long line = %d:%.200q", window, long.Number, long.Text)
+		}
+		if res.Cursor == nil || res.Cursor.Line != 2 || res.Cursor.Offset != int64(len(content)) {
+			t.Fatalf("window %d: cursor = %+v", window, res.Cursor)
+		}
 	}
 }
 
@@ -390,6 +410,11 @@ func TestBoundedTailMatchesTail(t *testing.T) {
 		for n := rng.IntN(800); n > 0; n-- {
 			b.WriteString(words[rng.IntN(len(words))])
 			b.WriteString(strings.Repeat("y", rng.IntN(60)))
+			if rng.IntN(30) == 0 {
+				// Longer than the small windows: such a line is a window
+				// of its own.
+				b.WriteString(strings.Repeat("w", rng.IntN(6000)))
+			}
 			b.WriteString("\n")
 		}
 		if rng.IntN(3) == 0 {
@@ -422,6 +447,128 @@ func TestBoundedTailMatchesTail(t *testing.T) {
 			}
 		}
 		_ = f.Close()
+	}
+}
+
+// boundedTail gives what logtail.Tail gives for logs with lines of
+// logtail.MaxLineBytes or more, which read as placeholders, including lines
+// longer than the window (so no line starts inside it).
+func TestBoundedTailMatchesTailWithLongLines(t *testing.T) {
+	saved := logTailWindow
+	t.Cleanup(func() { logTailWindow = saved })
+	long := func(n int) string { return strings.Repeat("L", n) }
+	bad := long(logtail.MaxLineBytes)
+	cases := []struct{ name, data string }{
+		{"middle", "a\n" + bad + "\nb\n"},
+		{"first", bad + "\nb\nc\n"},
+		{"alone", bad},
+		{"last terminated", "a\nb\n" + bad + "\n"},
+		{"last unterminated", "a\nb\n" + long(logtail.MaxLineBytes+5)},
+		{"last with cr", "a\n" + bad + "\r\n"},
+		{"two in a row", "a\n" + long(logtail.MaxLineBytes+3) + "\n" + long(2*logtail.MaxLineBytes) + "\r\nend"},
+		{"huge", "x\ny\n" + long(3*logtail.MaxLineBytes) + "\nz\n"},
+		{"short lines around", strings.Repeat("ERROR line of text\n", 3000) + bad + "\n" + strings.Repeat("b ok\n", 3000)},
+	}
+	for _, tc := range cases {
+		r := strings.NewReader(tc.data)
+		size := int64(len(tc.data))
+		for _, window := range []int64{100, 4096, 2 << 20, saved} {
+			logTailWindow = window
+			for _, n := range []int{0, 1, 5, 200} {
+				for _, search := range []string{"", "line of", "b", "zzz"} {
+					m := logtail.NewMatcher(search)
+					want, werr := logtail.Tail(r, size, n, m)
+					got, gerr := boundedTail(r, size, n, m)
+					if werr != nil || gerr != nil {
+						t.Fatalf("%s: errors: tail %v, bounded %v", tc.name, werr, gerr)
+					}
+					if len(want.Lines) == 0 {
+						want.Lines = []logtail.Line{}
+					}
+					if !reflect.DeepEqual(got, want) {
+						t.Fatalf("%s window %d n %d search %q:\n got %.300v\nwant %.300v", tc.name, window, n, search, got, want)
+					}
+				}
+			}
+		}
+	}
+}
+
+// longLineLog is a log of head, then long 'L' bytes, then tail, generated on
+// read so that a line far longer than the real window costs neither memory
+// nor disk. It records the largest single read.
+type longLineLog struct {
+	head, tail string
+	long       int64
+	maxRead    int
+}
+
+var longLineFill = []byte(strings.Repeat("L", 64<<10))
+
+func (l *longLineLog) size() int64 { return int64(len(l.head)) + l.long + int64(len(l.tail)) }
+
+func (l *longLineLog) ReadAt(p []byte, off int64) (int, error) {
+	l.maxRead = max(l.maxRead, len(p))
+	head, longEnd := int64(len(l.head)), int64(len(l.head))+l.long
+	n := 0
+	for n < len(p) {
+		pos := off + int64(n)
+		switch {
+		case pos < head:
+			n += copy(p[n:], l.head[pos:])
+		case pos < longEnd:
+			n += copy(p[n:min(len(p), n+int(longEnd-pos))], longLineFill)
+		case pos < l.size():
+			n += copy(p[n:], l.tail[pos-longEnd:])
+		default:
+			return n, io.EOF
+		}
+	}
+	return n, nil
+}
+
+// A line longer than the real 4 MiB window gives the same tail as
+// logtail.Tail, with small reads and without being held in memory.
+func TestBoundedTailLineLongerThanWindow(t *testing.T) {
+	for _, l := range []*longLineLog{
+		{head: "a\n", long: 3*logTailWindow + 7, tail: "\nb\n"},
+		{head: "x\ny\n", long: 2*logTailWindow + 1, tail: ""},
+		{head: "", long: logTailWindow + 1, tail: "\r\nend"},
+	} {
+		size := l.size()
+		for _, n := range []int{0, 1, 5} {
+			for _, search := range []string{"", "line of", "a", "zzz"} {
+				m := logtail.NewMatcher(search)
+				want, werr := logtail.Tail(l, size, n, m)
+				got, gerr := boundedTail(l, size, n, m)
+				if werr != nil || gerr != nil {
+					t.Fatalf("errors: tail %v, bounded %v", werr, gerr)
+				}
+				if len(want.Lines) == 0 {
+					want.Lines = []logtail.Line{}
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("long %d n %d search %q:\n got %+v\nwant %+v", l.long, n, search, got, want)
+				}
+			}
+		}
+		if l.maxRead > logtail.MaxLineBytes {
+			t.Fatalf("largest read was %d bytes", l.maxRead)
+		}
+	}
+
+	l := &longLineLog{head: "a\n", long: 64 * logtail.MaxLineBytes, tail: "\nb\n"}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	res, err := boundedTail(l, l.size(), 5, nil)
+	runtime.ReadMemStats(&after)
+	if err != nil || len(res.Lines) != 3 || res.TotalLines != 3 || res.Lines[1].Number != 2 ||
+		!strings.HasPrefix(res.Lines[1].Text, fmt.Sprintf("[fleet: line of %d bytes not shown", l.long)) {
+		t.Fatalf("boundedTail = %.300v, %v", res, err)
+	}
+	if grew := after.TotalAlloc - before.TotalAlloc; grew > 16*logtail.MaxLineBytes {
+		t.Fatalf("boundedTail allocated %d bytes to skip a %d-byte line", grew, l.long)
 	}
 }
 

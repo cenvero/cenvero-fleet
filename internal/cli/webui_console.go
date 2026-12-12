@@ -69,6 +69,7 @@ var webUnavailable = map[string]string{ // #nosec G101 -- command names and refu
 	"policy set":          webGuardrailReason,
 	"approve":             "approving a staged command is a decision for an operator at a terminal. Run `fleet approve` there",
 	"adjust-init":         "it asks questions on the terminal. Run it in a terminal",
+	"audit reseal":        "it accepts the audit log as it is now and clears any reported tampering, a decision for an operator at a terminal. Run `fleet audit reseal` there",
 }
 
 // webTerminalOnlyFlag is the agent-lockout override: never offered to, or
