@@ -19,6 +19,10 @@ import (
 // server), or downloading an attacker-made tokens.json / secrets / cmd-policy
 // over the real one. The same locations the web UI's Local source refuses.
 func TestScopedTokenCannotReachProtectedLocalPaths(t *testing.T) {
+	// The token gate records the verified operator process-wide; do not let
+	// it leak into the tests that run after this one.
+	prevOperator := actingOperator
+	t.Cleanup(func() { actingOperator = prevOperator })
 	dir, fake := setupExecFanout(t, map[string]fakeExecBehavior{"srv-01": {}}, nil)
 	tok, err := core.NewTokenStore(dir).Create(core.Token{Name: "agent", Servers: []string{"srv-01"}, DestructiveAllowed: true})
 	if err != nil {

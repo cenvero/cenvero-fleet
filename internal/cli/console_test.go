@@ -6,6 +6,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -17,14 +18,19 @@ import (
 	"time"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/testutil"
 	"github.com/cenvero/fleet/internal/webui"
 )
 
 // TestMain lets the test binary stand in for the fleet binary: a background
 // console is a child `fleet console serve`, and core.StartConsole runs this
-// executable for it.
+// executable for it. Otherwise it runs the tests with the developer's home,
+// controller and token out of reach (testutil.IsolateUserEnvironment).
 func TestMain(m *testing.M) {
 	if os.Getenv("FLEET_TEST_CLI_MAIN") == "1" {
+		// A background console is detached from the test binary; it must not
+		// outlive it.
+		testutil.WatchTestParent()
 		root := NewRootCommand()
 		root.SetArgs(os.Args[1:])
 		if err := root.Execute(); err != nil {
@@ -32,7 +38,26 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	_, cleanup, err := testutil.IsolateUserEnvironment()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "isolate the test environment:", err)
+		os.Exit(1)
+	}
+	code := m.Run()
+	cleanup()
+	os.Exit(code)
+}
+
+// stopConsoleAtCleanup stops, when the test ends, a background console the
+// test may have started, and fails the test if it cannot: a console left
+// running keeps its port and its files until the test binary exits.
+func stopConsoleAtCleanup(t *testing.T, configDir string) {
+	t.Helper()
+	t.Cleanup(func() {
+		if _, err := core.StopConsole(configDir, 0); err != nil {
+			t.Errorf("stop the background console: %v", err)
+		}
+	})
 }
 
 func consoleTestGet(t *testing.T, u string) (int, string) {
@@ -55,7 +80,7 @@ var launchTokenRE = regexp.MustCompile(`name="fleet-launch-token" content="([0-9
 func TestBackgroundConsoleLifecycle(t *testing.T) {
 	configDir := newServerCommandTestConfig(t)
 	t.Setenv("FLEET_TEST_CLI_MAIN", "1")
-	t.Cleanup(func() { _, _ = core.StopConsole(configDir, 0) })
+	stopConsoleAtCleanup(t, configDir)
 
 	out, err := runFleetIn(t, configDir, "console", "--background", "--open=no", "--addr", "127.0.0.1:0")
 	if err != nil {
@@ -150,7 +175,7 @@ func TestBackgroundConsoleLifecycle(t *testing.T) {
 func TestBackgroundConsoleKeepsAHandedOverToken(t *testing.T) {
 	configDir := newServerCommandTestConfig(t)
 	t.Setenv("FLEET_TEST_CLI_MAIN", "1")
-	t.Cleanup(func() { _, _ = core.StopConsole(configDir, 0) })
+	stopConsoleAtCleanup(t, configDir)
 	token := strings.Repeat("5a", 32)
 	st, err := core.StartConsole(core.ConsoleStartOptions{ConfigDir: configDir, Args: consoleServeArgs("127.0.0.1:0", false, false), HandoverToken: token})
 	if err != nil {
@@ -174,6 +199,7 @@ func TestConsoleBackgroundRefusedUnderAToken(t *testing.T) {
 	}
 	t.Setenv("FLEET_TOKEN", tok.ID)
 	t.Setenv("FLEET_TEST_CLI_MAIN", "1")
+	stopConsoleAtCleanup(t, configDir) // in case a regression starts one
 	// The token gate records the verified operator process-wide; do not let
 	// it leak into the tests that run after this one.
 	prevOperator := actingOperator
@@ -254,7 +280,7 @@ func TestBackgroundConsoleInheritsTheListeningSocket(t *testing.T) {
 	}
 	configDir := newServerCommandTestConfig(t)
 	t.Setenv("FLEET_TEST_CLI_MAIN", "1")
-	t.Cleanup(func() { _, _ = core.StopConsole(configDir, 0) })
+	stopConsoleAtCleanup(t, configDir)
 	l, err := webui.Listen("127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

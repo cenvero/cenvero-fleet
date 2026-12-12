@@ -338,6 +338,7 @@ func TestEnsureLayoutTightensExistingKeysDir(t *testing.T) {
 func TestResolveConfigDirPrecedenceAndActiveLocator(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // os.UserHomeDir on Windows
 	t.Setenv("LOCALAPPDATA", "")
 	t.Setenv("FLEET_CONFIG_DIR", "")
 
@@ -379,6 +380,7 @@ func TestResolveConfigDirDiscoversLegacyInstall(t *testing.T) {
 	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // os.UserHomeDir on Windows
 	t.Setenv("LOCALAPPDATA", "")
 	t.Setenv("FLEET_CONFIG_DIR", "")
 	legacy := filepath.Join(home, ".cenvero-fleet")

@@ -34,6 +34,10 @@ func TestCollectNoticesFollowsTheControllerState(t *testing.T) {
 	// Keep the update check offline: no notice comes from the network here.
 	cfg := app.Config
 	cfg.Updates.Policy = update.PolicyDisabled
+	// The daemon-needed check probes the control address, and the default
+	// (port 9444) may be a real daemon on this machine: use a port nothing
+	// listens on.
+	cfg.Runtime.ControlAddress = freeLoopbackAddress(t)
 	if err := SaveConfig(ConfigPath(dir), cfg); err != nil {
 		t.Fatal(err)
 	}

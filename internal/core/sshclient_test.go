@@ -127,6 +127,10 @@ func TestSSHPropagatesRemoteExitStatus(t *testing.T) {
 	srv := agent.Server{
 		Mode: transport.ModeDirect, HostKeyPath: filepath.Join(t.TempDir(), "agent_host_key"),
 		AuthorizedKeysPath: filepath.Join(app.ConfigDir, "keys", "id_ed25519.pub"),
+		// The session is a login shell. Not the developer's: their shell
+		// would read their dotfiles and write their history, and its HOME
+		// comes from the user database, not the environment.
+		SessionShell: "/bin/sh", SessionHome: t.TempDir(),
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})

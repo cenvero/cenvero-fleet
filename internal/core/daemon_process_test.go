@@ -173,10 +173,17 @@ func TestStartAndStopDaemonProcess(t *testing.T) {
 	t.Setenv("FLEET_TOKEN", "operator-secret-token")
 
 	res, err := StartDaemon(opts)
+	// Registered before the error check: a start that times out still leaves
+	// the detached helper running. A stop that fails leaves it running until
+	// the test binary exits (testutil.WatchTestParent), so it fails the test.
+	t.Cleanup(func() {
+		if _, err := StopDaemon(dir, opts.ControlAddress, 5*time.Second); err != nil {
+			t.Errorf("stop the helper daemon: %v", err)
+		}
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _, _ = StopDaemon(dir, opts.ControlAddress, 5*time.Second) })
 	if res.AlreadyRunning || res.PID <= 0 || res.LogPath != DaemonLogPath(dir) {
 		t.Fatalf("start result = %+v", res)
 	}

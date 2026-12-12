@@ -5,7 +5,6 @@ package webui
 
 import (
 	"encoding/json"
-	"os"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -17,7 +16,7 @@ func TestHTMLXMLHighlighterEscapesMalformedTags(t *testing.T) {
 	if err != nil {
 		t.Skip("node is not available")
 	}
-	data, err := os.ReadFile("assets/app.js")
+	data, err := assets.ReadFile("assets/app.js")
 	if err != nil {
 		t.Fatal(err)
 	}

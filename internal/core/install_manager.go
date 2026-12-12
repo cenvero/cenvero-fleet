@@ -72,6 +72,14 @@ func (m InstallManager) UninstallCommand() string {
 // portable packages installed with a custom --location outside WinGet's default
 // package roots.
 func DetectInstallManager(executablePath string) InstallManager {
+	return detectInstallManager(executablePath, filepath.EvalSymlinks, isRegisteredWinGetExecutable)
+}
+
+// detectInstallManager is DetectInstallManager with the host lookups passed
+// in: resolve follows symlinks on the filesystem and registered checks
+// WinGet's registration. Tests pass stand-ins so the answer does not depend on
+// what is installed on the machine running them.
+func detectInstallManager(executablePath string, resolve func(string) (string, error), registered func(string) bool) InstallManager {
 	if manager := detectInstallManagerPath(executablePath); manager.ManagesController() {
 		return manager
 	}
@@ -79,7 +87,7 @@ func DetectInstallManager(executablePath string) InstallManager {
 	// Homebrew normally exposes Cellar binaries through /usr/local/bin or
 	// /opt/homebrew/bin symlinks. os.Executable reports the invoked link on some
 	// platforms, so classify the resolved target before deciding it is self-managed.
-	resolvedPath, err := filepath.EvalSymlinks(executablePath)
+	resolvedPath, err := resolve(executablePath)
 	if err == nil && resolvedPath != executablePath {
 		if manager := detectInstallManagerPath(resolvedPath); manager.ManagesController() {
 			return manager
@@ -88,8 +96,8 @@ func DetectInstallManager(executablePath string) InstallManager {
 
 	// WinGet's Apps & Features registration covers portable packages installed
 	// at a custom --location outside the standard package roots.
-	if isRegisteredWinGetExecutable(executablePath) ||
-		(err == nil && resolvedPath != executablePath && isRegisteredWinGetExecutable(resolvedPath)) {
+	if registered(executablePath) ||
+		(err == nil && resolvedPath != executablePath && registered(resolvedPath)) {
 		return InstallManagerWinGet
 	}
 	return InstallManagerSelfManaged

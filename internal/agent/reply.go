@@ -214,8 +214,8 @@ func jsonStringCost(s string) int {
 // many bytes of s it covers. It mirrors encoding/json's string encoding with
 // HTML escaping, which proto.Encode uses: <, > and & become < and so on;
 // control bytes other than \b, \f, \n, \r and \t become \u00XX; each invalid
-// UTF-8 byte becomes \ufffd; U+2028 and U+2029 are escaped. A test pins this
-// table to the real encoder.
+// UTF-8 byte becomes U+FFFD (invalidUTF8Cost); U+2028 and U+2029 are escaped.
+// A test pins this table to the real encoder.
 func jsonUnitCost(s string) (cost, size int) {
 	if b := s[0]; b < utf8.RuneSelf {
 		switch {
@@ -228,8 +228,26 @@ func jsonUnitCost(s string) (cost, size int) {
 		}
 	}
 	r, size := utf8.DecodeRuneInString(s)
-	if (r == utf8.RuneError && size == 1) || r == '\u2028' || r == '\u2029' {
+	if r == utf8.RuneError && size == 1 {
+		return invalidUTF8Cost, size
+	}
+	if r == '\u2028' || r == '\u2029' {
 		return 6, size
 	}
 	return size, size
 }
+
+// invalidUTF8Cost is what encoding/json writes for one byte of invalid UTF-8.
+// The byte becomes U+FFFD, but how depends on the encoder this binary was
+// built with: Go 1.26's writes the escape \ufffd (6 bytes), Go 1.27's (which
+// is encoding/json/v2 underneath) the raw 3-byte rune. It is measured once
+// from the real encoder rather than assumed, so the cost is exact under
+// either; if the measurement fails it is the larger value, which never
+// under-estimates.
+var invalidUTF8Cost = func() int {
+	encoded, err := json.Marshal("\xff")
+	if n := len(encoded) - 2; err == nil && n >= 3 && n <= 6 {
+		return n
+	}
+	return 6
+}()

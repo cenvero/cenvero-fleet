@@ -457,16 +457,18 @@ func TestStopHelper(t *testing.T) {
 	}
 
 	// The lock is held, but by a process that is not running __helper (this
-	// test): it must never be signalled.
+	// test): it must never be signalled. Windows cannot tell a helper from
+	// another process and relies on the lock alone, so there StopHelper would
+	// terminate this test binary: skip before calling it.
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows relies on the lock alone")
+	}
 	inst, err := ClaimHelper(configDir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer inst.Release()
 	stopped, err := StopHelper(configDir, time.Second)
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows relies on the lock alone")
-	}
 	if stopped || err == nil || !strings.Contains(err.Error(), "refusing to signal") {
 		t.Fatalf("StopHelper on a non-helper process = %v, %v", stopped, err)
 	}

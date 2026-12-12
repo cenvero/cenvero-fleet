@@ -31,11 +31,16 @@ func TestDetectInstallManager(t *testing.T) {
 		{name: "unix self managed", path: "/usr/local/bin/fleet", want: InstallManagerSelfManaged},
 	}
 
+	// These paths are classified by name alone. The machine's own files and
+	// registry must not take part: on a host where /usr/local/bin/fleet is a
+	// Homebrew link, the real lookups would answer Homebrew.
+	noSymlinks := func(p string) (string, error) { return p, nil }
+	notRegistered := func(string) bool { return false }
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if got := DetectInstallManager(tt.path); got != tt.want {
-				t.Fatalf("DetectInstallManager(%q) = %q, want %q", tt.path, got, tt.want)
+			if got := detectInstallManager(tt.path, noSymlinks, notRegistered); got != tt.want {
+				t.Fatalf("detectInstallManager(%q) = %q, want %q", tt.path, got, tt.want)
 			}
 		})
 	}

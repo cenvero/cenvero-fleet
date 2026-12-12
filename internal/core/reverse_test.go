@@ -96,6 +96,8 @@ func TestReverseHubAndReverseModeServiceList(t *testing.T) {
 			ControllerAddress:     "127.0.0.1:9443",
 			ServerName:            "reverse-node",
 			KnownHostsPath:        filepath.Join(t.TempDir(), "controller_known_hosts"),
+			// Not the default queue under the user's home.
+			MetricsQueuePath: filepath.Join(t.TempDir(), "reverse-metrics.jsonl"),
 			NetworkDialContext: func(context.Context, string, string) (net.Conn, error) {
 				return clientConn, nil
 			},
@@ -477,6 +479,8 @@ func TestReverseNoDeadlineCancellationKillsProcessAndKeepsSession(t *testing.T) 
 			ControllerAddress:     "127.0.0.1:9443",
 			ServerName:            "cancel-node",
 			KnownHostsPath:        knownHostsPath,
+			// Not the default queue under the user's home.
+			MetricsQueuePath: filepath.Join(t.TempDir(), "reverse-metrics.jsonl"),
 			NetworkDialContext: func(context.Context, string, string) (net.Conn, error) {
 				return clientConn, nil
 			},

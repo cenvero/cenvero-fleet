@@ -281,10 +281,29 @@ func TestJobProbeAgainstARealShell(t *testing.T) {
 	shimSetsid(t)
 	dir := t.TempDir()
 	gate := filepath.Join(dir, "gate")
-	t.Cleanup(func() { _ = os.WriteFile(gate, nil, 0o600) }) // never leave the job looping
 	const nonce = "abcdefabcdefabcdefabcdefabcdef12"
 	logfile := filepath.Join(dir, "job.log")
-	job := "printf started; while [ ! -e " + shellQuote(gate) + " ]; do sleep 0.05; done; printf ' and finished'"
+	// Never leave the job looping. Cleanups run last in, first out, so this
+	// one runs before t.TempDir removes dir, and with it the gate: it must
+	// wait for the job to see the gate and finish before it returns.
+	t.Cleanup(func() {
+		_ = os.WriteFile(gate, nil, 0o600)
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			data, err := os.ReadFile(logfile) // #nosec G304 -- test temp file
+			if os.IsNotExist(err) || strings.Contains(string(data), jobExitMarker+nonce) {
+				return // never launched, or finished
+			}
+			if time.Now().After(deadline) {
+				t.Errorf("the job did not finish after its gate opened; log: %q", data)
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	})
+	// The loop also gives up after about a minute, so the job ends even if
+	// the test binary is killed before its cleanups run.
+	job := "printf started; i=0; while [ ! -e " + shellQuote(gate) + " ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done; printf ' and finished'"
 	if out, err := exec.Command("/bin/sh", "-c", buildJobLaunch(job, logfile, nonce)).CombinedOutput(); err != nil { // #nosec G204 -- test runs the launcher it builds
 		t.Fatalf("launch: %v: %s", err, out)
 	}

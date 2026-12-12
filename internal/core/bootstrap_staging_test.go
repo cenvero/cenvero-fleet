@@ -83,8 +83,11 @@ func TestBootstrapAndInstallStageInsidePrivateDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir)
+	// Restored by a cleanup, so a t.Fatal below cannot leave a release
+	// version set for the tests that run after this one.
+	oldVersion := version.Version
+	t.Cleanup(func() { version.Version = oldVersion })
 	for _, v := range []string{"dev", "v1.2.3"} {
-		oldVersion := version.Version
 		version.Version = v
 		configDir := filepath.Join(t.TempDir(), "fleet")
 		if _, err := Initialize(InitOptions{ConfigDir: configDir, Alias: "fleet", DefaultMode: transport.ModeDirect,
@@ -95,6 +98,7 @@ func TestBootstrapAndInstallStageInsidePrivateDirectory(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() { _ = app.Close() })
 		if err := app.AddServer(ServerRecord{Name: "db-01", Address: "192.0.2.11", Port: 5911, Mode: transport.ModeDirect}); err != nil {
 			t.Fatal(err)
 		}
@@ -106,7 +110,6 @@ func TestBootstrapAndInstallStageInsidePrivateDirectory(t *testing.T) {
 			t.Fatalf("%s install did not reach the executor (%d requests)", v, len(executor.requests))
 		}
 		requireStagedPrivately(t, executor.requests[0])
-		_ = app.Close()
 	}
 }
 

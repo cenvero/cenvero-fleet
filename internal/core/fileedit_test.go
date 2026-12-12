@@ -215,9 +215,18 @@ func TestEditRemoteFileRequireHash(t *testing.T) {
 	t.Parallel()
 	app := newEditRig(t, agent.NewFileManager())
 	app.Config.Runtime.FileEdit.RequireHash = true
-	_, err := app.EditRemoteFile("loopback", EditRequest{Path: "/tmp/x", Ops: []proto.FileEditOp{{Old: "a", New: "b"}}})
+	// A file of the test's own: if the guard ever lets the edit through, the
+	// agent edits this file and not a shared, predictably named one.
+	path := filepath.Join(testutil.CanonicalTempDir(t), "x")
+	if err := os.WriteFile(path, []byte("a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := app.EditRemoteFile("loopback", EditRequest{Path: path, Ops: []proto.FileEditOp{{Old: "a", New: "b"}}})
 	if err == nil || !strings.Contains(err.Error(), "expected sha256") {
 		t.Fatalf("err = %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "a" {
+		t.Fatalf("file after the refused edit = %q, %v; want it unchanged", got, err)
 	}
 }
 

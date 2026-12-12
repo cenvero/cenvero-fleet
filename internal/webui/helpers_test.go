@@ -4,11 +4,48 @@
 package webui
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"testing"
+
+	"github.com/cenvero/fleet/internal/testutil"
 )
+
+// TestMain runs the tests with the developer's home, controller and token out
+// of reach (testutil.IsolateUserEnvironment), and from a working directory of
+// their own: the Local pane starts in the working directory, and listing it
+// probes the directory's case sensitivity by creating files there, which
+// would otherwise land in the source checkout.
+func TestMain(m *testing.M) {
+	home, cleanup, err := testutil.IsolateUserEnvironment()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "isolate the test environment:", err)
+		os.Exit(1)
+	}
+	// A helper process the tests start (home is empty there) inherits the
+	// working directory of the test binary that started it.
+	if home != "" {
+		cwd := filepath.Join(home, "work")
+		err := os.Mkdir(cwd, 0o700)
+		if err == nil {
+			err = os.Chdir(cwd)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "enter a temporary working directory:", err)
+			os.Exit(1)
+		}
+	}
+	code := m.Run()
+	if home != "" {
+		_ = os.Chdir(os.TempDir()) // Windows cannot remove the working directory
+	}
+	cleanup()
+	os.Exit(code)
+}
 
 // postAPI sends an authenticated POST with the given Origin (empty = none).
 func postAPI(t *testing.T, s *Server, base, endpoint string, params url.Values, origin string) (int, string) {

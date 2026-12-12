@@ -89,11 +89,16 @@ func TestFileEditFlagValidation(t *testing.T) {
 		"in-place history":    {"web-01:/f", "--history", "--in-place"},
 	}
 	for name, args := range cases {
-		cmd := newFileEditCommand(new(string))
+		// An empty, uninitialized controller: any app access reports "not
+		// initialized". An empty path would open the user's own controller.
+		dir := t.TempDir()
+		cmd := newFileEditCommand(&dir)
 		cmd.SetArgs(args)
 		cmd.SilenceUsage, cmd.SilenceErrors = true, true
 		err := cmd.Execute()
-		if err == nil || strings.Contains(err.Error(), "not initialized") {
+		// Loading the config reports a path inside dir; opening the app
+		// reports "not initialized".
+		if err == nil || strings.Contains(err.Error(), "not initialized") || strings.Contains(err.Error(), dir) {
 			t.Errorf("%s: expected a flag validation error before any app access, got %v", name, err)
 		}
 	}

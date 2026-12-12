@@ -73,7 +73,11 @@ func TestStartStatusStopRunTheRealDaemon(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		daemonStartOptions = old
-		_, _ = core.StopDaemon(dir, control, 5*time.Second)
+		// The daemon is detached: a stop that fails here would leave it
+		// running until the test binary exits (testutil.WatchTestParent).
+		if _, err := core.StopDaemon(dir, control, 5*time.Second); err != nil {
+			t.Errorf("stop the daemon: %v", err)
+		}
 	})
 
 	r := runExecFleet(t, dir, "stop")

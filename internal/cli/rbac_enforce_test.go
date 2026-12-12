@@ -7,11 +7,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/testutil"
 	"github.com/spf13/cobra"
 )
 
@@ -199,28 +201,36 @@ func TestRedactSecretValuesIncludesShortSecrets(t *testing.T) {
 	}
 }
 
-// buildFleetBinary builds the controller binary once for the subprocess tests.
-// It skips (not fails) if the build cannot complete, so the suite stays green in
-// environments where unrelated packages are mid-refactor.
+// buildFleetBinary builds the controller binary for the subprocess tests. A
+// build that fails fails the test: these tests pin security gates, and a skip
+// would be reported as a pass.
 func buildFleetBinary(t *testing.T) string {
 	t.Helper()
-	bin := filepath.Join(t.TempDir(), "fleet-test-bin")
+	name := "fleet-test-bin"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	bin := filepath.Join(t.TempDir(), name)
 	cmd := exec.Command("go", "build", "-o", bin, "../../cmd/fleet")
+	cmd.Env = testutil.GoCommandEnv()
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Skipf("could not build fleet binary for subprocess RBAC test: %v\n%s", err, out)
+		t.Fatalf("could not build the fleet binary for the subprocess tests: %v\n%s", err, out)
 	}
 	return bin
 }
 
 // initConfigDir runs `fleet init --non-interactive` in a fresh config dir so the
-// post-init enforcement path (firewall/server/exec) is reachable.
+// post-init enforcement path (firewall/server/exec) is reachable. init records
+// the directory in the .active-config locator under the user's home, so it
+// runs with a home of its own. A failed init fails the test.
 func initConfigDir(t *testing.T, bin string) string {
 	t.Helper()
 	dir := t.TempDir()
 	cmd := exec.Command(bin, "--config-dir", dir, "init", "--non-interactive", "--passphrase", "test-pass")
+	cmd.Env = testutil.EnvWithHome(t.TempDir())
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Skipf("fleet init failed (skipping subprocess RBAC test): %v\n%s", err, out)
+		t.Fatalf("fleet init failed: %v\n%s", err, out)
 	}
 	return dir
 }

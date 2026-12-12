@@ -14,17 +14,40 @@ import (
 	"testing"
 
 	"github.com/cenvero/fleet/internal/logtail"
+	"github.com/cenvero/fleet/internal/testutil"
 	"github.com/cenvero/fleet/pkg/proto"
 )
 
+// TestMain runs the package's tests and benchmarks with the developer's home,
+// controller and token out of reach (testutil.IsolateUserEnvironment): the
+// reverse agent's default metrics queue, for one, is under the user's home.
+func TestMain(m *testing.M) {
+	_, cleanup, err := testutil.IsolateUserEnvironment()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "isolate the test environment:", err)
+		os.Exit(1)
+	}
+	code := m.Run()
+	if benchLogTempDir != "" {
+		_ = os.RemoveAll(benchLogTempDir)
+	}
+	cleanup()
+	os.Exit(code)
+}
+
 // Benchmarks for log.read on generated 64MB and 256MB log files. Each size is
-// generated once into $FLEET_LOG_BENCH_DIR (default $TMPDIR/fleet-log-bench)
-// and reused by later runs, since writing 256MB takes a moment. Remove that
-// directory when done benchmarking.
+// generated once per run into a new private temporary directory, removed when
+// the run ends. To keep the files and reuse them in later runs, since writing
+// 256MB takes a moment, set $FLEET_LOG_BENCH_DIR to a directory of your own
+// and remove it when done benchmarking.
 
 var (
 	benchLogOnce  sync.Map // size -> *sync.Once
 	benchLogPaths sync.Map // size -> string
+
+	benchLogDirOnce sync.Once
+	benchLogTempDir string // created by benchLogDir, removed by TestMain
+	benchLogDirErr  error
 )
 
 func benchLogDir(b *testing.B) string {
@@ -35,7 +58,14 @@ func benchLogDir(b *testing.B) string {
 		}
 		return dir
 	}
-	return filepath.Join(os.TempDir(), "fleet-log-bench")
+	// Not b.TempDir(): the files outlive one benchmark. Not a fixed name in
+	// the shared temp directory either: another user could create it first
+	// and plant a symlink that os.Create would follow.
+	benchLogDirOnce.Do(func() { benchLogTempDir, benchLogDirErr = os.MkdirTemp("", "fleet-log-bench-") })
+	if benchLogDirErr != nil {
+		b.Fatal(benchLogDirErr)
+	}
+	return benchLogTempDir
 }
 
 // benchLogLine renders a deterministic, realistic ~110 byte log line. Roughly

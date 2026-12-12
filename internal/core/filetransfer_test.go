@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -26,7 +27,15 @@ func TestMain(m *testing.M) {
 	// Keep per-chunk retry backoff tiny so the resume test (which deliberately
 	// fails writes) doesn't sleep through the production 5s delay.
 	transferRetryDelay = 5 * time.Millisecond
-	os.Exit(m.Run())
+	// Keep the developer's home, controller and token out of reach.
+	_, cleanup, err := testutil.IsolateUserEnvironment()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "isolate the test environment:", err)
+		os.Exit(1)
+	}
+	code := m.Run()
+	cleanup()
+	os.Exit(code)
 }
 
 func TestBuildChunks(t *testing.T) {

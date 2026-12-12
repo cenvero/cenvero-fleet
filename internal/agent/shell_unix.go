@@ -50,7 +50,10 @@ type exitStatusPayload struct {
 //   - "shell"         → start a login shell (argv[0] = "-bash") with SSH_TTY set
 //   - "exec"          → run a command through the user's own shell
 //   - "window-change" → resize the PTY while the shell is running
-func serveShell(channel ssh.Channel, requests <-chan *ssh.Request, sessionID string) {
+//
+// shellOverride and homeOverride, when set, replace the user's login shell
+// and home directory (Server.SessionShell and Server.SessionHome).
+func serveShell(channel ssh.Channel, requests <-chan *ssh.Request, sessionID, shellOverride, homeOverride string) {
 	defer channel.Close()
 
 	var (
@@ -91,8 +94,11 @@ func serveShell(channel ssh.Channel, requests <-chan *ssh.Request, sessionID str
 
 		case "shell", "exec":
 			shellPath := userShell()
+			if shellOverride != "" {
+				shellPath = shellOverride
+			}
 			grace, cleanedEnv := extractSessionGrace(extraEnv)
-			env := buildEnv(termType, shellPath, cleanedEnv)
+			env := buildEnv(termType, shellPath, homeOverride, cleanedEnv)
 
 			if req.Type == "exec" {
 				// Non-persistent: exec requests run a one-shot command.
@@ -150,8 +156,9 @@ func extractSessionGrace(env []string) (time.Duration, []string) {
 
 // buildEnv builds the session environment identically to OpenSSH:
 // a clean PATH, locale, TERM, SHELL, user identity from /etc/passwd,
-// and MAIL. The controller's own environment is never passed through.
-func buildEnv(termType, shellPath string, extra []string) []string {
+// and MAIL. The controller's own environment is never passed through. A
+// non-empty home replaces the user's home directory.
+func buildEnv(termType, shellPath, home string, extra []string) []string {
 	env := []string{
 		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 		"LANG=en_US.UTF-8",
@@ -160,12 +167,17 @@ func buildEnv(termType, shellPath string, extra []string) []string {
 		"SHELL=" + shellPath,
 	}
 	if u, err := user.Current(); err == nil {
+		if home == "" {
+			home = u.HomeDir
+		}
 		env = append(env,
 			"USER="+u.Username,
 			"LOGNAME="+u.Username,
-			"HOME="+u.HomeDir,
+			"HOME="+home,
 			fmt.Sprintf("MAIL=/var/mail/%s", u.Username),
 		)
+	} else if home != "" {
+		env = append(env, "HOME="+home)
 	}
 	return append(env, extra...)
 }

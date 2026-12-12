@@ -108,6 +108,14 @@ type Server struct {
 	// point: in-process tests use it to stand in for an agent of another
 	// version. Empty (always, in a real agent) means version.Version.
 	ReportedVersion string
+	// SessionShell and SessionHome, when set, are the shell an interactive or
+	// exec session runs and the HOME it gets, in place of the user's login
+	// shell and home directory. Like ReportedVersion they are injection
+	// points: in-process tests use them so a session never runs the
+	// developer's own login shell and dotfiles. A client cannot set them.
+	// Empty (always, in a real agent) means the user's own.
+	SessionShell string
+	SessionHome  string
 
 	// shellExec runs a shell.exec request; nil means runShellExec. Tests set it.
 	shellExec func(context.Context, proto.ExecPayload) (proto.ExecResult, error)
@@ -303,7 +311,7 @@ func (s Server) serveConnAfterAuth(rawConn net.Conn, config *ssh.ServerConfig, a
 			go func() {
 				defer func() { <-chanSlots }()
 				defer guardPanic("shell channel")
-				serveShell(channel, requests, sessionID)
+				serveShell(channel, requests, sessionID, s.SessionShell, s.SessionHome)
 			}()
 		case directTCPIPChannelType:
 			// Take a per-connection slot like the other channel types. Without

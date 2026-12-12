@@ -14,8 +14,12 @@ import (
 
 const uninstallRegistryPath = `Software\Microsoft\Windows\CurrentVersion\Uninstall`
 
+// uninstallRegistryRoot is one Apps & Features registration list: the
+// Uninstall key at path under key. path is uninstallRegistryPath for every
+// real list; a test points it at a key of its own.
 type uninstallRegistryRoot struct {
 	key    registry.Key
+	path   string
 	access uint32
 }
 
@@ -24,13 +28,16 @@ type uninstallRegistryRoot struct {
 // separate self-managed Fleet binary as WinGet-owned merely because the package
 // is also installed for the same account.
 func isRegisteredWinGetExecutable(executablePath string) bool {
-	roots := []uninstallRegistryRoot{
-		{key: registry.CURRENT_USER, access: registry.QUERY_VALUE | registry.ENUMERATE_SUB_KEYS},
-		{key: registry.LOCAL_MACHINE, access: registry.QUERY_VALUE | registry.ENUMERATE_SUB_KEYS | registry.WOW64_64KEY},
-		{key: registry.LOCAL_MACHINE, access: registry.QUERY_VALUE | registry.ENUMERATE_SUB_KEYS | registry.WOW64_32KEY},
-	}
+	return registeredWinGetExecutableIn([]uninstallRegistryRoot{
+		{key: registry.CURRENT_USER, path: uninstallRegistryPath, access: registry.QUERY_VALUE | registry.ENUMERATE_SUB_KEYS},
+		{key: registry.LOCAL_MACHINE, path: uninstallRegistryPath, access: registry.QUERY_VALUE | registry.ENUMERATE_SUB_KEYS | registry.WOW64_64KEY},
+		{key: registry.LOCAL_MACHINE, path: uninstallRegistryPath, access: registry.QUERY_VALUE | registry.ENUMERATE_SUB_KEYS | registry.WOW64_32KEY},
+	}, executablePath)
+}
+
+func registeredWinGetExecutableIn(roots []uninstallRegistryRoot, executablePath string) bool {
 	for _, root := range roots {
-		parent, err := registry.OpenKey(root.key, uninstallRegistryPath, root.access)
+		parent, err := registry.OpenKey(root.key, root.path, root.access)
 		if err != nil {
 			continue
 		}
@@ -49,7 +56,7 @@ func isRegisteredWinGetExecutable(executablePath string) bool {
 }
 
 func registeredWinGetLocationOwns(root uninstallRegistryRoot, name, executablePath string) bool {
-	key, err := registry.OpenKey(root.key, uninstallRegistryPath+`\`+name, root.access)
+	key, err := registry.OpenKey(root.key, root.path+`\`+name, root.access)
 	if err != nil {
 		return false
 	}
