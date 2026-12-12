@@ -63,6 +63,8 @@ type KeyRotationError struct {
 	Failures []KeyRotationServerFailure
 	// NewKeyDir holds the new key while any server may still accept it.
 	NewKeyDir string
+	// Hint is what to do before the next run, when the reason is known.
+	Hint string
 }
 
 func (e *KeyRotationError) Unwrap() error { return e.Cause }
@@ -90,6 +92,10 @@ func (e *KeyRotationError) Error() string {
 		fmt.Fprintf(&b, "; rolled back to the previous controller key, but the abandoned new key is still authorised on: %s; it is kept in %s and the next 'fleet key rotate' removes it from those servers first", failures(), e.NewKeyDir)
 	default:
 		b.WriteString("; rolled back to the previous controller key")
+	}
+	if e.Hint != "" {
+		b.WriteString("; ")
+		b.WriteString(e.Hint)
 	}
 	return b.String()
 }
@@ -253,17 +259,35 @@ func (a *App) dropRotationSessions() {
 // resumeKeyRotation picks up a journaled rotation. finished is true when it
 // completed the rotation; false with a nil error when it rolled it back
 // cleanly.
-func (a *App) resumeKeyRotation(j *keyRotationJournal) (KeyRotationResult, bool, error) {
+func (a *App) resumeKeyRotation(j *keyRotationJournal) (_ KeyRotationResult, _ bool, err error) {
 	// A key migration started since would have moved the very files this
 	// rotation restores or promotes. Fail closed rather than overwrite a key
-	// in use.
-	if cc := a.Config.Crypto; cc.PreviousPrimaryKey != "" || cc.PrimaryKey != j.PrimaryKey || cc.hostKeyName() != j.HostKey {
-		return KeyRotationResult{}, false, fmt.Errorf("the key rotation started at %s did not finish, and the controller key configuration has changed since (it rotated %s and host key %s; config.toml now names %s, host key %s, previous key %q); finishing or undoing it now could overwrite a key in use, so nothing was changed; its keys are in %s and its state in %s", j.StartedAt.Format(time.RFC3339), j.PrimaryKey, j.HostKey, cc.PrimaryKey, cc.hostKeyName(), cc.PreviousPrimaryKey, j.dir(a.ConfigDir), keyRotationJournalPath(a.ConfigDir))
+	// in use; the one change it goes on across is a classical bridge key that
+	// it leaves exactly as it is (see planRotationResume).
+	rollBack, err := planRotationResume(a.ConfigDir, a.Config.Crypto, j)
+	if err != nil {
+		return KeyRotationResult{}, false, err
 	}
-	switch j.Phase {
-	case rotationPhaseStaging, rotationPhaseRollingBack:
+	if previous := a.Config.Crypto.PreviousPrimaryKey; previous != "" {
+		// Resuming across a bridge key: an agent installed meanwhile may log
+		// in with nothing else, and the rotation (which proves each server on
+		// exactly its primary keys) then keeps failing safely until that
+		// agent can read the post-quantum key.
+		defer func() {
+			var rotationErr *KeyRotationError
+			if errors.As(err, &rotationErr) && !rotationErr.complete() && rotationErr.Hint == "" {
+				rotationErr.Hint = fmt.Sprintf("a server that logs in only with the classical key %s (an agent too old for the post-quantum key, installed while the rotation was unfinished) cannot take part in it: it stays reachable through that key, which the rotation leaves as it is; update its agent ('fleet sync-agent --server <name>'), then run 'fleet key rotate' again", previous)
+			}
+		}()
+	}
+	switch {
+	case rollBack:
 		cause := j.Cause
-		if cause == "" {
+		switch {
+		case cause != "":
+		case j.Phase == rotationPhasePromoting:
+			cause = fmt.Sprintf("the key rotation started at %s was interrupted while its new key was being promoted, and the classical key %s that agents installed since then may depend on had not been promoted yet, so it was rolled back instead of finished", j.StartedAt.Format(time.RFC3339), a.Config.Crypto.PreviousPrimaryKey)
+		default:
 			cause = "the key rotation started at " + j.StartedAt.Format(time.RFC3339) + " was interrupted before the new key was promoted"
 		}
 		rollback := a.rollBackRotation(j, errors.New(cause))
@@ -279,6 +303,130 @@ func (a *App) resumeKeyRotation(j *keyRotationJournal) (KeyRotationResult, bool,
 		result.Recovered = "finished the key rotation started at " + j.StartedAt.Format(time.RFC3339) + ", which an earlier run left unfinished"
 		return result, true, nil
 	}
+}
+
+// planRotationResume decides how a journaled rotation can be picked up under
+// cc, the crypto config as it is on disk now: rollBack says it is rolled
+// back rather than finished. An error means neither is safe; it changes
+// nothing and says how to repair the state by hand.
+//
+// Normally the rotation resumes only if the key configuration is the one it
+// started with: it restores (rollback) or promotes (finish) the key files,
+// and would overwrite a key a migration has started to use since. There is
+// one exception. On a post-quantum controller a direct-mode agent install
+// (or adjust-init/migration in an older build) may have recorded the
+// classical host key as previous_primary_key while the rotation was
+// unfinished: the agent was given that key next to the post-quantum one, in
+// case its binary cannot read the hybrid key, and the controller offers it.
+// The rotation replaces that same file (it is the host key), so it goes on
+// only along a path that leaves the file exactly as it is now: the rollback
+// when the file holds the archived (old) key, the finish when it holds the
+// new one. Any server that might then lose the primary key is covered by the
+// rotation's own checks (a rollback restores nothing until every server
+// proves it accepts the old key, else the new key stays), and the classical
+// key stays configured and offered, for `fleet key migrate` to retire once
+// every agent accepts the post-quantum key alone.
+func planRotationResume(configDir string, cc CryptoConfig, j *keyRotationJournal) (rollBack bool, err error) {
+	rollBack = j.Phase == rotationPhaseStaging || j.Phase == rotationPhaseRollingBack
+	if cc.PrimaryKey != j.PrimaryKey || cc.hostKeyName() != j.HostKey {
+		return false, errRotationNeedsRepair(configDir, cc, j, "the primary or host key changed")
+	}
+	previous := cc.PreviousPrimaryKey
+	if previous == "" {
+		return rollBack, nil
+	}
+	if !primaryKeyIsPostQuantum(cc) || previous != j.HostKey || classicalBridgeKey(cc) != previous || previousKeyIsPrimary(filepath.Join(configDir, "keys"), cc) {
+		return false, errRotationNeedsRepair(configDir, cc, j, fmt.Sprintf("previous_primary_key %q is not the classical host key kept next to the post-quantum key", previous))
+	}
+	current, _, err := rotationKeyVersion(filepath.Join(configDir, "keys"), previous)
+	if err == nil && current == "" {
+		err = fmt.Errorf("keys/%s is missing", previous)
+	}
+	if err != nil {
+		return false, errRotationNeedsRepair(configDir, cc, j, fmt.Sprintf("the previous key cannot be checked: %v", err))
+	}
+	// What keys/<previous> holds after each path: a path that does not have
+	// the file leaves it alone.
+	after := func(dir string) (string, error) {
+		version, present, err := rotationKeyVersion(dir, previous)
+		if err != nil || !present {
+			return current, err
+		}
+		return version, nil
+	}
+	archived, err := after(j.dir(configDir))
+	if err != nil {
+		return false, errRotationNeedsRepair(configDir, cc, j, fmt.Sprintf("the archived copy of the previous key cannot be checked: %v", err))
+	}
+	promoted, err := after(j.newDir(configDir))
+	if err != nil {
+		return false, errRotationNeedsRepair(configDir, cc, j, fmt.Sprintf("the new copy of the previous key cannot be checked: %v", err))
+	}
+	switch {
+	case rollBack && archived == current:
+		return true, nil
+	case !rollBack && promoted == current:
+		return false, nil
+	case j.Phase == rotationPhasePromoting && archived == current:
+		// Interrupted before the previous key's file was promoted: agents
+		// installed since hold its old version, which only a rollback keeps.
+		return true, nil
+	}
+	return false, errRotationNeedsRepair(configDir, cc, j, fmt.Sprintf("keys/%s is the classical key agents installed since may depend on, and resuming from phase %q would replace it", previous, j.Phase))
+}
+
+// rotationKeyVersion is the public key the key pair dir/name holds, after
+// proving the private key and its .pub agree. It is "" with present false
+// when neither file exists.
+func rotationKeyVersion(dir, name string) (version string, present bool, err error) {
+	private := filepath.Join(dir, name)
+	_, errPrivate := os.Lstat(private)
+	_, errPublic := os.Lstat(private + ".pub")
+	if os.IsNotExist(errPrivate) && os.IsNotExist(errPublic) {
+		return "", false, nil
+	}
+	id := keyFileIdentity(private)
+	pub, err := readPublicKey(private + ".pub")
+	if id == "" || err != nil || string(pub.Marshal()) != id {
+		return "", true, fmt.Errorf("%s and %s.pub are not one usable key pair", private, private)
+	}
+	return id, true, nil
+}
+
+// errRotationNeedsRepair is planRotationResume's refusal: the rotation
+// cannot be finished or rolled back safely, and neither can a key migration
+// go on while it is unfinished. It names where everything is and how to get
+// out by hand, without deleting any key file.
+func errRotationNeedsRepair(configDir string, cc CryptoConfig, j *keyRotationJournal, why string) error {
+	return fmt.Errorf("the key rotation started at %s did not finish, and the controller key configuration has changed since (it rotated %s and host key %s; config.toml now names %s, host key %s, previous key %q): %s. Finishing or undoing it now could overwrite a key in use, so nothing was changed. Its keys are in %s (the new ones in %s) and its state in %s. This needs manual repair, and no key file may be deleted: "+
+		"(a) if no server depends on the previous key (none was installed while the rotation was unfinished) and every server still accepts the key the rotation started from, set config.toml's crypto section back to algorithm %q, primary_key %q, host_key %q and an empty previous_primary_key, run `fleet key rotate` (it finishes or rolls back the rotation), then make the key change again; "+
+		"(b) otherwise, check with `fleet doctor <server>` (its \"agent online\" check) that every server is reachable with the keys config.toml names now, and only then move %s out of the data directory, keeping %s so `fleet key migrate` can go on%s",
+		j.StartedAt.Format(time.RFC3339), j.PrimaryKey, j.HostKey, cc.PrimaryKey, cc.hostKeyName(), cc.PreviousPrimaryKey, why,
+		j.dir(configDir), j.newDir(configDir), keyRotationJournalPath(configDir),
+		j.Algorithm, j.PrimaryKey, j.HostKey,
+		keyRotationJournalPath(configDir), j.dir(configDir), secretsCaveat(j))
+}
+
+// secretsCaveat warns, for the manual repair's step (b), that a rotation
+// stopped part way through promoting or rolling back may have left the
+// stored secrets sealed for the key it was moving away from.
+func secretsCaveat(j *keyRotationJournal) string {
+	if j.Phase != rotationPhasePromoting && j.Phase != rotationPhaseRollingBack {
+		return ""
+	}
+	return fmt.Sprintf(" (it stopped in phase %q, so the stored secrets may still be sealed for its other key, which only the rotation re-seals; prefer (a))", j.Phase)
+}
+
+// interruptedRotationBlocker reports why the rotation data/key-rotation.json
+// records cannot be resumed under cc: nil when there is none or `fleet key
+// rotate` can finish or roll it back.
+func interruptedRotationBlocker(configDir string, cc CryptoConfig) error {
+	j, err := loadKeyRotationJournal(configDir)
+	if err != nil || j == nil {
+		return err
+	}
+	_, err = planRotationResume(configDir, cc, j)
+	return err
 }
 
 // rotationPreflight splits the servers into rotation targets and lists every

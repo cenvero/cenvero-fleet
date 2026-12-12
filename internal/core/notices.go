@@ -98,11 +98,14 @@ func CollectNotices(configDir string) []Notice {
 	// data/key-rotation.json exists from the start of a rotation until it
 	// finishes, so this is also shown while one runs.
 	if KeyRotationInterrupted(configDir) {
-		detail := "data/key-rotation.json records a 'fleet key rotate' run that has not finished. If none is running now, it was interrupted, and some servers may still authorize both the old and the new key: run 'fleet key rotate' to finish it or roll it back (it does that before anything else). Until then the move to the post-quantum key does not start or continue."
-		if cfg.Crypto.PreviousPrimaryKey != "" {
-			// resumeKeyRotation fails closed while a previous key is
-			// configured, and the migration refuses while the journal exists.
-			detail = "data/key-rotation.json records a 'fleet key rotate' run that has not finished, and a move to a new controller key (previous key " + safetext.Bound(safetext.Terminal(cfg.Crypto.PreviousPrimaryKey, false), 60) + ") is under way as well. Neither can go on safely: 'fleet key rotate' refuses to resume across the key change and lists the rotation's files, and the key migration refuses while the rotation is unfinished. This needs manual repair."
+		detail := "data/key-rotation.json records a 'fleet key rotate' run that has not finished. If none is running now, it was interrupted, and some servers may still authorize both the old and the new key: run 'fleet key rotate' to finish it or roll it back (it does that before anything else). Until then the move to the post-quantum key does not start or continue, and adjust-init's switch to it and direct-mode agent installs on a post-quantum controller are refused."
+		switch {
+		case interruptedRotationBlocker(configDir, cfg.Crypto) != nil:
+			// The same check resumeKeyRotation makes: it fails closed, and the
+			// migration refuses while the journal exists.
+			detail = "data/key-rotation.json records a 'fleet key rotate' run that has not finished, and it cannot be finished or rolled back safely as things are (the controller key configuration changed since it started, or the journal cannot be read). Neither it nor the key migration can go on: 'fleet key rotate' refuses to resume, and the key migration refuses while the rotation is unfinished. This needs manual repair: 'fleet key rotate' changes nothing and says why (when the key configuration changed, also where the rotation's keys are and the steps to take). Delete no key file."
+		case cfg.Crypto.PreviousPrimaryKey != "":
+			detail = "data/key-rotation.json records a 'fleet key rotate' run that has not finished, and the classical key " + safetext.Bound(safetext.Terminal(cfg.Crypto.PreviousPrimaryKey, false), 60) + " was recorded as the previous key since (an agent install on a post-quantum controller does that). Run 'fleet key rotate': it finishes or rolls back the rotation, leaving that key as it is and still offered. Then the move to the post-quantum key goes on and retires the classical key once every agent accepts the post-quantum key alone. If a server logs in only with the classical key (an agent too old for the post-quantum key), the rotation keeps failing without changing that key until the agent is updated ('fleet sync-agent')."
 		}
 		notices = append(notices, Notice{
 			ID: "key-rotation", Severity: NoticeError,

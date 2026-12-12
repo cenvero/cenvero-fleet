@@ -891,3 +891,84 @@ func setInputIsTerminal(t *testing.T, interactive bool) {
 func bufioReader(input string) *bufio.Reader {
 	return bufio.NewReader(strings.NewReader(input))
 }
+
+// ─── INT3: nothing records a previous key while a rotation is unfinished ─────
+
+// A direct-mode agent install on a post-quantum controller records the
+// classical bridge key as previous_primary_key. With a key rotation
+// unfinished that would leave a state the rotation may not resume from, so
+// bootstrap and auto-install are refused before anything reaches the target.
+func TestAgentInstallRefusedWhileARotationIsInterrupted(t *testing.T) {
+	f := newPostQuantumRotationFixture(t)
+	f.crashRotationAt(t, "staged:loopback")
+	app := f.app
+	if err := app.AddServer(ServerRecord{Name: "web", Address: "192.0.2.82", Port: 2222, Mode: transport.ModeDirect}); err != nil {
+		t.Fatal(err)
+	}
+	agentBinary := filepath.Join(t.TempDir(), "fleet-agent")
+	if err := os.WriteFile(agentBinary, []byte("binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	executor := &fakeBootstrapExecutor{}
+	app.BootstrapExecutor = executor
+	// The refusal is reported as itself, not as a failure to read a key.
+	_, err := app.BootstrapServer("web", BootstrapOptions{LoginUser: "root", AgentBinaryPath: agentBinary})
+	if !errors.Is(err, ErrKeyRotationInterrupted) || !strings.Contains(err.Error(), "fleet key rotate") || strings.Contains(err.Error(), "read controller public key") {
+		t.Errorf("BootstrapServer() during an unfinished rotation error = %v", err)
+	}
+	failing := &failingAgentInstallExecutor{err: errors.New("must not be reached")}
+	app.BootstrapExecutor = failing
+	if err := app.AutoInstallAgentContext(context.Background(), "web", "root", "", "", 22, false); !errors.Is(err, ErrKeyRotationInterrupted) || strings.Contains(err.Error(), "read controller public key") {
+		t.Fatalf("AutoInstallAgentContext() during an unfinished rotation error = %v", err)
+	}
+	if len(executor.requests) != 0 || len(failing.requests) != 0 {
+		t.Fatalf("the install reached the target: %d + %d requests", len(executor.requests), len(failing.requests))
+	}
+	if cfg, _ := LoadConfig(ConfigPath(app.ConfigDir)); cfg.Crypto.PreviousPrimaryKey != "" {
+		t.Fatalf("a refused install recorded a previous key: %+v", cfg.Crypto)
+	}
+	// Once the rotation is finished or rolled back, the install goes ahead.
+	if _, err := app.RotateKeys(); err != nil {
+		t.Fatalf("RotateKeys() error = %v", err)
+	}
+	app.BootstrapExecutor = executor
+	if _, err := app.BootstrapServer("web", BootstrapOptions{LoginUser: "root", AgentBinaryPath: agentBinary}); err != nil || len(executor.requests) != 1 {
+		t.Fatalf("BootstrapServer() after the rotation = %v, %d requests", err, len(executor.requests))
+	}
+}
+
+// adjust-init's switch to the post-quantum key records the current key as
+// previous_primary_key; with a rotation unfinished it is refused, and
+// nothing is saved or generated.
+func TestAdjustInitSwitchRefusedWhileARotationIsInterrupted(t *testing.T) {
+	skipWithoutPostQuantum(t)
+	f := newMigrationFleet(t, "node")
+	setRotationCheckpoint(t, f.configDir, func(step string) error {
+		if step == "staged:node" {
+			panic("injected: process killed")
+		}
+		return nil
+	})
+	if !rotateUntilCrash(f.app) {
+		t.Fatal("the checkpoint did not fire")
+	}
+	keyRotationCheckpoints.Delete(f.configDir)
+	before, _ := os.ReadFile(ConfigPath(f.configDir))
+	outcome, err := AdjustInitWithOutcome(f.configDir, strings.NewReader("1\n"), io.Discard)
+	if !errors.Is(err, ErrKeyRotationInterrupted) || !strings.Contains(err.Error(), "fleet key rotate") || outcome.StartKeyMigration {
+		t.Fatalf("adjust-init during an unfinished rotation = %+v, %v", outcome, err)
+	}
+	if after, _ := os.ReadFile(ConfigPath(f.configDir)); !bytes.Equal(before, after) {
+		t.Fatal("adjust-init saved the config during an unfinished rotation")
+	}
+	if _, err := os.Stat(filepath.Join(f.configDir, "keys", fleetcrypto.KeyFileMLDSA44Ed25519)); err == nil {
+		t.Fatal("adjust-init generated the post-quantum key during an unfinished rotation")
+	}
+	// After `fleet key rotate` rolls the rotation back, the switch goes ahead.
+	if _, err := f.app.RotateKeys(); err != nil {
+		t.Fatalf("RotateKeys() error = %v", err)
+	}
+	if outcome, err := AdjustInitWithOutcome(f.configDir, strings.NewReader("1\n"), io.Discard); err != nil || !outcome.StartKeyMigration {
+		t.Fatalf("adjust-init after the rotation = %+v, %v", outcome, err)
+	}
+}

@@ -184,6 +184,9 @@ func (a *App) AutoInstallAgentContext(ctx context.Context, serverName, loginUser
 	// read (see prepareAgentInstallKeys).
 	direct := a.resolvedServerMode(server) == transport.ModeDirect
 	installKeys, err := a.prepareAgentInstallKeys(ctx, direct)
+	if errors.Is(err, ErrKeyRotationInterrupted) {
+		return err
+	}
 	if err != nil {
 		return fmt.Errorf("read controller public key: %w", err)
 	}

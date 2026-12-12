@@ -60,8 +60,11 @@ var ErrKeyMigrationBusy = errors.New("another key migration run is in progress (
 // refused because a `fleet key rotate` run did not finish: data/
 // key-rotation.json still records it. A migration started now would move the
 // very key files the rotation restores or promotes, and the rotation could
-// then never be finished or rolled back (it fails closed once a previous key
-// is configured).
+// then not be finished or rolled back (it fails closed when the key
+// configuration changed since it started). Everything that sets
+// previous_primary_key (a migration's start, adjust-init's switch to the
+// post-quantum key, an agent install's classical bridge key) refuses with it
+// too.
 var ErrKeyRotationInterrupted = errors.New("an earlier `fleet key rotate` did not finish (data/key-rotation.json records it)")
 
 // refuseDuringInterruptedRotation is the check every migration and
@@ -72,12 +75,23 @@ func refuseDuringInterruptedRotation(configDir string, cc CryptoConfig) error {
 	if !KeyRotationInterrupted(configDir) {
 		return nil
 	}
-	if cc.PreviousPrimaryKey != "" {
-		// The rotation cannot be resumed either: it fails closed while a
-		// previous key is configured. No command resolves this yet.
-		return fmt.Errorf("%w, and a move to a new controller key is under way too (previous key %q); neither can go on safely, so nothing was changed. `fleet key rotate` will refuse as well and lists the rotation's files; this needs manual repair", ErrKeyRotationInterrupted, cc.PreviousPrimaryKey)
+	if blocker := interruptedRotationBlocker(configDir, cc); blocker != nil {
+		// `fleet key rotate` cannot resume it either; its error says how to
+		// repair this by hand.
+		return fmt.Errorf("%w, and `fleet key rotate` cannot finish or roll it back either, so the key migration was not started or continued and nothing was changed: %v", ErrKeyRotationInterrupted, blocker)
 	}
-	return fmt.Errorf("%w, so the key migration was not started or continued and nothing was changed; run `fleet key rotate` to finish that rotation or roll it back, then run this again", ErrKeyRotationInterrupted)
+	return fmt.Errorf("%w, so the key migration was not started or continued and nothing was changed; run `fleet key rotate` first to finish that rotation or roll it back, then run this again", ErrKeyRotationInterrupted)
+}
+
+// errRefusedDuringInterruptedRotation is the refusal of a change that would
+// set previous_primary_key (what) while a rotation is unfinished: the
+// rotation could then no longer be finished or rolled back. The caller holds
+// the key-migration lock, so no rotation is running.
+func errRefusedDuringInterruptedRotation(configDir, what string) error {
+	if !KeyRotationInterrupted(configDir) {
+		return nil
+	}
+	return fmt.Errorf("%s was refused and nothing was changed: %w; run `fleet key rotate` first to finish that rotation or roll it back, then try again", what, ErrKeyRotationInterrupted)
 }
 
 // keyMigrationLockPath serialises every change to which controller keys are

@@ -10,6 +10,7 @@ import (
 	"debug/elf"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -192,6 +193,9 @@ func (a *App) BootstrapServer(name string, opts BootstrapOptions) (BootstrapResu
 			if installKeys != nil {
 				authorizedKeys = installKeys.Content
 			}
+		}
+		if errors.Is(err, ErrKeyRotationInterrupted) {
+			return BootstrapResult{}, err
 		}
 		if err != nil {
 			return BootstrapResult{}, fmt.Errorf("read controller public key: %w", err)

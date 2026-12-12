@@ -713,3 +713,352 @@ func TestRotateKeysRollbackKeepsAServerAddedAfterPromotion(t *testing.T) {
 	}
 	f.assertAgentTrustsOnly(t, current)
 }
+
+// ─── INT3: no rotation/migration deadlock over a classical bridge key ────────
+
+// newPostQuantumRotationFixture is newDirectRotationFixture on a post-quantum
+// controller (primary id_mldsa44_ed25519, host key id_ed25519): its oldKey is
+// the hybrid primary key, the only key the loopback agent authorizes.
+func newPostQuantumRotationFixture(t *testing.T) *directRotationFixture {
+	t.Helper()
+	skipWithoutPostQuantum(t)
+	configDir := filepath.Join(t.TempDir(), "fleet")
+	if _, err := Initialize(InitOptions{
+		ConfigDir: configDir, Alias: "fleet", DefaultMode: transport.ModeDirect,
+		UpdateChannel: "stable", UpdatePolicy: update.PolicyDisabled,
+	}); err != nil {
+		t.Fatalf("Initialize() error = %v", err)
+	}
+	oldKey := readKeyLine(t, configDir, fleetcrypto.KeyFileMLDSA44Ed25519)
+	authorizedKeys := filepath.Join(t.TempDir(), "authorized_keys")
+	if err := os.WriteFile(authorizedKeys, []byte(oldKey+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app, err := Open(configDir)
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	t.Cleanup(func() { app.Close() })
+	if !app.Config.Crypto.PostQuantumKey() || app.Config.Crypto.hostKeyName() != fleetcrypto.KeyFileEd25519 {
+		t.Fatalf("setup: not a post-quantum controller: %+v", app.Config.Crypto)
+	}
+	manager := &failingAuthorizedKeysManager{path: authorizedKeys}
+	server := agent.Server{
+		Mode:               transport.ModeDirect,
+		HostKeyPath:        filepath.Join(t.TempDir(), "agent_host_key"),
+		AuthorizedKeysPath: authorizedKeys,
+		AuthorizedKeysMgr:  manager,
+	}
+	app.NetworkDialContext = func(context.Context, string, string) (net.Conn, error) {
+		clientConn, serverConn := testutil.NewBufferedConnPair("127.0.0.1:40200", "127.0.0.1:2222")
+		go func() { _ = server.ServeConn(serverConn) }()
+		return clientConn, nil
+	}
+	if err := app.AddServer(ServerRecord{Name: "loopback", Address: "127.0.0.1", Port: 2222, Mode: transport.ModeDirect, User: "cenvero-agent"}); err != nil {
+		t.Fatalf("AddServer() error = %v", err)
+	}
+	return &directRotationFixture{configDir: configDir, app: app, authorizedKeys: authorizedKeys, manager: manager, oldKey: oldKey}
+}
+
+func readKeyLine(t *testing.T, configDir, name string) string {
+	t.Helper()
+	key, err := readPublicKeyLine(filepath.Join(configDir, "keys", name+".pub"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+// crashRotationAt starts a rotation and kills it at step.
+func (f *directRotationFixture) crashRotationAt(t *testing.T, step string) {
+	t.Helper()
+	setRotationCheckpoint(t, f.configDir, func(s string) error {
+		if s == step {
+			panic("injected: process killed")
+		}
+		return nil
+	})
+	if !rotateUntilCrash(f.app) {
+		t.Fatalf("the checkpoint %s did not fire", step)
+	}
+	keyRotationCheckpoints.Delete(f.configDir)
+	if !KeyRotationInterrupted(f.configDir) {
+		t.Fatal("setup: no journal")
+	}
+}
+
+// A rotation interrupted after promotion, then a direct-mode agent install
+// (as an older build allowed) recording the classical host key as the
+// previous key: `fleet key rotate` finishes the rotation, keeping that key as
+// it is and configured, and the key migration can then retire it. Before,
+// the rotation refused to resume and the migration refused to run.
+func TestRotateKeysFinishesAcrossAnInstallBridgeKey(t *testing.T) {
+	t.Parallel()
+	f := newPostQuantumRotationFixture(t)
+	f.crashRotationAt(t, "cleanup:loopback")
+	setPreviousKey(t, f.configDir, fleetcrypto.KeyFileEd25519)
+	bridge := readKeyLine(t, f.configDir, fleetcrypto.KeyFileEd25519)
+	newKey := readKeyLine(t, f.configDir, fleetcrypto.KeyFileMLDSA44Ed25519)
+	if newKey == f.oldKey {
+		t.Fatal("setup: the rotation did not promote its new key")
+	}
+
+	// Both the notice and a migration run point at `fleet key rotate`.
+	if d := noticeIDs(CollectNotices(f.configDir))["key-rotation"].Detail; strings.Contains(d, "manual repair") || !strings.Contains(d, "fleet key rotate") {
+		t.Fatalf("key-rotation notice for a resumable rotation: %q", d)
+	}
+	if _, _, err := f.app.ContinueKeyMigration(context.Background(), nil); !errors.Is(err, ErrKeyRotationInterrupted) || strings.Contains(err.Error(), "manual repair") || !strings.Contains(err.Error(), "fleet key rotate` first") {
+		t.Fatalf("ContinueKeyMigration() during a resumable rotation error = %v", err)
+	}
+
+	result, err := f.app.RotateKeys()
+	if err != nil || !strings.Contains(result.Recovered, "finished") {
+		t.Fatalf("RotateKeys() = %+v, %v; want the interrupted rotation finished", result, err)
+	}
+	if KeyRotationInterrupted(f.configDir) {
+		t.Fatal("journal left behind")
+	}
+	f.assertAgentTrustsOnly(t, newKey)
+	if got := readKeyLine(t, f.configDir, fleetcrypto.KeyFileEd25519); got != bridge {
+		t.Fatalf("the bridge key file changed across the resume: %q, want %q", got, bridge)
+	}
+	cfg, err := LoadConfig(ConfigPath(f.configDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Crypto.PreviousPrimaryKey != fleetcrypto.KeyFileEd25519 {
+		t.Fatalf("the bridge key is no longer recorded: %+v", cfg.Crypto)
+	}
+	// The ordinary migration now runs, and retires the bridge key.
+	migrated, err := f.app.MigrateToPostQuantumKey(nil)
+	if err != nil || !migrated.OldKeyRetired {
+		t.Fatalf("MigrateToPostQuantumKey() after the resume = %+v, %v", migrated, err)
+	}
+}
+
+// The trap a plain "tolerate the bridge key" would fall into: a rotation
+// interrupted before its new keys were copied into keys/, and an agent
+// installed since that can read only the (old) classical bridge key.
+// Finishing would replace keys/id_ed25519 and strand that agent, so the
+// resume rolls back instead: the bridge key stays exactly as it was, the
+// agent stays reachable, and the migration can go on.
+func TestRotateKeysRollsBackAcrossAnUnpromotedBridgeKey(t *testing.T) {
+	t.Parallel()
+	f := newPostQuantumRotationFixture(t)
+	f.crashRotationAt(t, "promote:"+fleetcrypto.KeyFileMLDSA44Ed25519)
+	if j := readJournal(t, f.configDir); j.Phase != rotationPhasePromoting {
+		t.Fatalf("setup: journal phase %q", j.Phase)
+	}
+	bridge := readKeyLine(t, f.configDir, fleetcrypto.KeyFileEd25519)
+	f.addLateServer(t, bridge) // an agent that reads only the classical key
+	setPreviousKey(t, f.configDir, fleetcrypto.KeyFileEd25519)
+
+	_, err := f.app.RotateKeys()
+	if err == nil || !strings.Contains(err.Error(), "rolled back") || !strings.Contains(err.Error(), "fleet key migrate") {
+		t.Fatalf("RotateKeys() error = %v; want the rotation rolled back and a new one refused until the migration is done", err)
+	}
+	if KeyRotationInterrupted(f.configDir) {
+		t.Fatal("journal left behind")
+	}
+	if got := readKeyLine(t, f.configDir, fleetcrypto.KeyFileEd25519); got != bridge {
+		t.Fatalf("the bridge key file changed across the resume: %q, want %q", got, bridge)
+	}
+	if got := readKeyLine(t, f.configDir, fleetcrypto.KeyFileMLDSA44Ed25519); got != f.oldKey {
+		t.Fatalf("the primary key after the rollback is %q, want the old %q", got, f.oldKey)
+	}
+	f.assertAgentTrustsOnly(t, f.oldKey)
+	if cfg, err := LoadConfig(ConfigPath(f.configDir)); err != nil || cfg.Crypto.PreviousPrimaryKey != fleetcrypto.KeyFileEd25519 {
+		t.Fatalf("the bridge key is no longer recorded: %+v, %v", cfg.Crypto, err)
+	}
+	// The next command still reaches the late agent, through the bridge key.
+	fresh, err := Open(f.configDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { fresh.Close() })
+	fresh.NetworkDialContext = f.app.NetworkDialContext
+	if _, err := fresh.ProbeAgent(context.Background(), "late"); err != nil {
+		t.Fatalf("the agent that reads only the bridge key was locked out: %v", err)
+	}
+	// And the migration is no longer refused: it gives the late agent the
+	// post-quantum key and retires the bridge key.
+	if result, err := fresh.MigrateToPostQuantumKey(nil); err != nil || !result.OldKeyRetired {
+		t.Fatalf("MigrateToPostQuantumKey() after the rollback = %+v, %v", result, err)
+	}
+}
+
+// When no resume path leaves the bridge key as it is (here keys/id_ed25519 is
+// neither the rotation's old nor its new key), `fleet key rotate` still
+// refuses and changes nothing, and its error, the migration's and the notice
+// say how to repair it by hand.
+func TestRotateKeysRefusesWhenTheBridgeKeyWouldChange(t *testing.T) {
+	t.Parallel()
+	f := newPostQuantumRotationFixture(t)
+	f.crashRotationAt(t, "cleanup:loopback")
+	keysDir := filepath.Join(f.configDir, "keys")
+	other := t.TempDir()
+	if err := fleetcrypto.GenerateKeyFile(other, fleetcrypto.KeyFileEd25519, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{fleetcrypto.KeyFileEd25519, fleetcrypto.KeyFileEd25519 + ".pub"} {
+		data, err := os.ReadFile(filepath.Join(other, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(keysDir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setPreviousKey(t, f.configDir, fleetcrypto.KeyFileEd25519)
+	bridge := readKeyLine(t, f.configDir, fleetcrypto.KeyFileEd25519)
+	journalBefore, _ := os.ReadFile(keyRotationJournalPath(f.configDir))
+
+	_, err := f.app.RotateKeys()
+	if err == nil || !strings.Contains(err.Error(), "configuration has changed") || !strings.Contains(err.Error(), "manual repair") || !strings.Contains(err.Error(), "no key file may be deleted") {
+		t.Fatalf("RotateKeys() error = %v, want a refusal with the manual repair steps", err)
+	}
+	if journalAfter, _ := os.ReadFile(keyRotationJournalPath(f.configDir)); !bytes.Equal(journalBefore, journalAfter) {
+		t.Fatal("a refused resume changed the journal")
+	}
+	if got := readKeyLine(t, f.configDir, fleetcrypto.KeyFileEd25519); got != bridge {
+		t.Fatal("a refused resume changed the bridge key")
+	}
+	if _, _, err := f.app.ContinueKeyMigration(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "manual repair") {
+		t.Fatalf("ContinueKeyMigration() error = %v", err)
+	}
+	if d := noticeIDs(CollectNotices(f.configDir))["key-rotation"].Detail; !strings.Contains(d, "manual repair") {
+		t.Fatalf("key-rotation notice: %q", d)
+	}
+}
+
+// probeWithFreshApp probes server the way the next command would.
+func (f *directRotationFixture) probeWithFreshApp(t *testing.T, server string) error {
+	t.Helper()
+	fresh, err := Open(f.configDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fresh.Close()
+	fresh.NetworkDialContext = f.app.NetworkDialContext
+	_, err = fresh.ProbeAgent(context.Background(), server)
+	return err
+}
+
+// A rotation interrupted after its post-quantum key was promoted but before
+// the classical bridge key was, and an agent installed since that logs in
+// only with the (old) bridge key, as an agent too old for the post-quantum
+// key would. The resume rolls back, which cannot prove that agent on the old
+// post-quantum key, so the controller keeps the new one: nothing changes on
+// disk, the agent stays reachable through the bridge key, and the error says
+// to update its agent. Once it is updated, the next run rolls back cleanly.
+func TestRotateKeysKeepsABridgeOnlyAgentReachableAcrossAPartialPromotion(t *testing.T) {
+	t.Parallel()
+	f := newPostQuantumRotationFixture(t)
+	f.crashRotationAt(t, "promote:"+fleetcrypto.KeyFileEd25519)
+	primary := readKeyLine(t, f.configDir, fleetcrypto.KeyFileMLDSA44Ed25519)
+	bridge := readKeyLine(t, f.configDir, fleetcrypto.KeyFileEd25519)
+	if primary == f.oldKey {
+		t.Fatal("setup: the post-quantum key was not promoted")
+	}
+	lateKeys := f.addLateServer(t, bridge)
+	setPreviousKey(t, f.configDir, fleetcrypto.KeyFileEd25519)
+
+	for run := 1; run <= 2; run++ {
+		_, err := f.app.RotateKeys()
+		var rotationErr *KeyRotationError
+		if !errors.As(err, &rotationErr) || !rotationErr.KeptNewKey || !strings.Contains(err.Error(), "fleet sync-agent") {
+			t.Fatalf("run %d: RotateKeys() error = %v; want the new key kept and the agent update named", run, err)
+		}
+		if !KeyRotationInterrupted(f.configDir) {
+			t.Fatalf("run %d: the journal was dropped", run)
+		}
+		if got := readKeyLine(t, f.configDir, fleetcrypto.KeyFileEd25519); got != bridge {
+			t.Fatalf("run %d: the bridge key file changed", run)
+		}
+		if got := readKeyLine(t, f.configDir, fleetcrypto.KeyFileMLDSA44Ed25519); got != primary {
+			t.Fatalf("run %d: the primary key file changed", run)
+		}
+		if err := f.probeWithFreshApp(t, "late"); err != nil {
+			t.Fatalf("run %d: the agent that reads only the bridge key was locked out: %v", run, err)
+		}
+		if err := f.probeWithFreshApp(t, "loopback"); err != nil {
+			t.Fatalf("run %d: loopback was locked out: %v", run, err)
+		}
+	}
+	if _, err := f.app.MigrateToPostQuantumKey(nil); !errors.Is(err, ErrKeyRotationInterrupted) || strings.Contains(err.Error(), "manual repair") {
+		t.Fatalf("MigrateToPostQuantumKey() error = %v", err)
+	}
+
+	// The agent is updated: it now reads the post-quantum line its install
+	// gave it (the primary key at the time) next to the bridge key.
+	if err := os.WriteFile(lateKeys, []byte(primary+"\n"+bridge+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.app.RotateKeys(); err == nil || !strings.Contains(err.Error(), "rolled back") || !strings.Contains(err.Error(), "fleet key migrate") {
+		t.Fatalf("RotateKeys() after the agent update error = %v", err)
+	}
+	if KeyRotationInterrupted(f.configDir) {
+		t.Fatal("journal left behind")
+	}
+	if got := readKeyLine(t, f.configDir, fleetcrypto.KeyFileEd25519); got != bridge {
+		t.Fatal("the bridge key file changed")
+	}
+	if got := readKeyLine(t, f.configDir, fleetcrypto.KeyFileMLDSA44Ed25519); got != f.oldKey {
+		t.Fatal("the rollback did not restore the old primary key")
+	}
+	for _, server := range []string{"late", "loopback"} {
+		if err := f.probeWithFreshApp(t, server); err != nil {
+			t.Fatalf("%s was locked out after the rollback: %v", server, err)
+		}
+	}
+}
+
+// The finish path with an agent installed after promotion that logs in only
+// with the (new) bridge key: the rotation cannot prove it on the post-quantum
+// key, keeps the new key and changes nothing on disk; the agent stays
+// reachable, and after its agent is updated the rotation finishes.
+func TestRotateKeysKeepsABridgeOnlyAgentReachableWhenFinishing(t *testing.T) {
+	t.Parallel()
+	f := newPostQuantumRotationFixture(t)
+	f.crashRotationAt(t, "cleanup:loopback")
+	primary := readKeyLine(t, f.configDir, fleetcrypto.KeyFileMLDSA44Ed25519)
+	bridge := readKeyLine(t, f.configDir, fleetcrypto.KeyFileEd25519)
+	lateKeys := f.addLateServer(t, bridge)
+	setPreviousKey(t, f.configDir, fleetcrypto.KeyFileEd25519)
+
+	_, err := f.app.RotateKeys()
+	var rotationErr *KeyRotationError
+	if !errors.As(err, &rotationErr) || !rotationErr.KeptNewKey || !strings.Contains(err.Error(), "fleet sync-agent") {
+		t.Fatalf("RotateKeys() error = %v; want the new key kept and the agent update named", err)
+	}
+	if !KeyRotationInterrupted(f.configDir) {
+		t.Fatal("the journal was dropped")
+	}
+	if readKeyLine(t, f.configDir, fleetcrypto.KeyFileEd25519) != bridge || readKeyLine(t, f.configDir, fleetcrypto.KeyFileMLDSA44Ed25519) != primary {
+		t.Fatal("a key file changed")
+	}
+	for _, server := range []string{"late", "loopback"} {
+		if err := f.probeWithFreshApp(t, server); err != nil {
+			t.Fatalf("%s was locked out: %v", server, err)
+		}
+	}
+
+	if err := os.WriteFile(lateKeys, []byte(primary+"\n"+bridge+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := f.app.RotateKeys()
+	if err != nil || !strings.Contains(result.Recovered, "finished") {
+		t.Fatalf("RotateKeys() after the agent update = %+v, %v", result, err)
+	}
+	if KeyRotationInterrupted(f.configDir) || readKeyLine(t, f.configDir, fleetcrypto.KeyFileEd25519) != bridge {
+		t.Fatal("journal left behind or bridge key changed")
+	}
+	if authorizesKey(t, lateKeys, f.oldKey) || !authorizesKey(t, lateKeys, primary) {
+		t.Fatalf("late agent authorises %q", readAuthorizedFile(t, lateKeys))
+	}
+	for _, server := range []string{"late", "loopback"} {
+		if err := f.probeWithFreshApp(t, server); err != nil {
+			t.Fatalf("%s was locked out after the rotation finished: %v", server, err)
+		}
+	}
+}

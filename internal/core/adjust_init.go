@@ -493,6 +493,13 @@ func adjustInit(configDir string, in io.Reader, out io.Writer, outcome *AdjustIn
 		if cfg.Crypto.PostQuantumKey() {
 			fmt.Fprintln(out, "The controller already uses the post-quantum key (another run switched it meanwhile).")
 		} else {
+			// The switch records the current key as previous_primary_key, and
+			// an unfinished rotation can then be neither finished nor rolled
+			// back. Checked under the lock (a rotation holds it while it runs),
+			// before a key is generated; nothing is saved.
+			if err := errRefusedDuringInterruptedRotation(configDir, "the switch to the post-quantum controller key"); err != nil {
+				return err
+			}
 			generated, err := preparePostQuantumKey(configDir, &cfg)
 			if err != nil {
 				return fmt.Errorf("prepare the post-quantum controller key: %w", err)

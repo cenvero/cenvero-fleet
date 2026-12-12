@@ -370,6 +370,17 @@ func (a *App) prepareAgentInstallKeys(ctx context.Context, direct bool) (*agentI
 	cc := cfg.Crypto
 	keys := &agentInstallKeys{}
 	if primaryKeyIsPostQuantum(cc) {
+		// A direct-mode agent gets a classical key that is recorded as
+		// previous_primary_key and that a rotation would replace (it is the
+		// host key); with a rotation unfinished, that leaves a state the
+		// rotation may not be able to resume from. So the install is refused
+		// here, before anything reaches the target. A classical controller
+		// needs no bridge key: a rotation adopts a server installed meanwhile.
+		if direct {
+			if err := errRefusedDuringInterruptedRotation(a.ConfigDir, "installing a direct-mode agent on a post-quantum controller"); err != nil {
+				return nil, err
+			}
+		}
 		bridge := classicalBridgeKey(cc)
 		if bridge == "" {
 			return nil, errors.New("no classical controller key is configured to install next to the post-quantum key; an agent that cannot read ssh-mldsa44-ed25519 keys would be locked out, so nothing was installed")
@@ -418,7 +429,10 @@ func (a *App) recordInstallBridgeKey(path string, cfg Config, bridge string) err
 // the post-quantum key, that would lock it out. So, with the same primary key
 // still configured and no previous key, the classical key is recorded again,
 // and the next migration run retires it once the agent is proven to accept
-// the post-quantum key alone.
+// the post-quantum key alone. This runs after the install, so it records the
+// key even if a rotation was left unfinished meanwhile (refusing could lock
+// the new agent out); `fleet key rotate` resumes across such a record as long
+// as the resume leaves the key file as it is (see planRotationResume).
 func (a *App) keepAgentInstallBridgeKey(ctx context.Context, keys *agentInstallKeys) error {
 	if keys == nil || keys.bridge == "" {
 		return nil
