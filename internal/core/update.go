@@ -5,6 +5,8 @@ package core
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	"github.com/cenvero/fleet/internal/logs"
+	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/internal/update"
 	"github.com/cenvero/fleet/internal/version"
 	"github.com/cenvero/fleet/pkg/proto"
@@ -28,6 +31,35 @@ type FleetUpdateResult struct {
 	Failed     int                      `json:"failed"`
 }
 
+// PartialFailureError is returned, with the complete result, by a command that
+// works on several servers when some of them failed: `fleet update apply`,
+// `fleet sync-agent` and `fleet agent update`. The caller prints the result as
+// usual and then exits with ExitCode.
+type PartialFailureError struct {
+	// Operation names the command, e.g. "update apply".
+	Operation string
+	// Failed lists the servers that failed, in result order.
+	Failed []string
+	// Total is how many servers the command tried.
+	Total int
+	// AnySucceeded is set when part of the command did succeed: a server, or
+	// the controller's own update.
+	AnySucceeded bool
+}
+
+func (e *PartialFailureError) Error() string {
+	return fmt.Sprintf("%s: %d of %d server(s) failed: %s", e.Operation, len(e.Failed), e.Total, strings.Join(e.Failed, ", "))
+}
+
+// ExitCode is the process exit status for the command: 3 when it partly
+// succeeded, 1 when nothing it tried succeeded.
+func (e *PartialFailureError) ExitCode() int {
+	if e.AnySucceeded {
+		return 3
+	}
+	return 1
+}
+
 type FleetUpdateAgentResult struct {
 	Server            string `json:"server"`
 	Channel           string `json:"channel"`
@@ -39,6 +71,8 @@ type FleetUpdateAgentResult struct {
 	RestartScheduled  bool   `json:"restart_scheduled"`
 	ServiceName       string `json:"service_name,omitempty"`
 	Error             string `json:"error,omitempty"`
+	// NotSent marks an Error from a request that never reached the agent.
+	NotSent bool `json:"-"`
 }
 
 // homebrewHintCache is data/update-available.json. CheckedAt/Latest are the
@@ -324,6 +358,15 @@ func (a *App) ApplyUpdate(ctx context.Context, allowUnsigned, allowDowngrade boo
 		return update.ApplyResult{}, err
 	}
 	if result.Applied {
+		// A daemon or background console started before the update keeps
+		// running the old binary (only the helper notices a replaced
+		// executable and exits): say so, and how to restart them.
+		if notice := a.restartRequiredNotice(result.Version); notice != "" {
+			if result.Note != "" {
+				result.Note += "; "
+			}
+			result.Note += notice
+		}
 		// Best-effort: the update was already applied; don't fail the call if
 		// the audit log write fails (e.g. disk full after the binary replace).
 		_ = a.AuditLog.Append(logs.AuditEntry{
@@ -336,7 +379,45 @@ func (a *App) ApplyUpdate(ctx context.Context, allowUnsigned, allowDowngrade boo
 	return result, nil
 }
 
+// restartRequiredNotice names the long-running fleet processes for this config
+// dir that still run the binary an update just replaced, or returns "".
+func (a *App) restartRequiredNotice(newVersion string) string {
+	var running, fixes []string
+	if st := DaemonStatus(a.ConfigDir, a.Config.Runtime.ControlAddress); st.Running {
+		name := "the daemon"
+		if st.PID > 0 {
+			name += fmt.Sprintf(" (pid %d)", st.PID)
+		}
+		running = append(running, name)
+		fixes = append(fixes, "`fleet stop` then `fleet start` (or restart its service)")
+	}
+	if st := ReadConsole(a.ConfigDir); st.Running {
+		name := "the background web console"
+		if st.PID > 0 {
+			name += fmt.Sprintf(" (pid %d)", st.PID)
+		}
+		running = append(running, name)
+		fixes = append(fixes, "`fleet console stop`, then start the console again")
+	}
+	if len(running) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("restart required: %s still run(s) the previous version; to run %s, restart: %s",
+		strings.Join(running, " and "), newVersion, strings.Join(fixes, "; "))
+}
+
 func (a *App) ApplyFleetUpdate(ctx context.Context, serverNames []string, allowUnsigned, allowDowngrade bool) (FleetUpdateResult, error) {
+	// The rollout shares the run lock with `fleet sync-agent`, `fleet agent
+	// update` and automatic syncs, so none of them updates agents while this
+	// one does. It is taken before the controller is replaced, so a wait for
+	// another sync never leaves a replaced controller with its agents not yet
+	// rolled out.
+	release, err := acquireAgentSyncLock(ctx, a.ConfigDir, true, nil)
+	if err != nil {
+		return FleetUpdateResult{}, err
+	}
+	defer release()
+
 	var controllerResult update.ApplyResult
 
 	executablePath := a.ExecutablePath
@@ -355,24 +436,38 @@ func (a *App) ApplyFleetUpdate(ctx context.Context, serverNames []string, allowU
 				manager.DisplayName(), manager.UpgradeCommand()),
 		}
 	} else {
-		var err error
 		controllerResult, err = a.ApplyUpdate(ctx, allowUnsigned, allowDowngrade)
 		if err != nil {
 			return FleetUpdateResult{}, err
 		}
 	}
 
-	targets, err := a.updateTargets(serverNames)
+	targets, unreadable, err := a.updateTargets(serverNames)
 	if err != nil {
 		return FleetUpdateResult{}, err
 	}
 
+	// Agents refuse a downgrade (anti-rollback), and update.apply has no way
+	// to pass --allow-downgrade on to them. Report an agent newer than the
+	// version the controller now runs as not downgraded, instead of sending a
+	// request it would refuse with an error telling the operator to pass the
+	// flag they did pass.
+	downgradeTo := ""
+	if allowDowngrade && !manager.ManagesController() {
+		downgradeTo = version.Canonical(controllerResult.Version)
+	}
+
 	result := FleetUpdateResult{
 		Controller: controllerResult,
-		Agents:     make([]FleetUpdateAgentResult, 0, len(targets)),
+		Agents:     make([]FleetUpdateAgentResult, 0, len(targets)+len(unreadable)),
 	}
 	for _, server := range targets {
-		targetResult := a.applyAgentUpdate(ctx, server)
+		var targetResult FleetUpdateAgentResult
+		if have := version.Canonical(strings.TrimSpace(server.Observed.AgentVersion)); downgradeTo != "" && isNewerVersion(have, downgradeTo) {
+			targetResult = a.refuseAgentDowngrade(server, have, downgradeTo)
+		} else {
+			targetResult = a.applyAgentUpdate(ctx, server)
+		}
 		result.Agents = append(result.Agents, targetResult)
 		result.Attempted++
 		if targetResult.Error == "" {
@@ -381,11 +476,78 @@ func (a *App) ApplyFleetUpdate(ctx context.Context, serverNames []string, allowU
 			result.Failed++
 		}
 	}
+	// A record that cannot be read is a server this rollout could not update.
+	for _, problem := range unreadable {
+		result.Agents = append(result.Agents, FleetUpdateAgentResult{
+			Server:  problem.Name,
+			Channel: a.Config.Updates.Channel,
+			Error:   problem.Error(),
+		})
+		result.Attempted++
+		result.Failed++
+	}
+	if result.Failed > 0 {
+		failed := make([]string, 0, result.Failed)
+		for _, agentResult := range result.Agents {
+			if agentResult.Error != "" {
+				failed = append(failed, agentResult.Server)
+			}
+		}
+		return result, &PartialFailureError{
+			Operation:    "update apply",
+			Failed:       failed,
+			Total:        result.Attempted,
+			AnySucceeded: result.Succeeded > 0 || controllerResult.Applied,
+		}
+	}
 	return result, nil
+}
+
+// refuseAgentDowngrade is the result for an agent that `update apply
+// --allow-downgrade` cannot take back to the controller's older version.
+func (a *App) refuseAgentDowngrade(server ServerRecord, have, target string) FleetUpdateAgentResult {
+	message := fmt.Sprintf("not downgraded: the agent runs %s, newer than %s, and agents refuse to downgrade "+
+		"(--allow-downgrade applies to the controller only); reinstall the %s agent on this server to roll it back",
+		have, target, target)
+	_ = a.AuditLog.Append(logs.AuditEntry{
+		Action:   "agent.update.failed",
+		Target:   server.Name,
+		Operator: a.operator(),
+		Details:  message,
+	})
+	return FleetUpdateAgentResult{
+		Server:         server.Name,
+		Channel:        a.Config.Updates.Channel,
+		CurrentVersion: server.Observed.AgentVersion,
+		Version:        target,
+		ServiceName:    agentServiceName(server),
+		Error:          message,
+	}
+}
+
+// agentUpdateLockPath is the per-server lock that applyAgentUpdate holds.
+func agentUpdateLockPath(configDir, server string) string {
+	sum := sha256.Sum256([]byte(server))
+	return filepath.Join(configDir, "data", "agent-update", hex.EncodeToString(sum[:16])+".lock")
 }
 
 func (a *App) applyAgentUpdate(ctx context.Context, server ServerRecord) FleetUpdateAgentResult {
 	serviceName := agentServiceName(server)
+	// One update.apply per server at a time, whichever path sends it (`fleet
+	// update apply`, `fleet sync-agent`, `fleet agent update`, automatic
+	// syncs, the connect-time update) and whichever process: two at once race
+	// on the agent's update journal.
+	release, err := acquireFileRunLock(ctx, agentUpdateLockPath(a.ConfigDir, server.Name), true, nil)
+	if err != nil {
+		return FleetUpdateAgentResult{
+			Server:         server.Name,
+			Channel:        a.Config.Updates.Channel,
+			CurrentVersion: server.Observed.AgentVersion,
+			ServiceName:    serviceName,
+			Error:          "wait for another update of this agent: " + err.Error(),
+		}
+	}
+	defer release()
 	response, err := a.callRPCContext(ctx, server, proto.Envelope{
 		Action: "update.apply",
 		Payload: proto.UpdateApplyPayload{
@@ -407,6 +569,7 @@ func (a *App) applyAgentUpdate(ctx context.Context, server ServerRecord) FleetUp
 			CurrentVersion: server.Observed.AgentVersion,
 			ServiceName:    serviceName,
 			Error:          err.Error(),
+			NotSent:        transport.RequestNotSent(err),
 		}
 	}
 	if response.Error != nil {
@@ -490,19 +653,22 @@ func (a *App) applyAgentUpdate(ctx context.Context, server ServerRecord) FleetUp
 	}
 }
 
-func (a *App) updateTargets(serverNames []string) ([]ServerRecord, error) {
+// updateTargets resolves the servers a rollout works on. With no names it is
+// every server, and it also returns the records it could not read: the
+// caller reports each as a failed server rather than leaving it out unseen.
+func (a *App) updateTargets(serverNames []string) ([]ServerRecord, []UnreadableServerRecord, error) {
 	if len(serverNames) == 0 {
-		return a.ListServers()
+		return a.ListServerRecords()
 	}
 	targets := make([]ServerRecord, 0, len(serverNames))
 	for _, name := range serverNames {
 		server, err := a.GetServer(name)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		targets = append(targets, server)
 	}
-	return targets, nil
+	return targets, nil, nil
 }
 
 func agentServiceName(server ServerRecord) string {
@@ -524,6 +690,9 @@ type SyncAgentResult struct {
 	RestartHandled    bool   `json:"restart_handled,omitempty"`
 	ActivationPending bool   `json:"activation_pending,omitempty"`
 	Error             string `json:"error,omitempty"`
+	// NotSent marks an Error from an update.apply request that never
+	// reached the agent (it is unreachable): nothing ran there.
+	NotSent bool `json:"-"`
 }
 
 type FleetSyncAgentResult struct {
@@ -543,15 +712,16 @@ const syncAgentParallelism = 8
 type SyncAgentProgress struct {
 	Server string
 	State  string
-	From   string // current agent version
-	To     string // wanted (controller) version
+	From   string // the agent's version before the sync
+	To     string // the version it is brought to (or, pending, delivered)
 	Err    string
 }
 
 // SyncAgent checks whether each managed server's agent version matches the
 // controller version and, if not, triggers verified update delivery. Platforms
 // with a managed restart path activate automatically; others report activation
-// as pending. Pass serverNames=nil to target every registered server.
+// as pending. Pass serverNames=nil to target every registered server; a record
+// that cannot be read is then reported as a failed server.
 //
 // Servers are synced CONCURRENTLY (bounded by syncAgentParallelism) so a large
 // fleet updates in parallel rather than one-at-a-time — but SYNCHRONOUSLY: the
@@ -560,14 +730,19 @@ type SyncAgentProgress struct {
 // progress callback streams per-server status as each server starts/finishes;
 // it is invoked serially (never concurrently), so callers need no locking.
 func (a *App) SyncAgent(ctx context.Context, serverNames []string, progress func(SyncAgentProgress)) (FleetSyncAgentResult, error) {
-	targets, err := a.updateTargets(serverNames)
+	targets, unreadable, err := a.updateTargets(serverNames)
 	if err != nil {
 		return FleetSyncAgentResult{}, err
 	}
+	return a.syncAgentRecords(ctx, targets, unreadable, version.Canonical(version.Version), progress), nil
+}
 
+// syncAgentRecords is SyncAgent for resolved records: each agent not already
+// on want is sent update.apply. unreadable records are reported as failed.
+func (a *App) syncAgentRecords(ctx context.Context, targets []ServerRecord, unreadable []UnreadableServerRecord, want string, progress func(SyncAgentProgress)) FleetSyncAgentResult {
 	result := FleetSyncAgentResult{
 		ControllerVersion: version.Canonical(version.Version),
-		Agents:            make([]SyncAgentResult, 0, len(targets)),
+		Agents:            make([]SyncAgentResult, 0, len(targets)+len(unreadable)),
 	}
 
 	var (
@@ -584,7 +759,40 @@ func (a *App) SyncAgent(ctx context.Context, serverNames []string, progress func
 		progress(p)
 		progressMu.Unlock()
 	}
+	// from is the agent's version before this sync, for progress.
+	add := func(r SyncAgentResult, from string) {
+		mu.Lock()
+		result.Agents = append(result.Agents, r)
+		switch {
+		case r.Error != "":
+			result.Failed++
+		case r.AlreadySynced:
+			result.AlreadyUpToDate++
+		default:
+			result.Synced++
+		}
+		mu.Unlock()
 
+		p := SyncAgentProgress{Server: r.Server, From: from, To: r.WantedVersion}
+		if r.Updated && !r.ActivationPending && r.AgentVersion != "" {
+			p.To = r.AgentVersion // what was installed
+		}
+		switch {
+		case r.Error != "":
+			p.State, p.Err = "error", r.Error
+		case r.AlreadySynced:
+			p.State = "uptodate"
+		case r.ActivationPending:
+			p.State = "pending-activation"
+		default:
+			p.State = "updated"
+		}
+		emit(p)
+	}
+
+	for _, problem := range unreadable {
+		add(SyncAgentResult{Server: problem.Name, WantedVersion: want, Error: problem.Error()}, "")
+	}
 	for _, server := range targets {
 		wg.Add(1)
 		go func(server ServerRecord) {
@@ -593,43 +801,30 @@ func (a *App) SyncAgent(ctx context.Context, serverNames []string, progress func
 			defer func() { <-sem }()
 
 			emit(SyncAgentProgress{Server: server.Name, State: "start"})
-			r := a.syncAgentOne(ctx, server)
-
-			mu.Lock()
-			result.Agents = append(result.Agents, r)
-			switch {
-			case r.Error != "":
-				result.Failed++
-			case r.AlreadySynced:
-				result.AlreadyUpToDate++
-			default:
-				result.Synced++
+			r := a.syncAgentOne(ctx, server, want)
+			from := version.Canonical(strings.TrimSpace(server.Observed.AgentVersion))
+			if r.AlreadySynced {
+				from = r.AgentVersion
 			}
-			mu.Unlock()
-
-			p := SyncAgentProgress{Server: server.Name, From: r.AgentVersion, To: r.WantedVersion}
-			switch {
-			case r.Error != "":
-				p.State, p.Err = "error", r.Error
-			case r.AlreadySynced:
-				p.State = "uptodate"
-			case r.ActivationPending:
-				p.State = "pending-activation"
-			default:
-				p.State = "updated"
-			}
-			emit(p)
+			add(r, from)
 		}(server)
 	}
 	wg.Wait()
 	// The goroutines append out of order; sort by server for deterministic output.
 	sort.Slice(result.Agents, func(i, j int) bool { return result.Agents[i].Server < result.Agents[j].Server })
-	return result, nil
+	return result
 }
 
-func (a *App) syncAgentOne(ctx context.Context, server ServerRecord) SyncAgentResult {
+// AgentNeedsUpdate reports whether an agent observed at have is not known to
+// run want, so a sync would send it update.apply.
+func AgentNeedsUpdate(have, want string) bool {
+	have = version.Canonical(strings.TrimSpace(have))
+	want = version.Canonical(strings.TrimSpace(want))
+	return have == "" || isNewerVersion(want, have) || isNewerVersion(have, want)
+}
+
+func (a *App) syncAgentOne(ctx context.Context, server ServerRecord, want string) SyncAgentResult {
 	agentVer := version.Canonical(strings.TrimSpace(server.Observed.AgentVersion))
-	want := version.Canonical(version.Version)
 
 	base := SyncAgentResult{
 		Server:        server.Name,
@@ -637,14 +832,25 @@ func (a *App) syncAgentOne(ctx context.Context, server ServerRecord) SyncAgentRe
 		WantedVersion: want,
 	}
 
-	if agentVer != "" && !isNewerVersion(want, agentVer) && !isNewerVersion(agentVer, want) {
+	if !AgentNeedsUpdate(agentVer, want) {
 		base.AlreadySynced = true
 		return base
 	}
 
 	applied := a.applyAgentUpdate(ctx, server)
 	if applied.Error != "" {
-		base.Error = applied.Error
+		base.Error, base.NotSent = applied.Error, applied.NotSent
+		return base
+	}
+	if !applied.Applied {
+		// The agent already runs the release its channel serves: nothing was
+		// installed or restarted, so this is not an update (it used to be
+		// counted and logged as one, every hour, when the controller's version
+		// and the channel's differ).
+		base.AlreadySynced = true
+		if v := version.Canonical(applied.Version); v != "" {
+			base.AgentVersion = v
+		}
 		return base
 	}
 	base.Updated = applied.Applied
@@ -654,6 +860,130 @@ func (a *App) syncAgentOne(ctx context.Context, server ServerRecord) SyncAgentRe
 		base.AgentVersion = applied.Version
 	}
 	return base
+}
+
+// CanaryRollout describes a canary-gated agent rollout for RunCanaryRollout.
+type CanaryRollout struct {
+	// Servers are the rollout's targets, in order.
+	Servers []string
+	// Canary is how many servers must take the new agent, restart and pass
+	// Verify before the others are touched; 0 updates every server at once.
+	Canary int
+	// NeedsUpdate reports whether a server's agent is not yet on the target
+	// version; nil means every server does. Canaries are picked from these,
+	// so a server that is already current never stands in for one.
+	NeedsUpdate func(server string) bool
+	// Update updates one batch and returns one result per server, in batch
+	// order; canary is set for a canary batch. An error means some failed.
+	Update func(servers []string, canary bool) ([]SyncAgentResult, error)
+	// Verify checks a canary batch after its update; an error stops the
+	// rollout. It may set Error on results it rejects.
+	Verify func(servers []string, results []SyncAgentResult) error
+}
+
+// CanaryRolloutOutcome is what RunCanaryRollout did.
+type CanaryRolloutOutcome struct {
+	// Results holds every server's result, in the order they ran.
+	Results []SyncAgentResult
+	// Canaries are the servers that took the update, restarted and passed.
+	Canaries []string
+	// Aborted is set when the canary gate stopped the rollout; Held lists
+	// the servers it left untouched.
+	Aborted bool
+	Held    []string
+}
+
+// RunCanaryRollout updates canaries first and the rest only once enough of
+// them passed the gate. It is the gate both `fleet agent update` and the
+// automatic agent sync use.
+//
+// A canary counts only when its new agent was installed and restarted (a
+// result with Updated and RestartHandled) and Verify passed: a server that
+// was already current, an update that changed nothing, or one that waits for
+// a manual restart cannot show that the new agent runs, so the next server
+// that needs the update is tried instead. So is a canary whose request never
+// reached it (an unreachable server, result NotSent): it is reported failed,
+// but it says nothing about the release. When fewer servers need an update
+// than Canary, the first batch is filled up with current ones, which Verify
+// still checks.
+func RunCanaryRollout(r CanaryRollout) (CanaryRolloutOutcome, error) {
+	var out CanaryRolloutOutcome
+	done := make(map[string]bool, len(r.Servers))
+	remaining := func() []string {
+		var names []string
+		for _, name := range r.Servers {
+			if !done[name] {
+				names = append(names, name)
+			}
+		}
+		return names
+	}
+	if r.Canary > 0 && len(r.Servers) > 0 {
+		var needy, current []string
+		for _, name := range r.Servers {
+			if r.NeedsUpdate == nil || r.NeedsUpdate(name) {
+				needy = append(needy, name)
+			} else {
+				current = append(current, name)
+			}
+		}
+		verified := 0
+		for first := true; verified < r.Canary && (first || len(needy) > 0); first = false {
+			n := min(r.Canary-verified, len(needy))
+			batch := append([]string(nil), needy[:n]...)
+			needy = needy[n:]
+			if first && len(batch) < r.Canary {
+				batch = append(batch, current[:min(r.Canary-len(batch), len(current))]...)
+			}
+			if len(batch) == 0 {
+				break
+			}
+			for _, name := range batch {
+				done[name] = true
+			}
+			results, err := r.Update(batch, true)
+			for _, res := range results {
+				if err == nil && res.Error != "" && !res.NotSent {
+					err = fmt.Errorf("%s: %s", res.Server, res.Error)
+				}
+			}
+			if err == nil && r.Verify != nil {
+				if verr := r.Verify(batch, results); verr != nil {
+					err = fmt.Errorf("canary health check failed, aborting rollout: %w", verr)
+				}
+			} else if err != nil {
+				err = fmt.Errorf("canary update failed, aborting rollout: %w", err)
+			}
+			out.Results = append(out.Results, results...)
+			if err != nil {
+				out.Aborted, out.Held = true, remaining()
+				return out, err
+			}
+			for _, res := range results {
+				if res.Error == "" && res.Updated && res.RestartHandled {
+					verified++
+					out.Canaries = append(out.Canaries, res.Server)
+				}
+			}
+		}
+	}
+	if rest := remaining(); len(rest) > 0 {
+		results, err := r.Update(rest, false)
+		out.Results = append(out.Results, results...)
+		if err != nil {
+			return out, fmt.Errorf("rollout to remaining servers failed: %w", err)
+		}
+	}
+	return out, nil
+}
+
+// LockAgentRollout takes the agent sync run lock (data/agent-sync.lock) for a
+// rollout that does not go through RunAgentSync, such as `fleet agent update`,
+// so automatic syncs cannot overtake its canary gate. Without wait it fails
+// with ErrAgentSyncBusy when another sync holds the lock; with wait it calls
+// onWait once and blocks until the lock is free or ctx ends.
+func (a *App) LockAgentRollout(ctx context.Context, wait bool, onWait func()) (func(), error) {
+	return acquireAgentSyncLock(ctx, a.ConfigDir, wait, onWait)
 }
 
 func (a *App) RollbackUpdate() (update.RollbackResult, error) {

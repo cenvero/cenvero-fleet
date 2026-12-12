@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -21,9 +22,10 @@ import (
 	"github.com/cenvero/fleet/pkg/proto"
 )
 
-func TestManagedUpdaterAppliesAgentBinaryAndSchedulesRestart(t *testing.T) {
-	t.Parallel()
-
+// newTestManagedUpdater returns an updater whose manifest serves a signed
+// v1.2.3 agent on the "dev" channel, and the executable it replaces.
+func newTestManagedUpdater(t *testing.T, runner commandRunner) (managedUpdater, string) {
+	t.Helper()
 	configDir := filepath.Join(t.TempDir(), "agent")
 	executablePath := filepath.Join(t.TempDir(), runtimeExecutableName("fleet-agent"))
 	if err := os.WriteFile(executablePath, []byte("old-agent"), 0o755); err != nil {
@@ -65,8 +67,7 @@ func TestManagedUpdaterAppliesAgentBinaryAndSchedulesRestart(t *testing.T) {
 		},
 	}
 
-	runner := &recordingRunner{}
-	updater := managedUpdater{
+	return managedUpdater{
 		Runner:           runner,
 		ExecutablePath:   executablePath,
 		ConfigDir:        configDir,
@@ -80,7 +81,14 @@ func TestManagedUpdaterAppliesAgentBinaryAndSchedulesRestart(t *testing.T) {
 			}
 			return archive, nil
 		},
-	}
+	}, executablePath
+}
+
+func TestManagedUpdaterAppliesAgentBinaryAndSchedulesRestart(t *testing.T) {
+	t.Parallel()
+
+	runner := &recordingRunner{}
+	updater, executablePath := newTestManagedUpdater(t, runner)
 
 	op, err := updater.Apply(context.Background(), proto.UpdateApplyPayload{
 		ManifestURL: "https://example.invalid/manifest.json",
@@ -119,6 +127,65 @@ func TestManagedUpdaterAppliesAgentBinaryAndSchedulesRestart(t *testing.T) {
 	if string(current) != "new-agent" {
 		t.Fatalf("expected new agent binary contents, got %q", string(current))
 	}
+}
+
+// A service name the restart would refuse is refused before anything is
+// installed: it used to be checked only after the new binary had replaced the
+// old one, so the controller recorded a failed update while the new binary
+// waited on disk for the next restart.
+func TestManagedUpdaterRefusesABadServiceNameBeforeInstalling(t *testing.T) {
+	t.Parallel()
+
+	runner := &recordingRunner{}
+	updater, executablePath := newTestManagedUpdater(t, runner)
+	updater.GOOS = "linux"
+	for _, name := range []string{"bad name", "-H"} {
+		_, err := updater.Apply(context.Background(), proto.UpdateApplyPayload{
+			ManifestURL: "https://example.invalid/manifest.json",
+			Channel:     "dev",
+			ServiceName: name,
+		})
+		var rpcErr *RPCError
+		if !errors.As(err, &rpcErr) || rpcErr.Code != "invalid_service_name" {
+			t.Fatalf("Apply(%q) error = %v, want invalid_service_name", name, err)
+		}
+	}
+	if current, err := os.ReadFile(executablePath); err != nil || string(current) != "old-agent" {
+		t.Fatalf("executable after a refused update = %q, %v; want it untouched", current, err)
+	}
+	if len(runner.calls) != 0 {
+		t.Fatalf("restart scheduled for a refused update: %#v", runner.calls)
+	}
+}
+
+// When the restart cannot be scheduled (no systemd, systemd-run refused),
+// the installed update is still reported, with its backup and rollback state,
+// as not restarted: an error used to drop all of it.
+func TestManagedUpdaterKeepsTheResultWhenTheRestartFails(t *testing.T) {
+	t.Parallel()
+
+	updater, executablePath := newTestManagedUpdater(t, failingRunner{})
+	updater.GOOS = "linux"
+	op, err := updater.Apply(context.Background(), proto.UpdateApplyPayload{
+		ManifestURL: "https://example.invalid/manifest.json",
+		Channel:     "dev",
+		ServiceName: "cenvero-fleet-agent",
+	})
+	if err != nil {
+		t.Fatalf("Apply() error = %v, want the installed update reported", err)
+	}
+	if !op.Result.Applied || op.Result.RestartScheduled || op.Result.Version != "v1.2.3" || op.Result.BackupPath == "" || op.Result.RollbackState == "" {
+		t.Fatalf("result = %+v, want applied, not restarted, with backup and rollback state", op.Result)
+	}
+	if current, err := os.ReadFile(executablePath); err != nil || string(current) != "new-agent" {
+		t.Fatalf("executable = %q, %v", current, err)
+	}
+}
+
+type failingRunner struct{}
+
+func (failingRunner) Run(context.Context, string, ...string) ([]byte, error) {
+	return []byte("systemd-run: command not found"), errors.New("exit status 127")
 }
 
 type recordingRunner struct {

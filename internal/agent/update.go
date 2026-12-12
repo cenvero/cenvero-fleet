@@ -35,6 +35,8 @@ type managedUpdater struct {
 	SigningPublicKey string
 	FetchManifest    func(context.Context, string) (update.Manifest, error)
 	DownloadURL      func(context.Context, string) ([]byte, error)
+	// GOOS overrides runtime.GOOS for the restart decision. Set only in tests.
+	GOOS string
 }
 
 func defaultUpdater() Updater {
@@ -54,6 +56,22 @@ func (u managedUpdater) Apply(ctx context.Context, payload proto.UpdateApplyPayl
 	configDir := u.ConfigDir
 	if configDir == "" {
 		configDir = agentConfigDir()
+	}
+
+	// On Linux a managed agent is restarted after the update. Check the
+	// controller-supplied service name before anything is installed: refusing
+	// it afterwards would report a failed update while the new binary sits on
+	// disk, the old process keeps running, and the operator never learns the
+	// backup path.
+	goos := u.GOOS
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	restart := payload.ServiceName != "" && goos == "linux"
+	if restart {
+		if err := checkRestartServiceName(payload.ServiceName); err != nil {
+			return UpdateOperation{}, err
+		}
 	}
 
 	currentVersion := version.Version
@@ -90,20 +108,24 @@ func (u managedUpdater) Apply(ctx context.Context, payload proto.UpdateApplyPayl
 		},
 	}
 
-	if result.Applied && payload.ServiceName != "" {
-		scheduled, err := u.scheduleRestart(payload.ServiceName)
-		if err != nil {
-			return UpdateOperation{}, err
+	if result.Applied && restart {
+		if err := u.scheduleRestart(payload.ServiceName); err != nil {
+			// The new binary is installed and its rollback state written, so
+			// report the update as done with the restart left to the operator
+			// (the controller shows it as delivered, pending activation)
+			// instead of an error, which would drop this result.
+			fmt.Fprintf(os.Stderr, "fleet-agent: installed %s, but could not schedule the restart of %s: %v (restart the service to run it)\n",
+				result.Version, payload.ServiceName, err)
+		} else {
+			op.Result.RestartScheduled = true
 		}
-		op.Result.RestartScheduled = scheduled
 	}
 	return op, nil
 }
 
-func (u managedUpdater) scheduleRestart(serviceName string) (bool, error) {
-	if runtime.GOOS != "linux" {
-		return false, nil
-	}
+// checkRestartServiceName refuses a service name that is not a plain systemd
+// unit name.
+func checkRestartServiceName(serviceName string) error {
 	// Validate the controller-supplied service name before it reaches
 	// systemd-run/systemctl. These run via exec (no shell), so the risk is not
 	// shell metacharacters but OPTION INJECTION: a name like "--no-block" or
@@ -113,10 +135,19 @@ func (u managedUpdater) scheduleRestart(serviceName string) (bool, error) {
 	// can never be taken for an option. With this charset the value cannot be an
 	// option or carry a metacharacter, so it is safe to pass as a bare argument.
 	if !validServiceName.MatchString(serviceName) || strings.HasPrefix(serviceName, "-") {
-		return false, &RPCError{
+		return &RPCError{
 			Code:    "invalid_service_name",
 			Message: "service name must be a valid systemd unit name and may not start with '-'",
 		}
+	}
+	return nil
+}
+
+// scheduleRestart asks systemd to restart serviceName a second from now, once
+// this reply is on its way.
+func (u managedUpdater) scheduleRestart(serviceName string) error {
+	if err := checkRestartServiceName(serviceName); err != nil {
+		return err
 	}
 	if u.Runner == nil {
 		u.Runner = execRunner{}
@@ -131,12 +162,12 @@ func (u managedUpdater) scheduleRestart(serviceName string) (bool, error) {
 		"systemctl", "restart", serviceName,
 	)
 	if err != nil {
-		return false, &RPCError{
+		return &RPCError{
 			Code:    "agent_restart_failed",
 			Message: nonEmptyCommandMessage(output, err),
 		}
 	}
-	return true, nil
+	return nil
 }
 
 func agentConfigDir() string {

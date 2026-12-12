@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/safetext"
 	"github.com/cenvero/fleet/internal/version"
 	"github.com/spf13/cobra"
 )
@@ -46,11 +47,15 @@ func newAgentUpdateCommand(configDir *string) *cobra.Command {
 		Use:   "update [--all | --group EXPR] [--canary N]",
 		Short: "Roll out agent updates in a health-gated canary order",
 		Long: "Update managed agents in a rolling, health-gated manner.\n\n" +
-			"A first canary batch of N servers is updated and then re-probed; only if\n" +
-			"every canary agent reconnects, answers, and reports the expected version\n" +
-			"does the rollout continue to the rest of the fleet. If any canary fails to\n" +
+			"A first canary batch of N servers whose agent is not on the controller's\n" +
+			"version is updated and then re-probed; only if every canary agent\n" +
+			"reconnects, answers, and reports the expected version does the rollout\n" +
+			"continue to the rest of the fleet. A server that is already current, or\n" +
+			"whose new agent waits for a manual restart, does not count as a canary: the\n" +
+			"next server that needs the update is tried instead. If any canary fails to\n" +
 			"update or does not come back on the expected version, the rollout aborts\n" +
-			"before the remaining servers are touched.\n\n" +
+			"before the remaining servers are touched (exit status 1). When servers fail\n" +
+			"after the canary passed, the command exits 3 (1 if none succeeded).\n\n" +
 			"Host conditions (no swap, high load, a full disk, a pending reboot, clock\n" +
 			"skew) are not affected by an agent update: they are reported for the canary\n" +
 			"but do not stop the rollout unless --strict-health is given.\n\n" +
@@ -79,8 +84,11 @@ func newAgentUpdateCommand(configDir *string) *cobra.Command {
 }
 
 // runAgentUpdate resolves the target servers, then drives the canary-gated
-// rollout: update the canary batch, re-probe it, and (only on success) update
-// the remainder.
+// rollout (core.RunCanaryRollout): update the canary batch, re-probe it, and
+// (only on success) update the remainder. Canaries are picked from servers
+// whose agent is not on the controller's version, and one counts only when its
+// new agent was installed and restarted. When some servers fail after the
+// gate passed, the command exits 3 (1 when no server succeeded).
 func runAgentUpdate(cmd *cobra.Command, configDir, group string, canary int, strictHealth bool) error {
 	app, err := openApp(configDir)
 	if err != nil {
@@ -88,11 +96,11 @@ func runAgentUpdate(cmd *cobra.Command, configDir, group string, canary int, str
 	}
 	defer app.Close()
 
-	servers, err := selectAgentUpdateServers(app, configDir, group)
+	servers, records, unreadable, err := selectAgentUpdateServers(app, configDir, group)
 	if err != nil {
 		return err
 	}
-	if len(servers) == 0 {
+	if len(servers) == 0 && len(unreadable) == 0 {
 		if strings.TrimSpace(group) != "" {
 			return fmt.Errorf("no servers match %q", group)
 		}
@@ -100,59 +108,130 @@ func runAgentUpdate(cmd *cobra.Command, configDir, group string, canary int, str
 	}
 
 	out := cmd.OutOrStdout()
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// Hold the agent sync run lock for the whole rollout, so an automatic
+	// sync cannot update the servers the canary gate is still holding back.
+	release, err := app.LockAgentRollout(ctx, true, func() {
+		fmt.Fprintln(cmd.ErrOrStderr(), "an agent sync is already running; waiting for it to finish")
+	})
+	if err != nil {
+		return err
+	}
+	defer release()
 
-	// Clamp the canary size to the fleet size. A canary >= the whole set just
-	// means "update everything as the canary" with no second phase.
-	canarySize := canary
-	if canarySize > len(servers) {
-		canarySize = len(servers)
+	var failed []string
+	for _, problem := range unreadable {
+		fmt.Fprintf(out, "  %-24s ERROR  %s\n", safetext.Terminal(problem.Name, false), safetext.Terminal(problem.Error(), false))
+		failed = append(failed, problem.Name)
+	}
+	if len(servers) == 0 {
+		return fmt.Errorf("%d server record(s) could not be read: %s", len(unreadable), strings.Join(failed, ", "))
 	}
 
-	canaryGroup := servers[:canarySize]
-	rest := servers[canarySize:]
-
-	if len(canaryGroup) > 0 {
-		fmt.Fprintf(out, "canary: updating %d/%d server(s): %s\n", len(canaryGroup), len(servers), strings.Join(canaryGroup, ", "))
-		results, err := updateBatch(cmd, app, canaryGroup)
-		if err != nil {
-			return fmt.Errorf("canary update failed, aborting rollout: %w", err)
-		}
-		if err := verifyCanary(cmd, app, canaryGroup, results, strictHealth); err != nil {
-			return fmt.Errorf("canary health check failed, aborting rollout: %w", err)
-		}
-		fmt.Fprintf(out, "canary OK (%d server(s) reconnected on the expected agent version)\n\n", len(canaryGroup))
+	want := version.Canonical(version.Version)
+	outcome, err := core.RunCanaryRollout(core.CanaryRollout{
+		Servers: servers,
+		Canary:  canary,
+		NeedsUpdate: func(name string) bool {
+			return core.AgentNeedsUpdate(records[name].Observed.AgentVersion, want)
+		},
+		Update: func(batch []string, isCanary bool) ([]core.SyncAgentResult, error) {
+			if isCanary {
+				fmt.Fprintf(out, "canary: updating %d/%d server(s): %s\n", len(batch), len(servers), strings.Join(batch, ", "))
+			} else {
+				fmt.Fprintf(out, "rolling out to remaining %d server(s): %s\n", len(batch), strings.Join(batch, ", "))
+			}
+			return updateBatch(cmd, app, batch)
+		},
+		Verify: func(batch []string, results []core.SyncAgentResult) error {
+			if err := verifyCanary(cmd, app, batch, results, strictHealth); err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "canary OK (%d server(s) reconnected on the expected agent version)\n\n", len(batch))
+			return nil
+		},
+	})
+	if outcome.Aborted {
+		return err
 	}
 
-	if len(rest) == 0 {
-		fmt.Fprintf(out, "rollout complete: %d server(s) updated\n", len(canaryGroup))
+	updated, current, pending := 0, 0, 0
+	for _, r := range outcome.Results {
+		switch {
+		case r.Error != "":
+			failed = append(failed, r.Server)
+		case r.AlreadySynced:
+			current++
+		case r.ActivationPending:
+			pending++
+		default:
+			updated++
+		}
+	}
+	if len(failed) == 0 {
+		summary := fmt.Sprintf("rollout complete: %d server(s) updated or up to date (%d updated, %d already current", len(servers), updated, current)
+		if pending > 0 {
+			summary += fmt.Sprintf(", %d delivered and waiting for a restart", pending)
+		}
+		fmt.Fprintln(out, summary+")")
 		return nil
 	}
-
-	fmt.Fprintf(out, "rolling out to remaining %d server(s): %s\n", len(rest), strings.Join(rest, ", "))
-	if _, err := updateBatch(cmd, app, rest); err != nil {
-		return fmt.Errorf("rollout to remaining servers failed: %w", err)
+	partial := &core.PartialFailureError{
+		Operation:    "agent update",
+		Failed:       failed,
+		Total:        len(servers) + len(unreadable),
+		AnySucceeded: updated+current+pending > 0,
 	}
-	fmt.Fprintf(out, "rollout complete: %d server(s) updated\n", len(servers))
+	if partial.ExitCode() == 1 {
+		return partial
+	}
+	fmt.Fprintf(cmd.ErrOrStderr(), "Error: %v\n", partial)
+	release()
+	_ = app.Close()
+	exitProcess(partial.ExitCode())
 	return nil
 }
 
 // selectAgentUpdateServers resolves the target server set, applying an optional
 // --group tag filter via TagStore.ServersMatching. An empty group means all
-// servers. Names are returned in sorted order so the canary slice is stable.
-func selectAgentUpdateServers(app *core.App, configDir, group string) ([]string, error) {
-	records, err := app.ListServers()
+// servers. Names are returned in sorted order so the canary choice is stable,
+// with each one's record; server records that cannot be read (and match the
+// group) are returned separately, to be reported as failed.
+func selectAgentUpdateServers(app *core.App, configDir, group string) ([]string, map[string]core.ServerRecord, []core.UnreadableServerRecord, error) {
+	list, problems, err := app.ListServerRecords()
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
-	names := make([]string, 0, len(records))
-	for _, r := range records {
+	records := make(map[string]core.ServerRecord, len(list))
+	names := make([]string, 0, len(list)+len(problems))
+	for _, r := range list {
+		records[r.Name] = r
 		names = append(names, r.Name)
 	}
-	sort.Strings(names)
-	if strings.TrimSpace(group) == "" {
-		return names, nil
+	unreadableByName := make(map[string]core.UnreadableServerRecord, len(problems))
+	for _, p := range problems {
+		unreadableByName[p.Name] = p
+		names = append(names, p.Name)
 	}
-	return core.NewTagStore(configDir).ServersMatching(group, names)
+	sort.Strings(names)
+	if strings.TrimSpace(group) != "" {
+		if names, err = core.NewTagStore(configDir).ServersMatching(group, names); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	var servers []string
+	var unreadable []core.UnreadableServerRecord
+	for _, name := range names {
+		if p, bad := unreadableByName[name]; bad {
+			unreadable = append(unreadable, p)
+			continue
+		}
+		servers = append(servers, name)
+	}
+	return servers, records, unreadable, nil
 }
 
 // agentUpdateParallelism bounds how many servers of one batch are updated at
@@ -196,11 +275,11 @@ func updateBatch(cmd *cobra.Command, app *core.App, servers []string) ([]core.Sy
 func updateOneAgent(cmd *cobra.Command, app *core.App, name string) (string, bool, core.SyncAgentResult) {
 	res, err := app.SyncAgent(cmd.Context(), []string{name}, nil)
 	if err != nil {
-		return fmt.Sprintf("  %-24s ERROR  %v\n", name, err), true, core.SyncAgentResult{Server: name}
+		return fmt.Sprintf("  %-24s ERROR  %v\n", name, err), true, core.SyncAgentResult{Server: name, Error: err.Error()}
 	}
 	// SyncAgent on a single server yields exactly one agent result.
 	if len(res.Agents) == 0 {
-		return fmt.Sprintf("  %-24s ERROR  no result returned\n", name), true, core.SyncAgentResult{Server: name}
+		return fmt.Sprintf("  %-24s ERROR  no result returned\n", name), true, core.SyncAgentResult{Server: name, Error: "no result returned"}
 	}
 	a := res.Agents[0]
 	displayVersion := version.DisplaySemVer(a.AgentVersion)

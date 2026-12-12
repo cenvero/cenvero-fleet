@@ -18,13 +18,20 @@ import (
 
 	"github.com/cenvero/fleet/internal/logs"
 	"github.com/cenvero/fleet/internal/transport"
+	"github.com/cenvero/fleet/internal/update"
 	"github.com/cenvero/fleet/internal/version"
 )
 
-// Agent auto-sync keeps every managed agent on the controller's version without
-// the operator having to remember `fleet sync-agent`. It is on by default and
-// is turned off only explicitly (`fleet sync-agent auto off`, or
-// `updates.agent_auto_sync = false`). Two things start a run:
+// Agent auto-sync updates managed agents that are older than the controller to
+// the release the update channel serves, without the operator having to
+// remember `fleet sync-agent`. It replaces and restarts agents only when
+// updates.policy is auto-update: with notify-only or disabled an automatic run
+// touches no agent, and out-of-date agents are only reported. Its own switch
+// (`fleet sync-agent auto off`, or `updates.agent_auto_sync = false`) turns it
+// off under any policy. Every run is canary-gated: the first agent that needs
+// the update is updated alone and must come back on the new version before
+// the others are touched, and a failed canary holds the rest back until the
+// next run. Two things start a run:
 //
 //   - the background helper (helper.go), whose "agent-sync" task checks every
 //     few minutes whether the last run started more than
@@ -35,7 +42,9 @@ import (
 //
 // Both share data/agent-sync.json, so between them a fleet is synced about once
 // an hour no matter how it is used. A run lock (data/agent-sync.lock) keeps the
-// helper, daemon and manual runs from ever updating agents at the same time.
+// helper, daemon, `fleet sync-agent`, `fleet agent update` and `fleet update
+// apply` from rolling out agents at the same time, and a per-server lock
+// (data/agent-update/) keeps any two update.apply requests for one agent apart.
 // (Older releases launched `fleet sync-agent --background` from every command
 // instead; that entry point still works.)
 
@@ -65,7 +74,22 @@ var (
 	// agentConnectSyncDebounce collects agents that connect close together
 	// (a daemon restart, a network blip) into a single run.
 	agentConnectSyncDebounce = 15 * time.Second
+	// agentAutoSyncCanaryWait is how long an automatic run waits for its
+	// canary to come back on the new version, polling every
+	// agentAutoSyncCanaryPoll.
+	agentAutoSyncCanaryWait = 3 * time.Minute
+	agentAutoSyncCanaryPoll = 5 * time.Second
+	// fetchAgentSyncManifest reads the release manifest an automatic run
+	// takes its target version from.
+	fetchAgentSyncManifest = update.Fetch
 )
+
+// agentAutoSyncCanary is how many agents an automatic run updates, and sees
+// come back, before it updates the rest.
+const agentAutoSyncCanary = 1
+
+// agentAutoSyncManifestTimeout bounds the manifest fetch of an automatic run.
+const agentAutoSyncManifestTimeout = time.Minute
 
 // ErrAgentSyncBusy reports that another agent sync holds the run lock.
 var ErrAgentSyncBusy = errors.New("another agent sync is already running")
@@ -73,10 +97,54 @@ var ErrAgentSyncBusy = errors.New("another agent sync is already running")
 // ErrAgentAutoSyncOff reports that automatic agent sync is turned off.
 var ErrAgentAutoSyncOff = errors.New("agent auto-sync is off (turn it on with `fleet sync-agent auto on`)")
 
+// ErrAgentAutoUpdatePolicy reports that updates.policy does not allow Fleet to
+// replace and restart agents on its own.
+var ErrAgentAutoUpdatePolicy = errors.New("agents are not updated automatically unless updates.policy is auto-update; out-of-date agents are only reported (update them with `fleet sync-agent` or `fleet agent update`)")
+
 // AgentAutoSyncEnabled reports whether automatic agent sync is on: it is unless
-// the operator turned it off.
+// the operator turned it off. Whether it may update agents also depends on
+// updates.policy; see AgentAutoUpdateAllowed.
 func (u UpdateConfig) AgentAutoSyncEnabled() bool {
 	return u.AgentAutoSync == nil || *u.AgentAutoSync
+}
+
+// AgentAutoUpdateAllowed reports whether Fleet may replace and restart agents
+// without an operator command: auto-sync is on and updates.policy is
+// auto-update. notify-only and disabled (and an unset or unknown policy) only
+// report out-of-date agents.
+func (u UpdateConfig) AgentAutoUpdateAllowed() bool {
+	return u.AgentAutoSyncEnabled() && u.Policy == update.PolicyAutoUpdate
+}
+
+// agentAutoUpdateGate is the check automatic agent updates make first (hourly
+// runs and the daemon's connect-time runs; the connect-time update outside
+// the daemon in app.go/reverse.go should use it too): nil when allowed,
+// otherwise ErrAgentAutoSyncOff or
+// ErrAgentAutoUpdatePolicy. It reads config.toml, so a long-running daemon
+// follows `fleet sync-agent auto off` or a policy change without a restart;
+// when the file cannot be read it uses the config the App was opened with.
+func (a *App) agentAutoUpdateGate() error {
+	cfg := a.Config
+	if disk, err := LoadConfig(ConfigPath(a.ConfigDir)); err == nil {
+		cfg = disk
+	}
+	switch {
+	case !cfg.Updates.AgentAutoSyncEnabled():
+		return ErrAgentAutoSyncOff
+	case !cfg.Updates.AgentAutoUpdateAllowed():
+		policy := string(cfg.Updates.Policy)
+		if policy == "" {
+			policy = "unset"
+		}
+		return fmt.Errorf("%w (updates.policy is %s)", ErrAgentAutoUpdatePolicy, policy)
+	}
+	return nil
+}
+
+// agentAutoSyncSkip reports whether err from an automatic run means the run
+// did not happen (and why is not a failure).
+func agentAutoSyncSkip(err error) bool {
+	return errors.Is(err, ErrAgentSyncBusy) || errors.Is(err, ErrAgentAutoSyncOff) || errors.Is(err, ErrAgentAutoUpdatePolicy)
 }
 
 // AgentAutoSyncSupported reports whether this build syncs agents automatically.
@@ -121,10 +189,10 @@ type AgentSyncState struct {
 	LastError       string   `json:"last_error,omitempty"`
 	LastFailedNames []string `json:"last_failed_servers,omitempty"`
 	// Pending maps a server whose new agent was delivered but can't be
-	// activated unattended (Windows, macOS) to the controller version it was
-	// delivered for. Automatic runs skip it until the controller version
-	// changes, rather than re-delivering the same binary every hour; it is
-	// dropped once the agent reports the new version.
+	// activated unattended (Windows, macOS) to the version it was delivered
+	// (older releases: the controller's version). Automatic runs skip it until
+	// that target changes, rather than re-delivering the same binary every
+	// hour; it is dropped once the agent reports the new version.
 	Pending map[string]string `json:"pending,omitempty"`
 }
 
@@ -219,20 +287,27 @@ func AgentSyncRunning(configDir string) bool {
 // ErrAgentSyncBusy when another sync holds it; with wait it calls onWait once
 // and blocks until the lock is free or ctx ends.
 func acquireAgentSyncLock(ctx context.Context, configDir string, wait bool, onWait func()) (func(), error) {
-	path := agentSyncRunLockPath(configDir)
+	return acquireFileRunLock(ctx, agentSyncRunLockPath(configDir), wait, onWait)
+}
+
+// acquireFileRunLock takes the advisory lock on path (created owner-only)
+// for as long as an operation runs, with acquireAgentSyncLock's wait rules.
+// The lock is per open file, so two holders in one process exclude each other
+// too.
+func acquireFileRunLock(ctx context.Context, path string, wait bool, onWait func()) (func(), error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("create lock directory: %w", err)
 	}
-	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600) // #nosec G304 -- fixed file inside the controller's own config dir
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600) // #nosec G304 -- fixed lock file inside the controller's own config dir
 	if err != nil {
-		return nil, fmt.Errorf("open agent sync lock: %w", err)
+		return nil, fmt.Errorf("open lock %s: %w", filepath.Base(path), err)
 	}
 	waited := false
 	for {
 		acquired, err := tryAdvisoryFileLock(file)
 		if err != nil {
 			_ = file.Close()
-			return nil, fmt.Errorf("acquire agent sync lock: %w", err)
+			return nil, fmt.Errorf("acquire lock %s: %w", filepath.Base(path), err)
 		}
 		if acquired {
 			return func() { _ = file.Close() }, nil
@@ -259,10 +334,12 @@ type AgentSyncOptions struct {
 	// Trigger is recorded in the state and audit log: "manual", "helper",
 	// "cli", "daemon" or "connect".
 	Trigger string
-	// Auto applies the automatic-run rules: refuse when auto-sync is off, and
-	// touch only agents known to be older than the controller (skipping
+	// Auto applies the automatic-run rules: refuse unless auto-sync is on and
+	// updates.policy is auto-update; touch only agents known to be older than
+	// both the controller and the release the channel serves (skipping
 	// unobserved agents, agents awaiting activation of a delivered update, and
-	// reverse agents this process can't reach).
+	// reverse agents this process can't reach); and update one canary first,
+	// holding the rest back unless it comes back on the new version.
 	Auto bool
 	// Wait blocks for a sync already in progress instead of failing with
 	// ErrAgentSyncBusy; OnWait is called once if it has to.
@@ -275,15 +352,17 @@ type AgentSyncOptions struct {
 // RunAgentSync is SyncAgent under the run lock, recording the result in the
 // auto-sync state. A manual full-fleet run also restarts the automatic
 // schedule, since it just did the same work.
+//
+// A manual run in which some servers failed returns the result with a
+// *PartialFailureError. An automatic run reports failures only in the result
+// and the state: its error means the run itself failed or did not happen.
 func (a *App) RunAgentSync(ctx context.Context, serverNames []string, opts AgentSyncOptions) (FleetSyncAgentResult, error) {
 	if opts.Auto {
 		if !AgentAutoSyncSupported() {
 			return FleetSyncAgentResult{}, fmt.Errorf("agent auto-sync is not available in a %q build", version.Version)
 		}
-		// Read the setting from disk: a long-running daemon must notice
-		// `fleet sync-agent auto off` without a restart.
-		if cfg, err := LoadConfig(ConfigPath(a.ConfigDir)); err == nil && !cfg.Updates.AgentAutoSyncEnabled() {
-			return FleetSyncAgentResult{}, ErrAgentAutoSyncOff
+		if err := a.agentAutoUpdateGate(); err != nil {
+			return FleetSyncAgentResult{}, err
 		}
 	}
 	release, err := acquireAgentSyncLock(ctx, a.ConfigDir, opts.Wait, opts.OnWait)
@@ -293,36 +372,75 @@ func (a *App) RunAgentSync(ctx context.Context, serverNames []string, opts Agent
 	defer release()
 
 	started := time.Now().UTC()
-	targets := serverNames
-	skipped := 0
-	pending := ReadAgentSyncState(a.ConfigDir).Pending
-	if opts.Auto {
-		targets, skipped, err = a.autoSyncTargets(serverNames, pending)
-		if err != nil {
-			a.recordAgentSync(opts, serverNames, started, FleetSyncAgentResult{}, 0, err)
-			return FleetSyncAgentResult{}, err
+	if !opts.Auto {
+		result, err := a.SyncAgent(ctx, serverNames, opts.Progress)
+		a.recordAgentSync(opts, serverNames, started, result, agentSyncRunInfo{target: version.Canonical(version.Version)}, err)
+		if err == nil && result.Failed > 0 {
+			err = syncPartialFailure(result)
 		}
-		if len(targets) == 0 {
-			result := FleetSyncAgentResult{ControllerVersion: version.Canonical(version.Version), Agents: []SyncAgentResult{}}
-			a.recordAgentSync(opts, serverNames, started, result, skipped, nil)
-			return result, nil
+		return result, err
+	}
+
+	pending := ReadAgentSyncState(a.ConfigDir).Pending
+	plan, err := a.autoSyncTargets(ctx, serverNames, pending)
+	if err != nil {
+		a.recordAgentSync(opts, serverNames, started, FleetSyncAgentResult{}, agentSyncRunInfo{}, err)
+		return FleetSyncAgentResult{}, err
+	}
+	info := agentSyncRunInfo{target: plan.want, skipped: plan.skipped}
+	if len(plan.targets) == 0 && len(plan.unreadable) == 0 {
+		result := FleetSyncAgentResult{ControllerVersion: version.Canonical(version.Version), Agents: []SyncAgentResult{}}
+		a.recordAgentSync(opts, serverNames, started, result, info, nil)
+		return result, nil
+	}
+	result, held := a.autoSyncRollout(ctx, plan, opts.Progress)
+	info.held = held
+	a.recordAgentSync(opts, serverNames, started, result, info, nil)
+	return result, nil
+}
+
+// syncPartialFailure is the error for a manual sync in which some servers
+// failed.
+func syncPartialFailure(result FleetSyncAgentResult) *PartialFailureError {
+	failed := make([]string, 0, result.Failed)
+	for _, r := range result.Agents {
+		if r.Error != "" {
+			failed = append(failed, r.Server)
 		}
 	}
-	result, err := a.SyncAgent(ctx, targets, opts.Progress)
-	a.recordAgentSync(opts, serverNames, started, result, skipped, err)
-	return result, err
+	return &PartialFailureError{
+		Operation:    "agent sync",
+		Failed:       failed,
+		Total:        len(result.Agents),
+		AnySucceeded: result.Synced+result.AlreadyUpToDate > 0,
+	}
+}
+
+// autoSyncPlan is what an automatic run will do.
+type autoSyncPlan struct {
+	// want is the version the channel serves, which update.apply installs.
+	want       string
+	targets    []ServerRecord
+	unreadable []UnreadableServerRecord
+	skipped    int
 }
 
 // autoSyncTargets picks the servers an automatic run updates, and counts the
-// ones it leaves alone.
-func (a *App) autoSyncTargets(serverNames []string, pending map[string]string) ([]string, int, error) {
+// ones it leaves alone. Only an agent older than the controller is a
+// candidate, and only one older than the release the channel serves is a
+// target: update.apply installs that release, so an agent already on it would
+// get a no-op request every hour forever. The manifest is read only when
+// there is a candidate; when it cannot be read the run fails and no agent is
+// touched.
+func (a *App) autoSyncTargets(ctx context.Context, serverNames []string, pending map[string]string) (autoSyncPlan, error) {
+	var plan autoSyncPlan
 	var servers []ServerRecord
 	if len(serverNames) == 0 {
-		all, err := a.ListServers()
+		all, unreadable, err := a.ListServerRecords()
 		if err != nil {
-			return nil, 0, err
+			return plan, err
 		}
-		servers = all
+		servers, plan.unreadable = all, unreadable
 	}
 	for _, name := range serverNames {
 		// A queued server may have been removed since; skip it rather than
@@ -331,38 +449,224 @@ func (a *App) autoSyncTargets(serverNames []string, pending map[string]string) (
 			servers = append(servers, server)
 		}
 	}
-	want := version.Canonical(version.Version)
+	controller := version.Canonical(version.Version)
+	var candidates []ServerRecord
+	for _, server := range servers {
+		have := version.Canonical(strings.TrimSpace(server.Observed.AgentVersion))
+		// Never observed (nothing known to fix), already current, or newer
+		// than the controller (the controller is what needs updating).
+		if have != "" && isNewerVersion(controller, have) {
+			candidates = append(candidates, server)
+		}
+	}
+	if len(candidates) == 0 {
+		plan.want = controller
+		return plan, nil
+	}
+	want, err := a.agentSyncChannelVersion(ctx)
+	if err != nil {
+		return plan, err
+	}
+	plan.want = want
+
 	// Reverse agents are reached through the daemon. Without one, this process
 	// can't reach them, and trying would only log a failure every hour.
 	_, isDaemon := daemonApps.Load(a)
 	reverseReachable := isDaemon || a.ReverseRPCContext != nil || a.ReverseRPC != nil ||
 		DaemonStatus(a.ConfigDir, a.Config.Runtime.ControlAddress).Running
 
-	var targets []string
-	skipped := 0
-	for _, server := range servers {
+	for _, server := range candidates {
 		have := version.Canonical(strings.TrimSpace(server.Observed.AgentVersion))
 		switch {
-		case have == "" || !isNewerVersion(want, have):
-			// Never observed (nothing known to fix), already current, or newer
-			// than the controller (the controller is what needs updating).
+		case !isNewerVersion(want, have):
+			// Already on the release the channel serves: nothing to install.
 			continue
 		case pending[server.Name] == want:
-			skipped++ // delivered; waiting for a restart to activate it
+			plan.skipped++ // delivered; waiting for a restart to activate it
 		case server.Mode == transport.ModeReverse && !reverseReachable:
-			skipped++
+			plan.skipped++
 		default:
-			targets = append(targets, server.Name)
+			plan.targets = append(plan.targets, server)
 		}
 	}
-	return targets, skipped, nil
+	return plan, nil
+}
+
+// agentSyncChannelVersion returns the version the configured channel serves.
+func (a *App) agentSyncChannelVersion(ctx context.Context) (string, error) {
+	channel := strings.TrimSpace(a.Config.Updates.Channel)
+	if channel == "" {
+		channel = "stable"
+	}
+	ctx, cancel := context.WithTimeout(ctx, agentAutoSyncManifestTimeout)
+	defer cancel()
+	manifest, err := fetchAgentSyncManifest(ctx, a.Config.ManifestURL)
+	if err != nil {
+		return "", fmt.Errorf("read the release manifest: %w", err)
+	}
+	info, ok := manifest.Channels[channel]
+	if !ok {
+		return "", fmt.Errorf("channel %q is not in the release manifest", channel)
+	}
+	want := version.Canonical(info.Version)
+	if want == "" {
+		return "", fmt.Errorf("the release manifest serves an invalid version %q on channel %q", info.Version, channel)
+	}
+	return want, nil
+}
+
+// autoSyncRollout updates plan's targets behind the canary gate and returns
+// the result and the servers a failed canary held back.
+func (a *App) autoSyncRollout(ctx context.Context, plan autoSyncPlan, progress func(SyncAgentProgress)) (FleetSyncAgentResult, []string) {
+	byName := make(map[string]ServerRecord, len(plan.targets))
+	names := make([]string, 0, len(plan.targets))
+	for _, server := range plan.targets {
+		byName[server.Name] = server
+		names = append(names, server.Name)
+	}
+	sort.Strings(names)
+	outcome, _ := RunCanaryRollout(CanaryRollout{
+		Servers: names,
+		Canary:  agentAutoSyncCanary,
+		Update: func(batch []string, _ bool) ([]SyncAgentResult, error) {
+			records := make([]ServerRecord, 0, len(batch))
+			for _, name := range batch {
+				records = append(records, byName[name])
+			}
+			synced := a.syncAgentRecords(ctx, records, nil, plan.want, progress)
+			byResult := make(map[string]SyncAgentResult, len(synced.Agents))
+			for _, r := range synced.Agents {
+				byResult[r.Server] = r
+			}
+			results := make([]SyncAgentResult, 0, len(batch))
+			var failed []string
+			for _, name := range batch {
+				r := byResult[name]
+				// An unreachable canary is not held against the release:
+				// RunCanaryRollout tries the next server instead.
+				if r.Error != "" && !r.NotSent {
+					failed = append(failed, name)
+				}
+				results = append(results, r)
+			}
+			if len(failed) > 0 {
+				return results, fmt.Errorf("%d agent update(s) failed: %s", len(failed), strings.Join(failed, ", "))
+			}
+			return results, nil
+		},
+		Verify: func(_ []string, results []SyncAgentResult) error {
+			var failed []string
+			for i := range results {
+				r := &results[i]
+				if r.Error != "" || !r.Updated || !r.RestartHandled {
+					continue
+				}
+				if err := a.waitForAgentVersion(ctx, r.Server, r.AgentVersion); err != nil {
+					a.markCanaryFailed(byName[r.Server], r, err)
+					failed = append(failed, r.Server)
+				}
+			}
+			if len(failed) > 0 {
+				return fmt.Errorf("canary %s did not come back on the new agent version", strings.Join(failed, ", "))
+			}
+			return nil
+		},
+	})
+	// A record that cannot be read is a server this run could not update.
+	unreadable := a.syncAgentRecords(ctx, nil, plan.unreadable, plan.want, progress)
+	outcome.Results = append(outcome.Results, unreadable.Agents...)
+
+	result := FleetSyncAgentResult{
+		ControllerVersion: version.Canonical(version.Version),
+		Agents:            make([]SyncAgentResult, 0, len(outcome.Results)),
+	}
+	for _, r := range outcome.Results {
+		result.Agents = append(result.Agents, r)
+		switch {
+		case r.Error != "":
+			result.Failed++
+		case r.AlreadySynced:
+			result.AlreadyUpToDate++
+		default:
+			result.Synced++
+		}
+	}
+	sort.Slice(result.Agents, func(i, j int) bool { return result.Agents[i].Server < result.Agents[j].Server })
+	return result, outcome.Held
+}
+
+// waitForAgentVersion polls name until its agent answers a fresh probe
+// reporting want, for up to agentAutoSyncCanaryWait (the update restarted it).
+func (a *App) waitForAgentVersion(ctx context.Context, name, want string) error {
+	deadline := time.Now().Add(agentAutoSyncCanaryWait)
+	var last error
+	for {
+		callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		hello, err := a.ProbeAgent(callCtx, name)
+		cancel()
+		switch {
+		case err != nil:
+			last = err
+		case version.Canonical(hello.AgentVersion) == version.Canonical(want):
+			return nil
+		default:
+			last = fmt.Errorf("the agent reports %s", strings.TrimSpace(hello.AgentVersion))
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("not back on %s within %s: %v", want, agentAutoSyncCanaryWait, last)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("not back on %s: %w", want, ctx.Err())
+		case <-time.After(agentAutoSyncCanaryPoll):
+		}
+	}
+}
+
+// markCanaryFailed records a canary that did not come back: its result fails,
+// and its record goes back to the version it had, so the next run picks it as
+// the canary again (and is held again while it stays down) instead of taking
+// it for updated and trying the release on the next server.
+func (a *App) markCanaryFailed(server ServerRecord, r *SyncAgentResult, cause error) {
+	r.Error = "canary: " + cause.Error()
+	previous := server.Observed.AgentVersion
+	r.AgentVersion = version.Canonical(strings.TrimSpace(previous))
+	_ = a.updateExistingServer(server.Name, func(s *ServerRecord) bool {
+		s.Observed.AgentVersion = previous
+		s.Observed.LastError = truncateUpdateError(r.Error)
+		return true
+	})
+	_ = a.AuditLog.Append(logs.AuditEntry{
+		Action:   "agent.update.failed",
+		Target:   server.Name,
+		Operator: "system",
+		Details:  r.Error,
+	})
+}
+
+// agentSyncRunInfo is what recordAgentSync stores besides the result.
+type agentSyncRunInfo struct {
+	// target is the version the run brought agents to.
+	target  string
+	skipped int
+	// held are the servers a failed canary kept from being updated.
+	held []string
 }
 
 // recordAgentSync stores a run's outcome and audits it. Failing to record is
 // not an error for the caller: the agents were synced either way.
-func (a *App) recordAgentSync(opts AgentSyncOptions, serverNames []string, started time.Time, result FleetSyncAgentResult, skipped int, runErr error) {
+func (a *App) recordAgentSync(opts AgentSyncOptions, serverNames []string, started time.Time, result FleetSyncAgentResult, info agentSyncRunInfo, runErr error) {
 	fullFleet := len(serverNames) == 0
-	want := version.Canonical(version.Version)
+	want := info.target
+	if want == "" {
+		want = version.Canonical(version.Version)
+	}
+	skipped := info.skipped + len(info.held)
+	note := ""
+	if len(info.held) > 0 {
+		note = fmt.Sprintf("the canary update failed, so %d agent(s) were held back until the next run: %s",
+			len(info.held), strings.Join(info.held, ", "))
+	}
 	_ = updateAgentSyncState(a.ConfigDir, func(state *AgentSyncState) bool {
 		if fullFleet {
 			if opts.Trigger == "manual" && started.After(state.LastStartedAt) {
@@ -374,7 +678,7 @@ func (a *App) recordAgentSync(opts AgentSyncOptions, serverNames []string, start
 			state.LastFinishedAt = time.Now().UTC()
 			state.LastSynced, state.LastUpToDate = result.Synced, result.AlreadyUpToDate
 			state.LastFailed, state.LastSkipped = result.Failed, skipped
-			state.LastError = ""
+			state.LastError = note
 			if runErr != nil {
 				state.LastError = truncateUpdateError(runErr.Error())
 			}
@@ -407,6 +711,9 @@ func (a *App) recordAgentSync(opts AgentSyncOptions, serverNames []string, start
 	}
 	details := fmt.Sprintf("trigger=%s synced=%d up_to_date=%d failed=%d skipped=%d",
 		opts.Trigger, result.Synced, result.AlreadyUpToDate, result.Failed, skipped)
+	if note != "" {
+		details += " note=" + truncateUpdateError(note)
+	}
 	if runErr != nil {
 		details += " error=" + truncateUpdateError(runErr.Error())
 	}
@@ -423,14 +730,18 @@ func (a *App) recordAgentSync(opts AgentSyncOptions, serverNames []string, start
 }
 
 // prunePendingAgentSync drops pending entries for servers that were removed or
-// whose agent now reports the controller's version.
+// whose agent now reports the version it was delivered (or a later one).
 func (a *App) prunePendingAgentSync(pending map[string]string) {
-	want := version.Canonical(version.Version)
-	for name := range pending {
+	controller := version.Canonical(version.Version)
+	for name, delivered := range pending {
 		server, err := a.GetServer(name)
 		if err != nil {
 			delete(pending, name)
 			continue
+		}
+		want := version.Canonical(delivered)
+		if want == "" {
+			want = controller
 		}
 		have := version.Canonical(strings.TrimSpace(server.Observed.AgentVersion))
 		if have != "" && !isNewerVersion(want, have) {
@@ -441,13 +752,18 @@ func (a *App) prunePendingAgentSync(pending map[string]string) {
 
 // AgentAutoSyncStatus is what `fleet sync-agent auto status` reports.
 type AgentAutoSyncStatus struct {
-	Enabled   bool           `json:"enabled"`
-	Supported bool           `json:"supported"`
-	Running   bool           `json:"running"`
-	Interval  string         `json:"interval"`
-	NextDueAt time.Time      `json:"next_due_at"`
-	LogPath   string         `json:"log_path"`
-	State     AgentSyncState `json:"state"`
+	Enabled bool `json:"enabled"`
+	// Policy is updates.policy; AutoUpdates reports whether automatic runs
+	// update agents (auto-sync on and the policy auto-update) or only report
+	// them.
+	Policy      update.Policy  `json:"policy"`
+	AutoUpdates bool           `json:"auto_updates"`
+	Supported   bool           `json:"supported"`
+	Running     bool           `json:"running"`
+	Interval    string         `json:"interval"`
+	NextDueAt   time.Time      `json:"next_due_at"`
+	LogPath     string         `json:"log_path"`
+	State       AgentSyncState `json:"state"`
 }
 
 // ReadAgentAutoSyncStatus gathers the auto-sync status for configDir.
@@ -458,13 +774,15 @@ func ReadAgentAutoSyncStatus(configDir string, cfg Config) AgentAutoSyncStatus {
 		next = time.Time{} // due now
 	}
 	return AgentAutoSyncStatus{
-		Enabled:   cfg.Updates.AgentAutoSyncEnabled(),
-		Supported: AgentAutoSyncSupported(),
-		Running:   AgentSyncRunning(configDir),
-		Interval:  AgentAutoSyncInterval.String(),
-		NextDueAt: next,
-		LogPath:   AgentSyncLogPath(configDir),
-		State:     state,
+		Enabled:     cfg.Updates.AgentAutoSyncEnabled(),
+		Policy:      cfg.Updates.Policy,
+		AutoUpdates: cfg.Updates.AgentAutoUpdateAllowed(),
+		Supported:   AgentAutoSyncSupported(),
+		Running:     AgentSyncRunning(configDir),
+		Interval:    AgentAutoSyncInterval.String(),
+		NextDueAt:   next,
+		LogPath:     AgentSyncLogPath(configDir),
+		State:       state,
 	}
 }
 
@@ -489,8 +807,9 @@ func (a *App) RunBackgroundAgentSync(ctx context.Context, out io.Writer) error {
 }
 
 // runAutomaticAgentSync is one automatic, full-fleet run with timestamped
-// progress written to out. A run that does not happen because auto-sync is off
-// or another sync holds the lock is not an error: skipped then says why.
+// progress written to out. A run that does not happen because auto-sync is
+// off, updates.policy does not allow automatic agent updates, or another sync
+// holds the lock is not an error: skipped then says why.
 func (a *App) runAutomaticAgentSync(ctx context.Context, out io.Writer, trigger string) (result FleetSyncAgentResult, skipped string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, agentAutoSyncRunTimeout)
 	defer cancel()
@@ -504,14 +823,24 @@ func (a *App) runAutomaticAgentSync(ctx context.Context, out io.Writer, trigger 
 		Progress: agentSyncProgressLogger(logf),
 	})
 	switch {
-	case errors.Is(err, ErrAgentSyncBusy), errors.Is(err, ErrAgentAutoSyncOff):
-		logf("agent auto-sync skipped: %v", err)
-		return result, err.Error(), nil
+	case agentAutoSyncSkip(err):
+		reason := err.Error()
+		if errors.Is(err, ErrAgentAutoUpdatePolicy) {
+			// Report only: say how many agents are behind.
+			if stale, _ := a.AgentsNeedingSync(); len(stale) > 0 {
+				reason += fmt.Sprintf("; %d agent(s) differ from the controller's version", len(stale))
+			}
+		}
+		logf("agent auto-sync skipped: %s", reason)
+		return result, reason, nil
 	case err != nil:
 		logf("agent auto-sync failed: %v", err)
 		return result, "", err
 	}
 	logf("agent auto-sync done: %d updated/delivered, %d up to date, %d failed", result.Synced, result.AlreadyUpToDate, result.Failed)
+	if state := ReadAgentSyncState(a.ConfigDir); state.LastError != "" && result.Failed > 0 {
+		logf("  %s", state.LastError)
+	}
 	return result, "", nil
 }
 
@@ -564,27 +893,29 @@ type agentConnectSyncQueue struct {
 
 // queueConnectedAgentSync asks the daemon to sync an agent that just connected
 // running agentVersion. It reports false — leaving the caller's own handling
-// in place — when this App is not a daemon running auto-sync, auto-sync is
-// off, or the agent is not older than the controller. Each server is queued at
-// most once per AgentAutoSyncInterval, so an agent whose update keeps failing
-// isn't retried on every reconnect.
+// in place — when the agent is not older than the controller, auto-sync is
+// off or updates.policy does not allow automatic agent updates (see
+// agentAutoUpdateGate), or this App is not a daemon running auto-sync and no
+// agent sync holds the run lock. Each server is queued at most once per
+// AgentAutoSyncInterval, so an agent whose update keeps failing isn't retried
+// on every reconnect.
 func (a *App) queueConnectedAgentSync(serverName, agentVersion string) bool {
-	q := a.agentSyncQueue()
-	if q == nil {
-		return false
-	}
 	want := version.Canonical(version.Version)
 	have := version.Canonical(strings.TrimSpace(agentVersion))
 	if have == "" || !isNewerVersion(want, have) {
 		return false
 	}
-	// The setting on disk, not the daemon's startup copy: `fleet sync-agent
-	// auto off` takes effect without a daemon restart.
-	enabled := a.Config.Updates.AgentAutoSyncEnabled()
-	if cfg, err := LoadConfig(ConfigPath(a.ConfigDir)); err == nil {
-		enabled = cfg.Updates.AgentAutoSyncEnabled()
+	q := a.agentSyncQueue()
+	if q == nil {
+		// Outside the daemon: while an agent sync or rollout holds the run
+		// lock it handles this agent, so the caller must not start an update
+		// of its own. This includes a canary probe of this very process
+		// reaching the old agent before its scheduled restart.
+		return AgentSyncRunning(a.ConfigDir)
 	}
-	if !enabled {
+	// The settings on disk, not the daemon's startup copy: `fleet sync-agent
+	// auto off` or a policy change takes effect without a daemon restart.
+	if a.agentAutoUpdateGate() != nil {
 		return false
 	}
 	q.mu.Lock()
@@ -665,7 +996,7 @@ func (a *App) runAgentAutoSync(ctx context.Context, q *agentConnectSyncQueue) {
 			Progress: agentSyncProgressLogger(logf),
 		})
 		switch {
-		case errors.Is(err, ErrAgentSyncBusy), errors.Is(err, ErrAgentAutoSyncOff), errors.Is(err, context.Canceled):
+		case agentAutoSyncSkip(err), errors.Is(err, context.Canceled):
 		case err != nil:
 			logf("%s run failed: %v", trigger, err)
 		case len(result.Agents) > 0:
@@ -673,8 +1004,7 @@ func (a *App) runAgentAutoSync(ctx context.Context, q *agentConnectSyncQueue) {
 		}
 	}
 	checkSchedule := func() {
-		cfg, err := LoadConfig(ConfigPath(a.ConfigDir))
-		if err != nil || !cfg.Updates.AgentAutoSyncEnabled() {
+		if a.agentAutoUpdateGate() != nil {
 			return
 		}
 		if ClaimAgentAutoSync(a.ConfigDir, "daemon", time.Now()) {

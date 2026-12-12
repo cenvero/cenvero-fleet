@@ -6,6 +6,8 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net"
 	"path/filepath"
 	"strings"
@@ -113,9 +115,16 @@ func TestApplyFleetUpdateRollsAcrossAgentsAndKeepsFailuresIsolated(t *testing.T)
 		return clientConn, nil
 	}
 
+	// One agent failed, so the rollout is a partial failure: the complete
+	// result comes back with an error that makes `fleet update apply` exit 3
+	// (it used to be nil, and the command exited 0).
 	result, err := app.ApplyFleetUpdate(context.Background(), nil, false, false)
-	if err != nil {
-		t.Fatalf("ApplyFleetUpdate() error = %v", err)
+	var partial *PartialFailureError
+	if !errors.As(err, &partial) {
+		t.Fatalf("ApplyFleetUpdate() error = %v, want a *PartialFailureError", err)
+	}
+	if partial.ExitCode() != 3 || len(partial.Failed) != 1 || partial.Failed[0] != "bad-node" || partial.Total != 2 {
+		t.Fatalf("partial failure = %+v (exit %d)", partial, partial.ExitCode())
 	}
 	if result.Attempted != 2 || result.Succeeded != 1 || result.Failed != 1 {
 		t.Fatalf("unexpected rollout counts: %#v", result)
@@ -408,5 +417,132 @@ func TestWindowsAgentDeliveryPreservesObservedVersionUntilReconnect(t *testing.T
 	}
 	if stored.Observed.AgentVersion != "v1.2.3" {
 		t.Fatalf("reconnect did not activate observed target version: %q", stored.Observed.AgentVersion)
+	}
+}
+
+// `update apply --allow-downgrade` takes the controller back, but agents
+// refuse a downgrade and update.apply cannot pass the flag on: an agent newer
+// than the controller's new version is reported as not downgraded (and the
+// command exits non-zero) instead of being sent a request it refuses with
+// "pass --allow-downgrade", while older agents are still updated.
+func TestApplyFleetUpdateDowngradeReportsNewerAgents(t *testing.T) {
+	setControllerVersion(t, "v1.2.3")
+	ta := newAgentSyncTestApp(t, map[string]string{"newer": "v1.2.3", "older": "v1.2.1"})
+	ta.ControllerUpdater = func(_ context.Context, opts update.ApplyOptions) (update.ApplyResult, error) {
+		if !opts.AllowDowngrade {
+			t.Error("the controller update did not get AllowDowngrade")
+		}
+		return update.ApplyResult{Channel: "stable", CurrentVersion: "v1.2.3", Version: "v1.2.2", Applied: true}, nil
+	}
+	result, err := ta.ApplyFleetUpdate(context.Background(), nil, false, true)
+	var partial *PartialFailureError
+	if !errors.As(err, &partial) || partial.ExitCode() != 3 || len(partial.Failed) != 1 || partial.Failed[0] != "newer" {
+		t.Fatalf("err = %v, want a partial failure of newer", err)
+	}
+	if got := ta.takeCalls(); len(got) != 1 || got[0] != "older" {
+		t.Fatalf("update.apply sent to %v, want only [older]", got)
+	}
+	for _, r := range result.Agents {
+		if r.Server == "newer" && !strings.Contains(r.Error, "not downgraded") {
+			t.Fatalf("newer: %+v", r)
+		}
+	}
+}
+
+// After replacing the controller binary, update apply names a running daemon
+// (and background console) that still runs the old one.
+func TestApplyUpdateNamesARunningDaemonToRestart(t *testing.T) {
+	ta := newAgentSyncTestApp(t, nil)
+	// A closed control port: only the daemon lock below can count as a
+	// running daemon, whatever else runs on this machine.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ta.Config.Runtime.ControlAddress = ln.Addr().String()
+	_ = ln.Close()
+	ta.ControllerUpdater = func(context.Context, update.ApplyOptions) (update.ApplyResult, error) {
+		return update.ApplyResult{Channel: "stable", CurrentVersion: "v1.2.2", Version: "v1.2.3", Applied: true}, nil
+	}
+	result, err := ta.ApplyUpdate(context.Background(), false, false)
+	if err != nil || result.Note != "" {
+		t.Fatalf("no daemon: note %q, err %v", result.Note, err)
+	}
+	daemon, err := ClaimDaemon(ta.ConfigDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer daemon.Release()
+	result, err = ta.ApplyUpdate(context.Background(), false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"restart required", "the daemon", "fleet stop", "v1.2.3"} {
+		if !strings.Contains(result.Note, want) {
+			t.Fatalf("note %q does not mention %q", result.Note, want)
+		}
+	}
+}
+
+// The canary gate is picked from servers that need the update, and only a
+// canary whose new agent was installed and restarted opens it: an already
+// current server, or one whose update waits for a manual restart, does not
+// (both used to pass the gate without any server running the new agent).
+func TestCanaryRolloutPicksServersThatNeedTheUpdate(t *testing.T) {
+	t.Parallel()
+	needs := map[string]bool{"a-current": false, "b-pending": true, "c-restarts": true, "d-restarts": true}
+	run := func(verifyErr error, servers ...string) ([][]string, CanaryRolloutOutcome, error) {
+		var batches [][]string
+		outcome, err := RunCanaryRollout(CanaryRollout{
+			Servers:     servers,
+			Canary:      1,
+			NeedsUpdate: func(name string) bool { return needs[name] },
+			Update: func(batch []string, canary bool) ([]SyncAgentResult, error) {
+				label := "rest"
+				if canary {
+					label = "canary"
+				}
+				batches = append(batches, append([]string{label}, batch...))
+				results := make([]SyncAgentResult, 0, len(batch))
+				for _, name := range batch {
+					r := SyncAgentResult{Server: name}
+					switch {
+					case !needs[name]:
+						r.AlreadySynced = true
+					case name == "b-pending":
+						r.Updated, r.ActivationPending = true, true
+					default:
+						r.Updated, r.RestartHandled = true, true
+					}
+					results = append(results, r)
+				}
+				return results, nil
+			},
+			Verify: func([]string, []SyncAgentResult) error { return verifyErr },
+		})
+		return batches, outcome, err
+	}
+
+	batches, outcome, err := run(nil, "a-current", "b-pending", "c-restarts", "d-restarts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{{"canary", "b-pending"}, {"canary", "c-restarts"}, {"rest", "a-current", "d-restarts"}}
+	if fmt.Sprint(batches) != fmt.Sprint(want) {
+		t.Fatalf("batches = %v, want %v", batches, want)
+	}
+	if len(outcome.Canaries) != 1 || outcome.Canaries[0] != "c-restarts" || len(outcome.Results) != 4 {
+		t.Fatalf("outcome = %+v", outcome)
+	}
+
+	batches, outcome, err = run(errors.New("not back"), "a-current", "c-restarts", "d-restarts")
+	if err == nil || !outcome.Aborted || fmt.Sprint(outcome.Held) != "[a-current d-restarts]" || len(batches) != 1 {
+		t.Fatalf("failed canary: batches %v, outcome %+v, err %v", batches, outcome, err)
+	}
+
+	// With nothing to update, the first server still gets the gate's check.
+	batches, _, err = run(nil, "a-current")
+	if err != nil || fmt.Sprint(batches) != "[[canary a-current]]" {
+		t.Fatalf("all current: batches %v, err %v", batches, err)
 	}
 }

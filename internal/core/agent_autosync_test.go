@@ -4,9 +4,13 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -30,19 +34,32 @@ func setControllerVersion(t *testing.T, v string) {
 
 // agentSyncTestApp is a reverse-mode controller whose agents answer
 // update.apply through a stub. windows names the servers whose update is only
-// delivered (no managed restart), like a Windows agent.
+// delivered (no managed restart), like a Windows agent. Its policy is
+// auto-update, the release manifest serves the controller's version on its
+// channel (head overrides that), and an agent whose restart was scheduled
+// reports the new version to the canary probe unless it is in stuck.
 type agentSyncTestApp struct {
 	*App
-	mu    sync.Mutex
-	calls []string
+	mu       sync.Mutex
+	calls    []string
+	live     map[string]string
+	stuck    map[string]bool
+	noop     map[string]bool
+	head     string
+	fetchErr error
 }
 
 func newAgentSyncTestApp(t *testing.T, agents map[string]string, windows ...string) *agentSyncTestApp {
 	t.Helper()
+	return newAgentSyncTestAppWithPolicy(t, update.PolicyAutoUpdate, agents, windows...)
+}
+
+func newAgentSyncTestAppWithPolicy(t *testing.T, policy update.Policy, agents map[string]string, windows ...string) *agentSyncTestApp {
+	t.Helper()
 	configDir := t.TempDir()
 	if _, err := Initialize(InitOptions{
 		ConfigDir: configDir, Alias: "fleet", DefaultMode: transport.ModeReverse,
-		CryptoAlgorithm: "ed25519", UpdateChannel: "stable", UpdatePolicy: update.PolicyNotifyOnly,
+		CryptoAlgorithm: "ed25519", UpdateChannel: "stable", UpdatePolicy: policy,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -65,21 +82,58 @@ func newAgentSyncTestApp(t *testing.T, agents map[string]string, windows ...stri
 	for _, name := range windows {
 		delivered[name] = true
 	}
-	ta := &agentSyncTestApp{App: app}
+	ta := &agentSyncTestApp{App: app, live: map[string]string{}, stuck: map[string]bool{}, noop: map[string]bool{}}
+	for name, ver := range agents {
+		ta.live[name] = ver
+	}
+	origFetch, origWait, origPoll := fetchAgentSyncManifest, agentAutoSyncCanaryWait, agentAutoSyncCanaryPoll
+	t.Cleanup(func() {
+		fetchAgentSyncManifest, agentAutoSyncCanaryWait, agentAutoSyncCanaryPoll = origFetch, origWait, origPoll
+	})
+	agentAutoSyncCanaryWait, agentAutoSyncCanaryPoll = 300*time.Millisecond, 20*time.Millisecond
+	fetchAgentSyncManifest = func(context.Context, string) (update.Manifest, error) {
+		ta.mu.Lock()
+		defer ta.mu.Unlock()
+		if ta.fetchErr != nil {
+			return update.Manifest{}, ta.fetchErr
+		}
+		return update.Manifest{Channels: map[string]update.ChannelInfo{"stable": {Version: ta.channelHead()}}}, nil
+	}
+	app.ReverseStatusLookup = func(name string) (ReverseSessionInfo, error) {
+		ta.mu.Lock()
+		defer ta.mu.Unlock()
+		return ReverseSessionInfo{Server: name, Connected: true, Hello: proto.HelloPayload{AgentVersion: ta.live[name]}}, nil
+	}
 	app.ReverseRPCContext = func(_ context.Context, server string, env proto.Envelope) (proto.Envelope, error) {
 		if env.Action != "update.apply" {
 			return proto.Envelope{}, errors.New("unexpected action " + env.Action)
 		}
 		ta.mu.Lock()
+		defer ta.mu.Unlock()
 		ta.calls = append(ta.calls, server)
-		ta.mu.Unlock()
+		head := ta.channelHead()
+		if ta.noop[server] {
+			return proto.Envelope{Payload: proto.UpdateApplyResult{Channel: "stable", CurrentVersion: head, Version: head}}, nil
+		}
+		restart := !delivered[server]
+		if restart && !ta.stuck[server] {
+			ta.live[server] = head
+		}
 		return proto.Envelope{Payload: proto.UpdateApplyResult{
-			Channel: "stable", CurrentVersion: agents[server], Version: version.Version,
+			Channel: "stable", CurrentVersion: agents[server], Version: head,
 			Applied: true, SHA256Verified: true, SignatureVerified: true,
-			RestartScheduled: !delivered[server],
+			RestartScheduled: restart,
 		}}, nil
 	}
 	return ta
+}
+
+// channelHead is the version the stub manifest serves; ta.mu is held.
+func (ta *agentSyncTestApp) channelHead() string {
+	if ta.head != "" {
+		return ta.head
+	}
+	return version.Version
 }
 
 func (ta *agentSyncTestApp) takeCalls() []string {
@@ -335,5 +389,344 @@ func TestDaemonAgentAutoSyncLoop(t *testing.T) {
 	}
 	if got := waitForCalls(1); got[0] != "current" {
 		t.Fatalf("connect run updated %v, want [current]", got)
+	}
+}
+
+// callsInOrder returns the update.apply calls so far in the order they came.
+func (ta *agentSyncTestApp) callsInOrder() []string {
+	ta.mu.Lock()
+	defer ta.mu.Unlock()
+	out := ta.calls
+	ta.calls = nil
+	return out
+}
+
+// Automatic runs replace and restart agents only under updates.policy =
+// auto-update: notify-only and disabled report out-of-date agents and touch
+// none (they used to update them whatever the policy).
+func TestRunAgentSyncAutoFollowsUpdatePolicy(t *testing.T) {
+	setControllerVersion(t, "v2.5.1")
+	for _, policy := range []update.Policy{update.PolicyNotifyOnly, update.PolicyDisabled} {
+		t.Run(string(policy), func(t *testing.T) {
+			ta := newAgentSyncTestAppWithPolicy(t, policy, map[string]string{"old": "v2.5.0"})
+			if _, err := ta.RunAgentSync(context.Background(), nil, AgentSyncOptions{Trigger: "cli", Auto: true}); !errors.Is(err, ErrAgentAutoUpdatePolicy) {
+				t.Fatalf("err = %v, want ErrAgentAutoUpdatePolicy", err)
+			}
+			var log bytes.Buffer
+			_, skipped, err := ta.runAutomaticAgentSync(context.Background(), &log, "helper")
+			if err != nil || !strings.Contains(skipped, "updates.policy is "+string(policy)) || !strings.Contains(skipped, "1 agent(s) differ") {
+				t.Fatalf("background run: skipped %q, err %v", skipped, err)
+			}
+			// The daemon neither queues a connecting agent nor runs the schedule.
+			ta.agentSyncQ = &agentConnectSyncQueue{queued: map[string]struct{}{}, lastQueue: map[string]time.Time{}, kick: make(chan struct{}, 1)}
+			if ta.queueConnectedAgentSync("old", "v2.5.0") {
+				t.Fatal("the daemon queued an agent update under " + string(policy))
+			}
+			ta.agentSyncQ = nil
+			if got := ta.takeCalls(); len(got) != 0 {
+				t.Fatalf("updated %v under %s", got, policy)
+			}
+			if st := ReadAgentAutoSyncStatus(ta.ConfigDir, ta.Config); !st.Enabled || st.AutoUpdates || st.Policy != policy {
+				t.Fatalf("status = %+v", st)
+			}
+			// An explicit sync still updates.
+			if _, err := ta.RunAgentSync(context.Background(), nil, AgentSyncOptions{Trigger: "manual"}); err != nil {
+				t.Fatal(err)
+			}
+			if got := ta.takeCalls(); len(got) != 1 {
+				t.Fatalf("manual run updated %v, want [old]", got)
+			}
+		})
+	}
+
+	// The daemon's schedule follows a policy change on disk without a restart.
+	origDelay, origPoll := agentAutoSyncStartDelay, agentAutoSyncPollInterval
+	agentAutoSyncStartDelay, agentAutoSyncPollInterval = 20*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { agentAutoSyncStartDelay, agentAutoSyncPollInterval = origDelay, origPoll })
+	ta := newAgentSyncTestApp(t, map[string]string{"old": "v2.5.0"})
+	cfg, err := LoadConfig(ConfigPath(ta.ConfigDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Updates.Policy = update.PolicyNotifyOnly
+	if err := SaveConfig(ConfigPath(ta.ConfigDir), cfg); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	stop := ta.startAgentAutoSync(ctx)
+	time.Sleep(200 * time.Millisecond)
+	stop()
+	cancel()
+	if got := ta.takeCalls(); len(got) != 0 || !ReadAgentSyncState(ta.ConfigDir).LastStartedAt.IsZero() {
+		t.Fatalf("the daemon ran an automatic sync under notify-only: %v", got)
+	}
+}
+
+// An automatic run updates one canary first and the others only once it is
+// back on the new version; a canary that does not come back holds them all,
+// and stays the canary on the next run.
+func TestRunAgentSyncAutoCanaryGatesTheRest(t *testing.T) {
+	setControllerVersion(t, "v2.5.1")
+	ta := newAgentSyncTestApp(t, map[string]string{"a": "v2.5.0", "b": "v2.5.0", "c": "v2.5.0"})
+	ta.stuck["a"] = true // its new agent never comes back
+
+	result, err := ta.RunAgentSync(context.Background(), nil, AgentSyncOptions{Trigger: "daemon", Auto: true})
+	if err != nil {
+		t.Fatalf("RunAgentSync: %v", err)
+	}
+	if got := ta.callsInOrder(); len(got) != 1 || got[0] != "a" {
+		t.Fatalf("updated %v, want only the canary a", got)
+	}
+	if result.Failed != 1 || result.Synced != 0 || len(result.Agents) != 1 || !strings.Contains(result.Agents[0].Error, "canary") {
+		t.Fatalf("result = %+v", result)
+	}
+	state := ReadAgentSyncState(ta.ConfigDir)
+	if state.LastFailed != 1 || state.LastSkipped != 2 || !strings.Contains(state.LastError, "held back") || !strings.Contains(state.LastError, "b, c") {
+		t.Fatalf("state = %+v", state)
+	}
+	if rec, _ := ta.GetServer("a"); rec.Observed.AgentVersion != "v2.5.0" {
+		t.Fatalf("a failed canary is recorded on %q, want its old version", rec.Observed.AgentVersion)
+	}
+
+	// Next run: a is the canary again.
+	if _, err := ta.RunAgentSync(context.Background(), nil, AgentSyncOptions{Trigger: "daemon", Auto: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := ta.callsInOrder(); len(got) != 1 || got[0] != "a" {
+		t.Fatalf("second run updated %v, want only the canary a", got)
+	}
+
+	// Once the canary comes back, the rest follow it.
+	ta.mu.Lock()
+	ta.stuck["a"] = false
+	ta.mu.Unlock()
+	result, err = ta.RunAgentSync(context.Background(), nil, AgentSyncOptions{Trigger: "daemon", Auto: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := ta.callsInOrder()
+	if len(got) != 3 || got[0] != "a" {
+		t.Fatalf("updated %v, want a first and then b and c", got)
+	}
+	if result.Synced != 3 || result.Failed != 0 {
+		t.Fatalf("result = %+v", result)
+	}
+}
+
+// Automatic runs bring agents to the release the channel serves, which is
+// what update.apply installs. An agent already on it is left alone even when
+// the controller is newer (it used to get a no-op update every hour, counted
+// as updated), and a no-op reply counts as up to date.
+func TestRunAgentSyncAutoTargetsTheChannelRelease(t *testing.T) {
+	setControllerVersion(t, "v2.6.0")
+	ta := newAgentSyncTestApp(t, map[string]string{"at-head": "v2.5.1", "older": "v2.5.0"})
+	ta.head = "v2.5.1"
+
+	result, err := ta.RunAgentSync(context.Background(), nil, AgentSyncOptions{Trigger: "daemon", Auto: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ta.takeCalls(); len(got) != 1 || got[0] != "older" {
+		t.Fatalf("updated %v, want only [older]", got)
+	}
+	if result.Synced != 1 || result.Agents[0].WantedVersion != "v2.5.1" {
+		t.Fatalf("result = %+v", result)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := ta.RunAgentSync(context.Background(), nil, AgentSyncOptions{Trigger: "daemon", Auto: true}); err != nil {
+			t.Fatal(err)
+		}
+		if got := ta.takeCalls(); len(got) != 0 {
+			t.Fatalf("run %d re-sent update.apply to %v", i+2, got)
+		}
+	}
+
+	ta.noop["at-head"] = true
+	result, err = ta.RunAgentSync(context.Background(), []string{"at-head"}, AgentSyncOptions{Trigger: "manual"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Synced != 0 || result.AlreadyUpToDate != 1 || !result.Agents[0].AlreadySynced {
+		t.Fatalf("a no-op reply was counted as an update: %+v", result)
+	}
+
+	// Without the manifest the run fails and touches nothing.
+	ta2 := newAgentSyncTestApp(t, map[string]string{"old": "v2.5.0"})
+	ta2.fetchErr = errors.New("offline")
+	if _, err := ta2.RunAgentSync(context.Background(), nil, AgentSyncOptions{Trigger: "daemon", Auto: true}); err == nil || !strings.Contains(err.Error(), "release manifest") {
+		t.Fatalf("err = %v, want a manifest error", err)
+	}
+	if got := ta2.takeCalls(); len(got) != 0 {
+		t.Fatalf("updated %v without a manifest", got)
+	}
+	if state := ReadAgentSyncState(ta2.ConfigDir); !strings.Contains(state.LastError, "offline") {
+		t.Fatalf("state = %+v", state)
+	}
+}
+
+// Every path that sends update.apply waits for another one to the same agent
+// to finish, and a rollout holding the run lock keeps automatic runs out.
+func TestAgentUpdatesOfOneServerNeverOverlap(t *testing.T) {
+	setControllerVersion(t, "v2.5.1")
+	ta := newAgentSyncTestApp(t, map[string]string{"old": "v2.5.0"})
+	release, err := acquireFileRunLock(context.Background(), agentUpdateLockPath(ta.ConfigDir, "old"), false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := ta.GetServer("old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan FleetUpdateAgentResult, 1)
+	go func() { done <- ta.applyAgentUpdate(context.Background(), server) }()
+	time.Sleep(300 * time.Millisecond)
+	if got := ta.takeCalls(); len(got) != 0 {
+		t.Fatalf("update.apply sent while another update of the agent ran: %v", got)
+	}
+	release()
+	if r := <-done; r.Error != "" {
+		t.Fatalf("applyAgentUpdate: %s", r.Error)
+	}
+	if got := ta.takeCalls(); len(got) != 1 {
+		t.Fatalf("calls after the lock was free = %v", got)
+	}
+
+	unlock, err := ta.LockAgentRollout(context.Background(), false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if _, err := ta.RunAgentSync(context.Background(), nil, AgentSyncOptions{Trigger: "daemon", Auto: true}); !errors.Is(err, ErrAgentSyncBusy) {
+		t.Fatalf("err = %v, want ErrAgentSyncBusy while a rollout runs", err)
+	}
+
+	// `fleet update apply` waits for the rollout before it touches the
+	// controller or any agent.
+	server.Observed.AgentVersion = "v2.5.0"
+	if err := ta.SaveServer(server); err != nil {
+		t.Fatal(err)
+	}
+	controllerUpdated := false
+	ta.ControllerUpdater = func(context.Context, update.ApplyOptions) (update.ApplyResult, error) {
+		controllerUpdated = true
+		return update.ApplyResult{Channel: "stable", Version: "v2.5.1"}, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if _, err := ta.ApplyFleetUpdate(ctx, nil, false, false); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("ApplyFleetUpdate during a rollout: err = %v, want it to wait", err)
+	}
+	if got := ta.takeCalls(); len(got) != 0 || controllerUpdated {
+		t.Fatalf("update apply did not wait for the rollout: agents %v, controller %t", got, controllerUpdated)
+	}
+
+	// Outside the daemon, an agent that connects out of date during a
+	// rollout (such as its own canary probe) is left to that rollout: the
+	// connect path must not send a second update.apply.
+	if !ta.queueConnectedAgentSync("old", "v2.5.0") {
+		t.Fatal("the connect path may start its own update during a rollout")
+	}
+	unlock()
+	if ta.queueConnectedAgentSync("old", "v2.5.0") {
+		t.Fatal("claimed an agent outside the daemon with no rollout running")
+	}
+}
+
+// An unreachable canary (the request never reached it) says nothing about
+// the release: it is reported failed and the next server becomes the canary,
+// instead of holding the whole fleet every hour.
+func TestRunAgentSyncAutoSkipsAnUnreachableCanary(t *testing.T) {
+	setControllerVersion(t, "v2.5.1")
+	ta := newAgentSyncTestApp(t, map[string]string{"a": "v2.5.0", "b": "v2.5.0", "c": "v2.5.0"})
+	stub := ta.ReverseRPCContext
+	ta.ReverseRPCContext = func(ctx context.Context, server string, env proto.Envelope) (proto.Envelope, error) {
+		if server == "a" {
+			return proto.Envelope{}, transport.NotSent(errors.New("reverse agent a is not connected"))
+		}
+		return stub(ctx, server, env)
+	}
+	result, err := ta.RunAgentSync(context.Background(), nil, AgentSyncOptions{Trigger: "daemon", Auto: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ta.callsInOrder(); len(got) != 2 || got[0] != "b" {
+		t.Fatalf("updated %v, want b as the canary and then c", got)
+	}
+	if result.Failed != 1 || result.Synced != 2 {
+		t.Fatalf("result = %+v", result)
+	}
+	if state := ReadAgentSyncState(ta.ConfigDir); state.LastSkipped != 0 || strings.Contains(state.LastError, "held back") {
+		t.Fatalf("state = %+v", state)
+	}
+}
+
+// A manual sync in which servers failed returns the result with a partial
+// failure (exit 3, or 1 when nothing succeeded); an automatic run reports
+// failures only in its result.
+func TestRunAgentSyncReportsPartialFailure(t *testing.T) {
+	setControllerVersion(t, "v2.5.1")
+	ta := newAgentSyncTestApp(t, map[string]string{"old": "v2.5.0", "bad": "v2.5.0"})
+	stub := ta.ReverseRPCContext
+	ta.ReverseRPCContext = func(ctx context.Context, server string, env proto.Envelope) (proto.Envelope, error) {
+		if server == "bad" {
+			return proto.Envelope{Error: &proto.Error{Code: "download_failed", Message: "network timeout"}}, nil
+		}
+		return stub(ctx, server, env)
+	}
+	result, err := ta.RunAgentSync(context.Background(), nil, AgentSyncOptions{Trigger: "manual"})
+	var partial *PartialFailureError
+	if !errors.As(err, &partial) || partial.ExitCode() != 3 || len(partial.Failed) != 1 || partial.Failed[0] != "bad" {
+		t.Fatalf("err = %v, want a partial failure of bad", err)
+	}
+	if result.Synced != 1 || result.Failed != 1 || len(result.Agents) != 2 {
+		t.Fatalf("result = %+v", result)
+	}
+	if state := ReadAgentSyncState(ta.ConfigDir); state.LastError != "" || state.LastFailed != 1 {
+		t.Fatalf("state = %+v", state)
+	}
+	if _, err := ta.RunAgentSync(context.Background(), []string{"bad"}, AgentSyncOptions{Trigger: "manual"}); !errors.As(err, &partial) || partial.ExitCode() != 1 {
+		t.Fatalf("all failed: err = %v, want exit 1", err)
+	}
+	if result, err := ta.RunAgentSync(context.Background(), []string{"bad"}, AgentSyncOptions{Trigger: "daemon", Auto: true}); err != nil || result.Failed != 1 {
+		t.Fatalf("automatic run: %+v, %v", result, err)
+	}
+}
+
+// A server record that cannot be read is reported as a failed server by every
+// fleet-wide rollout, instead of being skipped without a word.
+func TestRolloutsReportUnreadableServerRecords(t *testing.T) {
+	setControllerVersion(t, "v2.5.1")
+	ta := newAgentSyncTestApp(t, map[string]string{"old": "v2.5.0"})
+	if err := os.WriteFile(filepath.Join(ta.ConfigDir, "servers", "broken.toml"), []byte("name = = \"x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hasBroken := func(results []SyncAgentResult) bool {
+		for _, r := range results {
+			if r.Server == "broken" && r.Error != "" {
+				return true
+			}
+		}
+		return false
+	}
+
+	result, err := ta.SyncAgent(context.Background(), nil, nil)
+	if err != nil || result.Failed != 1 || result.Synced != 1 || !hasBroken(result.Agents) {
+		t.Fatalf("SyncAgent: %+v, %v", result, err)
+	}
+	result, err = ta.RunAgentSync(context.Background(), nil, AgentSyncOptions{Trigger: "daemon", Auto: true})
+	if err != nil || result.Failed != 1 || !hasBroken(result.Agents) {
+		t.Fatalf("automatic run: %+v, %v", result, err)
+	}
+	if state := ReadAgentSyncState(ta.ConfigDir); len(state.LastFailedNames) != 1 || state.LastFailedNames[0] != "broken" {
+		t.Fatalf("state = %+v", state)
+	}
+
+	ta.ControllerUpdater = func(context.Context, update.ApplyOptions) (update.ApplyResult, error) {
+		return update.ApplyResult{Channel: "stable", Version: "v2.5.1"}, nil
+	}
+	fleet, err := ta.ApplyFleetUpdate(context.Background(), nil, false, false)
+	var partial *PartialFailureError
+	if !errors.As(err, &partial) || len(partial.Failed) != 1 || partial.Failed[0] != "broken" || fleet.Failed != 1 || fleet.Attempted != 2 {
+		t.Fatalf("ApplyFleetUpdate: %+v, %v", fleet, err)
 	}
 }
