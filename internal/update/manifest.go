@@ -41,9 +41,13 @@ type ChannelInfo struct {
 }
 
 type BinaryInfo struct {
-	URL         string `json:"url"`
-	SHA256      string `json:"sha256"`
-	Signature   string `json:"signature_url"`
+	URL       string `json:"url"`
+	SHA256    string `json:"sha256"`
+	Signature string `json:"signature_url"`
+	// PQSignature is the URL of the archive's ML-DSA-87 signature
+	// (<url>.mldsa87.sig when empty). Clients that embed an ML-DSA-87 key
+	// require it.
+	PQSignature string `json:"mldsa87_signature_url,omitempty"`
 	Size        int64  `json:"size"`
 	DisplayName string `json:"display_name,omitempty"`
 }
@@ -64,7 +68,10 @@ type Manifest struct {
 
 // The manifest is published with detached signatures next to it:
 // <manifest URL>.minisig, a minisign signature by a trusted release key whose
-// trusted comment is exactly manifestTrustedComment.
+// trusted comment is exactly manifestTrustedComment, and
+// <manifest URL>.mldsa87.sig, an ML-DSA-87 signature (see pq_signature.go)
+// for purpose PurposeReleaseManifest and name ManifestSignedName, which a
+// client requires when it embeds an ML-DSA-87 key.
 const (
 	manifestTrustedComment   = "cenvero-fleet manifest"
 	manifestMinisignSuffix   = ".minisig"
@@ -164,7 +171,14 @@ func verifyFetchedManifest(ctx context.Context, manifestURL *url.URL, body []byt
 		if err != nil {
 			return Manifest{}, fmt.Errorf("download manifest signature: %w", err)
 		}
-		return verifyManifestDocument(body, minisig, check.trust, check.now(), true)
+		var pqSig []byte
+		if check.trust.requiresPQ() {
+			pqSig, err = check.fetchSignature(ctx, siblingURL(manifestURL, PQSignatureSuffix))
+			if err != nil {
+				return Manifest{}, fmt.Errorf("download manifest ML-DSA-87 signature: %w", err)
+			}
+		}
+		return verifyManifestDocument(body, minisig, pqSig, check.trust, check.now(), true)
 	}()
 	if err == nil {
 		return manifestResult{manifest: manifest, verified: true}, nil
@@ -182,10 +196,23 @@ func verifyFetchedManifest(ctx context.Context, manifestURL *url.URL, body []byt
 	}, nil
 }
 
-// verifyManifestDocument checks the minisign signature over the exact
-// manifest bytes and, when checkExpiry is set, its validity window at now,
-// and returns the decoded manifest.
-func verifyManifestDocument(body, minisig []byte, trust trustSet, now time.Time, checkExpiry bool) (Manifest, error) {
+// VerifyManifest verifies a release manifest with the keys built into this
+// binary: the minisign signature, the ML-DSA-87 signature when an ML-DSA-87
+// key is built in, the signed freshness fields and, when checkExpiry is set,
+// that now is inside the validity window. It returns the decoded manifest.
+func VerifyManifest(body, minisig, pqSig []byte, now time.Time, checkExpiry bool) (Manifest, error) {
+	return verifyManifestDocument(body, minisig, pqSig, defaultTrustSet(), now, checkExpiry)
+}
+
+// verifyManifestDocument checks the signatures over the exact manifest bytes
+// (ML-DSA-87 only when trust requires it) and, when checkExpiry is set, its
+// validity window at now, and returns the decoded manifest.
+func verifyManifestDocument(body, minisig, pqSig []byte, trust trustSet, now time.Time, checkExpiry bool) (Manifest, error) {
+	if trust.requiresPQ() {
+		if err := VerifyPQ(trust.mldsa87, PurposeReleaseManifest, ManifestSignedName, body, pqSig); err != nil {
+			return Manifest{}, fmt.Errorf("manifest ML-DSA-87 signature: %w", err)
+		}
+	}
 	if err := verifyMinisignAny(trust.minisign, body, minisig); err != nil {
 		return Manifest{}, fmt.Errorf("manifest minisign signature: %w", err)
 	}

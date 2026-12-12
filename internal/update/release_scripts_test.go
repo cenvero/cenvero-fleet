@@ -4,7 +4,9 @@
 package update
 
 import (
+	"crypto/mldsa"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -14,15 +16,88 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"aead.dev/minisign"
 )
 
-// Tests for scripts/update-manifest.sh and scripts/validate-release-manifest.sh.
-// They run against a fixture tree (FLEET_ROOT_DIR) with real minisign keys
-// generated here; nothing is downloaded and no release key is involved.
+// Tests for scripts/update-manifest.sh, scripts/validate-release-manifest.sh
+// and scripts/validate-release-env.sh. They run against a fixture tree
+// (FLEET_ROOT_DIR) with real minisign and ML-DSA-87 keys generated here;
+// nothing is downloaded and no release key is involved. tools/releasesign is
+// built twice: once trusting the test ML-DSA-87 key (through the test-only
+// -ldflags hook) and once exactly as the release workflow builds it.
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if releaseToolDir != "" {
+		_ = os.RemoveAll(releaseToolDir)
+	}
+	os.Exit(code)
+}
+
+var (
+	releaseToolOnce sync.Once
+	releaseToolDir  string
+	releaseTools    struct {
+		trusted, plain string
+		pqKey          *mldsa.PrivateKey
+		pqTrusted      TrustedKey
+		pqKeyFile      string
+		err            error
+	}
+)
+
+// releaseSignTools builds tools/releasesign (trusting a fresh test ML-DSA-87
+// key, and plain) and writes that key in the tool's private key format.
+func releaseSignTools(t *testing.T) {
+	t.Helper()
+	releaseToolOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "releasesign-test-")
+		if err != nil {
+			releaseTools.err = err
+			return
+		}
+		releaseToolDir = dir
+		key, err := mldsa.GenerateKey(mldsa.MLDSA87())
+		if err != nil {
+			releaseTools.err = err
+			return
+		}
+		public := key.PublicKey().Bytes()
+		id := MLDSA87KeyID(public)
+		releaseTools.pqKey = key
+		releaseTools.pqTrusted = TrustedKey{ID: id, Algorithm: AlgorithmMLDSA87, Status: KeyStatusCurrent, PublicKey: base64.StdEncoding.EncodeToString(public)}
+		releaseTools.pqKeyFile = filepath.Join(dir, "mldsa87.key")
+		keyText := "cenvero-fleet-mldsa87-private-key v1\nkey-id: " + id + "\nseed: " + base64.StdEncoding.EncodeToString(key.Bytes()) + "\n"
+		if err := os.WriteFile(releaseTools.pqKeyFile, []byte(keyText), 0o600); err != nil {
+			releaseTools.err = err
+			return
+		}
+		build := func(out string, ldflags ...string) error {
+			args := append([]string{"build"}, ldflags...)
+			args = append(args, "-o", out, "./tools/releasesign")
+			cmd := exec.Command("go", args...) // #nosec G204 -- builds this repository's release tool
+			cmd.Dir = filepath.Join("..", "..")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				return fmt.Errorf("go build releasesign: %v\n%s", err, out)
+			}
+			return nil
+		}
+		releaseTools.trusted = filepath.Join(dir, "releasesign-trusted")
+		releaseTools.plain = filepath.Join(dir, "releasesign-plain")
+		if err := build(releaseTools.trusted, "-ldflags", "-X main.extraTrustedMLDSA87="+releaseTools.pqTrusted.PublicKey); err != nil {
+			releaseTools.err = err
+			return
+		}
+		releaseTools.err = build(releaseTools.plain)
+	})
+	if releaseTools.err != nil {
+		t.Fatalf("prepare tools/releasesign: %v", releaseTools.err)
+	}
+}
 
 // releaseScriptTools returns a bash 4 or later and the PATH to run the
 // release scripts with (that bash first, plus jq and minisign). It skips the
@@ -63,6 +138,11 @@ type releaseFixture struct {
 	keyFile string
 }
 
+// trust is what a client built with this fixture's keys trusts.
+func (f releaseFixture) trust() trustSet {
+	return trustSet{minisign: []string{f.key.public}, mldsa87: []TrustedKey{releaseTools.pqTrusted}}
+}
+
 const fixtureRepository = "cenvero/fleet"
 
 var fixtureNow = time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
@@ -70,6 +150,7 @@ var fixtureNow = time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 func newReleaseFixture(t *testing.T, currentStable string) releaseFixture {
 	t.Helper()
 	bash, path := releaseScriptTools(t)
+	releaseSignTools(t)
 	root := t.TempDir()
 	for _, dir := range []string{"public", "internal/update", "dist"} {
 		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
@@ -96,7 +177,9 @@ func newReleaseFixture(t *testing.T, currentStable string) releaseFixture {
 }
 
 // writeArtifacts writes the 14-archive release matrix of version into dist,
-// each with a minisign signature by signer (nil: an unverifiable fake).
+// each with a minisign signature by signer and an ML-DSA-87 signature by the
+// test key (signer nil: an unverifiable fake minisign signature and no
+// ML-DSA-87 signature).
 func (f releaseFixture) writeArtifacts(t *testing.T, version string, signer *minisign.PrivateKey) {
 	t.Helper()
 	var artifacts []map[string]any
@@ -126,6 +209,15 @@ func (f releaseFixture) writeArtifacts(t *testing.T, version string, signer *min
 			if err := os.WriteFile(path+".minisig", signature, 0o644); err != nil {
 				t.Fatal(err)
 			}
+			if signer != nil {
+				pqSig, err := SignPQ(releaseTools.pqKey, PurposeReleaseArchive, name, content)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path+PQSignatureSuffix, pqSig, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
 			sum := sha256.Sum256(content)
 			artifacts = append(artifacts, map[string]any{
 				"name": name, "path": path, "goos": goos, "goarch": goarch, "goarm": goarm, "type": kind,
@@ -151,6 +243,7 @@ func (f releaseFixture) run(t *testing.T, script string, env map[string]string, 
 		"FLEET_ROOT_DIR=" + f.root,
 		"FLEET_DIST_DIR=" + filepath.Join(f.root, "dist"),
 		"FLEET_MANIFEST_NOW=" + strconv.FormatInt(fixtureNow.Unix(), 10),
+		"FLEET_RELEASESIGN=" + releaseTools.trusted,
 	}
 	for k, v := range env {
 		cmd.Env = append(cmd.Env, k+"="+v)
@@ -168,20 +261,30 @@ func (f releaseFixture) releaseEnv(version, channel string) map[string]string {
 		"FLEET_REPOSITORY":                 fixtureRepository,
 		"FLEET_MANIFEST_MINISIGN_KEY_FILE": f.keyFile,
 		"MINISIGN_PASSWORD":                "test-password",
+		"FLEET_MANIFEST_MLDSA87_KEY_FILE":  releaseTools.pqKeyFile,
 	}
 }
 
-func (f releaseFixture) readManifest(t *testing.T) ([]byte, []byte) {
+func (f releaseFixture) resignEnv(now time.Time) map[string]string {
+	return map[string]string{
+		"FLEET_MANIFEST_MINISIGN_KEY_FILE": f.keyFile,
+		"MINISIGN_PASSWORD":                "test-password",
+		"FLEET_MANIFEST_MLDSA87_KEY_FILE":  releaseTools.pqKeyFile,
+		"FLEET_MANIFEST_NOW":               strconv.FormatInt(now.Unix(), 10),
+	}
+}
+
+func (f releaseFixture) readManifest(t *testing.T) ([]byte, []byte, []byte) {
 	t.Helper()
-	body, err := os.ReadFile(filepath.Join(f.root, "public/manifest.json"))
-	if err != nil {
-		t.Fatal(err)
+	var files [3][]byte
+	for i, name := range []string{"manifest.json", "manifest.json.minisig", "manifest.json" + PQSignatureSuffix} {
+		data, err := os.ReadFile(filepath.Join(f.root, "public", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[i] = data
 	}
-	sig, err := os.ReadFile(filepath.Join(f.root, "public/manifest.json.minisig"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return body, sig
+	return files[0], files[1], files[2]
 }
 
 // D11 + FND-0363: update-manifest.sh stamps a validity window and sequence
@@ -194,8 +297,8 @@ func TestUpdateManifestSignsAndValidatorVerifies(t *testing.T) {
 	if out, err := f.run(t, "update-manifest.sh", f.releaseEnv("v1.2.3", "stable")); err != nil {
 		t.Fatalf("update-manifest.sh: %v\n%s", err, out)
 	}
-	body, sig := f.readManifest(t)
-	manifest, err := verifyManifestDocument(body, sig, trustSet{minisign: []string{f.key.public}}, fixtureNow, true)
+	body, sig, pqSig := f.readManifest(t)
+	manifest, err := verifyManifestDocument(body, sig, pqSig, f.trust(), fixtureNow, true)
 	if err != nil {
 		t.Fatalf("client rejects the generated manifest: %v", err)
 	}
@@ -215,13 +318,12 @@ func TestUpdateManifestSignsAndValidatorVerifies(t *testing.T) {
 	}
 
 	// Re-sign: only the validity window and sequence change.
-	resign := map[string]string{"FLEET_MANIFEST_MINISIGN_KEY_FILE": f.keyFile, "MINISIGN_PASSWORD": "test-password",
-		"FLEET_MANIFEST_NOW": strconv.FormatInt(fixtureNow.Add(7*24*time.Hour).Unix(), 10)}
+	resign := f.resignEnv(fixtureNow.Add(7 * 24 * time.Hour))
 	if out, err := f.run(t, "update-manifest.sh", resign, "--resign"); err != nil {
 		t.Fatalf("update-manifest.sh --resign: %v\n%s", err, out)
 	}
-	resignedBody, resignedSig := f.readManifest(t)
-	resigned, err := verifyManifestDocument(resignedBody, resignedSig, trustSet{minisign: []string{f.key.public}}, fixtureNow.Add(7*24*time.Hour), true)
+	resignedBody, resignedSig, resignedPQ := f.readManifest(t)
+	resigned, err := verifyManifestDocument(resignedBody, resignedSig, resignedPQ, f.trust(), fixtureNow.Add(7*24*time.Hour), true)
 	if err != nil || resigned.Sequence != 2 || resigned.Channels["stable"].Version != "v1.2.3" {
 		t.Fatalf("re-signed manifest: %+v %v", resigned, err)
 	}
@@ -323,5 +425,82 @@ func TestReleaseScriptsFailClosed(t *testing.T) {
 	}
 	if out, err := f.run(t, "validate-release-manifest.sh", nil, "--manifest-only"); err == nil {
 		t.Fatalf("validator accepted an unsigned manifest:\n%s", out)
+	}
+}
+
+// Hybrid release signing: every archive and the manifest need a valid
+// ML-DSA-87 signature by a built-in key besides the minisign one; the release
+// environment check refuses a build with no built-in ML-DSA-87 key.
+func TestReleaseScriptsRequireMLDSA87(t *testing.T) {
+	t.Parallel()
+	f := newReleaseFixture(t, "v1.0.0")
+	f.writeArtifacts(t, "v1.2.3", &f.key.private)
+
+	missing := filepath.Join(f.root, "dist", "fleet-agent_1.2.3_windows_arm64.zip"+PQSignatureSuffix)
+	saved, err := os.ReadFile(missing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(missing); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := f.run(t, "update-manifest.sh", f.releaseEnv("v1.2.3", "stable")); err == nil || !strings.Contains(out, "ML-DSA-87 signature missing") {
+		t.Fatalf("update-manifest accepted an archive without its ML-DSA-87 signature: %v\n%s", err, out)
+	}
+	if err := os.WriteFile(missing, saved, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	env := f.releaseEnv("v1.2.3", "stable")
+	delete(env, "FLEET_MANIFEST_MLDSA87_KEY_FILE")
+	if out, err := f.run(t, "update-manifest.sh", env); err == nil || !strings.Contains(out, "FLEET_MANIFEST_MLDSA87_KEY_FILE is required") {
+		t.Fatalf("update-manifest ran without the ML-DSA-87 key: %v\n%s", err, out)
+	}
+	env = f.releaseEnv("v1.2.3", "stable")
+	env["FLEET_RELEASESIGN"] = releaseTools.plain
+	if out, err := f.run(t, "update-manifest.sh", env); err == nil || !strings.Contains(out, "does not verify with a built-in key") {
+		t.Fatalf("update-manifest trusted a key that is not built in: %v\n%s", err, out)
+	}
+
+	if out, err := f.run(t, "update-manifest.sh", f.releaseEnv("v1.2.3", "stable")); err != nil {
+		t.Fatalf("update-manifest.sh: %v\n%s", err, out)
+	}
+	var manifest Manifest
+	body, _, _ := f.readManifest(t)
+	if err := json.Unmarshal(body, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	entry := manifest.AgentBinaries["v1.2.3"]["linux-armv7"]
+	if entry.PQSignature != entry.URL+PQSignatureSuffix {
+		t.Fatalf("manifest entry has no ML-DSA-87 signature URL: %+v", entry)
+	}
+	if err := os.Remove(filepath.Join(f.root, "public", "manifest.json"+PQSignatureSuffix)); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := f.run(t, "validate-release-manifest.sh", nil, "--manifest-only"); err == nil || !strings.Contains(out, "ML-DSA-87 signature missing") {
+		t.Fatalf("validator accepted a manifest without its ML-DSA-87 signature: %v\n%s", err, out)
+	}
+
+	keyText, err := os.ReadFile(releaseTools.pqKeyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseEnv := map[string]string{
+		"MINISIGN_SECRET_KEY":        base64.StdEncoding.EncodeToString([]byte("test-secret")),
+		"MINISIGN_PASSWORD":          "test",
+		"MINISIGN_PUBLIC_KEY":        f.key.public,
+		"RELEASE_MLDSA87_SECRET_KEY": string(keyText),
+	}
+	if out, err := f.run(t, "validate-release-env.sh", releaseEnv); err != nil {
+		t.Fatalf("validate-release-env.sh with a built-in key: %v\n%s", err, out)
+	}
+	releaseEnv["FLEET_RELEASESIGN"] = releaseTools.plain
+	if out, err := f.run(t, "validate-release-env.sh", releaseEnv); err == nil || !strings.Contains(out, "no ML-DSA-87 public key is built in") {
+		t.Fatalf("validate-release-env.sh passed with no built-in ML-DSA-87 key: %v\n%s", err, out)
+	}
+	delete(releaseEnv, "FLEET_RELEASESIGN")
+	delete(releaseEnv, "RELEASE_MLDSA87_SECRET_KEY")
+	if out, err := f.run(t, "validate-release-env.sh", releaseEnv); err == nil || !strings.Contains(out, "RELEASE_MLDSA87_SECRET_KEY is required") {
+		t.Fatalf("validate-release-env.sh passed without the ML-DSA-87 secret: %v\n%s", err, out)
 	}
 }

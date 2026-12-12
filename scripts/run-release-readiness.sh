@@ -54,6 +54,17 @@ else
   pass "minisign public key is synced into installer and updater assets"
 fi
 
+# A release needs a post-quantum (ML-DSA-87) public key built into the
+# updater; without one validate-release-env.sh refuses the release build, so
+# readiness fails too.
+pq_ready=1
+if go run ./tools/releasesign trusted-keys -require >/dev/null 2>&1; then
+  pass "an ML-DSA-87 release public key is built into internal/update"
+else
+  printf '  [fail] %s\n' "no ML-DSA-87 release public key is built in: run 'go run ./tools/releasesign keygen -out <file outside the repo>' and paste the printed line into trustedMLDSA87Keys in internal/update/signing_key.go"
+  pq_ready=0
+fi
+
 if [[ -z "${MINISIGN_SECRET_KEY:-}" || -z "${MINISIGN_PASSWORD:-}" || -z "${MINISIGN_PUBLIC_KEY:-}" ]]; then
   todo "load the MINISIGN_* values for a live release shell and configure them in GitHub"
 else
@@ -70,7 +81,14 @@ cat <<'EOF'
 
 Next live release steps:
   1. Sync the real minisign public key into the repo assets if placeholders remain.
-  2. Configure the MINISIGN_* values and release environment in GitHub.
-  3. Configure the real GitHub remote if it is not set.
-  4. Push a real version tag and verify Releases, manifest, Pages, installer, and updater end to end.
+  2. Embed the ML-DSA-87 release public key (tools/releasesign keygen) if none is built in.
+  3. Configure the MINISIGN_* values and RELEASE_MLDSA87_SECRET_KEY in the GitHub release environment.
+  4. Configure the real GitHub remote if it is not set.
+  5. Push a real version tag and verify Releases, manifest, Pages, installer, and updater end to end.
 EOF
+
+if [[ "${pq_ready}" -ne 1 ]]; then
+  echo
+  echo "NOT READY: no ML-DSA-87 release public key is built in" >&2
+  exit 1
+fi

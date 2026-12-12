@@ -6,23 +6,31 @@
 #                                 window and nothing else changed (scheduled job)
 #
 # Every run stamps issued_at/expires_at (FLEET_MANIFEST_LIFETIME_DAYS, default
-# 30) and increments sequence, then signs the manifest with the minisign
-# release key: public/manifest.json.minisig, trusted comment
-# "cenvero-fleet manifest". Clients refuse an unsigned or expired manifest and
-# one older than a manifest they already accepted.
+# 30) and increments sequence, then signs the manifest twice (hybrid):
+#   public/manifest.json.minisig      minisign release key, trusted comment
+#                                     "cenvero-fleet manifest"
+#   public/manifest.json.mldsa87.sig  ML-DSA-87 release key (tools/releasesign,
+#                                     purpose release-manifest)
+# Clients refuse an unsigned or expired manifest and one older than a manifest
+# they already accepted. Every release archive must carry both signatures too;
+# both are verified here and the manifest entry records both URLs.
 #
 # Signing inputs (required):
 #   FLEET_MANIFEST_MINISIGN_KEY_FILE  minisign secret key file, mode 0600 or 0400
 #   MINISIGN_PASSWORD                 its password (passed on stdin; may be empty
 #                                     for an unencrypted key)
-# The signature is checked against the committed internal/update/signing.pub
-# before anything is replaced.
+#   FLEET_MANIFEST_MLDSA87_KEY_FILE   ML-DSA-87 private key file, mode 0600 or 0400
+#   FLEET_RELEASESIGN                 optional: a built tools/releasesign
+#                                     (otherwise built here with go)
+# Signatures are checked against the committed internal/update/signing.pub and
+# the ML-DSA-87 keys built into internal/update before anything is replaced.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="${FLEET_ROOT_DIR:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
 MANIFEST_PATH="${ROOT_DIR}/public/manifest.json"
 MINISIG_PATH="${MANIFEST_PATH}.minisig"
+PQSIG_PATH="${MANIFEST_PATH}.mldsa87.sig"
 PUBLIC_KEY_FILE="${ROOT_DIR}/internal/update/signing.pub"
 DIST_DIR="${FLEET_DIST_DIR:-${ROOT_DIR}/dist}"
 ARTIFACTS_PATH="${DIST_DIR}/artifacts.json"
@@ -52,9 +60,23 @@ key_file="${FLEET_MANIFEST_MINISIGN_KEY_FILE:-}"
 [ -f "${key_file}" ] || { echo "manifest signing key not found" >&2; exit 1; }
 key_mode="$(stat -c '%a' "${key_file}" 2>/dev/null || stat -f '%Lp' "${key_file}")"
 [[ "${key_mode}" == 600 || "${key_mode}" == 400 ]] || { echo "refusing manifest signing key with mode ${key_mode}; require 0600 or 0400" >&2; exit 1; }
+pq_key_file="${FLEET_MANIFEST_MLDSA87_KEY_FILE:-}"
+[ -n "${pq_key_file}" ] || { echo "FLEET_MANIFEST_MLDSA87_KEY_FILE is required: the manifest is always signed with ML-DSA-87 too" >&2; exit 1; }
+[ -f "${pq_key_file}" ] || { echo "ML-DSA-87 manifest signing key not found" >&2; exit 1; }
+pq_key_mode="$(stat -c '%a' "${pq_key_file}" 2>/dev/null || stat -f '%Lp' "${pq_key_file}")"
+[[ "${pq_key_mode}" == 600 || "${pq_key_mode}" == 400 ]] || { echo "refusing ML-DSA-87 signing key with mode ${pq_key_mode}; require 0600 or 0400" >&2; exit 1; }
 
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT INT TERM
+
+# The ML-DSA-87 signer and verifier (tools/releasesign, never shipped).
+releasesign="${FLEET_RELEASESIGN:-}"
+if [ -z "${releasesign}" ]; then
+  command -v go >/dev/null 2>&1 || { echo "go is required to build tools/releasesign (or set FLEET_RELEASESIGN)" >&2; exit 1; }
+  (cd "${SCRIPT_DIR}/.." && go build -o "${work}/releasesign" ./tools/releasesign) || { echo "could not build tools/releasesign" >&2; exit 1; }
+  releasesign="${work}/releasesign"
+fi
+[ -x "${releasesign}" ] || { echo "releasesign is not executable: ${releasesign}" >&2; exit 1; }
 
 # semver_cmp A B prints -1, 0 or 1 (SemVer 2.0 precedence, build metadata ignored).
 semver_cmp() {
@@ -86,6 +108,11 @@ verify_manifest_signature() {
   [ "$(sed -n '3s/^trusted comment: //p' "$2")" = "${MANIFEST_COMMENT}" ]
 }
 
+# verify_manifest_pq MANIFEST SIGNATURE: ML-DSA-87 signature by a built-in key.
+verify_manifest_pq() {
+  "${releasesign}" verify -purpose release-manifest -name manifest.json -sig "$2" "$1" >/dev/null
+}
+
 if [ "${mode}" = resign ]; then
   # Re-signing must never launder a manifest nobody signed: the current one
   # must carry a valid signature by the committed key (its expiry may have
@@ -93,6 +120,9 @@ if [ "${mode}" = resign ]; then
   [ -s "${MINISIG_PATH}" ] || { echo "no signed manifest to re-sign: ${MINISIG_PATH} is missing (publish a release first)" >&2; exit 1; }
   verify_manifest_signature "${MANIFEST_PATH}" "${MINISIG_PATH}" || {
     echo "refusing to re-sign: the current manifest's signature does not verify with the committed key" >&2; exit 1; }
+  [ -s "${PQSIG_PATH}" ] || { echo "no ML-DSA-87 manifest signature to check: ${PQSIG_PATH} is missing" >&2; exit 1; }
+  verify_manifest_pq "${MANIFEST_PATH}" "${PQSIG_PATH}" || {
+    echo "refusing to re-sign: the current manifest's ML-DSA-87 signature does not verify with a built-in key" >&2; exit 1; }
   cp "${MANIFEST_PATH}" "${work}/base.json"
   summary="re-signed ${MANIFEST_PATH}"
 else
@@ -168,11 +198,15 @@ else
     trusted="$(sed -n '3s/^trusted comment: //p' "${signature_path}")"
     expected_trusted="cenvero-fleet ${binary} ${FLEET_VERSION} ${target}"
     [ "${trusted}" = "${expected_trusted}" ] || { echo "signature trusted comment mismatch for ${name}" >&2; exit 1; }
+    pq_signature_path="${artifact_path}.mldsa87.sig"
+    [ -s "${pq_signature_path}" ] || { echo "mandatory ML-DSA-87 signature missing for ${name}" >&2; exit 1; }
+    "${releasesign}" verify -purpose release-archive -name "${name}" -sig "${pq_signature_path}" "${artifact_path}" >/dev/null || {
+      echo "ML-DSA-87 signature of ${name} does not verify with a built-in key" >&2; exit 1; }
 
     size="$(wc -c <"${artifact_path}" | tr -d '[:space:]')"
     url="https://github.com/${FLEET_REPOSITORY}/releases/download/${FLEET_VERSION}/${name}"
-    info="$(jq -cn --arg url "${url}" --arg sha256 "${sha256}" --arg signature_url "${url}.minisig" --argjson size "${size}" \
-      '{url:$url,sha256:$sha256,signature_url:$signature_url,size:$size}')"
+    info="$(jq -cn --arg url "${url}" --arg sha256 "${sha256}" --arg signature_url "${url}.minisig" --arg pq_signature_url "${url}.mldsa87.sig" --argjson size "${size}" \
+      '{url:$url,sha256:$sha256,signature_url:$signature_url,mldsa87_signature_url:$pq_signature_url,size:$size}')"
     if [ "${binary}" = fleet ]; then
       fleet_entries="$(jq -cn --argjson c "${fleet_entries}" --arg t "${target}" --argjson i "${info}" '$c+{($t):$i}')"
     else
@@ -217,9 +251,15 @@ printf '%s' "${MINISIGN_PASSWORD:-}" | minisign -S -s "${key_file}" -m "${work}/
   echo "minisign could not sign the manifest (wrong key or password?)" >&2; exit 1; }
 verify_manifest_signature "${work}/manifest.json" "${work}/manifest.json.minisig" || {
   echo "the new manifest signature does not verify with the committed key ${PUBLIC_KEY_FILE}" >&2; exit 1; }
+"${releasesign}" sign -key-file "${pq_key_file}" -purpose release-manifest -name manifest.json \
+  -out "${work}/manifest.json.mldsa87.sig" "${work}/manifest.json" >/dev/null || {
+  echo "releasesign could not sign the manifest with ML-DSA-87" >&2; exit 1; }
+verify_manifest_pq "${work}/manifest.json" "${work}/manifest.json.mldsa87.sig" || {
+  echo "the new ML-DSA-87 manifest signature does not verify with a built-in key" >&2; exit 1; }
 
-# The release job commits both files together; both are public.
-chmod 0644 "${work}/manifest.json" "${work}/manifest.json.minisig"
+# The release job commits the three files together; all are public.
+chmod 0644 "${work}/manifest.json" "${work}/manifest.json.minisig" "${work}/manifest.json.mldsa87.sig"
 mv "${work}/manifest.json.minisig" "${MINISIG_PATH}"
+mv "${work}/manifest.json.mldsa87.sig" "${PQSIG_PATH}"
 mv "${work}/manifest.json" "${MANIFEST_PATH}"
 echo "${summary}; sequence $(jq -r .sequence "${MANIFEST_PATH}"), expires $(jq -r .expires_at "${MANIFEST_PATH}")"

@@ -62,13 +62,29 @@ signs:
       - "${artifact}"
       - "${signature}"
       - "{{ .Env.MINISIGN_KEY_FILE }}"
-  # NOTE: checksums.txt is deliberately NOT signed here. sign-release-artifact.sh
-  # only accepts `<product>_<version>_<os>_<arch>.(tar.gz|zip)` because it derives
-  # the minisign trusted comment from those fields, so pointing it at
-  # checksums.txt fails the release with "unrecognized release name". Signing the
-  # manifest needs the signer to take an explicit version argument first; until
-  # then per-archive .minisig files remain the integrity mechanism the installers
-  # actually verify.
+  # Post-quantum half of the hybrid release signature: every archive also gets
+  # an ML-DSA-87 signature, <archive>.mldsa87.sig, bound to the archive's name
+  # (product, version, OS, arch) and SHA-256. release.yml builds
+  # tools/releasesign to .release/releasesign and writes the private key file
+  # MLDSA87_KEY_FILE (mode 0600); only the key's PATH is passed here, never the
+  # key. Old clients only fetch .minisig and are unaffected.
+  - id: mldsa87-archive-signatures
+    artifacts: archive
+    cmd: ./.release/releasesign
+    signature: "${artifact}.mldsa87.sig"
+    args:
+      - "sign"
+      - "-key-file"
+      - "{{ .Env.MLDSA87_KEY_FILE }}"
+      - "-purpose"
+      - "release-archive"
+      - "-out"
+      - "${signature}"
+      - "${artifact}"
+  # checksums.txt is deliberately not signed here: the per-archive signatures
+  # are what installers and updaters verify. The release manifest is signed
+  # (minisign and ML-DSA-87, with an expiry) by scripts/update-manifest.sh in
+  # release.yml's update-manifest and resign-manifest jobs.
 
 # Homebrew: we publish a FORMULA, not a Cask, and that is deliberate.
 #

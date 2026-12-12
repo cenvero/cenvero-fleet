@@ -84,6 +84,9 @@ type ApplyResult struct {
 	Applied           bool   `json:"applied"`
 	SHA256Verified    bool   `json:"sha256_verified"`
 	SignatureVerified bool   `json:"signature_verified"`
+	// PostQuantumVerified is true when the archive's ML-DSA-87 signature
+	// was verified too (always, once this build embeds an ML-DSA-87 key).
+	PostQuantumVerified bool `json:"post_quantum_signature_verified"`
 }
 
 type RollbackResult struct {
@@ -261,6 +264,19 @@ func Apply(ctx context.Context, opts ApplyOptions) (ApplyResult, error) {
 			return ApplyResult{}, fmt.Errorf("verify minisign signature binding: %w", err)
 		}
 	}
+	// Hybrid: a build that embeds an ML-DSA-87 key also requires the
+	// archive's post-quantum signature, bound to the canonical archive name
+	// of this role, version and target.
+	if trust.requiresPQ() {
+		if err := verifyArchivePQ(ctx, opts.DownloadURL, trust, binary, archive, role, canonicalVersion, runtimeUpdateTarget()); err != nil {
+			if !opts.AllowUnsigned {
+				return ApplyResult{}, err
+			}
+			notes = append(notes, fmt.Sprintf("WARNING: insecure development override accepted a release archive without a valid ML-DSA-87 signature (--allow-unsigned): %v", err))
+		} else {
+			result.PostQuantumVerified = true
+		}
+	}
 	if hasHash {
 		actual := sha256.Sum256(archive)
 		if !strings.EqualFold(hex.EncodeToString(actual[:]), hashText) {
@@ -344,6 +360,67 @@ func fetchApplyManifest(ctx context.Context, opts ApplyOptions, trust trustSet, 
 		}
 	}
 	return fetched.manifest, notes, nil
+}
+
+// verifyArchivePQ downloads and verifies the ML-DSA-87 signature of archive.
+func verifyArchivePQ(ctx context.Context, download func(context.Context, string) ([]byte, error), trust trustSet, binary BinaryInfo, archive []byte, role artifactRole, version, target string) error {
+	signatureURL := strings.TrimSpace(binary.PQSignature)
+	if signatureURL == "" {
+		parsed, err := url.Parse(strings.TrimSpace(binary.URL))
+		if err != nil {
+			return fmt.Errorf("parse archive URL: %w", err)
+		}
+		signatureURL = siblingURL(parsed, PQSignatureSuffix)
+	}
+	name, err := releaseArchiveName(role, version, target)
+	if err != nil {
+		return err
+	}
+	signature, err := download(ctx, signatureURL)
+	if err != nil {
+		return fmt.Errorf("download ML-DSA-87 signature: %w", err)
+	}
+	if err := VerifyPQ(trust.mldsa87, PurposeReleaseArchive, name, archive, signature); err != nil {
+		return fmt.Errorf("verify ML-DSA-87 signature: %w", err)
+	}
+	return nil
+}
+
+// VerifyReleaseArchive verifies a release archive of role ("fleet" or
+// "fleet-agent") at version for target (e.g. "linux-amd64") with the keys
+// built into this binary: the minisign signature and its trusted comment
+// binding, and the ML-DSA-87 signature when an ML-DSA-87 key is built in.
+// requirePQ makes a missing ML-DSA-87 key an error (release validation).
+func VerifyReleaseArchive(archive, minisig, pqSig []byte, role, version, target string, requirePQ bool) error {
+	return verifyReleaseArchive(defaultTrustSet(), archive, minisig, pqSig, role, version, target, requirePQ)
+}
+
+func verifyReleaseArchive(trust trustSet, archive, minisig, pqSig []byte, role, version, target string, requirePQ bool) error {
+	artifact := artifactRole(role)
+	if artifact != artifactRoleFleet && artifact != artifactRoleFleetAgent {
+		return fmt.Errorf("unknown release role %q", role)
+	}
+	canonical, err := canonicalSemVersion(version)
+	if err != nil {
+		return err
+	}
+	if err := verifyMinisignAny(trust.minisign, archive, minisig); err != nil {
+		return fmt.Errorf("minisign signature: %w", err)
+	}
+	if err := assertSignedComment(minisig, artifact, canonical, target); err != nil {
+		return err
+	}
+	if !trust.requiresPQ() {
+		if requirePQ {
+			return fmt.Errorf("no ML-DSA-87 public key is built in (internal/update/signing_key.go)")
+		}
+		return nil
+	}
+	name, err := releaseArchiveName(artifact, canonical, target)
+	if err != nil {
+		return err
+	}
+	return VerifyPQ(trust.mldsa87, PurposeReleaseArchive, name, archive, pqSig)
 }
 
 // canonicalSemVersion accepts an optional lowercase v prefix, requires a complete

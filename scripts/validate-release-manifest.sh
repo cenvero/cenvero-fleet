@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Validate public/manifest.json for FLEET_VERSION against the release in
 # dist/: every archive's minisign signature is verified with the committed
-# internal/update/signing.pub (not only its plaintext trusted comment), the
-# manifest entries match the archives, the channel points at the release, and
-# the manifest itself is signed and inside its validity window. There is no
-# unverified mode.
+# internal/update/signing.pub (not only its plaintext trusted comment) and its
+# ML-DSA-87 signature with the keys built into internal/update
+# (tools/releasesign), the manifest entries match the archives, the channel
+# points at the release, and the manifest itself carries both signatures and
+# is inside its validity window. There is no unverified mode.
 #
 #   validate-release-manifest.sh              release manifest and artifacts
 #   validate-release-manifest.sh --manifest-only
@@ -12,6 +13,8 @@
 #                                              validity window (re-sign job)
 #
 # FLEET_MINISIGN_PUBLIC_KEY, when set, must be the committed key.
+# FLEET_RELEASESIGN optionally names a built tools/releasesign (otherwise it is
+# built here with go).
 # FLEET_MANIFEST_NOW (seconds since the epoch) overrides the clock for tests.
 set -euo pipefail
 
@@ -19,6 +22,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="${FLEET_ROOT_DIR:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
 MANIFEST_PATH="${ROOT_DIR}/public/manifest.json"
 MINISIG_PATH="${MANIFEST_PATH}.minisig"
+PQSIG_PATH="${MANIFEST_PATH}.mldsa87.sig"
 PUBLIC_KEY_FILE="${ROOT_DIR}/internal/update/signing.pub"
 DIST_DIR="${FLEET_DIST_DIR:-${ROOT_DIR}/dist}"
 ARTIFACTS_PATH="${DIST_DIR}/artifacts.json"
@@ -48,6 +52,15 @@ fi
 now="${FLEET_MANIFEST_NOW:-$(date -u +%s)}"
 [[ "${now}" =~ ^[0-9]+$ ]] || { echo "FLEET_MANIFEST_NOW must be seconds since the epoch" >&2; exit 1; }
 
+releasesign="${FLEET_RELEASESIGN:-}"
+if [ -z "${releasesign}" ]; then
+  command -v go >/dev/null 2>&1 || { echo "go is required to build tools/releasesign (or set FLEET_RELEASESIGN)" >&2; exit 1; }
+  build_dir="$(mktemp -d)"
+  trap 'rm -rf "${build_dir}"' EXIT INT TERM
+  (cd "${SCRIPT_DIR}/.." && go build -o "${build_dir}/releasesign" ./tools/releasesign) || { echo "could not build tools/releasesign" >&2; exit 1; }
+  releasesign="${build_dir}/releasesign"
+fi
+
 # The manifest: signed by the committed key, with the manifest trusted
 # comment, a positive sequence and a validity window that includes now.
 [ -s "${MINISIG_PATH}" ] || { echo "manifest signature missing: ${MINISIG_PATH}" >&2; exit 1; }
@@ -55,6 +68,9 @@ minisign -V -p "${PUBLIC_KEY_FILE}" -m "${MANIFEST_PATH}" -x "${MINISIG_PATH}" >
   echo "manifest signature does not verify with the committed key" >&2; exit 1; }
 [ "$(sed -n '3s/^trusted comment: //p' "${MINISIG_PATH}")" = "${MANIFEST_COMMENT}" ] || {
   echo "manifest signature trusted comment is not \"${MANIFEST_COMMENT}\"" >&2; exit 1; }
+[ -s "${PQSIG_PATH}" ] || { echo "manifest ML-DSA-87 signature missing: ${PQSIG_PATH}" >&2; exit 1; }
+"${releasesign}" verify -purpose release-manifest -name manifest.json -sig "${PQSIG_PATH}" "${MANIFEST_PATH}" >/dev/null || {
+  echo "manifest ML-DSA-87 signature does not verify with a built-in key" >&2; exit 1; }
 jq -e --argjson now "${now}" --argjson max "$((MAX_LIFETIME_DAYS * 86400))" '
   (.sequence | type == "number" and . >= 1 and . == floor)
   and ((.issued_at | fromdateiso8601) as $i | (.expires_at | fromdateiso8601) as $e
@@ -65,7 +81,7 @@ jq -e '(.channels.stable.version // "") | test("-") | not' "${MANIFEST_PATH}" >/
   echo "the stable channel points at a pre-release" >&2; exit 1; }
 
 if [ "${mode}" = manifest ]; then
-  echo "manifest signature and validity window verified (sequence $(jq -r .sequence "${MANIFEST_PATH}"), expires $(jq -r .expires_at "${MANIFEST_PATH}"))"
+  echo "manifest signatures (minisign and ML-DSA-87) and validity window verified (sequence $(jq -r .sequence "${MANIFEST_PATH}"), expires $(jq -r .expires_at "${MANIFEST_PATH}"))"
   exit 0
 fi
 
@@ -98,13 +114,16 @@ while IFS= read -r artifact; do
   signature_path="${artifact_path}.minisig"; [ -s "${signature_path}" ] || { echo "signature missing for ${name}" >&2; exit 1; }
   minisign -V -p "${PUBLIC_KEY_FILE}" -m "${artifact_path}" -x "${signature_path}" >/dev/null 2>&1 || {
     echo "signature verification failed for ${name}" >&2; exit 1; }
+  pq_signature_path="${artifact_path}.mldsa87.sig"; [ -s "${pq_signature_path}" ] || { echo "ML-DSA-87 signature missing for ${name}" >&2; exit 1; }
+  "${releasesign}" verify -purpose release-archive -name "${name}" -sig "${pq_signature_path}" "${artifact_path}" >/dev/null || {
+    echo "ML-DSA-87 signature verification failed for ${name}" >&2; exit 1; }
   sha256="$(sha256_file "${artifact_path}")"; size="$(wc -c <"${artifact_path}"|tr -d '[:space:]')"
   url="https://github.com/${FLEET_REPOSITORY}/releases/download/${FLEET_VERSION}/${name}"
   trusted="$(sed -n '3s/^trusted comment: //p' "${signature_path}")"
   [ "${trusted}" = "cenvero-fleet ${binary} ${FLEET_VERSION} ${target}" ] || { echo "trusted comment mismatch for ${name}" >&2; exit 1; }
 
-  jq -e --arg k "${manifest_key}" --arg v "${FLEET_VERSION}" --arg t "${target}" --arg u "${url}" --arg h "${sha256}" --arg s "${url}.minisig" --argjson z "${size}" '
-    .[$k][$v][$t].url==$u and .[$k][$v][$t].sha256==$h and .[$k][$v][$t].signature_url==$s and .[$k][$v][$t].size==$z
+  jq -e --arg k "${manifest_key}" --arg v "${FLEET_VERSION}" --arg t "${target}" --arg u "${url}" --arg h "${sha256}" --arg s "${url}.minisig" --arg q "${url}.mldsa87.sig" --argjson z "${size}" '
+    .[$k][$v][$t].url==$u and .[$k][$v][$t].sha256==$h and .[$k][$v][$t].signature_url==$s and .[$k][$v][$t].mldsa87_signature_url==$q and .[$k][$v][$t].size==$z
   ' "${MANIFEST_PATH}" >/dev/null || { echo "manifest entry mismatch for ${name}" >&2; exit 1; }
   validated=$((validated+1))
 done < <(jq -c '.[] | select(.type=="Archive" or .type=="Zip") | ((.extra.Binary // (.extra.Binaries[0] // ""))|sub("\\.exe$";"")) as $bin | select($bin=="fleet" or $bin=="fleet-agent") | {binary:$bin,name:.name,path:.path,goos:.goos,goarch:.goarch,goarm:(.goarm // "")}' "${ARTIFACTS_PATH}")
@@ -114,4 +133,4 @@ for binary in fleet fleet-agent; do for target in "${EXPECTED_TARGETS[@]}"; do
 done; done
 [ "${validated}" -eq 14 ] || { echo "expected 14 release artifacts, validated ${validated}" >&2; exit 1; }
 
-echo "release manifest is signed, current, and matches the verified 14-artifact matrix"
+echo "release manifest is signed (minisign and ML-DSA-87), current, and matches the verified 14-artifact matrix"

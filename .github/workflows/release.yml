@@ -3,6 +3,14 @@ name: release
 on:
   push:
     tags: ["v*"]
+  # The signed manifest expires (scripts/update-manifest.sh, 30 days by
+  # default). resign-manifest renews its validity window every week, so
+  # clients keep accepting it between releases; it is the only job these two
+  # events run. Like every signing job it needs the protected release
+  # environment, so its reviewers must approve each run.
+  schedule:
+    - cron: "41 4 * * 3"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -10,6 +18,7 @@ permissions:
 jobs:
   goreleaser:
     name: Build and publish
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -40,22 +49,32 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
+      # Refuses the release while no ML-DSA-87 public key is built into
+      # internal/update or the ML-DSA-87 secret is not one of the built-in keys.
       - name: Validate release secrets
         env:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
           MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
           MINISIGN_PUBLIC_KEY: ${{ secrets.MINISIGN_PUBLIC_KEY }}
+          RELEASE_MLDSA87_SECRET_KEY: ${{ secrets.RELEASE_MLDSA87_SECRET_KEY }}
         run: ./scripts/validate-release-env.sh
-      - name: Materialize owner-only signing key
+      - name: Materialize owner-only signing keys
         env:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          RELEASE_MLDSA87_SECRET_KEY: ${{ secrets.RELEASE_MLDSA87_SECRET_KEY }}
         run: |
           set -euo pipefail
           umask 077
           mkdir -p .release
           printf '%s' "${MINISIGN_SECRET_KEY}" | base64 -d > .release/minisign.key
-          chmod 0600 .release/minisign.key
+          printf '%s\n' "${RELEASE_MLDSA87_SECRET_KEY}" > .release/mldsa87.key
+          chmod 0600 .release/minisign.key .release/mldsa87.key
           test "$(stat -c '%a' .release/minisign.key)" = 600
+          test "$(stat -c '%a' .release/mldsa87.key)" = 600
+      # The ML-DSA-87 signer GoReleaser's second signs entry runs. It is a
+      # release tool only; .goreleaser.yml never builds or ships it.
+      - name: Build the release signing tool
+        run: go build -o .release/releasesign ./tools/releasesign
       - name: Sync and validate signing assets
         env:
           FLEET_MINISIGN_PUBLIC_KEY: ${{ secrets.MINISIGN_PUBLIC_KEY }}
@@ -66,10 +85,8 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y minisign
-      # Post-quantum release signing (decision D11) adds an ML-DSA-87
-      # signature next to the minisign one. Its signing step belongs in this
-      # job, which is the only one that holds a private signing key, and its
-      # key must come from the release environment like the minisign key.
+      # Every archive gets <archive>.minisig and <archive>.mldsa87.sig
+      # (hybrid post-quantum signing, .goreleaser.yml signs).
       - name: Release with GoReleaser v2.17.1
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
         with:
@@ -81,16 +98,20 @@ jobs:
           HOMEBREW_TOKEN: ${{ secrets.HOMEBREW_TOKEN }}
           MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
           MINISIGN_KEY_FILE: .release/minisign.key
-      - name: Remove signing key
+          MLDSA87_KEY_FILE: .release/mldsa87.key
+      - name: Remove signing keys
         if: always()
         run: |
-          if [ -f .release/minisign.key ]; then
-            if command -v shred >/dev/null 2>&1; then
-              shred -u .release/minisign.key
-            else
-              rm -f .release/minisign.key
+          for key in .release/minisign.key .release/mldsa87.key; do
+            if [ -f "${key}" ]; then
+              if command -v shred >/dev/null 2>&1; then
+                shred -u "${key}"
+              else
+                rm -f "${key}"
+              fi
             fi
-          fi
+          done
+          rm -f .release/releasesign
           rmdir .release 2>/dev/null || true
       - name: Upload release dist
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -100,12 +121,18 @@ jobs:
 
   update-manifest:
     name: Update manifest
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     # The manifest is what controllers, agents and installers follow, so it is
     # published only for a release whose assets passed the smoke test. A
     # release that fails it stays on GitHub but is never advertised.
     needs: [goreleaser, smoke-test]
     environment: release
+    # One manifest writer at a time (also resign-manifest): each run bumps
+    # the manifest's sequence number from the previous one.
+    concurrency:
+      group: release-manifest
+      cancel-in-progress: false
     permissions:
       actions: read
       contents: write
@@ -136,18 +163,22 @@ jobs:
           set -euo pipefail
           # One rule for every channel decision (also checked before the build).
           echo "value=$(./scripts/release-channel.sh "${GITHUB_REF_NAME}")" >>"${GITHUB_OUTPUT}"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
       - name: Install minisign
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y minisign
-      # The manifest is signed (decision D11) with the minisign release key
-      # and carries a validity window; the key only exists inside this
-      # release-environment step.
+      # The manifest is signed (decision D11) with the minisign and the
+      # ML-DSA-87 release keys and carries a validity window; the keys only
+      # exist inside this release-environment step.
       - name: Generate, sign and validate manifest
         env:
           FLEET_MINISIGN_PUBLIC_KEY: ${{ secrets.MINISIGN_PUBLIC_KEY }}
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
           MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+          RELEASE_MLDSA87_SECRET_KEY: ${{ secrets.RELEASE_MLDSA87_SECRET_KEY }}
           FLEET_VERSION: ${{ github.ref_name }}
           FLEET_CHANNEL: ${{ steps.channel.outputs.value }}
           FLEET_RELEASE_NOTES_URL: https://github.com/${{ github.repository }}/releases/tag/${{ github.ref_name }}
@@ -157,9 +188,13 @@ jobs:
           ./scripts/sync-signing-key.sh
           key_dir="$(mktemp -d)"
           trap 'rm -rf "${key_dir}"' EXIT
-          (umask 077 && printf '%s' "${MINISIGN_SECRET_KEY}" | base64 -d > "${key_dir}/minisign.key")
-          chmod 0600 "${key_dir}/minisign.key"
+          (umask 077 && printf '%s' "${MINISIGN_SECRET_KEY}" | base64 -d > "${key_dir}/minisign.key" \
+            && printf '%s\n' "${RELEASE_MLDSA87_SECRET_KEY}" > "${key_dir}/mldsa87.key")
+          chmod 0600 "${key_dir}/minisign.key" "${key_dir}/mldsa87.key"
+          go build -o "${key_dir}/releasesign" ./tools/releasesign
           export FLEET_MANIFEST_MINISIGN_KEY_FILE="${key_dir}/minisign.key"
+          export FLEET_MANIFEST_MLDSA87_KEY_FILE="${key_dir}/mldsa87.key"
+          export FLEET_RELEASESIGN="${key_dir}/releasesign"
           FLEET_RELEASE_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           export FLEET_RELEASE_DATE
           ./scripts/update-manifest.sh
@@ -170,7 +205,7 @@ jobs:
           set -euo pipefail
           git config user.name cenvero-bot
           git config user.email 276044322+cenvero-bot@users.noreply.github.com
-          git add public/manifest.json public/manifest.json.minisig public/signing.pub public/install.sh public/install.ps1 internal/update/signing.pub
+          git add public/manifest.json public/manifest.json.minisig public/manifest.json.mldsa87.sig public/signing.pub public/install.sh public/install.ps1 internal/update/signing.pub
           git diff --cached --quiet && { echo "::error::release produced no manifest change"; exit 1; }
           git commit -m "chore(release): update manifest for ${GITHUB_REF_NAME}"
           # A concurrent main update causes a non-fast-forward failure. Never
@@ -180,6 +215,7 @@ jobs:
 
   smoke-test:
     name: Smoke test release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     needs: goreleaser
     # Reads the minisign public key, which lives with the other release
@@ -188,6 +224,12 @@ jobs:
     permissions:
       contents: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - name: Build the release verification tool
+        run: go build -o "${RUNNER_TEMP}/releasesign" ./tools/releasesign
       - name: Install minisign
         run: |
           sudo apt-get update -qq
@@ -205,6 +247,7 @@ jobs:
               name="${binary}_${version}_${target}.${ext}"
               grep -Fx "${name}" <<<"${assets}" >/dev/null
               grep -Fx "${name}.minisig" <<<"${assets}" >/dev/null
+              grep -Fx "${name}.mldsa87.sig" <<<"${assets}" >/dev/null
             done
           done
       - name: Download and verify Linux archives
@@ -213,9 +256,12 @@ jobs:
           MINISIGN_PUBLIC_KEY: ${{ secrets.MINISIGN_PUBLIC_KEY }}
         run: |
           set -euo pipefail
-          gh release download "${GITHUB_REF_NAME}" --repo "${{ github.repository }}" \
+          gh release download "${GITHUB_REF_NAME}" --repo "${{ github.repository }}" --dir "${RUNNER_TEMP}/assets" \
             --pattern 'fleet_*_linux_amd64.tar.gz' --pattern 'fleet_*_linux_amd64.tar.gz.minisig' \
-            --pattern 'fleet-agent_*_linux_amd64.tar.gz' --pattern 'fleet-agent_*_linux_amd64.tar.gz.minisig'
+            --pattern 'fleet_*_linux_amd64.tar.gz.mldsa87.sig' \
+            --pattern 'fleet-agent_*_linux_amd64.tar.gz' --pattern 'fleet-agent_*_linux_amd64.tar.gz.minisig' \
+            --pattern 'fleet-agent_*_linux_amd64.tar.gz.mldsa87.sig'
+          cd "${RUNNER_TEMP}/assets"
           pub="$(printf '%s\n' "${MINISIGN_PUBLIC_KEY}" | awk 'NF{line=$0}END{print line}')"
           version="${GITHUB_REF_NAME}"
           for binary in fleet fleet-agent; do
@@ -224,13 +270,15 @@ jobs:
             minisign -Vm "${archive}" -P "${pub}" -x "${archive}.minisig" >/dev/null
             comment="$(sed -n '3s/^trusted comment: //p' "${archive}.minisig")"
             test "${comment}" = "cenvero-fleet ${binary} ${version} linux-amd64"
+            # The ML-DSA-87 half, against the keys built into this release.
+            "${RUNNER_TEMP}/releasesign" verify -purpose release-archive -sig "${archive}.mldsa87.sig" "${archive}"
           done
           tar -xzf "$(find . -maxdepth 1 -name 'fleet_*_linux_amd64.tar.gz' -print -quit)"
           ./fleet --version
 
   prepare-winget:
     name: Prepare WinGet submission
-    if: ${{ !contains(github.ref_name, '-') }}
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
     needs: [goreleaser, smoke-test]
     permissions:
@@ -268,7 +316,7 @@ jobs:
 
   validate-winget:
     name: Validate WinGet install/uninstall
-    if: ${{ !contains(github.ref_name, '-') }}
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
     runs-on: windows-latest
     needs: prepare-winget
     permissions:
@@ -290,11 +338,74 @@ jobs:
 
   dispatch-pages:
     name: Dispatch Pages from main
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     needs: [update-manifest, smoke-test]
     permissions:
       actions: write
     steps:
+      - name: Dispatch main-branch Pages workflow
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run pages.yml --repo "${GITHUB_REPOSITORY}" --ref main
+
+  # Renews the signed manifest's validity window (D11) without changing what
+  # it advertises. update-manifest.sh --resign first verifies the current
+  # manifest's minisign and ML-DSA-87 signatures with the committed and
+  # built-in keys (its expiry may have passed), so it never signs a manifest
+  # nobody signed; only issued_at, expires_at and sequence change.
+  resign-manifest:
+    name: Re-sign manifest
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    environment: release
+    concurrency:
+      group: release-manifest
+      cancel-in-progress: false
+    permissions:
+      actions: write
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - name: Install minisign
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y minisign
+      - name: Re-sign and validate manifest
+        env:
+          FLEET_MINISIGN_PUBLIC_KEY: ${{ secrets.MINISIGN_PUBLIC_KEY }}
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+          RELEASE_MLDSA87_SECRET_KEY: ${{ secrets.RELEASE_MLDSA87_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          key_dir="$(mktemp -d)"
+          trap 'rm -rf "${key_dir}"' EXIT
+          (umask 077 && printf '%s' "${MINISIGN_SECRET_KEY}" | base64 -d > "${key_dir}/minisign.key" \
+            && printf '%s\n' "${RELEASE_MLDSA87_SECRET_KEY}" > "${key_dir}/mldsa87.key")
+          chmod 0600 "${key_dir}/minisign.key" "${key_dir}/mldsa87.key"
+          go build -o "${key_dir}/releasesign" ./tools/releasesign
+          export FLEET_MANIFEST_MINISIGN_KEY_FILE="${key_dir}/minisign.key"
+          export FLEET_MANIFEST_MLDSA87_KEY_FILE="${key_dir}/mldsa87.key"
+          export FLEET_RELEASESIGN="${key_dir}/releasesign"
+          ./scripts/update-manifest.sh --resign
+          ./scripts/validate-release-manifest.sh --manifest-only
+      - name: Commit re-signed manifest
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git add public/manifest.json public/manifest.json.minisig public/manifest.json.mldsa87.sig
+          git diff --cached --quiet && { echo "::error::re-signing produced no manifest change"; exit 1; }
+          git commit -m "chore(release): re-sign manifest"
+          git push origin HEAD:main
+      # Pushes made with GITHUB_TOKEN start no workflow, so publish explicitly.
       - name: Dispatch main-branch Pages workflow
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -34,6 +34,31 @@ var embeddedSigningPublicKey string
 // already trusts it.
 var nextMinisignPublicKeys = []string{}
 
+// trustedMLDSA87Keys is the built-in list of post-quantum (ML-DSA-87) release
+// public keys. It is EMPTY until the owner generates the release key:
+//
+//  1. Run `go run ./tools/releasesign keygen -out <path outside the repo>`.
+//     It writes the private key file (mode 0600, never printed) and prints
+//     one line: a TrustedKey literal with the key id and public key.
+//  2. Paste that line into this list (Status KeyStatusCurrent).
+//  3. Store the private key file's content as the RELEASE_MLDSA87_SECRET_KEY
+//     secret of the protected `release` GitHub environment, then delete or
+//     archive the file offline.
+//  4. For rotation, add the next key with Status KeyStatusNext one or more
+//     releases before signing with it; a signature by any listed key verifies.
+//
+// While the list is empty a client does not require ML-DSA-87 signatures (dev
+// builds and the release that first embeds a key keep working), and the
+// release scripts refuse to build a release (validate-release-env.sh). Once a
+// client embeds a key it refuses any release archive or manifest without a
+// valid ML-DSA-87 signature by a listed key, in addition to minisign.
+var trustedMLDSA87Keys = []TrustedKey{}
+
+// TrustedMLDSA87Keys returns a copy of the built-in ML-DSA-87 key list.
+func TrustedMLDSA87Keys() []TrustedKey {
+	return append([]TrustedKey(nil), trustedMLDSA87Keys...)
+}
+
 // SigningPublicKey returns the embedded current minisign release key. It is
 // exposed for controller-side verification of fleet-agent archives before SSH
 // upload.
@@ -58,11 +83,16 @@ func TrustedMinisignPublicKeys() []string {
 // instead of changing the package defaults.
 type trustSet struct {
 	minisign []string
+	// mldsa87 empty means ML-DSA-87 signatures are not required.
+	mldsa87 []TrustedKey
 }
 
 func defaultTrustSet() trustSet {
-	return trustSet{minisign: TrustedMinisignPublicKeys()}
+	return trustSet{minisign: TrustedMinisignPublicKeys(), mldsa87: TrustedMLDSA87Keys()}
 }
+
+// requiresPQ reports whether this trust set requires ML-DSA-87 signatures.
+func (t trustSet) requiresPQ() bool { return len(t.mldsa87) > 0 }
 
 // withMinisignOverride replaces the minisign keys with key when key is set
 // (ApplyOptions.SigningPublicKey: tests and explicit callers).
