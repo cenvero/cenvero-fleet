@@ -95,6 +95,12 @@ type FileTransferOptions struct {
 	// descriptor-backed local root.
 	localRoot string
 	localRel  string
+
+	// keepRemoteMode installs a download with the remote permission bits
+	// exactly, instead of filtering them through the umask and dropping
+	// group/other write. Only for files staged in a private directory to
+	// be packed again (an archive must record the members' real modes).
+	keepRemoteMode bool
 }
 
 // ProgressUpdate is emitted periodically during a transfer.
@@ -429,20 +435,103 @@ func (a *App) openTransferConn(server ServerRecord, want int) (*transferConn, er
 	if err != nil {
 		return nil, err
 	}
+	caps := tc.caps
+	// The pool's capability filter (knownTransferCapabilities) predates
+	// file.mode_set, so ask the leased session itself.
+	if !slices.Contains(caps, proto.CapabilityFileModeSet) && transferLeaseSupports(tc, proto.CapabilityFileModeSet) {
+		caps = append(slices.Clip(caps), proto.CapabilityFileModeSet)
+	}
+	var aliveMu sync.Mutex
+	alive := make(map[*lease]bool)
 	return &transferConn{
-		send:         tc.call,
+		send: func(slot int, env proto.Envelope) (proto.Envelope, error) {
+			// A slot whose channel was retired dials a replacement first. If
+			// that fails nothing was sent, which callRetry needs to know.
+			l, err := tc.slotLease(slot)
+			if err != nil {
+				return proto.Envelope{}, transport.NotSent(err)
+			}
+			aliveMu.Lock()
+			known := alive[l]
+			aliveMu.Unlock()
+			// A request that must not run twice cannot be re-sent if a pooled
+			// connection that sat quiet turns out to be dead, so check it
+			// first, as the pooled call path does. A failed probe sent
+			// nothing.
+			if !known && l.quiet > pooledProbeAfter && !transferResendable(env) {
+				if perr := l.session().Probe(context.Background(), pooledProbeTimeout); perr != nil {
+					tc.retire(slot, l)
+					return proto.Envelope{}, transport.NotSent(perr)
+				}
+				known = true
+			}
+			resp, err := tc.call(slot, env)
+			if err == nil || known {
+				aliveMu.Lock()
+				alive[l] = true
+				aliveMu.Unlock()
+			}
+			return resp, err
+		},
 		slots:        tc.size,
 		grow:         tc.grow,
 		closeFn:      tc.close,
-		caps:         tc.caps,
+		caps:         caps,
 		binaryFrames: tc.supports(proto.CapabilityBinaryFrames),
 	}, nil
+}
+
+// transferLeaseSupports reports whether the agent behind tc's channels
+// advertised capability in its hello.
+func transferLeaseSupports(tc *transferChannels, capability string) bool {
+	tc.mu.Lock()
+	defer tc.mu.Unlock()
+	for _, l := range tc.leases {
+		if l != nil && l.session() != nil {
+			return l.session().SupportsCapability(capability)
+		}
+	}
+	return false
+}
+
+// modeSet is the ModeSet flag for a file.put, file.open_write or
+// file.finalize on c: set whenever the agent honours it, because the mode a
+// transfer sends is always a real one, so 0 means permissions 0000.
+func (c *transferConn) modeSet() bool { return c.supports(proto.CapabilityFileModeSet) }
+
+// transferResendable reports whether callRetry may send a request again after
+// a failure that may have reached the agent: reads; file.open_write, which the
+// agent answers for an already-open transfer id by resuming it; and a
+// file.edit with an EditID, which every agent that implements file.edit
+// answers from its record of that edit instead of applying it again. A put,
+// finalize or copy that may already have run is never sent twice.
+func transferResendable(env proto.Envelope) bool {
+	switch env.Action {
+	case proto.ActionFileOpenWrite:
+		return true
+	case proto.ActionFileEdit:
+		switch p := env.Payload.(type) {
+		case *proto.FileEditPayload:
+			return p != nil && p.EditID != ""
+		case proto.FileEditPayload:
+			return p.EditID != ""
+		}
+		return false
+	}
+	return safeToResend(env.Action)
 }
 
 // callRetry runs a request on slot with bounded retries. A broken channel is
 // replaced by the slot between attempts. Only for calls that bracket the worker
 // phase (open_write, probe, finalize, stat) or run on a slot no worker uses.
+//
+// A request is sent again only if it certainly never reached the agent, or if
+// running it twice changes nothing (transferResendable), the same rule the
+// pooled call path applies. Otherwise a lost reply returns an
+// unconfirmedSendError: the agent may have run it (installed the file,
+// applied the edit), and a second copy would at best fail spuriously.
 func (c *transferConn) callRetry(slot int, env proto.Envelope) (proto.Envelope, error) {
+	resendable := transferResendable(env)
 	var resp proto.Envelope
 	var err error
 	for attempt := 0; attempt <= sshMaxRetries; attempt++ {
@@ -453,8 +542,64 @@ func (c *transferConn) callRetry(slot int, env proto.Envelope) (proto.Envelope, 
 		if err == nil {
 			return resp, nil
 		}
+		if !resendable && !transport.RequestNotSent(err) {
+			return resp, &unconfirmedSendError{action: env.Action, err: err}
+		}
 	}
 	return resp, err
+}
+
+// unconfirmedSendError is a request that reached the agent, or may have,
+// whose reply was lost, so whether it ran is unknown.
+type unconfirmedSendError struct {
+	action string
+	err    error
+}
+
+func (e *unconfirmedSendError) Error() string {
+	return fmt.Sprintf("the connection dropped after %s was sent, so it may have run on the agent; check before retrying: %v", e.action, e.err)
+}
+
+func (e *unconfirmedSendError) Unwrap() error { return e.err }
+
+func isUnconfirmedSend(err error) bool {
+	var u *unconfirmedSendError
+	return errors.As(err, &u)
+}
+
+// maxConfirmRanges is the most ranges one file.probe hashes.
+const maxConfirmRanges = 65536
+
+// confirmLanded reports whether target on the agent now holds exactly the file
+// a put or finalize whose reply was lost was installing: total bytes whose
+// chunks hash to digests. A probe only reads, so asking is always safe; if the
+// answer is yes the transfer succeeded, and otherwise it stays unconfirmed.
+func (c *transferConn) confirmLanded(target string, total int64, chunks []chunkSpec, digests []string) bool {
+	if len(chunks) > maxConfirmRanges || len(digests) != len(chunks) {
+		return false
+	}
+	ranges := make([]proto.FileRange, len(chunks))
+	for i, ch := range chunks {
+		ranges[i] = proto.FileRange{Offset: ch.offset, Length: ch.length}
+	}
+	res, err := decodeResult[proto.FileProbeResult](c.callRetry(0, proto.Envelope{
+		Action:  proto.ActionFileProbe,
+		Payload: proto.FileProbePayload{Path: target, Ranges: ranges},
+	}))
+	if err != nil || !res.Exists || res.CurrentSize != total {
+		return false
+	}
+	got := make(map[int64]proto.FileRangeChecksum, len(res.RangeChecksums))
+	for _, rc := range res.RangeChecksums {
+		got[rc.Offset] = rc
+	}
+	for i, ch := range chunks {
+		rc, ok := got[ch.offset]
+		if !ok || rc.Length != ch.length || digests[i] == "" || rc.SHA256 != digests[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func decodeResult[R any](resp proto.Envelope, err error) (R, error) {
@@ -608,6 +753,13 @@ func (f *firstError) get() error {
 // remote directory is treated the same way: the file lands inside it, as with
 // cp or scp.
 func (a *App) UploadFile(serverName, localPath, remotePath string, opts FileTransferOptions, progress ProgressFunc) (proto.FileFinalizeResult, error) {
+	return a.UploadFileContext(context.Background(), serverName, localPath, remotePath, opts, progress)
+}
+
+// UploadFileContext is UploadFile that stops once ctx is done: no further
+// chunk is sent (one already on the wire completes first) and the partial
+// remote file is kept for a later run to resume.
+func (a *App) UploadFileContext(ctx context.Context, serverName, localPath, remotePath string, opts FileTransferOptions, progress ProgressFunc) (proto.FileFinalizeResult, error) {
 	server, err := a.GetServer(serverName)
 	if err != nil {
 		return proto.FileFinalizeResult{}, err
@@ -625,22 +777,22 @@ func (a *App) UploadFile(serverName, localPath, remotePath string, opts FileTran
 		return proto.FileFinalizeResult{}, err
 	}
 
-	// codeql[go/path-injection] operator-chosen controller path (a CLI/TUI argument, or a web UI path already vetted by cleanLocal and the protected-path guard), not attacker input
-	lf, err := os.Open(localPath) // #nosec G304 -- operator-supplied local path
-	if err != nil {
-		return proto.FileFinalizeResult{}, fmt.Errorf("open local file: %w", err)
-	}
-	defer lf.Close()
-	info, err := lf.Stat()
+	lf, info, err := openUploadSource(localPath)
 	if err != nil {
 		return proto.FileFinalizeResult{}, err
 	}
-	if info.IsDir() {
-		return proto.FileFinalizeResult{}, fmt.Errorf("%s is a directory; recursive upload is not supported", localPath)
-	}
+	defer lf.Close()
 	totalSize := info.Size()
 	if err := validateTransferSize(totalSize, resolved.ChunkSize); err != nil {
 		return proto.FileFinalizeResult{}, fmt.Errorf("refusing to upload %s: %w", localPath, err)
+	}
+	if totalSize == 0 {
+		// Files under /proc (and some under /sys) are regular files that
+		// report size 0 yet return data: uploading "size" bytes would replace
+		// the remote file with an empty one.
+		if err := requireSourceEnd(lf, localPath, totalSize); err != nil {
+			return proto.FileFinalizeResult{}, err
+		}
 	}
 	chunks := buildChunks(totalSize, resolved.ChunkSize)
 
@@ -652,7 +804,7 @@ func (a *App) UploadFile(serverName, localPath, remotePath string, opts FileTran
 	defer conn.closeFn()
 
 	up := &upload{
-		app: a, conn: conn, server: server, lf: lf, info: info, localPath: localPath,
+		ctx: ctx, app: a, conn: conn, server: server, lf: lf, info: info, localPath: localPath,
 		chunks: chunks, progress: newProgressTracker(progress, totalSize),
 	}
 	if !conn.supports(proto.CapabilityFileChunkDigests) {
@@ -660,16 +812,17 @@ func (a *App) UploadFile(serverName, localPath, remotePath string, opts FileTran
 		// after the whole file was sent. Look first (one round trip, only for
 		// them) so the file goes inside the directory like cp/scp would.
 		if st, err := decodeResult[proto.FileStatResult](conn.callRetry(0, proto.Envelope{Action: proto.ActionFileStat, Payload: proto.FileStatPayload{Path: target}})); err == nil && st.Entry.IsDir && !st.Entry.IsSymlink {
-			target = style.Join(target, filepath.Base(localPath))
+			if target, err = joinIntoDirectory(style, target, filepath.Base(localPath)); err != nil {
+				return proto.FileFinalizeResult{}, err
+			}
 		}
 	}
 	result, err := up.run(target)
 	if remoteErrorCode(err) == errCodeTargetIsDirectory {
 		// The destination is an existing directory: the agent refused before
 		// creating anything, so retry inside it.
-		target = style.Join(target, filepath.Base(localPath))
-		if verr := ValidateTargetPath(style, target); verr != nil {
-			return proto.FileFinalizeResult{}, verr
+		if target, err = joinIntoDirectory(style, target, filepath.Base(localPath)); err != nil {
+			return proto.FileFinalizeResult{}, err
 		}
 		result, err = up.run(target)
 	}
@@ -696,6 +849,7 @@ func (a *App) UploadFile(serverName, localPath, remotePath string, opts FileTran
 }
 
 type upload struct {
+	ctx       context.Context
 	app       *App
 	conn      *transferConn
 	server    ServerRecord
@@ -706,7 +860,18 @@ type upload struct {
 	progress  *progressTracker
 }
 
+// context returns the upload's context (Background when none was given).
+func (u *upload) context() context.Context {
+	if u.ctx == nil {
+		return context.Background()
+	}
+	return u.ctx
+}
+
 func (u *upload) run(target string) (proto.FileFinalizeResult, error) {
+	if err := u.context().Err(); err != nil {
+		return proto.FileFinalizeResult{}, err
+	}
 	if len(u.chunks) <= 1 && u.conn.supports(proto.CapabilityFilePut) {
 		res, err := u.put(target)
 		if remoteErrorCode(err) != errCodeUnsupportedAction {
@@ -734,7 +899,7 @@ func (u *upload) put(target string) (proto.FileFinalizeResult, error) {
 	}
 	sum := sha256Hex(buf)
 	env := proto.Envelope{Action: proto.ActionFilePut, Payload: &proto.FilePutPayload{
-		Path: target, Mode: uint32(u.info.Mode().Perm()), Data: buf, SHA256: sum,
+		Path: target, Mode: uint32(u.info.Mode().Perm()), ModeSet: u.conn.modeSet(), Data: buf, SHA256: sum,
 	}}
 	if u.conn.binaryFrames {
 		env = proto.DetachBinary(env)
@@ -742,6 +907,10 @@ func (u *upload) put(target string) (proto.FileFinalizeResult, error) {
 	u.progress.setActive(1)
 	res, err := decodeResult[proto.FileFinalizeResult](u.conn.callRetry(0, env))
 	u.progress.setActive(-1)
+	if isUnconfirmedSend(err) && u.conn.confirmLanded(target, size, u.chunks, []string{sum}[:len(u.chunks)]) {
+		// The reply was lost, but the file is there with exactly these bytes.
+		res, err = proto.FileFinalizeResult{Path: target, Size: size, SHA256: sum}, nil
+	}
 	if err != nil {
 		return proto.FileFinalizeResult{}, err
 	}
@@ -777,13 +946,16 @@ func (u *upload) chunked(target string) (proto.FileFinalizeResult, error) {
 		Path:       target,
 		TotalSize:  totalSize,
 		Mode:       uint32(u.info.Mode().Perm()),
+		ModeSet:    u.conn.modeSet(),
 		TransferID: transferID,
 	}}
 	ow, err := decodeResult[proto.FileOpenWriteResult](u.conn.callRetry(0, openReq))
 	// A previous attempt's finalize may still be running on the agent (its
 	// reply was lost with the connection); wait for it rather than fail.
 	for deadline := time.Now().Add(transferBusyWait); remoteErrorCode(err) == errCodeTransferBusy && time.Now().Before(deadline); {
-		time.Sleep(transferBusyPoll)
+		if cerr := sleepContext(u.context(), transferBusyPoll); cerr != nil {
+			return proto.FileFinalizeResult{}, cerr
+		}
 		ow, err = decodeResult[proto.FileOpenWriteResult](u.conn.callRetry(0, openReq))
 	}
 	if err != nil {
@@ -837,6 +1009,10 @@ func (u *upload) chunked(target string) (proto.FileFinalizeResult, error) {
 				if errs.get() != nil {
 					continue // drain so the verifier never blocks
 				}
+				if err := u.context().Err(); err != nil {
+					errs.set(err)
+					continue
+				}
 				c := chunks[idx]
 				if int64(cap(buf)) < c.length {
 					release()
@@ -876,6 +1052,7 @@ func (u *upload) chunked(target string) (proto.FileFinalizeResult, error) {
 		TransferID:  transferID,
 		Path:        target,
 		Mode:        uint32(u.info.Mode().Perm()),
+		ModeSet:     u.conn.modeSet(),
 		WholeSHA256: wholeSum,
 		TotalSize:   totalSize,
 	}
@@ -889,6 +1066,11 @@ func (u *upload) chunked(target string) (proto.FileFinalizeResult, error) {
 		}
 	}
 	result, err := decodeResult[proto.FileFinalizeResult](u.conn.callRetry(0, proto.Envelope{Action: proto.ActionFileFinalize, Payload: final}))
+	if isUnconfirmedSend(err) && u.conn.confirmLanded(target, totalSize, chunks, digests) {
+		// The reply was lost after the agent installed the file: the target
+		// holds exactly the bytes sent, so the upload succeeded.
+		return proto.FileFinalizeResult{Path: target, Size: totalSize, SHA256: wholeSum}, nil
+	}
 	if err != nil {
 		return proto.FileFinalizeResult{}, fmt.Errorf("finalize remote file: %w", err)
 	}
@@ -900,15 +1082,24 @@ func (u *upload) chunked(target string) (proto.FileFinalizeResult, error) {
 
 // sendChunk reads, hashes and writes one chunk, retrying on failure.
 func (u *upload) sendChunk(slot int, target, transferID string, c chunkSpec, chunk []byte, digest *string) error {
-	if _, err := u.lf.ReadAt(chunk, c.offset); err != nil && err != io.EOF {
+	n, err := u.lf.ReadAt(chunk, c.offset)
+	if err != nil && err != io.EOF {
 		return fmt.Errorf("read local chunk: %w", err)
+	}
+	// A short read means the file shrank after it was stat'ed. The rest of
+	// chunk would be whatever an earlier transfer left in the pooled buffer,
+	// vouched for by a checksum taken over it, so refuse (as put does).
+	if n != len(chunk) {
+		return fmt.Errorf("local file %s changed while uploading (read %d of %d bytes at offset %d); try again", u.lf.Name(), n, len(chunk), c.offset)
 	}
 	sum := sha256Hex(chunk)
 	*digest = sum
 	var werr error
 	for attempt := 0; attempt <= sshMaxRetries; attempt++ {
 		if attempt > 0 {
-			time.Sleep(transferRetryDelay)
+			if err := sleepContext(u.context(), transferRetryDelay); err != nil {
+				return err
+			}
 		}
 		req := proto.Envelope{
 			Action: proto.ActionFileWrite,
@@ -1015,13 +1206,25 @@ func (u *upload) markSkipped(i int, sum string, digests []string) {
 // DownloadFile downloads remotePath from serverName into localPath, chunked,
 // parallel, checksummed, and resumable.
 func (a *App) DownloadFile(serverName, remotePath, localPath string, opts FileTransferOptions, progress ProgressFunc) (proto.FileStatResult, error) {
-	stat, _, err := a.downloadFile(serverName, remotePath, localPath, opts, progress)
+	stat, _, err := a.downloadFile(context.Background(), serverName, remotePath, localPath, opts, progress)
 	return stat, err
 }
 
+// DownloadFileContext is DownloadFile that stops once ctx is done: no further
+// chunk is requested (one already on the wire completes first) and the partial
+// local file is kept for a later run to resume.
+func (a *App) DownloadFileContext(ctx context.Context, serverName, remotePath, localPath string, opts FileTransferOptions, progress ProgressFunc) (proto.FileStatResult, error) {
+	stat, _, err := a.downloadFile(ctx, serverName, remotePath, localPath, opts, progress)
+	return stat, err
+}
+
+// errRemoteChangedDuringDownload: the remote file was replaced or modified
+// while its chunks were being read, so the assembled copy could mix versions.
+var errRemoteChangedDuringDownload = errors.New("remote file changed while it was being downloaded; aborted to avoid saving a mixed copy (try again)")
+
 // downloadFile is DownloadFile that also returns the SHA-256 of the installed
 // file.
-func (a *App) downloadFile(serverName, remotePath, localPath string, opts FileTransferOptions, progress ProgressFunc) (proto.FileStatResult, string, error) {
+func (a *App) downloadFile(ctx context.Context, serverName, remotePath, localPath string, opts FileTransferOptions, progress ProgressFunc) (proto.FileStatResult, string, error) {
 	server, err := a.GetServer(serverName)
 	if err != nil {
 		return proto.FileStatResult{}, "", err
@@ -1037,10 +1240,19 @@ func (a *App) downloadFile(serverName, remotePath, localPath string, opts FileTr
 		}
 		localPath = filepath.Join(opts.localRoot, filepath.FromSlash(opts.localRel))
 	} else if localPath == "" {
+		// The remote name becomes a local one: on a Windows controller a POSIX
+		// name may hold '\' or 'C:', which would climb out or pick a drive.
 		localPath = style.Base(remotePath)
+		if err := ValidateTargetPathComponent(NativePathStyle(), localPath); err != nil {
+			return proto.FileStatResult{}, "", fmt.Errorf("cannot save %q here: %w", localPath, err)
+		}
 		// codeql[go/path-injection] operator-chosen controller path (a CLI/TUI argument, or a web UI path already vetted by cleanLocal and the protected-path guard), not attacker input
 	} else if info, err := os.Lstat(localPath); err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
-		localPath = filepath.Join(localPath, style.Base(remotePath))
+		name := style.Base(remotePath)
+		if err := ValidateTargetPathComponent(NativePathStyle(), name); err != nil {
+			return proto.FileStatResult{}, "", fmt.Errorf("cannot save %q inside %s: %w", name, localPath, err)
+		}
+		localPath = filepath.Join(localPath, name)
 	}
 	if err := ValidateTargetPath(NativePathStyle(), localPath); err != nil {
 		return proto.FileStatResult{}, "", err
@@ -1088,7 +1300,7 @@ func (a *App) downloadFile(serverName, remotePath, localPath string, opts FileTr
 	defer atomicDest.CloseKeep()
 	dest := atomicDest.File()
 
-	d := &download{conn: conn, remotePath: remotePath, dest: dest, chunks: chunks,
+	d := &download{ctx: ctx, conn: conn, remotePath: remotePath, dest: dest, chunks: chunks,
 		digests: make([]string, len(chunks)), progress: newProgressTracker(progress, totalSize)}
 	d.progress.emit(false, nil)
 	var hasher *orderedFileHasher
@@ -1151,6 +1363,10 @@ func (a *App) downloadFile(serverName, remotePath, localPath string, opts FileTr
 				if errs.get() != nil {
 					continue
 				}
+				if err := ctx.Err(); err != nil {
+					errs.set(err)
+					continue
+				}
 				d.progress.setActive(1)
 				err := d.fetchChunk(slot, idx, conn.binaryFrames)
 				d.progress.setActive(-1)
@@ -1176,12 +1392,13 @@ func (a *App) downloadFile(serverName, remotePath, localPath string, opts FileTr
 		return proto.FileStatResult{}, "", err
 	}
 
-	// Whole-file integrity: the digest of the fully assembled local file.
-	// SECURITY: this digest is computed over bytes supplied by the source agent;
-	// it is NOT independent integrity against a compromised source (see the
-	// per-chunk note in fetchChunk). Its value is (a) detecting assembly bugs
-	// and (b) letting a caller that already knows the expected digest detect a
-	// substituted file; it is recorded in the audit trail.
+	// The digest of the fully assembled local file. It is recorded in the
+	// audit trail and returned to callers (sync records it, and a caller that
+	// already knows the expected digest can detect a substituted file). Nothing
+	// here compares it with a digest from the agent.
+	// SECURITY: it is computed over bytes supplied by the source agent; it is
+	// NOT independent integrity against a compromised source (see the
+	// per-chunk note in fetchChunk).
 	wholeSum := sha256Hex(nil)
 	switch {
 	case hasher != nil:
@@ -1194,8 +1411,33 @@ func (a *App) downloadFile(serverName, remotePath, localPath string, opts FileTr
 	if fi, serr := dest.Stat(); serr == nil && fi.Size() != totalSize {
 		return proto.FileStatResult{}, "", fmt.Errorf("assembled file size %d does not match expected %d", fi.Size(), totalSize)
 	}
+	if len(chunks) > 1 {
+		// Each chunk was a separate read, and the agent opens the file anew
+		// for each, so a file replaced or rewritten meanwhile yields a copy
+		// that never existed on the server. Its size and mtime must still be
+		// the ones the plan was built from.
+		now, err := decodeResult[proto.FileStatResult](conn.callRetry(0, proto.Envelope{Action: proto.ActionFileStat, Payload: proto.FileStatPayload{Path: remotePath}}))
+		if err != nil {
+			return proto.FileStatResult{}, "", fmt.Errorf("re-check remote file: %w", err)
+		}
+		if now.Entry.Size != stat.Entry.Size || !now.Entry.ModTime.Equal(stat.Entry.ModTime) || requireRemoteRegular(now.Entry, remotePath) != nil {
+			// Its name was derived from the old size and mtime, so no later
+			// run would resume it.
+			_ = atomicDest.Abort()
+			d.progress.emit(false, errRemoteChangedDuringDownload)
+			return proto.FileStatResult{}, "", errRemoteChangedDuringDownload
+		}
+	}
 	if stat.Entry.Mode != 0 {
-		if err := dest.Chmod(os.FileMode(stat.Entry.Mode).Perm()); err != nil {
+		// Chmod ignores the umask, so filter the remote mode through it as cp
+		// does, and never give group or others write access: a mode a remote
+		// (or hostile) agent reports must not make the file writable by
+		// other local users.
+		mode := os.FileMode(stat.Entry.Mode).Perm()
+		if !opts.keepRemoteMode {
+			mode &^= localUmask() | 0o022
+		}
+		if err := dest.Chmod(mode); err != nil {
 			return proto.FileStatResult{}, "", fmt.Errorf("set downloaded file mode: %w", err)
 		}
 	}
@@ -1245,6 +1487,7 @@ func statAndFirstChunk(conn *transferConn, remotePath string, chunkSize int64) (
 }
 
 type download struct {
+	ctx        context.Context
 	conn       *transferConn
 	remotePath string
 	dest       *os.File
@@ -1268,9 +1511,15 @@ func (d *download) fetchChunk(slot, idx int, binary bool) error {
 		res  proto.FileReadResult
 		rerr error
 	)
+	ctx := d.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	for attempt := 0; attempt <= sshMaxRetries; attempt++ {
 		if attempt > 0 {
-			time.Sleep(transferRetryDelay)
+			if err := sleepContext(ctx, transferRetryDelay); err != nil {
+				return err
+			}
 		}
 		res, rerr = decodeResult[proto.FileReadResult](d.conn.send(slot, proto.Envelope{
 			Action: proto.ActionFileRead,
@@ -1425,12 +1674,107 @@ func resolveUploadRemotePath(style TargetPathStyle, remoteDir, remotePath, local
 		if remoteDir == "" {
 			return "", fmt.Errorf("remote path required: no default remote dir is configured (set one with 'fleet file defaults set' or pass an explicit remote path)")
 		}
-		return style.Join(remoteDir, base), nil
+		return joinIntoDirectory(style, remoteDir, base)
 	case style.HasTrailingSeparator(remotePath):
-		return style.Join(remotePath, base), nil
+		return joinIntoDirectory(style, remotePath, base)
 	default:
 		return style.Clean(remotePath), nil
 	}
+}
+
+// joinIntoDirectory places name, a file name that comes from another system
+// (the controller's own file, or a file on a source server), inside dir on a
+// destination with the given path style. name must be one component there
+// (ValidateTargetPathComponent, the check UploadDir and CopyDir apply to every
+// component). A POSIX name may contain '\' or a drive prefix such as "C:",
+// which a Windows-style Join treats as separators or a volume: "..\..\x"
+// would climb out of dir and "C:\Windows\x.dll" would replace it, and
+// validating only the joined (already cleaned) result cannot see that.
+func joinIntoDirectory(style TargetPathStyle, dir, name string) (string, error) {
+	if err := ValidateTargetPathComponent(style, name); err != nil {
+		return "", fmt.Errorf("cannot place %q inside %s: %w", name, dir, err)
+	}
+	target := style.Join(dir, name)
+	if err := ValidateTargetPath(style, target); err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
+// openUploadSource opens a local file to upload. Only regular files can be
+// uploaded: a transfer is planned from the size a stat reports, and pipes,
+// devices and sockets report 0 (or nothing meaningful), so `upload /dev/stdin`
+// would replace the remote file with an empty one and report success. The
+// path is checked before it is opened, because opening a FIFO with no writer
+// blocks, and the open itself does not block either, so a FIFO swapped in
+// between is refused too.
+func openUploadSource(localPath string) (*os.File, os.FileInfo, error) {
+	// codeql[go/path-injection] operator-chosen controller path (a CLI/TUI argument, or a web UI path already vetted by cleanLocal and the protected-path guard), not attacker input
+	before, err := os.Stat(localPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open local file: %w", err)
+	}
+	if err := requireRegularSource(localPath, before); err != nil {
+		return nil, nil, err
+	}
+	// codeql[go/path-injection] operator-chosen controller path (a CLI/TUI argument, or a web UI path already vetted by cleanLocal and the protected-path guard), not attacker input
+	lf, err := os.OpenFile(localPath, os.O_RDONLY|nonBlockingOpenFlag(), 0) // #nosec G304 -- operator-supplied local path
+	if err != nil {
+		return nil, nil, fmt.Errorf("open local file: %w", err)
+	}
+	info, err := lf.Stat()
+	if err != nil {
+		_ = lf.Close()
+		return nil, nil, err
+	}
+	if err := requireRegularSource(localPath, info); err != nil {
+		_ = lf.Close()
+		return nil, nil, err
+	}
+	if !os.SameFile(before, info) {
+		_ = lf.Close()
+		return nil, nil, fmt.Errorf("local file %s changed while it was being opened; try again", localPath)
+	}
+	return lf, info, nil
+}
+
+func requireRegularSource(localPath string, info os.FileInfo) error {
+	switch {
+	case info.IsDir():
+		return fmt.Errorf("%s is a directory; recursive upload is not supported", localPath)
+	case !info.Mode().IsRegular():
+		return fmt.Errorf("%s is not a regular file (%s); only regular files can be uploaded, so save the data to a file first", localPath, describeFileType(info.Mode()))
+	}
+	return nil
+}
+
+func describeFileType(mode os.FileMode) string {
+	switch {
+	case mode&os.ModeNamedPipe != 0:
+		return "a pipe"
+	case mode&os.ModeCharDevice != 0:
+		return "a character device"
+	case mode&os.ModeDevice != 0:
+		return "a device"
+	case mode&os.ModeSocket != 0:
+		return "a socket"
+	default:
+		return "type " + mode.Type().String()
+	}
+}
+
+// requireSourceEnd refuses a source that still has data at offset size, the
+// size its stat reported.
+func requireSourceEnd(f io.ReaderAt, name string, size int64) error {
+	var b [1]byte
+	n, err := f.ReadAt(b[:], size)
+	if n > 0 {
+		return fmt.Errorf("local file %s holds more than the %d bytes its size reports (a special file such as one under /proc, or one being written); only regular files of known size can be uploaded, so copy it to a file first", name, size)
+	}
+	if err != nil && err != io.EOF {
+		return fmt.Errorf("read local file: %w", err)
+	}
+	return nil
 }
 
 type wholeFileHashJob struct {
@@ -1455,6 +1799,7 @@ func startWholeFileHash(file *os.File, size int64) *wholeFileHashJob {
 		h := sha256.New()
 		r := io.NewSectionReader(file, 0, size)
 		buf := make([]byte, 1<<20)
+		var hashed int64
 		for {
 			select {
 			case <-ctx.Done():
@@ -1464,12 +1809,19 @@ func startWholeFileHash(file *os.File, size int64) *wholeFileHashJob {
 			}
 			n, err := r.Read(buf)
 			if n > 0 {
+				hashed += int64(n)
 				if _, werr := h.Write(buf[:n]); werr != nil {
 					job.res.err = fmt.Errorf("hash local file: %w", werr)
 					return
 				}
 			}
 			if err == io.EOF {
+				if hashed != size {
+					// The file shrank: this would be the digest of fewer
+					// bytes than the transfer claims to send.
+					job.res.err = fmt.Errorf("local file %s changed while uploading (hashed %d of %d bytes); try again", file.Name(), hashed, size)
+					return
+				}
 				job.res.sum = hex.EncodeToString(h.Sum(nil))
 				return
 			}

@@ -6,10 +6,17 @@ package core
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
 )
 
 // AtomicLocalFile is a file being assembled under an opened destination root.
@@ -22,6 +29,10 @@ type AtomicLocalFile struct {
 	finalRel string
 	ownsRoot bool
 	closed   bool
+	// scratch marks a sidecar under a random name, used because something
+	// that is not ours holds the resumable name. Nothing can find it again,
+	// so CloseKeep removes it instead of leaving it behind.
+	scratch bool
 }
 
 // File returns the descriptor used to assemble the destination.
@@ -60,8 +71,14 @@ func (f *AtomicLocalFile) Commit() error {
 }
 
 // CloseKeep closes an incomplete sidecar but leaves it available for a resumed
-// download. It always joins descriptor lifetime before returning.
-func (f *AtomicLocalFile) CloseKeep() error { return f.close(false) }
+// download. It always joins descriptor lifetime before returning. A sidecar no
+// later run could find (see scratch) is removed instead.
+func (f *AtomicLocalFile) CloseKeep() error {
+	if f == nil {
+		return nil
+	}
+	return f.close(f.scratch)
+}
 
 // Abort closes and removes an incomplete sidecar. It is used for non-resumable
 // local copy/archive writes so failed operations do not leave debris.
@@ -218,14 +235,21 @@ func openAtomicLocalFileInRoot(root *os.Root, rel, transferID string, perm os.Fi
 		return nil, fmt.Errorf("invalid composed transfer path")
 	}
 	tempRel := filepath.Join(dir, tempBase)
-	if info, err := root.Lstat(tempRel); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return nil, fmt.Errorf("refusing unsafe resumable sidecar %q", tempRel)
+	file, err := openOwnSidecar(root, tempRel, perm)
+	scratch := false
+	if errors.Is(err, errForeignSidecar) || errors.Is(err, os.ErrExist) {
+		// The resumable name is taken by something this user did not create
+		// for this transfer (another user's file, a hard link, a symlink...)
+		// or was taken just now. Never write into it: assemble under a fresh
+		// random name instead, which cannot be resumed.
+		id, rerr := randomLocalTransferID()
+		if rerr != nil {
+			return nil, rerr
 		}
-	} else if !os.IsNotExist(err) {
-		return nil, err
+		tempRel = filepath.Join(dir, "."+base+".fleet-"+id+".part")
+		file, err = root.OpenFile(tempRel, os.O_RDWR|os.O_CREATE|os.O_EXCL|oNoFollow, perm)
+		scratch = true
 	}
-	file, err := root.OpenFile(tempRel, os.O_RDWR|os.O_CREATE|oNoFollow, perm)
 	if err != nil {
 		return nil, fmt.Errorf("open atomic sidecar: %w", err)
 	}
@@ -236,7 +260,139 @@ func openAtomicLocalFileInRoot(root *os.Root, rel, transferID string, perm os.Fi
 		}
 		return nil, fmt.Errorf("atomic sidecar is not a regular file")
 	}
-	return &AtomicLocalFile{root: root, file: file, tempRel: tempRel, finalRel: rel, ownsRoot: ownsRoot}, nil
+	return &AtomicLocalFile{root: root, file: file, tempRel: tempRel, finalRel: rel, ownsRoot: ownsRoot, scratch: scratch}, nil
+}
+
+// errForeignSidecar reports that the sidecar name holds a file that must not be
+// reused.
+var errForeignSidecar = errors.New("the resumable sidecar name holds a file this transfer must not reuse")
+
+// openOwnSidecar opens the sidecar at tempRel: a new one, created exclusively,
+// or one an earlier run of the same transfer left behind. Sidecar names are
+// predictable (they are derived from the transfer so that a later run can
+// resume), so anyone who can write the directory can create one first. An
+// existing file is reused only when the descriptor opened is the regular file
+// that was inspected, this user owns it, nobody else can read or write it and
+// it has no other name (a planted hard link to another of this user's files
+// would otherwise be overwritten). Anything else is errForeignSidecar.
+func openOwnSidecar(root *os.Root, tempRel string, perm os.FileMode) (*os.File, error) {
+	before, err := root.Lstat(tempRel)
+	if os.IsNotExist(err) {
+		return root.OpenFile(tempRel, os.O_RDWR|os.O_CREATE|os.O_EXCL|oNoFollow, perm)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if before.Mode()&os.ModeSymlink != 0 || !before.Mode().IsRegular() {
+		return nil, errForeignSidecar
+	}
+	// Non-blocking: a FIFO swapped in after the Lstat must not hang the open.
+	file, err := root.OpenFile(tempRel, os.O_RDWR|oNoFollow|nonBlockingOpenFlag(), 0)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, errForeignSidecar
+		}
+		return nil, err
+	}
+	after, err := file.Stat()
+	if err != nil || !after.Mode().IsRegular() || !os.SameFile(before, after) ||
+		!privateToOwner(after) || !ownedWithOneLink(after) {
+		_ = file.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, errForeignSidecar
+	}
+	return file, nil
+}
+
+// privateToOwner reports whether no permission bit grants group or others
+// access. Windows reports every writable file as 0666 and has no such bits to
+// check, so there it reports true.
+func privateToOwner(info os.FileInfo) bool {
+	return runtime.GOOS == "windows" || info.Mode().Perm()&0o077 == 0
+}
+
+// ownedWithOneLink reports whether info is owned by this process's effective
+// user and has exactly one name. It reads the platform stat structure by field
+// name because this file is built for every platform. Windows reports neither
+// owner nor link count there and returns true; elsewhere a structure without
+// them returns false, so nothing is reused unchecked.
+func ownedWithOneLink(info os.FileInfo) bool {
+	if runtime.GOOS == "windows" {
+		return true
+	}
+	v := reflect.ValueOf(info.Sys())
+	if v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return false
+		}
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Struct {
+		return false
+	}
+	uid, nlink := v.FieldByName("Uid"), v.FieldByName("Nlink")
+	if !uid.IsValid() || !nlink.IsValid() || !uid.CanUint() || !nlink.CanUint() {
+		return false
+	}
+	euid := os.Geteuid()
+	return euid >= 0 && uid.Uint() == uint64(euid) && nlink.Uint() == 1
+}
+
+// nonBlockingOpenFlag is O_NONBLOCK where it keeps open(2) of a FIFO or
+// device from waiting (it changes nothing for a regular file), and 0 on
+// Windows, which has no such flag.
+func nonBlockingOpenFlag() int {
+	if runtime.GOOS == "windows" {
+		return 0
+	}
+	return syscall.O_NONBLOCK
+}
+
+// localUmask is the controller process's file-creation mask, learned once.
+// Chmod, unlike creating a file, ignores the umask, so a mode taken from
+// elsewhere (a download keeps the remote file's permissions) is filtered
+// through it, as cp does. A variable so tests can pin it.
+var localUmask = sync.OnceValue(readProcessUmask)
+
+// readProcessUmask reads the umask without changing it (umask(2) can only be
+// read by setting it, which would race every concurrent file creation). Linux
+// reports it in /proc; elsewhere a file created asking for every permission
+// shows what the mask removes. It returns 0 on Windows, where only the
+// owner-write bit of a mode has any effect, and the strict 077 if it cannot
+// tell.
+func readProcessUmask() os.FileMode {
+	if runtime.GOOS == "windows" {
+		return 0
+	}
+	if runtime.GOOS == "linux" {
+		if data, err := os.ReadFile("/proc/self/status"); err == nil {
+			for line := range strings.SplitSeq(string(data), "\n") {
+				if v, ok := strings.CutPrefix(line, "Umask:"); ok {
+					if m, err := strconv.ParseUint(strings.TrimSpace(v), 8, 32); err == nil {
+						return os.FileMode(m) & os.ModePerm
+					}
+				}
+			}
+		}
+	}
+	const strict = os.FileMode(0o077)
+	dir, err := os.MkdirTemp("", "fleet-umask-")
+	if err != nil {
+		return strict
+	}
+	defer os.RemoveAll(dir)
+	f, err := os.OpenFile(filepath.Join(dir, "probe"), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o777)
+	if err != nil {
+		return strict
+	}
+	info, err := f.Stat()
+	_ = f.Close()
+	if err != nil {
+		return strict
+	}
+	return 0o777 &^ info.Mode().Perm()
 }
 
 // openLocalRegular opens path through a verified parent descriptor, refuses

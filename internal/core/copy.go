@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"hash"
 	"os"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,17 +30,74 @@ func (a *App) ListRemoteDirHidden(serverName, remotePath string, showHidden bool
 		server.FileTransfer.RemoteDir = a.effectiveFileTransferDefaults(server).RemoteDir
 		remotePath = InitialRemotePath(server)
 	}
-	resp, err := a.callRPC(server, proto.Envelope{
-		Action:  proto.ActionFileList,
-		Payload: proto.FileListPayload{Path: remotePath, ShowHidden: showHidden},
+	var out proto.FileListResult
+	seen := make(map[string]bool)
+	cursor := ""
+	for page := 0; ; page++ {
+		// Ask for pages: an agent that pages answers a directory too large
+		// for one reply page by page instead of failing with list_too_large;
+		// older agents ignore the fields and list everything at once.
+		resp, err := a.callRPC(server, proto.Envelope{
+			Action:  proto.ActionFileList,
+			Payload: proto.FileListPayload{Path: remotePath, ShowHidden: showHidden, Limit: listPageLimit, Cursor: cursor},
+		})
+		if err != nil {
+			return proto.FileListResult{}, err
+		}
+		if resp.Error != nil {
+			return proto.FileListResult{}, remoteErr(resp.Error)
+		}
+		res, err := proto.DecodePayload[proto.FileListResult](resp.Payload)
+		if err != nil {
+			return proto.FileListResult{}, err
+		}
+		if page == 0 {
+			out.Path, out.CaseInsensitive = res.Path, res.CaseInsensitive
+		}
+		for _, e := range res.Entries {
+			// A name created between pages can be listed twice.
+			if key := e.RawName(); !seen[key] {
+				seen[key] = true
+				out.Entries = append(out.Entries, e)
+			}
+		}
+		if !res.More {
+			break
+		}
+		// Never return part of a directory: sync would act on it as complete.
+		if res.Cursor == "" || res.Cursor == cursor || len(out.Entries) > maxListedEntries {
+			return proto.FileListResult{}, fmt.Errorf("list %s: the agent's paged listing did not advance or exceeded %d entries", remotePath, maxListedEntries)
+		}
+		cursor = res.Cursor
+	}
+	sortListEntries(out.Entries)
+	if out.Entries == nil {
+		out.Entries = []proto.FileEntry{}
+	}
+	return out, nil
+}
+
+const (
+	// listPageLimit is the most entries one file.list page may carry (the
+	// agent's own cap), so an ordinary directory is still one round trip.
+	listPageLimit = 10_000
+	// maxListedEntries bounds a whole paged listing.
+	maxListedEntries = 1 << 20
+)
+
+// sortListEntries puts entries in the order of an unpaged listing
+// (directories first, then by case-folded name); pages arrive in byte order.
+func sortListEntries(entries []proto.FileEntry) {
+	sort.SliceStable(entries, func(i, j int) bool {
+		a, b := entries[i], entries[j]
+		if a.IsDir != b.IsDir {
+			return a.IsDir
+		}
+		if la, lb := strings.ToLower(a.Name), strings.ToLower(b.Name); la != lb {
+			return la < lb
+		}
+		return a.RawName() < b.RawName()
 	})
-	if err != nil {
-		return proto.FileListResult{}, err
-	}
-	if resp.Error != nil {
-		return proto.FileListResult{}, remoteErr(resp.Error)
-	}
-	return proto.DecodePayload[proto.FileListResult](resp.Payload)
 }
 
 // CopyFile copies a single file from one server to another. Within one server
@@ -95,10 +154,11 @@ func (a *App) copyOnServer(server ServerRecord, srcPath, dstPath string, progres
 	target := dstPath
 	res, err := call(target)
 	if remoteErrorCode(err) == errCodeTargetIsDirectory {
-		target = style.Join(dstPath, style.Base(srcPath))
-		if verr := ValidateTargetPath(style, target); verr != nil {
+		joined, verr := joinIntoDirectory(style, dstPath, style.Base(srcPath))
+		if verr != nil {
 			return proto.FileFinalizeResult{}, true, verr
 		}
+		target = joined
 		res, err = call(target)
 	}
 	if remoteErrorCode(err) == errCodeUnsupportedAction {
@@ -164,7 +224,7 @@ func (a *App) relayCopy(src ServerRecord, srcPath string, dst ServerRecord, dstP
 	total := max(size, 1)
 	r := &relay{
 		srcConn: srcConn, dstConn: dstConn, srcPath: srcPath, chunks: chunks, first: first, size: size,
-		mode: os.FileMode(stat.Entry.Mode).Perm(), progress: newProgressTracker(progress, total),
+		mode: relayMode(stat.Entry.Mode), progress: newProgressTracker(progress, total),
 	}
 	srcStyle := TargetPathStyleForServer(src)
 	dstStyle := TargetPathStyleForServer(dst)
@@ -172,14 +232,17 @@ func (a *App) relayCopy(src ServerRecord, srcPath string, dst ServerRecord, dstP
 	if !dstConn.supports(proto.CapabilityFileChunkDigests) {
 		// Older agents only notice a directory destination at the final rename.
 		if st, err := decodeResult[proto.FileStatResult](dstConn.callRetry(0, proto.Envelope{Action: proto.ActionFileStat, Payload: proto.FileStatPayload{Path: target}})); err == nil && st.Entry.IsDir && !st.Entry.IsSymlink {
-			target = dstStyle.Join(dstPath, srcStyle.Base(srcPath))
+			if target, err = joinIntoDirectory(dstStyle, dstPath, srcStyle.Base(srcPath)); err != nil {
+				return proto.FileFinalizeResult{}, err
+			}
 		}
 	}
 	res, relaySum, err := r.run(target)
 	if remoteErrorCode(err) == errCodeTargetIsDirectory {
-		target = dstStyle.Join(dstPath, srcStyle.Base(srcPath))
-		if verr := ValidateTargetPath(dstStyle, target); verr != nil {
-			return proto.FileFinalizeResult{}, verr
+		// The source name was chosen by whoever can write on the source
+		// host; it must stay one component of the destination directory.
+		if target, err = joinIntoDirectory(dstStyle, dstPath, srcStyle.Base(srcPath)); err != nil {
+			return proto.FileFinalizeResult{}, err
 		}
 		res, relaySum, err = r.run(target)
 	}
@@ -208,6 +271,15 @@ func (a *App) relayCopy(src ServerRecord, srcPath string, dst ServerRecord, dstP
 		Details:  fmt.Sprintf("%s:%s -> %s:%s (%d bytes, sha256=%s)", src.Name, srcPath, dst.Name, target, size, relaySum),
 	})
 	return res, nil
+}
+
+// relayMode is the mode a relayed copy is installed with: the source's
+// permission bits without group and other write. The destination agent applies
+// it with fchmod, which ignores its umask, and every non-read-only file on a
+// Windows source reports 0666, so passing the bits through would leave copied
+// files writable by every local user on the destination.
+func relayMode(sourceMode uint32) os.FileMode {
+	return os.FileMode(sourceMode).Perm() &^ 0o022
 }
 
 type relay struct {
@@ -272,12 +344,16 @@ func (r *relay) put(target string) (proto.FileFinalizeResult, string, error) {
 		data, sum = res.Data, res.SHA256
 	}
 	env := proto.Envelope{Action: proto.ActionFilePut, Payload: &proto.FilePutPayload{
-		Path: target, Mode: uint32(r.mode), Data: data, SHA256: sum,
+		Path: target, Mode: uint32(r.mode), ModeSet: r.dstConn.modeSet(), Data: data, SHA256: sum,
 	}}
 	if r.dstConn.binaryFrames {
 		env = proto.DetachBinary(env)
 	}
 	res, err := decodeResult[proto.FileFinalizeResult](r.dstConn.callRetry(0, env))
+	if isUnconfirmedSend(err) && r.dstConn.confirmLanded(target, r.size, r.chunks, []string{sum}[:len(r.chunks)]) {
+		// The reply was lost, but the destination holds exactly these bytes.
+		res, err = proto.FileFinalizeResult{Path: target, Size: r.size, SHA256: sum}, nil
+	}
 	if err != nil {
 		return proto.FileFinalizeResult{}, "", err
 	}
@@ -292,7 +368,7 @@ func (r *relay) chunked(target string) (proto.FileFinalizeResult, string, error)
 	}
 	transferID := hex.EncodeToString(idBytes[:])
 	ow, err := decodeResult[proto.FileOpenWriteResult](r.dstConn.callRetry(0, proto.Envelope{Action: proto.ActionFileOpenWrite, Payload: proto.FileOpenWritePayload{
-		Path: target, TotalSize: r.size, Mode: uint32(r.mode), TransferID: transferID,
+		Path: target, TotalSize: r.size, Mode: uint32(r.mode), ModeSet: r.dstConn.modeSet(), TransferID: transferID,
 	}}))
 	if err != nil {
 		return proto.FileFinalizeResult{}, "", err
@@ -349,12 +425,17 @@ func (r *relay) chunked(target string) (proto.FileFinalizeResult, string, error)
 	}
 	relaySum := whole.sum()
 	final := proto.FileFinalizePayload{
-		TransferID: transferID, Path: target, Mode: uint32(r.mode), WholeSHA256: relaySum, TotalSize: r.size,
+		TransferID: transferID, Path: target, Mode: uint32(r.mode), ModeSet: r.dstConn.modeSet(), WholeSHA256: relaySum, TotalSize: r.size,
 	}
 	if cd, err := chunkListDigest(r.size, r.chunks, digests); err == nil {
 		final.ChunkDigest = cd
 	}
 	res, err := decodeResult[proto.FileFinalizeResult](r.dstConn.callRetry(0, proto.Envelope{Action: proto.ActionFileFinalize, Payload: final}))
+	if isUnconfirmedSend(err) && r.dstConn.confirmLanded(target, r.size, r.chunks, digests) {
+		// The reply was lost after the destination installed the file.
+		finalized = true
+		return proto.FileFinalizeResult{Path: target, Size: r.size, SHA256: relaySum}, relaySum, nil
+	}
 	if err != nil {
 		return proto.FileFinalizeResult{}, relaySum, fmt.Errorf("finalize destination: %w", err)
 	}
