@@ -254,7 +254,7 @@ func TestHelperStatusCommand(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &state); err != nil {
 		t.Fatalf("status --json: %v\n%s", err, out)
 	}
-	if !state.Running || state.PID != os.Getpid() || len(state.Tasks) != 3 || state.Status.Tasks["agent-sync"].LastResult != "error" {
+	if !state.Running || state.PID != os.Getpid() || len(state.Tasks) != 4 || state.Status.Tasks["agent-sync"].LastResult != "error" {
 		t.Fatalf("status --json = %+v", state)
 	}
 }
@@ -288,7 +288,7 @@ func TestHelperRunCommandRunsAndExitsCleanly(t *testing.T) {
 	// The helper writes its status just after taking the lock.
 	for {
 		st, err := core.ReadHelperStatus(configDir)
-		if err == nil && st.PID == os.Getpid() && len(st.Tasks) == 3 {
+		if err == nil && st.PID == os.Getpid() && len(st.Tasks) == 4 {
 			break
 		}
 		if time.Now().After(deadline) {

@@ -99,7 +99,7 @@ func CollectNotices(configDir string) []Notice {
 		notices = append(notices, Notice{
 			ID: "key-migration", Severity: NoticeWarning,
 			Title:  "The move to the post-quantum controller key is not finished",
-			Detail: "The previous key is still offered to servers and authorized on them. Re-run the migration to bring in servers whose agents have been updated; when it reports every server done, retire the old key with 'fleet key migrate --retire-old-key'.",
+			Detail: "The previous key is still offered to servers and authorized on them. Update the agents of the servers still pending ('fleet sync-agent') or fix their errors; the migration continues by itself (the background helper re-runs it hourly, or run 'fleet key migrate') and retires the previous key as soon as every server has the new one.",
 			Fix:    "fleet key migrate",
 		})
 	}

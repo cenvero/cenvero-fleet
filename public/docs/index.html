@@ -1447,7 +1447,7 @@ fleet key migrate</pre></div>
             <li>Reverse-mode servers need nothing: they check the controller's host key, which does not change.</li>
             <li>Stored <a href="#secrets">secrets</a> are not touched and stay readable.</li>
           </ul>
-          <p>When the result says <code>"complete": true</code>, <code>fleet key migrate --retire-old-key</code> removes the previous key from the servers and stops offering it. It refuses while any server still needs that key, and is never run automatically. The previous key file stays in <code>keys/</code>: it is still the reverse-mode host key and still protects stored secrets, so keep it in your backups. <code>fleet key rotate</code> is refused between the start of a migration and the retire step.</p>
+          <p>The previous key is retired automatically. The first run that finds every server on the new key (every server record readable, and every direct-mode server that uses the controller key accepting a login with the new key alone) checks each server once more, removes the previous key from the servers and stops offering it; the result then says <code>"old_key_retired": true</code>. A run that leaves servers pending retires nothing. While the migration is unfinished the background helper re-runs it hourly (task <code>key-migration</code>), so the previous key goes as soon as the last pending agent is updated; <code>fleet key migrate</code> does the same at any time. <code>fleet key migrate --retire-old-key</code> runs only the retirement step, under the same rule: it refuses while any server still needs the previous key. The previous key file stays in <code>keys/</code>: it is still the reverse-mode host key and still protects stored secrets, so keep it in your backups. <code>fleet key rotate</code> is refused from the start of a migration until the previous key is retired.</p>
           <p><code>fleet key rotate</code> generates a new key and rolls it out to every server, direct and reverse, without locking any out:</p>
           <ul>
             <li><strong>Direct:</strong> the new public key is added to the agent's authorized keys, a live connection with the new key is tested, and only then is the old key removed.</li>
@@ -1495,6 +1495,7 @@ fleet daemon      <span class="c"># or run it in the foreground</span></pre></di
               <tbody>
                 <tr><td><code>jobs</code></td><td>Checks running <a href="#jobs">background jobs</a>, so <code>fleet jobs</code> shows them done (or lost) and <code>job-failed</code> is sent without anyone polling</td><td>About 10 seconds after a job starts, then less often, up to once a minute; an unreachable server is retried with backoff, up to every 5 minutes</td></tr>
                 <tr><td><code>agent-sync</code></td><td>The hourly <a href="#agent-auto-sync">automatic agent sync</a></td><td>Checks every 5 minutes whether the hourly run is due</td></tr>
+                <tr><td><code>key-migration</code></td><td>While a move to the post-quantum controller key is unfinished, re-runs it and retires the previous key once every server has the new one; idle otherwise</td><td>Hourly</td></tr>
                 <tr><td><code>job-log-prune</code></td><td>Removes job records and remote job logs older than <code>job-log-retention</code></td><td>Daily</td></tr>
               </tbody>
             </table>

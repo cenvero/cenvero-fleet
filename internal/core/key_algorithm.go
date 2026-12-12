@@ -39,21 +39,66 @@ func (c CryptoConfig) PostQuantumKey() bool {
 	return fleetcrypto.Algorithm(c.Algorithm).PostQuantum()
 }
 
+// currentDiskCrypto returns the crypto section of config.toml as it is on
+// disk now, re-reading the file only when it was replaced or changed. A
+// long-running process (the daemon) keeps the config it started with, while
+// another process (`fleet key migrate`, the background helper) may since have
+// moved the controller to a new key or retired the previous one; the keys
+// this process offers and installs must follow, or it would lock itself out
+// of every direct-mode server until restarted. ok is false when the file
+// cannot be read.
+func (a *App) currentDiskCrypto() (CryptoConfig, bool) {
+	if a.ConfigDir == "" {
+		return CryptoConfig{}, false
+	}
+	path := ConfigPath(a.ConfigDir)
+	info, err := os.Stat(path)
+	if err != nil {
+		return CryptoConfig{}, false
+	}
+	a.diskCryptoMu.Lock()
+	defer a.diskCryptoMu.Unlock()
+	if cached := a.diskCryptoFile; cached != nil && os.SameFile(cached, info) &&
+		cached.ModTime().Equal(info.ModTime()) && cached.Size() == info.Size() {
+		return a.diskCrypto, true
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		return CryptoConfig{}, false
+	}
+	a.diskCryptoFile, a.diskCrypto = info, cfg.Crypto
+	return cfg.Crypto, true
+}
+
 // serverFallbackKeyPaths lists the keys offered to a direct-mode server after
-// its normal key: the previous controller key, while the fleet is being moved
-// to a new key algorithm. A server with its own key_path never gets one.
+// its normal key, in the same handshake: the previous controller key while
+// the fleet is being moved to a new key algorithm, and the keys config.toml
+// names now when they differ from the ones this process was started with
+// (see currentDiskCrypto). A server with its own key_path never gets one.
 func (a *App) serverFallbackKeyPaths(server ServerRecord) []string {
-	previous := a.Config.Crypto.PreviousPrimaryKey
-	if server.KeyPath != "" || previous == "" || previous == a.Config.Crypto.PrimaryKey {
+	if server.KeyPath != "" {
 		return nil
 	}
-	path := filepath.Join(a.ConfigDir, "keys", previous)
-	if _, err := os.Stat(path); err != nil {
-		// The primary key must still get its chance if the previous key was
-		// removed by hand.
-		return nil
+	candidates := []string{a.Config.Crypto.PreviousPrimaryKey}
+	if disk, ok := a.currentDiskCrypto(); ok {
+		candidates = append(candidates, disk.PrimaryKey, disk.PreviousPrimaryKey)
 	}
-	return []string{path}
+	seen := map[string]bool{"": true, a.Config.Crypto.PrimaryKey: true}
+	var paths []string
+	for _, name := range candidates {
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		path := filepath.Join(a.ConfigDir, "keys", name)
+		if _, err := os.Stat(path); err != nil {
+			// The primary key must still get its chance if a fallback key
+			// was removed by hand.
+			continue
+		}
+		paths = append(paths, path)
+	}
+	return paths
 }
 
 // controllerAuthorizedKeys is the authorized_keys content installed on a
@@ -61,15 +106,21 @@ func (a *App) serverFallbackKeyPaths(server ServerRecord) []string {
 // a new key algorithm is in progress, the previous one after it. The second
 // line keeps a freshly installed agent reachable even if its binary turns out
 // to be too old to read the new key type; an agent skips a line it cannot
-// parse when it authenticates a connection.
+// parse when it authenticates a connection. The key names come from
+// config.toml as it is now (see currentDiskCrypto), so a long-running process
+// never installs a key that has since been retired.
 func (a *App) controllerAuthorizedKeys() ([]byte, error) {
+	cc := a.Config.Crypto
+	if disk, ok := a.currentDiskCrypto(); ok {
+		cc = disk
+	}
 	keysDir := filepath.Join(a.ConfigDir, "keys")
-	primary, err := os.ReadFile(filepath.Join(keysDir, a.Config.Crypto.PrimaryKey+".pub")) // #nosec G304 -- fixed controller public key beneath the config dir
+	primary, err := os.ReadFile(filepath.Join(keysDir, cc.PrimaryKey+".pub")) // #nosec G304 -- fixed controller public key beneath the config dir
 	if err != nil {
 		return nil, err
 	}
-	previous := a.Config.Crypto.PreviousPrimaryKey
-	if previous == "" || previous == a.Config.Crypto.PrimaryKey {
+	previous := cc.PreviousPrimaryKey
+	if previous == "" || previous == cc.PrimaryKey {
 		return primary, nil
 	}
 	old, err := os.ReadFile(filepath.Join(keysDir, previous+".pub")) // #nosec G304 -- fixed controller public key beneath the config dir

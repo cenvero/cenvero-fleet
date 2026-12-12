@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -37,9 +38,89 @@ import (
 //     it accepts a login with the new key alone, which is asked of the server
 //     itself, so re-running the command resumes wherever it stopped.
 //
-// Removing the old key from the agents is a separate, explicit step
-// (RetirePreviousControllerKey) that refuses to start while any server still
-// depends on it.
+// The old key is retired automatically, and only by proof: when a run finds
+// every server done (every server record readable, every direct-mode server
+// that uses the controller key accepting a login with the new key alone), it
+// removes the old key from those servers' authorized keys and stops offering
+// it (retirePreviousControllerKeyLocked, which checks every server once more
+// before it removes anything). A run that leaves servers pending retires
+// nothing; a later run finishes the job once the last one is migrated:
+// `fleet key migrate` again, or the background helper, whose "key-migration"
+// task continues an unfinished migration every hour (ContinueKeyMigration).
+// The old key FILE is never deleted: it stays the reverse-mode host key and
+// the source of the secret-encryption key (keys/secret.keysource names it).
+// Runs are serialised across processes by data/key-migration.lock.
+
+// ErrKeyMigrationBusy reports that another process holds the key-migration
+// lock.
+var ErrKeyMigrationBusy = errors.New("another key migration run is in progress (the background helper may be continuing the migration); run this again when it has finished")
+
+// keyMigrationLockPath serialises migration and retirement runs across
+// processes: the CLI, adjust-init and the background helper.
+func keyMigrationLockPath(configDir string) string {
+	return filepath.Join(configDir, "data", "key-migration.lock")
+}
+
+// acquireKeyMigrationLock takes the key-migration lock without waiting, or
+// fails with ErrKeyMigrationBusy.
+func acquireKeyMigrationLock(configDir string) (func(), error) {
+	path := keyMigrationLockPath(configDir)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, fmt.Errorf("create lock directory: %w", err)
+	}
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600) // #nosec G304 -- fixed file inside the controller's own config dir
+	if err != nil {
+		return nil, fmt.Errorf("open key migration lock: %w", err)
+	}
+	acquired, err := tryAdvisoryFileLock(file)
+	if err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("acquire key migration lock: %w", err)
+	}
+	if !acquired {
+		_ = file.Close()
+		return nil, ErrKeyMigrationBusy
+	}
+	return func() { _ = file.Close() }, nil
+}
+
+// reloadCryptoConfig replaces a.Config.Crypto with what config.toml says now:
+// another process may have moved the migration on since this App was opened.
+// Callers hold the key-migration lock.
+func (a *App) reloadCryptoConfig() error {
+	cfg, err := LoadConfig(ConfigPath(a.ConfigDir))
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+	a.Config.Crypto = cfg.Crypto
+	return nil
+}
+
+// saveCryptoConfig applies mutate to the crypto section of config.toml as it
+// is on disk now, saves it, and adopts the result, so a migration run never
+// writes back a stale copy of the rest of the config. Callers hold the
+// key-migration lock.
+func (a *App) saveCryptoConfig(mutate func(*Config) error) error {
+	path := ConfigPath(a.ConfigDir)
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+	if err := mutate(&cfg); err != nil {
+		return err
+	}
+	if err := SaveConfig(path, cfg); err != nil {
+		return fmt.Errorf("save config: %w", err)
+	}
+	a.Config.Crypto = cfg.Crypto
+	return nil
+}
+
+// KeyMigrationInProgress reports whether a move to the post-quantum key has
+// started and the previous key is not retired yet.
+func KeyMigrationInProgress(c CryptoConfig) bool {
+	return c.PostQuantumKey() && c.PreviousPrimaryKey != ""
+}
 
 // KeyMigrationFailure is one server the migration could not finish, and why.
 type KeyMigrationFailure struct {
@@ -68,13 +149,17 @@ type KeyMigrationResult struct {
 	// its host key, which stays as it is, so there is nothing to move.
 	ReverseUnchanged []string `json:"reverse_unchanged,omitempty"`
 	// OldKeyRemoved servers had the previous key taken out of their
-	// authorized keys by RetirePreviousControllerKey.
+	// authorized keys by this run's retirement step.
 	OldKeyRemoved []string `json:"old_key_removed,omitempty"`
 	// Complete is true when no server depends on the previous key any more.
 	Complete bool `json:"complete"`
 	// OldKeyRetired is true once the previous key has been removed from the
-	// agents (see RetirePreviousControllerKey).
+	// agents and is no longer offered. A run that finds the migration
+	// complete retires it by itself.
 	OldKeyRetired bool `json:"old_key_retired"`
+	// RetireError says why a complete migration's previous key could not be
+	// retired by this run; the next run tries again.
+	RetireError string `json:"retire_error,omitempty"`
 }
 
 // resolvedServerMode is the transport a server record actually uses.
@@ -139,19 +224,68 @@ func (a *App) dropPreviousKeyPath(server ServerRecord, oldKeyPath string) error 
 	})
 }
 
-// MigrateToPostQuantumKey moves the controller to the hybrid post-quantum key
-// and rolls the new key out to every direct-mode agent able to take it.
-// Progress lines go to progress (nil for none). It is safe to interrupt and
-// safe to repeat: see the comment at the top of this file.
+// MigrateToPostQuantumKey moves the controller to the hybrid post-quantum key,
+// rolls the new key out to every direct-mode agent able to take it, and
+// retires the previous key once every server has the new one. Progress lines
+// go to progress (nil for none). It is safe to interrupt and safe to repeat:
+// see the comment at the top of this file.
 func (a *App) MigrateToPostQuantumKey(progress io.Writer) (KeyMigrationResult, error) {
+	if !fleetcrypto.PostQuantumSignaturesAvailable() {
+		return KeyMigrationResult{}, errors.New("this build cannot use ssh-mldsa44-ed25519 keys (it needs Go 1.27 or newer, outside FIPS 140 mode)")
+	}
+	release, err := acquireKeyMigrationLock(a.ConfigDir)
+	if err != nil {
+		return KeyMigrationResult{}, err
+	}
+	defer release()
+	if err := a.reloadCryptoConfig(); err != nil {
+		return KeyMigrationResult{}, err
+	}
+	return a.migrateToPostQuantumKeyLocked(context.Background(), progress, "cli", true)
+}
+
+// ContinueKeyMigration is the background helper's half of a migration: when
+// a move to the post-quantum key is in progress it runs the rollout again
+// (bringing in servers whose agents were updated since) and, once every
+// server has the new key, retires the previous one. It never starts a
+// migration, and it does nothing (ran is false) while another run holds the
+// lock. When ctx ends, the servers not yet checked count as pending (so
+// nothing is retired) and the run stops early.
+func (a *App) ContinueKeyMigration(ctx context.Context, progress io.Writer) (result KeyMigrationResult, ran bool, err error) {
+	if !fleetcrypto.PostQuantumSignaturesAvailable() {
+		return KeyMigrationResult{}, false, nil
+	}
+	release, err := acquireKeyMigrationLock(a.ConfigDir)
+	if errors.Is(err, ErrKeyMigrationBusy) {
+		return KeyMigrationResult{}, false, nil
+	}
+	if err != nil {
+		return KeyMigrationResult{}, false, err
+	}
+	defer release()
+	if err := a.reloadCryptoConfig(); err != nil {
+		return KeyMigrationResult{}, false, err
+	}
+	if !KeyMigrationInProgress(a.Config.Crypto) {
+		return KeyMigrationResult{}, false, nil
+	}
+	result, err = a.migrateToPostQuantumKeyLocked(ctx, progress, "helper", false)
+	return result, true, err
+}
+
+// migrateToPostQuantumKeyLocked is one migration run; the caller holds the
+// key-migration lock. start allows it to begin a migration on a classical
+// controller (generate the key and switch the config to it).
+func (a *App) migrateToPostQuantumKeyLocked(ctx context.Context, progress io.Writer, trigger string, start bool) (KeyMigrationResult, error) {
 	if progress == nil {
 		progress = io.Discard
 	}
 	say := func(format string, args ...any) { fmt.Fprintf(progress, format+"\n", args...) }
-
-	if !fleetcrypto.PostQuantumSignaturesAvailable() {
-		return KeyMigrationResult{}, errors.New("this build cannot use ssh-mldsa44-ed25519 keys (it needs Go 1.27 or newer, outside FIPS 140 mode)")
+	operator := a.operator()
+	if trigger == "helper" {
+		operator = "system"
 	}
+
 	// Every record counts. A record that cannot be read is a server this run
 	// cannot reach or check, so it is reported as failed and keeps the
 	// migration from being complete: it may well still need the previous key.
@@ -162,24 +296,26 @@ func (a *App) MigrateToPostQuantumKey(progress io.Writer) (KeyMigrationResult, e
 
 	result := KeyMigrationResult{}
 	if !a.Config.Crypto.PostQuantumKey() {
-		cfg := a.Config
-		generated, err := preparePostQuantumKey(a.ConfigDir, &cfg)
-		if err != nil {
+		if !start {
+			return KeyMigrationResult{}, errors.New("no move to the post-quantum key is in progress")
+		}
+		var generated bool
+		if err := a.saveCryptoConfig(func(cfg *Config) error {
+			var err error
+			generated, err = preparePostQuantumKey(a.ConfigDir, cfg)
+			return err
+		}); err != nil {
 			return KeyMigrationResult{}, err
 		}
-		if err := SaveConfig(ConfigPath(a.ConfigDir), cfg); err != nil {
-			return KeyMigrationResult{}, fmt.Errorf("save config: %w", err)
-		}
-		a.Config = cfg
 		result.KeyGenerated = generated
 		if generated {
-			say("Generated the post-quantum controller key %s.", filepath.Join(a.ConfigDir, "keys", cfg.Crypto.PrimaryKey))
+			say("Generated the post-quantum controller key %s.", filepath.Join(a.ConfigDir, "keys", a.Config.Crypto.PrimaryKey))
 		}
 		_ = a.AuditLog.Append(logs.AuditEntry{
 			Action:   "key.migrate.start",
-			Target:   cfg.Crypto.PrimaryKey,
-			Operator: a.operator(),
-			Details:  fmt.Sprintf("previous=%s host_key=%s generated=%t", cfg.Crypto.PreviousPrimaryKey, cfg.Crypto.HostKey, generated),
+			Target:   a.Config.Crypto.PrimaryKey,
+			Operator: operator,
+			Details:  fmt.Sprintf("previous=%s host_key=%s generated=%t", a.Config.Crypto.PreviousPrimaryKey, a.Config.Crypto.HostKey, generated),
 		})
 	}
 	cc := a.Config.Crypto
@@ -203,7 +339,7 @@ func (a *App) MigrateToPostQuantumKey(progress io.Writer) (KeyMigrationResult, e
 	}
 
 	say("Key rotation is starting: adding the post-quantum controller key to every direct-mode server whose agent supports it.")
-	say("The previous key (%s) stays on this controller and stays authorized on every server.", cc.PreviousPrimaryKey)
+	say("The previous key (%s) stays authorized on every server until every server has the new key; then it is retired automatically.", cc.PreviousPrimaryKey)
 
 	// Every pooled connection was authenticated before this run; drop them so
 	// later calls authenticate afresh, new key first.
@@ -215,6 +351,10 @@ func (a *App) MigrateToPostQuantumKey(progress io.Writer) (KeyMigrationResult, e
 
 	slices.SortFunc(servers, func(x, y ServerRecord) int { return strings.Compare(x.Name, y.Name) })
 	for _, server := range servers {
+		if err := ctx.Err(); err != nil {
+			result.Failed = append(result.Failed, KeyMigrationFailure{Server: server.Name, Error: "not checked: the run was stopped (" + err.Error() + ")"})
+			continue
+		}
 		switch a.resolvedServerMode(server) {
 		case transport.ModeReverse:
 			result.ReverseUnchanged = append(result.ReverseUnchanged, server.Name)
@@ -283,38 +423,72 @@ func (a *App) MigrateToPostQuantumKey(progress io.Writer) (KeyMigrationResult, e
 	}
 
 	result.Complete = len(result.PendingAgentUpdate) == 0 && len(result.Failed) == 0
-	switch {
-	case result.Complete:
-		say("Every direct-mode server accepts the post-quantum key. The previous key is still authorized on them;")
-		say("remove it with 'fleet key migrate --retire-old-key' once you are satisfied.")
-	default:
-		say("%d server(s) still depend on the previous key. Update their agents ('fleet sync-agent') or fix the", len(result.PendingAgentUpdate)+len(result.Failed))
-		say("errors above, then run 'fleet key migrate' again: it continues where it stopped.")
+	if !result.Complete {
+		say("%d server(s) still depend on the previous key, so it is not retired yet. Update their agents ('fleet sync-agent')", len(result.PendingAgentUpdate)+len(result.Failed))
+		say("or fix the errors above. The migration continues where it stopped, and the previous key is retired as soon as")
+		say("the last server has the new key: run 'fleet key migrate' again, or let the background helper do it (hourly).")
 	}
 
 	if err := a.AuditLog.Append(logs.AuditEntry{
 		Action:   "key.migrate",
 		Target:   cc.PrimaryKey,
-		Operator: a.operator(),
-		Details: fmt.Sprintf("migrated=%d already=%d pending_agent_update=%d failed=%d own_key=%d reverse=%d complete=%t",
-			len(result.Migrated), len(result.AlreadyMigrated), len(result.PendingAgentUpdate), len(result.Failed), len(result.OwnKey), len(result.ReverseUnchanged), result.Complete),
+		Operator: operator,
+		Details: fmt.Sprintf("trigger=%s migrated=%d already=%d pending_agent_update=%d failed=%d own_key=%d reverse=%d complete=%t",
+			trigger, len(result.Migrated), len(result.AlreadyMigrated), len(result.PendingAgentUpdate), len(result.Failed), len(result.OwnKey), len(result.ReverseUnchanged), result.Complete),
 	}); err != nil {
 		return result, err
 	}
+	if !result.Complete {
+		return result, nil
+	}
+
+	// Every server has the new key: retire the previous one. The retirement
+	// checks every server again before it removes anything, and refuses (and
+	// changes nothing) if one no longer accepts the new key or a record has
+	// become unreadable since.
+	say("Every direct-mode server accepts the post-quantum key: retiring the previous key.")
+	retired, err := a.retirePreviousControllerKeyLocked(progress, operator)
+	result.OldKeyRemoved = retired.OldKeyRemoved
+	if err != nil {
+		result.Complete = false
+		result.RetireError = err.Error()
+		result.Failed = append(result.Failed, retired.Failed...)
+		say("The previous key was not retired yet: %v", err)
+		say("It stays authorized and offered; the next run ('fleet key migrate', or the background helper) tries again.")
+		return result, nil
+	}
+	result.OldKeyRetired = retired.OldKeyRetired
 	return result, nil
 }
 
 // RetirePreviousControllerKey ends a migration: it removes the previous
 // controller key from the authorized keys of every direct-mode server, then
-// stops offering it. It is never run automatically.
+// stops offering it. A migration run that finds every server done does this
+// by itself; this is the manual trigger (`fleet key migrate --retire-old-key`)
+// for the same step, under the same rule.
 //
-// It first checks, without changing anything, that every such server accepts
+// It first checks, without changing anything, that every server record is
+// readable and every direct-mode server that uses the controller key accepts
 // a login with the new key alone, and refuses if one does not — so it cannot
 // cut a server off. The previous key FILE is not deleted: it remains the
 // controller's reverse-mode host key and the source of the secret-encryption
 // key. Re-running after a partial failure is safe; removing a key that is
 // already gone changes nothing.
 func (a *App) RetirePreviousControllerKey(progress io.Writer) (KeyMigrationResult, error) {
+	release, err := acquireKeyMigrationLock(a.ConfigDir)
+	if err != nil {
+		return KeyMigrationResult{}, err
+	}
+	defer release()
+	if err := a.reloadCryptoConfig(); err != nil {
+		return KeyMigrationResult{}, err
+	}
+	return a.retirePreviousControllerKeyLocked(progress, a.operator())
+}
+
+// retirePreviousControllerKeyLocked is RetirePreviousControllerKey for a
+// caller that holds the key-migration lock.
+func (a *App) retirePreviousControllerKeyLocked(progress io.Writer, operator string) (KeyMigrationResult, error) {
 	if progress == nil {
 		progress = io.Discard
 	}
@@ -392,24 +566,26 @@ func (a *App) RetirePreviousControllerKey(progress io.Writer) (KeyMigrationResul
 		say("  %s: previous key removed.", server.Name)
 	}
 	if len(result.Failed) > 0 {
-		return result, fmt.Errorf("the previous key could not be removed from %d server(s); it is still offered to them — run 'fleet key migrate --retire-old-key' again", len(result.Failed))
+		return result, fmt.Errorf("the previous key could not be removed from %d server(s); it is still offered to them — run 'fleet key migrate' again", len(result.Failed))
 	}
 
-	cfg := a.Config
-	cfg.Crypto.PreviousPrimaryKey = ""
-	if err := SaveConfig(ConfigPath(a.ConfigDir), cfg); err != nil {
-		return result, fmt.Errorf("save config: %w", err)
+	if err := a.saveCryptoConfig(func(cfg *Config) error {
+		if cfg.Crypto.PreviousPrimaryKey != cc.PreviousPrimaryKey {
+			return fmt.Errorf("config.toml changed during the retirement (previous key %q, expected %q); nothing was saved", cfg.Crypto.PreviousPrimaryKey, cc.PreviousPrimaryKey)
+		}
+		cfg.Crypto.PreviousPrimaryKey = ""
+		return nil
+	}); err != nil {
+		return result, err
 	}
-	a.Config = cfg
 	result.Complete = true
 	result.OldKeyRetired = true
 	say("The previous key is no longer authorized on any direct-mode server and is no longer offered.")
 	say("Its file (%s) is kept: it is still the controller's reverse-mode host key and protects stored secrets.", filepath.Join(keysDir, cc.PreviousPrimaryKey))
-	say("If the controller daemon is running, restart it ('fleet stop', then 'fleet start') so it stops using the previous key.")
 	if err := a.AuditLog.Append(logs.AuditEntry{
 		Action:   "key.migrate.retire",
 		Target:   cc.PreviousPrimaryKey,
-		Operator: a.operator(),
+		Operator: operator,
 		Details:  fmt.Sprintf("servers=%d", len(targets)),
 	}); err != nil {
 		return result, err

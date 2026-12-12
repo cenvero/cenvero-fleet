@@ -603,6 +603,14 @@ func helperRegistry() []HelperTask {
 			Timeout: agentAutoSyncRunTimeout + time.Minute, Run: helperAgentSync,
 		},
 		{
+			// Continues an unfinished move to the post-quantum controller key
+			// (see key_migration.go): brings in servers whose agents were
+			// updated since, and retires the previous key once every server
+			// has the new one. Never starts a migration; idle otherwise.
+			Name: "key-migration", Interval: time.Hour, StartDelay: 3 * time.Minute,
+			Timeout: 30 * time.Minute, Pending: keyMigrationPending, Run: helperKeyMigration,
+		},
+		{
 			// Removes job records and remote job logs past job-log-retention.
 			Name: "job-log-prune", Interval: 24 * time.Hour, StartDelay: 2 * time.Minute,
 			Timeout: 5 * time.Minute, Run: helperPruneJobLogs,

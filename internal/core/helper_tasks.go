@@ -356,6 +356,34 @@ func helperAgentSync(ctx context.Context, app *App) error {
 	return nil
 }
 
+// keyMigrationPending tells the helper whether a move to the post-quantum
+// controller key is unfinished: config.toml names a previous key. It only
+// reads the config file.
+func keyMigrationPending(configDir string, _ time.Time) bool {
+	cfg, err := LoadConfig(ConfigPath(configDir))
+	return err == nil && KeyMigrationInProgress(cfg.Crypto)
+}
+
+// helperKeyMigration is the "key-migration" task: one ContinueKeyMigration
+// run, which retires the previous key once every server has the new one.
+func helperKeyMigration(ctx context.Context, app *App) error {
+	result, ran, err := app.ContinueKeyMigration(ctx, nil)
+	switch {
+	case err != nil:
+		return fmt.Errorf("continue the move to the post-quantum key: %w", err)
+	case !ran:
+		helperSay(ctx, "nothing to do, or another key migration run holds the lock")
+	case result.OldKeyRetired:
+		helperSay(ctx, "every server has the post-quantum key; the previous key was retired")
+	case result.RetireError != "":
+		return fmt.Errorf("every server has the post-quantum key, but the previous key could not be retired yet: %s", result.RetireError)
+	default:
+		helperSay(ctx, "%d server(s) moved this run; %d pending agent update, %d failed; the previous key stays until every server has the new one",
+			len(result.Migrated), len(result.PendingAgentUpdate), len(result.Failed))
+	}
+	return nil
+}
+
 // helperPruneJobLogs is the "job-log-prune" task: PruneJobLogs, daily.
 func helperPruneJobLogs(ctx context.Context, app *App) error {
 	retention := app.Config.JobLogRetentionDuration()

@@ -57,8 +57,10 @@ type CryptoConfig struct {
 	// controller key algorithm: the key file the controller authenticated
 	// with before. It is still offered to direct-mode agents (after the
 	// primary key) and still authorized on them, so agents that cannot take
-	// the new key yet keep working. `fleet key migrate --retire-old-key`
-	// clears it.
+	// the new key yet keep working. It is cleared when the previous key is
+	// retired: automatically, by the first migration run (`fleet key
+	// migrate`, adjust-init, or the background helper) that finds every
+	// server on the new key.
 	PreviousPrimaryKey string `toml:"previous_primary_key,omitempty" json:"previous_primary_key,omitempty"`
 	KnownHostsPath     string `toml:"known_hosts_path" json:"known_hosts_path"`
 	RotationDirectory  string `toml:"rotation_directory" json:"rotation_directory"`

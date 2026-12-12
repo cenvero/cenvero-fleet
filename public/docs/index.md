@@ -1398,7 +1398,7 @@ A controller set up before the post-quantum key existed keeps its classical key 
 - Reverse-mode servers need nothing: they check the controller's host key, which does not change.
 - Stored [secrets](https://fleet.cenvero.org/docs/#secrets) are not touched and stay readable.
 
-When the result says `"complete": true`, `fleet key migrate --retire-old-key` removes the previous key from the servers and stops offering it. It refuses while any server still needs that key, and is never run automatically. The previous key file stays in `keys/`: it is still the reverse-mode host key and still protects stored secrets, so keep it in your backups. `fleet key rotate` is refused between the start of a migration and the retire step.
+The previous key is retired automatically. The first run that finds every server on the new key (every server record readable, and every direct-mode server that uses the controller key accepting a login with the new key alone) checks each server once more, removes the previous key from the servers and stops offering it; the result then says `"old_key_retired": true`. A run that leaves servers pending retires nothing. While the migration is unfinished the background helper re-runs it hourly (task `key-migration`), so the previous key goes as soon as the last pending agent is updated; `fleet key migrate` does the same at any time. `fleet key migrate --retire-old-key` runs only the retirement step, under the same rule: it refuses while any server still needs the previous key. The previous key file stays in `keys/`: it is still the reverse-mode host key and still protects stored secrets, so keep it in your backups. `fleet key rotate` is refused from the start of a migration until the previous key is retired.
 
 `fleet key rotate` generates a new key and rolls it out to every server, direct and reverse, without locking any out:
 
@@ -1442,6 +1442,7 @@ Besides the optional [daemon](https://fleet.cenvero.org/docs/#daemon), Fleet run
 |---|---|---|
 | `jobs` | Checks running [background jobs](https://fleet.cenvero.org/docs/#jobs), so `fleet jobs` shows them done (or lost) and `job-failed` is sent without anyone polling | About 10 seconds after a job starts, then less often, up to once a minute; an unreachable server is retried with backoff, up to every 5 minutes |
 | `agent-sync` | The hourly [automatic agent sync](https://fleet.cenvero.org/docs/#agent-auto-sync) | Checks every 5 minutes whether the hourly run is due |
+| `key-migration` | While a move to the post-quantum controller key is unfinished, re-runs it and retires the previous key once every server has the new one; idle otherwise | Hourly |
 | `job-log-prune` | Removes job records and remote job logs older than `job-log-retention` | Daily |
 
 ```sh

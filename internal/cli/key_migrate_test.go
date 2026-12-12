@@ -85,14 +85,19 @@ func TestKeyMigrateCommand(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
 		t.Fatalf("stdout is not the JSON result: %v\n%s", err, stdout)
 	}
-	if result.Algorithm != "mldsa44-ed25519" || !result.KeyGenerated || !result.Complete || result.PreviousKey != "id_ed25519" || result.OldKeyRetired {
+	// No server needs the previous key, so the same run retires it: it is no
+	// longer offered, and its file stays (host key, secret-key source).
+	if result.Algorithm != "mldsa44-ed25519" || !result.KeyGenerated || !result.Complete || result.PreviousKey != "id_ed25519" || !result.OldKeyRetired {
 		t.Fatalf("result: %+v", result)
 	}
-	if !strings.Contains(stderr, "Key rotation is starting") {
-		t.Fatalf("the operator was not told the rotation is starting:\n%s", stderr)
+	if !strings.Contains(stderr, "Key rotation is starting") || !strings.Contains(stderr, "retiring the previous key") {
+		t.Fatalf("the operator was not told the rotation is starting and the old key retired:\n%s", stderr)
 	}
 	if _, err := os.Stat(filepath.Join(configDir, "keys", "id_ed25519")); err != nil {
 		t.Fatalf("the previous key is gone: %v", err)
+	}
+	if cfg, _ := core.LoadConfig(core.ConfigPath(configDir)); cfg.Crypto.PreviousPrimaryKey != "" || cfg.Crypto.HostKey != "id_ed25519" {
+		t.Fatalf("crypto config after the migration: %+v", cfg.Crypto)
 	}
 
 	// Running it again asks nothing and generates nothing.
@@ -100,11 +105,11 @@ func TestKeyMigrateCommand(t *testing.T) {
 	if err != nil {
 		t.Fatalf("key migrate (again): %v", err)
 	}
-	if err := json.Unmarshal([]byte(stdout), &result); err != nil || result.KeyGenerated || !result.Complete {
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil || result.KeyGenerated || !result.Complete || !result.OldKeyRetired {
 		t.Fatalf("second run: %+v, %v", result, err)
 	}
 
-	// The explicit retire step.
+	// The manual retire trigger has nothing left to do, and says so.
 	stdout, _, err = runFleetStdin(t, configDir, "", "key", "migrate", "--retire-old-key")
 	if err != nil {
 		t.Fatalf("key migrate --retire-old-key: %v", err)
@@ -199,8 +204,12 @@ func TestAdjustInitStartsKeyRotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.InitVersion != core.CurrentInitVersion || cfg.Crypto.Algorithm != "mldsa44-ed25519" || cfg.Crypto.PrimaryKey != "id_mldsa44_ed25519" || cfg.Crypto.HostKey != "id_ed25519" || cfg.Crypto.PreviousPrimaryKey != "id_ed25519" {
+	// No server needed the previous key, so the rollout retired it at once.
+	if cfg.InitVersion != core.CurrentInitVersion || cfg.Crypto.Algorithm != "mldsa44-ed25519" || cfg.Crypto.PrimaryKey != "id_mldsa44_ed25519" || cfg.Crypto.HostKey != "id_ed25519" || cfg.Crypto.PreviousPrimaryKey != "" {
 		t.Fatalf("config after adjust-init: init %d, %+v", cfg.InitVersion, cfg.Crypto)
+	}
+	if !strings.Contains(stdout, "retiring the previous key") {
+		t.Fatalf("adjust-init did not report the retirement:\n%s", stdout)
 	}
 	if after, _ := os.ReadFile(filepath.Join(configDir, "keys", "id_ed25519")); !bytes.Equal(after, oldKey) {
 		t.Fatal("the previous key changed")

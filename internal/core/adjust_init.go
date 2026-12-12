@@ -143,7 +143,9 @@ var initMigrations = []initMigration{
 					fmt.Fprintf(out, "  The controller key is %s, a classical algorithm: a future quantum computer could forge it.\n", current)
 					fmt.Fprintln(out, "  Choosing [1] generates a new key next to the current one and starts a key rotation:")
 					fmt.Fprintln(out, "  the new key is added to every direct-mode server whose agent supports it. The current")
-					fmt.Fprintln(out, "  key is kept and stays valid, so servers with an older agent keep working.")
+					fmt.Fprintln(out, "  key is kept and stays valid, so servers with an older agent keep working. Once every")
+					fmt.Fprintln(out, "  server has the new key, the current one is retired from the servers automatically")
+					fmt.Fprintln(out, "  (its file stays: it still protects stored secrets).")
 					fmt.Fprintln(out)
 					algo, err := keyChooser{reader: reader, out: out, indent: "  ", current: current, requireAnswer: true}.choose()
 					if err != nil {

@@ -88,6 +88,13 @@ type App struct {
 	// older version (see agent_autosync.go); nil outside a daemon.
 	agentSyncMu sync.Mutex
 	agentSyncQ  *agentConnectSyncQueue
+
+	// diskCrypto caches the crypto section of config.toml as another process
+	// may have rewritten it (see App.currentDiskCrypto); diskCryptoFile is the
+	// file it was read from, to notice a replaced or changed config.
+	diskCryptoMu   sync.Mutex
+	diskCryptoFile os.FileInfo
+	diskCrypto     CryptoConfig
 }
 
 // SetActingOperator records who is acting for audit attribution. The CLI calls

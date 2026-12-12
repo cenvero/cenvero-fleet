@@ -2541,20 +2541,28 @@ type OpenSSH calls ssh-mldsa44-ed25519).
 
 It asks which algorithm to use, generates the new key next to the current one,
 then starts the key rotation: the new key is added to every direct-mode server
-whose agent can read it. It only ever adds:
+whose agent can read it. Until every server has it, it only ever adds:
 
   - the current key stays on this controller and stays authorized on every
     server, and the controller offers both keys;
   - a server whose agent is too old is left alone and listed as "pending agent
-    update" — update the agent and run this again;
+    update" — update the agent ('fleet sync-agent') and the migration picks
+    it up;
   - reverse-mode servers need nothing: they check the controller's host key,
     which does not change;
   - stored secrets are not touched.
 
 Run it again at any time: it continues where it stopped and skips servers
-that already accept the new key. When every server is done,
---retire-old-key removes the previous key from the servers. That step is
-never taken automatically, and the key file itself is kept.`,
+that already accept the new key. The background helper also continues an
+unfinished migration by itself, hourly.
+
+The previous key is retired automatically by the first run that finds every
+server on the new key (every server record readable, every direct-mode server
+that uses the controller key accepting a login with the new key alone): it is
+removed from those servers' authorized keys and no longer offered. Its file
+is kept in keys/: it stays the reverse-mode host key and the source of the
+secret-encryption key. --retire-old-key runs that retirement step on its own;
+it refuses while any server still needs the previous key.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			app, err := openApp(*configDir)
@@ -2589,7 +2597,7 @@ never taken automatically, and the key file itself is kept.`,
 		},
 	}
 	cmd.Flags().BoolVar(&yes, "yes", false, "choose the post-quantum key without asking")
-	cmd.Flags().BoolVar(&retire, "retire-old-key", false, "after every server accepts the new key: remove the previous key from the servers and stop offering it")
+	cmd.Flags().BoolVar(&retire, "retire-old-key", false, "only retire the previous key (remove it from the servers, stop offering it); done automatically once every server has the new key, and refused while any server still needs it")
 	return cmd
 }
 
@@ -4142,7 +4150,8 @@ Run this after upgrading fleet whenever you see the "run adjust-init" hint.
 It also asks an existing install to re-select its controller key algorithm now
 that a post-quantum one exists. Choosing it generates the new key and starts a
 key rotation straight away (see 'fleet key migrate'); the current key and all
-server records are kept.`,
+server records are kept, and the current key is retired from the servers
+automatically once every server has the new one.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if *configDir == "" {
 				*configDir = core.DefaultConfigDir("")

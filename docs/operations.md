@@ -74,6 +74,7 @@ the work that should happen without anyone asking:
 |---|---|---|
 | `jobs` | Checks running [background jobs](#scheduled-jobs-and-background-jobs), so `fleet jobs` shows them done (or lost) and `job-failed` notifications fire without anyone polling. | Each job about 10s after it starts, then less often, up to once a minute; an unreachable server is retried with backoff, up to every 5 minutes. |
 | `agent-sync` | The hourly [automatic agent sync](releases-and-updates.md#automatic-agent-sync). | Checks every 5 minutes whether the hourly run is due. |
+| `key-migration` | While a [move to the post-quantum controller key](#moving-to-the-post-quantum-controller-key) is unfinished, re-runs it (servers whose agents were updated since get the new key) and retires the old key once every server has the new one. Idle otherwise. | Hourly. |
 | `job-log-prune` | Removes job records and remote job logs older than `job-log-retention`. | Daily. |
 
 **It starts itself and there is nothing to turn on or off.** Every `fleet` command checks whether
@@ -802,21 +803,33 @@ at any time (`--yes` skips the question).
 ```bash
 fleet key migrate                    # choose the algorithm; choosing post-quantum starts the rotation
 fleet key migrate                    # run again to resume / pick up servers whose agents were updated
-fleet key migrate --retire-old-key   # only when "complete": true — remove the old key from the servers
+fleet key migrate --retire-old-key   # optional: only the retirement step (it also happens by itself)
 ```
 
 What it does, and does not do:
 
 - generates `keys/id_mldsa44_ed25519` next to the current key; the current key is never deleted
 - adds the new key to each direct-mode server whose agent advertises support for it, then tests a
-  login with it; the old key stays authorized, and the controller offers both
+  login with it; the old key stays authorized, and the controller offers both, until every server
+  has the new key
 - leaves a server with an older agent untouched and lists it under `pending_agent_update` — it
-  keeps working on the old key until its agent is updated and the command is run again
+  keeps working on the old key until its agent is updated, and the next run (yours or the
+  background helper's) picks it up
 - does nothing to reverse-mode servers: they verify the controller's host key, which stays the
   existing (Ed25519 or RSA) key
 - does not touch stored secrets: their encryption key still comes from the old key file, which is
-  why that file must stay in `keys/` (and in backups) even after `--retire-old-key`
-- `fleet key rotate` is refused from the start of a migration until `--retire-old-key` has run
+  why that file must stay in `keys/` (and in backups) even after the old key is retired
+- `fleet key rotate` is refused from the start of a migration until the old key is retired
+
+Retiring the old key is automatic. The first run that finds every server on the new key — every
+server record readable, and every direct-mode server that uses the controller key accepting a
+login with the new key alone — checks each server once more, removes the old key from their
+`authorized_keys` and stops offering it. A run that leaves servers pending retires nothing; the
+background helper's `key-migration` task re-runs the migration hourly while it is unfinished, so
+the old key goes as soon as the last pending agent has been updated (or run `fleet key migrate`
+yourself). `--retire-old-key` runs only the retirement step, under the same rule: it refuses while
+any server still needs the old key. Long-running processes (the daemon) follow the change without
+a restart.
 
 What is post-quantum afterwards: the key exchange of every session with an updated agent, and the
 controller's login to direct-mode agents. Host keys are not yet.

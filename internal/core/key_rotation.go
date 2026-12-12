@@ -52,7 +52,7 @@ func (a *App) RotateKeys() (KeyRotationResult, error) {
 	// accept only the previous key, which is also the reverse-mode host key a
 	// rotation would replace. Rotating now would cut those servers off.
 	if previous := a.Config.Crypto.PreviousPrimaryKey; previous != "" {
-		return KeyRotationResult{}, fmt.Errorf("the move to the %s controller key is not finished (the previous key %s is still in use); run 'fleet key migrate' until every server accepts the new key, then 'fleet key migrate --retire-old-key', and rotate after that", a.Config.Crypto.Algorithm, previous)
+		return KeyRotationResult{}, fmt.Errorf("the move to the %s controller key is not finished (the previous key %s is still in use); run 'fleet key migrate' until every server accepts the new key (the previous key is then retired automatically), and rotate after that", a.Config.Crypto.Algorithm, previous)
 	}
 
 	rotationDir := filepath.Join(a.ConfigDir, "keys", "rotations", time.Now().UTC().Format("2006-01-02-150405"))

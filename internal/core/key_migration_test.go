@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cenvero/fleet/internal/agent"
 	fleetcrypto "github.com/cenvero/fleet/internal/crypto"
@@ -425,12 +426,27 @@ func TestMigrateToPostQuantumKeyGatesOnAgentCapability(t *testing.T) {
 	}
 	assertReachable("after a refused retire")
 
-	// Resume: the old agent is updated and the offline one comes back.
+	// The background helper has the migration on its list while it is
+	// unfinished; nothing else is pending, so a re-run without changes keeps
+	// the previous key exactly where it was.
+	if !keyMigrationPending(f.configDir, time.Now()) {
+		t.Fatal("the helper does not see the unfinished migration")
+	}
+	if again, ran, err := f.app.ContinueKeyMigration(context.Background(), nil); err != nil || !ran || again.OldKeyRetired || again.Complete {
+		t.Fatalf("ContinueKeyMigration() with servers still pending = %+v, ran=%v, %v", again, ran, err)
+	}
+	if got := f.authorizedKeys(t, "new-agent"); !strings.Contains(got, oldPub) {
+		t.Fatal("the previous key was removed while servers still need it")
+	}
+
+	// Resume, the way the background helper does it: the old agent is
+	// updated and the offline one comes back. The last pending server is
+	// migrated, so the same run retires the previous key by itself.
 	*old = agent.Server{Mode: transport.ModeDirect, HostKeyPath: old.HostKeyPath, AuthorizedKeysPath: old.AuthorizedKeysPath}
 	f.agents["127.0.0.1:2203"] = offline
-	result, err = f.app.MigrateToPostQuantumKey(nil)
-	if err != nil {
-		t.Fatalf("second MigrateToPostQuantumKey() error = %v", err)
+	result, ran, err := f.app.ContinueKeyMigration(context.Background(), nil)
+	if err != nil || !ran {
+		t.Fatalf("ContinueKeyMigration() = ran %v, %v", ran, err)
 	}
 	if result.KeyGenerated {
 		t.Fatal("a re-run generated another key")
@@ -441,20 +457,17 @@ func TestMigrateToPostQuantumKeyGatesOnAgentCapability(t *testing.T) {
 	if after, _ := readPublicKeyLine(filepath.Join(f.configDir, "keys", "id_mldsa44_ed25519.pub")); after != newPub {
 		t.Fatal("the post-quantum key changed between runs")
 	}
-	// Complete, but the old key is not removed from anything by itself.
-	for _, name := range []string{"new-agent", "old-agent", "offline"} {
-		if got := f.authorizedKeys(t, name); !strings.Contains(got, oldPub) || !strings.Contains(got, newPub) {
-			t.Fatalf("%s should hold both keys after a completed migration:\n%s", name, got)
-		}
-	}
-	if f.app.Config.Crypto.PreviousPrimaryKey != "id_ed25519" {
-		t.Fatal("the previous key stopped being offered without an explicit retire")
-	}
 
-	// Explicit retire: gone from the servers, kept on the controller.
-	retired, err := f.app.RetirePreviousControllerKey(nil)
-	if err != nil || !retired.OldKeyRetired || len(retired.OldKeyRemoved) != 3 {
-		t.Fatalf("RetirePreviousControllerKey() = %+v, %v", retired, err)
+	// Retired automatically: gone from the servers, kept on the controller.
+	if !result.OldKeyRetired || len(result.OldKeyRemoved) != 3 || result.RetireError != "" {
+		t.Fatalf("automatic retirement: %+v", result)
+	}
+	if f.app.Config.Crypto.PreviousPrimaryKey != "" || keyMigrationPending(f.configDir, time.Now()) {
+		t.Fatalf("the previous key is still offered after the automatic retirement: %+v", f.app.Config.Crypto)
+	}
+	// The manual trigger now has nothing left to do.
+	if retired, err := f.app.RetirePreviousControllerKey(nil); err != nil || !retired.OldKeyRetired || len(retired.OldKeyRemoved) != 0 {
+		t.Fatalf("RetirePreviousControllerKey() after the automatic retirement = %+v, %v", retired, err)
 	}
 	for _, name := range []string{"new-agent", "old-agent", "offline"} {
 		if got := f.authorizedKeys(t, name); strings.Contains(got, oldPub) || !strings.Contains(got, newPub) {
@@ -652,12 +665,17 @@ func TestSecretsSurviveMigrationFromRSA(t *testing.T) {
 	}
 	defer app.Close()
 	result, err := app.MigrateToPostQuantumKey(nil)
-	if err != nil || !result.Complete {
+	if err != nil || !result.Complete || !result.OldKeyRetired || result.PreviousKey != "id_rsa4096" {
 		t.Fatalf("MigrateToPostQuantumKey() = %+v, %v", result, err)
 	}
+	// No server needed the RSA key, so it was retired at once; its file stays
+	// the host key and the secret-key source.
 	c := app.Config.Crypto
-	if c.PrimaryKey != "id_mldsa44_ed25519" || c.HostKey != "id_rsa4096" || c.PreviousPrimaryKey != "id_rsa4096" {
+	if c.PrimaryKey != "id_mldsa44_ed25519" || c.HostKey != "id_rsa4096" || c.PreviousPrimaryKey != "" {
 		t.Fatalf("crypto config: %+v", c)
+	}
+	if _, err := os.Stat(filepath.Join(configDir, "keys", "id_rsa4096")); err != nil {
+		t.Fatalf("the RSA key file is gone: %v", err)
 	}
 	if pinAfter, _ := os.ReadFile(filepath.Join(configDir, "keys", secretKeySourceFile)); !bytes.Equal(pinBefore, pinAfter) {
 		t.Fatalf("the secret key source pin changed: %q", pinAfter)
@@ -696,8 +714,8 @@ func TestMigrationAdoptsServerPinnedToPreviousKeyPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(result.Migrated, []string{"pinned"}) || !slices.Equal(result.OwnKey, []string{"own"}) || !result.Complete {
-		t.Fatalf("migrated=%v own=%v complete=%v failed=%+v", result.Migrated, result.OwnKey, result.Complete, result.Failed)
+	if !slices.Equal(result.Migrated, []string{"pinned"}) || !slices.Equal(result.OwnKey, []string{"own"}) || !result.Complete || !result.OldKeyRetired {
+		t.Fatalf("migrated=%v own=%v complete=%v retired=%v failed=%+v", result.Migrated, result.OwnKey, result.Complete, result.OldKeyRetired, result.Failed)
 	}
 	if record, _ := f.app.GetServer("pinned"); record.KeyPath != "" {
 		t.Fatalf("pinned server still has key_path %q", record.KeyPath)
@@ -752,12 +770,230 @@ func TestUnreadableRecordKeepsPreviousKey(t *testing.T) {
 		t.Fatalf("crypto config: %+v", f.app.Config.Crypto)
 	}
 
-	// Once the record is repaired (here: removed), the migration completes.
+	// The background helper's run does not retire it either.
+	if result, ran, err := f.app.ContinueKeyMigration(context.Background(), nil); err != nil || !ran || result.Complete || result.OldKeyRetired {
+		t.Fatalf("ContinueKeyMigration() with an unreadable record = %+v, ran=%v, %v", result, ran, err)
+	}
+	if got := f.authorizedKeys(t, "node"); !strings.Contains(got, oldPub) {
+		t.Fatalf("the helper removed the previous key while a record was unreadable:\n%s", got)
+	}
+
+	// Once the record is repaired (here: removed), the migration completes
+	// and the previous key is retired.
 	if err := os.Remove(broken); err != nil {
 		t.Fatal(err)
 	}
 	result, err = f.app.MigrateToPostQuantumKey(nil)
-	if err != nil || !result.Complete || !slices.Equal(result.AlreadyMigrated, []string{"node"}) {
+	if err != nil || !result.Complete || !slices.Equal(result.AlreadyMigrated, []string{"node"}) || !result.OldKeyRetired {
 		t.Fatalf("after the repair: %+v, %v", result, err)
 	}
+	if got := f.authorizedKeys(t, "node"); strings.Contains(got, oldPub) {
+		t.Fatalf("the previous key is still authorized after the retirement:\n%s", got)
+	}
+}
+
+// TestContinueKeyMigrationNeverStarts: the background helper only finishes a
+// migration an operator started. On a classical controller it does nothing.
+func TestContinueKeyMigrationNeverStarts(t *testing.T) {
+	skipWithoutPostQuantum(t)
+	f := newMigrationFleet(t, "node")
+	if keyMigrationPending(f.configDir, time.Now()) {
+		t.Fatal("the helper sees a migration on a classical controller")
+	}
+	before, _ := os.ReadFile(ConfigPath(f.configDir))
+	result, ran, err := f.app.ContinueKeyMigration(context.Background(), nil)
+	if err != nil || ran || result.KeyGenerated {
+		t.Fatalf("ContinueKeyMigration() on a classical controller = %+v, ran=%v, %v", result, ran, err)
+	}
+	if after, _ := os.ReadFile(ConfigPath(f.configDir)); !bytes.Equal(before, after) {
+		t.Fatal("the config changed")
+	}
+	if _, err := os.Stat(filepath.Join(f.configDir, "keys", "id_mldsa44_ed25519")); err == nil {
+		t.Fatal("a post-quantum key was generated")
+	}
+}
+
+// TestKeyMigrationRunsAreSerialised: the CLI, adjust-init and the helper take
+// the same lock. While another process holds it, an interactive run fails
+// with ErrKeyMigrationBusy and changes nothing, and the helper skips its run.
+func TestKeyMigrationRunsAreSerialised(t *testing.T) {
+	skipWithoutPostQuantum(t)
+	f := newMigrationFleet(t, "node")
+	release, err := acquireKeyMigrationLock(f.configDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.app.MigrateToPostQuantumKey(nil); !errors.Is(err, ErrKeyMigrationBusy) {
+		t.Fatalf("MigrateToPostQuantumKey() while locked error = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.configDir, "keys", "id_mldsa44_ed25519")); err == nil {
+		t.Fatal("a locked-out run generated a key")
+	}
+	if _, err := f.app.RetirePreviousControllerKey(nil); !errors.Is(err, ErrKeyMigrationBusy) {
+		t.Fatalf("RetirePreviousControllerKey() while locked error = %v", err)
+	}
+	if _, ran, err := f.app.ContinueKeyMigration(context.Background(), nil); ran || err != nil {
+		t.Fatalf("ContinueKeyMigration() while locked = ran %v, %v", ran, err)
+	}
+	release()
+	if result, err := f.app.MigrateToPostQuantumKey(nil); err != nil || !result.OldKeyRetired {
+		t.Fatalf("MigrateToPostQuantumKey() after the lock was released = %+v, %v", result, err)
+	}
+}
+
+// TestLongRunningProcessFollowsRetirement: a process that opened the
+// controller before the migration (the daemon) keeps its config in memory.
+// When another process migrates the fleet and retires the previous key, the
+// old process still reaches every direct-mode server, because the keys it
+// offers and installs follow config.toml.
+func TestLongRunningProcessFollowsRetirement(t *testing.T) {
+	skipWithoutPostQuantum(t)
+	f := newMigrationFleet(t, "node")
+	daemon, err := Open(f.configDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { daemon.Close() })
+	daemon.NetworkDialContext = f.app.NetworkDialContext
+	if _, err := daemon.ProbeAgent(context.Background(), "node"); err != nil {
+		t.Fatalf("ProbeAgent() before the migration error = %v", err)
+	}
+
+	result, err := f.app.MigrateToPostQuantumKey(nil)
+	if err != nil || !result.OldKeyRetired {
+		t.Fatalf("MigrateToPostQuantumKey() = %+v, %v", result, err)
+	}
+	oldPub, _ := readPublicKeyLine(filepath.Join(f.configDir, "keys", "id_ed25519.pub"))
+	if got := f.authorizedKeys(t, "node"); strings.Contains(got, oldPub) {
+		t.Fatalf("the previous key is still authorized:\n%s", got)
+	}
+	if daemon.Config.Crypto.PrimaryKey != "id_ed25519" {
+		t.Fatalf("the stale process's config changed: %+v", daemon.Config.Crypto)
+	}
+	daemon.dropPooledSession("node")
+	if _, err := daemon.ProbeAgent(context.Background(), "node"); err != nil {
+		t.Fatalf("ProbeAgent() from the stale process after the retirement error = %v", err)
+	}
+	keys, err := daemon.controllerAuthorizedKeys()
+	newPub, _ := readPublicKeyLine(filepath.Join(f.configDir, "keys", "id_mldsa44_ed25519.pub"))
+	if err != nil || strings.TrimSpace(string(keys)) != newPub {
+		t.Fatalf("the stale process would install %q (%v), want only the post-quantum key", keys, err)
+	}
+}
+
+// TestFailedRetirementIsRetried: when every server has the new key but the
+// previous key cannot be removed from one of them, the run reports it
+// (retire_error, not complete), keeps the previous key configured and
+// offered, and a later run finishes the retirement.
+func TestFailedRetirementIsRetried(t *testing.T) {
+	skipWithoutPostQuantum(t)
+	f := newMigrationFleet(t, "a", "b")
+	oldPub, _ := readPublicKeyLine(filepath.Join(f.configDir, "keys", "id_ed25519.pub"))
+	calls := 0
+	f.makeOld("127.0.0.1:2202", &calls)
+	if result, err := f.app.MigrateToPostQuantumKey(nil); err != nil || result.Complete || result.OldKeyRetired {
+		t.Fatalf("first run = %+v, %v", result, err)
+	}
+
+	// b's agent is updated; a's agent now refuses every authorized-keys
+	// change (it already holds the new key, so only the removal is hit).
+	b := f.agents["127.0.0.1:2202"]
+	*b = agent.Server{Mode: transport.ModeDirect, HostKeyPath: b.HostKeyPath, AuthorizedKeysPath: b.AuthorizedKeysPath}
+	refusals := 0
+	f.agents["127.0.0.1:2201"].AuthorizedKeysMgr = countingKeysManager{calls: &refusals}
+
+	result, err := f.app.MigrateToPostQuantumKey(nil)
+	if err != nil {
+		t.Fatalf("second run error = %v", err)
+	}
+	if result.OldKeyRetired || result.Complete || result.RetireError == "" || refusals == 0 {
+		t.Fatalf("a failed removal was not reported: %+v (refusals %d)", result, refusals)
+	}
+	if f.app.Config.Crypto.PreviousPrimaryKey != "id_ed25519" || !keyMigrationPending(f.configDir, time.Now()) {
+		t.Fatalf("the previous key stopped being offered although a server still has it: %+v", f.app.Config.Crypto)
+	}
+	if got := f.authorizedKeys(t, "a"); !strings.Contains(got, oldPub) {
+		t.Fatalf("a's authorized_keys:\n%s", got)
+	}
+	for _, name := range []string{"a", "b"} {
+		if _, err := f.app.ProbeAgent(context.Background(), name); err != nil {
+			t.Fatalf("ProbeAgent(%s) after a failed retirement error = %v", name, err)
+		}
+	}
+
+	// The agent accepts changes again: the helper's next run finishes.
+	f.agents["127.0.0.1:2201"].AuthorizedKeysMgr = nil
+	result, ran, err := f.app.ContinueKeyMigration(context.Background(), nil)
+	if err != nil || !ran || !result.OldKeyRetired || result.RetireError != "" {
+		t.Fatalf("retry = %+v, ran=%v, %v", result, ran, err)
+	}
+	for _, name := range []string{"a", "b"} {
+		if got := f.authorizedKeys(t, name); strings.Contains(got, oldPub) {
+			t.Fatalf("%s still authorizes the previous key:\n%s", name, got)
+		}
+	}
+}
+
+// TestStoppedHelperRunRetiresNothing: a helper run whose context ends (its
+// timeout) checks no further servers, counts them as pending, and so never
+// retires the previous key.
+func TestStoppedHelperRunRetiresNothing(t *testing.T) {
+	skipWithoutPostQuantum(t)
+	f := newMigrationFleet(t, "a", "b")
+	calls := 0
+	f.makeOld("127.0.0.1:2202", &calls)
+	if _, err := f.app.MigrateToPostQuantumKey(nil); err != nil {
+		t.Fatal(err)
+	}
+	b := f.agents["127.0.0.1:2202"]
+	*b = agent.Server{Mode: transport.ModeDirect, HostKeyPath: b.HostKeyPath, AuthorizedKeysPath: b.AuthorizedKeysPath}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	result, ran, err := f.app.ContinueKeyMigration(ctx, nil)
+	if err != nil || !ran || result.Complete || result.OldKeyRetired || len(result.Failed) != 2 {
+		t.Fatalf("stopped run = %+v, ran=%v, %v", result, ran, err)
+	}
+	if f.app.Config.Crypto.PreviousPrimaryKey != "id_ed25519" {
+		t.Fatalf("crypto config: %+v", f.app.Config.Crypto)
+	}
+}
+
+// TestBackupRestoreKeepsPostQuantumKeys: a backup taken in the middle of a
+// migration restores every controller key file (the new key, and the
+// previous key that is still the host key and secret-key source), the crypto
+// settings, and readable secrets.
+func TestBackupRestoreKeepsPostQuantumKeys(t *testing.T) {
+	skipWithoutPostQuantum(t)
+	f := newMigrationFleet(t, "node")
+	calls := 0
+	f.makeOld("127.0.0.1:2201", &calls)
+	storeRotationSecret(t, f.configDir)
+	if result, err := f.app.MigrateToPostQuantumKey(nil); err != nil || result.OldKeyRetired {
+		t.Fatalf("MigrateToPostQuantumKey() = %+v, %v", result, err)
+	}
+	archive := filepath.Join(t.TempDir(), "fleet.tar.gz")
+	if _, err := Backup(f.configDir, BackupOptions{OutputPath: archive}); err != nil {
+		t.Fatalf("Backup() error = %v", err)
+	}
+	restored := filepath.Join(t.TempDir(), "restored")
+	if err := RestoreBackup(archive, restored); err != nil {
+		t.Fatalf("RestoreBackup() error = %v", err)
+	}
+	for _, name := range []string{"id_mldsa44_ed25519", "id_mldsa44_ed25519.pub", "id_ed25519", "id_ed25519.pub", secretKeySourceFile} {
+		want, err := os.ReadFile(filepath.Join(f.configDir, "keys", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(filepath.Join(restored, "keys", name)); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("restored keys/%s differs (%v)", name, err)
+		}
+	}
+	cfg, err := LoadConfig(ConfigPath(restored))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := cfg.Crypto; c.PrimaryKey != "id_mldsa44_ed25519" || c.HostKey != "id_ed25519" || c.PreviousPrimaryKey != "id_ed25519" {
+		t.Fatalf("restored crypto config: %+v", c)
+	}
+	assertRotationSecretSurvives(t, restored)
 }
