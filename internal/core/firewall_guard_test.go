@@ -43,6 +43,14 @@ func newFakeUFW(t *testing.T) *fakeUFW {
 	if err := os.WriteFile(filepath.Join(dir, "ufw"), []byte(script), 0o700); err != nil { // #nosec G306 -- test fake must be executable
 		t.Fatal(err)
 	}
+	// The probe also lists connections, sockets and routes. This host's own
+	// would depend on the machine (and the test process stands in for the
+	// agent), so those tools list nothing.
+	for _, tool := range []string{"ss", "netstat", "ip"} {
+		if err := os.WriteFile(filepath.Join(dir, tool), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil { // #nosec G306 -- test fake must be executable
+			t.Fatal(err)
+		}
+	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	f := &fakeUFW{dir: dir}
 	f.set("Status: inactive\n", "(None)\n")
@@ -363,6 +371,11 @@ func TestFirewallGuardReverseMode(t *testing.T) {
 	// Fail closed when before.rules cannot be read.
 	host.probe = reverseUFWProbe("grep: /etc/ufw/before.rules: No such file or directory", "ACCEPT")
 	requireRefusal(t, app.SetFirewall("edge", true))
+
+	// FND-0409: a pending outbound deny would block the agent's next dial even
+	// though the outgoing default allows it.
+	host.probe = strings.Replace(reverseUFWProbe("1", "ACCEPT"), "(None)\n", "ufw deny out 2222/tcp\n", 1)
+	requireRefusal(t, app.SetFirewall("edge", true), "ufw deny out 2222/tcp")
 
 	// The record's port is not an agent listener in reverse mode, so closing it
 	// or denying it is not a lockout.

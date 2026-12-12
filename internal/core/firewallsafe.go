@@ -29,8 +29,9 @@ import (
 // every refusal and every override.
 //
 // What "survives" means depends on how the controller reaches the agent:
-//   - direct mode: the agent listens on ServerRecord.Port, which must stay
-//     allowed inbound (TCP) with no rule denying it;
+//   - direct mode: the agent listens on ServerRecord.Port (or, behind port
+//     forwarding, on the port its own sockets show; see hostAgentPort), which
+//     must stay allowed inbound (TCP) with no rule denying it;
 //   - reverse mode: the agent dials out, so no inbound port matters, but the
 //     input policy must keep established/related traffic (the replies on the
 //     agent's own outbound connection) and outgoing traffic must stay allowed
@@ -143,6 +144,10 @@ type FirewallStatusReport struct {
 	Active      bool            `json:"active"`
 	DefaultDrop bool            `json:"default_drop"`
 	AgentPort   int             `json:"agent_port"`
+	// RecordPort is the server record's port, set only when the agent listens
+	// on another port as the server sees it (port forwarding): AgentPort is
+	// then that port, which its firewall filters.
+	RecordPort int `json:"record_port,omitempty"`
 	// AgentPortAllowed is true when the agent port is allowed, and not denied,
 	// in the rules `fleet fw enable` checks (for ufw, including rules pending
 	// while it is inactive).
@@ -207,6 +212,9 @@ func (e *FirewallEngine) Status() (FirewallStatusReport, error) {
 	report.DefaultDrop = backendDefaultDrop(backend, state)
 	st := parseGuardState(backend, dump, nil, e.AgentPort)
 	report.AgentPortAllowed = st.readErr == "" && st.agentAllowed && st.agentDenied == ""
+	if st.recordPort != 0 && e.Mode != transport.ModeReverse {
+		report.AgentPort, report.RecordPort = st.agentPort, st.recordPort
+	}
 	return report, nil
 }
 
@@ -222,14 +230,20 @@ const ufwDumpCommand = "ufw status verbose 2>&1; " +
 
 // firewalldDumpCommand reads the running and permanent default zone when
 // firewalld runs, or the permanent zone offline when it is stopped (the daemon
-// is needed for firewall-cmd), plus whether the unit is enabled at boot.
+// is needed for firewall-cmd), plus whether the unit is enabled at boot. The
+// policies and direct rules (running and permanent, or offline) are what can
+// filter the server's outgoing traffic.
 const firewalldDumpCommand = "if firewall-cmd --state >/dev/null 2>&1; then " +
 	"echo '" + guardMarker + "firewalld-running'; firewall-cmd --list-all 2>&1; " +
 	"echo '" + guardMarker + "permanent'; firewall-cmd --permanent --list-all 2>&1; " +
 	// Every active zone: the agent's traffic may arrive on an interface (or
 	// from a source) bound to a zone other than the default one.
 	"echo '" + guardMarker + "zones'; for z in $(firewall-cmd --get-active-zones 2>/dev/null | grep -v '^[[:space:]]'); do firewall-cmd --zone=\"$z\" --list-all 2>&1; done; " +
-	"else echo '" + guardMarker + "firewalld-stopped'; echo '" + guardMarker + "permanent'; firewall-offline-cmd --list-all 2>&1; fi; " +
+	"echo '" + guardMarker + "policies'; firewall-cmd --list-all-policies 2>&1; firewall-cmd --permanent --list-all-policies 2>&1; " +
+	"echo '" + guardMarker + "direct'; firewall-cmd --direct --get-all-rules 2>&1; firewall-cmd --permanent --direct --get-all-rules 2>&1; " +
+	"else echo '" + guardMarker + "firewalld-stopped'; echo '" + guardMarker + "permanent'; firewall-offline-cmd --list-all 2>&1; " +
+	"echo '" + guardMarker + "policies'; firewall-offline-cmd --list-all-policies 2>&1; " +
+	"echo '" + guardMarker + "direct'; firewall-offline-cmd --direct --get-all-rules 2>&1; fi; " +
 	"echo \"" + guardMarker + "unit $(systemctl is-enabled firewalld 2>&1)\""
 
 // dumpRuleset returns the backend-native, read-only state dump the gate and
@@ -287,6 +301,10 @@ type EnableSafeResult struct {
 	Backend   FirewallBackend `json:"backend"`
 	Mode      string          `json:"mode"`
 	AgentPort int             `json:"agent_port"`
+	// RecordPort is the server record's port, set only when the agent listens
+	// on another port as the server sees it (port forwarding): AgentPort is
+	// then that port, the one enable checked and kept open.
+	RecordPort int `json:"record_port,omitempty"`
 	// AgentPortConfirmed is true when the agent port was already allowed before
 	// anything changed (direct mode).
 	AgentPortConfirmed bool `json:"agent_port_confirmed"`
@@ -370,6 +388,13 @@ func (e *FirewallEngine) EnableSafe(backend FirewallBackend, forceIHaveConsole b
 	// 1) Read the state before changing anything.
 	dump, derr := e.dumpRuleset(backend)
 	state := parseGuardState(backend, dump, derr, e.AgentPort)
+	agentPort := e.AgentPort
+	if !reverse && state.recordPort != 0 {
+		// Port forwarding: the server's firewall sees the port the agent
+		// listens on there, so that is the one to keep open.
+		agentPort = state.agentPort
+		result.AgentPort, result.RecordPort = agentPort, e.AgentPort
+	}
 	result.AgentPortConfirmed = !reverse && state.readErr == "" && state.agentAllowed && state.agentDenied == ""
 	if backend == FirewallBackendIptables && state.ip6Policy == "" {
 		result.IPv6Unfiltered = state.ip6Note
@@ -389,13 +414,13 @@ func (e *FirewallEngine) EnableSafe(backend FirewallBackend, forceIHaveConsole b
 	//    anything tightens. Skipped when it was confirmed, so an operator's
 	//    narrower allow (one source address, say) is never widened.
 	if !reverse && !result.AgentPortConfirmed {
-		allowCmd, err := allowPortCommand(backend, PortSpec{Port: e.AgentPort, Proto: ProtoTCP})
+		allowCmd, err := allowPortCommand(backend, PortSpec{Port: agentPort, Proto: ProtoTCP})
 		if err != nil {
 			return result, err
 		}
 		result.AgentAllowCmd = allowCmd
 		if _, err := e.run(allowCmd); err != nil {
-			return result, fmt.Errorf("failed to allow agent port %d before enabling firewall: %w", e.AgentPort, err)
+			return result, fmt.Errorf("failed to allow agent port %d before enabling firewall: %w", agentPort, err)
 		}
 	}
 
@@ -611,10 +636,17 @@ func enableCommand(backend FirewallBackend, st firewallGuardState, tag string) s
 		// re-adding it with `nft add chain ... { ... policy drop ; }` would fail
 		// "File exists".
 		comment := "comment '\"" + tag + "\"'"
-		return nftEnsureChain +
+		cmd := nftEnsureChain +
 			nftEnsureRule(`iif "lo" accept`, "iif lo accept "+comment) + " && " +
-			nftEnsureRule("ct state established,related accept", "ct state established,related accept "+comment) + " && " +
-			"nft chain inet fleet input '{ policy drop ; }'"
+			nftEnsureRule("ct state established,related accept", "ct state established,related accept "+comment) + " && "
+		if st.nftPolicy != "drop" {
+			// The inet chain filters IPv6 too, and neighbour discovery is
+			// ICMPv6 that is neither established nor related: without it a
+			// default-drop host loses IPv6 altogether. Added only when this
+			// run is the one that sets the drop policy.
+			cmd += nftEnsureRule("meta l4proto ipv6-icmp accept", "meta l4proto ipv6-icmp accept "+comment) + " && "
+		}
+		return cmd + "nft chain inet fleet input '{ policy drop ; }'"
 	case FirewallBackendIptables:
 		// Every accept first, in both families, then the drop policies, so
 		// no family drops before its accepts are in place.
@@ -673,11 +705,44 @@ func disableCommand(backend FirewallBackend) string {
 }
 
 // nftDeleteTaggedRules deletes, by handle, the fleet input chain rules that
-// carry exactly tag: the ones one enable run inserted.
+// carry exactly tag: the ones one enable run inserted. A delete that fails is
+// reported with fleet_fail (see nftUndoCommand).
 func nftDeleteTaggedRules(tag string) string {
 	return "for h in $(nft -a list chain inet fleet input 2>/dev/null | " +
 		"sed -n 's/.*comment \"" + tag + "\".*# handle \\([0-9][0-9]*\\).*/\\1/p'); do " +
-		"nft delete rule inet fleet input handle \"$h\"; done"
+		"nft delete rule inet fleet input handle \"$h\" || fleet_fail \"could not delete the nft fleet input rule with handle $h\"; done"
+}
+
+// nftChainEmptyAwk reads `nft list chain` output and exits 0 only when the
+// chain holds no rule: nothing but the table and chain lines, its type and
+// policy line, and closing braces.
+const nftChainEmptyAwk = `/^[ \t]*(table|chain|type|policy|})/ || NF == 0 { next } { n++ } END { exit n > 0 }`
+
+// nftUndoCommand restores the fleet input chain's accept policy, then deletes
+// the rules this run inserted (tag). When enable created the chain (or the
+// whole table), it then deletes the chain only if nothing else was added to
+// it since, and the table only if it holds nothing else: an allow added
+// meanwhile (`fleet fw allow`) stays. A step that fails is written to stderr (the systemd unit's journal)
+// and to syslog, and the undo exits non-zero.
+func nftUndoCommand(tag string, createdChain, createdTable bool) string {
+	// It starts with the policy, so the host reopens before anything else.
+	cmd := "nft chain inet fleet input '{ policy accept ; }'; fleet_policy_rc=$?; " +
+		"fleet_rc=0; fleet_fail() { echo \"fleet-fw-safe undo: $1\" >&2; logger -t fleet-fw-safe \"undo: $1\" 2>/dev/null; fleet_rc=1; }; " +
+		// A chain that is gone (enable never created it, say) filters nothing.
+		"[ \"$fleet_policy_rc\" = 0 ] || ! nft list chain inet fleet input >/dev/null 2>&1 || " +
+		"fleet_fail 'could not set the nft fleet input chain policy back to accept'; " +
+		nftDeleteTaggedRules(tag) + "; "
+	if createdChain {
+		// Only an empty chain: a delete of a chain that holds rules may take
+		// them with it.
+		cmd += "nft list chain inet fleet input 2>/dev/null | awk " + shellQuote(nftChainEmptyAwk) + " && " +
+			"nft delete chain inet fleet input 2>/dev/null; "
+	}
+	if createdTable {
+		cmd += "nft list table inet fleet 2>/dev/null | grep -qE '^[[:space:]]*(chain|set|map|flowtable|counter|quota|limit|ct) ' || " +
+			"nft delete table inet fleet 2>/dev/null; "
+	}
+	return cmd + "exit $fleet_rc"
 }
 
 // undoCommand is what the self-revert runs: it reverses exactly what
@@ -726,15 +791,10 @@ func undoCommand(backend FirewallBackend, st firewallGuardState, tag string) str
 			return "systemctl disable --now firewalld"
 		}
 	case FirewallBackendNftables:
-		switch {
-		case !st.nftTable:
-			return "nft delete table inet fleet 2>/dev/null || true"
-		case !st.nftChain:
-			return "nft flush chain inet fleet input 2>/dev/null; nft delete chain inet fleet input 2>/dev/null || true"
-		case st.nftPolicy == "drop":
+		if st.nftChain && st.nftPolicy == "drop" {
 			return "true"
 		}
-		return "nft chain inet fleet input '{ policy accept ; }' 2>/dev/null; " + nftDeleteTaggedRules(tag) + "; true"
+		return nftUndoCommand(tag, !st.nftChain, !st.nftTable)
 	case FirewallBackendIptables:
 		return iptablesUndoCommand(st, tag)
 	default:
@@ -977,9 +1037,19 @@ type firewallGuardState struct {
 	// peers are the connections to the agent port the server listed, the
 	// controller's among them (see parseAgentPeers).
 	peers agentPeers
+	// agentPort is the port the gate checked: the one the agent listens on as
+	// the server sees it (hostAgentPort). recordPort is set only when that is
+	// not the record's port, which the controller dials (port forwarding).
+	agentPort, recordPort int
+	// agentOut are a reverse agent's connections to the controller, by the
+	// controller's port, as leaving packets see them (agentSockets.outbound).
+	agentOut map[int]agentPeers
 	// Reverse-mode facts.
 	keepsEstablished triState
 	outgoingBlocked  triState
+	// outgoingWhy names what may block outgoing traffic beyond the default
+	// policy: an outbound rule or a firewalld policy.
+	outgoingWhy string
 	// Snapshot for the undo.
 	firewalldBootEnabled triState
 	nftTable, nftChain   bool
@@ -1013,6 +1083,10 @@ func enableLockout(link AgentLink, st firewallGuardState, fix string) *AgentLock
 				"`-A ufw-before-input -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT` rule)", st.backend), "")
 		}
 		if st.outgoingBlocked != triNo {
+			if st.outgoingWhy != "" {
+				return lockout(change, "outgoing traffic may be blocked: "+st.outgoingWhy+", so the reverse agent "+
+					"could not dial the controller again after a disconnect", "")
+			}
 			fix := ""
 			if st.backend == FirewallBackendUFW {
 				fix = fmt.Sprintf("fleet exec %s 'ufw default allow outgoing'", cliWord(link.Server))
@@ -1022,6 +1096,36 @@ func enableLockout(link AgentLink, st firewallGuardState, fix string) *AgentLock
 		}
 		return nil
 	}
+	// Behind port forwarding the server's firewall sees another port than the
+	// one the controller dials: check that one, and say so.
+	portNote := ""
+	if st.recordPort != 0 && st.agentPort != link.Port {
+		fix = refixAgentPort(fix, link.Server, link.Port, st.agentPort)
+		portNote = fmt.Sprintf(" (fleet checked port %d, which the agent listens on as the server sees it; the server record says %d, "+
+			"the port fleet dials, which port forwarding maps to it)", st.agentPort, link.Port)
+		link.Port = st.agentPort
+	}
+	if refusal := directEnableLockout(change, link, st, fix); refusal != nil {
+		refusal.Reason += portNote
+		return refusal
+	}
+	return nil
+}
+
+// refixAgentPort rewrites a remediation command built for the record's port
+// to name the port the server's firewall sees.
+func refixAgentPort(fix, server string, from, to int) string {
+	switch fix {
+	case FixPortOpenCommand(server, from):
+		return FixPortOpenCommand(server, to)
+	case FixFwAllowCommand(server, from):
+		return FixFwAllowCommand(server, to)
+	}
+	return ""
+}
+
+// directEnableLockout is enableLockout for a direct agent.
+func directEnableLockout(change string, link AgentLink, st firewallGuardState, fix string) *AgentLockoutError {
 	if st.agentDenied != "" {
 		return lockout(change, fmt.Sprintf("a rule that may block port %d/tcp, which fleet uses to reach the agent, comes before any rule that allows it (%q): "+
 			"it denies or rate-limits that port, a range or list including it, or all traffic from some address or interface, or fleet cannot read it. "+
@@ -1182,6 +1286,11 @@ func ruleLockout(link AgentLink, rule string, impact ruleImpact, why string, st 
 		}
 		return nil
 	}
+	if st.recordPort != 0 && st.agentPort != link.Port {
+		// The port the server's firewall sees (see enableLockout).
+		fix = refixAgentPort(fix, link.Server, link.Port, st.agentPort)
+		link.Port = st.agentPort
+	}
 	if st.agentDenied != "" {
 		return lockout(change, fmt.Sprintf("a rule already blocks port %d/tcp, which fleet uses to reach the agent (%q)", link.Port, st.agentDenied), "")
 	}
@@ -1246,7 +1355,7 @@ func hasLinePrefix(text, prefix string) bool {
 
 // parseGuardState turns a backend's dump (dumpRuleset) into what the gate needs.
 func parseGuardState(backend FirewallBackend, dump string, readErr error, port int) firewallGuardState {
-	st := firewallGuardState{backend: backend}
+	st := firewallGuardState{backend: backend, agentPort: port}
 	if readErr != nil {
 		st.readErr = readErr.Error()
 		return st
@@ -1254,7 +1363,15 @@ func parseGuardState(backend FirewallBackend, dump string, readErr error, port i
 	// The backend's own dump comes first; the connection listing after it.
 	if rules, peersPart, ok := strings.Cut(dump, guardMarker+"peers"); ok {
 		sec := guardSections(guardMarker + "peers" + peersPart)
-		st.peers = parseAgentPeers(sec["peers"], sec["addrs"], port)
+		sockets := parseAgentSockets(sec["agent"])
+		routes := parseAgentRoutes(sec["routes"])
+		// The server's firewall filters the port the agent listens on there,
+		// which port forwarding can make differ from the record's.
+		if host := hostAgentPort(port, sockets); host != port {
+			st.agentPort, st.recordPort, port = host, port, host
+		}
+		st.peers = parseAgentPeers(sec["peers"], sec["addrs"], routes, port)
+		st.agentOut = sockets.outbound(routes)
 		dump = rules
 	}
 	switch backend {
@@ -1301,6 +1418,13 @@ func parseUFWGuard(st *firewallGuardState, dump string, port int) {
 		}
 	}
 	st.outgoingBlocked = ufwOutgoing(st.active, low, sec["defaults"])
+	// User `out` rules (`ufw deny out ...`) apply ahead of the default once
+	// ufw is on, and can block the reverse agent's next dial even though the
+	// default allows it.
+	if rule := ufwOutboundBlock(strings.Split(added, "\n"), st.agentOut); rule != "" && st.outgoingBlocked == triNo {
+		st.outgoingBlocked = triUnknown
+		st.outgoingWhy = fmt.Sprintf("the ufw rule %q may block the agent's connection to the controller", rule)
+	}
 }
 
 // ufwOutgoing reads the outgoing default: from `ufw status verbose` while ufw
@@ -1401,10 +1525,26 @@ func parseFirewalldGuard(st *firewallGuardState, dump string, port int) {
 	case "disabled":
 		st.firewalldBootEnabled = triNo
 	}
-	// firewalld accepts established/related traffic in every zone and does not
-	// filter outgoing traffic unless policies were configured.
+	// firewalld accepts established/related traffic in every zone. It filters
+	// outgoing traffic only through policies from HOST and direct OUTPUT
+	// rules, which enabling it at boot (or starting it) applies.
 	st.keepsEstablished = triYes
-	st.outgoingBlocked = triNo
+	policies, havePolicies := sec["policies"]
+	direct, haveDirect := sec["direct"]
+	var ports []int
+	for p := range st.agentOut {
+		ports = append(ports, p)
+	}
+	switch why, known := firewalldEgress(policies, havePolicies, direct, haveDirect, ports); {
+	case !known:
+		st.outgoingBlocked = triUnknown
+		st.outgoingWhy = "fleet could not read firewalld's policies and direct rules"
+	case why != "":
+		st.outgoingBlocked = triYes
+		st.outgoingWhy = why
+	default:
+		st.outgoingBlocked = triNo
+	}
 }
 
 // nft: enable sets the policy of fleet's own `inet fleet` input chain only. An
