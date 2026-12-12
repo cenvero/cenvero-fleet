@@ -4,11 +4,11 @@
 package agent
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -137,6 +137,12 @@ func (q *fileMetricsQueue) Enqueue(snapshot proto.MetricsSnapshot) error {
 		return closeWithError(fmt.Errorf("marshal queued metrics: %w", err))
 	}
 	payload = append(payload, '\n')
+	if !created && metricsQueueHasTornTail(q.path) {
+		// An earlier append was cut short (a failed write, a crash) and left a
+		// fragment with no newline. Start this record on a line of its own, so
+		// the fragment stays one bad line instead of swallowing this record.
+		payload = append([]byte{'\n'}, payload...)
+	}
 	if n, err := file.Write(payload); err != nil {
 		return closeWithError(fmt.Errorf("append queued metrics: %w", err))
 	} else if n != len(payload) {
@@ -193,7 +199,9 @@ func (q *fileMetricsQueue) enforceCapLocked() error {
 		return nil
 	}
 	thinned := thinMetricsLines(lines, q.maxSnapshots, q.maxBytes)
-	if err := q.replace(bytes.Join(thinned, nil)); err != nil {
+	if err := q.replace(bytes.Join(thinned, nil)); err != nil && !errors.Is(err, errMetricsReplacedNotSynced) {
+		// A failure after the rename is not a failure here: the compacted
+		// queue is in place, and the state below must follow it.
 		return fmt.Errorf("compact metrics queue: %w", err)
 	}
 	// Any batch handed out before now named a prefix that no longer exists.
@@ -291,25 +299,59 @@ func (q *fileMetricsQueue) PeekPage(maxSnapshots int) (MetricsBatch, error) {
 		return MetricsBatch{}, nil
 	}
 
-	prefix := data
 	if q.inFlight != nil {
-		if len(data) < q.inFlight.size {
-			return MetricsBatch{}, fmt.Errorf("metrics queue changed while batch %s was in flight", q.inFlight.id)
+		if len(data) >= q.inFlight.size && metricsBatchID(data[:q.inFlight.size]) == q.inFlight.id {
+			prefix := data[:q.inFlight.size]
+			lines := scanMetricsLines(prefix)
+			return MetricsBatch{ID: q.inFlight.id, Snapshots: lines.snapshots, More: len(data) > len(prefix)}, nil
 		}
-		prefix = data[:q.inFlight.size]
-		if metricsBatchID(prefix) != q.inFlight.id {
-			return MetricsBatch{}, fmt.Errorf("metrics queue prefix changed while batch %s was in flight", q.inFlight.id)
-		}
-	} else {
-		prefix = data[:metricsPrefixLen(data, maxSnapshots)]
-		q.inFlight = &metricsInFlight{id: metricsBatchID(prefix), size: len(prefix)}
+		// The queue no longer starts with the batch handed out (it was
+		// compacted, or replaced by a step that reported an error after its
+		// rename). That batch can never be acknowledged; hand out a fresh one
+		// instead of failing every peek until the agent restarts. The
+		// controller's save is idempotent, so a re-sent snapshot duplicates
+		// nothing.
+		q.inFlight = nil
 	}
 
-	snapshots, err := decodeMetricsSnapshots(prefix)
-	if err != nil {
-		return MetricsBatch{}, err
+	var prefix []byte
+	var lines metricsLines
+	for attempt := 0; ; attempt++ {
+		prefix = data[:metricsPrefixLen(data, maxSnapshots)]
+		lines = scanMetricsLines(prefix)
+		if len(lines.bad) == 0 || attempt >= 8 {
+			break
+		}
+		// Undecodable lines (a torn append, a line damaged on disk) would
+		// otherwise sit at the head of the queue for ever. Set them aside and
+		// drop them from the queue, then page again over what is left.
+		q.quarantine(lines.bad)
+		cleaned := make([]byte, 0, len(data))
+		for _, line := range lines.good {
+			cleaned = append(cleaned, line...)
+		}
+		cleaned = append(cleaned, data[len(prefix):]...)
+		if err := q.replace(cleaned); err != nil && !errors.Is(err, errMetricsReplacedNotSynced) {
+			// The queue could not be rewritten. Hand out the good snapshots
+			// of this prefix; acknowledging the batch removes the bad lines
+			// with them.
+			break
+		}
+		q.count = -1
+		data = cleaned
+		if len(data) == 0 {
+			return MetricsBatch{}, nil
+		}
 	}
-	return MetricsBatch{ID: q.inFlight.id, Snapshots: snapshots, More: len(data) > len(prefix)}, nil
+	if len(lines.snapshots) == 0 {
+		// Nothing decodable in this page and it could not be cleaned up (the
+		// rewrite failed). A batch with no snapshots reads as an empty queue
+		// to the controller, which then never acknowledges it, so it must not
+		// be pinned as in flight: the next peek tries the cleanup again.
+		return MetricsBatch{More: len(data) > len(prefix)}, nil
+	}
+	q.inFlight = &metricsInFlight{id: metricsBatchID(prefix), size: len(prefix)}
+	return MetricsBatch{ID: q.inFlight.id, Snapshots: lines.snapshots, More: len(data) > len(prefix)}, nil
 }
 
 // Acknowledge atomically removes only the prefix returned by Peek. Appends that
@@ -335,9 +377,12 @@ func (q *fileMetricsQueue) Acknowledge(batchID string) error {
 		return fmt.Errorf("metrics queue prefix changed before acknowledgement")
 	}
 	remaining := data[q.inFlight.size:]
-	if err := q.replace(remaining); err != nil {
+	if err := q.replace(remaining); err != nil && !errors.Is(err, errMetricsReplacedNotSynced) {
 		return err
 	}
+	// A failure after the rename (syncing the directory) still removed the
+	// batch: record that, or every later peek and ack would see a queue that
+	// no longer matches the in-flight batch.
 	q.lastAcked = q.inFlight.id
 	q.inFlight = nil
 	q.count = -1 // recounted lazily when the cap is next checked
@@ -403,10 +448,15 @@ func (q *fileMetricsQueue) replace(data []byte) error {
 		syncDir = syncMetricsQueueDir
 	}
 	if err := syncDir(dir); err != nil {
-		return fmt.Errorf("sync metrics queue directory after replacement: %w", err)
+		return fmt.Errorf("%w: %w", errMetricsReplacedNotSynced, err)
 	}
 	return nil
 }
+
+// errMetricsReplacedNotSynced is returned by replace when the new queue is
+// already in place (the rename happened) but syncing the directory failed.
+// Callers treat the replacement as done.
+var errMetricsReplacedNotSynced = errors.New("metrics queue replaced but its directory could not be synced")
 
 func syncMetricsQueueDir(dir string) error {
 	if runtime.GOOS == "windows" {
@@ -428,19 +478,87 @@ func metricsBatchID(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func decodeMetricsSnapshots(data []byte) ([]proto.MetricsSnapshot, error) {
-	var snapshots []proto.MetricsSnapshot
-	scanner := bufio.NewScanner(bytes.NewReader(data))
-	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
-	for scanner.Scan() {
+// metricsLines is a queue region split into its decodable records and the
+// lines that are not one.
+type metricsLines struct {
+	snapshots []proto.MetricsSnapshot
+	good      [][]byte // the raw lines of snapshots, each ending in a newline
+	bad       [][]byte
+}
+
+// scanMetricsLines decodes every line of data, skipping (and returning in
+// bad) any that is not a queued snapshot: a torn append, a line damaged on
+// disk. Lines have no length limit; one used to stop the whole replay at the
+// scanner's 1 MiB cap.
+func scanMetricsLines(data []byte) metricsLines {
+	var out metricsLines
+	for _, line := range splitMetricsLines(data) {
+		body := bytes.TrimRight(line, "\r\n")
 		var snapshot proto.MetricsSnapshot
-		if err := json.Unmarshal(scanner.Bytes(), &snapshot); err != nil {
-			return nil, fmt.Errorf("decode queued metrics: %w", err)
+		if err := json.Unmarshal(body, &snapshot); err != nil {
+			out.bad = append(out.bad, line)
+			continue
 		}
-		snapshots = append(snapshots, snapshot)
+		if line[len(line)-1] != '\n' {
+			line = append(bytes.Clone(line), '\n')
+		}
+		out.snapshots = append(out.snapshots, snapshot)
+		out.good = append(out.good, line)
 	}
-	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("scan metrics queue: %w", err)
+	return out
+}
+
+// maxMetricsQuarantineBytes bounds the file undecodable queue lines are set
+// aside in.
+const maxMetricsQuarantineBytes = 1 << 20
+
+// quarantine appends undecodable queue lines to <queue>.corrupt, for
+// inspection, while that file is under maxMetricsQuarantineBytes. It is best
+// effort: the lines leave the queue either way.
+func (q *fileMetricsQueue) quarantine(lines [][]byte) {
+	path := q.path + ".corrupt"
+	size := int64(0)
+	if info, err := os.Stat(path); err == nil {
+		size = info.Size()
 	}
-	return snapshots, nil
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600) // #nosec G304 -- fixed sidecar next to the configured queue
+	if err != nil {
+		return
+	}
+	defer file.Close()
+	for _, line := range lines {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue // a blank line holds nothing worth keeping
+		}
+		if size+int64(len(line))+1 > maxMetricsQuarantineBytes {
+			return
+		}
+		if line[len(line)-1] != '\n' {
+			line = append(bytes.Clone(line), '\n')
+		}
+		n, err := file.Write(line)
+		size += int64(n)
+		if err != nil {
+			return
+		}
+	}
+}
+
+// metricsQueueHasTornTail reports whether the queue file ends without a
+// newline, the mark of an append that did not complete.
+func metricsQueueHasTornTail(path string) bool {
+	file, err := os.Open(path) // #nosec G304 -- the configured queue path
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || info.Size() == 0 {
+		return false
+	}
+	last := make([]byte, 1)
+	if _, err := file.ReadAt(last, info.Size()-1); err != nil {
+		return false
+	}
+	return last[0] != '\n'
 }

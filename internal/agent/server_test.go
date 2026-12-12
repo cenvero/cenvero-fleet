@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cenvero/fleet/internal/testutil"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -181,5 +182,108 @@ func TestShellResumeIdentityRequires256BitsOfHex(t *testing.T) {
 		if validShellResumeID(invalid) {
 			t.Fatalf("resume identity %q should be rejected", invalid)
 		}
+	}
+}
+
+// chanListener is a net.Listener fed by the test.
+type chanListener struct {
+	conns  chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newChanListener() *chanListener {
+	return &chanListener{conns: make(chan net.Conn), closed: make(chan struct{})}
+}
+
+func (l *chanListener) Accept() (net.Conn, error) {
+	select {
+	case conn := <-l.conns:
+		return conn, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *chanListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (l *chanListener) Addr() net.Addr { return dummyAddr{} }
+
+// sourceConn is one end of a pipe that reports remote as its peer.
+type sourceConn struct {
+	net.Conn
+	remote net.Addr
+}
+
+func (c sourceConn) RemoteAddr() net.Addr { return c.remote }
+
+// FND-0219: one unauthenticated source holding every pre-auth handshake
+// slot used to make Serve close every other new connection, the
+// controller's included. Each source now gets at most
+// maxHandshakesPerSource slots, so another source still gets through.
+func TestOneSourceCannotTakeEveryHandshakeSlot(t *testing.T) {
+	signer, line := testUserKey(t)
+	path := filepath.Join(t.TempDir(), "authorized_keys")
+	if err := os.WriteFile(path, []byte(line+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	listener := newChanListener()
+	ctx, cancel := context.WithCancel(context.Background())
+	served := make(chan error, 1)
+	go func() {
+		served <- Server{HostKeyPath: filepath.Join(t.TempDir(), "host_key"), AuthorizedKeysPath: path}.Serve(ctx, listener)
+	}()
+
+	attacker := &net.TCPAddr{IP: net.ParseIP("192.0.2.1"), Port: 1000}
+	var silent []net.Conn
+	defer func() {
+		cancel()
+		<-served
+		for _, conn := range silent {
+			_ = conn.Close()
+		}
+		// Leave the package-wide slots as we found them for other tests.
+		deadline := time.Now().Add(5 * time.Second)
+		for len(handshakeSlots) > 0 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	for i := 0; i < maxConcurrentHandshakes; i++ {
+		agentSide, peerSide := net.Pipe()
+		silent = append(silent, peerSide)
+		listener.conns <- sourceConn{Conn: agentSide, remote: attacker}
+	}
+
+	// A buffered pair: the SSH version exchange has both ends write first.
+	agentSide, controllerSide := testutil.NewBufferedConnPair("198.51.100.1:2222", "192.0.2.2:2000")
+	defer controllerSide.Close()
+	listener.conns <- agentSide
+	conn, chans, reqs, err := ssh.NewClientConn(controllerSide, "agent", &ssh.ClientConfig{
+		User:            "fleet",
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // #nosec G106 -- in-memory test connection
+		Timeout:         5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("a second source could not complete its handshake while one source flooded the listener: %v", err)
+	}
+	go ssh.DiscardRequests(reqs)
+	go func() {
+		for newChannel := range chans {
+			_ = newChannel.Reject(ssh.Prohibited, "test")
+		}
+	}()
+	_ = conn.Close()
+}
+
+func TestHandshakeSourceKey(t *testing.T) {
+	if got := handshakeSourceKey(&net.TCPAddr{IP: net.ParseIP("10.1.2.3"), Port: 5}); got != "10.1.2.3" {
+		t.Errorf("TCP source = %q", got)
+	}
+	if got := handshakeSourceKey(dummyAddr{}); got != "pipe:pipe" {
+		t.Errorf("non-IP source = %q", got)
 	}
 }

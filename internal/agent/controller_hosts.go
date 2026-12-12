@@ -6,10 +6,15 @@ package agent
 import (
 	"bufio"
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/cenvero/fleet/pkg/proto"
 	"golang.org/x/crypto/ssh"
@@ -59,6 +64,28 @@ func (m fileControllerKnownHostsManager) Update(_ context.Context, payload proto
 		}
 	}
 
+	// The reverse agent's own dial path pins and re-pins the controller in the
+	// same file (transport.NewTOFUHostKeyCallback) under known_hosts.lock, and
+	// several RPC channels can carry this update at once. Take that same lock
+	// for the whole read-edit-write, then replace the file atomically so a
+	// crash or a failed write can never leave it empty or holding half a line.
+	var result proto.ControllerKnownHostsResult
+	err := withAgentFileLock(m.path, func() error {
+		var updateErr error
+		result, updateErr = m.updateLocked(address, payload)
+		return updateErr
+	})
+	if err != nil {
+		var rpcErr *RPCError
+		if errors.As(err, &rpcErr) {
+			return proto.ControllerKnownHostsResult{}, err
+		}
+		return proto.ControllerKnownHostsResult{}, &RPCError{Code: "known_hosts_write_failed", Message: err.Error()}
+	}
+	return result, nil
+}
+
+func (m fileControllerKnownHostsManager) updateLocked(address string, payload proto.ControllerKnownHostsPayload) (proto.ControllerKnownHostsResult, error) {
 	normalizedAddress := knownhosts.Normalize(address)
 	entries, passthrough, mode, err := readKnownHostEntries(m.path, normalizedAddress)
 	if err != nil {
@@ -122,7 +149,7 @@ func (m fileControllerKnownHostsManager) Update(_ context.Context, payload proto
 	if mode == 0 {
 		mode = 0o600
 	}
-	if err := os.WriteFile(m.path, []byte(content), mode); err != nil {
+	if err := writeFileAtomic(m.path, []byte(content), mode); err != nil {
 		return proto.ControllerKnownHostsResult{}, &RPCError{
 			Code:    "known_hosts_write_failed",
 			Message: err.Error(),
@@ -226,4 +253,102 @@ func parseAuthorizedKeyLine(line string) (ssh.PublicKey, string, error) {
 		}
 	}
 	return pub, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))), nil
+}
+
+// agentFileLockTimeout bounds how long an update waits for another writer.
+// The lock is only ever held for one read and one small write.
+const agentFileLockTimeout = 5 * time.Second
+
+// agentFileLocks serialises, within this process, the writers of one file;
+// the advisory lock below excludes other processes (and, being per open file
+// description, other descriptors in this one).
+var agentFileLocks sync.Map // lock path -> *sync.Mutex
+
+// withAgentFileLock runs fn holding an exclusive lock on path+".lock": a
+// process-wide mutex plus an advisory lock (flock on Unix, LockFileEx on
+// Windows) on the sidecar. For a known_hosts file this is the very sidecar
+// internal/transport locks around its pins, so the controller-key updates
+// here and the reverse dial's first-use pinning cannot interleave. The
+// sidecar is never removed: unlinking it would let another writer lock a new
+// inode while the current holder still owns the old one. Acquisition is
+// bounded and fails closed.
+func withAgentFileLock(path string, fn func() error) (retErr error) {
+	lockPath := path + ".lock"
+	mu, _ := agentFileLocks.LoadOrStore(lockPath, new(sync.Mutex))
+	mu.(*sync.Mutex).Lock()
+	defer mu.(*sync.Mutex).Unlock()
+
+	file, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o600) // #nosec G304 -- fixed sidecar next to an agent configuration file
+	if err != nil {
+		return fmt.Errorf("open %s: %w", lockPath, err)
+	}
+	defer func() {
+		if closeErr := file.Close(); retErr == nil && closeErr != nil {
+			retErr = fmt.Errorf("release %s: %w", lockPath, closeErr)
+		}
+	}()
+	deadline := time.Now().Add(agentFileLockTimeout)
+	for {
+		acquired, lockErr := tryAgentFileLock(file)
+		if lockErr != nil {
+			return fmt.Errorf("lock %s: %w", lockPath, lockErr)
+		}
+		if acquired {
+			return fn()
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("lock %s: timed out waiting for another writer", lockPath)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// writeFileAtomic replaces path with data: a temporary file in the same
+// directory is written, given mode, flushed to disk and renamed over path,
+// and the directory is then synced. A reader sees the old file or the new
+// one, never a truncated or half-written one, and a failure before the
+// rename leaves the old file untouched.
+func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath) // no-op after a successful rename
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	// The new contents are in place; syncing the directory only makes the
+	// rename itself durable, so a failure here is not reported as a failed
+	// update (the caller would otherwise retry a change that already happened).
+	syncAgentDir(dir)
+	return nil
+}
+
+func syncAgentDir(dir string) {
+	if runtime.GOOS == "windows" {
+		return
+	}
+	d, err := os.Open(dir) // #nosec G304 -- directory of an agent configuration file
+	if err != nil {
+		return
+	}
+	_ = d.Sync()
+	_ = d.Close()
 }

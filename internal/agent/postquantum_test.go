@@ -96,10 +96,15 @@ func TestUnknownKeyTypeInAuthorizedKeys(t *testing.T) {
 		t.Fatalf("loadAuthorizedKeys() = %d keys, %v; want the one parseable key", len(keys), err)
 	}
 
-	// auth.update_keys: with an unparseable line already in the file, every
-	// update is refused — even one that would only add a good key.
-	if _, err := (fileAuthorizedKeysManager{path: path}).Update(context.Background(), proto.AuthorizedKeysPayload{AddKeys: []string{knownLine}}); err == nil {
-		t.Fatal("an update succeeded although the file holds an unparseable key line")
+	// auth.update_keys: an unparseable line already in the file does not
+	// block updates (rotation and revocation must keep working on an agent
+	// that meets a newer key type), and it is kept verbatim for whoever can
+	// read it.
+	if _, err := (fileAuthorizedKeysManager{path: path}).Update(context.Background(), proto.AuthorizedKeysPayload{AddKeys: []string{knownLine}}); err != nil {
+		t.Fatalf("an unparseable key line blocked an update: %v", err)
+	}
+	if kept, _ := os.ReadFile(path); !strings.Contains(string(kept), unknownLine+"\n") {
+		t.Fatalf("the update dropped or changed the unparseable line: %q", kept)
 	}
 
 	// auth.update_keys: adding a key of an unknown type is refused and the

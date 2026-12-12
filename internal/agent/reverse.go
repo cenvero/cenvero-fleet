@@ -410,13 +410,48 @@ func runReverseSession(ctx context.Context, opts ReverseOptions, server Server, 
 		server.serveRPC(channel)
 	}()
 
+	// The session also ends when the SSH connection itself dies (keepalive
+	// failure, the controller closing it). serveRPC normally notices that
+	// too, but not while a handler that ignores cancellation is still
+	// running, and waiting on it here used to leave the agent disconnected
+	// for good. The handler is left to finish on its own.
+	connGone := make(chan struct{})
+	go func() {
+		_ = client.Wait()
+		close(connGone)
+	}()
+
 	select {
 	case <-ctx.Done():
 		_ = client.Close()
-		<-done
+		waitReverseRPC(done)
 		return true, nil
 	case err := <-done:
 		return true, err
+	case <-connGone:
+		select {
+		case err := <-done:
+			return true, err
+		case <-time.After(reverseRPCDrainTimeout):
+			return true, errReverseRPCStuck
+		}
+	}
+}
+
+// reverseRPCDrainTimeout is how long a session that has lost its connection
+// waits for the RPC loop to finish before reconnecting regardless.
+var reverseRPCDrainTimeout = 2 * time.Second
+
+// errReverseRPCStuck ends a reverse session whose connection died while an
+// RPC handler was still running.
+var errReverseRPCStuck = errors.New("controller connection closed while an RPC handler was still running")
+
+// waitReverseRPC waits a bounded time for the RPC loop after the connection
+// was closed on purpose.
+func waitReverseRPC(done <-chan error) {
+	select {
+	case <-done:
+	case <-time.After(reverseRPCDrainTimeout):
 	}
 }
 

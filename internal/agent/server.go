@@ -45,6 +45,30 @@ const maxConcurrentHandshakes = 256
 // handshakeSlots is a counting semaphore buffered to maxConcurrentHandshakes.
 var handshakeSlots = make(chan struct{}, maxConcurrentHandshakes)
 
+// maxHandshakesPerSource caps the handshakes one source address may have in
+// progress at once. Without it a single unauthenticated host holding
+// maxConcurrentHandshakes silent connections (re-opening each as its deadline
+// frees it) kept every slot, and every other new connection — the
+// controller's included — was closed on arrival. It sits above
+// maxConnectionsPerIdentity, so a controller opening its usual burst of
+// connections is never held back by it.
+const maxHandshakesPerSource = 16
+
+// handshakeSources counts in-progress handshakes per source address.
+var handshakeSources = newIdentityConnectionLimiter(maxConcurrentHandshakes, maxHandshakesPerSource)
+
+// handshakeSourceKey is the source an inbound connection is counted under:
+// its IP address, or the whole address when it has none.
+func handshakeSourceKey(addr net.Addr) string {
+	if ip := remoteIP(addr); ip != nil {
+		return ip.String()
+	}
+	if addr == nil {
+		return "unknown"
+	}
+	return addr.Network() + ":" + addr.String()
+}
+
 const (
 	firstChannelTimeout        = 15 * time.Second
 	maxActiveDirectConnections = 256
@@ -147,19 +171,7 @@ func (s Server) Serve(ctx context.Context, listener net.Listener) error {
 		// fleet-rpc / fleet-shell channel types.
 		ServerVersion: "SSH-2.0-cenvero-fleet-agent",
 		PublicKeyCallback: func(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-			authorizedKeys, err := loadAuthorizedKeys(s.AuthorizedKeysPath)
-			if err != nil {
-				return nil, fmt.Errorf("authorized keys unavailable: %w", err)
-			}
-			if _, ok := authorizedKeys[string(key.Marshal())]; ok {
-				return &ssh.Permissions{
-					Extensions: map[string]string{
-						"user":   conn.User(),
-						"key_fp": ssh.FingerprintSHA256(key),
-					},
-				}, nil
-			}
-			return nil, fmt.Errorf("unauthorized public key for %s", conn.User())
+			return authorizePublicKey(s.AuthorizedKeysPath, conn, key, time.Now())
 		},
 	}
 	config.AddHostKey(signer)
@@ -177,18 +189,30 @@ func (s Server) Serve(ctx context.Context, listener net.Listener) error {
 			}
 			return fmt.Errorf("accept transport connection: %w", err)
 		}
-		// Bound concurrent in-handshake/active connections: grab a token or drop
-		// this connection and keep accepting. Acquired before the handshake so a
-		// flood of half-open peers can't pin unbounded goroutines/fds.
+		// Bound concurrent in-handshake connections, per source and in total:
+		// take both tokens or drop this connection and keep accepting. Taken
+		// before the handshake so a flood of half-open peers can't pin unbounded
+		// goroutines/fds, and per source so one peer can't take every slot.
+		source := handshakeSourceKey(rawConn.RemoteAddr())
+		if !handshakeSources.acquire(source) {
+			_ = rawConn.Close()
+			continue
+		}
 		select {
 		case handshakeSlots <- struct{}{}:
 		default:
+			handshakeSources.release(source)
 			_ = rawConn.Close()
 			continue
 		}
 		go func() {
 			var once sync.Once
-			releaseHandshake := func() { once.Do(func() { <-handshakeSlots }) }
+			releaseHandshake := func() {
+				once.Do(func() {
+					<-handshakeSlots
+					handshakeSources.release(source)
+				})
+			}
 			defer releaseHandshake()
 			defer guardPanic("inbound connection")
 			_ = s.serveConnAfterAuth(rawConn, config, releaseHandshake)
@@ -212,19 +236,7 @@ func (s Server) ServeConn(rawConn net.Conn) error {
 		},
 		ServerVersion: "SSH-2.0-cenvero-fleet-agent",
 		PublicKeyCallback: func(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-			authorizedKeys, err := loadAuthorizedKeys(s.AuthorizedKeysPath)
-			if err != nil {
-				return nil, fmt.Errorf("authorized keys unavailable: %w", err)
-			}
-			if _, ok := authorizedKeys[string(key.Marshal())]; ok {
-				return &ssh.Permissions{
-					Extensions: map[string]string{
-						"user":   conn.User(),
-						"key_fp": ssh.FingerprintSHA256(key),
-					},
-				}, nil
-			}
-			return nil, fmt.Errorf("unauthorized public key for %s", conn.User())
+			return authorizePublicKey(s.AuthorizedKeysPath, conn, key, time.Now())
 		},
 	}
 	config.AddHostKey(signer)
@@ -249,12 +261,24 @@ func (s Server) serveConnAfterAuth(rawConn net.Conn, config *ssh.ServerConfig, a
 		authenticated()
 	}
 
-	identity := conn.Permissions.Extensions["key_fp"]
+	identity := conn.Permissions.Extensions[permKeyFingerprint]
 	if !directConnectionLimits.acquire(identity) {
 		_ = conn.Close()
 		return fmt.Errorf("too many authenticated connections for identity %q", identity)
 	}
 	defer directConnectionLimits.release(identity)
+
+	// Keys are checked only during the handshake, so remember which key this
+	// connection used: removing that key (auth.update_keys) closes it, and so
+	// does the key's expiry-time passing.
+	untrack := trackDirectConn(&liveDirectConn{conn: conn, path: s.AuthorizedKeysPath, fingerprint: identity, remote: conn.RemoteAddr()})
+	defer untrack()
+	if expires, err := strconv.ParseInt(conn.Permissions.Extensions[permExpiresUnixSecond], 10, 64); err == nil {
+		expiry := time.AfterFunc(time.Until(time.Unix(expires, 0)), func() { _ = conn.Close() })
+		defer expiry.Stop()
+	}
+	noPortForwarding := conn.Permissions.Extensions[permNoPortForwarding] != ""
+	noPTY := conn.Permissions.Extensions[permNoPTY] != ""
 
 	// Authentication alone must not buy an indefinitely idle connection. Require
 	// the first accepted application channel promptly; established sessions then
@@ -294,6 +318,10 @@ func (s Server) serveConnAfterAuth(rawConn net.Conn, config *ssh.ServerConfig, a
 				s.serveRPC(channel)
 			}()
 		case transport.ShellChannelType:
+			if noPTY {
+				_ = newChannel.Reject(ssh.Prohibited, "interactive sessions are disabled for this key (no-pty or restrict in authorized_keys)")
+				continue
+			}
 			select {
 			case chanSlots <- struct{}{}:
 			default:
@@ -312,13 +340,17 @@ func (s Server) serveConnAfterAuth(rawConn net.Conn, config *ssh.ServerConfig, a
 				continue
 			}
 			markFirstAccepted()
-			sessionID := conn.Permissions.Extensions["key_fp"] + "\x00" + resume.ResumeID
+			sessionID := conn.Permissions.Extensions[permKeyFingerprint] + "\x00" + resume.ResumeID
 			go func() {
 				defer func() { <-chanSlots }()
 				defer guardPanic("shell channel")
 				serveShell(channel, requests, sessionID, s.SessionShell, s.SessionHome)
 			}()
 		case directTCPIPChannelType:
+			if noPortForwarding {
+				_ = newChannel.Reject(ssh.Prohibited, "tunnels are disabled for this key (no-port-forwarding or restrict in authorized_keys)")
+				continue
+			}
 			// Take a per-connection slot like the other channel types. Without
 			// this, direct-tcpip opens bypassed maxChannelsPerConn entirely and
 			// only the global tunnel cap applied — and that was acquired inside
@@ -469,6 +501,36 @@ func serveDirectTCPIP(newChannel ssh.NewChannel, accepted func()) {
 	wg.Wait()
 }
 
+// rpcReadAhead bounds how many requests a channel's reader may decode ahead
+// of the handler. A controller makes one call at a time per channel, so in
+// practice at most one request waits here.
+const rpcReadAhead = 16
+
+// rpcRequest is a decoded request and the moment the agent received it.
+type rpcRequest struct {
+	env      proto.Envelope
+	received time.Time
+	// ctx is cancelled by request.cancel (when registered) and, by scope,
+	// by the channel closing; cancel releases it.
+	ctx    context.Context
+	cancel context.CancelFunc
+	// registered: ctx is in the channel's active map under the request ID.
+	// duplicate: the ID was already in use (by a running shell.exec).
+	registered bool
+	duplicate  bool
+}
+
+// serveRPC serves one fleet-rpc channel.
+//
+// A reader goroutine decodes requests while the handler runs, so a request
+// that is still running can always be cancelled: request.cancel is acted on
+// by the reader itself, and the channel closing (EOF, a broken connection)
+// cancels everything in flight. Requests are still handled one at a time and
+// in order on each channel — the controller relies on that, for example for a
+// file upload's open/write/finalize — except shell.exec, which runs in its own
+// goroutine as before. Every handler gets a context carrying the request's
+// deadline (see rpcCancelScopeFor for the few that are not stopped by a
+// disconnect).
 func (s Server) serveRPC(channel ssh.Channel) {
 	channelCtx, cancelChannel := context.WithCancel(context.Background())
 	var workers sync.WaitGroup
@@ -485,363 +547,94 @@ func (s Server) serveRPC(channel ssh.Channel) {
 		}
 		activeMu.Unlock()
 		workers.Wait()
+		// Closing the channel also unblocks the reader if it is still in
+		// Decode (when this returns because a handler panicked).
 		_ = channel.Close()
 	}()
 
-	for {
-		request, err := proto.Decode(channel)
-		if err != nil {
-			if err != io.EOF {
-				_ = encode(proto.Envelope{
-					Type:            proto.EnvelopeTypeResponse,
-					ProtocolVersion: proto.CurrentProtocolVersion,
-					Action:          "error",
-					Error: &proto.Error{
-						Code:    "decode_error",
-						Message: err.Error(),
-					},
-				})
+	requests := make(chan rpcRequest, rpcReadAhead)
+	go func() {
+		defer close(requests)
+		// A channel that ends or breaks cancels every request still running.
+		defer cancelChannel()
+		defer guardPanic("rpc reader")
+		for {
+			request, err := proto.Decode(channel)
+			if err != nil {
+				if err != io.EOF && channelCtx.Err() == nil {
+					_ = encode(proto.Envelope{
+						Type:            proto.EnvelopeTypeResponse,
+						ProtocolVersion: proto.CurrentProtocolVersion,
+						Action:          "error",
+						Error: &proto.Error{
+							Code:    "decode_error",
+							Message: err.Error(),
+						},
+					})
+				}
+				return
 			}
-			return
-		}
+			lowerAction := strings.ToLower(request.Action)
+			if lowerAction == proto.ActionRequestCancel {
+				payload, err := proto.DecodePayload[proto.CancelRequestPayload](request.Payload)
+				if err != nil || payload.RequestID == "" {
+					continue // events are one-way; malformed/guessed IDs cancel nothing
+				}
+				activeMu.Lock()
+				cancel := active[payload.RequestID]
+				activeMu.Unlock()
+				if cancel != nil {
+					cancel()
+				}
+				continue
+			}
 
+			// The request's context is made, and registered for
+			// request.cancel, as it is read, so a cancel that follows it
+			// on the wire always finds it. See rpcCancelScopeFor.
+			item := rpcRequest{env: request, received: time.Now()}
+			scope := rpcCancelScopeFor(lowerAction)
+			parent := channelCtx
+			if scope != rpcCancelAll {
+				parent = context.WithoutCancel(channelCtx)
+			}
+			item.ctx, item.cancel = context.WithCancel(parent)
+			if request.RequestID != "" && scope != rpcCancelNever {
+				activeMu.Lock()
+				if _, exists := active[request.RequestID]; exists {
+					item.duplicate = true
+				} else {
+					active[request.RequestID] = item.cancel
+					item.registered = true
+				}
+				activeMu.Unlock()
+			}
+			select {
+			case requests <- item:
+			case <-channelCtx.Done():
+				item.cancel()
+				return
+			}
+		}
+	}()
+
+	for item := range requests {
+		request := item.env
 		// Actions are matched without regard to case. Every decision below uses
 		// lowerAction; replies echo request.Action as sent.
 		lowerAction := strings.ToLower(request.Action)
-		switch lowerAction {
-		case "hello", "inventory":
-			hello := Hello(s.Mode)
-			if s.ReportedVersion != "" {
-				hello.AgentVersion = s.ReportedVersion
+		release := func() {
+			if item.registered {
+				activeMu.Lock()
+				delete(active, request.RequestID)
+				activeMu.Unlock()
 			}
-			if len(s.WithheldCapabilities) > 0 {
-				hello.Capabilities = slices.DeleteFunc(slices.Clone(hello.Capabilities), func(c string) bool {
-					return slices.Contains(s.WithheldCapabilities, c)
-				})
-			}
-			hello.ControllerID = controllerIDFromPayload(request.Payload)
-			_ = encode(proto.Envelope{
-				Type:            proto.EnvelopeTypeResponse,
-				ProtocolVersion: proto.CurrentProtocolVersion,
-				RequestID:       request.RequestID,
-				Action:          request.Action,
-				Capabilities:    hello.Capabilities,
-				Payload:         hello,
-			})
-		case "service.list":
-			services, err := s.serviceManager().List(context.Background())
-			if err != nil {
-				_ = encode(errorEnvelope(request, err))
-				continue
-			}
-			_ = encode(proto.Envelope{
-				Type:            proto.EnvelopeTypeResponse,
-				ProtocolVersion: proto.CurrentProtocolVersion,
-				RequestID:       request.RequestID,
-				Action:          request.Action,
-				Payload:         services,
-			})
-		case "service.control":
-			action, err := proto.DecodePayload[proto.ServiceActionPayload](request.Payload)
-			if err != nil {
-				_ = encode(proto.Envelope{
-					Type:            proto.EnvelopeTypeResponse,
-					ProtocolVersion: proto.CurrentProtocolVersion,
-					RequestID:       request.RequestID,
-					Action:          request.Action,
-					Error: &proto.Error{
-						Code:    "bad_payload",
-						Message: err.Error(),
-					},
-				})
-				continue
-			}
-			info, err := s.serviceManager().Control(context.Background(), action.Service, action.Action)
-			if err != nil {
-				_ = encode(errorEnvelope(request, err))
-				continue
-			}
-			_ = encode(proto.Envelope{
-				Type:            proto.EnvelopeTypeResponse,
-				ProtocolVersion: proto.CurrentProtocolVersion,
-				RequestID:       request.RequestID,
-				Action:          request.Action,
-				Payload:         info,
-			})
-		case "auth.update_keys":
-			payload, err := proto.DecodePayload[proto.AuthorizedKeysPayload](request.Payload)
-			if err != nil {
-				_ = encode(proto.Envelope{
-					Type:            proto.EnvelopeTypeResponse,
-					ProtocolVersion: proto.CurrentProtocolVersion,
-					RequestID:       request.RequestID,
-					Action:          request.Action,
-					Error: &proto.Error{
-						Code:    "bad_payload",
-						Message: err.Error(),
-					},
-				})
-				continue
-			}
-			result, err := s.authorizedKeysManager().Update(context.Background(), payload)
-			if err != nil {
-				_ = encode(errorEnvelope(request, err))
-				continue
-			}
-			_ = encode(proto.Envelope{
-				Type:            proto.EnvelopeTypeResponse,
-				ProtocolVersion: proto.CurrentProtocolVersion,
-				RequestID:       request.RequestID,
-				Action:          request.Action,
-				Payload:         result,
-			})
-		case "auth.update_controller_host_keys":
-			payload, err := proto.DecodePayload[proto.ControllerKnownHostsPayload](request.Payload)
-			if err != nil {
-				_ = encode(proto.Envelope{
-					Type:            proto.EnvelopeTypeResponse,
-					ProtocolVersion: proto.CurrentProtocolVersion,
-					RequestID:       request.RequestID,
-					Action:          request.Action,
-					Error: &proto.Error{
-						Code:    "bad_payload",
-						Message: err.Error(),
-					},
-				})
-				continue
-			}
-			result, err := s.controllerKnownHostsManager().Update(context.Background(), payload)
-			if err != nil {
-				_ = encode(errorEnvelope(request, err))
-				continue
-			}
-			_ = encode(proto.Envelope{
-				Type:            proto.EnvelopeTypeResponse,
-				ProtocolVersion: proto.CurrentProtocolVersion,
-				RequestID:       request.RequestID,
-				Action:          request.Action,
-				Payload:         result,
-			})
-		case "metrics.collect":
-			snapshot, err := s.metricsCollector().Collect(context.Background())
-			if err != nil {
-				_ = encode(errorEnvelope(request, err))
-				continue
-			}
-			_ = encode(proto.Envelope{
-				Type:            proto.EnvelopeTypeResponse,
-				ProtocolVersion: proto.CurrentProtocolVersion,
-				RequestID:       request.RequestID,
-				Action:          request.Action,
-				Payload:         snapshot,
-			})
-		case proto.ActionMetricsPeekQueue:
-			batch, err := s.peekMetricsQueue(request.Payload)
-			if err != nil {
-				_ = encode(errorEnvelope(request, err))
-				continue
-			}
-			_ = encode(proto.Envelope{
-				Type:            proto.EnvelopeTypeResponse,
-				ProtocolVersion: proto.CurrentProtocolVersion,
-				RequestID:       request.RequestID,
-				Action:          request.Action,
-				Payload: proto.MetricsReplayResult{
-					BatchID:   batch.ID,
-					Snapshots: batch.Snapshots,
-					More:      batch.More,
-				},
-			})
-		case proto.ActionMetricsAckQueue:
-			payload, err := proto.DecodePayload[proto.MetricsReplayAck](request.Payload)
-			if err != nil {
-				_ = encode(errorEnvelope(request, err))
-				continue
-			}
-			if err := s.metricsQueue().Acknowledge(payload.BatchID); err != nil {
-				_ = encode(errorEnvelope(request, err))
-				continue
-			}
-			_ = encode(proto.Envelope{
-				Type:            proto.EnvelopeTypeResponse,
-				ProtocolVersion: proto.CurrentProtocolVersion,
-				RequestID:       request.RequestID,
-				Action:          request.Action,
-			})
-		case "log.read":
-			payload, err := proto.DecodePayload[proto.LogReadPayload](request.Payload)
-			if err != nil {
-				_ = encode(proto.Envelope{
-					Type:            proto.EnvelopeTypeResponse,
-					ProtocolVersion: proto.CurrentProtocolVersion,
-					RequestID:       request.RequestID,
-					Action:          request.Action,
-					Error: &proto.Error{
-						Code:    "bad_payload",
-						Message: err.Error(),
-					},
-				})
-				continue
-			}
-			result, err := s.logReader().Read(context.Background(), payload)
-			if err != nil {
-				_ = encode(errorEnvelope(request, err))
-				continue
-			}
-			_ = encode(proto.Envelope{
-				Type:            proto.EnvelopeTypeResponse,
-				ProtocolVersion: proto.CurrentProtocolVersion,
-				RequestID:       request.RequestID,
-				Action:          request.Action,
-				Payload:         result,
-			})
-		case "firewall.status":
-			info, err := s.firewallManager().Status(context.Background())
-			if err != nil {
-				_ = encode(errorEnvelope(request, err))
-				continue
-			}
-			_ = encode(proto.Envelope{
-				Type:            proto.EnvelopeTypeResponse,
-				ProtocolVersion: proto.CurrentProtocolVersion,
-				RequestID:       request.RequestID,
-				Action:          request.Action,
-				Payload:         info,
-			})
-		case "firewall.enable", "firewall.disable":
-			info, err := s.firewallManager().Enable(context.Background(), lowerAction == "firewall.enable")
-			if err != nil {
-				_ = encode(errorEnvelope(request, err))
-				continue
-			}
-			_ = encode(proto.Envelope{
-				Type:            proto.EnvelopeTypeResponse,
-				ProtocolVersion: proto.CurrentProtocolVersion,
-				RequestID:       request.RequestID,
-				Action:          request.Action,
-				Payload:         info,
-			})
-		case "firewall.add_rule":
-			rule, err := proto.DecodePayload[proto.FirewallRulePayload](request.Payload)
-			if err != nil {
-				_ = encode(proto.Envelope{
-					Type:            proto.EnvelopeTypeResponse,
-					ProtocolVersion: proto.CurrentProtocolVersion,
-					RequestID:       request.RequestID,
-					Action:          request.Action,
-					Error: &proto.Error{
-						Code:    "bad_payload",
-						Message: err.Error(),
-					},
-				})
-				continue
-			}
-			info, err := s.firewallManager().AddRule(context.Background(), rule.Rule)
-			if err != nil {
-				_ = encode(errorEnvelope(request, err))
-				continue
-			}
-			_ = encode(proto.Envelope{
-				Type:            proto.EnvelopeTypeResponse,
-				ProtocolVersion: proto.CurrentProtocolVersion,
-				RequestID:       request.RequestID,
-				Action:          request.Action,
-				Payload:         info,
-			})
-		case "port.list":
-			ports, err := s.firewallManager().ListOpenPorts(context.Background())
-			if err != nil {
-				_ = encode(errorEnvelope(request, err))
-				continue
-			}
-			_ = encode(proto.Envelope{
-				Type:            proto.EnvelopeTypeResponse,
-				ProtocolVersion: proto.CurrentProtocolVersion,
-				RequestID:       request.RequestID,
-				Action:          request.Action,
-				Payload:         ports,
-			})
-		case "port.set":
-			payload, err := proto.DecodePayload[proto.PortActionPayload](request.Payload)
-			if err != nil {
-				_ = encode(proto.Envelope{
-					Type:            proto.EnvelopeTypeResponse,
-					ProtocolVersion: proto.CurrentProtocolVersion,
-					RequestID:       request.RequestID,
-					Action:          request.Action,
-					Error: &proto.Error{
-						Code:    "bad_payload",
-						Message: err.Error(),
-					},
-				})
-				continue
-			}
-			info, err := s.firewallManager().SetPort(context.Background(), payload.Port, payload.Open)
-			if err != nil {
-				_ = encode(errorEnvelope(request, err))
-				continue
-			}
-			_ = encode(proto.Envelope{
-				Type:            proto.EnvelopeTypeResponse,
-				ProtocolVersion: proto.CurrentProtocolVersion,
-				RequestID:       request.RequestID,
-				Action:          request.Action,
-				Payload:         info,
-			})
-		case "update.apply":
-			if !globalUpdateMu.TryLock() {
-				_ = encode(proto.Envelope{
-					Type:            proto.EnvelopeTypeResponse,
-					ProtocolVersion: proto.CurrentProtocolVersion,
-					RequestID:       request.RequestID,
-					Action:          request.Action,
-					Error: &proto.Error{
-						Code:    "update_in_progress",
-						Message: "an update or sync is already in progress on this agent — try again in a moment",
-					},
-				})
-				continue
-			}
-			payload, err := proto.DecodePayload[proto.UpdateApplyPayload](request.Payload)
-			if err != nil {
-				globalUpdateMu.Unlock()
-				_ = encode(proto.Envelope{
-					Type:            proto.EnvelopeTypeResponse,
-					ProtocolVersion: proto.CurrentProtocolVersion,
-					RequestID:       request.RequestID,
-					Action:          request.Action,
-					Error: &proto.Error{
-						Code:    "bad_payload",
-						Message: err.Error(),
-					},
-				})
-				continue
-			}
-			op, err := s.updater().Apply(context.Background(), payload)
-			globalUpdateMu.Unlock()
-			if err != nil {
-				_ = encode(errorEnvelope(request, err))
-				continue
-			}
-			encErr := encode(proto.Envelope{
-				Type:            proto.EnvelopeTypeResponse,
-				ProtocolVersion: proto.CurrentProtocolVersion,
-				RequestID:       request.RequestID,
-				Action:          request.Action,
-				Payload:         op.Result,
-			})
-			// Always run Finalize regardless of whether the encode succeeded.
-			// Finalize triggers the service restart; skipping it on a dropped
-			// connection would leave the agent in a broken mid-update state.
-			if op.Finalize != nil {
-				_ = op.Finalize()
-			}
-			if encErr != nil {
-				continue
-			}
-		case "shell.exec":
+			item.cancel()
+		}
+		if lowerAction == "shell.exec" {
 			payload, err := proto.DecodePayload[proto.ExecPayload](request.Payload)
 			if err != nil {
+				release()
 				_ = encode(proto.Envelope{
 					Type:            proto.EnvelopeTypeResponse,
 					ProtocolVersion: proto.CurrentProtocolVersion,
@@ -855,28 +648,23 @@ func (s Server) serveRPC(channel ssh.Channel) {
 				continue
 			}
 			if request.RequestID == "" {
+				release()
 				_ = encode(errorEnvelope(request, fmt.Errorf("shell.exec requires a request id")))
 				continue
 			}
-			execCtx, cancelExec := requestDeadlineContext(channelCtx, request)
-			activeMu.Lock()
-			if _, exists := active[request.RequestID]; exists {
-				activeMu.Unlock()
-				cancelExec()
+			if item.duplicate {
+				release()
 				_ = encode(errorEnvelope(request, fmt.Errorf("duplicate request id %q", request.RequestID)))
 				continue
 			}
-			active[request.RequestID] = cancelExec
-			activeMu.Unlock()
+			execCtx, cancelExec := requestDeadlineContextAt(item.ctx, request, item.received)
 
 			workers.Add(1)
-			go func(request proto.Envelope, payload proto.ExecPayload, execCtx context.Context, cancelExec context.CancelFunc) {
+			go func(request proto.Envelope, payload proto.ExecPayload, execCtx context.Context, cancelExec, release context.CancelFunc) {
 				defer workers.Done()
 				defer func() {
-					activeMu.Lock()
-					delete(active, request.RequestID)
-					activeMu.Unlock()
 					cancelExec()
+					release()
 				}()
 				// This goroutine runs outside the channel's own panic guard, and the
 				// controller is waiting on its reply.
@@ -889,62 +677,445 @@ func (s Server) serveRPC(channel ssh.Channel) {
 					return
 				}
 				_ = encode(execResponse(request, result))
-			}(request, payload, execCtx, cancelExec)
-		case proto.ActionRequestCancel:
-			payload, err := proto.DecodePayload[proto.CancelRequestPayload](request.Payload)
-			if err != nil || payload.RequestID == "" {
-				continue // events are one-way; malformed/guessed IDs cancel nothing
-			}
-			activeMu.Lock()
-			cancelExec := active[payload.RequestID]
-			activeMu.Unlock()
-			if cancelExec != nil {
-				cancelExec()
-			}
-		case proto.ActionFileList:
-			handleFileRPC(encode, request, s.fileManager().List)
-		case proto.ActionFileStat:
-			handleFileRPC(encode, request, s.fileManager().Stat)
-		case proto.ActionFileRead:
-			handleFileRead(encode, request, s.fileManager())
-		case proto.ActionFileOpenWrite:
-			handleFileRPC(encode, request, s.fileManager().OpenWrite)
-		case proto.ActionFileWrite:
-			handleFileRPC(encode, request, s.fileManager().Write)
-		case proto.ActionFileFinalize:
-			handleFileRPC(encode, request, s.fileManager().Finalize)
-		case proto.ActionFileProbe:
-			handleFileRPC(encode, request, s.fileManager().Probe)
-		case proto.ActionFileMkdir:
-			handleFileRPC(encode, request, s.fileManager().Mkdir)
-		case proto.ActionFileDelete:
-			handleFileRPC(encode, request, s.fileManager().Delete)
-		case proto.ActionFileRename:
-			handleFileRPC(encode, request, s.fileManager().Rename)
-		case proto.ActionFilePut:
-			handleFileRPC(encode, request, s.fileManager().Put)
-		case proto.ActionFileCopy:
-			handleFileRPC(encode, request, s.fileManager().Copy)
-		case proto.ActionFileTree:
-			handleFileRPC(encode, request, s.fileManager().Tree)
-		case proto.ActionFileEdit:
-			if editor, ok := s.fileManager().(fileEditor); ok {
-				handleFileRPC(encode, request, editor.Edit)
-			} else {
-				_ = encode(errorEnvelope(request, &RPCError{Code: "unsupported_action", Message: "this agent's file manager does not support file.edit"}))
-			}
-		default:
+			}(request, payload, execCtx, cancelExec, release)
+			continue
+		}
+
+		// Every other action runs here, in order, with the context the
+		// reader made for it (cancelled by request.cancel and, unless its
+		// scope says otherwise, by the channel closing) bounded by the
+		// request's deadline. update.apply runs without one.
+		if rpcCancelScopeFor(lowerAction) == rpcCancelNever {
+			request.DeadlineUnixMilli = 0
+		}
+		ctx, cancel := requestDeadlineContextAt(item.ctx, request, item.received)
+		func() {
+			defer func() {
+				cancel()
+				release()
+			}()
+			s.handleRPC(ctx, encode, request, lowerAction)
+		}()
+	}
+}
+
+// rpcCancelScope says what may stop a running request.
+type rpcCancelScope int
+
+const (
+	// rpcCancelAll: the request's deadline, request.cancel, and the channel
+	// closing. Used for everything that only reads or whose interruption
+	// leaves nothing half-done.
+	rpcCancelAll rpcCancelScope = iota
+	// rpcCancelExplicit: the deadline and request.cancel, but not the channel
+	// closing. Used for actions that change the system (service, firewall and
+	// port changes, key updates, file changes): such a change can itself cut
+	// the controller's connection, and killing it half-way on that disconnect
+	// would be worse than finishing it.
+	rpcCancelExplicit
+	// rpcCancelNever: runs to completion. update.apply replaces the agent's
+	// own binary; stopping it past its commit point would leave the agent
+	// half-updated, and its Finalize must always run.
+	rpcCancelNever
+)
+
+func rpcCancelScopeFor(lowerAction string) rpcCancelScope {
+	switch lowerAction {
+	case "update.apply":
+		return rpcCancelNever
+	case "service.control", "firewall.enable", "firewall.disable", "firewall.add_rule", "port.set",
+		"auth.update_keys", "auth.update_controller_host_keys",
+		proto.ActionFileOpenWrite, proto.ActionFileWrite, proto.ActionFileFinalize, proto.ActionFileMkdir,
+		proto.ActionFileDelete, proto.ActionFileRename, proto.ActionFilePut, proto.ActionFileCopy, proto.ActionFileEdit:
+		return rpcCancelExplicit
+	}
+	return rpcCancelAll
+}
+
+// handleRPC runs one request (any action but shell.exec and request.cancel)
+// and writes its reply. ctx ends when the request may no longer run (see
+// serveRPC). A panic propagates to the channel's guard, which closes the
+// channel without a reply.
+func (s Server) handleRPC(ctx context.Context, encode func(proto.Envelope) error, request proto.Envelope, lowerAction string) {
+	switch lowerAction {
+	case "hello", "inventory":
+		hello := Hello(s.Mode)
+		if s.ReportedVersion != "" {
+			hello.AgentVersion = s.ReportedVersion
+		}
+		if len(s.WithheldCapabilities) > 0 {
+			hello.Capabilities = slices.DeleteFunc(slices.Clone(hello.Capabilities), func(c string) bool {
+				return slices.Contains(s.WithheldCapabilities, c)
+			})
+		}
+		hello.ControllerID = controllerIDFromPayload(request.Payload)
+		_ = encode(proto.Envelope{
+			Type:            proto.EnvelopeTypeResponse,
+			ProtocolVersion: proto.CurrentProtocolVersion,
+			RequestID:       request.RequestID,
+			Action:          request.Action,
+			Capabilities:    hello.Capabilities,
+			Payload:         hello,
+		})
+	case "service.list":
+		services, err := s.serviceManager().List(ctx)
+		if err != nil {
+			_ = encode(errorEnvelope(request, err))
+			return
+		}
+		_ = encode(proto.Envelope{
+			Type:            proto.EnvelopeTypeResponse,
+			ProtocolVersion: proto.CurrentProtocolVersion,
+			RequestID:       request.RequestID,
+			Action:          request.Action,
+			Payload:         services,
+		})
+	case "service.control":
+		action, err := proto.DecodePayload[proto.ServiceActionPayload](request.Payload)
+		if err != nil {
 			_ = encode(proto.Envelope{
 				Type:            proto.EnvelopeTypeResponse,
 				ProtocolVersion: proto.CurrentProtocolVersion,
 				RequestID:       request.RequestID,
 				Action:          request.Action,
 				Error: &proto.Error{
-					Code:    "unsupported_action",
-					Message: fmt.Sprintf("action %q is not supported by the agent yet", request.Action),
+					Code:    "bad_payload",
+					Message: err.Error(),
 				},
 			})
+			return
 		}
+		info, err := s.serviceManager().Control(ctx, action.Service, action.Action)
+		if err != nil {
+			_ = encode(errorEnvelope(request, err))
+			return
+		}
+		_ = encode(proto.Envelope{
+			Type:            proto.EnvelopeTypeResponse,
+			ProtocolVersion: proto.CurrentProtocolVersion,
+			RequestID:       request.RequestID,
+			Action:          request.Action,
+			Payload:         info,
+		})
+	case "auth.update_keys":
+		payload, err := proto.DecodePayload[proto.AuthorizedKeysPayload](request.Payload)
+		if err != nil {
+			_ = encode(proto.Envelope{
+				Type:            proto.EnvelopeTypeResponse,
+				ProtocolVersion: proto.CurrentProtocolVersion,
+				RequestID:       request.RequestID,
+				Action:          request.Action,
+				Error: &proto.Error{
+					Code:    "bad_payload",
+					Message: err.Error(),
+				},
+			})
+			return
+		}
+		result, err := s.authorizedKeysManager().Update(ctx, payload)
+		if err != nil {
+			_ = encode(errorEnvelope(request, err))
+			return
+		}
+		_ = encode(proto.Envelope{
+			Type:            proto.EnvelopeTypeResponse,
+			ProtocolVersion: proto.CurrentProtocolVersion,
+			RequestID:       request.RequestID,
+			Action:          request.Action,
+			Payload:         result,
+		})
+		// The reply is out; now close every live connection whose key the
+		// file no longer authorises (a removed key, or one now outside its
+		// from= or expiry-time). Keys are checked only at the handshake, so
+		// without this a revoked key kept its open connections indefinitely.
+		closeRevokedDirectConns(s.AuthorizedKeysPath, time.Now())
+	case "auth.update_controller_host_keys":
+		payload, err := proto.DecodePayload[proto.ControllerKnownHostsPayload](request.Payload)
+		if err != nil {
+			_ = encode(proto.Envelope{
+				Type:            proto.EnvelopeTypeResponse,
+				ProtocolVersion: proto.CurrentProtocolVersion,
+				RequestID:       request.RequestID,
+				Action:          request.Action,
+				Error: &proto.Error{
+					Code:    "bad_payload",
+					Message: err.Error(),
+				},
+			})
+			return
+		}
+		result, err := s.controllerKnownHostsManager().Update(ctx, payload)
+		if err != nil {
+			_ = encode(errorEnvelope(request, err))
+			return
+		}
+		_ = encode(proto.Envelope{
+			Type:            proto.EnvelopeTypeResponse,
+			ProtocolVersion: proto.CurrentProtocolVersion,
+			RequestID:       request.RequestID,
+			Action:          request.Action,
+			Payload:         result,
+		})
+	case "metrics.collect":
+		snapshot, err := s.metricsCollector().Collect(ctx)
+		if err != nil {
+			_ = encode(errorEnvelope(request, err))
+			return
+		}
+		_ = encode(proto.Envelope{
+			Type:            proto.EnvelopeTypeResponse,
+			ProtocolVersion: proto.CurrentProtocolVersion,
+			RequestID:       request.RequestID,
+			Action:          request.Action,
+			Payload:         snapshot,
+		})
+	case proto.ActionMetricsPeekQueue:
+		batch, err := s.peekMetricsQueue(request.Payload)
+		if err != nil {
+			_ = encode(errorEnvelope(request, err))
+			return
+		}
+		_ = encode(proto.Envelope{
+			Type:            proto.EnvelopeTypeResponse,
+			ProtocolVersion: proto.CurrentProtocolVersion,
+			RequestID:       request.RequestID,
+			Action:          request.Action,
+			Payload: proto.MetricsReplayResult{
+				BatchID:   batch.ID,
+				Snapshots: batch.Snapshots,
+				More:      batch.More,
+			},
+		})
+	case proto.ActionMetricsAckQueue:
+		payload, err := proto.DecodePayload[proto.MetricsReplayAck](request.Payload)
+		if err != nil {
+			_ = encode(errorEnvelope(request, err))
+			return
+		}
+		if err := s.metricsQueue().Acknowledge(payload.BatchID); err != nil {
+			_ = encode(errorEnvelope(request, err))
+			return
+		}
+		_ = encode(proto.Envelope{
+			Type:            proto.EnvelopeTypeResponse,
+			ProtocolVersion: proto.CurrentProtocolVersion,
+			RequestID:       request.RequestID,
+			Action:          request.Action,
+		})
+	case "log.read":
+		payload, err := proto.DecodePayload[proto.LogReadPayload](request.Payload)
+		if err != nil {
+			_ = encode(proto.Envelope{
+				Type:            proto.EnvelopeTypeResponse,
+				ProtocolVersion: proto.CurrentProtocolVersion,
+				RequestID:       request.RequestID,
+				Action:          request.Action,
+				Error: &proto.Error{
+					Code:    "bad_payload",
+					Message: err.Error(),
+				},
+			})
+			return
+		}
+		result, err := s.logReader().Read(ctx, payload)
+		if err != nil {
+			_ = encode(errorEnvelope(request, err))
+			return
+		}
+		_ = encode(proto.Envelope{
+			Type:            proto.EnvelopeTypeResponse,
+			ProtocolVersion: proto.CurrentProtocolVersion,
+			RequestID:       request.RequestID,
+			Action:          request.Action,
+			Payload:         result,
+		})
+	case "firewall.status":
+		info, err := s.firewallManager().Status(ctx)
+		if err != nil {
+			_ = encode(errorEnvelope(request, err))
+			return
+		}
+		_ = encode(proto.Envelope{
+			Type:            proto.EnvelopeTypeResponse,
+			ProtocolVersion: proto.CurrentProtocolVersion,
+			RequestID:       request.RequestID,
+			Action:          request.Action,
+			Payload:         info,
+		})
+	case "firewall.enable", "firewall.disable":
+		info, err := s.firewallManager().Enable(ctx, lowerAction == "firewall.enable")
+		if err != nil {
+			_ = encode(errorEnvelope(request, err))
+			return
+		}
+		_ = encode(proto.Envelope{
+			Type:            proto.EnvelopeTypeResponse,
+			ProtocolVersion: proto.CurrentProtocolVersion,
+			RequestID:       request.RequestID,
+			Action:          request.Action,
+			Payload:         info,
+		})
+	case "firewall.add_rule":
+		rule, err := proto.DecodePayload[proto.FirewallRulePayload](request.Payload)
+		if err != nil {
+			_ = encode(proto.Envelope{
+				Type:            proto.EnvelopeTypeResponse,
+				ProtocolVersion: proto.CurrentProtocolVersion,
+				RequestID:       request.RequestID,
+				Action:          request.Action,
+				Error: &proto.Error{
+					Code:    "bad_payload",
+					Message: err.Error(),
+				},
+			})
+			return
+		}
+		info, err := s.firewallManager().AddRule(ctx, rule.Rule)
+		if err != nil {
+			_ = encode(errorEnvelope(request, err))
+			return
+		}
+		_ = encode(proto.Envelope{
+			Type:            proto.EnvelopeTypeResponse,
+			ProtocolVersion: proto.CurrentProtocolVersion,
+			RequestID:       request.RequestID,
+			Action:          request.Action,
+			Payload:         info,
+		})
+	case "port.list":
+		ports, err := s.firewallManager().ListOpenPorts(ctx)
+		if err != nil {
+			_ = encode(errorEnvelope(request, err))
+			return
+		}
+		_ = encode(proto.Envelope{
+			Type:            proto.EnvelopeTypeResponse,
+			ProtocolVersion: proto.CurrentProtocolVersion,
+			RequestID:       request.RequestID,
+			Action:          request.Action,
+			Payload:         ports,
+		})
+	case "port.set":
+		payload, err := proto.DecodePayload[proto.PortActionPayload](request.Payload)
+		if err != nil {
+			_ = encode(proto.Envelope{
+				Type:            proto.EnvelopeTypeResponse,
+				ProtocolVersion: proto.CurrentProtocolVersion,
+				RequestID:       request.RequestID,
+				Action:          request.Action,
+				Error: &proto.Error{
+					Code:    "bad_payload",
+					Message: err.Error(),
+				},
+			})
+			return
+		}
+		info, err := s.firewallManager().SetPort(ctx, payload.Port, payload.Open)
+		if err != nil {
+			_ = encode(errorEnvelope(request, err))
+			return
+		}
+		_ = encode(proto.Envelope{
+			Type:            proto.EnvelopeTypeResponse,
+			ProtocolVersion: proto.CurrentProtocolVersion,
+			RequestID:       request.RequestID,
+			Action:          request.Action,
+			Payload:         info,
+		})
+	case "update.apply":
+		if !globalUpdateMu.TryLock() {
+			_ = encode(proto.Envelope{
+				Type:            proto.EnvelopeTypeResponse,
+				ProtocolVersion: proto.CurrentProtocolVersion,
+				RequestID:       request.RequestID,
+				Action:          request.Action,
+				Error: &proto.Error{
+					Code:    "update_in_progress",
+					Message: "an update or sync is already in progress on this agent — try again in a moment",
+				},
+			})
+			return
+		}
+		payload, err := proto.DecodePayload[proto.UpdateApplyPayload](request.Payload)
+		if err != nil {
+			globalUpdateMu.Unlock()
+			_ = encode(proto.Envelope{
+				Type:            proto.EnvelopeTypeResponse,
+				ProtocolVersion: proto.CurrentProtocolVersion,
+				RequestID:       request.RequestID,
+				Action:          request.Action,
+				Error: &proto.Error{
+					Code:    "bad_payload",
+					Message: err.Error(),
+				},
+			})
+			return
+		}
+		op, err := s.updater().Apply(ctx, payload)
+		globalUpdateMu.Unlock()
+		if err != nil {
+			_ = encode(errorEnvelope(request, err))
+			return
+		}
+		encErr := encode(proto.Envelope{
+			Type:            proto.EnvelopeTypeResponse,
+			ProtocolVersion: proto.CurrentProtocolVersion,
+			RequestID:       request.RequestID,
+			Action:          request.Action,
+			Payload:         op.Result,
+		})
+		// Always run Finalize regardless of whether the encode succeeded.
+		// Finalize triggers the service restart; skipping it on a dropped
+		// connection would leave the agent in a broken mid-update state.
+		if op.Finalize != nil {
+			_ = op.Finalize()
+		}
+		if encErr != nil {
+			return
+		}
+	case proto.ActionFileList:
+		handleFileRPCContext(ctx, encode, request, s.fileManager().List)
+	case proto.ActionFileStat:
+		handleFileRPCContext(ctx, encode, request, s.fileManager().Stat)
+	case proto.ActionFileRead:
+		handleFileRead(encode, request, s.fileManager())
+	case proto.ActionFileOpenWrite:
+		handleFileRPCContext(ctx, encode, request, s.fileManager().OpenWrite)
+	case proto.ActionFileWrite:
+		handleFileRPCContext(ctx, encode, request, s.fileManager().Write)
+	case proto.ActionFileFinalize:
+		handleFileRPCContext(ctx, encode, request, s.fileManager().Finalize)
+	case proto.ActionFileProbe:
+		handleFileRPCContext(ctx, encode, request, s.fileManager().Probe)
+	case proto.ActionFileMkdir:
+		handleFileRPCContext(ctx, encode, request, s.fileManager().Mkdir)
+	case proto.ActionFileDelete:
+		handleFileRPCContext(ctx, encode, request, s.fileManager().Delete)
+	case proto.ActionFileRename:
+		handleFileRPCContext(ctx, encode, request, s.fileManager().Rename)
+	case proto.ActionFilePut:
+		handleFileRPCContext(ctx, encode, request, s.fileManager().Put)
+	case proto.ActionFileCopy:
+		handleFileRPCContext(ctx, encode, request, s.fileManager().Copy)
+	case proto.ActionFileTree:
+		handleFileRPCContext(ctx, encode, request, s.fileManager().Tree)
+	case proto.ActionFileEdit:
+		if editor, ok := s.fileManager().(fileEditor); ok {
+			handleFileRPCContext(ctx, encode, request, editor.Edit)
+		} else {
+			_ = encode(errorEnvelope(request, &RPCError{Code: "unsupported_action", Message: "this agent's file manager does not support file.edit"}))
+		}
+	default:
+		_ = encode(proto.Envelope{
+			Type:            proto.EnvelopeTypeResponse,
+			ProtocolVersion: proto.CurrentProtocolVersion,
+			RequestID:       request.RequestID,
+			Action:          request.Action,
+			Error: &proto.Error{
+				Code:    "unsupported_action",
+				Message: fmt.Sprintf("action %q is not supported by the agent yet", request.Action),
+			},
+		})
 	}
 }
 
@@ -953,10 +1124,28 @@ func (s Server) serveRPC(channel ssh.Channel) {
 var errShellExecPanic = errors.New("the agent hit an internal error running this command; see the agent log")
 
 func requestDeadlineContext(parent context.Context, request proto.Envelope) (context.Context, context.CancelFunc) {
+	return requestDeadlineContextAt(parent, request, time.Now())
+}
+
+// requestDeadlineContextAt bounds a request the agent received at received.
+//
+// DeadlineUnixMilli is a time on the controller's clock, and so is the
+// envelope's Timestamp (stamped when the controller sent it). Their difference
+// is the time the controller granted, whatever either clock says; it is
+// applied from the moment the request arrived, on the agent's own monotonic
+// clock. Taking the deadline as a time on the agent's clock instead shortened
+// every request by the agent's clock skew, and expired it on arrival when the
+// agent ran ahead by more than the timeout. An envelope without a Timestamp
+// keeps the absolute deadline.
+func requestDeadlineContextAt(parent context.Context, request proto.Envelope, received time.Time) (context.Context, context.CancelFunc) {
 	if request.DeadlineUnixMilli <= 0 {
 		return context.WithCancel(parent)
 	}
-	return context.WithDeadline(parent, time.UnixMilli(request.DeadlineUnixMilli))
+	deadline := time.UnixMilli(request.DeadlineUnixMilli)
+	if !request.Timestamp.IsZero() {
+		return context.WithDeadline(parent, received.Add(deadline.Sub(request.Timestamp)))
+	}
+	return context.WithDeadline(parent, deadline)
 }
 
 func (s Server) runExec(ctx context.Context, payload proto.ExecPayload) (proto.ExecResult, error) {
@@ -1038,6 +1227,11 @@ func errorEnvelope(request proto.Envelope, err error) proto.Envelope {
 // encodes the typed response (or an error envelope). It collapses the per-action
 // decode/dispatch/encode boilerplate shared by every file.* handler.
 func handleFileRPC[T any, R any](encode func(proto.Envelope) error, request proto.Envelope, fn func(context.Context, T) (R, error)) {
+	handleFileRPCContext(context.Background(), encode, request, fn)
+}
+
+// handleFileRPCContext is handleFileRPC with the request's context.
+func handleFileRPCContext[T any, R any](ctx context.Context, encode func(proto.Envelope) error, request proto.Envelope, fn func(context.Context, T) (R, error)) {
 	payload, err := proto.DecodePayload[T](request.Payload)
 	if err != nil {
 		_ = encode(proto.Envelope{
@@ -1053,7 +1247,7 @@ func handleFileRPC[T any, R any](encode func(proto.Envelope) error, request prot
 	// it back on the payload before the handler sees it.
 	proto.AttachBinary(&payload, request)
 
-	result, err := fn(context.Background(), payload)
+	result, err := fn(ctx, payload)
 	if err != nil {
 		_ = encode(errorEnvelope(request, err))
 		return
@@ -1088,39 +1282,6 @@ func controllerIDFromPayload(payload any) string {
 		return ""
 	}
 	return decoded.ControllerID
-}
-
-func loadAuthorizedKeys(path string) (map[string]struct{}, error) {
-	data, err := os.ReadFile(path) // #nosec G304 -- path is an explicit agent configuration file and contents are strictly validated
-	if os.IsNotExist(err) {
-		// File not yet written (e.g. install race). Return empty set — connections
-		// will be denied but the service keeps running and will succeed once the
-		// file is in place.
-		return map[string]struct{}{}, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read authorized keys %s: %w", path, err)
-	}
-	keys := make(map[string]struct{})
-	remaining := data
-	for len(remaining) > 0 {
-		before := len(remaining)
-		pub, _, _, rest, err := ssh.ParseAuthorizedKey(remaining)
-		if err != nil {
-			// Skip malformed lines rather than stopping — one bad entry must not
-			// silently block all keys that follow it.
-			if len(rest) < before {
-				remaining = rest
-			} else {
-				// ParseAuthorizedKey didn't advance; skip one byte to avoid infinite loop.
-				remaining = remaining[1:]
-			}
-			continue
-		}
-		keys[string(pub.Marshal())] = struct{}{}
-		remaining = rest
-	}
-	return keys, nil
 }
 
 func DefaultHostKeyPath() string {
