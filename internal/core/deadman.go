@@ -4,12 +4,15 @@
 package core
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,17 +28,26 @@ import (
 // trip required, because the timer lives entirely on the server.
 //
 // The design touches no proto/agent code: everything is expressed as ordinary
-// shell run through App.ExecCommand. The revert script is written to
-// /run/fleet-guard-<id>.sh, the risky command runs, then an independent revert is
-// scheduled with `systemd-run --on-active` (preferred) or a detached
-// `setsid sh -c 'sleep N; ...'` fallback. Confirming touches a `.ok` sentinel and
-// stops the timer unit; reverting just runs the script now.
+// shell run through App.ExecCommand. The arm command writes the revert script to
+// a per-guard directory under the agent's state dir, arms the timer, checks that
+// the timer is really live, and only THEN runs the risky command, so a session
+// that dies during the risky command (Ctrl-C, a lost channel, the agent's exec
+// limit) still leaves the revert armed. The timer is, in order of preference, a
+// persistent systemd timer (survives a reboot: it fires revert-after seconds
+// after boot), a transient `systemd-run --on-active` timer, or a detached
+// `setsid` sleep. The last two do not survive a reboot and the arm says so.
+//
+// The revert script, `fleet confirm` and `fleet revert` race for one atomic
+// claim on the host (a symlink whose target names the winner: fired, confirmed,
+// reverted or aborted), so a confirm that arrives after the revert has fired is
+// reported as too late instead of as a success, and the undo never runs twice.
 //
 // Guard records live in <configDir>/guards.json (a small JSON store, same shape
 // as tags.go) so `confirm`/`revert` can find the server and the revert command
 // without re-typing them. Change-ids are derived from the server name plus an
 // incrementing counter (NOT random, NOT time) so they are deterministic and
-// charset-safe for use in unit names and /run paths.
+// charset-safe for use in unit names and paths. The counter is allocated under
+// an advisory file lock, and the host refuses an id it has already seen.
 
 // GuardStatus is the lifecycle state of a guard.
 type GuardStatus string
@@ -44,6 +56,9 @@ const (
 	GuardPending   GuardStatus = "pending"
 	GuardConfirmed GuardStatus = "confirmed"
 	GuardReverted  GuardStatus = "reverted"
+	// GuardFailed marks a guard whose arm failed before the risky command ran:
+	// nothing was changed and no revert is armed.
+	GuardFailed GuardStatus = "failed"
 )
 
 // GuardRecord is one armed dead-man's-switch, persisted in guards.json.
@@ -85,6 +100,14 @@ func NewGuardStore(configDir string) *GuardStore {
 // GuardsPath returns the on-disk location of the guards document for a config dir.
 func GuardsPath(configDir string) string {
 	return filepath.Join(configDir, "guards.json")
+}
+
+// withLock serializes a read-modify-write of guards.json across processes
+// (every CLI invocation opens its own store, so s.mu alone serializes nothing).
+func (s *GuardStore) withLock(fn func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return withAdvisoryFileLock(s.path+".lock", fn)
 }
 
 func (s *GuardStore) read() (guardsDocument, error) {
@@ -190,30 +213,37 @@ func guardIDSlug(server string) string {
 
 // NextGuardID derives the next change-id for a server: "<slug>-<counter>". The
 // counter is incremented and persisted so ids are deterministic and unique per
-// server without using randomness or wall-clock time.
+// server without using randomness or wall-clock time. The read-modify-write runs
+// under the store's file lock, so concurrent invocations never get the same id.
 func (s *GuardStore) NextGuardID(server string) (string, error) {
 	if server == "" {
 		return "", fmt.Errorf("server name is required")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	doc, err := s.read()
+	var id string
+	err := s.withLock(func() error {
+		doc, err := s.read()
+		if err != nil {
+			return err
+		}
+		slug := guardIDSlug(server)
+		// Skip any id that already exists (e.g. records imported or restored) so we
+		// never collide with a live guard.
+		for {
+			doc.Counters[slug]++
+			candidate := fmt.Sprintf("%s-%d", slug, doc.Counters[slug])
+			if _, exists := doc.Guards[candidate]; !exists {
+				if err := s.write(doc); err != nil {
+					return err
+				}
+				id = candidate
+				return nil
+			}
+		}
+	})
 	if err != nil {
 		return "", err
 	}
-	slug := guardIDSlug(server)
-	// Skip any id that already exists (e.g. records imported or restored) so we
-	// never collide with a live guard.
-	for {
-		doc.Counters[slug]++
-		id := fmt.Sprintf("%s-%d", slug, doc.Counters[slug])
-		if _, exists := doc.Guards[id]; !exists {
-			if err := s.write(doc); err != nil {
-				return "", err
-			}
-			return id, nil
-		}
-	}
+	return id, nil
 }
 
 // Put inserts or replaces a guard record (stamping UpdatedAt).
@@ -221,20 +251,20 @@ func (s *GuardStore) Put(rec GuardRecord) error {
 	if err := ValidateGuardID(rec.ID); err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	doc, err := s.read()
-	if err != nil {
-		return err
-	}
-	now := time.Now().UTC()
-	if rec.CreatedAt.IsZero() {
-		rec.CreatedAt = now
-	}
-	rec.UpdatedAt = now
-	copy := rec
-	doc.Guards[rec.ID] = &copy
-	return s.write(doc)
+	return s.withLock(func() error {
+		doc, err := s.read()
+		if err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		if rec.CreatedAt.IsZero() {
+			rec.CreatedAt = now
+		}
+		rec.UpdatedAt = now
+		copy := rec
+		doc.Guards[rec.ID] = &copy
+		return s.write(doc)
+	})
 }
 
 // Get returns the guard record for an id (ok=false if not found).
@@ -255,19 +285,19 @@ func (s *GuardStore) Get(id string) (GuardRecord, bool) {
 // SetStatus updates the status of a guard record. It returns an error if the id
 // is unknown.
 func (s *GuardStore) SetStatus(id string, status GuardStatus) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	doc, err := s.read()
-	if err != nil {
-		return err
-	}
-	rec, ok := doc.Guards[id]
-	if !ok || rec == nil {
-		return fmt.Errorf("guard %q not found", id)
-	}
-	rec.Status = status
-	rec.UpdatedAt = time.Now().UTC()
-	return s.write(doc)
+	return s.withLock(func() error {
+		doc, err := s.read()
+		if err != nil {
+			return err
+		}
+		rec, ok := doc.Guards[id]
+		if !ok || rec == nil {
+			return fmt.Errorf("guard %q not found", id)
+		}
+		rec.Status = status
+		rec.UpdatedAt = time.Now().UTC()
+		return s.write(doc)
+	})
 }
 
 // List returns all guard records sorted by id.
@@ -288,23 +318,167 @@ func (s *GuardStore) List() ([]GuardRecord, error) {
 	return out, nil
 }
 
-// guardScriptPath / guardOKPath / guardUnit return the server-side paths and unit
-// name for a guard id. Ids are charset-safe (ValidateGuardID), so these need no
-// further quoting when used as literals, but callers still shell-quote them.
-func guardScriptPath(id string) string { return "/run/fleet-guard-" + id + ".sh" }
-func guardOKPath(id string) string     { return "/run/fleet-guard-" + id + ".ok" }
-func guardUnit(id string) string       { return "fleet-guard-" + id }
+// Markers the guard commands print as the FIRST line of their stdout, so the
+// controller can tell what happened on the host whatever exit status the
+// operator's risky or revert command returns.
+const (
+	guardMarkerArmed    = "fleet-guard:armed:"
+	guardMarkerNotArmed = "fleet-guard:not-armed"
+	guardMarkerState    = "fleet-guard:state:"
+)
 
-// BuildGuardArmCommand builds the remote shell command that arms a guard: it
-// writes the revert script to /run, runs the risky command, and schedules an
-// INDEPENDENT revert that fires after revertSeconds unless the .ok sentinel
-// exists. The revert prefers a systemd transient timer (survives the SSH session)
-// and falls back to a detached setsid sleep loop.
+// The ways an arm can schedule the revert, best first.
+const (
+	// GuardMethodSystemdTimer is a persistent systemd timer: it survives a
+	// reboot and then fires revert-after seconds after boot.
+	GuardMethodSystemdTimer = "systemd-timer"
+	// GuardMethodSystemdRun is a transient systemd-run timer, lost on reboot.
+	GuardMethodSystemdRun = "systemd-run"
+	// GuardMethodSetsid is a detached background sleep, lost on reboot and
+	// when the agent's service is stopped or restarted.
+	GuardMethodSetsid = "setsid"
+)
+
+// GuardHostState is the claim a guard holds on its host, as the confirm and
+// revert commands report it.
+type GuardHostState string
+
+const (
+	// GuardHostConfirmed: an operator confirmed; the revert will not run.
+	GuardHostConfirmed GuardHostState = "confirmed"
+	// GuardHostFired: the timer already ran the revert.
+	GuardHostFired GuardHostState = "fired"
+	// GuardHostReverted: `fleet revert` already ran the undo.
+	GuardHostReverted GuardHostState = "reverted"
+	// GuardHostAborted: the arm failed and the risky command never ran.
+	GuardHostAborted GuardHostState = "aborted"
+	// GuardHostReverting: this `fleet revert` won the claim and runs the undo.
+	GuardHostReverting GuardHostState = "reverting"
+	// GuardHostLegacy: the guard was armed by an older fleet that kept no
+	// claim on the host, so whether its revert already ran cannot be known.
+	GuardHostLegacy GuardHostState = "legacy"
+	// GuardHostUnknown: the host has no state for the guard.
+	GuardHostUnknown GuardHostState = "unknown"
+)
+
+// guardFirstLine returns the first line of a guard command's stdout.
+func guardFirstLine(stdout string) string {
+	line, _, _ := strings.Cut(stdout, "\n")
+	return strings.TrimSpace(line)
+}
+
+// ParseGuardArm reads the arm command's report: the method that armed the
+// revert (reported=true, method set), an arm that failed before the risky
+// command ran (reported=true, method empty), or no report at all (the arm was
+// cut off, so whether a revert is armed is unknown).
+func ParseGuardArm(stdout string) (method string, reported bool) {
+	line := guardFirstLine(stdout)
+	if line == guardMarkerNotArmed {
+		return "", true
+	}
+	if m, ok := strings.CutPrefix(line, guardMarkerArmed); ok && m != "" {
+		return m, true
+	}
+	return "", false
+}
+
+// ParseGuardHostState reads the state the confirm or revert command reported,
+// or "" when it reported none.
+func ParseGuardHostState(stdout string) GuardHostState {
+	if s, ok := strings.CutPrefix(guardFirstLine(stdout), guardMarkerState); ok && s != "" {
+		return GuardHostState(s)
+	}
+	return ""
+}
+
+// StripGuardMarker removes the report line from a guard command's stdout, so
+// only the operator's own command output is shown.
+func StripGuardMarker(stdout string) string {
+	if strings.HasPrefix(guardFirstLine(stdout), "fleet-guard:") {
+		_, rest, _ := strings.Cut(stdout, "\n")
+		return rest
+	}
+	return stdout
+}
+
+// guardLayout is where a guard keeps its state on the host. Tests point it at a
+// temp dir; production uses defaultGuardLayout.
+type guardLayout struct {
+	// stateDir holds one directory per guard (revert script, claim, pid). It
+	// is persistent so a guard armed with a persistent timer still has its
+	// script and claim after a reboot.
+	stateDir string
+	// unitDir is where persistent systemd timer units are written.
+	unitDir string
+	// legacyDir is where guards armed by older fleet versions kept their
+	// script and .ok sentinel, so confirm and revert still handle them.
+	legacyDir string
+}
+
+var defaultGuardLayout = guardLayout{
+	stateDir:  defaultStateDir + "/guards",
+	unitDir:   "/etc/systemd/system",
+	legacyDir: "/run",
+}
+
+// guardUnit returns the systemd unit name for a guard id. Ids are charset-safe
+// (ValidateGuardID), so these paths need no further quoting when used as
+// literals, but callers still shell-quote them.
+func guardUnit(id string) string { return "fleet-guard-" + id }
+
+func (l guardLayout) dir(id string) string    { return l.stateDir + "/" + id }
+func (l guardLayout) script(id string) string { return l.dir(id) + "/revert.sh" }
+func (l guardLayout) claim(id string) string  { return l.dir(id) + "/state" }
+func (l guardLayout) pid(id string) string    { return l.dir(id) + "/pid" }
+func (l guardLayout) unitFile(id, suffix string) string {
+	return l.unitDir + "/" + guardUnit(id) + suffix
+}
+func (l guardLayout) legacyScript(id string) string {
+	return l.legacyDir + "/fleet-guard-" + id + ".sh"
+}
+func (l guardLayout) legacyOK(id string) string { return l.legacyDir + "/fleet-guard-" + id + ".ok" }
+
+// cancelTimers is shell that disarms every timer an arm may have created. It is
+// best effort: the claim already makes a late revert a no-op, so this only
+// stops a persistent unit from firing (as a no-op) at every boot. A setsid
+// sleeper is left to expire rather than killed by a pid that may have been
+// reused.
+func (l guardLayout) cancelTimers(id string) string {
+	unit := shellQuote(guardUnit(id) + ".timer")
+	svc := shellQuote(l.unitFile(id, ".service"))
+	tmr := shellQuote(l.unitFile(id, ".timer"))
+	return "if [ -e " + tmr + " ] || [ -e " + svc + " ]; then\n" +
+		"  systemctl disable --now " + unit + " >/dev/null 2>&1\n" +
+		"  rm -f " + tmr + " " + svc + "\n" +
+		"  systemctl daemon-reload >/dev/null 2>&1\n" +
+		"fi\n" +
+		"systemctl stop " + unit + " >/dev/null 2>&1\n"
+}
+
+// BuildGuardArmCommand builds the remote shell command that arms a guard. In
+// order, it:
+//
+//  1. claims a fresh per-guard directory (an id the host has seen before is
+//     refused, so a stale or concurrent guard is never overwritten);
+//  2. writes the revert script to a temp file, checks its content hash (or,
+//     with no sha256sum, its size), and renames it into place;
+//  3. arms the revert: a persistent systemd timer, else a transient
+//     systemd-run timer, else a setsid sleep; and checks the timer is live;
+//  4. prints "fleet-guard:armed:<method>" and only THEN runs the risky command.
+//
+// A failure in steps 1-3 prints "fleet-guard:not-armed", exits non-zero and
+// never runs the risky command. Because the revert is live before the risky
+// command starts, a session killed during the risky command still leaves it
+// armed. The command exits with the risky command's status.
 //
 // Every interpolated value (id, script body, risky command, delay) is
 // shell-quoted. The risky command runs via `sh -c <quoted>` so the operator can
-// pass a full command line; its exit status is preserved for the caller.
+// pass a full command line.
 func BuildGuardArmCommand(id, riskyCmd, revertScript string, revertSeconds int) (string, error) {
+	return defaultGuardLayout.armCommand(id, riskyCmd, revertScript, revertSeconds)
+}
+
+func (l guardLayout) armCommand(id, riskyCmd, revertScript string, revertSeconds int) (string, error) {
 	if err := ValidateGuardID(id); err != nil {
 		return "", err
 	}
@@ -318,10 +492,16 @@ func BuildGuardArmCommand(id, riskyCmd, revertScript string, revertSeconds int) 
 		return "", fmt.Errorf("a revert command is required")
 	}
 
-	script := guardScriptPath(id)
-	ok := guardOKPath(id)
+	dir := shellQuote(l.dir(id))
+	script := shellQuote(l.script(id))
+	tmp := shellQuote(l.script(id) + ".tmp")
+	claim := shellQuote(l.claim(id))
+	pid := shellQuote(l.pid(id))
 	unit := guardUnit(id)
-	secs := fmt.Sprintf("%d", revertSeconds)
+	timer := shellQuote(unit + ".timer")
+	svcPath := shellQuote(l.unitFile(id, ".service"))
+	tmrPath := shellQuote(l.unitFile(id, ".timer"))
+	secs := strconv.Itoa(revertSeconds)
 
 	// The revert script body is written verbatim inside a quoted heredoc (below),
 	// so the only way a crafted revert command could break out is by containing a
@@ -334,117 +514,242 @@ func BuildGuardArmCommand(id, riskyCmd, revertScript string, revertSeconds int) 
 		}
 	}
 
-	// The body of the revert script. It re-checks the .ok sentinel itself so the
-	// systemd-run path is also a no-op once the operator has confirmed (systemd
-	// stops the timer, but the script guarding itself is belt-and-suspenders).
+	// The revert script. Run by a timer it first takes the claim as "fired"; if
+	// a confirm or revert already holds the claim it does nothing, so it never
+	// undoes a confirmed change and never runs twice (a persistent timer that
+	// fires again after a reboot is a no-op). It then only disables a
+	// persistent timer, so it is not started again at boot: it does not stop
+	// units or reload systemd from inside the service the timer started.
+	// `fleet revert` takes the claim and disarms the timers itself, then runs
+	// the script with --now.
 	body := "#!/bin/sh\n" +
-		"[ -f " + shellQuote(ok) + " ] && exit 0\n" +
-		revertScript + "\n"
-
-	// Write the revert script via a quoted heredoc so $, `, \ in the body are
-	// passed through literally and never expanded by the writing shell. If /run
-	// is not writable the cat (or chmod) fails; abort BEFORE running the risky
-	// command so it never runs unguarded with no revert script in place. The
-	// heredoc terminator cannot carry a trailing `|| exit 1`, so the write and
-	// chmod are guarded on the lines that follow.
-	writeScript := "cat > " + shellQuote(script) + " <<'" + delim + "'\n" + body + delim + "\n" +
-		"[ -f " + shellQuote(script) + " ] || { echo 'fleet-guard: failed to write revert script' >&2; exit 1; }\n" +
-		"chmod 700 " + shellQuote(script) + " || { echo 'fleet-guard: failed to chmod revert script' >&2; exit 1; }\n" +
-		// Clear any stale sentinel from a previous guard reusing this id.
-		"rm -f " + shellQuote(ok) + "\n"
-
-	// Run the risky command, capturing its exit status to report back.
-	runRisky := "sh -c " + shellQuote(riskyCmd) + "\n" +
-		"__fleet_guard_rc=$?\n"
-
-	// Schedule the detached revert. Prefer a systemd transient timer; fall back to
-	// a setsid sleep loop fully detached from this session's stdio. If BOTH paths
-	// fail to arm a timer, the dead-man's-switch is inactive — surface that loudly
-	// and exit non-zero so the operator knows no auto-revert is scheduled, rather
-	// than masking it behind the risky command's status.
-	schedule := "__fleet_guard_armed=0\n" +
-		"if command -v systemd-run >/dev/null 2>&1; then\n" +
-		"  if systemd-run --on-active=" + shellQuote(secs) +
-		" --unit=" + shellQuote(unit) +
-		" /bin/sh " + shellQuote(script) + " >/dev/null 2>&1; then\n" +
-		"    __fleet_guard_armed=1\n" +
+		"# fleet guard " + id + ": automatic revert\n" +
+		"if [ \"${1:-}\" != --now ]; then\n" +
+		"  ln -s " + string(GuardHostFired) + " " + claim + " 2>/dev/null || exit 0\n" +
+		"  if [ -e " + tmrPath + " ]; then\n" +
+		"    systemctl disable " + timer + " >/dev/null 2>&1\n" +
 		"  fi\n" +
 		"fi\n" +
-		// Fallback: a detached setsid sleep loop. `&` cannot be used as an `if`
-		// condition, so gate on `command -v setsid` first, then launch in the
-		// background; the background launch itself does not fail synchronously, so
-		// reaching here with setsid present means the timer is armed.
-		"if [ \"$__fleet_guard_armed\" -ne 1 ] && command -v setsid >/dev/null 2>&1; then\n" +
-		"  setsid sh -c " +
-		shellQuote("sleep "+secs+"; [ -f "+ok+" ] || sh "+script) +
-		" </dev/null >/dev/null 2>&1 &\n" +
-		"  __fleet_guard_armed=1\n" +
+		"set --\n" +
+		revertScript + "\n"
+	sum := sha256.Sum256([]byte(body))
+
+	serviceUnit := "[Unit]\nDescription=fleet guard " + id + " automatic revert\n\n" +
+		"[Service]\nType=oneshot\nExecStart=/bin/sh " + l.script(id) + "\n"
+	timerUnit := "[Unit]\nDescription=fleet guard " + id + " automatic revert timer\n\n" +
+		"[Timer]\nOnActiveSec=" + secs + "\nAccuracySec=1s\n\n" +
+		"[Install]\nWantedBy=timers.target\n"
+
+	setsidJob := "echo $$ > " + pid + "; sleep " + secs + "; exec sh " + script
+
+	// The guard's own files are private, but the operator's commands (the
+	// risky command, and the revert when the setsid job runs it) keep the
+	// caller's umask.
+	cmd := "fg_umask=$(umask)\n" +
+		"umask 077\n" +
+		"fg_refuse() { echo '" + guardMarkerNotArmed + "'; echo \"fleet-guard: $1; the risky command was NOT run\" >&2; exit 1; }\n" +
+		// Once the directory is ours, a failed arm also takes the claim as
+		// "aborted", so a timer that was half set up can never fire.
+		"fg_fail() { ln -s " + string(GuardHostAborted) + " " + claim + " 2>/dev/null; fg_refuse \"$1\"; }\n" +
+		"mkdir -p " + shellQuote(l.stateDir) + " || fg_refuse 'cannot create the guard state directory'\n" +
+		"mkdir " + dir + " 2>/dev/null || fg_refuse 'guard id " + id + " was already used on this host'\n" +
+		// Write the revert script through a quoted heredoc so $, `, \ in the
+		// body are passed through literally. `|| ...` on the heredoc's command
+		// line checks the write itself.
+		"cat > " + tmp + " <<'" + delim + "' || fg_fail 'failed to write the revert script'\n" +
+		body + delim + "\n" +
+		"if command -v sha256sum >/dev/null 2>&1; then\n" +
+		"  fg_sum=$(sha256sum < " + tmp + ") || fg_fail 'failed to hash the revert script'\n" +
+		"  [ \"${fg_sum%% *}\" = '" + hex.EncodeToString(sum[:]) + "' ] || fg_fail 'the revert script on disk does not match what was sent'\n" +
+		"else\n" +
+		"  [ \"$(( $(wc -c < " + tmp + ") ))\" -eq " + strconv.Itoa(len(body)) + " ] || fg_fail 'the revert script on disk does not match what was sent'\n" +
 		"fi\n" +
-		"if [ \"$__fleet_guard_armed\" -ne 1 ]; then\n" +
-		"  echo 'fleet-guard: FAILED to schedule auto-revert; dead-man-switch is INACTIVE' >&2\n" +
-		"  exit 1\n" +
-		"fi\n"
-
-	// Exit with the risky command's status so the caller sees whether it worked.
-	tail := "exit $__fleet_guard_rc\n"
-
-	return writeScript + runRisky + schedule + tail, nil
+		"chmod 700 " + tmp + " || fg_fail 'failed to chmod the revert script'\n" +
+		"mv -f " + tmp + " " + script + " || fg_fail 'failed to install the revert script'\n" +
+		"sync " + script + " " + dir + " 2>/dev/null || sync 2>/dev/null\n" +
+		"umask \"$fg_umask\"\n" +
+		// 1. A persistent systemd timer: enabled, so it is started again at
+		// boot and fires revert-after seconds later.
+		"fg_method=\n" +
+		"if command -v systemctl >/dev/null 2>&1; then\n" +
+		"  if { printf '%s' " + shellQuote(serviceUnit) + " > " + svcPath + " &&\n" +
+		"    printf '%s' " + shellQuote(timerUnit) + " > " + tmrPath + " &&\n" +
+		"    chmod 644 " + svcPath + " " + tmrPath + "; } 2>/dev/null &&\n" +
+		"    systemctl daemon-reload >/dev/null 2>&1 &&\n" +
+		"    systemctl enable --now " + timer + " >/dev/null 2>&1 &&\n" +
+		"    systemctl is-active --quiet " + timer + " >/dev/null 2>&1; then\n" +
+		"    fg_method=" + GuardMethodSystemdTimer + "\n" +
+		"  else\n" +
+		indent(l.cancelTimers(id), "    ") +
+		"  fi\n" +
+		"fi\n" +
+		// 2. A transient systemd-run timer.
+		"if [ -z \"$fg_method\" ] && command -v systemd-run >/dev/null 2>&1; then\n" +
+		"  if systemd-run --on-active=" + shellQuote(secs) + " --unit=" + shellQuote(unit) +
+		" /bin/sh " + script + " >/dev/null 2>&1 &&\n" +
+		"    systemctl is-active --quiet " + timer + " >/dev/null 2>&1; then\n" +
+		"    fg_method=" + GuardMethodSystemdRun + "\n" +
+		"  else\n" +
+		"    systemctl stop " + timer + " >/dev/null 2>&1\n" +
+		"  fi\n" +
+		"fi\n" +
+		// 3. A detached setsid sleep, in its own session so a kill of this
+		// shell's process group does not reach it. It writes its pid once it
+		// runs; the arm waits (bounded) for that before trusting it.
+		"if [ -z \"$fg_method\" ] && command -v setsid >/dev/null 2>&1; then\n" +
+		"  setsid sh -c " + shellQuote(setsidJob) + " " + shellQuote(unit) + " </dev/null >/dev/null 2>&1 &\n" +
+		"  fg_i=0\n" +
+		"  while [ ! -s " + pid + " ] && [ \"$fg_i\" -lt 50 ]; do\n" +
+		"    sleep 0.1 2>/dev/null || sleep 1\n" +
+		"    fg_i=$((fg_i + 1))\n" +
+		"  done\n" +
+		"  if [ -s " + pid + " ] && kill -0 \"$(cat " + pid + ")\" 2>/dev/null; then\n" +
+		"    fg_method=" + GuardMethodSetsid + "\n" +
+		"  fi\n" +
+		"fi\n" +
+		"[ -n \"$fg_method\" ] || fg_fail 'could not arm the automatic revert (no working systemd timer, systemd-run or setsid)'\n" +
+		"echo \"" + guardMarkerArmed + "$fg_method\"\n" +
+		"case $fg_method in\n" +
+		"  " + GuardMethodSystemdRun + ") echo 'fleet-guard: warning: the revert timer is transient and is lost if the host reboots before the deadline' >&2 ;;\n" +
+		"  " + GuardMethodSetsid + ") echo 'fleet-guard: warning: the revert is a background process and is lost if the host reboots or the agent restarts before the deadline' >&2 ;;\n" +
+		"esac\n" +
+		// Only now, with the revert armed, run the risky command. Its exit
+		// status is the command's exit status.
+		"sh -c " + shellQuote(riskyCmd) + "\n"
+	return cmd, nil
 }
 
-// BuildGuardConfirmCommand builds the remote shell command that confirms a guard:
-// it touches the .ok sentinel (so any still-pending revert becomes a no-op) and
-// stops the systemd timer unit to cancel it outright. The `|| true` keeps confirm
-// succeeding even when the fallback (non-systemd) path was used, where there is no
-// timer unit to stop.
+// indent prefixes every line of s with prefix.
+func indent(s, prefix string) string {
+	lines := strings.SplitAfter(s, "\n")
+	var b strings.Builder
+	for _, line := range lines {
+		if line != "" {
+			b.WriteString(prefix + line)
+		}
+	}
+	return b.String()
+}
+
+// guardClaimedState is shell, run after this command failed to take the claim,
+// that reports who holds it and exits non-zero.
+func (l guardLayout) guardClaimedState(id string, messages map[GuardHostState]string) string {
+	claim := shellQuote(l.claim(id))
+	out := "fg_state=$(readlink " + claim + " 2>/dev/null)\n" +
+		"echo \"" + guardMarkerState + "${fg_state:-" + string(GuardHostUnknown) + "}\"\n" +
+		"case $fg_state in\n"
+	for _, state := range []GuardHostState{GuardHostConfirmed, GuardHostFired, GuardHostReverted, GuardHostAborted} {
+		if msg, ok := messages[state]; ok {
+			out += "  " + string(state) + ") echo " + shellQuote("fleet-guard: "+msg) + " >&2 ;;\n"
+		}
+	}
+	return out + "  *) echo 'fleet-guard: cannot read the state of guard " + id + "' >&2 ;;\n" +
+		"esac\n" +
+		"exit 3\n"
+}
+
+// BuildGuardConfirmCommand builds the remote shell command that confirms a
+// guard. It takes the host claim as "confirmed" and disarms the timers, and
+// reports "fleet-guard:state:confirmed". If the revert already fired (or the
+// guard was reverted or never armed) it reports that state and exits non-zero,
+// so a confirm that comes too late is never reported as a success. A guard
+// armed by an older fleet (script and .ok sentinel in /run) is confirmed the
+// old way and reported as "legacy".
 func BuildGuardConfirmCommand(id string) (string, error) {
+	return defaultGuardLayout.confirmCommand(id)
+}
+
+func (l guardLayout) confirmCommand(id string) (string, error) {
 	if err := ValidateGuardID(id); err != nil {
 		return "", err
 	}
-	ok := guardOKPath(id)
-	unit := guardUnit(id)
-	return "touch " + shellQuote(ok) + "\n" +
-		"systemctl stop " + shellQuote(unit+".timer") + " 2>/dev/null || true\n", nil
+	claim := shellQuote(l.claim(id))
+	unitTimer := shellQuote(guardUnit(id) + ".timer")
+	return "if [ -d " + shellQuote(l.dir(id)) + " ]; then\n" +
+		"  if ln -s " + string(GuardHostConfirmed) + " " + claim + " 2>/dev/null; then\n" +
+		indent(l.cancelTimers(id), "    ") +
+		"    echo '" + guardMarkerState + string(GuardHostConfirmed) + "'\n" +
+		"    exit 0\n" +
+		"  fi\n" +
+		"  if [ \"$(readlink " + claim + " 2>/dev/null)\" = " + string(GuardHostConfirmed) + " ]; then\n" +
+		"    echo '" + guardMarkerState + string(GuardHostConfirmed) + "'\n" +
+		"    exit 0\n" +
+		"  fi\n" +
+		indent(l.guardClaimedState(id, map[GuardHostState]string{
+			GuardHostFired:    "too late: the automatic revert already ran, so the change was undone",
+			GuardHostReverted: "the change was already reverted with fleet revert",
+			GuardHostAborted:  "the guard never armed, so the risky command never ran",
+		}), "  ") +
+		"elif [ -e " + shellQuote(l.legacyScript(id)) + " ]; then\n" +
+		"  echo '" + guardMarkerState + string(GuardHostLegacy) + "'\n" +
+		"  touch " + shellQuote(l.legacyOK(id)) + " || exit 1\n" +
+		"  systemctl stop " + unitTimer + " 2>/dev/null || true\n" +
+		"  exit 0\n" +
+		"else\n" +
+		"  echo '" + guardMarkerState + string(GuardHostUnknown) + "'\n" +
+		"  echo 'fleet-guard: this host has no state for guard " + id + " (it never armed here, or its state was removed)' >&2\n" +
+		"  exit 3\n" +
+		"fi\n", nil
 }
 
 // BuildGuardRevertCommand builds the remote shell command that reverts NOW. It
-// stops the systemd timer unit so the scheduled revert cannot also fire, then
-// runs the undo. The undo MUST actually execute, so the .ok sentinel is removed
-// FIRST: the on-disk script begins with `[ -f <ok> ] && exit 0`, so leaving the
-// sentinel in place would make the script self-skip and the revert a silent
-// no-op. After the undo runs we touch the sentinel so any racing setsid fallback
-// (which has no timer unit to stop) sees it and becomes a no-op. If the script is
-// missing (e.g. /run was cleared by a reboot) the stored revert command is used
-// as a fallback so revert still works.
+// takes the host claim as "reverted" (reported as "reverting"), disarms the
+// timers and runs the revert script, exiting with the undo's status. If the
+// timer already fired, or the guard was already reverted, confirmed or never
+// armed, it reports that state, runs nothing and exits non-zero, so the undo
+// never runs twice. A guard armed by an older fleet is reverted the old way
+// ("legacy"). If the host has no state for the guard at all ("unknown"), the
+// stored revert command, when there is one, is run as a fallback.
 func BuildGuardRevertCommand(id, revertCmd string) (string, error) {
+	return defaultGuardLayout.revertCommand(id, revertCmd)
+}
+
+func (l guardLayout) revertCommand(id, revertCmd string) (string, error) {
 	if err := ValidateGuardID(id); err != nil {
 		return "", err
 	}
-	script := guardScriptPath(id)
-	ok := guardOKPath(id)
-	unit := guardUnit(id)
+	script := shellQuote(l.script(id))
+	unitTimer := shellQuote(guardUnit(id) + ".timer")
+	legacyScript := shellQuote(l.legacyScript(id))
+	legacyOK := shellQuote(l.legacyOK(id))
 	fallback := strings.TrimSpace(revertCmd)
-	// Stop the timer, then clear the sentinel so the script's own `[ -f <ok> ]`
-	// self-skip guard does NOT trip and the undo really runs.
-	cmd := "systemctl stop " + shellQuote(unit+".timer") + " 2>/dev/null || true\n" +
-		"rm -f " + shellQuote(ok) + "\n"
-	if fallback == "" {
-		// No stored fallback: run whatever is on disk.
-		cmd += "sh " + shellQuote(script) + "\n"
-	} else {
-		cmd += "if [ -f " + shellQuote(script) + " ]; then\n" +
-			"  sh " + shellQuote(script) + "\n" +
-			"else\n" +
-			"  sh -c " + shellQuote(fallback) + "\n" +
-			"fi\n"
+	runFallback := "  echo 'fleet-guard: no revert script and no stored revert command for guard " + id + "' >&2\n" +
+		"  exit 3\n"
+	if fallback != "" {
+		runFallback = "  sh -c " + shellQuote(fallback) + "\n" +
+			"  exit $?\n"
 	}
-	// Capture the undo's exit status, then leave the sentinel in place so a
-	// detached setsid fallback that is still sleeping treats the revert as
-	// already handled. Exit with the undo's status so a failed revert is visible
-	// to the caller rather than masked by the trailing touch.
-	cmd += "__fleet_guard_rc=$?\n" +
-		"touch " + shellQuote(ok) + "\n" +
-		"exit $__fleet_guard_rc\n"
-	return cmd, nil
+	return "if [ -d " + shellQuote(l.dir(id)) + " ]; then\n" +
+		"  if ln -s " + string(GuardHostReverted) + " " + shellQuote(l.claim(id)) + " 2>/dev/null; then\n" +
+		"    echo '" + guardMarkerState + string(GuardHostReverting) + "'\n" +
+		indent(l.cancelTimers(id), "    ") +
+		"    if [ -e " + script + " ]; then\n" +
+		"      sh " + script + " --now\n" +
+		"      exit $?\n" +
+		"    fi\n" +
+		indent(runFallback, "  ") +
+		"  fi\n" +
+		indent(l.guardClaimedState(id, map[GuardHostState]string{
+			GuardHostFired:     "the automatic revert already ran; not running the undo again",
+			GuardHostReverted:  "the change was already reverted; not running the undo again",
+			GuardHostConfirmed: "the change was confirmed on the host; refusing to revert it",
+			GuardHostAborted:   "the guard never armed, so the risky command never ran; nothing to revert",
+		}), "  ") +
+		"elif [ -e " + legacyScript + " ]; then\n" +
+		// The old layout: stop the timer, clear the sentinel the old script
+		// checks so the undo really runs, then set it again so a setsid
+		// fallback that is still sleeping becomes a no-op.
+		"  echo '" + guardMarkerState + string(GuardHostLegacy) + "'\n" +
+		"  systemctl stop " + unitTimer + " 2>/dev/null || true\n" +
+		"  rm -f " + legacyOK + "\n" +
+		"  sh " + legacyScript + "\n" +
+		"  fg_rc=$?\n" +
+		"  touch " + legacyOK + "\n" +
+		"  exit $fg_rc\n" +
+		"else\n" +
+		"  echo '" + guardMarkerState + string(GuardHostUnknown) + "'\n" +
+		runFallback +
+		"fi\n", nil
 }
 
 // DefaultRevertCommand is used when the operator arms a guard without giving an

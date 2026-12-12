@@ -4,7 +4,9 @@
 package core
 
 import (
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -113,28 +115,111 @@ func TestValidateGuardID(t *testing.T) {
 	}
 }
 
+// The arm's shape: every value quoted, the revert script written through a
+// quoted heredoc whose write is checked, and the risky command run last, after
+// the "armed" report. (The behaviour itself is exercised in a real shell in
+// deadman_shell_test.go.) The arm no longer ends in `exit $__fleet_guard_rc`,
+// which reported a failed risky command and an unarmed revert alike.
 func TestBuildGuardArmCommandQuotesEverything(t *testing.T) {
 	cmd, err := BuildGuardArmCommand("web-01-1", "ufw enable", "ufw disable", 60)
 	if err != nil {
 		t.Fatalf("BuildGuardArmCommand: %v", err)
 	}
+	l := defaultGuardLayout
+	script := shellQuote(l.script("web-01-1"))
+	tmp := shellQuote(l.script("web-01-1") + ".tmp")
 	for _, want := range []string{
-		"cat > '/run/fleet-guard-web-01-1.sh'",
-		"chmod 700 '/run/fleet-guard-web-01-1.sh'",
-		"rm -f '/run/fleet-guard-web-01-1.ok'",
-		"sh -c 'ufw enable'",
-		"systemd-run --on-active='60'",
-		"--unit='fleet-guard-web-01-1'",
-		"exit $__fleet_guard_rc",
+		"mkdir " + shellQuote(l.dir("web-01-1")) + " 2>/dev/null || fg_refuse",
+		"cat > " + tmp + " <<'FLEET_GUARD_EOF' || fg_fail",
+		"mv -f " + tmp + " " + script,
+		"systemctl enable --now 'fleet-guard-web-01-1.timer'",
+		"systemd-run --on-active='60' --unit='fleet-guard-web-01-1' /bin/sh " + script,
+		"OnActiveSec=60",
 	} {
 		if !strings.Contains(cmd, want) {
 			t.Errorf("arm command missing %q\n---\n%s", want, cmd)
 		}
 	}
-	// The heredoc that writes the revert script must be quoted to suppress
-	// expansion of $, `, \ inside the body.
-	if !strings.Contains(cmd, "<<'FLEET_GUARD_EOF'") {
-		t.Errorf("expected quoted heredoc delimiter:\n%s", cmd)
+	if !strings.HasPrefix(l.stateDir, defaultStateDir+"/") {
+		t.Errorf("guard state must be persistent (under %s), got %s", defaultStateDir, l.stateDir)
+	}
+	armed := strings.Index(cmd, "echo \""+guardMarkerArmed)
+	if armed < 0 || !strings.HasSuffix(cmd, "\nsh -c 'ufw enable'\n") || strings.Count(cmd, "sh -c 'ufw enable'") != 1 {
+		t.Errorf("the risky command must run once, last, after the armed report:\n%s", cmd)
+	}
+	if strings.Contains(cmd, "__fleet_guard_rc") {
+		t.Errorf("arm must not end with the risky command's status masking the arm's:\n%s", cmd)
+	}
+}
+
+func TestParseGuardReports(t *testing.T) {
+	if m, ok := ParseGuardArm("fleet-guard:armed:setsid\nout\n"); !ok || m != GuardMethodSetsid {
+		t.Errorf("armed: %q %t", m, ok)
+	}
+	if m, ok := ParseGuardArm("fleet-guard:not-armed\n"); !ok || m != "" {
+		t.Errorf("not armed: %q %t", m, ok)
+	}
+	// Only the first line counts: the risky command's own output cannot
+	// fake a report.
+	if m, ok := ParseGuardArm("hello\nfleet-guard:armed:setsid\n"); ok || m != "" {
+		t.Errorf("no report: %q %t", m, ok)
+	}
+	if s := ParseGuardHostState("fleet-guard:state:fired\n"); s != GuardHostFired {
+		t.Errorf("state: %q", s)
+	}
+	if s := ParseGuardHostState("undo output\n"); s != "" {
+		t.Errorf("no state: %q", s)
+	}
+	if got := StripGuardMarker("fleet-guard:state:reverting\nundo output\n"); got != "undo output\n" {
+		t.Errorf("strip: %q", got)
+	}
+	if got := StripGuardMarker("plain\n"); got != "plain\n" {
+		t.Errorf("strip without marker: %q", got)
+	}
+}
+
+// FND-0451: every CLI invocation opens its own store, so the in-process mutex
+// serialized nothing. Concurrent allocations must still get distinct ids, and
+// concurrent writes must not lose each other's records.
+func TestGuardStoreConcurrentStoresDoNotCollide(t *testing.T) {
+	dir := t.TempDir()
+	const n = 12
+	ids := make([]string, n)
+	errs := make([]error, n)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			ids[i], errs[i] = NewGuardStore(dir).NextGuardID("web-01")
+			if errs[i] == nil {
+				errs[i] = NewGuardStore(dir).Put(GuardRecord{ID: ids[i], Server: "web-01", Status: GuardPending})
+			}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	seen := map[string]bool{}
+	for i, id := range ids {
+		if errs[i] != nil {
+			t.Fatalf("store %d: %v", i, errs[i])
+		}
+		if seen[id] {
+			t.Fatalf("id %q handed out twice: %v", id, ids)
+		}
+		seen[id] = true
+	}
+	list, err := NewGuardStore(dir).List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != n {
+		t.Fatalf("%d records survived, want %d", len(list), n)
+	}
+	if next, err := NewGuardStore(dir).NextGuardID("web-01"); err != nil || next != fmt.Sprintf("web-01-%d", n+1) {
+		t.Fatalf("counter lost an update: next=%q err=%v", next, err)
 	}
 }
 
