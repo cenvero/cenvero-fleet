@@ -275,7 +275,7 @@ func TestAddServerValidatesAddressAndUser(t *testing.T) {
 			t.Fatalf("AddServer(address %q) succeeded", address)
 		}
 	}
-	for i, user := range []string{"root user", "root\n", "\x1b[2Jroot", "-root", "ro‮ot", "ro\xffot"} {
+	for i, user := range []string{"root user", "root\n", "\x1b[2Jroot", "-root", "ro\u202eot", "ro\xffot"} {
 		name := "bad-user-" + string(rune('a'+i))
 		if err := app.AddServer(ServerRecord{Name: name, Address: "192.0.2.6", User: user}); err == nil {
 			t.Fatalf("AddServer(user %q) succeeded", user)
