@@ -7,6 +7,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -456,11 +457,23 @@ func BackupDir(sourceDir, outputPath string) (string, error) {
 	return result.OutputPath, nil
 }
 
+// Archive limits. Restore enforces them on every archive it reads, and Backup
+// enforces the same values on every archive it writes, so a backup that
+// completes can always be restored.
 const (
 	maxRestoreFileSize    int64 = 512 * 1024 * 1024
 	maxRestoreTotalSize   int64 = 2 * 1024 * 1024 * 1024
 	maxRestoreTrailerSize int64 = 1 * 1024 * 1024
 	maxRestoreMembers           = 100_000
+
+	// restoreMemberOverhead is the tar framing (header block, PAX/GNU
+	// long-name records, padding) allowed per member, and restoreStreamSlack
+	// the framing allowed once per archive (the terminator and a first
+	// member's headers). Meta headers are consumed inside tar.Reader.Next and
+	// never reach the member and size checks, so the decompressed stream as a
+	// whole is held to archiveStreamBudget.
+	restoreMemberOverhead int64 = 8 * 1024
+	restoreStreamSlack    int64 = 1 * 1024 * 1024
 )
 
 type restoreLimits struct {
@@ -477,60 +490,294 @@ func defaultRestoreLimits() restoreLimits {
 	}
 }
 
+// archiveStreamBudget is how many uncompressed tar bytes an archive may hold
+// for members members whose regular files add up to total bytes.
+func archiveStreamBudget(total int64, members int) int64 {
+	return total + int64(members)*restoreMemberOverhead + restoreStreamSlack
+}
+
+// errRestoreStreamBudget reports an archive whose tar stream holds far more
+// framing (meta headers) than its members need.
+var errRestoreStreamBudget = errors.New("backup archive holds more tar metadata than its members need")
+
+// restoreStreamReader passes the decompressed tar stream through until limit
+// bytes have been read, then fails every read.
+type restoreStreamReader struct {
+	r     io.Reader
+	read  int64
+	limit int64
+}
+
+func (s *restoreStreamReader) Read(p []byte) (int, error) {
+	if s.read >= s.limit {
+		return 0, errRestoreStreamBudget
+	}
+	if remaining := s.limit - s.read; int64(len(p)) > remaining {
+		p = p[:remaining]
+	}
+	n, err := s.r.Read(p)
+	s.read += int64(n)
+	return n, err
+}
+
+// RestoreResult describes a completed restore.
+type RestoreResult struct {
+	ConfigDir string `json:"config_dir"`
+	// PreviousDir is where the config directory that the restore replaced was
+	// kept; empty when there was none.
+	PreviousDir string `json:"previous_dir,omitempty"`
+}
+
+// RestoreBackup replaces outputDir with the contents of the backup archive at
+// inputPath; see RestoreBackupKeepingPrevious.
 func RestoreBackup(inputPath, outputDir string) error {
+	_, err := RestoreBackupKeepingPrevious(inputPath, outputDir)
+	return err
+}
+
+// RestoreBackupKeepingPrevious replaces outputDir with the contents of the
+// backup archive at inputPath. The archive is extracted and checked in a
+// private staging directory first: it must hold a config.toml that LoadConfig
+// accepts and that this binary is new enough for. The restore refuses to run
+// while a daemon, background console or background helper holds the
+// directory, and holds their locks while it works so none can start. The
+// directory it replaces is renamed to <outputDir>.pre-restore-<time> and
+// kept; the result names it.
+func RestoreBackupKeepingPrevious(inputPath, outputDir string) (RestoreResult, error) {
 	return restoreBackupWithLimits(inputPath, outputDir, defaultRestoreLimits(), os.Rename)
 }
 
-func restoreBackupWithLimits(inputPath, outputDir string, limits restoreLimits, rename func(string, string) error) error {
+func restoreBackupWithLimits(inputPath, outputDir string, limits restoreLimits, rename func(string, string) error) (RestoreResult, error) {
 	if limits.fileSize <= 0 || limits.totalSize <= 0 || limits.members <= 0 {
-		return fmt.Errorf("restore limits must be positive")
+		return RestoreResult{}, fmt.Errorf("restore limits must be positive")
 	}
 	absOutput, err := filepath.Abs(outputDir)
 	if err != nil {
-		return fmt.Errorf("resolve restore directory: %w", err)
+		return RestoreResult{}, fmt.Errorf("resolve restore directory: %w", err)
 	}
 	absOutput = filepath.Clean(absOutput)
 	if absOutput == filepath.Clean(filepath.VolumeName(absOutput)+string(filepath.Separator)) {
-		return fmt.Errorf("refusing to restore over filesystem root")
+		return RestoreResult{}, fmt.Errorf("refusing to restore over filesystem root")
 	}
 	if info, err := os.Lstat(absOutput); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("restore destination must not be a symlink")
+			return RestoreResult{}, fmt.Errorf("restore destination must not be a symlink")
 		}
 		if !info.IsDir() {
-			return fmt.Errorf("restore destination is not a directory")
+			return RestoreResult{}, fmt.Errorf("restore destination is not a directory")
 		}
 	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("inspect restore destination: %w", err)
+		return RestoreResult{}, fmt.Errorf("inspect restore destination: %w", err)
 	}
+
+	// Refuse while another fleet process runs against the directory, and
+	// keep those processes from starting until the restore is done.
+	locks, err := claimRestoreLocks(absOutput)
+	if err != nil {
+		return RestoreResult{}, err
+	}
+	defer locks.release()
 
 	parent := filepath.Dir(absOutput)
 	if err := os.MkdirAll(parent, 0o700); err != nil {
-		return fmt.Errorf("create restore parent: %w", err)
+		return RestoreResult{}, fmt.Errorf("create restore parent: %w", err)
 	}
 	txnDir, err := os.MkdirTemp(parent, ".fleet-restore-*")
 	if err != nil {
-		return fmt.Errorf("create restore staging directory: %w", err)
+		return RestoreResult{}, fmt.Errorf("create restore staging directory: %w", err)
 	}
 	if err := os.Chmod(txnDir, 0o700); err != nil { // #nosec G302 -- directory is private but requires the owner execute bit for traversal
 		_ = os.RemoveAll(txnDir)
-		return fmt.Errorf("secure restore staging directory: %w", err)
+		return RestoreResult{}, fmt.Errorf("secure restore staging directory: %w", err)
 	}
+	// txnDir only ever holds the staged (restored) tree: the directory being
+	// replaced is kept beside outputDir, never in here, so removing txnDir
+	// cannot remove the previous config.
 	defer os.RemoveAll(txnDir)
 	stage := filepath.Join(txnDir, "new")
 	if err := os.Mkdir(stage, 0o700); err != nil {
-		return fmt.Errorf("create restore staging tree: %w", err)
+		return RestoreResult{}, fmt.Errorf("create restore staging tree: %w", err)
 	}
 	if err := extractBackupToStage(inputPath, stage, limits); err != nil {
-		return err
+		return RestoreResult{}, err
+	}
+	if err := validateRestoredTree(stage, version.Version); err != nil {
+		return RestoreResult{}, err
 	}
 	if err := syncRestoreTree(stage); err != nil {
-		return fmt.Errorf("sync restore staging tree: %w", err)
+		return RestoreResult{}, fmt.Errorf("sync restore staging tree: %w", err)
 	}
-	if err := commitRestore(stage, absOutput, txnDir, rename); err != nil {
-		return err
+	previous, err := preRestorePath(absOutput, time.Now().UTC())
+	if err != nil {
+		return RestoreResult{}, err
+	}
+	if runtime.GOOS == "windows" {
+		// Windows cannot rename a directory while a handle inside it is
+		// open. A process that starts in this gap holds files open too, so
+		// the rename then fails and the commit rolls back.
+		locks.release()
+	}
+	keptPrevious, err := commitRestore(stage, absOutput, previous, rename)
+	if err != nil {
+		return RestoreResult{}, err
+	}
+	result := RestoreResult{ConfigDir: absOutput}
+	if keptPrevious {
+		result.PreviousDir = previous
+	}
+	return result, nil
+}
+
+// validateRestoredTree refuses a staged tree that is not a fleet config
+// directory this binary can run: one without a loadable config.toml, or one
+// written by a newer release.
+func validateRestoredTree(stage, binaryVersion string) error {
+	cfgPath := ConfigPath(stage)
+	info, err := os.Lstat(cfgPath)
+	if os.IsNotExist(err) {
+		return errors.New("backup archive has no config.toml, so it is not a fleet config backup; nothing was changed")
+	}
+	if err != nil {
+		return fmt.Errorf("inspect restored config.toml: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("backup archive's config.toml is not a regular file; nothing was changed")
+	}
+	cfg, err := LoadConfig(cfgPath)
+	if err != nil {
+		return fmt.Errorf("backup archive's config.toml is not a valid fleet config (nothing was changed): %w", err)
+	}
+	return checkRestoreVersion(cfg, binaryVersion)
+}
+
+// checkRestoreVersion refuses a config this binary is too old for: a newer
+// schema, or one last used by a newer release (whose settings this binary
+// would silently drop). A development build, or a config with no recorded
+// version, is not compared.
+func checkRestoreVersion(cfg Config, binaryVersion string) error {
+	if cfg.SchemaVersion > 1 {
+		return fmt.Errorf("backup config has schema version %d but this fleet binary supports only schema version 1; restore it with a newer fleet (nothing was changed)", cfg.SchemaVersion)
+	}
+	last := strings.TrimSpace(cfg.LastSeenVersion)
+	if last != "" && isNewerVersion(last, binaryVersion) {
+		return fmt.Errorf("backup was last used with fleet %s, which is newer than this binary (%s); restore it with fleet %s or later (nothing was changed)", last, binaryVersion, last)
 	}
 	return nil
+}
+
+// preRestorePath picks the free sibling name the replaced config directory
+// is kept under: <output>.pre-restore-<UTC time>, with a counter if a restore
+// in the same second already used it.
+func preRestorePath(output string, now time.Time) (string, error) {
+	base := output + ".pre-restore-" + now.Format("20060102T150405Z")
+	for i := 0; i < 100; i++ {
+		candidate := base
+		if i > 0 {
+			candidate = fmt.Sprintf("%s-%d", base, i)
+		}
+		if _, err := os.Lstat(candidate); os.IsNotExist(err) {
+			return candidate, nil
+		} else if err != nil {
+			return "", fmt.Errorf("inspect %s: %w", candidate, err)
+		}
+	}
+	return "", fmt.Errorf("no free name for the pre-restore copy of %s; remove old %s.pre-restore-* directories", output, output)
+}
+
+// restoreLockWait bounds how long restore retries a lock that another fleet
+// command may be probing for an instant (status checks take it briefly).
+var restoreLockWait = time.Second
+
+// restoreLocks are the daemon, console and helper locks of the directory
+// being replaced, held by the restore.
+type restoreLocks struct {
+	files []*os.File
+}
+
+func (l *restoreLocks) release() {
+	for _, f := range l.files {
+		_ = f.Close()
+	}
+	l.files = nil
+}
+
+// claimRestoreLocks takes the daemon, console and helper locks of configDir,
+// or reports which of them a running process holds. While the restore holds
+// them a daemon or console cannot claim the directory and the helper is not
+// relaunched (EnsureHelper sees its lock held). The lock files are created
+// only inside an existing data/ directory: a directory without one has never
+// run any of these processes, and the restore must not add to a directory it
+// is about to move aside. data/ is followed if it is a symlink, as those
+// processes follow it.
+func claimRestoreLocks(configDir string) (*restoreLocks, error) {
+	locks := &restoreLocks{}
+	dataDir := filepath.Join(configDir, "data")
+	info, err := os.Stat(dataDir)
+	if os.IsNotExist(err) {
+		return locks, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("inspect %s: %w", dataDir, err)
+	}
+	if !info.IsDir() {
+		return locks, nil
+	}
+	busy := []struct {
+		path    string
+		refusal func() error
+	}{
+		{daemonLockPath(configDir), func() error {
+			if pid, err := ReadDaemonPID(configDir); err == nil {
+				return fmt.Errorf("%w for %s (pid %d); stop it first (`fleet stop`), then run the restore again", ErrDaemonRunning, configDir, pid)
+			}
+			return fmt.Errorf("%w for %s; stop it first (`fleet stop`), then run the restore again", ErrDaemonRunning, configDir)
+		}},
+		{consolePath(configDir, consoleLockFile), func() error {
+			return fmt.Errorf("%w for %s; stop it first (`fleet console stop`), then run the restore again", ErrConsoleRunning, configDir)
+		}},
+		{HelperLockPath(configDir), func() error {
+			if pid, err := ReadHelperPID(configDir); err == nil {
+				return fmt.Errorf("%w for %s (pid %d) and could not be stopped; wait for it to exit, then run the restore again", ErrHelperRunning, configDir, pid)
+			}
+			return fmt.Errorf("%w for %s and could not be stopped; wait for it to exit, then run the restore again", ErrHelperRunning, configDir)
+		}},
+	}
+	for _, lock := range busy {
+		file, acquired, err := tryRestoreLock(lock.path)
+		if err != nil {
+			locks.release()
+			return nil, err
+		}
+		if !acquired {
+			locks.release()
+			return nil, lock.refusal()
+		}
+		locks.files = append(locks.files, file)
+	}
+	return locks, nil
+}
+
+func tryRestoreLock(path string) (*os.File, bool, error) {
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|oNoFollow, 0o600) // #nosec G304 -- fixed lock file inside the controller's own data directory
+	if err != nil {
+		return nil, false, fmt.Errorf("open %s: %w", path, err)
+	}
+	deadline := time.Now().Add(restoreLockWait)
+	for {
+		acquired, err := tryAdvisoryFileLock(file)
+		if err != nil {
+			_ = file.Close()
+			return nil, false, fmt.Errorf("lock %s: %w", path, err)
+		}
+		if acquired {
+			return file, true, nil
+		}
+		if !time.Now().Before(deadline) {
+			_ = file.Close()
+			return nil, false, nil
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 func extractBackupToStage(inputPath, stage string, limits restoreLimits) error {
@@ -544,12 +791,17 @@ func extractBackupToStage(inputPath, stage string, limits restoreLimits) error {
 		return fmt.Errorf("open gzip backup: %w", err)
 	}
 	defer gz.Close()
-	tr := tar.NewReader(gz)
+	stream := &restoreStreamReader{r: gz}
+	tr := tar.NewReader(stream)
 	seen := make(map[string]struct{})
 	var total int64
 	members := 0
 
 	for {
+		// Next may read any number of meta headers before it returns a
+		// member; they are paid for out of the budget of the members read
+		// so far plus the one being read.
+		stream.limit = archiveStreamBudget(total, members+1)
 		// header.Name is untrusted: safeRestoreMemberName (filepath.IsLocal)
 		// and pathWithinBase below confine every member to the stage.
 		header, err := tr.Next()
@@ -605,6 +857,7 @@ func extractBackupToStage(inputPath, stage string, limits restoreLimits) error {
 				return fmt.Errorf("backup archive exceeds %d byte aggregate limit", limits.totalSize)
 			}
 			total += header.Size
+			stream.limit = archiveStreamBudget(total, members)
 			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 				return fmt.Errorf("create staged restore parent: %w", err)
 			}
@@ -698,40 +951,47 @@ func syncDirectory(dir string) error {
 	return closeErr
 }
 
-func commitRestore(stage, output, txnDir string, rename func(string, string) error) error {
-	old := filepath.Join(txnDir, "old")
+// commitRestore swaps the staged tree into output. An existing output is
+// renamed to previous first and is never deleted: after a successful commit
+// it is the kept pre-restore copy, and when a rename fails it is put back, or,
+// if that fails too, the error says where it is. It reports whether there was
+// an output to keep.
+func commitRestore(stage, output, previous string, rename func(string, string) error) (bool, error) {
 	_, statErr := os.Lstat(output)
 	hadOld := statErr == nil
 	if statErr != nil && !os.IsNotExist(statErr) {
-		return fmt.Errorf("inspect live config before commit: %w", statErr)
+		return false, fmt.Errorf("inspect live config before commit: %w", statErr)
 	}
 	if hadOld {
-		if err := rename(output, old); err != nil {
-			return fmt.Errorf("stage live config for rollback: %w", err)
+		if err := rename(output, previous); err != nil {
+			return false, fmt.Errorf("move live config aside for rollback: %w", err)
 		}
 	}
 	if err := rename(stage, output); err != nil {
 		if hadOld {
-			if rollbackErr := rename(old, output); rollbackErr != nil {
-				return fmt.Errorf("commit restored config: %v; rollback failed: %w", err, rollbackErr)
+			if rollbackErr := rename(previous, output); rollbackErr != nil {
+				return false, fmt.Errorf("commit restored config: %v; rollback failed: %w; the previous config is intact at %s: move it back to %s", err, rollbackErr, previous, output)
 			}
 		}
-		return fmt.Errorf("commit restored config: %w", err)
+		return false, fmt.Errorf("commit restored config: %w", err)
 	}
 	if err := syncDirectory(filepath.Dir(output)); err != nil {
 		// Keep the reported-failure contract transactional: put the complete new
 		// tree back in staging and restore the untouched old directory.
 		if moveErr := rename(output, stage); moveErr != nil {
-			return fmt.Errorf("sync restored config parent: %v; prepare rollback failed: %w", err, moveErr)
+			if hadOld {
+				return false, fmt.Errorf("sync restored config parent: %v; prepare rollback failed: %w; the restored config is at %s and the previous config is intact at %s", err, moveErr, output, previous)
+			}
+			return false, fmt.Errorf("sync restored config parent: %v; prepare rollback failed: %w", err, moveErr)
 		}
 		if hadOld {
-			if rollbackErr := rename(old, output); rollbackErr != nil {
-				return fmt.Errorf("sync restored config parent: %v; rollback failed: %w", err, rollbackErr)
+			if rollbackErr := rename(previous, output); rollbackErr != nil {
+				return false, fmt.Errorf("sync restored config parent: %v; rollback failed: %w; the previous config is intact at %s: move it back to %s", err, rollbackErr, previous, output)
 			}
 		}
-		return fmt.Errorf("sync restored config parent: %w", err)
+		return false, fmt.Errorf("sync restored config parent: %w", err)
 	}
-	return nil
+	return hadOld, nil
 }
 
 func WriteExport(path string, export ConfigExport) error {

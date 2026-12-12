@@ -74,7 +74,9 @@ func tokenPresented(cmd *cobra.Command, tokenFlag string) bool {
 // ensureHelper runs before every fleet command (root.go's pre-run). It starts
 // the background helper when it isn't running — one lock probe and nothing
 // else when it is — and, for the commands in helperStopFor, stops it instead.
-// It never prints anything and never fails the command: a failure to start the
+// It never fails the command, and prints nothing except a warning when a
+// helper it had to stop could not be stopped (`config restore` then refuses
+// on its own, because it finds the helper's lock held). A failure to start the
 // helper is recorded in data/helper-status.json for `fleet helper status`.
 //
 // It does not start the helper for a development build, before init, for the
@@ -83,8 +85,11 @@ func tokenPresented(cmd *cobra.Command, tokenFlag string) bool {
 // started under a token are tracked once any unscoped command (or the daemon)
 // runs.
 func ensureHelper(cmd *cobra.Command, configDir, tokenFlag string) {
-	if helperStopFor[commandSecurityPath(cmd)] {
-		_, _ = stopHelperProcess(configDir, helperPreRunStopWait)
+	if path := commandSecurityPath(cmd); helperStopFor[path] {
+		if _, err := stopHelperProcess(configDir, helperPreRunStopWait); err != nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not stop the background helper before `fleet %s`: %s\n", path, helperText(err.Error()))
+			fmt.Fprintln(cmd.ErrOrStderr(), "warning: it may keep writing into the config dir while this command runs; see `fleet helper status`")
+		}
 		return
 	}
 	if !helperSupported() || skipHelperFor(cmd) || tokenPresented(cmd, tokenFlag) || !core.IsInitialized(configDir) {
