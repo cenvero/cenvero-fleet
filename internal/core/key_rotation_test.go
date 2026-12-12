@@ -307,13 +307,25 @@ func TestResealSecretsForKeyOnDisk(t *testing.T) {
 
 func TestRotateKeysUpdatesReverseAgentControllerKnownHosts(t *testing.T) {
 	t.Parallel()
+	testRotateKeysReverse(t, "ed25519")
+}
 
+// The same rotation on a controller whose key is the post-quantum hybrid:
+// reverse-mode agents still pin, and are still rotated to, an Ed25519 host
+// key — the hybrid key never reaches their known_hosts.
+func TestRotateKeysReverseWithPostQuantumControllerKey(t *testing.T) {
+	t.Parallel()
+	skipWithoutPostQuantum(t)
+	testRotateKeysReverse(t, "mldsa44-ed25519")
+}
+
+func testRotateKeysReverse(t *testing.T, algorithm string) {
 	configDir := filepath.Join(t.TempDir(), "fleet")
 	if _, err := Initialize(InitOptions{
 		ConfigDir:       configDir,
 		Alias:           "fleet",
 		DefaultMode:     transport.ModeReverse,
-		CryptoAlgorithm: "ed25519",
+		CryptoAlgorithm: algorithm,
 		UpdateChannel:   "stable",
 		UpdatePolicy:    update.PolicyNotifyOnly,
 	}); err != nil {
@@ -404,6 +416,13 @@ func TestRotateKeysUpdatesReverseAgentControllerKnownHosts(t *testing.T) {
 	}
 	if !strings.Contains(content, newKey) {
 		t.Fatalf("expected new controller host key to be present in reverse known_hosts")
+	}
+	if strings.Contains(content, ssh.KeyAlgoMLDSA44Ed25519) || !strings.Contains(content, ssh.KeyAlgoED25519) {
+		t.Fatalf("the controller host key pinned by a reverse agent must stay Ed25519:\n%s", content)
+	}
+	// Two current peers key their session with the post-quantum exchange.
+	if record, err := app.GetServer("reverse-node"); err != nil || !transport.IsPostQuantumKEX(record.Observed.KeyExchange) {
+		t.Fatalf("recorded key exchange = %q, %v", record.Observed.KeyExchange, err)
 	}
 	if dials.Load() < 2 {
 		t.Fatalf("expected reverse reconnect during rotation, got %d dial(s)", dials.Load())

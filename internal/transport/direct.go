@@ -19,13 +19,29 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+// KEXPostQuantum is the hybrid post-quantum key exchange (ML-KEM-768 combined
+// with X25519) that OpenSSH has used by default since 10.0. A session keyed by
+// it stays confidential even against an attacker who records it today and
+// breaks elliptic-curve Diffie-Hellman with a quantum computer later.
+const KEXPostQuantum = ssh.KeyExchangeMLKEM768X25519
+
 // SupportedKEX returns the curated key-exchange algorithms pinned on every
 // fleet SSH config (client and server). Pinning these alongside the AEAD cipher
 // list means a downgrade attacker cannot steer the handshake onto a weak/legacy
 // KEX (e.g. SHA-1 or 1024-bit DH groups) that the Go default set still offers
 // for interop. All fleet peers run golang.org/x/crypto/ssh, which supports this
 // modern set, so the pin never breaks a fleet-to-fleet handshake.
+//
+// The post-quantum hybrid comes first, so two current peers always negotiate
+// it. The classical entries stay behind it for peers from releases that did
+// not offer it (2.7.0 and older); such a session works but is reported as not
+// post-quantum (see IsPostQuantumKEX and Session.KeyExchange).
 func SupportedKEX() []string {
+	return append([]string{KEXPostQuantum}, classicalKEX()...)
+}
+
+// classicalKEX is the key-exchange list releases up to 2.7.0 pinned.
+func classicalKEX() []string {
 	return []string{
 		"curve25519-sha256",
 		"curve25519-sha256@libssh.org",
@@ -35,6 +51,29 @@ func SupportedKEX() []string {
 		"diffie-hellman-group16-sha512",
 		"diffie-hellman-group14-sha256",
 	}
+}
+
+// IsPostQuantumKEX reports whether a negotiated key-exchange algorithm resists
+// a quantum attacker.
+func IsPostQuantumKEX(name string) bool {
+	return name == KEXPostQuantum
+}
+
+// NegotiatedKEX returns the key-exchange algorithm of a completed handshake,
+// or "" when the connection does not expose it.
+func NegotiatedKEX(conn ssh.ConnMetadata) string {
+	// *ssh.ServerConn and *ssh.Client embed the Conn that knows; the wrappers
+	// themselves do not expose it.
+	switch wrapped := conn.(type) {
+	case *ssh.ServerConn:
+		conn = wrapped.Conn
+	case *ssh.Client:
+		conn = wrapped.Conn
+	}
+	if meta, ok := conn.(ssh.AlgorithmsConnMetadata); ok {
+		return meta.Algorithms().KeyExchange
+	}
+	return ""
 }
 
 // SupportedMACs returns the curated MAC algorithms pinned on every fleet SSH
@@ -57,12 +96,22 @@ func SupportedMACs() []string {
 // EnsureEd25519Signer / GenerateKeySet), so constraining this prevents a MITM
 // from negotiating a weaker host-key type. RSA SHA-2 variants are included only
 // for the optional RSA-4096 controller key offered for legacy interop.
+//
+// The hybrid post-quantum type is accepted too, last: no fleet peer presents
+// such a host key yet (host keys stay Ed25519 so existing pins keep working),
+// but a peer built from this release can already verify one when a later
+// release introduces it. Classical types stay first so a peer offering both
+// is still checked against the key that is pinned today.
 func SupportedHostKeyAlgos() []string {
-	return []string{
+	algos := []string{
 		ssh.KeyAlgoED25519,
 		ssh.KeyAlgoRSASHA512,
 		ssh.KeyAlgoRSASHA256,
 	}
+	if crypto.PostQuantumSignaturesAvailable() {
+		algos = append(algos, ssh.KeyAlgoMLDSA44Ed25519)
+	}
+	return algos
 }
 
 const RPCChannelType = "fleet-rpc"
@@ -92,6 +141,18 @@ func (c Connector) DialContext(ctx context.Context, target ServerTarget) (*Sessi
 	if err != nil {
 		return nil, err
 	}
+	// Extra keys are offered after the primary one, in order. An agent that
+	// does not accept (or cannot parse) the primary key type answers it with an
+	// ordinary authentication failure and the next key is tried, so offering a
+	// post-quantum key first never costs a connection to an older agent.
+	signers := []ssh.Signer{signer}
+	for _, path := range c.ExtraPrivateKeyPaths {
+		extra, err := crypto.LoadPrivateKeySigner(path, c.PrivateKeyPassphr)
+		if err != nil {
+			return nil, err
+		}
+		signers = append(signers, extra)
+	}
 
 	// The host key is checked during key exchange, but a first-use pin or an
 	// operator re-pin is only written (pinner.commit below) once the peer has
@@ -110,7 +171,7 @@ func (c Connector) DialContext(ctx context.Context, target ServerTarget) (*Sessi
 			MACs:         SupportedMACs(),
 		},
 		User:              username,
-		Auth:              []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		Auth:              []ssh.AuthMethod{ssh.PublicKeys(signers...)},
 		HostKeyCallback:   pinner.verifyDeferred,
 		HostKeyAlgorithms: SupportedHostKeyAlgos(),
 		Timeout:           10 * time.Second,
@@ -169,6 +230,7 @@ func (c Connector) DialContext(ctx context.Context, target ServerTarget) (*Sessi
 		RemoteAddr:         sshConn.RemoteAddr(),
 		HostKeyFingerprint: hostKey.Fingerprint,
 		HostKeyOutcome:     hostKey.Outcome,
+		KeyExchange:        NegotiatedKEX(sshConn),
 		Client:             client,
 		Channel:            channel,
 	}, nil

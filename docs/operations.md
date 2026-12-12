@@ -792,6 +792,35 @@ fleet key audit
 fleet key rotate
 ```
 
+### Moving to the post-quantum controller key
+
+New installs use the hybrid post-quantum controller key `mldsa44-ed25519` (ML-DSA-44 + Ed25519,
+OpenSSH's `ssh-mldsa44-ed25519`). An install made before it existed keeps its classical key until
+you re-select: `fleet errors` says so, `fleet adjust-init` asks once, and `fleet key migrate` asks
+at any time (`--yes` skips the question).
+
+```bash
+fleet key migrate                    # choose the algorithm; choosing post-quantum starts the rotation
+fleet key migrate                    # run again to resume / pick up servers whose agents were updated
+fleet key migrate --retire-old-key   # only when "complete": true — remove the old key from the servers
+```
+
+What it does, and does not do:
+
+- generates `keys/id_mldsa44_ed25519` next to the current key; the current key is never deleted
+- adds the new key to each direct-mode server whose agent advertises support for it, then tests a
+  login with it; the old key stays authorized, and the controller offers both
+- leaves a server with an older agent untouched and lists it under `pending_agent_update` — it
+  keeps working on the old key until its agent is updated and the command is run again
+- does nothing to reverse-mode servers: they verify the controller's host key, which stays the
+  existing (Ed25519 or RSA) key
+- does not touch stored secrets: their encryption key still comes from the old key file, which is
+  why that file must stay in `keys/` (and in backups) even after `--retire-old-key`
+- `fleet key rotate` is refused from the start of a migration until `--retire-old-key` has run
+
+What is post-quantum afterwards: the key exchange of every session with an updated agent, and the
+controller's login to direct-mode agents. Host keys are not yet.
+
 `fleet key rotate` supports both direct and reverse fleets. The result includes two lists:
 
 - `rotated_servers` — servers whose authorized keys were updated

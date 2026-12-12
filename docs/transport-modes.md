@@ -141,7 +141,9 @@ The rotation output includes `verified_servers` — the subset of rotated server
 
 Both transport modes share the same core security posture:
 
-- Ed25519 by default (RSA-4096 also available)
+- post-quantum key exchange (`mlkem768x25519-sha256`) between current peers; an agent from 2.7.0 or older still connects over a classical exchange and is listed by `fleet errors`
+- controller key: the post-quantum hybrid `mldsa44-ed25519` by default (Ed25519 also available; RSA-4096 is legacy)
+- host keys stay Ed25519 for now — agent host keys in direct mode, the controller's host key in reverse mode — so existing pins keep working
 - AEAD-only SSH ciphers (`chacha20-poly1305`, `aes256-gcm`)
 - host-key pinning instead of blind trust on every reconnect
 - typed controller↔agent RPCs instead of arbitrary shell strings

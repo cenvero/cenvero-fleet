@@ -61,6 +61,7 @@ var webUnavailable = map[string]string{ // #nosec G101 -- command names and refu
 	"secret rotate":       webCredentialReason,
 	"secret rm":           webCredentialReason,
 	"key rotate":          webCredentialReason,
+	"key migrate":         webCredentialReason,
 	"server enroll-token": "it mints a join secret for a reverse-mode agent. Run it in a terminal",
 	"automation set":      "it stores a script that every new shell runs. Run it in a terminal",
 	"automation rm":       "it changes the scripts every new shell runs. Run it in a terminal",

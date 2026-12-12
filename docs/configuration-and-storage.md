@@ -23,7 +23,9 @@ Typical layout (shown for `~/.cenvero-fleet`):
 ├── config.toml
 ├── instance.id
 ├── keys/
-│   ├── id_ed25519
+│   ├── id_mldsa44_ed25519 ← controller key (post-quantum hybrid, the default)
+│   ├── id_mldsa44_ed25519.pub
+│   ├── id_ed25519         ← host key for reverse-mode agents (the controller key itself on an Ed25519 install)
 │   ├── id_ed25519.pub
 │   ├── known_hosts
 │   ├── agents/            ← pinned public keys for reverse-mode agents

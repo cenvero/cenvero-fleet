@@ -93,7 +93,7 @@
             "@type": "HowToStep",
             "position": 2,
             "name": "Set up the controller",
-            "text": "Run fleet init. The wizard creates the configuration directory, the controller's Ed25519 keys and the local databases, and asks for the default transport mode, update channel and database backend.",
+            "text": "Run fleet init. The wizard creates the configuration directory, the controller's keys and the local databases, and asks for the default transport mode, update channel and database backend.",
             "url": "https://fleet.cenvero.org/docs/#init"
           },
           {
@@ -390,7 +390,7 @@ fleet dashboard</pre></div>
           </div>
 
           <h3>Build from source</h3>
-          <p>Building needs Go 1.26. <code>make build</code> produces both <code>fleet</code> and <code>fleet-agent</code>.</p>
+          <p>Building needs Go 1.27. <code>make build</code> produces both <code>fleet</code> and <code>fleet-agent</code>.</p>
           <div class="code"><button class="copy-btn" type="button" data-copy><svg class="icon icon-copy" aria-hidden="true"><use href="/assets/icons.svg#i-copy"/></svg><svg class="icon icon-check" aria-hidden="true"><use href="/assets/icons.svg#i-check"/></svg><span class="copy-label">Copy</span></button><pre>git clone https://github.com/cenvero/fleet
 cd fleet
 make build</pre></div>
@@ -416,7 +416,7 @@ fleet version <span class="f">--json</span></pre></div>
                 <tr><td>1. Configuration directory</td><td><code>~/.cenvero-fleet</code> on Linux, <code>~/Library/Application Support/Cenvero Fleet</code> on macOS, <code>%LOCALAPPDATA%\Cenvero Fleet</code> on Windows; or a system-wide or custom path</td></tr>
                 <tr><td>2. Default transport mode</td><td>Reverse, direct, or decide per server</td></tr>
                 <tr><td>3. Networking</td><td>Agent SSH port for direct mode (<code>2222</code>); controller listen address for reverse mode (<code>0.0.0.0:9443</code>)</td></tr>
-                <tr><td>4. Cryptography</td><td>Ed25519, RSA-4096, or both</td></tr>
+                <tr><td>4. Cryptography</td><td>Controller key: [1] ML-DSA-44 + Ed25519 hybrid, post-quantum (default); [2] Ed25519; [3] legacy algorithms (RSA-4096, or Ed25519 with RSA-4096), offered only after three warnings that each default to no</td></tr>
                 <tr><td>5. Updates</td><td>Channel <code>stable</code> or <code>beta</code>; policy notify-only, auto-update or disabled</td></tr>
                 <tr><td>6. Database</td><td>SQLite, PostgreSQL, MySQL or MariaDB</td></tr>
                 <tr><td>7. Retention and sessions</td><td>Job-log retention (<code>7d</code>) and session reconnect grace (<code>10m</code>)</td></tr>
@@ -439,7 +439,8 @@ fleet config show</pre></div>
                 <tr><td><code>--mode</code></td><td><code>reverse</code></td><td>Default transport mode</td></tr>
                 <tr><td><code>--agent-port</code></td><td><code>2222</code></td><td>Default agent SSH port for direct mode</td></tr>
                 <tr><td><code>--listen-address</code></td><td>—</td><td>Where the daemon accepts reverse agents, e.g. <code>0.0.0.0:9443</code></td></tr>
-                <tr><td><code>--crypto</code></td><td><code>ed25519</code></td><td>Key algorithm: <code>ed25519</code>, <code>rsa-4096</code> or <code>both</code></td></tr>
+                <tr><td><code>--crypto</code></td><td><code>mldsa44-ed25519</code></td><td>Controller key algorithm: <code>mldsa44-ed25519</code> (post-quantum hybrid) or <code>ed25519</code>. The legacy <code>rsa-4096</code> and <code>both</code> also need <code>--accept-legacy-crypto</code></td></tr>
+                <tr><td><code>--accept-legacy-crypto</code></td><td>off</td><td>Acknowledges that a legacy <code>--crypto</code> algorithm is not quantum-safe, is slower, and is kept only for old peers</td></tr>
                 <tr><td><code>--passphrase</code></td><td>—</td><td>Passphrase for the private keys</td></tr>
                 <tr><td><code>--channel</code></td><td><code>stable</code></td><td>Update channel</td></tr>
                 <tr><td><code>--policy</code></td><td><code>notify-only</code></td><td>Update policy</td></tr>
@@ -556,7 +557,7 @@ fleet server bootstrap edge-02 <span class="f">--login-user</span> ubuntu <span 
           <h3>Manual setup (macOS, Windows, or no SSH login)</h3>
           <p>Download <code>fleet-agent</code> for the server's platform from <a href="https://github.com/cenvero/fleet/releases">GitHub Releases</a>, give it the controller's public key, and start it listening on all interfaces:</p>
           <div class="code"><button class="copy-btn" type="button" data-copy><svg class="icon icon-copy" aria-hidden="true"><use href="/assets/icons.svg#i-copy"/></svg><svg class="icon icon-check" aria-hidden="true"><use href="/assets/icons.svg#i-check"/></svg><span class="copy-label">Copy</span></button><pre><span class="c"># On the controller: export the public key and copy it to the server</span>
-fleet key export-pub | jq <span class="f">-r</span> .ed25519 &gt; fleet-controller.pub
+fleet key export-pub | jq <span class="f">-r</span> '."mldsa44-ed25519" // .ed25519' &gt; fleet-controller.pub
 scp fleet-controller.pub admin@192.0.2.20:
 
 <span class="c"># On the server: accept that key and listen for the controller</span>
@@ -615,7 +616,9 @@ fleet-agent reverse <span class="f">--controller</span> controller.example.net:9
 
           <h3>Transport security</h3>
           <ul>
-            <li>Ed25519 keys by default (RSA-4096 available), and host keys pinned in both directions.</li>
+            <li>Post-quantum key exchange: every session between a current controller and a current agent is keyed with <code>mlkem768x25519-sha256</code> (ML-KEM-768 combined with X25519, the OpenSSH default), so recorded traffic stays confidential against a later quantum attacker. An agent from 2.7.0 or older still connects, over a classical exchange; <code>fleet errors</code> lists such servers until their agents are updated.</li>
+            <li>Post-quantum controller key by default: <code>mldsa44-ed25519</code>, the hybrid signature key OpenSSH calls <code>ssh-mldsa44-ed25519</code> (ML-DSA-44 and Ed25519, both must verify). Ed25519 remains available; RSA-4096 is legacy.</li>
+            <li>Host keys are not post-quantum yet: agent host keys and the controller's reverse-mode host key stay Ed25519, pinned in both directions.</li>
             <li>AEAD ciphers only (<code>chacha20-poly1305</code>, <code>aes256-gcm</code>) with pinned key-exchange, MAC and host-key algorithms.</li>
             <li>Typed controller-to-agent calls rather than free-form shell strings.</li>
           </ul>
@@ -1430,11 +1433,21 @@ fleet revert web-01-1</pre></div>
 
         <section id="keys" class="prose">
           <h2>Keys</h2>
-          <p>The controller authenticates with its own key pair — Ed25519 by default, or RSA-4096 or both when chosen at <a href="#init">setup</a>. Keys live in the <code>keys/</code> directory.</p>
+          <p>The controller authenticates to direct-mode agents with its own key pair, chosen at <a href="#init">setup</a>: the post-quantum hybrid <code>mldsa44-ed25519</code> by default, or Ed25519, or a legacy RSA-4096 key. Keys live in the <code>keys/</code> directory. With the post-quantum key the controller also keeps an Ed25519 key, <code>id_ed25519</code>, which is the host key reverse-mode agents pin.</p>
           <div class="code"><button class="copy-btn" type="button" data-copy><svg class="icon icon-copy" aria-hidden="true"><use href="/assets/icons.svg#i-copy"/></svg><svg class="icon icon-check" aria-hidden="true"><use href="/assets/icons.svg#i-check"/></svg><span class="copy-label">Copy</span></button><pre>fleet key fingerprint
 fleet key export-pub
 fleet key audit
-fleet key rotate</pre></div>
+fleet key rotate
+fleet key migrate</pre></div>
+          <h3>Moving an existing controller to the post-quantum key</h3>
+          <p>A controller set up before the post-quantum key existed keeps its classical key until you choose otherwise. <code>fleet errors</code> tells you to re-select the key algorithm; <code>fleet adjust-init</code> asks the question once, and <code>fleet key migrate</code> asks it at any later time. Choosing the post-quantum key generates it next to the current key and starts a key rotation at once:</p>
+          <ul>
+            <li>The new key is added to every direct-mode server whose agent can read it, and a login with it is tested. The current key stays on the controller and stays authorized on every server, and the controller offers both.</li>
+            <li>A server whose agent is too old to read the new key type is not touched. It is listed under <code>pending_agent_update</code> and keeps working on the current key. Update the agent (<code>fleet sync-agent</code>) and run <code>fleet key migrate</code> again: it continues where it stopped and skips servers that are done, so it is also how you resume after an interruption.</li>
+            <li>Reverse-mode servers need nothing: they check the controller's host key, which does not change.</li>
+            <li>Stored <a href="#secrets">secrets</a> are not touched and stay readable.</li>
+          </ul>
+          <p>When the result says <code>"complete": true</code>, <code>fleet key migrate --retire-old-key</code> removes the previous key from the servers and stops offering it. It refuses while any server still needs that key, and is never run automatically. The previous key file stays in <code>keys/</code>: it is still the reverse-mode host key and still protects stored secrets, so keep it in your backups. <code>fleet key rotate</code> is refused between the start of a migration and the retire step.</p>
           <p><code>fleet key rotate</code> generates a new key and rolls it out to every server, direct and reverse, without locking any out:</p>
           <ul>
             <li><strong>Direct:</strong> the new public key is added to the agent's authorized keys, a live connection with the new key is tested, and only then is the old key removed.</li>
@@ -1531,7 +1544,7 @@ fleet config agent-port 2222</pre></div>
               <tbody>
                 <tr><td><code>default_transport_mode</code></td><td>set at init</td><td><code>direct</code>, <code>reverse</code> or <code>per-server</code></td></tr>
                 <tr><td><code>updates.channel</code> / <code>updates.policy</code></td><td><code>stable</code> / <code>notify-only</code></td><td><a href="#updates">Update settings</a></td></tr>
-                <tr><td><code>crypto.algorithm</code></td><td><code>ed25519</code></td><td>Controller key type</td></tr>
+                <tr><td><code>crypto.algorithm</code></td><td><code>mldsa44-ed25519</code></td><td>Controller key type: <code>mldsa44-ed25519</code>, <code>ed25519</code>, <code>rsa-4096</code> or <code>both</code>. Change it with <code>fleet key migrate</code>, not by editing</td></tr>
                 <tr><td><code>database.backend</code></td><td><code>sqlite</code></td><td>Where controller state is stored</td></tr>
                 <tr><td><code>runtime.session_reconnect_grace</code></td><td><code>10m</code></td><td>How long a dropped shell stays alive on the server</td></tr>
                 <tr><td><code>runtime.job_log_retention</code></td><td><code>7d</code></td><td>When finished job logs are pruned</td></tr>
@@ -1761,7 +1774,9 @@ fleet ai sync <span class="f">--json</span></pre></div>
 ├── config.toml
 ├── instance.id
 ├── keys/
-│   ├── id_ed25519
+│   ├── id_mldsa44_ed25519      ← controller key (post-quantum hybrid)
+│   ├── id_mldsa44_ed25519.pub
+│   ├── id_ed25519              ← host key for reverse-mode agents
 │   ├── id_ed25519.pub
 │   ├── known_hosts
 │   ├── agents/            ← pinned public keys for reverse-mode agents

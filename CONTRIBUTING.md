@@ -17,7 +17,7 @@ When you contribute, keep these rules in mind:
 
 ## Development Environment
 
-The repository currently targets **Go 1.26**.
+The repository currently targets **Go 1.27**.
 
 Common local commands:
 

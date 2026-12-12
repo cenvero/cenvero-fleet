@@ -36,7 +36,7 @@ func Initialize(opts InitOptions) (InitResult, error) {
 		opts.DefaultMode = transport.ModeReverse
 	}
 	if opts.CryptoAlgorithm == "" {
-		opts.CryptoAlgorithm = string(crypto.AlgorithmEd25519)
+		opts.CryptoAlgorithm = string(defaultInitAlgorithm())
 	}
 	if opts.UpdateChannel == "" {
 		opts.UpdateChannel = "stable"
@@ -88,9 +88,6 @@ func Initialize(opts InitOptions) (InitResult, error) {
 		cfg.Database.MariaDB.DSN = opts.DatabaseDSN
 	}
 	cfg.Database = store.WithDefaults(cfg.Database, opts.ConfigDir)
-	if opts.CryptoAlgorithm == string(crypto.AlgorithmRSA4096) {
-		cfg.Crypto.PrimaryKey = "id_rsa4096"
-	}
 	if opts.DefaultAgentPort > 0 {
 		cfg.Runtime.DefaultAgentPort = opts.DefaultAgentPort
 	}
@@ -107,6 +104,17 @@ func Initialize(opts InitOptions) (InitResult, error) {
 	algo, err := crypto.ParseAlgorithm(opts.CryptoAlgorithm)
 	if err != nil {
 		return InitResult{}, err
+	}
+	if algo.Legacy() && !opts.AcceptLegacyCrypto {
+		return InitResult{}, fmt.Errorf("key algorithm %q is a legacy algorithm: it is not quantum-safe, is slower, and is kept only for old peers; pass --accept-legacy-crypto to use it anyway, or choose %s (recommended) or %s", algo, crypto.AlgorithmMLDSA44Ed25519, crypto.AlgorithmEd25519)
+	}
+	if algo.PostQuantum() && !crypto.PostQuantumSignaturesAvailable() {
+		return InitResult{}, fmt.Errorf("key algorithm %q is not available in this build (it needs Go 1.27 or newer, outside FIPS 140 mode); choose %s", algo, crypto.AlgorithmEd25519)
+	}
+	cfg.Crypto.PrimaryKey = algo.PrimaryKeyFile()
+	if algo.PostQuantum() {
+		// Recorded explicitly so the role split is visible in config.toml.
+		cfg.Crypto.HostKey = algo.HostKeyFile()
 	}
 	if err := crypto.GenerateKeySet(filepath.Join(opts.ConfigDir, "keys"), algo, []byte(opts.Passphrase)); err != nil {
 		return InitResult{}, err
@@ -154,13 +162,7 @@ func Initialize(opts InitOptions) (InitResult, error) {
 		_ = maybeCreateAlias(opts.ExecutablePath, opts.Alias)
 	}
 
-	keys := []string{"id_ed25519"}
-	if algo == crypto.AlgorithmRSA4096 {
-		keys = []string{"id_rsa4096"}
-	}
-	if algo == crypto.AlgorithmBoth {
-		keys = []string{"id_ed25519", "id_rsa4096"}
-	}
+	keys := algo.KeyFiles()
 
 	return InitResult{
 		Config:     cfg,
@@ -352,21 +354,12 @@ func RunInitInteractive(in io.Reader, out io.Writer, executablePath string) (Ini
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "Step 4 of 7 — Cryptography")
 	fmt.Fprintln(out, "─────────────────────────────────────")
-	fmt.Fprintln(out, "  Algorithm:")
-	fmt.Fprintln(out, "    [1] Ed25519  (recommended)")
-	fmt.Fprintln(out, "    [2] RSA-4096 (legacy compatibility)")
-	fmt.Fprintln(out, "    [3] Both     (Ed25519 primary, RSA-4096 fallback)")
-	algoChoice, err := prompt(reader, out, "  Choice [1]: ", "1")
+	fmt.Fprintln(out, "  Controller key algorithm (sessions always use post-quantum key exchange):")
+	chosenAlgo, err := keyChooser{reader: reader, out: out, indent: "    "}.choose()
 	if err != nil {
 		return InitResult{}, err
 	}
-	algo := string(crypto.AlgorithmEd25519)
-	switch algoChoice {
-	case "2":
-		algo = string(crypto.AlgorithmRSA4096)
-	case "3":
-		algo = string(crypto.AlgorithmBoth)
-	}
+	algo := string(chosenAlgo)
 	passphrase := ""
 
 	channel := "stable"
@@ -484,6 +477,7 @@ func RunInitInteractive(in io.Reader, out io.Writer, executablePath string) (Ini
 		Alias:                 alias,
 		DefaultMode:           mode,
 		CryptoAlgorithm:       algo,
+		AcceptLegacyCrypto:    chosenAlgo.Legacy(), // confirmed three times in the chooser
 		Passphrase:            passphrase,
 		UpdateChannel:         channel,
 		UpdatePolicy:          policy,
@@ -508,6 +502,15 @@ func RunInitInteractive(in io.Reader, out io.Writer, executablePath string) (Ini
 // "disabled") or any value ParseFlexDuration understands.
 func validateRetentionInput(v string) error {
 	return ValidateRetention(v)
+}
+
+// defaultInitAlgorithm is the key algorithm of a new install that names none:
+// the post-quantum hybrid, or Ed25519 in a build that cannot create it.
+func defaultInitAlgorithm() crypto.Algorithm {
+	if crypto.PostQuantumSignaturesAvailable() {
+		return crypto.DefaultAlgorithm
+	}
+	return crypto.AlgorithmEd25519
 }
 
 func prompt(reader *bufio.Reader, out io.Writer, label, fallback string) (string, error) {

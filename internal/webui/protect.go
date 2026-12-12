@@ -322,8 +322,10 @@ func (s *Server) protectedPaths() []string {
 		cfg.Runtime.LogDir,
 		cfg.Runtime.AggregatedLogDir,
 	}
-	if filepath.IsAbs(cfg.Crypto.PrimaryKey) {
-		paths = append(paths, cfg.Crypto.PrimaryKey)
+	for _, key := range []string{cfg.Crypto.PrimaryKey, cfg.Crypto.HostKey, cfg.Crypto.PreviousPrimaryKey} {
+		if filepath.IsAbs(key) {
+			paths = append(paths, key)
+		}
 	}
 	for _, db := range []string{cfg.Database.SQLite.StatePath, cfg.Database.SQLite.MetricsPath, cfg.Database.SQLite.EventsPath} {
 		if db != "" {

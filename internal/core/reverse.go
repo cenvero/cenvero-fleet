@@ -495,6 +495,7 @@ func (h *ReverseHub) serveConnAfterAuth(rawConn net.Conn, authenticated func()) 
 			LocalAddr:          conn.LocalAddr(),
 			RemoteAddr:         conn.RemoteAddr(),
 			HostKeyFingerprint: conn.Permissions.Extensions["fingerprint"],
+			KeyExchange:        transport.NegotiatedKEX(conn),
 			Channel:            channel,
 			Closer:             conn,
 		}
@@ -825,6 +826,9 @@ func (h *ReverseHub) setSession(serverName string, session *transport.Session, i
 		FileRoot:           info.Hello.FileRoot,
 		HostKeyFingerprint: info.HostKeyFingerprint,
 	}
+	if session != nil {
+		server.Observed.KeyExchange = session.KeyExchange
+	}
 	_ = h.app.SaveServer(server)
 	_ = h.app.AuditLog.Append(logs.AuditEntry{
 		Action:   "server.reverse.connect",
@@ -1039,8 +1043,12 @@ func (a *App) useHubInProcess(hub *ReverseHub) {
 	}
 }
 
+// controllerPrivateKeyPath is the key the controller presents as its SSH host
+// key to reverse-mode agents (and whose fingerprint they pin). It is the
+// primary key for a classical controller key, and stays a classical key when
+// the primary key is post-quantum: see CryptoConfig.HostKey.
 func (a *App) controllerPrivateKeyPath() string {
-	return filepath.Join(a.ConfigDir, "keys", a.Config.Crypto.PrimaryKey)
+	return filepath.Join(a.ConfigDir, "keys", a.Config.Crypto.hostKeyName())
 }
 
 // ControllerHostKeyFingerprint returns the fingerprint agents must verify before

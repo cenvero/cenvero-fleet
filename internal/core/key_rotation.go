@@ -48,6 +48,12 @@ func (a *App) RotateKeys() (KeyRotationResult, error) {
 	if unsupported := unsupportedRotationServers(servers); len(unsupported) > 0 {
 		return KeyRotationResult{}, fmt.Errorf("key rotation supports only direct or reverse fleets right now; unsupported servers: %s", strings.Join(unsupported, ", "))
 	}
+	// While a move to a new key algorithm is in progress some servers still
+	// accept only the previous key, which is also the reverse-mode host key a
+	// rotation would replace. Rotating now would cut those servers off.
+	if previous := a.Config.Crypto.PreviousPrimaryKey; previous != "" {
+		return KeyRotationResult{}, fmt.Errorf("the move to the %s controller key is not finished (the previous key %s is still in use); run 'fleet key migrate' until every server accepts the new key, then 'fleet key migrate --retire-old-key', and rotate after that", a.Config.Crypto.Algorithm, previous)
+	}
 
 	rotationDir := filepath.Join(a.ConfigDir, "keys", "rotations", time.Now().UTC().Format("2006-01-02-150405"))
 	if err := os.MkdirAll(rotationDir, 0o700); err != nil {
@@ -67,8 +73,22 @@ func (a *App) RotateKeys() (KeyRotationResult, error) {
 	}
 	defer os.RemoveAll(tempDir)
 
-	if err := fleetcrypto.GenerateKeySet(tempDir, fleetcrypto.Algorithm(a.Config.Crypto.Algorithm), nil); err != nil {
-		return KeyRotationResult{}, err
+	// The controller key has two roles: direct-mode agents authorize it as a
+	// client key, reverse-mode agents pin it as the controller's host key. For
+	// a classical algorithm one key file plays both. For the post-quantum
+	// algorithm they are two files (the host key stays classical), and both
+	// are rotated here, each on its own leg.
+	hostKeyName := a.Config.Crypto.hostKeyName()
+	if hostKeyName == a.Config.Crypto.PrimaryKey {
+		if err := fleetcrypto.GenerateKeySet(tempDir, fleetcrypto.Algorithm(a.Config.Crypto.Algorithm), nil); err != nil {
+			return KeyRotationResult{}, err
+		}
+	} else {
+		for _, name := range []string{a.Config.Crypto.PrimaryKey, hostKeyName} {
+			if err := fleetcrypto.GenerateKeyFile(tempDir, name, nil); err != nil {
+				return KeyRotationResult{}, err
+			}
+		}
 	}
 
 	oldPrimaryPubPath := filepath.Join(a.ConfigDir, "keys", a.Config.Crypto.PrimaryKey+".pub")
@@ -80,6 +100,16 @@ func (a *App) RotateKeys() (KeyRotationResult, error) {
 		return KeyRotationResult{}, err
 	}
 	newKey, err := readPublicKeyLine(newPrimaryPubPath)
+	if err != nil {
+		return KeyRotationResult{}, err
+	}
+	// oldHostKey/newHostKey are what reverse-mode agents pin. They equal
+	// oldKey/newKey whenever one file plays both roles.
+	oldHostKey, err := readPublicKeyLine(filepath.Join(a.ConfigDir, "keys", hostKeyName+".pub"))
+	if err != nil {
+		return KeyRotationResult{}, err
+	}
+	newHostKey, err := readPublicKeyLine(filepath.Join(tempDir, hostKeyName+".pub"))
 	if err != nil {
 		return KeyRotationResult{}, err
 	}
@@ -111,7 +141,7 @@ func (a *App) RotateKeys() (KeyRotationResult, error) {
 
 	rollbackBeforePromote := func(stepErr error) error {
 		for _, server := range stagedReverse {
-			_ = a.updateControllerHostKeys(server, nil, []string{newKey})
+			_ = a.updateControllerHostKeys(server, nil, []string{newHostKey})
 		}
 		rollbackKeyPath := a.serverPrivateKeyPath(ServerRecord{})
 		for _, server := range stagedDirect {
@@ -131,7 +161,7 @@ func (a *App) RotateKeys() (KeyRotationResult, error) {
 			_ = a.updateAuthorizedKeys(server, currentKeyPath, []string{oldKey}, nil)
 		}
 		for _, server := range cleanedReverse {
-			_ = a.updateControllerHostKeys(server, []string{oldKey}, nil)
+			_ = a.updateControllerHostKeys(server, []string{oldHostKey}, nil)
 		}
 		restoreErr := restoreActiveKeyFiles(rotationDir, filepath.Join(a.ConfigDir, "keys"))
 		// Whatever happened above, the secrets on disk must decrypt with the
@@ -159,7 +189,7 @@ func (a *App) RotateKeys() (KeyRotationResult, error) {
 			_ = a.updateAuthorizedKeys(server, rollbackKeyPath, nil, []string{newKey})
 		}
 		for _, server := range stagedReverse {
-			_ = a.updateControllerHostKeys(server, nil, []string{newKey})
+			_ = a.updateControllerHostKeys(server, nil, []string{newHostKey})
 		}
 		return stepErr
 	}
@@ -172,7 +202,7 @@ func (a *App) RotateKeys() (KeyRotationResult, error) {
 	}
 
 	for _, server := range reverseTargets {
-		if err := a.updateControllerHostKeys(server, []string{newKey}, nil); err != nil {
+		if err := a.updateControllerHostKeys(server, []string{newHostKey}, nil); err != nil {
 			return KeyRotationResult{}, rollbackBeforePromote(err)
 		}
 		stagedReverse = append(stagedReverse, server)
@@ -215,7 +245,7 @@ func (a *App) RotateKeys() (KeyRotationResult, error) {
 	}
 
 	for _, server := range reverseTargets {
-		if err := a.updateControllerHostKeys(server, nil, []string{oldKey}); err != nil {
+		if err := a.updateControllerHostKeys(server, nil, []string{oldHostKey}); err != nil {
 			return KeyRotationResult{}, rollbackAfterPromote(err)
 		}
 		cleanedReverse = append(cleanedReverse, server)
@@ -389,7 +419,11 @@ func pruneOldRotations(rotationsRoot string, keep int) ([]string, error) {
 	return removed, firstErr
 }
 
-var controllerKeyFileNames = []string{"id_ed25519", "id_ed25519.pub", "id_rsa4096", "id_rsa4096.pub"}
+var controllerKeyFileNames = []string{
+	fleetcrypto.KeyFileMLDSA44Ed25519, fleetcrypto.KeyFileMLDSA44Ed25519 + ".pub",
+	fleetcrypto.KeyFileEd25519, fleetcrypto.KeyFileEd25519 + ".pub",
+	fleetcrypto.KeyFileRSA4096, fleetcrypto.KeyFileRSA4096 + ".pub",
+}
 
 func copyControllerKeyFile(sourceDir, targetDir, name string) (bool, error) {
 	source := filepath.Join(sourceDir, name)

@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -116,6 +117,10 @@ type Server struct {
 	// Empty (always, in a real agent) means the user's own.
 	SessionShell string
 	SessionHome  string
+	// WithheldCapabilities are left out of the capabilities reported in
+	// hello. Another injection point: in-process tests use it to stand in for
+	// an older agent that lacks a feature. Empty in a real agent.
+	WithheldCapabilities []string
 
 	// shellExec runs a shell.exec request; nil means runShellExec. Tests set it.
 	shellExec func(context.Context, proto.ExecPayload) (proto.ExecResult, error)
@@ -508,6 +513,11 @@ func (s Server) serveRPC(channel ssh.Channel) {
 			hello := Hello(s.Mode)
 			if s.ReportedVersion != "" {
 				hello.AgentVersion = s.ReportedVersion
+			}
+			if len(s.WithheldCapabilities) > 0 {
+				hello.Capabilities = slices.DeleteFunc(slices.Clone(hello.Capabilities), func(c string) bool {
+					return slices.Contains(s.WithheldCapabilities, c)
+				})
 			}
 			hello.ControllerID = controllerIDFromPayload(request.Payload)
 			_ = encode(proto.Envelope{

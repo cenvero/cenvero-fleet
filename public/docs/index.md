@@ -124,7 +124,7 @@ The install script needs `curl` and `tar`, and offers to install `jq` and `minis
 
 ### Build from source
 
-Building needs Go 1.26. `make build` produces both `fleet` and `fleet-agent`.
+Building needs Go 1.27. `make build` produces both `fleet` and `fleet-agent`.
 
 ```sh
 git clone https://github.com/cenvero/fleet
@@ -162,7 +162,7 @@ The wizard asks seven questions; press Enter to accept each default.
 | 1. Configuration directory | `~/.cenvero-fleet` on Linux, `~/Library/Application Support/Cenvero Fleet` on macOS, `%LOCALAPPDATA%\Cenvero Fleet` on Windows; or a system-wide or custom path |
 | 2. Default transport mode | Reverse, direct, or decide per server |
 | 3. Networking | Agent SSH port for direct mode (`2222`); controller listen address for reverse mode (`0.0.0.0:9443`) |
-| 4. Cryptography | Ed25519, RSA-4096, or both |
+| 4. Cryptography | Controller key: [1] ML-DSA-44 + Ed25519 hybrid, post-quantum (default); [2] Ed25519; [3] legacy algorithms (RSA-4096, or Ed25519 with RSA-4096), offered only after three warnings that each default to no |
 | 5. Updates | Channel `stable` or `beta`; policy notify-only, auto-update or disabled |
 | 6. Database | SQLite, PostgreSQL, MySQL or MariaDB |
 | 7. Retention and sessions | Job-log retention (`7d`) and session reconnect grace (`10m`) |
@@ -189,7 +189,8 @@ fleet init --non-interactive --mode direct --agent-port 2222 --db-backend sqlite
 | `--mode` | `reverse` | Default transport mode |
 | `--agent-port` | `2222` | Default agent SSH port for direct mode |
 | `--listen-address` | — | Where the daemon accepts reverse agents, e.g. `0.0.0.0:9443` |
-| `--crypto` | `ed25519` | Key algorithm: `ed25519`, `rsa-4096` or `both` |
+| `--crypto` | `mldsa44-ed25519` | Controller key algorithm: `mldsa44-ed25519` (post-quantum hybrid) or `ed25519`. The legacy `rsa-4096` and `both` also need `--accept-legacy-crypto` |
+| `--accept-legacy-crypto` | off | Acknowledges that a legacy `--crypto` algorithm is not quantum-safe, is slower, and is kept only for old peers |
 | `--passphrase` | — | Passphrase for the private keys |
 | `--channel` | `stable` | Update channel |
 | `--policy` | `notify-only` | Update policy |
@@ -327,7 +328,7 @@ Download `fleet-agent` for the server's platform from [GitHub Releases](https://
 
 ```sh
 # On the controller: export the public key and copy it to the server
-fleet key export-pub | jq -r .ed25519 > fleet-controller.pub
+fleet key export-pub | jq -r '."mldsa44-ed25519" // .ed25519' > fleet-controller.pub
 scp fleet-controller.pub admin@192.0.2.20:
 
 # On the server: accept that key and listen for the controller
@@ -392,7 +393,9 @@ fleet server mode edge-01 reverse
 
 ### Transport security
 
-- Ed25519 keys by default (RSA-4096 available), and host keys pinned in both directions.
+- Post-quantum key exchange: every session between a current controller and a current agent is keyed with `mlkem768x25519-sha256` (ML-KEM-768 combined with X25519, the OpenSSH default), so recorded traffic stays confidential against a later quantum attacker. An agent from 2.7.0 or older still connects, over a classical exchange; `fleet errors` lists such servers until their agents are updated.
+- Post-quantum controller key by default: `mldsa44-ed25519`, the hybrid signature key OpenSSH calls `ssh-mldsa44-ed25519` (ML-DSA-44 and Ed25519, both must verify). Ed25519 remains available; RSA-4096 is legacy.
+- Host keys are not post-quantum yet: agent host keys and the controller's reverse-mode host key stay Ed25519, pinned in both directions.
 - AEAD ciphers only (`chacha20-poly1305`, `aes256-gcm`) with pinned key-exchange, MAC and host-key algorithms.
 - Typed controller-to-agent calls rather than free-form shell strings.
 
@@ -1376,14 +1379,26 @@ fleet exec web-01 --guard -- "iptables -P INPUT DROP"
 
 ## Keys
 
-The controller authenticates with its own key pair — Ed25519 by default, or RSA-4096 or both when chosen at [setup](https://fleet.cenvero.org/docs/#init). Keys live in the `keys/` directory.
+The controller authenticates to direct-mode agents with its own key pair, chosen at [setup](https://fleet.cenvero.org/docs/#init): the post-quantum hybrid `mldsa44-ed25519` by default, or Ed25519, or a legacy RSA-4096 key. Keys live in the `keys/` directory. With the post-quantum key the controller also keeps an Ed25519 key, `id_ed25519`, which is the host key reverse-mode agents pin.
 
 ```sh
 fleet key fingerprint
 fleet key export-pub
 fleet key audit
 fleet key rotate
+fleet key migrate
 ```
+
+### Moving an existing controller to the post-quantum key
+
+A controller set up before the post-quantum key existed keeps its classical key until you choose otherwise. `fleet errors` tells you to re-select the key algorithm; `fleet adjust-init` asks the question once, and `fleet key migrate` asks it at any later time. Choosing the post-quantum key generates it next to the current key and starts a key rotation at once:
+
+- The new key is added to every direct-mode server whose agent can read it, and a login with it is tested. The current key stays on the controller and stays authorized on every server, and the controller offers both.
+- A server whose agent is too old to read the new key type is not touched. It is listed under `pending_agent_update` and keeps working on the current key. Update the agent (`fleet sync-agent`) and run `fleet key migrate` again: it continues where it stopped and skips servers that are done, so it is also how you resume after an interruption.
+- Reverse-mode servers need nothing: they check the controller's host key, which does not change.
+- Stored [secrets](https://fleet.cenvero.org/docs/#secrets) are not touched and stay readable.
+
+When the result says `"complete": true`, `fleet key migrate --retire-old-key` removes the previous key from the servers and stops offering it. It refuses while any server still needs that key, and is never run automatically. The previous key file stays in `keys/`: it is still the reverse-mode host key and still protects stored secrets, so keep it in your backups. `fleet key rotate` is refused between the start of a migration and the retire step.
 
 `fleet key rotate` generates a new key and rolls it out to every server, direct and reverse, without locking any out:
 
@@ -1481,7 +1496,7 @@ fleet config agent-port 2222
 |---|---|---|
 | `default_transport_mode` | set at init | `direct`, `reverse` or `per-server` |
 | `updates.channel` / `updates.policy` | `stable` / `notify-only` | [Update settings](https://fleet.cenvero.org/docs/#updates) |
-| `crypto.algorithm` | `ed25519` | Controller key type |
+| `crypto.algorithm` | `mldsa44-ed25519` | Controller key type: `mldsa44-ed25519`, `ed25519`, `rsa-4096` or `both`. Change it with `fleet key migrate`, not by editing |
 | `database.backend` | `sqlite` | Where controller state is stored |
 | `runtime.session_reconnect_grace` | `10m` | How long a dropped shell stays alive on the server |
 | `runtime.job_log_retention` | `7d` | When finished job logs are pruned |
@@ -1750,7 +1765,9 @@ The default config directory is `~/.cenvero-fleet` on Linux (see [setup](https:/
 ├── config.toml
 ├── instance.id
 ├── keys/
-│   ├── id_ed25519
+│   ├── id_mldsa44_ed25519      ← controller key (post-quantum hybrid)
+│   ├── id_mldsa44_ed25519.pub
+│   ├── id_ed25519              ← host key for reverse-mode agents
 │   ├── id_ed25519.pub
 │   ├── known_hosts
 │   ├── agents/            ← pinned public keys for reverse-mode agents

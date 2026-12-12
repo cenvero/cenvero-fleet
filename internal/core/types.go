@@ -16,6 +16,10 @@ import (
 )
 
 type Config struct {
+	// pendingPostQuantumKey carries the adjust-init key-algorithm choice from
+	// its prompt to AdjustInit. It is never written to disk.
+	pendingPostQuantumKey bool
+
 	SchemaVersion int `toml:"schema_version" json:"schema_version"`
 	// InitVersion tracks which version of the init wizard created/last migrated
 	// this config. When the binary's CurrentInitVersion is higher, fleet will
@@ -43,8 +47,21 @@ type CryptoConfig struct {
 	Algorithm           string `toml:"algorithm" json:"algorithm"`
 	PassphraseProtected bool   `toml:"passphrase_protected" json:"passphrase_protected"`
 	PrimaryKey          string `toml:"primary_key" json:"primary_key"`
-	KnownHostsPath      string `toml:"known_hosts_path" json:"known_hosts_path"`
-	RotationDirectory   string `toml:"rotation_directory" json:"rotation_directory"`
+	// HostKey names the key file (under keys/) the controller presents as its
+	// SSH host key to reverse-mode agents. Empty means the primary key, except
+	// that a post-quantum primary key defaults to id_ed25519: every agent pins
+	// the controller host key and accepts only classical types for it, so the
+	// host key does not change when the controller key algorithm does.
+	HostKey string `toml:"host_key,omitempty" json:"host_key,omitempty"`
+	// PreviousPrimaryKey is set while a fleet is being moved to a new
+	// controller key algorithm: the key file the controller authenticated
+	// with before. It is still offered to direct-mode agents (after the
+	// primary key) and still authorized on them, so agents that cannot take
+	// the new key yet keep working. `fleet key migrate --retire-old-key`
+	// clears it.
+	PreviousPrimaryKey string `toml:"previous_primary_key,omitempty" json:"previous_primary_key,omitempty"`
+	KnownHostsPath     string `toml:"known_hosts_path" json:"known_hosts_path"`
+	RotationDirectory  string `toml:"rotation_directory" json:"rotation_directory"`
 }
 
 type UpdateConfig struct {
@@ -204,6 +221,11 @@ type ServerObservation struct {
 	Transport          string    `toml:"transport,omitempty" json:"transport,omitempty"`
 	FileRoot           string    `toml:"file_root,omitempty" json:"file_root,omitempty"`
 	HostKeyFingerprint string    `toml:"host_key_fingerprint,omitempty" json:"host_key_fingerprint,omitempty"`
+	// KeyExchange is the SSH key-exchange algorithm of the last session with
+	// this server. Anything but the post-quantum hybrid
+	// (mlkem768x25519-sha256) means its agent predates it and should be
+	// updated; the session still works.
+	KeyExchange string `toml:"key_exchange,omitempty" json:"key_exchange,omitempty"`
 }
 
 type ServiceRecord struct {
@@ -228,19 +250,23 @@ type ConfigExport struct {
 }
 
 type InitOptions struct {
-	ConfigDir        string
-	Alias            string
-	DefaultMode      transport.Mode
-	CryptoAlgorithm  string
-	Passphrase       string
-	UpdateChannel    string
-	UpdatePolicy     update.Policy
-	DatabaseBackend  store.Backend
-	DatabaseDSN      string
-	Operator         string
-	ExecutablePath   string
-	DefaultAgentPort int
-	ListenAddress    string
+	ConfigDir       string
+	Alias           string
+	DefaultMode     transport.Mode
+	CryptoAlgorithm string
+	// AcceptLegacyCrypto must be set to initialize with a legacy algorithm
+	// (rsa-4096, both). The wizard sets it after its three confirmations;
+	// non-interactive use needs --accept-legacy-crypto.
+	AcceptLegacyCrypto bool
+	Passphrase         string
+	UpdateChannel      string
+	UpdatePolicy       update.Policy
+	DatabaseBackend    store.Backend
+	DatabaseDSN        string
+	Operator           string
+	ExecutablePath     string
+	DefaultAgentPort   int
+	ListenAddress      string
 	// JobLogRetention / SessionReconnectGrace are flexible duration strings
 	// ("7d", "10m"). Empty falls back to the DefaultConfig values.
 	JobLogRetention       string

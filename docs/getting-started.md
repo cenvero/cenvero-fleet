@@ -4,7 +4,7 @@ This guide walks through the shortest path to a working Cenvero Fleet controller
 
 ## Prerequisites
 
-- Go 1.26 to build from source
+- Go 1.27 to build from source
 - an SSH-reachable test machine for direct mode, or a machine that can dial back to the controller for reverse mode
 - a terminal capable of running Bubble Tea for the dashboard
 
@@ -84,8 +84,11 @@ Direct mode is for the case where the controller can reach the agent over SSH.
 Start a local or reachable test agent:
 
 ```bash
-./fleet-agent serve --authorized-keys ~/.cenvero-fleet/keys/id_ed25519.pub
+./fleet-agent serve --authorized-keys ~/.cenvero-fleet/keys/id_mldsa44_ed25519.pub
 ```
+
+(`id_mldsa44_ed25519.pub` is the controller key of a default install. If you chose Ed25519 at
+`fleet init`, use `id_ed25519.pub`.)
 
 Add it to the controller:
 

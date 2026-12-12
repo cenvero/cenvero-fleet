@@ -84,6 +84,42 @@ func CollectNotices(configDir string) []Notice {
 		})
 	}
 
+	// An install that has never been asked (its init version predates the
+	// question) and still has a classical controller key is told once, here,
+	// to re-select. Answering — either way — settles it.
+	if !cfg.Crypto.PostQuantumKey() && cfg.Crypto.Algorithm != "" && cfg.InitVersion < keyAlgorithmInitVersion {
+		notices = append(notices, Notice{
+			ID: "key-algorithm", Severity: NoticeWarning,
+			Title:  fmt.Sprintf("The controller key (%s) is not post-quantum — re-select the key algorithm", safetext.Bound(safetext.Terminal(cfg.Crypto.Algorithm, false), 40)),
+			Detail: "A post-quantum key (ML-DSA-44 + Ed25519) is now the default. Choosing it generates the new key and starts a key rotation; the current key keeps working throughout.",
+			Fix:    "fleet adjust-init",
+		})
+	}
+	if cfg.Crypto.PreviousPrimaryKey != "" {
+		notices = append(notices, Notice{
+			ID: "key-migration", Severity: NoticeWarning,
+			Title:  "The move to the post-quantum controller key is not finished",
+			Detail: "The previous key is still offered to servers and authorized on them. Re-run the migration to bring in servers whose agents have been updated; when it reports every server done, retire the old key with 'fleet key migrate --retire-old-key'.",
+			Fix:    "fleet key migrate",
+		})
+	}
+	if names := classicalKEXServers(configDir); len(names) > 0 {
+		shown := names
+		if len(shown) > 8 {
+			shown = shown[:8]
+		}
+		detail := strings.Join(shown, ", ")
+		if len(names) > len(shown) {
+			detail += fmt.Sprintf(" and %d more", len(names)-len(shown))
+		}
+		notices = append(notices, Notice{
+			ID: "classical-key-exchange", Severity: NoticeWarning,
+			Title:  fmt.Sprintf("%d server(s) last connected without post-quantum key exchange", len(names)),
+			Detail: "Their agents predate it, so those sessions could be decrypted later by a quantum attacker who records them now. Update the agents: " + detail,
+			Fix:    "fleet sync-agent",
+		})
+	}
+
 	if hint := AdjustInitHint(cfg); hint != "" {
 		notices = append(notices, Notice{
 			ID: "adjust-init", Severity: NoticeWarning,
@@ -172,6 +208,35 @@ func keyNeedsPassphrase(path string) bool {
 	_, err = ssh.ParseRawPrivateKey(data)
 	var missing *ssh.PassphraseMissingError
 	return errors.As(err, &missing)
+}
+
+// classicalKEXServers names the servers whose last session negotiated a
+// key exchange that is not post-quantum, reading the records directly (no App,
+// no database) the way ListServerRecords does: writers' temporary files are
+// skipped, and an unreadable record is left out here (ListServers reports it).
+// A server never seen by this release has no recorded key exchange and is not
+// listed.
+func classicalKEXServers(configDir string) []string {
+	dir := filepath.Join(configDir, "servers")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, entry := range entries {
+		if !isServerRecordFile(entry) {
+			continue
+		}
+		s, err := decodeServerFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			continue
+		}
+		if kex := s.Observed.KeyExchange; kex != "" && !transport.IsPostQuantumKEX(kex) {
+			names = append(names, safetext.Bound(safetext.Terminal(s.Name, false), 64))
+		}
+	}
+	slices.Sort(names)
+	return names
 }
 
 // reverseServerCount counts servers that reach the controller in reverse

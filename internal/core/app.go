@@ -669,6 +669,7 @@ func normaliseServerRecordText(server *ServerRecord) {
 	for _, field := range []*string{
 		&observed.NodeName, &observed.AgentVersion, &observed.OS, &observed.Arch,
 		&observed.Transport, &observed.FileRoot, &observed.HostKeyFingerprint,
+		&observed.KeyExchange,
 	} {
 		*field = safetext.Bound(strings.ToValidUTF8(*field, "\uFFFD"), maxServerRecordFieldBytes)
 	}
@@ -2065,14 +2066,21 @@ func (a *App) openDirectSession(server ServerRecord, acceptNewHostKey bool) (*tr
 }
 
 func (a *App) openDirectSessionContext(ctx context.Context, server ServerRecord, acceptNewHostKey bool) (*transport.Session, proto.HelloPayload, error) {
-	return a.openDirectSessionWithKeyContext(ctx, server, a.serverPrivateKeyPath(server), acceptNewHostKey)
+	return a.openDirectSessionWithKeysContext(ctx, server, a.serverPrivateKeyPath(server), a.serverFallbackKeyPaths(server), acceptNewHostKey)
 }
 
 func (a *App) openDirectSessionWithKey(server ServerRecord, privateKeyPath string, acceptNewHostKey bool) (*transport.Session, proto.HelloPayload, error) {
 	return a.openDirectSessionWithKeyContext(context.Background(), server, privateKeyPath, acceptNewHostKey)
 }
 
+// openDirectSessionWithKeyContext authenticates with exactly privateKeyPath and
+// nothing else, which is what key rotation and migration need to prove that
+// one particular key is accepted.
 func (a *App) openDirectSessionWithKeyContext(ctx context.Context, server ServerRecord, privateKeyPath string, acceptNewHostKey bool) (*transport.Session, proto.HelloPayload, error) {
+	return a.openDirectSessionWithKeysContext(ctx, server, privateKeyPath, nil, acceptNewHostKey)
+}
+
+func (a *App) openDirectSessionWithKeysContext(ctx context.Context, server ServerRecord, privateKeyPath string, fallbackKeyPaths []string, acceptNewHostKey bool) (*transport.Session, proto.HelloPayload, error) {
 	if server.Mode != transport.ModeDirect {
 		a.noteServerUnreachable(server.Name, fmt.Sprintf("mode %s is not implemented yet for live direct actions", server.Mode))
 		return nil, proto.HelloPayload{}, fmt.Errorf("server %q is configured for %s mode; only direct mode is implemented right now", server.Name, server.Mode)
@@ -2086,12 +2094,13 @@ func (a *App) openDirectSessionWithKeyContext(ctx context.Context, server Server
 		User:    server.User,
 	}
 	connector := transport.Connector{
-		Mode:               server.Mode,
-		Username:           server.User,
-		PrivateKeyPath:     privateKeyPath,
-		KnownHostsPath:     a.Config.Crypto.KnownHostsPath,
-		AcceptNewHostKey:   acceptNewHostKey,
-		NetworkDialContext: a.NetworkDialContext,
+		Mode:                 server.Mode,
+		Username:             server.User,
+		PrivateKeyPath:       privateKeyPath,
+		ExtraPrivateKeyPaths: fallbackKeyPaths,
+		KnownHostsPath:       a.Config.Crypto.KnownHostsPath,
+		AcceptNewHostKey:     acceptNewHostKey,
+		NetworkDialContext:   a.NetworkDialContext,
 	}
 
 	session, err := connector.DialContext(ctx, target)
@@ -2119,6 +2128,7 @@ func (a *App) openDirectSessionWithKeyContext(ctx context.Context, server Server
 		Transport:          hello.Transport,
 		FileRoot:           hello.FileRoot,
 		HostKeyFingerprint: session.HostKeyFingerprint,
+		KeyExchange:        session.KeyExchange,
 	}
 	observed, capabilities := server.Observed, server.Capabilities
 	_ = a.updateExistingServer(server.Name, func(s *ServerRecord) bool {

@@ -4,11 +4,14 @@
 package crypto
 
 import (
+	"crypto/rand"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	"golang.org/x/crypto/ssh"
 )
 
 // TestLoadPrivateKeyRejectsInsecurePerms verifies a group/world-accessible
@@ -102,5 +105,108 @@ func TestRSAUnencryptedStillPKCS1(t *testing.T) {
 	}
 	if _, err := LoadPrivateKeySigner(keyPath, nil); err != nil {
 		t.Fatalf("unencrypted RSA key should load, got: %v", err)
+	}
+}
+
+// TestMLDSA44Ed25519RoundTrip: the hybrid post-quantum key set is written in
+// the OpenSSH format, loads back (with and without a passphrase), carries the
+// OpenSSH key type on both halves, and produces signatures its own public key
+// verifies. It also generates the Ed25519 key the controller keeps as its
+// host key.
+func TestMLDSA44Ed25519RoundTrip(t *testing.T) {
+	if !PostQuantumSignaturesAvailable() {
+		t.Skip("this build has no ssh-mldsa44-ed25519 support")
+	}
+	for _, passphrase := range [][]byte{nil, []byte("correct horse")} {
+		dir := t.TempDir()
+		if err := GenerateKeySet(dir, AlgorithmMLDSA44Ed25519, passphrase); err != nil {
+			t.Fatalf("GenerateKeySet() error = %v", err)
+		}
+		for _, name := range []string{KeyFileMLDSA44Ed25519, KeyFileMLDSA44Ed25519 + ".pub", KeyFileEd25519, KeyFileEd25519 + ".pub"} {
+			if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+				t.Fatalf("expected %s to be generated: %v", name, err)
+			}
+		}
+		privPath := filepath.Join(dir, KeyFileMLDSA44Ed25519)
+		data, err := os.ReadFile(privPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(string(data), "-----BEGIN OPENSSH PRIVATE KEY-----") {
+			t.Fatalf("private key is not in the OpenSSH format: %.40q", data)
+		}
+		if len(passphrase) > 0 {
+			if _, err := LoadPrivateKeySigner(privPath, nil); err == nil {
+				t.Fatal("a passphrase-protected key loaded without its passphrase")
+			}
+		}
+		signer, err := LoadPrivateKeySigner(privPath, passphrase)
+		if err != nil {
+			t.Fatalf("LoadPrivateKeySigner() error = %v", err)
+		}
+		if got := signer.PublicKey().Type(); got != ssh.KeyAlgoMLDSA44Ed25519 {
+			t.Fatalf("signer key type = %q, want %q", got, ssh.KeyAlgoMLDSA44Ed25519)
+		}
+		pubData, err := os.ReadFile(privPath + ".pub")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pub, _, _, _, err := ssh.ParseAuthorizedKey(pubData)
+		if err != nil {
+			t.Fatalf("ParseAuthorizedKey(.pub) error = %v", err)
+		}
+		if string(pub.Marshal()) != string(signer.PublicKey().Marshal()) {
+			t.Fatal("the .pub file does not match the private key")
+		}
+		msg := []byte("fleet")
+		sig, err := signer.Sign(rand.Reader, msg)
+		if err != nil {
+			t.Fatalf("Sign() error = %v", err)
+		}
+		if err := pub.Verify(msg, sig); err != nil {
+			t.Fatalf("Verify() error = %v", err)
+		}
+		if err := pub.Verify([]byte("other"), sig); err == nil {
+			t.Fatal("signature verified against a different message")
+		}
+		fingerprints, err := Fingerprints(dir)
+		if err != nil {
+			t.Fatalf("Fingerprints() error = %v", err)
+		}
+		if fingerprints["mldsa44-ed25519"] != ssh.FingerprintSHA256(pub) || fingerprints["ed25519"] == "" {
+			t.Fatalf("unexpected fingerprints %#v", fingerprints)
+		}
+		// Generation never overwrites an existing key.
+		if err := GenerateKeyFile(dir, KeyFileMLDSA44Ed25519, passphrase); err == nil {
+			t.Fatal("GenerateKeyFile overwrote an existing key")
+		}
+	}
+}
+
+func TestAlgorithmKeyFiles(t *testing.T) {
+	if DefaultAlgorithm != AlgorithmMLDSA44Ed25519 || !DefaultAlgorithm.PostQuantum() {
+		t.Fatalf("default algorithm %q is not the post-quantum one", DefaultAlgorithm)
+	}
+	cases := []struct {
+		algo             Algorithm
+		primary, hostKey string
+		legacy           bool
+	}{
+		{AlgorithmMLDSA44Ed25519, KeyFileMLDSA44Ed25519, KeyFileEd25519, false},
+		{AlgorithmEd25519, KeyFileEd25519, KeyFileEd25519, false},
+		{AlgorithmRSA4096, KeyFileRSA4096, KeyFileRSA4096, true},
+		{AlgorithmBoth, KeyFileEd25519, KeyFileEd25519, true},
+	}
+	for _, c := range cases {
+		parsed, err := ParseAlgorithm(string(c.algo))
+		if err != nil || parsed != c.algo {
+			t.Fatalf("ParseAlgorithm(%q) = %q, %v", c.algo, parsed, err)
+		}
+		if c.algo.PrimaryKeyFile() != c.primary || c.algo.HostKeyFile() != c.hostKey || c.algo.Legacy() != c.legacy {
+			t.Fatalf("%s: primary=%s host=%s legacy=%v", c.algo, c.algo.PrimaryKeyFile(), c.algo.HostKeyFile(), c.algo.Legacy())
+		}
+	}
+	if _, err := ParseAlgorithm("ssh-mldsa-44"); err == nil {
+		t.Fatal("a pure ML-DSA algorithm must not be offered")
 	}
 }

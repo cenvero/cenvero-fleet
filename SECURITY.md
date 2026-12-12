@@ -54,7 +54,9 @@ Please avoid public disclosure before a fix or mitigation is available unless th
 
 The current repository already includes several core protections:
 
-- Ed25519 is the default controller key algorithm (RSA-4096 also available)
+- sessions between a current controller and agent use the hybrid post-quantum key exchange `mlkem768x25519-sha256` (classical exchanges remain only for agents from 2.7.0 or older, and such sessions are reported)
+- the default controller key is `mldsa44-ed25519`, the hybrid post-quantum signature key OpenSSH calls `ssh-mldsa44-ed25519` (Ed25519 also available; RSA-4096 is legacy and needs an explicit acknowledgement)
+- host keys (agents, and the controller's reverse-mode host key) are Ed25519 and not yet post-quantum
 - SSH transport is limited to AEAD ciphers; host keys are TOFU-pinned and mismatches are treated as critical failures
 - controller and agent RPCs use typed payloads instead of shell-string commands
 - controller-owned state stays inside the configured local directory

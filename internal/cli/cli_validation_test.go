@@ -173,7 +173,16 @@ func TestNoticesOnlyInFleetErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	var notices []core.Notice
-	if err := json.Unmarshal([]byte(out), &notices); err != nil || len(notices) == 0 || notices[0].ID != "adjust-init" {
-		t.Fatalf("fleet errors --json = %v %+v\n%s", err, notices, out)
+	if err := json.Unmarshal([]byte(out), &notices); err != nil {
+		t.Fatalf("fleet errors --json = %v\n%s", err, out)
+	}
+	// A config one init version behind with a classical key is told two
+	// things: re-select the key algorithm, and run the pending migration.
+	ids := map[string]bool{}
+	for _, n := range notices {
+		ids[n.ID] = true
+	}
+	if !ids["adjust-init"] || !ids["key-algorithm"] {
+		t.Fatalf("fleet errors --json = %+v\n%s", notices, out)
 	}
 }

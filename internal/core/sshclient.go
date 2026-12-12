@@ -77,7 +77,7 @@ func (e *RemoteExitError) Error() string {
 // transport (fleet-shell channel on the agent port — not port 22).
 //
 // Security model:
-//   - The connection is authenticated with the controller's Ed25519 key.
+//   - The connection is authenticated with the controller's key.
 //   - The channel type "fleet-shell" is unknown to standard SSH clients — a
 //     port scanner will see "SSH-2.0-cenvero-fleet-agent" and be unable to open
 //     any session without both the correct key and the fleet channel type.
@@ -103,6 +103,16 @@ func (a *App) RunSSHSession(serverName string, out io.Writer) error {
 	signer, err := crypto.LoadPrivateKeySigner(keyPath, nil)
 	if err != nil {
 		return fmt.Errorf("load private key: %w", err)
+	}
+	// While the fleet is being moved to a new controller key algorithm, an
+	// agent that has not taken the new key yet still accepts the previous one.
+	signers := []ssh.Signer{signer}
+	for _, path := range a.serverFallbackKeyPaths(server) {
+		fallback, err := crypto.LoadPrivateKeySigner(path, nil)
+		if err != nil {
+			return fmt.Errorf("load previous private key: %w", err)
+		}
+		signers = append(signers, fallback)
 	}
 
 	knownHostsPath := a.Config.Crypto.KnownHostsPath
@@ -133,7 +143,7 @@ func (a *App) RunSSHSession(serverName string, out io.Writer) error {
 			MACs:         transport.SupportedMACs(),
 		},
 		User:              user,
-		Auth:              []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		Auth:              []ssh.AuthMethod{ssh.PublicKeys(signers...)},
 		HostKeyAlgorithms: transport.SupportedHostKeyAlgos(),
 		Timeout:           15 * time.Second,
 	}

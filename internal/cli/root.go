@@ -861,6 +861,7 @@ func newInitCommand(configDir *string) *cobra.Command {
 		alias          string
 		mode           string
 		algorithm      string
+		acceptLegacy   bool
 		channel        string
 		policy         string
 		passphrase     string
@@ -881,18 +882,20 @@ func newInitCommand(configDir *string) *cobra.Command {
 					return err
 				}
 				result, err := core.Initialize(core.InitOptions{
-					ConfigDir:        *configDir,
-					Alias:            alias,
-					DefaultMode:      parsedMode,
-					CryptoAlgorithm:  algorithm,
-					Passphrase:       passphrase,
-					UpdateChannel:    channel,
-					UpdatePolicy:     update.Policy(policy),
-					DatabaseBackend:  store.Backend(strings.TrimSpace(strings.ToLower(dbBackend))),
-					DatabaseDSN:      dbDSN,
-					ExecutablePath:   executable,
-					DefaultAgentPort: agentPort,
-					ListenAddress:    listenAddress,
+					ConfigDir:       *configDir,
+					Alias:           alias,
+					DefaultMode:     parsedMode,
+					CryptoAlgorithm: algorithm,
+					// A legacy algorithm needs --accept-legacy-crypto; Initialize refuses without it.
+					AcceptLegacyCrypto: acceptLegacy,
+					Passphrase:         passphrase,
+					UpdateChannel:      channel,
+					UpdatePolicy:       update.Policy(policy),
+					DatabaseBackend:    store.Backend(strings.TrimSpace(strings.ToLower(dbBackend))),
+					DatabaseDSN:        dbDSN,
+					ExecutablePath:     executable,
+					DefaultAgentPort:   agentPort,
+					ListenAddress:      listenAddress,
 				})
 				if err != nil {
 					return err
@@ -916,7 +919,8 @@ func newInitCommand(configDir *string) *cobra.Command {
 	cmd.Flags().StringVar(&alias, "alias", "fleet", "short alias for the controller binary")
 	cmd.Flags().StringVar(configDir, "init-config-dir", "", "configuration directory to initialize")
 	cmd.Flags().StringVar(&mode, "mode", "reverse", "default transport mode")
-	cmd.Flags().StringVar(&algorithm, "crypto", "ed25519", "key algorithm (ed25519, rsa-4096, both)")
+	cmd.Flags().StringVar(&algorithm, "crypto", "", "controller key algorithm: mldsa44-ed25519 (post-quantum hybrid, the default), ed25519 (classical), or the legacy rsa-4096 / both, which also need --accept-legacy-crypto")
+	cmd.Flags().BoolVar(&acceptLegacy, "accept-legacy-crypto", false, "acknowledge that a legacy --crypto algorithm (rsa-4096, both) is not quantum-safe, is slower, and is kept only for old peers")
 	cmd.Flags().StringVar(&channel, "channel", "stable", "default update channel")
 	cmd.Flags().StringVar(&policy, "policy", string(update.PolicyNotifyOnly), "update policy")
 	cmd.Flags().StringVar(&passphrase, "passphrase", "", "passphrase for private keys in non-interactive mode")
@@ -2519,6 +2523,76 @@ func newTemplateCommand(configDir *string) *cobra.Command {
 	return templateCmd
 }
 
+// newKeyMigrateCommand is `fleet key migrate`: re-select the controller key
+// algorithm on an existing install and, when the post-quantum key is chosen,
+// roll it out. Questions and progress go to stderr; the result is JSON on
+// stdout.
+func newKeyMigrateCommand(configDir *string) *cobra.Command {
+	var (
+		yes    bool
+		retire bool
+	)
+	cmd := &cobra.Command{
+		Use:   "migrate",
+		Short: "Re-select the controller key algorithm and move the fleet to the post-quantum key",
+		Long: `Moves an existing controller from a classical key (ed25519, rsa-4096, both)
+to the hybrid post-quantum key mldsa44-ed25519 (ML-DSA-44 + Ed25519, the key
+type OpenSSH calls ssh-mldsa44-ed25519).
+
+It asks which algorithm to use, generates the new key next to the current one,
+then starts the key rotation: the new key is added to every direct-mode server
+whose agent can read it. It only ever adds:
+
+  - the current key stays on this controller and stays authorized on every
+    server, and the controller offers both keys;
+  - a server whose agent is too old is left alone and listed as "pending agent
+    update" — update the agent and run this again;
+  - reverse-mode servers need nothing: they check the controller's host key,
+    which does not change;
+  - stored secrets are not touched.
+
+Run it again at any time: it continues where it stopped and skips servers
+that already accept the new key. When every server is done,
+--retire-old-key removes the previous key from the servers. That step is
+never taken automatically, and the key file itself is kept.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			app, err := openApp(*configDir)
+			if err != nil {
+				return err
+			}
+			defer app.Close()
+			progress := cmd.ErrOrStderr()
+			if retire {
+				result, err := app.RetirePreviousControllerKey(progress)
+				if err != nil {
+					return err
+				}
+				return writeJSON(cmd, result)
+			}
+			if !app.Config.Crypto.PostQuantumKey() && !yes {
+				fmt.Fprintf(progress, "The controller key is %s. Choosing [1] generates the post-quantum key and starts a key rotation.\n\n", app.Config.Crypto.Algorithm)
+				chosen, err := core.ChooseKeyAlgorithmForExistingInstall(app.Config, cmd.InOrStdin(), progress)
+				if err != nil {
+					return err
+				}
+				if chosen == app.Config.Crypto.Algorithm {
+					fmt.Fprintf(progress, "Keeping %s — nothing was changed.\n", chosen)
+					return writeJSON(cmd, core.KeyMigrationResult{Algorithm: chosen, PrimaryKey: app.Config.Crypto.PrimaryKey})
+				}
+			}
+			result, err := app.MigrateToPostQuantumKey(progress)
+			if err != nil {
+				return err
+			}
+			return writeJSON(cmd, result)
+		},
+	}
+	cmd.Flags().BoolVar(&yes, "yes", false, "choose the post-quantum key without asking")
+	cmd.Flags().BoolVar(&retire, "retire-old-key", false, "after every server accepts the new key: remove the previous key from the servers and stop offering it")
+	return cmd
+}
+
 func newKeyCommand(configDir *string) *cobra.Command {
 	keyCmd := &cobra.Command{Use: "key", Short: "Manage controller keys"}
 	keyCmd.AddCommand(&cobra.Command{
@@ -2537,6 +2611,7 @@ func newKeyCommand(configDir *string) *cobra.Command {
 			return writeJSON(cmd, result)
 		},
 	})
+	keyCmd.AddCommand(newKeyMigrateCommand(configDir))
 	keyCmd.AddCommand(&cobra.Command{
 		Use:   "fingerprint",
 		Short: "Show public key fingerprints",
@@ -4062,7 +4137,12 @@ adjust-init walks you through every pending change interactively:
   [✕] removed field  — shows what was removed and why; cleans up the config entry
   [+] added field    — prompts you to choose a value for the new option
 
-Run this after upgrading fleet whenever you see the "run adjust-init" hint.`,
+Run this after upgrading fleet whenever you see the "run adjust-init" hint.
+
+It also asks an existing install to re-select its controller key algorithm now
+that a post-quantum one exists. Choosing it generates the new key and starts a
+key rotation straight away (see 'fleet key migrate'); the current key and all
+server records are kept.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if *configDir == "" {
 				*configDir = core.DefaultConfigDir("")
@@ -4070,7 +4150,27 @@ Run this after upgrading fleet whenever you see the "run adjust-init" hint.`,
 			if !core.IsInitialized(*configDir) {
 				return fmt.Errorf("fleet is not initialized at %s — run 'fleet init' first", *configDir)
 			}
-			return core.AdjustInit(*configDir, cmd.InOrStdin(), cmd.OutOrStdout())
+			outcome, err := core.AdjustInitWithOutcome(*configDir, cmd.InOrStdin(), cmd.OutOrStdout())
+			if err != nil {
+				return err
+			}
+			if !outcome.StartKeyMigration {
+				return nil
+			}
+			// The post-quantum key was chosen: it exists and the config points
+			// at it. Roll it out now. A failure here loses nothing — the
+			// previous key still works everywhere — and `fleet key migrate`
+			// picks the rollout up again.
+			fmt.Fprintln(cmd.OutOrStdout())
+			app, err := openApp(*configDir)
+			if err != nil {
+				return fmt.Errorf("the new key is in place but the key rotation could not start (run 'fleet key migrate' to start it): %w", err)
+			}
+			defer app.Close()
+			if _, err := app.MigrateToPostQuantumKey(cmd.OutOrStdout()); err != nil {
+				return fmt.Errorf("the key rotation did not finish (run 'fleet key migrate' to continue it): %w", err)
+			}
+			return nil
 		},
 	}
 }

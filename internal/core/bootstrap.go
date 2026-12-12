@@ -161,7 +161,7 @@ func (a *App) BootstrapServer(name string, opts BootstrapOptions) (BootstrapResu
 
 	authorizedKeys := []byte(nil)
 	if server.Mode == transport.ModeDirect {
-		authorizedKeys, err = os.ReadFile(filepath.Join(a.ConfigDir, "keys", a.Config.Crypto.PrimaryKey+".pub"))
+		authorizedKeys, err = a.controllerAuthorizedKeys()
 		if err != nil {
 			return BootstrapResult{}, fmt.Errorf("read controller public key: %w", err)
 		}

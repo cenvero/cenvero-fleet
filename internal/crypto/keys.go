@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -20,13 +21,99 @@ import (
 type Algorithm string
 
 const (
-	AlgorithmEd25519 Algorithm = "ed25519"
-	AlgorithmRSA4096 Algorithm = "rsa-4096"
-	AlgorithmBoth    Algorithm = "both"
+	// AlgorithmMLDSA44Ed25519 is the hybrid post-quantum signature key OpenSSH
+	// calls ssh-mldsa44-ed25519: an ML-DSA-44 key and an Ed25519 key, both of
+	// which must verify. It is the default for new installs.
+	AlgorithmMLDSA44Ed25519 Algorithm = "mldsa44-ed25519"
+	AlgorithmEd25519        Algorithm = "ed25519"
+	AlgorithmRSA4096        Algorithm = "rsa-4096"
+	AlgorithmBoth           Algorithm = "both"
+)
+
+// DefaultAlgorithm is the key algorithm a new install gets when none is chosen.
+const DefaultAlgorithm = AlgorithmMLDSA44Ed25519
+
+// Private-key file names under <configDir>/keys. The public half is the same
+// name with ".pub" appended.
+const (
+	KeyFileMLDSA44Ed25519 = "id_mldsa44_ed25519"
+	KeyFileEd25519        = "id_ed25519"
+	KeyFileRSA4096        = "id_rsa4096"
+)
+
+// KeyFileNames lists every controller private-key file name this package can
+// generate, newest algorithm first.
+func KeyFileNames() []string {
+	return []string{KeyFileMLDSA44Ed25519, KeyFileEd25519, KeyFileRSA4096}
+}
+
+// PostQuantum reports whether the controller key of this algorithm has a
+// post-quantum signature.
+func (a Algorithm) PostQuantum() bool { return a == AlgorithmMLDSA44Ed25519 }
+
+// Legacy reports whether the algorithm is kept only for old peers and needs
+// an explicit acknowledgement before it is used for a new key.
+func (a Algorithm) Legacy() bool { return a == AlgorithmRSA4096 || a == AlgorithmBoth }
+
+// PrimaryKeyFile is the private-key file the controller authenticates to
+// direct-mode agents with.
+func (a Algorithm) PrimaryKeyFile() string {
+	switch a {
+	case AlgorithmMLDSA44Ed25519:
+		return KeyFileMLDSA44Ed25519
+	case AlgorithmRSA4096:
+		return KeyFileRSA4096
+	default:
+		return KeyFileEd25519
+	}
+}
+
+// HostKeyFile is the private-key file the controller presents as its SSH host
+// key to reverse-mode agents. Host keys stay classical: every agent pins the
+// controller host key and accepts only Ed25519 or RSA for it, so the
+// post-quantum algorithm keeps an Ed25519 key for this one role.
+func (a Algorithm) HostKeyFile() string {
+	if a == AlgorithmRSA4096 {
+		return KeyFileRSA4096
+	}
+	return KeyFileEd25519
+}
+
+// KeyFiles lists the private-key files GenerateKeySet writes for the algorithm.
+func (a Algorithm) KeyFiles() []string {
+	switch a {
+	case AlgorithmMLDSA44Ed25519:
+		return []string{KeyFileMLDSA44Ed25519, KeyFileEd25519}
+	case AlgorithmRSA4096:
+		return []string{KeyFileRSA4096}
+	case AlgorithmBoth:
+		return []string{KeyFileEd25519, KeyFileRSA4096}
+	default:
+		return []string{KeyFileEd25519}
+	}
+}
+
+// PostQuantumSignaturesAvailable reports whether this binary can create and
+// verify ssh-mldsa44-ed25519 keys. golang.org/x/crypto/ssh implements them
+// only when built with Go 1.27 or newer and outside FIPS 140 mode; elsewhere
+// every such operation fails, so callers must not offer or advertise them.
+func PostQuantumSignaturesAvailable() bool {
+	pqOnce.Do(func() {
+		_, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
+		pqAvailable = err == nil
+	})
+	return pqAvailable
+}
+
+var (
+	pqOnce      sync.Once
+	pqAvailable bool
 )
 
 func ParseAlgorithm(v string) (Algorithm, error) {
 	switch v {
+	case string(AlgorithmMLDSA44Ed25519):
+		return AlgorithmMLDSA44Ed25519, nil
 	case string(AlgorithmEd25519):
 		return AlgorithmEd25519, nil
 	case string(AlgorithmRSA4096):
@@ -77,24 +164,45 @@ func GenerateKeySet(dir string, algorithm Algorithm, passphrase []byte) error {
 		return fmt.Errorf("create key directory: %w", err)
 	}
 
-	if algorithm == AlgorithmEd25519 || algorithm == AlgorithmBoth {
-		if err := generateEd25519(dir, passphrase); err != nil {
-			return err
-		}
-	}
-	if algorithm == AlgorithmRSA4096 || algorithm == AlgorithmBoth {
-		if err := generateRSA4096(dir, passphrase); err != nil {
+	for _, name := range algorithm.KeyFiles() {
+		if err := GenerateKeyFile(dir, name, passphrase); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func Fingerprints(dir string) (map[string]string, error) {
-	files := map[string]string{
-		"ed25519": filepath.Join(dir, "id_ed25519.pub"),
-		"rsa4096": filepath.Join(dir, "id_rsa4096.pub"),
+// GenerateKeyFile generates one key pair, chosen by its file name (one of
+// KeyFileNames), into dir. Like GenerateKeySet it never overwrites: an
+// existing file of that name is an error (os.IsExist).
+func GenerateKeyFile(dir, name string, passphrase []byte) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create key directory: %w", err)
 	}
+	switch name {
+	case KeyFileMLDSA44Ed25519:
+		return generateMLDSA44Ed25519(dir, passphrase)
+	case KeyFileEd25519:
+		return generateEd25519(dir, passphrase)
+	case KeyFileRSA4096:
+		return generateRSA4096(dir, passphrase)
+	default:
+		return fmt.Errorf("unknown controller key file %q", name)
+	}
+}
+
+// publicKeyFiles maps the label Fingerprints and ExportPublicKeys report a key
+// under to its public-key file name.
+func publicKeyFiles(dir string) map[string]string {
+	return map[string]string{
+		"mldsa44-ed25519": filepath.Join(dir, KeyFileMLDSA44Ed25519+".pub"),
+		"ed25519":         filepath.Join(dir, KeyFileEd25519+".pub"),
+		"rsa4096":         filepath.Join(dir, KeyFileRSA4096+".pub"),
+	}
+}
+
+func Fingerprints(dir string) (map[string]string, error) {
+	files := publicKeyFiles(dir)
 
 	out := make(map[string]string)
 	for key, path := range files {
@@ -115,10 +223,7 @@ func Fingerprints(dir string) (map[string]string, error) {
 }
 
 func ExportPublicKeys(dir string) (map[string]string, error) {
-	files := map[string]string{
-		"ed25519": filepath.Join(dir, "id_ed25519.pub"),
-		"rsa4096": filepath.Join(dir, "id_rsa4096.pub"),
-	}
+	files := publicKeyFiles(dir)
 
 	out := make(map[string]string)
 	for key, path := range files {
@@ -132,6 +237,36 @@ func ExportPublicKeys(dir string) (map[string]string, error) {
 		out[key] = string(bytes.TrimSpace(data))
 	}
 	return out, nil
+}
+
+// generateMLDSA44Ed25519 writes the hybrid post-quantum key pair in the
+// OpenSSH private-key format, the only format defined for it. A passphrase
+// encrypts it exactly as it does the Ed25519 key (bcrypt KDF + AES-CTR).
+func generateMLDSA44Ed25519(dir string, passphrase []byte) error {
+	priv, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
+	if err != nil {
+		return fmt.Errorf("generate mldsa44-ed25519 key (needs a build with Go 1.27 or newer, outside FIPS 140 mode): %w", err)
+	}
+	var block *pem.Block
+	if len(passphrase) > 0 {
+		block, err = ssh.MarshalPrivateKeyWithPassphrase(priv, "", passphrase)
+	} else {
+		block, err = ssh.MarshalPrivateKey(priv, "")
+	}
+	if err != nil {
+		return fmt.Errorf("marshal mldsa44-ed25519 private key: %w", err)
+	}
+	pub, err := ssh.NewPublicKey(priv.Public())
+	if err != nil {
+		return fmt.Errorf("create mldsa44-ed25519 public key: %w", err)
+	}
+	if err := writeNewKeyFile(filepath.Join(dir, KeyFileMLDSA44Ed25519), pem.EncodeToMemory(block), 0o600); err != nil {
+		return fmt.Errorf("write mldsa44-ed25519 private key: %w", err)
+	}
+	if err := writeNewKeyFile(filepath.Join(dir, KeyFileMLDSA44Ed25519+".pub"), ssh.MarshalAuthorizedKey(pub), 0o644); err != nil { // #nosec G306 -- public key is intentionally world-readable
+		return fmt.Errorf("write mldsa44-ed25519 public key: %w", err)
+	}
+	return nil
 }
 
 func generateEd25519(dir string, passphrase []byte) error {
@@ -161,9 +296,8 @@ func generateEd25519(dir string, passphrase []byte) error {
 	return nil
 }
 
-// NOTE: ed25519 is the default and recommended key algorithm (see
-// generateEd25519); RSA-4096 is offered only for interoperability with older
-// systems. New deployments should prefer ed25519.
+// NOTE: RSA-4096 is a legacy algorithm, offered only for interoperability with
+// older systems. New deployments get mldsa44-ed25519 (see DefaultAlgorithm).
 func generateRSA4096(dir string, passphrase []byte) error {
 	priv, err := rsa.GenerateKey(rand.Reader, 4096)
 	if err != nil {

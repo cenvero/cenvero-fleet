@@ -398,6 +398,7 @@ func TestIsDestructiveCommand(t *testing.T) {
 		{"file", "list", []string{"web-01"}, false},
 		// key: any mutating sub destructive, read subs exempt
 		{"key", "rotate", nil, true},
+		{"key", "migrate", nil, true},
 		{"key", "regenerate", nil, true},
 		{"key", "fingerprint", nil, false},
 		{"key", "list", nil, false},

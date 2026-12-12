@@ -390,7 +390,7 @@ var commandMutationClassifications = map[string]bool{
 	"config backup": true, "config restore": true, "config export": false,
 	"config import": true, "config agent-port": true,
 	"template list": false, "template apply": true,
-	"key rotate": true, "key fingerprint": false, "key export-pub": false, "key audit": false,
+	"key rotate": true, "key migrate": true, "key fingerprint": false, "key export-pub": false, "key audit": false,
 	"update check": false, "update apply": true, "update rollback": true, "update channel": true,
 	"sync-agent": true, "sync-agent auto": true, "backup": true, "recover": true, "adjust-init": true,
 	"self-uninstall": true, "report": false, "version": false,

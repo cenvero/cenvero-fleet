@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	fleetcrypto "github.com/cenvero/fleet/internal/crypto"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/internal/version"
 	"github.com/cenvero/fleet/pkg/proto"
@@ -46,6 +47,11 @@ func DetectCapabilities() []string {
 		// shell.exec honours ExecPayload.Env (e.g. --secret values reach the
 		// whole command via the process environment, not the command line).
 		proto.CapabilityExecEnv,
+	}
+	// The controller may add its hybrid post-quantum key to this agent's
+	// authorized keys only when this build can actually read that key type.
+	if fleetcrypto.PostQuantumSignaturesAvailable() {
+		caps = append(caps, proto.CapabilityAuthMLDSA44Ed25519)
 	}
 	caps = append(caps, fileCapabilities()...)
 	switch runtime.GOOS {

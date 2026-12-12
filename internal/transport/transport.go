@@ -108,9 +108,13 @@ type Session struct {
 	RemoteAddr         net.Addr
 	HostKeyFingerprint string
 	HostKeyOutcome     string // what DialContext did with the host key: "known", "pinned" or "replaced"
-	Client             *ssh.Client
-	Channel            ssh.Channel
-	Closer             io.Closer
+	// KeyExchange is the key-exchange algorithm this session's SSH handshake
+	// negotiated ("" when unknown). IsPostQuantumKEX says whether it is the
+	// post-quantum hybrid; a classical value means the peer predates it.
+	KeyExchange string
+	Client      *ssh.Client
+	Channel     ssh.Channel
+	Closer      io.Closer
 	// childOfClient marks a session that borrows a parent's *ssh.Client (created
 	// via OpenChannelSession for parallel transfers). Its Close() must release
 	// only its own channel — closing the shared client would kill every sibling
@@ -123,13 +127,17 @@ type Session struct {
 }
 
 type Connector struct {
-	Mode               Mode
-	Username           string
-	PrivateKeyPath     string
-	KnownHostsPath     string
-	AcceptNewHostKey   bool
-	PrivateKeyPassphr  []byte
-	NetworkDialContext func(context.Context, string, string) (net.Conn, error)
+	Mode           Mode
+	Username       string
+	PrivateKeyPath string
+	// ExtraPrivateKeyPaths are further keys offered, in order, in the same SSH
+	// handshake when the agent does not accept PrivateKeyPath: the previous
+	// controller key while a fleet is being moved to a new key algorithm.
+	ExtraPrivateKeyPaths []string
+	KnownHostsPath       string
+	AcceptNewHostKey     bool
+	PrivateKeyPassphr    []byte
+	NetworkDialContext   func(context.Context, string, string) (net.Conn, error)
 
 	// ExpectedHostKeyFingerprint, when set, is the SHA256 fingerprint the
 	// operator verified out of band: a new or replacement pin is written only

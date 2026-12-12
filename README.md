@@ -90,7 +90,7 @@ The `install` entrypoint dispatches to the correct hosted installer for the dete
 
 ## Build From Source
 
-The repository currently targets **Go 1.26**.
+The repository currently targets **Go 1.27**.
 
 ```bash
 make test
@@ -150,7 +150,7 @@ fleet server remove web-01
 Start an agent that accepts the controller public key:
 
 ```bash
-./fleet-agent serve --authorized-keys ~/.cenvero-fleet/keys/id_ed25519.pub
+./fleet-agent serve --authorized-keys ~/.cenvero-fleet/keys/id_mldsa44_ed25519.pub
 ```
 
 Add it to the fleet:
@@ -248,6 +248,7 @@ Configuration, templates, and keys:
 - `fleet template apply <server> <template>`
 - `fleet key fingerprint`
 - `fleet key rotate`
+- `fleet key migrate [--yes] [--retire-old-key]`
 - `fleet key audit`
 - `fleet key export-pub`
 
@@ -348,6 +349,8 @@ By default the controller stores its working state under `~/.cenvero-fleet`, wit
 ├── config.toml
 ├── instance.id
 ├── keys/
+│   ├── id_mldsa44_ed25519
+│   ├── id_mldsa44_ed25519.pub
 │   ├── id_ed25519
 │   ├── id_ed25519.pub
 │   ├── known_hosts

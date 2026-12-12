@@ -180,7 +180,7 @@ func (a *App) AutoInstallAgentContext(ctx context.Context, serverName, loginUser
 		sudo = "sudo "
 	}
 
-	pubKeyData, err := os.ReadFile(filepath.Join(a.ConfigDir, "keys", a.Config.Crypto.PrimaryKey+".pub"))
+	pubKeyData, err := a.controllerAuthorizedKeys()
 	if err != nil {
 		return fmt.Errorf("read controller public key: %w", err)
 	}

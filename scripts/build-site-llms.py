@@ -67,7 +67,7 @@ This file collects everything published on <https://fleet.cenvero.org/> in one M
   - Linux or macOS install script: `curl -fsSL https://fleet.cenvero.org/install | sh`
   - Windows Package Manager: `winget install --id Cenvero.Fleet --exact --source winget` (a new release reaches the catalog after Microsoft's review, which can take a few days)
   - Windows, in PowerShell 5.1 or later (no administrator rights needed; installs to `%USERPROFILE%\\.local\\bin` and adds it to the user PATH): `irm https://fleet.cenvero.org/install.ps1 | iex`
-  - From source (Go 1.26): `git clone https://github.com/cenvero/fleet && cd fleet && make build`
+  - From source (Go 1.27): `git clone https://github.com/cenvero/fleet && cd fleet && make build`
 - **First steps:** `fleet init`, then `fleet server add web-01 192.0.2.10 --login-user root`, then `fleet exec web-01 uptime` or `fleet dashboard`.
 - **Upgrade:** `fleet update apply` (self-managed installs), `brew upgrade cenvero-fleet` (Homebrew) or `winget upgrade --id Cenvero.Fleet --exact --source winget` (WinGet). Agents then follow the controller automatically within the hour (automatic agent sync, on by default; `fleet sync-agent` does it at once).
 - **Links:** source https://github.com/cenvero/fleet · releases https://github.com/cenvero/fleet/releases · changelog https://github.com/cenvero/fleet/blob/main/CHANGELOG.md · security policy https://github.com/cenvero/fleet/security/policy (private reports to security@cenvero.org)

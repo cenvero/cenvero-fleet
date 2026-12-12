@@ -68,6 +68,15 @@ const secretKeySourceFile = "secret.keysource"
 // is the configured PrimaryKey default (see DefaultConfig). The configured
 // Config.Crypto.PrimaryKey (when a config is present in the dir) is moved to the
 // front of this list — see controllerKeyOrder.
+//
+// The post-quantum controller key (id_mldsa44_ed25519) is deliberately not a
+// source. A controller that has it also keeps one of the keys below (as its
+// reverse-mode host key, and as the previous key after a migration), and the
+// secret key goes on coming from that file: moving a controller to the
+// post-quantum key therefore changes neither the pinned source nor the derived
+// key, and no secret needs re-sealing. The configured PrimaryKey is still
+// tried first, finds no usable material in a post-quantum key, and falls
+// through to these.
 var controllerPrimaryKeyNames = []string{"id_ed25519", "id_rsa4096"}
 
 // controllerKeyOrder returns the controller key file names to try, in priority

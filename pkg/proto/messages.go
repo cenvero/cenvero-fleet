@@ -364,6 +364,14 @@ type ControllerKnownHostsResult struct {
 	Fingerprints []string `json:"fingerprints,omitempty"`
 }
 
+// CapabilityAuthMLDSA44Ed25519 is advertised by agents that can parse and
+// verify the hybrid post-quantum controller key type ssh-mldsa44-ed25519. An
+// agent without it cannot read such a line in its authorized keys: it refuses
+// an auth.update_keys call that adds one, and once one is in the file it
+// refuses every later auth.update_keys call. So a controller must never give
+// that key to an agent that does not advertise this.
+const CapabilityAuthMLDSA44Ed25519 = "auth.key.mldsa44-ed25519"
+
 // CapabilityExecEnv is advertised by agents that apply ExecPayload.Env to the
 // environment of the process running the command.
 const CapabilityExecEnv = "exec.env"
