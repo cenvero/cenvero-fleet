@@ -432,7 +432,7 @@ func TestExecNilGuards(t *testing.T) {
 // Sanity: every supported backend produces non-empty enable/disable commands.
 func TestEnableDisableCommandsNonEmpty(t *testing.T) {
 	for _, b := range SortedBackends() {
-		if strings.TrimSpace(enableCommand(b)) == "" {
+		if strings.TrimSpace(enableCommand(b, firewallGuardState{backend: b}, "fleet-fw-safe-1-2-3")) == "" {
 			t.Errorf("enableCommand(%s) empty", b)
 		}
 		if strings.TrimSpace(disableCommand(b)) == "" {

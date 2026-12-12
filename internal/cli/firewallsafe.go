@@ -125,14 +125,34 @@ func newFirewallSafeAllowCommand(configDir *string) *cobra.Command {
 			if backend == core.FirewallBackendUnknown {
 				return fmt.Errorf("no supported firewall backend (nft/iptables/firewalld/ufw) detected on %q", args[0])
 			}
+			target := fmt.Sprintf("%s/%s", args[0], spec)
+			details := fmt.Sprintf("fw allow backend=%s", backend)
+			// Audit the attempt before the server is touched: a failed or
+			// lost reply may still have opened the port.
+			if err := app.AuditLog.Append(logs.AuditEntry{
+				Action:   "port.open.attempt",
+				Target:   target,
+				Operator: app.Operator(),
+				Details:  details,
+			}); err != nil {
+				return fmt.Errorf("not opening the port without an audit record: %w", err)
+			}
 			if _, err := engine.AllowPort(backend, spec); err != nil {
+				if auditErr := app.AuditLog.Append(logs.AuditEntry{
+					Action:   "port.open.failed",
+					Target:   target,
+					Operator: app.Operator(),
+					Details:  fmt.Sprintf("%s error=%q (the port may be open anyway)", details, err.Error()),
+				}); auditErr != nil {
+					return fmt.Errorf("%w (and the failure could not be audit-logged: %v)", err, auditErr)
+				}
 				return err
 			}
 			if err := app.AuditLog.Append(logs.AuditEntry{
 				Action:   "port.open",
-				Target:   fmt.Sprintf("%s/%s", args[0], spec),
+				Target:   target,
 				Operator: app.Operator(),
-				Details:  fmt.Sprintf("fw allow backend=%s", backend),
+				Details:  details,
 			}); err != nil {
 				return err
 			}
@@ -154,16 +174,21 @@ func newFirewallSafeEnableCommand(configDir *string) *cobra.Command {
 			"unless the agent stays reachable: in direct mode the agent's port must already be allowed\n" +
 			"(the refusal names `fleet fw allow <server> <port>/tcp`); in reverse mode established/related\n" +
 			"and outgoing traffic must be kept. For nft and iptables, established/related and loopback\n" +
-			"traffic are accepted before the drop policy.\n\n" +
-			"Before applying, a self-revert timer is armed. After --undo-after seconds it restores the\n" +
-			"previous firewall state unless you cancel it; nothing cancels it automatically. The output\n" +
-			"prints the exact cancel command.\n\n" +
+			"traffic are accepted before the drop policy. With iptables, ip6tables gets the same (plus\n" +
+			"ICMPv6) and a drop policy too when it works; otherwise the output warns that IPv6 is not filtered.\n\n" +
+			"Before applying, a self-revert timer is armed. After --undo-after seconds (at least 30) it\n" +
+			"restores the previous firewall state unless you cancel it; nothing cancels it automatically.\n" +
+			"The output prints the exact cancel command.\n\n" +
 			"--safe is required as an explicit acknowledgement. --force-i-have-console skips the\n" +
 			"refusals; only a person with out-of-band console access should pass it.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !safe {
 				return fmt.Errorf("refusing to enable the firewall without --safe (this is a guarded, agent-safe operation)")
+			}
+			if undoAfter > 0 && undoAfter < core.MinUndoDelaySecs {
+				return fmt.Errorf("--undo-after %d is too short: the self-revert must not fire before the enable has finished, so it must be at least %d seconds",
+					undoAfter, core.MinUndoDelaySecs)
 			}
 			app, engine, err := newFirewallSafeEngine(*configDir, args[0])
 			if err != nil {
@@ -178,6 +203,22 @@ func newFirewallSafeEnableCommand(configDir *string) *cobra.Command {
 			if backend == core.FirewallBackendUnknown {
 				return fmt.Errorf("no supported firewall backend (nft/iptables/firewalld/ufw) detected on %q", args[0])
 			}
+			// Audit the attempt before the server is touched: a failed or
+			// lost reply may still have allowed a port, armed the timer or
+			// enabled the firewall.
+			mode := transport.ModeDirect
+			if engine.Mode == transport.ModeReverse {
+				mode = transport.ModeReverse
+			}
+			if err := app.AuditLog.Append(logs.AuditEntry{
+				Action:   "firewall.enable.attempt",
+				Target:   args[0],
+				Operator: app.Operator(),
+				Details: fmt.Sprintf("fw --safe backend=%s mode=%s undo_after=%d force_i_have_console=%t",
+					backend, mode, undoAfter, forceConsole),
+			}); err != nil {
+				return fmt.Errorf("not enabling the firewall without an audit record: %w", err)
+			}
 			result, err := engine.EnableSafe(backend, forceConsole, undoAfter)
 			if err != nil {
 				// The enable step itself failed (or the connection dropped
@@ -190,12 +231,26 @@ func newFirewallSafeEnableCommand(configDir *string) *cobra.Command {
 					if result.CancelCmd != "" {
 						fmt.Fprintf(cmd.ErrOrStderr(), "  cancel: fleet exec %s '%s'\n", args[0], result.CancelCmd)
 					}
+				} else {
+					writeUnconfirmedRevertNote(cmd.ErrOrStderr(), args[0], result)
 				}
 				var refusal *core.AgentLockoutError
 				if errors.As(err, &refusal) {
+					// Refused before the firewall changed; the refusal
+					// entry is this attempt's outcome.
 					if auditErr := app.AuditLockoutRefusal(refusal); auditErr != nil {
 						return fmt.Errorf("%w (and the refusal could not be audit-logged: %v)", err, auditErr)
 					}
+					return err
+				}
+				if auditErr := app.AuditLog.Append(logs.AuditEntry{
+					Action:   "firewall.enable.failed",
+					Target:   args[0],
+					Operator: app.Operator(),
+					Details: fmt.Sprintf("fw --safe backend=%s mode=%s undo_scheduled=%t revert=%s overrode=%d error=%q",
+						result.Backend, result.Mode, result.UndoScheduled, result.RevertID, len(result.Overrode), err.Error()),
+				}); auditErr != nil {
+					return fmt.Errorf("%w (and the failure could not be audit-logged: %v)", err, auditErr)
 				}
 				return err
 			}
@@ -206,8 +261,12 @@ func newFirewallSafeEnableCommand(configDir *string) *cobra.Command {
 			}
 			if !result.UndoScheduled {
 				fmt.Fprintf(cmd.ErrOrStderr(),
-					"WARNING: no self-revert timer is armed (%s). If you lose the agent, you must recover via console.\n",
+					"WARNING: no self-revert timer is confirmed armed (%s). If you lose the agent, you must recover via console.\n",
 					result.UndoScheduleErr)
+				writeUnconfirmedRevertNote(cmd.ErrOrStderr(), args[0], result)
+			}
+			if result.IPv6Unfiltered != "" {
+				fmt.Fprintf(cmd.ErrOrStderr(), "WARNING: IPv6 traffic is not filtered on %s (%s).\n", args[0], result.IPv6Unfiltered)
 			}
 			if asJSON {
 				if err := writeJSON(cmd, result); err != nil {
@@ -227,9 +286,23 @@ func newFirewallSafeEnableCommand(configDir *string) *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&safe, "safe", false, "required acknowledgement that this is a guarded, agent-safe enable")
 	addForceConsoleFlag(cmd, &forceConsole)
-	cmd.Flags().IntVar(&undoAfter, "undo-after", 60, "seconds before the self-revert timer restores the previous firewall state unless cancelled")
+	cmd.Flags().IntVar(&undoAfter, "undo-after", 60, fmt.Sprintf("seconds before the self-revert timer restores the previous firewall state unless cancelled (at least %d)", core.MinUndoDelaySecs))
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print the result as JSON instead of the summary")
 	return cmd
+}
+
+// writeUnconfirmedRevertNote tells the operator about a self-revert timer the
+// host did not confirm but may have armed (the reply was lost or cut short),
+// and how to cancel it, since it would still run the undo.
+func writeUnconfirmedRevertNote(w io.Writer, server string, r core.EnableSafeResult) {
+	if r.UndoScheduled || r.RevertID == "" {
+		return
+	}
+	fmt.Fprintf(w, "Note: the host may still have armed the self-revert timer %s: if so, in %ds it restores %s's previous firewall state unless you cancel it.\n",
+		r.RevertID, r.UndoDelaySecs, server)
+	if r.CancelCmd != "" {
+		fmt.Fprintf(w, "  cancel: fleet exec %s '%s'\n", server, r.CancelCmd)
+	}
 }
 
 // writeEnableSafeSummary prints the human summary of `fw enable --safe`. It

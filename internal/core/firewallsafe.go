@@ -197,8 +197,14 @@ func (e *FirewallEngine) Status() (FirewallStatusReport, error) {
 	}
 	rules, _, _ := strings.Cut(dump, guardMarker+"peers")
 	report.Raw = strings.TrimSpace(rules)
-	report.Active = backendActive(backend, dump)
-	report.DefaultDrop = backendDefaultDrop(backend, dump)
+	// For iptables, from the iptables listing alone: the ip6tables section
+	// after it must not make an open IPv4 host read as default-drop.
+	state := dump
+	if backend == FirewallBackendIptables {
+		state, _, _ = strings.Cut(dump, guardMarker+"ip6tables")
+	}
+	report.Active = backendActive(backend, state)
+	report.DefaultDrop = backendDefaultDrop(backend, state)
 	st := parseGuardState(backend, dump, nil, e.AgentPort)
 	report.AgentPortAllowed = st.readErr == "" && st.agentAllowed && st.agentDenied == ""
 	return report, nil
@@ -238,7 +244,10 @@ func (e *FirewallEngine) dumpRuleset(backend FirewallBackend) (string, error) {
 	case FirewallBackendNftables:
 		cmd = "nft list ruleset 2>&1 || true"
 	case FirewallBackendIptables:
-		cmd = "iptables -S 2>&1 || true"
+		// ip6tables in its own section: enable sets the IPv6 INPUT policy
+		// too, so the gate and the undo need both families.
+		cmd = "iptables -S 2>&1 || true; echo '" + guardMarker + "ip6tables'; " +
+			"if command -v ip6tables >/dev/null 2>&1; then ip6tables -S 2>&1 || true; else echo 'ip6tables: command not found'; fi"
 	default:
 		return "", nil
 	}
@@ -264,7 +273,14 @@ const (
 	RevertMethodSystemd = "systemd-run"
 	RevertMethodSetsid  = "setsid"
 	revertArmedPrefix   = "fleet-fw-safe-revert:armed:"
+	revertIDPrefix      = "fleet-fw-safe-revert-"
 )
+
+// MinUndoDelaySecs is the shortest --undo-after accepted. The timer is armed
+// in one round trip and the enable is sent in the next, so a shorter delay can
+// fire the undo before, or in the middle of, the enable, leaving the firewall
+// on with nothing left to revert it.
+const MinUndoDelaySecs = 30
 
 // EnableSafeResult reports the outcome of a guarded `enable --safe`.
 type EnableSafeResult struct {
@@ -285,13 +301,18 @@ type EnableSafeResult struct {
 	// RevertMethod is how the host armed the self-revert: "systemd-run" or
 	// "setsid". RevertID names the timer: the systemd unit, or the setsid job's
 	// $0. CancelCmd, run on the server, cancels it. Nothing cancels it
-	// automatically.
+	// automatically. When arming was sent but not confirmed (UndoScheduled is
+	// false), RevertID and CancelCmd are still set: the host may have armed
+	// the timer anyway, and CancelCmd tries both paths.
 	RevertMethod string `json:"revert_method,omitempty"`
 	RevertID     string `json:"revert_id,omitempty"`
 	CancelCmd    string `json:"cancel_cmd,omitempty"`
 	// RevertUnit is the systemd unit of the timer, set only on the systemd-run
 	// path (the setsid path has no unit).
 	RevertUnit string `json:"revert_unit,omitempty"`
+	// IPv6Unfiltered, for iptables, says why enable left IPv6 alone (no
+	// usable ip6tables); empty when it set the IPv6 policy too.
+	IPv6Unfiltered string `json:"ipv6_unfiltered,omitempty"`
 	// Overrode lists the refusals --force-i-have-console skipped.
 	Overrode []string `json:"overrode,omitempty"`
 }
@@ -333,15 +354,29 @@ func (e *FirewallEngine) EnableSafe(backend FirewallBackend, forceIHaveConsole b
 	if undoDelaySecs <= 0 {
 		undoDelaySecs = 60
 	}
+	if undoDelaySecs < MinUndoDelaySecs {
+		return EnableSafeResult{}, fmt.Errorf("--undo-after %d is too short: the self-revert must not fire before the enable has finished, "+
+			"so it must be at least %d seconds", undoDelaySecs, MinUndoDelaySecs)
+	}
 	result := EnableSafeResult{Backend: backend, Mode: e.mode(), UndoDelaySecs: undoDelaySecs}
 	if !reverse {
 		result.AgentPort = e.AgentPort
 	}
+	// The revert id names this run's timer, and the tag marks the rules this
+	// run inserts, so its undo deletes exactly those.
+	revertID := selfRevertUnitName()
+	tag := safeRunTag(revertID)
 
 	// 1) Read the state before changing anything.
 	dump, derr := e.dumpRuleset(backend)
 	state := parseGuardState(backend, dump, derr, e.AgentPort)
 	result.AgentPortConfirmed = !reverse && state.readErr == "" && state.agentAllowed && state.agentDenied == ""
+	if backend == FirewallBackendIptables && state.ip6Policy == "" {
+		result.IPv6Unfiltered = state.ip6Note
+		if state.readErr != "" {
+			result.IPv6Unfiltered = "fleet could not read the firewall state"
+		}
+	}
 
 	// 2) The gate.
 	if refusal := enableLockout(e.link(), state, FixFwAllowCommand(e.Server, e.AgentPort)); refusal != nil {
@@ -366,9 +401,9 @@ func (e *FirewallEngine) EnableSafe(backend FirewallBackend, forceIHaveConsole b
 
 	// 4) Arm the self-revert BEFORE applying, so even an apply that cuts us off
 	//    rolls back on its own.
-	undoCmd := undoCommand(backend, state)
+	undoCmd := undoCommand(backend, state, tag)
 	result.UndoCmd = undoCmd
-	scheduleCmd, revertID, armErr := scheduleSelfRevertCommand(undoCmd, undoDelaySecs)
+	scheduleCmd, armErr := armSelfRevertCommand(undoCmd, undoDelaySecs, revertID)
 	if armErr == nil {
 		out, err := e.run(scheduleCmd)
 		method := revertMethodFrom(out)
@@ -386,11 +421,21 @@ func (e *FirewallEngine) EnableSafe(backend FirewallBackend, forceIHaveConsole b
 				result.RevertUnit = revertID
 			}
 		}
+		if armErr != nil {
+			// The host may have armed it all the same (the reply was lost, or
+			// cut before the confirmation): name it, so it can be cancelled.
+			result.RevertID = revertID
+			result.CancelCmd = cancelRevertCommand("", revertID)
+		}
 	}
 	if armErr != nil {
 		result.UndoScheduleErr = armErr.Error()
-		refusal := lockout("enable the firewall", fmt.Sprintf("the auto-revert (dead-man) timer could not be armed (%v), and a default-deny "+
-			"firewall without a confirmed self-revert risks a permanent lockout", armErr), "")
+		reason := fmt.Sprintf("the auto-revert (dead-man) timer could not be armed (%v), and a default-deny "+
+			"firewall without a confirmed self-revert risks a permanent lockout", armErr)
+		if result.RevertID != "" {
+			reason += fmt.Sprintf(" (the host may still have armed it as %s; cancel it with `%s`)", result.RevertID, result.CancelCmd)
+		}
+		refusal := lockout("enable the firewall", reason, "")
 		if err := e.overrideOrRefuse(forceIHaveConsole, refusal, &result); err != nil {
 			return result, err
 		}
@@ -398,7 +443,7 @@ func (e *FirewallEngine) EnableSafe(backend FirewallBackend, forceIHaveConsole b
 
 	// 5) Apply. The dead-man is confirmed armed, or the operator explicitly
 	//    accepted the risk with --force-i-have-console.
-	enableCmd := enableCommand(backend)
+	enableCmd := enableCommand(backend, state, tag)
 	result.EnableCmd = enableCmd
 	if _, err := e.run(enableCmd); err != nil {
 		return result, fmt.Errorf("enable firewall failed: %w", err)
@@ -454,25 +499,66 @@ func (e *FirewallEngine) run(command string) (string, error) {
 const nftEnsureChain = "nft add table inet fleet 2>/dev/null; " +
 	"nft add chain inet fleet input '{ type filter hook input priority 0 ; }' 2>/dev/null; "
 
-// nftEnsureRule inserts a rule into the fleet input chain unless the chain
-// already lists `match`.
+// nftRulePresentAwk reads `nft list chain` output and exits 0 only when the
+// chain holds the rule `want` exactly (a trailing comment aside, so a rule an
+// earlier enable tagged counts) ahead of any rule that drops or rejects. A
+// rule that merely contains the text, such as one restricted to some source
+// address or interface, does not count, and neither does one an earlier drop
+// shadows.
+const nftRulePresentAwk = `{ r = $0; sub(/^[ \t]+/, "", r); sub(/[ \t]+$/, "", r); sub(/ comment "[^"]*"$/, "", r) } ` +
+	`r == want { found = 1; exit } ` +
+	`r ~ /^(drop|reject)$/ || r ~ /^(drop|reject) / || r ~ / (drop|reject)$/ || r ~ / (drop|reject) / { exit } ` +
+	`END { exit !found }`
+
+// nftEnsureRule inserts a rule at the top of the fleet input chain unless the
+// chain already holds exactly `match` (see nftRulePresentAwk).
 func nftEnsureRule(match, insert string) string {
-	return "{ nft list chain inet fleet input 2>/dev/null | grep -qF -- " + shellQuote(match) +
+	return "{ nft list chain inet fleet input 2>/dev/null | awk -v want=" + shellQuote(match) + " " + shellQuote(nftRulePresentAwk) +
 		" || nft insert rule inet fleet input " + insert + "; }"
 }
 
-// iptablesEnsure inserts the INPUT rule `match -j ACCEPT`, tagged so the undo
-// can remove exactly it, unless the rule (tagged or not) already exists.
-func iptablesEnsure(match string) string {
-	plain := match + " -j ACCEPT"
-	tagged := match + " -m comment --comment " + fleetSafeTag + " -j ACCEPT"
-	return "{ iptables -C INPUT " + plain + " 2>/dev/null || iptables -C INPUT " + tagged +
-		" 2>/dev/null || iptables -I INPUT 1 " + tagged + "; }"
+// fleetSafeTag starts the comment on every rule `enable --safe` inserts. Each
+// run adds its own suffix (safeRunTag), so its undo deletes only the rules
+// that run inserted. Rules from older fleet versions carry the bare tag.
+const fleetSafeTag = "fleet-fw-safe"
+
+// safeRunTag is the comment tag for the rules one enable run inserts, derived
+// from its revert id. It uses only [a-z0-9-], so iptables lists it unquoted.
+func safeRunTag(revertID string) string {
+	return fleetSafeTag + "-" + strings.TrimPrefix(revertID, revertIDPrefix)
 }
 
-// fleetSafeTag marks the rules `enable --safe` adds, so its undo can delete
-// exactly those.
-const fleetSafeTag = "fleet-fw-safe"
+// safeAccept is an accept rule enable makes sure of before the drop policy:
+// match is its iptables match, and listed is how `iptables -S` prints that
+// match (an ERE).
+type safeAccept struct{ match, listed string }
+
+var (
+	safeAcceptLoopback    = safeAccept{"-i lo", "-i lo"}
+	safeAcceptEstablished = safeAccept{"-m conntrack --ctstate ESTABLISHED,RELATED", "-m conntrack --ctstate (ESTABLISHED,RELATED|RELATED,ESTABLISHED)"}
+	// IPv6 neighbour discovery is ICMPv6 that is neither established nor
+	// related: without it a default-drop host loses IPv6 altogether.
+	safeAcceptICMPv6 = safeAccept{"-p ipv6-icmp", "-p (ipv6-icmp|icmpv6)"}
+)
+
+// safeAccepts lists the accepts enable makes sure of in bin's INPUT chain.
+func safeAccepts(bin string) []safeAccept {
+	if bin == "ip6tables" {
+		return []safeAccept{safeAcceptLoopback, safeAcceptEstablished, safeAcceptICMPv6}
+	}
+	return []safeAccept{safeAcceptLoopback, safeAcceptEstablished}
+}
+
+// iptablesEnsure inserts the accept at the top of bin's INPUT chain, tagged
+// with this run's tag, unless an equivalent accept is already there: untagged,
+// or tagged by any enable run, so a re-run adds no duplicates.
+func iptablesEnsure(bin string, a safeAccept, tag string) string {
+	anyTag := "^-A INPUT " + a.listed + " -m comment --comment \"?" + fleetSafeTag + "(-[0-9]+)*\"? -j ACCEPT$"
+	return "{ " + bin + " -C INPUT " + a.match + " -j ACCEPT 2>/dev/null || " +
+		bin + " -C INPUT " + a.match + " -m comment --comment " + fleetSafeTag + " -j ACCEPT 2>/dev/null || " +
+		bin + " --list-rules INPUT 2>/dev/null | grep -qE -- " + shellQuote(anyTag) + " || " +
+		bin + " -I INPUT 1 " + a.match + " -m comment --comment " + tag + " -j ACCEPT; }"
+}
 
 // allowPortCommand returns the backend-native, idempotent command to allow a
 // port/proto. None of them replaces the policy: in particular firewalld is not
@@ -495,9 +581,12 @@ func allowPortCommand(backend FirewallBackend, spec PortSpec) (string, error) {
 		return nftEnsureChain + nftEnsureRule(proto+" dport "+port+" accept",
 			shellQuote(proto)+" dport "+shellQuote(port)+" accept"), nil
 	case FirewallBackendIptables:
-		// Insert at the top of INPUT so the accept beats a later drop.
+		// Insert at the top of INPUT so the accept beats a later drop, in
+		// ip6tables too when it works: enable sets the IPv6 policy as well.
 		rule := "-p " + shellQuote(proto) + " --dport " + shellQuote(port) + " -j ACCEPT"
-		return "iptables -C INPUT " + rule + " 2>/dev/null || iptables -I INPUT 1 " + rule, nil
+		return "{ iptables -C INPUT " + rule + " 2>/dev/null || iptables -I INPUT 1 " + rule + "; } && " +
+			"if command -v ip6tables >/dev/null 2>&1 && ip6tables -S INPUT >/dev/null 2>&1; then " +
+			"ip6tables -C INPUT " + rule + " 2>/dev/null || ip6tables -I INPUT 1 " + rule + "; fi", nil
 	default:
 		return "", fmt.Errorf("unsupported firewall backend %q", backend)
 	}
@@ -506,9 +595,11 @@ func allowPortCommand(backend FirewallBackend, spec PortSpec) (string, error) {
 // enableCommand returns the backend-native command to enable a default-drop
 // policy. For nft and iptables it first accepts established/related traffic
 // (replies on connections the host opened, including a reverse agent's own)
-// and loopback, idempotently, and sets the drop policy only once both accepts
-// are in place. ufw and firewalld accept both in their stock rules.
-func enableCommand(backend FirewallBackend) string {
+// and loopback, idempotently, and sets the drop policy only once the accepts
+// are in place. The rules it inserts carry tag. For iptables it does the same
+// in ip6tables (plus ICMPv6) when the read found a working ip6tables. ufw and
+// firewalld accept both in their stock rules.
+func enableCommand(backend FirewallBackend, st firewallGuardState, tag string) string {
 	switch backend {
 	case FirewallBackendUFW:
 		// --force avoids the interactive y/n prompt.
@@ -519,19 +610,42 @@ func enableCommand(backend FirewallBackend) string {
 		// `nft chain ... { policy drop ; }` MODIFIES the existing chain's policy;
 		// re-adding it with `nft add chain ... { ... policy drop ; }` would fail
 		// "File exists".
-		tag := "comment '\"" + fleetSafeTag + "\"'"
+		comment := "comment '\"" + tag + "\"'"
 		return nftEnsureChain +
-			nftEnsureRule(`iif "lo" accept`, "iif lo accept "+tag) + " && " +
-			nftEnsureRule("ct state established,related accept", "ct state established,related accept "+tag) + " && " +
+			nftEnsureRule(`iif "lo" accept`, "iif lo accept "+comment) + " && " +
+			nftEnsureRule("ct state established,related accept", "ct state established,related accept "+comment) + " && " +
 			"nft chain inet fleet input '{ policy drop ; }'"
 	case FirewallBackendIptables:
-		return iptablesEnsure("-i lo") + " && " +
-			iptablesEnsure("-m conntrack --ctstate ESTABLISHED,RELATED") + " && " +
-			"iptables -P INPUT DROP"
+		// Every accept first, in both families, then the drop policies, so
+		// no family drops before its accepts are in place.
+		bins := []string{"iptables"}
+		if st.ip6Policy != "" {
+			bins = append(bins, "ip6tables")
+		}
+		var steps []string
+		for _, bin := range bins {
+			for _, a := range safeAccepts(bin) {
+				steps = append(steps, iptablesEnsure(bin, a, tag))
+			}
+		}
+		for _, bin := range bins {
+			steps = append(steps, bin+" -P INPUT DROP")
+		}
+		return strings.Join(steps, " && ")
 	default:
 		return "true"
 	}
 }
+
+// iptablesUndoPrelude defines the helpers of an iptables undo. fleet_ipt runs
+// an iptables command with -w (wait for the xtables lock) and retries it, with
+// a last try without -w for an iptables too old to know it. fleet_fail
+// reports a step that still failed, on stderr (the systemd unit's journal)
+// and to syslog, and makes the undo exit non-zero.
+const iptablesUndoPrelude = "fleet_rc=0; " +
+	"fleet_fail() { echo \"fleet-fw-safe undo: $1\" >&2; logger -t fleet-fw-safe \"undo: $1\" 2>/dev/null; fleet_rc=1; }; " +
+	"fleet_ipt() { fleet_b=$1; shift; fleet_n=0; while [ \"$fleet_n\" -lt 10 ]; do \"$fleet_b\" -w \"$@\" && return 0; " +
+	"fleet_n=$((fleet_n+1)); sleep 3; done; \"$fleet_b\" \"$@\"; }; "
 
 // disableCommand returns the backend-native command that reopens the host. It
 // is the undo when fleet could not read what the host had before (only under
@@ -550,21 +664,32 @@ func disableCommand(backend FirewallBackend) string {
 		return "nft chain inet fleet input '{ policy accept ; }' 2>/dev/null; " +
 			"nft delete table inet fleet 2>/dev/null || true"
 	case FirewallBackendIptables:
-		return "iptables -P INPUT ACCEPT"
+		// Without a read, enable left ip6tables alone (see enableCommand).
+		return iptablesUndoPrelude + "fleet_ipt iptables -P INPUT ACCEPT || fleet_fail 'could not set the iptables INPUT policy back to ACCEPT'; " +
+			"exit $fleet_rc"
 	default:
 		return "true"
 	}
 }
 
 // nftDeleteTaggedRules deletes, by handle, the fleet input chain rules that
-// enableCommand tagged.
-const nftDeleteTaggedRules = "for h in $(nft -a list chain inet fleet input 2>/dev/null | " +
-	"sed -n 's/.*comment \"" + fleetSafeTag + "\".*# handle \\([0-9][0-9]*\\).*/\\1/p'); do " +
-	"nft delete rule inet fleet input handle \"$h\"; done"
+// carry exactly tag: the ones one enable run inserted.
+func nftDeleteTaggedRules(tag string) string {
+	return "for h in $(nft -a list chain inet fleet input 2>/dev/null | " +
+		"sed -n 's/.*comment \"" + tag + "\".*# handle \\([0-9][0-9]*\\).*/\\1/p'); do " +
+		"nft delete rule inet fleet input handle \"$h\"; done"
+}
 
 // undoCommand is what the self-revert runs: it reverses exactly what
 // enableCommand changes, using the state read before the change. It restores
-// the policy first, so the host reopens before anything else runs.
+// the policy first, so the host reopens before anything else runs, and then
+// deletes only the rules this run inserted (those carrying tag), never the
+// accepts an earlier enable added.
+//
+// When the policy already dropped before the change, enable changed no policy
+// and the undo leaves the rules alone too: deleting accepts under a drop
+// policy can only cut access, for instance once an earlier run's timer has
+// fired and removed the accepts that run added.
 //
 // What it cannot restore:
 //   - It never removes an allow rule, including an agent-port allow made under
@@ -576,10 +701,10 @@ const nftDeleteTaggedRules = "for h in $(nft -a list chain inet fleet input 2>/d
 //     zone changes stay.
 //   - nft and iptables: enable's changes are not persisted (nftables.conf,
 //     iptables-save or netfilter-persistent are left alone), so a reboot also
-//     drops them; ip6tables is never touched.
+//     drops them.
 //   - When the earlier state could not be read, it falls back to
 //     disableCommand, which reopens the host rather than restoring it.
-func undoCommand(backend FirewallBackend, st firewallGuardState) string {
+func undoCommand(backend FirewallBackend, st firewallGuardState, tag string) string {
 	if st.readErr != "" {
 		return disableCommand(backend)
 	}
@@ -606,27 +731,42 @@ func undoCommand(backend FirewallBackend, st firewallGuardState) string {
 			return "nft delete table inet fleet 2>/dev/null || true"
 		case !st.nftChain:
 			return "nft flush chain inet fleet input 2>/dev/null; nft delete chain inet fleet input 2>/dev/null || true"
+		case st.nftPolicy == "drop":
+			return "true"
 		}
-		policy := "accept"
-		if st.nftPolicy == "drop" {
-			policy = "drop"
-		}
-		return "nft chain inet fleet input '{ policy " + policy + " ; }' 2>/dev/null; " + nftDeleteTaggedRules + "; true"
+		return "nft chain inet fleet input '{ policy accept ; }' 2>/dev/null; " + nftDeleteTaggedRules(tag) + "; true"
 	case FirewallBackendIptables:
-		policy := "ACCEPT"
-		if st.iptPolicy == "DROP" {
-			policy = "DROP"
-		}
-		var b strings.Builder
-		b.WriteString("iptables -P INPUT " + policy + "; ")
-		for _, match := range []string{"-m conntrack --ctstate ESTABLISHED,RELATED", "-i lo"} {
-			b.WriteString("while iptables -D INPUT " + match + " -m comment --comment " + fleetSafeTag + " -j ACCEPT 2>/dev/null; do :; done; ")
-		}
-		b.WriteString("true")
-		return b.String()
+		return iptablesUndoCommand(st, tag)
 	default:
 		return "true"
 	}
+}
+
+// iptablesUndoCommand is undoCommand for iptables, and for ip6tables when
+// enable drove it too. Each lock-bound step is retried; a step that still
+// fails is logged and makes the undo exit non-zero.
+func iptablesUndoCommand(st firewallGuardState, tag string) string {
+	type family struct{ bin, prior string }
+	families := []family{{"iptables", st.iptPolicy}}
+	if st.ip6Policy != "" {
+		families = append(families, family{"ip6tables", st.ip6Policy})
+	}
+	var policies, deletes []string
+	for _, f := range families {
+		if f.prior == "DROP" {
+			continue // enable changed nothing here worth undoing (see undoCommand)
+		}
+		policies = append(policies, "fleet_ipt "+f.bin+" -P INPUT ACCEPT || fleet_fail 'could not set the "+f.bin+" INPUT policy back to ACCEPT'")
+		for _, a := range safeAccepts(f.bin) {
+			rule := a.match + " -m comment --comment " + tag + " -j ACCEPT"
+			deletes = append(deletes, "while "+f.bin+" -w -C INPUT "+rule+" 2>/dev/null; do fleet_ipt "+f.bin+" -D INPUT "+rule+
+				" || { fleet_fail 'could not delete the "+f.bin+" rule "+rule+"'; break; }; done")
+		}
+	}
+	if len(policies) == 0 {
+		return "true"
+	}
+	return iptablesUndoPrelude + strings.Join(append(policies, deletes...), "; ") + "; exit $fleet_rc"
 }
 
 // selfRevertSeq is a process-local counter that makes successive self-revert unit
@@ -641,7 +781,7 @@ var selfRevertSeq uint64
 // [a-z0-9-], so it is a valid systemd unit and safe in a pkill pattern.
 func selfRevertUnitName() string {
 	n := atomic.AddUint64(&selfRevertSeq, 1)
-	return fmt.Sprintf("fleet-fw-safe-revert-%d-%d-%d", os.Getpid(), time.Now().UnixNano(), n)
+	return fmt.Sprintf("%s%d-%d-%d", revertIDPrefix, os.Getpid(), time.Now().UnixNano(), n)
 }
 
 // scheduleSelfRevertCommand wraps an undo command in a one-shot self-reverting
@@ -656,27 +796,39 @@ func selfRevertUnitName() string {
 // with neither tool it exits 1, since a backgrounded missing `setsid` would
 // still exit 0 and report a timer that does not exist.
 //
-// It returns the scheduling command and the revert id (the systemd unit name on
-// that path).
+// It returns the scheduling command and a new revert id (the systemd unit name
+// on that path).
 func scheduleSelfRevertCommand(undoCmd string, delaySecs int) (cmd, id string, err error) {
+	id = selfRevertUnitName()
+	cmd, err = armSelfRevertCommand(undoCmd, delaySecs, id)
+	if err != nil {
+		return "", "", err
+	}
+	return cmd, id, nil
+}
+
+// armSelfRevertCommand is scheduleSelfRevertCommand for a revert id chosen by
+// the caller (from selfRevertUnitName).
+func armSelfRevertCommand(undoCmd string, delaySecs int, id string) (string, error) {
 	if strings.TrimSpace(undoCmd) == "" {
-		return "", "", fmt.Errorf("empty undo command")
+		return "", fmt.Errorf("empty undo command")
 	}
 	if delaySecs <= 0 {
 		delaySecs = 60
 	}
+	if delaySecs < MinUndoDelaySecs {
+		return "", fmt.Errorf("self-revert delay %ds is under the %ds minimum", delaySecs, MinUndoDelaySecs)
+	}
 	secs := strconv.Itoa(delaySecs)
-	id = selfRevertUnitName()
 	systemdPath := "systemd-run --on-active=" + shellQuote(secs+"s") + " --unit=" + shellQuote(id) +
 		" /bin/sh -c " + shellQuote(undoCmd) + " >/dev/null 2>&1"
 	setsidPath := "setsid sh -c " + shellQuote("sleep "+secs+"; "+undoCmd) + " " + shellQuote(id) +
 		" </dev/null >/dev/null 2>&1 &"
-	cmd = "if command -v systemd-run >/dev/null 2>&1 && " + systemdPath + "; then " +
+	return "if command -v systemd-run >/dev/null 2>&1 && " + systemdPath + "; then " +
 		"echo " + shellQuote(revertArmedPrefix+RevertMethodSystemd) + "; " +
 		"elif command -v setsid >/dev/null 2>&1; then " + setsidPath + " " +
 		"echo " + shellQuote(revertArmedPrefix+RevertMethodSetsid) + "; " +
-		"else echo 'fleet-fw-safe-revert: neither systemd-run nor setsid is available' >&2; exit 1; fi"
-	return cmd, id, nil
+		"else echo 'fleet-fw-safe-revert: neither systemd-run nor setsid is available' >&2; exit 1; fi", nil
 }
 
 // revertMethodFrom returns the arming path the schedule command reported, or
@@ -695,12 +847,21 @@ func revertMethodFrom(out string) string {
 
 // cancelRevertCommand is the command, run on the server, that cancels an armed
 // self-revert. On the setsid path the bracket keeps pkill from matching the
-// shell that runs it.
+// shell that runs it. With no method (arming was not confirmed, so the path is
+// unknown) it tries the systemd timer, then the setsid job.
 func cancelRevertCommand(method, id string) string {
-	if method == RevertMethodSetsid && id != "" {
-		return `pkill -f "[` + id[:1] + `]` + id[1:] + `"`
+	if id == "" {
+		return "systemctl stop " + id + ".timer"
 	}
-	return "systemctl stop " + id + ".timer"
+	pkill := `pkill -f "[` + id[:1] + `]` + id[1:] + `"`
+	switch method {
+	case RevertMethodSetsid:
+		return pkill
+	case RevertMethodSystemd:
+		return "systemctl stop " + id + ".timer"
+	default:
+		return "systemctl stop " + id + ".timer 2>/dev/null || " + pkill
+	}
 }
 
 // --- the agent-lockout gate (pure) ---
@@ -824,6 +985,14 @@ type firewallGuardState struct {
 	nftTable, nftChain   bool
 	nftPolicy            string // "accept" or "drop" when nftChain
 	iptPolicy            string // the INPUT policy, e.g. "ACCEPT"
+	// ip6Policy is the ip6tables INPUT policy, set only when ip6tables listed
+	// it: enable then sets the IPv6 policy too. Otherwise ip6Note says why
+	// IPv6 is left alone.
+	ip6Policy string
+	ip6Note   string
+	// agentMissingIPv6: the agent port is allowed in iptables but not in
+	// ip6tables (and nothing there blocks or restricts it).
+	agentMissingIPv6 bool
 }
 
 func lockout(change, reason, fix string) *AgentLockoutError {
@@ -862,6 +1031,9 @@ func enableLockout(link AgentLink, st firewallGuardState, fix string) *AgentLock
 		reason := fmt.Sprintf("port %d/tcp, which fleet uses to reach the agent, is not allowed by the rules that would be in force, "+
 			"so enabling would lock fleet out", link.Port)
 		switch {
+		case st.agentMissingIPv6:
+			reason = fmt.Sprintf("port %d/tcp, which fleet uses to reach the agent, is allowed in iptables but not in ip6tables, and enabling also "+
+				"sets the IPv6 INPUT policy to DROP, so fleet would be locked out over IPv6", link.Port)
 		case st.agentRestricted != "" && st.peers.known:
 			reason = fmt.Sprintf("port %d/tcp, which fleet uses to reach the agent, is only allowed for some traffic (%q), and the server sees fleet's "+
 				"connection coming from %s, which that rule does not take in. Allow the port for that address (or its network or interface) first",
@@ -1286,26 +1458,77 @@ func nftBlock(text, header string) (string, bool) {
 }
 
 // iptables: enable changes the INPUT policy, so only INPUT's own rules count.
+// When ip6tables works, enable sets its INPUT policy too, so the agent port
+// must be allowed there as well.
 func parseIptablesGuard(st *firewallGuardState, dump string, port int) {
+	v4, v6, haveV6 := strings.Cut(dump, guardMarker+"ip6tables")
 	var input []string
-	for _, line := range strings.Split(dump, "\n") {
+	st.iptPolicy, input = iptablesInput(v4)
+	if st.iptPolicy == "" {
+		st.readErr = "iptables did not list the INPUT chain: " + firstLine(v4)
+		return
+	}
+	st.active = st.iptPolicy != "ACCEPT"
+	d := decideAgentPort(input, port, true, classifyIptablesRule, st.peers)
+	var input6 []string
+	if haveV6 {
+		st.ip6Policy, input6 = iptablesInput(v6)
+	}
+	switch {
+	case !haveV6:
+		st.ip6Note = "fleet did not read ip6tables"
+	case st.ip6Policy == "":
+		st.ip6Note = "ip6tables did not list its INPUT chain: " + firstLine(v6)
+	case st.peers.allIPv4():
+		// Every connection to the agent port is IPv4, which the IPv6 policy
+		// does not touch. Requiring an IPv6 allow here could only be met by
+		// an unrestricted one, widening an operator's narrower IPv4 allow.
+	default:
+		d6 := decideAgentPort(input6, port, true, classifyIptablesRule, st.peers)
+		st.agentMissingIPv6 = d.allowed && d.blockedBy == "" && !d6.allowed && d6.blockedBy == "" && d6.restricted == ""
+		d.allowed = d.allowed && d6.allowed
+		if d.blockedBy == "" && d6.blockedBy != "" {
+			d.blockedBy = "ip6tables: " + d6.blockedBy
+		}
+		if d.restricted == "" && d6.restricted != "" {
+			d.restricted = "ip6tables: " + d6.restricted
+		}
+	}
+	st.applyAgentPortDecision(d)
+	// enableCommand accepts established/related and loopback before the drop.
+	st.keepsEstablished = triYes
+	st.outgoingBlocked = triNo
+}
+
+// allIPv4 reports whether the server listed connections to the agent port and
+// every one of them is IPv4 (an IPv4-mapped IPv6 address included: ip6tables
+// never sees that traffic).
+func (p agentPeers) allIPv4() bool {
+	if !p.known || len(p.conns) == 0 {
+		return false
+	}
+	for _, c := range p.conns {
+		if !c.remote.Unmap().Is4() {
+			return false
+		}
+	}
+	return true
+}
+
+// iptablesInput returns the INPUT policy and the INPUT rules of an
+// `iptables -S` (or `ip6tables -S`) listing; the policy is "" when the listing
+// has none.
+func iptablesInput(listing string) (policy string, input []string) {
+	for _, line := range strings.Split(listing, "\n") {
 		line = strings.TrimSpace(line)
-		if policy, ok := strings.CutPrefix(line, "-P INPUT "); ok {
-			st.iptPolicy = strings.TrimSpace(policy)
+		if p, ok := strings.CutPrefix(line, "-P INPUT "); ok {
+			policy = strings.TrimSpace(p)
 		}
 		if strings.HasPrefix(line, "-A INPUT ") {
 			input = append(input, line)
 		}
 	}
-	if st.iptPolicy == "" {
-		st.readErr = "iptables did not list the INPUT chain: " + firstLine(dump)
-		return
-	}
-	st.active = st.iptPolicy != "ACCEPT"
-	st.applyAgentPortDecision(decideAgentPort(input, port, true, classifyIptablesRule, st.peers))
-	// enableCommand accepts established/related and loopback before the drop.
-	st.keepsEstablished = triYes
-	st.outgoingBlocked = triNo
+	return policy, input
 }
 
 // --- normalization helpers (pure) ---

@@ -192,35 +192,56 @@ func TestEnableSafeUFWAlreadyActiveUndoKeepsItOn(t *testing.T) {
 }
 
 func TestEnableSafeIptablesAcceptsEstablishedAndLoopbackBeforeDrop(t *testing.T) {
-	host := (&guardHost{}).on("iptables -S", "-P INPUT ACCEPT\n-A INPUT -p tcp -m tcp --dport 2222 -j ACCEPT\n").on("systemd-run", armedSystemd)
-	eng := &FirewallEngine{AgentPort: 2222, Exec: host.exec}
-	res, err := eng.EnableSafe(FirewallBackendIptables, false, 60)
-	if err != nil {
-		t.Fatalf("EnableSafe: %v", err)
-	}
-	cmd := res.EnableCmd
-	drop := strings.Index(cmd, "iptables -P INPUT DROP")
-	est := strings.Index(cmd, "iptables -I INPUT 1 -m conntrack --ctstate ESTABLISHED,RELATED")
-	lo := strings.Index(cmd, "iptables -I INPUT 1 -i lo")
-	if drop < 0 || est < 0 || lo < 0 {
-		t.Fatalf("enable must insert established/related and loopback accepts and then drop; got:\n%s", cmd)
-	}
-	if est > drop || lo > drop {
-		t.Fatalf("the accepts must come before the drop policy; got:\n%s", cmd)
-	}
-	// Idempotent: each accept is checked with -C before it is inserted, and the
-	// drop only runs once both accepts are in place.
-	for _, want := range []string{
-		"iptables -C INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
-		"iptables -C INPUT -i lo -j ACCEPT",
-		"&& iptables -P INPUT DROP",
+	const v4 = "-P INPUT ACCEPT\n-A INPUT -p tcp -m tcp --dport 2222 -j ACCEPT\n"
+	for _, tc := range []struct {
+		name, dump string
+		ipv6       bool
+	}{
+		{"ipv4 only", v4 + "#fleet-guard:ip6tables\nip6tables: command not found\n", false},
+		{"dual stack", v4 + "#fleet-guard:ip6tables\n" + v4, true},
 	} {
-		if !strings.Contains(cmd, want) {
-			t.Errorf("enable command missing %q:\n%s", want, cmd)
+		host := (&guardHost{}).on("iptables -S", tc.dump).on("systemd-run", armedSystemd)
+		eng := &FirewallEngine{AgentPort: 2222, Exec: host.exec}
+		res, err := eng.EnableSafe(FirewallBackendIptables, false, 60)
+		if err != nil {
+			t.Fatalf("%s: EnableSafe: %v", tc.name, err)
 		}
-	}
-	if !strings.HasSuffix(strings.TrimSpace(cmd), "iptables -P INPUT DROP") {
-		t.Errorf("the drop policy must be the last step:\n%s", cmd)
+		cmd := res.EnableCmd
+		bins := []string{"iptables"}
+		if tc.ipv6 {
+			bins = append(bins, "ip6tables")
+		}
+		firstDrop := len(cmd)
+		for _, bin := range bins {
+			if i := strings.Index(cmd, "&& "+bin+" -P INPUT DROP"); i < 0 {
+				t.Fatalf("%s: enable must set the %s INPUT policy to DROP; got:\n%s", tc.name, bin, cmd)
+			} else if i < firstDrop {
+				firstDrop = i
+			}
+		}
+		// Idempotent: each accept is checked with -C before it is inserted,
+		// and the drops only run once every accept is in place.
+		for _, bin := range bins {
+			for _, a := range safeAccepts(bin) {
+				check := bin + " -C INPUT " + a.match + " -j ACCEPT"
+				insert := bin + " -I INPUT 1 " + a.match + " -m comment --comment " + safeRunTag(res.RevertID) + " -j ACCEPT"
+				for _, want := range []string{check, insert} {
+					if i := strings.Index(cmd, want); i < 0 || i > firstDrop {
+						t.Errorf("%s: enable must run %q before any drop policy:\n%s", tc.name, want, cmd)
+					}
+				}
+			}
+		}
+		last := bins[len(bins)-1] + " -P INPUT DROP"
+		if !strings.HasSuffix(strings.TrimSpace(cmd), last) {
+			t.Errorf("%s: the drop policy must be the last step (%q):\n%s", tc.name, last, cmd)
+		}
+		if !tc.ipv6 && (strings.Contains(cmd, "ip6tables") || res.IPv6Unfiltered == "") {
+			t.Errorf("%s: without ip6tables enable must leave IPv6 alone and say so; IPv6Unfiltered=%q cmd:\n%s", tc.name, res.IPv6Unfiltered, cmd)
+		}
+		if tc.ipv6 && res.IPv6Unfiltered != "" {
+			t.Errorf("%s: IPv6 was filtered, yet the result says %q", tc.name, res.IPv6Unfiltered)
+		}
 	}
 }
 
@@ -243,8 +264,8 @@ func TestEnableSafeNftAcceptsEstablishedAndLoopbackBeforeDrop(t *testing.T) {
 		t.Fatalf("the accepts must come before the drop policy; got:\n%s", cmd)
 	}
 	for _, want := range []string{
-		"grep -qF -- 'ct state established,related accept' || nft insert rule",
-		`grep -qF -- 'iif "lo" accept' || nft insert rule`,
+		"awk -v want='ct state established,related accept' " + shellQuote(nftRulePresentAwk) + " || nft insert rule",
+		`awk -v want='iif "lo" accept' ` + shellQuote(nftRulePresentAwk) + " || nft insert rule",
 		"&& nft chain inet fleet input '{ policy drop ; }'",
 	} {
 		if !strings.Contains(cmd, want) {
@@ -254,8 +275,10 @@ func TestEnableSafeNftAcceptsEstablishedAndLoopbackBeforeDrop(t *testing.T) {
 }
 
 // The undo reverses what enable added. iptables: restore the INPUT policy the
-// host had before (not a blanket ACCEPT) and delete only the rules enable
-// inserted.
+// host had before (not a blanket ACCEPT) and delete only the rules this run
+// inserted, with each step waiting for the xtables lock and retried, and a
+// failure making the undo exit non-zero. When the policy already dropped,
+// enable changed no policy and the undo changes nothing.
 func TestEnableSafeIptablesUndoRestoresThePriorPolicy(t *testing.T) {
 	for _, prior := range []string{"ACCEPT", "DROP"} {
 		host := (&guardHost{}).on("iptables -S", "-P INPUT "+prior+"\n-A INPUT -p tcp -m tcp --dport 2222 -j ACCEPT\n").on("systemd-run", armedSystemd)
@@ -265,19 +288,30 @@ func TestEnableSafeIptablesUndoRestoresThePriorPolicy(t *testing.T) {
 			t.Fatalf("prior %s: EnableSafe: %v", prior, err)
 		}
 		undo := res.UndoCmd
-		if !strings.HasPrefix(undo, "iptables -P INPUT "+prior+";") {
-			t.Errorf("prior %s: the undo must first restore -P INPUT %s; got %q", prior, prior, undo)
+		if prior == "DROP" {
+			if undo != "true" {
+				t.Errorf("prior DROP: enable changed no policy, so the undo must change nothing; got %q", undo)
+			}
+			continue
+		}
+		tag := safeRunTag(res.RevertID)
+		policy := strings.Index(undo, "fleet_ipt iptables -P INPUT ACCEPT || fleet_fail")
+		if policy < 0 {
+			t.Fatalf("prior ACCEPT: the undo must restore -P INPUT ACCEPT through the retrying helper; got %q", undo)
 		}
 		for _, want := range []string{
-			"iptables -D INPUT -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment fleet-fw-safe -j ACCEPT",
-			"iptables -D INPUT -i lo -m comment --comment fleet-fw-safe -j ACCEPT",
+			"fleet_ipt iptables -D INPUT -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment " + tag + " -j ACCEPT",
+			"fleet_ipt iptables -D INPUT -i lo -m comment --comment " + tag + " -j ACCEPT",
 		} {
-			if !strings.Contains(undo, want) {
-				t.Errorf("prior %s: undo must delete the rule enable inserted (%q); got %q", prior, want, undo)
+			if i := strings.Index(undo, want); i < policy {
+				t.Errorf("prior ACCEPT: after the policy, the undo must delete the rule this run inserted (%q); got %q", want, undo)
 			}
 		}
-		if strings.Contains(undo, "--dport") {
-			t.Errorf("prior %s: the undo must never delete an allow rule; got %q", prior, undo)
+		if !strings.Contains(undo, `"$fleet_b" -w "$@"`) || !strings.HasSuffix(undo, "exit $fleet_rc") || strings.HasSuffix(undo, "true") {
+			t.Errorf("prior ACCEPT: each step must wait for the xtables lock and a failure must fail the undo; got %q", undo)
+		}
+		if strings.Contains(undo, "--comment "+fleetSafeTag+" ") || strings.Contains(undo, "--dport") {
+			t.Errorf("prior ACCEPT: the undo must delete only this run's rules, never an earlier run's or an allow; got %q", undo)
 		}
 	}
 }
@@ -300,8 +334,8 @@ func TestEnableSafeNftUndoKeepsAPreexistingFleetTable(t *testing.T) {
 	if !strings.HasPrefix(undo, "nft chain inet fleet input '{ policy accept ; }'") {
 		t.Errorf("the undo must first restore the prior policy (accept); got %q", undo)
 	}
-	if !strings.Contains(undo, `comment "fleet-fw-safe"`) || !strings.Contains(undo, "nft delete rule inet fleet input handle") {
-		t.Errorf("the undo must delete enable's tagged rules by handle; got %q", undo)
+	if !strings.Contains(undo, `comment "`+safeRunTag(res.RevertID)+`"`) || !strings.Contains(undo, "nft delete rule inet fleet input handle") {
+		t.Errorf("the undo must delete the rules this run tagged, by handle; got %q", undo)
 	}
 }
 
