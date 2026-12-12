@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 //
-// Cenvero Fleet web UI: file manager, Fleet overview and Control (every fleet
-// command). Vanilla JS, no
-// build step, no dependencies, no external requests. The CSP forbids inline
+// Cenvero Fleet web UI: file manager, Fleet overview, Control (the fleet
+// commands the console allows) and Terminal. Vanilla JS, no build step, no
+// npm packages, no external requests; the Terminal view loads the vendored
+// xterm.js files served next to this one (loadXterm). The CSP forbids inline
 // scripts, inline styles and event-handler attributes, so every behaviour
-// lives here, DOM is built with createElement/textContent (never innerHTML
-// with untrusted data), and dynamic geometry is set through the CSSOM.
+// lives here, and dynamic geometry is set through the CSSOM. The DOM is built
+// with createElement/textContent, with one exception: the syntax highlighter
+// (highlightCode) returns HTML that the preview and the editor assign to
+// innerHTML. It escapes every character of the file's text (escHTML) and adds
+// only fixed <span class="hl-*"> wrappers, so keep it that way when changing
+// it.
 
 "use strict";
 
@@ -19,7 +24,15 @@
 // copied carries it directly as ?t=<token>. Either one wins over a token kept
 // from an earlier visit (the console may have restarted with a new one); a
 // refresh, which no longer has either in the address bar, falls back to
-// sessionStorage.
+// sessionStorage. A browser that refuses site storage throws on any access;
+// the page then keeps the token in memory only (a refresh needs a new link)
+// instead of stopping here with no behaviour at all (FND-0282).
+function sessionGet(key) {
+  try { return sessionStorage.getItem(key); } catch { return null; }
+}
+function sessionSet(key, value) {
+  try { sessionStorage.setItem(key, value); } catch { /* storage refused: memory only */ }
+}
 function metaContent(name) {
   const el = document.querySelector('meta[name="' + name + '"]');
   const v = el ? el.getAttribute("content") || "" : "";
@@ -31,9 +44,9 @@ const LAUNCH_FAILED = LAUNCH_STATE === "used" || LAUNCH_STATE === "reset";
 const TOKEN =
   URL_PARAMS.get("t") ||
   metaContent("fleet-launch-token") ||
-  (LAUNCH_FAILED ? "" : sessionStorage.getItem("fleet_token")) ||
+  (LAUNCH_FAILED ? "" : sessionGet("fleet_token")) ||
   "";
-if (TOKEN) sessionStorage.setItem("fleet_token", TOKEN);
+if (TOKEN) sessionSet("fleet_token", TOKEN);
 
 // Drop the token and the launch code from the address bar so neither lingers
 // in history.
@@ -54,9 +67,13 @@ function sessionEnded() {
   ]);
 }
 
-function api(pathname, params = {}) {
+// api builds a request URL. fetch and XHR send the token in the
+// X-Fleet-Token header, so by default it stays out of the URL (FND-0281).
+// { token: true } adds ?t=<token>, only for the loads that cannot send a
+// header: EventSource streams, the download link and an image preview.
+function api(pathname, params = {}, { token = false } = {}) {
   const url = new URL(pathname, location.origin);
-  url.searchParams.set("t", TOKEN);
+  if (token) url.searchParams.set("t", TOKEN);
   for (const [k, v] of Object.entries(params)) {
     if (v !== undefined && v !== null && v !== "") url.searchParams.set(k, v);
   }
@@ -100,7 +117,7 @@ async function postJSON(pathname, params) {
 }
 
 // postForm sends an application/x-www-form-urlencoded POST (used by /api/compress
-// so repeated `name` params travel in the body). Token rides the header + query.
+// so repeated `name` params travel in the body). The token rides the header.
 async function postForm(pathname, params) {
   const res = await fetch(api(pathname, {}), {
     method: "POST",
@@ -111,19 +128,31 @@ async function postForm(pathname, params) {
   return res.json();
 }
 
+// errorWords is an error message with the paths and quoted names it carries
+// blanked out, so friendlyError matches the error's own words and not a
+// file called "timeout" or a folder /home/geoff (FND-0283). Names are quoted
+// with double quotes (Go's %q); single quotes are left alone, since
+// apostrophes ("the agent's") would pair up with them.
+function errorWords(msg) {
+  return msg
+    .replace(/"(?:[^"\\]|\\.)*"/g, " ")
+    .replace(/(^|[\s(=,;])(?:[A-Za-z]:)?(?:[/\\]|~[/\\]|\.\.?[/\\])[^\s:"',;()]*/g, "$1 ");
+}
+
 // friendlyError turns backend/agent errors into sentences an operator can act on.
 function friendlyError(err, server) {
   const msg = String((err && err.message) || err || "Unknown error");
+  const words = errorWords(msg);
   const where = server ? server : "this machine";
-  if (/outside the agent's allowed file roots/i.test(msg)) return "That location is outside " + where + "'s allowed file roots.";
-  if (/contains the controller's configuration directory/i.test(msg)) return "That folder contains the controller's configuration directory or SSH keys, so the web UI won't copy, move, rename, archive or delete it as a whole. Select the items you need inside it instead.";
-  if (/configuration directory/i.test(msg)) return "The controller's configuration directory and key files (keys, tokens, secrets) aren't available in the web UI.";
-  if (/access to .* is not permitted/i.test(msg)) return "The agent on " + where + " doesn't allow access to that location.";
-  if (/permission denied/i.test(msg)) return "Permission denied.";
-  if (/no such file|not found|does not exist|cannot find/i.test(msg)) return "It no longer exists — it may have been moved or deleted.";
-  if (/not a directory/i.test(msg)) return "That is not a folder.";
-  if (/connection refused|unreachable|no route|timed? ?out|i\/o timeout|EOF/i.test(msg)) return (server || "The server") + " is not reachable right now.";
-  if (/failed to fetch|networkerror/i.test(msg)) return "Lost the connection to the Fleet console. Is `fleet console` still running?";
+  if (/\boutside the agent's allowed file roots\b/i.test(words)) return "That location is outside " + where + "'s allowed file roots.";
+  if (/\bcontains the controller's configuration directory\b/i.test(words)) return "That folder contains the controller's configuration directory or SSH keys, so the web UI won't copy, move, rename, archive or delete it as a whole. Select the items you need inside it instead.";
+  if (/\bconfiguration directory\b/i.test(words)) return "The controller's configuration directory and key files (keys, tokens, secrets) aren't available in the web UI.";
+  if (/\baccess to .* is not permitted\b/i.test(words)) return "The agent on " + where + " doesn't allow access to that location.";
+  if (/\bpermission denied\b/i.test(words)) return "Permission denied.";
+  if (/\b(?:no such file|not found|does not exist|cannot find)\b/i.test(words)) return "It no longer exists — it may have been moved or deleted.";
+  if (/\bnot a directory\b/i.test(words)) return "That is not a folder.";
+  if (/\b(?:connection refused|unreachable|no route|timed out|timeout)\b/i.test(words) || /\bEOF\b/.test(words)) return (server || "The server") + " is not reachable right now.";
+  if (/\b(?:failed to fetch|networkerror)\b/i.test(words)) return "Lost the connection to the Fleet console. Is `fleet console` still running?";
   return msg;
 }
 
@@ -550,6 +579,7 @@ const MAX_PANES = 6;
 const state = {
   local: { name: "", reachable: true, os: "", path_style: "posix", case_insensitive: false, initial_root: "/", browse_root: "/" },
   servers: [],
+  serversUnknown: false, // the server list could not be read at start-up
   panes: [],
   active: 0,
   view: "files",
@@ -607,7 +637,11 @@ function applyPaneSource(p, server, opts = {}) {
 
 // ----------------------------------------------------------------- persistence
 
+// While the server list could not be read (state.serversUnknown), the panes
+// stand in for a layout that may name servers this page knows nothing about,
+// so the saved one is kept as it is (FND-0303).
 const saveLayout = debounce(() => {
+  if (state.serversUnknown) return;
   store.set("layout", {
     panes: state.panes.map((p) => ({ server: p.server, path: p.path, view: p.view, hidden: p.hidden, sort: p.sort })),
     active: state.active,
@@ -3200,7 +3234,7 @@ function startDownload(t) {
   const id = randomHex(16);
   bindHub(t, id);
   t.phase = "Starting";
-  const a = h("a", { href: api("/api/download", { server: t.srcServer, path: t.srcPath, track: id }).toString(), download: t.label, hidden: true });
+  const a = h("a", { href: api("/api/download", { server: t.srcServer, path: t.srcPath, track: id }, { token: true }).toString(), download: t.label, hidden: true });
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -3216,19 +3250,23 @@ function startDownload(t) {
 
 function connectTransferStream() {
   if (xfer.es) return;
-  const es = new EventSource(api("/api/transfers/stream").toString());
+  const es = new EventSource(api("/api/transfers/stream", {}, { token: true }).toString());
   xfer.es = es;
+  es.onopen = () => { xfer.retryDelay = 0; };
   es.onmessage = (ev) => {
     let list;
     try { list = JSON.parse(ev.data); } catch { return; }
     if (Array.isArray(list)) for (const s of list) applySnapshot(s);
   };
   es.onerror = () => {
-    // EventSource reconnects on its own; after a hard failure, retry later.
-    if (es.readyState === EventSource.CLOSED) {
-      xfer.es = null;
-      setTimeout(connectTransferStream, 3000);
-    }
+    // Reconnect from here rather than leave the browser to retry at a fixed
+    // interval: back off while the console does not answer, and stop once
+    // it refused this page (FND-0308).
+    es.close();
+    xfer.es = null;
+    if (sessionGone) return;
+    xfer.retryDelay = Math.max(3000, nextRetryDelay(xfer.retryDelay));
+    setTimeout(() => { if (!sessionGone) connectTransferStream(); }, xfer.retryDelay);
   };
 }
 
@@ -3473,7 +3511,7 @@ function openPreview(p, item, { keepFocus = false } = {}) {
     else {
       const img = h("img", { alt: item.name, decoding: "async" });
       img.addEventListener("error", () => { if (seq === preview.seq) body.replaceChildren(placeholder("alert", "This image couldn't be displayed.")); });
-      img.src = api("/api/preview", { server: p.server, path: full, kind: "image" }).toString();
+      img.src = api("/api/preview", { server: p.server, path: full, kind: "image" }, { token: true }).toString();
       body.replaceChildren(h("div", { class: "pv-image" }, img));
     }
   } else if (k === "media" || k === "archive" || (k === "image" && !IMAGE_PREVIEW_EXTS.has(extOf(item.name)) && extOf(item.name) !== "svg")) {
@@ -4479,14 +4517,20 @@ function hlJSON(src) {
   return out;
 }
 
+// The highlighter runs on file content from managed hosts, so every pattern
+// in it must stay linear: no pattern may retry a long run of characters from
+// each position in it (FND-0315). A hostile line of 150000 spaces or "["s
+// otherwise freezes the tab.
+
 // hlConfig handles YAML/TOML line-by-line: comments, keys, strings, numbers.
 function hlConfig(src, lang) {
   return src.split("\n").map((line) => {
     const hash = line.indexOf("#");
     let code = line, comment = "";
     if (hash >= 0) { code = line.slice(0, hash); comment = line.slice(hash); }
-    // key: value  /  key = value
-    const m = code.match(/^(\s*[-]?\s*)([A-Za-z0-9_.$-]+|"[^"]*")(\s*[:=]\s*)(.*)$/);
+    // key: value  /  key = value. The "- " list prefix is one optional group,
+    // so a long run of spaces is split one way only, not every way.
+    const m = code.match(/^(\s*(?:-\s*)?)([A-Za-z0-9_.$-]+|"[^"]*")(\s*[:=]\s*)(.*)$/);
     let html;
     if (m) {
       html = escHTML(m[1]) + span("ky", m[2]) + escHTML(m[3]) + hlConfigVal(m[4]);
@@ -4523,7 +4567,9 @@ function hlInlineMd(s) {
   let out = escHTML(s);
   out = out.replace(/`[^`]+`/g, (m) => span("st", m.replace(/^`|`$/g, "`")));
   out = out.replace(/\*\*[^*]+\*\*/g, (m) => '<span class="hl-kw">' + m + "</span>");
-  out = out.replace(/\[[^\]]+\]\([^)]+\)/g, (m) => '<span class="hl-ky">' + m + "</span>");
+  // A link's text stops at the next bracket and its target at the next
+  // parenthesis, so a failed try never scans past where the next one starts.
+  out = out.replace(/\[[^\][]+\]\([^()]+\)/g, (m) => '<span class="hl-ky">' + m + "</span>");
   return out;
 }
 
@@ -4581,10 +4627,20 @@ function hlEscapedTag(tag) {
       i = end;
       continue;
     }
-    const attr = body.slice(i).match(/^([A-Za-z_:][A-Za-z0-9_.:-]*)(\s*=)/);
-    if (attr) {
-      out += spanEscaped("nm", attr[1]) + attr[2];
-      i += attr[0].length;
+    // An attribute name, then "=". A name not followed by "=" is passed over
+    // whole: no part of it would be followed by one either.
+    if (/[A-Za-z_:]/.test(q)) {
+      let j = i + 1;
+      while (j < body.length && /[A-Za-z0-9_.:-]/.test(body[j])) j++;
+      let k = j;
+      while (k < body.length && /\s/.test(body[k])) k++;
+      if (body[k] === "=") {
+        out += spanEscaped("nm", body.slice(i, j)) + body.slice(j, k + 1);
+        i = k + 1;
+      } else {
+        out += body.slice(i, j);
+        i = j;
+      }
       continue;
     }
     out += body[i];
@@ -4646,6 +4702,7 @@ const editor = {
   crlf: false,
   lang: "text",
   dirty: false,
+  saving: 0, // the seq of the open whose save is in flight, 0 for none
   lastFocus: null,
 };
 
@@ -4674,6 +4731,11 @@ async function openEditor(p, item) {
   editor.full = full;
   editor.item = item;
   editor.lang = langFor(item.name);
+  // A save of the file shown before may still be in flight; it no longer
+  // owns the Save button.
+  const saveBtn = $("#ed-save");
+  saveBtn.disabled = false;
+  saveBtn.textContent = "Save";
 
   let data;
   try {
@@ -4757,15 +4819,25 @@ function closeEditor() {
   else if (p && p.el) p.el.grid.focus();
 }
 
+// saveEditor writes the editor's text. One save at a time per open file:
+// Ctrl/Cmd+S while one is in flight does nothing, since a second write would
+// carry the old base and be refused as a conflict (FND-0307). Text typed
+// while the write is in flight stays marked unsaved (FND-0314). The file is
+// still being read while the text area is disabled, and saving then would
+// write its empty placeholder.
 async function saveEditor(inPlace = false) {
-  if (!editor.open) return;
+  const ta = $("#ed-input");
+  if (!editor.open || ta.disabled || editor.saving === editor.seq) return;
+  const seq = editor.seq;
   const at = editor.at;
   const item = editor.item;
-  const ta = $("#ed-input");
   const content = ta.value;
   const body = editor.crlf ? content.replace(/\r?\n/g, "\r\n") : content;
   const full = editor.full;
   const saveBtn = $("#ed-save");
+  // Whether the editor still shows the file this save started on.
+  const current = () => editor.open && editor.seq === seq;
+  editor.saving = seq;
   saveBtn.disabled = true;
   saveBtn.textContent = "Saving…";
   try {
@@ -4779,8 +4851,13 @@ async function saveEditor(inPlace = false) {
     });
     if (!res.ok) throw await errorFrom(res);
     const saved = await res.json().catch(() => ({}));
-    editor.base = saved.sha256 || "";
+    if (current()) editor.base = saved.sha256 || "";
   } catch (e) {
+    if (editor.saving === seq) editor.saving = 0;
+    if (!current()) {
+      toast("Couldn't save “" + item.name + "”: " + friendlyError(e, at.server), "error");
+      return;
+    }
     saveBtn.disabled = false;
     saveBtn.textContent = "Save";
     if (e.code === "cannot_replace" && !inPlace) {
@@ -4793,6 +4870,7 @@ async function saveEditor(inPlace = false) {
           " Writing in place keeps the same file (owner, mode and labels stay as they are) but is not atomic. The current version is saved on the controller first, so it can be restored with “fleet file edit --undo”.",
         okLabel: "Write in place",
       });
+      if (!current()) return;
       if (ok) return saveEditor(true);
       $("#ed-input").focus();
       return;
@@ -4800,10 +4878,13 @@ async function saveEditor(inPlace = false) {
     toast("Save failed: " + friendlyError(e, at.server), "error");
     return;
   }
-  editor.original = content;
-  setDirty(false);
-  saveBtn.disabled = false;
-  saveBtn.textContent = "Save";
+  if (editor.saving === seq) editor.saving = 0;
+  if (current()) {
+    editor.original = content;
+    setDirty(ta.value !== content);
+    saveBtn.disabled = false;
+    saveBtn.textContent = "Save";
+  }
   toast("Saved “" + item.name + "”", "success");
   refreshPanesAt(at.server, at.path, at.pathStyle);
 }
@@ -4857,9 +4938,11 @@ async function loadServers() {
   let payload;
   try {
     payload = await getJSON("/api/servers");
+    state.serversUnknown = false;
   } catch (e) {
     toast("Couldn't load servers: " + friendlyError(e), "error");
     payload = { local: state.local, servers: [] };
+    state.serversUnknown = true;
   }
   // The object shape carries controller-local metadata separately from managed
   // targets. The array fallback keeps a graceful path for stale backends.
@@ -4893,6 +4976,50 @@ async function loadServers() {
   buildPanes();
   await Promise.all(state.panes.map((p) => loadListing(p)));
   setActivePane(activePane(), { focus: false });
+}
+
+// refreshServers re-reads the server list after a command that may have
+// changed it. Unlike loadServers it keeps the panes (their history,
+// selection, filter and the dialogs that refer to them): each source menu is
+// refilled in place, a pane whose server is gone moves to Local, and a pane
+// whose server changed (reachability, OS, roots) reloads. If the list can't
+// be read, nothing changes, and the saved layout is left alone (FND-0303).
+async function refreshServers() {
+  let payload;
+  try {
+    payload = await getJSON("/api/servers");
+  } catch {
+    return;
+  }
+  // The start-up read failed: rebuild from the saved layout, which was kept.
+  if (state.serversUnknown) { await loadServers(); return; }
+  const before = new Map(state.servers.map((s) => [s.name, s]));
+  state.local = Array.isArray(payload) ? state.local : payload.local || state.local;
+  state.servers = Array.isArray(payload) ? payload : payload.servers || [];
+  const now = new Map(state.servers.map((s) => [s.name, s]));
+  const shape = (s) => JSON.stringify([s.os, s.path_style, s.case_insensitive, s.initial_root, s.browse_root]);
+  let moved = false;
+  for (const p of state.panes) {
+    if (p.server && !now.has(p.server)) {
+      applyPaneSource(p, "");
+      if (p.el) { populateServerSelect(p); p.el.filterInput.value = ""; }
+      loadListing(p);
+      moved = true;
+      continue;
+    }
+    if (p.el) populateServerSelect(p);
+    if (!p.server) continue;
+    const was = before.get(p.server), is = now.get(p.server);
+    if (!was || shape(was) !== shape(is)) {
+      // Another file system now: start over there, as a source switch does.
+      applyPaneSource(p, p.server, { path: p.path });
+      if (p.el) p.el.filterInput.value = "";
+      loadListing(p);
+    } else if (was.reachable !== is.reachable) {
+      loadListing(p, { keepScroll: true, quiet: true });
+    }
+  }
+  if (moved) { updatePaneChrome(); saveLayout(); }
 }
 
 function init() {
@@ -5119,7 +5246,14 @@ function togglePin(key) {
 
 const ctlKey = (path) => path.join(" ");
 const ANSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g;
-const stripAnsi = (s) => s.replace(ANSI_RE, "").replace(/\r(?!\n)/g, "\n");
+// stripAnsi makes run output plain text for the page, Copy and Download. One
+// pass removes the escape sequences; any ESC still left (one the pass could
+// not pair, or one that removing an inner sequence joined to new text, as in
+// ESC ESC[m ]52;…) is then dropped too, along with the 8-bit CSI, OSC, DCS,
+// PM and APC introducers, so nothing that leaves here can start a sequence in
+// the terminal that later prints it (FND-0309). Looping until stable would do
+// it too, but takes one pass per nested ESC.
+const stripAnsi = (s) => s.replace(ANSI_RE, "").replace(/[\x1b\x90\x9b\x9d\x9e\x9f]/g, "").replace(/\r(?!\n)/g, "\n");
 const capFirst = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
 
 function cmdLabel(keyOrPath) {
@@ -5701,9 +5835,19 @@ function buildArgv(spec, fields) {
     try { extra = shellSplit(fields.extra.value); } catch (e) { throw fieldError("Extra arguments: " + e.message + ".", fields.extra); }
   }
   // A positional value that starts with "-" would be read as a flag, so then
-  // all flags go first and "--" marks the rest as plain arguments.
-  const needsDash = positional.some((p) => p.startsWith("-")) && !extra.includes("--");
-  const args = needsDash ? [...flags, ...extra, "--", ...positional] : [...positional, ...flags, ...extra];
+  // all flags go first and "--" marks the rest as plain arguments. Extra
+  // arguments may carry their own "--": what they put before it stays with
+  // the flags, what follows it comes after the form's positionals, and the
+  // positionals go after that one "--" (FND-0304).
+  const needsDash = positional.some((p) => p.startsWith("-"));
+  let args;
+  if (!needsDash) args = [...positional, ...flags, ...extra];
+  else {
+    const dash = extra.indexOf("--");
+    const before = dash < 0 ? extra : extra.slice(0, dash);
+    const after = dash < 0 ? [] : extra.slice(dash + 1);
+    args = [...flags, ...before, "--", ...positional, ...after];
+  }
   return { args, stdin: stdinPassword || (fields.stdin ? fields.stdin.value : "") };
 }
 
@@ -5927,7 +6071,7 @@ function streamRun(id) {
   if (ctl.streams.has(id)) return;
   const o = ctl.out.get(id) || { chunks: [], lastSeq: 0 };
   ctl.out.set(id, o);
-  const es = new EventSource(api("/api/runs/stream", { id, after: String(o.lastSeq) }).toString());
+  const es = new EventSource(api("/api/runs/stream", { id, after: String(o.lastSeq) }, { token: true }).toString());
   ctl.streams.set(id, es);
   let finished = false;
   es.addEventListener("chunk", (ev) => {
@@ -5954,16 +6098,20 @@ function streamRun(id) {
       onRunFinished(run);
     }
   });
+  es.onopen = () => { o.retryDelay = 0; };
   es.onerror = () => {
     es.close();
     ctl.streams.delete(id);
-    if (finished) return;
-    // Reconnect from the last chunk we have, unless the run is gone.
+    if (finished || sessionGone) return;
+    // Reconnect from the last chunk we have, unless the run is gone, backing
+    // off while the console does not answer (FND-0308).
+    o.retryDelay = nextRetryDelay(o.retryDelay);
     setTimeout(() => {
+      if (sessionGone || ctl.streams.has(id)) return;
       const run = ctl.runs.find((r) => r.id === id);
       if (run && run.state === "running") streamRun(id);
       else if (run) fetchRun(id);
-    }, 1000);
+    }, o.retryDelay);
   };
 }
 
@@ -5971,7 +6119,7 @@ function onRunFinished(run) {
   // Commands that change servers, tags or alerts refresh what the other views show.
   const top = run.path[0];
   if (["server", "tag", "alerts", "agent", "sync-agent", "update"].includes(top)) {
-    if (top === "server") loadServers().catch(() => {});
+    if (top === "server") refreshServers().catch(() => {});
     loadOverview();
   }
   if (state.view !== "control" && !ctl.quiet.has(run.id)) {
@@ -6611,8 +6759,8 @@ function renderAddServer(prefill = {}) {
       if (!w.name) return fail("Give the server a name.", name);
       if (!SERVER_NAME_RE.test(w.name) || w.name.includes("..")) return fail("Use letters, digits, dots, hyphens and underscores (up to 63), starting with a letter or digit.", name);
       if (serverRows().some((s) => s.name === w.name)) return fail("You already have a server called " + w.name + ".", name);
-      if (!w.address) return fail("Enter the server's address.", address);
-      if (/\s/.test(w.address)) return fail("The address can't contain spaces.", address);
+      const addressError = wizardAddressError(w.address);
+      if (addressError) return fail(addressError, address);
       w.step = 2; stepAgent();
     });
   };
@@ -6630,7 +6778,7 @@ function renderAddServer(prefill = {}) {
       w.password = password.value; w.sudo = sudo.input.checked; w.agentPort = agentPort.value.trim();
     };
     const authSeg = h("div", { class: "segmented", role: "radiogroup", "aria-label": "Sign in with" },
-      [["fleet", "Fleet's key"], ["key", "A key file"], ["password", "Password"]].map(([v, label]) => h("button", {
+      [["fleet", "Fleet's keys"], ["key", "A key file"], ["password", "Password"]].map(([v, label]) => h("button", {
         type: "button", role: "radio", "aria-checked": String(w.auth === v), onclick: () => { keep(); w.auth = v; stepAgent(); },
       }, label)));
     install.input.addEventListener("change", () => { keep(); stepAgent(); });
@@ -6638,7 +6786,7 @@ function renderAddServer(prefill = {}) {
       h("section", { class: "block" }, h("h2", { class: "block-title", text: "Sign in over SSH" }), h("div", { class: "group" },
         field("User", user, "An account that can install software. With another user than root, turn on sudo."),
         field("SSH port", sshPort),
-        gRow("Sign in with", authSeg, { help: w.auth === "fleet" ? "This controller's own key, already in that user's authorized_keys." : w.auth === "key" ? "A private key file on this machine." : "Sent once to the installer, never shown again or kept by this page." }),
+        gRow("Sign in with", authSeg, { help: w.auth === "fleet" ? "This controller's own SSH keys: its main key and, when that is a post-quantum key, its classical key as a fallback for an SSH server that doesn't accept it. One of them must already be in that user's authorized_keys." : w.auth === "key" ? "A private key file on this machine." : "Sent once to the installer, never shown again or kept by this page." }),
         w.auth === "key" ? field("Key file", keyPath) : null,
         w.auth === "password" ? field("Password", password) : null,
         gRow("Use sudo", sudo.el, { forId: "wiz-sudo", cls: "g-switch", help: "Run the install with sudo." }))),
@@ -6686,7 +6834,7 @@ function renderAddServer(prefill = {}) {
       ["Name", w.name], ["Address", w.address], ["Connection", "Direct"],
       ["Agent", w.install ? "Install now over SSH" : "Register only, install it later"],
       ...(w.install ? [["Sign in as", w.user + " on port " + w.sshPort + (w.sudo ? ", with sudo" : "")],
-        ["With", w.auth === "fleet" ? "Fleet's key" : w.auth === "key" ? w.keyPath : "A password"]] : []),
+        ["With", w.auth === "fleet" ? "Fleet's keys" : w.auth === "key" ? w.keyPath : "A password"]] : []),
       ["Agent port", w.agentPort || "Fleet's default"],
     ];
     const req = request();
@@ -6770,6 +6918,16 @@ async function serverNamesNow() {
   } catch {
     return null;
   }
+}
+
+// wizardAddressError checks the address the add-server wizard passes to
+// `server add` as an argument: one that starts with "-" would be read as a
+// flag (FND-0304), and no host name or IP address starts with one.
+function wizardAddressError(address) {
+  if (!address) return "Enter the server's address.";
+  if (/\s/.test(address)) return "The address can't contain spaces.";
+  if (address.startsWith("-")) return "The address can't start with “-”.";
+  return "";
 }
 
 // wizardCreatedServer reports whether a failed `server add` itself left the
@@ -7075,12 +7233,13 @@ async function attachTerminal(summary, parts = {}) {
   }
   const t = {
     id: summary.id, server: summary.server, state: summary.state, exitCode: summary.exit_code,
-    xt: parts.xt, fit: parts.fit, host: parts.host, es: null, lastSeq: 0, sendQ: "", sending: false, title: "",
+    xt: parts.xt, fit: parts.fit, host: parts.host, es: null, lastSeq: 0, sendQ: [], sending: false, title: "",
+    closed: false, retryTimer: 0, retryDelay: 0, inputPaused: false, pauseBar: null,
   };
   termUI.sessions.set(t.id, t);
   termUI.order.push(t.id);
   t.xt.onData((data) => sendTerminalInput(t, data));
-  t.xt.onBinary((data) => sendTerminalInput(t, data));
+  t.xt.onBinary((data) => sendTerminalInput(t, data, { binary: true }));
   t.xt.onResize(debounce(({ cols, rows }) => {
     if (t.state === "running") postJSON("/api/term/resize", { id: t.id, cols: String(cols), rows: String(rows) }).catch(() => {});
   }, 120));
@@ -7089,9 +7248,23 @@ async function attachTerminal(summary, parts = {}) {
   activateTerminal(t.id);
 }
 
+// Reconnect delays for terminal, run and transfer streams: doubling from the
+// first to the last, so a console that is gone is not asked every second
+// forever (FND-0308).
+const STREAM_RETRY_FIRST = 1000;
+const STREAM_RETRY_MAX = 30000;
+
+function nextRetryDelay(delay) {
+  return delay ? Math.min(delay * 2, STREAM_RETRY_MAX) : STREAM_RETRY_FIRST;
+}
+
 function streamTerminal(t) {
-  const es = new EventSource(api("/api/term/stream", { id: t.id, after: String(t.lastSeq) }).toString());
+  t.retryTimer = 0;
+  // A closed tab, or a console that refused this page's token, ends the loop.
+  if (t.closed || sessionGone) return;
+  const es = new EventSource(api("/api/term/stream", { id: t.id, after: String(t.lastSeq) }, { token: true }).toString());
   t.es = es;
+  es.onopen = () => { t.retryDelay = 0; };
   es.addEventListener("data", (ev) => {
     const seq = Number(ev.lastEventId) || 0;
     if (seq && seq <= t.lastSeq) return;
@@ -7107,23 +7280,34 @@ function streamTerminal(t) {
     try { sum = JSON.parse(ev.data); } catch { /* ignore */ }
     endTerminal(t, sum);
   });
-  // EventSource reconnects by itself and resumes from Last-Event-ID; only a
+  // Any error ends this stream, and this page reconnects from the last chunk
+  // it has (after=lastSeq), backing off, rather than leaving the browser to
+  // retry on its own at a fixed interval while the console is down. Only a
   // session the server no longer knows ends here.
   es.onerror = () => {
-    if (es.readyState !== EventSource.CLOSED) return;
+    es.close();
+    if (t.closed) return;
+    const retry = () => {
+      if (t.closed || sessionGone) return;
+      t.retryDelay = nextRetryDelay(t.retryDelay);
+      t.retryTimer = setTimeout(() => streamTerminal(t), t.retryDelay);
+    };
     getJSON("/api/term").then((d) => {
+      if (t.closed) return;
       const s = (d.sessions || []).find((x) => x.id === t.id);
-      if (s && s.state === "running") setTimeout(() => streamTerminal(t), 1000);
+      if (s && s.state === "running") retry();
       else endTerminal(t, s || { exit_code: -1, error: "the session is gone" });
-    }).catch(() => setTimeout(() => streamTerminal(t), 2000));
+    }).catch(retry);
   };
 }
 
 function endTerminal(t, sum) {
-  if (t.state !== "running" && t.ended) return;
+  if (t.closed || (t.state !== "running" && t.ended)) return;
   t.state = "exited";
   t.exitCode = sum.exit_code ?? 0;
   t.ended = true;
+  // Typing can't resume in a session that has ended.
+  if (t.pauseBar) { t.pauseBar.remove(); t.pauseBar = null; }
   const code = t.exitCode;
   t.xt.write("\r\n\x1b[2m[" + (sum.error ? sum.error : code === 0 ? "Session ended" : "Session ended with exit code " + code) + "]\x1b[0m\r\n");
   const bar = h("div", { class: "term-ended" },
@@ -7134,27 +7318,78 @@ function endTerminal(t, sum) {
   renderTerminalTabs();
 }
 
+// termInputBytes turns xterm input into the bytes for the shell. Typed and
+// pasted text (onData) is UTF-8. onBinary data (X10 mouse reports) is one
+// byte per character, which UTF-8 would turn into two bytes from 0x80 up
+// (FND-0306).
+function termInputBytes(data, binary) {
+  if (!binary) return new TextEncoder().encode(data);
+  const bytes = new Uint8Array(data.length);
+  for (let i = 0; i < data.length; i++) bytes[i] = data.charCodeAt(i) & 0xff;
+  return bytes;
+}
+
+// takeTermInput removes up to max bytes from the front of queue q (a list of
+// byte arrays) and returns them as one array. A cut inside a UTF-8 sequence is
+// fine: the server writes the bytes to the shell as they are, in order.
+function takeTermInput(q, max) {
+  const parts = [];
+  let n = 0;
+  while (q.length && n < max) {
+    const head = q[0];
+    if (head.length <= max - n) { parts.push(head); n += head.length; q.shift(); }
+    else { parts.push(head.subarray(0, max - n)); q[0] = head.subarray(max - n); n = max; }
+  }
+  const out = new Uint8Array(n);
+  let at = 0;
+  for (const part of parts) { out.set(part, at); at += part.length; }
+  return out;
+}
+
 // sendTerminalInput keeps keystrokes in order: one request at a time, with
-// anything typed meanwhile batched into the next.
-function sendTerminalInput(t, data) {
-  if (t.state !== "running") return;
-  t.sendQ += data;
+// anything typed meanwhile batched into the next. A request that fails may or
+// may not have reached the shell, so it is not sent again (a repeated line in
+// a root shell is worse than a missing one), and nothing typed after it is
+// sent either: typing pauses, says so, and resumes only when the operator
+// chooses to (FND-0305).
+function sendTerminalInput(t, data, { binary = false } = {}) {
+  if (t.state !== "running" || t.inputPaused || t.closed) return;
+  t.sendQ.push(termInputBytes(data, binary));
   if (t.sending) return;
   const flush = async () => {
     t.sending = true;
-    while (t.sendQ) {
-      const chunk = t.sendQ.slice(0, 16384);
-      t.sendQ = t.sendQ.slice(chunk.length);
+    while (t.sendQ.length && !t.inputPaused && !t.closed) {
+      const chunk = takeTermInput(t.sendQ, 16384);
+      let problem = "";
       try {
         const r = await fetch(api("/api/term/input", { id: t.id }), {
-          method: "POST", headers: { "X-Fleet-Token": TOKEN, "Content-Type": "text/plain;charset=utf-8" }, body: chunk,
+          method: "POST", headers: { "X-Fleet-Token": TOKEN, "Content-Type": "application/octet-stream" }, body: chunk,
         });
-        if (r.status === 409 || r.status === 404) { t.sendQ = ""; break; }
-      } catch { t.sendQ = ""; break; }
+        // 404/409: the session has ended; its stream reports that.
+        if (r.status === 409 || r.status === 404) { t.sendQ = []; break; }
+        if (!r.ok) problem = (await errorFrom(r)).message;
+      } catch (err) {
+        problem = friendlyError(err);
+      }
+      if (problem) { pauseTerminalInput(t, problem); break; }
     }
     t.sending = false;
   };
   flush();
+}
+
+// pauseTerminalInput drops what is still queued for terminal t and stops
+// sending keystrokes until the operator resumes.
+function pauseTerminalInput(t, why) {
+  t.sendQ = [];
+  if (t.inputPaused || t.closed) return;
+  t.inputPaused = true;
+  toast("Terminal on " + t.server + ": typing paused, some input may not have reached the shell. " + why, "error");
+  const bar = h("div", { class: "term-ended" },
+    h("span", { text: "Typing is paused: some input may not have reached the shell. Check the command line before you go on." }),
+    h("button", { type: "button", class: "btn sm", onclick: () => { t.inputPaused = false; bar.remove(); t.pauseBar = null; t.xt.focus(); } }, "Resume typing"));
+  t.pauseBar = bar;
+  t.host.append(bar);
 }
 
 function activateTerminal(id) {
@@ -7173,6 +7408,10 @@ function fitTerminal(t) {
 async function closeTerminal(id) {
   const t = termUI.sessions.get(id);
   if (!t) return;
+  // Stop reconnecting: a pending retry must not open a stream for, or write
+  // into, a tab that is gone (FND-0308).
+  t.closed = true;
+  clearTimeout(t.retryTimer);
   if (t.es) t.es.close();
   postJSON("/api/term/close", { id }).catch(() => {});
   if (t.state === "running") setTimeout(() => postJSON("/api/term/close", { id }).catch(() => {}), 1500);
