@@ -1418,7 +1418,7 @@ func (m filesModel) renderPaneError(side, cw, rows int, p *fmPalette) []string {
 	pane := m.paneRefConst(side)
 	info := classifyPaneError(pane.err, pane)
 	lines := []fmStyledLine{{"⚠  " + info.title, p.danger}, {"", p.base}}
-	raw := fmSanitize(pane.err.Error())
+	raw := fmSanitize(fmClipBytes(pane.err.Error(), fmMaxMessage))
 	wrapped := fmWrap(raw, cw-4)
 	if len(wrapped) > 3 {
 		wrapped = append(wrapped[:2], fmFit(wrapped[2], cw-5)+"…")
@@ -2054,7 +2054,10 @@ func (m filesModel) renderProperties() string {
 		// "Label:   value" — wrap long values under the value column.
 		label, value := raw, ""
 		if i := strings.Index(raw, ":"); i > 0 && i < 12 {
-			label, value = raw[:i+1], strings.TrimLeft(raw[i+1:], " ")
+			// The label is cut from the same text as the value, so it is
+			// sanitised too: a row injected by a hostile name must not be
+			// able to send its few bytes to the terminal raw.
+			label, value = fmSanitize(raw[:i+1]), strings.TrimLeft(raw[i+1:], " ")
 		}
 		labelW := 10
 		if value == "" {
@@ -2184,7 +2187,8 @@ func (m filesModel) renderEditorViewer(bw, bh int) string {
 	ed := m.editor
 	lines := ed.viewLines
 	if lines == nil {
-		lines = highlightLines(ed.name, ed.viewSrc)
+		// Never highlight in View: it runs on the UI thread.
+		lines = splitPlain(normaliseForDisplay(ed.viewSrc))
 	}
 	total := len(lines)
 

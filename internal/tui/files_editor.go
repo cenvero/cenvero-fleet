@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/pkg/proto"
 	"github.com/charmbracelet/bubbles/textarea"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -83,6 +84,10 @@ type editorLoadedMsg struct {
 	content string
 	lines   []string // highlighted content, computed off the UI thread
 	err     error
+	// rehighlight marks the highlighted lines of edited text (see
+	// refreshEditorView): they replace the plain lines the viewer shows for
+	// that text, and nothing else is reloaded.
+	rehighlight bool
 }
 
 // editorSavedMsg carries the result of an asynchronous save and the content
@@ -95,6 +100,7 @@ type editorSavedMsg struct {
 	name    string
 	err     error
 	content string
+	note    string // a caveat about a save that succeeded
 }
 
 // openEditor begins loading the focused file into the editor overlay. It refuses
@@ -143,21 +149,20 @@ func (m filesModel) editorLoadCmd(gen uint64, side int, source, full, name strin
 func loadFileForEdit(app *core.App, source, full string) (string, error) {
 	var raw []byte
 	if source == "" {
-		fi, err := os.Stat(full)
+		// Only a regular file, and never more than the cap: a device such as
+		// /dev/zero reports size 0 and never ends (see readLocalRegular).
+		data, size, err := readLocalRegular(full, maxEditBytes+1)
 		if err != nil {
 			return "", err
 		}
-		if fi.IsDir() {
-			return "", fmt.Errorf("not a regular file")
+		if n := int64(len(data)); n > size {
+			size = n // it grew, or its size lied
 		}
-		if fi.Size() > maxEditBytes {
+		if size > maxEditBytes {
 			return "", fmt.Errorf("file is too large to edit (%s; limit %s)",
-				humanSize(fi.Size()), humanSize(maxEditBytes))
+				humanSize(size), humanSize(maxEditBytes))
 		}
-		raw, err = os.ReadFile(full) // #nosec G304 -- operator-selected path
-		if err != nil {
-			return "", err
-		}
+		raw = data
 	} else {
 		var buf limitedBuffer
 		buf.limit = maxEditBytes
@@ -206,6 +211,13 @@ func isBinary(data []byte) bool {
 func (m filesModel) onEditorLoaded(msg editorLoadedMsg) (tea.Model, tea.Cmd) {
 	// Ignore a stale load if the editor was closed or retargeted meanwhile.
 	if m.editor == nil || !m.editor.active || m.editor.gen != msg.gen || m.editor.path != msg.path {
+		return m, nil
+	}
+	if msg.rehighlight {
+		if m.editor.viewSrc == msg.content && msg.lines != nil {
+			m.editor.viewLines = msg.lines
+			m.clampEditorScroll()
+		}
 		return m, nil
 	}
 	if msg.err != nil {
@@ -302,18 +314,16 @@ func (m filesModel) handleEditorKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// Unsaved edits: the first Esc only warns, from either mode (leaving
 		// edit mode for the viewer), and arms the discard. A second Esc in a
 		// row closes without saving.
+		var cmd tea.Cmd
 		if ed.mode == editorEdit {
 			ed.area.Blur()
 			ed.mode = editorView
-			if v := ed.text(); v != ed.viewSrc {
-				ed.viewLines = highlightLines(ed.name, v)
-				ed.viewSrc = v
-			}
+			cmd = m.refreshEditorView()
 			m.clampEditorScroll()
 		}
 		ed.discardArmed = true
 		ed.status = discardWarning
-		return m, nil
+		return m, cmd
 	case "ctrl+s":
 		return m.saveEditor()
 	case "ctrl+e", "tab":
@@ -390,12 +400,28 @@ func (m filesModel) toggleEditorMode() (tea.Model, tea.Cmd) {
 	}
 	ed.mode = editorView
 	ed.area.Blur()
-	if v := ed.text(); v != ed.viewSrc {
-		ed.viewLines = highlightLines(ed.name, v)
-		ed.viewSrc = v
-	}
+	cmd := m.refreshEditorView()
 	m.clampEditorScroll()
-	return m, nil
+	return m, cmd
+}
+
+// refreshEditorView puts edited text in the read-only viewer. Highlighting
+// runs regexes over the whole text, so it never runs on the UI thread: the
+// viewer shows the text plain at once and the highlighted lines replace it
+// when they arrive (an editorLoadedMsg with rehighlight set).
+func (m filesModel) refreshEditorView() tea.Cmd {
+	ed := m.editor
+	v := ed.text()
+	if v == ed.viewSrc {
+		return nil
+	}
+	ed.viewSrc = v
+	ed.viewLines = splitPlain(normaliseForDisplay(v))
+	gen, side, source, path, name := ed.gen, ed.side, ed.source, ed.path, ed.name
+	return func() tea.Msg {
+		return editorLoadedMsg{gen: gen, side: side, source: source, path: path, name: name,
+			content: v, lines: highlightLines(name, v), rehighlight: true}
+	}
 }
 
 // closeEditor tears down the editor overlay without saving.
@@ -427,10 +453,25 @@ func (m filesModel) saveEditor() (tea.Model, tea.Cmd) {
 	inPlace := ed.inPlace
 	gen, side, name := ed.gen, ed.side, ed.name
 	return m, func() tea.Msg {
-		err := saveFileFromEdit(app, source, path, []byte(content), []byte(base), inPlace)
-		return editorSavedMsg{gen: gen, side: side, name: name, err: err, content: content}
+		note, err := saveFileFromEditNote(app, source, path, []byte(content), []byte(base), inPlace)
+		return editorSavedMsg{gen: gen, side: side, name: name, err: err, content: content, note: note}
 	}
 }
+
+// remoteEditor is the part of *core.App a remote save uses.
+type remoteEditor interface {
+	EditRemoteFile(serverName string, req core.EditRequest) (core.EditResult, error)
+	StatRemoteFile(serverName, remotePath string) (proto.FileStatResult, error)
+	CatRemoteFile(serverName, remotePath string, w io.Writer) (int64, error)
+	UploadFile(serverName, localPath, remotePath string, opts core.FileTransferOptions, progress core.ProgressFunc) (proto.FileFinalizeResult, error)
+}
+
+// remoteEditorFor returns what a remote save talks to. Tests replace it to
+// stand in for an agent.
+var remoteEditorFor = func(app *core.App) remoteEditor { return app }
+
+// plainUploadNote is shown after a save that had to use the plain upload.
+const plainUploadNote = "older agent: saved by upload, which keeps the file's mode but not its owner or extended attributes"
 
 // saveFileFromEdit persists edited content. Local writes go through
 // saveLocalEdit. Remote writes use the agent's safe in-place edit: the file
@@ -442,36 +483,83 @@ func (m filesModel) saveEditor() (tea.Model, tea.Cmd) {
 //
 // inPlace writes the remote file in place instead (see core.EditRequest).
 func saveFileFromEdit(app *core.App, source, full string, content, base []byte, inPlace bool) error {
+	_, err := saveFileFromEditNote(app, source, full, content, base, inPlace)
+	return err
+}
+
+// saveFileFromEditNote is saveFileFromEdit that also returns a note for the
+// operator when the save could not keep everything about the file.
+//
+// The plain upload for older agents installs the uploaded copy with the
+// local file's mode, and the agent's own owner. So that a 0644 config does not
+// come back 0600 (the temp file's mode), the upload first reads the file's
+// mode and content: it refuses a file that is no longer what the editor
+// opened, or that is not a regular file, and gives the copy the file's mode.
+// The owner cannot be carried over, and the note says so.
+func saveFileFromEditNote(app *core.App, source, full string, content, base []byte, inPlace bool) (string, error) {
 	if source == "" {
-		return saveLocalEdit(full, content, base)
+		return "", saveLocalEdit(full, content, base)
 	}
-	_, err := app.EditRemoteFile(source, core.EditRequest{Path: full, Replace: true, Content: content, BaseSHA256: sha256Hex(base), InPlace: inPlace})
+	remote := remoteEditorFor(app)
+	_, err := remote.EditRemoteFile(source, core.EditRequest{Path: full, Replace: true, Content: content, BaseSHA256: sha256Hex(base), InPlace: inPlace})
 	if err == nil {
-		return nil
+		return "", nil
 	}
+	changed := fmt.Errorf("the file changed on %s since you opened it; your text is still here — copy what you need, then reopen the file", source)
 	if core.EditErrorCode(err) == "edit_conflict" {
-		return fmt.Errorf("the file changed on %s since you opened it; your text is still here — copy what you need, then reopen the file", source)
+		return "", changed
 	}
 	if !errors.Is(err, core.ErrEditUnsupported) {
-		return err
+		return "", err
+	}
+	const kept = "; nothing was saved and your text is still here"
+	st, err := remote.StatRemoteFile(source, full)
+	if err != nil {
+		return "", fmt.Errorf("cannot read the file's mode on %s (%v)%s", source, err, kept)
+	}
+	mode := os.FileMode(st.Entry.Mode)
+	if !mode.IsRegular() {
+		return "", fmt.Errorf("%s is not a regular file on %s (a link or special file) and this agent is too old to save through it — update the agent%s", full, source, kept)
+	}
+	var current limitedBuffer
+	current.limit = maxEditBytes
+	if _, err := remote.CatRemoteFile(source, full, &current); err != nil {
+		if current.tripped {
+			return "", changed
+		}
+		return "", fmt.Errorf("cannot read the file on %s to check it is unchanged (%v)%s", source, err, kept)
+	}
+	if sha256Hex(current.Bytes()) != sha256Hex(base) {
+		return "", changed
 	}
 	tmp, err := os.CreateTemp("", "fleet-edit-*")
 	if err != nil {
-		return err
+		return "", err
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
 	if _, err := tmp.Write(content); err != nil {
 		_ = tmp.Close()
-		return err
+		return "", err
+	}
+	// The upload sends the local file's permission bits.
+	if err := tmp.Chmod(mode.Perm()); err != nil {
+		_ = tmp.Close()
+		return "", err
 	}
 	if err := tmp.Close(); err != nil {
-		return err
+		return "", err
 	}
-	if _, err := app.UploadFile(source, tmpName, full, core.FileTransferOptions{}, nil); err != nil {
-		return err
+	if fi, err := os.Stat(tmpName); err != nil {
+		return "", err
+	} else if fi.Mode().Perm() != mode.Perm() {
+		// Windows keeps only a read-only bit, so the mode cannot travel.
+		return "", fmt.Errorf("this controller cannot give the upload the file's mode %s, and this agent is too old for a safe edit — update the agent%s", mode.Perm(), kept)
 	}
-	return nil
+	if _, err := remote.UploadFile(source, tmpName, full, core.FileTransferOptions{}, nil); err != nil {
+		return "", err
+	}
+	return plainUploadNote, nil
 }
 
 // saveLocalEdit replaces the local file at full with content, atomically, and
@@ -581,7 +669,11 @@ func (m filesModel) onEditorSaved(msg editorSavedMsg) (tea.Model, tea.Cmd) {
 			m.setStatus(levelError, "save of "+msg.name+" failed: "+msg.err.Error())
 			return m, nil
 		}
-		m.setStatus(levelOK, "saved "+msg.name)
+		if msg.note != "" {
+			m.setStatus(levelWarn, "saved "+msg.name+" ("+msg.note+")")
+		} else {
+			m.setStatus(levelOK, "saved "+msg.name)
+		}
 		return m, m.reload(msg.side)
 	}
 	ed.saving = false
@@ -602,5 +694,9 @@ func (m filesModel) onEditorSaved(msg editorSavedMsg) (tea.Model, tea.Cmd) {
 	ed.dirty = ed.text() != msg.content
 	ed.status = "saved ✓"
 	m.status = "saved " + ed.name
+	if msg.note != "" {
+		ed.status = "saved ✓ (" + msg.note + ")"
+		m.status = "saved " + ed.name + " (" + msg.note + ")"
+	}
 	return m, m.reload(ed.side)
 }

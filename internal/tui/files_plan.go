@@ -4,6 +4,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -64,6 +65,70 @@ type transferPlan struct {
 	fold      bool            // destination is case-insensitive
 	samePlace bool            // source folder == destination folder
 	policy    conflictPolicy
+
+	// A remote destination with no usable listing is listed off the UI
+	// thread. checking is set until that listing arrives on destCh (filled
+	// by planScanCmd); checkErr records why it could not be listed.
+	checking bool
+	destCh   chan destListing
+	checkErr error
+}
+
+// destListing is the off-thread listing of a plan's destination folder.
+type destListing struct {
+	names []string
+	fold  bool
+	err   error
+}
+
+// setExisting records the destination's names and which items collide.
+func (p *transferPlan) setExisting(names []string) {
+	p.checked = true
+	p.existing = make(map[string]bool, len(names))
+	for _, n := range names {
+		key := n
+		if p.fold {
+			key = strings.ToLower(key)
+		}
+		p.existing[key] = true
+	}
+	p.conflicts = nil
+	for _, it := range p.items {
+		if p.conflict(it.name) {
+			p.conflicts = append(p.conflicts, it.name)
+		}
+	}
+}
+
+// planCheckStatus is the status shown when a confirm arrives while the
+// destination check is (or was, until this event) in flight.
+func planCheckStatus(plan *transferPlan) string {
+	if plan.checking {
+		return "still checking the destination for existing items…"
+	}
+	return "destination checked — review the dialog, then confirm"
+}
+
+// absorbDestCheck takes in the destination listing once it has arrived. The
+// dialog's key, mouse and render paths call it, so the listing shows up on
+// the frame after it lands.
+func (p *transferPlan) absorbDestCheck() {
+	if p == nil || !p.checking {
+		return
+	}
+	select {
+	case res := <-p.destCh:
+		p.checking = false
+		if res.err != nil {
+			p.checkErr = res.err
+			return
+		}
+		if res.fold {
+			p.fold = true
+		}
+		p.setExisting(res.names)
+	default:
+	}
 }
 
 func (p *transferPlan) conflict(name string) bool {
@@ -136,29 +201,50 @@ func (m filesModel) planTransfer(fromSide, toSide int, items []fileItem, kind di
 	}
 	plan.samePlace = srcPane.source == dstPane.source &&
 		srcPane.pathStyle.Clean(srcPane.cwd) == dstPane.pathStyle.Clean(destDir)
-	// Collision check against the destination listing we already have.
-	if targetIdx < 0 && dstPane.err == nil && dstPane.listedCwd == dstPane.cwd && dstPane.listedCwd != "" {
-		plan.checked = true
-		plan.existing = make(map[string]bool, len(dstPane.allItems))
-		for _, e := range dstPane.allItems {
-			key := e.name
-			if caseInsensitive {
-				key = strings.ToLower(key)
-			}
-			plan.existing[key] = true
-		}
+	// Collision check. The destination pane's listing answers it when it is
+	// the current listing of the destination folder itself, and when it can
+	// show every item's name: with hidden files off it leaves out dotfiles.
+	listed := dstPane.err == nil && dstPane.listedCwd != "" && dstPane.listedCwd == dstPane.cwd &&
+		dstPane.pathStyle.Clean(destDir) == dstPane.pathStyle.Clean(dstPane.cwd)
+	if listed && !m.showHidden {
 		for _, it := range items {
-			if plan.conflict(it.name) {
-				plan.conflicts = append(plan.conflicts, it.name)
+			if strings.HasPrefix(it.name, ".") {
+				listed = false
+				break
 			}
 		}
+	}
+	switch {
+	case listed:
+		names := make([]string, 0, len(dstPane.allItems))
+		for _, e := range dstPane.allItems {
+			names = append(names, e.name)
+		}
+		plan.setExisting(names)
+	case !dstPane.remote:
+		// A drop onto a folder row, or a pane still loading: ask the local
+		// folder itself. A folder that cannot be listed leaves the plan
+		// unchecked, which always asks first.
+		if names, _, err := listDirNames(nil, "", dstPane.pathStyle, destDir); err == nil {
+			plan.setExisting(names)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			plan.checkErr = err
+		} else {
+			plan.setExisting(nil)
+		}
+	default:
+		// A remote folder is listed off the UI thread; the dialog waits for it.
+		plan.checking = true
+		plan.destCh = make(chan destListing, 1)
 	}
 	if plan.samePlace {
 		// Copying a folder onto itself can only mean "make a copy".
 		plan.policy = policyKeepBoth
 	}
 
-	if quick && plan.dirs == 0 && len(plan.conflicts) == 0 && !plan.samePlace {
+	// Only a plan whose destination was checked and found free goes ahead
+	// without asking.
+	if quick && plan.checked && plan.dirs == 0 && len(plan.conflicts) == 0 && !plan.samePlace {
 		return m.executePlan(plan)
 	}
 	m.overlay = overlayConfirm
@@ -167,14 +253,18 @@ func (m filesModel) planTransfer(fromSide, toSide int, items []fileItem, kind di
 	m.confirmText = ""
 	if plan.dirs == 0 {
 		plan.scanned = true
-		return m, nil
+		if !plan.checking {
+			return m, nil
+		}
 	}
 	return m, m.planScanCmd(plan)
 }
 
-// planScanCmd measures the plan's folders (off the UI thread).
+// planScanCmd measures the plan's folders and, when the plan is waiting for
+// it, lists the remote destination folder (off the UI thread).
 func (m filesModel) planScanCmd(plan *transferPlan) tea.Cmd {
 	src := m.paneRefConst(plan.fromSide)
+	dst := m.paneRefConst(plan.toSide)
 	app := m.app
 	source, cwd, style := src.source, src.cwd, src.pathStyle
 	var dirs []string
@@ -183,7 +273,21 @@ func (m filesModel) planScanCmd(plan *transferPlan) tea.Cmd {
 			dirs = append(dirs, joinPath(cwd, it.name, style))
 		}
 	}
+	destCh, destDir := plan.destCh, plan.destDir
+	if !plan.checking {
+		destCh = nil
+	}
+	dstSource, dstStyle := dst.source, dst.pathStyle
+	var look remoteLookup
+	if destCh != nil {
+		look = lookupFor(app)
+	}
 	return func() tea.Msg {
+		if destCh != nil {
+			var res destListing
+			res.names, res.fold, res.err = listDirNames(look, dstSource, dstStyle, destDir)
+			destCh <- res
+		}
 		total := dirScanMsg{plan: plan}
 		for _, d := range dirs {
 			var f int
@@ -226,6 +330,7 @@ func (m filesModel) executePlan(plan *transferPlan) (tea.Model, tea.Cmd) {
 
 // executePlanQueued adds the plan's rows to the queue without starting them.
 func (m filesModel) executePlanQueued(plan *transferPlan) (tea.Model, tea.Cmd) {
+	plan.absorbDestCheck()
 	m.overlay = overlayNone
 	m.plan = nil
 	src := m.paneRefConst(plan.fromSide)
@@ -322,6 +427,10 @@ func (m filesModel) handlePlanKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.overlay = overlayNone
 		return m, nil
 	}
+	// A listing that lands with this very keypress is shown first: the
+	// operator confirms what the dialog says, not what it said before.
+	wasChecking := plan.checking
+	plan.absorbDestCheck()
 	switch msg.String() {
 	case "esc", "q", "n":
 		m.overlay = overlayNone
@@ -329,6 +438,10 @@ func (m filesModel) handlePlanKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.status = "cancelled"
 		return m, nil
 	case "enter", "y":
+		if wasChecking {
+			m.status = planCheckStatus(plan)
+			return m, nil
+		}
 		return m.executePlan(plan)
 	case "o":
 		if !plan.samePlace {
@@ -363,6 +476,8 @@ func (m filesModel) handlePlanMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		m.overlay = overlayNone
 		return m, nil
 	}
+	wasChecking := plan.checking
+	plan.absorbDestCheck()
 	for _, p := range []conflictPolicy{policyOverwrite, policySkip, policyKeepBoth} {
 		if zone.Get(fmt.Sprintf("%spolicy-%d", fmPlanPrefix, p)).InBounds(msg) {
 			if !(plan.samePlace && p == policyOverwrite) {
@@ -372,6 +487,10 @@ func (m filesModel) handlePlanMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	if zone.Get(fmPlanPrefix + "ok").InBounds(msg) {
+		if wasChecking {
+			m.status = planCheckStatus(plan)
+			return m, nil
+		}
 		return m.executePlan(plan)
 	}
 	if zone.Get(fmPlanPrefix + "cancel").InBounds(msg) {
@@ -386,6 +505,7 @@ const fmPlanPrefix = "fm-plan-"
 
 func (m filesModel) renderTransferConfirm() string {
 	plan := m.plan
+	plan.absorbDestCheck()
 	src := m.paneRefConst(plan.fromSide)
 	dst := m.paneRefConst(plan.toSide)
 	dw := m.dialogWidth(66)
@@ -527,9 +647,18 @@ func (m filesModel) renderTransferConfirm() string {
 			b.WriteString(fmDimSty.Render("Colliding items get a “name copy” name."))
 		}
 		b.WriteString("\n")
-	} else if !plan.checked {
-		b.WriteString(fmDimSty.Render("Existing items at the destination will be replaced."))
+	} else if plan.checking {
+		b.WriteString(fmDimSty.Render("Checking which items already exist at the destination…"))
 		b.WriteString("\n")
+	} else if !plan.checked {
+		head := "Existing items at the destination will be replaced."
+		if plan.checkErr != nil {
+			head = "Could not check the destination (" + fmFit(fmSanitize(plan.checkErr.Error()), 60) + "); existing items will be replaced."
+		}
+		for _, ln := range fmWrap(head, dw) {
+			b.WriteString(fmWarnSty.Render(ln))
+			b.WriteString("\n")
+		}
 	}
 	b.WriteString("\n")
 	ok := zone.Mark(fmPlanPrefix+"ok", lipgloss.NewStyle().Background(border).Foreground(fmInk).Bold(true).

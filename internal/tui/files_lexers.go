@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
+	"unicode/utf8"
 
 	"github.com/alecthomas/chroma/v2"
 )
@@ -82,9 +84,30 @@ var fmExtAliases = map[string]string{
 	".sls": "YAML", ".j2": "", ".log": "",
 }
 
+// fmHighlightBudget is how long one highlight may spend tokenising. chroma
+// runs backtracking regexes with a per-attempt timeout but no overall limit,
+// so a hostile file can keep it busy for a very long time; past the budget
+// the rest of the file is shown as plain text. A variable so tests can
+// shorten it.
+var fmHighlightBudget = time.Second
+
+// fmAnalyseSample caps how much of a file content analysis looks at. The
+// analysers' regexes run with no timeout at all; the signals they look for
+// (a shebang, an #include) sit at the top of a file.
+const fmAnalyseSample = 4 << 10
+
 // pickLexer selects a lexer by filename, falling back to content analysis,
-// then to a plain-text lexer.
+// then to a plain-text lexer. The lexer it returns stops tokenising once
+// fmHighlightBudget has passed (see budgetLexer).
 func pickLexer(filename, content string) chroma.Lexer {
+	l := pickLexerFor(filename, content)
+	if l == nil {
+		return nil
+	}
+	return &budgetLexer{Lexer: l, budget: fmHighlightBudget}
+}
+
+func pickLexerFor(filename, content string) chroma.Lexer {
 	reg := fmLexers()
 	base := filepath.Base(filename)
 	lower := strings.ToLower(base)
@@ -116,10 +139,73 @@ func pickLexer(filename, content string) chroma.Lexer {
 		}
 		return reg.Get("INI")
 	}
-	if l := reg.Analyse(content); l != nil {
+	if l := reg.Analyse(fmAnalyseHead(content)); l != nil {
 		return l
 	}
 	return fmLexFall
+}
+
+// fmAnalyseHead returns at most fmAnalyseSample bytes from the start of
+// content, cut on a rune boundary.
+func fmAnalyseHead(content string) string {
+	n := len(content)
+	if n <= fmAnalyseSample {
+		return content
+	}
+	n = fmAnalyseSample
+	for n > 0 && !utf8.RuneStart(content[n]) {
+		n--
+	}
+	return content[:n]
+}
+
+// budgetLexer is a lexer whose token stream ends in one plain Text token with
+// the rest of the input once its time budget has passed, so highlighting
+// always finishes and never loses text.
+type budgetLexer struct {
+	chroma.Lexer
+	budget time.Duration
+}
+
+func (b *budgetLexer) Tokenise(options *chroma.TokeniseOptions, text string) (chroma.Iterator, error) {
+	if options == nil || options.EnsureLF {
+		// chroma normalises line ends itself; do it first so the tokens
+		// cover exactly this text and the remainder can be cut from it.
+		text = fmEnsureLF(text)
+	}
+	it, err := b.Lexer.Tokenise(options, text)
+	if err != nil {
+		return nil, err
+	}
+	deadline := time.Now().Add(b.budget)
+	consumed, done := 0, false
+	return func() chroma.Token {
+		if done {
+			return chroma.EOF
+		}
+		if time.Now().After(deadline) {
+			done = true
+			if consumed >= len(text) {
+				return chroma.EOF
+			}
+			return chroma.Token{Type: chroma.Text, Value: text[consumed:]}
+		}
+		tok := it()
+		if tok == chroma.EOF {
+			done = true
+			return tok
+		}
+		consumed += len(tok.Value)
+		return tok
+	}, nil
+}
+
+// fmEnsureLF turns CRLF and lone CR line ends into LF, as chroma does.
+func fmEnsureLF(text string) string {
+	if !strings.ContainsRune(text, '\r') {
+		return text
+	}
+	return strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
 }
 
 func plaintextRules() chroma.Rules {

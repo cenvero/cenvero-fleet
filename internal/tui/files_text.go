@@ -264,44 +264,94 @@ func fmFitPathLeft(p string, w int) string {
 
 // fmWrap hard-wraps plain text to lines of at most w columns, breaking at
 // spaces where possible. Used for error messages and long values in dialogs.
+//
+// It runs in time linear in len(s): the text can come from an agent (an
+// error message of megabytes with no spaces), and View calls this on every
+// frame, so neither a long word nor a long line is ever measured twice.
 func fmWrap(s string, w int) []string {
 	if w <= 0 {
 		return nil
 	}
 	var out []string
+	var line strings.Builder
 	for _, para := range strings.Split(s, "\n") {
 		if para == "" {
 			out = append(out, "")
 			continue
 		}
-		line := ""
+		line.Reset()
+		lineW := 0
 		for _, word := range strings.Split(para, " ") {
-			for fmWidth(word) > w {
+			wordW := fmWidth(word)
+			if wordW > w {
 				// A single word longer than the line: split it.
-				if line != "" {
-					out = append(out, line)
-					line = ""
+				if line.Len() > 0 {
+					out = append(out, line.String())
+					line.Reset()
+					lineW = 0
 				}
-				head := fmPrefixWithin(word, w)
-				if head == "" {
-					head = word[:1]
-				}
-				out = append(out, head)
-				word = word[len(head):]
+				var heads []string
+				heads, word = fmSplitWord(word, w)
+				out = append(out, heads...)
+				wordW = fmWidth(word)
 			}
 			switch {
-			case line == "":
-				line = word
-			case fmWidth(line)+1+fmWidth(word) <= w:
-				line += " " + word
+			case line.Len() == 0:
+				line.WriteString(word)
+				lineW = wordW
+			case lineW+1+wordW <= w:
+				line.WriteByte(' ')
+				line.WriteString(word)
+				lineW += 1 + wordW
 			default:
-				out = append(out, line)
-				line = word
+				out = append(out, line.String())
+				line.Reset()
+				line.WriteString(word)
+				lineW = wordW
 			}
 		}
-		out = append(out, line)
+		out = append(out, line.String())
 	}
 	return out
+}
+
+// fmMaxMessage caps the bytes of an untrusted message (an agent's error text)
+// that a view wraps: only the first few lines are ever shown.
+const fmMaxMessage = 4 << 10
+
+// fmClipBytes returns s cut to at most n bytes on a rune boundary, ending
+// with "…" when it had to cut.
+func fmClipBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "…"
+}
+
+// fmSplitWord cuts a word wider than w into full-width pieces in one pass and
+// returns them with the remainder, which fits in w. A rune wider than w on its
+// own still makes a piece, so no rune is ever split.
+func fmSplitWord(word string, w int) (heads []string, rest string) {
+	if fmIsASCII(word) {
+		for len(word) > w {
+			heads = append(heads, word[:w])
+			word = word[w:]
+		}
+		return heads, word
+	}
+	start, width := 0, 0
+	for i, r := range word {
+		rw := fmRuneWidth(r)
+		if width+rw > w && i > start {
+			heads = append(heads, word[start:i])
+			start, width = i, 0
+		}
+		width += rw
+	}
+	return heads, word[start:]
 }
 
 // fmExpandTabs replaces tabs with spaces to the next multiple of width.

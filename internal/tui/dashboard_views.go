@@ -1773,6 +1773,9 @@ func (m *model) serverFactLines(r *drctx, s *core.ServerRecord, sr *dashSrvRow, 
 	if sr.failedSvc > 0 {
 		l.put(sCrit, " · "+strconv.Itoa(sr.failedSvc)+" failed")
 	}
+	if len(s.Services) > 0 {
+		l.put(sDim, " · "+dashSvcStateNote)
+	}
 	emit()
 	if len(s.Services) == 0 {
 		l.put(sDim, "  no tracked services")
@@ -1917,6 +1920,16 @@ func dashSpan(d time.Duration) string {
 	}
 }
 
+// A tracked service's state is what fleet recorded at its last start, stop or
+// restart, not a live reading: nothing refreshes it, and the record keeps no
+// time. Every place that shows it says so, and a recorded "active" is not
+// drawn in the healthy green, since the unit may have crashed since.
+const (
+	dashSvcStateNote   = "state as of the last start/stop/restart"
+	dashSvcStateHeader = "LAST KNOWN"
+	dashSvcLiveHint    = "live state: fleet svc status <server> <unit>"
+)
+
 func dashServiceGlyph(svc core.ServiceRecord) (dstyle, string) {
 	switch dashSvcRank(svc) {
 	case 0:
@@ -1927,7 +1940,7 @@ func dashServiceGlyph(svc core.ServiceRecord) (dstyle, string) {
 		return sWarn, "◐"
 	}
 	if strings.EqualFold(svc.ActiveState, "active") {
-		return sOK, "●"
+		return sMuted, "●"
 	}
 	return sDim, "○"
 }
@@ -1958,7 +1971,7 @@ func (m *model) renderServicesTab(r *drctx, body drect) []string {
 	cols := []dcol{
 		{key: vcServer, title: "SERVER", w: 8, grow: growTo(8, dashMaxW(nv, 24, func(i int) string { return svc(i).Server.Name }))},
 		{key: vcService, title: "SERVICE", w: 10, grow: growTo(10, dashMaxW(nv, 32, func(i int) string { return svc(i).Service.Name }))},
-		{key: vcState, title: "STATE", w: 14, grow: growTo(14, 2+dashMaxW(nv, 24, func(i int) string { return serviceState(*svc(i).Service) }))},
+		{key: vcState, title: dashSvcStateHeader, w: 14, grow: growTo(14, 2+dashMaxW(nv, 24, func(i int) string { return serviceState(*svc(i).Service) }))},
 		{key: vcCrit, title: "CRIT", w: 4, drop: 2},
 		{key: vcAction, title: "LAST", w: 6, grow: growTo(6, dashMaxW(nv, 12, func(i int) string { return svc(i).Service.LastAction })), drop: 3},
 		{key: vcLog, title: "LOG", w: 10, grow: growTo(10, dashMaxW(nv, 40, func(i int) string { return svc(i).Service.LogPath })), drop: 4},
@@ -2025,7 +2038,7 @@ func (m *model) serviceDetailBox(r *drctx, w, h int) []string {
 	}
 	b.title = sv.Service.Name
 	st, glyph := dashServiceGlyph(*sv.Service)
-	b.meta, b.metaSty = glyph+" "+serviceState(*sv.Service), st
+	b.meta, b.metaSty = glyph+" last known "+serviceState(*sv.Service), st
 	l := newDLine(r.p, iw)
 	var lines []string
 	emit := func() { lines = append(lines, l.String()); l = newDLine(r.p, iw) }
@@ -2044,6 +2057,8 @@ func (m *model) serviceDetailBox(r *drctx, w, h int) []string {
 		l.text(sNone, dashIfEmpty(v), l.room())
 		emit()
 	}
+	l.text(sDim, dashSvcStateNote, l.room())
+	emit()
 	kv("load state   ", sv.Service.LoadState)
 	kv("active state ", sv.Service.ActiveState)
 	kv("sub state    ", sv.Service.SubState)
@@ -2054,6 +2069,8 @@ func (m *model) serviceDetailBox(r *drctx, w, h int) []string {
 	kv("critical     ", crit)
 	kv("last action  ", sv.Service.LastAction)
 	kv("log path     ", sv.Service.LogPath)
+	l.text(sDim, dashSvcLiveHint, l.room())
+	emit()
 	if sv.Service.Description != "" {
 		kv("description  ", sv.Service.Description)
 	}

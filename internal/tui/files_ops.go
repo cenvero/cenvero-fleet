@@ -891,6 +891,12 @@ func (m filesModel) openProperties(side int) (tea.Model, tea.Cmd) {
 			}
 		}
 	}
+	// Names, paths and link targets are untrusted: sanitise every row before
+	// joining, so a newline inside one shows as a visible placeholder instead
+	// of starting a forged row of its own.
+	for i := range lines {
+		lines[i] = fmSanitize(lines[i])
+	}
 	m.overlay = overlayProperties
 	m.propsText = strings.Join(lines, "\n")
 	m.propsKey = pane.source + "\x00" + full
@@ -1113,12 +1119,17 @@ func snapCmd() tea.Cmd {
 
 // ============================================================================
 // Same-pane drag onto a folder = immediate Move (rename)
+//
+// Like rename, the move never replaces anything: an item whose name already
+// exists in the target folder (dotfiles included) is left where it is and
+// reported, and the rest are moved.
 // ============================================================================
 
 func (m filesModel) sameDirMove(drag *dragState, dstDir fileItem) (tea.Model, tea.Cmd) {
 	pane := m.paneRefConst(drag.fromSide)
-	dstBase := joinPath(pane.cwd, dstDir.name, pane.pathStyle)
+	dstBase := joinPath(pane.cwd, dstDir.name, pane.pathStyle) // ".." is the parent
 	app := m.app
+	look := lookupFor(app)
 	source, remote, cwd, style := pane.source, pane.remote, pane.cwd, pane.pathStyle
 	side := drag.fromSide
 	items := append([]fileItem(nil), drag.items...)
@@ -1133,6 +1144,10 @@ func (m filesModel) sameDirMove(drag *dragState, dstDir fileItem) (tea.Model, te
 			n++
 			from := joinPath(cwd, it.name, style)
 			to := joinPath(dstBase, it.name, style)
+			if err := ensureNameFree(look, source, style, dstBase, it.name, ""); err != nil {
+				fails = append(fails, opFailure{name: it.name, err: err})
+				continue
+			}
 			var err error
 			if remote {
 				err = app.RemoteRename(source, from, to)

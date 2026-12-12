@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/cenvero/fleet/internal/core"
@@ -291,18 +293,61 @@ func previewLocalDir(d *previewData, full string) {
 }
 
 func previewLocalFile(d *previewData, full string, it fileItem) {
-	f, err := os.Open(full) // #nosec G304 -- operator-selected local path
+	buf, size, err := readLocalRegular(full, previewMaxBytes)
+	if errors.Is(err, errNotRegularFile) {
+		d.note = "not a regular file · not read for preview"
+		return
+	}
 	if err != nil {
 		d.errText = err.Error()
 		return
+	}
+	previewContent(d, it.name, buf, size > int64(len(buf)), size)
+}
+
+// errNotRegularFile refuses a local path that is not a regular file.
+var errNotRegularFile = errors.New("not a regular file")
+
+// readLocalRegular reads at most limit bytes of the local regular file at full
+// (following symlinks) and returns them with the file's size.
+//
+// The preview and the editor open whatever the cursor rests on, and a name
+// can be a FIFO, a device, or a link to one (another user can plant
+// `ln -s /dev/tty notes.txt` in a shared folder). Opening a FIFO blocks until
+// a writer appears, /dev/tty would compete with the TUI for keystrokes, and
+// /dev/zero never ends. So the path must stat as a regular file before it is
+// opened at all (opening some devices has effects of its own), it is opened
+// non-blocking in case it was swapped for a FIFO meanwhile, the open file
+// must still be regular, and the read stops at limit whatever the size claims.
+func readLocalRegular(full string, limit int64) ([]byte, int64, error) {
+	fi, err := os.Stat(full)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, 0, errNotRegularFile
+	}
+	flags := os.O_RDONLY
+	if runtime.GOOS != "windows" {
+		flags |= syscall.O_NONBLOCK // Windows has no FIFOs in the file system
+	}
+	f, err := os.OpenFile(full, flags, 0) // #nosec G304 -- operator-selected local path
+	if err != nil {
+		return nil, 0, err
 	}
 	defer f.Close()
-	buf, err := io.ReadAll(io.LimitReader(f, previewMaxBytes))
+	fi, err = f.Stat()
 	if err != nil {
-		d.errText = err.Error()
-		return
+		return nil, 0, err
 	}
-	previewContent(d, it.name, buf, it.size > int64(len(buf)), it.size)
+	if !fi.Mode().IsRegular() {
+		return nil, 0, errNotRegularFile
+	}
+	buf, err := io.ReadAll(io.LimitReader(f, limit))
+	if err != nil {
+		return nil, 0, err
+	}
+	return buf, fi.Size(), nil
 }
 
 func previewRemoteFile(d *previewData, app *core.App, server, full string, it fileItem) {
@@ -493,7 +538,7 @@ func (m filesModel) renderPreviewBox(l fmLayout, p *fmPalette) []string {
 		}
 		if d.errText != "" {
 			line(p.pad(cw))
-			for _, v := range fmWrap("⚠ "+fmSanitize(d.errText), cw-2) {
+			for _, v := range fmWrap("⚠ "+fmSanitize(fmClipBytes(d.errText, fmMaxMessage)), cw-2) {
 				line(p.pad(1) + p.danger.s(fmPadRight(v, cw-1)))
 			}
 		}

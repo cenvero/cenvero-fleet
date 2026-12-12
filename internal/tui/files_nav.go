@@ -60,6 +60,16 @@ func (m *filesModel) navigate(side int, path, focusName string, record bool) tea
 		m.pushHistory(side, fmLoc{Source: pane.source, Path: pane.cwd})
 	}
 	pane.cwd = path
+	if path != pane.listedCwd {
+		// The listing on hand belongs to the folder being left. Drop it now,
+		// not when the new one arrives: every action (delete, rename, copy,
+		// extract, select all…) joins an entry's name to pane.cwd, so an old
+		// entry would name a file in the new folder that nobody has seen. The
+		// pane shows "Loading…" meanwhile.
+		pane.entries, pane.allItems = nil, nil
+		pane.sortedFor = nil
+		pane.listedCwd = ""
+	}
 	pane.index, pane.scroll = 0, 0
 	pane.loading = true
 	pane.selected = map[int]bool{}
@@ -768,8 +778,37 @@ func (m filesModel) jumpMatches(side int, query string) []int {
 	return out
 }
 
+// liveJumpResults returns the jump results as positions in the pane's current
+// entries. The overlay stays open while listings keep arriving (a refresh
+// after a transfer, a reload), and a new listing can be shorter or ordered
+// differently than the one the results were ranked against. A result that no
+// longer points at a real entry matching the query means the listing changed,
+// and the results are ranked again from what the pane holds now.
+func (m filesModel) liveJumpResults() []int {
+	pane := m.paneRefConst(m.jumpSide)
+	q := strings.ToLower(strings.TrimSpace(m.jumpQuery))
+	for _, idx := range m.jumpResults {
+		if idx < 0 || idx >= len(pane.entries) || pane.entries[idx].name == ".." {
+			return m.jumpMatches(m.jumpSide, m.jumpQuery)
+		}
+		it := pane.entries[idx]
+		low := it.lowerName
+		if low == "" {
+			low = strings.ToLower(it.name)
+		}
+		if _, ok := fmFuzzyScore(q, low); !ok {
+			return m.jumpMatches(m.jumpSide, m.jumpQuery)
+		}
+	}
+	return m.jumpResults
+}
+
 func (m filesModel) handleJumpKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	side := m.jumpSide
+	m.jumpResults = m.liveJumpResults()
+	if m.jumpIndex >= len(m.jumpResults) {
+		m.jumpIndex = max(len(m.jumpResults)-1, 0)
+	}
 	switch msg.String() {
 	case "esc":
 		m.overlay = overlayNone
@@ -833,11 +872,12 @@ func (m filesModel) renderJump() string {
 	if m.height < 30 {
 		maxRows = 5
 	}
-	if len(m.jumpResults) == 0 {
+	results := m.liveJumpResults()
+	if len(results) == 0 {
 		b.WriteString(fmWarnSty.Render("  no matches"))
 		b.WriteString("\n")
 	}
-	for i, idx := range m.jumpResults {
+	for i, idx := range results {
 		if i >= maxRows {
 			break
 		}
