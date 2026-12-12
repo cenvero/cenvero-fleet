@@ -50,11 +50,16 @@ func TestLogReadRespectsFileRoot(t *testing.T) {
 
 // TestLogReadBlocksProcWithoutRoots confirms the pseudo-filesystem block still
 // applies when NO --file-root is set (checkBlockedTransferPath enforces it).
+// It requires the block's own error code: on a host without /proc (macOS) any
+// error would otherwise pass, since opening the path fails anyway.
 func TestLogReadBlocksProcWithoutRoots(t *testing.T) {
 	SetAllowedFileRoots(nil)
 	reader := defaultLogReader()
-	if _, err := reader.Read(context.Background(), proto.LogReadPayload{Path: "/proc/self/mem"}); err == nil {
-		t.Fatalf("reading /proc must be rejected")
+	for _, path := range []string{"/proc/self/mem", "/sys/kernel/notes", "/dev/zero"} {
+		_, err := reader.Read(context.Background(), proto.LogReadPayload{Path: path})
+		if rpcErr, ok := err.(*RPCError); !ok || rpcErr.Code != "invalid_log_path" {
+			t.Fatalf("reading %s: err = %T %v, want the invalid_log_path block", path, err, err)
+		}
 	}
 }
 

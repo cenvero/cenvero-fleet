@@ -111,6 +111,43 @@ func TestOpenWriteIgnoresSidecarOwnedByAnotherUser(t *testing.T) {
 	}
 }
 
+// foreignInfo is a stat of a real file with its owner changed, standing in
+// for a file another local user owns where the test cannot chown (not root).
+type foreignInfo struct {
+	os.FileInfo
+	st syscall.Stat_t
+}
+
+func (f foreignInfo) Sys() any { return &f.st }
+
+// TestSidecarChecksRefuseAnotherUsersFile is the non-root half of
+// TestOpenWriteIgnoresSidecarOwnedByAnotherUser (which needs root, so CI's
+// runner skips it): the checks that decide whether a leftover sidecar may be
+// resumed (privateToAgent) or a temp installed (exclusivelyOwned) refuse a
+// file owned by any uid but the agent's, and accept the agent's own.
+func TestSidecarChecksRefuseAnotherUsersFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "out.bin.fleet-tid.part")
+	if err := os.WriteFile(path, []byte("bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !privateToAgent(info) || !exclusivelyOwned(info) {
+		t.Fatal("the agent's own private temp file was refused")
+	}
+	st := *info.Sys().(*syscall.Stat_t)
+	st.Uid = uint32(os.Geteuid()) + 1 // #nosec G115 -- a test uid
+	other := foreignInfo{FileInfo: info, st: st}
+	if privateToAgent(other) {
+		t.Fatal("privateToAgent accepted a sidecar owned by another user")
+	}
+	if exclusivelyOwned(other) {
+		t.Fatal("exclusivelyOwned accepted a temp file owned by another user")
+	}
+}
+
 // TestOpenWriteReusesOnlyPrivateSidecars covers the non-root variants: only a
 // regular file owned by the agent, with one link and mode 0600 or tighter, is
 // resumed; a hard-linked, loose or symlinked one is ignored and left intact.

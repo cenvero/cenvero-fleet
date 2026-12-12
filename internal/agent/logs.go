@@ -10,6 +10,7 @@ import (
 	"errors"
 	"hash/fnv"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -76,12 +77,13 @@ func (fileLogReader) Read(_ context.Context, payload proto.LogReadPayload) (prot
 	}
 	// Resolve symlinks so a symlink pointing to /proc/1/mem (or anywhere outside
 	// --file-root) cannot bypass the checks below. Ignore resolution errors — the
-	// open below will surface them. We then open realPath (not payload.Path) to
-	// eliminate the TOCTOU window between the check and the open: if an attacker
-	// swaps the symlink after we resolve it, we still open the originally
-	// resolved target.
+	// open below will surface them. The checked path is then opened the way
+	// file.read opens one (openLogFile), so a symlink put in place of it or of
+	// one of its folders after the check is not followed out of what was
+	// checked.
 	realPath := filepath.Clean(payload.Path)
-	if resolved, err := filepath.EvalSymlinks(realPath); err == nil {
+	resolved, resolveErr := filepath.EvalSymlinks(realPath)
+	if resolveErr == nil {
 		realPath = resolved
 	}
 	// log.read must honor the SAME sandbox as file.* operations: reject the OS
@@ -103,23 +105,19 @@ func (fileLogReader) Read(_ context.Context, payload proto.LogReadPayload) (prot
 		}
 	}
 
-	// Only regular files are read. A FIFO would hold this RPC channel: a
-	// plain open waits until something opens it for writing, and a read waits
-	// for a writer that may never close it, taking away the data it sends. A
-	// device or directory has no log to tail either. The stat never blocks;
-	// the open does not block (O_NONBLOCK, which a regular file ignores), and
-	// the descriptor is checked again in case the path changed in between.
-	if named, err := os.Stat(realPath); err != nil {
-		return proto.LogReadResult{}, &RPCError{Code: "log_open_failed", Message: err.Error()}
-	} else if !named.Mode().IsRegular() {
-		return proto.LogReadResult{}, logNotRegular(payload.Path)
+	// A log that does not exist (yet, or between a rotation's rename and
+	// its new file) is log_open_failed, which a following controller
+	// retries. It is answered here because the unresolved path may still
+	// hold a folder link (/tmp on macOS), which openLogFile refuses to follow.
+	if errors.Is(resolveErr, fs.ErrNotExist) {
+		return proto.LogReadResult{}, &RPCError{Code: "log_open_failed", Message: resolveErr.Error()}
 	}
-	file, err := os.OpenFile(realPath, os.O_RDONLY|oNonBlock, 0)
-	if err != nil {
-		return proto.LogReadResult{}, &RPCError{
-			Code:    "log_open_failed",
-			Message: err.Error(),
-		}
+	if testHookBeforeLogOpen != nil {
+		testHookBeforeLogOpen()
+	}
+	file, rerr := openLogFile(realPath, payload.Path)
+	if rerr != nil {
+		return proto.LogReadResult{}, rerr
 	}
 	defer file.Close()
 
@@ -152,6 +150,44 @@ func (fileLogReader) Read(_ context.Context, payload proto.LogReadPayload) (prot
 			return proto.LogReadResult{}, logReadFailed(err)
 		}
 	}
+}
+
+// testHookBeforeLogOpen, when set by a test, runs after a log path has been
+// checked and before it is opened. Production code never sets it.
+var testHookBeforeLogOpen func()
+
+// openLogFile opens the checked, symlink-resolved log path real (asked for as
+// path) for reading. Like file.read it opens through an os.Root
+// (openTransferParent): with --file-root, the allowed root, beneath which no
+// component can lead out; without it on Unix, the log's own folder, reached
+// from the volume root one component at a time without following any link
+// (on Windows, the volume root). A link at the log's own name is refused too,
+// so a component swapped for a link after the checks is not followed out of
+// the checked path.
+//
+// Only regular files are read. A FIFO would hold this RPC channel: a plain
+// open waits until something opens it for writing, and a read waits for a
+// writer that may never close it, taking away the data it sends. A device or
+// directory has no log to tail either. openNonBlocking stats first (a stat
+// never blocks), opens with O_NONBLOCK (which a regular file ignores), and
+// checks the descriptor again in case the path changed in between.
+func openLogFile(real, path string) (*os.File, *RPCError) {
+	root, rel, rerr := openTransferParent(real)
+	if rerr != nil {
+		if rerr.Code == "invalid_path" {
+			return nil, &RPCError{Code: "invalid_log_path", Message: rerr.Message}
+		}
+		return nil, &RPCError{Code: "log_open_failed", Message: rerr.Message}
+	}
+	defer root.Close()
+	file, _, err := openNonBlocking(root, rel, nil, false)
+	if err != nil {
+		if errors.Is(err, errNotRegular) {
+			return nil, logNotRegular(path)
+		}
+		return nil, &RPCError{Code: "log_open_failed", Message: err.Error()}
+	}
+	return file, nil
 }
 
 // maxLogReadAttempts bounds re-reads of a log that keeps shrinking under us.

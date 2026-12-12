@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -42,13 +43,35 @@ var testHookBeforeInPlaceVerify func(*os.File)
 // after the checks). Production code never sets it.
 var testHookBeforeEditOpen func()
 
+// testHookBeforeCreateLink, when set by a test, runs with the temp file's path
+// just before editCreate links it into place. Production code never sets it.
+var testHookBeforeCreateLink func(tempPath string)
+
+// reserveInPlaceSpace is reserveFileSpace; a variable so a test can see what
+// an in-place write reserves.
+var reserveInPlaceSpace = reserveFileSpace
+
+// fileCapability and setFileCapability read and write a file's capability
+// set (the security.capability extended attribute) where the platform has
+// one (Linux); nil elsewhere. fileCapability returns nil when the file has
+// none. Writing into a file makes the kernel drop it, so an in-place edit
+// puts it back.
+var (
+	fileCapability    func(*os.File) ([]byte, error)
+	setFileCapability func(*os.File, []byte) error
+)
+
 // maxEditDiffBytes caps the diff returned with an edit.
 const maxEditDiffBytes = 64 * 1024
 
 // editLocks serialises file.edit calls for the same file on this agent, so two
 // edits racing on one file cannot both read the old content and have the
 // second silently undo the first. (Writers outside Fleet are caught by the
-// before/after checks in installEdit instead.)
+// before/after checks in installEdit and installInPlace instead: the file's
+// identity, size, times, owner, mode and content are compared just before it
+// is replaced or written. A change made in the moment between that check and
+// the rename or write is still lost; only a lock every writer honours could
+// close that.)
 var editLocks = struct {
 	mu sync.Mutex
 	m  map[string]*editLock
@@ -301,7 +324,9 @@ func openEditFile(root *os.Root, rel string, flag int) (*os.File, os.FileInfo, e
 		_ = f.Close()
 		return nil, nil, &RPCError{Code: "stat_failed", Message: err.Error()}
 	}
-	if !sameInode(named, info) {
+	// os.SameFile, not sameInode (which is not checked on Windows): both
+	// infos come from an open handle, which always carries the file's ID.
+	if !os.SameFile(named, info) {
 		_ = f.Close()
 		return nil, nil, &RPCError{Code: "edit_conflict", Message: "the file was replaced while it was being opened; nothing was changed — read it again and redo the edit"}
 	}
@@ -363,9 +388,6 @@ func (m *fileManager) editExisting(p proto.FileEditPayload, limit int64) (proto.
 		}
 		return proto.FileEditResult{}, &RPCError{Code: "hard_linked", Message: fmt.Sprintf("the file has %d hard links; %s, so it is left unchanged", n, why)}
 	}
-	if rerr := checkEditWritable(root, rel); rerr != nil {
-		return proto.FileEditResult{}, rerr
-	}
 	content, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
 		return proto.FileEditResult{}, &RPCError{Code: "read_failed", Message: err.Error()}
@@ -410,15 +432,25 @@ func (m *fileManager) editExisting(p proto.FileEditPayload, limit int64) (proto.
 		}
 		return res, nil
 	}
+	// Only now, with something to write: the probe opens the file for
+	// writing, which a dry run or a no-op must not do (it raises write-open
+	// and close-after-write events for anything watching the file).
+	if rerr := checkEditWritable(root, rel); rerr != nil {
+		return proto.FileEditResult{}, rerr
+	}
 
 	var preserved []string
 	if p.InPlace {
+		var capsBefore []byte
+		if fileCapability != nil {
+			capsBefore, _ = fileCapability(f)
+		}
 		if rerr := installInPlace(root, rel, info, content, next, newSum); rerr != nil {
 			return proto.FileEditResult{}, rerr
 		}
 		res.InPlace = true
-		preserved = []string{"all metadata (same file)"}
-	} else if preserved, rerr = installEdit(root, rel, f, info, next, newSum); rerr != nil {
+		preserved = inPlacePreserved(f, info, capsBefore)
+	} else if preserved, rerr = installEdit(root, rel, f, info, oldSum, next, newSum); rerr != nil {
 		return proto.FileEditResult{}, rerr
 	}
 	res.Verified = true
@@ -490,12 +522,33 @@ func (m *fileManager) editCreate(p proto.FileEditPayload) (proto.FileEditResult,
 		removeIfSame(root, tempRel, created)
 		return proto.FileEditResult{}, &RPCError{Code: "close_failed", Message: err.Error()}
 	}
+	if testHookBeforeCreateLink != nil {
+		testHookBeforeCreateLink(filepath.Join(root.Name(), tempRel))
+	}
+	// Link looks the temp file up by name again. In a folder other users can
+	// write to, one of them could have renamed their own file onto that name
+	// meanwhile: link only while the name is still the file written above,
+	// and check that the new name is that file afterwards (as installTemp
+	// does for a replacement). Whatever has the temp name after a swap is
+	// not this edit's to remove.
+	if cur, err := root.Lstat(tempRel); err != nil || !os.SameFile(cur, created) {
+		return proto.FileEditResult{}, &RPCError{Code: "temp_replaced", Message: "the edit's temp file was replaced before it could be linked into place; nothing was changed"}
+	}
 	if err := root.Link(tempRel, rel); err != nil {
 		removeIfSame(root, tempRel, created)
 		if errors.Is(err, fs.ErrExist) {
 			return proto.FileEditResult{}, &RPCError{Code: "exists", Message: "the file was created by something else while this edit ran; nothing was changed"}
 		}
 		return proto.FileEditResult{}, &RPCError{Code: "create_failed", Message: err.Error()}
+	}
+	if got, err := root.Lstat(rel); err != nil || !os.SameFile(got, created) {
+		// The link published whatever had the temp name. The name rel did
+		// not exist before the link, so take it away again while it is
+		// still that file.
+		if linked, lerr := root.Lstat(tempRel); err == nil && lerr == nil && os.SameFile(got, linked) {
+			_ = root.Remove(rel)
+		}
+		return proto.FileEditResult{}, &RPCError{Code: "temp_replaced", Message: "the edit's temp file was replaced while it was being linked into place; nothing was created"}
 	}
 	removeIfSame(root, tempRel, created)
 	syncParentDir(root, rel)
@@ -517,8 +570,9 @@ func writeVerifiedTemp(root *os.Root, rel string, data []byte, sum string) (*os.
 		return nil, "", nil, &RPCError{Code: "internal_error", Message: err.Error()}
 	}
 	// Named like an upload's temp file, so an agent that dies mid-edit leaves
-	// nothing a later transfer's stale-part sweep does not clean up.
-	tempRel := rel + ".fleet-" + id + ".part"
+	// nothing a later transfer's stale-part sweep does not clean up, and kept
+	// within the longest file name for a file whose own name is long.
+	tempRel := uploadTempRel(rel, id)
 	if filepath.Dir(tempRel) != filepath.Dir(rel) {
 		return nil, "", nil, invalidTransferID()
 	}
@@ -564,8 +618,9 @@ func writeVerifiedTemp(root *os.Root, rel string, data []byte, sum string) (*os.
 // open as orig and was described by origInfo when it was read. The new file
 // gets the original's owner, group, mode and extended attributes before it is
 // renamed into place, and it is installed only if the original is still the
-// file that was read. It returns the metadata it preserved.
-func installEdit(root *os.Root, rel string, orig *os.File, origInfo os.FileInfo, data []byte, sum string) ([]string, *RPCError) {
+// file that was read, with the content whose SHA-256 is oldSum. It returns the
+// metadata it preserved.
+func installEdit(root *os.Root, rel string, orig *os.File, origInfo os.FileInfo, oldSum string, data []byte, sum string) ([]string, *RPCError) {
 	tf, tempRel, created, rerr := writeVerifiedTemp(root, rel, data, sum)
 	if rerr != nil {
 		if rerr.Code == "open_failed" && errors.Is(rerr, fs.ErrPermission) {
@@ -597,9 +652,10 @@ func installEdit(root *os.Root, rel string, orig *os.File, origInfo os.FileInfo,
 	if testHookBeforeEditInstall != nil {
 		testHookBeforeEditInstall()
 	}
-	// Something outside Fleet may have written the file since it was read;
-	// installing now would throw that change away.
-	if cur, err := root.Lstat(rel); err != nil || !sameInode(cur, origInfo) || cur.Size() != origInfo.Size() || !cur.ModTime().Equal(origInfo.ModTime()) {
+	// Something outside Fleet may have written, chmod'ed or chown'ed the file
+	// since it was read; installing now would throw that change away, or put
+	// back the owner and mode copied from origInfo above.
+	if cur, err := root.Lstat(rel); err != nil || !originalUnchanged(cur, origInfo) || !contentUnchanged(orig, origInfo.Size(), oldSum) {
 		return fail(&RPCError{Code: "edit_conflict", Message: "the file changed while the edit was being applied; nothing was changed — read it again and redo the edit"})
 	}
 	if err := tf.Close(); err != nil {
@@ -652,23 +708,128 @@ func installInPlace(root *os.Root, rel string, origInfo os.FileInfo, before, dat
 	if testHookBeforeEditInstall != nil {
 		testHookBeforeEditInstall()
 	}
-	// Something outside Fleet may have written the file since it was read;
-	// writing now would throw that change away.
-	if cur, err := w.Stat(); err != nil || !sameInode(cur, origInfo) || cur.Size() != origInfo.Size() || !cur.ModTime().Equal(origInfo.ModTime()) {
+	// Something outside Fleet may have written, chmod'ed or chown'ed the file
+	// since it was read; writing now would throw that change away.
+	if cur, err := w.Stat(); err != nil || !originalUnchanged(cur, origInfo) || !contentUnchanged(w, origInfo.Size(), sha256Hex(before)) {
 		return &RPCError{Code: "edit_conflict", Message: "the file changed while the edit was being applied; nothing was changed — read it again and redo the edit"}
 	}
-	if grow := int64(len(data)) - origInfo.Size(); grow > 0 {
-		if err := reserveFileSpace(w, origInfo.Size(), grow); err != nil {
-			return &RPCError{Code: "no_space", Message: fmt.Sprintf("cannot reserve room for %d more bytes (%v); nothing was changed", grow, err)}
+	// Reserving space and writing make the kernel drop set-id bits and file
+	// capabilities; note them first so they can be put back.
+	var caps []byte
+	if fileCapability != nil {
+		caps, _ = fileCapability(w)
+	}
+	// The whole new content is reserved, not only what it adds: a sparse
+	// original has holes the write fills, and on a copy-on-write filesystem
+	// rewriting a block takes a new one (reserveFileSpace checks the free
+	// space there, which is the best such a filesystem allows).
+	if n := int64(len(data)); n > 0 {
+		if err := reserveInPlaceSpace(w, 0, n); err != nil {
+			// fallocate can drop set-id bits and capabilities even when it
+			// then fails.
+			msg := fmt.Sprintf("cannot reserve room for the %d bytes the new content needs (%v); nothing was changed", n, err)
+			if lost := restoreAfterWrite(w, origInfo, caps); len(lost) > 0 {
+				msg = fmt.Sprintf("cannot reserve room for the %d bytes the new content needs (%v); the content was not changed, but the file's %s could not be put back", n, err, strings.Join(lost, " and "))
+			}
+			return &RPCError{Code: "no_space", Message: msg}
 		}
 	}
 	if err := overwriteFile(w, data, sum); err != nil {
 		if rerr := overwriteFile(w, before, sha256Hex(before)); rerr != nil {
 			return &RPCError{Code: "write_incomplete", Message: fmt.Sprintf("writing the file in place failed (%v), and its original content could not be written back (%v), so the file may be part-written; the controller saved the original before the write — restore it with `fleet file edit --undo --force`", err, rerr)}
 		}
-		return &RPCError{Code: "write_failed", Message: fmt.Sprintf("writing the file in place failed (%v); its original content was written back, so nothing was changed", err)}
+		msg := fmt.Sprintf("writing the file in place failed (%v); its original content was written back, so nothing was changed", err)
+		if lost := restoreAfterWrite(w, origInfo, caps); len(lost) > 0 {
+			msg = fmt.Sprintf("writing the file in place failed (%v); its original content was written back, but its %s could not be put back", err, strings.Join(lost, " and "))
+		}
+		return &RPCError{Code: "write_failed", Message: msg}
 	}
+	restoreAfterWrite(w, origInfo, caps)
 	return nil
+}
+
+// editSetIDBits are the mode bits writing into a file can clear.
+const editSetIDBits = os.ModeSetuid | os.ModeSetgid
+
+// editModeBits are the mode bits an edit keeps.
+const editModeBits = os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky
+
+// restoreAfterWrite puts back what writing into the open file w can make the
+// kernel drop: the file capability caps (Linux drops it on every write) and
+// the set-uid and set-gid bits of origInfo (cleared when the writer may not
+// keep them, for example an agent not running as root). The mode is changed
+// only when the set-id bits are all that differ. It returns what could not be
+// put back ("set-id bits", "file capability"); nothing is assumed, each is
+// read back.
+func restoreAfterWrite(w *os.File, origInfo os.FileInfo, caps []byte) []string {
+	var lost []string
+	if len(caps) > 0 && fileCapability != nil && setFileCapability != nil {
+		if cur, err := fileCapability(w); err != nil || !bytes.Equal(cur, caps) {
+			_ = setFileCapability(w, caps)
+			if cur, err := fileCapability(w); err != nil || !bytes.Equal(cur, caps) {
+				lost = append(lost, "file capability")
+			}
+		}
+	}
+	want := origInfo.Mode() & editModeBits
+	if want&editSetIDBits != 0 {
+		cur, err := w.Stat()
+		if err == nil && cur.Mode()&editModeBits != want && cur.Mode()&editModeBits&^editSetIDBits == want&^editSetIDBits {
+			_ = w.Chmod(want)
+			cur, err = w.Stat()
+		}
+		if err != nil || cur.Mode()&editSetIDBits != want&editSetIDBits {
+			lost = append(lost, "set-id bits")
+		}
+	}
+	return lost
+}
+
+// inPlacePreserved reports the metadata an in-place edit kept, read back from
+// the open file f (the edited file) rather than assumed: "all metadata (same
+// file)" when its mode and file capability (capsBefore, if it had one) are
+// what they were before, and otherwise what still holds, leaving out the mode
+// or capability the write took away.
+func inPlacePreserved(f *os.File, origInfo os.FileInfo, capsBefore []byte) []string {
+	modeKept := false
+	if cur, err := f.Stat(); err == nil {
+		modeKept = cur.Mode()&editModeBits == origInfo.Mode()&editModeBits
+	}
+	capsKept := true
+	if len(capsBefore) > 0 {
+		cur, err := fileCapability(f)
+		capsKept = err == nil && bytes.Equal(cur, capsBefore)
+	}
+	if modeKept && capsKept {
+		return []string{"all metadata (same file)"}
+	}
+	kept := []string{"owner, ACLs and labels (same file)"}
+	if modeKept {
+		kept = append(kept, "mode")
+	}
+	if len(capsBefore) > 0 && capsKept {
+		kept = append(kept, "capabilities")
+	}
+	return kept
+}
+
+// originalUnchanged reports whether cur, a fresh stat of the file being
+// edited, still describes the file origInfo described when it was read: the
+// same file, size, modification time, mode, and (where the platform has them)
+// owner, group and status-change time, which every write, chmod, chown and
+// ACL or label change moves. A write within the timestamps' granularity that
+// keeps the size is left to contentUnchanged.
+func originalUnchanged(cur, origInfo os.FileInfo) bool {
+	return os.SameFile(cur, origInfo) && cur.Size() == origInfo.Size() && cur.ModTime().Equal(origInfo.ModTime()) &&
+		cur.Mode() == origInfo.Mode() && sameOwnerAndChangeTime(cur, origInfo)
+}
+
+// contentUnchanged reports whether the open file f still holds exactly size
+// bytes whose SHA-256 is sum.
+func contentUnchanged(f *os.File, size int64, sum string) bool {
+	h := sha256.New()
+	n, err := io.Copy(h, io.NewSectionReader(f, 0, size+1))
+	return err == nil && n == size && hex.EncodeToString(h.Sum(nil)) == sum
 }
 
 // overwriteFile makes the open file w hold exactly data: written from the

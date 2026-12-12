@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/user"
+	"reflect"
 	"strconv"
 	"syscall"
 
@@ -66,7 +67,18 @@ func preserveMetadata(tf, orig *os.File, origInfo os.FileInfo) ([]string, *RPCEr
 	}
 	uid, gid := int(st.Uid), int(st.Gid)
 	kept := []string{"owner"}
-	if uid != os.Geteuid() || gid != os.Getegid() {
+	// Compared with the temp file as created, not with the agent's own ids:
+	// a new file takes its group from the folder on darwin and the BSDs, and
+	// from a set-gid folder on Linux.
+	tinfo, err := tf.Stat()
+	if err != nil {
+		return nil, &RPCError{Code: "stat_failed", Message: err.Error()}
+	}
+	tst, ok := tinfo.Sys().(*syscall.Stat_t)
+	if !ok {
+		return nil, &RPCError{Code: "stat_failed", Message: "cannot read the new file's owner"}
+	}
+	if int(tst.Uid) != uid || int(tst.Gid) != gid {
 		if err := tf.Chown(uid, gid); err != nil {
 			return nil, &RPCError{Code: "cannot_preserve_owner", Message: fmt.Sprintf("cannot give the new file the original owner %d:%d (%v); nothing was changed", uid, gid, err)}
 		}
@@ -91,6 +103,41 @@ func preserveMetadata(tf, orig *os.File, origInfo os.FileInfo) ([]string, *RPCEr
 		return nil, &RPCError{Code: "cannot_preserve_mode", Message: "the new file's owner or mode did not come out as the original's; nothing was changed"}
 	}
 	return kept, nil
+}
+
+// sameOwnerAndChangeTime reports whether a and b (stats of one file) have the
+// same owner, group, raw mode and status-change time (ctime). The ctime moves
+// on every write, chmod, chown, link count and extended attribute (ACL,
+// label, capability) change, so this sees the metadata changes a mode or size
+// comparison cannot.
+func sameOwnerAndChangeTime(a, b os.FileInfo) bool {
+	sa, ok1 := a.Sys().(*syscall.Stat_t)
+	sb, ok2 := b.Sys().(*syscall.Stat_t)
+	if !ok1 || !ok2 {
+		return false
+	}
+	ca, okA := statChangeTime(sa)
+	cb, okB := statChangeTime(sb)
+	return sa.Uid == sb.Uid && sa.Gid == sb.Gid && sa.Mode == sb.Mode && okA && okB && ca == cb
+}
+
+// statChangeTime returns st's ctime as seconds and nanoseconds. The field is
+// Ctim on most systems and Ctimespec on darwin and NetBSD; it is found by name
+// so one function serves every Unix.
+func statChangeTime(st *syscall.Stat_t) ([2]int64, bool) {
+	v := reflect.ValueOf(st).Elem()
+	for _, name := range []string{"Ctim", "Ctimespec"} {
+		f := v.FieldByName(name)
+		if !f.IsValid() || f.Kind() != reflect.Struct {
+			continue
+		}
+		sec, nsec := f.FieldByName("Sec"), f.FieldByName("Nsec")
+		if !sec.IsValid() || !nsec.IsValid() || !sec.CanInt() || !nsec.CanInt() {
+			return [2]int64{}, false
+		}
+		return [2]int64{sec.Int(), nsec.Int()}, true
+	}
+	return [2]int64{}, false
 }
 
 // replaceBlockedReason explains a failed rename of the finished temp file

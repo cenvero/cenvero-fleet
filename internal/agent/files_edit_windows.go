@@ -42,7 +42,8 @@ func windowsLinkCount(f *os.File) (uint64, error) {
 func checkEditWritable(*os.Root, string) *RPCError { return nil }
 
 // preserveMetadata has nothing to do before the install on Windows:
-// ReplaceFileW carries the original's owner, ACL and attributes over.
+// ReplaceFileW is asked to carry the original's ACL and attributes over, and
+// installEditedTemp reports only what it reads back afterwards.
 func preserveMetadata(_, _ *os.File, _ os.FileInfo) ([]string, *RPCError) { return nil, nil }
 
 // replaceBlockedReason: ReplaceFileW has no failure that writing the file in
@@ -50,9 +51,12 @@ func preserveMetadata(_, _ *os.File, _ os.FileInfo) ([]string, *RPCError) { retu
 func replaceBlockedReason(error) string { return "" }
 
 // installEditedTemp swaps the temp file in with ReplaceFileW, which keeps the
-// replaced file's security descriptor (owner and ACL), attributes and
-// alternate data streams. Without REPLACEFILE_IGNORE_MERGE_ERRORS a failure
-// to carry any of those over fails the call.
+// replaced file's DACL, attributes and alternate data streams; without
+// REPLACEFILE_IGNORE_MERGE_ERRORS a failure to carry those over fails the
+// call. Its documented list does not include the owner, which may come out as
+// the agent's account. So the original's owner, DACL and attributes are read
+// before the swap and the installed file's after it, and only those that
+// match are reported as preserved.
 //
 // ReplaceFileW takes paths, which Windows resolves again from the volume
 // root, following any junction or symlink on the way, outside the os.Root the
@@ -89,8 +93,10 @@ func installEditedTemp(root *os.Root, tempRel, finalRel string, tempInfo os.File
 		return nil, &RPCError{Code: "internal_error", Message: err.Error()}
 	}
 	// Named like a temp file, so one left behind by a failure the original
-	// could not be moved back from is still swept up in a day.
-	backup := replaced + ".fleet-" + id + ".part"
+	// could not be moved back from is still swept up in a day, and kept
+	// within the longest file name for a file whose own name is long.
+	backup := filepath.Join(root.Name(), uploadTempRel(finalRel, id))
+	before := readWindowsMetadata(root, finalRel)
 	rp, err1 := windows.UTF16PtrFromString(replaced)
 	np, err2 := windows.UTF16PtrFromString(replacement)
 	bp, err3 := windows.UTF16PtrFromString(backup)
@@ -101,7 +107,14 @@ func installEditedTemp(root *os.Root, tempRel, finalRel string, tempInfo os.File
 	r1, _, callErr := procReplaceFileW.Call(uintptr(unsafe.Pointer(rp)), uintptr(unsafe.Pointer(np)), uintptr(unsafe.Pointer(bp)), 0, 0, 0)
 	if r1 != 0 {
 		_ = os.Remove(backup) // the original's old content; best effort
-		return []string{"owner", "acl", "attributes"}, nil
+		after := readWindowsMetadata(root, finalRel)
+		var kept []string
+		for _, k := range []string{"owner", "acl", "attributes"} {
+			if v, ok := before[k]; ok && after[k] == v {
+				kept = append(kept, k)
+			}
+		}
+		return kept, nil
 	}
 	return nil, recoverFailedReplace(replaced, replacement, backup, callErr, removeTemp)
 }
@@ -134,6 +147,36 @@ func recoverFailedReplace(replaced, replacement, backup string, callErr error, r
 		Message: fmt.Sprintf("ReplaceFileW: %v; the file is no longer at %s and could not be moved back: its new content is in %s and its previous content, if any, in %s. Move one of them into place", callErr, replaced, replacement, backup),
 		cause:   callErr,
 	}
+}
+
+// keptFileAttributes are the attributes an edit should carry over; others
+// (archive, temporary, sparse, ...) describe the file's storage or history.
+const keptFileAttributes = windows.FILE_ATTRIBUTE_READONLY | windows.FILE_ATTRIBUTE_HIDDEN |
+	windows.FILE_ATTRIBUTE_SYSTEM | windows.FILE_ATTRIBUTE_COMPRESSED |
+	windows.FILE_ATTRIBUTE_ENCRYPTED | windows.FILE_ATTRIBUTE_NOT_CONTENT_INDEXED
+
+// readWindowsMetadata reads the owner and DACL (as SDDL) and the kept
+// attributes of rel through root. Anything that cannot be read is left out,
+// so it is never reported as preserved.
+func readWindowsMetadata(root *os.Root, rel string) map[string]string {
+	out := map[string]string{}
+	f, err := root.Open(rel)
+	if err != nil {
+		return out
+	}
+	defer f.Close()
+	h := windows.Handle(f.Fd())
+	if sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION); err == nil {
+		out["owner"] = sd.String()
+	}
+	if sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION); err == nil {
+		out["acl"] = sd.String()
+	}
+	var d windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &d); err == nil {
+		out["attributes"] = fmt.Sprintf("%#x", d.FileAttributes&keptFileAttributes)
+	}
+	return out
 }
 
 // fileAttributeTagInfo is FILE_ATTRIBUTE_TAG_INFO.
