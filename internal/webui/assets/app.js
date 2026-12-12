@@ -2249,6 +2249,16 @@ function onDragUp(e) {
 
 function fullPath(p, item) { return joinPath(p.path, item.name, p.pathStyle); }
 
+// paneAt pins where a pane is right now. An action that awaits between
+// requests, and any Undo or Retry it leaves behind, must resolve names against
+// this snapshot: by then the pane may show another folder or source.
+function paneAt(p) {
+  return Object.freeze({ server: p.server, path: p.path, pathStyle: p.pathStyle, caseInsensitive: p.caseInsensitive });
+}
+
+// stillAt reports whether pane p still shows the location `at` was taken from.
+function stillAt(p, at) { return p.server === at.server && p.path === at.path; }
+
 function openItem(p, item) {
   if (!item) return;
   if (item.is_dir) { navigate(p, fullPath(p, item)); return; }
@@ -2316,9 +2326,11 @@ function downloadSelection(p) {
 function downloadItems(p, items) {
   const files = items.filter((it) => !it.is_dir && !it.is_symlink);
   if (files.length !== items.length) toast("Folders and links can't be downloaded directly — compress folders first, then download the archive.", "error");
+  // Retry must fetch the same file, not a same-named one wherever p is later.
+  const at = paneAt(p);
   for (const f of files) {
-    const t = newTransfer({ kind: "download", label: f.name, srcServer: p.server, srcPath: fullPath(p, f), total: f.size || 0 });
-    t.retry = () => downloadItems(p, [f]);
+    const t = newTransfer({ kind: "download", label: f.name, srcServer: at.server, srcPath: fullPath(at, f), total: f.size || 0 });
+    t.retry = () => downloadItems(at, [f]);
     enqueue(t, startDownload);
   }
   if (files.length > 1) toast("Downloading " + plural(files.length, "file") + " — your browser may ask to allow multiple downloads.", "", { action: { label: "View", run: openTransfers } });
@@ -2342,25 +2354,29 @@ function nameValidator(p, existing = null) {
 }
 
 async function promptMkdir(p) {
+  // Undo must remove this folder on this source, wherever the pane is by then.
+  const at = paneAt(p);
   const name = await promptDialog({
     title: "New folder",
-    message: h("span", null, "Create a folder in ", h("strong", { text: locationLabel(p.server, p.path) })),
+    message: h("span", null, "Create a folder in ", h("strong", { text: locationLabel(at.server, at.path) })),
     value: "untitled folder", okLabel: "Create folder", selectStem: false,
     validate: nameValidator(p, ""),
   });
   if (name === null) return;
   try {
-    await postJSON("/api/mkdir", { server: p.server, dir: p.path, name });
+    await postJSON("/api/mkdir", { server: at.server, dir: at.path, name });
   } catch (e) {
-    toast("Couldn't create “" + name + "”: " + friendlyError(e, p.server), "error");
+    toast("Couldn't create “" + name + "”: " + friendlyError(e, at.server), "error");
     return;
   }
-  const created = joinPath(p.path, name, p.pathStyle);
-  await loadListing(p, { keepScroll: true, focusName: name, quiet: true });
-  const i = vis(p).index.get(name);
-  if (i !== undefined) selectOnly(p, i);
+  const created = joinPath(at.path, name, at.pathStyle);
+  if (stillAt(p, at)) {
+    await loadListing(p, { keepScroll: true, focusName: name, quiet: true });
+    const i = vis(p).index.get(name);
+    if (i !== undefined) selectOnly(p, i);
+  }
   toast("Created folder “" + name + "”", "success", {
-    action: { label: "Undo", run: () => undoRemove(p.server, created, false, "folder “" + name + "”") },
+    action: { label: "Undo", run: () => undoRemove(at.server, created, false, "folder “" + name + "”") },
   });
 }
 
@@ -2435,6 +2451,9 @@ async function renameItem(p, from, to, at) {
 async function actDelete(p) {
   const sel = selectedItems(p);
   if (!sel.length) return;
+  // The deletes run one after another; every one must hit the folder that was
+  // confirmed, even if the pane moves to another folder or source meanwhile.
+  const at = paneAt(p);
   const dirs = sel.filter((it) => it.is_dir).length;
   const bytes = sel.reduce((a, it) => a + (it.is_dir ? 0 : it.size || 0), 0);
   const what = sel.length === 1 ? "“" + sel[0].name + "”" : plural(sel.length, "item");
@@ -2442,7 +2461,7 @@ async function actDelete(p) {
   for (const it of sel) if (it.is_dir) notes[it.name] = { text: "folder + contents", warn: true };
   const ok = await confirmDialog({
     title: "Delete " + (sel.length === 1 ? (sel[0].is_dir ? "folder" : "file") : sel.length + " items") + "?",
-    message: h("span", null, "From ", h("strong", { text: locationLabel(p.server, p.path) }), ":"),
+    message: h("span", null, "From ", h("strong", { text: locationLabel(at.server, at.path) }), ":"),
     items: sel, notes,
     extra: [callout("danger", "alert",
       "This permanently deletes " + what +
@@ -2457,35 +2476,41 @@ async function actDelete(p) {
   const failures = [];
   for (const item of sel) {
     try {
-      await postJSON("/api/rm", { server: p.server, path: fullPath(p, item), recursive: item.is_dir ? "true" : "false" });
+      await postJSON("/api/rm", { server: at.server, path: fullPath(at, item), recursive: item.is_dir ? "true" : "false" });
       done++;
     } catch (e) {
-      failures.push(item.name + ": " + friendlyError(e, p.server));
+      failures.push(item.name + ": " + friendlyError(e, at.server));
     }
   }
-  p.sel.clear();
-  await loadListing(p, { keepScroll: true, quiet: true });
-  refreshPanesAt(p.server, p.path, p.pathStyle);
+  if (stillAt(p, at)) {
+    p.sel.clear();
+    await loadListing(p, { keepScroll: true, quiet: true });
+  }
+  refreshPanesAt(at.server, at.path, at.pathStyle);
   if (done) toast("Deleted " + plural(done, "item"), "success");
   if (failures.length) toast("Couldn't delete " + failures.join("; "), "error");
 }
 
 async function actDuplicate(p, item) {
-  const err = componentNameError(item.name, p.pathStyle);
+  // Undo must remove the copy on this source, wherever the pane is by then.
+  const at = paneAt(p);
+  const err = componentNameError(item.name, at.pathStyle);
   if (err) { toast("Can't duplicate: " + err, "error"); return; }
   let res;
   try {
-    res = await postJSON("/api/duplicate", { server: p.server, path: fullPath(p, item) });
+    res = await postJSON("/api/duplicate", { server: at.server, path: fullPath(at, item) });
   } catch (e) {
-    toast("Duplicate failed: " + friendlyError(e, p.server), "error");
+    toast("Duplicate failed: " + friendlyError(e, at.server), "error");
     return;
   }
-  const copyName = res.path ? baseName(res.path, p.pathStyle) : "";
-  await loadListing(p, { keepScroll: true, focusName: copyName, quiet: true });
-  const i = vis(p).index.get(copyName);
-  if (i !== undefined) selectOnly(p, i);
+  const copyName = res.path ? baseName(res.path, at.pathStyle) : "";
+  if (stillAt(p, at)) {
+    await loadListing(p, { keepScroll: true, focusName: copyName, quiet: true });
+    const i = vis(p).index.get(copyName);
+    if (i !== undefined) selectOnly(p, i);
+  }
   toast("Duplicated as “" + copyName + "”", "success", res.path ? {
-    action: { label: "Undo", run: () => undoRemove(p.server, res.path, !!item.is_dir, "“" + copyName + "”") },
+    action: { label: "Undo", run: () => undoRemove(at.server, res.path, !!item.is_dir, "“" + copyName + "”") },
   } : {});
 }
 
@@ -2770,6 +2795,11 @@ async function transferDialog(p, kind) {
 // descriptor with server/path/pathStyle) into dstDir on the destination
 // (a pane or a {server, pathStyle, caseInsensitive} descriptor).
 async function runTransfer(sp, items, dp, dstDir, kind) {
+  // Pin both ends now, so a Retry copies from and to the same places even if
+  // either pane has moved on by then. srcPane stays live for its selection.
+  const srcPane = sp;
+  sp = paneAt(sp);
+  dp = paneAt(dp);
   const namespaceError = batchNamespaceError(items, dp.pathStyle, dp.caseInsensitive);
   if (namespaceError) { toast(namespaceError, "error"); return; }
   if (sp.server === dp.server && cleanPath(sp.path, sp.pathStyle) === cleanPath(dstDir, dp.pathStyle)) {
@@ -2778,7 +2808,7 @@ async function runTransfer(sp, items, dp, dstDir, kind) {
   }
   // A move within one source is an instant rename, no data transfer needed.
   if (kind === "move" && sp.server === dp.server) {
-    await moveWithinSource(sp, items, dstDir);
+    await moveWithinSource(srcPane, items, dstDir);
     return;
   }
   for (const item of items) {
@@ -2811,12 +2841,15 @@ async function runTransfer(sp, items, dp, dstDir, kind) {
     t.retry = () => runTransfer(sp, [item], dp, dstDir, kind);
     start();
   }
-  if (sp.sel && kind === "move") { sp.sel.clear(); selectionChanged(sp); }
+  if (srcPane.sel && kind === "move") { srcPane.sel.clear(); selectionChanged(srcPane); }
   toast((kind === "move" ? "Moving " : "Copying ") + plural(items.length, "item") + " to " + locationLabel(dp.server, dstDir), "", { action: { label: "View", run: openTransfers } });
 }
 
 // moveWithinSource renames items into another folder on the same source.
-async function moveWithinSource(sp, items, dstDir) {
+async function moveWithinSource(pane, items, dstDir) {
+  // Each rename is awaited before the next is built, and Undo runs later:
+  // all of them must use the folder and source the move started from.
+  const sp = paneAt(pane);
   const moved = [];
   const failures = [];
   for (const item of items) {
@@ -2830,7 +2863,7 @@ async function moveWithinSource(sp, items, dstDir) {
       failures.push(item.name + ": " + friendlyError(e, sp.server));
     }
   }
-  if (sp.sel) sp.sel.clear();
+  if (pane.sel && stillAt(pane, sp)) pane.sel.clear();
   refreshPanesAt(sp.server, sp.path, sp.pathStyle);
   refreshPanesAt(sp.server, dstDir, sp.pathStyle);
   if (moved.length) {
@@ -3357,13 +3390,16 @@ function openPreview(p, item, { keepFocus = false } = {}) {
   setIcon(pi, iconNameFor(item));
   pi.classList.toggle("dir", !!item.is_dir);
   const full = fullPath(p, item);
+  // The preview outlives navigation and source switches; its Download must
+  // fetch the file shown here, not a same-named one where the pane is later.
+  const at = paneAt(p);
 
   // Actions
   const actions = $("#preview-actions");
   actions.replaceChildren();
   const regular = !item.is_dir && !item.is_symlink;
   if (item.is_dir) actions.append(h("button", { class: "btn sm primary", type: "button", onclick: () => navigate(p, full) }, icon("arrow-right"), "Open folder"));
-  if (regular) actions.append(h("button", { class: "btn sm primary", type: "button", onclick: () => downloadItems(p, [item]) }, icon("download"), "Download"));
+  if (regular) actions.append(h("button", { class: "btn sm primary", type: "button", onclick: () => downloadItems(at, [item]) }, icon("download"), "Download"));
   if (regular && isTextFile(item.name)) actions.append(h("button", { class: "btn sm", type: "button", onclick: () => openEditor(p, item) }, icon("edit"), "Edit"));
   if (item.is_symlink) actions.append(h("button", { class: "btn sm primary", type: "button", onclick: () => navigate(p, full) }, icon("folder"), "Open as folder"));
   actions.append(h("button", { class: "btn sm", type: "button", onclick: () => copyPath(p, item) }, icon("copy"), "Copy path"));
