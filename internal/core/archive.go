@@ -6,6 +6,8 @@ package core
 import (
 	"archive/tar"
 	"archive/zip"
+	"bufio"
+	"bytes"
 	"compress/bzip2"
 	"compress/gzip"
 	"crypto/sha256"
@@ -18,25 +20,49 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/cenvero/fleet/internal/logs"
 	"github.com/cenvero/fleet/pkg/proto"
 )
 
-// ChmodPath sets octal permissions (e.g. "755") on a path. server=="" → local.
+// ChmodPath sets octal permissions (e.g. "755", or "2775" with the setuid,
+// setgid and sticky bits) on a path. server=="" → local. A symlink is refused:
+// chmod would change whatever the link points at, not the link.
+//
+// Remote chmod still runs chmod(1) through the agent's shell, because the
+// agent has no file.chmod RPC yet. The target is checked first through the
+// file.stat RPC (see remoteChmodTarget: the agent's --file-root and blocked
+// paths apply, and a symlink is refused), chmod is given the path the agent
+// resolved, the command policy's deny list is applied, and the change is
+// audited. A symlink swapped in between the check and chmod(1) is still
+// followed; closing that needs a file.chmod RPC in the agent.
 func (a *App) ChmodPath(server, p, octalMode string) error {
-	m, err := strconv.ParseUint(strings.TrimSpace(octalMode), 8, 32)
+	m, err := parseChmodMode(octalMode)
 	if err != nil {
-		return fmt.Errorf("invalid mode %q", octalMode)
+		return err
 	}
 	if server == "" {
 		// Security: p is an operator-chosen controller path (CLI/TUI argument,
 		// or a web UI path the caller already vetted with cleanLocalWrite and
 		// the protected-path guard); changing its mode is the requested action.
 		// codeql[go/path-injection] operator-chosen controller path (a CLI/TUI argument, or a web UI path already vetted by cleanLocal and the protected-path guard), not attacker input
-		return os.Chmod(p, os.FileMode(m)) // #nosec G302 -- operator-chosen mode
+		info, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return errChmodSymlink(p)
+		}
+		// codeql[go/path-injection] operator-chosen controller path (a CLI/TUI argument, or a web UI path already vetted by cleanLocal and the protected-path guard), not attacker input
+		if err := os.Chmod(p, chmodFileMode(m)); err != nil { // #nosec G302 -- operator-chosen mode
+			return err
+		}
+		a.auditArchive("file.chmod", server, fmt.Sprintf("%s mode %04o", p, m))
+		return nil
 	}
 	record, err := a.GetServer(server)
 	if err != nil {
@@ -45,7 +71,91 @@ func (a *App) ChmodPath(server, p, octalMode string) error {
 	if TargetPathStyleForServer(record).IsWindows() {
 		return fmt.Errorf("chmod is unsupported on Windows managed nodes")
 	}
-	return a.runRemoteShell(server, fmt.Sprintf("chmod %s %s", shellQuote(octalMode), shellQuote(p)))
+	target, err := a.remoteChmodTarget(server, p)
+	if err != nil {
+		return err
+	}
+	// "--" goes before the mode: BSD chmod stops reading options at the mode.
+	command := fmt.Sprintf("chmod -- %04o %s", m, shellQuote(target))
+	policy, err := NewCmdPolicyStore(a.ConfigDir)
+	if err != nil {
+		return fmt.Errorf("load command policy: %w", err)
+	}
+	if denied, pattern := policy.MatchDeny(command); denied {
+		return fmt.Errorf("chmod blocked by cmd-policy deny pattern %q", pattern)
+	}
+	if err := a.runRemoteShell(server, command); err != nil {
+		return err
+	}
+	a.auditArchive("file.chmod", server, fmt.Sprintf("%s mode %04o", p, m))
+	return nil
+}
+
+// remoteChmodTarget checks a remote chmod target through the file.stat RPC and
+// returns the path chmod(1) should be given. The agent resolves symlinks,
+// refuses blocked and out-of-root paths, and reports the resolved path; the
+// target is refused when its own final component resolves somewhere other
+// than its parent directory, i.e. when it is a symlink. chmod is then given
+// the resolved path, so it only follows a link that appears after the check.
+func (a *App) remoteChmodTarget(server, p string) (string, error) {
+	clean := path.Clean(p)
+	stat, err := a.StatRemoteFile(server, clean)
+	if err != nil {
+		return "", fmt.Errorf("chmod %s: %w", p, err)
+	}
+	if stat.Entry.IsSymlink || stat.Entry.Type == proto.FileEntryTypeSymlink || os.FileMode(stat.Entry.Mode)&os.ModeSymlink != 0 {
+		return "", errChmodSymlink(p)
+	}
+	resolved := stat.Entry.RawPath()
+	if clean == "/" {
+		if resolved != "/" {
+			return "", fmt.Errorf("chmod %s: the agent reported %q", p, resolved)
+		}
+		return resolved, nil
+	}
+	parent, err := a.StatRemoteFile(server, path.Dir(clean))
+	if err != nil {
+		return "", fmt.Errorf("chmod %s: %w", p, err)
+	}
+	parentPath := parent.Entry.RawPath()
+	if resolved == "" || parentPath == "" || !path.IsAbs(resolved) {
+		return "", fmt.Errorf("chmod %s: the agent did not report where the path resolves", p)
+	}
+	if resolved != path.Join(parentPath, path.Base(clean)) {
+		return "", errChmodSymlink(p)
+	}
+	return resolved, nil
+}
+
+// parseChmodMode reads an octal chmod mode of at most four digits (0-7777).
+func parseChmodMode(octalMode string) (uint32, error) {
+	s := strings.TrimSpace(octalMode)
+	m, err := strconv.ParseUint(s, 8, 32)
+	if err != nil || m > 0o7777 {
+		return 0, fmt.Errorf("invalid mode %q: use octal 0-7777, e.g. 755", octalMode)
+	}
+	return uint32(m), nil
+}
+
+// chmodFileMode turns a Unix mode (with 04000 setuid, 02000 setgid and 01000
+// sticky) into the os.FileMode os.Chmod understands: Go keeps those bits
+// outside Perm(), so a plain os.FileMode(m) would drop them silently.
+func chmodFileMode(m uint32) os.FileMode {
+	mode := os.FileMode(m & 0o777)
+	if m&0o4000 != 0 {
+		mode |= os.ModeSetuid
+	}
+	if m&0o2000 != 0 {
+		mode |= os.ModeSetgid
+	}
+	if m&0o1000 != 0 {
+		mode |= os.ModeSticky
+	}
+	return mode
+}
+
+func errChmodSymlink(p string) error {
+	return fmt.Errorf("refusing to chmod %s: it is a symlink, and chmod would change the file it points to", p)
 }
 
 // ChecksumPath returns the SHA-256 of a file. server=="" → local.
@@ -270,15 +380,6 @@ func compressArgvOut(names []string, out, format string) (tool string, args []st
 	}
 }
 
-// extractArgv builds the (tool, args) for extracting archivePath into dir. tool
-// is always a constant ("tar"/"unzip").
-func extractArgv(archivePath, dir string) (tool string, args []string) {
-	if strings.HasSuffix(strings.ToLower(archivePath), ".zip") {
-		return "unzip", []string{"-o", "-q", archivePath, "-d", dir}
-	}
-	return "tar", []string{"-xf", archivePath, "-C", dir}
-}
-
 // CompressOptions controls CompressPathsWithOptions.
 type CompressOptions struct {
 	// Overwrite lets the new archive replace an existing entry with the same
@@ -444,8 +545,21 @@ func errArchiveIsSelected(name string) error {
 	return fmt.Errorf("archive name %q is one of the selected items; choose another name", name)
 }
 
+// ErrArchiveExists is matched (errors.Is) by the error CompressPaths returns
+// when the archive name is already taken in the directory, so a caller can
+// ask whether to replace it and retry with CompressOptions.Overwrite.
+var ErrArchiveExists = errors.New("archive already exists")
+
+type archiveExistsError struct{ path string }
+
+func (e *archiveExistsError) Error() string {
+	return e.path + " already exists; choose another archive name"
+}
+
+func (e *archiveExistsError) Is(target error) bool { return target == ErrArchiveExists }
+
 func errArchiveExists(p string) error {
-	return fmt.Errorf("%s already exists; choose another archive name", p)
+	return &archiveExistsError{path: p}
 }
 
 // compressLocal builds a controller-local archive of names (entries of dir)
@@ -664,6 +778,31 @@ func (a *App) ExtractArchive(server, archivePath string) error {
 	return nil
 }
 
+// ExistingArchiveMembers lists the members of a controller-local archive that
+// extracting it into its own directory (as ExtractArchive does) would
+// replace: each file member whose path already exists there. Directory
+// members are left out, since extraction merges into an existing directory.
+// The names are archive-relative with "/" separators, sorted.
+func ExistingArchiveMembers(archivePath string) ([]string, error) {
+	entries, err := archiveNamespaceEntries(archivePath)
+	if err != nil {
+		return nil, describeNotArchive(archivePath, err)
+	}
+	destDir := filepath.Dir(archivePath)
+	var existing []string
+	for key, meta := range entries {
+		if meta.kind == fileKindDirectory {
+			continue
+		}
+		// codeql[go/path-injection] archive-relative key already checked by addArchiveNamespaceEntry, joined under the operator-chosen archive's directory
+		if _, err := os.Lstat(filepath.Join(destDir, filepath.FromSlash(key))); err == nil {
+			existing = append(existing, key)
+		}
+	}
+	sort.Strings(existing)
+	return existing, nil
+}
+
 // validateArchiveNamespace reads an archive's member manifest without writing
 // any member and verifies that every path is represented injectively by each
 // destination style. For relayed extraction this includes both the controller's
@@ -769,18 +908,15 @@ func archiveNamespaceEntries(archivePath string) (map[string]fileMeta, error) {
 	}
 
 	if strings.HasSuffix(low, ".tar.xz") {
-		if err := validateTarXZMembers(archivePath); err != nil {
+		names, err := listTarXZMembers(archivePath, defaultExtractCaps)
+		if err != nil {
 			var exitErr *exec.ExitError
 			if errors.As(err, &exitErr) {
 				return nil, notArchive(archivePath, err) // tar could not list it
 			}
 			return nil, err
 		}
-		out, err := exec.Command("tar", "-tf", archivePath).Output() // #nosec G204 -- constant tool and operator-selected local archive
-		if err != nil {
-			return nil, notArchive(archivePath, fmt.Errorf("list archive members: %w", err))
-		}
-		for _, name := range splitMemberLines(string(out)) {
+		for _, name := range names {
 			kind := fileKindRegular
 			if strings.HasSuffix(strings.ReplaceAll(name, "\\", "/"), "/") {
 				kind = fileKindDirectory
@@ -818,6 +954,9 @@ func archiveNamespaceEntries(archivePath string) (map[string]fileMeta, error) {
 		}
 		if err != nil {
 			return nil, notArchive(archivePath, err)
+		}
+		if hdr.Typeflag == tar.TypeXGlobalHeader {
+			continue // archive-wide pax metadata (git archive), not a file
 		}
 		var kind fileKind
 		switch hdr.Typeflag {
@@ -868,36 +1007,206 @@ func (a *App) extractLocal(archivePath, destDir string) error {
 	case strings.HasSuffix(low, ".zip"):
 		return extractZipNative(archivePath, destDir)
 	case strings.HasSuffix(low, ".tar.xz"):
-		// The stdlib has no xz reader. Validate a private archive copy, extract it
-		// into a fresh private directory, then merge through the same root-scoped
-		// atomic copy primitive as all other local extraction paths. External tar
-		// therefore never sees the operator's destination tree or its symlinks.
-		staged, cleanup, err := stageLocalArchiveCopy(archivePath)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		if err := validateTarXZMembers(staged); err != nil {
-			return err
-		}
-		members, err := os.MkdirTemp("", "fleet-xz-members-*")
-		if err != nil {
-			return err
-		}
-		defer os.RemoveAll(members)
-		if err := os.Chmod(members, 0o700); err != nil { // #nosec G302 -- directory is private but requires the owner execute bit for traversal
-			return err
-		}
-		tool, args := extractArgv(staged, members)
-		if err := runLocalTool("", tool, args); err != nil {
-			return err
-		}
-		return CopyLocalTreeAtomic(members, destDir)
+		return extractTarXZBounded(archivePath, destDir, defaultExtractCaps)
 	default:
 		// tar, tar.gz/.tgz, tar.bz2 — all handled by streaming readers.
 		return extractTarNative(archivePath, destDir)
 	}
 }
+
+// extractCaps bounds one archive extraction: regular-file members, bytes in
+// any one member, and bytes in all members together.
+type extractCaps struct {
+	members    int
+	fileBytes  int64
+	totalBytes int64
+}
+
+var defaultExtractCaps = extractCaps{
+	members:    maxExtractedMembers,
+	fileBytes:  maxExtractedFileBytes,
+	totalBytes: maxExtractedTotalBytes,
+}
+
+// maxArchiveListingBytes bounds a tar member listing read into memory.
+const maxArchiveListingBytes = int64(256) << 20
+
+// extractTarXZBounded extracts a tar.xz with the system tar (the stdlib has no
+// xz reader) under the same budgets as the native extractors. It works on a
+// private copy of the archive, so every pass reads the same bytes:
+//   - the member listing is read with a line and byte cap, every name is
+//     checked, links and special files are refused, and the regular-file
+//     members are counted against caps.members;
+//   - the members' content is decompressed to nowhere (tar -xO) and counted,
+//     and tar is stopped as soon as it passes caps.totalBytes, so nothing is
+//     written for an archive bomb;
+//   - only then is it extracted into a fresh private directory, each file is
+//     checked against caps.fileBytes, and the tree is merged into destDir
+//     through the same root-scoped atomic copy as the other formats. External
+//     tar never sees the operator's destination tree or its symlinks.
+func extractTarXZBounded(archivePath, destDir string, caps extractCaps) error {
+	staged, cleanup, err := stageLocalArchiveCopy(archivePath)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	names, err := listTarXZMembers(staged, caps)
+	if err != nil {
+		return err
+	}
+	files := 0
+	for _, name := range names {
+		if !strings.HasSuffix(strings.ReplaceAll(name, "\\", "/"), "/") {
+			files++
+		}
+	}
+	if files > caps.members {
+		return fmt.Errorf("refusing to extract archive: %w", errExtractBudgetExceeded)
+	}
+	if err := tarContentWithin(staged, caps.totalBytes); err != nil {
+		return err
+	}
+	members, err := os.MkdirTemp("", "fleet-xz-members-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(members)
+	if err := os.Chmod(members, 0o700); err != nil { // #nosec G302 -- directory is private but requires the owner execute bit for traversal
+		return err
+	}
+	// --no-same-permissions: apply the umask to member modes even when run as
+	// root (GNU tar keeps archive modes for root by default), since the merge
+	// below re-applies the staged modes.
+	if err := runLocalTool("", "tar", []string{"--no-same-permissions", "-xf", staged, "-C", members}); err != nil {
+		return err
+	}
+	if err := checkExtractedTree(members, caps); err != nil {
+		return err
+	}
+	return CopyLocalTreeAtomic(members, destDir)
+}
+
+// checkExtractedTree holds a staged extraction to caps before it is merged,
+// and refuses anything that is not a regular file or directory.
+func checkExtractedTree(dir string, caps extractCaps) error {
+	files := 0
+	var total int64
+	return filepath.WalkDir(dir, func(p string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("refusing to extract archive: it contains a non-regular member %q", d.Name())
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		files++
+		total += info.Size()
+		if files > caps.members || info.Size() > caps.fileBytes || total > caps.totalBytes {
+			return fmt.Errorf("refusing to extract archive: %w", errExtractBudgetExceeded)
+		}
+		return nil
+	})
+}
+
+// tarContentWithin decompresses every member of a local archive to nowhere
+// with the system tar and fails, stopping tar, once the content passes limit
+// bytes.
+func tarContentWithin(archivePath string, limit int64) error {
+	cmd := exec.Command("tar", "-xOf", archivePath) // #nosec G204 -- constant tool, archive path is an argument, no shell
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	stderr := &cappedBuffer{max: 4096}
+	cmd.Stderr = stderr
+	cmd.WaitDelay = 5 * time.Second
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("read archive members: %w", err)
+	}
+	n, copyErr := io.Copy(io.Discard, io.LimitReader(stdout, limit+1))
+	if n > limit || copyErr != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		if copyErr != nil {
+			return fmt.Errorf("read archive members: %w", copyErr)
+		}
+		return fmt.Errorf("refusing to extract archive: %w", errExtractBudgetExceeded)
+	}
+	if err := cmd.Wait(); err != nil {
+		return fmt.Errorf("read archive members: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
+}
+
+// boundedToolLines runs a constant tool (no shell) and returns its non-blank
+// stdout lines. It stops the tool and fails with errExtractBudgetExceeded
+// once the output passes maxLines lines or maxBytes bytes, so a listing is
+// never read into memory unbounded.
+func boundedToolLines(maxLines int, maxBytes int64, tool string, args ...string) ([]string, error) {
+	cmd := exec.Command(tool, args...) // #nosec G204 -- tool is a constant chosen by the caller; no shell, args not interpreted
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	stderr := &cappedBuffer{max: 4096}
+	cmd.Stderr = stderr
+	cmd.WaitDelay = 5 * time.Second
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	stop := func(err error) ([]string, error) {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return nil, err
+	}
+	r := bufio.NewReader(io.LimitReader(stdout, maxBytes+1))
+	var lines []string
+	var read int64
+	for {
+		line, err := r.ReadString('\n')
+		read += int64(len(line))
+		if read > maxBytes {
+			return stop(fmt.Errorf("refusing to extract archive: member listing too long: %w", errExtractBudgetExceeded))
+		}
+		if t := strings.TrimRight(strings.TrimSuffix(line, "\n"), "\r"); strings.TrimSpace(t) != "" {
+			lines = append(lines, t)
+			if len(lines) > maxLines {
+				return stop(fmt.Errorf("refusing to extract archive: member listing too long: %w", errExtractBudgetExceeded))
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return stop(err)
+		}
+	}
+	if err := cmd.Wait(); err != nil {
+		return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return lines, nil
+}
+
+// cappedBuffer keeps the first max bytes written to it and drops the rest.
+type cappedBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	if room := b.max - b.buf.Len(); room > 0 {
+		b.buf.Write(p[:min(len(p), room)])
+	}
+	return len(p), nil
+}
+
+func (b *cappedBuffer) String() string { return b.buf.String() }
 
 // archiveMemberSafe reports whether an archive member name is safe to extract:
 // it must not be absolute and must not escape the destination via a ".."
@@ -994,7 +1303,7 @@ func extractZipNative(archivePath, destDir string) error {
 		if err != nil {
 			return err
 		}
-		if err := writeArchiveFileRoot(root, rel, rc, info.Mode().Perm(), lim); err != nil {
+		if err := writeArchiveFileRoot(root, rel, rc, zipMemberPerm(f), lim); err != nil {
 			_ = rc.Close()
 			return err
 		}
@@ -1002,6 +1311,28 @@ func extractZipNative(archivePath, destDir string) error {
 	}
 	return nil
 }
+
+// zipMemberPerm is the permission a zip member is extracted with. A zip made
+// on Windows (FAT, NTFS or VFAT creator) records no Unix mode, and
+// archive/zip reports 0666 for its files (0444 when marked read-only); such
+// members get 0644 (0444), as Info-ZIP's unzip gives them, rather than a
+// group- and world-writable request.
+func zipMemberPerm(f *zip.File) os.FileMode {
+	perm := f.FileInfo().Mode().Perm()
+	switch f.CreatorVersion >> 8 {
+	case zipCreatorFAT, zipCreatorNTFS, zipCreatorVFAT:
+		perm &^= 0o022
+	}
+	return perm
+}
+
+// Zip "version made by" host systems (APPNOTE 4.4.2) that carry DOS
+// attributes instead of a Unix mode.
+const (
+	zipCreatorFAT  = 0
+	zipCreatorNTFS = 11
+	zipCreatorVFAT = 14
+)
 
 // extractTarNative extracts a tar / tar.gz / tar.bz2 archive, writing each
 // member through SafeLocalJoin so an escaping member cannot leave destDir.
@@ -1041,6 +1372,11 @@ func extractTarNative(archivePath, destDir string) error {
 		}
 		if err != nil {
 			return fmt.Errorf("read tar: %w", err)
+		}
+		if hdr.Typeflag == tar.TypeXGlobalHeader {
+			// Archive-wide pax metadata, not a file. GNU tar gives it an
+			// absolute name, so it is skipped before the name is checked.
+			continue
 		}
 		rel, err := archiveMemberRel(hdr.Name)
 		if err != nil {
@@ -1083,7 +1419,13 @@ func writeArchiveFile(target string, r io.Reader, perm os.FileMode, lim *extract
 	return writeArchiveFileRoot(root, filepath.Base(target), r, perm, lim)
 }
 
+// writeArchiveFileRoot writes one member below root. perm is only the
+// requested mode: the file is created with it and the process umask applies,
+// as it does for tar and unzip run by an ordinary user, so an archive cannot
+// hand out modes (0666, 0777) the operator's umask would not allow. It is
+// never re-applied with chmod, which would bypass the umask.
 func writeArchiveFileRoot(root *os.Root, rel string, r io.Reader, perm os.FileMode, lim *extractLimiter) error {
+	perm &= os.ModePerm
 	if perm == 0 {
 		perm = 0o600
 	}
@@ -1106,9 +1448,6 @@ func writeArchiveFileRoot(root *os.Root, rel string, r io.Reader, perm os.FileMo
 	}
 	if n > limit {
 		return fmt.Errorf("refusing to extract archive: %w", errExtractBudgetExceeded)
-	}
-	if err := out.File().Chmod(perm); err != nil {
-		return err
 	}
 	lim.addBytes(n)
 	return out.Commit()
@@ -1225,25 +1564,28 @@ func archiveListingHasUnsafeType(verbose string) (bool, string) {
 	return false, ""
 }
 
-// validateTarXZMembers lists a local tar.xz's members via the constant-tool tar
-// (no shell) and refuses extraction if any member escapes by name OR is a
-// non-regular (symlink/hardlink/special) member.
-func validateTarXZMembers(archivePath string) error {
-	namesOut, err := exec.Command("tar", "-tf", archivePath).Output() // #nosec G204 -- constant tool, archive path is an argument, no shell
+// listTarXZMembers lists a local tar.xz's members via the constant-tool tar
+// (no shell), reading at most a capped listing, and refuses the archive if any
+// member escapes by name OR is a non-regular (symlink/hardlink/special)
+// member. It returns the member names.
+func listTarXZMembers(archivePath string, caps extractCaps) ([]string, error) {
+	// Directories are listed too, so allow for one per file.
+	maxLines := 2*caps.members + 1024
+	names, err := boundedToolLines(maxLines, maxArchiveListingBytes, "tar", "-tf", archivePath)
 	if err != nil {
-		return fmt.Errorf("list archive members: %w", err)
+		return nil, fmt.Errorf("list archive members: %w", err)
 	}
-	if err := rejectUnsafeMembers(splitMemberLines(string(namesOut))); err != nil {
-		return err
+	if err := rejectUnsafeMembers(names); err != nil {
+		return nil, err
 	}
-	typesOut, err := exec.Command("tar", "-tvf", archivePath).Output() // #nosec G204 -- constant tool, archive path is an argument, no shell
+	types, err := boundedToolLines(maxLines, maxArchiveListingBytes, "tar", "-tvf", archivePath)
 	if err != nil {
-		return fmt.Errorf("list archive members (verbose): %w", err)
+		return nil, fmt.Errorf("list archive members (verbose): %w", err)
 	}
-	if unsafe, line := archiveListingHasUnsafeType(string(typesOut)); unsafe {
-		return fmt.Errorf("refusing to extract archive: it contains a non-regular member (symlink/hardlink/special): %q", strings.TrimSpace(line))
+	if unsafe, line := archiveListingHasUnsafeType(strings.Join(types, "\n")); unsafe {
+		return nil, fmt.Errorf("refusing to extract archive: it contains a non-regular member (symlink/hardlink/special): %q", strings.TrimSpace(line))
 	}
-	return nil
+	return names, nil
 }
 
 // rejectUnsafeMembers returns an error naming the first member that would escape
@@ -1258,19 +1600,6 @@ func rejectUnsafeMembers(members []string) error {
 		}
 	}
 	return nil
-}
-
-// splitMemberLines splits a tool's newline-separated member listing into trimmed
-// member names.
-func splitMemberLines(out string) []string {
-	lines := strings.Split(out, "\n")
-	members := make([]string, 0, len(lines))
-	for _, l := range lines {
-		if t := strings.TrimRight(l, "\r"); strings.TrimSpace(t) != "" {
-			members = append(members, t)
-		}
-	}
-	return members
 }
 
 // runLocalTool runs a FIXED tool (a constant tar/zip/unzip) with its arguments

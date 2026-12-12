@@ -65,14 +65,28 @@ func (m filesModel) openCompress(side int) filesModel {
 	m.compressNames = names
 	m.compressFormat = 0
 	m.compressEditing = false
-	m.compressName = defaultArchiveName(names, core.ArchiveFormats()[0])
+	m.compressName = defaultArchiveName(names, core.ArchiveFormats()[0], m.paneEntryNames(side)...)
 	return m
 }
 
 // defaultArchiveName proposes an archive base name for the given selection and
-// format, reusing core.SuggestArchiveName so local and server panes agree.
-func defaultArchiveName(names []string, format string) string {
-	return core.SuggestArchiveName(names, format)
+// format, reusing core.SuggestArchiveName so local and server panes agree. The
+// names in taken (the pane's entries) are avoided too, so the suggestion does
+// not collide with an archive already shown in the folder.
+func defaultArchiveName(names []string, format string, taken ...string) string {
+	return core.SuggestArchiveName(names, format, taken...)
+}
+
+// paneEntryNames lists the names a pane shows, for defaultArchiveName.
+func (m filesModel) paneEntryNames(side int) []string {
+	entries := m.paneRefConst(side).entries
+	names := make([]string, 0, len(entries))
+	for _, it := range entries {
+		if it.name != ".." {
+			names = append(names, it.name)
+		}
+	}
+	return names
 }
 
 // cycleCompressFormat advances the chosen format and, while the user hasn't
@@ -83,7 +97,7 @@ func (m *filesModel) cycleCompressFormat(delta int) {
 	n := len(formats)
 	m.compressFormat = ((m.compressFormat+delta)%n + n) % n
 	if !m.compressEditing {
-		m.compressName = defaultArchiveName(m.compressNames, formats[m.compressFormat])
+		m.compressName = defaultArchiveName(m.compressNames, formats[m.compressFormat], m.paneEntryNames(m.compressSide)...)
 	}
 }
 
@@ -108,10 +122,23 @@ func (m filesModel) submitCompress() (tea.Model, tea.Cmd) {
 	app := m.app
 	source := pane.source
 	dir := pane.cwd
+	where := pane.label() + ":" + dir
 	m.status = fmt.Sprintf("compressing %d item(s) → %s…", len(names), name)
-	return m, func() tea.Msg {
-		err := app.CompressPaths(source, dir, names, name, format)
+	compress := func(overwrite bool) tea.Msg {
+		err := app.CompressPathsWithOptions(source, dir, names, name, format, core.CompressOptions{Overwrite: overwrite})
 		return fileOpDoneMsg{side: side, verb: "compressed", what: name, err: err}
+	}
+	return m, func() tea.Msg {
+		msg := compress(false)
+		if done, ok := msg.(fileOpDoneMsg); ok && errors.Is(done.err, core.ErrArchiveExists) {
+			// The name is taken: ask before replacing it (default no).
+			return fileOpDoneMsg{side: side, verb: "compressed", what: name, err: &archiveConfirmRequest{op: &pendingArchiveOp{
+				busy: "compressing → " + name + "…",
+				text: fmt.Sprintf("'%s' already exists in %s. Replace it with the new archive?", name, where),
+				run:  func() tea.Msg { return compress(true) },
+			}}}
+		}
+		return msg
 	}
 }
 
@@ -120,7 +147,13 @@ func (m filesModel) submitCompress() (tea.Model, tea.Cmd) {
 // ============================================================================
 
 // extractFocused extracts the focused archive into its containing directory,
-// off the UI thread. It refuses non-archives and directories.
+// off the UI thread. It refuses non-archives and directories. Extraction
+// replaces existing files with the same names, so it asks first (default no):
+// on the Local pane only when a member would replace something that is there,
+// as found by core.ExistingArchiveMembers; on a server pane always, since the
+// archive's members are only known once the whole archive is downloaded. The
+// location is fixed when the action starts, so moving the pane while the
+// question is open does not change where the archive is extracted.
 func (m filesModel) extractFocused(side int) (tea.Model, tea.Cmd) {
 	pane := m.paneRefConst(side)
 	it := m.focusedItem(side)
@@ -139,11 +172,93 @@ func (m filesModel) extractFocused(side int) (tea.Model, tea.Cmd) {
 	full := joinPath(pane.cwd, it.name, pane.pathStyle)
 	app := m.app
 	source := pane.source
-	m.status = "extracting " + it.name + "…"
-	return m, func() tea.Msg {
+	name := it.name
+	where := pane.label() + ":" + pane.cwd
+	extract := func() tea.Msg {
 		err := app.ExtractArchive(source, full)
-		return fileOpDoneMsg{side: side, verb: "extracted", what: it.name, err: err}
+		return fileOpDoneMsg{side: side, verb: "extracted", what: name, err: err}
 	}
+	if source != "" { // a server pane, as ExtractArchive decides
+		m = m.openArchiveConfirm(&pendingArchiveOp{
+			busy: "extracting " + name + "…",
+			text: fmt.Sprintf("Extract '%s' into %s? Files in the archive replace existing files with the same names in this folder.", name, where),
+			run:  extract,
+		})
+		return m, nil
+	}
+	m.status = "extracting " + name + "…"
+	return m, func() tea.Msg {
+		existing, err := core.ExistingArchiveMembers(full)
+		if err != nil {
+			return fileOpDoneMsg{side: side, verb: "extracted", what: name, err: err}
+		}
+		if len(existing) > 0 {
+			return fileOpDoneMsg{side: side, verb: "extracted", what: name, err: &archiveConfirmRequest{op: &pendingArchiveOp{
+				busy: "extracting " + name + "…",
+				text: fmt.Sprintf("Extracting '%s' replaces %s in %s: %s. Replace them?",
+					name, plural(len(existing), "existing item", "existing items"), where, listSome(existing, 5)),
+				run: extract,
+			}}}
+		}
+		return extract()
+	}
+}
+
+// listSome joins up to n names and says how many more there are.
+func listSome(names []string, n int) string {
+	if len(names) <= n {
+		return strings.Join(names, ", ")
+	}
+	return strings.Join(names[:n], ", ") + fmt.Sprintf(" and %d more", len(names)-n)
+}
+
+// pendingArchiveOp is an extract or compress that would replace existing
+// files, held while the operator is asked. run is fully bound to the source
+// and paths captured when the action started.
+type pendingArchiveOp struct {
+	text string // the question
+	busy string // status while it runs
+	run  tea.Cmd
+}
+
+// archiveConfirmRequest is returned in a fileOpDoneMsg by an archive action
+// that stopped before replacing anything; onFileOpDone asks the operator.
+type archiveConfirmRequest struct{ op *pendingArchiveOp }
+
+func (e *archiveConfirmRequest) Error() string {
+	return "existing files would be replaced; nothing was changed"
+}
+
+// openArchiveConfirm asks whether to run op, which replaces existing files.
+// Only "y" runs it; Enter, Esc and n cancel.
+func (m filesModel) openArchiveConfirm(op *pendingArchiveOp) filesModel {
+	m.overlay = overlayConfirm
+	m.confirm = confirmArchiveReplace
+	m.confirmText = op.text
+	m.pendingArchive = op
+	m.status = ""
+	return m
+}
+
+// handleArchiveConfirmKey answers the replace-existing-files question.
+func (m filesModel) handleArchiveConfirmKey(key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "y", "Y":
+		op := m.pendingArchive
+		m.overlay = overlayNone
+		m.pendingArchive = nil
+		if op == nil {
+			return m, nil
+		}
+		m.status = op.busy
+		return m, op.run
+	case "esc", "q", "n", "N", "enter":
+		m.overlay = overlayNone
+		m.pendingArchive = nil
+		m.setStatus(levelWarn, "cancelled — nothing was replaced")
+		return m, nil
+	}
+	return m, nil
 }
 
 // ============================================================================
@@ -158,6 +273,11 @@ func (m filesModel) openChmodPrompt(side int) filesModel {
 		m.status = "select an item to change permissions"
 		return m
 	}
+	if it.symlink || os.FileMode(it.mode)&os.ModeSymlink != 0 {
+		// chmod follows the link and would change the file it points to.
+		m.setStatus(levelWarn, "cannot change permissions of a symlink: "+fmSanitize(it.name))
+		return m
+	}
 	m.overlay = overlayPrompt
 	m.prompt = promptChmod
 	m.promptSide = side
@@ -167,11 +287,23 @@ func (m filesModel) openChmodPrompt(side int) filesModel {
 	return m
 }
 
-// octalModeString renders the permission bits of a mode as a 3- or 4-digit octal
-// string suitable for a chmod prompt default.
+// octalModeString renders a Go os.FileMode (as entries carry it, locally and
+// from the agent) as a 3- or 4-digit octal chmod mode suitable for a chmod
+// prompt default. The setuid, setgid and sticky bits are kept (4755, 1777),
+// so accepting the default does not silently clear them.
 func octalModeString(mode uint32) string {
-	perm := os.FileMode(mode).Perm()
-	s := fmt.Sprintf("%o", uint32(perm))
+	fm := os.FileMode(mode)
+	unix := uint32(fm.Perm())
+	if fm&os.ModeSetuid != 0 {
+		unix |= 0o4000
+	}
+	if fm&os.ModeSetgid != 0 {
+		unix |= 0o2000
+	}
+	if fm&os.ModeSticky != 0 {
+		unix |= 0o1000
+	}
+	s := fmt.Sprintf("%o", unix)
 	if len(s) < 3 {
 		s = strings.Repeat("0", 3-len(s)) + s
 	}
@@ -225,20 +357,28 @@ func (m filesModel) checksumFocused(side int) (tea.Model, tea.Cmd) {
 }
 
 // onChecksumDone surfaces a completed checksum in the properties overlay (so the
-// hash is on-screen to copy) and the status line.
+// hash is on-screen to copy) and the status line. A hash can take minutes, so
+// if something else is open by then (the editor, a prompt, a confirmation) it
+// is left alone and the hash goes to the status line only.
 func (m filesModel) onChecksumDone(msg checksumDoneMsg) (tea.Model, tea.Cmd) {
 	if msg.err != nil {
-		m.status = "checksum failed: " + msg.err.Error()
+		m.status = "checksum failed: " + fmSanitize(msg.err.Error())
 		return m, nil
 	}
+	// Names and paths are untrusted: sanitise every row before joining, so a
+	// newline inside one shows as a placeholder instead of forging a row.
 	lines := []string{
-		"Name:    " + msg.name,
-		"Path:    " + msg.path,
-		"SHA-256: " + msg.sum,
+		fmSanitize("Name:    " + msg.name),
+		fmSanitize("Path:    " + msg.path),
+		fmSanitize("SHA-256: " + msg.sum),
+	}
+	m.status = fmSanitize("SHA-256 " + msg.name + ": " + msg.sum)
+	if m.overlay != overlayNone && m.overlay != overlayProperties {
+		return m, nil
 	}
 	m.overlay = overlayProperties
 	m.propsText = strings.Join(lines, "\n")
-	m.status = "SHA-256 " + msg.name + ": " + msg.sum
+	m.propsKey = ""
 	return m, nil
 }
 
@@ -348,7 +488,15 @@ func copyLocalFile(src, dst string) error {
 func (m filesModel) onFileOpDone(msg fileOpDoneMsg) (tea.Model, tea.Cmd) {
 	if msg.err != nil {
 		var taken *nameTakenError
+		var ask *archiveConfirmRequest
 		switch {
+		case errors.As(msg.err, &ask):
+			if m.overlay == overlayNone {
+				return m.openArchiveConfirm(ask.op), nil
+			}
+			// Something else is open: do not take it over. Nothing was changed.
+			m.setStatus(levelWarn, msg.verb+" "+fmSanitize(msg.what)+" would replace existing files — nothing was changed; run it again to be asked")
+			return m, nil
 		case errors.As(msg.err, &taken):
 			m.setStatus(levelWarn, taken.Error()+" — nothing was changed")
 		case msg.verb == "created folder", msg.verb == "created file", msg.verb == "renamed to":

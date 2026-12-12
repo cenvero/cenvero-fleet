@@ -1939,6 +1939,9 @@ func (m filesModel) renderConfirm() string {
 		title = "Delete"
 		titleStyle = fmErrSty
 	}
+	if m.confirm == confirmArchiveReplace {
+		title = "Replace existing files?"
+	}
 	dw := m.dialogWidth(64)
 	var b strings.Builder
 	b.WriteString(titleStyle.Render("⚠  " + title))
@@ -1956,8 +1959,14 @@ func (m filesModel) renderConfirm() string {
 	if m.confirm == confirmDelete {
 		verb = " delete   "
 	}
-	b.WriteString(fmDoneSty.Render("Enter/y") + fmStatusSty.Render(verb) +
-		fmErrSty.Render("Esc/n") + fmStatusSty.Render(" cancel"))
+	if m.confirm == confirmArchiveReplace {
+		// Default no: only y replaces; Enter cancels like Esc.
+		b.WriteString(fmDoneSty.Render("y") + fmStatusSty.Render(" replace   ") +
+			fmErrSty.Render("Enter/Esc/n") + fmStatusSty.Render(" cancel"))
+	} else {
+		b.WriteString(fmDoneSty.Render("Enter/y") + fmStatusSty.Render(verb) +
+			fmErrSty.Render("Esc/n") + fmStatusSty.Render(" cancel"))
+	}
 	box := fmOverlayBox
 	if m.confirm == confirmDelete {
 		box = box.BorderForeground(fmDangerC)

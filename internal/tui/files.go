@@ -261,6 +261,7 @@ type confirmKind int
 const (
 	confirmDelete confirmKind = iota
 	confirmTransfer
+	confirmArchiveReplace // extract/compress over existing files (default no)
 )
 
 // dirTransferKind selects which recursive op a confirmed dir transfer runs.
@@ -378,11 +379,12 @@ type filesModel struct {
 	cmTarget int // destination row index (-1 = pane cwd)
 
 	// confirm modal
-	confirm     confirmKind
-	confirmText string
-	plan        *transferPlan
-	deleteSide  int
-	deleteItems []fileItem
+	confirm        confirmKind
+	confirmText    string
+	plan           *transferPlan
+	deleteSide     int
+	deleteItems    []fileItem
+	pendingArchive *pendingArchiveOp // what confirmArchiveReplace runs on "y"
 
 	// prompt modal
 	prompt      promptKind

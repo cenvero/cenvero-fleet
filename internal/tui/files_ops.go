@@ -1236,6 +1236,9 @@ func (m filesModel) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.confirm == confirmTransfer {
 			return m.handlePlanKey(msg)
 		}
+		if m.confirm == confirmArchiveReplace {
+			return m.handleArchiveConfirmKey(key)
+		}
 		switch key {
 		case "esc", "q", "n":
 			m.overlay = overlayNone
@@ -1421,6 +1424,7 @@ func (m filesModel) handleOverlayMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		}
 		m.overlay = overlayNone
 		m.deleteItems = nil
+		m.pendingArchive = nil
 		m.status = "cancelled"
 		return m, nil
 	case overlayProperties, overlayHelp:
