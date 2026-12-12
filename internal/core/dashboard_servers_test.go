@@ -130,18 +130,25 @@ func TestServerListCacheRacyWindow(t *testing.T) {
 	}
 }
 
+// An unreadable record is skipped by both listings alike; it no longer fails
+// the whole fleet.
 func TestServerListCacheDecodeErrorMatchesListServers(t *testing.T) {
 	t.Parallel()
 	app := newDashboardTestApp(t)
+	if err := app.AddServer(ServerRecord{Name: "good", Address: "10.0.0.1"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(app.ConfigDir, "servers", "bad.toml"), []byte("name = [\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var cache ServerListCache
-	if _, err := app.listServersCached(&cache); err == nil {
-		t.Fatalf("expected a decode error, like ListServers")
+	cached, err := app.listServersCached(&cache)
+	if err != nil || len(cached) != 1 || cached[0].Name != "good" {
+		t.Fatalf("listServersCached() = %+v, %v; want only the readable record", cached, err)
 	}
-	if _, err := app.ListServers(); err == nil {
-		t.Fatalf("ListServers should fail too")
+	listed, err := app.ListServers()
+	if err != nil || len(listed) != 1 || listed[0].Name != "good" {
+		t.Fatalf("ListServers() = %+v, %v; want only the readable record", listed, err)
 	}
 }
 

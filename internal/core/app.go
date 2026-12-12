@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/netip"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -17,12 +19,15 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/BurntSushi/toml"
 	"github.com/cenvero/fleet/internal/alerts"
 	"github.com/cenvero/fleet/internal/crypto"
 	"github.com/cenvero/fleet/internal/logs"
 	"github.com/cenvero/fleet/internal/notify"
+	"github.com/cenvero/fleet/internal/safetext"
 	"github.com/cenvero/fleet/internal/store"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/internal/update"
@@ -250,6 +255,12 @@ func (a *App) AddServer(record ServerRecord) error {
 	if err := validateSafeName(record.Name); err != nil {
 		return fmt.Errorf("invalid server name: %w", err)
 	}
+	if err := validateServerAddress(record.Address); err != nil {
+		return err
+	}
+	if err := validateServerUser(record.User); err != nil {
+		return err
+	}
 	if record.Port == 0 {
 		record.Port = a.Config.Runtime.DefaultAgentPort
 		if record.Port == 0 {
@@ -283,36 +294,223 @@ func (a *App) AddServer(record ServerRecord) error {
 	})
 }
 
+// validateServerAddress accepts a host name or an IP address (an IPv6 address
+// may carry a zone), the forms the transports dial. Anything else, such as a
+// port, brackets, spaces or control characters, is refused: the address is
+// shown in listings and written into audit entries. An empty address is left
+// to the caller.
+func validateServerAddress(address string) error {
+	if address == "" {
+		return nil
+	}
+	invalid := func(hint string) error {
+		return fmt.Errorf("invalid server address %q: %s", address, hint)
+	}
+	if len(address) > 253 {
+		return invalid("longer than 253 characters")
+	}
+	if ip, err := netip.ParseAddr(address); err == nil {
+		if zone := ip.Zone(); zone != "" && !isHostLabel(zone) {
+			return invalid("the IPv6 zone may contain only letters, digits, hyphens, underscores and dots")
+		}
+		return nil
+	}
+	if strings.ContainsAny(address, "[]:") {
+		return invalid("give the host name or IP address alone; the agent port goes in --port")
+	}
+	labels := strings.Split(strings.TrimSuffix(address, "."), ".")
+	for _, label := range labels {
+		if !isHostLabel(label) || strings.HasPrefix(label, "-") {
+			return invalid("want a host name (letters, digits, hyphens, underscores, dots) or an IP address")
+		}
+	}
+	return nil
+}
+
+// isHostLabel reports whether s is one host-name label: 1-63 letters, digits,
+// hyphens or underscores.
+func isHostLabel(s string) bool {
+	if s == "" || len(s) > 63 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' && c != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+// validateServerUser refuses a user name that could not be a login name and
+// that would corrupt a listing or an audit entry: whitespace, control or
+// format characters, invalid UTF-8 or a leading hyphen. An empty name is left
+// to the caller's default.
+func validateServerUser(user string) error {
+	if user == "" {
+		return nil
+	}
+	if len(user) > 256 || !utf8.ValidString(user) || strings.HasPrefix(user, "-") ||
+		strings.ContainsFunc(user, func(r rune) bool {
+			return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+		}) {
+		return fmt.Errorf("invalid server user %q: a login name without spaces or control characters", user)
+	}
+	return nil
+}
+
+// UnreadableServerRecord is a file in the servers directory that ListServers
+// skipped because it could not be read or decoded.
+type UnreadableServerRecord struct {
+	// Name is the server name the file is stored under.
+	Name string
+	// File is the file's path.
+	File string
+	Err  error
+}
+
+func (u UnreadableServerRecord) Error() string {
+	return fmt.Sprintf("server record %s is unreadable: %v", filepath.Base(u.File), u.Err)
+}
+
+// ServerRecordDecodeError reports a server record that exists but cannot be
+// decoded.
+type ServerRecordDecodeError struct {
+	Name string
+	Err  error
+}
+
+func (e *ServerRecordDecodeError) Error() string {
+	return fmt.Sprintf("load server %s: %v", e.Name, e.Err)
+}
+
+func (e *ServerRecordDecodeError) Unwrap() error { return e.Err }
+
+// isServerRecordFile reports whether a servers/ directory entry is a server
+// record. The writers' temporary files (.server-*.toml, .server-new-*.toml)
+// and the lock file start with a dot, which no server name can.
+func isServerRecordFile(entry os.DirEntry) bool {
+	name := entry.Name()
+	return !entry.IsDir() && filepath.Ext(name) == ".toml" && !strings.HasPrefix(name, ".")
+}
+
+// decodeServerFile reads one server record. A record written before record
+// text was normalised may hold bytes that are not valid UTF-8, which the TOML
+// decoder refuses outright; they can only be inside strings there, so they
+// are read as U+FFFD instead of making the record unreadable.
+func decodeServerFile(path string) (ServerRecord, error) {
+	data, err := os.ReadFile(path) // #nosec G304 -- path is a record inside the controller's own servers directory
+	if err != nil {
+		return ServerRecord{}, err
+	}
+	if !utf8.Valid(data) {
+		data = bytes.ToValidUTF8(data, []byte("\uFFFD"))
+	}
+	var server ServerRecord
+	if _, err := toml.Decode(string(data), &server); err != nil {
+		return ServerRecord{}, err
+	}
+	return server, nil
+}
+
+// serverRecordWarnings receives one warning per unreadable server record per
+// process; a variable so tests can capture it.
+var (
+	serverRecordWarnings   io.Writer = os.Stderr
+	serverRecordWarnedMu   sync.Mutex
+	serverRecordWarnedOnce = map[string]bool{}
+)
+
+func warnUnreadableServerRecords(problems []UnreadableServerRecord) {
+	if len(problems) == 0 {
+		return
+	}
+	serverRecordWarnedMu.Lock()
+	defer serverRecordWarnedMu.Unlock()
+	for _, problem := range problems {
+		if serverRecordWarnedOnce[problem.File] {
+			continue
+		}
+		serverRecordWarnedOnce[problem.File] = true
+		fmt.Fprintf(serverRecordWarnings, "fleet: skipping %s; repair the file, or delete the record with 'fleet server remove %s --force'\n",
+			safetext.Terminal(problem.Error(), false), safetext.Terminal(problem.Name, false))
+	}
+}
+
+// ListServers returns every readable server record, sorted by name. A record
+// that cannot be read is skipped, with a warning on stderr once per process,
+// so that one damaged file does not hide the rest of the fleet. Callers that
+// must see every server (key rotation, export) use ListServersStrict, and
+// ListServerRecords returns the skipped records as well.
 func (a *App) ListServers() ([]ServerRecord, error) {
+	servers, problems, err := a.ListServerRecords()
+	if err != nil {
+		return nil, err
+	}
+	warnUnreadableServerRecords(problems)
+	return servers, nil
+}
+
+// ListServersStrict is ListServers for callers that must act on every server:
+// any unreadable record fails the whole listing.
+func (a *App) ListServersStrict() ([]ServerRecord, error) {
+	servers, problems, err := a.ListServerRecords()
+	if err != nil {
+		return nil, err
+	}
+	if len(problems) > 0 {
+		errs := make([]error, 0, len(problems))
+		for _, problem := range problems {
+			errs = append(errs, problem)
+		}
+		return nil, errors.Join(errs...)
+	}
+	return servers, nil
+}
+
+// ListServerRecords returns the readable server records, sorted by name, and
+// the records it could not read. A record removed while the listing runs is
+// neither.
+func (a *App) ListServerRecords() ([]ServerRecord, []UnreadableServerRecord, error) {
 	// Hold the lock for the entire operation — ReadDir + all file reads —
-	// so a concurrent SaveServer/DeleteServer cannot delete or replace a file
-	// between the directory listing and the individual toml.DecodeFile calls.
+	// so a concurrent SaveServer/RemoveServer in this process cannot delete
+	// or replace a file between the directory listing and the reads.
 	a.serverMu.RLock()
 	defer a.serverMu.RUnlock()
 
 	entries, err := os.ReadDir(filepath.Join(a.ConfigDir, "servers"))
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return nil, fmt.Errorf("read servers directory: %w", err)
+		return nil, nil, fmt.Errorf("read servers directory: %w", err)
 	}
 	var servers []ServerRecord
+	var problems []UnreadableServerRecord
 	for _, entry := range entries {
-		if entry.IsDir() || filepath.Ext(entry.Name()) != ".toml" {
+		if !isServerRecordFile(entry) {
 			continue
 		}
 		path := filepath.Join(a.ConfigDir, "servers", entry.Name())
-		var server ServerRecord
-		if _, err := toml.DecodeFile(path, &server); err != nil {
-			return nil, fmt.Errorf("decode server %s: %w", entry.Name(), err)
+		server, err := decodeServerFile(path)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				// Removed (by another process) since ReadDir.
+				continue
+			}
+			problems = append(problems, UnreadableServerRecord{
+				Name: strings.TrimSuffix(entry.Name(), ".toml"),
+				File: path,
+				Err:  err,
+			})
+			continue
 		}
 		servers = append(servers, server)
 	}
 	slices.SortFunc(servers, func(a, b ServerRecord) int {
 		return strings.Compare(a.Name, b.Name)
 	})
-	return servers, nil
+	return servers, problems, nil
 }
 
 func (a *App) GetServer(name string) (ServerRecord, error) {
@@ -321,8 +519,7 @@ func (a *App) GetServer(name string) (ServerRecord, error) {
 	}
 	path := filepath.Join(a.ConfigDir, "servers", name+".toml")
 	a.serverMu.RLock()
-	var server ServerRecord
-	_, err := toml.DecodeFile(path, &server)
+	server, err := decodeServerFile(path)
 	a.serverMu.RUnlock()
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -331,7 +528,7 @@ func (a *App) GetServer(name string) (ServerRecord, error) {
 			}
 			return ServerRecord{}, fmt.Errorf("server %q not found — run 'fleet server list' to see all servers", name)
 		}
-		return ServerRecord{}, fmt.Errorf("load server %s: %w", name, err)
+		return ServerRecord{}, &ServerRecordDecodeError{Name: name, Err: err}
 	}
 	return server, nil
 }
@@ -437,6 +634,64 @@ func (a *App) updateExistingServer(name string, mutate func(*ServerRecord) bool)
 	})
 }
 
+// Bounds for the free text a server record keeps. Error text comes from
+// targets and agents (a failing install's stderr, an RPC error quoting what an
+// agent sent), so it is bounded and neutralised before it is stored: every
+// listing decodes every record.
+const (
+	maxServerRecordErrorBytes = 2048
+	maxServerRecordFieldBytes = 2048
+)
+
+// boundServerRecordError neutralises error text for a server record (see
+// safetext.Terminal) and bounds it to maxServerRecordErrorBytes without
+// splitting a character, marking a cut with "...". Applying it again changes
+// nothing, so records saved on every poll stay stable.
+func boundServerRecordError(text string, keepNewline bool) string {
+	if text == "" {
+		return ""
+	}
+	// Bound first so megabytes are not escaped only to be cut; escaping at
+	// most quadruples a byte, so the kept text still fills the limit.
+	text = safetext.Terminal(safetext.Bound(text, 4*maxServerRecordErrorBytes), keepNewline)
+	if len(text) > maxServerRecordErrorBytes {
+		text = safetext.Bound(text, maxServerRecordErrorBytes-3) + "..."
+	}
+	return text
+}
+
+// normaliseServerRecordText bounds and neutralises the free text a record
+// carries from targets and agents before it is written.
+func normaliseServerRecordText(server *ServerRecord) {
+	server.Agent.LastError = boundServerRecordError(server.Agent.LastError, true)
+	server.Observed.LastError = boundServerRecordError(server.Observed.LastError, false)
+	observed := &server.Observed
+	for _, field := range []*string{
+		&observed.NodeName, &observed.AgentVersion, &observed.OS, &observed.Arch,
+		&observed.Transport, &observed.FileRoot, &observed.HostKeyFingerprint,
+	} {
+		*field = safetext.Bound(strings.ToValidUTF8(*field, "\uFFFD"), maxServerRecordFieldBytes)
+	}
+}
+
+// encodeServerRecord writes server as TOML to w. The TOML encoder writes
+// bytes that are not valid UTF-8 through unchanged, but the decoder refuses
+// the whole file for one such byte, which would make the record unreadable.
+// Such bytes can only be inside strings, so they are written as U+FFFD.
+func encodeServerRecord(w io.Writer, server ServerRecord) error {
+	normaliseServerRecordText(&server)
+	var buf bytes.Buffer
+	if err := toml.NewEncoder(&buf).Encode(server); err != nil {
+		return err
+	}
+	data := buf.Bytes()
+	if !utf8.Valid(data) {
+		data = bytes.ToValidUTF8(data, []byte("\uFFFD"))
+	}
+	_, err := w.Write(data)
+	return err
+}
+
 func (a *App) writeServerFile(server ServerRecord) error {
 	// The name becomes a path under servers/, so it must be a safe name. A
 	// record from an import file or an older store must not be able to write
@@ -460,7 +715,7 @@ func (a *App) writeServerFile(server ServerRecord) error {
 		_ = tmp.Close()
 		return fmt.Errorf("write server %s: %w", server.Name, err)
 	}
-	if err := toml.NewEncoder(tmp).Encode(server); err != nil {
+	if err := encodeServerRecord(tmp, server); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("write server %s: %w", server.Name, err)
 	}
@@ -494,7 +749,7 @@ func (a *App) writeNewServerFile(server ServerRecord) error {
 		_ = tmp.Close()
 		return fmt.Errorf("write server %s: %w", server.Name, err)
 	}
-	if err := toml.NewEncoder(tmp).Encode(server); err != nil {
+	if err := encodeServerRecord(tmp, server); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("write server %s: %w", server.Name, err)
 	}
@@ -536,17 +791,40 @@ func (a *App) RemoveServer(name string) error {
 func (a *App) RemoveServerWithOptions(name string, opts RemoveOptions) error {
 	server, err := a.GetServer(name)
 	if err != nil {
-		return err
+		var decodeErr *ServerRecordDecodeError
+		if !errors.As(err, &decodeErr) {
+			return err
+		}
+		if !opts.Force {
+			return fmt.Errorf("%w\n\n"+
+				"  The record cannot be read, so its agent cannot be torn down from here.\n"+
+				"  To delete the record without cleaning up the agent:\n"+
+				"    fleet server remove %s --force",
+				err, name)
+		}
+		return a.removeUnreadableServer(name)
 	}
 	// Never leave a pooled connection behind for a server being removed: the
 	// record (and possibly its credentials) is about to disappear, and a cached
 	// connection must not outlive it.
 	defer a.dropPooledSession(name)
+	// A teardown that completed but could not be audited does not stop the
+	// removal; it is reported once the record is gone.
+	var teardownAuditErr error
+	auditOnly := func(err error) error {
+		var auditErr *AgentTeardownAuditError
+		if errors.As(err, &auditErr) {
+			teardownAuditErr = err
+			return nil
+		}
+		return err
+	}
 	if server.Agent.Managed && !opts.Force && !opts.OverrideSSH {
 		// Prefer the agent's own authenticated connection: it needs no login
 		// credentials, which may never have reached sshd (a password install
 		// stores only the controller key, authorized for the agent alone).
 		started, viaAgentErr := a.TeardownAgentViaConnection(context.Background(), server)
+		viaAgentErr = auditOnly(viaAgentErr)
 		if viaAgentErr != nil && started {
 			// The host may be mid-teardown; an SSH retry could race it.
 			return fmt.Errorf("agent teardown on %q failed: %w\n\n"+
@@ -555,7 +833,7 @@ func (a *App) RemoveServerWithOptions(name string, opts RemoveOptions) error {
 				name, viaAgentErr, name)
 		}
 		if viaAgentErr != nil {
-			if sshErr := a.teardownAgentWithPassword(server, ""); sshErr != nil {
+			if sshErr := auditOnly(a.teardownAgentWithPassword(server, "")); sshErr != nil {
 				return fmt.Errorf("agent teardown on %q failed over the fleet connection (%v) and over SSH: %w\n\n"+
 					"  To remove the server record without cleaning up the agent:\n"+
 					"    fleet server remove %s --force\n\n"+
@@ -580,7 +858,7 @@ func (a *App) RemoveServerWithOptions(name string, opts RemoveOptions) error {
 		if opts.LoginPort > 0 {
 			server.Agent.LoginPort = opts.LoginPort
 		}
-		if teardownErr := a.teardownAgentWithPassword(server, opts.LoginPassword); teardownErr != nil {
+		if teardownErr := auditOnly(a.teardownAgentWithPassword(server, opts.LoginPassword)); teardownErr != nil {
 			return fmt.Errorf("agent teardown on %q failed: %w\n\n"+
 				"  To remove the server record without cleaning up the agent:\n"+
 				"    fleet server remove %s --force\n\n"+
@@ -612,11 +890,29 @@ func (a *App) RemoveServerWithOptions(name string, opts RemoveOptions) error {
 			details = "agent_managed=true teardown=ok"
 		}
 	}
-	return a.AuditLog.Append(logs.AuditEntry{
+	return errors.Join(teardownAuditErr, a.AuditLog.Append(logs.AuditEntry{
 		Action:   "server.remove",
 		Target:   name,
 		Operator: a.operator(),
 		Details:  details,
+	}))
+}
+
+// removeUnreadableServer deletes a server record that exists but cannot be
+// decoded (remove --force). Nothing in it can be trusted, so no agent
+// teardown or known-hosts cleanup is attempted.
+func (a *App) removeUnreadableServer(name string) error {
+	defer a.dropPooledSession(name)
+	path := filepath.Join(a.ConfigDir, "servers", name+".toml")
+	if err := withAdvisoryFileLock(a.serverRecordsLockPath(), func() error { return os.Remove(path) }); err != nil {
+		return fmt.Errorf("remove server %s: %w", name, err)
+	}
+	_ = os.Remove(filepath.Join(a.ConfigDir, "keys", "agents", name+".pub"))
+	return a.AuditLog.Append(logs.AuditEntry{
+		Action:   "server.remove",
+		Target:   name,
+		Operator: a.operator(),
+		Details:  "record_unreadable=true force=true (agent state unknown)",
 	})
 }
 
@@ -1351,11 +1647,11 @@ type AgentRefusedError struct {
 func (e *AgentRefusedError) Error() string { return e.Code + ": " + e.Message }
 
 func (a *App) ExecCommandAll(command string) []ExecServerResult {
-	servers, err := a.ListServers()
+	servers, unreadable, err := a.ListServerRecords()
 	if err != nil {
 		return []ExecServerResult{{Error: err}}
 	}
-	results := make([]ExecServerResult, len(servers))
+	results := make([]ExecServerResult, len(servers), len(servers)+len(unreadable))
 	// Bounded: in reverse mode every call is one daemon control connection, and
 	// the daemon drops connections beyond its limit (see DefaultFanoutLimit).
 	ForEachLimit(len(servers), DefaultFanoutLimit, func(i int) {
@@ -1363,6 +1659,11 @@ func (a *App) ExecCommandAll(command string) []ExecServerResult {
 		result, err := a.ExecCommand(name, command)
 		results[i] = ExecServerResult{Server: name, Result: result, Error: err}
 	})
+	// A server whose record cannot be read was not run on; say so rather
+	// than leave it out of a fleet-wide result.
+	for _, problem := range unreadable {
+		results = append(results, ExecServerResult{Server: problem.Name, Error: problem})
+	}
 	return results
 }
 
@@ -1445,7 +1746,8 @@ func (a *App) Backup(outputPath string) (string, error) {
 }
 
 func (a *App) Export() (ConfigExport, error) {
-	servers, err := a.ListServers()
+	// An export that silently left out a server would lose it on import.
+	servers, err := a.ListServersStrict()
 	if err != nil {
 		return ConfigExport{}, err
 	}

@@ -32,7 +32,8 @@ type KeyRotationResult struct {
 }
 
 func (a *App) RotateKeys() (KeyRotationResult, error) {
-	servers, err := a.ListServers()
+	// Strict: a server left out of the rotation would lose the controller.
+	servers, err := a.ListServersStrict()
 	if err != nil {
 		return KeyRotationResult{}, err
 	}

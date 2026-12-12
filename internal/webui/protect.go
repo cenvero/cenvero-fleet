@@ -330,7 +330,7 @@ func (s *Server) protectedPaths() []string {
 			paths = append(paths, db, db+"-wal", db+"-shm", db+"-journal")
 		}
 	}
-	if servers, err := s.app.ListServers(); err == nil {
+	if servers, err := s.app.ListServersStrict(); err == nil {
 		keys := make([]string, 0, 2*len(servers))
 		for _, rec := range servers {
 			keys = append(keys, rec.KeyPath, rec.Agent.LoginKey)

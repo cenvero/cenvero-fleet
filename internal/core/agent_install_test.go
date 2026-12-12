@@ -14,18 +14,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"aead.dev/minisign"
 	"github.com/cenvero/fleet/internal/logs"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/internal/update"
 	"github.com/cenvero/fleet/internal/version"
+	"golang.org/x/crypto/ssh"
 )
 
 type fakeRemoteOutputRunner struct {
@@ -600,5 +604,287 @@ func TestAutoInstallAgentAuditFailureDoesNotMisclassifyInstall(t *testing.T) {
 	}
 	if !stored.Agent.Managed || stored.Agent.Status != "managed" {
 		t.Fatalf("audit failure misclassified successful install: %+v", stored.Agent)
+	}
+}
+
+func newAgentInstallTestApp(t *testing.T, name string) *App {
+	t.Helper()
+	oldVersion := version.Version
+	version.Version = "dev"
+	t.Cleanup(func() { version.Version = oldVersion })
+	binDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(binDir, "fleet-agent"), []byte("agent"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+	configDir := filepath.Join(t.TempDir(), "fleet")
+	if _, err := Initialize(InitOptions{
+		ConfigDir: configDir, Alias: "fleet", DefaultMode: transport.ModeDirect,
+		CryptoAlgorithm: "ed25519", UpdateChannel: "stable", UpdatePolicy: update.PolicyNotifyOnly,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	app, err := Open(configDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+	if err := app.AddServer(ServerRecord{Name: name, Address: "192.0.2.80", Port: 2222, Mode: transport.ModeDirect}); err != nil {
+		t.Fatal(err)
+	}
+	return app
+}
+
+// FND-0330: a failed install whose error carries the target's raw stderr (a
+// byte that is not UTF-8, escapes, long multibyte text) must not make the
+// record, or the fleet listing, unreadable.
+func TestAutoInstallFailureWithHostileStderrKeepsFleetReadable(t *testing.T) {
+	app := newAgentInstallTestApp(t, "hostile")
+	app.BootstrapExecutor = &failingAgentInstallExecutor{err: errors.New(hostileRecordText())}
+	if err := app.AutoInstallAgentContext(context.Background(), "hostile", "root", "", "", 22, false); err == nil {
+		t.Fatal("AutoInstallAgentContext() succeeded")
+	}
+	servers, err := app.ListServersStrict()
+	if err != nil || len(servers) != 1 {
+		t.Fatalf("ListServersStrict() = %d servers, %v", len(servers), err)
+	}
+	stored := servers[0].Agent
+	if stored.Status != "failed" || !utf8.ValidString(stored.LastError) || len(stored.LastError) > maxServerRecordErrorBytes ||
+		strings.ContainsRune(stored.LastError, '\x1b') || !strings.Contains(stored.LastError, `\xff`) {
+		t.Fatalf("stored install state = %q (%d bytes)", stored.LastError, len(stored.LastError))
+	}
+	if err := app.RemoveServerWithOptions("hostile", RemoveOptions{Force: true}); err != nil {
+		t.Fatalf("remove --force after a failed install: %v", err)
+	}
+}
+
+// FND-0331: once the install script was handed to the target, a failure (a
+// cancel, a dropped connection, a failing step) leaves the agent managed, so
+// that server remove tears down whatever the script got done. A failure
+// before that point still leaves nothing to tear down.
+func TestAutoInstallFailureAfterScriptStartKeepsAgentManaged(t *testing.T) {
+	app := newAgentInstallTestApp(t, "started")
+	app.BootstrapExecutor = &failingAgentInstallExecutor{err: &bootstrapRunError{err: context.Canceled}}
+	err := app.AutoInstallAgentContext(context.Background(), "started", "root", "", "", 22, false)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("AutoInstallAgentContext() error = %v, want the cancel", err)
+	}
+	stored, err := app.GetServer("started")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stored.Agent.Managed || stored.Agent.Status != "failed" {
+		t.Fatalf("agent state after a failure inside the install script = %+v, want managed so remove tears it down", stored.Agent)
+	}
+
+	app.BootstrapExecutor = &failingAgentInstallExecutor{err: errors.New("ssh: handshake failed")}
+	if err := app.AutoInstallAgentContext(context.Background(), "started", "root", "", "", 22, false); err == nil {
+		t.Fatal("AutoInstallAgentContext() succeeded")
+	}
+	stored, err = app.GetServer("started")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Agent.Managed {
+		t.Fatalf("agent state after a failure before the script ran = %+v, want unmanaged", stored.Agent)
+	}
+}
+
+// FND-0334: the manual steps start an agent that can accept the controller.
+func TestAgentInstallInstructionsInstallControllerKey(t *testing.T) {
+	text := AgentInstallInstructions(ServerRecord{Name: "manual", Port: 5911}, transport.ModeDirect)
+	for _, want := range []string{
+		"fleet-agent serve --listen 0.0.0.0:5911 --authorized-keys /var/lib/cenvero-fleet-agent/authorized_keys",
+		"fleet key export-pub",
+		"ensure port 5911 is reachable",
+		"fleet server reconnect manual",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("instructions lack %q:\n%s", want, text)
+		}
+	}
+}
+
+// oversizedArchiveRunner plays a target that claims a release archive far
+// larger than any real one and cannot hash it, so the controller would read
+// it back.
+type oversizedArchiveRunner struct {
+	manifest []byte
+	calls    []string
+}
+
+func (r *oversizedArchiveRunner) Output(_ context.Context, command string, limit int64) ([]byte, error) {
+	r.calls = append(r.calls, command)
+	switch {
+	case command == "uname -s && uname -m":
+		return []byte("Linux\nx86_64\n"), nil
+	case strings.Contains(command, update.DefaultManifestURL):
+		return r.manifest, nil
+	case strings.Contains(command, ".minisig"):
+		return []byte("signature"), nil
+	case strings.HasPrefix(command, "cat "), strings.Contains(command, ".tar.gz"):
+		if limit > maxAgentArchiveReadbackBytes {
+			return nil, fmt.Errorf("controller would buffer up to %d bytes: %s", limit, command)
+		}
+		return []byte(agentDigestsUnavailable + "\n"), nil
+	}
+	return nil, fmt.Errorf("unexpected remote command: %s", command)
+}
+
+// FND-0335: the controller does not read back an archive whose size, taken
+// from the target-downloaded manifest, is beyond any real release.
+func TestAgentReleaseReadbackIsBoundedByTheController(t *testing.T) {
+	target := agentLinuxTargets[0]
+	url := "https://github.com/cenvero/fleet/releases/download/v1.2.3/fleet-agent_1.2.3_linux_" + target.arch + ".tar.gz"
+	manifest := update.Manifest{AgentBinaries: map[string]map[string]update.BinaryInfo{
+		"v1.2.3": {target.name: {URL: url, Signature: url + ".minisig", SHA256: strings.Repeat("ab", 32), Size: 500 << 20}},
+	}}
+	manifestData, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	staged := &oversizedArchiveRunner{manifest: manifestData}
+	_, _, err = acquireVerifiedAgentRelease(context.Background(), staged, BootstrapAgentRelease{Version: "1.2.3", DestinationPath: "/tmp/cenvero-x/agent.bin"}, "/tmp/cenvero-x", "unused")
+	if err == nil || !strings.Contains(err.Error(), "reads back") {
+		t.Fatalf("acquireVerifiedAgentRelease() error = %v, want the readback bound", err)
+	}
+	for _, call := range staged.calls {
+		if strings.HasPrefix(call, "cat ") {
+			t.Fatalf("controller read the archive back: %q", call)
+		}
+	}
+
+	direct := &oversizedArchiveRunner{manifest: manifestData}
+	if _, err := fetchVerifiedAgentReleaseWithKey(context.Background(), direct, BootstrapAgentRelease{Version: "1.2.3"}, "unused"); err == nil || !strings.Contains(err.Error(), "reads back") {
+		t.Fatalf("fetchVerifiedAgentReleaseWithKey() error = %v, want the readback bound", err)
+	}
+}
+
+// FND-0332: one failed probe after the teardown started is not proof that
+// the agent is gone.
+func TestTeardownViaConnectionNeedsTheAgentGoneNotOneFailedProbe(t *testing.T) {
+	rig := newTeardownRig(t, 0, false)
+	dial := rig.app.NetworkDialContext
+	var failedOnce bool
+	rig.app.NetworkDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if _, err := os.Stat(rig.argsPath); err == nil && !failedOnce {
+			failedOnce = true
+			return nil, errors.New("i/o timeout")
+		}
+		return dial(ctx, network, addr)
+	}
+	record, err := rig.app.GetServer("box")
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, err := rig.app.TeardownAgentViaConnection(context.Background(), record)
+	if !started || err == nil || !strings.Contains(err.Error(), "still answers") {
+		t.Fatalf("started=%v err=%v, want the agent reported as still answering", started, err)
+	}
+}
+
+// FND-0332: a probe cut short by the caller's cancel is not proof either.
+func TestTeardownViaConnectionCancelIsNotSuccess(t *testing.T) {
+	rig := newTeardownRig(t, 0, false)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dial := rig.app.NetworkDialContext
+	rig.app.NetworkDialContext = func(dctx context.Context, network, addr string) (net.Conn, error) {
+		if _, err := os.Stat(rig.argsPath); err == nil {
+			cancel()
+			return nil, dctx.Err()
+		}
+		return dial(dctx, network, addr)
+	}
+	record, err := rig.app.GetServer("box")
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, err := rig.app.TeardownAgentViaConnection(ctx, record)
+	if !started || !errors.Is(err, context.Canceled) {
+		t.Fatalf("started=%v err=%v, want the cancel reported", started, err)
+	}
+}
+
+// FND-0333: a teardown that completed but could not be audited still removes
+// the record, and is not reported as a failed teardown.
+func TestRemoveServerAfterTeardownAuditFailureRemovesRecord(t *testing.T) {
+	rig := newTeardownRig(t, 0, true)
+	blocker := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(blocker, []byte("file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rig.app.AuditLog = logs.NewAuditLog(filepath.Join(blocker, "audit.log"))
+
+	err := rig.app.RemoveServer("box")
+	var auditErr *AgentTeardownAuditError
+	if !errors.As(err, &auditErr) {
+		t.Fatalf("RemoveServer() error = %v, want the audit failure reported", err)
+	}
+	if strings.Contains(err.Error(), "teardown on \"box\" failed") || strings.Contains(err.Error(), "--force") {
+		t.Fatalf("a completed teardown was reported as failed: %v", err)
+	}
+	if rig.serverExists(t) {
+		t.Fatal("server record kept although its agent was torn down")
+	}
+}
+
+// FND-0331: the SSH executor tells a failure of the install script itself
+// apart from one before the script was sent (here: the staging directory).
+func TestSSHBootstrapExecutorMarksRunCommandFailures(t *testing.T) {
+	const dir = "/tmp/cenvero-0123456789abcdef"
+	for _, tc := range []struct {
+		name    string
+		failing string // command prefix that exits 1
+		wantRun bool
+	}{
+		{name: "script fails", failing: "/bin/sh ", wantRun: true},
+		{name: "staging fails", failing: "umask 077", wantRun: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clientConn, _ := startBootstrapTestSSHServer(t, func(_ *ssh.ServerConn, channels <-chan ssh.NewChannel) error {
+				for newChannel := range channels {
+					channel, requests, err := newChannel.Accept()
+					if err != nil {
+						return err
+					}
+					request, ok := <-requests
+					if !ok || request.Type != "exec" {
+						_ = channel.Close()
+						return fmt.Errorf("expected exec request")
+					}
+					var payload struct{ Command string }
+					if err := ssh.Unmarshal(request.Payload, &payload); err != nil {
+						_ = channel.Close()
+						return err
+					}
+					_ = request.Reply(true, nil)
+					_, _ = io.Copy(io.Discard, channel)
+					status := uint32(0)
+					if strings.HasPrefix(payload.Command, tc.failing) {
+						status = 1
+					}
+					_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{status}))
+					_ = channel.Close()
+				}
+				return nil
+			})
+			executor := sshBootstrapExecutor{networkDialContext: func(context.Context, string, string) (net.Conn, error) { return clientConn, nil }}
+			req := bootstrapTestRequest(t)
+			req.StagingDir = dir
+			req.Uploads = []BootstrapUpload{{Path: dir + "/install.sh", Mode: 0o700, Content: []byte("true\n")}}
+			req.RunCommand = "/bin/sh " + shellQuote(dir+"/install.sh")
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			err := executor.Bootstrap(ctx, req)
+			if err == nil {
+				t.Fatal("Bootstrap() succeeded")
+			}
+			var runErr *bootstrapRunError
+			if got := errors.As(err, &runErr); got != tc.wantRun {
+				t.Fatalf("Bootstrap() error %v: marked as a script failure = %v, want %v", err, got, tc.wantRun)
+			}
+		})
 	}
 }

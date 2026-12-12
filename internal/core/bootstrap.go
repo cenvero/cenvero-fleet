@@ -739,7 +739,8 @@ func (e sshBootstrapExecutor) Bootstrap(ctx context.Context, req BootstrapReques
 		}
 	}
 	if err := runRemoteCommand(ctx, client, req.RunCommand); err != nil {
-		return err
+		// The command may have changed the target in part; see bootstrapRunError.
+		return &bootstrapRunError{err: err}
 	}
 	bootstrapSucceeded = true
 	return nil

@@ -60,6 +60,41 @@ func (e *AgentInstallCompletionError) Unwrap() error {
 	return e.Err
 }
 
+// bootstrapRunError is how the SSH bootstrap executor reports a failure of the
+// request's RunCommand: the script was handed to the target, so it may have
+// changed the host in part (or still be running, after a cancel) even though
+// it did not complete.
+type bootstrapRunError struct {
+	err error
+}
+
+func (e *bootstrapRunError) Error() string { return e.err.Error() }
+
+func (e *bootstrapRunError) Unwrap() error { return e.err }
+
+// AgentTeardownAuditError reports that an agent teardown completed but its
+// audit entry could not be written. The agent is gone; only the audit log
+// failed.
+type AgentTeardownAuditError struct {
+	Server string
+	Err    error
+}
+
+func (e *AgentTeardownAuditError) Error() string {
+	return fmt.Sprintf("the agent on %q was removed, but writing its audit entry failed: %v", e.Server, e.Err)
+}
+
+func (e *AgentTeardownAuditError) Unwrap() error { return e.Err }
+
+// teardownAudited appends the agent.teardown audit entry, reporting a failure
+// as an AgentTeardownAuditError: by then the teardown itself has completed.
+func (a *App) teardownAudited(entry logs.AuditEntry) error {
+	if err := a.AuditLog.Append(entry); err != nil {
+		return &AgentTeardownAuditError{Server: entry.Target, Err: err}
+	}
+	return nil
+}
+
 // AutoInstallAgent downloads and installs fleet-agent on a remote Linux server via SSH,
 // creates a systemd service, and marks the agent as managed in the server record.
 // If version.Version is "dev", it falls back to uploading a local binary.
@@ -125,10 +160,17 @@ func (a *App) AutoInstallAgentContext(ctx context.Context, serverName, loginUser
 		}
 		status := "failed"
 		var completionErr *AgentInstallCompletionError
-		if errors.As(resultErr, &completionErr) && !completionErr.ManagedStateSaved {
+		completed := errors.As(resultErr, &completionErr)
+		if completed && !completionErr.ManagedStateSaved {
 			status = "reconcile-required"
 		}
-		if stateErr := a.recordAgentInstallProblem(serverName, status, resultErr); stateErr != nil {
+		// Once the install script was handed to the target, the host may hold
+		// any part of the install, up to a running agent (a cancel or a dropped
+		// connection does not stop the script). Keep the agent managed so that
+		// 'fleet server remove' tears it down instead of leaving it behind.
+		var runErr *bootstrapRunError
+		mayBeInstalled := completed || errors.As(resultErr, &runErr)
+		if stateErr := a.recordAgentInstallProblem(serverName, status, mayBeInstalled, resultErr); stateErr != nil {
 			resultErr = fmt.Errorf("%w (also failed to store install state: %v)", resultErr, stateErr)
 		}
 	}()
@@ -275,28 +317,26 @@ func (a *App) AutoInstallAgentContext(ctx context.Context, serverName, loginUser
 	return nil
 }
 
-func (a *App) recordAgentInstallProblem(serverName, status string, cause error) error {
+func (a *App) recordAgentInstallProblem(serverName, status string, managed bool, cause error) error {
 	server, err := a.GetServer(serverName)
 	if err != nil {
 		return err
 	}
-	server.Agent.Managed = false
+	server.Agent.Managed = managed
 	server.Agent.Status = status
 	server.Agent.LastError = boundedAgentInstallError(cause)
 	server.Agent.UpdatedAt = time.Now().UTC()
 	return a.SaveServer(server)
 }
 
+// boundedAgentInstallError is the error text a failed install stores. It
+// carries the target's own output (a failing step's stderr), so it is
+// neutralised and bounded like all record text (see boundServerRecordError).
 func boundedAgentInstallError(err error) string {
 	if err == nil {
 		return ""
 	}
-	const maxLen = 2048
-	message := strings.TrimSpace(err.Error())
-	if len(message) <= maxLen {
-		return message
-	}
-	return message[:maxLen-3] + "..."
+	return boundServerRecordError(strings.TrimSpace(err.Error()), true)
 }
 
 // Timings for TeardownAgentViaConnection; variables so tests can shorten them.
@@ -308,6 +348,9 @@ var (
 	agentTeardownGoneTimeout = 30 * time.Second
 	// agentTeardownPoll is the interval between reachability probes.
 	agentTeardownPoll = 500 * time.Millisecond
+	// agentTeardownGoneProbes is how many probes in a row must fail before
+	// the agent counts as gone.
+	agentTeardownGoneProbes = 3
 )
 
 // TeardownAgentViaConnection removes a managed agent through its own fleet
@@ -358,22 +401,35 @@ func (a *App) TeardownAgentViaConnection(ctx context.Context, server ServerRecor
 	if err := sleepContext(ctx, agentTeardownSettle); err != nil {
 		return true, err
 	}
+	// One failed probe is not proof the agent is gone: a dial can time out or
+	// a reverse session can drop for a moment while the agent still runs. It
+	// must fail agentTeardownGoneProbes times in a row, and a probe cut short
+	// by the caller's cancel proves nothing.
 	deadline := time.Now().Add(agentTeardownGoneTimeout)
+	failedProbes := 0
 	for {
 		probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		_, probeErr := a.ProbeAgent(probeCtx, server.Name)
 		cancel()
-		if probeErr != nil {
-			break
+		if err := ctx.Err(); err != nil {
+			return true, err
 		}
-		if time.Now().After(deadline) {
-			return true, fmt.Errorf("agent still answers %s after its teardown started; check 'systemctl status %s' on the host", agentTeardownGoneTimeout, unit)
+		if probeErr != nil {
+			failedProbes++
+			if failedProbes >= agentTeardownGoneProbes {
+				break
+			}
+		} else {
+			failedProbes = 0
+			if time.Now().After(deadline) {
+				return true, fmt.Errorf("agent still answers %s after its teardown started; check 'systemctl status %s' on the host", agentTeardownGoneTimeout, unit)
+			}
 		}
 		if err := sleepContext(ctx, agentTeardownPoll); err != nil {
 			return true, err
 		}
 	}
-	return true, a.AuditLog.Append(logs.AuditEntry{
+	return true, a.teardownAudited(logs.AuditEntry{
 		Action:   "agent.teardown",
 		Target:   server.Name,
 		Operator: a.operator(),
@@ -455,14 +511,15 @@ func (a *App) TeardownAgentWithPassword(server ServerRecord, password string) er
 	if err := executor.Bootstrap(context.Background(), req); err != nil {
 		return fmt.Errorf("agent teardown: %w", err)
 	}
-	return a.AuditLog.Append(logs.AuditEntry{
+	return a.teardownAudited(logs.AuditEntry{
 		Action:   "agent.teardown",
 		Target:   server.Name,
 		Operator: a.operator(),
 	})
 }
 
-// AgentInstallInstructions returns manual installation instructions for non-Linux platforms.
+// AgentInstallInstructions returns the steps to install and start the agent by
+// hand, for a server added without the automatic install.
 func AgentInstallInstructions(server ServerRecord, mode transport.Mode) string {
 	ver := version.Version
 	if ver == "dev" {
@@ -491,14 +548,20 @@ func AgentInstallInstructions(server ServerRecord, mode transport.Mode) string {
 		}
 		return fmt.Sprintf(
 			"To install the agent on %s, download fleet-agent_%s for your OS/arch from\n"+
-				"https://github.com/%s/releases and run:\n\n"+
-				"  fleet-agent serve --listen 0.0.0.0:%d\n\n"+
+				"https://github.com/%s/releases. The agent accepts only the keys in its\n"+
+				"authorized_keys file: save this controller's public key (the primary key's\n"+
+				"line from 'fleet key export-pub') on the server as %s, then run:\n\n"+
+				"  fleet-agent serve --listen 0.0.0.0:%d --authorized-keys %s\n\n"+
 				"Add it to your init system and ensure port %d is reachable.\n"+
 				"Then run: fleet server reconnect %s",
-			server.Name, ver, agentGitHubRepo, agentPort, agentPort, server.Name,
+			server.Name, ver, agentGitHubRepo, manualAgentAuthorizedKeysPath, agentPort, manualAgentAuthorizedKeysPath, agentPort, server.Name,
 		)
 	}
 }
+
+// manualAgentAuthorizedKeysPath is where the manual install steps put the
+// controller's key: the file the automatic install writes.
+const manualAgentAuthorizedKeysPath = defaultStateDir + "/authorized_keys"
 
 type agentLinuxTarget struct {
 	name string
@@ -512,6 +575,11 @@ var agentLinuxTargets = []agentLinuxTarget{
 }
 
 const (
+	// maxAgentArchiveReadbackBytes bounds a release archive the controller
+	// reads into memory from the target. The size in the manifest cannot set
+	// that bound: the target downloads the manifest and so chooses it. A
+	// release archive is about 5 MiB.
+	maxAgentArchiveReadbackBytes      = 64 << 20
 	maxAgentArtifactBytes             = 512 << 20
 	maxRemoteAgentManifestBytes       = 8 << 20
 	maxAgentSignatureBytes            = 1 << 20
@@ -668,6 +736,9 @@ func fetchVerifiedAgentReleaseWithKey(ctx context.Context, runner remoteOutputRu
 	if err != nil {
 		return nil, err
 	}
+	if err := checkAgentArchiveReadback(selected); err != nil {
+		return nil, err
+	}
 	archive, err := runner.Output(ctx, buildRemoteAgentDownloadCommand(selected.info.URL, selected.info.Size), selected.info.Size)
 	if err != nil {
 		return nil, fmt.Errorf("target download %s: %w", selected.target.name, err)
@@ -758,12 +829,24 @@ func acquireVerifiedAgentRelease(ctx context.Context, runner remoteOutputRunner,
 		}
 	}
 
+	if err := checkAgentArchiveReadback(selected); err != nil {
+		return nil, false, err
+	}
 	archive, err := runner.Output(ctx, "cat "+shellQuote(archivePath), selected.info.Size)
 	if err != nil {
 		return nil, false, fmt.Errorf("read back %s from the target: %w", selected.target.name, err)
 	}
 	binary, err = verifySelectedAgentRelease(selected, archive, signature, publicKeyText)
 	return binary, false, err
+}
+
+// checkAgentArchiveReadback refuses to read a release archive back into the
+// controller's memory when its claimed size is beyond any real release.
+func checkAgentArchiveReadback(selected selectedAgentRelease) error {
+	if selected.info.Size > maxAgentArchiveReadbackBytes {
+		return fmt.Errorf("agent %s archive of %d bytes is larger than the %d bytes the controller reads back from a target", selected.target.name, selected.info.Size, int64(maxAgentArchiveReadbackBytes))
+	}
+	return nil
 }
 
 // agentReleaseArchivePath is where the target keeps the release archive it

@@ -11,8 +11,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/BurntSushi/toml"
 )
 
 // serverCacheRacyWindow is how long after a file's modification time a decode
@@ -81,8 +79,9 @@ func (a *App) listServersCached(c *ServerListCache) ([]ServerRecord, error) {
 	}
 	seen := make(map[string]struct{}, len(entries))
 	servers := make([]ServerRecord, 0, len(entries))
+	var problems []UnreadableServerRecord
 	for _, entry := range entries {
-		if entry.IsDir() || filepath.Ext(entry.Name()) != ".toml" {
+		if !isServerRecordFile(entry) {
 			continue
 		}
 		name := entry.Name()
@@ -96,10 +95,14 @@ func (a *App) listServersCached(c *ServerListCache) ([]ServerRecord, error) {
 			}
 		}
 		decodedAt := time.Now()
-		var server ServerRecord
-		if _, err := toml.DecodeFile(path, &server); err != nil {
+		server, err := decodeServerFile(path)
+		if err != nil {
+			// As in ListServers: skip it rather than fail the whole fleet.
 			delete(c.entries, name)
-			return nil, fmt.Errorf("decode server %s: %w", name, err)
+			if !os.IsNotExist(err) {
+				problems = append(problems, UnreadableServerRecord{Name: strings.TrimSuffix(name, ".toml"), File: path, Err: err})
+			}
+			continue
 		}
 		c.decodes++
 		if statErr == nil {
@@ -117,6 +120,7 @@ func (a *App) listServersCached(c *ServerListCache) ([]ServerRecord, error) {
 	slices.SortFunc(servers, func(a, b ServerRecord) int {
 		return strings.Compare(a.Name, b.Name)
 	})
+	warnUnreadableServerRecords(problems)
 	return servers, nil
 }
 
