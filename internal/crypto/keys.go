@@ -159,26 +159,78 @@ func writeNewKeyFile(path string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
+// GenerateKeySet generates every key pair of the algorithm into dir. It is
+// all or nothing: the keys are generated in a private staging directory
+// inside dir and then published one file at a time, and if any file cannot be
+// published (an existing file of that name, for one) every file this call
+// already published is removed again. A failed call therefore leaves dir as
+// it found it, and the same call can simply be retried.
 func GenerateKeySet(dir string, algorithm Algorithm, passphrase []byte) error {
+	return generateAndPublish(dir, algorithm.KeyFiles(), passphrase)
+}
+
+// GenerateKeyFile generates one key pair, chosen by its file name (one of
+// KeyFileNames), into dir. Like GenerateKeySet it never overwrites (an
+// existing file of that name is an error, os.IsExist) and it publishes the
+// private and public halves together or not at all.
+func GenerateKeyFile(dir, name string, passphrase []byte) error {
+	return generateAndPublish(dir, []string{name}, passphrase)
+}
+
+// generateAndPublish generates the named key pairs into a staging directory
+// inside dir, then links each file into dir. os.Link refuses an existing
+// target, so nothing is ever overwritten, and only files this call linked are
+// removed when a later link fails.
+func generateAndPublish(dir string, names []string, passphrase []byte) (retErr error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create key directory: %w", err)
 	}
-
-	for _, name := range algorithm.KeyFiles() {
-		if err := GenerateKeyFile(dir, name, passphrase); err != nil {
+	for _, name := range names {
+		if !knownKeyFile(name) {
+			return fmt.Errorf("unknown controller key file %q", name)
+		}
+	}
+	stage, err := os.MkdirTemp(dir, ".keyset-*")
+	if err != nil {
+		return fmt.Errorf("create key staging directory: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(stage) }()
+	for _, name := range names {
+		if err := generateKeyPair(stage, name, passphrase); err != nil {
 			return err
+		}
+	}
+	var published []string
+	defer func() {
+		if retErr != nil {
+			for _, path := range published {
+				_ = os.Remove(path)
+			}
+		}
+	}()
+	for _, name := range names {
+		for _, file := range []string{name, name + ".pub"} {
+			target := filepath.Join(dir, file)
+			if err := os.Link(filepath.Join(stage, file), target); err != nil {
+				return fmt.Errorf("publish key %s: %w", target, err)
+			}
+			published = append(published, target)
 		}
 	}
 	return nil
 }
 
-// GenerateKeyFile generates one key pair, chosen by its file name (one of
-// KeyFileNames), into dir. Like GenerateKeySet it never overwrites: an
-// existing file of that name is an error (os.IsExist).
-func GenerateKeyFile(dir, name string, passphrase []byte) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create key directory: %w", err)
+func knownKeyFile(name string) bool {
+	for _, known := range KeyFileNames() {
+		if name == known {
+			return true
+		}
 	}
+	return false
+}
+
+// generateKeyPair writes one key pair, chosen by its file name, into dir.
+func generateKeyPair(dir, name string, passphrase []byte) error {
 	switch name {
 	case KeyFileMLDSA44Ed25519:
 		return generateMLDSA44Ed25519(dir, passphrase)

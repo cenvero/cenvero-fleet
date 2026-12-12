@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -222,13 +223,19 @@ func TestRotateKeysRollsBackOnRemovalFailure(t *testing.T) {
 	if !strings.Contains(content, oldKey) {
 		t.Fatalf("expected old key to remain after rollback")
 	}
-	newKey, err := readPublicKeyLine(filepath.Join(configDir, "keys", "id_ed25519.pub"))
-	if err != nil {
-		t.Fatalf("readPublicKeyLine(current) error = %v", err)
+	// The new key is the one the rotation added on the agent (read from the
+	// fake, since keys/ now holds the old key again). The rollback must have
+	// taken it off again.
+	added := manager.addedKeys()
+	if len(added) == 0 {
+		t.Fatal("the rotation never added a new key to the agent")
 	}
-	if strings.TrimSpace(newKey) != strings.TrimSpace(oldKey) {
+	for _, newKey := range added {
+		if newKey == strings.TrimSpace(oldKey) {
+			continue // the rollback gives the old key back
+		}
 		if strings.Contains(content, newKey) {
-			t.Fatalf("expected new key to be removed during rollback")
+			t.Fatalf("expected new key to be removed during rollback:\n%s", content)
 		}
 	}
 }
@@ -258,8 +265,9 @@ func assertRotationSecretSurvives(t *testing.T, configDir string) {
 	}
 }
 
-// resealSecretsForKeyOnDisk re-seals for the key on disk, leaves matching
-// secrets alone, and refuses to guess when the key matches neither.
+// resealSecretsForKeyOnDisk re-seals for the key on disk from whichever
+// candidate the secrets open under, leaves matching secrets alone, and
+// refuses to guess when they open under none of them.
 func TestResealSecretsForKeyOnDisk(t *testing.T) {
 	t.Parallel()
 	configDir := filepath.Join(t.TempDir(), "fleet")
@@ -275,34 +283,62 @@ func TestResealSecretsForKeyOnDisk(t *testing.T) {
 		t.Fatal(err)
 	}
 	other := make([]byte, len(onDisk))
+	third := make([]byte, len(onDisk))
 	for i := range other {
 		other[i] = onDisk[i] ^ 0x5a
+		third[i] = onDisk[i] ^ 0xa5
 	}
 
 	// Sealed under another key while the disk key is the previous one: re-seal back.
 	if err := NewSecretStore(configDir).Rekey(onDisk, other); err != nil {
 		t.Fatal(err)
 	}
-	if err := resealSecretsForKeyOnDisk(configDir, onDisk, other); err != nil {
+	if err := resealSecretsForKeyOnDisk(configDir, [][]byte{third, other}); err != nil {
 		t.Fatalf("re-seal back: %v", err)
 	}
 	assertRotationSecretSurvives(t, configDir)
 
 	// Already sealed for the key on disk: nothing to do.
-	if err := resealSecretsForKeyOnDisk(configDir, other, onDisk); err != nil {
+	if err := resealSecretsForKeyOnDisk(configDir, [][]byte{other}); err != nil {
 		t.Fatalf("already matching: %v", err)
 	}
 	assertRotationSecretSurvives(t, configDir)
 
-	// The disk key matches neither: report it, change nothing.
-	third := make([]byte, len(onDisk))
-	for i := range third {
-		third[i] = onDisk[i] ^ 0xa5
+	// A mixed store (one record under the key on disk, one under a
+	// candidate) is re-sealed record by record.
+	if err := NewSecretStore(configDir).Set("second", "two"); err != nil {
+		t.Fatal(err)
 	}
-	if err := resealSecretsForKeyOnDisk(configDir, other, third); err == nil {
-		t.Fatal("expected an error when the key on disk matches neither key")
+	if err := NewSecretStore(configDir).Rekey(onDisk, other); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewSecretStore(configDir).Set("third", "three"); err != nil { // sealed under onDisk
+		t.Fatal(err)
+	}
+	if err := resealSecretsForKeyOnDisk(configDir, [][]byte{other}); err != nil {
+		t.Fatalf("mixed store: %v", err)
 	}
 	assertRotationSecretSurvives(t, configDir)
+	for name, want := range map[string]string{"second": "two", "third": "three"} {
+		if got, err := NewSecretStore(configDir).Get(name); err != nil || got != want {
+			t.Fatalf("Get(%s) = %q, %v", name, got, err)
+		}
+	}
+
+	// The secrets open under no candidate: report it, change nothing.
+	if err := NewSecretStore(configDir).Rekey(onDisk, other); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(SecretsPath(configDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := resealSecretsForKeyOnDisk(configDir, [][]byte{third}); err == nil {
+		t.Fatal("expected an error when the secrets open under no candidate")
+	}
+	if after, _ := os.ReadFile(SecretsPath(configDir)); string(after) != string(before) {
+		t.Fatal("a reseal that found no matching key rewrote secrets.json")
+	}
 }
 
 func TestRotateKeysUpdatesReverseAgentControllerKnownHosts(t *testing.T) {
@@ -575,11 +611,41 @@ func fleetFingerprint(configDir string) (string, error) {
 type failingAuthorizedKeysManager struct {
 	path         string
 	failOnRemove func(proto.AuthorizedKeysPayload) bool
+	// applyThenFail applies a payload, then reports a failure, as when the
+	// reply is lost after the agent wrote the file.
+	applyThenFail func(proto.AuthorizedKeysPayload) bool
+
+	mu    sync.Mutex
+	added []string
+}
+
+func (m *failingAuthorizedKeysManager) faults() (failOnRemove, applyThenFail func(proto.AuthorizedKeysPayload) bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.failOnRemove, m.applyThenFail
+}
+
+func (m *failingAuthorizedKeysManager) setFaults(failOnRemove, applyThenFail func(proto.AuthorizedKeysPayload) bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.failOnRemove, m.applyThenFail = failOnRemove, applyThenFail
+}
+
+func (m *failingAuthorizedKeysManager) addedKeys() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.added...)
 }
 
 func (m *failingAuthorizedKeysManager) Update(ctx context.Context, payload proto.AuthorizedKeysPayload) (proto.AuthorizedKeysResult, error) {
 	_ = ctx
-	if m.failOnRemove != nil && m.failOnRemove(payload) {
+	m.mu.Lock()
+	for _, key := range payload.AddKeys {
+		m.added = append(m.added, strings.TrimSpace(key))
+	}
+	m.mu.Unlock()
+	failOnRemove, applyThenFail := m.faults()
+	if failOnRemove != nil && failOnRemove(payload) {
 		return proto.AuthorizedKeysResult{}, &agent.RPCError{
 			Code:    "forced_failure",
 			Message: "forced authorized_keys removal failure",
@@ -631,6 +697,12 @@ func (m *failingAuthorizedKeysManager) Update(ctx context.Context, payload proto
 		return proto.AuthorizedKeysResult{}, &agent.RPCError{
 			Code:    "write_failed",
 			Message: err.Error(),
+		}
+	}
+	if applyThenFail != nil && applyThenFail(payload) {
+		return proto.AuthorizedKeysResult{}, &agent.RPCError{
+			Code:    "forced_failure",
+			Message: "forced failure after the change was applied",
 		}
 	}
 	return proto.AuthorizedKeysResult{Keys: filtered}, nil

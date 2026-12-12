@@ -164,6 +164,19 @@ func deriveSecretKey(configDir string) ([]byte, error) {
 		return deriveFromPinnedSource(keysDir, pinned)
 	}
 
+	// No pin, but secrets.json already holds sealed records: they were sealed
+	// before the pin existed, or the pin was lost or left empty. Picking a
+	// source by what loads now could pick one they were never sealed under,
+	// and pinning it would lock them out for good. Pin only the source that
+	// opens them.
+	sealed, err := sealedSecretValues(configDir)
+	if err != nil {
+		return nil, fmt.Errorf("choose the secret key source: %w", err)
+	}
+	if len(sealed) > 0 {
+		return adoptSourceOfSealedSecrets(keysDir, configDir, sealed)
+	}
+
 	// No pin yet: choose a source (controller key preferred, dedicated fallback),
 	// derive, then record the chosen source so all later derivations must match.
 	if seed, name, ok := loadControllerKeyMaterial(keysDir, configDir); ok {
@@ -223,6 +236,82 @@ func deriveFromPinnedSource(keysDir, pinned string) ([]byte, error) {
 	key := hkdfKey(seed, []byte("controller-private-key"))
 	wipe(seed)
 	return key, nil
+}
+
+// adoptSourceOfSealedSecrets finds the key source the sealed values in
+// secrets.json were sealed under and pins it. It tries only sources that
+// exist now (each loadable controller key, then an existing secret.key); it
+// never creates secret.key and never pins a source that cannot open every
+// sealed value.
+func adoptSourceOfSealedSecrets(keysDir, configDir string, sealed []string) ([]byte, error) {
+	type candidate struct {
+		id  string
+		key []byte
+	}
+	var candidates []candidate
+	for _, name := range controllerKeyOrder(configDir) {
+		if seed, ok := loadOneControllerKey(keysDir, name); ok {
+			candidates = append(candidates, candidate{controllerSourceID(name), hkdfKey(seed, []byte("controller-private-key"))})
+			wipe(seed)
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(keysDir, secretKeyFile)); err == nil && len(raw) >= 32 { // #nosec G304 -- fixed filename beneath the controller keys directory
+		candidates = append(candidates, candidate{dedicatedSourceID, hkdfKey(raw[:32], []byte("dedicated-key-file"))})
+		wipe(raw)
+	}
+	var found []byte
+	for _, c := range candidates {
+		if found == nil && opensAll(c.key, sealed) {
+			if err := writePinnedSource(keysDir, c.id); err != nil {
+				wipe(c.key)
+				return nil, err
+			}
+			found = c.key
+			continue
+		}
+		wipe(c.key)
+	}
+	if found == nil {
+		return nil, fmt.Errorf("secrets.json holds %d sealed secret(s) but no key source available now opens them (the secret key source pin %s is missing); restore keys/ from the backup taken with them (fleet backup / fleet config restore) — nothing was pinned or changed", len(sealed), filepath.Join(keysDir, secretKeySourceFile))
+	}
+	return found, nil
+}
+
+// opensAll reports whether key opens every sealed value.
+func opensAll(key []byte, sealed []string) bool {
+	for _, value := range sealed {
+		if _, err := decryptValue(key, value); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// sealedSecretValues returns the sealed values in secrets.json (records with
+// the encryption marker). A missing or empty store has none; an unreadable or
+// unparsable one is an error (fail closed).
+func sealedSecretValues(configDir string) ([]string, error) {
+	data, err := os.ReadFile(SecretsPath(configDir)) // #nosec G304 -- fixed filename beneath the controller config dir
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read secrets: %w", err)
+	}
+	if len(data) == 0 {
+		return nil, nil
+	}
+	var doc secretsDocument
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, fmt.Errorf("decode secrets: %w", err)
+	}
+	var sealed []string
+	for _, rec := range doc.Secrets {
+		if rec.Enc != "" {
+			sealed = append(sealed, rec.Value)
+		}
+	}
+	return sealed, nil
 }
 
 // hasSealedSecrets reports whether secrets.json holds any encrypted record.
@@ -300,6 +389,18 @@ func loadOneControllerKey(keysDir, name string) (seed []byte, ok bool) {
 		return nil, false
 	}
 	return rawPrivateKeyBytes(raw)
+}
+
+// controllerSecretKey derives the secret-encryption key the controller key
+// file name in dir gives, the way a "controller:<name>" pin does. Key
+// rotation uses it on its archived old and new key sets.
+func controllerSecretKey(dir, name string) ([]byte, bool) {
+	seed, ok := loadOneControllerKey(dir, name)
+	if !ok {
+		return nil, false
+	}
+	defer wipe(seed)
+	return hkdfKey(seed, []byte("controller-private-key")), true
 }
 
 // readPinnedSource returns the recorded source id from the pin file. hasPin is

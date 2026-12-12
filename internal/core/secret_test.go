@@ -734,3 +734,66 @@ func TestSecretKeyHonorsConfigPrimaryKey(t *testing.T) {
 		t.Fatalf("pinned source = %q, want controller:id_rsa4096 (PrimaryKey honored)", got)
 	}
 }
+
+// With the pin missing (or empty) while secrets.json already holds sealed
+// records, the source that opens them is adopted and pinned, even when another
+// source would be preferred for a fresh store (FND-0234).
+func TestSecretKeyMissingPinAdoptsTheSourceThatOpensTheSecrets(t *testing.T) {
+	for _, emptyPin := range []bool{false, true} {
+		dir := t.TempDir() // no controller key: the secret is sealed under secret.key
+		if err := NewSecretStore(dir).Set("k", "v"); err != nil {
+			t.Fatalf("Set: %v", err)
+		}
+		keysDir := filepath.Join(dir, "keys")
+		pinPath := filepath.Join(keysDir, secretKeySourceFile)
+		if emptyPin {
+			if err := os.WriteFile(pinPath, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := os.Remove(pinPath); err != nil {
+			t.Fatal(err)
+		}
+		// A controller key appears: a fresh store would prefer it.
+		writeControllerKey(t, dir)
+
+		if got, err := NewSecretStore(dir).Get("k"); err != nil || got != "v" {
+			t.Fatalf("emptyPin=%v: Get = %q, %v; want the secret sealed before the pin was lost", emptyPin, got, err)
+		}
+		pin, err := os.ReadFile(pinPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.TrimSpace(string(pin)); got != dedicatedSourceID {
+			t.Fatalf("emptyPin=%v: pinned %q, want %q (the source the secrets were sealed under)", emptyPin, got, dedicatedSourceID)
+		}
+	}
+}
+
+// When no source available now opens the sealed records, derivation fails and
+// pins nothing, and it does not create a dedicated key file either.
+func TestSecretKeyMissingPinWithNoMatchingSourceFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	keysDir := writeControllerKey(t, dir)
+	if err := NewSecretStore(dir).Set("k", "v"); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	if err := os.Remove(filepath.Join(keysDir, secretKeySourceFile)); err != nil {
+		t.Fatal(err)
+	}
+	// The controller key the secret was sealed under is replaced by another.
+	for _, name := range []string{"id_ed25519", "id_ed25519.pub"} {
+		if err := os.Remove(filepath.Join(keysDir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeControllerKey(t, dir)
+
+	if _, err := NewSecretStore(dir).Get("k"); err == nil || !strings.Contains(err.Error(), "no key source available now opens them") {
+		t.Fatalf("Get = %v, want a fail-closed error", err)
+	}
+	for _, name := range []string{secretKeySourceFile, secretKeyFile} {
+		if _, err := os.Stat(filepath.Join(keysDir, name)); !os.IsNotExist(err) {
+			t.Fatalf("%s was written although no source opens the secrets (stat err = %v)", name, err)
+		}
+	}
+}

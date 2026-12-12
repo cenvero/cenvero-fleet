@@ -5,6 +5,7 @@ package crypto
 
 import (
 	"crypto/rand"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -208,5 +209,48 @@ func TestAlgorithmKeyFiles(t *testing.T) {
 	}
 	if _, err := ParseAlgorithm("ssh-mldsa-44"); err == nil {
 		t.Fatal("a pure ML-DSA algorithm must not be offered")
+	}
+}
+
+// A GenerateKeySet that fails part way publishes nothing, so the retry
+// succeeds instead of failing with "file exists" on the half it left behind
+// (FND-0067).
+func TestGenerateKeySetFailureLeavesNothingBehind(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	blocker := filepath.Join(dir, KeyFileEd25519+".pub")
+	if err := os.WriteFile(blocker, []byte("not mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := GenerateKeySet(dir, AlgorithmEd25519, nil); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("GenerateKeySet() error = %v, want a file-exists error", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, KeyFileEd25519)); !os.IsNotExist(err) {
+		t.Fatalf("a failed GenerateKeySet left the private key behind (stat err = %v)", err)
+	}
+	if data, err := os.ReadFile(blocker); err != nil || string(data) != "not mine\n" {
+		t.Fatalf("a failed GenerateKeySet touched a file it did not create: %q, %v", data, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("a failed GenerateKeySet left files behind: %v", entries)
+	}
+
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	if err := GenerateKeySet(dir, AlgorithmEd25519, nil); err != nil {
+		t.Fatalf("retrying GenerateKeySet() error = %v", err)
+	}
+	for _, name := range []string{KeyFileEd25519, KeyFileEd25519 + ".pub"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Fatalf("retry did not publish %s: %v", name, err)
+		}
+	}
+	if err := GenerateKeyFile(dir, "id_unknown", nil); err == nil {
+		t.Fatal("GenerateKeyFile accepted an unknown key file name")
 	}
 }
