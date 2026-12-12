@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -1001,7 +1002,19 @@ func newInitCommand(configDir *string) *cobra.Command {
 				result.Config = configForDisplay(result.Config, false)
 				return writeJSON(cmd, result)
 			}
-			result, err := core.RunInitInteractive(cmd.InOrStdin(), cmd.OutOrStdout(), executable)
+			in := cmd.InOrStdin()
+			if explicitInitConfigDir(cmd) {
+				// The wizard picks its directory at step 1 and takes no
+				// directory of its own, so --config-dir, --init-config-dir
+				// and FLEET_CONFIG_DIR answer that step (FND-0510).
+				prefilled, err := initWizardInput(in, *configDir)
+				if err != nil {
+					return err
+				}
+				in = prefilled
+				fmt.Fprintf(cmd.OutOrStdout(), "Configuration directory: %s (given with --config-dir, --init-config-dir or FLEET_CONFIG_DIR; step 1 is answered with it)\n\n", *configDir)
+			}
+			result, err := core.RunInitInteractive(in, cmd.OutOrStdout(), executable)
 			if err != nil {
 				return err
 			}
@@ -1026,6 +1039,29 @@ func newInitCommand(configDir *string) *cobra.Command {
 	cmd.Flags().IntVar(&agentPort, "agent-port", 0, "default agent SSH port for direct mode (0 = use 2222)")
 	cmd.Flags().StringVar(&listenAddress, "listen-address", "", "controller listen address for reverse-mode agents (e.g. 0.0.0.0:9443)")
 	return cmd
+}
+
+// explicitInitConfigDir reports whether `fleet init` was told which
+// directory to initialize: --config-dir, --init-config-dir or
+// FLEET_CONFIG_DIR.
+func explicitInitConfigDir(cmd *cobra.Command) bool {
+	for _, name := range []string{"config-dir", "init-config-dir"} {
+		if f := cmd.Flags().Lookup(name); f != nil && f.Changed && strings.TrimSpace(f.Value.String()) != "" {
+			return true
+		}
+	}
+	return strings.TrimSpace(os.Getenv("FLEET_CONFIG_DIR")) != ""
+}
+
+// initWizardInput answers the interactive wizard's step 1 (configuration
+// directory) with dir: choice 4 (custom path), then the path. The wizard
+// reads each answer as one trimmed line, so a path that line reading would
+// change is refused.
+func initWizardInput(in io.Reader, dir string) (io.Reader, error) {
+	if dir == "" || strings.ContainsAny(dir, "\r\n") || strings.TrimSpace(dir) != dir {
+		return nil, fmt.Errorf("the configuration directory %q cannot be given to the setup wizard (line breaks or surrounding spaces); use `fleet init --non-interactive`", dir)
+	}
+	return io.MultiReader(strings.NewReader("4\n"+dir+"\n"), in), nil
 }
 
 func newStatusCommand(configDir *string) *cobra.Command {
@@ -1303,6 +1339,14 @@ func uiCommandAuthorizer(cmd *cobra.Command, configDir string) func(command stri
 		if len(token.Servers) > 0 || len(token.Groups) > 0 {
 			return fmt.Errorf("denied: a server-scoped token cannot read the fleet-wide %q view", command)
 		}
+		// The CLI's fail-closed backstop (enforceToken) for every scoped
+		// token: it may run only a server command or an allowed local one,
+		// so `alerts` (and anything else outside that set) is refused here
+		// too, as it is in a terminal. With this the UI can ask about
+		// "alerts" itself instead of hiding alerts from every token.
+		if token.IsScoped() && !serverArgCommands[command] && command != "inventory" && !scopedLocalCommands[command] {
+			return fmt.Errorf("denied: a scoped token cannot read %q — it is neither a scoped server command nor an allowed local command (RBAC v1)", command)
+		}
 		var names []string
 		if len(token.Groups) > 0 {
 			if app, aerr := openApp(configDir); aerr == nil {
@@ -1471,6 +1515,7 @@ func newServerCommand(configDir *string) *cobra.Command {
 	var noAgent bool
 	var assumeYes bool
 	var acceptNewHostKey string
+	var enrollTTL string
 
 	add := &cobra.Command{
 		Use:   "add [name] [ip]",
@@ -1506,11 +1551,18 @@ func newServerCommand(configDir *string) *cobra.Command {
 				return err
 			}
 			// "~/.ssh/id_ed25519" from the web console's form, where no shell
-			// expands it.
-			if strings.HasPrefix(loginKey, "~/") {
-				if home, err := os.UserHomeDir(); err == nil {
-					loginKey = filepath.Join(home, loginKey[2:])
-				}
+			// expands it, and relative paths, which would later resolve
+			// against whatever directory the loading process runs in
+			// (FND-0529): both key paths are stored absolute.
+			if loginKey, err = expandKeyPath(loginKey); err != nil {
+				return fmt.Errorf("--login-key: %w", err)
+			}
+			if keyPath, err = expandKeyPath(keyPath); err != nil {
+				return fmt.Errorf("--key: %w", err)
+			}
+			tokenTTL, err := parseEnrollTTL(enrollTTL)
+			if err != nil {
+				return fmt.Errorf("--ttl: %w", err)
 			}
 
 			name := ""
@@ -1606,10 +1658,9 @@ func newServerCommand(configDir *string) *cobra.Command {
 							}
 							loginPassword = pw
 						} else {
-							loginKey = prompt("Path to SSH private key", "~/.ssh/id_ed25519")
-							if loginKey == "~/.ssh/id_ed25519" {
-								home, _ := os.UserHomeDir()
-								loginKey = filepath.Join(home, ".ssh", "id_ed25519")
+							loginKey, err = expandKeyPath(prompt("Path to SSH private key", "~/.ssh/id_ed25519"))
+							if err != nil {
+								return fmt.Errorf("SSH private key path: %w", err)
 							}
 						}
 					}
@@ -1656,11 +1707,27 @@ func newServerCommand(configDir *string) *cobra.Command {
 			// present on first connect before its key is pinned (closes the
 			// rogue-agent TOFU race).
 			enrollSecret := ""
+			fingerprint := ""
 			if parsedMode == transport.ModeReverse || parsedMode == transport.ModePerNode {
-				enrollSecret, err = core.GenerateEnrollSecret()
+				// A run from the web console's Control view must not print the
+				// join secret into its run history (D5), however the mode was
+				// chosen: --mode, the default_transport_mode, or a stdin
+				// answer to the mode prompt (FND-0524).
+				if webConsoleRun() {
+					return errors.New("a reverse-mode server is added in a terminal (`fleet server add <name> <address> --mode reverse`): it prints a one-time join secret, which the web UI does not keep in its run history")
+				}
+				// Load the fingerprint before anything is saved: failing
+				// after the add would leave a token nobody was shown
+				// (FND-0527).
+				if fingerprint, err = app.ControllerHostKeyFingerprint(); err != nil {
+					return err
+				}
+				enrollSecret, err = core.GenerateEnrollSecretTTL(tokenTTL)
 				if err != nil {
 					return err
 				}
+			} else if cmd.Flags().Changed("ttl") {
+				return errors.New("--ttl applies only to the enrollment token of a reverse-mode server")
 			}
 
 			autoInstall := loginUser != "" && parsedMode == transport.ModeDirect && !noAgent
@@ -1738,12 +1805,8 @@ func newServerCommand(configDir *string) *cobra.Command {
 				fmt.Fprintln(cmd.OutOrStdout(), core.AgentInstallInstructions(record, parsedMode))
 			}
 			if enrollSecret != "" {
-				fingerprint, fpErr := app.ControllerHostKeyFingerprint()
-				if fpErr != nil {
-					return fpErr
-				}
 				fmt.Fprintln(cmd.OutOrStdout())
-				fmt.Fprintf(cmd.OutOrStdout(), "Reverse-mode enrollment token (one-time):\n\n  %s\n\n", enrollSecret)
+				fmt.Fprintf(cmd.OutOrStdout(), "Reverse-mode enrollment token (one-time, %s):\n\n  %s\n\n", enrollSecretExpiryText(enrollSecret), enrollSecret)
 				fmt.Fprintf(cmd.OutOrStdout(), "Verified controller host-key fingerprint:\n\n  %s\n\n", fingerprint)
 				fmt.Fprintf(cmd.OutOrStdout(), "Store the token in an owner-only file, then start the agent without exposing it in argv:\n  install -m 600 /dev/null /path/to/fleet-enroll.token\n  # write the token to that file securely\n  fleet-agent reverse --controller <addr> --server-name %s --controller-fingerprint %s --enroll-token-file /path/to/fleet-enroll.token\n\n", name, fingerprint)
 				fmt.Fprintln(cmd.OutOrStdout(), "The agent removes the token file after authentication. Re-mint with 'fleet server enroll-token "+name+"'.")
@@ -1765,6 +1828,7 @@ func newServerCommand(configDir *string) *cobra.Command {
 	add.Flags().BoolVarP(&assumeYes, "yes", "y", false, "install the agent without asking to confirm")
 	add.Flags().StringVar(&acceptNewHostKey, "accept-new-host-key", "", "re-pin a changed bootstrap SSH host key without prompting; give the fingerprint you verified out of band (--accept-new-host-key=SHA256:..., with '=') to re-pin only that key (it is checked when a pinned key changed; a first connection pins the key presented)")
 	add.Flags().Lookup("accept-new-host-key").NoOptDefVal = acceptHostKeyAny
+	add.Flags().StringVar(&enrollTTL, "ttl", defaultEnrollTTL, "how long a reverse-mode server's enrollment token stays valid (with a unit: 30m, 12h, 7d; at most 365d)")
 
 	serverCmd.AddCommand(add)
 	var listFormat string
@@ -1826,7 +1890,7 @@ func newServerCommand(configDir *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return writeJSON(cmd, withoutEnrollSecrets([]core.ServerRecord{server}, showSecret)[0])
+			return writeJSON(cmd, serverShowOutput(server, showSecret))
 		},
 	}
 	showCmd.Flags().BoolVar(&showSecret, "show-secret", false, "include a pending reverse-mode enrollment secret in the output (hidden by default)")
@@ -1878,43 +1942,11 @@ If the server is unreachable or credentials have changed, use one of:
 				loginPassword = pw
 			}
 
-			if viaSSH && loginUser == "" {
-				// Prompt for missing login user interactively
-				scanner := bufio.NewScanner(os.Stdin)
-				fmt.Fprintf(cmd.OutOrStdout(), "Login user for SSH teardown: ")
-				scanner.Scan()
-				loginUser = strings.TrimSpace(scanner.Text())
-				if loginUser == "" {
-					return fmt.Errorf("--login-user is required with --via-ssh")
-				}
-			}
-			if viaSSH && loginKey == "" && loginPassword == "" {
-				fmt.Fprintf(cmd.OutOrStdout(), "Auth method — [K]ey or [P]assword [K]: ")
-				scanner := bufio.NewScanner(os.Stdin)
-				scanner.Scan()
-				choice := strings.TrimSpace(scanner.Text())
-				if strings.EqualFold(choice, "p") || strings.HasPrefix(strings.ToLower(choice), "p") {
-					pw, err := promptLoginPassword(cmd, func() (string, bool) {
-						if !scanner.Scan() {
-							return "", false
-						}
-						return scanner.Text(), true
-					})
-					if err != nil {
-						return err
-					}
-					loginPassword = pw
-				} else {
-					fmt.Fprintf(cmd.OutOrStdout(), "Path to SSH private key [~/.ssh/id_ed25519]: ")
-					scanner.Scan()
-					loginKey = strings.TrimSpace(scanner.Text())
-					if loginKey == "" {
-						loginKey = "~/.ssh/id_ed25519"
-					}
-					if strings.HasPrefix(loginKey, "~/") {
-						home, _ := os.UserHomeDir()
-						loginKey = filepath.Join(home, loginKey[2:])
-					}
+			if viaSSH {
+				var err error
+				loginUser, loginKey, loginPassword, err = promptTeardownCredentials(cmd, loginUser, loginKey, loginPassword)
+				if err != nil {
+					return err
 				}
 			}
 
@@ -2060,15 +2092,21 @@ If the server is unreachable or credentials have changed, use one of:
 	bootstrapCmd.Flags().Lookup("accept-new-host-key").NoOptDefVal = acceptHostKeyAny
 	bootstrapCmd.Flags().BoolVar(&bootstrapPrintScript, "print-script", false, "print the generated bootstrap script instead of executing it")
 	serverCmd.AddCommand(bootstrapCmd)
-	serverCmd.AddCommand(&cobra.Command{
+	var enrollTokenTTL string
+	enrollTokenCmd := &cobra.Command{
 		Use:   "enroll-token <name>",
 		Short: "Mint a fresh one-time reverse-mode enrollment token for a server",
 		Long: "Generate a new enrollment token for a reverse-mode server — e.g. to re-enroll\n" +
 			"an agent after a key loss, or for a server registered before tokens existed.\n" +
 			"The agent must present it on its next first-connect via --enroll-token; it is\n" +
-			"consumed once the agent's key is pinned.",
+			"consumed once the agent's key is pinned. It replaces any token still pending\n" +
+			"and expires after --ttl (default 7d).",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			ttl, err := parseEnrollTTL(enrollTokenTTL)
+			if err != nil {
+				return fmt.Errorf("--ttl: %w", err)
+			}
 			app, err := openApp(*configDir)
 			if err != nil {
 				return err
@@ -2081,7 +2119,13 @@ If the server is unreachable or credentials have changed, use one of:
 			if server.Mode != transport.ModeReverse && server.Mode != transport.ModePerNode {
 				return fmt.Errorf("server %q is not a reverse-mode server", args[0])
 			}
-			secret, err := core.GenerateEnrollSecret()
+			// The fingerprint first: failing after the save would replace the
+			// pending token with one nobody was shown (FND-0527).
+			fingerprint, err := app.ControllerHostKeyFingerprint()
+			if err != nil {
+				return err
+			}
+			secret, err := core.GenerateEnrollSecretTTL(ttl)
 			if err != nil {
 				return err
 			}
@@ -2089,15 +2133,153 @@ If the server is unreachable or credentials have changed, use one of:
 			if err := app.SaveServer(server); err != nil {
 				return err
 			}
-			fingerprint, err := app.ControllerHostKeyFingerprint()
-			if err != nil {
-				return err
+			// A new enrollment credential is an access grant: audit it (never
+			// the token itself).
+			if err := app.Audit("server.enroll_token", args[0], enrollSecretExpiryText(secret)); err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: the token was saved, but the audit entry could not be written: %v\n", err)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "New enrollment token for %s (one-time):\n\n  %s\n\nController fingerprint:\n\n  %s\n\nStore the token in a 0600 file and use --enroll-token-file with --controller-fingerprint %s.\n", args[0], secret, fingerprint, fingerprint)
+			fmt.Fprintf(cmd.OutOrStdout(), "New enrollment token for %s (one-time, %s):\n\n  %s\n\nController fingerprint:\n\n  %s\n\nStore the token in a 0600 file and use --enroll-token-file with --controller-fingerprint %s.\n", args[0], enrollSecretExpiryText(secret), secret, fingerprint, fingerprint)
 			return nil
 		},
-	})
+	}
+	enrollTokenCmd.Flags().StringVar(&enrollTokenTTL, "ttl", defaultEnrollTTL, "how long the token stays valid (with a unit: 30m, 12h, 7d; at most 365d)")
+	serverCmd.AddCommand(enrollTokenCmd)
 	return serverCmd
+}
+
+// promptTeardownCredentials asks `server remove --via-ssh` for whatever
+// login credential the flags left out. Every answer comes from one reader
+// over the command's stdin (FND-0526): a scanner per prompt over os.Stdin
+// buffered the piped answers of the later prompts and lost them, so the
+// teardown ran with the default key instead of the operator's choice. A
+// password that cannot be read is an error, never an empty password. Key
+// paths are made absolute.
+func promptTeardownCredentials(cmd *cobra.Command, loginUser, loginKey, loginPassword string) (string, string, string, error) {
+	scanner := bufio.NewScanner(cmd.InOrStdin())
+	readLine := func() (string, bool) {
+		if !scanner.Scan() {
+			return "", false
+		}
+		return scanner.Text(), true
+	}
+	out := cmd.OutOrStdout()
+	if loginUser == "" {
+		fmt.Fprint(out, "Login user for SSH teardown: ")
+		line, _ := readLine()
+		loginUser = strings.TrimSpace(line)
+		if loginUser == "" {
+			return "", "", "", errors.New("--login-user is required with --via-ssh")
+		}
+	}
+	if loginKey == "" && loginPassword == "" {
+		fmt.Fprint(out, "Auth method — [K]ey or [P]assword [K]: ")
+		line, ok := readLine()
+		if !ok {
+			return "", "", "", errors.New("no answer to the auth method prompt on standard input; pass --login-key or --login-password-stdin")
+		}
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "p") {
+			pw, err := promptLoginPassword(cmd, readLine)
+			if err != nil {
+				return "", "", "", err
+			}
+			return loginUser, "", pw, nil
+		}
+		fmt.Fprint(out, "Path to SSH private key [~/.ssh/id_ed25519]: ")
+		line, _ = readLine()
+		loginKey = strings.TrimSpace(line)
+		if loginKey == "" {
+			loginKey = "~/.ssh/id_ed25519"
+		}
+	}
+	key, err := expandKeyPath(loginKey)
+	if err != nil {
+		return "", "", "", fmt.Errorf("SSH private key path: %w", err)
+	}
+	return loginUser, key, loginPassword, nil
+}
+
+// defaultEnrollTTL is the --ttl default of the commands that mint reverse
+// enrollment tokens (D14: 7 days).
+const defaultEnrollTTL = "7d"
+
+// maxEnrollTTL is the longest --ttl accepted.
+const maxEnrollTTL = 365 * 24 * time.Hour
+
+// parseEnrollTTL reads a --ttl value under the D4 duration rules: a unit is
+// required (30m, 12h, 7d, 2w; a bare number is refused), the value must be
+// positive, and at most 365 days.
+func parseEnrollTTL(s string) (time.Duration, error) {
+	v := strings.TrimSpace(s)
+	if v == "" {
+		return 0, errors.New("give a duration such as 12h or 7d")
+	}
+	if _, err := strconv.ParseFloat(v, 64); err == nil {
+		return 0, fmt.Errorf("%q has no unit; give one, e.g. %sd for days or %sh for hours", v, v, v)
+	}
+	d, err := core.ParseFlexDuration(v)
+	if err != nil {
+		return 0, err
+	}
+	if d <= 0 {
+		return 0, fmt.Errorf("%q: an enrollment token needs a lifetime above zero", v)
+	}
+	if d > maxEnrollTTL {
+		return 0, fmt.Errorf("%q is longer than the 365d maximum", v)
+	}
+	return d, nil
+}
+
+// enrollSecretExpiryText says when a pending enrollment token expires.
+func enrollSecretExpiryText(secret string) string {
+	if expires, ok := core.EnrollSecretExpiry(secret); ok {
+		return "expires " + expires.UTC().Format(time.RFC3339)
+	}
+	return "no expiry: minted before enrollment tokens expired"
+}
+
+// serverShowRecord is `server show` output: the record, plus when its
+// pending enrollment token expires (D14), worked out before the secret
+// itself is left out.
+type serverShowRecord struct {
+	core.ServerRecord
+	EnrollSecretExpires string `json:"enroll_secret_expires,omitempty"`
+}
+
+func serverShowOutput(record core.ServerRecord, showSecret bool) serverShowRecord {
+	out := serverShowRecord{ServerRecord: withoutEnrollSecrets([]core.ServerRecord{record}, showSecret)[0]}
+	if record.EnrollSecret == "" {
+		return out
+	}
+	if expires, ok := core.EnrollSecretExpiry(record.EnrollSecret); ok {
+		out.EnrollSecretExpires = expires.UTC().Format(time.RFC3339)
+	} else {
+		out.EnrollSecretExpires = "never"
+	}
+	return out
+}
+
+// expandKeyPath makes an SSH key path given on the command line, at a
+// prompt or by the web console's form absolute: a leading ~ (or ~/) is the
+// controller user's home, and a relative path is resolved here, so the
+// stored path means the same file whichever process later loads it
+// (FND-0529).
+func expandKeyPath(p string) (string, error) {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return "", nil
+	}
+	if p == "~" || strings.HasPrefix(p, "~/") || (runtime.GOOS == "windows" && strings.HasPrefix(p, `~\`)) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("expand %q: %w", p, err)
+		}
+		p = filepath.Join(home, p[1:])
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", fmt.Errorf("resolve %q: %w", p, err)
+	}
+	return abs, nil
 }
 
 // withoutEnrollSecrets drops pending reverse-mode enrollment secrets from
@@ -2254,7 +2436,7 @@ func newServiceCommand(configDir *string) *cobra.Command {
 			}
 			defer app.Close()
 			if exportPath != "" {
-				if err := refuseScopedProtectedPath(cmd, *configDir, app, exportPath, false); err != nil {
+				if err := refuseLogExportPath(cmd, *configDir, app, exportPath); err != nil {
 					return err
 				}
 			}
@@ -2289,6 +2471,39 @@ func newServiceCommand(configDir *string) *cobra.Command {
 	return serviceCmd
 }
 
+// refuseLogExportPath vets a --export path of `logs` / `service logs`
+// before anything is written (FND-0531): a scoped token or a web console
+// run gets the full protected-location guard, and every run is refused the
+// controller's own files (its config directory, keys, logs and data), which
+// the export would truncate: an audit log or a server record replaced by a
+// log listing.
+func refuseLogExportPath(cmd *cobra.Command, configDir string, app *core.App, exportPath string) error {
+	if err := refuseScopedProtectedPath(cmd, configDir, app, exportPath, false); err != nil {
+		return err
+	}
+	if controllerOwnPath(app, exportPath) {
+		return fmt.Errorf("--export %s: refused: %w", exportPath, errControllerFiles)
+	}
+	return nil
+}
+
+// controllerOwnPath reports whether p is in the controller's config
+// directory or one of its configured data, log, key or database locations.
+// (Unlike webui.CheckLocalPath it needs no server record, so an unreadable
+// record does not refuse every path.)
+func controllerOwnPath(app *core.App, p string) bool {
+	cfg := app.Config
+	dirs := []string{app.ConfigDir, cfg.ConfigDir, cfg.Crypto.KnownHostsPath, cfg.Crypto.RotationDirectory,
+		cfg.Runtime.DataDir, cfg.Runtime.LogDir, cfg.Runtime.AggregatedLogDir,
+		cfg.Database.SQLite.StatePath, cfg.Database.SQLite.MetricsPath, cfg.Database.SQLite.EventsPath}
+	for _, dir := range dirs {
+		if dir != "" && pathWithin(dir, p) {
+			return true
+		}
+	}
+	return false
+}
+
 func newLogsCommand(configDir *string) *cobra.Command {
 	var exportPath string
 	var search string
@@ -2307,6 +2522,11 @@ func newLogsCommand(configDir *string) *cobra.Command {
 				return err
 			}
 			defer app.Close()
+			if exportPath != "" {
+				if err := refuseLogExportPath(cmd, *configDir, app, exportPath); err != nil {
+					return err
+				}
+			}
 			if cached && (server == "" || service == "") {
 				return fmt.Errorf("--cached requires both --server and --service")
 			}
@@ -2754,6 +2974,10 @@ func newConfigCommand(configDir *string) *cobra.Command {
 			if err := core.SaveConfig(core.ConfigPath(*configDir), cfg); err != nil {
 				return err
 			}
+			// Audited like `update channel` and `config import` (FND-0516).
+			if err := appendCLIAudit(*configDir, "config.set", key, fmt.Sprintf("value=%q", value)); err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: the setting was saved, but the audit entry could not be written: %v\n", err)
+			}
 			fmt.Fprintf(cmd.OutOrStdout(), "set %s = %s\n", key, value)
 			return nil
 		},
@@ -2806,9 +3030,16 @@ func newConfigCommand(configDir *string) *cobra.Command {
 			return nil
 		},
 	})
-	configCmd.AddCommand(&cobra.Command{
+	var exportShowSecrets bool
+	exportCmd := &cobra.Command{
 		Use:   "export",
 		Short: "Export the controller state as JSON",
+		Long: "Print the controller configuration and every server record as JSON.\n\n" +
+			"Database passwords and pending reverse-mode enrollment secrets are left out\n" +
+			"(passwords show as ***) unless --show-secrets is given: output is often kept\n" +
+			"in scrollback, logs or tickets. `config import` refuses an export whose\n" +
+			"database DSN was masked, since it would save *** as the password.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			app, err := openApp(*configDir)
 			if err != nil {
@@ -2819,9 +3050,17 @@ func newConfigCommand(configDir *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return core.WriteExport("-", export)
+			shown := exportForDisplay(export, exportShowSecrets)
+			// The export carries the server list and, with --show-secrets,
+			// credentials: record who took it (FND-0517).
+			if err := app.Audit("config.export", app.ConfigDir, fmt.Sprintf("show_secrets=%t", exportShowSecrets)); err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: the audit entry for this export could not be written: %v\n", err)
+			}
+			return writeJSON(cmd, shown)
 		},
-	})
+	}
+	exportCmd.Flags().BoolVar(&exportShowSecrets, "show-secrets", false, "include database passwords and pending enrollment secrets (needed for an export that `config import` can restore completely)")
+	configCmd.AddCommand(exportCmd)
 	configCmd.AddCommand(&cobra.Command{
 		Use:   "import <file>",
 		Short: "Import controller state from a JSON export",
@@ -2829,6 +3068,9 @@ func newConfigCommand(configDir *string) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			export, err := core.ReadExport(args[0])
 			if err != nil {
+				return err
+			}
+			if err := refuseMaskedExport(args[0], export); err != nil {
 				return err
 			}
 			app, err := openApp(*configDir)
@@ -2856,6 +3098,9 @@ func newConfigCommand(configDir *string) *cobra.Command {
 			app.Config.Runtime.DefaultAgentPort = port
 			if err := core.SaveConfig(core.ConfigPath(*configDir), app.Config); err != nil {
 				return err
+			}
+			if err := app.Audit("config.set", "agent-port", fmt.Sprintf("value=%d", port)); err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: the port was saved, but the audit entry could not be written: %v\n", err)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "default agent port set to %d\n", port)
 			return nil
@@ -2948,7 +3193,9 @@ it refuses while any server still needs the previous key.`,
 			defer app.Close()
 			progress := cmd.ErrOrStderr()
 			if retire {
-				result, err := app.RetirePreviousControllerKey(progress)
+				ctx, stop := keyMigrationContext(cmd)
+				defer stop()
+				result, err := app.RetirePreviousControllerKeyContext(ctx, progress)
 				if err != nil {
 					return err
 				}
@@ -2965,7 +3212,12 @@ it refuses while any server still needs the previous key.`,
 					return writeJSON(cmd, core.KeyMigrationResult{Algorithm: chosen, PrimaryKey: app.Config.Crypto.PrimaryKey})
 				}
 			}
-			result, err := app.MigrateToPostQuantumKey(progress)
+			// Ctrl-C (or SIGTERM) stops the rollout; a later run continues
+			// it. The context starts after the algorithm question, which
+			// keeps Ctrl-C's usual meaning.
+			ctx, stop := keyMigrationContext(cmd)
+			defer stop()
+			result, err := app.MigrateToPostQuantumKeyContext(ctx, progress)
 			if err != nil {
 				return err
 			}
@@ -2975,6 +3227,18 @@ it refuses while any server still needs the previous key.`,
 	cmd.Flags().BoolVar(&yes, "yes", false, "choose the post-quantum key without asking")
 	cmd.Flags().BoolVar(&retire, "retire-old-key", false, "only retire the previous key (remove it from the servers, stop offering it); done automatically once every server has the new key, and refused while any server still needs it")
 	return cmd
+}
+
+// keyMigrationContext is the context of a post-quantum key rollout or
+// retirement: an interrupt or SIGTERM cancels it, so Ctrl-C stops a
+// `fleet key migrate` run between servers instead of being ignored until the
+// whole fleet was visited.
+func keyMigrationContext(cmd *cobra.Command) (context.Context, context.CancelFunc) {
+	parent := cmd.Context()
+	if parent == nil {
+		parent = context.Background()
+	}
+	return signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
 }
 
 // newKeyRotateCommand is `fleet key rotate`. Without --yes it shows what the
@@ -3143,16 +3407,7 @@ func newUpdateCommand(configDir *string) *cobra.Command {
 			manager := core.RuntimeInstallManager()
 			if manager.ManagesController() {
 				out := cmd.OutOrStdout()
-				fmt.Fprintf(out, "Current version : %s\n", version.Canonical(version.Version))
-				fmt.Fprintf(out, "Latest version  : %s\n", version.Canonical(latestVersion))
-				if version.Canonical(latestVersion) != version.Canonical(version.Version) {
-					fmt.Fprintln(out)
-					fmt.Fprintf(out, "A newer version is available. %s owns the controller binary; run:\n", manager.DisplayName())
-					fmt.Fprintln(out)
-					fmt.Fprintf(out, "  %s\n", manager.UpgradeCommand())
-				} else {
-					fmt.Fprintln(out, "You are on the latest version.")
-				}
+				writePackageManagerUpdateCheck(out, version.Version, latestVersion, manager.DisplayName(), manager.UpgradeCommand())
 				// Package-manager-owned controller updates never roll out agents.
 				// Surface any drift already observed on disk.
 				if stale, _ := app.AgentsNeedingSync(); len(stale) > 0 {
@@ -3313,6 +3568,45 @@ func newUpdateCommand(configDir *string) *cobra.Command {
 	return updateCmd
 }
 
+// appendCLIAudit records a controller change made by a CLI path that does not
+// go through an App method, attributed like every other entry (verified
+// token, configured operator, or OS user). details must carry no secret.
+func appendCLIAudit(configDir, action, target, details string) error {
+	return core.AuditEvent(configDir, core.OperatorName(configDir, actingOperator), action, target, details)
+}
+
+// writePackageManagerUpdateCheck prints `update check` for a controller a
+// package manager owns. Only a channel release with a higher SemVer than the
+// running binary is announced as newer (FND-0520): a manifest that is behind
+// (the tap updated first, a channel moved back) is reported as such, and a
+// version that cannot be compared (a dev build) is not called newer. The
+// manifest's version string is shown with control characters escaped.
+func writePackageManagerUpdateCheck(out io.Writer, current, latest, managerName, upgradeCommand string) {
+	shownCurrent := safetext.Terminal(version.Canonical(current), false)
+	shownLatest := safetext.Terminal(version.Canonical(latest), false)
+	fmt.Fprintf(out, "Current version : %s\n", shownCurrent)
+	fmt.Fprintf(out, "Latest version  : %s\n", shownLatest)
+	cmp, err := update.CompareSemVer(version.Canonical(latest), version.Canonical(current))
+	switch {
+	case err != nil && version.Canonical(latest) == version.Canonical(current):
+		fmt.Fprintln(out, "You are on the latest version.")
+	case err != nil:
+		fmt.Fprintln(out)
+		fmt.Fprintf(out, "These versions cannot be compared, so neither is called newer. %s owns the controller binary; to move to the channel's release, run:\n", managerName)
+		fmt.Fprintln(out)
+		fmt.Fprintf(out, "  %s\n", upgradeCommand)
+	case cmp > 0:
+		fmt.Fprintln(out)
+		fmt.Fprintf(out, "A newer version is available. %s owns the controller binary; run:\n", managerName)
+		fmt.Fprintln(out)
+		fmt.Fprintf(out, "  %s\n", upgradeCommand)
+	case cmp < 0:
+		fmt.Fprintln(out, "This binary is newer than the channel's latest release; there is nothing to update.")
+	default:
+		fmt.Fprintln(out, "You are on the latest version.")
+	}
+}
+
 // sudoUpdateNote is what a root (sudo) update against a config dir that root
 // does not own gives up: root does not trust a directory another user can
 // write, so the update keeps no rollback or crash-recovery state there.
@@ -3342,6 +3636,11 @@ The archive can be used to restore or migrate a fleet controller installation.`,
 			result, err := core.Backup(*configDir, core.BackupOptions{OutputPath: outputPath})
 			if err != nil {
 				return err
+			}
+			// The archive carries every key, token and secret: record it, as
+			// `config backup` does (FND-0517).
+			if err := appendCLIAudit(*configDir, "config.backup", result.OutputPath, "command=backup"); err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: the backup was written, but the audit entry could not be: %v\n", err)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Backup created: %s\n", result.OutputPath)
 			fmt.Fprintf(cmd.OutOrStdout(), "  %d files, %s\n", result.FilesCount, formatBytes(result.SizeBytes))
@@ -3373,10 +3672,27 @@ func deferredSelfManagedRemovalCommand(goos, binaryPath string) (string, bool) {
 	if goos != "windows" {
 		return "", false
 	}
-	// PowerShell single-quoted strings represent an apostrophe by doubling it.
 	// -LiteralPath prevents wildcard interpretation of operator-controlled paths.
-	quotedPath := "'" + strings.ReplaceAll(binaryPath, "'", "''") + "'"
-	return "Remove-Item -LiteralPath " + quotedPath + " -Force", true
+	return "Remove-Item -LiteralPath " + powerShellSingleQuote(binaryPath) + " -Force", true
+}
+
+// powerShellSingleQuote quotes s as a PowerShell verbatim (single-quoted)
+// string. PowerShell ends such a string at the ASCII apostrophe and also at
+// the typographic single quotes U+2018-U+201B, and each is escaped by
+// doubling it, so every one of them is doubled (FND-0515).
+func powerShellSingleQuote(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 2)
+	b.WriteByte('\'')
+	for _, r := range s {
+		switch r {
+		case '\'', '‘', '’', '‚', '‛':
+			b.WriteRune(r)
+		}
+		b.WriteRune(r)
+	}
+	b.WriteByte('\'')
+	return b.String()
 }
 
 // Replaceable in tests: what self-uninstall stops and removes.
@@ -4079,9 +4395,17 @@ Secrets:
   Exact copies of the values are scrubbed from the output (best effort: a
   command that transforms a value, e.g. base64 or set -x, can still print it).
 
+Options of the remote command:
+  fleet reads its own flags anywhere on the line, also after the command:
+  'fleet exec web-01 docker ps --all' runs 'docker ps' on EVERY server.
+  Quote the remote command as one argument, or put '--' before it, so that
+  its options reach it: fleet exec web-01 -- docker ps --all
+  Standard input is not forwarded: the remote command reads nothing.
+
 Examples:
   fleet exec web-01 uptime
   fleet exec web-01 --json --timeout 10s "df -h /"
+  fleet exec web-01 -- docker ps --all
   fleet exec --all --json uptime
   fleet exec --group role=web uptime`,
 		Args:         cobra.MinimumNArgs(1),
@@ -4167,6 +4491,14 @@ Examples:
 					return ferr
 				}
 				secrets = append(secrets, fileSecrets...)
+			}
+
+			// The remote command's stdin is the null device: piped input
+			// would be dropped without a word (`... | fleet exec web-01 'cat >
+			// f'` empties f), so say so, unless --secret-file VAR=- read it
+			// (FND-0540).
+			if !secretFileReadsStdin(secretFiles) && execStdinHasInput(cmd.InOrStdin()) {
+				fmt.Fprintln(cmd.ErrOrStderr(), "warning: fleet exec does not forward standard input: the remote command reads nothing (its stdin is /dev/null); copy data with `fleet file upload` or `fleet cp` instead")
 			}
 
 			// --require-approval persists the request so `fleet approve` can run it
@@ -4288,7 +4620,7 @@ Examples:
 					start := time.Now()
 					r, e := execRemote(commandCtx, server, command)
 					if e == nil && agentDefaultLimitHit(r, time.Since(start)) {
-						return proto.ExecResult{}, true,
+						return timedOutExecOutput(r), true,
 							fmt.Errorf("timed out after %s (the agent's default command limit): %w", agentDefaultExecTimeout, context.DeadlineExceeded)
 					}
 					return r, false, e
@@ -4298,7 +4630,7 @@ Examples:
 				deadline, _ := execCtx.Deadline()
 				r, e := execRemote(execCtx, server, command)
 				if execTimedOut(execCtx, commandCtx, timeout, deadline, time.Now(), r, e) {
-					return proto.ExecResult{}, true, fmt.Errorf("timed out after %s: %w", timeout, context.DeadlineExceeded)
+					return timedOutExecOutput(r), true, fmt.Errorf("timed out after %s: %w", timeout, context.DeadlineExceeded)
 				}
 				return r, false, e
 			}
@@ -4470,7 +4802,7 @@ Examples:
 					// require-approval). Without this it was a complete gate bypass.
 					if blocked, _, berr := preflight(w, server, onFail); blocked {
 						if human {
-							printExecHuman(w.out, w.err, j, printHeader)
+							printExecResult(w, j, printHeader)
 							if berr != nil {
 								fmt.Fprintf(w.err, "--- on-fail blocked: %v ---\n", redact(berr.Error()))
 							}
@@ -4485,7 +4817,7 @@ Examples:
 					oj := toJSON(server, or, oTimedOut, oAgentErr, oDur)
 					_ = app.Audit("exec.run", server, execAuditDetails(auditText(secretDisplayPrefix()+onFail), oj)+" on_fail=true")
 					if human {
-						printExecHuman(w.out, w.err, j, printHeader)
+						printExecResult(w, j, printHeader)
 						fmt.Fprintf(w.out, "--- on-fail: %s ---\n", redact(onFail))
 						printExecHuman(w.out, w.err, oj, false)
 					}
@@ -4493,7 +4825,7 @@ Examples:
 					return j, false, nil
 				}
 				if human {
-					printExecHuman(w.out, w.err, j, printHeader)
+					printExecResult(w, j, printHeader)
 				}
 				return j, false, nil
 			}
@@ -4558,6 +4890,13 @@ Examples:
 				core.ForEachLimit(n, parallel, func(i int) {
 					w := captures[i].writers(asJSON)
 					out[i], skipped[i], errs[i] = execOne(w, targets[i], command, true, !asJSON)
+					if !asJSON {
+						// Human mode has printed (captured) this target's output;
+						// only its status decides the exit code, so the output
+						// is not kept a second time until the last server ends
+						// (FND-0539).
+						out[i] = withoutExecOutput(out[i])
+					}
 					flusher.Done(i)
 				})
 				if asJSON {
@@ -4577,7 +4916,7 @@ Examples:
 				if code != 0 {
 					_ = idemStore.Close()
 					_ = app.Close()
-					exitProcess(code)
+					exitProcess(propagatedExitCode(code))
 					return nil
 				}
 				return failure
@@ -4615,7 +4954,7 @@ Examples:
 				if propagateExit && j.AgentError == "" && !j.TimedOut && j.ExitCode != 0 {
 					_ = idemStore.Close()
 					_ = app.Close()
-					exitProcess(j.ExitCode)
+					exitProcess(propagatedExitCode(j.ExitCode))
 				}
 				return nil // JSON mode never errors on a remote non-zero exit
 			}
@@ -4632,7 +4971,7 @@ Examples:
 				if propagateExit {
 					_ = idemStore.Close()
 					_ = app.Close()
-					exitProcess(j.ExitCode)
+					exitProcess(propagatedExitCode(j.ExitCode))
 				}
 				return fmt.Errorf("exit status %d", j.ExitCode)
 			}
@@ -4657,6 +4996,80 @@ Examples:
 	cmd.Flags().StringArrayVar(&secretSpecs, "secret", nil, "inject a secret as an env var: VAR=@name (resolve a stored secret) or VAR=literal (visible to other local users; prefer @name or --secret-file); exact copies of the values are scrubbed from the output (best effort)")
 	cmd.Flags().StringArrayVar(&secretFiles, "secret-file", nil, "inject a secret read from a file as an env var: VAR=PATH ('-' reads standard input); scrubbed from the output like --secret")
 	return cmd
+}
+
+// execStdinHasInput reports whether exec's stdin is a pipe or a non-empty
+// file: input someone meant for the remote command. A terminal, the null
+// device (cron, CI) and a closed stdin are not. Replaceable in tests.
+var execStdinHasInput = func(r io.Reader) bool {
+	f, ok := r.(*os.File)
+	if !ok || f == nil {
+		return false
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	mode := info.Mode()
+	return mode&os.ModeNamedPipe != 0 || (mode.IsRegular() && info.Size() > 0)
+}
+
+// secretFileReadsStdin reports whether a --secret-file takes its value from
+// standard input ("VAR=-").
+func secretFileReadsStdin(specs []string) bool {
+	for _, spec := range specs {
+		if _, path, ok := strings.Cut(spec, "="); ok && path == "-" {
+			return true
+		}
+	}
+	return false
+}
+
+// printExecResult prints one exec result in human mode. printExecHuman
+// shows only the error under a multi-server header when the agent call
+// failed; a command stopped by a timeout still printed something before it
+// was killed, and that partial output follows the header (FND-0538).
+func printExecResult(w execWriters, j execJSON, printHeader bool) {
+	printExecHuman(w.out, w.err, j, printHeader)
+	if printHeader && j.AgentError != "" {
+		if j.Stdout != "" {
+			fmt.Fprint(w.out, j.Stdout)
+		}
+		if j.Stderr != "" {
+			fmt.Fprint(w.err, j.Stderr)
+		}
+	}
+}
+
+// timedOutExecOutput keeps what a command printed before a timeout stopped
+// it (the agent returns it with the timed_out reply), and nothing else: the
+// result stays a timeout, without an exit code (FND-0538).
+func timedOutExecOutput(r proto.ExecResult) proto.ExecResult {
+	return proto.ExecResult{Stdout: r.Stdout, Stderr: r.Stderr}
+}
+
+// withoutExecOutput drops a printed result's stdout and stderr, keeping
+// what decides the exit status.
+func withoutExecOutput(j execJSON) execJSON {
+	j.Stdout, j.Stderr = "", ""
+	if j.OnFail != nil {
+		of := *j.OnFail
+		of.Stdout, of.Stderr = "", ""
+		j.OnFail = &of
+	}
+	return j
+}
+
+// propagatedExitCode is the process exit status for a remote exit code
+// under --propagate-exit. Unix keeps only the low 8 bits of an exit status,
+// so a Windows code of 256 or 512 would exit 0, as success: a code above 255
+// becomes 1 (FND-0537). A negative code (-1 for a command killed by a
+// signal) is passed on as before, unless its low 8 bits are zero.
+func propagatedExitCode(code int) int {
+	if code > 255 || (code < 0 && code&0xff == 0) {
+		return 1
+	}
+	return code
 }
 
 // resolvedSecret is a single --secret / --secret-file binding after
@@ -4920,9 +5333,29 @@ func newSSHCommand(configDir *string) *cobra.Command {
 				exitProcess(exitErr.Code)
 				return nil
 			}
+			// Ended on purpose by a signal (Ctrl-C, SIGTERM, a closed
+			// terminal): the remote shell was ended (D16). Exit quietly with
+			// 128+signal, as a shell does, rather than print it as an error.
+			if errors.Is(err, core.ErrSSHSessionEnded) {
+				exitProcess(sshEndedExitCode(err))
+				return nil
+			}
 			return err
 		},
 	}
+}
+
+// sshEndedExitCode is the exit status of a `fleet ssh` session ended by a
+// signal: 128 plus the signal number. os/signal reports the signal only in
+// the cause's text ("interrupt signal received"); an unrecognized cause
+// exits 1.
+func sshEndedExitCode(err error) int {
+	for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM} {
+		if strings.Contains(err.Error(), sig.String()+" signal received") {
+			return 128 + int(sig)
+		}
+	}
+	return 1
 }
 
 // refuseSSHUnderCmdPolicy denies `fleet ssh` whenever a non-empty command policy
@@ -5032,7 +5465,9 @@ automatically once every server has the new one.`,
 				return fmt.Errorf("the new key is in place but the key rotation could not start (run 'fleet key migrate' to start it): %w", err)
 			}
 			defer app.Close()
-			if _, err := app.MigrateToPostQuantumKey(cmd.OutOrStdout()); err != nil {
+			ctx, stop := keyMigrationContext(cmd)
+			defer stop()
+			if _, err := app.MigrateToPostQuantumKeyContext(ctx, cmd.OutOrStdout()); err != nil {
 				return fmt.Errorf("the key rotation did not finish (run 'fleet key migrate' to continue it): %w", err)
 			}
 			return nil
@@ -5105,6 +5540,51 @@ func configForDisplay(cfg core.Config, show bool) core.Config {
 	cfg.Database.MariaDB.DSN = maskDSN(cfg.Database.MariaDB.DSN)
 	cfg.ManifestURL = maskDSN(cfg.ManifestURL)
 	return cfg
+}
+
+// shownExport is `config export` output: the export, marked when its
+// secrets were left out so `config import` can refuse it (core.ReadExport
+// ignores the extra field).
+type shownExport struct {
+	core.ConfigExport
+	SecretsMasked bool `json:"secrets_masked,omitempty"`
+}
+
+// exportForDisplay masks the database passwords (and manifest URL
+// credentials) and drops pending enrollment secrets from a `config export`,
+// unless show is set (--show-secrets).
+func exportForDisplay(export core.ConfigExport, show bool) shownExport {
+	if show {
+		return shownExport{ConfigExport: export}
+	}
+	export.Config = configForDisplay(export.Config, false)
+	export.Servers = withoutEnrollSecrets(export.Servers, false)
+	return shownExport{ConfigExport: export, SecretsMasked: true}
+}
+
+// refuseMaskedExport refuses to import an export made without
+// --show-secrets: importing it would clear every pending enrollment token,
+// and a masked DSN or manifest URL would be saved with *** as the password.
+func refuseMaskedExport(path string, export core.ConfigExport) error {
+	if data, err := os.ReadFile(path); err == nil { // #nosec G304 -- the operator's own export file, already read by core.ReadExport
+		var marker struct {
+			SecretsMasked bool `json:"secrets_masked"`
+		}
+		if json.Unmarshal(data, &marker) == nil && marker.SecretsMasked {
+			return errors.New("import refused: this export was made without --show-secrets (its passwords and enrollment secrets were left out); export again with `fleet config export --show-secrets`")
+		}
+	}
+	for _, v := range []struct{ name, value string }{
+		{"database.postgres.dsn", export.Config.Database.Postgres.DSN},
+		{"database.mysql.dsn", export.Config.Database.MySQL.DSN},
+		{"database.mariadb.dsn", export.Config.Database.MariaDB.DSN},
+		{"manifest_url", export.Config.ManifestURL},
+	} {
+		if v.value != "" && strings.Contains(v.value, "***") && maskDSN(v.value) == v.value {
+			return fmt.Errorf("import refused: %s in this export has its password masked (***); export again with `fleet config export --show-secrets`", v.name)
+		}
+	}
+	return nil
 }
 
 // maxDSNFileBytes bounds a --db-dsn-file / --dsn-file.
