@@ -135,24 +135,49 @@ const maxProtectedEntries = 200_000
 type identitySet struct {
 	roots []string
 	once  sync.Once
-	ids   map[fileID]struct{}
+	// ids maps each identity to where it was found (a hard-linked file can
+	// be found more than once).
+	ids map[fileID][]identitySource
 	// infos are the entries whose identity the platform does not expose
 	// (Windows); they are compared with os.SameFile.
 	infos []os.FileInfo
 }
 
-func (set *identitySet) add(info os.FileInfo) {
+// identitySource is where an identity was found inside a protected root: the
+// entry's path, and whether it was reached through a symlink there (follow).
+type identitySource struct {
+	path   string
+	follow bool
+}
+
+func (set *identitySet) add(p string, follow bool, info os.FileInfo) {
 	if id, ok := fileIdentity(info); ok {
-		set.ids[id] = struct{}{}
+		set.ids[id] = append(set.ids[id], identitySource{path: p, follow: follow})
 		return
 	}
 	set.infos = append(set.infos, info)
 }
 
+// has reports whether info is one of the recorded identities. The set is
+// reused for identityTTL, and an inode number freed since (the controller
+// replaces files in its config dir all the time, e.g. the audit head) can be
+// given to an unrelated new file on the same filesystem. So a match is
+// confirmed by looking at where the identity was found: only if that entry
+// still has it is info protected.
 func (set *identitySet) has(info os.FileInfo) bool {
 	if id, ok := fileIdentity(info); ok {
-		_, found := set.ids[id]
-		return found
+		for _, src := range set.ids[id] {
+			stat := os.Lstat
+			if src.follow {
+				stat = os.Stat
+			}
+			// Security: src.path is an entry inside one of the controller's
+			// own protected locations, recorded by build.
+			if cur, err := stat(src.path); err == nil && os.SameFile(cur, info) { // #nosec G703 -- the controller's own protected entry
+				return true
+			}
+		}
+		return false
 	}
 	for _, known := range set.infos {
 		if os.SameFile(known, info) {
@@ -163,7 +188,7 @@ func (set *identitySet) has(info os.FileInfo) bool {
 }
 
 func (set *identitySet) build() {
-	set.ids = map[fileID]struct{}{}
+	set.ids = map[fileID][]identitySource{}
 	n := 0
 	for _, root := range set.roots {
 		// Security: root is one of the controller's own protected locations
@@ -186,12 +211,12 @@ func (set *identitySet) build() {
 				// A link inside a protected directory is not walked, but the
 				// regular file it names is what the controller uses there.
 				if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
-					set.add(info)
+					set.add(p, true, info)
 				}
 				return nil
 			}
 			if info, err := os.Lstat(p); err == nil {
-				set.add(info)
+				set.add(p, false, info)
 			}
 			return nil
 		})

@@ -94,6 +94,11 @@ type Server struct {
 	shutdownFn   func()
 	// activity records when someone last used the UI (see IdleFor).
 	activity activity
+	// tickets are the one-time credentials for the loads that cannot send
+	// the token in a header (see withTickets).
+	tickets ticketStore
+	// uploadLimit, when positive, replaces maxWebUploadBytes (tests).
+	uploadLimit int64
 }
 
 // New builds a web UI server with a fresh random session token.
@@ -142,24 +147,6 @@ func (s *Server) SetCommandAuthorizer(fn func(command string) error) { s.authori
 // entries the web UI writes itself.
 func (s *Server) SetOperator(op string) { s.operator = strings.TrimSpace(op) }
 
-// ListenAndServe binds addr (must be loopback) and serves until ctx is done.
-// It prints the access URL (with token) once. If addr is empty, DefaultAddr.
-// onReady, when non-nil, is called with the full access URL right after the
-// server starts accepting connections — used to open a browser.
-func (s *Server) ListenAndServe(ctx context.Context, addr string, out io.Writer, onReady func(url string)) error {
-	listener, err := Listen(addr)
-	if err != nil {
-		return err
-	}
-	fmt.Fprintf(out, "Cenvero Fleet web UI: %s\n", s.TokenURL(listener))
-	fmt.Fprintln(out, "Bound to loopback only. Keep the token private; press Ctrl-C to stop.")
-	var ready func()
-	if onReady != nil {
-		ready = func() { onReady(s.TokenURL(listener)) }
-	}
-	return s.Serve(ctx, listener, ready)
-}
-
 // Listen binds addr (loopback only; DefaultAddr when empty) for Serve.
 func Listen(addr string) (net.Listener, error) {
 	if addr == "" {
@@ -186,13 +173,10 @@ func (s *Server) TokenURL(l net.Listener) string { return BaseURL(l) + "?t=" + s
 func (s *Server) Serve(ctx context.Context, listener net.Listener, onReady func()) error {
 	s.baseCtx = ctx
 	s.activity.last.Store(time.Now().UnixNano())
-	srv := &http.Server{
-		Handler:           s.routes(),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	srv := s.httpServer()
 	// Serve returns as soon as Shutdown starts, but Shutdown is what lets
 	// in-flight requests (a save, an upload, a download) finish; shutdownDone
-	// lets ListenAndServe wait for it instead of exiting under them.
+	// lets this method wait for it instead of returning under them.
 	shutdownDone := make(chan struct{})
 	go func() { // #nosec G118 -- server-lifecycle shutdown, not a request-scoped context
 		defer close(shutdownDone)
@@ -229,6 +213,22 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener, onReady func(
 		return nil
 	}
 	return err
+}
+
+// webIdleTimeout closes a keep-alive connection that has sent no request for
+// this long, so a local process (static assets need no token) cannot hold
+// connections open forever. There is deliberately no ReadTimeout or
+// WriteTimeout: they cover a whole request or response, which would cut off
+// large uploads, downloads and the event streams.
+const webIdleTimeout = 2 * time.Minute
+
+// httpServer is the http.Server Serve runs.
+func (s *Server) httpServer() *http.Server {
+	return &http.Server{
+		Handler:           s.routes(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       webIdleTimeout,
+	}
 }
 
 // backgroundStopGrace bounds how long Serve waits for background transfers
@@ -312,14 +312,14 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/vendor/xterm-addon-webgl.js", s.staticAsset("vendor/xterm-addon-webgl.js", "text/javascript"))
 	mux.HandleFunc("/vendor/xterm.css", s.staticAsset("vendor/xterm.css", "text/css"))
 
-	mux.HandleFunc("/api/servers", s.guard(s.handleServers))
-	mux.HandleFunc("/api/formats", s.guard(s.handleFormats))
-	mux.HandleFunc("/api/list", s.guard(s.handleList))
+	mux.HandleFunc("/api/servers", s.guard(getOnly(s.handleServers)))
+	mux.HandleFunc("/api/formats", s.guard(getOnly(s.handleFormats)))
+	mux.HandleFunc("/api/list", s.guard(getOnly(s.handleList)))
 	mux.HandleFunc("/api/upload", s.guard(s.handleUpload))
 	mux.HandleFunc("/api/download", s.guard(getOnly(s.handleDownload)))
-	mux.HandleFunc("/api/read", s.guard(s.handleRead))
-	mux.HandleFunc("/api/checksum", s.guard(s.handleChecksum))
-	mux.HandleFunc("/api/progress", s.guard(s.handleProgress))
+	mux.HandleFunc("/api/read", s.guard(getOnly(s.handleRead)))
+	mux.HandleFunc("/api/checksum", s.guard(getOnly(s.handleChecksum)))
+	mux.HandleFunc("/api/progress", s.guard(getOnly(s.handleProgress)))
 	// Read-only views and transfer tracking. GET-only endpoints never change
 	// state; the one mutation (cancel) is POST so the CSRF check covers it.
 	mux.HandleFunc("/api/preview", s.guard(getOnly(s.handlePreview)))
@@ -361,7 +361,147 @@ func (s *Server) routes() http.Handler {
 	// not the session token (see launch.go).
 	mux.HandleFunc("/api/launch-code", s.handleLaunchCode)
 	mux.HandleFunc("/api/shutdown", s.handleShutdown)
-	return securityHeaders(s.trackActivity(gzipHandler(mux)))
+	return securityHeaders(s.withTickets(s.trackActivity(gzipHandler(mux))))
+}
+
+// ticketPath mints one-time tickets (see withTickets).
+const ticketPath = "/api/ticket"
+
+// ticketTTL is how long an unused ticket stays valid, and maxTickets how many
+// may be outstanding at once.
+const (
+	ticketTTL  = time.Minute
+	maxTickets = 256
+)
+
+// ticketPaths are the GET endpoints a ticket can open: the loads a browser
+// makes without a way to send the X-Fleet-Token header (a download link, an
+// image preview, EventSource streams).
+var ticketPaths = map[string]bool{
+	"/api/download":         true,
+	"/api/preview":          true,
+	"/api/progress":         true,
+	"/api/transfers/stream": true,
+	"/api/runs/stream":      true,
+	"/api/term/stream":      true,
+}
+
+// ticket is one outstanding ticket: the endpoint it opens, the session token
+// it stands for, and when it expires.
+type ticket struct {
+	path    string
+	token   string
+	expires time.Time
+}
+
+// ticketStore holds the outstanding tickets, keyed by their SHA-256.
+type ticketStore struct {
+	mu sync.Mutex
+	m  map[[32]byte]ticket
+}
+
+var errTooManyTickets = errors.New("too many unused tickets; try again in a minute")
+
+// issue returns a fresh ticket for path, standing for token.
+func (ts *ticketStore) issue(path, token string, now time.Time) (string, error) {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	code := hex.EncodeToString(raw[:])
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	if ts.m == nil {
+		ts.m = map[[32]byte]ticket{}
+	}
+	for k, t := range ts.m {
+		if !now.Before(t.expires) {
+			delete(ts.m, k)
+		}
+	}
+	if len(ts.m) >= maxTickets {
+		return "", errTooManyTickets
+	}
+	ts.m[sha256.Sum256([]byte(code))] = ticket{path: path, token: token, expires: now.Add(ticketTTL)}
+	return code, nil
+}
+
+// redeem spends code and returns the token it stands for, if code is an
+// unexpired ticket for path. A ticket works once, whatever the outcome.
+func (ts *ticketStore) redeem(code, path string, now time.Time) (string, bool) {
+	key := sha256.Sum256([]byte(code))
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	t, ok := ts.m[key]
+	if !ok {
+		return "", false
+	}
+	delete(ts.m, key)
+	if t.path != path || !now.Before(t.expires) {
+		return "", false
+	}
+	return t.token, true
+}
+
+// withTickets lets the loads that cannot send the X-Fleet-Token header
+// authenticate with a one-time ticket instead of the session token in the
+// URL, where the browser can keep it (download history, a copied link).
+//
+// POST /api/ticket?path=<endpoint> (token and same-origin checked like any
+// mutation) returns {"ticket": "..."}; a GET to that endpoint with
+// ?ticket=<it> within ticketTTL is then let in once. The ticket is redeemed
+// here, before anything else looks at the request, and stands in for the
+// token it was issued under: every later check sees that token, so a ticket
+// issued before the token was replaced no longer works, and a stream it
+// opened is cancelled with the token's other requests. Minting is served
+// here too, outside trackActivity, so a page renewing its streams does not
+// count as someone using the console.
+//
+// ?t=<token> keeps working for pages that do not use tickets yet.
+func (s *Server) withTickets(next http.Handler) http.Handler {
+	mint := s.guard(postOnly(s.handleTicket))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == ticketPath {
+			mint(w, r)
+			return
+		}
+		q := r.URL.Query()
+		if code := q.Get("ticket"); code != "" && r.Method == http.MethodGet &&
+			r.Header.Get("X-Fleet-Token") == "" && q.Get("t") == "" {
+			if token, ok := s.tickets.redeem(code, r.URL.Path, time.Now()); ok && token != "" {
+				r = r.Clone(r.Context())
+				r.Header.Set("X-Fleet-Token", token)
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// handleTicket mints a ticket for the endpoint named by ?path=.
+func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
+	p := r.URL.Query().Get("path")
+	if !ticketPaths[p] {
+		http.Error(w, "no ticket is needed for that path", http.StatusBadRequest)
+		return
+	}
+	// The ticket stands for the token this request presented (guard checked
+	// it), not whatever the token is now: one replaced in between must not
+	// be handed to the holder of the old one.
+	token := presentedToken(r)
+	if token == "" {
+		http.Error(w, "unauthorized: missing or bad token", http.StatusUnauthorized)
+		return
+	}
+	code, err := s.tickets.issue(p, token, time.Now())
+	if errors.Is(err, errTooManyTickets) {
+		writeJSONStatus(w, http.StatusTooManyRequests, map[string]string{"error": err.Error()})
+		return
+	}
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, map[string]any{"ticket": code, "expires_in": int(ticketTTL / time.Second)})
 }
 
 // maxWebUploadBytes caps a single browser upload spooled to the controller's
@@ -430,8 +570,10 @@ func postOnly(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// getOnly rejects anything but GET for read-only endpoints, so no read
-// endpoint can be driven by a (CSRF-exempt-looking) non-GET method.
+// getOnly rejects anything but GET for read-only endpoints. Every read-only
+// API route is wrapped in it (only /api/runs and /api/upload check their
+// methods themselves), so no read endpoint can be driven by a non-GET method
+// that the guard's POST-only Origin check would not see.
 func getOnly(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -476,18 +618,24 @@ func (s *Server) guard(next http.HandlerFunc) http.HandlerFunc {
 		// stay invisible (or a deleted file keep showing) for the cache TTL.
 		// Terminal keystrokes and Control runs are skipped: they change files,
 		// if at all, long after the POST returns, so flushing here would only
-		// empty the cache on every key typed.
-		if r.Method == http.MethodPost && !strings.HasPrefix(r.URL.Path, "/api/term/") && !strings.HasPrefix(r.URL.Path, "/api/runs") {
+		// empty the cache on every key typed. Minting a ticket changes no file.
+		if r.Method == http.MethodPost && r.URL.Path != ticketPath && !strings.HasPrefix(r.URL.Path, "/api/term/") && !strings.HasPrefix(r.URL.Path, "/api/runs") {
 			listCache.invalidate()
 		}
 	}
 }
 
-func (s *Server) tokenOK(r *http.Request) bool {
-	provided := r.Header.Get("X-Fleet-Token")
-	if provided == "" {
-		provided = r.URL.Query().Get("t")
+// presentedToken is the session token a request carries: the X-Fleet-Token
+// header, else ?t=.
+func presentedToken(r *http.Request) string {
+	if provided := r.Header.Get("X-Fleet-Token"); provided != "" {
+		return provided
 	}
+	return r.URL.Query().Get("t")
+}
+
+func (s *Server) tokenOK(r *http.Request) bool {
+	provided := presentedToken(r)
 	if provided == "" {
 		return false
 	}
@@ -543,8 +691,14 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(page)
 }
 
+// staticAsset serves an embedded asset. A name that is not embedded is a
+// programming error, reported when the routes are built rather than served
+// as an empty page.
 func (s *Server) staticAsset(name, contentType string) http.HandlerFunc {
-	data, _ := assets.ReadFile("assets/" + name)
+	data, err := assets.ReadFile("assets/" + name)
+	if err != nil {
+		panic(fmt.Sprintf("webui: embedded asset %q is missing: %v", name, err))
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !isLoopbackRequest(r) || !hostHeaderOK(r) {
 			http.Error(w, "forbidden", http.StatusForbidden)
@@ -555,11 +709,21 @@ func (s *Server) staticAsset(name, contentType string) http.HandlerFunc {
 	}
 }
 
+// handleServers describes the Local source and every managed server. The
+// server list is the same fleet inventory the overview shows, so it needs
+// the same "server" permission; without it only Local is described, with
+// servers_denied saying why (the Local pane keeps working).
 func (s *Server) handleServers(w http.ResponseWriter, r *http.Request) {
-	servers, err := s.app.ListServers()
-	if err != nil {
-		writeError(w, err)
-		return
+	var servers []core.ServerRecord
+	denied := ""
+	if err := s.authorize("server"); err != nil {
+		denied = err.Error()
+	} else {
+		servers, err = s.app.ListServers()
+		if err != nil {
+			writeError(w, err)
+			return
+		}
 	}
 	type sourceInfo struct {
 		Name            string               `json:"name"`
@@ -578,9 +742,11 @@ func (s *Server) handleServers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := struct {
-		Local   sourceInfo   `json:"local"`
-		Servers []sourceInfo `json:"servers"`
+		Local         sourceInfo   `json:"local"`
+		Servers       []sourceInfo `json:"servers"`
+		ServersDenied string       `json:"servers_denied,omitempty"`
 	}{
+		ServersDenied: denied,
 		Local: sourceInfo{
 			Reachable:       true,
 			OS:              runtime.GOOS,
@@ -919,9 +1085,14 @@ func (g *gzipResponseWriter) Unwrap() http.ResponseWriter { return g.ResponseWri
 // location rather than wherever a symlink swapped in mid-flight points. This
 // deliberately does NOT reject legitimate OS-level symlinks in the chain (e.g.
 // macOS "/var" -> "/private/var", or "/tmp"): those resolve to a stable real
-// directory, which is exactly what we open. The caller still passes oNoFollow on
-// the final open so a symlinked final component is refused and the last hop has
-// no TOCTOU gap.
+// directory, which is exactly what we open. Its one caller, handleTouch, opens
+// the result with O_CREATE|O_EXCL, which refuses an existing final component,
+// a symlink included.
+//
+// This narrows the window but does not close it: the result is a path string,
+// and the open resolves the real parent again by name, so a parent swapped
+// between this call and the open is still followed. Closing that needs a
+// descriptor-based create (os.Root), as the atomic writers in core use.
 //
 // `clean` must be an absolute, filepath.Clean-ed path (from cleanLocalPath or a
 // filepath.Join of validated inputs). If the parent does not yet exist (so its
@@ -1053,6 +1224,14 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request, move boo
 			badRequest(w, err)
 			return
 		}
+		if move {
+			// The rename below would replace what is there; /api/mv refuses
+			// the same, so a move between Local panes does too.
+			if err := refuseLocalRenameOver(srcPath, dstPath); err != nil {
+				writeJSONStatus(w, http.StatusConflict, map[string]string{"error": err.Error(), "code": "exists"})
+				return
+			}
+		}
 	}
 
 	kind := "copy"
@@ -1084,6 +1263,9 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request, move boo
 		default: // local → local
 			err = transferLocalToLocal(srcPath, dstPath, move)
 		}
+		// Recorded before the transfer reports done, so whoever waits for it
+		// finds the audit entry written.
+		s.recordTransfer(kind, srcServer, srcPath, dstServer, dstPath, err)
 		s.hub.finish(id, err)
 	}); err != nil {
 		s.hub.finish(id, err)
@@ -1184,8 +1366,58 @@ func (s *Server) transferServerToLocal(ctx context.Context, srcServer, srcPath, 
 	return s.moveRemoteTree(srcServer, style, srcPath, download)
 }
 
+// recordTransfer audits a copy or move with a Local end (core records the
+// server legs, not the Local side or the removal of a Local source) and fires
+// the destructive notification for one that changed a server or removed its
+// source.
+func (s *Server) recordTransfer(kind, srcServer, srcPath, dstServer, dstPath string, err error) {
+	srcName, dstName := sourceName(srcServer), sourceName(dstServer)
+	if srcServer == "" || dstServer == "" {
+		s.auditAction("file."+kind, srcName+" -> "+dstName, fmt.Sprintf("%s:%s -> %s:%s", srcName, srcPath, dstName, dstPath), err)
+	}
+	if err != nil {
+		return
+	}
+	switch {
+	case kind == "move":
+		s.notifyDestructive("move", srcName+" -> "+dstName, "web console")
+	case srcServer == "" && dstServer != "":
+		// A copy from Local to a server is an upload.
+		s.notifyDestructive("upload", dstName, "web console")
+	}
+}
+
+// sourceName names a source in audit entries and notifications: the server,
+// or "local" for the controller.
+func sourceName(server string) string {
+	if server == "" {
+		return "local"
+	}
+	return server
+}
+
+// refuseLocalRenameOver refuses to rename src onto an existing dst, unless dst
+// is src itself (a case-only rename on a case-insensitive disk).
+func refuseLocalRenameOver(src, dst string) error {
+	// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; both paths were approved by cleanLocalTree
+	d, err := os.Lstat(dst) // #nosec G703 -- operator-selected local path approved by cleanLocalTree
+	if err != nil {
+		return nil
+	}
+	// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; both paths were approved by cleanLocalTree
+	if sInfo, serr := os.Lstat(src); serr == nil && os.SameFile(sInfo, d) { // #nosec G703 -- operator-selected local path approved by cleanLocalTree
+		return nil
+	}
+	return fmt.Errorf("%q already exists there", filepath.Base(dst))
+}
+
 func transferLocalToLocal(srcPath, dstPath string, move bool) error {
 	if move {
+		// Checked again here: the destination can appear while the move waits
+		// to start.
+		if err := refuseLocalRenameOver(srcPath, dstPath); err != nil {
+			return err
+		}
 		// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; protected controller paths are refused by cleanLocal/cleanLocalWrite before this, and acting on operator-chosen local paths is its purpose
 		return os.Rename(srcPath, dstPath) // #nosec G703 -- localhost-only same-origin file manager intentionally accepts the operator-selected absolute local path
 	}
@@ -1545,20 +1777,13 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 			writeError(w, err)
 			return
 		}
-		out, err := core.CreateAtomicLocalFile(localPath, 0o600)
+		n, err := s.writeLocalUpload(w, r, localPath)
+		s.auditLocal("file.upload", fmt.Sprintf("browser upload -> %s (%d bytes)", localPath, n), err)
 		if err != nil {
-			writeError(w, symlinkClobberError(localPath, err))
-			return
-		}
-		defer out.Abort()
-		if _, err := io.Copy(out.File(), http.MaxBytesReader(w, r.Body, maxWebUploadBytes)); err != nil {
 			writeError(w, err)
 			return
 		}
-		if err := out.Commit(); err != nil {
-			writeError(w, err)
-			return
-		}
+		s.notifyDestructive("upload", "local", "web console")
 		writeJSON(w, map[string]string{"local_path": localPath})
 		return
 	}
@@ -1600,7 +1825,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tmpPath := tmp.Name()
-	if _, err := io.Copy(tmp, http.MaxBytesReader(w, r.Body, maxWebUploadBytes)); err != nil {
+	if _, err := io.Copy(tmp, http.MaxBytesReader(w, r.Body, s.maxUploadBytes())); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmpPath)
 		writeError(w, err)
@@ -1619,6 +1844,9 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		_, err := s.app.UploadFileContext(ctx, server, tmpPath, remotePath, core.FileTransferOptions{}, func(u core.ProgressUpdate) {
 			s.hub.update(id, u)
 		})
+		if err == nil {
+			s.notifyDestructive("upload", server, "web console")
+		}
 		s.hub.finish(id, err)
 	}); err != nil {
 		_ = os.Remove(tmpPath)
@@ -1627,6 +1855,29 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]string{"id": id, "remote_path": remotePath})
+}
+
+// maxUploadBytes is the cap on one browser upload.
+func (s *Server) maxUploadBytes() int64 {
+	if s.uploadLimit > 0 {
+		return s.uploadLimit
+	}
+	return maxWebUploadBytes
+}
+
+// writeLocalUpload writes the request body to localPath on the controller,
+// atomically, and reports how many bytes it read.
+func (s *Server) writeLocalUpload(w http.ResponseWriter, r *http.Request, localPath string) (int64, error) {
+	out, err := core.CreateAtomicLocalFile(localPath, 0o600)
+	if err != nil {
+		return 0, symlinkClobberError(localPath, err)
+	}
+	defer out.Abort()
+	n, err := io.Copy(out.File(), http.MaxBytesReader(w, r.Body, s.maxUploadBytes()))
+	if err != nil {
+		return n, err
+	}
+	return n, out.Commit()
 }
 
 // looksBinary reports whether b appears to be binary (and thus not safe to show
@@ -1748,11 +1999,12 @@ func (c *capWriter) Write(p []byte) (int, error) {
 }
 
 // handleWrite saves edited text back to a file. The request body is the new
-// content (capped at maxEditBytes). Local writes hit the controller's disk at
-// 0o600. Server writes use the agent's safe in-place edit, which keeps the
-// file's owner, group, mode and extended attributes, replaces it atomically,
-// and — given the sha256 the editor opened (?base=) — refuses with 409 if the
-// file changed on the server since. Agents too old for that get the
+// content (capped at maxEditBytes). Given the sha256 the editor opened
+// (?base=), a save refuses with 409 if the file changed since. Local writes
+// replace the file atomically and keep its permission bits (a new file gets
+// 0o600); they cannot keep another owner. Server writes use the agent's safe
+// in-place edit, which keeps the file's owner, group, mode and extended
+// attributes and replaces it atomically. Agents too old for that get the
 // checksummed atomic upload.
 func (s *Server) handleWrite(w http.ResponseWriter, r *http.Request) {
 	server := r.URL.Query().Get("server")
@@ -1769,7 +2021,12 @@ func (s *Server) handleWrite(w http.ResponseWriter, r *http.Request) {
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxEditBytes))
 	if err != nil {
-		writeError(w, fmt.Errorf("content too large to save; limit is 2 MiB"))
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeJSONStatus(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "content too large to save; limit is 2 MiB"})
+			return
+		}
+		writeError(w, err)
 		return
 	}
 	if server == "" { // Local
@@ -1778,26 +2035,25 @@ func (s *Server) handleWrite(w http.ResponseWriter, r *http.Request) {
 			writeError(w, err)
 			return
 		}
-		f, err := core.CreateAtomicLocalFile(clean, 0o600)
+		err = s.writeLocalEdit(clean, base, body)
+		if errors.Is(err, errLocalEditConflict) {
+			s.auditLocal("file.edit", clean+" refused: changed since opened", err)
+			writeJSONStatus(w, http.StatusConflict, map[string]string{"error": "the file changed on disk since you opened it, so it was not overwritten; copy your changes, then reopen the file"})
+			return
+		}
+		s.auditLocal("file.edit", clean+" sha256="+shortHex(base)+"->"+shortHex(sha256Hex(body)), err)
 		if err != nil {
-			writeError(w, symlinkClobberError(clean, err))
-			return
-		}
-		defer f.Abort()
-		if _, err := f.File().Write(body); err != nil {
 			writeError(w, err)
 			return
 		}
-		if err := f.Commit(); err != nil {
-			writeError(w, err)
-			return
-		}
+		s.notifyDestructive("upload", "local", "web console editor save")
 		writeJSON(w, map[string]string{"status": "ok", "sha256": sha256Hex(body)})
 		return
 	}
 	res, err := s.app.EditRemoteFile(server, core.EditRequest{Path: p, Replace: true, Content: body, BaseSHA256: base, InPlace: inPlace})
 	switch {
 	case err == nil:
+		s.notifyDestructive("upload", server, "web console editor save")
 		writeJSON(w, map[string]string{"status": "ok", "sha256": res.NewSHA256})
 		return
 	case core.EditErrorCode(err) == "edit_conflict":
@@ -1836,7 +2092,77 @@ func (s *Server) handleWrite(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	s.notifyDestructive("upload", server, "web console editor save")
 	writeJSON(w, map[string]string{"status": "ok", "sha256": sha256Hex(body)})
+}
+
+// errLocalEditConflict refuses a Local save whose file is no longer the
+// version the editor opened.
+var errLocalEditConflict = errors.New("the file changed since it was opened")
+
+// writeLocalEdit replaces the controller-local file clean with body. With a
+// base sha256 the file must still be that regular file at that version (a
+// missing file is a conflict too). An existing regular file keeps its
+// permission bits; the sidecar is created 0o600 and set to them before it
+// replaces the file, so the umask does not change them. Anything else at the
+// name (a symlink, never followed) is replaced by a new 0o600 file.
+//
+// The check and the replace are separate steps: a change landing between
+// them is overwritten, as with any editor that saves by rename.
+func (s *Server) writeLocalEdit(clean, base string, body []byte) error {
+	// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; clean was approved by cleanLocalWrite
+	existing, err := os.Lstat(clean) // #nosec G703 -- operator-selected local path approved by cleanLocalWrite
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		existing = nil
+	case err != nil:
+		return err
+	case !existing.Mode().IsRegular():
+		existing = nil
+	}
+	if base != "" {
+		if existing == nil {
+			return errLocalEditConflict
+		}
+		f, _, err := s.openLocalRegular(clean, false)
+		if err != nil {
+			return err
+		}
+		h := sha256.New()
+		_, err = io.Copy(h, io.LimitReader(f, maxEditBytes+1))
+		_ = f.Close()
+		if err != nil {
+			return err
+		}
+		if hex.EncodeToString(h.Sum(nil)) != base {
+			return errLocalEditConflict
+		}
+	}
+	f, err := core.CreateAtomicLocalFile(clean, 0o600)
+	if err != nil {
+		return symlinkClobberError(clean, err)
+	}
+	defer f.Abort()
+	if _, err := f.File().Write(body); err != nil {
+		return err
+	}
+	if existing != nil {
+		if err := f.File().Chmod(existing.Mode().Perm()); err != nil {
+			return err
+		}
+	}
+	return f.Commit()
+}
+
+// shortHex abbreviates a sha256 for an audit entry ("-" when there is none).
+func shortHex(sum string) string {
+	if sum == "" {
+		return "-"
+	}
+	if len(sum) > 12 {
+		return sum[:12]
+	}
+	return sum
 }
 
 func isHexSHA256(s string) bool {
@@ -1863,11 +2189,11 @@ func (s *Server) handleTouch(w http.ResponseWriter, r *http.Request) {
 		p = resolveLocalWritePath(p)
 		// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; protected controller paths are refused by cleanLocal/cleanLocalWrite before this, and acting on operator-chosen local paths is its purpose
 		f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- path validated, parent symlinks resolved, O_EXCL on final
-		if err != nil {
-			writeError(w, err)
-			return
+		if err == nil {
+			err = f.Close()
 		}
-		if err := f.Close(); err != nil {
+		s.auditLocal("file.edit", p+" create=true", err)
+		if err != nil {
 			writeError(w, err)
 			return
 		}
@@ -1968,7 +2294,9 @@ func (s *Server) handleMkdir(w http.ResponseWriter, r *http.Request) {
 	}
 	if server == "" { // Local
 		// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; protected controller paths are refused by cleanLocal/cleanLocalWrite before this, and acting on operator-chosen local paths is its purpose
-		if err := os.Mkdir(p, 0o750); err != nil { // #nosec G703 -- localhost-only same-origin file manager intentionally accepts the operator-selected absolute local path
+		err := os.Mkdir(p, 0o750) // #nosec G703 -- localhost-only same-origin file manager intentionally accepts the operator-selected absolute local path
+		s.auditLocal("file.mkdir", p, err)
+		if err != nil {
 			writeError(w, err)
 			return
 		}
@@ -2005,10 +2333,16 @@ func (s *Server) handleRemove(w http.ResponseWriter, r *http.Request) {
 			// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; protected controller paths are refused by cleanLocal/cleanLocalWrite before this, and acting on operator-chosen local paths is its purpose
 			rmErr = os.Remove(clean) // #nosec G703 -- localhost-only same-origin file manager intentionally accepts the operator-selected absolute local path
 		}
+		details := clean
+		if recursive {
+			details += " recursive=true"
+		}
+		s.auditLocal("file.delete", details, rmErr)
 		if rmErr != nil {
 			writeError(w, rmErr)
 			return
 		}
+		s.notifyDestructive("rm", "local", "web console")
 		writeJSON(w, map[string]string{"status": "ok"})
 		return
 	}
@@ -2016,6 +2350,7 @@ func (s *Server) handleRemove(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	s.notifyDestructive("rm", server, "web console")
 	writeJSON(w, map[string]string{"status": "ok"})
 }
 
@@ -2079,19 +2414,18 @@ func (s *Server) handleMove(w http.ResponseWriter, r *http.Request) {
 		// os.Rename replaces an existing file at the destination, so a rename or
 		// drag onto an existing name would silently destroy it. Refuse unless it
 		// is the source itself (a case-only rename on a case-insensitive disk).
-		// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; protected controller paths are refused by cleanLocal/cleanLocalWrite before this, and acting on operator-chosen local paths is its purpose
-		if dst, err := os.Lstat(ct); err == nil { // #nosec G703 -- same operator-selected local path as the rename below
-			// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; protected controller paths are refused by cleanLocal/cleanLocalWrite before this, and acting on operator-chosen local paths is its purpose
-			if src, serr := os.Lstat(cf); serr != nil || !os.SameFile(src, dst) { // #nosec G703 -- same operator-selected local path as the rename below
-				writeJSONStatus(w, http.StatusConflict, map[string]string{"error": fmt.Sprintf("%q already exists there", filepath.Base(ct)), "code": "exists"})
-				return
-			}
+		if err := refuseLocalRenameOver(cf, ct); err != nil {
+			writeJSONStatus(w, http.StatusConflict, map[string]string{"error": err.Error(), "code": "exists"})
+			return
 		}
 		// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; protected controller paths are refused by cleanLocal/cleanLocalWrite before this, and acting on operator-chosen local paths is its purpose
-		if err := os.Rename(cf, ct); err != nil { // #nosec G703 -- localhost-only same-origin file manager intentionally accepts the operator-selected absolute local path
+		err = os.Rename(cf, ct) // #nosec G703 -- localhost-only same-origin file manager intentionally accepts the operator-selected absolute local path
+		s.auditLocal("file.rename", cf+" -> "+ct, err)
+		if err != nil {
 			writeError(w, err)
 			return
 		}
+		s.notifyDestructive("mv", "local", "web console")
 		writeJSON(w, map[string]string{"status": "ok"})
 		return
 	}
@@ -2114,6 +2448,7 @@ func (s *Server) handleMove(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	s.notifyDestructive("mv", server, "web console")
 	writeJSON(w, map[string]string{"status": "ok"})
 }
 
@@ -2184,6 +2519,7 @@ func (s *Server) handleCompress(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	s.notifyDestructive("compress", sourceName(server), "web console")
 	writeJSON(w, map[string]string{"status": "ok"})
 }
 
@@ -2204,6 +2540,7 @@ func (s *Server) handleExtract(w http.ResponseWriter, r *http.Request) {
 			writeError(w, err)
 			return
 		}
+		s.notifyDestructive("extract", "local", "web console")
 		writeJSON(w, map[string]string{"status": "ok"})
 		return
 	}
@@ -2211,6 +2548,7 @@ func (s *Server) handleExtract(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	s.notifyDestructive("extract", server, "web console")
 	writeJSON(w, map[string]string{"status": "ok"})
 }
 
@@ -2253,7 +2591,7 @@ func (s *Server) handleChecksum(w http.ResponseWriter, r *http.Request) {
 			writeError(w, err)
 			return
 		}
-		sum, err := s.localSHA256(clean)
+		sum, err := s.localSHA256(r.Context(), clean, maxChecksumBytes)
 		if err != nil {
 			writeError(w, err)
 			return
@@ -2269,11 +2607,20 @@ func (s *Server) handleChecksum(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]string{"sha256": sum})
 }
 
+// maxChecksumBytes caps the size of a Local file the web UI hashes: the same
+// limit core puts on a server file's checksum and on a transfer (8 TiB).
+const maxChecksumBytes = int64(8) << 40
+
+// errChecksumTooLarge refuses a checksum of a file larger than the cap.
+var errChecksumTooLarge = errors.New("file too large to checksum")
+
 // localSHA256 hashes an approved controller-local regular file through
 // openLocalRegular, so a FIFO cannot block the request and a swapped-in link
-// to a protected file is refused.
-func (s *Server) localSHA256(clean string) (string, error) {
-	f, _, err := s.openLocalRegular(clean, true)
+// to a protected file is refused. A file over limit bytes, or one that grows
+// past it while being read, is refused, and the hash stops when ctx ends
+// (the browser went away).
+func (s *Server) localSHA256(ctx context.Context, clean string, limit int64) (string, error) {
+	f, info, err := s.openLocalRegular(clean, true)
 	if errors.Is(err, errNotRegular) {
 		return "", fmt.Errorf("%s is not a regular file", filepath.Base(clean))
 	}
@@ -2281,11 +2628,31 @@ func (s *Server) localSHA256(clean string) (string, error) {
 		return "", err
 	}
 	defer f.Close()
+	if info.Size() > limit {
+		return "", fmt.Errorf("%w: %s is %d bytes, the limit is %d", errChecksumTooLarge, filepath.Base(clean), info.Size(), limit)
+	}
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	n, err := io.Copy(h, io.LimitReader(ctxReader{ctx: ctx, r: f}, limit+1))
+	if err != nil {
 		return "", err
 	}
+	if n > limit {
+		return "", fmt.Errorf("%w: %s grew past %d bytes while it was read", errChecksumTooLarge, filepath.Base(clean), limit)
+	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// ctxReader stops reading once ctx is done.
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
 }
 
 // handleDuplicate copies a file/dir to a sibling named "<name> copy.<ext>".
@@ -2323,11 +2690,12 @@ func (s *Server) handleDuplicate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if info.IsDir() {
-			if err := copyLocalTree(clean, dst); err != nil {
-				writeError(w, err)
-				return
-			}
-		} else if err := copyLocalFile(clean, dst, info.Mode()); err != nil {
+			err = copyLocalTree(clean, dst)
+		} else {
+			err = copyLocalFile(clean, dst, info.Mode())
+		}
+		s.auditLocal("file.copy", clean+" -> "+dst+" duplicate=true", err)
+		if err != nil {
 			writeError(w, err)
 			return
 		}
@@ -2393,25 +2761,8 @@ func duplicateRemotePath(
 	return dst, nil
 }
 
-// localDuplicateName derives a controller-native "<name> copy.<ext>" sibling.
-func localDuplicateName(p string) string {
-	dir := filepath.Dir(p)
-	base := filepath.Base(p)
-	ext := filepath.Ext(base)
-	stem := strings.TrimSuffix(base, ext)
-	return filepath.Join(dir, stem+" copy"+ext)
-}
-
-// targetDuplicateName derives the same sibling using managed-target lexical
-// operations, which keeps Windows drive and UNC paths intact on any controller.
-func targetDuplicateName(style core.TargetPathStyle, p string) string {
-	dir := style.Dir(p)
-	base := style.Base(p)
-	ext := path.Ext(base)
-	stem := strings.TrimSuffix(base, ext)
-	return style.Join(dir, stem+" copy"+ext)
-}
-
+// freeLocalDuplicateName derives the first free controller-native
+// "<name> copy.<ext>" ("<name> copy 2.<ext>", ...) sibling of p.
 func freeLocalDuplicateName(p string, exists func(string) bool) string {
 	dir, base := filepath.Dir(p), filepath.Base(p)
 	ext := filepath.Ext(base)
@@ -2428,6 +2779,9 @@ func freeLocalDuplicateName(p string, exists func(string) bool) string {
 	}
 }
 
+// freeTargetDuplicateName is freeLocalDuplicateName with managed-target
+// lexical operations, which keeps Windows drive and UNC paths intact on any
+// controller.
 func freeTargetDuplicateName(style core.TargetPathStyle, p string, exists func(string) bool) string {
 	dir, base := style.Dir(p), style.Base(p)
 	ext := path.Ext(base)
@@ -2445,6 +2799,39 @@ func freeTargetDuplicateName(style core.TargetPathStyle, p string, exists func(s
 }
 
 // ---- helpers ----
+
+// auditAction records a web UI file action in the audit log: action on
+// success, action+".failed" with the error otherwise. Core records the file
+// operations it performs (every server operation, Local chmod, compress and
+// extract); this covers the ones the web UI performs on the controller's own
+// files itself, with core's action names. details carry paths only.
+func (s *Server) auditAction(action, target, details string, err error) {
+	details += " (web UI)"
+	if err != nil {
+		s.audit(action+".failed", target, details+" error="+err.Error())
+		return
+	}
+	s.audit(action, target, details)
+}
+
+// auditLocal is auditAction for an action on the controller's own files.
+func (s *Server) auditLocal(action, details string, err error) {
+	s.auditAction(action, "local", details, err)
+}
+
+// notifyDestructive fires the "destructive" notification event for a web UI
+// action equivalent to `fleet file <sub>` on target, as the CLI does after
+// such a command. It runs in the background: delivery is retried and must not
+// hold up the response, and Serve waits for it briefly when it stops.
+func (s *Server) notifyDestructive(sub, target, via string) {
+	if s.app == nil || s.app.ConfigDir == "" {
+		return
+	}
+	configDir, operator := s.app.ConfigDir, s.operator
+	_ = s.goBackground(func(context.Context) {
+		_ = core.NotifyDestructiveAction(configDir, "file", sub, target, operator, via)
+	})
+}
 
 func randomToken() (string, error) {
 	var buf [32]byte
@@ -2567,10 +2954,13 @@ func writeJSON(w http.ResponseWriter, payload any) {
 
 func writeError(w http.ResponseWriter, err error) {
 	status := http.StatusBadGateway
+	var tooLarge *http.MaxBytesError
 	if isProtectedErr(err) {
 		status = http.StatusForbidden
 	} else if errors.Is(err, errDotComponent) || errors.Is(err, errEmptyMutationPath) {
 		status = http.StatusBadRequest
+	} else if errors.As(err, &tooLarge) {
+		status = http.StatusRequestEntityTooLarge
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

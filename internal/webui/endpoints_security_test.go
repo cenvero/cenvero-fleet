@@ -37,6 +37,16 @@ var newEndpoints = []struct {
 	{"/api/term/input", http.MethodPost, url.Values{"id": {"nope"}}},
 	{"/api/term/resize", http.MethodPost, url.Values{"id": {"nope"}, "cols": {"80"}, "rows": {"24"}}},
 	{"/api/term/close", http.MethodPost, url.Values{"id": {"nope"}}},
+	// The older read routes are GET-only too (FND-0051). /api/progress is
+	// checked in TestProgressRejectsOtherMethods: a valid GET of an unknown
+	// id waits for it to appear.
+	{"/api/servers", http.MethodGet, nil},
+	{"/api/formats", http.MethodGet, nil},
+	{"/api/list", http.MethodGet, url.Values{"path": {"/nonexistent"}}},
+	{"/api/read", http.MethodGet, url.Values{"path": {"/nonexistent"}}},
+	{"/api/checksum", http.MethodGet, url.Values{"path": {"/nonexistent"}}},
+	// One-time tickets for the loads that cannot send the token header.
+	{ticketPath, http.MethodPost, url.Values{"path": {"/api/download"}}},
 }
 
 func doReq(t *testing.T, method, rawURL string, headers map[string]string) *http.Response {
@@ -211,9 +221,17 @@ func TestRunsEndpointSecurity(t *testing.T) {
 	if code := post(s.Token(), map[string]string{"Origin": ts.URL}); code != http.StatusNotFound {
 		t.Fatalf("same-origin POST /api/runs: status %d, want 404 with the console off", code)
 	}
-	for _, m := range []string{http.MethodPut, http.MethodDelete} {
-		if code := doReq(t, m, withQuery(ts.URL, "/api/runs", nil, s.Token()), map[string]string{"Origin": ts.URL}).StatusCode; code == http.StatusOK {
-			t.Fatalf("%s /api/runs succeeded", m)
+	// Other methods are refused by handleRuns' method switch, which only runs
+	// with the console on (off, every method gets the 404 above).
+	s.SetConsole(testCatalog, helperLauncher(t, nil))
+	t.Cleanup(func() { s.console.runs.cancelAll(10 * time.Second) })
+	for _, m := range []string{http.MethodPut, http.MethodDelete, http.MethodPatch} {
+		res := doReq(t, m, withQuery(ts.URL, "/api/runs", nil, s.Token()), map[string]string{"Origin": ts.URL})
+		if res.StatusCode != http.StatusMethodNotAllowed {
+			t.Fatalf("%s /api/runs with the console on: status %d, want 405", m, res.StatusCode)
+		}
+		if allow := res.Header.Get("Allow"); allow != "GET, POST" {
+			t.Fatalf("%s /api/runs: Allow %q, want \"GET, POST\"", m, allow)
 		}
 	}
 }

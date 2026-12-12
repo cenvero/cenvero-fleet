@@ -46,6 +46,31 @@ func IsDestructiveOperation(top, sub string, args []string) bool {
 	return subs["*"] || (sub != "" && subs[sub])
 }
 
+// NotifyDestructiveAction fires the "destructive" notification event for an
+// action that does not pass through the CLI's post-run hook (the web console
+// calls App methods directly). top and sub name the CLI command the action is
+// equivalent to ("file", "rm"); nothing fires unless IsDestructiveOperation
+// says that command is destructive, or the controller at configDir is not
+// initialised. target names what was acted on (a server, or "local" for the
+// controller), acting the verified token's label if any, via where the action
+// came from ("web console"). Like the CLI's message it names no paths or
+// other arguments. Delivery is synchronous and retried, so callers that must
+// not wait run it in the background.
+func NotifyDestructiveAction(configDir, top, sub, target, acting, via string) error {
+	if !IsDestructiveOperation(top, sub, nil) || !IsInitialized(configDir) {
+		return nil
+	}
+	msg := "destructive operation: fleet " + strings.TrimSpace(top+" "+sub)
+	if target = strings.TrimSpace(target); target != "" {
+		msg += " on " + target
+	}
+	msg += " by " + OperatorName(configDir, acting)
+	if via = strings.TrimSpace(via); via != "" {
+		msg += " (" + via + ")"
+	}
+	return NewNotifyStore(configDir).Fire(NotifyEventDestructive, msg)
+}
+
 // OperatorName is who an action is attributed to outside an App: the verified
 // token's label when one was presented, else the configured operator, else the
 // OS user (the same order App.operator uses).
