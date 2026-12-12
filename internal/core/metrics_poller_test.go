@@ -27,7 +27,9 @@ func metricsReply(server string, cpu float64) proto.Envelope {
 }
 
 // TestCollectMetricsCycleIsParallelAndBounded: the poller used to collect one
-// server at a time.
+// server at a time. Parallelism is shown by the number of collections in
+// flight at once, not by wall-clock time, which made the test flaky on a
+// loaded machine.
 func TestCollectMetricsCycleIsParallelAndBounded(t *testing.T) {
 	t.Parallel()
 	app := newFanoutTestApp(t, 48)
@@ -44,15 +46,9 @@ func TestCollectMetricsCycleIsParallelAndBounded(t *testing.T) {
 		time.Sleep(40 * time.Millisecond)
 		return metricsReply(server, 10), nil
 	}
-	start := time.Now()
 	app.collectMetricsCycle()
-	elapsed := time.Since(start)
 	if got := maxInflight.Load(); got > metricsPollParallelism || got < 2 {
 		t.Fatalf("max in flight = %d, want 2..%d", got, metricsPollParallelism)
-	}
-	// Sequentially this is 48*40ms ≈ 1.9s.
-	if elapsed > 1200*time.Millisecond {
-		t.Fatalf("cycle took %s", elapsed)
 	}
 	if entries, err := app.MetricsDB.ListMetricSnapshots("", 0); err != nil || len(entries) != 48 {
 		t.Fatalf("stored %d snapshots (%v), want 48", len(entries), err)

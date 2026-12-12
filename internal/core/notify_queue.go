@@ -86,8 +86,11 @@ func (d *notifyDispatcher) run(idle chan struct{}) {
 
 func (d *notifyDispatcher) deliverSafely(job notifyJob) {
 	defer func() {
-		// A panic in best-effort delivery must never take the process down.
-		_ = recover()
+		// A panic in best-effort delivery must never take the process down,
+		// but it is reported rather than swallowed.
+		if r := recover(); r != nil {
+			fmt.Fprintf(notifyLog, "fleet: delivering the %q notification failed: %v\n", job.event, r)
+		}
 	}()
 	d.deliver(job)
 }
@@ -126,11 +129,26 @@ func (a *App) notificationQueue() *notifyDispatcher {
 		configDir := a.ConfigDir
 		a.notifications = newNotifyDispatcher(func(job notifyJob) {
 			// The store is loaded at delivery time so it reflects the latest
-			// configured targets; delivery errors are best-effort, as before.
-			_ = NewNotifyStore(configDir).fireAt(job.event, job.message, job.at)
+			// configured targets. Temporary failures are retried; a target that
+			// still cannot be reached is reported on stderr and in the audit
+			// log, so a revoked or blocked webhook does not drop every
+			// notification without a trace.
+			_ = NewNotifyStore(configDir).fireAt(job.event, job.message, job.at, a.reportNotifyFailure)
 		})
 	}
 	return a.notifications
+}
+
+// reportNotifyFailure records a notification that could not be delivered:
+// a line on the notification log and an audit entry. Neither names the
+// target's secret URL path.
+func (a *App) reportNotifyFailure(event string, target NotifyTarget, err error) {
+	logNotifyFailure(event, target, err)
+	desc := "notify targets"
+	if target.URL != "" {
+		desc = describeNotifyTarget(target)
+	}
+	_ = a.Audit("notify.failed", desc, fmt.Sprintf("event=%s error=%q", event, err.Error()))
 }
 
 // FlushNotifications waits (up to timeout) for queued notifications to be

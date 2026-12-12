@@ -5,8 +5,10 @@ package logs
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -134,6 +136,9 @@ func TestAuditVerifyDetectsTampering(t *testing.T) {
 // hash chain (entries with no prev_hash/hash fields) still parses, Verify treats
 // the wholly-legacy log as intact, and the chain begins cleanly at the next
 // Append — linking to the (empty) last legacy hash and verifying from there.
+// A wholly-legacy log passes only while nothing anchors it: once the chain has
+// begun, the head record makes a log with every hash stripped fail (FND-0735;
+// see TestAuditVerifyDetectsLogShortenedOrRehashed).
 func TestAuditBackwardCompatLegacyLog(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "_audit.log")
@@ -173,7 +178,8 @@ func TestAuditBackwardCompatLegacyLog(t *testing.T) {
 		t.Fatalf("legacy entries should parse with empty Hash; got %+v", entries)
 	}
 
-	// A wholly-legacy log verifies as intact (tolerated prefix).
+	// A wholly-legacy log with no head record verifies as intact (tolerated
+	// prefix): it predates the chain, so there is nothing to check it against.
 	if ok, idx, err := log.Verify(); err != nil || !ok || idx != -1 {
 		t.Fatalf("legacy-only Verify = (ok=%v, idx=%d, err=%v), want (true, -1, nil)", ok, idx, err)
 	}
@@ -217,4 +223,131 @@ func contains(s, sub string) bool {
 		}
 	}
 	return false
+}
+
+// rewriteAudit replaces the log at path with entries, one JSON line each,
+// leaving its head record alone (as an edit by anything other than fleet would).
+func rewriteAudit(t *testing.T, path string, entries []AuditEntry) {
+	t.Helper()
+	var b strings.Builder
+	for _, e := range entries {
+		line, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.Write(line)
+		b.WriteByte('\n')
+	}
+	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// rechain recomputes every hash of entries, as anyone can: the chain uses no
+// key.
+func rechain(entries []AuditEntry) []AuditEntry {
+	out := append([]AuditEntry(nil), entries...)
+	prev := ""
+	for i := range out {
+		out[i].PrevHash = prev
+		out[i].Hash = entryDigest(out[i])
+		prev = out[i].Hash
+	}
+	return out
+}
+
+// TestAuditVerifyDetectsLogShortenedOrRehashed: the chain alone could not show
+// entries cut from the end, the first entry removed with the chain
+// recomputed, every hash stripped, or an edit with the chain recomputed — all
+// passed Verify (FND-0565, FND-0735). The head record kept next to the log
+// shows each of them.
+func TestAuditVerifyDetectsLogShortenedOrRehashed(t *testing.T) {
+	seed := func(t *testing.T) (*AuditLog, string, []AuditEntry) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "_audit.log")
+		log := NewAuditLog(path)
+		for i := 0; i < 5; i++ {
+			if err := log.Append(AuditEntry{Action: fmt.Sprintf("a%d", i), Operator: "op"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		good, err := log.ReadAll()
+		if err != nil || len(good) != 5 {
+			t.Fatalf("ReadAll = %d, %v", len(good), err)
+		}
+		if ok, idx, err := log.Verify(); err != nil || !ok || idx != -1 {
+			t.Fatalf("seeded log: Verify = %v, %d, %v", ok, idx, err)
+		}
+		return log, path, good
+	}
+	stripped := func(entries []AuditEntry) []AuditEntry {
+		out := append([]AuditEntry(nil), entries...)
+		for i := range out {
+			out[i].Hash, out[i].PrevHash = "", ""
+		}
+		return out
+	}
+	edited := func(entries []AuditEntry) []AuditEntry {
+		out := append([]AuditEntry(nil), entries...)
+		out[2].Details = "secretly-changed"
+		return rechain(out)
+	}
+	cases := []struct {
+		name    string
+		tamper  func([]AuditEntry) []AuditEntry
+		wantIdx int
+	}{
+		{"truncated-last-two", func(e []AuditEntry) []AuditEntry { return e[:3] }, 3},
+		{"truncated-to-empty", func(e []AuditEntry) []AuditEntry { return nil }, 0},
+		{"first-removed-rechained", func(e []AuditEntry) []AuditEntry { return rechain(e[1:]) }, 4},
+		{"every-hash-stripped", stripped, 4},
+		{"edited-rechained", edited, 4},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			log, path, good := seed(t)
+			rewriteAudit(t, path, tc.tamper(good))
+			ok, idx, err := log.Verify()
+			if err != nil {
+				t.Fatalf("Verify: %v", err)
+			}
+			if ok || idx != tc.wantIdx {
+				t.Fatalf("Verify = (ok=%v, idx=%d), want (false, %d)", ok, idx, tc.wantIdx)
+			}
+		})
+	}
+	t.Run("log-deleted", func(t *testing.T) {
+		log, path, _ := seed(t)
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if ok, _, err := log.Verify(); err != nil || ok {
+			t.Fatalf("a deleted log verified: ok=%v err=%v", ok, err)
+		}
+	})
+}
+
+// TestAuditAppendKeepsEvidenceOfTruncation: the next routine append must not
+// re-anchor the head to a truncated log and so hide what happened.
+func TestAuditAppendKeepsEvidenceOfTruncation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "_audit.log")
+	log := NewAuditLog(path)
+	for i := 0; i < 4; i++ {
+		if err := log.Append(AuditEntry{Action: fmt.Sprintf("a%d", i), Operator: "op"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	good, err := log.ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rewriteAudit(t, path, good[:2])
+	for i := 0; i < 3; i++ {
+		if err := NewAuditLog(path).Append(AuditEntry{Action: fmt.Sprintf("after%d", i), Operator: "op"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ok, _, err := log.Verify(); err != nil || ok {
+		t.Fatalf("truncation followed by appends verified intact (ok=%v, err=%v)", ok, err)
+	}
 }

@@ -122,6 +122,41 @@ func (c logCursor) continues(lines []proto.LogLine, src AppendSource) bool {
 	return true
 }
 
+// staleRead reports whether lines are an older read of the log the cursor
+// describes rather than a rotated log: the read ends before the cursor, but
+// every line it shares with the cursor's fingerprints is the same line. That
+// happens when two readers of one service log (a follow and a one-off read)
+// race and the one that read first appends last; caching it again would
+// duplicate lines. A read that shares no fingerprinted line with the cursor
+// cannot be told from a rotation and is still treated as one. The read's own
+// last line may be a shorter, partial copy of a line, so it is not compared.
+func (c logCursor) staleRead(lines []proto.LogLine, src AppendSource) bool {
+	if src.Reset || len(c.Recent) == 0 {
+		return false
+	}
+	if c.FileID != "" && src.FileID != "" && c.FileID != src.FileID {
+		return false
+	}
+	last := lines[len(lines)-1].Number
+	if last >= c.LastRemoteLine {
+		return false
+	}
+	byNumber := make(map[int]string, len(lines))
+	for _, line := range lines[:len(lines)-1] {
+		byNumber[line.Number] = line.Text
+	}
+	overlap := 0
+	for _, fp := range c.Recent {
+		if text, ok := byNumber[fp.Number]; ok {
+			if !fp.matches(text) {
+				return false
+			}
+			overlap++
+		}
+	}
+	return overlap > 0
+}
+
 func (c logCursor) equal(o logCursor) bool {
 	return c.LastRemoteLine == o.LastRemoteLine && c.FileID == o.FileID && slices.Equal(c.Recent, o.Recent)
 }
@@ -179,6 +214,11 @@ func (s *ServiceStore) Append(serverName, serviceName string, lines []proto.LogL
 
 // AppendFrom is Append with what the caller knows about the remote file, which
 // makes rotation detection exact rather than content-based.
+//
+// The read-cursor, append, write-cursor, rotate sequence runs under a
+// cross-process lock on the service's cache, so two fleet processes reading
+// the same service log (a follow and a one-off read) never both append the
+// same lines or interleave their rotations.
 func (s *ServiceStore) AppendFrom(serverName, serviceName string, lines []proto.LogLine, src AppendSource) error {
 	if s == nil || s.rootDir == "" || len(lines) == 0 {
 		return nil
@@ -187,6 +227,13 @@ func (s *ServiceStore) AppendFrom(serverName, serviceName string, lines []proto.
 	if err := os.MkdirAll(filepath.Dir(basePath), 0o750); err != nil {
 		return fmt.Errorf("create aggregated log directory: %w", err)
 	}
+	return withAuditFileLock(s.lockPath(serverName, serviceName), func() error {
+		return s.appendLocked(serverName, serviceName, basePath, lines, src)
+	})
+}
+
+// appendLocked is AppendFrom's body; the caller holds the cache lock.
+func (s *ServiceStore) appendLocked(serverName, serviceName, basePath string, lines []proto.LogLine, src AppendSource) error {
 	if err := s.expireCache(basePath, s.cursorPath(serverName, serviceName)); err != nil {
 		return err
 	}
@@ -194,6 +241,9 @@ func (s *ServiceStore) AppendFrom(serverName, serviceName string, lines []proto.
 	cursor, err := s.readCursor(serverName, serviceName)
 	if err != nil {
 		return err
+	}
+	if cursor.staleRead(lines, src) {
+		return nil // another reader already cached these lines and more
 	}
 
 	// Line numbers alone cannot tell "the same file, grown" from "rotated,
@@ -244,6 +294,22 @@ func (s *ServiceStore) Read(serverName, serviceName, search string, tailLines in
 		return proto.LogReadResult{}, fmt.Errorf("aggregated log store is not configured")
 	}
 	basePath := s.basePath(serverName, serviceName)
+	if _, err := os.Stat(filepath.Dir(basePath)); os.IsNotExist(err) {
+		// Nothing cached for this server yet, and nothing to lock against.
+		return s.readLocked(serverName, serviceName, basePath, search, tailLines)
+	}
+	var res proto.LogReadResult
+	err := withAuditFileLock(s.lockPath(serverName, serviceName), func() error {
+		var err error
+		res, err = s.readLocked(serverName, serviceName, basePath, search, tailLines)
+		return err
+	})
+	return res, err
+}
+
+// readLocked is Read's body. The caller holds the cache lock (expiry may
+// remove files, and an append may rotate them).
+func (s *ServiceStore) readLocked(serverName, serviceName, basePath, search string, tailLines int) (proto.LogReadResult, error) {
 	if err := s.expireCache(basePath, s.cursorPath(serverName, serviceName)); err != nil {
 		return proto.LogReadResult{}, err
 	}
@@ -397,6 +463,18 @@ func (s *ServiceStore) cursorPath(serverName, serviceName string) string {
 	return filepath.Join(s.rootDir, sanitizeSegment(serverName), sanitizeSegment(serviceName)+".cursor.json")
 }
 
+// lockPath is the sidecar locked while a service's cache changes. It must not
+// start with "<service>.log.": pruneBackups removes old files with that prefix,
+// and unlinking a held lock file would let another process lock a new one.
+func (s *ServiceStore) lockPath(serverName, serviceName string) string {
+	return filepath.Join(s.rootDir, sanitizeSegment(serverName), sanitizeSegment(serviceName)+".lock")
+}
+
+// readCursor returns the cursor of a service's cache. A missing cursor is the
+// zero cursor. So is one that does not decode (left by a crash or a full disk
+// by an older fleet that rewrote it in place): failing would make every read
+// of the service's logs fail until the cache expired, while starting over at
+// worst caches a few lines twice.
 func (s *ServiceStore) readCursor(serverName, serviceName string) (logCursor, error) {
 	path := s.cursorPath(serverName, serviceName)
 	data, err := os.ReadFile(path) // #nosec G304 -- path is derived from the controller log root and validated server/service components
@@ -408,18 +486,33 @@ func (s *ServiceStore) readCursor(serverName, serviceName string) (logCursor, er
 	}
 	var cursor logCursor
 	if err := json.Unmarshal(data, &cursor); err != nil {
-		return logCursor{}, fmt.Errorf("decode log cursor: %w", err)
+		return logCursor{}, nil
 	}
 	return cursor, nil
 }
 
+// writeCursor replaces the cursor in one step (temp file and rename), so a
+// crash or a full disk leaves either the old cursor or the new one.
 func (s *ServiceStore) writeCursor(serverName, serviceName string, cursor logCursor) error {
 	path := s.cursorPath(serverName, serviceName)
 	data, err := json.Marshal(cursor)
 	if err != nil {
 		return fmt.Errorf("marshal log cursor: %w", err)
 	}
-	if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
+	if err != nil {
+		return fmt.Errorf("write log cursor: %w", err)
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath) // no-op after a successful rename
+	if _, err := tmp.Write(append(data, '\n')); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write log cursor: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("write log cursor: %w", err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
 		return fmt.Errorf("write log cursor: %w", err)
 	}
 	return nil

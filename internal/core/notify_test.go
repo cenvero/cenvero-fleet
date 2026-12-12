@@ -4,12 +4,17 @@
 package core
 
 import (
+	"bytes"
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // TestIsBlockedSSRFIP covers the address-classification policy: 169.254.169.254
@@ -160,6 +165,170 @@ func TestNotifyStoreReAddUpdatesAllowInternal(t *testing.T) {
 		}
 		if len(got) != 1 || got[0].AllowInternal != allow {
 			t.Fatalf("after add with allow-internal=%v: %+v", allow, got)
+		}
+	}
+}
+
+// TestSendEscapesSlackControlSequences: the message went into Slack's mrkdwn
+// text unescaped, so an agent's error text could ping @channel or post a
+// disguised link (FND-0476).
+func TestSendEscapesSlackControlSequences(t *testing.T) {
+	var got map[string]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&got)
+	}))
+	defer srv.Close()
+	store := NewNotifyStore(t.TempDir())
+	msg := "web-01 is offline: metrics collection failed (agent: <!channel> & <https://evil.example|click here>)"
+	if err := store.Send(NotifyTarget{Kind: NotifyKindSlack, URL: srv.URL, AllowInternal: true}, NotifyEventOffline, msg); err != nil {
+		t.Fatal(err)
+	}
+	want := "web-01 is offline: metrics collection failed (agent: &lt;!channel&gt; &amp; &lt;https://evil.example|click here&gt;)"
+	if got["text"] != want {
+		t.Fatalf("slack text = %q, want %q", got["text"], want)
+	}
+	// Generic webhooks get the message as it is: JSON consumers do not
+	// interpret it.
+	if err := store.Send(NotifyTarget{Kind: NotifyKindWebhook, URL: srv.URL, AllowInternal: true}, NotifyEventOffline, msg); err != nil {
+		t.Fatal(err)
+	}
+	if got["message"] != msg {
+		t.Fatalf("webhook message = %q", got["message"])
+	}
+}
+
+// TestSendThroughProxy: with HTTP(S)_PROXY set, every delivery was dialled to
+// the webhook's IP on the proxy's port, so it never arrived (FND-0473). The
+// request now goes to the proxy, and the SSRF policy still refuses blocked
+// literal addresses.
+func TestSendThroughProxy(t *testing.T) {
+	var proxied atomic.Int32
+	var gotURL atomic.Value
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxied.Add(1)
+		gotURL.Store(r.URL.String())
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer proxy.Close()
+	proxyURL, err := url.Parse(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewNotifyStore(t.TempDir())
+	store.client = &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
+
+	target := NotifyTarget{Kind: NotifyKindWebhook, URL: "http://203.0.113.10:8443/hooks/secret-token"}
+	if err := store.Send(target, NotifyEventOffline, "via proxy"); err != nil {
+		t.Fatalf("Send through a proxy: %v", err)
+	}
+	if proxied.Load() != 1 || gotURL.Load() != target.URL {
+		t.Fatalf("proxy saw %d requests, last for %v", proxied.Load(), gotURL.Load())
+	}
+
+	for _, blocked := range []NotifyTarget{
+		{Kind: NotifyKindWebhook, URL: "http://169.254.169.254/latest/meta-data/", AllowInternal: true},
+		{Kind: NotifyKindWebhook, URL: "http://127.0.0.1:9/hook"},
+		{Kind: NotifyKindWebhook, URL: "http://10.1.2.3/hook"},
+		{Kind: NotifyKindWebhook, URL: "http://localhost:9/hook"},
+		{Kind: NotifyKindWebhook, URL: "http://metadata.google.internal/computeMetadata/v1/", AllowInternal: true},
+	} {
+		if err := store.Send(blocked, NotifyEventOffline, "x"); err == nil {
+			t.Fatalf("Send to %s through a proxy was not refused", blocked.URL)
+		}
+	}
+	if proxied.Load() != 1 {
+		t.Fatalf("a refused target reached the proxy (%d requests)", proxied.Load())
+	}
+}
+
+// TestSendThroughProxyChecksRedirects: through a proxy nothing pins the dial,
+// so a target redirecting to the metadata endpoint must not be followed.
+func TestSendThroughProxyChecksRedirects(t *testing.T) {
+	var proxied atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxied.Add(1)
+		http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/iam/", http.StatusTemporaryRedirect)
+	}))
+	defer proxy.Close()
+	proxyURL, err := url.Parse(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewNotifyStore(t.TempDir())
+	store.client = &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
+	err = store.Send(NotifyTarget{Kind: NotifyKindWebhook, URL: "http://203.0.113.10/hook"}, NotifyEventOffline, "x")
+	if err == nil || !strings.Contains(err.Error(), "metadata") {
+		t.Fatalf("redirect to the metadata endpoint: err = %v", err)
+	}
+	if proxied.Load() != 1 {
+		t.Fatalf("the proxy saw %d requests, want 1 (the redirect not followed)", proxied.Load())
+	}
+}
+
+// TestQueuedNotificationFailuresAreRetriedAndReported: a queued notification
+// that failed was dropped with no log, audit entry or retry (FND-0479).
+func TestQueuedNotificationFailuresAreRetriedAndReported(t *testing.T) {
+	var logBuf bytes.Buffer
+	var logMu sync.Mutex
+	origLog, origDelays := notifyLog, notifyRetryDelays
+	notifyLog = writerFunc(func(p []byte) (int, error) { logMu.Lock(); defer logMu.Unlock(); return logBuf.Write(p) })
+	notifyRetryDelays = []time.Duration{time.Millisecond, time.Millisecond}
+	defer func() { notifyLog, notifyRetryDelays = origLog, origDelays }()
+
+	var flakyHits, goneHits atomic.Int32
+	flaky := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if flakyHits.Add(1) < 3 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer flaky.Close()
+	gone := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		goneHits.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer gone.Close()
+
+	app := newFanoutTestApp(t, 0)
+	store := NewNotifyStore(app.ConfigDir)
+	for _, u := range []string{flaky.URL + "/services/T000/B000/flaky-secret", gone.URL + "/services/T000/B000/revoked-secret"} {
+		if err := store.Add(NotifyTarget{Kind: NotifyKindSlack, URL: u, Events: []string{NotifyEventOffline}, AllowInternal: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app.fireNotify(NotifyEventOffline, "web-01 is offline")
+	if !app.FlushNotifications(5 * time.Second) {
+		t.Fatal("flush timed out")
+	}
+	if flakyHits.Load() != 3 {
+		t.Fatalf("a 503 target was tried %d times, want 3 (retried until it answered)", flakyHits.Load())
+	}
+	if goneHits.Load() != 1 {
+		t.Fatalf("a 404 target was tried %d times, want 1 (not retried)", goneHits.Load())
+	}
+	logMu.Lock()
+	logged := logBuf.String()
+	logMu.Unlock()
+	if !strings.Contains(logged, `could not deliver the "offline" notification`) || !strings.Contains(logged, "404") {
+		t.Fatalf("failure not logged: %q", logged)
+	}
+	entries, err := app.AuditLog.ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var failed []string
+	for _, e := range entries {
+		if e.Action == "notify.failed" {
+			failed = append(failed, e.Target+" "+e.Details)
+		}
+	}
+	if len(failed) != 1 || !strings.Contains(failed[0], "event=offline") {
+		t.Fatalf("notify.failed audit entries = %q", failed)
+	}
+	for _, text := range append(failed, logged) {
+		if strings.Contains(text, "secret") || strings.Contains(text, "T000") {
+			t.Fatalf("the webhook's secret path leaked: %q", text)
 		}
 	}
 }

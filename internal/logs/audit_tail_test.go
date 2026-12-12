@@ -139,15 +139,79 @@ func TestAuditAppendAfterLegacyLastEntry(t *testing.T) {
 	}
 }
 
-// TestAuditAppendRejectsTornLastLine: a torn (undecodable) last line still makes
-// Append fail without touching the file, as the full-file reader did.
-func TestAuditAppendRejectsTornLastLine(t *testing.T) {
+// TestAuditAppendRepairsTornLastLine: a torn (undecodable, unterminated) last
+// line — a write that failed on a full disk or was interrupted — used to make
+// every later Append fail for good (FND-0566, FND-0736). Append now keeps a
+// copy of the fragment in "<log>.torn", cuts it off and carries on; the
+// readers skip it until then.
+func TestAuditAppendRepairsTornLastLine(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "_audit.log")
-	content := legacyLine(t, "ok") + "\n" + `{"timestamp":"2026-01-02T03:0`
+	log := NewAuditLog(path)
+	if err := log.Append(AuditEntry{Action: "ok", Operator: "op"}); err != nil {
+		t.Fatal(err)
+	}
+	good, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	torn := `{"timestamp":"2026-01-02T03:0`
+	writeRawAudit(t, path, string(good)+torn)
+
+	// Until the next append, the readers leave the torn line out.
+	fresh := NewAuditLog(path)
+	if entries, err := fresh.ReadAll(); err != nil || len(entries) != 1 {
+		t.Fatalf("ReadAll over a torn last line = %d entries, %v", len(entries), err)
+	}
+	if entries, err := fresh.Tail(5); err != nil || len(entries) != 1 || entries[0].Action != "ok" {
+		t.Fatalf("Tail over a torn last line = %+v, %v", entries, err)
+	}
+
+	for i := 0; i < 2; i++ {
+		if err := fresh.Append(AuditEntry{Action: fmt.Sprintf("after%d", i), Operator: "op"}); err != nil {
+			t.Fatalf("Append over a torn last line: %v", err)
+		}
+	}
+	entries, err := fresh.ReadAll()
+	if err != nil || len(entries) != 3 || entries[1].Action != "after0" || entries[2].Action != "after1" {
+		t.Fatalf("after repair ReadAll = %+v, %v", entries, err)
+	}
+	if ok, idx, err := fresh.Verify(); err != nil || !ok {
+		t.Fatalf("Verify after repair = %v, %d, %v", ok, idx, err)
+	}
+	kept, err := os.ReadFile(path + ".torn")
+	if err != nil || !strings.Contains(string(kept), torn) {
+		t.Fatalf("torn fragment not kept: %q, %v", kept, err)
+	}
+}
+
+// TestAuditAppendRepairsBlankLastLines: a blank last line (a hand edit) used
+// to make every later Append fail too.
+func TestAuditAppendRepairsBlankLastLines(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "_audit.log")
+	writeRawAudit(t, path, legacyLine(t, "ok")+"\n\n \r\n")
+	log := NewAuditLog(path)
+	if err := log.Append(AuditEntry{Action: "x", Operator: "op"}); err != nil {
+		t.Fatalf("Append over blank last lines: %v", err)
+	}
+	entries, err := log.ReadAll()
+	if err != nil || len(entries) != 2 || entries[1].Action != "x" {
+		t.Fatalf("ReadAll = %+v, %v", entries, err)
+	}
+	if _, err := os.Stat(path + ".torn"); !os.IsNotExist(err) {
+		t.Fatalf("blank lines need no copy: %v", err)
+	}
+}
+
+// TestAuditAppendRejectsCompleteUndecodableLastLine: a newline-terminated last
+// line that does not decode was not left by a torn write; cutting it off could
+// discard an entry, so Append still refuses and leaves the file alone.
+func TestAuditAppendRejectsCompleteUndecodableLastLine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "_audit.log")
+	content := legacyLine(t, "ok") + "\n" + `{"timestamp":"2026-01-02T03:0` + "\n"
 	writeRawAudit(t, path, content)
 	log := NewAuditLog(path)
 	if err := log.Append(AuditEntry{Action: "x", Operator: "op"}); err == nil || !strings.Contains(err.Error(), "decode audit entry") {
-		t.Fatalf("Append over a torn last line: err = %v, want decode error", err)
+		t.Fatalf("Append over a complete undecodable last line: err = %v, want decode error", err)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {

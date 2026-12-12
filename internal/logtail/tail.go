@@ -4,36 +4,34 @@
 // Package logtail reads the end of line-oriented log files without scanning
 // them from the start, and reads forward from a remembered position.
 //
-// It reproduces bufio.Scanner/bufio.ScanLines line semantics exactly — lines
-// split on '\n', one trailing '\r' dropped, a final unterminated line is still
-// a line, and a line of MaxLineBytes or more is an error — so callers that used
-// to scan the whole file get the same lines and the same absolute (1-based)
-// line numbers. Line numbers are kept exact by counting the newlines in the
-// skipped prefix with bytes.Count over large reads, which allocates nothing and
-// is an order of magnitude cheaper than tokenizing every line.
+// It reproduces bufio.Scanner/bufio.ScanLines line semantics — lines split on
+// '\n', one trailing '\r' dropped, a final unterminated line is still a line —
+// so callers that used to scan the whole file get the same lines and the same
+// absolute (1-based) line numbers. Line numbers are kept exact by counting the
+// newlines in the skipped prefix with bytes.Count over large reads, which
+// allocates nothing and is an order of magnitude cheaper than tokenizing every
+// line.
 //
-// One deliberate difference: only the part of the file that is actually
-// walked (the returned lines and whatever had to be examined to find them) is
-// checked against MaxLineBytes; an over-long line far before the tail no
-// longer makes the whole read fail.
+// One deliberate difference: a line of MaxLineBytes or more, which made the
+// scanner (and so the whole read) fail, reads as a placeholder that gives its
+// length (see longLineText). It still counts as one line, is matched by a
+// search like any other line, and is skipped without being held in memory, so
+// one over-long line can no longer stop a tail or a follow.
 package logtail
 
 import (
-	"bufio"
 	"bytes"
+	"fmt"
 	"io"
 	"slices"
 	"sync"
 )
 
-// MaxLineBytes is the longest line, excluding its '\n', that can be read. It
-// matches the 1 MiB bufio.Scanner buffer the log readers always used: a line
-// of MaxLineBytes bytes or more fails with ErrLineTooLong.
+// MaxLineBytes bounds the lines that are returned as they are. It matches the
+// 1 MiB bufio.Scanner buffer the log readers always used: a line of
+// MaxLineBytes bytes or more (excluding its '\n', including a trailing '\r')
+// is returned as longLineText(length) instead.
 const MaxLineBytes = 1024 * 1024
-
-// ErrLineTooLong is bufio.ErrTooLong so callers keep surfacing the same
-// "bufio.Scanner: token too long" message as before.
-var ErrLineTooLong = bufio.ErrTooLong
 
 // chunkSize is the unit of IO. Big enough that a tail of a few hundred lines
 // is usually one read, small enough to stay cache-resident while it is
@@ -113,13 +111,22 @@ type ForwardResult struct {
 type span struct {
 	start, end int // text bytes: region[start:end]
 	idx        int // 0-based line index within the region
+	long       int // >0: the line is this long and reads as longLineText
+}
+
+// text returns the line s locates in region.
+func (s span) text(region []byte) string {
+	if s.long > 0 {
+		return longLineText(int64(s.long))
+	}
+	return string(region[s.start:s.end])
 }
 
 // matchRegion appends to spans the lines of region matched by m (all lines
 // when m is nil) and returns the number of lines in region. region must hold
 // whole lines: each ends in '\n', except that the final one may be
 // unterminated when region runs to the end of the file.
-func matchRegion(region []byte, m *Matcher, lower *[]byte, spans []span) ([]span, int, error) {
+func matchRegion(region []byte, m *Matcher, lower *[]byte, spans []span) ([]span, int) {
 	lines := bytes.Count(region, newline)
 	if len(region) > 0 && region[len(region)-1] != '\n' {
 		lines++
@@ -128,7 +135,7 @@ func matchRegion(region []byte, m *Matcher, lower *[]byte, spans []span) ([]span
 	// it can be searched as one block instead of line by line.
 	if m != nil && len(region) < MaxLineBytes {
 		if m.never {
-			return spans, lines, nil
+			return spans, lines
 		}
 		hay := region
 		ok := true
@@ -137,7 +144,7 @@ func matchRegion(region []byte, m *Matcher, lower *[]byte, spans []span) ([]span
 			hay = *lower
 		}
 		if ok {
-			return matchBlock(region, hay, m.needle, spans), lines, nil
+			return matchBlock(region, hay, m.needle, spans), lines
 		}
 	}
 	idx := 0
@@ -148,7 +155,11 @@ func matchRegion(region []byte, m *Matcher, lower *[]byte, spans []span) ([]span
 			next = le + 1
 		}
 		if le-off >= MaxLineBytes {
-			return spans, 0, ErrLineTooLong
+			if m.Match([]byte(longLineText(int64(le - off)))) {
+				spans = append(spans, span{start: off, end: le, idx: idx, long: le - off})
+			}
+			off = next
+			continue
 		}
 		end := le
 		if end > off && region[end-1] == '\r' {
@@ -159,7 +170,7 @@ func matchRegion(region []byte, m *Matcher, lower *[]byte, spans []span) ([]span
 		}
 		off = next
 	}
-	return spans, lines, nil
+	return spans, lines
 }
 
 // matchBlock finds needle in hay (region itself, or its ASCII-lowered copy
@@ -279,6 +290,12 @@ func tail(r io.ReaderAt, size int64, n int, m *Matcher, knownLines int) (TailRes
 		kept       []keptLine
 		spans      = sc.spans
 		lower      = sc.lower
+		// skipping: the line ending at boundary is MaxLineBytes or longer. Its
+		// bytes are no longer kept; skipLen counts them (without its '\n') and
+		// skipTerminated says whether it had one.
+		skipping       bool
+		skipLen        int64
+		skipTerminated bool
 	)
 	defer func() { putScratch(sc, lower, spans) }()
 	for boundary > 0 && matched <= n {
@@ -288,22 +305,59 @@ func tail(r io.ReaderAt, size int64, n int, m *Matcher, knownLines int) (TailRes
 				raw--
 			}
 			if raw >= MaxLineBytes {
-				return TailResult{}, ErrLineTooLong
+				// Too long to return: walk back to its start without keeping it.
+				skipping, skipLen, skipTerminated = true, int64(raw), raw < carry
+				carry = 0
 			}
 		}
-		if room := len(buf) - carry; room == 0 || room < len(buf)/2 {
-			// A very long line has taken over the buffer.
-			grown := make([]byte, 2*len(buf))
-			copy(grown[len(grown)-carry:], buf[len(buf)-carry:])
-			buf = grown
+		var data []byte // file[pos, boundary) once read
+		if skipping {
+			toRead := min(int64(len(buf)), int64(chunkSize), pos)
+			chunk := buf[len(buf)-int(toRead):]
+			if err := readFull(r, chunk, pos-toRead); err != nil {
+				return TailResult{}, err
+			}
+			pos -= toRead
+			j := bytes.LastIndexByte(chunk, '\n')
+			if j < 0 && pos > 0 {
+				skipLen += toRead
+				continue
+			}
+			// The long line starts just after j (or at the start of the file).
+			skipLen += toRead - int64(j+1)
+			lineStart := pos + int64(j+1)
+			if endOffset < 0 {
+				// It is the file's last line.
+				endOffset = size
+				if !skipTerminated {
+					endOffset = lineStart
+				}
+			}
+			if text := longLineText(skipLen); m.Match([]byte(text)) {
+				if len(kept) < n {
+					kept = append(kept, keptLine{text: text, fromEnd: linesAfter + 1})
+				}
+				matched++
+			}
+			linesAfter++
+			skipping = false
+			boundary = lineStart
+			data = chunk[:j+1]
+		} else {
+			if room := len(buf) - carry; room == 0 || room < len(buf)/2 {
+				// A long line has taken over the buffer.
+				grown := make([]byte, 2*len(buf))
+				copy(grown[len(grown)-carry:], buf[len(buf)-carry:])
+				buf = grown
+			}
+			toRead := min(int64(len(buf)-carry), int64(chunkSize), pos)
+			dataStart := len(buf) - carry - int(toRead)
+			if err := readFull(r, buf[dataStart:len(buf)-carry], pos-toRead); err != nil {
+				return TailResult{}, err
+			}
+			pos -= toRead
+			data = buf[dataStart:]
 		}
-		toRead := min(int64(len(buf)-carry), int64(chunkSize), pos)
-		dataStart := len(buf) - carry - int(toRead)
-		if err := readFull(r, buf[dataStart:len(buf)-carry], pos-toRead); err != nil {
-			return TailResult{}, err
-		}
-		pos -= toRead
-		data := buf[dataStart:] // file[pos, boundary)
 		regionOff := 0
 		if pos > 0 {
 			// The bytes up to the first '\n' belong to a line that starts
@@ -316,11 +370,7 @@ func tail(r io.ReaderAt, size int64, n int, m *Matcher, knownLines int) (TailRes
 		}
 		if region := data[regionOff:]; len(region) > 0 {
 			var lines int
-			var err error
-			spans, lines, err = matchRegion(region, m, &lower, spans[:0])
-			if err != nil {
-				return TailResult{}, err
-			}
+			spans, lines = matchRegion(region, m, &lower, spans[:0])
 			if endOffset < 0 {
 				// The first region processed holds the file's last line.
 				endOffset = size
@@ -330,7 +380,7 @@ func tail(r io.ReaderAt, size int64, n int, m *Matcher, knownLines int) (TailRes
 			}
 			for k := len(spans) - 1; k >= 0 && len(kept) < n; k-- {
 				s := spans[k]
-				kept = append(kept, keptLine{text: string(region[s.start:s.end]), fromEnd: linesAfter + lines - s.idx})
+				kept = append(kept, keptLine{text: s.text(region), fromEnd: linesAfter + lines - s.idx})
 			}
 			matched += len(spans)
 			linesAfter += lines
@@ -370,7 +420,11 @@ func tail(r io.ReaderAt, size int64, n int, m *Matcher, knownLines int) (TailRes
 // from and the first size bytes of r. from must be a line boundary (Offset 0
 // or just past a '\n', with Lines the newline count before it). Next advances
 // only over complete lines: an unterminated last line is returned (when it
-// matches) but not consumed, so it is read again, complete, next time.
+// matches) but not consumed, so it is read again, complete, next time. A line
+// of MaxLineBytes or more is streamed past without being kept (it reads as
+// longLineText), so its length bounds neither memory nor progress; the bytes
+// of such a line are scanned in one call whatever lim.MaxScan says, because
+// Next can only stop at a line boundary.
 func Forward(r io.ReaderAt, from Position, size int64, m *Matcher, lim ForwardLimits) (ForwardResult, error) {
 	res := ForwardResult{Next: from}
 	if from.Offset >= size {
@@ -384,12 +438,46 @@ func Forward(r io.ReaderAt, from Position, size int64, m *Matcher, lim ForwardLi
 		returned int
 		spans    = sc.spans
 		lower    = sc.lower
+		skipping bool  // the line at res.Next is MaxLineBytes or longer
+		skipLen  int64 // its bytes seen so far
+		rescan   bool  // buf[:carry] holds unexamined bytes read past a skipped line
 	)
 	defer func() { putScratch(sc, lower, spans) }()
 	full := func() bool {
 		return (lim.MaxLines > 0 && len(res.Lines) >= lim.MaxLines) || (lim.MaxBytes > 0 && returned >= lim.MaxBytes)
 	}
-	for off < size {
+	for off < size || rescan {
+		rescan = false
+		if skipping {
+			k := min(int64(chunkSize), int64(len(buf)), size-off)
+			if err := readFull(r, buf[:k], off); err != nil {
+				return ForwardResult{}, err
+			}
+			off += k
+			nl := bytes.IndexByte(buf[:k], '\n')
+			if nl < 0 {
+				skipLen += k
+				continue
+			}
+			skipLen += int64(nl)
+			if text := longLineText(skipLen); m.Match([]byte(text)) {
+				if full() {
+					res.More = true
+					return res, nil
+				}
+				res.Lines = append(res.Lines, Line{Number: res.Next.Lines + 1, Text: text})
+				returned += len(text)
+			}
+			res.Next = Position{Offset: res.Next.Offset + skipLen + 1, Lines: res.Next.Lines + 1}
+			skipping = false
+			carry = copy(buf, buf[nl+1:k])
+			rescan = carry > 0
+			if lim.MaxScan > 0 && res.Next.Offset-from.Offset >= lim.MaxScan && res.Next.Offset < size {
+				res.More = true
+				return res, nil
+			}
+			continue
+		}
 		if carry == len(buf) {
 			buf = slices.Grow(buf[:carry], carry)[:2*carry]
 		}
@@ -403,25 +491,23 @@ func Forward(r io.ReaderAt, from Position, size int64, m *Matcher, lim ForwardLi
 		if last < 0 {
 			carry = len(data)
 			if carry >= MaxLineBytes {
-				return ForwardResult{}, ErrLineTooLong
+				// Too long to return: stream past it without keeping it.
+				skipping, skipLen, carry = true, int64(carry), 0
 			}
 			continue
 		}
 		region := data[:last+1]
 		var lines int
-		var err error
-		spans, lines, err = matchRegion(region, m, &lower, spans[:0])
-		if err != nil {
-			return ForwardResult{}, err
-		}
+		spans, lines = matchRegion(region, m, &lower, spans[:0])
 		for _, s := range spans {
 			if full() {
 				res.Next = Position{Offset: res.Next.Offset + int64(s.start), Lines: res.Next.Lines + s.idx}
 				res.More = true
 				return res, nil
 			}
-			res.Lines = append(res.Lines, Line{Number: res.Next.Lines + s.idx + 1, Text: string(region[s.start:s.end])})
-			returned += s.end - s.start
+			text := s.text(region)
+			res.Lines = append(res.Lines, Line{Number: res.Next.Lines + s.idx + 1, Text: text})
+			returned += len(text)
 		}
 		res.Next = Position{Offset: res.Next.Offset + int64(len(region)), Lines: res.Next.Lines + lines}
 		carry = copy(buf, data[last+1:])
@@ -430,15 +516,20 @@ func Forward(r io.ReaderAt, from Position, size int64, m *Matcher, lim ForwardLi
 			return res, nil
 		}
 	}
-	if carry > 0 {
-		// An unterminated last line: report it, but leave Next before it.
-		if carry >= MaxLineBytes {
-			return ForwardResult{}, ErrLineTooLong
-		}
-		line := buf[:carry]
+	// An unterminated last line: report it, but leave Next before it.
+	var line []byte
+	switch {
+	case skipping:
+		line = []byte(longLineText(skipLen))
+	case carry >= MaxLineBytes:
+		line = []byte(longLineText(int64(carry)))
+	case carry > 0:
+		line = buf[:carry]
 		if line[len(line)-1] == '\r' {
 			line = line[:len(line)-1]
 		}
+	}
+	if skipping || carry > 0 {
 		if m.Match(line) {
 			if full() {
 				res.More = true
@@ -448,4 +539,11 @@ func Forward(r io.ReaderAt, from Position, size int64, m *Matcher, lim ForwardLi
 		}
 	}
 	return res, nil
+}
+
+// longLineText is what a line of MaxLineBytes or more reads as: such a line is
+// too long to return, so it is replaced by this placeholder, which gives its
+// length in bytes (excluding the '\n', including a trailing '\r').
+func longLineText(length int64) string {
+	return fmt.Sprintf("[fleet: line of %d bytes not shown; lines of %d bytes or more are skipped]", length, MaxLineBytes)
 }

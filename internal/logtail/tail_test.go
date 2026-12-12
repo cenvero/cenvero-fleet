@@ -11,45 +11,84 @@ import (
 	"io"
 	"math/rand/v2"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"unicode"
 )
 
-// refLine / refTail are the historical implementation (a full forward
-// bufio.Scanner pass with a ring of the last n matches) that Tail must
-// reproduce exactly.
+// refLines / refTail are the historical implementation (a full forward pass
+// with bufio.ScanLines semantics and a ring of the last n matches) that Tail
+// must reproduce exactly. A line of MaxLineBytes or more (counting a trailing
+// '\r') used to fail the whole read; it now reads as longLineText(length).
 type refResult struct {
 	lines     []Line
 	truncated bool
 	total     int
-	err       error
+}
+
+// refLines splits data the way bufio.ScanLines does: on '\n', dropping one
+// trailing '\r', with a final unterminated line still a line and no empty
+// line after a final '\n'. An over-long line becomes its placeholder.
+func refLines(data []byte) []string {
+	if len(data) == 0 {
+		return nil
+	}
+	parts := strings.Split(string(data), "\n")
+	if data[len(data)-1] == '\n' {
+		parts = parts[:len(parts)-1]
+	}
+	for i, p := range parts {
+		if len(p) >= MaxLineBytes {
+			parts[i] = longLineText(int64(len(p)))
+			continue
+		}
+		parts[i] = strings.TrimSuffix(p, "\r")
+	}
+	return parts
 }
 
 func refTail(data []byte, n int, search string) refResult {
-	search = strings.ToLower(strings.TrimSpace(search))
-	scanner := bufio.NewScanner(bytes.NewReader(data))
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	m := NewMatcher(search)
 	var all []Line
-	number := 0
-	for scanner.Scan() {
-		number++
-		line := scanner.Text()
-		if search != "" && !strings.Contains(strings.ToLower(line), search) {
+	lines := refLines(data)
+	for i, line := range lines {
+		if !m.Match([]byte(line)) {
 			continue
 		}
-		all = append(all, Line{Number: number, Text: line})
+		all = append(all, Line{Number: i + 1, Text: line})
 	}
-	if err := scanner.Err(); err != nil {
-		return refResult{err: err}
-	}
-	res := refResult{total: number}
+	res := refResult{total: len(lines)}
 	if len(all) > n {
 		res.truncated = true
 		all = all[len(all)-n:]
 	}
 	res.lines = all
 	return res
+}
+
+// TestRefMatchesScanner keeps the reference honest: below the length limit
+// it is exactly a bufio.Scanner pass with a strings.ToLower search.
+func TestRefMatchesScanner(t *testing.T) {
+	rng := rand.New(rand.NewPCG(7, 8))
+	for iter := 0; iter < 200; iter++ {
+		data := randomLog(rng, rng.IntN(200))
+		search := searches[rng.IntN(len(searches))]
+		want := strings.ToLower(strings.TrimSpace(search))
+		scanner := bufio.NewScanner(bytes.NewReader(data))
+		var lines []Line
+		number := 0
+		for scanner.Scan() {
+			number++
+			if want == "" || strings.Contains(strings.ToLower(scanner.Text()), want) {
+				lines = append(lines, Line{Number: number, Text: scanner.Text()})
+			}
+		}
+		got := refTail(data, 1<<30, search)
+		if scanner.Err() != nil || got.total != number || !equalLines(got.lines, lines) {
+			t.Fatalf("reference disagrees with bufio.Scanner on %q (search %q)", data, search)
+		}
+	}
 }
 
 // withChunkSize runs fn with a tiny IO chunk so chunk boundaries fall inside
@@ -104,17 +143,11 @@ func compareTail(t *testing.T, data []byte, n int, search string) {
 	t.Helper()
 	want := refTail(data, n, search)
 	got, err := Tail(bytes.NewReader(data), int64(len(data)), n, NewMatcher(search))
-	if want.err != nil {
-		if !errors.Is(err, ErrLineTooLong) {
-			t.Fatalf("n=%d search=%q: want error %v, got %v", n, search, want.err, err)
-		}
-		return
-	}
 	if err != nil {
 		t.Fatalf("n=%d search=%q: unexpected error %v", n, search, err)
 	}
 	if got.Truncated != want.truncated || got.TotalLines != want.total || !equalLines(got.Lines, want.lines) {
-		t.Fatalf("n=%d search=%q mismatch\n got: trunc=%v total=%d %v\nwant: trunc=%v total=%d %v\ndata=%q",
+		t.Fatalf("n=%d search=%q mismatch\n got: trunc=%v total=%d %.200v\nwant: trunc=%v total=%d %.200v\ndata=%.200q",
 			n, search, got.Truncated, got.TotalLines, got.Lines, want.truncated, want.total, want.lines, data)
 	}
 	// End is just past the last '\n' and counts the newlines before it.
@@ -173,52 +206,93 @@ func TestTailMatchesScannerOnRandomLogs(t *testing.T) {
 	}
 }
 
+// TestTailLongLines: a line of MaxLineBytes or more used to fail the whole
+// read (FND-0574). It now reads as a placeholder that gives its length, keeps
+// every line number exact, and is matched by a search like any other line.
 func TestTailLongLines(t *testing.T) {
 	long := func(n int) string { return strings.Repeat("L", n) }
 	okLine := long(MaxLineBytes - 1)
 	badLine := long(MaxLineBytes)
 
 	cases := []struct {
-		name    string
-		data    string
-		n       int
-		wantErr bool
+		name string
+		data string
+		n    int
 	}{
-		{"max-1 terminated", "a\n" + okLine + "\nb\n", 5, false},
-		{"max-1 unterminated", "a\n" + okLine, 5, false},
-		{"max-1 with cr", "a\n" + long(MaxLineBytes-2) + "\r\n", 5, false},
-		{"max terminated in window", "a\n" + badLine + "\nb\n", 5, true},
-		{"max unterminated", "a\n" + badLine, 5, true},
-		{"max with cr counts the cr", "a\n" + okLine + "\r\nb\n", 5, true},
-		{"huge in window", "a\n" + long(3*MaxLineBytes) + "\nb\n", 5, true},
+		{"max-1 terminated", "a\n" + okLine + "\nb\n", 5},
+		{"max-1 unterminated", "a\n" + okLine, 5},
+		{"max-1 with cr", "a\n" + long(MaxLineBytes-2) + "\r\n", 5},
+		{"max terminated in window", "a\n" + badLine + "\nb\n", 5},
+		{"max unterminated", "a\n" + badLine, 5},
+		{"max alone", badLine, 5},
+		{"max first line", badLine + "\nb\n", 5},
+		{"max with cr counts the cr", "a\n" + okLine + "\r\nb\n", 5},
+		{"huge in window", "a\n" + long(3*MaxLineBytes) + "\nb\n", 5},
+		{"huge unterminated", "a\n" + long(3*MaxLineBytes+7), 5},
+		{"two long lines", long(MaxLineBytes+3) + "\n" + long(2*MaxLineBytes) + "\r\nend", 5},
+		{"long line, small n", "a\n" + badLine + "\nb\nc\n", 1},
 	}
 	for _, tc := range cases {
 		for _, size := range []int{4096, 256 << 10} {
 			withChunkSize(t, size, func() {
-				_, err := Tail(strings.NewReader(tc.data), int64(len(tc.data)), tc.n, nil)
-				if tc.wantErr != (err != nil) {
-					t.Fatalf("%s (chunk %d): err = %v, wantErr %v", tc.name, size, err, tc.wantErr)
-				}
-				if err != nil && !errors.Is(err, ErrLineTooLong) {
-					t.Fatalf("%s: unexpected error %v", tc.name, err)
-				}
-				if !tc.wantErr {
-					compareTail(t, []byte(tc.data), tc.n, "")
-					compareTail(t, []byte(tc.data), tc.n, "l")
+				for _, search := range []string{"", "l", "line of", "b", "zzz"} {
+					compareTail(t, []byte(tc.data), tc.n, search)
 				}
 			})
 		}
 	}
 
+	data := "a\n" + badLine + "\nb\n"
+	got, err := Tail(strings.NewReader(data), int64(len(data)), 5, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !equalLines(got.Lines, []Line{{1, "a"}, {2, longLineText(MaxLineBytes)}, {3, "b"}}) {
+		t.Fatalf("long line not replaced by its placeholder: %.200v", got.Lines)
+	}
+
 	// An over-long line far before the requested tail is skipped, not fatal,
 	// and the tail still carries exact absolute numbers.
-	data := "first\n" + badLine + "\n" + "x\ny\nz\n"
-	got, err := Tail(strings.NewReader(data), int64(len(data)), 2, nil)
+	data = "first\n" + badLine + "\n" + "x\ny\nz\n"
+	got, err = Tail(strings.NewReader(data), int64(len(data)), 2, nil)
 	if err != nil {
 		t.Fatalf("long line outside the window must not fail the tail: %v", err)
 	}
 	if !equalLines(got.Lines, []Line{{4, "y"}, {5, "z"}}) || !got.Truncated {
 		t.Fatalf("unexpected tail %+v", got)
+	}
+
+	// A search that rarely matches walks back through the long line.
+	data = "needle\n" + long(2*MaxLineBytes) + "\nx\n"
+	got, err = Tail(strings.NewReader(data), int64(len(data)), 5, NewMatcher("needle"))
+	if err != nil || !equalLines(got.Lines, []Line{{1, "needle"}}) {
+		t.Fatalf("search across a long line = %+v, %v", got.Lines, err)
+	}
+}
+
+// TestTailSkipsLongLineWithoutBufferingIt: skipping a long line must not
+// hold it in memory.
+func TestTailSkipsLongLineWithoutBufferingIt(t *testing.T) {
+	data := "a\n" + strings.Repeat("L", 64*MaxLineBytes) + "\nb\n"
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	res, err := Tail(strings.NewReader(data), int64(len(data)), 5, nil)
+	runtime.ReadMemStats(&after)
+	if err != nil || len(res.Lines) != 3 || res.TotalLines != 3 {
+		t.Fatalf("Tail = %+v, %v", res, err)
+	}
+	if grew := after.TotalAlloc - before.TotalAlloc; grew > 16*MaxLineBytes {
+		t.Fatalf("Tail allocated %d bytes to skip a %d-byte line", grew, 64*MaxLineBytes)
+	}
+	before = after
+	fwd, err := Forward(strings.NewReader(data), Position{}, int64(len(data)), nil, ForwardLimits{})
+	runtime.ReadMemStats(&after)
+	if err != nil || len(fwd.Lines) != 3 {
+		t.Fatalf("Forward = %+v, %v", fwd, err)
+	}
+	if grew := after.TotalAlloc - before.TotalAlloc; grew > 16*MaxLineBytes {
+		t.Fatalf("Forward allocated %d bytes to skip a %d-byte line", grew, 64*MaxLineBytes)
 	}
 }
 
@@ -308,15 +382,92 @@ func TestForwardHoldsBackUnterminatedLine(t *testing.T) {
 	}
 }
 
+// TestForwardLongLine: Forward used to fail on a line of MaxLineBytes or
+// more, and its Next stayed before the line, so a follow could never get past
+// it (FND-0574). It now returns the placeholder and moves past the line.
 func TestForwardLongLine(t *testing.T) {
-	data := []byte("ok\n" + strings.Repeat("x", MaxLineBytes) + "\n")
-	if _, err := Forward(bytes.NewReader(data), Position{}, int64(len(data)), nil, ForwardLimits{}); !errors.Is(err, ErrLineTooLong) {
-		t.Fatalf("err = %v, want ErrLineTooLong", err)
+	long := strings.Repeat("x", MaxLineBytes)
+	for _, size := range []int{4096, 256 << 10} {
+		withChunkSize(t, size, func() {
+			data := []byte("ok\n" + long + "\nnext\n")
+			res, err := Forward(bytes.NewReader(data), Position{}, int64(len(data)), nil, ForwardLimits{})
+			if err != nil {
+				t.Fatalf("Forward over a long line: %v", err)
+			}
+			want := []Line{{1, "ok"}, {2, longLineText(MaxLineBytes)}, {3, "next"}}
+			if !equalLines(res.Lines, want) || res.Next != (Position{Offset: int64(len(data)), Lines: 3}) || res.More {
+				t.Fatalf("Forward = %.200v next=%+v more=%v", res.Lines, res.Next, res.More)
+			}
+
+			// A follow that stops at the line's start resumes past it.
+			res, err = Forward(bytes.NewReader(data), Position{Offset: 3, Lines: 1}, int64(len(data)), nil, ForwardLimits{MaxLines: 1})
+			if err != nil || !equalLines(res.Lines, want[1:2]) || res.Next != (Position{Offset: int64(3 + len(long) + 1), Lines: 2}) || !res.More {
+				t.Fatalf("paged Forward = %.200v next=%+v more=%v err=%v", res.Lines, res.Next, res.More, err)
+			}
+
+			// A search that does not match the placeholder still moves past it.
+			res, err = Forward(bytes.NewReader(data), Position{}, int64(len(data)), NewMatcher("next"), ForwardLimits{})
+			if err != nil || !equalLines(res.Lines, want[2:]) || res.Next.Offset != int64(len(data)) {
+				t.Fatalf("filtered Forward = %.200v next=%+v err=%v", res.Lines, res.Next, err)
+			}
+
+			// An unterminated long last line is reported but not consumed; once
+			// it is terminated it is consumed.
+			data = []byte("ok\n" + long + "more")
+			res, err = Forward(bytes.NewReader(data), Position{}, int64(len(data)), nil, ForwardLimits{})
+			if err != nil || !equalLines(res.Lines, []Line{{1, "ok"}, {2, longLineText(int64(len(long) + 4))}}) || res.Next != (Position{Offset: 3, Lines: 1}) {
+				t.Fatalf("unterminated long line: %.200v next=%+v err=%v", res.Lines, res.Next, err)
+			}
+			data = append(data, "\r\nz\n"...)
+			res, err = Forward(bytes.NewReader(data), res.Next, int64(len(data)), nil, ForwardLimits{})
+			if err != nil || !equalLines(res.Lines, []Line{{2, longLineText(int64(len(long) + 5))}, {3, "z"}}) || res.Next.Offset != int64(len(data)) {
+				t.Fatalf("completed long line: %.200v next=%+v err=%v", res.Lines, res.Next, err)
+			}
+		})
 	}
-	data = []byte("ok\n" + strings.Repeat("x", MaxLineBytes-1) + "\n")
+	data := []byte("ok\n" + strings.Repeat("x", MaxLineBytes-1) + "\n")
 	res, err := Forward(bytes.NewReader(data), Position{}, int64(len(data)), NewMatcher("xx"), ForwardLimits{})
 	if err != nil || len(res.Lines) != 1 || res.Lines[0].Number != 2 {
 		t.Fatalf("max-1 line: res=%d lines err=%v", len(res.Lines), err)
+	}
+}
+
+// TestForwardMatchesReferenceWithLongLines pages through logs with long lines
+// at random places, as a follow does.
+func TestForwardMatchesReferenceWithLongLines(t *testing.T) {
+	rng := rand.New(rand.NewPCG(9, 10))
+	for iter := 0; iter < 12; iter++ {
+		var b bytes.Buffer
+		for i := 0; i < 6; i++ {
+			b.Write(randomLog(rng, rng.IntN(5)))
+			if b.Len() > 0 && b.Bytes()[b.Len()-1] != '\n' {
+				b.WriteByte('\n')
+			}
+			if rng.IntN(2) == 0 {
+				b.WriteString(strings.Repeat("y", MaxLineBytes-2+rng.IntN(5)))
+				b.WriteString([]string{"\n", "\r\n", ""}[rng.IntN(3)])
+				if rng.IntN(3) == 0 {
+					b.WriteByte('\n')
+				}
+			}
+		}
+		data := b.Bytes()
+		search := []string{"", "y", "line of", "error"}[rng.IntN(4)]
+		lim := []ForwardLimits{{}, {MaxLines: 1}, {MaxBytes: 10}, {MaxScan: 5}}[rng.IntN(4)]
+		withChunkSize(t, []int{4096, 64 << 10}[rng.IntN(2)], func() {
+			want := refTail(data, 1<<30, search)
+			got, next := forwardAll(t, data, Position{}, NewMatcher(search), lim)
+			if !equalLines(got, want.lines) {
+				t.Fatalf("search=%q lim=%+v\n got %.300v\nwant %.300v", search, lim, got, want.lines)
+			}
+			end := int64(bytes.LastIndexByte(data, '\n') + 1)
+			if next.Offset != end || next.Lines != bytes.Count(data[:end], []byte{'\n'}) {
+				t.Fatalf("next = %+v, want offset %d", next, end)
+			}
+			for _, n := range []int{1, 3, 1000} {
+				compareTail(t, data, n, search)
+			}
+		})
 	}
 }
 

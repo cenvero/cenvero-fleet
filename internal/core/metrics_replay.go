@@ -6,6 +6,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -35,6 +36,45 @@ const (
 // into the controller's database on every reconnect. A var only so tests can
 // lower it.
 var metricsReplayMaxSnapshots = 20_000
+
+// The per-connection cap resets on every reconnect, and every reconnect
+// replays again, so each server also has a replay budget per
+// metricsReplayBudgetWindow, kept in the metrics database across connections
+// and controller restarts. A full agent queue (10,000 snapshots of a few
+// hundred bytes) fits it twice over; a peer that keeps reconnecting to push
+// more is stopped once it is spent, and what it did not get to send stays
+// queued on the agent. Vars only so tests can lower them.
+var (
+	metricsReplayBudgetWindow    = 24 * time.Hour
+	metricsReplayBudgetSnapshots = 40_000
+	metricsReplayBudgetBytes     = int64(32 << 20)
+)
+
+// errMetricsReplayBudget stops a replay whose server has used its budget.
+var errMetricsReplayBudget = errors.New("metrics replay budget for this server is used up; the rest stays queued on the agent")
+
+// metricsReplayBudget is one server's replay use in the current window.
+type metricsReplayBudget struct {
+	WindowStart time.Time `json:"window_start"`
+	Snapshots   int       `json:"snapshots"`
+	Bytes       int64     `json:"bytes"`
+}
+
+func replayBudgetKey(serverName string) string {
+	return "replay_budget." + serverName
+}
+
+// replayBudget returns the server's budget use in the window open at now.
+func (a *App) replayBudget(serverName string, now time.Time) metricsReplayBudget {
+	var b metricsReplayBudget
+	if raw, err := a.MetricsDB.GetState(replayBudgetKey(serverName)); err == nil {
+		_ = json.Unmarshal([]byte(raw), &b)
+	}
+	if b.WindowStart.IsZero() || now.Sub(b.WindowStart) >= metricsReplayBudgetWindow || b.WindowStart.After(now) {
+		b = metricsReplayBudget{WindowStart: now}
+	}
+	return b
+}
 
 // replayQueuedMetrics drains a reverse agent's offline metrics queue: peek a
 // page, persist it, acknowledge it, repeat while the agent reports more. It
@@ -120,6 +160,11 @@ func (h *ReverseHub) replayMetricsPage(serverName string, call func(context.Cont
 		return 0, "", proto.MetricsSnapshot{}, false, fmt.Errorf("agent re-sent acknowledged metrics batch %s", replay.BatchID)
 	}
 
+	// Charge the server's replay budget first: once it is spent, the batch is
+	// neither stored nor acknowledged and stays queued on the agent.
+	if err := h.app.takeReplayBudget(serverName, replay.Snapshots); err != nil {
+		return 0, "", proto.MetricsSnapshot{}, false, err
+	}
 	// Persist before acknowledging: the agent deletes the batch only on the
 	// ack, so a failure here leaves it queued for the next connection.
 	if err := h.app.persistReplayedMetrics(serverName, replay.Snapshots); err != nil {
@@ -180,14 +225,23 @@ func (h *ReverseHub) finishMetricsReplay(serverName string, newest proto.Metrics
 // persistReplayedMetrics stores one replayed batch in a single transaction.
 // Snapshots already stored (a batch re-sent because its acknowledgement was
 // lost) are skipped, and the latest-snapshot state only moves forward.
+//
+// A snapshot is stored under the agent's own timestamp, but never one in the
+// future: retention would never prune it. Such a snapshot is stored as taken
+// now. Past timestamps are kept as they are, so a re-sent batch encodes the
+// same and is still recognised.
 func (a *App) persistReplayedMetrics(serverName string, snapshots []proto.MetricsSnapshot) error {
 	if a.MetricsDB == nil || len(snapshots) == 0 {
 		return nil
 	}
+	now := time.Now().UTC()
 	entries := make([]store.MetricSnapshotEntry, 0, len(snapshots))
 	newest := -1
 	for i, snapshot := range snapshots {
 		snapshot = boundSnapshotText(snapshot)
+		if snapshot.Timestamp.After(now) {
+			snapshot.Timestamp = now
+		}
 		snapshots[i] = snapshot
 		data, err := json.Marshal(snapshot)
 		if err != nil {
@@ -209,4 +263,32 @@ func (a *App) persistReplayedMetrics(serverName string, snapshots []proto.Metric
 	}
 	_, err := a.MetricsDB.AppendMetricSnapshots(serverName, entries, latest)
 	return err
+}
+
+// takeReplayBudget charges a replay page to its server's budget, or refuses
+// it (errMetricsReplayBudget) when the page would exceed what is left. The
+// size charged is the snapshots' encoded size after their text is bounded.
+func (a *App) takeReplayBudget(serverName string, snapshots []proto.MetricsSnapshot) error {
+	if a.MetricsDB == nil {
+		return nil
+	}
+	var size int64
+	for _, snapshot := range snapshots {
+		data, err := json.Marshal(boundSnapshotText(snapshot))
+		if err != nil {
+			return fmt.Errorf("marshal metrics snapshot: %w", err)
+		}
+		size += int64(len(data))
+	}
+	budget := a.replayBudget(serverName, time.Now().UTC())
+	if budget.Snapshots+len(snapshots) > metricsReplayBudgetSnapshots || budget.Bytes+size > metricsReplayBudgetBytes {
+		return errMetricsReplayBudget
+	}
+	budget.Snapshots += len(snapshots)
+	budget.Bytes += size
+	data, err := json.Marshal(budget)
+	if err != nil {
+		return err
+	}
+	return a.MetricsDB.PutState(replayBudgetKey(serverName), string(data))
 }

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -37,7 +38,8 @@ type NotifyStore struct {
 type NotifyKind string
 
 const (
-	// NotifyKindSlack posts {"text": message} to a Slack incoming webhook URL.
+	// NotifyKindSlack posts {"text": message} to a Slack incoming webhook URL,
+	// with &, < and > escaped as Slack requires.
 	NotifyKindSlack NotifyKind = "slack"
 	// NotifyKindWebhook posts {event, message, time} to an arbitrary URL.
 	NotifyKindWebhook NotifyKind = "webhook"
@@ -355,11 +357,11 @@ func isBlockedSSRFIP(ip net.IP, allowInternal bool) bool {
 func guardSSRF(rawURL string, allowInternal bool) (net.IP, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return nil, fmt.Errorf("parse url: %w", err)
+		return nil, fmt.Errorf("parse url: %w", withoutURL(err))
 	}
 	host := u.Hostname()
 	if host == "" {
-		return nil, fmt.Errorf("notification url %q has no host", rawURL)
+		return nil, fmt.Errorf("notification url %q has no host", redactNotifyURL(rawURL))
 	}
 
 	// A literal IP host needs no DNS lookup.
@@ -415,18 +417,105 @@ func ssrfPinnedTransport(base http.RoundTripper, ip net.IP) *http.Transport {
 
 func ssrfBlockedErr(host string, ip net.IP, allowInternal bool) error {
 	if ip.Equal(cloudMetadataIP) {
-		return fmt.Errorf("refusing to deliver notification to %s (%s): the cloud metadata endpoint is always blocked", host, ip)
+		return &notifyBlockedError{fmt.Sprintf("refusing to deliver notification to %s (%s): the cloud metadata endpoint is always blocked", host, ip)}
 	}
-	return fmt.Errorf("refusing to deliver notification to %s (%s): internal/loopback/private address blocked (re-add the target with `fleet notify add ... --allow-internal` to permit this; the cloud metadata IP stays blocked either way)", host, ip)
+	return &notifyBlockedError{fmt.Sprintf("refusing to deliver notification to %s (%s): internal/loopback/private address blocked (re-add the target with `fleet notify add ... --allow-internal` to permit this; the cloud metadata IP stays blocked either way)", host, ip)}
+}
+
+// notifyBlockedError is a delivery the SSRF policy refused; retrying cannot
+// change the answer.
+type notifyBlockedError struct{ msg string }
+
+func (e *notifyBlockedError) Error() string { return e.msg }
+
+// notifyStatusError is a non-2xx answer from a notification target.
+type notifyStatusError struct {
+	target string // redacted URL
+	code   int
+	status string
+}
+
+func (e *notifyStatusError) Error() string {
+	return fmt.Sprintf("post to %s: unexpected status %s", e.target, e.status)
+}
+
+// proxiedInternalHosts are names that, resolved by a proxy rather than by the
+// controller, would point at the proxy's own machine or its cloud metadata
+// endpoint.
+var proxiedInternalHosts = []string{"localhost", "metadata.google.internal", "metadata"}
+
+// guardSSRFViaProxy applies the SSRF policy to a delivery that goes through an
+// HTTP(S) proxy. The proxy resolves the host and opens the connection, so the
+// controller cannot pin the address; it still refuses a literal blocked IP,
+// a host that resolves here to a blocked IP, and (unless allowInternal) names
+// that mean the proxy's own machine. A host that does not resolve here is
+// left to the proxy: proxy-only networks often cannot resolve outside names.
+func guardSSRFViaProxy(rawURL string, allowInternal bool) error {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return fmt.Errorf("parse url: %w", withoutURL(err))
+	}
+	host := u.Hostname()
+	if host == "" {
+		return fmt.Errorf("notification url %q has no host", redactNotifyURL(rawURL))
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if isBlockedSSRFIP(ip, allowInternal) {
+			return ssrfBlockedErr(host, ip, allowInternal)
+		}
+		return nil
+	}
+	name := strings.ToLower(strings.TrimSuffix(host, "."))
+	for _, internal := range proxiedInternalHosts {
+		if name == internal || strings.HasSuffix(name, "."+internal) {
+			if internal != "localhost" || !allowInternal {
+				return &notifyBlockedError{fmt.Sprintf("refusing to deliver notification to %s through the proxy: it names an internal endpoint", host)}
+			}
+		}
+	}
+	ips, err := net.LookupIP(host)
+	if err != nil {
+		return nil
+	}
+	for _, ip := range ips {
+		if isBlockedSSRFIP(ip, allowInternal) {
+			return ssrfBlockedErr(host, ip, allowInternal)
+		}
+	}
+	return nil
+}
+
+// redactNotifyURL shortens a target URL to its scheme and host for messages
+// and logs: the path of a Slack (or most other) webhook URL is its secret.
+func redactNotifyURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "<notification target>"
+	}
+	out := u.Scheme + "://" + u.Host
+	if u.Path != "" && u.Path != "/" || u.RawQuery != "" {
+		out += "/…"
+	}
+	return out
+}
+
+// escapeSlackText escapes the three characters Slack's mrkdwn treats as
+// control characters, so text from a server (an agent's error message, say)
+// cannot ping @channel or post a disguised link.
+func escapeSlackText(s string) string {
+	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
 }
 
 // Send POSTs a single notification to one target. Slack targets receive
-// {"text": message}; webhook targets receive {event, message, time}. A non-2xx
-// HTTP status is treated as an error.
+// {"text": message} with &, < and > escaped; webhook targets receive {event,
+// message, time}. A non-2xx HTTP status is treated as an error. Errors name
+// the target by scheme and host only: a webhook URL's path is a secret.
 //
 // Before delivery it applies an SSRF guard: the URL host is resolved and the
 // request is refused if it would reach a blocked address (always 169.254.169.254;
 // also loopback/link-local/private unless the target opts in with AllowInternal).
+// When an HTTP(S) proxy applies to the URL (HTTPS_PROXY and friends), the
+// request goes to the proxy, which resolves the host; see guardSSRFViaProxy.
 func (s *NotifyStore) Send(target NotifyTarget, event, message string) error {
 	return s.sendAt(target, event, message, time.Now())
 }
@@ -438,7 +527,7 @@ func (s *NotifyStore) sendAt(target NotifyTarget, event, message string, at time
 	var err error
 	switch target.Kind {
 	case NotifyKindSlack:
-		body, err = json.Marshal(map[string]string{"text": message})
+		body, err = json.Marshal(map[string]string{"text": escapeSlackText(message)})
 	case NotifyKindWebhook:
 		body, err = json.Marshal(map[string]string{
 			"event":   event,
@@ -452,14 +541,10 @@ func (s *NotifyStore) sendAt(target NotifyTarget, event, message string, at time
 		return fmt.Errorf("encode notification: %w", err)
 	}
 
-	safeIP, err := guardSSRF(target.URL, target.AllowInternal)
-	if err != nil {
-		return err
-	}
-
+	shown := redactNotifyURL(target.URL)
 	req, err := http.NewRequest(http.MethodPost, target.URL, bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("build request: %w", err)
+		return fmt.Errorf("build request for %s: %w", shown, withoutURL(err))
 	}
 	req.Header.Set("Content-Type", "application/json")
 
@@ -467,36 +552,150 @@ func (s *NotifyStore) sendAt(target NotifyTarget, event, message string, at time
 	if client == nil {
 		client = &http.Client{Timeout: 8 * time.Second}
 	}
-	// Pin every dial for this request to the IP we just validated. This closes the
-	// DNS-rebind TOCTOU window: even if the host's DNS now resolves to a blocked
-	// address, the connection still goes to the address that passed guardSSRF (the
-	// requested port is preserved). We clone the client so the shared/base client
-	// is never mutated.
+	// We clone the client so the shared/base client is never mutated.
 	pinned := *client
-	pinned.Transport = ssrfPinnedTransport(client.Transport, safeIP)
+	proxy, err := notifyProxyFor(client.Transport, req)
+	if err != nil {
+		return fmt.Errorf("proxy for %s: %w", shown, err)
+	}
+	if proxy != nil {
+		// The connection goes to the proxy, which resolves the webhook host
+		// itself; pinning the dial to the webhook's IP would send it to that
+		// IP on the proxy's port instead.
+		if err := guardSSRFViaProxy(target.URL, target.AllowInternal); err != nil {
+			return err
+		}
+		pinned.Transport = cloneNotifyTransport(client.Transport)
+		// Nothing pins the dial here, so a redirect could send the request on
+		// to any host: each hop is checked like the first.
+		pinned.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			return guardSSRFViaProxy(next.URL.String(), target.AllowInternal)
+		}
+	} else {
+		safeIP, err := guardSSRF(target.URL, target.AllowInternal)
+		if err != nil {
+			return err
+		}
+		// Pin every dial for this request to the IP we just validated. This
+		// closes the DNS-rebind TOCTOU window: even if the host's DNS now
+		// resolves to a blocked address, the connection still goes to the
+		// address that passed guardSSRF (the requested port is preserved).
+		pinned.Transport = ssrfPinnedTransport(client.Transport, safeIP)
+	}
 	resp, err := pinned.Do(req)
 	if err != nil {
-		return fmt.Errorf("post to %s: %w", target.URL, err)
+		return fmt.Errorf("post to %s: %w", shown, withoutURL(err))
 	}
 	defer resp.Body.Close()
 	// Drain a little of the body so the connection can be reused, then discard.
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("post to %s: unexpected status %s", target.URL, resp.Status)
+		return &notifyStatusError{target: shown, code: resp.StatusCode, status: resp.Status}
 	}
 	return nil
 }
 
-// Fire sends message to every target subscribed to event. It attempts all
-// matching targets and returns a combined error if any failed. A nil error
-// means every matching target (possibly zero) was delivered successfully.
-func (s *NotifyStore) Fire(event, message string) error {
-	return s.fireAt(event, message, time.Now())
+// withoutURL drops the *url.Error wrapper, which repeats the full (secret)
+// target URL, keeping what went wrong.
+func withoutURL(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr.Err != nil {
+		return urlErr.Err
+	}
+	return err
 }
 
-func (s *NotifyStore) fireAt(event, message string, at time.Time) error {
+// notifyProxyFor returns the proxy the transport base (or the default one)
+// would use for req, or nil for a direct connection.
+func notifyProxyFor(base http.RoundTripper, req *http.Request) (*url.URL, error) {
+	t := cloneNotifyTransport(base)
+	if t.Proxy == nil {
+		return nil, nil
+	}
+	return t.Proxy(req)
+}
+
+// cloneNotifyTransport returns a copy of base when it is an *http.Transport,
+// else of http.DefaultTransport.
+func cloneNotifyTransport(base http.RoundTripper) *http.Transport {
+	if bt, ok := base.(*http.Transport); ok && bt != nil {
+		return bt.Clone()
+	}
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+		return dt.Clone()
+	}
+	return &http.Transport{}
+}
+
+// retryableNotifyError reports whether a failed delivery may succeed when
+// tried again soon: a refused or reset connection, a failed lookup, a 429 or
+// a 5xx. A refused target, a 4xx or a bad URL will fail the same way again,
+// and a timeout is not retried either: each attempt already waited the
+// client's full timeout, and the single delivery worker would stall for
+// several of them.
+func retryableNotifyError(err error) bool {
+	var blocked *notifyBlockedError
+	if errors.As(err, &blocked) {
+		return false
+	}
+	var status *notifyStatusError
+	if errors.As(err, &status) {
+		return status.code == http.StatusTooManyRequests || status.code >= 500
+	}
+	var netErr net.Error
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+		return false
+	}
+	var opErr *net.OpError
+	var dnsErr *net.DNSError
+	return errors.As(err, &opErr) || errors.As(err, &dnsErr) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
+// notifyRetryDelays are the waits before the second and third delivery
+// attempt to a target whose failure looks temporary. They add up to well
+// under notifyFlushTimeout, so a short-lived command can still retry before
+// it exits. A var only so tests can shorten it.
+var notifyRetryDelays = []time.Duration{time.Second, 3 * time.Second}
+
+// sendWithRetry delivers to one target, retrying temporary failures.
+func (s *NotifyStore) sendWithRetry(target NotifyTarget, event, message string, at time.Time) error {
+	for attempt := 0; ; attempt++ {
+		err := s.sendAt(target, event, message, at)
+		if err == nil || attempt >= len(notifyRetryDelays) || !retryableNotifyError(err) {
+			return err
+		}
+		time.Sleep(notifyRetryDelays[attempt])
+	}
+}
+
+// describeNotifyTarget names a target for logs and the audit log without its
+// secret path.
+func describeNotifyTarget(t NotifyTarget) string {
+	return string(t.Kind) + " " + redactNotifyURL(t.URL)
+}
+
+// Fire sends message to every target subscribed to event. It attempts all
+// matching targets, retrying temporary failures, and returns a combined error
+// if any failed. A nil error means every matching target (possibly zero) was
+// delivered successfully. Each target that could not be reached is also
+// reported on the notification log (stderr), since callers fire and forget.
+func (s *NotifyStore) Fire(event, message string) error {
+	return s.fireAt(event, message, time.Now(), logNotifyFailure)
+}
+
+// fireAt is Fire with the event time and a report hook called once for each
+// target that could not be reached (or with a zero target when the targets
+// could not be loaded).
+func (s *NotifyStore) fireAt(event, message string, at time.Time, report func(event string, target NotifyTarget, err error)) error {
 	targets, err := s.List()
 	if err != nil {
+		if report != nil {
+			report(event, NotifyTarget{}, err)
+		}
 		return err
 	}
 	var errs []string
@@ -504,12 +703,25 @@ func (s *NotifyStore) fireAt(event, message string, at time.Time) error {
 		if !t.Subscribed(event) {
 			continue
 		}
-		if sendErr := s.sendAt(t, event, message, at); sendErr != nil {
+		if sendErr := s.sendWithRetry(t, event, message, at); sendErr != nil {
 			errs = append(errs, sendErr.Error())
+			if report != nil {
+				report(event, t, sendErr)
+			}
 		}
 	}
 	if len(errs) > 0 {
 		return fmt.Errorf("notify fire %q: %s", event, strings.Join(errs, "; "))
 	}
 	return nil
+}
+
+// logNotifyFailure reports an undelivered notification on the notification
+// log.
+func logNotifyFailure(event string, target NotifyTarget, err error) {
+	if target.URL == "" {
+		fmt.Fprintf(notifyLog, "fleet: could not send the %q notification: %v\n", event, err)
+		return
+	}
+	fmt.Fprintf(notifyLog, "fleet: could not deliver the %q notification to %s: %v\n", event, describeNotifyTarget(target), err)
 }

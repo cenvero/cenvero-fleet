@@ -88,7 +88,16 @@ func (a *App) raiseAlert(alert alerts.Alert) error {
 		alert.LastNotifiedAt = existing.LastNotifiedAt
 		alert.SuppressedUntil = existing.SuppressedUntil
 		escalated = severityRank(alert.Severity) > severityRank(existing.Severity)
-		if escalated || alert.Message != existing.Message {
+		// An acknowledgement covers the condition, not the wording: a threshold
+		// alert's message carries the live value ("CPU usage is 91.3%"), which
+		// changes on nearly every poll. Only an escalation or a different
+		// condition (code) re-opens it; alerts without a code fall back to the
+		// message.
+		changed := alert.Code != existing.Code
+		if alert.Code == "" && existing.Code == "" {
+			changed = alert.Message != existing.Message
+		}
+		if escalated || changed {
 			alert.AcknowledgedAt = nil
 		} else if alert.AcknowledgedAt == nil {
 			alert.AcknowledgedAt = existing.AcknowledgedAt

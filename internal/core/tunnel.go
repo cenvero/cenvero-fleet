@@ -6,6 +6,7 @@ package core
 import (
 	"fmt"
 	"net"
+	"sync"
 
 	"github.com/cenvero/fleet/internal/transport"
 )
@@ -16,9 +17,22 @@ import (
 // It is produced by App.OpenTunnelDialer and MUST be closed by the caller when
 // the tunnel is torn down: Close releases the underlying *ssh.Client (and the
 // agent RPC channel) created for the tunnel.
+//
+// Opening a tunnel and the first connection to each target are written to the
+// audit log, attributed like any other App action, before they happen; a
+// tunnel or target that cannot be audited is refused.
 type TunnelDialer struct {
 	session *transport.Session
+	app     *App
+	server  string
+
+	mu      sync.Mutex
+	audited map[string]bool // targets whose first connection was audited
 }
+
+// maxAuditedTunnelTargets bounds the per-tunnel memory of audited targets;
+// past it each new target is audited on every connection.
+const maxAuditedTunnelTargets = 1024
 
 // Dial opens a TCP connection from the server to addr (host:port). The bytes
 // travel: caller -> controller -> [SSH] -> server -> target. This is the SSH
@@ -29,7 +43,31 @@ func (d *TunnelDialer) Dial(network, addr string) (net.Conn, error) {
 	if d == nil || d.session == nil || d.session.Client == nil {
 		return nil, fmt.Errorf("tunnel dialer is not open")
 	}
+	if err := d.auditTarget(network, addr); err != nil {
+		return nil, err
+	}
 	return d.session.Client.Dial(network, addr)
+}
+
+// auditTarget records the first connection to addr through this tunnel.
+// Later connections to the same target (a client opening many) are not
+// recorded again.
+func (d *TunnelDialer) auditTarget(network, addr string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.audited[addr] {
+		return nil
+	}
+	if err := d.app.Audit("tunnel.connect", d.server, fmt.Sprintf("network=%s target=%s", network, addr)); err != nil {
+		return fmt.Errorf("refusing tunnel connection to %s: could not write the audit log: %w", addr, err)
+	}
+	if d.audited == nil {
+		d.audited = map[string]bool{}
+	}
+	if len(d.audited) < maxAuditedTunnelTargets {
+		d.audited[addr] = true
+	}
+	return nil
 }
 
 // Close tears down the SSH client backing the tunnel.
@@ -60,5 +98,10 @@ func (a *App) OpenTunnelDialer(serverName string) (*TunnelDialer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &TunnelDialer{session: session}, nil
+	// Nothing has been forwarded yet: record the tunnel before handing it out.
+	if err := a.Audit("tunnel.open", serverName, ""); err != nil {
+		_ = session.Close()
+		return nil, fmt.Errorf("refusing to open a tunnel to %s: could not write the audit log: %w", serverName, err)
+	}
+	return &TunnelDialer{session: session, app: a, server: serverName}, nil
 }

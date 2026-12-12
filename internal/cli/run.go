@@ -95,10 +95,18 @@ func newRunCommand(configDir *string) *cobra.Command {
 				return nil
 			}
 
-			result := core.RunPlaybook(playbookExec(app), pb, targets, core.RunOptions{
+			// Record the run before any command executes: a playbook may change
+			// many servers as root, so one that cannot be audited does not run.
+			if err := app.Audit("playbook.run", strings.Join(targets, ","), playbookRunAuditDetails(args[0], pb, onFailRollback)); err != nil {
+				return fmt.Errorf("refusing to run playbook %q: could not write the audit log: %w", pb.Name, err)
+			}
+			result := core.RunPlaybook(playbookExec(app, *configDir, pb.Name), pb, targets, core.RunOptions{
 				OnFailRollback: onFailRollback,
 				DryRun:         false,
 			})
+			for _, sr := range result.Servers {
+				_ = app.Audit("playbook.result", sr.Server, playbookResultAuditDetails(pb.Name, sr))
+			}
 			printPlaybookResult(out, result)
 			if result.Failed() {
 				return fmt.Errorf("playbook %q failed on one or more servers", pb.Name)
@@ -151,15 +159,43 @@ func parseOnFail(value string) (bool, error) {
 
 // playbookExec adapts app.ExecCommand to core.ExecFn. A transport error is
 // returned as the error; a command that ran but exited non-zero is reported via
-// the exit code (err == nil).
-func playbookExec(app *core.App) core.ExecFn {
+// the exit code (err == nil). Every command (check, apply or rollback) is
+// audited with its outcome, like `fleet exec`'s exec.run, its text passed
+// through the redaction policy.
+func playbookExec(app *core.App, configDir, playbook string) core.ExecFn {
 	return func(server, command string) (int, string, string, error) {
 		res, err := app.ExecCommand(server, command)
+		shown := redactForAudit(configDir, command)
 		if err != nil {
+			_ = app.Audit("playbook.exec", server, fmt.Sprintf("playbook=%q command=%q error=%q", playbook, shown, err.Error()))
 			return 0, "", "", err
 		}
+		_ = app.Audit("playbook.exec", server, fmt.Sprintf("playbook=%q command=%q exit_code=%d", playbook, shown, res.ExitCode))
 		return res.ExitCode, res.Stdout, res.Stderr, nil
 	}
+}
+
+// playbookRunAuditDetails describes a playbook run for the audit log.
+func playbookRunAuditDetails(path string, pb core.Playbook, onFailRollback bool) string {
+	return fmt.Sprintf("playbook=%q file=%q steps=%d on_fail_rollback=%t", pb.Name, path, len(pb.Steps), onFailRollback)
+}
+
+// playbookResultAuditDetails describes one server's playbook outcome for the
+// audit log: the overall status and each step's.
+func playbookResultAuditDetails(playbook string, sr core.ServerResult) string {
+	status := "ok"
+	if sr.Failed {
+		status = "failed"
+	}
+	steps := make([]string, 0, len(sr.Steps))
+	for _, step := range sr.Steps {
+		steps = append(steps, fmt.Sprintf("%s=%s", step.Name, step.Status))
+	}
+	details := fmt.Sprintf("playbook=%q status=%s steps=%q", playbook, status, strings.Join(steps, ","))
+	if sr.Err != "" {
+		details += fmt.Sprintf(" error=%q", sr.Err)
+	}
+	return details
 }
 
 // printPlan renders the dry-run plan: every target and the ordered steps.
