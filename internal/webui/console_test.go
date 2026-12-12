@@ -265,6 +265,13 @@ func TestConsoleRefusesBadRequests(t *testing.T) {
 		{"token override", runRequest{Path: []string{"echo"}, Args: []string{"--token", "x"}}, http.StatusBadRequest},
 		{"token override =", runRequest{Path: []string{"echo"}, Args: []string{"--token=x"}}, http.StatusBadRequest},
 		{"config-dir override", runRequest{Path: []string{"echo"}, Args: []string{"--config-dir=/tmp"}}, http.StatusBadRequest},
+		// pflag reads a "--" right after a value-taking flag as that flag's
+		// value and goes on parsing, so the reserved flags are refused after
+		// "--" too (FND-0003).
+		{"config-dir behind a swallowed --", runRequest{Path: []string{"secret", "set"}, Args: []string{"name", "--value", "--", "--config-dir=/other"}}, http.StatusBadRequest},
+		{"token behind a swallowed --", runRequest{Path: []string{"secret", "set"}, Args: []string{"name", "-v", "--", "--token", "other"}}, http.StatusBadRequest},
+		{"token after --", runRequest{Path: []string{"echo"}, Args: []string{"--", "--token"}}, http.StatusBadRequest},
+		{"token after a positional", runRequest{Path: []string{"echo"}, Args: []string{"word", "--token=x"}}, http.StatusBadRequest},
 		{"NUL byte", runRequest{Path: []string{"echo"}, Args: []string{"a\x00b"}}, http.StatusBadRequest},
 		{"launcher refusal", runRequest{Path: []string{"refuse"}}, http.StatusBadRequest},
 		// Only commands marked Stdin take input: anything else would let
@@ -281,9 +288,9 @@ func TestConsoleRefusesBadRequests(t *testing.T) {
 			t.Fatalf("launcher reached for a refused request: %v", args)
 		}
 	}
-	// After "--" the reserved names are plain positional text.
-	if status, out := postRun(t, s, base, runRequest{Path: []string{"echo"}, Args: []string{"--", "--token"}}); status != http.StatusOK {
-		t.Fatalf("positional --token refused: %d %v", status, out)
+	// Names that only start like the reserved flags, and "--" itself, pass.
+	if status, out := postRun(t, s, base, runRequest{Path: []string{"echo"}, Args: []string{"--", "--token-file", "--config-directory=x"}}); status != http.StatusOK {
+		t.Fatalf("look-alike flags refused: %d %v", status, out)
 	} else {
 		streamRun(t, s, base, runID(t, out))
 	}

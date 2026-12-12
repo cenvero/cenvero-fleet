@@ -193,6 +193,9 @@ func (s *TokenStore) Create(t Token) (Token, error) {
 	if err := ValidateTokenName(t.Name); err != nil {
 		return Token{}, err
 	}
+	if err := validateDenyCommands(t.DenyCommands); err != nil {
+		return Token{}, err
+	}
 	id, err := newTokenID()
 	if err != nil {
 		return Token{}, err
@@ -226,6 +229,41 @@ func (s *TokenStore) Create(t Token) (Token, error) {
 		return Token{}, err
 	}
 	return result, nil
+}
+
+// validateDenyCommands refuses a deny entry that is not a top-level command
+// name. Authorize compares deny entries with the top-level command exactly, so
+// an entry like "Exec", "file rm" or a typo would deny nothing while `token
+// list` still showed it: a deny list that fails open. An allow-list typo fails
+// closed, so allow entries are left as they are.
+func validateDenyCommands(entries []string) error {
+	known := topLevelCommandNames()
+	for _, entry := range entries {
+		name := strings.TrimSpace(entry)
+		if known[name] {
+			continue
+		}
+		if fields := strings.Fields(name); len(fields) > 1 && known[fields[0]] {
+			return fmt.Errorf("deny entry %q names a subcommand; deny entries are whole top-level commands, so deny %q to refuse every %q subcommand", entry, fields[0], fields[0])
+		}
+		if lower := strings.ToLower(name); lower != name && known[lower] {
+			return fmt.Errorf("deny entry %q is not a fleet command; command names are lower case: %q", entry, lower)
+		}
+		return fmt.Errorf("deny entry %q is not a fleet command, so it would deny nothing", entry)
+	}
+	return nil
+}
+
+// topLevelCommandNames is the set of top-level command names the mutation
+// classifier knows, which is every runnable command's first word.
+func topLevelCommandNames() map[string]bool {
+	names := map[string]bool{"tag": true} // classified by ClassifyCommandMutation itself
+	for path := range commandMutationClassifications {
+		if fields := strings.Fields(path); len(fields) > 0 {
+			names[fields[0]] = true
+		}
+	}
+	return names
 }
 
 // List returns all tokens sorted by creation time (oldest first). The cleartext
@@ -381,6 +419,11 @@ var commandMutationClassifications = map[string]bool{
 	"fw status": false, "fw allow": true, "fw enable": true,
 	"approvals": false, "approvals list": false, "approvals reject": true, "approve": true,
 	"skill list": false, "skill claude": true, "skill codex": true, "skill agents": true,
+	// Cobra adds these when the command runs: `help`, the `completion <shell>`
+	// script generators, and `__complete`, which the shell calls on every TAB.
+	// All three only print.
+	"help": false, "__complete": false,
+	"completion bash": false, "completion zsh": false, "completion fish": false, "completion powershell": false,
 }
 
 // ClassifyCommandMutation returns whether a full runnable command path is
@@ -433,8 +476,10 @@ func ClassifyCommandMutation(commandPath string, args []string) (mutating bool, 
 //   - drift is read-only (it reports divergence; it does not change anything),
 //     so it is NOT destructive.
 //   - exec cannot be classified from here (we can't see what the remote command
-//     does), so exec is treated as NON-destructive by default; operators scope
-//     it via DenyCommands/AllowCommands and the server set instead.
+//     does), so exec is treated as DESTRUCTIVE: commandMutationClassifications
+//     marks it (and ssh, guard, cron add, job run) mutating, and a scoped token
+//     needs DestructiveAllowed to run it. Operators narrow it further with
+//     DenyCommands/AllowCommands and the server set.
 //   - sync and bootstrap are FLAT commands (no cobra subcommand, so the resolved
 //     sub is always ""); they are marked whole-command destructive via "*".
 //   - cron exposes only add/list/rm (no edit/enable/disable subcommands), so the
@@ -644,20 +689,28 @@ func AuthorizeSecret(t Token, name string) error {
 //
 //  1. command allow-list: when AllowCommands is non-empty, topCommand must be in it;
 //  2. command deny-list: topCommand must not be in DenyCommands;
-//  3. read-only default: when ReadOnlyDefault, a non-read command is denied
-//     unless explicitly allowed via AllowCommands;
+//  3. read-only default: when ReadOnlyDefault, a non-read command (or a
+//     mutating leaf of a read command, such as `port open`) is denied unless
+//     explicitly allowed via AllowCommands;
 //  4. destructive: when isDestructive and not DestructiveAllowed, deny;
 //  5. server scope: when the token is server-scoped and a server is targeted,
 //     targetServer must be in the token's resolved server set (Servers + Groups).
 //
 // targetServer may be empty for commands that don't target a specific server;
-// the server-scope check is skipped in that case.
+// the server-scope check is skipped in that case. Help (bare `fleet`, `fleet
+// help`) passes every check but the deny list.
 func Authorize(t Token, topCommand, targetServer string, isDestructive bool, allServerNames []string, tags *TagStore) error {
 	topCommand = strings.TrimSpace(topCommand)
 
 	// 2. Explicit deny always wins, even over an allow-list entry.
 	if stringInSlice(t.DenyCommands, topCommand) {
 		return fmt.Errorf("denied: command %q is in this token's deny list", topCommand)
+	}
+
+	// Help (bare `fleet` and `fleet help`) only describes the CLI and touches no
+	// server, so no allow list or read-only default refuses it.
+	if helpCommands[topCommand] && !isDestructive && strings.TrimSpace(targetServer) == "" {
+		return nil
 	}
 
 	// 1. Allow-list: when set, the command must be present.
@@ -667,7 +720,10 @@ func Authorize(t Token, topCommand, targetServer string, isDestructive bool, all
 	}
 
 	// 3. Read-only default: deny non-read commands unless explicitly allowed.
-	if t.ReadOnlyDefault && !explicitlyAllowed && !IsReadCommand(topCommand) {
+	// readCommands lists top-level names, and some of them (port, drift,
+	// config, alerts) have mutating leaves: the leaf's own classification
+	// (isDestructive) decides for those, so `port open` is not a read.
+	if t.ReadOnlyDefault && !explicitlyAllowed && (!IsReadCommand(topCommand) || isDestructive) {
 		return fmt.Errorf("denied: token is read-only by default; command %q is not a read command and is not explicitly allowed", topCommand)
 	}
 
@@ -691,6 +747,125 @@ func Authorize(t Token, topCommand, targetServer string, isDestructive bool, all
 	}
 
 	return nil
+}
+
+// helpCommands are the top-level names that only print help: bare `fleet`
+// (the root, whose top-level name is "fleet") and `fleet help`.
+var helpCommands = map[string]bool{"fleet": true, "help": true}
+
+// serverRebindingCommands add or forget a server record, which decides which
+// host a server name stands for.
+var serverRebindingCommands = map[string]bool{"server add": true, "server remove": true}
+
+// AuthorizeServerRebinding refuses a server-scoped token the commands that add
+// or remove server records. A server scope is a set of names, and nothing ties
+// a name to a host: a token allowed to remove `web-01` and add it back with
+// another server's address would then reach that server (the controller key
+// works on every agent) under an in-scope name. commandPath is the full leaf
+// path ("server add"). Tokens without a server scope are not affected.
+func AuthorizeServerRebinding(t Token, commandPath string) error {
+	commandPath = strings.Join(strings.Fields(commandPath), " ")
+	if t.scopesAnyServer() && serverRebindingCommands[commandPath] {
+		return fmt.Errorf("denied: a server-scoped token cannot run %q: adding or removing a server decides which host a server name points at, which a server scope cannot vet; use a token without --servers/--group", commandPath)
+	}
+	return nil
+}
+
+// ServerInScope reports whether the token may act on the named server. A token
+// without a server scope may act on any server.
+func (t Token) ServerInScope(name string, tags *TagStore) (bool, error) {
+	if !t.scopesAnyServer() {
+		return true, nil
+	}
+	set, err := t.resolvedServers([]string{name}, tags)
+	if err != nil {
+		return false, err
+	}
+	return set[name], nil
+}
+
+// pinnedGlobalFlags are the flags a wrapper, a sudo rule or the web console
+// fixes ahead of the command. pflag lets the last copy of a flag win, so a
+// later --config-dir or --token would override the pinned one.
+var pinnedGlobalFlags = map[string]bool{"config-dir": true, "token": true}
+
+// MisplacedPinnedFlag finds the first --config-dir or --token in args that
+// could override a pinned one: a second copy, or one that does not come before
+// the command name. With allowLeading false (args that all follow the command
+// name, as the web console's do) every copy counts. It returns the flag
+// ("--token") and whether it was a repeat, or "" when args are fine.
+//
+// lookup says whether a flag of the command is known and takes a value, so the
+// scan follows pflag: a value-taking flag written without "=" consumes the next
+// argument even when that is "--", so such a "--" does not end the flags. When
+// lookup is nil the scan never treats "--" as the end of the flags; when it
+// does not know a flag, a "--" right after that flag does not end them either.
+func MisplacedPinnedFlag(args []string, allowLeading bool, lookup func(name string, shorthand bool) (known, takesValue bool)) (flag string, repeated bool) {
+	leading := allowLeading
+	seen := map[string]bool{}
+	mayBeValue := false // the argument may be the value of an unknown flag before it
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		prevUnknown := mayBeValue
+		mayBeValue = false
+		if a == "--" {
+			if lookup != nil && !prevUnknown {
+				return "", false // the end of the flags: the rest is positional
+			}
+			continue
+		}
+		if len(a) < 2 || a[0] != '-' {
+			leading = false // the command name, or a positional after it
+			continue
+		}
+		if strings.HasPrefix(a, "--") {
+			name, _, hasValue := strings.Cut(a[2:], "=")
+			if pinnedGlobalFlags[name] {
+				if !leading {
+					return "--" + name, false
+				}
+				if seen[name] {
+					return "--" + name, true
+				}
+				seen[name] = true
+				if !hasValue {
+					i++ // its value
+				}
+				continue
+			}
+			if hasValue || lookup == nil {
+				continue
+			}
+			known, takesValue := lookup(name, false)
+			switch {
+			case !known:
+				mayBeValue = true
+			case takesValue:
+				i++ // its value, whatever it looks like
+			}
+			continue
+		}
+		if lookup == nil {
+			continue
+		}
+		// A shorthand cluster (-abc): pflag reads flags until one takes a
+		// value, which is the rest of the cluster, or the next argument when
+		// the cluster ends there.
+		for j := 1; j < len(a); j++ {
+			known, takesValue := lookup(a[j:j+1], true)
+			if !known {
+				mayBeValue = j == len(a)-1
+				break
+			}
+			if takesValue {
+				if j == len(a)-1 {
+					i++
+				}
+				break
+			}
+		}
+	}
+	return "", false
 }
 
 // AuditDeniedAccess records a denied RBAC authorization attempt to the controller

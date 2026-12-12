@@ -4,6 +4,9 @@
 package cli
 
 import (
+	"context"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,8 +15,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cenvero/fleet/internal/agent"
 	"github.com/cenvero/fleet/internal/core"
 	"github.com/cenvero/fleet/internal/testutil"
+	"github.com/cenvero/fleet/internal/transport"
 	"github.com/spf13/cobra"
 )
 
@@ -72,54 +77,86 @@ func TestBestEffortTargetServer(t *testing.T) {
 	}
 }
 
-func TestEveryRunnableCommandHasMutationClassification(t *testing.T) {
+// executedRootCommand returns the root command after cobra's Execute has added
+// the commands it generates itself (help, completion <shell>). `--version`
+// returns before any hook runs, so nothing touches a config dir.
+func executedRootCommand(t *testing.T) *cobra.Command {
+	t.Helper()
 	root := NewRootCommand()
-	var unknown []string
-	var walk func(*cobra.Command)
-	walk = func(cmd *cobra.Command) {
-		if cmd.Run != nil || cmd.RunE != nil {
-			path := commandSecurityPath(cmd)
-			if _, known := core.ClassifyCommandMutation(path, nil); !known {
-				unknown = append(unknown, path)
-			}
-		}
-		for _, child := range cmd.Commands() {
-			walk(child)
-		}
+	root.SetArgs([]string{"--version"})
+	root.SetOut(io.Discard)
+	root.SetErr(io.Discard)
+	if err := root.Execute(); err != nil {
+		t.Fatalf("fleet --version: %v", err)
 	}
-	walk(root)
+	return root
+}
+
+// walkRunnable calls fn for every runnable command in the tree.
+func walkRunnable(cmd *cobra.Command, fn func(*cobra.Command)) {
+	if cmd.Runnable() {
+		fn(cmd)
+	}
+	for _, child := range cmd.Commands() {
+		walkRunnable(child, fn)
+	}
+}
+
+func TestEveryRunnableCommandHasMutationClassification(t *testing.T) {
+	// Walk the tree as it is when a command runs, so the leaves cobra adds at
+	// Execute time are included (FND-0697).
+	root := executedRootCommand(t)
+	var unknown []string
+	seen := map[string]bool{}
+	walkRunnable(root, func(cmd *cobra.Command) {
+		path, _, known := classifyLeaf(cmd)
+		seen[path] = true
+		if !known {
+			unknown = append(unknown, path)
+		}
+	})
 	sort.Strings(unknown)
 	if len(unknown) != 0 {
 		t.Fatalf("runnable Cobra commands lack an explicit RBAC mutation classification: %v", unknown)
 	}
+	for _, path := range []string{"help", "completion bash", "completion powershell"} {
+		if !seen[path] {
+			t.Errorf("the walk did not reach cobra's generated %q leaf", path)
+		}
+	}
+	// Cobra adds `__complete` only when it is the command being run, so no
+	// walk sees it: pin its classification here.
+	if mutating, known := core.ClassifyCommandMutation(cobra.ShellCompRequestCmd, nil); !known || mutating {
+		t.Errorf("%q classification = mutating:%v known:%v, want a known read", cobra.ShellCompRequestCmd, mutating, known)
+	}
 }
 
 func TestMutatingLeavesRequireDestructivePermission(t *testing.T) {
-	root := NewRootCommand()
+	root := executedRootCommand(t)
 	checked := 0
-	var walk func(*cobra.Command)
-	walk = func(cmd *cobra.Command) {
-		if cmd.Run != nil || cmd.RunE != nil {
-			path := commandSecurityPath(cmd)
-			mutating, known := core.ClassifyCommandMutation(path, nil)
-			if known && mutating {
-				checked++
-				top := strings.Fields(path)[0]
-				token := core.Token{Name: "scoped", AllowCommands: []string{top}}
-				if err := core.Authorize(token, top, "", true, nil, nil); err == nil {
-					t.Errorf("%q was allowed without destructive permission", path)
-				}
-				token.DestructiveAllowed = true
-				if err := core.Authorize(token, top, "", true, nil, nil); err != nil {
-					t.Errorf("%q denied with destructive permission: %v", path, err)
-				}
+	walkRunnable(root, func(cmd *cobra.Command) {
+		// The same classification enforceToken passes to the gate (FND-0698).
+		path, mutating, known := classifyLeaf(cmd)
+		if !known {
+			return
+		}
+		top := strings.Fields(path)[0]
+		token := core.Token{Name: "scoped", AllowCommands: []string{top}}
+		err := core.Authorize(token, top, "", mutating, nil, nil)
+		switch {
+		case mutating && err == nil:
+			t.Errorf("%q was allowed without destructive permission", path)
+		case !mutating && err != nil:
+			t.Errorf("read leaf %q was denied to a token allowed %q: %v", path, top, err)
+		}
+		if mutating {
+			checked++
+			token.DestructiveAllowed = true
+			if err := core.Authorize(token, top, "", mutating, nil, nil); err != nil {
+				t.Errorf("%q denied with destructive permission: %v", path, err)
 			}
 		}
-		for _, child := range cmd.Commands() {
-			walk(child)
-		}
-	}
-	walk(root)
+	})
 	if checked == 0 {
 		t.Fatal("no mutating runnable leaves were checked")
 	}
@@ -188,6 +225,43 @@ func TestServerRecordsForOutputHidesEnrollSecretFromScopedToken(t *testing.T) {
 	}
 }
 
+// TestServerRecordsForOutputKeepsToTheTokensScope pins the FND-0506 backstop:
+// server records printed for a server-scoped token are only those in scope,
+// whichever command prints them.
+func TestServerRecordsForOutputKeepsToTheTokensScope(t *testing.T) {
+	dir := t.TempDir()
+	if err := core.NewTagStore(dir).SetTags("web-02", map[string]string{"role": "web"}); err != nil {
+		t.Fatal(err)
+	}
+	scoped, err := core.NewTokenStore(dir).Create(core.Token{Name: "web", Servers: []string{"web-01"}, Groups: []string{"role=web"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := &cobra.Command{Use: "list"}
+	cmd.Flags().String("token", "", "")
+	if err := cmd.Flags().Set("token", scoped.ID); err != nil {
+		t.Fatal(err)
+	}
+	records := []core.ServerRecord{{Name: "web-01", EnrollSecret: "s1"}, {Name: "db-01"}, {Name: "web-02"}}
+	got, err := serverRecordsForOutput(cmd, dir, records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, r := range got {
+		names = append(names, r.Name)
+		if r.EnrollSecret != "" {
+			t.Errorf("%s: enrollment secret printed for a scoped token", r.Name)
+		}
+	}
+	if strings.Join(names, ",") != "web-01,web-02" {
+		t.Fatalf("records printed for a token scoped to web-01 and role=web: %v", names)
+	}
+	if _, err := serverRecordForOutput(cmd, dir, core.ServerRecord{Name: "db-01"}); err == nil || !strings.Contains(err.Error(), "denied") {
+		t.Fatalf("out-of-scope record: err = %v, want a denial", err)
+	}
+}
+
 func TestRedactSecretValuesIncludesShortSecrets(t *testing.T) {
 	secrets := []resolvedSecret{{value: "x"}, {value: "on"}, {value: "abc"}, {value: "long-secret"}, {value: ""}}
 	got := redactSecretValues("x on abc long-secret safe", secrets)
@@ -235,6 +309,57 @@ func initConfigDir(t *testing.T, bin string) string {
 	return dir
 }
 
+// seedScopeServers registers web-01 and db-01 in dir, at a local port nothing
+// listens on: an in-scope command gets past RBAC and then fails fast on the
+// connection, and a command that only reads records succeeds.
+func seedScopeServers(t *testing.T, dir string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	app, err := core.Open(dir)
+	if err != nil {
+		t.Fatalf("open config dir: %v", err)
+	}
+	defer app.Close()
+	for _, name := range []string{"web-01", "db-01"} {
+		if err := app.AddServer(core.ServerRecord{Name: name, Address: "127.0.0.1", Port: port, Mode: transport.ModeDirect, User: "cenvero-agent"}); err != nil {
+			t.Fatalf("seed %s: %v", name, err)
+		}
+	}
+}
+
+// runFleetBin runs the controller binary with args, plus any extra environment,
+// and returns its combined output and exit code.
+func runFleetBin(bin string, env []string, args ...string) (string, int) {
+	cmd := exec.Command(bin, args...)
+	if env != nil {
+		cmd.Env = append(os.Environ(), env...)
+	}
+	out, err := cmd.CombinedOutput()
+	code := 0
+	if ee, ok := err.(*exec.ExitError); ok {
+		code = ee.ExitCode()
+	} else if err != nil {
+		code = -1
+	}
+	return string(out), code
+}
+
+// assertPastRBAC fails when an in-scope positive control was refused by the
+// RBAC layer or did not find its (seeded) server. The command may still fail
+// later: the seeded servers have no agent.
+func assertPastRBAC(t *testing.T, label, out string) {
+	t.Helper()
+	lower := strings.ToLower(out)
+	if strings.Contains(lower, "denied") || strings.Contains(lower, "not found") {
+		t.Errorf("%s: output %q; want it past RBAC (no denial, server found)", label, out)
+	}
+}
+
 // TestEnforceTokenDeniesOutOfScope exercises the real controller binary: a
 // server-scoped token (scope = web-01 only) must be DENIED out-of-scope
 // destructive commands and fan-out exec. These are the CRITICAL bugs: with the
@@ -246,12 +371,14 @@ func TestEnforceTokenDeniesOutOfScope(t *testing.T) {
 	bin := buildFleetBinary(t)
 	dir := initConfigDir(t, bin)
 
-	// Seed a server so the scope set + fan-out resolution have something to chew
-	// on (the scope is restricted to web-01; db-01 is out of scope).
+	// Seed the servers so the scope set, the fan-out resolution and the
+	// in-scope positive controls have real records (the scope is web-01 and
+	// the not-yet-added web-02; db-01 is out of scope).
+	seedScopeServers(t, dir)
 	store := core.NewTokenStore(dir)
 	scoped, err := store.Create(core.Token{
 		Name:               "scoped",
-		Servers:            []string{"web-01"},
+		Servers:            []string{"web-01", "web-02"},
 		DestructiveAllowed: true, // prove the SCOPE check denies, not the destructive check
 	})
 	if err != nil {
@@ -259,16 +386,7 @@ func TestEnforceTokenDeniesOutOfScope(t *testing.T) {
 	}
 
 	run := func(args ...string) (string, int) {
-		full := append([]string{"--config-dir", dir, "--token", scoped.ID}, args...)
-		cmd := exec.Command(bin, full...)
-		out, err := cmd.CombinedOutput()
-		code := 0
-		if ee, ok := err.(*exec.ExitError); ok {
-			code = ee.ExitCode()
-		} else if err != nil {
-			code = -1
-		}
-		return string(out), code
+		return runFleetBin(bin, nil, append([]string{"--config-dir", dir, "--token", scoped.ID}, args...)...)
 	}
 
 	cases := []struct {
@@ -292,6 +410,31 @@ func TestEnforceTokenDeniesOutOfScope(t *testing.T) {
 		{"tag set out-of-scope", []string{"tag", "db-01", "role=admin"}},
 		{"doctor out-of-scope", []string{"doctor", "db-01"}},
 		{"template apply out-of-scope", []string{"template", "apply", "db-01", "hardening"}},
+		// The everyday single-server commands (FND-0700).
+		{"exec out-of-scope", []string{"exec", "db-01", "uptime"}},
+		{"file rm out-of-scope", []string{"file", "rm", "db-01", "/tmp/x"}},
+		{"file list out-of-scope", []string{"file", "list", "db-01"}},
+		{"file view server:path out-of-scope", []string{"file", "view", "db-01:/etc/hosts"}},
+		{"service start out-of-scope", []string{"service", "start", "db-01", "nginx"}},
+		{"port open out-of-scope", []string{"port", "open", "db-01", "8080"}},
+		{"svc restart out-of-scope", []string{"svc", "restart", "db-01", "nginx"}},
+		{"journal out-of-scope", []string{"journal", "db-01", "--unit", "nginx"}},
+		{"drift out-of-scope", []string{"drift", "db-01"}},
+		{"drift capture out-of-scope", []string{"drift", "capture", "db-01", "--paths", "/etc/hosts"}},
+		{"guard out-of-scope", []string{"guard", "db-01", "--revert-after", "1m", "true"}},
+		{"server show out-of-scope", []string{"server", "show", "db-01"}},
+		{"server reconnect out-of-scope", []string{"server", "reconnect", "db-01"}},
+		// Not server-first commands: the fail-closed backstop denies them.
+		{"job run", []string{"job", "run", "db-01", "uptime"}},
+		{"logs", []string{"logs"}},
+		{"agent update", []string{"agent", "update"}},
+		{"agent version", []string{"agent", "version"}},
+		// A server scope is a set of names: adding or removing a record would
+		// point an in-scope name at another host (FND-0173), so even in-scope
+		// names are refused.
+		{"server remove in-scope", []string{"server", "remove", "web-01", "--force"}},
+		{"server add over an in-scope name", []string{"server", "add", "web-01", "127.0.0.9", "--no-agent"}},
+		{"server add an in-scope name", []string{"server", "add", "web-02", "127.0.0.9", "--no-agent"}},
 		// FAIL-CLOSED backstop: a controller-management / interactive command that
 		// is neither a scoped server command nor an allowed local command must be
 		// denied for a server-scoped token (it could reach out-of-scope servers).
@@ -317,6 +460,7 @@ func TestEnforceTokenDeniesOutOfScope(t *testing.T) {
 		{"top fleet-wide", []string{"top", "--once"}},
 		{"health fleet-wide", []string{"health"}},
 		{"inventory fleet-wide", []string{"inventory"}},
+		{"server list fleet-wide", []string{"server", "list"}},
 	}
 	for _, c := range cases {
 		out, code := run(c.args...)
@@ -327,21 +471,280 @@ func TestEnforceTokenDeniesOutOfScope(t *testing.T) {
 			t.Errorf("%s: output %q does not contain 'denied'", c.name, out)
 		}
 	}
-
-	// Positive control: an IN-scope firewall enable on web-01 must NOT be denied
-	// by the RBAC layer. It may still fail later (no live agent), so we only
-	// assert the failure is NOT an RBAC denial.
-	out, _ := run("firewall", "enable", "web-01")
-	if strings.Contains(strings.ToLower(out), "is not in this token's scope") {
-		t.Errorf("in-scope firewall enable web-01 was wrongly scope-denied: %q", out)
+	// The rebinding attempts changed nothing.
+	if out, code := runFleetBin(bin, nil, "--config-dir", dir, "server", "list", "--format", "json"); code != 0 ||
+		!strings.Contains(out, `"web-01"`) || strings.Contains(out, "web-02") || strings.Contains(out, "127.0.0.9") {
+		t.Errorf("server records changed under a refused add/remove (exit %d): %s", code, out)
 	}
 
-	// Positive control: an IN-scope single-server inventory (web-01) must NOT be
-	// scope-denied or hit the fleet-wide-read denial — only the bare fan-out is.
-	out, _ = run("inventory", "web-01")
-	if strings.Contains(strings.ToLower(out), "denied") {
-		t.Errorf("in-scope 'inventory web-01' was wrongly denied: %q", out)
+	// FND-0506: `server list` ignores positionals, so an in-scope name added
+	// as a dummy one passed the scope check and the whole fleet was printed.
+	// It is now a usage error, and the out-of-scope record is never printed.
+	for _, args := range [][]string{
+		{"server", "list", "web-01", "--format", "json"},
+		{"template", "list", "web-01"},
+	} {
+		out, code := run(args...)
+		if code == 0 || strings.Contains(out, "db-01") {
+			t.Errorf("%v: exit %d, output %q; want a refusal that prints no out-of-scope server", args, code, out)
+		}
 	}
+
+	// Positive controls: in-scope work must get past RBAC. `server show`
+	// only reads the record, so it must succeed outright...
+	out, code := run("server", "show", "web-01")
+	if code != 0 || !strings.Contains(out, `"web-01"`) {
+		t.Errorf("in-scope 'server show web-01': exit %d, output %q; want exit 0 with the record", code, out)
+	}
+	// ...while commands that need the agent fail on the connection, which
+	// nothing is listening on: never with a denial, never for an unknown server.
+	for _, args := range [][]string{
+		{"firewall", "enable", "web-01"},
+		{"exec", "web-01", "uptime"},
+		{"file", "list", "web-01"},
+	} {
+		out, code := run(args...)
+		lower := strings.ToLower(out)
+		if code == 0 || strings.Contains(lower, "denied") || strings.Contains(lower, "not found") {
+			t.Errorf("in-scope %v: exit %d, output %q; want a connection failure, not a denial", args, code, out)
+		}
+	}
+	// A single-server inventory reports the unreachable server and succeeds.
+	if out, code := run("inventory", "web-01"); code != 0 || !strings.Contains(out, "web-01") || strings.Contains(out, "db-01") {
+		t.Errorf("in-scope 'inventory web-01': exit %d, output %q", code, out)
+	}
+}
+
+// TestPinnedGlobalFlagsCannotBeOverridden pins FND-0507 (and the CLI side of
+// FND-0003): a --token or --config-dir added after the command name, or a
+// second copy, used to override the one a wrapper or sudo rule pinned (last
+// copy wins), so a scoped caller could switch to an unscoped token or another
+// config dir.
+func TestPinnedGlobalFlagsCannotBeOverridden(t *testing.T) {
+	if testing.Short() {
+		t.Skip("subprocess RBAC test skipped in -short mode")
+	}
+	bin := buildFleetBinary(t)
+	dir := initConfigDir(t, bin)
+	seedScopeServers(t, dir)
+	other := initConfigDir(t, bin)
+	app, err := core.Open(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.AddServer(core.ServerRecord{Name: "only-in-other", Address: "127.0.0.1", Port: 1, Mode: transport.ModeDirect}); err != nil {
+		t.Fatal(err)
+	}
+	_ = app.Close()
+
+	store := core.NewTokenStore(dir)
+	scoped, err := store.Create(core.Token{Name: "scoped", Servers: []string{"web-01"}, DestructiveAllowed: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := store.Create(core.Token{Name: "admin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherAdmin, err := core.NewTokenStore(other).Create(core.Token{Name: "mine"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name string
+		env  []string
+		args []string
+	}{
+		{"--token after the command", nil, []string{"--config-dir", dir, "--token", scoped.ID, "server", "show", "db-01", "--token", admin.ID}},
+		{"--token= after the command", nil, []string{"--config-dir", dir, "--token", scoped.ID, "server", "show", "--token=" + admin.ID, "db-01"}},
+		{"--config-dir and --token after the command", nil, []string{"--config-dir", dir, "--token", scoped.ID, "server", "show", "only-in-other", "--config-dir", other, "--token", otherAdmin.ID}},
+		{"FLEET_TOKEN overridden after the command", []string{"FLEET_TOKEN=" + scoped.ID}, []string{"--config-dir", dir, "server", "show", "db-01", "--token", admin.ID}},
+		{"second leading --token", nil, []string{"--config-dir", dir, "--token", scoped.ID, "--token", admin.ID, "server", "show", "db-01"}},
+		// FND-0003 on the command line: --format swallows the "--" and the
+		// --config-dir after it is parsed.
+		{"--config-dir behind a swallowed --", nil, []string{"--config-dir=" + dir, "server", "list", "--format", "--", "--config-dir=" + other}},
+	}
+	for _, c := range cases {
+		out, code := runFleetBin(bin, c.env, c.args...)
+		if code != 1 || strings.Contains(out, "db-01") || strings.Contains(out, "only-in-other") ||
+			!(strings.Contains(out, "must come before the command name") || strings.Contains(out, "more than once")) {
+			t.Errorf("%s: exit %d, output %q; want the misplaced-flag refusal", c.name, code, out)
+		}
+	}
+
+	// The pinned flags in front of the command keep working.
+	if out, code := runFleetBin(bin, nil, "--config-dir", dir, "--token", scoped.ID, "server", "show", "web-01"); code != 0 || !strings.Contains(out, `"web-01"`) {
+		t.Errorf("leading --config-dir/--token: exit %d, output %q", code, out)
+	}
+	if out, code := runFleetBin(bin, []string{"FLEET_TOKEN=" + scoped.ID}, "--config-dir="+dir, "server", "show", "web-01"); code != 0 || !strings.Contains(out, `"web-01"`) {
+		t.Errorf("leading --config-dir= with FLEET_TOKEN: exit %d, output %q", code, out)
+	}
+}
+
+// TestHelpAndCompletionUnderAToken pins FND-0509: bare `fleet`, `fleet help`
+// and shell completion were refused under every token.
+func TestHelpAndCompletionUnderAToken(t *testing.T) {
+	if testing.Short() {
+		t.Skip("subprocess RBAC test skipped in -short mode")
+	}
+	bin := buildFleetBinary(t)
+	dir := initConfigDir(t, bin)
+	seedScopeServers(t, dir)
+	store := core.NewTokenStore(dir)
+	tokens := map[string]core.Token{}
+	for _, tok := range []core.Token{
+		{Name: "admin"},
+		{Name: "ro", ReadOnlyDefault: true},
+		{Name: "exec-only", AllowCommands: []string{"exec"}, DestructiveAllowed: true},
+		{Name: "srv", Servers: []string{"web-01"}},
+	} {
+		created, err := store.Create(tok)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tokens[tok.Name] = created
+	}
+	for name, tok := range tokens {
+		for _, args := range [][]string{{}, {"help"}, {"help", "exec"}} {
+			full := append([]string{"--config-dir", dir, "--token", tok.ID}, args...)
+			if out, code := runFleetBin(bin, nil, full...); code != 0 || !strings.Contains(out, "Usage:") {
+				t.Errorf("token %s, fleet %v: exit %d, output %q; want help", name, args, code, out)
+			}
+		}
+	}
+	// `__complete` parses no flags (the shell passes the user's line after
+	// it), so the token and config dir come from the environment, as they do
+	// on a TAB press in a shell that exported FLEET_TOKEN. Completion works
+	// under an unscoped token...
+	out, code := runFleetBin(bin, []string{"FLEET_CONFIG_DIR=" + dir, "FLEET_TOKEN=" + tokens["admin"].ID}, "__complete", "server", "show", "")
+	if code != 0 || !strings.Contains(out, "web-01") {
+		t.Errorf("__complete under an unscoped token: exit %d, output %q", code, out)
+	}
+	// ...but stays closed to a server-scoped token: the completion functions
+	// list every server, in scope or not.
+	out, code = runFleetBin(bin, []string{"FLEET_CONFIG_DIR=" + dir, "FLEET_TOKEN=" + tokens["srv"].ID}, "__complete", "server", "show", "")
+	if code != 1 || strings.Contains(out, "db-01") || !strings.Contains(out, "denied") {
+		t.Errorf("__complete under a server-scoped token: exit %d, output %q; want a denial", code, out)
+	}
+}
+
+// TestServerReconnectHidesEnrollSecretFromScopedToken pins FND-0523: `server
+// reconnect` printed the raw record, with the pending enrollment secret that
+// `server show` hides from a scoped token.
+func TestServerReconnectHidesEnrollSecretFromScopedToken(t *testing.T) {
+	configDir := newServerCommandTestConfig(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := agent.Server{
+		Mode: transport.ModeDirect, HostKeyPath: filepath.Join(t.TempDir(), "agent_host_key"),
+		AuthorizedKeysPath: filepath.Join(configDir, "keys", "id_ed25519.pub"),
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); _ = srv.Serve(ctx, ln) }()
+	t.Cleanup(func() { stop(); _ = ln.Close(); <-done })
+
+	const secret = "pending-join-secret-0123456789"
+	app, err := core.Open(configDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A server switched to direct mode keeps its pending enrollment secret.
+	if err := app.AddServer(core.ServerRecord{Name: "web", Address: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port, Mode: transport.ModeDirect, User: "cenvero-agent"}); err != nil {
+		t.Fatal(err)
+	}
+	record, err := app.GetServer("web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.EnrollSecret = secret
+	if err := app.SaveServer(record); err != nil {
+		t.Fatal(err)
+	}
+	_ = app.Close()
+
+	store := core.NewTokenStore(configDir)
+	scoped, err := store.Create(core.Token{Name: "ops", AllowCommands: []string{"server"}, DestructiveAllowed: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := runFleetIn(t, configDir, "--token", scoped.ID, "server", "reconnect", "web")
+	if err != nil {
+		t.Fatalf("server reconnect: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, `"web"`) {
+		t.Fatalf("reconnect printed no record: %s", out)
+	}
+	if strings.Contains(out, secret) {
+		t.Fatalf("server reconnect showed a scoped token the pending enrollment secret: %s", out)
+	}
+	// An unscoped invocation still gets the full record.
+	out, err = runFleetIn(t, configDir, "server", "reconnect", "web")
+	if err != nil || !strings.Contains(out, secret) {
+		t.Fatalf("unscoped reconnect: err %v, output %s; want the full record", err, out)
+	}
+}
+
+// TestCheckPinnedGlobalFlagsFollowsTheLeafsFlags drives the check with the
+// real command tree: a "--" ends the flags only where pflag ends them.
+func TestCheckPinnedGlobalFlagsFollowsTheLeafsFlags(t *testing.T) {
+	root := executedRootCommand(t)
+	cases := []struct {
+		args []string
+		ok   bool
+	}{
+		{[]string{"--config-dir", "A", "--token", "T", "exec", "web-01", "id"}, true},
+		{[]string{"--config-dir", "A", "exec", "web-01", "--", "echo", "--token"}, true},
+		{[]string{"--config-dir", "A", "exec", "web-01", "--json", "--", "echo", "--token", "x"}, true},
+		{[]string{"--config-dir", "A", "exec", "web-01", "--timeout", "--", "--token", "x", "id"}, false},
+		{[]string{"--config-dir", "A", "exec", "web-01", "--token", "x", "id"}, false},
+		{[]string{"--config-dir=A", "server", "list", "--format", "--", "--config-dir=B"}, false},
+		{[]string{"--config-dir=A", "server", "list", "--format=json", "--", "--config-dir=B"}, true},
+		{[]string{"--config-dir=A", "--config-dir=B", "status"}, false},
+	}
+	for _, c := range cases {
+		leaf, _, err := root.Find(c.args)
+		if err != nil {
+			t.Fatalf("%q: %v", c.args, err)
+		}
+		if err := checkPinnedGlobalFlags(leaf, c.args); (err == nil) != c.ok {
+			t.Errorf("checkPinnedGlobalFlags(%q) = %v, want ok=%v", c.args, err, c.ok)
+		}
+	}
+}
+
+// TestPinnedGlobalFlagsCheckedBeforeAnything runs the check through the root
+// command's own pre-run hook, the way main does.
+func TestPinnedGlobalFlagsCheckedBeforeAnything(t *testing.T) {
+	configDir := newServerCommandTestConfig(t)
+	// Another initialized controller: without the check, status would run there.
+	args := []string{"--config-dir", configDir, "status", "--config-dir", newServerCommandTestConfig(t)}
+	saved := invocationArgs
+	invocationArgs = func() []string { return args }
+	t.Cleanup(func() { invocationArgs = saved })
+	root := NewRootCommand()
+	root.SetArgs(args)
+	root.SetOut(io.Discard)
+	root.SetErr(io.Discard)
+	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "--config-dir must come before the command name") {
+		t.Fatalf("status with a trailing --config-dir: err = %v", err)
+	}
+}
+
+// TestServerScopedLeavesValidateTheirArgs guards FND-0506's root cause: every
+// leaf of a server-first command must validate its positionals, so the name
+// the scope check vets is one the command uses. (enforceToken also refuses a
+// server-scoped token any such leaf without a validator.)
+func TestServerScopedLeavesValidateTheirArgs(t *testing.T) {
+	walkRunnable(NewRootCommand(), func(cmd *cobra.Command) {
+		path := commandSecurityPath(cmd)
+		if serverArgCommands[strings.Fields(path)[0]] && cmd.Args == nil {
+			t.Errorf("%q has no Args validator: cobra accepts any positionals for it", path)
+		}
+	})
 }
 
 // TestEnforceTokenDeniesSensitiveLocal proves a scoped token cannot run
@@ -404,6 +807,7 @@ func TestPerTokenSecretAllowlist(t *testing.T) {
 	}
 	bin := buildFleetBinary(t)
 	dir := initConfigDir(t, bin)
+	seedScopeServers(t, dir)
 
 	// Seed two secrets: one the scoped token may read, one it may not.
 	secrets := core.NewSecretStore(dir)
@@ -463,6 +867,7 @@ func TestPerTokenSecretAllowlist(t *testing.T) {
 	if strings.Contains(out, "allowed-secrets") {
 		t.Errorf("scoped token was wrongly denied its allowed secret: %q", out)
 	}
+	assertPastRBAC(t, "scoped token, allowed secret", out)
 
 	// The unscoped admin token is unrestricted: referencing any secret must not be
 	// denied by the secret allowlist.
@@ -470,6 +875,7 @@ func TestPerTokenSecretAllowlist(t *testing.T) {
 	if strings.Contains(out, "allowed-secrets") {
 		t.Errorf("unscoped admin token was wrongly secret-allowlist-denied: %q", out)
 	}
+	assertPastRBAC(t, "admin token, any secret", out)
 }
 
 // TestPlaybookCmdPolicyGate pins the FL-injection fix: `fleet run` (playbooks)
@@ -543,6 +949,7 @@ func TestCmdPolicyGatesNonExecCommands(t *testing.T) {
 	}
 	bin := buildFleetBinary(t)
 	dir := initConfigDir(t, bin)
+	seedScopeServers(t, dir)
 
 	// Seed a deny pattern that blocks any command containing "rm -rf /".
 	store, err := core.NewCmdPolicyStore(dir)
@@ -597,6 +1004,7 @@ func TestCmdPolicyGatesNonExecCommands(t *testing.T) {
 	if strings.Contains(out, "cmd-policy deny pattern") {
 		t.Errorf("non-denied 'job run uptime' was wrongly blocked by cmd-policy: %q", out)
 	}
+	assertPastRBAC(t, "job run uptime", out)
 }
 
 // TestCmdPolicyCorruptFailsClosed proves the HIGH fail-open fix: when the
@@ -654,6 +1062,7 @@ func runFleetSubprocess(t *testing.T) (dir string, run func(args ...string) (str
 	t.Helper()
 	bin := buildFleetBinary(t)
 	dir = initConfigDir(t, bin)
+	seedScopeServers(t, dir)
 	run = func(args ...string) (string, int) {
 		full := append([]string{"--config-dir", dir}, args...)
 		cmd := exec.Command(bin, full...)
@@ -687,6 +1096,7 @@ func TestSSHRefusedUnderCmdPolicy(t *testing.T) {
 	if strings.Contains(out, "cannot be command-policy-constrained") {
 		t.Errorf("ssh was policy-refused with no cmd-policy configured: %q", out)
 	}
+	assertPastRBAC(t, "ssh web-01 without a cmd-policy", out)
 
 	// Configure a deny pattern: ssh must now be refused before any agent contact.
 	store, err := core.NewCmdPolicyStore(dir)
@@ -741,6 +1151,7 @@ func TestSvcActionCmdPolicyGate(t *testing.T) {
 	if strings.Contains(out, "cmd-policy deny pattern") {
 		t.Errorf("svc restart was wrongly blocked by the 'systemctl stop' deny pattern: %q", out)
 	}
+	assertPastRBAC(t, "svc restart web-01 nginx", out)
 }
 
 // TestTunnelTargetScopedToLoopback pins finding #4: enforceToken scope-checks the
@@ -753,6 +1164,7 @@ func TestTunnelTargetScopedToLoopback(t *testing.T) {
 	}
 	bin := buildFleetBinary(t)
 	dir := initConfigDir(t, bin)
+	seedScopeServers(t, dir)
 
 	store := core.NewTokenStore(dir)
 	scoped, err := store.Create(core.Token{Name: "scoped", Servers: []string{"web-01"}, DestructiveAllowed: true})
@@ -789,6 +1201,7 @@ func TestTunnelTargetScopedToLoopback(t *testing.T) {
 	if strings.Contains(out, "may only tunnel to a loopback target") {
 		t.Errorf("a loopback tunnel target was wrongly scope-denied: %q", out)
 	}
+	assertPastRBAC(t, "tunnel web-01 8080:80", out)
 }
 
 // TestCommandOnlyTokenBackstop pins finding #7: the fail-closed backstop must
@@ -846,8 +1259,8 @@ func TestCommandOnlyTokenBackstop(t *testing.T) {
 
 	// Positive control: `status` is an allowed safe-local command and must NOT be
 	// denied by the backstop.
-	out, _ := run("status")
-	if strings.Contains(strings.ToLower(out), "scoped token cannot run") {
-		t.Errorf("read-only token was wrongly backstop-denied 'status': %q", out)
+	out, code := run("status")
+	if code != 0 || strings.Contains(strings.ToLower(out), "denied") {
+		t.Errorf("read-only token 'status': exit %d, output %q; want exit 0", code, out)
 	}
 }

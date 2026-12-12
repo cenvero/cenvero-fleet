@@ -34,6 +34,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/cenvero/fleet/internal/core"
 )
 
 // CommandArg is one positional argument of a command, parsed from its usage line.
@@ -154,9 +156,6 @@ const (
 // It is off unless the UI was started with --control, because it lets whoever
 // holds this UI's session token run fleet commands with the UI's authority.
 const errConsoleOff = "the Control view is off in this console. To turn it on, run `fleet console stop`, then `fleet console`; if you move it to the background, answer y to keep Control on"
-
-// reservedRunFlags may not come from the browser: the launcher pins them.
-var reservedRunFlags = []string{"--config-dir", "--token"}
 
 // sensitiveFlagNames have values that are masked in the run history and shown
 // as password fields. It is the one list: the CLI's catalog asks
@@ -418,15 +417,12 @@ func validateRunArgs(args []string) error {
 			return errors.New("arguments must be valid UTF-8")
 		}
 	}
-	for _, a := range args {
-		if a == "--" {
-			break // everything after is positional
-		}
-		for _, f := range reservedRunFlags {
-			if a == f || strings.HasPrefix(a, f+"=") {
-				return fmt.Errorf("%s is fixed by the web UI and cannot be set here", f)
-			}
-		}
+	// The reserved flags are refused anywhere, even after "--": the launcher
+	// puts them before the command, every browser argument comes after it, and
+	// "--" does not reliably end the flags (written after a value-taking flag
+	// such as `--format --`, it is that flag's value and parsing goes on).
+	if flag, _ := core.MisplacedPinnedFlag(args, false, nil); flag != "" {
+		return fmt.Errorf("%s is fixed by the web UI and cannot be set here", flag)
 	}
 	return nil
 }

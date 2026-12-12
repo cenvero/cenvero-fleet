@@ -36,6 +36,7 @@ import (
 	"github.com/cenvero/fleet/internal/version"
 	"github.com/cenvero/fleet/pkg/proto"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 // actingOperator is the audit-attribution label for the verified --token, set by
@@ -79,6 +80,11 @@ func NewRootCommand() *cobra.Command {
 		// here on is a runtime failure (a server that doesn't exist, a
 		// refused connection): report it without dumping the usage block.
 		cmd.SilenceUsage = true
+		// A wrapper, a sudo rule or the web console pins --config-dir and the
+		// token ahead of the command; a later copy must not override them.
+		if err := checkPinnedGlobalFlags(cmd, invocationArgs()); err != nil {
+			return err
+		}
 		configDir = core.ResolveConfigDir(configDir)
 		// Commands that are always allowed before init
 		switch cmd.Name() {
@@ -325,6 +331,49 @@ func noUnknownSubcommand(cmd *cobra.Command, args []string) error {
 	return errors.New(unknownSubcommandMessage(cmd, args[0]))
 }
 
+// invocationArgs returns the arguments cobra parses for this process: main
+// never calls SetArgs, so they are os.Args[1:]. Tests that drive the root
+// command with SetArgs replace it.
+var invocationArgs = func() []string { return os.Args[1:] }
+
+// checkPinnedGlobalFlags refuses a --config-dir or --token that comes after the
+// command name, or that is given twice. Persistent flags parse anywhere on the
+// line and the last copy wins, so without this a caller who may only add
+// arguments after `fleet exec web-01` (a sudo rule, a wrapper, the web
+// console's launcher) could switch to a config dir or token of their own and
+// leave the pinned token's scope. A "--" ends the scan only where pflag ends
+// flag parsing: after a value-taking flag written without "=", "--" is that
+// flag's value and parsing goes on.
+func checkPinnedGlobalFlags(cmd *cobra.Command, args []string) error {
+	if cmd.DisableFlagParsing {
+		// Nothing after the command name is parsed as a flag. (`__complete`,
+		// which the shell calls with the user's whole line after it.)
+		return nil
+	}
+	fs := cmd.Flags()
+	lookup := func(name string, shorthand bool) (bool, bool) {
+		var f *pflag.Flag
+		if shorthand {
+			f = fs.ShorthandLookup(name)
+		} else {
+			f = fs.Lookup(name)
+		}
+		if f == nil {
+			return false, false
+		}
+		return true, f.NoOptDefVal == ""
+	}
+	flag, repeated := core.MisplacedPinnedFlag(args, true, lookup)
+	switch {
+	case flag == "":
+		return nil
+	case repeated:
+		return fmt.Errorf("%s was given more than once; give it once, before the command name", flag)
+	default:
+		return fmt.Errorf("%s must come before the command name (fleet %s <value> <command> ...); after it, it could override the one a wrapper or the web console set", flag, flag)
+	}
+}
+
 // resolveTokenID returns the presented RBAC token id, mirroring enforceToken:
 // the inherited persistent --token flag first, then the FLEET_TOKEN env var. It
 // returns "" when no token is presented (an unscoped invocation).
@@ -358,7 +407,8 @@ func currentVerifiedToken(cmd *cobra.Command, configDir string) (*core.Token, er
 }
 
 // serverRecordsForOutput strips pending enrollment credentials for constrained
-// tokens. No-token invocations and unscoped admin-equivalent tokens retain the
+// tokens, and drops the records of servers outside a server-scoped token's
+// scope. No-token invocations and unscoped admin-equivalent tokens retain the
 // existing output, preserving administrator workflows such as first enrollment.
 func serverRecordsForOutput(cmd *cobra.Command, configDir string, records []core.ServerRecord) ([]core.ServerRecord, error) {
 	token, err := currentVerifiedToken(cmd, configDir)
@@ -368,9 +418,16 @@ func serverRecordsForOutput(cmd *cobra.Command, configDir string, records []core
 	if token == nil || !token.IsScoped() {
 		return records, nil
 	}
-	redacted := make([]core.ServerRecord, len(records))
-	for i, record := range records {
-		redacted[i] = record.WithoutEnrollSecret()
+	tags := core.NewTagStore(configDir)
+	redacted := make([]core.ServerRecord, 0, len(records))
+	for _, record := range records {
+		inScope, err := token.ServerInScope(record.Name, tags)
+		if err != nil {
+			return nil, fmt.Errorf("denied: %w", err)
+		}
+		if inScope {
+			redacted = append(redacted, record.WithoutEnrollSecret())
+		}
 	}
 	return redacted, nil
 }
@@ -379,6 +436,9 @@ func serverRecordForOutput(cmd *cobra.Command, configDir string, record core.Ser
 	records, err := serverRecordsForOutput(cmd, configDir, []core.ServerRecord{record})
 	if err != nil {
 		return core.ServerRecord{}, err
+	}
+	if len(records) == 0 {
+		return core.ServerRecord{}, fmt.Errorf("denied: server %q is not in this token's scope", record.Name)
 	}
 	return records[0], nil
 }
@@ -492,11 +552,29 @@ func enforceToken(cmd *cobra.Command, configDir, tokenFlag string) error {
 	// Classify the FULL runnable Cobra path (including nested leaves such as
 	// `file defaults set`). Unknown paths are denied rather than silently treated
 	// as reads; the exhaustive command-tree test makes additions update this table.
-	commandPath := commandSecurityPath(cmd)
-	isDestructive, classified := core.ClassifyCommandMutation(commandPath, args)
+	commandPath, isDestructive, classified := classifyLeaf(cmd)
 	if !classified {
 		fmt.Fprintf(cmd.ErrOrStderr(), "denied: command %q has no RBAC mutation classification (fail closed)\n", commandPath)
 		AuditDeniedHardExit(configDir, token.Name, fmt.Sprintf("%s denied: unclassified command leaf", commandPath))
+		os.Exit(1)
+	}
+
+	// A server scope is a set of names: adding or removing a server record
+	// decides which host a name stands for, so a server-scoped token may never
+	// do it, --destructive or not.
+	if err := core.AuthorizeServerRebinding(token, commandPath); err != nil {
+		fmt.Fprintln(cmd.ErrOrStderr(), err.Error())
+		AuditDeniedHardExit(configDir, token.Name, err.Error())
+		os.Exit(1)
+	}
+
+	// The scope check below vets a server-first command by its first
+	// positional. A leaf without an Args validator accepts any positionals and
+	// may ignore them (cobra's legacy rule), so a server-scoped token could pass
+	// an in-scope name the command never uses: refuse it (fail closed).
+	if serverScoped && serverArgCommands[top] && cmd.Args == nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "denied: a server-scoped token cannot run %q: it does not take a server to check against the scope\n", commandPath)
+		AuditDeniedHardExit(configDir, token.Name, fmt.Sprintf("%s denied for server-scoped token (leaf does not validate its positionals)", commandPath))
 		os.Exit(1)
 	}
 
@@ -639,6 +717,14 @@ func topLevelCommand(cmd *cobra.Command) (top, sub string) {
 	return top, sub
 }
 
+// classifyLeaf returns the command's full security path and the mutation
+// classification enforceToken hands to core.Authorize as isDestructive.
+func classifyLeaf(cmd *cobra.Command) (path string, mutating, known bool) {
+	path = commandSecurityPath(cmd)
+	mutating, known = core.ClassifyCommandMutation(path, commandPositionalArgs(cmd))
+	return path, mutating, known
+}
+
 // commandPositionalArgs returns the positional (non-flag) args for cmd.
 func commandPositionalArgs(cmd *cobra.Command) []string {
 	if cmd.Flags() != nil {
@@ -712,15 +798,18 @@ var serverArgCommands = map[string]bool{
 // serverArgCommands is denied fail-closed for a server-scoped token, so a
 // server-targeting command that is ever added but forgotten cannot silently
 // bypass scoping.
+//
+// `__complete` (shell completion) is deliberately absent: the completion
+// functions list every server's name and address, whatever the token's scope.
 var scopedLocalCommands = map[string]bool{
 	"status":       true,
 	"version":      true,
 	"context":      true,
 	"autocomplete": true,
 	"shell-init":   true,
-	"completion":   true,
+	"completion":   true, // `completion <shell>` prints a script (preRun skips it today)
 	"help":         true,
-	"":             true, // bare `fleet` (root help)
+	"fleet":        true, // bare `fleet` (root help): topLevelCommand names the root "fleet"
 }
 
 // bestEffortTargetServer extracts the targeted server name for a command, if it
@@ -1473,6 +1562,9 @@ func newServerCommand(configDir *string) *cobra.Command {
 	list := &cobra.Command{
 		Use:   "list",
 		Short: "List servers",
+		// No positionals: a server name here would be ignored, yet the RBAC
+		// scope check would vet it as the target.
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			app, err := openApp(*configDir)
 			if err != nil {
@@ -1639,6 +1731,10 @@ If the server is unreachable or credentials have changed, use one of:
 				return err
 			}
 			server, err := app.GetServer(args[0])
+			if err != nil {
+				return err
+			}
+			server, err = serverRecordForOutput(cmd, *configDir, server)
 			if err != nil {
 				return err
 			}
@@ -2393,6 +2489,7 @@ func newTemplateCommand(configDir *string) *cobra.Command {
 	templateCmd.AddCommand(&cobra.Command{
 		Use:   "list",
 		Short: "List available templates",
+		Args:  cobra.NoArgs, // see `server list`
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			app, err := openApp(*configDir)
 			if err != nil {

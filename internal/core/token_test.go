@@ -760,3 +760,194 @@ func TestTagDestructiveClassification(t *testing.T) {
 		t.Error("bare tag (read) must NOT be destructive")
 	}
 }
+
+// FND-0177: --read-only-default checked only the top-level name, and port,
+// drift, config and alerts are read commands with mutating leaves, so a
+// read-only token that also had --destructive could open firewall ports.
+func TestAuthorizeReadOnlyDefaultRefusesMutatingLeafOfReadCommand(t *testing.T) {
+	tok := Token{Name: "ro", ReadOnlyDefault: true, DestructiveAllowed: true}
+	for _, path := range []string{"port open", "port close", "drift capture", "alerts ack"} {
+		mutating, known := ClassifyCommandMutation(path, nil)
+		if !known || !mutating {
+			t.Fatalf("%q classification = %v,%v, want mutating", path, mutating, known)
+		}
+		top := strings.Fields(path)[0]
+		if !IsReadCommand(top) {
+			t.Fatalf("%q is no longer a read command; pick another read command with a mutating leaf", top)
+		}
+		if err := Authorize(tok, top, "", mutating, nil, nil); err == nil || !strings.Contains(err.Error(), "read-only") {
+			t.Errorf("read-only token ran %q: err = %v, want a read-only denial", path, err)
+		}
+	}
+	// The read leaves of the same commands still pass.
+	for _, path := range []string{"port list", "drift", "alerts"} {
+		mutating, _ := ClassifyCommandMutation(path, nil)
+		if err := Authorize(tok, strings.Fields(path)[0], "", mutating, nil, nil); err != nil {
+			t.Errorf("read-only token refused the read %q: %v", path, err)
+		}
+	}
+	// An explicit allow entry still overrides the read-only default.
+	allowed := Token{Name: "ro", ReadOnlyDefault: true, DestructiveAllowed: true, AllowCommands: []string{"port"}}
+	if err := Authorize(allowed, "port", "", true, nil, nil); err != nil {
+		t.Errorf("explicitly allowed port open refused: %v", err)
+	}
+}
+
+// FND-0178: a deny entry that is not a top-level command name denied nothing,
+// and the token was still created. Create now refuses such entries.
+func TestTokenCreateRejectsDenyEntriesThatDenyNothing(t *testing.T) {
+	store := NewTokenStore(t.TempDir())
+	for _, deny := range [][]string{{"Exec"}, {"file rm"}, {"exce"}, {"exec", "firewal"}} {
+		if _, err := store.Create(Token{Name: "t", Servers: []string{"web-01"}, DenyCommands: deny}); err == nil {
+			t.Errorf("Create accepted deny list %q, which denies nothing", deny)
+		}
+	}
+	if list, err := store.List(); err != nil || len(list) != 0 {
+		t.Fatalf("refused tokens were stored: %v %v", list, err)
+	}
+	// Every real top-level command is accepted, including the argument-sensitive tag.
+	if _, err := store.Create(Token{Name: "t", DenyCommands: []string{"exec", "ssh", "fw", "firewall", "tag", "file"}}); err != nil {
+		t.Fatalf("Create refused real command names: %v", err)
+	}
+}
+
+// FND-0173: a server scope is a set of names, so a server-scoped token must
+// never add or remove server records (it could point an in-scope name at any
+// host), whatever --destructive says.
+func TestAuthorizeServerRebindingRefusesServerScopedTokens(t *testing.T) {
+	for _, tok := range []Token{
+		{Name: "s", Servers: []string{"web-01"}, DestructiveAllowed: true},
+		{Name: "g", Groups: []string{"role=web"}, DestructiveAllowed: true, AllowCommands: []string{"server"}},
+	} {
+		for _, path := range []string{"server add", "server remove", " server   remove "} {
+			if err := AuthorizeServerRebinding(tok, path); err == nil || !strings.Contains(err.Error(), "denied") {
+				t.Errorf("%s: %q err = %v, want a denial", tok.Name, path, err)
+			}
+		}
+		for _, path := range []string{"server show", "server reconnect", "exec", "server"} {
+			if err := AuthorizeServerRebinding(tok, path); err != nil {
+				t.Errorf("%s: %q refused: %v", tok.Name, path, err)
+			}
+		}
+	}
+	// Tokens without a server scope keep their existing rules.
+	for _, tok := range []Token{{Name: "admin"}, {Name: "cmd", AllowCommands: []string{"server"}, DestructiveAllowed: true}} {
+		if err := AuthorizeServerRebinding(tok, "server add"); err != nil {
+			t.Errorf("%s: server add refused: %v", tok.Name, err)
+		}
+	}
+}
+
+// FND-0509: bare `fleet` and `fleet help` are refused by an allow list or a
+// read-only default although they only print help.
+func TestAuthorizeAllowsHelpUnderEveryScope(t *testing.T) {
+	for _, tok := range []Token{
+		{Name: "allow", AllowCommands: []string{"exec"}},
+		{Name: "ro", ReadOnlyDefault: true},
+		{Name: "srv", Servers: []string{"web-01"}},
+	} {
+		for _, top := range []string{"fleet", "help"} {
+			if err := Authorize(tok, top, "", false, nil, nil); err != nil {
+				t.Errorf("%s: %q refused: %v", tok.Name, top, err)
+			}
+		}
+	}
+	if err := Authorize(Token{Name: "d", DenyCommands: []string{"help"}}, "help", "", false, nil, nil); err == nil {
+		t.Error("an explicit deny entry for help was ignored")
+	}
+	for _, path := range []string{"help", "__complete", "completion bash", "completion zsh", "completion fish", "completion powershell"} {
+		if mutating, known := ClassifyCommandMutation(path, nil); !known || mutating {
+			t.Errorf("%q classification = %v,%v, want a known read", path, mutating, known)
+		}
+	}
+}
+
+func TestTokenServerInScope(t *testing.T) {
+	dir := t.TempDir()
+	tags := NewTagStore(dir)
+	if err := tags.SetTags("web-02", map[string]string{"role": "web"}); err != nil {
+		t.Fatal(err)
+	}
+	tok := Token{Name: "s", Servers: []string{"web-01"}, Groups: []string{"role=web"}}
+	for name, want := range map[string]bool{"web-01": true, "web-02": true, "db-01": false} {
+		if got, err := tok.ServerInScope(name, tags); err != nil || got != want {
+			t.Errorf("ServerInScope(%q) = %v, %v; want %v", name, got, err, want)
+		}
+	}
+	if got, err := (Token{Name: "admin"}).ServerInScope("db-01", nil); err != nil || !got {
+		t.Errorf("a token without a server scope: %v, %v", got, err)
+	}
+}
+
+// FND-0003 / FND-0507: the pinned --config-dir/--token must not be overridable
+// by a later copy, including one behind a "--" that a value-taking flag
+// swallows as its value.
+func TestMisplacedPinnedFlag(t *testing.T) {
+	// The flags of a made-up leaf: --format and -o take a value, --json and -y do not.
+	lookup := func(name string, shorthand bool) (bool, bool) {
+		if shorthand {
+			switch name {
+			case "o":
+				return true, true
+			case "y", "h":
+				return true, false
+			}
+			return false, false
+		}
+		switch name {
+		case "format":
+			return true, true
+		case "json", "help":
+			return true, false
+		}
+		return false, false
+	}
+	cases := []struct {
+		name     string
+		args     []string
+		flag     string
+		repeated bool
+	}{
+		{"leading pair", []string{"--config-dir", "A", "--token", "T", "server", "list"}, "", false},
+		{"leading = form", []string{"--config-dir=A", "--token=T", "exec", "web-01", "id"}, "", false},
+		{"leading value that looks like a flag", []string{"--token", "--config-dir", "status"}, "", false},
+		{"leading local flag first", []string{"--format", "json", "--token", "T", "server", "list"}, "", false},
+		{"after the command", []string{"--config-dir", "A", "exec", "web-01", "--config-dir", "B", "id"}, "--config-dir", false},
+		{"after the command, = form", []string{"exec", "web-01", "--token=mine", "id"}, "--token", false},
+		{"right after the command name", []string{"exec", "--token", "mine", "web-01", "id"}, "--token", false},
+		{"repeated leading", []string{"--token", "T", "--token", "mine", "exec", "web-01", "id"}, "--token", true},
+		{"repeated config-dir", []string{"--config-dir=A", "--config-dir=B", "status"}, "--config-dir", true},
+		{"-- swallowed by --format", []string{"--config-dir=A", "server", "list", "--format", "--", "--config-dir=B"}, "--config-dir", false},
+		{"-- swallowed by -o", []string{"exec", "web-01", "-o", "--", "--token", "x"}, "--token", false},
+		{"-- swallowed by -yo", []string{"exec", "web-01", "-yo", "--", "--token", "x"}, "--token", false},
+		{"-- after an unknown flag", []string{"exec", "web-01", "--mystery", "--", "--token", "x"}, "--token", false},
+		{"real -- after a bool flag", []string{"exec", "web-01", "--json", "--", "echo", "--token"}, "", false},
+		{"real -- after a = value", []string{"exec", "web-01", "--format=x", "--", "--config-dir=B"}, "", false},
+		{"real -- after -ox", []string{"exec", "web-01", "-ox", "--", "--token"}, "", false},
+		{"real -- first", []string{"exec", "--", "web-01", "--token"}, "", false},
+		{"value of a flag", []string{"exec", "web-01", "--format", "--token", "id"}, "", false},
+		{"similar names", []string{"console", "serve", "--token-stdin", "--config-directory"}, "", false},
+	}
+	for _, c := range cases {
+		flag, repeated := MisplacedPinnedFlag(c.args, true, lookup)
+		if flag != c.flag || repeated != c.repeated {
+			t.Errorf("%s: MisplacedPinnedFlag(%q) = %q,%v; want %q,%v", c.name, c.args, flag, repeated, c.flag, c.repeated)
+		}
+	}
+
+	// Without a lookup and without a leading slot (the web console's
+	// arguments), every copy is refused, "--" or not.
+	for _, args := range [][]string{
+		{"--token", "x"}, {"--config-dir=/tmp"}, {"--", "--token"},
+		{"--format", "--", "--config-dir=B"}, {"--json", "--", "--token=x"},
+	} {
+		if flag, _ := MisplacedPinnedFlag(args, false, nil); flag == "" {
+			t.Errorf("MisplacedPinnedFlag(%q, no leading, no lookup) accepted a reserved flag", args)
+		}
+	}
+	for _, args := range [][]string{{"--", "echo"}, {"--format", "json", "web-01"}, {"--token-stdin"}} {
+		if flag, _ := MisplacedPinnedFlag(args, false, nil); flag != "" {
+			t.Errorf("MisplacedPinnedFlag(%q, no leading, no lookup) = %q, want none", args, flag)
+		}
+	}
+}
