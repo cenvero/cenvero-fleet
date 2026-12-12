@@ -5,6 +5,7 @@ package webui
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,6 +49,7 @@ type fakeRemote struct {
 	dlDelay          time.Duration
 	dlErr            error
 	dlCalls          int
+	dlCancelled      int
 }
 
 func newFakeRemote(data []byte) *fakeRemote {
@@ -105,12 +108,20 @@ func (f *fakeRemote) CatRemoteFile(_, _ string, w io.Writer) (int64, error) {
 	return n, nil
 }
 
-func (f *fakeRemote) DownloadFile(_, _, localPath string, _ core.FileTransferOptions, _ core.ProgressFunc) (proto.FileStatResult, error) {
+func (f *fakeRemote) DownloadFileContext(ctx context.Context, _, _, localPath string, _ core.FileTransferOptions, _ core.ProgressFunc) (proto.FileStatResult, error) {
 	f.mu.Lock()
 	f.dlCalls++
 	f.mu.Unlock()
 	if f.dlDelay > 0 {
-		time.Sleep(f.dlDelay)
+		// Like the real engine: a cancel stops it at its next chunk.
+		select {
+		case <-time.After(f.dlDelay):
+		case <-ctx.Done():
+			f.mu.Lock()
+			f.dlCancelled++
+			f.mu.Unlock()
+			return proto.FileStatResult{}, ctx.Err()
+		}
 	}
 	if f.dlErr != nil {
 		return proto.FileStatResult{}, f.dlErr
@@ -624,4 +635,111 @@ func waitDone(t *testing.T, s *Server, id string) progressSnapshot {
 	snap, _ := s.hub.snapshot(id)
 	t.Fatalf("transfer %s did not finish: %+v", id, snap)
 	return progressSnapshot{}
+}
+
+// FND-0055: once the response no longer needs the parallel engine (here the
+// sequential reader finished first) the engine is cancelled, so it stops
+// downloading into temp disk and frees its slot.
+func TestStreamDownloadCancelsParallelEngineItNoLongerNeeds(t *testing.T) {
+	setThreshold(t, 1024)
+	data := randomBytes(t, 8*(16<<10))
+	fake := newFakeRemote(data)
+	fake.chunk = 16 << 10
+	fake.dlDelay = time.Minute // the parallel copy would take far longer
+	s, base := newStreamTestServer(t, fake)
+
+	res, err := http.Get(downloadURL(base, s, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(res.Body)
+	res.Body.Close()
+	if err != nil || !bytes.Equal(body, data) {
+		t.Fatalf("download: err=%v equal=%v", err, bytes.Equal(body, data))
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		fake.mu.Lock()
+		calls, cancelled := fake.dlCalls, fake.dlCancelled
+		fake.mu.Unlock()
+		if calls == 1 && cancelled == 1 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("parallel engine calls=%d cancelled=%d: it kept running after the response was complete", calls, cancelled)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func setSequentialLimit(t *testing.T, v int64) {
+	t.Helper()
+	old := sequentialStreamLimit
+	sequentialStreamLimit = v
+	t.Cleanup(func() { sequentialStreamLimit = old })
+}
+
+// FND-0054: the sequential reader cannot deliver more than
+// sequentialStreamLimit bytes. A larger file used to abort there whenever both
+// parallel slots were taken; it now waits for a slot and completes.
+func TestStreamDownloadOverSequentialLimitWaitsForAParallelSlot(t *testing.T) {
+	setThreshold(t, 1024)
+	setSequentialLimit(t, 4*(16<<10))
+	data := randomBytes(t, 16*(16<<10))
+	fake := newFakeRemote(data)
+	fake.chunk = 16 << 10
+	fake.catFailAfter = 4 * (16 << 10) // core refuses to stream past its limit
+	fake.dlDelay = 50 * time.Millisecond
+	s, base := newStreamTestServer(t, fake)
+
+	// Both parallel slots are busy with other downloads for a while.
+	for range cap(backgroundDownloadSlots) {
+		backgroundDownloadSlots <- struct{}{}
+	}
+	released := make(chan struct{})
+	go func() {
+		defer close(released)
+		time.Sleep(300 * time.Millisecond)
+		for range cap(backgroundDownloadSlots) {
+			<-backgroundDownloadSlots
+		}
+	}()
+	t.Cleanup(func() { <-released })
+
+	res, err := http.Get(downloadURL(base, s, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	body, err := io.ReadAll(res.Body)
+	if err != nil || !bytes.Equal(body, data) {
+		t.Fatalf("download over the sequential limit with busy slots: err=%v got %d/%d bytes", err, len(body), len(data))
+	}
+}
+
+// FND-0054: when no temporary copy can be prepared for a file over the
+// sequential limit, the download is refused before any byte is sent instead
+// of aborting after the limit.
+func TestStreamDownloadOverSequentialLimitFailsBeforeFirstByte(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the temp dir comes from TMP/TEMP on Windows")
+	}
+	setThreshold(t, 1024)
+	setSequentialLimit(t, 4*(16<<10))
+	data := randomBytes(t, 16*(16<<10))
+	fake := newFakeRemote(data)
+	fake.chunk = 16 << 10
+	fake.catFailAfter = 4 * (16 << 10)
+	s, base := newStreamTestServer(t, fake)
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
+
+	res, err := http.Get(downloadURL(base, s, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	body, _ := io.ReadAll(res.Body)
+	if res.StatusCode == http.StatusOK || !strings.Contains(string(body), "temporary copy") {
+		t.Fatalf("got %d %.120q, want a JSON error before the first byte", res.StatusCode, body)
+	}
 }

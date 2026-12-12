@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
@@ -27,6 +28,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -50,14 +52,28 @@ type Server struct {
 	// files is the remote read surface used for streaming downloads and
 	// previews (the App itself outside tests).
 	files remoteFiles
+	// tree lists and deletes remote entries when a move removes its source
+	// (the App itself when nil).
+	tree remoteTree
 	// guardSnap is a short-lived snapshot of the protected-path guard that
 	// keeps the Local source away from the controller's config dir and key
-	// files (see pathGuard in protect.go); serverKeys are the last key paths read
-	// from the server records.
-	guardMu    sync.Mutex
-	guardAt    time.Time
-	guardSnap  localGuard
-	serverKeys []string
+	// files (see pathGuard in protect.go); serverKeys are the key paths of the
+	// last complete read of the server records, serverKeysLoaded whether there
+	// was one.
+	guardMu          sync.Mutex
+	guardAt          time.Time
+	guardSnap        localGuard
+	serverKeys       []string
+	serverKeysLoaded bool
+	// guardIDs is the identity walk of the protected roots (guardIDsKey) the
+	// snapshots share for identityTTL.
+	guardIDs    *identitySet
+	guardIDsKey string
+	guardIDsAt  time.Time
+	// bg tracks the transfers that run after their request returned (copy,
+	// move, the remote leg of an upload): they count as use for IdleFor, and
+	// Serve cancels them and waits for them when it stops.
+	bg background
 	// authorizer, when set, applies the RBAC token the UI was launched with
 	// to reads the UI performs beyond file management (the Fleet overview).
 	authorizer func(command string) error
@@ -205,10 +221,82 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener, onReady func(
 	if s.terminal != nil {
 		s.terminal.closeAll(3 * time.Second)
 	}
+	// Stop the transfers the browser started: single-file legs stop at their
+	// next chunk (and remove their spool files); folder legs cannot be
+	// interrupted, so they get a bounded wait.
+	s.bg.stop(backgroundStopGrace)
 	if err == http.ErrServerClosed {
 		return nil
 	}
 	return err
+}
+
+// backgroundStopGrace bounds how long Serve waits for background transfers
+// after cancelling them.
+const backgroundStopGrace = 5 * time.Second
+
+// errStopping refuses a transfer that would start while the server stops.
+var errStopping = errors.New("the web UI is stopping; start the transfer again after it restarts")
+
+// background runs transfers that outlive their request.
+type background struct {
+	mu      sync.Mutex
+	ctx     context.Context
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
+	stopped bool
+}
+
+// goBackground runs fn in its own goroutine with a context that Serve cancels
+// when it stops. Until fn returns the UI counts as in use (see IdleFor).
+func (s *Server) goBackground(fn func(ctx context.Context)) error {
+	b := &s.bg
+	b.mu.Lock()
+	if b.stopped {
+		b.mu.Unlock()
+		return errStopping
+	}
+	if b.ctx == nil {
+		b.ctx, b.cancel = context.WithCancel(context.Background()) // #nosec G118 -- server-lifetime context, cancelled by stop
+	}
+	ctx := b.ctx
+	b.wg.Add(1)
+	s.activity.inFlight.Add(1)
+	b.mu.Unlock()
+	go func() {
+		defer func() {
+			s.markUsed()
+			s.activity.inFlight.Add(-1)
+			b.wg.Done()
+		}()
+		fn(ctx)
+	}()
+	return nil
+}
+
+// stop refuses new background work, cancels what runs and waits for it up to
+// grace. It reports whether everything finished.
+func (b *background) stop(grace time.Duration) bool {
+	b.mu.Lock()
+	b.stopped = true
+	cancel := b.cancel
+	b.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	done := make(chan struct{})
+	go func() {
+		b.wg.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	}
 }
 
 func (s *Server) routes() http.Handler {
@@ -431,9 +519,13 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	// says so instead of quietly reusing a stored token.
 	launchToken, launchState := "", ""
 	if code := r.URL.Query().Get("c"); code != "" {
-		switch s.redeemLaunchCode(code) {
+		// FND-0010 (U301): the token must be the one read with the outcome,
+		// under launch.mu; replace this line with
+		// `outcome, token := s.redeemLaunchCodeToken(code)` once it exists.
+		outcome, token := s.redeemLaunchCode(code), s.Token()
+		switch outcome {
 		case launchRedeemed:
-			launchToken, launchState = s.Token(), "ok"
+			launchToken, launchState = token, "ok"
 			s.markUsed()
 		case launchReused:
 			launchState = "reset"
@@ -956,6 +1048,13 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request, move boo
 		}
 	}
 
+	if srcLocal && dstLocal {
+		if err := refuseLocalCopyIntoItself(srcPath, dstPath); err != nil {
+			badRequest(w, err)
+			return
+		}
+	}
+
 	kind := "copy"
 	if move {
 		kind = "move"
@@ -972,22 +1071,63 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request, move boo
 		writeError(w, err)
 		return
 	}
-	go func() {
+	if err := s.goBackground(func(ctx context.Context) {
 		prog := func(u core.ProgressUpdate) { s.hub.update(id, u) }
 		var err error
 		switch {
 		case !srcLocal && !dstLocal: // server → server
 			err = s.transferServerToServer(srcServer, srcPath, dstServer, dstPath, recursive, move, prog)
 		case srcLocal && !dstLocal: // local → server (upload)
-			err = s.transferLocalToServer(srcPath, dstServer, dstPath, recursive, move, prog)
+			err = s.transferLocalToServer(ctx, srcPath, dstServer, dstPath, recursive, move, prog)
 		case !srcLocal && dstLocal: // server → local (download)
-			err = s.transferServerToLocal(srcServer, srcPath, dstPath, recursive, move, prog)
+			err = s.transferServerToLocal(ctx, srcServer, srcPath, dstPath, recursive, move, prog)
 		default: // local → local
 			err = transferLocalToLocal(srcPath, dstPath, move)
 		}
 		s.hub.finish(id, err)
-	}()
+	}); err != nil {
+		s.hub.finish(id, err)
+		writeError(w, err)
+		return
+	}
 	writeJSON(w, map[string]string{"id": id})
+}
+
+// errCopyIntoItself refuses a Local-to-Local copy or move of a folder into
+// itself or one of its own subfolders, which would never end.
+var errCopyIntoItself = errors.New("cannot copy or move a folder into itself or one of its own subfolders")
+
+// refuseLocalCopyIntoItself refuses dst when src is a directory and dst is src
+// or lies inside it, under any spelling: symlinks are resolved and every
+// existing ancestor of dst is compared with src by file identity.
+func refuseLocalCopyIntoItself(src, dst string) error {
+	// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; both paths were approved by cleanLocalTree
+	srcInfo, err := os.Stat(src) // #nosec G703 -- operator-selected local path approved by cleanLocalTree
+	if err != nil || !srcInfo.IsDir() {
+		return nil // the transfer reports a missing source; a file has no inside
+	}
+	g := localGuard{fold: runtime.GOOS == "windows" || runtime.GOOS == "darwin"}
+	srcForms := []string{src}
+	if resolved := resolveExistingPrefix(src); resolved != "" {
+		srcForms = append(srcForms, resolved)
+	}
+	dstForms := []string{dst}
+	if resolved := resolveExistingPrefix(dst); resolved != "" {
+		dstForms = append(dstForms, resolved)
+	}
+	for _, sf := range srcForms {
+		for _, df := range dstForms {
+			if g.within(sf, df) {
+				return errCopyIntoItself
+			}
+		}
+	}
+	for _, q := range existingChain(dst) {
+		if os.SameFile(q.info, srcInfo) {
+			return errCopyIntoItself
+		}
+	}
+	return nil
 }
 
 func (s *Server) transferServerToServer(srcServer, srcPath, dstServer, dstPath string, recursive, move bool, prog core.ProgressFunc) error {
@@ -1006,35 +1146,42 @@ func (s *Server) transferServerToServer(srcServer, srcPath, dstServer, dstPath s
 	}
 }
 
-func (s *Server) transferLocalToServer(srcPath, dstServer, dstPath string, recursive, move bool, prog core.ProgressFunc) error {
-	var err error
-	if recursive {
-		_, err = s.app.UploadDir(dstServer, srcPath, dstPath, core.FileTransferOptions{}, prog)
-	} else {
-		_, err = s.app.UploadFile(dstServer, srcPath, dstPath, core.FileTransferOptions{}, prog)
-	}
-	if err != nil || !move {
+func (s *Server) transferLocalToServer(ctx context.Context, srcPath, dstServer, dstPath string, recursive, move bool, prog core.ProgressFunc) error {
+	upload := func() error {
+		var err error
+		if recursive {
+			_, err = s.app.UploadDir(dstServer, srcPath, dstPath, core.FileTransferOptions{}, prog)
+		} else {
+			_, err = s.app.UploadFileContext(ctx, dstServer, srcPath, dstPath, core.FileTransferOptions{}, prog)
+		}
 		return err
 	}
-	if recursive {
-		// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; protected controller paths are refused by cleanLocal/cleanLocalWrite before this, and acting on operator-chosen local paths is its purpose
-		return os.RemoveAll(srcPath) // #nosec G703 -- localhost-only same-origin file manager intentionally accepts the operator-selected absolute local path
+	if !move {
+		return upload()
 	}
-	// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; protected controller paths are refused by cleanLocal/cleanLocalWrite before this, and acting on operator-chosen local paths is its purpose
-	return os.Remove(srcPath) // #nosec G703 -- localhost-only same-origin file manager intentionally accepts the operator-selected absolute local path
+	return moveLocalSource(srcPath, recursive, upload)
 }
 
-func (s *Server) transferServerToLocal(srcServer, srcPath, dstPath string, recursive, move bool, prog core.ProgressFunc) error {
-	var err error
-	if recursive {
-		_, err = s.app.DownloadDir(srcServer, srcPath, dstPath, core.FileTransferOptions{}, prog)
-	} else {
-		_, err = s.app.DownloadFile(srcServer, srcPath, dstPath, core.FileTransferOptions{}, prog)
+func (s *Server) transferServerToLocal(ctx context.Context, srcServer, srcPath, dstPath string, recursive, move bool, prog core.ProgressFunc) error {
+	if !recursive {
+		got, err := s.app.DownloadFileContext(ctx, srcServer, srcPath, dstPath, core.FileTransferOptions{}, prog)
+		if err != nil || !move {
+			return err
+		}
+		return s.removeRemoteFileIfUnchanged(srcServer, srcPath, got.Entry)
 	}
-	if err != nil || !move {
+	download := func() error {
+		_, err := s.app.DownloadDir(srcServer, srcPath, dstPath, core.FileTransferOptions{}, prog)
 		return err
 	}
-	return s.app.RemoteDelete(srcServer, srcPath, recursive)
+	if !move {
+		return download()
+	}
+	style, err := s.targetPathStyle(srcServer)
+	if err != nil {
+		return err
+	}
+	return s.moveRemoteTree(srcServer, style, srcPath, download)
 }
 
 func transferLocalToLocal(srcPath, dstPath string, move bool) error {
@@ -1061,6 +1208,308 @@ func copyLocalFile(src, dst string, mode os.FileMode) error {
 // copyLocalTree recursively copies a directory tree on the controller.
 func copyLocalTree(src, dst string) error {
 	return core.CopyLocalTreeAtomic(src, dst)
+}
+
+// A move between the controller and a server copies, then removes its
+// source. The copy can take hours and the source can change meanwhile, so the
+// source is listed before the copy and only entries that are still exactly
+// what was listed (same file, size and modification time) are removed;
+// anything that changed or appeared is kept and reported.
+
+// remoteTree is the slice of *core.App a move uses to remove its remote
+// source. It exists so tests can substitute a remote.
+type remoteTree interface {
+	ListRemoteDirHidden(serverName, remotePath string, showHidden bool) (proto.FileListResult, error)
+	StatRemoteFile(serverName, remotePath string) (proto.FileStatResult, error)
+	RemoteDelete(serverName, remotePath string, recursive bool) error
+}
+
+func (s *Server) remoteOps() remoteTree {
+	if s.tree != nil {
+		return s.tree
+	}
+	return s.app
+}
+
+// maxMoveSnapshotDepth bounds the folder depth a move lists.
+const maxMoveSnapshotDepth = 256
+
+// errMoveKept explains a move whose copy succeeded but whose source was not
+// (completely) removed.
+func errMoveKept(kept []string, total int) error {
+	sort.Strings(kept)
+	shown := kept
+	if len(shown) > 3 {
+		shown = shown[:3]
+	}
+	more := ""
+	if total > len(shown) {
+		more = fmt.Sprintf(" and %d more", total-len(shown))
+	}
+	return fmt.Errorf("copied, but the source was not removed completely: %d item(s) changed or appeared while it was being transferred and were kept (%s%s)", total, strings.Join(shown, ", "), more)
+}
+
+// sameLocalVersion reports whether a and b are the same regular file with the
+// same size and modification time.
+func sameLocalVersion(a, b os.FileInfo) bool {
+	return a.Mode().IsRegular() && b.Mode().IsRegular() && os.SameFile(a, b) &&
+		a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+}
+
+// moveLocalSource runs transfer (which copies src elsewhere) and then removes
+// from src only what transfer copied unchanged. src was approved by
+// cleanLocalTree.
+func moveLocalSource(src string, recursive bool, transfer func() error) error {
+	if !recursive {
+		before, err := os.Lstat(src) // #nosec G703 -- operator-selected local path approved by cleanLocalTree
+		if err != nil {
+			return err
+		}
+		if err := transfer(); err != nil {
+			return err
+		}
+		after, err := os.Lstat(src) // #nosec G703 -- operator-selected local path approved by cleanLocalTree
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil || !sameLocalVersion(before, after) {
+			return errMoveKept([]string{filepath.Base(src)}, 1)
+		}
+		return os.Remove(src) // #nosec G703 -- operator-selected local path approved by cleanLocalTree
+	}
+	before, err := snapshotLocalTree(src)
+	if err != nil {
+		return err
+	}
+	if err := transfer(); err != nil {
+		return err
+	}
+	return removeLocalSnapshot(src, before)
+}
+
+// snapshotLocalTree lists every entry under root (root itself as "."),
+// without following symlinks.
+func snapshotLocalTree(root string) (map[string]os.FileInfo, error) {
+	out := map[string]os.FileInfo{}
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error { // #nosec G703 -- operator-selected local tree approved by cleanLocalTree
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		if strings.Count(rel, string(filepath.Separator)) > maxMoveSnapshotDepth {
+			return fmt.Errorf("%s is nested too deeply to move", root)
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		out[rel] = info
+		return nil
+	})
+	return out, err
+}
+
+// removeLocalSnapshot removes the regular files of before that are unchanged,
+// then the folders of before that are left empty, deepest first.
+func removeLocalSnapshot(root string, before map[string]os.FileInfo) error {
+	var dirs []string
+	for rel, info := range before {
+		if info.IsDir() {
+			dirs = append(dirs, rel)
+			continue
+		}
+		p := filepath.Join(root, rel)
+		cur, err := os.Lstat(p) // #nosec G703 -- entry listed beneath an approved local tree
+		if err != nil || !sameLocalVersion(info, cur) {
+			continue // gone, changed or not a regular file: kept (reported below)
+		}
+		_ = os.Remove(p) // #nosec G703 -- entry listed beneath an approved local tree
+	}
+	sort.Slice(dirs, func(i, j int) bool { return pathDepth(dirs[i]) > pathDepth(dirs[j]) })
+	for _, rel := range dirs {
+		p := filepath.Join(root, rel)
+		cur, err := os.Lstat(p) // #nosec G703 -- entry listed beneath an approved local tree
+		if err != nil || !cur.IsDir() || !os.SameFile(before[rel], cur) {
+			continue
+		}
+		_ = os.Remove(p) // #nosec G703 -- only succeeds on an empty folder
+	}
+	if _, err := os.Lstat(root); errors.Is(err, fs.ErrNotExist) { // #nosec G703 -- approved local tree
+		return nil
+	}
+	var kept []string
+	total := 0
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error { // #nosec G703 -- approved local tree
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		total++
+		if rel, err := filepath.Rel(root, p); err == nil && len(kept) < 3 {
+			kept = append(kept, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	if total == 0 {
+		return fmt.Errorf("copied, but the source folder %s could not be removed", filepath.Base(root))
+	}
+	return errMoveKept(kept, total)
+}
+
+func pathDepth(rel string) int {
+	if rel == "." || rel == "" {
+		return 0
+	}
+	return strings.Count(filepath.ToSlash(rel), "/") + 1
+}
+
+// sameRemoteVersion reports whether a and b describe the same kind of entry
+// with the same size and modification time.
+func sameRemoteVersion(a, b proto.FileEntry) bool {
+	return a.IsDir == b.IsDir && a.IsSymlink == b.IsSymlink && a.Type == b.Type &&
+		a.Size == b.Size && a.ModTime.Equal(b.ModTime)
+}
+
+// regularRemote reports whether e is a regular file (agents that predate
+// FileEntry.Type leave it empty).
+func regularRemote(e proto.FileEntry) bool {
+	return !e.IsDir && !e.IsSymlink && (e.Type == "" || e.Type == proto.FileEntryTypeRegular)
+}
+
+// removeRemoteFileIfUnchanged removes a moved remote file only if it is still
+// the version that was copied (got).
+func (s *Server) removeRemoteFileIfUnchanged(server, p string, got proto.FileEntry) error {
+	ops := s.remoteOps()
+	now, err := ops.StatRemoteFile(server, p)
+	if err != nil {
+		return fmt.Errorf("copied, but the source was not removed: %w", err)
+	}
+	if !sameRemoteVersion(got, now.Entry) {
+		return errMoveKept([]string{p}, 1)
+	}
+	return ops.RemoteDelete(server, p, false)
+}
+
+// remoteItem is one entry of a remote tree snapshot.
+type remoteItem struct {
+	path  string
+	entry proto.FileEntry
+}
+
+// snapshotRemoteTree lists every entry under root, keyed by its slash-joined
+// path relative to root ("" for root itself, whose entry is left empty).
+func (s *Server) snapshotRemoteTree(server string, style core.TargetPathStyle, root string) (map[string]remoteItem, error) {
+	ops := s.remoteOps()
+	out := map[string]remoteItem{"": {path: root, entry: proto.FileEntry{IsDir: true}}}
+	var walk func(dir, rel string, depth int) error
+	walk = func(dir, rel string, depth int) error {
+		if depth > maxMoveSnapshotDepth {
+			return fmt.Errorf("%s is nested too deeply to move", root)
+		}
+		res, err := ops.ListRemoteDirHidden(server, dir, true)
+		if err != nil {
+			return err
+		}
+		for _, e := range res.Entries {
+			name := e.RawName()
+			child := style.Join(dir, name)
+			key := name
+			if rel != "" {
+				key = rel + "/" + name
+			}
+			out[key] = remoteItem{path: child, entry: e}
+			if e.IsDir && !e.IsSymlink {
+				if err := walk(child, key, depth+1); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	return out, walk(root, "", 0)
+}
+
+// moveRemoteTree runs transfer (which copies the remote folder root elsewhere)
+// and then removes from root only what was there, unchanged, before the copy.
+// When nothing changed at all, root is removed with one recursive delete;
+// otherwise entry by entry, keeping folders that still hold something.
+func (s *Server) moveRemoteTree(server string, style core.TargetPathStyle, root string, transfer func() error) error {
+	before, err := s.snapshotRemoteTree(server, style, root)
+	if err != nil {
+		return err
+	}
+	if err := transfer(); err != nil {
+		return err
+	}
+	after, err := s.snapshotRemoteTree(server, style, root)
+	if err != nil {
+		return fmt.Errorf("copied, but the source was not removed: %w", err)
+	}
+	ops := s.remoteOps()
+	same := len(before) == len(after)
+	for rel, b := range before {
+		if a, ok := after[rel]; !ok || !sameRemoteVersion(a.entry, b.entry) {
+			same = false
+			break
+		}
+	}
+	if same {
+		return ops.RemoteDelete(server, root, true)
+	}
+	// dirty holds every folder that keeps something: removing it would
+	// remove an entry that changed or appeared during the copy.
+	dirty := map[string]bool{}
+	markParents := func(rel string) {
+		for rel != "" {
+			if i := strings.LastIndex(rel, "/"); i >= 0 {
+				rel = rel[:i]
+			} else {
+				rel = ""
+			}
+			dirty[rel] = true
+		}
+	}
+	var dirs []string
+	var kept []string
+	for rel, a := range after {
+		if rel == "" {
+			continue
+		}
+		b, listed := before[rel]
+		switch {
+		case a.entry.IsDir && !a.entry.IsSymlink && listed && b.entry.IsDir:
+			dirs = append(dirs, rel)
+		case listed && regularRemote(a.entry) && sameRemoteVersion(a.entry, b.entry):
+			if err := ops.RemoteDelete(server, a.path, false); err != nil {
+				kept = append(kept, rel)
+				markParents(rel)
+			}
+		default:
+			kept = append(kept, rel)
+			markParents(rel)
+		}
+	}
+	sort.Slice(dirs, func(i, j int) bool { return strings.Count(dirs[i], "/") > strings.Count(dirs[j], "/") })
+	for _, rel := range dirs {
+		if dirty[rel] {
+			continue
+		}
+		if err := ops.RemoteDelete(server, after[rel].path, false); err != nil {
+			kept = append(kept, rel+"/")
+			markParents(rel)
+		}
+	}
+	if !dirty[""] {
+		if err := ops.RemoteDelete(server, root, false); err == nil {
+			return nil
+		}
+	}
+	if len(kept) == 0 {
+		return fmt.Errorf("copied, but the source folder %s could not be removed", root)
+	}
+	return errMoveKept(kept, len(kept))
 }
 
 func (s *Server) handleCopy(w http.ResponseWriter, r *http.Request) { s.handleTransfer(w, r, false) }
@@ -1165,13 +1614,18 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	go func() {
+	if err := s.goBackground(func(ctx context.Context) {
 		defer os.Remove(tmpPath)
-		_, err := s.app.UploadFile(server, tmpPath, remotePath, core.FileTransferOptions{}, func(u core.ProgressUpdate) {
+		_, err := s.app.UploadFileContext(ctx, server, tmpPath, remotePath, core.FileTransferOptions{}, func(u core.ProgressUpdate) {
 			s.hub.update(id, u)
 		})
 		s.hub.finish(id, err)
-	}()
+	}); err != nil {
+		_ = os.Remove(tmpPath)
+		s.hub.finish(id, err)
+		writeError(w, err)
+		return
+	}
 	writeJSON(w, map[string]string{"id": id, "remote_path": remotePath})
 }
 
@@ -1210,21 +1664,22 @@ func (s *Server) handleRead(w http.ResponseWriter, r *http.Request) {
 			writeError(w, err)
 			return
 		}
-		// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; protected controller paths are refused by cleanLocal/cleanLocalWrite before this, and acting on operator-chosen local paths is its purpose
-		info, err := os.Stat(clean) // #nosec G703 -- localhost-only same-origin file manager intentionally accepts the operator-selected absolute local path
-		if err != nil {
-			writeError(w, err)
-			return
-		}
-		if info.IsDir() {
-			writeError(w, fmt.Errorf("cannot edit a directory"))
-			return
-		}
 		// Read bounded via an explicit open + LimitReader instead of trusting the
 		// stat size: a file that grows between the stat and the read can't slip past
-		// the cap (TOCTOU), and O_NOFOLLOW refuses a symlinked target.
-		// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; protected controller paths are refused by cleanLocal/cleanLocalWrite before this, and acting on operator-chosen local paths is its purpose
-		f, oerr := os.OpenFile(clean, os.O_RDONLY|oNoFollow, 0) // #nosec G304,G703 -- path validated by cleanLocalPath; O_NOFOLLOW set
+		// the cap (TOCTOU). openLocalRegular refuses a symlinked final component,
+		// a FIFO or device (without blocking on it) and a handle that is a
+		// protected file.
+		f, info, oerr := s.openLocalRegular(clean, false)
+		if errors.Is(oerr, errNotRegular) {
+			switch {
+			case info != nil && info.IsDir():
+				oerr = fmt.Errorf("cannot edit a directory")
+			case info != nil && info.Mode()&os.ModeSymlink != 0:
+				oerr = fmt.Errorf("cannot edit a symlink; open the file it points to")
+			default:
+				oerr = fmt.Errorf("cannot edit a special file (FIFO, device or socket)")
+			}
+		}
 		if oerr != nil {
 			writeError(w, oerr)
 			return
@@ -1723,7 +2178,9 @@ func (s *Server) handleCompress(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.app.CompressPaths(server, dir, names, archive, format); err != nil {
+	// The archive name must be free unless the page asks to replace it.
+	overwrite := r.Form.Get("overwrite") == "1" || r.Form.Get("overwrite") == "true"
+	if err := s.app.CompressPathsWithOptions(server, dir, names, archive, format, core.CompressOptions{Overwrite: overwrite}); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -1796,7 +2253,13 @@ func (s *Server) handleChecksum(w http.ResponseWriter, r *http.Request) {
 			writeError(w, err)
 			return
 		}
-		p = clean
+		sum, err := s.localSHA256(clean)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, map[string]string{"sha256": sum})
+		return
 	}
 	sum, err := s.app.ChecksumPath(server, p)
 	if err != nil {
@@ -1804,6 +2267,25 @@ func (s *Server) handleChecksum(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]string{"sha256": sum})
+}
+
+// localSHA256 hashes an approved controller-local regular file through
+// openLocalRegular, so a FIFO cannot block the request and a swapped-in link
+// to a protected file is refused.
+func (s *Server) localSHA256(clean string) (string, error) {
+	f, _, err := s.openLocalRegular(clean, true)
+	if errors.Is(err, errNotRegular) {
+		return "", fmt.Errorf("%s is not a regular file", filepath.Base(clean))
+	}
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // handleDuplicate copies a file/dir to a sibling named "<name> copy.<ext>".

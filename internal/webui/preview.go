@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -93,22 +92,19 @@ func (s *Server) previewText(w http.ResponseWriter, server, p string) {
 			writeError(w, err)
 			return
 		}
-		// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; protected controller paths are refused by cleanLocal/cleanLocalWrite before this, and acting on operator-chosen local paths is its purpose
-		f, err := os.Open(clean) // #nosec G304,G703 -- operator-selected local path; config dir refused by cleanLocal
+		// openLocalRegular checks the type before reading (a FIFO would
+		// block a plain open) and the opened handle against the protected
+		// files (the path can change after cleanLocal approved it).
+		f, info, err := s.openLocalRegular(clean, true)
+		if errors.Is(err, errNotRegular) {
+			writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "not a regular file"})
+			return
+		}
 		if err != nil {
 			writeError(w, err)
 			return
 		}
 		defer f.Close()
-		info, err := f.Stat()
-		if err != nil {
-			writeError(w, err)
-			return
-		}
-		if info.IsDir() || !info.Mode().IsRegular() {
-			writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "not a regular file"})
-			return
-		}
 		size = info.Size()
 		head, err = io.ReadAll(io.LimitReader(f, maxPreviewTextBytes+1))
 		if err != nil {
@@ -187,22 +183,16 @@ func (s *Server) previewImage(w http.ResponseWriter, r *http.Request, server, p 
 			writeError(w, err)
 			return
 		}
-		// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; protected controller paths are refused by cleanLocal/cleanLocalWrite before this, and acting on operator-chosen local paths is its purpose
-		f, err := os.Open(clean) // #nosec G304,G703 -- operator-selected local path; config dir refused by cleanLocal
+		f, info, err := s.openLocalRegular(clean, true)
+		if errors.Is(err, errNotRegular) {
+			writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "not a regular file"})
+			return
+		}
 		if err != nil {
 			writeError(w, err)
 			return
 		}
 		defer f.Close()
-		info, err := f.Stat()
-		if err != nil {
-			writeError(w, err)
-			return
-		}
-		if !info.Mode().IsRegular() {
-			writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "not a regular file"})
-			return
-		}
 		if info.Size() > maxPreviewImageBytes {
 			writeJSONStatus(w, http.StatusRequestEntityTooLarge, map[string]string{"error": fmt.Sprintf("image too large to preview (limit %d MiB)", maxPreviewImageBytes>>20)})
 			return

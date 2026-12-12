@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cenvero/fleet/internal/core"
@@ -33,9 +34,18 @@ var errProtectedPath = errors.New("access denied: the controller's configuration
 // relocate or overwrite the protected files without ever naming them.
 var errContainsProtected = errors.New("access denied: this location contains the controller's configuration directory or key files, so the web UI will not copy, move, rename, archive or delete it as a whole")
 
+// errGuardUnavailable is returned for every Local-source request while the
+// guard cannot tell which key files to protect: a server record could not be
+// read and no complete list of the servers' key paths was ever loaded.
+var errGuardUnavailable = errors.New("access denied: a server record could not be read, so the web UI cannot tell which SSH key files to keep out of the Local source")
+
+// errNotRegular is returned by openLocalRegular for a directory, FIFO, device,
+// socket or other entry that is not a regular file.
+var errNotRegular = errors.New("not a regular file")
+
 // isProtectedErr reports whether err is one of the guard's refusals.
 func isProtectedErr(err error) bool {
-	return errors.Is(err, errProtectedPath) || errors.Is(err, errContainsProtected)
+	return errors.Is(err, errProtectedPath) || errors.Is(err, errContainsProtected) || errors.Is(err, errGuardUnavailable)
 }
 
 // localGuard confines the Local source away from protected locations. It is
@@ -47,14 +57,27 @@ func isProtectedErr(err error) bool {
 //     planted elsewhere cannot be used to reach a protected root;
 //   - by file identity (os.SameFile) of every existing ancestor, so spellings
 //     the filesystem treats as the same entry — Unicode NFC vs NFD names on
-//     macOS, case variants on case-insensitive volumes, bind mounts, hard links
-//     to a key file — cannot slip past the string comparisons.
+//     macOS, case variants on case-insensitive volumes — cannot slip past the
+//     string comparisons;
+//   - by the identity of every file and directory inside a protected root, so
+//     a hard link to a file in the config dir (the default primary key is
+//     one) or a bind mount of one of its subdirectories is refused too.
+//
+// What the guard approves is a path, and the filesystem can change after
+// that. Reads therefore go through openLocalRegular, which checks the handle
+// it opened against the same identities. A tree that merely contains a hard
+// link to a protected file is not detected by the tree checks.
 type localGuard struct {
 	roots []string
 	fold  bool
 	// ids holds, per root, the identity of every existing ancestor-or-self of
 	// that root together with the path components below it.
 	ids [][]pathLink
+	// inside is the identity of every entry inside a protected root, built on
+	// first use.
+	inside *identitySet
+	// unavailable, when set, refuses every path (see errGuardUnavailable).
+	unavailable error
 }
 
 // pathLink is one existing ancestor-or-self of a path: its identity and the
@@ -97,7 +120,92 @@ func newLocalGuard(paths ...string) localGuard {
 			g.ids = append(g.ids, chain)
 		}
 	}
+	g.inside = &identitySet{roots: g.roots}
 	return g
+}
+
+// maxProtectedEntries bounds the walk that collects the identities inside the
+// protected roots (a log directory can grow large). Entries past it are still
+// protected by path, just not against hard links or bind mounts.
+const maxProtectedEntries = 200_000
+
+// identitySet holds the identity of every file and directory inside the
+// protected roots (and of regular files that symlinks there point to). It is
+// built once, on first use, per guard snapshot.
+type identitySet struct {
+	roots []string
+	once  sync.Once
+	ids   map[fileID]struct{}
+	// infos are the entries whose identity the platform does not expose
+	// (Windows); they are compared with os.SameFile.
+	infos []os.FileInfo
+}
+
+func (set *identitySet) add(info os.FileInfo) {
+	if id, ok := fileIdentity(info); ok {
+		set.ids[id] = struct{}{}
+		return
+	}
+	set.infos = append(set.infos, info)
+}
+
+func (set *identitySet) has(info os.FileInfo) bool {
+	if id, ok := fileIdentity(info); ok {
+		_, found := set.ids[id]
+		return found
+	}
+	for _, known := range set.infos {
+		if os.SameFile(known, info) {
+			return true
+		}
+	}
+	return false
+}
+
+func (set *identitySet) build() {
+	set.ids = map[fileID]struct{}{}
+	n := 0
+	for _, root := range set.roots {
+		// Security: root is one of the controller's own protected locations
+		// (config dir, key, data or log path); this read-only walk only
+		// records identities so that other spellings of them are refused.
+		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error { // #nosec G703 -- read-only walk of the controller's own protected locations
+			if err != nil {
+				return nil // missing or unreadable: nothing to record
+			}
+			n++
+			if n > maxProtectedEntries {
+				return filepath.SkipAll
+			}
+			if p == root && d.IsDir() {
+				if info, err := os.Stat(p); err == nil && set.has(info) {
+					return filepath.SkipDir // the same directory under another spelling
+				}
+			}
+			if d.Type()&fs.ModeSymlink != 0 {
+				// A link inside a protected directory is not walked, but the
+				// regular file it names is what the controller uses there.
+				if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
+					set.add(info)
+				}
+				return nil
+			}
+			if info, err := os.Lstat(p); err == nil {
+				set.add(info)
+			}
+			return nil
+		})
+	}
+}
+
+// protectsIdentity reports whether info is the identity of an entry inside a
+// protected root.
+func (g localGuard) protectsIdentity(info os.FileInfo) bool {
+	if g.inside == nil || info == nil {
+		return false
+	}
+	g.inside.once.Do(g.inside.build)
+	return g.inside.has(info)
 }
 
 func (g localGuard) key(p string) string {
@@ -148,6 +256,13 @@ func (g localGuard) matches(p string, tree bool) bool {
 		}
 	}
 	chain := existingChain(p)
+	for _, q := range chain {
+		// p is, or lies beneath, an entry that is inside a protected root
+		// under another name: a hard link or a bind mount.
+		if g.protectsIdentity(q.info) {
+			return true
+		}
+	}
 	for _, rootChain := range g.ids {
 		for _, q := range chain {
 			for _, a := range rootChain {
@@ -170,6 +285,9 @@ func (g localGuard) matches(p string, tree bool) bool {
 // is inside a protected root. Use it for single-entry operations: listing,
 // reading, writing or creating one file or directory.
 func (g localGuard) check(p string) error {
+	if g.unavailable != nil {
+		return g.unavailable
+	}
 	if len(g.roots) == 0 {
 		return nil
 	}
@@ -184,6 +302,9 @@ func (g localGuard) check(p string) error {
 // whole tree: copy, move, rename, delete, archive members and the target of a
 // merge.
 func (g localGuard) checkTree(p string) error {
+	if g.unavailable != nil {
+		return g.unavailable
+	}
 	if len(g.roots) == 0 {
 		return nil
 	}
@@ -196,10 +317,16 @@ func (g localGuard) checkTree(p string) error {
 	return nil
 }
 
-// checkFollowedTree walks p the way a symlink-following archiver (`zip -r`)
-// does and refuses if any symlink beneath it reaches, or contains, a protected
-// root. Symlinked directories are walked too, once each.
+// checkFollowedTree walks p the way a symlink-following archiver would and
+// refuses if any symlink beneath it reaches, or contains, a protected root.
+// Symlinked directories are walked too, once each. core no longer lets zip
+// follow links (it passes -y on Unix and refuses links on Windows), so this is
+// defence in depth for zip archives: a link stored in one still names a
+// protected location.
 func (g localGuard) checkFollowedTree(p string) error {
+	if g.unavailable != nil {
+		return g.unavailable
+	}
 	if len(g.roots) == 0 {
 		return nil
 	}
@@ -246,7 +373,7 @@ func existingChain(p string) []pathLink {
 	cur := p
 	for i := 0; i < 512; i++ {
 		// codeql[go/path-injection] read-only stat performed by the protected-path guard itself to decide whether to refuse the request
-		if info, err := os.Stat(cur); err == nil {
+		if info, err := os.Stat(cur); err == nil { // #nosec G703 -- read-only stat by the protected-path guard itself, to decide whether to refuse the request
 			rest := make([]string, len(below))
 			for j := range below {
 				rest[j] = below[len(below)-1-j]
@@ -303,15 +430,37 @@ func (s *Server) pathGuard() localGuard {
 	if !s.guardAt.IsZero() && time.Since(s.guardAt) < guardTTL {
 		return s.guardSnap
 	}
-	s.guardSnap = newLocalGuard(s.protectedPaths()...)
+	paths, unavailable := s.protectedPaths()
+	g := newLocalGuard(paths...)
+	g.unavailable = unavailable
+	// Walking the protected trees for their identities costs more than the
+	// rest of the guard, so the walk is reused for identityTTL while the
+	// roots stay the same.
+	rootsKey := strings.Join(g.roots, "\x00")
+	if s.guardIDs != nil && s.guardIDsKey == rootsKey && time.Since(s.guardIDsAt) < identityTTL {
+		g.inside = s.guardIDs
+	} else {
+		s.guardIDs, s.guardIDsKey, s.guardIDsAt = g.inside, rootsKey, time.Now()
+	}
+	s.guardSnap = g
 	s.guardAt = time.Now()
 	return s.guardSnap
 }
 
+// identityTTL bounds how long the identities collected inside the protected
+// roots are reused. An entry created there since is still protected by path;
+// only a hard link made to it within this window could go unnoticed.
+const identityTTL = 10 * time.Second
+
 // protectedPaths lists the controller locations the Local source must never
 // expose. Most live inside the config dir by default, but each can be
 // configured elsewhere (and server key paths usually are). Caller holds guardMu.
-func (s *Server) protectedPaths() []string {
+//
+// The key paths of every readable server record are always included. When a
+// record cannot be read its key path is unknown: the last complete list this
+// Server loaded stays protected, and if there never was one (a fresh process,
+// or CheckLocalPath) the returned error makes the guard refuse everything.
+func (s *Server) protectedPaths() ([]string, error) {
 	cfg := s.app.Config
 	paths := []string{
 		s.app.ConfigDir,
@@ -323,8 +472,14 @@ func (s *Server) protectedPaths() []string {
 		cfg.Runtime.AggregatedLogDir,
 	}
 	for _, key := range []string{cfg.Crypto.PrimaryKey, cfg.Crypto.HostKey, cfg.Crypto.PreviousPrimaryKey} {
-		if filepath.IsAbs(key) {
+		switch {
+		case key == "":
+		case filepath.IsAbs(key):
 			paths = append(paths, key)
+		default:
+			// core opens a key name as ConfigDir/keys/<name>; a name with
+			// ".." in it lands outside the config dir.
+			paths = append(paths, filepath.Join(s.app.ConfigDir, "keys", key))
 		}
 	}
 	for _, db := range []string{cfg.Database.SQLite.StatePath, cfg.Database.SQLite.MetricsPath, cfg.Database.SQLite.EventsPath} {
@@ -332,15 +487,28 @@ func (s *Server) protectedPaths() []string {
 			paths = append(paths, db, db+"-wal", db+"-shm", db+"-journal")
 		}
 	}
-	if servers, err := s.app.ListServersStrict(); err == nil {
-		keys := make([]string, 0, 2*len(servers))
-		for _, rec := range servers {
-			keys = append(keys, rec.KeyPath, rec.Agent.LoginKey)
-		}
-		s.serverKeys = keys
+	servers, problems, err := s.app.ListServerRecords()
+	keys := make([]string, 0, 2*len(servers))
+	for _, rec := range servers {
+		keys = append(keys, rec.KeyPath, rec.Agent.LoginKey)
 	}
-	// On a read error the last known key paths stay protected.
-	return append(paths, s.serverKeys...)
+	if err == nil && len(problems) == 0 {
+		s.serverKeys = keys
+		s.serverKeysLoaded = true
+		return append(paths, keys...), nil
+	}
+	paths = append(append(paths, keys...), s.serverKeys...)
+	if s.serverKeysLoaded {
+		return paths, nil // the last complete list stays protected
+	}
+	if err == nil {
+		errs := make([]error, 0, len(problems))
+		for _, problem := range problems {
+			errs = append(errs, problem)
+		}
+		err = errors.Join(errs...)
+	}
+	return paths, fmt.Errorf("%w (%v); fix or remove that record, then retry", errGuardUnavailable, err)
 }
 
 // CheckLocalPath applies the Local source's protected-location guard to a
@@ -431,8 +599,8 @@ func (s *Server) initialLocalRoot() string {
 
 // checkLocalCompress refuses a local archive that would include a protected
 // location (a selected entry that is, contains or links to one) or whose output
-// file would land on one. zip follows symlinks while archiving, so for zip the
-// selected trees are also walked for symlinks that lead to a protected root.
+// file would land on one. For zip the selected trees are also walked for
+// symlinks that lead to a protected root (see checkFollowedTree).
 func (s *Server) checkLocalCompress(dir string, names []string, archive, format string) error {
 	g := s.pathGuard()
 	for _, name := range names {
@@ -464,6 +632,13 @@ func (s *Server) checkLocalCompress(dir string, names []string, archive, format 
 // checked against the guard before anything is merged into place.
 func (s *Server) extractLocalGuarded(archive string) error {
 	g := s.pathGuard()
+	// A FIFO or device named like an archive would block the extractor's
+	// open; refuse anything that is not a regular file up front.
+	f, _, err := s.openLocalRegular(archive, true)
+	if err != nil {
+		return err
+	}
+	_ = f.Close()
 	destDir := filepath.Dir(archive)
 	if err := g.checkTree(destDir); err == nil {
 		return s.app.ExtractArchive("", archive)
@@ -495,7 +670,7 @@ func (s *Server) extractLocalGuarded(archive string) error {
 	// already-guarded archive path) inside the private 0700 staging directory,
 	// which the Local source can never reach.
 	staged := filepath.Join(members, ".fleet-extract-"+tag[:16]+"-"+filepath.Base(archive))
-	if err := copyArchiveForStaging(archive, staged); err != nil {
+	if err := s.copyArchiveForStaging(archive, staged); err != nil {
 		return err
 	}
 	if err := s.app.ExtractArchive("", staged); err != nil {
@@ -531,20 +706,15 @@ func (s *Server) extractLocalGuarded(archive string) error {
 }
 
 // copyArchiveForStaging copies the archive into the private staging dir.
-func copyArchiveForStaging(src, dst string) error {
-	// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; protected controller paths are refused by cleanLocal/cleanLocalWrite before this, and acting on operator-chosen local paths is its purpose
-	in, err := os.Open(src) // #nosec G304,G703 -- operator-selected local archive; the caller's guard refused protected paths
+func (s *Server) copyArchiveForStaging(src, dst string) error {
+	in, _, err := s.openLocalRegular(src, true)
+	if errors.Is(err, errNotRegular) {
+		return fmt.Errorf("%s is not a regular file", filepath.Base(src))
+	}
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	info, err := in.Stat()
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a regular file", filepath.Base(src))
-	}
 	// codeql[go/path-injection] generated Base() name inside a freshly created private 0700 staging directory
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304,G703 -- generated name inside a private 0700 staging dir
 	if err != nil {
@@ -555,4 +725,56 @@ func copyArchiveForStaging(src, dst string) error {
 		return err
 	}
 	return out.Close()
+}
+
+// localOpenHook, when set by a test, runs after a Local read path was approved
+// and right before it is opened: the window in which the filesystem can change.
+var localOpenHook func(clean string)
+
+// openLocalRegular opens an already-approved controller-local path for
+// reading and returns the handle with its own Stat. It refuses (errNotRegular,
+// with the entry's info when known) anything but a regular file without
+// waiting on a FIFO or device, and refuses (errProtectedPath) a handle that
+// turns out to be a protected file: the path can be swapped for a symlink, or
+// one of its directories for a link into the config dir, after the guard
+// approved it. follow=false also refuses a symlink as the final component.
+func (s *Server) openLocalRegular(clean string, follow bool) (*os.File, os.FileInfo, error) {
+	stat := os.Stat
+	if !follow {
+		stat = os.Lstat
+	}
+	// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; protected controller paths are refused by cleanLocal before this, and the opened handle is checked again below
+	before, err := stat(clean) // #nosec G703 -- operator-selected local path already approved by cleanLocal
+	if err != nil {
+		return nil, nil, err
+	}
+	if !before.Mode().IsRegular() {
+		return nil, before, errNotRegular
+	}
+	if localOpenHook != nil {
+		localOpenHook(clean)
+	}
+	flags := os.O_RDONLY | oNonBlock
+	if !follow {
+		flags |= oNoFollow
+	}
+	// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; protected controller paths are refused by cleanLocal before this, and the opened handle is checked again below
+	f, err := os.OpenFile(clean, flags, 0) // #nosec G304,G703 -- operator-selected local path approved by cleanLocal; the handle's type and identity are checked next
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, err
+	}
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, info, errNotRegular
+	}
+	if s.pathGuard().protectsIdentity(info) {
+		_ = f.Close()
+		return nil, nil, errProtectedPath
+	}
+	return f, info, nil
 }

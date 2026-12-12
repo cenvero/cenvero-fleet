@@ -33,7 +33,7 @@ import (
 type remoteFiles interface {
 	StatRemoteFile(serverName, remotePath string) (proto.FileStatResult, error)
 	CatRemoteFile(serverName, remotePath string, w io.Writer) (int64, error)
-	DownloadFile(serverName, remotePath, localPath string, opts core.FileTransferOptions, progress core.ProgressFunc) (proto.FileStatResult, error)
+	DownloadFileContext(ctx context.Context, serverName, remotePath, localPath string, opts core.FileTransferOptions, progress core.ProgressFunc) (proto.FileStatResult, error)
 }
 
 // Streaming download design
@@ -58,7 +58,15 @@ type remoteFiles interface {
 //     declared Content-Length is reached, so the browser marks the download as
 //     failed instead of saving a silently corrupt or mixed file.
 //  5. A client disconnect (or a cancel from the Transfers panel) stops the
-//     sequential reader at its next chunk.
+//     sequential reader at its next chunk, and the parallel engine at its
+//     next chunk too: once the response no longer needs it, it is cancelled,
+//     its slot freed and its temp dir removed.
+//  6. The sequential reader stops at sequentialStreamLimit (core's ceiling
+//     for one CatRemoteFile). A larger file therefore always gets the
+//     parallel engine: it waits for a free slot instead of going without, and
+//     the download is refused before any byte is sent when no temp copy can
+//     be prepared. Its first sequentialStreamLimit bytes stream at once; the
+//     rest follows once the parallel copy is complete.
 
 // hybridStreamThreshold is the size above which the parallel engine is also
 // started. A var only so tests can lower it.
@@ -66,8 +74,13 @@ var hybridStreamThreshold int64 = 2 * proto.MaxRawChunkBytes
 
 // backgroundDownloadSlots bounds concurrent parallel prefetches (each can use
 // a file's worth of temp disk and several SSH channels). Beyond it, downloads
-// simply stream sequentially.
+// up to sequentialStreamLimit stream sequentially; larger ones wait for a slot.
 var backgroundDownloadSlots = make(chan struct{}, 2)
+
+// sequentialStreamLimit mirrors core's maxCatRemoteBytes: CatRemoteFile
+// refuses to stream more than this from one file. A var only so tests can
+// lower it.
+var sequentialStreamLimit int64 = 4 << 30
 
 var (
 	errStreamTooLong  = errors.New("remote file grew while it was being downloaded")
@@ -223,40 +236,64 @@ func (c *catSink) stop() error {
 
 // bgDownload is a parallel-engine download into a private temp dir.
 type bgDownload struct {
-	dir  string
-	path string
-	done chan struct{}
-	stat proto.FileStatResult
-	err  error
+	dir    string
+	path   string
+	done   chan struct{}
+	cancel context.CancelFunc
+	stat   proto.FileStatResult
+	err    error
 }
 
-func (s *Server) startBackgroundDownload(server, remotePath string) *bgDownload {
-	select {
-	case backgroundDownloadSlots <- struct{}{}:
-	default:
-		return nil
-	}
+// startBackgroundDownload starts the parallel engine into a private temp dir.
+// When no slot is free it returns nil, unless wait is set: then the engine
+// starts as soon as a slot frees up (or never, once released). With wait set
+// a temp dir that cannot be created is an error; without, it means no engine.
+func (s *Server) startBackgroundDownload(server, remotePath string, wait bool) (*bgDownload, error) {
 	dir, err := os.MkdirTemp("", "fleet-webui-stream-*")
 	if err != nil {
-		<-backgroundDownloadSlots
-		return nil
+		if wait {
+			return nil, fmt.Errorf("prepare a temporary copy for this large download: %w", err)
+		}
+		return nil, nil
 	}
-	bg := &bgDownload{dir: dir, path: filepath.Join(dir, "payload"), done: make(chan struct{})}
+	acquired := false
+	select {
+	case backgroundDownloadSlots <- struct{}{}:
+		acquired = true
+	default:
+		if !wait {
+			_ = os.RemoveAll(dir)
+			return nil, nil
+		}
+	}
+	// The engine's lifetime is the response's: release cancels it.
+	ctx, cancel := context.WithCancel(context.Background())
+	bg := &bgDownload{dir: dir, path: filepath.Join(dir, "payload"), done: make(chan struct{}), cancel: cancel}
 	go func() {
-		// Deferred in this order so the slot is free before anyone observes
-		// the download as done.
 		defer close(bg.done)
+		if !acquired {
+			select {
+			case backgroundDownloadSlots <- struct{}{}:
+			case <-ctx.Done():
+				bg.err = ctx.Err()
+				return
+			}
+		}
+		// Deferred after close(bg.done) so it runs first: the slot is free
+		// before anyone observes the download as done.
 		defer func() { <-backgroundDownloadSlots }()
-		bg.stat, bg.err = s.files.DownloadFile(server, remotePath, bg.path, core.FileTransferOptions{}, nil)
+		bg.stat, bg.err = s.files.DownloadFileContext(ctx, server, remotePath, bg.path, core.FileTransferOptions{}, nil)
 	}()
-	return bg
+	return bg, nil
 }
 
-// release deletes the temp dir once the (uncancellable) engine has returned.
+// release stops the engine (it returns after the chunk on the wire, freeing
+// its slot) and deletes the temp dir once it has.
 func (bg *bgDownload) release() {
 	if bg == nil {
 		return
 	}
+	bg.cancel()
 	go func() {
 		<-bg.done
 		_ = os.RemoveAll(bg.dir)
@@ -286,6 +323,21 @@ func sameVersion(a, b proto.FileEntry) bool {
 // and returns the whole-stream SHA-256. Errors after the first byte are
 // returned as *streamAbort; the HTTP handler must then abort the connection.
 func (s *Server) streamRemote(ctx context.Context, w http.ResponseWriter, server, remotePath string, entry proto.FileEntry, setHeaders func(http.Header), onProgress func(int64), allowParallel bool) (string, error) {
+	// The sequential reader alone cannot deliver more than
+	// sequentialStreamLimit bytes, so a larger file needs the parallel engine.
+	needParallel := entry.Size > sequentialStreamLimit
+	if needParallel && !allowParallel {
+		return "", fmt.Errorf("%s is too large to stream here (over %d bytes)", remotePath, sequentialStreamLimit)
+	}
+	var bg *bgDownload
+	if allowParallel && entry.Size > hybridStreamThreshold {
+		var err error
+		if bg, err = s.startBackgroundDownload(server, remotePath, needParallel); err != nil {
+			return "", err
+		}
+	}
+	defer bg.release()
+
 	out := newStreamOut(w, entry.Size, setHeaders, onProgress)
 	sink := &catSink{ctx: ctx, out: out}
 
@@ -294,12 +346,6 @@ func (s *Server) streamRemote(ctx context.Context, w http.ResponseWriter, server
 		_, err := s.files.CatRemoteFile(server, remotePath, sink)
 		catDone <- err
 	}()
-
-	var bg *bgDownload
-	if allowParallel && entry.Size > hybridStreamThreshold {
-		bg = s.startBackgroundDownload(server, remotePath)
-	}
-	defer bg.release()
 	var bgDone <-chan struct{}
 	if bg != nil {
 		bgDone = bg.done
@@ -532,23 +578,19 @@ func (s *Server) downloadLocal(ctx context.Context, w http.ResponseWriter, r *ht
 		writeError(w, err)
 		return err
 	}
-	// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; protected controller paths are refused by cleanLocal/cleanLocalWrite before this, and acting on operator-chosen local paths is its purpose
-	f, err := os.Open(clean) // #nosec G304,G703 -- localhost-only same-origin file manager intentionally accepts the operator-selected absolute local path (config dir refused by cleanLocal)
+	// openLocalRegular refuses a FIFO or device without blocking on it, and
+	// a handle that is a protected file (the path can change after cleanLocal).
+	f, info, err := s.openLocalRegular(clean, true)
+	if errors.Is(err, errNotRegular) {
+		err := errors.New("cannot download a directory or special file")
+		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return err
+	}
 	if err != nil {
 		writeError(w, err)
 		return err
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		writeError(w, err)
-		return err
-	}
-	if info.IsDir() || !info.Mode().IsRegular() {
-		err := errors.New("cannot download a directory or special file")
-		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return err
-	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", contentDisposition("attachment", filepath.Base(clean)))
 	progress(0, info.Size())
