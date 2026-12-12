@@ -29,7 +29,7 @@ func finishFakeJob(t *testing.T, dir string, fake *fakeExecRPC, id, code int) {
 // TestJobWaitExitsNonZeroWhenTheJobFailed is the regression for `fleet job
 // wait` exiting 0 whatever the job's exit code was.
 func TestJobWaitExitsNonZeroWhenTheJobFailed(t *testing.T) {
-	dir, fake := setupExecFanout(t, map[string]fakeExecBehavior{"srv": {}}, nil)
+	dir, fake := setupExecFanout(t, map[string]fakeExecBehavior{"srv": {stdout: "fleet-job-pid:4242\n"}}, nil)
 	for i := 0; i < 2; i++ {
 		if r := runExecFleet(t, dir, "job", "run", "srv", "--", "false"); r.err != nil {
 			t.Fatalf("job run: %v\n%s", r.err, r.combined)

@@ -274,3 +274,85 @@ func TestCmdPolicyDenyGlobUnanchored(t *testing.T) {
 		}
 	}
 }
+
+// Patterns matched only the raw bytes of the command, so any spacing or
+// quoting different from the pattern's let a denied command run, and a
+// confirm pattern be skipped. Spacing, quotes and backslashes are now
+// normalised on both sides, and a command line passed to `sh -c` is looked
+// into. The policy stays a guard rail: other flag spellings, variables and
+// substitutions are not caught (see the type's comment).
+func TestCmdPolicyMatchesSpacingAndQuotingVariants(t *testing.T) {
+	store, err := NewCmdPolicyStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetDenyPatterns([]string{"rm -rf /", "of=/dev/sd*"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetConfirmPatterns([]string{"systemctl restart *", "shutdown  now"}); err != nil {
+		t.Fatal(err)
+	}
+	denied := map[string]string{
+		"rm  -rf /":                             "rm -rf /",
+		"rm\t-rf /":                             "rm -rf /",
+		"rm -rf \"/\"":                          "rm -rf /",
+		"rm -rf '/'":                            "rm -rf /",
+		"'rm' -rf /":                            "rm -rf /",
+		`r\m -rf /`:                             "rm -rf /",
+		`"rm" "-rf" "/"`:                        "rm -rf /",
+		"sh -c 'rm  -rf  /'":                    "rm -rf /",
+		`bash -c "echo hi;rm   -rf /"`:          "rm -rf /",
+		"true\nrm   -rf /":                      "rm -rf /",
+		"dd if=/dev/zero of=/dev/sda":           "of=/dev/sd*",
+		"dd if=/dev/zero of='/dev/sdb'":         "of=/dev/sd*",
+		"sudo dd   of=/dev/sdc bs=1M":           "of=/dev/sd*",
+		"nice -n 5 sh -c \"sh -c 'rm  -rf /'\"": "rm -rf /",
+	}
+	for command, want := range denied {
+		if match, p := store.MatchDeny(command); !match || p != want {
+			t.Errorf("MatchDeny(%q) = (%v, %q), want %q", command, match, p, want)
+		}
+	}
+	confirm := map[string]string{
+		"systemctl  restart nginx":  "systemctl restart *",
+		"systemctl 'restart' nginx": "systemctl restart *",
+		"shutdown now":              "shutdown  now",
+		"sudo shutdown \t now":      "shutdown  now",
+	}
+	for command, want := range confirm {
+		if match, p := store.MatchConfirm(command); !match || p != want {
+			t.Errorf("MatchConfirm(%q) = (%v, %q), want %q", command, match, p, want)
+		}
+	}
+	for _, command := range []string{"rm -rf ./build", "ls -la /", "echo 'rm' -rf", "dd if=/dev/sda of=/tmp/x", "systemctl status nginx"} {
+		if match, p := store.MatchDeny(command); match {
+			t.Errorf("MatchDeny(%q) matched %q", command, p)
+		}
+		if match, p := store.MatchConfirm(command); match {
+			t.Errorf("MatchConfirm(%q) matched %q", command, p)
+		}
+	}
+}
+
+func TestShellTokens(t *testing.T) {
+	cases := map[string][]string{
+		`a  b`:                   {"a", "b"},
+		`'a b' "c\"d" e\ f`:      {"a b", `c"d`, "e f"},
+		`x&&y||z;w|v&u`:          {"x", "&&", "y", "||", "z", ";", "w", "|", "v", "&", "u"},
+		"a\nb":                   {"a", ";", "b"},
+		`"unterminated`:          {"unterminated"},
+		`'still open`:            {"still open"},
+		`"$HOME" '$HOME' \$HOME`: {"$HOME", "$HOME", "$HOME"},
+		`a\`:                     {"a"},
+	}
+	for in, want := range cases {
+		tokens := shellTokens(in)
+		got := make([]string, len(tokens))
+		for i, tok := range tokens {
+			got[i] = tok.text
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("shellTokens(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

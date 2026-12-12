@@ -338,15 +338,68 @@ func JobLogfile(id int, nonce string) string {
 //
 // Every other interpolated value (the user command and the logfile path) is
 // single-quoted for safe embedding in the remote /bin/sh command.
+//
+// On a systemd host where the agent may create units (it runs as root), the
+// wrapper is started in a transient scope of its own (systemd-run --scope):
+// setsid alone leaves it in the agent service's cgroup, and stopping or
+// restarting the agent (an agent update does) kills every process in that
+// cgroup, so jobs died with it. Whether systemd-run works is tried before the
+// job is backgrounded, because a background command's failure cannot be
+// reported; otherwise setsid is used as before. With neither, the launcher
+// says so and fails, and nothing is started. systemd-run --scope execs the
+// command in place, as setsid does here, so $! stays the wrapper shell.
 func buildJobLaunch(command, logfile, nonce string) string {
 	inner := "umask 077; { sh -c " + shellQuote(command) + "; printf '\\n" + jobExitMarker + nonce + ":%s\\n' \"$?\"; } > " + shellQuote(logfile) + " 2>&1"
+	detach := " </dev/null >/dev/null 2>&1 & "
 	// The background setsid is not a process group leader, so it does not
 	// fork: $! is the wrapper shell itself, reported for liveness checks.
-	return "setsid sh -c " + shellQuote(inner) + " </dev/null >/dev/null 2>&1 & printf '" + jobPIDPrefix + "%s\\n' \"$!\""
+	launch := "if command -v setsid >/dev/null 2>&1; then setsid sh -c " + shellQuote(inner) + detach +
+		"else printf '" + jobLaunchErrorPrefix + "%s\\n' 'setsid is not installed on this server'; exit " + strconv.Itoa(jobLaunchUnsupportedExit) + "; fi; "
+	if jobScopeRunner != "" {
+		run := shellQuote(jobScopeRunner)
+		launch = "if command -v " + run + " >/dev/null 2>&1 && [ -d " + shellQuote(jobSystemdDir) + " ] && command -v setsid >/dev/null 2>&1 && " +
+			run + " --scope true </dev/null >/dev/null 2>&1; then " + run + " --scope setsid sh -c " + shellQuote(inner) + detach +
+			"el" + launch
+	}
+	return launch + "printf '" + jobPIDPrefix + "%s\\n' \"$!\""
 }
+
+// jobScopeRunner is the systemd-run the launcher tries first (see
+// buildJobLaunch), on hosts booted with systemd (jobSystemdDir exists). They
+// are variables only so tests that run the launcher in a real shell never
+// reach the test machine's own systemd; a jobScopeRunner of "" skips the step.
+var (
+	jobScopeRunner = "systemd-run"
+	jobSystemdDir  = "/run/systemd/system"
+)
 
 // jobPIDPrefix starts the line in which the launcher reports the wrapper's pid.
 const jobPIDPrefix = "fleet-job-pid:"
+
+// jobLaunchErrorPrefix starts the line in which the launcher says why it
+// started nothing, and jobLaunchUnsupportedExit is the exit code it then uses.
+const (
+	jobLaunchErrorPrefix     = "fleet-job-error:"
+	jobLaunchUnsupportedExit = 3
+)
+
+// launchFailure explains a launch reply that reported no wrapper pid: the
+// launcher's own reason when it gave one, else what came back.
+func launchFailure(out string, exitCode int) string {
+	for _, line := range strings.Split(out, "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), jobLaunchErrorPrefix); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	first, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
+	if len(first) > 80 {
+		first = first[:80] + "…"
+	}
+	if first == "" {
+		return fmt.Sprintf("the launcher exited %d without reporting a process (is the server's shell POSIX sh? Windows servers cannot run background jobs)", exitCode)
+	}
+	return fmt.Sprintf("the launcher exited %d without reporting a process: %q", exitCode, first)
+}
 
 // parseJobPID reads the wrapper pid the launcher reported, or 0.
 func parseJobPID(out string) int {
@@ -411,9 +464,18 @@ func (s *JobStore) Start(exec ExecFunc, server, command, name string) (JobRecord
 		return JobRecord{}, err
 	}
 
-	launchOut, _, err := exec(server, buildJobLaunch(command, rec.Logfile, nonce))
+	launchOut, exitCode, err := exec(server, buildJobLaunch(command, rec.Logfile, nonce))
 	if err == nil {
+		// The launcher reports the wrapper's pid as its last act, once the
+		// job is in the background. Without that line nothing was started:
+		// the launcher refused (no setsid), or the server's shell could not
+		// run it at all (a Windows agent runs commands through cmd.exe).
+		// Recording such a job as running left it "running" for good.
 		pid := parseJobPID(launchOut)
+		if pid == 0 {
+			s.forget(rec.ID)
+			return JobRecord{}, fmt.Errorf("launch job on %s: nothing was started: %s", server, launchFailure(launchOut, exitCode))
+		}
 		if updated, _, uerr := s.transition(rec.ID, func(j *JobRecord) bool {
 			j.PID, j.Launched = pid, time.Now().UTC()
 			return true
@@ -429,8 +491,14 @@ func (s *JobStore) Start(exec ExecFunc, server, command, name string) (JobRecord
 	if !launchCertainlyFailed(err) {
 		return rec, fmt.Errorf("launch job %d on %s may have run (%w); it stays tracked: check it with `fleet job status %d`", rec.ID, server, err, rec.ID)
 	}
-	// Forget the job we certainly failed to launch, and give its id back
-	// unless another job has taken the next one in the meantime.
+	s.forget(rec.ID)
+	return JobRecord{}, fmt.Errorf("launch job on %s: %w", server, err)
+}
+
+// forget removes the record of a job that was certainly never started, and
+// gives its id back unless another job has taken the next one in the
+// meantime.
+func (s *JobStore) forget(id int) {
 	_ = s.withWriteLock(func() error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -440,17 +508,16 @@ func (s *JobStore) Start(exec ExecFunc, server, command, name string) (JobRecord
 		}
 		kept := doc.Jobs[:0]
 		for _, j := range doc.Jobs {
-			if j.ID != rec.ID {
+			if j.ID != id {
 				kept = append(kept, j)
 			}
 		}
 		doc.Jobs = kept
-		if doc.Counter == rec.ID {
+		if doc.Counter == id {
 			doc.Counter--
 		}
 		return s.write(doc)
 	})
-	return JobRecord{}, fmt.Errorf("launch job on %s: %w", server, err)
 }
 
 // preExecAgentCodes are agent answers to shell.exec that come before anything
@@ -605,6 +672,163 @@ func (s *JobStore) Tail(exec ExecFunc, id int) (rec JobRecord, output string, er
 		}
 	}
 	return rec, output, err
+}
+
+// JobLogChunk is one piece of a job's log, as ReadLog returns it.
+type JobLogChunk struct {
+	// Output is the log from Start on, without the completion marker. A
+	// partial marker (or the newline that may begin one) at its end is held
+	// back for the next read, so the marker is never shown in pieces.
+	Output string
+	// Start is the log offset of the first byte read, Next where to continue.
+	Start, Next int64
+	// Size is the log's size when it was read; More says there is more
+	// after what was read (the read was capped at maxJobLogBytes).
+	Size int64
+	More bool
+	// Missing says the log file does not exist (yet, or any more).
+	Missing bool
+}
+
+// jobLogHeader starts the first line of ReadLog's reply.
+const jobLogHeader = "FLEETLOG:"
+
+// ReadLog reads up to maxJobLogBytes of a job's log starting at byte offset,
+// for following it: Tail's window always ends at the log's end, so once a log
+// grows past it a follower that counted bytes in the window skipped output and
+// then saw nothing new. With an offset the caller continues exactly where it
+// stopped. A negative offset starts at the last maxJobLogBytes; Start > 0
+// then tells the caller that earlier output was left out. Like Tail, a
+// completion marker seen in the log has Check record the outcome.
+func (s *JobStore) ReadLog(exec ExecFunc, id int, offset int64) (JobRecord, JobLogChunk, error) {
+	if exec == nil {
+		return JobRecord{}, JobLogChunk{}, fmt.Errorf("exec function is required")
+	}
+	rec, err := s.Get(id)
+	if err != nil {
+		return JobRecord{}, JobLogChunk{}, err
+	}
+	if offset < -1 {
+		offset = -1
+	}
+	limit := strconv.Itoa(maxJobLogBytes)
+	q := shellQuote(rec.Logfile)
+	command := "f=" + q + "; if [ ! -e \"$f\" ]; then printf '" + jobLogHeader + "nolog\\n'; exit 0; fi; " +
+		"s=$(wc -c < \"$f\") || exit 1; s=$((s + 0)); o=" + strconv.FormatInt(offset, 10) + "; " +
+		"if [ \"$o\" -lt 0 ]; then o=$((s - " + limit + ")); [ \"$o\" -lt 0 ] && o=0; fi; " +
+		"n=$((s - o)); [ \"$n\" -lt 0 ] && n=0; [ \"$n\" -gt " + limit + " ] && n=" + limit + "; " +
+		"printf '" + jobLogHeader + "%s:%s:%s\\n' \"$s\" \"$o\" \"$n\"; " +
+		"if [ \"$n\" -gt 0 ]; then tail -c +$((o + 1)) \"$f\" | head -c \"$n\"; fi; exit 0"
+	raw, _, execErr := exec(rec.Server, command)
+	if execErr != nil {
+		return rec, JobLogChunk{}, fmt.Errorf("read job %d log: %w", id, execErr)
+	}
+	chunk, sent, data, err := parseJobLogReply(raw)
+	if err != nil {
+		return rec, JobLogChunk{}, fmt.Errorf("read job %d log: %w", id, err)
+	}
+	if chunk.Missing {
+		chunk.Start, chunk.Next = max(offset, 0), max(offset, 0)
+		return rec, chunk, nil
+	}
+	output, consumed, sawMarker := streamJobLog(data, rec.Nonce)
+	chunk.Output = output
+	// Offsets count the file's bytes, which the server reported: on the way
+	// here bytes that are not valid UTF-8 may have changed length. What was
+	// held back is ASCII (a newline or part of the marker), the same length
+	// in both.
+	chunk.Next = chunk.Start + sent - int64(len(data)-consumed)
+	chunk.More = chunk.Start+sent < chunk.Size
+	if sawMarker && rec.Status == JobRunning {
+		if checked, cerr := s.Check(exec, id); cerr == nil {
+			rec = checked
+		}
+	}
+	return rec, chunk, nil
+}
+
+// parseJobLogReply splits ReadLog's reply into its header (the log's size,
+// the offset read from and how many of the file's bytes were sent) and the
+// log bytes. Lines before the header (a shell's startup chatter) are skipped.
+func parseJobLogReply(raw string) (JobLogChunk, int64, string, error) {
+	if !strings.HasPrefix(raw, jobLogHeader) {
+		i := strings.Index(raw, "\n"+jobLogHeader)
+		if i < 0 {
+			first, _, _ := strings.Cut(raw, "\n")
+			if len(first) > 80 {
+				first = first[:80] + "…"
+			}
+			return JobLogChunk{}, 0, "", fmt.Errorf("unexpected reply: %q", first)
+		}
+		raw = raw[i+1:]
+	}
+	head, data, _ := strings.Cut(raw, "\n")
+	fields := strings.Split(strings.TrimPrefix(strings.TrimSuffix(head, "\r"), jobLogHeader), ":")
+	if len(fields) == 1 && fields[0] == "nolog" {
+		return JobLogChunk{Missing: true}, 0, "", nil
+	}
+	if len(fields) != 3 {
+		return JobLogChunk{}, 0, "", fmt.Errorf("unexpected reply: %q", head)
+	}
+	var n [3]int64
+	for i, f := range fields {
+		v, err := strconv.ParseInt(f, 10, 64)
+		if err != nil || v < 0 {
+			return JobLogChunk{}, 0, "", fmt.Errorf("unexpected reply: %q", head)
+		}
+		n[i] = v
+	}
+	return JobLogChunk{Size: n[0], Start: n[1]}, n[2], data, nil
+}
+
+// streamJobLog removes the job's completion marker lines ("\n" + marker +
+// code + "\n", as the launcher writes them) from a piece of its log, and holds
+// back a trailing part that may be the start of one. It returns the output,
+// how many bytes of data it accounts for (the rest is read again next time),
+// and whether a marker line was seen.
+func streamJobLog(data, nonce string) (output string, consumed int, sawMarker bool) {
+	if nonce == "" {
+		return data, len(data), false
+	}
+	head := "\n" + jobExitMarker + nonce + ":"
+	var b strings.Builder
+	rest := data
+	for {
+		i := strings.Index(rest, head)
+		if i < 0 {
+			break
+		}
+		j := i + len(head)
+		k := j
+		for k < len(rest) && rest[k] >= '0' && rest[k] <= '9' {
+			k++
+		}
+		if k == len(rest) {
+			// The marker line is not complete yet: read it again next time.
+			b.WriteString(rest[:i])
+			return b.String(), consumed + i, sawMarker
+		}
+		if k == j || rest[k] != '\n' {
+			// Not a marker line after all; it is the job's own output.
+			b.WriteString(rest[:j])
+			consumed += j
+			rest = rest[j:]
+			continue
+		}
+		b.WriteString(rest[:i])
+		consumed += k + 1
+		rest = rest[k+1:]
+		sawMarker = true
+	}
+	hold := 0
+	for n := min(len(head)-1, len(rest)); n > 0; n-- {
+		if strings.HasSuffix(rest, head[:n]) {
+			hold = n
+			break
+		}
+	}
+	b.WriteString(rest[:len(rest)-hold])
+	return b.String(), consumed + len(rest) - hold, sawMarker
 }
 
 // jobProbeHeader starts the first line of a probe's reply; see buildJobProbe.

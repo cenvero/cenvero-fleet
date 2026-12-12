@@ -123,7 +123,7 @@ func TestJobStore_TailIgnoresSpoofedMarker(t *testing.T) {
 		if strings.Contains(command, jobProbeHeader) {
 			return fakeProbe(command, logContent), 0, nil
 		}
-		return "", 0, nil // launch
+		return jobPIDPrefix + "4242\n", 0, nil // launch
 	}
 
 	rec, err := store.Start(exec, "web-01", "echo FLEETEXIT:0", "")
@@ -171,16 +171,18 @@ func TestJobStore_StartGetList(t *testing.T) {
 	store := NewJobStore(dir)
 
 	var launched []string
+	// A launch counts as started only when the launcher reports the
+	// wrapper's pid (see TestJobStartRefusesALaunchThatStartedNothing).
 	exec := func(server, command string) (string, int, error) {
 		launched = append(launched, command)
-		return "", 0, nil
+		return jobPIDPrefix + "4242\n", 0, nil
 	}
 
 	rec, err := store.Start(exec, "web-01", "sleep 1", "")
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	if rec.ID != 1 || rec.Status != JobRunning || rec.Server != "web-01" {
+	if rec.ID != 1 || rec.Status != JobRunning || rec.Server != "web-01" || rec.PID != 4242 {
 		t.Fatalf("unexpected record: %+v", rec)
 	}
 	if rec.Logfile != JobLogfile(1, rec.Nonce) {
@@ -221,6 +223,44 @@ func TestJobStore_StartGetList(t *testing.T) {
 	}
 }
 
+// A launch reply without the wrapper's pid means nothing was started: the
+// launcher refused (no setsid), or the server could not run it at all (a
+// Windows agent runs it through cmd.exe and exits non-zero). Such a job used
+// to be recorded running and stayed that way for good. Now Start fails, says
+// why, and forgets the job.
+func TestJobStartRefusesALaunchThatStartedNothing(t *testing.T) {
+	cases := []struct {
+		name, out string
+		exit      int
+		want      string
+	}{
+		{"empty reply", "", 0, "without reporting a process"},
+		{"cmd.exe", "'if' is not recognized as an internal or external command,\r\n", 1, "exited 1"},
+		{"no setsid", jobLaunchErrorPrefix + "setsid is not installed on this server\n", jobLaunchUnsupportedExit, "setsid is not installed"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := NewJobStore(t.TempDir())
+			rec, err := store.Start(func(string, string) (string, int, error) { return tc.out, tc.exit, nil }, "web-01", "true", "")
+			if err == nil || !strings.Contains(err.Error(), "nothing was started") || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Start = %+v, %v; want an error saying %q", rec, err, tc.want)
+			}
+			if rec.ID != 0 {
+				t.Fatalf("a job that never started was returned: %+v", rec)
+			}
+			jobs, err := store.List()
+			if err != nil || len(jobs) != 0 {
+				t.Fatalf("a job that never started stays tracked: %+v, %v", jobs, err)
+			}
+			// Its id is given back.
+			next, err := store.Start(func(string, string) (string, int, error) { return jobPIDPrefix + "77\n", 0, nil }, "web-01", "true", "")
+			if err != nil || next.ID != 1 || next.PID != 77 {
+				t.Fatalf("next job: %+v, %v", next, err)
+			}
+		})
+	}
+}
+
 func TestJobStore_StartLaunchFailureRollsBackCounter(t *testing.T) {
 	dir := t.TempDir()
 	store := NewJobStore(dir)
@@ -232,7 +272,7 @@ func TestJobStore_StartLaunchFailureRollsBackCounter(t *testing.T) {
 			// The dial failed: the launch certainly never reached the server.
 			return "", 0, transport.NotSent(fmt.Errorf("transport down"))
 		}
-		return "", 0, nil
+		return jobPIDPrefix + "4242\n", 0, nil
 	}
 
 	if _, err := store.Start(exec, "web-01", "true", ""); err == nil {
@@ -260,7 +300,7 @@ func TestJobStore_TailDetectsCompletion(t *testing.T) {
 		if strings.Contains(command, jobProbeHeader) {
 			return fakeProbe(command, logContent), 0, nil
 		}
-		return "", 0, nil // launch
+		return jobPIDPrefix + "4242\n", 0, nil // launch
 	}
 
 	rec, err := store.Start(exec, "web-01", "do-work", "")
@@ -320,7 +360,7 @@ func TestJobStore_Wait(t *testing.T) {
 			}
 			return jobProbeHeader + "alive:log\nout\n", 0, nil
 		}
-		return "", 0, nil
+		return jobPIDPrefix + "4242\n", 0, nil
 	}
 
 	rec, err := store.Start(exec, "web-01", "task", "")
@@ -350,7 +390,7 @@ func TestJobStore_WaitTimeout(t *testing.T) {
 		if strings.Contains(command, jobProbeHeader) {
 			return jobProbeHeader + "alive:log\nstill going\n", 0, nil // never completes
 		}
-		return "", 0, nil
+		return jobPIDPrefix + "4242\n", 0, nil
 	}
 
 	rec, err := store.Start(exec, "web-01", "task", "")

@@ -79,7 +79,8 @@ func ValidateCronSchedule(schedule string) error {
 
 // ValidateCronCommand rejects only what would break the single-line crontab
 // entry format (embedded newlines); cron itself runs the command via /bin/sh,
-// so arbitrary shell is intentionally allowed.
+// so arbitrary shell is intentionally allowed. A '%' is fine: it is escaped
+// when the entry is written (see escapeCronPercent).
 func ValidateCronCommand(command string) error {
 	if strings.TrimSpace(command) == "" {
 		return fmt.Errorf("cron command is required")
@@ -97,9 +98,59 @@ func cronEndMarker(name string) string   { return "# <<< fleet:" + name + " <<<"
 func renderCronBlock(job CronJob) string {
 	return strings.Join([]string{
 		cronStartMarker(job.Name),
-		strings.TrimSpace(job.Schedule) + " " + strings.TrimSpace(job.Command),
+		strings.TrimSpace(job.Schedule) + " " + escapeCronPercent(strings.TrimSpace(job.Command)),
 		cronEndMarker(job.Name),
 	}, "\n")
+}
+
+// escapeCronPercent makes cron run command as written. In a crontab entry an
+// unescaped '%' ends the command (the rest becomes its standard input, each
+// further '%' a newline), so `tar czf /b/$(date +%F).tgz` ran as
+// `tar czf /b/$(date +`. cron turns "\%" into '%' and keeps every other
+// backslash, so each '%' that cron would not already read as escaped gets a
+// backslash. A command that already escapes its '%' for cron is kept as is.
+func escapeCronPercent(command string) string {
+	var b strings.Builder
+	escaped := false
+	for i := 0; i < len(command); i++ {
+		c := command[i]
+		switch {
+		case escaped:
+			escaped = false
+		case c == '\\':
+			escaped = true
+		case c == '%':
+			b.WriteByte('\\')
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+// unescapeCronPercent is what cron does to a command before running it:
+// "\%" becomes '%'. ParseManagedCron shows commands this way, so `cron list`
+// shows the command that runs, and adding it again writes the same entry.
+func unescapeCronPercent(command string) string {
+	var b strings.Builder
+	escaped := false
+	for i := 0; i < len(command); i++ {
+		c := command[i]
+		switch {
+		case escaped:
+			escaped = false
+			if c != '%' {
+				b.WriteByte('\\')
+			}
+		case c == '\\':
+			escaped = true
+			continue
+		}
+		b.WriteByte(c)
+	}
+	if escaped {
+		b.WriteByte('\\')
+	}
+	return b.String()
 }
 
 // ParseManagedCron extracts fleet-managed jobs from raw crontab content.
@@ -123,7 +174,7 @@ func ParseManagedCron(crontab string) []CronJob {
 			}
 			schedule, command := splitCronEntry(lines[j])
 			job.Schedule = schedule
-			job.Command = command
+			job.Command = unescapeCronPercent(command)
 		}
 		jobs = append(jobs, job)
 	}
@@ -179,20 +230,29 @@ func splitCronEntry(line string) (schedule, command string) {
 
 // UpsertManagedCron returns new crontab content with the named job's block
 // removed (if present) and the new block appended. Passing a zero-value command
-// is the caller's responsibility to avoid; use RemoveManagedCron to delete.
-func UpsertManagedCron(crontab string, job CronJob) string {
-	stripped := RemoveManagedCron(crontab, job.Name)
+// is the caller's responsibility to avoid; use RemoveManagedCron to delete. It
+// fails, changing nothing, where RemoveManagedCron does.
+func UpsertManagedCron(crontab string, job CronJob) (string, error) {
+	stripped, err := RemoveManagedCron(crontab, job.Name)
+	if err != nil {
+		return "", err
+	}
 	block := renderCronBlock(job)
 	stripped = strings.TrimRight(stripped, "\n")
 	if stripped == "" {
-		return block + "\n"
+		return block + "\n", nil
 	}
-	return stripped + "\n" + block + "\n"
+	return stripped + "\n" + block + "\n", nil
 }
 
 // RemoveManagedCron returns new crontab content with the named job's block (and
 // its markers) removed. Content outside the block is preserved verbatim.
-func RemoveManagedCron(crontab, name string) string {
+//
+// A block of that name whose end marker is missing (someone edited the
+// crontab by hand), or that another block starts inside, is refused: where it
+// ends is unknown, and removing "up to the end marker" used to delete every
+// line after it.
+func RemoveManagedCron(crontab, name string) (string, error) {
 	lines := strings.Split(crontab, "\n")
 	var out []string
 	skipping := false
@@ -208,16 +268,23 @@ func RemoveManagedCron(crontab, name string) string {
 		// skipping: drop lines until (and including) the matching end marker.
 		if line == cronEndMarker(name) {
 			skipping = false
+			continue
 		}
+		if _, ok := matchCronStart(line); ok {
+			return "", fmt.Errorf("the crontab's fleet block %q has no end marker (%q) before the next block starts; fix the crontab by hand (crontab -e) first", name, cronEndMarker(name))
+		}
+	}
+	if skipping {
+		return "", fmt.Errorf("the crontab's fleet block %q has no end marker (%q); fix the crontab by hand (crontab -e) first", name, cronEndMarker(name))
 	}
 	result := strings.Join(out, "\n")
 	// Collapse the run of blank lines a removal may leave behind, but keep a
 	// single trailing newline when there is content.
 	result = strings.TrimRight(result, "\n")
 	if result == "" {
-		return ""
+		return "", nil
 	}
-	return result + "\n"
+	return result + "\n", nil
 }
 
 // cronHeredocDelim is the quoted heredoc terminator used to feed new crontab

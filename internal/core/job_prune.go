@@ -5,8 +5,11 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -27,7 +30,10 @@ const jobLogPruneInterval = 1 * time.Hour
 // retention is 0/"off"/"never" it does nothing. Returns how many controller
 // records were removed.
 func (a *App) PruneJobLogs(ctx context.Context) (int, error) {
-	retention := a.Config.JobLogRetentionDuration()
+	return a.pruneJobLogs(ctx, a.Config.JobLogRetentionDuration())
+}
+
+func (a *App) pruneJobLogs(ctx context.Context, retention time.Duration) (int, error) {
 	if retention <= 0 {
 		return 0, nil // pruning disabled
 	}
@@ -40,7 +46,8 @@ func (a *App) PruneJobLogs(ctx context.Context) (int, error) {
 		return res.Stdout, res.ExitCode, nil
 	}
 
-	removed, pruneErr := NewJobStore(a.ConfigDir).Prune(cutoff, exec)
+	store := NewJobStore(a.ConfigDir)
+	removed, pruneErr := store.Prune(cutoff, exec)
 
 	// Orphan sweep: delete fleet-job logs older than the window that no record
 	// references. `find -mtime +N` counts whole 24h periods; round the window UP
@@ -49,10 +56,22 @@ func (a *App) PruneJobLogs(ctx context.Context) (int, error) {
 	if days < 1 {
 		days = 1
 	}
-	sweep := fmt.Sprintf(
-		"find /var/tmp -maxdepth 1 -name 'fleet-job-*.log' -type f -mtime +%d -delete 2>/dev/null || true", days)
+	// A log is old by its mtime, but a running job may stay quiet for longer
+	// than that (a long sleep, or output written elsewhere): the logs of the
+	// jobs still running are never swept. Without a readable job list nothing
+	// is swept at all.
+	jobs, err := store.List()
+	if err != nil {
+		return removed, errors.Join(pruneErr, err)
+	}
+	var running []string
+	for _, j := range jobs {
+		if j.Status == JobRunning && j.Logfile != "" {
+			running = append(running, filepath.Base(j.Logfile))
+		}
+	}
 	servers, _ := a.ListServers()
-	if err := a.sweepOrphanJobLogs(ctx, servers, sweep); err != nil {
+	if err := a.sweepOrphanJobLogs(ctx, servers, buildJobLogSweep(days, running)); err != nil {
 		return removed, err
 	}
 
@@ -65,6 +84,29 @@ func (a *App) PruneJobLogs(ctx context.Context) (int, error) {
 		})
 	}
 	return removed, pruneErr
+}
+
+// buildJobLogSweep builds the orphan sweep run on each server: it deletes
+// fleet-job logs in /var/tmp not modified for more than days, except the
+// logs named in keep (the controller's running jobs) and any log whose job
+// still runs on the server. A log's name carries its job's nonce, and the
+// job's wrapper carries "FLEETEXIT:<nonce>:" in its command line for as long
+// as it runs, so a job another controller started, or one whose record is
+// gone, is spared too. Where the server cannot tell (no /proc, no ps), only
+// the names in keep are spared, as the sweep has always deleted the rest.
+func buildJobLogSweep(days int, keep []string) string {
+	perFile := `for f do n=${f##*-}; n=${n%.log}; ` +
+		`case $n in ''|*[!0-9a-f]*) ;; *) ` +
+		`if [ -r /proc/self/cmdline ]; then grep -qsa -e "[F]LEETEXIT:$n:" /proc/[0-9]*/cmdline && continue; ` +
+		`elif p=$(ps -A -ww -o args= 2>/dev/null) && [ -n "$p" ]; then printf '%s\n' "$p" | grep -qs -e "[F]LEETEXIT:$n:" && continue; fi ;; esac; ` +
+		`rm -f -- "$f"; done`
+	var b strings.Builder
+	fmt.Fprintf(&b, "find %s -maxdepth 1 -name 'fleet-job-*.log' -type f -mtime +%d", shellQuote(jobLogDir), days)
+	for _, name := range keep {
+		b.WriteString(" ! -name " + shellQuote(name))
+	}
+	b.WriteString(" -exec sh -c " + shellQuote(perFile) + " sh {} \\; 2>/dev/null || true")
+	return b.String()
 }
 
 // jobSweepCursor is where the next orphan sweep starts in the (sorted) server
@@ -108,16 +150,22 @@ func (a *App) sweepOrphanJobLogs(ctx context.Context, servers []ServerRecord, sw
 
 // runJobLogPruner runs the job-log pruner once at startup and then on a ticker
 // while the daemon is alive, so expired job logs are reaped on both the
-// controller and the managed servers without any operator action. It exits
-// immediately when retention is disabled.
+// controller and the managed servers without any operator action.
+//
+// The retention is read from the config file on every run, not taken from
+// the config the daemon started with: `fleet config set job-log-retention`
+// changes the file only, and a running daemon kept pruning at the old window
+// (or, started with pruning off, never pruned at all). A config that cannot
+// be read skips the run.
 func (a *App) runJobLogPruner(ctx context.Context) {
-	if a.Config.JobLogRetentionDuration() <= 0 {
-		return
-	}
 	prune := func() {
+		retention, ok := a.currentJobLogRetention()
+		if !ok || retention <= 0 {
+			return
+		}
 		cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
-		_, _ = a.PruneJobLogs(cctx)
+		_, _ = a.pruneJobLogs(cctx, retention)
 	}
 	prune()
 	ticker := time.NewTicker(jobLogPruneInterval)
@@ -130,4 +178,14 @@ func (a *App) runJobLogPruner(ctx context.Context) {
 			prune()
 		}
 	}
+}
+
+// currentJobLogRetention reads job-log-retention from the config file as it
+// is now. ok is false when the file cannot be read.
+func (a *App) currentJobLogRetention() (time.Duration, bool) {
+	cfg, err := LoadConfigShared(ConfigPath(a.ConfigDir))
+	if err != nil {
+		return 0, false
+	}
+	return cfg.JobLogRetentionDuration(), true
 }

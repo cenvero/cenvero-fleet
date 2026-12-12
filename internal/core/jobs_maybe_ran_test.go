@@ -58,7 +58,7 @@ func TestJobStartKeepsAJobWhoseLaunchMayHaveRun(t *testing.T) {
 // job: it is not a strike towards `lost`, and nothing is notified.
 func TestJobCheckIgnoresAProbeThatMayHaveRun(t *testing.T) {
 	store := NewJobStore(t.TempDir())
-	launch := func(string, string) (string, int, error) { return "", 0, nil }
+	launch := func(string, string) (string, int, error) { return jobPIDPrefix + "4242\n", 0, nil }
 	rec, err := store.Start(launch, "web", "sleep 60", "")
 	if err != nil {
 		t.Fatal(err)

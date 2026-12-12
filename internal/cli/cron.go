@@ -63,19 +63,32 @@ func newCronAddCommand(configDir *string) *cobra.Command {
 			}
 			defer app.Close()
 
-			current, err := readCrontab(app, args[0])
+			// Record the server under its own name, not however it was typed.
+			server, err := app.GetServer(args[0])
 			if err != nil {
 				return err
 			}
-			updated := core.UpsertManagedCron(current, core.CronJob{
+			current, err := readCrontab(app, server.Name)
+			if err != nil {
+				return err
+			}
+			updated, err := core.UpsertManagedCron(current, core.CronJob{
 				Name:     name,
 				Schedule: schedule,
 				Command:  command,
 			})
-			if err := writeCrontab(app, *configDir, args[0], updated); err != nil {
+			if err != nil {
+				return fmt.Errorf("%s: %w", server.Name, err)
+			}
+			// Audit before writing: the job runs on every schedule tick from
+			// then on, and what was installed must be on record either way.
+			_ = app.Audit("cron.add.start", server.Name, fmt.Sprintf("name=%s schedule=%q command=%q", name, schedule, redactForAudit(app.ConfigDir, command)))
+			err = writeCrontab(app, *configDir, server.Name, updated)
+			_ = app.Audit("cron.add", server.Name, cronAuditDetails(app.ConfigDir, name, err))
+			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "scheduled job %q on %s: %s %s\n", name, args[0], schedule, command)
+			fmt.Fprintf(cmd.OutOrStdout(), "scheduled job %q on %s: %s %s\n", name, server.Name, schedule, command)
 			return nil
 		},
 	}
@@ -149,25 +162,35 @@ func newCronRemoveCommand(configDir *string) *cobra.Command {
 			}
 			defer app.Close()
 
-			current, err := readCrontab(app, args[0])
+			server, err := app.GetServer(args[0])
 			if err != nil {
 				return err
 			}
-			found := false
+			current, err := readCrontab(app, server.Name)
+			if err != nil {
+				return err
+			}
+			var removed *core.CronJob
 			for _, j := range core.ParseManagedCron(current) {
 				if j.Name == name {
-					found = true
+					removed = &j
 					break
 				}
 			}
-			if !found {
-				return fmt.Errorf("no managed job named %q on %s", name, args[0])
+			if removed == nil {
+				return fmt.Errorf("no managed job named %q on %s", name, server.Name)
 			}
-			updated := core.RemoveManagedCron(current, name)
-			if err := writeCrontab(app, *configDir, args[0], updated); err != nil {
+			updated, err := core.RemoveManagedCron(current, name)
+			if err != nil {
+				return fmt.Errorf("%s: %w", server.Name, err)
+			}
+			_ = app.Audit("cron.rm.start", server.Name, fmt.Sprintf("name=%s schedule=%q command=%q", name, removed.Schedule, redactForAudit(app.ConfigDir, removed.Command)))
+			err = writeCrontab(app, *configDir, server.Name, updated)
+			_ = app.Audit("cron.rm", server.Name, cronAuditDetails(app.ConfigDir, name, err))
+			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "removed scheduled job %q from %s\n", name, args[0])
+			fmt.Fprintf(cmd.OutOrStdout(), "removed scheduled job %q from %s\n", name, server.Name)
 			return nil
 		},
 	}
@@ -203,6 +226,14 @@ func readCrontab(app *core.App, server string) (string, error) {
 	}
 }
 
+// cronAuditDetails records how a crontab write for job name ended.
+func cronAuditDetails(configDir, name string, err error) string {
+	if err != nil {
+		return fmt.Sprintf("name=%s failed error=%q", name, redactForAudit(configDir, err.Error()))
+	}
+	return fmt.Sprintf("name=%s ok", name)
+}
+
 // writeCrontab replaces the server's user crontab with content. An empty
 // content clears the crontab (`crontab -r`); otherwise it is piped via a quoted
 // heredoc so nothing in the schedule or command is shell-expanded.
@@ -210,18 +241,23 @@ func readCrontab(app *core.App, server string) (string, error) {
 // SECURITY: this is the single crontab MUTATION chokepoint for both `cron add`
 // and `cron rm`. `cron add` already runs the job command through the cmd-policy
 // gate (enforceCommandPolicyForLeaf), but `cron rm` of the last job clears the
-// whole crontab (`crontab -r`) with no gate, and the heredoc body write is a
-// state change too. Route the resolved crontab command through the SAME cmd-policy
-// deny/confirm gate so a deny pattern (e.g. `crontab -r`, `crontab`) can refuse it;
-// cron has no --confirm flag, so a confirm-required pattern blocks it (fail-safe).
+// whole crontab (`crontab -r`) with no gate, and the write is a state change
+// too. The crontab action itself (`crontab -` or `crontab -r`) goes through the
+// SAME cmd-policy deny/confirm gate so a deny pattern (e.g. `crontab -r`,
+// `crontab`) can refuse it; cron has no --confirm flag, so a confirm-required
+// pattern blocks it (fail-safe). The crontab's content is not matched: it holds
+// every other entry on the server, and one of them matching a pattern used to
+// block every `cron add` and `cron rm` there.
 func writeCrontab(app *core.App, configDir, server, content string) error {
 	cmd := core.CronWriteCommand(content)
+	action := "crontab -"
 	if strings.TrimSpace(content) == "" {
 		// Nothing left to manage: remove the crontab entirely (ignore "no
 		// crontab" errors so clearing an already-empty crontab succeeds).
 		cmd = "crontab -r 2>/dev/null || true"
+		action = "crontab -r"
 	}
-	if err := enforceCmdPolicy(configDir, cmd, false); err != nil {
+	if err := enforceCmdPolicy(configDir, action, false); err != nil {
 		return err
 	}
 	result, err := app.ExecCommand(server, cmd)

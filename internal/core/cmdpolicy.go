@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 )
 
@@ -25,12 +26,22 @@ import (
 // glob that matches when it occurs anywhere in the command (substring-glob),
 // consistent with the plain-substring behaviour. This matters for a DENY list:
 // a dangerous fragment must block the command wherever it appears, not only when
-// it spans the whole command line. Matching is case-sensitive. Examples:
+// it spans the whole command line. Matching is case-sensitive. Spacing and shell
+// quoting do not matter: `rm  -rf "/"`, `'rm' -rf /` and `sh -c 'rm -rf /'` all
+// match "rm -rf /". Examples:
 //
 //	rm -rf /        substring: blocks any command containing "rm -rf /"
 //	mkfs            substring: blocks any command containing "mkfs"
 //	rm -rf /*       glob: blocks "cd /tmp && rm -rf /etc", "rm -rf /var", etc.
-//	dd of=/dev/sd*  glob: blocks "dd of=/dev/sda", "sudo dd of=/dev/sdb1 bs=1M", etc.
+//	of=/dev/sd*     glob: blocks "dd if=/dev/zero of=/dev/sda", "sudo dd of=/dev/sdb1 bs=1M", etc.
+//
+// The policy is a guard rail against mistakes, not a security boundary: it
+// sees only the command's text, so a command written to get past it (other
+// flag spellings or order such as `rm -fr /`, variables, command substitution,
+// a script uploaded and run, a value passed in the environment) is not caught.
+// A pattern is a fragment of text, so "dd of=/dev/sd*" needs "of=" right after
+// "dd " and does not match "dd if=/dev/zero of=/dev/sda"; deny the fragment
+// that matters ("of=/dev/sd*") instead.
 //
 // The store is a read/modify/write store opened from a config dir and kept off
 // *App so it does not require touching app.go. The main loop wires MatchDeny
@@ -196,14 +207,164 @@ func matchAny(command string, patterns []string) (bool, string) {
 // Anchoring a deny glob to the whole command would fail open: a deny pattern
 // like "rm -rf /*" would not block "cd /tmp && rm -rf /etc" because the whole
 // command does not match the glob. Substring-glob keeps the deny list reliable.
+//
+// The raw text is tried first, so nothing that matched before stops matching.
+// Then the pattern, with its spacing and quoting normalised the same way, is
+// tried against the command as the shell splits it into words (see
+// commandForms): extra spaces or tabs, quotes and backslashes around words,
+// and the command line of an `sh -c '...'` no longer let a matching command
+// past the policy.
 func matchPattern(command, pattern string) bool {
 	if pattern == "" {
 		return false
 	}
-	if hasGlobMeta(pattern) {
-		return globMatchSubstring(pattern, command)
+	if matchText(command, pattern) {
+		return true
 	}
-	return containsSubstring(command, pattern)
+	normalized := joinShellTokens(shellTokens(pattern), true)
+	if normalized == "" {
+		return false
+	}
+	for _, form := range commandForms(command, 0) {
+		if matchText(form, normalized) {
+			return true
+		}
+	}
+	return false
+}
+
+// matchText is the plain match: substring, or substring-glob when pattern has
+// glob metacharacters.
+func matchText(text, pattern string) bool {
+	if hasGlobMeta(pattern) {
+		return globMatchSubstring(pattern, text)
+	}
+	return containsSubstring(text, pattern)
+}
+
+// maxCommandNesting bounds how deep commandForms looks into words that are
+// command lines themselves (sh -c '...').
+const maxCommandNesting = 3
+
+// commandForms returns the forms of command that a normalised pattern is
+// matched against: its shell words joined by single spaces, as a whole and
+// for each simple command between ; & | && || and newlines, and the same for
+// every word that is itself a command line (the argument of `sh -c`, say).
+func commandForms(command string, depth int) []string {
+	tokens := shellTokens(command)
+	if len(tokens) == 0 {
+		return nil
+	}
+	forms := []string{joinShellTokens(tokens, true)}
+	start := 0
+	for i := 0; i <= len(tokens); i++ {
+		if i < len(tokens) && !tokens[i].op {
+			continue
+		}
+		if i > start && (start > 0 || i < len(tokens)) {
+			forms = append(forms, joinShellTokens(tokens[start:i], false))
+		}
+		start = i + 1
+	}
+	if depth < maxCommandNesting {
+		for _, t := range tokens {
+			if !t.op && strings.ContainsAny(t.text, " \t\n;&|") {
+				forms = append(forms, commandForms(t.text, depth+1)...)
+			}
+		}
+	}
+	return forms
+}
+
+// shellToken is a word of a command line after quote removal, or (op) a
+// control operator: ; & | && || ( ) or a newline.
+type shellToken struct {
+	text string
+	op   bool
+}
+
+// joinShellTokens joins tokens with single spaces; operators are kept only
+// with withOps.
+func joinShellTokens(tokens []shellToken, withOps bool) string {
+	parts := make([]string, 0, len(tokens))
+	for _, t := range tokens {
+		if t.op && !withOps {
+			continue
+		}
+		parts = append(parts, t.text)
+	}
+	return strings.Join(parts, " ")
+}
+
+// shellTokens splits a command line the way a POSIX shell does before it
+// expands anything: on blanks and control operators, removing quotes and
+// backslashes. Nothing is expanded ($VAR, $(...), globs stay as written). An
+// unterminated quote runs to the end. It is only for matching patterns, never
+// for running anything.
+func shellTokens(s string) []shellToken {
+	var tokens []shellToken
+	var word strings.Builder
+	inWord := false
+	flush := func() {
+		if inWord {
+			tokens = append(tokens, shellToken{text: word.String()})
+			word.Reset()
+			inWord = false
+		}
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch c {
+		case ' ', '\t', '\r':
+			flush()
+		case '\n':
+			flush()
+			tokens = append(tokens, shellToken{text: ";", op: true})
+		case ';', '&', '|', '(', ')':
+			flush()
+			op := string(c)
+			if (c == '&' || c == '|' || c == ';') && i+1 < len(s) && s[i+1] == c {
+				op += string(c)
+				i++
+			}
+			tokens = append(tokens, shellToken{text: op, op: true})
+		case '\'':
+			inWord = true
+			end := strings.IndexByte(s[i+1:], '\'')
+			if end < 0 {
+				word.WriteString(s[i+1:])
+				i = len(s)
+				break
+			}
+			word.WriteString(s[i+1 : i+1+end])
+			i += end + 1
+		case '"':
+			inWord = true
+			for i++; i < len(s) && s[i] != '"'; i++ {
+				if s[i] == '\\' && i+1 < len(s) && strings.IndexByte("$`\"\\\n", s[i+1]) >= 0 {
+					i++
+					if s[i] == '\n' {
+						continue
+					}
+				}
+				word.WriteByte(s[i])
+			}
+		case '\\':
+			if i+1 < len(s) {
+				i++
+				if s[i] == '\n' {
+					continue
+				}
+				inWord = true
+				word.WriteByte(s[i])
+			}
+		default:
+			inWord = true
+			word.WriteByte(c)
+		}
+	}
+	flush()
+	return tokens
 }
 
 // hasGlobMeta reports whether pattern uses glob metacharacters.

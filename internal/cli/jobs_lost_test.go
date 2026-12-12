@@ -15,7 +15,7 @@ import (
 // of polling forever, and `fleet jobs` lists it as lost.
 func TestJobOnRemovedServerIsLost(t *testing.T) {
 	configDir := newServerCommandTestConfig(t)
-	launched := func(string, string) (string, int, error) { return "", 0, nil }
+	launched := func(string, string) (string, int, error) { return "fleet-job-pid:4242\n", 0, nil }
 	rec, err := core.NewJobStore(configDir).Start(launched, "decommissioned", "sleep 600", "")
 	if err != nil {
 		t.Fatal(err)

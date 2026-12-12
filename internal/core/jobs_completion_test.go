@@ -102,7 +102,7 @@ func TestJobFailureNotifiesOnceWithTwoPollers(t *testing.T) {
 		t.Fatalf("add notify target: %v", err)
 	}
 
-	launch := func(string, string) (string, int, error) { return "", 0, nil }
+	launch := func(string, string) (string, int, error) { return jobPIDPrefix + "4242\n", 0, nil }
 	rec, err := NewJobStore(dir).Start(launch, "web-01", "false", "")
 	if err != nil {
 		t.Fatalf("Start: %v", err)
@@ -160,7 +160,7 @@ var tailBytesPattern = regexp.MustCompile(`tail -c ([0-9]+) ('[^']*'|\S+)( 2>/de
 // network on every poll: completion only needs the last few hundred bytes.
 func TestJobWaitPollsWithoutReadingTheWholeLog(t *testing.T) {
 	store := NewJobStore(t.TempDir())
-	launch := func(string, string) (string, int, error) { return "", 0, nil }
+	launch := func(string, string) (string, int, error) { return jobPIDPrefix + "4242\n", 0, nil }
 	rec, err := store.Start(launch, "web-01", "long-task", "")
 	if err != nil {
 		t.Fatalf("Start: %v", err)
@@ -248,7 +248,7 @@ func TestJobStartDoesNotHoldTheJobsLockDuringLaunch(t *testing.T) {
 			t.Error("another process could not take the jobs lock while a job was being launched")
 			<-done // let it time out before the store is torn down
 		}
-		return "", 0, nil
+		return jobPIDPrefix + "4242\n", 0, nil
 	}
 	if _, err := NewJobStore(dir).Start(exec, "web-01", "true", ""); err != nil {
 		t.Fatalf("Start: %v", err)

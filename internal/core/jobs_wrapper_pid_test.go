@@ -92,7 +92,7 @@ func TestJobCheckIgnoresAMarkerWhileTheWrapperRuns(t *testing.T) {
 // A job whose launch has not returned yet is not counted towards lost.
 func TestJobNotStruckWhileItsLaunchIsInFlight(t *testing.T) {
 	store := NewJobStore(t.TempDir())
-	rec, err := store.Start(func(string, string) (string, int, error) { return "", 0, nil }, "web", "sleep 1", "")
+	rec, err := store.Start(func(string, string) (string, int, error) { return jobPIDPrefix + "4242\n", 0, nil }, "web", "sleep 1", "")
 	if err != nil {
 		t.Fatal(err)
 	}

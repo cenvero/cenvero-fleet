@@ -118,7 +118,16 @@ func newJobRunCommand(configDir *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// The launcher and every status probe are POSIX shell; a Windows
+			// agent runs commands through cmd.exe, where they cannot work.
+			if strings.EqualFold(server.Observed.OS, "windows") {
+				return fmt.Errorf("background jobs are not supported on Windows servers (%s): use `fleet exec`", server.Name)
+			}
+			// Audit before launching: the job runs detached for as long as it
+			// takes, and what was started must be on record either way.
+			_ = app.Audit("job.run.start", server.Name, fmt.Sprintf("name=%q command=%q", strings.TrimSpace(name), redactForAudit(app.ConfigDir, command)))
 			rec, err := app.Jobs().Start(appExec(app), server.Name, command, name)
+			_ = app.Audit("job.run", server.Name, jobRunAuditDetails(app.ConfigDir, rec, err))
 			if err != nil {
 				if rec.ID != 0 {
 					// The launch may have run, so the job stays recorded
@@ -255,50 +264,79 @@ func newJobLogsCommand(configDir *string) *cobra.Command {
 			store := app.Jobs()
 			exec := appExec(app)
 			out := cmd.OutOrStdout()
+			// The log is read by byte offset, so following it continues
+			// exactly where the last read stopped, however large it grows.
+			// The first read shows at most its last 4 MiB, and says so.
+			offset := int64(-1)
+			pending := false // printed output does not end in a newline
+			read := func() (core.JobRecord, core.JobLogChunk, error) {
+				first := offset < 0
+				rec, chunk, err := store.ReadLog(exec, id, offset)
+				if err != nil {
+					return rec, chunk, err
+				}
+				if first && chunk.Start > 0 {
+					fmt.Fprintf(cmd.ErrOrStderr(), "(the log is %d bytes; earlier output is left out, showing its last %d)\n", chunk.Size, chunk.Size-chunk.Start)
+				}
+				if chunk.Output != "" {
+					fmt.Fprint(out, chunk.Output)
+					pending = !strings.HasSuffix(chunk.Output, "\n")
+				}
+				offset = chunk.Next
+				return rec, chunk, nil
+			}
 			// endLine finishes output that doesn't end in a newline.
-			endLine := func(output string) {
-				if output != "" && !strings.HasSuffix(output, "\n") {
+			endLine := func() {
+				if pending {
 					fmt.Fprintln(out)
+					pending = false
 				}
 			}
 
 			if !follow {
-				_, output, err := store.Tail(exec, id)
-				if err != nil {
+				if _, _, err := read(); err != nil {
 					return err
 				}
-				fmt.Fprint(out, output)
-				endLine(output)
+				endLine()
 				return nil
 			}
 
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 			defer stop()
-			printed := 0
 			for {
-				rec, output, err := store.Tail(exec, id)
+				before := offset
+				rec, chunk, err := read()
 				if err != nil {
 					return err
 				}
-				// Print only the newly appended tail since the last poll.
-				if len(output) > printed {
-					fmt.Fprint(out, output[printed:])
-					printed = len(output)
+				if chunk.More && chunk.Next != before && ctx.Err() == nil {
+					continue // more is already there: read on without waiting
 				}
 				if rec.Status == core.JobRunning {
-					// Tail only spots a finish; the cheap probe also spots a job
-					// that can never finish, so following one doesn't hang.
+					// A read only spots a finish; the cheap probe also spots a
+					// job that can never finish, so following one doesn't hang.
 					if checked, cerr := store.Check(exec, id); cerr == nil {
 						rec = checked
 					}
 				}
+				if rec.Status != core.JobRunning {
+					// Print what the job wrote before it ended, which may
+					// have come after the last read.
+					for {
+						before := offset
+						_, chunk, err := read()
+						if err != nil || !chunk.More || chunk.Next == before {
+							break
+						}
+					}
+				}
 				switch rec.Status {
 				case core.JobDone:
-					endLine(output)
+					endLine()
 					fmt.Fprintf(out, "-- job %d done (exit %d) --\n", rec.ID, rec.ExitCode)
 					return nil
 				case core.JobLost:
-					endLine(output)
+					endLine()
 					fmt.Fprintf(out, "-- job %d lost: %s --\n", rec.ID, rec.LostReason)
 					return nil
 				}
@@ -314,6 +352,20 @@ func newJobLogsCommand(configDir *string) *cobra.Command {
 	cmd.Flags().BoolVar(&follow, "follow", false, "stream new output until the job finishes")
 	cmd.Flags().DurationVar(&poll, "poll", 2*time.Second, "interval between log reads when following")
 	return cmd
+}
+
+// jobRunAuditDetails records how a `job run` launch ended: the job's id and
+// log when it started (or may have), and the error, redacted like the
+// command, when it did not.
+func jobRunAuditDetails(configDir string, rec core.JobRecord, err error) string {
+	switch {
+	case err == nil:
+		return fmt.Sprintf("id=%d started log=%s", rec.ID, rec.Logfile)
+	case rec.ID != 0:
+		return fmt.Sprintf("id=%d may_have_started log=%s error=%q", rec.ID, rec.Logfile, redactForAudit(configDir, err.Error()))
+	default:
+		return fmt.Sprintf("not_started error=%q", redactForAudit(configDir, err.Error()))
+	}
 }
 
 // writeJobsTable renders job records as an aligned table.
