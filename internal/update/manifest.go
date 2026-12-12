@@ -13,6 +13,8 @@ import (
 	"os"
 	"runtime"
 	"time"
+
+	"aead.dev/minisign"
 )
 
 const DefaultManifestURL = "https://fleet.cenvero.org/manifest.json"
@@ -51,6 +53,45 @@ type Manifest struct {
 	Binaries      map[string]map[string]BinaryInfo `json:"binaries"`
 	AgentBinaries map[string]map[string]BinaryInfo `json:"agent_binaries"`
 	GeneratedAt   string                           `json:"generated_at,omitempty"`
+	// IssuedAt and ExpiresAt (RFC 3339, UTC) bound when the signed manifest
+	// may be used; Sequence grows with every signing. All three are covered by
+	// the manifest signature: an expired manifest is refused, and a client
+	// refuses a manifest with a lower Sequence than one it already accepted.
+	IssuedAt  string `json:"issued_at,omitempty"`
+	ExpiresAt string `json:"expires_at,omitempty"`
+	Sequence  int64  `json:"sequence,omitempty"`
+}
+
+// The manifest is published with detached signatures next to it:
+// <manifest URL>.minisig, a minisign signature by a trusted release key whose
+// trusted comment is exactly manifestTrustedComment.
+const (
+	manifestTrustedComment   = "cenvero-fleet manifest"
+	manifestMinisignSuffix   = ".minisig"
+	maxManifestSignatureSize = 64 << 10
+)
+
+// manifestCheck says how a fetched manifest is verified.
+type manifestCheck struct {
+	trust trustSet
+	now   func() time.Time
+	// allowUnverified turns a verification failure into a warning
+	// (the explicit --allow-unsigned development override).
+	allowUnverified bool
+	// fetchSignature downloads a signature next to the manifest; nil uses
+	// the manifest's own HTTP policy.
+	fetchSignature func(context.Context, string) ([]byte, error)
+}
+
+func defaultManifestCheck() manifestCheck {
+	return manifestCheck{trust: defaultTrustSet(), now: time.Now}
+}
+
+// manifestResult is a fetched manifest and how it was verified.
+type manifestResult struct {
+	manifest Manifest
+	verified bool
+	warning  string
 }
 
 func ReadFile(path string) (Manifest, error) {
@@ -65,49 +106,139 @@ func ReadFile(path string) (Manifest, error) {
 	return manifest, nil
 }
 
+// Fetch downloads the release manifest and verifies its signature and
+// validity window against the keys built into this binary.
 func Fetch(ctx context.Context, manifestURL string) (Manifest, error) {
-	return fetchManifest(ctx, manifestURL, defaultHTTPGetRetryPolicy())
+	result, err := fetchManifest(ctx, manifestURL, defaultHTTPGetRetryPolicy(), defaultManifestCheck())
+	return result.manifest, err
 }
 
 // FetchOnce is Fetch with exactly one HTTP attempt and no retry back-off, for
 // latency-sensitive callers (the CLI's update notice) that bound the call with
 // a short context deadline and would rather skip than wait. The same URL,
-// destination and size policies apply.
+// destination, size and signature policies apply.
 func FetchOnce(ctx context.Context, manifestURL string) (Manifest, error) {
 	policy := defaultHTTPGetRetryPolicy()
 	policy.attempts = 1
-	return fetchManifest(ctx, manifestURL, policy)
+	result, err := fetchManifest(ctx, manifestURL, policy, defaultManifestCheck())
+	return result.manifest, err
 }
 
-func fetchManifest(ctx context.Context, manifestURL string, policy httpGetRetryPolicy) (Manifest, error) {
+func fetchManifest(ctx context.Context, manifestURL string, policy httpGetRetryPolicy, check manifestCheck) (manifestResult, error) {
 	if manifestURL == "" {
 		manifestURL = DefaultManifestURL
 	}
 	parsed, err := url.Parse(manifestURL)
 	if err != nil {
-		return Manifest{}, fmt.Errorf("parse manifest URL: %w", err)
+		return manifestResult{}, fmt.Errorf("parse manifest URL: %w", err)
 	}
 	if err := validateUpdateDestination(ctx, net.DefaultResolver, parsed); err != nil {
-		return Manifest{}, err
+		return manifestResult{}, err
+	}
+	get := func(ctx context.Context, rawURL string, limit int64, label string) ([]byte, error) {
+		return getHTTPBodyWithRetry(ctx, rawURL, func() *http.Client { return newUpdateHTTPClient(30 * time.Second) }, limit, label, policy)
 	}
 
-	body, err := getHTTPBodyWithRetry(
-		ctx,
-		parsed.String(),
-		func() *http.Client { return newUpdateHTTPClient(30 * time.Second) },
-		maxManifestBytes,
-		"manifest",
-		policy,
-	)
+	body, err := get(ctx, parsed.String(), maxManifestBytes, "manifest")
 	if err != nil {
-		return Manifest{}, fmt.Errorf("fetch release manifest: %w", err)
+		return manifestResult{}, fmt.Errorf("fetch release manifest: %w", err)
 	}
+	if check.fetchSignature == nil {
+		check.fetchSignature = func(ctx context.Context, rawURL string) ([]byte, error) {
+			return get(ctx, rawURL, maxManifestSignatureSize, "manifest signature")
+		}
+	}
+	return verifyFetchedManifest(ctx, parsed, body, check)
+}
 
+// verifyFetchedManifest downloads the manifest's signatures, verifies them
+// and the validity window, and decodes the manifest. With allowUnverified a
+// failure is returned as a warning together with the undecoded-as-trusted
+// manifest.
+func verifyFetchedManifest(ctx context.Context, manifestURL *url.URL, body []byte, check manifestCheck) (manifestResult, error) {
+	if check.now == nil {
+		check.now = time.Now
+	}
+	manifest, err := func() (Manifest, error) {
+		minisig, err := check.fetchSignature(ctx, siblingURL(manifestURL, manifestMinisignSuffix))
+		if err != nil {
+			return Manifest{}, fmt.Errorf("download manifest signature: %w", err)
+		}
+		return verifyManifestDocument(body, minisig, check.trust, check.now(), true)
+	}()
+	if err == nil {
+		return manifestResult{manifest: manifest, verified: true}, nil
+	}
+	if !check.allowUnverified {
+		return manifestResult{}, fmt.Errorf("verify release manifest: %w", err)
+	}
+	var unverified Manifest
+	if decodeErr := json.Unmarshal(body, &unverified); decodeErr != nil {
+		return manifestResult{}, fmt.Errorf("decode manifest: %w", decodeErr)
+	}
+	return manifestResult{
+		manifest: unverified,
+		warning:  fmt.Sprintf("WARNING: insecure development override accepted a release manifest that failed verification (--allow-unsigned): %v", err),
+	}, nil
+}
+
+// verifyManifestDocument checks the minisign signature over the exact
+// manifest bytes and, when checkExpiry is set, its validity window at now,
+// and returns the decoded manifest.
+func verifyManifestDocument(body, minisig []byte, trust trustSet, now time.Time, checkExpiry bool) (Manifest, error) {
+	if err := verifyMinisignAny(trust.minisign, body, minisig); err != nil {
+		return Manifest{}, fmt.Errorf("manifest minisign signature: %w", err)
+	}
+	var sig minisign.Signature
+	if err := sig.UnmarshalText(minisig); err != nil {
+		return Manifest{}, fmt.Errorf("parse manifest signature: %w", err)
+	}
+	if sig.TrustedComment != manifestTrustedComment {
+		return Manifest{}, fmt.Errorf("manifest signature trusted comment %q is not %q", sig.TrustedComment, manifestTrustedComment)
+	}
 	var manifest Manifest
 	if err := json.Unmarshal(body, &manifest); err != nil {
 		return Manifest{}, fmt.Errorf("decode manifest: %w", err)
 	}
+	if err := manifest.checkValidity(now, checkExpiry); err != nil {
+		return Manifest{}, err
+	}
 	return manifest, nil
+}
+
+// checkValidity requires the signed freshness fields and, when checkExpiry is
+// set, that now is not past ExpiresAt.
+func (m Manifest) checkValidity(now time.Time, checkExpiry bool) error {
+	if m.Sequence <= 0 {
+		return fmt.Errorf("signed manifest has no sequence number")
+	}
+	issued, err := time.Parse(time.RFC3339, m.IssuedAt)
+	if err != nil {
+		return fmt.Errorf("signed manifest has an invalid issued_at %q", m.IssuedAt)
+	}
+	expires, err := time.Parse(time.RFC3339, m.ExpiresAt)
+	if err != nil {
+		return fmt.Errorf("signed manifest has an invalid expires_at %q", m.ExpiresAt)
+	}
+	if !expires.After(issued) {
+		return fmt.Errorf("signed manifest expires (%s) before it was issued (%s)", m.ExpiresAt, m.IssuedAt)
+	}
+	if checkExpiry && now.After(expires) {
+		return fmt.Errorf("release manifest expired at %s (issued %s); the release server has not published a freshly signed manifest", m.ExpiresAt, m.IssuedAt)
+	}
+	return nil
+}
+
+// siblingURL returns base with suffix appended to its path (query and
+// fragment dropped), the URL of a file published next to base.
+func siblingURL(base *url.URL, suffix string) string {
+	sibling := *base
+	sibling.Path = base.Path + suffix
+	sibling.RawPath = ""
+	sibling.RawQuery = ""
+	sibling.Fragment = ""
+	sibling.RawFragment = ""
+	return sibling.String()
 }
 
 func (m Manifest) BinaryFor(channel string, agent bool) (string, BinaryInfo, error) {

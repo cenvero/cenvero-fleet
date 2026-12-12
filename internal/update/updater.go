@@ -53,6 +53,23 @@ type ApplyOptions struct {
 	// fileOps is injected only by package tests to simulate platform-specific
 	// replacement/state failures without depending on the host OS.
 	fileOps *updateFileOps
+	// trust replaces the built-in trusted keys; package tests only.
+	trust *trustSet
+	// stateLocator replaces where update state lives; package tests only.
+	stateLocator *updateStateLocator
+	// manifestBody replaces the HTTP download of the manifest when
+	// FetchManifest is nil (the manifest is then still verified, and its
+	// signatures come from DownloadURL); package tests only.
+	manifestBody func(context.Context, string) ([]byte, error)
+}
+
+// trustSet returns the keys this apply verifies against: the built-in list,
+// or SigningPublicKey alone when it is set.
+func (opts ApplyOptions) trustSet() trustSet {
+	if opts.trust != nil {
+		return *opts.trust
+	}
+	return defaultTrustSet().withMinisignOverride(opts.SigningPublicKey)
 }
 
 type ApplyResult struct {
@@ -74,6 +91,7 @@ type RollbackResult struct {
 	RestoredFrom   string `json:"restored_from"`
 	Version        string `json:"version"`
 	Restored       bool   `json:"restored"`
+	Note           string `json:"note,omitempty"`
 }
 
 type rollbackState struct {
@@ -92,15 +110,10 @@ func Apply(ctx context.Context, opts ApplyOptions) (ApplyResult, error) {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	if opts.FetchManifest == nil {
-		opts.FetchManifest = Fetch
-	}
 	if opts.DownloadURL == nil {
 		opts.DownloadURL = downloadURL
 	}
-	if strings.TrimSpace(opts.SigningPublicKey) == "" {
-		opts.SigningPublicKey = embeddedSigningPublicKey
-	}
+	trust := opts.trustSet()
 	if strings.TrimSpace(opts.ExecutablePath) == "" {
 		path, err := os.Executable()
 		if err != nil {
@@ -111,18 +124,41 @@ func Apply(ctx context.Context, opts ApplyOptions) (ApplyResult, error) {
 	if strings.TrimSpace(opts.ConfigDir) == "" {
 		return ApplyResult{}, fmt.Errorf("config dir is required")
 	}
+	locator := defaultUpdateStateLocator()
+	if opts.stateLocator != nil {
+		locator = *opts.stateLocator
+	}
+	stateDir, redirected, err := locator.resolve(opts.ConfigDir)
+	if err != nil {
+		return ApplyResult{}, err
+	}
+	var notes []string
+	if redirected {
+		notes = append(notes, redirectedStateNote(opts.ConfigDir, stateDir))
+	}
 	ops := opts.fileOps
 	if ops == nil {
 		ops = defaultUpdateFileOps()
 	}
-	if err := recoverInterruptedUpdate(opts.ConfigDir, ops); err != nil {
+	// Recovery restores only the executable this apply replaces.
+	recoveryOps := *ops
+	if recoveryOps.executablePath == "" {
+		recoveryOps.executablePath = opts.ExecutablePath
+	}
+	cleanupReplacedExecutables(opts.ExecutablePath)
+	recovered, err := recoverInterruptedUpdate(stateDir, &recoveryOps)
+	if err != nil {
 		return ApplyResult{}, fmt.Errorf("recover interrupted update: %w", err)
 	}
+	if recovered != nil {
+		notes = append(notes, recoveryNote(recovered))
+	}
 
-	manifest, err := opts.FetchManifest(ctx, opts.ManifestURL)
+	manifest, manifestNotes, err := fetchApplyManifest(ctx, opts, trust, stateDir)
 	if err != nil {
 		return ApplyResult{}, err
 	}
+	notes = append(notes, manifestNotes...)
 	version, binary, err := manifest.BinaryFor(opts.Channel, opts.AgentBinary)
 	if err != nil {
 		return ApplyResult{}, err
@@ -154,6 +190,7 @@ func Apply(ctx context.Context, opts ApplyOptions) (ApplyResult, error) {
 		Version:         version,
 		ExecutablePath:  opts.ExecutablePath,
 		ReleaseNotesURL: manifest.Channels[opts.Channel].ReleaseNotes,
+		Note:            strings.Join(notes, "; "),
 	}
 	if canonicalCurrent != "" && semver.Compare(canonicalVersion, canonicalCurrent) == 0 {
 		return result, nil
@@ -201,7 +238,7 @@ func Apply(ctx context.Context, opts ApplyOptions) (ApplyResult, error) {
 		)
 	}
 	if opts.AllowUnsigned && (!hasSig || !hasHash || !hasSize) {
-		result.Note = "WARNING: insecure development override accepted incomplete release verification metadata (--allow-unsigned)"
+		notes = append(notes, "WARNING: insecure development override accepted incomplete release verification metadata (--allow-unsigned)")
 	}
 
 	archive, err := opts.DownloadURL(ctx, binary.URL)
@@ -216,7 +253,7 @@ func Apply(ctx context.Context, opts ApplyOptions) (ApplyResult, error) {
 		if err != nil {
 			return ApplyResult{}, fmt.Errorf("download signature: %w", err)
 		}
-		if err := verifyMinisignSignature(opts.SigningPublicKey, archive, signature); err != nil {
+		if err := verifyMinisignAny(trust.minisign, archive, signature); err != nil {
 			return ApplyResult{}, fmt.Errorf("verify minisign signature: %w", err)
 		}
 		result.SignatureVerified = true
@@ -232,7 +269,9 @@ func Apply(ctx context.Context, opts ApplyOptions) (ApplyResult, error) {
 		result.SHA256Verified = true
 	}
 
-	payload, mode, err := extractBinaryPayload(binary.URL, archive, canonicalRoleBinary(role))
+	// The archive format comes from the verified bytes, not from the URL
+	// (FND-0117), and anything that is not a recognised archive is refused.
+	payload, mode, err := extractBinaryPayload(archive, canonicalRoleBinary(role))
 	if err != nil {
 		return ApplyResult{}, err
 	}
@@ -244,15 +283,67 @@ func Apply(ctx context.Context, opts ApplyOptions) (ApplyResult, error) {
 		Channel:         opts.Channel,
 		AppliedAt:       opts.Now().UTC(),
 	}
-	backupPath, statePath, err := installUpdate(opts, payload, mode, state)
+	backupPath, statePath, installNotes, err := installUpdate(opts, stateDir, payload, mode, state)
 	if err != nil {
 		return ApplyResult{}, err
 	}
+	notes = append(notes, installNotes...)
 
 	result.BackupPath = backupPath
 	result.RollbackState = statePath
 	result.Applied = true
+	result.Note = strings.Join(notes, "; ")
 	return result, nil
+}
+
+// fetchApplyManifest returns the manifest an apply uses. An injected
+// FetchManifest is trusted as it is (callers and tests that verified it
+// themselves). Otherwise the manifest is downloaded and its signature and
+// validity window verified; a verified manifest must not be older than the
+// newest one this installation accepted before (the floor in stateDir), and
+// raises that floor.
+func fetchApplyManifest(ctx context.Context, opts ApplyOptions, trust trustSet, stateDir string) (Manifest, []string, error) {
+	if opts.FetchManifest != nil {
+		manifest, err := opts.FetchManifest(ctx, opts.ManifestURL)
+		return manifest, nil, err
+	}
+	check := manifestCheck{trust: trust, now: opts.Now, allowUnverified: opts.AllowUnsigned}
+	var fetched manifestResult
+	var err error
+	if opts.manifestBody != nil {
+		manifestURL := opts.ManifestURL
+		if manifestURL == "" {
+			manifestURL = DefaultManifestURL
+		}
+		parsed, parseErr := url.Parse(manifestURL)
+		if parseErr != nil {
+			return Manifest{}, nil, fmt.Errorf("parse manifest URL: %w", parseErr)
+		}
+		body, bodyErr := opts.manifestBody(ctx, manifestURL)
+		if bodyErr != nil {
+			return Manifest{}, nil, fmt.Errorf("fetch release manifest: %w", bodyErr)
+		}
+		check.fetchSignature = opts.DownloadURL
+		fetched, err = verifyFetchedManifest(ctx, parsed, body, check)
+	} else {
+		fetched, err = fetchManifest(ctx, opts.ManifestURL, defaultHTTPGetRetryPolicy(), check)
+	}
+	if err != nil {
+		return Manifest{}, nil, err
+	}
+	var notes []string
+	if fetched.warning != "" {
+		notes = append(notes, fetched.warning)
+	}
+	if fetched.verified {
+		if err := checkManifestFloor(stateDir, fetched.manifest); err != nil {
+			return Manifest{}, nil, err
+		}
+		if err := recordManifestFloor(stateDir, fetched.manifest); err != nil {
+			notes = append(notes, fmt.Sprintf("warning: could not record the accepted release manifest (sequence %d): %v", fetched.manifest.Sequence, err))
+		}
+	}
+	return fetched.manifest, notes, nil
 }
 
 // canonicalSemVersion accepts an optional lowercase v prefix, requires a complete
@@ -308,7 +399,35 @@ func CompareSemVer(a, b string) (int, error) {
 }
 
 func Rollback(configDir, executablePath string) (RollbackResult, error) {
-	return rollbackUpdate(strings.TrimSpace(configDir), strings.TrimSpace(executablePath), defaultUpdateFileOps())
+	return rollbackAt(strings.TrimSpace(configDir), strings.TrimSpace(executablePath), defaultUpdateStateLocator(), defaultUpdateFileOps())
+}
+
+// rollbackAt rolls back the last apply recorded in the update state of
+// configDir (see updateStateLocator).
+func rollbackAt(configDir, executablePath string, locator updateStateLocator, ops *updateFileOps) (RollbackResult, error) {
+	if configDir == "" {
+		return RollbackResult{}, fmt.Errorf("config dir is required")
+	}
+	stateDir, redirected, err := locator.resolve(configDir)
+	if err != nil {
+		return RollbackResult{}, err
+	}
+	if executablePath != "" {
+		cleanupReplacedExecutables(executablePath)
+	}
+	result, err := rollbackUpdate(stateDir, executablePath, ops)
+	if !redirected {
+		return result, err
+	}
+	note := redirectedStateNote(configDir, stateDir)
+	if err != nil {
+		return result, fmt.Errorf("%w (%s; an update applied by the config dir's owner is rolled back by running rollback as that user)", err, note)
+	}
+	if result.Note != "" {
+		note = result.Note + "; " + note
+	}
+	result.Note = note
+	return result, nil
 }
 
 func rollbackStatePath(configDir string) string {
@@ -409,16 +528,39 @@ func validateDownloadScheme(rawURL string) error {
 	return nil
 }
 
-func extractBinaryPayload(sourceURL string, archive []byte, canonicalBinary string) ([]byte, os.FileMode, error) {
+// extractBinaryPayload returns the canonicalBinary member of a release
+// archive. The format is recognised from the archive's own leading bytes; an
+// archive that is neither zip nor gzip-compressed tar is refused rather than
+// installed as the executable itself.
+func extractBinaryPayload(archive []byte, canonicalBinary string) ([]byte, os.FileMode, error) {
 	targets := []string{canonicalBinary}
 
-	switch {
-	case strings.HasSuffix(sourceURL, ".zip"):
+	switch archiveFormat(archive) {
+	case archiveZip:
 		return extractZipBinary(archive, targets)
-	case strings.HasSuffix(sourceURL, ".tar.gz"), strings.HasSuffix(sourceURL, ".tgz"):
+	case archiveTarGz:
 		return extractTarGzBinary(archive, targets)
 	default:
-		return archive, 0o755, nil
+		return nil, 0, fmt.Errorf("release archive is neither a zip nor a gzip-compressed tar file; refusing to install it")
+	}
+}
+
+const (
+	archiveUnknown = ""
+	archiveZip     = "zip"
+	archiveTarGz   = "tar.gz"
+)
+
+// archiveFormat recognises a zip (local file or empty-archive header) or a
+// gzip stream from its magic bytes.
+func archiveFormat(data []byte) string {
+	switch {
+	case bytes.HasPrefix(data, []byte("PK\x03\x04")), bytes.HasPrefix(data, []byte("PK\x05\x06")):
+		return archiveZip
+	case bytes.HasPrefix(data, []byte{0x1f, 0x8b}):
+		return archiveTarGz
+	default:
+		return archiveUnknown
 	}
 }
 
@@ -551,18 +693,30 @@ func fsMode(mode os.FileMode) os.FileMode {
 }
 
 func verifyMinisignSignature(publicKeyText string, message, signature []byte) error {
-	if !hasConfiguredSigningKey(publicKeyText) {
+	return verifyMinisignAny([]string{publicKeyText}, message, signature)
+}
+
+// verifyMinisignAny accepts signature when any of the trusted minisign keys
+// verifies it over message (minisign itself matches the signature's key ID).
+func verifyMinisignAny(publicKeyTexts []string, message, signature []byte) error {
+	configured := 0
+	for _, publicKeyText := range publicKeyTexts {
+		if !hasConfiguredSigningKey(publicKeyText) {
+			continue
+		}
+		var publicKey minisign.PublicKey
+		if err := publicKey.UnmarshalText([]byte(strings.TrimSpace(publicKeyText))); err != nil {
+			return fmt.Errorf("parse trusted minisign key: %w", err)
+		}
+		configured++
+		if minisign.Verify(publicKey, message, signature) {
+			return nil
+		}
+	}
+	if configured == 0 {
 		return fmt.Errorf("minisign public key is not configured")
 	}
-
-	var publicKey minisign.PublicKey
-	if err := publicKey.UnmarshalText([]byte(strings.TrimSpace(publicKeyText))); err != nil {
-		return err
-	}
-	if !minisign.Verify(publicKey, message, signature) {
-		return fmt.Errorf("signature verification failed")
-	}
-	return nil
+	return fmt.Errorf("signature verification failed")
 }
 
 func hasConfiguredSigningKey(publicKeyText string) bool {

@@ -45,3 +45,13 @@ func checkTrustedOwner(string, os.FileInfo) error { return nil }
 // preserveOwner is a no-op on Windows; the replacement inherits the ACL of the
 // directory it is created in.
 func preserveOwner(string, os.FileInfo) {}
+
+// pathOwnerUID has no Windows equivalent; Windows runs never move the update
+// state out of the config dir.
+func pathOwnerUID(path string) (int, bool, error) {
+	_, err := os.Stat(path)
+	return 0, false, err
+}
+
+// checkTrustedAncestor is not used on Windows (see pathOwnerUID).
+func checkTrustedAncestor(string, os.FileInfo) error { return nil }

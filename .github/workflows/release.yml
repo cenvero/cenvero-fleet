@@ -140,11 +140,14 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y minisign
-      # Signing the manifest itself (decision D11) goes after it is generated
-      # and validated, still inside this release-environment job.
-      - name: Generate and validate manifest
+      # The manifest is signed (decision D11) with the minisign release key
+      # and carries a validity window; the key only exists inside this
+      # release-environment step.
+      - name: Generate, sign and validate manifest
         env:
           FLEET_MINISIGN_PUBLIC_KEY: ${{ secrets.MINISIGN_PUBLIC_KEY }}
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
           FLEET_VERSION: ${{ github.ref_name }}
           FLEET_CHANNEL: ${{ steps.channel.outputs.value }}
           FLEET_RELEASE_NOTES_URL: https://github.com/${{ github.repository }}/releases/tag/${{ github.ref_name }}
@@ -152,6 +155,11 @@ jobs:
         run: |
           set -euo pipefail
           ./scripts/sync-signing-key.sh
+          key_dir="$(mktemp -d)"
+          trap 'rm -rf "${key_dir}"' EXIT
+          (umask 077 && printf '%s' "${MINISIGN_SECRET_KEY}" | base64 -d > "${key_dir}/minisign.key")
+          chmod 0600 "${key_dir}/minisign.key"
+          export FLEET_MANIFEST_MINISIGN_KEY_FILE="${key_dir}/minisign.key"
           FLEET_RELEASE_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           export FLEET_RELEASE_DATE
           ./scripts/update-manifest.sh
@@ -162,7 +170,7 @@ jobs:
           set -euo pipefail
           git config user.name cenvero-bot
           git config user.email 276044322+cenvero-bot@users.noreply.github.com
-          git add public/manifest.json public/signing.pub public/install.sh public/install.ps1 internal/update/signing.pub
+          git add public/manifest.json public/manifest.json.minisig public/signing.pub public/install.sh public/install.ps1 internal/update/signing.pub
           git diff --cached --quiet && { echo "::error::release produced no manifest change"; exit 1; }
           git commit -m "chore(release): update manifest for ${GITHUB_REF_NAME}"
           # A concurrent main update causes a non-fast-forward failure. Never

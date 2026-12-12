@@ -107,25 +107,34 @@ func lockUpdateTransaction(configDir string) (func(), error) {
 	return func() { _ = file.Close() }, nil
 }
 
-func installUpdate(opts ApplyOptions, payload []byte, mode os.FileMode, state rollbackState) (string, string, error) {
+// installUpdate installs payload as opts.ExecutablePath. stateDir holds the
+// update lock, journal, rollback state and backups (see updateStateLocator).
+// It returns the backup path, the rollback state path and notes for the
+// operator.
+func installUpdate(opts ApplyOptions, stateDir string, payload []byte, mode os.FileMode, state rollbackState) (string, string, []string, error) {
 	ops := opts.fileOps
 	if ops == nil {
 		ops = defaultUpdateFileOps()
 	}
-	unlock, err := lockUpdateTransaction(opts.ConfigDir)
+	unlock, err := lockUpdateTransaction(stateDir)
 	if err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
 	defer unlock()
+	var notes []string
 	// A journal that appeared since Apply started belongs to a process that
 	// died holding the lock; finish it before starting a new transaction.
-	if _, err := recoverLockedUpdate(opts.ConfigDir, opts.ExecutablePath, ops); err != nil {
-		return "", "", fmt.Errorf("recover interrupted update: %w", err)
+	recovered, err := recoverLockedUpdate(stateDir, opts.ExecutablePath, ops)
+	if err != nil {
+		return "", "", nil, fmt.Errorf("recover interrupted update: %w", err)
+	}
+	if recovered != nil {
+		notes = append(notes, recoveryNote(recovered))
 	}
 
 	exeInfo, err := os.Stat(opts.ExecutablePath)
 	if err != nil {
-		return "", "", fmt.Errorf("stat current executable: %w", err)
+		return "", "", nil, fmt.Errorf("stat current executable: %w", err)
 	}
 	// The replacement keeps the permission bits of the executable it replaces
 	// (set with chmod, so the umask does not narrow them) and, where allowed,
@@ -135,13 +144,13 @@ func installUpdate(opts ApplyOptions, payload []byte, mode os.FileMode, state ro
 		installMode = normalizeMode(mode)
 	}
 
-	updateDir := updateBackupDir(opts.ConfigDir)
+	updateDir := updateBackupDir(stateDir)
 	if err := ensureDirDurable(updateDir, 0o750); err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
 	backupPath, backupSHA, err := createUpdateBackup(updateDir, opts.ExecutablePath, opts.Now().UTC().Format("20060102T150405.000000000Z"))
 	if err != nil {
-		return "", "", fmt.Errorf("backup current executable: %w", err)
+		return "", "", nil, fmt.Errorf("backup current executable: %w", err)
 	}
 	// A backup of an attempt that never replaced the executable is useless.
 	discardBackup := func() { _ = removeDurable(backupPath) }
@@ -152,12 +161,12 @@ func installUpdate(opts ApplyOptions, payload []byte, mode os.FileMode, state ro
 		discardBackup()
 		if os.IsPermission(err) {
 			userBin := userBinaryInstallPath()
-			return "", "", fmt.Errorf(
+			return "", "", nil, fmt.Errorf(
 				"cannot write to %s: permission denied; the fleet binary is at a system path that requires root access to update; either run 'sudo fleet --config-dir %s update apply' or reinstall to a user path with 'install -m 0755 %s %s' and add %s to PATH",
 				opts.ExecutablePath, opts.ConfigDir, opts.ExecutablePath, userBin, filepath.Dir(userBin),
 			)
 		}
-		return "", "", fmt.Errorf("write staged executable: %w", err)
+		return "", "", nil, fmt.Errorf("write staged executable: %w", err)
 	}
 	preserveOwner(stagedPath, exeInfo)
 	payloadSum := sha256.Sum256(payload)
@@ -168,11 +177,11 @@ func installUpdate(opts ApplyOptions, payload []byte, mode os.FileMode, state ro
 		AppliedSHA256: hex.EncodeToString(payloadSum[:]),
 	}
 	record.BackupPath = backupPath
-	statePath := rollbackStatePath(opts.ConfigDir)
+	statePath := rollbackStatePath(stateDir)
 	previous, hadPrevious, err := readOptionalTrustedFile(statePath)
 	if err != nil {
 		discardBackup()
-		return "", "", fmt.Errorf("read previous rollback state: %w", err)
+		return "", "", nil, fmt.Errorf("read previous rollback state: %w", err)
 	}
 	journal := updateJournal{
 		Operation:             transactionApply,
@@ -187,29 +196,41 @@ func installUpdate(opts ApplyOptions, payload []byte, mode os.FileMode, state ro
 		RecoverySHA256:        backupSHA,
 		ExecutableMode:        uint32(installMode),
 	}
-	journalPath := updateJournalPath(opts.ConfigDir)
+	journalPath := updateJournalPath(stateDir)
 	if err := writeJSONAtomic(journalPath, journal, 0o600); err != nil {
 		discardBackup()
-		return "", "", fmt.Errorf("write update transaction journal: %w", err)
+		return "", "", nil, fmt.Errorf("write update transaction journal: %w", err)
 	}
 
-	if err := ops.replace(stagedPath, opts.ExecutablePath); err != nil {
-		return "", "", abortInstall(journalPath, journal, ops, fmt.Errorf("replace executable: %w", err))
+	// A replace that happened but could not be flushed is a success with a
+	// warning (FND-0104): undoing it would report a failure that did not
+	// happen.
+	warning, err := splitReplaceError(opts.ExecutablePath, ops.replace(stagedPath, opts.ExecutablePath))
+	if err != nil {
+		return "", "", nil, abortInstall(journalPath, journal, ops, fmt.Errorf("replace executable: %w", err))
+	}
+	if warning != "" {
+		notes = append(notes, warning)
 	}
 	if err := ops.writeRollbackState(statePath, record); err != nil {
-		return "", "", abortInstall(journalPath, journal, ops, fmt.Errorf("write rollback state: %w", err))
+		return "", "", nil, abortInstall(journalPath, journal, ops, fmt.Errorf("write rollback state: %w", err))
 	}
 	if err := ops.removeDurable(journalPath); err != nil {
 		// The binary and rollback state are already a durable, matching pair. A
 		// retained journal is safe: the next update or rollback recognizes the
 		// committed state and only removes the stale journal.
-		return backupPath, statePath, nil
+		return backupPath, statePath, notes, nil
 	}
 	// Pruning deletes files, so it only runs where the backups are trusted.
-	if checkTrustedUpdateDirs(opts.ConfigDir) == nil {
+	if checkTrustedUpdateDirs(stateDir) == nil {
 		pruneUpdateBackups(updateDir, filepath.Base(opts.ExecutablePath), keepUpdateBackups, backupPath)
 	}
-	return backupPath, statePath, nil
+	return backupPath, statePath, notes, nil
+}
+
+// recoveryNote tells the operator that an interrupted transaction was undone.
+func recoveryNote(journal *updateJournal) string {
+	return fmt.Sprintf("an interrupted update %s was found and undone: %s was restored from %s", journal.Operation, journal.ExecutablePath, journal.RecoveryPath)
 }
 
 // abortInstall undoes an apply that failed after its journal was written. Once
@@ -256,6 +277,7 @@ func rollbackUpdate(configDir, executablePath string, ops *updateFileOps) (Rollb
 			RestoredFrom:   recovered.RecoveryPath,
 			Version:        recovered.PreviousVersion,
 			Restored:       true,
+			Note:           recoveryNote(recovered),
 		}, nil
 	}
 	if err := checkTrustedUpdateDirs(configDir); err != nil {
@@ -331,7 +353,8 @@ func rollbackUpdate(configDir, executablePath string, ops *updateFileOps) (Rollb
 	if err := writeJSONAtomic(journalPath, journal, 0o600); err != nil {
 		return RollbackResult{}, fmt.Errorf("write rollback transaction journal: %w", err)
 	}
-	if err := ops.replace(stagedPath, executablePath); err != nil {
+	warning, err := splitReplaceError(executablePath, ops.replace(stagedPath, executablePath))
+	if err != nil {
 		return RollbackResult{}, abortUpdateTransaction(journalPath, journal, ops, fmt.Errorf("replace executable during rollback: %w", err))
 	}
 	if err := ops.removeDurable(statePath); err != nil {
@@ -346,27 +369,28 @@ func rollbackUpdate(configDir, executablePath string, ops *updateFileOps) (Rollb
 		RestoredFrom:   state.BackupPath,
 		Version:        state.PreviousVersion,
 		Restored:       true,
+		Note:           warning,
 	}, nil
 }
 
 // recoverInterruptedUpdate finishes or undoes a transaction whose journal a
-// crashed apply or rollback left behind. A completed recovery returns nil, so
-// the command that triggered it carries on. The executable it may restore is
-// ops.executablePath, or os.Executable() when that is empty.
-func recoverInterruptedUpdate(configDir string, ops *updateFileOps) error {
+// crashed apply or rollback left behind. A completed recovery returns a nil
+// error, so the command that triggered it carries on, and the journal it
+// rolled back when it put a backup back over the executable. The executable
+// it may restore is ops.executablePath, or os.Executable() when that is empty.
+func recoverInterruptedUpdate(configDir string, ops *updateFileOps) (*updateJournal, error) {
 	if ops == nil {
 		ops = defaultUpdateFileOps()
 	}
 	if _, err := os.Lstat(updateJournalPath(configDir)); os.IsNotExist(err) {
-		return nil
+		return nil, nil
 	}
 	unlock, err := lockUpdateTransaction(configDir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer unlock()
-	_, err = recoverLockedUpdate(configDir, ops.executablePath, ops)
-	return err
+	return recoverLockedUpdate(configDir, ops.executablePath, ops)
 }
 
 // recoverLockedUpdate does the work of recoverInterruptedUpdate for a caller
@@ -514,7 +538,7 @@ func restoreUpdateTransaction(journalPath string, journal updateJournal, ops *up
 		if current, err := os.Stat(journal.ExecutablePath); err == nil {
 			preserveOwner(restoreStage, current)
 		}
-		if err := ops.replace(restoreStage, journal.ExecutablePath); err != nil {
+		if _, err := splitReplaceError(journal.ExecutablePath, ops.replace(restoreStage, journal.ExecutablePath)); err != nil {
 			return false, fmt.Errorf("restore original executable: %w", err)
 		}
 	}

@@ -68,3 +68,35 @@ func preserveOwner(path string, info os.FileInfo) {
 	}
 	_ = os.Lchown(path, int(st.Uid), int(st.Gid))
 }
+
+// pathOwnerUID returns the uid that owns path.
+func pathOwnerUID(path string) (int, bool, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0, false, err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false, nil
+	}
+	return int(st.Uid), true, nil
+}
+
+// checkTrustedAncestor accepts a directory above the root-owned update state
+// directory when only root or the user running fleet can rename entries in
+// it: owned by one of them and not writable by group or others, or a sticky
+// directory (like /tmp), where only an entry's owner can rename it.
+func checkTrustedAncestor(path string, info os.FileInfo) error {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("%s: cannot read file ownership", path)
+	}
+	euid := os.Geteuid()
+	if int(st.Uid) != euid && st.Uid != 0 {
+		return fmt.Errorf("%s is owned by uid %d, not by the user running fleet (uid %d) or root", path, st.Uid, euid)
+	}
+	if info.Mode().Perm()&0o022 != 0 && info.Mode()&os.ModeSticky == 0 {
+		return fmt.Errorf("%s is writable by group or others (mode %04o)", path, info.Mode().Perm())
+	}
+	return nil
+}

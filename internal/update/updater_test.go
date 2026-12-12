@@ -908,8 +908,12 @@ func TestRecoverInterruptedApplyRestoresOriginal(t *testing.T) {
 	ops.executablePath = executablePath
 	// A completed recovery is not an error: the apply or rollback that ran it
 	// carries on (FND-0112).
-	if err := recoverInterruptedUpdate(configDir, ops); err != nil {
+	recovered, err := recoverInterruptedUpdate(configDir, ops)
+	if err != nil {
 		t.Fatalf("recovery of an interrupted apply returned %v, want nil", err)
+	}
+	if recovered == nil || recovered.Operation != transactionApply {
+		t.Fatalf("recovery did not report the apply it undid: %+v", recovered)
 	}
 	got, err := os.ReadFile(executablePath)
 	if err != nil || !bytes.Equal(got, original) {
