@@ -124,7 +124,7 @@ func killExecTree(cmd *exec.Cmd, job *execJob) {
 		return
 	}
 	_ = cmd.Process.WithHandle(func(uintptr) {
-		err := exec.Command("taskkill", "/PID", strconv.Itoa(cmd.Process.Pid), "/T", "/F").Run() //nolint:gosec
+		err := exec.Command("taskkill", "/PID", strconv.Itoa(cmd.Process.Pid), "/T", "/F").Run() // #nosec G204 -- a fixed program and our own child's PID
 		_ = cmd.Process.Kill()
 		agentEvents.event("ended a timed-out or cancelled command without a job object (taskkill: %v); processes it left behind may still be running", err)
 	})

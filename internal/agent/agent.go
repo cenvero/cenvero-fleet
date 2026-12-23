@@ -284,7 +284,7 @@ func warnAuthorizedKeys(w io.Writer, path string) {
 	if path == "" {
 		return // Serve reports the missing flag itself
 	}
-	refused, loose := authorizedKeysTrust(path)
+	loose, refused := authorizedKeysTrust(path)
 	if refused != nil {
 		fmt.Fprintf(w, "warning: %v; every connection will be refused until this is fixed\n", refused)
 	}

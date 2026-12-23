@@ -307,7 +307,7 @@ func sign(args []string, stdout io.Writer, getenv func(string) string, trusted [
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(*out, signature, 0o644); err != nil { // #nosec G306 -- signatures are public release assets
+	if err := os.WriteFile(*out, signature, 0o644); err != nil { // #nosec G306,G703 -- an operator-chosen path; signatures are public release assets
 		return err
 	}
 	id := update.MLDSA87KeyID(key.PublicKey().Bytes())

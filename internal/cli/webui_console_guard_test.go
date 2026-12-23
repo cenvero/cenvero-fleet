@@ -173,11 +173,10 @@ func TestWebConsoleRunCannotReachProtectedLocalPaths(t *testing.T) {
 	}
 }
 
-// FND-0556 (D5): enrolment secrets never reach the browser. Without a scoped
-// token `server show`, `server reconnect` and a JSON `server list` print a
-// reverse-mode server's pending enrolment secret, so the browser cannot run
-// them while one is pending; the table listing has no secret.
-func TestWebConsoleRefusesPendingEnrolmentOutput(t *testing.T) {
+// FND-0556, FND-0522 (D5): enrolment secrets never reach the browser. `server
+// show`, `server list` and `server reconnect` leave a pending one out of their
+// output, so the browser may run them, and --show-secret is refused there.
+func TestWebConsoleServerOutputHasNoEnrolmentSecret(t *testing.T) {
 	dir := newServerCommandTestConfig(t)
 	app, err := core.Open(dir)
 	if err != nil {
@@ -186,28 +185,31 @@ func TestWebConsoleRefusesPendingEnrolmentOutput(t *testing.T) {
 	if err := app.AddServer(core.ServerRecord{Name: "rev-01", Address: "127.0.0.1", Port: 1, Mode: transport.ModeReverse, EnrollSecret: "pending-join-secret"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := app.AddServer(core.ServerRecord{Name: "web-01", Address: "127.0.0.2", Port: 1, Mode: transport.ModeDirect}); err != nil {
-		t.Fatal(err)
-	}
 	_ = app.Close()
 	root := NewRootCommand()
 	launch := webConsoleLauncher(root, dir, "", webConsoleCatalog(root))
 	for _, c := range []struct{ path, args []string }{
 		{[]string{"server", "show"}, []string{"rev-01"}},
-		{[]string{"server", "reconnect"}, []string{"rev-01"}},
 		{[]string{"server", "list"}, []string{"--format", "json"}},
-	} {
-		if _, err := launch(context.Background(), c.path, c.args); err == nil || !strings.Contains(err.Error(), "enrolment secret") {
-			t.Errorf("%v %v: err = %v, want a pending-enrolment refusal", c.path, c.args, err)
-		}
-	}
-	for _, c := range []struct{ path, args []string }{
-		{[]string{"server", "show"}, []string{"web-01"}},
 		{[]string{"server", "list"}, nil},
+		{[]string{"server", "reconnect"}, []string{"rev-01"}},
 	} {
 		if _, err := launch(context.Background(), c.path, c.args); err != nil {
 			t.Errorf("%v %v refused: %v", c.path, c.args, err)
 		}
+		if c.path[1] == "reconnect" {
+			continue // needs a connected agent
+		}
+		out, stderr, _, err := runRoot(t, dir, "", append(append([]string{}, c.path...), c.args...)...)
+		if err != nil || !strings.Contains(out, "rev-01") {
+			t.Errorf("%v %v: %v\n%s", c.path, c.args, err, out)
+		}
+		if strings.Contains(out+stderr, "pending-join-secret") {
+			t.Errorf("%v %v printed the pending enrolment secret", c.path, c.args)
+		}
+	}
+	if _, err := launch(context.Background(), []string{"server", "show"}, []string{"rev-01", "--show-secret"}); err == nil {
+		t.Error("server show --show-secret ran from the browser")
 	}
 }
 

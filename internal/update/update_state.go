@@ -79,7 +79,7 @@ func ensureRootOnlyDir(dir string) error {
 		return err
 	}
 	if info.Mode().Perm()&0o077 != 0 {
-		if err := os.Chmod(dir, 0o700); err != nil {
+		if err := os.Chmod(dir, 0o700); err != nil { // #nosec G302 -- a directory needs its search bit
 			return err
 		}
 	}

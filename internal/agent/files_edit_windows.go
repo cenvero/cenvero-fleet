@@ -104,7 +104,7 @@ func installEditedTemp(root *os.Root, tempRel, finalRel string, tempInfo os.File
 		removeTemp()
 		return nil, &RPCError{Code: "rename_failed", Message: err.Error()}
 	}
-	r1, _, callErr := procReplaceFileW.Call(uintptr(unsafe.Pointer(rp)), uintptr(unsafe.Pointer(np)), uintptr(unsafe.Pointer(bp)), 0, 0, 0)
+	r1, _, callErr := procReplaceFileW.Call(uintptr(unsafe.Pointer(rp)), uintptr(unsafe.Pointer(np)), uintptr(unsafe.Pointer(bp)), 0, 0, 0) // #nosec G103 -- NUL-terminated strings kept alive by the call
 	if r1 != 0 {
 		_ = os.Remove(backup) // the original's old content; best effort
 		after := readWindowsMetadata(root, finalRel)
@@ -225,7 +225,7 @@ func pinEditDirectory(root *os.Root, dir string) (func(), *RPCError) {
 		}
 		handles = append(handles, h)
 		var tag fileAttributeTagInfo
-		if err := windows.GetFileInformationByHandleEx(h, windows.FileAttributeTagInfo, (*byte)(unsafe.Pointer(&tag)), uint32(unsafe.Sizeof(tag))); err != nil {
+		if err := windows.GetFileInformationByHandleEx(h, windows.FileAttributeTagInfo, (*byte)(unsafe.Pointer(&tag)), uint32(unsafe.Sizeof(tag))); err != nil { // #nosec G103 -- a fixed-size struct the call fills
 			return fail("cannot read %s (%v)", path, err)
 		}
 		if tag.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {

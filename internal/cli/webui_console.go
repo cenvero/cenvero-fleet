@@ -133,13 +133,13 @@ const webTerminalOnlyFlag = "force-i-have-console"
 var webRefusedFlags = map[string]map[string]string{
 	// The secret's value goes into the remote command's environment, where the
 	// command can print it back past the redaction.
-	"exec": {"secret": "--secret puts a stored secret where the command can print it, and stored secrets never reach the browser. Run it in a terminal"},
+	"exec": {"secret": "--secret puts a stored secret where the command can print it, and stored secrets never reach the browser. Run it in a terminal"}, // #nosec G101 -- a refusal message
 	// The generated script carries a reverse-mode server's enrolment secret.
 	"server bootstrap": {"print-script": "--print-script prints the server's enrolment secret, which never reaches the browser. Run it in a terminal"},
 	"update apply":     {"allow-unsigned": "--allow-unsigned turns off the release signature check, a decision for an operator at a terminal"},
 	// --show-secret prints a reverse-mode server's pending enrolment secret.
-	"server show": {"show-secret": "--show-secret prints the server's enrolment secret, which never reaches the browser. Run it in a terminal"},
-	"server list": {"show-secret": "--show-secret prints pending enrolment secrets, which never reach the browser. Run it in a terminal"},
+	"server show": {"show-secret": "--show-secret prints the server's enrolment secret, which never reaches the browser. Run it in a terminal"}, // #nosec G101 -- a refusal message
+	"server list": {"show-secret": "--show-secret prints pending enrolment secrets, which never reach the browser. Run it in a terminal"},       // #nosec G101 -- a refusal message
 }
 
 // webConfirmedYes are commands that ask on a terminal and need --yes when
@@ -541,13 +541,6 @@ func webVetRun(configDir, dir, requested string, argv []string) error {
 		if v, _ := fl.GetString("agent-binary"); v != "" {
 			local = append(local, localPath(v))
 		}
-	case "server list", "server show", "server reconnect":
-		if requested == "server list" {
-			if format, _ := fl.GetString("format"); strings.EqualFold(strings.TrimSpace(format), "table") {
-				return nil // the table has no enrolment secret
-			}
-		}
-		return webRefusePendingEnrolment(configDir, requested, pos)
 	}
 	if len(local) == 0 {
 		return nil
@@ -594,36 +587,6 @@ func webArgsSetFlag(args []string, name string) bool {
 		}
 	}
 	return false
-}
-
-// webRefusePendingEnrolment refuses a server listing, show or reconnect whose
-// JSON output would carry a reverse-mode server's pending enrolment secret
-// (without a scoped token the CLI prints it).
-func webRefusePendingEnrolment(configDir, requested string, pos []string) error {
-	app, err := openApp(configDir)
-	if err != nil {
-		return err
-	}
-	defer app.Close()
-	var records []core.ServerRecord
-	if requested == "server list" {
-		records, _, err = app.ListServerRecords()
-		if err != nil {
-			return err
-		}
-	} else if len(pos) > 0 {
-		rec, err := app.GetServer(pos[0])
-		if err != nil {
-			return nil // the child reports the unknown server
-		}
-		records = append(records, rec)
-	}
-	for _, rec := range records {
-		if rec.EnrollSecret != "" {
-			return fmt.Errorf("fleet %s cannot run from the web UI while %s has a pending enrolment secret, which it would print; run it in a terminal (or `fleet server list` as a table)", requested, rec.Name)
-		}
-	}
-	return nil
 }
 
 // webChildEnv is the parent's environment with the token pinned to the one

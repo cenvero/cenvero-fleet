@@ -4,8 +4,8 @@
 package core
 
 import (
-	"cmp"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"debug/elf"
@@ -29,7 +29,6 @@ import (
 	fleetcrypto "github.com/cenvero/fleet/internal/crypto"
 	"github.com/cenvero/fleet/internal/logs"
 	"github.com/cenvero/fleet/internal/transport"
-	"github.com/cenvero/fleet/internal/update"
 	"github.com/cenvero/fleet/internal/version"
 	"golang.org/x/crypto/ssh"
 )

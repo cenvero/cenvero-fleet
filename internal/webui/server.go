@@ -694,7 +694,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	page = bytes.Replace(page, []byte(launchStatePlaceholder), []byte(launchState), 1)
 	w.Header().Set("Content-Security-Policy", contentSecurityPolicy(nonce))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write(page)
+	_, _ = w.Write(page) // #nosec G705 -- the embedded page; the values put in are this server's own nonce, token and state word
 }
 
 // staticAsset serves an embedded asset. A name that is not embedded is a

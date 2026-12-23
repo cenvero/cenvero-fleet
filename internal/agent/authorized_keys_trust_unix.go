@@ -21,7 +21,7 @@ import (
 // group can, warnings say so: that may be how the operator wants it, and an
 // agent that already runs that way must stay reachable. A path that cannot be
 // examined yields nothing here; reading it reports the problem.
-func authorizedKeysTrust(path string) (refuse error, warnings []string) {
+func authorizedKeysTrust(path string) (warnings []string, refuse error) {
 	path, err := filepath.Abs(path)
 	if err != nil {
 		return nil, nil
@@ -64,5 +64,5 @@ func authorizedKeysTrust(path string) (refuse error, warnings []string) {
 			check("directory", dir)
 		}
 	}
-	return refuse, warnings
+	return warnings, refuse
 }

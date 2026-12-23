@@ -278,7 +278,7 @@ func (s Server) serverConfig() (*ssh.ServerConfig, error) {
 		// fleet-rpc / fleet-shell channel types.
 		ServerVersion: "SSH-2.0-cenvero-fleet-agent",
 		PublicKeyCallback: func(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-			if err, _ := authorizedKeysTrust(s.AuthorizedKeysPath); err != nil {
+			if _, err := authorizedKeysTrust(s.AuthorizedKeysPath); err != nil {
 				return nil, err
 			}
 			permissions, err := authorizePublicKey(s.AuthorizedKeysPath, conn, key, time.Now())

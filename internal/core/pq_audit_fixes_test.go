@@ -388,12 +388,12 @@ func serveStalledAgent(conn net.Conn, host ssh.Signer, authorized ssh.PublicKey)
 	defer sshConn.Close()
 	go ssh.DiscardRequests(reqs)
 	for nc := range chans {
-		ch, chReqs, err := nc.Accept()
+		// The channel ends with the connection.
+		_, chReqs, err := nc.Accept()
 		if err != nil {
 			continue
 		}
 		go ssh.DiscardRequests(chReqs)
-		defer ch.Close()
 	}
 }
 

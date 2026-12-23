@@ -2018,7 +2018,9 @@ If the server is unreachable or credentials have changed, use one of:
 			if err != nil {
 				return err
 			}
-			return writeJSON(cmd, server)
+			// Never the pending enrollment secret: `server show --show-secret`
+			// prints it on request (FND-0522).
+			return writeJSON(cmd, server.WithoutEnrollSecret())
 		},
 	}
 	reconnect.Flags().StringVar(&reconnectAcceptHost, "accept-new-host-key", "", "accept a replacement host key; give the fingerprint you verified out of band (--accept-new-host-key=SHA256:..., with '=') to accept only that key")

@@ -7,4 +7,4 @@ package agent
 
 // authorizedKeysTrust checks nothing here: os.FileInfo carries neither the
 // owner nor the access list.
-func authorizedKeysTrust(string) (refuse error, warnings []string) { return nil, nil }
+func authorizedKeysTrust(string) (warnings []string, refuse error) { return nil, nil }

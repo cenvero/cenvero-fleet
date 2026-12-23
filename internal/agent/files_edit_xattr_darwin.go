@@ -7,6 +7,7 @@ package agent
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -115,11 +116,12 @@ func fdHasACL(fd int) (bool, error) {
 	// u_int32_t length; attribute_set_t returned (five u_int32_t); then the
 	// ACL as an attrreference_t and its data, which is not read.
 	buf := make([]byte, 64<<10)
-	_, _, errno := unix.Syscall6(unix.SYS_FGETATTRLIST, uintptr(fd), uintptr(unsafe.Pointer(&al)), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), 0, 0)
+	//lint:ignore SA1019 x/sys/unix has no wrapper for fgetattrlist
+	_, _, errno := unix.Syscall6(unix.SYS_FGETATTRLIST, uintptr(fd), uintptr(unsafe.Pointer(&al)), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), 0, 0) // #nosec G103 -- both buffers outlive the call
 	if errno != 0 {
 		return false, errno
 	}
-	returned := *(*uint32)(unsafe.Pointer(&buf[4]))
+	returned := binary.NativeEndian.Uint32(buf[4:])
 	return returned&unix.ATTR_CMN_EXTENDED_SECURITY != 0, nil
 }
 

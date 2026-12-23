@@ -895,10 +895,6 @@ func fsMode(mode os.FileMode) os.FileMode {
 	return mode.Perm()
 }
 
-func verifyMinisignSignature(publicKeyText string, message, signature []byte) error {
-	return verifyMinisignAny([]string{publicKeyText}, message, signature)
-}
-
 // verifyMinisignAny accepts signature when any of the trusted minisign keys
 // verifies it over message (minisign itself matches the signature's key ID).
 func verifyMinisignAny(publicKeyTexts []string, message, signature []byte) error {
