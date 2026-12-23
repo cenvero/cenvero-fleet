@@ -5,6 +5,7 @@ package core
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -14,8 +15,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -129,13 +133,18 @@ func absConfigDirOrClean(dir string) string {
 // default, initialized legacy directory, then the native default. The result
 // is absolute (see AbsConfigDir).
 func ResolveConfigDir(explicit string) string {
+	return resolveConfigDir(runtime.GOOS, explicit)
+}
+
+// resolveConfigDir is ResolveConfigDir with goos's native directory.
+func resolveConfigDir(goos, explicit string) string {
 	if explicit = strings.TrimSpace(explicit); explicit != "" {
 		return absConfigDirOrClean(explicit)
 	}
 	if env := strings.TrimSpace(os.Getenv("FLEET_CONFIG_DIR")); env != "" {
 		return absConfigDirOrClean(env)
 	}
-	native := absConfigDirOrClean(DefaultConfigDir(""))
+	native := absConfigDirOrClean(platformDefaultConfigDir(goos, "", os.Getenv))
 	locator := filepath.Join(native, activeConfigFileName)
 	if data, err := os.ReadFile(locator); err == nil { // #nosec G304 -- locator is a fixed filename under the resolved user-native config directory
 		active := strings.TrimSpace(string(data))
@@ -256,7 +265,8 @@ func DefaultConfig(configDir string) Config {
 // LoadConfig reads config.toml. A key or table fleet does not know (most
 // often a misspelling, which would otherwise silently fall back to the
 // default) is reported on stderr, once per process, and otherwise ignored, so
-// an old or hand-edited config never stops fleet from running. Use
+// an old or hand-edited config never stops fleet from running. An update
+// policy it does not know is reported the same way and read as notify-only. Use
 // LoadConfigStrict where a config is being checked before it is saved.
 func LoadConfig(path string) (Config, error) {
 	cfg, unknown, err := loadConfigFile(path)
@@ -264,6 +274,13 @@ func LoadConfig(path string) (Config, error) {
 		return cfg, err
 	}
 	warnUnknownConfigKeys(path, unknown)
+	// A policy fleet does not know was accepted (and acted on like none of the
+	// known ones) by earlier releases, so it must not stop fleet now.
+	if policy := cfg.Updates.Policy; policy != "" && policy.Validate() != nil {
+		warnConfigOnce(path+"\x00policy\x00"+string(policy), "fleet: %s has the unknown update policy %q; using %s (choose %s, %s or %s)\n",
+			safetext.Terminal(path, false), safetext.Bound(string(policy), 100), update.PolicyNotifyOnly, update.PolicyAutoUpdate, update.PolicyNotifyOnly, update.PolicyDisabled)
+		cfg.Updates.Policy = update.PolicyNotifyOnly
+	}
 	if err := cfg.Validate(); err != nil {
 		if len(configStructuralIssues(&cfg, RuntimeInstallManager())) > 0 {
 			err = fmt.Errorf("%w (run 'fleet adjust-init' to set what is missing)", err)
@@ -274,7 +291,7 @@ func LoadConfig(path string) (Config, error) {
 }
 
 // LoadConfigStrict is LoadConfig for checking a config before it is saved
-// (`fleet config edit`): an unknown key or table is an error.
+// (`fleet config edit`): an unknown key, table or update policy is an error.
 func LoadConfigStrict(path string) (Config, error) {
 	cfg, unknown, err := loadConfigFile(path)
 	if err != nil {
@@ -304,7 +321,7 @@ func loadConfigFile(path string) (cfg Config, unknown []string, err error) {
 	return cfg, unknown, nil
 }
 
-// configWarnings receives the unknown-key warnings; a variable so tests can
+// configWarnings receives the warnings about config.toml; a variable so tests can
 // capture it.
 var (
 	configWarnings      io.Writer = os.Stderr
@@ -316,15 +333,20 @@ func warnUnknownConfigKeys(path string, unknown []string) {
 	if len(unknown) == 0 {
 		return
 	}
-	key := path + "\x00" + strings.Join(unknown, "\x00")
+	warnConfigOnce(path+"\x00"+strings.Join(unknown, "\x00"), "fleet: ignoring unknown setting(s) in %s: %s (misspelled? those settings keep their defaults)\n",
+		safetext.Terminal(path, false), strings.Join(unknown, ", "))
+}
+
+// warnConfigOnce prints a warning about config.toml the first time this
+// process meets it; key tells the warnings apart.
+func warnConfigOnce(key, format string, args ...any) {
 	configWarnedMu.Lock()
 	defer configWarnedMu.Unlock()
 	if configWarnedUnknown[key] {
 		return
 	}
 	configWarnedUnknown[key] = true
-	fmt.Fprintf(configWarnings, "fleet: ignoring unknown setting(s) in %s: %s (misspelled? those settings keep their defaults)\n",
-		safetext.Terminal(path, false), strings.Join(unknown, ", "))
+	fmt.Fprintf(configWarnings, format, args...)
 }
 
 func withRuntimeDefaults(cfg RuntimeConfig, defaults RuntimeConfig) RuntimeConfig {
@@ -389,6 +411,9 @@ func (c Config) Validate() error {
 	if c.Updates.Policy == "" {
 		return fmt.Errorf("update policy is required")
 	}
+	if err := c.Updates.Policy.Validate(); err != nil {
+		return err
+	}
 	if c.Runtime.ListenAddress == "" {
 		return fmt.Errorf("runtime listen address is required")
 	}
@@ -450,6 +475,14 @@ func SaveConfig(path string, cfg Config) error {
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
+	var data bytes.Buffer
+	if err := toml.NewEncoder(&data).Encode(cfg); err != nil {
+		return fmt.Errorf("encode config: %w", err)
+	}
+	return writeConfigFile(path, data.Bytes())
+}
+
+func writeConfigFile(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return fmt.Errorf("create config directory: %w", err)
@@ -466,9 +499,9 @@ func SaveConfig(path string, cfg Config) error {
 		_ = tmp.Close()
 		return fmt.Errorf("set config permissions: %w", err)
 	}
-	if err := toml.NewEncoder(tmp).Encode(cfg); err != nil {
+	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("encode config: %w", err)
+		return fmt.Errorf("write config file: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("flush config file: %w", err)
@@ -526,9 +559,11 @@ func modifyConfigLocked(configDir string, mutate func(*Config) error) (Config, e
 // StampLastSeenVersion writes the running binary's version into the config file
 // so that 'fleet recover' can detect version mismatches later.
 // It is a best-effort write — errors are silently ignored to avoid disrupting
-// normal command execution. Only that one field is written, into the config
-// as it is on disk now (see ModifyConfig); when a key migration holds the
-// config's lock the stamp is left for a later command rather than waiting.
+// normal command execution. Only that one line is written, into the file as it
+// is on disk now: re-encoding the config here, on the first command after every
+// upgrade or downgrade, would drop its comments and the settings of a newer
+// release. When a key migration holds the config's lock the stamp is left for
+// a later command rather than waiting.
 func StampLastSeenVersion(configPath string, cfg Config) {
 	if cfg.LastSeenVersion == version.Version {
 		return // already up to date, avoid a pointless write
@@ -539,13 +574,64 @@ func StampLastSeenVersion(configPath string, cfg Config) {
 		return
 	}
 	defer release()
-	_, _ = modifyConfigLocked(configDir, func(disk *Config) error {
-		if disk.LastSeenVersion == version.Version {
-			return errConfigUnchanged
+	data, err := os.ReadFile(configPath) // #nosec G304 -- the controller's own config file
+	if err != nil {
+		return
+	}
+	if stamped, err := withLastSeenVersion(data, version.Version); err == nil && !bytes.Equal(stamped, data) {
+		_ = writeConfigFile(configPath, stamped)
+	}
+}
+
+// lastSeenVersionLine is a last_seen_version setting; the groups are what
+// comes before and after its value.
+var lastSeenVersionLine = regexp.MustCompile(`^(\s*last_seen_version\s*=\s*)(?:"[^"]*"|'[^']*')(.*)$`)
+
+// withLastSeenVersion returns the config.toml text data with last_seen_version
+// set to v and everything else as it is. It fails, for the caller to leave the
+// file alone, if the edited text does not decode to exactly that.
+func withLastSeenVersion(data []byte, v string) ([]byte, error) {
+	var want map[string]any
+	if err := toml.Unmarshal(data, &want); err != nil {
+		return nil, err
+	}
+	want["last_seen_version"] = v
+
+	setting := strconv.Quote(v)
+	lines := strings.SplitAfter(string(data), "\n")
+	at := 0 // after the last top-level setting; those end at the first table
+	done := false
+	for i, line := range lines {
+		text := strings.TrimSpace(line)
+		if strings.HasPrefix(text, "[") {
+			break
 		}
-		disk.LastSeenVersion = version.Version
-		return nil
-	})
+		if text != "" && !strings.HasPrefix(text, "#") {
+			at = i + 1
+		}
+		body := strings.TrimRight(line, "\r\n")
+		if m := lastSeenVersionLine.FindStringSubmatch(body); m != nil {
+			lines[i] = m[1] + setting + m[2] + line[len(body):]
+			done = true
+			break
+		}
+	}
+	if !done {
+		added := "last_seen_version = " + setting + "\n"
+		if at > 0 && !strings.HasSuffix(lines[at-1], "\n") {
+			added = "\n" + added
+		}
+		lines = slices.Insert(lines, at, added)
+	}
+	edited := []byte(strings.Join(lines, ""))
+	var got map[string]any
+	if err := toml.Unmarshal(edited, &got); err != nil {
+		return nil, err
+	}
+	if !reflect.DeepEqual(got, want) {
+		return nil, errors.New("last_seen_version could not be set without changing another setting")
+	}
+	return edited, nil
 }
 
 // IsInitialized reports whether the config directory has been set up by `fleet init`.

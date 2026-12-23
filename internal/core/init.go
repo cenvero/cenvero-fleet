@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/user"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -63,9 +62,7 @@ func Initialize(opts InitOptions) (_ InitResult, retErr error) {
 		opts.DatabaseBackend = store.BackendSQLite
 	}
 	if opts.Operator == "" {
-		if currentUser, err := user.Current(); err == nil {
-			opts.Operator = currentUser.Username
-		}
+		opts.Operator = localOperator()
 	}
 
 	// D15: Fleet cannot load passphrase-protected controller keys yet, so an

@@ -459,7 +459,7 @@ func TestFirewallChangeWithAnUnreadableStatusIsAudited(t *testing.T) {
 		t.Errorf("disable: %v", err)
 	}
 	for _, action := range []string{"firewall.rule.add", "port.open", "port.close", "firewall.disable"} {
-		if got := auditEntries(t, app, action); len(got) != 1 || !strings.Contains(got[0].Details, "state afterwards unknown") {
+		if got := auditEntries(t, app, action); len(got) != 1 || !strings.Contains(got[0].Details, "applied, but the state after it could not be read") {
 			t.Errorf("%s: audit = %+v", action, got)
 		}
 	}
@@ -468,12 +468,12 @@ func TestFirewallChangeWithAnUnreadableStatusIsAudited(t *testing.T) {
 	if err != nil || !slices.Equal(server.OpenPorts, []int{22, 443}) || !server.Firewall.Enabled {
 		t.Errorf("record = %+v, %v", server.Firewall, err)
 	}
-	// A change that failed is still an error, and is not audited as made.
+	// A change that failed is still an error, and is audited as one.
 	manager.changeErr = &agent.RPCError{Code: "port_open_failed", Message: "no"}
 	if err := app.SetPort("loopback", 9090, true); err == nil {
 		t.Error("a failed change was reported as made")
 	}
-	if got := auditEntries(t, app, "port.open"); len(got) != 1 {
+	if got := auditEntries(t, app, "port.open"); len(got) != 2 || !strings.Contains(got[1].Details, "the agent reported an error") {
 		t.Errorf("audit = %+v", got)
 	}
 }

@@ -27,13 +27,18 @@ type DatabaseShiftResult struct {
 	EventEntries    int `json:"event_entries"`
 }
 
+// ShiftDatabase copies the controller's databases to another backend and
+// switches config.toml to it. It refuses while a daemon or background console
+// runs, and keeps both from starting until it is done: they opened the current
+// database when they started, and what they went on writing there would be
+// left behind.
 func ShiftDatabase(configDir string, backend store.Backend, dsn string) (DatabaseShiftResult, error) {
 	if configDir == "" {
 		configDir = DefaultConfigDir("")
 	}
 	cfg, err := LoadConfig(ConfigPath(configDir))
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			return DatabaseShiftResult{}, ErrNotInitialized
 		}
 		return DatabaseShiftResult{}, err
@@ -43,7 +48,41 @@ func ShiftDatabase(configDir string, backend store.Backend, dsn string) (Databas
 	if err != nil {
 		return DatabaseShiftResult{}, err
 	}
+	locks, err := claimShiftLocks(configDir)
+	if err != nil {
+		return DatabaseShiftResult{}, err
+	}
+	defer locks.release()
 	return shiftDatabaseToTarget(configDir, cfg, target)
+}
+
+// claimShiftLocks takes the daemon and console locks, or says which of the two
+// is running.
+func claimShiftLocks(configDir string) (*restoreLocks, error) {
+	if err := os.MkdirAll(filepath.Join(configDir, "data"), 0o750); err != nil {
+		return nil, fmt.Errorf("create data directory: %w", err)
+	}
+	locks := &restoreLocks{}
+	for _, lock := range []struct {
+		path    string
+		running error
+		stop    string
+	}{
+		{daemonLockPath(configDir), ErrDaemonRunning, "fleet stop"},
+		{consolePath(configDir, consoleLockFile), ErrConsoleRunning, "fleet console stop"},
+	} {
+		file, acquired, err := tryRestoreLock(lock.path)
+		if err != nil {
+			locks.release()
+			return nil, err
+		}
+		if !acquired {
+			locks.release()
+			return nil, fmt.Errorf("%w for %s, and it would go on writing to the database in use now; stop it first (`%s`), shift the database, then start it again", lock.running, configDir, lock.stop)
+		}
+		locks.files = append(locks.files, file)
+	}
+	return locks, nil
 }
 
 func ResolveTargetDatabaseConfig(configDir string, current store.DatabaseConfig, backend store.Backend, dsn string) (store.DatabaseConfig, error) {

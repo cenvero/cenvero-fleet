@@ -8,7 +8,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -272,7 +271,7 @@ func configStructuralIssues(cfg *Config, manager InstallManager) []structuralIss
 	if cfg.Updates.Policy == "" {
 		issues = append(issues, structuralIssue{
 			Field:       "updates.policy",
-			Description: "Missing — will be set now.",
+			Description: "Missing, or not a policy fleet knows — will be set now.",
 			Fix: func(cfg *Config, reader *bufio.Reader, out io.Writer) error {
 				if manager.ManagesController() {
 					fmt.Fprintf(out, "  %s manages controller upgrades; this policy controls reminders and managed-agent updates.\n", manager.DisplayName())
@@ -405,7 +404,8 @@ func AdjustInitWithOutcome(configDir string, in io.Reader, out io.Writer) (Adjus
 // loadConfigToAdjust reads config.toml for adjust-init. Unlike LoadConfig it
 // accepts a config with required settings missing, and leaves those that
 // loading otherwise fills in with a default (the database backend, the listen
-// address) empty, so configStructuralIssues sees what is missing.
+// address) empty, so configStructuralIssues sees what is missing. An update
+// policy fleet does not know counts as missing.
 func loadConfigToAdjust(path string) (Config, error) {
 	cfg, unknown, err := loadConfigFile(path)
 	if err != nil {
@@ -422,6 +422,9 @@ func loadConfigToAdjust(path string) (Config, error) {
 	}
 	if _, err := toml.DecodeFile(path, &written); err != nil {
 		return Config{}, fmt.Errorf("decode config: %w", err)
+	}
+	if cfg.Updates.Policy.Validate() != nil {
+		cfg.Updates.Policy = ""
 	}
 	cfg.Database.Backend = written.Database.Backend
 	cfg.Runtime.ListenAddress = written.Runtime.ListenAddress
@@ -626,10 +629,7 @@ func mergeAdjustedCrypto(loaded, adjusted, current CryptoConfig) CryptoConfig {
 func auditKeyMigrationStart(configDir string, cfg Config, trigger string) {
 	operator := cfg.Operator
 	if operator == "" {
-		operator = "unknown"
-		if current, err := user.Current(); err == nil {
-			operator = current.Username
-		}
+		operator = localOperator()
 	}
 	_ = logs.NewAuditLog(filepath.Join(configDir, "logs", "_audit.log")).Append(logs.AuditEntry{
 		Action:   "key.migrate.start",

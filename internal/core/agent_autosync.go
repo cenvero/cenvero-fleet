@@ -788,13 +788,11 @@ func ReadAgentAutoSyncStatus(configDir string, cfg Config) AgentAutoSyncStatus {
 
 // SetAgentAutoSync turns automatic agent sync on or off in config.toml.
 func SetAgentAutoSync(configDir string, on bool) error {
-	path := ConfigPath(configDir)
-	cfg, err := LoadConfig(path)
-	if err != nil {
-		return err
-	}
-	cfg.Updates.AgentAutoSync = &on
-	return SaveConfig(path, cfg)
+	_, err := ModifyConfig(configDir, func(cfg *Config) error {
+		cfg.Updates.AgentAutoSync = &on
+		return nil
+	})
+	return err
 }
 
 // RunBackgroundAgentSync is the body of `fleet sync-agent --background`: one
