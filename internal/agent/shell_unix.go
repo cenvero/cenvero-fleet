@@ -6,6 +6,7 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -61,7 +63,7 @@ func serveShell(channel ssh.Channel, requests <-chan *ssh.Request, sessionID, sh
 		cols     uint32 = 80
 		rows     uint32 = 24
 		hasPTY   bool
-		extraEnv []string // from "env" channel requests
+		extraEnv sessionEnv // from "env" channel requests
 	)
 
 	for req := range requests {
@@ -84,20 +86,15 @@ func serveShell(channel ssh.Channel, requests <-chan *ssh.Request, sessionID, sh
 
 		case "env":
 			// Accept env vars from the client — same as AcceptEnv in sshd_config.
-			// Block loader/dynamic-linker and shell-init variables that could be
-			// used for privilege escalation even inside an authenticated session.
 			var p struct{ Name, Value string }
-			if err := ssh.Unmarshal(req.Payload, &p); err == nil && p.Name != "" && !isDangerousEnvVar(p.Name) {
-				extraEnv = append(extraEnv, p.Name+"="+p.Value)
-			}
-			replyReq(req, true)
+			replyReq(req, ssh.Unmarshal(req.Payload, &p) == nil && extraEnv.add(p.Name, p.Value))
 
 		case "shell", "exec":
 			shellPath := userShell()
 			if shellOverride != "" {
 				shellPath = shellOverride
 			}
-			grace, cleanedEnv := extractSessionGrace(extraEnv)
+			grace, cleanedEnv := extractSessionGrace(extraEnv.vars)
 			env := buildEnv(termType, shellPath, homeOverride, cleanedEnv)
 
 			if req.Type == "exec" {
@@ -135,18 +132,27 @@ func serveShell(channel ssh.Channel, requests <-chan *ssh.Request, sessionID, sh
 // It is consumed by the agent and stripped from the shell's environment.
 const sessionGraceEnvVar = "FLEET_SESSION_GRACE"
 
-// extractSessionGrace pulls FLEET_SESSION_GRACE (seconds) out of the client env,
-// returning the parsed duration (0 when absent/invalid → the caller falls back
-// to the default) and the env with that variable removed, so it never leaks into
-// the user's shell.
+// extractSessionGrace pulls FLEET_SESSION_GRACE (whole seconds) out of the
+// client env, returning the grace and the env with that variable removed, so it
+// never leaks into the user's shell. The grace is 0 (the caller falls back to the
+// default) when the variable is absent or not a number, sessionGraceOff when it
+// is "0", and at most maxSessionGrace.
 func extractSessionGrace(env []string) (time.Duration, []string) {
 	var grace time.Duration
 	prefix := sessionGraceEnvVar + "="
 	out := make([]string, 0, len(env))
 	for _, kv := range env {
 		if strings.HasPrefix(kv, prefix) {
-			if secs, err := strconv.Atoi(strings.TrimPrefix(kv, prefix)); err == nil && secs > 0 {
-				grace = time.Duration(secs) * time.Second
+			secs, err := strconv.ParseUint(strings.TrimPrefix(kv, prefix), 10, 64)
+			switch {
+			case err != nil && !errors.Is(err, strconv.ErrRange):
+				// Not a number: ignored.
+			case secs == 0:
+				grace = sessionGraceOff
+			case secs > uint64(maxSessionGrace/time.Second):
+				grace = maxSessionGrace
+			default:
+				grace = time.Duration(secs) * time.Second // #nosec G115 -- bounded above
 			}
 			continue
 		}
@@ -188,12 +194,11 @@ func buildEnv(termType, shellPath, home string, extra []string) []string {
 // replay buffer accumulates output. On reconnect the buffer is sent first so
 // the user sees what happened while disconnected.
 func runPersistentShell(channel ssh.Channel, requests <-chan *ssh.Request, shellPath string, env []string, cols, rows uint32, sessionID string, grace time.Duration) {
-	session, isNew, err := globalStore.getOrCreate(sessionID, func() (*persistentSession, error) {
-		ptm, pts, err := pty.Open()
+	newSession := func() (*persistentSession, error) {
+		ptm, pts, err := openPTY(rows, cols)
 		if err != nil {
 			return nil, err
 		}
-		_ = pty.Setsize(ptm, ptyWinsize(rows, cols))
 
 		cmd := exec.Command(shellPath)
 		cmd.Args = []string{"-" + filepath.Base(shellPath)}
@@ -222,13 +227,7 @@ func runPersistentShell(channel ssh.Channel, requests <-chan *ssh.Request, shell
 			exited: make(chan struct{}),
 			grace:  grace,
 		}, nil
-	})
-	if err != nil {
-		sendExitStatus(channel, 1)
-		return
 	}
-
-	_ = isNew // both paths use the same attach flow
 
 	// Wire the channel to the (new or existing) session. A channel still
 	// attached to it (a connection the agent has not yet seen drop) is
@@ -236,7 +235,21 @@ func runPersistentShell(channel ssh.Channel, requests <-chan *ssh.Request, shell
 	// ends (network drop or clean disconnect) or a newer channel replaces it.
 	// Using it avoids a second competing reader on the same channel — which
 	// would steal bytes including Ctrl+C.
-	attachment := session.attach(channel, cols, rows, globalStore, sessionID)
+	var (
+		session    *persistentSession
+		attachment *shellAttachment
+	)
+	for attachment == nil { // nil: the session was killed just now; start anew
+		var err error
+		session, _, err = globalStore.getOrCreate(sessionID, newSession)
+		if err != nil {
+			agentEvents.refusal("could not start a shell: %v", err)
+			_, _ = fmt.Fprintf(channel, "fleet-agent: could not start a shell: %v\r\n", err)
+			sendExitStatus(channel, 1)
+			return
+		}
+		attachment = session.attach(channel, cols, rows, globalStore, sessionID)
+	}
 	defer attachment.end()
 
 	// Handle channel requests while this channel is connected.
@@ -257,7 +270,7 @@ func runPersistentShell(channel ssh.Channel, requests <-chan *ssh.Request, shell
 			case endSessionRequest:
 				// The client is leaving on purpose: end the shell now rather
 				// than keeping it for a reconnect that will not come.
-				ok = session.isActive(attachment) && globalStore.kill(sessionID)
+				ok = session.isActive(attachment) && globalStore.killSession(sessionID, session)
 			}
 			// Anything else is refused rather than acknowledged and ignored.
 			replyReq(req, ok)
@@ -296,17 +309,32 @@ type signalPayload struct {
 // controlling terminal (new session, Setsid+Setctty), sets SSH_TTY, and
 // proxies I/O. Shutdown sequence mirrors OpenSSH sshd:
 //
-//  1. Shell exits → close ptm (unblocks I/O goroutines)
+//  1. Shell exits → send what is left in the terminal, then close ptm
 //  2. Send exit-status channel request
-//  3. CloseWrite (EOF) → controller closes the channel
-//  4. Wait for I/O goroutines to drain
+//  3. CloseWrite (EOF); the caller closes the channel
+//
+// A client that goes away first hangs the terminal up.
 func runWithPTY(channel ssh.Channel, requests <-chan *ssh.Request, cmd *exec.Cmd, cols, rows uint32) {
-	ptm, pts, err := pty.Open()
+	ptm, pts, err := openPTY(rows, cols)
 	if err != nil {
 		sendExitStatus(channel, 1)
 		return
 	}
-	_ = pty.Setsize(ptm, ptyWinsize(rows, cols))
+	// ptmMu orders resizes against closing ptm: pty.Setsize uses the raw
+	// descriptor, which must not be closed (and reused) under it.
+	var (
+		ptmMu     sync.Mutex
+		ptmClosed bool
+	)
+	closePTM := func() {
+		ptmMu.Lock()
+		defer ptmMu.Unlock()
+		if !ptmClosed {
+			ptmClosed = true
+			_ = ptm.Close()
+		}
+	}
+	defer closePTM()
 
 	// SSH_TTY = slave PTY device path (e.g. /dev/pts/3).
 	// bash, zsh, and tools like script(1) use this to detect a real terminal.
@@ -325,13 +353,13 @@ func runWithPTY(channel ssh.Channel, requests <-chan *ssh.Request, cmd *exec.Cmd
 
 	if err := cmd.Start(); err != nil {
 		_ = pts.Close()
-		_ = ptm.Close()
 		sendExitStatus(channel, 1)
 		return
 	}
 	_ = pts.Close() // parent closes slave after fork — shell holds its own ref
 
 	// Handle window-change and signal requests while the shell is running.
+	exited := make(chan struct{}) // closed once the command has been reaped
 	go func() {
 		for req := range requests {
 			ok := false
@@ -339,8 +367,11 @@ func runWithPTY(channel ssh.Channel, requests <-chan *ssh.Request, cmd *exec.Cmd
 			case "window-change":
 				var p windowChangePayload
 				if err := ssh.Unmarshal(req.Payload, &p); err == nil {
-					_ = pty.Setsize(ptm, ptyWinsize(p.Rows, p.Columns))
-					ok = true
+					ptmMu.Lock()
+					if !ptmClosed {
+						ok = pty.Setsize(ptm, ptyWinsize(p.Rows, p.Columns)) == nil
+					}
+					ptmMu.Unlock()
 				}
 			case "signal":
 				var p signalPayload
@@ -349,12 +380,38 @@ func runWithPTY(channel ssh.Channel, requests <-chan *ssh.Request, cmd *exec.Cmd
 			// Anything else is refused rather than acknowledged and ignored.
 			replyReq(req, ok)
 		}
+		// The requests end with the channel.
+		hangUpCommand(cmd.Process, exited, closePTM)
 	}()
 
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() { defer wg.Done(); _, _ = io.Copy(ptm, channel) }() // controller → shell stdin
-	go func() { defer wg.Done(); _, _ = io.Copy(channel, ptm) }() // shell stdout/stderr → controller
+	// controller → shell stdin. Not waited for: it ends when the channel does.
+	go func() { _, _ = io.Copy(ptm, channel) }()
+
+	// shell stdout/stderr → controller. After a failed write it keeps reading,
+	// so a command that is being hung up is not stuck writing.
+	var (
+		reads   atomic.Uint64
+		inRead  atomic.Bool
+		outDone = make(chan struct{})
+	)
+	go func() {
+		defer close(outDone)
+		buf := make([]byte, 32*1024)
+		failed := false
+		for {
+			inRead.Store(true)
+			n, err := ptm.Read(buf)
+			inRead.Store(false)
+			reads.Add(1)
+			if n > 0 && !failed {
+				_, werr := channel.Write(buf[:n])
+				failed = werr != nil
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
 
 	exitCode := 0
 	if err := cmd.Wait(); err != nil {
@@ -363,37 +420,78 @@ func runWithPTY(channel ssh.Channel, requests <-chan *ssh.Request, cmd *exec.Cmd
 		}
 	}
 
-	// Step 1: close ptm — causes io.Copy(channel, ptm) to get EIO and return,
-	// and causes io.Copy(ptm, channel) to fail on the next Write attempt.
-	_ = ptm.Close()
+	close(exited)
+
+	// Step 1: the command's last output may still be in the terminal. Send it,
+	// then close ptm, which also ends the read when a job the command left
+	// behind holds the terminal open.
+	waitDrained(outDone, &reads, &inRead, shellDrainWait)
+	closePTM()
+	<-outDone
 
 	// Step 2: send exit-status so the controller knows the exit code.
 	sendExitStatus(channel, exitCode)
 
 	// Step 3: CloseWrite signals EOF to the controller's stdout reader.
-	// The controller then calls channel.Close() which finally unblocks
-	// io.Copy(ptm, channel) that may be stuck in channel.Read().
 	_ = channel.CloseWrite()
+}
 
-	// Step 4: wait for both I/O goroutines to finish cleanly.
-	wg.Wait()
+// hangUpCommand ends a command whose client went away before it had finished:
+// SIGHUP to its process group, and SIGKILL if that has not ended it within
+// sessionKillEscalation. closeTerminal, when set, hangs up its terminal. It does
+// nothing once exited is closed.
+func hangUpCommand(p *os.Process, exited <-chan struct{}, closeTerminal func()) {
+	select {
+	case <-exited:
+		return
+	default:
+	}
+	signalGroup := func(sig syscall.Signal) {
+		reaped := errors.Is(p.Signal(syscall.Signal(0)), os.ErrProcessDone)
+		signalExecGroup(p.Pid, reaped, sig)
+	}
+	signalGroup(syscall.SIGHUP)
+	if closeTerminal != nil {
+		closeTerminal()
+	}
+	timer := time.NewTimer(sessionKillEscalation)
+	defer timer.Stop()
+	select {
+	case <-exited:
+	case <-timer.C:
+		signalGroup(syscall.SIGKILL)
+	}
 }
 
 // runDirect handles sessions without a PTY — non-interactive commands,
-// piped scripts, etc. stdin/stdout/stderr connect directly to the channel.
+// piped scripts, etc. stdin/stdout/stderr connect to the channel. The command is
+// ended when its client goes away.
 func runDirect(channel ssh.Channel, requests <-chan *ssh.Request, cmd *exec.Cmd) {
-	cmd.Stdin = channel
+	// A pipe rather than cmd.Stdin = channel: Wait would then also wait for the
+	// client to send something or close its input after the command has exited.
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		sendExitStatus(channel, 1)
+		return
+	}
 	cmd.Stdout = channel
 	cmd.Stderr = channel.Stderr()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		sendExitStatus(channel, 1)
 		return
 	}
-	// Drain any stray channel requests (e.g. env sent after shell start).
+	go func() {
+		_, _ = io.Copy(stdin, channel)
+		_ = stdin.Close()
+	}()
+	// Refuse any stray channel requests (e.g. env sent after shell start).
+	exited := make(chan struct{})
 	go func() {
 		for req := range requests {
 			replyReq(req, false)
 		}
+		hangUpCommand(cmd.Process, exited, nil)
 	}()
 
 	exitCode := 0
@@ -402,6 +500,7 @@ func runDirect(channel ssh.Channel, requests <-chan *ssh.Request, cmd *exec.Cmd)
 			exitCode = exitErr.ExitCode()
 		}
 	}
+	close(exited)
 	sendExitStatus(channel, exitCode)
 	_ = channel.CloseWrite()
 }
@@ -433,19 +532,48 @@ func userShell() string {
 	return "/bin/sh"
 }
 
+// Limits on the env requests of one session, which would otherwise be kept
+// without bound until the shell starts.
+const (
+	maxSessionEnvVars  = 64
+	maxSessionEnvBytes = 64 * 1024
+)
+
+// sessionEnv collects the environment variables a client sends.
+type sessionEnv struct {
+	vars []string // NAME=value
+	size int
+}
+
+// add records a variable and reports whether it was accepted. The name must be
+// a plain variable name: one holding '=' would set a different variable than
+// the one checked, and bash imports functions from names like BASH_FUNC_x%%.
+func (e *sessionEnv) add(name, value string) bool {
+	entry := name + "=" + value
+	if !validExecEnvName(name) || isDangerousEnvVar(name) || strings.ContainsRune(value, 0) ||
+		len(e.vars) >= maxSessionEnvVars || e.size+len(entry) > maxSessionEnvBytes {
+		return false
+	}
+	e.vars = append(e.vars, entry)
+	e.size += len(entry)
+	return true
+}
+
 // isDangerousEnvVar returns true for environment variable names that could be
 // exploited to hijack the shell or the dynamic linker even when the connection
 // is fully authenticated. These are blocked regardless of the client request.
 //
 // Blocked categories:
 //   - Dynamic-linker preload/path vars  (LD_*, DYLD_*) → code injection via shared library
-//   - Shell initialisation vars (BASH_ENV, ENV, ZDOTDIR) → arbitrary code on shell start
+//   - C library vars (GCONV_PATH, GLIBC_TUNABLES) → code injection and changed hardening
+//   - Shell initialisation vars (BASH_ENV, ENV, ZDOTDIR, SHELLOPTS, PS0, IFS, ...)
+//     → arbitrary code on shell start or changed parsing
 //   - Interpreter startup vars → code injection in Python/Ruby/Node/Java/Perl sessions
 //   - HOME / SHELL → would cause wrong .bashrc / wrong shell to load
 func isDangerousEnvVar(name string) bool {
 	upper := strings.ToUpper(name)
 	// Prefix-based blocks
-	for _, prefix := range []string{"LD_", "DYLD_"} {
+	for _, prefix := range []string{"LD_", "DYLD_", "BASH_FUNC_"} {
 		if strings.HasPrefix(upper, prefix) {
 			return true
 		}
@@ -453,7 +581,9 @@ func isDangerousEnvVar(name string) bool {
 	// Exact-name blocks
 	switch upper {
 	case "BASH_ENV", "ENV", "ZDOTDIR",
-		"PROMPT_COMMAND", "PS1", "PS2", "PS4",
+		"SHELLOPTS", "BASHOPTS", "IFS",
+		"PROMPT_COMMAND", "PS0", "PS1", "PS2", "PS4",
+		"GCONV_PATH", "GLIBC_TUNABLES",
 		"PYTHONSTARTUP", "PYTHONPATH",
 		"RUBYOPT", "RUBYLIB",
 		"PERL5OPT", "PERL5LIB",

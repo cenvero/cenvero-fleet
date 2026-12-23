@@ -33,10 +33,16 @@ func TestExtractSessionGrace(t *testing.T) {
 		t.Fatalf("absent => grace=%v len=%d, want 0/1", g, len(c))
 	}
 
-	// Invalid / non-positive values yield zero grace (caller uses the default).
-	for _, bad := range []string{"FLEET_SESSION_GRACE=0", "FLEET_SESSION_GRACE=abc", "FLEET_SESSION_GRACE=-5"} {
-		if g, _ := extractSessionGrace([]string{bad}); g != 0 {
-			t.Fatalf("%q => grace %v, want 0", bad, g)
+	// Invalid values yield zero grace (caller uses the default). "0" turns the
+	// keep-alive off, and large values are capped instead of overflowing.
+	for value, want := range map[string]time.Duration{
+		"abc": 0, "-5": 0, "": 0,
+		"0": sessionGraceOff, "00": sessionGraceOff,
+		"1": time.Second, "2592000": maxSessionGrace,
+		"2592001": maxSessionGrace, "9300000000": maxSessionGrace, "99999999999999999999999": maxSessionGrace,
+	} {
+		if g, _ := extractSessionGrace([]string{sessionGraceEnvVar + "=" + value}); g != want {
+			t.Fatalf("%q => grace %v, want %v", value, g, want)
 		}
 	}
 }
@@ -50,5 +56,9 @@ func TestSessionIdleGrace(t *testing.T) {
 	s.grace = 5 * time.Minute
 	if got := s.idleGrace(); got != 5*time.Minute {
 		t.Fatalf("custom idleGrace = %v, want 5m", got)
+	}
+	s.grace = sessionGraceOff
+	if got := s.idleGrace(); got != 0 {
+		t.Fatalf("idleGrace with the keep-alive off = %v, want 0", got)
 	}
 }

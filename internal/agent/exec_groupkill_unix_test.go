@@ -65,7 +65,7 @@ func TestRunShellExecCancelKillsGrandchildren(t *testing.T) {
 
 // FND-0162: once the shell has been reaped its number may name another process
 // group, which must not be signalled.
-func TestKillExecGroupSparesAReusedNumber(t *testing.T) {
+func TestSignalExecGroupSparesAReusedNumber(t *testing.T) {
 	t.Parallel()
 	// Stands in for an unrelated process group that got the number.
 	other := exec.Command("sleep", "300")
@@ -73,7 +73,7 @@ func TestKillExecGroupSparesAReusedNumber(t *testing.T) {
 	if err := other.Start(); err != nil {
 		t.Fatal(err)
 	}
-	killExecGroup(other.Process.Pid, true)
+	signalExecGroup(other.Process.Pid, true, syscall.SIGKILL)
 	// Had it been sent SIGKILL, that is what it would have died of.
 	_ = other.Process.Signal(syscall.SIGTERM)
 	_ = other.Wait()
@@ -83,7 +83,7 @@ func TestKillExecGroupSparesAReusedNumber(t *testing.T) {
 }
 
 // A process the reaped shell left behind is still ended.
-func TestKillExecGroupReachesLeftoversOfAReapedShell(t *testing.T) {
+func TestSignalExecGroupReachesLeftoversOfAReapedShell(t *testing.T) {
 	t.Parallel()
 	shell := exec.Command("/bin/sh", "-c", "sleep 300 >/dev/null 2>&1 & echo $!")
 	shell.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -96,7 +96,7 @@ func TestKillExecGroupReachesLeftoversOfAReapedShell(t *testing.T) {
 	if err != nil {
 		t.Fatalf("leftover PID: %v (output %q)", err, out)
 	}
-	killExecGroup(shell.Process.Pid, true)
+	signalExecGroup(shell.Process.Pid, true, syscall.SIGKILL)
 	waitProcessGone(t, leftover)
 }
 

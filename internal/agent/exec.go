@@ -138,7 +138,7 @@ func runShellExec(ctx context.Context, payload proto.ExecPayload) (proto.ExecRes
 			// one still running, or exiting right now, does not.
 			shellExited = errors.Is(cmd.Process.Signal(syscall.Signal(0)), os.ErrProcessDone)
 			killed = true
-			killExecGroup(cmd.Process.Pid, shellExited)
+			signalExecGroup(cmd.Process.Pid, shellExited, syscall.SIGKILL)
 		case <-waitDone:
 		}
 	}()
@@ -172,16 +172,16 @@ func runShellExec(ctx context.Context, payload proto.ExecPayload) (proto.ExecRes
 	}, nil
 }
 
-// killExecGroup sends SIGKILL to the process group of a command whose shell had
-// the given PID. Once the shell has been reaped its PID can be given out again,
+// signalExecGroup signals the process group of a command whose shell had the
+// given PID. Once the shell has been reaped its PID can be given out again,
 // but not while the group still has members: a process with that PID then means
 // the group is gone, and the number may now name somebody else's group.
-func killExecGroup(pid int, reaped bool) {
+func signalExecGroup(pid int, reaped bool, sig syscall.Signal) {
 	if reaped && !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
 		return
 	}
 	// Negative pid => signal the entire process group.
-	_ = syscall.Kill(-pid, syscall.SIGKILL)
+	_ = syscall.Kill(-pid, sig)
 }
 
 // execKilledByDeadline reports whether the command was ended by its deadline

@@ -554,6 +554,35 @@ func trackDirectConn(c *liveDirectConn) (untrack func()) {
 	}
 }
 
+// endKeySessions ends the persistent shells of the key with this fingerprint and
+// returns how many there were. It is set where the agent has such shells.
+var endKeySessions = func(fingerprint string) int { return 0 }
+
+// endRemovedKeySessions ends the shells that were opened with a key in removed
+// which path no longer lists. They outlive their connection, waiting for a
+// reconnect that can no longer happen, with whatever runs in them.
+func endRemovedKeySessions(path string, removed []string) {
+	if len(removed) == 0 || strings.TrimSpace(path) == "" {
+		return
+	}
+	keys, err := loadAuthorizedKeys(path)
+	if err != nil {
+		return // as in closeRevokedDirectConns
+	}
+	for _, line := range removed {
+		pub, _, err := parseAuthorizedKeyLine(line)
+		if err != nil {
+			continue
+		}
+		if _, listed := keys[string(pub.Marshal())]; listed {
+			continue
+		}
+		if n := endKeySessions(ssh.FingerprintSHA256(pub)); n > 0 {
+			agentEvents.event("ended %d shells of the removed key %s", n, ssh.FingerprintSHA256(pub))
+		}
+	}
+}
+
 // closeRevokedDirectConns closes every live connection authenticated against
 // path whose key the file no longer authorises for it at now: the key was
 // removed, or its line now refuses this source or has expired. It returns how

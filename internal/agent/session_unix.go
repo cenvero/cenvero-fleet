@@ -6,8 +6,11 @@
 package agent
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -15,6 +18,7 @@ import (
 
 	"github.com/creack/pty"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -25,6 +29,20 @@ const (
 	// sessionIdleTimeout is how long a disconnected session is kept alive.
 	// After this with no reconnect, the shell receives SIGHUP and is cleaned up.
 	sessionIdleTimeout = 10 * time.Minute
+
+	// maxSessionGrace caps the keep-alive a client can ask for.
+	maxSessionGrace = 30 * 24 * time.Hour
+
+	// sessionGraceOff is the grace of a session whose client asked for no
+	// keep-alive: the shell ends as soon as its client is gone.
+	sessionGraceOff = time.Duration(-1)
+
+	// maxSessionsPerKey and maxSessions cap the persistent sessions of one key
+	// and of the whole agent. A session outlives its channel and connection, so
+	// the limits on those do not bound it, and each one holds a shell and one of
+	// the host's terminals.
+	maxSessionsPerKey = 64
+	maxSessions       = 256
 
 	// sessionKillEscalation is how long an ended session's shell has to exit
 	// after SIGHUP before it is sent SIGKILL. A shell can ignore or trap SIGHUP.
@@ -38,26 +56,55 @@ const (
 // a slow client is never cut off.
 const shellDrainWait = 500 * time.Millisecond
 
+// deliveryCheckInterval is how often, at most, the agent asks an attached
+// client whether it has received the output sent so far.
+const deliveryCheckInterval = time.Second
+
+// deliveryCheckRequest is the channel request it asks with. SSH delivers a
+// channel's data and requests in order, so any answer, a refusal included,
+// means everything sent before the request has arrived. Clients do not know the
+// name and refuse it.
+const deliveryCheckRequest = "fleet-delivery-check"
+
 // globalStore is the single in-process session store.
 // Each fleet-agent process has exactly one store; sessions are keyed by the
 // controller key fingerprint plus the client's random resume identity.
 var globalStore = &sessionStore{sessions: make(map[string]*persistentSession)}
 
+func init() {
+	endKeySessions = globalStore.endKey
+}
+
 // ────────────────────────────────────────────────────────────────────────────
-// replayBuffer — a size-capped byte ring used as PTY scrollback.
+// replayBuffer — the last output a client may not have received yet.
 // ────────────────────────────────────────────────────────────────────────────
 
 type replayBuffer struct {
 	mu   sync.Mutex
 	data []byte
+	end  uint64 // the session's output so far, in bytes; data is the tail of it
 }
 
-func (r *replayBuffer) write(p []byte) {
+// write appends output and returns the position after it.
+func (r *replayBuffer) write(p []byte) uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.data = append(r.data, p...)
 	if len(r.data) > replayBufCap {
 		r.data = r.data[len(r.data)-replayBufCap:]
+	}
+	r.end += uint64(len(p))
+	return r.end
+}
+
+// delivered drops the output before position upTo: a client has it.
+func (r *replayBuffer) delivered(upTo uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	keep := r.end - min(upTo, r.end)
+	if keep < uint64(len(r.data)) {
+		// Copied, so the dropped output does not stay in memory behind it.
+		r.data = append([]byte(nil), r.data[uint64(len(r.data))-keep:]...)
 	}
 }
 
@@ -69,13 +116,8 @@ func (r *replayBuffer) snapshot() []byte {
 	return out
 }
 
-// snapshotAndClear returns the current scrollback and atomically empties the
-// buffer. attach uses this so the missed-output replay is served to a
-// reconnecting client exactly once: a subsequent, possibly unrelated channel
-// from the same key fingerprint (sessionID == key_fp) then sees only output
-// produced after this point, not the whole prior session's scrollback. This
-// preserves resume-after-drop (the reconnecting client still gets what it
-// missed) while removing the cross-connection scrollback auto-replay.
+// snapshotAndClear returns the buffered output and atomically empties the
+// buffer, so attach replays it to a reconnecting client at most once.
 func (r *replayBuffer) snapshotAndClear() []byte {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -96,17 +138,22 @@ type shellAttachment struct {
 	out  chan shellOutput
 	gone chan struct{} // closed once this attachment has ended
 	once sync.Once
+	// sent is the position in the session's output up to which the channel has
+	// been written; written receives after it has advanced.
+	sent    atomic.Uint64
+	written chan struct{}
 }
 
 // shellOutput is one item for an attachment's writer: output to send, or a
 // flush marker whose ack is closed once everything queued before it is sent.
 type shellOutput struct {
 	data []byte
+	end  uint64 // the position after data in the session's output
 	ack  chan struct{}
 }
 
 func newShellAttachment(ch ssh.Channel) *shellAttachment {
-	return &shellAttachment{ch: ch, out: make(chan shellOutput, 16), gone: make(chan struct{})}
+	return &shellAttachment{ch: ch, out: make(chan shellOutput, 16), gone: make(chan struct{}), written: make(chan struct{}, 1)}
 }
 
 // end marks the attachment finished. It is safe to call more than once.
@@ -133,11 +180,43 @@ func (a *shellAttachment) pump(scrollback []byte) {
 			if !failed {
 				if _, err := a.ch.Write(item.data); err != nil {
 					failed = true
+					continue
+				}
+				a.sent.Store(item.end)
+				select {
+				case a.written <- struct{}{}:
+				default:
 				}
 			}
 		case <-a.gone:
 			return
 		}
+	}
+}
+
+// confirmDelivery drops output from the replay buffer once the client has it,
+// until the attachment ends. A successful write only means the output was
+// handed to the connection, which may already be dead, so the client is asked.
+// One that never answers keeps the last replayBufCap bytes in the buffer.
+func (a *shellAttachment) confirmDelivery(replay *replayBuffer, interval time.Duration) {
+	for {
+		select {
+		case <-a.written:
+		case <-a.gone:
+			return
+		}
+		timer := time.NewTimer(interval)
+		select {
+		case <-timer.C:
+		case <-a.gone:
+			timer.Stop()
+			return
+		}
+		sent := a.sent.Load()
+		if _, err := a.ch.SendRequest(deliveryCheckRequest, true, nil); err != nil {
+			return
+		}
+		replay.delivered(sent)
 	}
 }
 
@@ -182,8 +261,10 @@ type persistentSession struct {
 	// nothing left to read from output still being delivered.
 	reads  atomic.Uint64
 	inRead atomic.Bool
-	// drainWait overrides shellDrainWait when set (tests).
-	drainWait time.Duration
+	// drainWait and deliveryCheck override shellDrainWait and
+	// deliveryCheckInterval when set (tests).
+	drainWait     time.Duration
+	deliveryCheck time.Duration
 
 	mu        sync.Mutex
 	active    *shellAttachment // nil when no client is connected
@@ -191,8 +272,12 @@ type persistentSession struct {
 	// ended is set once the session has been ended (shell exit, idle expiry
 	// or an end-session request), so a later detach arms no idle timer.
 	ended bool
+	// killed is set when the session is ended from outside (idle expiry, an
+	// end-session request, its key removed): no client can attach any more.
+	killed bool
 	// grace is how long this session is kept alive after a disconnect before the
-	// shell is SIGHUP'd. 0 means "use sessionIdleTimeout" (the 10-minute default).
+	// shell is SIGHUP'd. 0 means "use sessionIdleTimeout" (the 10-minute
+	// default), sessionGraceOff not at all.
 	// It is set from the controller's configured reconnect grace, sent per-session
 	// as the FLEET_SESSION_GRACE env var when the shell is opened.
 	grace time.Duration
@@ -201,8 +286,11 @@ type persistentSession struct {
 // idleGrace returns the keep-alive window for this session: the per-session grace
 // when set, otherwise the package default.
 func (s *persistentSession) idleGrace() time.Duration {
-	if s.grace > 0 {
+	switch {
+	case s.grace > 0:
 		return s.grace
+	case s.grace < 0:
+		return 0
 	}
 	return sessionIdleTimeout
 }
@@ -217,21 +305,26 @@ func (s *persistentSession) idleGrace() time.Duration {
 // within seconds must not be refused. Taking over still needs the controller
 // key and the client's 256-bit random resume identity, which only that
 // `fleet ssh` process holds.
+//
+// It returns nil when the session has just been killed: the caller then starts
+// a new one.
 func (s *persistentSession) attach(channel ssh.Channel, cols, rows uint32, store *sessionStore, id string) *shellAttachment {
 	a := newShellAttachment(channel)
 	s.mu.Lock()
+	if s.killed {
+		s.mu.Unlock()
+		return nil
+	}
 	old := s.active
 	if s.idleTimer != nil {
 		s.idleTimer.Stop()
 		s.idleTimer = nil
 	}
 	s.active = a
-	// Drain the scrollback and clear it so it is replayed at most once. A later
-	// channel from the same key fingerprint (the sessionID is just key_fp, so any
-	// new connection from the same controller key resumes this session) must NOT
-	// auto-receive the entire prior session's scrollback — only output produced
-	// after it attaches. Resume-after-drop is preserved: a reconnecting client
-	// still gets exactly the output it missed while disconnected.
+	// Replay what the client may have missed: the output since the last
+	// delivery it confirmed (see confirmDelivery). The session id holds the
+	// client's random resume identity, so this is the client that was here
+	// before, and it may see again the little it had not confirmed yet.
 	snapshot := s.replay.snapshotAndClear()
 	s.mu.Unlock()
 
@@ -248,6 +341,11 @@ func (s *persistentSession) attach(channel ssh.Channel, cols, rows uint32, store
 	// Scrollback first, so the user sees what happened while disconnected,
 	// then live output in order.
 	go a.pump(snapshot)
+	interval := deliveryCheckInterval
+	if s.deliveryCheck > 0 {
+		interval = s.deliveryCheck
+	}
+	go a.confirmDelivery(s.replay, interval)
 
 	// Proxy stdin: channel → PTY master, only while this attachment is the
 	// active one, so a replaced channel can no longer type into the shell.
@@ -313,10 +411,20 @@ func (s *persistentSession) detach(a *shellAttachment, store *sessionStore, id s
 	}
 
 	// Start idle countdown. If nobody reconnects within the grace window,
-	// send SIGHUP to the shell and remove the session.
-	s.idleTimer = time.AfterFunc(s.idleGrace(), func() {
-		store.kill(id)
+	// send SIGHUP to the shell and remove the session. The timer acts on this
+	// session only, never on a later one with the same id, and not when a
+	// client got back just as it fired.
+	var timer *time.Timer
+	timer = time.AfterFunc(s.idleGrace(), func() {
+		s.mu.Lock()
+		expired := s.idleTimer == timer
+		s.killed = s.killed || expired
+		s.mu.Unlock()
+		if expired {
+			store.killSession(id, s)
+		}
 	})
+	s.idleTimer = timer
 }
 
 // shellExitStatusWait bounds how long an exit-status reply waits for the
@@ -359,22 +467,30 @@ func (s *persistentSession) reap(store *sessionStore, id string) {
 	if s.drainWait > 0 {
 		drain = s.drainWait
 	}
-	last := s.reads.Load()
+	if !waitDrained(s.done, &s.reads, &s.inRead, drain) {
+		s.closePTM()
+		s.finish(store, id)
+	}
+}
+
+// waitDrained waits until a terminal whose shell has exited has nothing left to
+// read. It returns true when done closes (its reader reached the end), and false
+// when the reader has waited in one read for the whole of idle: something still
+// holds the terminal open but writes nothing. Output still flowing, or still
+// being delivered to a slow client, is waited for.
+func waitDrained(done <-chan struct{}, reads *atomic.Uint64, inRead *atomic.Bool, idle time.Duration) bool {
+	last := reads.Load()
 	for {
-		timer := time.NewTimer(drain)
+		timer := time.NewTimer(idle)
 		select {
-		case <-s.done:
+		case <-done:
 			timer.Stop()
-			return
+			return true
 		case <-timer.C:
 		}
-		// Idle: waiting in a read, and no read finished in the whole period.
-		// Otherwise output is still flowing (or being delivered); wait on.
-		now := s.reads.Load()
-		if now == last && s.inRead.Load() {
-			s.closePTM()
-			s.finish(store, id)
-			return
+		now := reads.Load()
+		if now == last && inRead.Load() {
+			return false
 		}
 		last = now
 	}
@@ -398,7 +514,8 @@ func (s *persistentSession) finish(store *sessionStore, id string) {
 
 // outputLoop runs for the lifetime of the session. It reads PTY output and:
 //   - hands it to the active attachment when one is connected, AND
-//   - always writes it to the replay buffer (for scrollback on reconnect).
+//   - always writes it to the replay buffer, where it stays until the client
+//     has confirmed it (or replayBufCap pushes it out).
 //
 // When the terminal closes, the session is finished and removed from the
 // store.
@@ -415,12 +532,12 @@ func (s *persistentSession) outputLoop(store *sessionStore, id string) {
 			// Record and pick the receiver under one lock, so output is either
 			// in a new attachment's scrollback or sent to it, never both.
 			s.mu.Lock()
-			s.replay.write(data)
+			end := s.replay.write(data)
 			a := s.active
 			s.mu.Unlock()
 			if a != nil {
 				select {
-				case a.out <- shellOutput{data: data}:
+				case a.out <- shellOutput{data: data, end: end}:
 				case <-a.gone:
 				}
 			}
@@ -465,6 +582,45 @@ func signalProcess(p *os.Process, name string) bool {
 type sessionStore struct {
 	mu       sync.Mutex
 	sessions map[string]*persistentSession
+	// starting counts, per key, the sessions being created right now.
+	starting map[string]int
+}
+
+// sessionKey is the key fingerprint a session id starts with.
+func sessionKey(id string) string {
+	key, _, _ := strings.Cut(id, "\x00")
+	return key
+}
+
+// reserveLocked makes room for one more session of id's key, or reports the
+// limit that is reached. The caller holds st.mu.
+func (st *sessionStore) reserveLocked(id string) error {
+	key := sessionKey(id)
+	ofKey, total := st.starting[key], len(st.sessions)
+	for _, n := range st.starting {
+		total += n
+	}
+	for other := range st.sessions {
+		if sessionKey(other) == key {
+			ofKey++
+		}
+	}
+	if ofKey >= maxSessionsPerKey || total >= maxSessions {
+		return fmt.Errorf("too many shells are open or waiting for a reconnect on this server (at most %d for one controller key, %d in all); close some and try again", maxSessionsPerKey, maxSessions)
+	}
+	if st.starting == nil {
+		st.starting = make(map[string]int)
+	}
+	st.starting[key]++
+	return nil
+}
+
+// unreserveLocked undoes reserveLocked. The caller holds st.mu.
+func (st *sessionStore) unreserveLocked(id string) {
+	key := sessionKey(id)
+	if st.starting[key]--; st.starting[key] <= 0 {
+		delete(st.starting, key)
+	}
 }
 
 // getOrCreate returns an existing live session or creates a new one.
@@ -475,14 +631,20 @@ func (st *sessionStore) getOrCreate(id string, newFn func() (*persistentSession,
 		st.mu.Unlock()
 		return s, false, nil // false = existing session
 	}
+	if err := st.reserveLocked(id); err != nil {
+		st.mu.Unlock()
+		return nil, false, err
+	}
 	st.mu.Unlock()
 
 	s, err := newFn()
-	if err != nil {
-		return nil, false, err
-	}
 
 	st.mu.Lock()
+	st.unreserveLocked(id)
+	if err != nil {
+		st.mu.Unlock()
+		return nil, false, err
+	}
 	// Double-check: another goroutine may have created it while we were in newFn.
 	if existing, ok := st.sessions[id]; ok {
 		st.mu.Unlock()
@@ -503,27 +665,56 @@ func (st *sessionStore) getOrCreate(id string, newFn func() (*persistentSession,
 }
 
 // removeSession deletes the entry for id only while it is still s, so an
-// ending session never removes a newer one stored under the same id.
-func (st *sessionStore) removeSession(id string, s *persistentSession) {
+// ending session never removes a newer one stored under the same id. It reports
+// whether it did.
+func (st *sessionStore) removeSession(id string, s *persistentSession) bool {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if st.sessions[id] == s {
-		delete(st.sessions, id)
+	if st.sessions[id] != s {
+		return false
 	}
+	delete(st.sessions, id)
+	return true
 }
 
-// kill ends the session: the shell is sent SIGHUP (and SIGKILL if it is still
-// running sessionKillEscalation later) and the session is removed. It is the
-// idle-timeout path and the end-session request. It reports whether a session
-// was found.
+// kill ends the session stored under id and reports whether there was one.
 func (st *sessionStore) kill(id string) bool {
 	st.mu.Lock()
 	s, ok := st.sessions[id]
-	if ok {
-		delete(st.sessions, id)
+	st.mu.Unlock()
+	return ok && st.killSession(id, s)
+}
+
+// endKey ends every session of the key with this fingerprint and returns how
+// many there were.
+func (st *sessionStore) endKey(fingerprint string) int {
+	st.mu.Lock()
+	ofKey := make(map[string]*persistentSession)
+	for id, s := range st.sessions {
+		if sessionKey(id) == fingerprint {
+			ofKey[id] = s
+		}
 	}
 	st.mu.Unlock()
-	if !ok {
+	ended := 0
+	for id, s := range ofKey {
+		if st.killSession(id, s) {
+			ended++
+		}
+	}
+	return ended
+}
+
+// killSession ends s, stored under id: the shell is sent SIGHUP (and SIGKILL if
+// it is still running sessionKillEscalation later), its terminal is hung up and
+// the session is removed. It is the idle-timeout path, the end-session request
+// and the removal of the session's key. It reports false when s had already
+// been removed.
+func (st *sessionStore) killSession(id string, s *persistentSession) bool {
+	s.mu.Lock()
+	s.killed = true
+	s.mu.Unlock()
+	if !st.removeSession(id, s) {
 		return false
 	}
 	s.mu.Lock()
@@ -550,4 +741,37 @@ func (st *sessionStore) kill(id string) bool {
 	}
 	s.closePTM()
 	return true
+}
+
+// openPTY opens a terminal of the given size.
+func openPTY(rows, cols uint32) (ptm, pts *os.File, err error) {
+	ptm, pts, err = pty.Open()
+	if err != nil {
+		return nil, nil, err
+	}
+	_ = pty.Setsize(ptm, ptyWinsize(rows, cols))
+	if runtime.GOOS == "linux" {
+		if master, err := nonBlockingFile(ptm); err == nil {
+			_ = ptm.Close()
+			ptm = master
+		}
+	}
+	return ptm, pts, nil
+}
+
+// nonBlockingFile returns a second handle on f, a terminal's master side, whose
+// reads wait in the runtime's poller. The pty package leaves the master in
+// blocking mode. Closing it then has no effect while a read is waiting, so a
+// process that ignores SIGHUP but holds the terminal kept the master open, the
+// terminal was never hung up, and the reading goroutine never ended.
+func nonBlockingFile(f *os.File) (*os.File, error) {
+	fd, err := unix.FcntlInt(f.Fd(), unix.F_DUPFD_CLOEXEC, 3)
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.SetNonblock(fd, true); err != nil {
+		_ = unix.Close(fd)
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), f.Name()), nil // #nosec G115 -- a descriptor just returned by fcntl
 }

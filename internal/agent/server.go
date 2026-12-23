@@ -1010,6 +1010,7 @@ func (s Server) handleRPC(ctx context.Context, encode func(proto.Envelope) error
 		// from= or expiry-time). Keys are checked only at the handshake, so
 		// without this a revoked key kept its open connections indefinitely.
 		closeRevokedDirectConns(s.AuthorizedKeysPath, time.Now())
+		endRemovedKeySessions(s.AuthorizedKeysPath, payload.RemoveKeys)
 	case "auth.update_controller_host_keys":
 		payload, err := proto.DecodePayload[proto.ControllerKnownHostsPayload](request.Payload)
 		if err != nil {
