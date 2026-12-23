@@ -628,13 +628,13 @@ func (s *Server) guard(next http.HandlerFunc) http.HandlerFunc {
 }
 
 // presentedToken is the session token a request carries: the X-Fleet-Token
-// header, else ?t=. A GET of an endpoint that takes tickets must not carry the
-// token in its URL, which is where a browser would keep it (FND-0281).
+// header, else ?t=. A GET of an API endpoint must not carry the token in its
+// URL, which is where a browser would keep it (FND-0281).
 func presentedToken(r *http.Request) string {
 	if provided := r.Header.Get("X-Fleet-Token"); provided != "" {
 		return provided
 	}
-	if ticketPaths[r.URL.Path] && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+	if strings.HasPrefix(r.URL.Path, "/api/") && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 		return ""
 	}
 	return r.URL.Query().Get("t")

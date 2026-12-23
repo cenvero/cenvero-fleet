@@ -512,9 +512,9 @@ func TestTicketsOpenOneLoadOnce(t *testing.T) {
 	}
 }
 
-// FND-0281: the endpoints a ticket opens refuse the token in the URL, where a
+// FND-0281: a GET of an API endpoint refuses the token in the URL, where a
 // browser would keep it; the header still works.
-func TestTokenInURLIsRefusedWhereTicketsWork(t *testing.T) {
+func TestTokenInURLIsRefusedOnAPIGets(t *testing.T) {
 	t.Parallel()
 	s, ts := newTestServer(t)
 	p := filepath.Join(t.TempDir(), "hello.txt")
@@ -522,7 +522,11 @@ func TestTokenInURLIsRefusedWhereTicketsWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := url.Values{"path": {p}, "kind": {"text"}, "id": {"nope"}, "t": {s.Token()}}.Encode()
+	endpoints := []string{"/api/servers", "/api/list", "/api/read", "/api/runs", "/api/term"}
 	for endpoint := range ticketPaths {
+		endpoints = append(endpoints, endpoint)
+	}
+	for _, endpoint := range endpoints {
 		for _, method := range []string{http.MethodGet, http.MethodHead} {
 			if res := doReq(t, method, ts.URL+endpoint+"?"+q, nil); res.StatusCode != http.StatusUnauthorized {
 				t.Errorf("%s %s with the token in the URL: %d, want 401", method, endpoint, res.StatusCode)

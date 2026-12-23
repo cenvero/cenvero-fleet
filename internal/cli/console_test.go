@@ -60,9 +60,20 @@ func stopConsoleAtCleanup(t *testing.T, configDir string) {
 	})
 }
 
+// consoleTestGet gets u. The token of an API address (?t=) is sent in the
+// X-Fleet-Token header, the only place the console takes it from.
 func consoleTestGet(t *testing.T, u string) (int, string) {
 	t.Helper()
-	res, err := http.Get(u)
+	req, err := http.NewRequest(http.MethodGet, u, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q := req.URL.Query(); strings.HasPrefix(req.URL.Path, "/api/") && q.Has("t") {
+		req.Header.Set("X-Fleet-Token", q.Get("t"))
+		q.Del("t")
+		req.URL.RawQuery = q.Encode()
+	}
+	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}

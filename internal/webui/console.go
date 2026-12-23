@@ -815,6 +815,7 @@ func (s *Server) handleRunStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
+	extend := boundSSEWrites(w)
 	ctx, cancel := context.WithTimeout(r.Context(), maxSSELifetime)
 	defer cancel()
 
@@ -834,11 +835,13 @@ func (s *Server) handleRunStream(w http.ResponseWriter, r *http.Request) {
 		hub.mu.Unlock()
 
 		for _, c := range pending {
+			extend()
 			if err := writeSSE(w, "chunk", strconv.FormatUint(c.Seq, 10), c); err != nil {
 				return
 			}
 			after = c.Seq
 		}
+		extend()
 		if err := writeSSE(w, "status", "", sum); err != nil {
 			return
 		}
@@ -859,6 +862,7 @@ func (s *Server) handleRunStream(w http.ResponseWriter, r *http.Request) {
 			case <-time.After(40 * time.Millisecond):
 			}
 		case <-heartbeat.C:
+			extend()
 			if _, err := io.WriteString(w, ": ping\n\n"); err != nil || rc.Flush() != nil {
 				return
 			}
