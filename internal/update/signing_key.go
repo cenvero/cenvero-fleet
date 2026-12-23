@@ -59,13 +59,6 @@ func TrustedMLDSA87Keys() []TrustedKey {
 	return append([]TrustedKey(nil), trustedMLDSA87Keys...)
 }
 
-// SigningPublicKey returns the embedded current minisign release key. It is
-// exposed for controller-side verification of fleet-agent archives before SSH
-// upload.
-func SigningPublicKey() string {
-	return embeddedSigningPublicKey
-}
-
 // TrustedMinisignPublicKeys returns every minisign key a release signature may
 // come from: the current key first, then the reserved next keys.
 func TrustedMinisignPublicKeys() []string {

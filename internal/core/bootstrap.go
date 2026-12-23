@@ -488,27 +488,33 @@ func (a *App) resolveBootstrapConfig(server ServerRecord, opts BootstrapOptions)
 	if err != nil {
 		return resolvedBootstrapConfig{}, fmt.Errorf("generate unpredictable bootstrap paths: %w", err)
 	}
-	stagingDir := remoteStagingDir(token)
-	return resolvedBootstrapConfig{
-		loginUser:              loginUser,
-		loginPort:              loginPort,
-		loginKeyPath:           loginKeyPath,
-		agentBinaryPath:        agentBinaryPath,
-		agentListenAddr:        agentListenAddr,
-		agentPort:              agentPort,
-		controllerAddress:      controllerAddress,
-		controllerFingerprint:  controllerFingerprint,
-		serviceName:            serviceName,
-		useSudo:                opts.UseSudo,
-		acceptNewHostKey:       opts.AcceptNewHostKey,
-		tempBinaryPath:         stagingDir + "/agent.bin",
-		tempUnitPath:           stagingDir + "/agent.service",
-		tempScriptPath:         stagingDir + "/install.sh",
-		tempAuthorizedKeysPath: stagingDir + "/agent.keys",
-		tempEnrollTokenPath:    stagingDir + "/agent.enroll",
-		enrollTokenPath:        TargetPathPOSIX.Join(defaultStateDir, "enroll.token"),
-		stagingDir:             stagingDir,
-	}, nil
+	cfg := resolvedBootstrapConfig{
+		loginUser:             loginUser,
+		loginPort:             loginPort,
+		loginKeyPath:          loginKeyPath,
+		agentBinaryPath:       agentBinaryPath,
+		agentListenAddr:       agentListenAddr,
+		agentPort:             agentPort,
+		controllerAddress:     controllerAddress,
+		controllerFingerprint: controllerFingerprint,
+		serviceName:           serviceName,
+		useSudo:               opts.UseSudo,
+		acceptNewHostKey:      opts.AcceptNewHostKey,
+	}
+	cfg.stageIn(remoteStagingDir(token))
+	return cfg, nil
+}
+
+// stageIn sets the paths on the target that the install script uses, with its
+// input in the private directory stagingDir.
+func (c *resolvedBootstrapConfig) stageIn(stagingDir string) {
+	c.stagingDir = stagingDir
+	c.tempBinaryPath = stagingDir + "/agent.bin"
+	c.tempUnitPath = stagingDir + "/agent.service"
+	c.tempScriptPath = stagingDir + "/install.sh"
+	c.tempAuthorizedKeysPath = stagingDir + "/agent.keys"
+	c.tempEnrollTokenPath = stagingDir + "/agent.enroll"
+	c.enrollTokenPath = TargetPathPOSIX.Join(defaultStateDir, "enroll.token")
 }
 
 // validateBootstrapServiceName accepts a systemd unit basename, not a path or
@@ -953,9 +959,9 @@ func loginKEXDetail(kex string) string {
 
 type sshBootstrapExecutor struct {
 	networkDialContext func(context.Context, string, string) (net.Conn, error)
-	// releasePublicKey verifies agent releases in place of the embedded
-	// release signing key when set (in tests).
-	releasePublicKey string
+	// releaseKeys verify agent releases in place of the built-in keys when set
+	// (in tests).
+	releaseKeys agentReleaseKeys
 }
 
 // bootstrapHostKeyAlgos lists the host-key algorithms accepted from a target's
@@ -1133,11 +1139,11 @@ func (e sshBootstrapExecutor) Bootstrap(ctx context.Context, req BootstrapReques
 				return fmt.Errorf("bootstrap upload %q collides with the agent release files", upload.Path)
 			}
 		}
-		publicKey := e.releasePublicKey
-		if publicKey == "" {
-			publicKey = update.SigningPublicKey()
+		keys := e.releaseKeys
+		if len(keys.minisign) == 0 {
+			keys = builtInAgentReleaseKeys()
 		}
-		binary, staged, err := acquireVerifiedAgentRelease(ctx, sshRemoteOutputRunner{client: client}, *req.AgentRelease, req.StagingDir, publicKey)
+		binary, staged, err := acquireVerifiedAgentRelease(ctx, sshRemoteOutputRunner{client: client}, *req.AgentRelease, req.StagingDir, keys)
 		if err != nil {
 			return fmt.Errorf("target agent release acquisition: %w", err)
 		}

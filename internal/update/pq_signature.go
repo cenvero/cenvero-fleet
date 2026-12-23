@@ -221,6 +221,11 @@ func SignPQ(privateKey *mldsa.PrivateKey, purpose, name string, content []byte) 
 // expects to be the file name with purpose, against the trusted keys (current
 // or next). It fails when no key is trusted.
 func VerifyPQ(trusted []TrustedKey, purpose, name string, content, signatureFile []byte) error {
+	return VerifyPQDigest(trusted, purpose, name, sha256.Sum256(content), signatureFile)
+}
+
+// VerifyPQDigest is VerifyPQ for a file known only by its SHA-256.
+func VerifyPQDigest(trusted []TrustedKey, purpose, name string, sum [sha256.Size]byte, signatureFile []byte) error {
 	keys, err := parseTrustedMLDSA87Keys(trusted)
 	if err != nil {
 		return err
@@ -235,7 +240,6 @@ func VerifyPQ(trusted []TrustedKey, purpose, name string, content, signatureFile
 	if sig.Purpose != purpose || sig.Name != name {
 		return fmt.Errorf("ML-DSA-87 signature is for %s %q, not %s %q", sig.Purpose, sig.Name, purpose, name)
 	}
-	sum := sha256.Sum256(content)
 	if sig.SHA256 != hex.EncodeToString(sum[:]) {
 		return fmt.Errorf("ML-DSA-87 signature does not match the content of %s (SHA-256 differs)", name)
 	}

@@ -156,13 +156,13 @@ func TestPublishedReleaseSignaturesVerifyFromDigests(t *testing.T) {
 		blake, _ := hex.DecodeString(v.blake2b512)
 		sum, _ := hex.DecodeString(v.sha256)
 		digests := agentArchiveDigests{size: v.size, blake2b512: blake, sha256: sum}
-		if err := verifySelectedAgentReleaseDigests(selected, digests, []byte(v.signature), update.SigningPublicKey()); err != nil {
+		if err := verifySelectedAgentReleaseDigests(selected, digests, agentReleaseSignatures{minisign: []byte(v.signature)}, minisignOnly(update.TrustedMinisignPublicKeys()[0])); err != nil {
 			t.Fatalf("%s: the published release does not verify from its digests: %v", v.target.name, err)
 		}
 		tampered := digests
 		tampered.blake2b512 = append([]byte(nil), blake...)
 		tampered.blake2b512[0] ^= 0x80
-		if err := verifySelectedAgentReleaseDigests(selected, tampered, []byte(v.signature), update.SigningPublicKey()); err == nil || !strings.Contains(err.Error(), "signature verification failed") {
+		if err := verifySelectedAgentReleaseDigests(selected, tampered, agentReleaseSignatures{minisign: []byte(v.signature)}, minisignOnly(update.TrustedMinisignPublicKeys()[0])); err == nil || !strings.Contains(err.Error(), "signature verification failed") {
 			t.Fatalf("%s: a different archive digest verified: %v", v.target.name, err)
 		}
 		// The arm64 signature must not pass for the amd64 archive, and so on.
@@ -170,7 +170,7 @@ func TestPublishedReleaseSignaturesVerifyFromDigests(t *testing.T) {
 		if other.target == v.target {
 			other = publishedAgentReleaseVectors[1]
 		}
-		if err := verifySelectedAgentReleaseDigests(selected, digests, []byte(other.signature), update.SigningPublicKey()); err == nil {
+		if err := verifySelectedAgentReleaseDigests(selected, digests, agentReleaseSignatures{minisign: []byte(other.signature)}, minisignOnly(update.TrustedMinisignPublicKeys()[0])); err == nil {
 			t.Fatalf("%s: the %s signature verified this archive", v.target.name, other.target.name)
 		}
 	}
@@ -214,7 +214,7 @@ func TestVerifySelectedAgentReleaseDigestsFailsClosed(t *testing.T) {
 	}
 	sum := sha256.Sum256(archive)
 	good := agentArchiveDigests{size: int64(len(archive)), blake2b512: blake2b512(archive), sha256: sum[:]}
-	if err := verifySelectedAgentReleaseDigests(selected, good, signature, pubText); err != nil {
+	if err := verifySelectedAgentReleaseDigests(selected, good, agentReleaseSignatures{minisign: signature}, minisignOnly(pubText)); err != nil {
 		t.Fatalf("valid digests rejected: %v", err)
 	}
 
@@ -239,7 +239,7 @@ func TestVerifySelectedAgentReleaseDigestsFailsClosed(t *testing.T) {
 		"manifest checksum": {wrongSHA, signature, pubText, "checksum mismatch"},
 		"bad embedded key":  {good, signature, "not a key", "parse embedded minisign key"},
 	} {
-		if err := verifySelectedAgentReleaseDigests(selected, tc.digests, tc.signature, tc.key); err == nil || !strings.Contains(err.Error(), tc.want) {
+		if err := verifySelectedAgentReleaseDigests(selected, tc.digests, agentReleaseSignatures{minisign: tc.signature}, minisignOnly(tc.key)); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Fatalf("%s: err = %v, want %q", name, err, tc.want)
 		}
 	}
@@ -252,7 +252,7 @@ func TestVerifySelectedAgentReleaseDigestsFailsClosed(t *testing.T) {
 	bSelected.info.Size = int64(len(bArchive))
 	bSelected.info.SHA256 = hex.EncodeToString(bSum[:])
 	bDigests := agentArchiveDigests{size: int64(len(bArchive)), blake2b512: blake2b512(bArchive), sha256: bSum[:]}
-	if err := verifySelectedAgentReleaseDigests(bSelected, bDigests, bSig, bPub); err == nil || !strings.Contains(err.Error(), "signature binding mismatch") {
+	if err := verifySelectedAgentReleaseDigests(bSelected, bDigests, agentReleaseSignatures{minisign: bSig}, minisignOnly(bPub)); err == nil || !strings.Contains(err.Error(), "signature binding mismatch") {
 		t.Fatalf("wrong trusted comment: err = %v", err)
 	}
 
@@ -260,7 +260,7 @@ func TestVerifySelectedAgentReleaseDigestsFailsClosed(t *testing.T) {
 	// caller falls back to reading the archive.
 	_, legacyPriv, _ := minisign.GenerateKey(rand.Reader)
 	legacy := minisign.SignWithComments(legacyPriv, archive, "cenvero-fleet fleet-agent v1.2.3 linux-amd64", "u")
-	if err := verifySelectedAgentReleaseDigests(selected, good, legacy, pubText); err == nil || !strings.Contains(err.Error(), "does not sign a digest") {
+	if err := verifySelectedAgentReleaseDigests(selected, good, agentReleaseSignatures{minisign: legacy}, minisignOnly(pubText)); err == nil || !strings.Contains(err.Error(), "does not sign a digest") {
 		t.Fatalf("legacy signature: err = %v", err)
 	}
 }
@@ -739,7 +739,7 @@ func TestAcquireVerifiedAgentReleaseKeepsTheArchiveOnTheTarget(t *testing.T) {
 	dest := filepath.Join(stage, "agent.bin")
 	runner := &shellTargetRunner{path: path}
 
-	got, staged, err := acquireVerifiedAgentRelease(context.Background(), runner, BootstrapAgentRelease{Version: "v1.2.3", DestinationPath: dest}, stage, pubText)
+	got, staged, err := acquireVerifiedAgentRelease(context.Background(), runner, BootstrapAgentRelease{Version: "v1.2.3", DestinationPath: dest}, stage, minisignOnly(pubText))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -797,7 +797,7 @@ func TestAcquireVerifiedAgentReleaseFallsBackToReadingTheArchive(t *testing.T) {
 				}
 			}
 			runner := &shellTargetRunner{path: tools + ":/usr/bin:/bin"}
-			got, staged, err := acquireVerifiedAgentRelease(context.Background(), runner, BootstrapAgentRelease{Version: "v1.2.3", DestinationPath: dest}, stage, tc.key)
+			got, staged, err := acquireVerifiedAgentRelease(context.Background(), runner, BootstrapAgentRelease{Version: "v1.2.3", DestinationPath: dest}, stage, minisignOnly(tc.key))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -846,7 +846,7 @@ func TestAcquireVerifiedAgentReleaseRefusesABadRelease(t *testing.T) {
 			stage := t.TempDir()
 			dest := filepath.Join(stage, "agent.bin")
 			runner := &shellTargetRunner{path: fakeTargetTools(t, serveRelease(t, tc.manifest, tc.archive, tc.signature), tc.broken...) + ":/usr/bin:/bin"}
-			_, _, err := acquireVerifiedAgentRelease(context.Background(), runner, BootstrapAgentRelease{Version: "v1.2.3", DestinationPath: dest}, stage, tc.key)
+			_, _, err := acquireVerifiedAgentRelease(context.Background(), runner, BootstrapAgentRelease{Version: "v1.2.3", DestinationPath: dest}, stage, minisignOnly(tc.key))
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
@@ -892,7 +892,7 @@ func TestSSHBootstrapInstallsAReleaseVerifiedOnTheTarget(t *testing.T) {
 			clientConn, serverDone := startBootstrapTestSSHServer(t, serveShellOverSSH(t, path, stats))
 			executor := sshBootstrapExecutor{
 				networkDialContext: func(context.Context, string, string) (net.Conn, error) { return clientConn, nil },
-				releasePublicKey:   pubText,
+				releaseKeys:        minisignOnly(pubText),
 			}
 			req := bootstrapTestRequest(t)
 			req.StagingDir = stage

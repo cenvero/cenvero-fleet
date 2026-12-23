@@ -123,9 +123,9 @@ func TestFetchVerifiedAgentReleaseDownloadsOnlyDetectedTarget(t *testing.T) {
 		uname: "Linux\nx86_64\n", manifest: manifestData, archive: archive,
 		signature: signature, archiveURL: manifest.AgentBinaries["v1.2.3"][target.name].URL,
 	}
-	got, err := fetchVerifiedAgentReleaseWithKey(context.Background(), runner, BootstrapAgentRelease{Version: "1.2.3"}, pubText)
+	got, err := fetchVerifiedAgentReleaseWithKeys(context.Background(), runner, BootstrapAgentRelease{Version: "1.2.3"}, minisignOnly(pubText))
 	if err != nil {
-		t.Fatalf("fetchVerifiedAgentReleaseWithKey() error = %v", err)
+		t.Fatalf("fetchVerifiedAgentReleaseWithKeys() error = %v", err)
 	}
 	if !bytes.Equal(got, wantBinary) {
 		t.Fatalf("verified binary=%q, want %q", got, wantBinary)
@@ -159,13 +159,13 @@ func TestSelectedAgentReleaseFailsClosed(t *testing.T) {
 	}
 	badHash := selected
 	badHash.info.SHA256 = strings.Repeat("0", sha256.Size*2)
-	if _, err := verifySelectedAgentRelease(badHash, archive, signature, pubText); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+	if _, err := verifySelectedAgentRelease(badHash, archive, agentReleaseSignatures{minisign: signature}, minisignOnly(pubText)); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
 		t.Fatalf("checksum tampering error=%v", err)
 	}
-	if _, err := verifySelectedAgentRelease(selected, archive[:len(archive)-1], signature, pubText); err == nil || !strings.Contains(err.Error(), "size mismatch") {
+	if _, err := verifySelectedAgentRelease(selected, archive[:len(archive)-1], agentReleaseSignatures{minisign: signature}, minisignOnly(pubText)); err == nil || !strings.Contains(err.Error(), "size mismatch") {
 		t.Fatalf("short archive error=%v", err)
 	}
-	if _, err := verifySelectedAgentRelease(selected, archive, []byte("not a minisign signature"), pubText); err == nil || !strings.Contains(err.Error(), "signature verification failed") {
+	if _, err := verifySelectedAgentRelease(selected, archive, agentReleaseSignatures{minisign: []byte("not a minisign signature")}, minisignOnly(pubText)); err == nil || !strings.Contains(err.Error(), "signature verification failed") {
 		t.Fatalf("invalid signature error=%v", err)
 	}
 
@@ -174,7 +174,7 @@ func TestSelectedAgentReleaseFailsClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := verifySelectedAgentRelease(wrongSelected, wrongArchive, wrongBinding, wrongPub); err == nil || !strings.Contains(err.Error(), "signature binding mismatch") {
+	if _, err := verifySelectedAgentRelease(wrongSelected, wrongArchive, agentReleaseSignatures{minisign: wrongBinding}, minisignOnly(wrongPub)); err == nil || !strings.Contains(err.Error(), "signature binding mismatch") {
 		t.Fatalf("wrong trusted comment error=%v", err)
 	}
 	badChecksumManifest := update.Manifest{AgentBinaries: map[string]map[string]update.BinaryInfo{
@@ -206,7 +206,7 @@ func TestFetchVerifiedAgentReleaseStopsBeforeArtifactOnInvalidManifest(t *testin
 		t.Fatal(err)
 	}
 	runner := &fakeRemoteOutputRunner{uname: "Linux\nx86_64\n", manifest: manifestData}
-	_, err = fetchVerifiedAgentReleaseWithKey(context.Background(), runner, BootstrapAgentRelease{Version: "v1.2.3"}, "invalid key never reached")
+	_, err = fetchVerifiedAgentReleaseWithKeys(context.Background(), runner, BootstrapAgentRelease{Version: "v1.2.3"}, minisignOnly("invalid key never reached"))
 	if err == nil || !strings.Contains(err.Error(), "missing target") {
 		t.Fatalf("error=%v, want missing target", err)
 	}
@@ -745,7 +745,7 @@ func TestAgentReleaseReadbackIsBoundedByTheController(t *testing.T) {
 	}
 
 	staged := &oversizedArchiveRunner{manifest: manifestData}
-	_, _, err = acquireVerifiedAgentRelease(context.Background(), staged, BootstrapAgentRelease{Version: "1.2.3", DestinationPath: "/tmp/cenvero-x/agent.bin"}, "/tmp/cenvero-x", "unused")
+	_, _, err = acquireVerifiedAgentRelease(context.Background(), staged, BootstrapAgentRelease{Version: "1.2.3", DestinationPath: "/tmp/cenvero-x/agent.bin"}, "/tmp/cenvero-x", minisignOnly("unused"))
 	if err == nil || !strings.Contains(err.Error(), "reads back") {
 		t.Fatalf("acquireVerifiedAgentRelease() error = %v, want the readback bound", err)
 	}
@@ -756,8 +756,8 @@ func TestAgentReleaseReadbackIsBoundedByTheController(t *testing.T) {
 	}
 
 	direct := &oversizedArchiveRunner{manifest: manifestData}
-	if _, err := fetchVerifiedAgentReleaseWithKey(context.Background(), direct, BootstrapAgentRelease{Version: "1.2.3"}, "unused"); err == nil || !strings.Contains(err.Error(), "reads back") {
-		t.Fatalf("fetchVerifiedAgentReleaseWithKey() error = %v, want the readback bound", err)
+	if _, err := fetchVerifiedAgentReleaseWithKeys(context.Background(), direct, BootstrapAgentRelease{Version: "1.2.3"}, minisignOnly("unused")); err == nil || !strings.Contains(err.Error(), "reads back") {
+		t.Fatalf("fetchVerifiedAgentReleaseWithKeys() error = %v, want the readback bound", err)
 	}
 }
 

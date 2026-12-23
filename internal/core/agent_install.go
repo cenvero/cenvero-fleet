@@ -138,8 +138,7 @@ func (a *App) AutoInstallAgentContext(ctx context.Context, serverName, loginUser
 
 	// Store only non-secret retry metadata before network activity. Passwords are
 	// deliberately never persisted.
-	server.Port = agentPort
-	server.Agent = AgentInstall{
+	install := AgentInstall{
 		Managed:     false,
 		Status:      "installing",
 		BinaryPath:  defaultAgentBinaryPath,
@@ -150,7 +149,12 @@ func (a *App) AutoInstallAgentContext(ctx context.Context, serverName, loginUser
 		UseSudo:     useSudo,
 		UpdatedAt:   time.Now().UTC(),
 	}
-	if err := a.SaveServer(server); err != nil {
+	if err := a.UpdateServer(serverName, func(current *ServerRecord) error {
+		current.Port = agentPort
+		current.Agent = install
+		server = *current
+		return nil
+	}); err != nil {
 		return fmt.Errorf("store agent install intent: %w", err)
 	}
 	installComplete := false
@@ -175,11 +179,6 @@ func (a *App) AutoInstallAgentContext(ctx context.Context, serverName, loginUser
 		}
 	}()
 
-	sudo := ""
-	if useSudo {
-		sudo = "sudo "
-	}
-
 	// Decides the keys the new agent authorizes, always including one it can
 	// read (see prepareAgentInstallKeys).
 	direct := a.resolvedServerMode(server) == transport.ModeDirect
@@ -192,30 +191,27 @@ func (a *App) AutoInstallAgentContext(ctx context.Context, serverName, loginUser
 	}
 	pubKeyData := installKeys.Content
 
-	serviceUnit, err := buildAgentServiceUnit(server, resolvedBootstrapConfig{
-		serviceName:     serviceName,
-		agentListenAddr: fmt.Sprintf("0.0.0.0:%d", agentPort),
-		agentPort:       agentPort,
-	})
-	if err != nil {
-		return err
-	}
-
 	token, err := randomBootstrapToken(rand.Reader)
 	if err != nil {
 		return fmt.Errorf("generate unpredictable agent install paths: %w", err)
 	}
-	stagingDir := remoteStagingDir(token)
-	tempServicePath := stagingDir + "/agent.service"
-	tempKeysPath := stagingDir + "/agent.keys"
-	tempScriptPath := stagingDir + "/install.sh"
-
-	uploads := []BootstrapUpload{
-		{Path: tempServicePath, Mode: 0o600, Content: []byte(serviceUnit)},
-		{Path: tempKeysPath, Mode: 0o644, Content: pubKeyData},
+	cfg := resolvedBootstrapConfig{
+		serviceName:     serviceName,
+		agentListenAddr: fmt.Sprintf("0.0.0.0:%d", agentPort),
+		agentPort:       agentPort,
+		useSudo:         useSudo,
+	}
+	cfg.stageIn(remoteStagingDir(token))
+	serviceUnit, err := buildAgentServiceUnit(server, cfg)
+	if err != nil {
+		return err
 	}
 
-	var installScript string
+	uploads := []BootstrapUpload{
+		{Path: cfg.tempUnitPath, Mode: 0o600, Content: []byte(serviceUnit)},
+		{Path: cfg.tempAuthorizedKeysPath, Mode: 0o600, Content: pubKeyData},
+	}
+
 	var agentRelease *BootstrapAgentRelease
 	if version.Version == "dev" {
 		// Development build: upload local binary
@@ -227,34 +223,34 @@ func (a *App) AutoInstallAgentContext(ctx context.Context, serverName, loginUser
 		if err != nil {
 			return fmt.Errorf("read agent binary: %w", err)
 		}
-		tempBinPath := stagingDir + "/agent.bin"
+		cfg.agentArchs, err = agentBinaryArchitectures(binaryData)
+		if err != nil {
+			return fmt.Errorf("agent binary %s: %w", agentBinaryPath, err)
+		}
 		uploads = append(uploads, BootstrapUpload{
-			Path:    tempBinPath,
+			Path:    cfg.tempBinaryPath,
 			Mode:    0o700,
 			Content: binaryData,
 		})
-		installScript = buildLocalBinaryInstallScript(server, sudo, serviceName, tempBinPath, tempServicePath, tempKeysPath, tempScriptPath)
 	} else {
 		// Release builds connect to the target first. Over that authenticated,
 		// host-key-pinned SSH connection the target detects its architecture and
 		// downloads only its matching manifest/archive/signature with wget or curl,
 		// keeping the archive in the private staging directory. The target reports
 		// the archive's size and digests; the controller checks them against the
-		// minisign signature, its binding and the manifest's SHA-256, and the target
+		// release signatures, their binding and the manifest's SHA-256, and the target
 		// unpacks the binary only once they pass. A target that cannot hash or
 		// unpack the archive sends it back to be verified and unpacked here.
-		tempBinPath := stagingDir + "/agent.bin"
 		agentRelease = &BootstrapAgentRelease{
 			Version:         version.Version,
-			DestinationPath: tempBinPath,
+			DestinationPath: cfg.tempBinaryPath,
 		}
-		installScript = buildVerifiedBinaryInstallScript(server, sudo, serviceName, tempBinPath, tempServicePath, tempKeysPath, tempScriptPath)
 	}
 
 	uploads = append(uploads, BootstrapUpload{
-		Path:    tempScriptPath,
+		Path:    cfg.tempScriptPath,
 		Mode:    0o700,
-		Content: []byte(installScript),
+		Content: []byte(buildBootstrapScript(server, cfg, true)),
 	})
 
 	executor := a.BootstrapExecutor
@@ -289,8 +285,8 @@ func (a *App) AutoInstallAgentContext(ctx context.Context, serverName, loginUser
 		HostKeyChangedPrompt: a.HostKeyChangedPrompt,
 		AgentRelease:         agentRelease,
 		Uploads:              uploads,
-		RunCommand:           "/bin/sh " + shellQuote(tempScriptPath),
-		StagingDir:           stagingDir,
+		RunCommand:           "/bin/sh " + shellQuote(cfg.tempScriptPath),
+		StagingDir:           cfg.stagingDir,
 	}
 	err = executor.Bootstrap(ctx, req)
 	if direct {
@@ -302,20 +298,20 @@ func (a *App) AutoInstallAgentContext(ctx context.Context, serverName, loginUser
 		return fmt.Errorf("agent install: %w", err)
 	}
 
-	server.User = "root"
-	server.Port = agentPort
-	server.Agent = AgentInstall{
-		Managed:     true,
-		Status:      "managed",
-		BinaryPath:  defaultAgentBinaryPath,
-		ServiceName: serviceName,
-		LoginUser:   loginUser,
-		LoginPort:   loginPort,
-		LoginKey:    loginKeyPath,
-		UseSudo:     useSudo,
-		UpdatedAt:   time.Now().UTC(),
-	}
-	if err := a.SaveServer(server); err != nil {
+	install.Managed = true
+	install.Status = "managed"
+	install.UpdatedAt = time.Now().UTC()
+	// The install can take minutes: change only what it decided, on the record
+	// as it is now, and do not bring back a server removed meanwhile.
+	if err := a.UpdateServer(serverName, func(current *ServerRecord) error {
+		if current.Address != server.Address || current.Mode != server.Mode {
+			return fmt.Errorf("server %q was changed to %s (%s mode) while the agent was installed", serverName, current.Address, current.Mode)
+		}
+		current.User = "root"
+		current.Port = agentPort
+		current.Agent = install
+		return nil
+	}); err != nil {
 		return &AgentInstallCompletionError{
 			ManagedStateSaved: false,
 			Err:               fmt.Errorf("save managed state: %w", err),
@@ -334,15 +330,13 @@ func (a *App) AutoInstallAgentContext(ctx context.Context, serverName, loginUser
 }
 
 func (a *App) recordAgentInstallProblem(serverName, status string, managed bool, cause error) error {
-	server, err := a.GetServer(serverName)
-	if err != nil {
-		return err
-	}
-	server.Agent.Managed = managed
-	server.Agent.Status = status
-	server.Agent.LastError = boundedAgentInstallError(cause)
-	server.Agent.UpdatedAt = time.Now().UTC()
-	return a.SaveServer(server)
+	return a.UpdateServer(serverName, func(server *ServerRecord) error {
+		server.Agent.Managed = managed
+		server.Agent.Status = status
+		server.Agent.LastError = boundedAgentInstallError(cause)
+		server.Agent.UpdatedAt = time.Now().UTC()
+		return nil
+	})
 }
 
 // boundedAgentInstallError is the error text a failed install stores. It
@@ -616,6 +610,71 @@ type selectedAgentRelease struct {
 	info       update.BinaryInfo
 }
 
+// archiveName is the release archive's file name, which its ML-DSA-87
+// signature is bound to.
+func (s selectedAgentRelease) archiveName() string {
+	return fmt.Sprintf("fleet-agent_%s_linux_%s.tar.gz", strings.TrimPrefix(s.versionTag, "v"), s.target.arch)
+}
+
+// agentReleaseKeys are the public keys an agent release is verified with: it
+// needs a minisign signature by one of minisign and, when mldsa87 is not empty,
+// an ML-DSA-87 signature by one of those too.
+type agentReleaseKeys struct {
+	minisign []string
+	mldsa87  []update.TrustedKey
+}
+
+// builtInAgentReleaseKeys are the keys the updater trusts.
+func builtInAgentReleaseKeys() agentReleaseKeys {
+	return agentReleaseKeys{minisign: update.TrustedMinisignPublicKeys(), mldsa87: update.TrustedMLDSA87Keys()}
+}
+
+// agentReleaseSignatures are the signature files of a release archive. pq is
+// empty when no ML-DSA-87 signature is required.
+type agentReleaseSignatures struct {
+	minisign []byte
+	pq       []byte
+}
+
+// verifyPQ checks the ML-DSA-87 signature of the selected archive, given the
+// archive's SHA-256, when keys require one.
+func (k agentReleaseKeys) verifyPQ(selected selectedAgentRelease, sum []byte, signature []byte) error {
+	if len(k.mldsa87) == 0 {
+		return nil
+	}
+	if len(sum) != sha256.Size {
+		return fmt.Errorf("agent %s has an invalid SHA-256 digest", selected.target.name)
+	}
+	if err := update.VerifyPQDigest(k.mldsa87, update.PurposeReleaseArchive, selected.archiveName(), [sha256.Size]byte(sum), signature); err != nil {
+		return fmt.Errorf("agent %s post-quantum signature verification failed: %w", selected.target.name, err)
+	}
+	return nil
+}
+
+// verifyMinisign reports whether check accepts the signature with one of the
+// trusted minisign keys.
+func (k agentReleaseKeys) verifyMinisign(selected selectedAgentRelease, check func(minisign.PublicKey) bool) error {
+	for _, text := range k.minisign {
+		var key minisign.PublicKey
+		if err := key.UnmarshalText([]byte(strings.TrimSpace(text))); err != nil {
+			return fmt.Errorf("parse embedded minisign key: %w", err)
+		}
+		if check(key) {
+			return nil
+		}
+	}
+	return fmt.Errorf("agent %s signature verification failed", selected.target.name)
+}
+
+// checkBinding checks that a verified minisign signature is the one of this
+// product, version and target.
+func (s selectedAgentRelease) checkBinding(signature minisign.Signature) error {
+	if signature.TrustedComment != fmt.Sprintf("cenvero-fleet fleet-agent %s %s", s.versionTag, s.target.name) {
+		return fmt.Errorf("agent %s signature binding mismatch", s.target.name)
+	}
+	return nil
+}
+
 func agentTargetForUname(system, machine string) (agentLinuxTarget, error) {
 	if !strings.EqualFold(strings.TrimSpace(system), "linux") {
 		return agentLinuxTarget{}, fmt.Errorf("agent auto-install supports Linux targets only, got %q", strings.TrimSpace(system))
@@ -645,8 +704,8 @@ func selectAgentRelease(rawVersion string, target agentLinuxTarget, manifest upd
 	if !ok {
 		return selectedAgentRelease{}, fmt.Errorf("agent release %s is missing target %s", versionTag, target.name)
 	}
-	versionNoV := strings.TrimPrefix(versionTag, "v")
-	expectedURL := fmt.Sprintf("https://github.com/%s/releases/download/%s/fleet-agent_%s_linux_%s.tar.gz", agentGitHubRepo, versionTag, versionNoV, target.arch)
+	selected := selectedAgentRelease{versionTag: versionTag, target: target, info: info}
+	expectedURL := fmt.Sprintf("https://github.com/%s/releases/download/%s/%s", agentGitHubRepo, versionTag, selected.archiveName())
 	if info.URL != expectedURL || info.Signature != expectedURL+".minisig" {
 		return selectedAgentRelease{}, fmt.Errorf("agent %s URLs are not bound to product, version, and target", target.name)
 	}
@@ -654,29 +713,29 @@ func selectAgentRelease(rawVersion string, target agentLinuxTarget, manifest upd
 	if err != nil || len(expectedDigest) != sha256.Size || info.Size <= 0 || info.Size > maxAgentArtifactBytes {
 		return selectedAgentRelease{}, fmt.Errorf("agent %s has invalid checksum or size metadata", target.name)
 	}
-	return selectedAgentRelease{versionTag: versionTag, target: target, info: info}, nil
+	return selected, nil
 }
 
-func verifySelectedAgentRelease(selected selectedAgentRelease, archive, signature []byte, publicKeyText string) ([]byte, error) {
+func verifySelectedAgentRelease(selected selectedAgentRelease, archive []byte, signatures agentReleaseSignatures, keys agentReleaseKeys) ([]byte, error) {
 	if int64(len(archive)) != selected.info.Size {
 		return nil, fmt.Errorf("agent %s size mismatch", selected.target.name)
 	}
-	var publicKey minisign.PublicKey
-	if err := publicKey.UnmarshalText([]byte(strings.TrimSpace(publicKeyText))); err != nil {
-		return nil, fmt.Errorf("parse embedded minisign key: %w", err)
-	}
-	if !minisign.Verify(publicKey, archive, signature) {
-		return nil, fmt.Errorf("agent %s signature verification failed", selected.target.name)
+	if err := keys.verifyMinisign(selected, func(key minisign.PublicKey) bool {
+		return minisign.Verify(key, archive, signatures.minisign)
+	}); err != nil {
+		return nil, err
 	}
 	var parsed minisign.Signature
-	if err := parsed.UnmarshalText(signature); err != nil {
+	if err := parsed.UnmarshalText(signatures.minisign); err != nil {
 		return nil, fmt.Errorf("parse %s signature: %w", selected.target.name, err)
 	}
-	expectedComment := fmt.Sprintf("cenvero-fleet fleet-agent %s %s", selected.versionTag, selected.target.name)
-	if parsed.TrustedComment != expectedComment {
-		return nil, fmt.Errorf("agent %s signature binding mismatch", selected.target.name)
+	if err := selected.checkBinding(parsed); err != nil {
+		return nil, err
 	}
 	digest := sha256.Sum256(archive)
+	if err := keys.verifyPQ(selected, digest[:], signatures.pq); err != nil {
+		return nil, err
+	}
 	if !strings.EqualFold(hex.EncodeToString(digest[:]), selected.info.SHA256) {
 		return nil, fmt.Errorf("agent %s checksum mismatch", selected.target.name)
 	}
@@ -722,28 +781,28 @@ type agentArchiveDigests struct {
 // verifySelectedAgentReleaseDigests is verifySelectedAgentRelease for an
 // archive that stays on the target: it checks the target's report of the
 // archive against the release signature and manifest entry.
-func verifySelectedAgentReleaseDigests(selected selectedAgentRelease, digests agentArchiveDigests, signature []byte, publicKeyText string) error {
+func verifySelectedAgentReleaseDigests(selected selectedAgentRelease, digests agentArchiveDigests, signatures agentReleaseSignatures, keys agentReleaseKeys) error {
 	if digests.size != selected.info.Size {
 		return fmt.Errorf("agent %s size mismatch", selected.target.name)
 	}
-	var publicKey minisign.PublicKey
-	if err := publicKey.UnmarshalText([]byte(strings.TrimSpace(publicKeyText))); err != nil {
-		return fmt.Errorf("parse embedded minisign key: %w", err)
-	}
 	var parsed minisign.Signature
-	if err := parsed.UnmarshalText(signature); err != nil {
+	if err := parsed.UnmarshalText(signatures.minisign); err != nil {
 		return fmt.Errorf("agent %s signature verification failed", selected.target.name)
 	}
 	if parsed.Algorithm != minisign.HashEdDSA {
 		// A legacy signature signs the whole archive; only the archive verifies it.
 		return fmt.Errorf("agent %s signature does not sign a digest", selected.target.name)
 	}
-	if !verifyMinisignDigest(publicKey, digests.blake2b512, parsed) {
-		return fmt.Errorf("agent %s signature verification failed", selected.target.name)
+	if err := keys.verifyMinisign(selected, func(key minisign.PublicKey) bool {
+		return verifyMinisignDigest(key, digests.blake2b512, parsed)
+	}); err != nil {
+		return err
 	}
-	expectedComment := fmt.Sprintf("cenvero-fleet fleet-agent %s %s", selected.versionTag, selected.target.name)
-	if parsed.TrustedComment != expectedComment {
-		return fmt.Errorf("agent %s signature binding mismatch", selected.target.name)
+	if err := selected.checkBinding(parsed); err != nil {
+		return err
+	}
+	if err := keys.verifyPQ(selected, digests.sha256, signatures.pq); err != nil {
+		return err
 	}
 	if !strings.EqualFold(hex.EncodeToString(digests.sha256), selected.info.SHA256) {
 		return fmt.Errorf("agent %s checksum mismatch", selected.target.name)
@@ -751,7 +810,7 @@ func verifySelectedAgentReleaseDigests(selected selectedAgentRelease, digests ag
 	return nil
 }
 
-func fetchVerifiedAgentReleaseWithKey(ctx context.Context, runner remoteOutputRunner, spec BootstrapAgentRelease, publicKeyText string) ([]byte, error) {
+func fetchVerifiedAgentReleaseWithKeys(ctx context.Context, runner remoteOutputRunner, spec BootstrapAgentRelease, keys agentReleaseKeys) ([]byte, error) {
 	selected, err := selectTargetAgentRelease(ctx, runner, spec)
 	if err != nil {
 		return nil, err
@@ -763,15 +822,36 @@ func fetchVerifiedAgentReleaseWithKey(ctx context.Context, runner remoteOutputRu
 	if err != nil {
 		return nil, fmt.Errorf("target download %s: %w", selected.target.name, err)
 	}
-	signature, err := runner.Output(ctx, buildRemoteAgentDownloadCommand(selected.info.Signature, maxAgentSignatureBytes), maxAgentSignatureBytes)
+	signatures, err := fetchAgentReleaseSignatures(ctx, runner, selected, keys)
 	if err != nil {
-		return nil, fmt.Errorf("target download %s signature: %w", selected.target.name, err)
+		return nil, err
 	}
-	return verifySelectedAgentRelease(selected, archive, signature, publicKeyText)
+	return verifySelectedAgentRelease(selected, archive, signatures, keys)
+}
+
+// fetchAgentReleaseSignatures has the target download the signature files that
+// keys require. The ML-DSA-87 one always lies beside the archive.
+func fetchAgentReleaseSignatures(ctx context.Context, runner remoteOutputRunner, selected selectedAgentRelease, keys agentReleaseKeys) (agentReleaseSignatures, error) {
+	var signatures agentReleaseSignatures
+	var err error
+	signatures.minisign, err = runner.Output(ctx, buildRemoteAgentDownloadCommand(selected.info.Signature, maxAgentSignatureBytes), maxAgentSignatureBytes)
+	if err != nil {
+		return signatures, fmt.Errorf("target download %s signature: %w", selected.target.name, err)
+	}
+	if len(keys.mldsa87) > 0 {
+		signatures.pq, err = runner.Output(ctx, buildRemoteAgentDownloadCommand(selected.info.URL+update.PQSignatureSuffix, maxAgentSignatureBytes), maxAgentSignatureBytes)
+		if err != nil {
+			return signatures, fmt.Errorf("target download %s post-quantum signature: %w", selected.target.name, err)
+		}
+	}
+	return signatures, nil
 }
 
 // selectTargetAgentRelease detects the target's architecture and picks the
-// release for it from the manifest the target downloads.
+// release for it from the manifest the target downloads. The manifest's own
+// signatures are not needed: it only gives the archive's size and checksum. The
+// controller sets the version and the URL, and the archive's signatures, which
+// are bound to that version and target, decide whether it is installed.
 func selectTargetAgentRelease(ctx context.Context, runner remoteOutputRunner, spec BootstrapAgentRelease) (selectedAgentRelease, error) {
 	uname, err := runner.Output(ctx, "uname -s && uname -m", 4<<10)
 	if err != nil {
@@ -800,17 +880,17 @@ func selectTargetAgentRelease(ctx context.Context, runner remoteOutputRunner, sp
 // acquireVerifiedAgentRelease has the target download the release matching
 // spec and verifies it. With a private stagingDir the archive is downloaded
 // into it and stays there: the target reports the archive's size and digests,
-// the controller checks them against the release signature and manifest, and
+// the controller checks them against the release signatures and manifest, and
 // the target then checks the digests again and unpacks the binary to
 // spec.DestinationPath itself, so staged is true and nothing larger than the
-// manifest and signature crosses the connection. Otherwise (the target cannot
+// manifest and signatures crosses the connection. Otherwise (the target cannot
 // hash or unpack the archive, or its digests do not verify) the archive is
 // read back, verified whole and its binary returned for the caller to upload
 // to spec.DestinationPath, as it always is without a stagingDir. Either way a
 // release is accepted only if it would be when verified whole.
-func acquireVerifiedAgentRelease(ctx context.Context, runner remoteOutputRunner, spec BootstrapAgentRelease, stagingDir, publicKeyText string) (binary []byte, staged bool, err error) {
+func acquireVerifiedAgentRelease(ctx context.Context, runner remoteOutputRunner, spec BootstrapAgentRelease, stagingDir string, keys agentReleaseKeys) (binary []byte, staged bool, err error) {
 	if stagingDir == "" {
-		binary, err := fetchVerifiedAgentReleaseWithKey(ctx, runner, spec, publicKeyText)
+		binary, err := fetchVerifiedAgentReleaseWithKeys(ctx, runner, spec, keys)
 		return binary, false, err
 	}
 	destination := strings.TrimSpace(spec.DestinationPath)
@@ -824,9 +904,9 @@ func acquireVerifiedAgentRelease(ctx context.Context, runner remoteOutputRunner,
 	if err != nil {
 		return nil, false, fmt.Errorf("target download %s: %w", selected.target.name, err)
 	}
-	signature, err := runner.Output(ctx, buildRemoteAgentDownloadCommand(selected.info.Signature, maxAgentSignatureBytes), maxAgentSignatureBytes)
+	signatures, err := fetchAgentReleaseSignatures(ctx, runner, selected, keys)
 	if err != nil {
-		return nil, false, fmt.Errorf("target download %s signature: %w", selected.target.name, err)
+		return nil, false, err
 	}
 	digests, hashed, err := parseAgentArchiveReport(report)
 	if err != nil {
@@ -835,7 +915,7 @@ func acquireVerifiedAgentRelease(ctx context.Context, runner remoteOutputRunner,
 	// Digests that do not verify are not trusted to mean a bad release (the
 	// target's tool may be at fault, or the signature may not sign a digest):
 	// the archive itself is read back and decides.
-	if hashed && verifySelectedAgentReleaseDigests(selected, digests, signature, publicKeyText) == nil {
+	if hashed && verifySelectedAgentReleaseDigests(selected, digests, signatures, keys) == nil {
 		out, err := runner.Output(ctx, buildRemoteAgentStageCommand(archivePath, destination, digests), 4<<10)
 		if err != nil {
 			return nil, false, fmt.Errorf("unpack verified %s on the target: %w", selected.target.name, err)
@@ -856,7 +936,7 @@ func acquireVerifiedAgentRelease(ctx context.Context, runner remoteOutputRunner,
 	if err != nil {
 		return nil, false, fmt.Errorf("read back %s from the target: %w", selected.target.name, err)
 	}
-	binary, err = verifySelectedAgentRelease(selected, archive, signature, publicKeyText)
+	binary, err = verifySelectedAgentRelease(selected, archive, signatures, keys)
 	return binary, false, err
 }
 
@@ -1110,58 +1190,6 @@ func extractVerifiedAgentBinary(archive []byte) ([]byte, error) {
 		return binary, nil
 	}
 	return nil, fmt.Errorf("fleet-agent binary not found in archive")
-}
-
-func buildVerifiedBinaryInstallScript(server ServerRecord, sudo, serviceName, tempBinPath, tempServicePath, tempKeysPath, tempScriptPath string) string {
-	lines := []string{
-		"#!/bin/sh",
-		"set -eu",
-		"SERVICE_NAME=" + shellQuote(serviceName),
-		"STATE_DIR=" + shellQuote(defaultStateDir),
-		"CONFIG_DIR=" + shellQuote(defaultConfigDir),
-		"BIN_DIR=" + shellQuote(defaultAgentBinDir),
-		"BIN_PATH=" + shellQuote(defaultAgentBinaryPath),
-		"TEMP_BIN=" + shellQuote(tempBinPath),
-		"TEMP_SERVICE=" + shellQuote(tempServicePath),
-		"TEMP_KEYS=" + shellQuote(tempKeysPath),
-		"TEMP_SCRIPT=" + shellQuote(tempScriptPath),
-		`trap 'rm -f "$TEMP_BIN" "$TEMP_SERVICE" "$TEMP_KEYS" "$TEMP_SCRIPT"' 0 1 2 15`,
-	}
-	lines = append(lines, buildAgentSetupLines(sudo, serviceName, `"$TEMP_BIN"`, tempServicePath, tempKeysPath)...)
-	lines = append(lines,
-		"echo \""+version.ProductName+" agent installed on "+server.Name+" (target-downloaded, controller-verified artifact)\"",
-	)
-	return strings.Join(lines, "\n") + "\n"
-}
-
-func buildLocalBinaryInstallScript(server ServerRecord, sudo, serviceName, tempBinPath, tempServicePath, tempKeysPath, tempScriptPath string) string {
-	lines := []string{
-		"#!/bin/sh",
-		"set -eu",
-		"SERVICE_NAME=" + shellQuote(serviceName),
-		"STATE_DIR=" + shellQuote(defaultStateDir),
-		"CONFIG_DIR=" + shellQuote(defaultConfigDir),
-		"BIN_DIR=" + shellQuote(defaultAgentBinDir),
-		"BIN_PATH=" + shellQuote(defaultAgentBinaryPath),
-		"",
-	}
-	lines = append(lines, buildAgentSetupLines(sudo, serviceName, shellQuote(tempBinPath), tempServicePath, tempKeysPath)...)
-	lines = append(lines,
-		"rm -f "+shellQuote(tempServicePath)+" "+shellQuote(tempKeysPath)+" "+shellQuote(tempBinPath)+" "+shellQuote(tempScriptPath),
-		"echo \""+version.ProductName+" agent installed on "+server.Name+" (dev build)\"",
-	)
-	return strings.Join(lines, "\n") + "\n"
-}
-
-func buildAgentSetupLines(sudo, serviceName, binarySource, tempServicePath, tempKeysPath string) []string {
-	return []string{
-		sudo + "mkdir -p \"$BIN_DIR\" \"$STATE_DIR\" \"$CONFIG_DIR\"",
-		sudo + "install -m 0755 " + binarySource + " \"$BIN_PATH\"",
-		sudo + "install -m 0644 " + shellQuote(tempServicePath) + " /etc/systemd/system/" + shellQuote(serviceName) + ".service",
-		sudo + "install -m 0600 " + shellQuote(tempKeysPath) + " \"$STATE_DIR/authorized_keys\"",
-		sudo + "systemctl daemon-reload",
-		sudo + "systemctl enable --now " + shellQuote(serviceName) + ".service",
-	}
 }
 
 // buildAgentTeardownScript returns the script that removes a managed agent.
