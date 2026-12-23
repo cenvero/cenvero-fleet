@@ -14,8 +14,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/logs"
 )
 
 // errProtectedPath is returned for any Local-source request that would read,
@@ -29,15 +32,20 @@ import (
 var errProtectedPath = errors.New("access denied: the controller's configuration directory and key files (keys, tokens, secrets) are not available in the web UI")
 
 // errContainsProtected is returned when an operation would act on a whole tree
-// (recursive copy, move, rename, delete, archive, extraction target) that
-// contains a protected location. Acting on the ancestor would copy, archive,
-// relocate or overwrite the protected files without ever naming them.
-var errContainsProtected = errors.New("access denied: this location contains the controller's configuration directory or key files, so the web UI will not copy, move, rename, archive or delete it as a whole")
+// (recursive copy, move, rename, delete, archive, extraction target), or change
+// the mode of a directory, that contains a protected location. Acting on the
+// ancestor would copy, archive, relocate, overwrite, lock away or open up the
+// protected files without ever naming them.
+var errContainsProtected = errors.New("access denied: this location contains the controller's configuration directory or key files, so the web UI will not copy, move, rename, archive or delete it as a whole, or change its permissions")
 
 // errGuardUnavailable is returned for every Local-source request while the
 // guard cannot tell which key files to protect: a server record could not be
 // read and no complete list of the servers' key paths was ever loaded.
 var errGuardUnavailable = errors.New("access denied: a server record could not be read, so the web UI cannot tell which SSH key files to keep out of the Local source")
+
+// errPathTooLong is returned for a path longer or deeper than the guard checks
+// (see maxGuardPathBytes). No supported filesystem opens such a path.
+var errPathTooLong = errors.New("access denied: the path is too long for the web UI to check against the controller's configuration directory and key files")
 
 // errNotRegular is returned by openLocalRegular for a directory, FIFO, device,
 // socket or other entry that is not a regular file.
@@ -45,12 +53,13 @@ var errNotRegular = errors.New("not a regular file")
 
 // isProtectedErr reports whether err is one of the guard's refusals.
 func isProtectedErr(err error) bool {
-	return errors.Is(err, errProtectedPath) || errors.Is(err, errContainsProtected) || errors.Is(err, errGuardUnavailable)
+	return errors.Is(err, errProtectedPath) || errors.Is(err, errContainsProtected) ||
+		errors.Is(err, errGuardUnavailable) || errors.Is(err, errPathTooLong)
 }
 
 // localGuard confines the Local source away from protected locations. It is
-// deliberately conservative and compares paths three ways, refusing if any of
-// them matches:
+// deliberately conservative and compares paths several ways, refusing if any
+// of them matches:
 //
 //   - lexically, as given (folding case on macOS and Windows);
 //   - after resolving symlinks in the longest existing prefix, so a symlink
@@ -59,6 +68,8 @@ func isProtectedErr(err error) bool {
 //     the filesystem treats as the same entry — Unicode NFC vs NFD names on
 //     macOS, case variants on case-insensitive volumes — cannot slip past the
 //     string comparisons;
+//   - by a loose form of the names (see nameKey) where a protected path does
+//     not exist yet and so has no identity to compare;
 //   - by the identity of every file and directory inside a protected root, so
 //     a hard link to a file in the config dir (the default primary key is
 //     one) or a bind mount of one of its subdirectories is refused too.
@@ -78,17 +89,23 @@ type localGuard struct {
 	inside *identitySet
 	// unavailable, when set, refuses every path (see errGuardUnavailable).
 	unavailable error
+	// stat is os.Stat, except in tests that play a filesystem which treats
+	// differently spelled names as the same entry.
+	stat func(string) (os.FileInfo, error)
 }
 
-// pathLink is one existing ancestor-or-self of a path: its identity and the
-// components of the original path beneath it.
+// pathLink is one existing ancestor-or-self of a path: where it is, its
+// identity and the components of the original path beneath it.
 type pathLink struct {
+	path string
 	info os.FileInfo
 	rest []string
 }
 
-func newLocalGuard(paths ...string) localGuard {
-	g := localGuard{fold: runtime.GOOS == "windows" || runtime.GOOS == "darwin"}
+func newLocalGuard(paths ...string) localGuard { return newLocalGuardStat(os.Stat, paths...) }
+
+func newLocalGuardStat(stat func(string) (os.FileInfo, error), paths ...string) localGuard {
+	g := localGuard{fold: runtime.GOOS == "windows" || runtime.GOOS == "darwin", stat: stat}
 	seen := map[string]bool{}
 	add := func(p string) {
 		if p == "" || !filepath.IsAbs(p) {
@@ -116,7 +133,7 @@ func newLocalGuard(paths ...string) localGuard {
 		}
 	}
 	for _, root := range g.roots {
-		if chain := existingChain(root); len(chain) > 0 {
+		if chain := existingChainStat(root, g.stat); len(chain) > 0 {
 			g.ids = append(g.ids, chain)
 		}
 	}
@@ -266,6 +283,69 @@ func (g localGuard) hasPrefix(full, prefix []string) bool {
 	return true
 }
 
+// nameKey is a loose form of one path component: ASCII case is folded, and
+// each run of other characters (with the letter a combining mark belongs to)
+// becomes one placeholder. So the composed and decomposed forms of a name (é
+// as one character, or e and an accent), which macOS and case-folding Linux
+// directories treat as the same entry, have the same key. Different names can
+// share a key too; that only ever refuses more.
+func nameKey(name string) string {
+	const other = utf8.RuneError
+	out := make([]rune, 0, len(name))
+	for _, r := range name {
+		switch {
+		case r == '\u212a': // the Kelvin sign is a K
+			r = 'k'
+		case r == '\u017f': // the long s folds to s
+			r = 's'
+		case r >= utf8.RuneSelf:
+			if n := len(out); unicode.Is(unicode.M, r) && n > 0 && out[n-1] != other {
+				out = out[:n-1] // the letter this mark belongs to
+			}
+			if n := len(out); n > 0 && out[n-1] == other {
+				continue
+			}
+			r = other
+		}
+		out = append(out, unicode.ToLower(r))
+	}
+	return string(out)
+}
+
+// sameMissing covers what identities cannot: q and a are the same directory
+// D, the protected root is D/a.rest, and part of it does not exist yet. It
+// reports whether p = D/q.rest could be that root or lie inside it (or, with
+// tree set, contain it) under another spelling of the missing names. Names
+// that both exist are compared by identity, and a name that exists is not
+// another spelling of one that does not.
+func (g localGuard) sameMissing(q, a pathLink, tree bool) bool {
+	n := min(len(q.rest), len(a.rest))
+	if n == 0 || (n < len(a.rest) && !tree) {
+		return false
+	}
+	diff := -1
+	for i := range n {
+		if q.rest[i] == a.rest[i] {
+			continue
+		}
+		if nameKey(q.rest[i]) != nameKey(a.rest[i]) {
+			return false
+		}
+		if diff < 0 {
+			diff = i
+		}
+	}
+	if diff < 0 {
+		return true
+	}
+	qi, qerr := g.stat(filepath.Join(q.path, filepath.Join(q.rest[:diff+1]...)))
+	ai, aerr := g.stat(filepath.Join(a.path, filepath.Join(a.rest[:diff+1]...)))
+	if qerr == nil && aerr == nil {
+		return os.SameFile(qi, ai)
+	}
+	return qerr != nil && aerr != nil
+}
+
 // matches reports whether p lies inside (or is) a protected root, or — when
 // tree is set — whether a protected root lies inside p.
 func (g localGuard) matches(p string, tree bool) bool {
@@ -280,7 +360,17 @@ func (g localGuard) matches(p string, tree bool) bool {
 			}
 		}
 	}
-	chain := existingChain(p)
+	for _, f := range forms {
+		if g.matchesIdentity(f, tree) {
+			return true
+		}
+	}
+	return false
+}
+
+// matchesIdentity is the part of matches that compares file identities.
+func (g localGuard) matchesIdentity(p string, tree bool) bool {
+	chain := existingChainStat(p, g.stat)
 	for _, q := range chain {
 		// p is, or lies beneath, an entry that is inside a protected root
 		// under another name: a hard link or a bind mount.
@@ -296,13 +386,26 @@ func (g localGuard) matches(p string, tree bool) bool {
 				}
 				// q and a are the same directory entry D: p = D/q.rest and the
 				// root = D/a.rest.
-				if g.hasPrefix(q.rest, a.rest) || (tree && g.hasPrefix(a.rest, q.rest)) {
+				if g.hasPrefix(q.rest, a.rest) || (tree && g.hasPrefix(a.rest, q.rest)) || g.sameMissing(q, a, tree) {
 					return true
 				}
 			}
 		}
 	}
 	return false
+}
+
+// maxGuardPathBytes and maxGuardComponents bound the paths the guard checks:
+// it looks at every ancestor of a path, so an absurdly long one would keep it
+// busy. They are above what Linux, macOS and Windows accept in one path.
+// Anything past them is refused, never let through unchecked.
+const (
+	maxGuardPathBytes  = 100_000
+	maxGuardComponents = 4096
+)
+
+func guardPathTooLong(p string) bool {
+	return len(p) > maxGuardPathBytes || strings.Count(p, string(filepath.Separator)) > maxGuardComponents
 }
 
 // check returns errProtectedPath when the absolute, cleaned path p (or where it
@@ -316,6 +419,9 @@ func (g localGuard) check(p string) error {
 	if len(g.roots) == 0 {
 		return nil
 	}
+	if guardPathTooLong(p) {
+		return errPathTooLong
+	}
 	if g.matches(p, false) {
 		return errProtectedPath
 	}
@@ -325,13 +431,17 @@ func (g localGuard) check(p string) error {
 // checkTree is check plus a refusal when p contains a protected root (is an
 // ancestor of it or equal to it). Use it for every operation that acts on a
 // whole tree: copy, move, rename, delete, archive members and the target of a
-// merge.
+// merge. chmod uses it too: the mode of a directory above a protected location
+// decides who can reach or replace it.
 func (g localGuard) checkTree(p string) error {
 	if g.unavailable != nil {
 		return g.unavailable
 	}
 	if len(g.roots) == 0 {
 		return nil
+	}
+	if guardPathTooLong(p) {
+		return errPathTooLong
 	}
 	if g.matches(p, false) {
 		return errProtectedPath
@@ -391,19 +501,21 @@ func (g localGuard) checkFollowedTree(p string) error {
 //
 // Security: p is the request path being checked; this is the guard itself,
 // and it only stats p and its ancestors to decide whether to refuse it.
-func existingChain(p string) []pathLink {
+func existingChain(p string) []pathLink { return existingChainStat(p, os.Stat) }
+
+func existingChainStat(p string, stat func(string) (os.FileInfo, error)) []pathLink {
 	p = filepath.Clean(p)
 	var below []string // components under cur, innermost last-in
 	var out []pathLink
 	cur := p
-	for i := 0; i < 512; i++ {
+	for {
 		// codeql[go/path-injection] read-only stat performed by the protected-path guard itself to decide whether to refuse the request
-		if info, err := os.Stat(cur); err == nil { // #nosec G703 -- read-only stat by the protected-path guard itself, to decide whether to refuse the request
+		if info, err := stat(cur); err == nil { // #nosec G703 -- read-only stat by the protected-path guard itself, to decide whether to refuse the request
 			rest := make([]string, len(below))
 			for j := range below {
 				rest[j] = below[len(below)-1-j]
 			}
-			out = append(out, pathLink{info: info, rest: rest})
+			out = append(out, pathLink{path: cur, info: info, rest: rest})
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {
@@ -417,10 +529,13 @@ func existingChain(p string) []pathLink {
 
 // resolveExistingPrefix resolves symlinks in the longest existing ancestor of
 // p and re-appends the not-yet-existing tail, so a create/write target such as
-// "<symlink-to-config>/new.txt" is attributed to where it would really land.
+// "<symlink-to-config>/new.txt" is attributed to where it would really land. A
+// link whose target does not exist yet is followed as well: a write through it
+// creates that target.
 func resolveExistingPrefix(p string) string {
 	p = filepath.Clean(p)
 	var tail []string
+	links := 0
 	cur := p
 	for {
 		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
@@ -429,6 +544,14 @@ func resolveExistingPrefix(p string) string {
 			}
 			return resolved
 		}
+		// codeql[go/path-injection] read-only readlink performed by the protected-path guard itself to decide whether to refuse the request
+		if target, err := os.Readlink(cur); err == nil { // #nosec G703 -- read-only readlink by the protected-path guard itself
+			if links++; links > maxGuardLinks {
+				return "" // a loop: nothing can be opened through it
+			}
+			cur = linkTarget(cur, target)
+			continue
+		}
 		parent := filepath.Dir(cur)
 		if parent == cur {
 			return ""
@@ -436,6 +559,37 @@ func resolveExistingPrefix(p string) string {
 		tail = append(tail, filepath.Base(cur))
 		cur = parent
 	}
+}
+
+// maxGuardLinks bounds how many dangling links resolveExistingPrefix follows,
+// as the kernel does for one path.
+const maxGuardLinks = 40
+
+// linkTarget is where the symlink at link, reading target, points. Every part
+// of it that exists is resolved as the walk goes, so a ".." after a link goes
+// up from where that link leads.
+func linkTarget(link, target string) string {
+	vol := filepath.VolumeName(target)
+	cur := vol + string(filepath.Separator)
+	if !filepath.IsAbs(target) {
+		cur = filepath.Dir(link)
+		if real, err := filepath.EvalSymlinks(cur); err == nil {
+			cur = real
+		}
+	}
+	for _, name := range strings.Split(filepath.FromSlash(target[len(vol):]), string(filepath.Separator)) {
+		switch name {
+		case "", ".":
+		case "..":
+			cur = filepath.Dir(cur)
+		default:
+			cur = filepath.Join(cur, name)
+			if real, err := filepath.EvalSymlinks(cur); err == nil {
+				cur = real
+			}
+		}
+	}
+	return cur
 }
 
 // guardTTL bounds how long a protected-path snapshot is reused. It only
@@ -512,6 +666,7 @@ func (s *Server) protectedPaths() ([]string, error) {
 			paths = append(paths, db, db+"-wal", db+"-shm", db+"-journal")
 		}
 	}
+	paths = append(paths, otherConfigDirs()...)
 	servers, problems, err := s.app.ListServerRecords()
 	keys := make([]string, 0, 2*len(servers))
 	for _, rec := range servers {
@@ -534,6 +689,20 @@ func (s *Server) protectedPaths() ([]string, error) {
 		err = errors.Join(errs...)
 	}
 	return paths, fmt.Errorf("%w (%v); fix or remove that record, then retry", errGuardUnavailable, err)
+}
+
+// otherConfigDirs lists the config directories a fleet command started without
+// --config-dir looks at (core.ResolveConfigDir): the native and legacy
+// defaults and the one it would use now. When this controller runs from
+// another directory they still matter: the native one holds the
+// .active-config locator that decides which controller later commands load,
+// and a former config dir still holds its keys.
+func otherConfigDirs() []string {
+	dirs := []string{core.DefaultConfigDir(""), core.ResolveConfigDir("")}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		dirs = append(dirs, filepath.Join(home, ".cenvero-fleet"))
+	}
+	return dirs
 }
 
 // CheckLocalPath applies the Local source's protected-location guard to a
@@ -580,7 +749,7 @@ func (s *Server) cleanLocal(p string) (string, error) {
 }
 
 // cleanLocalWrite is cleanLocal for a single-entry mutation (write, create,
-// chmod, archive output, extraction target): the raw path must be non-empty
+// archive output, extraction target): the raw path must be non-empty
 // and free of "." and ".." components before it is cleaned.
 func (s *Server) cleanLocalWrite(p string) (string, error) {
 	if err := validateLocalMutationPath(p); err != nil {
@@ -590,8 +759,8 @@ func (s *Server) cleanLocalWrite(p string) (string, error) {
 }
 
 // cleanLocalTree is cleanLocalWrite for operations that act on a whole tree
-// (copy, move, rename, delete, duplicate): it also refuses a path that
-// contains a protected location.
+// (copy, move, rename, delete, duplicate) and for chmod: it also refuses a
+// path that contains a protected location.
 func (s *Server) cleanLocalTree(p string) (string, error) {
 	if err := validateLocalMutationPath(p); err != nil {
 		return "", err
@@ -655,6 +824,9 @@ func (s *Server) checkLocalCompress(dir string, names []string, archive, format 
 // so neither the copy nor its extracted tree can be swapped by a concurrent
 // request — extracted there, and every extracted member's final destination is
 // checked against the guard before anything is merged into place.
+//
+// Either way the audit log gets the archive's own path, and an extraction that
+// fails is recorded too: it can leave members in place.
 func (s *Server) extractLocalGuarded(archive string) error {
 	g := s.pathGuard()
 	// A FIFO or device named like an archive would block the extractor's
@@ -666,11 +838,22 @@ func (s *Server) extractLocalGuarded(archive string) error {
 	_ = f.Close()
 	destDir := filepath.Dir(archive)
 	if err := g.checkTree(destDir); err == nil {
-		return s.app.ExtractArchive("", archive)
+		err := s.app.ExtractArchive("", archive) // records a success itself
+		if err != nil {
+			s.auditLocal("file.extract", archive, err)
+		}
+		return err
 	} else if !errors.Is(err, errContainsProtected) {
 		return err
 	}
+	err = s.extractLocalStaged(g, archive, destDir)
+	s.auditLocal("file.extract", fmt.Sprintf("%s -> %s, extracted privately and every member checked because the folder contains protected controller files", archive, destDir), err)
+	return err
+}
 
+// extractLocalStaged is extractLocalGuarded's path for a destination that
+// contains a protected location.
+func (s *Server) extractLocalStaged(g localGuard, archive, destDir string) error {
 	stageParent := filepath.Join(s.app.ConfigDir, "tmp")
 	if err := os.MkdirAll(stageParent, 0o700); err != nil {
 		return fmt.Errorf("prepare private extraction directory: %w", err)
@@ -698,7 +881,11 @@ func (s *Server) extractLocalGuarded(archive string) error {
 	if err := s.copyArchiveForStaging(archive, staged); err != nil {
 		return err
 	}
-	if err := s.app.ExtractArchive("", staged); err != nil {
+	// core records the archive path it is given. This one is a private copy
+	// that is about to be deleted, so it is recorded in a log that goes with it
+	// and the caller records the real archive.
+	stagedApp := &core.App{ConfigDir: s.app.ConfigDir, Config: s.app.Config, AuditLog: logs.NewAuditLog(filepath.Join(stage, "audit.log"))}
+	if err := stagedApp.ExtractArchive("", staged); err != nil {
 		return err
 	}
 	// codeql[go/path-injection] generated Base() name inside a freshly created private 0700 staging directory
@@ -724,9 +911,8 @@ func (s *Server) extractLocalGuarded(archive string) error {
 		return err
 	}
 	if err := core.CopyLocalTreeAtomic(members, destDir); err != nil {
-		return err
+		return fmt.Errorf("extraction stopped part way, some files may already be in place: %w", err)
 	}
-	s.audit("file.extract", "local", fmt.Sprintf("%s -> %s (web UI; extracted privately and every member checked because the folder contains protected controller files)", archive, destDir))
 	return nil
 }
 

@@ -15,11 +15,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/logs"
 	"github.com/cenvero/fleet/internal/transport"
 )
 
@@ -357,11 +359,17 @@ func TestKeyAndKnownHostsOutsideConfigDirAreProtected(t *testing.T) {
 	// A hard link to the key is the same file: refused by identity even though
 	// no string comparison could tell.
 	hard := filepath.Join(f.work, "innocent.txt")
-	if err := os.Link(key, hard); err == nil {
-		if code := get("/api/read", url.Values{"path": {hard}}); code != http.StatusForbidden {
-			t.Fatalf("read of a hard link to the key: %d, want 403", code)
+	if err := os.Link(key, hard); err != nil {
+		t.Skipf("hard links unsupported here, the hard-link checks did not run: %v", err)
+	}
+	for _, ep := range localReadEndpoints {
+		if code := get(ep.endpoint, readQuery(hard, ep.extra)); code != http.StatusForbidden {
+			t.Fatalf("%s of a hard link to the key: %d, want 403", ep.endpoint, code)
 		}
 	}
+	f.expectRefused(t, "/api/copy", url.Values{"srcPath": {hard}, "dstPath": {filepath.Join(f.work, "stolen")}})
+	f.expectRefused(t, "/api/chmod", url.Values{"path": {hard}, "mode": {"644"}})
+	expectAbsent(t, filepath.Join(f.work, "stolen"))
 }
 
 // Ordinary work right next to the config dir keeps working: archiving,
@@ -482,35 +490,315 @@ func TestLocalGuardTreeSemantics(t *testing.T) {
 	}
 }
 
-// On filesystems that treat differently-spelled names as the same entry
-// (macOS: Unicode NFC vs NFD, case-insensitive volumes), every spelling the
-// filesystem accepts is refused. Skipped where the filesystem is byte-exact.
+// spellingFold is how the test filesystem below compares names: without case,
+// and with "é" composed or decomposed.
+func spellingFold(name string) string {
+	return strings.ReplaceAll(strings.ToLower(name), "e\u0301", "\u00e9")
+}
+
+// foldingStat is os.Stat on a filesystem that treats names equal under
+// spellingFold as the same entry (macOS, Linux case-folding directories),
+// played on top of a byte-exact one: beneath root every component is looked up
+// in its directory by its folded name.
+func foldingStat(root string) func(string) (os.FileInfo, error) {
+	return func(p string) (os.FileInfo, error) {
+		rel, err := filepath.Rel(root, p)
+		if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+			return os.Stat(p)
+		}
+		cur := root
+		for _, name := range strings.Split(rel, string(filepath.Separator)) {
+			entries, err := os.ReadDir(cur)
+			if err != nil {
+				return nil, err
+			}
+			found := ""
+			for _, e := range entries {
+				if spellingFold(e.Name()) == spellingFold(name) {
+					found = e.Name()
+				}
+			}
+			if found == "" {
+				return nil, &os.PathError{Op: "stat", Path: p, Err: os.ErrNotExist}
+			}
+			cur = filepath.Join(cur, found)
+		}
+		return os.Stat(cur)
+	}
+}
+
+// FND-0653: on filesystems that treat differently-spelled names as the same
+// entry (macOS: Unicode NFC vs NFD, case-insensitive volumes), every spelling
+// is refused by identity. The filesystem is played by foldingStat, so this runs
+// on byte-exact ones (CI) too; where the real one folds, it is tried as well.
 func TestLocalGuardEquivalentSpellings(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	nfc := filepath.Join(root, "café", ".Fleet")
+	nfc := filepath.Join(root, "caf\u00e9", ".Fleet")
 	if err := os.MkdirAll(filepath.Join(nfc, "keys"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	g := newLocalGuard(nfc)
 	variants := map[string]string{
-		"nfd":   filepath.Join(root, "café", ".Fleet"),
-		"upper": filepath.Join(root, "CAFÉ", ".FLEET"),
+		"nfd":   filepath.Join(root, "cafe\u0301", ".Fleet"),
+		"upper": filepath.Join(root, "CAF\u00c9", ".FLEET"),
 	}
-	tested := 0
+	guards := map[string]localGuard{"folding": newLocalGuardStat(foldingStat(root), nfc)}
+	// The guard must not lean on the string folding it does on macOS and
+	// Windows: identities have to catch these on their own.
+	folding := guards["folding"]
+	folding.fold = false
+	guards["folding"] = folding
 	for name, v := range variants {
-		if _, err := os.Stat(v); err != nil {
-			continue // the filesystem distinguishes this spelling: nothing to protect
-		}
-		tested++
-		if err := g.check(filepath.Join(v, "keys", "x")); !errors.Is(err, errProtectedPath) {
-			t.Fatalf("%s spelling inside the root: %v", name, err)
-		}
-		if err := g.checkTree(filepath.Dir(v)); !errors.Is(err, errContainsProtected) {
-			t.Fatalf("%s spelling of the parent: %v", name, err)
+		if _, err := os.Stat(v); err == nil {
+			guards["real "+name] = newLocalGuard(nfc)
 		}
 	}
-	if tested == 0 {
-		t.Skip("filesystem distinguishes NFC/NFD and case; identity checks not exercised")
+	for gname, g := range guards {
+		for name, v := range variants {
+			if strings.HasPrefix(gname, "real ") && gname != "real "+name {
+				continue
+			}
+			if err := g.check(filepath.Join(v, "keys", "x")); !errors.Is(err, errProtectedPath) {
+				t.Fatalf("%s guard, %s spelling inside the root: %v", gname, name, err)
+			}
+			if err := g.checkTree(filepath.Dir(v)); !errors.Is(err, errContainsProtected) {
+				t.Fatalf("%s guard, %s spelling of the parent: %v", gname, name, err)
+			}
+		}
+		if err := g.check(filepath.Join(root, "other")); err != nil {
+			t.Fatalf("%s guard, an unrelated name: %v", gname, err)
+		}
 	}
+}
+
+// FND-0031: a protected path that does not exist yet has no identity, so
+// another spelling of it must be refused by name: created now, it would be the
+// controller's file later on a filesystem that folds names.
+func TestLocalGuardMissingRootSpellings(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	missing := filepath.Join(root, "Donn\u00e9es", "known_hosts")
+	g := newLocalGuard(missing)
+	for _, p := range []string{
+		filepath.Join(root, "Donne\u0301es", "known_hosts"),
+		filepath.Join(root, "DONN\u00c9ES", "KNOWN_HOSTS"),
+		filepath.Join(root, "donn\u00e9es", "\u212anown_ho\u017fts"),
+		filepath.Join(root, "Donn\u00e9es", "Known_Hosts", "x"),
+	} {
+		if err := g.check(p); !errors.Is(err, errProtectedPath) {
+			t.Fatalf("check(%q) = %v, want errProtectedPath", p, err)
+		}
+	}
+	if err := g.checkTree(filepath.Join(root, "Donne\u0301es")); !errors.Is(err, errContainsProtected) {
+		t.Fatalf("checkTree of the missing parent's other spelling: %v", err)
+	}
+	for _, p := range []string{
+		filepath.Join(root, "Donne\u0301es"),
+		filepath.Join(root, "Donn\u00e9es", "known_hosts2"),
+		filepath.Join(root, "Donnees", "known_hosts"),
+	} {
+		if err := g.check(p); err != nil {
+			t.Fatalf("check(%q) = %v, want nil", p, err)
+		}
+	}
+
+	// A name that exists while the protected one does not is another entry.
+	if _, err := os.Stat(filepath.Join(root, "donn\u00e9es")); err == nil {
+		t.Fatal("unexpected entry")
+	}
+	other := filepath.Join(root, "donn\u00e9es")
+	if err := os.Mkdir(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, err := os.Stat(filepath.Dir(missing))
+	if folds := err == nil; folds {
+		if err := g.check(filepath.Join(other, "known_hosts")); !errors.Is(err, errProtectedPath) {
+			t.Fatalf("the created parent under another spelling: %v", err)
+		}
+	} else if err := g.check(filepath.Join(other, "known_hosts")); err != nil {
+		t.Fatalf("a different existing folder is refused: %v", err)
+	}
+}
+
+// FND-0029: a link whose target does not exist yet is judged by that target,
+// since writing through it would create it.
+func TestLocalGuardFollowsDanglingLinks(t *testing.T) {
+	t.Parallel()
+	f := newTreeFixture(t)
+	link := func(name, target string) string {
+		t.Helper()
+		p := filepath.Join(f.work, name)
+		if err := os.Symlink(target, p); err != nil {
+			t.Skipf("symlinks unsupported: %v", err)
+		}
+		return p
+	}
+	evil := filepath.Join(f.cfg, "servers", "evil.toml")
+	g := f.s.pathGuard()
+	abs := link("abs.tar", evil)
+	rel := link("rel.tar", filepath.Join("..", filepath.Base(f.cfg), "servers", "evil.toml"))
+	chained := link("chained.tar", "abs.tar")
+	// ".." after a link goes up from where the link leads.
+	link("keys", filepath.Join(f.cfg, "keys"))
+	up := link("up.tar", "keys/../evil.toml")
+	for _, p := range []string{abs, rel, chained, up, filepath.Join(abs, "x")} {
+		if err := g.check(p); !errors.Is(err, errProtectedPath) {
+			t.Fatalf("check(%q) = %v, want errProtectedPath", p, err)
+		}
+	}
+	link("loop-a", "loop-b")
+	loop := link("loop-b", "loop-a")
+	plain := link("plain", filepath.Join(f.work, "later.txt"))
+	for _, p := range []string{loop, plain} {
+		if err := g.check(p); err != nil {
+			t.Fatalf("check(%q) = %v, want nil", p, err)
+		}
+	}
+	f.expectRefused(t, "/api/compress", url.Values{"dir": {f.work}, "name": {"nested"}, "archive": {"abs.tar"}, "format": {"tar"}})
+	expectAbsent(t, evil)
+}
+
+// FND-0030: the guard looks at every ancestor, however deep the missing part
+// of the path is, and refuses a path too long to check.
+func TestLocalGuardDeepPaths(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	cfg := filepath.Join(root, "cfg")
+	if err := os.Mkdir(cfg, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// "alias" stands for a bind mount of root: the same directory under a
+	// name only its identity gives away.
+	alias := filepath.Join(filepath.Dir(root), "alias")
+	stat := func(p string) (os.FileInfo, error) {
+		if rest, ok := strings.CutPrefix(p, alias); ok {
+			p = root + rest
+		}
+		return os.Stat(p)
+	}
+	g := newLocalGuardStat(stat, cfg)
+	sep := string(filepath.Separator)
+	deep := strings.Repeat(sep+"a", 700)
+	if err := g.check(filepath.Join(alias, "cfg") + deep); !errors.Is(err, errProtectedPath) {
+		t.Fatalf("700 missing levels below a protected directory: %v, want errProtectedPath", err)
+	}
+	if err := g.check(filepath.Join(alias, "other") + deep); err != nil {
+		t.Fatalf("700 missing levels elsewhere: %v", err)
+	}
+	for _, p := range []string{root + strings.Repeat(sep+"a", maxGuardComponents+1), root + sep + strings.Repeat("a", maxGuardPathBytes)} {
+		if err := g.check(p); !errors.Is(err, errPathTooLong) || !isProtectedErr(err) {
+			t.Fatalf("check of a %d-byte path: %v, want errPathTooLong", len(p), err)
+		}
+		if err := g.checkTree(p); !errors.Is(err, errPathTooLong) {
+			t.Fatalf("checkTree of a %d-byte path: %v, want errPathTooLong", len(p), err)
+		}
+	}
+}
+
+// FND-0033: the mode of a directory above a protected location decides who can
+// reach or replace it, so chmod refuses those like the other tree operations.
+func TestChmodRefusesAncestorsOfProtectedRoots(t *testing.T) {
+	t.Parallel()
+	f := newTreeFixture(t)
+	before, err := os.Stat(f.parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"000", "777"} {
+		f.expectRefused(t, "/api/chmod", url.Values{"path": {f.parent}, "mode": {mode}})
+	}
+	if after, err := os.Stat(f.parent); err != nil || after.Mode() != before.Mode() {
+		t.Fatalf("mode of the config dir's parent: %v (%v), want %v", after.Mode(), err, before.Mode())
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	f.expectOK(t, "/api/chmod", url.Values{"path": {f.work}, "mode": {"700"}})
+	if info, err := os.Stat(f.work); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("chmod of a sibling folder: %v %v", info, err)
+	}
+}
+
+// FND-0034: a controller running from a custom config dir still protects the
+// default one: its .active-config locator decides which controller later
+// commands load, and a former config dir still holds keys.
+func TestDefaultConfigDirsAreProtectedFromACustomOne(t *testing.T) {
+	t.Parallel()
+	f := newTreeFixture(t)
+	native := core.DefaultConfigDir("")
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skipf("no home directory: %v", err)
+	}
+	if native == f.cfg {
+		t.Fatal("the fixture uses the default config dir")
+	}
+	for _, p := range []string{
+		filepath.Join(native, ".active-config"), filepath.Join(native, "keys", "id_ed25519"),
+		filepath.Join(home, ".cenvero-fleet", "config.toml"),
+	} {
+		f.expectRefused(t, "/api/write", url.Values{"path": {p}})
+		if err := CheckLocalPath(f.s.app, p, false); !errors.Is(err, errProtectedPath) {
+			t.Fatalf("CheckLocalPath(%s) = %v, want errProtectedPath", p, err)
+		}
+	}
+}
+
+// extractAudit returns the file.extract entries of the audit log.
+func extractAudit(t *testing.T, s *Server) (out []logs.AuditEntry) {
+	t.Helper()
+	entries, err := s.app.AuditEntries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Action, "file.extract") {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// FND-0036: an extraction next to the config dir is recorded once, under the
+// archive's real path and never the private copy's, and one that fails is
+// recorded as failed.
+func TestGuardedExtractionAudit(t *testing.T) {
+	t.Parallel()
+	f := newTreeFixture(t)
+	good := filepath.Join(f.parent, "good.tar.gz")
+	writeTarGz(t, good, map[string]string{"fine.txt": "x"})
+	f.expectOK(t, "/api/extract", url.Values{"path": {good}})
+	got := extractAudit(t, f.s)
+	if len(got) != 1 || got[0].Action != "file.extract" || !strings.Contains(got[0].Details, good) {
+		t.Fatalf("audit of a guarded extraction: %+v, want one entry naming %s", got, good)
+	}
+
+	// The merge stops at a member whose place is taken by a folder.
+	if err := os.MkdirAll(filepath.Join(f.parent, "taken", "inner"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bad := filepath.Join(f.parent, "bad.tar.gz")
+	writeTarGz(t, bad, map[string]string{"taken": "x"})
+	if code, body := f.post(t, "/api/extract", url.Values{"path": {bad}}); code == http.StatusOK {
+		t.Fatalf("extraction over a folder: %d %s, want an error", code, body)
+	}
+	// So does a plain extraction (no protected location in the folder).
+	plain := filepath.Join(f.work, "broken.tar.gz")
+	if err := os.WriteFile(plain, []byte("not an archive"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := f.post(t, "/api/extract", url.Values{"path": {plain}}); code == http.StatusOK {
+		t.Fatalf("extraction of a broken archive: %d %s, want an error", code, body)
+	}
+	got = extractAudit(t, f.s)
+	if len(got) != 3 || got[1].Action != "file.extract.failed" || !strings.Contains(got[1].Details, bad) ||
+		got[2].Action != "file.extract.failed" || !strings.Contains(got[2].Details, plain) {
+		t.Fatalf("audit after two failed extractions: %+v", got)
+	}
+	for _, e := range got {
+		if strings.Contains(e.Details, "webui-extract-") || strings.Contains(e.Details, ".fleet-extract-") {
+			t.Fatalf("the private copy's path was recorded: %+v", e)
+		}
+	}
+	expectNoStaging(t, f.cfg)
 }

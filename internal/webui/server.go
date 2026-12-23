@@ -2564,7 +2564,7 @@ func (s *Server) handleChmod(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if server == "" {
-		clean, err := s.cleanLocalWrite(p)
+		clean, err := s.cleanLocalTree(p)
 		if err != nil {
 			writeError(w, err)
 			return

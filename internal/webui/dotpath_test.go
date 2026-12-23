@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -45,6 +46,12 @@ func TestLocalMutationsRefuseDotComponents(t *testing.T) {
 	victim := filepath.Join(base, "webrm")
 	if err := os.MkdirAll(filepath.Join(victim, "a"), 0o750); err != nil {
 		t.Fatal(err)
+	}
+	// Modes set explicitly, so the check below does not depend on the umask.
+	for _, dir := range []string{victim, filepath.Join(victim, "a")} {
+		if err := os.Chmod(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
 	}
 	sentinel := filepath.Join(victim, "keep.txt")
 	if err := os.WriteFile(sentinel, []byte("keep"), 0o600); err != nil {
@@ -91,8 +98,15 @@ func TestLocalMutationsRefuseDotComponents(t *testing.T) {
 	if b, err := os.ReadFile(sentinel); err != nil || string(b) != "keep" {
 		t.Fatalf("victim tree changed: %q %v", b, err)
 	}
-	if info, err := os.Stat(filepath.Join(victim, "a")); err != nil || !info.IsDir() || info.Mode().Perm() == 0o700 {
-		t.Fatalf("victim/a changed: %v %v", info, err)
+	// The refused chmod aimed at victim (spelled "victim/a/..").
+	for _, dir := range []string{victim, filepath.Join(victim, "a")} {
+		info, err := os.Stat(dir)
+		if err != nil || !info.IsDir() {
+			t.Fatalf("%s changed: %v %v", dir, info, err)
+		}
+		if runtime.GOOS != "windows" && info.Mode().Perm() != 0o750 {
+			t.Fatalf("mode of %s changed to %v", dir, info.Mode().Perm())
+		}
 	}
 	expectAbsent(t,
 		filepath.Join(base, "renamed"), filepath.Join(base, "moved"), filepath.Join(base, "moved2"),
