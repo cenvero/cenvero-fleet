@@ -9,8 +9,12 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -22,6 +26,7 @@ import (
 	"time"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/logs"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/pkg/proto"
 )
@@ -741,5 +746,279 @@ func TestStreamDownloadOverSequentialLimitFailsBeforeFirstByte(t *testing.T) {
 	body, _ := io.ReadAll(res.Body)
 	if res.StatusCode == http.StatusOK || !strings.Contains(string(body), "temporary copy") {
 		t.Fatalf("got %d %.120q, want a JSON error before the first byte", res.StatusCode, body)
+	}
+}
+
+// waitAudit waits for an audit entry with the given action whose details
+// contain want: the handler records a download after its last write, so a
+// client can be done first.
+func waitAudit(t *testing.T, s *Server, action, want string) logs.AuditEntry {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		entries, err := s.app.AuditEntries()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if e.Action == action && strings.Contains(e.Details, want) {
+				return e
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no %s audit entry with %q in %+v", action, want, entries)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// sparseFile creates a file of size bytes without writing them.
+func sparseFile(t *testing.T, size int64) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "big.log")
+	f, err := os.Create(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := f.Truncate(size); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// FND-0056: a download of a controller file is recorded.
+func TestLocalDownloadIsAudited(t *testing.T) {
+	t.Parallel()
+	s, ts := newTestServer(t)
+	file := filepath.Join(t.TempDir(), "a.txt")
+	if err := os.WriteFile(file, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := getLocal(t, s, ts.URL, "/api/download", url.Values{"path": {file}}); code != http.StatusOK || body != "hello" {
+		t.Fatalf("download: %d %q", code, body)
+	}
+	if e := waitAudit(t, s, "file.download", file); e.Target != "local" || !strings.Contains(e.Details, "5 of 5 bytes") {
+		t.Fatalf("audit entry %+v", e)
+	}
+}
+
+// FND-0060: a controller file that shrinks or changes while it is sent ends in
+// a failed download, and is recorded as one.
+func TestLocalDownloadFailsWhenTheFileChanges(t *testing.T) {
+	t.Parallel()
+	const size = 128 << 20 // more than the sockets buffer, so the change lands mid-transfer
+	changes := map[string]func(p string) error{
+		"shrinks": func(p string) error { return os.Truncate(p, 1<<20) },
+		"changes": func(p string) error { return os.Chtimes(p, time.Time{}, time.Now().Add(time.Hour)) },
+	}
+	for name, change := range changes {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, ts := newTestServer(t)
+			file := sparseFile(t, size)
+			track := strings.Repeat("5a", 16)
+			res, err := http.Get(ts.URL + "/api/download?" + url.Values{"t": {s.Token()}, "path": {file}, "track": {track}}.Encode())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			if _, err := io.ReadFull(res.Body, make([]byte, 1)); err != nil {
+				t.Fatal(err)
+			}
+			if err := change(file); err != nil {
+				t.Fatal(err)
+			}
+			n, err := io.Copy(io.Discard, res.Body)
+			if err == nil || n+1 >= size {
+				t.Fatalf("got %d bytes, err %v; want a failed download", n+1, err)
+			}
+			if snap := waitDone(t, s, track); snap.Error == "" {
+				t.Fatalf("transfer shown as completed: %+v", snap)
+			}
+			waitAudit(t, s, "file.download.failed", file)
+		})
+	}
+}
+
+// A Range request is checked against the range's own length.
+func TestLocalDownloadRange(t *testing.T) {
+	t.Parallel()
+	s, ts := newTestServer(t)
+	file := filepath.Join(t.TempDir(), "a.txt")
+	if err := os.WriteFile(file, []byte("0123456789"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		header string
+		status int
+		body   string
+	}{{"bytes=2-4", http.StatusPartialContent, "234"}, {"bytes=9-", http.StatusPartialContent, "9"}, {"bytes=20-", http.StatusRequestedRangeNotSatisfiable, ""}} {
+		req, err := http.NewRequest(http.MethodGet, ts.URL+"/api/download?"+url.Values{"path": {file}}.Encode(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Fleet-Token", s.Token())
+		req.Header.Set("Range", tc.header)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil || res.StatusCode != tc.status || (tc.body != "" && string(body) != tc.body) {
+			t.Fatalf("Range %s: %d %q %v", tc.header, res.StatusCode, body, err)
+		}
+	}
+}
+
+// FND-0057: a server download that stops part way is recorded too, since most
+// of the file may have reached the browser.
+func TestStreamDownloadFailureIsAudited(t *testing.T) {
+	data := randomBytes(t, 256<<10)
+	fake := newFakeRemote(data)
+	fake.catFailAfter = 128 << 10
+	s, base := newStreamTestServer(t, fake)
+	res, err := http.Get(downloadURL(base, s, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	expectAborted(t, res, data)
+	e := waitAudit(t, s, "file.download.failed", "node:/srv/payload.bin")
+	if e.Target != "node" || !strings.Contains(e.Details, "131072 of 262144 bytes") || !strings.Contains(e.Details, "checksum mismatch") {
+		t.Fatalf("audit entry %+v", e)
+	}
+}
+
+// pausedDownload starts a download on a connection that never reads the
+// answer, as a paused browser download does, and waits until the transfer
+// makes no more progress.
+func pausedDownload(t *testing.T, s *Server, base string, q url.Values, track string) {
+	t.Helper()
+	conn, err := net.Dial("tcp", strings.TrimPrefix(base, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	q.Set("track", track)
+	if _, err := fmt.Fprintf(conn, "GET /api/download?%s HTTP/1.1\r\nHost: %s\r\nX-Fleet-Token: %s\r\n\r\n", q.Encode(), strings.TrimPrefix(base, "http://"), s.Token()); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	last, since := int64(-1), time.Now()
+	for {
+		snap, _ := s.hub.snapshot(track)
+		if snap.Done {
+			t.Fatalf("the paused download ended by itself: %+v", snap)
+		}
+		if snap.BytesDone != last {
+			last, since = snap.BytesDone, time.Now()
+		} else if last > 0 && time.Since(since) > 500*time.Millisecond {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the download did not stall: %+v", snap)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// FND-0061: cancelling a download the browser has paused ends it at once, not
+// when the browser reads again.
+func TestCancelEndsAPausedDownload(t *testing.T) {
+	const size = 64 << 20
+	t.Run("server", func(t *testing.T) {
+		setThreshold(t, 1<<40)
+		fake := newFakeRemote(make([]byte, size))
+		s, base := newStreamTestServer(t, fake)
+		track := strings.Repeat("7b", 16)
+		pausedDownload(t, s, base, url.Values{"server": {"node"}, "path": {"/srv/payload.bin"}}, track)
+		if _, ok := s.hub.requestCancel(track); !ok {
+			t.Fatal("not cancellable")
+		}
+		if snap := waitDone(t, s, track); !snap.Cancelled || !strings.Contains(snap.Error, "Transfers panel") {
+			t.Fatalf("snapshot = %+v", snap)
+		}
+	})
+	t.Run("local", func(t *testing.T) {
+		s, ts := newTestServer(t)
+		track := strings.Repeat("7c", 16)
+		pausedDownload(t, s, ts.URL, url.Values{"path": {sparseFile(t, size)}}, track)
+		if _, ok := s.hub.requestCancel(track); !ok {
+			t.Fatal("not cancellable")
+		}
+		if snap := waitDone(t, s, track); !snap.Cancelled || !strings.Contains(snap.Error, "Transfers panel") {
+			t.Fatalf("snapshot = %+v", snap)
+		}
+	})
+}
+
+// goneClient is a response whose flushes report that the client is gone.
+type goneClient struct{ *httptest.ResponseRecorder }
+
+func (goneClient) FlushError() error { return errors.New("broken pipe") }
+
+// verifyHook runs fn during the stat that checks a stream's end.
+type verifyHook struct {
+	*fakeRemote
+	fn func()
+}
+
+func (v verifyHook) StatRemoteFile(server, p string) (proto.FileStatResult, error) {
+	v.fn()
+	return v.fakeRemote.StatRemoteFile(server, p)
+}
+
+// FND-0062: a download is complete only once its last byte went out: a client
+// that left (or a cancel that came) while the end was checked, and a final
+// flush that fails, are failures.
+func TestStreamEndNoticesAClientThatLeft(t *testing.T) {
+	t.Parallel()
+	data := []byte("some content")
+	headers := func(http.Header) {}
+
+	out := newStreamOut(goneClient{httptest.NewRecorder()}, int64(len(data)), headers, nil)
+	if err := out.accept(data); err == nil {
+		t.Fatal("accept ignored a failed flush")
+	}
+	out = newStreamOut(goneClient{httptest.NewRecorder()}, 0, headers, nil)
+	if err := out.finish(); err == nil {
+		t.Fatal("finish ignored a failed flush")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fake := newFakeRemote(data)
+	s := &Server{files: verifyHook{fake, cancel}}
+	rec := httptest.NewRecorder()
+	_, err := s.streamRemote(ctx, rec, "node", "/srv/f", fake.entry(false), headers, nil, false)
+	var abort *streamAbort
+	if !errors.As(err, &abort) || !strings.Contains(err.Error(), "cancelled") {
+		t.Fatalf("a client that left during the final check: err = %v, want an aborted stream", err)
+	}
+	if rec.Body.Len() != len(data)-1 {
+		t.Fatalf("%d bytes sent, want the last one held back", rec.Body.Len())
+	}
+}
+
+// FND-0059: an audit entry that cannot be written is returned to callers that
+// ask and logged for the operator. Not parallel: it redirects the log output.
+func TestAuditWriteFailureIsReported(t *testing.T) {
+	s, _ := newTestServer(t)
+	blocked := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.app.AuditLog = logs.NewAuditLog(filepath.Join(blocked, "audit.log"))
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	if err := s.auditEntry("webui.test", "node", "details"); err == nil {
+		t.Fatal("auditEntry returned no error")
+	}
+	s.audit("webui.other", "node", "details")
+	if got := buf.String(); !strings.Contains(got, "webui.test") || !strings.Contains(got, "webui.other") {
+		t.Fatalf("logged %q, want both failures", got)
 	}
 }

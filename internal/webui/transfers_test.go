@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -19,7 +21,15 @@ import (
 func TestProgressHubLifecycle(t *testing.T) {
 	t.Parallel()
 	h := newProgressHub()
-	h.retention = 50 * time.Millisecond
+	// The retention timer is held here and fired by hand below, so a stall
+	// cannot drop the record while it is still being checked (FND-0657).
+	var expire func()
+	h.after = func(d time.Duration, fn func()) {
+		if d != hubRetention {
+			t.Errorf("finished record kept for %s, want %s", d, hubRetention)
+		}
+		expire = fn
+	}
 
 	id, err := h.startMeta(transferMeta{Kind: "copy", Label: "a.txt", DstServer: "web-01", DstPath: "/srv/a.txt"})
 	if err != nil || len(id) != 32 {
@@ -66,15 +76,12 @@ func TestProgressHubLifecycle(t *testing.T) {
 	if snap, _ := h.snapshot(id); snap.BytesDone != 5 {
 		t.Fatalf("update after finish applied: %+v", snap)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if _, ok := h.snapshot(id); !ok {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("finished record was not dropped after retention")
-		}
-		time.Sleep(10 * time.Millisecond)
+	if expire == nil {
+		t.Fatal("finish did not schedule the record's removal")
+	}
+	expire()
+	if _, ok := h.snapshot(id); ok {
+		t.Fatalf("finished record was not dropped after retention")
 	}
 	if found, _ := h.requestCancel(id); found {
 		t.Fatalf("expired record still cancellable")
@@ -133,5 +140,60 @@ func TestProgressEndpointGivesUpOnUnknownID(t *testing.T) {
 	}
 	if !strings.Contains(string(body), "event: gone") || time.Since(start) > 3*time.Second {
 		t.Fatalf("progress stream for unknown id: %q after %v", body, time.Since(start))
+	}
+}
+
+// FND-0065: a cancel that arrives after the last byte does not turn a transfer
+// that completed into a cancelled one.
+func TestLateCancelLeavesACompletedTransferCompleted(t *testing.T) {
+	t.Parallel()
+	h := newProgressHub()
+	id, err := h.startMeta(transferMeta{Kind: "download"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.update(id, core.ProgressUpdate{BytesDone: 9, TotalBytes: 10})
+	h.setCancel(id, func() {})
+	if _, ok := h.requestCancel(id); !ok {
+		t.Fatal("cancel not delivered")
+	}
+	h.finish(id, nil)
+	if snap, _ := h.snapshot(id); !snap.Done || snap.Cancelled || snap.Error != "" || snap.Percent != 100 {
+		t.Fatalf("snapshot = %+v, want a completed transfer", snap)
+	}
+}
+
+// FND-0066: a client that keeps an event stream open but stops reading does
+// not hold the handler past the write timeout. Not parallel: it shortens
+// sseWriteTimeout.
+func TestTransferStreamGivesUpOnAClientThatStopsReading(t *testing.T) {
+	old := sseWriteTimeout
+	sseWriteTimeout = 500 * time.Millisecond
+	t.Cleanup(func() { sseWriteTimeout = old })
+	s, _ := newTestServer(t)
+	// Enough data to fill any socket buffer between the two ends.
+	for range 64 {
+		if _, err := s.hub.startMeta(transferMeta{Kind: "copy", Label: strings.Repeat("x", 1<<20)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	returned := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(returned)
+		s.handleTransferStream(w, r)
+	}))
+	defer ts.Close()
+	conn, err := net.Dial("tcp", ts.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := io.WriteString(conn, "GET / HTTP/1.1\r\nHost: x\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-returned:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the stream is still held by a client that does not read")
 	}
 }

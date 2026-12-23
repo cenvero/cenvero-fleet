@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cenvero/fleet/internal/core"
@@ -86,6 +88,7 @@ var (
 	errStreamTooLong  = errors.New("remote file grew while it was being downloaded")
 	errStreamStopped  = errors.New("stream stopped")
 	errStreamModified = errors.New("remote file changed while it was being downloaded; aborted to avoid saving a mixed copy")
+	errLocalModified  = errors.New("the file changed while it was being downloaded; aborted to avoid saving a mixed copy")
 )
 
 // contentDisposition builds an RFC 6266 header value that survives any file
@@ -156,7 +159,9 @@ func (o *streamOut) accept(p []byte) error {
 		return err
 	}
 	o.tail = append(o.tail, p[len(p)-1])
-	_ = o.rc.Flush()
+	if err := flushResponse(o.rc); err != nil {
+		return err
+	}
 	if o.onProgress != nil {
 		o.onProgress(o.accepted)
 	}
@@ -175,8 +180,35 @@ func (o *streamOut) finish() error {
 		}
 		o.tail = o.tail[:0]
 	}
-	_ = o.rc.Flush()
+	return flushResponse(o.rc)
+}
+
+// flushResponse pushes what was written to the client and reports a client
+// that is gone. A writer that cannot flush is not an error.
+func flushResponse(rc *http.ResponseController) error {
+	if err := rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return err
+	}
 	return nil
+}
+
+// interruptOnCancel makes a response write that is stuck on a client which
+// stopped reading (a paused browser download) fail as soon as ctx ends, so a
+// cancel takes effect at once. release undoes it and must be called before the
+// handler returns: the connection may serve another request.
+func interruptOnCancel(ctx context.Context, rc *http.ResponseController) (release func()) {
+	fired := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(fired)
+		_ = rc.SetWriteDeadline(time.Now())
+	})
+	return func() {
+		if stop() {
+			return
+		}
+		<-fired
+		_ = rc.SetWriteDeadline(time.Time{})
+	}
 }
 
 func (o *streamOut) sum() string { return hex.EncodeToString(o.hash.Sum(nil)) }
@@ -198,7 +230,9 @@ func (o *streamOut) failed(err error) error {
 
 // catSink is the io.Writer handed to CatRemoteFile. Writes are serialized with
 // stop() so that once the handler takes the stream over (or gives up), no
-// further byte from the sequential reader can reach the response.
+// further byte from the sequential reader can reach the response. A write that
+// is stuck on a client which stopped reading holds the mutex; stop does not
+// wait for it for long once ctx ends (see interruptOnCancel).
 type catSink struct {
 	mu      sync.Mutex
 	ctx     context.Context
@@ -337,8 +371,16 @@ func (s *Server) streamRemote(ctx context.Context, w http.ResponseWriter, server
 		}
 	}
 	defer bg.release()
+	defer interruptOnCancel(ctx, http.NewResponseController(w))()
 
 	out := newStreamOut(w, entry.Size, setHeaders, onProgress)
+	// Once ctx has ended, whatever failed did so because of that.
+	fail := func(err error) error {
+		if ctx.Err() != nil {
+			err = cancelError(ctx)
+		}
+		return out.failed(err)
+	}
 	sink := &catSink{ctx: ctx, out: out}
 
 	catDone := make(chan error, 1)
@@ -353,10 +395,15 @@ func (s *Server) streamRemote(ctx context.Context, w http.ResponseWriter, server
 
 	complete := func() (string, error) {
 		if err := s.verifyStreamEnd(server, remotePath, entry, out); err != nil {
-			return "", out.failed(err)
+			return "", fail(err)
+		}
+		// The client may have left, or the transfer been cancelled, while the
+		// file was checked: the last byte is still here, so say so.
+		if ctx.Err() != nil {
+			return "", fail(nil)
 		}
 		if err := out.finish(); err != nil {
-			return "", out.failed(err)
+			return "", fail(err)
 		}
 		return out.sum(), nil
 	}
@@ -367,18 +414,18 @@ func (s *Server) streamRemote(ctx context.Context, w http.ResponseWriter, server
 		select {
 		case <-ctx.Done():
 			_ = sink.stop()
-			return "", out.failed(cancelError(ctx))
+			return "", fail(nil)
 		case err := <-catCh:
 			catCh = nil
 			if outErr := sink.stop(); outErr != nil {
-				return "", out.failed(outErr)
+				return "", fail(outErr)
 			}
 			if err == nil {
 				return complete()
 			}
 			catErr = err
 			if bgDone == nil {
-				return "", out.failed(catErr)
+				return "", fail(catErr)
 			}
 			// The sequential reader failed; the parallel engine may still
 			// deliver a verified copy to finish from.
@@ -386,15 +433,15 @@ func (s *Server) streamRemote(ctx context.Context, w http.ResponseWriter, server
 			bgDone = nil
 			if bg.err != nil {
 				if catCh == nil {
-					return "", out.failed(fmt.Errorf("%v (parallel download also failed: %v)", catErr, bg.err))
+					return "", fail(fmt.Errorf("%v (parallel download also failed: %v)", catErr, bg.err))
 				}
 				continue // keep streaming sequentially
 			}
 			if outErr := sink.stop(); outErr != nil {
-				return "", out.failed(outErr)
+				return "", fail(outErr)
 			}
 			if err := s.finishFromLocal(ctx, out, bg, entry); err != nil {
-				return "", out.failed(err)
+				return "", fail(err)
 			}
 			return complete()
 		}
@@ -556,12 +603,16 @@ func (s *Server) download(ctx context.Context, w http.ResponseWriter, r *http.Re
 		h.Set("Content-Type", "application/octet-stream")
 		h.Set("Content-Disposition", contentDisposition("attachment", name))
 	}
-	sum, err := s.streamRemote(ctx, w, server, p, stat.Entry, setHeaders, func(n int64) { progress(n, size) }, true)
+	var sent atomic.Int64
+	sum, err := s.streamRemote(ctx, w, server, p, stat.Entry, setHeaders, func(n int64) { sent.Store(n); progress(n, size) }, true)
 	if err != nil {
 		var abort *streamAbort
 		if !errors.As(err, &abort) {
 			writeError(w, err)
+			return err
 		}
+		// Part of the file (nearly all of it, even) reached the browser.
+		s.auditAction("file.download", server, fmt.Sprintf("%s:%s -> browser download, stopped after %d of %d bytes", server, p, sent.Load(), size), err)
 		return err
 	}
 	s.audit("file.download", server, fmt.Sprintf("%s:%s -> web UI browser download (%d bytes, sha256=%s)", server, p, size, sum))
@@ -594,23 +645,42 @@ func (s *Server) downloadLocal(ctx context.Context, w http.ResponseWriter, r *ht
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", contentDisposition("attachment", filepath.Base(clean)))
 	progress(0, info.Size())
-	cw := &countingWriter{ResponseWriter: w, ctx: ctx, progress: func(n int64) { progress(n, info.Size()) }}
+	defer interruptOnCancel(ctx, http.NewResponseController(w))()
+	cw := &countingWriter{ResponseWriter: w, ctx: ctx, want: -1, progress: func(n int64) { progress(n, info.Size()) }}
 	http.ServeContent(cw, r.WithContext(ctx), filepath.Base(clean), info.ModTime(), f)
-	if cw.err != nil {
-		return &streamAbort{err: cw.err}
-	}
 	if cw.status >= 400 {
 		return fmt.Errorf("download failed: HTTP %d", cw.status)
+	}
+	if cw.status == http.StatusNotModified {
+		return nil // the browser has this version; nothing was sent
+	}
+	err = cw.finish(func() error {
+		now, err := f.Stat()
+		if err != nil {
+			return fmt.Errorf("verify download: %w", err)
+		}
+		if now.Size() != info.Size() || !now.ModTime().Equal(info.ModTime()) {
+			return errLocalModified
+		}
+		return nil
+	})
+	s.auditLocal("file.download", fmt.Sprintf("%s -> browser download, %d of %d bytes", clean, cw.n, info.Size()), err)
+	if err != nil {
+		return &streamAbort{err: err}
 	}
 	return nil
 }
 
 // countingWriter reports bytes written and refuses further writes once the
-// transfer's context is cancelled.
+// transfer's context is cancelled. It holds the last byte of the declared
+// Content-Length back until finish has checked the transfer, so that a file
+// that changed ends in a failed download, never in a mixed copy.
 type countingWriter struct {
 	http.ResponseWriter
 	ctx      context.Context
-	n        int64
+	n        int64 // bytes taken, the held-back one included
+	want     int64 // the declared Content-Length, -1 when there is none
+	tail     []byte
 	status   int
 	err      error
 	progress func(int64)
@@ -618,15 +688,34 @@ type countingWriter struct {
 
 func (c *countingWriter) WriteHeader(code int) {
 	c.status = code
+	if code == http.StatusOK || code == http.StatusPartialContent {
+		if n, err := strconv.ParseInt(c.Header().Get("Content-Length"), 10, 64); err == nil {
+			c.want = n
+		}
+	}
 	c.ResponseWriter.WriteHeader(code)
 }
 
 func (c *countingWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
 	if c.ctx.Err() != nil {
 		c.err = cancelError(c.ctx)
 		return 0, c.err
 	}
-	n, err := c.ResponseWriter.Write(p)
+	if len(c.tail) > 0 {
+		return 0, http.ErrContentLength // more than was declared
+	}
+	out := p
+	if c.want > 0 && c.n+int64(len(p)) >= c.want {
+		out = p[:len(p)-1]
+	}
+	n, err := c.ResponseWriter.Write(out)
+	if err == nil && len(out) < len(p) {
+		c.tail = append(c.tail, p[len(p)-1])
+		n++
+	}
 	c.n += int64(n)
 	if c.progress != nil {
 		c.progress(c.n)
@@ -637,20 +726,60 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
+// finish completes the response: it checks that everything declared was
+// read, runs verify, and only then sends the held-back byte.
+func (c *countingWriter) finish(verify func() error) error {
+	err := c.err
+	if err == nil && c.want >= 0 && c.n != c.want {
+		// http.ServeContent drops the read error: the file shrank.
+		err = fmt.Errorf("short read: got %d of %d bytes", c.n, c.want)
+	}
+	if err == nil {
+		err = verify()
+	}
+	if err == nil && c.ctx.Err() == nil {
+		if len(c.tail) > 0 {
+			_, err = c.ResponseWriter.Write(c.tail)
+		}
+		if err == nil {
+			// Everything reached the client: a cancel from here on is too late.
+			if err = flushResponse(http.NewResponseController(c.ResponseWriter)); err == nil {
+				return nil
+			}
+		}
+	}
+	if c.ctx.Err() != nil {
+		return cancelError(c.ctx)
+	}
+	return err
+}
+
 func (c *countingWriter) Unwrap() http.ResponseWriter { return c.ResponseWriter }
 
-// audit records a web-UI action in the controller's tamper-evident audit log
-// with the same operator attribution the CLI uses.
+// audit records a web-UI action in the controller's audit log with the same
+// operator attribution the CLI uses. An entry that cannot be written does not
+// stop the action, but is reported (see auditEntry).
 func (s *Server) audit(action, target, details string) {
+	_ = s.auditEntry(action, target, details)
+}
+
+// auditEntry is audit for a caller that acts on an entry that could not be
+// written. The failure is also logged for the operator (standard error, or the
+// background console's log), who otherwise would not know the record has a gap.
+func (s *Server) auditEntry(action, target, details string) error {
 	if s.app == nil || s.app.AuditLog == nil {
-		return
+		return nil
 	}
-	_ = s.app.AuditLog.Append(logs.AuditEntry{
+	err := s.app.AuditLog.Append(logs.AuditEntry{
 		Action:   action,
 		Target:   target,
 		Operator: s.operatorName(),
 		Details:  details,
 	})
+	if err != nil {
+		log.Printf("web console: %q was not recorded in the audit log: %v", action, err)
+	}
+	return err
 }
 
 func (s *Server) operatorName() string {

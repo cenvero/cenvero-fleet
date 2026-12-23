@@ -50,8 +50,10 @@ type progressHub struct {
 	mu    sync.Mutex
 	items map[string]*liveTransfer
 	rev   uint64
-	// retention is how long finished records stay readable (tests shorten it).
+	// retention is how long finished records stay readable.
 	retention time.Duration
+	// after runs fn once d has passed (time.AfterFunc; tests use their own).
+	after func(d time.Duration, fn func())
 }
 
 type liveTransfer struct {
@@ -84,7 +86,10 @@ type progressSnapshot struct {
 }
 
 func newProgressHub() *progressHub {
-	return &progressHub{items: make(map[string]*liveTransfer), retention: hubRetention}
+	return &progressHub{
+		items: make(map[string]*liveTransfer), retention: hubRetention,
+		after: func(d time.Duration, fn func()) { time.AfterFunc(d, fn) },
+	}
 }
 
 // startMeta registers a new transfer with display metadata.
@@ -184,8 +189,12 @@ func (h *progressHub) finish(id string, err error) {
 		t.cancel = nil
 		if err != nil {
 			t.err = err.Error()
-		} else if t.upd.TotalBytes > 0 {
-			t.upd.BytesDone = t.upd.TotalBytes
+		} else {
+			// A cancel that came after the last byte changed nothing.
+			t.cancelled = false
+			if t.upd.TotalBytes > 0 {
+				t.upd.BytesDone = t.upd.TotalBytes
+			}
 		}
 		h.rev++
 		t.rev = h.rev
@@ -197,7 +206,7 @@ func (h *progressHub) finish(id string, err error) {
 	}
 	// Drop the record a little later so a slow poller can still read the
 	// terminal state.
-	time.AfterFunc(retention, func() {
+	h.after(retention, func() {
 		h.mu.Lock()
 		if cur, exists := h.items[id]; exists && cur == t {
 			delete(h.items, id)
@@ -302,6 +311,21 @@ func (s *Server) handleTransferCancel(w http.ResponseWriter, r *http.Request) {
 // server notice a vanished client.
 const sseHeartbeat = 15 * time.Second
 
+// sseWriteTimeout bounds one write to an event stream. A client that keeps the
+// connection open but stops reading would otherwise hold the handler (and the
+// connection) in a blocked write past every other limit. A var only so tests
+// can shorten it.
+var sseWriteTimeout = 30 * time.Second
+
+// boundSSEWrites returns a function to call before each write of an event
+// stream, which gives that write sseWriteTimeout. The deadline outlives the
+// response, so the connection is not used for another request.
+func boundSSEWrites(w http.ResponseWriter) (extend func()) {
+	w.Header().Set("Connection", "close")
+	rc := http.NewResponseController(w)
+	return func() { _ = rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout)) }
+}
+
 // handleTransferStream is a single multiplexed SSE feed of every transfer's
 // progress. Browsers cap concurrent HTTP/1.1 connections per host (typically
 // six), so one shared stream — instead of one EventSource per transfer — keeps
@@ -311,6 +335,7 @@ func (s *Server) handleTransferStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
+	extend := boundSSEWrites(w)
 
 	ctx, cancel := context.WithTimeout(r.Context(), maxSSELifetime)
 	defer cancel()
@@ -325,6 +350,7 @@ func (s *Server) handleTransferStream(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return false
 		}
+		extend()
 		if _, err := fmt.Fprintf(w, "data: %s\n\n", payload); err != nil {
 			return false
 		}
@@ -351,6 +377,7 @@ func (s *Server) handleTransferStream(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if time.Since(lastWrite) >= sseHeartbeat {
+				extend()
 				if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil || rc.Flush() != nil {
 					return
 				}

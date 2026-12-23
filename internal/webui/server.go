@@ -2248,7 +2248,7 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
+	extend := boundSSEWrites(w)
 
 	// Bound the stream's lifetime so it can't leak past the cap.
 	ctx, cancel := context.WithTimeout(r.Context(), maxSSELifetime)
@@ -2268,6 +2268,7 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 				// An id that never appears (or has expired) must not pin a
 				// connection for the whole SSE lifetime.
 				if seen || time.Since(opened) > progressUnknownGrace {
+					extend()
 					fmt.Fprint(w, "event: gone\ndata: {}\n\n")
 					flusher.Flush()
 					return
@@ -2276,6 +2277,7 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 			}
 			seen = true
 			payload, _ := json.Marshal(snap)
+			extend()
 			fmt.Fprintf(w, "data: %s\n\n", payload)
 			flusher.Flush()
 			if snap.Done {
