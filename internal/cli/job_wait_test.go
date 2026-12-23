@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cenvero/fleet/internal/core"
 )
@@ -26,9 +27,36 @@ func finishFakeJob(t *testing.T, dir string, fake *fakeExecRPC, id, code int) {
 	fake.mu.Unlock()
 }
 
+// fastJobPoll lets a test poll faster than the CLI allows.
+func fastJobPoll(t *testing.T) {
+	t.Helper()
+	orig := minJobPoll
+	minJobPoll = time.Millisecond
+	t.Cleanup(func() { minJobPoll = orig })
+}
+
+// FND-0600: --poll 0 (or -1s) read the log over and over without a pause.
+func TestJobPollHasAMinimum(t *testing.T) {
+	dir := newServerCommandTestConfig(t)
+	for _, args := range [][]string{
+		{"job", "logs", "1", "--follow", "--poll", "0"},
+		{"job", "logs", "1", "--follow", "--poll", "-1s"},
+		{"job", "logs", "1", "--follow", "--poll", "10ms"},
+		{"job", "wait", "1", "--poll", "0s"},
+	} {
+		if _, err := runFleetIn(t, dir, args...); err == nil || !strings.Contains(err.Error(), "use 500ms or more") {
+			t.Errorf("%v: err = %v, want the interval refused", args, err)
+		}
+	}
+	if _, err := runFleetIn(t, dir, "job", "wait", "1", "--poll", "5"); err == nil || !strings.Contains(err.Error(), `invalid argument "5" for "--poll"`) {
+		t.Errorf("a duration without a unit: %v", err)
+	}
+}
+
 // TestJobWaitExitsNonZeroWhenTheJobFailed is the regression for `fleet job
 // wait` exiting 0 whatever the job's exit code was.
 func TestJobWaitExitsNonZeroWhenTheJobFailed(t *testing.T) {
+	fastJobPoll(t)
 	dir, fake := setupExecFanout(t, map[string]fakeExecBehavior{"srv": {stdout: "fleet-job-pid:4242\n"}}, nil)
 	for i := 0; i < 2; i++ {
 		if r := runExecFleet(t, dir, "job", "run", "srv", "--", "false"); r.err != nil {

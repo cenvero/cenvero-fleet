@@ -5,14 +5,17 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cenvero/fleet/pkg/proto"
 )
@@ -189,8 +192,8 @@ func TestJournalQueryCommand(t *testing.T) {
 	}{
 		{journalQuery{unit: "nginx", since: "1h", tail: 50}, "journalctl -u 'nginx' --no-pager --since '1h' -n 50"},
 		{journalQuery{unit: "nginx"}, "journalctl -u 'nginx' --no-pager"},
-		{journalQuery{unit: "nginx", since: "1h", tail: 200, showCursor: true, pattern: `err\ or`},
-			`journalctl -u 'nginx' --no-pager --since '1h' -n 200 '--grep=err\ or' --case-sensitive=false --show-cursor`},
+		{journalQuery{unit: "nginx", since: "1h", tail: 200, showCursor: true},
+			"journalctl -u 'nginx' --no-pager --since '1h' -n 200 --show-cursor"},
 		// A cursor replaces --since (journalctl refuses both).
 		{journalQuery{unit: "nginx", since: "1h", cursor: "s=ab;i=1", tail: 1000, quiet: true, showCursor: true},
 			"journalctl -u 'nginx' --no-pager -q '--after-cursor=s=ab;i=1' -n 1000 --show-cursor"},
@@ -202,50 +205,36 @@ func TestJournalQueryCommand(t *testing.T) {
 	}
 }
 
-func TestJournalPattern(t *testing.T) {
-	cases := map[string]string{
-		"error":         "error",
-		"ERROR 500":     `error\ 500`,
-		"a.b*c":         `a\.b\*c`,
-		`it's $(id)`:    `it\'s\ \$\(id\)`,
-		"--output=json": `\-\-output\=json`,
-		"\\":            `\\`,
-		"":              "",
-		"naïve":         "", // non-ASCII: client-side only
-		"tab\there":     "", // control characters: client-side only
-	}
-	for in, want := range cases {
-		if got := journalPattern(in); got != want {
-			t.Errorf("journalPattern(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
-func TestJournalSupportsGrep(t *testing.T) {
-	for _, tc := range []struct {
-		out  string
-		code int
-		want bool
-	}{
-		{"systemd 245 (245.4-4ubuntu3)\n+PAM +PCRE2\n", 0, true},
-		{"systemd 237\n", 0, true},
-		{"systemd 236\n", 0, false},
-		{"systemd 249 (249.11)\n+PAM -PCRE2\n", 0, false},
-		{"garbage", 0, false},
-		{"", 127, false},
+// FND-0577: `--since 1h`, as documented, was passed on as it is, which
+// journalctl refuses.
+func TestJournalSince(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                 "",
+		"1h":               "-1h",
+		" 10m ":            "-10m",
+		"1h30m":            "-1h30m",
+		"1.5 hours":        "-1.5 hours",
+		"2 days 3 hours":   "-2 days 3 hours",
+		"-1h":              "-1h",
+		"1 hour ago":       "1 hour ago",
+		"2024-01-01":       "2024-01-01",
+		"2024-01-01 08:00": "2024-01-01 08:00",
+		"08:00":            "08:00",
+		"yesterday":        "yesterday",
+		"1 parsec":         "1 parsec", // journalctl's to refuse
 	} {
-		exec := func(string) (proto.ExecResult, error) {
-			return proto.ExecResult{Stdout: tc.out, ExitCode: tc.code}, nil
+		if got, err := journalSince(in); err != nil || got != want {
+			t.Errorf("journalSince(%q) = %q, %v; want %q", in, got, err, want)
 		}
-		if got := journalSupportsGrep(exec); got != tc.want {
-			t.Errorf("journalSupportsGrep(%q) = %v, want %v", tc.out, got, tc.want)
-		}
+	}
+	if _, err := journalSince("10"); err == nil || !strings.Contains(err.Error(), "no unit") {
+		t.Errorf("a number without a unit: %v", err)
 	}
 }
 
-// TestJournalCommandsAreInjectionSafe runs hostile --grep values through the
-// real shell: journalctl must receive each as one literal --grep argument and
-// nothing else may run.
+// TestJournalCommandsAreInjectionSafe runs commands made with hostile --grep
+// and --unit values through the real shell: the --grep text never leaves the
+// controller, the unit arrives as one word, and nothing else may run.
 func TestJournalCommandsAreInjectionSafe(t *testing.T) {
 	fj := newFakeJournal(t)
 	canary := filepath.Join(fj.dir, "pwned")
@@ -259,61 +248,122 @@ func TestJournalCommandsAreInjectionSafe(t *testing.T) {
 		"-n 1",
 	} {
 		var out bytes.Buffer
-		if err := pageJournalTo(&out, fj.exec, "web-01", "nginx.service", "1h", grep, 10); err != nil {
+		if err := pageJournalTo(&out, io.Discard, fj.exec, "web-01", "nginx.service", "-1h", grep, 10); err != nil {
 			t.Fatalf("grep %q: %v", grep, err)
 		}
+		_, _ = fj.exec(journalCommand(grep, "", 1)) // the fake knows no such unit
 		if _, err := os.Stat(canary); err == nil {
 			t.Fatalf("grep %q executed a command", grep)
 		}
 		calls := fj.invocations()
-		last := calls[len(calls)-1]
-		want := "<-u><nginx.service><--no-pager><--since><1h><-n><10><--grep=" + journalPattern(grep) + "><--case-sensitive=false>"
-		if last != want {
-			t.Fatalf("grep %q: journalctl argv\n got %s\nwant %s", grep, last, want)
+		want := []string{
+			"<-u><nginx.service><--no-pager><--since><-1h><-n><1000>",
+			"<-u><" + grep + "><--no-pager><-n><1>",
+		}
+		if got := calls[len(calls)-2:]; strings.Join(got, "\n") != strings.Join(want, "\n") {
+			t.Fatalf("%q: journalctl argv\n got %s\nwant %s", grep, got, want)
 		}
 	}
 }
 
-func TestPageJournalServerSideGrep(t *testing.T) {
-	fj := newFakeJournal(t)
-	fj.add("GET / 200", "upstream ERROR timeout", "GET /x 200", "error: disk")
-	var out bytes.Buffer
-	if err := pageJournalTo(&out, fj.exec, "web-01", "nginx.service", "", "error", 200); err != nil {
-		t.Fatal(err)
-	}
-	if got := msgs(out.String()); strings.Join(got, "|") != "upstream ERROR timeout|error: disk" {
-		t.Fatalf("output %q", got)
-	}
-	calls := fj.invocations()
-	if len(calls) != 2 || calls[0] != "<--version>" || !strings.Contains(calls[1], "<--grep=error>") {
-		t.Fatalf("invocations %v", calls)
+// FND-0579: --grep matched only the message on systemd >= 237 and the whole
+// line elsewhere. It is the same everywhere now: the whole line.
+func TestPageJournalGrepIsTheSameOnEveryServer(t *testing.T) {
+	for _, env := range [][]string{{"FAKE_JOURNAL_VERSION=245"}, {"FAKE_JOURNAL_VERSION=229", "FAKE_NO_PCRE=1"}} {
+		fj := newFakeJournal(t)
+		fj.setenv(env...)
+		fj.add("GET / 200", "upstream ERROR timeout", "GET /x 200", "error: disk")
+		for grep, want := range map[string]string{
+			"error":      "upstream ERROR timeout|error: disk",
+			"APP[42]":    "GET / 200|upstream ERROR timeout|GET /x 200|error: disk", // the prefix
+			"host app":   "GET / 200|upstream ERROR timeout|GET /x 200|error: disk",
+			"no such":    "",
+			"[42]: get ": "GET / 200|GET /x 200",
+		} {
+			var out, notes bytes.Buffer
+			if err := pageJournalTo(&out, &notes, fj.exec, "web-01", "nginx.service", "", grep, 200); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(msgs(out.String()), "|"); got != want || notes.Len() != 0 {
+				t.Errorf("%v: --grep %q = %q (notes %q), want %q", env, grep, got, notes.String(), want)
+			}
+		}
+		for _, call := range fj.invocations() {
+			if strings.Contains(call, "--grep") {
+				t.Fatalf("the filter was sent to journalctl: %s", call)
+			}
+		}
 	}
 }
 
-func TestPageJournalGrepFallbacks(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		env  []string
-	}{
-		{"old systemd", []string{"FAKE_JOURNAL_VERSION=229"}},
-		{"no PCRE2 at runtime", []string{"FAKE_NO_PCRE=1"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			fj := newFakeJournal(t)
-			fj.setenv(tc.env...)
-			fj.add("GET / 200", "upstream ERROR timeout", "GET /x 200")
-			var out bytes.Buffer
-			if err := pageJournalTo(&out, fj.exec, "web-01", "nginx.service", "", "error", 200); err != nil {
-				t.Fatal(err)
-			}
-			if got := msgs(out.String()); strings.Join(got, "|") != "upstream ERROR timeout" {
-				t.Fatalf("output %q", got)
-			}
-			calls := fj.invocations()
-			if last := calls[len(calls)-1]; strings.Contains(last, "--grep") {
-				t.Fatalf("fallback must filter client-side, last call %s", last)
-			}
-		})
+// -n counts matching lines, so a rare match further back than -n entries is
+// found, up to a limit that is not passed silently.
+func TestPageJournalGrepReadsFurtherBack(t *testing.T) {
+	first, most := journalGrepWindow, journalGrepMaxWindow
+	journalGrepWindow, journalGrepMaxWindow = 10, 200
+	defer func() { journalGrepWindow, journalGrepMaxWindow = first, most }()
+
+	fj := newFakeJournal(t)
+	fj.add("needle 1")
+	fj.addN("m", 1, 40)
+	fj.add("needle 2", "needle 3")
+	run := func(n int) (string, string) {
+		t.Helper()
+		var out, notes bytes.Buffer
+		if err := pageJournalTo(&out, &notes, fj.exec, "web-01", "nginx.service", "", "needle", n); err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(msgs(out.String()), "|"), notes.String()
+	}
+	if got, notes := run(2); got != "needle 2|needle 3" || notes != "" || len(fj.invocations()) != 1 {
+		t.Fatalf("got %q, notes %q, calls %v", got, notes, fj.invocations())
+	}
+	if got, notes := run(3); got != "needle 1|needle 2|needle 3" || notes != "" {
+		t.Fatalf("got %q, notes %q", got, notes)
+	}
+	if got, _ := run(1); got != "needle 3" {
+		t.Fatalf("-n 1 = %q", got)
+	}
+	fj.addN("m", 41, 300)
+	if got, notes := run(3); got != "" || !strings.Contains(notes, "newest 200 entries") {
+		t.Fatalf("past the limit: got %q, notes %q", got, notes)
+	}
+	if got, notes := run(400); got != "needle 1|needle 2|needle 3" || notes != "" {
+		t.Fatalf("-n above the limit: got %q, notes %q", got, notes)
+	}
+}
+
+// FND-0578: Ctrl-C was noticed only between remote calls.
+func TestJournalFollowStopsDuringARemoteCall(t *testing.T) {
+	dir, fake := setupExecFanout(t, map[string]fakeExecBehavior{"srv": {delay: time.Hour}}, nil)
+	wantStopsDuringCall(t, dir, fake, "journal", "srv", "--unit", "nginx", "--follow")
+}
+
+// wantStopsDuringCall runs a command, cancels it (as Ctrl-C does) while its
+// first remote call hangs, and wants it to end without an error.
+func wantStopsDuringCall(t *testing.T, dir string, fake *fakeExecRPC, args ...string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	root := NewRootCommand()
+	root.SetOut(io.Discard)
+	root.SetErr(io.Discard)
+	root.SetArgs(append([]string{"--config-dir", dir}, args...))
+	done := make(chan error, 1)
+	go func() { done <- root.ExecuteContext(ctx) }()
+	for deadline := time.Now().Add(30 * time.Second); fake.calls.Load() == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no remote call was made")
+		}
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("err = %v, want a clean end", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("still waiting for the remote call")
 	}
 }
 
@@ -367,7 +417,7 @@ func TestJournalFollowUsesCursorAndLosesNothing(t *testing.T) {
 	}
 }
 
-func TestJournalFollowServerGrep(t *testing.T) {
+func TestJournalFollowGrep(t *testing.T) {
 	fj := newFakeJournal(t)
 	fj.add("ok 1", "ERROR 1", "ok 2")
 	var out bytes.Buffer
@@ -387,7 +437,7 @@ func TestJournalFollowServerGrep(t *testing.T) {
 		t.Fatalf("output %q", got)
 	}
 	calls := fj.invocations()
-	if last := calls[len(calls)-1]; last != "<-u><nginx.service><--no-pager><-q><--after-cursor=s=7><-n><1000><--grep=error><--case-sensitive=false><--show-cursor>" {
+	if last := calls[len(calls)-1]; last != "<-u><nginx.service><--no-pager><-q><--after-cursor=s=7><-n><1000><--show-cursor>" {
 		t.Fatalf("last poll argv %s", last)
 	}
 }

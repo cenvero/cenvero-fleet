@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -32,9 +33,9 @@ import (
 // primitive on App, so --follow polls the journal on a short interval. Each poll
 // asks journalctl only for the entries after the cursor it printed last time
 // (--show-cursor / --after-cursor), so nothing is lost or repeated however fast
-// the unit logs. When the remote journalctl supports it (systemd >= 237), the
-// --grep filter runs server-side (journalctl --grep, matched against the
-// message); the substring filter is still applied to every printed line.
+// the unit logs. --grep is applied here, to the whole printed line, so it finds
+// the same lines on every server; journalctl's own --grep (systemd >= 237)
+// matches only the message, not the time, host or program[pid] before it.
 //
 // newJournalCommand is exported so root.go can register it with
 // root.AddCommand(newJournalCommand(&configDir)).
@@ -52,7 +53,15 @@ func newJournalCommand(configDir *string) *cobra.Command {
 
   fleet journal web-01 --unit nginx
   fleet journal web-01 --unit nginx --since 1h -n 200
-  fleet journal web-01 --unit nginx --follow --grep error`,
+  fleet journal web-01 --unit nginx --follow --grep error
+
+--since takes how far back to start (30m, 1h, 2d, 1h30m) or anything
+journalctl accepts: '2026-01-31 08:00', yesterday, '2 hours ago'.
+
+--grep keeps the lines that contain the text anywhere: in the time, host,
+program[pid] or message. It looks through the unit's newest entries, as many
+as it needs to find -n lines, up to 20000 (or -n, when that is more), and says
+so when it stopped there.`,
 		Args:         cobra.ExactArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -64,6 +73,10 @@ func newJournalCommand(configDir *string) *cobra.Command {
 				return err
 			}
 			if err := validJournalSince(since); err != nil {
+				return err
+			}
+			var err error
+			if since, err = journalSince(since); err != nil {
 				return err
 			}
 			if lines <= 0 {
@@ -78,15 +91,18 @@ func newJournalCommand(configDir *string) *cobra.Command {
 			if follow {
 				ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 				defer stop()
+				// The first Ctrl-C ends the follow; a second one ends the
+				// process, whatever it is waiting for.
+				context.AfterFunc(ctx, stop)
 				return followJournal(ctx, cmd, app, server, unit, since, grep, lines)
 			}
 			return pageJournal(cmd, app, server, unit, since, grep, lines)
 		},
 	}
 	cmd.Flags().StringVar(&unit, "unit", "", "systemd unit name (required)")
-	cmd.Flags().StringVar(&since, "since", "", "journalctl --since window, e.g. '1h' or '2024-01-01'")
-	cmd.Flags().StringVar(&grep, "grep", "", "only show lines matching this substring (case-insensitive)")
-	cmd.Flags().IntVarP(&lines, "lines", "n", 200, "maximum number of lines to return")
+	cmd.Flags().StringVar(&since, "since", "", "start this far back (30m, 1h, 2d) or at a time ('2026-01-31 08:00', yesterday)")
+	cmd.Flags().StringVar(&grep, "grep", "", "only show lines containing this text, anywhere in the line (case-insensitive)")
+	cmd.Flags().IntVarP(&lines, "lines", "n", 200, "number of newest lines to show (with --grep: of matching lines)")
 	cmd.Flags().BoolVar(&follow, "follow", false, "stream new journal lines until Ctrl-C")
 	return cmd
 }
@@ -105,9 +121,7 @@ type journalQuery struct {
 	unit  string
 	since string // ignored when cursor is set (journalctl rejects both)
 	// cursor resumes after a cursor printed by --show-cursor.
-	cursor string
-	// pattern is a journalctl --grep regular expression (see journalPattern).
-	pattern    string
+	cursor     string
 	tail       int // -n; 0 = no limit
 	quiet      bool
 	showCursor bool
@@ -125,9 +139,6 @@ func (q journalQuery) command() string {
 	}
 	if q.tail > 0 {
 		parts = append(parts, "-n", strconv.Itoa(q.tail))
-	}
-	if q.pattern != "" {
-		parts = append(parts, shellQuote("--grep="+q.pattern), "--case-sensitive=false")
 	}
 	if q.showCursor {
 		parts = append(parts, "--show-cursor")
@@ -209,60 +220,71 @@ func matchGrep(line, grep string) bool {
 	return strings.Contains(strings.ToLower(line), strings.ToLower(grep))
 }
 
-// journalPattern turns the --grep substring into a journalctl --grep regular
-// expression matching it literally: lowercased (journalctl is case-insensitive
-// for an all-lowercase pattern; --case-sensitive=false is passed as well) with
-// every ASCII non-alphanumeric escaped, which PCRE2 always reads as a literal.
-// It returns "" (filter client-side only) for patterns this cannot express
-// faithfully: non-ASCII (PCRE2 case folding differs from strings.ToLower),
-// control characters, or very long ones.
-func journalPattern(grep string) string {
-	if grep == "" || len(grep) > 256 {
-		return ""
+// How many entries --grep looks through: the first window, and the limit the
+// window grows to while too few lines match.
+var (
+	journalGrepWindow    = 1000
+	journalGrepMaxWindow = 20000
+)
+
+// journalTail is the newest part of a unit's journal.
+type journalTail struct {
+	lines  []string // the last q.tail lines, or matching lines
+	last   string   // the newest line read, matching or not
+	cursor string
+	// searched is how many entries were looked through when that limit was
+	// reached before enough lines matched; 0 when nothing was left out.
+	searched int
+}
+
+// readJournalTail reads the last q.tail lines, or with grep the last q.tail
+// lines that match, reading further back until it has them.
+func readJournalTail(exec journalExec, server string, q journalQuery, grep string) (journalTail, error) {
+	want, before := q.tail, -1
+	if grep != "" {
+		q.tail = max(want, journalGrepWindow)
 	}
-	var b strings.Builder
-	for i := 0; i < len(grep); i++ {
-		c := grep[i]
-		switch {
-		case c < 0x20 || c > 0x7e:
-			return ""
-		case c >= 'A' && c <= 'Z':
-			b.WriteByte(c + ('a' - 'A'))
-		case (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'):
-			b.WriteByte(c)
-		default:
-			b.WriteByte('\\')
-			b.WriteByte(c)
+	for {
+		lines, cursor, err := runJournal(exec, server, q)
+		if err != nil {
+			return journalTail{}, err
 		}
+		t := journalTail{lines: lines, cursor: cursor}
+		if len(lines) > 0 {
+			t.last = lines[len(lines)-1]
+		}
+		if grep == "" {
+			return t, nil
+		}
+		t.lines = nil
+		for _, line := range lines {
+			if matchGrep(line, grep) {
+				t.lines = append(t.lines, line)
+			}
+		}
+		if len(t.lines) >= want {
+			t.lines = t.lines[len(t.lines)-want:]
+			return t, nil
+		}
+		// Fewer lines than entries asked for, or no more than last time: that
+		// was the whole journal.
+		if len(lines) < q.tail || len(lines) == before {
+			return t, nil
+		}
+		if q.tail >= journalGrepMaxWindow {
+			t.searched = q.tail
+			return t, nil
+		}
+		before = len(lines)
+		q.tail = min(q.tail*5, journalGrepMaxWindow)
 	}
-	return b.String()
 }
 
-// journalSupportsGrep reports whether the server's journalctl has --grep:
-// systemd 237 or newer, built with PCRE2.
-func journalSupportsGrep(exec journalExec) bool {
-	res, err := exec("journalctl --version")
-	if err != nil || res.ExitCode != 0 {
-		return false
+// note tells the operator that older entries were not searched.
+func (t journalTail) note(w io.Writer) {
+	if t.searched > 0 {
+		fmt.Fprintf(w, "(--grep looked through the newest %d entries; raise -n to look further back)\n", t.searched)
 	}
-	if strings.Contains(res.Stdout, "-PCRE2") {
-		return false
-	}
-	fields := strings.Fields(res.Stdout)
-	if len(fields) < 2 || fields[0] != "systemd" {
-		return false
-	}
-	version, err := strconv.Atoi(fields[1])
-	return err == nil && version >= 237
-}
-
-// serverJournalPattern is the pattern to push to journalctl for grep, or "".
-func serverJournalPattern(exec journalExec, grep string) string {
-	pattern := journalPattern(grep)
-	if pattern == "" || !journalSupportsGrep(exec) {
-		return ""
-	}
-	return pattern
 }
 
 func printJournalLines(out io.Writer, lines []string, grep string) {
@@ -273,40 +295,48 @@ func printJournalLines(out io.Writer, lines []string, grep string) {
 	}
 }
 
-func pageJournal(cmd *cobra.Command, app *core.App, server, unit, since, grep string, lines int) error {
-	exec := func(command string) (proto.ExecResult, error) { return app.ExecCommand(server, command) }
-	return pageJournalTo(cmd.OutOrStdout(), exec, server, unit, since, grep, lines)
+// journalExecOn runs commands on server until ctx is cancelled.
+func journalExecOn(ctx context.Context, app *core.App, server string) journalExec {
+	return func(command string) (proto.ExecResult, error) {
+		return app.ExecCommandContext(ctx, server, command)
+	}
 }
 
-func pageJournalTo(w io.Writer, exec journalExec, server, unit, since, grep string, lines int) error {
-	q := journalQuery{unit: unit, since: since, tail: lines, pattern: serverJournalPattern(exec, grep)}
-	out, _, err := runJournal(exec, server, q)
-	if err != nil && q.pattern != "" && errors.As(err, new(journalExitError)) {
-		// --grep advertised but unusable (e.g. PCRE2 missing at runtime).
-		q.pattern = ""
-		out, _, err = runJournal(exec, server, q)
-	}
+func pageJournal(cmd *cobra.Command, app *core.App, server, unit, since, grep string, lines int) error {
+	return pageJournalTo(cmd.OutOrStdout(), cmd.ErrOrStderr(), journalExecOn(cmd.Context(), app, server), server, unit, since, grep, lines)
+}
+
+func pageJournalTo(w, notes io.Writer, exec journalExec, server, unit, since, grep string, lines int) error {
+	tail, err := readJournalTail(exec, server, journalQuery{unit: unit, since: since, tail: lines}, grep)
 	if err != nil {
 		return err
 	}
-	printJournalLines(w, out, grep)
+	printJournalLines(w, tail.lines, grep)
+	tail.note(notes)
 	return nil
 }
 
 // followJournal prints the recent journal window and then every new entry
-// until ctx is cancelled.
+// until ctx is cancelled, which also ends a remote call it is waiting for.
 func followJournal(ctx context.Context, cmd *cobra.Command, app *core.App, server, unit, since, grep string, lines int) error {
-	exec := func(command string) (proto.ExecResult, error) { return app.ExecCommand(server, command) }
-	f := newJournalFollower(exec, cmd.OutOrStdout(), server, unit, since, grep, lines)
+	f := newJournalFollower(journalExecOn(ctx, app, server), cmd.OutOrStdout(), server, unit, since, grep, lines)
+	f.notes = cmd.ErrOrStderr()
+	err := f.follow(ctx)
+	if ctx.Err() != nil {
+		return nil // Ctrl-C: the error is the call it cut short
+	}
+	return err
+}
+
+func (f *journalFollower) follow(ctx context.Context) error {
 	if err := f.start(); err != nil {
 		return err
 	}
-	interval := core.DefaultLogFollowInterval
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-time.After(interval):
+		case <-time.After(core.DefaultLogFollowInterval):
 		}
 		for {
 			more, err := f.poll()
@@ -328,7 +358,7 @@ var journalFollowPage = 1000
 //
 // With a cursor, each poll runs
 //
-//	journalctl -u UNIT --no-pager -q '--after-cursor=C' -n PAGE [--grep] --show-cursor
+//	journalctl -u UNIT --no-pager -q '--after-cursor=C' -n PAGE --show-cursor
 //
 // and prints exactly the entries after the last one printed. Without one (the
 // journal was empty, the cursor was rejected, or journalctl lacks
@@ -337,13 +367,13 @@ var journalFollowPage = 1000
 type journalFollower struct {
 	exec   journalExec
 	out    io.Writer
+	notes  io.Writer // for notes about the search, nil for none
 	server string
 	unit   string
 	since  string
 	grep   string
 	lines  int
 
-	pattern  string // server-side --grep pattern, "" for none
 	cursors  bool   // journalctl accepts --show-cursor
 	cursor   string // resume point, "" for none
 	lastSeen string // last output line, for the fallback de-duplication
@@ -353,36 +383,29 @@ func newJournalFollower(exec journalExec, out io.Writer, server, unit, since, gr
 	return &journalFollower{exec: exec, out: out, server: server, unit: unit, since: since, grep: grep, lines: lines, cursors: true}
 }
 
-// start prints the initial window: the page-mode command plus --show-cursor
-// (and --grep when available). If journalctl rejects those options it retries
-// without them, ending with exactly the original command.
+// start prints the initial window: the page-mode command plus --show-cursor.
+// If journalctl rejects that option it retries without it.
 func (f *journalFollower) start() error {
-	f.pattern = serverJournalPattern(f.exec, f.grep)
-	for {
-		lines, cursor, err := runJournal(f.exec, f.server, f.tailQuery())
-		if err == nil {
-			f.print(lines)
-			f.cursor = cursor
-			return nil
-		}
-		if !errors.As(err, new(journalExitError)) {
-			return err
-		}
-		switch {
-		case f.pattern != "":
-			f.pattern = ""
-		case f.cursors:
-			f.cursors = false
-		default:
-			return err
-		}
+	tail, err := readJournalTail(f.exec, f.server, f.tailQuery(), f.grep)
+	if err != nil && f.cursors && errors.As(err, new(journalExitError)) {
+		f.cursors = false
+		tail, err = readJournalTail(f.exec, f.server, f.tailQuery(), f.grep)
 	}
+	if err != nil {
+		return err
+	}
+	f.printed(tail.lines)
+	f.lastSeen, f.cursor = tail.last, tail.cursor
+	if f.notes != nil {
+		tail.note(f.notes)
+	}
+	return nil
 }
 
 // poll prints what is new. more reports a full page: poll again right away.
 func (f *journalFollower) poll() (bool, error) {
 	if f.cursor != "" {
-		q := journalQuery{unit: f.unit, cursor: f.cursor, tail: journalFollowPage, pattern: f.pattern, quiet: true, showCursor: true}
+		q := journalQuery{unit: f.unit, cursor: f.cursor, tail: journalFollowPage, quiet: true, showCursor: true}
 		lines, cursor, err := runJournal(f.exec, f.server, q)
 		if err != nil && !errors.As(err, new(journalExitError)) {
 			return false, err
@@ -410,7 +433,7 @@ func (f *journalFollower) poll() (bool, error) {
 }
 
 func (f *journalFollower) tailQuery() journalQuery {
-	return journalQuery{unit: f.unit, since: f.since, tail: f.lines, pattern: f.pattern, showCursor: f.cursors}
+	return journalQuery{unit: f.unit, since: f.since, tail: f.lines, showCursor: f.cursors}
 }
 
 func (f *journalFollower) print(lines []string) {
@@ -459,4 +482,42 @@ func validJournalSince(since string) error {
 		}
 	}
 	return nil
+}
+
+// journalSinceUnits are the units journalctl takes in a relative time.
+var journalSinceUnits = map[string]bool{
+	"s": true, "sec": true, "second": true, "seconds": true,
+	"m": true, "min": true, "minute": true, "minutes": true,
+	"h": true, "hr": true, "hour": true, "hours": true,
+	"d": true, "day": true, "days": true, "w": true, "week": true, "weeks": true,
+	"M": true, "month": true, "months": true, "y": true, "year": true, "years": true,
+}
+
+var journalSincePart = regexp.MustCompile(`^([0-9]+(?:\.[0-9]+)?) *([A-Za-z]*) *`)
+
+// journalSince turns a bare duration such as 1h or "1h 30m" into the form
+// journalctl reads as "this long ago" (-1h); without the sign it refuses it.
+// Every other value is passed on as it is. A bare number has no unit, which
+// journalctl would report only as an unreadable timestamp.
+func journalSince(since string) (string, error) {
+	since = strings.TrimSpace(since)
+	for rest, units := since, 0; ; units++ {
+		if rest == "" {
+			if units == 0 {
+				return since, nil
+			}
+			return "-" + since, nil
+		}
+		m := journalSincePart.FindStringSubmatch(rest)
+		if m == nil {
+			return since, nil
+		}
+		if m[2] == "" && m[0] == since {
+			return "", fmt.Errorf("--since %q has no unit: write for example %sm or %sh", since, m[1], m[1])
+		}
+		if !journalSinceUnits[m[2]] {
+			return since, nil
+		}
+		rest = rest[len(m[0]):]
+	}
 }

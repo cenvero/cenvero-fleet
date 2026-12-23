@@ -71,7 +71,8 @@ func newConsoleCommand(configDir *string) *cobra.Command {
 			"itself after an hour without use and after 8 hours at most (30 minutes and 1\n" +
 			"hour with Control or Terminal on, which it keeps only if you say so). Reach it\n" +
 			"with `fleet console open`, `fleet console status` and `fleet console stop`, or\n" +
-			"by running `fleet console` again.\n\n" +
+			"by running `fleet console` again. Moving it to the background ends the commands\n" +
+			"and shells still running in it; it says so and asks first.\n\n" +
 			"The browser is opened with a one-time code, never the session token, so the\n" +
 			"token does not show up in the process list. `fleet file ui` starts the same\n" +
 			"console on the file manager. `fleet start` is unrelated: it runs the\n" +
@@ -157,8 +158,8 @@ func runConsole(cmd *cobra.Command, configDir string, o consoleOptions) error {
 		fmt.Fprintf(out, "The console runs in the background at %s (pid %d).\n", st.Address, st.PID)
 		describeBackgroundConsole(out, st)
 		if decideOpenBrowser(cmd, o.open) {
-			if err := openBackgroundConsole(cmd, configDir, st, o.view, false); err != nil {
-				fmt.Fprintf(cmd.ErrOrStderr(), "could not open a browser: %v\n", err)
+			if err := openOrShowConsoleLink(cmd, configDir, st, o.view); err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "could not open the console: %v\n", err)
 			}
 		}
 		return nil
@@ -282,11 +283,13 @@ func runForegroundConsole(cmd *cobra.Command, configDir string, o consoleOptions
 		return err
 	}
 	base := webui.BaseURL(listener)
+	var lastLaunch time.Time // when the browser last got a one-time link
 	openTab := func() error {
 		code, err := srv.NewLaunchCode()
 		if err != nil {
 			return err
 		}
+		lastLaunch = time.Now()
 		return openBrowser(webui.LaunchURL(base, code, o.view))
 	}
 
@@ -356,8 +359,7 @@ func runForegroundConsole(cmd *cobra.Command, configDir string, o consoleOptions
 		case err := <-served:
 			return err
 		case <-reset:
-			status = "⚠  A link to this console was used twice — if not by you, then by another account on this computer\n" +
-				"   that saw it — so the console replaced its access token. Choose 1 to open it again."
+			status = consoleTokenReplaced
 			continue
 		case l, ok := <-lines:
 			if !ok {
@@ -378,14 +380,29 @@ func runForegroundConsole(cmd *cobra.Command, configDir string, o consoleOptions
 			}
 			keep := false
 			if o.control || o.terminal {
+				if warning := activeWarning(consoleActive(base, srv.Token(), o.control, o.terminal)); warning != "" {
+					fmt.Fprint(out, "\n"+warning+" Move it anyway? [y/N]: ")
+					if !answeredYes(ctx, lines) {
+						if ctx.Err() != nil {
+							return finish()
+						}
+						status = "The console still runs here; nothing was stopped."
+						continue
+					}
+				}
 				fmt.Fprint(out, "\nKeep the Control and Terminal views on in the background? Whoever has the link\n"+
 					"could then run fleet commands and open shells until it stops (within an hour). [y/N]: ")
-				select {
-				case l, ok := <-lines:
-					keep = ok && isYes(l)
-				case <-ctx.Done():
-					return finish()
-				}
+				keep = answeredYes(ctx, lines)
+			}
+			if time.Since(lastLaunch) < launchSettle {
+				fmt.Fprintln(out, "\nWaiting a few seconds for the browser to use its link…")
+			}
+			switch settleLaunch(ctx, reset, lastLaunch) {
+			case launchStopped:
+				return finish()
+			case launchReplaced:
+				status = consoleTokenReplaced
+				continue
 			}
 			args := consoleServeArgs(listener.Addr().String(), o.control && keep, o.terminal && keep)
 			// Hand the listening socket itself to the background console,
@@ -394,10 +411,11 @@ func runForegroundConsole(cmd *cobra.Command, configDir string, o consoleOptions
 			// collect the token from the tabs reconnecting to it. Both serve
 			// the socket for a moment; then this one stops.
 			if sock, ferr := listenerFile(listener); ferr == nil {
+				token := srv.Token()
 				st, err := core.StartConsole(core.ConsoleStartOptions{
 					ConfigDir:     configDir,
 					Args:          append(args, "--listen-fd", "3"),
-					HandoverToken: srv.Token(),
+					HandoverToken: token,
 					ExtraFiles:    []*os.File{sock},
 				})
 				_ = sock.Close()
@@ -408,7 +426,19 @@ func runForegroundConsole(cmd *cobra.Command, configDir string, o consoleOptions
 				if err := finish(); err != nil {
 					return err
 				}
+				if srv.Token() != token {
+					// The token was handed over and then replaced because a
+					// link was used twice: the background console must not go
+					// on accepting it.
+					if _, err := stopBackgroundConsole(configDir); err != nil {
+						return fmt.Errorf("a link to this console was used twice while it moved, and the background console could not be stopped; run `fleet console stop`: %w", err)
+					}
+					return errors.New("a link to this console was used twice while it moved to the background, possibly by another account on this computer, so it was stopped; run `fleet console` to start a new one")
+				}
 				fmt.Fprintf(out, "\nThe console now runs in the background at %s (pid %d); tabs you opened keep working.\n", st.Address, st.PID)
+				if o.control || o.terminal {
+					fmt.Fprintln(out, consoleWorkEnded)
+				}
 				describeBackgroundConsole(out, st)
 				return nil
 			}
@@ -423,8 +453,11 @@ func runForegroundConsole(cmd *cobra.Command, configDir string, o consoleOptions
 				return fmt.Errorf("the console stopped, but could not keep running in the background: %w", err)
 			}
 			fmt.Fprintf(out, "\nThe console now runs in the background at %s (pid %d).\n", st.Address, st.PID)
+			if o.control || o.terminal {
+				fmt.Fprintln(out, consoleWorkEnded)
+			}
 			describeBackgroundConsole(out, st)
-			if err := openBackgroundConsole(cmd, configDir, st, o.view, false); err != nil {
+			if err := openBackgroundConsole(configDir, st, o.view); err != nil {
 				fmt.Fprintf(out, "Tabs you opened before need a new link: %v\n", err)
 			} else {
 				fmt.Fprintln(out, "Opened it in a new tab; tabs you opened before need this new one.")
@@ -449,7 +482,136 @@ func consoleLink(srv *webui.Server, l net.Listener, view string) string {
 	return link
 }
 
+// consoleTokenReplaced is the panel's message when a launch link was used twice.
+const consoleTokenReplaced = "⚠  A link to this console was used twice — if not by you, then by another account on this computer\n" +
+	"   that saw it — so the console replaced its access token. Choose 1 to open it again."
+
+const consoleWorkEnded = "Commands and shells started in this console before the move have ended."
+
+// launchSettle is how long after opening a browser the console stays where it
+// is. The background console does not know the codes this one issued, so a
+// link used a second time after the move would no longer be noticed; the
+// browser's own request comes within seconds of being started.
+const launchSettle = 10 * time.Second
+
+type launchSettled int
+
+const (
+	launchFine     launchSettled = iota // nothing suspicious
+	launchReplaced                      // a link was used twice: the token was replaced
+	launchStopped                       // ctx ended
+)
+
+// settleLaunch waits until launchSettle after the last launch, watching for a
+// link that is used twice.
+func settleLaunch(ctx context.Context, reset <-chan struct{}, last time.Time) launchSettled {
+	select {
+	case <-ctx.Done():
+		return launchStopped
+	case <-reset:
+		return launchReplaced
+	default:
+	}
+	wait := launchSettle - time.Since(last)
+	if last.IsZero() || wait <= 0 {
+		return launchFine
+	}
+	select {
+	case <-ctx.Done():
+		return launchStopped
+	case <-reset:
+		return launchReplaced
+	case <-time.After(wait):
+		return launchFine
+	}
+}
+
+// answeredYes reads one answer. The end of the input, and ctx ending, are no.
+func answeredYes(ctx context.Context, lines <-chan string) bool {
+	select {
+	case l, ok := <-lines:
+		return ok && isYes(l)
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// consoleActive counts the Control commands and Terminal shells running in
+// the console at base, by asking it as the page does.
+func consoleActive(base, token string, control, terminal bool) (runs, shells int, err error) {
+	count := func(path, list string) (int, error) {
+		req, err := http.NewRequest(http.MethodGet, strings.TrimSuffix(base, "/")+path, nil)
+		if err != nil {
+			return 0, err
+		}
+		req.Header.Set("X-Fleet-Token", token)
+		client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}}
+		res, err := client.Do(req)
+		if err != nil {
+			return 0, err
+		}
+		defer res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			return 0, fmt.Errorf("%s: %s", path, res.Status)
+		}
+		var body map[string]json.RawMessage
+		if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
+			return 0, err
+		}
+		var items []struct {
+			State      string `json:"state"`
+			Background bool   `json:"background"` // feeds a page; nobody waits for it
+		}
+		if err := json.Unmarshal(body[list], &items); err != nil {
+			return 0, err
+		}
+		n := 0
+		for _, item := range items {
+			if item.State == "running" && !item.Background {
+				n++
+			}
+		}
+		return n, nil
+	}
+	if control {
+		if runs, err = count("/api/runs", "runs"); err != nil {
+			return 0, 0, err
+		}
+	}
+	if terminal {
+		if shells, err = count("/api/term", "sessions"); err != nil {
+			return 0, 0, err
+		}
+	}
+	return runs, shells, nil
+}
+
+// activeWarning says what moving a console to the background ends: its
+// commands and shells are children of the process that stops. "" when nothing
+// runs.
+func activeWarning(runs, shells int, err error) string {
+	if err != nil {
+		return "Moving it ends every command and shell still running in this console, partway through if\n" +
+			"need be (it could not be checked whether there are any)."
+	}
+	var parts []string
+	if runs > 0 {
+		parts = append(parts, plural(runs, "running command"))
+	}
+	if shells > 0 {
+		parts = append(parts, plural(shells, "open shell"))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "Moving it ends what this console is running, partway through if need be: " + strings.Join(parts, " and ") + "."
+}
+
 func openedStatus(err error) string {
+	var unopened *unopenedLinkError
+	if errors.As(err, &unopened) {
+		return "C" + strings.TrimPrefix(unopened.Error(), "c")
+	}
 	if err != nil {
 		return fmt.Sprintf("Could not open a browser (%v). Choose 2 to see the link to open yourself.", err)
 	}
@@ -555,7 +717,7 @@ func attachConsole(cmd *cobra.Command, configDir string, st core.ConsoleState, o
 			fmt.Fprintln(out, n)
 		}
 		if strings.EqualFold(o.open, "yes") {
-			return openBackgroundConsole(cmd, configDir, st, o.view, false)
+			return openOrShowConsoleLink(cmd, configDir, st, o.view)
 		}
 		fmt.Fprintln(out, "Open it with `fleet console open`, stop it with `fleet console stop`.")
 		return nil
@@ -574,7 +736,7 @@ func attachConsole(cmd *cobra.Command, configDir string, st core.ConsoleState, o
 		}
 		switch strings.ToLower(strings.TrimSpace(l)) {
 		case "1", "o", "open":
-			status = openedStatus(openBackgroundConsole(cmd, configDir, st, o.view, false))
+			status = openedStatus(openBackgroundConsole(configDir, st, o.view))
 		case "2", "l", "link":
 			if link, err := backgroundConsoleLink(configDir, st, o.view); err != nil {
 				status = fmt.Sprintf("Could not get a link: %v", err)
@@ -614,27 +776,43 @@ func backgroundConsoleLink(configDir string, st core.ConsoleState, view string) 
 	return webui.LaunchURL(st.Address, code, view), nil
 }
 
+// unopenedLinkError is a one-time link no browser could be started for. Its
+// text carries the link, so whoever reports it lets the operator use it.
+type unopenedLinkError struct {
+	link string
+	err  error
+}
+
+func (e *unopenedLinkError) Error() string {
+	return fmt.Sprintf("could not open a browser (%v); open this link yourself within 30 seconds (it works once):\n  %s", e.err, e.link)
+}
+
+func (e *unopenedLinkError) Unwrap() error { return e.err }
+
 // openBackgroundConsole asks the background console for a one-time launch
-// code and opens (or, with printOnly, prints) the link.
-func openBackgroundConsole(cmd *cobra.Command, configDir string, st core.ConsoleState, view string, printOnly bool) error {
-	key, err := core.ReadConsoleLaunchKey(configDir)
+// code and opens it in the browser. When no browser could be started the
+// error is an unopenedLinkError.
+func openBackgroundConsole(configDir string, st core.ConsoleState, view string) error {
+	link, err := backgroundConsoleLink(configDir, st, view)
 	if err != nil {
 		return err
-	}
-	code, err := requestLaunchCode(st.Address, key)
-	if err != nil {
-		return err
-	}
-	link := webui.LaunchURL(st.Address, code, view)
-	if printOnly {
-		fmt.Fprintln(cmd.OutOrStdout(), link)
-		fmt.Fprintln(cmd.ErrOrStderr(), "This link works once, within 30 seconds.")
-		return nil
 	}
 	if err := openBrowser(link); err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "could not open a browser (%v); open this link within 30 seconds (it works once):\n%s\n", err, link)
+		return &unopenedLinkError{link: link, err: err}
 	}
 	return nil
+}
+
+// openOrShowConsoleLink is openBackgroundConsole for a command: without a
+// browser it prints the link and succeeds.
+func openOrShowConsoleLink(cmd *cobra.Command, configDir string, st core.ConsoleState, view string) error {
+	err := openBackgroundConsole(configDir, st, view)
+	var unopened *unopenedLinkError
+	if errors.As(err, &unopened) {
+		fmt.Fprintln(cmd.ErrOrStderr(), unopened)
+		return nil
+	}
+	return err
 }
 
 // stopBackgroundConsole stops the background console: first by asking it
@@ -749,7 +927,16 @@ func newConsoleOpenCommand(configDir *string) *cobra.Command {
 			if files {
 				view = "files"
 			}
-			return openBackgroundConsole(cmd, *configDir, st, view, printOnly)
+			if printOnly {
+				link, err := backgroundConsoleLink(*configDir, st, view)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintln(cmd.OutOrStdout(), link)
+				fmt.Fprintln(cmd.ErrOrStderr(), "This link works once, within 30 seconds.")
+				return nil
+			}
+			return openOrShowConsoleLink(cmd, *configDir, st, view)
 		},
 	}
 	cmd.Flags().BoolVar(&files, "files", false, "open it on the file manager")

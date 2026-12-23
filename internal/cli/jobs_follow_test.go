@@ -26,6 +26,7 @@ import (
 // write, so new output was never printed until the job ended. It now reads
 // the log from where it stopped.
 func TestJobLogsFollowShowsOutputPastFourMiB(t *testing.T) {
+	fastJobPoll(t)
 	dir, _ := setupExecFanout(t, map[string]fakeExecBehavior{"srv": {}}, nil)
 	var once sync.Once
 	firstCall := make(chan struct{})
@@ -94,5 +95,98 @@ func TestJobLogsFollowShowsOutputPastFourMiB(t *testing.T) {
 	}
 	if !strings.Contains(r.stderr, "earlier output is left out") {
 		t.Fatalf("no note that the start of the log was left out: %q", r.stderr)
+	}
+}
+
+// FND-0601: Ctrl-C was noticed only between polls, not while a call hung.
+func TestJobLogsFollowStopsDuringARemoteCall(t *testing.T) {
+	dir, fake := setupExecFanout(t, map[string]fakeExecBehavior{"srv": {delay: time.Hour}}, nil)
+	writeTestJob(t, dir, filepath.Join(t.TempDir(), "job.log"))
+	wantStopsDuringCall(t, dir, fake, "job", "logs", "1", "--follow")
+}
+
+func writeTestJob(t *testing.T, dir, logfile string) {
+	t.Helper()
+	started := time.Now().UTC()
+	doc, _ := json.Marshal(map[string]any{"counter": 1, "jobs": []core.JobRecord{{
+		ID: 1, Server: "srv", Command: "build", Logfile: logfile, Nonce: strings.Repeat("ab", 16),
+		Status: core.JobRunning, Started: started, Launched: started, PID: 1,
+	}}})
+	if err := os.WriteFile(core.JobsPath(dir), doc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// FND-0686: `job logs` printed what `exec` would have redacted.
+func TestJobLogsAreRedacted(t *testing.T) {
+	dir, _ := setupExecFanout(t, map[string]fakeExecBehavior{"srv": {}}, nil)
+	openAppHook = func(a *core.App) {
+		a.ReverseRPCContext = func(ctx context.Context, _ string, env proto.Envelope) (proto.Envelope, error) {
+			payload, err := proto.DecodePayload[proto.ExecPayload](env.Payload)
+			if err != nil {
+				return proto.Envelope{}, err
+			}
+			out, err := exec.CommandContext(ctx, "/bin/sh", "-c", payload.Command).Output() // #nosec G204 -- test runs the commands the CLI builds
+			return proto.Envelope{Payload: proto.ExecResult{Stdout: string(out)}}, err
+		}
+	}
+	logfile := filepath.Join(t.TempDir(), "job.log")
+	if err := os.WriteFile(logfile, []byte("start\nkey=AKIAABCDEFGH done\nlast AKIAZZZZ"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeTestJob(t, dir, logfile)
+	if out, err := runFleetIn(t, dir, "policy", "set", "redact-pattern", "AKIA[A-Z]+"); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	r := runExecFleet(t, dir, "job", "logs", "1")
+	want := "start\nkey=" + core.RedactPlaceholder + " done\nlast " + core.RedactPlaceholder + "\n"
+	if r.err != nil || r.stdout != want {
+		t.Fatalf("job logs = %q, %v; want %q", r.stdout, r.err, want)
+	}
+
+	// A policy that cannot be read stops the command, as it does for exec.
+	if err := os.WriteFile(core.PolicyPath(dir), []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := runExecFleet(t, dir, "job", "logs", "1"); r.err == nil || strings.Contains(r.combined, "AKIA") {
+		t.Fatalf("with a corrupt policy: %v, %q", r.err, r.combined)
+	}
+}
+
+// A secret cut in two by a read is still redacted, and without patterns
+// output is shown as it comes.
+func TestRedactedLogHoldsAnUnfinishedLine(t *testing.T) {
+	dir := t.TempDir()
+	store, err := core.NewRedactStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	l := &redactedLog{out: &out, store: store}
+	l.write("50%")
+	if out.String() != "50%" {
+		t.Fatalf("without patterns = %q", out.String())
+	}
+	l.end()
+
+	if err := store.SetPatterns([]string{"secret[0-9]+"}); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	l.write("a\nsecr")
+	l.write("et12")
+	if out.String() != "a\n" {
+		t.Fatalf("an unfinished line was shown: %q", out.String())
+	}
+	l.write("34\nb")
+	l.end()
+	l.end()
+	if want := "a\n" + core.RedactPlaceholder + "\nb\n"; out.String() != want {
+		t.Fatalf("got %q, want %q", out.String(), want)
+	}
+	out.Reset()
+	l.write(strings.Repeat("x", maxHeldLogLine+1))
+	if out.Len() != maxHeldLogLine+1 {
+		t.Fatal("an endless line is held back without limit")
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -316,5 +317,118 @@ func TestBackgroundConsoleInheritsTheListeningSocket(t *testing.T) {
 	_ = l.Close() // the foreground one stops; the socket stays open in the child
 	if code, _ := consoleTestGet(t, st.Address+"api/servers?t="+token); code != http.StatusOK {
 		t.Fatalf("after the handover: %d", code)
+	}
+}
+
+// FND-0554: with no browser to start, the panel said "Opened in your
+// browser." and wiped the link that was printed instead.
+func TestOpenConsoleReportsAMissingBrowser(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("rundll32 is found without PATH")
+	}
+	configDir := newServerCommandTestConfig(t)
+	t.Setenv("FLEET_TEST_CLI_MAIN", "1")
+	stopConsoleAtCleanup(t, configDir)
+	st, err := core.StartConsole(core.ConsoleStartOptions{ConfigDir: configDir, Args: consoleServeArgs("127.0.0.1:0", false, false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	status := openedStatus(openBackgroundConsole(configDir, st, ""))
+	if strings.Contains(status, "Opened") || !strings.Contains(status, "Could not open a browser") || !strings.Contains(status, st.Address+"?c=") {
+		t.Fatalf("panel status = %q, want the failure and the link", status)
+	}
+	// The commands print the link and succeed, as before.
+	out, err := runFleetIn(t, configDir, "console", "open", "--files")
+	if err != nil || !strings.Contains(out, st.Address+"?c=") || !strings.Contains(out, "#files") {
+		t.Fatalf("console open: %v\n%s", err, out)
+	}
+}
+
+// FND-0553: moving a console to the background ends its commands and shells;
+// the operator is told how many before it happens.
+func TestConsoleWarnsAboutWhatAMoveEnds(t *testing.T) {
+	configDir := newServerCommandTestConfig(t)
+	app, err := core.Open(configDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	root := NewRootCommand()
+	srv, err := newConsoleServer(root, app, true, true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := webui.Listen("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(ctx, l, nil) }()
+	defer func() { cancel(); <-served }()
+
+	// The real server answers in the shape consoleActive reads.
+	runs, shells, err := consoleActive(webui.BaseURL(l), srv.Token(), true, true)
+	if runs != 0 || shells != 0 || err != nil || activeWarning(runs, shells, err) != "" {
+		t.Fatalf("idle console: %d, %d, %v", runs, shells, err)
+	}
+	if _, _, err := consoleActive(webui.BaseURL(l), "wrong", true, true); err == nil || activeWarning(0, 0, err) == "" {
+		t.Fatalf("unanswered question: err %v; want a warning all the same", err)
+	}
+
+	busy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/runs" {
+			fmt.Fprint(w, `{"runs":[{"state":"running"},{"state":"ok"},{"state":"running"},{"state":"running","background":true}]}`)
+			return
+		}
+		fmt.Fprint(w, `{"sessions":[{"state":"running"},{"state":"exited"}],"supported":true}`)
+	}))
+	defer busy.Close()
+	runs, shells, err = consoleActive(busy.URL+"/", "t", true, true)
+	if warning := activeWarning(runs, shells, err); !strings.Contains(warning, "2 running commands and 1 open shell") {
+		t.Fatalf("warning = %q (err %v)", warning, err)
+	}
+	if runs, shells, err = consoleActive(busy.URL+"/", "t", false, true); runs != 0 || shells != 1 || err != nil {
+		t.Fatalf("Terminal only: %d, %d, %v", runs, shells, err)
+	}
+}
+
+// The questions of the background move take a closed stdin as no.
+func TestConsoleQuestionsDefaultToNo(t *testing.T) {
+	for in, want := range map[string]bool{"": false, "\n": false, "n\n": false, "y\n": true, "yes\n": true} {
+		if got := answeredYes(context.Background(), readLines(strings.NewReader(in))); got != want {
+			t.Errorf("answeredYes(%q) = %v, want %v", in, got, want)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if answeredYes(ctx, make(chan string)) {
+		t.Error("an interrupted question was taken as yes")
+	}
+}
+
+// FND-0555: a link used twice around the move is noticed before the move.
+func TestSettleLaunchWatchesForAReusedLink(t *testing.T) {
+	reset := make(chan struct{}, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if got := settleLaunch(ctx, reset, time.Time{}); got != launchFine {
+		t.Fatalf("no browser was opened: %v", got)
+	}
+	if got := settleLaunch(ctx, reset, time.Now().Add(-launchSettle)); got != launchFine {
+		t.Fatalf("opened long ago: %v", got)
+	}
+	time.AfterFunc(20*time.Millisecond, func() { reset <- struct{}{} })
+	if got := settleLaunch(ctx, reset, time.Now()); got != launchReplaced {
+		t.Fatalf("a link used twice while waiting: %v", got)
+	}
+	reset <- struct{}{}
+	if got := settleLaunch(ctx, reset, time.Time{}); got != launchReplaced {
+		t.Fatalf("a link used twice before: %v", got)
+	}
+	cancel()
+	if got := settleLaunch(ctx, reset, time.Now()); got != launchStopped {
+		t.Fatalf("interrupted: %v", got)
 	}
 }
