@@ -3,7 +3,10 @@
 
 package proto
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // MaxRawChunkBytes bounds the raw (pre-base64) size of a single file chunk
 // carried in a file.write / file.read envelope. JSON base64-encodes []byte
@@ -60,6 +63,20 @@ type FileEntry struct {
 	// file (or none). Agents that predate these fields omit them.
 	NameB64 []byte `json:"name_b64,omitempty"`
 	PathB64 []byte `json:"path_b64,omitempty"`
+}
+
+// MarshalJSON clamps ModTime to the years JSON can hold (0 to 9999).
+// time.Time refuses to encode any other, so one file with such an mtime, which
+// its owner can set at will, would make the whole listing it is in fail.
+func (e FileEntry) MarshalJSON() ([]byte, error) {
+	type plain FileEntry
+	switch year := e.ModTime.Year(); {
+	case year < 0:
+		e.ModTime = time.Date(0, time.January, 1, 0, 0, 0, 0, time.UTC)
+	case year > 9999:
+		e.ModTime = time.Date(9999, time.December, 31, 23, 59, 59, 0, time.UTC)
+	}
+	return json.Marshal(plain(e))
 }
 
 // RawName returns the entry's name as it is on disk: NameB64 when it is set,

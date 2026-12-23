@@ -12,7 +12,9 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -101,10 +103,11 @@ func TestDirectHelloRoundTrip(t *testing.T) {
 	session.SetCapabilities(hello.Capabilities)
 
 	marker := filepath.Join(tempDir, "must-not-be-created")
-	execCtx, cancelExec := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	pidFile := filepath.Join(tempDir, "timed-pid")
+	execCtx, cancelExec := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	execResp, execErr := session.Call(execCtx, proto.Envelope{
 		Action:  "shell.exec",
-		Payload: proto.ExecPayload{Command: fmt.Sprintf("sleep 0.5; touch %q", marker)},
+		Payload: proto.ExecPayload{Command: fmt.Sprintf("echo $$ > %q; sleep 60; touch %q", pidFile, marker)},
 	})
 	cancelExec()
 	// The caller and the agent both hold the deadline, and either may notice
@@ -120,19 +123,20 @@ func TestDirectHelloRoundTrip(t *testing.T) {
 			t.Fatalf("timed exec returned %+v (decode err %v), want a timed-out result or context deadline exceeded", res, err)
 		}
 	}
-	time.Sleep(600 * time.Millisecond)
+	requireShellGone(t, pidFile)
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("timed-out remote process group survived and created marker: %v", err)
 	}
 
 	cancelMarker := filepath.Join(tempDir, "cancel-must-not-be-created")
 	started := filepath.Join(tempDir, "cancel-started")
+	cancelPIDFile := filepath.Join(tempDir, "cancel-pid")
 	cancelCtx, cancel := context.WithCancel(context.Background())
 	cancelResult := make(chan error, 1)
 	go func() {
 		_, err := session.Call(cancelCtx, proto.Envelope{
 			Action:  "shell.exec",
-			Payload: proto.ExecPayload{Command: fmt.Sprintf("touch %q; sleep 0.5; touch %q", started, cancelMarker)},
+			Payload: proto.ExecPayload{Command: fmt.Sprintf("echo $$ > %q; touch %q; sleep 60; touch %q", cancelPIDFile, started, cancelMarker)},
 		})
 		cancelResult <- err
 	}()
@@ -146,7 +150,7 @@ func TestDirectHelloRoundTrip(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("deadline-free cancelled exec did not return")
 	}
-	time.Sleep(600 * time.Millisecond)
+	requireShellGone(t, cancelPIDFile)
 	if _, err := os.Stat(cancelMarker); !os.IsNotExist(err) {
 		t.Fatalf("cancelled remote process group survived and created marker: %v", err)
 	}
@@ -210,6 +214,83 @@ func TestDialContextBoundsStalledSSHHandshake(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Fatalf("stalled handshake ignored deadline and took %s", elapsed)
 	}
+}
+
+// FND-0079: a caller that cancels without a deadline is not held until the
+// handshake's own 10s deadline.
+func TestDialContextCancelEndsAStalledHandshake(t *testing.T) {
+	t.Parallel()
+	f := newHostKeyDialFixture(t)
+	clientConn, peerConn := net.Pipe()
+	defer peerConn.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.connector.NetworkDialContext = func(context.Context, string, string) (net.Conn, error) {
+		time.AfterFunc(50*time.Millisecond, cancel)
+		return clientConn, nil
+	}
+	start := time.Now()
+	_, err := f.connector.DialContext(ctx, transport.ServerTarget{Address: "127.0.0.1", Port: 2222})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("DialContext() error = %v, want context.Canceled", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("the cancelled handshake took %s to end", elapsed)
+	}
+}
+
+// FND-0085: a record without a port means the agent's port, not sshd's.
+func TestDialContextDefaultsToTheAgentPort(t *testing.T) {
+	t.Parallel()
+	f := newHostKeyDialFixture(t)
+	refused := errors.New("not dialling")
+	var dialled string
+	f.connector.NetworkDialContext = func(_ context.Context, _, address string) (net.Conn, error) {
+		dialled = address
+		return nil, refused
+	}
+	if _, err := f.connector.DialContext(context.Background(), transport.ServerTarget{Address: "192.0.2.7"}); !errors.Is(err, refused) {
+		t.Fatalf("DialContext() error = %v", err)
+	}
+	if dialled != "192.0.2.7:2222" {
+		t.Fatalf("dialled %s, want the agent port 2222", dialled)
+	}
+}
+
+// FND-0077: every dialled session is probed, so a caller without a deadline
+// does not wait for ever on a peer that is gone.
+func TestDialledSessionHasAKeepalive(t *testing.T) {
+	t.Parallel()
+	session, err := newHostKeyDialFixture(t).dial(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !transport.DialKeepaliveRunning(session) {
+		t.Fatal("DialContext returned a session without a keepalive")
+	}
+}
+
+// requireShellGone waits for the shell that wrote its process ID to pidFile to
+// be gone. The commands sleep far longer than this waits, so one that was not
+// killed fails here whatever the timing.
+func requireShellGone(t *testing.T, pidFile string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	noFileUntil := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		data, err := os.ReadFile(pidFile)
+		pid, convErr := strconv.Atoi(strings.TrimSpace(string(data)))
+		if err != nil || convErr != nil {
+			// Killed before its first command ran, on a very slow machine.
+			if time.Now().After(noFileUntil) {
+				return
+			}
+		} else if process, err := os.FindProcess(pid); err != nil || process.Signal(syscall.Signal(0)) != nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("the remote shell recorded in %s is still running", filepath.Base(pidFile))
 }
 
 func waitForFile(t *testing.T, path string) {

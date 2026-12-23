@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -52,14 +54,13 @@ func ParseMode(v string) (Mode, error) {
 }
 
 // SupportedCiphers returns the curated AEAD ciphers pinned on every fleet SSH
-// config, ordered by what is fastest on THIS machine.
+// client config, ordered by what is fastest on THIS machine. A listening side
+// uses ServerCiphers.
 //
 // The set is fixed and deliberately small — both entries are modern AEADs, and
 // narrowing it is what stops a downgrade attacker steering onto something weak.
-// Only the order is dynamic, and order is purely a performance decision: SSH
-// negotiation walks the client's list and takes the first entry the server also
-// offers, and every fleet peer offers both, so the choice never affects whether
-// a handshake succeeds or how strong it is.
+// Only the order is dynamic: SSH negotiation walks the client's list and takes
+// the first entry the server also offers.
 //
 // The order matters a great deal for throughput. On a CPU with AES instructions
 // — anything x86 since AES-NI, and ARM64 with the crypto extensions — AES-GCM
@@ -69,18 +70,29 @@ func ParseMode(v string) (Mode, error) {
 // did, left most of the transport's headroom unused on typical server hardware.
 func SupportedCiphers() []string {
 	if hasHardwareAES() {
-		return []string{
-			"aes256-gcm@openssh.com",
-			"chacha20-poly1305@openssh.com",
-		}
+		return []string{ssh.CipherAES256GCM, ssh.CipherChaCha20Poly1305}
 	}
-	return []string{
-		"chacha20-poly1305@openssh.com",
-		"aes256-gcm@openssh.com",
-	}
+	return []string{ssh.CipherChaCha20Poly1305, ssh.CipherAES256GCM}
 }
 
-// hasHardwareAES reports whether this CPU implements AES in hardware.
+// ServerCiphers returns the ciphers the listening side of a fleet connection
+// offers. The client's order decides which one is used, and the client knows
+// only its own CPU, so a server without AES hardware offers ChaCha20 alone:
+// otherwise a controller with AES-NI would put AES-GCM on, say, an armv7
+// agent, which then runs AES from lookup tables. Every fleet client, older
+// releases included, offers ChaCha20.
+func ServerCiphers() []string {
+	return serverCiphers(hasHardwareAES(), ssh.SupportedAlgorithms().Ciphers)
+}
+
+func serverCiphers(hardwareAES bool, implemented []string) []string {
+	if !hardwareAES && slices.Contains(implemented, ssh.CipherChaCha20Poly1305) {
+		return []string{ssh.CipherChaCha20Poly1305}
+	}
+	return []string{ssh.CipherAES256GCM, ssh.CipherChaCha20Poly1305}
+}
+
+// hasHardwareAES reports whether Go's AES-GCM uses this CPU's AES instructions.
 //
 // This gate is a security requirement as much as a performance one. Hardware AES
 // is constant-time; a software AES implementation is the one that has to worry
@@ -88,11 +100,31 @@ func SupportedCiphers() []string {
 // construction. So preferring AES-GCM only when the CPU can do it in hardware
 // gets the faster cipher exactly where it is also the safe one, and falls back
 // to ChaCha20 everywhere else.
-//
-// The fields are defined on every platform (zero on architectures they don't
-// apply to), so this needs no build tags.
 func hasHardwareAES() bool {
-	return cpu.X86.HasAES || cpu.ARM64.HasAES || cpu.ARM.HasAES || cpu.S390X.HasAESGCM
+	return aesGCMAccelerated(runtime.GOARCH, cpuAES{
+		x86:   cpu.X86.HasAES && cpu.X86.HasPCLMULQDQ && cpu.X86.HasSSE41 && cpu.X86.HasSSSE3,
+		arm64: cpu.ARM64.HasAES && cpu.ARM64.HasPMULL,
+		s390x: cpu.S390X.HasAES && cpu.S390X.HasAESCBC && cpu.S390X.HasAESGCM,
+	})
+}
+
+// cpuAES says which AES-GCM instruction sets the CPU has.
+type cpuAES struct{ x86, arm64, s390x bool }
+
+// aesGCMAccelerated follows Go's own choice (crypto/internal/fips140/aes/gcm),
+// which depends on the architecture the binary was built for and not only on
+// the CPU: 32-bit builds (386, arm) have no AES assembly, so they run the
+// table-driven AES even on a CPU with AES instructions.
+func aesGCMAccelerated(goarch string, has cpuAES) bool {
+	switch goarch {
+	case "amd64":
+		return has.x86
+	case "arm64":
+		return has.arm64
+	case "s390x":
+		return has.s390x
+	}
+	return false
 }
 
 type ServerTarget struct {
@@ -116,6 +148,10 @@ type Session struct {
 	Client      *ssh.Client
 	Channel     ssh.Channel
 	Closer      io.Closer
+	// Conn is the SSH connection Channel runs on, for a session that has no
+	// Client and does not own the connection. Close leaves it alone; it is
+	// closed only when the peer never lets go of an abandoned channel.
+	Conn ssh.Conn
 	// childOfClient marks a session that borrows a parent's *ssh.Client (created
 	// via OpenChannelSession for parallel transfers). Its Close() must release
 	// only its own channel — closing the shared client would kill every sibling
@@ -129,10 +165,14 @@ type Session struct {
 	// abandoned is set once a call gave up on the RPC channel mid-exchange
 	// (a write or reply that outlived the caller's context). The channel is
 	// closed and every later call fails at once, as not sent.
-	abandoned    atomic.Bool
-	writeMu      sync.Mutex
-	capMu        sync.RWMutex
-	capabilities []string
+	abandoned atomic.Bool
+	// inflight counts the goroutines of Call that read or write the channel.
+	inflight sync.WaitGroup
+	// stopKeepalive ends the keepalive DialContext started, if it did.
+	stopKeepalive func()
+	writeMu       sync.Mutex
+	capMu         sync.RWMutex
+	capabilities  []string
 }
 
 type Connector struct {
@@ -276,6 +316,9 @@ func (s *Session) Close() error {
 		}
 		return nil
 	}
+	if s.stopKeepalive != nil {
+		s.stopKeepalive()
+	}
 	var err error
 	switch {
 	case s.Client != nil:
@@ -347,9 +390,6 @@ func (s *Session) OpenChannelSessionContext(ctx context.Context, timeout time.Du
 	return child, nil
 }
 
-// StartKeepalive probes the connection this session owns (see the package
-// function StartKeepalive). Child sessions share their parent's connection and
-// have nothing of their own to probe, so for them this is a no-op.
 // Probe checks that the SSH connection under s still answers, with one
 // keepalive round trip bounded by timeout and ctx. It writes nothing to the
 // RPC channel, so when it fails no request has been sent and the caller can
@@ -377,9 +417,16 @@ func (s *Session) Probe(ctx context.Context, timeout time.Duration) error {
 	}
 }
 
+// StartKeepalive probes the connection this session owns (see the package
+// function StartKeepalive). Child sessions share their parent's connection and
+// have nothing of their own to probe, so for them this is a no-op. On a
+// dialled session it replaces the keepalive DialContext started.
 func (s *Session) StartKeepalive(interval time.Duration, maxMissed int, onDead func()) (stop func()) {
 	if s == nil || s.Client == nil || s.childOfClient {
 		return func() {}
+	}
+	if s.stopKeepalive != nil {
+		s.stopKeepalive()
 	}
 	return StartKeepalive(s.Client, interval, maxMissed, onDead)
 }

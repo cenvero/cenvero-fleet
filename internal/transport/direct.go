@@ -116,6 +116,19 @@ func SupportedHostKeyAlgos() []string {
 	return algos
 }
 
+// SupportedUserAuthAlgos returns the signature algorithms an agent accepts
+// when a controller proves it holds its key. It is what x/crypto implements
+// minus the algorithms it calls insecure: with the list left unset, ssh-rsa
+// (SHA-1 signatures) would be accepted too. Every key type stays usable; an
+// RSA key signs with rsa-sha2-256 or rsa-sha2-512, as fleet's own clients do.
+func SupportedUserAuthAlgos() []string {
+	return ssh.SupportedAlgorithms().PublicKeyAuths
+}
+
+// DefaultAgentPort is the port a direct-mode agent listens on unless told
+// otherwise, and the one dialled for a target that names no port.
+const DefaultAgentPort = 2222
+
 const RPCChannelType = "fleet-rpc"
 
 // ShellChannelType is the SSH channel type used for interactive shell sessions
@@ -126,7 +139,7 @@ const ShellChannelType = "fleet-shell"
 
 func (c Connector) DialContext(ctx context.Context, target ServerTarget) (*Session, error) {
 	if target.Port == 0 {
-		target.Port = 22
+		target.Port = DefaultAgentPort
 	}
 	if target.Port < 1 || target.Port > 65535 {
 		return nil, fmt.Errorf("invalid port %d: must be between 1 and 65535", target.Port)
@@ -193,9 +206,21 @@ func (c Connector) DialContext(ctx context.Context, target ServerTarget) (*Sessi
 		_ = rawConn.Close()
 		return nil, fmt.Errorf("set ssh handshake deadline for %s: %w", address, err)
 	}
+	// The deadline covers a slow peer; a caller that gives up earlier is
+	// noticed by closing the socket, which ends the handshake at once.
+	stopCancel := context.AfterFunc(ctx, func() { _ = rawConn.Close() })
 	sshConn, chans, reqs, err := ssh.NewClientConn(rawConn, address, config)
+	if !stopCancel() && err == nil {
+		// ctx ended as the handshake finished, so the socket is closed or
+		// about to be.
+		_ = sshConn.Close()
+		return nil, fmt.Errorf("establish ssh connection to %s: %w", address, ctx.Err())
+	}
 	if err != nil {
 		_ = rawConn.Close()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			err = fmt.Errorf("%w: %w", ctxErr, err)
+		}
 		if skipped != nil {
 			// The warning for a fallback key that could not be offered goes
 			// with the failure it may explain.
@@ -224,7 +249,7 @@ func (c Connector) DialContext(ctx context.Context, target ServerTarget) (*Sessi
 	}
 	hostKey := pinner.snapshot()
 
-	return &Session{
+	session := &Session{
 		Mode:               target.Mode,
 		LocalAddr:          sshConn.LocalAddr(),
 		RemoteAddr:         sshConn.RemoteAddr(),
@@ -233,7 +258,12 @@ func (c Connector) DialContext(ctx context.Context, target ServerTarget) (*Sessi
 		KeyExchange:        NegotiatedKEX(sshConn),
 		Client:             client,
 		Channel:            channel,
-	}, nil
+	}
+	// A caller without a deadline (a tunnel, key rotation) would otherwise
+	// wait for ever on a peer that is gone. An owner that starts a keepalive
+	// of its own replaces this one.
+	session.stopKeepalive = StartKeepalive(client, dialKeepaliveInterval, dialKeepaliveMaxMissed, nil)
+	return session, nil
 }
 
 // LoadFallbackSigners returns primary followed by the keys at extraPaths, in
@@ -322,7 +352,11 @@ func (s *Session) Call(ctx context.Context, env proto.Envelope) (proto.Envelope,
 	// stops reading (or never grants any) could otherwise hold this call, and
 	// every caller queued behind it, past any deadline.
 	written := make(chan writeResult, 1)
-	go func() { written <- s.encode(env) }()
+	s.inflight.Add(1)
+	go func() {
+		defer s.inflight.Done()
+		written <- s.encode(env)
+	}()
 	var w writeResult
 	select {
 	case w = <-written:
@@ -352,7 +386,9 @@ func (s *Session) Call(ctx context.Context, env proto.Envelope) (proto.Envelope,
 		err      error
 	}
 	done := make(chan result, 1)
+	s.inflight.Add(1)
 	go func() {
+		defer s.inflight.Done()
 		resp, err := s.decodeReply(env.RequestID)
 		done <- result{response: resp, err: err}
 	}()
@@ -377,7 +413,11 @@ func (s *Session) Call(ctx context.Context, env proto.Envelope) (proto.Envelope,
 	timer := time.NewTimer(cancelReplyTimeout)
 	defer timer.Stop()
 	cancelWritten := make(chan writeResult, 1)
-	go func() { cancelWritten <- s.encode(cancelEnv) }()
+	s.inflight.Add(1)
+	go func() {
+		defer s.inflight.Done()
+		cancelWritten <- s.encode(cancelEnv)
+	}()
 
 	// Do not return the channel while the original response is still on the
 	// wire, or while the cancel frame is still being written: the next pooled
@@ -425,15 +465,52 @@ func (s *Session) acquireCall(ctx context.Context) (release func(), err error) {
 	}
 }
 
+// abandonedChannelTimeout is how long a peer has to acknowledge the close of
+// an abandoned RPC channel. Any SSH peer does so as soon as it sees it. A
+// variable so tests can shorten it.
+var abandonedChannelTimeout = 60 * time.Second
+
 // abandon gives up on the RPC channel: it marks the session so every later
 // call fails at once, and closes the channel in the background (closing waits
 // on the SSH transport, which may be the very thing that is stuck).
+//
+// Closing only sends a message: the abandoned call's reader and writer are
+// released when the peer closes its side too. A peer that never does would
+// keep them, and whatever they have buffered, for every call given up on, so
+// its whole connection is closed then, sibling channels included.
 func (s *Session) abandon() {
 	if s.abandoned.Swap(true) {
 		return
 	}
-	channel := s.Channel
-	go func() { _ = channel.Close() }()
+	channel, timeout := s.Channel, abandonedChannelTimeout
+	released := make(chan struct{})
+	go func() {
+		_ = channel.Close()
+		s.inflight.Wait()
+		close(released)
+	}()
+	go func() {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		select {
+		case <-released:
+		case <-timer.C:
+			s.closeConnection()
+		}
+	}()
+}
+
+// closeConnection closes the SSH connection the RPC channel runs on, when the
+// session knows it.
+func (s *Session) closeConnection() {
+	switch {
+	case s.Client != nil:
+		_ = s.Client.Close()
+	case s.Conn != nil:
+		_ = s.Conn.Close()
+	case s.Closer != nil:
+		_ = s.Closer.Close()
+	}
 }
 
 // writeFailure classifies a failed request write. Nothing written (the
@@ -489,14 +566,24 @@ func (s *Session) encode(env proto.Envelope) writeResult {
 	return writeResult{err: err, touched: w.touched}
 }
 
+// helloTimeout bounds a hello whatever the caller's context allows. An agent
+// answers it from memory, so one that has not by then is not going to. A
+// variable so tests can shorten it.
+var helloTimeout = 30 * time.Second
+
 func (s *Session) Hello(ctx context.Context, controllerID string) (proto.HelloPayload, error) {
-	response, err := s.Call(ctx, proto.Envelope{
+	callCtx, cancel := context.WithTimeout(ctx, helloTimeout)
+	defer cancel()
+	response, err := s.Call(callCtx, proto.Envelope{
 		Action: "hello",
 		Payload: map[string]any{
 			"controller_id": controllerID,
 		},
 	})
 	if err != nil {
+		if ctx.Err() == nil && callCtx.Err() != nil {
+			err = fmt.Errorf("the agent did not answer hello within %s: %w", helloTimeout, err)
+		}
 		return proto.HelloPayload{}, err
 	}
 	if response.Error != nil {

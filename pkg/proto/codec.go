@@ -128,6 +128,39 @@ var decodeBufPool = sync.Pool{New: func() any {
 	return &b
 }}
 
+// firstReadBytes is the most memory a length announced by the peer gets before
+// any of the announced bytes have arrived.
+const firstReadBytes = 256 << 10
+
+// readSized reads exactly n bytes, into buf's storage when they fit. n is the
+// peer's claim, so a larger buffer is grown as the bytes come in (at most four
+// times what has arrived) instead of being allocated up front: otherwise eight
+// bytes from a hostile peer would hold 16 MiB here for as long as it stays
+// silent.
+func readSized(r io.Reader, buf []byte, n int) ([]byte, error) {
+	size := min(n, max(cap(buf), firstReadBytes))
+	if size > cap(buf) {
+		buf = make([]byte, size)
+	}
+	buf = buf[:size]
+	if _, err := io.ReadFull(r, buf); err != nil {
+		return nil, err
+	}
+	for len(buf) < n {
+		have := len(buf)
+		grown := make([]byte, min(n, 4*have))
+		copy(grown, buf)
+		if _, err := io.ReadFull(r, grown[have:]); err != nil {
+			if err == io.EOF {
+				err = io.ErrUnexpectedEOF
+			}
+			return nil, err
+		}
+		buf = grown
+	}
+	return buf, nil
+}
+
 func Decode(r io.Reader) (Envelope, error) {
 	scratch, _ := decodeBufPool.Get().(*[]byte)
 	if scratch == nil {
@@ -154,13 +187,11 @@ func Decode(r io.Reader) (Envelope, error) {
 		return Envelope{}, fmt.Errorf("envelope length %d exceeds maximum allowed size of %d bytes", size, MaxEnvelopeSize)
 	}
 
-	if int(size) > cap(*scratch) {
-		*scratch = make([]byte, 0, size)
-	}
-	body := (*scratch)[:size]
-	if _, err := io.ReadFull(r, body); err != nil {
+	body, err := readSized(r, *scratch, int(size))
+	if err != nil {
 		return Envelope{}, fmt.Errorf("read envelope body: %w", err)
 	}
+	*scratch = body
 
 	var env Envelope
 	if err := json.Unmarshal(body, &env); err != nil {
@@ -175,8 +206,8 @@ func Decode(r io.Reader) (Envelope, error) {
 		if blobLen > MaxBinaryFrameBytes {
 			return Envelope{}, fmt.Errorf("binary frame length %d exceeds maximum allowed size of %d bytes", blobLen, MaxBinaryFrameBytes)
 		}
-		blob := make([]byte, blobLen)
-		if _, err := io.ReadFull(r, blob); err != nil {
+		blob, err := readSized(r, []byte{}, int(blobLen))
+		if err != nil {
 			return Envelope{}, fmt.Errorf("read binary frame: %w", err)
 		}
 		env.Binary = blob

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/binary"
+	"strings"
 	"testing"
 )
 
@@ -82,8 +83,10 @@ func TestBinaryFrameRejectsOversizedLength(t *testing.T) {
 	buf.Write(body)
 	binary.Write(&buf, binary.BigEndian, uint32(MaxBinaryFrameBytes+1)) //nolint:errcheck // in-memory writer
 
-	if _, err := Decode(&buf); err == nil {
-		t.Fatal("Decode accepted a binary frame larger than MaxBinaryFrameBytes")
+	// The stream ends here, so only the text tells the size check from a read
+	// that failed after the allocation.
+	if _, err := Decode(&buf); err == nil || !strings.Contains(err.Error(), "exceeds maximum allowed size") {
+		t.Fatalf("Decode() error = %v, want the size limit", err)
 	}
 }
 

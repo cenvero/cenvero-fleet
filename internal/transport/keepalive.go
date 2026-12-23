@@ -28,6 +28,12 @@ const (
 	// DefaultKeepaliveMaxMissed is how many consecutive intervals a probe may go
 	// unanswered before the connection is declared dead and closed.
 	DefaultKeepaliveMaxMissed = 3
+	// dialKeepaliveInterval and dialKeepaliveMaxMissed are for the keepalive
+	// every dialled connection starts with. It only has to notice a dead peer
+	// eventually, so it is slower than a pool's: a reply can queue behind
+	// megabytes of bulk data on a slow link.
+	dialKeepaliveInterval  = 30 * time.Second
+	dialKeepaliveMaxMissed = 4
 	// DefaultChannelOpenTimeout bounds how long opening a fleet-rpc channel on
 	// an established connection may take. A healthy peer answers a channel open
 	// in one round trip (or rejects it at once when it is at capacity); a
@@ -46,7 +52,9 @@ var ErrChannelOpenTimeout = errors.New("timed out opening ssh channel")
 // connection has been closed for either reason, so an owner (a connection pool,
 // a session registry) can retire it immediately instead of discovering it on
 // the next call. The returned stop function ends probing without touching the
-// connection; it is safe to call more than once.
+// connection: once it has returned no probe is sent and the connection is not
+// declared dead any more (if it already was, closing it and onDead may still
+// be finishing). It is safe to call more than once, and from onDead.
 //
 // Without this a pooled connection whose peer vanished without a FIN (a NAT or
 // firewall that dropped state, a host that lost power) looked healthy until a
@@ -63,8 +71,22 @@ func StartKeepalive(conn ssh.Conn, interval time.Duration, maxMissed int, onDead
 		maxMissed = DefaultKeepaliveMaxMissed
 	}
 	done := make(chan struct{})
-	var stopOnce sync.Once
-	stop = func() { stopOnce.Do(func() { close(done) }) }
+	var mu sync.Mutex
+	stopped := false
+	stop = func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if !stopped {
+			stopped = true
+			close(done)
+		}
+	}
+	// active decides, against a concurrent stop, whether the loop may act.
+	active := func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return !stopped
+	}
 
 	go func() {
 		ticker := time.NewTicker(interval)
@@ -75,6 +97,9 @@ func StartKeepalive(conn ssh.Conn, interval time.Duration, maxMissed int, onDead
 		outstanding := false
 		missed := 0
 		dead := func() {
+			if !active() {
+				return
+			}
 			_ = conn.Close()
 			if onDead != nil {
 				onDead()
@@ -104,6 +129,9 @@ func StartKeepalive(conn ssh.Conn, interval time.Duration, maxMissed int, onDead
 					}
 					continue
 				}
+				if !active() {
+					return
+				}
 				outstanding = true
 				go func() {
 					_, _, err := conn.SendRequest(KeepaliveRequest, true, nil)
@@ -119,8 +147,11 @@ func StartKeepalive(conn ssh.Conn, interval time.Duration, maxMissed int, onDead
 // timeout or when ctx ends, whichever comes first. ssh.Conn.OpenChannel itself
 // has no deadline: on a half-dead connection it waits for a confirmation that
 // never comes. On timeout the caller gets ErrChannelOpenTimeout and should
-// retire the connection; on cancellation it gets ctx.Err(). Either way a
-// confirmation that arrives late is closed rather than leaked.
+// retire the connection; on cancellation it gets ctx.Err() and may keep the
+// connection. Either way a confirmation that arrives late is closed rather than
+// leaked. After a cancellation the peer still has until timeout to answer: one
+// that does not is as dead as on a timeout, and the connection is closed,
+// which also frees the open that is waiting.
 func OpenChannelTimeout(ctx context.Context, conn ssh.Conn, chanType string, extra []byte, timeout time.Duration) (ssh.Channel, <-chan *ssh.Request, error) {
 	if conn == nil {
 		return nil, nil, fmt.Errorf("open %s channel: no connection", chanType)
@@ -141,24 +172,31 @@ func OpenChannelTimeout(ctx context.Context, conn ssh.Conn, chanType string, ext
 		channel, requests, err := conn.OpenChannel(chanType, extra)
 		results <- result{channel, requests, err}
 	}()
-	abandon := func() {
-		go func() {
-			if late := <-results; late.err == nil {
-				go ssh.DiscardRequests(late.requests)
-				_ = late.channel.Close()
-			}
-		}()
+	discard := func(late result) {
+		if late.err == nil {
+			go ssh.DiscardRequests(late.requests)
+			_ = late.channel.Close()
+		}
 	}
 	timer := time.NewTimer(timeout)
-	defer timer.Stop()
 	select {
 	case r := <-results:
+		timer.Stop()
 		return r.channel, r.requests, r.err
 	case <-timer.C:
-		abandon()
+		go func() { discard(<-results) }()
 		return nil, nil, fmt.Errorf("open %s channel: %w after %s", chanType, ErrChannelOpenTimeout, timeout)
 	case <-ctx.Done():
-		abandon()
+		go func() {
+			defer timer.Stop()
+			select {
+			case late := <-results:
+				discard(late)
+			case <-timer.C:
+				_ = conn.Close()
+				discard(<-results)
+			}
+		}()
 		return nil, nil, ctx.Err()
 	}
 }

@@ -149,6 +149,41 @@ func TestOpenChannelTimeoutHonoursContext(t *testing.T) {
 	_ = conn.Close()
 }
 
+// FND-0086: a caller that cancels a channel open keeps the connection, so an
+// open the peer never answers must still end by the open timeout instead of
+// parking goroutines for as long as the peer answers keepalives.
+func TestCancelledChannelOpenRetiresAPeerThatNeverAnswers(t *testing.T) {
+	conn := newStubConn()
+	conn.hang.Store(true)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := OpenChannelTimeout(ctx, conn, RPCChannelType, nil, 50*time.Millisecond); !errors.Is(err, context.Canceled) {
+		t.Fatalf("OpenChannelTimeout error = %v, want context.Canceled", err)
+	}
+	waitSignal(t, conn.closed, "the connection of the unanswered open to be closed")
+}
+
+// FND-0087: once stop has returned, a probe that fails afterwards must not
+// make keepalive close the connection or report it dead.
+func TestKeepaliveStopIsFinal(t *testing.T) {
+	for range 200 {
+		conn := newStubConn()
+		conn.hang.Store(true)
+		var dead atomic.Bool
+		stop := StartKeepalive(conn, time.Millisecond, 1000, func() { dead.Store(true) })
+		for conn.requests.Load() == 0 {
+			time.Sleep(100 * time.Microsecond)
+		}
+		stop()
+		stop()           // again, harmlessly
+		_ = conn.Close() // fails the outstanding probe
+		time.Sleep(time.Millisecond)
+		if dead.Load() {
+			t.Fatal("keepalive declared the connection dead after stop returned")
+		}
+	}
+}
+
 func TestChannelOpenRejectedDistinguishesRefusalFromFailure(t *testing.T) {
 	if !ChannelOpenRejected(&ssh.OpenChannelError{Reason: ssh.ResourceShortage, Message: "full"}) {
 		t.Fatal("an explicit refusal must be recognised")
