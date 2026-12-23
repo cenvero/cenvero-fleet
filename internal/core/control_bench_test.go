@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -73,8 +74,63 @@ func fakeEchoAgent(ch *pipeChannel, readChunk []byte) {
 	}
 }
 
-// benchControlToken is shaped like a current daemon's token (mutual-auth prefix).
-const benchControlToken = controlTokenMutualAuthPrefix + "bench-control-token"
+// benchControlToken is shaped like a current daemon's token.
+const benchControlToken = controlTokenMutualAuthPrefix + "bench-control-token" + controlTokenBoundSuffix
+
+// controlAuthOf is the current handshake's terms on a caller's connection.
+func controlAuthOf(conn net.Conn) controlAuth {
+	return controlAuth{version: controlAuthBound, endpoint: controlEndpoint(conn.RemoteAddr())}
+}
+
+// handleControlConn serves one connection the way ServeControl does.
+func (h *ReverseHub) handleControlConn(conn net.Conn) {
+	h.controlPreAuth.admit(conn)
+	h.serveControlConn(context.Background(), conn)
+}
+
+// fillControlSlots makes hub believe that authenticated callers are sending
+// their requests, slowly, on every read slot, and that waiting more wait for
+// one. Each has proved it holds token and sent the first bytes of a request.
+// free ends the first of them.
+func fillControlSlots(tb testing.TB, hub *ReverseHub, address, token string, waiting int) (free func()) {
+	tb.Helper()
+	conns := make([]net.Conn, 0, maxConcurrentControlConnections+waiting)
+	tb.Cleanup(func() {
+		for _, c := range conns {
+			_ = c.Close()
+		}
+	})
+	stall := func() {
+		conn, err := net.Dial("tcp", address)
+		if err != nil {
+			tb.Fatal(err)
+		}
+		conns = append(conns, conn)
+		session, err := controlHandshake(conn, token)
+		if err != nil {
+			tb.Fatal(err)
+		}
+		if _, err := fmt.Fprintf(conn, `{"client_proof":%q,`, session.proof); err != nil {
+			tb.Fatal(err)
+		}
+	}
+	until := func(what string, cond func() bool) {
+		for deadline := time.Now().Add(10 * time.Second); !cond(); time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				tb.Fatalf("timed out waiting for %s", what)
+			}
+		}
+	}
+	for range maxConcurrentControlConnections {
+		stall()
+	}
+	until("every read slot to be taken", func() bool { return len(hub.controlSlots) == maxConcurrentControlConnections })
+	for range waiting {
+		stall()
+	}
+	until("the others to wait", func() bool { return len(hub.controlWaiters) == waiting })
+	return func() { _ = conns[0].Close() }
+}
 
 // controlBenchFleet runs a ReverseHub with a live control socket and one
 // registered reverse "agent" answered by fakeEchoAgent.

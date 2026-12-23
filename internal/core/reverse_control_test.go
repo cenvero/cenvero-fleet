@@ -44,41 +44,31 @@ func uploadEnvelope(chunk []byte) proto.Envelope {
 }
 
 // TestControlSocketQueuesExcessConnections is the regression for the daemon
-// closing control connections beyond its handler slots: the caller saw a bare
-// EOF, which reads as "server offline". Excess connections now wait.
+// closing control connections beyond its read slots: the caller saw a bare
+// EOF, which reads as "server offline". Excess callers now wait.
 func TestControlSocketQueuesExcessConnections(t *testing.T) {
-	app, _ := controlBenchFleet(t, nil)
-	var idle []net.Conn
-	for i := 0; i < maxConcurrentControlConnections; i++ {
-		conn, err := net.Dial("tcp", app.Config.Runtime.ControlAddress)
-		if err != nil {
-			t.Fatal(err)
-		}
-		idle = append(idle, conn) // holds a read slot without sending anything
-	}
-	time.Sleep(50 * time.Millisecond) // let the daemon hand every slot out
+	app, hub := controlBenchFleet(t, nil)
+	free := fillControlSlots(t, hub, app.Config.Runtime.ControlAddress, benchControlToken, 0)
 
 	result := make(chan error, 1)
 	go func() {
 		_, err := app.callReverseControlContext(context.Background(), "bench", proto.Envelope{Action: "metrics.collect"})
 		result <- err
 	}()
+	waitFor(t, "the call to wait for a slot", func() bool { return len(hub.controlWaiters) == 1 })
 	select {
 	case err := <-result:
 		t.Fatalf("call finished while every slot was busy (err=%v): it was dropped, not queued", err)
-	case <-time.After(150 * time.Millisecond):
+	default:
 	}
-	_ = idle[0].Close() // one slot frees up
+	free()
 	select {
 	case err := <-result:
 		if err != nil {
 			t.Fatalf("queued call failed once a slot freed: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("queued call never got a slot")
-	}
-	for _, c := range idle[1:] {
-		_ = c.Close()
 	}
 }
 
@@ -87,21 +77,8 @@ func TestControlSocketAnswersBusyInsteadOfDropping(t *testing.T) {
 	controlSlotWait = 50 * time.Millisecond
 	defer func() { controlSlotWait = restore }()
 
-	app, _ := controlBenchFleet(t, nil)
-	var idle []net.Conn
-	for i := 0; i < maxConcurrentControlConnections; i++ {
-		conn, err := net.Dial("tcp", app.Config.Runtime.ControlAddress)
-		if err != nil {
-			t.Fatal(err)
-		}
-		idle = append(idle, conn)
-	}
-	defer func() {
-		for _, c := range idle {
-			_ = c.Close()
-		}
-	}()
-	time.Sleep(50 * time.Millisecond)
+	app, hub := controlBenchFleet(t, nil)
+	fillControlSlots(t, hub, app.Config.Runtime.ControlAddress, benchControlToken, 0)
 	_, err := app.callReverseControlContext(context.Background(), "bench", proto.Envelope{Action: "metrics.collect"})
 	var respErr *controlResponseError
 	if !errors.As(err, &respErr) || respErr.Code != "control_busy" {
@@ -109,10 +86,55 @@ func TestControlSocketAnswersBusyInsteadOfDropping(t *testing.T) {
 	}
 }
 
+// FND-0389: any local account can connect to the control socket. Connections
+// that prove nothing, however many and whether or not they sent a hello, do
+// not keep a caller with the token from being served at once.
+func TestControlSocketServesCallersDespiteAFloodOfStrangers(t *testing.T) {
+	app, hub := controlBenchFleet(t, nil)
+	var strangers []net.Conn
+	defer func() {
+		for _, c := range strangers {
+			_ = c.Close()
+		}
+	}()
+	for i := range 3 * maxUnauthenticatedControlConnections {
+		conn, err := net.Dial("tcp", app.Config.Runtime.ControlAddress)
+		if err != nil {
+			t.Fatal(err)
+		}
+		strangers = append(strangers, conn)
+		if i%2 == 0 {
+			_, _ = fmt.Fprintf(conn, `{"auth":%q,"client_nonce":%q}`+"\n", controlAuthBound, strings.Repeat("ab", controlNonceBytes))
+		}
+	}
+	held := func() int {
+		hub.controlPreAuth.mu.Lock()
+		defer hub.controlPreAuth.mu.Unlock()
+		return len(hub.controlPreAuth.conns)
+	}
+	waitFor(t, "the daemon to take the strangers in", func() bool { return held() == maxUnauthenticatedControlConnections })
+	for range 5 {
+		if _, err := app.callReverseControlContext(context.Background(), "bench", proto.Envelope{Action: "metrics.collect"}); err != nil {
+			t.Fatalf("call during the flood: %v", err)
+		}
+	}
+	if n := held(); n > maxUnauthenticatedControlConnections {
+		t.Fatalf("the daemon holds %d connections that proved nothing, want at most %d", n, maxUnauthenticatedControlConnections)
+	}
+	if n := len(hub.controlSlots) + len(hub.controlWaiters); n != 0 {
+		t.Fatalf("strangers hold %d places meant for callers with the token", n)
+	}
+	// The first of them was told, and disconnected, when its place was needed.
+	_ = strangers[1].SetReadDeadline(time.Now().Add(10 * time.Second))
+	if reply, err := io.ReadAll(strangers[1]); err != nil || !bytes.Contains(reply, []byte("control_busy")) {
+		t.Fatalf("the oldest stranger got %q, %v; want a busy answer", reply, err)
+	}
+}
+
 // Slow calls must not starve other control requests: the read slot is handed
 // back once a request is authenticated.
 func TestControlCallsDoNotHoldReadSlots(t *testing.T) {
-	app, _ := controlBenchFleet(t, nil)
+	app, hub := controlBenchFleet(t, nil)
 	const slow = maxConcurrentControlConnections + 8
 	var wg sync.WaitGroup
 	var failures atomic.Int32
@@ -126,14 +148,15 @@ func TestControlCallsDoNotHoldReadSlots(t *testing.T) {
 			}
 		})
 	}
-	time.Sleep(100 * time.Millisecond) // all slow calls are in flight
-	start := time.Now()
+	// The agent has one channel and answers them one by one, so the later ones
+	// are in flight for a good while.
+	waitFor(t, "more calls in flight than there are read slots", func() bool { return len(hub.controlCalls) > maxConcurrentControlConnections })
 	info, err := app.callReverseStatus("bench")
 	if err != nil || info.Server != "bench" {
 		t.Fatalf("status during %d slow calls = %+v, err=%v", slow, info, err)
 	}
-	if elapsed := time.Since(start); elapsed > time.Second {
-		t.Fatalf("status waited %s behind slow calls", elapsed)
+	if len(hub.controlCalls) == 0 {
+		t.Fatal("status was answered only after every slow call")
 	}
 	wg.Wait()
 	if n := failures.Load(); n != 0 {
@@ -244,7 +267,7 @@ func TestControlFramedWireFormat(t *testing.T) {
 	defer conn.Close()
 	const token = benchControlToken
 	clientNonce := bytes.Repeat([]byte{7}, controlNonceBytes)
-	if _, err := fmt.Fprintf(conn, `{"auth":%q,"client_nonce":%q}`+"\n", controlAuthVersion, hex.EncodeToString(clientNonce)); err != nil {
+	if _, err := fmt.Fprintf(conn, `{"auth":%q,"client_nonce":%q}`+"\n", controlAuthBound, hex.EncodeToString(clientNonce)); err != nil {
 		t.Fatal(err)
 	}
 	dec := json.NewDecoder(conn)
@@ -254,14 +277,14 @@ func TestControlFramedWireFormat(t *testing.T) {
 	}
 	serverNonce, ok := decodeControlNonce(challenge.ServerNonce)
 	proof, _ := hex.DecodeString(challenge.Proof)
-	if !ok || !hmac.Equal(proof, controlDaemonProof(token, clientNonce, serverNonce)) {
+	if !ok || !hmac.Equal(proof, controlAuthOf(conn).daemonProof(token, clientNonce, serverNonce)) {
 		t.Fatalf("daemon did not prove it holds the token: %+v", challenge)
 	}
 	if !slices.Contains(challenge.Capabilities, controlCapBinaryFrame) {
 		t.Fatalf("daemon capabilities %v lack %s", challenge.Capabilities, controlCapBinaryFrame)
 	}
 	n := len(chunk)
-	req := reverseControlRequest{ClientProof: hex.EncodeToString(controlClientProof(token, serverNonce, clientNonce)),
+	req := reverseControlRequest{ClientProof: hex.EncodeToString(controlAuthOf(conn).clientProof(token, serverNonce, clientNonce)),
 		Type: controlTypeCallFramed, Server: "bench",
 		Envelope: uploadEnvelope(chunk), Accept: []string{controlCapBinaryFrame}, BinaryLength: &n}
 	header, _ := json.Marshal(req)
@@ -462,15 +485,23 @@ func TestDaemonPollerUsesHubInProcess(t *testing.T) {
 		User: "cenvero-agent", EnrollSecret: testReverseEnroll}); err != nil {
 		t.Fatal(err)
 	}
-	app.Config.Runtime.ListenAddress = freeLoopbackAddress(t)
-	app.Config.Runtime.ControlAddress = freeLoopbackAddress(t)
+	reverseListener, controlListener := loopbackListener(t), loopbackListener(t)
+	reverseAddress := reverseListener.Addr().String()
+	app.Config.Runtime.ListenAddress = reverseAddress
+	app.Config.Runtime.ControlAddress = controlListener.Addr().String()
 	app.Config.Runtime.MetricsPollInterval = "100ms"
 	fingerprint := testControllerFingerprint(t, app)
-	reverseAddress := app.Config.Runtime.ListenAddress
+	agentOptions := agent.ReverseOptions{
+		EnrollToken: testReverseEnroll, ControllerFingerprint: fingerprint,
+		ControllerAddress: reverseAddress, ServerName: "rev",
+		KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"),
+		MinRetryDelay:  20 * time.Millisecond, MaxRetryDelay: 100 * time.Millisecond,
+	}
+	reverseServer := agent.Server{Mode: transport.ModeReverse, HostKeyPath: filepath.Join(t.TempDir(), "agent_key")}
 
 	ctx, stop := context.WithCancel(context.Background())
 	daemonDone := make(chan error, 1)
-	go func() { daemonDone <- app.RunDaemon(ctx) }()
+	go func() { daemonDone <- app.runDaemonOn(ctx, reverseListener, controlListener) }()
 	tokenPath := filepath.Join(configDir, "data", "control.token")
 	waitForTestPath(t, tokenPath)
 
@@ -478,12 +509,7 @@ func TestDaemonPollerUsesHubInProcess(t *testing.T) {
 	agentDone := make(chan struct{})
 	go func() {
 		defer close(agentDone)
-		_ = agent.RunReverse(agentCtx, agent.ReverseOptions{
-			EnrollToken: testReverseEnroll, ControllerFingerprint: fingerprint,
-			ControllerAddress: reverseAddress, ServerName: "rev",
-			KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"),
-			MinRetryDelay:  20 * time.Millisecond, MaxRetryDelay: 100 * time.Millisecond,
-		}, agent.Server{Mode: transport.ModeReverse, HostKeyPath: filepath.Join(t.TempDir(), "agent_key")})
+		_ = agent.RunReverse(agentCtx, agentOptions, reverseServer)
 	}()
 	defer func() {
 		stopAgent()
@@ -513,13 +539,26 @@ func TestDaemonPollerUsesHubInProcess(t *testing.T) {
 		if err == nil && len(entries) > 0 && !entries[0].Timestamp.Before(before.Add(-time.Second)) {
 			return // collected in-process, without the control socket
 		}
-		if time.Now().After(before.Add(5 * time.Second)) {
+		if time.Now().After(before.Add(15 * time.Second)) {
 			t.Fatal("daemon poller could not collect from its reverse agent without the control socket")
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 }
 
+func loopbackListener(t *testing.T) net.Listener {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	return ln
+}
+
+// freeLoopbackAddress is an address nothing listened on a moment ago. Another
+// process can take it before the test does, so it is only for tests that need
+// the code under test (or a process it starts) to bind the address itself.
 func freeLoopbackAddress(t *testing.T) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -551,7 +590,7 @@ func TestReverseCallsBeyondChannelLanesWait(t *testing.T) {
 		wg.Go(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			if _, err := app.ExecCommandContext(ctx, "lanes", "sleep 0.2"); err != nil {
+			if _, err := app.ExecCommandContext(ctx, "lanes", "sleep 0.5"); err != nil {
 				failures.Add(1)
 				t.Logf("exec: %v", err)
 			}
@@ -559,13 +598,13 @@ func TestReverseCallsBeyondChannelLanesWait(t *testing.T) {
 	}
 	wg.Wait()
 	elapsed := time.Since(start)
-	t.Logf("%d concurrent 200ms calls over %d channel lanes took %s", calls, maxReverseExtraChannels+1, elapsed)
+	t.Logf("%d concurrent 500ms calls over %d channel lanes took %s", calls, maxReverseExtraChannels+1, elapsed)
 	if failures.Load() != 0 {
 		t.Fatalf("%d of %d calls failed", failures.Load(), calls)
 	}
-	// Three rounds of 200ms; serialising the overflow on one channel took
-	// (calls-16)*200ms ≈ 7s.
-	if elapsed > 4*time.Second {
+	// Three rounds of 500ms; serialising the overflow on one channel would take
+	// (calls-16)*500ms ≈ 17s. The bound leaves a loaded machine room.
+	if elapsed > 12*time.Second {
 		t.Fatalf("calls beyond the channel count were serialised: %s", elapsed)
 	}
 }

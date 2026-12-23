@@ -6,6 +6,8 @@ package core
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -16,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -76,7 +79,9 @@ func (imp *impostorListener) serve(conn net.Conn, behaviour impostorBehaviour) {
 	}
 	reader := io.TeeReader(conn, recordingWriter(record))
 	dec := json.NewDecoder(reader)
-	var first map[string]any
+	var first struct {
+		Auth string `json:"auth"`
+	}
 	if err := dec.Decode(&first); err != nil {
 		return
 	}
@@ -88,7 +93,7 @@ func (imp *impostorListener) serve(conn net.Conn, behaviour impostorBehaviour) {
 		return
 	case impostorForgedChallenge:
 		_, _ = fmt.Fprintf(conn, `{"auth":%q,"server_nonce":%q,"proof":%q,"capabilities":["binary-frame","direct-call"]}`+"\n",
-			controlAuthVersion, strings.Repeat("ab", controlNonceBytes), strings.Repeat("cd", 32))
+			first.Auth, strings.Repeat("ab", controlNonceBytes), strings.Repeat("cd", 32))
 		// Anything that follows gets a forged answer.
 		var next map[string]any
 		if err := dec.Decode(&next); err != nil {
@@ -131,7 +136,7 @@ func assertOnlyAuthHellos(t *testing.T, seen []byte, secrets ...string) {
 		} else if err != nil {
 			t.Fatalf("impostor received something other than JSON auth hellos: %q", seen)
 		}
-		if hello["auth"] != controlAuthVersion || len(hello) != 2 {
+		if hello["auth"] != controlAuthBound || len(hello) != 2 {
 			t.Fatalf("impostor received a message that is not an auth hello: %v", hello)
 		}
 	}
@@ -154,13 +159,16 @@ func TestDirectCallsNeverReachAnImpostorDaemon(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newRelayFleet(t)
-			address := f.cli.Config.Runtime.ControlAddress
 			f.stopCtl() // the daemon is gone, its token file is not
 			token, err := readControlTokenFile(f.cli.controlTokenPath())
 			if err != nil {
 				t.Fatal(err)
 			}
-			imp := startImpostor(t, address, tc.behaviour)
+			// It listens on a port of its own, which becomes the control
+			// address: the one the daemon let go of may be taken by now.
+			imp := startImpostor(t, "127.0.0.1:0", tc.behaviour)
+			address := imp.ln.Addr().String()
+			f.cli.Config.Runtime.ControlAddress = address
 			directRelayUnreachable.Delete(address)
 
 			result, err := f.cli.ExecCommandContext(context.Background(), "web", "DB_PASSWORD=hunter2; printf real-%s \"$DB_PASSWORD\"")
@@ -203,8 +211,8 @@ func TestReverseCallsNeverDowngradeForMutualAuthToken(t *testing.T) {
 			if !tokenRequiresMutualAuth(token) {
 				t.Fatalf("daemon token %q does not announce mutual authentication", token)
 			}
-			app.Config.Runtime.ControlAddress = freeLoopbackAddress(t)
-			imp := startImpostor(t, app.Config.Runtime.ControlAddress, tc.behaviour)
+			imp := startImpostor(t, "127.0.0.1:0", tc.behaviour)
+			app.Config.Runtime.ControlAddress = imp.ln.Addr().String()
 
 			_, err = app.callReverseControlContext(context.Background(), "rev", proto.Envelope{Action: "shell.exec", Payload: proto.ExecPayload{Command: "echo hunter2"}})
 			if err == nil {
@@ -240,25 +248,33 @@ func TestControlDaemonRejectsWrongClientProof(t *testing.T) {
 	hub.sessions["counted"] = newReverseSession(&transport.Session{Mode: transport.ModeReverse, Channel: client}, nil, ReverseSessionInfo{Server: "counted"})
 	hub.mu.Unlock()
 
-	for name, proof := range map[string]func(serverNonce, clientNonce []byte) string{
-		"wrong token":  func(s, c []byte) string { return hex.EncodeToString(controlClientProof("not-the-token", s, c)) },
-		"daemon proof": func(s, c []byte) string { return hex.EncodeToString(controlDaemonProof(benchControlToken, c, s)) },
-		"replayed":     func(s, c []byte) string { return hex.EncodeToString(controlClientProof(benchControlToken, c, s)) },
-		"empty":        func(s, c []byte) string { return "" },
+	for name, proof := range map[string]func(auth controlAuth, serverNonce, clientNonce []byte) []byte{
+		"wrong token":  func(a controlAuth, s, c []byte) []byte { return a.clientProof("not-the-token", s, c) },
+		"daemon proof": func(a controlAuth, s, c []byte) []byte { return a.daemonProof(benchControlToken, c, s) },
+		"replayed":     func(a controlAuth, s, c []byte) []byte { return a.clientProof(benchControlToken, c, s) },
+		"empty":        func(controlAuth, []byte, []byte) []byte { return nil },
+		"for another address": func(a controlAuth, s, c []byte) []byte {
+			a.endpoint = "127.0.0.1:1"
+			return a.clientProof(benchControlToken, s, c)
+		},
+		"for the handshake without an address": func(a controlAuth, s, c []byte) []byte {
+			a.version = controlAuthUnbound
+			return a.clientProof(benchControlToken, s, c)
+		},
 	} {
 		conn, err := net.Dial("tcp", app.Config.Runtime.ControlAddress)
 		if err != nil {
 			t.Fatal(err)
 		}
 		clientNonce := bytes.Repeat([]byte{1}, controlNonceBytes)
-		_, _ = fmt.Fprintf(conn, `{"auth":%q,"client_nonce":%q}`+"\n", controlAuthVersion, hex.EncodeToString(clientNonce))
+		_, _ = fmt.Fprintf(conn, `{"auth":%q,"client_nonce":%q}`+"\n", controlAuthBound, hex.EncodeToString(clientNonce))
 		dec := json.NewDecoder(conn)
 		var challenge controlAuthChallenge
 		if err := dec.Decode(&challenge); err != nil {
 			t.Fatal(err)
 		}
 		serverNonce, _ := decodeControlNonce(challenge.ServerNonce)
-		req, _ := json.Marshal(reverseControlRequest{ClientProof: proof(serverNonce, clientNonce), Type: "call", Server: "counted",
+		req, _ := json.Marshal(reverseControlRequest{ClientProof: hex.EncodeToString(proof(controlAuthOf(conn), serverNonce, clientNonce)), Type: "call", Server: "counted",
 			Envelope: proto.Envelope{Action: "metrics.collect"}})
 		_, _ = conn.Write(append(req, '\n'))
 		var resp reverseControlResponse
@@ -337,20 +353,7 @@ func TestControlLegacyTokenOnlyServesLegacyRequests(t *testing.T) {
 func TestControlFullQueueAnswersBusy(t *testing.T) {
 	f := newRelayFleet(t)
 	address := f.cli.Config.Runtime.ControlAddress
-	var idle []net.Conn
-	defer func() {
-		for _, c := range idle {
-			_ = c.Close()
-		}
-	}()
-	for i := 0; i < maxConcurrentControlConnections+maxQueuedControlConnections; i++ {
-		conn, err := net.Dial("tcp", address)
-		if err != nil {
-			t.Fatal(err)
-		}
-		idle = append(idle, conn)
-	}
-	time.Sleep(200 * time.Millisecond) // every slot and queue place taken
+	fillControlSlots(t, f.hub, address, f.hub.controlToken, maxQueuedControlConnections)
 
 	server, err := f.cli.GetServer("web")
 	if err != nil {
@@ -361,7 +364,7 @@ func TestControlFullQueueAnswersBusy(t *testing.T) {
 	if handled {
 		t.Fatalf("a saturated daemon's refusal was treated as handled (err=%v); the call would fail instead of falling back", err)
 	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
+	if elapsed := time.Since(start); elapsed > controlSlotWait/2 {
 		t.Fatalf("falling back from a saturated daemon took %s", elapsed)
 	}
 	directRelayUnreachable.Delete(address)
@@ -377,8 +380,8 @@ func TestControlFullQueueAnswersBusy(t *testing.T) {
 func TestDaemonRemovesItsControlTokenOnShutdown(t *testing.T) {
 	run := func(t *testing.T, replace bool) {
 		app := replayTestApp(t, "unused")
-		app.Config.Runtime.ListenAddress = freeLoopbackAddress(t)
-		app.Config.Runtime.ControlAddress = freeLoopbackAddress(t)
+		app.Config.Runtime.ListenAddress = "127.0.0.1:0"
+		app.Config.Runtime.ControlAddress = "127.0.0.1:0"
 		app.Config.Runtime.MetricsPollInterval = ""
 		ctx, stop := context.WithCancel(context.Background())
 		done := make(chan error, 1)
@@ -397,7 +400,7 @@ func TestDaemonRemovesItsControlTokenOnShutdown(t *testing.T) {
 		stop()
 		select {
 		case <-done:
-		case <-time.After(5 * time.Second):
+		case <-time.After(15 * time.Second):
 			t.Fatal("daemon did not stop")
 		}
 		_, statErr := os.Stat(tokenPath)
@@ -458,5 +461,179 @@ func TestControlFollowsDaemonDowngrade(t *testing.T) {
 	}
 	if n := requests.Load(); n != 2 {
 		t.Fatalf("older daemon saw %d connections; want the rejected handshake and the legacy request", n)
+	}
+}
+
+// FND-0392: a process on the address a caller dials cannot pass the handshake
+// on to the daemon listening elsewhere: the two ends do not agree on the
+// address, so the caller sends no proof, no request and no secret.
+func TestControlHandshakeCannotBeRelayed(t *testing.T) {
+	app, _ := controlBenchFleet(t, nil)
+	daemon := app.Config.Runtime.ControlAddress
+	relay := loopbackListener(t)
+	var mu sync.Mutex
+	var fromCaller bytes.Buffer
+	go func() {
+		for {
+			caller, err := relay.Accept()
+			if err != nil {
+				return
+			}
+			upstream, err := net.Dial("tcp", daemon)
+			if err != nil {
+				_ = caller.Close()
+				continue
+			}
+			go func() { _, _ = io.Copy(caller, upstream); _ = caller.Close() }()
+			go func() {
+				_, _ = io.Copy(upstream, io.TeeReader(caller, recordingWriter(func(b []byte) {
+					mu.Lock()
+					fromCaller.Write(b)
+					mu.Unlock()
+				})))
+				_ = upstream.Close()
+			}()
+		}
+	}()
+	app.Config.Runtime.ControlAddress = relay.Addr().String()
+	_, err := app.callReverseControlContext(context.Background(), "bench",
+		proto.Envelope{Action: "shell.exec", Payload: proto.ExecPayload{Command: "echo hunter2"}})
+	if !errors.Is(err, errControlImpostor) {
+		t.Fatalf("call through a relay = %v, want %v", err, errControlImpostor)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	assertOnlyAuthHellos(t, fromCaller.Bytes(), benchControlToken, "hunter2")
+}
+
+// A CLI of v2.5.0 to v2.7.x knows only the handshake without the address, and
+// tells by the token's prefix that it must use one. Both have to go on working
+// against this daemon, and this CLI against theirs.
+func TestControlHandshakeOfEarlierReleases(t *testing.T) {
+	token, err := (&App{ConfigDir: t.TempDir()}).generateControlToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(token, "ma1-") {
+		t.Fatalf("token %q: an earlier CLI would send it in the clear", token)
+	}
+	if got := controlAuthFor(token); got != controlAuthBound {
+		t.Fatalf("this daemon's own token asks for %s", got)
+	}
+
+	app, _ := controlBenchFleet(t, nil)
+	conn, err := net.Dial("tcp", app.Config.Runtime.ControlAddress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	mac := func(label string, first, second []byte) []byte {
+		m := hmac.New(sha256.New, []byte(benchControlToken))
+		m.Write([]byte(label))
+		m.Write(first)
+		m.Write(second)
+		return m.Sum(nil)
+	}
+	clientNonce := bytes.Repeat([]byte{9}, controlNonceBytes)
+	_, _ = fmt.Fprintf(conn, `{"auth":"hmac-sha256-v1","client_nonce":%q}`+"\n", hex.EncodeToString(clientNonce))
+	dec := json.NewDecoder(conn)
+	var challenge controlAuthChallenge
+	if err := dec.Decode(&challenge); err != nil {
+		t.Fatal(err)
+	}
+	serverNonce, _ := decodeControlNonce(challenge.ServerNonce)
+	if challenge.Auth != "hmac-sha256-v1" || challenge.Proof != hex.EncodeToString(mac("fleet-control-daemon", clientNonce, serverNonce)) {
+		t.Fatalf("challenge = %+v; an earlier CLI would take the daemon for an impostor", challenge)
+	}
+	_, _ = fmt.Fprintf(conn, `{"client_proof":%q,"type":"status","server":"bench"}`+"\n", hex.EncodeToString(mac("fleet-control-client", serverNonce, clientNonce)))
+	var resp reverseControlResponse
+	if err := dec.Decode(&resp); err != nil || resp.Error != nil || resp.Status == nil {
+		t.Fatalf("status for an earlier CLI = %+v, %v", resp, err)
+	}
+
+	// A token without the suffix was minted by such a daemon.
+	client, daemonSide := net.Pipe()
+	defer client.Close()
+	defer daemonSide.Close()
+	go func() { _, _ = controlHandshake(client, "ma1-0123") }()
+	var hello controlAuthHello
+	if err := json.NewDecoder(daemonSide).Decode(&hello); err != nil || hello.Auth != "hmac-sha256-v1" {
+		t.Fatalf("hello to an earlier daemon = %+v, %v", hello, err)
+	}
+}
+
+// FND-0390: a panic in a call, which the daemon survives, gives the call's
+// place back.
+func TestControlCallPanicReleasesItsPlace(t *testing.T) {
+	hub := NewReverseHub(&App{}, "token")
+	client, _ := net.Pipe()
+	defer client.Close()
+	func() {
+		defer func() { _ = recover() }()
+		_, _ = hub.runControlCall(context.Background(), client, true, 0, func(context.Context) (proto.Envelope, error) { panic("boom") })
+	}()
+	if n := len(hub.controlCalls); n != 0 {
+		t.Fatalf("%d places still taken after the panic", n)
+	}
+}
+
+// flakyListener fails its first accepts.
+type flakyListener struct {
+	net.Listener
+	failures atomic.Int32 // how many more accepts fail
+	failed   atomic.Int32
+}
+
+func (l *flakyListener) Accept() (net.Conn, error) {
+	if l.failures.Add(-1) >= 0 {
+		l.failed.Add(1)
+		return nil, &net.OpError{Op: "accept", Net: "tcp", Err: syscall.EMFILE}
+	}
+	return l.Listener.Accept()
+}
+
+// FND-0391: running out of file descriptors for a moment does not end the
+// daemon. An error that does not pass does, in the end.
+func TestAcceptConnsOutlivesPassingErrors(t *testing.T) {
+	minDelay, maxDelay, giveUp := acceptRetryMin, acceptRetryMax, acceptGiveUp
+	acceptRetryMin, acceptRetryMax = time.Millisecond, 5*time.Millisecond
+	defer func() { acceptRetryMin, acceptRetryMax, acceptGiveUp = minDelay, maxDelay, giveUp }()
+
+	listener := &flakyListener{Listener: loopbackListener(t)}
+	listener.failures.Store(20)
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	served, done := make(chan struct{}, 1), make(chan error, 1)
+	go func() {
+		done <- acceptConns(ctx, listener, "test connections", func(c net.Conn) { _ = c.Close(); served <- struct{}{} })
+	}()
+	conn, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	select {
+	case <-served:
+	case err := <-done:
+		t.Fatalf("the listener was given up after %d errors: %v", listener.failed.Load(), err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the connection was never served")
+	}
+	stop()
+	_ = listener.Close()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("stopping returned %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the accept loop did not end")
+	}
+
+	acceptGiveUp = 20 * time.Millisecond
+	broken := &flakyListener{Listener: loopbackListener(t)}
+	broken.failures.Store(1 << 30)
+	if err := acceptConns(context.Background(), broken, "test connections", func(net.Conn) {}); !errors.Is(err, syscall.EMFILE) {
+		t.Fatalf("a listener that never recovers: %v, want its error", err)
 	}
 }

@@ -141,7 +141,7 @@ func (t *jobTracker) run(ctx context.Context, app *App) error {
 	var reverseOK *bool
 	reverseReachable := func() bool {
 		if reverseOK == nil {
-			ok := daemonLockHeld(app.ConfigDir) || controlAddressAnswers(app.Config.Runtime.ControlAddress)
+			ok := DaemonStatus(app.ConfigDir, app.Config.Runtime.ControlAddress).Running
 			reverseOK = &ok
 		}
 		return *reverseOK

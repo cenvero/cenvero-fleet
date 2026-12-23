@@ -13,10 +13,20 @@ import (
 )
 
 func tryAdvisoryFileLock(file *os.File) (bool, error) {
+	return tryLockFile(file, windows.LOCKFILE_EXCLUSIVE_LOCK)
+}
+
+// trySharedAdvisoryFileLock takes the lock unless a process holds it
+// exclusively. file may be open for reading only.
+func trySharedAdvisoryFileLock(file *os.File) (bool, error) {
+	return tryLockFile(file, 0)
+}
+
+func tryLockFile(file *os.File, flags uint32) (bool, error) {
 	overlapped := new(windows.Overlapped)
 	err := windows.LockFileEx(
 		windows.Handle(file.Fd()),
-		windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY,
+		flags|windows.LOCKFILE_FAIL_IMMEDIATELY,
 		0,
 		1,
 		0,

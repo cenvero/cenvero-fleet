@@ -16,15 +16,21 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/cenvero/fleet/internal/safetext"
+	"github.com/cenvero/fleet/internal/version"
 )
 
 // A `fleet daemon` claims its config directory for as long as it runs: it holds
 // an advisory lock on data/daemon.lock (released by the kernel even if the
 // process is killed) and records its pid in data/daemon.pid. `fleet start`,
 // `fleet stop` and `fleet status` use the two together, so a second daemon for
-// the same directory is refused, and `fleet stop` only ever signals the process
-// that actually holds the lock — never a stale pid the system has since handed
-// to an unrelated program.
+// the same directory is refused, and `fleet stop` signals a process only while
+// the lock is held and after checking that the pid file means that process, not
+// one the system has since given the pid to (see stopFleetProcess).
+//
+// data/daemon.version says which release the daemon runs, so that a daemon
+// still running an older one after an update is noticed.
 
 const (
 	// DaemonStartTimeout bounds how long `fleet start` waits for the daemon it
@@ -60,6 +66,10 @@ func DaemonLogPath(configDir string) string {
 
 func daemonLockPath(configDir string) string {
 	return filepath.Join(configDir, "data", "daemon.lock")
+}
+
+func daemonVersionPath(configDir string) string {
+	return filepath.Join(configDir, "data", "daemon.version")
 }
 
 // DaemonInstance is a running daemon's claim on its config directory.
@@ -105,7 +115,25 @@ func ClaimDaemon(configDir string) (*DaemonInstance, error) {
 		_ = lock.Close()
 		return nil, err
 	}
+	// Informational, so a failure does not keep the daemon from running. The
+	// pid ties it to this daemon: one of a release that does not write the
+	// file leaves an older one's in place.
+	_ = writeFileAtomic(daemonVersionPath(configDir), ".daemon-version-*", fmt.Appendf(nil, "%d %s\n", d.pid, version.Version))
 	return d, nil
+}
+
+// readDaemonVersion returns the release the daemon with that pid runs, or ""
+// if it did not say.
+func readDaemonVersion(configDir string, pid int) string {
+	data, err := os.ReadFile(daemonVersionPath(configDir)) // #nosec G304 -- fixed file inside the controller's own config dir
+	if err != nil {
+		return ""
+	}
+	recorded, release, _ := strings.Cut(strings.TrimSpace(string(data)), " ")
+	if recorded != strconv.Itoa(pid) {
+		return ""
+	}
+	return safetext.Bound(safetext.Terminal(release, false), 100)
 }
 
 // Release removes the pid file (when it still names this process) and drops
@@ -116,6 +144,7 @@ func (d *DaemonInstance) Release() {
 	}
 	if pid, err := ReadDaemonPID(d.configDir); err == nil && pid == d.pid {
 		_ = os.Remove(DaemonPIDPath(d.configDir))
+		_ = os.Remove(daemonVersionPath(d.configDir))
 	}
 	_ = d.lock.Close()
 	d.lock = nil
@@ -160,91 +189,120 @@ func writeDaemonPIDFile(configDir string, pid int) error {
 	return nil
 }
 
-// removeDaemonPIDFileIf removes the pid file if it still records pid.
-func removeDaemonPIDFileIf(configDir string, pid int) bool {
-	if recorded, err := ReadDaemonPID(configDir); err == nil && recorded != pid {
-		return false
-	}
-	return os.Remove(DaemonPIDPath(configDir)) == nil
-}
-
-// daemonLockHeld reports whether a daemon currently holds the config
-// directory's lock. It takes the lock for an instant when it is free, which
-// ClaimDaemon's short retry absorbs.
+// daemonLockHeld reports whether a daemon holds the config directory's lock.
+// It is for callers that leave something to the daemon if there is one; those
+// that act on there being none use advisoryLockHeld, which can say that fleet
+// cannot tell.
 func daemonLockHeld(configDir string) bool {
-	lock, err := os.OpenFile(daemonLockPath(configDir), os.O_RDWR, 0) // #nosec G304 -- fixed file inside the controller's own config dir
-	if err != nil {
-		return false // never created: no daemon has run with this build
-	}
-	defer lock.Close()
-	acquired, err := tryAdvisoryFileLock(lock)
-	if err != nil {
-		return false
-	}
-	return !acquired
+	held, err := advisoryLockHeld(daemonLockPath(configDir))
+	return held && err == nil
 }
 
-// controlAddressAnswers reports whether something accepts TCP connections on
-// the daemon's local control address.
-func controlAddressAnswers(address string) bool {
+// probeControlAddress reports whether something accepts TCP connections on
+// address, and whether that is this config directory's daemon: it proves it
+// holds the control token, as it does to every caller (see
+// reverse_control.go), and gets nothing but a nonce to do so. Any local
+// account can listen on the address while the daemon does not, so an answer
+// alone says nothing about the daemon.
+func probeControlAddress(configDir, address string) (answers, daemon bool) {
 	if strings.TrimSpace(address) == "" {
-		return false
+		return false, false
 	}
 	conn, err := net.DialTimeout("tcp", address, 500*time.Millisecond)
 	if err != nil {
-		return false
+		return false, false
 	}
-	_ = conn.Close()
-	return true
+	defer conn.Close()
+	token, err := readControlTokenFile(controlTokenPath(configDir))
+	if err != nil || !tokenRequiresMutualAuth(token) {
+		return true, false
+	}
+	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+	_, err = controlHandshake(conn, token)
+	return true, err == nil
 }
 
 // DaemonState is what another process can observe about a config directory's
 // daemon.
 type DaemonState struct {
+	// Running: a process holds the daemon lock, or the daemon has proved
+	// itself on the control address.
 	Running bool `json:"running"`
 	// PID is the daemon's process id, when it holds the lock and its pid file
 	// names a live process.
 	PID     int    `json:"pid,omitempty"`
 	PIDFile string `json:"pid_file"`
-	// ControlAddress answering means a daemon is serving local control
-	// requests — possibly one started by an older release, which records no
-	// pid file.
-	ControlAddress   string `json:"control_address,omitempty"`
-	ControlReachable bool   `json:"control_reachable"`
+	// Version is the release the daemon runs. A daemon of a release that does
+	// not record it leaves this empty.
+	Version        string `json:"version,omitempty"`
+	ControlAddress string `json:"control_address,omitempty"`
+	// ControlReachable means that something answers on the control address.
+	// With Running false that is not this config directory's daemon.
+	ControlReachable bool `json:"control_reachable"`
 	// StalePIDFile is a pid file left by a daemon that no longer runs.
 	StalePIDFile bool `json:"stale_pid_file,omitempty"`
+	// Unknown is why fleet cannot tell whether the daemon runs. Running is
+	// false then.
+	Unknown string `json:"unknown,omitempty"`
+
+	locked        bool // the daemon lock is held
+	authenticated bool // the daemon proved itself on the control address
 }
 
 // DaemonStatus inspects the daemon for configDir without changing anything.
 func DaemonStatus(configDir, controlAddress string) DaemonState {
 	state := DaemonState{PIDFile: DaemonPIDPath(configDir), ControlAddress: controlAddress}
-	pid, pidErr := ReadDaemonPID(configDir)
-	held := daemonLockHeld(configDir)
-	state.ControlReachable = controlAddressAnswers(controlAddress)
-	if held && pidErr == nil && processAlive(pid) {
-		state.PID = pid
-	}
-	if !held {
+	held, lockErr := advisoryLockHeld(daemonLockPath(configDir))
+	state.locked = held
+	if held {
+		if pid, err := ReadDaemonPID(configDir); err == nil && processAlive(pid) {
+			state.PID = pid
+			state.Version = readDaemonVersion(configDir, pid)
+		}
+	} else if lockErr == nil {
 		if _, err := os.Stat(state.PIDFile); err == nil {
 			state.StalePIDFile = true
 		}
 	}
-	state.Running = held || state.ControlReachable
+	state.ControlReachable, state.authenticated = probeControlAddress(configDir, controlAddress)
+	state.Running = held || state.authenticated
+	if lockErr != nil && !state.Running {
+		state.Unknown = lockErr.Error()
+	}
 	return state
+}
+
+// OtherVersion is the release the running daemon has, if it is not this one.
+func (s DaemonState) OtherVersion() string {
+	if !s.Running || s.Version == "" || version.Canonical(s.Version) == version.Canonical(version.Version) {
+		return ""
+	}
+	return s.Version
 }
 
 // Describe renders the state as one line for humans.
 func (s DaemonState) Describe() string {
 	switch {
 	case s.Running && s.PID > 0:
+		if other := s.OtherVersion(); other != "" {
+			return fmt.Sprintf("fleet daemon is running (pid %d), but as %s while this is %s: restart it with `fleet stop` and `fleet start`, or through its service", s.PID, other, version.Version)
+		}
 		return fmt.Sprintf("fleet daemon is running (pid %d)", s.PID)
-	case s.Running && s.ControlReachable:
-		return fmt.Sprintf("a fleet daemon is answering on %s (no pid file: started by an older release or outside `fleet start`)", s.ControlAddress)
 	case s.Running:
 		return "fleet daemon is running"
+	case s.Unknown != "":
+		return "cannot tell whether the fleet daemon is running: " + s.Unknown
+	case s.ControlReachable:
+		return "fleet daemon is not running; " + controlAddressTaken(s.ControlAddress)
 	default:
 		return "fleet daemon is not running"
 	}
+}
+
+// controlAddressTaken describes something else answering on the control
+// address.
+func controlAddressTaken(address string) string {
+	return fmt.Sprintf("something else answers on its control address %s: another program, or a fleet daemon of another config directory or of a release before v2.5.0", address)
 }
 
 // DaemonStartOptions controls StartDaemon. Only ConfigDir is required.
@@ -289,20 +347,25 @@ func daemonEnv(env []string) []string {
 
 // StartDaemon launches the config directory's daemon detached from the
 // terminal, with its output appended to DaemonLogPath, and waits until it
-// accepts connections on its control address. It returns AlreadyRunning
+// answers on its control address. It returns AlreadyRunning
 // (without launching anything) when a daemon is already up.
 func StartDaemon(opts DaemonStartOptions) (DaemonStartResult, error) {
 	configDir := opts.ConfigDir
 	logPath := DaemonLogPath(configDir)
 	result := DaemonStartResult{LogPath: logPath}
-	if state := DaemonStatus(configDir, opts.ControlAddress); state.Running {
-		result.AlreadyRunning, result.PID, result.State = true, state.PID, state
-		return result, nil
-	} else if state.StalePIDFile {
-		_ = os.Remove(state.PIDFile)
-	}
 	if strings.TrimSpace(opts.ControlAddress) == "" {
 		return result, fmt.Errorf("runtime.control_address is not set; the daemon cannot start without it")
+	}
+	// A stale pid file is left to the daemon, which replaces it once it holds
+	// the lock.
+	switch state := DaemonStatus(configDir, opts.ControlAddress); {
+	case state.Running:
+		result.AlreadyRunning, result.PID, result.State = true, state.PID, state
+		return result, nil
+	case state.Unknown != "":
+		return result, fmt.Errorf("not started, because fleet cannot tell whether the daemon is already running: %s", state.Unknown)
+	case state.ControlReachable:
+		return result, fmt.Errorf("the fleet daemon cannot start: %s; stop that, or set another runtime.control_address", controlAddressTaken(opts.ControlAddress))
 	}
 
 	exe := opts.Executable
@@ -363,8 +426,11 @@ func StartDaemon(opts DaemonStartOptions) (DaemonStartResult, error) {
 			return result, fmt.Errorf("fleet daemon (pid %d) did not start listening on %s within %s; it may still be starting — check `fleet status`%s",
 				result.PID, opts.ControlAddress, timeout, daemonLogExcerpt(logPath, offset))
 		case <-tick.C:
-			if pid, err := ReadDaemonPID(configDir); err == nil && pid == result.PID && controlAddressAnswers(opts.ControlAddress) {
-				result.State = DaemonStatus(configDir, opts.ControlAddress)
+			if pid, err := ReadDaemonPID(configDir); err != nil || pid != result.PID {
+				continue
+			}
+			if state := DaemonStatus(configDir, opts.ControlAddress); state.locked && state.authenticated && state.PID == result.PID {
+				result.State = state
 				return result, nil
 			}
 		}
@@ -430,23 +496,45 @@ type DaemonStopResult struct {
 
 // StopDaemon asks the config directory's daemon to exit (SIGTERM; on Windows
 // the process is terminated) and waits up to timeout for it. It only signals
-// the process that holds the daemon lock and whose pid file names it, so a pid
-// recycled by the system is never touched. A daemon that is not running is
-// not an error; a stale pid file is removed.
+// while the daemon lock is held, and only the process the pid file means (see
+// stopFleetProcess), so a pid the system has given to another program is not
+// touched. A daemon that is not running is not an error; a stale pid file is
+// removed.
 func StopDaemon(configDir, controlAddress string, timeout time.Duration) (DaemonStopResult, error) {
 	var result DaemonStopResult
 	if timeout <= 0 {
 		timeout = DaemonStopTimeout
 	}
-	pid, pidErr := ReadDaemonPID(configDir)
-	if !daemonLockHeld(configDir) {
+	lockPath := daemonLockPath(configDir)
+	held, err := advisoryLockHeld(lockPath)
+	if err != nil {
+		return result, fmt.Errorf("nothing was stopped, because fleet cannot tell whether the daemon is running: %w", err)
+	}
+	if !held {
 		if _, err := os.Stat(DaemonPIDPath(configDir)); err == nil {
-			result.RemovedStalePIDFile = os.Remove(DaemonPIDPath(configDir)) == nil
+			// Under the lock: a daemon starting now must not lose the file it
+			// has just written.
+			free, err := withFreeAdvisoryLock(lockPath, func() {
+				result.RemovedStalePIDFile = os.Remove(DaemonPIDPath(configDir)) == nil
+				_ = os.Remove(daemonVersionPath(configDir))
+			})
+			if err == nil && !free {
+				return result, errors.New("a fleet daemon has just started; run this again to stop it")
+			}
 		}
-		if controlAddressAnswers(controlAddress) {
-			return result, fmt.Errorf("a fleet daemon is answering on %s but did not record a pid file (started by an older release, or its config dir differs); stop that process manually", controlAddress)
+		switch answers, daemon := probeControlAddress(configDir, controlAddress); {
+		case daemon:
+			return result, fmt.Errorf("the fleet daemon answers on %s but does not hold %s, so fleet cannot tell which process it is; stop it manually", controlAddress, lockPath)
+		case answers:
+			return result, fmt.Errorf("the fleet daemon is not running, but %s; if that is the daemon you mean, stop its process", controlAddressTaken(controlAddress))
 		}
 		return result, nil
+	}
+	// The daemon writes its pid just after it takes the lock.
+	pid, pidErr := ReadDaemonPID(configDir)
+	for deadline := time.Now().Add(time.Second); (pidErr != nil || !processAlive(pid)) && time.Now().Before(deadline); {
+		time.Sleep(50 * time.Millisecond)
+		pid, pidErr = ReadDaemonPID(configDir)
 	}
 	switch {
 	case pidErr != nil:
@@ -454,14 +542,11 @@ func StopDaemon(configDir, controlAddress string, timeout time.Duration) (Daemon
 	case !processAlive(pid):
 		return result, fmt.Errorf("a fleet daemon holds %s but its pid file names pid %d, which is not running; stop the daemon manually", configDir, pid)
 	}
-	if ok, why := processLooksLikeDaemon(pid); !ok {
-		return result, fmt.Errorf("refusing to signal pid %d: %s", pid, why)
+	if err := stopFleetProcess(pid, fileModTime(DaemonPIDPath(configDir)), "daemon"); err != nil {
+		return result, fmt.Errorf("stop fleet daemon: %w", err)
 	}
 	result.PID = pid
 	result.WasRunning = true
-	if err := terminateProcess(pid); err != nil {
-		return result, fmt.Errorf("stop fleet daemon (pid %d): %w", pid, err)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	tick := time.NewTicker(100 * time.Millisecond)
@@ -469,15 +554,58 @@ func StopDaemon(configDir, controlAddress string, timeout time.Duration) (Daemon
 	// Wait for the lock, not just the process: on Windows a terminated
 	// process lets go of its handles a moment after it is gone, and a
 	// `fleet start` right after must not find the lock still held.
-	for daemonLockHeld(configDir) {
+	for {
+		if held, err := advisoryLockHeld(lockPath); err == nil && !held {
+			break
+		}
 		select {
 		case <-ctx.Done():
 			return result, fmt.Errorf("fleet daemon (pid %d) did not exit within %s; it is still running", pid, timeout)
 		case <-tick.C:
 		}
 	}
-	removeDaemonPIDFileIf(configDir, pid)
+	// Windows ends it without a chance to clean up.
+	_, _ = withFreeAdvisoryLock(lockPath, func() {
+		if recorded, err := ReadDaemonPID(configDir); err != nil || recorded == pid {
+			_ = os.Remove(DaemonPIDPath(configDir))
+			_ = os.Remove(daemonVersionPath(configDir))
+		}
+	})
 	return result, nil
+}
+
+// notFleetProcessError is stopFleetProcess refusing to stop a process.
+type notFleetProcessError struct {
+	pid int
+	why string
+}
+
+func (e *notFleetProcessError) Error() string {
+	return fmt.Sprintf("refusing to signal pid %d: %s", e.pid, e.why)
+}
+
+// processStartSlack is how much later than its pid file a process may seem to
+// have started and still be the one that wrote it: ps counts whole seconds,
+// and file systems round.
+const processStartSlack = 2 * time.Second
+
+// refuseLaterStart reports why a process started at started is not the one
+// that wrote its pid at recorded, or "". A zero time is unknown.
+func refuseLaterStart(started, recorded time.Time) string {
+	if started.IsZero() || recorded.IsZero() || !started.After(recorded.Add(processStartSlack)) {
+		return ""
+	}
+	return fmt.Sprintf("it started at %s, after the pid was recorded (%s), so it is another process",
+		started.UTC().Format(time.RFC3339), recorded.UTC().Format(time.RFC3339))
+}
+
+// fileModTime is when path was last written, or zero if that is not known.
+func fileModTime(path string) time.Time {
+	info, err := os.Stat(path)
+	if err != nil {
+		return time.Time{}
+	}
+	return info.ModTime()
 }
 
 type daemonReadyKey struct{}

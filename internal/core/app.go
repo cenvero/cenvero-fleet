@@ -1253,8 +1253,10 @@ func (a *App) forgetRemovedServer(name string) error {
 // again under that name is served by it until it disconnects. No daemon, or
 // no session for the name, is the normal case.
 func (a *App) disconnectRemovedReverseSession(name string) error {
-	if a.ReverseDisconnect == nil && !daemonLockHeld(a.ConfigDir) {
-		return nil
+	if a.ReverseDisconnect == nil {
+		if held, err := advisoryLockHeld(daemonLockPath(a.ConfigDir)); err == nil && !held {
+			return nil
+		}
 	}
 	err := a.reverseDisconnect(name)
 	if err == nil || strings.Contains(err.Error(), "is not connected") || strings.Contains(err.Error(), "daemon is not running") {
@@ -2606,9 +2608,11 @@ func safeToResend(action string) bool { return resendSafeActions[strings.ToLower
 // dialPooledContext establishes the pooled connection for a server, or borrows
 // one that another caller established while this one was waiting.
 func (a *App) dialPooledContext(ctx context.Context, server ServerRecord) (*lease, error) {
-	dialMu := a.sessions.dialLock(server.Name)
-	dialMu.Lock()
-	defer dialMu.Unlock()
+	dialing := a.sessions.dialLock(server.Name)
+	if err := dialing.lock(ctx); err != nil {
+		return nil, transport.NotSent(fmt.Errorf("waiting for another connection to %s to be set up: %w", server.Name, err))
+	}
+	defer dialing.unlock()
 
 	// Re-check: whoever held the lock before us has just published a connection.
 	if l, ok := a.sessions.acquireTargetContext(ctx, server); ok {

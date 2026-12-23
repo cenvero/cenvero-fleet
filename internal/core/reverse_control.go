@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -41,18 +42,34 @@ import (
 // daemon is down, listen on — a loopback port, so each end must prove it holds
 // the token before the other sends anything of value:
 //
-//  1. caller → daemon: {"auth":"hmac-sha256-v1","client_nonce":N_c}   (no token)
+//  1. caller → daemon: {"auth":"hmac-sha256-v2","client_nonce":N_c}   (no token)
 //  2. daemon → caller: {"auth":…,"server_nonce":N_s,"proof":P_d,"capabilities":…}
-//     P_d = HMAC-SHA256(token, "fleet-control-daemon" ‖ N_c ‖ N_s)
+//     P_d = HMAC-SHA256(token, "fleet-control-daemon-v2" ‖ 0 ‖ A ‖ 0 ‖ N_c ‖ N_s)
 //  3. the caller checks P_d in constant time and gives up unless it matches;
 //     only then does it send its request, carrying
-//     "client_proof": HMAC-SHA256(token, "fleet-control-client" ‖ N_s ‖ N_c)
+//     "client_proof": HMAC-SHA256(token, "fleet-control-client-v2" ‖ 0 ‖ A ‖ 0 ‖ N_s ‖ N_c)
 //     in place of the raw token.
 //  4. the daemon checks the client proof, then reads and serves the request.
 //
-// Fresh nonces from both sides make every proof single-use. Before a caller
-// has proved itself the daemon reads at most maxControlPreAuthBytes and waits
-// at most controlAuthTimeout.
+// Fresh nonces from both sides make every proof single-use. A is the address
+// the caller connected to, which is the one the daemon accepted the
+// connection on. A process listening anywhere else, such as on a
+// control_address the daemon has not moved to yet, cannot pass a handshake on
+// to the daemon and then put its own request behind the caller's proof: the
+// two ends would not agree on A.
+//
+// The handshake of v2.5.0 to v2.7.x ("hmac-sha256-v1") does not include A.
+// The daemon still accepts it from a CLI of those releases. A daemon that
+// speaks v2 says so in its token (controlTokenBoundSuffix), and a caller
+// holding such a token uses nothing else.
+//
+// Before a caller has proved itself the daemon reads at most
+// maxControlPreAuthBytes and waits at most controlAuthTimeout. Any local
+// account can connect, so such connections take none of the places meant for
+// callers who hold the token: the daemon keeps the
+// maxUnauthenticatedControlConnections most recent, dropping the oldest for a
+// new one. A caller that does hold the token is done with this phase in
+// about a millisecond.
 //
 // Legacy mode. A CLI from before mutual authentication sends its request with
 // the raw token as the first member; the daemon checks that token before
@@ -86,19 +103,22 @@ const (
 	// maxControlChallengeBytes bounds the daemon's reply to an auth hello as
 	// read by a caller (an impostor must not be able to make it buffer much).
 	maxControlChallengeBytes = 64 << 10
-	// maxConcurrentControlConnections bounds how many control connections the
-	// daemon reads and authenticates at once.
+	// maxUnauthenticatedControlConnections bounds the connections whose peer
+	// has not proved itself yet; a further one replaces the oldest.
+	maxUnauthenticatedControlConnections = 128
+	// maxConcurrentControlConnections bounds how many authenticated callers'
+	// requests (up to maxControlRequestBytes each) the daemon reads at once.
 	maxConcurrentControlConnections = 32
-	// maxQueuedControlConnections bounds how many further connections may wait
-	// for a handler slot. A waiting connection has not been read yet, so it
-	// costs a goroutine and a file descriptor, nothing more.
+	// maxQueuedControlConnections bounds how many further authenticated
+	// callers may wait for a read slot. Their requests have not been read yet,
+	// so each costs a goroutine and a file descriptor, nothing more.
 	maxQueuedControlConnections = 256
-	// maxInFlightControlCalls bounds authenticated calls in progress. A handler
-	// slot only covers reading and authenticating a request; once that is done
-	// the slot is handed back and the call runs under this separate, larger
-	// bound. Previously a slot was held for the whole call, so 32 slow calls (a
-	// batch of `exec -- sleep`) starved every other control request, even a
-	// status lookup, and later callers were dropped.
+	// maxInFlightControlCalls bounds authenticated calls in progress. A read
+	// slot only covers reading a request; once that is done the slot is handed
+	// back and the call runs under this separate, larger bound. Previously a
+	// slot was held for the whole call, so 32 slow calls (a batch of `exec --
+	// sleep`) starved every other control request, even a status lookup, and
+	// later callers were dropped.
 	maxInFlightControlCalls = 128
 	// maxControlCallDuration caps how long the daemon runs one relayed
 	// reverse-mode call. The caller's own deadline applies below it (a call
@@ -112,12 +132,19 @@ const (
 )
 
 const (
-	controlAuthVersion = "hmac-sha256-v1"
+	// The handshakes: controlAuthBound ties the proofs to the address the
+	// caller dialled; controlAuthUnbound is the one before it.
+	controlAuthUnbound = "hmac-sha256-v1"
+	controlAuthBound   = "hmac-sha256-v2"
 	controlNonceBytes  = 32
 	// controlTokenMutualAuthPrefix marks a control token written by a daemon
 	// that performs mutual authentication. A caller holding such a token never
 	// falls back to sending it in the clear.
 	controlTokenMutualAuthPrefix = "ma1-"
+	// controlTokenBoundSuffix marks a token whose daemon speaks
+	// controlAuthBound. The prefix stays what it was, because a CLI of an
+	// earlier release would take any other for a token to send in the clear.
+	controlTokenBoundSuffix = "-v2"
 )
 
 // controlIOTimeout bounds control-socket I/O that is not waiting for a call
@@ -133,10 +160,11 @@ var controlIOTimeout = 30 * time.Second
 // only matters if the daemon stops answering.
 const controlSocketGrace = 2 * time.Second
 
-// controlSlotWait is how long a queued connection waits for a handler slot
-// before the daemon answers "busy". Excess connections used to be closed on the
-// spot, which reached the caller as a bare EOF — indistinguishable from the
-// server being offline. A variable so tests can shorten it.
+// controlSlotWait is how long an authenticated caller waits for a read slot,
+// or a place for its call, before the daemon answers "busy". Excess connections
+// used to be closed on the spot, which reached the caller as a bare EOF —
+// indistinguishable from the server being offline. A variable so tests can
+// shorten it.
 var controlSlotWait = 15 * time.Second
 
 // Control-protocol capabilities a daemon advertises in its auth challenge.
@@ -175,22 +203,45 @@ type controlAuthChallenge struct {
 	Error        *proto.Error `json:"error,omitempty"`
 }
 
-func controlMAC(token, label string, first, second []byte) []byte {
+// controlAuth is one handshake's terms: its version, and the address of the
+// daemon's end of the connection (see controlEndpoint).
+type controlAuth struct {
+	version  string
+	endpoint string
+}
+
+func (c controlAuth) mac(token, label string, first, second []byte) []byte {
 	mac := hmac.New(sha256.New, []byte(token))
 	mac.Write([]byte(label))
+	if c.version != controlAuthUnbound {
+		mac.Write([]byte("-v2\x00" + c.endpoint + "\x00"))
+	}
 	mac.Write(first)
 	mac.Write(second)
 	return mac.Sum(nil)
 }
 
-// controlDaemonProof is what the daemon sends to prove it holds token.
-func controlDaemonProof(token string, clientNonce, serverNonce []byte) []byte {
-	return controlMAC(token, "fleet-control-daemon", clientNonce, serverNonce)
+// daemonProof is what the daemon sends to prove it holds token.
+func (c controlAuth) daemonProof(token string, clientNonce, serverNonce []byte) []byte {
+	return c.mac(token, "fleet-control-daemon", clientNonce, serverNonce)
 }
 
-// controlClientProof is what a caller sends to prove it holds token.
-func controlClientProof(token string, serverNonce, clientNonce []byte) []byte {
-	return controlMAC(token, "fleet-control-client", serverNonce, clientNonce)
+// clientProof is what a caller sends to prove it holds token.
+func (c controlAuth) clientProof(token string, serverNonce, clientNonce []byte) []byte {
+	return c.mac(token, "fleet-control-client", serverNonce, clientNonce)
+}
+
+// controlEndpoint is how both ends write down the daemon's end of a
+// connection: the caller's remote address, the daemon's local one.
+func controlEndpoint(addr net.Addr) string {
+	if tcp, ok := addr.(*net.TCPAddr); ok {
+		ap := tcp.AddrPort()
+		return netip.AddrPortFrom(ap.Addr().Unmap().WithZone(""), ap.Port()).String()
+	}
+	if addr == nil {
+		return ""
+	}
+	return addr.String()
 }
 
 func newControlNonce() ([]byte, error) {
@@ -212,6 +263,14 @@ func tokenRequiresMutualAuth(token string) bool {
 	return strings.HasPrefix(token, controlTokenMutualAuthPrefix)
 }
 
+// controlAuthFor is the handshake to use with the daemon that minted token.
+func controlAuthFor(token string) string {
+	if strings.HasSuffix(token, controlTokenBoundSuffix) {
+		return controlAuthBound
+	}
+	return controlAuthUnbound
+}
+
 // --- daemon side --------------------------------------------------------------
 
 func (h *ReverseHub) ServeControl(ctx context.Context, listener net.Listener) error {
@@ -224,31 +283,66 @@ func (h *ReverseHub) ServeControl(ctx context.Context, listener net.Listener) er
 		_ = listener.Close()
 	}()
 
+	return acceptConns(ctx, listener, "control connections", func(conn net.Conn) {
+		if oldest := h.controlPreAuth.admit(conn); oldest != nil {
+			// Say so rather than closing silently: a caller that sees "busy"
+			// knows nothing was done and can fall back (a direct-mode call
+			// dials the server itself). The reply fits in an empty socket
+			// buffer, so this does not hold up the accept loop.
+			rejectControlBusy(oldest, "fleet daemon control socket is overloaded; try again")
+		}
+		go h.serveControlConn(ctx, conn)
+	})
+}
+
+// A listener whose Accept fails (the process or the system is out of file
+// descriptors, say) is tried again after acceptRetryMin, then ever later up to
+// acceptRetryMax, for as long as acceptGiveUp. Variables so tests can shorten
+// them.
+var (
+	acceptRetryMin = 5 * time.Millisecond
+	acceptRetryMax = time.Second
+	acceptGiveUp   = 5 * time.Minute
+)
+
+// acceptConns hands each connection listener accepts to serve, which must not
+// block, until ctx ends. An error that may pass costs new connections some
+// time, not the daemon with everything connected to it; it is logged once,
+// and so is its end.
+func acceptConns(ctx context.Context, listener net.Listener, what string, serve func(net.Conn)) error {
+	logf := func(format string, args ...any) {
+		fmt.Fprintf(os.Stderr, "%s fleet daemon: "+format+"\n", append([]any{time.Now().UTC().Format(time.RFC3339)}, args...)...)
+	}
+	var failingSince time.Time
+	var delay time.Duration
 	for {
 		conn, err := listener.Accept()
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
+		if err == nil {
+			if !failingSince.IsZero() {
+				logf("accepting %s again", what)
+				failingSince, delay = time.Time{}, 0
 			}
-			return fmt.Errorf("accept control connection: %w", err)
-		}
-		select {
-		case h.controlSlots <- struct{}{}:
-			go h.serveControlSlot(conn)
+			serve(conn)
 			continue
-		default:
 		}
-		// Every handler is busy: queue the connection (up to a bound) until a
-		// slot frees instead of dropping it.
+		switch {
+		case ctx.Err() != nil:
+			return nil
+		case errors.Is(err, net.ErrClosed):
+			return fmt.Errorf("accept %s: %w", what, err)
+		case failingSince.IsZero():
+			failingSince = time.Now()
+			logf("cannot accept %s: %v; trying again", what, err)
+		case time.Since(failingSince) > acceptGiveUp:
+			return fmt.Errorf("accept %s: still failing after %s: %w", what, acceptGiveUp, err)
+		}
+		delay = min(max(2*delay, acceptRetryMin), acceptRetryMax)
+		timer := time.NewTimer(delay)
 		select {
-		case h.controlWaiters <- struct{}{}:
-			go h.waitForControlSlot(ctx, conn)
-		default:
-			// Even the queue is full. Say so rather than closing silently: a
-			// caller that sees "busy" knows nothing was done and can fall back
-			// (a direct-mode call dials the server itself). The reply fits in
-			// an empty socket buffer, so this never blocks the accept loop.
-			rejectControlBusy(conn, "fleet daemon control socket is overloaded; try again")
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return nil
 		}
 	}
 }
@@ -256,48 +350,92 @@ func (h *ReverseHub) ServeControl(ctx context.Context, listener net.Listener) er
 // rejectControlBusy answers a connection that will not be served and closes it.
 func rejectControlBusy(conn net.Conn, message string) {
 	_ = conn.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
-	_ = writeControlResponse(conn, reverseControlResponse{Error: &proto.Error{
-		Code: "control_busy", Message: message, Retry: true,
-	}}, nil)
+	_ = writeControlBusy(conn, message)
 	_ = conn.Close()
 }
 
-// serveControlSlot handles one connection that holds a handler slot. The slot
-// is released as soon as the request has been read and authenticated.
-func (h *ReverseHub) serveControlSlot(conn net.Conn) {
-	var once sync.Once
-	release := func() { once.Do(func() { <-h.controlSlots }) }
-	defer release()
-	defer guardPanic("control connection")
-	h.handleControl(conn, release)
+func writeControlBusy(conn net.Conn, message string) error {
+	return writeControlResponse(conn, reverseControlResponse{Error: &proto.Error{
+		Code: "control_busy", Message: message, Retry: true,
+	}}, nil)
 }
 
-// waitForControlSlot parks a connection until a handler slot frees, for at
-// most controlSlotWait.
-func (h *ReverseHub) waitForControlSlot(ctx context.Context, conn net.Conn) {
+// controlPreAuth holds the control connections whose peer has not proved yet
+// that it holds the token, oldest first.
+type controlPreAuth struct {
+	mu    sync.Mutex
+	conns []net.Conn
+}
+
+// admit adds conn. With the list full it takes the oldest off it and returns
+// it for the caller to refuse.
+func (p *controlPreAuth) admit(conn net.Conn) (oldest net.Conn) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.conns) >= maxUnauthenticatedControlConnections {
+		oldest = p.conns[0]
+		p.conns = slices.Delete(p.conns, 0, 1)
+	}
+	p.conns = append(p.conns, conn)
+	return oldest
+}
+
+// settle takes conn off the list, because its peer has proved itself or is
+// gone. It reports false if conn was not on it any more: it has been refused.
+func (p *controlPreAuth) settle(conn net.Conn) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	i := slices.Index(p.conns, conn)
+	if i < 0 {
+		return false
+	}
+	p.conns = slices.Delete(p.conns, i, i+1)
+	return true
+}
+
+// serveControlConn serves one control connection that h.controlPreAuth has
+// admitted.
+func (h *ReverseHub) serveControlConn(ctx context.Context, conn net.Conn) {
+	defer conn.Close()
+	defer h.controlPreAuth.settle(conn)
+	if !h.trackConn(conn) {
+		return
+	}
+	defer h.untrackConn(conn)
+	defer guardPanic("control connection")
+	h.handleControl(ctx, conn)
+}
+
+// acquireReadSlot waits, for at most controlSlotWait, until an authenticated
+// caller's request may be read. release may be called more than once.
+func (h *ReverseHub) acquireReadSlot(ctx context.Context) (release func(), ok bool) {
+	release = sync.OnceFunc(func() { <-h.controlSlots })
+	select {
+	case h.controlSlots <- struct{}{}:
+		return release, true
+	default:
+	}
+	select {
+	case h.controlWaiters <- struct{}{}:
+		defer func() { <-h.controlWaiters }()
+	default:
+		return nil, false
+	}
 	timer := time.NewTimer(controlSlotWait)
 	defer timer.Stop()
 	select {
 	case h.controlSlots <- struct{}{}:
-		<-h.controlWaiters
-		h.serveControlSlot(conn)
+		return release, true
 	case <-timer.C:
-		<-h.controlWaiters
-		rejectControlBusy(conn, "fleet daemon control socket is busy; try again")
 	case <-ctx.Done():
-		<-h.controlWaiters
-		_ = conn.Close()
 	}
-}
-
-func (h *ReverseHub) handleControlConn(conn net.Conn) {
-	h.handleControl(conn, nil)
+	return nil, false
 }
 
 // acquireCallSlot bounds authenticated calls in progress. A direct relay does
 // not wait (the caller can simply dial the server itself); a reverse call
 // waits up to controlSlotWait, since the daemon is its only route.
-func (h *ReverseHub) acquireCallSlot(wait bool) (release func(), ok bool) {
+func (h *ReverseHub) acquireCallSlot(ctx context.Context, wait bool) (release func(), ok bool) {
 	if h.controlCalls == nil {
 		return func() {}, true
 	}
@@ -315,8 +453,9 @@ func (h *ReverseHub) acquireCallSlot(wait bool) (release func(), ok bool) {
 	case h.controlCalls <- struct{}{}:
 		return func() { <-h.controlCalls }, true
 	case <-timer.C:
-		return nil, false
+	case <-ctx.Done():
 	}
+	return nil, false
 }
 
 // firstJSONMember reads the opening of a JSON object from r — its first key
@@ -354,10 +493,12 @@ const (
 )
 
 // readControlRequest authenticates the connection and reads the request. On
-// failure it has already answered the caller. pending holds the bytes already
-// read past the request's JSON value; the stream then continues with limited,
-// the size-capped connection reader.
-func (h *ReverseHub) readControlRequest(conn net.Conn) (req reverseControlRequest, mode controlAuthMode, pending io.Reader, limited *io.LimitedReader, ok bool) {
+// failure it has already answered the caller. Once the caller has proved it
+// holds the token, and before anything larger than maxControlPreAuthBytes is
+// read, it calls authenticated, and gives up without a word if that says no.
+// pending holds the bytes already read past the request's JSON value; the
+// stream then continues with limited, the size-capped connection reader.
+func (h *ReverseHub) readControlRequest(conn net.Conn, authenticated func() bool) (req reverseControlRequest, mode controlAuthMode, pending io.Reader, limited *io.LimitedReader, ok bool) {
 	fail := func(code, message string) (reverseControlRequest, controlAuthMode, io.Reader, *io.LimitedReader, bool) {
 		_ = writeControlError(conn, code, message)
 		return reverseControlRequest{}, 0, nil, nil, false
@@ -385,17 +526,18 @@ func (h *ReverseHub) readControlRequest(conn net.Conn) (req reverseControlReques
 			return fail("decode_error", "invalid control auth hello")
 		}
 		clientNonce, valid := decodeControlNonce(hello.ClientNonce)
-		if hello.Auth != controlAuthVersion || !valid {
+		if (hello.Auth != controlAuthBound && hello.Auth != controlAuthUnbound) || !valid {
 			return fail("unauthorized", "unsupported control authentication")
 		}
+		auth := controlAuth{version: hello.Auth, endpoint: controlEndpoint(conn.LocalAddr())}
 		serverNonce, err := newControlNonce()
 		if err != nil {
 			return fail("internal_error", "could not generate a nonce")
 		}
 		if err := writeControlMessage(conn, controlAuthChallenge{
-			Auth:         controlAuthVersion,
+			Auth:         auth.version,
 			ServerNonce:  hex.EncodeToString(serverNonce),
-			Proof:        hex.EncodeToString(controlDaemonProof(h.controlToken, clientNonce, serverNonce)),
+			Proof:        hex.EncodeToString(auth.daemonProof(h.controlToken, clientNonce, serverNonce)),
 			Capabilities: h.controlCapabilities(),
 		}, nil); err != nil {
 			return reverseControlRequest{}, 0, nil, nil, false
@@ -413,7 +555,7 @@ func (h *ReverseHub) readControlRequest(conn net.Conn) (req reverseControlReques
 		if decodeErr == nil {
 			proof, decodeErr = hex.DecodeString(proofHex)
 		}
-		if decodeErr != nil || !hmac.Equal(proof, controlClientProof(h.controlToken, serverNonce, clientNonce)) {
+		if decodeErr != nil || !hmac.Equal(proof, auth.clientProof(h.controlToken, serverNonce, clientNonce)) {
 			return fail("unauthorized", "invalid control proof")
 		}
 		mode = controlAuthMutual
@@ -422,6 +564,9 @@ func (h *ReverseHub) readControlRequest(conn net.Conn) (req reverseControlReques
 	}
 
 	// Authenticated: the rest of the request may be up to the full size.
+	if !authenticated() {
+		return reverseControlRequest{}, 0, nil, nil, false
+	}
 	_ = conn.SetDeadline(time.Now().Add(controlIOTimeout))
 	limited = &io.LimitedReader{R: stream, N: maxControlRequestBytes + 1 - int64(len(consumed))}
 	recorded := bytes.NewReader(consumed)
@@ -439,16 +584,25 @@ func (h *ReverseHub) readControlRequest(conn net.Conn) (req reverseControlReques
 	return req, mode, io.MultiReader(decoder.Buffered(), recorded), limited, true
 }
 
-// handleControl serves one control connection. releaseReadSlot, when set, is
-// called once the request has been read and authenticated.
-func (h *ReverseHub) handleControl(conn net.Conn, releaseReadSlot func()) {
-	defer conn.Close()
-	if releaseReadSlot == nil {
-		releaseReadSlot = func() {}
-	}
+// handleControl serves one control connection.
+func (h *ReverseHub) handleControl(ctx context.Context, conn net.Conn) {
 	_ = conn.SetDeadline(time.Now().Add(controlAuthTimeout))
 
-	req, mode, buffered, limited, ok := h.readControlRequest(conn)
+	releaseReadSlot := func() {}
+	defer func() { releaseReadSlot() }()
+	req, mode, buffered, limited, ok := h.readControlRequest(conn, func() bool {
+		if !h.controlPreAuth.settle(conn) {
+			return false // refused as busy while it was proving itself
+		}
+		release, ok := h.acquireReadSlot(ctx)
+		if !ok {
+			_ = conn.SetWriteDeadline(time.Now().Add(controlIOTimeout))
+			_ = writeControlBusy(conn, "fleet daemon control socket is busy; try again")
+			return false
+		}
+		releaseReadSlot = release
+		return true
+	})
 	if !ok {
 		return
 	}
@@ -501,21 +655,18 @@ func (h *ReverseHub) handleControl(conn net.Conn, releaseReadSlot func()) {
 		// passing would look like a hang-up.
 		deadline := controlCallDeadline(req.Envelope.DeadlineUnixMilli, time.Now())
 		_ = conn.SetDeadline(deadline.Add(controlCallGrace))
-		releaseCall, ok := h.acquireCallSlot(true)
-		if !ok {
-			_ = conn.SetWriteDeadline(time.Now().Add(controlIOTimeout))
-			resp.Error = &proto.Error{Code: "control_busy", Message: "fleet daemon has too many calls in progress; try again", Retry: true}
-			break
-		}
 		env := req.envelope()
 		if attachment != nil {
 			env.Binary = attachment
 		}
-		out, err := runControlCall(conn, deadline.UnixMilli(), func(ctx context.Context) (proto.Envelope, error) {
+		out, err := h.runControlCall(ctx, conn, true, deadline.UnixMilli(), func(ctx context.Context) (proto.Envelope, error) {
 			return h.CallContext(ctx, req.Server, env)
 		})
-		releaseCall()
 		_ = conn.SetWriteDeadline(time.Now().Add(controlIOTimeout))
+		if errors.Is(err, errControlCallsFull) {
+			resp.Error = &proto.Error{Code: "control_busy", Message: "fleet daemon has too many calls in progress; try again", Retry: true}
+			break
+		}
 		if err != nil {
 			code := "reverse_call_failed"
 			if transport.RequestNotSent(err) {
@@ -528,11 +679,6 @@ func (h *ReverseHub) handleControl(conn net.Conn, releaseReadSlot func()) {
 		}
 		respAttachment = resp.setResponseFramed(out, framedResponse)
 	case controlTypeCallDirect:
-		releaseCall, ok := h.acquireCallSlot(false)
-		if !ok {
-			resp.Error = &proto.Error{Code: "control_busy", Message: "fleet daemon has too many calls in progress", Retry: true}
-			break
-		}
 		env := req.envelope()
 		if attachment != nil {
 			env.Binary = attachment
@@ -545,11 +691,14 @@ func (h *ReverseHub) handleControl(conn net.Conn, releaseReadSlot func()) {
 		} else {
 			_ = conn.SetDeadline(time.Time{})
 		}
-		out, err := runControlCall(conn, req.Envelope.DeadlineUnixMilli, func(ctx context.Context) (proto.Envelope, error) {
+		out, err := h.runControlCall(ctx, conn, false, req.Envelope.DeadlineUnixMilli, func(ctx context.Context) (proto.Envelope, error) {
 			return h.app.relayDirectCall(ctx, req.Server, req.Direct, env)
 		})
-		releaseCall()
 		_ = conn.SetWriteDeadline(time.Now().Add(controlIOTimeout))
+		if errors.Is(err, errControlCallsFull) {
+			resp.Error = &proto.Error{Code: "control_busy", Message: "fleet daemon has too many calls in progress", Retry: true}
+			break
+		}
 		if err != nil {
 			var mismatch *directRelayMismatchError
 			if errors.As(err, &mismatch) {
@@ -599,13 +748,26 @@ func controlCallDeadline(deadlineUnixMilli int64, now time.Time) time.Time {
 	return limit
 }
 
-// runControlCall runs fn under the given deadline (none when zero) and
-// cancels it if the caller hangs up.
-func runControlCall(conn net.Conn, deadlineUnixMilli int64, fn func(context.Context) (proto.Envelope, error)) (proto.Envelope, error) {
-	callCtx, cancel := context.WithCancel(context.Background())
+// errControlCallsFull: maxInFlightControlCalls are in progress.
+var errControlCallsFull = errors.New("too many control calls in progress")
+
+// runControlCall runs fn, as one of the calls in progress, under the given
+// deadline (none when zero). It cancels it if the caller hangs up or the
+// daemon stops. wait says whether to wait for a place. The place is given back
+// however fn ends: a panic in it is recovered further up, and the daemon goes
+// on.
+func (h *ReverseHub) runControlCall(ctx context.Context, conn net.Conn, wait bool, deadlineUnixMilli int64, fn func(context.Context) (proto.Envelope, error)) (proto.Envelope, error) {
+	release, ok := h.acquireCallSlot(ctx, wait)
+	if !ok {
+		return proto.Envelope{}, errControlCallsFull
+	}
+	defer release()
+	callCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	if deadlineUnixMilli > 0 {
-		cancel()
-		callCtx, cancel = context.WithDeadline(context.Background(), time.UnixMilli(deadlineUnixMilli))
+		var cancelDeadline context.CancelFunc
+		callCtx, cancelDeadline = context.WithDeadline(callCtx, time.UnixMilli(deadlineUnixMilli))
+		defer cancelDeadline()
 	}
 	// The CLI closes this loopback connection when its context is cancelled.
 	// Continue reading after the one complete request solely to observe that
@@ -615,9 +777,7 @@ func runControlCall(conn net.Conn, deadlineUnixMilli int64, fn func(context.Cont
 		_, _ = io.Copy(io.Discard, conn)
 		cancel()
 	}()
-	out, err := fn(callCtx)
-	cancel()
-	return out, err
+	return fn(callCtx)
 }
 
 // setResponseFramed stores env, carrying its attachment raw after the JSON
@@ -812,7 +972,8 @@ func controlHandshake(conn net.Conn, token string) (*controlSession, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := writeControlMessage(conn, controlAuthHello{Auth: controlAuthVersion, ClientNonce: hex.EncodeToString(clientNonce)}, nil); err != nil {
+	auth := controlAuth{version: controlAuthFor(token), endpoint: controlEndpoint(conn.RemoteAddr())}
+	if err := writeControlMessage(conn, controlAuthHello{Auth: auth.version, ClientNonce: hex.EncodeToString(clientNonce)}, nil); err != nil {
 		return nil, err
 	}
 	decoder := json.NewDecoder(io.LimitReader(conn, maxControlChallengeBytes))
@@ -828,13 +989,13 @@ func controlHandshake(conn net.Conn, token string) (*controlSession, error) {
 	}
 	serverNonce, valid := decodeControlNonce(challenge.ServerNonce)
 	proof, proofErr := hex.DecodeString(challenge.Proof)
-	if challenge.Auth != controlAuthVersion || !valid || proofErr != nil ||
-		!hmac.Equal(proof, controlDaemonProof(token, clientNonce, serverNonce)) {
+	if challenge.Auth != auth.version || !valid || proofErr != nil ||
+		!hmac.Equal(proof, auth.daemonProof(token, clientNonce, serverNonce)) {
 		return nil, errControlImpostor
 	}
 	return &controlSession{
 		reader: io.MultiReader(decoder.Buffered(), conn),
-		proof:  hex.EncodeToString(controlClientProof(token, serverNonce, clientNonce)),
+		proof:  hex.EncodeToString(auth.clientProof(token, serverNonce, clientNonce)),
 		caps:   challenge.Capabilities,
 	}, nil
 }
@@ -1109,7 +1270,11 @@ func (a *App) callReverseDisconnect(serverName string) error {
 }
 
 func (a *App) controlTokenPath() string {
-	return filepath.Join(a.ConfigDir, "data", "control.token")
+	return controlTokenPath(a.ConfigDir)
+}
+
+func controlTokenPath(configDir string) string {
+	return filepath.Join(configDir, "data", "control.token")
 }
 
 func readControlTokenFile(path string) (string, error) {

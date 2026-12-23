@@ -92,6 +92,17 @@ type ConsoleState struct {
 	Terminal  bool      `json:"terminal"`
 	Version   string    `json:"version,omitempty"`
 	LogPath   string    `json:"log,omitempty"`
+	// Unknown is why fleet cannot tell whether a console runs. Running is
+	// false then.
+	Unknown string `json:"unknown,omitempty"`
+}
+
+// OtherVersion is the release the running console has, if it is not this one.
+func (s ConsoleState) OtherVersion() string {
+	if !s.Running || s.Version == "" || version.Canonical(s.Version) == version.Canonical(version.Version) {
+		return ""
+	}
+	return s.Version
 }
 
 // ConsoleLogPath is where a background console's output goes.
@@ -209,18 +220,15 @@ func readConsoleStateFile(configDir string) (ConsoleState, error) {
 }
 
 // consoleLockHeld reports whether a background console holds the config
-// directory's console lock.
-func consoleLockHeld(configDir string) bool {
-	lock, err := os.OpenFile(consolePath(configDir, consoleLockFile), os.O_RDWR, 0) // #nosec G304 -- fixed file inside the controller's own config dir
-	if err != nil {
-		return false
-	}
-	defer lock.Close()
-	acquired, err := tryAdvisoryFileLock(lock)
-	if err != nil {
-		return false
-	}
-	return !acquired
+// directory's console lock. An error means that fleet cannot tell.
+func consoleLockHeld(configDir string) (bool, error) {
+	return advisoryLockHeld(consolePath(configDir, consoleLockFile))
+}
+
+// removeStaleConsoleFiles removes what a console that ended without cleaning
+// up left behind, unless another one has started since.
+func removeStaleConsoleFiles(configDir string) {
+	_, _ = withFreeAdvisoryLock(consolePath(configDir, consoleLockFile), func() { removeConsoleFiles(configDir) })
 }
 
 // ReadConsole reports the config directory's background console. A console
@@ -228,7 +236,9 @@ func consoleLockHeld(configDir string) bool {
 // something answering on its port, never counts, so files left by one that
 // crashed (or a program that took its port afterwards) are not trusted.
 func ReadConsole(configDir string) ConsoleState {
-	if !consoleLockHeld(configDir) {
+	if held, err := consoleLockHeld(configDir); err != nil {
+		return ConsoleState{Unknown: err.Error()}
+	} else if !held {
 		return ConsoleState{}
 	}
 	st, err := readConsoleStateFile(configDir)
@@ -238,7 +248,7 @@ func ReadConsole(configDir string) ConsoleState {
 	if !processAlive(st.PID) {
 		return ConsoleState{Running: true, Starting: true}
 	}
-	st.Running, st.Starting = true, false
+	st.Running, st.Starting, st.Unknown = true, false, ""
 	st.LogPath = ConsoleLogPath(configDir)
 	return st
 }
@@ -276,11 +286,14 @@ type ConsoleStartOptions struct {
 }
 
 // StartConsole launches `fleet console serve` detached from the terminal and
-// waits until it publishes its address.
+// waits until it publishes its address. If it returns an error, the console it
+// launched is not running.
 func StartConsole(opts ConsoleStartOptions) (ConsoleState, error) {
 	configDir := opts.ConfigDir
 	if st := ReadConsole(configDir); st.Running {
 		return st, ErrConsoleRunning
+	} else if st.Unknown != "" {
+		return st, fmt.Errorf("not started, because fleet cannot tell whether a console already runs in the background: %s", st.Unknown)
 	}
 	exe := opts.Executable
 	if exe == "" {
@@ -347,7 +360,22 @@ func StartConsole(opts ConsoleStartOptions) (ConsoleState, error) {
 			}
 			return ConsoleState{}, fmt.Errorf("the background console failed to start (%s)%s", status, daemonLogExcerpt(logPath, offset))
 		case <-deadline.C:
-			return ConsoleState{}, fmt.Errorf("the background console (pid %d) did not start within %s; check `fleet console status`%s", pid, timeout, daemonLogExcerpt(logPath, offset))
+			if st := ReadConsole(configDir); st.Running && !st.Starting && st.PID == pid {
+				return st, nil
+			}
+			// The caller says that no console was started, and goes on serving
+			// itself if it was handing over. One that finished starting later
+			// would hold the same listening socket and session token.
+			err := fmt.Errorf("the background console (pid %d) did not start within %s and was stopped%s", pid, timeout, daemonLogExcerpt(logPath, offset))
+			if killErr := cmd.Process.Kill(); killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
+				return ConsoleState{}, fmt.Errorf("the background console (pid %d) did not start within %s and could not be stopped (%w); stop it with `fleet console stop`", pid, timeout, killErr)
+			}
+			select {
+			case <-exited:
+				removeStaleConsoleFiles(configDir)
+			case <-time.After(5 * time.Second):
+			}
+			return ConsoleState{}, err
 		case <-tick.C:
 			if st := ReadConsole(configDir); st.Running && !st.Starting && st.PID == pid {
 				return st, nil
@@ -363,15 +391,23 @@ type ConsoleStopResult struct {
 }
 
 // StopConsole stops the config directory's background console and waits
-// for it to exit. It only signals a process that holds the console lock and
-// (where the OS shows it) runs `fleet console serve`.
+// for it to exit. It only signals while the console lock is held, and only the
+// process the state file means (see stopFleetProcess).
 func StopConsole(configDir string, timeout time.Duration) (ConsoleStopResult, error) {
 	var result ConsoleStopResult
 	if timeout <= 0 {
 		timeout = consoleStopTimeout
 	}
-	if !consoleLockHeld(configDir) {
-		removeConsoleFiles(configDir)
+	held, err := consoleLockHeld(configDir)
+	if err != nil {
+		return result, fmt.Errorf("nothing was stopped, because fleet cannot tell whether a console runs in the background: %w", err)
+	}
+	if !held {
+		if _, err := readConsoleStateFile(configDir); !errors.Is(err, os.ErrNotExist) {
+			removeStaleConsoleFiles(configDir)
+		} else if _, err := os.Stat(consolePath(configDir, consoleKeyFile)); err == nil {
+			removeStaleConsoleFiles(configDir)
+		}
 		return result, nil
 	}
 	st, err := readConsoleStateFile(configDir)
@@ -381,18 +417,18 @@ func StopConsole(configDir string, timeout time.Duration) (ConsoleStopResult, er
 	if !processAlive(st.PID) {
 		return result, fmt.Errorf("a fleet console holds the console lock but pid %d is not running; stop it manually", st.PID)
 	}
-	if ok, why := processLooksLikeFleet(st.PID, "console", "serve"); !ok {
-		return result, fmt.Errorf("refusing to signal pid %d: %s", st.PID, why)
+	if err := stopFleetProcess(st.PID, fileModTime(consolePath(configDir, consoleStateFile)), "console", "serve"); err != nil {
+		return result, fmt.Errorf("stop the background console: %w", err)
 	}
 	result.WasRunning, result.PID = true, st.PID
-	if err := terminateProcess(st.PID); err != nil {
-		return result, fmt.Errorf("stop the background console (pid %d): %w", st.PID, err)
-	}
 	// Wait for the lock, not just the process: on Windows a terminated
 	// process lets go of its handles (and so the lock) a moment after it is
 	// gone, and until then the console still looks like it is running.
 	deadline := time.Now().Add(timeout)
-	for consoleLockHeld(configDir) {
+	for {
+		if held, err := consoleLockHeld(configDir); err == nil && !held {
+			break
+		}
 		if time.Now().After(deadline) {
 			if processAlive(st.PID) {
 				return result, fmt.Errorf("the background console (pid %d) did not exit within %s", st.PID, timeout)
@@ -401,6 +437,6 @@ func StopConsole(configDir string, timeout time.Duration) (ConsoleStopResult, er
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	removeConsoleFiles(configDir) // Windows ends it without a chance to clean up
+	removeStaleConsoleFiles(configDir) // Windows ends it without a chance to clean up
 	return result, nil
 }

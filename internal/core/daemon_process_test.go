@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -25,8 +27,8 @@ import (
 
 // TestDaemonHelperProcess is not a real test: StartDaemon tests launch this
 // test binary with FLEET_TEST_DAEMON_HELPER set, and it then behaves like a
-// minimal `fleet daemon` (claim, listen on the control address, exit on
-// SIGTERM) — or, in "fail" mode, like one that cannot start.
+// minimal `fleet daemon` (claim, serve the control address, exit on SIGTERM) —
+// or, in "fail" mode, like one that cannot start.
 func TestDaemonHelperProcess(t *testing.T) {
 	mode := os.Getenv("FLEET_TEST_DAEMON_HELPER")
 	if mode == "" {
@@ -49,18 +51,14 @@ func TestDaemonHelperProcess(t *testing.T) {
 		os.Exit(5)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			_ = conn.Close()
-		}
-	}()
-	<-ctx.Done()
+	app := &App{ConfigDir: os.Getenv("FLEET_TEST_DAEMON_DIR")}
+	token, err := app.generateControlToken()
+	if err != nil {
+		fmt.Println(err)
+		os.Exit(6)
+	}
+	_ = NewReverseHub(app, token).ServeControl(ctx, listener)
 	stop()
-	_ = listener.Close()
 	instance.Release()
 	os.Exit(0)
 }
@@ -155,11 +153,184 @@ func TestStopDaemonRefusesUnmanagedControlListener(t *testing.T) {
 	}
 	defer listener.Close()
 	address := listener.Addr().String()
-	if state := DaemonStatus(dir, address); !state.Running || state.PID != 0 || !state.ControlReachable {
-		t.Fatalf("status = %+v; want running via the control address", state)
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	check := func(when string) {
+		t.Helper()
+		state := DaemonStatus(dir, address)
+		if state.Running || state.PID != 0 || !state.ControlReachable || !strings.Contains(state.Describe(), "not running; something else answers") {
+			t.Fatalf("%s: status = %+v (%s); want not running, with something else on the control address", when, state, state.Describe())
+		}
+		if _, err := StopDaemon(dir, address, time.Second); err == nil || !strings.Contains(err.Error(), "something else answers on its control address") {
+			t.Fatalf("%s: stop = %v", when, err)
+		}
+		// `fleet start` must not report it as the running daemon (FND-0426).
+		res, err := StartDaemon(DaemonStartOptions{ConfigDir: dir, ControlAddress: address, Executable: filepath.Join(dir, "must-not-run")})
+		if err == nil || res.AlreadyRunning || !strings.Contains(err.Error(), "cannot start: something else answers") {
+			t.Fatalf("%s: start = %+v, %v", when, res, err)
+		}
 	}
-	if _, err := StopDaemon(dir, address, time.Second); err == nil || !strings.Contains(err.Error(), "did not record a pid file") {
-		t.Fatalf("stop of an unmanaged daemon = %v", err)
+	check("no token")
+	if _, err := (&App{ConfigDir: dir}).generateControlToken(); err != nil {
+		t.Fatal(err)
+	}
+	check("a token a daemon left behind")
+}
+
+// A daemon that proves it holds this directory's token is running, whatever
+// has become of its lock and pid file.
+func TestDaemonStatusBelievesADaemonThatProvesItself(t *testing.T) {
+	app, _ := controlBenchFleet(t, nil)
+	address := app.Config.Runtime.ControlAddress
+	state := DaemonStatus(app.ConfigDir, address)
+	if !state.Running || !state.ControlReachable || state.PID != 0 || state.Unknown != "" {
+		t.Fatalf("status = %+v; want running", state)
+	}
+	if _, err := StopDaemon(app.ConfigDir, address, time.Second); err == nil || !strings.Contains(err.Error(), "stop it manually") {
+		t.Fatalf("stop of a daemon without a pid = %v", err)
+	}
+}
+
+// FND-0425: any number of commands can ask at once whether the daemon runs
+// without one taking another for it.
+func TestLockProbesDoNotSeeEachOther(t *testing.T) {
+	dir := t.TempDir()
+	first, err := ClaimDaemon(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.Release() // the lock file exists, and nobody holds it
+	var wg sync.WaitGroup
+	var held atomic.Int32
+	for range 8 {
+		wg.Go(func() {
+			for range 300 {
+				if daemonLockHeld(dir) {
+					held.Add(1)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if n := held.Load(); n != 0 {
+		t.Fatalf("%d of 2400 probes saw a daemon that does not run", n)
+	}
+	// A probe in progress does not keep a daemon, or a clean-up, out either.
+	probe, err := os.Open(daemonLockPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if free, err := trySharedAdvisoryFileLock(probe); !free || err != nil {
+		t.Fatalf("shared lock = %v, %v", free, err)
+	}
+	time.AfterFunc(100*time.Millisecond, func() { _ = probe.Close() })
+	second, err := ClaimDaemon(dir)
+	if err != nil {
+		t.Fatalf("claim during a probe: %v", err)
+	}
+	second.Release()
+}
+
+// FND-0425: when fleet cannot tell whether the daemon or the console runs, it
+// says so, and neither starts nor stops nor deletes anything.
+func TestAnUnreadableLockIsNotAFreeLock(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a link to itself as the unreadable lock")
+	}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "data"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"daemon.lock", consoleLockFile} {
+		if err := os.Symlink(name, filepath.Join(dir, "data", name)); err != nil { // opening it fails, for root too
+			t.Fatal(err)
+		}
+	}
+	if err := writeDaemonPIDFile(dir, os.Getpid()); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{consoleStateFile, consoleKeyFile} {
+		if err := os.WriteFile(consolePath(dir, name), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if state := DaemonStatus(dir, ""); state.Running || state.Unknown == "" || state.StalePIDFile || !strings.Contains(state.Describe(), "cannot tell") {
+		t.Fatalf("daemon status = %+v (%s)", state, state.Describe())
+	}
+	if state := ReadConsole(dir); state.Running || state.Unknown == "" {
+		t.Fatalf("console state = %+v", state)
+	}
+	if _, err := StartDaemon(DaemonStartOptions{ConfigDir: dir, ControlAddress: "127.0.0.1:1", Executable: filepath.Join(dir, "must-not-run")}); err == nil || !strings.Contains(err.Error(), "cannot tell") {
+		t.Fatalf("start = %v", err)
+	}
+	if _, err := StartConsole(ConsoleStartOptions{ConfigDir: dir, Executable: filepath.Join(dir, "must-not-run")}); err == nil || !strings.Contains(err.Error(), "cannot tell") {
+		t.Fatalf("console start = %v", err)
+	}
+	if _, err := StopDaemon(dir, "", time.Second); err == nil || !strings.Contains(err.Error(), "cannot tell") {
+		t.Fatalf("stop = %v", err)
+	}
+	if _, err := StopConsole(dir, time.Second); err == nil || !strings.Contains(err.Error(), "cannot tell") {
+		t.Fatalf("console stop = %v", err)
+	}
+	for _, path := range []string{DaemonPIDPath(dir), consolePath(dir, consoleStateFile), consolePath(dir, consoleKeyFile)} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("%s was deleted: %v", filepath.Base(path), err)
+		}
+	}
+}
+
+// FND-0420: the daemon says which release it runs, and one that is not this
+// binary's is pointed out.
+func TestDaemonRecordsItsVersion(t *testing.T) {
+	setControllerVersion(t, "v2.7.0")
+	dir := t.TempDir()
+	instance, err := ClaimDaemon(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state := DaemonStatus(dir, ""); state.Version != "v2.7.0" || state.OtherVersion() != "" {
+		t.Fatalf("status = %+v", state)
+	}
+	setControllerVersion(t, "v2.8.0") // the binary was updated; the daemon was not restarted
+	state := DaemonStatus(dir, "")
+	if state.OtherVersion() != "v2.7.0" || !strings.Contains(state.Describe(), "as v2.7.0 while this is v2.8.0: restart it") {
+		t.Fatalf("status after the update = %+v (%s)", state, state.Describe())
+	}
+	// Left behind by another daemon, it says nothing about this one.
+	if err := os.WriteFile(daemonVersionPath(dir), []byte("1 v1.0.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if state := DaemonStatus(dir, ""); state.Version != "" {
+		t.Fatalf("status with another daemon's version file = %+v", state)
+	}
+	instance.Release()
+	if _, err := os.Stat(daemonVersionPath(dir)); !os.IsNotExist(err) {
+		t.Fatalf("version file left behind: %v", err)
+	}
+}
+
+func TestRefuseLaterStart(t *testing.T) {
+	recorded := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	for name, tc := range map[string]struct {
+		started, recorded time.Time
+		refused           bool
+	}{
+		"before it wrote its pid":        {recorded.Add(-time.Second), recorded, false},
+		"within a second, by ps's count": {recorded.Add(time.Second), recorded, false},
+		"another process, a day later":   {recorded.Add(24 * time.Hour), recorded, true},
+		"start unknown":                  {time.Time{}, recorded, false},
+		"no pid file":                    {recorded, time.Time{}, false},
+	} {
+		if why := refuseLaterStart(tc.started, tc.recorded); (why != "") != tc.refused {
+			t.Errorf("%s: %q, want refused=%v", name, why, tc.refused)
+		}
 	}
 }
 
@@ -272,7 +443,7 @@ func TestRunDaemonAnnouncesReadyAfterBinding(t *testing.T) {
 		t.Fatalf("daemon on a busy port: err=%v ready called=%v", err, called)
 	}
 
-	app.Config.Runtime.ListenAddress = freeLoopbackAddress(t)
+	app.Config.Runtime.ListenAddress = "127.0.0.1:0"
 	ctx, cancel := context.WithCancel(context.Background())
 	ready := make(chan error, 1)
 	done := make(chan error, 1)

@@ -13,7 +13,17 @@ import (
 )
 
 func tryAdvisoryFileLock(file *os.File) (bool, error) {
-	err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+	return tryFlock(file, unix.LOCK_EX)
+}
+
+// trySharedAdvisoryFileLock takes the lock unless a process holds it
+// exclusively. file may be open for reading only.
+func trySharedAdvisoryFileLock(file *os.File) (bool, error) {
+	return tryFlock(file, unix.LOCK_SH)
+}
+
+func tryFlock(file *os.File, how int) (bool, error) {
+	err := unix.Flock(int(file.Fd()), how|unix.LOCK_NB)
 	if err == nil {
 		return true, nil
 	}

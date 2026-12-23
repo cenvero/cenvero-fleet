@@ -536,10 +536,9 @@ func helperCommand(exe, configDir string) *exec.Cmd {
 
 // StopHelper asks the config dir's helper to exit (SIGTERM; on Windows the
 // process is terminated) and waits up to timeout for it. Like StopDaemon it
-// only signals the process that holds the helper lock and whose pid file names
-// it (and, where the OS shows it, whose command line runs __helper), so a
-// recycled pid is never touched. It reports whether a helper was stopped; one
-// that is not running is not an error, and a stale pid file is removed.
+// only signals while the lock is held, and only the process the pid file means
+// (see stopFleetProcess). It reports whether a helper was stopped; one that is
+// not running is not an error, and a stale pid file is removed.
 func StopHelper(configDir string, timeout time.Duration) (bool, error) {
 	if timeout <= 0 {
 		timeout = HelperStopTimeout
@@ -557,11 +556,8 @@ func StopHelper(configDir string, timeout time.Duration) (bool, error) {
 	case !processAlive(pid):
 		return false, fmt.Errorf("a background helper holds %s but its pid file names pid %d, which is not running", configDir, pid)
 	}
-	if ok, why := processLooksLikeHelper(pid); !ok {
-		return false, fmt.Errorf("refusing to signal pid %d: %s", pid, why)
-	}
-	if err := terminateProcess(pid); err != nil {
-		return false, fmt.Errorf("stop the background helper (pid %d): %w", pid, err)
+	if err := stopFleetProcess(pid, fileModTime(HelperPIDPath(configDir)), HelperCommand); err != nil {
+		return false, fmt.Errorf("stop the background helper: %w", err)
 	}
 	// Wait for the lock, not just the process: on Windows a terminated
 	// process lets go of its handles (the lock, its executable) a moment after

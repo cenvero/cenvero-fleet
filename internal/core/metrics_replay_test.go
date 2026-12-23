@@ -171,9 +171,7 @@ func TestReverseSessionIsLiveDuringReplay(t *testing.T) {
 	defer stop()
 
 	waitForReverseSession(t, hub, "live")
-	for queue.pages.Load() == 0 {
-		time.Sleep(5 * time.Millisecond)
-	}
+	waitFor(t, "the replay to start", func() bool { return queue.pages.Load() > 0 })
 	// The replay is parked inside its first page; the server must answer.
 	if services, err := app.ListServices("live"); err != nil || len(services) != 1 {
 		t.Fatalf("call during replay = %v, err=%v", services, err)

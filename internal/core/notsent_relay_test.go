@@ -23,12 +23,19 @@ func TestNotSentSurvivesTheDaemon(t *testing.T) {
 	// The server stops answering: the daemon's dial fails.
 	f.daemon.DisconnectPooledSessions()
 	f.cli.DisconnectPooledSessions()
-	dead, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	// (The test keeps the port, hanging up on whoever connects: one it let go
+	// of could be taken by another process.)
+	dead := loopbackListener(t)
+	go func() {
+		for {
+			conn, err := dead.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
 	deadPort := dead.Addr().(*net.TCPAddr).Port
-	_ = dead.Close()
 	for _, app := range []*App{f.cli, f.daemon} {
 		if err := app.updateExistingServer("web", func(s *ServerRecord) bool { s.Port = deadPort; return true }); err != nil {
 			t.Fatal(err)
@@ -42,7 +49,7 @@ func TestNotSentSurvivesTheDaemon(t *testing.T) {
 	defer cancel()
 	_, err = f.cli.callRPCContext(ctx, record, proto.Envelope{Action: "service.restart"})
 	if err == nil {
-		t.Fatal("a call to a closed port succeeded")
+		t.Fatal("a call to a server that hangs up succeeded")
 	}
 	if !transport.RequestNotSent(err) {
 		t.Fatalf("relayed dial failure %v: RequestNotSent = false, want true so --retry may retry it", err)

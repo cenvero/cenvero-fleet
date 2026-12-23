@@ -23,9 +23,8 @@ const sessionIdleTTL = 2 * time.Minute
 // maxLeaseHold is how long a lease that has not come back still counts as a
 // call in progress, keeping its connection from being retired as idle. It is
 // above the longest single call (an agent bounds shell.exec at 10 minutes) and
-// also bounds the effect of a lease its holder dropped without releasing it
-// (sessionpool_transfer.go's retire does that today): such a lease keeps its
-// connection from idle expiry for at most this long.
+// also bounds the effect of a lease its holder dropped without releasing it:
+// such a lease keeps its connection from idle expiry for at most this long.
 const maxLeaseHold = 30 * time.Minute
 
 // wallNow is the current time without its monotonic reading, so durations
@@ -76,7 +75,7 @@ var (
 type sessionPool struct {
 	mu      sync.Mutex
 	entries map[string]*pooledServer
-	dialMu  map[string]*sync.Mutex
+	dialMu  map[string]dialLock
 	closed  bool
 }
 
@@ -140,9 +139,30 @@ func (p *pooledServer) expiredLocked(now time.Time) bool {
 func newSessionPool() *sessionPool {
 	return &sessionPool{
 		entries: make(map[string]*pooledServer),
-		dialMu:  make(map[string]*sync.Mutex),
+		dialMu:  make(map[string]dialLock),
 	}
 }
+
+// dialLock serialises connection setup to one server. It holds a value while
+// someone has it.
+type dialLock chan struct{}
+
+// lock waits for the lock until ctx ends: whoever has it may be dialling a
+// server that answers slowly or not at all, for as long as its own deadline
+// allows, which is not the waiting caller's.
+func (l dialLock) lock(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case l <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (l dialLock) unlock() { <-l }
 
 // dialLock returns the per-server lock that serialises connection setup.
 //
@@ -152,18 +172,18 @@ func newSessionPool() *sessionPool {
 // connections is immediately thrown away. Holding this lock across only the dial
 // (never across the RPC itself) means the first caller establishes the
 // connection and the rest pick it up from the pool.
-func (sp *sessionPool) dialLock(serverName string) *sync.Mutex {
+func (sp *sessionPool) dialLock(serverName string) dialLock {
 	if sp == nil {
-		return &sync.Mutex{} // unpooled: nothing to serialise against
+		return make(dialLock, 1) // unpooled: nothing to serialise against
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if sp.dialMu == nil {
-		sp.dialMu = make(map[string]*sync.Mutex)
+		sp.dialMu = make(map[string]dialLock)
 	}
 	mu, ok := sp.dialMu[serverName]
 	if !ok {
-		mu = &sync.Mutex{}
+		mu = make(dialLock, 1)
 		sp.dialMu[serverName] = mu
 	}
 	return mu

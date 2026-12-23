@@ -232,15 +232,20 @@ type ReverseHub struct {
 	activeMu       sync.Mutex
 	activeTotal    int
 	activeByServer map[string]int
-	controlSlots   chan struct{}
-	// controlWaiters bounds how many control connections may be queued waiting
-	// for a handler slot; beyond it a connection is refused outright.
+	// controlPreAuth holds the control connections that have not proved yet
+	// that they hold the token.
+	controlPreAuth controlPreAuth
+	// controlSlots bounds how many authenticated control requests are read at
+	// once.
+	controlSlots chan struct{}
+	// controlWaiters bounds how many authenticated callers may wait for such
+	// a slot; a further one is told the daemon is busy.
 	controlWaiters chan struct{}
 	// controlCalls bounds authenticated control calls in progress.
 	controlCalls chan struct{}
 
-	// bg tracks the connections being served (signing in, enrolling,
-	// registering) and the goroutines a registered session leaves behind
+	// bg tracks the connections being served (agents signing in, enrolling,
+	// registering; control requests) and the goroutines a registered session leaves behind
 	// (clearing it when its connection ends, replaying its metrics backlog).
 	// They write pins, server records and the audit log, so Close waits for
 	// them: before, they could still be writing after the hub and the App
@@ -367,25 +372,17 @@ func (h *ReverseHub) Serve(ctx context.Context, listener net.Listener) error {
 		h.Close()
 	}()
 
-	for {
-		conn, err := listener.Accept()
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			return fmt.Errorf("accept reverse transport connection: %w", err)
-		}
+	return acceptConns(ctx, listener, "reverse agents", func(conn net.Conn) {
 		// Bound concurrent pre-auth handshakes: drop (don't queue) excess
 		// connections so half-open floods can't exhaust goroutines/fds.
 		select {
 		case reverseHandshakeSlots <- struct{}{}:
 		default:
 			_ = conn.Close()
-			continue
+			return
 		}
 		go func() {
-			var once sync.Once
-			releaseHandshake := func() { once.Do(func() { <-reverseHandshakeSlots }) }
+			releaseHandshake := sync.OnceFunc(func() { <-reverseHandshakeSlots })
 			defer releaseHandshake()
 			defer guardPanic("reverse agent connection")
 			// serveConnAfterAuth audits the failures worth an operator's
@@ -394,7 +391,7 @@ func (h *ReverseHub) Serve(ctx context.Context, listener net.Listener) error {
 			// connection or a peer that never got as far as a key.
 			_ = h.serveConnAfterAuth(conn, releaseHandshake)
 		}()
-	}
+	})
 }
 
 // reverseHandshakeTimeout bounds how long a reverse agent's SSH handshake may
@@ -782,9 +779,12 @@ func (h *ReverseHub) Close() {
 		_ = conn.Close()
 	}
 	// With its connection closed nothing above keeps running, so this waits
-	// only for writes already under way.
-	h.bg.Wait()
+	// only for writes already under way; the bound is for a disk that hangs.
+	waitWithin(&h.bg, hubCloseGrace)
 }
+
+// hubCloseGrace is well under DaemonStopTimeout, like daemonBackgroundGrace.
+const hubCloseGrace = 5 * time.Second
 
 // goTracked runs fn on its own goroutine and makes Close wait for it. Once
 // Close has begun it runs nothing and reports false.
@@ -1361,9 +1361,10 @@ func (a *App) generateControlToken() (string, error) {
 	}
 	// The prefix tells callers that this daemon performs mutual
 	// authentication, so they never fall back to presenting the token in the
-	// clear to whatever answers on the control address. Callers from before
-	// that treat the whole string as an opaque token, as they always have.
-	token := controlTokenMutualAuthPrefix + hex.EncodeToString(raw)
+	// clear to whatever answers on the control address; the suffix, that its
+	// handshake is bound to that address. Callers from before that treat the
+	// whole string as an opaque token, as they always have.
+	token := controlTokenMutualAuthPrefix + hex.EncodeToString(raw) + controlTokenBoundSuffix
 	tokenPath := a.controlTokenPath()
 	if err := os.MkdirAll(filepath.Dir(tokenPath), 0o750); err != nil {
 		return "", fmt.Errorf("create data dir for control token: %w", err)
@@ -1410,7 +1411,11 @@ func (a *App) RunDaemon(ctx context.Context) error {
 		return fmt.Errorf("listen for local control on %s: %w", a.Config.Runtime.ControlAddress, err)
 	}
 	defer controlListener.Close()
+	return a.runDaemonOn(ctx, reverseListener, controlListener)
+}
 
+// runDaemonOn is RunDaemon on listeners that are already bound.
+func (a *App) runDaemonOn(ctx context.Context, reverseListener, controlListener net.Listener) error {
 	// Shut down cleanly on SIGTERM (service managers) as well as the
 	// caller's own cancellation, so the token file below is removed.
 	ctx, stopSignals := signal.NotifyContext(ctx, syscall.SIGTERM)
