@@ -30,4 +30,12 @@ key_mode="$(stat -c '%a' "${secret_key}" 2>/dev/null || stat -f '%Lp' "${secret_
 command -v minisign >/dev/null 2>&1 || { echo "minisign is required" >&2; exit 1; }
 
 trusted_comment="cenvero-fleet ${product} v${version} ${target}"
-exec minisign -Sm "${artifact}" -s "${secret_key}" -x "${signature}" -t "${trusted_comment}"
+minisign -Sm "${artifact}" -s "${secret_key}" -x "${signature}" -t "${trusted_comment}"
+# Clients verify with the committed key, so check that they will accept it.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+public_key="$("${SCRIPT_DIR}/minisign-public-key.sh" <"${FLEET_ROOT_DIR:-${SCRIPT_DIR}/..}/internal/update/signing.pub")"
+minisign -Vm "${artifact}" -P "${public_key}" -x "${signature}" >/dev/null 2>&1 || {
+  rm -f "${signature}"
+  echo "the new signature of ${name} does not verify with the committed release key" >&2
+  exit 1
+}

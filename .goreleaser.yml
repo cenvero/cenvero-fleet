@@ -17,6 +17,8 @@ builds:
     ldflags:
       - -s -w -X github.com/cenvero/fleet/internal/version.Version={{.Version}}
     flags: [-trimpath]
+    # The commit's time, not the build's: anyone can rebuild the same binary.
+    mod_timestamp: "{{ .CommitTimestamp }}"
 
   - id: fleet-agent
     main: ./cmd/fleet-agent
@@ -32,6 +34,8 @@ builds:
     ldflags:
       - -s -w -X github.com/cenvero/fleet/internal/version.Version={{.Version}}
     flags: [-trimpath]
+    # The commit's time, not the build's: anyone can rebuild the same binary.
+    mod_timestamp: "{{ .CommitTimestamp }}"
 
 archives:
   - id: fleet-archive
@@ -82,7 +86,8 @@ signs:
       - "${signature}"
       - "${artifact}"
   # checksums.txt is deliberately not signed here: the per-archive signatures
-  # are what installers and updaters verify. The release manifest is signed
+  # are what installers and updaters verify. release.yml records build
+  # provenance for the files it lists. The release manifest is signed
   # (minisign and ML-DSA-87, with an expiry) by scripts/update-manifest.sh in
   # release.yml's update-manifest and resign-manifest jobs.
 

@@ -28,12 +28,14 @@ jobs:
         run: |
           go mod tidy
           git diff --exit-code -- go.mod go.sum
+      # The *_windows.go and *_darwin.go files are only looked at for their own
+      # GOOS.
       - name: go vet
-        run: go vet ./...
+        run: for os in linux darwin windows; do GOOS="${os}" go vet ./...; done
       - name: Install staticcheck (pinned)
-        run: go install honnef.co/go/tools/cmd/staticcheck@v0.7.0
+        run: go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
       - name: Run staticcheck
-        run: staticcheck ./...
+        run: for os in linux darwin windows; do GOOS="${os}" staticcheck ./...; done
 
   test:
     name: Test
@@ -66,6 +68,8 @@ jobs:
             goarch: arm64
           - goos: windows
             goarch: amd64
+          - goos: windows
+            goarch: arm64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
@@ -98,6 +102,24 @@ jobs:
           go test ./internal/cli -count=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+  platform-test:
+    name: Full tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # Not required yet: when this job was added, the full suite had never run on
+    # these systems. Remove this line once both are green.
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - name: Test
+        run: go test ./...
+
   security:
     name: Security
     runs-on: ubuntu-latest
@@ -109,22 +131,27 @@ jobs:
       - name: Install scanners
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.6.0
-          go install github.com/securego/gosec/v2/cmd/gosec@v2.28.0
+          go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
       - name: Run govulncheck
-        run: govulncheck ./...
+        run: for os in linux darwin windows; do GOOS="${os}" govulncheck ./...; done
       - name: Run gosec
-        run: gosec ./...
+        run: for os in linux darwin windows; do GOOS="${os}" gosec ./...; done
 
   manifest-validate:
     name: Validate manifest
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Validate JSON syntax
-        run: jq empty public/manifest.json
-      - name: Validate schema basics
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      # The release tooling test signs and verifies with real throwaway keys.
+      - name: Install minisign
         run: |
-          jq -e '(.channels | has("stable") and has("beta") and has("alpha")) and (.binaries | type == "object") and (.agent_binaries | type == "object")' public/manifest.json >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y minisign
+      - name: Check the published site
+        run: ./scripts/check-public-site.sh
       - name: Validate release tooling
         run: ./scripts/test-release-tools.sh
 
@@ -140,12 +167,14 @@ jobs:
           MINISIGN_PUBLIC_KEY: |
             untrusted comment: placeholder
             REPLACE_WITH_MINISIGN_PUBLIC_KEY
-          RELEASE_BOT_TOKEN: test-token
+          RELEASE_MLDSA87_SECRET_KEY: not-a-real-key
         run: |
-          if ./scripts/validate-release-env.sh; then
+          if output="$(./scripts/validate-release-env.sh 2>&1)"; then
             echo "expected placeholder public key to be rejected" >&2
             exit 1
           fi
+          # Refused for that reason, not for another one.
+          grep -F 'missing or a placeholder' <<<"${output}"
 
   deploy-pages:
     name: Deploy Pages

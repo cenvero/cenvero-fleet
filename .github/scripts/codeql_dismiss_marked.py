@@ -4,8 +4,8 @@
 """Dismiss CodeQL alerts that the code marks as reviewed false positives.
 
 A finding that has been reviewed and is not a vulnerability is marked in the
-source, on the flagged line or the line directly above it, with the rule id and
-the reason:
+source, in a comment line directly above the flagged line or at the end of that
+line, with the rule id and the reason:
 
     // codeql[go/path-injection] operator-chosen local path; see cleanLocal
 
@@ -16,6 +16,10 @@ with the marker's reason as the comment — only those whose location carries a
 marker naming that alert's rule. Every other alert stays open, and a marker
 covers only the rule(s) it names, so a new, different finding on a marked line
 is still reported. Markers are reviewed like any other code change.
+
+A marker keeps covering its line: a later alert of the same rule there is
+dismissed as well, and so is one that somebody reopened. To keep such an alert
+open, remove the marker.
 
 Usage (in CI, with GITHUB_TOKEN, GITHUB_REPOSITORY and GITHUB_REF set):
     python3 .github/scripts/codeql_dismiss_marked.py
@@ -30,7 +34,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-MARKER = re.compile(r"codeql\[([A-Za-z0-9_/,\- ]+)\]\s*(?:--|:)?\s*(.*)")
+# The marker must start a comment, so that neither code nor a string that merely
+# contains the text dismisses anything.
+MARKER = re.compile(r"^(?P<code>.*?)(?://|#|/\*|<!--)\s*codeql\[([A-Za-z0-9_/,\- ]+)\]\s*(?:--|:)?\s*(.*)")
 DEFAULT_REASON = "Reviewed false positive; marked in the code."
 
 
@@ -47,8 +53,12 @@ def marker_reason(path, line, rule):
     for n in (line, line - 1):
         if 1 <= n <= len(lines):
             m = MARKER.search(lines[n - 1])
-            if m and rule in [r.strip() for r in m.group(1).split(",")]:
-                reason = m.group(2).strip().rstrip("*/").strip()
+            # Above the flagged line only a comment of its own counts; after
+            # code, an open quote means the "comment" is part of a string.
+            if m and ((n != line and m.group("code").strip()) or any(m.group("code").count(q) % 2 for q in "\"'`")):
+                continue
+            if m and rule in [r.strip() for r in m.group(2).split(",")]:
+                reason = m.group(3).strip().rstrip("*/").strip()
                 return (reason or DEFAULT_REASON)[:280]
     return None
 

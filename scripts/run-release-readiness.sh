@@ -21,7 +21,7 @@ echo "==> Checking release helper script syntax"
 # One file per run: bash -n reads only its first argument.
 for script in scripts/test-winget-publishing.sh scripts/prepare-winget-submission.sh scripts/submit-winget-release.sh scripts/winget-pr-title.sh scripts/test-winget-manifests.sh scripts/generate-winget-manifests.sh scripts/validate-winget-manifests.sh scripts/test-release-tools.sh scripts/run-scale-validation.sh scripts/sign-release-artifact.sh scripts/sync-signing-key.sh \
   scripts/update-manifest.sh scripts/validate-release-env.sh scripts/validate-release-manifest.sh \
-  scripts/validate-signing-assets.sh scripts/release-channel.sh public/install public/install.sh public/uninstall.sh; do
+  scripts/validate-signing-assets.sh scripts/release-channel.sh scripts/minisign-public-key.sh scripts/check-public-site.sh public/install public/install.sh public/uninstall.sh; do
   bash -n "${script}"
 done
 
@@ -51,10 +51,12 @@ pass "scale validation passed"
 
 echo
 echo "==> Live release setup status"
-if grep -R "REPLACE_WITH_MINISIGN_PUBLIC_KEY" public internal/update >/dev/null 2>&1; then
-  todo "sync the real minisign public key into installer and updater assets"
-else
+# The placeholder text also appears in the guards that refuse it, so compare
+# the keys themselves.
+if FLEET_MINISIGN_PUBLIC_KEY="$(cat internal/update/signing.pub)" ./scripts/validate-signing-assets.sh >/dev/null; then
   pass "minisign public key is synced into installer and updater assets"
+else
+  todo "sync the real minisign public key into installer and updater assets (scripts/sync-signing-key.sh)"
 fi
 
 # A release needs a post-quantum (ML-DSA-87) public key built into the

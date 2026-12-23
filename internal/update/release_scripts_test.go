@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -485,14 +486,29 @@ func TestReleaseScriptsRequireMLDSA87(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	secretKey, err := os.ReadFile(f.keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
 	releaseEnv := map[string]string{
-		"MINISIGN_SECRET_KEY":        base64.StdEncoding.EncodeToString([]byte("test-secret")),
-		"MINISIGN_PASSWORD":          "test",
+		"MINISIGN_SECRET_KEY":        base64.StdEncoding.EncodeToString(secretKey),
+		"MINISIGN_PASSWORD":          "test-password",
 		"MINISIGN_PUBLIC_KEY":        f.key.public,
 		"RELEASE_MLDSA87_SECRET_KEY": string(keyText),
 	}
 	if out, err := f.run(t, "validate-release-env.sh", releaseEnv); err != nil {
 		t.Fatalf("validate-release-env.sh with a built-in key: %v\n%s", err, out)
+	}
+	for name, value := range map[string]string{
+		"MINISIGN_SECRET_KEY": base64.StdEncoding.EncodeToString([]byte("test-secret")),
+		"MINISIGN_PASSWORD":   "wrong-password",
+		"MINISIGN_PUBLIC_KEY": newTestMinisignKey(t).public,
+	} {
+		wrong := maps.Clone(releaseEnv)
+		wrong[name] = value
+		if out, err := f.run(t, "validate-release-env.sh", wrong); err == nil || !strings.Contains(out, name) {
+			t.Fatalf("validate-release-env.sh passed with a wrong %s: %v\n%s", name, err, out)
+		}
 	}
 	releaseEnv["FLEET_RELEASESIGN"] = releaseTools.plain
 	if out, err := f.run(t, "validate-release-env.sh", releaseEnv); err == nil || !strings.Contains(out, "no ML-DSA-87 public key is built in") {

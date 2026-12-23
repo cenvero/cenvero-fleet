@@ -23,6 +23,9 @@ jobs:
     environment: release
     permissions:
       contents: write
+      # For the build provenance record only.
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -49,8 +52,13 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
-      # Refuses the release while no ML-DSA-87 public key is built into
-      # internal/update or the ML-DSA-87 secret is not one of the built-in keys.
+      - name: Install minisign
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y minisign
+      # Signs and verifies a test file with the minisign key, and refuses the
+      # release while no ML-DSA-87 public key is built into internal/update or
+      # the ML-DSA-87 secret is not one of the built-in keys.
       - name: Validate release secrets
         env:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
@@ -81,10 +89,6 @@ jobs:
         run: |
           ./scripts/sync-signing-key.sh
           ./scripts/validate-signing-assets.sh
-      - name: Install minisign
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y minisign
       # Every archive gets <archive>.minisig and <archive>.mldsa87.sig
       # (hybrid post-quantum signing, .goreleaser.yml signs).
       - name: Release with GoReleaser v2.17.1
@@ -113,6 +117,15 @@ jobs:
           done
           rm -f .release/releasesign
           rmdir .release 2>/dev/null || true
+      # A public record, independent of the signing keys, that ties every
+      # archive to this commit and workflow run. Check one with
+      # `gh attestation verify <archive> --repo <owner>/<repo>`. The release is
+      # already public here, so a failure must not stop the jobs that follow.
+      - name: Record build provenance
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-checksums: dist/checksums.txt
       - name: Upload release dist
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

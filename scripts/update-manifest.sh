@@ -163,7 +163,8 @@ else
   }
 
   fleet_entries='{}'; agent_entries='{}'
-  declare -A seen
+  # A list, not an associative array: macOS's own bash is 3.2.
+  seen=" "; seen_count=0
   version_no_v="${FLEET_VERSION#v}"
 
   while IFS= read -r artifact; do
@@ -185,8 +186,8 @@ else
     expected_name="${binary}_${version_no_v}_${goos}_${target#*-}.${expected_ext}"
     [ "${name}" = "${expected_name}" ] || { echo "artifact name is not bound to release metadata: ${name} (expected ${expected_name})" >&2; exit 1; }
     key="${binary}:${target}"
-    [ -z "${seen[${key}]:-}" ] || { echo "duplicate release artifact for ${key}" >&2; exit 1; }
-    seen[${key}]=1
+    [[ "${seen}" != *" ${key} "* ]] || { echo "duplicate release artifact for ${key}" >&2; exit 1; }
+    seen="${seen}${key} "; seen_count=$((seen_count + 1))
 
     artifact_path="$(resolve_artifact_path "${path}")" || { echo "artifact path not found: ${path}" >&2; exit 1; }
     sha256="$(sha256_file "${artifact_path}")"
@@ -216,10 +217,10 @@ else
 
   for binary in fleet fleet-agent; do
     for target in "${EXPECTED_TARGETS[@]}"; do
-      [ -n "${seen[${binary}:${target}]:-}" ] || { echo "incomplete release matrix: missing ${binary} ${target}" >&2; exit 1; }
+      [[ "${seen}" == *" ${binary}:${target} "* ]] || { echo "incomplete release matrix: missing ${binary} ${target}" >&2; exit 1; }
     done
   done
-  [ "${#seen[@]}" -eq 14 ] || { echo "unexpected release matrix size: ${#seen[@]}" >&2; exit 1; }
+  [ "${seen_count}" -eq 14 ] || { echo "unexpected release matrix size: ${seen_count}" >&2; exit 1; }
 
   jq --arg channel "${FLEET_CHANNEL}" --arg version "${FLEET_VERSION}" --arg release_date "${FLEET_RELEASE_DATE}" \
     --arg release_notes "${FLEET_RELEASE_NOTES_URL}" --argjson binaries "${fleet_entries}" --argjson agent_binaries "${agent_entries}" '

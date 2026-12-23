@@ -101,7 +101,8 @@ resolve_artifact_path() {
 }
 sha256_file() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"|awk '{print $1}'; else shasum -a 256 "$1"|awk '{print $1}'; fi; }
 
-declare -A seen
+# A list, not an associative array: macOS's own bash is 3.2.
+seen=" "
 validated=0
 while IFS= read -r artifact; do
   binary="$(jq -r '.binary' <<<"${artifact}")"; name="$(jq -r '.name' <<<"${artifact}")"; path="$(jq -r '.path' <<<"${artifact}")"
@@ -109,7 +110,7 @@ while IFS= read -r artifact; do
   [[ "${binary}" == fleet || "${binary}" == fleet-agent ]] || continue
   manifest_key=binaries; [ "${binary}" = fleet-agent ] && manifest_key=agent_binaries
   if [ "${goarch}" = arm ]; then [ "${goarm}" = 7 ] || exit 1; target="${goos}-armv7"; else target="${goos}-${goarch}"; fi
-  key="${binary}:${target}"; [ -z "${seen[${key}]:-}" ] || { echo "duplicate ${key}" >&2; exit 1; }; seen[${key}]=1
+  key="${binary}:${target}"; [[ "${seen}" != *" ${key} "* ]] || { echo "duplicate ${key}" >&2; exit 1; }; seen="${seen}${key} "
   artifact_path="$(resolve_artifact_path "${path}")" || { echo "artifact path missing: ${path}" >&2; exit 1; }
   signature_path="${artifact_path}.minisig"; [ -s "${signature_path}" ] || { echo "signature missing for ${name}" >&2; exit 1; }
   minisign -V -p "${PUBLIC_KEY_FILE}" -m "${artifact_path}" -x "${signature_path}" >/dev/null 2>&1 || {
@@ -129,7 +130,7 @@ while IFS= read -r artifact; do
 done < <(jq -c '.[] | select(.type=="Archive" or .type=="Zip") | ((.extra.Binary // (.extra.Binaries[0] // ""))|sub("\\.exe$";"")) as $bin | select($bin=="fleet" or $bin=="fleet-agent") | {binary:$bin,name:.name,path:.path,goos:.goos,goarch:.goarch,goarm:(.goarm // "")}' "${ARTIFACTS_PATH}")
 
 for binary in fleet fleet-agent; do for target in "${EXPECTED_TARGETS[@]}"; do
-  [ -n "${seen[${binary}:${target}]:-}" ] || { echo "incomplete release matrix: missing ${binary} ${target}" >&2; exit 1; }
+  [[ "${seen}" == *" ${binary}:${target} "* ]] || { echo "incomplete release matrix: missing ${binary} ${target}" >&2; exit 1; }
 done; done
 [ "${validated}" -eq 14 ] || { echo "expected 14 release artifacts, validated ${validated}" >&2; exit 1; }
 

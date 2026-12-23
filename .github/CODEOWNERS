@@ -1,4 +1,5 @@
-# Code owners for repository automation.
+# Code owners for everything that runs with release secrets or that people
+# trust when they install or update Fleet.
 #
 # IMPORTANT: this file on its own only REQUESTS a review — it does not block
 # anything. Enforcement is a repository setting, not a file: on main, enable
@@ -10,3 +11,18 @@
 # config, issue and PR templates. Everything that can run code in CI or change
 # how the repo is automated.
 /.github/ @cenvero
+
+# Scripts and tools that CI runs, some of them with the signing keys.
+/scripts/ @cenvero
+/tools/ @cenvero
+/.goreleaser.yml @cenvero
+/Makefile @cenvero
+
+# The published site: installers, the release manifest and its public key.
+/public/ @cenvero
+
+# The keys every binary trusts, and the code that checks them.
+/internal/update/ @cenvero
+/internal/crypto/ @cenvero
+/go.mod @cenvero
+/go.sum @cenvero

@@ -197,8 +197,8 @@ anything is built or published:
 | Tag | Channel |
 |---|---|
 | `v2.6.2` | stable |
-| `v3.0.0-beta.2`, `v3.0.0-beta2`, `v3.0.0-rc.1`, `v3.0.0-rc1` | beta |
-| `v3.0.0-alpha.1`, `v3.0.0-alpha1` | alpha |
+| `v3.0.0-beta.2`, `v3.0.0-rc.1` | beta |
+| `v3.0.0-alpha.1` | alpha |
 
 Any other pre-release suffix (`v3.0.0-preview.1`, `v3.0.0-rc` with no number) stops the
 release, so a tag GitHub marks as a pre-release can never land in the stable manifest that

@@ -2,20 +2,85 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Cenvero Fleet release manifest",
   "type": "object",
-  "required": ["channels", "binaries", "agent_binaries"],
+  "required": [
+    "channels",
+    "binaries",
+    "agent_binaries"
+  ],
   "properties": {
     "generated_at": {
       "type": "string"
     },
     "channels": {
       "type": "object",
-      "required": ["stable", "beta", "alpha"]
+      "required": [
+        "stable",
+        "beta",
+        "alpha"
+      ]
     },
     "binaries": {
-      "type": "object"
+      "$ref": "#/$defs/releases"
     },
     "agent_binaries": {
-      "type": "object"
+      "$ref": "#/$defs/releases"
+    },
+    "issued_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "when this manifest was signed"
+    },
+    "expires_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "clients refuse the manifest after this time; it is signed again every week"
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "grows with every signing; clients refuse a manifest older than one they accepted"
+    }
+  },
+  "$defs": {
+    "artifact": {
+      "type": "object",
+      "required": [
+        "url",
+        "sha256",
+        "signature_url",
+        "size"
+      ],
+      "properties": {
+        "url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{64}$"
+        },
+        "signature_url": {
+          "type": "string",
+          "description": "minisign signature of the archive"
+        },
+        "mldsa87_signature_url": {
+          "type": "string",
+          "description": "ML-DSA-87 signature of the archive; present from the first hybrid-signed release"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "releases": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "$ref": "#/$defs/artifact"
+        }
+      }
     }
   }
 }

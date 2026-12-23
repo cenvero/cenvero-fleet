@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_DIR="${FLEET_ROOT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="${FLEET_ROOT_DIR:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
 PUBLIC_KEY_FILE="${ROOT_DIR}/public/signing.pub"
 EMBEDDED_KEY_FILE="${ROOT_DIR}/internal/update/signing.pub"
 INSTALL_SH="${ROOT_DIR}/public/install.sh"
@@ -9,15 +10,7 @@ INSTALL_PS1="${ROOT_DIR}/public/install.ps1"
 
 : "${FLEET_MINISIGN_PUBLIC_KEY:?FLEET_MINISIGN_PUBLIC_KEY is required}"
 
-key_payload="$(printf '%s\n' "${FLEET_MINISIGN_PUBLIC_KEY}" | awk 'NF { line = $0 } END { print line }')"
-[ -n "${key_payload}" ] || {
-  echo "unable to derive minisign public key payload" >&2
-  exit 1
-}
-[ "${key_payload}" != "REPLACE_WITH_MINISIGN_PUBLIC_KEY" ] || {
-  echo "refusing to validate placeholder minisign public key" >&2
-  exit 1
-}
+key_payload="$(printf '%s\n' "${FLEET_MINISIGN_PUBLIC_KEY}" | "${SCRIPT_DIR}/minisign-public-key.sh")"
 
 extract_file_payload() {
   local path="$1"

@@ -33,7 +33,17 @@ jobs:
           if [ -z "${live}" ] || [ -z "${latest}" ]; then
             echo "deploy=false" >> "$GITHUB_OUTPUT"
           elif [ "${live}" != "${latest}" ]; then
-            echo "deploy=true" >> "$GITHUB_OUTPUT"
+            # Publishing helps only when main's manifest already names the
+            # release. When it does not (its update-manifest job failed or is
+            # still waiting), deploying main again would change nothing.
+            main="$(gh api -H 'Accept: application/vnd.github.raw+json' "repos/${{ github.repository }}/contents/public/manifest.json?ref=main" 2>/dev/null | jq -r '.channels.stable.version' 2>/dev/null || echo '')"
+            echo "main=${main}"
+            if [ "${main}" = "${latest}" ]; then
+              echo "deploy=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "::warning::main's manifest names ${main:-nothing}, not the latest release ${latest}; check that release's update-manifest job"
+              echo "deploy=false" >> "$GITHUB_OUTPUT"
+            fi
           else
             echo "deploy=false" >> "$GITHUB_OUTPUT"
           fi
@@ -42,6 +52,10 @@ jobs:
         if: steps.check.outputs.deploy == 'true'
         with:
           ref: main
+
+      - name: Check the published site
+        if: steps.check.outputs.deploy == 'true'
+        run: ./scripts/check-public-site.sh
 
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6
         if: steps.check.outputs.deploy == 'true'
