@@ -805,7 +805,11 @@ func (a *App) completeRotation(j *keyRotationJournal) (KeyRotationResult, error)
 	// this rotation has fully succeeded, keeping only the most recent
 	// keyRotationRetention snapshots (enough for rollback). Best-effort: a prune
 	// failure must not fail an otherwise-successful rotation.
-	pruned, pruneErr := pruneOldRotations(filepath.Join(a.ConfigDir, "keys", "rotations"), keyRotationRetention, retiredKeySnapshots(a.ConfigDir)...)
+	var pruned []string
+	inUse, pruneErr := retiredKeySnapshots(a.ConfigDir)
+	if pruneErr == nil {
+		pruned, pruneErr = pruneOldRotations(filepath.Join(a.ConfigDir, "keys", "rotations"), keyRotationRetention, inUse...)
+	}
 
 	auditDetails := fmt.Sprintf("rotation_dir=%s direct=%d reverse=%d skipped=%d pruned=%d", rotationDir, len(j.Direct), len(j.Reverse), len(j.Skipped), len(pruned))
 	if len(j.Unreachable) > 0 {
@@ -1377,14 +1381,17 @@ func recordRetiredKeyServers(configDir string, j *keyRotationJournal) error {
 }
 
 // retiredKeySnapshots names the archives that hold a key some server still
-// accepts; pruning must keep them.
-func retiredKeySnapshots(configDir string) []string {
-	servers, _ := loadRetiredKeyServers(configDir)
+// accepts; pruning must keep them, so with an error nothing may be pruned.
+func retiredKeySnapshots(configDir string) ([]string, error) {
+	servers, err := loadRetiredKeyServers(configDir)
+	if err != nil {
+		return nil, err
+	}
 	names := make([]string, 0, len(servers))
 	for _, s := range servers {
 		names = append(names, s.Snapshot)
 	}
-	return names
+	return names, nil
 }
 
 // KeyCatchUpResult is what CatchUpKeyRotation did.

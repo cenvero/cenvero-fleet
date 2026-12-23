@@ -217,6 +217,26 @@ func TestPruneOldRotationsKeepsProtectedSnapshots(t *testing.T) {
 	}
 }
 
+// A list of left-out servers that cannot be read says nothing about which
+// archived keys are still in use, so none may be treated as unused.
+func TestRetiredKeySnapshotsFailsOnAnUnreadableList(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if names, err := retiredKeySnapshots(dir); err != nil || len(names) != 0 {
+		t.Fatalf("without a list: %q, %v", names, err)
+	}
+	path := retiredKeyServersPath(dir)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("[{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if names, err := retiredKeySnapshots(dir); err == nil {
+		t.Fatalf("an unreadable list was read as %q", names)
+	}
+}
+
 // Stopping a rotation (Ctrl-C) rolls it back; the rollback itself still
 // reaches the servers.
 func TestRotateKeysCancelledIsRolledBack(t *testing.T) {
