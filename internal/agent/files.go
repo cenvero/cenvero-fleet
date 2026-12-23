@@ -1598,13 +1598,8 @@ type pooledFileReader interface {
 	readPooled(context.Context, proto.FileReadPayload) (proto.FileReadResult, func(), error)
 }
 
-// handleFileRead serves file.read, recycling the chunk buffer after the reply
-// is on the wire. Other FileManager implementations are served unchanged.
-func handleFileRead(encode func(proto.Envelope) error, request proto.Envelope, fm FileManager) {
-	handleFileReadContext(context.Background(), encode, request, fm)
-}
-
-// handleFileReadContext is handleFileRead with the request's context.
+// handleFileReadContext serves file.read, recycling the chunk buffer after the
+// reply is on the wire. Other FileManager implementations are served unchanged.
 func handleFileReadContext(ctx context.Context, encode func(proto.Envelope) error, request proto.Envelope, fm FileManager) {
 	pr, ok := fm.(pooledFileReader)
 	if !ok {
