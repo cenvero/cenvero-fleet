@@ -246,6 +246,9 @@ type Server struct {
 	shellExec func(context.Context, proto.ExecPayload) (proto.ExecResult, error)
 	// activity, when set, counts the RPC channels being served.
 	activity *rpcActivity
+	// inboundSlots, when set, bounds the channels a reverse agent serves at
+	// once, over all its sessions.
+	inboundSlots chan struct{}
 	// peer describes the authenticated controller of this connection in the
 	// agent's log. Empty for a reverse connection, which has one controller.
 	peer string
@@ -413,6 +416,7 @@ func (s Server) serveConnAfterAuth(rawConn net.Conn, config *ssh.ServerConfig, a
 
 	identity := conn.Permissions.Extensions[permKeyFingerprint]
 	s.peer = fmt.Sprintf("key %s from %s", identity, conn.RemoteAddr())
+	s.MetricsCollector = s.metricsCollector() // one per connection: see systemMetricsCollector
 	if !directConnectionLimits.acquire(identity) {
 		agentEvents.event("closed a connection of %s: too many open connections (at most %d for one key, %d in all)", s.peer, maxConnectionsPerIdentity, maxActiveDirectConnections)
 		refuseOverLimit(rawConn, conn, chans, reqs)
@@ -1530,10 +1534,18 @@ func controllerIDFromPayload(payload any) string {
 	return decoded.ControllerID
 }
 
+// DefaultHostKeyPath is "" when the user has no home directory; see
+// agentConfigDir. An agent started without HOME used to keep its key in the
+// working directory; it keeps its identity when that was "/".
 func DefaultHostKeyPath() string {
-	home, _ := os.UserHomeDir()
-	if home == "" {
-		return "fleet-agent-hostkey"
+	if os.Getenv("HOME") == "" {
+		if path := existingInRootWorkingDir("fleet-agent-hostkey"); path != "" {
+			return path
+		}
 	}
-	return filepath.Join(home, ".cenvero-fleet-agent", "ssh_host_ed25519_key")
+	dir := agentConfigDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "ssh_host_ed25519_key")
 }

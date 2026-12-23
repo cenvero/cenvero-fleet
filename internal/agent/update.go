@@ -7,9 +7,9 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"time"
 
 	"github.com/cenvero/fleet/internal/update"
@@ -37,6 +37,8 @@ type managedUpdater struct {
 	DownloadURL      func(context.Context, string) ([]byte, error)
 	// GOOS overrides runtime.GOOS for the restart decision. Set only in tests.
 	GOOS string
+	// CurrentVersion overrides version.Version. Set only in tests.
+	CurrentVersion string
 }
 
 func defaultUpdater() Updater {
@@ -75,6 +77,9 @@ func (u managedUpdater) Apply(ctx context.Context, payload proto.UpdateApplyPayl
 	}
 
 	currentVersion := version.Version
+	if u.CurrentVersion != "" {
+		currentVersion = u.CurrentVersion
+	}
 	if currentVersion == "dev" {
 		currentVersion = ""
 	}
@@ -85,6 +90,7 @@ func (u managedUpdater) Apply(ctx context.Context, payload proto.UpdateApplyPayl
 		ExecutablePath:   executablePath,
 		CurrentVersion:   currentVersion,
 		AgentBinary:      true,
+		AllowDowngrade:   payload.AllowDowngrade,
 		SigningPublicKey: u.SigningPublicKey,
 		FetchManifest:    u.FetchManifest,
 		DownloadURL:      u.DownloadURL,
@@ -129,12 +135,10 @@ func checkRestartServiceName(serviceName string) error {
 	// Validate the controller-supplied service name before it reaches
 	// systemd-run/systemctl. These run via exec (no shell), so the risk is not
 	// shell metacharacters but OPTION INJECTION: a name like "--no-block" or
-	// "-H" would be parsed as a flag by systemctl, and a leading '-' anywhere is
-	// dangerous. validServiceName already constrains to the systemd unit charset
-	// ([A-Za-z0-9_@.:-], <=256); we additionally reject a leading '-' so the name
-	// can never be taken for an option. With this charset the value cannot be an
-	// option or carry a metacharacter, so it is safe to pass as a bare argument.
-	if !validServiceName.MatchString(serviceName) || strings.HasPrefix(serviceName, "-") {
+	// "-H" would be parsed as a flag by systemctl. validServiceName allows only
+	// the systemd unit charset and no leading '-', so the value cannot be an
+	// option or carry a metacharacter and is safe to pass as a bare argument.
+	if !validServiceName.MatchString(serviceName) {
 		return &RPCError{
 			Code:    "invalid_service_name",
 			Message: "service name must be a valid systemd unit name and may not start with '-'",
@@ -170,10 +174,38 @@ func (u managedUpdater) scheduleRestart(serviceName string) error {
 	return nil
 }
 
+// agentDirName is the agent's own directory inside the user's home.
+const agentDirName = ".cenvero-fleet-agent"
+
+// agentConfigDir is the agent's own directory: always an absolute path, or ""
+// when the user has no home directory.
+//
+// systemd starts a system service without HOME. The agent then used to put its
+// files under the working directory, which is "/" for such a service. A
+// directory that is already there stays in use, so an update does not leave its
+// contents behind; otherwise the home directory comes from the user database.
+// Any other working directory may belong to somebody else and is never used.
 func agentConfigDir() string {
-	home, _ := os.UserHomeDir()
-	if home == "" {
-		return ".cenvero-fleet-agent"
+	if home, err := os.UserHomeDir(); err == nil && filepath.IsAbs(home) {
+		return filepath.Join(home, agentDirName)
 	}
-	return filepath.Join(home, ".cenvero-fleet-agent")
+	if dir := existingInRootWorkingDir(agentDirName); dir != "" {
+		return dir
+	}
+	if u, err := user.Current(); err == nil && filepath.IsAbs(u.HomeDir) {
+		return filepath.Join(u.HomeDir, agentDirName)
+	}
+	return ""
+}
+
+// existingInRootWorkingDir returns "/"+name when the working directory is "/"
+// and holds name, else "".
+func existingInRootWorkingDir(name string) string {
+	if cwd, err := os.Getwd(); err != nil || cwd != "/" {
+		return ""
+	}
+	if _, err := os.Lstat("/" + name); err != nil {
+		return ""
+	}
+	return "/" + name
 }

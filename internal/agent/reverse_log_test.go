@@ -55,7 +55,7 @@ func TestReconnectLogRateLimitsRepeatedFailures(t *testing.T) {
 
 	// Ten timeouts over 4.5 minutes, each from a different local port.
 	for i := range 10 {
-		l.ended(false, fmt.Errorf("dial controller ctl.example:9443: read tcp 127.0.0.1:%d->10.0.0.1:9443: i/o timeout", 40000+i), 2*time.Second)
+		l.ended(false, fmt.Errorf("dial controller ctl.example:9443: read tcp 127.0.0.1:%d->10.0.0.1:9443: i/o timeout", 40000+i), 0, 2*time.Second)
 		now = now.Add(30 * time.Second)
 	}
 	lines := logLines(out.String())
@@ -69,14 +69,14 @@ func TestReconnectLogRateLimitsRepeatedFailures(t *testing.T) {
 
 	// Past the window the failure is logged again, with how often it recurred.
 	now = now.Add(time.Minute)
-	l.ended(false, errors.New("dial controller ctl.example:9443: read tcp 127.0.0.1:41000->10.0.0.1:9443: i/o timeout"), 30*time.Second)
+	l.ended(false, errors.New("dial controller ctl.example:9443: read tcp 127.0.0.1:41000->10.0.0.1:9443: i/o timeout"), 0, 30*time.Second)
 	lines = logLines(out.String())
 	if len(lines) != 2 || !strings.Contains(lines[1], "retrying in 30s (repeated 9 more times since last logged)") {
 		t.Fatalf("expected a periodic reminder with the repeat count, got:\n%s", out.String())
 	}
 
 	// A different failure is not held back by the first one.
-	l.ended(false, errors.New("establish reverse ssh connection to controller ctl.example:9443: ssh: handshake failed: ssh: unable to authenticate, attempted methods [none publickey], no supported methods remain"), 30*time.Second)
+	l.ended(false, errors.New("establish reverse ssh connection to controller ctl.example:9443: ssh: handshake failed: ssh: unable to authenticate, attempted methods [none publickey], no supported methods remain"), 0, 30*time.Second)
 	lines = logLines(out.String())
 	if len(lines) != 3 || !strings.Contains(lines[2], "rejected this agent") {
 		t.Fatalf("an authentication failure was not logged as one:\n%s", out.String())
@@ -84,17 +84,29 @@ func TestReconnectLogRateLimitsRepeatedFailures(t *testing.T) {
 
 	// Recovery is reported, and a later failure is logged straight away.
 	l.connected()
-	l.ended(true, errors.New("open fleet-rpc channel: EOF"), time.Second)
+	l.ended(true, errors.New("open fleet-rpc channel: EOF"), 0, time.Second)
 	lines = logLines(out.String())
 	if len(lines) != 5 || lines[3] != "fleet-agent: connected to controller ctl.example:9443 after 12 failed attempts" ||
 		!strings.Contains(lines[4], "reverse session failed: open fleet-rpc channel") {
 		t.Fatalf("recovery or the next failure missing:\n%s", out.String())
 	}
 
-	// A session that ends cleanly (controller restart) is not a failure.
-	l.ended(true, nil, time.Second)
-	if n := len(logLines(out.String())); n != 5 {
-		t.Fatalf("a clean disconnect was logged as a failure:\n%s", out.String())
+	// FND-0198: a session that ends cleanly is logged too, as what it is, and
+	// rate-limited on its own: each new session clears the failures above.
+	for range 3 {
+		l.connected()
+		l.ended(true, nil, 1500*time.Millisecond, time.Second)
+	}
+	lines = logLines(out.String())
+	if len(lines) != 7 || !strings.Contains(lines[6], "the controller ended the session after 1.5s; reconnecting in 1s") ||
+		!strings.Contains(lines[6], "another agent with the same host key") {
+		t.Fatalf("short sessions were not logged once:\n%s", out.String())
+	}
+	now = now.Add(time.Hour)
+	l.ended(true, nil, time.Hour, time.Second)
+	lines = logLines(out.String())
+	if len(lines) != 8 || !strings.HasSuffix(lines[7], "after 1h0m0s; reconnecting in 1s (repeated 2 more times since last logged)") {
+		t.Fatalf("a long session's end:\n%s", out.String())
 	}
 }
 
@@ -180,5 +192,9 @@ func TestPinnedControllerKeyMismatchNamesFingerprints(t *testing.T) {
 	want := fmt.Sprintf("expected %s, presented %s", ssh.FingerprintSHA256(pinned), ssh.FingerprintSHA256(other))
 	if !strings.Contains(err.Error(), want) {
 		t.Fatalf("error %q lacks %q", err, want)
+	}
+	// The advice must be for this agent, not the controller's own command.
+	if !strings.Contains(err.Error(), "restart this agent once with --accept-new-host-key") || strings.Contains(err.Error(), "fleet server reconnect") {
+		t.Fatalf("error %q does not say how to re-pin on the agent", err)
 	}
 }

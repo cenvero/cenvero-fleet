@@ -248,6 +248,14 @@ type MetricsSnapshot struct {
 	SwapUsedBytes  uint64 `json:"swap_used_bytes,omitempty"`
 	SwapTotalBytes uint64 `json:"swap_total_bytes,omitempty"`
 	SwapReported   bool   `json:"swap_reported,omitempty"`
+	// Set for a reading the agent could not take: its fields are zero and mean
+	// "unknown", not 0. Additive: older agents never set them.
+	CPUUnavailable       bool `json:"cpu_unavailable,omitempty"`
+	MemoryUnavailable    bool `json:"memory_unavailable,omitempty"`
+	DiskUnavailable      bool `json:"disk_unavailable,omitempty"`
+	LoadUnavailable      bool `json:"load_unavailable,omitempty"`
+	UptimeUnavailable    bool `json:"uptime_unavailable,omitempty"`
+	ProcessesUnavailable bool `json:"processes_unavailable,omitempty"`
 }
 
 type FirewallInfo struct {
@@ -316,6 +324,10 @@ type UpdateApplyPayload struct {
 	ManifestURL string `json:"manifest_url"`
 	Channel     string `json:"channel"`
 	ServiceName string `json:"service_name,omitempty"`
+	// AllowDowngrade lets the agent install a version older than the one it
+	// runs, because the operator asked for that. Older agents ignore it and
+	// refuse the downgrade.
+	AllowDowngrade bool `json:"allow_downgrade,omitempty"`
 }
 
 type UpdateApplyResult struct {

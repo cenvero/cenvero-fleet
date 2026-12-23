@@ -17,8 +17,9 @@ import (
 
 // validServiceName matches the systemd unit naming rules:
 // letters, digits, underscores, hyphens, dots, colons, at-signs.
-// Max 256 chars (systemd's UNIT_NAME_MAX).
-var validServiceName = regexp.MustCompile(`^[a-zA-Z0-9_@.\-:]{1,256}$`)
+// Max 256 chars (systemd's UNIT_NAME_MAX). It may not start with a hyphen:
+// systemctl would read the name as an option.
+var validServiceName = regexp.MustCompile(`^[a-zA-Z0-9_@.:][a-zA-Z0-9_@.\-:]{0,255}$`)
 
 type ServiceManager interface {
 	List(context.Context) ([]proto.ServiceInfo, error)
@@ -124,7 +125,7 @@ func (m systemdServiceManager) Control(ctx context.Context, service, action stri
 	if !validServiceName.MatchString(service) {
 		return proto.ServiceInfo{}, &RPCError{
 			Code:    "invalid_service_name",
-			Message: fmt.Sprintf("service name %q contains invalid characters", service),
+			Message: fmt.Sprintf("service name %q contains invalid characters or starts with '-'", service),
 		}
 	}
 

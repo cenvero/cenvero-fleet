@@ -49,22 +49,30 @@ type ReverseOptions struct {
 	// Log receives a line for each failed connection attempt (rate-limited)
 	// and for the recovery after one. Nil means os.Stderr.
 	Log io.Writer
+
+	// wait replaces waitForReconnect; set only in tests.
+	wait func(context.Context, time.Duration) error
+	// onHostKeyAccepted is called when the controller's host key has been
+	// accepted (and pinned, if it was not yet).
+	onHostKeyAccepted func()
 }
 
+// DefaultControllerKnownHostsPath is an absolute path, or "" when the user has
+// no home directory; see agentConfigDir. So is DefaultMetricsQueuePath.
 func DefaultControllerKnownHostsPath() string {
-	home, _ := os.UserHomeDir()
-	if home == "" {
-		return ".cenvero-fleet-agent/known_hosts"
-	}
-	return filepath.Join(home, ".cenvero-fleet-agent", "known_hosts")
+	return defaultAgentFile("known_hosts")
 }
 
 func DefaultMetricsQueuePath() string {
-	home, _ := os.UserHomeDir()
-	if home == "" {
-		return ".cenvero-fleet-agent/reverse-metrics.jsonl"
+	return defaultAgentFile("reverse-metrics.jsonl")
+}
+
+func defaultAgentFile(name string) string {
+	dir := agentConfigDir()
+	if dir == "" {
+		return ""
 	}
-	return filepath.Join(home, ".cenvero-fleet-agent", "reverse-metrics.jsonl")
+	return filepath.Join(dir, name)
 }
 
 func RunReverse(ctx context.Context, opts ReverseOptions, server Server) error {
@@ -78,6 +86,15 @@ func RunReverse(ctx context.Context, opts ReverseOptions, server Server) error {
 	if opts.KnownHostsPath == "" {
 		opts.KnownHostsPath = DefaultControllerKnownHostsPath()
 	}
+	if opts.KnownHostsPath == "" {
+		return errors.New("the user running the agent has no home directory to keep the controller's host key in: give its file with --known-hosts")
+	}
+	// Absolute from here on, whatever the working directory becomes.
+	knownHostsPath, err := filepath.Abs(opts.KnownHostsPath)
+	if err != nil {
+		return fmt.Errorf("resolve known_hosts path: %w", err)
+	}
+	opts.KnownHostsPath = knownHostsPath
 	if opts.EnrollToken == "" && opts.EnrollTokenPath != "" {
 		info, err := os.Lstat(opts.EnrollTokenPath)
 		if err != nil && !os.IsNotExist(err) {
@@ -109,6 +126,14 @@ func RunReverse(ctx context.Context, opts ReverseOptions, server Server) error {
 	if opts.MetricsQueuePath == "" {
 		opts.MetricsQueuePath = DefaultMetricsQueuePath()
 	}
+	if opts.MetricsQueuePath != "" {
+		if opts.MetricsQueuePath, err = filepath.Abs(opts.MetricsQueuePath); err != nil {
+			return fmt.Errorf("resolve metrics queue path: %w", err)
+		}
+	}
+	if opts.Log == nil {
+		opts.Log = os.Stderr
+	}
 	if strings.TrimSpace(server.ControllerAddress) == "" {
 		server.ControllerAddress = opts.ControllerAddress
 	}
@@ -116,50 +141,78 @@ func RunReverse(ctx context.Context, opts ReverseOptions, server Server) error {
 		server.ControllerKnownHostsPath = opts.KnownHostsPath
 	}
 	if server.MetricsQueue == nil {
+		if opts.MetricsQueuePath == "" && opts.OfflineMetricsInterval > 0 {
+			fmt.Fprintln(opts.Log, "fleet-agent: metrics are not kept while the controller is unreachable: the user running the agent has no home directory; give a file with --metrics-queue")
+		}
 		server.MetricsQueue = NewFileMetricsQueue(opts.MetricsQueuePath)
+	}
+	if server.activity == nil {
+		server.activity = &rpcActivity{}
+	}
+	if server.inboundSlots == nil {
+		server.inboundSlots = make(chan struct{}, maxReverseInboundChannels)
 	}
 
 	// Offline metrics are queued on their own steady ticker, independent of the
 	// reconnect loop, and only while no session is up.
 	var connected atomic.Bool
-	stopOffline := startOfflineMetrics(ctx, opts.OfflineMetricsInterval, server.metricsCollector(), server.metricsQueue(), &connected)
+	stopOffline := startOfflineMetrics(ctx, opts.OfflineMetricsInterval, server.metricsCollector(), server.metricsQueue(), &connected, offlineMetricsFailureLog(opts.Log))
 	defer stopOffline()
 
 	retry := newReconnectBackoff(opts.MinRetryDelay, opts.MaxRetryDelay)
-	logOut := opts.Log
-	if logOut == nil {
-		logOut = os.Stderr
+	attempts := newReconnectLog(opts.Log, opts.ControllerAddress)
+	wait := opts.wait
+	if wait == nil {
+		wait = waitForReconnect
 	}
-	attempts := newReconnectLog(logOut, opts.ControllerAddress)
+	var hostKeyAccepted atomic.Bool
+	opts.onHostKeyAccepted = func() { hostKeyAccepted.Store(true) }
 
 	for {
-		authenticated, err := runReverseSession(ctx, opts, server, &connected, attempts.connected)
+		var connectedAt time.Time
+		authenticated, err := runReverseSession(ctx, opts, server, &connected, func() {
+			connectedAt = time.Now()
+			attempts.connected()
+		})
+		var lasted time.Duration
+		if !connectedAt.IsZero() {
+			lasted = time.Since(connectedAt)
+		}
 		if authenticated {
 			// The controller accepted this agent identity. Never present the one-use
 			// credential on later reconnects, and remove the bootstrap file so it is
 			// not retained in service argv, unit text, or on disk indefinitely.
+			// The session has reported a file it could not remove; that is no
+			// reason to stop serving, so just try again.
 			opts.EnrollToken = ""
 			if opts.EnrollTokenPath != "" {
-				if removeErr := os.Remove(opts.EnrollTokenPath); removeErr != nil && !os.IsNotExist(removeErr) {
-					return fmt.Errorf("remove consumed enrollment token file: %w", removeErr)
-				}
+				_ = os.Remove(opts.EnrollTokenPath)
 			}
 		}
 		// --accept-new-host-key authorizes a one-time re-pin of the controller's
-		// host key on the FIRST connection attempt only. Clearing it afterwards
+		// host key: on the first attempt that gets to see one. An attempt that
+		// never reached the controller does not use it up. Clearing it afterwards
 		// means every later reconnect uses strict pinning, so a MITM who shows up
 		// at some future reconnect cannot silently swap the controller key —
 		// re-trusting a changed key then requires a fresh operator action.
 		// (First-use TOFU pinning, when no pin exists yet, happens regardless of
 		// this flag, so clearing it never blocks a legitimate initial enrollment.)
-		opts.AcceptNewHostKey = false
+		if hostKeyAccepted.Load() {
+			opts.AcceptNewHostKey = false
+		}
 		if ctx.Err() != nil {
 			return nil
 		}
+		// Let requests of the ended session finish before the next one starts,
+		// or a request the controller repeats there would run alongside its
+		// first try. One that does not stop must not keep the agent offline.
+		if !errors.Is(err, errReverseRPCStuck) && !server.activity.wait(reverseRPCDrainTimeout) {
+			fmt.Fprintln(opts.Log, "fleet-agent: reconnecting while requests of the previous session are still running")
+		}
 
-		delay := retry.next(authenticated, err)
-		attempts.ended(authenticated, err, delay)
-		if err := waitForReconnect(ctx, delay); err != nil {
+		delay := retry.next(authenticated, err, lasted)
+		attempts.ended(authenticated, err, lasted, delay)
+		if err := wait(ctx, delay); err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
@@ -184,6 +237,7 @@ type reconnectLog struct {
 	every      time.Duration
 	seen       map[string]*reconnectLogEntry // by failure kind (see logKey)
 	failures   int                           // failed attempts since the last session
+	closed     reconnectLogEntry             // the last "session ended" line
 }
 
 type reconnectLogEntry struct {
@@ -196,10 +250,26 @@ func newReconnectLog(out io.Writer, controller string) *reconnectLog {
 		seen: make(map[string]*reconnectLogEntry)}
 }
 
-// ended records how an attempt finished. A session that authenticated and
-// then ended without an error is a normal disconnect and is not reported.
-func (l *reconnectLog) ended(authenticated bool, err error, delay time.Duration) {
+// ended records how an attempt finished, and for a session how long it lasted.
+// A session that ended without an error is a normal disconnect, reported on its
+// own terms: a controller that keeps ending sessions right after accepting them
+// must not go unnoticed.
+func (l *reconnectLog) ended(authenticated bool, err error, lasted, delay time.Duration) {
 	if err == nil {
+		now := l.now()
+		if !l.closed.loggedAt.IsZero() && now.Sub(l.closed.loggedAt) < l.every {
+			l.closed.suppressed++
+			return
+		}
+		line := fmt.Sprintf("fleet-agent: the controller ended the session after %s; reconnecting in %s", lasted.Round(10*time.Millisecond), delay.Round(10*time.Millisecond))
+		if l.closed.suppressed > 0 {
+			line += fmt.Sprintf(" (repeated %d more times since last logged)", l.closed.suppressed)
+		}
+		if lasted < shortSession {
+			line += "; if this goes on, look for another agent with the same host key and server name"
+		}
+		fmt.Fprintln(l.out, line)
+		l.closed = reconnectLogEntry{loggedAt: now}
 		return
 	}
 	l.failures++
@@ -266,14 +336,20 @@ func logKey(reason string) string {
 // connection attempt.
 type reconnectBackoff struct {
 	min, max, current time.Duration
-	jitter            func(time.Duration) time.Duration
+	// short counts the sessions in a row that ended cleanly within shortSession.
+	short  int
+	jitter func(time.Duration) time.Duration
 }
 
 func newReconnectBackoff(minDelay, maxDelay time.Duration) *reconnectBackoff {
 	return &reconnectBackoff{min: minDelay, max: maxDelay, current: minDelay, jitter: reconnectJitter}
 }
 
-// next returns the delay before the next attempt, given how the last one ended.
+// shortSession is how long a session must last to count as a healthy one.
+const shortSession = 10 * time.Second
+
+// next returns the delay before the next attempt, given how the last one ended
+// and, for a session, how long it lasted.
 //
 // A session that authenticated and later ended cleanly — the usual picture of
 // a controller restart — proves the controller was reachable, so the delay
@@ -281,16 +357,26 @@ func newReconnectBackoff(minDelay, maxDelay time.Duration) *reconnectBackoff {
 // had already been taken from the old value, so after any earlier outage the
 // agent sat out the leftover backoff (up to --retry-max, 30 s by default)
 // before reconnecting to a controller that was back within a second. Failed
-// attempts keep doubling the delay up to the maximum as before.
+// attempts keep doubling the delay up to the maximum as before. So do sessions
+// that end within shortSession one after the other, without an error: two agents
+// that share a host key and server name end each other's session, and used to do
+// so about once a second for as long as both ran.
 //
 // Every delay is jittered by ±20% so a fleet of agents that lost the same
 // controller at the same moment does not come back in lockstep.
-func (b *reconnectBackoff) next(authenticated bool, err error) time.Duration {
-	if authenticated && err == nil {
+func (b *reconnectBackoff) next(authenticated bool, err error, lasted time.Duration) time.Duration {
+	clean := authenticated && err == nil
+	if !clean || lasted >= shortSession {
+		b.short = 0
+	}
+	if clean && b.short == 0 {
 		b.current = b.min
 	}
 	wait := b.current
-	if err != nil {
+	if clean && lasted < shortSession {
+		b.short++
+	}
+	if err != nil || b.short > 0 {
 		b.current = nextBackoff(b.current, b.max)
 	}
 	if b.jitter != nil {
@@ -325,9 +411,15 @@ func runReverseSession(ctx context.Context, opts ReverseOptions, server Server, 
 			KeyExchanges: transport.SupportedKEX(),
 			MACs:         transport.SupportedMACs(),
 		},
-		User:              reverseAuthUser(opts.ServerName, opts.EnrollToken),
-		Auth:              []ssh.AuthMethod{ssh.PublicKeys(signer)},
-		HostKeyCallback:   hostKeyCallback,
+		User: reverseAuthUser(opts.ServerName, opts.EnrollToken),
+		Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		HostKeyCallback: func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+			err := hostKeyCallback(hostname, remote, key)
+			if err == nil && opts.onHostKeyAccepted != nil {
+				opts.onHostKeyAccepted()
+			}
+			return err
+		},
 		HostKeyAlgorithms: transport.SupportedHostKeyAlgos(),
 		Timeout:           10 * time.Second,
 	}
@@ -359,9 +451,10 @@ func runReverseSession(ctx context.Context, opts ReverseOptions, server Server, 
 		return true, fmt.Errorf("clear reverse ssh handshake deadline: %w", err)
 	}
 	if opts.EnrollTokenPath != "" && opts.EnrollToken != "" {
-		if err := os.Remove(opts.EnrollTokenPath); err != nil && !os.IsNotExist(err) {
-			_ = sshConn.Close()
-			return true, fmt.Errorf("remove consumed enrollment token file: %w", err)
+		// The controller has accepted the token, so the file is worthless now,
+		// also to this agent: a controller that knows its key ignores the token.
+		if err := os.Remove(opts.EnrollTokenPath); err != nil && !os.IsNotExist(err) && opts.Log != nil {
+			fmt.Fprintf(opts.Log, "fleet-agent: warning: could not remove the used enrollment token file: %v; remove it by hand\n", err)
 		}
 	}
 	client := ssh.NewClient(sshConn, chans, reqs)
@@ -392,6 +485,7 @@ func runReverseSession(ctx context.Context, opts ReverseOptions, server Server, 
 	go ssh.DiscardRequests(requests)
 
 	server.Mode = transport.ModeReverse
+	server.MetricsCollector = server.metricsCollector() // one per connection: see systemMetricsCollector
 	if connected != nil {
 		connected.Store(true)
 		defer connected.Store(false)
@@ -491,7 +585,14 @@ func verifiedControllerHostKeyCallback(path, expectedFingerprint string, forceRe
 				for _, want := range keyErr.Want {
 					pinned = append(pinned, ssh.FingerprintSHA256(want.Key))
 				}
-				return fmt.Errorf("%w: expected %s, presented %s", err, strings.Join(pinned, " or "), ssh.FingerprintSHA256(key))
+				keys := fmt.Sprintf("expected %s, presented %s", strings.Join(pinned, " or "), ssh.FingerprintSHA256(key))
+				var mismatch *transport.HostKeyMismatchError
+				if errors.As(err, &mismatch) {
+					// Its own text names the controller's command for re-pinning
+					// an agent, which does not change this agent's pin.
+					return fmt.Errorf("the host key of controller %s changed (possible MITM): %s; after verifying the new key out of band, restart this agent once with --accept-new-host-key", hostname, keys)
+				}
+				return fmt.Errorf("%w: %s", err, keys)
 			}
 			return nil
 		}
@@ -520,7 +621,10 @@ func serveReverseInboundChannels(inbound <-chan ssh.NewChannel, server Server) {
 	if inbound == nil {
 		return // another handler is already registered for this type
 	}
-	slots := make(chan struct{}, maxReverseInboundChannels)
+	slots := server.inboundSlots
+	if slots == nil {
+		slots = make(chan struct{}, maxReverseInboundChannels)
+	}
 	for newChannel := range inbound {
 		select {
 		case slots <- struct{}{}:
@@ -573,7 +677,9 @@ func waitForReconnect(ctx context.Context, delay time.Duration) error {
 // ticker fired, so the queue grew at one snapshot per attempt — twice the
 // configured rate, and faster still with shorter retry settings. A steady
 // ticker decouples the two.
-func startOfflineMetrics(ctx context.Context, interval time.Duration, collector MetricsCollector, queue MetricsQueue, connected *atomic.Bool) (stop func()) {
+//
+// report is called with every failure to take or queue a snapshot.
+func startOfflineMetrics(ctx context.Context, interval time.Duration, collector MetricsCollector, queue MetricsQueue, connected *atomic.Bool, report func(error)) (stop func()) {
 	if interval <= 0 || collector == nil || queue == nil {
 		return func() {}
 	}
@@ -583,16 +689,7 @@ func startOfflineMetrics(ctx context.Context, interval time.Duration, collector 
 		defer close(done)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				if connected == nil || !connected.Load() {
-					collectOfflineMetric(ctx, collector, queue)
-				}
-			}
-		}
+		queueOfflineMetrics(ctx, ticker.C, collector, queue, connected, report)
 	}()
 	return func() {
 		cancel()
@@ -600,15 +697,43 @@ func startOfflineMetrics(ctx context.Context, interval time.Duration, collector 
 	}
 }
 
-func collectOfflineMetric(ctx context.Context, collector MetricsCollector, queue MetricsQueue) {
-	if collector == nil || queue == nil {
-		return
+// queueOfflineMetrics queues a snapshot for every tick without a session, until
+// ctx ends.
+func queueOfflineMetrics(ctx context.Context, ticks <-chan time.Time, collector MetricsCollector, queue MetricsQueue, connected *atomic.Bool, report func(error)) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticks:
+			if connected != nil && connected.Load() {
+				continue
+			}
+			if err := collectOfflineMetric(ctx, collector, queue); err != nil && ctx.Err() == nil {
+				report(err)
+			}
+		}
 	}
+}
+
+func collectOfflineMetric(ctx context.Context, collector MetricsCollector, queue MetricsQueue) error {
 	snapshot, err := collector.Collect(ctx)
 	if err != nil {
-		return
+		return fmt.Errorf("collect metrics: %w", err)
 	}
-	_ = queue.Enqueue(snapshot)
+	return queue.Enqueue(snapshot)
+}
+
+// offlineMetricsFailureLog logs failures to keep offline metrics to out, a
+// repeated one only every reconnectLogRepeat.
+func offlineMetricsFailureLog(out io.Writer) func(error) {
+	var last string
+	var loggedAt time.Time
+	return func(err error) {
+		if key := logKey(err.Error()); key != last || time.Since(loggedAt) >= reconnectLogRepeat {
+			last, loggedAt = key, time.Now()
+			fmt.Fprintf(out, "fleet-agent: metrics are not being kept while the controller is unreachable: %v\n", err)
+		}
+	}
 }
 
 func nextBackoff(current, maxDelay time.Duration) time.Duration {

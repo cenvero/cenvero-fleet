@@ -105,6 +105,45 @@ func (noopMetricsQueue) Acknowledge(string) error {
 	return nil
 }
 
+// openMetricsFile opens the queue or its sidecar. The path may lie in a
+// directory another local user can write to, who could put a link, a pipe or a
+// file of their own there: only a regular file owned by the agent's user (or
+// root), with no other name, is opened.
+func openMetricsFile(path string, flag int) (*os.File, error) {
+	file, err := os.OpenFile(path, flag|oNoFollow|oNonBlock, 0o600) // #nosec G304 -- the configured queue path; checked below
+	if err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err == nil && !agentOwnsFile(info) {
+		err = fmt.Errorf("%s is not a regular file that belongs to the agent's user alone", path)
+	}
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return file, nil
+}
+
+// agentOwnsFile reports whether info describes a regular file with one name
+// that is owned by the agent's user or by root. Where owners are not known,
+// being a regular file is enough.
+func agentOwnsFile(info os.FileInfo) bool {
+	if !info.Mode().IsRegular() {
+		return false
+	}
+	return linkOwnerTrusted == nil || (linkOwnerTrusted(info) && linkCount(info) <= 1)
+}
+
+func readMetricsFile(path string) ([]byte, error) {
+	file, err := openMetricsFile(path, os.O_RDONLY)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	return io.ReadAll(file)
+}
+
 func (q *fileMetricsQueue) Enqueue(snapshot proto.MetricsSnapshot) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -113,12 +152,12 @@ func (q *fileMetricsQueue) Enqueue(snapshot proto.MetricsSnapshot) error {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return fmt.Errorf("create metrics queue directory: %w", err)
 	}
-	_, statErr := os.Stat(q.path)
+	_, statErr := os.Lstat(q.path)
 	created := os.IsNotExist(statErr)
 	if statErr != nil && !created {
 		return fmt.Errorf("inspect metrics queue: %w", statErr)
 	}
-	file, err := os.OpenFile(q.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	file, err := openMetricsFile(q.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY)
 	if err != nil {
 		return fmt.Errorf("open metrics queue: %w", err)
 	}
@@ -189,7 +228,7 @@ func (q *fileMetricsQueue) enforceCapLocked() error {
 	if !overBytes && q.count >= 0 && (q.maxSnapshots <= 0 || q.count <= q.maxSnapshots) {
 		return nil
 	}
-	data, err := os.ReadFile(q.path)
+	data, err := readMetricsFile(q.path)
 	if err != nil {
 		return fmt.Errorf("read metrics queue: %w", err)
 	}
@@ -286,7 +325,7 @@ func (q *fileMetricsQueue) PeekPage(maxSnapshots int) (MetricsBatch, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	data, err := os.ReadFile(q.path)
+	data, err := readMetricsFile(q.path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			q.inFlight = nil
@@ -369,7 +408,7 @@ func (q *fileMetricsQueue) Acknowledge(batchID string) error {
 	if q.inFlight == nil || batchID == "" || batchID != q.inFlight.id {
 		return fmt.Errorf("metrics batch acknowledgement does not match the in-flight batch")
 	}
-	data, err := os.ReadFile(q.path)
+	data, err := readMetricsFile(q.path)
 	if err != nil {
 		return fmt.Errorf("read metrics queue for acknowledgement: %w", err)
 	}
@@ -521,7 +560,7 @@ func (q *fileMetricsQueue) quarantine(lines [][]byte) {
 	if info, err := os.Stat(path); err == nil {
 		size = info.Size()
 	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600) // #nosec G304 -- fixed sidecar next to the configured queue
+	file, err := openMetricsFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY)
 	if err != nil {
 		return
 	}
@@ -547,7 +586,7 @@ func (q *fileMetricsQueue) quarantine(lines [][]byte) {
 // metricsQueueHasTornTail reports whether the queue file ends without a
 // newline, the mark of an append that did not complete.
 func metricsQueueHasTornTail(path string) bool {
-	file, err := os.Open(path) // #nosec G304 -- the configured queue path
+	file, err := openMetricsFile(path, os.O_RDONLY)
 	if err != nil {
 		return false
 	}

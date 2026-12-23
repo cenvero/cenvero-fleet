@@ -101,6 +101,9 @@ func TestManagedUpdaterAppliesAgentBinaryAndSchedulesRestart(t *testing.T) {
 	if !op.Result.Applied {
 		t.Fatalf("expected agent update to be applied")
 	}
+	if !op.Result.SignatureVerified || !op.Result.SHA256Verified {
+		t.Fatalf("result = %+v, want the signature and the checksum reported as verified", op.Result)
+	}
 	if runtime.GOOS == "linux" {
 		if !op.Result.RestartScheduled {
 			t.Fatalf("expected restart to be scheduled on linux")
@@ -176,6 +179,78 @@ func TestManagedUpdaterKeepsTheResultWhenTheRestartFails(t *testing.T) {
 	}
 	if !op.Result.Applied || op.Result.RestartScheduled || op.Result.Version != "v1.2.3" || op.Result.BackupPath == "" || op.Result.RollbackState == "" {
 		t.Fatalf("result = %+v, want applied, not restarted, with backup and rollback state", op.Result)
+	}
+	if current, err := os.ReadFile(executablePath); err != nil || string(current) != "new-agent" {
+		t.Fatalf("executable = %q, %v", current, err)
+	}
+}
+
+// FND-0685: a refused update leaves the binary alone, schedules no restart and
+// is an error, never a result that says it was applied.
+func TestManagedUpdaterRefusals(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*testing.T, *managedUpdater){
+		"signed with another key": func(t *testing.T, u *managedUpdater) {
+			other, _, err := minisign.GenerateKey(rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			text, err := other.MarshalText()
+			if err != nil {
+				t.Fatal(err)
+			}
+			u.SigningPublicKey = string(text)
+		},
+		"no signature in the manifest": func(_ *testing.T, u *managedUpdater) {
+			fetch := u.FetchManifest
+			u.FetchManifest = func(ctx context.Context, url string) (update.Manifest, error) {
+				manifest, err := fetch(ctx, url)
+				for target, binary := range manifest.AgentBinaries["v1.2.3"] {
+					binary.Signature = ""
+					manifest.AgentBinaries["v1.2.3"][target] = binary
+				}
+				return manifest, err
+			}
+		},
+		"older than the running version": func(_ *testing.T, u *managedUpdater) { u.CurrentVersion = "v2.0.0" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			runner := &recordingRunner{}
+			updater, executablePath := newTestManagedUpdater(t, runner)
+			updater.GOOS = "linux"
+			change(t, &updater)
+			op, err := updater.Apply(context.Background(), proto.UpdateApplyPayload{
+				ManifestURL: "https://example.invalid/manifest.json",
+				Channel:     "dev",
+				ServiceName: "cenvero-fleet-agent",
+			})
+			if err == nil || op.Result.Applied || op.Result.RestartScheduled {
+				t.Fatalf("Apply() = %+v, %v; want it refused", op.Result, err)
+			}
+			if current, err := os.ReadFile(executablePath); err != nil || string(current) != "old-agent" {
+				t.Fatalf("executable = %q, %v; want it untouched", current, err)
+			}
+			if len(runner.calls) != 0 {
+				t.Fatalf("restart scheduled for a refused update: %v", runner.calls)
+			}
+		})
+	}
+}
+
+// FND-0419: the agent installs an older version when the operator asked for a
+// downgrade, and it still has to be signed.
+func TestManagedUpdaterAllowsARequestedDowngrade(t *testing.T) {
+	t.Parallel()
+	updater, executablePath := newTestManagedUpdater(t, &recordingRunner{})
+	updater.CurrentVersion = "v2.0.0"
+	op, err := updater.Apply(context.Background(), proto.UpdateApplyPayload{
+		ManifestURL:    "https://example.invalid/manifest.json",
+		Channel:        "dev",
+		AllowDowngrade: true,
+	})
+	if err != nil || !op.Result.Applied || !op.Result.SignatureVerified || op.Result.Version != "v1.2.3" {
+		t.Fatalf("Apply() = %+v, %v; want v1.2.3 applied", op.Result, err)
 	}
 	if current, err := os.ReadFile(executablePath); err != nil || string(current) != "new-agent" {
 		t.Fatalf("executable = %q, %v", current, err)

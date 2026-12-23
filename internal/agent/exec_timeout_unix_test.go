@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -18,6 +19,10 @@ import (
 	"github.com/cenvero/fleet/pkg/proto"
 )
 
+// execTestPatience tells "returned" from "waited for the child, which runs far
+// longer" on a machine under any load.
+const execTestPatience = 60 * time.Second
+
 // TestRunShellExecMarksDeadlineKill: a command killed because its deadline
 // expired is reported as timed_out (exit -1 alone was indistinguishable from any
 // other signal death, so controllers raced to guess).
@@ -26,14 +31,14 @@ func TestRunShellExecMarksDeadlineKill(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	res, err := runShellExec(ctx, proto.ExecPayload{Command: "sleep 5"})
+	res, err := runShellExec(ctx, proto.ExecPayload{Command: "sleep 300"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !res.TimedOut || res.ExitCode != -1 {
 		t.Fatalf("deadline kill = %+v, want timed_out with exit -1", res)
 	}
-	if time.Since(start) > 3*time.Second {
+	if time.Since(start) > execTestPatience {
 		t.Fatalf("command outlived its deadline: %s", time.Since(start))
 	}
 }
@@ -68,12 +73,16 @@ func TestRunShellExecCancelIsNotTimeout(t *testing.T) {
 
 // execHelperEnv makes the test binary act as a helper child for the tests
 // below instead of running tests (see TestExecHelperProcess).
-const execHelperEnv = "FLEET_AGENT_EXEC_TEST_HELPER"
+const (
+	execHelperEnv        = "FLEET_AGENT_EXEC_TEST_HELPER"
+	execHelperPIDFileEnv = "FLEET_AGENT_EXEC_TEST_PIDFILE"
+)
 
 // TestExecHelperProcess is not a test. Started by a shell.exec with
 // execHelperEnv set, it leaves the command's process group with setsid(2), so
 // the deadline kill of that group cannot reach it, prints its PID, and holds
-// stdout open far past any deadline used here.
+// stdout open far past any wait used here. The PID also goes to the file named by
+// execHelperPIDFileEnv, for a test that waits for it.
 func TestExecHelperProcess(t *testing.T) {
 	if os.Getenv(execHelperEnv) != "setsid-hold-stdout" {
 		return
@@ -83,7 +92,11 @@ func TestExecHelperProcess(t *testing.T) {
 		os.Exit(2)
 	}
 	fmt.Println(os.Getpid())
-	time.Sleep(20 * time.Second)
+	if err := os.WriteFile(os.Getenv(execHelperPIDFileEnv), fmt.Appendln(nil, os.Getpid()), 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	time.Sleep(5 * time.Minute)
 	os.Exit(0)
 }
 
@@ -105,16 +118,16 @@ func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''
 // default 10 minutes), holding one of the exec slots.
 func TestRunShellExecBackgroundChildHoldingStdout(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*execTestPatience)
 	defer cancel()
 	start := time.Now()
-	res, err := runShellExec(ctx, proto.ExecPayload{Command: "sleep 30 & echo $!"})
+	res, err := runShellExec(ctx, proto.ExecPayload{Command: "sleep 300 & echo $!"})
 	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatal(err)
 	}
 	killPrintedPID(t, res.Stdout)
-	if elapsed > execWaitDelay+3*time.Second {
+	if elapsed > execTestPatience {
 		t.Fatalf("returned after %s: waited on the background child instead of the shell", elapsed)
 	}
 	if res.ExitCode != 0 || res.TimedOut {
@@ -146,6 +159,22 @@ func TestRunShellExecDeadlineWhileBackgroundChildHoldsStdout(t *testing.T) {
 	}
 }
 
+// manualDeadline is a context whose deadline passes when passed is closed.
+type manualDeadline struct {
+	context.Context
+	passed chan struct{}
+}
+
+func (d *manualDeadline) Done() <-chan struct{} { return d.passed }
+func (d *manualDeadline) Err() error {
+	select {
+	case <-d.passed:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
 // TestRunShellExecDeadlineWithEscapedChild: a child that left the process
 // group (so the deadline kill cannot reach it) and kept stdout open must not
 // hold the reply past the deadline. Wait used to block until the child exited.
@@ -155,22 +184,29 @@ func TestRunShellExecDeadlineWithEscapedChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const deadline = 2 * time.Second
-	ctx, cancel := context.WithTimeout(context.Background(), deadline)
-	defer cancel()
+	// The deadline passes once the helper has left the process group, however
+	// long this machine takes to start it.
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	ctx := &manualDeadline{Context: context.Background(), passed: make(chan struct{})}
+	expired := make(chan time.Time, 1)
+	helperPID := make(chan string, 1)
+	go func() {
+		helperPID <- waitForFile(pidFile)
+		expired <- time.Now()
+		close(ctx.passed)
+	}()
 	// The trailing echo keeps the shell from exec-ing the helper in place:
 	// the helper must be the shell's child, not the process group leader, for
 	// setsid to succeed.
-	command := execHelperEnv + "=setsid-hold-stdout " + shellQuote(exe) + " -test.run='^TestExecHelperProcess$'; echo unreachable"
-	start := time.Now()
+	command := execHelperPIDFileEnv + "=" + shellQuote(pidFile) + " " + execHelperEnv + "=setsid-hold-stdout " + shellQuote(exe) + " -test.run='^TestExecHelperProcess$'; echo unreachable"
 	res, err := runShellExec(ctx, proto.ExecPayload{Command: command})
-	elapsed := time.Since(start)
+	elapsed := time.Since(<-expired)
+	killPrintedPID(t, <-helperPID) // whatever the outcome
 	if err != nil {
 		t.Fatal(err)
 	}
-	killPrintedPID(t, res.Stdout)
-	if elapsed > deadline+execWaitDelay+3*time.Second {
-		t.Fatalf("returned %s after start with a %s deadline: held by the escaped child", elapsed, deadline)
+	if elapsed > execTestPatience {
+		t.Fatalf("returned %s after the deadline: held by the escaped child", elapsed)
 	}
 	if !res.TimedOut || res.ExitCode != -1 {
 		t.Fatalf("result = %+v, want timed out with exit -1", res)
