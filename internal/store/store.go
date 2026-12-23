@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -301,9 +302,10 @@ func (s *Store) conn() (*gorm.DB, error) {
 
 func openManagedDatabase(cfg DatabaseConfig, workload Workload) (*gorm.DB, *sql.DB, error) {
 	var dialector gorm.Dialector
+	var path string // the SQLite file
 	switch cfg.Backend {
 	case BackendSQLite:
-		path := cfg.PathFor(workload)
+		path = sqliteFile(cfg.PathFor(workload), workload)
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			return nil, nil, fmt.Errorf("create database directory: %w", err)
 		}
@@ -345,20 +347,29 @@ func openManagedDatabase(cfg DatabaseConfig, workload Workload) (*gorm.DB, *sql.
 	configurePool(sqlDB, cfg.sqlSettings())
 
 	if cfg.Backend == BackendSQLite {
-		if err := db.Exec("PRAGMA foreign_keys = ON").Error; err != nil {
-			return nil, nil, fmt.Errorf("enable sqlite foreign keys: %w", err)
-		}
-		if err := enableSQLiteWAL(db); err != nil {
-			return nil, nil, fmt.Errorf("enable sqlite WAL mode: %w", err)
-		}
-		// The driver creates the db (and WAL/SHM sidecars) with world-readable
-		// default perms; these may hold secrets/state, so restrict to 0600.
-		if err := restrictSQLitePerms(cfg.PathFor(workload)); err != nil {
+		if err := prepareSQLite(db, path); err != nil {
+			// The next use of the store opens another pool.
+			_ = sqlDB.Close()
 			return nil, nil, err
 		}
 	}
 
 	return db, sqlDB, nil
+}
+
+// prepareSQLite is setUpSQLite, replaced by a test.
+var prepareSQLite = setUpSQLite
+
+func setUpSQLite(db *gorm.DB, path string) error {
+	if err := db.Exec("PRAGMA foreign_keys = ON").Error; err != nil {
+		return fmt.Errorf("enable sqlite foreign keys: %w", err)
+	}
+	if err := enableSQLiteWAL(db); err != nil {
+		return fmt.Errorf("enable sqlite WAL mode: %w", err)
+	}
+	// The driver creates the db (and WAL/SHM sidecars) with world-readable
+	// default perms; these may hold secrets/state, so restrict to 0600.
+	return restrictSQLitePerms(path)
 }
 
 // enableSQLiteWAL switches the database to WAL mode. The switch needs an
@@ -383,14 +394,79 @@ func enableSQLiteWAL(db *gorm.DB) error {
 // per-connection; a one-off Exec would only reach one of them). With WAL (set
 // below, persistent in the file) NORMAL is the documented safe setting: a crash
 // or power loss can lose the last commits but never corrupts the database, and
-// commits stop paying an fsync each. A path that itself contains '?' cannot
-// carry DSN parameters, so it is used verbatim (default synchronous=FULL).
+// commits stop paying an fsync each.
+//
+// _txlock=immediate makes every transaction take the write lock when it begins,
+// where the busy timeout applies. Fleet uses transactions only to write; one
+// that reads first and then writes would otherwise fail at once with
+// SQLITE_BUSY when another connection wrote in between.
+//
+// The driver cuts a plain path at its first '?', so a path containing one is
+// given as a file: URI with the characters special to URIs escaped.
 func sqliteDSN(path string) string {
-	if strings.Contains(path, "?") {
+	const params = "?_pragma=synchronous(NORMAL)&_txlock=immediate"
+	if !strings.Contains(path, "?") {
+		return path + params
+	}
+	return sqliteURI(path) + params
+}
+
+func sqliteURI(path string) string {
+	return "file:" + strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(filepath.Clean(path))
+}
+
+// sqliteFile returns the file that holds the workload's database when path is
+// the configured one: path itself, except that older releases opened a path
+// containing '?' cut off at the '?' (and left an empty file at path). A
+// database of theirs stays in use where it is, unless path holds one by now.
+func sqliteFile(path string, workload Workload) string {
+	cut := strings.IndexByte(path, '?')
+	if cut < 1 {
 		return path
 	}
-	return path + "?_pragma=synchronous(NORMAL)"
+	if info, err := os.Stat(path); err == nil && info.Size() > 0 {
+		return path
+	}
+	if old := path[:cut]; holdsWorkload(old, workload) {
+		return old
+	}
+	return path
 }
+
+// holdsWorkload reports whether the file at path is an SQLite database with
+// the workload's tables. A database that cannot be read right now counts as
+// one: using it then fails with the reason, instead of starting an empty one
+// in its place.
+func holdsWorkload(path string, workload Workload) bool {
+	f, err := os.Open(path) // #nosec G304 -- derived from the configured database path
+	if err != nil {
+		return false
+	}
+	header := make([]byte, len(sqliteHeader))
+	_, err = io.ReadFull(f, header)
+	_ = f.Close()
+	if err != nil || string(header) != sqliteHeader {
+		return false
+	}
+	db, err := sql.Open("sqlite", sqliteURI(path)+"?mode=ro")
+	if err != nil {
+		return true
+	}
+	defer db.Close()
+	table := map[Workload]string{
+		WorkloadState:   stateRow{}.TableName(),
+		WorkloadMetrics: metricsRow{}.TableName(),
+		WorkloadEvents:  eventRow{}.TableName(),
+	}[workload]
+	var n int
+	if err := db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?", table).Scan(&n); err != nil {
+		return true
+	}
+	return n > 0
+}
+
+// sqliteHeader starts every SQLite database file.
+const sqliteHeader = "SQLite format 3\x00"
 
 // sqliteFileSuffixes are the on-disk sidecars SQLite may create alongside the
 // main database file. Pre-creating and re-tightening all of them keeps perms

@@ -4,7 +4,9 @@
 package safetext
 
 import (
+	"fmt"
 	"testing"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -28,6 +30,50 @@ func TestTerminal(t *testing.T) {
 	for _, c := range cases {
 		if got := Terminal(c.in, c.keepNewline); got != c.want {
 			t.Errorf("Terminal(%q, %v) = %q, want %q", c.in, c.keepNewline, got, c.want)
+		}
+	}
+}
+
+// TestTerminalNeutralisesWholeClasses pins every character of the classes
+// Terminal names, so that narrowing it to a list of known-bad ones fails here.
+func TestTerminalNeutralisesWholeClasses(t *testing.T) {
+	check := func(r rune) {
+		t.Helper()
+		want := fmt.Sprintf(`\u%04x`, r)
+		if r < 0x100 {
+			want = fmt.Sprintf(`\x%02x`, r)
+		}
+		if got := Terminal("a"+string(r)+"b", false); got != "a"+want+"b" {
+			t.Errorf("Terminal with U+%04X = %q, want %q", r, got, "a"+want+"b")
+		}
+	}
+	for r := rune(0); r < 0x20; r++ {
+		if r != '\t' {
+			check(r)
+		}
+	}
+	for r := rune(0x7f); r < 0xa0; r++ { // DEL, then C1 (NEL, CSI, ST, OSC, ...)
+		check(r)
+	}
+	n := 0
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if unicode.Is(unicode.Cf, r) {
+			check(r)
+			n++
+		}
+	}
+	if n < 100 {
+		t.Fatalf("only %d format characters in the Unicode table", n)
+	}
+	// Named here in case the table changes: ALM, LRM, RLM, the bidi embeddings,
+	// overrides and isolates, the zero-width characters and the BOM.
+	for _, r := range []rune{0x061c, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2060, 0x2066, 0x2067, 0x2068, 0x2069, 0xfeff} {
+		check(r)
+	}
+	// The same C1 codes as single bytes, which are not valid UTF-8.
+	for c := 0x80; c < 0x100; c++ {
+		if got, want := Terminal("a"+string([]byte{byte(c)})+"b", true), fmt.Sprintf(`a\x%02xb`, c); got != want {
+			t.Errorf("Terminal with byte 0x%02x = %q, want %q", c, got, want)
 		}
 	}
 }

@@ -36,17 +36,11 @@ func UnifiedLimit(labelA, labelB, a, b string, maxBytes int) (diff string, trunc
 	if a == b {
 		return "", false
 	}
-	linesA, linesB := SplitLines(a), SplitLines(b)
+	linesA, linesB := markedLines(a), markedLines(b)
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "--- %s\n+++ %s\n", labelA, labelB)
-	hunks := groupHunks(diffLines(linesA, linesB), contextLines)
-	if len(hunks) == 0 {
-		// Same lines, different bytes: only the final newline differs.
-		sb.WriteString("@@ only the newline at the end of the file changed @@\n")
-		return sb.String(), false
-	}
 	var body []string
-	for _, h := range hunks {
+	for _, h := range groupHunks(diffLines(linesA, linesB), contextLines) {
 		body = append(body, fmt.Sprintf("@@ -%s +%s @@", hunkRange(h.startA, h.countA), hunkRange(h.startB, h.countB)))
 		for _, op := range h.ops {
 			switch op.kind {
@@ -68,6 +62,21 @@ func UnifiedLimit(labelA, labelB, a, b string, maxBytes int) (diff string, trunc
 		sb.WriteByte('\n')
 	}
 	return sb.String(), false
+}
+
+// noFinalNewline follows, on its own line, the last line of a text that does
+// not end in a newline; patch and git apply expect exactly this.
+const noFinalNewline = "\n\\ No newline at end of file"
+
+// markedLines is SplitLines with noFinalNewline as part of the last line where
+// it applies. The marker therefore prints wherever that line does, and a last
+// line differs from the same line with a newline after it.
+func markedLines(s string) []string {
+	lines := SplitLines(s)
+	if s != "" && !strings.HasSuffix(s, "\n") {
+		lines[len(lines)-1] += noFinalNewline
+	}
+	return lines
 }
 
 // SplitLines splits s into lines, dropping a single trailing newline so a file

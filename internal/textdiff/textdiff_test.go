@@ -23,11 +23,26 @@ func TestUnifiedSmallEditInLargeFile(t *testing.T) {
 	}
 }
 
-func TestUnifiedFinalNewlineOnly(t *testing.T) {
+func TestUnifiedFinalNewline(t *testing.T) {
 	t.Parallel()
-	out := Unified("a", "b", "x\ny", "x\ny\n")
-	if !strings.Contains(out, "newline at the end") {
-		t.Fatalf("final-newline change not reported:\n%s", out)
+	const marker = "\\ No newline at end of file\n"
+	for name, tc := range map[string]struct{ a, b, want string }{
+		"only the newline added":     {"x\ny", "x\ny\n", "@@ -1,2 +1,2 @@\n x\n-y\n" + marker + "+y\n"},
+		"only the newline removed":   {"x\ny\n", "x\ny", "@@ -1,2 +1,2 @@\n x\n-y\n+y\n" + marker},
+		"removed with a change":      {"x\ny\n", "x\nz", "@@ -1,2 +1,2 @@\n x\n-y\n+z\n" + marker},
+		"missing on both sides":      {"x\ny", "z\ny", "@@ -1,2 +1,2 @@\n-x\n+z\n y\n" + marker},
+		"missing on both, changed":   {"x", "y", "@@ -1 +1 @@\n-x\n" + marker + "+y\n" + marker},
+		"new file without a newline": {"", "x", "@@ -0,0 +1 @@\n+x\n" + marker},
+		"new file with one newline":  {"", "\n", "@@ -0,0 +1 @@\n+\n"},
+	} {
+		if out := Unified("a", "b", tc.a, tc.b); out != "--- a\n+++ b\n"+tc.want {
+			t.Errorf("%s:\n%s\nwant\n%s", name, out, tc.want)
+		}
+	}
+	// Far from the change, the end of the file is not part of the diff.
+	a := strings.Repeat("same\n", 20) + "end"
+	if out := Unified("a", "b", a, "new\n"+a); strings.Contains(out, "No newline") {
+		t.Errorf("marker without its line:\n%s", out)
 	}
 }
 

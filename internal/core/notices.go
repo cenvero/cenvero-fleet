@@ -14,6 +14,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/cenvero/fleet/internal/safetext"
+	"github.com/cenvero/fleet/internal/store"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/internal/version"
 	"golang.org/x/crypto/ssh"
@@ -137,6 +138,19 @@ func CollectNotices(configDir string) []Notice {
 			Title:  fmt.Sprintf("%d server(s) last connected without post-quantum key exchange", len(names)),
 			Detail: "Their agents predate it, so those sessions could be decrypted later by a quantum attacker who records them now. Update the agents: " + detail,
 			Fix:    "fleet sync-agent",
+		})
+	}
+
+	if cfg.Database.PlaintextPossible() {
+		// The DSN holds a password, so it is not shown.
+		setting, option := "database."+string(cfg.Database.Backend)+".dsn", "tls=true"
+		if cfg.Database.Backend == store.BackendPostgres {
+			option = "sslmode=verify-full"
+		}
+		notices = append(notices, Notice{
+			ID: "database-tls", Severity: NoticeWarning,
+			Title:  "The connection to the controller database does not require encryption",
+			Detail: fmt.Sprintf("The database is on another machine and %s in config.toml does not require TLS, so the controller's state, and possibly the database password, can cross the network in the clear. Once the database server has a certificate this machine trusts, add %s to it.", setting, option),
 		})
 	}
 

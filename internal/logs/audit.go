@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -122,6 +123,28 @@ func boundAuditField(s string, max int) string {
 	return s[:cut] + fmt.Sprintf("…[truncated %d bytes]", len(s)-cut)
 }
 
+// validAuditText returns s with every byte that is not valid UTF-8 (a local
+// file name in another encoding, say) written as \xNN. json.Marshal would
+// store such a byte as U+FFFD, so the entry read back would not be the one that
+// was hashed and would never verify.
+func validAuditText(s string) string {
+	if utf8.ValidString(s) {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size <= 1 {
+			fmt.Fprintf(&b, `\x%02x`, s[i])
+			i++
+			continue
+		}
+		b.WriteString(s[i : i+size])
+		i += size
+	}
+	return b.String()
+}
+
 func NewAuditLog(path string) *AuditLog {
 	return &AuditLog{path: path}
 }
@@ -146,10 +169,10 @@ func (a *AuditLog) Append(entry AuditEntry) error {
 	if entry.Timestamp.IsZero() {
 		entry.Timestamp = time.Now().UTC()
 	}
-	entry.Action = boundAuditField(entry.Action, maxAuditLabelBytes)
-	entry.Target = boundAuditField(entry.Target, maxAuditLabelBytes)
-	entry.Operator = boundAuditField(entry.Operator, maxAuditLabelBytes)
-	entry.Details = boundAuditField(entry.Details, maxAuditDetailsBytes)
+	entry.Action = boundAuditField(validAuditText(entry.Action), maxAuditLabelBytes)
+	entry.Target = boundAuditField(validAuditText(entry.Target), maxAuditLabelBytes)
+	entry.Operator = boundAuditField(validAuditText(entry.Operator), maxAuditLabelBytes)
+	entry.Details = boundAuditField(validAuditText(entry.Details), maxAuditDetailsBytes)
 
 	if err := os.MkdirAll(filepath.Dir(a.path), 0o700); err != nil {
 		return fmt.Errorf("create audit log directory: %w", err)
@@ -734,6 +757,9 @@ type AuditVerifyResult struct {
 	Head     *AuditHead `json:"head,omitempty"`
 }
 
+// maxReportedChainBreaks bounds how many chain breaks VerifyReport lists.
+const maxReportedChainBreaks = 20
+
 func (r *AuditVerifyResult) fail(idx int, format string, args ...any) {
 	if r.BrokenAt < 0 || (idx >= 0 && idx < r.BrokenAt) {
 		r.BrokenAt = idx
@@ -762,7 +788,8 @@ func (a *AuditLog) Verify() (ok bool, idx int, err error) {
 // MUST be hashed, its Hash must match entryDigest(entry), and its PrevHash
 // must equal the previous entry's Hash. A break at index i means the entry at
 // i (or an entry before it) was edited, reordered, or that an entry was
-// deleted.
+// deleted. Checking goes on after a break, from the entry that broke the chain,
+// so that later breaks are reported too.
 //
 // The log must then still hold at least the entries the head record counts,
 // with the head's Hash on the last of them; entries after it must chain on
@@ -786,13 +813,21 @@ func (a *AuditLog) VerifyReport() (AuditVerifyResult, error) {
 
 	prevHash := ""
 	chainStarted := false
+	afterUnhashed := false // the entry before carries no hash to link to
+	breaks := 0
+	chainBreak := func(i int, format string, args ...any) {
+		if breaks++; breaks <= maxReportedChainBreaks {
+			res.fail(i, format, args...)
+		}
+	}
 	for i, e := range entries {
 		if e.Hash == "" {
 			if chainStarted {
 				// A hashed entry was already seen; a later un-hashed entry means an
 				// entry was removed or tampered to drop its hash.
-				res.fail(i, "entry %d carries no hash although earlier entries do: its hash was removed, or it was added by hand", i)
-				break
+				chainBreak(i, "entry %d carries no hash although earlier entries do: its hash was removed, or it was added by hand", i)
+				afterUnhashed = true
+				continue
 			}
 			// Still in the legacy prefix: accept and keep scanning. Do not advance
 			// prevHash, so the first hashed entry's PrevHash links to the last
@@ -801,15 +836,20 @@ func (a *AuditLog) VerifyReport() (AuditVerifyResult, error) {
 			continue
 		}
 		chainStarted = true
-		if e.PrevHash != prevHash {
-			res.fail(i, "entry %d does not link to the entry before it: entries were removed, reordered or inserted", i)
-			break
+		switch {
+		case e.PrevHash != prevHash && !afterUnhashed:
+			chainBreak(i, "entry %d does not link to the entry before it: entries were removed, reordered or inserted", i)
+		case entryDigest(e) == e.Hash:
+		case strings.ContainsRune(e.Action+e.Target+e.Operator+e.Details, utf8.RuneError):
+			chainBreak(i, "entry %d does not match its hash: it was edited, or an older fleet recorded a name in it that is not valid UTF-8 (it contains the replacement character U+FFFD)", i)
+		default:
+			chainBreak(i, "entry %d does not match its hash: it was edited", i)
 		}
-		if entryDigest(e) != e.Hash {
-			res.fail(i, "entry %d does not match its hash: it was edited", i)
-			break
-		}
+		afterUnhashed = false
 		prevHash = e.Hash
+	}
+	if more := breaks - maxReportedChainBreaks; more > 0 {
+		res.fail(res.BrokenAt, "and %d more entries after these break the chain", more)
 	}
 
 	switch {

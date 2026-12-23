@@ -4,6 +4,7 @@
 package logs
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -456,18 +457,18 @@ func rememberLineCount(path string, info os.FileInfo, lines int) {
 }
 
 func (s *ServiceStore) basePath(serverName, serviceName string) string {
-	return filepath.Join(s.rootDir, sanitizeSegment(serverName), sanitizeSegment(serviceName)+".log")
+	return filepath.Join(s.rootDir, sanitizeSegment(serverName), serviceSegment(serviceName)+".log")
 }
 
 func (s *ServiceStore) cursorPath(serverName, serviceName string) string {
-	return filepath.Join(s.rootDir, sanitizeSegment(serverName), sanitizeSegment(serviceName)+".cursor.json")
+	return filepath.Join(s.rootDir, sanitizeSegment(serverName), serviceSegment(serviceName)+".cursor.json")
 }
 
 // lockPath is the sidecar locked while a service's cache changes. It must not
 // start with "<service>.log.": pruneBackups removes old files with that prefix,
 // and unlinking a held lock file would let another process lock a new one.
 func (s *ServiceStore) lockPath(serverName, serviceName string) string {
-	return filepath.Join(s.rootDir, sanitizeSegment(serverName), sanitizeSegment(serviceName)+".lock")
+	return filepath.Join(s.rootDir, sanitizeSegment(serverName), serviceSegment(serviceName)+".lock")
 }
 
 // readCursor returns the cursor of a service's cache. A missing cursor is the
@@ -660,6 +661,27 @@ func (s *ServiceStore) readPaths(basePath string) []string {
 	}
 	paths = append(paths, basePath)
 	return paths
+}
+
+// maxServiceSegment bounds the file name made from a service name, leaving room
+// for the suffixes below the 255 bytes file systems allow.
+const maxServiceSegment = 200
+
+// serviceSegment is the file name a service's cache files start with. A name
+// that is safe as it is stands for itself, as it always has. Any other name
+// (service names are not validated) gets a hash of the full name after its
+// sanitized form, so that "api worker", "api:worker" and "api_worker" do not
+// share one cache. '~' marks such names, so a name containing it is hashed too.
+func serviceSegment(name string) string {
+	segment := sanitizeSegment(name)
+	if segment == name && len(name) <= maxServiceSegment && !strings.Contains(name, "~") {
+		return segment
+	}
+	if len(segment) > maxServiceSegment {
+		segment = segment[:maxServiceSegment]
+	}
+	sum := sha256.Sum256([]byte(name))
+	return strings.ToValidUTF8(segment, "_") + "~" + hex.EncodeToString(sum[:8])
 }
 
 func sanitizeSegment(value string) string {
