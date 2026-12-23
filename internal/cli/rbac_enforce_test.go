@@ -629,10 +629,10 @@ func TestHelpAndCompletionUnderAToken(t *testing.T) {
 	}
 }
 
-// TestServerReconnectHidesEnrollSecretFromScopedToken pins FND-0523: `server
+// TestServerReconnectHidesEnrollSecret pins FND-0523 and FND-0522: `server
 // reconnect` printed the raw record, with the pending enrollment secret that
-// `server show` hides from a scoped token.
-func TestServerReconnectHidesEnrollSecretFromScopedToken(t *testing.T) {
+// `server show` hides.
+func TestServerReconnectHidesEnrollSecret(t *testing.T) {
 	configDir := newServerCommandTestConfig(t)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -681,10 +681,14 @@ func TestServerReconnectHidesEnrollSecretFromScopedToken(t *testing.T) {
 	if strings.Contains(out, secret) {
 		t.Fatalf("server reconnect showed a scoped token the pending enrollment secret: %s", out)
 	}
-	// An unscoped invocation still gets the full record.
+	// Nor does anyone else, unasked: `server show --show-secret` prints it.
 	out, err = runFleetIn(t, configDir, "server", "reconnect", "web")
+	if err != nil || !strings.Contains(out, `"web"`) || strings.Contains(out, secret) {
+		t.Fatalf("unscoped reconnect: err %v, output %s; want the record without the secret", err, out)
+	}
+	out, err = runFleetIn(t, configDir, "server", "show", "web", "--show-secret")
 	if err != nil || !strings.Contains(out, secret) {
-		t.Fatalf("unscoped reconnect: err %v, output %s; want the full record", err, out)
+		t.Fatalf("server show --show-secret: err %v, output %s", err, out)
 	}
 }
 
