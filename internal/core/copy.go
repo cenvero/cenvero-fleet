@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"hash"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -168,7 +169,9 @@ func (a *App) copyOnServer(server ServerRecord, srcPath, dstPath string, progres
 		return proto.FileFinalizeResult{}, true, err
 	}
 	if res.SHA256 == "" {
-		return res, true, fmt.Errorf("copy integrity check failed: agent returned no digest for %s", target)
+		err := &installedUnverifiedError{target: target, reason: "copy integrity check failed: agent returned no digest for " + target}
+		a.auditUnverifiedInstall("file.copy", server.Name+" -> "+server.Name, fmt.Sprintf("%s:%s -> %s:%s", server.Name, srcPath, server.Name, target), err)
+		return res, true, err
 	}
 	if progress != nil {
 		total := max(res.Size, 1)
@@ -246,19 +249,14 @@ func (a *App) relayCopy(src ServerRecord, srcPath string, dst ServerRecord, dstP
 		}
 		res, relaySum, err = r.run(target)
 	}
+	if err == nil {
+		err = checkRelayed(target, res, size, relaySum)
+	} else {
+		err = fmt.Errorf("relay copy: %w", err)
+	}
 	if err != nil {
-		return res, fmt.Errorf("relay copy: %w", err)
-	}
-	// The relay is only verified end-to-end if the destination returns a
-	// non-empty finalize digest that MATCHES the bytes relayed. Treating an
-	// empty or missing digest as a pass would let a malicious destination
-	// silently store different bytes while the controller reports success, so
-	// require a real matching digest and fail closed otherwise.
-	if res.SHA256 == "" {
-		return res, fmt.Errorf("relay integrity check failed: destination returned no finalize digest (cannot confirm %d bytes hashed %s landed intact)", size, relaySum)
-	}
-	if res.SHA256 != relaySum {
-		return res, fmt.Errorf("relay integrity check failed: source bytes hashed %s but destination finalized %s", relaySum, res.SHA256)
+		a.auditUnverifiedInstall("file.copy", src.Name+" -> "+dst.Name, fmt.Sprintf("%s:%s -> %s:%s", src.Name, srcPath, dst.Name, target), err)
+		return res, err
 	}
 	r.progress.mu.Lock()
 	r.progress.bytesDone = total
@@ -271,6 +269,31 @@ func (a *App) relayCopy(src ServerRecord, srcPath string, dst ServerRecord, dstP
 		Details:  fmt.Sprintf("%s:%s -> %s:%s (%d bytes, sha256=%s)", src.Name, srcPath, dst.Name, target, size, relaySum),
 	})
 	return res, nil
+}
+
+// checkRelayed compares the destination's reply with what was relayed.
+//
+// The check that protects the copy is the destination agent's own: before it
+// installs the file it compares every chunk with the source's checksum, and
+// the assembled file with either its record of those chunks (ChunkDigest) or a
+// fresh hash (agents without that). This one runs after the file was
+// installed, so it cannot keep a bad file out, and with ChunkDigest the SHA256
+// in the reply is the one the controller sent. It catches a destination that
+// stored something else and says so, or does not say. A destination that is
+// itself malicious can report whatever it likes.
+func checkRelayed(target string, res proto.FileFinalizeResult, size int64, relaySum string) error {
+	reason := ""
+	switch {
+	case res.SHA256 == "":
+		reason = fmt.Sprintf("relay integrity check failed: destination returned no finalize digest (cannot confirm %d bytes hashed %s landed intact)", size, relaySum)
+	case res.SHA256 != relaySum:
+		reason = fmt.Sprintf("relay integrity check failed: source bytes hashed %s but destination finalized %s", relaySum, res.SHA256)
+	case res.Size != size:
+		reason = fmt.Sprintf("relay integrity check failed: relayed %d bytes but destination finalized %d", size, res.Size)
+	default:
+		return nil
+	}
+	return &installedUnverifiedError{target: target, reason: reason}
 }
 
 // relayMode is the mode a relayed copy is installed with: the source's
@@ -296,9 +319,7 @@ type relay struct {
 // and the SHA-256 of the bytes relayed.
 func (r *relay) run(target string) (proto.FileFinalizeResult, string, error) {
 	// A retry into a directory starts the count over.
-	r.progress.mu.Lock()
-	r.progress.bytesDone = 0
-	r.progress.mu.Unlock()
+	r.progress.reset()
 	if len(r.chunks) <= 1 && r.dstConn.supports(proto.CapabilityFilePut) {
 		res, sum, err := r.put(target)
 		if remoteErrorCode(err) != errCodeUnsupportedAction {
@@ -350,7 +371,7 @@ func (r *relay) put(target string) (proto.FileFinalizeResult, string, error) {
 		env = proto.DetachBinary(env)
 	}
 	res, err := decodeResult[proto.FileFinalizeResult](r.dstConn.callRetry(0, env))
-	if isUnconfirmedSend(err) && r.dstConn.confirmLanded(target, r.size, r.chunks, []string{sum}[:len(r.chunks)]) {
+	if isUnconfirmedSend(err) && r.dstConn.confirmLanded(target, r.size, chunkChecksums(r.chunks, func(int) string { return sum })) {
 		// The reply was lost, but the destination holds exactly these bytes.
 		res, err = proto.FileFinalizeResult{Path: target, Size: r.size, SHA256: sum}, nil
 	}
@@ -431,7 +452,7 @@ func (r *relay) chunked(target string) (proto.FileFinalizeResult, string, error)
 		final.ChunkDigest = cd
 	}
 	res, err := decodeResult[proto.FileFinalizeResult](r.dstConn.callRetry(0, proto.Envelope{Action: proto.ActionFileFinalize, Payload: final}))
-	if isUnconfirmedSend(err) && r.dstConn.confirmLanded(target, r.size, r.chunks, digests) {
+	if isUnconfirmedSend(err) && r.dstConn.confirmLanded(target, r.size, chunkChecksums(r.chunks, func(i int) string { return digests[i] })) {
 		// The reply was lost after the destination installed the file.
 		finalized = true
 		return proto.FileFinalizeResult{Path: target, Size: r.size, SHA256: relaySum}, relaySum, nil
@@ -441,7 +462,7 @@ func (r *relay) chunked(target string) (proto.FileFinalizeResult, string, error)
 	}
 	finalized = true // the agent removes its temp file on every finalize failure
 	if res.ChunkDigest != "" && res.ChunkDigest != final.ChunkDigest {
-		return res, relaySum, fmt.Errorf("relay integrity check failed: destination verified chunk digest %s, expected %s", res.ChunkDigest, final.ChunkDigest)
+		return res, relaySum, &installedUnverifiedError{target: target, reason: fmt.Sprintf("relay integrity check failed: destination verified chunk digest %s, expected %s", res.ChunkDigest, final.ChunkDigest)}
 	}
 	return res, relaySum, nil
 }
@@ -538,8 +559,11 @@ func (o *orderedHasher) sum() string {
 }
 
 // CopyDir recursively copies a directory tree from one server to another,
-// preserving hidden and empty directories. Returns the number of regular files
-// copied (directories are not counted).
+// preserving hidden and empty directories. A directory it creates gets the
+// source directory's permission bits (see copyDirMode), so files that only a
+// private directory protected stay private; one that already exists keeps its
+// own. Returns the number of regular files copied (directories are not
+// counted).
 func (a *App) CopyDir(srcServer, srcPath, dstServer, dstPath string, opts FileTransferOptions, progress ProgressFunc) (int, error) {
 	srcRecord, err := a.GetServer(srcServer)
 	if err != nil {
@@ -566,11 +590,33 @@ func (a *App) CopyDir(srcServer, srcPath, dstServer, dstPath string, opts FileTr
 	if err := validateTreeForStyle(entries, dstStyle); err != nil {
 		return 0, err
 	}
-	if err := a.RemoteMkdir(dstServer, dstPath); err != nil {
+	// The agent gives missing parents the mode of the directory it was asked
+	// for. The source says nothing about them, so make them first, as a plain
+	// mkdir would.
+	if parent := dstStyle.Dir(dstPath); parent != dstPath {
+		// "stat_failed" is a missing directory. Any other answer (a parent
+		// outside the agent's file roots) is left for the mkdir below.
+		if _, err := a.StatRemoteFile(dstServer, parent); remoteErrorCode(err) == "stat_failed" {
+			if err := a.RemoteMkdir(dstServer, parent); err != nil {
+				return 0, err
+			}
+		}
+	}
+	mkdirLike := func(srcDir, dstDir string) error {
+		if err := a.validateRemoteTargetPath(dstServer, dstDir); err != nil {
+			return err
+		}
+		mode, err := a.copyDirMode(srcRecord, srcDir)
+		if err != nil {
+			return err
+		}
+		return a.simpleFileOp(dstServer, proto.ActionFileMkdir, proto.FileMkdirPayload{Path: dstDir, Mode: mode}, "file.mkdir", dstDir)
+	}
+	if err := mkdirLike(srcPath, dstPath); err != nil {
 		return 0, err
 	}
 	if err := forEachDirLevel(sortedDirKeys(entries), func(rel string) error {
-		if err := a.RemoteMkdir(dstServer, dstStyle.Join(dstPath, rel)); err != nil {
+		if err := mkdirLike(srcStyle.Join(srcPath, rel), dstStyle.Join(dstPath, rel)); err != nil {
 			return fmt.Errorf("create destination directory %s: %w", rel, err)
 		}
 		return nil
@@ -583,6 +629,30 @@ func (a *App) CopyDir(srcServer, srcPath, dstServer, dstPath string, opts FileTr
 		dstF := dstStyle.Join(dstPath, rel)
 		_, err := a.CopyFile(srcServer, srcF, dstServer, dstF, opts, fp)
 		return err
+	})
+}
+
+// copyDirMode is the mode CopyDir creates the copy of dir with: its permission
+// bits without group and other write (as relayMode), plus full access for the
+// owner, without which nothing could be copied into it. A Windows source
+// reports 0777 for every directory, which becomes the usual 0755.
+func (a *App) copyDirMode(src ServerRecord, dir string) (uint32, error) {
+	st, err := a.statRemoteFollowing(src, dir)
+	if err != nil {
+		return 0, fmt.Errorf("read the permissions of source directory %s: %w", dir, err)
+	}
+	return uint32(os.FileMode(st.Entry.Mode).Perm()&^0o022 | 0o700), nil
+}
+
+// statRemoteFollowing is statFollowing over an ordinary call. The record is read
+// again for the capabilities, since that call may have been the first one to
+// the server and so the one that learned them.
+func (a *App) statRemoteFollowing(server ServerRecord, path string) (proto.FileStatResult, error) {
+	return statFollowing(path, func() bool {
+		now, err := a.GetServer(server.Name)
+		return err == nil && slices.Contains(now.Capabilities, proto.CapabilityFileReadStat)
+	}, func(env proto.Envelope) (proto.Envelope, error) {
+		return a.callRPC(server, env)
 	})
 }
 

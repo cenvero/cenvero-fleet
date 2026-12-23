@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 )
 
 // AtomicLocalFile is a file being assembled under an opened destination root.
@@ -33,6 +34,8 @@ type AtomicLocalFile struct {
 	// that is not ours holds the resumable name. Nothing can find it again,
 	// so CloseKeep removes it instead of leaving it behind.
 	scratch bool
+	// kept is set once CloseKeep left the sidecar on disk.
+	kept bool
 }
 
 // File returns the descriptor used to assemble the destination.
@@ -77,7 +80,96 @@ func (f *AtomicLocalFile) CloseKeep() error {
 	if f == nil {
 		return nil
 	}
+	if !f.closed && !f.scratch {
+		f.kept = true
+	}
 	return f.close(f.scratch)
+}
+
+// KeptPartial returns the name of the sidecar CloseKeep left beside the
+// destination for a later run to resume, or "" when none is left.
+func (f *AtomicLocalFile) KeptPartial() string {
+	if f == nil || !f.kept {
+		return ""
+	}
+	return filepath.Base(f.tempRel)
+}
+
+// staleSidecarAge is how long the sidecar of an interrupted download is kept
+// for a later run to resume. Its name includes the remote file's size and
+// mtime, so once that file changes nothing would ever look for it again.
+const staleSidecarAge = 7 * 24 * time.Hour
+
+const (
+	sidecarReapInterval   = 5 * time.Minute
+	maxSidecarReapDirs    = 1024
+	maxSidecarReapEntries = 20000
+)
+
+var (
+	sidecarReapMu   sync.Mutex
+	sidecarReapLast = map[string]time.Time{}
+)
+
+// reapStaleSidecars removes sidecars nothing has written to for
+// staleSidecarAge from f's directory. It only ever removes a regular file with
+// a sidecar's exact name shape that this user owns and that has no other name,
+// looks at a directory at most once per sidecarReapInterval, and ignores
+// failures: tidying up must not stop a download.
+func (f *AtomicLocalFile) reapStaleSidecars(now time.Time) {
+	dir := filepath.Dir(f.tempRel)
+	key := filepath.Join(f.root.Name(), dir)
+	sidecarReapMu.Lock()
+	last, seen := sidecarReapLast[key]
+	if seen && now.Sub(last) < sidecarReapInterval && !now.Before(last) {
+		sidecarReapMu.Unlock()
+		return
+	}
+	if len(sidecarReapLast) >= maxSidecarReapDirs {
+		clear(sidecarReapLast)
+	}
+	sidecarReapLast[key] = now
+	sidecarReapMu.Unlock()
+
+	d, err := f.root.Open(dir)
+	if err != nil {
+		return
+	}
+	defer d.Close()
+	for read := 0; read < maxSidecarReapEntries; {
+		names, err := d.Readdirnames(1000)
+		read += len(names)
+		for _, name := range names {
+			if !isSidecarName(name) || name == filepath.Base(f.tempRel) {
+				continue
+			}
+			rel := filepath.Join(dir, name)
+			info, err := f.root.Lstat(rel)
+			if err != nil || !info.Mode().IsRegular() || !ownedWithOneLink(info) || now.Sub(info.ModTime()) < staleSidecarAge {
+				continue
+			}
+			_ = f.root.Remove(rel)
+		}
+		if err != nil || len(names) == 0 {
+			return
+		}
+	}
+}
+
+// isSidecarName reports whether name has the shape of a sidecar made for a
+// generated transfer id: ".<name>.fleet-<32 hex digits>.part".
+func isSidecarName(name string) bool {
+	rest, ok := strings.CutSuffix(name, ".part")
+	if !ok || !strings.HasPrefix(rest, ".") {
+		return false
+	}
+	i := strings.LastIndex(rest, ".fleet-")
+	if i < 1 {
+		return false
+	}
+	id := rest[i+len(".fleet-"):]
+	raw, err := hex.DecodeString(id)
+	return err == nil && len(raw) == 16 && id == strings.ToLower(id)
 }
 
 // Abort closes and removes an incomplete sidecar. It is used for non-resumable

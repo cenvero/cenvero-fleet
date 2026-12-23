@@ -11,8 +11,10 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -136,10 +138,306 @@ func TestUploadRetriesOnceAfterRenameRace(t *testing.T) {
 		t.Fatal(err)
 	}
 	remote := filepath.Join(t.TempDir(), "f.bin")
-	if _, err := rig.app.UploadFile("loopback", src, remote, FileTransferOptions{ChunkSize: 64 << 10}, nil); err != nil {
+	var progress progressLog
+	if _, err := rig.app.UploadFile("loopback", src, remote, FileTransferOptions{ChunkSize: 64 << 10}, progress.add); err != nil {
 		t.Fatalf("UploadFile after a lost rename race: %v", err)
 	}
 	if got, _ := os.ReadFile(remote); !bytes.Equal(got, data) {
+		t.Fatal("content differs")
+	}
+	// The second run counts from zero, not on top of the first.
+	progress.check(t, "restarted upload", int64(len(data)))
+}
+
+// hookedFileManager lets a test replace single file RPCs.
+type hookedFileManager struct {
+	agent.FileManager
+	stat     func(proto.FileStatPayload) (proto.FileStatResult, error)
+	read     func(context.Context, proto.FileReadPayload) (proto.FileReadResult, error)
+	write    func(proto.FileWritePayload)
+	finalize func(context.Context, proto.FileFinalizePayload) (proto.FileFinalizeResult, error)
+}
+
+func (h *hookedFileManager) Stat(ctx context.Context, p proto.FileStatPayload) (proto.FileStatResult, error) {
+	if h.stat != nil {
+		return h.stat(p)
+	}
+	return h.FileManager.Stat(ctx, p)
+}
+
+func (h *hookedFileManager) Read(ctx context.Context, p proto.FileReadPayload) (proto.FileReadResult, error) {
+	if h.read != nil {
+		return h.read(ctx, p)
+	}
+	return h.FileManager.Read(ctx, p)
+}
+
+func (h *hookedFileManager) Write(ctx context.Context, p proto.FileWritePayload) (proto.FileWriteResult, error) {
+	if h.write != nil {
+		h.write(p)
+	}
+	return h.FileManager.Write(ctx, p)
+}
+
+func (h *hookedFileManager) Finalize(ctx context.Context, p proto.FileFinalizePayload) (proto.FileFinalizeResult, error) {
+	if h.finalize != nil {
+		return h.finalize(ctx, p)
+	}
+	return h.FileManager.Finalize(ctx, p)
+}
+
+// A rename that fails for a lasting reason (an immutable target, a mount
+// point) would fail again, so the file must not be sent a second time.
+func TestUploadDoesNotRestartAfterALastingRenameFailure(t *testing.T) {
+	t.Parallel()
+	rig := quietRig(t)
+	rig.fileMgr.FileManager = &hookedFileManager{FileManager: agent.NewFileManager(),
+		finalize: func(context.Context, proto.FileFinalizePayload) (proto.FileFinalizeResult, error) {
+			return proto.FileFinalizeResult{}, &agent.RPCError{Code: "rename_failed", Message: "renameat f.bin: operation not permitted"}
+		}}
+	src := filepath.Join(t.TempDir(), "f.bin")
+	if err := os.WriteFile(src, randomBytes(t, 256<<10), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := rig.app.UploadFile("loopback", src, filepath.Join(t.TempDir(), "f.bin"), FileTransferOptions{ChunkSize: 64 << 10}, nil)
+	if err == nil || !strings.Contains(err.Error(), "operation not permitted") {
+		t.Fatalf("upload = %v, want the agent's rename error", err)
+	}
+	if writes, finals := rig.fileMgr.writeCount(), rig.fileMgr.callCount("finalize"); writes != 4 || finals != 1 {
+		t.Fatalf("sent %d chunks and %d finalizes; want 4 and 1", writes, finals)
+	}
+}
+
+// TestUploadLetsTheAgentRehashAfterASameMtimeRewrite: a source written to
+// during the upload by something that restores its mtime looks unchanged by
+// size and mtime. The agent must then hash the file itself instead of trusting
+// chunk records that may come from two versions.
+func TestUploadLetsTheAgentRehashAfterASameMtimeRewrite(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows reports no change time")
+	}
+	for _, touched := range []bool{false, true} {
+		rig := quietRig(t)
+		src := filepath.Join(t.TempDir(), "f.bin")
+		if err := os.WriteFile(src, randomBytes(t, 256<<10), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fm := &hookedFileManager{FileManager: agent.NewFileManager()}
+		var once sync.Once
+		if touched {
+			fm.write = func(proto.FileWritePayload) {
+				once.Do(func() {
+					time.Sleep(20 * time.Millisecond) // past the clock tick file times are taken from
+					if err := os.Chtimes(src, info.ModTime(), info.ModTime()); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+		}
+		var sentDigest string
+		fm.finalize = func(ctx context.Context, p proto.FileFinalizePayload) (proto.FileFinalizeResult, error) {
+			sentDigest = p.ChunkDigest
+			return fm.FileManager.Finalize(ctx, p)
+		}
+		rig.fileMgr.FileManager = fm
+		if _, err := rig.app.UploadFile("loopback", src, filepath.Join(t.TempDir(), "f.bin"), FileTransferOptions{ChunkSize: 64 << 10}, nil); err != nil {
+			t.Fatalf("touched=%v: %v", touched, err)
+		}
+		if (sentDigest == "") != touched {
+			t.Fatalf("touched=%v: finalize carried chunk digest %q", touched, sentDigest)
+		}
+	}
+}
+
+// TestChunkedUploadChecksTheFinalizeReply: an agent that reports another
+// digest or size than was sent did not store this file.
+func TestChunkedUploadChecksTheFinalizeReply(t *testing.T) {
+	t.Parallel()
+	for name, spoil := range map[string]func(*proto.FileFinalizeResult){
+		"blank digest": func(r *proto.FileFinalizeResult) { r.SHA256 = "" },
+		"other digest": func(r *proto.FileFinalizeResult) { r.SHA256 = strings.Repeat("0", 64) },
+		"other size":   func(r *proto.FileFinalizeResult) { r.Size-- },
+	} {
+		rig := quietRig(t)
+		fm := &hookedFileManager{FileManager: agent.NewFileManager()}
+		fm.finalize = func(ctx context.Context, p proto.FileFinalizePayload) (proto.FileFinalizeResult, error) {
+			res, err := fm.FileManager.Finalize(ctx, p)
+			spoil(&res)
+			return res, err
+		}
+		rig.fileMgr.FileManager = fm
+		src := filepath.Join(t.TempDir(), "f.bin")
+		if err := os.WriteFile(src, randomBytes(t, 200<<10), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		remote := filepath.Join(t.TempDir(), "f.bin")
+		if _, err := rig.app.UploadFile("loopback", src, remote, FileTransferOptions{ChunkSize: 64 << 10}, nil); err == nil || !strings.Contains(err.Error(), "unverified") {
+			t.Fatalf("%s: upload = %v, want it refused as unverified", name, err)
+		}
+		if ok, failed := auditDetailsOf(t, rig.app, "file.upload"), auditDetailsOf(t, rig.app, "file.upload.failed"); len(ok) != 0 || len(failed) != 1 {
+			t.Fatalf("%s: audit has %d file.upload and %d file.upload.failed entries; want 0 and 1", name, len(ok), len(failed))
+		}
+	}
+}
+
+// TestDownloadIntoASymlinkedDirectory: a destination that is a link to a
+// directory receives the file inside it, as with cp and scp; the link stays.
+func TestDownloadIntoASymlinkedDirectory(t *testing.T) {
+	t.Parallel()
+	rig := quietRig(t)
+	remote := filepath.Join(t.TempDir(), "remote.txt")
+	syncWrite(t, remote, "inside")
+	base := t.TempDir()
+	dir := filepath.Join(base, "real")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	if _, err := rig.app.DownloadFile("loopback", remote, link, FileTransferOptions{}, nil); err != nil {
+		t.Fatalf("DownloadFile: %v", err)
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the link was replaced: %v, %v", info, err)
+	}
+	syncAssertFile(t, filepath.Join(dir, "remote.txt"), "inside")
+}
+
+// TestFailedDownloadIsAudited: a download that fails part way records that it
+// did and what it left behind, unless its caller keeps the records.
+func TestFailedDownloadIsAudited(t *testing.T) {
+	t.Parallel()
+	rig := quietRig(t)
+	fm := &hookedFileManager{FileManager: agent.NewFileManager()}
+	var failing atomic.Bool
+	failing.Store(true)
+	fm.read = func(ctx context.Context, p proto.FileReadPayload) (proto.FileReadResult, error) {
+		if failing.Load() && p.Offset >= 128<<10 {
+			return proto.FileReadResult{}, &agent.RPCError{Code: "injected_drop", Message: "simulated"}
+		}
+		return fm.FileManager.Read(ctx, p)
+	}
+	rig.fileMgr.FileManager = fm
+	remote := filepath.Join(t.TempDir(), "r.bin")
+	if err := os.WriteFile(remote, randomBytes(t, 256<<10), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	opts := FileTransferOptions{ChunkSize: 64 << 10, Parallel: 1}
+	silent := opts
+	silent.SkipAudit = true
+	if _, err := rig.app.DownloadFile("loopback", remote, filepath.Join(dir, "quiet.bin"), silent, nil); err == nil {
+		t.Fatal("the download should have failed")
+	}
+	if got := auditDetailsOf(t, rig.app, "file.download.failed"); len(got) != 0 {
+		t.Fatalf("SkipAudit still recorded %q", got)
+	}
+	if _, err := rig.app.DownloadFile("loopback", remote, filepath.Join(dir, "r.bin"), opts, nil); err == nil {
+		t.Fatal("the download should have failed")
+	}
+	got := auditDetailsOf(t, rig.app, "file.download.failed")
+	if len(got) != 1 || !strings.Contains(got[0], "injected_drop") {
+		t.Fatalf("file.download.failed entries = %q, want one with the error", got)
+	}
+	parts, err := filepath.Glob(filepath.Join(dir, ".r.bin.fleet-*.part"))
+	if err != nil || len(parts) != 1 || !strings.Contains(got[0], "partial="+parts[0]) {
+		t.Fatalf("partial files %q (%v) not named by %q", parts, err, got[0])
+	}
+
+	failing.Store(false)
+	if _, err := rig.app.DownloadFile("loopback", remote, filepath.Join(dir, "quiet.bin"), silent, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := auditDetailsOf(t, rig.app, "file.download"); len(got) != 0 {
+		t.Fatalf("SkipAudit still recorded %q", got)
+	}
+	if _, err := rig.app.DownloadFile("loopback", remote, filepath.Join(dir, "missing", "r.bin"), opts, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := auditDetailsOf(t, rig.app, "file.download"); len(got) != 1 {
+		t.Fatalf("file.download entries = %q, want one", got)
+	}
+}
+
+// TestDownloadRemovesStaleSidecars: the partial file of a download whose
+// remote file has changed since is never resumed, so it must not stay forever.
+func TestDownloadRemovesStaleSidecars(t *testing.T) {
+	t.Parallel()
+	rig := quietRig(t)
+	remote := filepath.Join(t.TempDir(), "r.txt")
+	syncWrite(t, remote, "data")
+	dir := t.TempDir()
+	id := strings.Repeat("ab", 16)
+	old := time.Now().Add(-staleSidecarAge - time.Hour)
+	want := map[string]bool{}
+	for name, tc := range map[string]struct {
+		mtime time.Time
+		keep  bool
+	}{
+		".gone.bin.fleet-" + id + ".part":               {mtime: old},
+		".recent.bin.fleet-" + id + ".part":             {mtime: time.Now(), keep: true},
+		"visible.fleet-" + id + ".part":                 {mtime: old, keep: true},
+		".notes.fleet-plan.part":                        {mtime: old, keep: true},
+		".upper.fleet-" + strings.ToUpper(id) + ".part": {mtime: old, keep: true},
+		".gone.bin.fleet-" + id + ".part.bak":           {mtime: old, keep: true},
+	} {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("partial"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, tc.mtime, tc.mtime); err != nil {
+			t.Fatal(err)
+		}
+		want[name] = tc.keep
+	}
+	if _, err := rig.app.DownloadFile("loopback", remote, filepath.Join(dir, "r.txt"), FileTransferOptions{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for name, keep := range want {
+		if _, err := os.Stat(filepath.Join(dir, name)); (err == nil) != keep {
+			t.Errorf("%s: %v; want kept = %v", name, err, keep)
+		}
+	}
+}
+
+// TestDownloadThroughALinkOnAnAgentThatReportsLinks: the re-check after a
+// chunked download must follow the link, whether file.stat does or not.
+func TestDownloadThroughALinkOnAnAgentThatReportsLinks(t *testing.T) {
+	t.Parallel()
+	rig := quietRig(t)
+	fm := &hookedFileManager{FileManager: agent.NewFileManager()}
+	fm.stat = func(p proto.FileStatPayload) (proto.FileStatResult, error) {
+		info, err := os.Lstat(p.Path)
+		if err != nil {
+			return proto.FileStatResult{}, &agent.RPCError{Code: "stat_failed", Message: err.Error()}
+		}
+		return proto.FileStatResult{Entry: proto.FileEntry{
+			Name: info.Name(), Path: p.Path, Size: info.Size(), Mode: uint32(info.Mode()),
+			IsDir: info.IsDir(), IsSymlink: info.Mode()&os.ModeSymlink != 0, ModTime: info.ModTime().UTC(),
+		}}, nil
+	}
+	rig.fileMgr.FileManager = fm
+	dir := t.TempDir()
+	data := randomBytes(t, 200<<10)
+	if err := os.WriteFile(filepath.Join(dir, "real.bin"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.bin")
+	if err := os.Symlink("real.bin", link); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	back := filepath.Join(t.TempDir(), "back.bin")
+	if _, err := rig.app.DownloadFile("loopback", link, back, FileTransferOptions{ChunkSize: 64 << 10}, nil); err != nil {
+		t.Fatalf("DownloadFile through a link: %v", err)
+	}
+	if got, _ := os.ReadFile(back); !bytes.Equal(got, data) {
 		t.Fatal("content differs")
 	}
 }
@@ -379,6 +677,7 @@ func TestCrossServerRelayStreamsWithoutTempFile(t *testing.T) {
 func TestControllerRejectsDotDotPathsBeforeConnecting(t *testing.T) {
 	t.Parallel()
 	rig := newTransferRig(t)
+	dials := countDials(rig)
 	base := t.TempDir()
 	syncWrite(t, filepath.Join(base, "a", "b", "keep.txt"), "keep")
 	src := filepath.Join(base, "a", "b", "keep.txt")
@@ -423,10 +722,8 @@ func TestControllerRejectsDotDotPathsBeforeConnecting(t *testing.T) {
 			t.Fatalf("%s with a .. path: err = %v", name, err)
 		}
 	}
-	select {
-	case err := <-rig.errCh:
-		t.Fatalf("a dot-dot request reached the agent: %v", err)
-	default:
+	if n := dials.Load(); n != 0 {
+		t.Fatalf("a dot-dot path opened %d connections to the agent", n)
 	}
 	syncAssertFile(t, src, "keep")
 }

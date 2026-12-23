@@ -12,8 +12,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -89,6 +91,14 @@ type FileTransferOptions struct {
 	Parallel  int
 	ChunkSize int64
 	RemoteDir string
+
+	// SkipAudit makes a single-file download (DownloadFile,
+	// DownloadFileContext) write no audit entry of its own, neither for
+	// success nor for failure. Only for a caller that records the same
+	// download itself: the web console downloads to a private temporary file
+	// first, and an entry naming that file is noise. Uploads, copies and
+	// recursive transfers ignore it.
+	SkipAudit bool
 
 	// localRoot/localRel are set only by recursive download and sync-pull
 	// primitives. They confine remote-derived relative paths beneath a single
@@ -358,13 +368,18 @@ func buildChunks(total, chunkSize int64) []chunkSpec {
 	return chunks
 }
 
+// chunkChecksums pairs every chunk of a plan with the digest of its bytes.
+func chunkChecksums(chunks []chunkSpec, digest func(i int) string) []proto.FileRangeChecksum {
+	list := make([]proto.FileRangeChecksum, 0, len(chunks))
+	for i, c := range chunks {
+		list = append(list, proto.FileRangeChecksum{Offset: c.offset, Length: c.length, SHA256: digest(i)})
+	}
+	return list
+}
+
 // chunkListDigest is proto.ChunkListDigest over a chunk plan and its digests.
 func chunkListDigest(total int64, chunks []chunkSpec, digests []string) (string, error) {
-	list := make([]proto.FileRangeChecksum, len(chunks))
-	for i, c := range chunks {
-		list[i] = proto.FileRangeChecksum{Offset: c.offset, Length: c.length, SHA256: digests[i]}
-	}
-	return proto.ChunkListDigest(total, list)
+	return proto.ChunkListDigest(total, chunkChecksums(chunks, func(i int) string { return digests[i] }))
 }
 
 // serverSupportsBinaryFrames reports whether an agent has advertised that it can
@@ -435,12 +450,6 @@ func (a *App) openTransferConn(server ServerRecord, want int) (*transferConn, er
 	if err != nil {
 		return nil, err
 	}
-	caps := tc.caps
-	// The pool's capability filter (knownTransferCapabilities) predates
-	// file.mode_set, so ask the leased session itself.
-	if !slices.Contains(caps, proto.CapabilityFileModeSet) && transferLeaseSupports(tc, proto.CapabilityFileModeSet) {
-		caps = append(slices.Clip(caps), proto.CapabilityFileModeSet)
-	}
 	var aliveMu sync.Mutex
 	alive := make(map[*lease]bool)
 	return &transferConn{
@@ -476,22 +485,9 @@ func (a *App) openTransferConn(server ServerRecord, want int) (*transferConn, er
 		slots:        tc.size,
 		grow:         tc.grow,
 		closeFn:      tc.close,
-		caps:         caps,
+		caps:         tc.caps,
 		binaryFrames: tc.supports(proto.CapabilityBinaryFrames),
 	}, nil
-}
-
-// transferLeaseSupports reports whether the agent behind tc's channels
-// advertised capability in its hello.
-func transferLeaseSupports(tc *transferChannels, capability string) bool {
-	tc.mu.Lock()
-	defer tc.mu.Unlock()
-	for _, l := range tc.leases {
-		if l != nil && l.session() != nil {
-			return l.session().SupportsCapability(capability)
-		}
-	}
-	return false
 }
 
 // modeSet is the ModeSet flag for a file.put, file.open_write or
@@ -571,16 +567,16 @@ func isUnconfirmedSend(err error) bool {
 const maxConfirmRanges = 65536
 
 // confirmLanded reports whether target on the agent now holds exactly the file
-// a put or finalize whose reply was lost was installing: total bytes whose
-// chunks hash to digests. A probe only reads, so asking is always safe; if the
+// a put or finalize whose reply was lost was installing: total bytes made up of
+// the chunks in want. A probe only reads, so asking is always safe; if the
 // answer is yes the transfer succeeded, and otherwise it stays unconfirmed.
-func (c *transferConn) confirmLanded(target string, total int64, chunks []chunkSpec, digests []string) bool {
-	if len(chunks) > maxConfirmRanges || len(digests) != len(chunks) {
+func (c *transferConn) confirmLanded(target string, total int64, want []proto.FileRangeChecksum) bool {
+	if len(want) > maxConfirmRanges {
 		return false
 	}
-	ranges := make([]proto.FileRange, len(chunks))
-	for i, ch := range chunks {
-		ranges[i] = proto.FileRange{Offset: ch.offset, Length: ch.length}
+	ranges := make([]proto.FileRange, 0, len(want))
+	for _, w := range want {
+		ranges = append(ranges, proto.FileRange{Offset: w.Offset, Length: w.Length})
 	}
 	res, err := decodeResult[proto.FileProbeResult](c.callRetry(0, proto.Envelope{
 		Action:  proto.ActionFileProbe,
@@ -593,13 +589,64 @@ func (c *transferConn) confirmLanded(target string, total int64, chunks []chunkS
 	for _, rc := range res.RangeChecksums {
 		got[rc.Offset] = rc
 	}
-	for i, ch := range chunks {
-		rc, ok := got[ch.offset]
-		if !ok || rc.Length != ch.length || digests[i] == "" || rc.SHA256 != digests[i] {
+	for _, w := range want {
+		rc, ok := got[w.Offset]
+		if !ok || rc.Length != w.Length || w.SHA256 == "" || rc.SHA256 != w.SHA256 {
 			return false
 		}
 	}
 	return true
+}
+
+// statFollowing is file.stat of what path leads to. Agents have always
+// answered file.stat for the target of a symlink; one that reports the link
+// itself is asked again with a file.read that also returns metadata
+// (CapabilityFileReadStat), which follows links as reading does.
+// supportsReadStat is asked only then.
+func statFollowing(path string, supportsReadStat func() bool, call func(proto.Envelope) (proto.Envelope, error)) (proto.FileStatResult, error) {
+	st, err := decodeResult[proto.FileStatResult](call(proto.Envelope{Action: proto.ActionFileStat, Payload: proto.FileStatPayload{Path: path}}))
+	if err != nil || !st.Entry.IsSymlink || !supportsReadStat() {
+		return st, err
+	}
+	res, err := decodeResult[proto.FileReadResult](call(proto.Envelope{
+		Action:  proto.ActionFileRead,
+		Payload: proto.FileReadPayload{Path: path, Length: 1, Stat: true},
+	}))
+	if err != nil {
+		return proto.FileStatResult{}, err
+	}
+	if res.Entry != nil {
+		st.Entry = *res.Entry
+	}
+	return st, nil
+}
+
+// installedUnverifiedError is a transfer whose file was installed on the agent
+// but whose reply does not confirm the bytes sent. The agent answers only after
+// it has replaced the target, so the file stays there; saying so matters more
+// than removing it, which could delete a file someone else wrote since.
+type installedUnverifiedError struct {
+	target string
+	reason string
+}
+
+func (e *installedUnverifiedError) Error() string {
+	return e.reason + "; a file was already installed at " + e.target + " and is unverified, so check it before using it"
+}
+
+// auditUnverifiedInstall records a transfer that failed after its file was
+// installed. Other failures leave the target untouched.
+func (a *App) auditUnverifiedInstall(action, target, details string, err error) {
+	var unverified *installedUnverifiedError
+	if !errors.As(err, &unverified) {
+		return
+	}
+	_ = a.AuditLog.Append(logs.AuditEntry{
+		Action:   action + ".failed",
+		Target:   target,
+		Operator: a.operator(),
+		Details:  details + " error=" + err.Error(),
+	})
 }
 
 func decodeResult[R any](resp proto.Envelope, err error) (R, error) {
@@ -693,6 +740,16 @@ type progressTracker struct {
 
 func newProgressTracker(fn ProgressFunc, total int64) *progressTracker {
 	return &progressTracker{fn: fn, total: total, start: time.Now()}
+}
+
+// reset forgets the bytes counted so far, for a transfer that starts over.
+func (p *progressTracker) reset() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.bytesDone = 0
+	p.mu.Unlock()
 }
 
 func (p *progressTracker) add(n int64) {
@@ -826,15 +883,17 @@ func (a *App) UploadFileContext(ctx context.Context, serverName, localPath, remo
 		}
 		result, err = up.run(target)
 	}
-	if remoteErrorCode(err) == errCodeRenameFailed {
+	if lostRenameRace(err) {
 		// Older agents let a retried upload reopen the temp file of a
 		// finalize that was still running (its reply lost with a killed
 		// controller); that finalize then renamed the temp away underneath
 		// us. Starting over once is cheap next to reporting a spurious
-		// failure, and a persistent rename error simply recurs.
+		// failure. Any other rename error (an immutable file, a mount point,
+		// a locked file) would only come back after sending everything again.
 		result, err = up.run(target)
 	}
 	if err != nil {
+		a.auditUnverifiedInstall("file.upload", serverName, localPath+" -> "+target, err)
 		up.progress.emit(false, err)
 		return proto.FileFinalizeResult{}, err
 	}
@@ -846,6 +905,17 @@ func (a *App) UploadFileContext(ctx context.Context, serverName, localPath, remo
 		Details:  fmt.Sprintf("%s -> %s (%d bytes, sha256=%s)", localPath, target, totalSize, result.SHA256),
 	})
 	return result, nil
+}
+
+// lostRenameRace reports whether an agent's rename failed because the temp file
+// was gone, by the operating system's text for it.
+func lostRenameRace(err error) bool {
+	var re *remoteError
+	if !errors.As(err, &re) || re.Code != errCodeRenameFailed {
+		return false
+	}
+	msg := strings.ToLower(re.Message)
+	return strings.Contains(msg, "no such file") || strings.Contains(msg, "cannot find the")
 }
 
 type upload struct {
@@ -872,6 +942,7 @@ func (u *upload) run(target string) (proto.FileFinalizeResult, error) {
 	if err := u.context().Err(); err != nil {
 		return proto.FileFinalizeResult{}, err
 	}
+	u.progress.reset() // a second run sends everything again
 	if len(u.chunks) <= 1 && u.conn.supports(proto.CapabilityFilePut) {
 		res, err := u.put(target)
 		if remoteErrorCode(err) != errCodeUnsupportedAction {
@@ -907,7 +978,7 @@ func (u *upload) put(target string) (proto.FileFinalizeResult, error) {
 	u.progress.setActive(1)
 	res, err := decodeResult[proto.FileFinalizeResult](u.conn.callRetry(0, env))
 	u.progress.setActive(-1)
-	if isUnconfirmedSend(err) && u.conn.confirmLanded(target, size, u.chunks, []string{sum}[:len(u.chunks)]) {
+	if isUnconfirmedSend(err) && u.conn.confirmLanded(target, size, chunkChecksums(u.chunks, func(int) string { return sum })) {
 		// The reply was lost, but the file is there with exactly these bytes.
 		res, err = proto.FileFinalizeResult{Path: target, Size: size, SHA256: sum}, nil
 	}
@@ -915,7 +986,7 @@ func (u *upload) put(target string) (proto.FileFinalizeResult, error) {
 		return proto.FileFinalizeResult{}, err
 	}
 	if res.SHA256 != sum || res.Size != size {
-		return proto.FileFinalizeResult{}, fmt.Errorf("remote file put verification failed: sent %d bytes sha256=%s, agent stored %d bytes sha256=%s", size, sum, res.Size, res.SHA256)
+		return proto.FileFinalizeResult{}, &installedUnverifiedError{target: target, reason: fmt.Sprintf("remote file put verification failed: sent %d bytes sha256=%s, agent stored %d bytes sha256=%q", size, sum, res.Size, res.SHA256)}
 	}
 	u.progress.add(size)
 	return res, nil
@@ -1060,13 +1131,13 @@ func (u *upload) chunked(target string) (proto.FileFinalizeResult, error) {
 	// the same bytes the whole-file hash saw, so the agent can check its chunk
 	// records instead of re-reading the file. Otherwise (a file still being
 	// appended to, say) the agent re-hashes, exactly as before.
-	if now, err := u.lf.Stat(); err == nil && now.Size() == u.info.Size() && now.ModTime().Equal(u.info.ModTime()) {
+	if now, err := u.lf.Stat(); err == nil && sameFileState(u.info, now) {
 		if cd, err := chunkListDigest(totalSize, chunks, digests); err == nil {
 			final.ChunkDigest = cd
 		}
 	}
 	result, err := decodeResult[proto.FileFinalizeResult](u.conn.callRetry(0, proto.Envelope{Action: proto.ActionFileFinalize, Payload: final}))
-	if isUnconfirmedSend(err) && u.conn.confirmLanded(target, totalSize, chunks, digests) {
+	if isUnconfirmedSend(err) && u.conn.confirmLanded(target, totalSize, chunkChecksums(chunks, func(i int) string { return digests[i] })) {
 		// The reply was lost after the agent installed the file: the target
 		// holds exactly the bytes sent, so the upload succeeded.
 		return proto.FileFinalizeResult{Path: target, Size: totalSize, SHA256: wholeSum}, nil
@@ -1075,9 +1146,55 @@ func (u *upload) chunked(target string) (proto.FileFinalizeResult, error) {
 		return proto.FileFinalizeResult{}, fmt.Errorf("finalize remote file: %w", err)
 	}
 	if result.ChunkDigest != "" && result.ChunkDigest != final.ChunkDigest {
-		return proto.FileFinalizeResult{}, fmt.Errorf("finalize remote file: agent verified chunk digest %s, expected %s", result.ChunkDigest, final.ChunkDigest)
+		return proto.FileFinalizeResult{}, &installedUnverifiedError{target: target, reason: fmt.Sprintf("finalize remote file: agent verified chunk digest %s, expected %s", result.ChunkDigest, final.ChunkDigest)}
+	}
+	if result.SHA256 != wholeSum || result.Size != totalSize {
+		return proto.FileFinalizeResult{}, &installedUnverifiedError{target: target, reason: fmt.Sprintf("finalize remote file: sent %d bytes sha256=%s, agent stored %d bytes sha256=%q", totalSize, wholeSum, result.Size, result.SHA256)}
 	}
 	return result, nil
+}
+
+// sameFileState reports whether an open file still looks as it did in before.
+// Size and mtime alone miss a rewrite within the mtime's granularity or by a
+// writer that restores the mtime (touch -r, cp -p); no ordinary call can set
+// the change time, so it is compared too where the platform reports one.
+func sameFileState(before, now os.FileInfo) bool {
+	if now.Size() != before.Size() || !now.ModTime().Equal(before.ModTime()) {
+		return false
+	}
+	then, ok := fileChangeTime(before)
+	if !ok {
+		return true
+	}
+	later, ok := fileChangeTime(now)
+	return ok && later.Equal(then)
+}
+
+// fileChangeTime returns the inode change time (ctime) in info. Like
+// ownedWithOneLink it reads the platform stat structure by field name, because
+// this file is built for every platform. Windows reports none.
+func fileChangeTime(info os.FileInfo) (time.Time, bool) {
+	v := reflect.ValueOf(info.Sys())
+	if v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return time.Time{}, false
+		}
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Struct {
+		return time.Time{}, false
+	}
+	for _, name := range []string{"Ctim", "Ctimespec"} {
+		ts := v.FieldByName(name)
+		if !ts.IsValid() || ts.Kind() != reflect.Struct {
+			continue
+		}
+		sec, nsec := ts.FieldByName("Sec"), ts.FieldByName("Nsec")
+		if sec.IsValid() && nsec.IsValid() && sec.CanInt() && nsec.CanInt() {
+			return time.Unix(sec.Int(), nsec.Int()), true
+		}
+	}
+	return time.Time{}, false
 }
 
 // sendChunk reads, hashes and writes one chunk, retrying on failure.
@@ -1224,7 +1341,7 @@ var errRemoteChangedDuringDownload = errors.New("remote file changed while it wa
 
 // downloadFile is DownloadFile that also returns the SHA-256 of the installed
 // file.
-func (a *App) downloadFile(ctx context.Context, serverName, remotePath, localPath string, opts FileTransferOptions, progress ProgressFunc) (proto.FileStatResult, string, error) {
+func (a *App) downloadFile(ctx context.Context, serverName, remotePath, localPath string, opts FileTransferOptions, progress ProgressFunc) (_ proto.FileStatResult, _ string, retErr error) {
 	server, err := a.GetServer(serverName)
 	if err != nil {
 		return proto.FileStatResult{}, "", err
@@ -1246,17 +1363,37 @@ func (a *App) downloadFile(ctx context.Context, serverName, remotePath, localPat
 		if err := ValidateTargetPathComponent(NativePathStyle(), localPath); err != nil {
 			return proto.FileStatResult{}, "", fmt.Errorf("cannot save %q here: %w", localPath, err)
 		}
-		// codeql[go/path-injection] operator-chosen controller path (a CLI/TUI argument, or a web UI path already vetted by cleanLocal and the protected-path guard), not attacker input
-	} else if info, err := os.Lstat(localPath); err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+	} else if dir, ok, err := localDirectory(localPath); err != nil {
+		return proto.FileStatResult{}, "", err
+	} else if ok {
 		name := style.Base(remotePath)
 		if err := ValidateTargetPathComponent(NativePathStyle(), name); err != nil {
 			return proto.FileStatResult{}, "", fmt.Errorf("cannot save %q inside %s: %w", name, localPath, err)
 		}
-		localPath = filepath.Join(localPath, name)
+		localPath = filepath.Join(dir, name)
 	}
 	if err := ValidateTargetPath(NativePathStyle(), localPath); err != nil {
 		return proto.FileStatResult{}, "", err
 	}
+
+	// Runs after the sidecar was closed (deferred below), so it knows whether
+	// what was fetched so far is still on disk.
+	var atomicDest *AtomicLocalFile
+	defer func() {
+		if retErr == nil || opts.SkipAudit {
+			return
+		}
+		details := fmt.Sprintf("%s:%s -> %s", serverName, remotePath, localPath)
+		if name := atomicDest.KeptPartial(); name != "" {
+			details += " partial=" + filepath.Join(filepath.Dir(localPath), name)
+		}
+		_ = a.AuditLog.Append(logs.AuditEntry{
+			Action:   "file.download.failed",
+			Target:   serverName,
+			Operator: a.operator(),
+			Details:  details + " error=" + retErr.Error(),
+		})
+	}()
 
 	conn, err := a.openTransferConn(server, 1)
 	if err != nil {
@@ -1288,7 +1425,6 @@ func (a *App) downloadFile(ctx context.Context, serverName, remotePath, localPat
 	// confined callers additionally keep every intermediate lookup beneath their
 	// descriptor-backed local root.
 	downloadID := transferIDFor(serverName+":"+remotePath, totalSize, fmt.Sprintf("%d", stat.Entry.ModTime.UnixNano()))
-	var atomicDest *AtomicLocalFile
 	if opts.localRoot != "" {
 		atomicDest, err = OpenAtomicLocalFileUnder(opts.localRoot, opts.localRel, downloadID, 0o600)
 	} else {
@@ -1298,6 +1434,7 @@ func (a *App) downloadFile(ctx context.Context, serverName, remotePath, localPat
 		return proto.FileStatResult{}, "", fmt.Errorf("open local destination: %w", err)
 	}
 	defer atomicDest.CloseKeep()
+	atomicDest.reapStaleSidecars(time.Now())
 	dest := atomicDest.File()
 
 	d := &download{ctx: ctx, conn: conn, remotePath: remotePath, dest: dest, chunks: chunks,
@@ -1416,7 +1553,9 @@ func (a *App) downloadFile(ctx context.Context, serverName, remotePath, localPat
 		// for each, so a file replaced or rewritten meanwhile yields a copy
 		// that never existed on the server. Its size and mtime must still be
 		// the ones the plan was built from.
-		now, err := decodeResult[proto.FileStatResult](conn.callRetry(0, proto.Envelope{Action: proto.ActionFileStat, Payload: proto.FileStatPayload{Path: remotePath}}))
+		now, err := statFollowing(remotePath, func() bool { return conn.supports(proto.CapabilityFileReadStat) }, func(env proto.Envelope) (proto.Envelope, error) {
+			return conn.callRetry(0, env)
+		})
 		if err != nil {
 			return proto.FileStatResult{}, "", fmt.Errorf("re-check remote file: %w", err)
 		}
@@ -1446,13 +1585,36 @@ func (a *App) downloadFile(ctx context.Context, serverName, remotePath, localPat
 	}
 	d.progress.emit(true, nil)
 
-	_ = a.AuditLog.Append(logs.AuditEntry{
-		Action:   "file.download",
-		Target:   serverName,
-		Operator: a.operator(),
-		Details:  fmt.Sprintf("%s:%s -> %s (%d bytes, sha256=%s)", serverName, remotePath, localPath, totalSize, wholeSum),
-	})
+	if !opts.SkipAudit {
+		_ = a.AuditLog.Append(logs.AuditEntry{
+			Action:   "file.download",
+			Target:   serverName,
+			Operator: a.operator(),
+			Details:  fmt.Sprintf("%s:%s -> %s (%d bytes, sha256=%s)", serverName, remotePath, localPath, totalSize, wholeSum),
+		})
+	}
 	return stat, wholeSum, nil
+}
+
+// localDirectory reports whether path is a directory a download should be
+// placed inside, as cp and scp do. A symlink to a directory counts and is
+// resolved, because the destination directory is later opened without following
+// a final link. A symlink to anything else is a file name to replace.
+func localDirectory(path string) (dir string, ok bool, err error) {
+	// codeql[go/path-injection] operator-chosen controller path (a CLI/TUI argument, or a web UI path already vetted by cleanLocal and the protected-path guard), not attacker input
+	info, err := os.Stat(path)
+	if err != nil || !info.IsDir() {
+		return "", false, nil
+	}
+	// codeql[go/path-injection] operator-chosen controller path (a CLI/TUI argument, or a web UI path already vetted by cleanLocal and the protected-path guard), not attacker input
+	if entry, err := os.Lstat(path); err == nil && entry.IsDir() {
+		return path, true, nil
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", false, fmt.Errorf("resolve local destination %s: %w", path, err)
+	}
+	return resolved, true, nil
 }
 
 // statAndFirstChunk learns what remotePath is. Agents with

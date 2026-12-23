@@ -176,11 +176,17 @@ func TestDownloadDirRefusesRemoteSpecialFiles(t *testing.T) {
 		for range rig.errCh {
 		}
 	}()
-	remoteSrc := t.TempDir()
-	socketPath := filepath.Join(remoteSrc, "service.sock")
+	// Not t.TempDir: a socket path is limited to about 104 bytes on macOS,
+	// which a directory named after this test exceeds.
+	remoteSrc, err := os.MkdirTemp("", "fl-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(remoteSrc) })
+	socketPath := filepath.Join(remoteSrc, "s")
 	listener, err := net.Listen("unix", socketPath)
 	if err != nil {
-		t.Skipf("Unix-domain sockets unavailable: %v", err)
+		t.Fatalf("listen on a Unix-domain socket: %v", err)
 	}
 	defer listener.Close()
 	if _, err := rig.app.DownloadDir("loopback", remoteSrc, t.TempDir(), FileTransferOptions{}, nil); err == nil || !strings.Contains(err.Error(), "special") {
@@ -193,14 +199,18 @@ func TestDownloadFileValidatesLocalDestinationBeforeConnecting(t *testing.T) {
 		t.Skip("fixture uses a POSIX-valid backslash name")
 	}
 	rig := newTransferRig(t)
+	dials := countDials(rig)
 	badLocal := filepath.Join(t.TempDir(), `bad\name.txt`)
 	_, err := rig.app.DownloadFile("loopback", "/does-not-matter", badLocal, FileTransferOptions{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "invalid destination path") {
 		t.Fatalf("DownloadFile destination error = %v", err)
 	}
-	select {
-	case serveErr := <-rig.errCh:
-		t.Fatalf("download connected before destination validation: %v", serveErr)
-	default:
+	if n := dials.Load(); n != 0 {
+		t.Fatalf("download connected %d times before destination validation", n)
+	}
+	// The counter does see a download that gets that far.
+	_, _ = rig.app.DownloadFile("loopback", "/does-not-matter", filepath.Join(t.TempDir(), "ok.txt"), FileTransferOptions{}, nil)
+	if dials.Load() == 0 {
+		t.Fatal("the dial counter missed a connection")
 	}
 }
