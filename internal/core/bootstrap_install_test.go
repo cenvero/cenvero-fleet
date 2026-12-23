@@ -19,14 +19,16 @@ import (
 )
 
 // bootstrapSandbox runs a generated bootstrap script against a temp directory:
-// every system path in it (/opt, /etc, /var/lib) is moved under root, and
+// every system path in it (/opt, /etc, /var/lib, /run) is moved under root, and
 // sudo, systemctl and sleep are fakes. systemctl records its arguments in
-// systemctl.log and answers is-active with $IS_ACTIVE_EXIT.
+// systemctl.log, answers is-active with $IS_ACTIVE_EXIT and fails the
+// subcommand named by $FAIL_SYSTEMCTL.
 type bootstrapSandbox struct {
 	root    string
 	fakeBin string
 	log     string
 	cfg     resolvedBootstrapConfig
+	mode    transport.Mode // direct when empty
 }
 
 func newBootstrapSandbox(t *testing.T, agent string) *bootstrapSandbox {
@@ -37,7 +39,8 @@ func newBootstrapSandbox(t *testing.T, agent string) *bootstrapSandbox {
 	root := t.TempDir()
 	s := &bootstrapSandbox{root: root, fakeBin: filepath.Join(root, "fakebin"), log: filepath.Join(root, "systemctl.log")}
 	stage := filepath.Join(root, "stage")
-	for _, dir := range []string{s.fakeBin, stage, filepath.Join(root, "etc", "systemd", "system"), filepath.Join(root, "opt", "cenvero-fleet")} {
+	for _, dir := range []string{s.fakeBin, stage, filepath.Join(root, "etc", "systemd", "system"), filepath.Join(root, "opt", "cenvero-fleet"),
+		filepath.Join(root, "run", "systemd", "system")} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -45,6 +48,7 @@ func newBootstrapSandbox(t *testing.T, agent string) *bootstrapSandbox {
 	writeExecutable(t, filepath.Join(s.fakeBin, "sudo"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SUDO_LOG\"\nexec \"$@\"\n")
 	writeExecutable(t, filepath.Join(s.fakeBin, "sleep"), "#!/bin/sh\nexit 0\n")
 	writeExecutable(t, filepath.Join(s.fakeBin, "systemctl"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SYSTEMCTL_LOG\"\n"+
+		"if [ \"$1\" = \"${FAIL_SYSTEMCTL:-}\" ]; then exit 1; fi\n"+
 		"case \"$1\" in is-active) exit \"${IS_ACTIVE_EXIT:-0}\" ;; status) echo 'fake status output' ;; esac\nexit 0\n")
 	// The agent already installed and running from an earlier bootstrap.
 	if err := os.WriteFile(filepath.Join(root, "opt", "cenvero-fleet", "fleet-agent"), []byte("old agent"), 0o755); err != nil {
@@ -79,9 +83,13 @@ func writeExecutable(t *testing.T, path, content string) {
 
 func (s *bootstrapSandbox) run(t *testing.T, env ...string) (string, error) {
 	t.Helper()
-	script := buildBootstrapScript(ServerRecord{Name: "web-01", Mode: transport.ModeDirect}, s.cfg, true)
-	script = strings.NewReplacer("/opt/", s.root+"/opt/", "/etc/", s.root+"/etc/", "/var/lib/", s.root+"/var/lib/").Replace(script)
-	for _, system := range []string{"/opt/", "/etc/", "/var/lib/"} {
+	mode := s.mode
+	if mode == "" {
+		mode = transport.ModeDirect
+	}
+	script := buildBootstrapScript(ServerRecord{Name: "web-01", Mode: mode}, s.cfg, mode == transport.ModeDirect)
+	script = strings.NewReplacer("/opt/", s.root+"/opt/", "/etc/", s.root+"/etc/", "/var/lib/", s.root+"/var/lib/", "/run/", s.root+"/run/").Replace(script)
+	for _, system := range []string{"/opt/", "/etc/", "/var/lib/", "/run/"} {
 		if strings.Count(script, system) != strings.Count(script, s.root+system) {
 			t.Fatalf("the sandboxed script still names a real %s path:\n%s", system, script)
 		}
@@ -424,4 +432,151 @@ func TestBootstrapDevBuildIgnoresDistInTheWorkingDirectory(t *testing.T) {
 	if len(executor.requests) != 0 {
 		t.Fatal("bootstrap reached the target")
 	}
+}
+
+func (s *bootstrapSandbox) path(system string) string { return filepath.Join(s.root, system) }
+
+func (s *bootstrapSandbox) unitPath() string {
+	return s.path("etc/systemd/system/" + defaultServiceName + ".service")
+}
+
+func (s *bootstrapSandbox) keysPath() string {
+	return s.path("var/lib/cenvero-fleet-agent/authorized_keys")
+}
+
+// FND-0272: a host without a running systemd is refused before any change.
+func TestBootstrapScriptRefusesAHostWithoutSystemd(t *testing.T) {
+	s := newBootstrapSandbox(t, "#!/bin/sh\nexit 0\n")
+	if err := os.RemoveAll(s.path("run/systemd")); err != nil {
+		t.Fatal(err)
+	}
+	out, err := s.run(t)
+	if err == nil || !strings.Contains(out, "does not run systemd") {
+		t.Fatalf("error = %v, want a refusal:\n%s", err, out)
+	}
+	if s.installedAgent(t) != "old agent" || len(s.systemctlCalls(t)) != 0 {
+		t.Fatal("the host was changed")
+	}
+	if _, err := os.Stat(s.path("var/lib/cenvero-fleet-agent")); !os.IsNotExist(err) {
+		t.Fatalf("the state directory was created: %v", err)
+	}
+}
+
+// FND-0272: when a step fails on a host that has an agent, its binary, unit
+// and keys come back, and the old agent is started again if it was stopped.
+func TestBootstrapScriptRestoresTheInstalledAgentOnFailure(t *testing.T) {
+	unit := defaultServiceName + ".service"
+	for _, tc := range []struct {
+		name, env   string
+		wantRestart int
+	}{
+		{"daemon-reload fails", "FAIL_SYSTEMCTL=daemon-reload", 0},
+		{"enable fails", "FAIL_SYSTEMCTL=enable", 0},
+		{"restart fails", "FAIL_SYSTEMCTL=restart", 2},
+		{"the agent does not stay up", "IS_ACTIVE_EXIT=3", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newBootstrapSandbox(t, "#!/bin/sh\nexit 0\n")
+			if err := os.MkdirAll(filepath.Dir(s.keysPath()), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for path, content := range map[string]string{s.unitPath(): "old unit", s.keysPath(): "old keys"} {
+				if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out, err := s.run(t, tc.env)
+			if err == nil {
+				t.Fatalf("the script succeeded:\n%s", out)
+			}
+			if s.installedAgent(t) != "old agent" {
+				t.Error("the old agent binary was not put back")
+			}
+			for path, want := range map[string]string{s.unitPath(): "old unit", s.keysPath(): "old keys"} {
+				if data, err := os.ReadFile(path); err != nil || string(data) != want {
+					t.Errorf("%s = %q, %v; want %q", path, data, err, want)
+				}
+			}
+			calls := s.systemctlCalls(t)
+			restarts := 0
+			for _, call := range calls {
+				if call == "restart "+unit {
+					restarts++
+				}
+				if strings.HasPrefix(call, "disable") {
+					t.Errorf("the old service was disabled: %q", calls)
+				}
+			}
+			if restarts != tc.wantRestart {
+				t.Errorf("systemctl calls = %q, want %d restarts", calls, tc.wantRestart)
+			}
+			s.requireNoLeftovers(t, tc.env != "FAIL_SYSTEMCTL=daemon-reload" && tc.env != "FAIL_SYSTEMCTL=restart")
+		})
+	}
+}
+
+// requireNoLeftovers checks that no temporary install file stays on the host,
+// and, when restored is set, that the backup is gone too.
+func (s *bootstrapSandbox) requireNoLeftovers(t *testing.T, restored bool) {
+	t.Helper()
+	paths := []string{
+		s.path("opt/cenvero-fleet/fleet-agent.new"), s.path("opt/cenvero-fleet/fleet-agent.restore"),
+		s.unitPath() + ".restore", s.keysPath() + ".new", s.keysPath() + ".restore",
+	}
+	if restored {
+		paths = append(paths, s.path("var/lib/cenvero-fleet-agent/bootstrap-backup"))
+	}
+	for _, path := range paths {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("%s was left behind (%v)", path, err)
+		}
+	}
+}
+
+// FND-0272: a failed first install leaves nothing on the host.
+func TestBootstrapScriptRemovesAFailedFirstInstall(t *testing.T) {
+	for _, mode := range []transport.Mode{transport.ModeDirect, transport.ModeReverse} {
+		for _, env := range []string{"FAIL_SYSTEMCTL=enable", "IS_ACTIVE_EXIT=3"} {
+			s := newBootstrapSandbox(t, "#!/bin/sh\nexit 0\n")
+			s.mode = mode
+			if err := os.WriteFile(s.cfg.tempEnrollTokenPath, []byte("token\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.RemoveAll(s.path("opt/cenvero-fleet")); err != nil {
+				t.Fatal(err)
+			}
+			out, err := s.run(t, env)
+			if err == nil || !strings.Contains(out, "put back as it was") {
+				t.Fatalf("%s %s: error = %v, output:\n%s", mode, env, err, out)
+			}
+			for _, path := range []string{"opt/cenvero-fleet", "etc/cenvero-fleet-agent", "var/lib/cenvero-fleet-agent", "etc/systemd/system/" + defaultServiceName + ".service"} {
+				if _, err := os.Lstat(s.path(path)); !os.IsNotExist(err) {
+					t.Errorf("%s %s: /%s was left behind (%v)", mode, env, path, err)
+				}
+			}
+			if calls := s.systemctlCalls(t); !strings.Contains(strings.Join(calls, "\n"), "disable --now "+defaultServiceName+".service") {
+				t.Errorf("%s %s: the new service was not disabled: %q", mode, env, calls)
+			}
+		}
+	}
+}
+
+// The key list is replaced under the lock the running agent takes, in one
+// rename, and a successful run leaves no backup.
+func TestBootstrapScriptReplacesTheKeysUnderTheAgentsLock(t *testing.T) {
+	s := newBootstrapSandbox(t, "#!/bin/sh\nexit 0\n")
+	flock := filepath.Join(s.root, "flock.log")
+	writeExecutable(t, filepath.Join(s.fakeBin, "flock"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '"+flock+"'\nshift 3\nexec \"$@\"\n")
+	if out, err := s.run(t); err != nil {
+		t.Fatalf("bootstrap script failed: %v\n%s", err, out)
+	}
+	want := "-w 10 " + s.keysPath() + ".lock mv -f " + s.keysPath() + ".new " + s.keysPath() + "\n"
+	if got, err := os.ReadFile(flock); err != nil || string(got) != want {
+		t.Fatalf("flock ran with %q, %v; want %q", got, err, want)
+	}
+	info, err := os.Stat(s.keysPath())
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("authorized_keys = %v, %v; want mode 0600", info, err)
+	}
+	s.requireNoLeftovers(t, true)
 }

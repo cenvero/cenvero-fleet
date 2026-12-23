@@ -215,12 +215,20 @@ func TestBootstrapServerReverseRequiresControllerAddress(t *testing.T) {
 		t.Fatalf("WriteFile(agentBinary) error = %v", err)
 	}
 
-	if _, err := app.BootstrapServer("edge-02", BootstrapOptions{
+	// Without the check the bootstrap would reach the executor; the fake keeps
+	// it off the network.
+	executor := &fakeBootstrapExecutor{}
+	app.BootstrapExecutor = executor
+	_, err = app.BootstrapServer("edge-02", BootstrapOptions{
 		LoginUser:       "ubuntu",
 		AgentBinaryPath: agentBinary,
 		UseSudo:         true,
-	}); err == nil {
-		t.Fatalf("expected reverse bootstrap without controller address to fail")
+	})
+	if err == nil || !strings.Contains(err.Error(), "controller address is required") {
+		t.Fatalf("error = %v, want the missing controller address", err)
+	}
+	if len(executor.requests) != 0 {
+		t.Fatalf("bootstrap without a controller address reached the target: %d requests", len(executor.requests))
 	}
 }
 
@@ -301,24 +309,35 @@ func TestRandomBootstrapTokenPropagatesEntropyFailure(t *testing.T) {
 
 func TestBootstrapManagedPathsRemainPOSIX(t *testing.T) {
 	cfg := resolvedBootstrapConfig{
-		agentListenAddr: "0.0.0.0:2222",
-		serviceName:     defaultServiceName,
-		enrollTokenPath: TargetPathPOSIX.Join(defaultStateDir, "enroll.token"),
+		agentListenAddr:       "0.0.0.0:2222",
+		controllerAddress:     "203.0.113.7:9443",
+		controllerFingerprint: "SHA256:x",
+		serviceName:           defaultServiceName,
+		enrollTokenPath:       TargetPathPOSIX.Join(defaultStateDir, "enroll.token"),
 	}
-	unit, err := buildAgentServiceUnit(ServerRecord{Name: "linux", Mode: transport.ModeDirect}, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{
-		"/var/lib/cenvero-fleet-agent/ssh_host_ed25519_key",
-		"/var/lib/cenvero-fleet-agent/authorized_keys",
+	for mode, paths := range map[transport.Mode][]string{
+		transport.ModeDirect: {
+			"/var/lib/cenvero-fleet-agent/ssh_host_ed25519_key",
+			"/var/lib/cenvero-fleet-agent/authorized_keys",
+		},
+		transport.ModeReverse: {
+			"/var/lib/cenvero-fleet-agent/ssh_host_ed25519_key",
+			"/var/lib/cenvero-fleet-agent/controller_known_hosts",
+			"/var/lib/cenvero-fleet-agent/enroll.token",
+		},
 	} {
-		if !strings.Contains(unit, want) {
-			t.Fatalf("service unit missing POSIX path %q: %s", want, unit)
+		unit, err := buildAgentServiceUnit(ServerRecord{Name: "linux", Mode: mode}, cfg)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if strings.Contains(unit, `\\`) {
-		t.Fatalf("Linux service unit contains a backslash path: %s", unit)
+		for _, want := range paths {
+			if !strings.Contains(unit, "'"+want+"'") {
+				t.Fatalf("%s service unit missing POSIX path %q: %s", mode, want, unit)
+			}
+		}
+		if strings.Contains(unit, `\`) {
+			t.Fatalf("%s service unit contains a backslash path: %s", mode, unit)
+		}
 	}
 }
 
@@ -645,7 +664,8 @@ func TestSSHBootstrapExecutorCleansAttemptedPathsAfterUploadFailure(t *testing.T
 	if len(got) != 3 {
 		t.Fatalf("commands=%#v, want two uploads followed by cleanup", got)
 	}
-	if !strings.Contains(got[0], "'/tmp/fleet-first'") || !strings.Contains(got[1], "'/tmp/fleet-second'") {
+	// The quotes are escaped on the way through the login shell.
+	if !strings.Contains(got[0], `DEST=\0047/tmp/fleet-first\0047`) || !strings.Contains(got[1], `DEST=\0047/tmp/fleet-second\0047`) {
 		t.Fatalf("upload commands do not target expected paths: %#v", got[:2])
 	}
 	if got[2] != "rm -f '/tmp/fleet-first' '/tmp/fleet-first.part' '/tmp/fleet-second' '/tmp/fleet-second.part'" {

@@ -45,6 +45,10 @@ func requireStagedPrivately(t *testing.T, req BootstrapRequest) {
 			t.Fatalf("staged file %q is not inside the private staging dir %q", p, req.StagingDir)
 		}
 	}
+	// None of these installs was asked to replace a pinned host key (FND-0711).
+	if req.AcceptNewHostKey {
+		t.Fatal("the install asks to accept a changed host key")
+	}
 	if !strings.Contains(req.RunCommand, "'"+req.StagingDir+"/") {
 		t.Fatalf("run command %q does not run a script from the staging dir", req.RunCommand)
 	}
@@ -200,7 +204,7 @@ func TestSSHBootstrapExecutorCreatesAndRemovesPrivateStagingDir(t *testing.T) {
 	for c := range commands {
 		got = append(got, c)
 	}
-	if len(got) != 4 || got[0] != buildStagingDirCommand(dir) || !strings.Contains(got[1], shellQuote(dir+"/install.sh")) ||
+	if len(got) != 4 || got[0] != buildStagingDirCommand(dir) || got[1] != loginShellCommand(buildRemoteUploadCommand(req.Uploads[0])) ||
 		got[2] != req.RunCommand || got[3] != "rm -rf -- "+shellQuote(dir) {
 		t.Fatalf("commands = %#v, want mkdir, upload, run, rm -rf", got)
 	}

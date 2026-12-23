@@ -14,13 +14,16 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	fleetcrypto "github.com/cenvero/fleet/internal/crypto"
 	"github.com/cenvero/fleet/internal/logs"
@@ -145,12 +148,19 @@ func (a *App) BootstrapServer(name string, opts BootstrapOptions) (BootstrapResu
 	if err != nil {
 		return BootstrapResult{}, err
 	}
-	if server.Mode == transport.ModeReverse && server.EnrollSecret == "" {
-		server.EnrollSecret, err = GenerateEnrollSecret()
+	if server.Mode == transport.ModeReverse && !enrollSecretUsable(server.EnrollSecret, time.Now()) {
+		err := a.UpdateServer(name, func(current *ServerRecord) error {
+			if !enrollSecretUsable(current.EnrollSecret, time.Now()) {
+				secret, err := GenerateEnrollSecret()
+				if err != nil {
+					return err
+				}
+				current.EnrollSecret = secret
+			}
+			server = *current
+			return nil
+		})
 		if err != nil {
-			return BootstrapResult{}, err
-		}
-		if err := a.SaveServer(server); err != nil {
 			return BootstrapResult{}, fmt.Errorf("store reverse enrollment credential: %w", err)
 		}
 	}
@@ -270,14 +280,10 @@ func (a *App) BootstrapServer(name string, opts BootstrapOptions) (BootstrapResu
 		err = keepErr
 	}
 	if err != nil {
-		return BootstrapResult{}, err
+		return BootstrapResult{}, a.bootstrapFailed(server.Name, resolved, bootstrapOutcomeError(err))
 	}
 
-	server.User = "root"
-	if server.Mode == transport.ModeDirect {
-		server.Port = resolved.agentPort
-	}
-	server.Agent = AgentInstall{
+	installed := AgentInstall{
 		Managed:     true,
 		Status:      "managed",
 		BinaryPath:  defaultAgentBinaryPath,
@@ -288,14 +294,28 @@ func (a *App) BootstrapServer(name string, opts BootstrapOptions) (BootstrapResu
 		UseSudo:     resolved.useSudo,
 		UpdatedAt:   time.Now().UTC(),
 	}
-	// Seed per-server file-transfer defaults from the global runtime defaults on
-	// first connection. They start as a copy so the operator can tune any server
-	// later without affecting the rest of the fleet.
-	if server.FileTransfer == (FileTransferDefaults{}) {
-		server.FileTransfer = a.Config.Runtime.FileTransfer
-	}
-	if err := a.SaveServer(server); err != nil {
-		return BootstrapResult{}, err
+	// The run can take minutes, and the new agent may already have connected:
+	// change only what the bootstrap decided, on the record as it is now. A
+	// copy read before the run would bring back an enrollment token the agent
+	// has used, or a server removed meanwhile.
+	if err := a.UpdateServer(server.Name, func(current *ServerRecord) error {
+		if current.Address != server.Address || current.Mode != server.Mode {
+			return fmt.Errorf("server %q was changed to %s (%s mode) while the bootstrap ran", server.Name, current.Address, current.Mode)
+		}
+		current.User = "root"
+		if current.Mode == transport.ModeDirect {
+			current.Port = resolved.agentPort
+		}
+		current.Agent = installed
+		// Seed per-server file-transfer defaults from the global runtime defaults on
+		// first connection. They start as a copy so the operator can tune any server
+		// later without affecting the rest of the fleet.
+		if current.FileTransfer == (FileTransferDefaults{}) {
+			current.FileTransfer = a.Config.Runtime.FileTransfer
+		}
+		return nil
+	}); err != nil {
+		return BootstrapResult{}, a.bootstrapFailed(server.Name, resolved, fmt.Errorf("the agent was installed on %s, but the server record was not updated: %w", server.Address, err))
 	}
 	if err := a.AuditLog.Append(logs.AuditEntry{
 		Action:   "server.bootstrap",
@@ -308,6 +328,39 @@ func (a *App) BootstrapServer(name string, opts BootstrapOptions) (BootstrapResu
 
 	result.Executed = true
 	return result, nil
+}
+
+// enrollSecretUsable reports whether an agent can still enroll with a pending
+// token.
+func enrollSecretUsable(secret string, now time.Time) bool {
+	if secret == "" {
+		return false
+	}
+	expires, ok := EnrollSecretExpiry(secret)
+	return !ok || now.Before(expires)
+}
+
+// bootstrapFailed records a failed bootstrap in the audit log and returns err.
+func (a *App) bootstrapFailed(name string, resolved resolvedBootstrapConfig, err error) error {
+	_ = a.AuditLog.Append(logs.AuditEntry{
+		Action:   "server.bootstrap.failed",
+		Target:   name,
+		Operator: a.operator(),
+		Details:  fmt.Sprintf("login=%s:%d service=%s error=%s", resolved.loginUser, resolved.loginPort, resolved.serviceName, boundedAgentInstallError(err)),
+	})
+	return err
+}
+
+// bootstrapOutcomeError adds to a failed bootstrap that the host may have been
+// changed, when that is unknown: the install script undoes a failure itself
+// and exits with a status, so without one the connection was lost while it ran.
+func bootstrapOutcomeError(err error) error {
+	var runErr *bootstrapRunError
+	var exitErr *ssh.ExitError
+	if errors.As(err, &runErr) && !errors.As(err, &exitErr) {
+		return fmt.Errorf("%w (the connection was lost while the install script ran, so the agent may be installed; run the bootstrap again)", err)
+	}
+	return err
 }
 
 type resolvedBootstrapConfig struct {
@@ -595,39 +648,77 @@ func portFromAddress(addr string) (int, error) {
 	return port, nil
 }
 
+// defaultControllerBootstrapAddress is the controller address a reverse agent
+// is given when the operator names none: the controller's own listen address,
+// or "" when that is a wildcard or loopback address no other host can dial.
 func defaultControllerBootstrapAddress(listenAddress string) string {
 	host, port, err := net.SplitHostPort(listenAddress)
 	if err != nil {
 		return ""
 	}
-	if host == "" || host == "0.0.0.0" || host == "::" || host == "[::]" || strings.EqualFold(host, "localhost") || strings.HasPrefix(host, "127.") {
+	if host == "" || strings.EqualFold(strings.TrimSuffix(host, "."), "localhost") || strings.HasPrefix(host, "127.") {
 		return ""
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		// Without the zone, and with ::ffff:127.0.0.1 seen as 127.0.0.1.
+		addr = addr.WithZone("").Unmap()
+		if addr.IsUnspecified() || addr.IsLoopback() {
+			return ""
+		}
 	}
 	return net.JoinHostPort(host, port)
 }
 
+// systemdQuote quotes one argument for a unit's ExecStart line. systemd is not
+// a shell: inside quotes it still expands % specifiers and $ variables and
+// reads backslash escapes, and a line break ends the directive.
+func systemdQuote(value string) (string, error) {
+	for _, r := range value {
+		if r < 0x20 || r == 0x7f || r == utf8.RuneError {
+			return "", fmt.Errorf("%q cannot be used in the agent's systemd unit: it contains a control character", value)
+		}
+	}
+	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`, `%`, `%%`, `$`, `$$`).Replace(value) + "'", nil
+}
+
+// systemdExecStart builds an ExecStart value: the program and subcommand as
+// they are, then flag/value pairs with each value quoted.
+func systemdExecStart(command string, flagValues ...string) (string, error) {
+	line := command
+	for i := 0; i+1 < len(flagValues); i += 2 {
+		quoted, err := systemdQuote(flagValues[i+1])
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", flagValues[i], err)
+		}
+		line += " " + flagValues[i] + " " + quoted
+	}
+	return line, nil
+}
+
 func buildAgentServiceUnit(server ServerRecord, cfg resolvedBootstrapConfig) (string, error) {
 	var execStart string
+	var err error
 	switch server.Mode {
 	case transport.ModeDirect:
-		execStart = fmt.Sprintf("%s serve --listen %s --host-key %s --authorized-keys %s",
-			defaultAgentBinaryPath,
-			shellQuote(cfg.agentListenAddr),
-			shellQuote(TargetPathPOSIX.Join(defaultStateDir, "ssh_host_ed25519_key")),
-			shellQuote(defaultDirectAuthorizedKeysPath()),
+		execStart, err = systemdExecStart(defaultAgentBinaryPath+" serve",
+			"--listen", cfg.agentListenAddr,
+			"--host-key", TargetPathPOSIX.Join(defaultStateDir, "ssh_host_ed25519_key"),
+			"--authorized-keys", defaultDirectAuthorizedKeysPath(),
 		)
 	case transport.ModeReverse:
-		execStart = fmt.Sprintf("%s reverse --controller %s --server-name %s --host-key %s --known-hosts %s --controller-fingerprint %s --enroll-token-file %s",
-			defaultAgentBinaryPath,
-			shellQuote(cfg.controllerAddress),
-			shellQuote(server.Name),
-			shellQuote(TargetPathPOSIX.Join(defaultStateDir, "ssh_host_ed25519_key")),
-			shellQuote(TargetPathPOSIX.Join(defaultStateDir, "controller_known_hosts")),
-			shellQuote(cfg.controllerFingerprint),
-			shellQuote(cfg.enrollTokenPath),
+		execStart, err = systemdExecStart(defaultAgentBinaryPath+" reverse",
+			"--controller", cfg.controllerAddress,
+			"--server-name", server.Name,
+			"--host-key", TargetPathPOSIX.Join(defaultStateDir, "ssh_host_ed25519_key"),
+			"--known-hosts", TargetPathPOSIX.Join(defaultStateDir, "controller_known_hosts"),
+			"--controller-fingerprint", cfg.controllerFingerprint,
+			"--enroll-token-file", cfg.enrollTokenPath,
 		)
 	default:
 		return "", fmt.Errorf("bootstrap is not implemented for mode %q", server.Mode)
+	}
+	if err != nil {
+		return "", err
 	}
 
 	unit := strings.Join([]string{
@@ -661,10 +752,26 @@ func buildAgentServiceUnit(server ServerRecord, cfg resolvedBootstrapConfig) (st
 	return unit, nil
 }
 
+// buildBootstrapScript is the install script a bootstrap runs on the target.
+// Everything it replaces is copied to BACKUP_DIR first; until DONE is set, any
+// way out of the script puts those files back, removes what was not there
+// before and leaves the previous agent, if any, running.
 func buildBootstrapScript(server ServerRecord, cfg resolvedBootstrapConfig, includeAuthorizedKeys bool) string {
 	sudo := ""
 	if cfg.useSudo {
 		sudo = "sudo "
+	}
+
+	// What the script installs, as "name path" for keep and put_back.
+	replaced := []string{
+		`agent "$BIN_PATH"`,
+		`unit "$UNIT_PATH"`,
+	}
+	if includeAuthorizedKeys {
+		replaced = append(replaced, `keys "$AUTH_KEYS"`)
+	}
+	if server.Mode == transport.ModeReverse {
+		replaced = append(replaced, `enroll "$ENROLL_TOKEN"`)
 	}
 
 	lines := []string{
@@ -675,12 +782,21 @@ func buildBootstrapScript(server ServerRecord, cfg resolvedBootstrapConfig, incl
 		"CONFIG_DIR=" + shellQuote(defaultConfigDir),
 		"BIN_DIR=" + shellQuote(defaultAgentBinDir),
 		"BIN_PATH=" + shellQuote(defaultAgentBinaryPath),
+		`UNIT_PATH="/etc/systemd/system/$SERVICE_NAME.service"`,
+		"AUTH_KEYS=" + shellQuote(defaultDirectAuthorizedKeysPath()),
+		"ENROLL_TOKEN=" + shellQuote(cfg.enrollTokenPath),
 		"TEMP_BIN=" + shellQuote(cfg.tempBinaryPath),
 		"TEMP_UNIT=" + shellQuote(cfg.tempUnitPath),
 		"TEMP_SCRIPT=" + shellQuote(cfg.tempScriptPath),
+		"TEMP_KEYS=" + shellQuote(cfg.tempAuthorizedKeysPath),
 		"TEMP_ENROLL=" + shellQuote(cfg.tempEnrollTokenPath),
 		"NEW_BIN=\"$BIN_PATH.new\"",
+		`BACKUP_DIR="$STATE_DIR/bootstrap-backup"`,
 		"",
+		`if ! command -v systemctl >/dev/null 2>&1 || [ ! -d /run/systemd/system ]; then`,
+		`  echo "this host does not run systemd, which the agent service needs; nothing was changed" >&2`,
+		`  exit 1`,
+		`fi`,
 	}
 	if len(cfg.agentArchs) > 0 {
 		// The local binary's ELF header named its machine: refuse a host of
@@ -694,6 +810,71 @@ func buildBootstrapScript(server ServerRecord, cfg resolvedBootstrapConfig, incl
 		)
 	}
 	lines = append(lines,
+		"",
+		"KEPT=",
+		"CHANGED=0",
+		"RESTARTED=0",
+		"DONE=0",
+		"keep() {",
+		"  if "+sudo+`test -e "$2"; then`,
+		"    "+sudo+`cp -p "$2" "$BACKUP_DIR/$1"`,
+		`    KEPT="$KEPT $1"`,
+		"  fi",
+		"}",
+		"was_there() {",
+		`  case "$KEPT " in *" $1 "*) return 0 ;; esac`,
+		"  return 1",
+		"}",
+		// The copy is renamed into place: a running program cannot be written to.
+		"put_back() {",
+		`  if was_there "$1"; then`,
+		"    "+sudo+`cp -p "$BACKUP_DIR/$1" "$2.restore" && `+sudo+`mv -f "$2.restore" "$2"`,
+		"  else",
+		"    "+sudo+`rm -f "$2"`,
+		"  fi",
+		"}",
+		"undo() {",
+		`  RESTORED=1`,
+		`  if ! was_there unit; then`,
+		"    "+sudo+`systemctl disable --now "$SERVICE_NAME".service >/dev/null 2>&1`,
+		`  fi`,
+	)
+	for _, file := range replaced {
+		lines = append(lines, "  put_back "+file+" || RESTORED=0")
+	}
+	lines = append(lines,
+		"  "+sudo+`systemctl daemon-reload || RESTORED=0`,
+		`  if was_there unit && [ "$RESTARTED" -eq 1 ]; then`,
+		"    "+sudo+`systemctl restart "$SERVICE_NAME".service || RESTORED=0`,
+		`  fi`,
+		`  if [ "$RESTORED" -eq 1 ]; then`,
+		`    echo "the install failed; the host was put back as it was" >&2`,
+		`  else`,
+		`    echo "the install failed and the host could not be put back completely; the previous files are in $BACKUP_DIR" >&2`,
+		`  fi`,
+		"}",
+		"finish() {",
+		`  status=$?`,
+		`  trap - 0`,
+		`  trap '' 1 2 13 15`,
+		`  set +e`,
+		`  RESTORED=1`,
+		`  if [ "$DONE" -eq 0 ]; then`,
+		`    [ "$status" -ne 0 ] || status=1`,
+		"    "+sudo+`rm -f "$NEW_BIN" "$AUTH_KEYS.new"`,
+		`    if [ "$CHANGED" -eq 1 ]; then undo; fi`,
+		`  fi`,
+		"  if [ \"$RESTORED\" -eq 1 ]; then "+sudo+`rm -rf "$BACKUP_DIR"; fi`,
+		`  if [ "$DONE" -eq 0 ] && ! `+sudo+`test -e "$BIN_PATH"; then`,
+		// No agent was here before. Only directories left empty go.
+		"    "+sudo+`rm -f "$AUTH_KEYS.lock"`,
+		"    "+sudo+`rmdir "$BIN_DIR" "$CONFIG_DIR" "$STATE_DIR" 2>/dev/null`,
+		`  fi`,
+		`  exit "$status"`,
+		"}",
+		"trap finish 0",
+		"trap 'exit 1' 1 2 13 15",
+		"",
 		sudo+"mkdir -p \"$BIN_DIR\" \"$STATE_DIR\" \"$CONFIG_DIR\"",
 		// The new binary goes in beside the old one and must start on this
 		// host (--version only prints the version) before it replaces the
@@ -704,22 +885,41 @@ func buildBootstrapScript(server ServerRecord, cfg resolvedBootstrapConfig, incl
 		// be open to the login user under a strict umask.
 		sudo+"install -m 0755 \"$TEMP_BIN\" \"$NEW_BIN\"",
 		"if ! "+sudo+`"$NEW_BIN" --version >/dev/null 2>&1; then`,
-		"  "+sudo+`rm -f "$NEW_BIN"`,
 		`  echo "the agent binary does not run on this host ($(uname -s)/$(uname -m)); the installed agent was left as it was" >&2`,
 		`  exit 1`,
 		`fi`,
+		// Owner-only: it holds the key list and the enrollment token.
+		sudo+`rm -rf "$BACKUP_DIR"`,
+		sudo+`mkdir -m 0700 "$BACKUP_DIR"`,
+	)
+	for _, file := range replaced {
+		lines = append(lines, "keep "+file)
+	}
+	lines = append(lines,
+		"CHANGED=1",
 		sudo+"mv -f \"$NEW_BIN\" \"$BIN_PATH\"",
-		sudo+"install -m 0644 \"$TEMP_UNIT\" /etc/systemd/system/\"$SERVICE_NAME\".service",
+		sudo+`install -m 0644 "$TEMP_UNIT" "$UNIT_PATH"`,
 	)
 	if includeAuthorizedKeys {
-		lines = append(lines, sudo+"install -m 0600 "+shellQuote(cfg.tempAuthorizedKeysPath)+" "+shellQuote(defaultDirectAuthorizedKeysPath()))
+		// A running agent updates this file under a lock on
+		// authorized_keys.lock (flock); take the same one, and rename the new
+		// file into place so the agent never reads a missing or partial one.
+		lines = append(lines,
+			sudo+`install -m 0600 "$TEMP_KEYS" "$AUTH_KEYS.new"`,
+			"if command -v flock >/dev/null 2>&1; then",
+			"  "+sudo+`/bin/sh -c 'umask 077; exec flock -w 10 "$1.lock" mv -f "$1.new" "$1"' sh "$AUTH_KEYS"`,
+			"else",
+			"  "+sudo+`mv -f "$AUTH_KEYS.new" "$AUTH_KEYS"`,
+			"fi",
+		)
 	}
 	if server.Mode == transport.ModeReverse {
-		lines = append(lines, sudo+"install -m 0600 \"$TEMP_ENROLL\" "+shellQuote(cfg.enrollTokenPath))
+		lines = append(lines, sudo+`install -m 0600 "$TEMP_ENROLL" "$ENROLL_TOKEN"`)
 	}
 	lines = append(lines,
 		sudo+"systemctl daemon-reload",
 		sudo+"systemctl enable \"$SERVICE_NAME\".service",
+		"RESTARTED=1",
 		// restart, not `enable --now`: on a re-bootstrap the agent is already
 		// running, and starting an active unit does nothing, so the old
 		// process would keep its old binary, port and controller settings
@@ -735,12 +935,10 @@ func buildBootstrapScript(server ServerRecord, cfg resolvedBootstrapConfig, incl
 		"  "+sudo+"systemctl status --no-pager --lines=20 \"$SERVICE_NAME\".service >&2 || true",
 		"  exit 1",
 		"fi",
-		"rm -f \"$TEMP_BIN\" \"$TEMP_UNIT\" \"$TEMP_SCRIPT\" \"$TEMP_ENROLL\"",
+		"DONE=1",
+		`rm -f "$TEMP_BIN" "$TEMP_UNIT" "$TEMP_SCRIPT" "$TEMP_KEYS" "$TEMP_ENROLL"`,
+		"echo "+shellQuote(fmt.Sprintf("Bootstrapped %s agent on %s", version.ProductName, server.Name)),
 	)
-	if includeAuthorizedKeys {
-		lines = append(lines, "rm -f "+shellQuote(cfg.tempAuthorizedKeysPath))
-	}
-	lines = append(lines, "echo "+shellQuote(fmt.Sprintf("Bootstrapped %s agent on %s", version.ProductName, server.Name)))
 	return strings.Join(lines, "\n") + "\n"
 }
 
@@ -760,6 +958,29 @@ type sshBootstrapExecutor struct {
 	releasePublicKey string
 }
 
+// bootstrapHostKeyAlgos lists the host-key algorithms accepted from a target's
+// own sshd: every type a stock sshd has, unlike transport.SupportedHostKeyAlgos,
+// which is for fleet's own peers, but no SHA-1 signatures (ssh-rsa). The order
+// is the one x/crypto uses by default and earlier releases used: it decides
+// which of a host's keys is presented, so another order would show hosts
+// pinned already as changed.
+func bootstrapHostKeyAlgos() []string {
+	algos := []string{
+		ssh.CertAlgoRSASHA256v01, ssh.CertAlgoRSASHA512v01,
+		ssh.CertAlgoECDSA256v01, ssh.CertAlgoECDSA384v01, ssh.CertAlgoECDSA521v01,
+		ssh.CertAlgoED25519v01,
+		ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521,
+		ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512,
+		ssh.KeyAlgoED25519,
+	}
+	for _, algo := range ssh.SupportedAlgorithms().HostKeys {
+		if !slices.Contains(algos, algo) {
+			algos = append(algos, algo)
+		}
+	}
+	return algos
+}
+
 func (e sshBootstrapExecutor) connect(ctx context.Context, req BootstrapRequest, authMethods []ssh.AuthMethod) (*ssh.Client, error) {
 	var hostKeyCallback ssh.HostKeyCallback
 	var err error
@@ -774,9 +995,14 @@ func (e sshBootstrapExecutor) connect(ctx context.Context, req BootstrapRequest,
 
 	address := net.JoinHostPort(req.Address, strconv.Itoa(req.Port))
 	config := &ssh.ClientConfig{
-		Config: ssh.Config{Ciphers: transport.SupportedCiphers()},
-		User:   req.User, Auth: authMethods, HostKeyCallback: hostKeyCallback,
-		Timeout: 10 * time.Second,
+		Config: ssh.Config{
+			KeyExchanges: transport.SupportedKEX(),
+			Ciphers:      transport.SupportedCiphers(),
+			MACs:         transport.SupportedMACs(),
+		},
+		User: req.User, Auth: authMethods, HostKeyCallback: hostKeyCallback,
+		HostKeyAlgorithms: bootstrapHostKeyAlgos(),
+		Timeout:           10 * time.Second,
 	}
 	var rawConn net.Conn
 	if e.networkDialContext != nil {
@@ -815,6 +1041,7 @@ func (e sshBootstrapExecutor) connect(ctx context.Context, req BootstrapRequest,
 	closeOnError = false
 	return ssh.NewClient(sshConn, chans, reqs), nil
 }
+
 func (e sshBootstrapExecutor) Bootstrap(ctx context.Context, req BootstrapRequest) error {
 	if err := validateStagingLayout(req); err != nil {
 		return err
@@ -1109,7 +1336,7 @@ func runRemoteCommandCapture(ctx context.Context, client *ssh.Client, command st
 	if input != nil {
 		session.Stdin = input
 	}
-	if err := startSSHSessionContext(ctx, client, session, command); err != nil {
+	if err := startSSHSessionContext(ctx, client, session, loginShellCommand(command)); err != nil {
 		return nil, nil, err
 	}
 
@@ -1140,6 +1367,21 @@ func runRemoteCommandCapture(ctx context.Context, client *ssh.Client, command st
 		}
 		return stdout, stderr, nil
 	}
+}
+
+// loginShellCommand makes command, written for a POSIX shell, safe to send as an
+// SSH exec request, which sshd hands to the login user's own shell. That can
+// be fish or csh, which read shell syntax, and even quoted text with line
+// breaks, backslashes or "!", in their own way. Such a command is sent with
+// those characters as printf %b escapes in one quoted word, for /bin/sh to
+// decode and run; a command of plain words, quotes and && is the same in every
+// shell and is sent as it is.
+func loginShellCommand(command string) string {
+	if !strings.ContainsAny(command, "\n\t$`(){}[]<>;|\\!*?~#=") {
+		return command
+	}
+	encoded := strings.NewReplacer(`\`, `\0134`, `'`, `\0047`, `!`, `\0041`, "\n", `\n`, "\t", `\t`).Replace(command)
+	return `exec /bin/sh -c 'eval "$(printf %b "$1")"' sh '` + encoded + `'`
 }
 
 func shellQuote(value string) string {
