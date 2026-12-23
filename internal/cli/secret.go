@@ -6,6 +6,7 @@ package cli
 import (
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -45,26 +46,44 @@ func newSecretCommand(configDir *string) *cobra.Command {
 
 func newSecretSetCommand(configDir *string) *cobra.Command {
 	var (
-		value    string
-		generate int
+		value     string
+		valueFile string
+		generate  int
 	)
 	cmd := &cobra.Command{
 		Use:   "set <name>",
-		Short: "Store a secret from --value, --generate N, or stdin (never echoed)",
+		Short: "Store a secret typed at a prompt, from a file or stdin, or generated (never echoed)",
 		Long: "Store a secret value under <name>. The value comes from exactly one source:\n" +
-			"  --value <v>     take the value from the flag (visible in your shell history)\n" +
-			"  --generate N    generate a random N-char alphanumeric value and store it\n" +
-			"  (stdin)         with neither flag, read the value from stdin\n\n" +
-			"The value is NEVER echoed. On --generate, only a confirmation with the length\n" +
-			"is printed; the generated value is stored and never shown.",
+			"  (nothing)          on a terminal, ask for the value without showing it;\n" +
+			"                     otherwise read it from standard input\n" +
+			"  --value-file PATH  read the value from a file ('-' is standard input)\n" +
+			"  --generate N       generate a random N-char alphanumeric value and store it\n" +
+			"  --value V          take the value from the command line, where other users on\n" +
+			"                     this machine and your shell history can see it; avoid it\n\n" +
+			"One line ending at the end of a file or standard input is removed; everything\n" +
+			"else is stored as given. The value is never printed. On --generate, only a\n" +
+			"confirmation with the length is printed.",
+		Example: "  fleet secret set db-pass                       # asks for the value\n" +
+			"  fleet secret set db-pass --value-file ./pw.txt\n" +
+			"  pass show db | fleet secret set db-pass --value-file -",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := strings.TrimSpace(args[0])
+			// Before asking for a value that could not be stored.
+			if err := core.ValidateSecretName(name); err != nil {
+				return err
+			}
 			store := core.NewSecretStore(*configDir)
 
-			valueSet := cmd.Flags().Changed("value")
-			if generate > 0 && valueSet {
-				return fmt.Errorf("pass only one of --value or --generate")
+			valueSet, fileSet := cmd.Flags().Changed("value"), cmd.Flags().Changed("value-file")
+			sources := 0
+			for _, set := range []bool{valueSet, fileSet, generate > 0} {
+				if set {
+					sources++
+				}
+			}
+			if sources > 1 {
+				return fmt.Errorf("pass only one of --value, --value-file or --generate")
 			}
 
 			if generate > 0 {
@@ -77,17 +96,12 @@ func newSecretSetCommand(configDir *string) *cobra.Command {
 				return nil
 			}
 
-			if !valueSet {
-				// Read the value from stdin (e.g. piped or here-doc). Trim a single
-				// trailing newline so `echo secret | fleet secret set x` is clean,
-				// but preserve any other surrounding bytes the caller intended.
-				data, err := io.ReadAll(cmd.InOrStdin())
-				if err != nil {
-					return fmt.Errorf("read secret from stdin: %w", err)
-				}
-				value = strings.TrimRight(string(data), "\r\n")
-				if value == "" {
-					return fmt.Errorf("no value provided on stdin (use --value or --generate, or pipe a value)")
+			if valueSet {
+				fmt.Fprintln(cmd.ErrOrStderr(), "warning: a value given with --value can be seen by other users on this machine while the command runs, and stays in your shell history; leave it out to be asked for the value, or use --value-file")
+			} else {
+				var err error
+				if value, err = readSecretValue(cmd, valueFile); err != nil {
+					return err
 				}
 			}
 
@@ -101,9 +115,65 @@ func newSecretSetCommand(configDir *string) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&value, "value", "", "secret value (visible in shell history; prefer stdin or --generate)")
+	cmd.Flags().StringVar(&value, "value", "", "secret value (visible to other local users and in shell history; prefer the prompt or --value-file)")
+	cmd.Flags().StringVar(&valueFile, "value-file", "", "read the secret value from this file ('-' for standard input)")
 	cmd.Flags().IntVar(&generate, "generate", 0, "generate and store a random N-character alphanumeric value")
 	return cmd
+}
+
+// readSecretValue reads a secret's value from path, or with "" or "-" from
+// standard input. On a terminal it asks, twice, with echo off: the value is
+// never shown again, so a typing mistake would go unnoticed.
+func readSecretValue(cmd *cobra.Command, path string) (string, error) {
+	r := cmd.InOrStdin()
+	switch {
+	case path != "" && path != "-":
+		f, err := os.Open(path) // #nosec G304 -- operator-selected file is the flag's contract
+		if err != nil {
+			return "", fmt.Errorf("--value-file: %w", err)
+		}
+		defer f.Close()
+		r = f
+	case stdinIsTerminal():
+		ask := func(prompt string) (string, error) {
+			fmt.Fprint(cmd.ErrOrStderr(), prompt)
+			data, err := readTerminalPassword()
+			fmt.Fprintln(cmd.ErrOrStderr())
+			if err != nil {
+				return "", fmt.Errorf("read the value without echo: %w (use --value-file)", err)
+			}
+			return string(data), nil
+		}
+		value, err := ask("Secret value (not shown): ")
+		if err != nil {
+			return "", err
+		}
+		if value == "" {
+			return "", fmt.Errorf("no value entered; nothing was stored")
+		}
+		again, err := ask("Same value again: ")
+		if err != nil {
+			return "", err
+		}
+		if again != value {
+			return "", fmt.Errorf("the two values differ; nothing was stored")
+		}
+		return value, nil
+	}
+	data, err := io.ReadAll(io.LimitReader(r, maxSecretFileBytes+1))
+	if err != nil {
+		return "", fmt.Errorf("read secret value: %w", err)
+	}
+	if len(data) > maxSecretFileBytes {
+		return "", fmt.Errorf("the secret value is larger than %d bytes", maxSecretFileBytes)
+	}
+	// Only one line ending goes, so `echo secret | fleet secret set x` is clean
+	// and every other byte is kept.
+	value := strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r")
+	if value == "" {
+		return "", fmt.Errorf("the secret value is empty; nothing was stored")
+	}
+	return value, nil
 }
 
 func newSecretListCommand(configDir *string) *cobra.Command {

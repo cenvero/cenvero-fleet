@@ -14,7 +14,6 @@ import (
 
 	"github.com/cenvero/fleet/internal/core"
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
 )
 
 // runConfigEdit is `fleet config edit`. The editor works on a private draft
@@ -52,13 +51,19 @@ func runConfigEdit(cmd *cobra.Command, configDir string) error {
 		return fmt.Errorf("write config draft: %w", err)
 	}
 
-	interactive := term.IsTerminal(int(os.Stdin.Fd())) // #nosec G115 -- a file descriptor fits in int
+	interactive := stdinIsTerminal()
 	in := bufio.NewReader(cmd.InOrStdin())
 	for {
-		if err := openInEditor(cmd, configDir, draftPath); err != nil {
-			return err
-		}
+		editorErr := openInEditor(cmd, configDir, draftPath)
 		edited, err := os.ReadFile(draftPath) // #nosec G304 -- draft created above
+		if editorErr != nil {
+			// The editor may have saved before it failed.
+			if err == nil && !bytes.Equal(edited, original) {
+				keepDraft = true
+				return fmt.Errorf("%w; config.toml was not changed; your edit is in %s", editorErr, draftPath)
+			}
+			return editorErr
+		}
 		if err != nil {
 			return fmt.Errorf("read config draft: %w", err)
 		}
@@ -68,10 +73,12 @@ func runConfigEdit(cmd *cobra.Command, configDir string) error {
 		}
 		verr := validateConfigDraft(draftPath)
 		if verr == nil {
-			if err := os.Rename(draftPath, path); err != nil {
-				return fmt.Errorf("replace config file: %w", err)
+			// Never remove the draft from here on: it is in place, or the
+			// rename failed and it holds the operator's work.
+			keepDraft = true
+			if err := renameConfigDraft(draftPath, path); err != nil {
+				return fmt.Errorf("replace config file: %w; config.toml was not changed; your edit is valid and is in %s", err, draftPath)
 			}
-			keepDraft = true // renamed into place; nothing left to remove
 			fmt.Fprintf(cmd.OutOrStdout(), "saved %s\n", path)
 			return nil
 		}
@@ -86,9 +93,14 @@ func runConfigEdit(cmd *cobra.Command, configDir string) error {
 	}
 }
 
-// validateConfigDraft loads the draft exactly as fleet would load config.toml.
+// renameConfigDraft is replaceable in tests.
+var renameConfigDraft = os.Rename
+
+// validateConfigDraft loads the draft as fleet would load config.toml, but
+// also refuses what an ordinary load only warns about: a misspelled setting or
+// an unknown update policy.
 func validateConfigDraft(path string) error {
-	_, err := core.LoadConfig(path)
+	_, err := core.LoadConfigStrict(path)
 	return err
 }
 

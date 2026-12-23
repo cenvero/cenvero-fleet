@@ -18,7 +18,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
 
 	"github.com/cenvero/fleet/internal/core"
 	"github.com/cenvero/fleet/internal/safetext"
@@ -543,7 +542,8 @@ func printEditResult(cmd *cobra.Command, server, remotePath string, res core.Edi
 
 // runInteractiveEdit opens the file in $EDITOR and saves it back with the same
 // safe in-place edit, conditional on the version that was opened. If the save
-// fails, the edited copy is kept and its path printed, so no work is lost.
+// or the editor fails, the edited copy is kept and its path printed, so no work
+// is lost.
 func runInteractiveEdit(cmd *cobra.Command, app *core.App, configDir, server, remotePath string, f fileEditFlags) error {
 	// The editor runs here, on the controller, as the controller's user, and
 	// every editor can run a shell or open any file (vi's :!sh, nano's
@@ -558,7 +558,7 @@ func runInteractiveEdit(cmd *cobra.Command, app *core.App, configDir, server, re
 			fmt.Sprintf("file edit %s:%s: interactive editing starts a local editor", server, remotePath))
 		return fmt.Errorf("denied: a scoped token cannot edit interactively: the editor runs on the controller, where it can start a shell; say what to change with --old/--new, --insert-after, --edits or --content")
 	}
-	if !term.IsTerminal(int(os.Stdin.Fd())) { // #nosec G115 -- a file descriptor fits in int
+	if !stdinIsTerminal() {
 		return fmt.Errorf("interactive editing needs a terminal; say what to change with --old/--new, --insert-after, --edits or --content")
 	}
 	view, err := app.ViewRemoteFile(server, remotePath)
@@ -583,10 +583,17 @@ func runInteractiveEdit(cmd *cobra.Command, app *core.App, configDir, server, re
 	if err := os.WriteFile(tmpPath, view.Content, 0o600); err != nil {
 		return err
 	}
-	if err := openInEditor(cmd, configDir, tmpPath); err != nil {
-		return err
-	}
+	editorErr := openInEditor(cmd, configDir, tmpPath)
 	edited, err := os.ReadFile(tmpPath) // #nosec G304 -- the controller's own temp file
+	if editorErr != nil {
+		// Some editors exit non-zero after saving (vi, when it showed an
+		// error message). Nothing is sent then, but the work is kept.
+		if err == nil && !bytes.Equal(edited, view.Content) {
+			keep = true
+			return fmt.Errorf("%w; nothing was saved to the server (your edited copy is kept at %s)", editorErr, tmpPath)
+		}
+		return editorErr
+	}
 	if err != nil {
 		return err
 	}
@@ -605,8 +612,24 @@ func runInteractiveEdit(cmd *cobra.Command, app *core.App, configDir, server, re
 	}
 	if errors.Is(err, core.ErrEditUnsupported) {
 		// An older agent: fall back to the checksummed atomic upload, which
-		// cannot carry the file's owner over. Say so.
+		// cannot carry the file's owner over. Say so. It cannot check the
+		// version it replaces either, so look at the file again first; only a
+		// change made between this look and the upload can still be missed.
+		current, verr := app.ViewRemoteFile(server, remotePath)
+		if verr != nil {
+			keep = true
+			return fmt.Errorf("check the file before saving: %w (your edited copy is kept at %s)", verr, tmpPath)
+		}
+		if current.SHA256 != view.SHA256 {
+			keep = true
+			return changedWhileEditing(server, remotePath, tmpPath)
+		}
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v; saving with a plain upload instead, which does not keep the file's owner or extended attributes\n", err)
+		if view.Mode&0o7000 != 0 {
+			// Not set again afterwards: the new file belongs to the agent's
+			// user, and set-uid would then mean something else.
+			fmt.Fprintf(cmd.ErrOrStderr(), "warning: the file's special mode bits (it was %04o) are not kept; set them again on the server if they are needed\n", view.Mode&0o7777)
+		}
 		opts, oerr := transferOptsFromFlags(f.parallel, f.chunkSize)
 		if oerr != nil {
 			keep = true
@@ -627,11 +650,15 @@ func runInteractiveEdit(cmd *cobra.Command, app *core.App, configDir, server, re
 	if err != nil {
 		keep = true
 		if core.EditErrorCode(err) == "edit_conflict" {
-			return fmt.Errorf("%s:%s changed on the server while you were editing, so your version was not saved over it; your edited copy is kept at %s", server, remotePath, tmpPath)
+			return changedWhileEditing(server, remotePath, tmpPath)
 		}
 		return fmt.Errorf("%w (your edited copy is kept at %s)", err, tmpPath)
 	}
 	return printEditResult(cmd, server, remotePath, res, false, "saved")
+}
+
+func changedWhileEditing(server, remotePath, tmpPath string) error {
+	return fmt.Errorf("%s:%s changed on the server while you were editing, so your version was not saved over it; your edited copy is kept at %s", server, remotePath, tmpPath)
 }
 
 // editTempName is the name of the interactive editor's local copy: the

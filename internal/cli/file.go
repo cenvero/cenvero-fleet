@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -283,53 +284,158 @@ func newFileTailCommand(configDir *string) *cobra.Command {
 	return cmd
 }
 
-// editorShellMetachars are characters whose presence in $EDITOR means the string
-// is more than a "program [args]" invocation — it is a shell snippet (e.g.
-// EDITOR='sh -c payload #', or chaining/redirection/expansion). We split $EDITOR
-// on whitespace and exec it directly (no shell), so a metacharacter can only be an
-// attempt to smuggle a shell payload past the cmd-policy gate; reject it.
-const editorShellMetachars = "|&;<>()$`\\\"'*?[]{}~!#\n\r\t"
+// editorShellMetachars are the characters a shell would act on. The editor is
+// started directly, without a shell, so $EDITOR written as a shell snippet
+// would not do what it says; it is refused instead.
+const editorShellMetachars = "|&;<>()$`*?[]{}~!#"
+
+// editorShells are programs that would run the opened file as a script, or a
+// command line of their own, instead of editing it.
+var editorShells = map[string]bool{
+	"sh": true, "ash": true, "bash": true, "dash": true, "zsh": true, "ksh": true, "mksh": true, "fish": true,
+	"csh": true, "tcsh": true, "cmd": true, "powershell": true, "pwsh": true,
+}
+
+// editorWrappers are programs whose first operand is the program that runs.
+var editorWrappers = map[string]bool{
+	"env": true, "busybox": true, "sudo": true, "doas": true, "nohup": true, "nice": true, "exec": true, "command": true,
+}
+
+// parseEditorCommand splits $EDITOR into a program and its arguments the way a
+// shell would: spaces separate words, and quotes (and, except on Windows,
+// a backslash) keep them together. On Windows a backslash is a path separator
+// and is taken as written. A value that is the path of an existing file is
+// one word, so C:\Program Files\... works without quotes.
+//
+// It refuses shell syntax and an editor that is itself a shell (EDITOR=sh
+// would run the fetched file). This catches mistakes and the simplest misuse;
+// it is no security boundary: whoever sets $EDITOR chooses a program to run
+// as the controller's user, and many editors can run commands themselves.
+func parseEditorCommand(editor, goos string) ([]string, error) {
+	windows := goos == "windows"
+	if strings.ContainsAny(editor, "\n\r\x00") {
+		return nil, fmt.Errorf("refusing to run $EDITOR %q: it contains a line break", editor)
+	}
+	meta := editorShellMetachars
+	if windows {
+		meta = strings.ReplaceAll(meta, "~", "") // short names such as C:\PROGRA~1
+	}
+	refuse := func() ([]string, error) {
+		return nil, fmt.Errorf("refusing to run $EDITOR %q: it contains shell metacharacters (set $EDITOR to a plain `program [args]` invocation)", editor)
+	}
+	var parts []string
+	if info, err := os.Stat(strings.TrimSpace(editor)); err == nil && info.Mode().IsRegular() {
+		parts = []string{strings.TrimSpace(editor)}
+	} else {
+		var word strings.Builder
+		inWord, escaped := false, false
+		quote := rune(0)
+		for _, r := range editor {
+			switch {
+			case escaped:
+				word.WriteRune(r)
+				escaped = false
+			case r == '\\' && !windows && quote != '\'':
+				inWord, escaped = true, true
+			case quote != 0 && r == quote:
+				quote = 0
+			case quote == '"' && (r == '$' || r == '`'):
+				return refuse() // a shell expands these inside double quotes
+			case quote != 0:
+				word.WriteRune(r)
+			case r == '"' || r == '\'':
+				inWord, quote = true, r
+			case r == ' ' || r == '\t':
+				if inWord {
+					parts = append(parts, word.String())
+					word.Reset()
+					inWord = false
+				}
+			case strings.ContainsRune(meta, r):
+				return refuse()
+			default:
+				inWord = true
+				word.WriteRune(r)
+			}
+		}
+		if quote != 0 || escaped {
+			return nil, fmt.Errorf("refusing to run $EDITOR %q: it has an unfinished quote", editor)
+		}
+		if inWord {
+			parts = append(parts, word.String())
+		}
+	}
+	if len(parts) == 0 || parts[0] == "" {
+		return nil, fmt.Errorf("$EDITOR %q names no program", editor)
+	}
+	for i, word := range parts {
+		if i > 0 && (strings.HasPrefix(word, "-") || strings.Contains(word, "=")) {
+			continue // an option or VAR=value of a wrapper
+		}
+		name := editorProgramName(word)
+		if editorShells[name] {
+			return nil, fmt.Errorf("refusing to run $EDITOR %q: %s is a shell, not an editor (it would run the file)", editor, name)
+		}
+		if !editorWrappers[name] {
+			break
+		}
+	}
+	return parts, nil
+}
+
+// editorProgramName is a program's name without its folder and .exe.
+func editorProgramName(word string) string {
+	name := strings.ToLower(word)
+	if i := strings.LastIndexAny(name, `/\`); i >= 0 {
+		name = name[i+1:]
+	}
+	return strings.TrimSuffix(name, ".exe")
+}
 
 // openInEditor opens path in the operator's editor: $EDITOR (then $VISUAL),
-// falling back to vi then nano. stdin/stdout/stderr are wired to the terminal so
+// falling back to vi, nano, then (Windows) notepad. A variable that is empty or
+// blank counts as not set. stdin/stdout/stderr are wired to the terminal so
 // full-screen editors work.
 //
-// SECURITY: $EDITOR is exec'd locally on the controller, so it is an unpoliced
-// code-execution path (EDITOR='sh -c payload' would run arbitrary commands that
-// never cross the cmd-policy gate exec/guard/cron honor). We (1) reject an $EDITOR
-// carrying shell metacharacters — it can only be an attempt to smuggle a shell
-// payload — and (2) route the resolved editor invocation through the SAME
-// cmd-policy deny/confirm gate. A built-in fallback (vi/nano) is trusted and not
-// re-gated.
+// $EDITOR runs locally on the controller, so it goes through the same
+// cmd-policy deny/confirm gate as exec, guard and cron: both as written and
+// as it will run, since quoting could otherwise hide a denied word. A
+// built-in fallback is trusted and not re-gated.
 func openInEditor(cmd *cobra.Command, configDir, path string) error {
-	fromEnv := true
-	editor := firstNonEmpty(os.Getenv("EDITOR"), os.Getenv("VISUAL"))
-	if editor == "" {
-		fromEnv = false
-		for _, candidate := range []string{"vi", "nano"} {
+	var parts []string
+	for _, editor := range []string{os.Getenv("EDITOR"), os.Getenv("VISUAL")} {
+		if strings.TrimSpace(editor) == "" {
+			continue
+		}
+		var err error
+		if parts, err = parseEditorCommand(editor, runtime.GOOS); err != nil {
+			return err
+		}
+		// `file edit` has no --confirm flag, so a confirm-required pattern
+		// blocks it (fail-safe).
+		for _, form := range []string{editor, strings.Join(parts, " ")} {
+			if err := enforceCmdPolicy(configDir, form, false); err != nil {
+				return err
+			}
+		}
+		break
+	}
+	if parts == nil {
+		candidates := []string{"vi", "nano"}
+		if runtime.GOOS == "windows" {
+			candidates = append(candidates, "notepad")
+		}
+		for _, candidate := range candidates {
 			if _, err := exec.LookPath(candidate); err == nil {
-				editor = candidate
+				parts = []string{candidate}
 				break
 			}
 		}
 	}
-	if editor == "" {
+	if parts == nil {
 		return fmt.Errorf("no editor found: set $EDITOR (or install vi/nano)")
 	}
-	if fromEnv {
-		if strings.ContainsAny(editor, editorShellMetachars) {
-			return fmt.Errorf("refusing to run $EDITOR %q: it contains shell metacharacters (set $EDITOR to a plain `program [args]` invocation)", editor)
-		}
-		// Gate the resolved editor command through the cmd-policy deny/confirm gate,
-		// just like exec/guard/cron — `file edit` has no --confirm flag, so a
-		// confirm-required pattern blocks it (fail-safe).
-		if err := enforceCmdPolicy(configDir, editor, false); err != nil {
-			return err
-		}
-	}
-	// The editor string may carry arguments (e.g. "code --wait"); split on spaces.
-	parts := strings.Fields(editor)
-	c := exec.Command(parts[0], append(parts[1:], path)...) // #nosec G204,G702 -- validated plain argv; no shell; cmd-policy-gated
+	c := exec.Command(parts[0], append(parts[1:], path)...) // #nosec G204,G702 -- plain argv; no shell; cmd-policy-gated
 	c.Stdin = os.Stdin
 	c.Stdout = cmd.OutOrStdout()
 	c.Stderr = cmd.ErrOrStderr()
@@ -361,23 +467,30 @@ func newFileDiffCommand(configDir *string) *cobra.Command {
 			"Group form (compare the SAME path across every server matching a tag\n" +
 			"expression, each diffed against the first server):\n\n" +
 			"  fleet file diff --group role=web /etc/nginx/nginx.conf\n\n" +
-			"Exit status is 0 when the files are identical and 1 when they differ.",
+			"On a terminal, control characters in the files are shown as escapes; piped output\n" +
+			"is byte-exact.\n\n" +
+			"Exit status, as for diff(1): 0 when the files are identical, 1 when they differ,\n" +
+			"2 when they could not be compared (a server or file could not be read, or the\n" +
+			"arguments are wrong). In the group form 2 wins: some servers may differ as well.",
 		// With --group exactly one <path> arg; otherwise the two-server form.
 		Args: func(cmd *cobra.Command, args []string) error {
+			err := cobra.ExactArgs(2)(cmd, args)
 			if strings.TrimSpace(group) != "" {
+				err = nil
 				if len(args) != 1 {
-					return fmt.Errorf("--group takes a single <path> argument, got %d", len(args))
+					err = fmt.Errorf("--group takes a single <path> argument, got %d", len(args))
 				}
-				return nil
 			}
-			return cobra.ExactArgs(2)(cmd, args)
+			if err != nil {
+				return exitDiffTrouble(cmd, err)
+			}
+			return nil
 		},
-		// A non-zero "files differ" exit must not dump usage text or an
-		// "Error: files differ" line — the diff itself is the output. Genuine
-		// errors are printed explicitly below before being returned.
-		SilenceUsage:  true,
-		SilenceErrors: true,
+		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// "Files differ" must not print an "Error: files differ" line: the
+			// diff itself is the output. Other errors are printed below.
+			cmd.SilenceErrors = true
 			var err error
 			if strings.TrimSpace(group) != "" {
 				err = runFileDiffGroup(cmd, *configDir, group, args[0])
@@ -385,19 +498,40 @@ func newFileDiffCommand(configDir *string) *cobra.Command {
 				err = runFileDiff(cmd, *configDir, args[0], args[1])
 			}
 			if err != nil && !errors.Is(err, errFilesDiffer) {
-				fmt.Fprintf(cmd.ErrOrStderr(), "Error: %v\n", err)
+				return exitDiffTrouble(cmd, err)
 			}
 			return err
 		},
 	}
+	cmd.SetFlagErrorFunc(exitDiffTrouble)
 	cmd.Flags().StringVar(&group, "group", "", "diff <path> across every server whose tags match EXPR (e.g. role=web,env=prod)")
 	return cmd
+}
+
+// exitDiffTrouble ends `fleet file diff` with diff(1)'s status 2: the files
+// could not be compared, as opposed to 1, they differ. The error is still
+// returned, for a test that replaced exitProcess.
+func exitDiffTrouble(cmd *cobra.Command, err error) error {
+	cmd.SilenceErrors = true
+	fmt.Fprintf(cmd.ErrOrStderr(), "Error: %s\n", safetext.Terminal(err.Error(), true))
+	exitProcess(2)
+	return err
+}
+
+// printDiff writes a diff of file content from servers: with control
+// characters neutralised on a terminal, byte-exact otherwise.
+func printDiff(out io.Writer, diff string) {
+	if writerIsTerminal(out) {
+		diff = terminalSafeLines(diff)
+	}
+	fmt.Fprint(out, diff)
 }
 
 // runFileDiffGroup fetches the same path from every server matching the tag
 // expression and diffs each server against the first (reference). It prints one
 // labelled section per server and returns errFilesDiffer if any server's content
-// differs from the reference, mirroring the two-server form's exit semantics.
+// differs from the reference, mirroring the two-server form's exit semantics. A
+// server that could not be read is not a difference: it is another error.
 func runFileDiffGroup(cmd *cobra.Command, configDir, group, remotePath string) error {
 	app, err := openApp(configDir)
 	if err != nil {
@@ -448,12 +582,12 @@ func runFileDiffGroup(cmd *cobra.Command, configDir, group, remotePath string) e
 	refLabel := reference.server + ":" + remotePath
 	fmt.Fprintf(out, "reference: %s\n\n", refLabel)
 
-	differ := false
+	differ, unread := false, 0
 	for _, r := range results[1:] {
 		label := r.server + ":" + remotePath
 		if r.err != nil {
-			differ = true
-			fmt.Fprintf(out, "ERROR    %s (%v)\n\n", label, r.err)
+			unread++
+			fmt.Fprintf(out, "ERROR    %s (%s)\n\n", label, safetext.Terminal(r.err.Error(), false))
 			continue
 		}
 		d := unifiedDiff(refLabel, label, reference.content, r.content)
@@ -463,8 +597,11 @@ func runFileDiffGroup(cmd *cobra.Command, configDir, group, remotePath string) e
 		}
 		differ = true
 		fmt.Fprintf(out, "DIFFERS  %s\n", label)
-		fmt.Fprint(out, d)
+		printDiff(out, d)
 		fmt.Fprintln(out)
+	}
+	if unread > 0 {
+		return fmt.Errorf("%s from %d of %d servers could not be compared", remotePath, unread, len(servers))
 	}
 	if differ {
 		// Mirror diff(1) / the two-server form: non-zero exit when anything differs.
@@ -503,13 +640,13 @@ func runFileDiff(cmd *cobra.Command, configDir, srcA, srcB string) error {
 		fmt.Fprintf(cmd.OutOrStdout(), "files are identical\n")
 		return nil
 	}
-	fmt.Fprint(cmd.OutOrStdout(), out)
+	printDiff(cmd.OutOrStdout(), out)
 	// Mirror diff(1): exit non-zero when the files differ.
 	return errFilesDiffer
 }
 
 // errFilesDiffer signals that `fleet file diff` found differences. main.go
-// translates any returned error into a non-zero process exit.
+// exits 1 for any returned error.
 var errFilesDiffer = errors.New("files differ")
 
 // readRemoteForDiff reads a remote file for diffing, bounded to maxDiffFileBytes
@@ -899,22 +1036,30 @@ func newFileDefaultsCommand(configDir *string) *cobra.Command {
 			}
 
 			if len(args) == 1 {
-				server, err := app.GetServer(args[0])
-				if err != nil {
+				if _, err := app.GetServer(args[0]); err != nil {
 					return err
 				}
-				applyDefaultFlags(&server.FileTransfer, cmd, parallel, chunkBytes, remoteDir)
-				if err := app.SaveServer(server); err != nil {
+				// Change the record and the config as they are on disk now, so
+				// a change made by another fleet process is not undone.
+				var saved core.FileTransferDefaults
+				if err := app.UpdateServer(args[0], func(server *core.ServerRecord) error {
+					applyDefaultFlags(&server.FileTransfer, cmd, parallel, chunkBytes, remoteDir)
+					saved = server.FileTransfer
+					return nil
+				}); err != nil {
 					return err
 				}
-				return writeJSON(cmd, server.FileTransfer)
+				return writeJSON(cmd, saved)
 			}
 
-			applyDefaultFlags(&app.Config.Runtime.FileTransfer, cmd, parallel, chunkBytes, remoteDir)
-			if err := core.SaveConfig(core.ConfigPath(*configDir), app.Config); err != nil {
+			cfg, err := core.ModifyConfig(*configDir, func(cfg *core.Config) error {
+				applyDefaultFlags(&cfg.Runtime.FileTransfer, cmd, parallel, chunkBytes, remoteDir)
+				return nil
+			})
+			if err != nil {
 				return err
 			}
-			return writeJSON(cmd, app.Config.Runtime.FileTransfer)
+			return writeJSON(cmd, cfg.Runtime.FileTransfer)
 		},
 	}
 	setCmd.Flags().IntVar(&parallel, "parallel", 0, "default number of parallel streams (0 restores the built-in default)")
@@ -1042,7 +1187,8 @@ func newProgressWriter(out io.Writer, verb string, isTTY bool) (core.ProgressFun
 }
 
 // writerIsTerminal reports whether w is a terminal (an *os.File on a tty).
-func writerIsTerminal(w io.Writer) bool {
+// writerIsTerminal is replaceable in tests.
+var writerIsTerminal = func(w io.Writer) bool {
 	f, ok := w.(*os.File)
 	return ok && term.IsTerminal(int(f.Fd())) // #nosec G115 -- a file descriptor fits in int
 }
