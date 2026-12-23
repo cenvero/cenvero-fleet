@@ -63,6 +63,18 @@ const (
 	HealthCheckRebootRequired HealthCheck = "reboot_required"
 	HealthCheckClockSkew      HealthCheck = "clock_skew"
 	HealthCheckHighLoad       HealthCheck = "high_load"
+	// HealthCheckUnknown means some readings could not be taken, so their
+	// checks did not run (HealthResult.Unknown names them).
+	HealthCheckUnknown HealthCheck = "unknown"
+)
+
+// Readings HealthResult.Unknown can name.
+const (
+	HealthReadingSwap   = "swap"
+	HealthReadingDisk   = "disk"
+	HealthReadingReboot = "reboot"
+	HealthReadingLoad   = "load"
+	HealthReadingClock  = "clock"
 )
 
 // HealthResult is the per-server outcome of a health probe.
@@ -81,6 +93,12 @@ type HealthResult struct {
 	ClockSkew      bool `json:"clock_skew"`
 	HighLoad       bool `json:"high_load"`
 
+	// Unknown names the readings the probe could not take (the host has no
+	// /proc or df, or its output was garbled). Their flags above are false and
+	// their values below mean nothing, so the server is not healthy. A check
+	// turned off with a zero threshold is not listed.
+	Unknown []string `json:"unknown,omitempty"`
+
 	// Observed values backing the flags (for the table and JSON detail).
 	DiskPercent   float64 `json:"disk_percent"`
 	Load1         float64 `json:"load1"`
@@ -89,7 +107,8 @@ type HealthResult struct {
 	SwapTotalKB   int64   `json:"swap_total_kb"`
 	ClockSkewSecs float64 `json:"clock_skew_secs"`
 
-	// Healthy is true when no problem flags are set and the agent is reachable.
+	// Healthy is true when the agent is reachable, every check ran and none
+	// found a problem.
 	Healthy bool `json:"healthy"`
 }
 
@@ -113,6 +132,9 @@ func (r HealthResult) Problems() []HealthCheck {
 	}
 	if r.HighLoad {
 		out = append(out, HealthCheckHighLoad)
+	}
+	if len(r.Unknown) > 0 {
+		out = append(out, HealthCheckUnknown)
 	}
 	return out
 }
@@ -160,17 +182,28 @@ func EvaluateHealth(exec HealthExecFunc, servers []string, th HealthThresholds, 
 }
 
 func normalizeThresholds(th HealthThresholds) HealthThresholds {
-	// Only a negative value means "unset": an explicit 0 disables that check.
-	if th.DiskPercent < 0 {
+	// A negative value means "unset", and so does one JSON cannot carry (NaN or
+	// infinity): an explicit 0 disables that check.
+	if th.DiskPercent < 0 || !isFinite(th.DiskPercent) {
 		th.DiskPercent = 85
 	}
-	if th.LoadPerCPU < 0 {
+	if th.LoadPerCPU < 0 || !isFinite(th.LoadPerCPU) {
 		th.LoadPerCPU = 1.0
 	}
 	if th.ClockSkew <= 0 {
 		th.ClockSkew = DefaultClockSkew
 	}
 	return th
+}
+
+func isFinite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
+
+// parseReading parses a non-negative number from the probe. The remote host
+// chooses the text, and ParseFloat also takes "NaN" and "Inf", which would
+// make the whole report unencodable as JSON.
+func parseReading(s string) (float64, bool) {
+	v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	return v, err == nil && isFinite(v) && v >= 0
 }
 
 func evaluateServerHealth(exec HealthExecFunc, name string, th HealthThresholds, controllerNow time.Time) HealthResult {
@@ -216,35 +249,42 @@ func EvaluateHealthOutput(res *HealthResult, stdout string, th HealthThresholds,
 	th = normalizeThresholds(th)
 	fields := parseKeyValueLines(stdout)
 
+	// The script's last line always succeeds, so a probe whose commands failed
+	// still exits 0; what shows it is the empty or garbled value.
+	res.Unknown = nil
+	unknown := func(reading string) { res.Unknown = append(res.Unknown, reading) }
+
 	// Swap: a total of 0 KB means no swap is configured.
-	if v, ok := fields["SWAPKB"]; ok {
-		if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil {
-			res.SwapTotalKB = n
-			res.NoSwap = n == 0
-		}
+	if n, err := strconv.ParseInt(strings.TrimSpace(fields["SWAPKB"]), 10, 64); err == nil && n >= 0 {
+		res.SwapTotalKB = n
+		res.NoSwap = n == 0
 	} else {
-		// Missing meminfo line: can't tell, leave SwapTotalKB at -1 and don't flag.
 		res.SwapTotalKB = -1
+		unknown(HealthReadingSwap)
 	}
 
 	// Disk usage on /. A threshold of 0 disables the check.
-	if v, ok := fields["DISK"]; ok && strings.TrimSpace(v) != "" {
-		if pct, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
-			res.DiskPercent = pct
-			res.DiskFull = th.DiskPercent > 0 && pct > th.DiskPercent
-		}
+	if pct, ok := parseReading(fields["DISK"]); ok {
+		res.DiskPercent = pct
+		res.DiskFull = th.DiskPercent > 0 && pct > th.DiskPercent
+	} else if th.DiskPercent > 0 {
+		unknown(HealthReadingDisk)
 	}
 
 	// Reboot-required marker.
-	if strings.TrimSpace(fields["REBOOT"]) == "1" {
+	switch strings.TrimSpace(fields["REBOOT"]) {
+	case "1":
 		res.RebootRequired = true
+	case "0":
+	default:
+		unknown(HealthReadingReboot)
 	}
 
 	// Load average per CPU.
-	if v, ok := fields["LOAD1"]; ok && strings.TrimSpace(v) != "" {
-		if l1, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
-			res.Load1 = l1
-		}
+	if l1, ok := parseReading(fields["LOAD1"]); ok {
+		res.Load1 = l1
+	} else if th.LoadPerCPU > 0 {
+		unknown(HealthReadingLoad)
 	}
 	if v, ok := fields["NPROC"]; ok && strings.TrimSpace(v) != "" {
 		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
@@ -263,15 +303,15 @@ func EvaluateHealthOutput(res *HealthResult, stdout string, th HealthThresholds,
 	}
 
 	// Clock skew: compare the remote epoch to the controller clock.
-	if v, ok := fields["EPOCH"]; ok && strings.TrimSpace(v) != "" {
-		if epoch, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil && epoch > 0 {
-			remote := time.Unix(epoch, 0)
-			skew := controllerNow.Sub(remote)
-			res.ClockSkewSecs = skew.Seconds()
-			if math.Abs(skew.Seconds()) > th.ClockSkew.Seconds() {
-				res.ClockSkew = true
-			}
+	if epoch, err := strconv.ParseInt(strings.TrimSpace(fields["EPOCH"]), 10, 64); err == nil && epoch > 0 {
+		remote := time.Unix(epoch, 0)
+		skew := controllerNow.Sub(remote)
+		res.ClockSkewSecs = skew.Seconds()
+		if math.Abs(skew.Seconds()) > th.ClockSkew.Seconds() {
+			res.ClockSkew = true
 		}
+	} else {
+		unknown(HealthReadingClock)
 	}
 }
 
@@ -308,6 +348,8 @@ func CheckLabel(c HealthCheck) string {
 		return "clock-skew"
 	case HealthCheckHighLoad:
 		return "high-load"
+	case HealthCheckUnknown:
+		return "unknown"
 	default:
 		return string(c)
 	}

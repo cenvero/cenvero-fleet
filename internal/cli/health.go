@@ -6,8 +6,10 @@ package cli
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"os/signal"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -55,6 +57,7 @@ Each server is probed once and evaluated for:
   • reboot          /run/reboot-required (or /var/run) is present
   • clock-skew      the remote clock differs from the controller (>5s)
   • high-load       1-minute loadavg per CPU exceeds --load (default 1.0)
+  • unknown         a reading could not be taken, so its check did not run
 
 A --group that matches no server is an error (exit 1), as with exec --group.
 
@@ -68,6 +71,11 @@ Examples:
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if interval <= 0 {
 				interval = 3 * time.Second
+			}
+			for flag, value := range map[string]float64{"--disk": diskPct, "--load": loadPer} {
+				if math.IsNaN(value) || math.IsInf(value, 0) {
+					return fmt.Errorf("%s must be a finite number (0 turns the check off)", flag)
+				}
 			}
 			app, err := openApp(*configDir)
 			if err != nil {
@@ -286,6 +294,9 @@ func formatHealthRow(r core.HealthResult) string {
 	}
 
 	disk := "-"
+	if slices.Contains(r.Unknown, core.HealthReadingDisk) {
+		disk = "?"
+	}
 	if r.DiskPercent >= 0 {
 		disk = formatPercent(r.DiskPercent)
 		if r.DiskFull {
@@ -294,7 +305,9 @@ func formatHealthRow(r core.HealthResult) string {
 	}
 
 	loadPerCPU := formatLoad(r.LoadPerCPU)
-	if r.HighLoad {
+	if slices.Contains(r.Unknown, core.HealthReadingLoad) {
+		loadPerCPU = "?"
+	} else if r.HighLoad {
 		loadPerCPU += "!"
 	}
 
@@ -307,12 +320,16 @@ func formatHealthRow(r core.HealthResult) string {
 	}
 
 	reboot := "no"
-	if r.RebootRequired {
+	if slices.Contains(r.Unknown, core.HealthReadingReboot) {
+		reboot = "?"
+	} else if r.RebootRequired {
 		reboot = "YES!"
 	}
 
 	clock := "ok"
-	if r.ClockSkew {
+	if slices.Contains(r.Unknown, core.HealthReadingClock) {
+		clock = "?"
+	} else if r.ClockSkew {
 		clock = fmt.Sprintf("%+.0fs!", r.ClockSkewSecs)
 	}
 
@@ -320,7 +337,11 @@ func formatHealthRow(r core.HealthResult) string {
 	if probs := r.Problems(); len(probs) > 0 {
 		labels := make([]string, 0, len(probs))
 		for _, p := range probs {
-			labels = append(labels, core.CheckLabel(p))
+			label := core.CheckLabel(p)
+			if p == core.HealthCheckUnknown {
+				label += "(" + strings.Join(r.Unknown, "+") + ")"
+			}
+			labels = append(labels, label)
 		}
 		problems = strings.Join(labels, ",")
 	}

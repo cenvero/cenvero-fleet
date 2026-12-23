@@ -5,6 +5,7 @@ package core
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -91,6 +92,7 @@ func RunDoctor(probe DoctorProbe, exec doctorExec) DoctorReport {
 	if now.IsZero() {
 		now = time.Now()
 	}
+	started := time.Now()
 	report := DoctorReport{Server: probe.Server}
 	add := func(c DoctorCheck) { report.Checks = append(report.Checks, c) }
 
@@ -139,7 +141,9 @@ func RunDoctor(probe DoctorProbe, exec doctorExec) DoctorReport {
 	add(checkRebootRequired(exec))
 
 	// 7. Clock skew between the remote host and the controller.
-	add(checkClockSkew(now, exec))
+	// The checks above are remote calls that take time, so the controller's
+	// clock has moved on from now by what has passed since.
+	add(checkClockSkew(func() time.Time { return now.Add(time.Since(started)) }, exec))
 
 	// When the agent did not answer the trivial probe reliably, the remote
 	// checks above (ports, disk, swap, reboot, clock) may be based on a flaky or
@@ -250,23 +254,41 @@ func checkSwap(exec doctorExec) DoctorCheck {
 
 func checkRebootRequired(exec doctorExec) DoctorCheck {
 	const name = "reboot required"
-	// Debian/Ubuntu drop /var/run/reboot-required; RHEL has needs-restarting -r.
-	cmd := "if [ -f /var/run/reboot-required ]; then echo yes; " +
-		"elif command -v needs-restarting >/dev/null 2>&1; then if needs-restarting -r >/dev/null 2>&1; then echo no; else echo yes; fi; " +
-		"else echo no; fi"
-	res, err := runExec(exec, cmd)
+	res, err := runExec(exec, rebootProbeScript)
 	if err != nil {
 		return DoctorCheck{Name: name, Status: DoctorWarn, Detail: err.Error()}
 	}
-	if strings.TrimSpace(res.Stdout) == "yes" {
+	answer := strings.TrimSpace(res.Stdout)
+	switch {
+	case res.ExitCode == 0 && answer == "yes":
 		return DoctorCheck{Name: name, Status: DoctorWarn, Detail: "host needs a reboot"}
+	case res.ExitCode == 0 && answer == "no":
+		return DoctorCheck{Name: name, Status: DoctorOK}
+	case res.ExitCode == 0 && answer == "unknown":
+		return DoctorCheck{Name: name, Status: DoctorWarn, Detail: "unknown: this host does not record whether it needs a reboot"}
+	default:
+		return DoctorCheck{Name: name, Status: DoctorWarn, Detail: fmt.Sprintf("unknown: the check did not run (exit code %d)", res.ExitCode)}
 	}
-	return DoctorCheck{Name: name, Status: DoctorOK}
 }
 
-func checkClockSkew(now time.Time, exec doctorExec) DoctorCheck {
+// rebootProbeScript prints yes, no or unknown. Debian and Ubuntu create
+// /run/reboot-required, but only through a hook (update-notifier-common or
+// unattended-upgrades), so without the hook a missing file proves nothing.
+// RHEL has needs-restarting -r, which exits 0 for no and 1 for yes; any other
+// code is its own failure.
+const rebootProbeScript = "if [ -f /var/run/reboot-required ] || [ -f /run/reboot-required ]; then echo yes; " +
+	"elif command -v needs-restarting >/dev/null 2>&1; then needs-restarting -r >/dev/null 2>&1; " +
+	"case $? in 0) echo no;; 1) echo yes;; *) echo unknown;; esac; " +
+	"elif [ -e /usr/share/update-notifier/notify-reboot-required ] || [ -e /etc/kernel/postinst.d/unattended-upgrades ]; then echo no; " +
+	"else echo unknown; fi"
+
+// checkClockSkew compares the remote clock with the controller's, read right
+// before and after the probe; the midpoint is when the remote read its own.
+func checkClockSkew(controllerNow func() time.Time, exec doctorExec) DoctorCheck {
 	const name = "clock skew"
+	before := controllerNow()
 	res, err := runExec(exec, "date +%s")
+	now := before.Add(controllerNow().Sub(before) / 2)
 	if err != nil {
 		return DoctorCheck{Name: name, Status: DoctorWarn, Detail: err.Error()}
 	}
@@ -348,6 +370,19 @@ func AnalyzeCommandSafety(command string, agentPort int) []string {
 		"-j accept", "--jump accept", "-j allow", "accept",
 	) && !strings.Contains(norm, portStr+" -j drop") && !strings.Contains(norm, portStr+" -j reject")
 
+	// dropsAgentPort reports whether one statement of the command that uses the
+	// given tool drops or rejects the agent port, however the port is written.
+	dropsAgentPort := func(tool string) bool {
+		for _, stmt := range commandStatements(cmd) {
+			if strings.Contains(stmt, tool) && namesPort(stmt, agentPort) &&
+				(hasWord(stmt, "drop") || hasWord(stmt, "reject")) &&
+				!hasWord(stmt, "accept") && !strings.Contains(stmt, "!=") {
+				return true
+			}
+		}
+		return false
+	}
+
 	// iptables / ip6tables.
 	if mentions("iptables", "ip6tables") {
 		// Policy DROP detection tolerates extra whitespace via the normalized form.
@@ -360,7 +395,7 @@ func AnalyzeCommandSafety(command string, agentPort int) []string {
 		}
 		// Only flag a rule that DROPs/REJECTs the agent port. An ACCEPT of the
 		// agent port (even alongside a policy DROP) is not itself a drop of it.
-		if mentions("drop", "reject") && allowsAgentPort && !acceptsAgentPort {
+		if (mentions("drop", "reject") && allowsAgentPort && !acceptsAgentPort) || dropsAgentPort("tables") {
 			// An explicit rule targeting the agent port is the most dangerous.
 			warn("appears to DROP/REJECT traffic on the agent port " + portStr + " — the controller would lose its connection")
 		}
@@ -374,6 +409,9 @@ func AnalyzeCommandSafety(command string, agentPort int) []string {
 		if mentions("policy drop") && !allowsAgentPort && !allowsSSH {
 			warn("sets an nftables policy of drop without allowing the agent port " + portStr + " — possible self-lockout")
 		}
+		if dropsAgentPort("") {
+			warn("appears to drop or reject traffic on the agent port " + portStr + " in nftables — the controller would lose its connection")
+		}
 	}
 
 	// firewalld.
@@ -381,8 +419,16 @@ func AnalyzeCommandSafety(command string, agentPort int) []string {
 		if mentions("--set-default-zone=drop", "--panic-on", "--set-target=drop") {
 			warn("switches firewalld to a drop posture — confirm the agent port " + portStr + " stays open or the controller will be locked out")
 		}
-		if mentions("--remove-port") && allowsAgentPort {
-			warn("removes the agent port " + portStr + " from firewalld — the controller would lose its connection")
+		for _, stmt := range commandStatements(cmd) {
+			// Removing a rule that drops or rejects traffic cannot lock anyone out.
+			removes := strings.Contains(stmt, "--remove-port") ||
+				(strings.Contains(stmt, "--remove-rich-rule") && !hasWord(stmt, "drop") && !hasWord(stmt, "reject"))
+			if removes && namesPort(stmt, agentPort) {
+				warn("removes the agent port " + portStr + " from firewalld — the controller would lose its connection")
+			}
+		}
+		if dropsAgentPort("--add-rich-rule") {
+			warn("appears to drop or reject traffic on the agent port " + portStr + " in firewalld — the controller would lose its connection")
 		}
 	}
 
@@ -391,7 +437,13 @@ func AnalyzeCommandSafety(command string, agentPort int) []string {
 		if mentions("default deny", "default reject") && !allowsAgentPort && !allowsSSH {
 			warn("sets ufw default to deny without allowing the agent port " + portStr + " — possible self-lockout")
 		}
-		if mentions("deny "+portStr, "reject "+portStr) || (mentions("delete") && allowsAgentPort) {
+		deniesAgentPort := false
+		for _, stmt := range commandStatements(cmd) {
+			// The long form too: ufw deny proto tcp to any port 2222.
+			deniesAgentPort = deniesAgentPort || (hasWord(stmt, "ufw") && namesPort(stmt, agentPort) &&
+				(hasWord(stmt, "deny") || hasWord(stmt, "reject") || hasWord(stmt, "delete")))
+		}
+		if deniesAgentPort || mentions("deny "+portStr, "reject "+portStr) || (mentions("delete") && allowsAgentPort) {
 			warn("denies or deletes the rule for the agent port " + portStr + " in ufw — the controller would lose its connection")
 		}
 		if mentions("disable") {
@@ -408,4 +460,53 @@ func AnalyzeCommandSafety(command string, agentPort int) []string {
 	}
 
 	return warnings
+}
+
+// commandStatements splits a command line at the separators of the shell and
+// of nft scripts. It does not know quoting: a quoted separator only makes the
+// pieces smaller.
+func commandStatements(cmd string) []string {
+	return strings.FieldsFunc(cmd, func(r rune) bool { return strings.ContainsRune(";&|\n", r) })
+}
+
+// hasWord reports whether word stands in s on its own, not inside a longer
+// name.
+func hasWord(s, word string) bool {
+	return slices.Contains(strings.FieldsFunc(s, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_' && r != '-'
+	}), word)
+}
+
+// namesPort reports whether s names the port: on its own (2222, 2222/tcp,
+// port="2222", 10.0.0.1:2222), in a list (22,2222) or within a range
+// (2000:3000, 2000-3000).
+func namesPort(s string, port int) bool {
+	for _, token := range strings.FieldsFunc(s, func(r rune) bool {
+		return (r < '0' || r > '9') && !strings.ContainsRune(".:-/", r)
+	}) {
+		if i := strings.LastIndex(token, "."); i >= 0 {
+			// An address: only what follows its last ':' can be a port.
+			_, after, found := strings.Cut(token[i:], ":")
+			if !found {
+				continue
+			}
+			token = after
+		}
+		token, _, _ = strings.Cut(strings.Trim(token, ".:-"), "/")
+		first, last, isRange := strings.Cut(strings.ReplaceAll(token, "-", ":"), ":")
+		from, err := strconv.Atoi(first)
+		if err != nil {
+			continue
+		}
+		to := from
+		if isRange {
+			if to, err = strconv.Atoi(last); err != nil {
+				continue
+			}
+		}
+		if from <= port && port <= to {
+			return true
+		}
+	}
+	return false
 }

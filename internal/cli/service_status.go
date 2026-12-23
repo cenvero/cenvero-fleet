@@ -4,6 +4,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"text/tabwriter"
@@ -32,6 +33,7 @@ import (
 
 // serviceStatus is the structured shape returned by `fleet svc status <server> <unit>`.
 //
+//	LoadState: loaded | not-found | masked | bad-setting ... (systemd LoadState)
 //	Active:  active | inactive | failed | activating | ... (systemd ActiveState)
 //	Enabled: enabled | disabled | static | ...             (systemd UnitFileState)
 //	Failed:  true when ActiveState == failed
@@ -39,6 +41,7 @@ import (
 type serviceStatus struct {
 	Server      string   `json:"server"`
 	Unit        string   `json:"unit"`
+	LoadState   string   `json:"load_state,omitempty"`
 	Active      string   `json:"active"`
 	Enabled     string   `json:"enabled"`
 	Failed      bool     `json:"failed"`
@@ -111,7 +114,13 @@ parses systemctl/journalctl directly over the live agent transport.
 				return err
 			}
 			defer app.Close()
-			status, err := collectServiceStatus(app, server, unit)
+			status, err := collectServiceStatus(app.ExecCommand, server, unit)
+			if errors.Is(err, errUnitNotFound) && statusJSON {
+				// The state for the script, and an exit status it can gate on.
+				if jsonErr := writeJSON(cmd, status); jsonErr != nil {
+					return jsonErr
+				}
+			}
 			if err != nil {
 				return err
 			}
@@ -155,7 +164,7 @@ parses systemctl/journalctl directly over the live agent transport.
 					return err
 				}
 				// Report the resulting state so the caller sees the effect.
-				status, err := collectServiceStatus(app, server, unit)
+				status, err := collectServiceStatus(app.ExecCommand, server, unit)
 				if err != nil {
 					fmt.Fprintf(cmd.OutOrStdout(), "%s %s on %s: ok\n", action, unit, server)
 					return nil
@@ -190,19 +199,27 @@ func runSystemctlAction(app *core.App, server, action, unit string) error {
 	return nil
 }
 
+// errUnitNotFound is returned, with the status, for a unit systemd does not
+// know (a misspelled name, or a service that is not installed).
+var errUnitNotFound = errors.New("no such unit")
+
 // collectServiceStatus parses systemctl show + is-active/is-enabled and tails the
-// journal for the unit, returning a structured snapshot.
-func collectServiceStatus(app *core.App, server, unit string) (serviceStatus, error) {
+// journal for the unit, returning a structured snapshot. It fails when the unit
+// does not exist or its state could not be read, rather than reporting either
+// as a stopped service.
+func collectServiceStatus(exec core.HealthExecFunc, server, unit string) (serviceStatus, error) {
 	status := serviceStatus{Server: server, Unit: unit}
 
 	// `systemctl show` is the most reliable single source: it never errors on a
-	// missing/inactive unit, returning Key=Value lines we can parse.
-	showCmd := fmt.Sprintf("systemctl show --property=ActiveState,SubState,UnitFileState,Description,MainPID,ActiveEnterTimestamp --no-pager -- %s", shellQuote(unit))
-	showRes, err := app.ExecCommand(server, showCmd)
+	// missing/inactive unit, returning Key=Value lines we can parse. LoadState
+	// is what tells a missing unit from a stopped one.
+	showCmd := fmt.Sprintf("systemctl show --property=LoadState,ActiveState,SubState,UnitFileState,Description,MainPID,ActiveEnterTimestamp --no-pager -- %s", shellQuote(unit))
+	showRes, err := exec(server, showCmd)
 	if err != nil {
 		return status, err
 	}
 	props := parseShowProperties(showRes.Stdout)
+	status.LoadState = props["LoadState"]
 	status.Active = props["ActiveState"]
 	status.SubState = props["SubState"]
 	status.Enabled = props["UnitFileState"]
@@ -213,19 +230,31 @@ func collectServiceStatus(app *core.App, server, unit string) (serviceStatus, er
 	// Fall back to is-active / is-enabled when `show` returned nothing useful
 	// (older systemd, or a unit with a non-standard provider).
 	if status.Active == "" {
-		if res, err := app.ExecCommand(server, fmt.Sprintf("systemctl is-active -- %s", shellQuote(unit))); err == nil {
-			status.Active = strings.TrimSpace(res.Stdout)
+		if res, err := exec(server, fmt.Sprintf("systemctl is-active -- %s", shellQuote(unit))); err == nil {
+			status.Active = systemctlWord(res.Stdout)
 		}
 	}
-	if status.Enabled == "" {
-		if res, err := app.ExecCommand(server, fmt.Sprintf("systemctl is-enabled -- %s", shellQuote(unit))); err == nil {
-			status.Enabled = strings.TrimSpace(res.Stdout)
+	if status.Active == "" {
+		msg := strings.TrimSpace(showRes.Stderr)
+		if msg == "" {
+			msg = fmt.Sprintf("systemctl show exited %d without a state", showRes.ExitCode)
 		}
+		return status, fmt.Errorf("cannot read the state of %s on %s (is systemd running there?): %s", unit, server, msg)
 	}
 	status.Failed = status.Active == "failed"
+	// A unit whose file is gone but which still runs, or failed, is reported
+	// as what it is.
+	if status.LoadState == "not-found" && status.Active == "inactive" {
+		return status, fmt.Errorf("%w on %s: %s", errUnitNotFound, server, unit)
+	}
+	if status.Enabled == "" {
+		if res, err := exec(server, fmt.Sprintf("systemctl is-enabled -- %s", shellQuote(unit))); err == nil {
+			status.Enabled = systemctlWord(res.Stdout)
+		}
+	}
 
 	// Last few log lines for quick triage.
-	if res, err := app.ExecCommand(server, fmt.Sprintf("journalctl -u %s -n 5 --no-pager", shellQuote(unit))); err == nil {
+	if res, err := exec(server, fmt.Sprintf("journalctl -u %s -n 5 --no-pager", shellQuote(unit))); err == nil && res.ExitCode == 0 {
 		for _, line := range strings.Split(strings.TrimRight(res.Stdout, "\n"), "\n") {
 			line = strings.TrimRight(line, "\r")
 			if strings.TrimSpace(line) == "" {
@@ -236,6 +265,17 @@ func collectServiceStatus(app *core.App, server, unit string) (serviceStatus, er
 	}
 
 	return status, nil
+}
+
+// systemctlWord returns the state `systemctl is-active` or `is-enabled` printed
+// (both exit non-zero for ordinary states such as inactive or disabled), or ""
+// when the output is not a single word and so not a state.
+func systemctlWord(stdout string) string {
+	fields := strings.Fields(stdout)
+	if len(fields) != 1 {
+		return ""
+	}
+	return fields[0]
 }
 
 // parseShowProperties turns `Key=Value` output from `systemctl show` into a map.
@@ -269,6 +309,9 @@ func writeServiceStatus(cmd *cobra.Command, status serviceStatus) error {
 	}
 	fmt.Fprintf(w, "UNIT\t%s\n", status.Unit)
 	fmt.Fprintf(w, "SERVER\t%s\n", status.Server)
+	if status.LoadState != "" && status.LoadState != "loaded" {
+		fmt.Fprintf(w, "LOADED\t%s\n", status.LoadState)
+	}
 	fmt.Fprintf(w, "ACTIVE\t%s\n", active)
 	fmt.Fprintf(w, "ENABLED\t%s\n", enabled)
 	if status.SubState != "" {

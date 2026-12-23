@@ -6,6 +6,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"os/signal"
 	"sort"
@@ -41,13 +42,14 @@ type topRow struct {
 	Server    string
 	Reachable bool
 	Err       string
-	CPU       float64
-	Mem       float64
-	Swap      float64 // percent; -1 when unknown
-	Disk      float64
-	Load1     float64
-	Load5     float64
-	Load15    float64
+	// Readings; -1 when unknown.
+	CPU    float64
+	Mem    float64
+	Swap   float64 // percent
+	Disk   float64
+	Load1  float64
+	Load5  float64
+	Load15 float64
 }
 
 func newTopCommand(configDir *string) *cobra.Command {
@@ -90,7 +92,10 @@ func newTopCommand(configDir *string) *cobra.Command {
 			}
 
 			if once {
-				rows := collectTopRows(app, servers)
+				rows, complete := collectTopRows(cmd.Context(), app, servers)
+				if !complete {
+					return cmd.Context().Err()
+				}
 				return renderTopTable(cmd, rows, group, false)
 			}
 
@@ -127,9 +132,12 @@ func selectTopServers(app *core.App, configDir, group string) ([]string, error) 
 func runTopLoop(ctx context.Context, cmd *cobra.Command, app *core.App, servers []string, group string, interval time.Duration) error {
 	live := term.IsTerminal(int(os.Stdout.Fd()))
 	for {
-		rows := collectTopRows(app, servers)
-		if err := renderTopTable(cmd, rows, group, live); err != nil {
-			return err
+		// A frame cut short by Ctrl-C is not drawn: its missing servers would
+		// look unreachable.
+		if rows, complete := collectTopRows(ctx, app, servers); complete {
+			if err := renderTopTable(cmd, rows, group, live); err != nil {
+				return err
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -146,42 +154,69 @@ func runTopLoop(ctx context.Context, cmd *cobra.Command, app *core.App, servers 
 // collectTopRows gathers a metrics snapshot for every server concurrently,
 // bounded so a large reverse-mode fleet does not overrun the daemon's control
 // socket (which drops connections beyond its limit and showed servers offline).
-func collectTopRows(app *core.App, servers []string) []topRow {
+// Once ctx ends it returns nil and false at once, without waiting for slow or
+// unreachable servers.
+func collectTopRows(ctx context.Context, app *core.App, servers []string) ([]topRow, bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	rows := make([]topRow, len(servers))
-	core.ForEachLimit(len(servers), core.DefaultFanoutLimit, func(i int) {
-		rows[i] = collectTopRow(app, servers[i])
-	})
-	return rows
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		core.ForEachLimit(len(servers), core.DefaultFanoutLimit, func(i int) {
+			if ctx.Err() == nil {
+				rows[i] = collectTopRow(ctx, app, servers[i])
+			}
+		})
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+	if ctx.Err() != nil {
+		return nil, false
+	}
+	return rows, true
 }
 
-func collectTopRow(app *core.App, name string) topRow {
+func collectTopRow(ctx context.Context, app *core.App, name string) topRow {
 	row := topRow{Server: name, Swap: -1}
 	// No audit entry per server per frame: top refreshes every couple of
 	// seconds and used to flood the audit log.
-	snapshot, err := app.SampleMetrics(name)
+	snapshot, err := app.SampleMetricsContext(ctx, name)
 	if err != nil {
 		row.Err = classifyAgentError(err)
 		return row
 	}
 	row.Reachable = true
-	row.CPU = snapshot.CPUPercent
-	row.Mem = snapshot.MemoryPercent
-	row.Disk = snapshot.DiskPercent
+	// A reading the agent could not take is 0 in the snapshot.
+	known := func(value float64, unavailable bool) float64 {
+		if unavailable {
+			return -1
+		}
+		return value
+	}
+	row.CPU = known(snapshot.CPUPercent, snapshot.CPUUnavailable)
+	row.Mem = known(snapshot.MemoryPercent, snapshot.MemoryUnavailable)
+	row.Disk = known(snapshot.DiskPercent, snapshot.DiskUnavailable)
 	row.Load1 = snapshot.Load1
 	row.Load5 = snapshot.Load5
 	row.Load15 = snapshot.Load15
 
 	// Some agents omit load; probe /proc/loadavg to fill the gap.
 	if row.Load1 == 0 && row.Load5 == 0 && row.Load15 == 0 {
-		if l1, l5, l15, ok := probeLoadAvg(app, name); ok {
+		if l1, l5, l15, ok := probeLoadAvg(ctx, app, name); ok {
 			row.Load1, row.Load5, row.Load15 = l1, l5, l15
+		} else if snapshot.LoadUnavailable {
+			row.Load1, row.Load5, row.Load15 = -1, -1, -1
 		}
 	}
 	if pct, ok := snapshotSwapPercent(snapshot); ok {
 		row.Swap = pct
 	} else if !snapshot.SwapReported {
 		// Older agents do not report swap: probe `free` as before.
-		if pct, ok := probeSwapPercent(app, name); ok {
+		if pct, ok := probeSwapPercent(ctx, app, name); ok {
 			row.Swap = pct
 		}
 	}
@@ -199,8 +234,8 @@ func snapshotSwapPercent(s proto.MetricsSnapshot) (float64, bool) {
 }
 
 // probeLoadAvg reads /proc/loadavg via ExecCommand and parses the three averages.
-func probeLoadAvg(app *core.App, name string) (l1, l5, l15 float64, ok bool) {
-	res, err := app.ExecCommand(name, "cat /proc/loadavg")
+func probeLoadAvg(ctx context.Context, app *core.App, name string) (l1, l5, l15 float64, ok bool) {
+	res, err := app.ExecCommandContext(ctx, name, "cat /proc/loadavg")
 	if err != nil || res.ExitCode != 0 {
 		return 0, 0, 0, false
 	}
@@ -218,8 +253,8 @@ func probeLoadAvg(app *core.App, name string) (l1, l5, l15 float64, ok bool) {
 }
 
 // probeSwapPercent reads `free` and computes used/total swap as a percentage.
-func probeSwapPercent(app *core.App, name string) (float64, bool) {
-	res, err := app.ExecCommand(name, "free -b")
+func probeSwapPercent(ctx context.Context, app *core.App, name string) (float64, bool) {
+	res, err := app.ExecCommandContext(ctx, name, "free -b")
 	if err != nil || res.ExitCode != 0 {
 		return 0, false
 	}
@@ -270,10 +305,10 @@ func renderTopTable(cmd *cobra.Command, rows []topRow, group string, live bool) 
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			r.Server,
-			formatPercent(r.CPU),
-			formatPercent(r.Mem),
+			formatSwap(r.CPU),
+			formatSwap(r.Mem),
 			formatSwap(r.Swap),
-			formatPercent(r.Disk),
+			formatSwap(r.Disk),
 			formatLoad(r.Load1),
 			formatLoad(r.Load5),
 			formatLoad(r.Load15),
@@ -287,6 +322,7 @@ func formatPercent(v float64) string {
 	return fmt.Sprintf("%.1f", v)
 }
 
+// formatSwap is formatPercent for a reading that may be unknown (negative).
 func formatSwap(v float64) string {
 	if v < 0 {
 		return "-"
@@ -295,12 +331,19 @@ func formatSwap(v float64) string {
 }
 
 func formatLoad(v float64) string {
+	if v < 0 {
+		return "-"
+	}
 	return fmt.Sprintf("%.2f", v)
 }
 
-// parseFloat is a thin wrapper so the probe helpers read cleanly.
+// parseFloat is a thin wrapper so the probe helpers read cleanly. The text
+// comes from the server; NaN and infinity are not readings.
 func parseFloat(s string) (float64, error) {
 	var f float64
 	_, err := fmt.Sscanf(strings.TrimSpace(s), "%g", &f)
+	if err == nil && (math.IsNaN(f) || math.IsInf(f, 0)) {
+		return 0, fmt.Errorf("not a finite number: %q", s)
+	}
 	return f, err
 }

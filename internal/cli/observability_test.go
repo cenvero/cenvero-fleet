@@ -4,8 +4,12 @@
 package cli
 
 import (
+	"errors"
 	"strings"
 	"testing"
+
+	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/pkg/proto"
 )
 
 // FL-021 — validUnitName / shellQuote / parseShowProperties.
@@ -66,11 +70,81 @@ func TestParseShowProperties(t *testing.T) {
 	}
 }
 
-func TestWriteServiceStatusFailedFlag(t *testing.T) {
-	s := serviceStatus{Active: "failed"}
-	s.Failed = s.Active == "failed"
-	if !s.Failed {
-		t.Fatal("expected Failed true when ActiveState is failed")
+// fakeSystemd answers the commands collectServiceStatus runs. show is the
+// output of `systemctl show`; the other maps go by command prefix.
+func fakeSystemd(show proto.ExecResult, others map[string]proto.ExecResult) core.HealthExecFunc {
+	return func(_, command string) (proto.ExecResult, error) {
+		if strings.HasPrefix(command, "systemctl show ") {
+			return show, nil
+		}
+		for prefix, res := range others {
+			if strings.HasPrefix(command, prefix) {
+				return res, nil
+			}
+		}
+		return proto.ExecResult{ExitCode: 127, Stderr: "not found"}, nil
+	}
+}
+
+func TestCollectServiceStatusFailedFlag(t *testing.T) {
+	for active, want := range map[string]bool{"failed": true, "active": false, "inactive": false, "activating": false} {
+		exec := fakeSystemd(proto.ExecResult{Stdout: "LoadState=loaded\nActiveState=" + active + "\nUnitFileState=enabled\n"}, nil)
+		s, err := collectServiceStatus(exec, "web-1", "nginx")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Failed != want || s.Active != active || s.LoadState != "loaded" {
+			t.Errorf("ActiveState=%s: %+v, want failed=%v", active, s, want)
+		}
+	}
+}
+
+func TestCollectServiceStatusUnknownUnitAndHost(t *testing.T) {
+	missing := proto.ExecResult{Stdout: "LoadState=not-found\nActiveState=inactive\nSubState=dead\nUnitFileState=\n"}
+	s, err := collectServiceStatus(fakeSystemd(missing, nil), "web-1", "ngnix")
+	if !errors.Is(err, errUnitNotFound) || s.LoadState != "not-found" {
+		t.Fatalf("a unit systemd does not know: %+v, %v", s, err)
+	}
+
+	// The file of a unit that still runs was deleted: it is not a missing unit.
+	gone := proto.ExecResult{Stdout: "LoadState=not-found\nActiveState=active\n"}
+	if s, err := collectServiceStatus(fakeSystemd(gone, nil), "web-1", "nginx"); err != nil || s.Active != "active" {
+		t.Fatalf("a running unit without its file: %+v, %v", s, err)
+	}
+
+	noSystemd := proto.ExecResult{ExitCode: 127, Stderr: "sh: systemctl: not found"}
+	if _, err := collectServiceStatus(fakeSystemd(noSystemd, nil), "web-1", "nginx"); err == nil || !strings.Contains(err.Error(), "systemctl: not found") {
+		t.Fatalf("a host without systemd: %v", err)
+	}
+}
+
+// is-active and is-enabled exit non-zero for ordinary states, so the word they
+// print counts, but an error message is not a state.
+func TestCollectServiceStatusFallbacks(t *testing.T) {
+	exec := fakeSystemd(proto.ExecResult{}, map[string]proto.ExecResult{
+		"systemctl is-active":  {Stdout: "inactive\n", ExitCode: 3},
+		"systemctl is-enabled": {Stdout: "Failed to get unit file state\n", ExitCode: 1},
+		"journalctl":           {Stdout: "No journal files were found.\n", ExitCode: 1},
+	})
+	s, err := collectServiceStatus(exec, "web-1", "nginx")
+	if err != nil || s.Active != "inactive" || s.Enabled != "" || s.LogLines != nil {
+		t.Fatalf("%+v, %v", s, err)
+	}
+}
+
+// `fleet svc status` of a unit that does not exist must not exit 0.
+func TestSvcStatusOfMissingUnitFails(t *testing.T) {
+	dir, _ := setupExecFanout(t, map[string]fakeExecBehavior{
+		"web-1": {stdout: "LoadState=not-found\nActiveState=inactive\n"},
+	}, nil)
+	for _, extra := range [][]string{nil, {"--json"}} {
+		r := runExecFleet(t, dir, append([]string{"svc", "status", "web-1", "ngnix"}, extra...)...)
+		if r.err == nil || !strings.Contains(r.err.Error(), "no such unit on web-1: ngnix") {
+			t.Fatalf("%v: err=%v out=%q", extra, r.err, r.combined)
+		}
+		if want := `"load_state": "not-found"`; len(extra) > 0 && !strings.Contains(r.stdout, want) {
+			t.Fatalf("--json did not print the state: %q", r.stdout)
+		}
 	}
 }
 
@@ -142,8 +216,10 @@ func TestParseFloat(t *testing.T) {
 	if err != nil || v != 1.5 {
 		t.Errorf("parseFloat(1.50)=%v err=%v", v, err)
 	}
-	if _, err := parseFloat("notanumber"); err == nil {
-		t.Error("expected error for non-numeric input")
+	for _, text := range []string{"notanumber", "NaN", "+Inf", "-inf"} {
+		if v, err := parseFloat(text); err == nil {
+			t.Errorf("parseFloat(%q) = %v, want an error", text, v)
+		}
 	}
 }
 
