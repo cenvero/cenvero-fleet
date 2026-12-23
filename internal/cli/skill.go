@@ -82,6 +82,9 @@ func newSkillTargetCommand(name string, aliases []string, short string, install 
 			for _, p := range res.paths {
 				fmt.Fprintf(out, "installed %s\n", p)
 			}
+			if res.backup != "" {
+				fmt.Fprintf(out, "the previous version is in %s\n", res.backup)
+			}
 			fmt.Fprintln(out, "\nThe agent can now run `fleet context` to load the full reference.")
 			return nil
 		},
@@ -101,6 +104,7 @@ type skillInstallOptions struct {
 // tailored completion message (used instead of the default per-path output).
 type skillResult struct {
 	paths   []string
+	backup  string // copy of the user's file as it was, "" when none was changed
 	message string
 }
 
@@ -120,15 +124,16 @@ func installClaudeSkill(opts skillInstallOptions) (skillResult, error) {
 		fmt.Fprintf(opts.out, "# %s\n\n%s\n# %s\n\n%s", skillPath, claudeSkillMarkdown(), cmdPath, claudeSlashCommandMarkdown())
 		return skillResult{}, nil
 	}
-	// Re-running just overwrites the existing files (no --force, no error).
-	if err := writeSkillFile(cmdPath, claudeSlashCommandMarkdown()); err != nil {
+	// Re-running just refreshes the files (no --force, no error).
+	backup, err := installSharedSkillFile(cmdPath, claudeSlashCommandMarkdown())
+	if err != nil {
 		return skillResult{}, err
 	}
 	if err := writeSkillFile(skillPath, claudeSkillMarkdown()); err != nil {
 		return skillResult{}, err
 	}
 	msg := "✓ /fleet slash command added:\n    " + cmdPath +
-		"\n  Cenvero Fleet skill added:\n    " + skillPath +
+		"\n  Cenvero Fleet skill added:\n    " + skillPath + replacedNote(cmdPath, backup) +
 		"\n\nRestart Claude — or launch `claude` — then type /fleet to load the full" +
 		"\nCenvero Fleet CLI and manage your servers for the rest of the session."
 	return skillResult{paths: []string{cmdPath, skillPath}, message: msg}, nil
@@ -148,10 +153,11 @@ func installCodexSkill(opts skillInstallOptions) (skillResult, error) {
 		fmt.Fprintf(opts.out, "# %s\n\n%s", promptPath, codexPromptMarkdown())
 		return skillResult{}, nil
 	}
-	if err := writeSkillFile(promptPath, codexPromptMarkdown()); err != nil {
+	backup, err := installSharedSkillFile(promptPath, codexPromptMarkdown())
+	if err != nil {
 		return skillResult{}, err
 	}
-	msg := "✓ /fleet prompt added:\n    " + promptPath +
+	msg := "✓ /fleet prompt added:\n    " + promptPath + replacedNote(promptPath, backup) +
 		"\n\nRestart Codex, then run /fleet to load the Cenvero Fleet CLI for the session."
 	return skillResult{paths: []string{promptPath}, message: msg}, nil
 }
@@ -169,20 +175,50 @@ func installAgentsFile(opts skillInstallOptions) (skillResult, error) {
 	}
 	// AGENTS.md is commonly shared — append our section idempotently rather than
 	// clobbering an existing file.
-	if existing, err := os.ReadFile(target); err == nil { // #nosec G304 -- operator-selected integration file is intentionally read before atomic replacement
+	existing, exists, err := readUserFile(target)
+	if err != nil {
+		return skillResult{}, fmt.Errorf("%s was left unchanged: %w", target, err)
+	}
+	if exists {
 		if strings.Contains(string(existing), agentsMarker) {
 			return skillResult{message: fmt.Sprintf("%s already contains the Cenvero Fleet section; nothing to do", target)}, nil
 		}
 		merged := strings.TrimRight(string(existing), "\n") + "\n\n" + content
-		if err := writeSkillFile(target, merged); err != nil {
+		backup, err := rewriteUserFile(target, existing, []byte(merged))
+		if err != nil {
 			return skillResult{}, err
 		}
-		return skillResult{paths: []string{target}}, nil
+		return skillResult{paths: []string{target}, backup: backup}, nil
 	}
 	if err := writeSkillFile(target, content); err != nil {
 		return skillResult{}, err
 	}
 	return skillResult{paths: []string{target}}, nil
+}
+
+// installSharedSkillFile writes content to path, in a folder where the user
+// keeps files of their own and under a name they may have used too. A file
+// already there with other content (theirs, or an older Fleet's) is replaced,
+// and the name of the copy kept of it returned.
+func installSharedSkillFile(path, content string) (backup string, err error) {
+	existing, exists, err := readUserFile(path)
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("%s was left unchanged: %w", path, err)
+	case !exists:
+		return "", writeSkillFile(path, content)
+	case string(existing) == content:
+		return "", nil
+	}
+	return rewriteUserFile(path, existing, []byte(content))
+}
+
+// replacedNote tells the user that path held something else before.
+func replacedNote(path, backup string) string {
+	if backup == "" {
+		return ""
+	}
+	return "\n\n" + filepath.Base(path) + " already existed with other content. The previous version is in\n    " + backup
 }
 
 // writeSkillFile writes content to path, creating parents and overwriting any

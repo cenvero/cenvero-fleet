@@ -4,13 +4,35 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/safetext"
 	"github.com/spf13/cobra"
 )
+
+// shownNotifyURL is a target's URL as commands print it: the scheme and host.
+// The rest of a webhook URL is the credential for posting to it.
+func shownNotifyURL(raw string) string {
+	return safetext.Terminal(core.RedactNotifyURL(raw), false)
+}
+
+// hideNotifyURL shortens raw, a URL given on the command line, where err
+// quotes it.
+func hideNotifyURL(err error, raw string) error {
+	msg := err.Error()
+	for _, s := range []string{raw, strings.TrimSpace(raw)} {
+		msg = strings.ReplaceAll(msg, strconv.Quote(s), strconv.Quote(shownNotifyURL(s)))
+	}
+	if msg == err.Error() {
+		return err
+	}
+	return errors.New(msg)
+}
 
 // newNotifyCommand builds `fleet notify` for managing notification targets
 // (Slack incoming webhooks and generic webhooks) persisted in notify.json.
@@ -26,6 +48,8 @@ func newNotifyCommand(configDir *string) *cobra.Command {
 		Long: "Configure where Cenvero Fleet sends event notifications. Targets are stored\n" +
 			"locally in the controller config dir (notify.json); they don't touch the\n" +
 			"managed servers.\n\n" +
+			"A webhook URL lets anyone who has it post to the channel, so commands show\n" +
+			"only its scheme and host. 'fleet notify list --show-urls' prints it in full.\n\n" +
 			"A target has a kind (slack or webhook), a URL, and the events it subscribes to.\n" +
 			"Known events: " + strings.Join(core.NotifyEvents, ", ") + ".\n\n" +
 			"Examples:\n" +
@@ -78,10 +102,13 @@ func newNotifyAddCommand(configDir *string) *cobra.Command {
 				Secret:        secret,
 			}
 			if err := store.Add(target); err != nil {
-				return err
+				return hideNotifyURL(err, args[1])
 			}
+			kind := strings.ToLower(strings.TrimSpace(args[0]))
+			auditLocal(*configDir, "notify.add", kind, fmt.Sprintf("url=%q events=%q allow_internal=%t signed=%t",
+				shownNotifyURL(args[1]), strings.Join(events, ","), allowInternal, secret != ""))
 			fmt.Fprintf(cmd.OutOrStdout(), "added %s target %s (events: %s)\n",
-				strings.ToLower(args[0]), args[1], strings.Join(events, ", "))
+				kind, shownNotifyURL(args[1]), strings.Join(events, ", "))
 			return nil
 		},
 	}
@@ -116,10 +143,14 @@ func readNotifySecret(cmd *cobra.Command, configDir, path string) (string, error
 }
 
 func newNotifyListCommand(configDir *string) *cobra.Command {
-	return &cobra.Command{
+	var showURLs bool
+	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List configured notification targets",
-		Args:  cobra.NoArgs,
+		Long: "List the notification targets. The number in the first column is what\n" +
+			"'fleet notify rm' takes. URLs are shortened to scheme and host, because the rest\n" +
+			"is a credential; --show-urls prints them in full.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			store := core.NewNotifyStore(*configDir)
 			targets, err := store.List()
@@ -143,13 +174,19 @@ func newNotifyListCommand(configDir *string) *cobra.Command {
 				if t.Secret != "" {
 					signed = "yes"
 				}
-				if _, err := fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\n", i, t.Kind, t.URL, strings.Join(t.Events, ","), internal, signed); err != nil {
+				shown := shownNotifyURL(t.URL)
+				if showURLs {
+					shown = safetext.Terminal(t.URL, false)
+				}
+				if _, err := fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\n", i, t.Kind, shown, strings.Join(t.Events, ","), internal, signed); err != nil {
 					return err
 				}
 			}
 			return w.Flush()
 		},
 	}
+	cmd.Flags().BoolVar(&showURLs, "show-urls", false, "print the full webhook URLs, which let anyone who has them post to the target")
+	return cmd
 }
 
 func newNotifyRemoveCommand(configDir *string) *cobra.Command {
@@ -162,9 +199,14 @@ func newNotifyRemoveCommand(configDir *string) *cobra.Command {
 			store := core.NewNotifyStore(*configDir)
 			removed, err := store.Remove(args[0])
 			if err != nil {
+				if strings.Contains(args[0], "/") {
+					return hideNotifyURL(err, args[0])
+				}
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "removed %s target %s\n", removed.Kind, removed.URL)
+			shown := shownNotifyURL(removed.URL)
+			auditLocal(*configDir, "notify.remove", string(removed.Kind), fmt.Sprintf("url=%q events=%q", shown, strings.Join(removed.Events, ",")))
+			fmt.Fprintf(cmd.OutOrStdout(), "removed %s target %s (events: %s)\n", removed.Kind, shown, strings.Join(removed.Events, ", "))
 			return nil
 		},
 	}
@@ -196,11 +238,11 @@ func newNotifyTestCommand(configDir *string) *cobra.Command {
 				}
 				if sendErr := store.Send(t, event, message); sendErr != nil {
 					failed++
-					fmt.Fprintf(cmd.ErrOrStderr(), "  FAIL %s %s: %v\n", t.Kind, t.URL, sendErr)
+					fmt.Fprintf(cmd.ErrOrStderr(), "  FAIL %s %s: %s\n", t.Kind, shownNotifyURL(t.URL), safetext.Terminal(sendErr.Error(), false))
 					continue
 				}
 				sent++
-				fmt.Fprintf(cmd.OutOrStdout(), "  OK   %s %s\n", t.Kind, t.URL)
+				fmt.Fprintf(cmd.OutOrStdout(), "  OK   %s %s\n", t.Kind, shownNotifyURL(t.URL))
 			}
 			if sent == 0 && failed == 0 {
 				fmt.Fprintf(cmd.OutOrStdout(), "no targets subscribed to %q\n", event)

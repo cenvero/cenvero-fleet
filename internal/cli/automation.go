@@ -4,6 +4,8 @@
 package cli
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"os"
@@ -74,7 +76,8 @@ func newAutomationSetCommand(configDir *string) *cobra.Command {
 		Use:   "set <name>",
 		Short: "Store (replace) a named script from --file, or stdin",
 		Long: "Store a script under <name>, replacing any existing one. Reads from --file,\n" +
-			"or from stdin (the default, or with --file -).\n\n" +
+			"or from stdin (the default, or with --file -). An empty script is refused, so a\n" +
+			"closed stdin cannot erase a stored one; use 'fleet automation rm' for that.\n\n" +
 			"  fleet automation set deploy --file ./deploy.sh\n" +
 			"  echo 'alias k=kubectl' | fleet automation set default",
 		Args: cobra.ExactArgs(1),
@@ -87,11 +90,18 @@ func newAutomationSetCommand(configDir *string) *cobra.Command {
 			if file != "" && file != "-" {
 				body, err = os.ReadFile(file) // #nosec G304 -- operator-chosen file
 			} else {
+				if stdinIsTerminal() {
+					fmt.Fprintln(cmd.ErrOrStderr(), "Reading the script from the terminal; end it with Ctrl-D on a new line (Ctrl-Z then Enter on Windows).")
+				}
 				body, err = io.ReadAll(cmd.InOrStdin())
 			}
 			if err != nil {
 				return err
 			}
+			if len(bytes.TrimSpace(body)) == 0 {
+				return fmt.Errorf("the script is empty, so automation %q was not changed; to delete it run: fleet automation rm %s", args[0], args[0])
+			}
+			_, statErr := os.Lstat(path)
 			if err := os.MkdirAll(automationDir(*configDir), 0o700); err != nil {
 				return err
 			}
@@ -106,6 +116,9 @@ func newAutomationSetCommand(configDir *string) *cobra.Command {
 			if err := out.Commit(); err != nil {
 				return err
 			}
+			// New shells run this script, so its changes are on record: by
+			// checksum, since the text may hold secrets.
+			auditLocal(*configDir, "automation.set", args[0], fmt.Sprintf("bytes=%d sha256=%x replaced=%t", len(body), sha256.Sum256(body), statErr == nil))
 			fmt.Fprintf(cmd.OutOrStdout(), "stored automation %q (%d bytes)\n", args[0], len(body))
 			return nil
 		},
@@ -199,6 +212,7 @@ func newAutomationRemoveCommand(configDir *string) *cobra.Command {
 				}
 				return err
 			}
+			auditLocal(*configDir, "automation.remove", args[0], "")
 			fmt.Fprintf(cmd.OutOrStdout(), "removed automation %q\n", args[0])
 			return nil
 		},

@@ -49,12 +49,12 @@ func newShellInitCommand() *cobra.Command {
 			if shell == "fish" {
 				// An older fleet wrote the POSIX block into config.fish,
 				// which fish cannot parse; swap it for the fish one.
-				replaced, err := replaceShellInitBlock(rc, name, snippet)
+				backup, err := replaceShellInitBlock(rc, name, snippet)
 				if err != nil {
 					return err
 				}
-				if replaced {
-					fmt.Fprintf(cmd.OutOrStdout(), "replaced the Fleet automation loader %q in %s with fish syntax\nOpen a new shell or run: source %s\n", name, rc, rc)
+				if backup != "" {
+					fmt.Fprintf(cmd.OutOrStdout(), "replaced the Fleet automation loader %q in %s with fish syntax; the previous version is in %s\nOpen a new shell or run: source %s\n", name, rc, backup, rc)
 					return nil
 				}
 			}
@@ -105,60 +105,29 @@ end
 }
 
 // replaceShellInitBlock replaces the loader block for name in path with
-// snippet when the file has one that differs, and reports whether it did. The
-// file is rewritten through a temp file in its directory (a symlinked rc file
-// is followed, not replaced) and keeps its permissions.
-func replaceShellInitBlock(path, name, snippet string) (bool, error) {
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return false, nil
-		}
-		return false, err
-	}
-	data, err := os.ReadFile(resolved) // #nosec G304 -- the operator's own shell rc file
-	if err != nil {
-		return false, err
+// snippet when the file has one that differs. It then returns the name of the
+// copy kept of the file as it was (see rewriteUserFile).
+func replaceShellInitBlock(path, name, snippet string) (backup string, err error) {
+	data, exists, err := readUserFile(path)
+	if err != nil || !exists {
+		return "", err
 	}
 	m := shellInitMarker(name)
 	begin, end := "# >>> "+m+" >>>\n", "# <<< "+m+" <<<\n"
 	text := string(data)
 	i := strings.Index(text, begin)
 	if i < 0 {
-		return false, nil
+		return "", nil
 	}
 	j := strings.Index(text[i:], end)
 	if j < 0 {
-		return false, nil
+		return "", nil
 	}
 	j += i + len(end)
 	if text[i:j] == snippet {
-		return false, nil
+		return "", nil
 	}
-	info, err := os.Stat(resolved)
-	if err != nil {
-		return false, err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(resolved), "."+filepath.Base(resolved)+".fleet-*")
-	if err != nil {
-		return false, err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.WriteString(text[:i] + snippet + text[j:]); err != nil {
-		_ = tmp.Close()
-		return false, err
-	}
-	if err := tmp.Chmod(info.Mode().Perm()); err != nil {
-		_ = tmp.Close()
-		return false, err
-	}
-	if err := tmp.Close(); err != nil {
-		return false, err
-	}
-	if err := os.Rename(tmp.Name(), resolved); err != nil {
-		return false, err
-	}
-	return true, nil
+	return rewriteUserFile(path, data, []byte(text[:i]+snippet+text[j:]))
 }
 
 // ---- shared shell helpers (also used by autocomplete) ----
@@ -183,6 +152,18 @@ func shellRCPathFor(sh string) (string, error) {
 	}
 }
 
+// hasMarkerLine reports whether text has marker on a line of its own, in one
+// of the forms Fleet writes. Names may be prefixes of each other ("web" and
+// "web2"), so the whole line has to match.
+func hasMarkerLine(text, marker string) bool {
+	for _, line := range strings.Split(text, "\n") {
+		if l := strings.TrimSpace(line); l == "# "+marker || l == "# >>> "+marker+" >>>" {
+			return true
+		}
+	}
+	return false
+}
+
 // appendOnce appends content to path if marker isn't already present. Returns
 // whether it added anything.
 func appendOnce(path, marker, content string) (bool, error) {
@@ -190,7 +171,7 @@ func appendOnce(path, marker, content string) (bool, error) {
 	if err != nil && !os.IsNotExist(err) {
 		return false, err
 	}
-	if strings.Contains(string(existing), marker) {
+	if hasMarkerLine(string(existing), marker) {
 		return false, nil
 	}
 	// Create any missing parent directory owner-only (0700): it may sit under the

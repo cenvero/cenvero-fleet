@@ -48,9 +48,15 @@ func TestRemoveMarkedBlockKeepsOperatorLines(t *testing.T) {
 			if err := os.WriteFile(rc, []byte(c.before), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			removed, err := removeMarkedBlock(rc, "cenvero-fleet:completion")
+			backup, err := removeMarkedBlock(rc, "cenvero-fleet:completion")
 			if err != nil {
 				t.Fatal(err)
+			}
+			removed := backup != ""
+			if removed {
+				if kept, err := os.ReadFile(backup); err != nil || string(kept) != c.before {
+					t.Fatalf("backup = %q, %v; want the file as it was", kept, err)
+				}
 			}
 			got, err := os.ReadFile(rc)
 			if err != nil {

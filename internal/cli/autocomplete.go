@@ -131,14 +131,19 @@ func installZshCompletion(cmd *cobra.Command, script []byte) error {
 	}
 
 	rc, rcErr := shellRCPathFor("zsh")
-	removedLegacy := false
-	if rcErr == nil {
-		removedLegacy, _ = removeMarkedBlock(rc, "cenvero-fleet:completion")
-		if needFpathLine {
-			// The fallback dir isn't on the default $fpath; add it (before a compinit)
-			// so the new _fleet is found. Brew/site-functions dirs skip this.
-			_, _ = appendOnce(rc, "cenvero-fleet:fpath",
-				"# cenvero-fleet:fpath\nfpath=(\""+dir+"\" $fpath)\nautoload -Uz compinit && compinit\n")
+	if rcErr != nil {
+		return fmt.Errorf("wrote %s, but could not update .zshrc: %w", target, rcErr)
+	}
+	backup, err := removeMarkedBlock(rc, "cenvero-fleet:completion")
+	if err != nil {
+		return fmt.Errorf("wrote %s, but could not remove the old live-loading line from %s: %w", target, rc, err)
+	}
+	if needFpathLine {
+		// The fallback dir isn't on the default $fpath; add it (before a compinit)
+		// so the new _fleet is found. Brew/site-functions dirs skip this.
+		if _, err := appendOnce(rc, "cenvero-fleet:fpath",
+			"# cenvero-fleet:fpath\nfpath=(\""+dir+"\" $fpath)\nautoload -Uz compinit && compinit\n"); err != nil {
+			return fmt.Errorf("wrote %s, but could not add its folder to $fpath in %s: %w", target, rc, err)
 		}
 	}
 	// Drop stale completion dumps so the next shell rebuilds and picks up _fleet.
@@ -151,8 +156,8 @@ func installZshCompletion(cmd *cobra.Command, script []byte) error {
 	}
 
 	fmt.Fprintf(out, "installed zsh completion → %s\n", target)
-	if removedLegacy {
-		fmt.Fprintf(out, "removed the old live-loading line from %s (it forked fleet on every new shell)\n", rc)
+	if backup != "" {
+		fmt.Fprintf(out, "removed the old live-loading line from %s (it forked fleet on every new shell); the previous version is in %s\n", rc, backup)
 	}
 	fmt.Fprintln(out, "Open a new shell or run: exec zsh")
 	return nil
@@ -194,15 +199,18 @@ func installBashCompletion(cmd *cobra.Command, script []byte) error {
 	if err != nil {
 		return err
 	}
-	removedLegacy, _ := removeMarkedBlock(rc, "cenvero-fleet:completion")
+	backup, err := removeMarkedBlock(rc, "cenvero-fleet:completion")
+	if err != nil {
+		return fmt.Errorf("wrote %s, but could not remove the old live-loading line from %s: %w", target, rc, err)
+	}
 	added, err := appendOnce(rc, "cenvero-fleet:completion-file",
 		"# cenvero-fleet:completion-file\n[ -f \""+target+"\" ] && source \""+target+"\"\n")
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "installed bash completion → %s\n", target)
-	if removedLegacy {
-		fmt.Fprintf(out, "removed the old live-loading line from %s\n", rc)
+	if backup != "" {
+		fmt.Fprintf(out, "removed the old live-loading line from %s; the previous version is in %s\n", rc, backup)
 	}
 	if added {
 		fmt.Fprintf(out, "added a cached source line to %s\n", rc)
@@ -252,21 +260,18 @@ func dirIsWritable(dir string) bool {
 
 // removeMarkedBlock strips a `# <marker>` comment line plus the fleet lines that
 // follow it (the shape appendOnce writes), collapsing the surrounding blank
-// lines. It preserves the file's existing mode. Returns whether anything was
-// removed.
+// lines. When there was something to remove, it returns the name of the copy
+// kept of the file as it was (see rewriteUserFile).
 //
 // The marker line must match exactly: "cenvero-fleet:completion" is a prefix of
 // the current "cenvero-fleet:completion-file" marker, and a substring match
 // used to strip the current block on every re-install. Only the lines Fleet
 // wrote are removed (each one mentions fleet), never the operator's own lines
 // that happen to follow without a blank line in between.
-func removeMarkedBlock(path, marker string) (bool, error) {
-	data, err := os.ReadFile(path) // #nosec G304 -- the operator's own shell rc file
-	if err != nil {
-		if os.IsNotExist(err) {
-			return false, nil
-		}
-		return false, err
+func removeMarkedBlock(path, marker string) (backup string, err error) {
+	data, exists, err := readUserFile(path)
+	if err != nil || !exists {
+		return "", err
 	}
 	lines := strings.Split(string(data), "\n")
 	out := make([]string, 0, len(lines))
@@ -293,13 +298,12 @@ func removeMarkedBlock(path, marker string) (bool, error) {
 		out = append(out, lines[i])
 	}
 	if !removed {
-		return false, nil
+		return "", nil
 	}
 	result := strings.Join(out, "\n")
 	// Keep the file newline-terminated, so a later append starts on its own line.
 	if strings.HasSuffix(string(data), "\n") && result != "" && !strings.HasSuffix(result, "\n") {
 		result += "\n"
 	}
-	// WriteFile keeps an existing file's mode (perm applies only on create).
-	return true, os.WriteFile(path, []byte(result), 0o600) // #nosec G306,G703 -- existing rc keeps its mode; 0600 only applies if newly created
+	return rewriteUserFile(path, data, []byte(result))
 }

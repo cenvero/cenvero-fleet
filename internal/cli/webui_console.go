@@ -86,8 +86,9 @@ var webAllowed = map[string]bool{
 	"status": true, "inventory": true, "doctor": true, "drift": true, "drift capture": true,
 	"tag": true, "template apply": true, "template list": true, "health": true, "top": true,
 	"report": true, "errors": true, "version": true, "context": true, "ai": true, "skill list": true,
-	// Alerts and notifications (`notify list`, `notify rm` and `notify test`
-	// print stored webhook URLs, which carry credentials)
+	// Alerts and notifications (`notify list --show-urls` prints
+	// stored webhook URLs, which are credentials; `notify rm` and `notify
+	// test` name targets by scheme and host only, but are not needed here)
 	"alerts": true, "alerts ack": true, "alerts suppress": true, "alerts unsuppress": true,
 	"notify add": true,
 	// Services and logs
