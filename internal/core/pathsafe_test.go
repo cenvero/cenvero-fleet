@@ -5,6 +5,7 @@ package core
 
 import (
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -26,8 +27,24 @@ func TestSafeLocalJoin(t *testing.T) {
 
 	// Anything a malicious agent could send to escape the target directory.
 	bad := []string{
-		"", "..", "../escape", "../../etc/passwd", "sub/../../x",
-		"/etc/passwd", "/etc/cron.d/evil", "a/../../b",
+		"", "..", "../escape", "../../etc/passwd", "sub/../../x", "a/../../b",
+	}
+	rooted := []string{"/etc/passwd", "/etc/cron.d/evil"}
+	if runtime.GOOS == "windows" {
+		bad = append(bad, `..\x`, `sub\..\..\x`, `C:\x`, `C:/x`, `\\host\share`, `\\host\share\x`)
+		// Without a volume, or with one but no root, a path is not absolute
+		// here. It may be accepted if the result stays under base.
+		for _, rel := range append(rooted, `\x`, `C:x`) {
+			got, err := SafeLocalJoin(base, rel)
+			if err != nil {
+				continue
+			}
+			if within, err := filepath.Rel(base, got); err != nil || !filepath.IsLocal(within) {
+				t.Errorf("SafeLocalJoin(%q) = %q, outside the base", rel, got)
+			}
+		}
+	} else {
+		bad = append(bad, rooted...)
 	}
 	for _, rel := range bad {
 		if _, err := SafeLocalJoin(base, rel); err == nil {

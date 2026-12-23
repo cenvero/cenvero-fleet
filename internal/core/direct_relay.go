@@ -35,8 +35,10 @@ import (
 // moves the already-authorised envelope. The daemon connects with the same
 // config directory's key and known_hosts pin (it refuses when its view of the
 // server's address, port, user, key or known_hosts differs from the caller's,
-// and it redials if either file changed since its connection was made, so a
-// rotated key or re-pinned host key is never ridden on an old connection).
+// and before each relayed call it drops a connection made before either file
+// was changed, replaced or removed, so a rotated key or re-pinned host key
+// takes effect on the next call. On Windows, which has no change time, a file
+// replaced by one with an older modification time is not noticed).
 // Holding the control token already implies read access to that config
 // directory (and so to the private key), so the relay grants nothing new.
 //
@@ -106,6 +108,7 @@ func (a *App) relayDirectCall(ctx context.Context, name string, want *controlDir
 		return proto.Envelope{}, &directRelayMismatchError{reason: fmt.Sprintf("server %q resolves differently in the daemon", name)}
 	}
 	a.sessions.evictIfCredentialsChanged(name, want.KeyPath, want.KnownHostsPath)
+	a.sessions.retireOldCredentials(name, false, want.KeyPath, want.KnownHostsPath)
 	return a.callDirectPooledContext(ctx, server, env)
 }
 
@@ -187,5 +190,7 @@ func (a *App) directRelayEnabled(server ServerRecord) bool {
 	}
 	// A long-running process that already holds a warm connection of its own
 	// keeps using it; the relay exists for processes that would have to dial.
-	return !a.sessions.has(server.Name)
+	// One made for another target or with old credentials is no use to it.
+	a.retireIdleOldCredentials(server)
+	return !a.sessions.hasTarget(server)
 }

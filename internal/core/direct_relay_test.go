@@ -10,7 +10,11 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -221,14 +225,14 @@ func TestDirectRelayRedialsAfterCredentialChange(t *testing.T) {
 func TestDirectRelayHonoursCancellationAndCallerDeadline(t *testing.T) {
 	f := newRelayFleet(t)
 	marker := filepath.Join(t.TempDir(), "relay-marker")
-	started := filepath.Join(t.TempDir(), "relay-started")
+	pidFile := filepath.Join(t.TempDir(), "relay-pid")
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		_, err := f.cli.ExecCommandContext(ctx, "web", fmt.Sprintf("touch %q; sleep 1; touch %q", started, marker))
+		_, err := f.cli.ExecCommandContext(ctx, "web", fmt.Sprintf("echo $$ > %q.new; mv %q.new %q; sleep 1; touch %q", pidFile, pidFile, pidFile, marker))
 		done <- err
 	}()
-	waitForTestPath(t, started)
+	waitForTestPath(t, pidFile)
 	cancel()
 	select {
 	case err := <-done:
@@ -238,7 +242,8 @@ func TestDirectRelayHonoursCancellationAndCallerDeadline(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("cancelled relayed exec did not return")
 	}
-	time.Sleep(1200 * time.Millisecond)
+	// Once the remote shell is gone, killed or finished, the marker tells which.
+	waitForExit(t, pidFile)
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("remote process survived the cancelled relay: %v", err)
 	}
@@ -249,12 +254,125 @@ func TestDirectRelayHonoursCancellationAndCallerDeadline(t *testing.T) {
 	// Direct calls keep their own deadline semantics through the relay.
 	deadlineCtx, cancelDeadline := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancelDeadline()
-	_, err := f.cli.ExecCommandContext(deadlineCtx, "web", "sleep 2")
-	if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(deadlineCtx.Err(), context.DeadlineExceeded) {
-		t.Fatalf("relayed exec past its deadline = %v", err)
+	began := time.Now()
+	_, err := f.cli.ExecCommandContext(deadlineCtx, "web", "sleep 20")
+	if took := time.Since(began); !errors.Is(err, context.DeadlineExceeded) || took > 10*time.Second {
+		t.Fatalf("relayed exec past its deadline = %v after %s, want it ended at the deadline", err, took)
 	}
 	if result, err := f.cli.ExecCommandContext(context.Background(), "web", "printf ok"); err != nil || result.Stdout != "ok" {
 		t.Fatalf("relayed exec after a timeout = %+v, %v", result, err)
+	}
+}
+
+// waitForExit waits until the process whose id is in pidFile is gone.
+func waitForExit(t *testing.T, pidFile string) {
+	t.Helper()
+	raw, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		proc, err := os.FindProcess(pid)
+		if err != nil || proc.Signal(syscall.Signal(0)) != nil {
+			return
+		}
+	}
+	t.Fatalf("process %d is still running", pid)
+}
+
+// replaceWithOlderFile puts a file with content and an old modification time
+// at path, as mv, cp -p or a restored backup does.
+func replaceWithOlderFile(t *testing.T, path string, content []byte) {
+	t.Helper()
+	next := path + ".next"
+	if err := os.WriteFile(next, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(next, old, old); err != nil {
+		t.Fatal(err)
+	}
+	// Change times come from a clock that ticks every few milliseconds.
+	time.Sleep(50 * time.Millisecond)
+	if err := os.Rename(next, path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The daemon must also notice a credential file replaced by one with an older
+// modification time, and one that is gone.
+func TestDirectRelayNoticesReplacedAndMissingCredentials(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no change time")
+	}
+	f := newRelayFleet(t)
+	if _, err := f.cli.ListServices("web"); err != nil {
+		t.Fatal(err)
+	}
+	server, err := f.cli.GetServer("web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	knownHosts, key := f.cli.Config.Crypto.KnownHostsPath, f.cli.serverPrivateKeyPath(server)
+	for _, path := range []string{knownHosts, key} {
+		content, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := f.agentConn.accepted.Load()
+		replaceWithOlderFile(t, path, content)
+		for range 2 {
+			if _, err := f.cli.ListServices("web"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := f.agentConn.accepted.Load() - base; got != 1 {
+			t.Fatalf("two calls after %s was replaced made %d new connections, want 1", filepath.Base(path), got)
+		}
+	}
+	if err := os.Remove(key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.cli.ListServices("web"); err == nil {
+		t.Fatal("a relayed call used a connection whose key file is gone")
+	}
+}
+
+// A process with a warm connection of its own must not keep using it for a
+// record that now names another target, nor after its credentials changed.
+func TestOwnConnectionIsCheckedAgainstTheRecord(t *testing.T) {
+	f := newRelayFleet(t)
+	server, err := f.cli.GetServer("web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := f.cli.acquireTransferLease(server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.cli.directRelayEnabled(server) {
+		t.Fatal("a process with a connection of its own would relay")
+	}
+	moved := server
+	moved.Port++
+	if !f.cli.directRelayEnabled(moved) {
+		t.Fatal("a connection to the old port was taken for one to the new port")
+	}
+
+	later := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(f.cli.Config.Crypto.KnownHostsPath, later, later); err != nil {
+		t.Fatal(err)
+	}
+	if f.cli.directRelayEnabled(server) {
+		t.Fatal("a connection in use was dropped")
+	}
+	l.release()
+	if !f.cli.directRelayEnabled(server) {
+		t.Fatal("a connection made before known_hosts changed was kept")
 	}
 }
 

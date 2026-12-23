@@ -891,3 +891,37 @@ func TestSingleChunkUploadRefusesAShrunkFile(t *testing.T) {
 		t.Fatalf("put of a shrunk file = %v, want a changed-while-uploading error", err)
 	}
 }
+
+// A transfer must not ride a pooled connection made before the controller key
+// or known_hosts changed.
+func TestTransferRedialsAfterCredentialChange(t *testing.T) {
+	rig := quietRig(t)
+	dials := countDials(rig)
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.txt")
+	syncWrite(t, src, "content")
+	upload := func(name string) {
+		t.Helper()
+		if _, err := rig.app.UploadFile("loopback", src, filepath.Join(dir, name), FileTransferOptions{}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	upload("one.txt")
+	upload("two.txt")
+	if got := dials.Load(); got != 1 {
+		t.Fatalf("two transfers made %d connections, want 1", got)
+	}
+	known := rig.app.Config.Crypto.KnownHostsPath
+	content, err := os.ReadFile(known)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond) // file times tick every few milliseconds
+	if err := os.WriteFile(known, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	upload("three.txt")
+	if got := dials.Load(); got != 2 {
+		t.Fatalf("a transfer after known_hosts changed left %d connections in total, want 2", got)
+	}
+}

@@ -5,7 +5,9 @@ package core
 
 import (
 	"context"
+	"os"
 	"sync"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -152,8 +154,10 @@ func sessionCapabilities(s *transport.Session) []string {
 // acquireTransferLease borrows one channel from the pool, dialling the pooled
 // connection if there is none. A pooled connection made for another target
 // than server's record names now is retired, not used (see
-// acquireTargetContext).
+// acquireTargetContext), and so is one made with credentials that have changed
+// since.
 func (a *App) acquireTransferLease(server ServerRecord) (*lease, error) {
+	a.retireIdleOldCredentials(server)
 	if l, ok := a.sessions.acquireTargetContext(context.Background(), server); ok {
 		return l, nil
 	}
@@ -419,4 +423,68 @@ func (sp *sessionPool) evictConn(serverName string, client *ssh.Client) {
 	if matches {
 		sp.retire(serverName, entry)
 	}
+}
+
+// hasTarget is has for the connection server's record asks for now: one made
+// for a different address, port, user or key does not count.
+func (sp *sessionPool) hasTarget(server ServerRecord) bool {
+	if sp == nil {
+		return false
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	entry, ok := sp.entries[server.Name]
+	if !ok || entry.expiredLocked(time.Now()) {
+		return false
+	}
+	return entry.identity == "" || entry.identity == poolIdentity(server)
+}
+
+// retireOldCredentials drops the pooled connection for serverName when a
+// credential file (the private key, the known_hosts pins) is gone, or was
+// written or put in place after the connection was made. Unlike
+// evictIfCredentialsChanged it also looks at the change time, because a file
+// moved or copied in with its old modification time is a change as well (there
+// is no change time on Windows). With onlyIdle a connection with a call in
+// progress is left alone.
+func (sp *sessionPool) retireOldCredentials(serverName string, onlyIdle bool, paths ...string) {
+	if sp == nil {
+		return
+	}
+	sp.mu.Lock()
+	entry, ok := sp.entries[serverName]
+	if !ok || (onlyIdle && entry.busyLocked(time.Now())) {
+		sp.mu.Unlock()
+		return
+	}
+	established := entry.established
+	sp.mu.Unlock()
+	for _, path := range paths {
+		if path != "" && changedSince(path, established) {
+			sp.retire(serverName, entry)
+			return
+		}
+	}
+}
+
+// changedSince reports whether the file at path is missing, or was modified or
+// put in place after t. A file that cannot be looked at for another reason
+// fails the next dial on its own.
+func changedSince(path string, t time.Time) bool {
+	info, err := os.Stat(path)
+	if err != nil {
+		return os.IsNotExist(err)
+	}
+	if info.ModTime().After(t) {
+		return true
+	}
+	changed, ok := fileChangeTime(info)
+	return ok && changed.After(t)
+}
+
+// retireIdleOldCredentials drops this process's own pooled connection to
+// server if the key or known_hosts changed since it was made, for example by a
+// key rotation in another process. Work in progress is left to finish.
+func (a *App) retireIdleOldCredentials(server ServerRecord) {
+	a.sessions.retireOldCredentials(server.Name, true, a.serverPrivateKeyPath(server), a.Config.Crypto.KnownHostsPath)
 }

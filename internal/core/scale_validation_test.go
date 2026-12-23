@@ -82,6 +82,9 @@ func TestScaleSmoke100ReverseAgents(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	// Here, not in the goroutines: it may end the test, which only the test's
+	// own goroutine can do.
+	fingerprint := testControllerFingerprint(t, app)
 	errCh := make(chan error, agentCount)
 	for i, name := range names {
 		i := i
@@ -89,7 +92,7 @@ func TestScaleSmoke100ReverseAgents(t *testing.T) {
 		go func() {
 			errCh <- agent.RunReverse(ctx, agent.ReverseOptions{
 				EnrollToken:           testReverseEnroll,
-				ControllerFingerprint: testControllerFingerprint(t, app),
+				ControllerFingerprint: fingerprint,
 				ControllerAddress:     "127.0.0.1:9443",
 				ServerName:            name,
 				KnownHostsPath:        filepath.Join(agentsDir, name+"-known_hosts"),
