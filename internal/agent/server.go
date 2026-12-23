@@ -843,6 +843,14 @@ func (s Server) serveRPC(channel ssh.Channel) {
 				defer guardPanicThen("shell.exec", func() {
 					_ = encode(errorEnvelope(request, errShellExecPanic))
 				})
+				// The slot is held until the reply is sent, not just until the
+				// command ends: until then the output is still in memory.
+				releaseSlot, err := acquireExecSlot(execCtx)
+				if err != nil {
+					_ = encode(errorEnvelope(request, err))
+					return
+				}
+				defer releaseSlot()
 				result, err := s.runExec(execCtx, payload)
 				if err != nil {
 					_ = encode(errorEnvelope(request, err))
@@ -1365,6 +1373,28 @@ func requestDeadlineContextAt(parent context.Context, request proto.Envelope, re
 		return context.WithDeadline(parent, received.Add(deadline.Sub(request.Timestamp)))
 	}
 	return context.WithDeadline(parent, deadline)
+}
+
+// maxConcurrentExecs bounds how many shell.exec commands may run at once across
+// the whole agent. Each one buffers up to 16 MiB of stdout and of stderr, so
+// without a total the channel limit would let a peer pin gigabytes. With it, exec
+// output takes at most about 256 MiB. Further commands wait for a slot; they do
+// not fail.
+const maxConcurrentExecs = 8
+
+// execSlots is a counting semaphore: a token is held from before an exec starts
+// until its reply has been sent.
+var execSlots = make(chan struct{}, maxConcurrentExecs)
+
+// acquireExecSlot waits for a free exec slot and returns the function that gives
+// it back. A request that ends while waiting is not run.
+func acquireExecSlot(ctx context.Context) (release func(), err error) {
+	select {
+	case execSlots <- struct{}{}:
+		return func() { <-execSlots }, nil
+	case <-ctx.Done():
+		return nil, fmt.Errorf("the command was not started: %w", ctx.Err())
+	}
 }
 
 func (s Server) runExec(ctx context.Context, payload proto.ExecPayload) (proto.ExecResult, error) {

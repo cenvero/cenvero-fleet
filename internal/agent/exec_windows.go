@@ -8,6 +8,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os/exec"
 	"strconv"
 	"sync"
@@ -81,8 +82,8 @@ type execJob struct {
 }
 
 // newExecJob puts the started cmd in a new job object. Processes the command
-// starts later join the job too. A process it starts before this returns is
-// outside the job; the taskkill fallback still covers it.
+// starts later join the job too. A process it starts before this returns would
+// stay outside the job, but cmd.exe takes far longer than that to start one.
 func newExecJob(cmd *exec.Cmd) (*execJob, error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
@@ -116,18 +117,26 @@ func (j *execJob) close() {
 // exited. Without a job, taskkill walks the tree from cmd.exe's PID, but only
 // while that PID is still cmd.exe's: WithHandle fails once Wait has released
 // the process, and the handle held during the call keeps the PID from being
-// reused.
+// reused. That walk misses a process whose parent has already exited, so it is
+// recorded in the agent's log.
 func killExecTree(cmd *exec.Cmd, job *execJob) {
 	if job != nil && job.terminate() == nil {
 		return
 	}
 	_ = cmd.Process.WithHandle(func(uintptr) {
-		_ = exec.Command("taskkill", "/PID", strconv.Itoa(cmd.Process.Pid), "/T", "/F").Run() //nolint:gosec
+		err := exec.Command("taskkill", "/PID", strconv.Itoa(cmd.Process.Pid), "/T", "/F").Run() //nolint:gosec
 		_ = cmd.Process.Kill()
+		agentEvents.event("ended a timed-out or cancelled command without a job object (taskkill: %v); processes it left behind may still be running", err)
 	})
 }
 
 func runShellExec(ctx context.Context, payload proto.ExecPayload) (proto.ExecResult, error) {
+	// A request that is already cancelled or past its deadline must not run even
+	// a part of its command.
+	if err := ctx.Err(); err != nil {
+		return proto.ExecResult{}, fmt.Errorf("the command was not started: %w", err)
+	}
+
 	runCtx, cancel := context.WithTimeout(ctx, defaultExecTimeoutWindows)
 	defer cancel()
 

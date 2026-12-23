@@ -8,6 +8,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"sync"
@@ -45,24 +46,11 @@ const execWaitDelay = 2 * time.Second
 // trim them further.
 const maxExecOutputBytes = 16 << 20 // 16 MiB
 
-// maxConcurrentExecs bounds how many shell.exec commands may run at once across
-// the whole agent. Each in-flight exec buffers up to maxExecOutputBytes for
-// stdout AND stderr (≈32 MiB worst case), so without an aggregate cap the
-// 128-channel limit lets a peer pin ≈4 GiB of heap. Capping concurrency to a
-// small number bounds total exec output memory to maxConcurrentExecs * 2 *
-// maxExecOutputBytes (≈256 MiB here). Excess execs queue on execSlots rather
-// than failing — the command still runs, just after a slot frees — so existing
-// behavior (every exec eventually runs and returns its output) is preserved.
-const maxConcurrentExecs = 8
-
-// execSlots is a counting semaphore: a token is acquired before an exec runs and
-// released when it returns, bounding aggregate exec output buffers process-wide.
-var execSlots = make(chan struct{}, maxConcurrentExecs)
-
 // cappedBuffer is an io.Writer that retains at most max bytes. Once full it
 // discards further writes (but keeps counting via truncated) so a runaway
-// command cannot grow the agent's heap without bound. It is written to only from
-// the single goroutine exec.Cmd uses per stream, so it needs no locking.
+// command cannot grow the agent's heap without bound. Output that exactly fills
+// it is complete, not truncated. It is written to only from the single goroutine
+// exec.Cmd uses per stream, so it needs no locking.
 type cappedBuffer struct {
 	max       int
 	buf       []byte
@@ -71,13 +59,9 @@ type cappedBuffer struct {
 
 func (c *cappedBuffer) Write(p []byte) (int, error) {
 	if remaining := c.max - len(c.buf); remaining > 0 {
-		take := len(p)
-		if take > remaining {
-			take = remaining
-		}
-		c.buf = append(c.buf, p[:take]...)
-	}
-	if len(c.buf) >= c.max && len(p) > 0 {
+		c.buf = append(c.buf, p[:min(remaining, len(p))]...)
+		c.truncated = len(p) > remaining
+	} else if len(p) > 0 {
 		c.truncated = true
 	}
 	// Always report the full length written: returning short would make exec.Cmd
@@ -93,23 +77,10 @@ func (c *cappedBuffer) String() string {
 }
 
 func runShellExec(ctx context.Context, payload proto.ExecPayload) (proto.ExecResult, error) {
-	// Acquire a concurrency slot before allocating output buffers so aggregate
-	// exec memory across all channels stays bounded (see execSlots). Prefer a
-	// non-blocking acquire so an immediately-available slot proceeds straight to
-	// the normal run path (preserving existing behavior, including the watchdog
-	// killing a command whose context is already cancelled). Only when all slots
-	// are in use do we wait — and there, bail out on cancellation so a cancelled
-	// request doesn't queue behind a backlog.
-	select {
-	case execSlots <- struct{}{}:
-		defer func() { <-execSlots }()
-	default:
-		select {
-		case execSlots <- struct{}{}:
-			defer func() { <-execSlots }()
-		case <-ctx.Done():
-			return proto.ExecResult{}, ctx.Err()
-		}
+	// A request that is already cancelled or past its deadline must not run even
+	// a part of its command.
+	if err := ctx.Err(); err != nil {
+		return proto.ExecResult{}, fmt.Errorf("the command was not started: %w", err)
 	}
 
 	// Derive a timeout-bounded context so a runaway command is killed. We manage
@@ -167,8 +138,7 @@ func runShellExec(ctx context.Context, payload proto.ExecPayload) (proto.ExecRes
 			// one still running, or exiting right now, does not.
 			shellExited = errors.Is(cmd.Process.Signal(syscall.Signal(0)), os.ErrProcessDone)
 			killed = true
-			// Negative pid => signal the entire process group.
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			killExecGroup(cmd.Process.Pid, shellExited)
 		case <-waitDone:
 		}
 	}()
@@ -200,6 +170,18 @@ func runShellExec(ctx context.Context, payload proto.ExecPayload) (proto.ExecRes
 		ExitCode: exitCode,
 		TimedOut: execKilledByDeadline(runCtx, wasKilled, shellHadExited, exitCode),
 	}, nil
+}
+
+// killExecGroup sends SIGKILL to the process group of a command whose shell had
+// the given PID. Once the shell has been reaped its PID can be given out again,
+// but not while the group still has members: a process with that PID then means
+// the group is gone, and the number may now name somebody else's group.
+func killExecGroup(pid int, reaped bool) {
+	if reaped && !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+		return
+	}
+	// Negative pid => signal the entire process group.
+	_ = syscall.Kill(-pid, syscall.SIGKILL)
 }
 
 // execKilledByDeadline reports whether the command was ended by its deadline
