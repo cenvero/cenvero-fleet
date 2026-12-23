@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -20,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -87,6 +89,26 @@ type ApplyResult struct {
 	// PostQuantumVerified is true when the archive's ML-DSA-87 signature
 	// was verified too (always, once this build embeds an ML-DSA-87 key).
 	PostQuantumVerified bool `json:"post_quantum_signature_verified"`
+	// UnsignedOverride is true when --allow-unsigned accepted a manifest or
+	// archive that an update without it refuses.
+	UnsignedOverride bool `json:"unsigned_override,omitempty"`
+	// DowngradeOverride is true when --allow-downgrade accepted a version
+	// older than the installed one or below the manifest's minimum.
+	DowngradeOverride bool `json:"downgrade_override,omitempty"`
+}
+
+// AuditDetails describes an applied update for the audit log: where the backup
+// is, what was verified and which safety overrides were used.
+func (r ApplyResult) AuditDetails() string {
+	details := fmt.Sprintf("backup=%s from=%s signature=%t post_quantum=%t sha256=%t",
+		r.BackupPath, r.CurrentVersion, r.SignatureVerified, r.PostQuantumVerified, r.SHA256Verified)
+	if r.UnsignedOverride {
+		details += " override=allow-unsigned"
+	}
+	if r.DowngradeOverride {
+		details += " override=allow-downgrade"
+	}
+	return details
 }
 
 type RollbackResult struct {
@@ -113,9 +135,6 @@ func Apply(ctx context.Context, opts ApplyOptions) (ApplyResult, error) {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	if opts.DownloadURL == nil {
-		opts.DownloadURL = downloadURL
-	}
 	trust := opts.trustSet()
 	if strings.TrimSpace(opts.ExecutablePath) == "" {
 		path, err := os.Executable()
@@ -124,6 +143,7 @@ func Apply(ctx context.Context, opts ApplyOptions) (ApplyResult, error) {
 		}
 		opts.ExecutablePath = path
 	}
+	opts.ExecutablePath = linkedExecutable(opts.ExecutablePath)
 	if strings.TrimSpace(opts.ConfigDir) == "" {
 		return ApplyResult{}, fmt.Errorf("config dir is required")
 	}
@@ -157,9 +177,12 @@ func Apply(ctx context.Context, opts ApplyOptions) (ApplyResult, error) {
 		notes = append(notes, recoveryNote(recovered))
 	}
 
-	manifest, manifestNotes, err := fetchApplyManifest(ctx, opts, trust, stateDir)
+	manifest, manifestWarning, manifestNotes, err := fetchApplyManifest(ctx, opts, trust, stateDir)
 	if err != nil {
 		return ApplyResult{}, err
+	}
+	if manifestWarning != "" {
+		notes = append(notes, manifestWarning)
 	}
 	notes = append(notes, manifestNotes...)
 	version, binary, err := manifest.BinaryFor(opts.Channel, opts.AgentBinary)
@@ -179,6 +202,20 @@ func Apply(ctx context.Context, opts ApplyOptions) (ApplyResult, error) {
 		}
 	}
 
+	// The file on disk can be another release than the running process: an
+	// update that still waits for a restart. The downgrade rule then holds for
+	// both, and the file's version is the one a rollback restores.
+	installed, canonicalInstalled := opts.CurrentVersion, canonicalCurrent
+	if record, ok := installedUpdate(stateDir, opts.ExecutablePath); ok {
+		if canonical, err := canonicalSemVersion(record.AppliedVersion); err == nil {
+			installed, canonicalInstalled = record.AppliedVersion, canonical
+		}
+	}
+	newest, canonicalNewest := installed, canonicalInstalled
+	if canonicalCurrent != "" && semver.Compare(canonicalCurrent, canonicalNewest) > 0 {
+		newest, canonicalNewest = opts.CurrentVersion, canonicalCurrent
+	}
+
 	var canonicalMin string
 	if minV := strings.TrimSpace(manifest.Channels[opts.Channel].MinSupported); minV != "" {
 		canonicalMin, err = canonicalSemVersion(minV)
@@ -194,25 +231,35 @@ func Apply(ctx context.Context, opts ApplyOptions) (ApplyResult, error) {
 		ExecutablePath:  opts.ExecutablePath,
 		ReleaseNotesURL: manifest.Channels[opts.Channel].ReleaseNotes,
 		Note:            strings.Join(notes, "; "),
+		// Only an override leaves a warning about the manifest.
+		UnsignedOverride: manifestWarning != "",
 	}
-	if canonicalCurrent != "" && semver.Compare(canonicalVersion, canonicalCurrent) == 0 {
+	if canonicalCurrent != "" && semver.Compare(canonicalVersion, canonicalCurrent) == 0 &&
+		semver.Compare(canonicalVersion, canonicalInstalled) == 0 {
 		return result, nil
 	}
 
 	// Anti-rollback / downgrade protection uses strict SemVer precedence,
 	// including numeric/non-numeric prerelease identifiers. Invalid versions are
 	// rejected above rather than being coerced to zero.
-	if !opts.AllowDowngrade {
-		if canonicalCurrent != "" && semver.Compare(canonicalVersion, canonicalCurrent) < 0 {
-			return ApplyResult{}, fmt.Errorf(
-				"refusing to downgrade from %s to %s (anti-rollback); pass --allow-downgrade to override",
-				opts.CurrentVersion, version)
-		}
-		if canonicalMin != "" && semver.Compare(canonicalVersion, canonicalMin) < 0 {
-			return ApplyResult{}, fmt.Errorf(
-				"target version %s is below the manifest's minimum supported version %s; refusing (pass --allow-downgrade to override)",
-				version, manifest.Channels[opts.Channel].MinSupported)
-		}
+	isDowngrade := canonicalNewest != "" && semver.Compare(canonicalVersion, canonicalNewest) < 0
+	belowMinimum := canonicalMin != "" && semver.Compare(canonicalVersion, canonicalMin) < 0
+	if isDowngrade && !opts.AllowDowngrade {
+		return ApplyResult{}, fmt.Errorf(
+			"refusing to downgrade from %s to %s (anti-rollback); pass --allow-downgrade to override",
+			newest, version)
+	}
+	if belowMinimum && !opts.AllowDowngrade {
+		return ApplyResult{}, fmt.Errorf(
+			"target version %s is below the manifest's minimum supported version %s; refusing (pass --allow-downgrade to override)",
+			version, manifest.Channels[opts.Channel].MinSupported)
+	}
+	if isDowngrade {
+		result.DowngradeOverride = true
+		notes = append(notes, fmt.Sprintf("WARNING: downgraded from %s to %s (--allow-downgrade)", newest, version))
+	} else if belowMinimum {
+		result.DowngradeOverride = true
+		notes = append(notes, fmt.Sprintf("WARNING: %s is below the minimum supported version %s (--allow-downgrade)", version, manifest.Channels[opts.Channel].MinSupported))
 	}
 
 	role := artifactRoleFor(opts.AgentBinary)
@@ -241,10 +288,28 @@ func Apply(ctx context.Context, opts ApplyOptions) (ApplyResult, error) {
 		)
 	}
 	if opts.AllowUnsigned && (!hasSig || !hasHash || !hasSize) {
+		result.UnsignedOverride = true
 		notes = append(notes, "WARNING: insecure development override accepted incomplete release verification metadata (--allow-unsigned)")
 	}
 
-	archive, err := opts.DownloadURL(ctx, binary.URL)
+	// The archive may be as large as the manifest says, a signature only as
+	// large as a signature is.
+	archiveLimit := binary.Size
+	if !hasSize {
+		archiveLimit = maxArtifactBytes
+	}
+	hosts := updateHostsFor(manifestURLOrDefault(opts.ManifestURL), binary.URL, binary.Signature, binary.PQSignature)
+	download := func(ctx context.Context, rawURL string, limit int64) ([]byte, error) {
+		if opts.DownloadURL != nil {
+			return opts.DownloadURL(ctx, rawURL)
+		}
+		return downloadUpdateFile(ctx, rawURL, hosts, limit)
+	}
+	downloadSignature := func(ctx context.Context, rawURL string) ([]byte, error) {
+		return download(ctx, rawURL, maxArtifactSignatureBytes)
+	}
+
+	archive, err := download(ctx, binary.URL, archiveLimit)
 	if err != nil {
 		return ApplyResult{}, err
 	}
@@ -252,7 +317,7 @@ func Apply(ctx context.Context, opts ApplyOptions) (ApplyResult, error) {
 		return ApplyResult{}, fmt.Errorf("download size mismatch for %s: got %d bytes, want %d", binary.URL, len(archive), binary.Size)
 	}
 	if hasSig {
-		signature, err := opts.DownloadURL(ctx, binary.Signature)
+		signature, err := downloadSignature(ctx, binary.Signature)
 		if err != nil {
 			return ApplyResult{}, fmt.Errorf("download signature: %w", err)
 		}
@@ -268,10 +333,11 @@ func Apply(ctx context.Context, opts ApplyOptions) (ApplyResult, error) {
 	// archive's post-quantum signature, bound to the canonical archive name
 	// of this role, version and target.
 	if trust.requiresPQ() {
-		if err := verifyArchivePQ(ctx, opts.DownloadURL, trust, binary, archive, role, canonicalVersion, runtimeUpdateTarget()); err != nil {
+		if err := verifyArchivePQ(ctx, downloadSignature, trust, binary, archive, role, canonicalVersion, runtimeUpdateTarget()); err != nil {
 			if !opts.AllowUnsigned {
 				return ApplyResult{}, err
 			}
+			result.UnsignedOverride = true
 			notes = append(notes, fmt.Sprintf("WARNING: insecure development override accepted a release archive without a valid ML-DSA-87 signature (--allow-unsigned): %v", err))
 		} else {
 			result.PostQuantumVerified = true
@@ -292,9 +358,24 @@ func Apply(ctx context.Context, opts ApplyOptions) (ApplyResult, error) {
 		return ApplyResult{}, err
 	}
 
+	// The verified release is already the file on disk and only waits for a
+	// restart. Installing it again would add a backup and make the release
+	// itself the one a rollback restores.
+	payloadSum := sha256.Sum256(payload)
+	if current, err := fileSHA256(opts.ExecutablePath); err == nil && current == hex.EncodeToString(payloadSum[:]) {
+		if record, ok := installedUpdate(stateDir, opts.ExecutablePath); ok {
+			result.BackupPath = record.BackupPath
+			result.RollbackState = rollbackStatePath(stateDir)
+		}
+		notes = append(notes, fmt.Sprintf("%s was already installed; restart to run it", version))
+		result.Applied = true
+		result.Note = strings.Join(notes, "; ")
+		return result, nil
+	}
+
 	state := rollbackState{
 		ExecutablePath:  opts.ExecutablePath,
-		PreviousVersion: opts.CurrentVersion,
+		PreviousVersion: installed,
 		AppliedVersion:  version,
 		Channel:         opts.Channel,
 		AppliedAt:       opts.Now().UTC(),
@@ -317,27 +398,25 @@ func Apply(ctx context.Context, opts ApplyOptions) (ApplyResult, error) {
 // themselves). Otherwise the manifest is downloaded and its signature and
 // validity window verified; a verified manifest must not be older than the
 // newest one this installation accepted before (the floor in stateDir), and
-// raises that floor.
-func fetchApplyManifest(ctx context.Context, opts ApplyOptions, trust trustSet, stateDir string) (Manifest, []string, error) {
+// raises that floor. warning is set when --allow-unsigned accepted a manifest
+// that failed verification.
+func fetchApplyManifest(ctx context.Context, opts ApplyOptions, trust trustSet, stateDir string) (_ Manifest, warning string, notes []string, _ error) {
 	if opts.FetchManifest != nil {
 		manifest, err := opts.FetchManifest(ctx, opts.ManifestURL)
-		return manifest, nil, err
+		return manifest, "", nil, err
 	}
 	check := manifestCheck{trust: trust, now: opts.Now, allowUnverified: opts.AllowUnsigned}
 	var fetched manifestResult
 	var err error
 	if opts.manifestBody != nil {
-		manifestURL := opts.ManifestURL
-		if manifestURL == "" {
-			manifestURL = DefaultManifestURL
-		}
+		manifestURL := manifestURLOrDefault(opts.ManifestURL)
 		parsed, parseErr := url.Parse(manifestURL)
 		if parseErr != nil {
-			return Manifest{}, nil, fmt.Errorf("parse manifest URL: %w", parseErr)
+			return Manifest{}, "", nil, fmt.Errorf("parse manifest URL: %w", parseErr)
 		}
 		body, bodyErr := opts.manifestBody(ctx, manifestURL)
 		if bodyErr != nil {
-			return Manifest{}, nil, fmt.Errorf("fetch release manifest: %w", bodyErr)
+			return Manifest{}, "", nil, fmt.Errorf("fetch release manifest: %w", bodyErr)
 		}
 		check.fetchSignature = opts.DownloadURL
 		fetched, err = verifyFetchedManifest(ctx, parsed, body, check)
@@ -345,21 +424,60 @@ func fetchApplyManifest(ctx context.Context, opts ApplyOptions, trust trustSet, 
 		fetched, err = fetchManifest(ctx, opts.ManifestURL, defaultHTTPGetRetryPolicy(), check)
 	}
 	if err != nil {
-		return Manifest{}, nil, err
-	}
-	var notes []string
-	if fetched.warning != "" {
-		notes = append(notes, fetched.warning)
+		return Manifest{}, "", nil, err
 	}
 	if fetched.verified {
 		if err := checkManifestFloor(stateDir, fetched.manifest); err != nil {
-			return Manifest{}, nil, err
+			return Manifest{}, "", nil, err
 		}
 		if err := recordManifestFloor(stateDir, fetched.manifest); err != nil {
 			notes = append(notes, fmt.Sprintf("warning: could not record the accepted release manifest (sequence %d): %v", fetched.manifest.Sequence, err))
 		}
 	}
-	return fetched.manifest, notes, nil
+	return fetched.manifest, fetched.warning, notes, nil
+}
+
+// installedUpdate returns the record of the last apply when the file at
+// executablePath is still the binary that apply installed. A record that is
+// missing, not trusted or about another file is ignored.
+func installedUpdate(stateDir, executablePath string) (rollbackStateRecord, bool) {
+	if checkTrustedUpdateDirs(stateDir) != nil {
+		return rollbackStateRecord{}, false
+	}
+	data, err := readTrustedFile(rollbackStatePath(stateDir))
+	if err != nil {
+		return rollbackStateRecord{}, false
+	}
+	var record rollbackStateRecord
+	if json.Unmarshal(data, &record) != nil || record.AppliedSHA256 == "" || !sameExecutablePath(record.ExecutablePath, executablePath) {
+		return rollbackStateRecord{}, false
+	}
+	current, err := fileSHA256(executablePath)
+	if err != nil || current != record.AppliedSHA256 {
+		return rollbackStateRecord{}, false
+	}
+	return record, true
+}
+
+// linkedExecutable returns the file path names when path is itself a symlink
+// (macOS reports the link a program was started through), so an update
+// replaces the program and not the link. Any other path is returned as it is.
+func linkedExecutable(path string) string {
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		return path
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return path
+}
+
+func manifestURLOrDefault(manifestURL string) string {
+	if manifestURL == "" {
+		return DefaultManifestURL
+	}
+	return manifestURL
 }
 
 // verifyArchivePQ downloads and verifies the ML-DSA-87 signature of archive.
@@ -368,7 +486,7 @@ func verifyArchivePQ(ctx context.Context, download func(context.Context, string)
 	if signatureURL == "" {
 		parsed, err := url.Parse(strings.TrimSpace(binary.URL))
 		if err != nil {
-			return fmt.Errorf("parse archive URL: %w", err)
+			return fmt.Errorf("parse archive URL: %w", redactHTTPErrorURL(err))
 		}
 		signatureURL = siblingURL(parsed, PQSignatureSuffix)
 	}
@@ -490,6 +608,7 @@ func rollbackAt(configDir, executablePath string, locator updateStateLocator, op
 		return RollbackResult{}, err
 	}
 	if executablePath != "" {
+		executablePath = linkedExecutable(executablePath)
 		cleanupReplacedExecutables(executablePath)
 	}
 	result, err := rollbackUpdate(stateDir, executablePath, ops)
@@ -523,43 +642,44 @@ func readRollbackState(path string) (rollbackState, error) {
 	return state, nil
 }
 
-// maxArtifactBytes bounds how much of a downloaded artifact (binary archive or
-// signature) we will buffer in memory. The body is wrapped in an io.LimitReader
-// BEFORE the signature is verified, so a malicious or misconfigured server
-// cannot stream an unbounded body and OOM the host ahead of verification. 1 GiB
-// is generous for any release archive while remaining safely bounded.
-//
-// It is a var (not a const) only so tests can lower it to trip the limit without
-// streaming a real gigabyte through loopback (which times out under -race).
-var maxArtifactBytes int64 = 1 << 30 // 1 GiB
+// maxArtifactBytes bounds an artifact the manifest gives no size for (only
+// --allow-unsigned accepts one) and the size a manifest may give. Downloads
+// are bounded BEFORE the signature is verified, so a malicious or misconfigured
+// server cannot stream an unbounded body and OOM the host. 1 GiB is generous
+// for any release archive while remaining safely bounded.
+const maxArtifactBytes int64 = 1 << 30 // 1 GiB
 
-func downloadURL(ctx context.Context, rawURL string) ([]byte, error) {
-	return downloadURLForHosts(ctx, rawURL, nil)
+// maxArtifactSignatureBytes bounds a release archive's minisign or ML-DSA-87
+// signature file; both are a few KiB.
+const maxArtifactSignatureBytes int64 = 64 << 10
+
+const (
+	minArtifactTimeout = 2 * time.Minute
+	maxArtifactTimeout = 30 * time.Minute
+	// minArtifactRate is the slowest download, in bytes per second, that
+	// still fits the request timeout.
+	minArtifactRate = 32 << 10
+)
+
+// artifactTimeout is the timeout of one download attempt of at most size
+// bytes: long enough for a slow link, but always bounded.
+func artifactTimeout(size int64) time.Duration {
+	timeout := minArtifactTimeout + time.Duration(size/minArtifactRate)*time.Second
+	return min(timeout, maxArtifactTimeout)
 }
 
-// DownloadApprovedURL downloads a release payload only when the initial URL and
-// every redirect use one of approvedHosts. All hops also use the resolved-address
-// SSRF policy and DNS-pinned transport.
-func DownloadApprovedURL(ctx context.Context, rawURL string, approvedHosts ...string) ([]byte, error) {
-	approved := make(map[string]bool, len(approvedHosts))
-	for _, host := range approvedHosts {
-		host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
-		if host != "" {
-			approved[host] = true
-		}
-	}
-	if len(approved) == 0 {
-		return nil, fmt.Errorf("at least one approved download host is required")
-	}
-	return downloadURLForHosts(ctx, rawURL, approved)
-}
-
-func downloadURLForHosts(ctx context.Context, rawURL string, approvedHosts map[string]bool) ([]byte, error) {
+// downloadUpdateFile downloads at most limit bytes from rawURL. The URL and
+// every redirect must name one of hosts, and every hop goes through the
+// resolved-address SSRF policy and the DNS-pinned transport.
+func downloadUpdateFile(ctx context.Context, rawURL string, hosts updateHosts, limit int64) ([]byte, error) {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
-		return nil, fmt.Errorf("parse download url: %w", err)
+		return nil, fmt.Errorf("parse download url: %w", redactHTTPErrorURL(err))
 	}
-	if len(approvedHosts) > 0 && !approvedHosts[strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))] {
+	if err := validateDownloadScheme(parsed.String()); err != nil {
+		return nil, err
+	}
+	if !hosts.allows(parsed.Hostname()) {
 		return nil, fmt.Errorf("refusing unapproved download host %q", parsed.Hostname())
 	}
 	if err := validateUpdateDestination(ctx, net.DefaultResolver, parsed); err != nil {
@@ -568,11 +688,17 @@ func downloadURLForHosts(ctx context.Context, rawURL string, approvedHosts map[s
 	return getHTTPBodyWithRetry(
 		ctx,
 		parsed.String(),
-		func() *http.Client { return newUpdateHTTPClientForHosts(2*time.Minute, approvedHosts) },
-		maxArtifactBytes,
+		func() *http.Client { return newUpdateHTTPClient(artifactTimeout(limit), hosts) },
+		limit,
 		"artifact",
 		defaultHTTPGetRetryPolicy(),
 	)
+}
+
+var errBodyTooLarge = errors.New("exceeds maximum size")
+
+func bodyTooLargeError(label string, limit int64) error {
+	return fmt.Errorf("%s %w of %d bytes", label, errBodyTooLarge, limit)
 }
 
 func readBoundedHTTPBody(body io.Reader, limit int64, label string) ([]byte, error) {
@@ -581,7 +707,7 @@ func readBoundedHTTPBody(body io.Reader, limit int64, label string) ([]byte, err
 		return nil, fmt.Errorf("read %s body: %w", label, err)
 	}
 	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("%s exceeds maximum size of %d bytes", label, limit)
+		return nil, bodyTooLargeError(label, limit)
 	}
 	return data, nil
 }
@@ -591,16 +717,16 @@ func readBoundedHTTPBody(body io.Reader, limit int64, label string) ([]byte, err
 func validateDownloadScheme(rawURL string) error {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
-		return fmt.Errorf("parse download url: %w", err)
+		return fmt.Errorf("parse download url: %w", redactHTTPErrorURL(err))
 	}
 	if !parsed.IsAbs() || parsed.Hostname() == "" {
-		return fmt.Errorf("refusing download URL without an absolute scheme and host: %s", rawURL)
+		return fmt.Errorf("refusing download URL without an absolute scheme and host: %s", updateURLForError(parsed))
 	}
 	if parsed.User != nil {
-		return fmt.Errorf("refusing download URL containing credentials: %s", parsed.Redacted())
+		return fmt.Errorf("refusing download URL containing credentials: %s", updateURLForError(parsed))
 	}
 	if !strings.EqualFold(parsed.Scheme, "https") {
-		return fmt.Errorf("refusing download URL with disallowed scheme %q (only https:// is allowed): %s", parsed.Scheme, rawURL)
+		return fmt.Errorf("refusing download URL with disallowed scheme %q (only https:// is allowed): %s", parsed.Scheme, updateURLForError(parsed))
 	}
 	return nil
 }
@@ -837,18 +963,51 @@ func canonicalRoleBinary(role artifactRole) string {
 	return name
 }
 
+// canonicalUpdateTarget names a release target. "armv7l", the name uname uses,
+// is armv7; a bare "arm" names no release, since it does not say which ARM
+// version the CPU has.
 func canonicalUpdateTarget(goos, goarch string) string {
 	goos = strings.ToLower(strings.TrimSpace(goos))
 	goarch = strings.ToLower(strings.TrimSpace(goarch))
-	switch goarch {
-	case "arm", "armv7", "armv7l":
+	if goarch == "armv7l" {
 		goarch = "armv7"
 	}
 	return goos + "-" + goarch
 }
 
+// runtimeUpdateTarget is the release target of this build.
 func runtimeUpdateTarget() string {
-	return canonicalUpdateTarget(runtime.GOOS, runtime.GOARCH)
+	return buildUpdateTarget(runtime.GOOS, runtime.GOARCH, buildGOARM())
+}
+
+// buildUpdateTarget names the release target of a build. The Go runtime of an
+// armv7 release does not start on the older CPUs a GOARM=5 or 6 build is made
+// for, so such a build is a target of its own (armv5, armv6), which updates
+// only when the manifest has a release for it. An unknown GOARM is 7, the
+// only one released.
+func buildUpdateTarget(goos, goarch, goarm string) string {
+	if goarch == "arm" {
+		version, _, _ := strings.Cut(goarm, ",") // "6,softfloat"
+		if version == "" {
+			version = "7"
+		}
+		goarch = "armv" + version
+	}
+	return canonicalUpdateTarget(goos, goarch)
+}
+
+// buildGOARM returns the GOARM this binary was built with, "" when unknown.
+func buildGOARM() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return ""
+	}
+	for _, setting := range info.Settings {
+		if setting.Key == "GOARM" {
+			return setting.Value
+		}
+	}
+	return ""
 }
 
 // assertSignedComment requires exact equality with the one authenticated release

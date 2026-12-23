@@ -21,30 +21,84 @@ type updateIPResolver interface {
 	LookupIPAddr(context.Context, string) ([]net.IPAddr, error)
 }
 
-func newUpdateHTTPClient(timeout time.Duration) *http.Client {
-	return newUpdateHTTPClientForHosts(timeout, nil)
+// maxUpdateDialBudget caps the request timeout the per-address connect timeout
+// is derived from: a large archive gets a long request timeout, not a long
+// wait for an address that does not answer.
+const maxUpdateDialBudget = 2 * time.Minute
+
+// updateHosts is the set of hosts one update request may contact, first hop
+// and redirects alike. An empty set allows none.
+type updateHosts map[string]bool
+
+func normalizeUpdateHost(host string) string {
+	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 }
 
-func newUpdateHTTPClientForHosts(timeout time.Duration, approvedHosts map[string]bool) *http.Client {
+// updateHostsFor returns the hosts named by rawURLs; unparsable or empty URLs
+// add nothing.
+func updateHostsFor(rawURLs ...string) updateHosts {
+	hosts := updateHosts{}
+	for _, rawURL := range rawURLs {
+		parsed, err := url.Parse(strings.TrimSpace(rawURL))
+		if err != nil {
+			continue
+		}
+		if host := normalizeUpdateHost(parsed.Hostname()); host != "" {
+			hosts[host] = true
+		}
+	}
+	return hosts
+}
+
+// allows reports whether host may be contacted. GitHub serves release assets
+// from its githubusercontent.com hosts, whose names it changes from time to
+// time, so allowing github.com allows those too.
+func (h updateHosts) allows(host string) bool {
+	host = normalizeUpdateHost(host)
+	if h[host] {
+		return true
+	}
+	return h["github.com"] && strings.HasSuffix(host, ".githubusercontent.com")
+}
+
+// newUpdateHTTPClient returns a client that only follows redirects to hosts.
+// The caller checks the first hop.
+func newUpdateHTTPClient(timeout time.Duration, hosts updateHosts) *http.Client {
 	resolver := updateIPResolver(net.DefaultResolver)
+	dialBudget := min(timeout, maxUpdateDialBudget)
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	// A proxy would resolve and contact the destination outside the pinned dialer.
 	// Updates fail closed instead of delegating SSRF policy to proxy configuration.
 	transport.Proxy = nil
-	transport.DialContext = updateDialContext(resolver, (&net.Dialer{}).DialContext, perAttemptDialTimeout(timeout))
+	transport.DialContext = updateDialContext(resolver, (&net.Dialer{}).DialContext, perAttemptDialTimeout(dialBudget))
+	transport.ResponseHeaderTimeout = dialBudget
 	return &http.Client{
-		Timeout: timeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if err := checkUpdateRedirectWithResolver(req.Context(), resolver, req, via); err != nil {
-				return err
-			}
-			if len(approvedHosts) > 0 && !approvedHosts[strings.ToLower(strings.TrimSuffix(req.URL.Hostname(), "."))] {
-				return fmt.Errorf("refusing update redirect to unapproved host %q", req.URL.Hostname())
-			}
-			return nil
-		},
-		Transport: transport,
+		Timeout:       timeout,
+		CheckRedirect: updateRedirectPolicy(resolver, hosts),
+		Transport:     transport,
 	}
+}
+
+// updateRedirectPolicy is the CheckRedirect of an update request that may only
+// contact hosts. The host is checked first, so a refused one is not looked up.
+func updateRedirectPolicy(resolver updateIPResolver, hosts updateHosts) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if !hosts.allows(req.URL.Hostname()) {
+			return fmt.Errorf("refusing update redirect to unapproved host %q", req.URL.Hostname())
+		}
+		return checkUpdateRedirectWithResolver(req.Context(), resolver, req, via)
+	}
+}
+
+// updateURLForError returns u for an error message: without its password, and
+// without its query and fragment, which may carry a signed download token.
+func updateURLForError(u *url.URL) string {
+	shown := *u
+	shown.RawQuery = ""
+	shown.ForceQuery = false
+	shown.Fragment = ""
+	shown.RawFragment = ""
+	return shown.Redacted()
 }
 
 func checkUpdateRedirect(req *http.Request, via []*http.Request) error {
@@ -56,12 +110,12 @@ func checkUpdateRedirectWithResolver(ctx context.Context, resolver updateIPResol
 		return fmt.Errorf("refusing update redirect: maximum of %d redirects exceeded", maxUpdateRedirects)
 	}
 	if err := validateUpdateDestination(ctx, resolver, req.URL); err != nil {
-		return fmt.Errorf("refusing update redirect to %s: %w", req.URL.Redacted(), err)
+		return fmt.Errorf("refusing update redirect to %s: %w", updateURLForError(req.URL), err)
 	}
 	if len(via) > 0 {
 		previous := via[len(via)-1].URL
 		if !strings.EqualFold(previous.Scheme, req.URL.Scheme) {
-			return fmt.Errorf("refusing update redirect scheme change from %s to %s", previous.Redacted(), req.URL.Redacted())
+			return fmt.Errorf("refusing update redirect scheme change from %s to %s", updateURLForError(previous), updateURLForError(req.URL))
 		}
 	}
 	return nil
@@ -265,6 +319,13 @@ func isForbiddenUpdateIP(ip net.IP) bool {
 		return true
 	}
 	addr = addr.Unmap()
+	// A NAT64 address reaches the IPv4 address in its last four bytes. On an
+	// IPv6-only network every IPv4-only release host resolves to one, so the
+	// embedded address decides.
+	if nat64WellKnownPrefix.Contains(addr) {
+		embedded := addr.As16()
+		return isForbiddenUpdateIP(net.IPv4(embedded[12], embedded[13], embedded[14], embedded[15]))
+	}
 	// Cloud metadata and shared/address-transition ranges are never legitimate
 	// release endpoints, even on platforms where net.IP does not call them private.
 	for _, prefix := range forbiddenUpdatePrefixes {
@@ -275,10 +336,14 @@ func isForbiddenUpdateIP(ip net.IP) bool {
 	return false
 }
 
+// nat64WellKnownPrefix is the NAT64 prefix of RFC 6052.
+var nat64WellKnownPrefix = netip.MustParsePrefix("64:ff9b::/96")
+
 var forbiddenUpdatePrefixes = []netip.Prefix{
 	netip.MustParsePrefix("100.64.0.0/10"),
 	netip.MustParsePrefix("192.0.0.0/24"),
 	netip.MustParsePrefix("198.18.0.0/15"),
 	netip.MustParsePrefix("100.100.100.200/32"),
 	netip.MustParsePrefix("fd00:ec2::254/128"),
+	netip.MustParsePrefix("64:ff9b:1::/48"), // NAT64 inside one network (RFC 8215)
 }

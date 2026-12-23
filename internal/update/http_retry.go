@@ -40,9 +40,11 @@ func defaultHTTPGetRetryPolicy() httpGetRetryPolicy {
 
 // getHTTPBodyWithRetry performs a bounded sequence of idempotent GETs. The
 // client factory is invoked for each attempt so every retry gets a fresh request
-// deadline and re-runs the DNS-pinned redirect policy. Only transient transport
-// failures and 408/429/5xx responses are retried; URL/policy failures and other
-// permanent 4xx responses fail immediately.
+// deadline and re-runs the DNS-pinned redirect policy. Transient transport
+// failures (including a failed DNS lookup, also of a redirect's host, and a
+// connection the server dropped) and the statuses of isRetryableHTTPStatus are
+// retried. A refused URL, address or redirect, a body beyond bodyLimit and
+// every other status fail immediately.
 func getHTTPBodyWithRetry(
 	ctx context.Context,
 	rawURL string,
@@ -82,7 +84,11 @@ func getHTTPBodyWithRetry(
 			retry = ctx.Err() == nil && isRetryableHTTPTransportError(err)
 		} else {
 			retryAfter = resp.Header.Get("Retry-After")
-			if resp.StatusCode == http.StatusOK {
+			if resp.StatusCode == http.StatusOK && resp.ContentLength > bodyLimit {
+				// Refused from the announced length, before reading any of it.
+				_ = resp.Body.Close()
+				lastErr = bodyTooLargeError(label, bodyLimit)
+			} else if resp.StatusCode == http.StatusOK {
 				data, readErr := readBoundedHTTPBody(resp.Body, bodyLimit, label)
 				closeErr := resp.Body.Close()
 				if readErr == nil && closeErr == nil {
@@ -95,11 +101,13 @@ func getHTTPBodyWithRetry(
 				}
 				// A short/truncated response can be retried safely. A body that
 				// crossed the explicit size bound is permanent and remains fail-closed.
-				retry = !strings.Contains(lastErr.Error(), "exceeds maximum size")
+				retry = !errors.Is(lastErr, errBodyTooLarge)
 			} else {
 				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
 				_ = resp.Body.Close()
-				lastErr = fmt.Errorf("unexpected %s status %s", label, resp.Status)
+				// The code only: over HTTP/1.x the reason phrase is any bytes the
+				// server chose, and this error reaches the operator's terminal.
+				lastErr = fmt.Errorf("unexpected %s status %s", label, httpStatusText(resp.StatusCode))
 				retry = isRetryableHTTPStatus(resp.StatusCode)
 			}
 		}
@@ -131,7 +139,25 @@ func isRetryableHTTPTransportError(err error) bool {
 		err = urlErr.Err
 	}
 	var netErr net.Error
-	return errors.As(err, &netErr)
+	if errors.As(err, &netErr) {
+		return true
+	}
+	// Each attempt uses a new connection, so net/http does not retry a request
+	// whose connection the server closed before answering.
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	// net/http's HTTP/2 errors are unexported types known only by their text.
+	text := err.Error()
+	return strings.HasPrefix(text, "stream error: stream ID ") ||
+		strings.HasPrefix(text, "http2: server sent GOAWAY and closed the connection")
+}
+
+func httpStatusText(code int) string {
+	if text := http.StatusText(code); text != "" {
+		return strconv.Itoa(code) + " " + text
+	}
+	return strconv.Itoa(code)
 }
 
 func redactHTTPErrorURL(err error) error {
@@ -142,21 +168,24 @@ func redactHTTPErrorURL(err error) error {
 	redacted := *urlErr
 	redacted.Err = redactHTTPErrorURL(urlErr.Err)
 	if parsed, parseErr := url.Parse(redacted.URL); parseErr == nil {
-		parsed.RawQuery = ""
-		parsed.Fragment = ""
-		redacted.URL = parsed.Redacted()
+		redacted.URL = updateURLForError(parsed)
+	} else if i := strings.IndexAny(redacted.URL, "?#"); i >= 0 {
+		redacted.URL = redacted.URL[:i]
 	}
 	return &redacted
 }
 
+// isRetryableHTTPStatus reports a status that a later attempt may not get:
+// request timeout, too many requests, and server errors except the two that
+// say the request itself will never work.
 func isRetryableHTTPStatus(status int) bool {
 	switch status {
-	case http.StatusRequestTimeout, http.StatusTooManyRequests,
-		http.StatusInternalServerError, http.StatusBadGateway,
-		http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+	case http.StatusRequestTimeout, http.StatusTooManyRequests:
 		return true
-	default:
+	case http.StatusNotImplemented, http.StatusHTTPVersionNotSupported:
 		return false
+	default:
+		return status >= 500 && status <= 599
 	}
 }
 

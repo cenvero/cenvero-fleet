@@ -471,18 +471,19 @@ func TestDownloadURLRejectsFileScheme(t *testing.T) {
 		t.Fatalf("WriteFile(secret) error = %v", err)
 	}
 
-	for _, rawURL := range []string{
-		"file://" + secret,
-		"file:///etc/passwd",
-		"ftp://example.invalid/fleet.tar.gz",
-		"gopher://example.invalid/x",
-		"http://example.invalid/fleet.tar.gz",
+	for rawURL, want := range map[string]string{
+		"file://" + secret:                    "without an absolute scheme and host",
+		"file:///etc/passwd":                  "without an absolute scheme and host",
+		"ftp://example.invalid/fleet.tar.gz":  "only https:// is allowed",
+		"gopher://example.invalid/x":          "only https:// is allowed",
+		"http://example.invalid/fleet.tar.gz": "only https:// is allowed",
 	} {
-		rawURL := rawURL
 		t.Run(rawURL, func(t *testing.T) {
 			t.Parallel()
-			if _, err := downloadURL(context.Background(), rawURL); err == nil {
-				t.Fatalf("expected download of %q to be rejected", rawURL)
+			// The scheme's own error, not a failed lookup of example.invalid.
+			_, err := downloadUpdateFile(context.Background(), rawURL, updateHosts{"example.invalid": true}, 1024)
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("download of %q: error = %v, want %q", rawURL, err, want)
 			}
 		})
 	}
@@ -632,7 +633,7 @@ func TestAssertSignedComment(t *testing.T) {
 			}
 		})
 	}
-	if got := canonicalUpdateTarget("linux", "arm"); got != "linux-armv7" {
+	if got := canonicalUpdateTarget("linux", "armv7l"); got != "linux-armv7" {
 		t.Fatalf("canonical target = %q, want linux-armv7", got)
 	}
 }

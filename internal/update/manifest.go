@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"runtime"
 	"time"
 
 	"aead.dev/minisign"
@@ -32,6 +31,18 @@ const (
 	PolicyNotifyOnly Policy = "notify-only"
 	PolicyDisabled   Policy = "disabled"
 )
+
+// Validate refuses anything but the three policies above, spelled exactly:
+// every consumer compares for equality, so a misspelled "disabled" would
+// otherwise keep checking for updates.
+func (p Policy) Validate() error {
+	switch p {
+	case PolicyAutoUpdate, PolicyNotifyOnly, PolicyDisabled:
+		return nil
+	default:
+		return fmt.Errorf("unknown update policy %q (use %s, %s or %s)", string(p), PolicyAutoUpdate, PolicyNotifyOnly, PolicyDisabled)
+	}
+}
 
 type ChannelInfo struct {
 	Version      string `json:"version"`
@@ -137,13 +148,15 @@ func fetchManifest(ctx context.Context, manifestURL string, policy httpGetRetryP
 	}
 	parsed, err := url.Parse(manifestURL)
 	if err != nil {
-		return manifestResult{}, fmt.Errorf("parse manifest URL: %w", err)
+		return manifestResult{}, fmt.Errorf("parse manifest URL: %w", redactHTTPErrorURL(err))
 	}
 	if err := validateUpdateDestination(ctx, net.DefaultResolver, parsed); err != nil {
 		return manifestResult{}, err
 	}
+	// The manifest and its signatures come from the configured host only.
+	hosts := updateHostsFor(manifestURL)
 	get := func(ctx context.Context, rawURL string, limit int64, label string) ([]byte, error) {
-		return getHTTPBodyWithRetry(ctx, rawURL, func() *http.Client { return newUpdateHTTPClient(30 * time.Second) }, limit, label, policy)
+		return getHTTPBodyWithRetry(ctx, rawURL, func() *http.Client { return newUpdateHTTPClient(30*time.Second, hosts) }, limit, label, policy)
 	}
 
 	body, err := get(ctx, parsed.String(), maxManifestBytes, "manifest")
@@ -269,16 +282,21 @@ func siblingURL(base *url.URL, suffix string) string {
 }
 
 func (m Manifest) BinaryFor(channel string, agent bool) (string, BinaryInfo, error) {
-	return m.BinaryForTarget(channel, agent, runtime.GOOS, runtime.GOARCH)
+	return m.binaryForUpdateTarget(channel, agent, runtimeUpdateTarget())
 }
 
+// BinaryForTarget selects the release for goos and goarch. 32-bit ARM must be
+// given as "armv7": a bare "arm" does not say which ARM version the CPU has.
 func (m Manifest) BinaryForTarget(channel string, agent bool, goos, goarch string) (string, BinaryInfo, error) {
+	return m.binaryForUpdateTarget(channel, agent, canonicalUpdateTarget(goos, goarch))
+}
+
+func (m Manifest) binaryForUpdateTarget(channel string, agent bool, target string) (string, BinaryInfo, error) {
 	ch, ok := m.Channels[channel]
 	if !ok {
 		return "", BinaryInfo{}, fmt.Errorf("channel %q not found", channel)
 	}
 
-	target := canonicalUpdateTarget(goos, goarch)
 	binaries := m.Binaries
 	if agent {
 		binaries = m.AgentBinaries
