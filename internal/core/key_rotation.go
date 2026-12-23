@@ -655,18 +655,27 @@ func (a *App) runRotation(ctx context.Context, j *keyRotationJournal) (KeyRotati
 
 // stageRotation adds the new key to every target and has every direct
 // target prove it accepts it. A server is recorded as staged before it is
-// asked, so one whose answer was lost is still cleaned up.
+// asked, so one whose answer was lost is still cleaned up. One the request
+// never reached is taken off again: it has nothing to clean up, and a rollback
+// that waited for it would also hold up a rotation that leaves it out.
 func (a *App) stageRotation(ctx context.Context, j *keyRotationJournal) error {
 	direct, reverse, err := a.rotationServers(j)
 	if err != nil {
 		return err
 	}
+	notSent := func(server string, before []string, err error) {
+		if transport.RequestNotSent(err) && !slices.Contains(before, server) {
+			j.Staged = removeName(j.Staged, server)
+		}
+	}
 	for _, server := range direct {
+		before := slices.Clone(j.Staged)
 		j.Staged = appendName(j.Staged, server.Name)
 		if err := j.save(a.ConfigDir); err != nil {
 			return err
 		}
 		if err := a.updateAuthorizedKeysContext(ctx, server, a.serverPrivateKeyPath(server), []string{j.NewKey}, nil); err != nil {
+			notSent(server.Name, before, err)
 			return fmt.Errorf("%s: add the new controller key: %w", server.Name, err)
 		}
 		if err := a.rotationCheckpoint("staged:" + server.Name); err != nil {
@@ -674,11 +683,13 @@ func (a *App) stageRotation(ctx context.Context, j *keyRotationJournal) error {
 		}
 	}
 	for _, server := range reverse {
+		before := slices.Clone(j.Staged)
 		j.Staged = appendName(j.Staged, server.Name)
 		if err := j.save(a.ConfigDir); err != nil {
 			return err
 		}
 		if err := a.updateControllerHostKeys(ctx, server, []string{j.NewHostKey}, nil); err != nil {
+			notSent(server.Name, before, err)
 			return fmt.Errorf("%s: add the new controller host key: %w", server.Name, err)
 		}
 		if err := a.rotationCheckpoint("staged:" + server.Name); err != nil {

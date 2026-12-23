@@ -2736,7 +2736,9 @@ func (a *App) openDirectSessionWithKeyContext(ctx context.Context, server Server
 }
 
 func (a *App) openDirectSessionWithKeysContext(ctx context.Context, server ServerRecord, privateKeyPath string, fallbackKeyPaths []string, acceptNewHostKey bool) (*transport.Session, proto.HelloPayload, error) {
-	return a.openDirectSessionDial(ctx, server, privateKeyPath, fallbackKeyPaths, directDialOptions{acceptNewHostKey: acceptNewHostKey})
+	session, hello, err := a.openDirectSessionDial(ctx, server, privateKeyPath, fallbackKeyPaths, directDialOptions{acceptNewHostKey: acceptNewHostKey})
+	// Without a session, what the caller wanted to ask was not asked.
+	return session, hello, transport.NotSent(err)
 }
 
 // directDialOptions controls how a direct dial treats the server's host key.

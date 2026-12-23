@@ -104,6 +104,9 @@ func TestRotateKeysSkipsAnUnreachableServerAndCatchesItUp(t *testing.T) {
 	if f.currentKey(t) != f.oldKey {
 		t.Fatal("the refused rotation changed the key")
 	}
+	if KeyRotationInterrupted(f.configDir) {
+		t.Fatal("the rollback waits for a server that was never reached")
+	}
 	f.assertAgentTrustsOnly(t, f.oldKey)
 
 	result, err := f.app.RotateKeysWithOptions(context.Background(), KeyRotationOptions{SkipUnreachable: true})

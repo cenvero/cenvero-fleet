@@ -188,7 +188,7 @@ func TestStampLastSeenVersionKeepsTheRestOfTheFile(t *testing.T) {
 			if cfg.LastSeenVersion != "v9.9.9" {
 				t.Fatalf("LastSeenVersion = %q, want v9.9.9", cfg.LastSeenVersion)
 			}
-			want := strings.Replace(text, "v1.0.0", "v9.9.9", 1)
+			want := strings.NewReplacer(`"v1.0.0"`, `"v9.9.9"`, `'v1.0.0'`, `"v9.9.9"`).Replace(text)
 			have := string(got)
 			if name == "missing" {
 				have = strings.Replace(have, "last_seen_version = \"v9.9.9\"\n", "", 1)
