@@ -23,7 +23,7 @@ import (
 // Patterns are stored locally in the controller config dir in a SEPARATE file
 // (cmd-policy.json) so they never collide with the output-redaction policy
 // (policy.json). A pattern with no glob metacharacters ('*'/'?') matches as a
-// substring; a pattern with '*'/'?' matches the whole command as a glob.
+// substring; one with '*'/'?' is a glob that may match anywhere in the command.
 //
 // Wiring MatchDeny (block) and MatchConfirm (require --confirm) into the exec
 // path is the main loop's job; this command only manages the stored policy.
@@ -37,10 +37,11 @@ func newCmdPolicyCommand(configDir *string) *cobra.Command {
 			"stored locally in the controller config dir (cmd-policy.json), separate from\n" +
 			"the output-redaction policy.\n\n" +
 			"A pattern with no glob characters matches anywhere in the command (substring);\n" +
-			"a pattern containing '*' or '?' matches the whole command as a glob.\n\n" +
+			"one containing '*' or '?' is a glob that may match anywhere in it too. The\n" +
+			"policy guards against mistakes; it cannot stop a command written to avoid it.\n\n" +
 			"Examples:\n" +
 			"  fleet cmd-policy set deny 'rm -rf /,mkfs'        # two deny substrings\n" +
-			"  fleet cmd-policy set deny 'dd of=/dev/sd*'       # glob deny\n" +
+			"  fleet cmd-policy set deny 'of=/dev/sd*'          # glob deny (dd onto a disk)\n" +
 			"  fleet cmd-policy set confirm 'reboot,shutdown'   # require --confirm\n" +
 			"  fleet cmd-policy set deny ''                     # clear deny patterns\n" +
 			"  fleet cmd-policy show",

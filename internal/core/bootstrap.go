@@ -4,6 +4,7 @@
 package core
 
 import (
+	"cmp"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -151,7 +152,7 @@ func (a *App) BootstrapServer(name string, opts BootstrapOptions) (BootstrapResu
 	if server.Mode == transport.ModeReverse && !enrollSecretUsable(server.EnrollSecret, time.Now()) {
 		err := a.UpdateServer(name, func(current *ServerRecord) error {
 			if !enrollSecretUsable(current.EnrollSecret, time.Now()) {
-				secret, err := GenerateEnrollSecret()
+				secret, err := GenerateEnrollSecretTTL(cmp.Or(opts.EnrollTTL, DefaultEnrollSecretTTL))
 				if err != nil {
 					return err
 				}

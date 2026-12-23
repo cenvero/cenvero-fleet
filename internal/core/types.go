@@ -311,7 +311,10 @@ type BootstrapOptions struct {
 	AcceptNewHostKey  bool
 	UseSudo           bool
 	PrintScript       bool
-	entropy           io.Reader
+	// EnrollTTL is the lifetime of the enrollment token when the bootstrap of a
+	// reverse-mode server has to mint one. 0 means DefaultEnrollSecretTTL.
+	EnrollTTL time.Duration
+	entropy   io.Reader
 }
 
 type BootstrapResult struct {

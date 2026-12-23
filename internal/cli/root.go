@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -968,6 +969,9 @@ func newInitCommand(configDir *string) *cobra.Command {
 			if cmd.Flags().Changed("passphrase") {
 				return fmt.Errorf("--passphrase: %w", core.ErrInitPassphraseUnsupported)
 			}
+			if err := update.Policy(policy).Validate(); err != nil {
+				return fmt.Errorf("--policy: %w", err)
+			}
 			if nonInteractive {
 				parsedMode, err := transport.ParseMode(mode)
 				if err != nil {
@@ -1031,7 +1035,7 @@ func newInitCommand(configDir *string) *cobra.Command {
 	cmd.Flags().StringVar(&algorithm, "crypto", "", "controller key algorithm: mldsa44-ed25519 (post-quantum hybrid, the default), ed25519 (classical), or the legacy rsa-4096 / both, which also need --accept-legacy-crypto")
 	cmd.Flags().BoolVar(&acceptLegacy, "accept-legacy-crypto", false, "acknowledge that a legacy --crypto algorithm (rsa-4096, both) is not quantum-safe, is slower, and is kept only for old peers")
 	cmd.Flags().StringVar(&channel, "channel", "stable", "default update channel")
-	cmd.Flags().StringVar(&policy, "policy", string(update.PolicyNotifyOnly), "update policy")
+	cmd.Flags().StringVar(&policy, "policy", string(update.PolicyNotifyOnly), "update policy: "+string(update.PolicyNotifyOnly)+", "+string(update.PolicyAutoUpdate)+" or "+string(update.PolicyDisabled))
 	cmd.Flags().StringVar(&passphrase, "passphrase", "", "not supported yet: init refuses it (fleet cannot load passphrase-protected keys)")
 	cmd.Flags().StringVar(&dbBackend, "db-backend", "sqlite", "database backend: sqlite, postgres, mysql, mariadb")
 	cmd.Flags().StringVar(&dbDSN, "db-dsn", "", "database DSN for postgres, mysql, or mariadb (on the command line other local users can see it; prefer --db-dsn-file)")
@@ -1438,6 +1442,11 @@ func refuseDetachedFingerprint(args []string) error {
 	return nil
 }
 
+// warnBlindHostKeyRepin tells the operator what the bare flag does.
+func warnBlindHostKeyRepin(cmd *cobra.Command) {
+	fmt.Fprintln(cmd.ErrOrStderr(), "warning: --accept-new-host-key without a fingerprint re-pins whatever host key the server presents; pass --accept-new-host-key=SHA256:... with the fingerprint you verified")
+}
+
 // resolveHostKeyPromptExpecting is resolveHostKeyPrompt for a fingerprint the
 // operator verified: a changed key is re-pinned only when it is that key.
 // Without one, the bare --accept-new-host-key re-pins whatever is presented,
@@ -1453,7 +1462,7 @@ func resolveHostKeyPromptExpecting(cmd *cobra.Command, autoAccept bool, expected
 		}
 	}
 	if autoAccept {
-		fmt.Fprintln(cmd.ErrOrStderr(), "warning: --accept-new-host-key without a fingerprint re-pins whatever host key the server presents; pass --accept-new-host-key=SHA256:... with the fingerprint you verified")
+		warnBlindHostKeyRepin(cmd)
 	}
 	return resolveHostKeyPrompt(cmd, autoAccept)
 }
@@ -1974,19 +1983,31 @@ If the server is unreachable or credentials have changed, use one of:
 	removeCmd.Flags().Bool("login-password-stdin", false, "read the SSH password for teardown from the first line of standard input")
 	removeCmd.Flags().Int("login-port", 0, "SSH port for teardown (--via-ssh, default 22)")
 	serverCmd.AddCommand(removeCmd)
+	var reconnectAcceptHost string
 	reconnect := &cobra.Command{
 		Use:               "reconnect <name>",
 		ValidArgsFunction: serverNameComp(configDir),
 		Short:             "Reconnect to a server and optionally accept a new host key",
-		Args:              cobra.ExactArgs(1),
+		Args: func(cmd *cobra.Command, args []string) error {
+			if err := refuseDetachedFingerprint(args); err != nil {
+				return err
+			}
+			return cobra.ExactArgs(1)(cmd, args)
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			accept, _ := cmd.Flags().GetBool("accept-new-host-key")
+			accept, expected, err := parseAcceptNewHostKey(reconnectAcceptHost)
+			if err != nil {
+				return err
+			}
 			app, err := openApp(*configDir)
 			if err != nil {
 				return err
 			}
 			defer app.Close()
-			if err := app.ReconnectServer(args[0], accept); err != nil {
+			if accept && expected == "" {
+				warnBlindHostKeyRepin(cmd)
+			}
+			if err := app.ReconnectServerExpecting(args[0], accept, expected); err != nil {
 				return err
 			}
 			server, err := app.GetServer(args[0])
@@ -2000,7 +2021,8 @@ If the server is unreachable or credentials have changed, use one of:
 			return writeJSON(cmd, server)
 		},
 	}
-	reconnect.Flags().Bool("accept-new-host-key", false, "accept a replacement host key after manual verification")
+	reconnect.Flags().StringVar(&reconnectAcceptHost, "accept-new-host-key", "", "accept a replacement host key; give the fingerprint you verified out of band (--accept-new-host-key=SHA256:..., with '=') to accept only that key")
+	reconnect.Flags().Lookup("accept-new-host-key").NoOptDefVal = acceptHostKeyAny
 	serverCmd.AddCommand(reconnect)
 	serverCmd.AddCommand(&cobra.Command{
 		Use:               "mode <name> <mode>",
@@ -2032,6 +2054,7 @@ If the server is unreachable or credentials have changed, use one of:
 		bootstrapUseSudo     bool
 		bootstrapAcceptHost  string
 		bootstrapPrintScript bool
+		bootstrapTTL         string
 	)
 	bootstrapCmd := &cobra.Command{
 		Use:   "bootstrap <name>",
@@ -2044,6 +2067,10 @@ If the server is unreachable or credentials have changed, use one of:
 			}
 			if err := refuseDetachedFingerprint(args); err != nil {
 				return err
+			}
+			ttl, err := parseEnrollTTL(bootstrapTTL)
+			if err != nil {
+				return fmt.Errorf("--ttl: %w", err)
 			}
 			app, err := openApp(*configDir)
 			if err != nil {
@@ -2069,6 +2096,7 @@ If the server is unreachable or credentials have changed, use one of:
 				AcceptNewHostKey: acceptHost && expectedHost == "",
 				UseSudo:          bootstrapUseSudo,
 				PrintScript:      bootstrapPrintScript,
+				EnrollTTL:        ttl,
 			})
 			if err != nil {
 				return err
@@ -2090,6 +2118,7 @@ If the server is unreachable or credentials have changed, use one of:
 	bootstrapCmd.Flags().BoolVar(&bootstrapUseSudo, "sudo", true, "run install steps with sudo on the remote host")
 	bootstrapCmd.Flags().StringVar(&bootstrapAcceptHost, "accept-new-host-key", "", "accept a replacement bootstrap SSH host key; give the fingerprint you verified out of band (--accept-new-host-key=SHA256:..., with '=') to accept only that key (it is checked when a pinned key changed; a first connection pins the key presented)")
 	bootstrapCmd.Flags().Lookup("accept-new-host-key").NoOptDefVal = acceptHostKeyAny
+	bootstrapCmd.Flags().StringVar(&bootstrapTTL, "ttl", defaultEnrollTTL, "how long a reverse-mode server's enrollment token stays valid when this command has to mint one (with a unit: 30m, 12h, 7d; at most 365d)")
 	bootstrapCmd.Flags().BoolVar(&bootstrapPrintScript, "print-script", false, "print the generated bootstrap script instead of executing it")
 	serverCmd.AddCommand(bootstrapCmd)
 	var enrollTokenTTL string
@@ -2098,7 +2127,7 @@ If the server is unreachable or credentials have changed, use one of:
 		Short: "Mint a fresh one-time reverse-mode enrollment token for a server",
 		Long: "Generate a new enrollment token for a reverse-mode server — e.g. to re-enroll\n" +
 			"an agent after a key loss, or for a server registered before tokens existed.\n" +
-			"The agent must present it on its next first-connect via --enroll-token; it is\n" +
+			"The agent must present it on its next first-connect via --enroll-token-file; it is\n" +
 			"consumed once the agent's key is pinned. It replaces any token still pending\n" +
 			"and expires after --ttl (default 7d).",
 		Args: cobra.ExactArgs(1),
@@ -2129,8 +2158,10 @@ If the server is unreachable or credentials have changed, use one of:
 			if err != nil {
 				return err
 			}
-			server.EnrollSecret = secret
-			if err := app.SaveServer(server); err != nil {
+			if err := app.UpdateServer(args[0], func(server *core.ServerRecord) error {
+				server.EnrollSecret = secret
+				return nil
+			}); err != nil {
 				return err
 			}
 			// A new enrollment credential is an access grant: audit it (never
@@ -2926,52 +2957,49 @@ func newConfigCommand(configDir *string) *cobra.Command {
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			key, value := strings.ToLower(strings.TrimSpace(args[0])), strings.TrimSpace(args[1])
-			cfg, err := core.LoadConfig(core.ConfigPath(*configDir))
-			if err != nil {
-				return err
-			}
-			switch key {
-			case "job-log-retention", "job_log_retention", "job-logs", "jobs-retention":
-				if err := core.ValidateRetention(value); err != nil {
-					return fmt.Errorf("invalid job-log-retention %q: %w", value, err)
+			// Under the config lock, on the file as it is now: saving a copy read
+			// earlier would undo what another command changed meanwhile.
+			if _, err := core.ModifyConfig(*configDir, func(cfg *core.Config) error {
+				switch key {
+				case "job-log-retention", "job_log_retention", "job-logs", "jobs-retention":
+					if err := core.ValidateRetention(value); err != nil {
+						return fmt.Errorf("invalid job-log-retention %q: %w", value, err)
+					}
+					cfg.Runtime.JobLogRetention = value
+				case "session-grace", "session-reconnect-grace", "session_reconnect_grace":
+					if _, err := core.ParseFlexDuration(value); err != nil {
+						return fmt.Errorf("invalid session-grace %q: %w", value, err)
+					}
+					cfg.Runtime.SessionReconnectGrace = value
+				case "edit-backups", "edit_backups":
+					n, err := strconv.Atoi(value)
+					if err != nil {
+						return fmt.Errorf("invalid edit-backups %q: give a number from 0 to 100", value)
+					}
+					cfg.Runtime.FileEdit.Backups = &n
+				case "edit-max-size", "edit_max_size":
+					n, err := parseSize(value)
+					if err != nil || n <= 0 {
+						return fmt.Errorf("invalid edit-max-size %q: give a size such as 512K or 2M (at most 8M)", value)
+					}
+					cfg.Runtime.FileEdit.MaxBytes = n
+				case "edit-require-hash", "edit_require_hash":
+					on, err := parseOnOff(value)
+					if err != nil {
+						return fmt.Errorf("invalid edit-require-hash %q: use on or off", value)
+					}
+					cfg.Runtime.FileEdit.RequireHash = on
+				case "agent-auto-sync", "agent_auto_sync":
+					on, err := parseOnOff(value)
+					if err != nil {
+						return fmt.Errorf("invalid agent-auto-sync %q: use on or off", value)
+					}
+					cfg.Updates.AgentAutoSync = &on
+				default:
+					return fmt.Errorf("unknown key %q (supported: job-log-retention, session-grace, edit-backups, edit-max-size, edit-require-hash, agent-auto-sync)", args[0])
 				}
-				cfg.Runtime.JobLogRetention = value
-			case "session-grace", "session-reconnect-grace", "session_reconnect_grace":
-				if _, err := core.ParseFlexDuration(value); err != nil {
-					return fmt.Errorf("invalid session-grace %q: %w", value, err)
-				}
-				cfg.Runtime.SessionReconnectGrace = value
-			case "edit-backups", "edit_backups":
-				n, err := strconv.Atoi(value)
-				if err != nil {
-					return fmt.Errorf("invalid edit-backups %q: give a number from 0 to 100", value)
-				}
-				cfg.Runtime.FileEdit.Backups = &n
-			case "edit-max-size", "edit_max_size":
-				n, err := parseSize(value)
-				if err != nil || n <= 0 {
-					return fmt.Errorf("invalid edit-max-size %q: give a size such as 512K or 2M (at most 8M)", value)
-				}
-				cfg.Runtime.FileEdit.MaxBytes = n
-			case "edit-require-hash", "edit_require_hash":
-				on, err := parseOnOff(value)
-				if err != nil {
-					return fmt.Errorf("invalid edit-require-hash %q: use on or off", value)
-				}
-				cfg.Runtime.FileEdit.RequireHash = on
-			case "agent-auto-sync", "agent_auto_sync":
-				on, err := parseOnOff(value)
-				if err != nil {
-					return fmt.Errorf("invalid agent-auto-sync %q: use on or off", value)
-				}
-				cfg.Updates.AgentAutoSync = &on
-			default:
-				return fmt.Errorf("unknown key %q (supported: job-log-retention, session-grace, edit-backups, edit-max-size, edit-require-hash, agent-auto-sync)", args[0])
-			}
-			if err := cfg.Validate(); err != nil {
-				return err
-			}
-			if err := core.SaveConfig(core.ConfigPath(*configDir), cfg); err != nil {
+				return cfg.Validate()
+			}); err != nil {
 				return err
 			}
 			// Audited like `update channel` and `config import` (FND-0516).
@@ -3004,11 +3032,18 @@ func newConfigCommand(configDir *string) *cobra.Command {
 				return err
 			}
 			defer app.Close()
-			path, err := app.Backup(output)
+			result, err := app.BackupDetailed(output)
 			if err != nil {
 				return err
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), path)
+			// Only the path on stdout, for scripts.
+			fmt.Fprintln(cmd.OutOrStdout(), result.OutputPath)
+			if len(result.ExternalDatabases) > 0 {
+				fmt.Fprintln(cmd.ErrOrStderr(), "note: these databases lie outside the config directory; a copy of each is in the archive, but a restore does not put it back for you:")
+				for _, db := range result.ExternalDatabases {
+					fmt.Fprintf(cmd.ErrOrStderr(), "  %s\n", db)
+				}
+			}
 			return nil
 		},
 	}
@@ -3099,8 +3134,10 @@ func newConfigCommand(configDir *string) *cobra.Command {
 				return err
 			}
 			defer app.Close()
-			app.Config.Runtime.DefaultAgentPort = port
-			if err := core.SaveConfig(core.ConfigPath(*configDir), app.Config); err != nil {
+			if _, err := core.ModifyConfig(*configDir, func(cfg *core.Config) error {
+				cfg.Runtime.DefaultAgentPort = port
+				return nil
+			}); err != nil {
 				return err
 			}
 			if err := app.Audit("config.set", "agent-port", fmt.Sprintf("value=%d", port)); err != nil {
@@ -4555,7 +4592,7 @@ Examples:
 
 			// secretEnv maps each --secret VAR to its resolved value for actual
 			// execution. It contains secret VALUES and must NEVER be printed,
-			// echoed, or logged — only handed to app.ExecCommandEnvContext, which
+			// echoed, or logged — only handed to app.ExecCommandEnvDeliveryContext, which
 			// makes the variables visible to the WHOLE remote command (a
 			// `VAR='v' cmd` prefix only reached the first simple command).
 			secretEnv := func() map[string]string {
@@ -4568,11 +4605,17 @@ Examples:
 				}
 				return env
 			}
+			var exportedSecrets sync.Map // servers whose agent got secrets on the command line
 			execRemote := func(ctx context.Context, server, command string) (proto.ExecResult, error) {
 				if len(secrets) == 0 {
 					return app.ExecCommandContext(ctx, server, command)
 				}
-				r, err := app.ExecCommandEnvContext(ctx, server, command, secretEnv())
+				r, delivery, err := app.ExecCommandEnvDeliveryContext(ctx, server, command, secretEnv())
+				if delivery == core.ExecEnvShellExport {
+					if _, told := exportedSecrets.LoadOrStore(server, true); !told {
+						fmt.Fprintf(cmd.ErrOrStderr(), "warning: the agent on %s is too old to take secrets separately, so their values were part of the command line there, where other local users could see them; update it with `fleet update apply %s`\n", server, server)
+					}
+				}
 				if err != nil {
 					// Defence in depth: never let a value slip out via an error.
 					if msg := redactSecretValues(err.Error(), secrets); msg != err.Error() {
