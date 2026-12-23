@@ -432,7 +432,7 @@ func (a *App) TeardownAgentViaConnection(ctx context.Context, server ServerRecor
 		} else {
 			failedProbes = 0
 			if time.Now().After(deadline) {
-				return true, fmt.Errorf("agent still answers %s after its teardown started; check 'systemctl status %s' on the host", agentTeardownGoneTimeout, unit)
+				return true, fmt.Errorf("agent still answers %s after its teardown started, so a step of it failed; see `journalctl -u %s` on the host, then run the command again", agentTeardownGoneTimeout, unit)
 			}
 		}
 		if err := sleepContext(ctx, agentTeardownPoll); err != nil {
@@ -1197,6 +1197,12 @@ func extractVerifiedAgentBinary(archive []byte) ([]byte, error) {
 // when positive, delays the removal so a reply already on its way (the agent's
 // answer to the request that started this script) reaches the controller
 // before the agent is stopped.
+//
+// Stopping the agent comes after every step that is likely to fail: a teardown
+// started over the agent's own connection has no other way to report a
+// failure than the agent still answering (FND-0332). Only its state and
+// configuration, which it needs to answer at all, go afterwards. systemd
+// stops a running service whose unit file is already gone.
 func buildAgentTeardownScript(serviceName, sudo, selfPath string, settle time.Duration) string {
 	if serviceName == "" {
 		serviceName = defaultServiceName
@@ -1211,10 +1217,14 @@ func buildAgentTeardownScript(serviceName, sudo, selfPath string, settle time.Du
 		lines = append(lines, "sleep "+strconv.Itoa(int((settle+time.Second-1)/time.Second)))
 	}
 	lines = append(lines,
-		sudo+"systemctl disable --now \"$SERVICE_NAME\".service 2>/dev/null || true",
+		sudo+"systemctl disable \"$SERVICE_NAME\".service 2>/dev/null || true",
 		sudo+"rm -f /etc/systemd/system/\"$SERVICE_NAME\".service",
 		sudo+"systemctl daemon-reload",
 		sudo+"rm -rf "+shellQuote(defaultAgentBinDir),
+		"if ! "+sudo+"systemctl stop \"$SERVICE_NAME\".service 2>/dev/null && "+sudo+"systemctl is-active --quiet \"$SERVICE_NAME\".service; then",
+		"    echo \"the agent service $SERVICE_NAME could not be stopped\" >&2",
+		"    exit 1",
+		"fi",
 		sudo+"rm -rf "+shellQuote(defaultStateDir)+" "+shellQuote(defaultConfigDir),
 	)
 	if selfPath != "" {

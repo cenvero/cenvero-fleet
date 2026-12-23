@@ -144,7 +144,7 @@ func TestRemoveServerTearsDownAgentOverItsConnection(t *testing.T) {
 	}
 	script := args[6]
 	sleepAt := strings.Index(script, "\nsleep ")
-	stopAt := strings.Index(script, "systemctl disable --now")
+	stopAt := strings.Index(script, "systemctl stop")
 	if sleepAt < 0 || stopAt < 0 || sleepAt > stopAt {
 		t.Fatalf("script must settle before stopping the agent:\n%s", script)
 	}
@@ -228,5 +228,18 @@ func TestBuildAgentTeardownScriptOptionalSteps(t *testing.T) {
 	viaAgent := buildAgentTeardownScript("svc", "", "", 1500*time.Millisecond)
 	if !strings.Contains(viaAgent, "\nsleep 2\n") || strings.Contains(viaAgent, "rm -f ''") {
 		t.Fatalf("agent teardown script:\n%s", viaAgent)
+	}
+	// FND-0332: the agent is stopped only once the steps before it worked, and
+	// keeps the keys it answers with until then.
+	at := -1
+	for _, step := range []string{"set -eu", "rm -f /etc/systemd/system/", "daemon-reload", "rm -rf '" + defaultAgentBinDir + "'", "systemctl stop", "exit 1", "rm -rf '" + defaultStateDir + "'"} {
+		i := strings.Index(viaAgent, step)
+		if i <= at {
+			t.Fatalf("%q is missing or out of order:\n%s", step, viaAgent)
+		}
+		at = i
+	}
+	if strings.Contains(viaAgent, "disable --now") {
+		t.Fatalf("the agent is stopped first:\n%s", viaAgent)
 	}
 }
