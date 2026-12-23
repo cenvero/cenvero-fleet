@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/cenvero/fleet/internal/agent"
@@ -163,5 +164,24 @@ action = "reload"
 	}
 	if _, err := LoadTemplate(path); err == nil {
 		t.Fatalf("expected LoadTemplate() to reject unsupported action")
+	}
+}
+
+// FND-0503: a misspelled key is an error; the template used to be applied
+// without it and to report success.
+func TestLoadTemplateRefusesUnknownKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "web.toml")
+	for doc, unknown := range map[string]string{
+		"name = \"web\"\n[firewall]\nenable = true\nopen_port = [80]\n":   "firewall.enable, firewall.open_port",
+		"name = \"web\"\n[[services]]\nname = \"nginx\"\nlogs = \"x\"\n":  "services.logs",
+		"name = \"web\"\n[firewall]\nenabled = true\nopen_ports = [80]\n": "",
+	} {
+		if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := LoadTemplate(path)
+		if unknown == "" && err != nil || unknown != "" && (err == nil || !strings.Contains(err.Error(), unknown)) {
+			t.Errorf("LoadTemplate(%q) error = %v, want unknown keys %q", doc, err, unknown)
+		}
 	}
 }

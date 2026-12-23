@@ -306,8 +306,8 @@ var jobLogDir = "/var/tmp"
 
 // JobLogfile returns the remote logfile path for a job. The per-job nonce is
 // included so the path is UNPREDICTABLE (another local user on the remote host
-// can't guess it from the sequential id), and buildJobLaunch creates it 0600
-// (umask 077) so it isn't world-readable.
+// can't guess it from the sequential id), and buildJobLaunch creates it as a
+// new file, 0600, so it is nobody else's.
 func JobLogfile(id int, nonce string) string {
 	return jobLogDir + "/fleet-job-" + strconv.Itoa(id) + "-" + nonce + ".log"
 }
@@ -349,19 +349,27 @@ func JobLogfile(id int, nonce string) string {
 // says so and fails, and nothing is started. systemd-run --scope execs the
 // command in place, as setsid does here, so $! stays the wrapper shell.
 func buildJobLaunch(command, logfile, nonce string) string {
-	inner := "umask 077; { sh -c " + shellQuote(command) + "; printf '\\n" + jobExitMarker + nonce + ":%s\\n' \"$?\"; } > " + shellQuote(logfile) + " 2>&1"
+	log := shellQuote(logfile)
+	// Any local user can read the path in this command line before the file
+	// exists, and plant a file or a link there. So the log is created first,
+	// where that is still an error: noclobber makes the shell open it with
+	// O_EXCL, and what is not a plain file afterwards (it lets links to devices
+	// and pipes pass) is refused. From then on it is ours, and the job appends.
+	create := "( umask 077; set -C; : > " + log + " ) 2>/dev/null && [ -f " + log + " ] && [ ! -L " + log + " ] || { printf '" +
+		jobLaunchErrorPrefix + "%s\\n' " + shellQuote("could not create the job's log file "+logfile) + "; exit " + strconv.Itoa(jobLaunchUnsupportedExit) + "; }; "
+	inner := "umask 077; { sh -c " + shellQuote(command) + "; printf '\\n" + jobExitMarker + nonce + ":%s\\n' \"$?\"; } >> " + log + " 2>&1"
 	detach := " </dev/null >/dev/null 2>&1 & "
 	// The background setsid is not a process group leader, so it does not
 	// fork: $! is the wrapper shell itself, reported for liveness checks.
 	launch := "if command -v setsid >/dev/null 2>&1; then setsid sh -c " + shellQuote(inner) + detach +
-		"else printf '" + jobLaunchErrorPrefix + "%s\\n' 'setsid is not installed on this server'; exit " + strconv.Itoa(jobLaunchUnsupportedExit) + "; fi; "
+		"else rm -f " + log + "; printf '" + jobLaunchErrorPrefix + "%s\\n' 'setsid is not installed on this server'; exit " + strconv.Itoa(jobLaunchUnsupportedExit) + "; fi; "
 	if jobScopeRunner != "" {
 		run := shellQuote(jobScopeRunner)
 		launch = "if command -v " + run + " >/dev/null 2>&1 && [ -d " + shellQuote(jobSystemdDir) + " ] && command -v setsid >/dev/null 2>&1 && " +
 			run + " --scope true </dev/null >/dev/null 2>&1; then " + run + " --scope setsid sh -c " + shellQuote(inner) + detach +
 			"el" + launch
 	}
-	return launch + "printf '" + jobPIDPrefix + "%s\\n' \"$!\""
+	return create + launch + "printf '" + jobPIDPrefix + "%s\\n' \"$!\""
 }
 
 // jobScopeRunner is the systemd-run the launcher tries first (see
@@ -1089,9 +1097,16 @@ func (s *JobStore) transition(id int, change func(*JobRecord) bool) (rec JobReco
 func (s *JobStore) fireJobFailed(rec JobRecord) {
 	defer func() { _ = recover() }()
 	configDir := filepath.Dir(s.path)
-	msg := fmt.Sprintf("job %d on %s failed (exit %d): %s", rec.ID, rec.Server, rec.ExitCode, rec.Command)
+	// The message leaves this machine, for a chat or a webhook: it goes through
+	// the output redaction policy, and without a readable policy the command is
+	// left out.
+	command := ""
+	if policy, err := NewRedactStore(configDir); err == nil {
+		command = ": " + policy.Redact(rec.Command)
+	}
+	msg := fmt.Sprintf("job %d on %s failed (exit %d)%s", rec.ID, rec.Server, rec.ExitCode, command)
 	if rec.Status == JobLost {
-		msg = fmt.Sprintf("job %d on %s was lost (%s): %s", rec.ID, rec.Server, rec.LostReason, rec.Command)
+		msg = fmt.Sprintf("job %d on %s was lost (%s)%s", rec.ID, rec.Server, rec.LostReason, command)
 	}
 	_ = NewNotifyStore(configDir).Fire(NotifyEventJobFailed, msg)
 }

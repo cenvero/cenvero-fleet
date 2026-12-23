@@ -278,13 +278,14 @@ func TestFollowServiceLogsWithCursorLosesNothing(t *testing.T) {
 func TestFollowServiceLogsWithCursorAndSearch(t *testing.T) {
 	t.Parallel()
 	logPath := filepath.Join(t.TempDir(), "app.log")
-	writeTestLog(t, logPath, 1, 4, "ok-")
+	writeTestLog(t, logPath, 1, 3, "ok-")
+	writeTestLog(t, logPath, 4, 4, "error-")
 	h := startFollow(t, nil, logPath, "ERROR", 10)
-	time.Sleep(20 * time.Millisecond)
+	h.waitFor(1) // the first read is done: the rest is found by following
 	writeTestLog(t, logPath, 5, 6, "ok-")
 	writeTestLog(t, logPath, 7, 8, "error-")
 	writeTestLog(t, logPath, 9, 9, "ok-")
-	want := []string{"7:error-7", "8:error-8"}
+	want := []string{"4:error-4", "7:error-7", "8:error-8"}
 	h.waitFor(len(want))
 	if got := h.stop(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v want %v", got, want)
@@ -407,20 +408,90 @@ func TestLogFollowerTailResetDoesNotRepeat(t *testing.T) {
 }
 
 func TestLogFollowerHoldsBackUnterminatedLine(t *testing.T) {
-	var got []string
+	var got, kept []string
 	f := logFollower{emit: func(l proto.LogLine) error { got = append(got, fmt.Sprintf("%d:%s", l.Number, l.Text)); return nil }}
 	apply := func(cursorLine int, lines ...proto.LogLine) {
 		t.Helper()
-		if _, err := f.applyCursor(proto.LogReadResult{Lines: lines, Cursor: &proto.LogCursor{Line: cursorLine}}); err != nil {
+		finished, err := f.applyCursor(proto.LogReadResult{Lines: lines, Cursor: &proto.LogCursor{Line: cursorLine}})
+		if err != nil {
 			t.Fatal(err)
+		}
+		for _, l := range finished {
+			kept = append(kept, l.Text)
 		}
 	}
 	apply(2, proto.LogLine{Number: 1, Text: "a"}, proto.LogLine{Number: 2, Text: "b"}, proto.LogLine{Number: 3, Text: "par"})
 	apply(3, proto.LogLine{Number: 3, Text: "partial"}) // completed before the next poll
-	apply(3, proto.LogLine{Number: 4, Text: "stuck"})   // unterminated, then unchanged for a poll
-	apply(3, proto.LogLine{Number: 4, Text: "stuck"})
-	apply(5, proto.LogLine{Number: 4, Text: "stuck!"}, proto.LogLine{Number: 5, Text: "e"}) // completion of a printed line is not repeated
-	if want := []string{"1:a", "2:b", "3:partial", "4:stuck", "5:e"}; !reflect.DeepEqual(got, want) {
+	// FND-0491: a writer that pauses in the middle of a line. The line used to
+	// be printed cut off after one poll, and the rest of it never.
+	for range unfinishedLinePolls {
+		apply(3, proto.LogLine{Number: 4, Text: "slow"})
+	}
+	apply(4, proto.LogLine{Number: 4, Text: "slow line"})
+	want := []string{"1:a", "2:b", "3:partial", "4:slow line"}
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v want %v", got, want)
+	}
+	// A line that stays without its end is shown once, and in full when it is
+	// finished after all.
+	for range 3 * unfinishedLinePolls {
+		apply(4, proto.LogLine{Number: 5, Text: "prompt>"})
+	}
+	apply(6, proto.LogLine{Number: 5, Text: "prompt> yes"}, proto.LogLine{Number: 6, Text: "e"})
+	for range unfinishedLinePolls + 1 {
+		apply(6, proto.LogLine{Number: 7, Text: "same"})
+	}
+	apply(7, proto.LogLine{Number: 7, Text: "same"}) // nothing new but its line end
+	want = append(want, "5:prompt>", "5:prompt> yes", "6:e", "7:same")
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v want %v", got, want)
+	}
+	if !reflect.DeepEqual(kept, []string{"a", "b", "partial", "slow line", "prompt> yes", "e", "same"}) {
+		t.Fatalf("lines kept for the aggregated log: %q", kept)
+	}
+}
+
+// hangingLogReader answers the first read and then blocks until the request
+// is cancelled, as a read of a FIFO or over a dead link does.
+type hangingLogReader struct{ hanging chan struct{} }
+
+func (r *hangingLogReader) Read(ctx context.Context, payload proto.LogReadPayload) (proto.LogReadResult, error) {
+	if payload.Cursor == nil {
+		return proto.LogReadResult{Path: payload.Path, Lines: []proto.LogLine{{Number: 1, Text: "one"}, {Number: 2, Text: "no line end"}},
+			Cursor: &proto.LogCursor{Line: 1}}, nil
+	}
+	select {
+	case r.hanging <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	return proto.LogReadResult{}, ctx.Err()
+}
+
+// FND-0490: ending a follow ends a read in progress; it used to be waited
+// for. What was held back is printed.
+func TestFollowServiceLogsStopsDuringARead(t *testing.T) {
+	t.Parallel()
+	reader := &hangingLogReader{hanging: make(chan struct{}, 1)}
+	h := startFollow(t, reader, filepath.Join(t.TempDir(), "app.log"), "", 10)
+	select {
+	case <-reader.hanging:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the second read never started")
+	}
+	h.cancel()
+	select {
+	case err := <-h.done:
+		if err != nil {
+			t.Fatalf("FollowServiceLogs() error = %v", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("FollowServiceLogs() waits for the read")
+	}
+	h.app.DisconnectPooledSessions()
+	drainAgentServeErrs(t, h.errCh)
+	h.app.Close()
+	if want := []string{"1:one", "2:no line end"}; !reflect.DeepEqual(h.lines, want) {
+		t.Fatalf("printed %q, want %q", h.lines, want)
 	}
 }

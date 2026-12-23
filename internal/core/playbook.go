@@ -4,7 +4,10 @@
 package core
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strings"
@@ -22,7 +25,8 @@ type ExecFn func(server, command string) (exitCode int, stdout, stderr string, e
 // on the target server) and may be empty.
 //
 //   - Check:    if non-empty and it exits 0, the step is already satisfied and
-//     Apply is skipped (idempotency).
+//     Apply is skipped (idempotency). If it cannot be run (the connection
+//     failed, it timed out), the step fails without running Apply.
 //   - Apply:    the command that brings the step into the desired state.
 //   - Rollback: the command used to undo Apply when a LATER step fails and
 //     rollback-on-failure is enabled.
@@ -43,10 +47,20 @@ type Playbook struct {
 	Steps []PlaybookStep `yaml:"steps"`
 }
 
-// ParsePlaybook decodes a playbook from YAML bytes and validates it.
+// ParsePlaybook decodes a playbook from YAML bytes and validates it. A key it
+// does not know is an error: a misspelled "check" or "rollback" would leave the
+// step without its guard or its undo, and nothing would say so.
 func ParsePlaybook(data []byte) (Playbook, error) {
 	var pb Playbook
-	if err := yaml.Unmarshal(data, &pb); err != nil {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&pb); err != nil && !errors.Is(err, io.EOF) {
+		return Playbook{}, fmt.Errorf("parse playbook: %w", err)
+	}
+	var more yaml.Node
+	if err := dec.Decode(&more); err == nil {
+		return Playbook{}, fmt.Errorf("parse playbook: the file holds more than one document; put each playbook in its own file")
+	} else if !errors.Is(err, io.EOF) {
 		return Playbook{}, fmt.Errorf("parse playbook: %w", err)
 	}
 	if err := pb.validate(); err != nil {
@@ -90,7 +104,8 @@ const (
 	StepApplied = "applied"
 	// StepSkipped: the step did not run because an earlier step failed.
 	StepSkipped = "skipped"
-	// StepFailed: apply ran and exited non-zero (or errored).
+	// StepFailed: apply ran and exited non-zero (or errored), or the check
+	// could not be run and apply was therefore not started (see Detail).
 	StepFailed = "failed"
 	// StepRolledBack: a previously-applied step whose rollback command was
 	// actually executed.
@@ -168,6 +183,8 @@ func (r PlaybookResult) Failed() bool {
 // For each server, steps run IN ORDER:
 //   - If Check is non-empty, run it. Exit 0 => already satisfied => SKIP apply
 //     (recorded as "satisfied"); the step is NOT eligible for rollback.
+//   - A Check that gives no answer (a transport error, a timeout) fails the
+//     step: running Apply anyway could apply it a second time.
 //   - Otherwise run Apply. A non-zero exit (or transport error) marks the step
 //     "failed"; if OnFailRollback is set, the rollback of each PREVIOUSLY-APPLIED
 //     step (not satisfied, not skipped) runs in REVERSE order. A step whose
@@ -208,13 +225,25 @@ type appliedStep struct {
 
 func runPlaybookOnServer(exec ExecFn, pb Playbook, server string, opts RunOptions) ServerResult {
 	sr := ServerResult{Server: server, Steps: make([]StepResult, len(pb.Steps))}
+	for i, step := range pb.Steps { // what a step that is never reached shows
+		sr.Steps[i] = StepResult{Name: step.Name, Status: StepSkipped}
+	}
 	var applied []appliedStep
 
 	for i, step := range pb.Steps {
 		// Idempotency: a passing check means the step is already satisfied.
 		if strings.TrimSpace(step.Check) != "" {
 			code, stdout, stderr, err := exec(server, step.Check)
-			if err == nil && code == 0 {
+			if err != nil {
+				failStep(exec, server, &sr, i, applied, opts, StepResult{
+					ExitCode: code,
+					Stdout:   stdout,
+					Stderr:   stderr,
+					Detail:   fmt.Sprintf("the check could not be run, so the step was not applied: %v", err),
+				})
+				return sr
+			}
+			if code == 0 {
 				sr.Steps[i] = StepResult{
 					Name:     step.Name,
 					Status:   StepSatisfied,
@@ -230,8 +259,6 @@ func runPlaybookOnServer(exec ExecFn, pb Playbook, server string, opts RunOption
 		code, stdout, stderr, err := exec(server, step.Apply)
 		if err != nil || code != 0 {
 			res := StepResult{
-				Name:     step.Name,
-				Status:   StepFailed,
 				ExitCode: code,
 				Stdout:   stdout,
 				Stderr:   stderr,
@@ -239,18 +266,7 @@ func runPlaybookOnServer(exec ExecFn, pb Playbook, server string, opts RunOption
 			if err != nil {
 				res.Detail = err.Error()
 			}
-			sr.Steps[i] = res
-			sr.Failed = true
-			sr.Err = fmt.Sprintf("step %q failed", step.Name)
-
-			// Mark the remaining steps as skipped.
-			for j := i + 1; j < len(pb.Steps); j++ {
-				sr.Steps[j] = StepResult{Name: pb.Steps[j].Name, Status: StepSkipped}
-			}
-
-			if opts.OnFailRollback {
-				rollbackApplied(exec, server, applied, sr.Steps)
-			}
+			failStep(exec, server, &sr, i, applied, opts, res)
 			return sr
 		}
 
@@ -264,6 +280,18 @@ func runPlaybookOnServer(exec ExecFn, pb Playbook, server string, opts RunOption
 		applied = append(applied, appliedStep{index: i, step: step})
 	}
 	return sr
+}
+
+// failStep records res as the failure of step i, which ends the run on this
+// server, and undoes the steps applied before it when that was asked for.
+func failStep(exec ExecFn, server string, sr *ServerResult, i int, applied []appliedStep, opts RunOptions, res StepResult) {
+	res.Name, res.Status = sr.Steps[i].Name, StepFailed
+	sr.Steps[i] = res
+	sr.Failed = true
+	sr.Err = fmt.Sprintf("step %q failed", res.Name)
+	if opts.OnFailRollback {
+		rollbackApplied(exec, server, applied, sr.Steps)
+	}
 }
 
 // rollbackApplied runs the rollback command of each previously-applied step in

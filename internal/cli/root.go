@@ -2246,9 +2246,6 @@ func parseEnrollTTL(s string) (time.Duration, error) {
 	if v == "" {
 		return 0, errors.New("give a duration such as 12h or 7d")
 	}
-	if _, err := strconv.ParseFloat(v, 64); err == nil {
-		return 0, fmt.Errorf("%q has no unit; give one, e.g. %sd for days or %sh for hours", v, v, v)
-	}
 	d, err := core.ParseFlexDuration(v)
 	if err != nil {
 		return 0, err
@@ -2969,7 +2966,7 @@ func newConfigCommand(configDir *string) *cobra.Command {
 					}
 					cfg.Runtime.JobLogRetention = value
 				case "session-grace", "session-reconnect-grace", "session_reconnect_grace":
-					if _, err := core.ParseFlexDuration(value); err != nil {
+					if err := core.ValidateSessionGrace(value); err != nil {
 						return fmt.Errorf("invalid session-grace %q: %w", value, err)
 					}
 					cfg.Runtime.SessionReconnectGrace = value

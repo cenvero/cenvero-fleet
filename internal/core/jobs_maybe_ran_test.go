@@ -88,9 +88,14 @@ func TestJobServerRemovedOnlyWhenTheRecordIsGone(t *testing.T) {
 	if app.serverRemoved("web-01") {
 		t.Fatal("an existing server counted as removed")
 	}
-	if _, err := os.Stat(filepath.Join(app.ConfigDir, "servers", "Web-01.toml")); err == nil && app.serverRemoved("Web-01") {
-		t.Fatal("on a case-insensitive filesystem the differently-cased name counted as removed")
-	}
+	t.Run("case-insensitive filesystem", func(t *testing.T) {
+		if _, err := os.Stat(filepath.Join(app.ConfigDir, "servers", "Web-01.toml")); err != nil {
+			t.Skip("this filesystem tells Web-01 from web-01") // covered by CI's macOS and Windows jobs
+		}
+		if app.serverRemoved("Web-01") {
+			t.Fatal("the differently-cased name counted as removed")
+		}
+	})
 	if app.serverRemoved("../web-01") {
 		t.Fatal("an unsafe name counted as removed")
 	}

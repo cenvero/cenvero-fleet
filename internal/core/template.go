@@ -35,8 +35,18 @@ type TemplateFirewall struct {
 
 func LoadTemplate(path string) (ServerTemplate, error) {
 	var tpl ServerTemplate
-	if _, err := toml.DecodeFile(path, &tpl); err != nil {
+	meta, err := toml.DecodeFile(path, &tpl)
+	if err != nil {
 		return ServerTemplate{}, fmt.Errorf("decode template %s: %w", path, err)
+	}
+	// A misspelled key ("enable" for "enabled") would leave a setting out and
+	// the template would still report success.
+	if unknown := meta.Undecoded(); len(unknown) > 0 {
+		names := make([]string, len(unknown))
+		for i, key := range unknown {
+			names[i] = key.String()
+		}
+		return ServerTemplate{}, fmt.Errorf("template %s has unknown keys: %s", path, strings.Join(names, ", "))
 	}
 	return tpl, tpl.Validate()
 }

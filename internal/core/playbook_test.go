@@ -384,3 +384,75 @@ func TestResolveTargetsPrecedence(t *testing.T) {
 		t.Errorf("error = %v, want it to name the unknown server", err)
 	}
 }
+
+// FND-0502: a check that gives no answer must not let apply run: the check is
+// there to keep it from running a second time.
+func TestCheckThatCannotRunFailsTheStep(t *testing.T) {
+	fe := &fakeExec{respond: func(_, command string) (int, string, string, error) {
+		if command == "check2" {
+			return 0, "", "", errDial
+		}
+		return 0, "", "", nil
+	}}
+	pb := Playbook{Name: "p", Steps: []PlaybookStep{
+		{Name: "one", Apply: "apply1", Rollback: "rollback1"},
+		{Name: "two", Check: "check2", Apply: "apply2"},
+		{Name: "three", Apply: "apply3"},
+	}}
+	res := RunPlaybook(fe.fn(), pb, []string{"web-01"}, RunOptions{OnFailRollback: true})
+	if got := strings.Join(fe.calls, ","); got != "apply1,check2,rollback1" {
+		t.Fatalf("calls = %s", got)
+	}
+	two := res.Servers[0].Steps[1]
+	if !res.Failed() || two.Status != StepFailed || !strings.Contains(two.Detail, "check could not be run") || !strings.Contains(two.Detail, "dial failed") {
+		t.Fatalf("step = %+v, failed = %t", two, res.Failed())
+	}
+	if got := statusFor(t, res, "web-01", "three"); got != StepSkipped {
+		t.Fatalf("the step after it is %q", got)
+	}
+}
+
+// FND-0503: a misspelled key is an error, not a step without its guard.
+func TestParsePlaybookRefusesUnknownKeys(t *testing.T) {
+	const good = "name: p\nsteps:\n  - name: a\n    apply: x\n"
+	for label, doc := range map[string]string{
+		"step key":      good + "    chek: c\n",
+		"top-level key": good + "host: role=web\n",
+		"two documents": good + "---\n" + good,
+	} {
+		if _, err := ParsePlaybook([]byte(doc)); err == nil {
+			t.Errorf("%s: accepted", label)
+		}
+	}
+	if _, err := ParsePlaybook([]byte("# comment\n---\n" + good + "...\n")); err != nil {
+		t.Errorf("one document with markers: %v", err)
+	}
+	if _, err := ParsePlaybook(nil); err == nil || !strings.Contains(err.Error(), "name is required") {
+		t.Errorf("an empty playbook: %v", err)
+	}
+}
+
+// FND-0795: --group replaces the playbook's own hosts expression.
+func TestResolveTargetsGroupBeatsHosts(t *testing.T) {
+	tags := NewTagStore(t.TempDir())
+	for server, role := range map[string]string{"web-01": "web", "web-02": "web", "db-01": "db"} {
+		if err := tags.SetTags(server, map[string]string{"role": role}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all := []string{"db-01", "web-01", "web-02"}
+	pb := Playbook{Name: "p", Hosts: "role=db", Steps: []PlaybookStep{{Name: "a", Apply: "x"}}}
+	for _, tc := range []struct{ server, group, want string }{
+		{"", "", "db-01"},
+		{"", "role=web", "web-01,web-02"},
+		{"web-02", "role=web", "web-02"},
+	} {
+		got, err := ResolveTargets(pb, tc.server, tc.group, all, tags)
+		if err != nil || strings.Join(got, ",") != tc.want {
+			t.Errorf("ResolveTargets(server %q, group %q) = %v, %v; want %s", tc.server, tc.group, got, err, tc.want)
+		}
+	}
+	if got, err := ResolveTargets(pb, "", "role=cache", all, tags); err == nil {
+		t.Errorf("a group without servers fell back to %v", got)
+	}
+}

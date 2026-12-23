@@ -4,6 +4,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -170,7 +171,11 @@ func playbookExec(app *core.App, configDir, playbook string) core.ExecFn {
 			_ = app.Audit("playbook.exec", server, fmt.Sprintf("playbook=%q command=%q error=%q", playbook, shown, err.Error()))
 			return 0, "", "", err
 		}
-		_ = app.Audit("playbook.exec", server, fmt.Sprintf("playbook=%q command=%q exit_code=%d", playbook, shown, res.ExitCode))
+		_ = app.Audit("playbook.exec", server, fmt.Sprintf("playbook=%q command=%q exit_code=%d timed_out=%t", playbook, shown, res.ExitCode, res.TimedOut))
+		if res.TimedOut {
+			// The agent killed it: its exit code says nothing about the command.
+			return res.ExitCode, res.Stdout, res.Stderr, errors.New("the command timed out and was stopped")
+		}
 		return res.ExitCode, res.Stdout, res.Stderr, nil
 	}
 }

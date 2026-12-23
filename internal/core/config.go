@@ -424,13 +424,13 @@ func (c Config) Validate() error {
 		switch strings.ToLower(v) {
 		case "0", "off", "never", "disabled": // explicit "no pruning" — valid
 		default:
-			if _, err := ParseFlexDuration(v); err != nil {
+			if _, err := parseStoredDuration(v, maxFlexDuration); err != nil {
 				return fmt.Errorf("runtime job log retention: %w", err)
 			}
 		}
 	}
 	if c.Runtime.SessionReconnectGrace != "" {
-		if _, err := ParseFlexDuration(c.Runtime.SessionReconnectGrace); err != nil {
+		if _, err := parseStoredDuration(c.Runtime.SessionReconnectGrace, MaxSessionReconnectGrace); err != nil {
 			return fmt.Errorf("runtime session reconnect grace: %w", err)
 		}
 	}

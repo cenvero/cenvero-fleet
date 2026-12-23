@@ -59,6 +59,9 @@ func TestForEachLimitOneIsSequentialInOrder(t *testing.T) {
 	t.Parallel()
 	var order []int
 	ForEachLimit(20, 1, func(i int) { order = append(order, i) })
+	if len(order) != 20 {
+		t.Fatalf("limit 1 ran %d of 20: %v", len(order), order)
+	}
 	for i, v := range order {
 		if v != i {
 			t.Fatalf("limit 1 ran out of order: %v", order)
