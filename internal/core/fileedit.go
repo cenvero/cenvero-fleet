@@ -93,6 +93,9 @@ type EditRequest struct {
 	// cannot give a new file. It is not atomic, so the file's current content
 	// is saved on the controller before anything is written (see editInPlace).
 	InPlace bool
+
+	// undo and forced mark an edit made by UndoRemoteEdit, for the audit log.
+	undo, forced bool
 }
 
 // EditResult is what an edit did. BackupID names the undo-history entry
@@ -188,7 +191,7 @@ func (a *App) EditRemoteFile(serverName string, req EditRequest) (EditResult, er
 	}
 	if req.Replace && res.NewSHA256 != contentSum {
 		err := fmt.Errorf("the agent reported sha256 %s for the new content, but %s was sent", res.NewSHA256, contentSum)
-		a.auditEdit(serverName, req, EditResult{}, err)
+		a.auditEdit(serverName, req, EditResult{FileEditResult: proto.FileEditResult{Path: res.Path}}, err)
 		return EditResult{}, err
 	}
 	out := EditResult{FileEditResult: res, Server: serverName, ModeOctal: fmt.Sprintf("%04o", res.Mode&0o7777)}
@@ -196,7 +199,7 @@ func (a *App) EditRemoteFile(serverName string, req EditRequest) (EditResult, er
 	if res.Changed && !res.DryRun {
 		switch {
 		case backups == 0 || req.Create:
-		case res.Original == nil:
+		case !originalReturned(&res):
 			out.BackupWarning = "the previous version could not be kept for undo (the agent answered a retried request)"
 		default:
 			id, err := a.editHistory().record(editHistoryEntry{
@@ -217,6 +220,16 @@ func (a *App) EditRemoteFile(serverName string, req EditRequest) (EditResult, er
 		a.auditEdit(serverName, req, out, nil)
 	}
 	return out, nil
+}
+
+// originalReturned reports whether res carries the file's previous content. An
+// empty file has none to carry (the field is omitted), so that case is filled
+// in from the hash and size the agent reports.
+func originalReturned(res *proto.FileEditResult) bool {
+	if res.Original == nil && res.OldSize == 0 && res.OldSHA256 == sha256Hex(nil) {
+		res.Original = []byte{}
+	}
+	return res.Original != nil
 }
 
 // sendEdit sends one file.edit request (a copy of payload) and decodes the
@@ -260,12 +273,14 @@ func (a *App) editInPlace(serverName string, conn *transferConn, req EditRequest
 		return out, nil
 	}
 
+	// What a failure below is recorded with: the file it was about.
+	failed := EditResult{FileEditResult: proto.FileEditResult{Path: plan.Path}}
 	h := a.editHistory()
 	var saved string
 	if !req.NoBackup {
-		if plan.Original == nil || sha256Hex(plan.Original) != plan.OldSHA256 {
+		if !originalReturned(&plan) || sha256Hex(plan.Original) != plan.OldSHA256 {
 			err := fmt.Errorf("the agent did not return the file's current content, so it could not be saved before writing in place; nothing was changed")
-			a.auditEdit(serverName, req, EditResult{}, err)
+			a.auditEdit(serverName, req, failed, err)
 			return EditResult{}, err
 		}
 		// With the history off, keep the other entries (an earlier
@@ -287,7 +302,7 @@ func (a *App) editInPlace(serverName string, conn *transferConn, req EditRequest
 		}, plan.Original, keep)
 		if err != nil {
 			err = fmt.Errorf("could not save the file's current version before writing it in place (%v); nothing was changed", err)
-			a.auditEdit(serverName, req, EditResult{}, err)
+			a.auditEdit(serverName, req, failed, err)
 			return EditResult{}, err
 		}
 	}
@@ -307,12 +322,12 @@ func (a *App) editInPlace(serverName string, conn *transferConn, req EditRequest
 		out = result(res)
 	case code == "write_incomplete":
 		// The agent could not put the original back: keep the saved copy.
-		a.auditEdit(serverName, req, EditResult{}, err)
+		a.auditEdit(serverName, req, failed, err)
 		return EditResult{}, err
 	case code != "" || errors.Is(err, ErrEditUnsupported):
 		// The agent answered: nothing was written.
 		forget()
-		a.auditEdit(serverName, req, EditResult{}, err)
+		a.auditEdit(serverName, req, failed, err)
 		return EditResult{}, err
 	default:
 		// No answer: find out what the file holds now.
@@ -325,7 +340,7 @@ func (a *App) editInPlace(serverName string, conn *transferConn, req EditRequest
 		case perr == nil && cur == plan.OldSHA256:
 			forget()
 			err = fmt.Errorf("%w; the file is unchanged", err)
-			a.auditEdit(serverName, req, EditResult{}, err)
+			a.auditEdit(serverName, req, failed, err)
 			return EditResult{}, err
 		default:
 			state := "its content could not be read back"
@@ -333,7 +348,7 @@ func (a *App) editInPlace(serverName string, conn *transferConn, req EditRequest
 				state = "it now matches neither the old nor the new content (sha256 " + cur + ")"
 			}
 			err = fmt.Errorf("the connection was lost while the file was being written in place (%v), and %s. The version from before the edit is saved on this controller: once the server is reachable, check the file with `fleet file view %s %s`, and if the edit did not complete, restore it with `fleet file edit %s %s --undo --force`", err, state, serverName, req.Path, serverName, req.Path)
-			a.auditEdit(serverName, req, EditResult{}, err)
+			a.auditEdit(serverName, req, failed, err)
 			return EditResult{}, err
 		}
 	}
@@ -349,6 +364,16 @@ func (a *App) editInPlace(serverName string, conn *transferConn, req EditRequest
 func (a *App) auditEdit(serverName string, req EditRequest, res EditResult, err error) {
 	action := "file.edit"
 	details := req.Path
+	if res.Path != "" && res.Path != req.Path {
+		// The path led through a symlink to this file.
+		details += " resolved=" + res.Path
+	}
+	if req.undo {
+		details += " undo=true"
+	}
+	if req.forced {
+		details += " force=true"
+	}
 	if req.Create {
 		details += " create=true"
 	}
@@ -502,6 +527,8 @@ func (a *App) UndoRemoteEdit(serverName, remotePath string, force bool) (EditRes
 		NoBackup: true,
 		// A file that had to be written in place is restored the same way.
 		InPlace: latest.InPlace,
+		undo:    true,
+		forced:  force,
 	}
 	if !force {
 		req.BaseSHA256 = latest.NewSHA256

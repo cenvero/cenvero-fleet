@@ -89,16 +89,22 @@ func (h editHistory) record(e editHistoryEntry, original []byte, keep int) (stri
 		return "", err
 	}
 	defer root.Close()
-	e.Time = time.Now().UTC()
 	id, err := newEditID()
 	if err != nil {
 		return "", err
 	}
-	e.ID = fmt.Sprintf("%d-%s", e.Time.UnixNano(), strings.TrimPrefix(id, "edit-")[:12])
 	dirRel := filepath.Join(hashName(e.Server), hashName(e.ResolvedPath))
 	if err := root.MkdirAll(dirRel, 0o700); err != nil {
 		return "", err
 	}
+	// Undo restores the entry with the latest time and the oldest are
+	// dropped, so a new entry must be later than those already there even if
+	// the clock is coarse or was set back.
+	e.Time = time.Now().UTC()
+	if kept, err := h.readDir(root, dirRel); err == nil && len(kept) > 0 && !e.Time.After(kept[0].Time) {
+		e.Time = kept[0].Time.Add(time.Nanosecond)
+	}
+	e.ID = fmt.Sprintf("%d-%s", e.Time.UnixNano(), strings.TrimPrefix(id, "edit-")[:12])
 	meta, err := json.MarshalIndent(e, "", "  ")
 	if err != nil {
 		return "", err

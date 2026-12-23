@@ -5,6 +5,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"os"
@@ -30,7 +31,6 @@ func TestEditHistoryRecordListPruneAndRemove(t *testing.T) {
 		if _, err := h.record(entry(c, c+"'"), []byte(c), 2); err != nil {
 			t.Fatalf("record %d: %v", i, err)
 		}
-		time.Sleep(2 * time.Millisecond) // distinct, ordered timestamps
 	}
 	// Only the 2 newest are kept, and they can be found by either name.
 	for _, name := range []string{"/etc/real.conf", "/etc/link.conf"} {
@@ -42,10 +42,13 @@ func TestEditHistoryRecordListPruneAndRemove(t *testing.T) {
 			t.Fatalf("list(%s) order/prune wrong: %+v", name, got)
 		}
 	}
-	if got, _ := h.list("web-02", "/etc/real.conf"); len(got) != 0 {
-		t.Fatal("history must be per server")
+	if got, err := h.list("web-02", "/etc/real.conf"); err != nil || len(got) != 0 {
+		t.Fatalf("history must be per server: %d entries, %v", len(got), err)
 	}
-	latest, _ := h.list("web-01", "/etc/real.conf")
+	latest, err := h.list("web-01", "/etc/real.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
 	content, err := h.content(latest[0])
 	if err != nil || string(content) != "v3" {
 		t.Fatalf("content = %q, %v", content, err)
@@ -53,8 +56,8 @@ func TestEditHistoryRecordListPruneAndRemove(t *testing.T) {
 	if err := h.remove(latest[0]); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := h.list("web-01", "/etc/real.conf"); len(got) != 1 {
-		t.Fatalf("after remove: %d entries", len(got))
+	if got, err := h.list("web-01", "/etc/real.conf"); err != nil || len(got) != 1 {
+		t.Fatalf("after remove: %d entries, %v", len(got), err)
 	}
 	// Files are private to the operator.
 	err = filepath.Walk(h.dir, func(p string, info os.FileInfo, err error) error {
@@ -72,6 +75,50 @@ func TestEditHistoryRecordListPruneAndRemove(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestEditHistoryOrderSurvivesAClockSetBack: the newest entry is the one
+// recorded last, even when the clock says otherwise. Undo restores it and
+// trimming keeps it.
+func TestEditHistoryOrderSurvivesAClockSetBack(t *testing.T) {
+	t.Parallel()
+	h := editHistory{dir: t.TempDir()}
+	entry := func(content string) editHistoryEntry {
+		return editHistoryEntry{Server: "s", Path: "/f", ResolvedPath: "/f", OldSHA256: sha256Hex([]byte(content))}
+	}
+	id, err := h.record(entry("future"), []byte("future"), 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Move that entry an hour ahead, as if the clock was set back after it.
+	meta := filepath.Join(h.dir, hashName("s"), hashName("/f"), id+".json")
+	data, err := os.ReadFile(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var e editHistoryEntry
+	if err := json.Unmarshal(data, &e); err != nil {
+		t.Fatal(err)
+	}
+	e.Time = e.Time.Add(time.Hour)
+	if data, err = json.Marshal(e); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(meta, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []string{"second", "third"} {
+		if _, err := h.record(entry(c), []byte(c), 2); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := h.list("s", "/f")
+	if err != nil || len(got) != 2 {
+		t.Fatalf("list = %d entries, %v; want 2", len(got), err)
+	}
+	if got[0].OldSHA256 != sha256Hex([]byte("third")) || got[1].OldSHA256 != sha256Hex([]byte("second")) {
+		t.Fatalf("order = %+v, want third then second", got)
 	}
 }
 
@@ -275,11 +322,72 @@ func TestEditRemoteFileInPlaceKeepsNothingWhenNothingWasWritten(t *testing.T) {
 	if EditErrorCode(err) != "edit_conflict" {
 		t.Fatalf("err = %v", err)
 	}
-	if items, _ := app.EditHistory("loopback", remote); len(items) != 0 {
-		t.Fatalf("a refused edit left history entries: %+v", items)
+	if items, err := app.EditHistory("loopback", remote); err != nil || len(items) != 0 {
+		t.Fatalf("a refused edit left history entries: %+v, %v", items, err)
 	}
 	if _, err := app.EditRemoteFile("loopback", EditRequest{Path: remote, InPlace: true, Create: true, Replace: true, Content: []byte("x")}); err == nil {
 		t.Fatal("--in-place with --create must be refused")
+	}
+}
+
+// TestEditOfAnEmptyFileCanBeUndone: the previous content of an empty file is
+// nothing, which the agent's reply cannot carry. It must still be kept.
+func TestEditOfAnEmptyFileCanBeUndone(t *testing.T) {
+	t.Parallel()
+	for _, inPlace := range []bool{false, true} {
+		app := newEditRig(t, agent.NewFileManager())
+		remote := filepath.Join(t.TempDir(), "empty.conf")
+		if err := os.WriteFile(remote, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		res, err := app.EditRemoteFile("loopback", EditRequest{Path: remote, Replace: true, Content: []byte("filled\n"), InPlace: inPlace})
+		if err != nil || res.BackupID == "" || res.BackupWarning != "" {
+			t.Fatalf("in place %v: edit = %+v, %v; want it kept for undo", inPlace, res, err)
+		}
+		syncAssertFile(t, remote, "filled\n")
+		if _, err := app.UndoRemoteEdit("loopback", remote, false); err != nil {
+			t.Fatalf("in place %v: undo: %v", inPlace, err)
+		}
+		syncAssertFile(t, remote, "")
+	}
+}
+
+// TestEditAuditNamesTheFileChanged: an edit through a symlink records the file
+// behind it, and an undo is recorded as one.
+func TestEditAuditNamesTheFileChanged(t *testing.T) {
+	t.Parallel()
+	app := newEditRig(t, agent.NewFileManager())
+	dir := testutil.CanonicalTempDir(t)
+	real, link := filepath.Join(dir, "real.conf"), filepath.Join(dir, "link.conf")
+	if err := os.WriteFile(real, []byte("a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	edit := func(path, old, new string) {
+		t.Helper()
+		if _, err := app.EditRemoteFile("loopback", EditRequest{Path: path, Ops: []proto.FileEditOp{{Old: old, New: new}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	edit(link, "a", "b")
+	edit(real, "b", "c")
+	if _, err := app.UndoRemoteEdit("loopback", link, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.UndoRemoteEdit("loopback", link, true); err != nil {
+		t.Fatal(err)
+	}
+	got := auditDetailsOf(t, app, "file.edit")
+	want := []string{link + " resolved=" + real + " sha256=", real + " sha256=", real + " undo=true sha256=", real + " undo=true force=true sha256="}
+	if len(got) != len(want) {
+		t.Fatalf("audit entries = %q, want %d", got, len(want))
+	}
+	for i := range want {
+		if !strings.HasPrefix(got[i], want[i]) {
+			t.Errorf("audit entry %d = %q, want it to start with %q", i, got[i], want[i])
+		}
 	}
 }
 
@@ -333,7 +441,7 @@ func TestEditRemoteFileInPlaceInterruptedWriteCanBeRestored(t *testing.T) {
 	if got, _ := os.ReadFile(remote); string(got) != "original\n" {
 		t.Fatalf("after undo --force = %q", got)
 	}
-	if items, _ := app.EditHistory("loopback", remote); len(items) != 0 {
-		t.Fatalf("the restored version is still listed: %+v", items)
+	if items, err := app.EditHistory("loopback", remote); err != nil || len(items) != 0 {
+		t.Fatalf("the restored version is still listed: %+v, %v", items, err)
 	}
 }

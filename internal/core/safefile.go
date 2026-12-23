@@ -5,6 +5,7 @@ package core
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -30,6 +31,10 @@ type AtomicLocalFile struct {
 	finalRel string
 	ownsRoot bool
 	closed   bool
+	// dir is the directory the sidecar was created in, when that is below
+	// root, so the sidecar can be removed even after a directory on the way
+	// to it was replaced.
+	dir *os.Root
 	// scratch marks a sidecar under a random name, used because something
 	// that is not ours holds the resumable name. Nothing can find it again,
 	// so CloseKeep removes it instead of leaving it behind.
@@ -42,35 +47,26 @@ type AtomicLocalFile struct {
 func (f *AtomicLocalFile) File() *os.File { return f.file }
 
 // Commit syncs and closes the sidecar, then atomically installs it at the final
-// name. os.Root.Rename acts on the destination entry and never opens it.
+// name. os.Root.Rename acts on the destination entry and never opens it. When
+// any step fails the sidecar is removed: it is a complete hidden copy that
+// nothing would look for again.
 func (f *AtomicLocalFile) Commit() error {
 	if f == nil || f.closed {
 		return fmt.Errorf("atomic destination is already closed")
 	}
-	if err := f.file.Sync(); err != nil {
-		_ = f.close(false)
+	err := f.file.Sync()
+	if err == nil {
+		err = f.file.Close()
+		f.file = nil
+	}
+	if err == nil {
+		err = f.root.Rename(f.tempRel, f.finalRel)
+	}
+	if err != nil {
+		_ = f.close(true)
 		return err
 	}
-	if err := f.file.Close(); err != nil {
-		f.closed = true
-		if f.ownsRoot {
-			_ = f.root.Close()
-		}
-		return err
-	}
-	f.file = nil
-	if err := f.root.Rename(f.tempRel, f.finalRel); err != nil {
-		f.closed = true
-		if f.ownsRoot {
-			_ = f.root.Close()
-		}
-		return err
-	}
-	f.closed = true
-	if f.ownsRoot {
-		return f.root.Close()
-	}
-	return nil
+	return f.close(false)
 }
 
 // CloseKeep closes an incomplete sidecar but leaves it available for a resumed
@@ -189,9 +185,16 @@ func (f *AtomicLocalFile) close(remove bool) error {
 		f.file = nil
 	}
 	if remove {
-		if err := f.root.Remove(f.tempRel); err != nil && !os.IsNotExist(err) && first == nil {
+		root, name := f.root, f.tempRel
+		if f.dir != nil {
+			root, name = f.dir, filepath.Base(f.tempRel)
+		}
+		if err := root.Remove(name); err != nil && !os.IsNotExist(err) && first == nil {
 			first = err
 		}
+	}
+	if f.dir != nil {
+		_ = f.dir.Close()
 	}
 	if f.ownsRoot {
 		if err := f.root.Close(); err != nil && first == nil {
@@ -232,7 +235,8 @@ func randomLocalTransferID() (string, error) {
 func openVerifiedLocalDir(path string, perm os.FileMode) (*os.Root, error) {
 	clean := filepath.Clean(path)
 	parent, base := filepath.Dir(clean), filepath.Base(clean)
-	if clean == string(filepath.Separator) || base == "." {
+	// The parent of "/", a Windows drive ("C:\") or a share is itself.
+	if clean == parent || base == "." {
 		return os.OpenRoot(clean)
 	}
 	// Security: path is a destination the caller already chose and validated
@@ -322,7 +326,7 @@ func openAtomicLocalFileInRoot(root *os.Root, rel, transferID string, perm os.Fi
 			return nil, fmt.Errorf("create destination directory: %w", err)
 		}
 	}
-	tempBase := "." + base + ".fleet-" + transferID + ".part"
+	tempBase := sidecarName(base, transferID)
 	if !SafeComponent(tempBase) {
 		return nil, fmt.Errorf("invalid composed transfer path")
 	}
@@ -338,21 +342,47 @@ func openAtomicLocalFileInRoot(root *os.Root, rel, transferID string, perm os.Fi
 		if rerr != nil {
 			return nil, rerr
 		}
-		tempRel = filepath.Join(dir, "."+base+".fleet-"+id+".part")
+		tempRel = filepath.Join(dir, sidecarName(base, id))
 		file, err = root.OpenFile(tempRel, os.O_RDWR|os.O_CREATE|os.O_EXCL|oNoFollow, perm)
 		scratch = true
 	}
 	if err != nil {
 		return nil, fmt.Errorf("open atomic sidecar: %w", err)
 	}
-	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
 		_ = file.Close()
 		if err != nil {
 			return nil, err
 		}
 		return nil, fmt.Errorf("atomic sidecar is not a regular file")
 	}
-	return &AtomicLocalFile{root: root, file: file, tempRel: tempRel, finalRel: rel, ownsRoot: ownsRoot, scratch: scratch}, nil
+	f := &AtomicLocalFile{root: root, file: file, tempRel: tempRel, finalRel: rel, ownsRoot: ownsRoot, scratch: scratch}
+	if dir != "." {
+		if held, err := root.OpenRoot(dir); err == nil {
+			if entry, err := held.Lstat(filepath.Base(tempRel)); err == nil && os.SameFile(entry, info) {
+				f.dir = held
+			} else {
+				_ = held.Close()
+			}
+		}
+	}
+	return f, nil
+}
+
+// maxNameBytes is the longest file name common filesystems accept.
+const maxNameBytes = 255
+
+// sidecarName is the name of the hidden file a transfer to base is assembled
+// in. A name too long to carry the additions is replaced by a hash of it, so
+// the result still depends only on base and id and can be resumed.
+func sidecarName(base, id string) string {
+	name := "." + base + ".fleet-" + id + ".part"
+	if len(name) <= maxNameBytes {
+		return name
+	}
+	sum := sha256.Sum256([]byte(base))
+	return "." + hex.EncodeToString(sum[:16]) + ".fleet-" + id + ".part"
 }
 
 // errForeignSidecar reports that the sidecar name holds a file that must not be
@@ -475,7 +505,14 @@ func readProcessUmask() os.FileMode {
 		return strict
 	}
 	defer os.RemoveAll(dir)
-	f, err := os.OpenFile(filepath.Join(dir, "probe"), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o777)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return strict
+	}
+	defer root.Close()
+	// An empty file in a private directory, asking for every permission bit to
+	// see which ones the umask takes away.
+	f, err := root.OpenFile("probe", os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o777)
 	if err != nil {
 		return strict
 	}
@@ -562,6 +599,9 @@ func CopyLocalTreeAtomic(src, dst string) error {
 	if srcInfo.Mode()&os.ModeSymlink != 0 || !srcInfo.IsDir() {
 		return fmt.Errorf("refusing non-directory or symlink source %q", src)
 	}
+	if err := refuseCopyIntoItself(src, dst, srcInfo); err != nil {
+		return err
+	}
 	srcRoot, err := openVerifiedLocalDir(src, srcInfo.Mode().Perm())
 	if err != nil {
 		return err
@@ -573,6 +613,40 @@ func CopyLocalTreeAtomic(src, dst string) error {
 	}
 	defer dstRoot.Close()
 	return copyLocalTreeRoot(srcRoot, dstRoot, ".")
+}
+
+// refuseCopyIntoItself refuses a destination that is the source directory or
+// lies below it: the copy would find its own output and nest it again until
+// the names get too long. Directories are compared by identity, so a link or
+// another spelling of the path makes no difference. Nothing is created first.
+func refuseCopyIntoItself(src, dst string, srcInfo os.FileInfo) error {
+	dir, err := filepath.Abs(dst)
+	if err != nil {
+		return err
+	}
+	// The destination may not exist yet: start at its closest existing parent.
+	for {
+		if real, err := filepath.EvalSymlinks(dir); err == nil {
+			dir = real
+			break
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return nil
+		}
+		dir = parent
+	}
+	for {
+		// codeql[go/path-injection] operator-chosen or private staging directory; only its identity is compared
+		if info, err := os.Stat(dir); err == nil && os.SameFile(info, srcInfo) {
+			return fmt.Errorf("cannot copy %q into itself (%q)", src, dst)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return nil
+		}
+		dir = parent
+	}
 }
 
 func copyLocalTreeRoot(srcRoot, dstRoot *os.Root, dir string) error {
