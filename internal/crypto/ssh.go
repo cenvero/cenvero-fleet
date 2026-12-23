@@ -16,10 +16,11 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// checkPrivateKeyPerms refuses to load a private key whose file is accessible to
-// anyone other than its owner, mirroring OpenSSH's "UNPROTECTED PRIVATE KEY
-// FILE" check. A key that is group- or world-readable/writable may already be
-// compromised, so we fail closed rather than silently trusting it.
+// checkPrivateKeyPerms refuses to load a private key that someone other than
+// its owner can read or write, mirroring OpenSSH's "UNPROTECTED PRIVATE KEY
+// FILE" check, or that belongs to another local user (see checkKeyOwner). Such
+// a key may already be compromised, so we fail closed rather than silently
+// trusting it.
 //
 // Permission bits are not meaningful on Windows, where Go reports synthetic
 // modes, so the check is skipped there.
@@ -33,7 +34,45 @@ func checkPrivateKeyPerms(path string, info os.FileInfo) error {
 				"run `chmod 600 %s` (OpenSSH refuses such keys)",
 			path, perm, path)
 	}
-	return nil
+	return checkKeyOwner(path, info)
+}
+
+// keyOwnerTrusted decides whether a private key owned by fileUID may be used
+// by a process running as euid: its own keys and root's always may. Root may
+// also use the key of the user who owns the directory it is in (`sudo fleet`
+// on that user's config directory), but not a key somebody else put into a
+// directory that is not theirs, whose private half that somebody knows.
+func keyOwnerTrusted(fileUID, dirUID, euid int64) bool {
+	return fileUID == euid || fileUID == 0 || (euid == 0 && fileUID == dirUID)
+}
+
+// restrictSigner limits an RSA signer to SHA-2 signatures. x/crypto otherwise
+// falls back to ssh-rsa (SHA-1) with a peer that does not say which signature
+// algorithms it accepts. Other key types have one algorithm and are returned
+// as they are.
+func restrictSigner(signer ssh.Signer) (ssh.Signer, error) {
+	if signer.PublicKey().Type() != ssh.KeyAlgoRSA {
+		return signer, nil
+	}
+	rsaSigner, ok := signer.(ssh.AlgorithmSigner)
+	if !ok {
+		return nil, errors.New("the RSA key cannot make SHA-2 signatures")
+	}
+	return ssh.NewSignerWithAlgorithms(rsaSigner, []string{ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512})
+}
+
+// CheckHostKeyType reports whether signer can be the host key a fleet client
+// is shown. Clients accept Ed25519 host keys, and RSA with SHA-2; with any
+// other type every handshake fails with "no common algorithm for host key",
+// which names neither the key nor the file.
+func CheckHostKeyType(path string, signer ssh.Signer) error {
+	switch keyType := signer.PublicKey().Type(); keyType {
+	case ssh.KeyAlgoED25519, ssh.KeyAlgoRSA:
+		return nil
+	default:
+		return fmt.Errorf("host key %s is of type %s, which fleet controllers do not accept as a host key; "+
+			"use an Ed25519 key, or point --host-key at a path that does not exist to have one generated", path, keyType)
+	}
 }
 
 func LoadPrivateKeySigner(path string, passphrase []byte) (ssh.Signer, error) {
@@ -52,7 +91,7 @@ func LoadPrivateKeySigner(path string, passphrase []byte) (ssh.Signer, error) {
 
 	signer, err := ssh.ParsePrivateKey(data)
 	if err == nil {
-		return signer, nil
+		return restrictSigner(signer)
 	}
 
 	var passphraseErr *ssh.PassphraseMissingError
@@ -64,15 +103,22 @@ func LoadPrivateKeySigner(path string, passphrase []byte) (ssh.Signer, error) {
 		if err != nil {
 			return nil, fmt.Errorf("parse private key %s with passphrase: %w", path, err)
 		}
-		return signer, nil
+		return restrictSigner(signer)
 	}
 
 	return nil, fmt.Errorf("parse private key %s: %w", path, err)
 }
 
+// EnsureEd25519Signer loads the private key at path, or generates an Ed25519
+// key there when the file does not exist. A key that is already there is
+// returned whatever its type (a reverse agent may identify itself with any);
+// CheckHostKeyType tells whether it can serve as a host key.
 func EnsureEd25519Signer(path string) (ssh.Signer, error) {
-	if _, err := os.Stat(path); err == nil {
+	switch _, err := os.Stat(path); {
+	case err == nil:
 		return LoadPrivateKeySigner(path, nil)
+	case !os.IsNotExist(err):
+		return nil, fmt.Errorf("stat private key %s: %w", path, err)
 	}
 
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -88,33 +134,10 @@ func EnsureEd25519Signer(path string) (ssh.Signer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("marshal ed25519 host key: %w", err)
 	}
-	// Write the full key to a temp file first, then publish it atomically AND
-	// exclusively with os.Link: Link fails if path already exists, so a concurrent
-	// process that generated the key first wins and we load theirs — no clobber of
-	// a live host key, and no half-written key left by a crash mid-write.
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".hostkey-*")
-	if err != nil {
-		return nil, fmt.Errorf("create host key temp: %w", err)
+	// The write fails if path exists by now: a concurrent process generated the
+	// key first, and we load theirs instead of clobbering a live host key.
+	if err := writeNewKeyFile(path, pem.EncodeToMemory(block), 0o600); err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, fmt.Errorf("write host key: %w", err)
 	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath) // no-op after a successful link
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return nil, fmt.Errorf("write host key %s: %w", path, err)
-	}
-	if _, err := tmp.Write(pem.EncodeToMemory(block)); err != nil {
-		_ = tmp.Close()
-		return nil, fmt.Errorf("write host key %s: %w", path, err)
-	}
-	if err := tmp.Close(); err != nil {
-		return nil, fmt.Errorf("write host key %s: %w", path, err)
-	}
-	if err := os.Link(tmpPath, path); err != nil {
-		if os.IsExist(err) {
-			return LoadPrivateKeySigner(path, nil) // a concurrent process won the race
-		}
-		return nil, fmt.Errorf("publish host key %s: %w", path, err)
-	}
-
 	return LoadPrivateKeySigner(path, nil)
 }

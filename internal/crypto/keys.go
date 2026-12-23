@@ -133,8 +133,13 @@ func ParseAlgorithm(v string) (Algorithm, error) {
 // private-key write to clobber another file or trick us into trusting a planted
 // key. Mirrors the temp+Link publish used by EnsureEd25519Signer in ssh.go.
 //
-// If path already exists the write fails (os.IsExist), because key generation
+// If path already exists the write fails (os.ErrExist), because key generation
 // must never silently overwrite an existing key pair.
+//
+// The bytes are synced before the file gets its final name, so a power loss
+// cannot leave an empty or short key there. A private key (perm without group
+// or other bits) is also limited to its owner on Windows, where the mode does
+// nothing.
 func writeNewKeyFile(path string, data []byte, perm os.FileMode) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".keygen-*")
 	if err != nil {
@@ -146,9 +151,19 @@ func writeNewKeyFile(path string, data []byte, perm os.FileMode) error {
 		_ = tmp.Close()
 		return fmt.Errorf("chmod key temp for %s: %w", path, err)
 	}
+	if perm&0o077 == 0 {
+		if err := restrictToOwner(tmpPath); err != nil {
+			_ = tmp.Close()
+			return fmt.Errorf("restrict access to key temp for %s: %w", path, err)
+		}
+	}
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("write key temp for %s: %w", path, err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync key temp for %s: %w", path, err)
 	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("flush key temp for %s: %w", path, err)
@@ -156,7 +171,20 @@ func writeNewKeyFile(path string, data []byte, perm os.FileMode) error {
 	if err := os.Link(tmpPath, path); err != nil {
 		return fmt.Errorf("publish key %s: %w", path, err)
 	}
+	syncDir(filepath.Dir(path))
 	return nil
+}
+
+// syncDir makes the names just added to dir survive a power loss. It is best
+// effort: the keys are published already, and some file systems (and Windows)
+// cannot sync a directory.
+func syncDir(dir string) {
+	d, err := os.Open(dir) // #nosec G304 -- the key directory the caller just wrote to
+	if err != nil {
+		return
+	}
+	_ = d.Sync()
+	_ = d.Close()
 }
 
 // GenerateKeySet generates every key pair of the algorithm into dir. It is
@@ -164,8 +192,12 @@ func writeNewKeyFile(path string, data []byte, perm os.FileMode) error {
 // inside dir and then published one file at a time, and if any file cannot be
 // published (an existing file of that name, for one) every file this call
 // already published is removed again. A failed call therefore leaves dir as
-// it found it, and the same call can simply be retried.
+// it found it, and the same call can simply be retried. An algorithm that is
+// not one of the known values (a hand-edited config) is an error.
 func GenerateKeySet(dir string, algorithm Algorithm, passphrase []byte) error {
+	if _, err := ParseAlgorithm(string(algorithm)); err != nil {
+		return err
+	}
 	return generateAndPublish(dir, algorithm.KeyFiles(), passphrase)
 }
 
@@ -217,6 +249,7 @@ func generateAndPublish(dir string, names []string, passphrase []byte) (retErr e
 			published = append(published, target)
 		}
 	}
+	syncDir(dir)
 	return nil
 }
 
@@ -253,6 +286,10 @@ func publicKeyFiles(dir string) map[string]string {
 	}
 }
 
+// Fingerprints returns the SHA256 fingerprint of every controller public key
+// in dir, by label. A .pub file that cannot be read or parsed does not hide
+// the others: its value says what is wrong with it instead (it starts with
+// "unavailable: "). The map is for display.
 func Fingerprints(dir string) (map[string]string, error) {
 	files := publicKeyFiles(dir)
 
@@ -263,11 +300,13 @@ func Fingerprints(dir string) (map[string]string, error) {
 			if os.IsNotExist(err) {
 				continue
 			}
-			return nil, fmt.Errorf("read public key %s: %w", path, err)
+			out[key] = fmt.Sprintf("unavailable: read public key %s: %v", path, err)
+			continue
 		}
 		pub, _, _, _, err := ssh.ParseAuthorizedKey(bytes.TrimSpace(data))
 		if err != nil {
-			return nil, fmt.Errorf("parse public key %s: %w", path, err)
+			out[key] = fmt.Sprintf("unavailable: parse public key %s: %v", path, err)
+			continue
 		}
 		out[key] = ssh.FingerprintSHA256(pub)
 	}

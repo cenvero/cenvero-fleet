@@ -4,11 +4,15 @@
 package crypto
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
+	"encoding/pem"
 	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -252,5 +256,175 @@ func TestGenerateKeySetFailureLeavesNothingBehind(t *testing.T) {
 	}
 	if err := GenerateKeyFile(dir, "id_unknown", nil); err == nil {
 		t.Fatal("GenerateKeyFile accepted an unknown key file name")
+	}
+}
+
+// Generated files carry the modes the rest of fleet relies on: a private
+// directory, private keys only their owner can read, readable public keys.
+func TestGeneratedKeyFileModes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX file permissions are not enforced on Windows")
+	}
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "keys")
+	if err := GenerateKeySet(dir, AlgorithmEd25519, nil); err != nil {
+		t.Fatal(err)
+	}
+	host := filepath.Join(t.TempDir(), "agent", "host_key")
+	if _, err := EnsureEd25519Signer(host); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]os.FileMode{
+		dir:                                0o700,
+		filepath.Join(dir, KeyFileEd25519): 0o600,
+		filepath.Join(dir, KeyFileEd25519+".pub"): 0o644,
+		filepath.Dir(host):                        0o700,
+		host:                                      0o600,
+	} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != want {
+			t.Errorf("%s has mode %#o, want %#o", path, got, want)
+		}
+	}
+}
+
+func TestEd25519PassphraseIsApplied(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := GenerateKeySet(dir, AlgorithmEd25519, []byte("correct horse")); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, KeyFileEd25519)
+	for _, wrong := range [][]byte{nil, []byte("wrong")} {
+		if _, err := LoadPrivateKeySigner(path, wrong); err == nil {
+			t.Fatalf("the protected key loaded with passphrase %q", wrong)
+		}
+	}
+	if _, err := LoadPrivateKeySigner(path, []byte("correct horse")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// FND-0068: an algorithm fleet does not know (a hand-edited config) is an
+// error that names it, not a silent nothing or a key of another type.
+func TestGenerateKeySetRejectsUnknownAlgorithm(t *testing.T) {
+	t.Parallel()
+	for _, algorithm := range []Algorithm{"rsa", ""} {
+		dir := filepath.Join(t.TempDir(), "keys")
+		err := GenerateKeySet(dir, algorithm, nil)
+		if err == nil || !strings.Contains(err.Error(), "unknown key algorithm") {
+			t.Fatalf("GenerateKeySet(%q) error = %v, want an unknown-algorithm error", algorithm, err)
+		}
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Fatalf("GenerateKeySet(%q) touched the key directory (stat err = %v)", algorithm, err)
+		}
+	}
+}
+
+// FND-0071: one damaged .pub file must not hide the other fingerprints.
+func TestFingerprintsReportsADamagedKeyAlongsideTheOthers(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := GenerateKeySet(dir, AlgorithmEd25519, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, KeyFileRSA4096+".pub"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Fingerprints(dir)
+	if err != nil {
+		t.Fatalf("Fingerprints() error = %v", err)
+	}
+	if !strings.HasPrefix(got["ed25519"], "SHA256:") {
+		t.Errorf("ed25519 fingerprint = %q", got["ed25519"])
+	}
+	if !strings.HasPrefix(got["rsa4096"], "unavailable: ") {
+		t.Errorf("damaged key is reported as %q, want an explanation", got["rsa4096"])
+	}
+	if _, listed := got["mldsa44-ed25519"]; listed {
+		t.Error("a key that does not exist is listed")
+	}
+}
+
+// FND-0074: an RSA key signs with SHA-2 only, encrypted on disk or not.
+func TestRSASignerNeverUsesSHA1(t *testing.T) {
+	t.Parallel()
+	for _, passphrase := range [][]byte{nil, []byte("secret")} {
+		dir := t.TempDir()
+		if err := GenerateKeySet(dir, AlgorithmRSA4096, passphrase); err != nil {
+			t.Fatal(err)
+		}
+		signer, err := LoadPrivateKeySigner(filepath.Join(dir, KeyFileRSA4096), passphrase)
+		if err != nil {
+			t.Fatal(err)
+		}
+		limited, ok := signer.(ssh.MultiAlgorithmSigner)
+		if !ok {
+			t.Fatalf("RSA signer %T does not say which algorithms it uses, so SHA-1 is among them", signer)
+		}
+		if got := limited.Algorithms(); !slices.Equal(got, []string{ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512}) {
+			t.Fatalf("RSA signature algorithms = %v", got)
+		}
+		if _, err := limited.SignWithAlgorithm(rand.Reader, []byte("m"), ssh.KeyAlgoRSA); err == nil {
+			t.Fatal("the RSA signer made a SHA-1 signature")
+		}
+	}
+}
+
+// FND-0073: the owner of a private key counts as well as its mode.
+func TestKeyOwnerTrusted(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name            string
+		file, dir, euid int64
+		want            bool
+	}{
+		{"own key", 1000, 1000, 1000, true},
+		{"root's key", 0, 0, 1000, true},
+		{"root running, root's key", 0, 0, 0, true},
+		{"sudo on a user's own key directory", 1000, 1000, 0, true},
+		{"root running, a key planted in a shared directory", 1000, 0, 0, false},
+		{"root running, a key planted in another user's directory", 1001, 1000, 0, false},
+		{"another user's key", 1001, 1001, 1000, false},
+		{"root running, directory owner unknown", 1000, -1, 0, false},
+	} {
+		if got := keyOwnerTrusted(c.file, c.dir, c.euid); got != c.want {
+			t.Errorf("%s: trusted = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// FND-0072: a host key no fleet client accepts is recognised by type.
+func TestCheckHostKeyType(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	signer, err := EnsureEd25519Signer(filepath.Join(dir, "host"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckHostKeyType("host", signer); err != nil {
+		t.Errorf("Ed25519 host key refused: %v", err)
+	}
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKey(priv, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "ecdsa")
+	if err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	signer, err = EnsureEd25519Signer(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckHostKeyType(path, signer); err == nil || !strings.Contains(err.Error(), "ecdsa-sha2-nistp256") || !strings.Contains(err.Error(), path) {
+		t.Errorf("ECDSA host key: error = %v, want one naming the type and the file", err)
 	}
 }
