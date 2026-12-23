@@ -278,19 +278,6 @@ func TestApplyFleetUpdateSkipsControllerForWinGetInstall(t *testing.T) {
 	}
 }
 
-func TestAgentSupportsUnattendedUpdateActivation(t *testing.T) {
-	t.Parallel()
-
-	if !agentSupportsUnattendedUpdateActivation("linux") || !agentSupportsUnattendedUpdateActivation(" Linux ") {
-		t.Fatal("Linux managed agents should support unattended update activation")
-	}
-	for _, goos := range []string{"windows", "darwin", "", "freebsd"} {
-		if agentSupportsUnattendedUpdateActivation(goos) {
-			t.Fatalf("%q unexpectedly supports unattended update activation", goos)
-		}
-	}
-}
-
 func TestWindowsAgentDeliveryPreservesObservedVersionUntilReconnect(t *testing.T) {
 	originalVersion := version.Version
 	version.Version = "v1.2.3"

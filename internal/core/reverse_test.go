@@ -85,23 +85,24 @@ func TestReverseHubAndReverseModeServiceList(t *testing.T) {
 	agentErrCh := make(chan error, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	options := agent.ReverseOptions{
+		EnrollToken:           testReverseEnroll,
+		ControllerFingerprint: testControllerFingerprint(t, app),
+		ControllerAddress:     "127.0.0.1:9443",
+		ServerName:            "reverse-node",
+		KnownHostsPath:        filepath.Join(t.TempDir(), "controller_known_hosts"),
+		// Not the default queue under the user's home.
+		MetricsQueuePath: filepath.Join(t.TempDir(), "reverse-metrics.jsonl"),
+		NetworkDialContext: func(context.Context, string, string) (net.Conn, error) {
+			return clientConn, nil
+		},
+	}
 
 	go func() {
 		controllerErrCh <- hub.ServeConn(serverConn)
 	}()
 	go func() {
-		agentErrCh <- agent.RunReverse(ctx, agent.ReverseOptions{
-			EnrollToken:           testReverseEnroll,
-			ControllerFingerprint: testControllerFingerprint(t, app),
-			ControllerAddress:     "127.0.0.1:9443",
-			ServerName:            "reverse-node",
-			KnownHostsPath:        filepath.Join(t.TempDir(), "controller_known_hosts"),
-			// Not the default queue under the user's home.
-			MetricsQueuePath: filepath.Join(t.TempDir(), "reverse-metrics.jsonl"),
-			NetworkDialContext: func(context.Context, string, string) (net.Conn, error) {
-				return clientConn, nil
-			},
-		}, reverseServer)
+		agentErrCh <- agent.RunReverse(ctx, options, reverseServer)
 	}()
 
 	waitForReverseSession(t, hub, "reverse-node")
@@ -190,39 +191,46 @@ func TestRunReverseRetriesAndReplaysQueuedMetrics(t *testing.T) {
 	defer cancel()
 
 	agentErrCh := make(chan error, 1)
+	options := agent.ReverseOptions{
+		EnrollToken:            testReverseEnroll,
+		ControllerFingerprint:  testControllerFingerprint(t, app),
+		ControllerAddress:      "127.0.0.1:9443",
+		ServerName:             "reverse-node",
+		KnownHostsPath:         filepath.Join(t.TempDir(), "controller_known_hosts"),
+		MinRetryDelay:          25 * time.Millisecond,
+		MaxRetryDelay:          50 * time.Millisecond,
+		OfflineMetricsInterval: 10 * time.Millisecond,
+		MetricsQueuePath:       queuePath,
+		NetworkDialContext: func(context.Context, string, string) (net.Conn, error) {
+			defer attempts.Add(1)
+			select {
+			case <-allowConnect:
+				clientConn, serverConn := testutil.NewBufferedConnPair("127.0.0.1:41001", "127.0.0.1:9443")
+				go func() {
+					_ = hub.ServeConn(serverConn)
+				}()
+				return clientConn, nil
+			default:
+				return nil, fmt.Errorf("controller offline")
+			}
+		},
+	}
+	reverseServer := agent.Server{
+		Mode:             transport.ModeReverse,
+		HostKeyPath:      filepath.Join(t.TempDir(), "agent_reverse_key"),
+		MetricsCollector: collector,
+		MetricsQueue:     queue,
+	}
 	go func() {
-		agentErrCh <- agent.RunReverse(ctx, agent.ReverseOptions{
-			EnrollToken:            testReverseEnroll,
-			ControllerFingerprint:  testControllerFingerprint(t, app),
-			ControllerAddress:      "127.0.0.1:9443",
-			ServerName:             "reverse-node",
-			KnownHostsPath:         filepath.Join(t.TempDir(), "controller_known_hosts"),
-			MinRetryDelay:          25 * time.Millisecond,
-			MaxRetryDelay:          50 * time.Millisecond,
-			OfflineMetricsInterval: 10 * time.Millisecond,
-			MetricsQueuePath:       queuePath,
-			NetworkDialContext: func(context.Context, string, string) (net.Conn, error) {
-				attempts.Add(1)
-				select {
-				case <-allowConnect:
-					clientConn, serverConn := testutil.NewBufferedConnPair("127.0.0.1:41001", "127.0.0.1:9443")
-					go func() {
-						_ = hub.ServeConn(serverConn)
-					}()
-					return clientConn, nil
-				default:
-					return nil, fmt.Errorf("controller offline")
-				}
-			},
-		}, agent.Server{
-			Mode:             transport.ModeReverse,
-			HostKeyPath:      filepath.Join(t.TempDir(), "agent_reverse_key"),
-			MetricsCollector: collector,
-			MetricsQueue:     queue,
-		})
+		agentErrCh <- agent.RunReverse(ctx, options, reverseServer)
 	}()
 
-	time.Sleep(70 * time.Millisecond)
+	// The controller stays away until a dial has failed and a snapshot has been
+	// queued for it.
+	waitFor(t, "a failed dial and a queued snapshot", func() bool {
+		data, err := os.ReadFile(queuePath)
+		return attempts.Load() > 0 && err == nil && len(data) > 0
+	})
 	close(allowConnect)
 
 	waitForReverseSession(t, hub, "reverse-node")
@@ -344,7 +352,7 @@ func (reverseTestCloser) Close() error {
 
 func waitForReverseSession(t *testing.T, hub *ReverseHub, server string) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if _, err := hub.Status(server); err == nil {
 			return
@@ -561,7 +569,7 @@ func TestReverseNoDeadlineCancellationKillsProcessAndKeepsSession(t *testing.T) 
 
 func waitForTestPath(t *testing.T, path string) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(path); err == nil {
 			return

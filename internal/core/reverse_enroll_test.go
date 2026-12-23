@@ -27,6 +27,16 @@ func (f enrollFakeConn) ServerVersion() []byte { return []byte("SSH-2.0-test") }
 func (f enrollFakeConn) RemoteAddr() net.Addr  { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)} }
 func (f enrollFakeConn) LocalAddr() net.Addr   { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)} }
 
+// signInAgent runs both halves of an agent's public-key sign-in, as the SSH
+// server does for a client that offers key and then signs with it.
+func signInAgent(hub *ReverseHub, conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+	perms, err := hub.authorizeAgent(conn, key)
+	if err != nil {
+		return nil, err
+	}
+	return hub.admitAgent(conn, key, perms)
+}
+
 func newReverseTestKey(t *testing.T) ssh.PublicKey {
 	t.Helper()
 	pub, _, err := ed25519.GenerateKey(rand.Reader)
@@ -73,11 +83,11 @@ func TestReverseEnrollmentTokenGate(t *testing.T) {
 	pinPath := filepath.Join(configDir, "keys", "agents", "rev.pub")
 
 	// No token presented → rejected; nothing pinned (closes the TOFU race).
-	if _, err := hub.authorizeAgent(enrollFakeConn{user: "rev"}, key); err == nil {
+	if _, err := signInAgent(hub, enrollFakeConn{user: "rev"}, key); err == nil {
 		t.Fatal("expected rejection when no enrollment token is presented")
 	}
 	// Wrong token → rejected.
-	if _, err := hub.authorizeAgent(enrollFakeConn{user: "rev:wrong"}, key); err == nil {
+	if _, err := signInAgent(hub, enrollFakeConn{user: "rev:wrong"}, key); err == nil {
 		t.Fatal("expected rejection with an incorrect enrollment token")
 	}
 	if _, statErr := os.Stat(pinPath); statErr == nil {
@@ -85,7 +95,7 @@ func TestReverseEnrollmentTokenGate(t *testing.T) {
 	}
 
 	// Correct token → accepted, key pinned, token consumed.
-	if _, err := hub.authorizeAgent(enrollFakeConn{user: "rev:" + secret}, key); err != nil {
+	if _, err := signInAgent(hub, enrollFakeConn{user: "rev:" + secret}, key); err != nil {
 		t.Fatalf("valid enrollment token should be accepted: %v", err)
 	}
 	if _, statErr := os.Stat(pinPath); statErr != nil {
@@ -96,12 +106,12 @@ func TestReverseEnrollmentTokenGate(t *testing.T) {
 	}
 
 	// Reconnect with the SAME key and no token → accepted (pinned match).
-	if _, err := hub.authorizeAgent(enrollFakeConn{user: "rev"}, key); err != nil {
+	if _, err := signInAgent(hub, enrollFakeConn{user: "rev"}, key); err != nil {
 		t.Fatalf("pinned key should reconnect without a token: %v", err)
 	}
 	// A DIFFERENT key now → rejected (no silent re-pin), even with the (spent) token.
 	other := newReverseTestKey(t)
-	if _, err := hub.authorizeAgent(enrollFakeConn{user: "rev:" + secret}, other); err == nil {
+	if _, err := signInAgent(hub, enrollFakeConn{user: "rev:" + secret}, other); err == nil {
 		t.Fatal("a different key must be rejected once a key is pinned")
 	}
 }
@@ -134,7 +144,7 @@ func TestReverseEnrollmentRequiresPendingToken(t *testing.T) {
 		t.Fatalf("AddServer() error = %v", err)
 	}
 	hub := NewReverseHub(app, "")
-	if _, err := hub.authorizeAgent(enrollFakeConn{user: "legacy"}, newReverseTestKey(t)); err == nil {
+	if _, err := signInAgent(hub, enrollFakeConn{user: "legacy"}, newReverseTestKey(t)); err == nil {
 		t.Fatal("a reverse server with no pending enrollment token must refuse first contact")
 	}
 }
@@ -187,7 +197,7 @@ func TestReverseEnrollmentTokenRaceConsumesOnce(t *testing.T) {
 	for i := 0; i < racers; i++ {
 		go func(k ssh.PublicKey) {
 			defer wg.Done()
-			perm, err := hub.authorizeAgent(enrollFakeConn{user: "rev:" + secret}, k)
+			perm, err := signInAgent(hub, enrollFakeConn{user: "rev:" + secret}, k)
 			if err != nil {
 				return
 			}
@@ -226,7 +236,7 @@ func TestReverseEnrollmentTokenRaceConsumesOnce(t *testing.T) {
 	if ssh.FingerprintSHA256(pinnedKey) != winnerFP {
 		t.Fatal("the pinned key must match the single winning racer")
 	}
-	if _, err := hub.authorizeAgent(enrollFakeConn{user: "rev:" + secret}, newReverseTestKey(t)); err == nil {
+	if _, err := signInAgent(hub, enrollFakeConn{user: "rev:" + secret}, newReverseTestKey(t)); err == nil {
 		t.Fatal("a new key must be rejected after the token is consumed")
 	}
 }

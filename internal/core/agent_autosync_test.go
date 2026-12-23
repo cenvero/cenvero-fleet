@@ -593,7 +593,9 @@ func TestAgentUpdatesOfOneServerNeverOverlap(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan FleetUpdateAgentResult, 1)
-	go func() { done <- ta.applyAgentUpdate(context.Background(), server) }()
+	go func() {
+		done <- ta.applyAgentUpdateWith(context.Background(), server, agentUpdateRun{trigger: "connect"})
+	}()
 	time.Sleep(300 * time.Millisecond)
 	if got := ta.takeCalls(); len(got) != 0 {
 		t.Fatalf("update.apply sent while another update of the agent ran: %v", got)

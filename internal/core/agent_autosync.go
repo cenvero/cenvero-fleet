@@ -117,8 +117,7 @@ func (u UpdateConfig) AgentAutoUpdateAllowed() bool {
 }
 
 // agentAutoUpdateGate is the check automatic agent updates make first (hourly
-// runs and the daemon's connect-time runs; the connect-time update outside
-// the daemon in app.go/reverse.go should use it too): nil when allowed,
+// runs and the daemon's connect-time runs): nil when allowed,
 // otherwise ErrAgentAutoSyncOff or
 // ErrAgentAutoUpdatePolicy. It reads config.toml, so a long-running daemon
 // follows `fleet sync-agent auto off` or a policy change without a restart.
@@ -916,13 +915,13 @@ type agentConnectSyncQueue struct {
 }
 
 // queueConnectedAgentSync asks the daemon to sync an agent that just connected
-// running agentVersion. It reports false — leaving the caller's own handling
-// in place — when the agent is not older than the controller, auto-sync is
-// off or updates.policy does not allow automatic agent updates (see
-// agentAutoUpdateGate), or this App is not a daemon running auto-sync and no
-// agent sync holds the run lock. Each server is queued at most once per
-// AgentAutoSyncInterval, so an agent whose update keeps failing isn't retried
-// on every reconnect.
+// running agentVersion. It reports false, doing nothing, when the agent is not
+// older than the controller, auto-sync is off or updates.policy does not allow
+// automatic agent updates (see agentAutoUpdateGate), or this App is not a
+// daemon running auto-sync and no agent sync holds the run lock. Nothing else
+// updates an agent because it connected. Each server is queued at most once
+// per AgentAutoSyncInterval, so an agent whose update keeps failing isn't
+// retried on every reconnect.
 func (a *App) queueConnectedAgentSync(serverName, agentVersion string) bool {
 	want := version.Canonical(version.Version)
 	have := version.Canonical(strings.TrimSpace(agentVersion))
@@ -932,9 +931,8 @@ func (a *App) queueConnectedAgentSync(serverName, agentVersion string) bool {
 	q := a.agentSyncQueue()
 	if q == nil {
 		// Outside the daemon: while an agent sync or rollout holds the run
-		// lock it handles this agent, so the caller must not start an update
-		// of its own. This includes a canary probe of this very process
-		// reaching the old agent before its scheduled restart.
+		// lock it handles this agent. This includes a canary probe of this
+		// very process reaching the old agent before its scheduled restart.
 		return AgentSyncRunning(a.ConfigDir)
 	}
 	// The settings on disk, not the daemon's startup copy: `fleet sync-agent
@@ -943,7 +941,7 @@ func (a *App) queueConnectedAgentSync(serverName, agentVersion string) bool {
 	case agentAutoSyncSkip(err):
 		return false
 	case err != nil:
-		return true // the config cannot be loaded: no update, the caller's included
+		return true // the config cannot be loaded: no update
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()

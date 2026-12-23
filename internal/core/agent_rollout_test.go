@@ -57,27 +57,18 @@ func TestAutomaticUpdatesStopWhileTheConfigCannotBeLoaded(t *testing.T) {
 		t.Fatal("an automatic run went ahead")
 	}
 	ta.agentSyncQ = &agentConnectSyncQueue{queued: map[string]struct{}{}, lastQueue: map[string]time.Time{}, kick: make(chan struct{}, 1)}
-	if !ta.queueConnectedAgentSync("old", "v2.5.0") {
-		t.Fatal("a connecting agent was left to the caller, which follows the policy the daemon started with")
-	}
+	ta.queueConnectedAgentSync("old", "v2.5.0")
 	if len(ta.agentSyncQ.queued) != 0 {
 		t.Fatal("a connecting agent was queued")
-	}
-	server, err := ta.GetServer("old")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r := ta.applyAgentUpdate(context.Background(), server); r.Error == "" {
-		t.Fatal("the connect-time update went ahead")
 	}
 	if got := ta.takeCalls(); len(got) != 0 {
 		t.Fatalf("updated %v", got)
 	}
 }
 
-// The connect-time update follows the policy on disk, not the one the daemon
+// The daemon's connect-time sync follows the policy on disk, not the one it
 // started with.
-func TestConnectTimeUpdateFollowsThePolicyOnDisk(t *testing.T) {
+func TestConnectTimeSyncFollowsThePolicyOnDisk(t *testing.T) {
 	setControllerVersion(t, "v2.5.1")
 	ta := newAgentSyncTestApp(t, map[string]string{"old": "v2.5.0"})
 	if _, err := ModifyConfig(ta.ConfigDir, func(cfg *Config) error {
@@ -86,12 +77,9 @@ func TestConnectTimeUpdateFollowsThePolicyOnDisk(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	server, err := ta.GetServer("old")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r := ta.applyAgentUpdate(context.Background(), server); r.Error == "" {
-		t.Fatal("the connect-time update went ahead under notify-only")
+	ta.agentSyncQ = &agentConnectSyncQueue{queued: map[string]struct{}{}, lastQueue: map[string]time.Time{}, kick: make(chan struct{}, 1)}
+	if ta.queueConnectedAgentSync("old", "v2.5.0") || len(ta.agentSyncQ.queued) != 0 {
+		t.Fatal("a connecting agent was queued under notify-only")
 	}
 	if got := ta.takeCalls(); len(got) != 0 {
 		t.Fatalf("updated %v", got)

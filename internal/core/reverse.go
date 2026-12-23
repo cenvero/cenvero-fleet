@@ -26,8 +26,6 @@ import (
 	"github.com/cenvero/fleet/internal/logs"
 	"github.com/cenvero/fleet/internal/safetext"
 	"github.com/cenvero/fleet/internal/transport"
-	"github.com/cenvero/fleet/internal/update"
-	"github.com/cenvero/fleet/internal/version"
 	"github.com/cenvero/fleet/pkg/proto"
 	"golang.org/x/crypto/ssh"
 )
@@ -174,7 +172,9 @@ func (rs *reverseSession) leaseChannel(ctx context.Context) (*transport.Session,
 		LocalAddr:          rs.session.LocalAddr,
 		RemoteAddr:         rs.session.RemoteAddr,
 		HostKeyFingerprint: rs.session.HostKeyFingerprint,
+		KeyExchange:        rs.session.KeyExchange,
 		Channel:            channel,
+		Conn:               rs.conn, // borrowed: closing sess leaves it alone
 	}
 	sess.SetCapabilities(rs.info.Hello.Capabilities)
 	return sess, true, nil
@@ -239,15 +239,18 @@ type ReverseHub struct {
 	// controlCalls bounds authenticated control calls in progress.
 	controlCalls chan struct{}
 
-	// bg tracks the goroutines a registered session leaves behind (clearing
-	// it when its connection ends, replaying its metrics backlog). They write
-	// the server record and the audit log, so Close waits for them: before,
-	// they could still be writing after the hub and the App were closed and
-	// the config directory was gone. bgClosed, under bgMu, stops new ones
-	// from starting once Close has begun.
+	// bg tracks the connections being served (signing in, enrolling,
+	// registering) and the goroutines a registered session leaves behind
+	// (clearing it when its connection ends, replaying its metrics backlog).
+	// They write pins, server records and the audit log, so Close waits for
+	// them: before, they could still be writing after the hub and the App
+	// were closed and the config directory was gone. bgClosed, under bgMu,
+	// stops new ones from starting once Close has begun; conns are the
+	// connections being served, which Close ends.
 	bgMu     sync.Mutex
 	bgClosed bool
 	bg       sync.WaitGroup
+	conns    map[net.Conn]struct{}
 
 	// refusals bounds the audit entries written for connections that anyone
 	// who can reach the listener can cause (refused keys, unknown names), so
@@ -447,8 +450,38 @@ func (h *ReverseHub) ServeConn(rawConn net.Conn) error {
 	return h.serveConnAfterAuth(rawConn, nil)
 }
 
+// errHubClosed refuses a connection that arrives once Close has begun.
+var errHubClosed = errors.New("the reverse hub is closed")
+
+// trackConn registers a connection being served, so that Close ends it and
+// waits for whoever serves it. It reports false once Close has begun.
+func (h *ReverseHub) trackConn(conn net.Conn) bool {
+	h.bgMu.Lock()
+	defer h.bgMu.Unlock()
+	if h.bgClosed {
+		return false
+	}
+	if h.conns == nil {
+		h.conns = make(map[net.Conn]struct{})
+	}
+	h.conns[conn] = struct{}{}
+	h.bg.Add(1)
+	return true
+}
+
+func (h *ReverseHub) untrackConn(conn net.Conn) {
+	h.bgMu.Lock()
+	delete(h.conns, conn)
+	h.bgMu.Unlock()
+	h.bg.Done()
+}
+
 func (h *ReverseHub) serveConnAfterAuth(rawConn net.Conn, authenticated func()) error {
 	defer rawConn.Close()
+	if !h.trackConn(rawConn) {
+		return errHubClosed
+	}
+	defer h.untrackConn(rawConn)
 
 	remote := rawConn.RemoteAddr()
 	signer, err := fleetcrypto.LoadPrivateKeySigner(h.app.controllerPrivateKeyPath(), nil)
@@ -461,11 +494,13 @@ func (h *ReverseHub) serveConnAfterAuth(rawConn net.Conn, authenticated func()) 
 	keys := &agentKeyCheck{hub: h}
 	config := &ssh.ServerConfig{
 		Config: ssh.Config{
-			Ciphers:      transport.SupportedCiphers(),
+			Ciphers:      transport.ServerCiphers(),
 			KeyExchanges: transport.SupportedKEX(),
 			MACs:         transport.SupportedMACs(),
 		},
-		PublicKeyCallback: keys.check,
+		PublicKeyAuthAlgorithms:   transport.SupportedUserAuthAlgos(),
+		PublicKeyCallback:         keys.check,
+		VerifiedPublicKeyCallback: keys.verified,
 	}
 	config.AddHostKey(signer)
 
@@ -713,11 +748,16 @@ func (h *ReverseHub) Disconnect(server string) error {
 	return current.session.Close()
 }
 
-// Close disconnects every agent and returns once the goroutines those
-// sessions started have finished, so nothing writes to the App afterwards.
+// Close disconnects every agent, signed in or not, and returns once the
+// goroutines serving them have finished, so nothing writes to the App
+// afterwards.
 func (h *ReverseHub) Close() {
 	h.bgMu.Lock()
 	h.bgClosed = true
+	serving := make([]net.Conn, 0, len(h.conns))
+	for conn := range h.conns {
+		serving = append(serving, conn)
+	}
 	h.bgMu.Unlock()
 
 	// Take the sessions out under the lock and close them after it: closing
@@ -736,8 +776,13 @@ func (h *ReverseHub) Close() {
 			_ = session.session.Close()
 		}
 	}
-	// Closing each connection ends its Wait, so this does not block on a
-	// live agent; it waits only for writes already under way.
+	// Those that have not registered a session yet: an unfinished handshake
+	// or hello fails at once instead of running into its timeout.
+	for _, conn := range serving {
+		_ = conn.Close()
+	}
+	// With its connection closed nothing above keeps running, so this waits
+	// only for writes already under way.
 	h.bg.Wait()
 }
 
@@ -761,11 +806,15 @@ func (h *ReverseHub) goTracked(fn func()) bool {
 // checked. An agent presents exactly one.
 const maxReverseKeyLookups = 2
 
-// agentKeyCheck is one connection's public-key callback. A client may present
+// agentKeyCheck is one connection's public-key callbacks. A client may present
 // several keys, each costing a record lookup, and a failed key query costs it
 // no authentication attempt, so the lookups are bounded per connection. It
 // also remembers the last refusal, for the audit log. The SSH server calls it
 // from the connection's handshake goroutine only.
+//
+// check runs when a key is offered, which may be a mere query that never
+// proves the client holds it, so it changes nothing. verified runs once the
+// client's signature has been checked; that is where a key is enrolled.
 type agentKeyCheck struct {
 	hub         *ReverseHub
 	lookups     int
@@ -783,6 +832,14 @@ func (c *agentKeyCheck) check(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Pe
 		return nil, err
 	}
 	perms, err := c.hub.authorizeAgent(meta, key)
+	if err != nil {
+		c.refusal, c.refusedUser = err, meta.User()
+	}
+	return perms, err
+}
+
+func (c *agentKeyCheck) verified(meta ssh.ConnMetadata, key ssh.PublicKey, perms *ssh.Permissions, _ string) (*ssh.Permissions, error) {
+	perms, err := c.hub.admitAgent(meta, key, perms)
 	if err != nil {
 		c.refusal, c.refusedUser = err, meta.User()
 	}
@@ -860,7 +917,7 @@ func (h *ReverseHub) stillPinned(serverName, fingerprint string) error {
 // record's pending one.
 func checkEnrollSecret(server ServerRecord, secret string, now time.Time) error {
 	if server.EnrollSecret == "" {
-		return fmt.Errorf("server %q has no pending enrollment token — mint one with 'fleet server enroll-token %s' and start the agent with --enroll-token", server.Name, server.Name)
+		return fmt.Errorf("server %q has no pending enrollment token — mint one with 'fleet server enroll-token %s' and start the agent with --enroll-token-file (or --enroll-token)", server.Name, server.Name)
 	}
 	if subtle.ConstantTimeCompare([]byte(secret), []byte(server.EnrollSecret)) != 1 {
 		return fmt.Errorf("invalid enrollment token for %s", server.Name)
@@ -873,18 +930,19 @@ func checkEnrollSecret(server ServerRecord, secret string, now time.Time) error 
 	return nil
 }
 
-// authorizeAgent is the reverse listener's public-key callback.
+// authorizeAgent says whether a key an agent offers may sign in. It only
+// reads: offering a key proves nothing (see agentKeyCheck).
 //
 //   - A key that matches the pinned key is accepted, whatever else the
-//     username carries. This path takes no hub-wide lock.
-//   - With no key pinned, a valid pending enrollment token enrolls the key.
+//     username carries.
+//   - With no key pinned, it takes a valid pending enrollment token.
 //   - A key that does not match the pin is accepted only with a valid pending
 //     enrollment token (`fleet server enroll-token`), and then replaces the
 //     pin: an agent re-installed after losing its key, or a key that has to
 //     be revoked. Without one it is refused.
 //
-// Like first enrollment always has, a re-key pins when the key is offered,
-// which can be before the handshake has proved the agent holds it.
+// In the last two cases the permissions are marked enrollmentDue, and
+// admitAgent pins the key once the agent has proved it holds it.
 func (h *ReverseHub) authorizeAgent(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
 	// The token rides the already-encrypted SSH auth phase.
 	serverName, secret := splitReverseUser(conn.User())
@@ -901,6 +959,10 @@ func (h *ReverseHub) authorizeAgent(conn ssh.ConnMetadata, key ssh.PublicKey) (*
 	if err != nil {
 		return nil, fmt.Errorf("reverse server %q is not registered: %w", serverName, err)
 	}
+	// From here on the record's spelling. On a file system that ignores case
+	// "WEB1" finds web1's record and pin, and under its own name it would get
+	// its own connection quota and a session of its own beside web1's.
+	serverName = server.Name
 	if server.Mode != transport.ModeReverse && server.Mode != transport.ModePerNode {
 		return nil, fmt.Errorf("server %q is not configured for reverse mode", serverName)
 	}
@@ -914,15 +976,34 @@ func (h *ReverseHub) authorizeAgent(conn ssh.ConnMetadata, key ssh.PublicKey) (*
 	if pinned != nil && secret == "" {
 		return nil, fmt.Errorf("reverse agent key mismatch for %s", serverName)
 	}
-	// Check the token on the record already read, so only a valid one takes
-	// the hub-wide enrollment lock (enrollAgent checks it again under it).
+	// enrollAgent checks the token again, under the hub-wide enrollment lock;
+	// a peer without a valid one never gets that far.
 	if err := checkEnrollSecret(server, secret, time.Now()); err != nil {
 		if pinned != nil {
 			return nil, fmt.Errorf("reverse agent key mismatch for %s, and the enrollment token it presented cannot replace the pinned key: %w", serverName, err)
 		}
 		return nil, err
 	}
-	return h.enrollAgent(conn, serverName, secret, key)
+	perms := reversePermissions(serverName, key)
+	perms.ExtraData = map[any]any{enrollmentDue{}: true}
+	return perms, nil
+}
+
+// enrollmentDue marks, in ssh.Permissions.ExtraData, a key that authorizeAgent
+// accepted for its enrollment token and that is not pinned yet.
+type enrollmentDue struct{}
+
+// admitAgent finishes the sign-in of an agent that has proved it holds key:
+// it enrolls the key if authorizeAgent said that is due.
+func (h *ReverseHub) admitAgent(conn ssh.ConnMetadata, key ssh.PublicKey, perms *ssh.Permissions) (*ssh.Permissions, error) {
+	if perms == nil || perms.Extensions["server"] == "" {
+		return nil, fmt.Errorf("reverse agent sign-in has no server name")
+	}
+	if _, due := perms.ExtraData[enrollmentDue{}]; !due {
+		return perms, nil
+	}
+	_, secret := splitReverseUser(conn.User())
+	return h.enrollAgent(conn, perms.Extensions["server"], secret, key)
 }
 
 func reversePermissions(serverName string, key ssh.PublicKey) *ssh.Permissions {
@@ -1171,27 +1252,27 @@ func (h *ReverseHub) setSession(serverName string, session *transport.Session, i
 			sessionRemote(existing.session), existing.info.HostKeyFingerprint, sessionRemote(session)))
 	}
 
-	server, err := h.app.GetServer(serverName)
-	if err != nil {
+	if err := h.app.updateExistingServer(serverName, func(server *ServerRecord) bool {
+		server.Capabilities = info.Hello.Capabilities
+		server.Observed = ServerObservation{
+			Reachable:          true,
+			LastSeen:           time.Now().UTC(),
+			LastError:          "",
+			NodeName:           info.Hello.NodeName,
+			AgentVersion:       info.Hello.AgentVersion,
+			OS:                 info.Hello.OS,
+			Arch:               info.Hello.Arch,
+			Transport:          info.Hello.Transport,
+			FileRoot:           info.Hello.FileRoot,
+			HostKeyFingerprint: info.HostKeyFingerprint,
+		}
+		if session != nil {
+			server.Observed.KeyExchange = session.KeyExchange
+		}
+		return true
+	}); errors.Is(err, errServerGone) {
 		return
 	}
-	server.Capabilities = info.Hello.Capabilities
-	server.Observed = ServerObservation{
-		Reachable:          true,
-		LastSeen:           time.Now().UTC(),
-		LastError:          "",
-		NodeName:           info.Hello.NodeName,
-		AgentVersion:       info.Hello.AgentVersion,
-		OS:                 info.Hello.OS,
-		Arch:               info.Hello.Arch,
-		Transport:          info.Hello.Transport,
-		FileRoot:           info.Hello.FileRoot,
-		HostKeyFingerprint: info.HostKeyFingerprint,
-	}
-	if session != nil {
-		server.Observed.KeyExchange = session.KeyExchange
-	}
-	_ = h.app.SaveServer(server)
 	_ = h.app.AuditLog.Append(logs.AuditEntry{
 		Action:   "server.reverse.connect",
 		Target:   serverName,
@@ -1199,23 +1280,10 @@ func (h *ReverseHub) setSession(serverName string, session *transport.Session, i
 		Details:  fmt.Sprintf("remote=%s fingerprint=%s capabilities=%d", sessionRemote(session), info.HostKeyFingerprint, len(info.Hello.Capabilities)),
 	})
 
-	// An out-of-date agent goes to the daemon's agent auto-sync. With auto-sync
-	// off, auto-update it only when the policy permits it.
-	if !h.app.queueConnectedAgentSync(serverName, info.Hello.AgentVersion) &&
-		info.Hello.AgentVersion != "" && version.Canonical(info.Hello.AgentVersion) != version.Canonical(version.Version) &&
-		agentSupportsUnattendedUpdateActivation(info.Hello.OS) &&
-		h.app.Config.Updates.Policy == update.PolicyAutoUpdate {
-		go func() {
-			defer guardPanic("agent auto-update")
-			_ = h.app.AuditLog.Append(logs.AuditEntry{
-				Action:   "agent.auto-update",
-				Target:   serverName,
-				Operator: "system",
-				Details:  fmt.Sprintf("agent=%s controller=%s", info.Hello.AgentVersion, version.Version),
-			})
-			h.app.applyAgentUpdate(context.Background(), server)
-		}()
-	}
+	// An out-of-date agent goes to the daemon's agent auto-sync, which follows
+	// `sync-agent auto` and updates.policy. As for a direct-mode server, there
+	// is no other automatic update.
+	h.app.queueConnectedAgentSync(serverName, info.Hello.AgentVersion)
 }
 
 func (h *ReverseHub) clearSession(serverName, lastError string, expected *transport.Session) {
@@ -1238,14 +1306,20 @@ func (h *ReverseHub) clearSession(serverName, lastError string, expected *transp
 	h.auditReverse("server.reverse.disconnect", serverName, fmt.Sprintf("remote=%s fingerprint=%s reason=%s",
 		sessionRemote(current.session), current.info.HostKeyFingerprint, auditText(reason)))
 
-	server, err := h.app.GetServer(serverName)
-	if err != nil {
-		return
-	}
-	server.Observed.Reachable = false
-	server.Observed.LastSeen = time.Now().UTC()
-	server.Observed.LastError = lastError
-	_ = h.app.SaveServer(server)
+	_ = h.app.updateExistingServer(serverName, func(server *ServerRecord) bool {
+		// The agent may have connected again since: its new session has
+		// recorded the server as reachable, or is about to.
+		h.mu.RLock()
+		_, reconnected := h.sessions[serverName]
+		h.mu.RUnlock()
+		if reconnected {
+			return false
+		}
+		server.Observed.Reachable = false
+		server.Observed.LastSeen = time.Now().UTC()
+		server.Observed.LastError = lastError
+		return true
+	})
 }
 
 // dropSession disconnects whatever session is registered for serverName.

@@ -233,19 +233,19 @@ func TestReverseAuthDoesNoFleetWorkForUnauthenticatedPeers(t *testing.T) {
 	hub := NewReverseHub(app, "token")
 	key := newReverseTestKey(t)
 
-	_, err = hub.authorizeAgent(enrollFakeConn{user: "revv"}, key)
+	_, err = signInAgent(hub, enrollFakeConn{user: "revv"}, key)
 	if err == nil || strings.Contains(err.Error(), "did you mean") || strings.Contains(err.Error(), `"rev"`) {
 		t.Fatalf("unknown name: err = %v; want a refusal that names no other server", err)
 	}
 
-	if _, err := hub.authorizeAgent(enrollFakeConn{user: "rev:" + secret}, key); err != nil {
+	if _, err := signInAgent(hub, enrollFakeConn{user: "rev:" + secret}, key); err != nil {
 		t.Fatalf("enrollment: %v", err)
 	}
 	// A pinned agent reconnecting does not wait on the enrollment lock.
 	hub.enrollMu.Lock()
 	reconnected := make(chan error, 1)
 	go func() {
-		_, err := hub.authorizeAgent(enrollFakeConn{user: "rev"}, key)
+		_, err := signInAgent(hub, enrollFakeConn{user: "rev"}, key)
 		reconnected <- err
 	}()
 	select {
@@ -261,7 +261,7 @@ func TestReverseAuthDoesNoFleetWorkForUnauthenticatedPeers(t *testing.T) {
 	// Nor does a wrong token.
 	wrong := make(chan error, 1)
 	go func() {
-		_, err := hub.authorizeAgent(enrollFakeConn{user: "rev:wrong"}, newReverseTestKey(t))
+		_, err := signInAgent(hub, enrollFakeConn{user: "rev:wrong"}, newReverseTestKey(t))
 		wrong <- err
 	}()
 	select {
@@ -298,7 +298,7 @@ func TestReverseEnrollTokenReplacesPinnedKey(t *testing.T) {
 	hub := NewReverseHub(app, "token")
 	defer hub.Close()
 	oldKey, newKey := newReverseTestKey(t), newReverseTestKey(t)
-	if _, err := hub.authorizeAgent(enrollFakeConn{user: "rev:" + first}, oldKey); err != nil {
+	if _, err := signInAgent(hub, enrollFakeConn{user: "rev:" + first}, oldKey); err != nil {
 		t.Fatalf("first enrollment: %v", err)
 	}
 	// The old key's agent is connected.
@@ -306,7 +306,7 @@ func TestReverseEnrollTokenReplacesPinnedKey(t *testing.T) {
 	hub.sessions["rev"] = &reverseSession{session: &transport.Session{Channel: oldChannel}, info: ReverseSessionInfo{Server: "rev"}}
 
 	// Without a token a different key is refused, as before.
-	if _, err := hub.authorizeAgent(enrollFakeConn{user: "rev"}, newKey); err == nil {
+	if _, err := signInAgent(hub, enrollFakeConn{user: "rev"}, newKey); err == nil {
 		t.Fatal("a different key without a token was accepted")
 	}
 	// The operator mints a new token (`fleet server enroll-token`).
@@ -317,10 +317,10 @@ func TestReverseEnrollTokenReplacesPinnedKey(t *testing.T) {
 	if err := app.updateExistingServer("rev", func(s *ServerRecord) bool { s.EnrollSecret = second; return true }); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := hub.authorizeAgent(enrollFakeConn{user: "rev:wrong"}, newKey); err == nil {
+	if _, err := signInAgent(hub, enrollFakeConn{user: "rev:wrong"}, newKey); err == nil {
 		t.Fatal("a wrong token replaced the pinned key")
 	}
-	perms, err := hub.authorizeAgent(enrollFakeConn{user: "rev:" + second}, newKey)
+	perms, err := signInAgent(hub, enrollFakeConn{user: "rev:" + second}, newKey)
 	if err != nil {
 		t.Fatalf("re-enrollment with a valid token was refused: %v", err)
 	}
@@ -334,7 +334,7 @@ func TestReverseEnrollTokenReplacesPinnedKey(t *testing.T) {
 	if record, _ := app.GetServer("rev"); record.EnrollSecret != "" {
 		t.Fatal("the token was not consumed by the re-key")
 	}
-	if _, err := hub.authorizeAgent(enrollFakeConn{user: "rev"}, oldKey); err == nil {
+	if _, err := signInAgent(hub, enrollFakeConn{user: "rev"}, oldKey); err == nil {
 		t.Fatal("the replaced key still authenticates")
 	}
 	if _, err := hub.Status("rev"); err == nil || !oldChannel.isClosed() {
@@ -390,10 +390,10 @@ func TestReverseEnrollTokensExpire(t *testing.T) {
 		t.Fatal(err)
 	}
 	hub := NewReverseHub(app, "token")
-	if _, err := hub.authorizeAgent(enrollFakeConn{user: "old:" + expired}, newReverseTestKey(t)); err == nil || !strings.Contains(err.Error(), "expired") {
+	if _, err := signInAgent(hub, enrollFakeConn{user: "old:" + expired}, newReverseTestKey(t)); err == nil || !strings.Contains(err.Error(), "expired") {
 		t.Fatalf("expired token: err = %v, want it refused as expired", err)
 	}
-	if _, err := hub.authorizeAgent(enrollFakeConn{user: "legacy:" + legacy}, newReverseTestKey(t)); err != nil {
+	if _, err := signInAgent(hub, enrollFakeConn{user: "legacy:" + legacy}, newReverseTestKey(t)); err != nil {
 		t.Fatalf("token without an expiry: %v", err)
 	}
 }
@@ -595,7 +595,7 @@ func TestReverseFailedSignatureIsAudited(t *testing.T) {
 	defer hub.Close()
 	_, pinnedPriv, _ := ed25519.GenerateKey(rand.Reader)
 	pinnedSigner, _ := ssh.NewSignerFromKey(pinnedPriv)
-	if _, err := hub.authorizeAgent(enrollFakeConn{user: "rev:" + secret}, pinnedSigner.PublicKey()); err != nil {
+	if _, err := signInAgent(hub, enrollFakeConn{user: "rev:" + secret}, pinnedSigner.PublicKey()); err != nil {
 		t.Fatalf("enroll: %v", err)
 	}
 	_, otherPriv, _ := ed25519.GenerateKey(rand.Reader)

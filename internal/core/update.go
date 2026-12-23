@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -250,15 +249,6 @@ func writeUpdateCache(path string, cache homebrewHintCache) {
 type AgentVersionMismatch struct {
 	Server       string `json:"server"`
 	AgentVersion string `json:"agent_version"`
-}
-
-// agentSupportsUnattendedUpdateActivation reports whether Fleet can replace,
-// restart, and subsequently observe the managed agent without operator action.
-// Windows replacement is supported, but service restart/reverification is not;
-// macOS also has no managed service restart path today. Keep unattended updates
-// Linux-only until those activation paths exist.
-func agentSupportsUnattendedUpdateActivation(goos string) bool {
-	return strings.EqualFold(strings.TrimSpace(goos), "linux")
 }
 
 // AgentsNeedingSync returns the managed servers whose last-observed agent
@@ -541,30 +531,11 @@ func (a *App) auditAgentUpdate(run agentUpdateRun, action, server, details strin
 	_ = a.AuditLog.Append(logs.AuditEntry{Action: action, Target: server, Operator: operator, Details: details})
 }
 
-// applyAgentUpdate is the update of an agent that just connected, which
-// nobody asked for. It follows updates.policy as config.toml says it now; the
-// caller may have checked the policy the daemon started with.
-func (a *App) applyAgentUpdate(ctx context.Context, server ServerRecord) FleetUpdateAgentResult {
-	run := agentUpdateRun{trigger: "connect"}
-	if err := a.agentAutoUpdateGate(); err != nil && !errors.Is(err, ErrAgentAutoSyncOff) {
-		a.auditAgentUpdate(run, "agent.update.failed", server.Name, "not started: "+err.Error())
-		return FleetUpdateAgentResult{
-			Server:         server.Name,
-			Channel:        a.Config.Updates.Channel,
-			CurrentVersion: server.Observed.AgentVersion,
-			ServiceName:    agentServiceName(server),
-			Error:          err.Error(),
-			NotSent:        true,
-		}
-	}
-	return a.applyAgentUpdateWith(ctx, server, run)
-}
-
 func (a *App) applyAgentUpdateWith(ctx context.Context, server ServerRecord, run agentUpdateRun) FleetUpdateAgentResult {
 	serviceName := agentServiceName(server)
 	// One update.apply per server at a time, whichever path sends it (`fleet
 	// update apply`, `fleet sync-agent`, `fleet agent update`, automatic
-	// syncs, the connect-time update) and whichever process: two at once race
+	// syncs) and whichever process: two at once race
 	// on the agent's update journal.
 	release, err := acquireFileRunLock(ctx, agentUpdateLockPath(a.ConfigDir, server.Name), true, nil)
 	if err != nil {
