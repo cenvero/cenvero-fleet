@@ -110,7 +110,7 @@ func TestJobFailedNotificationIsRedacted(t *testing.T) {
 	}))
 	defer hook.Close()
 	dir := t.TempDir()
-	if err := NewNotifyStore(dir).Add(NotifyTarget{Name: "hook", Kind: NotifyKindWebhook, URL: hook.URL, AllowInternal: true, Events: []string{NotifyEventJobFailed}}); err != nil {
+	if err := NewNotifyStore(dir).Add(NotifyTarget{Kind: NotifyKindWebhook, URL: hook.URL, AllowInternal: true, Events: []string{NotifyEventJobFailed}}); err != nil {
 		t.Fatal(err)
 	}
 	policy, err := NewRedactStore(dir)
