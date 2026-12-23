@@ -115,7 +115,8 @@ type termReader struct {
 func followTerm(t *testing.T, s *Server, base, id string) *termReader {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/term/stream?id="+id+"&t="+s.Token(), nil)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/term/stream?id="+id, nil)
+	req.Header.Set("X-Fleet-Token", s.Token())
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -284,7 +285,7 @@ func TestTerminalRefusesBadServers(t *testing.T) {
 // listTerms returns the hub's sessions by id, as the browser sees them.
 func listTerms(t *testing.T, s *Server, base string) map[string]termSummary {
 	t.Helper()
-	res, err := http.Get(base + "/api/term?t=" + s.Token())
+	res, err := tokenGet(base + "/api/term?t=" + s.Token())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,7 +390,7 @@ func TestTerminalStreamLimit(t *testing.T) {
 	for i := 0; i < maxTermStreams; i++ {
 		followTerm(t, s, base, id)
 	}
-	res, err := http.Get(base + "/api/term/stream?id=" + id + "&t=" + s.Token())
+	res, err := tokenGet(base + "/api/term/stream?id=" + id + "&t=" + s.Token())
 	if err != nil {
 		t.Fatal(err)
 	}

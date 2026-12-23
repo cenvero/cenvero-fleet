@@ -22,7 +22,7 @@ import (
 
 func getOverview(t *testing.T, s *Server, base string) (int, overviewPayload, string) {
 	t.Helper()
-	res, err := http.Get(base + "/api/overview?t=" + s.Token())
+	res, err := tokenGet(base + "/api/overview?t=" + s.Token())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -145,7 +145,8 @@ func streamRun(t *testing.T, s *Server, base, id string) (stdout, stderr string,
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/runs/stream?id="+id+"&t="+s.Token(), nil)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/runs/stream?id="+id, nil)
+	req.Header.Set("X-Fleet-Token", s.Token())
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -415,7 +416,7 @@ func catalogSpec(t *testing.T, path ...string) CommandSpec {
 
 func TestConsoleCatalogAndHistoryEndpoints(t *testing.T) {
 	s, base, _ := newConsoleServer(t)
-	res, err := http.Get(base + "/api/commands?t=" + s.Token())
+	res, err := tokenGet(base + "/api/commands?t=" + s.Token())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -440,7 +441,7 @@ func TestConsoleCatalogAndHistoryEndpoints(t *testing.T) {
 	// masked: an error body or an empty list also "contains no secret"
 	// (FND-0645).
 	wantCommand := []string{"fleet", "secret", "set", "db", "--value", "••••"}
-	res, err = http.Get(base + "/api/runs?t=" + s.Token())
+	res, err = tokenGet(base + "/api/runs?t=" + s.Token())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -461,7 +462,7 @@ func TestConsoleCatalogAndHistoryEndpoints(t *testing.T) {
 	if len(list.Runs) != 1 || list.Runs[0].ID != id || !reflect.DeepEqual(list.Runs[0].Command, wantCommand) {
 		t.Fatalf("history %+v, want run %s shown as %v", list.Runs, id, wantCommand)
 	}
-	res, err = http.Get(base + "/api/runs?id=" + id + "&t=" + s.Token())
+	res, err = tokenGet(base + "/api/runs?id=" + id + "&t=" + s.Token())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -502,7 +503,7 @@ func TestConsoleOutputIsBounded(t *testing.T) {
 
 func TestConsoleDisabledByDefault(t *testing.T) {
 	s, ts := newTestServer(t)
-	res, err := http.Get(ts.URL + "/api/commands?t=" + s.Token())
+	res, err := tokenGet(ts.URL + "/api/commands?t=" + s.Token())
 	if err != nil {
 		t.Fatal(err)
 	}

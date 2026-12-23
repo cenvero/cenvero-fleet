@@ -313,7 +313,7 @@ func TestKeyAndKnownHostsOutsideConfigDirAreProtected(t *testing.T) {
 	get := func(endpoint string, q url.Values) int {
 		t.Helper()
 		q.Set("t", f.s.Token())
-		res, err := http.Get(f.base + endpoint + "?" + q.Encode())
+		res, err := tokenGet(f.base + endpoint + "?" + q.Encode())
 		if err != nil {
 			t.Fatal(err)
 		}

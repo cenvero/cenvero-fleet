@@ -117,7 +117,7 @@ func TestLocalMutationsRefuseDotComponents(t *testing.T) {
 
 	// Browsing keeps cleaning: listing ".../webrm/a/.." still shows webrm.
 	q := url.Values{"path": {up}, "t": {s.Token()}}
-	res, err := http.Get(ts.URL + "/api/list?" + q.Encode())
+	res, err := tokenGet(ts.URL + "/api/list?" + q.Encode())
 	if err != nil {
 		t.Fatal(err)
 	}

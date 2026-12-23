@@ -95,7 +95,7 @@ func TestTransfersEndpointListsAndCancelReportsStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := http.Get(ts.URL + "/api/transfers?t=" + s.Token())
+	res, err := tokenGet(ts.URL + "/api/transfers?t=" + s.Token())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestProgressEndpointGivesUpOnUnknownID(t *testing.T) {
 	s, ts := newTestServer(t)
 
 	start := time.Now()
-	res, err := http.Get(ts.URL + "/api/progress?t=" + s.Token() + "&id=" + strings.Repeat("e", 32))
+	res, err := tokenGet(ts.URL + "/api/progress?t=" + s.Token() + "&id=" + strings.Repeat("e", 32))
 	if err != nil {
 		t.Fatal(err)
 	}

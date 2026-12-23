@@ -38,7 +38,7 @@ func TestLocalSourceRefusesConfigDir(t *testing.T) {
 
 	get := func(endpoint string, q url.Values) (int, string) {
 		q.Set("t", s.Token())
-		res, err := http.Get(ts.URL + endpoint + "?" + q.Encode())
+		res, err := tokenGet(ts.URL + endpoint + "?" + q.Encode())
 		if err != nil {
 			t.Fatal(err)
 		}

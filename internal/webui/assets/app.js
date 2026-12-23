@@ -67,13 +67,11 @@ function sessionEnded() {
   ]);
 }
 
-// api builds a request URL. fetch and XHR send the token in the
-// X-Fleet-Token header, so by default it stays out of the URL (FND-0281).
-// { token: true } adds ?t=<token>, only for the loads that cannot send a
-// header: EventSource streams, the download link and an image preview.
-function api(pathname, params = {}, { token = false } = {}) {
+// api builds a request URL. The token is never part of it: fetch and XHR send
+// it in the X-Fleet-Token header, and the loads that cannot send a header use
+// ticketURL (FND-0281).
+function api(pathname, params = {}) {
   const url = new URL(pathname, location.origin);
-  if (token) url.searchParams.set("t", TOKEN);
   for (const [k, v] of Object.entries(params)) {
     if (v !== undefined && v !== null && v !== "") url.searchParams.set(k, v);
   }
@@ -116,6 +114,15 @@ async function postJSON(pathname, params) {
   return res.json();
 }
 
+// ticketURL returns the URL for one load that cannot send the token header (an
+// EventSource stream, the download link, an image preview). It carries a
+// ticket the console accepts once, within a minute, so every load needs a new
+// one: a stream that ended is reopened with a fresh URL, not by the browser.
+async function ticketURL(pathname, params = {}) {
+  const { ticket } = await postJSON("/api/ticket", { path: pathname });
+  return api(pathname, { ...params, ticket }).toString();
+}
+
 // postForm sends an application/x-www-form-urlencoded POST (used by /api/compress
 // so repeated `name` params travel in the body). The token rides the header.
 async function postForm(pathname, params) {
@@ -139,13 +146,30 @@ function errorWords(msg) {
     .replace(/(^|[\s(=,;])(?:[A-Za-z]:)?(?:[/\\]|~[/\\]|\.\.?[/\\])[^\s:"',;()]*/g, "$1 ");
 }
 
+// moveKeptText words the error of a move that made its copy but left all or
+// part of the source in place; "" for any other error.
+function moveKeptText(msg) {
+  const some = msg.match(/^copied, but the source was not removed completely: (\d+) item\(s\) [^(]*\(([\s\S]*)\)$/);
+  if (some) return "Copied, but " + (some[1] === "1" ? "1 item" : some[1] + " items") + " in the source changed or appeared meanwhile and stayed there: " + some[2] + ".";
+  const all = msg.match(/^copied, but the source was not removed: ([\s\S]*)$/);
+  if (all) return "Copied, but the source was not removed: " + all[1];
+  return "";
+}
+
 // friendlyError turns backend/agent errors into sentences an operator can act on.
 function friendlyError(err, server) {
   const msg = String((err && err.message) || err || "Unknown error");
   const words = errorWords(msg);
   const where = server ? server : "this machine";
+  const kept = moveKeptText(msg);
+  if (kept) return kept;
+  if (/\bcannot tell which SSH key files\b/i.test(words)) {
+    const why = msg.match(/Local source \(([\s\S]*)\); fix or remove/);
+    return "Files on this machine are closed for now: a server record could not be read, so the web UI can't tell which SSH key files to keep private. Fix or remove that record, then retry." + (why ? " (" + why[1] + ")" : "");
+  }
+  if (/\bpath is too long for the web UI\b/i.test(words)) return "That path is too long for the web UI to open on this machine.";
   if (/\boutside the agent's allowed file roots\b/i.test(words)) return "That location is outside " + where + "'s allowed file roots.";
-  if (/\bcontains the controller's configuration directory\b/i.test(words)) return "That folder contains the controller's configuration directory or SSH keys, so the web UI won't copy, move, rename, archive or delete it as a whole. Select the items you need inside it instead.";
+  if (/\bcontains the controller's configuration directory\b/i.test(words)) return "That folder contains the controller's configuration directory or SSH keys, so the web UI won't copy, move, rename, archive or delete it as a whole, or change its permissions. Select the items you need inside it instead.";
   if (/\bconfiguration directory\b/i.test(words)) return "The controller's configuration directory and key files (keys, tokens, secrets) aren't available in the web UI.";
   if (/\baccess to .* is not permitted\b/i.test(words)) return "The agent on " + where + " doesn't allow access to that location.";
   if (/\bpermission denied\b/i.test(words)) return "Permission denied.";
@@ -491,6 +515,13 @@ function defaultArchiveBase(items) {
   return "archive";
 }
 
+// archiveNameFor is the archive name to suggest: base with the format's
+// suffix, numbered while taken(name) says the folder has it already.
+function archiveNameFor(base, format, taken) {
+  let name = base + "." + format;
+  for (let i = 2; taken(name); i++) name = base + "-" + i + "." + format;
+  return name;
+}
 
 // ----------------------------------------------------------------- file kinds
 
@@ -503,6 +534,7 @@ function kindOf(item) {
   if (!item) return "file";
   if (item.is_dir) return "dir";
   if (item.is_symlink) return "link";
+  if (item.type === "other") return "special";
   const e = extOf(item.name);
   if (IMAGE_EXTS.has(e)) return "image";
   if (ARCHIVE_EXTS.has(e) || isArchiveFile(item.name)) return "archive";
@@ -521,6 +553,7 @@ function kindLabel(item) {
   const k = kindOf(item);
   if (k === "dir") return "Folder";
   if (k === "link") return "Symbolic link";
+  if (k === "special") return "Special file";
   const e = extOf(item.name);
   if (k === "code" || k === "text") return langLabel(item.name) === "Text" ? "Text document" : langLabel(item.name) + " file";
   if (k === "image") return e.toUpperCase() + " image";
@@ -580,6 +613,7 @@ const state = {
   local: { name: "", reachable: true, os: "", path_style: "posix", case_insensitive: false, initial_root: "/", browse_root: "/" },
   servers: [],
   serversUnknown: false, // the server list could not be read at start-up
+  serversDenied: "", // why this console may not list servers, if it may not
   panes: [],
   active: 0,
   view: "files",
@@ -1017,6 +1051,7 @@ function populateServerSelect(p) {
   for (const s of state.servers) {
     sel.append(h("option", { value: s.name, text: s.reachable ? s.name : s.name + " — offline", disabled: !s.reachable && s.name !== p.server }));
   }
+  if (state.serversDenied) sel.append(h("option", { value: "", text: "Servers hidden by your token", disabled: true }));
   sel.value = p.server;
   renderSourceChrome(p);
 }
@@ -2016,7 +2051,7 @@ function onGridKey(p, e) {
       const it = items[cur];
       if (!it) return;
       if (mod && !it.is_dir) downloadItems(p, [it]);
-      else if (e.shiftKey && isTextFile(it.name)) openEditor(p, it);
+      else if (e.shiftKey && canEdit(it)) openEditor(p, it);
       else openItem(p, it);
       return;
     }
@@ -2068,7 +2103,7 @@ function onGridKey(p, e) {
     case "p": case "P": e.preventDefault(); togglePreview(p); return;
     case "e": case "E": {
       const it = items[cur];
-      if (it && !it.is_dir && isTextFile(it.name)) { e.preventDefault(); openEditor(p, it); }
+      if (it && canEdit(it)) { e.preventDefault(); openEditor(p, it); }
       return;
     }
     case "n": case "N": if (e.shiftKey) { e.preventDefault(); promptMkdir(p); } return;
@@ -2318,8 +2353,8 @@ function itemMenuItems(p, item, sel) {
   if (item) {
     list.push({ title: multi ? plural(sel.length, "item") + " selected" : item.name });
     if (item.is_dir) list.push({ label: "Open", icon: "arrow-right", hint: "Enter", run: () => navigate(p, fullPath(p, item)) });
-    else list.push({ label: "Preview", icon: "eye", hint: "Enter", disabled: multi, run: () => openPreview(p, item) });
-    if (oneFile && isTextFile(item.name)) list.push({ label: "Edit", icon: "edit", hint: "E", run: () => openEditor(p, item) });
+    else if (item.type !== "other") list.push({ label: "Preview", icon: "eye", hint: "Enter", disabled: multi, run: () => openPreview(p, item) });
+    if (oneFile && canEdit(item)) list.push({ label: "Edit", icon: "edit", hint: "E", run: () => openEditor(p, item) });
     if (!anyDir) list.push({ label: multi ? "Download " + sel.length + " files" : "Download", icon: "download", hint: MOD + "+Enter", run: () => downloadItems(p, sel) });
     list.push("sep");
     list.push({ label: "Copy to…", icon: "copy", run: () => transferDialog(p, "copy") });
@@ -2585,19 +2620,18 @@ async function actCompress(p) {
   const input = h("input", { id: nameId, class: "text-input", type: "text", spellcheck: "false", "aria-describedby": errId });
   const err = h("div", { id: errId, class: "field-error", "aria-live": "polite" });
   let edited = false;
-  // Never suggest the name of an item being archived ("x.tar" from "x.tar"
-  // as .tar): the archive would replace its own input.
-  const same = (a, b) => (p.caseInsensitive ? a.toLowerCase() === b.toLowerCase() : a === b);
+  // Suggest a free name. One of the items being archived can't be replaced
+  // by the archive; anything else in the folder only after asking.
+  const existing = existingNames([...p.byName.values()], p.caseInsensitive);
+  const inputs = existingNames(items, p.caseInsensitive);
   const apply = () => {
-    if (edited) return;
-    const name = base + "." + select.value;
-    input.value = items.some((it) => same(it.name, name)) ? base + "-archive." + select.value : name;
+    if (!edited) input.value = archiveNameFor(base, select.value, (name) => existing.has(name) || inputs.has(name));
   };
   apply();
   select.addEventListener("change", apply);
   const validate = () => {
     let msg = componentNameError(input.value, p.pathStyle);
-    if (!msg && p.byName.has(input.value)) msg = "“" + input.value + "” already exists here and would be replaced — choose another name";
+    if (!msg && inputs.has(input.value)) msg = "“" + input.value + "” is one of the items being archived — choose another name";
     err.textContent = msg;
     input.setAttribute("aria-invalid", msg ? "true" : "false");
     return !msg;
@@ -2628,15 +2662,30 @@ async function actCompress(p) {
   params.set("archive", result.archive);
   params.set("format", result.format);
   for (const it of items) params.append("name", it.name);
-  const dismiss = toast("Compressing " + plural(items.length, "item") + "…");
+  const send = async () => {
+    const dismiss = toast("Compressing " + plural(items.length, "item") + "…");
+    try { await postForm("/api/compress", params); } finally { dismiss(); }
+  };
   try {
-    await postForm("/api/compress", params);
+    try {
+      await send();
+    } catch (e) {
+      // The console refuses a name that is taken, also by a file this pane
+      // doesn't show; replace it only when the operator says so.
+      if (!/ already exists; choose another archive name$/.test(e.message)) throw e;
+      const ok = await confirmDialog({
+        title: "Replace “" + result.archive + "”?",
+        message: h("span", null, "It already exists in ", h("strong", { text: locationLabel(at.server, at.path) }), ". The new archive takes its place."),
+        okLabel: "Replace", danger: true,
+      });
+      if (!ok) return;
+      params.set("overwrite", "1");
+      await send();
+    }
   } catch (e) {
-    dismiss();
     toast("Compress failed: " + friendlyError(e, at.server), "error");
     return;
   }
-  dismiss();
   if (stillAt(p, at)) {
     await loadListing(p, { keepScroll: true, focusName: result.archive, quiet: true });
     const i = vis(p).index.get(result.archive);
@@ -3125,7 +3174,7 @@ function startUpload(t) {
 // concurrency budget so they can't exhaust the browser's per-host connection
 // limit; server-side copies/moves hold no browser connection.
 
-const xfer = { list: [], byHub: new Map(), snaps: new Map(), queue: [], active: 0, max: 3, seq: 0, es: null, lastSummary: "" };
+const xfer = { list: [], byHub: new Map(), snaps: new Map(), queue: [], active: 0, max: 3, seq: 0, es: null, connecting: false, lastSummary: "" };
 
 const XFER_ICON = { upload: "upload", download: "download", copy: "copy", move: "move" };
 
@@ -3198,7 +3247,7 @@ function finishTransfer(t, { error = "", cancelled = false } = {}) {
   updateTransfersSummary();
   if (t.onDone) t.onDone(t.state === "done");
   if (t.state === "error") {
-    toast(labelFor(t) + " failed: " + t.error, "error", t.retry ? { action: { label: "Retry", run: () => retryTransfer(t) } } : {});
+    toast(labelFor(t) + (t.error.startsWith("Copied, but ") ? ": " : " failed: ") + t.error, "error", t.retry ? { action: { label: "Retry", run: () => retryTransfer(t) } } : {});
   } else if (t.state === "done" && t.kind !== "download") {
     announce(labelFor(t) + " finished");
   }
@@ -3230,11 +3279,20 @@ function routeFor(t) {
 
 // startDownload hands the file to the browser's download manager with a
 // tracking id; progress, errors and cancellation come back through the hub.
-function startDownload(t) {
+async function startDownload(t) {
   const id = randomHex(16);
   bindHub(t, id);
   t.phase = "Starting";
-  const a = h("a", { href: api("/api/download", { server: t.srcServer, path: t.srcPath, track: id }, { token: true }).toString(), download: t.label, hidden: true });
+  renderTransfer(t);
+  let href;
+  try {
+    href = await ticketURL("/api/download", { server: t.srcServer, path: t.srcPath, track: id });
+  } catch (e) {
+    finishTransfer(t, { error: friendlyError(e) });
+    return;
+  }
+  if (t.state !== "running") return;
+  const a = h("a", { href, download: t.label, hidden: true });
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -3249,25 +3307,32 @@ function startDownload(t) {
 }
 
 function connectTransferStream() {
-  if (xfer.es) return;
-  const es = new EventSource(api("/api/transfers/stream", {}, { token: true }).toString());
-  xfer.es = es;
-  es.onopen = () => { xfer.retryDelay = 0; };
-  es.onmessage = (ev) => {
-    let list;
-    try { list = JSON.parse(ev.data); } catch { return; }
-    if (Array.isArray(list)) for (const s of list) applySnapshot(s);
-  };
-  es.onerror = () => {
-    // Reconnect from here rather than leave the browser to retry at a fixed
-    // interval: back off while the console does not answer, and stop once
-    // it refused this page (FND-0308).
-    es.close();
-    xfer.es = null;
+  if (xfer.es || xfer.connecting) return;
+  // Reconnect from here rather than leave the browser to retry at a fixed
+  // interval with a spent ticket: back off while the console does not answer,
+  // and stop once it refused this page (FND-0308).
+  const retry = () => {
     if (sessionGone) return;
     xfer.retryDelay = Math.max(3000, nextRetryDelay(xfer.retryDelay));
     setTimeout(() => { if (!sessionGone) connectTransferStream(); }, xfer.retryDelay);
   };
+  xfer.connecting = true;
+  ticketURL("/api/transfers/stream").then((url) => {
+    xfer.connecting = false;
+    const es = new EventSource(url);
+    xfer.es = es;
+    es.onopen = () => { xfer.retryDelay = 0; };
+    es.onmessage = (ev) => {
+      let list;
+      try { list = JSON.parse(ev.data); } catch { return; }
+      if (Array.isArray(list)) for (const s of list) applySnapshot(s);
+    };
+    es.onerror = () => {
+      es.close();
+      xfer.es = null;
+      retry();
+    };
+  }, () => { xfer.connecting = false; retry(); });
 }
 
 function applySnapshot(s, { adopt = false } = {}) {
@@ -3301,7 +3366,7 @@ function applySnapshot(s, { adopt = false } = {}) {
   t.cancellable = !!s.cancellable;
   if (t.kind === "download" && t.phase === "Starting") t.phase = "";
   if (s.done) {
-    finishTransfer(t, { error: s.cancelled ? "" : s.error || "", cancelled: !!s.cancelled });
+    finishTransfer(t, { error: s.cancelled ? "" : moveKeptText(s.error || "") || s.error || "", cancelled: !!s.cancelled });
     return;
   }
   renderTransfer(t);
@@ -3480,7 +3545,8 @@ function openPreview(p, item, { keepFocus = false } = {}) {
   // Actions
   const actions = $("#preview-actions");
   actions.replaceChildren();
-  const regular = !item.is_dir && !item.is_symlink;
+  const special = !item.is_dir && !item.is_symlink && item.type === "other"; // device, socket or pipe
+  const regular = !item.is_dir && !item.is_symlink && !special;
   if (item.is_dir) actions.append(h("button", { class: "btn sm primary", type: "button", onclick: () => navigateAt(p, at, full) }, icon("arrow-right"), "Open folder"));
   if (regular) actions.append(h("button", { class: "btn sm primary", type: "button", onclick: () => downloadItems(at, [item]) }, icon("download"), "Download"));
   if (regular && isTextFile(item.name)) actions.append(h("button", { class: "btn sm", type: "button", onclick: () => openEditor(at, item) }, icon("edit"), "Edit"));
@@ -3506,12 +3572,17 @@ function openPreview(p, item, { keepFocus = false } = {}) {
   const k = kindOf(item);
   if (item.is_dir) body.replaceChildren(placeholder("folder", "Folder", "dir"));
   else if (item.is_symlink) body.replaceChildren(placeholder("link", "Symbolic link — the agent resolves it when you open it (links leaving the allowed file roots are refused)."));
+  else if (special) body.replaceChildren(placeholder("file", "A device, socket or pipe has no content to preview."));
   else if (k === "image" && IMAGE_PREVIEW_EXTS.has(extOf(item.name))) {
     if ((item.size || 0) > 25 * 1024 * 1024) body.replaceChildren(placeholder("file-image", "Too large to preview (" + humanSize(item.size) + ")"));
     else {
       const img = h("img", { alt: item.name, decoding: "async" });
       img.addEventListener("error", () => { if (seq === preview.seq) body.replaceChildren(placeholder("alert", "This image couldn't be displayed.")); });
-      img.src = api("/api/preview", { server: p.server, path: full, kind: "image" }, { token: true }).toString();
+      ticketURL("/api/preview", { server: p.server, path: full, kind: "image" }).then((url) => {
+        if (seq === preview.seq) img.src = url;
+      }, (e) => {
+        if (seq === preview.seq) body.replaceChildren(placeholder("alert", "Preview unavailable: " + friendlyError(e)));
+      });
       body.replaceChildren(h("div", { class: "pv-image" }, img));
     }
   } else if (k === "media" || k === "archive" || (k === "image" && !IMAGE_PREVIEW_EXTS.has(extOf(item.name)) && extOf(item.name) !== "svg")) {
@@ -4364,6 +4435,12 @@ function isTextFile(name) {
   return TEXT_EXTS.has(e) || EXT_LANG[e] !== undefined;
 }
 
+// canEdit reports whether the editor can open an entry: a text file by name,
+// and not a folder, device, socket or pipe.
+function canEdit(item) {
+  return !item.is_dir && item.type !== "other" && isTextFile(item.name);
+}
+
 function langFor(name) {
   return EXT_LANG[extOf(name)] || "text";
 }
@@ -4942,7 +5019,11 @@ async function loadServers() {
   let payload;
   try {
     payload = await getJSON("/api/servers");
-    state.serversUnknown = false;
+    // Not allowed to list servers: only Local is known, so keep the saved
+    // layout, as when the list can't be read.
+    state.serversDenied = payload.servers_denied || "";
+    state.serversUnknown = !!state.serversDenied;
+    if (state.serversDenied) toast("Servers are hidden, only this machine's files are shown: " + state.serversDenied, "error");
   } catch (e) {
     toast("Couldn't load servers: " + friendlyError(e), "error");
     payload = { local: state.local, servers: [] };
@@ -4995,6 +5076,8 @@ async function refreshServers() {
   } catch {
     return;
   }
+  // An answer that hides the servers says nothing about which still exist.
+  if (payload.servers_denied && (state.serversDenied || !state.serversUnknown)) return;
   // The start-up read failed: rebuild from the saved layout, which was kept.
   if (state.serversUnknown) { await loadServers(); return; }
   const before = new Map(state.servers.map((s) => [s.name, s]));
@@ -6075,7 +6158,29 @@ function streamRun(id) {
   if (ctl.streams.has(id)) return;
   const o = ctl.out.get(id) || { chunks: [], lastSeq: 0 };
   ctl.out.set(id, o);
-  const es = new EventSource(api("/api/runs/stream", { id, after: String(o.lastSeq) }, { token: true }).toString());
+  // Held from here on, so nothing opens a second stream while the ticket for
+  // this one is on its way.
+  ctl.streams.set(id, null);
+  // Reconnect from the last chunk we have, unless the run is gone, backing
+  // off while the console does not answer (FND-0308).
+  const retry = () => {
+    ctl.streams.delete(id);
+    if (sessionGone) return;
+    o.retryDelay = nextRetryDelay(o.retryDelay);
+    setTimeout(() => {
+      if (sessionGone || ctl.streams.has(id)) return;
+      const run = ctl.runs.find((r) => r.id === id);
+      if (run && run.state === "running") streamRun(id);
+      else if (run) fetchRun(id);
+    }, o.retryDelay);
+  };
+  ticketURL("/api/runs/stream", { id, after: String(o.lastSeq) }).then((url) => openRunStream(id, o, url, retry), retry);
+}
+
+// openRunStream follows run id into its output o until the run finishes, or
+// calls retry when the stream breaks first.
+function openRunStream(id, o, url, retry) {
+  const es = new EventSource(url);
   ctl.streams.set(id, es);
   let finished = false;
   es.addEventListener("chunk", (ev) => {
@@ -6105,17 +6210,7 @@ function streamRun(id) {
   es.onopen = () => { o.retryDelay = 0; };
   es.onerror = () => {
     es.close();
-    ctl.streams.delete(id);
-    if (finished || sessionGone) return;
-    // Reconnect from the last chunk we have, unless the run is gone, backing
-    // off while the console does not answer (FND-0308).
-    o.retryDelay = nextRetryDelay(o.retryDelay);
-    setTimeout(() => {
-      if (sessionGone || ctl.streams.has(id)) return;
-      const run = ctl.runs.find((r) => r.id === id);
-      if (run && run.state === "running") streamRun(id);
-      else if (run) fetchRun(id);
-    }, o.retryDelay);
+    if (!finished) retry();
   };
 }
 
@@ -6782,7 +6877,7 @@ function renderAddServer(prefill = {}) {
       w.password = password.value; w.sudo = sudo.input.checked; w.agentPort = agentPort.value.trim();
     };
     const authSeg = h("div", { class: "segmented", role: "radiogroup", "aria-label": "Sign in with" },
-      [["fleet", "Fleet's keys"], ["key", "A key file"], ["password", "Password"]].map(([v, label]) => h("button", {
+      [["fleet", "The controller's keys"], ["key", "A key file"], ["password", "Password"]].map(([v, label]) => h("button", {
         type: "button", role: "radio", "aria-checked": String(w.auth === v), onclick: () => { keep(); w.auth = v; stepAgent(); },
       }, label)));
     install.input.addEventListener("change", () => { keep(); stepAgent(); });
@@ -6838,7 +6933,7 @@ function renderAddServer(prefill = {}) {
       ["Name", w.name], ["Address", w.address], ["Connection", "Direct"],
       ["Agent", w.install ? "Install now over SSH" : "Register only, install it later"],
       ...(w.install ? [["Sign in as", w.user + " on port " + w.sshPort + (w.sudo ? ", with sudo" : "")],
-        ["With", w.auth === "fleet" ? "Fleet's keys" : w.auth === "key" ? w.keyPath : "A password"]] : []),
+        ["With", w.auth === "fleet" ? "The controller's keys" : w.auth === "key" ? w.keyPath : "A password"]] : []),
       ["Agent port", w.agentPort || "Fleet's default"],
     ];
     const req = request();
@@ -6917,6 +7012,7 @@ function renderAddServer(prefill = {}) {
 async function serverNamesNow() {
   try {
     const d = await getJSON("/api/servers");
+    if (d && d.servers_denied) return null;
     const list = Array.isArray(d) ? d : (d && d.servers) || [];
     return new Set(list.map((s) => s.name));
   } catch {
@@ -7266,7 +7362,13 @@ function streamTerminal(t) {
   t.retryTimer = 0;
   // A closed tab, or a console that refused this page's token, ends the loop.
   if (t.closed || sessionGone) return;
-  const es = new EventSource(api("/api/term/stream", { id: t.id, after: String(t.lastSeq) }, { token: true }).toString());
+  ticketURL("/api/term/stream", { id: t.id, after: String(t.lastSeq) }).then((url) => {
+    if (!t.closed) openTerminalStream(t, url);
+  }, () => terminalStreamLost(t));
+}
+
+function openTerminalStream(t, url) {
+  const es = new EventSource(url);
   t.es = es;
   es.onopen = () => { t.retryDelay = 0; };
   es.addEventListener("data", (ev) => {
@@ -7284,25 +7386,30 @@ function streamTerminal(t) {
     try { sum = JSON.parse(ev.data); } catch { /* ignore */ }
     endTerminal(t, sum);
   });
-  // Any error ends this stream, and this page reconnects from the last chunk
-  // it has (after=lastSeq), backing off, rather than leaving the browser to
-  // retry on its own at a fixed interval while the console is down. Only a
-  // session the server no longer knows ends here.
   es.onerror = () => {
     es.close();
-    if (t.closed) return;
-    const retry = () => {
-      if (t.closed || sessionGone) return;
-      t.retryDelay = nextRetryDelay(t.retryDelay);
-      t.retryTimer = setTimeout(() => streamTerminal(t), t.retryDelay);
-    };
-    getJSON("/api/term").then((d) => {
-      if (t.closed) return;
-      const s = (d.sessions || []).find((x) => x.id === t.id);
-      if (s && s.state === "running") retry();
-      else endTerminal(t, s || { exit_code: -1, error: "the session is gone" });
-    }).catch(retry);
+    terminalStreamLost(t);
   };
+}
+
+// terminalStreamLost runs when a terminal's stream broke or could not be
+// opened. This page reconnects from the last chunk it has (after=lastSeq),
+// backing off, rather than leaving the browser to retry on its own at a fixed
+// interval, with a spent ticket, while the console is down. Only a session the
+// server no longer knows ends here.
+function terminalStreamLost(t) {
+  if (t.closed) return;
+  const retry = () => {
+    if (t.closed || sessionGone) return;
+    t.retryDelay = nextRetryDelay(t.retryDelay);
+    t.retryTimer = setTimeout(() => streamTerminal(t), t.retryDelay);
+  };
+  getJSON("/api/term").then((d) => {
+    if (t.closed) return;
+    const s = (d.sessions || []).find((x) => x.id === t.id);
+    if (s && s.state === "running") retry();
+    else endTerminal(t, s || { exit_code: -1, error: "the session is gone" });
+  }).catch(retry);
 }
 
 function endTerminal(t, sum) {

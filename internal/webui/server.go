@@ -457,7 +457,7 @@ func (ts *ticketStore) redeem(code, path string, now time.Time) (string, bool) {
 // here too, outside trackActivity, so a page renewing its streams does not
 // count as someone using the console.
 //
-// ?t=<token> keeps working for pages that do not use tickets yet.
+// These endpoints no longer take ?t=<token> (see presentedToken).
 func (s *Server) withTickets(next http.Handler) http.Handler {
 	mint := s.guard(postOnly(s.handleTicket))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -467,7 +467,7 @@ func (s *Server) withTickets(next http.Handler) http.Handler {
 		}
 		q := r.URL.Query()
 		if code := q.Get("ticket"); code != "" && r.Method == http.MethodGet &&
-			r.Header.Get("X-Fleet-Token") == "" && q.Get("t") == "" {
+			r.Header.Get("X-Fleet-Token") == "" {
 			if token, ok := s.tickets.redeem(code, r.URL.Path, time.Now()); ok && token != "" {
 				r = r.Clone(r.Context())
 				r.Header.Set("X-Fleet-Token", token)
@@ -626,10 +626,14 @@ func (s *Server) guard(next http.HandlerFunc) http.HandlerFunc {
 }
 
 // presentedToken is the session token a request carries: the X-Fleet-Token
-// header, else ?t=.
+// header, else ?t=. A GET of an endpoint that takes tickets must not carry the
+// token in its URL, which is where a browser would keep it (FND-0281).
 func presentedToken(r *http.Request) string {
 	if provided := r.Header.Get("X-Fleet-Token"); provided != "" {
 		return provided
+	}
+	if ticketPaths[r.URL.Path] && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		return ""
 	}
 	return r.URL.Query().Get("t")
 }

@@ -64,7 +64,7 @@ func TestAppJSControlOutputStaysBounded(t *testing.T) {
 const ctl = { streams: new Map(), out: new Map(), active: "r1", runs: [{ id: "r1", state: "running" }] };
 let es = null, appended = 0, redrawn = 0;
 class EventSource { constructor() { es = this; this.l = {}; } addEventListener(n, f) { this.l[n] = f; } close() {} }
-function api(p) { return { toString: () => p }; }
+async function ticketURL(p) { return p; }
 function appendTerm() { appended++; }
 function renderTerm() { redrawn++; appended = 0; }
 function renderRunHeader() {}
@@ -74,7 +74,9 @@ function onRunFinished() {}
 function fetchRun() {}
 `
 	scenario := `
+(async () => {
 streamRun("r1");
+await new Promise((r) => setImmediate(r));
 const text = "x".repeat(1000);
 for (let seq = 1; seq <= 30000; seq++) es.l.chunk({ data: JSON.stringify({ seq, text, stream: "out" }) });
 const o = ctl.out.get("r1");
@@ -86,11 +88,12 @@ check(o.truncated === true, true, "dropping output is flagged");
 check(redrawn > 0, true, "the output was redrawn from what is kept");
 check(appended <= 20000, true, "nodes appended since the last redraw (" + appended + ") stay bounded");
 done();
+})().catch((e) => { console.error(e); process.exit(1); });
 `
 	runAppJSScenario(t, "control output bound",
 		appJSCheckHelpers, stubs,
 		appJSConst(t, src, "RUN_KEEP_BYTES"), appJSConst(t, src, "RUN_KEEP_CHUNKS"),
-		appJSFunction(t, src, "keepRunChunk"), appJSFunction(t, src, "streamRun"), scenario)
+		appJSFunction(t, src, "keepRunChunk"), appJSFunction(t, src, "streamRun"), appJSFunction(t, src, "openRunStream"), scenario)
 }
 
 // FND-0313: a late failure of an earlier open must not close the editor that

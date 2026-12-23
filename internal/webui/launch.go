@@ -439,7 +439,8 @@ func (s *Server) bindToToken(r *http.Request) (*http.Request, func()) {
 }
 
 // IdleFor reports how long it has been since someone last used the UI
-// (zero while a request of theirs, such as an upload, is still running).
+// (zero while a request of theirs, such as an upload, or a background
+// transfer they started is still running).
 // Before the first use it counts from when the server started.
 func (s *Server) IdleFor() time.Duration {
 	if s.activity.inFlight.Load() > 0 {

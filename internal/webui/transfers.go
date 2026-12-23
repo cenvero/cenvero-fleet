@@ -288,8 +288,9 @@ func (s *Server) handleTransfers(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleTransferCancel cancels a cancellable transfer (POST, CSRF-checked).
-// Server-side copy/move/upload legs run inside core APIs that cannot be
-// interrupted, so only transfers the web UI itself streams are cancellable.
+// Only the downloads the web UI streams register a cancel function. Uploads,
+// copies and moves do not: some of their legs run in core APIs that take no
+// context, so they end early only when the server stops.
 func (s *Server) handleTransferCancel(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
 	if id == "" {

@@ -12,39 +12,111 @@ import (
 	"time"
 )
 
-// FND-0281: fetch and XHR send the token in a header only; the URL carries
-// it just for the loads that cannot send a header.
-func TestAppJSTokenStaysOutOfFetchURLs(t *testing.T) {
+// FND-0281: no URL the page builds carries the token; the loads that cannot
+// send a header carry a one-time ticket instead. Read from the source, so it
+// also runs where node is missing.
+func TestAppJSHeaderlessLoadsUseTickets(t *testing.T) {
+	t.Parallel()
+	src := appJSSource(t)
+	for _, bad := range []string{`searchParams.set("t"`, "token: true", `"?t=" + TOKEN`, `t: TOKEN`} {
+		if strings.Contains(src, bad) {
+			t.Errorf("app.js puts the token in a URL: %s", bad)
+		}
+	}
+	tickets := map[string]bool{}
+	for _, m := range regexp.MustCompile(`ticketURL\("([^"]+)"`).FindAllStringSubmatch(src, -1) {
+		if tickets[m[1]] {
+			t.Errorf("two loads of %s: check that each takes its own ticket", m[1])
+		}
+		tickets[m[1]] = true
+		if !ticketPaths[m[1]] {
+			t.Errorf("app.js asks for a ticket for %s, which takes none", m[1])
+		}
+	}
+	for _, want := range []string{"/api/download", "/api/preview", "/api/transfers/stream", "/api/runs/stream", "/api/term/stream"} {
+		if !tickets[want] {
+			t.Errorf("app.js loads %s without a ticket", want)
+		}
+	}
+	// A ticket works once, so every stream takes a URL made for it alone.
+	if all, fresh := strings.Count(src, "new EventSource("), strings.Count(src, "new EventSource(url)"); all != 3 || fresh != 3 {
+		t.Errorf("%d event streams, %d opened on a ticket URL, want 3 and 3", all, fresh)
+	}
+}
+
+func TestAppJSTicketURL(t *testing.T) {
 	t.Parallel()
 	src := appJSSource(t)
 	stubs := `
 const location = { origin: "http://127.0.0.1:7777" };
 const TOKEN = "secret-token";
+let minted = [];
+async function postJSON(path, q) { minted.push([path, q.path]); return { ticket: "tk" + minted.length }; }
 `
 	scenario := `
-const plain = api("/api/list", { server: "web1", path: "/etc", empty: "" });
-check(plain.searchParams.has("t"), false, "a fetch URL carries no token");
-check(plain.searchParams.get("server"), "web1", "parameters are kept");
-check(plain.searchParams.has("empty"), false, "empty parameters are left out");
-const stream = api("/api/runs/stream", { id: "r1" }, { token: true });
-check(stream.searchParams.get("t"), "secret-token", "a header-less load carries the token");
-check(stream.searchParams.get("id"), "r1", "and its parameters");
-done();
+(async () => {
+  const plain = api("/api/list", { server: "web1", path: "/etc", empty: "" });
+  check(plain.searchParams.get("server"), "web1", "parameters are kept");
+  check(plain.searchParams.has("empty"), false, "empty parameters are left out");
+  const one = new URL(await ticketURL("/api/download", { server: "web1", path: "/etc/hosts" }));
+  const two = new URL(await ticketURL("/api/download", { server: "web1", path: "/etc/hosts" }));
+  check(minted, [["/api/ticket", "/api/download"], ["/api/ticket", "/api/download"]], "a ticket is taken for each load");
+  check([one.searchParams.get("ticket"), two.searchParams.get("ticket")], ["tk1", "tk2"], "and used for it alone");
+  check(one.searchParams.get("path"), "/etc/hosts", "with the load's own parameters");
+  check([plain, one, two].some((u) => u.toString().includes(TOKEN)), false, "the token is in none of them");
+  done();
+})().catch((e) => { console.error(e); process.exit(1); });
 `
-	runAppJSScenario(t, "token in URLs", appJSCheckHelpers, stubs, appJSFunction(t, src, "api"), scenario)
+	runAppJSScenario(t, "ticket URLs", appJSCheckHelpers, stubs, appJSFunction(t, src, "api"), appJSFunction(t, src, "ticketURL"), scenario)
+}
 
-	// Every header-less load asks for the token; nothing else does.
-	tokenLoads := regexp.MustCompile(`new EventSource\(api\([^\n]*\{ token: true \}\)|img\.src = api\([^\n]*\{ token: true \}\)|href: api\("/api/download"[^\n]*\{ token: true \}\)`)
-	for _, pattern := range []string{`new EventSource(`, `img.src = api(`, `href: api("/api/download"`} {
-		for _, line := range strings.Split(src, "\n") {
-			if strings.Contains(line, pattern) && !tokenLoads.MatchString(line) {
-				t.Errorf("header-less load without { token: true }: %s", strings.TrimSpace(line))
-			}
+// Follow-ups of the web backend work, read from the source so they also run
+// where node is missing.
+func TestAppJSFollowsTheBackendRules(t *testing.T) {
+	t.Parallel()
+	src := appJSSource(t)
+	for _, tc := range []struct{ fn, want, why string }{
+		{"serverNamesNow", "if (d && d.servers_denied) return null;", "a refused server list is not an empty one"},
+		{"loadServers", "state.serversDenied = payload.servers_denied", "the refusal is shown"},
+		{"refreshServers", "if (payload.servers_denied &&", "a refused list moves no pane"},
+		{"populateServerSelect", "state.serversDenied", "the refusal is shown"},
+		{"actCompress", `params.set("overwrite", "1")`, "a confirmed replacement is sent as one"},
+		{"openPreview", `item.type === "other"`, "devices, sockets and pipes are not read"},
+		{"canEdit", `item.type !== "other"`, "devices, sockets and pipes are not edited"},
+		{"applySnapshot", "moveKeptText(", "a move that kept its source says so"},
+		{"friendlyError", "moveKeptText(", "a move that kept its source says so"},
+	} {
+		if !strings.Contains(appJSFunction(t, src, tc.fn), tc.want) {
+			t.Errorf("%s lacks %s (%s)", tc.fn, tc.want, tc.why)
 		}
 	}
-	if got, want := strings.Count(src, "{ token: true })"), 5; got != want {
-		t.Errorf("{ token: true } used %d times, want %d (three streams, the download link, the image preview)", got, want)
+	// friendlyError recognises the server's own words; keep the two in step.
+	for _, tc := range []struct{ server, page string }{
+		{errGuardUnavailable.Error(), "cannot tell which SSH key files"},
+		{errPathTooLong.Error(), "path is too long for the web UI"},
+		{errContainsProtected.Error(), "contains the controller's configuration directory"},
+		{errMoveKept([]string{"a"}, 1).Error(), "copied, but the source was not removed completely: "},
+	} {
+		if !strings.Contains(tc.server, tc.page) || !strings.Contains(src, tc.page) {
+			t.Errorf("%q is not matched by app.js (%q)", tc.server, tc.page)
+		}
 	}
+	if strings.Contains(src, `"Fleet's keys"`) {
+		t.Error("the add-server wizard should name the controller's keys")
+	}
+}
+
+func TestAppJSArchiveNameIsFree(t *testing.T) {
+	t.Parallel()
+	src := appJSSource(t)
+	scenario := `
+const has = (...names) => (n) => names.includes(n);
+check(archiveNameFor("site", "zip", has()), "site.zip", "a free name is used as it is");
+check(archiveNameFor("site", "zip", has("site.zip")), "site-2.zip", "a taken one is numbered");
+check(archiveNameFor("site", "tar.gz", has("site.tar.gz", "site-2.tar.gz")), "site-3.tar.gz", "until it is free");
+done();
+`
+	runAppJSScenario(t, "archive name", appJSCheckHelpers, appJSFunction(t, src, "archiveNameFor"), scenario)
 }
 
 // FND-0282: a browser that refuses site storage throws on sessionStorage;
@@ -106,6 +178,9 @@ check(fe("open /etc/shadow: permission denied"), "Permission denied.", "permissi
 check(fe("stat /tmp/x: no such file or directory"), "It no longer exists — it may have been moved or deleted.", "no such file");
 check(fe("access to /root is not permitted"), "The agent on web1 doesn't allow access to that location.", "agent policy");
 check(fe("can't write there: path is outside the agent's allowed file roots"), "That location is outside web1's allowed file roots.", "apostrophes are not quotes");
+check(fe("copied, but the source was not removed completely: 2 item(s) changed or appeared while it was being transferred and were kept (a.txt, not found/b)"), "Copied, but 2 items in the source changed or appeared meanwhile and stayed there: a.txt, not found/b.", "a move that kept items");
+check(fe("copied, but the source was not removed: remove /srv/a: permission denied"), "Copied, but the source was not removed: remove /srv/a: permission denied", "a move that kept its source");
+check(fe("access denied: a server record could not be read, so the web UI cannot tell which SSH key files to keep out of the Local source (open web1: permission denied); fix or remove that record, then retry").startsWith("Files on this machine are closed for now: a server record could not be read"), true, "the guard is unavailable");
 check(fe("Failed to fetch"), "Lost the connection to the Fleet console. Is ` + "`fleet console`" + ` still running?", "console gone");
 done();
 `
@@ -465,7 +540,7 @@ globalThis.clearTimeout = (id) => { if (id && timers[id - 1]) timers[id - 1].can
 const streams = [];
 class EventSource { constructor(url) { this.url = url; this.readyState = 0; this.l = {}; streams.push(this); } addEventListener(n, f) { this.l[n] = f; } close() { this.readyState = 2; } }
 EventSource.CLOSED = 2;
-function api(p) { return { toString: () => p }; }
+async function ticketURL(p) { return p; }
 const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
 const fire = () => { const t = timers[timers.length - 1]; if (t && !t.cancelled) { t.cancelled = true; t.fn(); } };
 `
@@ -491,6 +566,7 @@ function icon() { return null; }
     xt: { write() { ended.push("write"); }, dispose() {} }, host: { append() {}, remove() {} } };
   termUI.sessions.set("s1", t); termUI.order.push("s1");
   streamTerminal(t);
+  await settle();
   const delays = [];
   for (let i = 0; i < 8; i++) {
     // Left CONNECTING, as a browser leaves a stream it retries on its own:
@@ -501,6 +577,7 @@ function icon() { return null; }
     check(es.readyState, EventSource.CLOSED, "the failed stream is closed (" + i + ")");
     delays.push(timers[timers.length - 1].ms);
     fire();
+    await settle();
   }
   check(delays.slice(0, 4), [1000, 2000, 4000, 8000], "the delay doubles");
   check(Math.max(...delays) <= 30000, true, "and is capped");
@@ -523,6 +600,7 @@ function icon() { return null; }
   // A console that refused the page's token ends the loop too.
   const t2 = { id: "s2", server: "web1", state: "running", lastSeq: 0, closed: false, retryTimer: 0, retryDelay: 0, xt: { write() {}, dispose() {} }, host: { append() {}, remove() {} } };
   streamTerminal(t2);
+  await settle();
   const timersBefore = timers.length;
   sessionGone = true;
   const es2 = streams[streams.length - 1];
@@ -535,7 +613,8 @@ function icon() { return null; }
 `
 	runAppJSScenario(t, "terminal retry", appJSCheckHelpers, retryStubs, stubs,
 		appJSSection(t, src, "const STREAM_RETRY_FIRST", "function streamTerminal"),
-		appJSFunction(t, src, "streamTerminal"), appJSFunction(t, src, "endTerminal"), appJSFunction(t, src, "closeTerminal"), scenario)
+		appJSFunction(t, src, "streamTerminal"), appJSFunction(t, src, "openTerminalStream"), appJSFunction(t, src, "terminalStreamLost"),
+		appJSFunction(t, src, "endTerminal"), appJSFunction(t, src, "closeTerminal"), scenario)
 }
 
 // FND-0308: run streams back off the same way and stop when the console
@@ -557,11 +636,15 @@ function fetchRun() {}
 	scenario := `
 (async () => {
   streamRun("r1");
+  streamRun("r1");
+  await settle();
+  check(streams.length, 1, "one stream, also while its ticket is on the way");
   const delays = [];
   for (let i = 0; i < 7; i++) {
     streams[streams.length - 1].onerror();
     delays.push(timers[timers.length - 1].ms);
     fire();
+    await settle();
   }
   check(delays.slice(0, 3), [1000, 2000, 4000], "the delay doubles");
   check(delays[delays.length - 1], 30000, "and is capped at 30 s");
@@ -574,7 +657,7 @@ function fetchRun() {}
 `
 	runAppJSScenario(t, "run retry", appJSCheckHelpers, retryStubs, stubs,
 		appJSSection(t, src, "const STREAM_RETRY_FIRST", "function streamTerminal"),
-		appJSFunction(t, src, "streamRun"), scenario)
+		appJSFunction(t, src, "streamRun"), appJSFunction(t, src, "openRunStream"), scenario)
 }
 
 // FND-0315: the highlighter takes linear time on hostile file content at the

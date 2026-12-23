@@ -175,7 +175,7 @@ func TestIdleIgnoresThePagesOwnRequests(t *testing.T) {
 	old := time.Now().Add(-time.Hour).UnixNano()
 	s.activity.last.Store(old)
 	for _, p := range []string{"/api/overview", "/api/transfers", "/app.js"} {
-		res, err := http.Get(ts.URL + p + "?t=" + s.Token())
+		res, err := tokenGet(ts.URL + p + "?t=" + s.Token())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -202,7 +202,7 @@ func TestIdleIgnoresThePagesOwnRequests(t *testing.T) {
 		t.Fatalf("requests without credentials counted as use (idle %s)", got)
 	}
 
-	res, err := http.Get(ts.URL + "/api/servers?t=" + s.Token())
+	res, err := tokenGet(ts.URL + "/api/servers?t=" + s.Token())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +241,7 @@ func TestSetTokenAcceptsOnlyGeneratedTokens(t *testing.T) {
 
 func consoleGet(t *testing.T, u string) (int, string) {
 	t.Helper()
-	res, err := http.Get(u)
+	res, err := tokenGet(u)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +310,7 @@ func TestReusedLaunchCodeEndsStreamsOnTheOldToken(t *testing.T) {
 	t.Parallel()
 	s, ts := newTestServer(t)
 	oldToken := s.Token()
-	res, err := http.Get(ts.URL + "/api/transfers/stream?t=" + oldToken)
+	res, err := tokenGet(ts.URL + "/api/transfers/stream?t=" + oldToken)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +349,7 @@ func TestReusedLaunchCodeEndsStreamsOnTheOldToken(t *testing.T) {
 	}
 
 	// A stream opened with the new token is not ended by anything above.
-	res2, err := http.Get(ts.URL + "/api/transfers/stream?t=" + s.Token())
+	res2, err := tokenGet(ts.URL + "/api/transfers/stream?t=" + s.Token())
 	if err != nil {
 		t.Fatal(err)
 	}

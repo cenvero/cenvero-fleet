@@ -47,6 +47,28 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// tokenGet sends a GET with the token the URL names as ?t= in the
+// X-Fleet-Token header instead: the endpoints that take tickets refuse it in
+// the URL.
+func tokenGet(rawURL string) (*http.Response, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	q := u.Query()
+	token := q.Get("t")
+	q.Del("t")
+	u.RawQuery = q.Encode()
+	req, err := http.NewRequest(http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	if token != "" {
+		req.Header.Set("X-Fleet-Token", token)
+	}
+	return http.DefaultClient.Do(req)
+}
+
 // postAPI sends an authenticated POST with the given Origin (empty = none).
 func postAPI(t *testing.T, s *Server, base, endpoint string, params url.Values, origin string) (int, string) {
 	t.Helper()

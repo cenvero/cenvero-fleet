@@ -49,11 +49,11 @@ func TestLocalReadsDoNotBlockOnAFIFO(t *testing.T) {
 	client := &http.Client{Timeout: 5 * time.Second}
 	do := func(method, endpoint string, q url.Values) int {
 		t.Helper()
-		q.Set("t", s.Token())
 		req, err := http.NewRequest(method, ts.URL+endpoint+"?"+q.Encode(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
+		req.Header.Set("X-Fleet-Token", s.Token())
 		if method == http.MethodPost {
 			req.Header.Set("Origin", ts.URL)
 		}

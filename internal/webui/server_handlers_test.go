@@ -512,6 +512,61 @@ func TestTicketsOpenOneLoadOnce(t *testing.T) {
 	}
 }
 
+// FND-0281: the endpoints a ticket opens refuse the token in the URL, where a
+// browser would keep it; the header still works.
+func TestTokenInURLIsRefusedWhereTicketsWork(t *testing.T) {
+	t.Parallel()
+	s, ts := newTestServer(t)
+	p := filepath.Join(t.TempDir(), "hello.txt")
+	if err := os.WriteFile(p, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	q := url.Values{"path": {p}, "kind": {"text"}, "id": {"nope"}, "t": {s.Token()}}.Encode()
+	for endpoint := range ticketPaths {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			if res := doReq(t, method, ts.URL+endpoint+"?"+q, nil); res.StatusCode != http.StatusUnauthorized {
+				t.Errorf("%s %s with the token in the URL: %d, want 401", method, endpoint, res.StatusCode)
+			}
+		}
+	}
+	if res := doReq(t, http.MethodGet, ts.URL+"/api/download?"+q, map[string]string{"X-Fleet-Token": s.Token()}); res.StatusCode != http.StatusOK {
+		t.Errorf("download with the header: %d", res.StatusCode)
+	}
+}
+
+// app.js offers to replace an archive when the refusal ends with these words,
+// and then asks again with overwrite=1.
+func TestCompressReplacesAnArchiveOnlyWhenAsked(t *testing.T) {
+	t.Parallel()
+	s, ts := newTestServer(t)
+	dir := t.TempDir()
+	for name, content := range map[string]string{"a.txt": "a", "out.tar": "not an archive"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q := url.Values{"server": {""}, "dir": {dir}, "archive": {"out.tar"}, "format": {"tar"}, "name": {"a.txt"}}
+	code, body := sendAPI(t, s, ts.URL, http.MethodPost, "/api/compress", q, nil)
+	var refusal struct {
+		Error string `json:"error"`
+	}
+	_ = json.Unmarshal([]byte(body), &refusal)
+	const words = " already exists; choose another archive name"
+	if code == http.StatusOK || !strings.HasSuffix(refusal.Error, words) || !strings.Contains(appJSSource(t), words+"$/") {
+		t.Fatalf("taken archive name: %d %s", code, body)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "out.tar")); string(b) != "not an archive" {
+		t.Fatal("the refused archive replaced the file")
+	}
+	q.Set("overwrite", "1")
+	if code, body := sendAPI(t, s, ts.URL, http.MethodPost, "/api/compress", q, nil); code != http.StatusOK {
+		t.Fatalf("with overwrite=1: %d %s", code, body)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "out.tar")); string(b) == "not an archive" {
+		t.Fatal("overwrite=1 replaced nothing")
+	}
+}
+
 // A stream opened with a ticket is ended when the token it stands for is
 // replaced, like one opened with the token itself.
 func TestTicketStreamEndsWhenTokenIsReplaced(t *testing.T) {

@@ -27,9 +27,13 @@ import (
 // getLocal sends an authenticated GET and returns the status and body.
 func getLocal(t *testing.T, s *Server, base, endpoint string, q url.Values) (int, string) {
 	t.Helper()
-	q.Set("t", s.Token())
 	client := &http.Client{Timeout: 10 * time.Second}
-	res, err := client.Get(base + endpoint + "?" + q.Encode())
+	req, err := http.NewRequest(http.MethodGet, base+endpoint+"?"+q.Encode(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Fleet-Token", s.Token())
+	res, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("GET %s: %v", endpoint, err)
 	}

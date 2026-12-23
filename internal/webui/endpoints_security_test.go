@@ -110,7 +110,7 @@ func TestNewEndpointsRejectWrongMethod(t *testing.T) {
 			wrong = []string{http.MethodGet, http.MethodPut, http.MethodDelete}
 		}
 		for _, m := range wrong {
-			res := doReq(t, m, withQuery(ts.URL, ep.path, ep.query, s.Token()), map[string]string{"Origin": ts.URL})
+			res := doReq(t, m, withQuery(ts.URL, ep.path, ep.query, ""), map[string]string{"Origin": ts.URL, "X-Fleet-Token": s.Token()})
 			if res.StatusCode != http.StatusMethodNotAllowed {
 				t.Fatalf("%s %s: status %d, want 405", m, ep.path, res.StatusCode)
 			}
@@ -393,7 +393,7 @@ func TestTransferStreamSendsSnapshots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res := doReq(t, http.MethodGet, withQuery(ts.URL, "/api/transfers/stream", nil, s.Token()), nil)
+	res := doReq(t, http.MethodGet, ts.URL+"/api/transfers/stream", map[string]string{"X-Fleet-Token": s.Token()})
 	if ct := res.Header.Get("Content-Type"); ct != "text/event-stream" {
 		t.Fatalf("stream Content-Type %q", ct)
 	}

@@ -27,7 +27,7 @@ type previewText struct {
 func getPreview(t *testing.T, s *Server, base string, q url.Values) (*http.Response, []byte) {
 	t.Helper()
 	q.Set("t", s.Token())
-	res, err := http.Get(base + "/api/preview?" + q.Encode())
+	res, err := tokenGet(base + "/api/preview?" + q.Encode())
 	if err != nil {
 		t.Fatal(err)
 	}

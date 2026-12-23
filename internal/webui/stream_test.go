@@ -188,7 +188,7 @@ func TestStreamDownloadSequential(t *testing.T) {
 	fake := newFakeRemote(data)
 	s, base := newStreamTestServer(t, fake)
 
-	res, err := http.Get(downloadURL(base, s, nil))
+	res, err := tokenGet(downloadURL(base, s, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +245,7 @@ func TestStreamDownloadFirstByteBeforeCompletion(t *testing.T) {
 	s, base := newStreamTestServer(t, fake)
 
 	start := time.Now()
-	res, err := http.Get(downloadURL(base, s, nil))
+	res, err := tokenGet(downloadURL(base, s, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +281,7 @@ func TestStreamDownloadSwitchesToParallelCopy(t *testing.T) {
 	fake.dlDelay = 150 * time.Millisecond // parallel finishes first
 	s, base := newStreamTestServer(t, fake)
 
-	res, err := http.Get(downloadURL(base, s, nil))
+	res, err := tokenGet(downloadURL(base, s, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +315,7 @@ func TestStreamDownloadFallsBackWhenSequentialFails(t *testing.T) {
 	fake.dlDelay = 200 * time.Millisecond
 	s, base := newStreamTestServer(t, fake)
 
-	res, err := http.Get(downloadURL(base, s, nil))
+	res, err := tokenGet(downloadURL(base, s, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +349,7 @@ func TestStreamDownloadAbortsWhenFileChangesDuringRead(t *testing.T) {
 	s, base := newStreamTestServer(t, fake)
 	track := strings.Repeat("ab", 16)
 
-	res, err := http.Get(downloadURL(base, s, url.Values{"track": {track}}))
+	res, err := tokenGet(downloadURL(base, s, url.Values{"track": {track}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -376,7 +376,7 @@ func TestStreamDownloadAbortsWhenParallelCopyDisagrees(t *testing.T) {
 	fake.dlData = corrupt
 	s, base := newStreamTestServer(t, fake)
 
-	res, err := http.Get(downloadURL(base, s, nil))
+	res, err := tokenGet(downloadURL(base, s, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -390,7 +390,7 @@ func TestStreamDownloadAbortsWhenFileGrows(t *testing.T) {
 	fake.catExtra = []byte("appended while reading")
 	s, base := newStreamTestServer(t, fake)
 
-	res, err := http.Get(downloadURL(base, s, nil))
+	res, err := tokenGet(downloadURL(base, s, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,7 +405,7 @@ func TestStreamDownloadAbortsOnMidStreamReadError(t *testing.T) {
 	s, base := newStreamTestServer(t, fake)
 	track := strings.Repeat("cd", 16)
 
-	res, err := http.Get(downloadURL(base, s, url.Values{"track": {track}}))
+	res, err := tokenGet(downloadURL(base, s, url.Values{"track": {track}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -424,7 +424,7 @@ func TestStreamDownloadStopsWhenClientDisconnects(t *testing.T) {
 	s, base := newStreamTestServer(t, fake)
 	track := strings.Repeat("ef", 16)
 
-	res, err := http.Get(downloadURL(base, s, url.Values{"track": {track}}))
+	res, err := tokenGet(downloadURL(base, s, url.Values{"track": {track}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -454,7 +454,7 @@ func TestStreamDownloadCancelFromTransfersPanel(t *testing.T) {
 	s, base := newStreamTestServer(t, fake)
 	track := strings.Repeat("0f", 16)
 
-	res, err := http.Get(downloadURL(base, s, url.Values{"track": {track}}))
+	res, err := tokenGet(downloadURL(base, s, url.Values{"track": {track}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -487,7 +487,7 @@ func TestStreamDownloadErrorsBeforeFirstByteAreJSON(t *testing.T) {
 	fake := newFakeRemote([]byte("x"))
 	fake.statErr = errors.New("invalid_path: path is outside the agent's allowed file roots")
 	s, base := newStreamTestServer(t, fake)
-	res, err := http.Get(downloadURL(base, s, nil))
+	res, err := tokenGet(downloadURL(base, s, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -507,7 +507,7 @@ func TestStreamDownloadRejectsDirectoryAndBadTrackID(t *testing.T) {
 	fake := newFakeRemote(nil)
 	s, base := newStreamTestServer(t, fake)
 	s.files = dirRemote{fake}
-	res, err := http.Get(downloadURL(base, s, nil))
+	res, err := tokenGet(downloadURL(base, s, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -516,7 +516,7 @@ func TestStreamDownloadRejectsDirectoryAndBadTrackID(t *testing.T) {
 		t.Fatalf("directory download status %d", res.StatusCode)
 	}
 	for _, bad := range []string{"NOTHEX", "abc", strings.Repeat("a", 65), "../../etc"} {
-		res, err := http.Get(downloadURL(base, s, url.Values{"track": {bad}}))
+		res, err := tokenGet(downloadURL(base, s, url.Values{"track": {bad}}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -531,7 +531,7 @@ func TestStreamDownloadRejectsDirectoryAndBadTrackID(t *testing.T) {
 	if err := s.hub.startWithID(id, transferMeta{Kind: "download"}); err != nil {
 		t.Fatal(err)
 	}
-	res, err = http.Get(downloadURL(base, s, url.Values{"track": {id}}))
+	res, err = tokenGet(downloadURL(base, s, url.Values{"track": {id}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -550,7 +550,7 @@ func (d dirRemote) StatRemoteFile(_, _ string) (proto.FileStatResult, error) {
 func TestStreamDownloadEmptyFile(t *testing.T) {
 	fake := newFakeRemote([]byte{})
 	s, base := newStreamTestServer(t, fake)
-	res, err := http.Get(downloadURL(base, s, nil))
+	res, err := tokenGet(downloadURL(base, s, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -570,7 +570,7 @@ func TestLocalDownloadStreamsWithRFC6266Name(t *testing.T) {
 		t.Fatal(err)
 	}
 	track := strings.Repeat("9a", 16)
-	res, err := http.Get(ts.URL + "/api/download?" + url.Values{"t": {s.Token()}, "path": {file}, "track": {track}}.Encode())
+	res, err := tokenGet(ts.URL + "/api/download?" + url.Values{"t": {s.Token()}, "path": {file}, "track": {track}}.Encode())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -607,7 +607,7 @@ func TestDownloadAndPreviewValidateLocalPaths(t *testing.T) {
 		{"/api/preview", url.Values{"kind": {"text"}}, http.StatusBadRequest},
 	} {
 		tc.q.Set("t", s.Token())
-		res, err := http.Get(ts.URL + tc.endpoint + "?" + tc.q.Encode())
+		res, err := tokenGet(ts.URL + tc.endpoint + "?" + tc.q.Encode())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -653,7 +653,7 @@ func TestStreamDownloadCancelsParallelEngineItNoLongerNeeds(t *testing.T) {
 	fake.dlDelay = time.Minute // the parallel copy would take far longer
 	s, base := newStreamTestServer(t, fake)
 
-	res, err := http.Get(downloadURL(base, s, nil))
+	res, err := tokenGet(downloadURL(base, s, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -711,7 +711,7 @@ func TestStreamDownloadOverSequentialLimitWaitsForAParallelSlot(t *testing.T) {
 	}()
 	t.Cleanup(func() { <-released })
 
-	res, err := http.Get(downloadURL(base, s, nil))
+	res, err := tokenGet(downloadURL(base, s, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -738,7 +738,7 @@ func TestStreamDownloadOverSequentialLimitFailsBeforeFirstByte(t *testing.T) {
 	s, base := newStreamTestServer(t, fake)
 	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
 
-	res, err := http.Get(downloadURL(base, s, nil))
+	res, err := tokenGet(downloadURL(base, s, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -818,7 +818,7 @@ func TestLocalDownloadFailsWhenTheFileChanges(t *testing.T) {
 			s, ts := newTestServer(t)
 			file := sparseFile(t, size)
 			track := strings.Repeat("5a", 16)
-			res, err := http.Get(ts.URL + "/api/download?" + url.Values{"t": {s.Token()}, "path": {file}, "track": {track}}.Encode())
+			res, err := tokenGet(ts.URL + "/api/download?" + url.Values{"t": {s.Token()}, "path": {file}, "track": {track}}.Encode())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -879,7 +879,7 @@ func TestStreamDownloadFailureIsAudited(t *testing.T) {
 	fake := newFakeRemote(data)
 	fake.catFailAfter = 128 << 10
 	s, base := newStreamTestServer(t, fake)
-	res, err := http.Get(downloadURL(base, s, nil))
+	res, err := tokenGet(downloadURL(base, s, nil))
 	if err != nil {
 		t.Fatal(err)
 	}

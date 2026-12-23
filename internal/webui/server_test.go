@@ -60,7 +60,7 @@ func TestWebUIRequiresToken(t *testing.T) {
 		t.Fatalf("expected 401 without token, got %d", res.StatusCode)
 	}
 
-	res2, err := http.Get(ts.URL + "/api/servers?t=" + s.Token())
+	res2, err := tokenGet(ts.URL + "/api/servers?t=" + s.Token())
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
@@ -91,7 +91,7 @@ func TestWebUIServerPathMetadata(t *testing.T) {
 		t.Fatalf("save windows server: %v", err)
 	}
 
-	res, err := http.Get(ts.URL + "/api/servers?t=" + s.Token())
+	res, err := tokenGet(ts.URL + "/api/servers?t=" + s.Token())
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
@@ -251,7 +251,7 @@ func TestWebUILocalListing(t *testing.T) {
 	}
 
 	u := ts.URL + "/api/list?t=" + s.Token() + "&path=" + url.QueryEscape(dir)
-	res, err := http.Get(u)
+	res, err := tokenGet(u)
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
@@ -408,7 +408,7 @@ func TestWebUIReadWrite(t *testing.T) {
 	}
 
 	u := ts.URL + "/api/read?t=" + s.Token() + "&path=" + url.QueryEscape(file)
-	res, err := http.Get(u)
+	res, err := tokenGet(u)
 	if err != nil {
 		t.Fatalf("read: %v", err)
 	}
@@ -438,7 +438,7 @@ func TestWebUIReadRejectsBinary(t *testing.T) {
 	if err := os.WriteFile(bin, []byte{0x00, 0x01, 0x02, 0x03}, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	res, err := http.Get(ts.URL + "/api/read?t=" + s.Token() + "&path=" + url.QueryEscape(bin))
+	res, err := tokenGet(ts.URL + "/api/read?t=" + s.Token() + "&path=" + url.QueryEscape(bin))
 	if err != nil {
 		t.Fatalf("read: %v", err)
 	}
@@ -473,7 +473,7 @@ func TestWebUIChecksum(t *testing.T) {
 	// sha256("hello")
 	const want = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
 
-	res, err := http.Get(ts.URL + "/api/checksum?t=" + s.Token() + "&path=" + url.QueryEscape(file))
+	res, err := tokenGet(ts.URL + "/api/checksum?t=" + s.Token() + "&path=" + url.QueryEscape(file))
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
