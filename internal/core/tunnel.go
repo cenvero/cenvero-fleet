@@ -4,6 +4,7 @@
 package core
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"sync"
@@ -90,7 +91,7 @@ func (d *TunnelDialer) Close() error {
 // and are multiplexed through the reverse hub's control socket, which does not
 // hand a raw *ssh.Client to the CLI process, so direct-tcpip is not available
 // there.
-func (a *App) OpenTunnelDialer(serverName string) (*TunnelDialer, error) {
+func (a *App) OpenTunnelDialer(ctx context.Context, serverName string) (*TunnelDialer, error) {
 	server, err := a.GetServer(serverName)
 	if err != nil {
 		return nil, err
@@ -98,7 +99,10 @@ func (a *App) OpenTunnelDialer(serverName string) (*TunnelDialer, error) {
 	if server.Mode != transport.ModeDirect {
 		return nil, fmt.Errorf("tunnel requires a direct-mode server; %q is in %s mode", serverName, server.Mode)
 	}
-	session, _, err := a.openDirectSession(server, false)
+	// ctx bounds the connection setup only; the tunnel outlives it.
+	ctx, cancel := context.WithTimeout(ctx, pooledDialHelloTimeoutCap)
+	defer cancel()
+	session, _, err := a.openDirectSessionContext(ctx, server, false)
 	if err != nil {
 		return nil, err
 	}

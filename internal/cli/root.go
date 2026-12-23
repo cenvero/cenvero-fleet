@@ -291,11 +291,13 @@ func NewRootCommand() *cobra.Command {
 }
 
 // helperMustStopFor lists the commands that replace or remove the controller's
-// binary or config dir and so must not run while the background helper does:
-// it would keep running the old binary, or keep writing into a directory
-// being removed. (`config restore` checks the helper's lock itself.)
+// binary, config dir or database and so must not run while the background
+// helper does: it would keep running the old binary, or keep writing into a
+// directory being removed or a database being left behind. (`config restore`
+// checks the helper's lock itself.)
 var helperMustStopFor = map[string]bool{
 	"self-uninstall": true, "recover": true, "update apply": true, "update rollback": true,
+	"database shift": true,
 }
 
 // stopHelperOrFail stops the background helper before a command in
@@ -3560,6 +3562,10 @@ func newUpdateCommand(configDir *string) *cobra.Command {
 				return exitPartialFailure(cmd, app, partial)
 			}
 			if err != nil {
+				if len(result.NotStarted) > 0 {
+					// Interrupted: print what was done and what was left.
+					return errors.Join(err, writeJSON(cmd, result))
+				}
 				return err
 			}
 			return writeJSON(cmd, result)
@@ -5364,6 +5370,10 @@ turn it off.`,
 			})
 			var partial *core.PartialFailureError
 			if err != nil && !errors.As(err, &partial) {
+				if len(result.NotStarted) > 0 {
+					// Interrupted: print what was done and what was left.
+					return errors.Join(err, writeJSON(cmd, result))
+				}
 				return err
 			}
 			fmt.Fprintf(errOut, "Done: %d updated/delivered, %d up to date, %d failed.\n", result.Synced, result.AlreadyUpToDate, result.Failed)

@@ -133,7 +133,7 @@ func TestFileEditUndoForceAndInPlacePassValidation(t *testing.T) {
 		cmd.SetArgs(args)
 		cmd.SilenceUsage, cmd.SilenceErrors = true, true
 		// The flags are accepted; it then stops loading the (missing) config.
-		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "config") {
+		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "not initialized") {
 			t.Errorf("%v: err = %v, want the flags accepted", args, err)
 		}
 	}

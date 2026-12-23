@@ -4,7 +4,6 @@
 package core
 
 import (
-	"os/user"
 	"strings"
 )
 
@@ -81,8 +80,5 @@ func OperatorName(configDir, acting string) string {
 	if cfg, err := LoadConfigShared(ConfigPath(configDir)); err == nil && cfg.Operator != "" {
 		return cfg.Operator
 	}
-	if u, err := user.Current(); err == nil {
-		return u.Username
-	}
-	return "unknown"
+	return localOperator()
 }

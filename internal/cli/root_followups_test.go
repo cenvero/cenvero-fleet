@@ -303,6 +303,29 @@ func TestPartialFailuresPrintTheResultAndExit3(t *testing.T) {
 	}
 }
 
+// An interrupted rollout printed only its error, not which servers were done
+// and which were left (follow-up of FND-0421).
+func TestInterruptedRolloutPrintsWhatWasDone(t *testing.T) {
+	dir := newServerCommandTestConfig(t)
+	origApply, origSync, origMgr := applyFleetUpdate, runAgentSync, runtimeInstallManager
+	t.Cleanup(func() { applyFleetUpdate, runAgentSync, runtimeInstallManager = origApply, origSync, origMgr })
+	runtimeInstallManager = func() core.InstallManager { return core.InstallManagerSelfManaged }
+	fakeTerminal(t, false)
+	interrupted := errors.New("stopped before 1 server(s) were started (db)")
+	applyFleetUpdate = func(*core.App, context.Context, []string, bool, bool) (core.FleetUpdateResult, error) {
+		return core.FleetUpdateResult{Attempted: 1, Succeeded: 1, NotStarted: []string{"db"}}, interrupted
+	}
+	runAgentSync = func(*core.App, context.Context, []string, core.AgentSyncOptions) (core.FleetSyncAgentResult, error) {
+		return core.FleetSyncAgentResult{Synced: 1, NotStarted: []string{"db"}}, interrupted
+	}
+	for _, args := range [][]string{{"update", "apply"}, {"sync-agent"}} {
+		stdout, _, _, err := runRoot(t, dir, "", args...)
+		if !errors.Is(err, interrupted) || !strings.Contains(stdout, `"not_started"`) {
+			t.Errorf("%v: err %v\n%s", args, err, stdout)
+		}
+	}
+}
+
 // D8: `update apply` asks on a terminal, defaulting to no. (`key rotate`
 // gets its prompt in the integration step, on U212's PlanKeyRotation.)
 func TestUpdateApplyAsksOnATerminal(t *testing.T) {

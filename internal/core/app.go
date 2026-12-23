@@ -2716,14 +2716,6 @@ func (a *App) serverPrivateKeyPath(server ServerRecord) string {
 	return filepath.Join(a.ConfigDir, "keys", a.Config.Crypto.PrimaryKey)
 }
 
-// openDirectSession dials server and exchanges hellos, within
-// pooledDialHelloTimeoutCap; the session itself is not bounded.
-func (a *App) openDirectSession(server ServerRecord, acceptNewHostKey bool) (*transport.Session, proto.HelloPayload, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), pooledDialHelloTimeoutCap)
-	defer cancel()
-	return a.openDirectSessionContext(ctx, server, acceptNewHostKey)
-}
-
 func (a *App) openDirectSessionContext(ctx context.Context, server ServerRecord, acceptNewHostKey bool) (*transport.Session, proto.HelloPayload, error) {
 	return a.openDirectSessionWithKeysContext(ctx, server, a.serverPrivateKeyPath(server), a.serverFallbackKeyPaths(server), acceptNewHostKey)
 }

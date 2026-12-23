@@ -147,7 +147,7 @@ func newTunnelCommand(configDir *string) *cobra.Command {
 			}
 			defer app.Close()
 
-			dialer, err := app.OpenTunnelDialer(serverName)
+			dialer, err := app.OpenTunnelDialer(cmd.Context(), serverName)
 			if err != nil {
 				return err
 			}

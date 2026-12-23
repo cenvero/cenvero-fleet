@@ -400,7 +400,7 @@ func TestWindowsAgentDeliveryPreservesObservedVersionUntilReconnect(t *testing.T
 	// The operator restarts the service: the new binary now answers.
 	app.DisconnectPooledSessions()
 	windowsAgent.ReportedVersion = "v1.2.3"
-	session, hello, err := app.openDirectSession(server, false)
+	session, hello, err := app.openDirectSessionContext(context.Background(), server, false)
 	if err != nil {
 		t.Fatalf("reconnect after activation: %v", err)
 	}

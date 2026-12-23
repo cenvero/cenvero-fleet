@@ -61,7 +61,7 @@ func TestTunnelIsAudited(t *testing.T) {
 		}
 	}()
 
-	dialer, err := app.OpenTunnelDialer("db-jump")
+	dialer, err := app.OpenTunnelDialer(context.Background(), "db-jump")
 	if err != nil {
 		t.Fatalf("OpenTunnelDialer: %v", err)
 	}
