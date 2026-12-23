@@ -316,7 +316,8 @@ func (s *Server) startBackgroundDownload(server, remotePath string, wait bool) (
 		// Deferred after close(bg.done) so it runs first: the slot is free
 		// before anyone observes the download as done.
 		defer func() { <-backgroundDownloadSlots }()
-		bg.stat, bg.err = s.files.DownloadFileContext(ctx, server, remotePath, bg.path, core.FileTransferOptions{}, nil)
+		bg.stat, bg.err = s.files.DownloadFileContext(ctx, server, remotePath, bg.path,
+			core.FileTransferOptions{SkipAudit: true}, nil) // the handler audits the browser download itself
 	}()
 	return bg, nil
 }

@@ -164,9 +164,6 @@ func TestInitWizardUsesTheGivenConfigDir(t *testing.T) {
 	if !strings.Contains(out.String(), "Initialized") || !strings.Contains(out.String(), target) {
 		t.Fatalf("output:\n%s", out.String())
 	}
-	if r, err := initWizardInput(strings.NewReader(""), "/a\nb"); err == nil || r != nil {
-		t.Fatal("a path with a line break must be refused")
-	}
 }
 
 // FND-0524: a web console run of `server add` never mints and prints a

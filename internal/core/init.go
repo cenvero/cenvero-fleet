@@ -519,7 +519,7 @@ func RunInitInteractiveAt(in io.Reader, out io.Writer, executablePath, presetDir
 	if err != nil {
 		return InitResult{}, err
 	}
-	if _, perr := ParseFlexDuration(sessionGrace); perr != nil {
+	if perr := ValidateSessionGrace(sessionGrace); perr != nil {
 		return InitResult{}, fmt.Errorf("invalid session reconnect grace: %w", perr)
 	}
 

@@ -2522,9 +2522,11 @@ func (a *App) callRPCContextRaw(ctx context.Context, server ServerRecord, env pr
 // callDirectPooledContext runs one control RPC over a pooled SSH connection,
 // dialing only when nothing reusable is cached.
 func (a *App) callDirectPooledContext(ctx context.Context, server ServerRecord, env proto.Envelope) (proto.Envelope, error) {
-	// Only a connection made for the target the record names now: one dialled
-	// before the server was re-pointed (another address, port, user or key)
-	// is retired, not used.
+	// Only a connection made for the target the record names now, with the
+	// credentials in place now: one dialled before the server was re-pointed
+	// (another address, port, user or key), or before the key or known_hosts
+	// changed, is retired, not used.
+	a.retireIdleOldCredentials(server)
 	if l, ok := a.sessions.acquireTargetContext(ctx, server); ok {
 		resendable := safeToResend(env.Action)
 		// A request that must not run twice cannot be re-sent if the pooled

@@ -119,7 +119,7 @@ var initMigrations = []initMigration{
 					if err != nil {
 						return err
 					}
-					if _, perr := ParseFlexDuration(v); perr != nil {
+					if perr := ValidateSessionGrace(v); perr != nil {
 						return fmt.Errorf("invalid session reconnect grace: %w", perr)
 					}
 					cfg.Runtime.SessionReconnectGrace = v

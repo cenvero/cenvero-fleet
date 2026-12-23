@@ -419,6 +419,27 @@ func helperKeyMigration(ctx context.Context, app *App) error {
 	return nil
 }
 
+// keyCatchUpPending reports whether a key rotation left servers out that are
+// still to be moved to the current key.
+func keyCatchUpPending(configDir string, _ time.Time) bool {
+	_, err := os.Stat(retiredKeyServersPath(configDir))
+	return err == nil
+}
+
+// helperKeyCatchUp is the "key-catch-up" task: CatchUpKeyRotation.
+func helperKeyCatchUp(ctx context.Context, app *App) error {
+	result, err := app.CatchUpKeyRotation(ctx)
+	switch {
+	case errors.Is(err, ErrKeyRotationBusy), errors.Is(err, ErrKeyRotationInterrupted):
+		helperSay(ctx, "skipped: %v", err)
+		return nil
+	case err != nil:
+		return fmt.Errorf("move servers left out of a key rotation to the current key: %w", err)
+	}
+	helperSay(ctx, "%d server(s) moved to the current controller key; %d still trust a retired one", len(result.CaughtUp), len(result.Pending))
+	return nil
+}
+
 // helperPruneJobLogs is the "job-log-prune" task: PruneJobLogs, daily.
 func helperPruneJobLogs(ctx context.Context, app *App) error {
 	retention := app.Config.JobLogRetentionDuration()

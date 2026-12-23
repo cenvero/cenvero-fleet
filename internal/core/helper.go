@@ -630,6 +630,13 @@ func helperRegistry() []HelperTask {
 			Timeout: 30 * time.Minute, Pending: keyMigrationPending, Run: helperKeyMigration,
 		},
 		{
+			// Moves servers a key rotation left out, because they could not be
+			// reached, from the key it retired to the current one. Idle when
+			// there are none.
+			Name: "key-catch-up", Interval: time.Hour, StartDelay: 4 * time.Minute,
+			Timeout: 30 * time.Minute, Pending: keyCatchUpPending, Run: helperKeyCatchUp,
+		},
+		{
 			// Removes job records and remote job logs past job-log-retention.
 			Name: "job-log-prune", Interval: 24 * time.Hour, StartDelay: 2 * time.Minute,
 			Timeout: 5 * time.Minute, Run: helperPruneJobLogs,

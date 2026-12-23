@@ -1006,19 +1006,13 @@ func newInitCommand(configDir *string) *cobra.Command {
 				result.Config = configForDisplay(result.Config, false)
 				return writeJSON(cmd, result)
 			}
-			in := cmd.InOrStdin()
+			// --config-dir, --init-config-dir and FLEET_CONFIG_DIR answer the
+			// wizard's first question (FND-0510).
+			presetDir := ""
 			if explicitInitConfigDir(cmd) {
-				// The wizard picks its directory at step 1 and takes no
-				// directory of its own, so --config-dir, --init-config-dir
-				// and FLEET_CONFIG_DIR answer that step (FND-0510).
-				prefilled, err := initWizardInput(in, *configDir)
-				if err != nil {
-					return err
-				}
-				in = prefilled
-				fmt.Fprintf(cmd.OutOrStdout(), "Configuration directory: %s (given with --config-dir, --init-config-dir or FLEET_CONFIG_DIR; step 1 is answered with it)\n\n", *configDir)
+				presetDir = *configDir
 			}
-			result, err := core.RunInitInteractive(in, cmd.OutOrStdout(), executable)
+			result, err := core.RunInitInteractiveAt(cmd.InOrStdin(), cmd.OutOrStdout(), executable, presetDir)
 			if err != nil {
 				return err
 			}
@@ -1055,17 +1049,6 @@ func explicitInitConfigDir(cmd *cobra.Command) bool {
 		}
 	}
 	return strings.TrimSpace(os.Getenv("FLEET_CONFIG_DIR")) != ""
-}
-
-// initWizardInput answers the interactive wizard's step 1 (configuration
-// directory) with dir: choice 4 (custom path), then the path. The wizard
-// reads each answer as one trimmed line, so a path that line reading would
-// change is refused.
-func initWizardInput(in io.Reader, dir string) (io.Reader, error) {
-	if dir == "" || strings.ContainsAny(dir, "\r\n") || strings.TrimSpace(dir) != dir {
-		return nil, fmt.Errorf("the configuration directory %q cannot be given to the setup wizard (line breaks or surrounding spaces); use `fleet init --non-interactive`", dir)
-	}
-	return io.MultiReader(strings.NewReader("4\n"+dir+"\n"), in), nil
 }
 
 func newStatusCommand(configDir *string) *cobra.Command {
@@ -3288,16 +3271,36 @@ func keyMigrationContext(cmd *cobra.Command) (context.Context, context.CancelFun
 // START a rotation) do not stop, and RotateKeys still refuses a new one
 // afterwards for them.
 func newKeyRotateCommand(configDir *string) *cobra.Command {
-	var yes bool
+	var yes, skipUnreachable, catchUp bool
 	cmd := &cobra.Command{
 		Use:   "rotate",
 		Short: "Rotate controller keys and roll them out to all managed servers (direct and reverse)",
+		Long: `Replace the controller key and roll the new one out to every managed server,
+direct and reverse. A failure, or Ctrl-C, rolls everything back.
+
+A server that cannot be reached stops the rotation before anything changes.
+With --skip-unreachable it is left out instead: use that when a key may be
+compromised and one dead server must not keep it in use. A server left out still
+trusts the retired key, which stays archived in keys/rotations until fleet has
+moved that server to the current key. The background helper does that once the
+server is back, as does the next rotation, or --catch-up right away. A
+reverse-mode server left out has to be enrolled again.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			app, err := openApp(*configDir)
 			if err != nil {
 				return err
 			}
 			defer app.Close()
+			if catchUp {
+				ctx, stop := keyMigrationContext(cmd)
+				defer stop()
+				result, err := app.CatchUpKeyRotation(ctx)
+				if err != nil {
+					return err
+				}
+				return writeJSON(cmd, result)
+			}
 			if !yes {
 				plan, err := app.PlanKeyRotation()
 				if err != nil {
@@ -3313,14 +3316,31 @@ func newKeyRotateCommand(configDir *string) *cobra.Command {
 					return nil
 				}
 			}
-			result, err := app.RotateKeys()
+			// The context starts after the question, which keeps Ctrl-C's
+			// usual meaning there.
+			ctx, stop := keyMigrationContext(cmd)
+			defer stop()
+			result, err := app.RotateKeysWithOptions(ctx, core.KeyRotationOptions{SkipUnreachable: skipUnreachable})
 			if err != nil {
 				return err // *core.KeyRotationError's message already lists every server and step
+			}
+			for _, warning := range result.Warnings {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", warning)
+			}
+			if len(result.UnreachableServers) > 0 {
+				names := make([]string, 0, len(result.UnreachableServers))
+				for _, s := range result.UnreachableServers {
+					names = append(names, s.Server)
+				}
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: left out because they could not be reached: %s. They still trust the retired key; fleet moves them to the new one when they are back.\n", strings.Join(names, ", "))
 			}
 			return writeJSON(cmd, result)
 		},
 	}
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "rotate without asking to confirm")
+	cmd.Flags().BoolVar(&skipUnreachable, "skip-unreachable", false, "leave out servers that cannot be reached instead of refusing to rotate; they keep trusting the retired key until they are back")
+	cmd.Flags().BoolVar(&catchUp, "catch-up", false, "do not rotate; only move servers an earlier rotation left out to the current key")
+	cmd.MarkFlagsMutuallyExclusive("skip-unreachable", "catch-up")
 	return cmd
 }
 
@@ -3342,6 +3362,9 @@ func printKeyRotationPlan(w io.Writer, plan core.KeyRotationPlan) {
 	fmt.Fprintln(w, ".")
 	if len(plan.Skipped) > 0 {
 		fmt.Fprintf(w, "Left alone (they use a key of their own): %s\n", strings.Join(plan.Skipped, ", "))
+	}
+	if len(plan.OnRetiredKey) > 0 {
+		fmt.Fprintf(w, "Left out of an earlier rotation, and moved to the current key first: %s\n", strings.Join(plan.OnRetiredKey, ", "))
 	}
 	fmt.Fprintln(w, "The previous key is taken off every server once the new one works; a failure rolls back.")
 }

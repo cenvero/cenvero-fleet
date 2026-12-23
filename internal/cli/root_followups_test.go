@@ -460,3 +460,34 @@ func TestUpdateApplySudoNote(t *testing.T) {
 		t.Fatalf("not-found sudo hint: %v\n%s", err, stderr)
 	}
 }
+
+// FND-0291: --skip-unreachable is passed on (it refuses when no server at all
+// can be reached), and --catch-up moves servers without rotating.
+func TestKeyRotateUnreachableFlags(t *testing.T) {
+	dir := newServerCommandTestConfig(t)
+	keyPath := filepath.Join(dir, "keys", "id_ed25519.pub")
+	before, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unchanged := func(when string) {
+		t.Helper()
+		if now, err := os.ReadFile(keyPath); err != nil || string(now) != string(before) {
+			t.Fatalf("%s: the key was rotated (%v)", when, err)
+		}
+	}
+	if out, _, _, err := runRoot(t, dir, "", "key", "rotate", "--catch-up"); err != nil || strings.TrimSpace(out) != "{}" {
+		t.Fatalf("--catch-up with nothing to do: %q, %v", out, err)
+	}
+	unchanged("--catch-up")
+	if _, _, _, err := runRoot(t, dir, "", "key", "rotate", "--catch-up", "--skip-unreachable"); err == nil {
+		t.Fatal("--catch-up and --skip-unreachable were accepted together")
+	}
+	if _, _, _, err := runRoot(t, dir, "", "server", "add", "gone", "127.0.0.1", "--mode", "direct", "--port", "1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := runRoot(t, dir, "", "key", "rotate", "--yes", "--skip-unreachable"); err == nil || !strings.Contains(err.Error(), "no server could be reached") {
+		t.Fatalf("--skip-unreachable with no reachable server: %v", err)
+	}
+	unchanged("--skip-unreachable")
+}
