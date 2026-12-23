@@ -5,6 +5,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -136,6 +137,18 @@ func (m ufwFirewallManager) Status(ctx context.Context) (proto.FirewallInfo, err
 	return info, nil
 }
 
+// statusAfterChange is Status once ufw has made a change. A failure of this
+// read alone keeps the code firewall_status_failed, by which the controller
+// knows that the change itself was made.
+func (m ufwFirewallManager) statusAfterChange(ctx context.Context) (proto.FirewallInfo, error) {
+	info, err := m.Status(ctx)
+	var rpcErr *RPCError
+	if errors.As(err, &rpcErr) {
+		return info, &RPCError{Code: rpcErr.Code, Message: "ufw made the change, but its status could not be read afterwards: " + rpcErr.Message}
+	}
+	return info, err
+}
+
 func (m ufwFirewallManager) Enable(ctx context.Context, enabled bool) (proto.FirewallInfo, error) {
 	args := []string{"disable"}
 	code := "firewall_disable_failed"
@@ -150,7 +163,7 @@ func (m ufwFirewallManager) Enable(ctx context.Context, enabled bool) (proto.Fir
 			Message: nonEmptyCommandMessage(output, err),
 		}
 	}
-	return m.Status(ctx)
+	return m.statusAfterChange(ctx)
 }
 
 func (m ufwFirewallManager) AddRule(ctx context.Context, rule string) (proto.FirewallInfo, error) {
@@ -177,7 +190,7 @@ func (m ufwFirewallManager) AddRule(ctx context.Context, rule string) (proto.Fir
 			Message: nonEmptyCommandMessage(output, err),
 		}
 	}
-	return m.Status(ctx)
+	return m.statusAfterChange(ctx)
 }
 
 func (m ufwFirewallManager) ListOpenPorts(ctx context.Context) ([]int, error) {
@@ -205,7 +218,7 @@ func (m ufwFirewallManager) SetPort(ctx context.Context, port int, open bool) (p
 			Message: nonEmptyCommandMessage(output, err),
 		}
 	}
-	return m.Status(ctx)
+	return m.statusAfterChange(ctx)
 }
 
 // maxUFWCloseDeletes bounds the deletes one port close runs.
@@ -268,7 +281,7 @@ func (m ufwFirewallManager) closePort(ctx context.Context, port int) (proto.Fire
 	}
 
 	if active {
-		info, err := m.Status(ctx)
+		info, err := m.statusAfterChange(ctx)
 		if err != nil {
 			return proto.FirewallInfo{}, err
 		}
@@ -313,7 +326,7 @@ func (m ufwFirewallManager) closePort(ctx context.Context, port int) (proto.Fire
 	if len(left) > 0 {
 		return fail("ufw is inactive, and these rules would still open port %d once it is enabled: %s", port, strings.Join(left, "; "))
 	}
-	return m.Status(ctx)
+	return m.statusAfterChange(ctx)
 }
 
 func parseUFWStatus(output string) (proto.FirewallInfo, error) {

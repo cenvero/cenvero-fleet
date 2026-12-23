@@ -366,3 +366,34 @@ func TestFirewallEnableIgnoresActionCase(t *testing.T) {
 		}
 	}
 }
+
+// FND-0172: when only the read after a change fails, the answer says that the
+// change was made, under the code the controller recognises.
+func TestUFWChangeSaysWhenOnlyTheStatusFailed(t *testing.T) {
+	t.Parallel()
+	m := ufwFirewallManager{Runner: runnerFunc(func(args []string) ([]byte, error) {
+		if args[0] == "status" {
+			return []byte("ERROR: could not read the rules"), errors.New("exit status 1")
+		}
+		return []byte("Rule added"), nil
+	})}
+	for name, change := range map[string]func() error{
+		"enable":    func() error { _, err := m.Enable(t.Context(), true); return err },
+		"add rule":  func() error { _, err := m.AddRule(t.Context(), "deny 80"); return err },
+		"open port": func() error { _, err := m.SetPort(t.Context(), 80, true); return err },
+	} {
+		var rpcErr *RPCError
+		if err := change(); !errors.As(err, &rpcErr) || rpcErr.Code != "firewall_status_failed" ||
+			!strings.Contains(rpcErr.Message, "made the change") || !strings.Contains(rpcErr.Message, "could not read the rules") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	var rpcErr *RPCError
+	if _, err := m.Status(t.Context()); !errors.As(err, &rpcErr) || strings.Contains(rpcErr.Message, "made the change") {
+		t.Errorf("a plain status read: %v", err)
+	}
+}
+
+type runnerFunc func(args []string) ([]byte, error)
+
+func (f runnerFunc) Run(_ context.Context, _ string, args ...string) ([]byte, error) { return f(args) }

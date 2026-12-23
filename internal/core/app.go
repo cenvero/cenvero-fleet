@@ -1575,40 +1575,57 @@ func (a *App) SetPortGuarded(serverName string, port int, open bool, opts Firewa
 		}
 	}
 
-	response, err := a.callRPC(server, proto.Envelope{
+	state := "close"
+	if open {
+		state = "open"
+	}
+	unread, err := a.changeFirewall(server, proto.Envelope{
 		Action: "port.set",
 		Payload: proto.PortActionPayload{
 			Server: serverName,
 			Port:   port,
 			Open:   open,
 		},
+	}, logs.AuditEntry{
+		Action: "port." + state,
+		Target: fmt.Sprintf("%s/%d", serverName, port),
 	})
-	if err != nil {
-		return err
+	if err == nil && unread != "" && !open {
+		// The agent checks after a close that no other rule still opens the
+		// port. Without that check it must not be reported as closed.
+		return fmt.Errorf("port %d may still be open: its own rules were deleted, but the firewall could not be read to check for others: %s", port, unread)
 	}
-	if response.Error != nil {
-		return fmt.Errorf("%s: %s", response.Error.Code, response.Error.Message)
-	}
+	return err
+}
 
+// changeFirewall sends one firewall change to the agent, stores the state it
+// reports and writes entry to the audit log. An agent that made the change but
+// could not read the state afterwards answers firewall_status_failed: the
+// change is audited all the same, saying so, the stored state is left for the
+// next status read, and unread says why it could not be read.
+func (a *App) changeFirewall(server ServerRecord, request proto.Envelope, entry logs.AuditEntry) (unread string, err error) {
+	response, err := a.callRPC(server, request)
+	if err != nil {
+		return "", err
+	}
+	entry.Operator = a.operator()
+	if response.Error != nil {
+		if response.Error.Code != "firewall_status_failed" {
+			return "", fmt.Errorf("%s: %s", response.Error.Code, response.Error.Message)
+		}
+		entry.Details = strings.TrimSpace(entry.Details + " (state afterwards unknown: " + response.Error.Message + ")")
+		return response.Error.Message, a.AuditLog.Append(entry)
+	}
 	info, err := proto.DecodePayload[proto.FirewallInfo](response.Payload)
 	if err != nil {
-		return err
+		return "", err
 	}
-	applyFirewallInfo(&server, info)
 	// Write into the current record: the copy read before the call may be stale
-	// (or the server removed meanwhile, which must not bring it back).
-	if err := a.updateExistingServer(server.Name, func(cur *ServerRecord) bool { applyFirewallInfo(cur, info); return true }); err != nil {
-		return err
-	}
-	state := "close"
-	if open {
-		state = "open"
-	}
-	return a.AuditLog.Append(logs.AuditEntry{
-		Action:   "port." + state,
-		Target:   fmt.Sprintf("%s/%d", serverName, port),
-		Operator: a.operator(),
-	})
+	// (or the server removed meanwhile, which must not bring it back). The
+	// change is made, so a record that cannot be written does not keep it out
+	// of the audit log.
+	saveErr := a.updateExistingServer(server.Name, func(cur *ServerRecord) bool { applyFirewallInfo(cur, info); return true })
+	return "", errors.Join(a.AuditLog.Append(entry), saveErr)
 }
 
 func (a *App) FirewallStatus(serverName string) (FirewallState, error) {
@@ -1669,34 +1686,13 @@ func (a *App) SetFirewallGuarded(serverName string, enabled bool, opts FirewallG
 	if enabled {
 		actionName = "firewall.enable"
 	}
-	response, err := a.callRPC(server, proto.Envelope{
+	_, err = a.changeFirewall(server, proto.Envelope{
 		Action: actionName,
 		Payload: map[string]any{
 			"server": serverName,
 		},
-	})
-	if err != nil {
-		return err
-	}
-	if response.Error != nil {
-		return fmt.Errorf("%s: %s", response.Error.Code, response.Error.Message)
-	}
-
-	info, err := proto.DecodePayload[proto.FirewallInfo](response.Payload)
-	if err != nil {
-		return err
-	}
-	applyFirewallInfo(&server, info)
-	// Write into the current record: the copy read before the call may be stale
-	// (or the server removed meanwhile, which must not bring it back).
-	if err := a.updateExistingServer(server.Name, func(cur *ServerRecord) bool { applyFirewallInfo(cur, info); return true }); err != nil {
-		return err
-	}
-	return a.AuditLog.Append(logs.AuditEntry{
-		Action:   actionName,
-		Target:   serverName,
-		Operator: a.operator(),
-	})
+	}, logs.AuditEntry{Action: actionName, Target: serverName})
+	return err
 }
 
 // AddFirewallRule adds a ufw rule through the agent. Rules that could block the
@@ -1746,37 +1742,14 @@ func (a *App) AddFirewallRuleGuarded(serverName, rule string, opts FirewallGuard
 
 // addFirewallRule sends a rule the gate has already passed.
 func (a *App) addFirewallRule(server ServerRecord, rule string) error {
-	serverName := server.Name
-	response, err := a.callRPC(server, proto.Envelope{
+	_, err := a.changeFirewall(server, proto.Envelope{
 		Action: "firewall.add_rule",
 		Payload: proto.FirewallRulePayload{
-			Server: serverName,
+			Server: server.Name,
 			Rule:   rule,
 		},
-	})
-	if err != nil {
-		return err
-	}
-	if response.Error != nil {
-		return fmt.Errorf("%s: %s", response.Error.Code, response.Error.Message)
-	}
-
-	info, err := proto.DecodePayload[proto.FirewallInfo](response.Payload)
-	if err != nil {
-		return err
-	}
-	applyFirewallInfo(&server, info)
-	// Write into the current record: the copy read before the call may be stale
-	// (or the server removed meanwhile, which must not bring it back).
-	if err := a.updateExistingServer(server.Name, func(cur *ServerRecord) bool { applyFirewallInfo(cur, info); return true }); err != nil {
-		return err
-	}
-	return a.AuditLog.Append(logs.AuditEntry{
-		Action:   "firewall.rule.add",
-		Target:   serverName,
-		Operator: a.operator(),
-		Details:  rule,
-	})
+	}, logs.AuditEntry{Action: "firewall.rule.add", Target: server.Name, Details: rule})
+	return err
 }
 
 // FirewallGuardOptions carries the deliberate override for the agent-lockout

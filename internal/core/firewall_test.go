@@ -124,6 +124,8 @@ type fakeFirewallManager struct {
 	// onSetPort, when set, runs after SetPort (tests use it to mirror the
 	// change into a fake ufw).
 	onSetPort func(port int, open bool)
+	// changeErr, when set, is what a change answers once it is made.
+	changeErr error
 }
 
 func (f *fakeFirewallManager) Status(context.Context) (proto.FirewallInfo, error) {
@@ -134,13 +136,13 @@ func (f *fakeFirewallManager) Status(context.Context) (proto.FirewallInfo, error
 func (f *fakeFirewallManager) Enable(_ context.Context, enabled bool) (proto.FirewallInfo, error) {
 	f.actions = append(f.actions, fmt.Sprintf("enable:%t", enabled))
 	f.status.Enabled = enabled
-	return f.clone(), nil
+	return f.clone(), f.changeErr
 }
 
 func (f *fakeFirewallManager) AddRule(_ context.Context, rule string) (proto.FirewallInfo, error) {
 	f.actions = append(f.actions, "rule:"+rule)
 	f.status.Rules = append(f.status.Rules, rule)
-	return f.clone(), nil
+	return f.clone(), f.changeErr
 }
 
 func (f *fakeFirewallManager) ListOpenPorts(context.Context) ([]int, error) {
@@ -166,7 +168,7 @@ func (f *fakeFirewallManager) SetPort(_ context.Context, port int, open bool) (p
 		}
 		f.status.OpenPorts = next
 	}
-	return f.clone(), nil
+	return f.clone(), f.changeErr
 }
 
 func (f *fakeFirewallManager) clone() proto.FirewallInfo {

@@ -684,3 +684,59 @@ func TestReverseEnableReadsFirewalldEgress(t *testing.T) {
 		}
 	}
 }
+
+// FND-0410: a source or interface in the permanent configuration puts the
+// controller's traffic in another zone than the default one. Starting (or
+// restarting) firewalld puts that in force, so the port is checked there, and
+// the command the refusal gives is for that zone.
+func TestFirewalldChecksThePermanentZoneOfTheController(t *testing.T) {
+	link := AgentLink{Server: "web-01", Port: testAgentPort}
+	zone := func(name, bound, ports string) string {
+		return name + "\n  target: default\n" + bound + "  ports: " + ports + "\n  rich rules: \n"
+	}
+	const fromController, eth0, elsewhere = "  sources: 203.0.113.0/24\n", "  interfaces: eth0\n", "  sources: 192.0.2.0/24\n"
+	public := zone("public", "", "2222/tcp")
+	for name, tc := range map[string]struct {
+		zones   string
+		refused string // the zone named
+	}{
+		"only the default zone":                {public, ""},
+		"its address in a zone without it":     {public + zone("admin", fromController, "443/tcp"), "admin"},
+		"its interface in a zone without it":   {public + zone("wan", eth0, "443/tcp"), "wan"},
+		"its address in a zone that allows it": {zone("public", "", "443/tcp") + zone("admin", fromController, "2222/tcp"), ""},
+		"another address in a zone without it": {public + zone("office", elsewhere, "443/tcp"), ""},
+		"an unused zone without it":            {public + zone("home", "", "ssh"), ""},
+	} {
+		defaultZone := firewalldZoneBlocks(tc.zones)[0]
+		tail := guardMarker + "permanent\n" + defaultZone + guardMarker + "permanent-zones\n" + tc.zones +
+			guardMarker + "policies\n" + guardMarker + "direct\n" + guardMarker + "unit disabled\n" +
+			guardMarker + "peers\n" + ssFromController + guardMarker + "addrs\n" + ipAddrs
+		for state, dump := range map[string]string{
+			"stopped": guardMarker + "firewalld-stopped\n" + tail,
+			"running": guardMarker + "firewalld-running\n" + zone("public (active)", "", "2222/tcp") + tail,
+		} {
+			st := parseGuardState(FirewallBackendFirewalld, dump, nil, testAgentPort)
+			refusal := enableLockout(link, st, FixFwAllowCommand("web-01", testAgentPort))
+			if tc.refused == "" {
+				if refusal != nil {
+					t.Errorf("%s, %s: refused: %v", name, state, refusal)
+				}
+				continue
+			}
+			tool := "firewall-offline-cmd "
+			if state == "running" {
+				tool = "firewall-cmd --permanent "
+			}
+			if refusal == nil || !strings.Contains(refusal.Reason, `zone "`+tc.refused+`"`) ||
+				!strings.Contains(refusal.Fix, tool+"--zone="+tc.refused+" --add-port=2222/tcp") {
+				t.Errorf("%s, %s: refusal = %+v", name, state, refusal)
+			}
+		}
+	}
+	// A listing that failed is not a configuration without bindings.
+	st := parseGuardState(FirewallBackendFirewalld, guardMarker+"firewalld-stopped\n"+guardMarker+"permanent\n"+public+
+		guardMarker+"permanent-zones\nTraceback (most recent call last):\n"+guardMarker+"unit disabled\n", nil, testAgentPort)
+	if refusal := enableLockout(link, st, ""); refusal == nil || !strings.Contains(refusal.Reason, "permanent zones") {
+		t.Errorf("an unreadable zone list: %v", refusal)
+	}
+}

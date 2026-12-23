@@ -123,7 +123,10 @@ func runExecFleet(t *testing.T, dir string, args ...string) fleetRun {
 	res := fleetRun{exitCode: -1}
 	orig := exitProcess
 	exitProcess = func(code int) { res.exitCode = code }
-	defer func() { exitProcess = orig }()
+	// A --token among args names the operator for the rest of the process,
+	// which is one command long outside tests.
+	operator := actingOperator
+	defer func() { exitProcess, actingOperator = orig, operator }()
 
 	var stdout, stderr, combined bytes.Buffer
 	root := NewRootCommand()

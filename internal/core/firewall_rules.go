@@ -4,6 +4,7 @@
 package core
 
 import (
+	"cmp"
 	"fmt"
 	"net/netip"
 	"regexp"
@@ -973,6 +974,30 @@ func parseFirewalldZone(listing string) firewalldZoneInfo {
 		}
 	}
 	return z
+}
+
+func parseFirewalldZones(blocks []string) []firewalldZoneInfo {
+	zones := make([]firewalldZoneInfo, len(blocks))
+	for i, b := range blocks {
+		zones[i] = parseFirewalldZone(b)
+	}
+	return zones
+}
+
+// firewalldZonesDecision decides for zones that must all let the controller
+// in. missing names one that simply does not allow the port.
+func firewalldZonesDecision(zones []firewalldZoneInfo, port int, peers agentPeers) (all agentPortDecision, missing string) {
+	all.allowed = true
+	for _, z := range zones {
+		d := firewalldDecision(z.listing, port, peers)
+		if !d.allowed && d.blockedBy == "" && d.restricted == "" && missing == "" {
+			missing = z.name
+		}
+		all.allowed = all.allowed && d.allowed
+		all.blockedBy = cmp.Or(all.blockedBy, d.blockedBy)
+		all.restricted = cmp.Or(all.restricted, d.restricted)
+	}
+	return all, missing
 }
 
 // firewalldDecision reads a zone listing. Allowed means its ports (or an

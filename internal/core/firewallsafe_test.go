@@ -5,6 +5,11 @@ package core
 
 import (
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -109,15 +114,81 @@ func TestDetectBackendUnknown(t *testing.T) {
 	}
 }
 
-func TestAllowPortCommandsShellQuoted(t *testing.T) {
-	spec := PortSpec{443, ProtoTCP}
-	for _, b := range []FirewallBackend{FirewallBackendUFW, FirewallBackendFirewalld, FirewallBackendNftables, FirewallBackendIptables} {
-		cmd, err := allowPortCommand(b, spec)
-		if err != nil {
-			t.Fatalf("%s: %v", b, err)
+// The allow command of each backend, run by a real shell: each tool gets
+// exactly these arguments, and nothing else is run.
+func TestAllowPortCommandArguments(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("runs a POSIX shell")
+	}
+	for backend, want := range map[FirewallBackend][]string{
+		FirewallBackendUFW: {"ufw [allow] [443/udp]"},
+		FirewallBackendFirewalld: {"firewall-cmd [--state]", "firewall-cmd [--permanent] [--add-port=443/udp]",
+			"firewall-cmd [--add-port=443/udp]"},
+		FirewallBackendNftables: {"nft [add] [table] [inet] [fleet]",
+			"nft [add] [chain] [inet] [fleet] [input] [{ type filter hook input priority 0 ; }]",
+			"nft [list] [chain] [inet] [fleet] [input]",
+			"nft [insert] [rule] [inet] [fleet] [input] [udp] [dport] [443] [accept]"},
+		FirewallBackendIptables: {"iptables [-C] [INPUT] [-p] [udp] [--dport] [443] [-j] [ACCEPT]",
+			"iptables [-I] [INPUT] [1] [-p] [udp] [--dport] [443] [-j] [ACCEPT]",
+			"ip6tables [-S] [INPUT]", "ip6tables [-C] [INPUT] [-p] [udp] [--dport] [443] [-j] [ACCEPT]",
+			"ip6tables [-I] [INPUT] [1] [-p] [udp] [--dport] [443] [-j] [ACCEPT]"},
+	} {
+		dir := t.TempDir()
+		log := filepath.Join(dir, "log")
+		// A check (-C) finds no rule, so the insert follows.
+		script := "#!/bin/sh\n{ printf %s \"${0##*/}\"; printf ' [%s]' \"$@\"; echo; } >> " + shellQuote(log) + "\n[ \"$1\" != -C ]\n"
+		for _, tool := range []string{"ufw", "firewall-cmd", "firewall-offline-cmd", "nft", "iptables", "ip6tables"} {
+			if err := os.WriteFile(filepath.Join(dir, tool), []byte(script), 0o700); err != nil { // #nosec G306 -- test fake must be executable
+				t.Fatal(err)
+			}
 		}
-		if !strings.Contains(cmd, "443") {
-			t.Errorf("%s allow cmd missing port: %q", b, cmd)
+		command, err := allowPortCommand(backend, PortSpec{443, ProtoUDP})
+		if err != nil {
+			t.Fatalf("%s: %v", backend, err)
+		}
+		cmd := exec.Command("/bin/sh", "-c", command) // #nosec G204 -- test runs the command it builds
+		cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v: %s", backend, err, out)
+		}
+		data, _ := os.ReadFile(log)
+		got := strings.Split(strings.TrimSpace(string(data)), "\n")
+		slices.Sort(got) // the two sides of a pipe start in any order
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s ran\n%s\nwant\n%s", backend, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	}
+}
+
+// FND-0413: active and default_drop come from what filters inbound traffic,
+// not from words every listing has.
+func TestBackendState(t *testing.T) {
+	nft := func(chain string) string { return "table inet filter {\n" + chain + "}\n" }
+	const hook = "\t\ttype filter hook input priority filter; policy "
+	for name, tc := range map[string]struct {
+		backend      FirewallBackend
+		dump         string
+		active, drop bool
+	}{
+		"iptables without rules":        {FirewallBackendIptables, "-P INPUT ACCEPT\n-P FORWARD DROP\n-P OUTPUT ACCEPT\n", false, false},
+		"iptables with a rule":          {FirewallBackendIptables, "-P INPUT ACCEPT\n-A INPUT -p tcp --dport 25 -j DROP\n", true, false},
+		"iptables dropping":             {FirewallBackendIptables, "-P INPUT DROP\n", true, true},
+		"iptables unreadable":           {FirewallBackendIptables, "iptables: Permission denied (you must be root).\n", false, false},
+		"nft stock ruleset":             {FirewallBackendNftables, nft("\tchain input {\n" + hook + "accept;\n\t}\n\tchain forward {\n\t\ttype filter hook forward priority filter; policy drop;\n\t}\n"), false, false},
+		"nft with a rule":               {FirewallBackendNftables, nft("\tchain inbound {\n" + hook + "accept;\n\t\ttcp dport { 25, 465 } drop\n\t}\n"), true, false},
+		"nft dropping":                  {FirewallBackendNftables, nft("\tchain in {\n" + hook + "drop;\n\t}\n"), true, true},
+		"nft chain on no hook":          {FirewallBackendNftables, nft("\tchain input {\n\t\ttcp dport 25 drop\n\t}\n"), false, false},
+		"nft empty":                     {FirewallBackendNftables, "", false, false},
+		"firewalld running":             {FirewallBackendFirewalld, guardMarker + "firewalld-running\npublic (active)\n  target: default\n", true, true},
+		"firewalld accepting":           {FirewallBackendFirewalld, guardMarker + "firewalld-running\ntrusted (active)\n  target: ACCEPT\n", true, false},
+		"firewalld stopped":             {FirewallBackendFirewalld, guardMarker + "firewalld-stopped\n" + guardMarker + "permanent\npublic\n  target: default\n", false, false},
+		"ufw inactive":                  {FirewallBackendUFW, "Status: inactive\n", false, false},
+		"ufw active, denying":           {FirewallBackendUFW, "Status: active\nDefault: deny (incoming), allow (outgoing)\n", true, true},
+		"ufw active, allowing incoming": {FirewallBackendUFW, "Status: active\nDefault: allow (incoming), allow (outgoing)\n", true, false},
+	} {
+		if active, drop := backendState(tc.backend, tc.dump); active != tc.active || drop != tc.drop {
+			t.Errorf("%s: active %t, default drop %t; want %t, %t", name, active, drop, tc.active, tc.drop)
 		}
 	}
 }

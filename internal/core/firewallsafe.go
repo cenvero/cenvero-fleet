@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -208,8 +209,7 @@ func (e *FirewallEngine) Status() (FirewallStatusReport, error) {
 	if backend == FirewallBackendIptables {
 		state, _, _ = strings.Cut(dump, guardMarker+"ip6tables")
 	}
-	report.Active = backendActive(backend, state)
-	report.DefaultDrop = backendDefaultDrop(backend, state)
+	report.Active, report.DefaultDrop = backendState(backend, state)
 	st := parseGuardState(backend, dump, nil, e.AgentPort)
 	report.AgentPortAllowed = st.readErr == "" && st.agentAllowed && st.agentDenied == ""
 	if st.recordPort != 0 && e.Mode != transport.ModeReverse {
@@ -230,18 +230,22 @@ const ufwDumpCommand = "ufw status verbose 2>&1; " +
 
 // firewalldDumpCommand reads the running and permanent default zone when
 // firewalld runs, or the permanent zone offline when it is stopped (the daemon
-// is needed for firewall-cmd), plus whether the unit is enabled at boot. The
+// is needed for firewall-cmd), plus whether the unit is enabled at boot. All
+// permanent zones are listed too, for the sources and interfaces that put the
+// controller's traffic in another zone than the default one. The
 // policies and direct rules (running and permanent, or offline) are what can
 // filter the server's outgoing traffic.
 const firewalldDumpCommand = "if firewall-cmd --state >/dev/null 2>&1; then " +
 	"echo '" + guardMarker + "firewalld-running'; firewall-cmd --list-all 2>&1; " +
 	"echo '" + guardMarker + "permanent'; firewall-cmd --permanent --list-all 2>&1; " +
+	"echo '" + guardMarker + "permanent-zones'; firewall-cmd --permanent --list-all-zones 2>&1; " +
 	// Every active zone: the agent's traffic may arrive on an interface (or
 	// from a source) bound to a zone other than the default one.
 	"echo '" + guardMarker + "zones'; for z in $(firewall-cmd --get-active-zones 2>/dev/null | grep -v '^[[:space:]]'); do firewall-cmd --zone=\"$z\" --list-all 2>&1; done; " +
 	"echo '" + guardMarker + "policies'; firewall-cmd --list-all-policies 2>&1; firewall-cmd --permanent --list-all-policies 2>&1; " +
 	"echo '" + guardMarker + "direct'; firewall-cmd --direct --get-all-rules 2>&1; firewall-cmd --permanent --direct --get-all-rules 2>&1; " +
 	"else echo '" + guardMarker + "firewalld-stopped'; echo '" + guardMarker + "permanent'; firewall-offline-cmd --list-all 2>&1; " +
+	"echo '" + guardMarker + "permanent-zones'; firewall-offline-cmd --list-all-zones 2>&1; " +
 	"echo '" + guardMarker + "policies'; firewall-offline-cmd --list-all-policies 2>&1; " +
 	"echo '" + guardMarker + "direct'; firewall-offline-cmd --direct --get-all-rules 2>&1; fi; " +
 	"echo \"" + guardMarker + "unit $(systemctl is-enabled firewalld 2>&1)\""
@@ -1060,6 +1064,9 @@ type firewallGuardState struct {
 	// IPv6 is left alone.
 	ip6Policy string
 	ip6Note   string
+	// agentZone is the firewalld zone, when not the default one, that takes in
+	// the controller's connections and does not allow the agent port.
+	agentZone string
 	// agentMissingIPv6: the agent port is allowed in iptables but not in
 	// ip6tables (and nothing there blocks or restricts it).
 	agentMissingIPv6 bool
@@ -1145,10 +1152,32 @@ func directEnableLockout(change string, link AgentLink, st firewallGuardState, f
 		case st.agentRestricted != "":
 			reason = fmt.Sprintf("port %d/tcp, which fleet uses to reach the agent, is only allowed for some traffic (%q), and fleet could not list "+
 				"the server's connections (with `ss` or `netstat`) to confirm the controller's is among it", link.Port, st.agentRestricted)
+		case st.agentZone != "":
+			// `fleet fw allow` writes to the default zone, which would not help.
+			reason = fmt.Sprintf("port %d/tcp, which fleet uses to reach the agent, is not allowed in the firewalld zone %q, which takes in "+
+				"fleet's connection by its source address or its interface, so enabling would lock fleet out", link.Port, st.agentZone)
+			fix = firewalldZoneFix(link, st)
 		}
 		return lockout(change, reason, fix)
 	}
 	return nil
+}
+
+// firewalldZoneName matches the zone names firewalld itself accepts.
+var firewalldZoneName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+// firewalldZoneFix is the command that allows the agent port in st.agentZone,
+// now and after a restart of firewalld.
+func firewalldZoneFix(link AgentLink, st firewallGuardState) string {
+	if !firewalldZoneName.MatchString(st.agentZone) {
+		return ""
+	}
+	args := fmt.Sprintf("--zone=%s --add-port=%d/tcp", st.agentZone, link.Port)
+	command := "firewall-offline-cmd " + args
+	if st.active {
+		command = "firewall-cmd " + args + " && firewall-cmd --permanent " + args
+	}
+	return fmt.Sprintf("fleet exec %s '%s'", cliWord(link.Server), command)
 }
 
 // applyAgentPortDecision records d in st.
@@ -1465,59 +1494,62 @@ func parseFirewalldGuard(st *firewallGuardState, dump string, port int) {
 	runtime, running := sec["firewalld-running"]
 	_, stopped := sec["firewalld-stopped"]
 	permanent := sec["permanent"]
-	zone := func(label, text string) bool {
+	listed := func(what, text string) bool {
 		if !strings.Contains(strings.ToLower(text), "ports:") {
-			st.readErr = "firewalld did not list its " + label + " zone: " + firstLine(text)
+			st.readErr = "firewalld did not list its " + what + ": " + firstLine(text)
 			return false
 		}
 		return true
 	}
+	// The port must be allowed, and blocked by nothing, in the zone that
+	// carries the controller's connections: the one whose sources include its
+	// address, else the one bound to its interface, else the default zone.
+	// When fleet cannot tell, every zone in use must allow it. That holds for
+	// the zones in force and for the permanent ones, which a restart of
+	// firewalld (or its first start) puts in force.
+	var inForce []firewalldZoneInfo
 	switch {
 	case running:
-		if !zone("running", runtime) || !zone("permanent", permanent) {
+		if !listed("running zone", runtime) || !listed("permanent zone", permanent) {
 			return
 		}
 		st.active = true
-		rt, perm := firewalldDecision(runtime, port, st.peers), firewalldDecision(permanent, port, st.peers)
+		inForce = []firewalldZoneInfo{parseFirewalldZone(strings.TrimSpace(runtime))}
 		if blocks := firewalldZoneBlocks(sec["zones"]); len(blocks) > 0 {
-			// The port must be allowed, and blocked by nothing, in the zone
-			// that carries the controller's connections: the one whose
-			// sources include its address, else the one bound to its
-			// interface, else the default zone. When fleet cannot tell,
-			// every active zone must allow it.
-			var zones []firewalldZoneInfo
-			for _, b := range blocks {
-				zones = append(zones, parseFirewalldZone(b))
-			}
-			defaultZone, _, _ := strings.Cut(strings.TrimSpace(runtime), " ")
-			rt = agentPortDecision{allowed: true}
-			for _, z := range zonesForPeers(zones, defaultZone, st.peers) {
-				d := firewalldDecision(z.listing, port, st.peers)
-				rt.allowed = rt.allowed && d.allowed
-				if rt.blockedBy == "" {
-					rt.blockedBy = d.blockedBy
-				}
-				if rt.restricted == "" {
-					rt.restricted = d.restricted
-				}
-			}
+			inForce = zonesForPeers(parseFirewalldZones(blocks), inForce[0].name, st.peers)
 		}
-		d := agentPortDecision{allowed: rt.allowed && perm.allowed, blockedBy: rt.blockedBy, restricted: rt.restricted}
-		if d.blockedBy == "" {
-			d.blockedBy = perm.blockedBy
-		}
-		if d.restricted == "" {
-			d.restricted = perm.restricted
-		}
-		st.applyAgentPortDecision(d)
 	case stopped:
-		if !zone("permanent", permanent) {
+		if !listed("permanent zone", permanent) {
 			return
 		}
-		st.applyAgentPortDecision(firewalldDecision(permanent, port, st.peers))
 	default:
 		st.readErr = "fleet could not tell whether firewalld is running: " + firstLine(dump)
 		return
+	}
+	permanentDefault := parseFirewalldZone(strings.TrimSpace(permanent))
+	afterRestart := []firewalldZoneInfo{permanentDefault}
+	if listing, ok := sec["permanent-zones"]; ok {
+		if !listed("permanent zones", listing) {
+			return
+		}
+		var used, also []firewalldZoneInfo
+		for _, z := range parseFirewalldZones(firewalldZoneBlocks(listing)) {
+			switch {
+			case z.name == permanentDefault.name || len(z.sources) > 0 || len(z.interfaces) > 0:
+				used = append(used, z)
+			case slices.ContainsFunc(inForce, func(r firewalldZoneInfo) bool { return r.name == z.name }):
+				// Bound from elsewhere (NetworkManager), or only for now.
+				also = append(also, z)
+			}
+		}
+		if len(used) > 0 {
+			afterRestart = append(zonesForPeers(used, permanentDefault.name, st.peers), also...)
+		}
+	}
+	d, missing := firewalldZonesDecision(append(inForce, afterRestart...), port, st.peers)
+	st.applyAgentPortDecision(d)
+	if missing != permanentDefault.name {
+		st.agentZone = missing
 	}
 	switch strings.TrimSpace(sec["unit"]) {
 	case "enabled":
@@ -1673,39 +1705,67 @@ func iptablesInput(listing string) (policy string, input []string) {
 
 // --- normalization helpers (pure) ---
 
-// backendActive reports whether the dumped ruleset indicates the firewall is on.
-func backendActive(backend FirewallBackend, dump string) bool {
+// backendState reads from a dumped ruleset whether the backend filters inbound
+// traffic now, and whether it drops what no rule allows.
+func backendState(backend FirewallBackend, dump string) (active, defaultDrop bool) {
 	low := strings.ToLower(dump)
 	switch backend {
 	case FirewallBackendUFW:
-		return strings.Contains(low, "status: active")
+		return strings.Contains(low, "status: active"), strings.Contains(low, "deny (incoming)") || strings.Contains(low, "deny incoming")
 	case FirewallBackendFirewalld:
-		return strings.Contains(low, guardMarker+"firewalld-running")
+		zone, running := guardSections(dump)["firewalld-running"]
+		// A zone rejects what it does not allow, unless its target is ACCEPT.
+		return running, running && !hasLinePrefix(strings.ToLower(zone), "target: accept")
 	case FirewallBackendNftables:
-		return strings.Contains(low, "policy drop") || strings.Contains(low, "chain input")
+		// Only a chain on the input hook filters inbound traffic, whatever it
+		// is called, and an empty one that accepts by default filters nothing.
+		for _, c := range nftInputChains(low) {
+			active = active || c.drop || c.rules > 0
+			defaultDrop = defaultDrop || c.drop
+		}
+		return active, defaultDrop
 	case FirewallBackendIptables:
-		return strings.Contains(low, "-p ") || strings.Contains(low, ":input ")
+		policy, rules := iptablesInput(dump)
+		return policy != "" && (policy != "ACCEPT" || len(rules) > 0), policy != "" && policy != "ACCEPT"
 	default:
-		return false
+		return false, false
 	}
 }
 
-// backendDefaultDrop reports whether the default inbound policy drops/denies.
-func backendDefaultDrop(backend FirewallBackend, dump string) bool {
-	low := strings.ToLower(dump)
-	switch backend {
-	case FirewallBackendUFW:
-		return strings.Contains(low, "deny (incoming)") || strings.Contains(low, "deny incoming")
-	case FirewallBackendNftables:
-		return strings.Contains(low, "policy drop")
-	case FirewallBackendIptables:
-		return strings.Contains(low, ":input drop") || strings.Contains(low, "-p input drop")
-	case FirewallBackendFirewalld:
-		// firewalld zones are deny-by-default when running.
-		return strings.Contains(low, guardMarker+"firewalld-running")
-	default:
-		return false
+// nftInputChain is one base chain on the input hook.
+type nftInputChain struct {
+	drop  bool // its policy
+	rules int
+}
+
+// nftInputChains finds the base chains on the input hook in lowercased
+// `nft list ruleset` output.
+func nftInputChains(ruleset string) []nftInputChain {
+	var chains []nftInputChain
+	lines := strings.Split(ruleset, "\n")
+	for i, line := range lines {
+		header := strings.TrimSpace(line)
+		if !strings.HasPrefix(header, "chain ") || !strings.HasSuffix(header, "{") {
+			continue
+		}
+		body, _ := nftBlock(strings.Join(lines[i:], "\n"), header)
+		var c nftInputChain
+		hooked := false
+		for _, raw := range strings.Split(body, "\n") {
+			switch rule := strings.TrimSpace(raw); {
+			case strings.HasPrefix(rule, "type ") && strings.Contains(rule, " hook "):
+				hooked = strings.Contains(rule, "type filter hook input ")
+				c.drop = strings.Contains(rule, "policy drop")
+			case rule == "" || strings.HasPrefix(rule, "#") || strings.HasPrefix(rule, "comment "):
+			default:
+				c.rules++
+			}
+		}
+		if hooked {
+			chains = append(chains, c)
+		}
 	}
+	return chains
 }
 
 // SortedBackends returns the supported backends in a stable order (for help/tests).

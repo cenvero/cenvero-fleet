@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -24,8 +25,9 @@ import (
 )
 
 // fakeUFW puts a fake `ufw` first on PATH. The in-process agent runs fleet's
-// read-only probe through a real /bin/sh, so the probe reads whatever this
-// host's files say. Tests using it cannot run in parallel (t.Setenv).
+// read-only probe through a real /bin/sh, so everything the probe reads from
+// this machine is faked as well. Tests using it cannot run in parallel
+// (t.Setenv).
 type fakeUFW struct{ dir string }
 
 func newFakeUFW(t *testing.T) *fakeUFW {
@@ -50,6 +52,19 @@ func newFakeUFW(t *testing.T) *fakeUFW {
 		if err := os.WriteFile(filepath.Join(dir, tool), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil { // #nosec G306 -- test fake must be executable
 			t.Fatal(err)
 		}
+	}
+	// ufw's own files, which the probe greps, are the stock ones.
+	grep, err := exec.LookPath("grep")
+	if err != nil {
+		t.Skip("needs grep")
+	}
+	script = "#!/bin/sh\nfor last do :; done\ncase $last in\n" +
+		"/etc/default/ufw) printf 'DEFAULT_INPUT_POLICY=\"DROP\"\\nDEFAULT_OUTPUT_POLICY=\"ACCEPT\"\\n' ;;\n" +
+		"/etc/ufw/before.rules) echo 1 ;;\n" +
+		"/etc/*) echo \"fake grep: unexpected: $last\" >&2; exit 2 ;;\n" +
+		"*) exec " + shellQuote(grep) + " \"$@\" ;;\nesac\n"
+	if err := os.WriteFile(filepath.Join(dir, "grep"), []byte(script), 0o700); err != nil { // #nosec G306 -- test fake must be executable
+		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	f := &fakeUFW{dir: dir}
@@ -139,6 +154,12 @@ func TestFirewallGuardDirectEntryPoints(t *testing.T) {
 	ufw := newFakeUFW(t)
 	manager := &fakeFirewallManager{status: proto.FirewallInfo{Enabled: false}}
 	app := directFirewallHarness(t, manager)
+	refusals := 0
+	requireRefusal := func(t *testing.T, err error, mustMention ...string) {
+		t.Helper()
+		requireRefusal(t, err, mustMention...)
+		refusals++
+	}
 
 	// port close <agent port>: refused outright; nothing reaches the agent.
 	requireRefusal(t, app.SetPort("loopback", 2222, false), "2222")
@@ -202,8 +223,8 @@ func TestFirewallGuardDirectEntryPoints(t *testing.T) {
 	ufw.set("ERROR: You need to be root to run this script\n", "")
 	requireRefusal(t, app.SetFirewall("loopback", true))
 
-	if got := auditEntries(t, app, "firewall.lockout.refused"); len(got) < 5 {
-		t.Fatalf("every refusal must be audit-logged; got %d entries: %+v", len(got), got)
+	if got := auditEntries(t, app, "firewall.lockout.refused"); len(got) != refusals {
+		t.Fatalf("%d changes were refused and %d refusals audit-logged: %+v", refusals, len(got), got)
 	} else if got[0].Target != "loopback" || got[0].Operator == "" || !strings.Contains(got[0].Details, "port.close") {
 		t.Errorf("refusal audit entry should name the server, operator and operation; got %+v", got[0])
 	}
@@ -411,5 +432,48 @@ func TestFirewallCallDoesNotBringBackARemovedServer(t *testing.T) {
 	_ = app.SetPort("loopback", 8080, true)
 	if _, err := os.Stat(filepath.Join(app.ConfigDir, "servers", "loopback.toml")); !os.IsNotExist(err) {
 		t.Fatalf("the removed server's record came back (%v)", err)
+	}
+}
+
+// FND-0172: an agent that made a change but could not read the state
+// afterwards. The change happened, so it is in the audit log, and it is not
+// reported as failed; except a close, which nothing has confirmed.
+func TestFirewallChangeWithAnUnreadableStatusIsAudited(t *testing.T) {
+	newFakeUFW(t)
+	manager := &fakeFirewallManager{status: proto.FirewallInfo{Enabled: true, OpenPorts: []int{22, 443}}}
+	app := directFirewallHarness(t, manager)
+	if _, err := app.FirewallStatus("loopback"); err != nil {
+		t.Fatal(err)
+	}
+	manager.changeErr = &agent.RPCError{Code: "firewall_status_failed", Message: "no status"}
+	if err := app.AddFirewallRule("loopback", "deny 80"); err != nil {
+		t.Errorf("add rule: %v", err)
+	}
+	if err := app.SetPort("loopback", 8080, true); err != nil {
+		t.Errorf("open port: %v", err)
+	}
+	if err := app.SetPort("loopback", 443, false); err == nil || !strings.Contains(err.Error(), "may still be open") {
+		t.Errorf("close port: %v", err)
+	}
+	if err := app.SetFirewall("loopback", false); err != nil {
+		t.Errorf("disable: %v", err)
+	}
+	for _, action := range []string{"firewall.rule.add", "port.open", "port.close", "firewall.disable"} {
+		if got := auditEntries(t, app, action); len(got) != 1 || !strings.Contains(got[0].Details, "state afterwards unknown") {
+			t.Errorf("%s: audit = %+v", action, got)
+		}
+	}
+	// The stored state is what was last read, not a guess.
+	server, err := app.GetServer("loopback")
+	if err != nil || !slices.Equal(server.OpenPorts, []int{22, 443}) || !server.Firewall.Enabled {
+		t.Errorf("record = %+v, %v", server.Firewall, err)
+	}
+	// A change that failed is still an error, and is not audited as made.
+	manager.changeErr = &agent.RPCError{Code: "port_open_failed", Message: "no"}
+	if err := app.SetPort("loopback", 9090, true); err == nil {
+		t.Error("a failed change was reported as made")
+	}
+	if got := auditEntries(t, app, "port.open"); len(got) != 1 {
+		t.Errorf("audit = %+v", got)
 	}
 }
