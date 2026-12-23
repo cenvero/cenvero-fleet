@@ -24,24 +24,9 @@ import (
 // of the file manager does (joinPath honours remote vs local separators).
 // ============================================================================
 
-// archiveExts are the file suffixes recognised as extractable archives. They are
-// matched case-insensitively against the full name so multi-part suffixes like
-// ".tar.gz" work without special-casing.
-var archiveExts = []string{
-	".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2",
-	".tar.xz", ".txz", ".tar.zst", ".tar.lz", ".gz", ".bz2", ".xz",
-}
-
-// isArchiveName reports whether a file name looks like an archive we can extract.
-func isArchiveName(name string) bool {
-	low := strings.ToLower(name)
-	for _, ext := range archiveExts {
-		if strings.HasSuffix(low, ext) {
-			return true
-		}
-	}
-	return false
-}
+// isArchiveName reports whether a file name is one of the archive kinds core
+// can extract. Extract is offered only for those.
+func isArchiveName(name string) bool { return core.IsExtractableArchive(name) }
 
 // ============================================================================
 // Compress (archive a selection)

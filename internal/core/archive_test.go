@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -17,6 +18,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/cenvero/fleet/internal/agent"
 )
 
 func TestCompressCmdNeutralizesOptionInjection(t *testing.T) {
@@ -1188,4 +1191,297 @@ func TestCompressPathsLocalRefusesCaseOnlyCollisionWithSelection(t *testing.T) {
 		t.Fatalf("original = %q, %v", b, err)
 	}
 	assertNoCompressStaging(t, dir)
+}
+
+// writeXZ compresses the file at src to dst with the xz tool.
+func writeXZ(t *testing.T, src, dst string) {
+	t.Helper()
+	raw, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("xz", "-z", "-c")
+	cmd.Stdin = bytes.NewReader(raw)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("xz: %v", err)
+	}
+	if err := os.WriteFile(dst, out, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func needTarXZ(t *testing.T) {
+	t.Helper()
+	for _, tool := range []string{"xz", "tar"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skip(tool + " not available")
+		}
+	}
+}
+
+// An archive of directories takes disk space and inodes like one of files, so
+// directories, named or implied by a long path, have a limit too.
+func TestArchiveDirectoriesAreLimited(t *testing.T) {
+	lim := newExtractLimiterFor(extractCaps{members: 3, fileBytes: 1, totalBytes: 1})
+	for _, dir := range []string{"a/b/c", "a/b", "a", "a/b/c"} {
+		if err := lim.dir(dir); err != nil {
+			t.Fatalf("%s is within the limit: %v", dir, err)
+		}
+	}
+	if err := lim.dir("d"); !errors.Is(err, errExtractBudgetExceeded) {
+		t.Fatalf("a fourth directory = %v, want the budget error", err)
+	}
+	if err := lim.memberAt("e/f"); !errors.Is(err, errExtractBudgetExceeded) {
+		t.Fatalf("a file in a fourth directory = %v, want the budget error", err)
+	}
+
+	// 60 names that each imply 2001 directories.
+	deep := strings.Repeat("d/", 2000)
+	var headers []*tar.Header
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for i := range 60 {
+		name := fmt.Sprintf("%d/%s", i, deep)
+		headers = append(headers, &tar.Header{Typeflag: tar.TypeDir, Name: name, Mode: 0o755})
+		if _, err := zw.Create(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	src, dest := t.TempDir(), t.TempDir()
+	deepTar, deepZip := filepath.Join(src, "deep.tar"), filepath.Join(src, "deep.zip")
+	writeTarBytes(t, deepTar, headers)
+	if err := os.WriteFile(deepZip, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, archive := range []string{deepTar, deepZip} {
+		if _, err := archiveNamespaceEntries(archive); !errors.Is(err, errExtractBudgetExceeded) {
+			t.Errorf("reading the members of %s = %v, want the budget error", filepath.Base(archive), err)
+		}
+	}
+	longName := filepath.Join(src, "long.tar")
+	writeTarBytes(t, longName, []*tar.Header{{Typeflag: tar.TypeDir, Name: strings.Repeat("d/", maxMemberNameBytes), Mode: 0o755}})
+	if _, err := archiveNamespaceEntries(longName); err == nil || !strings.Contains(err.Error(), "bytes long") {
+		t.Errorf("a member name of %d bytes = %v, want it refused", 2*maxMemberNameBytes, err)
+	}
+
+	if _, err := exec.LookPath("xz"); err != nil {
+		return
+	}
+	dirs := filepath.Join(src, "dirs.tar")
+	writeTarBytes(t, dirs, []*tar.Header{
+		{Typeflag: tar.TypeDir, Name: "a/", Mode: 0o755}, {Typeflag: tar.TypeDir, Name: "b/", Mode: 0o755}, {Typeflag: tar.TypeDir, Name: "c/", Mode: 0o755},
+	})
+	writeXZ(t, dirs, dirs+".xz")
+	if err := extractTarXZBounded(dirs+".xz", dest, extractCaps{members: 2, fileBytes: 10, totalBytes: 10}); !errors.Is(err, errExtractBudgetExceeded) {
+		t.Errorf("three directories in a tar.xz limited to two = %v, want the budget error", err)
+	}
+}
+
+// A member that declares more than may be extracted is refused from its
+// header, before its content is decompressed to reach the next one.
+func TestArchiveDeclaredSizeIsLimited(t *testing.T) {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: "huge.bin", Mode: 0o600, Size: maxExtractedFileBytes + 1}); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(t.TempDir(), "huge.tar")
+	if err := os.WriteFile(archive, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := archiveNamespaceEntries(archive); !errors.Is(err, errExtractBudgetExceeded) {
+		t.Fatalf("a member declaring %d bytes = %v, want the budget error", maxExtractedFileBytes+1, err)
+	}
+}
+
+func TestUnescapeTarName(t *testing.T) {
+	for shown, want := range map[string]string{
+		"plain/name.txt":      "plain/name.txt",
+		`\303\251.txt`:        "\u00e9.txt",
+		`a\\b`:                `a\b`,
+		`a\\n`:                `a\n`,
+		`tab\tnew\nline`:      "tab\tnew\nline",
+		`\033[31mred\a\b\f\v`: "\x1b[31mred\a\b\f\v",
+		`\177`:                "\x7f",
+	} {
+		if got, err := unescapeTarName(shown); err != nil || got != want {
+			t.Errorf("unescapeTarName(%q) = %q, %v; want %q", shown, got, err, want)
+		}
+	}
+	for _, shown := range []string{`end\`, `\q`, `\30`, `\400`, `\389`} {
+		if got, err := unescapeTarName(shown); err == nil {
+			t.Errorf("unescapeTarName(%q) = %q, want an error", shown, got)
+		}
+	}
+}
+
+// The names in a tar.xz are checked as tar writes them, not as it lists them.
+// Not parallel: it changes the environment tar runs in.
+func TestTarXZNamesAreCheckedUnescaped(t *testing.T) {
+	needTarXZ(t)
+	pack := func(name string) string {
+		t.Helper()
+		dir := t.TempDir()
+		writeTarBytes(t, filepath.Join(dir, "m.tar"), []*tar.Header{{Typeflag: tar.TypeReg, Name: name, Mode: 0o600, Format: tar.FormatGNU}})
+		writeXZ(t, filepath.Join(dir, "m.tar"), filepath.Join(dir, "m.tar.xz"))
+		return filepath.Join(dir, "m.tar.xz")
+	}
+	for _, options := range []string{"", "--quoting-style=literal"} {
+		t.Setenv("TAR_OPTIONS", options)
+		for _, name := range []string{"red\x1b[31m.txt", "two\nlines.txt", "bell\a.txt"} {
+			archive, dest := pack(name), t.TempDir()
+			if _, err := archiveNamespaceEntries(archive); err == nil || !strings.Contains(err.Error(), "escapes the destination") {
+				t.Errorf("TAR_OPTIONS=%q: members of an archive holding %q = %v, want it refused", options, name, err)
+			}
+			if err := extractTarXZBounded(archive, dest, defaultExtractCaps); err == nil {
+				t.Errorf("TAR_OPTIONS=%q: a member named %q was extracted", options, name)
+			}
+			if entries, _ := os.ReadDir(dest); len(entries) != 0 {
+				t.Errorf("TAR_OPTIONS=%q: %q left %d entries", options, name, len(entries))
+			}
+		}
+	}
+	t.Setenv("TAR_OPTIONS", "")
+	t.Setenv("LC_ALL", "C") // tar lists every non-ASCII byte escaped
+	archive, dest := pack("caf\u00e9.txt"), t.TempDir()
+	if err := extractTarXZBounded(archive, dest, defaultExtractCaps); err != nil {
+		t.Fatalf("a non-ASCII name in the C locale: %v", err)
+	}
+	syncAssertFile(t, filepath.Join(dest, "caf\u00e9.txt"), "caf\u00e9.txt")
+}
+
+// What tar wrote is checked too, whatever its listing said.
+func TestCheckExtractedTreeChecksNames(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not allow such names")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "ok.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := checkExtractedTree(dir, defaultExtractCaps); err != nil || len(entries) != 1 {
+		t.Fatalf("an ordinary tree = %v, %v", entries, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "red\x1b[31m"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkExtractedTree(dir, defaultExtractCaps); err == nil {
+		t.Fatal("a file name with a control character was accepted")
+	}
+}
+
+// A read-only directory in a tar.xz must neither stop the merge nor keep the
+// temporary copy from being removed. Not parallel: it sets TMPDIR.
+func TestExtractTarXZWithAReadOnlyDirectory(t *testing.T) {
+	needTarXZ(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("directory modes are POSIX")
+	}
+	dir := t.TempDir()
+	writeTarBytes(t, filepath.Join(dir, "ro.tar"), []*tar.Header{
+		{Typeflag: tar.TypeDir, Name: "ro/", Mode: 0o555},
+		{Typeflag: tar.TypeDir, Name: "ro/none/", Mode: 0},
+		{Typeflag: tar.TypeReg, Name: "ro/none/f.txt", Mode: 0o600},
+	})
+	archive := filepath.Join(dir, "ro.tar.xz")
+	writeXZ(t, filepath.Join(dir, "ro.tar"), archive)
+	tmp, dest := t.TempDir(), t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	if err := extractTarXZBounded(archive, dest, defaultExtractCaps); err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	syncAssertFile(t, filepath.Join(dest, "ro", "none", "f.txt"), "ro/none/f.txt")
+	// Refused after tar ran: the temporary copy must go all the same.
+	if err := extractTarXZBounded(archive, t.TempDir(), extractCaps{members: 10, fileBytes: 1, totalBytes: 100}); !errors.Is(err, errExtractBudgetExceeded) {
+		t.Fatalf("a member over the size limit = %v, want the budget error", err)
+	}
+	if left, err := os.ReadDir(tmp); err != nil || len(left) != 0 {
+		t.Fatalf("extraction left %v in the temporary directory (%v)", left, err)
+	}
+}
+
+// An archive of files on a server records their real modes, not the ones a
+// download would be saved with.
+func TestCompressRemoteRecordsTheRealModes(t *testing.T) {
+	if _, err := exec.LookPath("tar"); err != nil {
+		t.Skip("tar not available")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes are POSIX")
+	}
+	rig := quietRig(t)
+	dir := t.TempDir()
+	want := map[string]os.FileMode{"top.sh": 0o775, "sub/shared.txt": 0o666, "sub/secret.txt": 0o600}
+	for rel, mode := range want {
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		syncWrite(t, p, "x")
+		if err := os.Chmod(p, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := rig.app.CompressPaths("loopback", dir, []string{"top.sh", "sub"}, "bundle.tar", "tar"); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(filepath.Join(dir, "bundle.tar"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	seen := 0
+	for tr := tar.NewReader(f); ; {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		mode, ok := want[strings.TrimPrefix(hdr.Name, "./")]
+		if !ok {
+			continue
+		}
+		seen++
+		if got := hdr.FileInfo().Mode().Perm(); got != mode {
+			t.Errorf("%s is recorded with mode %o, want %o", hdr.Name, got, mode)
+		}
+	}
+	if seen != len(want) {
+		t.Fatalf("found %d of %d members", seen, len(want))
+	}
+}
+
+// Checksum and chmod must keep working through links on an agent whose
+// file.stat reports a link instead of what it leads to.
+func TestChecksumAndChmodOnAnAgentThatReportsLinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("remote chmod runs chmod(1)")
+	}
+	rig := quietRig(t)
+	rig.fileMgr.FileManager = &hookedFileManager{FileManager: agent.NewFileManager(), stat: statOfTheLinkItself}
+	dir := t.TempDir()
+	file := filepath.Join(dir, "real", "f.txt")
+	syncWrite(t, file, "content")
+	if err := os.Symlink("real", filepath.Join(dir, "linkdir")); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	link := filepath.Join(dir, "link.txt")
+	if err := os.Symlink(file, link); err != nil {
+		t.Fatal(err)
+	}
+	if sum, err := rig.app.ChecksumPath("loopback", link); err != nil || sum != hexSum([]byte("content")) {
+		t.Fatalf("checksum through a link = %q, %v", sum, err)
+	}
+	if err := rig.app.ChmodPath("loopback", link, "777"); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("chmod of a link = %v, want it refused", err)
+	}
+	if err := rig.app.ChmodPath("loopback", filepath.Join(dir, "linkdir", "f.txt"), "640"); err != nil {
+		t.Fatalf("chmod of a file in a linked directory: %v", err)
+	}
+	if info, err := os.Stat(file); err != nil || info.Mode().Perm() != 0o640 {
+		t.Fatalf("mode after chmod = %v, %v; want 0640", info, err)
+	}
 }

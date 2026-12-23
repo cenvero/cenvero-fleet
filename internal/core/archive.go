@@ -15,11 +15,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -97,7 +99,12 @@ func (a *App) ChmodPath(server, p, octalMode string) error {
 // target is refused when its own final component resolves somewhere other
 // than its parent directory, i.e. when it is a symlink. chmod is then given
 // the resolved path, so it only follows a link that appears after the check.
+// The parent directory may be a symlink; only what it leads to matters.
 func (a *App) remoteChmodTarget(server, p string) (string, error) {
+	record, err := a.GetServer(server)
+	if err != nil {
+		return "", err
+	}
 	clean := path.Clean(p)
 	stat, err := a.StatRemoteFile(server, clean)
 	if err != nil {
@@ -113,7 +120,7 @@ func (a *App) remoteChmodTarget(server, p string) (string, error) {
 		}
 		return resolved, nil
 	}
-	parent, err := a.StatRemoteFile(server, path.Dir(clean))
+	parent, err := a.statRemoteFollowing(record, path.Dir(clean))
 	if err != nil {
 		return "", fmt.Errorf("chmod %s: %w", p, err)
 	}
@@ -185,7 +192,7 @@ func (a *App) remoteFileSHA256(serverName, remotePath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	stat, err := a.StatRemoteFile(serverName, remotePath)
+	stat, err := a.statRemoteFollowing(server, remotePath)
 	if err != nil {
 		return "", err
 	}
@@ -518,10 +525,10 @@ func (a *App) CompressPathsWithOptions(server, dir string, names []string, archi
 	for _, member := range selected {
 		localPath := filepath.Join(membersDir, member.base)
 		if member.isDir {
-			if _, err := a.DownloadDir(server, member.remotePath, localPath, FileTransferOptions{}, nil); err != nil {
+			if _, err := a.DownloadDir(server, member.remotePath, localPath, FileTransferOptions{keepRemoteMode: true}, nil); err != nil {
 				return fmt.Errorf("download archive directory %s: %w", member.remotePath, err)
 			}
-		} else if _, err := a.DownloadFile(server, member.remotePath, localPath, FileTransferOptions{}, nil); err != nil {
+		} else if _, err := a.DownloadFile(server, member.remotePath, localPath, FileTransferOptions{keepRemoteMode: true}, nil); err != nil {
 			return fmt.Errorf("download archive member %s: %w", member.remotePath, err)
 		}
 	}
@@ -697,17 +704,22 @@ func refuseLocalArchiveLinks(dir string, names []string) error {
 // ExtractArchive extracts an archive (full path) into its containing directory.
 //
 // SECURITY: archive members are attacker-controlled. A member named "../evil"
-// or "/etc/cron.d/x" (zip-slip / absolute-path traversal) would otherwise write
-// outside the destination directory — and on a remote node the extract runs via
-// shell.exec, escaping the file.* sandbox and its --file-root entirely. To
-// prevent this:
-//   - Local extraction is performed Go-natively (archive/zip + archive/tar),
-//     routing every member through SafeLocalJoin(destDir, member) so an escaping
-//     member is impossible to write by construction.
-//   - For formats with no stdlib reader (tar.xz) and for remote extraction, the
-//     archive's member list is enumerated first and the extraction is REFUSED if
-//     any member is absolute or contains a ".." component; only an all-safe
-//     archive is handed to the (shell-quoted) tar/unzip tool.
+// or "/etc/cron.d/x" (zip-slip / absolute-path traversal) must not be written
+// outside the destination directory, on the controller or on a server:
+//   - Before anything is written the whole member list is read and checked
+//     (archiveNamespaceEntries): absolute names, ".." components, links,
+//     special files, conflicting names and archives over the extraction limits
+//     are refused.
+//   - zip, tar, tar.gz and tar.bz2 are then extracted by this process, through
+//     an os.Root opened on the destination, which cannot be left through a
+//     name or a symlink.
+//   - tar.xz has no reader in the standard library, so the system tar extracts
+//     it (run directly, no shell) into a private directory; what it wrote is
+//     checked again and merged through an os.Root (extractTarXZBounded).
+//   - An archive on a server is downloaded, extracted that way into a private
+//     directory on the controller, and uploaded file by file through the file
+//     RPCs, so the agent's --file-root and blocked paths apply. No command runs
+//     on the server.
 func (a *App) ExtractArchive(server, archivePath string) error {
 	if server == "" {
 		destDir := filepath.Dir(archivePath)
@@ -841,6 +853,10 @@ func notArchive(archivePath string, err error) error {
 	return &notArchiveError{format: archiveFormatName(archivePath), err: err}
 }
 
+// IsExtractableArchive reports whether ExtractArchive handles files with this
+// name. A single compressed file (notes.gz) is not an archive.
+func IsExtractableArchive(name string) bool { return archiveFormatName(name) != "" }
+
 // archiveFormatName is the format an archive's extension names, or "" when it
 // has none of the extensions fleet extracts.
 func archiveFormatName(name string) string {
@@ -883,8 +899,12 @@ func validateArchiveNamespaceForLocal(archivePath, destination string, targetSty
 	return nil
 }
 
+// archiveNamespaceEntries reads the member list of an archive, holding it to
+// the same limits as the extraction, so a list too long to extract is refused
+// here rather than collected in memory.
 func archiveNamespaceEntries(archivePath string) (map[string]fileMeta, error) {
 	entries := make(map[string]fileMeta)
+	lim := newExtractLimiter()
 	low := strings.ToLower(archivePath)
 	if strings.HasSuffix(low, ".zip") {
 		zr, err := zip.OpenReader(archivePath)
@@ -900,7 +920,10 @@ func archiveNamespaceEntries(archivePath string) (map[string]fileMeta, error) {
 			} else if !info.Mode().IsRegular() {
 				return nil, fmt.Errorf("refusing archive member %q: symlinks and special files are unsupported", member.Name)
 			}
-			if err := addArchiveNamespaceEntry(entries, member.Name, kind); err != nil {
+			if err := addArchiveNamespaceEntry(entries, member.Name, kind, lim); err != nil {
+				return nil, err
+			}
+			if err := lim.declared(member.UncompressedSize64); err != nil {
 				return nil, err
 			}
 		}
@@ -908,22 +931,13 @@ func archiveNamespaceEntries(archivePath string) (map[string]fileMeta, error) {
 	}
 
 	if strings.HasSuffix(low, ".tar.xz") {
-		names, err := listTarXZMembers(archivePath, defaultExtractCaps)
+		entries, err := tarXZEntries(archivePath, defaultExtractCaps)
 		if err != nil {
 			var exitErr *exec.ExitError
 			if errors.As(err, &exitErr) {
 				return nil, notArchive(archivePath, err) // tar could not list it
 			}
 			return nil, err
-		}
-		for _, name := range names {
-			kind := fileKindRegular
-			if strings.HasSuffix(strings.ReplaceAll(name, "\\", "/"), "/") {
-				kind = fileKindDirectory
-			}
-			if err := addArchiveNamespaceEntry(entries, name, kind); err != nil {
-				return nil, err
-			}
 		}
 		return entries, nil
 	}
@@ -967,14 +981,44 @@ func archiveNamespaceEntries(archivePath string) (map[string]fileMeta, error) {
 		default:
 			return nil, fmt.Errorf("refusing archive member %q: symlinks, hardlinks, and special files are unsupported", hdr.Name)
 		}
-		if err := addArchiveNamespaceEntry(entries, hdr.Name, kind); err != nil {
+		if err := addArchiveNamespaceEntry(entries, hdr.Name, kind, lim); err != nil {
+			return nil, err
+		}
+		// Before the next header is read: that decompresses this content.
+		if err := lim.declared(uint64(max(hdr.Size, 0))); err != nil { // #nosec G115 -- not negative
 			return nil, err
 		}
 	}
 	return entries, nil
 }
 
-func addArchiveNamespaceEntry(entries map[string]fileMeta, name string, kind fileKind) error {
+// tarXZEntries is archiveNamespaceEntries for a tar.xz, whose members are
+// listed by the system tar.
+func tarXZEntries(archivePath string, caps extractCaps) (map[string]fileMeta, error) {
+	names, err := listTarXZMembers(archivePath, caps)
+	if err != nil {
+		return nil, err
+	}
+	entries := make(map[string]fileMeta, len(names))
+	lim := newExtractLimiterFor(caps)
+	for _, name := range names {
+		kind := fileKindRegular
+		if strings.HasSuffix(strings.ReplaceAll(name, "\\", "/"), "/") {
+			kind = fileKindDirectory
+		}
+		if err := addArchiveNamespaceEntry(entries, name, kind, lim); err != nil {
+			return nil, err
+		}
+	}
+	return entries, nil
+}
+
+// addArchiveNamespaceEntry checks one member name, counts it against lim and
+// adds it to entries.
+func addArchiveNamespaceEntry(entries map[string]fileMeta, name string, kind fileKind, lim *extractLimiter) error {
+	if err := lim.name(name); err != nil {
+		return err
+	}
 	if !archiveMemberSafe(name) {
 		return fmt.Errorf("refusing archive member %q: member escapes the destination", name)
 	}
@@ -992,15 +1036,22 @@ func addArchiveNamespaceEntry(entries map[string]fileMeta, name string, kind fil
 		}
 		return fmt.Errorf("refusing duplicate or conflicting archive member %q", key)
 	}
+	if kind == fileKindDirectory {
+		err = lim.dir(key)
+	} else {
+		err = lim.memberAt(key)
+	}
+	if err != nil {
+		return err
+	}
 	entries[key] = fileMeta{kind: kind}
 	return nil
 }
 
-// extractLocal extracts archivePath into destDir on the controller. zip and the
-// tar family (tar/tar.gz/tar.bz2) are extracted Go-natively through
-// SafeLocalJoin so zip-slip is impossible by construction. tar.xz has no stdlib
-// decompressor, so it falls back to listing-and-validating members before
-// invoking the constant-tool tar with a path-checked, shell-free exec.
+// extractLocal extracts archivePath into destDir on the controller. zip, tar,
+// tar.gz and tar.bz2 are extracted by this process through an os.Root on
+// destDir, so no member can be written outside it. tar.xz has no stdlib
+// decompressor and goes through the system tar (see extractTarXZBounded).
 func (a *App) extractLocal(archivePath, destDir string) error {
 	low := strings.ToLower(archivePath)
 	switch {
@@ -1014,8 +1065,9 @@ func (a *App) extractLocal(archivePath, destDir string) error {
 	}
 }
 
-// extractCaps bounds one archive extraction: regular-file members, bytes in
-// any one member, and bytes in all members together.
+// extractCaps bounds one archive extraction: regular-file members (and, apart
+// from them, as many directories), bytes in any one member, and bytes in all
+// members together.
 type extractCaps struct {
 	members    int
 	fileBytes  int64
@@ -1035,13 +1087,14 @@ const maxArchiveListingBytes = int64(256) << 20
 // xz reader) under the same budgets as the native extractors. It works on a
 // private copy of the archive, so every pass reads the same bytes:
 //   - the member listing is read with a line and byte cap, every name is
-//     checked, links and special files are refused, and the regular-file
-//     members are counted against caps.members;
+//     checked, links and special files are refused, and the files and
+//     directories are counted against caps.members;
 //   - the members' content is decompressed to nowhere (tar -xO) and counted,
 //     and tar is stopped as soon as it passes caps.totalBytes, so nothing is
 //     written for an archive bomb;
-//   - only then is it extracted into a fresh private directory, each file is
-//     checked against caps.fileBytes, and the tree is merged into destDir
+//   - only then is it extracted into a fresh private directory. The names tar
+//     really wrote are checked again, because a listing only shows them, each
+//     file is checked against caps.fileBytes, and the tree is merged into destDir
 //     through the same root-scoped atomic copy as the other formats. External
 //     tar never sees the operator's destination tree or its symlinks.
 func extractTarXZBounded(archivePath, destDir string, caps extractCaps) error {
@@ -1050,18 +1103,8 @@ func extractTarXZBounded(archivePath, destDir string, caps extractCaps) error {
 		return err
 	}
 	defer cleanup()
-	names, err := listTarXZMembers(staged, caps)
-	if err != nil {
+	if _, err := tarXZEntries(staged, caps); err != nil {
 		return err
-	}
-	files := 0
-	for _, name := range names {
-		if !strings.HasSuffix(strings.ReplaceAll(name, "\\", "/"), "/") {
-			files++
-		}
-	}
-	if files > caps.members {
-		return fmt.Errorf("refusing to extract archive: %w", errExtractBudgetExceeded)
 	}
 	if err := tarContentWithin(staged, caps.totalBytes); err != nil {
 		return err
@@ -1070,48 +1113,98 @@ func extractTarXZBounded(archivePath, destDir string, caps extractCaps) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(members)
+	defer func() {
+		_ = makeDirsWritable(members) // or what is in a read-only one stays behind
+		_ = os.RemoveAll(members)
+	}()
 	if err := os.Chmod(members, 0o700); err != nil { // #nosec G302 -- directory is private but requires the owner execute bit for traversal
 		return err
 	}
 	// --no-same-permissions: apply the umask to member modes even when run as
 	// root (GNU tar keeps archive modes for root by default), since the merge
 	// below re-applies the staged modes.
-	if err := runLocalTool("", "tar", []string{"--no-same-permissions", "-xf", staged, "-C", members}); err != nil {
+	if err := runTarTool("--no-same-permissions", "-xf", staged, "-C", members); err != nil {
 		return err
 	}
-	if err := checkExtractedTree(members, caps); err != nil {
+	// tar gives directories the archive's modes. The merge copies them, and
+	// could not write into one that is read-only.
+	if err := makeDirsWritable(members); err != nil {
 		return err
+	}
+	entries, err := checkExtractedTree(members, caps)
+	if err != nil {
+		return err
+	}
+	if err := validateTreeForLocalDestination(entries, destDir); err != nil {
+		return fmt.Errorf("archive members cannot be represented on the local destination: %w", err)
 	}
 	return CopyLocalTreeAtomic(members, destDir)
 }
 
-// checkExtractedTree holds a staged extraction to caps before it is merged,
-// and refuses anything that is not a regular file or directory.
-func checkExtractedTree(dir string, caps extractCaps) error {
-	files := 0
-	var total int64
-	return filepath.WalkDir(dir, func(p string, d os.DirEntry, walkErr error) error {
+// makeDirsWritable gives the owner full access to every directory of a staged
+// extraction. WalkDir calls back for a directory before it reads it.
+func makeDirsWritable(dir string) error {
+	if err := os.Chmod(dir, 0o700); err != nil { // #nosec G302 -- directory is private but requires the owner execute bit for traversal
+		return err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		if d.IsDir() {
+		if !d.IsDir() {
 			return nil
-		}
-		if !d.Type().IsRegular() {
-			return fmt.Errorf("refusing to extract archive: it contains a non-regular member %q", d.Name())
 		}
 		info, err := d.Info()
 		if err != nil {
 			return err
 		}
-		files++
-		total += info.Size()
-		if files > caps.members || info.Size() > caps.fileBytes || total > caps.totalBytes {
-			return fmt.Errorf("refusing to extract archive: %w", errExtractBudgetExceeded)
+		if info.Mode().Perm()&0o700 == 0o700 {
+			return nil
 		}
+		return root.Chmod(p, info.Mode().Perm()|0o700)
+	})
+}
+
+// checkExtractedTree holds a staged extraction to caps before it is merged,
+// and refuses anything that is not a regular file or directory with a name an
+// archive member may have. It returns what the tree holds.
+func checkExtractedTree(dir string, caps extractCaps) (map[string]fileMeta, error) {
+	entries := make(map[string]fileMeta)
+	lim := newExtractLimiterFor(caps)
+	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(dir, p)
+		if err != nil || rel == "." {
+			return err
+		}
+		name := filepath.ToSlash(rel)
+		if d.IsDir() {
+			return addArchiveNamespaceEntry(entries, name, fileKindDirectory, lim)
+		}
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("refusing to extract archive: it contains a non-regular member %q", d.Name())
+		}
+		if err := addArchiveNamespaceEntry(entries, name, fileKindRegular, lim); err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if info.Size() > lim.remainingBytes() || info.Size() > caps.fileBytes {
+			return errOverBudget()
+		}
+		lim.addBytes(info.Size())
 		return nil
 	})
+	return entries, err
 }
 
 // tarContentWithin decompresses every member of a local archive to nowhere
@@ -1119,6 +1212,7 @@ func checkExtractedTree(dir string, caps extractCaps) error {
 // bytes.
 func tarContentWithin(archivePath string, limit int64) error {
 	cmd := exec.Command("tar", "-xOf", archivePath) // #nosec G204 -- constant tool, archive path is an argument, no shell
+	cmd.Env = envWithoutTarOptions()
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -1150,6 +1244,7 @@ func tarContentWithin(archivePath string, limit int64) error {
 // never read into memory unbounded.
 func boundedToolLines(maxLines int, maxBytes int64, tool string, args ...string) ([]string, error) {
 	cmd := exec.Command(tool, args...) // #nosec G204 -- tool is a constant chosen by the caller; no shell, args not interpreted
+	cmd.Env = envWithoutTarOptions()
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -1262,8 +1357,9 @@ func archiveMemberRel(name string) (string, error) {
 	return rel, nil
 }
 
-// extractZipNative extracts a zip archive, writing each member through
-// SafeLocalJoin so a "../" or absolute member cannot escape destDir.
+// extractZipNative extracts a zip archive through an os.Root on destDir. Each
+// name is checked by archiveMemberRel first, so a "../" or absolute member is
+// refused rather than written.
 func extractZipNative(archivePath, destDir string) error {
 	zr, err := zip.OpenReader(archivePath)
 	if err != nil {
@@ -1283,6 +1379,9 @@ func extractZipNative(archivePath, destDir string) error {
 		}
 		info := f.FileInfo()
 		if info.IsDir() {
+			if err := lim.dir(filepath.ToSlash(rel)); err != nil {
+				return err
+			}
 			if err := root.MkdirAll(rel, 0o750); err != nil {
 				return err
 			}
@@ -1291,7 +1390,7 @@ func extractZipNative(archivePath, destDir string) error {
 		if !info.Mode().IsRegular() {
 			continue
 		}
-		if err := lim.member(); err != nil {
+		if err := lim.memberAt(filepath.ToSlash(rel)); err != nil {
 			return err
 		}
 		if dir := filepath.Dir(rel); dir != "." {
@@ -1334,8 +1433,8 @@ const (
 	zipCreatorVFAT = 14
 )
 
-// extractTarNative extracts a tar / tar.gz / tar.bz2 archive, writing each
-// member through SafeLocalJoin so an escaping member cannot leave destDir.
+// extractTarNative extracts a tar / tar.gz / tar.bz2 archive through an os.Root
+// on destDir, with every name checked by archiveMemberRel first.
 func extractTarNative(archivePath, destDir string) error {
 	// codeql[go/path-injection] operator-chosen controller path (a CLI/TUI argument, or a web UI path already vetted by cleanLocal and the protected-path guard), not attacker input
 	f, err := os.Open(archivePath) // #nosec G304 -- operator-chosen archive path
@@ -1384,11 +1483,14 @@ func extractTarNative(archivePath, destDir string) error {
 		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
+			if err := lim.dir(filepath.ToSlash(rel)); err != nil {
+				return err
+			}
 			if err := root.MkdirAll(rel, 0o750); err != nil {
 				return err
 			}
 		case tar.TypeReg:
-			if err := lim.member(); err != nil {
+			if err := lim.memberAt(filepath.ToSlash(rel)); err != nil {
 				return err
 			}
 			if dir := filepath.Dir(rel); dir != "." {
@@ -1460,7 +1562,9 @@ const maxExtractedFileBytes = int64(16) * 1024 * 1024 * 1024
 // Aggregate extraction caps spanning the WHOLE archive: a per-member size cap
 // alone does not stop a many-member or many-large-member archive from filling
 // the controller's disk, so the total extracted bytes and the member count are
-// bounded too. 64 GiB / 100k members is generous for any legitimate archive.
+// bounded too. Directories have a count of their own with the same limit,
+// since each takes disk space and an inode as well. 64 GiB / 100k members is
+// generous for any legitimate archive.
 const (
 	maxExtractedTotalBytes = int64(64) * 1024 * 1024 * 1024
 	maxExtractedMembers    = 100_000
@@ -1469,22 +1573,89 @@ const (
 var errExtractBudgetExceeded = fmt.Errorf("archive exceeds the %d GiB total / %d member extraction limit (possible archive bomb)",
 	maxExtractedTotalBytes/(1024*1024*1024), maxExtractedMembers)
 
-// extractLimiter tracks the running total of extracted regular-file members and
-// bytes for one archive and refuses extraction once either aggregate cap is hit.
-// It is used single-threaded (one extractor loop), so it needs no locking.
-type extractLimiter struct {
-	members int
-	bytes   int64
+func errOverBudget() error {
+	return fmt.Errorf("refusing to extract archive: %w", errExtractBudgetExceeded)
 }
 
-func newExtractLimiter() *extractLimiter { return &extractLimiter{} }
+// extractLimiter tracks the running total of regular-file members, directories
+// and bytes for one archive and refuses it once any aggregate cap is hit. It is
+// used single-threaded (one extractor loop), so it needs no locking.
+type extractLimiter struct {
+	caps      extractCaps
+	members   int
+	bytes     int64
+	nameBytes int64
+	dirs      map[string]struct{}
+}
+
+func newExtractLimiter() *extractLimiter { return newExtractLimiterFor(defaultExtractCaps) }
+
+func newExtractLimiterFor(caps extractCaps) *extractLimiter {
+	return &extractLimiter{caps: caps, dirs: make(map[string]struct{})}
+}
+
+// maxMemberNameBytes bounds one member name, as PATH_MAX does on Linux. Every
+// parent of a name is looked at, so a very long one costs far more than its
+// own size.
+const maxMemberNameBytes = 4096
+
+// name checks the length of a member name and counts its bytes, which are kept
+// in memory.
+func (l *extractLimiter) name(name string) error {
+	if len(name) > maxMemberNameBytes {
+		return fmt.Errorf("refusing to extract archive: a member name is %d bytes long (at most %d)", len(name), maxMemberNameBytes)
+	}
+	l.nameBytes += int64(len(name))
+	if l.nameBytes > maxArchiveListingBytes {
+		return errOverBudget()
+	}
+	return nil
+}
+
+// dir counts a directory, given as a clean slash-separated relative path, and
+// every parent it implies. Each distinct directory counts once.
+func (l *extractLimiter) dir(rel string) error {
+	for rel != "." && rel != "" {
+		if _, seen := l.dirs[rel]; seen {
+			return nil // and so were its parents
+		}
+		if len(l.dirs) >= l.caps.members {
+			return errOverBudget()
+		}
+		l.dirs[rel] = struct{}{}
+		i := strings.LastIndexByte(rel, '/')
+		if i < 0 {
+			return nil
+		}
+		rel = rel[:i]
+	}
+	return nil
+}
+
+// memberAt counts the regular file rel and the directories leading to it.
+func (l *extractLimiter) memberAt(rel string) error {
+	if err := l.member(); err != nil {
+		return err
+	}
+	return l.dir(path.Dir(rel))
+}
+
+// declared counts the size an archive claims for a member, before anything is
+// read. The bytes really written are counted separately.
+func (l *extractLimiter) declared(size uint64) error {
+	if size > uint64(max(min(l.caps.fileBytes, l.remainingBytes()), 0)) { // #nosec G115 -- not negative
+		return errOverBudget()
+	}
+	l.addBytes(int64(size)) // #nosec G115 -- at most fileBytes, checked above
+	return nil
+}
 
 // member records one more regular-file member and errors if the whole-archive
 // member count is exceeded. Call it before creating each member's file.
 func (l *extractLimiter) member() error {
 	l.members++
-	if l.members > maxExtractedMembers {
-		return fmt.Errorf("refusing to extract archive: %w", errExtractBudgetExceeded)
+	if l.members > l.caps.members {
+		return errOverBudget()
 	}
 	return nil
 }
@@ -1492,7 +1663,7 @@ func (l *extractLimiter) member() error {
 // remainingBytes is the whole-archive byte budget not yet consumed (never
 // negative).
 func (l *extractLimiter) remainingBytes() int64 {
-	rem := maxExtractedTotalBytes - l.bytes
+	rem := l.caps.totalBytes - l.bytes
 	if rem < 0 {
 		return 0
 	}
@@ -1567,13 +1738,18 @@ func archiveListingHasUnsafeType(verbose string) (bool, string) {
 // listTarXZMembers lists a local tar.xz's members via the constant-tool tar
 // (no shell), reading at most a capped listing, and refuses the archive if any
 // member escapes by name OR is a non-regular (symlink/hardlink/special)
-// member. It returns the member names.
+// member. It returns the member names, with tar's display escapes undone.
 func listTarXZMembers(archivePath string, caps extractCaps) ([]string, error) {
 	// Directories are listed too, so allow for one per file.
 	maxLines := 2*caps.members + 1024
 	names, err := boundedToolLines(maxLines, maxArchiveListingBytes, "tar", "-tf", archivePath)
 	if err != nil {
 		return nil, fmt.Errorf("list archive members: %w", err)
+	}
+	for i, shown := range names {
+		if names[i], err = unescapeTarName(shown); err != nil {
+			return nil, err
+		}
 	}
 	if err := rejectUnsafeMembers(names); err != nil {
 		return nil, err
@@ -1586,6 +1762,54 @@ func listTarXZMembers(archivePath string, caps extractCaps) ([]string, error) {
 		return nil, fmt.Errorf("refusing to extract archive: it contains a non-regular member (symlink/hardlink/special): %q", strings.TrimSpace(line))
 	}
 	return names, nil
+}
+
+// unescapeTarName undoes the escapes GNU tar and bsdtar list a name with: a
+// backslash is shown as "\\", control characters as "\n" or "\033", and in a C
+// locale the bytes of a non-ASCII character as "\303\251". Checks on the
+// listing would otherwise look at different names than tar extracts.
+func unescapeTarName(shown string) (string, error) {
+	if !strings.Contains(shown, "\\") {
+		return shown, nil
+	}
+	var b strings.Builder
+	for i := 0; i < len(shown); i++ {
+		if shown[i] != '\\' {
+			b.WriteByte(shown[i])
+			continue
+		}
+		i++
+		if i >= len(shown) {
+			return "", fmt.Errorf("refusing to extract archive: cannot read member name %q", shown)
+		}
+		if at := strings.IndexByte(`abfnrtv\`, shown[i]); at >= 0 {
+			b.WriteByte("\a\b\f\n\r\t\v\\"[at])
+			continue
+		}
+		if i+3 > len(shown) {
+			return "", fmt.Errorf("refusing to extract archive: cannot read member name %q", shown)
+		}
+		code, err := strconv.ParseUint(shown[i:i+3], 8, 8)
+		if err != nil {
+			return "", fmt.Errorf("refusing to extract archive: cannot read member name %q", shown)
+		}
+		b.WriteByte(byte(code))
+		i += 2
+	}
+	return b.String(), nil
+}
+
+// envWithoutTarOptions is this process's environment without TAR_OPTIONS,
+// which GNU tar adds to its command line: it could change how names are listed
+// or where members are written.
+func envWithoutTarOptions() []string {
+	env := os.Environ()
+	return slices.DeleteFunc(env, func(kv string) bool { return strings.HasPrefix(strings.ToUpper(kv), "TAR_OPTIONS=") })
+}
+
+// runTarTool runs the system tar to extract, ignoring TAR_OPTIONS.
+func runTarTool(args ...string) error {
+	return runLocalToolEnv("", envWithoutTarOptions(), "tar", args)
 }
 
 // rejectUnsafeMembers returns an error naming the first member that would escape
@@ -1606,7 +1830,14 @@ func rejectUnsafeMembers(members []string) error {
 // passed directly to exec — there is no shell, so neither command nor option
 // injection is possible. Runs in dir when non-empty.
 func runLocalTool(dir, tool string, args []string) error {
+	return runLocalToolEnv(dir, nil, tool, args)
+}
+
+// runLocalToolEnv is runLocalTool with a given environment (nil: this
+// process's own).
+func runLocalToolEnv(dir string, env []string, tool string, args []string) error {
 	cmd := exec.Command(tool, args...) // #nosec G204 -- tool is a constant selected by format; no shell, args not interpreted
+	cmd.Env = env
 	if dir != "" {
 		cmd.Dir = dir
 	}

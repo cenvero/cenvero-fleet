@@ -407,23 +407,29 @@ func TestDownloadRemovesStaleSidecars(t *testing.T) {
 	}
 }
 
+// statOfTheLinkItself answers file.stat like lstat(2): a symlink is reported as
+// one, under its own name in the resolved parent directory.
+func statOfTheLinkItself(p proto.FileStatPayload) (proto.FileStatResult, error) {
+	info, err := os.Lstat(p.Path)
+	if err != nil {
+		return proto.FileStatResult{}, &agent.RPCError{Code: "stat_failed", Message: err.Error()}
+	}
+	parent, err := filepath.EvalSymlinks(filepath.Dir(p.Path))
+	if err != nil {
+		return proto.FileStatResult{}, &agent.RPCError{Code: "stat_failed", Message: err.Error()}
+	}
+	return proto.FileStatResult{Entry: proto.FileEntry{
+		Name: info.Name(), Path: filepath.Join(parent, filepath.Base(p.Path)), Size: info.Size(), Mode: uint32(info.Mode()),
+		IsDir: info.IsDir(), IsSymlink: info.Mode()&os.ModeSymlink != 0, ModTime: info.ModTime().UTC(),
+	}}, nil
+}
+
 // TestDownloadThroughALinkOnAnAgentThatReportsLinks: the re-check after a
 // chunked download must follow the link, whether file.stat does or not.
 func TestDownloadThroughALinkOnAnAgentThatReportsLinks(t *testing.T) {
 	t.Parallel()
 	rig := quietRig(t)
-	fm := &hookedFileManager{FileManager: agent.NewFileManager()}
-	fm.stat = func(p proto.FileStatPayload) (proto.FileStatResult, error) {
-		info, err := os.Lstat(p.Path)
-		if err != nil {
-			return proto.FileStatResult{}, &agent.RPCError{Code: "stat_failed", Message: err.Error()}
-		}
-		return proto.FileStatResult{Entry: proto.FileEntry{
-			Name: info.Name(), Path: p.Path, Size: info.Size(), Mode: uint32(info.Mode()),
-			IsDir: info.IsDir(), IsSymlink: info.Mode()&os.ModeSymlink != 0, ModTime: info.ModTime().UTC(),
-		}}, nil
-	}
-	rig.fileMgr.FileManager = fm
+	rig.fileMgr.FileManager = &hookedFileManager{FileManager: agent.NewFileManager(), stat: statOfTheLinkItself}
 	dir := t.TempDir()
 	data := randomBytes(t, 200<<10)
 	if err := os.WriteFile(filepath.Join(dir, "real.bin"), data, 0o600); err != nil {

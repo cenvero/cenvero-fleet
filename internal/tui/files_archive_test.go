@@ -16,14 +16,17 @@ func TestIsArchiveName(t *testing.T) {
 	t.Parallel()
 	archives := []string{
 		"app.zip", "App.ZIP", "data.tar", "data.tar.gz", "data.tgz",
-		"data.tar.bz2", "data.tar.xz", "blob.gz", "site.TAR.GZ",
+		"data.tar.bz2", "data.tar.xz", "site.TAR.GZ",
 	}
 	for _, n := range archives {
 		if !isArchiveName(n) {
 			t.Fatalf("isArchiveName(%q) = false, want true", n)
 		}
 	}
-	for _, n := range []string{"notes.txt", "main.go", "image.png", "archive", "tar"} {
+	// The second line is compressed files core cannot extract, so the action
+	// must not be offered for them.
+	for _, n := range []string{"notes.txt", "main.go", "image.png", "archive", "tar",
+		"blob.gz", "log.bz2", "log.xz", "a.tbz2", "a.txz", "a.tar.zst", "a.tar.lz"} {
 		if isArchiveName(n) {
 			t.Fatalf("isArchiveName(%q) = true, want false", n)
 		}
