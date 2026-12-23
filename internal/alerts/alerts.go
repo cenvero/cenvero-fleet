@@ -12,6 +12,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/cenvero/fleet/internal/logs"
 )
 
 type Severity string
@@ -39,8 +41,9 @@ type Alert struct {
 
 type Store struct {
 	dir string
-	// mu serializes Save's read-modify-write so concurrent updates can't lose
-	// each other's changes or leave a half-written file.
+	// mu serializes this Store's writers; the lock file next to dir does the
+	// same for other Stores and processes (the daemon raising an alert while
+	// `fleet alerts ack` runs), so no update can undo another. See locked.
 	mu sync.Mutex
 }
 
@@ -80,17 +83,56 @@ func (s *Store) Get(id string) (Alert, error) {
 	return alert, nil
 }
 
+// locked runs fn, a read-modify-write of the store, with every other writer
+// kept out. The lock file sits beside the alerts directory, not in it.
+func (s *Store) locked(fn func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dir := filepath.Clean(s.dir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create alerts directory: %w", err)
+	}
+	return logs.WithFileLock(dir+".lock", fn)
+}
+
+// Save stores alert. Fields left at their zero value (the timestamps other
+// than AcknowledgedAt and SuppressedUntil, and the counters) are taken from
+// the stored alert. A caller that changes an alert it has read must use
+// Update instead, or it may write back what another writer has changed since.
 func (s *Store) Save(alert Alert) error {
 	if err := validateAlertID(alert.ID); err != nil {
 		return fmt.Errorf("save alert: %w", err)
 	}
-	// Serialize the read-modify-write below: two concurrent Saves of the same
-	// alert must not clobber each other's merged fields or race on the file.
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := os.MkdirAll(s.dir, 0o700); err != nil {
-		return fmt.Errorf("create alerts directory: %w", err)
+	return s.locked(func() error { return s.saveLocked(alert) })
+}
+
+// Update changes one alert in a single locked step: fn gets the alert as it is
+// stored now (found is false, and existing empty, when there is none) and
+// returns what to store, or write=false to leave the store alone. Update
+// returns the stored alert, or fn's answer when nothing was written.
+func (s *Store) Update(id string, fn func(existing Alert, found bool) (next Alert, write bool)) (Alert, error) {
+	if err := validateAlertID(id); err != nil {
+		return Alert{}, fmt.Errorf("update alert: %w", err)
 	}
+	var next Alert
+	err := s.locked(func() error {
+		existing, err := s.Get(id)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		var write bool
+		next, write = fn(existing, err == nil)
+		if !write {
+			return nil
+		}
+		next.ID = id
+		return s.writeLocked(next)
+	})
+	return next, err
+}
+
+// saveLocked is Save's body; the caller holds the lock (see locked).
+func (s *Store) saveLocked(alert Alert) error {
 	existing, err := s.Get(alert.ID)
 	switch {
 	case err == nil:
@@ -109,12 +151,17 @@ func (s *Store) Save(alert Alert) error {
 		if alert.NotifyCount == 0 {
 			alert.NotifyCount = existing.NotifyCount
 		}
-	case errors.Is(err, os.ErrNotExist):
-		if alert.CreatedAt.IsZero() {
-			alert.CreatedAt = time.Now().UTC()
-		}
-	case err != nil:
+	case !errors.Is(err, os.ErrNotExist):
 		return err
+	}
+	return s.writeLocked(alert)
+}
+
+// writeLocked writes alert as given, filling in only what every stored alert
+// has. The caller holds the lock.
+func (s *Store) writeLocked(alert Alert) error {
+	if alert.CreatedAt.IsZero() {
+		alert.CreatedAt = time.Now().UTC()
 	}
 	if alert.UpdatedAt.IsZero() {
 		alert.UpdatedAt = time.Now().UTC()
@@ -218,35 +265,35 @@ func (s *Store) ListFiltered(server, severity string) ([]Alert, error) {
 }
 
 func (s *Store) Ack(id string) error {
-	alert, err := s.Get(id)
-	if err != nil {
-		return err
-	}
-	now := time.Now().UTC()
-	alert.AcknowledgedAt = &now
-	alert.UpdatedAt = now
-	return s.Save(alert)
+	return s.change(id, func(alert *Alert, now time.Time) { alert.AcknowledgedAt = &now })
 }
 
 func (s *Store) Suppress(id string, until time.Time) error {
-	alert, err := s.Get(id)
-	if err != nil {
-		return err
-	}
 	until = until.UTC()
-	alert.SuppressedUntil = &until
-	alert.UpdatedAt = time.Now().UTC()
-	return s.Save(alert)
+	return s.change(id, func(alert *Alert, _ time.Time) { alert.SuppressedUntil = &until })
 }
 
 func (s *Store) Unsuppress(id string) error {
-	alert, err := s.Get(id)
-	if err != nil {
-		return err
+	return s.change(id, func(alert *Alert, _ time.Time) { alert.SuppressedUntil = nil })
+}
+
+// change applies one operator action to an existing alert.
+func (s *Store) change(id string, apply func(alert *Alert, now time.Time)) error {
+	missing := false
+	_, err := s.Update(id, func(alert Alert, found bool) (Alert, bool) {
+		if !found {
+			missing = true
+			return alert, false
+		}
+		now := time.Now().UTC()
+		apply(&alert, now)
+		alert.UpdatedAt = now
+		return alert, true
+	})
+	if err == nil && missing {
+		_, err = s.Get(id) // the usual "read alert: ... no such file" error
 	}
-	alert.SuppressedUntil = nil
-	alert.UpdatedAt = time.Now().UTC()
-	return s.Save(alert)
+	return err
 }
 
 func (s *Store) Delete(id string) error {
@@ -254,8 +301,15 @@ func (s *Store) Delete(id string) error {
 		return fmt.Errorf("delete alert: %w", err)
 	}
 	path := filepath.Join(s.dir, id+".json")
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("delete alert: %w", err)
+	// Every successful poll clears alerts that mostly do not exist: that costs
+	// one lookup, not a lock.
+	if _, err := os.Lstat(path); os.IsNotExist(err) {
+		return nil
 	}
-	return nil
+	return s.locked(func() error {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("delete alert: %w", err)
+		}
+		return nil
+	})
 }

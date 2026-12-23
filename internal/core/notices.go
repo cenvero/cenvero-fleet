@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -71,8 +72,8 @@ func CollectNotices(configDir string) []Notice {
 		notices = append(notices, Notice{
 			ID: "passphrase-keys", Severity: NoticeError,
 			Title:  "The controller key is passphrase-protected, which Fleet does not support yet",
-			Detail: "Connections to servers fail until the key can be used without a passphrase. Removing it asks for the current passphrase.",
-			Fix:    fmt.Sprintf("ssh-keygen -p -N '' -f %s", key),
+			Detail: "Connections to servers fail until the key can be used without a passphrase. Removing it asks for the current passphrase" + newPassphrasePrompt(runtime.GOOS) + ".",
+			Fix:    removePassphraseCommand(runtime.GOOS, key),
 		})
 	}
 
@@ -177,6 +178,27 @@ func CollectNotices(configDir string) []Notice {
 	}
 
 	return notices
+}
+
+// removePassphraseCommand is the command that removes the passphrase from the
+// private key at path, ready to paste: the default config directories on macOS
+// and Windows contain spaces, so the path is quoted for the system's shell.
+// On Windows it leaves the new passphrase to ssh-keygen's prompt, because
+// cmd.exe and PowerShell do not agree on how to write an empty argument.
+func removePassphraseCommand(goos, path string) string {
+	if goos == "windows" {
+		return `ssh-keygen -p -f "` + path + `"` // a Windows path cannot contain a double quote
+	}
+	return "ssh-keygen -p -N '' -f " + shellQuote(path)
+}
+
+// newPassphrasePrompt says what to answer when the command above also asks
+// for a new passphrase.
+func newPassphrasePrompt(goos string) string {
+	if goos == "windows" {
+		return ", then for a new one: press Enter twice to leave the key without one"
+	}
+	return ""
 }
 
 // helperNotices reports the background helper's problems: a failed start

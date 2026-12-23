@@ -8,7 +8,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +34,11 @@ func (a *App) SampleMetrics(serverName string) (proto.MetricsSnapshot, error) {
 	return a.collectMetrics(serverName, false)
 }
 
+// SampleMetricsContext is SampleMetrics that gives up as soon as ctx ends.
+func (a *App) SampleMetricsContext(ctx context.Context, serverName string) (proto.MetricsSnapshot, error) {
+	return a.collectMetricsContext(ctx, serverName, false)
+}
+
 func (a *App) collectMetrics(serverName string, recordAudit bool) (proto.MetricsSnapshot, error) {
 	return a.collectMetricsContext(context.Background(), serverName, recordAudit)
 }
@@ -40,6 +48,9 @@ func (a *App) collectMetricsContext(ctx context.Context, serverName string, reco
 	if err != nil {
 		return proto.MetricsSnapshot{}, err
 	}
+	// The server may be removed while its poll runs; what this poll stores
+	// after that must not outlive it.
+	defer a.forgetIfRemoved(serverName)
 
 	// Raw call: this path saves the record itself below (with LastSeen), so
 	// the generic last-seen refresh would only add a second write.
@@ -48,6 +59,11 @@ func (a *App) collectMetricsContext(ctx context.Context, serverName string, reco
 		Payload: proto.MetricsPayload{Server: serverName},
 	})
 	if err != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			// The caller stopped waiting (the daemon is shutting down, or
+			// Ctrl-C in `fleet top`): that says nothing about the server.
+			return proto.MetricsSnapshot{}, err
+		}
 		_ = a.saveCollectionFailureAlert(serverName, err)
 		return proto.MetricsSnapshot{}, err
 	}
@@ -91,12 +107,26 @@ func (a *App) collectMetricsContext(ctx context.Context, serverName string, reco
 			Action:   "metrics.collect",
 			Target:   serverName,
 			Operator: a.operator(),
-			Details:  fmt.Sprintf("cpu=%.1f memory=%.1f disk=%.1f", snapshot.CPUPercent, snapshot.MemoryPercent, snapshot.DiskPercent),
+			Details:  metricsAuditDetails(snapshot),
 		}); err != nil {
 			return proto.MetricsSnapshot{}, err
 		}
 	}
 	return snapshot, nil
+}
+
+// metricsAuditDetails sums up a snapshot for the audit log. A reading the
+// agent could not take is "unknown", not 0.
+func metricsAuditDetails(s proto.MetricsSnapshot) string {
+	reading := func(value float64, unavailable bool) string {
+		if unavailable {
+			return "unknown"
+		}
+		return fmt.Sprintf("%.1f", value)
+	}
+	return "cpu=" + reading(s.CPUPercent, s.CPUUnavailable) +
+		" memory=" + reading(s.MemoryPercent, s.MemoryUnavailable) +
+		" disk=" + reading(s.DiskPercent, s.DiskUnavailable)
 }
 
 // maxSnapshotText bounds each free-text field of an agent's metrics snapshot.
@@ -130,14 +160,22 @@ func (a *App) persistMetricsSnapshot(serverName string, snapshot proto.MetricsSn
 	return a.MetricsDB.RecordMetricSnapshot("latest."+serverName, serverName, snapshot.Timestamp, string(data))
 }
 
+// evaluateMetricAlerts raises or clears the threshold alerts for one snapshot.
+// A reading the agent could not take is zero in the snapshot but means
+// "unknown": it neither raises an alert nor clears an open one.
 func (a *App) evaluateMetricAlerts(serverName string, snapshot proto.MetricsSnapshot) error {
-	if err := a.syncThresholdAlert(serverName, "cpu", snapshot.CPUPercent, 80, 90, "CPU"); err != nil {
-		return err
+	if !snapshot.CPUUnavailable {
+		if err := a.syncThresholdAlert(serverName, "cpu", snapshot.CPUPercent, 80, 90, "CPU"); err != nil {
+			return err
+		}
 	}
-	if err := a.syncThresholdAlert(serverName, "memory", snapshot.MemoryPercent, 85, 95, "memory"); err != nil {
-		return err
+	if !snapshot.MemoryUnavailable {
+		if err := a.syncThresholdAlert(serverName, "memory", snapshot.MemoryPercent, 85, 95, "memory"); err != nil {
+			return err
+		}
 	}
-	if snapshot.DiskPercent > 0 {
+	// Agents that predate DiskUnavailable report a failed disk reading as 0.
+	if !snapshot.DiskUnavailable && snapshot.DiskPercent > 0 {
 		if err := a.syncThresholdAlert(serverName, "disk", snapshot.DiskPercent, 85, 95, "disk"); err != nil {
 			return err
 		}
@@ -164,7 +202,7 @@ func (a *App) syncThresholdAlert(serverName, metric string, value, warningThresh
 			Message:  fmt.Sprintf("%s usage is %.1f%% on %s", label, value, serverName),
 		})
 	case value >= warningThreshold:
-		if err := a.Alerts.Delete(criticalID); err != nil {
+		if err := a.clearCriticalAlert(criticalID); err != nil {
 			return err
 		}
 		return a.observeAlert(alerts.Alert{
@@ -178,7 +216,7 @@ func (a *App) syncThresholdAlert(serverName, metric string, value, warningThresh
 		if err := a.Alerts.Delete(warningID); err != nil {
 			return err
 		}
-		return a.Alerts.Delete(criticalID)
+		return a.clearCriticalAlert(criticalID)
 	}
 }
 
@@ -299,7 +337,7 @@ func (a *App) saveCollectionFailureAlert(serverName string, err error) error {
 
 	alert := alerts.Alert{
 		ID:       id,
-		Code:     "metrics.collect.failed",
+		Code:     collectionFailureCode,
 		Server:   serverName,
 		Severity: alerts.SeverityCritical,
 		Message:  fmt.Sprintf("metrics collection failed for %s: %s", serverName, err),
@@ -389,6 +427,53 @@ func (a *App) dropLegacyAlert(legacyID, currentID, serverName string) {
 		_ = a.Alerts.Delete(legacyID)
 	}
 }
+
+// forgetIfRemoved drops what a poll stored for a server whose record is gone.
+// A configuration that is missing altogether (a volume that went away, say)
+// says nothing about one server.
+func (a *App) forgetIfRemoved(serverName string) {
+	if info, err := os.Stat(filepath.Join(a.ConfigDir, "servers")); err != nil || !info.IsDir() || !IsInitialized(a.ConfigDir) {
+		return
+	}
+	if _, err := os.Stat(filepath.Join(a.ConfigDir, "servers", serverName+".toml")); errors.Is(err, os.ErrNotExist) {
+		a.forgetServerMonitoring(serverName)
+	}
+}
+
+// forgetServerMonitoring removes the alerts, the metrics (latest snapshot and
+// history) and the notification and replay state of a removed server, so
+// nothing about it stays open and a server added later under the same name
+// starts clean. Best effort.
+func (a *App) forgetServerMonitoring(name string) {
+	stateKeys := []string{presenceStateKey(name)}
+	for _, metric := range []string{"cpu", "memory", "disk"} {
+		stateKeys = append(stateKeys, alertMemoryKey(metricAlertID(name, metric, alerts.SeverityCritical)))
+	}
+	if a.Alerts != nil {
+		if list, err := a.Alerts.ListFiltered(name, ""); err == nil {
+			for _, alert := range list {
+				if alert.Server == name {
+					_ = a.Alerts.Delete(alert.ID)
+				}
+			}
+		}
+	}
+	presenceFallback.Delete(a.ConfigDir + "\x00" + name)
+	if a.StateDB != nil {
+		_ = a.StateDB.DeleteState(stateKeys...)
+	}
+	if a.MetricsDB != nil {
+		_ = a.MetricsDB.DeleteState(replayBudgetKey(name))
+		// History left over when the time runs out is pruned by retention.
+		ctx, cancel := context.WithTimeout(context.Background(), forgetMetricsBudget)
+		defer cancel()
+		_, _ = a.MetricsDB.DeleteServerMetrics(ctx, name)
+	}
+}
+
+// forgetMetricsBudget bounds how long removing a server waits for its metrics
+// history to be deleted.
+const forgetMetricsBudget = 30 * time.Second
 
 func metricAlertID(serverName, metric string, severity alerts.Severity) string {
 	return "metrics-" + alertIDName(serverName) + "-" + slugify(metric) + "-" + string(severity)

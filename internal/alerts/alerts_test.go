@@ -4,21 +4,27 @@
 package alerts
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // TestDeleteRejectsUnsafeID confirms Delete validates the alert id the same way
 // the other methods do, so a traversal id can't escape the alerts directory.
 func TestDeleteRejectsUnsafeID(t *testing.T) {
 	t.Parallel()
-	s := NewStore(t.TempDir())
+	root := t.TempDir()
+	s := NewStore(filepath.Join(root, "alerts"))
+	if err := s.Save(Alert{ID: "a", Severity: SeverityInfo, Message: "x"}); err != nil {
+		t.Fatal(err) // the store directory exists, so "../victim" resolves
+	}
 
-	// Plant a file outside the store dir that a naive join would target.
-	outside := filepath.Join(t.TempDir(), "victim.json")
+	// Plant a file exactly where a naive join of "../victim" would land.
+	outside := filepath.Join(root, "victim.json")
 	if err := os.WriteFile(outside, []byte("{}"), 0o600); err != nil {
 		t.Fatalf("seed victim: %v", err)
 	}
@@ -54,6 +60,68 @@ func TestDeleteRemovesValidAlert(t *testing.T) {
 	// Deleting a now-missing alert is a no-op, not an error.
 	if err := s.Delete("disk-full"); err != nil {
 		t.Fatalf("Delete(missing): %v", err)
+	}
+}
+
+// TestUpdatesDoNotUndoEachOther: Ack, Suppress and the poller's update read
+// the alert before taking the lock, and the lock was one Store's alone, so an
+// ack from another process was written over (FND-0575). Two Stores on one
+// directory stand for two processes.
+func TestUpdatesDoNotUndoEachOther(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "alerts")
+	poller, operator := NewStore(dir), NewStore(dir)
+	for round := 0; round < 15; round++ {
+		id := "cpu-" + string(rune('a'+round))
+		if err := poller.Save(Alert{ID: id, Severity: SeverityCritical, Message: "hot"}); err != nil {
+			t.Fatal(err)
+		}
+		until := time.Now().Add(time.Hour)
+		var wg sync.WaitGroup
+		run := func(fn func() error) {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if err := fn(); err != nil {
+					t.Error(err)
+				}
+			}()
+		}
+		for i := 0; i < 5; i++ {
+			run(func() error {
+				_, err := poller.Update(id, func(a Alert, _ bool) (Alert, bool) { a.Occurrences++; return a, true })
+				return err
+			})
+		}
+		run(func() error { return operator.Ack(id) })
+		run(func() error { return NewStore(dir).Suppress(id, until) })
+		wg.Wait()
+		got, err := poller.Get(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.AcknowledgedAt == nil || got.SuppressedUntil == nil || got.Occurrences != 6 {
+			t.Fatalf("round %d lost an update: %+v", round, got)
+		}
+	}
+}
+
+// TestUpdateOfMissingAlerts: operator actions on an alert that is gone fail and
+// do not bring it back, and an update may decline to write.
+func TestUpdateOfMissingAlerts(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "alerts")
+	s := NewStore(dir)
+	for name, err := range map[string]error{"ack": s.Ack("gone"), "suppress": s.Suppress("gone", time.Now()), "unsuppress": s.Unsuppress("gone")} {
+		if !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s of a missing alert = %v, want not-exist", name, err)
+		}
+	}
+	if _, err := s.Update("gone", func(a Alert, found bool) (Alert, bool) { return a, found }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Get("gone"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a missing alert was created: %v", err)
 	}
 }
 

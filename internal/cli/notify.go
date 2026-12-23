@@ -31,6 +31,7 @@ func newNotifyCommand(configDir *string) *cobra.Command {
 			"Examples:\n" +
 			"  fleet notify add slack https://hooks.slack.com/services/XXX --on offline,job-failed\n" +
 			"  fleet notify add webhook https://example.com/hook --on destructive,drift\n" +
+			"  fleet notify add webhook https://example.com/hook --on alert --signing-secret-file ./hook-secret\n" +
 			"  fleet notify list\n" +
 			"  fleet notify rm 0\n" +
 			"  fleet notify test --event offline",
@@ -45,12 +46,18 @@ func newNotifyCommand(configDir *string) *cobra.Command {
 func newNotifyAddCommand(configDir *string) *cobra.Command {
 	var on string
 	var allowInternal bool
+	var secretFile string
 	cmd := &cobra.Command{
 		Use:   "add <slack|webhook> <url>",
 		Short: "Add a notification target",
 		Long: "Add a Slack incoming-webhook or generic-webhook target subscribed to one or\n" +
 			"more events (comma-separated via --on). Adding a target whose kind+url already\n" +
-			"exists replaces its event set.\n\n" +
+			"exists replaces its settings (a signing secret is kept unless a new one is given).\n\n" +
+			"With --signing-secret-file, every delivery to a webhook target is signed:\n" +
+			"the " + core.NotifySignatureHeader + " header is \"sha256=\" and the hex HMAC-SHA256, keyed with the\n" +
+			"secret, of the " + core.NotifyTimestampHeader + " header (Unix seconds), a \".\" and the request body.\n" +
+			"A receiver should also refuse a timestamp more than a few minutes old. The secret\n" +
+			"is kept in notify.json, readable only by you, and is never printed.\n\n" +
 			"Known events: " + strings.Join(core.NotifyEvents, ", ") + ".",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -58,12 +65,17 @@ func newNotifyAddCommand(configDir *string) *cobra.Command {
 			if len(events) == 0 {
 				return fmt.Errorf("--on is required: a comma-separated list of events (%s)", strings.Join(core.NotifyEvents, ", "))
 			}
+			secret, err := readNotifySecret(cmd, *configDir, secretFile)
+			if err != nil {
+				return err
+			}
 			store := core.NewNotifyStore(*configDir)
 			target := core.NotifyTarget{
 				Kind:          core.NotifyKind(args[0]),
 				URL:           args[1],
 				Events:        events,
 				AllowInternal: allowInternal,
+				Secret:        secret,
 			}
 			if err := store.Add(target); err != nil {
 				return err
@@ -75,7 +87,32 @@ func newNotifyAddCommand(configDir *string) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&on, "on", "", "comma-separated events to subscribe to ("+strings.Join(core.NotifyEvents, ", ")+")")
 	cmd.Flags().BoolVar(&allowInternal, "allow-internal", false, "allow delivery to loopback/private/link-local addresses (e.g. a webhook on the controller's LAN); cloud metadata endpoints stay blocked")
+	cmd.Flags().StringVar(&secretFile, "signing-secret-file", "", "sign deliveries to this webhook with the secret in this file ('-' = standard input; at least 16 characters)")
 	return cmd
+}
+
+// readNotifySecret reads the --signing-secret-file value ("" when the flag is
+// not given). It takes a file or standard input, never the value itself, which
+// other local users could see on the command line.
+func readNotifySecret(cmd *cobra.Command, configDir, path string) (string, error) {
+	if !cmd.Flags().Changed("signing-secret-file") {
+		return "", nil
+	}
+	if path != "-" {
+		app, err := openApp(configDir)
+		if err != nil {
+			return "", err
+		}
+		defer app.Close()
+		if err := refuseScopedProtectedPath(cmd, configDir, app, path, false); err != nil {
+			return "", err
+		}
+	}
+	secrets, err := readSecretFiles([]string{"SIGNING_SECRET=" + path}, cmd.InOrStdin())
+	if err != nil {
+		return "", fmt.Errorf("--signing-secret-file: %w", err)
+	}
+	return secrets[0].value, nil
 }
 
 func newNotifyListCommand(configDir *string) *cobra.Command {
@@ -94,7 +131,7 @@ func newNotifyListCommand(configDir *string) *cobra.Command {
 				return nil
 			}
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			if _, err := fmt.Fprintln(w, "#\tKIND\tURL\tEVENTS\tINTERNAL"); err != nil {
+			if _, err := fmt.Fprintln(w, "#\tKIND\tURL\tEVENTS\tINTERNAL\tSIGNED"); err != nil {
 				return err
 			}
 			for i, t := range targets {
@@ -102,7 +139,11 @@ func newNotifyListCommand(configDir *string) *cobra.Command {
 				if t.AllowInternal {
 					internal = "allowed"
 				}
-				if _, err := fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\n", i, t.Kind, t.URL, strings.Join(t.Events, ","), internal); err != nil {
+				signed := "no"
+				if t.Secret != "" {
+					signed = "yes"
+				}
+				if _, err := fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\n", i, t.Kind, t.URL, strings.Join(t.Events, ","), internal, signed); err != nil {
 					return err
 				}
 			}

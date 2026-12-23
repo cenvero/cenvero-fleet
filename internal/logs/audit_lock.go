@@ -14,6 +14,13 @@ const (
 	auditLockTimeout = 10 * time.Second
 )
 
+// WithFileLock runs fn while holding the cross-process lock the audit log
+// uses, on the sidecar at path, for other small file stores of the controller
+// (the alert store). The sidecar's directory must exist.
+func WithFileLock(path string, fn func() error) error {
+	return withAuditFileLock(path, fn)
+}
+
 // withAuditFileLock serializes fn across processes with an advisory lock held on
 // an open descriptor of the sidecar at path (flock on Unix, LockFileEx on
 // Windows). Closing the descriptor releases the lock, and the kernel releases it

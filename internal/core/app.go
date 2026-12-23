@@ -1203,8 +1203,8 @@ func agentDialPort(server ServerRecord) int {
 
 // forgetRemovedServer drops what the controller keeps about a server beyond
 // its record, once the record is gone, so a server added later under the
-// same name starts clean: its alerts, tags and edit history, its presence
-// (online/offline debounce) and metrics-replay budget state, and the
+// same name starts clean: its alerts, metrics, tags and edit history, its
+// presence (online/offline debounce) and metrics-replay budget state, and the
 // daemon's live reverse session. The record and the agent's pinned key are
 // removed first: an agent the daemon disconnects then cannot get back in,
 // and the daemon's disconnect handling finds no record to write to. Only
@@ -1212,15 +1212,7 @@ func agentDialPort(server ServerRecord) int {
 // effort.
 func (a *App) forgetRemovedServer(name string) error {
 	disconnectErr := a.disconnectRemovedReverseSession(name)
-	if a.Alerts != nil {
-		if list, err := a.Alerts.ListFiltered(name, ""); err == nil {
-			for _, alert := range list {
-				if alert.Server == name {
-					_ = a.Alerts.Delete(alert.ID)
-				}
-			}
-		}
-	}
+	a.forgetServerMonitoring(name)
 	tags := NewTagStore(a.ConfigDir)
 	if current := tags.GetTags(name); len(current) > 0 {
 		clear := make(map[string]string, len(current))
@@ -1230,20 +1222,6 @@ func (a *App) forgetRemovedServer(name string) error {
 		_ = tags.SetTags(name, clear)
 	}
 	_ = os.RemoveAll(filepath.Join(a.editHistory().dir, hashName(name)))
-	// The state store has no delete: an empty value reads as "nothing stored"
-	// for both keys.
-	presenceFallback.Delete(a.ConfigDir + "\x00" + name)
-	for _, kv := range []struct {
-		db  *store.Store
-		key string
-	}{{a.StateDB, presenceStateKey(name)}, {a.MetricsDB, replayBudgetKey(name)}} {
-		if kv.db == nil {
-			continue
-		}
-		if value, err := kv.db.GetState(kv.key); err == nil && value != "" {
-			_ = kv.db.PutState(kv.key, "")
-		}
-	}
 	return disconnectErr
 }
 

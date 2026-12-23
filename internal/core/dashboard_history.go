@@ -27,6 +27,12 @@ type MetricPoint struct {
 	Memory    float64   `json:"memory_percent"`
 	Disk      float64   `json:"disk_percent"`
 	Load1     float64   `json:"load1,omitempty"`
+	// Set for a reading the agent could not take: its value above is 0 but
+	// means "unknown", and a chart leaves a gap there.
+	CPUUnknown    bool `json:"cpu_unknown,omitempty"`
+	MemoryUnknown bool `json:"memory_unknown,omitempty"`
+	DiskUnknown   bool `json:"disk_unknown,omitempty"`
+	Load1Unknown  bool `json:"load1_unknown,omitempty"`
 }
 
 // RecentMetricHistory returns up to limit of the most recent metric samples
@@ -70,6 +76,11 @@ func (a *App) RecentMetricHistory(server string, limit int) ([]MetricPoint, erro
 			Memory:    snapshot.MemoryPercent,
 			Disk:      snapshot.DiskPercent,
 			Load1:     snapshot.Load1,
+
+			CPUUnknown:    snapshot.CPUUnavailable,
+			MemoryUnknown: snapshot.MemoryUnavailable,
+			DiskUnknown:   snapshot.DiskUnavailable,
+			Load1Unknown:  snapshot.LoadUnavailable,
 		})
 	}
 	return points, nil

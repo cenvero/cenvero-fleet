@@ -5,12 +5,14 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/cenvero/fleet/internal/logs"
+	"github.com/cenvero/fleet/internal/safetext"
 )
 
 const (
@@ -105,7 +107,10 @@ func (a *App) collectMetricsCycleContext(ctx context.Context) {
 		serverCtx, cancel := context.WithTimeout(ctx, metricsCollectTimeout)
 		defer cancel()
 		if _, err := a.collectMetricsContext(serverCtx, servers[i].Name, false); err != nil {
-			failures[i] = fmt.Sprintf("%s: %v", servers[i].Name, err)
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return // cut short by the daemon stopping, not by the server
+			}
+			failures[i] = servers[i].Name + ": " + auditPollError(err)
 		}
 	})
 	var failed []string
@@ -115,8 +120,30 @@ func (a *App) collectMetricsCycleContext(ctx context.Context) {
 		}
 	}
 	if len(failed) > 0 {
-		a.appendPollAudit("metrics.poll.failed", "controller", strings.Join(failed, "; "))
+		details := strings.Join(failed[:min(len(failed), maxAuditedPollFailures)], "; ")
+		if more := len(failed) - maxAuditedPollFailures; more > 0 {
+			details += fmt.Sprintf("; and %d more server(s)", more)
+		}
+		a.appendPollAudit("metrics.poll.failed", "controller", details)
 	}
+}
+
+// A cycle's failures go into one audit entry, every cycle, for as long as a
+// server stays down, and the audit log is never rotated. The error text comes
+// from the agents, so both its length and the number listed are bounded; each
+// server's full error is in its alert (`fleet alerts`).
+const (
+	maxAuditedPollError    = 300 // bytes
+	maxAuditedPollFailures = 100
+)
+
+// auditPollError is one server's collection error, made safe and short.
+func auditPollError(err error) string {
+	text := safetext.Terminal(safetext.Bound(err.Error(), maxAuditedPollError+1), false)
+	if len(text) > maxAuditedPollError {
+		text = safetext.Bound(text, maxAuditedPollError) + "…"
+	}
+	return text
 }
 
 // runMetricsRetention prunes metric_snapshots rows older than

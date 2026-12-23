@@ -6,16 +6,22 @@ package core
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -52,6 +58,10 @@ const (
 	NotifyEventDestructive = "destructive"
 	NotifyEventDrift       = "drift"
 	NotifyEventOnline      = "online"
+	// NotifyEventAlert is a critical metrics alert (CPU, memory or disk): sent
+	// when it opens and, while it stays open and unacknowledged, again after
+	// each runtime.alert_notify_cooldown. An unreachable server is "offline".
+	NotifyEventAlert = "alert"
 )
 
 // NotifyEvents is the canonical, ordered list of known events.
@@ -61,6 +71,7 @@ var NotifyEvents = []string{
 	NotifyEventDestructive,
 	NotifyEventDrift,
 	NotifyEventOnline,
+	NotifyEventAlert,
 }
 
 // ValidNotifyEvent reports whether event is one of the known events.
@@ -81,9 +92,38 @@ type NotifyTarget struct {
 	// AllowInternal opts this target out of the SSRF guard that otherwise blocks
 	// delivery to loopback/link-local/private addresses. A self-hosted operator
 	// may legitimately target an internal endpoint (e.g. an in-cluster webhook),
-	// so this is configurable per target. The cloud metadata IP 169.254.169.254 is
-	// ALWAYS blocked regardless of this flag.
+	// so this is configurable per target. Cloud metadata and credential
+	// endpoints (see metadataPrefixes) are ALWAYS blocked regardless of this flag.
 	AllowInternal bool `json:"allow_internal,omitempty"`
+	// Secret, when set, signs every delivery to a webhook target (see
+	// signNotification). It is optional, kept only in notify.json (0600) and
+	// must never be printed or logged.
+	Secret string `json:"secret,omitempty"`
+}
+
+// Headers of a signed webhook delivery.
+const (
+	NotifyTimestampHeader = "X-Fleet-Timestamp"
+	NotifySignatureHeader = "X-Fleet-Signature"
+)
+
+// Bounds on a target's signing secret.
+const (
+	minNotifySecret = 16
+	maxNotifySecret = 4096
+)
+
+// signNotification returns the NotifySignatureHeader value for a delivery:
+// "sha256=" and the hex HMAC-SHA256, keyed with the target's secret, of the
+// NotifyTimestampHeader value (Unix seconds when it was sent), a '.' and the
+// exact request body. A receiver recomputes it, compares in constant time and
+// refuses a timestamp more than a few minutes old, which stops replays.
+func signNotification(secret, timestamp string, body []byte) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(timestamp))
+	mac.Write([]byte{'.'})
+	mac.Write(body)
+	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
 }
 
 // Subscribed reports whether this target wants the given event.
@@ -185,6 +225,14 @@ func normalizeTarget(t NotifyTarget) (NotifyTarget, error) {
 	if !strings.HasPrefix(t.URL, "http://") && !strings.HasPrefix(t.URL, "https://") {
 		return NotifyTarget{}, fmt.Errorf("invalid url %q (must start with http:// or https://)", t.URL)
 	}
+	if t.Secret != "" {
+		if t.Kind != NotifyKindWebhook {
+			return NotifyTarget{}, fmt.Errorf("a signing secret only applies to %q targets", NotifyKindWebhook)
+		}
+		if n := len(t.Secret); n < minNotifySecret || n > maxNotifySecret {
+			return NotifyTarget{}, fmt.Errorf("the signing secret must be %d to %d bytes long (it is %d)", minNotifySecret, maxNotifySecret, n)
+		}
+	}
 	// De-duplicate and validate events, preserving canonical order.
 	seen := map[string]bool{}
 	var events []string
@@ -221,7 +269,9 @@ func notifyEventOrder(event string) int {
 }
 
 // Add validates and appends a target. Adding a target whose kind+URL already
-// exists replaces its event set instead of creating a duplicate.
+// exists replaces its settings instead of creating a duplicate, except that a
+// signing secret is kept when the new target has none: changing the events must
+// not silently turn signing off. Removing the target drops it.
 func (s *NotifyStore) Add(target NotifyTarget) error {
 	normalized, err := normalizeTarget(target)
 	if err != nil {
@@ -240,6 +290,9 @@ func (s *NotifyStore) Add(target NotifyTarget) error {
 				// with or without --allow-internal takes effect.
 				doc.Targets[i].Events = normalized.Events
 				doc.Targets[i].AllowInternal = normalized.AllowInternal
+				if normalized.Secret != "" {
+					doc.Targets[i].Secret = normalized.Secret
+				}
 				return s.write(doc)
 			}
 		}
@@ -322,32 +375,74 @@ func parseIndex(s string) (int, error) {
 	return n, nil
 }
 
-// cloudMetadataIP is the link-local cloud-metadata endpoint (AWS/GCP/Azure/etc.).
-// Reaching it via a webhook would let an attacker exfiltrate instance
-// credentials, so it is hard-blocked ALWAYS — even for allow-internal targets.
-var cloudMetadataIP = net.IPv4(169, 254, 169, 254)
+// metadataPrefixes are the cloud metadata and credential endpoints. Reaching
+// one via a webhook could expose instance credentials, so they are blocked
+// ALWAYS, even for allow-internal targets.
+var metadataPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("169.254.169.0/24"),   // the common metadata address, AWS time and DNS
+	netip.MustParsePrefix("169.254.170.0/24"),   // AWS ECS task and EKS pod credentials
+	netip.MustParsePrefix("169.254.0.23/32"),    // Tencent Cloud
+	netip.MustParsePrefix("169.254.42.42/32"),   // Scaleway
+	netip.MustParsePrefix("100.100.100.200/32"), // Alibaba Cloud
+	netip.MustParsePrefix("192.0.0.192/32"),     // Oracle Cloud (classic)
+	netip.MustParsePrefix("168.63.129.16/32"),   // Azure platform endpoint
+	netip.MustParsePrefix("fd00:ec2::/32"),      // AWS over IPv6
+	netip.MustParsePrefix("fd20:ce::254/128"),   // Google Cloud over IPv6
+	netip.MustParsePrefix("fd00:42::42/128"),    // Scaleway over IPv6
+}
 
-// cloudMetadataIPv6 is the IPv6 cloud-metadata endpoint (AWS fd00:ec2::254),
-// hard-blocked exactly like the IPv4 one so allow-internal can't reach it.
-var cloudMetadataIPv6 = net.ParseIP("fd00:ec2::254")
+// cgnatPrefix is the shared address space (RFC 6598) carriers, some clouds and
+// overlay networks such as Tailscale use inside. Go's IsPrivate leaves it out.
+var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
+
+// nat64Prefix embeds an IPv4 address in its last 32 bits (RFC 6052).
+var nat64Prefix = netip.MustParsePrefix("64:ff9b::/96")
+
+// comparableNotifyIP is ip as the prefixes above are written: an IPv4 address
+// mapped into IPv6, or reached through NAT64, is that IPv4 address.
+func comparableNotifyIP(ip net.IP) (netip.Addr, bool) {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return netip.Addr{}, false
+	}
+	addr = addr.Unmap()
+	if nat64Prefix.Contains(addr) {
+		b := addr.As16()
+		addr = netip.AddrFrom4([4]byte(b[12:]))
+	}
+	return addr, true
+}
+
+// isMetadataIP reports whether ip is a cloud metadata or credential endpoint.
+func isMetadataIP(ip net.IP) bool {
+	addr, ok := comparableNotifyIP(ip)
+	return ok && slices.ContainsFunc(metadataPrefixes, func(p netip.Prefix) bool { return p.Contains(addr) })
+}
 
 // isBlockedSSRFIP reports whether ip must never be reached (true) given the
-// target's allow-internal flag. The cloud-metadata endpoints (IPv4 and IPv6) are
-// always blocked. When allowInternal is false, loopback, link-local, and private
-// (RFC1918 / ULA) ranges are also blocked. Public addresses are allowed.
+// target's allow-internal flag. The cloud metadata endpoints are always
+// blocked. When allowInternal is false, loopback, link-local, private (RFC1918
+// / ULA) and shared (100.64.0.0/10) ranges are also blocked. Public addresses
+// are allowed.
 func isBlockedSSRFIP(ip net.IP, allowInternal bool) bool {
-	if ip.Equal(cloudMetadataIP) || ip.Equal(cloudMetadataIPv6) {
-		return true // cloud metadata: always blocked
+	addr, ok := comparableNotifyIP(ip)
+	if !ok || isMetadataIP(ip) {
+		return true
 	}
 	if allowInternal {
 		return false
 	}
-	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-		ip.IsUnspecified() || ip.IsPrivate() {
-		return true
-	}
-	return false
+	return addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() ||
+		addr.IsUnspecified() || addr.IsPrivate() || cgnatPrefix.Contains(addr)
 }
+
+// notifyLookupIP and notifyDial are how a delivery resolves its host and opens
+// its connection. Vars only so tests can answer for a name without DNS and see
+// which address is dialled.
+var (
+	notifyLookupIP = net.LookupIP
+	notifyDial     = (&net.Dialer{Timeout: 8 * time.Second}).DialContext
+)
 
 // guardSSRF resolves the URL host and refuses delivery to any address the SSRF
 // policy blocks (see isBlockedSSRFIP). It resolves the host once here and the
@@ -372,7 +467,7 @@ func guardSSRF(rawURL string, allowInternal bool) (net.IP, error) {
 		return ip, nil
 	}
 
-	ips, err := net.LookupIP(host)
+	ips, err := notifyLookupIP(host)
 	if err != nil {
 		return nil, fmt.Errorf("resolve %q: %w", host, err)
 	}
@@ -395,31 +490,23 @@ func guardSSRF(rawURL string, allowInternal bool) (net.IP, error) {
 // the dial. base may be nil, an *http.Transport (cloned), or any other
 // RoundTripper (in which case a fresh transport is used so pinning still applies).
 func ssrfPinnedTransport(base http.RoundTripper, ip net.IP) *http.Transport {
-	var t *http.Transport
-	if bt, ok := base.(*http.Transport); ok && bt != nil {
-		t = bt.Clone()
-	} else if dt, ok := http.DefaultTransport.(*http.Transport); ok {
-		t = dt.Clone()
-	} else {
-		t = &http.Transport{}
-	}
-	dialer := &net.Dialer{Timeout: 8 * time.Second}
+	t := cloneNotifyTransport(base)
 	t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		// Replace the host with the validated IP; keep the caller's port.
 		_, port, err := net.SplitHostPort(addr)
 		if err != nil {
 			return nil, err
 		}
-		return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		return notifyDial(ctx, network, net.JoinHostPort(ip.String(), port))
 	}
 	return t
 }
 
 func ssrfBlockedErr(host string, ip net.IP, allowInternal bool) error {
-	if ip.Equal(cloudMetadataIP) {
-		return &notifyBlockedError{fmt.Sprintf("refusing to deliver notification to %s (%s): the cloud metadata endpoint is always blocked", host, ip)}
+	if isMetadataIP(ip) {
+		return &notifyBlockedError{fmt.Sprintf("refusing to deliver notification to %s (%s): cloud metadata endpoints are always blocked", host, ip)}
 	}
-	return &notifyBlockedError{fmt.Sprintf("refusing to deliver notification to %s (%s): internal/loopback/private address blocked (re-add the target with `fleet notify add ... --allow-internal` to permit this; the cloud metadata IP stays blocked either way)", host, ip)}
+	return &notifyBlockedError{fmt.Sprintf("refusing to deliver notification to %s (%s): internal/loopback/private/shared (100.64.0.0/10) address blocked (re-add the target with `fleet notify add ... --allow-internal` to permit this; cloud metadata endpoints stay blocked either way)", host, ip)}
 }
 
 // notifyBlockedError is a delivery the SSRF policy refused; retrying cannot
@@ -442,7 +529,8 @@ func (e *notifyStatusError) Error() string {
 // proxiedInternalHosts are names that, resolved by a proxy rather than by the
 // controller, would point at the proxy's own machine or its cloud metadata
 // endpoint.
-var proxiedInternalHosts = []string{"localhost", "metadata.google.internal", "metadata"}
+var proxiedInternalHosts = []string{"localhost", "metadata.google.internal", "metadata.goog", "metadata",
+	"instance-data", "instance-data.ec2.internal", "metadata.tencentyun.com"}
 
 // guardSSRFViaProxy applies the SSRF policy to a delivery that goes through an
 // HTTP(S) proxy. The proxy resolves the host and opens the connection, so the
@@ -473,7 +561,7 @@ func guardSSRFViaProxy(rawURL string, allowInternal bool) error {
 			}
 		}
 	}
-	ips, err := net.LookupIP(host)
+	ips, err := notifyLookupIP(host)
 	if err != nil {
 		return nil
 	}
@@ -512,8 +600,10 @@ func escapeSlackText(s string) string {
 // the target by scheme and host only: a webhook URL's path is a secret.
 //
 // Before delivery it applies an SSRF guard: the URL host is resolved and the
-// request is refused if it would reach a blocked address (always 169.254.169.254;
-// also loopback/link-local/private unless the target opts in with AllowInternal).
+// request is refused if it would reach a blocked address (always the cloud
+// metadata endpoints; also loopback/link-local/private/shared unless the target
+// opts in with AllowInternal). A webhook target with a Secret gets a signature
+// and a timestamp in headers; see signNotification.
 // When an HTTP(S) proxy applies to the URL (HTTPS_PROXY and friends), the
 // request goes to the proxy, which resolves the host; see guardSSRFViaProxy.
 func (s *NotifyStore) Send(target NotifyTarget, event, message string) error {
@@ -547,6 +637,11 @@ func (s *NotifyStore) sendAt(target NotifyTarget, event, message string, at time
 		return fmt.Errorf("build request for %s: %w", shown, withoutURL(err))
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if target.Secret != "" && target.Kind == NotifyKindWebhook {
+		sentAt := strconv.FormatInt(time.Now().Unix(), 10)
+		req.Header.Set(NotifyTimestampHeader, sentAt)
+		req.Header.Set(NotifySignatureHeader, signNotification(target.Secret, sentAt, body))
+	}
 
 	client := s.client
 	if client == nil {
@@ -590,7 +685,7 @@ func (s *NotifyStore) sendAt(target NotifyTarget, event, message string, at time
 		return fmt.Errorf("post to %s: %w", shown, withoutURL(err))
 	}
 	defer resp.Body.Close()
-	// Drain a little of the body so the connection can be reused, then discard.
+	// Read a little of the answer, so the target sees it taken, and discard it.
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return &notifyStatusError{target: shown, code: resp.StatusCode, status: resp.Status}
@@ -619,15 +714,19 @@ func notifyProxyFor(base http.RoundTripper, req *http.Request) (*url.URL, error)
 }
 
 // cloneNotifyTransport returns a copy of base when it is an *http.Transport,
-// else of http.DefaultTransport.
+// else of http.DefaultTransport. The copy serves one delivery, since the
+// address it dials is pinned for that delivery, so it keeps no connection
+// open: an idle one could never be reused and would hold a socket and its
+// goroutines until the idle timeout.
 func cloneNotifyTransport(base http.RoundTripper) *http.Transport {
+	t := &http.Transport{}
 	if bt, ok := base.(*http.Transport); ok && bt != nil {
-		return bt.Clone()
+		t = bt.Clone()
+	} else if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+		t = dt.Clone()
 	}
-	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
-		return dt.Clone()
-	}
-	return &http.Transport{}
+	t.DisableKeepAlives = true
+	return t
 }
 
 // retryableNotifyError reports whether a failed delivery may succeed when

@@ -75,7 +75,7 @@ func TestCollectNoticesFollowsTheControllerState(t *testing.T) {
 
 	got := noticeIDs(CollectNotices(dir))
 	for id, fix := range map[string]string{
-		"passphrase-keys":   "ssh-keygen -p -N '' -f " + keyPath,
+		"passphrase-keys":   "ssh-keygen -p -N '' -f '" + keyPath + "'",
 		"adjust-init":       "fleet adjust-init",
 		"agent-sync-failed": "fleet sync-agent auto status",
 		"daemon-needed":     "fleet start",
