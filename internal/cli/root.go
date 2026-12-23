@@ -4607,16 +4607,21 @@ Examples:
 				}
 				return env
 			}
-			var exportedSecrets sync.Map // servers whose agent got secrets on the command line
+			// exportedSecrets holds the servers whose agent got the secrets on the
+			// command line, until warnExportedSecrets has said so.
+			var exportedSecrets sync.Map
+			warnExportedSecrets := func(w execWriters, server string) {
+				if _, exported := exportedSecrets.LoadAndDelete(server); exported {
+					fmt.Fprintf(w.err, "warning: the agent on %s is too old to take secrets separately, so their values were part of the command line there, where other local users could see them; update it with `fleet update apply --server %s`\n", server, server)
+				}
+			}
 			execRemote := func(ctx context.Context, server, command string) (proto.ExecResult, error) {
 				if len(secrets) == 0 {
 					return app.ExecCommandContext(ctx, server, command)
 				}
 				r, delivery, err := app.ExecCommandEnvDeliveryContext(ctx, server, command, secretEnv())
 				if delivery == core.ExecEnvShellExport {
-					if _, told := exportedSecrets.LoadOrStore(server, true); !told {
-						fmt.Fprintf(cmd.ErrOrStderr(), "warning: the agent on %s is too old to take secrets separately, so their values were part of the command line there, where other local users could see them; update it with `fleet update apply %s`\n", server, server)
-					}
+					exportedSecrets.Store(server, true)
 				}
 				if err != nil {
 					// Defence in depth: never let a value slip out via an error.
@@ -4830,6 +4835,7 @@ Examples:
 				_ = app.Audit("exec.run.start", server, fmt.Sprintf("command=%q", auditText(secretDisplayPrefix()+command)))
 				// run, then redact, then handle on-fail.
 				r, timedOut, dur, agentErr := run(server, command)
+				warnExportedSecrets(w, server)
 				j := toJSON(server, r, timedOut, agentErr, dur)
 				// Audit what ran: the displayed command (secret references, never
 				// values), redacted, with its exit code / timeout / error.

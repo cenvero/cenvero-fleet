@@ -68,6 +68,9 @@ func TestExecSecretReachesWholeCommand(t *testing.T) {
 	if strings.Count(r.stdout, fmt.Sprintf("%d %s", len(secret), core.RedactPlaceholder)) != 2 {
 		t.Fatalf("remote command did not see the secret on both servers:\n%s", r.stdout)
 	}
+	if strings.Count(r.stderr, "the agent on old is too old to take secrets separately") != 1 || strings.Contains(r.stderr, "the agent on new") {
+		t.Fatalf("the operator is not told once which server got the secret on its command line:\n%s", r.stderr)
+	}
 	mu.Lock()
 	newP, oldP := payloads["new"], payloads["old"]
 	mu.Unlock()

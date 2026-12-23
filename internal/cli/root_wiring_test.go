@@ -97,7 +97,11 @@ func TestServerBootstrapEnrollTTL(t *testing.T) {
 	}
 	_ = app.Close()
 
-	base := []string{"server", "bootstrap", "edge-01", "--print-script", "--controller", "203.0.113.7:9443"}
+	binary := filepath.Join(t.TempDir(), "fleet-agent")
+	if err := os.WriteFile(binary, []byte("agent"), 0o700); err != nil { // #nosec G306 -- test fake
+		t.Fatal(err)
+	}
+	base := []string{"server", "bootstrap", "edge-01", "--print-script", "--agent-binary", binary, "--login-user", "root", "--controller", "203.0.113.7:9443"}
 	if _, _, _, err := runRoot(t, dir, "", append(base, "--ttl", "12")...); err == nil || !strings.Contains(err.Error(), "--ttl") {
 		t.Fatalf("--ttl without a unit: %v", err)
 	}

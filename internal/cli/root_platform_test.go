@@ -122,7 +122,7 @@ func TestNonInteractiveInitSavesActiveConfigDirectory(t *testing.T) {
 	cmd := NewRootCommand()
 	cmd.SetArgs([]string{
 		"init", "--non-interactive", "--init-config-dir", custom,
-		"--mode", "direct", "--crypto", "ed25519", "--channel", "stable", "--policy", "notify_only",
+		"--mode", "direct", "--crypto", "ed25519", "--channel", "stable", "--policy", "notify-only",
 	})
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("non-interactive init: %v", err)
