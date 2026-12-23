@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestCmdPolicySetAndPersist(t *testing.T) {
@@ -185,6 +187,75 @@ func TestCmdPolicyCorruptFileIsError(t *testing.T) {
 	}
 }
 
+// FND-0275: a policy file that lost its rules (emptied by a crash, or with
+// mistyped keys) is an error, not an empty policy; so is saving over it.
+func TestCmdPolicyWithoutItsKeysIsError(t *testing.T) {
+	for _, content := range []string{"", " \n", "null", "{}", `{"deny": ["rm -rf /"]}`, `[]`, `"x"`} {
+		dir := t.TempDir()
+		if err := os.WriteFile(CmdPolicyPath(dir), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := NewCmdPolicyStore(dir); err == nil {
+			t.Errorf("cmd-policy.json holding %q loaded as no policy", content)
+		}
+	}
+	for _, content := range []string{`{"deny_patterns": null, "confirm_patterns": null}`, `{"deny_patterns": ["mkfs"]}`} {
+		dir := t.TempDir()
+		if err := os.WriteFile(CmdPolicyPath(dir), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := NewCmdPolicyStore(dir); err != nil {
+			t.Errorf("%s: %v", content, err)
+		}
+	}
+}
+
+// FND-0276: setting one list keeps what another process set in the other
+// since this store was opened.
+func TestCmdPolicySetKeepsTheOtherListAsItIsNow(t *testing.T) {
+	dir := t.TempDir()
+	a, err := NewCmdPolicyStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := NewCmdPolicyStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetDenyPatterns([]string{"rm -rf /"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.SetConfirmPatterns([]string{"reboot"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := NewCmdPolicyStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deny, _ := got.MatchDeny("rm -rf /"); !deny {
+		t.Error("the deny list set by another process was reverted")
+	}
+	if confirm, _ := b.MatchConfirm("reboot"); !confirm {
+		t.Error("the confirm list was not applied")
+	}
+	if deny, _ := b.MatchDeny("rm -rf /"); !deny {
+		t.Error("the store did not pick up the current deny list")
+	}
+}
+
+// FND-0277: a pattern with stars costs one pass over a command it does not
+// match, however long the command is.
+func TestCmdPolicyGlobOnALongCommand(t *testing.T) {
+	command := strings.Repeat("echo mkf; ", 200_000)
+	start := time.Now()
+	if matchPattern(command, "*mkfs*") || matchPattern(command, "*m*k*f*s*x") {
+		t.Fatal("matched a command without the fragment")
+	}
+	if took := time.Since(start); took > 30*time.Second {
+		t.Fatalf("two patterns over %d bytes took %s", len(command), took)
+	}
+}
+
 func TestGlobMatch(t *testing.T) {
 	cases := []struct {
 		pattern string
@@ -200,16 +271,18 @@ func TestGlobMatch(t *testing.T) {
 		{"a?c", "ac", false},
 		{"a*c", "abbbc", true},
 		{"a*c", "abbb", false},
-		{"reboot", "reboot", true},
-		{"reboot", "reboots", false}, // whole-string glob (no '*')... but no meta -> not via globMatch
+		{"*mkfs*", "sudo mkfs.ext4 /dev/sdb", true},
+		{"mk?s*/dev", "x mkmkfs /dev", true},
+		{"a**b", "ab", true},
+		{"b*a", "ab", false},
+		{"ab*ab", "ab", false},
+		{"ab*ab", "abab", true},
+		{"??", "a", false},
+		{"a?a*c", "aabaxc", true},
 	}
 	for _, tc := range cases {
-		// Skip the last case here: it has no meta, exercised by matchPattern instead.
-		if !hasGlobMeta(tc.pattern) {
-			continue
-		}
-		if got := globMatch(tc.pattern, tc.name); got != tc.want {
-			t.Fatalf("globMatch(%q, %q) = %v, want %v", tc.pattern, tc.name, got, tc.want)
+		if got := globMatchSubstring(tc.pattern, tc.name); got != tc.want {
+			t.Fatalf("globMatchSubstring(%q, %q) = %v, want %v", tc.pattern, tc.name, got, tc.want)
 		}
 	}
 }

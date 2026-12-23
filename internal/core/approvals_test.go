@@ -10,9 +10,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/cenvero/fleet/internal/transport"
 )
 
 // newTestStore returns an ApprovalStore rooted in a temp dir with a controllable
@@ -519,5 +522,54 @@ func TestApprovalExtrasSurviveLegacyRewrite(t *testing.T) {
 	}
 	if got, _ := s.Get(id); got.Status != ApprovalRejected || got.Exec == nil {
 		t.Fatalf("after reject = %+v", got)
+	}
+}
+
+// FND-0278: a request is released only while the token that made it exists
+// and its server name still leads where it did; the approver is recorded.
+func TestApprovalRequestStillValid(t *testing.T) {
+	dir := t.TempDir()
+	tokens := NewTokenStore(dir)
+	tok, err := tokens.Create(Token{Name: "ci"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := ServerRecord{Name: "web-01", Address: "198.51.100.7", Mode: transport.ModeDirect}
+	s := NewApprovalStore(dir)
+	id, err := s.StageRequest("web-01", "uptime", time.Hour, nil, ApprovalOrigin{Operator: "token:ci", TokenHash: tok.Hash, Target: ApprovalTarget(server)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.RequestedToken != tok.Hash || strings.Contains(a.RequestedToken, tok.ID) {
+		t.Fatalf("requested_token = %q", a.RequestedToken)
+	}
+	if err := a.RequestStillValid(tokens, server); err != nil {
+		t.Fatal(err)
+	}
+	server.Port = 2222 // the default, now written out
+	if err := a.RequestStillValid(tokens, server); err != nil {
+		t.Fatal(err)
+	}
+	moved := server
+	moved.Address = "203.0.113.9"
+	if err := a.RequestStillValid(tokens, moved); err == nil || !strings.Contains(err.Error(), "203.0.113.9") {
+		t.Fatalf("a re-pointed server name: %v", err)
+	}
+	if err := tokens.Revoke(tok.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RequestStillValid(tokens, server); err == nil || !strings.Contains(err.Error(), "revoked") {
+		t.Fatalf("a revoked requester: %v", err)
+	}
+	if err := (Approval{}).RequestStillValid(tokens, moved); err != nil {
+		t.Fatalf("a request from an older fleet: %v", err)
+	}
+	approved, err := s.ApproveBy(id, "alice")
+	if err != nil || approved.ApprovedBy != "alice" {
+		t.Fatalf("approved = %+v, %v", approved, err)
 	}
 }

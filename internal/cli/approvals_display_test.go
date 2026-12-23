@@ -5,6 +5,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -87,5 +88,60 @@ func TestApprovalTableShowsHiddenCharacters(t *testing.T) {
 	}
 	if hasTerminalControl(stdout.String()) {
 		t.Fatalf("approvals reject passes terminal control characters through: %q", stdout.String())
+	}
+}
+
+// FND-0564: `approvals list --json` is what approvers without a terminal
+// review, so it escapes what would not show as itself, and still decodes to
+// the exact command.
+func TestApprovalJSONEscapesHiddenCharacters(t *testing.T) {
+	t.Setenv("FLEET_TOKEN", "")
+	const command = "echo \u202egnp.sh\u2069 \u200bcaf\u00e9 \U000e0041 \u009b31m"
+	dir := newServerCommandTestConfig(t)
+	if _, err := core.NewApprovalStore(dir).StageExec("web-01", command, time.Hour, nil, "token:agent"); err != nil {
+		t.Fatal(err)
+	}
+	r := runExecFleet(t, dir, "approvals", "list", "--json")
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	for _, line := range strings.Split(r.stdout, "\n") {
+		if hasHiddenRunes(line) {
+			t.Fatalf("hidden characters reach the terminal: %q", line)
+		}
+	}
+	if !strings.Contains(r.stdout, "caf\u00e9") {
+		t.Fatalf("ordinary letters were escaped: %s", r.stdout)
+	}
+	var got []core.Approval
+	if err := json.Unmarshal([]byte(r.stdout), &got); err != nil || len(got) != 1 || got[0].Command != command {
+		t.Fatalf("decoded %+v, %v", got, err)
+	}
+}
+
+// FND-0278: revoking a token stops the commands it has queued.
+func TestApproveRefusesARevokedRequester(t *testing.T) {
+	dir, fake := setupExecFanout(t, map[string]fakeExecBehavior{"srv": {}}, nil)
+	store := core.NewTokenStore(dir)
+	tok, err := store.Create(core.Token{Name: "agent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := runExecFleet(t, dir, "--token", tok.ID, "exec", "srv", "--require-approval", "--", "uptime"); r.err != nil {
+		t.Fatalf("stage: %v\n%s", r.err, r.combined)
+	}
+	list, err := core.NewApprovalStore(dir).List()
+	if err != nil || len(list) != 1 || list[0].RequestedToken != tok.Hash {
+		t.Fatalf("staged %+v, %v", list, err)
+	}
+	if err := store.Revoke(tok.ID); err != nil {
+		t.Fatal(err)
+	}
+	r := runExecFleet(t, dir, "approve", list[0].ID, "--yes")
+	if r.err == nil || !strings.Contains(r.err.Error(), "revoked") || fake.calls.Load() != 0 {
+		t.Fatalf("approve after revocation: %v, %d calls", r.err, fake.calls.Load())
+	}
+	if a, err := core.NewApprovalStore(dir).Get(list[0].ID); err != nil || a.Status != core.ApprovalPending {
+		t.Fatalf("approval = %+v, %v; want it left pending", a, err)
 	}
 }

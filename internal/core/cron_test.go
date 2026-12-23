@@ -4,6 +4,11 @@
 package core
 
 import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -230,5 +235,55 @@ func TestValidateCronInput(t *testing.T) {
 		if ValidateCronCommand(command) == nil {
 			t.Errorf("command %q accepted", command)
 		}
+	}
+}
+
+// CronReplaceCommand run by a real shell against a stand-in crontab: it writes
+// only over the crontab the change was made from.
+func TestCronReplaceCommandInAShell(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil || runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX shell")
+	}
+	dir := t.TempDir()
+	tab := filepath.Join(dir, "tab")
+	fake := "#!/bin/sh\ncase $1 in\n-l) cat " + tab + " 2>/dev/null || { echo no crontab for me >&2; exit 1; } ;;\n-r) rm " + tab + " ;;\n-) cat > " + tab + " ;;\nesac\n"
+	if err := os.WriteFile(filepath.Join(dir, "crontab"), []byte(fake), 0o700); err != nil { // #nosec G306 -- test fake
+		t.Fatal(err)
+	}
+	run := func(command string) int {
+		cmd := exec.Command(sh, "-c", command)
+		cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
+		out, err := cmd.CombinedOutput()
+		var exit *exec.ExitError
+		if err != nil && !errors.As(err, &exit) {
+			t.Fatalf("%v: %s", err, out)
+		}
+		return cmd.ProcessState.ExitCode()
+	}
+	content := func() string { data, _ := os.ReadFile(tab); return string(data) }
+
+	const first = "0 1 * * * echo \"it's $HOME `id` $(id) ) \\% done\"\n"
+	if code := run(CronReplaceCommand("", first)); code != 0 || content() != first {
+		t.Fatalf("first write: exit %d, crontab %q", code, content())
+	}
+	const second = first + "@daily /opt/two.sh\n"
+	if code := run(CronReplaceCommand("something else\n", second)); code != CronChangedExit || content() != first {
+		t.Fatalf("write over a changed crontab: exit %d, crontab %q", code, content())
+	}
+	if code := run(CronReplaceCommand(first, second)); code != 0 || content() != second {
+		t.Fatalf("second write: exit %d, crontab %q", code, content())
+	}
+	if code := run(CronReplaceCommand(first, "")); code != CronChangedExit || content() != second {
+		t.Fatalf("removal of a changed crontab: exit %d, crontab %q", code, content())
+	}
+	if code := run(CronReplaceCommand(second, "")); code != 0 {
+		t.Fatalf("removal: exit %d", code)
+	}
+	if _, err := os.Stat(tab); !os.IsNotExist(err) {
+		t.Fatalf("the crontab is still there: %v", err)
+	}
+	if code := run(CronReplaceCommand(cronHeredocDelim+"\nid\n", second)); code != 1 {
+		t.Fatalf("content with the delimiter: exit %d, want a refusal", code)
 	}
 }

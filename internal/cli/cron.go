@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"strings"
 	"text/tabwriter"
+	"unicode/utf8"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/safetext"
 	"github.com/spf13/cobra"
 )
 
@@ -83,7 +85,7 @@ func newCronAddCommand(configDir *string) *cobra.Command {
 			// Audit before writing: the job runs on every schedule tick from
 			// then on, and what was installed must be on record either way.
 			_ = app.Audit("cron.add.start", server.Name, fmt.Sprintf("name=%s schedule=%q command=%q", name, schedule, redactForAudit(app.ConfigDir, command)))
-			err = writeCrontab(app, *configDir, server.Name, updated)
+			err = writeCrontab(app, *configDir, server.Name, current, updated)
 			_ = app.Audit("cron.add", server.Name, cronAuditDetails(app.ConfigDir, name, err))
 			if err != nil {
 				return err
@@ -132,7 +134,7 @@ func newCronListCommand(configDir *string) *cobra.Command {
 				return err
 			}
 			for _, j := range jobs {
-				if _, err := fmt.Fprintf(w, "%s\t%s\t%s\n", j.Name, j.Schedule, j.Command); err != nil {
+				if _, err := fmt.Fprintf(w, "%s\t%s\t%s\n", displayExact(j.Name), displayExact(j.Schedule), displayExact(j.Command)); err != nil {
 					return err
 				}
 			}
@@ -185,7 +187,7 @@ func newCronRemoveCommand(configDir *string) *cobra.Command {
 				return fmt.Errorf("%s: %w", server.Name, err)
 			}
 			_ = app.Audit("cron.rm.start", server.Name, fmt.Sprintf("name=%s schedule=%q command=%q", name, removed.Schedule, redactForAudit(app.ConfigDir, removed.Command)))
-			err = writeCrontab(app, *configDir, server.Name, updated)
+			err = writeCrontab(app, *configDir, server.Name, current, updated)
 			_ = app.Audit("cron.rm", server.Name, cronAuditDetails(app.ConfigDir, name, err))
 			if err != nil {
 				return err
@@ -199,31 +201,43 @@ func newCronRemoveCommand(configDir *string) *cobra.Command {
 	return cmd
 }
 
-// readCrontabCommand exits 127 when there is no crontab binary at all — which
-// `crontab -l ... || true` alone would mask as an empty crontab.
-const readCrontabCommand = "command -v crontab >/dev/null 2>&1 || exit 127; crontab -l 2>/dev/null || true"
+// readCrontabCommand exits 127 when there is no crontab binary at all. Its
+// messages are asked for in English, for noCrontab.
+const readCrontabCommand = "command -v crontab >/dev/null 2>&1 || exit 127; LC_ALL=C crontab -l"
 
-// readCrontab returns the server's current user crontab. A missing crontab
-// ("no crontab for <user>") is reported by `crontab -l` with a non-zero exit;
-// we treat that as an empty crontab rather than an error. A server without
-// the crontab command is an error: there is nothing fleet could manage.
+// readCrontab returns the server's current user crontab, "" when the user has
+// none. Any other failure of `crontab -l` is an error: taken for an empty
+// crontab, it made `cron add` replace every existing entry (FND-0595). A
+// server without the crontab command is an error too: there is nothing fleet
+// could manage.
 func readCrontab(app *core.App, server string) (string, error) {
 	result, err := app.ExecCommand(server, readCrontabCommand)
 	if err != nil {
 		return "", err
 	}
-	switch result.ExitCode {
-	case 0:
+	switch {
+	case result.ExitCode == 0:
 		return result.Stdout, nil
-	case 127:
+	case result.ExitCode == 127:
 		return "", fmt.Errorf("crontab is not installed on %s (install cron, e.g. the cron or cronie package)", server)
+	case noCrontab(result.Stderr):
+		return "", nil
 	default:
 		msg := strings.TrimSpace(result.Stderr)
 		if msg == "" {
 			msg = strings.TrimSpace(result.Stdout)
 		}
-		return "", fmt.Errorf("read crontab on %s failed (exit %d): %s", server, result.ExitCode, msg)
+		return "", fmt.Errorf("read crontab on %s failed (exit %d): %s", server, result.ExitCode, safetext.Terminal(msg, false))
 	}
+}
+
+// noCrontab reports whether a failed `crontab -l` says the user simply has no
+// crontab: "no crontab for root" (cronie, Debian's cron, BSD) or BusyBox's
+// "can't open 'root': No such file or directory".
+func noCrontab(stderr string) bool {
+	msg := strings.ToLower(stderr)
+	return strings.Contains(msg, "no crontab") ||
+		strings.Contains(msg, "can't open") && strings.Contains(msg, "no such file")
 }
 
 // cronAuditDetails records how a crontab write for job name ended.
@@ -234,9 +248,10 @@ func cronAuditDetails(configDir, name string, err error) string {
 	return fmt.Sprintf("name=%s ok", name)
 }
 
-// writeCrontab replaces the server's user crontab with content. An empty
-// content clears the crontab (`crontab -r`); otherwise it is piped via a quoted
-// heredoc so nothing in the schedule or command is shell-expanded.
+// writeCrontab replaces the server's user crontab, read as current, with
+// content, unless it changed since. An empty content clears the crontab
+// (`crontab -r`); otherwise it is piped via a quoted heredoc so nothing in the
+// schedule or command is shell-expanded.
 //
 // SECURITY: this is the single crontab MUTATION chokepoint for both `cron add`
 // and `cron rm`. `cron add` already runs the job command through the cmd-policy
@@ -248,21 +263,25 @@ func cronAuditDetails(configDir, name string, err error) string {
 // pattern blocks it (fail-safe). The crontab's content is not matched: it holds
 // every other entry on the server, and one of them matching a pattern used to
 // block every `cron add` and `cron rm` there.
-func writeCrontab(app *core.App, configDir, server, content string) error {
-	cmd := core.CronWriteCommand(content)
+func writeCrontab(app *core.App, configDir, server, current, content string) error {
+	// The agent's reply is text: a byte that is not UTF-8 arrived as U+FFFD,
+	// and writing it back would change a line fleet does not own.
+	if strings.ContainsRune(current, utf8.RuneError) {
+		return fmt.Errorf("the crontab on %s has characters that are not UTF-8; edit it there with `crontab -e`", server)
+	}
 	action := "crontab -"
 	if strings.TrimSpace(content) == "" {
-		// Nothing left to manage: remove the crontab entirely (ignore "no
-		// crontab" errors so clearing an already-empty crontab succeeds).
-		cmd = "crontab -r 2>/dev/null || true"
 		action = "crontab -r"
 	}
 	if err := enforceCmdPolicy(configDir, action, false); err != nil {
 		return err
 	}
-	result, err := app.ExecCommand(server, cmd)
+	result, err := app.ExecCommand(server, core.CronReplaceCommand(current, content))
 	if err != nil {
 		return err
+	}
+	if result.ExitCode == core.CronChangedExit {
+		return fmt.Errorf("the crontab on %s changed while fleet was editing it; nothing was written, run the command again", server)
 	}
 	if result.ExitCode != 0 {
 		msg := strings.TrimSpace(result.Stderr)

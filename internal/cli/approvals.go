@@ -132,6 +132,9 @@ func newApproveCommand(configDir *string) *cobra.Command {
 				notes = cmd.ErrOrStderr()
 			}
 			describeApproval(notes, pending)
+			if err := approvalStillValid(*configDir, pending); err != nil {
+				return fmt.Errorf("refusing to approve %s: %w; reject it with `fleet approvals reject %s`", pending.ID, err, pending.ID)
+			}
 			if !yes {
 				if !term.IsTerminal(int(os.Stdin.Fd())) {
 					return fmt.Errorf("refusing to approve %s without confirmation: review the request above and re-run with --yes", pending.ID)
@@ -143,7 +146,11 @@ func newApproveCommand(configDir *string) *cobra.Command {
 				}
 			}
 
-			approval, err := store.Approve(pending.ID)
+			// Again: the review may have taken a while.
+			if err := approvalStillValid(*configDir, pending); err != nil {
+				return fmt.Errorf("refusing to approve %s: %w; reject it with `fleet approvals reject %s`", pending.ID, err, pending.ID)
+			}
+			approval, err := store.ApproveBy(pending.ID, core.OperatorName(*configDir, actingOperator))
 			if err != nil {
 				return err
 			}
@@ -172,6 +179,24 @@ func newApproveCommand(configDir *string) *cobra.Command {
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print the exec result as JSON (like fleet exec --json)")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "approve without the interactive confirmation (review the request first)")
 	return cmd
+}
+
+// approvalStillValid reports why a staged request must not be released any
+// more: see core.Approval.RequestStillValid.
+func approvalStillValid(configDir string, a core.Approval) error {
+	if a.RequestedToken == "" && a.Target == "" {
+		return nil // staged by an older fleet: nothing recorded to check
+	}
+	app, err := openApp(configDir)
+	if err != nil {
+		return err
+	}
+	defer app.Close()
+	server, err := app.GetServer(a.Server)
+	if err != nil {
+		return err
+	}
+	return a.RequestStillValid(core.NewTokenStore(configDir), server)
 }
 
 // describeApproval prints everything the approver is about to release: the

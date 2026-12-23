@@ -325,6 +325,16 @@ func (s *TokenStore) Get(id string) (Token, error) {
 	return t, nil
 }
 
+// hasHash reports whether the token with this at-rest id still exists.
+func (s *TokenStore) hasHash(hash string) (bool, error) {
+	doc, err := s.read()
+	if err != nil {
+		return false, err
+	}
+	_, ok := doc.Tokens[hash]
+	return ok, nil
+}
+
 // Revoke deletes the token whose bearer id is the given value. The id is hashed
 // and removed by hash. Revoking an unknown token is an error so the operator
 // gets clear feedback.

@@ -4,7 +4,9 @@
 package core
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -61,9 +63,10 @@ type cmdPolicyDocument struct {
 }
 
 // NewCmdPolicyStore opens and loads a command-policy store rooted at configDir.
-// If configDir is empty the default config dir is used. A missing or empty
-// policy file yields an empty store (no error). A corrupt file yields an error
-// so callers don't silently run with no command policy.
+// If configDir is empty the default config dir is used. A missing policy file
+// yields an empty store (no error). A file that is empty, not JSON or has none
+// of the policy's keys yields an error, so a crash, a typo or a truncated copy
+// never silently means "no command policy".
 func NewCmdPolicyStore(configDir string) (*CmdPolicyStore, error) {
 	if configDir == "" {
 		configDir = DefaultConfigDir("")
@@ -83,28 +86,44 @@ func CmdPolicyPath(configDir string) string {
 
 // load reads the policy document, replacing in-memory state.
 func (s *CmdPolicyStore) load() error {
-	data, err := os.ReadFile(s.path)
+	doc, err := readCmdPolicy(s.path)
 	if err != nil {
-		if os.IsNotExist(err) {
-			s.mu.Lock()
-			s.deny = nil
-			s.confirm = nil
-			s.mu.Unlock()
-			return nil
-		}
-		return fmt.Errorf("read cmd policy: %w", err)
-	}
-	doc := cmdPolicyDocument{}
-	if len(data) > 0 {
-		if err := json.Unmarshal(data, &doc); err != nil {
-			return fmt.Errorf("decode cmd policy: %w", err)
-		}
+		return err
 	}
 	s.mu.Lock()
 	s.deny = cleanPatterns(doc.DenyPatterns)
 	s.confirm = cleanPatterns(doc.ConfirmPatterns)
 	s.mu.Unlock()
 	return nil
+}
+
+// readCmdPolicy reads the policy document at path; a missing file is an empty
+// policy.
+func readCmdPolicy(path string) (cmdPolicyDocument, error) {
+	var doc cmdPolicyDocument
+	data, err := os.ReadFile(path) // #nosec G304 -- cmd-policy.json in the config dir
+	if os.IsNotExist(err) {
+		return doc, nil
+	}
+	if err != nil {
+		return doc, fmt.Errorf("read cmd policy: %w", err)
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return doc, errors.New("decode cmd policy: the file is empty")
+	}
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(data, &keys); err != nil {
+		return doc, fmt.Errorf("decode cmd policy: %w", err)
+	}
+	_, deny := keys["deny_patterns"]
+	_, confirm := keys["confirm_patterns"]
+	if !deny && !confirm {
+		return doc, errors.New(`decode cmd policy: the file has neither "deny_patterns" nor "confirm_patterns"`)
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return doc, fmt.Errorf("decode cmd policy: %w", err)
+	}
+	return doc, nil
 }
 
 // cleanPatterns trims whitespace and drops empty entries, preserving order.
@@ -135,24 +154,41 @@ func trimSpace(s string) string {
 // SetDenyPatterns replaces the deny patterns and persists. Empty entries are
 // dropped. Passing nil or an all-empty slice clears the deny list.
 func (s *CmdPolicyStore) SetDenyPatterns(patterns []string) error {
-	cleaned := cleanPatterns(patterns)
-	s.mu.Lock()
-	s.deny = cleaned
-	confirm := append([]string(nil), s.confirm...)
-	s.mu.Unlock()
-	return s.persist(cleaned, confirm)
+	return s.update(func(doc *cmdPolicyDocument) { doc.DenyPatterns = cleanPatterns(patterns) })
 }
 
 // SetConfirmPatterns replaces the confirm patterns and persists. Empty entries
 // are dropped. Passing nil or an all-empty slice clears the confirm list.
 func (s *CmdPolicyStore) SetConfirmPatterns(patterns []string) error {
-	cleaned := cleanPatterns(patterns)
-	s.mu.Lock()
-	confirm := cleaned
-	s.confirm = cleaned
-	deny := append([]string(nil), s.deny...)
-	s.mu.Unlock()
-	return s.persist(deny, confirm)
+	return s.update(func(doc *cmdPolicyDocument) { doc.ConfirmPatterns = cleanPatterns(patterns) })
+}
+
+// update applies change to the policy as it is on disk now, under a lock every
+// fleet process takes, so setting one list never puts back an old copy of the
+// other. The in-memory policy follows only once the file is written.
+func (s *CmdPolicyStore) update(change func(*cmdPolicyDocument)) error {
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+		return fmt.Errorf("create config dir: %w", err)
+	}
+	return withAdvisoryFileLock(s.path+".lock", func() error {
+		doc, err := readCmdPolicy(s.path)
+		if err != nil {
+			return err
+		}
+		change(&doc)
+		doc.DenyPatterns, doc.ConfirmPatterns = cleanPatterns(doc.DenyPatterns), cleanPatterns(doc.ConfirmPatterns)
+		data, err := json.MarshalIndent(doc, "", "  ")
+		if err != nil {
+			return fmt.Errorf("encode cmd policy: %w", err)
+		}
+		if err := writeFileAtomic(s.path, ".cmd-policy-*.json", data); err != nil {
+			return err
+		}
+		s.mu.Lock()
+		s.deny, s.confirm = doc.DenyPatterns, doc.ConfirmPatterns
+		s.mu.Unlock()
+		return nil
+	})
 }
 
 // DenyPatterns returns a copy of the configured deny patterns.
@@ -239,7 +275,7 @@ func matchText(text, pattern string) bool {
 	if hasGlobMeta(pattern) {
 		return globMatchSubstring(pattern, text)
 	}
-	return containsSubstring(text, pattern)
+	return strings.Contains(text, pattern)
 }
 
 // maxCommandNesting bounds how deep commandForms looks into words that are
@@ -377,166 +413,39 @@ func hasGlobMeta(pattern string) bool {
 	return false
 }
 
-// containsSubstring reports whether sub appears anywhere in s.
-func containsSubstring(s, sub string) bool {
-	if sub == "" {
-		return true
-	}
-	if len(sub) > len(s) {
-		return false
-	}
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return true
-		}
-	}
-	return false
-}
-
 // globMatchSubstring reports whether pattern matches any substring of name —
-// i.e. an UNANCHORED glob. It is equivalent to anchoring pattern with an implicit
-// '*' on both ends, so a deny/confirm glob fires wherever its dangerous fragment
-// appears in the command (not only when it spans the whole command line).
+// i.e. an UNANCHORED glob: '*' matches any run of characters (including none),
+// '?' exactly one byte, and the text around the match does not matter. So a
+// deny/confirm glob fires wherever its dangerous fragment appears in the
+// command, not only when it spans the whole command line.
 //
-// It works by anchoring the pattern's leading and trailing '*' semantics: it
-// tries the whole-string globMatch with '*' wrapped around the pattern, which it
-// achieves by attempting a match at every start offset of name. Because '*' may
-// match the empty string, an empty name is handled by trying offset 0.
+// The pieces between the stars only have to occur in order, so taking the
+// first occurrence of each is enough: no backtracking, and a command that
+// does not match costs one pass over it per piece.
 func globMatchSubstring(pattern, name string) bool {
-	// A pattern made only of '*' (and matching anything) still needs one attempt
-	// even when name is empty, so iterate start from 0 to len(name) inclusive.
-	for start := 0; start <= len(name); start++ {
-		if globMatchPrefix(pattern, name[start:]) {
-			return true
+	for piece := range strings.SplitSeq(pattern, "*") {
+		i := indexPiece(name, piece)
+		if i < 0 {
+			return false
 		}
+		name = name[i+len(piece):]
 	}
-	return false
-}
-
-// globMatchPrefix reports whether pattern matches a PREFIX of name (the pattern
-// is anchored at the start of name but a trailing '*' is implied — it need not
-// consume the rest of name). Combined with trying every start offset in
-// globMatchSubstring, this yields an unanchored substring glob.
-func globMatchPrefix(pattern, name string) bool {
-	var (
-		px, nx           int
-		starPx, starNx   = -1, -1
-		hasStarBacktrack bool
-	)
-	for px < len(pattern) {
-		if px < len(pattern) {
-			switch pattern[px] {
-			case '*':
-				hasStarBacktrack = true
-				starPx, starNx = px, nx
-				px++
-				continue
-			case '?':
-				if nx < len(name) {
-					px++
-					nx++
-					continue
-				}
-			default:
-				if nx < len(name) && pattern[px] == name[nx] {
-					px++
-					nx++
-					continue
-				}
-			}
-		}
-		if hasStarBacktrack && starNx < len(name) {
-			px = starPx + 1
-			starNx++
-			nx = starNx
-			continue
-		}
-		return false
-	}
-	// All of pattern consumed -> it matched a prefix of name (trailing chars in
-	// name are allowed; that is the "implicit trailing '*'" of a substring match).
 	return true
 }
 
-// globMatch reports whether pattern matches the whole of name, where '*' matches
-// any run of characters (including none) and '?' matches exactly one character.
-// It uses an iterative backtracking algorithm (no regexp, no allocation).
-func globMatch(pattern, name string) bool {
-	var (
-		px, nx           int
-		starPx, starNx   = -1, -1
-		hasStarBacktrack bool
-	)
-	for nx < len(name) {
-		if px < len(pattern) {
-			switch pattern[px] {
-			case '*':
-				// Record a backtrack point: try to match '*' against as little
-				// as possible first, expanding on failure.
-				hasStarBacktrack = true
-				starPx, starNx = px, nx
-				px++
-				continue
-			case '?':
-				px++
-				nx++
-				continue
-			default:
-				if pattern[px] == name[nx] {
-					px++
-					nx++
-					continue
-				}
-			}
+// indexPiece is strings.Index for a piece in which '?' matches any byte.
+func indexPiece(s, piece string) int {
+	if !strings.Contains(piece, "?") {
+		return strings.Index(s, piece)
+	}
+	for i := 0; i+len(piece) <= len(s); i++ {
+		j := 0
+		for j < len(piece) && (piece[j] == '?' || piece[j] == s[i+j]) {
+			j++
 		}
-		// Mismatch: backtrack to the last '*' if one exists and let it consume
-		// one more character of name.
-		if hasStarBacktrack {
-			px = starPx + 1
-			starNx++
-			nx = starNx
-			continue
+		if j == len(piece) {
+			return i
 		}
-		return false
 	}
-	// Consume any trailing '*' in the pattern.
-	for px < len(pattern) && pattern[px] == '*' {
-		px++
-	}
-	return px == len(pattern)
-}
-
-// persist writes the policy document atomically (0600), creating the config
-// dir if needed.
-func (s *CmdPolicyStore) persist(deny, confirm []string) error {
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
-		return fmt.Errorf("create config dir: %w", err)
-	}
-	doc := cmdPolicyDocument{DenyPatterns: deny, ConfirmPatterns: confirm}
-	data, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode cmd policy: %w", err)
-	}
-	dir := filepath.Dir(s.path)
-	tmp, err := os.CreateTemp(dir, ".cmd-policy-*.json")
-	if err != nil {
-		return fmt.Errorf("write cmd policy: %w", err)
-	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath) // no-op after a successful rename
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write cmd policy: %w", err)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write cmd policy: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("write cmd policy: %w", err)
-	}
-	if err := os.Rename(tmpPath, s.path); err != nil {
-		return fmt.Errorf("write cmd policy: %w", err)
-	}
-	return nil
+	return -1
 }

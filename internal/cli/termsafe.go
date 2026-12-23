@@ -4,9 +4,12 @@
 package cli
 
 import (
+	"bytes"
+	"fmt"
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -30,6 +33,28 @@ func hasHiddenRunes(s string) bool {
 		}
 	}
 	return false
+}
+
+// escapeHiddenJSON writes the characters of encoded JSON that a terminal would
+// not show as themselves (DEL, C1 controls, bidi overrides, zero-width
+// characters) as \uXXXX. encoding/json leaves them in place; the escaped form
+// decodes to the same strings. They occur only inside JSON strings.
+func escapeHiddenJSON(data []byte) []byte {
+	hidden := func(r rune) bool { return r >= 0x7f && r < 0xa0 || unicode.Is(unicode.Cf, r) }
+	if bytes.IndexFunc(data, hidden) < 0 {
+		return data
+	}
+	out := make([]byte, 0, len(data)+64)
+	for _, r := range string(data) {
+		if !hidden(r) {
+			out = utf8.AppendRune(out, r)
+			continue
+		}
+		for _, unit := range utf16.AppendRune(nil, r) {
+			out = fmt.Appendf(out, `\u%04x`, unit)
+		}
+	}
+	return out
 }
 
 // displayExact renders s for an operator who must see exactly what it is (an

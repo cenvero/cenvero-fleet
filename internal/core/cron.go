@@ -6,6 +6,7 @@ package core
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -333,4 +334,32 @@ func CronWriteCommand(newContent string) string {
 	// Quoting the delimiter ('EOF') disables all expansion inside the heredoc,
 	// so $, `, \ in commands are passed through literally.
 	return "crontab - <<'" + cronHeredocDelim + "'\n" + body + cronHeredocDelim + "\n"
+}
+
+// CronChangedExit is the exit status of a CronReplaceCommand that found another
+// crontab than the one the change was made from.
+const CronChangedExit = 75
+
+// CronReplaceCommand builds the remote shell command that replaces the user
+// crontab old, as `crontab -l` printed it, with newContent; an empty
+// newContent removes the crontab. A change is worked out on the controller
+// between two commands, so the script first checks that the crontab still is
+// old and otherwise writes nothing and exits with CronChangedExit: an edit made
+// in between is not lost.
+func CronReplaceCommand(old, newContent string) string {
+	if ContentBreaksCronHeredoc(old) {
+		return CronWriteCommand(old) // the refusal
+	}
+	if old != "" && !strings.HasSuffix(old, "\n") {
+		old += "\n"
+	}
+	write := CronWriteCommand(newContent)
+	if strings.TrimSpace(newContent) == "" {
+		write = "crontab -r\n"
+	}
+	// $(...) drops trailing newlines on both sides. The heredoc feeds a group
+	// rather than sitting inside $(...), which old shells parse wrongly.
+	return "{ want=$(cat); } <<'" + cronHeredocDelim + "'\n" + old + cronHeredocDelim + "\n" +
+		"[ \"$(LC_ALL=C crontab -l 2>/dev/null)\" = \"$want\" ] || exit " + strconv.Itoa(CronChangedExit) + "\n" +
+		write
 }

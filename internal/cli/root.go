@@ -4121,7 +4121,7 @@ func writeJSON(cmd *cobra.Command, payload any) error {
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintln(cmd.OutOrStdout(), string(data))
+	_, err = fmt.Fprintln(cmd.OutOrStdout(), string(escapeHiddenJSON(data)))
 	return err
 }
 
@@ -4758,10 +4758,17 @@ Examples:
 				if requireApprove && !dryRun {
 					// Only a real, registered server can be staged: the name is
 					// later passed to `fleet exec` by `fleet approve`.
-					if _, gerr := app.GetServer(server); gerr != nil {
+					record, gerr := app.GetServer(server)
+					if gerr != nil {
 						return true, "", fmt.Errorf("stage approval: %w", gerr)
 					}
-					id, serr := approvals.StageExec(server, command, core.DefaultApprovalTTL, stagedExec, app.Operator())
+					origin := core.ApprovalOrigin{Operator: app.Operator(), Target: core.ApprovalTarget(record)}
+					if tok, terr := currentVerifiedToken(cmd, *configDir); terr != nil {
+						return true, "", terr
+					} else if tok != nil {
+						origin.TokenHash = tok.Hash
+					}
+					id, serr := approvals.StageRequest(server, command, core.DefaultApprovalTTL, stagedExec, origin)
 					if serr != nil {
 						return true, "", fmt.Errorf("stage approval: %w", serr)
 					}

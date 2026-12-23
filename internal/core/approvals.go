@@ -4,16 +4,22 @@
 package core
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/cenvero/fleet/internal/transport"
 )
 
 // Approval status values. A staged request is pending until an operator
@@ -53,6 +59,50 @@ type Approval struct {
 	ExecutedAt  *time.Time    `json:"executed_at,omitempty"`
 	ExitCode    *int          `json:"exit_code,omitempty"`
 	Error       string        `json:"error,omitempty"`
+
+	// RequestedToken is the at-rest id (a hash, not the secret) of the token
+	// the request was made with, and Target where the server name led at that
+	// moment. Both are checked again before the command runs. ApprovedBy is
+	// who released it.
+	RequestedToken string `json:"requested_token,omitempty"`
+	Target         string `json:"target,omitempty"`
+	ApprovedBy     string `json:"approved_by,omitempty"`
+}
+
+// ApprovalOrigin says who staged a request and what the server name stood for.
+type ApprovalOrigin struct {
+	Operator  string // audit label of the requester
+	TokenHash string // Token.Hash of the token used, "" without one
+	Target    string // ApprovalTarget of the server
+}
+
+// ApprovalTarget describes where a server record leads, to notice that a name
+// was given to another machine between the request and the approval.
+func ApprovalTarget(server ServerRecord) string {
+	if server.Mode != transport.ModeDirect {
+		return string(server.Mode)
+	}
+	return string(server.Mode) + " " + net.JoinHostPort(server.Address, strconv.Itoa(cmp.Or(server.Port, 2222)))
+}
+
+// RequestStillValid reports why a staged request must not run any more: the
+// token it was made with was revoked, or its server name now leads elsewhere.
+// server is the record that name has now. Requests staged before fleet
+// recorded these have nothing to check.
+func (a Approval) RequestStillValid(tokens *TokenStore, server ServerRecord) error {
+	if a.RequestedToken != "" {
+		active, err := tokens.hasHash(a.RequestedToken)
+		if err != nil {
+			return fmt.Errorf("check the token that staged it: %w", err)
+		}
+		if !active {
+			return errors.New("the token that staged it has been revoked")
+		}
+	}
+	if now := ApprovalTarget(server); a.Target != "" && a.Target != now {
+		return fmt.Errorf("server %q was %s when it was staged and is %s now", a.Server, a.Target, now)
+	}
+	return nil
 }
 
 // ApprovalExec records the `fleet exec` options a command was staged with, so
@@ -158,11 +208,13 @@ type approvalExtras struct {
 	ExecutedAt  *time.Time    `json:"executed_at,omitempty"`
 	ExitCode    *int          `json:"exit_code,omitempty"`
 	Error       string        `json:"error,omitempty"`
+
+	RequestedToken string `json:"requested_token,omitempty"`
+	Target         string `json:"target,omitempty"`
+	ApprovedBy     string `json:"approved_by,omitempty"`
 }
 
-func (e approvalExtras) empty() bool {
-	return e.RequestedBy == "" && e.Exec == nil && e.ApprovedAt == nil && e.ExecutedAt == nil && e.ExitCode == nil && e.Error == ""
-}
+func (e approvalExtras) empty() bool { return e == approvalExtras{} }
 
 func (s *ApprovalStore) extrasPath() string {
 	return strings.TrimSuffix(s.path, ".json") + "-extra.json"
@@ -200,9 +252,10 @@ func (s *ApprovalStore) mergeExtras(approvals []Approval) {
 		if a.ExitCode == nil {
 			a.ExitCode = e.ExitCode
 		}
-		if a.Error == "" {
-			a.Error = e.Error
-		}
+		a.Error = cmp.Or(a.Error, e.Error)
+		a.RequestedToken = cmp.Or(a.RequestedToken, e.RequestedToken)
+		a.Target = cmp.Or(a.Target, e.Target)
+		a.ApprovedBy = cmp.Or(a.ApprovedBy, e.ApprovedBy)
 	}
 }
 
@@ -216,7 +269,8 @@ func (s *ApprovalStore) write(approvals []Approval) error {
 	extras := make(map[string]approvalExtras)
 	for _, a := range approvals {
 		e := approvalExtras{RequestedBy: a.RequestedBy, Exec: a.Exec, ApprovedAt: a.ApprovedAt,
-			ExecutedAt: a.ExecutedAt, ExitCode: a.ExitCode, Error: a.Error}
+			ExecutedAt: a.ExecutedAt, ExitCode: a.ExitCode, Error: a.Error,
+			RequestedToken: a.RequestedToken, Target: a.Target, ApprovedBy: a.ApprovedBy}
 		if !e.empty() {
 			extras[a.ID] = e
 		}
@@ -243,30 +297,30 @@ func writeFileAtomic(path, pattern string, data []byte) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, pattern)
 	if err != nil {
-		return fmt.Errorf("write approvals: %w", err)
+		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
 	}
 	tmpPath := tmp.Name()
 	defer os.Remove(tmpPath) // no-op after a successful rename
 	if err := tmp.Chmod(0o600); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("write approvals: %w", err)
+		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
 	}
 	if n, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("write approvals: %w", err)
+		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
 	} else if n != len(data) {
 		_ = tmp.Close()
-		return fmt.Errorf("write approvals: %w", io.ErrShortWrite)
+		return fmt.Errorf("write %s: %w", filepath.Base(path), io.ErrShortWrite)
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("write approvals: %w", err)
+		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
 	}
 	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("write approvals: %w", err)
+		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
-		return fmt.Errorf("write approvals: %w", err)
+		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
 	}
 	return nil
 }
@@ -306,6 +360,12 @@ func (s *ApprovalStore) Stage(server, command string, ttl time.Duration) (string
 // StageExec is Stage that also records the exec options (exec may be nil) the
 // command must run with once approved, and who requested it.
 func (s *ApprovalStore) StageExec(server, command string, ttl time.Duration, exec *ApprovalExec, requestedBy string) (string, error) {
+	return s.StageRequest(server, command, ttl, exec, ApprovalOrigin{Operator: requestedBy})
+}
+
+// StageRequest is StageExec that also records what RequestStillValid checks
+// when the request is approved.
+func (s *ApprovalStore) StageRequest(server, command string, ttl time.Duration, exec *ApprovalExec, origin ApprovalOrigin) (string, error) {
 	if strings.TrimSpace(server) == "" {
 		return "", fmt.Errorf("server name is required")
 	}
@@ -339,8 +399,11 @@ func (s *ApprovalStore) StageExec(server, command string, ttl time.Duration, exe
 			Status:      ApprovalPending,
 			Requested:   now.UTC(),
 			Expires:     now.UTC().Add(ttl),
-			RequestedBy: strings.TrimSpace(requestedBy),
+			RequestedBy: strings.TrimSpace(origin.Operator),
 			Exec:        exec,
+
+			RequestedToken: origin.TokenHash,
+			Target:         origin.Target,
 		}
 		approvals = append(approvals, approval)
 		if err := s.write(approvals); err != nil {
@@ -355,7 +418,7 @@ func (s *ApprovalStore) StageExec(server, command string, ttl time.Duration, exe
 // decide transitions a pending approval identified by id into status. It
 // returns an error if the id is unknown or the approval is not pending (already
 // approved, rejected, or expired).
-func (s *ApprovalStore) decide(id, status string) (Approval, error) {
+func (s *ApprovalStore) decide(id, status, by string) (Approval, error) {
 	var result Approval
 	err := s.withWriteLock(func() error {
 		approvals, err := s.read()
@@ -391,6 +454,7 @@ func (s *ApprovalStore) decide(id, status string) (Approval, error) {
 		if status == ApprovalApproved {
 			at := now.UTC()
 			approvals[idx].ApprovedAt = &at
+			approvals[idx].ApprovedBy = by
 		}
 		if err := s.write(approvals); err != nil {
 			return err
@@ -447,12 +511,17 @@ func (s *ApprovalStore) RecordResult(id string, exitCode int, runErr error) (App
 
 // Approve marks a pending approval approved and returns the updated record.
 func (s *ApprovalStore) Approve(id string) (Approval, error) {
-	return s.decide(id, ApprovalApproved)
+	return s.ApproveBy(id, "")
+}
+
+// ApproveBy is Approve that also records who approved it.
+func (s *ApprovalStore) ApproveBy(id, operator string) (Approval, error) {
+	return s.decide(id, ApprovalApproved, strings.TrimSpace(operator))
 }
 
 // Reject marks a pending approval rejected and returns the updated record.
 func (s *ApprovalStore) Reject(id string) (Approval, error) {
-	return s.decide(id, ApprovalRejected)
+	return s.decide(id, ApprovalRejected, "")
 }
 
 // Get returns the approval with the given id. Pending-but-expired approvals are

@@ -20,6 +20,10 @@ type crontabHost struct {
 	mu       sync.Mutex
 	crontab  string
 	commands []string
+	// readFails, when set, is the stderr `crontab -l` fails with.
+	readFails string
+	// edit, when set, changes the crontab after fleet read it.
+	edit func(crontab string) string
 }
 
 func (h *crontabHost) call(_ context.Context, _ string, env proto.Envelope) (proto.Envelope, error) {
@@ -32,15 +36,27 @@ func (h *crontabHost) call(_ context.Context, _ string, env proto.Envelope) (pro
 	h.commands = append(h.commands, payload.Command)
 	out := ""
 	switch command := payload.Command; {
+	case command == readCrontabCommand && h.readFails != "":
+		return proto.Envelope{Payload: proto.ExecResult{Stderr: h.readFails, ExitCode: 1}}, nil
 	case command == readCrontabCommand:
 		out = h.crontab
-	case strings.HasPrefix(command, "crontab -r"):
-		h.crontab = ""
-	case strings.HasPrefix(command, "crontab - <<'"):
+		if h.edit != nil {
+			h.crontab = h.edit(h.crontab)
+		}
+	case strings.HasPrefix(command, "{ want=$(cat); } <<'"): // core.CronReplaceCommand
 		first, rest, _ := strings.Cut(command, "\n")
-		delim := strings.TrimSuffix(strings.TrimPrefix(first, "crontab - <<'"), "'")
-		body, _, _ := strings.Cut(rest, delim+"\n")
-		h.crontab = body
+		delim := strings.TrimSuffix(strings.TrimPrefix(first, "{ want=$(cat); } <<'"), "'")
+		want, rest, _ := strings.Cut(rest, delim+"\n")
+		if strings.TrimRight(want, "\n") != strings.TrimRight(h.crontab, "\n") {
+			return proto.Envelope{Payload: proto.ExecResult{ExitCode: core.CronChangedExit}}, nil
+		}
+		_, write, _ := strings.Cut(rest, "\n")
+		if write == "crontab -r\n" {
+			h.crontab = ""
+			break
+		}
+		_, body, _ := strings.Cut(write, "\n")
+		h.crontab, _, _ = strings.Cut(body, delim+"\n")
 	case strings.Contains(command, "fleet-job-pid:"):
 		out = "fleet-job-pid:4242\n"
 	}
@@ -173,7 +189,7 @@ func TestCronWritePolicyIgnoresOtherEntries(t *testing.T) {
 		t.Fatalf("a denied crontab write: %v", r.err)
 	}
 	for _, c := range host.calls()[before:] {
-		if strings.HasPrefix(c, "crontab -") {
+		if strings.Contains(c, "crontab - <<") {
 			t.Fatalf("the denied write reached the server: %q", c)
 		}
 	}
