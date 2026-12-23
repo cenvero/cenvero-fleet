@@ -7,9 +7,11 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/cenvero/fleet/internal/store"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/internal/update"
 )
@@ -147,5 +149,163 @@ func TestInitializeRefusesAPassphrase(t *testing.T) {
 	}
 	if _, err := os.Stat(configDir); !os.IsNotExist(err) {
 		t.Fatalf("a refused init created %s: %v", configDir, err)
+	}
+}
+
+// FND-0459: a database that cannot be opened leaves no config.toml and no
+// keys, so init can simply be run again.
+func TestInitializeOpensTheDatabaseBeforeWritingTheConfig(t *testing.T) {
+	configDir := filepath.Join(t.TempDir(), "fleet")
+	opts := InitOptions{
+		ConfigDir: configDir, Alias: "fleet", DefaultMode: transport.ModeDirect,
+		CryptoAlgorithm: "ed25519", UpdateChannel: "stable", UpdatePolicy: update.PolicyNotifyOnly,
+		DatabaseBackend: store.BackendMySQL, DatabaseDSN: "not a dsn",
+	}
+	if _, err := Initialize(opts); err == nil {
+		t.Fatal("Initialize() accepted a DSN that cannot be opened")
+	}
+	if IsInitialized(configDir) {
+		t.Fatal("a failed init left config.toml behind")
+	}
+	if _, err := os.Stat(filepath.Join(configDir, "keys", "id_ed25519")); !os.IsNotExist(err) {
+		t.Fatalf("a failed init left a key behind: %v", err)
+	}
+	opts.DatabaseBackend, opts.DatabaseDSN = store.BackendSQLite, ""
+	if _, err := Initialize(opts); err != nil {
+		t.Fatalf("Initialize() retry error = %v", err)
+	}
+	if !IsInitialized(configDir) {
+		t.Fatal("the retry did not initialize the directory")
+	}
+}
+
+// FND-0459: a step that fails after the keys exist removes them again.
+func TestInitializeRemovesItsKeysWhenALaterStepFails(t *testing.T) {
+	configDir := filepath.Join(t.TempDir(), "fleet")
+	// The audit log cannot be opened: a directory is in its place.
+	blocker := filepath.Join(configDir, "logs", "_audit.log")
+	if err := os.MkdirAll(blocker, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	opts := InitOptions{ConfigDir: configDir, DefaultMode: transport.ModeDirect, CryptoAlgorithm: "ed25519"}
+	if _, err := Initialize(opts); err == nil {
+		t.Fatal("Initialize() succeeded without an audit log")
+	}
+	if IsInitialized(configDir) {
+		t.Fatal("a failed init left config.toml behind")
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Initialize(opts); err != nil {
+		t.Fatalf("Initialize() retry error = %v", err)
+	}
+}
+
+func TestInitializeRefusesAnExistingConfig(t *testing.T) {
+	configDir := initConfigDir(t)
+	before, err := os.ReadFile(ConfigPath(configDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Initialize(InitOptions{ConfigDir: configDir, DefaultMode: transport.ModeReverse})
+	if err == nil || !strings.Contains(err.Error(), "configuration already exists") {
+		t.Fatalf("Initialize() over an existing config error = %v", err)
+	}
+	if after, _ := os.ReadFile(ConfigPath(configDir)); !bytes.Equal(before, after) {
+		t.Fatal("the refused init changed config.toml")
+	}
+}
+
+func TestInitializeCreatesTheAliasSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symlinks")
+	}
+	bin := t.TempDir()
+	executable := filepath.Join(bin, "fleet")
+	if err := os.WriteFile(executable, []byte("binary"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Initialize(InitOptions{
+		ConfigDir: filepath.Join(t.TempDir(), "fleet"), Alias: "flt", ExecutablePath: executable,
+		DefaultMode: transport.ModeDirect, CryptoAlgorithm: "ed25519",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(bin, "flt")
+	if target, err := os.Readlink(link); err != nil || target != executable {
+		t.Fatalf("alias symlink -> %q, %v", target, err)
+	}
+	// An existing file of that name is never replaced.
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(link, []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := maybeCreateAlias(executable, "flt"); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(link); string(data) != "mine" {
+		t.Fatalf("maybeCreateAlias replaced an existing file: %q", data)
+	}
+}
+
+// isolateHome points every variable the config directory lookup reads at a
+// temporary home, so a test never touches the real one.
+func isolateHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("FLEET_CONFIG_DIR", "")
+	return home
+}
+
+func TestRunInitInteractiveRefusesBadAnswers(t *testing.T) {
+	isolateHome(t)
+	for name, tc := range map[string]struct{ input, want string }{
+		// mode direct, port
+		"port": {"2\nnot-a-port\n", "invalid agent port"},
+		// mode reverse, listen address, key algorithm, channel, policy,
+		// PostgreSQL, no DSN
+		"dsn": {"1\n\n\n\n\n2\n\n", "dsn is required"},
+	} {
+		configDir := filepath.Join(t.TempDir(), "fleet")
+		var out bytes.Buffer
+		_, err := RunInitInteractiveAt(strings.NewReader(tc.input), &out, "", configDir)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%s: error = %v, want %q\n%s", name, err, tc.want, out.String())
+		}
+		if _, err := os.Stat(configDir); !os.IsNotExist(err) {
+			t.Fatalf("%s: a refused wizard created %s: %v", name, configDir, err)
+		}
+	}
+}
+
+// The wizard records a directory other than the default one, so later commands
+// find it; with a directory given it does not ask for one.
+func TestRunInitInteractiveSavesTheActiveConfigDir(t *testing.T) {
+	isolateHome(t)
+	custom := filepath.Join(t.TempDir(), "elsewhere")
+	var out bytes.Buffer
+	if _, err := RunInitInteractive(strings.NewReader("4\n"+custom+"\n2\n"), &out, ""); err != nil {
+		t.Fatalf("RunInitInteractive() error = %v\n%s", err, out.String())
+	}
+	if got := ResolveConfigDir(""); got != custom {
+		t.Fatalf("ResolveConfigDir() = %q, want %q", got, custom)
+	}
+	preset := filepath.Join(t.TempDir(), "preset")
+	out.Reset()
+	if _, err := RunInitInteractiveAt(strings.NewReader("2\n"), &out, "", preset); err != nil {
+		t.Fatalf("RunInitInteractiveAt() error = %v\n%s", err, out.String())
+	}
+	if !IsInitialized(preset) || strings.Contains(out.String(), "Custom path") {
+		t.Fatalf("the preset directory was not used:\n%s", out.String())
+	}
+	if got := ResolveConfigDir(""); got != preset {
+		t.Fatalf("ResolveConfigDir() = %q, want %q", got, preset)
 	}
 }

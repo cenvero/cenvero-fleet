@@ -29,7 +29,10 @@ import (
 // ErrInitPassphraseUnsupported is init's refusal of a key passphrase (D15).
 var ErrInitPassphraseUnsupported = errors.New("passphrase-protected controller keys are not supported yet; Fleet could not load such a key, so it could not connect to any server. Nothing was created; run init again without --passphrase")
 
-func Initialize(opts InitOptions) (InitResult, error) {
+// Initialize sets up a new config directory. config.toml, which is what makes
+// a directory initialized, is written last: when any step before it fails,
+// what that step needs corrected can be corrected and init run again.
+func Initialize(opts InitOptions) (_ InitResult, retErr error) {
 	if opts.ConfigDir == "" {
 		opts.ConfigDir = DefaultConfigDir("")
 	}
@@ -69,10 +72,6 @@ func Initialize(opts InitOptions) (InitResult, error) {
 	// install with one could never connect to a server.
 	if opts.Passphrase != "" {
 		return InitResult{}, ErrInitPassphraseUnsupported
-	}
-
-	if err := EnsureLayout(opts.ConfigDir); err != nil {
-		return InitResult{}, err
 	}
 
 	configPath := ConfigPath(opts.ConfigDir)
@@ -133,25 +132,15 @@ func Initialize(opts InitOptions) (InitResult, error) {
 		// Recorded explicitly so the role split is visible in config.toml.
 		cfg.Crypto.HostKey = algo.HostKeyFile()
 	}
-	// Validate before any key exists (SaveConfig checks the same): a key set
-	// left behind by a refused config makes every later init fail with "file
-	// exists".
+	// Validate before anything is created (SaveConfig checks the same).
 	if err := cfg.Validate(); err != nil {
 		return InitResult{}, err
 	}
-	keysDir := filepath.Join(opts.ConfigDir, "keys")
-	if err := crypto.GenerateKeySet(keysDir, algo, nil); err != nil {
+	if err := EnsureLayout(opts.ConfigDir); err != nil {
 		return InitResult{}, err
 	}
 
-	if err := SaveConfig(configPath, cfg); err != nil {
-		return InitResult{}, err
-	}
-
-	if err := os.WriteFile(filepath.Join(opts.ConfigDir, "instance.id"), []byte(instanceID+"\n"), 0o600); err != nil {
-		return InitResult{}, fmt.Errorf("write instance id: %w", err)
-	}
-
+	// The databases come first: a wrong DSN or path is the likeliest failure.
 	stateStore, err := store.Open(cfg.Database, store.WorkloadState)
 	if err != nil {
 		return InitResult{}, err
@@ -168,6 +157,26 @@ func Initialize(opts InitOptions) (InitResult, error) {
 	}
 	defer eventsStore.Close()
 
+	// GenerateKeySet never replaces a key, so a key set left behind by a
+	// failed init would make every later one fail with "file exists".
+	keysDir := filepath.Join(opts.ConfigDir, "keys")
+	if err := crypto.GenerateKeySet(keysDir, algo, nil); err != nil {
+		return InitResult{}, err
+	}
+	defer func() {
+		if retErr == nil {
+			return
+		}
+		for _, name := range algo.KeyFiles() {
+			_ = os.Remove(filepath.Join(keysDir, name))
+			_ = os.Remove(filepath.Join(keysDir, name+".pub"))
+		}
+	}()
+
+	if err := os.WriteFile(filepath.Join(opts.ConfigDir, "instance.id"), []byte(instanceID+"\n"), 0o600); err != nil {
+		return InitResult{}, fmt.Errorf("write instance id: %w", err)
+	}
+
 	_ = stateStore.PutState("instance_id", instanceID)
 	_ = metricsStore.PutState("initialized", "true")
 	_ = eventsStore.AppendEvent(time.Now().UTC(), "controller.init", fmt.Sprintf(`{"instance_id":%q}`, instanceID))
@@ -179,6 +188,10 @@ func Initialize(opts InitOptions) (InitResult, error) {
 		Operator: opts.Operator,
 		Details:  fmt.Sprintf("mode=%s channel=%s policy=%s", opts.DefaultMode, opts.UpdateChannel, opts.UpdatePolicy),
 	}); err != nil {
+		return InitResult{}, err
+	}
+
+	if err := SaveConfig(configPath, cfg); err != nil {
 		return InitResult{}, err
 	}
 
@@ -292,7 +305,14 @@ func writeInitConfigChoices(out io.Writer, goos string, choices []initConfigChoi
 	fmt.Fprintln(out, "  [4] Custom path")
 }
 
+// RunInitInteractive runs the init wizard.
 func RunInitInteractive(in io.Reader, out io.Writer, executablePath string) (InitResult, error) {
+	return RunInitInteractiveAt(in, out, executablePath, "")
+}
+
+// RunInitInteractiveAt is RunInitInteractive with the config directory already
+// chosen, so step 1 is not asked. An empty presetDir asks.
+func RunInitInteractiveAt(in io.Reader, out io.Writer, executablePath, presetDir string) (InitResult, error) {
 	reader := bufio.NewReader(in)
 	home, _ := os.UserHomeDir()
 	env := map[string]string{
@@ -312,25 +332,31 @@ func RunInitInteractive(in io.Reader, out io.Writer, executablePath string) (Ini
 
 	fmt.Fprintln(out, "Step 1 of 7 — Configuration directory")
 	fmt.Fprintln(out, "─────────────────────────────────────")
-	writeInitConfigChoices(out, runtime.GOOS, configChoices)
-	choice, err := prompt(reader, out, "  Choice [1]: ", "1")
-	if err != nil {
-		return InitResult{}, err
-	}
-	configDir := defaultDir
-	switch choice {
-	case "2", "3":
-		index, _ := strconv.Atoi(choice)
-		configDir = configChoices[index-1].Path
-	case "4":
-		configDir, err = prompt(reader, out, "  Custom path: ", defaultDir)
+	configDir := presetDir
+	if configDir != "" {
+		fmt.Fprintf(out, "  %s\n", configDir)
+	} else {
+		writeInitConfigChoices(out, runtime.GOOS, configChoices)
+		choice, err := prompt(reader, out, "  Choice [1]: ", "1")
 		if err != nil {
 			return InitResult{}, err
+		}
+		configDir = defaultDir
+		switch choice {
+		case "2", "3":
+			index, _ := strconv.Atoi(choice)
+			configDir = configChoices[index-1].Path
+		case "4":
+			configDir, err = prompt(reader, out, "  Custom path: ", defaultDir)
+			if err != nil {
+				return InitResult{}, err
+			}
 		}
 	}
 	// A relative or "~/..." answer is resolved now, so everything after this
 	// (and config.toml) uses the directory the operator meant.
-	if configDir, err = AbsConfigDir(configDir); err != nil {
+	configDir, err := AbsConfigDir(configDir)
+	if err != nil {
 		return InitResult{}, err
 	}
 

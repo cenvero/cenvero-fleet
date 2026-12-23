@@ -4,11 +4,14 @@
 package core
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/cenvero/fleet/internal/store"
 	"github.com/cenvero/fleet/internal/version"
@@ -21,18 +24,20 @@ type RecoverOptions struct {
 	// TargetConfigDir is where fleet is currently configured to look (from --config-dir).
 	// If empty, the default config dir is used.
 	TargetConfigDir string
-	// DBBackend overrides the database backend detected from the existing config.
+	// DBBackend overrides the database backend detected from the existing
+	// config, for this check only: config.toml is not changed.
 	DBBackend string
-	// DBDSN overrides the DSN for postgres/mysql/mariadb.
+	// DBDSN overrides the DSN for postgres/mysql/mariadb, for this check only.
 	DBDSN string
 	// SkipVersionCheck bypasses the version compatibility guard.
 	SkipVersionCheck bool
 }
 
 // Recover re-attaches fleet to an existing config directory.
-// It verifies version compatibility and database file existence, then
-// reports what it found. It does NOT move or copy any files — it simply
-// validates that the existing config dir is usable and prints next steps.
+// It verifies version compatibility and that the database is there (SQLite: its
+// files exist; others: a connection works), then reports what it found. It does
+// NOT move, copy or change any files — it simply validates that the existing
+// config dir is usable and prints next steps.
 func Recover(opts RecoverOptions, out io.Writer) error {
 	fromDir := absConfigDirOrClean(opts.FromDir)
 
@@ -86,6 +91,11 @@ func Recover(opts RecoverOptions, out io.Writer) error {
 	if backend == "" {
 		backend = store.BackendSQLite
 	}
+	switch backend {
+	case store.BackendSQLite, store.BackendPostgres, store.BackendMySQL, store.BackendMariaDB:
+	default:
+		return fmt.Errorf("unknown database backend %q (want sqlite, postgres, mysql or mariadb)", backend)
+	}
 
 	warnings := recoverMovedPaths(oldCfg, fromDir, out)
 	switch backend {
@@ -131,10 +141,16 @@ func Recover(opts RecoverOptions, out io.Writer) error {
 				backend, fromDir, backend,
 			)
 		}
-		// For remote DBs, we don't attempt a live connection here —
-		// that requires the full app stack. Just confirm the DSN is set.
 		fmt.Fprintf(out, "Database backend : %s\n", backend)
 		fmt.Fprintf(out, "DSN              : %s\n", redactDSN(dsn))
+		if err := pingDatabase(backend, dsn); err != nil {
+			return fmt.Errorf("the %s database could not be reached: %s\n\nStart it or correct the DSN, then run 'fleet recover' again", backend, strings.ReplaceAll(err.Error(), dsn, redactDSN(dsn)))
+		}
+		fmt.Fprintln(out, "Connection       : ok")
+	}
+	if (opts.DBBackend != "" && backend != oldCfg.Database.Backend) || opts.DBDSN != "" {
+		warnings++
+		fmt.Fprintf(out, "Warning: --db-backend and --db-dsn were used for this check only. config.toml still names the %s database it was saved with, and fleet uses that one; change its [database] section with 'fleet --config-dir %s config edit'.\n", oldCfg.Database.Backend, fromDir)
 	}
 
 	// 4. Print results and next steps.
@@ -167,6 +183,27 @@ func Recover(opts RecoverOptions, out io.Writer) error {
 		fmt.Fprintf(out, "\n  export FLEET_CONFIG_DIR=%s\n", fromDir)
 	}
 	return nil
+}
+
+// recoverPingTimeout bounds the connection check of a database server.
+const recoverPingTimeout = 15 * time.Second
+
+// pingDatabase connects to a database server and disconnects again. Unlike
+// store.Open it creates no tables. The drivers are the ones the store package
+// registers.
+func pingDatabase(backend store.Backend, dsn string) error {
+	driver := "mysql"
+	if backend == store.BackendPostgres {
+		driver = "pgx"
+	}
+	db, err := sql.Open(driver, dsn)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), recoverPingTimeout)
+	defer cancel()
+	return db.PingContext(ctx)
 }
 
 // recoverMovedPaths warns about the paths config.toml stores when the config
@@ -209,41 +246,4 @@ func recoverMovedPaths(cfg Config, fromDir string, out io.Writer) int {
 	}
 	fmt.Fprintln(out)
 	return 1
-}
-
-// maskDSN hides the password part of a DSN for safe display.
-// Handles both URI-style ("postgres://user:secret@host/db") and
-// key=value-style ("host=localhost password=secret dbname=fleet") DSNs.
-func maskDSN(dsn string) string {
-	// Handle scheme://user:pass@host style
-	for _, scheme := range []string{"postgres://", "postgresql://", "mysql://", "mariadb://"} {
-		if strings.HasPrefix(dsn, scheme) {
-			rest := dsn[len(scheme):]
-			if at := strings.Index(rest, "@"); at >= 0 {
-				userInfo := rest[:at]
-				if colon := strings.Index(userInfo, ":"); colon >= 0 {
-					return scheme + userInfo[:colon+1] + "***" + rest[at:]
-				}
-			}
-			return dsn
-		}
-	}
-	// Handle key=value style: mask password=... and passwd=...
-	masked := dsn
-	for _, key := range []string{"password", "passwd"} {
-		for _, sep := range []string{"=", " = "} {
-			prefix := key + sep
-			if idx := strings.Index(strings.ToLower(masked), prefix); idx >= 0 {
-				start := idx + len(prefix)
-				// Value ends at the next space or end of string
-				end := strings.IndexByte(masked[start:], ' ')
-				if end < 0 {
-					masked = masked[:start] + "***"
-				} else {
-					masked = masked[:start] + "***" + masked[start+end:]
-				}
-			}
-		}
-	}
-	return masked
 }

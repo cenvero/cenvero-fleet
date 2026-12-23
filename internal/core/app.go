@@ -2171,22 +2171,35 @@ func redactDatabaseSecrets(db store.DatabaseConfig) store.DatabaseConfig {
 	return db
 }
 
-var dsnPasswordSetting = regexp.MustCompile(`(?i)\b(password|passwd|pwd)(\s*=\s*)('(?:[^'\\]|\\.)*'|[^\s;]*)`)
+var dsnPasswordSetting = regexp.MustCompile(`(?i)\b(password|sslpassword|passwd|pwd)(\s*=\s*)('(?:[^'\\]|\\.)*'|[^\s;]*)`)
 
 // redactDSN replaces the password in a database DSN with redactedSecret: in a
 // URL ("postgres://user:pw@host/db"), in key=value settings ("host=h
-// password=pw"), and in the Go MySQL form ("user:pw@tcp(host)/db").
+// password=pw"), and in the Go MySQL form ("user:pw@tcp(host)/db"). A DSN
+// without a password is returned as it is.
 func redactDSN(dsn string) string {
 	if dsn == "" {
 		return ""
 	}
 	if strings.Contains(dsn, "://") {
-		if u, err := url.Parse(dsn); err == nil && u.User != nil {
+		if u, err := url.Parse(dsn); err == nil {
+			changed := false
 			if _, has := u.User.Password(); has {
 				u.User = url.UserPassword(u.User.Username(), redactedSecret)
+				changed = true
 			}
-			if q := u.Query(); q.Has("password") {
-				q.Set("password", redactedSecret)
+			q := u.Query()
+			for key := range q {
+				switch strings.ToLower(key) {
+				case "password", "sslpassword", "passwd", "pwd":
+					q.Set(key, redactedSecret)
+					changed = true
+				}
+			}
+			if !changed {
+				return dsn
+			}
+			if len(q) > 0 {
 				u.RawQuery = q.Encode()
 			}
 			return u.String()
@@ -2195,10 +2208,10 @@ func redactDSN(dsn string) string {
 		scheme, rest, _ := strings.Cut(dsn, "://")
 		if at := strings.LastIndex(rest, "@"); at >= 0 {
 			if colon := strings.Index(rest[:at], ":"); colon >= 0 {
-				return scheme + "://" + rest[:colon+1] + redactedSecret + rest[at:]
+				rest = rest[:colon+1] + redactedSecret + rest[at:]
 			}
 		}
-		return dsn
+		return scheme + "://" + dsnPasswordSetting.ReplaceAllString(rest, "${1}${2}"+redactedSecret)
 	}
 	if dsnPasswordSetting.MatchString(dsn) {
 		return dsnPasswordSetting.ReplaceAllString(dsn, "${1}${2}"+redactedSecret)
@@ -2394,6 +2407,8 @@ func (a *App) callRPCContextRaw(ctx context.Context, server ServerRecord, env pr
 	if deadline, ok := ctx.Deadline(); ok {
 		env.DeadlineUnixMilli = proto.DeadlineMillis(deadline)
 	}
+	// A record may say "per-server" or nothing instead of the mode in use.
+	server.Mode = a.resolvedServerMode(server)
 	switch server.Mode {
 	case transport.ModeDirect:
 		// With a daemon running, ride its warm pooled connection instead of
@@ -2582,10 +2597,6 @@ func (a *App) openDirectSessionContext(ctx context.Context, server ServerRecord,
 	return a.openDirectSessionWithKeysContext(ctx, server, a.serverPrivateKeyPath(server), a.serverFallbackKeyPaths(server), acceptNewHostKey)
 }
 
-func (a *App) openDirectSessionWithKey(server ServerRecord, privateKeyPath string, acceptNewHostKey bool) (*transport.Session, proto.HelloPayload, error) {
-	return a.openDirectSessionWithKeyContext(context.Background(), server, privateKeyPath, acceptNewHostKey)
-}
-
 // openDirectSessionWithKeyContext authenticates with exactly privateKeyPath and
 // nothing else, which is what key rotation and migration need to prove that
 // one particular key is accepted.
@@ -2608,6 +2619,7 @@ type directDialOptions struct {
 
 func (a *App) openDirectSessionDial(ctx context.Context, server ServerRecord, privateKeyPath string, fallbackKeyPaths []string, opts directDialOptions) (*transport.Session, proto.HelloPayload, error) {
 	acceptNewHostKey := opts.acceptNewHostKey
+	server.Mode = a.resolvedServerMode(server)
 	if server.Mode != transport.ModeDirect {
 		a.noteServerUnreachable(server.Name, fmt.Sprintf("mode %s is not implemented yet for live direct actions", server.Mode))
 		return nil, proto.HelloPayload{}, fmt.Errorf("server %q is configured for %s mode; only direct mode is implemented right now", server.Name, server.Mode)

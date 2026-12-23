@@ -264,7 +264,13 @@ func LoadConfig(path string) (Config, error) {
 		return cfg, err
 	}
 	warnUnknownConfigKeys(path, unknown)
-	return cfg, cfg.Validate()
+	if err := cfg.Validate(); err != nil {
+		if len(configStructuralIssues(&cfg, RuntimeInstallManager())) > 0 {
+			err = fmt.Errorf("%w (run 'fleet adjust-init' to set what is missing)", err)
+		}
+		return cfg, err
+	}
+	return cfg, nil
 }
 
 // LoadConfigStrict is LoadConfig for checking a config before it is saved

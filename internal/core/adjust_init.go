@@ -10,8 +10,10 @@ import (
 	"io"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strings"
 
+	"github.com/BurntSushi/toml"
 	fleetcrypto "github.com/cenvero/fleet/internal/crypto"
 	"github.com/cenvero/fleet/internal/logs"
 	"github.com/cenvero/fleet/internal/store"
@@ -302,7 +304,6 @@ func configStructuralIssues(cfg *Config, manager InstallManager) []structuralIss
 			Description: "Missing — defaulting to 'sqlite'.",
 			Fix: func(cfg *Config, _ *bufio.Reader, _ io.Writer) error {
 				cfg.Database.Backend = store.BackendSQLite
-				cfg.Database = store.WithDefaults(cfg.Database, cfg.ConfigDir)
 				return nil
 			},
 		})
@@ -315,7 +316,14 @@ func configStructuralIssues(cfg *Config, manager InstallManager) []structuralIss
 			Field:       "runtime.listen_address",
 			Description: "Missing — reverse-mode agents need to know where to dial the controller.",
 			Fix: func(cfg *Config, reader *bufio.Reader, out io.Writer) error {
-				addr, err := prompt(reader, out, "  Controller listen address [0.0.0.0:9443]: ", "0.0.0.0:9443")
+				fmt.Fprint(out, "  Controller listen address [0.0.0.0:9443]: ")
+				fallback := "0.0.0.0:9443"
+				if _, err := reader.Peek(1); err != nil {
+					// Nobody can answer: keep the address used until now rather
+					// than start listening on every interface.
+					fallback = DefaultConfig(cfg.ConfigDir).Runtime.ListenAddress
+				}
+				addr, err := prompt(reader, out, "", fallback)
 				if err != nil {
 					return err
 				}
@@ -394,13 +402,67 @@ func AdjustInitWithOutcome(configDir string, in io.Reader, out io.Writer) (Adjus
 	return outcome, err
 }
 
+// loadConfigToAdjust reads config.toml for adjust-init. Unlike LoadConfig it
+// accepts a config with required settings missing, and leaves those that
+// loading otherwise fills in with a default (the database backend, the listen
+// address) empty, so configStructuralIssues sees what is missing.
+func loadConfigToAdjust(path string) (Config, error) {
+	cfg, unknown, err := loadConfigFile(path)
+	if err != nil {
+		return Config{}, err
+	}
+	warnUnknownConfigKeys(path, unknown)
+	var written struct {
+		Database struct {
+			Backend store.Backend `toml:"backend"`
+		} `toml:"database"`
+		Runtime struct {
+			ListenAddress string `toml:"listen_address"`
+		} `toml:"runtime"`
+	}
+	if _, err := toml.DecodeFile(path, &written); err != nil {
+		return Config{}, fmt.Errorf("decode config: %w", err)
+	}
+	cfg.Database.Backend = written.Database.Backend
+	cfg.Runtime.ListenAddress = written.Runtime.ListenAddress
+	return cfg, nil
+}
+
+// keepAdjusted is one setting as adjust-init saves it: its own answer, unless
+// another command changed the setting while adjust-init was asking.
+func keepAdjusted[T comparable](loaded, adjusted, disk T) T {
+	if disk != loaded {
+		return disk
+	}
+	return adjusted
+}
+
+// mergeAdjustedConfig is the config adjust-init saves: the one on disk now
+// with the settings adjust-init may change, and nothing else, taken from its
+// own copy. loaded is that copy before the prompts, adjusted after them.
+func mergeAdjustedConfig(loaded, adjusted, disk Config) Config {
+	merged := disk
+	merged.InitVersion = keepAdjusted(loaded.InitVersion, adjusted.InitVersion, disk.InitVersion)
+	merged.Alias = keepAdjusted(loaded.Alias, adjusted.Alias, disk.Alias)
+	merged.DefaultMode = keepAdjusted(loaded.DefaultMode, adjusted.DefaultMode, disk.DefaultMode)
+	merged.Updates.Channel = keepAdjusted(loaded.Updates.Channel, adjusted.Updates.Channel, disk.Updates.Channel)
+	merged.Updates.Policy = keepAdjusted(loaded.Updates.Policy, adjusted.Updates.Policy, disk.Updates.Policy)
+	merged.Database.Backend = keepAdjusted(loaded.Database.Backend, adjusted.Database.Backend, disk.Database.Backend)
+	merged.Runtime.ListenAddress = keepAdjusted(loaded.Runtime.ListenAddress, adjusted.Runtime.ListenAddress, disk.Runtime.ListenAddress)
+	merged.Runtime.JobLogRetention = keepAdjusted(loaded.Runtime.JobLogRetention, adjusted.Runtime.JobLogRetention, disk.Runtime.JobLogRetention)
+	merged.Runtime.SessionReconnectGrace = keepAdjusted(loaded.Runtime.SessionReconnectGrace, adjusted.Runtime.SessionReconnectGrace, disk.Runtime.SessionReconnectGrace)
+	merged.Crypto = mergeAdjustedCrypto(loaded.Crypto, adjusted.Crypto, disk.Crypto)
+	merged.pendingPostQuantumKey = adjusted.pendingPostQuantumKey
+	return merged
+}
+
 func adjustInit(configDir string, in io.Reader, out io.Writer, outcome *AdjustInitOutcome) error {
 	configPath := ConfigPath(configDir)
-	cfg, err := LoadConfig(configPath)
+	cfg, err := loadConfigToAdjust(configPath)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
-	loadedCrypto := cfg.Crypto
+	loaded := cfg
 	interactive := inputIsTerminal(in)
 
 	manager := RuntimeInstallManager()
@@ -408,6 +470,10 @@ func adjustInit(configDir string, in io.Reader, out io.Writer, outcome *AdjustIn
 	versionBehind := cfg.InitVersion < CurrentInitVersion
 
 	if !versionBehind && len(structural) == 0 {
+		// Something adjust-init does not repair may still be wrong.
+		if _, err := LoadConfig(configPath); err != nil {
+			return fmt.Errorf("load config: %w", err)
+		}
 		fmt.Fprintln(out, "Your config is fully up to date — nothing to do.")
 		return nil
 	}
@@ -425,7 +491,10 @@ func adjustInit(configDir string, in io.Reader, out io.Writer, outcome *AdjustIn
 	// ── Pass 1: structural integrity ────────────────────────────────────────
 	if len(structural) > 0 {
 		fmt.Fprintf(out, "── Structural issues (%d) ──\n\n", len(structural))
-		for _, issue := range structural {
+		asked := map[string]bool{}
+		for len(structural) > 0 {
+			issue := structural[0]
+			asked[issue.Field] = true
 			fmt.Fprintf(out, "  [!] %s\n", issue.Field)
 			fmt.Fprintf(out, "      %s\n\n", issue.Description)
 			if issue.Fix != nil {
@@ -435,6 +504,9 @@ func adjustInit(configDir string, in io.Reader, out io.Writer, outcome *AdjustIn
 				fmt.Fprintln(out)
 			}
 			changed = true
+			// An answer can raise another one: a transport mode that needs a
+			// listen address.
+			structural = slices.DeleteFunc(configStructuralIssues(&cfg, manager), func(i structuralIssue) bool { return asked[i.Field] })
 		}
 	}
 
@@ -470,7 +542,9 @@ func adjustInit(configDir string, in io.Reader, out io.Writer, outcome *AdjustIn
 	// The prompts above may have waited a long time on the operator, and a
 	// key migration may have run meanwhile (`fleet key migrate`, the
 	// background helper): it may have switched the controller key, or retired
-	// the previous one from every agent. So the crypto section is never
+	// the previous one from every agent. Any other command may have changed
+	// another setting. So only the settings adjust-init asks about are written,
+	// onto the config as it is on disk now, and the crypto section is never
 	// written from the copy loaded before the prompts. The key switch and the
 	// save happen under the key-migration lock, on the crypto section as it is
 	// on disk now: an answer of "keep" leaves whatever is there, an answer of
@@ -482,11 +556,14 @@ func adjustInit(configDir string, in io.Reader, out io.Writer, outcome *AdjustIn
 		return fmt.Errorf("save the updated config (nothing was changed): %w", err)
 	}
 	defer release()
-	disk, err := LoadConfig(configPath)
+	disk, err := loadConfigToAdjust(configPath)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
-	cfg.Crypto = mergeAdjustedCrypto(loadedCrypto, cfg.Crypto, disk.Crypto)
+	cfg = mergeAdjustedConfig(loaded, cfg, disk)
+	if cfg.Runtime.ListenAddress == "" { // direct mode: not asked about
+		cfg.Runtime.ListenAddress = DefaultConfig(cfg.ConfigDir).Runtime.ListenAddress
+	}
 
 	startedHere := false
 	if cfg.pendingPostQuantumKey {

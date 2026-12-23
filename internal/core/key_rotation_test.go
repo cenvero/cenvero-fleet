@@ -529,6 +529,18 @@ func TestRotateKeysRollsBackOnReverseKnownHostsFailure(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	manager := &failingControllerKnownHostsManager{
+		path:    knownHostsPath,
+		address: "127.0.0.1:9443",
+		failOnRemove: func(payload proto.ControllerKnownHostsPayload) bool {
+			for _, key := range payload.RemoveKeys {
+				if strings.TrimSpace(key) == strings.TrimSpace(oldKey) {
+					return true
+				}
+			}
+			return false
+		},
+	}
 	agentErrCh := make(chan error, 1)
 	go func() {
 		agentErrCh <- agent.RunReverse(ctx, agent.ReverseOptions{
@@ -547,20 +559,9 @@ func TestRotateKeysRollsBackOnReverseKnownHostsFailure(t *testing.T) {
 				return clientConn, nil
 			},
 		}, agent.Server{
-			Mode:        transport.ModeReverse,
-			HostKeyPath: filepath.Join(t.TempDir(), "agent_reverse_key"),
-			ControllerKnownHostsMgr: &failingControllerKnownHostsManager{
-				path:    knownHostsPath,
-				address: "127.0.0.1:9443",
-				failOnRemove: func(payload proto.ControllerKnownHostsPayload) bool {
-					for _, key := range payload.RemoveKeys {
-						if strings.TrimSpace(key) == strings.TrimSpace(oldKey) {
-							return true
-						}
-					}
-					return false
-				},
-			},
+			Mode:                    transport.ModeReverse,
+			HostKeyPath:             filepath.Join(t.TempDir(), "agent_reverse_key"),
+			ControllerKnownHostsMgr: manager,
 		})
 	}()
 
@@ -586,6 +587,20 @@ func TestRotateKeysRollsBackOnReverseKnownHostsFailure(t *testing.T) {
 	}
 	if !strings.Contains(string(data), oldKey) {
 		t.Fatalf("expected old controller host key to remain after rollback")
+	}
+	// FND-0788: the abandoned new host key is taken off the agent again.
+	staged := false
+	for _, key := range manager.addedKeys() {
+		if key == strings.TrimSpace(oldKey) {
+			continue
+		}
+		staged = true
+		if strings.Contains(string(data), key) {
+			t.Fatalf("the abandoned new controller host key %q is still pinned after the rollback:\n%s", key, data)
+		}
+	}
+	if !staged {
+		t.Fatal("setup: no new controller host key was ever staged on the agent")
 	}
 
 	cancel()
@@ -712,10 +727,24 @@ type failingControllerKnownHostsManager struct {
 	path         string
 	address      string
 	failOnRemove func(proto.ControllerKnownHostsPayload) bool
+
+	mu    sync.Mutex
+	added []string
+}
+
+func (m *failingControllerKnownHostsManager) addedKeys() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.added...)
 }
 
 func (m *failingControllerKnownHostsManager) Update(ctx context.Context, payload proto.ControllerKnownHostsPayload) (proto.ControllerKnownHostsResult, error) {
 	_ = ctx
+	m.mu.Lock()
+	for _, key := range payload.AddKeys {
+		m.added = append(m.added, strings.TrimSpace(key))
+	}
+	m.mu.Unlock()
 	if m.failOnRemove != nil && m.failOnRemove(payload) {
 		return proto.ControllerKnownHostsResult{}, &agent.RPCError{
 			Code:    "forced_failure",

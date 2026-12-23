@@ -33,6 +33,25 @@ type KeyRotationResult struct {
 	// Recovered says what this run did about a rotation an earlier run left
 	// unfinished (it was finished, or rolled back before this one started).
 	Recovered string `json:"recovered,omitempty"`
+	// UnreachableServers were left out because they could not be reached
+	// (KeyRotationOptions.SkipUnreachable). They still trust the key this
+	// rotation retired; see CatchUpKeyRotation.
+	UnreachableServers []KeyRotationServerFailure `json:"unreachable_servers,omitempty"`
+	// CaughtUpServers were left out of an earlier rotation and were moved
+	// from the key retired then to the current one before this run started.
+	CaughtUpServers []string `json:"caught_up_servers,omitempty"`
+	// Warnings lists what went wrong after the rotation itself was complete.
+	Warnings []string `json:"warnings,omitempty"`
+}
+
+// KeyRotationOptions changes how RotateKeysWithOptions rotates.
+type KeyRotationOptions struct {
+	// SkipUnreachable leaves servers that cannot be reached out of the
+	// rotation instead of refusing it, so one dead server does not keep a
+	// compromised key in use. A server left out still trusts the retired key,
+	// which stays archived until CatchUpKeyRotation (or the next rotation) has
+	// moved that server on.
+	SkipUnreachable bool
 }
 
 // ErrKeyRotationBusy reports that another key rotation, or a key migration,
@@ -76,13 +95,7 @@ func (e *KeyRotationError) Error() string {
 	} else {
 		b.WriteString("key rotation did not finish")
 	}
-	failures := func() string {
-		parts := make([]string, 0, len(e.Failures))
-		for _, f := range e.Failures {
-			parts = append(parts, fmt.Sprintf("%s (%s: %s)", f.Server, f.Step, f.Error))
-		}
-		return strings.Join(parts, "; ")
-	}
+	failures := func() string { return describeServerFailures(e.Failures) }
 	switch {
 	case e.KeptNewKey:
 		fmt.Fprintf(&b, "; the rotation was NOT rolled back and the new controller key stays active, because these servers may accept only it: %s; run 'fleet key rotate' again to finish the rotation", failures())
@@ -98,6 +111,22 @@ func (e *KeyRotationError) Error() string {
 		b.WriteString(e.Hint)
 	}
 	return b.String()
+}
+
+func describeServerFailures(failures []KeyRotationServerFailure) string {
+	parts := make([]string, 0, len(failures))
+	for _, f := range failures {
+		parts = append(parts, fmt.Sprintf("%s (%s: %s)", f.Server, f.Step, f.Error))
+	}
+	return strings.Join(parts, "; ")
+}
+
+func serverFailureNames(failures []KeyRotationServerFailure) []string {
+	names := make([]string, 0, len(failures))
+	for _, f := range failures {
+		names = append(names, f.Server)
+	}
+	return names
 }
 
 // complete reports a rollback that left nothing behind.
@@ -118,6 +147,9 @@ type KeyRotationPlan struct {
 	// rolls it back first.
 	Interrupted bool     `json:"interrupted,omitempty"`
 	Blockers    []string `json:"blockers,omitempty"`
+	// OnRetiredKey servers were left out of an earlier rotation and still
+	// trust the key it retired; RotateKeys moves them to the current key first.
+	OnRetiredKey []string `json:"on_retired_key,omitempty"`
 }
 
 // PlanKeyRotation reports what RotateKeys would do, reading the crypto config
@@ -145,6 +177,13 @@ func (a *App) PlanKeyRotation() (KeyRotationPlan, error) {
 	for _, s := range reverse {
 		plan.Reverse = append(plan.Reverse, s.Name)
 	}
+	retired, err := loadRetiredKeyServers(a.ConfigDir)
+	if err != nil {
+		return KeyRotationPlan{}, err
+	}
+	for _, r := range retired {
+		plan.OnRetiredKey = appendName(plan.OnRetiredKey, r.Server)
+	}
 	return plan, nil
 }
 
@@ -168,6 +207,13 @@ func (a *App) PlanKeyRotation() (KeyRotationPlan, error) {
 // Rotations and key migrations exclude each other through
 // data/key-migration.lock.
 func (a *App) RotateKeys() (KeyRotationResult, error) {
+	return a.RotateKeysWithOptions(context.Background(), KeyRotationOptions{})
+}
+
+// RotateKeysWithOptions is RotateKeys with options. When ctx ends the
+// rotation stops at its next step and is rolled back like any other failure;
+// the rollback itself is not cut short.
+func (a *App) RotateKeysWithOptions(ctx context.Context, opts KeyRotationOptions) (KeyRotationResult, error) {
 	release, err := acquireKeyRotationLock(a.ConfigDir)
 	if err != nil {
 		return KeyRotationResult{}, err
@@ -189,13 +235,13 @@ func (a *App) RotateKeys() (KeyRotationResult, error) {
 		return KeyRotationResult{}, err
 	}
 	if journal != nil {
-		result, finished, err := a.resumeKeyRotation(journal)
+		result, finished, err := a.resumeKeyRotation(ctx, journal)
 		if err != nil || finished {
 			return result, err
 		}
 		recovered = fmt.Sprintf("rolled back the key rotation started at %s, which did not finish, before starting this one", journal.StartedAt.Format(time.RFC3339))
 	}
-	result, err := a.startKeyRotation()
+	result, err := a.startKeyRotation(ctx, opts)
 	if err != nil {
 		if recovered != "" {
 			return result, fmt.Errorf("%s; then: %w", recovered, err)
@@ -227,7 +273,7 @@ func (a *App) FinishInterruptedKeyRotation() (result KeyRotationResult, found bo
 	if err != nil || journal == nil {
 		return KeyRotationResult{}, journal != nil, err
 	}
-	result, finished, err := a.resumeKeyRotation(journal)
+	result, finished, err := a.resumeKeyRotation(context.Background(), journal)
 	if err == nil && !finished {
 		result.Recovered = fmt.Sprintf("rolled back the key rotation started at %s, which did not finish", journal.StartedAt.Format(time.RFC3339))
 	}
@@ -259,7 +305,7 @@ func (a *App) dropRotationSessions() {
 // resumeKeyRotation picks up a journaled rotation. finished is true when it
 // completed the rotation; false with a nil error when it rolled it back
 // cleanly.
-func (a *App) resumeKeyRotation(j *keyRotationJournal) (_ KeyRotationResult, _ bool, err error) {
+func (a *App) resumeKeyRotation(ctx context.Context, j *keyRotationJournal) (_ KeyRotationResult, _ bool, err error) {
 	// A key migration started since would have moved the very files this
 	// rotation restores or promotes. Fail closed rather than overwrite a key
 	// in use; the one change it goes on across is a classical bridge key that
@@ -290,13 +336,13 @@ func (a *App) resumeKeyRotation(j *keyRotationJournal) (_ KeyRotationResult, _ b
 		default:
 			cause = "the key rotation started at " + j.StartedAt.Format(time.RFC3339) + " was interrupted before the new key was promoted"
 		}
-		rollback := a.rollBackRotation(j, errors.New(cause))
+		rollback := a.rollBackRotation(ctx, j, errors.New(cause))
 		if rollback.complete() {
 			return KeyRotationResult{}, false, nil
 		}
 		return KeyRotationResult{}, false, rollback
 	default:
-		result, err := a.runRotation(j)
+		result, err := a.runRotation(ctx, j)
 		if err != nil {
 			return result, false, err
 		}
@@ -455,7 +501,7 @@ func rotationPreflight(configDir string, cc CryptoConfig, defaultMode transport.
 }
 
 // startKeyRotation prepares a new rotation and runs it.
-func (a *App) startKeyRotation() (KeyRotationResult, error) {
+func (a *App) startKeyRotation(ctx context.Context, opts KeyRotationOptions) (KeyRotationResult, error) {
 	// Strict: a server left out of the rotation would lose the controller.
 	servers, err := a.ListServersStrict()
 	if err != nil {
@@ -465,6 +511,24 @@ func (a *App) startKeyRotation() (KeyRotationResult, error) {
 	direct, reverse, skipped, blockers := rotationPreflight(a.ConfigDir, cc, a.Config.DefaultMode, servers)
 	if len(blockers) > 0 {
 		return KeyRotationResult{}, errors.New(strings.Join(blockers, "; "))
+	}
+	if err := ctx.Err(); err != nil {
+		return KeyRotationResult{}, err
+	}
+
+	// Servers an earlier rotation left out still trust only the key it
+	// retired: they must be on the current key before it is replaced.
+	caughtUp, unreachable, err := a.catchUpRetiredKeyServers(ctx, servers)
+	if err != nil {
+		return KeyRotationResult{}, err
+	}
+	if len(unreachable) > 0 && !opts.SkipUnreachable {
+		return KeyRotationResult{CaughtUpServers: caughtUp}, fmt.Errorf("the controller key was not rotated: these servers were left out of an earlier rotation, still trust the key it retired, and could not be moved to the current key: %s; bring them back, remove them from the fleet, or leave them out again (--skip-unreachable)", describeServerFailures(unreachable))
+	}
+	if opts.SkipUnreachable {
+		if direct, reverse, unreachable, err = a.dropUnreachableTargets(ctx, direct, reverse, unreachable); err != nil {
+			return KeyRotationResult{CaughtUpServers: caughtUp}, err
+		}
 	}
 
 	keysDir := filepath.Join(a.ConfigDir, "keys")
@@ -516,6 +580,8 @@ func (a *App) startKeyRotation() (KeyRotationResult, error) {
 		HostKey:    hostKeyName,
 		Skipped:    skipped,
 		Archived:   archived,
+
+		Unreachable: unreachable,
 	}
 	for _, s := range direct {
 		j.Direct = append(j.Direct, s.Name)
@@ -552,35 +618,37 @@ func (a *App) startKeyRotation() (KeyRotationResult, error) {
 		return KeyRotationResult{}, err
 	}
 	journalWritten = true
-	return a.runRotation(j)
+	result, err := a.runRotation(ctx, j)
+	result.CaughtUpServers = caughtUp
+	return result, err
 }
 
 // runRotation runs a journaled rotation forward from its phase. Any failure
 // rolls it back.
-func (a *App) runRotation(j *keyRotationJournal) (KeyRotationResult, error) {
+func (a *App) runRotation(ctx context.Context, j *keyRotationJournal) (KeyRotationResult, error) {
 	if j.Phase == rotationPhaseStaging {
-		if err := a.stageRotation(j); err != nil {
-			return KeyRotationResult{}, a.rollBackRotation(j, err)
+		if err := a.stageRotation(ctx, j); err != nil {
+			return KeyRotationResult{}, a.rollBackRotation(ctx, j, err)
 		}
 		j.Phase = rotationPhasePromoting
 		if err := j.save(a.ConfigDir); err != nil {
-			return KeyRotationResult{}, a.rollBackRotation(j, err)
+			return KeyRotationResult{}, a.rollBackRotation(ctx, j, err)
 		}
 	}
 	if j.Phase == rotationPhasePromoting {
 		if err := a.promoteRotation(j); err != nil {
-			return KeyRotationResult{}, a.rollBackRotation(j, err)
+			return KeyRotationResult{}, a.rollBackRotation(ctx, j, err)
 		}
 		j.Phase = rotationPhasePromoted
 		if err := j.save(a.ConfigDir); err != nil {
-			return KeyRotationResult{}, a.rollBackRotation(j, err)
+			return KeyRotationResult{}, a.rollBackRotation(ctx, j, err)
 		}
 	}
 	if j.Phase != rotationPhasePromoted {
 		return KeyRotationResult{}, fmt.Errorf("key rotation journal %s: unexpected phase %q", keyRotationJournalPath(a.ConfigDir), j.Phase)
 	}
-	if err := a.finishRotation(j); err != nil {
-		return KeyRotationResult{}, a.rollBackRotation(j, err)
+	if err := a.finishRotation(ctx, j); err != nil {
+		return KeyRotationResult{}, a.rollBackRotation(ctx, j, err)
 	}
 	return a.completeRotation(j)
 }
@@ -588,7 +656,7 @@ func (a *App) runRotation(j *keyRotationJournal) (KeyRotationResult, error) {
 // stageRotation adds the new key to every target and has every direct
 // target prove it accepts it. A server is recorded as staged before it is
 // asked, so one whose answer was lost is still cleaned up.
-func (a *App) stageRotation(j *keyRotationJournal) error {
+func (a *App) stageRotation(ctx context.Context, j *keyRotationJournal) error {
 	direct, reverse, err := a.rotationServers(j)
 	if err != nil {
 		return err
@@ -598,7 +666,7 @@ func (a *App) stageRotation(j *keyRotationJournal) error {
 		if err := j.save(a.ConfigDir); err != nil {
 			return err
 		}
-		if err := a.updateAuthorizedKeys(server, a.serverPrivateKeyPath(server), []string{j.NewKey}, nil); err != nil {
+		if err := a.updateAuthorizedKeysContext(ctx, server, a.serverPrivateKeyPath(server), []string{j.NewKey}, nil); err != nil {
 			return fmt.Errorf("%s: add the new controller key: %w", server.Name, err)
 		}
 		if err := a.rotationCheckpoint("staged:" + server.Name); err != nil {
@@ -610,7 +678,7 @@ func (a *App) stageRotation(j *keyRotationJournal) error {
 		if err := j.save(a.ConfigDir); err != nil {
 			return err
 		}
-		if err := a.updateControllerHostKeys(server, []string{j.NewHostKey}, nil); err != nil {
+		if err := a.updateControllerHostKeys(ctx, server, []string{j.NewHostKey}, nil); err != nil {
 			return fmt.Errorf("%s: add the new controller host key: %w", server.Name, err)
 		}
 		if err := a.rotationCheckpoint("staged:" + server.Name); err != nil {
@@ -618,7 +686,7 @@ func (a *App) stageRotation(j *keyRotationJournal) error {
 		}
 	}
 	for _, server := range direct {
-		if err := a.verifyAuthorizedKey(server, j.newPrimaryPath(a.ConfigDir)); err != nil {
+		if err := a.verifyAuthorizedKey(ctx, server, j.newPrimaryPath(a.ConfigDir)); err != nil {
 			return fmt.Errorf("%s: log in with the new controller key: %w", server.Name, err)
 		}
 		j.Verified = appendName(j.Verified, server.Name)
@@ -650,26 +718,29 @@ func (a *App) promoteRotation(j *keyRotationJournal) error {
 
 // finishRotation reconnects reverse servers on the new host key, then takes
 // the previous key off every server.
-func (a *App) finishRotation(j *keyRotationJournal) error {
-	if err := a.adoptServersAddedDuringRotation(j); err != nil {
+func (a *App) finishRotation(ctx context.Context, j *keyRotationJournal) error {
+	if err := a.adoptServersAddedDuringRotation(ctx, j); err != nil {
 		return err
 	}
-	direct, reverse, err := a.rotationServers(j)
+	// Direct servers were verified while staging (late ones when adopted);
+	// only reverse ones have to come back on the new host key here.
+	_, reverse, err := a.rotationServers(j)
 	if err != nil {
 		return err
 	}
 	for _, server := range reverse {
-		if err := a.verifyReverseReconnect(server); err != nil {
+		if err := a.verifyReverseReconnect(ctx, server); err != nil {
 			return err
 		}
 		j.Verified = appendName(j.Verified, server.Name)
 	}
 	// Reverse reconnects can take a while; look again right before the
 	// previous key goes.
-	if err := a.adoptServersAddedDuringRotation(j); err != nil {
+	if err := a.adoptServersAddedDuringRotation(ctx, j); err != nil {
 		return err
 	}
-	if direct, reverse, err = a.rotationServers(j); err != nil {
+	direct, reverse, err := a.rotationServers(j)
+	if err != nil {
 		return err
 	}
 	for _, server := range reverse {
@@ -680,7 +751,7 @@ func (a *App) finishRotation(j *keyRotationJournal) error {
 		if err := a.rotationCheckpoint("cleanup:" + server.Name); err != nil {
 			return err
 		}
-		if err := a.updateControllerHostKeys(server, nil, []string{j.OldHostKey}); err != nil {
+		if err := a.updateControllerHostKeys(ctx, server, nil, []string{j.OldHostKey}); err != nil {
 			return fmt.Errorf("%s: remove the previous controller host key: %w", server.Name, err)
 		}
 	}
@@ -692,7 +763,7 @@ func (a *App) finishRotation(j *keyRotationJournal) error {
 		if err := a.rotationCheckpoint("cleanup:" + server.Name); err != nil {
 			return err
 		}
-		if err := a.updateAuthorizedKeys(server, j.newPrimaryPath(a.ConfigDir), nil, []string{j.OldKey}); err != nil {
+		if err := a.updateAuthorizedKeysContext(ctx, server, j.newPrimaryPath(a.ConfigDir), nil, []string{j.OldKey}); err != nil {
 			return fmt.Errorf("%s: remove the previous controller key: %w", server.Name, err)
 		}
 	}
@@ -700,14 +771,25 @@ func (a *App) finishRotation(j *keyRotationJournal) error {
 }
 
 // completeRotation ends a rotation that every server finished.
+//
+// An error means the journal is kept and the next run completes it.
 func (a *App) completeRotation(j *keyRotationJournal) (KeyRotationResult, error) {
 	rotationDir := j.dir(a.ConfigDir)
-	// The journal goes first: without it nothing looks for the copy of the
-	// new key, which keys/ now holds anyway.
-	if err := removeKeyRotationJournal(a.ConfigDir); err != nil {
-		return KeyRotationResult{}, err
+	// The rotation is complete from here on: every server has the new key and
+	// keys/ holds it. What still fails is reported with the result, never
+	// instead of it.
+	var warnings []string
+	// The servers left out are recorded before the journal, which also names
+	// them, goes.
+	if err := recordRetiredKeyServers(a.ConfigDir, j); err != nil {
+		return KeyRotationResult{}, fmt.Errorf("the key rotation is complete, but the servers left out of it could not be recorded, so it stays open; run 'fleet key rotate' again to finish it: %w", err)
 	}
-	_ = os.RemoveAll(j.newDir(a.ConfigDir))
+	if err := removeKeyRotationJournal(a.ConfigDir); err != nil {
+		// A kept journal is picked up again and needs the copy of the new key.
+		warnings = append(warnings, fmt.Sprintf("%v; the next 'fleet key rotate' only finishes this rotation again", err))
+	} else {
+		_ = os.RemoveAll(j.newDir(a.ConfigDir))
+	}
 
 	rotatedNames := append(append([]string(nil), j.Direct...), j.Reverse...)
 	verifiedNames := append([]string(nil), j.Verified...)
@@ -723,9 +805,12 @@ func (a *App) completeRotation(j *keyRotationJournal) (KeyRotationResult, error)
 	// this rotation has fully succeeded, keeping only the most recent
 	// keyRotationRetention snapshots (enough for rollback). Best-effort: a prune
 	// failure must not fail an otherwise-successful rotation.
-	pruned, pruneErr := pruneOldRotations(filepath.Join(a.ConfigDir, "keys", "rotations"), keyRotationRetention)
+	pruned, pruneErr := pruneOldRotations(filepath.Join(a.ConfigDir, "keys", "rotations"), keyRotationRetention, retiredKeySnapshots(a.ConfigDir)...)
 
 	auditDetails := fmt.Sprintf("rotation_dir=%s direct=%d reverse=%d skipped=%d pruned=%d", rotationDir, len(j.Direct), len(j.Reverse), len(j.Skipped), len(pruned))
+	if len(j.Unreachable) > 0 {
+		auditDetails += fmt.Sprintf(" unreachable=%d still_on_retired_key=%q", len(j.Unreachable), strings.Join(serverFailureNames(j.Unreachable), ","))
+	}
 	if pruneErr != nil {
 		auditDetails += fmt.Sprintf(" prune_error=%q", pruneErr.Error())
 	}
@@ -735,7 +820,7 @@ func (a *App) completeRotation(j *keyRotationJournal) (KeyRotationResult, error)
 		Operator: a.operator(),
 		Details:  auditDetails,
 	}); err != nil {
-		return KeyRotationResult{}, err
+		warnings = append(warnings, "the audit entry for this rotation could not be written: "+err.Error())
 	}
 
 	return KeyRotationResult{
@@ -747,6 +832,9 @@ func (a *App) completeRotation(j *keyRotationJournal) (KeyRotationResult, error)
 		SkippedServers:  skipped,
 		ArchivedFiles:   append([]string(nil), j.Archived...),
 		VerificationKey: filepath.Join(a.ConfigDir, "keys", j.PrimaryKey+".pub"),
+
+		UnreachableServers: slices.Clone(j.Unreachable),
+		Warnings:           warnings,
 	}, nil
 }
 
@@ -763,8 +851,13 @@ func (a *App) completeRotation(j *keyRotationJournal) (KeyRotationResult, error)
 //     them, under the key-material lock.
 //  3. The abandoned new key is taken off every server that may have it. The
 //     new key is deleted only when no server is left that may accept it.
-func (a *App) rollBackRotation(j *keyRotationJournal, cause error) *KeyRotationError {
+//
+// It runs to its end even when ctx, the rotation's, has ended: a rotation
+// stopped half way must still give every server a key that works.
+func (a *App) rollBackRotation(ctx context.Context, j *keyRotationJournal, cause error) *KeyRotationError {
+	ctx = context.WithoutCancel(ctx)
 	result := &KeyRotationError{Cause: cause, NewKeyDir: j.newDir(a.ConfigDir)}
+	defer func() { a.auditRotationFailure(j, result) }()
 	j.Phase = rotationPhaseRollingBack
 	if j.Cause == "" && cause != nil {
 		j.Cause = cause.Error()
@@ -795,9 +888,9 @@ func (a *App) rollBackRotation(j *keyRotationJournal, cause error) *KeyRotationE
 		}
 		var err error
 		if slices.Contains(j.Reverse, name) {
-			err = a.updateControllerHostKeys(server, []string{j.OldHostKey}, nil)
-		} else if err = a.updateAuthorizedKeys(server, newPrimary, []string{j.OldKey}, nil); err == nil {
-			err = a.verifyAuthorizedKey(server, oldPrimary)
+			err = a.updateControllerHostKeys(ctx, server, []string{j.OldHostKey}, nil)
+		} else if err = a.updateAuthorizedKeysContext(ctx, server, newPrimary, []string{j.OldKey}, nil); err == nil {
+			err = a.verifyAuthorizedKey(ctx, server, oldPrimary)
 		}
 		if err != nil {
 			keepNewKey = true
@@ -807,7 +900,7 @@ func (a *App) rollBackRotation(j *keyRotationJournal, cause error) *KeyRotationE
 		j.Cleaned = removeName(j.Cleaned, name)
 		save()
 	}
-	if !keepNewKey && !a.proveAddedServersAcceptOldKey(j, result) {
+	if !keepNewKey && !a.proveAddedServersAcceptOldKey(ctx, j, result) {
 		keepNewKey = true
 	}
 	if keepNewKey {
@@ -845,9 +938,9 @@ func (a *App) rollBackRotation(j *keyRotationJournal, cause error) *KeyRotationE
 		}
 		var err error
 		if slices.Contains(j.Reverse, name) {
-			err = a.updateControllerHostKeys(server, nil, []string{j.NewHostKey})
+			err = a.updateControllerHostKeys(ctx, server, nil, []string{j.NewHostKey})
 		} else {
-			err = a.updateAuthorizedKeys(server, oldPrimary, nil, []string{j.NewKey})
+			err = a.updateAuthorizedKeysContext(ctx, server, oldPrimary, nil, []string{j.NewKey})
 		}
 		if err != nil {
 			result.Failures = append(result.Failures, KeyRotationServerFailure{Server: name, Step: "remove the abandoned new controller key", Error: err.Error()})
@@ -868,6 +961,25 @@ func (a *App) rollBackRotation(j *keyRotationJournal, cause error) *KeyRotationE
 	result.Pending = false
 	_ = os.RemoveAll(j.newDir(a.ConfigDir))
 	return result
+}
+
+// auditRotationFailure records a rotation that did not finish and where it
+// left the controller key. Best effort: the error says the same.
+func (a *App) auditRotationFailure(j *keyRotationJournal, result *KeyRotationError) {
+	cause := ""
+	if result.Cause != nil {
+		cause = result.Cause.Error()
+	}
+	details := fmt.Sprintf("started_at=%s rolled_back=%t kept_new_key=%t pending=%t cause=%q", j.StartedAt.Format(time.RFC3339), result.RolledBack, result.KeptNewKey, result.Pending, cause)
+	if len(result.Failures) > 0 {
+		details += fmt.Sprintf(" failures=%q", describeServerFailures(result.Failures))
+	}
+	_ = a.AuditLog.Append(logs.AuditEntry{
+		Action:   "key.rotate.failed",
+		Target:   j.PrimaryKey,
+		Operator: a.operator(),
+		Details:  details,
+	})
 }
 
 // rotationServers returns the journal's targets as their current records.
@@ -897,6 +1009,9 @@ func (a *App) rotationRecordsByName() (map[string]ServerRecord, error) {
 	}
 	records := make(map[string]ServerRecord, len(servers))
 	for _, server := range servers {
+		// The calls below need the mode the server really uses, not
+		// "per-server" or nothing.
+		server.Mode = a.resolvedServerMode(server)
 		records[server.Name] = server
 	}
 	return records, nil
@@ -911,7 +1026,7 @@ func (a *App) serversAddedDuringRotation(j *keyRotationJournal) ([]ServerRecord,
 	}
 	var added []ServerRecord
 	for _, server := range servers {
-		if !slices.Contains(j.Direct, server.Name) && !slices.Contains(j.Reverse, server.Name) && !slices.Contains(j.Skipped, server.Name) {
+		if !slices.Contains(j.Direct, server.Name) && !slices.Contains(j.Reverse, server.Name) && !slices.Contains(j.Skipped, server.Name) && !slices.Contains(serverFailureNames(j.Unreachable), server.Name) {
 			added = append(added, server)
 		}
 	}
@@ -924,7 +1039,7 @@ func (a *App) serversAddedDuringRotation(j *keyRotationJournal) ([]ServerRecord,
 // if it does not yet) and is then handled like every other target. Taking the
 // previous key off the fleet without it, or rolling back past it, could cut
 // it off.
-func (a *App) adoptServersAddedDuringRotation(j *keyRotationJournal) error {
+func (a *App) adoptServersAddedDuringRotation(ctx context.Context, j *keyRotationJournal) error {
 	added, err := a.serversAddedDuringRotation(j)
 	if err != nil || len(added) == 0 {
 		return err
@@ -949,20 +1064,20 @@ func (a *App) adoptServersAddedDuringRotation(j *keyRotationJournal) error {
 		}
 		// Installed after promotion, it may not accept the previous key at
 		// all; a rollback must then give it back before restoring it.
-		if a.verifyAuthorizedKey(server, oldPrimary) != nil {
+		if a.verifyAuthorizedKey(ctx, server, oldPrimary) != nil {
 			j.Cleaned = appendName(j.Cleaned, server.Name)
 			if err := j.save(a.ConfigDir); err != nil {
 				return err
 			}
 		}
-		if a.verifyAuthorizedKey(server, newPrimary) == nil {
+		if a.verifyAuthorizedKey(ctx, server, newPrimary) == nil {
 			j.Verified = appendName(j.Verified, server.Name)
 			continue
 		}
-		if err := a.updateAuthorizedKeys(server, oldPrimary, []string{j.NewKey}, nil); err != nil {
+		if err := a.updateAuthorizedKeysContext(ctx, server, oldPrimary, []string{j.NewKey}, nil); err != nil {
 			return fmt.Errorf("%s (added during the rotation): add the new controller key: %w", server.Name, err)
 		}
-		if err := a.verifyAuthorizedKey(server, newPrimary); err != nil {
+		if err := a.verifyAuthorizedKey(ctx, server, newPrimary); err != nil {
 			return fmt.Errorf("%s (added during the rotation): log in with the new controller key: %w", server.Name, err)
 		}
 		j.Verified = appendName(j.Verified, server.Name)
@@ -976,7 +1091,7 @@ func (a *App) adoptServersAddedDuringRotation(j *keyRotationJournal) error {
 		if err := j.save(a.ConfigDir); err != nil {
 			return err
 		}
-		if err := a.updateControllerHostKeys(server, []string{j.NewHostKey}, nil); err != nil {
+		if err := a.updateControllerHostKeys(ctx, server, []string{j.NewHostKey}, nil); err != nil {
 			return fmt.Errorf("%s (added during the rotation): add the new controller host key: %w", server.Name, err)
 		}
 	}
@@ -988,7 +1103,7 @@ func (a *App) adoptServersAddedDuringRotation(j *keyRotationJournal) error {
 // may accept nothing else. Each must accept the previous key (it is given it
 // if not); false means some may not, and the controller must keep the new
 // key.
-func (a *App) proveAddedServersAcceptOldKey(j *keyRotationJournal, result *KeyRotationError) bool {
+func (a *App) proveAddedServersAcceptOldKey(ctx context.Context, j *keyRotationJournal, result *KeyRotationError) bool {
 	if onDisk, err := readPublicKeyLine(filepath.Join(a.ConfigDir, "keys", j.PrimaryKey+".pub")); err != nil || onDisk != j.NewKey {
 		// Not promoted: whatever was installed meanwhile got the previous key.
 		return true
@@ -1005,10 +1120,10 @@ func (a *App) proveAddedServersAcceptOldKey(j *keyRotationJournal, result *KeyRo
 	}
 	oldPrimary := filepath.Join(j.dir(a.ConfigDir), j.PrimaryKey)
 	for _, server := range direct {
-		err := a.verifyAuthorizedKey(server, oldPrimary)
+		err := a.verifyAuthorizedKey(ctx, server, oldPrimary)
 		if err != nil {
-			if err = a.updateAuthorizedKeys(server, j.newPrimaryPath(a.ConfigDir), []string{j.OldKey}, nil); err == nil {
-				err = a.verifyAuthorizedKey(server, oldPrimary)
+			if err = a.updateAuthorizedKeysContext(ctx, server, j.newPrimaryPath(a.ConfigDir), []string{j.OldKey}, nil); err == nil {
+				err = a.verifyAuthorizedKey(ctx, server, oldPrimary)
 			}
 		}
 		if err != nil {
@@ -1022,7 +1137,7 @@ func (a *App) proveAddedServersAcceptOldKey(j *keyRotationJournal, result *KeyRo
 		j.Staged = appendName(j.Staged, server.Name)
 	}
 	for _, server := range reverse {
-		if err := a.updateControllerHostKeys(server, []string{j.OldHostKey}, nil); err != nil {
+		if err := a.updateControllerHostKeys(ctx, server, []string{j.OldHostKey}, nil); err != nil {
 			ok = false
 			result.Failures = append(result.Failures, KeyRotationServerFailure{Server: server.Name, Step: "give the previous controller host key to a server added during the rotation", Error: err.Error()})
 			continue
@@ -1135,7 +1250,11 @@ func resealSecretsLocked(configDir string, target []byte, sources [][]byte) erro
 		if !opened {
 			return fmt.Errorf("re-seal secret %q: it opens under neither the previous nor the new controller key; nothing was changed", name)
 		}
-		enc, err := encryptValue(target, plain)
+		// A value stays bound to the secret it was sealed for. One moved to
+		// another name in the file keeps its own, so reading it is still
+		// refused, and it does not stop the rotation. A value from before
+		// values were bound gets its record's name.
+		enc, err := sealSecretValue(target, sealedForName(name, rec.Value), plain)
 		if err != nil {
 			return fmt.Errorf("re-seal secret %q: %w", name, err)
 		}
@@ -1148,6 +1267,17 @@ func resealSecretsLocked(configDir string, target []byte, sources [][]byte) erro
 	return s.write(doc)
 }
 
+// sealedForName is the name a sealed value is bound to, or record, the name it
+// is stored under, for a value that is not bound to one.
+func sealedForName(record, value string) string {
+	if rest, ok := strings.CutPrefix(value, secretBoundPrefix); ok {
+		if i := strings.LastIndexByte(rest, ':'); i >= 0 {
+			return rest[:i]
+		}
+	}
+	return record
+}
+
 // keyRotationCheckpoints lets a test stop a rotation at a named step, keyed
 // by config dir: an error fails the step (and rolls back), a panic stands in
 // for the process dying there. Production code never stores anything here.
@@ -1158,6 +1288,320 @@ func (a *App) rotationCheckpoint(step string) error {
 		return hook.(func(string) error)(step)
 	}
 	return nil
+}
+
+// Servers left out of a rotation.
+
+// retiredKeyServer is a server a rotation left out because it could not be
+// reached. A direct server still accepts only the key that rotation retired,
+// which is archived in keys/rotations/<Snapshot>; a reverse server still pins
+// the retired host key.
+type retiredKeyServer struct {
+	Server     string    `json:"server"`
+	Reason     string    `json:"reason"`
+	SkippedAt  time.Time `json:"skipped_at"`
+	Snapshot   string    `json:"snapshot"`
+	PrimaryKey string    `json:"primary_key"`
+	OldKey     string    `json:"old_key"`
+	OldHostKey string    `json:"old_host_key"`
+}
+
+// retiredKeyServersPath is data/key-rotation-skipped.json. Like the journal it
+// holds public keys only.
+func retiredKeyServersPath(configDir string) string {
+	return filepath.Join(configDir, "data", "key-rotation-skipped.json")
+}
+
+// loadRetiredKeyServers returns the servers still on a retired key. A file it
+// cannot trust is an error: it is the only record of who trusts which key.
+func loadRetiredKeyServers(configDir string) ([]retiredKeyServer, error) {
+	path := retiredKeyServersPath(configDir)
+	data, err := os.ReadFile(path) // #nosec G304 -- fixed file inside the controller's own config dir
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the list of servers left out of a key rotation: %w", err)
+	}
+	var servers []retiredKeyServer
+	if err := json.Unmarshal(data, &servers); err != nil {
+		return nil, fmt.Errorf("the list of servers left out of a key rotation, %s, is unreadable: %w", path, err)
+	}
+	for _, s := range servers {
+		if validateSafeName(s.Server) != nil || validateSafeName(s.Snapshot) != nil || !slices.Contains(fleetcrypto.KeyFileNames(), s.PrimaryKey) || s.OldKey == "" {
+			return nil, fmt.Errorf("the list of servers left out of a key rotation, %s, has an invalid entry for %q", path, s.Server)
+		}
+	}
+	return servers, nil
+}
+
+func saveRetiredKeyServers(configDir string, servers []retiredKeyServer) error {
+	path := retiredKeyServersPath(configDir)
+	if len(servers) == 0 {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove the list of servers left out of a key rotation: %w", err)
+		}
+		return nil
+	}
+	data, err := json.MarshalIndent(servers, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode the list of servers left out of a key rotation: %w", err)
+	}
+	if err := writeRotationState(path, data); err != nil {
+		return fmt.Errorf("write the list of servers left out of a key rotation: %w", err)
+	}
+	return nil
+}
+
+// recordRetiredKeyServers adds the servers j left out. One left out of an
+// earlier rotation too then has an entry for each: which of those keys it
+// still accepts is known only once it can be reached.
+func recordRetiredKeyServers(configDir string, j *keyRotationJournal) error {
+	if len(j.Unreachable) == 0 {
+		return nil
+	}
+	servers, err := loadRetiredKeyServers(configDir)
+	if err != nil {
+		return err
+	}
+	for _, left := range j.Unreachable {
+		if slices.ContainsFunc(servers, func(s retiredKeyServer) bool { return s.Server == left.Server && s.Snapshot == j.Snapshot }) {
+			continue
+		}
+		servers = append(servers, retiredKeyServer{
+			Server: left.Server, Reason: left.Error, SkippedAt: j.StartedAt,
+			Snapshot: j.Snapshot, PrimaryKey: j.PrimaryKey, OldKey: j.OldKey, OldHostKey: j.OldHostKey,
+		})
+	}
+	return saveRetiredKeyServers(configDir, servers)
+}
+
+// retiredKeySnapshots names the archives that hold a key some server still
+// accepts; pruning must keep them.
+func retiredKeySnapshots(configDir string) []string {
+	servers, _ := loadRetiredKeyServers(configDir)
+	names := make([]string, 0, len(servers))
+	for _, s := range servers {
+		names = append(names, s.Snapshot)
+	}
+	return names
+}
+
+// KeyCatchUpResult is what CatchUpKeyRotation did.
+type KeyCatchUpResult struct {
+	CaughtUp []string `json:"caught_up,omitempty"`
+	// Pending servers still trust the retired key, and why.
+	Pending []KeyRotationServerFailure `json:"pending,omitempty"`
+}
+
+// CatchUpKeyRotation moves the servers a rotation left out
+// (KeyRotationOptions.SkipUnreachable) from the key it retired to the current
+// one, without rotating again. It does nothing when there are none, and fails
+// with ErrKeyRotationBusy while a rotation or migration runs.
+func (a *App) CatchUpKeyRotation(ctx context.Context) (KeyCatchUpResult, error) {
+	if retired, err := loadRetiredKeyServers(a.ConfigDir); err != nil || len(retired) == 0 {
+		return KeyCatchUpResult{}, err
+	}
+	release, err := acquireKeyRotationLock(a.ConfigDir)
+	if err != nil {
+		return KeyCatchUpResult{}, err
+	}
+	defer release()
+	if err := a.reloadCryptoConfig(); err != nil {
+		return KeyCatchUpResult{}, err
+	}
+	if KeyRotationInterrupted(a.ConfigDir) {
+		return KeyCatchUpResult{}, fmt.Errorf("%w; run `fleet key rotate` first to finish that rotation or roll it back", ErrKeyRotationInterrupted)
+	}
+	servers, err := a.ListServersStrict()
+	if err != nil {
+		return KeyCatchUpResult{}, err
+	}
+	caughtUp, pending, err := a.catchUpRetiredKeyServers(ctx, servers)
+	return KeyCatchUpResult{CaughtUp: caughtUp, Pending: pending}, err
+}
+
+// catchUpRetiredKeyServers moves every recorded server it can reach to the
+// current key and forgets it. The caller holds the key-migration lock and no
+// rotation is unfinished.
+func (a *App) catchUpRetiredKeyServers(ctx context.Context, servers []ServerRecord) (caughtUp []string, pending []KeyRotationServerFailure, err error) {
+	retired, err := loadRetiredKeyServers(a.ConfigDir)
+	if err != nil || len(retired) == 0 {
+		return nil, nil, err
+	}
+	direct, reverse, _, _ := rotationTargets(a.ConfigDir, a.Config.Crypto, a.Config.DefaultMode, servers)
+	find := func(list []ServerRecord, name string) (ServerRecord, bool) {
+		i := slices.IndexFunc(list, func(s ServerRecord) bool { return s.Name == name })
+		if i < 0 {
+			return ServerRecord{}, false
+		}
+		return list[i], true
+	}
+	var left []retiredKeyServer
+	var names []string
+	for _, entry := range retired {
+		names = appendName(names, entry.Server)
+	}
+	for _, name := range names {
+		entries := slices.DeleteFunc(slices.Clone(retired), func(e retiredKeyServer) bool { return e.Server != name })
+		var step string
+		var stepErr error
+		if server, ok := find(direct, name); ok {
+			step, stepErr = "move it from the retired controller key to the current one", a.catchUpDirectServer(ctx, server, entries)
+		} else if _, ok := find(reverse, name); ok {
+			// A connected agent has accepted the current host key.
+			step = "it still pins the retired controller host key; re-enrol its agent"
+			var reason string
+			if reason, stepErr = a.probeReverseServer(ctx, name); stepErr == nil && reason != "" {
+				stepErr = errors.New(reason)
+			}
+		} else {
+			// Removed from the fleet, or given a key of its own.
+			continue
+		}
+		if stepErr != nil {
+			left = append(left, entries...)
+			pending = append(pending, KeyRotationServerFailure{Server: name, Step: step, Error: stepErr.Error()})
+			continue
+		}
+		caughtUp = append(caughtUp, name)
+		_ = a.AuditLog.Append(logs.AuditEntry{
+			Action:   "key.rotate.catch_up",
+			Target:   name,
+			Operator: a.operator(),
+			Details:  fmt.Sprintf("retired_key_snapshot=%s skipped_at=%s", entries[0].Snapshot, entries[0].SkippedAt.Format(time.RFC3339)),
+		})
+	}
+	if len(left) != len(retired) {
+		if err := saveRetiredKeyServers(a.ConfigDir, left); err != nil {
+			return caughtUp, pending, err
+		}
+	}
+	return caughtUp, pending, nil
+}
+
+// catchUpDirectServer gives a direct server the current key, logging in with
+// whichever archived key of entries it still accepts, and then takes those
+// retired keys off it.
+func (a *App) catchUpDirectServer(ctx context.Context, server ServerRecord, entries []retiredKeyServer) error {
+	keysDir := filepath.Join(a.ConfigDir, "keys")
+	current := filepath.Join(keysDir, a.Config.Crypto.PrimaryKey)
+	if err := a.acceptsControllerKey(ctx, server, current); err != nil {
+		currentPublic, readErr := readPublicKeyLine(current + ".pub")
+		if readErr != nil {
+			return readErr
+		}
+		for _, entry := range entries {
+			archived := filepath.Join(keysDir, "rotations", entry.Snapshot, entry.PrimaryKey)
+			if err = a.updateAuthorizedKeysContext(ctx, server, archived, []string{currentPublic}, nil); err == nil {
+				break
+			}
+		}
+		if err != nil {
+			return err
+		}
+		if err := a.acceptsControllerKey(ctx, server, current); err != nil {
+			return fmt.Errorf("log in with the current controller key: %w", err)
+		}
+	}
+	retired := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		retired = append(retired, entry.OldKey)
+	}
+	if err := a.updateAuthorizedKeysContext(ctx, server, current, nil, retired); err != nil {
+		return fmt.Errorf("remove the retired controller key: %w", err)
+	}
+	return nil
+}
+
+// probeReverseServer reports why a reverse-mode server cannot be reached, or
+// "" when its agent is connected. An error means the daemon that holds the
+// connections did not answer, which says nothing about the server.
+func (a *App) probeReverseServer(ctx context.Context, name string) (string, error) {
+	const notConnected = "its agent is not connected"
+	if a.ReverseStatusLookup != nil {
+		status, err := a.ReverseStatusLookup(name)
+		switch {
+		case err != nil:
+			return err.Error(), nil
+		case !status.Connected:
+			return notConnected, nil
+		}
+		return "", nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, keyMigrationCallTimeout)
+	defer cancel()
+	resp, _, err := a.controlExchange(ctx, controlRequestSpec{kind: controlTypeStatus, server: name})
+	switch {
+	case err != nil:
+		return "", err
+	case resp.Error != nil:
+		return resp.Error.Code + ": " + resp.Error.Message, nil
+	case resp.Status == nil || !resp.Status.Connected:
+		return notConnected, nil
+	}
+	return "", nil
+}
+
+// dropUnreachableTargets leaves out of the rotation every server it cannot
+// reach with the key in use now, besides those in known, and returns why for
+// each. Nothing has been sent to a server left out, so it trusts exactly the
+// key it trusted before. It refuses when no server at all can be reached:
+// then the controller's own network (or its daemon) is the likely cause.
+func (a *App) dropUnreachableTargets(ctx context.Context, direct, reverse []ServerRecord, known []KeyRotationServerFailure) (keptDirect, keptReverse []ServerRecord, unreachable []KeyRotationServerFailure, err error) {
+	unreachable = slices.Clone(known)
+	skip := serverFailureNames(known)
+	reasons := make([]string, len(direct))
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 8)
+	for i, server := range direct {
+		if slices.Contains(skip, server.Name) {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			if err := a.acceptsControllerKey(ctx, server, a.serverPrivateKeyPath(server)); err != nil {
+				reasons[i] = err.Error()
+			}
+		}()
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, nil, nil, err
+	}
+	leaveOut := func(server ServerRecord, reason string) {
+		unreachable = append(unreachable, KeyRotationServerFailure{Server: server.Name, Step: "reach the server before the rotation", Error: reason})
+	}
+	for i, server := range direct {
+		switch {
+		case slices.Contains(skip, server.Name):
+		case reasons[i] != "":
+			leaveOut(server, reasons[i])
+		default:
+			keptDirect = append(keptDirect, server)
+		}
+	}
+	for _, server := range reverse {
+		if slices.Contains(skip, server.Name) {
+			continue
+		}
+		reason, err := a.probeReverseServer(ctx, server.Name)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("check which reverse-mode servers are connected (nothing was changed): %w", err)
+		}
+		if reason != "" {
+			leaveOut(server, reason)
+			continue
+		}
+		keptReverse = append(keptReverse, server)
+	}
+	if len(unreachable) > 0 && len(keptDirect) == 0 && len(keptReverse) == 0 {
+		return nil, nil, nil, fmt.Errorf("no server could be reached, so the controller key was not rotated and nothing was changed: %s", describeServerFailures(unreachable))
+	}
+	return keptDirect, keptReverse, unreachable, nil
 }
 
 // The rotation journal.
@@ -1196,6 +1640,8 @@ type keyRotationJournal struct {
 	Staged   []string `json:"staged,omitempty"`
 	Cleaned  []string `json:"cleaned,omitempty"`
 	Verified []string `json:"verified,omitempty"`
+	// Unreachable servers were left out (KeyRotationOptions.SkipUnreachable).
+	Unreachable []KeyRotationServerFailure `json:"unreachable,omitempty"`
 	// Cause is why a rollback started.
 	Cause string `json:"cause,omitempty"`
 }
@@ -1221,31 +1667,35 @@ func (j *keyRotationJournal) save(configDir string) error {
 	if err != nil {
 		return fmt.Errorf("encode key rotation journal: %w", err)
 	}
-	path := keyRotationJournalPath(configDir)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if err := writeRotationState(keyRotationJournalPath(configDir), data); err != nil {
 		return fmt.Errorf("write key rotation journal: %w", err)
+	}
+	return nil
+}
+
+// writeRotationState replaces path with data, durably and all at once.
+func writeRotationState(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".key-rotation-*.json")
 	if err != nil {
-		return fmt.Errorf("write key rotation journal: %w", err)
+		return err
 	}
 	tmpPath := tmp.Name()
 	defer os.Remove(tmpPath) // no-op after a successful rename
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("write key rotation journal: %w", err)
+		return err
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("write key rotation journal: %w", err)
+		return err
 	}
 	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("write key rotation journal: %w", err)
+		return err
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return fmt.Errorf("write key rotation journal: %w", err)
-	}
-	return nil
+	return os.Rename(tmpPath, path)
 }
 
 // loadKeyRotationJournal returns the journal, or nil when no rotation is
@@ -1352,6 +1802,9 @@ func rotationTargets(configDir string, cc CryptoConfig, defaultMode transport.Mo
 				mode = transport.ModeDirect
 			}
 		}
+		// The caller dials the record it gets back, so it carries the mode the
+		// server really uses.
+		server.Mode = mode
 		switch mode {
 		case transport.ModeDirect:
 			if server.KeyPath == "" {
@@ -1433,7 +1886,9 @@ const keyRotationRetention = 5
 // a plausible snapshot are left untouched. It is best-effort: the first removal
 // error is returned, but earlier successful removals still count. A missing
 // rotationsRoot is not an error (nothing to prune).
-func pruneOldRotations(rotationsRoot string, keep int) ([]string, error) {
+//
+// A snapshot named in protect is never removed.
+func pruneOldRotations(rotationsRoot string, keep int, protect ...string) ([]string, error) {
 	if keep < 1 {
 		keep = 1
 	}
@@ -1459,6 +1914,9 @@ func pruneOldRotations(rotationsRoot string, keep int) ([]string, error) {
 	var removed []string
 	var firstErr error
 	for _, name := range toRemove {
+		if slices.Contains(protect, name) {
+			continue
+		}
 		dir := filepath.Join(rotationsRoot, name)
 		if err := os.RemoveAll(dir); err != nil {
 			if firstErr == nil {
@@ -1527,43 +1985,24 @@ func readPublicKeyLine(path string) (string, error) {
 	return strings.TrimSpace(string(data)), nil
 }
 
-func (a *App) updateAuthorizedKeys(server ServerRecord, privateKeyPath string, addKeys, removeKeys []string) error {
-	response, err := a.callDirectRPCWithKey(server, privateKeyPath, proto.Envelope{
-		Action: "auth.update_keys",
-		Payload: proto.AuthorizedKeysPayload{
-			AddKeys:    addKeys,
-			RemoveKeys: removeKeys,
-		},
-	})
-	if err != nil {
-		return err
-	}
-	if response.Error != nil {
-		return fmt.Errorf("%s: %s", response.Error.Code, response.Error.Message)
-	}
-	_, err = proto.DecodePayload[proto.AuthorizedKeysResult](response.Payload)
-	return err
-}
-
-func (a *App) verifyAuthorizedKey(server ServerRecord, privateKeyPath string) error {
-	session, _, err := a.openDirectSessionWithKey(server, privateKeyPath, false)
+// verifyAuthorizedKey proves that the server lets the controller in with
+// exactly this key, within keyMigrationCallTimeout.
+func (a *App) verifyAuthorizedKey(ctx context.Context, server ServerRecord, privateKeyPath string) error {
+	ctx, cancel := context.WithTimeout(ctx, keyMigrationCallTimeout)
+	defer cancel()
+	session, _, err := a.openDirectSessionWithKeyContext(ctx, server, privateKeyPath, false)
 	if err != nil {
 		return err
 	}
 	return session.Close()
 }
 
-func (a *App) callDirectRPCWithKey(server ServerRecord, privateKeyPath string, env proto.Envelope) (proto.Envelope, error) {
-	session, _, err := a.openDirectSessionWithKey(server, privateKeyPath, false)
-	if err != nil {
-		return proto.Envelope{}, err
-	}
-	defer session.Close()
-	return session.Call(context.Background(), env)
-}
-
-func (a *App) updateControllerHostKeys(server ServerRecord, addKeys, removeKeys []string) error {
-	response, err := a.callRPC(server, proto.Envelope{
+// updateControllerHostKeys changes which controller host keys a reverse-mode
+// agent pins, within keyMigrationCallTimeout.
+func (a *App) updateControllerHostKeys(ctx context.Context, server ServerRecord, addKeys, removeKeys []string) error {
+	ctx, cancel := context.WithTimeout(ctx, keyMigrationCallTimeout)
+	defer cancel()
+	response, err := a.callRPCContext(ctx, server, proto.Envelope{
 		Action: "auth.update_controller_host_keys",
 		Payload: proto.ControllerKnownHostsPayload{
 			AddKeys:    addKeys,
@@ -1580,7 +2019,7 @@ func (a *App) updateControllerHostKeys(server ServerRecord, addKeys, removeKeys 
 	return err
 }
 
-func (a *App) verifyReverseReconnect(server ServerRecord) error {
+func (a *App) verifyReverseReconnect(ctx context.Context, server ServerRecord) error {
 	status, err := a.reverseStatus(server.Name)
 	if err != nil {
 		return err
@@ -1595,7 +2034,11 @@ func (a *App) verifyReverseReconnect(server ServerRecord) error {
 		if err == nil && current.Connected && current.ConnectedAt.After(status.ConnectedAt) {
 			return nil
 		}
-		time.Sleep(250 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%s: wait for the agent to reconnect on the new controller host key: %w", server.Name, ctx.Err())
+		case <-time.After(250 * time.Millisecond):
+		}
 	}
 
 	return fmt.Errorf("reverse session for %q did not reconnect after controller host key rotation", server.Name)
