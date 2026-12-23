@@ -16,9 +16,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	fleetcrypto "github.com/cenvero/fleet/internal/crypto"
+	"github.com/cenvero/fleet/internal/safetext"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/pkg/proto"
 	"golang.org/x/crypto/ssh"
@@ -49,9 +51,8 @@ var handshakeSlots = make(chan struct{}, maxConcurrentHandshakes)
 // progress at once. Without it a single unauthenticated host holding
 // maxConcurrentHandshakes silent connections (re-opening each as its deadline
 // frees it) kept every slot, and every other new connection — the
-// controller's included — was closed on arrival. It sits above
-// maxConnectionsPerIdentity, so a controller opening its usual burst of
-// connections is never held back by it.
+// controller's included — was closed on arrival. A handshake takes well under a
+// second, so a controller does not get near it with its usual connections.
 const maxHandshakesPerSource = 16
 
 // handshakeSources counts in-progress handshakes per source address.
@@ -72,8 +73,103 @@ func handshakeSourceKey(addr net.Addr) string {
 const (
 	firstChannelTimeout        = 15 * time.Second
 	maxActiveDirectConnections = 256
-	maxConnectionsPerIdentity  = 8
+	// maxConnectionsPerIdentity caps the live connections of one key. A
+	// controller has one key for every operator, shell, tunnel and pooled
+	// connection it makes, so this has to leave room for all of them, and for
+	// connections whose peer vanished and has not been noticed yet.
+	maxConnectionsPerIdentity = 64
 )
+
+// agentKeepaliveInterval and agentKeepaliveMaxMissed are how the agent notices
+// that the controller of a direct connection is gone. They are patient: an
+// answer can queue behind a download on a slow link.
+const (
+	agentKeepaliveInterval  = 30 * time.Second
+	agentKeepaliveMaxMissed = 4
+)
+
+// overLimitGrace is how long a connection refused by a limit stays open for
+// the controller to read the reason.
+const overLimitGrace = 5 * time.Second
+
+// maxRefusalEventsPerMinute bounds the log lines that peers without an
+// authorised key can cause.
+const maxRefusalEventsPerMinute = 30
+
+// agentEvents is where the agent records who connected, who was refused, and
+// what changed whom it trusts, so the managed host has a trace of its own and
+// not only the controller. It goes to stderr (the journal under systemd).
+var agentEvents = &eventLog{out: os.Stderr, now: time.Now}
+
+type eventLog struct {
+	mu      sync.Mutex
+	out     io.Writer
+	now     func() time.Time
+	window  time.Time // when the current minute of refusals began
+	refused int       // refusals in it, logged or not
+}
+
+func (l *eventLog) writeLocked(format string, args ...any) {
+	// Parts of the text (user names, errors) come from the peer.
+	line := safetext.Terminal(safetext.Bound(fmt.Sprintf(format, args...), 2048), false)
+	_, _ = fmt.Fprintln(l.out, "fleet-agent: "+line)
+}
+
+// event records something an authorised peer did.
+func (l *eventLog) event(format string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.writeLocked(format, args...)
+}
+
+// refusal records something anyone who can reach the port can cause, at most
+// maxRefusalEventsPerMinute times a minute; the rest are only counted.
+func (l *eventLog) refusal(format string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	if now.Sub(l.window) >= time.Minute {
+		if dropped := l.refused - maxRefusalEventsPerMinute; dropped > 0 {
+			l.writeLocked("%d more refused connections were not logged", dropped)
+		}
+		l.window, l.refused = now, 0
+	}
+	l.refused++
+	if l.refused <= maxRefusalEventsPerMinute {
+		l.writeLocked(format, args...)
+	}
+}
+
+// rpcActivity counts the RPC channels being served, so that a stopping agent
+// can let them wind down.
+type rpcActivity struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (a *rpcActivity) add(n int) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.n += n
+	a.mu.Unlock()
+}
+
+// wait returns once no RPC channel is served any more, or after timeout.
+func (a *rpcActivity) wait(timeout time.Duration) (idle bool) {
+	for deadline := time.Now().Add(timeout); ; time.Sleep(10 * time.Millisecond) {
+		a.mu.Lock()
+		n := a.n
+		a.mu.Unlock()
+		if n == 0 {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+	}
+}
 
 type identityConnectionLimiter struct {
 	mu       sync.Mutex
@@ -148,53 +244,114 @@ type Server struct {
 
 	// shellExec runs a shell.exec request; nil means runShellExec. Tests set it.
 	shellExec func(context.Context, proto.ExecPayload) (proto.ExecResult, error)
+	// activity, when set, counts the RPC channels being served.
+	activity *rpcActivity
+	// peer describes the authenticated controller of this connection in the
+	// agent's log. Empty for a reverse connection, which has one controller.
+	peer string
 }
 
-func (s Server) Serve(ctx context.Context, listener net.Listener) error {
+// serverConfig is the SSH configuration of the direct-mode listener.
+func (s Server) serverConfig() (*ssh.ServerConfig, error) {
 	signer, err := fleetcrypto.EnsureEd25519Signer(s.HostKeyPath)
 	if err != nil {
-		return err
+		return nil, err
 	}
-
+	if err := fleetcrypto.CheckHostKeyType(s.HostKeyPath, signer); err != nil {
+		return nil, err
+	}
 	if s.AuthorizedKeysPath == "" {
-		return fmt.Errorf("--authorized-keys path is required for direct mode")
+		return nil, fmt.Errorf("--authorized-keys path is required for direct mode")
 	}
-
 	config := &ssh.ServerConfig{
 		Config: ssh.Config{
-			Ciphers:      transport.SupportedCiphers(),
+			Ciphers:      transport.ServerCiphers(),
 			KeyExchanges: transport.SupportedKEX(),
 			MACs:         transport.SupportedMACs(),
 		},
+		PublicKeyAuthAlgorithms: transport.SupportedUserAuthAlgos(),
 		// Identifies this port as a Cenvero Fleet agent to anyone who scans it.
 		// Standard SSH clients cannot open sessions anyway — they don't know the
 		// fleet-rpc / fleet-shell channel types.
 		ServerVersion: "SSH-2.0-cenvero-fleet-agent",
 		PublicKeyCallback: func(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-			return authorizePublicKey(s.AuthorizedKeysPath, conn, key, time.Now())
+			if err, _ := authorizedKeysTrust(s.AuthorizedKeysPath); err != nil {
+				return nil, err
+			}
+			permissions, err := authorizePublicKey(s.AuthorizedKeysPath, conn, key, time.Now())
+			if err != nil {
+				return nil, fmt.Errorf("key %s: %w", ssh.FingerprintSHA256(key), err)
+			}
+			return permissions, nil
+		},
+		AuthLogCallback: func(conn ssh.ConnMetadata, method string, err error) {
+			// Every client starts by asking for the methods with "none".
+			// Accepted keys are logged once the handshake is complete.
+			if err != nil && method != "none" {
+				agentEvents.refusal("refused %s authentication from %s: %v", method, conn.RemoteAddr(), err)
+			}
 		},
 	}
 	config.AddHostKey(signer)
+	return config, nil
+}
+
+// temporaryAcceptError reports whether accepting may work again shortly: the
+// process or the system is out of descriptors or memory for the moment, or the
+// peer went away before it was accepted.
+func temporaryAcceptError(err error) bool {
+	for _, errno := range []syscall.Errno{syscall.EMFILE, syscall.ENFILE, syscall.ENOBUFS, syscall.ENOMEM, syscall.ECONNABORTED, syscall.ECONNRESET, syscall.EINTR} {
+		if errors.Is(err, errno) {
+			return true
+		}
+	}
+	return false
+}
+
+// Serve accepts and serves direct-mode connections until ctx ends. It then
+// closes the listener and every connection, which cancels the requests running
+// on them, and returns nil without waiting for those to finish.
+func (s Server) Serve(ctx context.Context, listener net.Listener) error {
+	config, err := s.serverConfig()
+	if err != nil {
+		return err
+	}
 
 	go func() {
 		<-ctx.Done()
 		_ = listener.Close()
 	}()
 
+	const minAcceptDelay, maxAcceptDelay = 5 * time.Millisecond, time.Second
+	acceptDelay := minAcceptDelay
 	for {
 		rawConn, err := listener.Accept()
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
-			return fmt.Errorf("accept transport connection: %w", err)
+			if !temporaryAcceptError(err) {
+				return fmt.Errorf("accept transport connection: %w", err)
+			}
+			// Exiting would end every live shell, command and transfer over
+			// what is usually a passing shortage of descriptors.
+			agentEvents.refusal("cannot accept a connection, retrying in %s: %v", acceptDelay, err)
+			select {
+			case <-time.After(acceptDelay):
+			case <-ctx.Done():
+				return nil
+			}
+			acceptDelay = min(2*acceptDelay, maxAcceptDelay)
+			continue
 		}
+		acceptDelay = minAcceptDelay
 		// Bound concurrent in-handshake connections, per source and in total:
 		// take both tokens or drop this connection and keep accepting. Taken
 		// before the handshake so a flood of half-open peers can't pin unbounded
 		// goroutines/fds, and per source so one peer can't take every slot.
 		source := handshakeSourceKey(rawConn.RemoteAddr())
 		if !handshakeSources.acquire(source) {
+			agentEvents.refusal("dropped a connection from %s: too many handshakes in progress from this address", rawConn.RemoteAddr())
 			_ = rawConn.Close()
 			continue
 		}
@@ -202,6 +359,7 @@ func (s Server) Serve(ctx context.Context, listener net.Listener) error {
 		case handshakeSlots <- struct{}{}:
 		default:
 			handshakeSources.release(source)
+			agentEvents.refusal("dropped a connection from %s: too many handshakes in progress", rawConn.RemoteAddr())
 			_ = rawConn.Close()
 			continue
 		}
@@ -215,31 +373,17 @@ func (s Server) Serve(ctx context.Context, listener net.Listener) error {
 			}
 			defer releaseHandshake()
 			defer guardPanic("inbound connection")
+			defer context.AfterFunc(ctx, func() { _ = rawConn.Close() })()
 			_ = s.serveConnAfterAuth(rawConn, config, releaseHandshake)
 		}()
 	}
 }
 
 func (s Server) ServeConn(rawConn net.Conn) error {
-	signer, err := fleetcrypto.EnsureEd25519Signer(s.HostKeyPath)
+	config, err := s.serverConfig()
 	if err != nil {
 		return err
 	}
-	if s.AuthorizedKeysPath == "" {
-		return fmt.Errorf("--authorized-keys path is required for direct mode")
-	}
-	config := &ssh.ServerConfig{
-		Config: ssh.Config{
-			Ciphers:      transport.SupportedCiphers(),
-			KeyExchanges: transport.SupportedKEX(),
-			MACs:         transport.SupportedMACs(),
-		},
-		ServerVersion: "SSH-2.0-cenvero-fleet-agent",
-		PublicKeyCallback: func(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-			return authorizePublicKey(s.AuthorizedKeysPath, conn, key, time.Now())
-		},
-	}
-	config.AddHostKey(signer)
 	return s.serveConn(rawConn, config)
 }
 
@@ -255,6 +399,12 @@ func (s Server) serveConnAfterAuth(rawConn net.Conn, config *ssh.ServerConfig, a
 	_ = rawConn.SetDeadline(time.Now().Add(handshakeTimeout))
 	conn, chans, reqs, err := ssh.NewServerConn(rawConn, config)
 	if err != nil {
+		// Refused keys are logged by AuthLogCallback, and a peer that just
+		// connects and leaves (a port check) is not worth a line.
+		var authErr *ssh.ServerAuthError
+		if !errors.As(err, &authErr) && !errors.Is(err, io.EOF) {
+			agentEvents.refusal("handshake with %s failed: %v", rawConn.RemoteAddr(), err)
+		}
 		return err
 	}
 	if authenticated != nil {
@@ -262,11 +412,14 @@ func (s Server) serveConnAfterAuth(rawConn net.Conn, config *ssh.ServerConfig, a
 	}
 
 	identity := conn.Permissions.Extensions[permKeyFingerprint]
+	s.peer = fmt.Sprintf("key %s from %s", identity, conn.RemoteAddr())
 	if !directConnectionLimits.acquire(identity) {
-		_ = conn.Close()
+		agentEvents.event("closed a connection of %s: too many open connections (at most %d for one key, %d in all)", s.peer, maxConnectionsPerIdentity, maxActiveDirectConnections)
+		refuseOverLimit(rawConn, conn, chans, reqs)
 		return fmt.Errorf("too many authenticated connections for identity %q", identity)
 	}
 	defer directConnectionLimits.release(identity)
+	agentEvents.event("accepted %s", s.peer)
 
 	// Keys are checked only during the handshake, so remember which key this
 	// connection used: removing that key (auth.update_keys) closes it, and so
@@ -286,6 +439,9 @@ func (s Server) serveConnAfterAuth(rawConn net.Conn, config *ssh.ServerConfig, a
 	_ = rawConn.SetDeadline(time.Now().Add(firstChannelTimeout))
 	defer conn.Close()
 	go ssh.DiscardRequests(reqs)
+	// Without this a connection whose controller vanished counts against the
+	// key's limit until TCP gives up on it. Every SSH client answers.
+	defer transport.StartKeepalive(conn, agentKeepaliveInterval, agentKeepaliveMaxMissed, nil)()
 
 	// Cap concurrent RPC/shell channels per connection so a peer can't fork-bomb
 	// the agent with unbounded channel opens (direct-tcpip has its own tunnelSlots
@@ -372,6 +528,20 @@ func (s Server) serveConnAfterAuth(rawConn net.Conn, config *ssh.ServerConfig, a
 		}
 	}
 	return nil
+}
+
+// refuseOverLimit turns away an authenticated connection that is over a limit.
+// It answers the first channel the controller opens with the reason, which the
+// operator then sees, instead of just closing the connection.
+func refuseOverLimit(rawConn net.Conn, conn *ssh.ServerConn, chans <-chan ssh.NewChannel, reqs <-chan *ssh.Request) {
+	defer conn.Close()
+	_ = rawConn.SetDeadline(time.Now().Add(overLimitGrace))
+	go ssh.DiscardRequests(reqs)
+	for newChannel := range chans {
+		_ = newChannel.Reject(ssh.ResourceShortage, fmt.Sprintf(
+			"too many open connections to this agent (at most %d for one controller key, %d in all); close some and try again",
+			maxConnectionsPerIdentity, maxActiveDirectConnections))
+	}
 }
 
 // shellResumeExtraData is authenticated as part of the SSH channel open. A
@@ -532,6 +702,8 @@ type rpcRequest struct {
 // deadline (see rpcCancelScopeFor for the few that are not stopped by a
 // disconnect).
 func (s Server) serveRPC(channel ssh.Channel) {
+	s.activity.add(1)
+	defer s.activity.add(-1)
 	channelCtx, cancelChannel := context.WithCancel(context.Background())
 	var workers sync.WaitGroup
 	// Every reply goes through one encoder, which serialises writes and answers
@@ -813,6 +985,7 @@ func (s Server) handleRPC(ctx context.Context, encode func(proto.Envelope) error
 			return
 		}
 		result, err := s.authorizedKeysManager().Update(ctx, payload)
+		s.logChange(fmt.Sprintf("authorized keys update (add: %s; remove: %s)", keyFingerprints(payload.AddKeys), keyFingerprints(payload.RemoveKeys)), err)
 		if err != nil {
 			_ = encode(errorEnvelope(request, err))
 			return
@@ -845,6 +1018,7 @@ func (s Server) handleRPC(ctx context.Context, encode func(proto.Envelope) error
 			return
 		}
 		result, err := s.controllerKnownHostsManager().Update(ctx, payload)
+		s.logChange(fmt.Sprintf("controller host key update (add: %s; remove: %s)", keyFingerprints(payload.AddKeys), keyFingerprints(payload.RemoveKeys)), err)
 		if err != nil {
 			_ = encode(errorEnvelope(request, err))
 			return
@@ -1036,9 +1210,8 @@ func (s Server) handleRPC(ctx context.Context, encode func(proto.Envelope) error
 			})
 			return
 		}
-		payload, err := proto.DecodePayload[proto.UpdateApplyPayload](request.Payload)
-		if err != nil {
-			globalUpdateMu.Unlock()
+		op, badPayload, err := s.applyUpdateLocked(ctx, request)
+		if badPayload {
 			_ = encode(proto.Envelope{
 				Type:            proto.EnvelopeTypeResponse,
 				ProtocolVersion: proto.CurrentProtocolVersion,
@@ -1051,8 +1224,6 @@ func (s Server) handleRPC(ctx context.Context, encode func(proto.Envelope) error
 			})
 			return
 		}
-		op, err := s.updater().Apply(ctx, payload)
-		globalUpdateMu.Unlock()
 		if err != nil {
 			_ = encode(errorEnvelope(request, err))
 			return
@@ -1078,7 +1249,7 @@ func (s Server) handleRPC(ctx context.Context, encode func(proto.Envelope) error
 	case proto.ActionFileStat:
 		handleFileRPCContext(ctx, encode, request, s.fileManager().Stat)
 	case proto.ActionFileRead:
-		handleFileRead(encode, request, s.fileManager())
+		handleFileReadContext(ctx, encode, request, s.fileManager())
 	case proto.ActionFileOpenWrite:
 		handleFileRPCContext(ctx, encode, request, s.fileManager().OpenWrite)
 	case proto.ActionFileWrite:
@@ -1117,6 +1288,54 @@ func (s Server) handleRPC(ctx context.Context, encode func(proto.Envelope) error
 			},
 		})
 	}
+}
+
+// applyUpdateLocked runs update.apply. The caller has taken globalUpdateMu;
+// it is released here even if the updater panics, or every later update would
+// be refused as already in progress until the agent restarts.
+func (s Server) applyUpdateLocked(ctx context.Context, request proto.Envelope) (op UpdateOperation, badPayload bool, err error) {
+	defer globalUpdateMu.Unlock()
+	payload, err := proto.DecodePayload[proto.UpdateApplyPayload](request.Payload)
+	if err != nil {
+		return UpdateOperation{}, true, err
+	}
+	op, err = s.updater().Apply(ctx, payload)
+	if err != nil || op.Result.Applied {
+		s.logChange(fmt.Sprintf("agent update (from %q to %q)", op.Result.CurrentVersion, op.Result.Version), err)
+	}
+	return op, false, err
+}
+
+// logChange records a request that changes whom this agent trusts or what it
+// runs, and how it ended.
+func (s Server) logChange(what string, err error) {
+	peer := s.peer
+	if peer == "" {
+		peer = "the controller"
+	}
+	if err != nil {
+		agentEvents.event("%s requested by %s failed: %v", what, peer, err)
+		return
+	}
+	agentEvents.event("%s requested by %s done", what, peer)
+}
+
+// keyFingerprints lists the fingerprints of authorized_keys or known_hosts
+// style key lines for the log.
+func keyFingerprints(lines []string) string {
+	if len(lines) == 0 {
+		return "none"
+	}
+	fingerprints := make([]string, 0, len(lines))
+	for _, line := range lines {
+		pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(line))
+		if err != nil {
+			fingerprints = append(fingerprints, "an unreadable key")
+			continue
+		}
+		fingerprints = append(fingerprints, ssh.FingerprintSHA256(pub))
+	}
+	return strings.Join(fingerprints, ", ")
 }
 
 // errShellExecPanic is the reply to a shell.exec whose handler panicked. The
@@ -1223,14 +1442,10 @@ func errorEnvelope(request proto.Envelope, err error) proto.Envelope {
 	}
 }
 
-// handleFileRPC decodes the request payload as T, runs the manager method, and
-// encodes the typed response (or an error envelope). It collapses the per-action
-// decode/dispatch/encode boilerplate shared by every file.* handler.
-func handleFileRPC[T any, R any](encode func(proto.Envelope) error, request proto.Envelope, fn func(context.Context, T) (R, error)) {
-	handleFileRPCContext(context.Background(), encode, request, fn)
-}
-
-// handleFileRPCContext is handleFileRPC with the request's context.
+// handleFileRPCContext decodes the request payload as T, runs the manager method
+// with the request's context, and encodes the typed response (or an error
+// envelope). It collapses the per-action decode/dispatch/encode boilerplate
+// shared by every file.* handler.
 func handleFileRPCContext[T any, R any](ctx context.Context, encode func(proto.Envelope) error, request proto.Envelope, fn func(context.Context, T) (R, error)) {
 	payload, err := proto.DecodePayload[T](request.Payload)
 	if err != nil {

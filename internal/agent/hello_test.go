@@ -7,7 +7,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/cenvero/fleet/internal/transport"
 )
@@ -75,5 +77,20 @@ func TestHelloEchoesControllerID(t *testing.T) {
 		t.Fatalf("hello ControllerID = %q, want the controller's instance ID echoed", hello.ControllerID)
 	}
 	_ = controllerSide.Close()
-	<-done
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("serveRPC did not return after the controller closed the channel")
+	}
+}
+
+// FND-0230: a reverse agent has no authorized_keys file, so it must not offer
+// to manage one.
+func TestAuthKeysManageIsAdvertisedOnlyWhereItWorks(t *testing.T) {
+	if !slices.Contains(Hello(transport.ModeDirect).Capabilities, "auth.keys.manage") {
+		t.Error("a direct agent does not advertise auth.keys.manage")
+	}
+	if slices.Contains(Hello(transport.ModeReverse).Capabilities, "auth.keys.manage") {
+		t.Error("a reverse agent advertises auth.keys.manage, which always fails there")
+	}
 }
