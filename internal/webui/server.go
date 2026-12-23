@@ -65,6 +65,8 @@ type Server struct {
 	guardSnap        localGuard
 	serverKeys       []string
 	serverKeysLoaded bool
+	// ownPathsOnly leaves otherConfigDirs out of the guard (CheckLocalPath).
+	ownPathsOnly bool
 	// guardIDs is the identity walk of the protected roots (guardIDsKey) the
 	// snapshots share for identityTTL.
 	guardIDs    *identitySet

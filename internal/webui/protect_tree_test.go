@@ -759,6 +759,34 @@ func extractAudit(t *testing.T, s *Server) (out []logs.AuditEntry) {
 	return out
 }
 
+// The CLI refuses a scoped token the whole home folder with a reason of its
+// own, so CheckLocalPath leaves that one to it; the web UI itself, and every
+// other path to a default config dir, stay refused here.
+func TestCheckLocalPathLeavesTheHomeTreeToTheCLI(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestServer(t)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip(err)
+	}
+	if err := CheckLocalPath(s.app, home, true); err != nil {
+		t.Fatalf("CheckLocalPath of the home tree: %v", err)
+	}
+	if err := s.pathGuard().checkTree(home); !errors.Is(err, errContainsProtected) {
+		t.Fatalf("the web UI's guard on the home tree: %v, want errContainsProtected", err)
+	}
+	legacy := filepath.Join(home, ".cenvero-fleet")
+	for _, tree := range []bool{false, true} {
+		if err := CheckLocalPath(s.app, legacy, tree); !errors.Is(err, errProtectedPath) {
+			t.Fatalf("CheckLocalPath of the legacy config dir (tree %v): %v", tree, err)
+		}
+	}
+	// This controller's own config dir is refused whatever contains it.
+	if err := CheckLocalPath(s.app, filepath.VolumeName(home)+string(filepath.Separator), true); !errors.Is(err, errContainsProtected) {
+		t.Fatalf("CheckLocalPath of the file system root: %v", err)
+	}
+}
+
 // FND-0036: an extraction next to the config dir is recorded once, under the
 // archive's real path and never the private copy's, and one that fails is
 // recorded as failed.

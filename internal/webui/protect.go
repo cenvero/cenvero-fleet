@@ -666,7 +666,9 @@ func (s *Server) protectedPaths() ([]string, error) {
 			paths = append(paths, db, db+"-wal", db+"-shm", db+"-journal")
 		}
 	}
-	paths = append(paths, otherConfigDirs()...)
+	if !s.ownPathsOnly {
+		paths = append(paths, otherConfigDirs()...)
+	}
 	servers, problems, err := s.app.ListServerRecords()
 	keys := make([]string, 0, 2*len(servers))
 	for _, rec := range servers {
@@ -710,6 +712,10 @@ func otherConfigDirs() []string {
 // scoped RBAC token the same locations). It returns an error when p is, lies
 // inside, resolves into or — with tree set — contains the controller's config
 // directory or any key, known-hosts, data, log or database location.
+//
+// A tree that contains the home folder is not refused for the default config
+// directories in it alone: the CLI refuses every such tree itself, and names
+// the home folder as the reason.
 func CheckLocalPath(app *core.App, p string, tree bool) error {
 	if app == nil {
 		return nil
@@ -718,7 +724,12 @@ func CheckLocalPath(app *core.App, p string, tree bool) error {
 	if err != nil {
 		return err
 	}
-	g := (&Server{app: app}).pathGuard()
+	s := &Server{app: app}
+	if home, err := os.UserHomeDir(); tree && err == nil && home != "" {
+		rel, err := filepath.Rel(abs, home)
+		s.ownPathsOnly = err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	}
+	g := s.pathGuard()
 	if tree {
 		return g.checkTree(abs)
 	}
