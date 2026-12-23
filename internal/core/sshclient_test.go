@@ -193,3 +193,29 @@ func runSSHWithPipedStdin(t *testing.T, app *App, server, script string) error {
 		return nil
 	}
 }
+
+func TestIsTerminalSSHError(t *testing.T) {
+	for msg, want := range map[string]bool{
+		"ssh: handshake failed: EOF": false,
+		"ssh: handshake failed: read tcp 10.0.0.1:1->10.0.0.2:2222: read: connection reset by peer":        false,
+		"ssh: handshake failed: read tcp 10.0.0.1:1->10.0.0.2:2222: i/o timeout":                           false,
+		"dial tcp 10.0.0.2:2222: connect: connection refused":                                              false,
+		"ssh: handshake failed: ssh: unable to authenticate, attempted methods [none publickey]":           true,
+		"ssh: handshake failed: host key for [10.0.0.2]:2222 has changed and was rejected":                 true,
+		"ssh: handshake failed: ssh: no common algorithm for key exchange; we offered: [a], peer offered:": true,
+	} {
+		if got := isTerminalSSHError(errors.New(msg)); got != want {
+			t.Errorf("isTerminalSSHError(%q) = %t, want %t", msg, got, want)
+		}
+	}
+}
+
+// FND-0209: "0" turns the reconnect grace off, so it is sent, and a grace of
+// less than a second must not become it.
+func TestSessionGraceValue(t *testing.T) {
+	for grace, want := range map[time.Duration]string{0: "0", -time.Second: "0", time.Millisecond: "1", 1500 * time.Millisecond: "2", 10 * time.Minute: "600"} {
+		if got := sessionGraceValue(grace); got != want {
+			t.Errorf("sessionGraceValue(%s) = %q, want %q", grace, got, want)
+		}
+	}
+}

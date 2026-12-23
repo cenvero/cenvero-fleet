@@ -4,18 +4,20 @@
 package core
 
 import (
-	"bufio"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"os"
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -29,7 +31,6 @@ import (
 const (
 	sshKeepaliveInterval = 10 * time.Second
 	sshKeepaliveTimeout  = 15 * time.Second
-	sshReconnectDelay    = 5 * time.Second
 	sshMaxRetries        = 3
 	// sshEndSessionWait bounds how long ending a session on purpose waits for
 	// the agent to confirm. The web terminal kills its `fleet ssh` child 2s
@@ -37,12 +38,13 @@ const (
 	sshEndSessionWait = time.Second
 )
 
-// sshEndSessionRequest is the channel request that tells the agent the
-// operator is leaving on purpose, so it ends the remote shell at once instead
-// of keeping it for the reconnect grace. Agents that predate it ignore it (and
-// the shell then waits out the grace, as before). The same name is defined in
-// internal/agent/shell_unix.go.
-const sshEndSessionRequest = "fleet-end-session"
+// Variables so tests can shorten them.
+var (
+	sshReconnectDelay = 5 * time.Second
+	// sshHandshakeTimeout bounds the TCP connection and, separately, the SSH
+	// handshake on it.
+	sshHandshakeTimeout = 15 * time.Second
+)
 
 // SSH wire-format structs for PTY and window-change channel requests (RFC 4254).
 // These are sent as channel requests on the fleet-shell channel — same wire
@@ -55,13 +57,6 @@ type ptyRequestPayload struct {
 	Width    uint32
 	Height   uint32
 	Modelist string
-}
-
-type windowChangePayload struct {
-	Columns uint32
-	Rows    uint32
-	Width   uint32
-	Height  uint32
 }
 
 // envRequestPayload is the SSH "env" channel request (RFC 4254 §6.4): a single
@@ -142,30 +137,30 @@ func (a *App) RunSSHSessionContext(ctx context.Context, serverName string, out i
 		fmt.Fprintf(out, "warning: %v\n", skipped)
 	}
 
-	knownHostsPath := a.Config.Crypto.KnownHostsPath
+	input := newOperatorInput()
+	defer input.close()
+	previousKey := "" // the pinned key the operator agreed to replace
 	promptFn := func(hostname, oldFP, newFP string) bool {
+		input.discardTyped()
 		fmt.Fprintf(out, "\n  WARNING: host key for %s has changed!\n", hostname)
 		fmt.Fprintf(out, "   Old fingerprint: %s\n", oldFP)
 		fmt.Fprintf(out, "   New fingerprint: %s\n", newFP)
 		fmt.Fprintf(out, "\nThis could indicate a server rebuild or a man-in-the-middle attack.\n")
 		fmt.Fprintf(out, "Accept the new key? Type 'yes' to continue: ")
-		// The answer is read aside so a signal while waiting for it rejects
-		// the key instead of leaving `fleet ssh` stuck on stdin.
-		answer := make(chan string, 1)
-		go func() { answer <- transport.ReadLine(bufio.NewReader(os.Stdin)) }()
-		select {
-		case resp := <-answer:
-			return strings.ToLower(resp) == "yes"
-		case <-ctx.Done():
+		// A signal while waiting for the answer rejects the key.
+		if !strings.EqualFold(input.line(ctx), "yes") {
 			return false
 		}
+		previousKey = oldFP
+		return true
 	}
 
 	user := server.User
 	if user == "" {
 		user = "root"
 	}
-	addr := fmt.Sprintf("%s:%d", server.Address, server.Port)
+	port := cmp.Or(server.Port, transport.DefaultAgentPort)
+	addr := net.JoinHostPort(server.Address, strconv.Itoa(port))
 
 	// HostKeyCallback is intentionally NOT set here — it is created fresh
 	// inside each runSSHOnce call so that reconnect attempts re-read the
@@ -179,7 +174,7 @@ func (a *App) RunSSHSessionContext(ctx context.Context, serverName string, out i
 		User:              user,
 		Auth:              []ssh.AuthMethod{ssh.PublicKeys(signers...)},
 		HostKeyAlgorithms: transport.SupportedHostKeyAlgos(),
-		Timeout:           15 * time.Second,
+		Timeout:           sshHandshakeTimeout,
 	}
 
 	resumeID, err := newShellResumeID()
@@ -198,8 +193,12 @@ func (a *App) RunSSHSessionContext(ctx context.Context, serverName string, out i
 			fmt.Fprintf(out, "\r\nReconnecting... (attempt %d/%d)\r\n", attempt, sshMaxRetries)
 		}
 
-		connected, err := a.runSSHOnce(ctx, addr, clientConfig, knownHostsPath, promptFn, resumeID, out, func(kex string) {
-			a.recordKeyExchange(serverName, kex)
+		connected, err := a.runSSHOnce(ctx, sshAttempt{
+			addr: addr, config: clientConfig, prompt: promptFn, resumeID: resumeID, input: input, out: out,
+			onHostKey: func(state transport.HostKeyState) {
+				a.auditShellHostKey(server.Name, server.Address, port, state, previousKey)
+			},
+			onConnected: func(kex string) { a.recordKeyExchange(serverName, kex) },
 		})
 		if err == nil {
 			return nil
@@ -212,14 +211,20 @@ func (a *App) RunSSHSessionContext(ctx context.Context, serverName string, out i
 			return sshSessionEnded(ctx)
 		}
 		established = established || connected
+		if accepted := previousKey != ""; accepted && !established {
+			// The server hung up while the operator was deciding on its new
+			// host key, which is trusted now: connect again at once.
+			previousKey = ""
+			continue
+		}
 		if !established {
 			// Nothing was ever connected, so there is nothing to reconnect to.
 			return fmt.Errorf("connect to %s at %s: %w", serverName, addr, err)
 		}
 
 		if attempt < sshMaxRetries {
-			fmt.Fprintf(out, "\r\nConnection lost. Reconnecting in %ds... (%d/%d)\r\n",
-				int(sshReconnectDelay.Seconds()), attempt+1, sshMaxRetries)
+			fmt.Fprintf(out, "\r\nConnection lost. Reconnecting in %s... (%d/%d)\r\n",
+				sshReconnectDelay, attempt+1, sshMaxRetries)
 			delay := time.NewTimer(sshReconnectDelay)
 			select {
 			case <-delay.C:
@@ -231,6 +236,20 @@ func (a *App) RunSSHSessionContext(ctx context.Context, serverName string, out i
 	}
 
 	return fmt.Errorf("disconnected — could not reconnect after %d attempts", sshMaxRetries)
+}
+
+// auditShellHostKey records a host key an interactive session pinned or
+// replaced, as openDirectSession does: either changes what fleet trusts for
+// this server on every later connection.
+func (a *App) auditShellHostKey(name, address string, port int, state transport.HostKeyState, previous string) {
+	if state.Outcome != "pinned" && state.Outcome != "replaced" {
+		return
+	}
+	details := fmt.Sprintf("address=%s port=%d host_key=%s", address, port, state.Fingerprint)
+	if state.Outcome == "replaced" && previous != "" {
+		details += " previous_host_key=" + previous
+	}
+	_ = a.Audit("server.host_key."+state.Outcome, name, details)
 }
 
 // recordKeyExchange stores the key exchange an interactive session
@@ -265,7 +284,7 @@ func endRemoteSession(channel ssh.Channel, wait time.Duration) {
 	answered := make(chan struct{})
 	go func() {
 		defer close(answered)
-		_, _ = channel.SendRequest(sshEndSessionRequest, true, nil)
+		_, _ = channel.SendRequest(transport.ShellEndRequest, true, nil)
 	}()
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
@@ -275,32 +294,86 @@ func endRemoteSession(channel ssh.Channel, wait time.Duration) {
 	}
 }
 
+// sshAttempt is what one connection of an interactive session needs.
+type sshAttempt struct {
+	addr     string
+	config   *ssh.ClientConfig
+	prompt   func(hostname, oldFP, newFP string) bool // asks whether to trust a changed host key
+	resumeID string
+	input    *operatorInput
+	out      io.Writer
+	// onHostKey is told what happened to the host key's pin, also when the
+	// connection failed afterwards; onConnected the key exchange in use.
+	onHostKey   func(state transport.HostKeyState)
+	onConnected func(kex string)
+}
+
+// sessionGraceValue is the reconnect grace as the agent takes it: whole
+// seconds. Less than a second is rounded up, since "0" turns the grace off.
+func sessionGraceValue(grace time.Duration) string {
+	return strconv.FormatInt(int64(math.Ceil(max(grace, 0).Seconds())), 10)
+}
+
 // runSSHOnce runs one connection's worth of the shell. established reports
 // whether the shell was actually started, so the caller knows whether there
 // is a session to reconnect to. When ctx is done it ends the remote shell and
 // returns an error wrapping ErrSSHSessionEnded.
-func (a *App) runSSHOnce(ctx context.Context, addr string, cfg *ssh.ClientConfig, knownHostsPath string, promptFn func(string, string, string) bool, resumeID string, out io.Writer, onConnected func(kex string)) (established bool, err error) {
-	// Fresh callback on every attempt: re-reads known_hosts from disk so a
-	// host pinned in attempt N is visible to attempt N+1 and won't be re-pinned.
-	var state transport.HostKeyState
-	hostKeyCallback, err := transport.NewInteractiveHostKeyCallback(knownHostsPath, promptFn, &state)
-	if err != nil {
-		return false, fmt.Errorf("known_hosts: %w", err)
-	}
-	cfg.HostKeyCallback = hostKeyCallback
-
-	// As ssh.Dial, but a done ctx stops the dial and the handshake.
-	dialer := net.Dialer{Timeout: cfg.Timeout}
-	conn, err := dialer.DialContext(ctx, "tcp", addr)
+func (a *App) runSSHOnce(ctx context.Context, at sshAttempt) (established bool, err error) {
+	// As ssh.Dial, but a done ctx stops the dial and the handshake, and the
+	// handshake has a deadline: a peer that accepts and stays silent would
+	// otherwise hang it for ever.
+	dialer := net.Dialer{Timeout: at.config.Timeout}
+	conn, err := dialer.DialContext(ctx, "tcp", at.addr)
 	if err != nil {
 		if ctx.Err() != nil {
 			return false, sshSessionEnded(ctx)
 		}
 		return false, err
 	}
+
+	// Fresh callback on every attempt: re-reads known_hosts from disk so a
+	// host pinned in attempt N is visible to attempt N+1 and won't be re-pinned.
+	//
+	// checking is held while the key is checked. If the peer hangs up while
+	// the operator is being asked, NewClientConn returns before the answer is
+	// in, so the result is only looked at with it held.
+	var (
+		checking sync.Mutex
+		state    transport.HostKeyState
+		over     bool // the handshake has ended
+	)
+	checkHostKey, err := transport.NewInteractiveHostKeyCallback(a.Config.Crypto.KnownHostsPath, func(hostname, oldFP, newFP string) bool {
+		if over {
+			return false // a later key exchange: the terminal is the shell's now
+		}
+		// The operator may take longer to answer than a handshake may.
+		_ = conn.SetDeadline(time.Time{})
+		defer func() { _ = conn.SetDeadline(time.Now().Add(at.config.Timeout)) }()
+		return at.prompt(hostname, oldFP, newFP)
+	}, &state)
+	if err != nil {
+		_ = conn.Close()
+		return false, fmt.Errorf("known_hosts: %w", err)
+	}
+	cfg := *at.config
+	cfg.HostKeyCallback = func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+		checking.Lock()
+		defer checking.Unlock()
+		return checkHostKey(hostname, remote, key)
+	}
+
+	_ = conn.SetDeadline(time.Now().Add(cfg.Timeout))
 	stopHandshake := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	clientConn, chans, globalReqs, err := ssh.NewClientConn(conn, addr, cfg)
+	clientConn, chans, globalReqs, err := ssh.NewClientConn(conn, at.addr, &cfg)
 	stopHandshake()
+	checking.Lock()
+	over = true
+	pin := state
+	checking.Unlock()
+	at.onHostKey(pin)
+	if err == nil {
+		err = conn.SetDeadline(time.Time{})
+	}
 	if err != nil {
 		_ = conn.Close()
 		if ctx.Err() != nil {
@@ -314,15 +387,15 @@ func (a *App) runSSHOnce(ctx context.Context, addr string, cfg *ssh.ClientConfig
 	// just closes the connection, which unblocks any request still waiting.
 	stopSetup := context.AfterFunc(ctx, func() { _ = client.Close() })
 	defer stopSetup()
-	if onConnected != nil {
-		onConnected(transport.NegotiatedKEX(client))
-	}
+	at.onConnected(transport.NegotiatedKEX(client))
 
-	// Only show fingerprint the very first time a host is pinned (TOFU).
-	// Already-known hosts show nothing. Host-key changes trigger the warning
-	// prompt handled by promptFn in RunSSHSession above.
-	if state.Outcome == "pinned" {
-		fmt.Fprintf(out, "Fingerprint: %s (saved to fleet known hosts)\n", state.Fingerprint)
+	// The fingerprint is shown when a host is pinned (TOFU) and when the
+	// operator had a changed one replaced; already-known hosts show nothing.
+	switch pin.Outcome {
+	case "pinned":
+		fmt.Fprintf(at.out, "Fingerprint: %s (saved to fleet known hosts)\n", pin.Fingerprint)
+	case "replaced":
+		fmt.Fprintf(at.out, "Fingerprint: %s (replaced the previous one in fleet known hosts)\n", pin.Fingerprint)
 	}
 
 	// Keepalive: ping every 10s; if the server doesn't reply within 15s, close
@@ -353,7 +426,7 @@ func (a *App) runSSHOnce(ctx context.Context, addr string, cfg *ssh.ClientConfig
 	// The same ID is reused only by this invocation's reconnect attempts, so
 	// another connection authenticated by the same controller key cannot attach
 	// to or steal this shell.
-	channel, reqs, err := client.OpenChannel(transport.ShellChannelType, ssh.Marshal(struct{ ResumeID string }{ResumeID: resumeID}))
+	channel, reqs, err := client.OpenChannel(transport.ShellChannelType, ssh.Marshal(struct{ ResumeID string }{ResumeID: at.resumeID}))
 	if err != nil {
 		return false, fmt.Errorf("open fleet-shell channel: %w", err)
 	}
@@ -413,14 +486,12 @@ func (a *App) runSSHOnce(ctx context.Context, addr string, cfg *ssh.ClientConfig
 	// Tell the agent how long to keep this session alive after an unexpected
 	// disconnect (the configured reconnect grace), so the operator's value takes
 	// effect on the next connection with no agent re-bootstrap. Fire-and-forget:
-	// older agents ignore an unknown env var, so this is backward-compatible.
-	if grace := a.Config.SessionReconnectGraceDuration(); grace > 0 {
-		envPayload := ssh.Marshal(envRequestPayload{
-			Name:  "FLEET_SESSION_GRACE",
-			Value: strconv.Itoa(int(grace.Seconds())),
-		})
-		_, _ = channel.SendRequest("env", false, envPayload)
-	}
+	// older agents ignore an unknown env var, and one that predates "0" keeps
+	// its default grace, so this is backward-compatible.
+	_, _ = channel.SendRequest("env", false, ssh.Marshal(envRequestPayload{
+		Name:  transport.ShellGraceEnvVar,
+		Value: sessionGraceValue(a.Config.SessionReconnectGraceDuration()),
+	}))
 
 	ok, err := channel.SendRequest("shell", true, nil)
 	if err != nil {
@@ -450,8 +521,18 @@ func (a *App) runSSHOnce(ctx context.Context, addr string, cfg *ssh.ClientConfig
 		}
 	}()
 
-	// Proxy I/O between the local terminal and the remote shell.
-	go func() { _, _ = io.Copy(channel, os.Stdin) }()
+	// Proxy I/O between the local terminal and the remote shell. The input is
+	// handed back before the next attempt, or the host-key question, reads it.
+	inputDone, stopInput := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(inputDone)
+		at.input.copyTo(channel, stopInput)
+	}()
+	defer func() {
+		close(stopInput)
+		_ = client.Close() // ends a write that is still waiting
+		<-inputDone
+	}()
 	go func() { _, _ = io.Copy(os.Stderr, channel.Stderr()) }()
 
 	// Blocks until the shell exits (channel closed by agent) or the connection drops.
@@ -486,7 +567,8 @@ func (a *App) runSSHOnce(ctx context.Context, addr string, cfg *ssh.ClientConfig
 }
 
 // isTerminalSSHError returns true for errors that will never succeed on retry —
-// authentication failures, handshake errors, host key rejections.
+// authentication failures, no algorithm in common, host key rejections. Any
+// other failed handshake (the peer went away in the middle of it) is retried.
 func isTerminalSSHError(err error) bool {
 	if err == nil {
 		return false
@@ -495,7 +577,7 @@ func isTerminalSSHError(err error) bool {
 	for _, phrase := range []string{
 		"unable to authenticate",
 		"no supported methods remain",
-		"handshake failed",
+		"no common algorithm",
 		"host key",
 		"permission denied",
 	} {

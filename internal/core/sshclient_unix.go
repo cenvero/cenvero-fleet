@@ -21,6 +21,14 @@ func stdinFd() int {
 // watchWindowResize listens for SIGWINCH and sends window-change channel
 // requests to the fleet agent so the remote PTY stays in sync with the
 // local terminal size.
+// windowChangePayload is the SSH "window-change" channel request (RFC 4254 §6.7).
+type windowChangePayload struct {
+	Columns uint32
+	Rows    uint32
+	Width   uint32
+	Height  uint32
+}
+
 func watchWindowResize(channel ssh.Channel, fd int, done <-chan struct{}) {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGWINCH)

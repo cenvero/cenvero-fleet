@@ -601,7 +601,7 @@ type directTCPIPExtraData struct {
 
 // serveDirectTCPIP fulfills an SSH "direct-tcpip" channel: it parses the
 // requested destination, dials it FROM the agent, accepts the channel, and
-// pipes bytes both ways until either side closes.
+// pipes bytes both ways until both sides have finished (see transport.Pipe).
 //
 // SECURITY: this lets an authenticated controller reach any host:port the agent
 // can route to — that is the entire point of `fleet tunnel` (e.g. reaching a
@@ -648,31 +648,14 @@ func serveDirectTCPIP(newChannel ssh.NewChannel, accepted func()) {
 	if accepted != nil {
 		accepted()
 	}
-	go ssh.DiscardRequests(requests)
-
-	// Pipe both directions. When either side hits EOF/error, close both ends so
-	// the opposite copy unblocks, then wait for both to finish.
-	var once sync.Once
-	closeBoth := func() {
-		once.Do(func() {
-			_ = channel.Close()
-			_ = remote.Close()
-		})
-	}
-
-	var wg sync.WaitGroup
-	wg.Add(2)
+	// The channel's requests end when the channel, or its whole connection, is
+	// closed.
+	gone := make(chan struct{})
 	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(remote, channel)
-		closeBoth()
+		defer close(gone)
+		ssh.DiscardRequests(requests)
 	}()
-	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(channel, remote)
-		closeBoth()
-	}()
-	wg.Wait()
+	transport.Pipe(channel, remote, gone)
 }
 
 // rpcReadAhead bounds how many requests a channel's reader may decode ahead

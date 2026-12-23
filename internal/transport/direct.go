@@ -137,6 +137,18 @@ const RPCChannelType = "fleet-rpc"
 // valid key.
 const ShellChannelType = "fleet-shell"
 
+// ShellEndRequest is the shell-channel request that tells the agent the
+// operator is leaving on purpose, so it ends the remote shell at once instead
+// of keeping it for the reconnect grace. Agents that predate it ignore it, and
+// the shell then waits out the grace as a dropped one does.
+const ShellEndRequest = "fleet-end-session"
+
+// ShellGraceEnvVar is the variable the controller sends as an SSH "env"
+// request to set how many whole seconds the agent keeps the shell after a
+// dropped connection; "0" ends it at once. The agent never passes it on to the
+// shell.
+const ShellGraceEnvVar = "FLEET_SESSION_GRACE"
+
 func (c Connector) DialContext(ctx context.Context, target ServerTarget) (*Session, error) {
 	if target.Port == 0 {
 		target.Port = DefaultAgentPort

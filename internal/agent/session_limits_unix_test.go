@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cenvero/fleet/internal/transport"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -244,7 +245,7 @@ func TestSessionEnvRefusesDangerousAndUnboundedVariables(t *testing.T) {
 	if len(env.vars) != 0 {
 		t.Fatalf("refused variables were kept: %q", env.vars)
 	}
-	if !env.add("LC_TIME", "C") || !env.add(sessionGraceEnvVar, "60") {
+	if !env.add("LC_TIME", "C") || !env.add(transport.ShellGraceEnvVar, "60") {
 		t.Fatal("refused a harmless variable")
 	}
 	if env.add("BIG", strings.Repeat("x", maxSessionEnvBytes)) {

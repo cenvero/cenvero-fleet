@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cenvero/fleet/internal/transport"
 )
 
 func TestExtractSessionGrace(t *testing.T) {
@@ -23,8 +25,8 @@ func TestExtractSessionGrace(t *testing.T) {
 		t.Fatalf("cleaned env len = %d, want 2", len(cleaned))
 	}
 	for _, kv := range cleaned {
-		if strings.HasPrefix(kv, sessionGraceEnvVar+"=") {
-			t.Fatalf("%s leaked into the shell env: %v", sessionGraceEnvVar, cleaned)
+		if strings.HasPrefix(kv, transport.ShellGraceEnvVar+"=") {
+			t.Fatalf("%s leaked into the shell env: %v", transport.ShellGraceEnvVar, cleaned)
 		}
 	}
 
@@ -41,7 +43,7 @@ func TestExtractSessionGrace(t *testing.T) {
 		"1": time.Second, "2592000": maxSessionGrace,
 		"2592001": maxSessionGrace, "9300000000": maxSessionGrace, "99999999999999999999999": maxSessionGrace,
 	} {
-		if g, _ := extractSessionGrace([]string{sessionGraceEnvVar + "=" + value}); g != want {
+		if g, _ := extractSessionGrace([]string{transport.ShellGraceEnvVar + "=" + value}); g != want {
 			t.Fatalf("%q => grace %v, want %v", value, g, want)
 		}
 	}

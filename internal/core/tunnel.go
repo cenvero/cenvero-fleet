@@ -25,6 +25,7 @@ type TunnelDialer struct {
 	session *transport.Session
 	app     *App
 	server  string
+	done    chan struct{}
 
 	mu      sync.Mutex
 	audited map[string]bool // targets whose first connection was audited
@@ -70,6 +71,9 @@ func (d *TunnelDialer) auditTarget(network, addr string) error {
 	return nil
 }
 
+// Done is closed when the SSH connection behind the tunnel has ended.
+func (d *TunnelDialer) Done() <-chan struct{} { return d.done }
+
 // Close tears down the SSH client backing the tunnel.
 func (d *TunnelDialer) Close() error {
 	if d == nil || d.session == nil {
@@ -103,5 +107,10 @@ func (a *App) OpenTunnelDialer(serverName string) (*TunnelDialer, error) {
 		_ = session.Close()
 		return nil, fmt.Errorf("refusing to open a tunnel to %s: could not write the audit log: %w", serverName, err)
 	}
-	return &TunnelDialer{session: session, app: a, server: serverName}, nil
+	d := &TunnelDialer{session: session, app: a, server: serverName, done: make(chan struct{})}
+	go func() {
+		defer close(d.done)
+		_ = session.Client.Wait()
+	}()
+	return d, nil
 }

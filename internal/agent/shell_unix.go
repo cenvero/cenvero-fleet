@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cenvero/fleet/internal/transport"
 	"github.com/creack/pty"
 	"golang.org/x/crypto/ssh"
 )
@@ -127,11 +128,6 @@ func serveShell(channel ssh.Channel, requests <-chan *ssh.Request, sessionID, sh
 	}
 }
 
-// sessionGraceEnvVar is the env var the controller sends (as an SSH "env"
-// channel request) to set this session's post-disconnect keep-alive, in seconds.
-// It is consumed by the agent and stripped from the shell's environment.
-const sessionGraceEnvVar = "FLEET_SESSION_GRACE"
-
 // extractSessionGrace pulls FLEET_SESSION_GRACE (whole seconds) out of the
 // client env, returning the grace and the env with that variable removed, so it
 // never leaks into the user's shell. The grace is 0 (the caller falls back to the
@@ -139,7 +135,7 @@ const sessionGraceEnvVar = "FLEET_SESSION_GRACE"
 // is "0", and at most maxSessionGrace.
 func extractSessionGrace(env []string) (time.Duration, []string) {
 	var grace time.Duration
-	prefix := sessionGraceEnvVar + "="
+	prefix := transport.ShellGraceEnvVar + "="
 	out := make([]string, 0, len(env))
 	for _, kv := range env {
 		if strings.HasPrefix(kv, prefix) {
@@ -267,7 +263,7 @@ func runPersistentShell(channel ssh.Channel, requests <-chan *ssh.Request, shell
 			case "signal":
 				var p signalPayload
 				ok = ssh.Unmarshal(req.Payload, &p) == nil && session.isActive(attachment) && session.signalShell(p.Signal)
-			case endSessionRequest:
+			case transport.ShellEndRequest:
 				// The client is leaving on purpose: end the shell now rather
 				// than keeping it for a reconnect that will not come.
 				ok = session.isActive(attachment) && globalStore.killSession(sessionID, session)
@@ -291,14 +287,6 @@ func runPersistentShell(channel ssh.Channel, requests <-chan *ssh.Request, shell
 		// started inside detach().
 	}
 }
-
-// endSessionRequest is the channel request a client sends when the operator
-// ends a session on purpose (closes the web terminal, or `fleet ssh` exits on
-// a signal). The agent then ends the shell at once instead of keeping it for
-// the reconnect grace. An agent that predates it ignores it, and the session
-// then waits out the grace as a dropped one does. The same name is defined in
-// internal/core/sshclient.go.
-const endSessionRequest = "fleet-end-session"
 
 // signalPayload is the RFC 4254 §6.9 "signal" channel request.
 type signalPayload struct {

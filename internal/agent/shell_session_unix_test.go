@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cenvero/fleet/internal/transport"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -274,7 +275,7 @@ func TestPersistentShellEndSessionRequestEndsShell(t *testing.T) {
 	_, _ = startTestShell(t, ch, reqs, newTestSessionID(t))
 	pid := shellPID(t, ch)
 
-	reqs <- &ssh.Request{Type: endSessionRequest}
+	reqs <- &ssh.Request{Type: transport.ShellEndRequest}
 	ch.waitStatus(t, "end-session request")
 	waitProcessGone(t, pid)
 }
