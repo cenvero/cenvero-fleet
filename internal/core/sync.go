@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cenvero/fleet/internal/logs"
 	"github.com/cenvero/fleet/pkg/proto"
@@ -115,7 +116,8 @@ type fileMeta struct {
 func (m fileMeta) isDir() bool { return m.kind == fileKindDirectory }
 
 // syncScan is one side's snapshot. skipped lists the entries sync never touches
-// (symlinks and .git metadata, by relative path, with the reason); root is the
+// (symlinks, .git metadata and names that are not valid UTF-8, by relative
+// path, with the reason); root is the
 // directory the agent actually listed, for remote scans.
 type syncScan struct {
 	entries map[string]fileMeta
@@ -126,6 +128,9 @@ type syncScan struct {
 const (
 	syncSkipSymlink = "symlink (not followed)"
 	syncSkipVCS     = ".git metadata"
+	// The request that would copy or delete it carries the path as JSON text,
+	// which cannot hold such a name: it would act on another file, or none.
+	syncSkipName = "name is not valid UTF-8 (rename it to sync it)"
 )
 
 // errSyncAbsent is returned by a syncPlan.remove whose target was already gone:
@@ -221,8 +226,8 @@ func (p *syncPending) noteReplicaSkips(plan syncPlan, skipped map[string]string,
 		for dir := path.Dir(key); dir != "."; dir = path.Dir(dir) {
 			p.kept[dir] = struct{}{}
 		}
-		if skipped[rel] == syncSkipSymlink {
-			p.reportOnce(events, "replica:"+rel, rel, "replica "+syncSkipSymlink)
+		if why := skipped[rel]; why != syncSkipVCS {
+			p.reportOnce(events, "replica:"+rel, rel, "replica "+why)
 		}
 	}
 }
@@ -262,7 +267,7 @@ func (a *App) SyncDir(ctx context.Context, serverName, localDir, remoteDir strin
 	pull := opts.From == SyncFromRemote
 	replicaStyle := style
 
-	plan := a.makeSyncPlan(serverName, localDir, remoteDir, opts, pull, style)
+	plan := a.makeSyncPlan(ctx, serverName, localDir, remoteDir, opts, pull, style)
 	if pull {
 		if err := ValidateTargetPath(NativePathStyle(), localDir); err != nil {
 			return err
@@ -354,8 +359,8 @@ func (a *App) SyncDir(ctx context.Context, serverName, localDir, remoteDir strin
 				noticeRoot(scan.root)
 			}
 			for _, rel := range slices.Sorted(maps.Keys(scan.skipped)) {
-				if scan.skipped[rel] == syncSkipSymlink {
-					pending.reportOnce(events, "writer:"+rel, rel, syncSkipSymlink)
+				if why := scan.skipped[rel]; why != syncSkipVCS {
+					pending.reportOnce(events, "writer:"+rel, rel, why)
 				}
 			}
 			if plan.probeCase != nil {
@@ -495,7 +500,7 @@ func (p *syncPending) outstanding() bool {
 	return len(p.copies) > 0 || len(p.deletes) > 0
 }
 
-func (a *App) makeSyncPlan(serverName, localDir, remoteDir string, opts SyncOptions, pull bool, style TargetPathStyle) syncPlan {
+func (a *App) makeSyncPlan(ctx context.Context, serverName, localDir, remoteDir string, opts SyncOptions, pull bool, style TargetPathStyle) syncPlan {
 	xfer := FileTransferOptions{Parallel: opts.Parallel}
 	caseInsensitive := new(bool)
 	if pull {
@@ -521,7 +526,7 @@ func (a *App) makeSyncPlan(serverName, localDir, remoteDir string, opts SyncOpti
 				confined := xfer
 				confined.localRoot = localDir
 				confined.localRel = rel
-				res, err := a.DownloadFile(serverName, remotePath, "", confined, nil)
+				res, err := a.DownloadFileContext(ctx, serverName, remotePath, "", confined, nil)
 				return res.Entry.Size, err
 			},
 			remove: func(rel string, _ fileMeta) error {
@@ -580,7 +585,7 @@ func (a *App) makeSyncPlan(serverName, localDir, remoteDir string, opts SyncOpti
 			if meta.isDir() {
 				return 0, a.RemoteMkdir(serverName, remotePath)
 			}
-			res, err := a.UploadFile(serverName, filepath.Join(localDir, filepath.FromSlash(rel)), remotePath, xfer, nil)
+			res, err := a.UploadFileContext(ctx, serverName, filepath.Join(localDir, filepath.FromSlash(rel)), remotePath, xfer, nil)
 			return res.Size, err
 		},
 		remove: func(rel string, _ fileMeta) error {
@@ -678,7 +683,7 @@ func (a *App) remotePathAbsent(serverName string, style TargetPathStyle, p strin
 	}
 	name := style.Base(p)
 	for _, e := range res.Entries {
-		got := e.Name
+		got := e.RawName()
 		if got == "" {
 			got = style.Base(e.Path)
 		}
@@ -984,7 +989,9 @@ func syncReconcile(ctx context.Context, writer, replica, prev map[string]fileMet
 				return
 			}
 			pending.copies[rel] = struct{}{}
-			events(SyncEvent{Kind: SyncError, Path: rel, Err: err})
+			if ctx.Err() == nil { // a copy cut short by stopping sync is not a failure
+				events(SyncEvent{Kind: SyncError, Path: rel, Err: err})
+			}
 			return
 		}
 		delete(pending.copies, rel)
@@ -1103,8 +1110,9 @@ func scanLocalDir(root string) (map[string]fileMeta, error) {
 }
 
 // scanLocalTree is scanLocalDir with the sync rules when forSync is set:
-// symlinks below root are recorded in skipped instead of failing the scan (and
-// never followed), and .git entries are skipped without being descended into.
+// symlinks below root and names that are not valid UTF-8 are recorded in
+// skipped instead of failing the scan (and never followed), and .git entries
+// are skipped without being descended into.
 func scanLocalTree(root string, forSync bool) (syncScan, error) {
 	out := map[string]fileMeta{}
 	skipped := map[string]string{}
@@ -1113,10 +1121,18 @@ func scanLocalTree(root string, forSync bool) (syncScan, error) {
 			return err
 		}
 		if forSync && p != root {
-			if isVCSName(d.Name()) || d.Type()&os.ModeSymlink != 0 {
+			badName := !utf8.ValidString(d.Name())
+			if badName || isVCSName(d.Name()) || d.Type()&os.ModeSymlink != 0 {
 				rel, err := filepath.Rel(root, p)
 				if err != nil {
 					return fmt.Errorf("resolve relative path for %s: %w", p, err)
+				}
+				if badName {
+					skipped[filepath.ToSlash(rel)] = syncSkipName
+					if d.IsDir() {
+						return filepath.SkipDir
+					}
+					return nil
 				}
 				key, err := cleanRelativeKey(filepath.ToSlash(rel))
 				if err != nil {
@@ -1198,6 +1214,9 @@ func vcsComponent(key string) (found, last bool) {
 func cleanRelativeKey(value string) (string, error) {
 	if value == "" || strings.ContainsAny(value, "\\\x00\n\r") {
 		return "", fmt.Errorf("unsafe or non-portable relative path %q", value)
+	}
+	if !utf8.ValidString(value) {
+		return "", fmt.Errorf("the name %q is not valid UTF-8, so it cannot be copied; rename it first", value)
 	}
 	if strings.HasPrefix(value, "/") || TargetPathWindows.IsAbs(value) {
 		return "", fmt.Errorf("unsafe relative path %q", value)
@@ -1410,19 +1429,37 @@ func (a *App) scanRemote(serverName, root string, forSync bool) (syncScan, error
 	return scan, nil
 }
 
+// invalidUTF8Prefix cuts rel after its first component that is not valid
+// UTF-8, so a directory with such a name is skipped as one entry.
+func invalidUTF8Prefix(rel string) string {
+	end := 0
+	for part := range strings.SplitSeq(rel, "/") {
+		end += len(part)
+		if !utf8.ValidString(part) {
+			break
+		}
+		end++ // the slash
+	}
+	return rel[:min(end, len(rel))]
+}
+
 // addRemoteEntry validates one remote entry and records it under its safe
 // relative key. It reports whether the entry is a directory to descend into.
-// With forSync, .git entries (and anything below one) and symlinks are recorded
-// in scan.skipped instead.
+// With forSync, .git entries (and anything below one), symlinks and names that
+// are not valid UTF-8 are recorded in scan.skipped instead.
 func addRemoteEntry(scan *syncScan, style TargetPathStyle, resolvedRoot string, e proto.FileEntry, forSync bool) (bool, error) {
 	out := scan.entries
-	rel, err := style.Relative(resolvedRoot, e.Path)
+	rel, err := style.Relative(resolvedRoot, e.RawPath())
 	if err != nil {
-		return false, fmt.Errorf("remote path %q is outside scan root %q: %w", e.Path, resolvedRoot, err)
+		return false, fmt.Errorf("remote path %q is outside scan root %q: %w", e.RawPath(), resolvedRoot, err)
+	}
+	if forSync && !utf8.ValidString(rel) {
+		scan.skipped[invalidUTF8Prefix(rel)] = syncSkipName
+		return false, nil
 	}
 	key, err := cleanRelativeKey(rel)
 	if err != nil {
-		return false, fmt.Errorf("remote path %q is not safely representable: %w", e.Path, err)
+		return false, fmt.Errorf("remote path %q is not safely representable: %w", e.RawPath(), err)
 	}
 	if forSync {
 		if found, last := vcsComponent(key); found {

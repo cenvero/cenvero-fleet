@@ -376,6 +376,74 @@ func TestSyncDirPushSkipsGitAndSymlinks(t *testing.T) {
 	}
 }
 
+// A name that is not valid UTF-8 cannot travel in a request: it would name
+// another file. Sync skips it on both sides, says so, and leaves the replica's
+// alone; two such names are never taken for one.
+func TestSyncDirSkipsNamesThatAreNotUTF8(t *testing.T) {
+	rig := quietRig(t)
+	for _, from := range []SyncDirection{SyncFromLocal, SyncFromRemote} {
+		localDir, remoteDir := t.TempDir(), t.TempDir()
+		writer, replica := localDir, remoteDir
+		if from == SyncFromRemote {
+			writer, replica = remoteDir, localDir
+		}
+		if err := os.WriteFile(filepath.Join(writer, "caf\xe9.txt"), []byte("latin-1"), 0o600); err != nil {
+			t.Skipf("this filesystem refuses the name: %v", err)
+		}
+		syncWrite(t, filepath.Join(writer, "ok.txt"), "ok")
+		syncWrite(t, filepath.Join(writer, "d\xff", "inner.txt"), "inner")
+		syncWrite(t, filepath.Join(replica, "old\xe9.txt"), "keep")
+		syncWrite(t, filepath.Join(replica, "old\ufffd.txt"), "extra")
+
+		events := runSyncUntilReady(t, rig, localDir, remoteDir, SyncOptions{From: from})
+		syncAssertFile(t, filepath.Join(replica, "ok.txt"), "ok")
+		syncAssertFile(t, filepath.Join(replica, "old\xe9.txt"), "keep")
+		if _, err := os.Lstat(filepath.Join(replica, "old\ufffd.txt")); !os.IsNotExist(err) {
+			t.Errorf("from %v: the replica's other file was not mirrored away: %v", from, err)
+		}
+		entries, err := os.ReadDir(replica)
+		if err != nil || len(entries) != 2 {
+			t.Errorf("from %v: replica holds %v (%v), want ok.txt and its own skipped file", from, entries, err)
+		}
+		skipped := map[string]int{}
+		for _, e := range events {
+			if e.Kind == SyncSkip && strings.Contains(e.Message, "UTF-8") {
+				skipped[e.Path]++
+			}
+		}
+		for _, name := range []string{"caf\xe9.txt", "d\xff", "old\xe9.txt"} {
+			if skipped[name] != 1 {
+				t.Errorf("from %v: %q reported %d times, want once (%v)", from, name, skipped[name], skipped)
+			}
+		}
+	}
+
+	// A one-off directory copy refuses instead of leaving files out.
+	src := t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "caf\xe9.txt"), nil, 0o600); err != nil {
+		t.Skip(err)
+	}
+	if _, err := rig.app.UploadDir("loopback", src, t.TempDir(), FileTransferOptions{}, nil); err == nil || !strings.Contains(err.Error(), "not valid UTF-8") {
+		t.Errorf("UploadDir: %v", err)
+	}
+	if _, err := rig.app.DownloadDir("loopback", src, t.TempDir(), FileTransferOptions{}, nil); err == nil || !strings.Contains(err.Error(), "not valid UTF-8") {
+		t.Errorf("DownloadDir: %v", err)
+	}
+}
+
+func TestInvalidUTF8Prefix(t *testing.T) {
+	for in, want := range map[string]string{
+		"a\xff":         "a\xff",
+		"a/b\xff/c":     "a/b\xff",
+		"a/b\xff/c\xfe": "a/b\xff",
+		"plain/path":    "plain/path",
+	} {
+		if got := invalidUTF8Prefix(in); got != want {
+			t.Errorf("invalidUTF8Prefix(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 // FND-0254: a pull never deletes the local checkout's .git, and a replica
 // directory that holds one is kept (reported once) instead of failing forever.
 func TestSyncDirPullKeepsLocalGit(t *testing.T) {
@@ -410,8 +478,8 @@ func TestSyncPlanRemoveTreatsAbsentAsDone(t *testing.T) {
 	rig := quietRig(t)
 	localDir := t.TempDir()
 	remoteDir := t.TempDir()
-	push := rig.app.makeSyncPlan("loopback", localDir, remoteDir, SyncOptions{}, false, TargetPathPOSIX)
-	pull := rig.app.makeSyncPlan("loopback", localDir, remoteDir, SyncOptions{From: SyncFromRemote}, true, TargetPathPOSIX)
+	push := rig.app.makeSyncPlan(context.Background(), "loopback", localDir, remoteDir, SyncOptions{}, false, TargetPathPOSIX)
+	pull := rig.app.makeSyncPlan(context.Background(), "loopback", localDir, remoteDir, SyncOptions{From: SyncFromRemote}, true, TargetPathPOSIX)
 	for name, plan := range map[string]syncPlan{"push": push, "pull": pull} {
 		for _, rel := range []string{"never-created.tmp", "missing-dir/file.txt"} {
 			if err := plan.remove(rel, fileMeta{}); !errors.Is(err, errSyncAbsent) {

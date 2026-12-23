@@ -256,7 +256,7 @@ func TestSyncPullRejectsIntermediateSymlinkEscape(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(localDir, "sub")); err != nil {
 		t.Skipf("symlink unsupported: %v", err)
 	}
-	plan := rig.app.makeSyncPlan("loopback", localDir, remoteDir, SyncOptions{From: SyncFromRemote}, true, TargetPathPOSIX)
+	plan := rig.app.makeSyncPlan(context.Background(), "loopback", localDir, remoteDir, SyncOptions{From: SyncFromRemote}, true, TargetPathPOSIX)
 	if _, err := plan.copy(filepath.Join("sub", "file.txt"), fileMeta{kind: fileKindRegular}); err == nil {
 		t.Fatal("sync pull should reject an intermediate symlink escaping the replica root")
 	}
