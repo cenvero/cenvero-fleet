@@ -26,6 +26,10 @@ approved_host() {
   esac
 }
 
+# >>> download helpers
+# public/install carries this block unchanged (a test compares the two): it is
+# downloaded on its own, so it cannot read it from here. The script around it
+# provides die and approved_host.
 forbidden_ip() {
   _ip="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
   case "${_ip}" in
@@ -105,17 +109,31 @@ download() {
   done
 }
 
+# <<< download helpers
+
+# as_root COMMAND...: runs it directly for root, else with sudo.
+as_root() {
+  if [ "$(id -u)" = "0" ]; then "$@"
+  elif command -v sudo >/dev/null 2>&1; then sudo "$@"
+  else warn "this needs root and sudo is not installed; run the installer as root"; return 1
+  fi
+}
+
 pkg_install() {
   _pkg="$1"
   if [ "$OS" = "darwin" ]; then
     command -v brew >/dev/null 2>&1 || return 1
     brew install "${_pkg}"
   elif [ "$OS" = "linux" ]; then
-    if command -v apt-get >/dev/null 2>&1; then sudo apt-get install -y "${_pkg}"
-    elif command -v dnf >/dev/null 2>&1; then sudo dnf install -y "${_pkg}"
-    elif command -v yum >/dev/null 2>&1; then sudo yum install -y "${_pkg}"
-    elif command -v pacman >/dev/null 2>&1; then sudo pacman -S --noconfirm "${_pkg}"
-    elif command -v apk >/dev/null 2>&1; then sudo apk add "${_pkg}"
+    if command -v apt-get >/dev/null 2>&1; then
+      # A fresh image has no package lists. One broken source must not stop
+      # the install, which fails by itself if the package is not found.
+      as_root apt-get update || warn "apt-get update failed; trying the install anyway"
+      as_root apt-get install -y "${_pkg}"
+    elif command -v dnf >/dev/null 2>&1; then as_root dnf install -y "${_pkg}"
+    elif command -v yum >/dev/null 2>&1; then as_root yum install -y "${_pkg}"
+    elif command -v pacman >/dev/null 2>&1; then as_root pacman -S --noconfirm "${_pkg}"
+    elif command -v apk >/dev/null 2>&1; then as_root apk add "${_pkg}"
     else return 1
     fi
   else
@@ -124,13 +142,19 @@ pkg_install() {
 }
 
 # >>> install-target helpers
-# is_homebrew_path PATH: whether PATH lies in a Homebrew prefix or keg. Fleet
-# classifies its own executable the same way (internal/core/install_manager.go)
-# and leaves such a copy to brew for updates and removal, so this installer
-# must neither put its own copy there nor replace a Homebrew link.
+# >>> homebrew helpers
+# public/uninstall.sh carries this block unchanged (a test compares the two).
+#
+# is_homebrew_path PATH: whether PATH lies in a Homebrew prefix, keg or cask.
+# Fleet knows its own executable by the same layouts
+# (internal/core/install_manager.go) and leaves such a copy to brew for updates
+# and removal, so the installer must neither put its own copy there nor replace
+# a Homebrew link.
 is_homebrew_path() {
   _lower="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
-  case "${_lower}" in */homebrew/*|*/cellar/*|*/linuxbrew/*) return 0 ;; esac
+  case "${_lower}" in
+    /opt/homebrew/*|*/.linuxbrew/*|*/cellar/*/*/bin/*|*/caskroom/*/*/*) return 0 ;;
+  esac
   return 1
 }
 
@@ -144,6 +168,7 @@ homebrew_owns() {
   fi
   return 1
 }
+# <<< homebrew helpers
 
 # choose_darwin_install_dir SYSTEM_DIR USER_DIR sets INSTALL_DIR and
 # INSTALL_HOW: the system directory (/usr/local/bin) when the user can write it
@@ -173,8 +198,8 @@ install_fleet_binary() {
 }
 # <<< install-target helpers
 
-printf '\n%s  Cenvero Fleet installer%s%s  fleet.cenvero.org%s\n' "${BOLD}" "${RESET}" "${DIM}" "${RESET}"
-printf '%s  ─────────────────────────────────────────────────%s\n\n' "${DIM}" "${RESET}"
+printf '\n%b  Cenvero Fleet installer%b%b  fleet.cenvero.org%b\n' "${BOLD}" "${RESET}" "${DIM}" "${RESET}"
+printf '%b  ─────────────────────────────────────────────────%b\n\n' "${DIM}" "${RESET}"
 
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 ARCH="$(uname -m)"
@@ -270,5 +295,5 @@ if [ -n "${_found}" ] && [ "${_found}" != "${INSTALL_DIR}/fleet" ] && homebrew_o
 fi
 
 case ":${PATH}:" in *":${INSTALL_DIR}:"*) ;; *) warn "${INSTALL_DIR} is not in PATH." ;; esac
-printf '\n%s%s  ✓  Cenvero Fleet %s installed successfully!%s\n\n' "${BOLD}" "${GREEN}" "${VERSION}" "${RESET}"
-printf '  Run: %sfleet init%s\n  Docs: %shttps://fleet.cenvero.org/docs/%s\n\n' "${BOLD}" "${RESET}" "${CYAN}" "${RESET}"
+printf '\n%b%b  ✓  Cenvero Fleet %s installed successfully!%b\n\n' "${BOLD}" "${GREEN}" "${VERSION}" "${RESET}"
+printf '  Run: %bfleet init%b\n  Docs: %bhttps://fleet.cenvero.org/docs/%b\n\n' "${BOLD}" "${RESET}" "${CYAN}" "${RESET}"

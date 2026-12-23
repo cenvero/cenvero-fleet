@@ -28,6 +28,14 @@ func TestDetectInstallManager(t *testing.T) {
 		{name: "winget user alias", path: `C:\Users\operator\AppData\Local\Microsoft\WinGet\Links\fleet.exe`, want: InstallManagerWinGet},
 		{name: "winget machine package", path: `C:\Program Files\WinGet\Packages\Cenvero.Fleet\fleet.exe`, want: InstallManagerWinGet},
 		{name: "powershell installer", path: `C:\Users\operator\.local\bin\fleet.exe`, want: InstallManagerSelfManaged},
+		{name: "home linuxbrew", path: "/home/op/.linuxbrew/bin/fleet", want: InstallManagerHomebrew},
+		{name: "homebrew cask", path: "/usr/local/Caskroom/cenvero-fleet/2.4.0/fleet", want: InstallManagerHomebrew},
+		{name: "winget x86 machine alias", path: `C:\Program Files (x86)\WinGet\Links\fleet.exe`, want: InstallManagerWinGet},
+		// FND-0429: a directory that only shares a name with a package manager's.
+		{name: "own directory named homebrew", path: "/home/op/src/homebrew/bin/fleet", want: InstallManagerSelfManaged},
+		{name: "own directory named cellar", path: "/Users/op/Cellar/fleet/fleet", want: InstallManagerSelfManaged},
+		{name: "own directory named linuxbrew", path: "/srv/linuxbrew/fleet", want: InstallManagerSelfManaged},
+		{name: "own directory named winget links", path: `D:\tools\winget\links\fleet.exe`, want: InstallManagerSelfManaged},
 		{name: "unix self managed", path: "/usr/local/bin/fleet", want: InstallManagerSelfManaged},
 	}
 
@@ -113,5 +121,26 @@ func TestDetectInstallManagerResolvesHomebrewSymlink(t *testing.T) {
 	}
 	if got := DetectInstallManager(link); got != InstallManagerHomebrew {
 		t.Fatalf("DetectInstallManager(Homebrew symlink) = %q, want %q", got, InstallManagerHomebrew)
+	}
+}
+
+// FND-0429: the file decides, not the package manager's directory it is linked
+// from.
+func TestDetectInstallManagerJudgesTheLinkedFile(t *testing.T) {
+	t.Parallel()
+	notRegistered := func(string) bool { return false }
+	for link, target := range map[string]string{
+		"/opt/homebrew/bin/fleet":                                    "/Users/op/src/fleet/fleet",
+		`C:\Users\op\AppData\Local\Microsoft\WinGet\Links\fleet.exe`: `D:\src\fleet\fleet.exe`,
+	} {
+		resolve := func(string) (string, error) { return target, nil }
+		if got := detectInstallManager(link, resolve, notRegistered); got != InstallManagerSelfManaged {
+			t.Errorf("%s linked to %s = %q, want %q", link, target, got, InstallManagerSelfManaged)
+		}
+		// Without an answer about the target, the link's place is all there is.
+		unresolved := func(string) (string, error) { return "", os.ErrPermission }
+		if got := detectInstallManager(link, unresolved, notRegistered); !got.ManagesController() {
+			t.Errorf("%s with an unknown target = %q, want its package manager", link, got)
+		}
 	}
 }

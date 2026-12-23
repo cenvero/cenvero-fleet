@@ -9,6 +9,10 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
+if ($env:GITHUB_ACTIONS -ne "true") {
+  throw "this smoke test replaces the user's fleet.exe and rewrites their user PATH, and must run only on a GitHub Actions runner"
+}
+
 if ($PSVersionTable.PSVersion.Major -ne $ExpectedMajor) {
   throw "expected PowerShell $ExpectedMajor, got $($PSVersionTable.PSVersion)"
 }

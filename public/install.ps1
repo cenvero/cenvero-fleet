@@ -1,3 +1,8 @@
+# Everything runs in a script block of its own scope: `irm ... | iex` evaluates
+# this text in the caller's session, which must keep its own error preference,
+# strict mode, variables and functions. The body is not indented because the
+# release scripts rewrite the public key at the start of its line.
+& {
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
@@ -268,4 +273,5 @@ try {
 }
 finally {
   Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+}
 }

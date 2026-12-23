@@ -6,6 +6,7 @@ package core
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -80,44 +81,49 @@ func DetectInstallManager(executablePath string) InstallManager {
 // WinGet's registration. Tests pass stand-ins so the answer does not depend on
 // what is installed on the machine running them.
 func detectInstallManager(executablePath string, resolve func(string) (string, error), registered func(string) bool) InstallManager {
-	if manager := detectInstallManagerPath(executablePath); manager.ManagesController() {
-		return manager
-	}
-
-	// Homebrew normally exposes Cellar binaries through /usr/local/bin or
-	// /opt/homebrew/bin symlinks. os.Executable reports the invoked link on some
-	// platforms, so classify the resolved target before deciding it is self-managed.
+	// The file itself decides, not the link it was started through: Homebrew
+	// and WinGet put links to their packages in a bin directory, and a user can
+	// link a self-managed binary there too.
 	resolvedPath, err := resolve(executablePath)
-	if err == nil && resolvedPath != executablePath {
-		if manager := detectInstallManagerPath(resolvedPath); manager.ManagesController() {
-			return manager
-		}
+	if err != nil {
+		resolvedPath = executablePath
+	}
+	if manager := detectInstallManagerPath(resolvedPath); manager.ManagesController() {
+		return manager
 	}
 
 	// WinGet's Apps & Features registration covers portable packages installed
 	// at a custom --location outside the standard package roots.
-	if registered(executablePath) ||
-		(err == nil && resolvedPath != executablePath && registered(resolvedPath)) {
+	if registered(executablePath) || (resolvedPath != executablePath && registered(resolvedPath)) {
 		return InstallManagerWinGet
 	}
 	return InstallManagerSelfManaged
 }
 
+// The layouts of package-manager installs, matched on a lowercased path with
+// forward slashes. A directory that only shares a name with one of them (a
+// checkout in ~/homebrew, say) is not an install. public/install.sh knows the
+// Homebrew ones too.
+var (
+	// A default prefix, or a keg (Cellar/<formula>/<version>/bin/fleet) or cask
+	// (Caskroom/<cask>/<version>/fleet) under any prefix.
+	homebrewLayout = regexp.MustCompile(`^/opt/homebrew/|/\.linuxbrew/|/cellar/[^/]+/[^/]+/bin/[^/]+$|/caskroom/[^/]+/[^/]+/[^/]+$`)
+	// WinGet's portable roots: per user under LocalAppData, per machine under
+	// Program Files.
+	wingetLayout = regexp.MustCompile(`(/appdata/local/microsoft|^[a-z]:/program files( \(x86\))?)/winget/(packages/[^/]+|links)/`)
+)
+
 func detectInstallManagerPath(executablePath string) InstallManager {
 	p := strings.ToLower(filepath.ToSlash(filepath.Clean(strings.TrimSpace(executablePath))))
 	p = strings.ReplaceAll(p, `\`, "/")
-	if strings.Contains(p, "/homebrew/") ||
-		strings.Contains(p, "/cellar/") ||
-		strings.Contains(p, "/linuxbrew/") {
+	switch {
+	case homebrewLayout.MatchString(p):
 		return InstallManagerHomebrew
-	}
-	if strings.Contains(p, "/microsoft/winget/packages/") ||
-		strings.Contains(p, "/microsoft/winget/links/") ||
-		strings.Contains(p, "/winget/packages/") ||
-		strings.Contains(p, "/winget/links/") {
+	case wingetLayout.MatchString(p):
 		return InstallManagerWinGet
+	default:
+		return InstallManagerSelfManaged
 	}
-	return InstallManagerSelfManaged
 }
 
 // RuntimeInstallManager checks the currently running controller executable.

@@ -438,3 +438,243 @@ func TestReleaseWorkflowsGateSigningSecretsAndTheManifest(t *testing.T) {
 		t.Fatalf("release-secrets runs on push (if: %q)", job.If)
 	}
 }
+
+// FND-0340, FND-0343: the scripts are downloaded one by one, so the blocks they
+// share are copies; they must stay the same.
+func TestInstallScriptsShareTheirHelpers(t *testing.T) {
+	installer := repoFile(t, "public/install.sh")
+	for _, tc := range []struct{ file, name string }{
+		{"public/install", "download helpers"},
+		{"public/uninstall.sh", "homebrew helpers"},
+	} {
+		begin, end := "# >>> "+tc.name, "# <<< "+tc.name
+		if scriptBlock(t, repoFile(t, tc.file), begin, end) != scriptBlock(t, installer, begin, end) {
+			t.Errorf("the %s of %s differ from public/install.sh", tc.name, tc.file)
+		}
+	}
+}
+
+// FND-0340: a system without a release is refused before anything is
+// downloaded, and the wrapper follows no redirect off the site.
+func TestInstallWrapperRefusals(t *testing.T) {
+	wrapper := filepath.Join("..", "..", "public", "install")
+	for _, shell := range posixShells(t) {
+		root := t.TempDir()
+		fake := filepath.Join(root, "fakebin")
+		if err := os.MkdirAll(fake, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		log := filepath.Join(root, "curl.log")
+		writeExecutable(t, filepath.Join(fake, "uname"), "#!/bin/sh\necho \"$FAKE_OS\"\n")
+		writeExecutable(t, filepath.Join(fake, "getent"), "#!/bin/sh\necho '93.184.215.14 STREAM x'\n")
+		writeExecutable(t, filepath.Join(fake, "curl"), `#!/bin/sh
+while [ $# -gt 0 ]; do
+  case "$1" in -D) hdr="$2"; shift 2 ;; -o) shift 2 ;; https:*) echo "$1" >> "$CURL_LOG"; shift ;; *) shift ;; esac
+done
+printf 'HTTP/1.1 302 Found\r\nLocation: https://github.com/x/install.sh\r\n\r\n' > "$hdr"
+printf 302
+`)
+		run := func(osName string) (string, error) {
+			cmd := shellCommand(shell, wrapper)
+			cmd.Env = []string{"PATH=" + fake + ":/usr/bin:/bin", "HOME=" + root, "TMPDIR=" + root, "CURL_LOG=" + log, "FAKE_OS=" + osName}
+			out, err := cmd.CombinedOutput()
+			return string(out), err
+		}
+		for _, osName := range []string{"FreeBSD", "OpenBSD", "NetBSD"} {
+			if out, err := run(osName); err == nil || !strings.Contains(out, "unsupported operating system: "+osName) {
+				t.Errorf("%s on %s: %v\n%s", shell, osName, err, out)
+			}
+		}
+		if _, err := os.Stat(log); !os.IsNotExist(err) {
+			t.Errorf("%s: something was downloaded on an unsupported system (%v)", shell, err)
+		}
+		if out, err := run("Linux"); err == nil || !strings.Contains(out, "unapproved download host: github.com") {
+			t.Errorf("%s: a redirect off the site: %v\n%s", shell, err, out)
+		}
+		if got, _ := os.ReadFile(log); string(got) != "https://fleet.cenvero.org/install.sh\n" {
+			t.Errorf("%s: curl calls = %q", shell, got)
+		}
+	}
+}
+
+// FND-0337: root installs the missing tools without sudo, after fetching the
+// package lists; another user goes through sudo.
+func TestInstallShInstallsToolsWithoutSudoAsRoot(t *testing.T) {
+	text := repoFile(t, "public/install.sh")
+	start, stop := strings.Index(text, "# as_root COMMAND"), strings.Index(text, "# >>> install-target helpers")
+	if start < 0 || stop < start {
+		t.Fatal("pkg_install not found")
+	}
+	for _, shell := range posixShells(t) {
+		for _, tc := range []struct {
+			name, uid, aptUpdate string
+			sudo                 bool
+			want                 string
+			fails                bool
+		}{
+			{"root without sudo", "0", "0", false, "apt-get update\napt-get install -y jq\n", false},
+			{"root with a broken source", "0", "1", false, "apt-get update\napt-get install -y jq\n", false},
+			{"user with sudo", "1000", "0", true, "sudo apt-get update\napt-get update\nsudo apt-get install -y jq\napt-get install -y jq\n", false},
+			{"user without sudo", "1000", "0", false, "", true},
+		} {
+			fake, log := t.TempDir(), filepath.Join(t.TempDir(), "log")
+			writeExecutable(t, filepath.Join(fake, "id"), "#!/bin/sh\necho "+tc.uid+"\n")
+			writeExecutable(t, filepath.Join(fake, "apt-get"), "#!/bin/sh\necho \"apt-get $*\" >> '"+log+"'\n[ \"$1\" != update ] || exit "+tc.aptUpdate+"\n")
+			if tc.sudo {
+				writeExecutable(t, filepath.Join(fake, "sudo"), "#!/bin/sh\necho \"sudo $*\" >> '"+log+"'\nexec \"$@\"\n")
+			}
+			driver := filepath.Join(t.TempDir(), "driver.sh")
+			if err := os.WriteFile(driver, []byte("set -eu\nOS=linux\nwarn() { echo \"$1\"; }\n"+text[start:stop]+"pkg_install jq\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// Only the fakes: the test machine's own sudo and apt-get must not
+			// be found.
+			cmd := shellCommand(shell, driver)
+			cmd.Env = []string{"PATH=" + fake}
+			out, err := cmd.CombinedOutput()
+			got, _ := os.ReadFile(log)
+			if (err != nil) != tc.fails || string(got) != tc.want {
+				t.Errorf("%s, %s: error %v, commands %q, want %q\n%s", shell, tc.name, err, got, tc.want, out)
+			}
+		}
+	}
+}
+
+// FND-0338: the colour variables hold escapes as text, which printf interprets
+// in its format and in %b arguments but prints as they are for %s.
+func TestInstallShPrintsColoursAsEscapes(t *testing.T) {
+	const colours = "BOLD='\\033[1m'; DIM='\\033[2m'; GREEN='\\033[0;32m'; CYAN='\\033[0;36m'; RESET='\\033[0m'; VERSION=v1.2.3\n"
+	script := colours
+	for _, line := range strings.Split(repoFile(t, "public/install.sh"), "\n") {
+		if strings.HasPrefix(line, "printf ") && strings.Contains(line, "${RESET}") {
+			script += line + "\n"
+		}
+	}
+	for _, shell := range posixShells(t) {
+		out, err := shellCommand(shell, "-c", script).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", shell, err, out)
+		}
+		text := string(out)
+		if strings.Contains(text, `\033`) || !strings.Contains(text, "\x1b[1m  Cenvero Fleet installer\x1b[0m") ||
+			!strings.Contains(text, "Cenvero Fleet v1.2.3 installed") || !strings.Contains(text, "\x1b[1mfleet init\x1b[0m") {
+			t.Errorf("%s: banner = %q", shell, text)
+		}
+	}
+}
+
+// FND-0343: uninstall.sh removes only Fleet's own binaries, leaves Homebrew's
+// to brew and asks before removing.
+func TestUninstallShRemovesOnlyFleetsOwnBinary(t *testing.T) {
+	const fleet = "\x7fELF\x00\x01 github.com/cenvero/fleet/internal/cli.Execute\x00\xff"
+	source := repoFile(t, "public/uninstall.sh")
+	for _, shell := range posixShells(t) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		text := strings.NewReplacer(`"/usr/`, `"`+root+`/usr/`, `"/opt/`, `"`+root+`/opt/`).Replace(source)
+		// The fake sudo keeps the script from the machine's own.
+		fake := filepath.Join(root, "fakebin")
+		for _, dir := range []string{"usr/bin", "usr/local/bin", "usr/local/Cellar/cenvero-fleet/2.7.0/bin", "opt/homebrew/bin", "home/.local/bin", "fakebin"} {
+			if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if strings.Contains(text, `"/usr/`) || strings.Contains(text, `"/opt/`) {
+			t.Fatal("a system path is left in the script")
+		}
+		writeExecutable(t, filepath.Join(fake, "sudo"), "#!/bin/sh\necho 'unexpected sudo' >&2\nexit 1\n")
+		script := filepath.Join(root, "uninstall.sh")
+		if err := os.WriteFile(script, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		own := filepath.Join(root, "usr/bin/fleet")
+		oldCopy := filepath.Join(root, "opt/homebrew/bin/fleet")
+		keg := filepath.Join(root, "usr/local/Cellar/cenvero-fleet/2.7.0/bin/fleet")
+		brewLink := filepath.Join(root, "usr/local/bin/fleet")
+		other := filepath.Join(home, ".local/bin/fleet")
+		ran := filepath.Join(root, "ran")
+		writeExecutable(t, own, fleet)
+		writeExecutable(t, oldCopy, fleet)
+		writeExecutable(t, keg, fleet)
+		writeExecutable(t, other, "#!/bin/sh\ntouch '"+ran+"'\necho 'Cenvero Fleet v9'\n")
+		if err := os.Symlink("../Cellar/cenvero-fleet/2.7.0/bin/fleet", brewLink); err != nil {
+			t.Fatal(err)
+		}
+		run := func(env []string, args ...string) (string, error) {
+			// In a session of its own there is no terminal to ask on.
+			fields := append(strings.Fields(shell), append([]string{script}, args...)...)
+			cmd := exec.Command(fields[0], fields[1:]...) // #nosec G204 -- test shells
+			if setsid, err := exec.LookPath("setsid"); err == nil {
+				cmd = exec.Command(setsid, append([]string{"-w"}, fields...)...) // #nosec G204 -- test shells
+			} else if len(args) == 0 && len(env) == 0 {
+				t.Skip("setsid is not installed")
+			}
+			cmd.Env = append([]string{"PATH=" + fake + ":/usr/bin:/bin", "HOME=" + home}, env...)
+			out, err := cmd.CombinedOutput()
+			return string(out), err
+		}
+		exists := func(path string) bool { _, err := os.Lstat(path); return err == nil }
+
+		if out, err := run(nil); err == nil || !exists(own) || !exists(oldCopy) || !strings.Contains(out, "no terminal to ask on") || strings.Contains(out, "removed ") {
+			t.Fatalf("%s: without a terminal: %v\n%s", shell, err, out)
+		}
+		out, err := run(nil, "--yes")
+		if err != nil || exists(own) || exists(oldCopy) {
+			t.Fatalf("%s: --yes: %v\n%s", shell, err, out)
+		}
+		if !exists(brewLink) || !exists(keg) || !strings.Contains(out, "brew uninstall cenvero-fleet") {
+			t.Errorf("%s: the Homebrew install was touched:\n%s", shell, out)
+		}
+		if !exists(other) || exists(ran) || !strings.Contains(out, other+" is not a Cenvero Fleet binary") {
+			t.Errorf("%s: another program was removed or run:\n%s", shell, out)
+		}
+		if err := os.Remove(brewLink); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := run([]string{"FLEET_UNINSTALL_YES=1"}); err != nil || !strings.Contains(out, "No Cenvero Fleet binary found") || strings.Contains(out, "removed") {
+			t.Errorf("%s: with nothing to remove: %v\n%s", shell, err, out)
+		}
+		if _, err := run(nil, "--force"); err == nil {
+			t.Errorf("%s: an unknown option was accepted", shell)
+		}
+	}
+}
+
+// FND-0342, FND-0367: install.ps1 leaves the session that runs it as it was,
+// and the Windows smoke test runs only in CI.
+func TestPowerShellInstallerScopeAndTestGuard(t *testing.T) {
+	text := repoFile(t, "public/install.ps1")
+	var code []string
+	for _, line := range strings.Split(text, "\n") {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			code = append(code, line)
+		}
+	}
+	if code[0] != "& {" || code[len(code)-1] != "}" {
+		t.Fatalf("install.ps1 is not one script block: starts %q, ends %q", code[0], code[len(code)-1])
+	}
+	smoke := repoFile(t, "scripts/test-windows-installer.ps1")
+	guard, first := strings.Index(smoke, `$env:GITHUB_ACTIONS -ne "true"`), strings.Index(smoke, "Invoke-RestMethod")
+	if guard < 0 || first < guard {
+		t.Fatal("the Windows smoke test does not check for GitHub Actions first")
+	}
+
+	pwsh, err := exec.LookPath("pwsh")
+	if err != nil {
+		t.Skip("pwsh is not installed")
+	}
+	// The unknown architecture stops the installer before any download.
+	abs, _ := filepath.Abs(filepath.Join("..", "..", "public", "install.ps1"))
+	driver := `$ErrorActionPreference = "Continue"; $env:PROCESSOR_ARCHITEW6432 = "none"
+$failed = $false
+try { Get-Content -Raw '` + strings.ReplaceAll(abs, "'", "''") + `' | Invoke-Expression } catch { $failed = "$_" -like "Unsupported architecture*" }
+if (-not $failed) { throw "the installer did not stop at the architecture" }
+if ($ErrorActionPreference -ne "Continue") { throw "ErrorActionPreference leaked" }
+if ($null -ne $notSetAnywhere) { throw "impossible" }
+if (Get-Command Get-ApprovedFile -ErrorAction SilentlyContinue) { throw "functions leaked" }
+"ALL PASS"`
+	out, err := exec.Command(pwsh, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", driver).CombinedOutput() // #nosec G204 -- test driver
+	if err != nil || !strings.Contains(string(out), "ALL PASS") {
+		t.Fatalf("install.ps1 changed its caller's session: %v\n%s", err, out)
+	}
+}
