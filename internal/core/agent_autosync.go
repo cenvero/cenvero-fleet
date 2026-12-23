@@ -121,12 +121,13 @@ func (u UpdateConfig) AgentAutoUpdateAllowed() bool {
 // the daemon in app.go/reverse.go should use it too): nil when allowed,
 // otherwise ErrAgentAutoSyncOff or
 // ErrAgentAutoUpdatePolicy. It reads config.toml, so a long-running daemon
-// follows `fleet sync-agent auto off` or a policy change without a restart;
-// when the file cannot be read it uses the config the App was opened with.
+// follows `fleet sync-agent auto off` or a policy change without a restart.
+// When the file cannot be loaded nobody can tell whether updates are still
+// wanted, so none is made: the error is then the load error.
 func (a *App) agentAutoUpdateGate() error {
-	cfg := a.Config
-	if disk, err := LoadConfig(ConfigPath(a.ConfigDir)); err == nil {
-		cfg = disk
+	cfg, err := LoadConfig(ConfigPath(a.ConfigDir))
+	if err != nil {
+		return fmt.Errorf("agents are not updated automatically while the config cannot be loaded: %w", err)
 	}
 	switch {
 	case !cfg.Updates.AgentAutoSyncEnabled():
@@ -215,9 +216,19 @@ func AgentAutoSyncDue(state AgentSyncState, now time.Time) bool {
 // ClaimAgentAutoSync records a run as started now when one is due, and reports
 // whether it did. The check and the write happen under a lock, so when several
 // fleet commands (and the daemon) race, exactly one of them starts the run.
+//
+// A claim that could not be saved is no claim: without the new time on disk
+// every later poll would start another run.
 func ClaimAgentAutoSync(configDir, trigger string, now time.Time) bool {
+	claimed, _ := claimAgentAutoSync(configDir, trigger, now)
+	return claimed
+}
+
+// claimAgentAutoSync is ClaimAgentAutoSync with the reason a claim could not
+// be saved.
+func claimAgentAutoSync(configDir, trigger string, now time.Time) (bool, error) {
 	claimed := false
-	_ = updateAgentSyncState(configDir, func(state *AgentSyncState) bool {
+	err := updateAgentSyncState(configDir, func(state *AgentSyncState) bool {
 		if !AgentAutoSyncDue(*state, now) {
 			return false
 		}
@@ -226,7 +237,10 @@ func ClaimAgentAutoSync(configDir, trigger string, now time.Time) bool {
 		claimed = true
 		return true
 	})
-	return claimed
+	if err != nil {
+		return false, fmt.Errorf("save the agent sync schedule: %w", err)
+	}
+	return claimed, nil
 }
 
 // updateAgentSyncState applies fn to the stored state under the state lock and
@@ -393,10 +407,11 @@ func (a *App) RunAgentSync(ctx context.Context, serverNames []string, opts Agent
 		a.recordAgentSync(opts, serverNames, started, result, info, nil)
 		return result, nil
 	}
-	result, held := a.autoSyncRollout(ctx, plan, opts.Progress)
+	result, held := a.autoSyncRollout(ctx, plan, agentUpdateRun{trigger: opts.Trigger}, opts.Progress)
 	info.held = held
-	a.recordAgentSync(opts, serverNames, started, result, info, nil)
-	return result, nil
+	err = result.stopped(ctx)
+	a.recordAgentSync(opts, serverNames, started, result, info, err)
+	return result, err
 }
 
 // syncPartialFailure is the error for a manual sync in which some servers
@@ -516,8 +531,9 @@ func (a *App) agentSyncChannelVersion(ctx context.Context) (string, error) {
 }
 
 // autoSyncRollout updates plan's targets behind the canary gate and returns
-// the result and the servers a failed canary held back.
-func (a *App) autoSyncRollout(ctx context.Context, plan autoSyncPlan, progress func(SyncAgentProgress)) (FleetSyncAgentResult, []string) {
+// the result and the servers a failed canary held back. When ctx ends, the
+// servers not reached are the result's NotStarted instead.
+func (a *App) autoSyncRollout(ctx context.Context, plan autoSyncPlan, run agentUpdateRun, progress func(SyncAgentProgress)) (FleetSyncAgentResult, []string) {
 	byName := make(map[string]ServerRecord, len(plan.targets))
 	names := make([]string, 0, len(plan.targets))
 	for _, server := range plan.targets {
@@ -525,6 +541,7 @@ func (a *App) autoSyncRollout(ctx context.Context, plan autoSyncPlan, progress f
 		names = append(names, server.Name)
 	}
 	sort.Strings(names)
+	var notStarted []string
 	outcome, _ := RunCanaryRollout(CanaryRollout{
 		Servers: names,
 		Canary:  agentAutoSyncCanary,
@@ -533,15 +550,19 @@ func (a *App) autoSyncRollout(ctx context.Context, plan autoSyncPlan, progress f
 			for _, name := range batch {
 				records = append(records, byName[name])
 			}
-			synced := a.syncAgentRecords(ctx, records, nil, plan.want, progress)
+			synced := a.syncAgentRecords(ctx, records, nil, plan.want, run, progress)
 			byResult := make(map[string]SyncAgentResult, len(synced.Agents))
 			for _, r := range synced.Agents {
 				byResult[r.Server] = r
 			}
 			results := make([]SyncAgentResult, 0, len(batch))
 			var failed []string
+			notStarted = append(notStarted, synced.NotStarted...)
 			for _, name := range batch {
-				r := byResult[name]
+				r, started := byResult[name]
+				if !started {
+					continue
+				}
 				// An unreachable canary is not held against the release:
 				// RunCanaryRollout tries the next server instead.
 				if r.Error != "" && !r.NotSent {
@@ -552,7 +573,7 @@ func (a *App) autoSyncRollout(ctx context.Context, plan autoSyncPlan, progress f
 			if len(failed) > 0 {
 				return results, fmt.Errorf("%d agent update(s) failed: %s", len(failed), strings.Join(failed, ", "))
 			}
-			return results, nil
+			return results, synced.stopped(ctx)
 		},
 		Verify: func(_ []string, results []SyncAgentResult) error {
 			var failed []string
@@ -573,7 +594,7 @@ func (a *App) autoSyncRollout(ctx context.Context, plan autoSyncPlan, progress f
 		},
 	})
 	// A record that cannot be read is a server this run could not update.
-	unreadable := a.syncAgentRecords(ctx, nil, plan.unreadable, plan.want, progress)
+	unreadable := a.syncAgentRecords(ctx, nil, plan.unreadable, plan.want, run, progress)
 	outcome.Results = append(outcome.Results, unreadable.Agents...)
 
 	result := FleetSyncAgentResult{
@@ -592,6 +613,11 @@ func (a *App) autoSyncRollout(ctx context.Context, plan autoSyncPlan, progress f
 		}
 	}
 	sort.Slice(result.Agents, func(i, j int) bool { return result.Agents[i].Server < result.Agents[j].Server })
+	if ctx.Err() != nil {
+		result.NotStarted = append(notStarted, outcome.Held...)
+		sort.Strings(result.NotStarted)
+		return result, nil
+	}
 	return result, outcome.Held
 }
 
@@ -661,7 +687,7 @@ func (a *App) recordAgentSync(opts AgentSyncOptions, serverNames []string, start
 	if want == "" {
 		want = version.Canonical(version.Version)
 	}
-	skipped := info.skipped + len(info.held)
+	skipped := info.skipped + len(info.held) + len(result.NotStarted)
 	note := ""
 	if len(info.held) > 0 {
 		note = fmt.Sprintf("the canary update failed, so %d agent(s) were held back until the next run: %s",
@@ -913,8 +939,11 @@ func (a *App) queueConnectedAgentSync(serverName, agentVersion string) bool {
 	}
 	// The settings on disk, not the daemon's startup copy: `fleet sync-agent
 	// auto off` or a policy change takes effect without a daemon restart.
-	if a.agentAutoUpdateGate() != nil {
+	switch err := a.agentAutoUpdateGate(); {
+	case agentAutoSyncSkip(err):
 		return false
+	case err != nil:
+		return true // the config cannot be loaded: no update, the caller's included
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -1001,11 +1030,26 @@ func (a *App) runAgentAutoSync(ctx context.Context, q *agentConnectSyncQueue) {
 			logf("%s run: %d updated/delivered, %d up to date, %d failed", trigger, result.Synced, result.AlreadyUpToDate, result.Failed)
 		}
 	}
+	lastProblem := ""
 	checkSchedule := func() {
-		if a.agentAutoUpdateGate() != nil {
+		err := a.agentAutoUpdateGate()
+		if agentAutoSyncSkip(err) {
 			return
 		}
-		if ClaimAgentAutoSync(a.ConfigDir, "daemon", time.Now()) {
+		claimed := false
+		if err == nil {
+			claimed, err = claimAgentAutoSync(a.ConfigDir, "daemon", time.Now())
+		}
+		// Polls are minutes apart; say the same thing once.
+		problem := ""
+		if err != nil {
+			problem = err.Error()
+		}
+		if problem != "" && problem != lastProblem {
+			logf("no scheduled run: %s", problem)
+		}
+		lastProblem = problem
+		if claimed {
 			run(nil, "daemon")
 		}
 	}

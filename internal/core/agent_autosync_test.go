@@ -47,6 +47,8 @@ type agentSyncTestApp struct {
 	noop     map[string]bool
 	head     string
 	fetchErr error
+	// onApply, when set, sees each update.apply first and may answer it.
+	onApply func(server string, payload proto.UpdateApplyPayload) (reply proto.Envelope, answered bool)
 }
 
 func newAgentSyncTestApp(t *testing.T, agents map[string]string, windows ...string) *agentSyncTestApp {
@@ -107,6 +109,15 @@ func newAgentSyncTestAppWithPolicy(t *testing.T, policy update.Policy, agents ma
 	app.ReverseRPCContext = func(_ context.Context, server string, env proto.Envelope) (proto.Envelope, error) {
 		if env.Action != "update.apply" {
 			return proto.Envelope{}, errors.New("unexpected action " + env.Action)
+		}
+		if ta.onApply != nil {
+			payload, err := proto.DecodePayload[proto.UpdateApplyPayload](env.Payload)
+			if err != nil {
+				return proto.Envelope{}, err
+			}
+			if reply, answered := ta.onApply(server, payload); answered {
+				return reply, nil
+			}
 		}
 		ta.mu.Lock()
 		defer ta.mu.Unlock()
@@ -289,24 +300,28 @@ func TestRunAgentSyncNeverOverlaps(t *testing.T) {
 		t.Fatalf("err = %v, want ErrAgentSyncBusy", err)
 	}
 
-	var waited atomic.Bool
+	waiting := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
 		_, err := ta.RunAgentSync(context.Background(), nil, AgentSyncOptions{
-			Trigger: "manual", Wait: true, OnWait: func() { waited.Store(true) },
+			Trigger: "manual", Wait: true, OnWait: func() { close(waiting) },
 		})
 		done <- err
 	}()
-	time.Sleep(300 * time.Millisecond)
+	// OnWait is called once, after the run found the lock held.
+	select {
+	case <-waiting:
+	case err := <-done:
+		t.Fatalf("the run did not wait for the lock (err %v)", err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("OnWait was not called")
+	}
 	if got := ta.takeCalls(); len(got) != 0 {
 		t.Fatalf("a waiting run updated %v before the lock was free", got)
 	}
 	release()
 	if err := <-done; err != nil {
 		t.Fatalf("waiting run: %v", err)
-	}
-	if !waited.Load() {
-		t.Fatal("OnWait was not called")
 	}
 	if got := ta.takeCalls(); len(got) != 1 {
 		t.Fatalf("updated %v after the lock was free, want [old]", got)

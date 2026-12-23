@@ -207,35 +207,32 @@ func (f fakeAgentUpdater) Apply(context.Context, proto.UpdateApplyPayload) (agen
 }
 
 func TestApplyFleetUpdateCanTargetSubset(t *testing.T) {
-	t.Parallel()
-
-	configDir := filepath.Join(t.TempDir(), "fleet")
-	if _, err := Initialize(InitOptions{
-		ConfigDir:       configDir,
-		Alias:           "fleet",
-		DefaultMode:     transport.ModeDirect,
-		CryptoAlgorithm: "ed25519",
-		UpdateChannel:   "stable",
-		UpdatePolicy:    update.PolicyNotifyOnly,
-	}); err != nil {
-		t.Fatalf("Initialize() error = %v", err)
+	setControllerVersion(t, "v1.2.3")
+	ta := newAgentSyncTestApp(t, map[string]string{"one": "v1.2.2", "two": "v1.2.2"})
+	controllerUpdates := 0
+	ta.ControllerUpdater = func(context.Context, update.ApplyOptions) (update.ApplyResult, error) {
+		controllerUpdates++
+		return update.ApplyResult{Channel: "stable", CurrentVersion: "v1.2.2", Version: "v1.2.3"}, nil
 	}
 
-	app, err := Open(configDir)
+	result, err := ta.ApplyFleetUpdate(context.Background(), []string{"two"}, false, false)
 	if err != nil {
-		t.Fatalf("Open() error = %v", err)
+		t.Fatal(err)
 	}
-	defer app.Close()
-
-	app.ControllerUpdater = func(context.Context, update.ApplyOptions) (update.ApplyResult, error) {
-		return update.ApplyResult{Channel: "stable", CurrentVersion: "dev", Version: "v1.2.3"}, nil
+	if got := ta.takeCalls(); len(got) != 1 || got[0] != "two" {
+		t.Fatalf("updated %v, want [two]", got)
 	}
-	if err := app.AddServer(ServerRecord{Name: "only-node", Address: "127.0.0.1", Port: 2303, Mode: transport.ModeDirect, User: "cenvero-agent"}); err != nil {
-		t.Fatalf("AddServer() error = %v", err)
+	if result.Attempted != 1 || result.Succeeded != 1 || len(result.Agents) != 1 || result.Agents[0].Server != "two" || controllerUpdates != 1 {
+		t.Fatalf("result = %+v after %d controller update(s)", result, controllerUpdates)
 	}
 
-	if _, err = app.ApplyFleetUpdate(context.Background(), []string{"missing-node"}, false, false); err == nil {
-		t.Fatalf("expected ApplyFleetUpdate() to fail for a missing targeted server")
+	// A name that does not exist stops the command before the controller is
+	// replaced.
+	if _, err := ta.ApplyFleetUpdate(context.Background(), []string{"two", "missing-node"}, false, false); err == nil {
+		t.Fatal("ApplyFleetUpdate() accepted a server that does not exist")
+	}
+	if got := ta.takeCalls(); len(got) != 0 || controllerUpdates != 1 {
+		t.Fatalf("updated %v and the controller %d time(s) for a server that does not exist", got, controllerUpdates-1)
 	}
 }
 
@@ -420,31 +417,86 @@ func TestWindowsAgentDeliveryPreservesObservedVersionUntilReconnect(t *testing.T
 	}
 }
 
-// `update apply --allow-downgrade` takes the controller back, but agents
-// refuse a downgrade and update.apply cannot pass the flag on: an agent newer
-// than the controller's new version is reported as not downgraded (and the
-// command exits non-zero) instead of being sent a request it refuses with
-// "pass --allow-downgrade", while older agents are still updated.
-func TestApplyFleetUpdateDowngradeReportsNewerAgents(t *testing.T) {
+// `update apply --allow-downgrade` passes the flag on to the agents (it used
+// to stop at the controller). An agent from before the flag still refuses; it
+// is reported as too old for it, not told to pass the flag that was passed.
+func TestApplyFleetUpdateDowngradeReachesAgents(t *testing.T) {
 	setControllerVersion(t, "v1.2.3")
-	ta := newAgentSyncTestApp(t, map[string]string{"newer": "v1.2.3", "older": "v1.2.1"})
+	ta := newAgentSyncTestApp(t, map[string]string{"newer": "v1.2.3", "older": "v1.2.1", "outdated": "v1.2.3"})
 	ta.ControllerUpdater = func(_ context.Context, opts update.ApplyOptions) (update.ApplyResult, error) {
 		if !opts.AllowDowngrade {
 			t.Error("the controller update did not get AllowDowngrade")
 		}
 		return update.ApplyResult{Channel: "stable", CurrentVersion: "v1.2.3", Version: "v1.2.2", Applied: true}, nil
 	}
+	ta.onApply = func(server string, payload proto.UpdateApplyPayload) (proto.Envelope, bool) {
+		if !payload.AllowDowngrade {
+			t.Errorf("%s did not get allow_downgrade", server)
+		}
+		if server == "outdated" {
+			return proto.Envelope{Error: &proto.Error{Code: "update_failed", Message: "refusing to downgrade from v1.2.3 to v1.2.2 (anti-rollback); pass --allow-downgrade to override"}}, true
+		}
+		return proto.Envelope{}, false
+	}
 	result, err := ta.ApplyFleetUpdate(context.Background(), nil, false, true)
 	var partial *PartialFailureError
-	if !errors.As(err, &partial) || partial.ExitCode() != 3 || len(partial.Failed) != 1 || partial.Failed[0] != "newer" {
-		t.Fatalf("err = %v, want a partial failure of newer", err)
+	if !errors.As(err, &partial) || partial.ExitCode() != 3 || len(partial.Failed) != 1 || partial.Failed[0] != "outdated" {
+		t.Fatalf("err = %v, want a partial failure of outdated", err)
 	}
-	if got := ta.takeCalls(); len(got) != 1 || got[0] != "older" {
-		t.Fatalf("update.apply sent to %v, want only [older]", got)
+	if got := ta.takeCalls(); len(got) != 2 {
+		t.Fatalf("updated %v, want [newer older]", got)
 	}
 	for _, r := range result.Agents {
-		if r.Server == "newer" && !strings.Contains(r.Error, "not downgraded") {
-			t.Fatalf("newer: %+v", r)
+		if r.Server == "outdated" && !strings.Contains(r.Error, "too old to accept --allow-downgrade") {
+			t.Fatalf("outdated: %+v", r)
+		}
+	}
+	if entries := auditEntries(t, ta.App, "agent.update.apply"); len(entries) != 2 || !strings.Contains(entries[0].Details, "override=allow-downgrade") {
+		t.Fatalf("audit = %+v", entries)
+	}
+}
+
+// FND-0734: what the operator allowed, and the running version, reach the
+// controller's updater; nothing is allowed unasked.
+func TestApplyFleetUpdateForwardsItsOptions(t *testing.T) {
+	for _, tc := range []struct {
+		running, want       string
+		unsigned, downgrade bool
+	}{
+		{"v1.2.3", "v1.2.3", false, false},
+		{"v1.2.3", "v1.2.3", true, false},
+		{"v1.2.3", "v1.2.3", false, true},
+		{"dev", "", false, false},
+	} {
+		setControllerVersion(t, tc.running)
+		ta := newAgentSyncTestApp(t, map[string]string{"one": "v1.2.2"})
+		ta.head = "v1.2.3"
+		var got update.ApplyOptions
+		ta.ControllerUpdater = func(_ context.Context, opts update.ApplyOptions) (update.ApplyResult, error) {
+			got = opts
+			return update.ApplyResult{
+				Channel: "stable", CurrentVersion: "v1.2.2", Version: "v1.2.3", Applied: true, BackupPath: "/backup/fleet",
+				SignatureVerified: !tc.unsigned, UnsignedOverride: tc.unsigned, DowngradeOverride: tc.downgrade,
+			}, nil
+		}
+		ta.onApply = func(_ string, payload proto.UpdateApplyPayload) (proto.Envelope, bool) {
+			if payload.AllowDowngrade != tc.downgrade {
+				t.Errorf("%+v: the agent got allow_downgrade=%t", tc, payload.AllowDowngrade)
+			}
+			return proto.Envelope{}, false
+		}
+		if _, err := ta.ApplyFleetUpdate(context.Background(), nil, tc.unsigned, tc.downgrade); err != nil {
+			t.Fatalf("%+v: %v", tc, err)
+		}
+		if got.AllowUnsigned != tc.unsigned || got.AllowDowngrade != tc.downgrade || got.CurrentVersion != tc.want {
+			t.Errorf("%+v: options = %+v", tc, got)
+		}
+		// The audit entry says what was verified and what was overridden.
+		entries := auditEntries(t, ta.App, "update.apply")
+		if len(entries) != 1 || !strings.Contains(entries[0].Details, "/backup/fleet") ||
+			strings.Contains(entries[0].Details, "override=allow-unsigned") != tc.unsigned ||
+			strings.Contains(entries[0].Details, "override=allow-downgrade") != tc.downgrade {
+			t.Errorf("%+v: audit = %+v", tc, entries)
 		}
 	}
 }

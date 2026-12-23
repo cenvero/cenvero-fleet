@@ -8,9 +8,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -29,6 +31,16 @@ type FleetUpdateResult struct {
 	Attempted  int                      `json:"attempted"`
 	Succeeded  int                      `json:"succeeded"`
 	Failed     int                      `json:"failed"`
+	// NotStarted lists the servers left alone because the command was
+	// interrupted.
+	NotStarted []string `json:"not_started,omitempty"`
+}
+
+// stoppedError is the error of a rollout that was interrupted with servers
+// left to do. A caller may print only the error, so it says what was done.
+func stoppedError(ctx context.Context, done string, notStarted []string) error {
+	return fmt.Errorf("stopped before %d server(s) were started (%s); %s: %w",
+		len(notStarted), strings.Join(notStarted, ", "), done, context.Cause(ctx))
 }
 
 // PartialFailureError is returned, with the complete result, by a command that
@@ -373,7 +385,7 @@ func (a *App) ApplyUpdate(ctx context.Context, allowUnsigned, allowDowngrade boo
 			Action:   "update.apply",
 			Target:   result.Version,
 			Operator: a.operator(),
-			Details:  result.BackupPath,
+			Details:  result.AuditDetails(),
 		})
 	}
 	return result, nil
@@ -418,6 +430,12 @@ func (a *App) ApplyFleetUpdate(ctx context.Context, serverNames []string, allowU
 	}
 	defer release()
 
+	// A misspelled --server must not cost a controller update.
+	targets, unreadable, err := a.updateTargets(serverNames)
+	if err != nil {
+		return FleetUpdateResult{}, err
+	}
+
 	var controllerResult update.ApplyResult
 
 	executablePath := a.ExecutablePath
@@ -442,32 +460,18 @@ func (a *App) ApplyFleetUpdate(ctx context.Context, serverNames []string, allowU
 		}
 	}
 
-	targets, unreadable, err := a.updateTargets(serverNames)
-	if err != nil {
-		return FleetUpdateResult{}, err
-	}
-
-	// Agents refuse a downgrade (anti-rollback), and update.apply has no way
-	// to pass --allow-downgrade on to them. Report an agent newer than the
-	// version the controller now runs as not downgraded, instead of sending a
-	// request it would refuse with an error telling the operator to pass the
-	// flag they did pass.
-	downgradeTo := ""
-	if allowDowngrade && !manager.ManagesController() {
-		downgradeTo = version.Canonical(controllerResult.Version)
-	}
-
 	result := FleetUpdateResult{
 		Controller: controllerResult,
 		Agents:     make([]FleetUpdateAgentResult, 0, len(targets)+len(unreadable)),
 	}
-	for _, server := range targets {
-		var targetResult FleetUpdateAgentResult
-		if have := version.Canonical(strings.TrimSpace(server.Observed.AgentVersion)); downgradeTo != "" && isNewerVersion(have, downgradeTo) {
-			targetResult = a.refuseAgentDowngrade(server, have, downgradeTo)
-		} else {
-			targetResult = a.applyAgentUpdate(ctx, server)
+	for i, server := range targets {
+		if ctx.Err() != nil {
+			for _, left := range targets[i:] {
+				result.NotStarted = append(result.NotStarted, left.Name)
+			}
+			break
 		}
+		targetResult := a.applyAgentUpdateWith(ctx, server, agentUpdateRun{allowDowngrade: allowDowngrade})
 		result.Agents = append(result.Agents, targetResult)
 		result.Attempted++
 		if targetResult.Error == "" {
@@ -486,6 +490,13 @@ func (a *App) ApplyFleetUpdate(ctx context.Context, serverNames []string, allowU
 		result.Attempted++
 		result.Failed++
 	}
+	if len(result.NotStarted) > 0 {
+		done := fmt.Sprintf("%d agent(s) succeeded, %d failed", result.Succeeded, result.Failed)
+		if controllerResult.Applied {
+			done = "the controller was updated to " + controllerResult.Version + ", " + done
+		}
+		return result, stoppedError(ctx, done, result.NotStarted)
+	}
 	if result.Failed > 0 {
 		failed := make([]string, 0, result.Failed)
 		for _, agentResult := range result.Agents {
@@ -503,35 +514,53 @@ func (a *App) ApplyFleetUpdate(ctx context.Context, serverNames []string, allowU
 	return result, nil
 }
 
-// refuseAgentDowngrade is the result for an agent that `update apply
-// --allow-downgrade` cannot take back to the controller's older version.
-func (a *App) refuseAgentDowngrade(server ServerRecord, have, target string) FleetUpdateAgentResult {
-	message := fmt.Sprintf("not downgraded: the agent runs %s, newer than %s, and agents refuse to downgrade "+
-		"(--allow-downgrade applies to the controller only); reinstall the %s agent on this server to roll it back",
-		have, target, target)
-	_ = a.AuditLog.Append(logs.AuditEntry{
-		Action:   "agent.update.failed",
-		Target:   server.Name,
-		Operator: a.operator(),
-		Details:  message,
-	})
-	return FleetUpdateAgentResult{
-		Server:         server.Name,
-		Channel:        a.Config.Updates.Channel,
-		CurrentVersion: server.Observed.AgentVersion,
-		Version:        target,
-		ServiceName:    agentServiceName(server),
-		Error:          message,
-	}
-}
-
 // agentUpdateLockPath is the per-server lock that applyAgentUpdate holds.
 func agentUpdateLockPath(configDir, server string) string {
 	sum := sha256.Sum256([]byte(server))
 	return filepath.Join(configDir, "data", "agent-update", hex.EncodeToString(sum[:16])+".lock")
 }
 
+// agentUpdateRun says why an agent is updated.
+type agentUpdateRun struct {
+	// trigger is what started an automatic run ("daemon", "helper",
+	// "connect"); empty for an operator's command.
+	trigger string
+	// allowDowngrade is the operator's --allow-downgrade. Automatic runs never
+	// set it.
+	allowDowngrade bool
+}
+
+// auditAgentUpdate records what an update did to one server: as the operator
+// for a command, as "system", with the trigger, for an automatic run.
+func (a *App) auditAgentUpdate(run agentUpdateRun, action, server, details string) {
+	operator := a.operator()
+	if run.trigger != "" {
+		operator = "system"
+		details += " trigger=" + run.trigger
+	}
+	_ = a.AuditLog.Append(logs.AuditEntry{Action: action, Target: server, Operator: operator, Details: details})
+}
+
+// applyAgentUpdate is the update of an agent that just connected, which
+// nobody asked for. It follows updates.policy as config.toml says it now; the
+// caller may have checked the policy the daemon started with.
 func (a *App) applyAgentUpdate(ctx context.Context, server ServerRecord) FleetUpdateAgentResult {
+	run := agentUpdateRun{trigger: "connect"}
+	if err := a.agentAutoUpdateGate(); err != nil && !errors.Is(err, ErrAgentAutoSyncOff) {
+		a.auditAgentUpdate(run, "agent.update.failed", server.Name, "not started: "+err.Error())
+		return FleetUpdateAgentResult{
+			Server:         server.Name,
+			Channel:        a.Config.Updates.Channel,
+			CurrentVersion: server.Observed.AgentVersion,
+			ServiceName:    agentServiceName(server),
+			Error:          err.Error(),
+			NotSent:        true,
+		}
+	}
+	return a.applyAgentUpdateWith(ctx, server, run)
+}
+
+func (a *App) applyAgentUpdateWith(ctx context.Context, server ServerRecord, run agentUpdateRun) FleetUpdateAgentResult {
 	serviceName := agentServiceName(server)
 	// One update.apply per server at a time, whichever path sends it (`fleet
 	// update apply`, `fleet sync-agent`, `fleet agent update`, automatic
@@ -551,18 +580,14 @@ func (a *App) applyAgentUpdate(ctx context.Context, server ServerRecord) FleetUp
 	response, err := a.callRPCContext(ctx, server, proto.Envelope{
 		Action: "update.apply",
 		Payload: proto.UpdateApplyPayload{
-			ManifestURL: a.Config.ManifestURL,
-			Channel:     a.Config.Updates.Channel,
-			ServiceName: serviceName,
+			ManifestURL:    a.Config.ManifestURL,
+			Channel:        a.Config.Updates.Channel,
+			ServiceName:    serviceName,
+			AllowDowngrade: run.allowDowngrade,
 		},
 	})
 	if err != nil {
-		_ = a.AuditLog.Append(logs.AuditEntry{
-			Action:   "agent.update.failed",
-			Target:   server.Name,
-			Operator: a.operator(),
-			Details:  err.Error(),
-		})
+		a.auditAgentUpdate(run, "agent.update.failed", server.Name, err.Error())
 		return FleetUpdateAgentResult{
 			Server:         server.Name,
 			Channel:        a.Config.Updates.Channel,
@@ -574,12 +599,12 @@ func (a *App) applyAgentUpdate(ctx context.Context, server ServerRecord) FleetUp
 	}
 	if response.Error != nil {
 		message := response.Error.Code + ": " + response.Error.Message
-		_ = a.AuditLog.Append(logs.AuditEntry{
-			Action:   "agent.update.failed",
-			Target:   server.Name,
-			Operator: a.operator(),
-			Details:  message,
-		})
+		if run.allowDowngrade && strings.Contains(message, "pass --allow-downgrade") {
+			// The agent did not know the flag it was sent.
+			message = fmt.Sprintf("not downgraded: the agent (%s) is too old to accept --allow-downgrade from the controller; "+
+				"reinstall the agent on this server to roll it back (%s)", server.Observed.AgentVersion, message)
+		}
+		a.auditAgentUpdate(run, "agent.update.failed", server.Name, message)
 		return FleetUpdateAgentResult{
 			Server:         server.Name,
 			Channel:        a.Config.Updates.Channel,
@@ -591,12 +616,7 @@ func (a *App) applyAgentUpdate(ctx context.Context, server ServerRecord) FleetUp
 
 	applied, err := proto.DecodePayload[proto.UpdateApplyResult](response.Payload)
 	if err != nil {
-		_ = a.AuditLog.Append(logs.AuditEntry{
-			Action:   "agent.update.failed",
-			Target:   server.Name,
-			Operator: a.operator(),
-			Details:  err.Error(),
-		})
+		a.auditAgentUpdate(run, "agent.update.failed", server.Name, err.Error())
 		return FleetUpdateAgentResult{
 			Server:         server.Name,
 			Channel:        a.Config.Updates.Channel,
@@ -633,12 +653,10 @@ func (a *App) applyAgentUpdate(ctx context.Context, server ServerRecord) FleetUp
 	if applied.BackupPath != "" {
 		details += " backup=" + applied.BackupPath
 	}
-	_ = a.AuditLog.Append(logs.AuditEntry{
-		Action:   "agent.update.apply",
-		Target:   server.Name,
-		Operator: a.operator(),
-		Details:  details,
-	})
+	if run.allowDowngrade {
+		details += " override=allow-downgrade"
+	}
+	a.auditAgentUpdate(run, "agent.update.apply", server.Name, details)
 
 	return FleetUpdateAgentResult{
 		Server:            server.Name,
@@ -701,6 +719,18 @@ type FleetSyncAgentResult struct {
 	Synced            int               `json:"synced"`
 	AlreadyUpToDate   int               `json:"already_up_to_date"`
 	Failed            int               `json:"failed"`
+	// NotStarted lists the servers left alone because the run was
+	// interrupted.
+	NotStarted []string `json:"not_started,omitempty"`
+}
+
+// stopped is the error of a run that was interrupted with servers left to do,
+// or nil.
+func (r FleetSyncAgentResult) stopped(ctx context.Context) error {
+	if len(r.NotStarted) == 0 {
+		return nil
+	}
+	return stoppedError(ctx, fmt.Sprintf("%d updated/delivered, %d up to date, %d failed", r.Synced, r.AlreadyUpToDate, r.Failed), r.NotStarted)
 }
 
 // syncAgentParallelism bounds how many servers SyncAgent updates concurrently.
@@ -729,17 +759,21 @@ type SyncAgentProgress struct {
 // orphaned updates and the caller always gets the complete result. The optional
 // progress callback streams per-server status as each server starts/finishes;
 // it is invoked serially (never concurrently), so callers need no locking.
+//
+// When ctx ends, servers not yet started are left alone and listed in the
+// result's NotStarted, and the error says so.
 func (a *App) SyncAgent(ctx context.Context, serverNames []string, progress func(SyncAgentProgress)) (FleetSyncAgentResult, error) {
 	targets, unreadable, err := a.updateTargets(serverNames)
 	if err != nil {
 		return FleetSyncAgentResult{}, err
 	}
-	return a.syncAgentRecords(ctx, targets, unreadable, version.Canonical(version.Version), progress), nil
+	result := a.syncAgentRecords(ctx, targets, unreadable, version.Canonical(version.Version), agentUpdateRun{}, progress)
+	return result, result.stopped(ctx)
 }
 
 // syncAgentRecords is SyncAgent for resolved records: each agent not already
 // on want is sent update.apply. unreadable records are reported as failed.
-func (a *App) syncAgentRecords(ctx context.Context, targets []ServerRecord, unreadable []UnreadableServerRecord, want string, progress func(SyncAgentProgress)) FleetSyncAgentResult {
+func (a *App) syncAgentRecords(ctx context.Context, targets []ServerRecord, unreadable []UnreadableServerRecord, want string, run agentUpdateRun, progress func(SyncAgentProgress)) FleetSyncAgentResult {
 	result := FleetSyncAgentResult{
 		ControllerVersion: version.Canonical(version.Version),
 		Agents:            make([]SyncAgentResult, 0, len(targets)+len(unreadable)),
@@ -755,9 +789,12 @@ func (a *App) syncAgentRecords(ctx context.Context, targets []ServerRecord, unre
 		if progress == nil {
 			return
 		}
+		// The callback failing says nothing about the agent, so its panic
+		// stops here, without the lock staying held.
+		defer guardPanic("agent sync progress")
 		progressMu.Lock()
+		defer progressMu.Unlock()
 		progress(p)
-		progressMu.Unlock()
 	}
 	// from is the agent's version before this sync, for progress.
 	add := func(r SyncAgentResult, from string) {
@@ -799,9 +836,15 @@ func (a *App) syncAgentRecords(ctx context.Context, targets []ServerRecord, unre
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
+			if ctx.Err() != nil {
+				mu.Lock()
+				result.NotStarted = append(result.NotStarted, server.Name)
+				mu.Unlock()
+				return
+			}
 
 			emit(SyncAgentProgress{Server: server.Name, State: "start"})
-			r := a.syncAgentOne(ctx, server, want)
+			r := a.syncAgentGuarded(ctx, server, want, run)
 			from := version.Canonical(strings.TrimSpace(server.Observed.AgentVersion))
 			if r.AlreadySynced {
 				from = r.AgentVersion
@@ -812,7 +855,27 @@ func (a *App) syncAgentRecords(ctx context.Context, targets []ServerRecord, unre
 	wg.Wait()
 	// The goroutines append out of order; sort by server for deterministic output.
 	sort.Slice(result.Agents, func(i, j int) bool { return result.Agents[i].Server < result.Agents[j].Server })
+	sort.Strings(result.NotStarted)
 	return result
+}
+
+// syncAgentGuarded is syncAgentOne for a goroutine of its own: a panic while
+// handling one agent's reply fails that server instead of ending the daemon.
+func (a *App) syncAgentGuarded(ctx context.Context, server ServerRecord, want string, run agentUpdateRun) (result SyncAgentResult) {
+	defer func() {
+		if r := recover(); r != nil {
+			fmt.Fprintf(os.Stderr, "fleet: recovered panic in the agent update of %s: %v\n%s\n", server.Name, r, debug.Stack())
+			message := fmt.Sprintf("internal error while updating the agent: %v", r)
+			a.auditAgentUpdate(run, "agent.update.failed", server.Name, message)
+			result = SyncAgentResult{
+				Server:        server.Name,
+				AgentVersion:  version.Canonical(strings.TrimSpace(server.Observed.AgentVersion)),
+				WantedVersion: want,
+				Error:         message,
+			}
+		}
+	}()
+	return a.syncAgentOne(ctx, server, want, run)
 }
 
 // AgentNeedsUpdate reports whether an agent observed at have is not known to
@@ -823,7 +886,7 @@ func AgentNeedsUpdate(have, want string) bool {
 	return have == "" || isNewerVersion(want, have) || isNewerVersion(have, want)
 }
 
-func (a *App) syncAgentOne(ctx context.Context, server ServerRecord, want string) SyncAgentResult {
+func (a *App) syncAgentOne(ctx context.Context, server ServerRecord, want string, run agentUpdateRun) SyncAgentResult {
 	agentVer := version.Canonical(strings.TrimSpace(server.Observed.AgentVersion))
 
 	base := SyncAgentResult{
@@ -837,7 +900,7 @@ func (a *App) syncAgentOne(ctx context.Context, server ServerRecord, want string
 		return base
 	}
 
-	applied := a.applyAgentUpdate(ctx, server)
+	applied := a.applyAgentUpdateWith(ctx, server, run)
 	if applied.Error != "" {
 		base.Error, base.NotSent = applied.Error, applied.NotSent
 		return base
@@ -986,6 +1049,8 @@ func (a *App) LockAgentRollout(ctx context.Context, wait bool, onWait func()) (f
 	return acquireAgentSyncLock(ctx, a.ConfigDir, wait, onWait)
 }
 
+// RollbackUpdate restores the controller binary the last update replaced. An
+// audit entry that cannot be written is a note in the result.
 func (a *App) RollbackUpdate() (update.RollbackResult, error) {
 	result, err := update.Rollback(a.ConfigDir, a.ExecutablePath)
 	if err != nil {
@@ -998,7 +1063,11 @@ func (a *App) RollbackUpdate() (update.RollbackResult, error) {
 			Operator: a.operator(),
 			Details:  result.RestoredFrom,
 		}); err != nil {
-			return update.RollbackResult{}, err
+			// The binary is restored either way, so this is not a failure.
+			if result.Note != "" {
+				result.Note += "; "
+			}
+			result.Note += "the rollback could not be written to the audit log: " + err.Error()
 		}
 	}
 	return result, nil
