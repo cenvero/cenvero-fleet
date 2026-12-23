@@ -345,31 +345,35 @@ func JobLogfile(id int, nonce string) string {
 // restarting the agent (an agent update does) kills every process in that
 // cgroup, so jobs died with it. Whether systemd-run works is tried before the
 // job is backgrounded, because a background command's failure cannot be
-// reported; otherwise setsid is used as before. With neither, the launcher
-// says so and fails, and nothing is started. systemd-run --scope execs the
-// command in place, as setsid does here, so $! stays the wrapper shell.
+// reported; otherwise setsid is used as before. Without setsid the launcher
+// says so and fails before it creates or starts anything. systemd-run --scope
+// execs the command in place, as setsid does here, so $! stays the wrapper
+// shell.
 func buildJobLaunch(command, logfile, nonce string) string {
 	log := shellQuote(logfile)
+	refuse := func(why string) string {
+		return "{ printf '" + jobLaunchErrorPrefix + "%s\\n' " + shellQuote(why) + "; exit " + strconv.Itoa(jobLaunchUnsupportedExit) + "; }; "
+	}
+	need := "command -v setsid >/dev/null 2>&1 || " + refuse("setsid is not installed on this server")
 	// Any local user can read the path in this command line before the file
 	// exists, and plant a file or a link there. So the log is created first,
 	// where that is still an error: noclobber makes the shell open it with
 	// O_EXCL, and what is not a plain file afterwards (it lets links to devices
 	// and pipes pass) is refused. From then on it is ours, and the job appends.
-	create := "( umask 077; set -C; : > " + log + " ) 2>/dev/null && [ -f " + log + " ] && [ ! -L " + log + " ] || { printf '" +
-		jobLaunchErrorPrefix + "%s\\n' " + shellQuote("could not create the job's log file "+logfile) + "; exit " + strconv.Itoa(jobLaunchUnsupportedExit) + "; }; "
+	create := "( umask 077; set -C; : > " + log + " ) 2>/dev/null && [ -f " + log + " ] && [ ! -L " + log + " ] || " +
+		refuse("could not create the job's log file "+logfile)
 	inner := "umask 077; { sh -c " + shellQuote(command) + "; printf '\\n" + jobExitMarker + nonce + ":%s\\n' \"$?\"; } >> " + log + " 2>&1"
 	detach := " </dev/null >/dev/null 2>&1 & "
 	// The background setsid is not a process group leader, so it does not
 	// fork: $! is the wrapper shell itself, reported for liveness checks.
-	launch := "if command -v setsid >/dev/null 2>&1; then setsid sh -c " + shellQuote(inner) + detach +
-		"else rm -f " + log + "; printf '" + jobLaunchErrorPrefix + "%s\\n' 'setsid is not installed on this server'; exit " + strconv.Itoa(jobLaunchUnsupportedExit) + "; fi; "
+	launch := "setsid sh -c " + shellQuote(inner) + detach
 	if jobScopeRunner != "" {
 		run := shellQuote(jobScopeRunner)
-		launch = "if command -v " + run + " >/dev/null 2>&1 && [ -d " + shellQuote(jobSystemdDir) + " ] && command -v setsid >/dev/null 2>&1 && " +
+		launch = "if command -v " + run + " >/dev/null 2>&1 && [ -d " + shellQuote(jobSystemdDir) + " ] && " +
 			run + " --scope true </dev/null >/dev/null 2>&1; then " + run + " --scope setsid sh -c " + shellQuote(inner) + detach +
-			"el" + launch
+			"else " + launch + "fi; "
 	}
-	return create + launch + "printf '" + jobPIDPrefix + "%s\\n' \"$!\""
+	return need + create + launch + "printf '" + jobPIDPrefix + "%s\\n' \"$!\""
 }
 
 // jobScopeRunner is the systemd-run the launcher tries first (see
@@ -876,8 +880,10 @@ func buildJobProbe(logfile, nonce string, tailBytes, pid int) string {
 	anchored := shellQuote("^" + marker + "[0-9][0-9]*$")
 	// Liveness: with the wrapper's pid, only that process counts (its
 	// command line carries the marker); without it (a job launched by an
-	// older release), any process whose command line carries it.
-	liveness := "if [ -r /proc/self/cmdline ]; then grep -qsa -e " + pattern + " /proc/[0-9]*/cmdline; case $? in 0) s=alive ;; 1) s=dead ;; esac; " +
+	// older release), any process whose command line carries it. grep fails
+	// (2) when a process ends between the listing and its turn to be read,
+	// which is common on a busy server, so it gets a few tries.
+	liveness := "if [ -r /proc/self/cmdline ]; then for i in 1 2 3 4 5 6 7 8; do grep -qsa -e " + pattern + " /proc/[0-9]*/cmdline; case $? in 0) s=alive; break ;; 1) s=dead; break ;; esac; done; " +
 		"elif p=$(ps -A -ww -o args= 2>/dev/null) && [ -n \"$p\" ]; then printf '%s\\n' \"$p\" | grep -qs -e " + pattern + "; case $? in 0) s=alive ;; 1) s=dead ;; esac; fi; "
 	if pid > 1 {
 		ps := strconv.Itoa(pid)

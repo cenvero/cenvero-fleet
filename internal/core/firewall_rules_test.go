@@ -710,7 +710,7 @@ func TestFirewalldChecksThePermanentZoneOfTheController(t *testing.T) {
 		defaultZone := firewalldZoneBlocks(tc.zones)[0]
 		tail := guardMarker + "permanent\n" + defaultZone + guardMarker + "permanent-zones\n" + tc.zones +
 			guardMarker + "policies\n" + guardMarker + "direct\n" + guardMarker + "unit disabled\n" +
-			guardMarker + "peers\n" + ssFromController + guardMarker + "addrs\n" + ipAddrs
+			guardMarker + "peers\n" + ssFromController + guardMarker + "addrs\n" + ipAddrs + guardMarker + "routes\n" + ipRoutes
 		for state, dump := range map[string]string{
 			"stopped": guardMarker + "firewalld-stopped\n" + tail,
 			"running": guardMarker + "firewalld-running\n" + zone("public (active)", "", "2222/tcp") + tail,

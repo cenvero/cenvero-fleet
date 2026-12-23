@@ -1164,7 +1164,7 @@ func (a *App) deleteServerRecord(name string, server *ServerRecord) (note string
 		}
 		if err := os.Remove(filepath.Join(a.ConfigDir, "servers", name+".toml")); err != nil {
 			if readErr == nil {
-				if restoreErr := os.WriteFile(agentKey, pinned, 0o600); restoreErr != nil {
+				if restoreErr := os.WriteFile(agentKey, pinned, 0o600); restoreErr != nil { // #nosec G703 -- a validated server name inside the controller's own config dir
 					return errors.Join(err, fmt.Errorf("restore its agent's pinned key: %w", restoreErr))
 				}
 			}
