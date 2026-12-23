@@ -4,7 +4,6 @@
 package agent
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/cenvero/fleet/pkg/proto"
 	"golang.org/x/crypto/ssh"
@@ -47,15 +47,9 @@ func (m fileControllerKnownHostsManager) Update(_ context.Context, payload proto
 			Message: "controller known_hosts path is required",
 		}
 	}
-	address := strings.TrimSpace(payload.Address)
-	if address == "" {
-		address = strings.TrimSpace(m.address)
-	}
-	if address == "" {
-		return proto.ControllerKnownHostsResult{}, &RPCError{
-			Code:    "missing_controller_address",
-			Message: "controller address is required",
-		}
+	address, err := m.updateAddress(payload.Address)
+	if err != nil {
+		return proto.ControllerKnownHostsResult{}, err
 	}
 	if err := os.MkdirAll(filepath.Dir(m.path), 0o750); err != nil {
 		return proto.ControllerKnownHostsResult{}, &RPCError{
@@ -70,7 +64,7 @@ func (m fileControllerKnownHostsManager) Update(_ context.Context, payload proto
 	// for the whole read-edit-write, then replace the file atomically so a
 	// crash or a failed write can never leave it empty or holding half a line.
 	var result proto.ControllerKnownHostsResult
-	err := withAgentFileLock(m.path, func() error {
+	err = withAgentFileLock(m.path, func() error {
 		var updateErr error
 		result, updateErr = m.updateLocked(address, payload)
 		return updateErr
@@ -87,7 +81,7 @@ func (m fileControllerKnownHostsManager) Update(_ context.Context, payload proto
 
 func (m fileControllerKnownHostsManager) updateLocked(address string, payload proto.ControllerKnownHostsPayload) (proto.ControllerKnownHostsResult, error) {
 	normalizedAddress := knownhosts.Normalize(address)
-	entries, passthrough, mode, err := readKnownHostEntries(m.path, normalizedAddress)
+	data, mode, err := readControllerKnownHosts(m.path)
 	if err != nil {
 		return proto.ControllerKnownHostsResult{}, err
 	}
@@ -101,17 +95,22 @@ func (m fileControllerKnownHostsManager) updateLocked(address string, payload pr
 		removeSet[canonical] = struct{}{}
 	}
 
-	filtered := make([]knownHostEntry, 0, len(entries))
-	seen := make(map[string]struct{}, len(entries))
-	for _, entry := range entries {
-		if _, remove := removeSet[entry.Key]; remove {
-			continue
+	var lines []string
+	pinned := make(map[string]ssh.PublicKey)
+	for _, line := range splitKnownHostsLines(data, normalizedAddress) {
+		_, remove := removeSet[line.key]
+		_, duplicate := pinned[line.key]
+		switch {
+		case line.pub == nil:
+			lines = append(lines, line.raw)
+		case remove || (duplicate && len(line.otherHosts) == 0):
+			if len(line.otherHosts) > 0 {
+				lines = append(lines, line.withoutTarget())
+			}
+		default:
+			pinned[line.key] = line.pub
+			lines = append(lines, line.raw)
 		}
-		if _, duplicate := seen[entry.Key]; duplicate {
-			continue
-		}
-		seen[entry.Key] = struct{}{}
-		filtered = append(filtered, entry)
 	}
 
 	for _, key := range payload.AddKeys {
@@ -119,26 +118,25 @@ func (m fileControllerKnownHostsManager) updateLocked(address string, payload pr
 		if err != nil {
 			return proto.ControllerKnownHostsResult{}, err
 		}
-		if _, exists := seen[canonical]; exists {
+		if _, exists := pinned[canonical]; exists {
 			continue
 		}
-		seen[canonical] = struct{}{}
-		filtered = append(filtered, knownHostEntry{
-			Address: normalizedAddress,
-			Key:     canonical,
-			Raw:     strings.TrimSpace(knownhosts.Line([]string{normalizedAddress}, pub)),
-		})
+		pinned[canonical] = pub
+		lines = append(lines, strings.TrimSpace(knownhosts.Line([]string{normalizedAddress}, pub)))
 	}
 
-	lines := make([]string, 0, len(passthrough)+len(filtered))
-	lines = append(lines, passthrough...)
-	fingerprints := make([]string, 0, len(filtered))
-	for _, entry := range filtered {
-		lines = append(lines, entry.Raw)
-		pub, _, err := parseKnownHostRawLine(entry.Raw)
-		if err == nil {
-			fingerprints = append(fingerprints, ssh.FingerprintSHA256(pub))
+	// With no pin left the next reconnect would be a first enrollment: refused,
+	// or checked only against the fingerprint this agent was installed with.
+	if len(pinned) == 0 && len(payload.RemoveKeys) > 0 {
+		return proto.ControllerKnownHostsResult{}, &RPCError{
+			Code:    "controller_unpinned",
+			Message: fmt.Sprintf("the update would leave no pinned host key for controller %s; add its new key first", normalizedAddress),
 		}
+	}
+
+	fingerprints := make([]string, 0, len(pinned))
+	for _, pub := range pinned {
+		fingerprints = append(fingerprints, ssh.FingerprintSHA256(pub))
 	}
 	slices.Sort(fingerprints)
 
@@ -146,82 +144,128 @@ func (m fileControllerKnownHostsManager) updateLocked(address string, payload pr
 	if content != "" {
 		content += "\n"
 	}
-	if mode == 0 {
-		mode = 0o600
-	}
-	if err := writeFileAtomic(m.path, []byte(content), mode); err != nil {
-		return proto.ControllerKnownHostsResult{}, &RPCError{
-			Code:    "known_hosts_write_failed",
-			Message: err.Error(),
+	if content != string(data) || mode != trustFileMode(mode) {
+		if err := writeFileAtomic(m.path, []byte(content), trustFileMode(mode)); err != nil {
+			return proto.ControllerKnownHostsResult{}, &RPCError{
+				Code:    "known_hosts_write_failed",
+				Message: err.Error(),
+			}
 		}
 	}
 
 	return proto.ControllerKnownHostsResult{
 		Address:      normalizedAddress,
-		EntryCount:   len(filtered),
+		EntryCount:   len(pinned),
 		Fingerprints: fingerprints,
 	}, nil
 }
 
-type knownHostEntry struct {
-	Address string
-	Key     string
-	Raw     string
+// trustFileMode is the mode a file that decides whom the agent trusts is
+// written with, given the mode it has (0 when it does not exist): only its
+// owner may write it. Who may read it stays as it was, since such a file can
+// be shared with sshd and holds no secrets.
+func trustFileMode(current os.FileMode) os.FileMode {
+	if current == 0 {
+		return 0o600
+	}
+	if runtime.GOOS == "windows" {
+		return current // no group or other bits there
+	}
+	return current&0o644 | 0o600
 }
 
-func readKnownHostEntries(path, targetAddress string) ([]knownHostEntry, []string, os.FileMode, error) {
-	info, err := os.Stat(path)
+// updateAddress is the controller address an update applies to: the one this
+// agent is configured to connect to. The request may repeat it but not name
+// another, or a pin could be planted (for a wildcard such as "*:9443", say)
+// that no later update of the controller's own keys would find.
+func (m fileControllerKnownHostsManager) updateAddress(requested string) (string, error) {
+	configured, requested := strings.TrimSpace(m.address), strings.TrimSpace(requested)
+	address := configured
+	if address == "" {
+		address = requested
+	}
+	if address == "" {
+		return "", &RPCError{
+			Code:    "missing_controller_address",
+			Message: "controller address is required",
+		}
+	}
+	if requested != "" && knownhosts.Normalize(requested) != knownhosts.Normalize(address) {
+		return "", &RPCError{
+			Code:    "controller_address_mismatch",
+			Message: fmt.Sprintf("this agent connects to controller %s; host keys for %q are not accepted", address, requested),
+		}
+	}
+	// These have a meaning of their own in the host field of a known_hosts line.
+	if strings.ContainsFunc(address, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r) || strings.ContainsRune("*?!,|#@", r)
+	}) {
+		return "", &RPCError{
+			Code:    "invalid_controller_address",
+			Message: fmt.Sprintf("%q is not a controller address", address),
+		}
+	}
+	return address, nil
+}
+
+// controllerHostsLine is one line of a known_hosts file.
+type controllerHostsLine struct {
+	raw string // as written, without its line ending
+	// pub and key (its canonical text) are set when the line pins a key for the
+	// controller address; otherwise the line is kept as it is.
+	pub ssh.PublicKey
+	key string
+	// otherHosts are the hosts besides the controller that the line pins.
+	otherHosts []string
+}
+
+// withoutTarget is the line pinning only its other hosts.
+func (l controllerHostsLine) withoutTarget() string {
+	fields := strings.Fields(l.raw)
+	return strings.Join(append([]string{strings.Join(l.otherHosts, ",")}, fields[1:]...), " ")
+}
+
+func readControllerKnownHosts(path string) ([]byte, os.FileMode, error) {
 	mode := os.FileMode(0)
-	if err == nil {
+	if info, err := os.Stat(path); err == nil {
 		mode = info.Mode().Perm()
 	}
 	data, err := os.ReadFile(path) // #nosec G304 -- path is an explicit agent configuration file and contents are strictly validated
-	switch {
-	case err == nil:
-	case os.IsNotExist(err):
-		return nil, nil, mode, nil
-	default:
-		return nil, nil, mode, &RPCError{
+	if err != nil && !os.IsNotExist(err) {
+		return nil, mode, &RPCError{
 			Code:    "known_hosts_read_failed",
 			Message: err.Error(),
 		}
 	}
+	return data, mode, nil
+}
 
-	scanner := bufio.NewScanner(strings.NewReader(string(data)))
-	entries := make([]knownHostEntry, 0, 4)
-	passthrough := make([]string, 0, 4)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) < 3 || strings.HasPrefix(fields[0], "#") {
-			passthrough = append(passthrough, line)
-			continue
-		}
-		pub, canonical, err := parseKnownHostRawLine(line)
-		if err != nil {
-			passthrough = append(passthrough, line)
-			continue
-		}
-		if !knownHostMatchesAddress(fields[0], targetAddress) {
-			passthrough = append(passthrough, line)
-			continue
-		}
-		entries = append(entries, knownHostEntry{
-			Address: targetAddress,
-			Key:     canonical,
-			Raw:     strings.TrimSpace(knownhosts.Line([]string{targetAddress}, pub)),
-		})
+// splitKnownHostsLines splits a known_hosts file and finds the lines that pin a
+// key for targetAddress. It reads a line as the dial does: a line with
+// something else before the key type, such as key options, pins nothing.
+func splitKnownHostsLines(data []byte, targetAddress string) []controllerHostsLine {
+	if len(data) == 0 {
+		return nil
 	}
-	if err := scanner.Err(); err != nil {
-		return nil, nil, mode, &RPCError{
-			Code:    "known_hosts_read_failed",
-			Message: err.Error(),
+	parts := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	lines := make([]controllerHostsLine, 0, len(parts))
+	for _, part := range parts {
+		line := controllerHostsLine{raw: strings.TrimSuffix(part, "\r")}
+		fields := strings.Fields(line.raw)
+		if len(fields) >= 3 && !strings.HasPrefix(fields[0], "#") && knownHostMatchesAddress(fields[0], targetAddress) {
+			pub, canonical, err := parseAuthorizedKeyLine(strings.Join(fields[1:], " "))
+			if err == nil && pub.Type() == fields[1] {
+				line.pub, line.key = pub, canonical
+				for _, host := range strings.Split(fields[0], ",") {
+					if host != "" && !knownHostMatchesAddress(host, targetAddress) {
+						line.otherHosts = append(line.otherHosts, host)
+					}
+				}
+			}
 		}
+		lines = append(lines, line)
 	}
-	return entries, passthrough, mode, nil
+	return lines
 }
 
 func knownHostMatchesAddress(hostsField, targetAddress string) bool {
@@ -231,17 +275,6 @@ func knownHostMatchesAddress(hostsField, targetAddress string) bool {
 		}
 	}
 	return false
-}
-
-func parseKnownHostRawLine(line string) (ssh.PublicKey, string, error) {
-	fields := strings.Fields(strings.TrimSpace(line))
-	if len(fields) < 3 {
-		return nil, "", &RPCError{
-			Code:    "invalid_known_hosts_entry",
-			Message: "known_hosts entry must include host and public key",
-		}
-	}
-	return parseAuthorizedKeyLine(strings.Join(fields[1:], " "))
 }
 
 func parseAuthorizedKeyLine(line string) (ssh.PublicKey, string, error) {

@@ -153,13 +153,10 @@ func (m fileAuthorizedKeysManager) updateLocked(payload proto.AuthorizedKeysPayl
 	}
 
 	content := out.String()
-	if content == string(data) {
+	if content == string(data) && mode == trustFileMode(mode) {
 		return proto.AuthorizedKeysResult{Keys: keys}, nil
 	}
-	if mode == 0 {
-		mode = 0o600
-	}
-	if err := writeFileAtomic(m.path, []byte(content), mode); err != nil {
+	if err := writeFileAtomic(m.path, []byte(content), trustFileMode(mode)); err != nil {
 		return proto.AuthorizedKeysResult{}, &RPCError{
 			Code:    "authorized_keys_write_failed",
 			Message: err.Error(),

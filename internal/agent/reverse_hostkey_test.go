@@ -226,6 +226,35 @@ func TestVerifiedControllerHostKeyRequiredForFirstEnrollment(t *testing.T) {
 	}
 }
 
+// FND-0681: --accept-new-host-key replaces an existing pin with the key the
+// controller presents, also when --controller-fingerprint still names the key
+// from enrollment; without the flag the changed key is refused.
+func TestVerifiedControllerHostKeyRepin(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "known_hosts")
+	address := "127.0.0.1:9443"
+	remote := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9443}
+	oldKey, newKey := newTestHostSigner(t).PublicKey(), newTestHostSigner(t).PublicKey()
+	present := func(key ssh.PublicKey, forceReplace bool) error {
+		t.Helper()
+		cb, err := verifiedControllerHostKeyCallback(path, ssh.FingerprintSHA256(oldKey), forceReplace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cb(address, remote, key)
+	}
+	if err := present(oldKey, false); err != nil {
+		t.Fatalf("first enrollment: %v", err)
+	}
+	if err := present(newKey, false); err == nil {
+		t.Fatal("a changed key was accepted without --accept-new-host-key")
+	}
+	if err := present(newKey, true); err != nil {
+		t.Fatalf("re-pin: %v", err)
+	}
+	assertPinnedKeyIs(t, path, address, newKey, oldKey)
+}
+
 func TestRunReverseAllowsMissingConsumedEnrollmentFile(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
