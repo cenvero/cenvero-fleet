@@ -2163,18 +2163,28 @@ func (a *App) BackupDetailed(outputPath string) (BackupResult, error) {
 // are replaced by redactedSecret and pending enrollment tokens are dropped.
 // Import keeps the importing controller's own values for both.
 func (a *App) Export() (ConfigExport, error) {
+	export, err := a.ExportWithSecrets()
+	if err != nil {
+		return ConfigExport{}, err
+	}
+	for i := range export.Servers {
+		export.Servers[i] = export.Servers[i].WithoutEnrollSecret()
+		export.Servers[i].EnrollSecretExpires = time.Time{}
+	}
+	export.Config.Database = redactDatabaseSecrets(export.Config.Database)
+	return export, nil
+}
+
+// ExportWithSecrets is Export with the database passwords and the pending
+// enrollment tokens left in, as `fleet config export --show-secrets` prints
+// them: an export that another controller can import completely.
+func (a *App) ExportWithSecrets() (ConfigExport, error) {
 	// An export that silently left out a server would lose it on import.
 	servers, err := a.ListServersStrict()
 	if err != nil {
 		return ConfigExport{}, err
 	}
-	for i := range servers {
-		servers[i] = servers[i].WithoutEnrollSecret()
-		servers[i].EnrollSecretExpires = time.Time{}
-	}
-	cfg := a.Config
-	cfg.Database = redactDatabaseSecrets(cfg.Database)
-	return ConfigExport{Config: cfg, Servers: servers}, nil
+	return ConfigExport{Config: a.Config, Servers: servers}, nil
 }
 
 // redactedSecret replaces a secret in exported output.

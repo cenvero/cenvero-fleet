@@ -3046,7 +3046,11 @@ func newConfigCommand(configDir *string) *cobra.Command {
 				return err
 			}
 			defer app.Close()
-			export, err := app.Export()
+			exportState := app.Export
+			if exportShowSecrets {
+				exportState = app.ExportWithSecrets
+			}
+			export, err := exportState()
 			if err != nil {
 				return err
 			}
