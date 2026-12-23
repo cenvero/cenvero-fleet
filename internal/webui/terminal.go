@@ -110,6 +110,47 @@ type termSession struct {
 	// is when that last dropped to zero (or when the session started).
 	watchers  int
 	unwatched time.Time
+
+	// endReason is why the web UI ended the session (one of the termEnd
+	// values), empty while it did not: then the command ended by itself.
+	endReason string
+}
+
+// Audit actions of the Terminal view: a session that started, one that was
+// refused, and how and when a started one ended. `fleet ssh` itself writes no
+// entry, so a session it refuses (a command policy) shows as one that ended at
+// once with a non-zero exit.
+const (
+	auditTermOpened  = "webui.terminal"
+	auditTermRefused = "webui.terminal.refused"
+	auditTermEnded   = "webui.terminal.end"
+)
+
+// Why a session ended, as recorded in its audit entry.
+const (
+	termEndExited   = "exited"
+	termEndClosed   = "closed"
+	termEndIdle     = "idle"
+	termEndShutdown = "console stopped"
+)
+
+// endLocked asks a running session to end and records why, unless something
+// else ended it first. The caller holds the hub's mu.
+func (t *termSession) endLocked(reason string) {
+	if t.endReason == "" {
+		t.endReason = reason
+	}
+	t.cancel()
+}
+
+// auditTerminalRefused records an open the server turned down. reason is a fixed
+// category; server is whatever the client sent.
+func (s *Server) auditTerminalRefused(server, reason string) {
+	server = strings.ToValidUTF8(server, "?")
+	if len(server) > maxAuditedPathBytes {
+		server = strings.ToValidUTF8(server[:maxAuditedPathBytes], "") + "…"
+	}
+	s.audit(auditTermRefused, server, "reason="+reason)
 }
 
 type termHub struct {
@@ -222,7 +263,7 @@ func (h *termHub) reapIdle(now time.Time) {
 		}
 		if now.Sub(t.unwatched) >= h.idleTimeout {
 			t.errText = fmt.Sprintf("closed after %s with no browser attached", h.idleTimeout)
-			t.cancel()
+			t.endLocked(termEndIdle)
 		}
 	}
 }
@@ -233,7 +274,7 @@ func (h *termHub) closeAll(grace time.Duration) {
 	h.mu.Lock()
 	for _, t := range h.sessions {
 		if t.state == "running" && t.cancel != nil {
-			t.cancel()
+			t.endLocked(termEndShutdown)
 		}
 	}
 	h.mu.Unlock()
@@ -311,12 +352,15 @@ func (s *Server) handleTermOpen(w http.ResponseWriter, r *http.Request) {
 	if s.terminalDisabled(w) {
 		return
 	}
+	requested := r.URL.Query().Get("server")
 	if !termSupported {
+		s.auditTerminalRefused(requested, "unsupported controller")
 		writeJSONStatus(w, http.StatusNotImplemented, map[string]string{"error": "the browser terminal needs a Linux or macOS controller; use fleet ssh in a terminal"})
 		return
 	}
-	server, status, err := s.validTerminalServer(r.URL.Query().Get("server"))
+	server, status, err := s.validTerminalServer(requested)
 	if err != nil {
+		s.auditTerminalRefused(requested, "server not available")
 		writeJSONStatus(w, status, map[string]string{"error": err.Error()})
 		return
 	}
@@ -336,6 +380,7 @@ func (s *Server) handleTermOpen(w http.ResponseWriter, r *http.Request) {
 	}
 	if running >= maxTermSessions {
 		h.mu.Unlock()
+		s.auditTerminalRefused(server, "too many open")
 		writeJSONStatus(w, http.StatusTooManyRequests, map[string]string{"error": fmt.Sprintf("%d terminals are already open; close one first", maxTermSessions)})
 		return
 	}
@@ -352,6 +397,7 @@ func (s *Server) handleTermOpen(w http.ResponseWriter, r *http.Request) {
 
 	id, err := randomToken()
 	if err != nil {
+		s.auditTerminalRefused(server, "internal error")
 		writeJSONStatus(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
@@ -364,6 +410,7 @@ func (s *Server) handleTermOpen(w http.ResponseWriter, r *http.Request) {
 	cmd, err := h.launch(ctx, server)
 	if err != nil {
 		cancel()
+		s.auditTerminalRefused(server, "launcher refused")
 		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
@@ -385,6 +432,7 @@ func (s *Server) handleTermOpen(w http.ResponseWriter, r *http.Request) {
 	pty, err := startTermPTY(cmd, cols, rows)
 	if err != nil {
 		cancel()
+		s.auditTerminalRefused(server, "could not start")
 		writeJSONStatus(w, http.StatusInternalServerError, map[string]string{"error": "could not start the terminal: " + err.Error()})
 		return
 	}
@@ -403,7 +451,7 @@ func (s *Server) handleTermOpen(w http.ResponseWriter, r *http.Request) {
 	sum := t.summaryLocked()
 	h.mu.Unlock()
 	h.startReaper()
-	s.audit("webui.terminal", server, "session="+id)
+	s.audit(auditTermOpened, server, "session="+id)
 
 	go func() {
 		defer h.wg.Done()
@@ -420,7 +468,6 @@ func (s *Server) handleTermOpen(w http.ResponseWriter, r *http.Request) {
 		werr := cmd.Wait()
 		_ = pty.Close()
 		h.mu.Lock()
-		defer h.mu.Unlock()
 		t.state = "exited"
 		t.ended = time.Now().UTC()
 		var exitErr *exec.ExitError
@@ -432,8 +479,17 @@ func (s *Server) handleTermOpen(w http.ResponseWriter, r *http.Request) {
 			t.exitCode = -1
 			t.errText = werr.Error()
 		}
+		reason, code, lasted := t.endReason, t.exitCode, t.ended.Sub(t.started)
+		if reason == "" {
+			reason = termEndExited
+			if base.Err() != nil {
+				reason = termEndShutdown
+			}
+		}
 		cancel()
 		t.notifyLocked()
+		h.mu.Unlock()
+		s.audit(auditTermEnded, server, fmt.Sprintf("session=%s reason=%q exit=%d duration=%s", id, reason, code, lasted.Round(time.Second)))
 	}()
 	writeJSON(w, map[string]any{"session": sum})
 }
@@ -511,7 +567,7 @@ func (s *Server) handleTermClose(w http.ResponseWriter, r *http.Request) {
 	}
 	h.mu.Lock()
 	if t.state == "running" {
-		t.cancel()
+		t.endLocked(termEndClosed)
 	} else {
 		// Closing an ended session forgets it.
 		delete(h.sessions, id)
@@ -568,6 +624,7 @@ func (s *Server) handleTermStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
+	extend := boundSSEWrites(w)
 	// A terminal can stay open for a long time; the stream lives as long as
 	// the session, the client or the UI.
 	ctx := r.Context()
@@ -593,16 +650,19 @@ func (s *Server) handleTermStream(w http.ResponseWriter, r *http.Request) {
 				b.Write(c.data)
 				last = c.seq
 			}
+			extend()
 			if _, err := fmt.Fprintf(w, "id: %d\nevent: data\ndata: %s\n\n", last, base64.StdEncoding.EncodeToString([]byte(b.String()))); err != nil {
 				return
 			}
 			after = last
 		}
 		if sum.State != "running" {
+			extend()
 			_ = writeSSE(w, "exit", "", sum)
 			_ = rc.Flush()
 			return
 		}
+		extend()
 		if rc.Flush() != nil {
 			return
 		}
@@ -617,6 +677,7 @@ func (s *Server) handleTermStream(w http.ResponseWriter, r *http.Request) {
 			case <-time.After(8 * time.Millisecond):
 			}
 		case <-heartbeat.C:
+			extend()
 			if _, err := io.WriteString(w, ": ping\n\n"); err != nil || rc.Flush() != nil {
 				return
 			}

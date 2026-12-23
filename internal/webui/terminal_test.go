@@ -120,6 +120,11 @@ func followTerm(t *testing.T, s *Server, base, id string) *termReader {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if res.StatusCode != http.StatusOK {
+		res.Body.Close()
+		cancel()
+		t.Fatalf("stream of terminal %s: status %d, want 200", id, res.StatusCode)
+	}
 	tr := &termReader{out: make(chan string, 100), exit: make(chan termSummary, 1), cancel: cancel}
 	go func() {
 		defer res.Body.Close()
@@ -363,6 +368,7 @@ func TestTerminalIdleSessionIsReaped(t *testing.T) {
 			if !strings.Contains(sum.Error, "no browser attached") {
 				t.Fatalf("reaped session error %q", sum.Error)
 			}
+			waitAudit(t, s, "webui.terminal.end", "session="+idle+` reason="idle"`)
 			break
 		}
 		if time.Now().After(deadline) {
@@ -375,7 +381,8 @@ func TestTerminalIdleSessionIsReaped(t *testing.T) {
 	}
 }
 
-// One session takes at most maxTermStreams output streams at once.
+// One session takes maxTermStreams output streams at once (followTerm fails
+// when one of them is refused) and no more.
 func TestTerminalStreamLimit(t *testing.T) {
 	s, base, _ := newTermServer(t)
 	id := openTerm(t, s, base, "web")
@@ -438,5 +445,45 @@ func TestTerminalCloseKillsChildIgnoringSIGTERM(t *testing.T) {
 	sum := closeTermAndWait(t, s, base, termStopDelay+15*time.Second)
 	if sum.State != "exited" || sum.ExitCode != -1 {
 		t.Fatalf("summary %+v; want the child killed", sum)
+	}
+}
+
+// FND-0064: the audit log shows when a terminal ended and why, and the opens
+// that were refused.
+func TestTerminalAudit(t *testing.T) {
+	s, base, _ := newTermServer(t)
+	termPost(t, s, base, "/api/term/open", url.Values{"server": {"nope"}}, "")
+	if e := waitAudit(t, s, "webui.terminal.refused", "server not available"); e.Target != "nope" {
+		t.Fatalf("refused open: %+v", e)
+	}
+
+	exited := openTerm(t, s, base, "web")
+	followTerm(t, s, base, exited).waitFor(t, "ready on web")
+	termPost(t, s, base, "/api/term/input", url.Values{"id": {exited}}, "exit\r")
+	waitAudit(t, s, "webui.terminal", "session="+exited)
+	e := waitAudit(t, s, "webui.terminal.end", "session="+exited)
+	if e.Target != "web" || !strings.Contains(e.Details, `reason="exited" exit=7 duration=`) {
+		t.Fatalf("a shell that exited by itself: %+v", e)
+	}
+
+	setTermHelperSIGTERM(s, "exit")
+	closed := openTerm(t, s, base, "web")
+	followTerm(t, s, base, closed).waitFor(t, "ready on web")
+	termPost(t, s, base, "/api/term/close", url.Values{"id": {closed}}, "")
+	if e := waitAudit(t, s, "webui.terminal.end", "session="+closed); !strings.Contains(e.Details, `reason="closed" exit=5`) {
+		t.Fatalf("a closed session: %+v", e)
+	}
+
+	stopped := openTerm(t, s, base, "web")
+	followTerm(t, s, base, stopped).waitFor(t, "ready on web")
+	s.terminal.closeAll(10 * time.Second)
+	// closeAll waits for the sessions, their audit entries included.
+	entries, err := s.app.AuditEntries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := entries[len(entries)-1]
+	if last.Action != "webui.terminal.end" || !strings.Contains(last.Details, "session="+stopped+` reason="console stopped"`) {
+		t.Fatalf("last entry after the console stopped: %+v", last)
 	}
 }

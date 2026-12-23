@@ -37,22 +37,23 @@ var previewImageTypes = map[string]string{
 	".avif": "image/avif",
 }
 
+// imagePreviewCSP is what an image preview adds to the global policy.
+const imagePreviewCSP = "default-src 'none'; img-src 'self'; sandbox"
+
 // errPreviewStop ends a bounded remote read once enough bytes arrived.
 var errPreviewStop = errors.New("preview limit reached")
 
 // headWriter keeps the first limit bytes and then stops the reader.
 type headWriter struct {
-	buf       bytes.Buffer
-	limit     int
-	truncated bool
+	buf   bytes.Buffer
+	limit int
 }
 
 func (h *headWriter) Write(p []byte) (int, error) {
-	room := h.limit - h.buf.Len()
+	room := max(h.limit-h.buf.Len(), 0)
 	if len(p) > room {
-		h.buf.Write(p[:max(room, 0)])
-		h.truncated = true
-		return 0, errPreviewStop
+		h.buf.Write(p[:room])
+		return room, errPreviewStop
 	}
 	h.buf.Write(p)
 	return len(p), nil
@@ -175,7 +176,8 @@ func (s *Server) previewImage(w http.ResponseWriter, r *http.Request, server, p 
 		h.Set("Content-Disposition", contentDisposition("inline", base))
 		// Belt and braces on top of the global CSP: even if this URL is opened
 		// directly, nothing in it may run or load anything.
-		h.Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; sandbox")
+		// Added as a second policy: the browser enforces both.
+		h.Add("Content-Security-Policy", imagePreviewCSP)
 	}
 	if server == "" {
 		clean, err := s.cleanLocal(p)

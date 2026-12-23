@@ -4,8 +4,15 @@
 package webui
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/cenvero/fleet/internal/alerts"
@@ -16,7 +23,8 @@ import (
 // that only call core read APIs (ListServers, ListAlerts, the tag store), and
 // it deliberately projects server records onto a display-only shape so no
 // credential-bearing field (key paths, enrollment secrets, agent login keys)
-// can ever be serialized to the browser.
+// is ever serialized to the browser. Error texts and alert messages are free
+// text that can quote those paths; pathRedactor shortens them there.
 
 type overviewMetrics struct {
 	At            time.Time `json:"at,omitzero"`
@@ -72,6 +80,10 @@ type overviewPayload struct {
 	Alerts           []overviewAlert  `json:"alerts"`
 	AlertsRestricted bool             `json:"alerts_restricted,omitempty"`
 	TagsRestricted   bool             `json:"tags_restricted,omitempty"`
+	// AlertsError and TagsError say why alerts or tags are missing although
+	// the operator may see them: the files could not be read.
+	AlertsError string `json:"alerts_error,omitempty"`
+	TagsError   string `json:"tags_error,omitempty"`
 }
 
 type overviewSummary struct {
@@ -110,6 +122,49 @@ func alertOpen(a alerts.Alert, now time.Time) bool {
 	return true
 }
 
+// pathRedactor returns a function that shortens the controller's key, config
+// and data paths in a text to "…/<last part>". It covers every location the
+// path guard protects and the key paths as the server records spell them.
+func (s *Server) pathRedactor(servers []core.ServerRecord) func(string) string {
+	paths := append([]string(nil), s.pathGuard().roots...)
+	for _, srv := range servers {
+		paths = append(paths, srv.KeyPath, srv.Agent.LoginKey)
+	}
+	// At any position the first match wins, so a key goes before the
+	// directory it is in.
+	sort.SliceStable(paths, func(i, j int) bool { return len(paths[i]) > len(paths[j]) })
+	pairs := make([]string, 0, 2*len(paths))
+	for _, p := range paths {
+		if p == "" {
+			continue // a server without a key of its own; "" matches everywhere
+		}
+		if base := filepath.Base(p); base != p && base != string(filepath.Separator) {
+			pairs = append(pairs, p, "…/"+base)
+		}
+	}
+	return strings.NewReplacer(pairs...).Replace
+}
+
+// tagsFileError reports why tags.json cannot be used. The tag store answers
+// "no tags" for a file it cannot read or decode, which would look like a
+// fleet without tags.
+func tagsFileError(configDir string) error {
+	data, err := os.ReadFile(core.TagsPath(configDir))
+	if errors.Is(err, fs.ErrNotExist) || (err == nil && len(data) == 0) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read tags: %w", err)
+	}
+	var doc struct {
+		Servers map[string]map[string]string `json:"servers"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return fmt.Errorf("decode tags: %w", err)
+	}
+	return nil
+}
+
 func (s *Server) buildOverview() (overviewPayload, int, error) {
 	// RBAC: the overview is what `fleet server list` + `fleet alerts` + `fleet
 	// tag` would show. When the UI was launched under a scoped token, the same
@@ -121,34 +176,36 @@ func (s *Server) buildOverview() (overviewPayload, int, error) {
 	if err != nil {
 		return overviewPayload{}, http.StatusBadGateway, err
 	}
+	redact := s.pathRedactor(servers)
 	now := time.Now().UTC()
 	out := overviewPayload{GeneratedAt: now, Servers: make([]overviewServer, 0, len(servers)), Alerts: []overviewAlert{}}
 
 	var tags map[string]map[string]string
 	if s.authorize("tag") == nil {
 		tags = core.NewTagStore(s.app.ConfigDir).AllTags()
+		if err := tagsFileError(s.app.ConfigDir); err != nil {
+			out.TagsError = redact(err.Error())
+		}
 	} else {
 		out.TagsRestricted = true
 	}
 
-	// The CLI refuses `fleet alerts` to every scoped token (its RBAC
-	// backstop admits only server-targeting and a few local commands), but
-	// the authorizer the UI is given runs only the per-command checks, under
-	// which a command-scoped token passes. It cannot tell a scoped token from
-	// an unscoped one either, so under any launch token the fleet-wide alert
-	// list stays out, as `fleet alerts` would for a scoped token (FND-0016).
+	// The authorizer applies the CLI's whole RBAC check, its backstop for
+	// scoped tokens included, so it refuses "alerts" to every token that could
+	// not run `fleet alerts` (FND-0016).
 	perServer := map[string]*overviewAlertCounts{}
-	if s.authorizer == nil {
+	if s.authorize("alerts") == nil {
 		list, err := s.app.ListAlerts("", "")
 		if err != nil {
-			return overviewPayload{}, http.StatusBadGateway, err
+			// One unreadable alert file must not take the servers with it.
+			out.AlertsError = redact(err.Error())
 		}
 		for _, a := range list {
 			if !alertOpen(a, now) {
 				continue
 			}
 			out.Alerts = append(out.Alerts, overviewAlert{
-				ID: a.ID, Server: a.Server, Severity: string(a.Severity), Code: a.Code, Message: a.Message,
+				ID: a.ID, Server: a.Server, Severity: string(a.Severity), Code: a.Code, Message: redact(a.Message),
 				CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt, Occurrences: a.Occurrences,
 			})
 			c := perServer[a.Server]
@@ -163,7 +220,9 @@ func (s *Server) buildOverview() (overviewPayload, int, error) {
 			case alerts.SeverityWarning:
 				c.Warning++
 				out.Summary.Alerts.Warning++
-			default:
+			case alerts.SeverityInfo:
+				// Any other severity is listed but not counted, as in the
+				// dashboard (core.ComputeAlertStats).
 				c.Info++
 				out.Summary.Alerts.Info++
 			}
@@ -184,7 +243,7 @@ func (s *Server) buildOverview() (overviewPayload, int, error) {
 			Node:         srv.Observed.NodeName,
 			AgentVersion: srv.Observed.AgentVersion,
 			LastSeen:     srv.Observed.LastSeen,
-			LastError:    srv.Observed.LastError,
+			LastError:    redact(srv.Observed.LastError),
 			Tags:         tags[srv.Name],
 		}
 		if m := srv.Metrics; !m.Timestamp.IsZero() {
@@ -216,7 +275,7 @@ func (s *Server) buildOverview() (overviewPayload, int, error) {
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	payload, status, err := s.buildOverview()
 	if err != nil {
-		writeJSONStatus(w, status, map[string]string{"error": err.Error()})
+		writeJSONStatus(w, status, map[string]string{"error": s.pathRedactor(nil)(err.Error())})
 		return
 	}
 	writeJSON(w, payload)

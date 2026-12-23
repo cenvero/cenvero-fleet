@@ -8,6 +8,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -149,28 +151,115 @@ func TestServerStatusMatchesCLI(t *testing.T) {
 	}
 }
 
-// FND-0016: the CLI refuses `fleet alerts` to every scoped token, but the UI
-// authorizer passes a command-scoped token (say --read-only-default, or
-// --deny exec) for "alerts". Under any launch token the overview leaves the
-// fleet-wide alert list out; without one it shows it.
-func TestOverviewLeavesAlertsOutUnderAnyLaunchToken(t *testing.T) {
+// FND-0016: the CLI refuses `fleet alerts` to every scoped token. The UI's
+// authorizer now applies that same rule (uiCommandAuthorizer in the CLI), so
+// the overview asks it about "alerts" like about everything else: refused, the
+// fleet-wide alert list and every count stay out; allowed, they are shown.
+func TestOverviewAlertsFollowTheAuthorizer(t *testing.T) {
 	t.Parallel()
 	s, ts := newTestServer(t)
 	seedOverview(t, s)
-	s.SetCommandAuthorizer(func(string) error { return nil }) // what a command-scoped token gets
+	s.SetCommandAuthorizer(func(command string) error { // what a scoped token gets
+		if command == "alerts" {
+			return errors.New("denied: a scoped token cannot read \"alerts\"")
+		}
+		return nil
+	})
 	code, out, raw := getOverview(t, s, ts.URL)
 	if code != http.StatusOK {
 		t.Fatalf("status %d: %s", code, raw)
 	}
-	if !out.AlertsRestricted || len(out.Alerts) != 0 || out.Summary.Alerts.Critical+out.Summary.Alerts.Warning+out.Summary.Alerts.Info != 0 {
-		t.Fatalf("alerts reached a token-launched overview: %s", raw)
+	if !out.AlertsRestricted || len(out.Alerts) != 0 || out.Summary.Alerts != (overviewAlertCounts{}) {
+		t.Fatalf("alerts reached an overview that may not show them: %s", raw)
 	}
 	for _, srv := range out.Servers {
-		if srv.Alerts.Critical+srv.Alerts.Warning+srv.Alerts.Info != 0 {
-			t.Fatalf("per-server alert counts reached a token-launched overview: %+v", srv)
+		if srv.Alerts != (overviewAlertCounts{}) {
+			t.Fatalf("per-server alert counts reached an overview that may not show them: %+v", srv)
 		}
 	}
 	if out.TagsRestricted || len(out.Servers) != 2 {
 		t.Fatalf("the rest of the overview should stay: %s", raw)
+	}
+
+	s.SetCommandAuthorizer(func(string) error { return nil }) // an unscoped token
+	if code, out, raw := getOverview(t, s, ts.URL); code != http.StatusOK || out.AlertsRestricted || len(out.Alerts) != 2 {
+		t.Fatalf("alerts hidden from a token that may read them: %d %s", code, raw)
+	}
+}
+
+// FND-0017 / FND-0018: an unreadable alert or tags file is reported next to
+// the servers instead of taking them down or passing for "none".
+func TestOverviewSurvivesUnreadableAlertsAndTags(t *testing.T) {
+	t.Parallel()
+	s, ts := newTestServer(t)
+	seedOverview(t, s)
+	dir := s.app.ConfigDir
+	alertFiles, err := filepath.Glob(filepath.Join(dir, "alerts", "*.json"))
+	if err != nil || len(alertFiles) == 0 {
+		t.Skipf("no alert files under the config dir: %v", err)
+	}
+	for _, p := range []string{alertFiles[0], core.TagsPath(dir)} {
+		if err := os.WriteFile(p, []byte("{broken"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, out, raw := getOverview(t, s, ts.URL)
+	if code != http.StatusOK || len(out.Servers) != 2 || out.Summary.Total != 2 {
+		t.Fatalf("overview with unreadable alerts and tags: %d %s", code, raw)
+	}
+	if out.AlertsError == "" || out.AlertsRestricted || out.TagsError == "" || out.TagsRestricted {
+		t.Fatalf("the read errors are not reported: %s", raw)
+	}
+	if strings.Contains(raw, dir) {
+		t.Fatalf("the config dir's path reached the browser: %s", raw)
+	}
+}
+
+// FND-0019: error texts quote key paths; the browser gets only their last part.
+func TestOverviewShortensKeyPathsInErrors(t *testing.T) {
+	t.Parallel()
+	s, ts := newTestServer(t)
+	own := filepath.Join(t.TempDir(), "very-private", "id_web")
+	def := filepath.Join(s.app.ConfigDir, "keys", s.app.Config.Crypto.PrimaryKey)
+	if err := s.app.SaveServer(core.ServerRecord{
+		Name: "web-01", Mode: transport.ModeDirect, Address: "10.0.0.5", KeyPath: own,
+		Observed: core.ServerObservation{LastError: "stat private key " + own + ": permission denied"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.app.Alerts.Save(alerts.Alert{ID: "a1", Server: "web-01", Severity: alerts.SeverityCritical, Message: "read private key " + def + ": no such file"}); err != nil {
+		t.Fatal(err)
+	}
+	code, out, raw := getOverview(t, s, ts.URL)
+	if code != http.StatusOK || len(out.Servers) != 1 || len(out.Alerts) != 1 {
+		t.Fatalf("overview: %d %s", code, raw)
+	}
+	if got, want := out.Servers[0].LastError, "stat private key …/id_web: permission denied"; got != want {
+		t.Fatalf("last_error = %q, want %q", got, want)
+	}
+	if got, want := out.Alerts[0].Message, "read private key …/"+filepath.Base(def)+": no such file"; got != want {
+		t.Fatalf("alert message = %q, want %q", got, want)
+	}
+}
+
+// FND-0020: a severity core does not know is listed but, as in the dashboard,
+// not counted.
+func TestOverviewDoesNotCountUnknownSeverities(t *testing.T) {
+	t.Parallel()
+	s, ts := newTestServer(t)
+	seedOverview(t, s)
+	if err := s.app.Alerts.Save(alerts.Alert{ID: "odd", Server: "web-01", Severity: "error", Message: "odd one"}); err != nil {
+		t.Fatal(err)
+	}
+	_, out, raw := getOverview(t, s, ts.URL)
+	if len(out.Alerts) != 3 || out.Summary.Alerts.Info != 0 {
+		t.Fatalf("unknown severity: %s", raw)
+	}
+	list, err := s.app.ListAlerts("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats := core.ComputeAlertStats(list, time.Now().UTC()); stats.OpenInfo != out.Summary.Alerts.Info || stats.OpenWarning != out.Summary.Alerts.Warning || stats.OpenCritical != out.Summary.Alerts.Critical {
+		t.Fatalf("overview counts %+v, dashboard %+v", out.Summary.Alerts, stats)
 	}
 }

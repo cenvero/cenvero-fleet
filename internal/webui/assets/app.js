@@ -4073,17 +4073,20 @@ function renderOverview() {
     return el;
   };
   const a = d.summary.alerts;
+  const noAlerts = d.alerts_restricted || d.alerts_error;
   summary.replaceChildren(
     card("Servers", d.summary.total, "", d.summary.other ? plural(d.summary.other, "pending / other") : "managed by this controller", null, "server"),
     card("Online", d.summary.online, d.summary.online ? "ok" : "", null, "online", "activity"),
     card("Offline", d.summary.offline + d.summary.other, d.summary.offline ? "bad" : "", null, "offline", "alert"),
-    card("Open alerts", d.alerts_restricted ? "—" : a.critical + a.warning + a.info, a.critical ? "bad" : a.warning ? "warn" : "",
-      d.alerts_restricted ? "hidden by your token" : [h("span", { class: a.critical ? "badge crit" : "badge zero", text: a.critical + " critical" }), h("span", { class: a.warning ? "badge warn" : "badge zero", text: a.warning + " warning" })], "alerts", "alert"),
+    card("Open alerts", noAlerts ? "—" : a.critical + a.warning + a.info, a.critical ? "bad" : a.warning ? "warn" : "",
+      d.alerts_restricted ? "hidden by your token" : d.alerts_error ? "couldn't be read" : [h("span", { class: a.critical ? "badge crit" : "badge zero", text: a.critical + " critical" }), h("span", { class: a.warning ? "badge warn" : "badge zero", text: a.warning + " warning" })], "alerts", "alert"),
   );
   const notes = [];
   if (ov.error) notes.push("Showing data from " + fmtRelative(new Date(ov.lastOk).toISOString()) + " — refresh failed: " + friendlyError(ov.error));
   if (d.alerts_restricted) notes.push("Alerts are hidden: the token this UI was started with can't run `fleet alerts`.");
   if (d.tags_restricted) notes.push("Tags are hidden: the token this UI was started with can't run `fleet tag`.");
+  if (d.alerts_error) notes.push("Alerts couldn't be read: " + d.alerts_error);
+  if (d.tags_error) notes.push("Tags couldn't be read: " + d.tags_error);
   notice.hidden = !notes.length;
   notice.replaceChildren(...notes.map((n) => callout("warn", "info", n)));
 
@@ -4096,7 +4099,7 @@ function renderOverview() {
     const m = s.metrics || null;
     const alertsCell = h("td", { class: "c-alerts", "data-label": "Alerts" });
     const total = s.alerts.critical + s.alerts.warning + s.alerts.info;
-    if (!total) alertsCell.append(h("span", { class: "muted", text: d.alerts_restricted ? "—" : "None" }));
+    if (!total) alertsCell.append(h("span", { class: "muted", text: noAlerts ? "—" : "None" }));
     if (s.alerts.critical) alertsCell.append(h("span", { class: "badge crit", text: s.alerts.critical + " critical" }), " ");
     if (s.alerts.warning) alertsCell.append(h("span", { class: "badge warn", text: s.alerts.warning + " warning" }), " ");
     if (s.alerts.info) alertsCell.append(h("span", { class: "badge info", text: s.alerts.info + " info" }));
@@ -4123,7 +4126,7 @@ function renderOverview() {
       h("td", { class: "c-metric", "data-label": "Memory" }, meter(s.name + " memory", m ? m.memory_percent : null)),
       h("td", { class: "c-metric", "data-label": "Disk" }, meter(s.name + " disk", m ? m.disk_percent : null)),
       h("td", { class: "c-seen", "data-label": "Last seen", title: fmtDateFull(s.last_seen) + (s.last_error ? "\n" + s.last_error : ""), text: fmtRelative(s.last_seen) }),
-      h("td", { class: "c-tags", "data-label": "Tags" }, tags.length ? h("div", { class: "tags" }, tags.map(([k, v]) => h("span", { class: "tag" }, h("b", { text: k }), "=" + v))) : h("span", { class: "muted", text: d.tags_restricted ? "—" : "No tags" })),
+      h("td", { class: "c-tags", "data-label": "Tags" }, tags.length ? h("div", { class: "tags" }, tags.map(([k, v]) => h("span", { class: "tag" }, h("b", { text: k }), "=" + v))) : h("span", { class: "muted", text: d.tags_restricted || d.tags_error ? "—" : "No tags" })),
       alertsCell,
       h("td", { class: "c-open" }, h("div", { class: "row-actions" }, browse, manage)),
     );
@@ -4138,6 +4141,7 @@ function renderOverview() {
 
   const list = $("#ov-alerts");
   if (d.alerts_restricted) list.replaceChildren(h("li", { class: "alert-none", text: "Hidden by the token this UI was started with." }));
+  else if (d.alerts_error) list.replaceChildren(h("li", { class: "alert-none", text: "Alerts couldn't be read." }));
   else if (!d.alerts.length) list.replaceChildren(h("li", { class: "alert-none", text: "No open alerts. " }));
   else {
     const sevRank = { critical: 0, warning: 1, info: 2 };
@@ -4224,7 +4228,7 @@ function serverCard(s, d) {
   return h("article", { class: "srv-card" + (s.reachable ? "" : " off"), dataset: { server: s.name } },
     h("header", { class: "srv-card-head" },
       h("span", { class: "srv-status " + statusCls }, h("span", { class: "dot " + statusCls }), statusLabel(s.status)),
-      total && !d.alerts_restricted ? h("span", { class: "badge " + (s.alerts.critical ? "crit" : s.alerts.warning ? "warn" : "info"), text: plural(total, "alert") }) : null,
+      total && !d.alerts_restricted && !d.alerts_error ? h("span", { class: "badge " + (s.alerts.critical ? "crit" : s.alerts.warning ? "warn" : "info"), text: plural(total, "alert") }) : null,
       more),
     h("div", { class: "srv-card-title" },
       h("h3", { text: s.name }),
@@ -5440,7 +5444,7 @@ function fleetSentence() {
   const parts = [];
   if (!down) parts.push(sm.total === 1 ? "Your server is online." : "All " + sm.total + " servers are online.");
   else parts.push(down + " of " + sm.total + " servers " + (down === 1 ? "needs" : "need") + " attention.");
-  if (!d.alerts_restricted) {
+  if (!d.alerts_restricted && !d.alerts_error) {
     if (a.critical) parts.push(plural(a.critical, "critical alert") + ".");
     else if (a.warning) parts.push(plural(a.warning, "warning") + ".");
     else if (!down) parts.push("Nothing needs you right now.");
@@ -5455,7 +5459,7 @@ function glanceTiles() {
   const go = (status) => () => { showView("overview"); setOverviewStatus(status); };
   const t = (label, value, iconName, tint, cls, onclick) => h("button", { type: "button", class: "glance", onclick },
     tile(iconName, tint), h("span", { class: "glance-text" }, h("span", { class: "glance-val " + (cls || ""), text: String(value) }), h("span", { class: "glance-label", text: label })));
-  const alerts = d.alerts_restricted ? "—" : a.critical + a.warning + a.info;
+  const alerts = d.alerts_restricted || d.alerts_error ? "—" : a.critical + a.warning + a.info;
   return h("div", { class: "glance-row" },
     t("Servers", sm.total, "server", "blue", "", go("all")),
     t("Online", sm.online, "circle-check", "green", "", go("online")),

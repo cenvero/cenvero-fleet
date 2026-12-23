@@ -6,6 +6,7 @@ package webui
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -103,8 +104,18 @@ func TestPreviewImageLocalIsSafe(t *testing.T) {
 	if res.Header.Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("image preview without nosniff")
 	}
-	if csp := res.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") || !strings.Contains(csp, "sandbox") {
-		t.Fatalf("image CSP %q", csp)
+	// The preview's policy comes on top of the global one (FND-0024).
+	if csp := res.Header.Values("Content-Security-Policy"); len(csp) != 2 || csp[0] != contentSecurityPolicy("") || csp[1] != imagePreviewCSP {
+		t.Fatalf("image CSP %q, want the global policy and the preview's", csp)
+	}
+	csp := strings.Join(res.Header.Values("Content-Security-Policy"), "; ")
+	for _, want := range []string{"default-src 'none'", "sandbox", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'self'"} {
+		if !strings.Contains(csp, want) {
+			t.Fatalf("image CSP %q lacks %q", csp, want)
+		}
+	}
+	if res.Header.Get("X-Frame-Options") != "DENY" {
+		t.Fatalf("image preview without X-Frame-Options")
 	}
 	if cd := res.Header.Get("Content-Disposition"); !strings.HasPrefix(cd, "inline") {
 		t.Fatalf("Content-Disposition %q", cd)
@@ -161,7 +172,28 @@ func TestPreviewRemote(t *testing.T) {
 	img := newFakeRemote([]byte("GIF89a...."))
 	s.files = img
 	res, body = getPreview(t, s, base, url.Values{"server": {"node"}, "path": {"/srv/anim.GIF"}, "kind": {"image"}})
+	if csp := res.Header.Values("Content-Security-Policy"); len(csp) != 2 || csp[1] != imagePreviewCSP {
+		t.Fatalf("remote image CSP %q", csp)
+	}
 	if res.StatusCode != http.StatusOK || res.Header.Get("Content-Type") != "image/gif" || string(body) != "GIF89a...." {
 		t.Fatalf("remote image: %d %q %q", res.StatusCode, res.Header.Get("Content-Type"), body)
+	}
+}
+
+// FND-0025: headWriter reports how much of a write it kept.
+func TestHeadWriterCountsWhatItKept(t *testing.T) {
+	t.Parallel()
+	h := &headWriter{limit: 5}
+	if n, err := h.Write([]byte("abc")); n != 3 || err != nil {
+		t.Fatalf("first write: %d %v", n, err)
+	}
+	if n, err := h.Write([]byte("defg")); n != 2 || !errors.Is(err, errPreviewStop) {
+		t.Fatalf("write past the limit: %d %v, want 2 and errPreviewStop", n, err)
+	}
+	if n, err := h.Write([]byte("h")); n != 0 || !errors.Is(err, errPreviewStop) {
+		t.Fatalf("write after the limit: %d %v", n, err)
+	}
+	if h.buf.String() != "abcde" {
+		t.Fatalf("kept %q", h.buf.String())
 	}
 }

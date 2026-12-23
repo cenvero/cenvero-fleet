@@ -10,9 +10,10 @@ import (
 	"syscall"
 )
 
-// oNoFollow makes a local write/upload open refuse to follow a symlinked final
-// component (fails with ELOOP), so a symlink at the destination can't redirect a
-// clobber outside the intended path. A no-op on platforms without O_NOFOLLOW.
+// oNoFollow makes a local read open fail (ELOOP) when the final component is a
+// symlink. openLocalRegular uses it for the editor's reads, which must open the
+// entry itself. Writes do not use it: they create a new file (O_EXCL) and
+// rename it into place, which never follows a link.
 const oNoFollow = syscall.O_NOFOLLOW
 
 // oNonBlock keeps a read-only open of a FIFO (or a device) from waiting for a
