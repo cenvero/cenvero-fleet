@@ -24,12 +24,32 @@ if ($validationExitCode -ne 0 -and $validationExitCode -ne $validationWarningExi
     throw "winget validate failed: $validationExitCode"
 }
 
+# The test ends by uninstalling the package, so it must not start on a machine
+# that already has it: that copy would be removed as well.
+foreach ($query in @(@('--id', 'Cenvero.Fleet'), @('--name', 'Cenvero Fleet'))) {
+    & $winget.Source list @query --exact --accept-source-agreements --disable-interactivity | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        throw 'Cenvero Fleet is already installed through WinGet on this machine; run this test on a clean one'
+    }
+}
+
+# LocalManifestFiles is a machine-wide setting and off by default. Remember how
+# it was, to put it back at the end; $null means that could not be read.
+$localManifestsWereEnabled = $null
+try {
+    $exported = (& $winget.Source settings export) -join "`n" | ConvertFrom-Json
+    $localManifestsWereEnabled = [bool]$exported.adminSettings.LocalManifestFiles
+}
+catch {
+    Write-Warning "could not read the WinGet settings: $($_.Exception.Message)"
+}
 & $winget.Source settings --enable LocalManifestFiles
 if ($LASTEXITCODE -ne 0) {
     throw "could not enable local manifest files: $LASTEXITCODE"
 }
 
 $installAttempted = $false
+$installed = $false
 $operationFailure = $null
 $cleanupFailure = $null
 try {
@@ -38,6 +58,7 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "local WinGet install failed: $LASTEXITCODE"
     }
+    $installed = $true
 
     $fleet = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\fleet.exe'
     if (-not (Test-Path -LiteralPath $fleet)) {
@@ -70,13 +91,24 @@ finally {
                 & $winget.Source uninstall --name 'Cenvero Fleet' --exact --silent --accept-source-agreements --disable-interactivity
                 $uninstallExitCode = $LASTEXITCODE
             }
-            if ($uninstallExitCode -ne 0) {
+            # After a failed install there may be nothing to remove.
+            $nothingToRemove = -not $installed -and $uninstallExitCode -eq $packageNotFoundExitCode
+            if ($uninstallExitCode -ne 0 -and -not $nothingToRemove) {
                 $cleanupFailure = "local WinGet uninstall failed: $uninstallExitCode"
             }
         }
         catch {
             $cleanupFailure = "local WinGet uninstall failed: $($_.Exception.Message)"
         }
+    }
+    if ($localManifestsWereEnabled -eq $false) {
+        & $winget.Source settings --disable LocalManifestFiles
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning "could not turn local manifest files off again: $LASTEXITCODE; run: winget settings --disable LocalManifestFiles"
+        }
+    }
+    elseif ($null -eq $localManifestsWereEnabled) {
+        Write-Warning 'local manifest files are left on; to turn them off run: winget settings --disable LocalManifestFiles'
     }
 }
 

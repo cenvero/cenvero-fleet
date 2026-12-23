@@ -11,7 +11,8 @@ usage: prepare-winget-submission.sh <vMAJOR.MINOR.PATCH> [output-directory]
 
 Download and verify the successful stable release's generated WinGet manifests,
 Windows archives, and minisign sidecars. This command is read-only with respect
-to GitHub and refuses to overwrite an existing output path.
+to GitHub and refuses to overwrite an existing output path. The default output
+is cenvero-fleet-winget-<tag> in $TMPDIR, or in ~/.cache when TMPDIR is not set.
 EOF
 }
 
@@ -41,7 +42,8 @@ fi
 tag="$1"
 [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "release tag must match vMAJOR.MINOR.PATCH"
 version="${tag#v}"
-output="${2:-${TMPDIR:-/tmp}/cenvero-fleet-winget-${tag}}"
+# Not /tmp: every local user can create a known name there first.
+output="${2:-${TMPDIR:-${HOME:?set HOME or pass an output directory}/.cache}/cenvero-fleet-winget-${tag}}"
 [[ ! -e "${output}" ]] || fail "output already exists: ${output}"
 
 for command_name in gh git jq minisign unzip awk sed find; do
@@ -153,9 +155,16 @@ jq -n \
 
 mkdir -p "$(dirname "${output}")"
 rm -rf "${work_dir}/artifact"
-[[ ! -e "${output}" ]] || fail "output appeared while preparing submission: ${output}"
-mv "${work_dir}" "${output}"
+# mkdir creates the directory or fails; mv would move into one that somebody
+# else made meanwhile. submission.json goes last: without it the submit helper
+# refuses the directory.
+mkdir -m 700 "${output}" || fail "output appeared while preparing submission: ${output}"
+trap 'rm -rf "${work_dir}" "${output}"' EXIT INT TERM
+for name in assets manifests submission.json; do
+  mv "${work_dir}/${name}" "${output}/${name}"
+done
 trap - EXIT INT TERM
+rmdir "${work_dir}"
 
 printf '\nPrepared verified WinGet submission: %s\n' "${output}"
 printf '  release: %s\n' "${tag}"

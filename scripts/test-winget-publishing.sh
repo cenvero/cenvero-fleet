@@ -9,7 +9,8 @@ prepare="${ROOT_DIR}/scripts/prepare-winget-submission.sh"
 submit="${ROOT_DIR}/scripts/submit-winget-release.sh"
 guide="${ROOT_DIR}/docs/winget-publishing.md"
 
-bash -n "${prepare}" "${submit}"
+# One file per run: bash -n reads only its first argument.
+for helper in "${prepare}" "${submit}"; do bash -n "${helper}"; done
 
 # PR titles follow wingetcreate/Komac: New package / New version / Add version.
 title="${ROOT_DIR}/scripts/winget-pr-title.sh"
@@ -23,6 +24,7 @@ if grep -F 'title="Update: ' "${submit}" >/dev/null; then
   echo "submit helper still uses the template-style Update: title" >&2
   exit 1
 fi
+python3 "${ROOT_DIR}/scripts/test-winget-submit-flow.py"
 "${prepare}" --help | grep -F 'read-only with respect' >/dev/null
 "${submit}" --help | grep -F 'typed interactive confirmation' >/dev/null
 
@@ -58,6 +60,10 @@ grep -F 'SOURCE_REPOSITORY="cenvero/fleet"' "${submit}" >/dev/null
 grep -F '.path == ".github/workflows/release.yml"' "${submit}" >/dev/null
 grep -F 'cmp -s "${artifact_manifest}/${file_name}" "${manifest_dir}/${file_name}"' "${submit}" >/dev/null
 grep -F 'rm -rf "${work_dir}/artifact"' "${prepare}" >/dev/null
+if grep -F 'TMPDIR:-/tmp}/cenvero-fleet-winget' "${prepare}" >/dev/null; then
+  echo "prepare helper defaults to a known name in the shared /tmp" >&2
+  exit 1
+fi
 if grep -F 'FLEET_WINGET_REPOSITORY' "${prepare}" "${submit}" >/dev/null; then
   echo "publishing helper permits a non-canonical Fleet source repository" >&2
   exit 1

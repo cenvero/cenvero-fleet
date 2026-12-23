@@ -7,11 +7,16 @@ usage() {
 }
 
 [ "$#" -eq 1 ] || [ "$#" -eq 3 ] || usage
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 manifest_dir="$1"
 version_file="${manifest_dir}/Cenvero.Fleet.yaml"
 locale_file="${manifest_dir}/Cenvero.Fleet.locale.en-US.yaml"
 installer_file="${manifest_dir}/Cenvero.Fleet.installer.yaml"
 
+[ "$(find "${manifest_dir}" -mindepth 1 | wc -l | tr -d ' ')" -eq 3 ] || {
+  echo "${manifest_dir} must hold the three WinGet manifests and nothing else" >&2
+  exit 1
+}
 for file in "${version_file}" "${locale_file}" "${installer_file}"; do
   [ -s "${file}" ] || { echo "missing WinGet manifest: ${file}" >&2; exit 1; }
   grep -Fx 'PackageIdentifier: Cenvero.Fleet' "${file}" >/dev/null
@@ -35,19 +40,37 @@ for file in "${locale_file}" "${installer_file}"; do
   }
 done
 
-[ "$(grep -Fc '  - Architecture: x64' "${installer_file}")" -eq 1 ]
-[ "$(grep -Fc '  - Architecture: arm64' "${installer_file}")" -eq 1 ]
-[ "$(grep -Fc '    InstallerType: zip' "${installer_file}")" -eq 2 ]
-[ "$(grep -Fc '    NestedInstallerType: portable' "${installer_file}")" -eq 2 ]
-[ "$(grep -Fc '      - RelativeFilePath: fleet.exe' "${installer_file}")" -eq 2 ]
-[ "$(grep -Fc '        PortableCommandAlias: fleet' "${installer_file}")" -eq 2 ]
-[ "$(grep -Ec '^    InstallerSha256: [0-9A-F]{64}$' "${installer_file}")" -eq 2 ]
+# The version and installer manifests must be, byte for byte, what
+# generate-winget-manifests.sh writes for this version, release date and pair of
+# hashes: no extra installer or key, and each URL and hash under its own
+# architecture (x64 first).
+installer_value() { awk -v key="$1:" -v n="$2" '$1 == key && ++seen == n {print $2}' "${installer_file}"; }
+x64_declared="$(installer_value InstallerSha256 1)"
+arm64_declared="$(installer_value InstallerSha256 2)"
+expected_dir="$(mktemp -d)"
+trap 'rm -rf "${expected_dir}"' EXIT INT TERM
+release_base="https://github.com/cenvero/fleet/releases/download/v${version}/fleet_${version}_windows"
+"${ROOT_DIR}/scripts/generate-winget-manifests.sh" "${version}" \
+  "${release_base}_amd64.zip" "${x64_declared}" "${release_base}_arm64.zip" "${arm64_declared}" \
+  "${expected_dir}" "$(installer_value ReleaseDate 1)" >/dev/null
+for file in "${version_file}" "${installer_file}"; do
+  diff -u "${expected_dir}/${file##*/}" "${file}" >&2 || { echo "unexpected content in ${file}" >&2; exit 1; }
+done
 
-grep -Fx "    InstallerUrl: https://github.com/cenvero/fleet/releases/download/v${version}/fleet_${version}_windows_amd64.zip" "${installer_file}" >/dev/null
-grep -Fx "    InstallerUrl: https://github.com/cenvero/fleet/releases/download/v${version}/fleet_${version}_windows_arm64.zip" "${installer_file}" >/dev/null
+# The texts in the locale manifest change between releases, so only its keys are
+# compared: each at most once, and none the generator does not write.
+top_level_keys() { grep -Eo '^[^[:space:]#][^:]*(:|$)' "$1" | sort; }
+repeated="$(top_level_keys "${locale_file}" | uniq -d)"
+unknown="$(comm -13 <(top_level_keys "${expected_dir}/${locale_file##*/}" | uniq) <(top_level_keys "${locale_file}" | uniq))"
+if [ -n "${repeated}${unknown}" ]; then
+  printf 'repeated or unexpected keys in %s:\n%s\n%s\n' "${locale_file}" "${repeated}" "${unknown}" >&2
+  exit 1
+fi
 
 if command -v ruby >/dev/null 2>&1; then
   ruby -e 'require "yaml"; ARGV.each { |f| Psych.parse_file(f) or raise "empty YAML document: #{f}" }' "${version_file}" "${locale_file}" "${installer_file}"
+else
+  echo "note: ruby is not installed, so the YAML syntax of ${locale_file##*/} was not checked" >&2
 fi
 
 sha256_file() {
@@ -79,8 +102,6 @@ if [ "$#" -eq 3 ]; then
       exit 1
     fi
   done
-  x64_declared="$(awk '/^    InstallerSha256: / {print $2}' "${installer_file}" | sed -n '1p')"
-  arm64_declared="$(awk '/^    InstallerSha256: / {print $2}' "${installer_file}" | sed -n '2p')"
   [ "${x64_declared}" = "$(sha256_file "${x64_zip}")" ] || { echo "x64 manifest hash mismatch" >&2; exit 1; }
   [ "${arm64_declared}" = "$(sha256_file "${arm64_zip}")" ] || { echo "arm64 manifest hash mismatch" >&2; exit 1; }
 fi

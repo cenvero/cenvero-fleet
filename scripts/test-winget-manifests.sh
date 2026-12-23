@@ -62,6 +62,33 @@ fi
 "${ROOT_DIR}/scripts/validate-winget-manifests.sh" "${TMP_DIR}/bound-manifests" \
   "${TMP_DIR}/fleet_${version}_windows_amd64.zip" "${TMP_DIR}/fleet_${version}_windows_arm64.zip" >/dev/null
 
+# The validator refuses anything the generator would not have written.
+refuse_manifests() {
+  local what="$1" file="$2" program="$3" copy="${TMP_DIR}/edited"
+  rm -rf "${copy}"
+  cp -R "${TMP_DIR}/manifests" "${copy}"
+  awk "${program}" "${TMP_DIR}/manifests/${file}" >"${copy}/${file}"
+  if "${ROOT_DIR}/scripts/validate-winget-manifests.sh" "${copy}" >/dev/null 2>&1; then
+    echo "WinGet validator accepted ${what}" >&2
+    exit 1
+  fi
+}
+installer_name=Cenvero.Fleet.installer.yaml
+refuse_manifests "a third installer" "${installer_name}" \
+  '/^ManifestType:/ {print "  - Architecture: x86\n    InstallerType: exe\n    InstallerUrl: https://example.invalid/x.exe\n    InstallerSha256: abcd"} {print}'
+refuse_manifests "an extra installer key" "${installer_name}" '{print} /^Commands:/ {print "  - other"}'
+refuse_manifests "swapped architectures" "${installer_name}" \
+  '/Architecture: x64/ {sub("x64", "arm64"); print; next} /Architecture: arm64/ {sub("arm64", "x64")} {print}'
+refuse_manifests "a lowercase hash" "${installer_name}" '/InstallerSha256/ {print "    InstallerSha256: " tolower($2); next} {print}'
+refuse_manifests "an extra locale key" Cenvero.Fleet.locale.en-US.yaml '{print} /^License:/ {print "InstallationNotes: hello"}'
+refuse_manifests "a repeated locale key" Cenvero.Fleet.locale.en-US.yaml '{print} /^License:/ {print}'
+cp -R "${TMP_DIR}/manifests" "${TMP_DIR}/extra-file"
+printf 'x: y\n' >"${TMP_DIR}/extra-file/more.yaml"
+if "${ROOT_DIR}/scripts/validate-winget-manifests.sh" "${TMP_DIR}/extra-file" >/dev/null 2>&1; then
+  echo "WinGet validator accepted a fourth manifest" >&2
+  exit 1
+fi
+
 if "${ROOT_DIR}/scripts/generate-winget-manifests.sh" \
   "${version}" "http://example.invalid/fleet.zip" "${x64_sha}" \
   "${arm64_url}" "${arm64_sha}" "${TMP_DIR}/bad-url" >/dev/null 2>&1; then

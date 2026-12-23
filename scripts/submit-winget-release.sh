@@ -16,7 +16,9 @@ usage: submit-winget-release.sh <vMAJOR.MINOR.PATCH> <prepared-directory>
 
 Revalidate a bundle created by prepare-winget-submission.sh, stage exactly three
 manifest files in an existing local-account winget-pkgs fork, show the complete
-diff, and require typed interactive confirmation before push and PR creation.
+diff, and require typed interactive confirmation before push and PR creation. If
+an earlier run pushed the branch but could not open the PR, run it again: it
+opens the PR for that branch.
 EOF
 }
 
@@ -163,7 +165,9 @@ for file_name in Cenvero.Fleet.yaml Cenvero.Fleet.locale.en-US.yaml Cenvero.Flee
   cmp -s "${artifact_manifest}/${file_name}" "${manifest_dir}/${file_name}" ||
     fail "prepared ${file_name} differs from recorded workflow artifact"
 done
-rm -rf "${artifact_root}"
+# From here on use the workflow's own copy, in this run's private directory:
+# the prepared directory could change between these checks and the commit.
+manifest_dir="${artifact_manifest}"
 
 public_key="$(git -C "${ROOT_DIR}" show "${tag}^{commit}:public/signing.pub" | awk 'NF{line=$0}END{print line}')"
 minisign -Vm "${x64_path}" -P "${public_key}" -x "${x64_path}.minisig" >/dev/null
@@ -205,8 +209,25 @@ git clone --depth=1 --filter=blob:none --sparse "https://github.com/${fork_repos
 git -C "${checkout}" remote add upstream "https://github.com/${UPSTREAM_REPOSITORY}.git"
 git -C "${checkout}" fetch --depth=1 upstream master
 git -C "${checkout}" sparse-checkout set --no-cone "/manifests/c/Cenvero/Fleet/${version}/" '/.github/PULL_REQUEST_TEMPLATE.md'
-if git -C "${checkout}" ls-remote --exit-code --heads origin "${branch}" >/dev/null 2>&1; then
-  fail "fork branch already exists: ${branch}"
+remote_branch="$(git -C "${checkout}" ls-remote --heads origin "refs/heads/${branch}")" || fail "could not list the branches of ${fork_repository}"
+resume=false
+if [[ -n "${remote_branch}" ]]; then
+  # An earlier run pushed this branch and then could not open the pull request.
+  # Finish that run only when the branch holds what this one would push: one
+  # commit on top of upstream that adds the three verified manifests.
+  other_content="fork branch ${branch} already exists with other content; delete it on ${fork_repository}, then run this again"
+  gh api "repos/${UPSTREAM_REPOSITORY}/compare/master...${fork_owner}:${branch}" | jq -e --arg dir "manifests/c/Cenvero/Fleet/${version}/" '
+    .ahead_by == 1 and
+    ([.files[] | select(.status == "added") | .filename] | sort) ==
+      ([$dir + "Cenvero.Fleet.installer.yaml", $dir + "Cenvero.Fleet.locale.en-US.yaml", $dir + "Cenvero.Fleet.yaml"] | sort) and
+    (.files | length) == 3
+  ' >/dev/null || fail "${other_content}"
+  git -C "${checkout}" fetch --quiet --depth=1 origin "refs/heads/${branch}"
+  for file_name in Cenvero.Fleet.yaml Cenvero.Fleet.locale.en-US.yaml Cenvero.Fleet.installer.yaml; do
+    git -C "${checkout}" show "FETCH_HEAD:manifests/c/Cenvero/Fleet/${version}/${file_name}" | cmp -s - "${manifest_dir}/${file_name}" ||
+      fail "${other_content}"
+  done
+  resume=true
 fi
 git -C "${checkout}" switch -c "${branch}" upstream/master
 
@@ -231,6 +252,9 @@ printf '  authenticated account: %s\n' "${login}"
 printf '  fork: %s\n' "${fork_repository}"
 printf '  branch: %s\n' "${branch}"
 printf '  title: %s\n\n' "${title}"
+if [[ "${resume}" == true ]]; then
+  printf 'An earlier run pushed this branch, with exactly these files. Only the pull request is left.\n\n'
+fi
 git -C "${checkout}" diff --cached --stat
 git -C "${checkout}" diff --cached
 
@@ -239,8 +263,10 @@ printf '\nType exactly "%s" to push the fork branch and open the Microsoft PR: '
 IFS= read -r answer || fail "confirmation input ended"
 [[ "${answer}" == "${confirmation}" ]] || fail "submission cancelled"
 
-git -C "${checkout}" commit -m "${title}"
-git -C "${checkout}" push -u origin "${branch}"
+if [[ "${resume}" == false ]]; then
+  git -C "${checkout}" commit -m "${title}"
+  git -C "${checkout}" push -u origin "${branch}"
+fi
 
 body_file="${work_root}/pr-body.md"
 cat >"${body_file}" <<EOF
@@ -265,6 +291,7 @@ The prepared bundle was bound to the published x64 and ARM64 ZIPs, verified with
 EOF
 
 pr_url="$(gh pr create --repo "${UPSTREAM_REPOSITORY}" --base master \
-  --head "${fork_owner}:${branch}" --title "${title}" --body-file "${body_file}")"
+  --head "${fork_owner}:${branch}" --title "${title}" --body-file "${body_file}")" ||
+  fail "the branch is on ${fork_repository}, but the pull request was not opened; run this command again to open it"
 printf '\nOpened Microsoft WinGet pull request: %s\n' "${pr_url}"
 printf 'Monitor it with: gh pr checks %s --repo %s --watch\n' "${pr_url##*/}" "${UPSTREAM_REPOSITORY}"

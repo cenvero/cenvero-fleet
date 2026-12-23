@@ -80,7 +80,7 @@ Wait for the tag-triggered `release` workflow to finish successfully. Do not sub
 From the Fleet repository, run:
 
 ```bash
-./scripts/prepare-winget-submission.sh v2.4.2
+./scripts/prepare-winget-submission.sh v2.4.2 ~/cenvero-fleet-winget-v2.4.2
 ```
 
 The helper is read-only with respect to GitHub. It:
@@ -95,10 +95,10 @@ The helper is read-only with respect to GitHub. It:
 - verifies archive members and manifest SHA-256 bindings; and
 - produces exactly three canonical manifest files plus non-secret metadata.
 
-The default output is:
+The output is:
 
 ```text
-/tmp/cenvero-fleet-winget-v2.4.2/
+~/cenvero-fleet-winget-v2.4.2/
 ├── assets/
 ├── manifests/c/Cenvero/Fleet/2.4.2/
 │   ├── Cenvero.Fleet.yaml
@@ -107,13 +107,13 @@ The default output is:
 └── submission.json
 ```
 
-Pass a second argument to choose another new output directory. The helper refuses to overwrite an existing path.
+The second argument is a new directory of your choice; the helper refuses to overwrite an existing path. Without it, the output is `cenvero-fleet-winget-v2.4.2` in `$TMPDIR`, or in `~/.cache` when `TMPDIR` is not set.
 
 Review the metadata and all three manifests before continuing:
 
 ```bash
-cat /tmp/cenvero-fleet-winget-v2.4.2/submission.json
-find /tmp/cenvero-fleet-winget-v2.4.2/manifests -type f -print
+cat ~/cenvero-fleet-winget-v2.4.2/submission.json
+find ~/cenvero-fleet-winget-v2.4.2/manifests -type f -print
 ```
 
 ## 3. Submit with explicit local confirmation
@@ -123,7 +123,7 @@ Run the guarded helper from an interactive terminal:
 ```bash
 ./scripts/submit-winget-release.sh \
   v2.4.2 \
-  /tmp/cenvero-fleet-winget-v2.4.2
+  ~/cenvero-fleet-winget-v2.4.2
 ```
 
 Before any remote mutation, the helper revalidates the prepared archives and manifests, checks the official catalog and open pull requests, verifies the authenticated account's existing fork, creates a temporary checkout from current upstream `master`, and stages exactly the three expected files. It prints the complete staged diff and requires this typed confirmation:
@@ -140,7 +140,7 @@ To use a fork owned by a different authenticated account, set its owner explicit
 
 ```bash
 FLEET_WINGET_FORK_OWNER=<github-login> \
-  ./scripts/submit-winget-release.sh v2.4.2 /tmp/cenvero-fleet-winget-v2.4.2
+  ./scripts/submit-winget-release.sh v2.4.2 ~/cenvero-fleet-winget-v2.4.2
 ```
 
 ## 4. Monitor Microsoft validation
@@ -185,6 +185,7 @@ Do not announce that a version is available through WinGet until `winget show` r
 - **Duplicate version already exists:** stop. Never replace a Microsoft catalog version through this normal update flow.
 - **Matching pull request already exists:** continue work on that pull request instead of opening a duplicate.
 - **Microsoft scan or install validation failed:** inspect Microsoft's result and correct the release/package. Do not suppress or route around the check.
+- **The branch was pushed but the pull request was not opened:** run the submit helper again. When the branch holds exactly the verified files it only opens the pull request; otherwise it stops and asks you to delete the branch.
 - **Only moderation is pending:** wait and report the external hold accurately.
 
 ## Stable-release completion checklist

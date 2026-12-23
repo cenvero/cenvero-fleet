@@ -162,7 +162,7 @@ For every stable tag, follow [Publishing Stable Releases to WinGet](winget-publi
 Prepare the exact successful release artifact without mutating GitHub:
 
 ```bash
-./scripts/prepare-winget-submission.sh v2.4.2
+./scripts/prepare-winget-submission.sh v2.4.2 ~/cenvero-fleet-winget-v2.4.2
 ```
 
 After reviewing the resulting metadata and three manifests, use the interactive local-credential helper:
@@ -170,7 +170,7 @@ After reviewing the resulting metadata and three manifests, use the interactive 
 ```bash
 ./scripts/submit-winget-release.sh \
   v2.4.2 \
-  /tmp/cenvero-fleet-winget-v2.4.2
+  ~/cenvero-fleet-winget-v2.4.2
 ```
 
 The submit helper revalidates signatures, trusted comments, archives, and hashes; stages exactly three files; shows the complete diff; and requires typed confirmation before it pushes a fork branch or opens the Microsoft pull request. It refuses CI/non-interactive use and never handles a bot token. A release is not officially available from the `winget` source until Microsoft merges that pull request and its catalog propagates.
