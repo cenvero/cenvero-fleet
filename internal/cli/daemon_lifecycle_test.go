@@ -15,15 +15,48 @@ import (
 	"github.com/cenvero/fleet/internal/core"
 )
 
-func freeCLIAddress(t *testing.T) string {
+// heldAddress returns an address that stays taken until the test ends, for a
+// daemon that must not get to serve on it.
+func heldAddress(t *testing.T) string {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr := l.Addr().String()
-	_ = l.Close()
-	return addr
+	t.Cleanup(func() { _ = l.Close() })
+	return l.Addr().String()
+}
+
+// freeAddresses returns two different addresses that were free just now.
+// Another process can take one before the daemon binds it, so a caller that
+// starts a daemon on them has to be ready to try again (see startOnFreePorts).
+func freeAddresses(t *testing.T) (string, string) {
+	t.Helper()
+	var ls [2]net.Listener
+	for i := range ls {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		ls[i] = l
+	}
+	return ls[0].Addr().String(), ls[1].Addr().String()
+}
+
+// startOnFreePorts runs `fleet start` with free ports in the config, with new
+// ones when another process took a port first, and returns the control address.
+func startOnFreePorts(t *testing.T, dir string) (string, fleetRun) {
+	t.Helper()
+	for attempt := 1; ; attempt++ {
+		listen, control := freeAddresses(t)
+		setRuntimeAddresses(t, dir, listen, control)
+		r := runExecFleet(t, dir, "start")
+		if r.err == nil || attempt == 5 || !strings.Contains(r.err.Error(), "address already in use") {
+			return control, r
+		}
+		t.Logf("start, attempt %d: a port was taken meanwhile: %v", attempt, r.err)
+	}
 }
 
 func setRuntimeAddresses(t *testing.T, dir, listen, control string) {
@@ -61,8 +94,8 @@ func TestStartStatusStopRunTheRealDaemon(t *testing.T) {
 	}
 	t.Setenv("FLEET_TOKEN", "")
 	dir := newServerCommandTestConfig(t)
-	control := freeCLIAddress(t)
-	setRuntimeAddresses(t, dir, freeCLIAddress(t), control)
+	listen, control := freeAddresses(t)
+	setRuntimeAddresses(t, dir, listen, control)
 	t.Setenv("FLEET_TEST_CLI_DAEMON_DIR", dir)
 	old := daemonStartOptions
 	daemonStartOptions = func(app *core.App) core.DaemonStartOptions {
@@ -85,7 +118,7 @@ func TestStartStatusStopRunTheRealDaemon(t *testing.T) {
 		t.Fatalf("stop with nothing running: err=%v out=%q", r.err, r.combined)
 	}
 
-	r = runExecFleet(t, dir, "start")
+	control, r = startOnFreePorts(t, dir)
 	if r.err != nil || !strings.HasPrefix(r.stdout, "fleet daemon started (pid ") || !strings.Contains(r.stdout, "logs: "+core.DaemonLogPath(dir)) {
 		t.Fatalf("start: err=%v out=%q", r.err, r.combined)
 	}
@@ -130,12 +163,7 @@ func TestStartStatusStopRunTheRealDaemon(t *testing.T) {
 func TestDaemonDoesNotAnnounceListenersItCannotBind(t *testing.T) {
 	t.Setenv("FLEET_TOKEN", "")
 	dir := newServerCommandTestConfig(t)
-	busy, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer busy.Close()
-	setRuntimeAddresses(t, dir, busy.Addr().String(), freeCLIAddress(t))
+	setRuntimeAddresses(t, dir, heldAddress(t), heldAddress(t))
 
 	r := runExecFleet(t, dir, "daemon")
 	if r.err == nil || !strings.Contains(r.err.Error(), "listen for reverse agents") {
@@ -152,7 +180,8 @@ func TestDaemonDoesNotAnnounceListenersItCannotBind(t *testing.T) {
 func TestDaemonRefusesSecondInstance(t *testing.T) {
 	t.Setenv("FLEET_TOKEN", "")
 	dir := newServerCommandTestConfig(t)
-	setRuntimeAddresses(t, dir, freeCLIAddress(t), freeCLIAddress(t))
+	// Both ports are taken, so the daemon must refuse before it binds.
+	setRuntimeAddresses(t, dir, heldAddress(t), heldAddress(t))
 	holder, err := core.ClaimDaemon(dir)
 	if err != nil {
 		t.Fatal(err)

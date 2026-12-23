@@ -9,6 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,6 +42,32 @@ type fakeExecRPC struct {
 	inflight    atomic.Int32
 	maxInflight atomic.Int32
 	calls       atomic.Int32
+	meet        *meetingPoint
+}
+
+// meetingPoint holds the first calls back until n of them are running at the
+// same time. A fan-out that cannot do that waits out the limit and shows it
+// in maxInflight, however fast or slow the machine is.
+type meetingPoint struct {
+	mu      sync.Mutex
+	missing int
+	met     chan struct{}
+}
+
+func newMeetingPoint(n int) *meetingPoint {
+	return &meetingPoint{missing: n, met: make(chan struct{})}
+}
+
+func (m *meetingPoint) arrive() {
+	m.mu.Lock()
+	if m.missing--; m.missing == 0 {
+		close(m.met)
+	}
+	m.mu.Unlock()
+	select {
+	case <-m.met:
+	case <-time.After(10 * time.Second):
+	}
 }
 
 func (f *fakeExecRPC) call(ctx context.Context, server string, env proto.Envelope) (proto.Envelope, error) {
@@ -56,8 +85,11 @@ func (f *fakeExecRPC) call(ctx context.Context, server string, env proto.Envelop
 		return proto.Envelope{}, err
 	}
 	f.mu.Lock()
-	b := f.behave[server]
+	b, meet := f.behave[server], f.meet
 	f.mu.Unlock()
+	if meet != nil {
+		meet.arrive()
+	}
 	if b.killAtDeadline {
 		deadline := time.UnixMilli(env.DeadlineUnixMilli) // truncated, like the wire
 		select {
@@ -80,6 +112,16 @@ func (f *fakeExecRPC) call(ctx context.Context, server string, env proto.Envelop
 		Stderr:   b.stderr,
 		ExitCode: b.exit,
 	}}, nil
+}
+
+// meetAt makes the next n calls wait for each other; 0 ends that.
+func (f *fakeExecRPC) meetAt(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.meet = nil
+	if n > 0 {
+		f.meet = newMeetingPoint(n)
+	}
 }
 
 // setupExecFanout creates a controller with reverse-mode servers backed by an
@@ -164,14 +206,11 @@ func eightServers() map[string]fakeExecBehavior {
 
 // TestExecFanoutParallelOutputMatchesSequential: running on all servers
 // concurrently must print byte-for-byte what one-at-a-time printed (including
-// the stdout/stderr interleaving), while taking about as long as the slowest
-// server instead of the sum.
+// the stdout/stderr interleaving), with every server in flight at once.
 func TestExecFanoutParallelOutputMatchesSequential(t *testing.T) {
 	dir, fake := setupExecFanout(t, eightServers(), nil)
 
-	start := time.Now()
 	seq := runExecFleet(t, dir, "exec", "--all", "--parallel", "1", "--", "uptime")
-	seqDur := time.Since(start)
 	if seq.err != nil {
 		t.Fatalf("sequential exec: %v\n%s", seq.err, seq.combined)
 	}
@@ -179,10 +218,11 @@ func TestExecFanoutParallelOutputMatchesSequential(t *testing.T) {
 		t.Fatalf("--parallel 1 ran %d servers at once", fake.maxInflight.Load())
 	}
 
+	want := min(len(eightServers()), execDefaultParallel)
 	fake.maxInflight.Store(0)
-	start = time.Now()
+	fake.meetAt(want)
 	par := runExecFleet(t, dir, "exec", "--all", "--", "uptime")
-	parDur := time.Since(start)
+	fake.meetAt(0)
 	if par.err != nil {
 		t.Fatalf("parallel exec: %v\n%s", par.err, par.combined)
 	}
@@ -192,12 +232,8 @@ func TestExecFanoutParallelOutputMatchesSequential(t *testing.T) {
 	if !strings.HasPrefix(par.stdout, "=== srv-01 [exit 0] ===\nsrv-01 ran \"uptime\"\nout-1\n=== srv-02 [exit 0] ===") {
 		t.Fatalf("unexpected block format/order:\n%s", par.stdout)
 	}
-	if fake.maxInflight.Load() < 2 {
-		t.Fatalf("default fan-out did not run servers concurrently (max in flight %d)", fake.maxInflight.Load())
-	}
-	// Sum of delays is 900ms; the slowest single server is 200ms.
-	if parDur >= seqDur || parDur > 700*time.Millisecond {
-		t.Fatalf("parallel fan-out took %s (sequential %s)", parDur, seqDur)
+	if got := int(fake.maxInflight.Load()); got != want {
+		t.Fatalf("default fan-out had %d servers in flight at once, want %d", got, want)
 	}
 
 	// --json keeps target order too.
@@ -216,11 +252,12 @@ func TestExecFanoutParallelOutputMatchesSequential(t *testing.T) {
 // TestExecFanoutParallelIsBounded: --parallel caps the in-flight calls.
 func TestExecFanoutParallelIsBounded(t *testing.T) {
 	dir, fake := setupExecFanout(t, eightServers(), nil)
+	fake.meetAt(3)
 	if r := runExecFleet(t, dir, "exec", "--all", "--parallel", "3", "--", "uptime"); r.err != nil {
 		t.Fatal(r.err)
 	}
-	if got := fake.maxInflight.Load(); got > 3 || got < 2 {
-		t.Fatalf("max in flight = %d, want 2..3", got)
+	if got := fake.maxInflight.Load(); got != 3 {
+		t.Fatalf("max in flight = %d, want 3", got)
 	}
 	if r := runExecFleet(t, dir, "exec", "--all", "--parallel", "0", "--", "uptime"); r.err == nil {
 		t.Fatal("--parallel 0 accepted")
@@ -303,6 +340,72 @@ func TestExecFanoutJSONIncludesBlockedTargets(t *testing.T) {
 	// Human mode: non-zero too.
 	if r := runExecFleet(t, dir, "exec", "--all", "--", "rm -rf /tmp/x"); r.err == nil {
 		t.Fatal("human fan-out with every server blocked exited 0")
+	}
+}
+
+// TestExecOneJSONErrorPaths pins what `exec <one> --json` gives a script when
+// the command did not run (FND-0691): a refusal of the command is a JSON
+// object and an error exit, a server that cannot be asked is a JSON object
+// with agent_error and exit 0 (as for a server that is down), and a problem
+// found before the command is looked at is an error with an empty stdout.
+func TestExecOneJSONErrorPaths(t *testing.T) {
+	dir, fake := setupExecFanout(t, map[string]fakeExecBehavior{"a": {}, "b": {}, "down": {err: errors.New("dial tcp: connection refused")}}, nil)
+	policy, err := core.NewCmdPolicyStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := policy.SetDenyPatterns([]string{"rm -rf *"}); err != nil {
+		t.Fatal(err)
+	}
+	object := func(r fleetRun) execJSON {
+		t.Helper()
+		var j execJSON
+		dec := json.NewDecoder(strings.NewReader(r.stdout))
+		if err := dec.Decode(&j); err != nil || dec.More() {
+			t.Fatalf("stdout is not one JSON object: %v\n%q", err, r.stdout)
+		}
+		return j
+	}
+
+	r := runExecFleet(t, dir, "exec", "a", "--json", "--", "rm -rf /tmp/x")
+	if j := object(r); r.err == nil || j.Server != "a" || j.Status != execStatusBlocked || !strings.Contains(j.Error, "deny pattern") || j.AgentError != "" {
+		t.Fatalf("blocked command: err %v, %+v", r.err, j)
+	}
+	r = runExecFleet(t, dir, "exec", "nope", "--json", "--", "uptime")
+	if j := object(r); r.err != nil || r.exitCode != -1 || j.Server != "nope" || !strings.Contains(j.AgentError, "nope") || j.Status != "" {
+		t.Fatalf("unknown server: err %v, exit %d, %+v", r.err, r.exitCode, j)
+	}
+	if n := fake.calls.Load(); n != 0 {
+		t.Fatalf("a refused command reached an agent %d times", n)
+	}
+	r = runExecFleet(t, dir, "exec", "down", "--json", "--", "uptime")
+	if j := object(r); r.err != nil || r.exitCode != -1 || !strings.Contains(j.AgentError, "connection refused") {
+		t.Fatalf("server that is down: err %v, exit %d, %+v", r.err, r.exitCode, j)
+	}
+
+	tok, err := core.NewTokenStore(dir).Create(core.Token{Name: "scoped", Servers: []string{"a"}, DestructiveAllowed: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := fake.calls.Load()
+	// A denial ends the process, so it is run as one.
+	denied := exec.Command(os.Args[0], "--config-dir", dir, "exec", "b", "--json", "--", "uptime") // #nosec G204 -- the test binary itself
+	denied.Env = append(os.Environ(), "FLEET_TEST_CLI_MAIN=1", "FLEET_TOKEN="+tok.ID)
+	var stdout, stderr bytes.Buffer
+	denied.Stdout, denied.Stderr = &stdout, &stderr
+	if err := denied.Run(); denied.ProcessState.ExitCode() != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "denied") {
+		t.Fatalf("token without access: %v, stdout %q, stderr %q", err, stdout.String(), stderr.String())
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "cmd-policy.json"), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r = runExecFleet(t, dir, "exec", "a", "--json", "--", "uptime")
+	if r.err == nil || !strings.Contains(r.err.Error(), "cmd-policy") || r.stdout != "" {
+		t.Fatalf("unreadable policy: err %v, stdout %q", r.err, r.stdout)
+	}
+	if n := fake.calls.Load() - before; n != 0 {
+		t.Fatalf("a refused command reached an agent %d times", n)
 	}
 }
 
