@@ -20,10 +20,10 @@ Pushing a stable `v*` tag starts `.github/workflows/release.yml`. The workflow:
 
 1. verifies that the tag commit is on `main`;
 2. builds `fleet` and `fleet-agent` for the supported target matrix;
-3. creates checksums and bound minisign signatures;
+3. creates checksums, bound minisign and ML-DSA-87 signatures, and build provenance records;
 4. publishes the GitHub Release and updates the Homebrew formula;
 5. smoke-tests the signed release matrix;
-6. updates Fleet's public release manifest and Pages deployment;
+6. signs and updates Fleet's public release manifest, only after the smoke test passed, and starts the Pages deployment;
 7. generates the `winget-manifests-v<version>` artifact; and
 8. validates, installs, executes, and uninstalls the local WinGet manifest on `windows-latest`.
 
