@@ -182,7 +182,9 @@ func CollectNotices(configDir string) []Notice {
 
 	notices = append(notices, helperNotices(configDir)...)
 
-	if n := reverseServerCount(configDir, cfg); n > 0 && !DaemonStatus(configDir, cfg.Runtime.ControlAddress).Running {
+	notices = append(notices, olderProcessNotices(configDir)...)
+
+	if n := reverseServerCount(configDir, cfg); n > 0 && daemonMissing(DaemonStatus(configDir, cfg.Runtime.ControlAddress)) {
 		notices = append(notices, Notice{
 			ID: "daemon-needed", Severity: NoticeInfo,
 			Title:  fmt.Sprintf("%d reverse-mode server(s) need the controller daemon, which is not running", n),
@@ -192,6 +194,35 @@ func CollectNotices(configDir string) []Notice {
 	}
 
 	return notices
+}
+
+// daemonMissing reports whether the daemon is known not to run, as opposed to
+// "cannot tell".
+func daemonMissing(s DaemonState) bool { return !s.Running && s.Unknown == "" }
+
+// olderProcessNotices points out a daemon and a background console that still
+// run another release than this binary: an update replaces the file, not the
+// processes started from it, so they go on without its fixes.
+func olderProcessNotices(configDir string) []Notice {
+	var out []Notice
+	add := func(id, severity, what, other, detail, fix string) {
+		if other == "" {
+			return
+		}
+		out = append(out, Notice{
+			ID: id, Severity: severity,
+			Title:  fmt.Sprintf("The %s still runs fleet %s, not %s", what, safetext.Bound(safetext.Terminal(other, false), 60), version.Version),
+			Detail: detail,
+			Fix:    fix,
+		})
+	}
+	add("daemon-version", NoticeWarning, "controller daemon", DaemonStatus(configDir, "").OtherVersion(),
+		"It keeps running the release it was started from until it is restarted. If a service manager runs it, restart it there.",
+		"fleet stop && fleet start")
+	add("console-version", NoticeInfo, "background web console", ReadConsole(configDir).OtherVersion(),
+		"It keeps running the release it was started from until it is stopped. Stopping it ends the commands and shells running in it.",
+		"fleet console stop")
+	return out
 }
 
 // removePassphraseCommand is the command that removes the passphrase from the

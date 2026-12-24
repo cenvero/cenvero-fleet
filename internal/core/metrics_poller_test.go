@@ -187,8 +187,14 @@ func TestFireNotifyIsAsyncAndCloseFlushes(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
 	var got []string
+	release := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(150 * time.Millisecond)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			t.Error("a delivery was given up while the caller was still waiting for it")
+			return
+		}
 		var buf bytes.Buffer
 		_, _ = buf.ReadFrom(r.Body)
 		mu.Lock()
@@ -201,13 +207,17 @@ func TestFireNotifyIsAsyncAndCloseFlushes(t *testing.T) {
 	if err := NewNotifyStore(app.ConfigDir).Add(NotifyTarget{Kind: NotifyKindWebhook, URL: srv.URL, Events: []string{NotifyEventOffline, NotifyEventOnline}, AllowInternal: true}); err != nil {
 		t.Fatal(err)
 	}
-	start := time.Now()
+	// The target answers only after all three calls have returned, so a call
+	// that waited for its delivery would never have.
 	for i := 0; i < 3; i++ {
 		app.fireNotify(NotifyEventOffline, fmt.Sprintf("event-%d", i))
 	}
-	if d := time.Since(start); d > 100*time.Millisecond {
-		t.Fatalf("fireNotify blocked the caller for %s", d)
+	mu.Lock()
+	if len(got) != 0 {
+		t.Errorf("%d deliveries ended before the target answered", len(got))
 	}
+	mu.Unlock()
+	close(release)
 	if err := app.Close(); err != nil {
 		t.Fatal(err)
 	}

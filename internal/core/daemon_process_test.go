@@ -303,9 +303,15 @@ func TestDaemonRecordsItsVersion(t *testing.T) {
 	if state.OtherVersion() != "v2.7.0" || !strings.Contains(state.Describe(), "as v2.7.0 while this is v2.8.0: restart it") {
 		t.Fatalf("status after the update = %+v (%s)", state, state.Describe())
 	}
+	if notices := olderProcessNotices(dir); len(notices) != 1 || notices[0].ID != "daemon-version" || !strings.Contains(notices[0].Title, "v2.7.0, not v2.8.0") {
+		t.Fatalf("notices after the update = %+v", notices)
+	}
 	// Left behind by another daemon, it says nothing about this one.
 	if err := os.WriteFile(daemonVersionPath(dir), []byte("1 v1.0.0\n"), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	if notices := olderProcessNotices(dir); len(notices) != 0 {
+		t.Fatalf("notices for a leftover version file = %+v", notices)
 	}
 	if state := DaemonStatus(dir, ""); state.Version != "" {
 		t.Fatalf("status with another daemon's version file = %+v", state)
