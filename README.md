@@ -22,17 +22,18 @@ Today the repository includes:
 - Live service, logs, metrics, firewall, and port RPCs
 - Secure file manager with chunked, parallel, checksummed, resumable transfers over the same SSH channel — CLI (`fleet file`), dual-pane TUI (`fleet files`), and a localhost web GUI (`fleet file ui`)
 - A localhost web console (`fleet console`, alias `fleet web`) that runs the whole fleet from the browser: files, a live Fleet overview with per-server actions, *Control*, which runs non-interactive `fleet` commands with live output under the same token, policy and audit as the CLI, and *Terminal*, with interactive shells on your servers. It can keep running in the background (`fleet console open|status|stop`); `fleet file ui` opens the same console on the file manager, with Control and Terminal opt-in (`--control`, `--terminal`)
-- Structured remote execution (`fleet exec --json`) with timeouts, retries, dry-run, concurrent tag-group fan-out (`--parallel`), and automatic output redaction
+- Structured remote execution (`fleet exec --json`) with timeouts, retries, dry-run, concurrent tag-group fan-out (`--parallel`), and output redaction
 - Unattended-operation guardrails: scoped RBAC tokens (`fleet token` / `--token`), named secrets (`fleet secret`), a dead-man's-switch (`fleet guard`/`confirm`/`revert`), command policy (`fleet cmd-policy`), and an approval queue (`fleet approvals`/`approve`, which runs the approved command)
 - Transactional, idempotent playbooks (`fleet run`) with check/apply/rollback, plus tag-based grouping (`fleet tag`) and scheduled jobs (`fleet cron`)
 - Fleet observability: `fleet health`, `fleet top`, `fleet svc`, `fleet journal`, `fleet drift`, `fleet inventory --json`, and event notifications (`fleet notify`)
 - Background jobs (`fleet job`/`jobs`), port tunneling (`fleet tunnel`), and health-gated rolling agent updates (`fleet agent update --canary`)
+- Hybrid post-quantum cryptography: `mlkem768x25519-sha256` key exchange, `mldsa44-ed25519` controller keys, and ML-DSA-87 release signatures next to minisign
 - Metrics polling, alerting, suppression, acknowledgement, and Slack/webhook event notifications (desktop pop-ups are paused until a dependency-free native implementation lands)
 - Linux-first service management, firewall control, and remote bootstrap
 - Controller-owned cached service logs with size, count, and age-based retention
 - Managed database backends for SQLite, PostgreSQL, MySQL, and MariaDB
 - Controller key rotation with live verification and rollout for both direct and reverse fleets
-- Controller and agent update flow with rollback support, plus automatic hourly agent sync that keeps every agent on the controller's version (`fleet sync-agent auto`)
+- Controller and agent update flow with rollback support, plus optional automatic agent updates (`updates.policy = "auto-update"`, `fleet sync-agent auto`)
 - Config backup and point-in-time restore (`fleet backup`, `fleet config restore`)
 - Post-reinstall config recovery (`fleet recover`)
 - Versioned config migration wizard (`fleet adjust-init`)
@@ -179,10 +180,11 @@ Register the server on the controller:
 Then start the reverse agent on the remote server:
 
 ```bash
-./fleet-agent reverse --controller controller.example.com:9443 --server-name edge-01 --enroll-token <token>
+./fleet-agent reverse --controller controller.example.com:9443 --server-name edge-01 \
+  --enroll-token-file /root/enroll.token --controller-fingerprint SHA256:…
 ```
 
-> `fleet server add` prints the one-time `--enroll-token` join secret; the agent needs it only on first connect (before its key is pinned). Re-mint with `fleet server enroll-token edge-01`.
+> `fleet server add` prints the one-time token and the controller's fingerprint. Save the token in a file only its owner can read; the agent needs both only on first connect (before its key is pinned). The token expires after 7 days. Re-mint with `fleet server enroll-token edge-01`.
 
 Once the reverse session comes up, the controller can use the same live service, metrics, logs, and alerting flows through that tunnel.
 
@@ -227,7 +229,7 @@ Fleet visibility and control:
 
 - `fleet firewall status|enable|disable <server>`
 - `fleet firewall add <server> "<rule>"`
-- `fleet port list|open|close <server> <port>`
+- `fleet port list <server>` / `fleet port open|close <server> <port>`
 - `fleet alerts`
 - `fleet alerts ack <id>`
 - `fleet alerts suppress <id> --for 6h`
@@ -242,24 +244,25 @@ Backup, restore, and recovery:
 Configuration, templates, and keys:
 
 - `fleet database show`
-- `fleet database shift --backend postgres --dsn '...'`
-- `fleet config show|validate|export|import`
+- `fleet database shift --backend postgres --dsn-file <file>`
+- `fleet config show|validate|edit|export|import`
 - `fleet template list`
 - `fleet template apply <server> <template>`
 - `fleet key fingerprint`
-- `fleet key rotate`
+- `fleet key rotate [--yes] [--skip-unreachable]` / `fleet key rotate --catch-up`
 - `fleet key migrate [--yes] [--retire-old-key]`
 - `fleet key audit`
 - `fleet key export-pub`
+- `fleet audit verify` — check the hash chain of the audit log
 
 Updates:
 
 - `fleet update check`
-- `fleet update apply`
+- `fleet update apply [--yes]` — restart the daemon and the web console afterwards
 - `fleet update rollback`
 - `fleet update channel stable|beta`
 - `fleet sync-agent [--server <name>]` — bring managed agents up to the controller version (parallel, with streamed per-server progress)
-- `fleet sync-agent auto [on|off|status]` — automatic hourly agent sync (on by default; see [Updates and Releases](#updates-and-releases))
+- `fleet sync-agent auto [on|off|status]` — automatic agent sync, active with `updates.policy = "auto-update"` (see [Updates and Releases](#updates-and-releases))
 
 File manager and transfers (**new in v2**):
 
@@ -269,15 +272,15 @@ File manager and transfers (**new in v2**):
 - `fleet file mkdir|rm|mv <server> ...`
 - `fleet file view <server> <path>` — show a text file with line numbers and the sha256 an edit can expect
 - `fleet file edit <server> <path> --old TEXT --new TEXT [--expect-sha256 H]` — **edit a file in place on the server** (also `--insert-after N --text`, `--edits FILE`, `--content FILE`, `--dry-run`, `--undo`; no flags opens `$EDITOR`): the agent applies the change and installs it atomically with the original owner, group, mode, ACLs and SELinux label, only if the file still has the expected sha256; a dropped connection never leaves a half-written file. A file that can't be replaced (bind-mounted into a container, in a folder the agent may not write) is written with `--in-place` after its current version is saved for `--undo`
-- `fleet file diff <serverA:path> <serverB:path>` (or `--group EXPR <path>`) — unified diff across servers
-- `fleet file compress|extract <server> ...` — create and unpack archives on the host (chmod, checksum and duplicate are in the file managers below)
+- `fleet file diff <serverA:path> <serverB:path>` (or `--group EXPR <path>`) — unified diff across servers (exit 0 same, 1 different, 2 could not compare)
+- `fleet file compress|extract <server> ...` — create and unpack archives (chmod, checksum and duplicate are in the file managers below)
 - `fleet file defaults show|set [server]` — per-server and global transfer defaults
 - `fleet files [server...]` (also `fleet filemanager` / `fleet fm`) — desktop-grade **dual-pane** terminal file manager: each pane is Local or any server, with full operations (new folder, rename, delete, copy, move), a right-click menu, a hidden-file toggle, List/Icons views, Finder-style drag-to-copy/move (local↔server **and** server↔server), a transfer queue with speed/ETA/retry, a preview pane, go-to/jump/bookmarks, and a `?` key reference
 - `fleet console` (alias `fleet web`) — the **web console**: everything below plus Control and Terminal on by default (`--control=false` / `--terminal=false` to drop them). On a terminal it shows a panel (open in the browser, show the link, keep running in the background, stop); a background console stops after an hour unused (30 minutes with Control/Terminal) and 8 hours at most (1 hour), and is reached with `fleet console open [--files]`, `fleet console status` and `fleet console stop`. The browser is opened with a one-time code, so the session token never appears in the process list
 - `fleet errors` (also `issues`, `notices`; `--json`) — what needs attention (available update, pending `adjust-init`, failed background agent sync, reverse servers waiting for the daemon…) and the command that fixes each; ordinary commands no longer print these
 - `fleet file ui` (also `fleet filemanager ui`) — premium **dual-pane** localhost browser file manager (Local + server panes, same operations, drag-to-copy/move, desktop-drop upload, live progress, light/dark themes, phone layout, command palette, previews, streaming downloads) plus a **Fleet overview** (per-server *Manage* menu, *Add server*, alert *Ack* / *Snooze*); `--control` adds a **Control** view that runs non-interactive `fleet` commands from a form, with live output, cancel, run history and JSON tables, and `--terminal` adds a **Terminal** tab with `fleet ssh` shells. Both are off by default because they let the session token act on the whole fleet; commands that reach the controller's keys, tokens or secrets stay terminal-only
 - `fleet file copy <srcServer:path> <dstServer:path> [-r]` / `fleet file move …` — copy or move a file or directory **directly between two servers** (relayed through the controller)
-- `fleet sync <server> <local-dir> <remote-dir> [--from local|remote] [--no-delete]` — live mirror: one side is the writer (source of truth, `--from`), the other a replica; the writer is copied once, then changes overwrite the replica and (by default) its extra files are deleted, until you stop the command
+- `fleet sync <server> <local-dir> <remote-dir> [--from local|remote] [--no-delete] [--dry-run]` — live mirror: one side is the writer (source of truth, `--from`), the other a replica; the writer is copied once, then changes overwrite the replica and (by default) its extra files are deleted, until you stop the command. Unusually large deletions are held back unless you pass `--allow-mass-delete`
 
 Transfers are chunked, run over multiple concurrent channels, are SHA-256-checksummed end to end, and resume after a drop — all on the same authenticated, host-key-pinned SSH channel.
 
@@ -295,20 +298,20 @@ Fleet is built to be driven programmatically and run unattended — by a script 
 
 Structured remote execution:
 
-- `fleet exec <server> <cmd> --json` — structured result (`stdout`/`stderr`/`exit_code`/`duration`)
+- `fleet exec <server> <cmd> --json` — structured result (`stdout`/`stderr`/`exit_code`/`duration_ms`)
 - `fleet exec ... --timeout 30s --retry 2 --backoff 2s` — bounded, retried execution
 - `fleet exec ... --group role=web` — fan out by tag; `--dry-run` previews; `--propagate-exit` surfaces the remote exit code
-- `fleet exec ... --secret VAR=@name` — inject a stored secret as an env var (value redacted from all output)
+- `fleet exec ... --secret VAR=@name` — inject a stored secret as an env var (exact copies of the value are masked in the output)
 - `fleet exec ... --guard` / `--confirm` / `--require-approval` / `--idempotency-key` — safety gates (below)
 
 Access and safety:
 
-- `fleet token create --name … [--servers … | --group EXPR] [--allow …] [--deny …] [--allow-secret <name>] [--read-only-default] [--destructive]` — mint a scoped RBAC token; present it with `--token <id>` or `FLEET_TOKEN`. Enforcement is controller-side and **fails closed**: a server-scoped token may run only an in-scope server command or a small safe-local set (controller management, fan-out reads, and cross-server transfers are denied), it can never mint or modify tokens, and it can inject only the secrets in its `--allow-secret` list. Token IDs are stored hashed at rest and denied attempts are audit-logged.
+- `fleet token create --name … [--servers … | --group EXPR] [--allow …] [--deny …] [--allow-secret <name>] [--read-only-default] [--destructive]` — mint a scoped RBAC token; present it with `--token <id>` or `FLEET_TOKEN`. Enforcement is controller-side and **fails closed**: a server-scoped token may run only an in-scope server command or a small safe-local set (controller management, fan-out reads, and cross-server transfers are denied), it can never mint or modify tokens, and it can inject only the secrets in its `--allow-secret` list. A token that may run commands (`exec`) needs `--destructive`. Token IDs are stored hashed at rest and denied attempts are audit-logged.
 - `fleet secret set|list|rotate|rm <name>` — named secrets, never echoed; referenced as `@name` from `exec --secret`
 - `fleet guard <server> <cmd> --revert-after 2m --revert-cmd '<undo>'` — dead-man's-switch: auto-reverts unless you `fleet confirm <id>`; `fleet revert <id>` undoes now
-- `fleet cmd-policy set deny|confirm <patterns>` — deny or confirm-gate dangerous commands
+- `fleet cmd-policy set deny|confirm <patterns>` — deny or confirm-gate dangerous commands; a guard rail against mistakes, not a security boundary
 - `fleet approvals list` / `fleet approve <id>` — review and release commands staged with `exec --require-approval`
-- `fleet policy set redact-pattern <regexes>` — reusable output-redaction patterns
+- `fleet policy set redact-pattern '<regex>'…` — reusable output-redaction patterns, one per argument
 - `fleet doctor <server>` — health checklist (agent, ports, disk, swap, reboot, clock)
 
 Orchestration:
@@ -319,13 +322,13 @@ Orchestration:
 
 Observability:
 
-- `fleet health [--json] [--group EXPR] [--watch]` — per-server checks (offline, swap, disk, reboot, clock skew, high load)
+- `fleet health [--json] [--group EXPR] [--watch]` — per-server checks (offline, swap, disk, reboot, clock skew, high load); a value it could not read is shown as unknown
 - `fleet top` — live CPU/mem/swap/disk/load table across servers
 - `fleet svc status|start|stop|restart|enable|disable <server> <unit>` — structured systemd control
 - `fleet journal <server> --unit <name> [--since 1h] [--follow]` — page or follow a unit's journal
 - `fleet drift capture <server> --paths …` / `fleet drift <server>` — config-drift baseline and check
 - `fleet inventory [--json] [--refresh]` — machine-readable fleet snapshot (OS, resources, ports, services, tags)
-- `fleet notify add slack|webhook <url> --on …` — Slack/webhook targets that auto-fire on events (offline, job-failed, drift)
+- `fleet notify add slack|webhook <url> --on …` — Slack/webhook targets that auto-fire on events (offline, alert, job-failed, drift); webhooks can be signed with `--signing-secret-file`
 
 Background jobs, network, and agents:
 
@@ -377,7 +380,8 @@ The controller keeps ownership of its data locally:
 - Aggregated service logs are cached under the controller's `logs/_aggregated/`
 - Log cache retention is enforced by size, retained backup count, and maximum age
 - `fleet backup` and `fleet config restore` operate on the controller directory rather than a cloud service
-- `data/control.token` is a per-session secret protecting the local reverse-hub control socket
+- `data/control.token` is a per-run secret protecting the local control socket
+- `fleet config restore` keeps the directory it replaces as `<config-dir>.pre-restore-<time>`
 
 ## Database Backends
 
@@ -398,10 +402,12 @@ The repo uses GORM-managed queries for normal controller storage flows, which ke
 If you need to move the controller later:
 
 ```bash
-fleet database shift --backend postgres --dsn 'postgres://user:pass@host:5432/fleet?sslmode=require'
+fleet stop && fleet console stop
+fleet database shift --backend postgres --dsn-file ./fleet.dsn
+# fleet.dsn: postgres://user:pass@db.example.com:5432/fleet?sslmode=verify-full
 ```
 
-The shift command copies state first and only updates `config.toml` after the migration succeeds.
+The shift command copies state first and only updates `config.toml` after the migration succeeds. `sslmode=verify-full` checks the database server's certificate; `sslmode=require` only encrypts.
 
 ## Updates and Releases
 
@@ -420,9 +426,11 @@ fleet update rollback
 
 On a WinGet installation, `fleet update apply`, rollback, channel selection, and executable removal defer to Windows Package Manager. Use `winget upgrade --id Cenvero.Fleet --exact --source winget` for the controller. WinGet refreshes source metadata but does not run background package upgrades automatically; unattended controller upgrades require an operator-managed Scheduled Task or enterprise deployment policy, run under the same user that installed the package.
 
-Managed **agents**, on the other hand, are kept on the controller's version automatically. Any `fleet` command whose last agent sync started more than an hour ago launches `fleet sync-agent` detached in the background (the command itself never waits), and a running daemon (`fleet start`) does the same hourly and syncs an agent as soon as it connects with an older version. Only agents known to be older than the controller are touched, through the same signed, verified agent update path as `fleet sync-agent`. Check on it with `fleet sync-agent auto status` (output in `logs/agent-sync.log`), and turn it off with `fleet sync-agent auto off` or `fleet config set agent-auto-sync off`.
+After an update, restart the daemon (`fleet stop && fleet start`) and a background web console: they keep running the old version until then.
 
-Release artifacts are minisign-signed, and both the installers and the updater verify signatures and checksums before swapping binaries. Signature verification is **fail-closed on every channel**: a manifest entry with no minisign signature is refused (a SHA-256 checksum alone is never accepted in its place). Updates are also **anti-rollback protected** — the updater refuses a target older than the running version or below the channel's `min_supported` floor — and downloads are confined to an `https`-only scheme allowlist with size/decompression bounds.
+Managed **agents** follow the same policy. With `notify-only` or `disabled`, Fleet only reports agents that are behind; update them with `fleet sync-agent`. With `updates.policy = "auto-update"`, the background helper updates them hourly and a running daemon also does it as soon as an older agent connects: one agent first, the rest only after it came back on the new version. Only agents known to be older than the controller are touched, through the same signed, verified agent update path as `fleet sync-agent`. Check on it with `fleet sync-agent auto status` (output in `logs/agent-sync.log`), and turn it off with `fleet sync-agent auto off` or `fleet config set agent-auto-sync off`.
+
+Release archives and the release manifest are signed with minisign and with ML-DSA-87 (post-quantum), and both the installers and the updater verify the minisign signature and checksums before swapping binaries. Signature verification is **fail-closed on every channel**: a manifest entry with no minisign signature is refused (a SHA-256 checksum alone is never accepted in its place). The manifest expires after 30 days, and the updater refuses one that is unsigned, expired or older than one it has seen; it also requires the ML-DSA-87 signatures as soon as the installed build has an ML-DSA-87 key built in. `gh attestation verify <archive> --repo cenvero/fleet` shows which commit and workflow built an archive. Updates are also **anti-rollback protected** — the updater refuses a target older than the running version or below the channel's `min_supported` floor — and downloads are confined to an `https`-only scheme allowlist with size/decompression bounds.
 
 For repo-side release hardening, use:
 

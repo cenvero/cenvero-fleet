@@ -60,6 +60,10 @@ The interactive flow creates:
 - audit and alert directories
 - the initial `config.toml`
 
+The default controller key is `mldsa44-ed25519`, a post-quantum key combined with Ed25519. Choose `ed25519` if a server's SSH software can't use it; the old `rsa-4096` also needs `--accept-legacy-crypto`. Fleet can't use a key with a passphrase yet, so `fleet init --passphrase` is refused.
+
+For a database on another machine, put the connection string in a file and pass `--db-dsn-file`, which keeps the password out of the process list. See [Configuration and Storage](configuration-and-storage.md).
+
 You can inspect the current state with:
 
 ```bash
@@ -69,7 +73,15 @@ fleet config show
 
 ### After upgrading fleet
 
-If you upgrade the binary and see a hint like `⚠ run 'fleet adjust-init'`, run:
+Restart what still runs the old binary, then look at what needs attention:
+
+```bash
+fleet stop && fleet start    # if you run the daemon
+fleet console stop           # if you keep the web console in the background
+fleet errors
+```
+
+If `fleet errors` lists a pending config migration, run:
 
 ```bash
 fleet adjust-init
@@ -130,10 +142,11 @@ Register the server first:
 Then start the reverse agent:
 
 ```bash
-./fleet-agent reverse --controller 127.0.0.1:9443 --server-name edge-01 --enroll-token <token>
+./fleet-agent reverse --controller 127.0.0.1:9443 --server-name edge-01 \
+  --enroll-token-file ./enroll.token --controller-fingerprint SHA256:…
 ```
 
-> `fleet server add` prints the one-time `--enroll-token` join secret; the agent needs it only on first connect (before its key is pinned). Re-mint with `fleet server enroll-token edge-01`.
+> `fleet server add` prints the one-time token and the controller's fingerprint. Save the token in a file only you can read (`chmod 600`). The agent needs both only on first connect (before its key is pinned), and the token expires after 7 days. Re-mint with `fleet server enroll-token edge-01`.
 
 Once connected, the reverse session is visible through the same fleet workflows:
 
@@ -218,6 +231,8 @@ fleet backup
 fleet backup --output /path/to/fleet-backup.tar.gz
 ```
 
+A backup contains the controller's private keys, so keep it somewhere safe.
+
 If you reinstall the OS or move the controller to a new machine and still have the old config directory, re-attach to it with:
 
 ```bash
@@ -231,7 +246,7 @@ Once the basic path works, the next useful commands are:
 ```bash
 ./fleet template list
 ./fleet key fingerprint
-./fleet key rotate
+./fleet doctor demo
 ./fleet update check
 ./fleet database show
 ```

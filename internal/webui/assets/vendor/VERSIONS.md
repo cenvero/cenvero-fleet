@@ -3,7 +3,9 @@
 The web UI's Terminal view draws with [xterm.js](https://github.com/xtermjs/xterm.js)
 (MIT). The files here are copied from the published npm packages so the page loads
 nothing from outside (`script-src 'self'`). Only the four files listed below are
-embedded in the binary (`internal/webui/assets.go`); this note and the licenses are not.
+embedded in the binary (`internal/webui/assets.go`). This note and the `LICENSE-*` files are
+not; their text is embedded in `assets/THIRD_PARTY_NOTICES` instead, and a test keeps the
+two the same.
 
 | File | Package | Path in package |
 |---|---|---|
@@ -43,7 +45,7 @@ Download the tarball (`npm pack @xterm/xterm@5.5.0`, or its `dist.tarball` URL f
 `https://registry.npmjs.org/@xterm/xterm/5.5.0`), check its SHA-512 against the
 integrity above, extract it, remove the last `//# sourceMappingURL=` line from the
 `.js` file, and compare. When updating, replace the files the same way and update
-this note and the LICENSE files in the same change.
+this note, the LICENSE files and `assets/THIRD_PARTY_NOTICES` in the same change.
 
 ## Licenses
 

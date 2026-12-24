@@ -51,7 +51,7 @@ text and it appears in both automatically.
 After loading the context, the agent operates Fleet with ordinary `fleet` commands:
 
 - **Inspect** — `fleet status`, `fleet health --json`, `fleet inventory --json`, `fleet server list/show/metrics`, `fleet service list`, `fleet svc status`, `fleet logs`, `fleet file list`
-- **Run commands programmatically** — `fleet exec <server> <cmd> --json` returns `{stdout, stderr, exit_code, duration}`; add `--timeout`, `--retry`, `--dry-run`, `--group EXPR`
+- **Run commands programmatically** — `fleet exec <server> <cmd> --json` returns `{stdout, stderr, exit_code, duration_ms, …}`; add `--timeout`, `--retry`, `--dry-run`, `--group EXPR`
 - **Control any managed server** — start/stop/restart services, manage the firewall and ports, run commands, rotate keys
 - **Edit files in place** — `fleet file view <server> <path>` (numbered lines + sha256), then `fleet file edit <server> <path> --old '<exact text>' --new '<text>' --expect-sha256 <sha256>`; the agent keeps the file's owner, mode, ACLs and SELinux label, replaces it atomically, refuses the edit if the file changed since it was viewed, and `--undo` restores the previous version. Agents are told never to download/re-upload a file or rewrite it with `exec` + sed to change it.
 - **Move files** — `fleet file upload/download` (chunked, parallel, resumable)
@@ -64,14 +64,18 @@ Because the agent often runs without a human watching every step, Fleet gives it
 documented in [Operations → Operating Safely and Unattended](operations.md#operating-safely-and-unattended)):
 
 - **Scope the credential** — run inside a token's scope with `--token <id>` / `FLEET_TOKEN`; the
-  controller denies out-of-scope or destructive calls and fails closed.
+  controller denies out-of-scope calls and fails closed. Running commands counts as destructive, so a
+  token for `exec` needs `--destructive` when you create it.
 - **Never inline secrets** — `fleet secret set <name>`, then `fleet exec ... --secret VAR=@name`;
-  values are redacted from all output and the audit log.
+  exact copies of the value are masked in the output and the audit log. That guards against accidents:
+  a command that encodes or splits the value still shows it.
 - **Guard risky changes** — `fleet guard <server> <cmd> --revert-after … --revert-cmd …` auto-reverts
-  unless the agent (or you) runs `fleet confirm <id>` in time; `fleet exec --guard` refuses
-  lock-yourself-out commands.
+  unless the agent (or you) runs `fleet confirm <id>` in time. A non-zero exit does not mean that
+  nothing happened: when the output says the revert is armed, `confirm` or `revert` is still needed.
+  `fleet exec --guard` refuses lock-yourself-out commands.
 - **Stage for sign-off** — `fleet exec ... --require-approval` queues a command; an operator's `fleet approve <id>` runs it (a scoped token cannot approve);
-  `fleet cmd-policy` deny/confirm-gates dangerous patterns.
+  `fleet cmd-policy` deny/confirm-gates dangerous patterns. It is a guard rail against mistakes, not a
+  security boundary: it matches text on the controller, and the agent on the server enforces none of it.
 
 ## Safety
 
