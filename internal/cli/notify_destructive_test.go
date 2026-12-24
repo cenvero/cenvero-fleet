@@ -79,7 +79,7 @@ func TestDestructiveNotificationFires(t *testing.T) {
 	if r := runExecFleet(t, dir, "tag", "web", "role=db"); r.err != nil {
 		t.Fatal(r.err)
 	}
-	if r := runExecFleet(t, dir, "secret", "set", "tok", "--value", "sup3r-s3cret"); r.err != nil {
+	if r := runExecFleet(t, dir, "secret", "set", "db-login", "--value", "sup3r-s3cret"); r.err != nil {
 		t.Fatal(r.err)
 	}
 	mu.Lock()
@@ -90,7 +90,7 @@ func TestDestructiveNotificationFires(t *testing.T) {
 	if !strings.Contains(bodies[0], `"event":"destructive"`) || !strings.Contains(bodies[0], "fleet tag on web by ") {
 		t.Fatalf("unexpected notification: %s", bodies[0])
 	}
-	if !strings.Contains(bodies[1], "fleet secret set") || strings.Contains(bodies[1], "sup3r-s3cret") || strings.Contains(bodies[1], "tok") {
+	if !strings.Contains(bodies[1], "fleet secret set") || strings.Contains(bodies[1], "sup3r-s3cret") || strings.Contains(bodies[1], "db-login") {
 		t.Fatalf("secret notification must not carry its arguments: %s", bodies[1])
 	}
 }

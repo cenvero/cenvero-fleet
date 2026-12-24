@@ -212,6 +212,62 @@ func TestCallBoundsTheCancelWrite(t *testing.T) {
 	waitSignal(t, ch.closed, "the channel to be closed")
 }
 
+// slowChannel joins two pipes and takes a moment over every write.
+type slowChannel struct {
+	fakeChannel
+	in      io.Reader
+	out     io.Writer
+	started chan struct{} // closed by the first write
+	once    sync.Once
+}
+
+func (c *slowChannel) Read(p []byte) (int, error) { return c.in.Read(p) }
+func (c *slowChannel) Write(p []byte) (int, error) {
+	c.once.Do(func() { close(c.started) })
+	time.Sleep(20 * time.Millisecond)
+	return c.out.Write(p)
+}
+
+// A context that ends while the request is being written cancels that request
+// only; the shared session is not given up for it.
+func TestCallCancelledDuringTheWriteKeepsTheSession(t *testing.T) {
+	restore := writeFinishTimeout
+	writeFinishTimeout = 10 * time.Second
+	defer func() { writeFinishTimeout = restore }()
+
+	toAgent, fromController := io.Pipe()
+	toController, fromAgent := io.Pipe()
+	defer fromController.Close()
+	defer fromAgent.Close()
+	go func() { // an agent that answers a request when it is cancelled
+		request, err := proto.Decode(toAgent)
+		if err != nil {
+			return
+		}
+		cancelled, err := proto.Decode(toAgent)
+		if err != nil || cancelled.Action != proto.ActionRequestCancel {
+			return
+		}
+		_ = proto.Encode(fromAgent, proto.Envelope{
+			Type: proto.EnvelopeTypeResponse, ProtocolVersion: proto.CurrentProtocolVersion,
+			RequestID: request.RequestID, Action: request.Action,
+			Error: &proto.Error{Code: "cancelled", Message: "cancelled"},
+		})
+	}()
+	ch := &slowChannel{in: toController, out: fromController, started: make(chan struct{})}
+	s := &Session{Channel: ch}
+	s.SetCapabilities([]string{proto.CapabilityRequestCancel})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	result := callAsync(s, ctx, proto.Envelope{Action: "service.list"})
+	waitSignal(t, ch.started, "the write to start")
+	cancel()
+	err := waitErr(t, result, "cancelled caller")
+	if !errors.Is(err, context.Canceled) || !SessionUsableAfterError(err) {
+		t.Fatalf("err = %v, usable %v; want a cancelled call on a session that is kept", err, SessionUsableAfterError(err))
+	}
+}
+
 // FND-0094: a call refused before anything is written leaves the session as
 // it was, so callers keep the shared connection; a write that failed part way
 // is still "not sent" but the channel is not reusable.

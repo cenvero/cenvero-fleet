@@ -310,6 +310,12 @@ func LoadFallbackSigners(primary ssh.Signer, extraPaths []string, passphrase []b
 // request's terminal reply. A variable so tests can shorten it.
 var cancelReplyTimeout = 5 * time.Second
 
+// writeFinishTimeout is how long a request that is being written when the
+// caller's context ends may take to finish. The write is normally over within
+// microseconds, and giving the channel up costs every other user of the shared
+// session a new connection. A variable so tests can change it.
+var writeFinishTimeout = 250 * time.Millisecond
+
 // errSessionAbandoned is what Call returns on a session whose RPC channel an
 // earlier call gave up on.
 var errSessionAbandoned = errors.New("transport session was abandoned by an earlier call that outlived its context")
@@ -373,11 +379,13 @@ func (s *Session) Call(ctx context.Context, env proto.Envelope) (proto.Envelope,
 	select {
 	case w = <-written:
 	case <-ctx.Done():
+		finish := time.NewTimer(writeFinishTimeout)
+		defer finish.Stop()
 		select {
 		case w = <-written:
 			// The write finished as the context ended; carry on as for any
 			// written request (the cancel path below handles the context).
-		default:
+		case <-finish.C:
 			// The write is stuck. Give the channel up (closing it stops any
 			// more of the frame from going out). Part of the frame may
 			// already be on the wire and there is no telling whether all of

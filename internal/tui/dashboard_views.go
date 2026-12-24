@@ -1880,7 +1880,8 @@ func (m *model) serverInfoLines(r *drctx, s *core.ServerRecord, sr *dashSrvRow, 
 		}
 		l.put(st, " · metrics "+dashAge(r.now, s.Observed.MetricsAt)+" ago")
 		if off := dashClockOffset(s); off != "" {
-			l.put(sWarn, " · "+off)
+			emit()
+			l.put(sWarn, off)
 		}
 	case !s.Metrics.Timestamp.IsZero():
 		if dashMetricsClockAhead(s, r.now) {

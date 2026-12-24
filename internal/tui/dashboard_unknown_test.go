@@ -201,14 +201,17 @@ func TestDashboardMarksOldMetrics(t *testing.T) {
 	// server's clock says, and a wrong clock is named.
 	s.Observed.LastSeen, s.Observed.MetricsAt = dashTestNow, dashTestNow.Add(-20*time.Second)
 	for offset, want := range map[time.Duration]string{
-		0:              "metrics 20s ago",
-		2 * time.Hour:  "metrics 20s ago · its clock is 2h ahead",
-		-3 * time.Hour: "metrics 20s ago · its clock is 3h behind",
+		0:              "",
+		2 * time.Hour:  "its clock is 2h ahead",
+		-3 * time.Hour: "its clock is 3h behind",
 	} {
 		s.Metrics.Timestamp = s.Observed.MetricsAt.Add(offset)
-		ln := lineWith(t, dashText(dashPress(newTestDashWith(t, data, 160, 45), "2")), want)
-		if offset == 0 && strings.Contains(ln, "clock") {
-			t.Errorf("a right clock is reported: %q", ln)
+		frame := dashText(dashPress(newTestDashWith(t, data, 160, 45), "2"))
+		lineWith(t, frame, "metrics 20s ago")
+		if want != "" {
+			lineWith(t, frame, want)
+		} else if strings.Contains(frame, "clock") {
+			t.Errorf("a right clock is reported:\n%s", frame)
 		}
 		if dashMetricsLag(s, 5*time.Minute) {
 			t.Errorf("clock off by %s: metrics received just now count as old", offset)
