@@ -279,7 +279,6 @@ func (s *Server) buildOverview() (overviewPayload, int, error) {
 		out.Servers = append(out.Servers, row)
 	}
 	out.Summary.Total = len(out.Servers)
-	sort.SliceStable(out.Servers, func(i, j int) bool { return out.Servers[i].Name < out.Servers[j].Name })
 	return out, http.StatusOK, nil
 }
 
