@@ -24,7 +24,7 @@ fleet server add web-01 192.0.2.10 --mode direct --port 2222
 
 - the controller dials the agent as an SSH client
 - the agent runs an SSH server on the fleet port (default 2222)
-- host keys are TOFU-pinned in the controller `known_hosts` on first connect; subsequent connects match silently
+- host keys are TOFU-pinned in the controller `known_hosts` on first connect, once the agent has accepted the controller's key; subsequent connects match silently (see [Host-key pins](#host-key-pins))
 - live RPCs for services, logs, metrics, firewall, and ports run over that session
 - a controller process keeps one pooled SSH connection per server and multiplexes RPC channels
   (including file-transfer streams) over it; pooled connections are probed with SSH keepalives
@@ -52,10 +52,21 @@ Typical registration and startup:
 ```bash
 fleet server add edge-01 unknown --mode reverse
 fleet start        # the controller daemon, in the background (or `fleet daemon` in the foreground)
-fleet-agent reverse --controller controller.example.net:9443 --server-name edge-01 --enroll-token <token>
+fleet-agent reverse --controller controller.example.net:9443 --server-name edge-01 \
+  --enroll-token-file /root/enroll.token --controller-fingerprint SHA256:…
 ```
 
-> The one-time `--enroll-token` is printed by `fleet server add`; it is required only on the agent's first connect.
+`fleet server bootstrap edge-01 --controller controller.example.net:9443 …` does the agent side for you over SSH.
+
+### Enrolment tokens
+
+`fleet server add --mode reverse` prints a one-time token that lets one agent register under that server name. The agent needs it on its first connect only.
+
+- **Pass it in a file** that only its owner can read (`--enroll-token-file`); the agent removes the file once it has registered. `--enroll-token <token>` still works, but other users of the machine can read it from the process list, and the agent warns.
+- **It expires** after 7 days. `--ttl` on `server add`, `server bootstrap` and `server enroll-token` sets another lifetime, with a unit (`30m`, `12h`, `7d`; at most `365d`).
+- **It is spent only by an agent that proves it holds its key.** A connection that knows the token but can't sign for its key registers nothing and leaves the token valid.
+- `fleet server enroll-token <server>` prints a new token, for an expired one or to give an already registered server a new agent key (after a reinstall, say). The new key then replaces the pinned one.
+- The first connect also needs `--controller-fingerprint`, the fingerprint of the controller's host key, so the agent registers only with your controller. `server add` and `enroll-token` print it with the token.
 
 ### Reverse-mode behavior
 
@@ -64,12 +75,19 @@ fleet-agent reverse --controller controller.example.net:9443 --server-name edge-
 - the agent pins the controller host key in its own `known_hosts`
 - the agent reconnects automatically on disconnect with built-in backoff (±20% jitter, so a fleet
   does not reconnect in lockstep); after a session that was healthy, such as a controller restart,
-  it reconnects within about a second instead of waiting out an old backoff
+  it reconnects within about a second instead of waiting out an old backoff; several short sessions in
+  a row back off up to `--retry-max`
 - both sides send SSH keepalives, so a dead tunnel is detected within about a minute
 - while disconnected the agent queues a metrics snapshot every `--offline-metrics-interval`; the
   queue is capped (10,000 snapshots / 4 MiB, thinning the oldest half when full) and is replayed
   in pages after the session registers, each page saved in one transaction and acknowledged
-  separately, so a long outage replays reliably and a lost acknowledgement never duplicates history
+  separately, so a long outage replays reliably and a lost acknowledgement never duplicates history.
+  Damaged lines are set aside in `<queue>.corrupt`, and a server can replay at most 40,000 snapshots or
+  32 MiB in 24 hours; the rest stays queued on the agent
+- the agent accepts pins for the controller's key only for the controller address it was started with,
+  and its list of trusted controller keys never becomes empty
+- a call through the daemon ends at the caller's own deadline (`exec --timeout`, for example), and after
+  24 hours at the latest
 - other `fleet` processes (the CLI, the web UI) reach reverse agents through the daemon's loopback
   control socket; the daemon queues bursts of connections instead of dropping them, and file
   chunks cross it as binary frames when both ends support it
@@ -84,14 +102,33 @@ The daemon listens on a loopback control address (`control_address`, default `12
 and writes a per-run secret to `data/control.token` (owner-only). The secret never crosses the
 socket: each connection starts with a challenge-response in which the daemon first proves it
 holds the secret (HMAC-SHA256 over fresh nonces from both sides), and only then does the caller
-send its request, authenticated the same way. Something else listening on the port while the
-daemon is down therefore learns nothing and cannot answer calls. The daemon removes the token
+send its request, authenticated the same way. The proofs name the address the connection was made to,
+so a program on another port can't pass the handshake on. Something else listening on the port while the
+daemon is down therefore learns nothing and cannot answer calls.
+
+A connection that has not proved itself within 5 seconds is closed. At most 128 such connections are
+kept; when another one arrives, the oldest is told `control_busy` and closed, so local programs that
+connect and say nothing don't hold up real callers. The daemon removes the token
 file when it stops (on Ctrl-C or `SIGTERM`).
 
-Current daemons mark their token (`ma1-` prefix), and a caller holding a marked token never falls
-back to the older protocol. A token written by an older daemon makes the CLI speak that daemon's
+Current daemons mark their token (`ma1-` prefix, and a `-v2` ending for proofs that name the address),
+and a caller holding a marked token never falls back to the older protocol. The CLI and the daemon of
+v2.5 to v2.7 still work with this release, with the handshake they know. A token written by an older daemon makes the CLI speak that daemon's
 original protocol for reverse-mode calls and skip the direct-mode relay, so mixed versions keep
 working during an upgrade.
+
+## Host-key pins
+
+The controller keeps the agents' host keys in `keys/known_hosts`; each check reads the file again under
+a lock (`known_hosts.lock`, next to it).
+
+- **A changed key is refused.** Check the new fingerprint on the server itself, then accept exactly that
+  key: `fleet server reconnect web-01 --accept-new-host-key=SHA256:…` (with the `=`). Without a
+  fingerprint the flag accepts whatever key is presented, with a warning.
+- **A line that can't be read** blocks the server it names. Fix or remove the line, or re-pin the key.
+- Re-pinning and `server remove` drop every form of the entry, hashed names and lists included. A
+  wildcard line stays for the other hosts and gets a `!host` exception.
+- A `known_hosts` that is a symlink stays one.
 
 ## Per-Server Override
 
@@ -121,15 +158,22 @@ Connection lost. Reconnecting in 5s... (1/3)
 ```
 
 Up to 3 retries are attempted with a 5-second gap. If the first connection fails, `fleet ssh`
-reports why and exits without retrying. Typing `exit` ends the session cleanly — no retry loop is
-triggered — and `fleet ssh` exits with the remote shell's exit status (agents older than this
+reports why and exits without retrying. An agent that still
+holds the old connection hands the shell over to the new one. Typing `exit` ends the session cleanly — no
+retry loop is triggered — and `fleet ssh` exits with the remote shell's exit status (agents older than this
 release always report 0), so `echo 'make test' | fleet ssh web-01` can be used in scripts.
 
 The host fingerprint is shown only the first time a host is pinned. Subsequent connects to the same server print nothing unless the key has changed.
 
+Ending `fleet ssh` yourself (Ctrl-C with piped input, SIGTERM, or closing the window) ends the remote
+shell at once. Only a dropped connection keeps it for the reconnect grace; see
+[Shell Access](operations.md#shell-access).
+
 ## Key Rotation
 
-`fleet key rotate` supports both direct and reverse fleets.
+`fleet key rotate` supports both direct and reverse fleets. It asks first (`--yes` skips the question),
+and refuses while a server can't be reached unless you pass `--skip-unreachable`. See
+[Keys](operations.md#rotating-the-controller-key) for what happens to servers left out.
 
 **Direct mode:** the controller pushes the new public key to the agent's `authorized_keys`, verifies a live test connection with the new key, then removes the old key.
 
@@ -141,13 +185,24 @@ The rotation output includes `verified_servers` — the subset of rotated server
 
 Both transport modes share the same core security posture:
 
-- post-quantum key exchange (`mlkem768x25519-sha256`) between current peers; an agent from 2.7.0 or older still connects over a classical exchange and is listed by `fleet errors`
-- controller key: the post-quantum hybrid `mldsa44-ed25519` by default (Ed25519 also available; RSA-4096 is legacy)
+- post-quantum key exchange (`mlkem768x25519-sha256`) between current peers; an agent from 2.7.0 or older still connects over a classical exchange and is listed by `fleet errors`. SHA-1 key exchange is refused
+- controller key: the post-quantum hybrid `mldsa44-ed25519` by default (Ed25519 also available; RSA-4096 is legacy). An RSA key signs in with SHA-2 only, so a server whose OpenSSH is older than 7.2 can't be reached with one
 - host keys stay Ed25519 for now — agent host keys in direct mode, the controller's host key in reverse mode — so existing pins keep working
 - AEAD-only SSH ciphers (`chacha20-poly1305`, `aes256-gcm`)
 - host-key pinning instead of blind trust on every reconnect
 - typed controller↔agent RPCs instead of arbitrary shell strings
-- the local reverse-hub control socket is protected by a per-session token stored in `data/control.token`
+- the local control socket is protected by a per-run secret stored in `data/control.token`, which both ends prove they hold without sending it
+
+What the agent does with its own keys and connections:
+
+- It refuses an `authorized_keys` file, or a folder on its path, that everyone may write to.
+- In `authorized_keys` it honours `from=` (addresses and CIDR ranges), `expiry-time=`, `restrict`,
+  `no-port-forwarding` and `no-pty`. A key with any other option, or a certificate authority, is refused
+  with a logged warning. Comments, options and unknown key types survive a key rotation.
+- Removing a key closes the connections opened with it and ends its shells.
+- One key may hold 64 connections, and one source address 16 unfinished logins at a time.
+- It logs connections and changes of trust to stderr, which is the journal under systemd
+  (`fleet journal <server> --unit cenvero-fleet-agent`), and stops cleanly on SIGTERM.
 
 ## Operational Tradeoffs
 
