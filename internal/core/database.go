@@ -328,8 +328,7 @@ func sameStateDatabase(sourceCfg, targetCfg store.DatabaseConfig, workload store
 	if err := source.PutState(key, token); err != nil {
 		return false, err
 	}
-	// The store has no delete; an emptied probe is skipped by every shift.
-	defer func() { _ = source.PutState(key, "") }()
+	defer func() { _ = source.DeleteState(key) }()
 	value, err := target.GetState(key)
 	return err == nil && value == token, nil
 }

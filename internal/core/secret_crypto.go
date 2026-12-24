@@ -28,8 +28,9 @@ import (
 //
 // Key-derivation choice (in priority order):
 //
-//  1. CONTROLLER KEY (preferred): if the controller's primary private key is
-//     present at <configDir>/keys/id_ed25519 (or id_rsa4096) and loads WITHOUT a
+//  1. CONTROLLER KEY (preferred): if one of the controller's classical private
+//     keys is present at <configDir>/keys/id_ed25519 (or id_rsa4096; never the
+//     post-quantum key, see controllerPrimaryKeyNames) and loads WITHOUT a
 //     passphrase, the AES key is derived from its raw private-key material via
 //     HKDF-SHA256 with the fixed info string secretEncInfo. This needs no new key
 //     file and binds the secrets to the controller identity — they cannot be

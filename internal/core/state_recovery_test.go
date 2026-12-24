@@ -80,6 +80,20 @@ func TestShiftDatabaseRefusesTheSameDatabaseUnderAnotherName(t *testing.T) {
 	if !errors.Is(err, errSameDatabase) {
 		t.Fatalf("shift onto the same database = %v, want errSameDatabase", err)
 	}
+	state, err := store.Open(cfg.Database, store.WorkloadState)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	entries, err := state.ListStateEntries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Key, shiftProbePrefix) {
+			t.Fatalf("the check left %q behind", entry.Key)
+		}
+	}
 	metrics, err = store.Open(cfg.Database, store.WorkloadMetrics)
 	if err != nil {
 		t.Fatal(err)

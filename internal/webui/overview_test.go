@@ -96,7 +96,7 @@ func TestOverviewListsServersAlertsAndTags(t *testing.T) {
 		byName[srv.Name] = srv
 	}
 	web := byName["web-01"]
-	if web.Status != "online" || web.Mode != "direct" || web.Metrics == nil || web.Metrics.DiskPercent != 93 || web.Tags["role"] != "web" || web.Alerts.Critical != 1 {
+	if web.Status != "online" || web.Mode != "direct" || web.Metrics == nil || web.Metrics.DiskPercent == nil || *web.Metrics.DiskPercent != 93 || web.Tags["role"] != "web" || web.Alerts.Critical != 1 {
 		t.Fatalf("web-01 = %+v", web)
 	}
 	db := byName["db-01"]
@@ -262,4 +262,30 @@ func TestOverviewDoesNotCountUnknownSeverities(t *testing.T) {
 	if stats := core.ComputeAlertStats(list, time.Now().UTC()); stats.OpenInfo != out.Summary.Alerts.Info || stats.OpenWarning != out.Summary.Alerts.Warning || stats.OpenCritical != out.Summary.Alerts.Critical {
 		t.Fatalf("overview counts %+v, dashboard %+v", out.Summary.Alerts, stats)
 	}
+}
+
+// A reading the agent could not take is left out, not shown as 0 percent.
+func TestOverviewLeavesOutUnavailableReadings(t *testing.T) {
+	t.Parallel()
+	s, ts := newTestServer(t)
+	seedOverview(t, s)
+	server, err := s.app.GetServer("web-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Metrics = proto.MetricsSnapshot{Timestamp: time.Now(), CPUPercent: 0, MemoryUnavailable: true, DiskUnavailable: true}
+	if err := s.app.SaveServer(server); err != nil {
+		t.Fatal(err)
+	}
+	_, out, raw := getOverview(t, s, ts.URL)
+	for _, srv := range out.Servers {
+		if srv.Name != "web-01" {
+			continue
+		}
+		if m := srv.Metrics; m == nil || m.CPUPercent == nil || *m.CPUPercent != 0 || m.MemoryPercent != nil || m.DiskPercent != nil {
+			t.Fatalf("metrics = %+v in %s", m, raw)
+		}
+		return
+	}
+	t.Fatalf("web-01 is missing: %s", raw)
 }

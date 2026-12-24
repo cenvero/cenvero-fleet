@@ -1184,7 +1184,7 @@ func printDaemonBanner(cmd *cobra.Command, app *core.App) {
 	if strings.TrimSpace(app.Config.Runtime.MetricsPollInterval) != "" {
 		fmt.Fprintf(out, "Cenvero Fleet metrics polling every %s\n", app.Config.Runtime.MetricsPollInterval)
 	}
-	if app.Config.Runtime.DesktopNotifications {
+	if app.Notifier != nil {
 		fmt.Fprintln(out, "Cenvero Fleet desktop notifications enabled")
 	}
 }
@@ -1388,11 +1388,11 @@ func decideOpenBrowser(cmd *cobra.Command, mode string) bool {
 	case "no", "n", "false":
 		return false
 	}
-	if !term.IsTerminal(int(os.Stdin.Fd())) {
+	if !stdinIsTerminal() {
 		return false
 	}
 	fmt.Fprint(cmd.OutOrStdout(), "Open the web UI in your browser now? [Y/n]: ")
-	answer := strings.ToLower(strings.TrimSpace(transport.ReadLine(bufio.NewReader(os.Stdin))))
+	answer := strings.ToLower(strings.TrimSpace(transport.ReadLine(bufio.NewReader(cmd.InOrStdin()))))
 	return answer == "" || answer == "y" || answer == "yes"
 }
 
@@ -1406,7 +1406,7 @@ func resolveHostKeyPrompt(cmd *cobra.Command, autoAccept bool) func(host, oldFP,
 	if autoAccept {
 		return func(string, string, string) bool { return true }
 	}
-	if !term.IsTerminal(int(os.Stdin.Fd())) {
+	if !stdinIsTerminal() {
 		return nil
 	}
 	return func(host, oldFP, newFP string) bool {
@@ -1417,7 +1417,7 @@ func resolveHostKeyPrompt(cmd *cobra.Command, autoAccept bool) func(host, oldFP,
 		fmt.Fprintln(out, "     Usually this means the server was reinstalled or re-keyed — but it could be a")
 		fmt.Fprintln(out, "     man-in-the-middle. Only continue if you have verified the new key out of band.")
 		fmt.Fprint(out, "     Replace the pinned key and continue? [y/N]: ")
-		ans := strings.ToLower(strings.TrimSpace(transport.ReadLine(bufio.NewReader(os.Stdin))))
+		ans := strings.ToLower(strings.TrimSpace(transport.ReadLine(bufio.NewReader(cmd.InOrStdin()))))
 		return ans == "y" || ans == "yes"
 	}
 }
@@ -4051,7 +4051,7 @@ Run 'fleet server remove <name>' first if you want to tear those down.`,
 				}
 				if stdinIsTerminal() {
 					fmt.Fprint(out, "\nRun that now? [y/N]: ")
-					answer := strings.ToLower(strings.TrimSpace(transport.ReadLine(bufio.NewReader(os.Stdin))))
+					answer := strings.ToLower(strings.TrimSpace(transport.ReadLine(bufio.NewReader(cmd.InOrStdin()))))
 					if answer == "y" || answer == "yes" {
 						brewPath, lookErr := exec.LookPath("brew")
 						if lookErr != nil {

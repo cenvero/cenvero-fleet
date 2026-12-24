@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cenvero/fleet/internal/agent"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/internal/update"
 )
@@ -413,5 +414,23 @@ func TestCompressExistingArchiveErrorIsRecognisable(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("message changed: %v", err)
+	}
+}
+
+// The tar of macOS adds a "._name" member per file unless it is told not to.
+func TestLocalCompressDisablesAppleDoubleMembers(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a /bin/sh script as tar")
+	}
+	bin, seen := t.TempDir(), filepath.Join(t.TempDir(), "seen")
+	if err := os.WriteFile(filepath.Join(bin, "tar"), []byte("#!/bin/sh\nprintf %s \"$COPYFILE_DISABLE\" > '"+seen+"'\n"), 0o700); err != nil { // #nosec G306 -- must be executable
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	if err := runLocalTool(t.TempDir(), "tar", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(seen); err != nil || string(got) != "1" {
+		t.Fatalf("COPYFILE_DISABLE = %q, %v", got, err)
 	}
 }

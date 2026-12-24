@@ -4262,7 +4262,10 @@ function openServerInFiles(name) {
 
 // ---- fleet cards: one card per server with ring gauges
 
-function ring(label, value) {
+const NO_METRICS = "No metrics yet. The daemon (fleet start) collects them.";
+const NO_READING = "The agent could not read this value.";
+
+function ring(label, value, noValue = NO_READING) {
   const has = value !== undefined && value !== null && !isNaN(value);
   const v = has ? Math.max(0, Math.min(100, value)) : 0;
   const r = 21, c = 2 * Math.PI * r;
@@ -4282,7 +4285,7 @@ function ring(label, value) {
   fill.setAttribute("transform", "rotate(-90 26 26)");
   svg.append(track);
   if (has) svg.append(fill);
-  return h("div", has ? { class: "ring", role: "meter", "aria-label": label, "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.round(v)), "aria-valuetext": Math.round(v) + "%" } : { class: "ring empty", title: "No metrics yet. The daemon (fleet start) collects them." },
+  return h("div", has ? { class: "ring", role: "meter", "aria-label": label, "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.round(v)), "aria-valuetext": Math.round(v) + "%" } : { class: "ring empty", title: noValue },
     h("div", { class: "ring-dial" }, svg, h("span", { class: "ring-val", text: has ? Math.round(v) + "%" : "—" })),
     h("span", { class: "ring-label", text: label }));
 }
@@ -4304,7 +4307,7 @@ function serverCard(s, d) {
     h("div", { class: "srv-card-title" },
       h("h3", { text: s.name }),
       h("p", { class: "srv-card-sub", title: s.last_error || null, text: [s.address, s.os ? s.os + (s.arch ? "/" + s.arch : "") : "", s.mode].filter(Boolean).join(" · ") })),
-    h("div", { class: "rings" }, ring("CPU", m.cpu_percent), ring("Memory", m.memory_percent), ring("Disk", m.disk_percent)),
+    h("div", { class: "rings" }, [["CPU", m.cpu_percent], ["Memory", m.memory_percent], ["Disk", m.disk_percent]].map(([k, v]) => ring(k, v, s.metrics ? NO_READING : NO_METRICS))),
     tags.length ? h("div", { class: "tags" }, tags.map(([k, v]) => h("span", { class: "tag" }, h("b", { text: k }), "=" + v))) : null,
     h("footer", { class: "srv-card-foot" },
       h("span", { class: "srv-seen", title: fmtDateFull(s.last_seen), text: s.last_seen ? "Seen " + fmtRelative(s.last_seen) : "Never seen" }),

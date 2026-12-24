@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -220,6 +221,14 @@ func configStructuralIssues(cfg *Config, manager InstallManager) []structuralIss
 			Field:       "crypto.algorithm",
 			Description: "Missing — key algorithm was not recorded.",
 			Fix: func(cfg *Config, reader *bufio.Reader, out io.Writer) error {
+				if algorithm, ok := algorithmOfKeys(cfg.ConfigDir, cfg.Crypto.PrimaryKey); ok {
+					cfg.Crypto.Algorithm = string(algorithm)
+					if cfg.Crypto.PrimaryKey == "" {
+						cfg.Crypto.PrimaryKey = algorithm.PrimaryKeyFile()
+					}
+					fmt.Fprintf(out, "  Set to %s, from the controller key in %s.\n", algorithm, filepath.Join(cfg.ConfigDir, "keys"))
+					return nil
+				}
 				fmt.Fprintln(out, "  [1] ed25519  (recommended) [default]")
 				fmt.Fprintln(out, "  [2] rsa-4096 (legacy)")
 				fmt.Fprintln(out, "  [3] both     (Ed25519 primary, RSA-4096 fallback)")
@@ -336,6 +345,29 @@ func configStructuralIssues(cfg *Config, manager InstallManager) []structuralIss
 }
 
 // ─── public API ──────────────────────────────────────────────────────────────
+
+// algorithmOfKeys returns the algorithm setting that matches the controller
+// keys in configDir: that of primary when config.toml names it, else that of
+// the strongest key there. Asking instead could record an algorithm whose key
+// does not exist. ok is false when there is no key to go by.
+func algorithmOfKeys(configDir, primary string) (algorithm fleetcrypto.Algorithm, ok bool) {
+	has := func(name string) bool {
+		info, err := os.Stat(filepath.Join(configDir, "keys", name))
+		return err == nil && info.Mode().IsRegular()
+	}
+	ed, rsa := has(fleetcrypto.KeyFileEd25519), has(fleetcrypto.KeyFileRSA4096)
+	switch {
+	case has(fleetcrypto.KeyFileMLDSA44Ed25519) && (primary == "" || primary == fleetcrypto.KeyFileMLDSA44Ed25519):
+		return fleetcrypto.AlgorithmMLDSA44Ed25519, true
+	case ed && rsa && (primary == "" || primary == fleetcrypto.KeyFileEd25519):
+		return fleetcrypto.AlgorithmBoth, true
+	case ed && (primary == "" || primary == fleetcrypto.KeyFileEd25519):
+		return fleetcrypto.AlgorithmEd25519, true
+	case rsa && (primary == "" || primary == fleetcrypto.KeyFileRSA4096):
+		return fleetcrypto.AlgorithmRSA4096, true
+	}
+	return "", false
+}
 
 // NeedsAdjustInit returns true when the config either has a lower InitVersion
 // than the current binary OR has structural issues (missing required fields).

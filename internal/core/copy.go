@@ -590,36 +590,11 @@ func (a *App) CopyDir(srcServer, srcPath, dstServer, dstPath string, opts FileTr
 	if err := validateTreeForStyle(entries, dstStyle); err != nil {
 		return 0, err
 	}
-	// The agent gives missing parents the mode of the directory it was asked
-	// for. The source says nothing about them, so make them first, as a plain
-	// mkdir would.
-	if parent := dstStyle.Dir(dstPath); parent != dstPath {
-		// "stat_failed" is a missing directory. Any other answer (a parent
-		// outside the agent's file roots) is left for the mkdir below.
-		if _, err := a.StatRemoteFile(dstServer, parent); remoteErrorCode(err) == "stat_failed" {
-			if err := a.RemoteMkdir(dstServer, parent); err != nil {
-				return 0, err
-			}
+	if err := a.mkdirRemoteTree(dstServer, dstStyle, dstPath, sortedDirKeys(entries), func(rel string) (uint32, error) {
+		if rel == "" {
+			return a.copyDirMode(srcRecord, srcPath)
 		}
-	}
-	mkdirLike := func(srcDir, dstDir string) error {
-		if err := a.validateRemoteTargetPath(dstServer, dstDir); err != nil {
-			return err
-		}
-		mode, err := a.copyDirMode(srcRecord, srcDir)
-		if err != nil {
-			return err
-		}
-		return a.simpleFileOp(dstServer, proto.ActionFileMkdir, proto.FileMkdirPayload{Path: dstDir, Mode: mode}, "file.mkdir", dstDir)
-	}
-	if err := mkdirLike(srcPath, dstPath); err != nil {
-		return 0, err
-	}
-	if err := forEachDirLevel(sortedDirKeys(entries), func(rel string) error {
-		if err := mkdirLike(srcStyle.Join(srcPath, rel), dstStyle.Join(dstPath, rel)); err != nil {
-			return fmt.Errorf("create destination directory %s: %w", rel, err)
-		}
-		return nil
+		return a.copyDirMode(srcRecord, srcStyle.Join(srcPath, rel))
 	}); err != nil {
 		return 0, err
 	}
@@ -632,16 +607,58 @@ func (a *App) CopyDir(srcServer, srcPath, dstServer, dstPath string, opts FileTr
 	})
 }
 
-// copyDirMode is the mode CopyDir creates the copy of dir with: its permission
-// bits without group and other write (as relayMode), plus full access for the
-// owner, without which nothing could be copied into it. A Windows source
-// reports 0777 for every directory, which becomes the usual 0755.
+// mkdirRemoteTree creates root and the directories dirs (relative to it,
+// sorted by depth) on a server. mode gives the permissions of each that does
+// not exist yet; "" is root itself.
+func (a *App) mkdirRemoteTree(serverName string, style TargetPathStyle, root string, dirs []string, mode func(rel string) (uint32, error)) error {
+	// The agent gives missing parents the mode of the directory it was asked
+	// for. The source says nothing about them, so make them first, as a plain
+	// mkdir would.
+	if parent := style.Dir(root); parent != root {
+		// "stat_failed" is a missing directory. Any other answer (a parent
+		// outside the agent's file roots) is left for the mkdir below.
+		if _, err := a.StatRemoteFile(serverName, parent); remoteErrorCode(err) == "stat_failed" {
+			if err := a.RemoteMkdir(serverName, parent); err != nil {
+				return err
+			}
+		}
+	}
+	mkdir := func(rel, dir string) error {
+		if err := a.validateRemoteTargetPath(serverName, dir); err != nil {
+			return err
+		}
+		perm, err := mode(rel)
+		if err != nil {
+			return err
+		}
+		return a.simpleFileOp(serverName, proto.ActionFileMkdir, proto.FileMkdirPayload{Path: dir, Mode: perm}, "file.mkdir", dir)
+	}
+	if err := mkdir("", root); err != nil {
+		return err
+	}
+	return forEachDirLevel(dirs, func(rel string) error {
+		if err := mkdir(rel, style.Join(root, rel)); err != nil {
+			return fmt.Errorf("create destination directory %s: %w", rel, err)
+		}
+		return nil
+	})
+}
+
+// copyDirMode is copiedDirPerm of a directory on a server.
 func (a *App) copyDirMode(src ServerRecord, dir string) (uint32, error) {
 	st, err := a.statRemoteFollowing(src, dir)
 	if err != nil {
 		return 0, fmt.Errorf("read the permissions of source directory %s: %w", dir, err)
 	}
-	return uint32(os.FileMode(st.Entry.Mode).Perm()&^0o022 | 0o700), nil
+	return copiedDirPerm(os.FileMode(st.Entry.Mode)), nil
+}
+
+// copiedDirPerm is the mode a copy of a directory is created with: its
+// permission bits without group and other write (as relayMode), plus full
+// access for the owner, without which nothing could be copied into it. Windows
+// reports 0777 for every directory, which becomes the usual 0755.
+func copiedDirPerm(mode os.FileMode) uint32 {
+	return uint32(mode.Perm()&^0o022 | 0o700)
 }
 
 // statRemoteFollowing is statFollowing over an ordinary call. The record is read

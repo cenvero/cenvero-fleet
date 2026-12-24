@@ -73,6 +73,12 @@ func runConfigEdit(cmd *cobra.Command, configDir string) error {
 		}
 		verr := validateConfigDraft(draftPath)
 		if verr == nil {
+			if now, err := os.ReadFile(path); err != nil || !bytes.Equal(now, original) { // #nosec G304 -- the controller's own config file
+				// Another command (or person) saved it meanwhile; replacing it
+				// would silently undo that.
+				keepDraft = true
+				return fmt.Errorf("config.toml changed while you were editing, so your version was not saved over it; your edit is in %s", draftPath)
+			}
 			// Never remove the draft from here on: it is in place, or the
 			// rename failed and it holds the operator's work.
 			keepDraft = true

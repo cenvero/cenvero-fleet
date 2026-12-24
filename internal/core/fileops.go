@@ -6,6 +6,7 @@ package core
 import (
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -319,9 +320,17 @@ func (a *App) TailRemoteFile(serverName, remotePath string, tailLines int, searc
 }
 
 // UploadDir recursively uploads every regular file under localDir into
-// remoteDir and preserves empty directories. Returns the number of files
-// uploaded (directories are not counted).
+// remoteDir and preserves empty directories. A directory it creates gets the
+// local one's permission bits (see copiedDirPerm); one that already exists
+// keeps its own. Returns the number of files uploaded (directories are not
+// counted).
 func (a *App) UploadDir(serverName, localDir, remoteDir string, opts FileTransferOptions, progress ProgressFunc) (int, error) {
+	return a.uploadDir(serverName, localDir, remoteDir, opts, progress, true)
+}
+
+// uploadDir is UploadDir; without keepPerm new directories get the usual
+// permissions instead.
+func (a *App) uploadDir(serverName, localDir, remoteDir string, opts FileTransferOptions, progress ProgressFunc, keepPerm bool) (int, error) {
 	server, err := a.GetServer(serverName)
 	if err != nil {
 		return 0, err
@@ -342,14 +351,15 @@ func (a *App) UploadDir(serverName, localDir, remoteDir string, opts FileTransfe
 	if err := validateTreeForStyle(entries, style); err != nil {
 		return 0, err
 	}
-	if err := a.RemoteMkdir(serverName, remoteDir); err != nil {
-		return 0, err
-	}
-	if err := forEachDirLevel(sortedDirKeys(entries), func(rel string) error {
-		if err := a.RemoteMkdir(serverName, style.Join(remoteDir, rel)); err != nil {
-			return fmt.Errorf("create remote directory %s: %w", rel, err)
+	if err := a.mkdirRemoteTree(serverName, style, remoteDir, sortedDirKeys(entries), func(rel string) (uint32, error) {
+		if !keepPerm {
+			return 0, nil
 		}
-		return nil
+		info, err := os.Stat(filepath.Join(localDir, filepath.FromSlash(rel)))
+		if err != nil {
+			return 0, err
+		}
+		return copiedDirPerm(info.Mode()), nil
 	}); err != nil {
 		return 0, err
 	}
@@ -362,7 +372,8 @@ func (a *App) UploadDir(serverName, localDir, remoteDir string, opts FileTransfe
 }
 
 // DownloadDir recursively downloads every regular file under remoteDir into
-// localDir and preserves empty directories. Remote-provided names are vetted
+// localDir and preserves empty directories. A directory it creates is open to
+// no more users than the remote one, and at most 0750. Remote-provided names are vetted
 // with SafeLocalJoin and created through os.Root so a compromised agent cannot
 // escape localDir. Returns the number of files downloaded (directories are not
 // counted).
@@ -384,12 +395,21 @@ func (a *App) DownloadDir(serverName, remoteDir, localDir string, opts FileTrans
 	if err := validateTreeForLocalDestination(entries, localDir); err != nil {
 		return 0, err
 	}
-	root, err := openVerifiedLocalDir(localDir, 0o750)
+	perm, err := a.downloadDirPerms(server, style, remoteDir, sortedDirKeys(entries))
+	if err != nil {
+		return 0, err
+	}
+	// Missing parents get the usual mode: the remote directory says nothing
+	// about them.
+	if err := os.MkdirAll(filepath.Dir(localDir), 0o750); err != nil {
+		return 0, err
+	}
+	root, err := openVerifiedLocalDir(localDir, perm[""])
 	if err != nil {
 		return 0, err
 	}
 	for _, rel := range sortedDirKeys(entries) {
-		if err := root.MkdirAll(filepath.FromSlash(rel), 0o750); err != nil {
+		if err := root.MkdirAll(filepath.FromSlash(rel), perm[rel]); err != nil {
 			_ = root.Close()
 			return 0, fmt.Errorf("create local directory %s: %w", rel, err)
 		}
@@ -410,6 +430,31 @@ func (a *App) DownloadDir(serverName, remoteDir, localDir string, opts FileTrans
 		_, downloadErr := a.DownloadFile(serverName, remotePath, "", confined, fp)
 		return downloadErr
 	})
+}
+
+// downloadDirPerms returns the mode DownloadDir creates each directory with,
+// "" being remoteDir itself.
+func (a *App) downloadDirPerms(server ServerRecord, style TargetPathStyle, remoteDir string, dirs []string) (map[string]os.FileMode, error) {
+	perms := make(map[string]os.FileMode, len(dirs)+1)
+	var mu sync.Mutex
+	read := func(rel string) error {
+		dir := remoteDir
+		if rel != "" {
+			dir = style.Join(remoteDir, rel)
+		}
+		mode, err := a.copyDirMode(server, dir)
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		perms[rel] = os.FileMode(mode) & 0o750
+		return nil
+	}
+	if err := read(""); err != nil {
+		return nil, err
+	}
+	return perms, forEachDirLevel(dirs, read)
 }
 
 func sortedFileKeys(m map[string]fileMeta) []string {

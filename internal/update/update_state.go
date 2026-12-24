@@ -38,6 +38,18 @@ func defaultUpdateStateLocator() updateStateLocator {
 // resolve returns the directory that holds the update state for configDir
 // and whether it is a root-owned directory outside configDir.
 func (l updateStateLocator) resolve(configDir string) (string, bool, error) {
+	dir, redirected, err := l.locate(configDir)
+	if err != nil || !redirected {
+		return dir, redirected, err
+	}
+	if err := ensureRootOnlyDir(dir); err != nil {
+		return "", false, fmt.Errorf("prepare root-owned update state directory %s for %s (not owned by root): %w", dir, configDir, err)
+	}
+	return dir, true, nil
+}
+
+// locate is resolve without creating the directory.
+func (l updateStateLocator) locate(configDir string) (string, bool, error) {
 	if l.euid == nil || l.euid() != 0 {
 		return configDir, false, nil
 	}
@@ -49,11 +61,22 @@ func (l updateStateLocator) resolve(configDir string) (string, bool, error) {
 		return "", false, fmt.Errorf("stat config dir %s: %w", configDir, err)
 	}
 	sum := sha256.Sum256([]byte(resolvedPath(configDir)))
-	dir := filepath.Join(l.base, hex.EncodeToString(sum[:16]))
-	if err := ensureRootOnlyDir(dir); err != nil {
-		return "", false, fmt.Errorf("prepare root-owned update state directory %s for %s (not owned by root): %w", dir, configDir, err)
+	return filepath.Join(l.base, hex.EncodeToString(sum[:16])), true, nil
+}
+
+// RollbackAvailable reports whether Rollback(configDir, …), run by this user,
+// would find a recorded apply to roll back. It creates nothing.
+func RollbackAvailable(configDir string) bool {
+	return rollbackAvailable(configDir, defaultUpdateStateLocator())
+}
+
+func rollbackAvailable(configDir string, locator updateStateLocator) bool {
+	dir, _, err := locator.locate(configDir)
+	if err != nil {
+		return false
 	}
-	return dir, true, nil
+	_, err = os.Stat(rollbackStatePath(dir))
+	return err == nil
 }
 
 // redirectedStateNote explains where a root run keeps its update state.

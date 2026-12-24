@@ -6,10 +6,12 @@ package core
 import (
 	"bytes"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 
+	fleetcrypto "github.com/cenvero/fleet/internal/crypto"
 	"github.com/cenvero/fleet/internal/store"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/internal/update"
@@ -118,5 +120,56 @@ func TestAdjustInitKeepsChangesMadeWhileItAsked(t *testing.T) {
 	}
 	if cfg.Updates.Policy != update.PolicyDisabled || cfg.Updates.Channel != "beta" || cfg.Runtime.MetricsPollInterval != "5m" {
 		t.Fatalf("updates = %+v, metrics_poll_interval = %q", cfg.Updates, cfg.Runtime.MetricsPollInterval)
+	}
+}
+
+// A missing key algorithm is taken from the keys that exist. The question it
+// replaces recorded whatever was answered, also an algorithm without a key.
+func TestAdjustInitTakesTheAlgorithmFromTheKeys(t *testing.T) {
+	configDir := initConfigDir(t)
+	before, err := LoadConfig(ConfigPath(configDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dropConfigSettings(t, configDir, "algorithm")
+	var out bytes.Buffer
+	if err := AdjustInit(configDir, strings.NewReader("2\n"), &out); err != nil {
+		t.Fatalf("AdjustInit() error = %v\n%s", err, out.String())
+	}
+	after, err := LoadConfig(ConfigPath(configDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Crypto.Algorithm != before.Crypto.Algorithm || after.Crypto.PrimaryKey != before.Crypto.PrimaryKey {
+		t.Fatalf("crypto = %+v, want it as before: %+v\n%s", after.Crypto, before.Crypto, out.String())
+	}
+
+	hybrid, ed, rsa := fleetcrypto.KeyFileMLDSA44Ed25519, fleetcrypto.KeyFileEd25519, fleetcrypto.KeyFileRSA4096
+	for _, tc := range []struct {
+		keys    []string
+		primary string
+		want    fleetcrypto.Algorithm
+	}{
+		{[]string{hybrid, ed}, "", fleetcrypto.AlgorithmMLDSA44Ed25519},
+		{[]string{hybrid, ed}, hybrid, fleetcrypto.AlgorithmMLDSA44Ed25519},
+		{[]string{hybrid, ed}, ed, fleetcrypto.AlgorithmEd25519},
+		{[]string{ed, rsa}, "", fleetcrypto.AlgorithmBoth},
+		{[]string{ed, rsa}, rsa, fleetcrypto.AlgorithmRSA4096},
+		{[]string{rsa}, "", fleetcrypto.AlgorithmRSA4096},
+		{[]string{ed}, hybrid, ""},
+		{nil, "", ""},
+	} {
+		dir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, "keys"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range tc.keys {
+			if err := os.WriteFile(filepath.Join(dir, "keys", name), []byte("key"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, ok := algorithmOfKeys(dir, tc.primary); got != tc.want || ok != (tc.want != "") {
+			t.Errorf("keys %v, primary %q: %q %v, want %q", tc.keys, tc.primary, got, ok, tc.want)
+		}
 	}
 }

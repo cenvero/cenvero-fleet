@@ -270,6 +270,15 @@ func TestRootRunKeepsUpdateStateOutOfTheUsersConfigDir(t *testing.T) {
 			t.Fatalf("root run wrote %s into the user's config dir: %v", rel, err)
 		}
 	}
+	plain := updateStateLocator{euid: func() int { return 1000 }, base: base}
+	if !rollbackAvailable(configDir, locator) || rollbackAvailable(configDir, plain) {
+		t.Fatal("the recorded apply must be found by root, and only by root")
+	}
+	if other := trustedTestConfigDir(t); rollbackAvailable(other, locator) {
+		t.Fatal("a config dir without an apply has a rollback")
+	} else if dir, _, _ := locator.locate(other); dirExists(dir) {
+		t.Fatal("looking for a rollback created the state directory")
+	}
 	rolledBack, err := rollbackAt(configDir, executablePath, locator, defaultUpdateFileOps())
 	if err != nil || !rolledBack.Restored {
 		t.Fatalf("rollback: %+v %v", rolledBack, err)
@@ -277,8 +286,12 @@ func TestRootRunKeepsUpdateStateOutOfTheUsersConfigDir(t *testing.T) {
 	assertFileContent(t, executablePath, []byte("old"), "rolled back executable")
 
 	// Not root: the config dir itself, as before.
-	plain := updateStateLocator{euid: func() int { return 1000 }, base: base}
 	if dir, redirected, err := plain.resolve(configDir); err != nil || redirected || dir != configDir {
 		t.Fatalf("non-root resolve = %q %v %v", dir, redirected, err)
 	}
+}
+
+func dirExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }

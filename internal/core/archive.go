@@ -792,7 +792,8 @@ func (a *App) ExtractArchive(server, archivePath string) error {
 		}); err != nil {
 			return fmt.Errorf("create extracted directories: %w", err)
 		}
-		if _, err := a.UploadDir(server, extracted, destDir, FileTransferOptions{}, nil); err != nil {
+		// The staging folder's own permissions say nothing about the archive.
+		if _, err := a.uploadDir(server, extracted, destDir, FileTransferOptions{}, nil, false); err != nil {
 			return fmt.Errorf("upload extracted members: %w", err)
 		}
 	}
@@ -1839,8 +1840,12 @@ func rejectUnsafeMembers(members []string) error {
 // runLocalTool runs a FIXED tool (a constant tar/zip/unzip) with its arguments
 // passed directly to exec — there is no shell, so neither command nor option
 // injection is possible. Runs in dir when non-empty.
+//
+// COPYFILE_DISABLE stops the tar of macOS from adding a "._name" member for
+// each file with extended attributes, which every other system extracts as a
+// stray file. Other tools ignore it.
 func runLocalTool(dir, tool string, args []string) error {
-	return runLocalToolEnv(dir, nil, tool, args)
+	return runLocalToolEnv(dir, append(os.Environ(), "COPYFILE_DISABLE=1"), tool, args)
 }
 
 // runLocalToolEnv is runLocalTool with a given environment (nil: this

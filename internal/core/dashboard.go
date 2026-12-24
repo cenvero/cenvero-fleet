@@ -4,7 +4,6 @@
 package core
 
 import (
-	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -13,6 +12,7 @@ import (
 	"github.com/cenvero/fleet/internal/alerts"
 	"github.com/cenvero/fleet/internal/crypto"
 	"github.com/cenvero/fleet/internal/logs"
+	"github.com/cenvero/fleet/internal/update"
 	"github.com/cenvero/fleet/internal/version"
 )
 
@@ -228,7 +228,7 @@ func (a *App) DashboardData(opts DashboardOptions) (DashboardData, error) {
 			RecentAlerts:      recentAlerts,
 			RecentAudit:       recentAudit,
 			Templates:         templates,
-			RollbackAvailable: rollbackAvailable(a.ConfigDir),
+			RollbackAvailable: update.RollbackAvailable(a.ConfigDir),
 			GeneratedAt:       now,
 			UnreadableServers: unreadableServerInfos(unreadable),
 		},
@@ -294,11 +294,6 @@ func (a *App) recentAuditEntries(n int) ([]logs.AuditEntry, error) {
 	entries = slices.Clone(entries)
 	slices.Reverse(entries)
 	return entries, nil
-}
-
-func rollbackAvailable(configDir string) bool {
-	_, err := os.Stat(filepath.Join(configDir, "data", "update-rollback.json"))
-	return err == nil
 }
 
 func (a *App) cachedLogPreviews(servers []ServerRecord, tailLines int) ([]CachedLogPreview, error) {

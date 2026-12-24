@@ -87,3 +87,28 @@ func TestConfigEditSavesOnlyValidConfig(t *testing.T) {
 		t.Fatalf("config.toml mode = %v (err %v), want 0600", info.Mode().Perm(), err)
 	}
 }
+
+// A change another command makes to config.toml while the editor is open is
+// not undone by saving the edit.
+func TestConfigEditKeepsAConcurrentChange(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a /bin/sh editor script")
+	}
+	configDir := newServerCommandTestConfig(t)
+	configPath := core.ConfigPath(configDir)
+	t.Setenv("EDITOR", writeEditorScript(t,
+		`sed -i.bak 's/channel = "stable"/channel = "beta"/' "$1" && rm -f "$1.bak"
+printf '# saved by another command\n' >> '`+configPath+`'`))
+	_, err := runFleetIn(t, configDir, "config", "edit")
+	if err == nil || !strings.Contains(err.Error(), "changed while you were editing") {
+		t.Fatalf("err = %v, want a refusal", err)
+	}
+	after, readErr := os.ReadFile(configPath)
+	if readErr != nil || !strings.Contains(string(after), "# saved by another command") || strings.Contains(string(after), `"beta"`) {
+		t.Fatalf("config.toml = %s (%v)", after, readErr)
+	}
+	drafts, _ := filepath.Glob(filepath.Join(configDir, ".config.edit-*.toml"))
+	if len(drafts) != 1 || !strings.Contains(err.Error(), drafts[0]) {
+		t.Fatalf("want the edit kept and named, got %v: %v", drafts, err)
+	}
+}

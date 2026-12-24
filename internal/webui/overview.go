@@ -26,17 +26,26 @@ import (
 // is ever serialized to the browser. Error texts and alert messages are free
 // text that can quote those paths; pathRedactor shortens them there.
 
+// overviewMetrics leaves out a reading the agent could not take, which is 0 in
+// its snapshot; the page shows a dash for it.
 type overviewMetrics struct {
 	At            time.Time `json:"at,omitzero"`
-	CPUPercent    float64   `json:"cpu_percent"`
-	MemoryPercent float64   `json:"memory_percent"`
-	DiskPercent   float64   `json:"disk_percent"`
+	CPUPercent    *float64  `json:"cpu_percent,omitempty"`
+	MemoryPercent *float64  `json:"memory_percent,omitempty"`
+	DiskPercent   *float64  `json:"disk_percent,omitempty"`
 	MemoryUsed    uint64    `json:"memory_used_bytes,omitempty"`
 	MemoryTotal   uint64    `json:"memory_total_bytes,omitempty"`
 	DiskUsed      uint64    `json:"disk_used_bytes,omitempty"`
 	DiskTotal     uint64    `json:"disk_total_bytes,omitempty"`
 	Load1         float64   `json:"load1,omitempty"`
 	UptimeSeconds uint64    `json:"uptime_seconds,omitempty"`
+}
+
+func reading(value float64, unavailable bool) *float64 {
+	if unavailable {
+		return nil
+	}
+	return &value
 }
 
 type overviewAlertCounts struct {
@@ -248,8 +257,11 @@ func (s *Server) buildOverview() (overviewPayload, int, error) {
 		}
 		if m := srv.Metrics; !m.Timestamp.IsZero() {
 			row.Metrics = &overviewMetrics{
-				At: m.Timestamp, CPUPercent: m.CPUPercent, MemoryPercent: m.MemoryPercent, DiskPercent: m.DiskPercent,
-				MemoryUsed: m.MemoryUsedBytes, MemoryTotal: m.MemoryTotalBytes, DiskUsed: m.DiskUsedBytes, DiskTotal: m.DiskTotalBytes,
+				At:            m.Timestamp,
+				CPUPercent:    reading(m.CPUPercent, m.CPUUnavailable),
+				MemoryPercent: reading(m.MemoryPercent, m.MemoryUnavailable),
+				DiskPercent:   reading(m.DiskPercent, m.DiskUnavailable),
+				MemoryUsed:    m.MemoryUsedBytes, MemoryTotal: m.MemoryTotalBytes, DiskUsed: m.DiskUsedBytes, DiskTotal: m.DiskTotalBytes,
 				Load1: m.Load1, UptimeSeconds: m.UptimeSeconds,
 			}
 		}

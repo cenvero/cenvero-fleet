@@ -214,3 +214,61 @@ func TestDownloadFileValidatesLocalDestinationBeforeConnecting(t *testing.T) {
 		t.Fatal("the dial counter missed a connection")
 	}
 }
+
+// Folders sent to or fetched from a server stay as private as they were.
+func TestDirTransfersKeepPrivateDirectoriesPrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no directory permission bits")
+	}
+	rig := newTransferRig(t)
+	src := filepath.Join(t.TempDir(), "vault")
+	for _, dir := range []struct {
+		rel  string
+		mode os.FileMode
+	}{{"", 0o700}, {"shared", 0o750}, {"open", 0o755}} {
+		path := filepath.Join(src, dir.rel)
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, dir.mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	syncWrite(t, filepath.Join(src, "shared", "f.txt"), "f")
+	umask := localUmask()
+	check := func(dir string, want map[string]os.FileMode) {
+		t.Helper()
+		for rel, mode := range want {
+			info, err := os.Stat(filepath.Join(dir, rel))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := info.Mode().Perm(); got != mode&^umask {
+				t.Errorf("%s: mode %o, want %o", filepath.Join(dir, rel), got, mode&^umask)
+			}
+		}
+	}
+
+	uploaded := filepath.Join(t.TempDir(), "new", "up")
+	if n, err := rig.app.UploadDir("loopback", src, uploaded, FileTransferOptions{}, nil); err != nil || n != 1 {
+		t.Fatalf("UploadDir n=%d err=%v", n, err)
+	}
+	check(uploaded, map[string]os.FileMode{"..": 0o755, "": 0o700, "shared": 0o750, "open": 0o755})
+
+	downloaded := filepath.Join(t.TempDir(), "new", "down")
+	if n, err := rig.app.DownloadDir("loopback", src, downloaded, FileTransferOptions{}, nil); err != nil || n != 1 {
+		t.Fatalf("DownloadDir n=%d err=%v", n, err)
+	}
+	check(downloaded, map[string]os.FileMode{"..": 0o750, "": 0o700, "shared": 0o750, "open": 0o750})
+
+	// A folder that is already there keeps its own permissions.
+	if err := os.Chmod(uploaded, 0o711); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.app.UploadDir("loopback", src, uploaded, FileTransferOptions{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(uploaded); err != nil || info.Mode().Perm() != 0o711 {
+		t.Fatalf("existing folder after a second upload: %v, %v", info, err)
+	}
+}
