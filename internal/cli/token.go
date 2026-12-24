@@ -26,8 +26,8 @@ func newTokenCommand(configDir *string) *cobra.Command {
 			"and servers a controller invocation may touch when it is passed with\n" +
 			"--token <id> (or the FLEET_TOKEN environment variable).\n\n" +
 			"Tokens are stored locally in the controller config dir (tokens.json); they\n" +
-			"never touch the managed servers. This is controller-side enforcement only;\n" +
-			"agent-side per-RPC validation is a future hardening (FL-030 server-side).",
+			"never touch the managed servers. The controller enforces them; the agents\n" +
+			"do not know about tokens.",
 	}
 
 	tokenCmd.AddCommand(newTokenCreateCommand(configDir))

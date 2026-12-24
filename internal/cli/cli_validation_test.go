@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cenvero/fleet/internal/core"
 	"github.com/cenvero/fleet/internal/logs"
@@ -184,5 +185,32 @@ func TestNoticesOnlyInFleetErrors(t *testing.T) {
 	}
 	if !ids["adjust-init"] || !ids["key-algorithm"] {
 		t.Fatalf("fleet errors --json = %+v\n%s", notices, out)
+	}
+}
+
+// `fleet logs --last` was accepted and ignored.
+func TestLogsLast(t *testing.T) {
+	configDir := newServerCommandTestConfig(t)
+	audit := logs.NewAuditLog(filepath.Join(configDir, "logs", "_audit.log"))
+	for _, e := range []logs.AuditEntry{
+		{Timestamp: time.Now().Add(-48 * time.Hour), Action: "service.restart", Target: "old-01"},
+		{Timestamp: time.Now().Add(-time.Hour), Action: "service.restart", Target: "new-01"},
+	} {
+		if err := audit.Append(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := runFleetIn(t, configDir, "logs", "--last", "1d", "--search", "service.restart")
+	if err != nil || !strings.Contains(out, "new-01") || strings.Contains(out, "old-01") {
+		t.Fatalf("logs --last 1d: %v\n%s", err, out)
+	}
+	for _, args := range [][]string{
+		{"logs", "--last", "12"},
+		{"logs", "--last", ""},
+		{"logs", "--last", "1d", "--server", "web-01", "--service", "nginx"},
+	} {
+		if out, err := runFleetIn(t, configDir, args...); err == nil || !strings.Contains(err.Error(), "--last") {
+			t.Errorf("%q: err = %v, want a refusal naming --last\n%s", args, err, out)
+		}
 	}
 }

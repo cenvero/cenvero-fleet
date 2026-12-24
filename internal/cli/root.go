@@ -213,7 +213,7 @@ func NewRootCommand() *cobra.Command {
 
 	root.Version = version.Version
 	root.PersistentFlags().StringVar(&configDir, "config-dir", "", "configuration directory")
-	root.PersistentFlags().StringVar(&tokenID, "token", "", "scoped RBAC token id (FL-030); falls back to FLEET_TOKEN")
+	root.PersistentFlags().StringVar(&tokenID, "token", "", "scoped RBAC token id; falls back to FLEET_TOKEN")
 	root.SetVersionTemplate("Cenvero Fleet {{.Version}}\n")
 
 	root.AddCommand(newInitCommand(&configDir))
@@ -2573,6 +2573,17 @@ func newLogsCommand(configDir *string) *cobra.Command {
 			if cached && (server == "" || service == "") {
 				return fmt.Errorf("--cached requires both --server and --service")
 			}
+			var since time.Time
+			if cmd.Flags().Changed("last") {
+				if server != "" && service != "" {
+					return fmt.Errorf("--last filters the audit log; for the log of a service use `fleet journal <server> --unit <name> --since`")
+				}
+				window, err := core.ParseFlexDuration(last)
+				if err != nil {
+					return fmt.Errorf("--last: %w", err)
+				}
+				since = time.Now().Add(-window)
+			}
 			if server != "" && service != "" {
 				if cached && follow {
 					return fmt.Errorf("--cached cannot be combined with --follow")
@@ -2604,16 +2615,15 @@ func newLogsCommand(configDir *string) *cobra.Command {
 			}
 			// Each filter applies on its own (they used to work only together
 			// with --search, so `--server web-01` alone returned the whole log).
-			if search != "" || server != "" || service != "" {
+			if search != "" || server != "" || service != "" || !since.IsZero() {
 				filtered := entries[:0]
 				for _, entry := range entries {
-					if auditEntryMatches(entry, search, server, service) {
+					if !entry.Timestamp.Before(since) && auditEntryMatches(entry, search, server, service) {
 						filtered = append(filtered, entry)
 					}
 				}
 				entries = filtered
 			}
-			_ = last
 			if exportPath == "" {
 				return writeJSON(cmd, entries)
 			}
@@ -2627,7 +2637,7 @@ func newLogsCommand(configDir *string) *cobra.Command {
 	cmd.Flags().StringVar(&server, "server", "", "filter by server name (the entry's target names this server)")
 	cmd.Flags().StringVar(&service, "service", "", "filter by service name (the entry's target is <server>/<service>)")
 	cmd.Flags().StringVar(&search, "search", "", "case-insensitive text to find in an entry's action, target, operator or details")
-	cmd.Flags().StringVar(&last, "last", "", "reserved for duration-based filtering")
+	cmd.Flags().StringVar(&last, "last", "", "only audit entries of the last period, e.g. 30m, 12h or 7d")
 	cmd.Flags().StringVar(&exportPath, "export", "", "write results to a file")
 	cmd.Flags().BoolVar(&follow, "follow", false, "follow a remote service log when --server and --service are set")
 	cmd.Flags().BoolVar(&cached, "cached", false, "read the controller's aggregated cached copy when --server and --service are set")
@@ -2895,6 +2905,10 @@ func newDatabaseCommand(configDir *string) *cobra.Command {
 	shiftCmd := &cobra.Command{
 		Use:   "shift",
 		Short: "Copy controller data into a new backend and switch the config",
+		Long: `Copies the controller's state, metrics and events into a new database backend
+and, once that succeeded, switches config.toml to it. Stop the daemon and a
+background web console first (` + "`fleet stop`, `fleet console stop`" + `); the command
+refuses while one of them runs.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			value, err := dsnFromFlags(cmd, "dsn", dsn, "dsn-file", dsnFile)
 			if err != nil {
@@ -2958,8 +2972,9 @@ func newConfigCommand(configDir *string) *cobra.Command {
 			"  edit-require-hash   on: every non-interactive edit of an existing file must\n" +
 			"                      pass --expect-sha256, so it can only change the exact\n" +
 			"                      version that was viewed (good for AI agents); off: optional\n" +
-			"  agent-auto-sync     on (default): keep agents on the controller's version\n" +
-			"                      automatically, hourly; off: only `fleet sync-agent` does\n\n" +
+			"  agent-auto-sync     on (default): with updates.policy = \"auto-update\", keep\n" +
+			"                      agents on the controller's version automatically; off:\n" +
+			"                      only `fleet sync-agent` does\n\n" +
 			"Examples:\n" +
 			"  fleet config set job-log-retention 30d\n" +
 			"  fleet config set session-grace 15m\n" +
@@ -3576,7 +3591,7 @@ func newUpdateCommand(configDir *string) *cobra.Command {
 			}
 			defer app.Close()
 			if runningUnderSudo() {
-				fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", sudoUpdateNote)
+				fmt.Fprintf(cmd.ErrOrStderr(), "note: %s\n", sudoUpdateNote)
 			}
 			if !confirmRisky(cmd, applyYes, "update apply", "Replace this fleet binary with the latest release and roll it out to the managed agents?") {
 				return nil
@@ -3600,7 +3615,7 @@ func newUpdateCommand(configDir *string) *cobra.Command {
 		},
 	}
 	applyCmd.Flags().StringArrayVar(&targetServers, "server", nil, "limit the rollout to one or more specific servers")
-	applyCmd.Flags().BoolVar(&allowUnsigned, "allow-unsigned", false, "apply an update whose manifest entry has no minisign signature (INSECURE; for local/ad-hoc builds only)")
+	applyCmd.Flags().BoolVar(&allowUnsigned, "allow-unsigned", false, "accept an update without a minisign signature or a valid ML-DSA-87 one, and a manifest that is unsigned or expired (INSECURE; for local/ad-hoc builds only)")
 	applyCmd.Flags().BoolVar(&allowDowngrade, "allow-downgrade", false, "permit installing a version older than the running one or below the channel's min_supported")
 	applyCmd.Flags().BoolVarP(&applyYes, "yes", "y", false, "apply without asking to confirm")
 	updateCmd.AddCommand(applyCmd)
@@ -3704,10 +3719,10 @@ func writePackageManagerUpdateCheck(out io.Writer, current, latest, managerName,
 	}
 }
 
-// sudoUpdateNote is what a root (sudo) update against a config dir that root
-// does not own gives up: root does not trust a directory another user can
-// write, so the update keeps no rollback or crash-recovery state there.
-const sudoUpdateNote = "running as root via sudo: if the config dir belongs to your user rather than root, the update itself goes ahead, but `fleet update rollback` and crash recovery will refuse the state it leaves there (root does not trust a directory another user can write)"
+// sudoUpdateNote says where a root (sudo) update against a config dir that
+// root does not own leaves its rollback state: root does not trust a directory
+// another user can write, so it keeps the state in one of its own.
+const sudoUpdateNote = "running as root via sudo: if the config dir belongs to your user rather than root, the state for rolling back is kept in a directory of root's own, so run `fleet update rollback` with sudo and the same --config-dir too"
 
 // runningUnderSudo reports a root run started through sudo. Replaceable in
 // tests.
@@ -3719,7 +3734,8 @@ func newBackupCommand(configDir *string) *cobra.Command {
 		Use:   "backup",
 		Short: "Back up the fleet config directory to a tar.gz archive",
 		Long: `Creates a compressed archive of the entire fleet configuration directory:
-server records, keys, audit logs, and SQLite database files.
+server records, keys, audit logs, and SQLite databases (as a consistent snapshot,
+also while fleet is running).
 
 Ephemeral files (lock files, WAL journals, in-progress temp files) are excluded.
 The archive can be used to restore or migrate a fleet controller installation.`,
@@ -5359,9 +5375,10 @@ restart or reverify the live Windows service automatically; restart it with
 Windows tooling, reconnect, and verify the live agent version. Servers already
 running the correct version are skipped.
 
-This also runs automatically every hour, in the background helper (see
-` + "`fleet helper status`" + `) or the daemon; see ` + "`fleet sync-agent auto`" + ` to check on it or
-turn it off.`,
+With updates.policy = "auto-update" in config.toml this also runs automatically
+every hour, in the background helper (see ` + "`fleet helper status`" + `) or the daemon;
+with any other policy, agents that are behind are only reported. See
+` + "`fleet sync-agent auto`" + ` to check on it or turn it off.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			app, err := openApp(*configDir)
@@ -5561,7 +5578,7 @@ adjust-init walks you through every pending change interactively:
   [✕] removed field  — shows what was removed and why; cleans up the config entry
   [+] added field    — prompts you to choose a value for the new option
 
-Run this after upgrading fleet whenever you see the "run adjust-init" hint.
+Run this after upgrading fleet when ` + "`fleet errors`" + ` lists a pending config migration.
 
 It also asks an existing install to re-select its controller key algorithm now
 that a post-quantum one exists. Choosing it generates the new key and starts a

@@ -104,16 +104,11 @@ func newCronAddCommand(configDir *string) *cobra.Command {
 }
 
 func newCronListCommand(configDir *string) *cobra.Command {
-	var group string
 	cmd := &cobra.Command{
 		Use:   "list <server>",
 		Short: "List managed scheduled jobs on a server",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// --group is accepted for forward compatibility; for now an unknown
-			// value is treated as the single named server (args[0]).
-			_ = group
-
 			app, err := openApp(*configDir)
 			if err != nil {
 				return err
@@ -141,7 +136,9 @@ func newCronListCommand(configDir *string) *cobra.Command {
 			return w.Flush()
 		},
 	}
-	cmd.Flags().StringVar(&group, "group", "", "server group (accepted; treated as the named server for now)")
+	// It never did anything; scripts that pass it keep working and are told.
+	cmd.Flags().String("group", "", "has no effect")
+	_ = cmd.Flags().MarkDeprecated("group", "it has no effect: only the named server is listed")
 	return cmd
 }
 

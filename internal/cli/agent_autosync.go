@@ -29,8 +29,9 @@ func newSyncAgentAutoCommand(configDir *string) *cobra.Command {
 		Use:       "auto [on|off|status]",
 		Short:     "Show or switch automatic hourly agent sync (on by default)",
 		ValidArgs: []string{"on", "off", "status"},
-		Long: `Fleet keeps managed agents on the controller's version automatically. The
-background helper (see ` + "`fleet helper status`" + `), which every fleet command starts,
+		Long: `With updates.policy = "auto-update" in config.toml, Fleet keeps managed agents
+on the controller's version automatically; with any other policy, agents that
+are behind are only reported. The background helper (see ` + "`fleet helper status`" + `), which every fleet command starts,
 runs ` + "`fleet sync-agent`" + ` hourly; a running daemon (fleet start) does it instead
 while it runs, and also syncs an agent as soon as it connects with an older
 version. Only agents known to be older than the controller are touched.

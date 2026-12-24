@@ -199,6 +199,8 @@ Output and files:
 - **One unreadable server record** no longer makes every listing fail.
 - **`fleet backup`** takes a consistent snapshot of the databases and fails when the archive could
   not be restored.
+- **`fleet logs --last 12h`** shows only audit entries of that period; the flag was accepted and
+  ignored. `fleet cron list --group` never did anything and now says so.
 - **`fleet adjust-init`** takes a missing key algorithm from the keys that exist, and asks only when
   there are none.
 - **Reconnects** keep what you typed in a shell, show only the output you missed, and take over

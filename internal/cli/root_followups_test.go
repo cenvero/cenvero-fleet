@@ -462,8 +462,8 @@ func TestConfigRestorePrintsThePreviousDirectory(t *testing.T) {
 	}
 }
 
-// Follow-up (U103): the sudo hints for `update apply` did not say that a root
-// run against a user's config dir cannot be rolled back.
+// The sudo hints for `update apply` say that a root run against a user's
+// config dir has to be rolled back as root too.
 func TestUpdateApplySudoNote(t *testing.T) {
 	dir := newServerCommandTestConfig(t)
 	origApply, origMgr, origSudo := applyFleetUpdate, runtimeInstallManager, runningUnderSudo
@@ -473,13 +473,13 @@ func TestUpdateApplySudoNote(t *testing.T) {
 		return core.FleetUpdateResult{}, nil
 	}
 	runningUnderSudo = func() bool { return true }
-	if _, stderr, _, err := runRoot(t, dir, "", "update", "apply", "--yes"); err != nil || !strings.Contains(stderr, "`fleet update rollback` and crash recovery will refuse") {
+	if _, stderr, _, err := runRoot(t, dir, "", "update", "apply", "--yes"); err != nil || !strings.Contains(stderr, "run `fleet update rollback` with sudo") {
 		t.Fatalf("sudo apply: %v\n%s", err, stderr)
 	}
 	t.Setenv("SUDO_USER", "someone")
 	t.Setenv("SUDO_HOME", "")
 	_, stderr, _, err := runRoot(t, filepath.Join(t.TempDir(), "missing"), "", "update", "apply", "--yes")
-	if err == nil || !strings.Contains(stderr, "sudo fleet --config-dir /home/someone/.cenvero-fleet update apply") || !strings.Contains(stderr, "crash recovery will refuse") {
+	if err == nil || !strings.Contains(stderr, "sudo fleet --config-dir /home/someone/.cenvero-fleet update apply") || !strings.Contains(stderr, "run `fleet update rollback` with sudo") {
 		t.Fatalf("not-found sudo hint: %v\n%s", err, stderr)
 	}
 }

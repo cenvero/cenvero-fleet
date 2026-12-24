@@ -25,13 +25,14 @@ import (
 // (policy.json). A pattern with no glob metacharacters ('*'/'?') matches as a
 // substring; one with '*'/'?' is a glob that may match anywhere in the command.
 //
-// Wiring MatchDeny (block) and MatchConfirm (require --confirm) into the exec
-// path is the main loop's job; this command only manages the stored policy.
+// This command only manages the stored policy; enforceCmdPolicy applies it.
 func newCmdPolicyCommand(configDir *string) *cobra.Command {
 	cmdPolicyCmd := &cobra.Command{
 		Use:   "cmd-policy",
 		Short: "Manage the dangerous-command policy (deny / confirm patterns)",
-		Long: "Manage the dangerous-command policy enforced by `fleet exec`.\n\n" +
+		Long: "Manage the dangerous-command policy enforced by `fleet exec`, `run`, `job run`,\n" +
+			"`cron add`, `guard` and changes of file permissions. While a policy is set,\n" +
+			"`fleet ssh` is refused, since what is typed in a shell can't be checked.\n\n" +
 			"Deny patterns block matching commands outright. Confirm patterns require\n" +
 			"the operator to pass --confirm before a matching command runs. Patterns are\n" +
 			"stored locally in the controller config dir (cmd-policy.json), separate from\n" +

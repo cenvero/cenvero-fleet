@@ -33,8 +33,9 @@ func newSecretCommand(configDir *string) *cobra.Command {
 			"ever prints or returns it; 'list' shows names and creation times only.\n\n" +
 			"Use a secret in a command with:\n" +
 			"  fleet exec <server> --secret VAR=@name -- <cmd>\n\n" +
-			"The value is injected as the VAR environment variable for that command and is\n" +
-			"redacted from all output (stdout, stderr, audit, the echoed/dry-run command).",
+			"The value is injected as the VAR environment variable for that command. Exact\n" +
+			"copies of it are masked in the output, the audit log and the echoed command;\n" +
+			"a command that encodes or splits the value still shows it.",
 	}
 
 	secretCmd.AddCommand(newSecretSetCommand(configDir))

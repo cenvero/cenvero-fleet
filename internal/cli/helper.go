@@ -127,11 +127,12 @@ func newHelperRunCommand(configDir *string) *cobra.Command {
 func newHelperCommand(configDir *string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "helper",
-		Short: "Inspect the background helper (job tracking, agent auto-sync, job-log pruning)",
+		Short: "Inspect the background helper (job tracking, agent auto-sync, key migration, job-log pruning)",
 		Long: `Fleet runs one small background helper per config dir. It keeps checking
 running jobs (so ` + "`fleet jobs`" + ` is current and job-failed notifications fire), runs
-the hourly agent auto-sync, and prunes old job logs. Every fleet command starts
-it when it isn't running, and it exits by itself when fleet is upgraded; there
+the hourly agent auto-sync, finishes a key migration, brings servers that a key
+rotation skipped to the new key, and prunes old job logs. Every fleet command
+starts it when it isn't running, and it exits by itself when fleet is upgraded; there
 is nothing to turn on or off. Each task follows its own setting instead (for
 example ` + "`fleet sync-agent auto off`" + `).
 

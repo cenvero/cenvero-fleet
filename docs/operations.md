@@ -815,7 +815,8 @@ reverting a guard still goes on, but its output is withheld.
 
 Every state-changing action is appended to a hash-chained audit log (`logs/_audit.log`), readable
 with `fleet logs` and shown in the dashboard's **Ops** view. Its `--server` and `--service` filters
-match an entry's target exactly; `--search` finds text in any field. Alongside server, file, key and
+match an entry's target exactly, `--search` finds text in any field, and `--last 12h` keeps only
+the entries of that period. Alongside server, file, key and
 config changes it records:
 
 - `exec.run.start` and `exec.run` — each remote command per server, before it runs and after, with its
