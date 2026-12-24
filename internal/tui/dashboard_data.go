@@ -6,6 +6,7 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"slices"
 	"sort"
@@ -481,17 +482,24 @@ func dashBuildBaseStale(snap *core.DashboardSnapshot, allAlerts []fleetalerts.Al
 		r.hasMetrics = !s.Metrics.Timestamp.IsZero() || s.Metrics.CPUPercent > 0 || s.Metrics.MemoryPercent > 0 || s.Metrics.DiskPercent > 0
 		if r.hasMetrics && r.status.current() {
 			b.fleet.reporting++
-			cpus = append(cpus, s.Metrics.CPUPercent)
-			mems = append(mems, s.Metrics.MemoryPercent)
-			disks = append(disks, s.Metrics.DiskPercent)
-			if s.Metrics.CPUPercent >= dashCPUWarn {
-				b.fleet.hotCPU++
+			// An unknown reading (NaN) counts neither here nor as hot.
+			if v := dashCPUOf(s); !math.IsNaN(v) {
+				cpus = append(cpus, v)
+				if v >= dashCPUWarn {
+					b.fleet.hotCPU++
+				}
 			}
-			if s.Metrics.MemoryPercent >= dashMemWarn {
-				b.fleet.hotMem++
+			if v := dashMemOf(s); !math.IsNaN(v) {
+				mems = append(mems, v)
+				if v >= dashMemWarn {
+					b.fleet.hotMem++
+				}
 			}
-			if s.Metrics.DiskPercent >= dashDiskWarn {
-				b.fleet.hotDisk++
+			if v := dashDiskOf(s); !math.IsNaN(v) {
+				disks = append(disks, v)
+				if v >= dashDiskWarn {
+					b.fleet.hotDisk++
+				}
 			}
 		}
 		r.search = strings.ToLower(strings.Join([]string{
@@ -504,9 +512,9 @@ func dashBuildBaseStale(snap *core.DashboardSnapshot, allAlerts []fleetalerts.Al
 	b.fleet.avgCPU, b.fleet.p95CPU = dashMeanP95(cpus)
 	b.fleet.avgMem, b.fleet.p95Mem = dashMeanP95(mems)
 	b.fleet.avgDisk, b.fleet.p95Disk = dashMeanP95(disks)
-	b.fleet.topCPU = dashTopRows(snap, b.rows, func(s *core.ServerRecord) float64 { return s.Metrics.CPUPercent })
-	b.fleet.topMem = dashTopRows(snap, b.rows, func(s *core.ServerRecord) float64 { return s.Metrics.MemoryPercent })
-	b.fleet.topDisk = dashTopRows(snap, b.rows, func(s *core.ServerRecord) float64 { return s.Metrics.DiskPercent })
+	b.fleet.topCPU = dashTopRows(snap, b.rows, dashCPUOf)
+	b.fleet.topMem = dashTopRows(snap, b.rows, dashMemOf)
+	b.fleet.topDisk = dashTopRows(snap, b.rows, dashDiskOf)
 
 	// Services, problems first.
 	for i := range snap.Servers {
@@ -584,9 +592,35 @@ func dashFormatTags(tags map[string]string) string {
 	return strings.Join(parts, " ")
 }
 
+// The readings of a server as the dashboard uses them: NaN when the agent said
+// that it could not take one, which the snapshot holds as 0.
+func dashCPUOf(s *core.ServerRecord) float64 {
+	return dashReading(s.Metrics.CPUPercent, s.Metrics.CPUUnavailable)
+}
+
+func dashMemOf(s *core.ServerRecord) float64 {
+	return dashReading(s.Metrics.MemoryPercent, s.Metrics.MemoryUnavailable)
+}
+
+func dashDiskOf(s *core.ServerRecord) float64 {
+	return dashReading(s.Metrics.DiskPercent, s.Metrics.DiskUnavailable)
+}
+
+func dashLoadOf(s *core.ServerRecord) float64 {
+	return dashReading(s.Metrics.Load1, s.Metrics.LoadUnavailable)
+}
+
+func dashReading(v float64, unknown bool) float64 {
+	if unknown {
+		return math.NaN()
+	}
+	return v
+}
+
+// dashMeanP95 returns the mean and 95th percentile, NaN without values.
 func dashMeanP95(values []float64) (float64, float64) {
 	if len(values) == 0 {
-		return 0, 0
+		return math.NaN(), math.NaN()
 	}
 	sum := 0.0
 	for _, v := range values {
@@ -615,6 +649,9 @@ func dashTopRows(snap *core.DashboardSnapshot, rows []dashSrvRow, metric func(*c
 			continue
 		}
 		h := hot{v: metric(s), name: s.Name, i: i}
+		if math.IsNaN(h.v) {
+			continue
+		}
 		pos := len(top)
 		for pos > 0 && (top[pos-1].v < h.v || (top[pos-1].v == h.v && top[pos-1].name > h.name)) {
 			pos--
@@ -788,13 +825,13 @@ func dashCompareServers(snap *core.DashboardSnapshot, a, b *dashSrvRow, col serv
 		// Worst first in ascending order: offline, stale, degraded, online.
 		return int(b.status) - int(a.status)
 	case ssCPU:
-		return dashCmpFloat(dashMetricOrNeg(a, sa.Metrics.CPUPercent), dashMetricOrNeg(b, sb.Metrics.CPUPercent))
+		return dashCmpFloat(dashMetricOrNeg(a, dashCPUOf(sa)), dashMetricOrNeg(b, dashCPUOf(sb)))
 	case ssMem:
-		return dashCmpFloat(dashMetricOrNeg(a, sa.Metrics.MemoryPercent), dashMetricOrNeg(b, sb.Metrics.MemoryPercent))
+		return dashCmpFloat(dashMetricOrNeg(a, dashMemOf(sa)), dashMetricOrNeg(b, dashMemOf(sb)))
 	case ssDisk:
-		return dashCmpFloat(dashMetricOrNeg(a, sa.Metrics.DiskPercent), dashMetricOrNeg(b, sb.Metrics.DiskPercent))
+		return dashCmpFloat(dashMetricOrNeg(a, dashDiskOf(sa)), dashMetricOrNeg(b, dashDiskOf(sb)))
 	case ssLoad:
-		return dashCmpFloat(dashMetricOrNeg(a, sa.Metrics.Load1), dashMetricOrNeg(b, sb.Metrics.Load1))
+		return dashCmpFloat(dashMetricOrNeg(a, dashLoadOf(sa)), dashMetricOrNeg(b, dashLoadOf(sb)))
 	case ssSeen:
 		// Ascending = most recently seen first.
 		return -dashCmpTime(sa.Observed.LastSeen, sb.Observed.LastSeen)
@@ -808,7 +845,7 @@ func dashCompareServers(snap *core.DashboardSnapshot, a, b *dashSrvRow, col serv
 }
 
 func dashMetricOrNeg(r *dashSrvRow, v float64) float64 {
-	if !r.hasMetrics {
+	if !r.hasMetrics || math.IsNaN(v) {
 		return -1
 	}
 	return v

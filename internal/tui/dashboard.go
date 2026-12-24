@@ -814,9 +814,9 @@ func (m *model) applyHistory(msg dashHistMsg) bool {
 	}
 	e := dashHist{stamp: msg.stamp, err: msg.err}
 	for _, p := range msg.points {
-		e.cpu = append(e.cpu, p.CPU)
-		e.mem = append(e.mem, p.Memory)
-		e.disk = append(e.disk, p.Disk)
+		e.cpu = append(e.cpu, dashReading(p.CPU, p.CPUUnknown))
+		e.mem = append(e.mem, dashReading(p.Memory, p.MemoryUnknown))
+		e.disk = append(e.disk, dashReading(p.Disk, p.DiskUnknown))
 	}
 	if len(msg.points) > 0 {
 		e.first, e.last = msg.points[0].Timestamp, msg.points[len(msg.points)-1].Timestamp

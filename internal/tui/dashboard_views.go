@@ -4,6 +4,8 @@
 package tui
 
 import (
+	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1068,7 +1070,9 @@ func (m *model) renderOverview(r *drctx, body drect) []string {
 	}
 
 	// Hot spots (or, for an empty fleet, how to get started).
-	if hotH > 0 && f.total == 0 {
+	if hotH > 0 && f.total == 0 && len(m.snapshot.UnreadableServers) > 0 {
+		parts = append(parts, dplaced{drect{0, kpiH, W, hotH}, m.unreadableBox(r, W, hotH)})
+	} else if hotH > 0 && f.total == 0 {
 		parts = append(parts, dplaced{drect{0, kpiH, W, hotH}, m.gettingStartedBox(r, W, hotH)})
 	} else if hotH > 0 {
 		y := kpiH
@@ -1076,9 +1080,9 @@ func (m *model) renderOverview(r *drctx, body drect) []string {
 			w1, w2 := W/3, W/3
 			w3 := W - w1 - w2
 			parts = append(parts,
-				dplaced{drect{0, y, w1, hotH}, m.hotBox(r, body, drect{0, y, w1, hotH}, 0, "Top CPU", f.topCPU, func(s *core.ServerRecord) float64 { return s.Metrics.CPUPercent }, dashCPUWarn, dashCPUCrit)},
-				dplaced{drect{w1, y, w2, hotH}, m.hotBox(r, body, drect{w1, y, w2, hotH}, 1, "Top memory", f.topMem, func(s *core.ServerRecord) float64 { return s.Metrics.MemoryPercent }, dashMemWarn, dashMemCrit)},
-				dplaced{drect{w1 + w2, y, w3, hotH}, m.hotBox(r, body, drect{w1 + w2, y, w3, hotH}, 2, "Top disk", f.topDisk, func(s *core.ServerRecord) float64 { return s.Metrics.DiskPercent }, dashDiskWarn, dashDiskCrit)},
+				dplaced{drect{0, y, w1, hotH}, m.hotBox(r, body, drect{0, y, w1, hotH}, 0, "Top CPU", f.topCPU, dashCPUOf, dashCPUWarn, dashCPUCrit)},
+				dplaced{drect{w1, y, w2, hotH}, m.hotBox(r, body, drect{w1, y, w2, hotH}, 1, "Top memory", f.topMem, dashMemOf, dashMemWarn, dashMemCrit)},
+				dplaced{drect{w1 + w2, y, w3, hotH}, m.hotBox(r, body, drect{w1 + w2, y, w3, hotH}, 2, "Top disk", f.topDisk, dashDiskOf, dashDiskWarn, dashDiskCrit)},
 			)
 		} else {
 			parts = append(parts, dplaced{drect{0, y, W, hotH}, m.hotCombinedBox(r, body, drect{0, y, W, hotH})})
@@ -1114,9 +1118,55 @@ func (m *model) gettingStartedBox(r *drctx, w, h int) []string {
 	return b.render()
 }
 
+// unreadableNote says how many server records could not be read ("" for none).
+// Those servers are missing from every list and count.
+func (m *model) unreadableNote() string {
+	if n := len(m.snapshot.UnreadableServers); n > 0 {
+		return strconv.Itoa(n) + " unreadable"
+	}
+	return ""
+}
+
+// unreadableLines lists the server records that could not be read, each with
+// the reason, cw cells wide.
+func (m *model) unreadableLines(r *drctx, cw int) []string {
+	l := newDLine(r.p, cw)
+	var lines []string
+	for _, u := range m.snapshot.UnreadableServers {
+		l.reset(cw)
+		l.put(sCrit, "  ✕ ")
+		l.put(sBold, dashClean(dashIfEmpty(u.Name)))
+		l.put(sMuted, "  ")
+		l.text(sNone, u.Error, l.room())
+		lines = append(lines, l.String())
+	}
+	return lines
+}
+
+func (m *model) unreadableBox(r *drctx, w, h int) []string {
+	b := &dbox{p: r.p, w: w, h: h, title: "Unreadable server records", meta: strconv.Itoa(len(m.snapshot.UnreadableServers)), metaSty: sCrit}
+	iw, _ := b.inner()
+	b.lines = m.unreadableLines(r, iw)
+	return b.render()
+}
+
+// dashFitMeta returns the first variant that fits beside title in the top
+// border of a box w cells wide (a box drops a meta that does not fit).
+func dashFitMeta(w int, title string, variants ...string) string {
+	for _, v := range variants {
+		if dashWidth(v) <= w-dashWidth(title)-9 {
+			return v
+		}
+	}
+	return ""
+}
+
 func (m *model) fleetBox(r *drctx, w, h int) []string {
 	f := &m.base.fleet
 	b := &dbox{p: r.p, w: w, h: h, title: "Fleet", meta: strconv.Itoa(f.total) + " servers"}
+	if bad := m.unreadableNote(); bad != "" {
+		b.meta, b.metaSty = dashFitMeta(w, b.title, dashJoinMeta(b.meta, bad), bad), sCrit
+	}
 	iw, _ := b.inner()
 	l := newDLine(r.p, iw)
 	var lines []string
@@ -1277,6 +1327,11 @@ func (m *model) resourcesBox(r *drctx, w, h int) []string {
 			lines = append(lines, l.String())
 			return
 		}
+		if math.IsNaN(avg) {
+			l.put(sDim, "unknown")
+			lines = append(lines, l.String())
+			return
+		}
 		l.bar(avg, bw, dashPctStyle(avg, warn, crit))
 		l.textR(dashPctStyle(avg, warn, crit), dashPct(avg), 5)
 		if showP95 {
@@ -1353,7 +1408,7 @@ func (m *model) hotCombinedList() []int {
 	}
 	peak := func(i int) float64 {
 		s := &m.snapshot.Servers[m.base.rows[i].idx]
-		return dashMax64(s.Metrics.CPUPercent, s.Metrics.MemoryPercent, s.Metrics.DiskPercent)
+		return dashMax64(dashCPUOf(s), dashMemOf(s), dashDiskOf(s))
 	}
 	sort.SliceStable(list, func(a, c int) bool { return peak(list[a]) > peak(list[c]) })
 	return list
@@ -1381,7 +1436,7 @@ func (m *model) hotCombinedBox(r *drctx, body, at drect) []string {
 			label      string
 			v          float64
 			warn, crit float64
-		}{{" cpu ", s.Metrics.CPUPercent, dashCPUWarn, dashCPUCrit}, {" mem ", s.Metrics.MemoryPercent, dashMemWarn, dashMemCrit}, {" disk ", s.Metrics.DiskPercent, dashDiskWarn, dashDiskCrit}} {
+		}{{" cpu ", dashCPUOf(s), dashCPUWarn, dashCPUCrit}, {" mem ", dashMemOf(s), dashMemWarn, dashMemCrit}, {" disk ", dashDiskOf(s), dashDiskWarn, dashDiskCrit}} {
 			l.put(sDim, mv.label)
 			l.textR(dashPctStyle(mv.v, mv.warn, mv.crit), dashPct(mv.v), 4)
 		}
@@ -1418,9 +1473,22 @@ func dashMetricsClockAhead(s *core.ServerRecord, now time.Time) bool {
 	return s.Metrics.Timestamp.After(ref.Add(dashMetricsClockSkew))
 }
 
+// dashMetricsLag reports whether the metrics are much older than the last
+// contact. Either collecting them fails, or the server's clock is behind: the
+// record has no time of its own for when they arrived, so the two cannot be
+// told apart here.
+func dashMetricsLag(s *core.ServerRecord, staleAfter time.Duration) bool {
+	if staleAfter <= 0 {
+		staleAfter = dashStaleFloor
+	}
+	return !s.Metrics.Timestamp.IsZero() && s.Observed.LastSeen.Sub(s.Metrics.Timestamp) > staleAfter
+}
+
 // dashLoad formats a load average in at most 5 cells.
 func dashLoad(v float64) string {
 	switch {
+	case math.IsNaN(v):
+		return "-"
 	case v >= 100:
 		return strconv.FormatFloat(v, 'f', 0, 64)
 	case v >= 10:
@@ -1429,10 +1497,11 @@ func dashLoad(v float64) string {
 	return strconv.FormatFloat(v, 'f', 2, 64)
 }
 
+// dashMax64 is the largest of the known values.
 func dashMax64(vs ...float64) float64 {
-	out := vs[0]
-	for _, v := range vs[1:] {
-		if v > out {
+	out := math.NaN()
+	for _, v := range vs {
+		if math.IsNaN(out) || v > out {
 			out = v
 		}
 	}
@@ -1605,8 +1674,16 @@ func (m *model) serverListBox(r *drctx, body, at drect) []string {
 		}
 	}
 	n := len(m.views.servers)
-	meta := dashJoinMeta(dashFilterMeta(m.filters[tabServers]), dashRangeMeta(m.offsets[tabServers], max(at.h-3, 0), n), "sort "+serverSortNames[m.sortCol])
+	rangeMeta, sortMeta := dashRangeMeta(m.offsets[tabServers], max(at.h-3, 0), n), "sort "+serverSortNames[m.sortCol]
+	filterMeta, bad := dashFilterMeta(m.filters[tabServers]), m.unreadableNote()
+	meta := dashJoinMeta(filterMeta, rangeMeta, sortMeta)
+	if bad != "" {
+		meta = dashFitMeta(at.w, "Servers", dashJoinMeta(bad, meta), dashJoinMeta(bad, rangeMeta, sortMeta), dashJoinMeta(bad, rangeMeta), bad)
+	}
 	empty := "No servers yet — add one with `fleet server add`."
+	if bad != "" {
+		empty = "No server record could be read (" + bad + ") — the Ops tab says why."
+	}
 	if len(m.base.rows) > 0 {
 		empty = "No servers match “" + m.filters[tabServers] + "” — esc clears the filter."
 	}
@@ -1632,13 +1709,13 @@ func (m *model) serverCell(r *drctx, l *dline, c dcol, s *core.ServerRecord, sr 
 			st = sDim
 		}
 		txt := dashPct(v)
-		if !sr.hasMetrics {
+		if !sr.hasMetrics || math.IsNaN(v) {
 			txt, st = "-", sDim
 		}
 		dashCell(l, c, st, txt, sel)
 	}
 	bar := func(v, warn, crit float64) {
-		if !sr.hasMetrics {
+		if !sr.hasMetrics || math.IsNaN(v) {
 			dashCell(l, c, sDim, "", sel)
 			return
 		}
@@ -1664,24 +1741,24 @@ func (m *model) serverCell(r *drctx, l *dline, c dcol, s *core.ServerRecord, sr 
 	case scMode:
 		dashCell(l, c, sMuted, string(s.Mode), sel)
 	case scCPUBar:
-		bar(s.Metrics.CPUPercent, dashCPUWarn, dashCPUCrit)
+		bar(dashCPUOf(s), dashCPUWarn, dashCPUCrit)
 	case scCPU:
-		pct(s.Metrics.CPUPercent, dashCPUWarn, dashCPUCrit)
+		pct(dashCPUOf(s), dashCPUWarn, dashCPUCrit)
 	case scMemBar:
-		bar(s.Metrics.MemoryPercent, dashMemWarn, dashMemCrit)
+		bar(dashMemOf(s), dashMemWarn, dashMemCrit)
 	case scMem:
-		pct(s.Metrics.MemoryPercent, dashMemWarn, dashMemCrit)
+		pct(dashMemOf(s), dashMemWarn, dashMemCrit)
 	case scDiskBar:
-		bar(s.Metrics.DiskPercent, dashDiskWarn, dashDiskCrit)
+		bar(dashDiskOf(s), dashDiskWarn, dashDiskCrit)
 	case scDisk:
-		pct(s.Metrics.DiskPercent, dashDiskWarn, dashDiskCrit)
+		pct(dashDiskOf(s), dashDiskWarn, dashDiskCrit)
 	case scLoad:
 		txt := "-"
 		if sr.hasMetrics {
-			txt = dashLoad(s.Metrics.Load1)
+			txt = dashLoad(dashLoadOf(s))
 		}
 		st := sNone
-		if stale || !sr.hasMetrics {
+		if stale || txt == "-" {
 			st = sDim
 		}
 		dashCell(l, c, st, txt, sel)
@@ -1782,7 +1859,12 @@ func (m *model) serverInfoLines(r *drctx, s *core.ServerRecord, sr *dashSrvRow, 
 			// than the controller's last sighting, so this one is skewed.
 			l.put(sWarn, " · metrics time ahead of this clock")
 		} else {
-			l.put(sMuted, " · metrics "+dashAge(r.now, s.Metrics.Timestamp)+" ago")
+			st := sMuted
+			if dashMetricsLag(s, m.staleAfter) {
+				st = sWarn
+			}
+			l.put(st, " · metrics "+dashAge(r.now, s.Metrics.Timestamp)+" ago")
+			l.put(sMuted, " by its own clock")
 		}
 	}
 	emit()
@@ -1850,12 +1932,16 @@ func (m *model) serverInfoLines(r *drctx, s *core.ServerRecord, sr *dashSrvRow, 
 		}
 		emit()
 	}
-	metricRow("CPU   ", s.Metrics.CPUPercent, hist.cpu, dashCPUWarn, dashCPUCrit, "")
-	metricRow("MEM   ", s.Metrics.MemoryPercent, hist.mem, dashMemWarn, dashMemCrit, memExtra)
-	metricRow("DISK  ", s.Metrics.DiskPercent, hist.disk, dashDiskWarn, dashDiskCrit, diskExtra)
+	metricRow("CPU   ", dashCPUOf(s), hist.cpu, dashCPUWarn, dashCPUCrit, "")
+	metricRow("MEM   ", dashMemOf(s), hist.mem, dashMemWarn, dashMemCrit, memExtra)
+	metricRow("DISK  ", dashDiskOf(s), hist.disk, dashDiskWarn, dashDiskCrit, diskExtra)
 	l.put(sMuted, "LOAD  ")
-	l.put(sNone, strconv.FormatFloat(s.Metrics.Load1, 'f', 2, 64)+"  "+strconv.FormatFloat(s.Metrics.Load5, 'f', 2, 64)+"  "+strconv.FormatFloat(s.Metrics.Load15, 'f', 2, 64))
-	l.put(sDim, "  1m 5m 15m")
+	if s.Metrics.LoadUnavailable {
+		l.put(sDim, "unknown")
+	} else {
+		l.put(sNone, strconv.FormatFloat(s.Metrics.Load1, 'f', 2, 64)+"  "+strconv.FormatFloat(s.Metrics.Load5, 'f', 2, 64)+"  "+strconv.FormatFloat(s.Metrics.Load15, 'f', 2, 64))
+		l.put(sDim, "  1m 5m 15m")
+	}
 	emit()
 	return lines
 }
@@ -1873,7 +1959,7 @@ func (m *model) serverFactLines(r *drctx, s *core.ServerRecord, sr *dashSrvRow, 
 		l.put(sCrit, " · "+strconv.Itoa(sr.failedSvc)+" failed")
 	}
 	if len(s.Services) > 0 {
-		l.put(sDim, " · "+dashSvcStateNote)
+		l.put(sDim, " · "+dashSvcNote(r.now, s.Services...))
 	}
 	emit()
 	if len(s.Services) == 0 {
@@ -2019,15 +2105,37 @@ func dashSpan(d time.Duration) string {
 	}
 }
 
-// A tracked service's state is what fleet recorded at its last start, stop or
-// restart, not a live reading: nothing refreshes it, and the record keeps no
-// time. Every place that shows it says so, and a recorded "active" is not
-// drawn in the healthy green, since the unit may have crashed since.
+// A tracked service's state is what fleet last read from the server, usually
+// at a start, stop or restart, not a live reading. Every place that shows it
+// says how old it is (a record from an older version has no time), and a
+// recorded "active" is not drawn in the healthy green, since the unit may have
+// crashed since.
 const (
 	dashSvcStateNote   = "state as of the last start/stop/restart"
 	dashSvcStateHeader = "LAST KNOWN"
 	dashSvcLiveHint    = "live state: fleet svc status <server> <unit>"
 )
+
+// dashSvcNote says how old the recorded states of services are.
+func dashSvcNote(now time.Time, services ...core.ServiceRecord) string {
+	var oldest, newest time.Time
+	for _, svc := range services {
+		if svc.ObservedAt.IsZero() {
+			return dashSvcStateNote
+		}
+		if oldest.IsZero() || svc.ObservedAt.Before(oldest) {
+			oldest = svc.ObservedAt
+		}
+		if svc.ObservedAt.After(newest) {
+			newest = svc.ObservedAt
+		}
+	}
+	from, to := dashAge(now, newest), dashAge(now, oldest)
+	if from == to {
+		return "state read " + to + " ago"
+	}
+	return "state read " + from + " to " + to + " ago"
+}
 
 func dashServiceGlyph(svc core.ServiceRecord) (dstyle, string) {
 	switch dashSvcRank(svc) {
@@ -2052,6 +2160,7 @@ const (
 	vcServer = iota
 	vcService
 	vcState
+	vcRead
 	vcCrit
 	vcAction
 	vcLog
@@ -2071,6 +2180,7 @@ func (m *model) renderServicesTab(r *drctx, body drect) []string {
 		{key: vcServer, title: "SERVER", w: 8, grow: growTo(8, dashMaxW(nv, 24, func(i int) string { return svc(i).Server.Name }))},
 		{key: vcService, title: "SERVICE", w: 10, grow: growTo(10, dashMaxW(nv, 32, func(i int) string { return svc(i).Service.Name }))},
 		{key: vcState, title: dashSvcStateHeader, w: 14, grow: growTo(14, 2+dashMaxW(nv, 24, func(i int) string { return serviceState(*svc(i).Service) }))},
+		{key: vcRead, title: "READ", w: 5, right: true, drop: 1},
 		{key: vcCrit, title: "CRIT", w: 4, drop: 2},
 		{key: vcAction, title: "LAST", w: 6, grow: growTo(6, dashMaxW(nv, 12, func(i int) string { return svc(i).Service.LastAction })), drop: 3},
 		{key: vcLog, title: "LOG", w: 10, grow: growTo(10, dashMaxW(nv, 40, func(i int) string { return svc(i).Service.LogPath })), drop: 4},
@@ -2078,6 +2188,9 @@ func (m *model) renderServicesTab(r *drctx, body drect) []string {
 	}
 	// Columns nobody has data for only take space from the ones that do.
 	cols = dashWithoutEmpty(cols, map[int]bool{
+		vcRead: !slices.ContainsFunc(m.views.services, func(i int) bool {
+			return !m.base.services[i].Service.ObservedAt.IsZero()
+		}),
 		vcDesc:   dashMaxW(nv, 1, func(i int) string { return svc(i).Service.Description }) == 0,
 		vcAction: dashMaxW(nv, 1, func(i int) string { return svc(i).Service.LastAction }) == 0,
 		vcLog:    dashMaxW(nv, 1, func(i int) string { return svc(i).Service.LogPath }) == 0,
@@ -2107,6 +2220,8 @@ func (m *model) renderServicesTab(r *drctx, body drect) []string {
 			}
 			l.putW(st, glyph, 1)
 			dashCell(l, dcol{w: c.w - 1}, st, " "+serviceState(*sv.Service), sel)
+		case vcRead:
+			dashCell(l, c, sMuted, dashAge(r.now, sv.Service.ObservedAt), sel)
 		case vcCrit:
 			txt := ""
 			if sv.Service.Critical {
@@ -2156,7 +2271,7 @@ func (m *model) serviceDetailBox(r *drctx, w, h int) []string {
 		l.text(sNone, dashIfEmpty(v), l.room())
 		emit()
 	}
-	l.text(sDim, dashSvcStateNote, l.room())
+	l.text(sDim, dashSvcNote(r.now, *sv.Service), l.room())
 	emit()
 	kv("load state   ", sv.Service.LoadState)
 	kv("active state ", sv.Service.ActiveState)
@@ -2655,6 +2770,12 @@ func (m *model) controllerBox(r *drctx, w, h int) []string {
 	kv("config dir ", st.ConfigDir, sDim)
 	if !m.loadedAt.IsZero() {
 		kv("refresh    ", "every "+dashFmtInterval(m.interval)+" · last took "+m.loadTook.Round(time.Millisecond).String(), sDim)
+	}
+	if n := len(m.snapshot.UnreadableServers); n > 0 {
+		emit()
+		l.put(sCrit, "Unreadable server records "+strconv.Itoa(n))
+		emit()
+		lines = append(lines, m.unreadableLines(r, iw)...)
 	}
 	emit()
 	l.put(sTitle, "Templates")

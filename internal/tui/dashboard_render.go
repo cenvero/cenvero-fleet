@@ -4,6 +4,7 @@
 package tui
 
 import (
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -282,7 +283,10 @@ func dashNearest256(hex string) (int, bool) {
 // descriptions, audit details — much of it written by remote agents) safe to
 // place on the operator's terminal: control characters, including ESC and the
 // C1 range, would otherwise let a remote log line inject terminal escape
-// sequences. Tabs and newlines become spaces. Clean input is returned as-is.
+// sequences. Tabs and newlines become spaces. Format characters that reorder
+// or hide text are removed (see dashStripFormatChars, which does the same for
+// a finished frame), so what is measured and cut here is what is drawn. Clean
+// input is returned as-is.
 func dashClean(s string) string {
 	clean := true
 	for i := 0; i < len(s); i++ {
@@ -292,9 +296,10 @@ func dashClean(s string) string {
 			break
 		}
 		if c >= 0x80 {
-			// Check the non-ASCII tail rune by rune for C1 controls / bad UTF-8.
+			// Check the non-ASCII tail rune by rune for C1 controls, bad UTF-8
+			// and format characters.
 			for _, r := range s[i:] {
-				if r == utf8.RuneError || r < 0x20 || (r >= 0x7f && r < 0xa0) {
+				if r == utf8.RuneError || r < 0x20 || (r >= 0x7f && r < 0xa0) || r == '\u2028' || r == '\u2029' || dashStripRune(r) {
 					clean = false
 					break
 				}
@@ -309,8 +314,9 @@ func dashClean(s string) string {
 	b.Grow(len(s))
 	for _, r := range s {
 		switch {
-		case r == '\t' || r == '\n' || r == '\r':
+		case r == '\t' || r == '\n' || r == '\r' || r == '\u2028' || r == '\u2029':
 			b.WriteByte(' ')
+		case dashStripRune(r):
 		case r < 0x20 || (r >= 0x7f && r < 0xa0):
 			b.WriteRune('�')
 		case r == utf8.RuneError:
@@ -544,9 +550,14 @@ func (l *dline) String() string {
 // Widgets
 // ---------------------------------------------------------------------------
 
-// bar draws a horizontal gauge of width cells for pct (0..100).
+// bar draws a horizontal gauge of width cells for pct (0..100); an unknown
+// reading leaves the cells blank.
 func (l *dline) bar(pct float64, width int, s dstyle) {
 	if width <= 0 {
+		return
+	}
+	if math.IsNaN(pct) {
+		l.pad(sNone, width)
 		return
 	}
 	if pct < 0 {
@@ -571,7 +582,7 @@ func (l *dline) bar(pct float64, width int, s dstyle) {
 }
 
 // spark draws the last width values (0..100) as a sparkline. Missing history
-// on the left is padded with blanks.
+// on the left is padded with blanks, and an unknown reading is a gap.
 func (l *dline) spark(values []float64, width int, s dstyle) {
 	if width <= 0 {
 		return
@@ -587,18 +598,16 @@ func (l *dline) spark(values []float64, width int, s dstyle) {
 	out := buf[:0]
 	n := 0
 	for _, v := range values {
-		idx := int(v / 100 * float64(len(dashSparkRunes)))
-		if idx < 0 {
-			idx = 0
-		}
-		if idx >= len(dashSparkRunes) {
-			idx = len(dashSparkRunes) - 1
+		glyph := " "
+		if !math.IsNaN(v) {
+			idx := int(v / 100 * float64(len(dashSparkRunes)))
+			glyph = dashSparkRunes[clamp(idx, 0, len(dashSparkRunes)-1)]
 		}
 		if len(out)+3 > cap(out) {
 			l.putW(s, string(out), n)
 			out, n = out[:0], 0
 		}
-		out = append(out, dashSparkRunes[idx]...)
+		out = append(out, glyph...)
 		n++
 	}
 	l.putW(s, string(out), n)
@@ -608,6 +617,8 @@ func (l *dline) spark(values []float64, width int, s dstyle) {
 // thresholds the controller raises metric alerts at.
 func dashPctStyle(pct, warn, crit float64) dstyle {
 	switch {
+	case math.IsNaN(pct):
+		return sDim
 	case pct >= crit:
 		return sCrit
 	case pct >= warn:
@@ -625,6 +636,9 @@ const (
 )
 
 func dashPct(v float64) string {
+	if math.IsNaN(v) {
+		return "-"
+	}
 	if v >= 99.5 {
 		return "100%"
 	}
