@@ -28,6 +28,12 @@ Transfers are:
   operation that creates, replaces or removes something (so `rm -r /srv/app/../..`
   can never quietly become `rm -r /`). Uploading onto an existing directory puts
   the file inside it, like `cp`.
+- **Regular files only**: a device, pipe or socket is refused as the source of an
+  upload, and a download fails when the remote file changes while it is read.
+
+When the connection drops at the moment a rename, delete or other change was sent,
+fleet does not send it a second time. The error then says that it may have run: check
+the server before you repeat it.
 
 > Reverse-mode servers transfer over their reverse tunnel: still chunked,
 > checksummed, and resumable.
@@ -40,7 +46,7 @@ fleet file list <server> [path]
 fleet file stat <server> <path>                 # size, mode, mtime, type (JSON)
 fleet file cat  <server> <path>                  # stream a file to stdout (checksum-verified)
 fleet file tail <server> <path> [-n 200] [--search TEXT]
-fleet file diff <serverA:path> <serverB:path>    # unified line diff (exit 1 if they differ)
+fleet file diff <serverA:path> <serverB:path>    # unified line diff (exit 0 same, 1 different, 2 could not compare)
 fleet file diff --group <expr> <path>            # diff one path across every server matching the tag expression
 
 # Edit a file in place on the server (see "Editing files in place" below)
@@ -67,7 +73,7 @@ fleet file mkdir     <server> <path>
 fleet file rm        <server> <path> [--recursive]
 fleet file mv        <server> <from> <to>
 
-# Archive (runs the host's tar/zip on the target)
+# Archive (built and unpacked on the controller; see "Archives" below)
 fleet file compress <server> <archive> <item>...   # zip · tar.gz · tar.bz2 · tar.xz · tar
 fleet file extract  <server> <archivePath>          # into the archive's directory
 ```
@@ -86,10 +92,36 @@ the agent copies the file itself (temp file, fsync, atomic rename), and across
 servers the chunks stream through the controller without a temporary copy, so it
 works for every server mode; with `-r` it copies a whole directory tree.
 
+Files and folders keep the permissions of their source, without write access for group
+and others, so a private folder stays private on the other side. That goes for uploads,
+downloads and server-to-server copies.
+
+- A download also honours your umask, and never opens a new folder to more than its
+  owner and group (`0750`).
+- You always have full access to a folder you create, whatever the source says.
+- A folder that already exists keeps its own permissions.
+- Set-uid, set-gid and sticky bits are not carried over.
+
 With `-r/--recursive`, `upload` takes a local directory and a remote destination
 directory and ships the whole tree; `download` pulls a remote directory into a
 local one. Remote-provided names are validated so a compromised server cannot
 write outside the chosen local directory.
+
+### Archives
+
+`compress` and `extract` work in a private directory on the controller: the files are
+transferred there, packed or unpacked with the controller's own tools, and
+transferred back with the same checksummed file calls as every other transfer. The
+server needs no `tar` or `zip`, but the controller needs room for the files.
+
+- **Compress** takes items from the archive's own directory. It refuses an archive
+  name that already exists or that is one of the items; the terminal and web file
+  managers ask before they replace an archive. Symlinks and special files on a server
+  are refused.
+- **Extract** refuses an archive with absolute or `..` paths, links or special files.
+  Existing files with the same names are overwritten; the terminal file manager asks
+  first.
+- An archive may unpack to at most 64 GiB, 16 GiB per file and 100,000 files.
 
 ### Confining the agent (sandbox)
 
@@ -101,15 +133,23 @@ with one or more allowed roots — every file operation must then stay inside th
 fleet-agent serve --file-root /srv/incoming --file-root /var/www
 ```
 
-> `--file-root` bounds the file **transfer/manage** operations (list, read, write,
-> mkdir, delete, rename). The archive (`compress`/`extract`), permission (`chmod`),
-> and `checksum` features run via the agent's shell exec and are **not** confined by
-> `--file-root` — they inherit the agent user's normal permissions. Restrict the
-> agent user (or its shell-exec capability) if you need a hard boundary there.
+The roots bound every file operation: list, read, write, edit, mkdir, delete, rename,
+permissions, checksums and archives. An empty `--file-root` value is an error, so a
+missing variable in a unit file can't turn the limit off.
+
+> `--file-root` does **not** bound commands: `fleet exec`, `fleet ssh`, jobs and
+> playbooks run with the agent user's normal permissions. Restrict that user if you
+> need a hard boundary there. An agent too old for the permissions call changes them
+> with `chmod` through its shell; update it with `fleet agent update <server>`.
+
+Without `--file-root`, the agent still refuses to create, replace, edit, rename or
+delete something through a symlink that belongs to another, non-root user. Such a link
+could lead a root agent anywhere. Use the real path instead.
 
 Abandoned upload temp files (`<name>.fleet-<id>.part`) left by interrupted
 transfers are reaped automatically (after 24h) when a new upload to the same
-directory begins.
+directory begins. The partial file of an interrupted download is kept for 7 days, so
+you can resume it.
 
 If `[remote]` is omitted (or ends in `/`), the file lands in the server's default
 remote directory under its local base name. Re-running an interrupted `upload`
@@ -132,7 +172,7 @@ editor does. It is built to be safe to hand to an AI agent:
   or `--create` for a new file).
 - **Only the version you looked at.** `fleet file view` prints the file's sha256;
   pass it as `--expect-sha256` and the edit is refused with `edit_conflict` if the
-  file changed in between. A write by another program while the edit is being
+  file changed in between. The same goes for a changed owner or mode. A write by another program while the edit is being
   applied is caught the same way. `fleet config set edit-require-hash on` makes the
   hash mandatory for every non-interactive edit.
 - **Permissions kept.** The new content goes to a private temp file beside the
@@ -159,7 +199,8 @@ editor does. It is built to be safe to hand to an AI agent:
     (even with `edit-backups 0`, until the write succeeds).
   - It then sends the write, pinned to exactly the content it saved.
   - The agent reserves the disk space it needs (on Linux), writes, fsyncs and
-    reads the result back.
+    reads the result back. On btrfs, ZFS and bcachefs it checks for free space
+    instead, because space can't be reserved there.
   - If any step fails, the agent writes the original back and nothing has changed.
   - If even that fails (`write_incomplete`), or the connection drops mid-write and
     the file can't be read back, the error says so. `fleet file edit <server> <path>
@@ -233,7 +274,7 @@ fleet file defaults set <server> --parallel 2 --remote-dir /data
 ## Live directory sync
 
 ```bash
-fleet sync <server> <local-dir> <remote-dir> [--from local|remote] [--no-delete] [--interval 1s] [--parallel N]
+fleet sync <server> <local-dir> <remote-dir> [--from local|remote] [--no-delete] [--dry-run] [--allow-mass-delete] [--interval 1s] [--parallel N]
 ```
 
 `fleet sync` keeps a local directory and a server directory mirrored, live, until
@@ -253,16 +294,29 @@ an interval:
 - files that are **new or differ** overwrite the replica;
 - by **default**, replica files that **don't exist on the writer are deleted**, so
   the replica becomes an exact copy;
-- `--no-delete` keeps the replica's extra files (it still overwrites the ones that
-  differ).
+- `--no-delete` never deletes anything on the replica: extra files stay (the ones that
+  differ are still overwritten), and a path that is a file on one side and a directory
+  on the other is reported and skipped.
+
+**Safety rails.** Start with `--dry-run`: it makes one pass that lists what would be
+copied and deleted, changes nothing, and exits. A pass also holds its deletions back and
+reports them when
+
+- the writer is empty (a mistyped or unmounted directory, for example),
+- it would delete more than 100 entries, or
+- it would delete more than half of the replica (from 10 entries up).
+
+`--allow-mass-delete` lets such deletions through.
 
 Other flags: `--interval` (base re-scan rate, default `1s`) and `--parallel`
 (streams per file). Changed files are copied several at a time. While nothing
 changes, the re-scan interval backs off (doubling, up to 8× the base interval
 and at most 5 s) and snaps back on the next change. A pull scans the whole
-remote tree in one request on current agents. It skips `.git` metadata, does
-not follow symlinks, and copies each file through the same chunked, checksummed
-transfer engine as `fleet file`.
+remote tree in one request on current agents. The first pass compares files of the same
+size by content. Sync skips `.git` metadata on both sides, reports symlinks and names
+that are not valid UTF-8 and leaves them alone, and copies each file through the same chunked, checksummed
+transfer engine as `fleet file`. **Ctrl-C** also stops a copy in progress; a second one
+quits at once.
 
 ```text
 $ fleet sync web-01 ./site /var/www/site
@@ -407,6 +461,8 @@ the transfers dock. The same secure transfer engine runs underneath.
   header.
 - **Previews** of text (up to 256 KiB, shown as text, never rendered as HTML) and
   common raster images; SVG and HTML files are never rendered inline.
+- **Links** for downloads, previews and streams carry a ticket that works once, within a
+  minute, and never the session token.
 - **Streaming downloads** start sending bytes to the browser immediately and are
   verified as they go; if verification fails the download is aborted, so the browser
   shows a failed download rather than a corrupt file.
@@ -417,7 +473,7 @@ the transfers dock. The same secure transfer engine runs underneath.
 - **Fleet overview** (the *Fleet* tab): every server as a card (status, OS, ring gauges for
   CPU, memory and disk, tags, alerts) or, with the layout switch, as a table with
   last seen and sortable columns; filters and auto-refresh apply to both.
-  *Browse* opens that server in a file pane; *Manage* opens a menu of per-server actions
+  A reading the agent could not take shows as a dash. *Browse* opens that server in a file pane; *Manage* opens a menu of per-server actions
   (services, unit status, journal, run a command, live metrics, health checklist,
   firewall, open ports, definition, tags, reconnect, remove). *Add server* opens the
   *Add server* wizard, and each open alert has *Ack* and *Snooze 1h*. When the UI is
@@ -460,8 +516,8 @@ the transfers dock. The same secure transfer engine runs underneath.
   run by the controller under a pseudo-terminal, with the same token, so RBAC, the rule
   that refuses `ssh` while a command policy is configured, host-key pinning and the audit
   log (`webui.terminal`) all apply. Up to 8 at once, each watched by up to 4 browser
-  tabs; a shell no tab has watched for 15 minutes (a closed tab) is ended. Needs a Linux
-  or macOS controller.
+  tabs. *Close* ends the shell; one that no browser tab has watched for 15 minutes is
+  ended as well. Needs a Linux or macOS controller.
 
 ### How Control runs commands
 
@@ -477,27 +533,39 @@ and the child audits its own action).
   `--config-dir` or environment variables (the config dir is pinned ahead of the
   command, so no argument can override it), and the arguments must resolve to exactly
   the command that was picked: a subcommand named in the arguments is refused.
-- Commands that need a terminal are listed but refused, with the reason: `dashboard`,
-  `files` / `filemanager`, `file ui`, `config edit`, `daemon` (use `start` /
-  `stop`), `init`, `recover`, `adjust-init` and `self-uninstall`.
-- Commands that read or write the controller's keys, tokens or secrets, or loosen its
-  guardrails, are listed as *Terminal only* and refused: `backup`,
-  `config backup|restore|import|export|show`, `database show|shift`,
-  `token create|revoke`, `secret set|rotate|rm`, `key rotate`, `server enroll-token`,
-  `automation set|rm`, `cmd-policy set`, `policy set` and `approve`. Reading names and
-  fingerprints (`token list`, `secret list`, `key fingerprint`) still works.
+- Control runs an **allow list** of commands. Any other command is listed as *Terminal
+  only* and refused, with the reason: the ones that need a terminal (`dashboard`,
+  `files`, `config edit`, `init`, …), and the ones that read or write the controller's
+  keys, tokens or secrets or loosen its guardrails (`backup`, `config show`,
+  `database shift`, `token create`, `secret set`, `key rotate`, `cmd-policy set`,
+  `approve`, …). Reading names and fingerprints (`token list`, `secret list`,
+  `key fingerprint`) works.
+- A few flags of allowed commands stay in the terminal too: `exec --secret`,
+  `server show` and `server list --show-secret`, `server bootstrap --print-script`,
+  `update apply --allow-unsigned` and `--force-i-have-console`.
+- Commands start in your home folder, so give local files with their full path.
 - There is no terminal, so prompts fail closed: only commands that read their input from
   stdin are given any. Tick `--yes` (or `--confirm` for command-policy confirm patterns)
   to approve on purpose. Commands that change things (remove, stop, restart, update
-  apply, …) also ask in the browser first. Values of password and secret flags are masked
+  apply, …) also ask in the browser first; `update apply` then gets `--yes` by itself. Values of password and secret flags are masked
   in the run history.
-- Closing the UI (`Ctrl-C`) interrupts any commands still running.
+- Closing the UI (`Ctrl-C`), or moving it to the background, interrupts commands and
+  shells that are still running.
+
+### Calling the web console's API from a script
+
+Send the session token in the `X-Fleet-Token` header. An API address with the token in it
+(`?t=…`) is refused, because addresses end up in logs and in the browser's history. For a
+download, preview or event stream that can't send a header, `POST
+/api/ticket?path=<endpoint>` returns a ticket; adding `ticket=<ticket>` to that
+endpoint's address then works once, within a minute.
 
 Security: in addition to the loopback bind, per-process token and strict CSP, every
 mutating request (including starting or cancelling a command) must be a same-origin
 `POST` (another localhost port is refused),
 extra isolation headers are sent, and the *Local* source refuses paths inside the
-controller's config directory (keys, tokens, databases), including through symlinks.
+controller's config directory (keys, tokens, databases), including through symlinks. It
+reads regular files only.
 With `--control` or `--terminal` on, the session token is the boundary: it can run
 fleet commands and open shells with the authority of the `fleet file ui` invocation, so
 start the UI with a scoped `--token` to bound it, and keep the printed URL private.
