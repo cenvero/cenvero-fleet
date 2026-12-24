@@ -41,18 +41,18 @@ func NewBufferedConnPair(localA, localB string) (net.Conn, net.Conn) {
 	}
 
 	return &memConn{
-			pipe:   pipe,
-			in:     pipe.b2a,
-			out:    pipe.a2b,
-			local:  addr(localA),
-			remote: addr(localB),
-		}, &memConn{
-			pipe:   pipe,
-			in:     pipe.a2b,
-			out:    pipe.b2a,
-			local:  addr(localB),
-			remote: addr(localA),
-		}
+		pipe:   pipe,
+		in:     pipe.b2a,
+		out:    pipe.a2b,
+		local:  addr(localA),
+		remote: addr(localB),
+	}, &memConn{
+		pipe:   pipe,
+		in:     pipe.a2b,
+		out:    pipe.b2a,
+		local:  addr(localB),
+		remote: addr(localA),
+	}
 }
 
 func (c *memConn) Read(p []byte) (int, error) {
