@@ -96,6 +96,11 @@ func newRunCommand(configDir *string) *cobra.Command {
 				return nil
 			}
 
+			// As for `fleet exec`: no run whose output cannot be redacted.
+			if _, err := core.NewRedactStore(*configDir); err != nil {
+				return fmt.Errorf("refusing to run: the output-redaction policy could not be loaded (fix or remove %s): %w", core.PolicyPath(*configDir), err)
+			}
+
 			// Record the run before any command executes: a playbook may change
 			// many servers as root, so one that cannot be audited does not run.
 			if err := app.Audit("playbook.run", strings.Join(targets, ","), playbookRunAuditDetails(args[0], pb, onFailRollback)); err != nil {
@@ -161,8 +166,8 @@ func parseOnFail(value string) (bool, error) {
 // playbookExec adapts app.ExecCommand to core.ExecFn. A transport error is
 // returned as the error; a command that ran but exited non-zero is reported via
 // the exit code (err == nil). Every command (check, apply or rollback) is
-// audited with its outcome, like `fleet exec`'s exec.run, its text passed
-// through the redaction policy.
+// audited with its outcome, like `fleet exec`'s exec.run. Its text there and
+// the output returned here are passed through the redaction policy.
 func playbookExec(app *core.App, configDir, playbook string) core.ExecFn {
 	return func(server, command string) (int, string, string, error) {
 		res, err := app.ExecCommand(server, command)
@@ -171,6 +176,7 @@ func playbookExec(app *core.App, configDir, playbook string) core.ExecFn {
 			_ = app.Audit("playbook.exec", server, fmt.Sprintf("playbook=%q command=%q error=%q", playbook, shown, err.Error()))
 			return 0, "", "", err
 		}
+		stdout, stderr := redactOutput(configDir, res.Stdout), redactOutput(configDir, res.Stderr)
 		details := fmt.Sprintf("playbook=%q command=%q exit_code=%d", playbook, shown, res.ExitCode)
 		if res.TimedOut {
 			details += " timed_out=true"
@@ -178,9 +184,9 @@ func playbookExec(app *core.App, configDir, playbook string) core.ExecFn {
 		_ = app.Audit("playbook.exec", server, details)
 		if res.TimedOut {
 			// The agent killed it: its exit code says nothing about the command.
-			return res.ExitCode, res.Stdout, res.Stderr, errors.New("the command timed out and was stopped")
+			return res.ExitCode, stdout, stderr, errors.New("the command timed out and was stopped")
 		}
-		return res.ExitCode, res.Stdout, res.Stderr, nil
+		return res.ExitCode, stdout, stderr, nil
 	}
 }
 

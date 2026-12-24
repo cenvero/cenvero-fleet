@@ -28,6 +28,16 @@ func redactForAudit(configDir, text string) string {
 	return store.Redact(text)
 }
 
+// redactOutput is redactForAudit for output about to be printed, for the
+// commands that have to finish whatever the state of the policy. Empty output
+// stays empty.
+func redactOutput(configDir, text string) string {
+	if text == "" {
+		return ""
+	}
+	return redactForAudit(configDir, text)
+}
+
 // execAuditDetails renders an exec outcome for the audit log: the command as
 // displayed (secret references, never values; already redacted by the caller)
 // and the exit code, timeout or transport error.

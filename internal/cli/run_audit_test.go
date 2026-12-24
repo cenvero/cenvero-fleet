@@ -15,6 +15,7 @@ import (
 	"github.com/cenvero/fleet/internal/core"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/pkg/proto"
+	"github.com/spf13/cobra"
 )
 
 func auditActions(t *testing.T, configDir string) []string {
@@ -96,5 +97,52 @@ func TestPlaybookExecAuditsEachCommand(t *testing.T) {
 	got := auditActions(t, configDir)
 	if len(got) != 1 || got[0] != `playbook.exec web-01 playbook="deploy" command="systemctl restart app" exit_code=3` {
 		t.Fatalf("audit entries:\n%s", strings.Join(got, "\n"))
+	}
+}
+
+// The output of playbook and guard commands goes through the redaction
+// patterns, as that of `fleet exec` does.
+func TestPlaybookAndGuardOutputIsRedacted(t *testing.T) {
+	configDir := newServerCommandTestConfig(t)
+	store, err := core.NewRedactStore(configDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetPatterns([]string{"hunter[0-9]"}); err != nil {
+		t.Fatal(err)
+	}
+	app, err := core.Open(configDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	if err := app.AddServer(core.ServerRecord{Name: "web-01", Address: "127.0.0.1", Port: 2222, Mode: transport.ModeReverse}); err != nil {
+		t.Fatal(err)
+	}
+	remote := proto.ExecResult{ExitCode: 1, Stdout: "out hunter2\n", Stderr: "err hunter2\n"}
+	app.ReverseRPCContext = func(context.Context, string, proto.Envelope) (proto.Envelope, error) {
+		return proto.Envelope{Payload: remote}, nil
+	}
+	_, stdout, stderr, err := playbookExec(app, configDir, "deploy")("web-01", "deploy")
+	if err != nil || !strings.HasPrefix(stdout, "out ") || !strings.HasPrefix(stderr, "err ") || strings.Contains(stdout+stderr, "hunter2") {
+		t.Fatalf("playbook output = %q, %q, %v", stdout, stderr, err)
+	}
+
+	cmd := &cobra.Command{}
+	var shown bytes.Buffer
+	cmd.SetOut(&shown)
+	cmd.SetErr(&shown)
+	err = reportGuardRevert(cmd, configDir, core.NewGuardStore(configDir), "g1", "web-01", remote, nil)
+	if err == nil || !strings.Contains(shown.String(), "out ") || strings.Contains(shown.String()+err.Error(), "hunter2") {
+		t.Fatalf("guard output = %q, %v", shown.String(), err)
+	}
+
+	// A guard is confirmed or reverted also when the policy cannot be read:
+	// its output is withheld, not shown.
+	if err := os.WriteFile(core.PolicyPath(configDir), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := shownGuardResult(configDir, remote); strings.Contains(got.Stdout+got.Stderr, "hunter2") || got.Stdout == "" {
+		t.Fatalf("output with an unreadable policy = %+v", got)
 	}
 }

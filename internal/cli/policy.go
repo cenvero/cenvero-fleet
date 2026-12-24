@@ -19,14 +19,16 @@ import (
 //	fleet policy show
 //
 // Redaction patterns are stored locally in the controller config dir
-// (policy.json). Wiring Redact() into exec output is the main loop's job; this
-// command only manages the stored policy.
+// (policy.json). They apply to the output of commands the operator runs (exec,
+// job logs, run, guard), not to logs or files read from a server.
 func newPolicyCommand(configDir *string) *cobra.Command {
 	policyCmd := &cobra.Command{
 		Use:   "policy",
 		Short: "Manage controller output policy (e.g. redaction patterns)",
 		Long: "Manage local controller output policy. Redaction patterns are regexes; every\n" +
-			"match in command output is replaced with " + core.RedactPlaceholder + ".\n\n" +
+			"match in the output of `fleet exec`, `job logs`, `run` and `guard` is replaced\n" +
+			"with " + core.RedactPlaceholder + ". Output of `fleet logs`, `journal`, `ssh` and file commands is\n" +
+			"shown as it is.\n\n" +
 			"Each argument after redact-pattern is one pattern, taken whole: commas are\n" +
 			"never split off, so a quantifier such as {20,40} stays part of its pattern.\n" +
 			"Setting patterns replaces the stored list. Redaction is a best-effort guard\n" +

@@ -19,6 +19,7 @@ import (
 	"github.com/cenvero/fleet/internal/agent"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/internal/update"
+	"github.com/cenvero/fleet/pkg/proto"
 )
 
 // newArchiveTestApp opens a real controller in a temp config dir, so calls

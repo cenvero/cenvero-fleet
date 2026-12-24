@@ -114,7 +114,7 @@ func newGuardCommand(configDir *string) *cobra.Command {
 				id, revertAfter, redactForAudit(app.ConfigDir, risky), redactForAudit(app.ConfigDir, storedRevert)))
 			result, runErr := armGuard(app, record.Name, id, risky, revert, secs)
 			_ = app.Audit("guard.arm", record.Name, guardArmAuditDetails(id, result, runErr))
-			return reportGuardArm(cmd, store, id, record.Name, revertAfter, result, runErr)
+			return reportGuardArm(cmd, *configDir, store, id, record.Name, revertAfter, result, runErr)
 		},
 	}
 	cmd.Flags().DurationVar(&revertAfter, "revert-after", 0, "auto-revert after this duration unless confirmed (e.g. 2m, 90s)")
@@ -155,7 +155,7 @@ func newConfirmCommand(configDir *string) *cobra.Command {
 			_ = app.Audit("guard.confirm.start", rec.Server, "id="+id)
 			result, runErr := confirmGuard(app, rec.Server, id)
 			_ = app.Audit("guard.confirm", rec.Server, guardStateAuditDetails(id, result, runErr))
-			return reportGuardConfirm(cmd, store, id, rec.Server, result, runErr)
+			return reportGuardConfirm(cmd, *configDir, store, id, rec.Server, result, runErr)
 		},
 	}
 }
@@ -192,7 +192,7 @@ func newRevertCommand(configDir *string) *cobra.Command {
 			_ = app.Audit("guard.revert.start", rec.Server, fmt.Sprintf("id=%s revert_cmd=%q", id, redactForAudit(app.ConfigDir, rec.RevertCmd)))
 			result, runErr := revertGuard(app, rec.Server, id, rec.RevertCmd)
 			_ = app.Audit("guard.revert", rec.Server, guardStateAuditDetails(id, result, runErr))
-			return reportGuardRevert(cmd, store, id, rec.Server, result, runErr)
+			return reportGuardRevert(cmd, *configDir, store, id, rec.Server, result, runErr)
 		},
 	}
 }
@@ -276,7 +276,7 @@ func setGuardStatus(cmd *cobra.Command, store *core.GuardStore, id string, statu
 // reportGuardArm prints the arm's outcome and returns the command's error. The
 // guard id and the confirm/revert hints are printed whenever a revert is, or
 // may be, armed, including when the risky command failed.
-func reportGuardArm(cmd *cobra.Command, store *core.GuardStore, id, server string, revertAfter time.Duration, result proto.ExecResult, runErr error) error {
+func reportGuardArm(cmd *cobra.Command, configDir string, store *core.GuardStore, id, server string, revertAfter time.Duration, result proto.ExecResult, runErr error) error {
 	if runErr != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(),
 			"guard %s: lost contact with %s while arming; the automatic revert may be armed and the risky command may have run\n", id, server)
@@ -284,38 +284,36 @@ func reportGuardArm(cmd *cobra.Command, store *core.GuardStore, id, server strin
 		return fmt.Errorf("arm guard %s on %s: %w", id, server, runErr)
 	}
 	method, reported := core.ParseGuardArm(result.Stdout)
-	shown := result
-	shown.Stdout = core.StripGuardMarker(result.Stdout)
+	shown := shownGuardResult(configDir, result)
 	printExec(cmd, shown)
 	switch {
 	case reported && method == "":
 		setGuardStatus(cmd, store, id, core.GuardFailed)
-		return fmt.Errorf("guard %s was not armed on %s, so the risky command was NOT run: %s", id, server, guardExecMessage(result))
+		return fmt.Errorf("guard %s was not armed on %s, so the risky command was NOT run: %s", id, server, guardExecMessage(shown))
 	case !reported:
 		fmt.Fprintf(cmd.ErrOrStderr(),
 			"guard %s: %s did not report whether the automatic revert is armed; it may be armed and the risky command may have run\n", id, server)
 		printGuardHints(cmd, id)
-		return fmt.Errorf("arm guard %s on %s: no report from the host (%s)", id, server, guardExecMessage(result))
+		return fmt.Errorf("arm guard %s on %s: no report from the host (%s)", id, server, guardExecMessage(shown))
 	}
 	fmt.Fprintf(cmd.OutOrStdout(),
 		"\nguard armed: id=%s server=%s revert-after=%s method=%s\n", id, server, revertAfter, method)
 	printGuardHints(cmd, id)
 	if result.ExitCode != 0 || result.TimedOut {
 		return fmt.Errorf("risky command of guard %s failed on %s (%s); the automatic revert IS armed and runs %s after arming unless you run 'fleet confirm %s'",
-			id, server, guardExecMessage(result), revertAfter, id)
+			id, server, guardExecMessage(shown), revertAfter, id)
 	}
 	return nil
 }
 
 // reportGuardConfirm prints the confirm's outcome, records it, and returns the
 // command's error. A confirm that comes after the revert fired is an error.
-func reportGuardConfirm(cmd *cobra.Command, store *core.GuardStore, id, server string, result proto.ExecResult, runErr error) error {
+func reportGuardConfirm(cmd *cobra.Command, configDir string, store *core.GuardStore, id, server string, result proto.ExecResult, runErr error) error {
 	if runErr != nil {
 		return fmt.Errorf("confirm guard %s on %s: %w; the automatic revert may still run", id, server, runErr)
 	}
 	state := core.ParseGuardHostState(result.Stdout)
-	shown := result
-	shown.Stdout = core.StripGuardMarker(result.Stdout)
+	shown := shownGuardResult(configDir, result)
 	printExec(cmd, shown)
 	ok := result.ExitCode == 0 && !result.TimedOut
 	switch {
@@ -339,18 +337,17 @@ func reportGuardConfirm(cmd *cobra.Command, store *core.GuardStore, id, server s
 		setGuardStatus(cmd, store, id, core.GuardFailed)
 		return fmt.Errorf("guard %s never armed on %s (its risky command never ran); nothing to confirm", id, server)
 	}
-	return fmt.Errorf("confirm guard %s on %s failed (%s); the automatic revert may still run", id, server, guardExecMessage(result))
+	return fmt.Errorf("confirm guard %s on %s failed (%s); the automatic revert may still run", id, server, guardExecMessage(shown))
 }
 
 // reportGuardRevert prints the revert's outcome, records it, and returns the
 // command's error. A revert after the timer fired runs nothing and succeeds.
-func reportGuardRevert(cmd *cobra.Command, store *core.GuardStore, id, server string, result proto.ExecResult, runErr error) error {
+func reportGuardRevert(cmd *cobra.Command, configDir string, store *core.GuardStore, id, server string, result proto.ExecResult, runErr error) error {
 	if runErr != nil {
 		return fmt.Errorf("revert guard %s on %s: %w", id, server, runErr)
 	}
 	state := core.ParseGuardHostState(result.Stdout)
-	shown := result
-	shown.Stdout = core.StripGuardMarker(result.Stdout)
+	shown := shownGuardResult(configDir, result)
 	printExec(cmd, shown)
 	ok := result.ExitCode == 0 && !result.TimedOut
 	switch state {
@@ -365,7 +362,7 @@ func reportGuardRevert(cmd *cobra.Command, store *core.GuardStore, id, server st
 			// revert will run the undo again.
 			setGuardStatus(cmd, store, id, core.GuardReverted)
 			return fmt.Errorf("the undo of guard %s failed on %s (%s); it will not be run again automatically, so check the server by hand",
-				id, server, guardExecMessage(result))
+				id, server, guardExecMessage(shown))
 		}
 	case core.GuardHostFired:
 		setGuardStatus(cmd, store, id, core.GuardReverted)
@@ -382,7 +379,15 @@ func reportGuardRevert(cmd *cobra.Command, store *core.GuardStore, id, server st
 		setGuardStatus(cmd, store, id, core.GuardFailed)
 		return fmt.Errorf("guard %s never armed on %s (its risky command never ran); nothing to revert", id, server)
 	}
-	return fmt.Errorf("revert guard %s on %s failed (%s)", id, server, guardExecMessage(result))
+	return fmt.Errorf("revert guard %s on %s failed (%s)", id, server, guardExecMessage(shown))
+}
+
+// shownGuardResult is result as printed: without the marker line the host
+// reports its state with, and passed through the redaction policy.
+func shownGuardResult(configDir string, result proto.ExecResult) proto.ExecResult {
+	result.Stdout = redactOutput(configDir, core.StripGuardMarker(result.Stdout))
+	result.Stderr = redactOutput(configDir, result.Stderr)
+	return result
 }
 
 // guardExecMessage summarizes a remote result for an error: the exit code, a
@@ -390,7 +395,7 @@ func reportGuardRevert(cmd *cobra.Command, store *core.GuardStore, id, server st
 func guardExecMessage(result proto.ExecResult) string {
 	msg := strings.TrimSpace(result.Stderr)
 	if msg == "" {
-		msg = strings.TrimSpace(core.StripGuardMarker(result.Stdout))
+		msg = strings.TrimSpace(result.Stdout)
 	}
 	status := fmt.Sprintf("exit %d", result.ExitCode)
 	if result.TimedOut {
