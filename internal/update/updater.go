@@ -37,6 +37,9 @@ type ApplyOptions struct {
 	CurrentVersion   string
 	AgentBinary      bool
 	SigningPublicKey string
+	// SigningMLDSA87Keys replaces the built-in ML-DSA-87 keys, as
+	// SigningPublicKey does for minisign; empty uses the built-in ones.
+	SigningMLDSA87Keys []TrustedKey
 	// AllowUnsigned is an explicit insecure-development opt-in that permits an
 	// update with incomplete release verification metadata (signature, SHA-256,
 	// or size). It defaults to false so production verification is FAIL-CLOSED.
@@ -65,13 +68,17 @@ type ApplyOptions struct {
 	manifestBody func(context.Context, string) ([]byte, error)
 }
 
-// trustSet returns the keys this apply verifies against: the built-in list,
-// or SigningPublicKey alone when it is set.
+// trustSet returns the keys this apply verifies against: the built-in lists,
+// or SigningPublicKey and SigningMLDSA87Keys alone when they are set.
 func (opts ApplyOptions) trustSet() trustSet {
 	if opts.trust != nil {
 		return *opts.trust
 	}
-	return defaultTrustSet().withMinisignOverride(opts.SigningPublicKey)
+	trust := defaultTrustSet().withMinisignOverride(opts.SigningPublicKey)
+	if len(opts.SigningMLDSA87Keys) > 0 {
+		trust.mldsa87 = opts.SigningMLDSA87Keys
+	}
+	return trust
 }
 
 type ApplyResult struct {

@@ -8,13 +8,16 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"aead.dev/minisign"
@@ -51,6 +54,19 @@ func newTestManagedUpdater(t *testing.T, runner commandRunner) (managedUpdater, 
 		t.Fatalf("MarshalText error = %v", err)
 	}
 	const sigURL = "https://example.invalid/fleet-agent.tar.gz.minisig"
+	pqKey, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pqPublic := pqKey.PublicKey().Bytes()
+	ext := ".tar.gz"
+	if runtime.GOOS == "windows" {
+		ext = ".zip"
+	}
+	pqSignature, err := update.SignPQ(pqKey, update.PurposeReleaseArchive, "fleet-agent_1.2.3_"+runtime.GOOS+"_"+targetArch+ext, archive)
+	if err != nil {
+		t.Fatal(err)
+	}
 	manifest := update.Manifest{
 		Channels: map[string]update.ChannelInfo{
 			"dev": {Version: "v1.2.3"},
@@ -72,12 +88,19 @@ func newTestManagedUpdater(t *testing.T, runner commandRunner) (managedUpdater, 
 		ExecutablePath:   executablePath,
 		ConfigDir:        configDir,
 		SigningPublicKey: string(pubText),
+		SigningMLDSA87Keys: []update.TrustedKey{{
+			ID: update.MLDSA87KeyID(pqPublic), Algorithm: update.AlgorithmMLDSA87,
+			Status: update.KeyStatusCurrent, PublicKey: base64.StdEncoding.EncodeToString(pqPublic),
+		}},
 		FetchManifest: func(context.Context, string) (update.Manifest, error) {
 			return manifest, nil
 		},
 		DownloadURL: func(_ context.Context, url string) ([]byte, error) {
-			if url == sigURL {
+			switch url {
+			case sigURL:
 				return signature, nil
+			case "https://example.invalid/fleet-agent.tar.gz" + update.PQSignatureSuffix:
+				return pqSignature, nil
 			}
 			return archive, nil
 		},
@@ -200,6 +223,16 @@ func TestManagedUpdaterRefusals(t *testing.T) {
 				t.Fatal(err)
 			}
 			u.SigningPublicKey = string(text)
+		},
+		"signed with another ML-DSA-87 key": func(_ *testing.T, u *managedUpdater) { u.SigningMLDSA87Keys = nil },
+		"no ML-DSA-87 signature": func(_ *testing.T, u *managedUpdater) {
+			download := u.DownloadURL
+			u.DownloadURL = func(ctx context.Context, url string) ([]byte, error) {
+				if strings.HasSuffix(url, update.PQSignatureSuffix) {
+					return nil, errors.New("not found")
+				}
+				return download(ctx, url)
+			}
 		},
 		"no signature in the manifest": func(_ *testing.T, u *managedUpdater) {
 			fetch := u.FetchManifest

@@ -511,8 +511,8 @@ func TestReleaseScriptsRequireMLDSA87(t *testing.T) {
 		}
 	}
 	releaseEnv["FLEET_RELEASESIGN"] = releaseTools.plain
-	if out, err := f.run(t, "validate-release-env.sh", releaseEnv); err == nil || !strings.Contains(out, "no ML-DSA-87 public key is built in") {
-		t.Fatalf("validate-release-env.sh passed with no built-in ML-DSA-87 key: %v\n%s", err, out)
+	if out, err := f.run(t, "validate-release-env.sh", releaseEnv); err == nil || !strings.Contains(out, "is not in the built-in trusted list") {
+		t.Fatalf("validate-release-env.sh passed with an ML-DSA-87 key that is not built in: %v\n%s", err, out)
 	}
 	delete(releaseEnv, "FLEET_RELEASESIGN")
 	delete(releaseEnv, "RELEASE_MLDSA87_SECRET_KEY")

@@ -278,7 +278,7 @@ func TestArchiveFormatComesFromTheBytes(t *testing.T) {
 	entry.URL += "#x"
 	release.manifest.Binaries["v1.2.3"][runtimeUpdateTarget()] = entry
 	executablePath := writeTestExecutable(t, []byte("old"), 0o755)
-	result, err := Apply(context.Background(), ApplyOptions{
+	result, err := Apply(context.Background(), withArchivePQ(t, ApplyOptions{
 		Channel: "stable", ConfigDir: trustedTestConfigDir(t), ExecutablePath: executablePath, CurrentVersion: "v1.0.0",
 		SigningPublicKey: key.public,
 		FetchManifest:    func(context.Context, string) (Manifest, error) { return release.manifest, nil },
@@ -288,7 +288,7 @@ func TestArchiveFormatComesFromTheBytes(t *testing.T) {
 			}
 			return archiveBytes, nil
 		},
-	})
+	}, "v1.2.3", archiveBytes))
 	if err != nil || !result.Applied {
 		t.Fatalf("apply with a fragment URL: %+v %v", result, err)
 	}

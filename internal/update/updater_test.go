@@ -61,7 +61,7 @@ func TestApplyAndRollback(t *testing.T) {
 	}
 
 	now := time.Date(2026, 4, 13, 12, 0, 0, 0, time.UTC)
-	result, err := Apply(context.Background(), ApplyOptions{
+	result, err := Apply(context.Background(), withArchivePQ(t, ApplyOptions{
 		Channel:        "stable",
 		ConfigDir:      configDir,
 		ExecutablePath: executablePath,
@@ -77,7 +77,7 @@ func TestApplyAndRollback(t *testing.T) {
 		},
 		SigningPublicKey: string(pubText),
 		Now:              func() time.Time { return now },
-	})
+	}, "v1.2.3", archive))
 	if err != nil {
 		t.Fatalf("Apply() error = %v", err)
 	}
@@ -193,7 +193,7 @@ func TestApplyVerifiesMinisignSignature(t *testing.T) {
 		},
 	}
 
-	result, err := Apply(context.Background(), ApplyOptions{
+	result, err := Apply(context.Background(), withArchivePQ(t, ApplyOptions{
 		Channel:          "stable",
 		ConfigDir:        configDir,
 		ExecutablePath:   executablePath,
@@ -213,7 +213,7 @@ func TestApplyVerifiesMinisignSignature(t *testing.T) {
 				return nil, nil
 			}
 		},
-	})
+	}, "v1.2.4", archive))
 	if err != nil {
 		t.Fatalf("Apply() error = %v", err)
 	}
@@ -573,12 +573,12 @@ func TestApplyRefusesDowngrade(t *testing.T) {
 		}
 		return archive, nil
 	}
-	base := ApplyOptions{
+	base := withArchivePQ(t, ApplyOptions{
 		Channel: "stable", ConfigDir: configDir, ExecutablePath: executablePath,
 		CurrentVersion: "2.0.0", SigningPublicKey: pubText,
 		FetchManifest: func(context.Context, string) (Manifest, error) { return manifest, nil },
 		DownloadURL:   dl,
-	}
+	}, "1.0.0", archive)
 	// Downgrade (2.0.0 -> 1.0.0) refused by default.
 	if _, err := Apply(context.Background(), base); err == nil || !strings.Contains(err.Error(), "downgrade") {
 		t.Fatalf("expected anti-rollback refusal, got %v", err)
@@ -782,7 +782,7 @@ func TestApplyRejectsReciprocalArchiveRoleConfusion(t *testing.T) {
 			if err := os.WriteFile(executablePath, []byte("original"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			_, err = Apply(context.Background(), ApplyOptions{
+			_, err = Apply(context.Background(), withArchivePQ(t, ApplyOptions{
 				Channel: "stable", ConfigDir: t.TempDir(), ExecutablePath: executablePath,
 				CurrentVersion: "v1.0.0", AgentBinary: tc.agentCaller, SigningPublicKey: string(pubText),
 				FetchManifest: func(context.Context, string) (Manifest, error) { return manifest, nil },
@@ -792,7 +792,7 @@ func TestApplyRejectsReciprocalArchiveRoleConfusion(t *testing.T) {
 					}
 					return archive, nil
 				},
-			})
+			}, "v2.0.0", archive))
 			if err == nil || !strings.Contains(err.Error(), "binary payload not found") {
 				t.Fatalf("expected canonical role extraction rejection, got %v", err)
 			}

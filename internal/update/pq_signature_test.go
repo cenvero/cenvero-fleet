@@ -5,6 +5,7 @@ package update
 
 import (
 	"bytes"
+	"context"
 	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/base64"
@@ -28,6 +29,30 @@ func newTestPQKey(t *testing.T, status KeyStatus) (*mldsa.PrivateKey, TrustedKey
 		Status:    status,
 		PublicKey: base64.StdEncoding.EncodeToString(public),
 	}
+}
+
+// withArchivePQ signs archive, released as version, with a new ML-DSA-87 key
+// that opts trusts, and serves the signature.
+func withArchivePQ(t *testing.T, opts ApplyOptions, version string, archive []byte) ApplyOptions {
+	t.Helper()
+	key, trusted := newTestPQKey(t, KeyStatusCurrent)
+	name, err := releaseArchiveName(artifactRoleFor(opts.AgentBinary), mustCanonicalTestVersion(t, version), runtimeUpdateTarget())
+	if err != nil {
+		t.Fatal(err)
+	}
+	signature, err := SignPQ(key, PurposeReleaseArchive, name, archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	download := opts.DownloadURL
+	opts.SigningMLDSA87Keys = []TrustedKey{trusted}
+	opts.DownloadURL = func(ctx context.Context, rawURL string) ([]byte, error) {
+		if strings.HasSuffix(rawURL, PQSignatureSuffix) {
+			return signature, nil
+		}
+		return download(ctx, rawURL)
+	}
+	return opts
 }
 
 // withPQ adds ML-DSA-87 signatures by key for the release archive and the

@@ -80,7 +80,9 @@ Omit sections that have no entries for that release.
 - **`fleet key migrate`** moves an existing controller to the new key. The new key goes to every
   server that can use it, and the old key is retired by itself once no server needs it.
 - **Release signatures.** Archives and the manifest carry an ML-DSA-87 signature next to the
-  minisign one. A build with an ML-DSA-87 key built in requires both.
+  minisign one, and `fleet` and `fleet-agent` now require both. v2.7.0 and older check minisign
+  only and update as usual. Going back to them with `--allow-downgrade` is refused, because they
+  have no ML-DSA-87 signature: use `fleet update rollback`.
 
 ### Added
 
@@ -222,10 +224,9 @@ Output and files:
 
 ### For maintainers
 
-- **Releases need an ML-DSA-87 key.** Create one with `go run ./tools/releasesign keygen`, add
-  its public part to `internal/update/signing_key.go`, and store the private part as
-  `RELEASE_MLDSA87_SECRET_KEY` in the `release` environment. Until then `make release-ready` and
-  the release workflow refuse.
+- **Releases are signed with an ML-DSA-87 key too.** The first one, `ec33bc98886e5cb1`, is built in;
+  its private part is the secret `RELEASE_MLDSA87_SECRET_KEY` of the `release` environment.
+  `make release-ready` and the release workflow refuse a key that is not built in.
 - **The manifest expires after 30 days.** A weekly job signs it again and needs approval if the
   `release` environment does.
 - **`scripts/sync-signing-key.sh`** replaces the minisign key only with

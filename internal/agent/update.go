@@ -33,8 +33,10 @@ type managedUpdater struct {
 	// SigningPublicKey overrides the embedded minisign key; empty uses the
 	// embedded default. Set only in tests.
 	SigningPublicKey string
-	FetchManifest    func(context.Context, string) (update.Manifest, error)
-	DownloadURL      func(context.Context, string) ([]byte, error)
+	// SigningMLDSA87Keys does the same for the ML-DSA-87 keys.
+	SigningMLDSA87Keys []update.TrustedKey
+	FetchManifest      func(context.Context, string) (update.Manifest, error)
+	DownloadURL        func(context.Context, string) ([]byte, error)
 	// GOOS overrides runtime.GOOS for the restart decision. Set only in tests.
 	GOOS string
 	// CurrentVersion overrides version.Version. Set only in tests.
@@ -84,16 +86,17 @@ func (u managedUpdater) Apply(ctx context.Context, payload proto.UpdateApplyPayl
 		currentVersion = ""
 	}
 	result, err := update.Apply(ctx, update.ApplyOptions{
-		ManifestURL:      payload.ManifestURL,
-		Channel:          payload.Channel,
-		ConfigDir:        configDir,
-		ExecutablePath:   executablePath,
-		CurrentVersion:   currentVersion,
-		AgentBinary:      true,
-		AllowDowngrade:   payload.AllowDowngrade,
-		SigningPublicKey: u.SigningPublicKey,
-		FetchManifest:    u.FetchManifest,
-		DownloadURL:      u.DownloadURL,
+		ManifestURL:        payload.ManifestURL,
+		Channel:            payload.Channel,
+		ConfigDir:          configDir,
+		ExecutablePath:     executablePath,
+		CurrentVersion:     currentVersion,
+		AgentBinary:        true,
+		AllowDowngrade:     payload.AllowDowngrade,
+		SigningPublicKey:   u.SigningPublicKey,
+		SigningMLDSA87Keys: u.SigningMLDSA87Keys,
+		FetchManifest:      u.FetchManifest,
+		DownloadURL:        u.DownloadURL,
 	})
 	if err != nil {
 		return UpdateOperation{}, err
