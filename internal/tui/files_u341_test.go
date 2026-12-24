@@ -20,7 +20,7 @@ import (
 // loadPreviewNow delivers the preview load that is due, without its delay.
 func loadPreviewNow(t *testing.T, m filesModel) filesModel {
 	t.Helper()
-	mm, cmd := m.Update(previewDebounceMsg{seq: m.preview.seq})
+	mm, cmd := m.onPreviewDebounce(previewDebounceMsg{seq: m.preview.seq}) // Update may add a status timer to cmd
 	m = mm.(filesModel)
 	if cmd == nil {
 		t.Fatal("no preview load is due")

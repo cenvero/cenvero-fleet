@@ -254,7 +254,9 @@ func stripANSI(s string) string {
 			continue
 		}
 		if inEsc {
-			if r == 'm' {
+			// 'm' ends a colour, 'z' the marker of a clickable zone, which is there
+			// or not depending on whether another test turned zones on.
+			if r == 'm' || r == 'z' {
 				inEsc = false
 			}
 			continue
