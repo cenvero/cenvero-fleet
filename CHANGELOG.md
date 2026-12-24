@@ -177,6 +177,8 @@ Output and files:
 
 - **`fleet health`** shows a value it could not read as unknown, not as healthy. The web console's
   overview shows a dash, not 0%.
+- **The dashboard** shows `-` for such a value, how old the recorded state of a service is, and how
+  many server records can't be read.
 - **Alert ids** change for servers with capitals, `.` or `_` in the name.
 - **Copied, uploaded and downloaded folders** keep the permissions of their source, without
   write access for group and others, so a private folder stays private. Files lose that write
@@ -212,7 +214,9 @@ Output and files:
 - **Editing files:** an edit is refused when owner or mode changed in the meantime, and edits of
   empty files can be undone.
 - **The file managers** act only on what they show, and moves keep files that changed while they
-  were copied.
+  were copied. The terminal one asks before it quits while transfers run.
+- **Moving a folder onto an existing one** on the same server merges the two instead of failing, as it
+  did between servers. Files of the same name are replaced.
 - **Comments and unknown settings** in `config.toml` survive a change made by fleet.
 - **Removing a server** also removes its alerts, tags, pins, edit history and metrics.
 

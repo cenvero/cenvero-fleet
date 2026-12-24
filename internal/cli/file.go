@@ -771,7 +771,8 @@ func newFileServerMoveCommand(configDir *string) *cobra.Command {
 		Long: "Move a file or, with -r, a whole directory tree between managed servers.\n" +
 			"Within one server it's an efficient rename; across servers it copies (streamed\n" +
 			"through the controller) then deletes the source. ('fleet file mv' renames within\n" +
-			"a single server.) Progress for a single file goes to stderr (a live bar on a\n" +
+			"a single server.) A folder moved onto an existing folder is merged into it: files\n" +
+			"of the same name are replaced, everything else there stays. Progress for a single file goes to stderr (a live bar on a\n" +
 			"terminal, JSON lines otherwise).\n\n" +
 			"Examples:\n" +
 			"  fleet file move web-01:/tmp/a db-01:/tmp/a\n" +

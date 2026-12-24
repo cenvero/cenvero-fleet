@@ -87,6 +87,10 @@ Recursive transfers (`upload`/`download`/`copy`/`move -r`) move **several files 
 parallel** (a bounded worker pool) with aggregated progress, on top of each file's
 own chunk parallelism.
 
+A folder copied or moved onto a folder that exists is **merged into it**: files of the same name are
+replaced without a question, everything else there stays. Within one server, `move -r` checks both
+folders first and moves nothing when a file on one side is a folder on the other, or when names clash.
+
 `fleet file copy` moves bytes **directly between two servers**: within one server
 the agent copies the file itself (temp file, fsync, atomic rename), and across
 servers the chunks stream through the controller without a temporary copy, so it
@@ -239,7 +243,9 @@ update older agents with `fleet agent update <server>` (until then the interacti
 editors fall back to the atomic upload, which does not keep the file's owner).
 
 The terminal file manager's editor never changes bytes you did not edit. Tabs show as
-`⇥` and are saved as tabs, and a file whose line breaks are all CRLF keeps them. A file it
+`⇥` and are saved as tabs, and a file whose line breaks are all CRLF keeps them. Hidden
+formatting characters (zero-width characters and marks that reorder text) show as `�` and are saved
+unchanged. A file it
 cannot hold exactly — control characters, a lone CR, mixed line endings, invalid UTF-8, or
 more than 10,000 lines — opens read-only with the reason; edit those with `fleet file edit`
 or `$EDITOR`. Unsaved edits need a second `Esc` to discard. Local saves (the *Local* pane)
@@ -356,16 +362,23 @@ header) to change a pane's source.
   moving, the target pane glows, and on drop a **Copy here · Move here · Cancel**
   menu appears (a same-pane drag onto a folder is a rename). Directory transfers
   confirm first and copy the whole tree. Live progress shows in the transfers dock.
+- **Delete** asks first and lists every name in full, hidden characters written out; a long list
+  scrolls with `↑`/`↓`.
 - **Copy/move confirmation** (`c`/`m`) shows item counts, total size, source and
   destination, and any name collisions, with a choice to overwrite, skip, or keep
   both.
 - **Transfer queue** — every transfer shows a progress bar, bytes done/total,
   speed and ETA, plus overall progress. `t` focuses the queue: `x`/`X` cancel
   queued transfers, `r`/`R` retry failed ones, `C` clears finished rows. Up to
-  three transfers run at once (one per server).
+  three transfers run at once (one per server). An item whose name can't be used at the destination
+  is listed as failed and stays selected.
+- **Quitting** (`q`, `Ctrl+C`) while transfers run or wait asks: `w` quits when they are done (and
+  stays if one failed), `y` quits now, `Esc` goes back. What was cut off or never started is printed in
+  the terminal afterwards.
 - **Preview pane** (`P` or `F3`) — syntax-highlighted text, a hex view for binary
   files, and metadata (owner, mode, symlink target). Previews are size-capped and
-  never load a large file into memory.
+  never load a large file into memory; the note above the text says what was left out
+  ("first 400 of 1,234 lines"). Refreshing the folder (`g`) reads the preview again.
 - **Navigation** — go to a path with Tab completion (`:` or `Ctrl+G`), fuzzy
   jump to an item (`f` or `Ctrl+P`), back/forward history (`H`/`L`,
   `Alt+←`/`Alt+→`), bookmarks and recent folders (`'` to open, `b` to bookmark;

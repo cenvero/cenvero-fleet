@@ -1235,7 +1235,8 @@ fleet dashboard
 The dashboard is a live operations console. It refreshes in the background every 5 seconds
 (`+`/`-` change the interval, `p` pauses, `r` refreshes now); the header shows how old the data
 is and keeps the last good snapshot on screen if a refresh fails. A server not seen for a few poll
-intervals is marked stale (`◌`), and its services show their last known state. It fits any terminal from
+intervals is marked stale (`◌`), and its services show their last known state. A reading the agent
+could not take shows as `-` or "unknown" and leaves a gap in the graphs; it is never counted as 0. It fits any terminal from
 80×24 up, works with the keyboard and the mouse, and stays readable on 256- and 16-colour
 terminals and with `NO_COLOR`.
 
@@ -1251,9 +1252,14 @@ Tabs:
   resource averages with p95, top CPU/memory/disk servers, open alerts, recent activity
 - **Servers** — a sortable table (`o`/`O` or click a column header) with an incremental filter
   (`/`; words are ANDed, `tag=value` works); `enter` opens a detail pane with CPU/memory/disk
-  history sparklines from the metrics history
-- **Services**, **Logs** (a scrollable, searchable log viewer), **Alerts** (`v`/`t` filter by
-  severity/state), **Ops** (the audit trail)
+  history sparklines from the metrics history. The age of the metrics is by the server's own clock; it
+  stands out when they are much older than the last contact
+- **Services** — tracked services with the state fleet last read and, under READ, how long ago
+- **Logs** (a scrollable, searchable log viewer), **Alerts** (`v`/`t` filter by severity/state),
+  **Ops** (the audit trail)
+
+When a server record can't be read, Overview and Servers show how many ("2 unreadable"), and Ops lists
+them with the reason.
 
 Actions re-run the same `fleet` binary, so RBAC tokens, cmd-policy, host-key pinning and audit
 apply exactly as they do on the command line: `s` opens an SSH shell, `f` the file manager and
