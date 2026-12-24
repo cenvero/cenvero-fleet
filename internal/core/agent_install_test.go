@@ -75,7 +75,7 @@ func agentReleaseFixture(t *testing.T, target agentLinuxTarget, trustedComment s
 	binary := []byte("binary-" + target.name)
 	archive := agentTestArchive(t, binary)
 	sum := sha256.Sum256(archive)
-	url := "https://github.com/cenvero/fleet/releases/download/v1.2.3/fleet-agent_1.2.3_linux_" + target.arch + ".tar.gz"
+	url := "https://github.com/cenvero/cenvero-fleet/releases/download/v1.2.3/fleet-agent_1.2.3_linux_" + target.arch + ".tar.gz"
 	manifest := update.Manifest{AgentBinaries: map[string]map[string]update.BinaryInfo{
 		"v1.2.3": {
 			target.name: {URL: url, Signature: url + ".minisig", SHA256: hex.EncodeToString(sum[:]), Size: int64(len(archive))},
@@ -735,7 +735,7 @@ func (r *oversizedArchiveRunner) Output(_ context.Context, command string, limit
 // from the target-downloaded manifest, is beyond any real release.
 func TestAgentReleaseReadbackIsBoundedByTheController(t *testing.T) {
 	target := agentLinuxTargets[0]
-	url := "https://github.com/cenvero/fleet/releases/download/v1.2.3/fleet-agent_1.2.3_linux_" + target.arch + ".tar.gz"
+	url := "https://github.com/cenvero/cenvero-fleet/releases/download/v1.2.3/fleet-agent_1.2.3_linux_" + target.arch + ".tar.gz"
 	manifest := update.Manifest{AgentBinaries: map[string]map[string]update.BinaryInfo{
 		"v1.2.3": {target.name: {URL: url, Signature: url + ".minisig", SHA256: strings.Repeat("ab", 32), Size: 500 << 20}},
 	}}
@@ -886,5 +886,33 @@ func TestSSHBootstrapExecutorMarksRunCommandFailures(t *testing.T) {
 				t.Fatalf("Bootstrap() error %v: marked as a script failure = %v, want %v", err, got, tc.wantRun)
 			}
 		})
+	}
+}
+
+// The repository was renamed: releases from before that keep its former name
+// in the manifest, and no other repository is accepted.
+func TestSelectAgentReleaseKnowsBothRepositoryNames(t *testing.T) {
+	t.Parallel()
+	target, err := agentTargetForUname("Linux", "x86_64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, _, _, _, _ := agentReleaseFixture(t, target, "")
+	entry := manifest.AgentBinaries["v1.2.3"][target.name]
+	path := strings.TrimPrefix(entry.URL, "https://github.com/cenvero/cenvero-fleet/")
+	for _, tc := range []struct {
+		url, signature string
+		ok             bool
+	}{
+		{"https://github.com/cenvero/cenvero-fleet/" + path, "https://github.com/cenvero/cenvero-fleet/" + path + ".minisig", true},
+		{"https://github.com/cenvero/fleet/" + path, "https://github.com/cenvero/fleet/" + path + ".minisig", true},
+		{"https://github.com/cenvero/fleet/" + path, "https://github.com/cenvero/cenvero-fleet/" + path + ".minisig", false},
+		{"https://github.com/cenvero/other/" + path, "https://github.com/cenvero/other/" + path + ".minisig", false},
+	} {
+		entry.URL, entry.Signature = tc.url, tc.signature
+		manifest.AgentBinaries["v1.2.3"][target.name] = entry
+		if _, err := selectAgentRelease("1.2.3", target, manifest); (err == nil) != tc.ok {
+			t.Errorf("%s with %s: err = %v, want accepted = %v", tc.url, tc.signature, err, tc.ok)
+		}
 	}
 }

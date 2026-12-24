@@ -49,7 +49,11 @@ x64_declared="$(installer_value InstallerSha256 1)"
 arm64_declared="$(installer_value InstallerSha256 2)"
 expected_dir="$(mktemp -d)"
 trap 'rm -rf "${expected_dir}"' EXIT INT TERM
-release_base="https://github.com/cenvero/fleet/releases/download/v${version}/fleet_${version}_windows"
+repository="cenvero/cenvero-fleet"
+if grep -Fq 'https://github.com/cenvero/fleet/releases/' "${installer_file}"; then
+  repository="cenvero/fleet" # the name before the repository was renamed
+fi
+release_base="https://github.com/${repository}/releases/download/v${version}/fleet_${version}_windows"
 "${ROOT_DIR}/scripts/generate-winget-manifests.sh" "${version}" \
   "${release_base}_amd64.zip" "${x64_declared}" "${release_base}_arm64.zip" "${arm64_declared}" \
   "${expected_dir}" "$(installer_value ReleaseDate 1)" >/dev/null

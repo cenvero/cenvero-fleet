@@ -63,7 +63,7 @@ func Recover(opts RecoverOptions, out io.Writer) error {
 				"config at %s has schema version %d but this fleet binary only supports schema version 1\n\n"+
 					"You need a newer fleet binary to open this config.\n"+
 					"  fleet update check\n\n"+
-					"or download from https://github.com/cenvero/fleet/releases",
+					"or download from https://github.com/cenvero/cenvero-fleet/releases",
 				fromDir, oldCfg.SchemaVersion,
 			)
 		}

@@ -56,7 +56,7 @@ if grep -Eq 'WINGET_CREATE_GITHUB_TOKEN|gh auth token|--token' "${prepare}" "${s
   exit 1
 fi
 grep -F '[[ -t 0 && -t 1 ]]' "${submit}" >/dev/null
-grep -F 'SOURCE_REPOSITORY="cenvero/fleet"' "${submit}" >/dev/null
+grep -F 'SOURCE_REPOSITORY="cenvero/cenvero-fleet"' "${submit}" >/dev/null
 grep -F '.path == ".github/workflows/release.yml"' "${submit}" >/dev/null
 grep -F 'cmp -s "${artifact_manifest}/${file_name}" "${manifest_dir}/${file_name}"' "${submit}" >/dev/null
 grep -F 'rm -rf "${work_dir}/artifact"' "${prepare}" >/dev/null

@@ -144,7 +144,7 @@ func (f releaseFixture) trust() trustSet {
 	return trustSet{minisign: []string{f.key.public}, mldsa87: []TrustedKey{releaseTools.pqTrusted}}
 }
 
-const fixtureRepository = "cenvero/fleet"
+const fixtureRepository = "cenvero/cenvero-fleet"
 
 var fixtureNow = time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 

@@ -247,8 +247,12 @@ SIZE="$(jq -er --arg v "$VERSION" --arg t "$TARGET" '.binaries[$v][$t].size | se
 
 EXT="tar.gz"
 [ "$OS" = "windows" ] && EXT="zip"
-EXPECTED_URL="https://github.com/cenvero/fleet/releases/download/${VERSION}/fleet_${VERSION_NO_V}_${OS}_${ARCH}.${EXT}"
-[ "${URL}" = "${EXPECTED_URL}" ] || die "manifest URL does not match product, version, and target"
+EXPECTED_PATH="releases/download/${VERSION}/fleet_${VERSION_NO_V}_${OS}_${ARCH}.${EXT}"
+case "${URL}" in
+  # The second one is the repository's former name, which older releases use.
+  "https://github.com/cenvero/cenvero-fleet/${EXPECTED_PATH}" | "https://github.com/cenvero/fleet/${EXPECTED_PATH}") ;;
+  *) die "manifest URL does not match product, version, and target" ;;
+esac
 [ "${SIG_URL}" = "${URL}.minisig" ] || die "manifest signature URL does not match the archive URL"
 
 step "Downloading fleet ${VERSION} for ${TARGET}"

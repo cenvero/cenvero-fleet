@@ -26,8 +26,11 @@ release_date="${7:-$(date -u +%Y-%m-%d)}"
 [[ "${x64_sha}" =~ ^[0-9A-F]{64}$ ]] || { echo "invalid x64 SHA-256" >&2; exit 1; }
 [[ "${arm64_sha}" =~ ^[0-9A-F]{64}$ ]] || { echo "invalid arm64 SHA-256" >&2; exit 1; }
 
-expected_x64="https://github.com/cenvero/fleet/releases/download/v${version}/fleet_${version}_windows_amd64.zip"
-expected_arm64="https://github.com/cenvero/fleet/releases/download/v${version}/fleet_${version}_windows_arm64.zip"
+# Releases from before the repository was renamed have its former name.
+repository="cenvero/cenvero-fleet"
+[[ "${x64_url}" != https://github.com/cenvero/fleet/* ]] || repository="cenvero/fleet"
+expected_x64="https://github.com/${repository}/releases/download/v${version}/fleet_${version}_windows_amd64.zip"
+expected_arm64="https://github.com/${repository}/releases/download/v${version}/fleet_${version}_windows_arm64.zip"
 [ "${x64_url}" = "${expected_x64}" ] || { echo "unexpected x64 URL: ${x64_url}" >&2; echo "expected: ${expected_x64}" >&2; exit 1; }
 [ "${arm64_url}" = "${expected_arm64}" ] || { echo "unexpected arm64 URL: ${arm64_url}" >&2; echo "expected: ${expected_arm64}" >&2; exit 1; }
 
@@ -51,12 +54,12 @@ PackageVersion: ${version}
 PackageLocale: en-US
 Publisher: Cenvero
 PublisherUrl: https://cenvero.org
-PublisherSupportUrl: https://github.com/cenvero/fleet/issues
+PublisherSupportUrl: https://github.com/${repository}/issues
 Author: Cenvero
 PackageName: Cenvero Fleet
 PackageUrl: https://fleet.cenvero.org
 License: AGPL-3.0-or-later
-LicenseUrl: https://github.com/cenvero/fleet/blob/v${version}/LICENSE
+LicenseUrl: https://github.com/${repository}/blob/v${version}/LICENSE
 Copyright: Copyright (C) 2026 Cenvero / Shubhdeep Singh
 ShortDescription: Self-hosted, open-source fleet manager for Linux, macOS and Windows servers
 Description: |-
@@ -85,7 +88,7 @@ Tags:
   - server-management
   - ssh
   - sysadmin
-ReleaseNotesUrl: https://github.com/cenvero/fleet/releases/tag/v${version}
+ReleaseNotesUrl: https://github.com/${repository}/releases/tag/v${version}
 Documentations:
   - DocumentLabel: Documentation
     DocumentUrl: https://fleet.cenvero.org/docs/

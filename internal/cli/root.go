@@ -4164,7 +4164,7 @@ func newReportCommand() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			fmt.Fprintln(cmd.OutOrStdout(), "Cenvero Fleet — bug reports & support")
 			fmt.Fprintln(cmd.OutOrStdout())
-			fmt.Fprintln(cmd.OutOrStdout(), "  GitHub Issues  https://github.com/cenvero/fleet/issues")
+			fmt.Fprintln(cmd.OutOrStdout(), "  GitHub Issues  https://github.com/cenvero/cenvero-fleet/issues")
 			fmt.Fprintln(cmd.OutOrStdout(), "  Email          support@cenvero.org")
 			fmt.Fprintln(cmd.OutOrStdout(), "  Docs           https://fleet.cenvero.org/docs")
 			fmt.Fprintln(cmd.OutOrStdout())

@@ -6,8 +6,8 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "${TMP_DIR}"' EXIT INT TERM
 
 version=9.8.7
-x64_url="https://github.com/cenvero/fleet/releases/download/v${version}/fleet_${version}_windows_amd64.zip"
-arm64_url="https://github.com/cenvero/fleet/releases/download/v${version}/fleet_${version}_windows_arm64.zip"
+x64_url="https://github.com/cenvero/cenvero-fleet/releases/download/v${version}/fleet_${version}_windows_amd64.zip"
+arm64_url="https://github.com/cenvero/cenvero-fleet/releases/download/v${version}/fleet_${version}_windows_arm64.zip"
 x64_sha="$(printf 'a%.0s' {1..64})"
 arm64_sha="$(printf 'b%.0s' {1..64})"
 
@@ -41,6 +41,23 @@ grep -Fx "    InstallerUrl: ${arm64_url}" "${installer_file}" >/dev/null
 grep -Fx "    InstallerSha256: $(printf '%s' "${x64_sha}" | tr '[:lower:]' '[:upper:]')" "${installer_file}" >/dev/null
 grep -Fx "    InstallerSha256: $(printf '%s' "${arm64_sha}" | tr '[:lower:]' '[:upper:]')" "${installer_file}" >/dev/null
 "${ROOT_DIR}/scripts/validate-winget-manifests.sh" "${TMP_DIR}/manifests" >/dev/null
+
+# A release from before the repository was renamed keeps its former name; the
+# two are never mixed, and no other repository is accepted.
+former() { printf '%s' "${1/cenvero-fleet\/releases/fleet/releases}"; }
+"${ROOT_DIR}/scripts/generate-winget-manifests.sh" \
+  "${version}" "$(former "${x64_url}")" "${x64_sha}" "$(former "${arm64_url}")" "${arm64_sha}" \
+  "${TMP_DIR}/former" 2026-09-05 >/dev/null
+grep -Fx "    InstallerUrl: https://github.com/cenvero/fleet/releases/download/v${version}/fleet_${version}_windows_amd64.zip" \
+  "${TMP_DIR}/former/Cenvero.Fleet.installer.yaml" >/dev/null
+"${ROOT_DIR}/scripts/validate-winget-manifests.sh" "${TMP_DIR}/former" >/dev/null
+for bad in "$(former "${arm64_url}")" "${arm64_url/cenvero-fleet\/releases/other/releases}"; do
+  if "${ROOT_DIR}/scripts/generate-winget-manifests.sh" \
+    "${version}" "${x64_url}" "${x64_sha}" "${bad}" "${arm64_sha}" "${TMP_DIR}/bad" 2026-09-05 >/dev/null 2>&1; then
+    echo "WinGet manifests accepted an installer URL of another repository: ${bad}" >&2
+    exit 1
+  fi
+done
 
 command -v zip >/dev/null 2>&1 || { echo "zip is required for WinGet manifest tests" >&2; exit 1; }
 command -v unzip >/dev/null 2>&1 || { echo "unzip is required for WinGet manifest tests" >&2; exit 1; }

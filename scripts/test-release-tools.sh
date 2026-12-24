@@ -158,11 +158,11 @@ refuse "a signing key that is not the committed one" "does not verify with the c
   "${ROOT_DIR}/scripts/sign-release-artifact.sh" "${archive}" "${TMP_DIR}/wrong.minisig" "${keys}/other.key"
 [ ! -e "${TMP_DIR}/wrong.minisig" ]
 
-export FLEET_DIST_DIR="${TMP_DIR}/dist" FLEET_REPOSITORY=cenvero/fleet
+export FLEET_DIST_DIR="${TMP_DIR}/dist" FLEET_REPOSITORY=cenvero/cenvero-fleet
 export FLEET_MANIFEST_MINISIGN_KEY_FILE="${keys}/release.key" FLEET_MANIFEST_MLDSA87_KEY_FILE="${keys}/mldsa87.key"
 publish() { # VERSION CHANNEL
   env FLEET_VERSION="$1" FLEET_CHANNEL="$2" FLEET_RELEASE_DATE=2026-04-13T12:00:00Z \
-    FLEET_RELEASE_NOTES_URL="https://github.com/cenvero/fleet/releases/tag/$1" "${ROOT_DIR}/scripts/update-manifest.sh"
+    FLEET_RELEASE_NOTES_URL="https://github.com/cenvero/cenvero-fleet/releases/tag/$1" "${ROOT_DIR}/scripts/update-manifest.sh"
 }
 validate() { env FLEET_VERSION=v1.2.3 "${ROOT_DIR}/scripts/validate-release-manifest.sh" "$@"; }
 
@@ -301,7 +301,7 @@ while [ "$#" -gt 0 ]; do
 done
 : >"$headers"
 case "$url" in
-  https://fleet.cenvero.org/manifest.json | https://github.com/cenvero/fleet/releases/download/v1.2.3/*)
+  https://fleet.cenvero.org/manifest.json | https://github.com/cenvero/cenvero-fleet/releases/download/v1.2.3/*)
     cp "${FLEET_TEST_SERVE}/${url##*/}" "$out" || exit 90
     printf '200' ;;
   *) echo "unexpected download: $url" >&2; exit 90 ;;

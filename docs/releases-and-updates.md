@@ -132,7 +132,7 @@ So nobody can feed a controller an old or changed manifest to hold back an updat
 Each release archive also has a public build record on GitHub, independent of the signing keys. It ties the archive to the commit and the workflow run that built it:
 
 ```bash
-gh attestation verify fleet_<version>_linux_amd64.tar.gz --repo cenvero/fleet
+gh attestation verify fleet_<version>_linux_amd64.tar.gz --repo cenvero/cenvero-fleet
 ```
 
 Signature verification is **fail-closed on every channel**: an update whose manifest entry carries no minisign signature is **refused**. There is no exempt channel — an empty or ad-hoc channel name does not silently disable verification. A SHA-256 checksum alone is never accepted as a substitute, because a manifest-level attacker can rewrite both the binary and its checksum together; only the pinned minisign key proves authenticity. The single, explicit escape hatch is the updater's `AllowUnsigned` opt-in (surfaced as `--allow-unsigned`) — for applying an unsigned local/ad-hoc build — and it is never the silent default. It also turns a failed manifest check into a warning, and the override is recorded in the audit log.

@@ -12,7 +12,7 @@ This file is maintained automatically as part of the release process. It keeps:
 - the 10 most recent **beta** releases
 - the 10 most recent **alpha** releases
 
-Older entries are pruned when a new release of the same channel is appended. The full release history is available on the [GitHub Releases](https://github.com/cenvero/fleet/releases) page.
+Older entries are pruned when a new release of the same channel is appended. The full release history is available on the [GitHub Releases](https://github.com/cenvero/cenvero-fleet/releases) page.
 
 ## Entry Format
 
@@ -230,6 +230,8 @@ Output and files:
   `release` environment does.
 - **`scripts/sync-signing-key.sh`** replaces the minisign key only with
   `FLEET_ROTATE_MINISIGN_KEY=1`.
+- **The repository is now `cenvero/cenvero-fleet`.** The installers, the agent install and the WinGet
+  scripts take release addresses under the new name, and under the old one for earlier releases.
 - **Pre-release tags** need a dot: `v3.0.0-beta.2`, not `v3.0.0-beta2`.
 - **Release archives** have a build provenance record (`gh attestation verify`), and the manifest
   names a release only after its smoke test passed.
@@ -1233,7 +1235,7 @@ Promotion of `v1.6.4-beta.1` to stable.
 <!--
 Older stable releases (v1.6.2 and earlier) are pruned per the retention policy
 (10 most recent stable). v1.6.3 is also the current min_supported stable.
-Full history: https://github.com/cenvero/fleet/releases
+Full history: https://github.com/cenvero/cenvero-fleet/releases
 -->
 
 ## [v1.3.3-beta.1] — 2026-04-15 (beta)

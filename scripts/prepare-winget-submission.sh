@@ -3,7 +3,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-REPOSITORY="cenvero/fleet"
+REPOSITORY="cenvero/cenvero-fleet"
 
 usage() {
   cat <<'EOF'

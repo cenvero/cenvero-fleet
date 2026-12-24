@@ -210,9 +210,11 @@ try {
   if (-not [Int64]::TryParse([string]$binary.size, [ref]$artifactSize) -or $artifactSize -le 0 -or $artifactSize -gt 1073741824) { throw "Valid artifact size is required." }
 
   $versionNoV = $version.Substring(1)
-  $expectedUrl = "https://github.com/cenvero/fleet/releases/download/$version/fleet_${versionNoV}_windows_${arch}.zip"
-  if ($binary.url -cne $expectedUrl) { throw "Manifest URL does not match product, version, and target." }
-  if ($binary.signature_url -cne "$expectedUrl.minisig") { throw "Manifest signature URL does not match archive URL." }
+  $expectedPath = "releases/download/$version/fleet_${versionNoV}_windows_${arch}.zip"
+  # The second one is the repository's former name, which older releases use.
+  $expectedUrls = @("https://github.com/cenvero/cenvero-fleet/$expectedPath", "https://github.com/cenvero/fleet/$expectedPath")
+  if ($expectedUrls -cnotcontains $binary.url) { throw "Manifest URL does not match product, version, and target." }
+  if ($binary.signature_url -cne "$($binary.url).minisig") { throw "Manifest signature URL does not match archive URL." }
 
   $archivePath = Join-Path $tmp "fleet.zip"
   $sigPath = Join-Path $tmp "fleet.minisig"

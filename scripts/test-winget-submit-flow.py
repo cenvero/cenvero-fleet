@@ -120,7 +120,7 @@ def check(work):
             z.writestr("fleet.exe", arch)
         Path(f"{archive}.minisig").write_text(f"untrusted comment: x\nSIG\ntrusted comment: cenvero-fleet fleet {TAG} windows-{arch}\nSIG\n")
         hashes.append(hashlib.sha256(archive.read_bytes()).hexdigest())
-    base = f"https://github.com/cenvero/fleet/releases/download/{TAG}/fleet_{VERSION}_windows"
+    base = f"https://github.com/cenvero/cenvero-fleet/releases/download/{TAG}/fleet_{VERSION}_windows"
     artifact = stub / "artifact" / "c" / "Cenvero" / "Fleet" / VERSION
     run(str(ROOT / "scripts/generate-winget-manifests.sh"), VERSION, f"{base}_amd64.zip", hashes[0],
         f"{base}_arm64.zip", hashes[1], str(artifact), "2026-01-02", env=env)

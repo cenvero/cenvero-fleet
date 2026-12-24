@@ -145,7 +145,7 @@ var publishedAgentReleaseVectors = []struct {
 func TestPublishedReleaseSignaturesVerifyFromDigests(t *testing.T) {
 	t.Parallel()
 	for _, v := range publishedAgentReleaseVectors {
-		url := "https://github.com/cenvero/fleet/releases/download/v2.4.3/fleet-agent_2.4.3_linux_" + v.target.arch + ".tar.gz"
+		url := "https://github.com/cenvero/cenvero-fleet/releases/download/v2.4.3/fleet-agent_2.4.3_linux_" + v.target.arch + ".tar.gz"
 		manifest := update.Manifest{AgentBinaries: map[string]map[string]update.BinaryInfo{
 			"v2.4.3": {v.target.name: {URL: url, Signature: url + ".minisig", SHA256: v.sha256, Size: v.size}},
 		}}
@@ -194,7 +194,7 @@ func digestReleaseFixture(t *testing.T, target agentLinuxTarget, trustedComment 
 	}
 	archive := agentTestArchive(t, binary)
 	sum := sha256.Sum256(archive)
-	url := "https://github.com/cenvero/fleet/releases/download/v1.2.3/fleet-agent_1.2.3_linux_" + target.arch + ".tar.gz"
+	url := "https://github.com/cenvero/cenvero-fleet/releases/download/v1.2.3/fleet-agent_1.2.3_linux_" + target.arch + ".tar.gz"
 	manifest := update.Manifest{AgentBinaries: map[string]map[string]update.BinaryInfo{
 		"v1.2.3": {target.name: {URL: url, Signature: url + ".minisig", SHA256: hex.EncodeToString(sum[:]), Size: int64(len(archive))}},
 	}}

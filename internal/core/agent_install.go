@@ -33,7 +33,13 @@ import (
 	"golang.org/x/crypto/blake2b"
 )
 
-const agentGitHubRepo = "cenvero/fleet"
+// agentGitHubRepo is the repository releases come from.
+// formerGitHubRepo is the name it had before it was renamed; GitHub redirects
+// it, and the manifest entries of releases from that time still use it.
+const (
+	agentGitHubRepo  = "cenvero/cenvero-fleet"
+	formerGitHubRepo = "cenvero/fleet"
+)
 
 // AgentInstallCompletionError reports that the remote agent installation
 // completed but a controller-side finalization step failed. ManagedStateSaved
@@ -705,8 +711,11 @@ func selectAgentRelease(rawVersion string, target agentLinuxTarget, manifest upd
 		return selectedAgentRelease{}, fmt.Errorf("agent release %s is missing target %s", versionTag, target.name)
 	}
 	selected := selectedAgentRelease{versionTag: versionTag, target: target, info: info}
-	expectedURL := fmt.Sprintf("https://github.com/%s/releases/download/%s/%s", agentGitHubRepo, versionTag, selected.archiveName())
-	if info.URL != expectedURL || info.Signature != expectedURL+".minisig" {
+	bound := false
+	for _, repo := range []string{agentGitHubRepo, formerGitHubRepo} {
+		bound = bound || info.URL == fmt.Sprintf("https://github.com/%s/releases/download/%s/%s", repo, versionTag, selected.archiveName())
+	}
+	if !bound || info.Signature != info.URL+".minisig" {
 		return selectedAgentRelease{}, fmt.Errorf("agent %s URLs are not bound to product, version, and target", target.name)
 	}
 	expectedDigest, err := hex.DecodeString(info.SHA256)
