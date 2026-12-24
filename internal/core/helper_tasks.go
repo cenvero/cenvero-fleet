@@ -339,7 +339,10 @@ func helperAgentSync(ctx context.Context, app *App) error {
 		helperSay(ctx, "skipped: %v", err)
 		return nil
 	}
-	if !ClaimAgentAutoSync(app.ConfigDir, "helper", now) {
+	switch claimed, err := claimAgentAutoSync(app.ConfigDir, "helper", now); {
+	case err != nil:
+		return err // no run without a record of it, or every look would start one
+	case !claimed:
 		helperSay(ctx, "another fleet process started this run")
 		return nil
 	}

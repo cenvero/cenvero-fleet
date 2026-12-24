@@ -20,7 +20,9 @@ type ServerCompletion struct {
 }
 
 // ServerCompletions reads <configDir>/servers/*.toml and returns name+description
-// pairs for shell tab-completion, sorted by name.
+// pairs for shell tab-completion, sorted by name. An empty configDir means the
+// one a command without --config-dir would use (ResolveConfigDir): completion
+// runs before that is worked out.
 //
 // It is deliberately lightweight: shell completion runs in a child `fleet`
 // process on every <tab>, so this must be fast and side-effect-free. Unlike
@@ -30,7 +32,7 @@ type ServerCompletion struct {
 // half-written server file never breaks the operator's tab key.
 func ServerCompletions(configDir string) []ServerCompletion {
 	if configDir == "" {
-		configDir = DefaultConfigDir("")
+		configDir = ResolveConfigDir("")
 	}
 	dir := filepath.Join(configDir, "servers")
 	entries, err := os.ReadDir(dir)

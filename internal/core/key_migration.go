@@ -562,6 +562,12 @@ func (a *App) migrateToPostQuantumKeyLocked(ctx context.Context, progress io.Wri
 		say("the last server has the new key: run 'fleet key migrate' again, or let the background helper do it (hourly).")
 	}
 
+	// The helper looks every hour while a server waits for a newer agent. A look
+	// that found nothing to do is in the helper's status, not in the audit log.
+	idle := trigger == "helper" && !result.Complete && !result.KeyGenerated && len(result.Migrated) == 0 && len(result.Failed) == 0
+	if idle {
+		return result, nil
+	}
 	if err := a.AuditLog.Append(logs.AuditEntry{
 		Action:   "key.migrate",
 		Target:   cc.PrimaryKey,

@@ -47,14 +47,10 @@ var helperSkip = map[string]bool{
 	"update": true, "completion": true, "__complete": true, "__completeNoDesc": true,
 }
 
-// helperStopFor lists the commands that replace or remove the controller's
-// binary or config dir. They stop the helper before they run (it would hold
-// the old binary, or keep writing into a dir being replaced); the next
-// ordinary command starts it again.
-var helperStopFor = map[string]bool{
-	"self-uninstall": true, "recover": true, "config restore": true,
-	"update apply": true, "update rollback": true,
-}
+// helperStopFor lists the commands that stop the helper before they run and
+// refuse by themselves if it still holds its lock. The others that replace or
+// remove the controller are in helperMustStopFor (root.go).
+var helperStopFor = map[string]bool{"config restore": true}
 
 func skipHelperFor(cmd *cobra.Command) bool {
 	path := commandSecurityPath(cmd)
@@ -72,8 +68,9 @@ func tokenPresented(cmd *cobra.Command, tokenFlag string) bool {
 }
 
 // ensureHelper runs before every fleet command (root.go's pre-run). It starts
-// the background helper when it isn't running — one lock probe and nothing
-// else when it is — and, for the commands in helperStopFor, stops it instead.
+// the background helper when it isn't running — a lock probe and a look at its
+// status file when it is — and, for the commands in helperStopFor, stops it
+// instead.
 // It never fails the command, and prints nothing except a warning when a
 // helper it had to stop could not be stopped (`config restore` then refuses
 // on its own, because it finds the helper's lock held). A failure to start the
@@ -215,13 +212,15 @@ func printHelperState(w io.Writer, s core.HelperState) {
 			details = append(details, "up "+s.Uptime)
 		}
 		if st.Version != "" {
-			details = append(details, st.Version)
+			details = append(details, helperText(st.Version))
 		}
 		line := "Background helper: running"
 		if len(details) > 0 {
 			line += " (" + strings.Join(details, ", ") + ")"
 		}
 		fmt.Fprintln(w, line)
+	case s.Unknown != "":
+		fmt.Fprintf(w, "Background helper: cannot tell whether it runs: %s\n", helperText(s.Unknown))
 	default:
 		fmt.Fprintln(w, "Background helper: not running (the next fleet command starts it)")
 		if !st.StoppedAt.IsZero() && st.StopReason != "" {

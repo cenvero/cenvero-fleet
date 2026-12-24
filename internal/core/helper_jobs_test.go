@@ -144,15 +144,10 @@ func TestHelperAndJobWaitNotifyAFailureOnce(t *testing.T) {
 	var wg sync.WaitGroup
 	var waited JobRecord
 	var waitErr error
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		rig.track(t, rec.ID)
-	}()
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		waited, waitErr = rig.app.Jobs().Wait(rig.app.jobExec(context.Background()), rec.ID, 15*time.Second, 2*time.Millisecond, nil)
-	}()
+	})
+	rig.track(t, rec.ID) // on this goroutine: it ends the test when the job is not tracked
 	wg.Wait()
 	if waitErr != nil || waited.Status != JobDone || waited.ExitCode != 3 {
 		t.Fatalf("job wait = %+v, %v", waited, waitErr)

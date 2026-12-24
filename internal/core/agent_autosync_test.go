@@ -161,13 +161,13 @@ func TestClaimAgentAutoSyncOncePerInterval(t *testing.T) {
 	dir := t.TempDir()
 	t0 := time.Date(2026, 10, 7, 10, 0, 0, 0, time.UTC)
 
-	if !ClaimAgentAutoSync(dir, "cli", t0) {
+	if !claimedAutoSync(dir, "cli", t0) {
 		t.Fatal("first claim should succeed")
 	}
-	if ClaimAgentAutoSync(dir, "cli", t0.Add(59*time.Minute)) {
+	if claimedAutoSync(dir, "cli", t0.Add(59*time.Minute)) {
 		t.Fatal("claim within the interval should fail")
 	}
-	if !ClaimAgentAutoSync(dir, "daemon", t0.Add(61*time.Minute)) {
+	if !claimedAutoSync(dir, "daemon", t0.Add(61*time.Minute)) {
 		t.Fatal("claim after the interval should succeed")
 	}
 	if got := ReadAgentSyncState(dir).LastTrigger; got != "daemon" {
@@ -176,7 +176,7 @@ func TestClaimAgentAutoSyncOncePerInterval(t *testing.T) {
 
 	// The clock went back two hours: the recorded start is in the future, which
 	// must not block syncing until the clock catches up.
-	if !ClaimAgentAutoSync(dir, "cli", t0.Add(-time.Hour)) {
+	if !claimedAutoSync(dir, "cli", t0.Add(-time.Hour)) {
 		t.Fatal("claim with a start far in the future should succeed")
 	}
 }
@@ -191,7 +191,7 @@ func TestClaimAgentAutoSyncExactlyOneWinner(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if ClaimAgentAutoSync(dir, "cli", now) {
+			if claimedAutoSync(dir, "cli", now) {
 				wins.Add(1)
 			}
 		}()
@@ -746,4 +746,10 @@ func TestRolloutsReportUnreadableServerRecords(t *testing.T) {
 	if !errors.As(err, &partial) || len(partial.Failed) != 1 || partial.Failed[0] != "broken" || fleet.Failed != 1 || fleet.Attempted != 2 {
 		t.Fatalf("ApplyFleetUpdate: %+v, %v", fleet, err)
 	}
+}
+
+// claimedAutoSync is whether claimAgentAutoSync got the run.
+func claimedAutoSync(dir, trigger string, now time.Time) bool {
+	claimed, _ := claimAgentAutoSync(dir, trigger, now)
+	return claimed
 }

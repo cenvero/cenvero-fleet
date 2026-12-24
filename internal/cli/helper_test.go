@@ -5,6 +5,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -147,15 +148,58 @@ func TestControllerReplacingCommandsStopTheHelper(t *testing.T) {
 	configDir := newServerCommandTestConfig(t)
 	launches := fakeHelperLaunches(t)
 	stops := fakeHelperStops(t)
-	for _, path := range []string{"self-uninstall", "recover", "config restore", "update apply", "update rollback"} {
-		ensureHelper(leaf(path), configDir, "")
-	}
-	if *stops != 5 || *launches != 0 {
-		t.Fatalf("stops=%d launches=%d, want 5 and 0", *stops, *launches)
+	ensureHelper(leaf("config restore"), configDir, "")
+	if *stops != 1 || *launches != 0 {
+		t.Fatalf("config restore: stops=%d launches=%d, want 1 and 0", *stops, *launches)
 	}
 	ensureHelper(leaf("update check"), configDir, "")
-	if *stops != 5 {
+	if *stops != 1 {
 		t.Fatal("`update check` stopped the helper")
+	}
+
+	// FND-0561: the others also keep every fleet command from starting it
+	// again while they run, and no longer, however they end.
+	for _, path := range []string{"self-uninstall", "recover", "update apply", "update rollback", "database shift"} {
+		*stops = 0
+		cmd := leaf(path)
+		ran := false
+		cmd.RunE = func(cmd *cobra.Command, _ []string) error {
+			ran = true
+			if !core.HelperRunning(configDir) {
+				t.Errorf("%s: another command could start the helper while it runs", path)
+			}
+			if inst, err := core.ClaimHelper(configDir); err == nil {
+				inst.Release()
+				t.Errorf("%s: a helper came up while it runs", path)
+			}
+			if path == "self-uninstall" {
+				releaseHelperHold(cmd) // as it does on Windows, before it removes the lock file
+				if core.HelperRunning(configDir) {
+					t.Errorf("%s: still held after the release", path)
+				}
+			}
+			return os.ErrPermission
+		}
+		if err := withoutHelper(cmd, configDir); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		if err := cmd.RunE(cmd, nil); !errors.Is(err, os.ErrPermission) || !ran {
+			t.Fatalf("%s: ran=%v, %v; want the command's own error", path, ran, err)
+		}
+		if *stops != 1 || *launches != 0 || core.HelperRunning(configDir) {
+			t.Fatalf("%s: stops=%d launches=%d, helper's lock held afterwards=%v", path, *stops, *launches, core.HelperRunning(configDir))
+		}
+	}
+	if !helperMustStopFor["database shift"] || len(helperMustStopFor) != 5 {
+		t.Fatalf("helperMustStopFor = %v; add the new command to this test", helperMustStopFor)
+	}
+	// They create nothing in a directory that never had a helper.
+	empty := t.TempDir()
+	if err := withoutHelper(leaf("recover"), empty); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(empty); err != nil || len(entries) != 0 {
+		t.Fatalf("an empty directory now has %v, %v", entries, err)
 	}
 }
 

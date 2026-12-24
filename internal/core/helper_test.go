@@ -466,11 +466,11 @@ func TestStopHelper(t *testing.T) {
 	}
 
 	// The lock is held, but by a process that is not running __helper (this
-	// test): it must never be signalled. Windows cannot tell a helper from
-	// another process and relies on the lock alone, so there StopHelper would
-	// terminate this test binary: skip before calling it.
+	// test): it must never be signalled. Windows does not show a process's
+	// arguments, and takes one that runs this very executable for a helper, so
+	// there StopHelper would terminate this test binary: skip before calling it.
 	if runtime.GOOS == "windows" {
-		t.Skip("Windows relies on the lock alone")
+		t.Skip("Windows would end this very process")
 	}
 	inst, err := ClaimHelper(configDir)
 	if err != nil {
@@ -558,4 +558,149 @@ func (w *startedWriter) Write(p []byte) (int, error) {
 		w.once.Do(func() { close(w.started) })
 	}
 	return len(p), nil
+}
+
+// FND-0471: a lock that cannot be read is not a free one. No helper is started
+// or reported stopped, and the pid file of one that may be running stays.
+func TestHelperLockThatCannotBeRead(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a link to itself as the unreadable lock")
+	}
+	configDir := newHelperTestConfig(t)
+	_ = os.Remove(HelperLockPath(configDir))
+	if err := os.Symlink("helper.lock", HelperLockPath(configDir)); err != nil { // opening it fails, for root too
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(HelperPIDPath(configDir), []byte("4242\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if started, err := EnsureHelper(configDir, func(string) error { t.Error("launched a helper"); return nil }); started || err == nil {
+		t.Errorf("EnsureHelper = %v, %v; want an error", started, err)
+	}
+	if stopped, err := StopHelper(configDir, time.Second); stopped || err == nil || !strings.Contains(err.Error(), "cannot tell") {
+		t.Errorf("StopHelper = %v, %v; want an error", stopped, err)
+	}
+	if _, err := os.Stat(HelperPIDPath(configDir)); err != nil {
+		t.Errorf("pid file: %v", err)
+	}
+	if state, err := ReadHelperState(configDir); err != nil || state.Running || state.Unknown == "" {
+		t.Errorf("state = %+v, %v", state, err)
+	}
+	if _, err := KeepHelperStopped(configDir); err == nil {
+		t.Error("KeepHelperStopped claimed a lock it cannot open")
+	}
+}
+
+// FND-0469: a helper that starts and ends at once did not start, and the
+// reason is in the status file.
+func TestAwaitHelperUp(t *testing.T) {
+	fastHelper(t)
+	configDir := newHelperTestConfig(t)
+	log := HelperLogPath(configDir)
+	if err := os.MkdirAll(filepath.Dir(log), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const earlier = "Error: from an earlier helper\n"
+	if err := os.WriteFile(log, []byte(earlier+"warning: something\nError: stat /gone/fleet: no such file\nUsage:\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ended := func(err error) <-chan error { ch := make(chan error, 1); ch <- err; return ch }
+
+	launch := func(dir string) error {
+		return awaitHelperUp(dir, ended(errors.New("exit status 1")), int64(len(earlier)))
+	}
+	if started, err := launchHelper(configDir, launch, true); started || err == nil {
+		t.Fatalf("launch of a helper that ended = %v, %v", started, err)
+	}
+	status, err := ReadHelperStatus(configDir)
+	if err != nil || status.LastLaunchError != "the background helper started and ended at once: stat /gone/fleet: no such file" {
+		t.Fatalf("recorded %q, %v", status.LastLaunchError, err)
+	}
+	if notices := helperNotices(configDir); len(notices) != 1 || notices[0].ID != "helper-not-running" {
+		t.Fatalf("notices = %+v", notices)
+	}
+	if err := awaitHelperUp(configDir, ended(errors.New("exit status 2")), 1<<20); err == nil || !strings.Contains(err.Error(), "exit status 2") {
+		t.Fatalf("without a log line: %v", err)
+	}
+
+	// Another command's helper got there first: this one had to end.
+	inst, err := ClaimHelper(configDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := awaitHelperUp(configDir, ended(nil), 0); err != nil {
+		t.Fatalf("with another helper running: %v", err)
+	}
+	inst.Release()
+
+	// One that takes long is not a failure (yet).
+	if err := awaitHelperUp(configDir, make(chan error), 0); err != nil {
+		t.Fatalf("a slow helper: %v", err)
+	}
+}
+
+// The same holds for a helper whose launcher has stopped waiting.
+func TestRunHelperRecordsWhyItCouldNotStart(t *testing.T) {
+	fastHelper(t)
+	configDir := newHelperTestConfig(t)
+	missing := filepath.Join(t.TempDir(), "gone", "fleet")
+	if err := RunHelper(context.Background(), configDir, HelperOptions{Tasks: []HelperTask{}, Executable: missing}); err == nil {
+		t.Fatal("RunHelper ran without its executable")
+	}
+	if status, _ := ReadHelperStatus(configDir); !strings.Contains(status.LastLaunchError, missing) {
+		t.Fatalf("recorded %q, want the missing file named", status.LastLaunchError)
+	}
+	if HelperRunning(configDir) {
+		t.Fatal("lock still held")
+	}
+}
+
+// FND-0472: a helper of an older release is asked to exit; one of this release
+// or a newer one is left alone.
+func TestEnsureHelperRetiresAnOlderHelper(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows would end this very process")
+	}
+	fastHelper(t)
+	setControllerVersion(t, "v2.8.0")
+	configDir := newHelperTestConfig(t)
+	inst, err := ClaimHelper(configDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inst.Release()
+	for running, asked := range map[string]bool{"v2.7.0": true, "v2.8.0-rc.1": true, "v2.8.0": false, "v2.9.0": false, "": false, "dev": false} {
+		if err := updateHelperStatus(configDir, func(st *HelperStatus) bool { st.PID, st.Version = os.Getpid(), running; return true }); err != nil {
+			t.Fatal(err)
+		}
+		started, err := EnsureHelper(configDir, func(string) error { t.Error("launched a second helper"); return nil })
+		// The "helper" is this test binary, which is never signalled: the
+		// refusal shows that it would have been.
+		var refused *notFleetProcessError
+		if started || errors.As(err, &refused) != asked {
+			t.Errorf("with %q running: started=%v, %v; want it asked to exit=%v", running, started, err, asked)
+		}
+	}
+	// A status file that another helper left says nothing about this one.
+	if err := updateHelperStatus(configDir, func(st *HelperStatus) bool { st.PID, st.Version = os.Getpid()+1, "v2.7.0"; return true }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EnsureHelper(configDir, func(string) error { return nil }); err != nil {
+		t.Errorf("with another helper's status file: %v", err)
+	}
+}
+
+// FND-0466: completion looks in the directory a command would use.
+func TestServerCompletionsUseTheResolvedConfigDir(t *testing.T) {
+	configDir := newHelperTestConfig(t)
+	if err := os.MkdirAll(filepath.Join(configDir, "servers"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "servers", "web.toml"), []byte("name = \"web\"\naddress = \"192.0.2.1\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FLEET_CONFIG_DIR", configDir)
+	if got := ServerCompletions(""); len(got) != 1 || got[0].Name != "web" {
+		t.Fatalf("completions = %+v, want web", got)
+	}
 }

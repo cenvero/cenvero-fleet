@@ -199,7 +199,7 @@ func NewRootCommand() *cobra.Command {
 				return err
 			}
 			if helperMustStopFor[commandSecurityPath(cmd)] {
-				return stopHelperOrFail(cmd, configDir)
+				return withoutHelper(cmd, configDir)
 			}
 			ensureHelper(cmd, configDir, tokenID)
 			return nil
@@ -294,20 +294,48 @@ func NewRootCommand() *cobra.Command {
 // binary, config dir or database and so must not run while the background
 // helper does: it would keep running the old binary, or keep writing into a
 // directory being removed or a database being left behind. (`config restore`
-// checks the helper's lock itself.)
+// takes the helper's lock itself.)
 var helperMustStopFor = map[string]bool{
 	"self-uninstall": true, "recover": true, "update apply": true, "update rollback": true,
 	"database shift": true,
 }
 
-// stopHelperOrFail stops the background helper before a command in
-// helperMustStopFor, and fails the command when it cannot.
-func stopHelperOrFail(cmd *cobra.Command, configDir string) error {
+// withoutHelper stops the background helper before a command in
+// helperMustStopFor, and keeps other fleet commands from starting it again
+// until this one has run. It fails the command when it cannot.
+func withoutHelper(cmd *cobra.Command, configDir string) error {
 	path := commandSecurityPath(cmd)
 	if _, err := stopHelperProcess(configDir, helperPreRunStopWait); err != nil {
 		return fmt.Errorf("could not stop the background helper before `fleet %s`: %s; it would keep running (and writing into the config dir) while this command replaces or removes the controller. See `fleet helper status`, stop it, and run the command again", path, helperText(err.Error()))
 	}
+	release, err := core.KeepHelperStopped(configDir)
+	if err != nil {
+		return fmt.Errorf("could not keep the background helper stopped for `fleet %s`: %s; run the command again", path, helperText(err.Error()))
+	}
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cmd.SetContext(context.WithValue(ctx, helperHoldKey{}, release))
+	// cobra runs no hook after a command that fails.
+	if run := cmd.RunE; run != nil {
+		cmd.RunE = func(cmd *cobra.Command, args []string) error {
+			defer release()
+			return run(cmd, args)
+		}
+	}
 	return nil
+}
+
+// helperHoldKey carries, in a command's context, the function that ends
+// withoutHelper's hold.
+type helperHoldKey struct{}
+
+// releaseHelperHold ends withoutHelper's hold before the command is over.
+func releaseHelperHold(cmd *cobra.Command) {
+	if release, ok := cmd.Context().Value(helperHoldKey{}).(func()); ok {
+		release()
+	}
 }
 
 // confirmRisky asks before a command that changes every managed server (D8):
@@ -3978,6 +4006,11 @@ Run 'fleet server remove <name>' first if you want to tear those down.`,
 				}
 				if err := uninstallStopConsole(target.Dir); err != nil {
 					return fmt.Errorf("could not stop the background console for %s: %w; stop it ('fleet console stop') and run self-uninstall again — nothing was removed", target.Dir, err)
+				}
+				if runtime.GOOS == "windows" {
+					// A file that is open cannot be removed there, and the
+					// lock that keeps the helper from starting is one.
+					releaseHelperHold(cmd)
 				}
 				if err := removeFleetConfigDir(target.Dir); err != nil {
 					return fmt.Errorf("could not remove the config directory %s (keys, tokens and secrets may remain): %w; the binary was left in place, run self-uninstall again once fixed", target.Dir, err)

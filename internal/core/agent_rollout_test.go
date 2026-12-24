@@ -34,7 +34,7 @@ func breakPath(t *testing.T, path string) {
 func TestClaimAgentAutoSyncNeedsASavedClaim(t *testing.T) {
 	dir := t.TempDir()
 	breakPath(t, AgentSyncStatePath(dir))
-	if ClaimAgentAutoSync(dir, "helper", time.Now()) {
+	if claimedAutoSync(dir, "helper", time.Now()) {
 		t.Fatal("claimed a run although the claim could not be saved")
 	}
 	if claimed, err := claimAgentAutoSync(dir, "daemon", time.Now()); claimed || err == nil {

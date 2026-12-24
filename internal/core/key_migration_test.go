@@ -1143,3 +1143,36 @@ func TestHelperKeyMigrationSkipsWhileTheLockIsHeld(t *testing.T) {
 		t.Fatal("the journal went away while another run held the lock")
 	}
 }
+
+// While a server waits for a newer agent, the helper looks every hour. A look
+// that changes nothing leaves no trace in the audit log.
+func TestAnIdleKeyMigrationRunIsNotAudited(t *testing.T) {
+	skipWithoutPostQuantum(t)
+	f := newMigrationFleet(t, "new-agent", "old-agent")
+	calls := 0
+	f.makeOld("127.0.0.1:2202", &calls)
+	if _, err := f.app.MigrateToPostQuantumKey(nil); err != nil {
+		t.Fatal(err)
+	}
+	before := len(auditEntries(t, f.app, "key.migrate"))
+	if before != 1 {
+		t.Fatalf("the migration left %d audit entries, want 1", before)
+	}
+	for range 3 {
+		if result, ran, err := f.app.ContinueKeyMigration(context.Background(), nil); err != nil || !ran || len(result.PendingAgentUpdate) != 1 || len(result.Failed) != 0 {
+			t.Fatalf("ContinueKeyMigration() = %+v, ran=%v, %v", result, ran, err)
+		}
+	}
+	if after := len(auditEntries(t, f.app, "key.migrate")); after != before {
+		t.Fatalf("three idle runs wrote %d audit entries", after-before)
+	}
+	// One that does something is recorded.
+	old := f.agents["127.0.0.1:2202"]
+	*old = agent.Server{Mode: transport.ModeDirect, HostKeyPath: old.HostKeyPath, AuthorizedKeysPath: old.AuthorizedKeysPath}
+	if result, _, err := f.app.ContinueKeyMigration(context.Background(), nil); err != nil || len(result.Migrated) != 1 {
+		t.Fatalf("after the agent's update: %+v, %v", result, err)
+	}
+	if after := len(auditEntries(t, f.app, "key.migrate")); after != before+1 {
+		t.Fatalf("the run that moved a server wrote %d audit entries, want 1", after-before)
+	}
+}

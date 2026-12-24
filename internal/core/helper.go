@@ -30,16 +30,19 @@ import (
 // controller daemon (`fleet start`), which is optional; the helper is not.
 //
 //   - Every fleet command starts it when it isn't running (the CLI's pre-run
-//     calls EnsureHelper: one lock probe, nothing else, when it is). There is
-//     no user-facing off switch; each task honours its own settings instead.
+//     calls EnsureHelper: a lock probe and a look at the status file, nothing
+//     else, when it is). There is no user-facing off switch; each task honours
+//     its own settings instead.
 //   - It runs as the hidden `fleet --config-dir <dir> __helper`, detached from
 //     the terminal, with output in logs/helper.log and FLEET_TOKEN removed from
 //     its environment. It never runs under a token.
 //   - It holds data/helper.lock for its whole life, so there is never more
 //     than one per config dir; data/helper.pid is informational.
 //   - It exits by itself when its executable changes (an upgrade) or the
-//     config dir is gone or no longer initialized, and on SIGTERM. Commands
-//     that replace or remove the controller stop it first (StopHelper).
+//     config dir is gone or no longer initialized, and on SIGTERM. A command
+//     of a newer release ends it too, for installs that keep the old
+//     executable. Commands that replace or remove the controller stop it first
+//     (StopHelper) and keep it from being started (KeepHelperStopped).
 //   - It reports what it is doing in data/helper-status.json (HelperStatus).
 //
 // Adding a task: write a func(ctx, *App) error in package core and add a
@@ -77,6 +80,9 @@ const (
 	// helperLaunchThrottle stops commands run in quick succession (or a
 	// helper that cannot start) from launching a helper each time.
 	helperLaunchThrottle = 10 * time.Second
+	// helperUpWait bounds how long a command that starts the helper waits to
+	// see it take its lock.
+	helperUpWait = time.Second
 	// HelperStopTimeout bounds how long StopHelper waits for the helper to exit.
 	HelperStopTimeout = 10 * time.Second
 	// helperTaskStopWait bounds how long an exiting helper waits for its
@@ -90,8 +96,8 @@ const (
 
 // Variables so tests can shorten them.
 var (
-	// helperClaimWait covers a concurrent EnsureHelper or StopHelper probe
-	// holding the lock for an instant while it checks for a running helper.
+	// helperClaimWait covers another command's look at the lock (HelperRunning),
+	// which holds it for an instant.
 	helperClaimWait = 2 * time.Second
 	// helperTick is the longest the runner sleeps before looking again at its
 	// schedule, its executable and the config dir.
@@ -159,7 +165,7 @@ func runningAsGoTest() bool {
 // helper is doing, for `fleet helper status`, `fleet errors` and anything else
 // that wants to surface background problems. It is written atomically (temp
 // file + rename, mode 0600) under data/helper-status.lock, by the helper and,
-// for launch failures only, by the command that tried to start it. Times are
+// for launches only, by the command that started it. Times are
 // RFC 3339 in UTC; a zero time is left out.
 //
 //	{
@@ -170,7 +176,7 @@ func runningAsGoTest() bool {
 //	  "updated_at": "2026-11-18T09:41:05Z",     // last write; at least once a minute while it runs
 //	  "stopped_at": "...", "stop_reason": "...", // set when it exits cleanly, cleared on start
 //	  "last_launch_at": "...",                  // last time a command started a helper
-//	  "last_launch_error": "...",               // the last failure to start one,
+//	  "last_launch_error": "...",               // the last failure to start one, or to stay up,
 //	  "last_launch_error_at": "...",            //   and when (resolved if before started_at)
 //	  "tasks": {
 //	    "jobs": {
@@ -358,23 +364,43 @@ func ReadHelperPID(configDir string) (int, error) {
 	return pid, nil
 }
 
-// HelperRunning reports whether a helper holds the config dir's lock. It takes
-// the lock for an instant when it is free, which ClaimHelper's retry absorbs.
-// This is the whole cost of EnsureHelper when the helper is up.
+// HelperRunning reports whether a helper is known to hold the config dir's
+// lock. Code that acts on there being none asks helperLockHeld, which also says
+// when fleet cannot tell.
 func HelperRunning(configDir string) bool {
-	lock, err := os.OpenFile(HelperLockPath(configDir), os.O_RDWR, 0) // #nosec G304 -- fixed file inside the controller's own config dir
-	if err != nil {
-		return false // never created: no helper has run here
+	held, _ := helperLockHeld(configDir)
+	return held
+}
+
+// helperLockHeld reports whether a helper holds the config dir's lock. An error
+// (say, a lock file another user owns) means that fleet cannot tell.
+func helperLockHeld(configDir string) (bool, error) {
+	return advisoryLockHeld(HelperLockPath(configDir))
+}
+
+// KeepHelperStopped takes the helper's lock, so that no helper starts for the
+// config dir until release is called (or the process ends). It is for commands
+// that replace or remove what the helper works with; they stop it first. A
+// directory without data/ has never had a helper, and is left as it is.
+func KeepHelperStopped(configDir string) (release func(), err error) {
+	if info, err := os.Stat(filepath.Join(configDir, "data")); err != nil || !info.IsDir() {
+		return func() {}, nil
 	}
-	defer lock.Close()
-	acquired, err := tryAdvisoryFileLock(lock)
-	return err == nil && !acquired
+	lock, acquired, err := tryRestoreLock(HelperLockPath(configDir))
+	if err != nil {
+		return nil, err
+	}
+	if !acquired {
+		return nil, fmt.Errorf("%w for %s: another fleet command started it just now, or is replacing the controller itself", ErrHelperRunning, configDir)
+	}
+	return sync.OnceFunc(func() { _ = lock.Close() }), nil
 }
 
 // HelperState is what `fleet helper status` reports.
 type HelperState struct {
 	Supported  bool          `json:"supported"`
 	Running    bool          `json:"running"`
+	Unknown    string        `json:"unknown,omitempty"` // why fleet cannot tell whether it runs
 	PID        int           `json:"pid,omitempty"`
 	Uptime     string        `json:"uptime,omitempty"`
 	LogPath    string        `json:"log_path"`
@@ -393,9 +419,13 @@ type HelperBrief struct {
 func ReadHelperState(configDir string) (HelperState, error) {
 	state := HelperState{
 		Supported:  HelperSupported(),
-		Running:    HelperRunning(configDir),
 		LogPath:    HelperLogPath(configDir),
 		StatusPath: HelperStatusPath(configDir),
+	}
+	running, lockErr := helperLockHeld(configDir)
+	state.Running = running
+	if lockErr != nil {
+		state.Unknown = lockErr.Error()
 	}
 	for _, t := range helperRegistry() {
 		state.Tasks = append(state.Tasks, HelperBrief{Name: t.Name, Interval: t.Interval.String()})
@@ -414,18 +444,52 @@ func ReadHelperState(configDir string) (HelperState, error) {
 }
 
 // EnsureHelper starts the config dir's helper with launch unless one is
-// running, and reports whether it started one. When a helper is up it does
-// nothing but probe the lock. A command that finds none launches one at most
+// running, and reports whether it started one. When a helper of this release is
+// up it does nothing; one of an older release is asked to exit, and the next
+// command starts this one's. A command that finds none launches one at most
 // every helperLaunchThrottle (several commands in a row, or a helper that
 // cannot start, do not each launch another); the ClaimHelper lock makes a
 // second helper exit at once anyway. A launch failure is recorded in the
-// status file and returned. Callers decide whether a helper may be started at
-// all (release build, initialized config dir, no token); see the CLI.
+// status file and returned. When fleet cannot tell whether a helper runs it
+// starts none. Callers decide whether a helper may be started at all (release
+// build, initialized config dir, no token); see the CLI.
 func EnsureHelper(configDir string, launch func(configDir string) error) (bool, error) {
-	if HelperRunning(configDir) {
-		return false, nil
+	running, err := helperLockHeld(configDir)
+	if err != nil {
+		return false, fmt.Errorf("cannot tell whether the background helper runs: %w", err)
+	}
+	if running {
+		return false, retireOlderHelper(configDir)
 	}
 	return launchHelper(configDir, launch, false)
+}
+
+// retireOlderHelper asks the running helper to exit if it is of an older
+// release than this command. A helper watches its own executable, which an
+// upgrade that installs next to the old one (and repoints a link) leaves alone.
+// Only an older one is asked: two installs that share a config dir would
+// otherwise take turns ending each other's.
+func retireOlderHelper(configDir string) error {
+	status, err := ReadHelperStatus(configDir)
+	if err != nil || !isNewerVersion(version.Version, status.Version) {
+		return nil
+	}
+	// The status file must be the running helper's, which writes it just after
+	// its pid file.
+	if pid, err := ReadHelperPID(configDir); err != nil || pid != status.PID {
+		return nil
+	}
+	return stopFleetProcess(status.PID, fileModTime(HelperPIDPath(configDir)), HelperCommand)
+}
+
+// recordHelperLaunchError notes in the status file why no helper came up, for
+// `fleet helper status` and the notices.
+func recordHelperLaunchError(configDir string, launchErr error) {
+	_ = updateHelperStatus(configDir, func(st *HelperStatus) bool {
+		st.LastLaunchError = truncateHelperText(launchErr.Error())
+		st.LastLaunchErrorAt = time.Now().UTC()
+		return true
+	})
 }
 
 func launchHelper(configDir string, launch func(string) error, force bool) (bool, error) {
@@ -450,11 +514,7 @@ func launchHelper(configDir string, launch func(string) error, force bool) (bool
 		return false, nil
 	}
 	if err := launch(configDir); err != nil {
-		_ = updateHelperStatus(configDir, func(st *HelperStatus) bool {
-			st.LastLaunchError = truncateHelperText(err.Error())
-			st.LastLaunchErrorAt = time.Now().UTC()
-			return true
-		})
+		recordHelperLaunchError(configDir, err)
 		return false, err
 	}
 	return true, nil
@@ -481,8 +541,9 @@ func RestartHelper(configDir string, launch func(string) error, wait time.Durati
 
 // StartHelperProcess launches `fleet __helper` for configDir detached from the
 // terminal (its own session; on Windows, no console), with its output appended
-// to HelperLogPath and FLEET_TOKEN removed from its environment, and returns
-// without waiting for it.
+// to HelperLogPath and FLEET_TOKEN removed from its environment. It returns when
+// the helper is up, or after helperUpWait; one that exits before that is a
+// failure to start.
 func StartHelperProcess(configDir string) error {
 	if runningAsGoTest() {
 		return errors.New("a test binary never starts the background helper")
@@ -511,6 +572,10 @@ func StartHelperProcess(configDir string) error {
 		return err
 	}
 	defer logFile.Close() // the child holds its own descriptor
+	var logged int64
+	if info, err := logFile.Stat(); err == nil {
+		logged = info.Size()
+	}
 	cmd := helperCommand(exe, configDir)
 	cmd.Env = env
 	cmd.Stdin = nil
@@ -520,10 +585,67 @@ func StartHelperProcess(configDir string) error {
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("launch the background helper: %w", err)
 	}
-	// Reap the child if this process outlives it (a long dashboard session);
-	// otherwise it is simply re-parented when this process exits.
-	go func() { _ = cmd.Wait() }()
+	// This also reaps the child if this process outlives it (a long dashboard
+	// session); otherwise it is simply re-parented when this process exits.
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	return awaitHelperUp(configDir, exited, logged)
+}
+
+// awaitHelperUp waits until a helper holds the config dir's lock, the one just
+// started ends (exited), or helperUpWait has passed. Only an end without any
+// helper running is an error; the reason is what the helper wrote to its log,
+// which held logged bytes before.
+func awaitHelperUp(configDir string, exited <-chan error, logged int64) error {
+	timeout := time.NewTimer(helperUpWait)
+	defer timeout.Stop()
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	for !HelperRunning(configDir) {
+		select {
+		case err := <-exited:
+			if HelperRunning(configDir) {
+				return nil // another one got there first
+			}
+			reason := "it ended without a message"
+			if err != nil {
+				reason = err.Error()
+			}
+			if said := firstLogError(HelperLogPath(configDir), logged); said != "" {
+				reason = said
+			}
+			return fmt.Errorf("the background helper started and ended at once: %s", reason)
+		case <-timeout.C:
+			return nil // slow, but running; it records its own failure
+		case <-poll.C:
+		}
+	}
 	return nil
+}
+
+// firstLogError is the first line after offset in the log at path that reports
+// an error, or else the first one that says anything.
+func firstLogError(path string, offset int64) string {
+	f, err := os.Open(path) // #nosec G304 -- the helper's own log inside the config dir
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.NewSectionReader(f, offset, 64<<10))
+	if err != nil {
+		return ""
+	}
+	first := ""
+	for line := range strings.Lines(string(data)) {
+		line = strings.TrimSpace(line)
+		if text, found := strings.CutPrefix(line, "Error: "); found {
+			return text
+		}
+		if first == "" {
+			first = line
+		}
+	}
+	return first
 }
 
 // helperCommand is the helper's command line for an absolute configDir: it
@@ -538,19 +660,27 @@ func helperCommand(exe, configDir string) *exec.Cmd {
 // process is terminated) and waits up to timeout for it. Like StopDaemon it
 // only signals while the lock is held, and only the process the pid file means
 // (see stopFleetProcess). It reports whether a helper was stopped; one that is
-// not running is not an error, and a stale pid file is removed.
+// not running is not an error, and a stale pid file is removed. Not being able
+// to tell whether one runs is an error.
 func StopHelper(configDir string, timeout time.Duration) (bool, error) {
 	if timeout <= 0 {
 		timeout = HelperStopTimeout
 	}
-	if !HelperRunning(configDir) {
+	running, err := helperLockHeld(configDir)
+	if err != nil {
+		return false, fmt.Errorf("cannot tell whether a background helper runs for %s: %w", configDir, err)
+	}
+	if !running {
 		if _, err := os.Stat(HelperPIDPath(configDir)); err == nil {
-			_ = os.Remove(HelperPIDPath(configDir))
+			// Under the lock, or it could be that of a helper starting now.
+			_, _ = withFreeAdvisoryLock(HelperLockPath(configDir), func() { _ = os.Remove(HelperPIDPath(configDir)) })
 		}
 		return false, nil
 	}
 	pid, err := ReadHelperPID(configDir)
 	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return false, fmt.Errorf("a background helper that is just starting, or a fleet command that replaces the controller, holds %s; try again when it is done", configDir)
 	case err != nil:
 		return false, fmt.Errorf("a background helper holds %s but its pid file is unreadable (%v)", configDir, err)
 	case !processAlive(pid):
@@ -676,7 +806,15 @@ type HelperOptions struct {
 // and runs the tasks until ctx ends, SIGINT/SIGTERM arrives, the executable
 // changes (ErrHelperBinaryChanged) or the config dir goes away
 // (ErrHelperConfigGone).
-func RunHelper(ctx context.Context, configDir string, opts HelperOptions) error {
+func RunHelper(ctx context.Context, configDir string, opts HelperOptions) (err error) {
+	started := false
+	defer func() {
+		// The command that started it may be gone by now, so a helper that
+		// cannot start says so itself.
+		if err != nil && !started && !errors.Is(err, ErrHelperRunning) && IsInitialized(configDir) {
+			recordHelperLaunchError(configDir, err)
+		}
+	}()
 	inst, err := ClaimHelper(configDir)
 	if err != nil {
 		return err
@@ -712,6 +850,7 @@ func RunHelper(ctx context.Context, configDir string, opts HelperOptions) error 
 	if r.exeInfo, err = os.Stat(r.exe); err != nil {
 		return fmt.Errorf("stat %s: %w", r.exe, err)
 	}
+	started = true
 	return r.run(ctx)
 }
 

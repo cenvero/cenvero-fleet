@@ -212,19 +212,12 @@ func AgentAutoSyncDue(state AgentSyncState, now time.Time) bool {
 	return elapsed >= AgentAutoSyncInterval || elapsed < -agentAutoSyncClockSkew
 }
 
-// ClaimAgentAutoSync records a run as started now when one is due, and reports
+// claimAgentAutoSync records a run as started now when one is due, and reports
 // whether it did. The check and the write happen under a lock, so when several
 // fleet commands (and the daemon) race, exactly one of them starts the run.
 //
 // A claim that could not be saved is no claim: without the new time on disk
 // every later poll would start another run.
-func ClaimAgentAutoSync(configDir, trigger string, now time.Time) bool {
-	claimed, _ := claimAgentAutoSync(configDir, trigger, now)
-	return claimed
-}
-
-// claimAgentAutoSync is ClaimAgentAutoSync with the reason a claim could not
-// be saved.
 func claimAgentAutoSync(configDir, trigger string, now time.Time) (bool, error) {
 	claimed := false
 	err := updateAgentSyncState(configDir, func(state *AgentSyncState) bool {
