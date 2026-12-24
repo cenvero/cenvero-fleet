@@ -21,18 +21,27 @@ fleet daemon    # run it in the foreground (for systemd, launchd, a container, o
   appends its output to `<config-dir>/logs/daemon.log` (`0600`), and waits up to 10 seconds for
   it to accept connections on `runtime.control_address`. If the daemon exits during start-up
   (for example because its port is taken) the command fails and prints the last lines of the
-  log. When a daemon is already running for the config dir it says so and exits 0. Your
-  `--token` / `FLEET_TOKEN` is not passed on to the daemon.
-- Every daemon, however it was started, records its pid in `<config-dir>/data/daemon.pid` and
-  holds a lock on `<config-dir>/data/daemon.lock` while it runs, so a second `fleet daemon` for
+  log. When a daemon is already running for the config dir it says so and exits 0, naming its
+  version when that is not this binary's. When another program answers on
+  `runtime.control_address`, it says so and starts nothing. Your `--token` / `FLEET_TOKEN` is
+  not passed on to the daemon.
+- Every daemon, however it was started, records its pid in `<config-dir>/data/daemon.pid` and its
+  version in `data/daemon.version`, and holds a lock on `data/daemon.lock` while it runs, so a
+  second `fleet daemon` for
   the same config dir is refused with a clear error, and a daemon started by a service manager
   is visible to `fleet status` and stoppable with `fleet stop`.
-- `fleet stop` only signals the process that still holds the config dir's daemon lock (on Linux
-  it also checks `/proc/<pid>/cmdline`), so a stale pid file never leads to killing an unrelated
-  process; a stale pid file is removed and the command reports `fleet daemon is not running`.
+- `fleet stop` only signals the process that still holds the config dir's daemon lock, and only if
+  it is a fleet process that started before its pid was recorded, so a stale pid file never leads
+  to killing an unrelated process; a stale pid file is removed and the command reports `fleet
+  daemon is not running`.
+- The `daemon` object of `fleet status` also has the daemon's `version`, and `unknown` with the
+  reason when fleet cannot tell whether a daemon runs (its lock file cannot be read, say).
+- **Restart it after an update.** A running daemon keeps running the old binary, and so does a
+  background web console: run `fleet stop && fleet start`, and `fleet console stop` before you
+  start the console again. `fleet errors` lists either one while it runs another release.
 - The daemon exits cleanly on SIGINT (Ctrl-C) and SIGTERM, removing its pid file and
   `data/control.token`. It prints its "listening on ..." lines only once its listeners are bound.
-- A daemon started by a release older than this one records no pid file: `fleet status` still
+- A daemon started by a release from before the pid file existed has none: `fleet status` still
   reports it as running when its control address answers, but `fleet stop` asks you to stop it
   yourself.
 
@@ -56,14 +65,26 @@ fleet errors                # what needs attention, and the command that fixes e
   `data/console.lock`; its address and limits are in `data/console.json` and its launch key in
   `data/console.key` (both `0600`), and its output goes to `data/console.log`. It stops after an
   hour without use and 8 hours at most (30 minutes and 1 hour with Control or Terminal on),
-  and on SIGTERM. `fleet console stop` signals only the process holding that lock whose
+  and on SIGTERM. The page refreshing itself is not use, so it can stop while a command it
+  started still runs. `fleet console stop` signals only the process holding that lock whose
   command line is `console serve`. It is refused under `--token` / `FLEET_TOKEN`.
-- Commands no longer print notices (an available update, a pending `adjust-init`, a
-  passphrase-protected key, a failed background agent sync, reverse servers waiting for the
-  daemon) before their output. `fleet errors` lists them with their fixes (`--json` for
-  scripts); bare `fleet` lists them after the help and `fleet status` prints a count on
-  stderr. They are worked out from the controller's state each time, so each disappears once
-  fixed. Scoped tokens cannot run `fleet errors`, because the list names servers fleet-wide.
+- Moving a console from the terminal to the background ends the commands and shells still running
+  in it. It says how many there are and asks first.
+- Commands do not print notices before their output. `fleet errors` lists them with their fixes
+  (`--json` for scripts); bare `fleet` lists them after the help and `fleet status` prints a
+  count on stderr. They are worked out from the controller's state each time, so each disappears
+  once fixed. Scoped tokens cannot run `fleet errors`, because the list names servers fleet-wide.
+
+What `fleet errors` can report:
+
+- **Updates:** a newer release, a daemon or background console that still runs an older release.
+- **Configuration:** a config that cannot be read, a pending `adjust-init`, a remote database whose
+  connection does not have to be encrypted.
+- **Keys:** a controller key you can replace with the post-quantum one, an unfinished rotation or
+  move, servers a rotation left out, keys with a passphrase, and servers that still connect with a
+  classical key exchange.
+- **Background work:** a failed agent sync, a helper that does not run, a helper task that fails,
+  reverse-mode servers waiting for the daemon.
 
 ## Background helper
 
@@ -73,17 +94,21 @@ the work that should happen without anyone asking:
 | Task | What it does | How often |
 |---|---|---|
 | `jobs` | Checks running [background jobs](#scheduled-jobs-and-background-jobs), so `fleet jobs` shows them done (or lost) and `job-failed` notifications fire without anyone polling. | Each job about 10s after it starts, then less often, up to once a minute; an unreachable server is retried with backoff, up to every 5 minutes. |
-| `agent-sync` | The hourly [automatic agent sync](releases-and-updates.md#automatic-agent-sync). | Checks every 5 minutes whether the hourly run is due. |
+| `agent-sync` | The hourly [automatic agent sync](releases-and-updates.md#automatic-agent-sync). It updates agents only when `updates.policy` is `auto-update`; otherwise it only reports which are behind. | Checks every 5 minutes whether the hourly run is due. |
 | `key-migration` | While a [move to the post-quantum controller key](#moving-to-the-post-quantum-controller-key) is unfinished, re-runs it (servers whose agents were updated since get the new key) and retires the old key once every server has the new one. Idle otherwise. | Hourly. |
+| `key-catch-up` | Moves servers that [`key rotate --skip-unreachable`](#rotating-the-controller-key) left out to the current key, once they are back. Idle otherwise. | Hourly. |
 | `job-log-prune` | Removes job records and remote job logs older than `job-log-retention`. | Daily. |
 
 **It starts itself and there is nothing to turn on or off.** Every `fleet` command checks whether
 the helper is running (one lock probe; it costs nothing measurable) and starts it when it isn't.
 The helper runs until it is killed, and exits by itself when the `fleet` binary is replaced (an
 upgrade) or the config dir is removed, so the next command starts a fresh one from the new
-binary. `fleet self-uninstall`, `fleet update apply`/`rollback`, `fleet recover` and `fleet config
-restore` stop it before they run. Starting it never prints anything; if it cannot start, the
-reason is recorded for `fleet helper status`.
+binary. If the old executable is still in place, a command of the newer release asks the older
+helper to exit. `fleet self-uninstall`, `fleet update apply`/`rollback`, `fleet recover`, `fleet
+database shift` and `fleet config restore` stop it, keep it from starting while they work, and
+fail if it does not stop. Starting it never prints anything; the command that starts it waits up
+to a second, and if the helper cannot start, the reason is recorded for `fleet helper status` and
+`fleet errors`.
 
 ```bash
 fleet helper status          # running? pid, uptime, and each task's last run, next run and last error
@@ -137,25 +162,60 @@ fleet server reconnect web-01
 fleet server remove web-01
 ```
 
+- The address is a host name or an IP address only; the port goes in `--port`.
+- Without `--mode`, the server gets the controller's `default_transport_mode` (`reverse` unless you
+  chose another at `init`), and the command prints the mode it used.
+- `server list` and `server show` leave out a reverse server's pending enrolment token.
+  `--show-secret` includes it, and `server show` says when it expires (`enroll_secret_expires`).
+- A server record that cannot be read is listed as unreadable instead of failing the command. Fix
+  it, or delete it with `fleet server remove <name> --force`. `key rotate` and `config export`
+  refuse to run while there is one.
+
 For Linux-first remote bootstrap with automatic agent installation:
 
 ```bash
 fleet server add web-01 192.0.2.10 --mode direct --login-user root --login-key ~/.ssh/id_ed25519
 ```
 
-This SSHes into the server, detects its architecture, and makes the target download only the matching `fleet-agent` archive, signature, and release manifest (`wget` first, with `curl` fallback and retries). The archive stays in a private staging directory on the target, which reports its size and its BLAKE2b-512 and SHA-256 digests through the pinned SSH connection. The controller verifies the minisign signature against the BLAKE2b-512 digest (release signatures sign that digest), the trusted version/target binding, the size, and the SHA-256; only then does the target check the digests again, unpack the binary to `/opt/cenvero-fleet/`, and start it as a systemd service. The controller machine does not download agent archives from GitHub during auto-install, and neither the archive nor the binary crosses the SSH connection. A target without `b2sum`, `openssl` or `python3`, or without `tar`, streams the archive back for the controller to verify and unpack instead, as does one whose reported digests do not verify, so a release is accepted exactly when it would be if verified whole.
+For a password login, pass it on standard input with `--login-password-stdin`; a value given to
+`--login-password` can be seen by other users of the machine.
+
+This SSHes into the server, detects its architecture, and makes the target download only the matching `fleet-agent` archive, signature, and release manifest (`wget` first, with `curl` fallback and retries). The archive stays in a private staging directory on the target, which reports its size and its BLAKE2b-512 and SHA-256 digests through the pinned SSH connection. The controller verifies the minisign signature against the BLAKE2b-512 digest (release signatures sign that digest), the trusted version/target binding, the size, and the SHA-256; only then does the target check the digests again, unpack the binary to `/opt/cenvero-fleet/`, and start it as a systemd service. The controller machine does not download agent archives from GitHub during auto-install, and neither the archive nor the binary crosses the SSH connection. A target without `b2sum`, `openssl` or `python3`, or without `tar`, streams the archive back for the controller to verify and unpack instead, as does one whose reported digests do not verify, so a release is accepted exactly when it would be if verified whole. A controller build that trusts an ML-DSA-87 release key also requires the archive's [post-quantum signature](releases-and-updates.md#signature-and-integrity-model).
+
+`fleet server bootstrap <server>` runs the same installer for a server that is already registered,
+and re-running it restarts the agent. What it needs and does:
+
+- **The target must run systemd**, and needs `curl` or `wget` and access to GitHub releases. A target
+  without systemd is refused before anything on it changes.
+- **`--agent-binary <file>`** uploads a local agent instead of the signed release. A build in `dist/`
+  is used only when you name it. A development build of the controller has no release to
+  download and uploads the agent built next to it.
+- **The target's sshd** must offer a key exchange and a host-key signature newer than SHA-1. One with
+  only SHA-1 key exchange, or only an `ssh-rsa` host-key signature (OpenSSH before 7.2 with just an
+  RSA host key), is refused.
+- **It must stay up.** The new agent has to run on the target and stay active for a few seconds. When
+  a step fails, the previous agent is put back.
+- **Reverse mode:** give the address agents can reach with `--controller`; a loopback address is never
+  used as the default. `--ttl` sets how long an enrolment token minted here stays valid.
+- `server bootstrap` uses `sudo` on the target unless you pass `--sudo=false`; `server add` uses it
+  only with `--sudo`.
 
 **Changed bootstrap host key.** The bootstrap SSH host key is pinned on first install. If a
 later install finds a *different* key (the box was reinstalled or re-keyed — or, rarely, a
 man-in-the-middle), the install does not silently trust it. On a terminal you are prompted —
 `host key for X has CHANGED (pinned A → presented B); replace and continue? [y/N]` (default
 No) — and answering yes re-pins the new key in `bootstrap_known_hosts` and continues. For
-non-interactive use, pass `--accept-new-host-key` (after verifying the new key out of band):
+non-interactive use, pass `--accept-new-host-key=SHA256:…` with the fingerprint you verified out
+of band (keep the `=`); only that key is accepted:
 
 ```bash
-fleet server add web-01 192.0.2.10 --login-user root --accept-new-host-key
-fleet server bootstrap web-01 --login-user root --accept-new-host-key   # retry an existing server
+fleet server add web-01 192.0.2.10 --login-user root --accept-new-host-key=SHA256:…
+fleet server bootstrap web-01 --login-user root --accept-new-host-key=SHA256:…   # retry an existing server
+fleet server reconnect web-01 --accept-new-host-key=SHA256:…                     # the agent's own host key
 ```
+
+Without a fingerprint the flag accepts whatever key the server presents, and says so in a warning.
+The fingerprint is compared when a pinned key changed; a first connection pins the key it gets.
 
 Removing a server with a managed agent tears it down on the remote host and removes the stored host-key entry:
 
@@ -163,7 +223,7 @@ Removing a server with a managed agent tears it down on the remote host and remo
 fleet server remove web-01
 ```
 
-The teardown goes through the agent's existing, already-authenticated connection, so it needs no login credentials — it works for an agent installed with a password, whose stored login key was never authorized for sshd. The agent starts the removal as a transient systemd unit (`cenvero-fleet-teardown-<token>`), which outlives the agent's own service being stopped, and the record is deleted only once the agent stops answering. If the agent cannot be reached or cannot start the unit, fleet falls back to SSH with the stored login credentials; `--via-ssh` uses SSH with the credentials you give instead.
+The teardown goes through the agent's existing, already-authenticated connection, so it needs no login credentials — it works for an agent installed with a password, whose stored login key was never authorized for sshd. The agent starts the removal as a transient systemd unit (`cenvero-fleet-teardown-<token>`), which outlives the agent's own service being stopped; it removes the unit and the binary first and stops the agent last. The record is deleted only once the agent stops answering. If the agent cannot be reached or cannot start the unit, fleet falls back to SSH with the stored login credentials; `--via-ssh` uses SSH with the credentials you give instead.
 
 To remove the local record without contacting the server (e.g. the server is gone):
 
@@ -171,11 +231,18 @@ To remove the local record without contacting the server (e.g. the server is gon
 fleet server remove web-01 --force
 ```
 
+Removing a server also deletes what the controller kept about it: its alerts, tags, edit history and
+metrics history. The host-key pin stays only if another server uses the same address and port.
+
 Reverse-mode servers should be registered before the agent dials in:
 
 ```bash
-fleet server add edge-01 unknown --mode reverse
+fleet server add edge-01 unknown --mode reverse              # prints a one-time enrolment token
+fleet server add edge-02 unknown --mode reverse --ttl 12h    # valid for 12 hours instead of 7 days
+fleet server enroll-token edge-01                            # mint a new one
 ```
+
+See [Transport Modes](transport-modes.md#enrolment-tokens) for how the token is used.
 
 ## Shell Access
 
@@ -193,7 +260,16 @@ The shell session is persistent: if the network drops mid-session, fleet prints 
 Connection lost. Reconnecting in 5s... (1/3)
 ```
 
-Typing `exit` ends the session cleanly with no retry.
+What you type while the connection is down is sent once it is back.
+
+Typing `exit` ends the session cleanly with no retry, even while background jobs of that shell still
+run. So does ending `fleet ssh` yourself: Ctrl-C when its input is a pipe, SIGTERM, or closing the
+terminal window or the web console's terminal tab ends the remote shell at once, and `fleet ssh`
+exits with 128 plus the signal number. Only a dropped connection keeps the shell alive. (An agent
+from before this release keeps the shell for the reconnect grace in every case.)
+
+`fleet ssh` is refused while a [command policy](#command-policy-and-approvals) is set, because
+commands typed into a shell cannot be checked.
 
 On the **server** side the session is kept alive after an unexpected disconnect (internet drop,
 crash) for the configured **reconnect grace** (default `10m`) so a reconnect re-attaches to the
@@ -202,7 +278,11 @@ changing it takes effect on the next connect with no agent re-bootstrap:
 
 ```bash
 fleet config set session-grace 15m             # keep dropped sessions alive 15 minutes
+fleet config set session-grace 0               # off: a dropped connection ends the shell
 ```
+
+The value needs a unit and is at most 30 days. An agent keeps up to 64 shells per controller key and
+256 in all, and removing a key from the agent ends its shells.
 
 It is asked during `fleet init` (and offered to existing installs via `fleet adjust-init`).
 
@@ -229,20 +309,27 @@ Results are shown per-server with the exit code. Non-zero exits are reported as 
 For anything a script or agent will parse or gate on, use the structured flags:
 
 ```bash
-fleet exec web-01 "systemctl is-active nginx" --json     # {stdout, stderr, exit_code, duration}
+fleet exec web-01 "systemctl is-active nginx" --json     # {stdout, stderr, exit_code, duration_ms, …}
 fleet exec web-01 "./migrate.sh" --timeout 5m --retry 2 --backoff 2s
 fleet exec web-01 "rm -rf /tmp/cache" --dry-run          # prints "would run: …" and exits
 fleet exec web-01 "./deploy.sh" --propagate-exit         # exit with the remote command's code
 fleet exec web-01 "./deploy.sh" --idempotency-key v3-2026-06-11   # cached result on retry
 ```
 
-`--json` emits a structured result; `--timeout` aborts a hung command (reported as `timed_out`,
-whichever side notices the deadline first); `--retry`/`--backoff` retry failures that
+`--json` emits a structured result: `stdout`, `stderr`, `exit_code`, `duration_ms`, `timed_out` and
+`agent_error`, plus `on_fail` with the outcome of an `--on-fail` command that ran. `--timeout`
+aborts a hung command (reported as `timed_out`, whichever side notices the deadline first) and
+keeps the output it had printed; `--retry`/`--backoff` retry failures that
 certainly never reached the server (it could not be reached, the SSH handshake failed, a
 reverse agent was not connected, the daemon was busy) and never a command that ran or might
 have: if the connection drops while the command runs, exec fails with "may have run; check
-before retrying" instead of running it again; `--dry-run` previews; `--propagate-exit` returns the remote exit code; and
-`--idempotency-key KEY` returns the cached result for `KEY` instead of re-running.
+before retrying" instead of running it again; `--dry-run` previews; `--propagate-exit` returns the remote exit code (a code above 255 becomes 1); and
+`--idempotency-key KEY` returns the cached result for `KEY`, with its exit code, instead of
+re-running. A result is kept for an hour, a retry waits for a run of the same key that is still
+going, and a run that never reached the server is not cached.
+
+Fleet reads its own flags anywhere on the line, so quote the remote command or put `--` before it.
+Standard input is not passed to the remote command; `exec` warns when something is piped into it.
 A command that starts something in the background (`./server &`) returns about 2 seconds
 after its shell exits; the background process keeps running, but output it writes after
 that is not collected, so redirect it (`nohup ./server >/var/log/server.log 2>&1 &`) or use
@@ -297,6 +384,8 @@ Follow a log:
 fleet service logs web-01 nginx.service --follow
 ```
 
+Ctrl-C ends a follow; a second one ends the command at once.
+
 Tailing reads backwards from the end of the file, so it stays fast on multi-gigabyte logs, and
 line numbers are exact. Following resumes each poll from a cursor on the agent, so only newly
 written bytes are read and no line is lost or repeated during bursts; a truncated or rotated
@@ -324,9 +413,13 @@ fleet server metrics web-01
 ```
 
 The daemon also polls metrics on a schedule (`runtime.metrics_poll_interval`, default `1m`) and
-feeds alert evaluation. Each cycle collects from up to 16 servers at once with a 20-second limit
+feeds alert evaluation. A server counts as offline after 2 failed polls in a row and as back online
+after 2 good ones. Each cycle collects from up to 16 servers at once with a 20-second limit
 per server, so a hung agent can no longer stall the poller. Every sample is kept as history
 (used by the dashboard's sparklines) for 30 days; the daemon prunes older samples hourly.
+
+A reading the agent could not take is shown as unavailable (`-`), not as zero, and neither raises
+nor clears an alert.
 
 ## Alerts
 
@@ -346,11 +439,15 @@ fleet alerts suppress <alert-id> --for 6h
 fleet alerts unsuppress <alert-id>
 ```
 
+An acknowledged alert stays acknowledged while its condition holds, and opens again when it gets
+worse.
+
 Current alert coverage includes:
 
 - metric thresholds
 - metrics collection failures
-- Slack/webhook notifications through `fleet notify` (desktop pop-ups for critical alerts are paused until a dependency-free native implementation lands)
+- Slack/webhook [notifications](#notifications) for critical alerts, through targets subscribed to the
+  `alert` event (desktop pop-ups are paused until a dependency-free native implementation lands)
 - suppression windows and cooldown reminders
 
 ## Firewall and Ports
@@ -365,6 +462,12 @@ fleet port list web-01
 fleet port open web-01 443
 fleet port close web-01 443
 ```
+
+`port list` and `firewall status` show the ports that are open for inbound traffic (`ALLOW` and
+`LIMIT` rules; lists are expanded, and ranges of up to 1024 ports). `port close` removes every ufw
+rule for exactly that port, whatever its protocol, source or address family. When a list or range
+rule still opens the port, it fails and names that rule. A change that was made but whose result
+could not be read back is recorded in the audit log as made, with the error.
 
 On unsupported platforms, the agent returns typed unsupported-capability errors instead of pretending success.
 
@@ -383,8 +486,9 @@ fleet port open web-01 2222
 fleet firewall enable web-01
 ```
 
-- **Direct mode:** the agent's port (the server record's `port`) must be allowed for inbound TCP from
-  anywhere, ahead of any rule that may block it. fleet parses the rules in the order the firewall
+- **Direct mode:** the agent's port must be allowed for inbound TCP, ahead of any rule that may block
+  it. That is the server record's `port` or, behind port forwarding, the port the agent really listens
+  on; `--json` output then has the recorded one as `record_port`. fleet parses the rules in the order the firewall
   applies them: ufw's from `ufw show added` (active or not), iptables' `INPUT` chain, the nftables
   chain fleet manages, and firewalld's zones (the zone that takes the controller's connection, by
   its source or interface, or every active zone when fleet cannot tell).
@@ -401,6 +505,8 @@ fleet firewall enable web-01
     shows where the server sees fleet coming from (after any NAT) and on which interface. A restricted
     allow is confirmed when every connection to the agent port matches it. A block that matches none
     of them, such as a blocklist entry for some other host, does not stand in the way.
+  - An allow for one address family counts only for that family, and one on an interface only when
+    the server's route back to the controller uses that interface.
   - **Not enough:** an allow for some traffic that does not include the controller's connection, one
     fleet cannot check (it could not list the connections, or the rule uses a named set or a rate
     limit), or one only outbound or for forwarding. The refusal names that rule and the address the
@@ -410,7 +516,9 @@ fleet firewall enable web-01
   - Some agent versions accept rules that block by address without naming a port; the current agent
     does not. Such a rule goes through only once the agent port is allowed ahead of it.
 - **Reverse mode:** the agent dials out and listens on no port. Enabling must keep established/related
-  traffic accepted (ufw's stock `before.rules` does) and outgoing traffic allowed.
+  traffic accepted (ufw's stock `before.rules` does) and outgoing traffic allowed: ufw `out` rules
+  that deny, reject or limit, and firewalld policies or direct rules for outgoing traffic that may
+  block the agent's connection, are refused.
 - **Fail closed:** if fleet can't read the state, it refuses.
 - **Override:** `--force-i-have-console` skips the refusal. It is only for a person with out-of-band
   console access who accepts losing the agent, never for scripts or AI agents. Under any `--token` /
@@ -429,21 +537,27 @@ fleet fw enable web-01 --safe            # human summary; add --json for JSON on
 
 - **nftables and iptables:** established/related and loopback traffic are accepted before the drop
   policy.
+- **IPv6:** the nftables rules cover it and accept ICMPv6. With iptables, `enable` does the same in
+  ip6tables: it accepts loopback, established/related and ICMPv6 and then drops. The agent port must
+  be allowed there too, which `fw allow` does along with iptables. Where ip6tables can't be used, the
+  output warns that IPv6 is not filtered.
 - **firewalld:** can be enabled from a stopped state. The agent port is read from the offline permanent
   config, and `fw allow` writes it there with `firewall-offline-cmd`. `fw allow` never runs
   `firewall-cmd --reload`.
 - **Self-revert timer:** armed before the change, using `systemd-run`, or `setsid` where systemd isn't
   available.
-  - After `--undo-after` seconds (default 60) it restores the earlier state unless you cancel it.
+  - After `--undo-after` seconds (default 60, at least 30) it restores the earlier state unless you
+    cancel it.
   - Nothing cancels it automatically. The summary prints the cancel command, for example
-    `fleet exec web-01 'systemctl stop fleet-fw-safe-revert-….timer'`.
+    `fleet exec web-01 'systemctl stop fleet-fw-safe-revert-….timer'`. It is also printed when fleet
+    could not confirm that the timer was armed.
   - Cancel it once `fleet server reconnect web-01` succeeds.
-- **What the undo restores:** the policy and the rules that enable added. It never removes allow rules.
+- **What the undo restores:** the policy, and only the rules this run added. When the policy already
+  dropped traffic before the run, the undo changes nothing.
 - **What it can't restore:**
   - changes made by anyone else in the meantime;
   - ufw rules, which stay in ufw's config;
-  - firewalld zone changes;
-  - ip6tables, which fleet doesn't touch.
+  - firewalld zone changes.
 - **Persistence:** nftables and iptables changes aren't persisted, so a reboot also drops them.
 
 ## Tags and Groups
@@ -471,6 +585,10 @@ fleet health --json              # machine-readable report
 fleet health --group role=web --watch --disk 90 --load 1.5
 ```
 
+A reading that could not be taken (no `/proc` or `df` on the server, for example) is reported as the
+problem `unknown`, and `--json` lists the readings in `unknown` (`swap`, `disk`, `reboot`, `load`,
+`clock`). Such a server is not counted as healthy. A `--group` that matches no server is an error.
+
 A live resource table and a single-server checklist:
 
 ```bash
@@ -480,7 +598,8 @@ fleet doctor web-01              # agent/ports/disk/swap/reboot/clock checklist 
 ```
 
 `top` reads swap from the agent's metrics snapshot (agents older than this release fall back to
-`free -b`) and does not write an audit entry per refresh.
+`free -b`), shows `-` for a reading it does not have, and does not write an audit entry per refresh.
+`doctor` exits 1 when a check fails, and says `unknown` when it cannot tell whether a reboot is needed.
 
 A machine-readable snapshot of the fleet (hostname, IPs, OS, resources, ports, services, tags),
 cached under `data/inventory.json`:
@@ -499,9 +618,18 @@ fleet journal web-01 --unit nginx.service --since 1h --grep error
 fleet journal web-01 --unit nginx.service --follow
 ```
 
-`journal --follow` resumes from journalctl's cursor on every poll, so bursts are not truncated
-and nothing is printed twice. On systemd 237 or newer (with PCRE2), `--grep` runs on the server
-as a literal, case-insensitive match against the message text; older systems filter locally.
+`svc status` exits 1 when the unit does not exist or its state cannot be read; with `--json` it still
+prints the state first, with systemd's `load_state`.
+
+For `journal`:
+
+- `--since` takes how far back to start, with a unit (`30m`, `1h`, `2d`, `1h30m`), or anything
+  journalctl accepts (`'2026-01-31 08:00'`, `yesterday`). A bare number is refused.
+- `--grep` keeps the lines that contain the text, in any case, anywhere in the printed line: time,
+  host, program or message. `-n` counts matching lines. The search goes through the unit's newest
+  20,000 entries (more when `-n` is larger) and says so when it stopped there.
+- `--follow` resumes from journalctl's cursor on every poll, so bursts are not truncated and nothing
+  is printed twice. Ctrl-C ends it.
 
 Capture a config baseline and detect drift later:
 
@@ -510,23 +638,66 @@ fleet drift capture web-01 --paths /etc/ssh/sshd_config,/etc/fstab
 fleet drift web-01               # report what changed since the baseline
 ```
 
-Send fleet events (offline, job-failed, drift, destructive) to Slack or a webhook:
+| Exit status of `fleet drift` | Meaning |
+|---|---|
+| 0 | Nothing changed. |
+| 1 | A file changed or is missing. |
+| 2 | It could not be checked: the server was not reachable, or there is no baseline. No `drift` notification is sent. |
+
+Files that are large or not text are compared by their SHA-256, computed on the server. If an older
+baseline holds only part of such a file, `drift` says so: capture it again.
+
+### Notifications
+
+Send fleet events to Slack or a webhook:
 
 ```bash
-fleet notify add slack https://hooks.slack.com/... --on offline,job-failed,drift
-fleet notify list
+fleet notify add slack https://hooks.slack.com/... --on offline,alert,job-failed,drift
+fleet notify list                       # scheme and host only; --show-urls prints the full URLs
 fleet notify test --event offline
 ```
+
+| Event | Sent when |
+|---|---|
+| `offline`, `online` | A server stops answering (2 failed polls in a row), or answers again. At most one `offline` per server every 30 minutes. |
+| `alert` | A critical CPU, memory or disk alert opens. While it stays open and is not acknowledged, it is sent again at most once per `runtime.alert_notify_cooldown` (default `6h`). |
+| `job-failed` | A tracked background job fails or is lost. |
+| `drift` | `fleet drift` finds a change. |
+| `destructive` | A destructive command succeeded (see below). |
+
+A webhook URL is a credential: whoever has it can post to the channel. That is why `notify list` shows
+only its scheme and host. `notify rm` takes the number from that list or the exact URL.
 
 The `destructive` event fires after a destructive CLI command succeeds (for example
 `server remove`, `file rm`, firewall changes, `secret` changes, `sync`, `key rotate` or setting
 tags). The message names the command, the target server and the operator, never other
-arguments. `exec`, `ssh` and `job run` do not fire it.
+arguments. `exec`, `ssh` and `job run` do not fire it. Destructive actions in the web console do.
 
-Targets on loopback, private or link-local addresses are refused unless added with
-`--allow-internal` (for a webhook receiver on the controller's own network); the cloud
-metadata address stays blocked either way. Re-adding a target replaces its events and
-this setting.
+Targets on loopback, private or link-local addresses, and on `100.64.0.0/10` (carrier-grade NAT, also
+used by Tailscale), are refused unless added with `--allow-internal` (for a webhook receiver on the
+controller's own network); cloud metadata and credential endpoints stay blocked either way.
+Re-adding a target replaces its events and this setting.
+
+A delivery that fails with a connection error or status 429 or 5xx is tried again after 1 and 3
+seconds. One that still fails is written to the audit log as `notify.failed`. Deliveries use the proxy
+from `HTTPS_PROXY` / `HTTP_PROXY`.
+
+**Signed webhooks.** With a secret, the receiver can check that a message came from this controller:
+
+```bash
+fleet notify add webhook https://ops.example.com/fleet --on alert,offline --signing-secret-file ./hook.secret
+```
+
+The file (`-` for standard input) holds at least 16 characters. The secret is kept in `notify.json`,
+readable only by you, is never printed, and stays when you re-add the target without the flag. Slack
+targets can't be signed. Every delivery then has two headers:
+
+- `X-Fleet-Timestamp`: when it was sent, in Unix seconds.
+- `X-Fleet-Signature`: `sha256=` and the hex HMAC-SHA256, keyed with the secret, of the timestamp, a `.`
+  and the exact request body.
+
+The receiver computes the same HMAC, compares the two in constant time, and refuses a timestamp more
+than a few minutes old.
 
 ## Operating Safely and Unattended
 
@@ -546,6 +717,13 @@ fleet token revoke <id>
 FLEET_TOKEN=<id> fleet exec web-01 "./deploy.sh"
 ```
 
+`--config-dir` and `--token` must come before the command name, once each: `fleet --token <id> exec
+web-01 uptime`. Anywhere else they are refused, with or without a token.
+
+A token's name starts with a letter or digit, uses letters, digits, `.`, `_` and `-` (at most 64
+characters) and is unique. `token revoke` takes the ID prefix `token list` shows, the name, or the
+secret itself.
+
 Token flags: `--servers` (named servers), `--group EXPR` (tag scope), `--allow` / `--deny`
 (top-level commands), `--allow-secret <name>` (repeatable — secrets this token may inject),
 `--read-only-default` (deny non-read commands unless allowed), and `--destructive` (permit
@@ -556,11 +734,21 @@ UIs, fan-out reads, or cross-server transfers it can't fully vet) is denied, it 
 or modify tokens, and it can inject **only** the secrets in its `--allow-secret` list (an
 unscoped admin token is unrestricted). Token IDs are stored hashed at rest.
 
+- Running a command counts as destructive, so a token that uses `exec` needs `--destructive`.
+- `--deny` covers only the command it names. Commands that do the same thing are separate: deny `fw`
+  as well as `firewall`, `svc` as well as `service`, and `ssh`, `cron`, `guard` and `job` as well as
+  `exec`.
+- `--read-only-default` also refuses the changing parts of commands that mostly read: `port open` and
+  `port close`, `drift capture`, and `alerts ack`, `suppress` and `unsuppress`.
+- A server-scoped token can never run `server add` or `server remove`, and no scoped token can run
+  `audit` or edit a file interactively.
+
 A scoped token also cannot use the controller's own files as the local side of a command: the
 configuration directory (token store, secrets, policies, server records), private keys,
 `known_hosts`, data, logs and databases are refused as a source or destination for `file
 upload`/`download`, `sync`, `service logs --export` and `file edit --content/--edits`, as is a
-directory tree that contains them. That stops, for example, uploading the controller key to an
+directory tree that contains them. So are the dot-files and dot-folders of your home directory and the
+folder of the `fleet` binary. That stops, for example, uploading the controller key to an
 in-scope server or downloading over `tokens.json`. Refusals are audited as `rbac.denied`.
 
 Tokens bound what an automation — an AI agent, a CI job — can do **through `fleet`**. They are
@@ -568,44 +756,106 @@ not an operating-system security boundary: a process running as the same OS user
 controller can read its key files directly, drop the token, or point `--config-dir` at a
 directory of its own. To contain an agent you do not fully trust, run it as a separate OS user
 that cannot read the controller's configuration directory, and give it only the `fleet`
-invocations it needs (for example through a wrapper or `sudo` rule that sets the token).
+invocations it needs, for example through a wrapper or `sudo` rule. The wrapper should pass both
+`--config-dir` and `--token` first, put the caller's arguments after the command name, and set
+`FLEET_CONFIG_DIR` and `FLEET_TOKEN` too.
 
 ### Named secrets
 
 Store credentials by name (never echoed) and inject them per-command as environment variables;
-the value is redacted from stdout, stderr, and the audit log:
+exact copies of the value are masked in stdout, stderr and the audit log:
 
 ```bash
-fleet secret set deploy_key --generate 40      # or --value …, or from stdin
+fleet secret set deploy_key                    # asks for the value, without showing it
+fleet secret set deploy_key --value-file ./key # or from a file ('-' = standard input)
+fleet secret set deploy_key --generate 40      # or a random one
 fleet secret list                              # names and creation times only
 fleet secret rotate deploy_key --length 40
 fleet secret rm deploy_key
 
 fleet exec web-01 "./deploy.sh" --secret DEPLOY_KEY=@deploy_key
+fleet exec web-01 "./deploy.sh" --secret-file DEPLOY_KEY=./key   # from a file ('-' = standard input)
 ```
 
-`VAR=@name` resolves a stored secret into `$VAR`; `VAR=literal` injects a literal. The variable
+`VAR=@name` resolves a stored secret into `$VAR`. `VAR=literal` injects a literal, but like `secret set
+--value` it puts the value on your command line, where other users of the machine can read it; both
+warn about that. One line ending at the end of a file or of standard input is removed. Each stored value is
+encrypted and tied to its name, so a value copied to another name in `secrets.json` is refused. A
+store from before encryption is encrypted the first time it is read; older backups still hold the plain
+values.
+
+The variable
 is set in the environment of the whole remote command (every part of `a; b`, pipelines and
 subshells), and agents with the `exec.env` capability receive it outside the command line, so the
 value never shows up in the remote process list. Older Linux/macOS agents get an
-`export VAR='…';` prefix instead; older Windows agents refuse `--secret` with an error asking for
-an agent update. Add reusable
-redaction patterns with `fleet policy set redact-pattern '<regex>,<regex>'` (toggle the built-in
-defaults with `redact-defaults on|off`).
+`export VAR='…';` prefix instead, with a warning; older Windows agents refuse `--secret` with an error
+asking for an agent update.
+
+Redaction patterns mask what looks like a credential in the output of `exec`, `job logs`, `run` and
+`guard` / `confirm` / `revert`, and in audited commands:
+
+```bash
+fleet policy set redact-pattern 'AKIA[0-9A-Z]{16}' 'ghp_[A-Za-z0-9]{36}'   # one regex per argument
+fleet policy set redact-pattern ''                                       # clear them
+fleet policy set redact-defaults on                                      # the built-in patterns
+fleet policy show
+```
+
+Each argument is one pattern, commas included, and setting patterns replaces the stored list. The
+built-in patterns cover `KEY=value` and `key: value` for names such as `password`, `token` or
+`api_key` (also quoted and in JSON), private keys, AWS key IDs, JWTs, bearer tokens and passwords in
+URLs. **Redaction is a guard rail that works as well as its patterns, not a security boundary:** a
+command that encodes or splits a value prints it unmasked. The output of `logs`, `journal`, `ssh` and
+the file commands is **not** masked.
+
+If the stored policy (`policy.json`) can't be read, `exec` and `run` refuse to start. Confirming or
+reverting a guard still goes on, but its output is withheld.
 
 ### Audit trail
 
 Every state-changing action is appended to a hash-chained audit log (`logs/_audit.log`), readable
-with `fleet logs` and shown in the dashboard's **Ops** view. Alongside server, file, key and
+with `fleet logs` and shown in the dashboard's **Ops** view. Its `--server` and `--service` filters
+match an entry's target exactly; `--search` finds text in any field. Alongside server, file, key and
 config changes it records:
 
-- `exec.run` — each remote command per server, with its exit code, `timed_out=true` or the error
-  (secret values appear only as `VAR=@name`; `on_fail=true` marks `--on-fail` runs)
+- `exec.run.start` and `exec.run` — each remote command per server, before it runs and after, with its
+  exit code, `timed_out=true` or the error (secret values appear only as `VAR=@name`; `on_fail=true`
+  marks `--on-fail` runs)
+- `job.run.start`, `job.run`, `cron.add`, `cron.rm`, `guard.arm`, `guard.confirm`, `guard.revert` — jobs,
+  cron changes and guards; the cron and guard actions have a `.start` entry too
+- `playbook.run`, `playbook.exec`, `playbook.result`, `tunnel.open`, `tunnel.connect` — a playbook or
+  tunnel does not start when its entry can't be written
 - `approval.stage`, `approval.approve`, `approval.reject` — the approval id and command
 - `cmd-policy.set`, `policy.set` (the redaction pattern count only)
 - `secret.set`, `secret.rotate`, `secret.remove` — the secret's name, never its value
 - `token.create`, `token.revoke` — the token name and its short display id, never the full id
-- `file.delete.failed` (and other `*.failed` file actions) for refused or failed attempts
+- `notify.add`, `notify.remove`, `notify.failed`, `automation.set`, `automation.remove`
+- `config.set`, `config.export`, `config.import`, `config.backup`, `key.rotate`, `key.migrate` and their
+  `.failed` or `.start` entries
+- `server.enroll_token`, `server.host_key.pinned`, `server.host_key.replaced`, and `server.reverse.*` for
+  reverse agents (connected, refused, enrolled, given a new key, replaced, disconnected)
+- `firewall.enable.attempt`, `port.open.attempt` and their `.failed` entries; a change whose result could
+  not be read carries `outcome=` and `error=`
+- `file.download.failed`, `file.upload.failed`, `file.copy.failed`, `file.delete.failed` (and other
+  `*.failed` file actions) for refused or failed attempts
+- `webui.command` and `webui.terminal` — what the web console ran, refused or cancelled, and when a
+  shell ended
+
+Check that the log is as fleet wrote it:
+
+```bash
+fleet audit verify             # exit 1, with the problems, when the log is not intact
+fleet audit verify --json
+fleet audit reseal             # after you reviewed a problem: accept the log as it is now
+```
+
+`verify` checks the hash chain and the head record `logs/_audit.log.head`, which holds the number of
+entries and the last hash. It finds entries that were edited, reordered, removed or cut off. A half
+written last line, after a crash or a full disk, is moved to `logs/_audit.log.torn`, and logging goes on.
+
+The log is **corruption-evident, not tamper-proof**: the chain uses no key, so someone who can write to
+the config directory and rewrites the log and its head record together is not detected. Ship the log to
+another machine if you need more than that.
 
 ### Dead-man's-switch (auto-rollback)
 
@@ -620,6 +870,18 @@ fleet confirm <id>               # keep the change (cancels the revert)
 fleet revert  <id>               # undo it now
 ```
 
+- **The revert is armed first, and the countdown starts then.** If it can't be armed, the risky command
+  does not run. A risky command that takes longer than `--revert-after` is reverted while it runs.
+- **It survives a reboot on systemd servers.** The timer is a unit,
+  `/etc/systemd/system/fleet-guard-<id>.timer`; after a reboot it fires `--revert-after` after boot.
+  Without that, fleet falls back to a transient timer or a background process, warns, and the revert is
+  lost if the server reboots first.
+- **A failed risky command exits 1 and leaves the revert armed.** The error says so. Still run `fleet
+  confirm` or `fleet revert`.
+- `fleet confirm` fails (exit 1) when the revert has already fired. `fleet revert` after that runs
+  nothing.
+- The state of a guard is kept on the server in `/var/lib/cenvero-fleet-agent/guards/<id>/`.
+
 The command policy (`fleet cmd-policy`) applies to the `--revert-cmd` as well as to the risky
 command: the revert runs on the server too, so a denied command cannot be passed as the undo.
 
@@ -631,7 +893,7 @@ out of the server (downgrade to a warning with `--guard-warn`).
 Deny or confirm-gate dangerous commands fleet-wide, and stage commands for human sign-off:
 
 ```bash
-fleet cmd-policy set deny "rm -rf /,mkfs*"     # substring, or glob when * / ? present
+fleet cmd-policy set deny "rm -rf /,of=/dev/sd*"     # substring, or glob when * / ? present
 fleet cmd-policy set confirm "reboot,shutdown*"
 fleet cmd-policy show
 
@@ -640,6 +902,15 @@ fleet exec web-01 "./deploy.sh" --require-approval   # stage instead of running
 fleet approvals list
 fleet approve <id>                             # review, confirm and run it; or: fleet approvals reject <id>
 ```
+
+A pattern matches anywhere in the command, whatever its spacing and quoting. The policy covers `exec`,
+`job run`, `cron add`, `guard` (with its `--revert-cmd`), playbook steps and `chmod` from the file
+managers, and while one is set `fleet ssh` is refused.
+
+**It is a guard rail against mistakes, not a security boundary.** The controller checks it before it
+sends a command; the agent enforces nothing, and a command written to avoid the patterns gets past them.
+Use a separate account or a [scoped token](#scoped-rbac-tokens) to limit what someone may do. If
+`cmd-policy.json` is damaged or has no pattern lists, commands are refused until you fix it.
 
 `--require-approval` stages the command together with its exec options (`--timeout`, `--retry`,
 `--backoff`, `--guard`, `--confirm`, `--on-fail`, `--idempotency-key`, and secrets as
@@ -653,7 +924,9 @@ so a staged command cannot pose as a different one on the approver's terminal
 (without a terminal, pass `--yes` after reviewing it). It then runs the command once, through the
 normal `fleet exec` path, so cmd-policy, guard, redaction, audit and RBAC apply again at run
 time. The outcome is recorded on the approval (`executed` or `failed`, with the exit code) and
-shown by `fleet approvals list`. A scoped RBAC token cannot approve.
+shown by `fleet approvals list`, with who approved it. A scoped RBAC token cannot approve. A request
+is refused if the token that staged it has been revoked, or if its server name now points to another
+address.
 
 ## Playbooks
 
@@ -671,6 +944,12 @@ fleet run deploy.yaml web-01                                # a single named ser
 Targets resolve from a positional server, else `--group EXPR`, else the playbook's own `hosts`
 expression.
 
+- A key fleet does not know, in the playbook or a step, is an error, so a misspelled `rollback:` can't
+  go unnoticed.
+- A `check` that gives no answer (it timed out, or the server could not be reached) fails the step; its
+  `apply` does not run.
+- Steps go through the command policy. `--confirm` allows the ones it marks confirm-required.
+
 ## Scheduled Jobs and Background Jobs
 
 Manage cron jobs on a server:
@@ -680,6 +959,9 @@ fleet cron add web-01 --name nightly-backup --schedule "0 3 * * *" --cmd "/usr/l
 fleet cron list web-01
 fleet cron rm web-01 --name nightly-backup
 ```
+
+Fleet escapes `%` in `--cmd` for cron, so write the command as you would in a shell. When the end
+marker of a fleet block is missing from the crontab, `cron add` and `cron rm` refuse to change it.
 
 Run and track detached background jobs (they keep running on the server independent of your
 session):
@@ -695,6 +977,14 @@ fleet job wait   <id> --timeout 30m            # block until it finishes; exits 
 The optional `--name` label is shown in the `NAME` column of `fleet jobs` so a long-running
 job is easy to recognize. Captured output goes to a `0600`, per-job unpredictably-named
 logfile on the server (not world-readable).
+
+- When the server can't start the job (it has no `setsid`, or it is a Windows server), `job run` fails
+  with "nothing was started" and records no job.
+- On systemd servers a job runs in its own unit, so it goes on when the agent restarts or is updated.
+- `job logs` masks output with the same [redaction patterns](#named-secrets) as `exec`, and is refused
+  when they can't be loaded. While patterns are set, `--follow` prints whole lines only.
+- `job logs` shows up to 4 MiB and says when the start of a log is left out.
+- `--poll` (`job logs --follow`, `job wait`) is at least `500ms`.
 
 The [background helper](#background-helper) keeps checking running jobs, so `fleet jobs` shows a
 finished job as `done` and a failed one fires the `job-failed` notification (once) without anyone
@@ -722,6 +1012,10 @@ files on each server, plus an mtime sweep that cleans up orphans. Change it any 
 fleet config set job-log-retention 30d         # keep job logs 30 days (7d/30d/12h… or 0=never)
 ```
 
+The value needs a unit (`h`, `d`, `w`, …) and is at most 10 years. A bare number that an earlier
+release stored still means days. A running daemon uses a new value at its next hourly run. Logs of
+jobs that still run are kept.
+
 It is also asked during `fleet init` (and offered to existing installs via `fleet adjust-init`).
 
 ## Port Tunnels
@@ -731,7 +1025,10 @@ Forward a local (loopback-only) port to a host:port reachable from a server:
 ```bash
 fleet tunnel web-01 5432:db.internal:5432      # localhost:5432 → db.internal:5432 via web-01
 fleet tunnel web-01 8080:80                     # shorthand: target host = localhost on web-01
+fleet tunnel web-01 15432:[fd00::2]:5432        # an IPv6 target goes in brackets
 ```
+
+The tunnel runs until Ctrl-C. When the connection to the server is lost, it ends with an error.
 
 ## Agents
 
@@ -746,7 +1043,14 @@ fleet agent update --group role=web --canary 1 # update 1, health-check, then th
 every canary agent has reconnected, answers, and reports the new version (it retries for up to
 90 seconds while the agent restarts). Host health problems on a canary (no swap, high load, a
 full disk, a pending reboot, clock skew) are printed but do not stop the rollout; add
-`--strict-health` to also require a healthy host.
+`--strict-health` to also require a healthy host (a reading that is `unknown` then counts as a
+failure). Servers that are already up to date are not used as canaries.
+
+| Exit status of `agent update`, `sync-agent` and `update apply` | Meaning |
+|---|---|
+| 0 | Every server succeeded. |
+| 1 | Nothing succeeded, or a canary failed. |
+| 3 | Some servers were updated and some failed; the output names them. |
 
 ## Shell Integration
 
@@ -758,6 +1062,11 @@ fleet automation list
 fleet shell-init --install                     # append the loader snippet to your shell rc
 fleet autocomplete install                     # cached tab-completion (no per-shell fleet fork)
 ```
+
+`shell-init` writes fish syntax when `$SHELL` is fish; a stored script is loaded as it is, so for fish
+it has to be fish code. `automation set` refuses an empty script. When `shell-init --install`,
+`autocomplete install` or `fleet skill` changes a file you already have, the old version stays next to
+it as `<file>.fleet-backup-<time>`.
 
 `fleet autocomplete install` writes a completion file your shell loads **once** (a `_fleet`
 function in zsh's `$fpath`, a fish completions file, or a sourced bash file) rather than
@@ -782,6 +1091,8 @@ The current template flow can:
 - open ports
 - add firewall rules
 
+A key fleet does not know in a template is an error, and nothing is applied.
+
 ## Keys
 
 Inspect and rotate controller keys:
@@ -790,15 +1101,19 @@ Inspect and rotate controller keys:
 fleet key fingerprint
 fleet key export-pub
 fleet key audit
-fleet key rotate
+fleet key rotate                     # shows the plan and asks; --yes skips the question
+fleet key rotate --skip-unreachable  # leave out servers that can't be reached
+fleet key rotate --catch-up          # only move servers an earlier rotation left out
 ```
 
 ### Moving to the post-quantum controller key
 
 New installs use the hybrid post-quantum controller key `mldsa44-ed25519` (ML-DSA-44 + Ed25519,
-OpenSSH's `ssh-mldsa44-ed25519`). An install made before it existed keeps its classical key until
+OpenSSH's `ssh-mldsa44-ed25519`). `fleet init` also offers `ed25519` (classical); `rsa-4096` and `both`
+are legacy and need `--accept-legacy-crypto`. Fleet can't load keys with a passphrase, so `init
+--passphrase` is refused. An install made before it existed keeps its classical key until
 you re-select: `fleet errors` says so, `fleet adjust-init` asks once, and `fleet key migrate` asks
-at any time (`--yes` skips the question).
+at any time (`--yes` skips the question; an answer piped in has to be `1` or `2`).
 
 ```bash
 fleet key migrate                    # choose the algorithm; choosing post-quantum starts the rotation
@@ -819,7 +1134,10 @@ What it does, and does not do:
   existing (Ed25519 or RSA) key
 - does not touch stored secrets: their encryption key still comes from the old key file, which is
   why that file must stay in `keys/` (and in backups) even after the old key is retired
-- `fleet key rotate` is refused from the start of a migration until the old key is retired
+- `fleet key rotate` is refused from the start of a migration until the old key is retired, and a
+  migration does not start or go on while a rotation is unfinished
+- a direct-mode agent installed on a post-quantum controller also gets a classical key at first, in case
+  it can't use the new one yet; fleet records that as an unfinished migration, which then ends by itself
 
 Retiring the old key is automatic. The first run that finds every server on the new key — every
 server record readable, and every direct-mode server that uses the controller key accepting a
@@ -831,15 +1149,30 @@ yourself). `--retire-old-key` runs only the retirement step, under the same rule
 any server still needs the old key. Long-running processes (the daemon) follow the change without
 a restart.
 
-What is post-quantum afterwards: the key exchange of every session with an updated agent, and the
-controller's login to direct-mode agents. Host keys are not yet.
+What is post-quantum afterwards: the key exchange of every session with an updated agent
+(`mlkem768x25519-sha256`), and the controller's login to direct-mode agents. Host keys are not yet. An
+agent from 2.7.0 or older uses a classical key exchange and the classical key until you update it.
 
-`fleet key rotate` supports both direct and reverse fleets. The result includes two lists:
+### Rotating the controller key
+
+`fleet key rotate` replaces the controller key on every direct and reverse server. On a terminal it
+shows what it will do and asks. It keeps a journal in `data/key-rotation.json`; a failure or Ctrl-C
+rolls every server back, and if fleet itself is killed, the next `fleet key rotate` finishes that
+rotation or rolls it back first.
+
+A server that can't be reached stops the rotation before anything changes. When a key may be
+compromised and one dead server must not keep it in use, add `--skip-unreachable`. A server left out
+still trusts the retired key until fleet has moved it: the background helper does that once the server
+is back, the next rotation does it too, and `--catch-up` does it right away. A reverse-mode server left
+out has to be enrolled again.
+
+The result (JSON) includes:
 
 - `rotated_servers` — servers whose authorized keys were updated
 - `verified_servers` — servers where the new key was confirmed working via a live test connection before the old key was removed
-
-If a server appears in `rotated_servers` but not `verified_servers`, the rotation was rolled back for that server. A fully successful rotation has both lists identical.
+- `unreachable_servers` — servers left out by `--skip-unreachable`, with the reason
+- `caught_up_servers` — servers an earlier rotation had left out and this one moved
+- `warnings` — what needs a look although the rotation succeeded
 
 For reverse-mode servers, the rotation flow is:
 1. Sends the new controller host key to the agent (agent now trusts both old and new)
@@ -857,13 +1190,15 @@ fleet backup
 fleet backup --output /backups/fleet-$(date +%Y%m%d).tar.gz
 ```
 
-The archive includes server records, keys, audit logs, and database files. Lock files, WAL journals, and in-progress temp files are excluded automatically.
+The archive includes server records, keys, audit logs, and a consistent snapshot of the SQLite databases. Lock files, database journals and in-progress temp files are left out. Keep the archive private: it holds the controller's keys.
 
-Restore from a backup:
+Restore from a backup, with the daemon and the web console stopped:
 
 ```bash
 fleet config restore /backups/fleet-20260417.tar.gz
 ```
+
+The archive is checked before anything changes. The config directory it replaces is kept as `<config-dir>.pre-restore-<time>`, and the command prints that path; delete it when you no longer need it. See [Backup and Restore](configuration-and-storage.md#backup-and-restore) for the limits and for databases outside the config directory.
 
 After reinstalling the OS or moving to a new machine, re-attach fleet to an existing config directory:
 
@@ -871,18 +1206,11 @@ After reinstalling the OS or moving to a new machine, re-attach fleet to an exis
 fleet recover --from-dir /mnt/old-drive/.cenvero-fleet
 ```
 
-`fleet recover` checks database connectivity, verifies the config is readable, and prints the exact `--config-dir` flag and `FLEET_CONFIG_DIR` export for your shell profile. If the config was written by a different fleet version, it tells you which version to match before proceeding. Use `--skip-version-check` only if you know what you are doing.
+`fleet recover` connects to the database and fails when it can't, verifies the config is readable, warns about paths in it that point outside the directory, and prints the exact `--config-dir` flag and `FLEET_CONFIG_DIR` export for your shell profile. `--db-backend`, `--db-dsn` and `--db-dsn-file` name another database for that check only; they are not saved. If the config was written by a different fleet version, it tells you which version to match before proceeding. Use `--skip-version-check` only if you know what you are doing.
 
 ## Config Migrations
 
-After upgrading fleet, you may see:
-
-```
-⚠  Your fleet config (init_version=1) is behind this version (init_version=2).
-   Run 'fleet adjust-init' to review and apply configuration changes.
-```
-
-Run:
+After upgrading fleet, `fleet errors` may say that the controller config needs updating. Run:
 
 ```bash
 fleet adjust-init
@@ -893,7 +1221,7 @@ This walks through every pending change interactively:
 - `[✕] removed field` — shows what was removed and why, cleans up the config entry
 - `[+] added field` — prompts for a value for the new option
 
-The config is saved and stamped with the current `init_version` when done. It is safe to run at any time.
+The config is saved and stamped with the current `init_version` when done. It is safe to run at any time, and it also repairs a config that other commands refuse because a required setting is missing.
 
 ## Dashboard
 
@@ -905,7 +1233,8 @@ fleet dashboard
 
 The dashboard is a live operations console. It refreshes in the background every 5 seconds
 (`+`/`-` change the interval, `p` pauses, `r` refreshes now); the header shows how old the data
-is and keeps the last good snapshot on screen if a refresh fails. It fits any terminal from
+is and keeps the last good snapshot on screen if a refresh fails. A server not seen for a few poll
+intervals is marked stale (`◌`), and its services show their last known state. It fits any terminal from
 80×24 up, works with the keyboard and the mouse, and stays readable on 256- and 16-colour
 terminals and with `NO_COLOR`.
 
