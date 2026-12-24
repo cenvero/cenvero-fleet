@@ -693,7 +693,10 @@ func (a *App) MoveFile(srcServer, srcPath, dstServer, dstPath string, opts FileT
 }
 
 // MoveDir moves a directory tree between servers (rename within one server,
-// otherwise copy-then-recursive-delete). Returns files moved (0 for a rename).
+// otherwise copy-then-recursive-delete). An existing destination folder is
+// merged into: same-named files are replaced, everything else in it stays.
+// Returns files moved (0 for a rename; entries moved for a merge within one
+// server).
 func (a *App) MoveDir(srcServer, srcPath, dstServer, dstPath string, opts FileTransferOptions, progress ProgressFunc) (int, error) {
 	// Check the source before copying anything: its removal is refused by the
 	// agent anyway, but only after the whole resolved tree was copied.
@@ -701,7 +704,11 @@ func (a *App) MoveDir(srcServer, srcPath, dstServer, dstPath string, opts FileTr
 		return 0, err
 	}
 	if srcServer == dstServer {
-		return 0, a.RemoteRename(srcServer, srcPath, dstPath)
+		err := a.RemoteRename(srcServer, srcPath, dstPath)
+		if remoteErrorCode(err) != errCodeRenameFailed {
+			return 0, err
+		}
+		return a.mergeRemoteDir(srcServer, srcPath, dstPath, err)
 	}
 	n, err := a.CopyDir(srcServer, srcPath, dstServer, dstPath, opts, progress)
 	if err != nil {
@@ -712,6 +719,121 @@ func (a *App) MoveDir(srcServer, srcPath, dstServer, dstPath string, opts FileTr
 	}
 	a.auditMove(srcServer, srcPath, dstServer, dstPath)
 	return n, nil
+}
+
+// mergeRemoteDir moves the contents of srcPath into the existing folder
+// dstPath of the same server, by renames. renameErr is why the plain rename
+// failed; it is returned unchanged when dstPath is not a folder to merge into.
+//
+// Everything is planned from listings first, so a clash (a file where the
+// other side has a folder) is refused before anything moved. Source folders
+// are removed only once empty, never recursively: whatever was not moved, or
+// appeared meanwhile, stays where it is.
+func (a *App) mergeRemoteDir(serverName, srcPath, dstPath string, renameErr error) (int, error) {
+	server, err := a.GetServer(serverName)
+	if err != nil {
+		return 0, err
+	}
+	style := TargetPathStyleForServer(server)
+	for _, p := range []string{srcPath, dstPath} {
+		st, err := a.StatRemoteFile(serverName, p)
+		if err != nil || !st.Entry.IsDir || st.Entry.IsSymlink {
+			return 0, renameErr
+		}
+	}
+	type move struct{ from, to string }
+	var moves []move
+	var emptied []string // source folders, children before parents
+	refuse := func(format string, args ...any) error {
+		return fmt.Errorf("cannot merge %s into %s: %s; nothing was moved", srcPath, dstPath, fmt.Sprintf(format, args...))
+	}
+	var plan func(src, dst string, depth int) error
+	plan = func(src, dst string, depth int) error {
+		if depth > maxRemoteScanDepth {
+			return refuse("the folders are nested more than %d deep", maxRemoteScanDepth)
+		}
+		from, err := a.ListRemoteDirHidden(serverName, src, true)
+		if err != nil {
+			return refuse("list %s: %v", src, err)
+		}
+		into, err := a.ListRemoteDirHidden(serverName, dst, true)
+		if err != nil {
+			return refuse("list %s: %v", dst, err)
+		}
+		fold := style.IsWindows() || (into.CaseInsensitive != nil && *into.CaseInsensitive)
+		key := func(name string) string {
+			if fold {
+				return strings.ToLower(name)
+			}
+			return name
+		}
+		if depth == 0 {
+			// Compare the paths the agent resolved, so a link in either one
+			// cannot hide that one folder is (inside) the other.
+			srcReal, dstReal := from.Path, into.Path
+			if srcReal == "" || dstReal == "" {
+				srcReal, dstReal = src, dst
+			}
+			srcReal, dstReal = key(srcReal), key(dstReal)
+			_, inSrc := style.Relative(srcReal, dstReal)
+			_, inDst := style.Relative(dstReal, srcReal)
+			if inSrc == nil || inDst == nil {
+				return refuse("one folder is the other or inside it")
+			}
+		}
+		existing := make(map[string]proto.FileEntry, len(into.Entries))
+		for _, e := range into.Entries {
+			existing[key(e.RawName())] = e
+		}
+		seen := make(map[string]string, len(from.Entries))
+		for _, e := range from.Entries {
+			// A rename request carries names as JSON text, which cannot hold
+			// other bytes: it would name a different file.
+			if len(e.NameB64) > 0 {
+				return refuse("%q in %s is not a UTF-8 name", e.RawName(), src)
+			}
+			if err := ValidateTargetPathComponent(style, e.Name); err != nil {
+				return refuse("%q in %s: %v", e.Name, src, err)
+			}
+			if other, ok := seen[key(e.Name)]; ok {
+				return refuse("%q and %q in %s are the same name at the destination", other, e.Name, src)
+			}
+			seen[key(e.Name)] = e.Name
+			srcChild, dstChild := style.Join(src, e.Name), style.Join(dst, e.Name)
+			have, ok := existing[key(e.Name)]
+			switch {
+			case ok && e.IsDir && have.IsDir:
+				if err := plan(srcChild, dstChild, depth+1); err != nil {
+					return err
+				}
+				continue
+			case ok && e.IsDir != have.IsDir:
+				return refuse("%s is a folder on one side only", dstChild)
+			}
+			if len(moves) >= maxRemoteScanFiles {
+				return refuse("more than %d entries", maxRemoteScanFiles)
+			}
+			moves = append(moves, move{srcChild, dstChild})
+		}
+		emptied = append(emptied, src)
+		return nil
+	}
+	if err := plan(srcPath, dstPath, 0); err != nil {
+		return 0, err
+	}
+	for i, mv := range moves {
+		if err := a.RemoteRename(serverName, mv.from, mv.to); err != nil {
+			return i, fmt.Errorf("merge %s into %s: moved %d of %d entries, the rest is still in the source; %s: %w",
+				srcPath, dstPath, i, len(moves), mv.from, err)
+		}
+	}
+	for _, dir := range emptied {
+		if err := a.RemoteDelete(serverName, dir, false); err != nil {
+			return len(moves), fmt.Errorf("merged into %s, but could not remove the source folder %s: %w", dstPath, dir, err)
+		}
+	}
+	a.auditMove(serverName, srcPath, serverName, dstPath)
+	return len(moves), nil
 }
 
 // rejectRemoteDotPath applies rejectDotComponents with serverName's path style.

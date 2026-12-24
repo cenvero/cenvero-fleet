@@ -4,6 +4,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -68,6 +69,9 @@ type transferChans struct {
 }
 
 type transferOutcome struct{ err error }
+
+// errUnsafeName marks an item whose name cannot be used at the destination.
+var errUnsafeName = errors.New("refused unsafe name")
 
 // xferState is the display state of a row.
 type xferState int
@@ -211,6 +215,11 @@ func (m *filesModel) startTransfer(t *transferRow) tea.Cmd {
 	}
 	app := m.app
 	job := *t.job
+	if m.workers == nil {
+		m.workers = &transferWorkers{}
+	}
+	workers := m.workers
+	workers.start()
 	go func() {
 		var err error
 		if job.isDir {
@@ -218,6 +227,9 @@ func (m *filesModel) startTransfer(t *transferRow) tea.Cmd {
 		} else {
 			err = runFileOp(app, job.srcSource, job.srcPath, job.dstSource, job.dstPath, job.kind, progress)
 		}
+		// Counted out before the outcome is announced: once the last one is in,
+		// no worker uses the App any more.
+		workers.finish()
 		c.done <- transferOutcome{err: err}
 	}()
 	return pollTransferCmd(t.id, c)
@@ -318,8 +330,25 @@ func (m filesModel) handleTransferDone(msg transferDoneMsg) (tea.Model, tea.Cmd)
 	default:
 		m.setStatus(levelOK, "completed: "+label)
 	}
+	if active == 0 {
+		if _, failed, _ := m.transferTotals(); m.quitAfterTransfers(failed) {
+			return m, tea.Quit
+		}
+	}
 	cmds := []tea.Cmd{m.pumpTransfers(), m.scheduleRefresh()}
 	return m, tea.Batch(cmds...)
+}
+
+// refuseTransfer records an item that is not transferred at all, as a failed
+// row without a job. The row keeps the refusal in sight after the summary of
+// the other items replaced the status line, and counts in that summary.
+func (m *filesModel) refuseTransfer(it fileItem, kind dirTransferKind, label, route string, err error) {
+	now := time.Now()
+	m.transfers = append(m.transfers, &transferRow{
+		id: m.nextID, label: label, name: it.name, isDir: it.isDir, kind: kind, route: route,
+		done: true, err: err, started: now, finished: now,
+	})
+	m.nextID++
 }
 
 // transferTotals summarises finished rows since the last clear.
@@ -597,6 +626,9 @@ func (m filesModel) renderTransferPanel(l fmLayout, p *fmPalette) []string {
 	if done > 0 {
 		counts = append(counts, fmt.Sprintf("%d done", done))
 	}
+	if m.quitWhenDone {
+		counts = append(counts, "quits when done")
+	}
 	put(" "+strings.Join(counts, " · ")+"  ", p.muted)
 	if running+queued > 0 && totalBytes > 0 {
 		pct := int(doneBytes * 100 / totalBytes)
@@ -790,6 +822,8 @@ func transferErrorHint(err error) string {
 	}
 	low := strings.ToLower(err.Error())
 	switch {
+	case errors.Is(err, errUnsafeName):
+		return "rename it at the source, then transfer it again"
 	case strings.Contains(low, "allowed file roots") || strings.Contains(low, "selected file root"):
 		return "destination is outside the agent's --file-root"
 	case strings.Contains(low, "permission denied") || strings.Contains(low, "access is denied"):
@@ -852,7 +886,7 @@ func (m filesModel) handleTransferKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "?":
 		return m.openHelp(), nil
 	case "ctrl+c":
-		return m, tea.Quit
+		return m.requestQuit()
 	default:
 		return m, nil
 	}

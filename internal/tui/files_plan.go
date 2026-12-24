@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/cenvero/fleet/internal/core"
@@ -153,12 +155,17 @@ func (m filesModel) startBatch(fromSide, toSide int, items []fileItem, kind dirT
 // planTransfer runs the pre-flight checks and either queues the transfer
 // (quick path) or opens the confirmation dialog.
 func (m filesModel) planTransfer(fromSide, toSide int, items []fileItem, kind dirTransferKind, targetIdx int, quick bool) (tea.Model, tea.Cmd) {
+	return m.planTransferTo(fromSide, toSide, items, kind, m.destDir(toSide, targetIdx), quick)
+}
+
+// planTransferTo is planTransfer into the folder destDir of the destination
+// pane's source.
+func (m filesModel) planTransferTo(fromSide, toSide int, items []fileItem, kind dirTransferKind, destDir string, quick bool) (tea.Model, tea.Cmd) {
 	if fromSide == toSide || len(items) == 0 {
 		return m, nil
 	}
 	srcPane := m.paneRefConst(fromSide)
 	dstPane := m.paneRefConst(toSide)
-	destDir := m.destDir(toSide, targetIdx)
 	if err := core.ValidateTargetPath(dstPane.pathStyle, destDir); err != nil {
 		m.status = "invalid destination: " + err.Error()
 		return m, nil
@@ -341,6 +348,7 @@ func (m filesModel) executePlanQueued(plan *transferPlan) (tea.Model, tea.Cmd) {
 		existing[k] = true
 	}
 	queued, skipped := 0, 0
+	var refused []string
 	if !m.transfersActive() {
 		// A new burst of work: completion summaries count from here.
 		m.batchFrom = m.nextID
@@ -373,7 +381,9 @@ func (m filesModel) executePlanQueued(plan *transferPlan) (tea.Model, tea.Cmd) {
 			// Vet remote-derived names before composing a LOCAL destination path.
 			safe, err := core.SafeLocalJoin(plan.destDir, dstName)
 			if err != nil {
-				m.setStatus(levelError, "refused unsafe name: "+it.name)
+				refused = append(refused, it.name)
+				label := fmt.Sprintf("%s %s", transferGlyph(src.remote, dst.remote, plan.kind), it.name)
+				m.refuseTransfer(it, plan.kind, label, route, fmt.Errorf("%w: %w", errUnsafeName, err))
 				continue
 			}
 			dstPath = safe
@@ -403,7 +413,27 @@ func (m filesModel) executePlanQueued(plan *transferPlan) (tea.Model, tea.Cmd) {
 		m.enqueueTransfer(job, label, name, route, total)
 		queued++
 	}
+	// Refused items are named whatever else happened, and stay selected.
+	refusedText := ""
+	if len(refused) > 0 {
+		quoted := make([]string, len(refused))
+		for i, name := range refused {
+			quoted[i] = strconv.Quote(name)
+		}
+		word := "name"
+		if len(refused) > 1 {
+			word = "names"
+		}
+		refusedText = "refused unsafe " + word + " " + listSome(quoted, 3)
+	}
 	switch {
+	case queued == 0 && len(refused) > 0:
+		msg := "nothing transferred — " + refusedText
+		if skipped > 0 {
+			msg += fmt.Sprintf(" · skipped %d existing", skipped)
+		}
+		m.setStatus(levelError, msg)
+		return m, nil
 	case queued == 0 && skipped > 0:
 		m.setStatus(levelWarn, fmt.Sprintf("nothing to do — skipped %d existing item(s)", skipped))
 		return m, nil
@@ -414,8 +444,23 @@ func (m filesModel) executePlanQueued(plan *transferPlan) (tea.Model, tea.Cmd) {
 	if skipped > 0 {
 		msg += fmt.Sprintf(" · skipped %d existing", skipped)
 	}
-	m.setStatus(levelOK, msg)
+	level := levelOK
+	if len(refused) > 0 {
+		msg += " · " + refusedText
+		level = levelError
+	}
+	m.setStatus(level, msg)
 	m.clearSelection(plan.fromSide)
+	if len(refused) > 0 {
+		pane := m.paneRef(plan.fromSide)
+		pane.selected = map[int]bool{}
+		for i, it := range pane.entries {
+			if slices.Contains(refused, it.name) {
+				pane.selected[i] = true
+			}
+		}
+		pane.touch()
+	}
 	return m, nil
 }
 

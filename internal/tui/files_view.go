@@ -4,6 +4,8 @@
 package tui
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cenvero/fleet/internal/core"
 	"github.com/charmbracelet/lipgloss"
@@ -280,6 +283,9 @@ func (m filesModel) renderFrame() string {
 func (m filesModel) renderTooSmall(l fmLayout, p *fmPalette) string {
 	msg := fmt.Sprintf("Terminal too small (%d×%d)", l.w, l.h)
 	hint := "resize to at least 30×10 · q quit"
+	if m.overlay == overlayConfirm && m.confirm == confirmQuit {
+		msg, hint = m.activeText(), "y quit now · w wait · esc stay"
+	}
 	lines := make([]string, 0, l.h)
 	for i := range l.h {
 		switch i {
@@ -1933,6 +1939,9 @@ func (m filesModel) renderConfirm() string {
 	if m.confirm == confirmTransfer && m.plan != nil {
 		return m.renderTransferConfirm()
 	}
+	if m.confirm == confirmQuit {
+		return m.renderQuitConfirm()
+	}
 	title := "Confirm"
 	titleStyle := fmWarnSty
 	if m.confirm == confirmDelete {
@@ -1977,9 +1986,46 @@ func (m filesModel) renderConfirm() string {
 }
 
 // renderDeleteBody lists exactly what will be deleted: counts, known sizes,
-// the location and the first few names.
+// the whole path of the folder and every whole name. What does not fit
+// scrolls. Two different targets never look the same: a name that cannot be
+// drawn as it is is shown quoted, and whenever the text alone could be
+// mistaken for another target (it scrolls, wraps, or has non-ASCII
+// characters, which have lookalikes) a code computed from the exact source,
+// path and names is shown as well.
 func (m filesModel) renderDeleteBody(dw int) string {
-	pane := m.paneRefConst(m.deleteSide)
+	head := m.deleteHead(dw)
+	rows := m.deleteRowsFor(len(head))
+	lines, total, wrapped := m.deleteLines(dw, m.deleteScroll, rows)
+	if first := max(total-rows, 0); m.deleteScroll > first {
+		// The window grew since the last scroll.
+		lines, total, wrapped = m.deleteLines(dw, first, rows)
+	}
+	var b strings.Builder
+	for _, ln := range head {
+		b.WriteString(fmTextSty.Render(ln))
+		b.WriteString("\n")
+	}
+	for _, ln := range lines {
+		b.WriteString(ln)
+		b.WriteString("\n")
+	}
+	b.WriteString("\n")
+	b.WriteString(fmErrSty.Render("This cannot be undone."))
+	b.WriteString("\n")
+	if total > rows || wrapped || !m.deletePlainText() {
+		note := "exact names: " + m.deleteDigest()
+		if total > rows {
+			first := min(m.deleteScroll, total-rows)
+			note = fmt.Sprintf("↑↓ lines %d–%d of %d · ", first+1, first+len(lines), total) + note
+		}
+		b.WriteString(fmDimSty.Render(fmFit(note, dw)))
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// deleteHead is the question itself, wrapped to dw.
+func (m filesModel) deleteHead(dw int) []string {
 	files, dirs := 0, 0
 	var bytes int64
 	for _, it := range m.deleteItems {
@@ -1997,45 +2043,110 @@ func (m filesModel) renderDeleteBody(dw int) string {
 	if dirs > 0 {
 		parts = append(parts, plural(dirs, "folder", "folders")+" and everything inside")
 	}
-	var b strings.Builder
-	head := fmt.Sprintf("Permanently delete %s from %s?", strings.Join(parts, " + "), fmSanitize(pane.label()))
-	for _, ln := range fmWrap(head, dw) {
-		b.WriteString(fmTextSty.Render(ln))
-		b.WriteString("\n")
+	from := "Local"
+	if m.deleteFrom.remote {
+		from = "server " + fmSanitize(m.deleteFrom.source)
 	}
-	b.WriteString(fmDimSty.Render(fmFitPathLeft(fmSanitize(pane.cwd), dw)))
-	b.WriteString("\n\n")
-	b.WriteString(itemList(m.deleteItems, dw, 6))
-	b.WriteString("\n")
-	b.WriteString(fmErrSty.Render("This cannot be undone."))
-	b.WriteString("\n")
-	return b.String()
+	return fmWrap(fmt.Sprintf("Permanently delete %s from %s?", strings.Join(parts, " + "), from), dw)
 }
 
-// itemList renders up to max items as "• name   size" lines plus "+N more".
-func itemList(items []fileItem, dw, max int) string {
-	var b strings.Builder
-	for i, it := range items {
-		if i >= max {
-			b.WriteString(fmDimSty.Render(fmt.Sprintf("  … and %d more", len(items)-max)))
-			b.WriteString("\n")
-			break
+// deleteRowsFor is how many lines of the path and names fit in the dialog
+// around a question of head lines.
+func (m filesModel) deleteRowsFor(head int) int {
+	// Title, blank, blank, warning, note, blank, keys.
+	const fixed = 7
+	return max(m.height-fmOverlayBox.GetVerticalFrameSize()-fixed-head, 3)
+}
+
+// deleteRows is deleteRowsFor the open dialog.
+func (m filesModel) deleteRows() int {
+	return m.deleteRowsFor(len(m.deleteHead(m.dialogWidth(64))))
+}
+
+// scrollDelete scrolls the delete dialog's path and names.
+func (m *filesModel) scrollDelete(delta int) {
+	rows := m.deleteRows()
+	_, total, _ := m.deleteLines(m.dialogWidth(64), 0, 0)
+	m.deleteScroll = clamp(m.deleteScroll+delta, 0, max(total-rows, 0))
+}
+
+// deleteLines lays out the folder's path and every name, whole, in lines of dw
+// columns, and returns count of them from line first on, how many there are in
+// all, and whether any text needed more than one line.
+func (m filesModel) deleteLines(dw, first, count int) (lines []string, total int, wrapped bool) {
+	emit := func(render func() string) {
+		if total >= first && total < first+count {
+			lines = append(lines, render())
 		}
-		name := fmSanitize(it.name)
-		meta := humanSize(it.size)
+		total++
+	}
+	split := func(text string, w int) []string {
+		heads, rest := fmSplitWord(text, w)
+		if len(heads) > 0 {
+			wrapped = true
+		}
+		return append(heads, rest)
+	}
+	for _, ln := range split(fmExactText(m.deleteFrom.cwd), dw) {
+		emit(func() string { return fmDimSty.Render(ln) })
+	}
+	emit(func() string { return "" })
+	nameW := max(dw-4-10, 8)
+	for _, it := range m.deleteItems {
+		name := fmExactText(it.name)
 		if it.isDir {
 			name += "/"
-			meta = "folder"
 		}
-		nameW := dw - 4 - 10
-		if nameW < 8 {
-			nameW = 8
+		for i, ln := range split(name, nameW) {
+			emit(func() string {
+				if i > 0 {
+					return fmTextSty.Render("    " + ln)
+				}
+				meta := "folder"
+				if !it.isDir {
+					meta = humanSize(it.size)
+				}
+				return fmTextSty.Render("  • "+fmPadRight(ln, nameW)) + fmDimSty.Render(fmPadLeft(meta, 10))
+			})
 		}
-		b.WriteString(fmTextSty.Render("  • " + fmPadRight(fmFitName(name, nameW), nameW)))
-		b.WriteString(fmDimSty.Render(fmPadLeft(meta, 10)))
-		b.WriteString("\n")
 	}
-	return b.String()
+	return lines, total, wrapped
+}
+
+// deletePlainText reports whether the folder's path and every name are drawn
+// exactly as they are, in characters that have no lookalikes.
+func (m filesModel) deletePlainText() bool {
+	plain := func(s string) bool { return fmIsASCII(s) && fmExactText(s) == s }
+	if !plain(m.deleteFrom.cwd) || !plain(m.deleteFrom.source) {
+		return false
+	}
+	for _, it := range m.deleteItems {
+		if !plain(it.name) {
+			return false
+		}
+	}
+	return true
+}
+
+// deleteDigest is a short code for exactly what will be deleted.
+func (m filesModel) deleteDigest() string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%t\x00%s\x00%s\x00", m.deleteFrom.remote, m.deleteFrom.source, m.deleteFrom.cwd)
+	for _, it := range m.deleteItems {
+		fmt.Fprintf(h, "%s\x00%t\x00", it.name, it.isDir)
+	}
+	return hex.EncodeToString(h.Sum(nil)[:4])
+}
+
+// fmExactText is s when a terminal draws it faithfully, and otherwise s
+// quoted with escapes: control and invisible characters, invalid bytes and
+// spaces at the ends show up as what they are.
+func fmExactText(s string) string {
+	if s == strings.TrimSpace(s) && !strings.HasPrefix(s, `"`) &&
+		(fmIsASCII(s) || (fmSanitize(s) == s && !strings.ContainsRune(s, utf8.RuneError))) {
+		return s
+	}
+	return strconv.Quote(s)
 }
 
 func (m filesModel) renderPrompt() string {

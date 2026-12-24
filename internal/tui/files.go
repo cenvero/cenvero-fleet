@@ -5,6 +5,7 @@ package tui
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -24,24 +25,28 @@ import (
 //	fleet files            -> Local | <first server>
 //	fleet files a          -> Local | <a>
 //	fleet files a b        -> <a>   | <b>
-func RunFiles(configDir string, servers ...string) error {
-	app, err := core.Open(configDir)
+//
+// app comes from the caller, which knows who is acting (the audit log names
+// them), and belongs to RunFiles from here on: it is closed on the way out,
+// except while a transfer the operator chose to abandon still uses it.
+func RunFiles(app *core.App, servers ...string) error {
+	workers := &transferWorkers{}
+	defer closeAfterTransfers(app, workers)
+
+	available, unreadable, err := app.ListServerRecords()
 	if err != nil {
+		return fmt.Errorf("read the server list: %w", err)
+	}
+
+	// Reject unknown server names up front so we never launch the TUI against a
+	// source that doesn't exist. Local ("") is always valid.
+	if err := validateServerArgs(servers, available, unreadable...); err != nil {
 		return err
 	}
-	defer app.Close()
 
 	// bubblezone tracks clickable regions inside popups (menus, dialogs). The
 	// base frame is hit-tested arithmetically from the layout instead.
 	zone.NewGlobal()
-
-	available, _ := app.ListServers()
-
-	// Reject unknown server names up front so we never launch the TUI against a
-	// source that doesn't exist. Local ("") is always valid.
-	if err := validateServerArgs(servers, available); err != nil {
-		return err
-	}
 
 	leftSrc, rightSrc := resolveSources(servers, available)
 	left := newPaneSource(app, leftSrc)
@@ -56,6 +61,7 @@ func RunFiles(configDir string, servers ...string) error {
 		right:      right,
 		focus:      0,
 		chans:      make(map[int]*transferChans),
+		workers:    workers,
 		hoverSide:  -1,
 		hoverIndex: -1,
 		showHidden: false,
@@ -64,15 +70,42 @@ func RunFiles(configDir string, servers ...string) error {
 		bookmarks:  loadBookmarks(app.ConfigDir),
 	}
 	m.preview.cache = &previewCache{}
-	_, err = tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseAllMotion()).Run()
+	if len(unreadable) > 0 {
+		m.setStatus(levelWarn, unreadableServersText(unreadable))
+	}
+	final, err := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseAllMotion()).Run()
+	if fm, ok := final.(filesModel); ok {
+		for _, line := range fm.unfinishedTransfers() {
+			fmt.Fprintln(os.Stderr, line)
+		}
+	}
 	return err
+}
+
+// closeAfterTransfers closes app unless a transfer worker still uses it, which
+// happens only when the operator quit without waiting. Closing the state
+// databases and connections under a running worker would turn a cut-off
+// transfer into failures at random points; the process is about to exit, so
+// they are left to it.
+func closeAfterTransfers(app interface{ Close() error }, workers *transferWorkers) {
+	if workers.running() == 0 {
+		_ = app.Close()
+	}
+}
+
+// unreadableServersText is the warning for server records that exist but could
+// not be read, which are missing from every list of servers.
+func unreadableServersText(unreadable []core.UnreadableServerRecord) string {
+	return fmt.Sprintf("%s missing: %v", plural(len(unreadable), "server is", "servers are"), unreadable[0])
 }
 
 // validateServerArgs verifies every non-Local server argument names a server
 // that actually exists (case-sensitive). It returns a clear error listing the
 // known servers when an argument is unknown, so the caller can abort before
-// launching the Bubble Tea program. Local ("") is always valid.
-func validateServerArgs(args []string, available []core.ServerRecord) error {
+// launching the Bubble Tea program. Local ("") is always valid. A name whose
+// record exists but could not be read is reported with that error: the server
+// is known, and adding it again is not the fix.
+func validateServerArgs(args []string, available []core.ServerRecord, unreadable ...core.UnreadableServerRecord) error {
 	known := make(map[string]bool, len(available))
 	for _, s := range available {
 		known[s.Name] = true
@@ -82,6 +115,11 @@ func validateServerArgs(args []string, available []core.ServerRecord) error {
 			continue // Local pane
 		}
 		if !known[a] {
+			for _, u := range unreadable {
+				if u.Name == a {
+					return u
+				}
+			}
 			names := make([]string, 0, len(available))
 			for _, s := range available {
 				names = append(names, s.Name)
@@ -186,7 +224,8 @@ type paneState struct {
 	// arrives (e.g. the folder we just came up out of).
 	focusName string
 
-	// range selection
+	// range selection. anchor and rangeBase are row numbers; reapplyPane keeps
+	// them on the same entries when the rows change.
 	anchor    int
 	anchorSet bool
 	rangeBase map[int]bool
@@ -262,6 +301,7 @@ const (
 	confirmDelete confirmKind = iota
 	confirmTransfer
 	confirmArchiveReplace // extract/compress over existing files (default no)
+	confirmQuit           // quit while transfers are running or queued
 )
 
 // dirTransferKind selects which recursive op a confirmed dir transfer runs.
@@ -333,6 +373,8 @@ type filesModel struct {
 	transfers     []*transferRow
 	nextID        int
 	chans         map[int]*transferChans
+	workers       *transferWorkers // transfer goroutines still running
+	quitWhenDone  bool             // quit once every transfer has finished
 	showHidden    bool
 	frames        *frameCache
 
@@ -376,14 +418,16 @@ type filesModel struct {
 	cmX      int
 	cmY      int
 	cmDrag   *dragState
-	cmTarget int // destination row index (-1 = pane cwd)
+	cmTarget dropTarget // where the drop landed
 
 	// confirm modal
 	confirm        confirmKind
 	confirmText    string
 	plan           *transferPlan
 	deleteSide     int
+	deleteFrom     deleteSource // the folder the delete dialog names
 	deleteItems    []fileItem
+	deleteScroll   int
 	pendingArchive *pendingArchiveOp // what confirmArchiveReplace runs on "y"
 
 	// prompt modal
@@ -597,19 +641,29 @@ func (m *filesModel) reapplyPane(side int) {
 	pane.touch()
 
 	// Remember what the cursor and selection point at before rebuilding.
+	names := func(rows map[int]bool) map[string]bool {
+		if len(rows) == 0 {
+			return nil
+		}
+		out := make(map[string]bool, len(rows))
+		for i, on := range rows {
+			if on && i >= 0 && i < len(pane.entries) {
+				out[pane.entries[i].name] = true
+			}
+		}
+		return out
+	}
+	anchorName := ""
+	var baseNames map[string]bool
+	if pane.anchorSet && pane.anchor >= 0 && pane.anchor < len(pane.entries) {
+		anchorName = pane.entries[pane.anchor].name
+		baseNames = names(pane.rangeBase)
+	}
 	focusName := ""
 	if pane.index >= 0 && pane.index < len(pane.entries) {
 		focusName = pane.entries[pane.index].name
 	}
-	var selNames map[string]bool
-	if len(pane.selected) > 0 {
-		selNames = make(map[string]bool, len(pane.selected))
-		for i := range pane.selected {
-			if i >= 0 && i < len(pane.entries) {
-				selNames[pane.entries[i].name] = true
-			}
-		}
-	}
+	selNames := names(pane.selected)
 
 	// Ensure lowerName is populated for fast case-insensitive filter/sort
 	for i := range pane.allItems {
@@ -656,14 +710,17 @@ func (m *filesModel) reapplyPane(side int) {
 	}
 	pane.entries = entries
 
-	if len(selNames) > 0 {
-		sel := make(map[int]bool, len(selNames))
+	rows := func(names map[string]bool) map[int]bool {
+		out := make(map[int]bool, len(names))
 		for i := range pane.entries {
-			if selNames[pane.entries[i].name] {
-				sel[i] = true
+			if names[pane.entries[i].name] {
+				out[i] = true
 			}
 		}
-		pane.selected = sel
+		return out
+	}
+	if len(selNames) > 0 {
+		pane.selected = rows(selNames)
 	}
 	if focusName != "" && (pane.index >= len(pane.entries) || pane.entries[pane.index].name != focusName) {
 		for i := range pane.entries {
@@ -673,13 +730,25 @@ func (m *filesModel) reapplyPane(side int) {
 			}
 		}
 	}
-	pane.anchorSet = pane.anchorSet && pane.visual
-
 	if pane.index >= len(pane.entries) {
 		pane.index = len(pane.entries) - 1
 	}
 	if pane.index < 0 {
 		pane.index = 0
+	}
+
+	// A range in progress keeps its anchor entry. When that entry is gone
+	// there is nothing to extend from: what is selected stays, and range mode
+	// starts over at the cursor.
+	pane.anchorSet = pane.anchorSet && pane.visual
+	if pane.anchorSet {
+		pane.anchor = slices.IndexFunc(pane.entries, func(it fileItem) bool { return it.name == anchorName })
+		if anchorName != "" && pane.anchor >= 0 {
+			pane.rangeBase = rows(baseNames)
+		} else {
+			pane.anchor = pane.index
+			pane.rangeBase = maps.Clone(pane.selected)
+		}
 	}
 }
 
@@ -961,7 +1030,7 @@ func (m filesModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch key {
 	case "q", "ctrl+c":
-		return m, tea.Quit
+		return m.requestQuit()
 	case "tab", "shift+tab":
 		m.focus = 1 - m.focus
 		return m, nil

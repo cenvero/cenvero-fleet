@@ -77,7 +77,7 @@ func fmHelpGroups() []fmHelpGroup {
 			{".", "show hidden files"},
 			{"g  Ctrl+R", "refresh pane / both"},
 			{"?  F1", "this help"},
-			{"q  Ctrl+C", "quit"},
+			{"q  Ctrl+C", "quit (asks while transfers run)"},
 		}},
 		{"Mouse", []fmHelpEntry{
 			{"click", "select · double-click opens"},
@@ -243,7 +243,7 @@ func (m filesModel) handleHelpKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "end", "G":
 		m.helpScroll = maxScroll
 	case "ctrl+c":
-		return m, tea.Quit
+		return m.requestQuit()
 	}
 	if m.helpScroll > maxScroll {
 		m.helpScroll = maxScroll

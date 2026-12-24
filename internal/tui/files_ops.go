@@ -60,6 +60,10 @@ func (m filesModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			if m.helpScroll < 0 {
 				m.helpScroll = 0
 			}
+		case overlayConfirm:
+			if m.confirm == confirmDelete {
+				m.scrollDelete(delta)
+			}
 		case overlayEditor:
 			if m.editor != nil && m.editor.mode == editorView {
 				m.editor.viewScrl += delta * 3
@@ -269,24 +273,22 @@ func (m filesModel) handleMouseRelease(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// Cross-pane drop → Finder-style Copy/Move menu at the drop point.
-	m.cmTarget = m.dropTargetIndex(relSide, relIdx)
+	m.cmTarget = m.dropTargetAt(relSide, relIdx)
 	return m.openCopyMoveMenu(drag, msg.X, msg.Y), nil
 }
 
-// dropTargetIndex returns the destination row index if the drop landed on a
-// directory row, else -1 to mean "into the destination pane's cwd".
-func (m filesModel) dropTargetIndex(side, idx int) int {
-	if idx < 0 {
-		return -1
-	}
-	pane := m.paneRefConst(side)
-	if idx >= len(pane.entries) {
-		return -1
-	}
-	if pane.entries[idx].isDir && pane.entries[idx].name != ".." {
-		return idx
-	}
-	return -1
+// dropTarget is the folder a drag was released on. It is kept as a path, not
+// as a row: the listing can be refreshed and re-sorted while the Copy/Move
+// menu is open, and the row would then be another folder.
+type dropTarget struct {
+	source string // the pane's source ("" = local)
+	dir    string
+}
+
+// dropTargetAt is the folder on row idx of the pane, or the pane's own folder
+// when the drop did not land on a folder row.
+func (m filesModel) dropTargetAt(side, idx int) dropTarget {
+	return dropTarget{source: m.paneRefConst(side).source, dir: m.destDir(side, idx)}
 }
 
 // double-click tracking
@@ -368,7 +370,7 @@ func (m filesModel) applyAction(name string) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case "quit":
-		return m, tea.Quit
+		return m.requestQuit()
 	}
 	return m, nil
 }
@@ -756,15 +758,27 @@ func (m filesModel) openDeleteConfirm(side int) filesModel {
 	m.overlay = overlayConfirm
 	m.confirm = confirmDelete
 	m.deleteSide = side
+	pane := m.paneRefConst(side)
+	m.deleteFrom = deleteSource{source: pane.source, remote: pane.remote, cwd: pane.cwd, style: pane.pathStyle}
 	m.deleteItems = items
+	m.deleteScroll = 0
 	var what string
 	if len(items) == 1 {
 		what = "'" + items[0].name + "'"
 	} else {
 		what = fmt.Sprintf("%d items", len(items))
 	}
-	m.confirmText = "Delete " + what + " from " + m.paneRefConst(side).label() + "?"
+	m.confirmText = "Delete " + what + " from " + pane.label() + "?"
 	return m
+}
+
+// deleteSource is the folder a delete dialog was opened for. The delete runs
+// there, whatever the pane shows by the time it is confirmed.
+type deleteSource struct {
+	source string // "" = local
+	remote bool
+	cwd    string
+	style  core.TargetPathStyle
 }
 
 // opFailure is one item that failed in a multi-item operation.
@@ -784,13 +798,12 @@ type batchOpDoneMsg struct {
 }
 
 func (m filesModel) runDelete() (tea.Model, tea.Cmd) {
-	side := m.deleteSide
-	pane := m.paneRefConst(side)
+	side, from := m.deleteSide, m.deleteFrom
 	m.overlay = overlayNone
 	items := append([]fileItem(nil), m.deleteItems...)
 	m.deleteItems = nil
 	app := m.app
-	source, remote, cwd, style := pane.source, pane.remote, pane.cwd, pane.pathStyle
+	source, remote, cwd, style := from.source, from.remote, from.cwd, from.style
 	m.status = fmt.Sprintf("deleting %d item(s)…", len(items))
 	m.clearSelection(side)
 	return m, func() tea.Msg {
@@ -993,6 +1006,7 @@ func (m *filesModel) applyFilterLive(side int) {
 	pane.index = 0
 	pane.scroll = 0
 	pane.selected = map[int]bool{}
+	pane.anchorSet, pane.visual = false, false
 	m.reapplyPane(side)
 	m.clampScroll(side)
 }
@@ -1103,13 +1117,18 @@ func (m filesModel) chooseCopyMove(copy bool) (tea.Model, tea.Cmd) {
 	if copy {
 		kind = dtCopy
 	}
+	to := m.other(drag.fromSide)
+	if m.paneRefConst(to).source != m.cmTarget.source || m.cmTarget.dir == "" {
+		m.setStatus(levelWarn, "the pane dropped on shows another source now — nothing was transferred")
+		return m, nil
+	}
 	// Begin a brief snap animation toward the drop point before transferring.
 	m.drag = &dragState{
 		fromSide: drag.fromSide, items: drag.items, primary: drag.primary,
 		active: true, snapping: true, snapUntil: time.Now().Add(snapDuration),
 		snapX: m.cmX, snapY: m.cmY,
 	}
-	model, cmd := m.planTransfer(drag.fromSide, m.other(drag.fromSide), drag.items, kind, m.cmTarget, true)
+	model, cmd := m.planTransferTo(drag.fromSide, to, drag.items, kind, m.cmTarget.dir, true)
 	return model, tea.Batch(cmd, snapCmd())
 }
 
@@ -1239,7 +1258,22 @@ func (m filesModel) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.confirm == confirmArchiveReplace {
 			return m.handleArchiveConfirmKey(key)
 		}
+		if m.confirm == confirmQuit {
+			return m.handleQuitKey(key)
+		}
 		switch key {
+		case "up", "k":
+			m.scrollDelete(-1)
+			return m, nil
+		case "down", "j":
+			m.scrollDelete(1)
+			return m, nil
+		case "pgup":
+			m.scrollDelete(-m.deleteRows())
+			return m, nil
+		case "pgdown", " ":
+			m.scrollDelete(m.deleteRows())
+			return m, nil
 		case "esc", "q", "n":
 			m.overlay = overlayNone
 			m.plan = nil
@@ -1421,6 +1455,9 @@ func (m filesModel) handleOverlayMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	case overlayConfirm:
 		if m.confirm == confirmTransfer {
 			return m.handlePlanMouse(msg)
+		}
+		if m.confirm == confirmQuit {
+			return m, nil // answered with a key
 		}
 		m.overlay = overlayNone
 		m.deleteItems = nil

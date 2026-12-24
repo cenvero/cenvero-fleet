@@ -136,14 +136,21 @@ func TestFilesFramesPaintEveryCell(t *testing.T) {
 				"delete-confirm": func() filesModel {
 					return pressKeys(t, sampleFilesModel(w, h), runes("d"))
 				},
-				"new-folder": func() filesModel { return pressKeys(t, sampleFilesModel(w, h), runes("n")) },
-				"rename":     func() filesModel { return pressKeys(t, sampleFilesModel(w, h), runes("r")) },
-				"properties": func() filesModel { return pressKeys(t, sampleFilesModel(w, h), runes("i")) },
-				"filter":     func() filesModel { return pressKeys(t, sampleFilesModel(w, h), runes("/")) },
-				"goto":       func() filesModel { return pressKeys(t, sampleFilesModel(w, h), runes(":")) },
-				"jump":       func() filesModel { return pressKeys(t, sampleFilesModel(w, h), runes("f")) },
-				"places":     func() filesModel { return pressKeys(t, sampleFilesModel(w, h), runes("'")) },
-				"compress":   func() filesModel { return pressKeys(t, sampleFilesModel(w, h), runes("z")) },
+				"delete-long": func() filesModel {
+					m := sampleFilesModel(w, h)
+					m.left.cwd = "/" + strings.Repeat("deep/", 60)
+					m.left.entries = []fileItem{{name: strings.Repeat("long name ", 25)}, {name: "caf\u00e9"}, {name: "a\tb", isDir: true}}
+					return pressKeys(t, m, tea.KeyMsg{Type: tea.KeyCtrlA}, runes("d"))
+				},
+				"quit-confirm": func() filesModel { return pressKeys(t, sampleFilesModel(w, h), runes("q")) },
+				"new-folder":   func() filesModel { return pressKeys(t, sampleFilesModel(w, h), runes("n")) },
+				"rename":       func() filesModel { return pressKeys(t, sampleFilesModel(w, h), runes("r")) },
+				"properties":   func() filesModel { return pressKeys(t, sampleFilesModel(w, h), runes("i")) },
+				"filter":       func() filesModel { return pressKeys(t, sampleFilesModel(w, h), runes("/")) },
+				"goto":         func() filesModel { return pressKeys(t, sampleFilesModel(w, h), runes(":")) },
+				"jump":         func() filesModel { return pressKeys(t, sampleFilesModel(w, h), runes("f")) },
+				"places":       func() filesModel { return pressKeys(t, sampleFilesModel(w, h), runes("'")) },
+				"compress":     func() filesModel { return pressKeys(t, sampleFilesModel(w, h), runes("z")) },
 				"source-picker": func() filesModel {
 					m := sampleFilesModel(w, h)
 					m.overlay = overlaySourcePicker

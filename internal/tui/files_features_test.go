@@ -8,9 +8,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/cenvero/fleet/internal/core"
 	tea "github.com/charmbracelet/bubbletea"
@@ -182,17 +187,25 @@ func TestWindowingRendersOnlyVisibleRows(t *testing.T) {
 func TestMouseMotionWithinRowReusesFrame(t *testing.T) {
 	t.Parallel()
 	m := bigModel(1000, 160, 45)
-	first := m.View()
-	mm, _ := m.Update(tea.MouseMsg{X: 20, Y: 10, Action: tea.MouseActionMotion})
-	m = mm.(filesModel)
-	second := m.View()
-	mm, _ = m.Update(tea.MouseMsg{X: 25, Y: 10, Action: tea.MouseActionMotion})
-	m = mm.(filesModel)
-	third := m.View()
-	if second != third {
+	motion := func(x, y int) {
+		mm, _ := m.Update(tea.MouseMsg{X: x, Y: y, Action: tea.MouseActionMotion})
+		m = mm.(filesModel)
+	}
+	motion(20, 10)
+	_ = m.View()
+	// A rebuilt frame would look the same as a reused one, so mark the cached
+	// one: it comes back only if it was reused.
+	const marked = "the cached frame"
+	m.frames.frame = marked
+	motion(25, 10)
+	if m.View() != marked {
 		t.Fatal("moving within the same row must reuse the cached frame")
 	}
-	_ = first
+	motion(25, 11)
+	if m.View() == marked {
+		t.Fatal("moving to another row must draw a new frame")
+	}
+	motion(25, 10)
 	// The hover row resolves arithmetically to the entry under the pointer.
 	l := m.layout()
 	if m.hoverSide != 0 || m.hoverIndex != m.left.scroll+(10-l.bodyY) {
@@ -290,6 +303,23 @@ func TestWideNamesKeepRowsSingleLine(t *testing.T) {
 	}
 }
 
+// sgrSequence is the one kind of escape sequence a frame may contain.
+var sgrSequence = regexp.MustCompile(`\x1b\[[0-9;:]*m`)
+
+// rawControls returns the first thing in a rendered frame, quoted, that a
+// terminal would act on besides colours: any other escape sequence, a control
+// character, or a bidi control. "" means the frame is clean. (stripANSI is no
+// use here: it removes every ESC together with what follows it.)
+func rawControls(frame string) string {
+	rest := sgrSequence.ReplaceAllString(frame, "")
+	for i, r := range rest {
+		if r != '\n' && (r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || unicode.Is(unicode.Bidi_Control, r)) {
+			return strconv.Quote(rest[i:min(i+12, len(rest))])
+		}
+	}
+	return ""
+}
+
 // TestHostileNamesCannotInjectEscapes: file names come from disk or from a
 // remote agent; control characters must be rendered harmlessly.
 func TestHostileNamesCannotInjectEscapes(t *testing.T) {
@@ -298,13 +328,49 @@ func TestHostileNamesCannotInjectEscapes(t *testing.T) {
 	evil := "evil\x1b[2J\x1b]52;c;cHduZWQ=\x07name\u202etxt.exe"
 	m.left.entries = append(m.left.entries, fileItem{name: evil})
 	m.left.index = len(m.left.entries) - 1
-	out := stripANSI(m.View())
-	for _, bad := range []string{"\x1b[2J", "\x1b]52", "\x07", "\u202e"} {
-		if strings.Contains(out, bad) {
-			t.Fatalf("raw control sequence %q reached the frame", bad)
+	m.left.allItems = m.left.entries
+	open := func(k string) func() filesModel {
+		return func() filesModel { return press(t, m, k) }
+	}
+	for name, build := range map[string]func() filesModel{
+		"list":       func() filesModel { return m },
+		"grid":       open("v"),
+		"delete":     open("d"),
+		"rename":     open("r"),
+		"properties": open("i"),
+		"compress":   open("z"),
+		"chmod":      open("p"),
+		"copy": func() filesModel {
+			mm, _ := m.planTransfer(0, 1, []fileItem{{name: evil}}, dtCopy, -1, false)
+			return mm.(filesModel)
+		},
+		"status": func() filesModel {
+			m := m
+			m.setStatus(levelError, "failed: "+evil)
+			return m
+		},
+		"transfer row": func() filesModel {
+			m := m
+			m.transfers = []*transferRow{{id: 1, label: "↑ " + evil, name: evil, done: true, err: errors.New(evil), route: evil}}
+			return m
+		},
+		"preview": func() filesModel {
+			m := m
+			m.width = 200
+			m.preview.on = true
+			m.preview.data = &previewData{name: evil, note: evil, errText: evil}
+			return m
+		},
+	} {
+		frame := build().View()
+		if bad := rawControls(frame); bad != "" {
+			t.Errorf("%s: raw control sequence %s reached the frame", name, bad)
+		}
+		if !strings.Contains(stripANSI(frame), "evil") {
+			t.Errorf("%s: the frame does not show the name at all", name)
 		}
 	}
-	if !strings.Contains(out, "evil␛[2J") {
+	if out := stripANSI(m.View()); !strings.Contains(out, "evil␛[2J") {
 		t.Fatal("control characters should be shown as visible placeholders")
 	}
 	if got := fmSanitize("ok\tname"); got != "ok name" {
@@ -644,6 +710,35 @@ func TestBookmarksPersistRoundTrip(t *testing.T) {
 	if loadBookmarks(filepath.Join(dir, "missing")) != nil {
 		t.Fatal("missing file should load nothing")
 	}
+
+	// What b saves is what the next session loads.
+	app := newArchiveTestApp(t)
+	m := sampleFilesModel(120, 40)
+	m.app = app
+	m = m.toggleBookmark(0)
+	m = m.toggleBookmark(1)
+	if m.statusLevelOf() != levelOK {
+		t.Fatalf("saving bookmarks: %s", m.status)
+	}
+	want := []fmLoc{{Path: "/home/op/project"}, {Source: "web-01", Path: "/var"}}
+	if got := loadBookmarks(app.ConfigDir); !slices.Equal(got, want) {
+		t.Fatalf("saved bookmarks load as %+v, want %+v", got, want)
+	}
+	saved := bookmarksFile(app.ConfigDir)
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(saved), "*")); !slices.Equal(left, []string{saved}) {
+		t.Fatalf("files beside the bookmarks: %v", left)
+	}
+	if runtime.GOOS != "windows" {
+		for p, perm := range map[string]os.FileMode{saved: 0o600, filepath.Dir(saved): 0o700} {
+			if info, err := os.Stat(p); err != nil || info.Mode().Perm() != perm {
+				t.Fatalf("%s: mode %v (%v), want %v", p, info.Mode().Perm(), err, perm)
+			}
+		}
+	}
+	m = m.toggleBookmark(0)
+	if got := loadBookmarks(app.ConfigDir); !slices.Equal(got, want[1:]) {
+		t.Fatalf("after removing one: %+v", got)
+	}
 }
 
 func TestMirrorNavigationFollows(t *testing.T) {
@@ -776,44 +871,48 @@ func TestPreviewWheelScrolls(t *testing.T) {
 
 // ---- transfers ----
 
-// runCmd executes a command (and nested batches) with a timeout, returning
-// the messages produced. Ticks longer than the timeout are skipped.
-func runCmd(cmd tea.Cmd, timeout time.Duration) []tea.Msg {
-	if cmd == nil {
-		return nil
-	}
-	ch := make(chan tea.Msg, 1)
-	go func() { ch <- cmd() }()
-	select {
-	case msg := <-ch:
-		if b, ok := msg.(tea.BatchMsg); ok {
-			var out []tea.Msg
-			for _, c := range b {
-				out = append(out, runCmd(c, timeout)...)
-			}
-			return out
-		}
-		return []tea.Msg{msg}
-	case <-time.After(timeout):
-		return nil
-	}
-}
-
-// pump feeds messages back into the model until transfers settle.
+// pumpUntilIdle runs cmd and every command that follows from it, feeding the
+// transfer messages back into the model until no transfer is active. Commands
+// run at the same time and each of their messages is delivered, however long
+// it takes; the timer only turns a hang into a failure.
 func pumpUntilIdle(t *testing.T, m filesModel, cmd tea.Cmd) filesModel {
 	t.Helper()
-	queue := []tea.Cmd{cmd}
-	deadline := time.Now().Add(10 * time.Second)
-	for len(queue) > 0 && time.Now().Before(deadline) && m.transfersActive() {
-		c := queue[0]
-		queue = queue[1:]
-		for _, msg := range runCmd(c, 500*time.Millisecond) {
+	msgs := make(chan tea.Msg)
+	stop := make(chan struct{})
+	defer close(stop)
+	var run func(tea.Cmd)
+	run = func(c tea.Cmd) {
+		if c == nil {
+			return
+		}
+		go func() {
+			msg := c()
+			if batch, ok := msg.(tea.BatchMsg); ok {
+				for _, next := range batch {
+					run(next)
+				}
+				return
+			}
+			select {
+			case msgs <- msg:
+			case <-stop:
+			}
+		}()
+	}
+	run(cmd)
+	hang := time.NewTimer(2 * time.Minute)
+	defer hang.Stop()
+	for m.transfersActive() {
+		select {
+		case msg := <-msgs:
 			switch msg.(type) {
 			case progressTickMsg, transferDoneMsg:
 				mm, next := m.Update(msg)
 				m = mm.(filesModel)
-				queue = append(queue, next)
+				run(next)
 			}
+		case <-hang.C:
+			t.Fatalf("transfers are still active: %s", m.activeText())
 		}
 	}
 	return m

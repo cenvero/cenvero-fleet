@@ -1258,7 +1258,12 @@ func newFilesCommand(configDir *string) *cobra.Command {
 			"use the same chunked, resumable engine as 'fleet file'.",
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return tui.RunFiles(*configDir, args...)
+			// openApp names the acting operator in the audit log.
+			app, err := openApp(*configDir)
+			if err != nil {
+				return err
+			}
+			return tui.RunFiles(app, args...)
 		},
 	}
 }
@@ -1276,7 +1281,12 @@ func newFileManagerCommand(configDir *string) *cobra.Command {
 			"instead (same as `fleet file ui`).",
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return tui.RunFiles(*configDir, args...)
+			// openApp names the acting operator in the audit log.
+			app, err := openApp(*configDir)
+			if err != nil {
+				return err
+			}
+			return tui.RunFiles(app, args...)
 		},
 	}
 	cmd.AddCommand(newUICommand(configDir))

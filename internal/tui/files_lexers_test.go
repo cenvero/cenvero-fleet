@@ -128,10 +128,11 @@ func TestHighlightNeutralisesControlCharacters(t *testing.T) {
 	src := "echo hi\x1b[2J\x1b]52;c;cHduZWQ=\x07 done\r\nnext\tline\n"
 	for _, name := range []string{"x.sh", "x.unknownext"} {
 		out := strings.Join(highlightLines(name, src), "\n")
-		plain := stripANSI(out)
-		if strings.ContainsAny(plain, "\x1b\x07\r\t") {
-			t.Fatalf("%s: control characters leaked into output: %q", name, plain)
+		// Checked on the raw output: stripANSI drops every ESC.
+		if bad := rawControls(out); bad != "" {
+			t.Fatalf("%s: control characters leaked into output: %s", name, bad)
 		}
+		plain := stripANSI(out)
 		if !strings.Contains(plain, "␛[2J") {
 			t.Fatalf("%s: escape should be shown as a visible placeholder: %q", name, plain)
 		}

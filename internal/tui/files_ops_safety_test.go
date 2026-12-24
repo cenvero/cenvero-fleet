@@ -165,7 +165,7 @@ func TestFolderRowDropAsksBeforeReplacing(t *testing.T) {
 	style := core.NativePathStyle()
 	m := dropModel(src, []string{"a.txt"}, paneState{pathStyle: style, root: dst, cwd: dst, listedCwd: dst,
 		allItems: []fileItem{{name: "conf", isDir: true}}, selected: map[int]bool{}})
-	m.cmTarget = 0 // the "conf" row
+	m.cmTarget = m.dropTargetAt(1, 0) // the "conf" row
 	mm, _ := m.chooseCopyMove(true)
 	m = mm.(filesModel)
 	if len(m.transfers) != 0 {
@@ -187,7 +187,7 @@ func TestFolderRowDropAsksBeforeReplacing(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dst, "empty"), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	m.cmTarget = 1 // "empty"
+	m.cmTarget = m.dropTargetAt(1, 1) // "empty"
 	mm, _ = m.chooseCopyMove(true)
 	m = mm.(filesModel)
 	if len(m.transfers) != 1 || m.overlay == overlayConfirm {
@@ -221,7 +221,7 @@ func TestRemoteFolderRowDropChecksTheFolder(t *testing.T) {
 	}
 	m := dropModel(src, []string{"a.txt"}, paneState{source: "web-01", remote: true, pathStyle: core.TargetPathPOSIX,
 		root: "/srv", cwd: "/srv", listedCwd: "/srv", allItems: []fileItem{{name: "conf", isDir: true}}, selected: map[int]bool{}})
-	m.cmTarget = 0
+	m.cmTarget = m.dropTargetAt(1, 0)
 	mm, _ := m.chooseCopyMove(true)
 	m = mm.(filesModel)
 	if len(m.transfers) != 0 || m.overlay != overlayConfirm || m.plan == nil {
@@ -267,7 +267,7 @@ func TestRemoteDropCheckLandingOnEnterDoesNotConfirm(t *testing.T) {
 	}
 	m := dropModel(src, []string{"a.txt"}, paneState{source: "web-01", remote: true, pathStyle: core.TargetPathPOSIX,
 		root: "/srv", cwd: "/srv", listedCwd: "/srv", allItems: []fileItem{{name: "conf", isDir: true}}, selected: map[int]bool{}})
-	m.cmTarget = 0
+	m.cmTarget = m.dropTargetAt(1, 0)
 	mm, _ := m.chooseCopyMove(true)
 	m = mm.(filesModel)
 	plan := m.plan
@@ -296,7 +296,7 @@ func TestDropOfDotfileChecksBeyondTheListing(t *testing.T) {
 	}
 	m := dropModel(src, []string{".env"}, paneState{pathStyle: core.NativePathStyle(), root: dst, cwd: dst,
 		listedCwd: dst, selected: map[int]bool{}}) // hidden files off: the listing is empty
-	m.cmTarget = -1
+	m.cmTarget = m.dropTargetAt(1, -1)
 	mm, _ := m.chooseCopyMove(true)
 	m = mm.(filesModel)
 	if len(m.transfers) != 0 || m.plan == nil || len(m.plan.conflicts) != 1 {
