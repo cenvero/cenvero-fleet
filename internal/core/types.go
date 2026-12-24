@@ -229,9 +229,13 @@ type AgentInstall struct {
 }
 
 type ServerObservation struct {
-	Reachable          bool      `toml:"reachable" json:"reachable"`
-	LastSeen           time.Time `toml:"last_seen,omitempty" json:"last_seen,omitempty"`
-	LastError          string    `toml:"last_error,omitempty" json:"last_error,omitempty"`
+	Reachable bool      `toml:"reachable" json:"reachable"`
+	LastSeen  time.Time `toml:"last_seen,omitempty" json:"last_seen,omitempty"`
+	LastError string    `toml:"last_error,omitempty" json:"last_error,omitempty"`
+	// MetricsAt is when the controller received Metrics, by its own clock
+	// (Metrics.Timestamp is the server's). Zero for a record of an older
+	// release and for metrics an agent collected while it was offline.
+	MetricsAt          time.Time `toml:"metrics_at,omitempty" json:"metrics_at,omitzero"`
 	NodeName           string    `toml:"node_name,omitempty" json:"node_name,omitempty"`
 	AgentVersion       string    `toml:"agent_version,omitempty" json:"agent_version,omitempty"`
 	OS                 string    `toml:"os,omitempty" json:"os,omitempty"`

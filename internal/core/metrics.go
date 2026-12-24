@@ -88,6 +88,7 @@ func (a *App) collectMetricsContext(ctx context.Context, serverName string, reco
 		s.Metrics = snapshot
 		s.Observed.Reachable = true
 		s.Observed.LastSeen = time.Now().UTC()
+		s.Observed.MetricsAt = s.Observed.LastSeen
 		s.Observed.LastError = ""
 		return true
 	}); err != nil {

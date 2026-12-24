@@ -1252,8 +1252,8 @@ Tabs:
   resource averages with p95, top CPU/memory/disk servers, open alerts, recent activity
 - **Servers** — a sortable table (`o`/`O` or click a column header) with an incremental filter
   (`/`; words are ANDed, `tag=value` works); `enter` opens a detail pane with CPU/memory/disk
-  history sparklines from the metrics history. The age of the metrics is by the server's own clock; it
-  stands out when they are much older than the last contact
+  history sparklines from the metrics history. The age of the metrics
+  stands out when they are much older than the last contact, and a server whose clock is wrong is named
 - **Services** — tracked services with the state fleet last read and, under READ, how long ago
 - **Logs** (a scrollable, searchable log viewer), **Alerts** (`v`/`t` filter by severity/state),
   **Ops** (the audit trail)

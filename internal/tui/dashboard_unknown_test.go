@@ -60,7 +60,7 @@ func TestDashboardShowsUnknownReadings(t *testing.T) {
 		}
 		m = dashPress(m, "2")
 		frame := dashText(m)
-		if row := lineWith(t, frame, "node-000"); strings.Contains(row, "0.0%") || strings.Contains(row, "0.00") || !strings.Contains(row, " - ") {
+		if row := lineWith(t, frame, "›node-000"); strings.Contains(row, "0.0%") || strings.Contains(row, "0.00") || !strings.Contains(row, " - ") {
 			t.Fatalf("%v: the row shows %q", size, row)
 		}
 		if strings.Contains(frame, "NaN") || strings.Contains(frame, "0.0%") {
@@ -195,6 +195,28 @@ func TestDashboardMarksOldMetrics(t *testing.T) {
 	s.Observed.LastSeen = s.Metrics.Timestamp.Add(time.Minute)
 	if dashMetricsLag(s, 5*time.Minute) {
 		t.Error("metrics as old as the last contact are not behind it")
+	}
+
+	// With a time of receipt the age is the controller's, whatever the
+	// server's clock says, and a wrong clock is named.
+	s.Observed.LastSeen, s.Observed.MetricsAt = dashTestNow, dashTestNow.Add(-20*time.Second)
+	for offset, want := range map[time.Duration]string{
+		0:              "metrics 20s ago",
+		2 * time.Hour:  "metrics 20s ago · its clock is 2h ahead",
+		-3 * time.Hour: "metrics 20s ago · its clock is 3h behind",
+	} {
+		s.Metrics.Timestamp = s.Observed.MetricsAt.Add(offset)
+		ln := lineWith(t, dashText(dashPress(newTestDashWith(t, data, 160, 45), "2")), want)
+		if offset == 0 && strings.Contains(ln, "clock") {
+			t.Errorf("a right clock is reported: %q", ln)
+		}
+		if dashMetricsLag(s, 5*time.Minute) {
+			t.Errorf("clock off by %s: metrics received just now count as old", offset)
+		}
+	}
+	s.Observed.MetricsAt = dashTestNow.Add(-2 * time.Hour)
+	if !dashMetricsLag(s, 5*time.Minute) {
+		t.Error("metrics received two hours before the last contact count as fresh")
 	}
 }
 

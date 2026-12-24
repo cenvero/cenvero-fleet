@@ -98,6 +98,9 @@ func TestCollectMetricsPersistsSnapshotAndGeneratesAlerts(t *testing.T) {
 	if record.Metrics.Hostname != "loopback" {
 		t.Fatalf("expected persisted metrics hostname, got %q", record.Metrics.Hostname)
 	}
+	if at := record.Observed.MetricsAt; at.IsZero() || !at.Equal(record.Observed.LastSeen) {
+		t.Fatalf("metrics received at %s, last seen %s; want the same time", at, record.Observed.LastSeen)
+	}
 
 	latest, err := app.MetricsDB.LatestMetricSnapshot("loopback")
 	if err != nil {

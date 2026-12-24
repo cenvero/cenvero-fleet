@@ -202,6 +202,7 @@ func (h *ReverseHub) finishMetricsReplay(serverName string, newest proto.Metrics
 	// snapshot than anything replayed; never move the record backwards.
 	if server.Metrics.Timestamp.IsZero() || newest.Timestamp.After(server.Metrics.Timestamp) {
 		server.Metrics = newest
+		server.Observed.MetricsAt = time.Time{} // taken earlier; only the agent knows when
 	}
 	server.Observed.LastSeen = time.Now().UTC()
 	server.Observed.LastError = ""

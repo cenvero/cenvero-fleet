@@ -1474,14 +1474,33 @@ func dashMetricsClockAhead(s *core.ServerRecord, now time.Time) bool {
 }
 
 // dashMetricsLag reports whether the metrics are much older than the last
-// contact. Either collecting them fails, or the server's clock is behind: the
-// record has no time of its own for when they arrived, so the two cannot be
-// told apart here.
+// contact, so collecting them fails. Without a time of receipt (a record of an
+// older release, metrics collected offline) a server clock that is behind
+// looks the same.
 func dashMetricsLag(s *core.ServerRecord, staleAfter time.Duration) bool {
 	if staleAfter <= 0 {
 		staleAfter = dashStaleFloor
 	}
-	return !s.Metrics.Timestamp.IsZero() && s.Observed.LastSeen.Sub(s.Metrics.Timestamp) > staleAfter
+	taken := s.Observed.MetricsAt
+	if taken.IsZero() {
+		taken = s.Metrics.Timestamp
+	}
+	return !taken.IsZero() && s.Observed.LastSeen.Sub(taken) > staleAfter
+}
+
+// dashClockOffset says how far the server's clock was off when its metrics
+// arrived ("" when it was right within the tolerance, or is not known).
+func dashClockOffset(s *core.ServerRecord) string {
+	if s.Observed.MetricsAt.IsZero() || s.Metrics.Timestamp.IsZero() {
+		return ""
+	}
+	switch off := s.Metrics.Timestamp.Sub(s.Observed.MetricsAt); {
+	case off > dashMetricsClockSkew:
+		return "its clock is " + dashAge(s.Metrics.Timestamp, s.Observed.MetricsAt) + " ahead"
+	case off < -dashMetricsClockSkew:
+		return "its clock is " + dashAge(s.Observed.MetricsAt, s.Metrics.Timestamp) + " behind"
+	}
+	return ""
 }
 
 // dashLoad formats a load average in at most 5 cells.
@@ -1853,7 +1872,17 @@ func (m *model) serverInfoLines(r *drctx, s *core.ServerRecord, sr *dashSrvRow, 
 		seenSt = sNone
 	}
 	l.put(seenSt, dashAge(r.now, s.Observed.LastSeen)+" ago")
-	if !s.Metrics.Timestamp.IsZero() {
+	switch {
+	case !s.Observed.MetricsAt.IsZero():
+		st := sMuted
+		if dashMetricsLag(s, m.staleAfter) {
+			st = sWarn
+		}
+		l.put(st, " · metrics "+dashAge(r.now, s.Observed.MetricsAt)+" ago")
+		if off := dashClockOffset(s); off != "" {
+			l.put(sWarn, " · "+off)
+		}
+	case !s.Metrics.Timestamp.IsZero():
 		if dashMetricsClockAhead(s, r.now) {
 			// The timestamp is the agent's own clock; metrics cannot be newer
 			// than the controller's last sighting, so this one is skewed.
