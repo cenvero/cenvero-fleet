@@ -324,7 +324,7 @@ func parseEditorCommand(editor, goos string) ([]string, error) {
 		return nil, fmt.Errorf("refusing to run $EDITOR %q: it contains shell metacharacters (set $EDITOR to a plain `program [args]` invocation)", editor)
 	}
 	var parts []string
-	if info, err := os.Stat(strings.TrimSpace(editor)); err == nil && info.Mode().IsRegular() {
+	if info, err := os.Stat(strings.TrimSpace(editor)); err == nil && info.Mode().IsRegular() { // #nosec G703 -- the operator's own $EDITOR; only looked at, to tell a path with spaces from a command line
 		parts = []string{strings.TrimSpace(editor)}
 	} else {
 		var word strings.Builder
