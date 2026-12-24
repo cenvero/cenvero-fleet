@@ -151,8 +151,7 @@ func TestPQKeyRotationAndListValidation(t *testing.T) {
 		}
 	}
 
-	// The list built into this binary must be well formed (it is empty
-	// until the owner embeds the release key).
+	// The list built into this binary must be well formed.
 	for _, entry := range TrustedMLDSA87Keys() {
 		if _, err := ParseTrustedMLDSA87Key(entry); err != nil {
 			t.Errorf("built-in ML-DSA-87 key: %v", err)
@@ -161,8 +160,8 @@ func TestPQKeyRotationAndListValidation(t *testing.T) {
 }
 
 // Hybrid: with an ML-DSA-87 key trusted, apply needs BOTH signatures on the
-// archive and on the manifest; with no ML-DSA-87 key trusted (the shipped
-// state until the owner embeds one) minisign alone is enough.
+// archive and on the manifest; with no ML-DSA-87 key trusted (releases
+// up to v2.7.0) minisign alone is enough.
 func TestApplyRequiresBothSignaturesWhenAPQKeyIsTrusted(t *testing.T) {
 	t.Parallel()
 	minisignKey := newTestMinisignKey(t)

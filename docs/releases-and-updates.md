@@ -115,7 +115,7 @@ Every release archive and the manifest are signed twice:
 | `<file>.minisig` | minisign (Ed25519), with a trusted comment that names the product, version and target |
 | `<file>.mldsa87.sig` | ML-DSA-87 (post-quantum), bound to the file's purpose and name |
 
-The trusted keys are built into `fleet` and `fleet-agent` (`internal/update/signing_key.go` and `signing.pub`), as lists with room for the next key, so a key can be replaced without reinstalling everything. A build that has an ML-DSA-87 key in its list needs **both** signatures. A build whose list is still empty checks minisign only. The install scripts check the minisign signature.
+The trusted keys are built into `fleet` and `fleet-agent` (`internal/update/signing_key.go` and `signing.pub`), as lists with room for the next key, so a key can be replaced without reinstalling everything. A build that has an ML-DSA-87 key in its list needs **both** signatures; the first key is `ec33bc98886e5cb1`. Releases up to v2.7.0 have none and check minisign only, so they can still update. The install scripts check the minisign signature.
 
 ### The signed manifest
 
