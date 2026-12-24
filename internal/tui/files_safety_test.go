@@ -666,9 +666,15 @@ func TestEditorLateSaveIgnoredAfterReopen(t *testing.T) {
 		// overwrite what the earlier session wrote.
 		m, _ = sendKey(m, keyTab)
 		m, _ = sendKey(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
-		m, _ = saveAndDeliver(t, m)
+		m, ran := saveAndDeliver(t, m)
+		if !ran {
+			t.Fatalf("Ctrl+S did not try to save: %q", m.editor.status)
+		}
 		if got, _ := os.ReadFile(p); string(got) != "A\nx" {
 			t.Fatalf("the earlier session's save was overwritten: %q", got)
+		}
+		if !strings.Contains(m.editor.status, "changed on disk") || !m.editor.dirty {
+			t.Fatalf("want a conflict and unsaved edits, got status %q dirty=%v", m.editor.status, m.editor.dirty)
 		}
 	})
 }
@@ -711,7 +717,9 @@ func TestRenameRefusesHiddenTarget(t *testing.T) {
 }
 
 // TestRenameCaseOnlyStillWorks: on a case-insensitive filesystem the target
-// "A.txt" resolves to the source "a.txt"; that is a rename, not a clobber.
+// "A.txt" resolves to the source "a.txt"; that is a rename, not a clobber. On
+// a case-sensitive one this is a plain rename; TestLocalNameTakenBySource
+// covers the case there.
 func TestRenameCaseOnlyStillWorks(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -730,6 +738,28 @@ func TestRenameCaseOnlyStillWorks(t *testing.T) {
 	names, _ := os.ReadDir(dir)
 	if len(names) != 1 || names[0].Name() != "A.txt" {
 		t.Fatalf("after rename: %v", names)
+	}
+}
+
+// FND-0778: a name that resolves to the file being renamed is not taken by
+// something else. A second link to the file stands in for a filesystem that
+// ignores case, so this runs on any.
+func TestLocalNameTakenBySource(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	src := filepath.Join(dir, "a.txt")
+	if err := os.WriteFile(src, []byte("A\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(src, filepath.Join(dir, "A.txt")); err != nil && !errors.Is(err, os.ErrExist) {
+		t.Skip("no hard links here:", err)
+	}
+	style := core.NativePathStyle()
+	if taken, err := nameTaken(nil, "", style, dir, "A.txt", "a.txt"); err != nil || taken {
+		t.Fatalf("taken=%v err=%v: the source of the rename counted as another file", taken, err)
+	}
+	if taken, err := nameTaken(nil, "", style, dir, "A.txt", ""); err != nil || !taken {
+		t.Fatalf("taken=%v err=%v: an existing name counted as free", taken, err)
 	}
 }
 

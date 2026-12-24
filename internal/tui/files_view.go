@@ -2243,7 +2243,7 @@ func (m filesModel) renderEditor() string {
 	// Body.
 	var body string
 	if ed.mode == editorEdit {
-		body = ed.area.View()
+		body = editorBodyView(&ed.area)
 	} else {
 		body = m.renderEditorViewer(bw, bh)
 	}

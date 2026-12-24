@@ -28,15 +28,17 @@ import (
 // debounced (holding ↓ through a big directory does not issue a read per row),
 // run off the UI thread, and are strictly size-capped: local files are read
 // through a LimitReader, small remote files through a bounded writer, and
-// large remote text files through the agent's memory-bounded tail reader. A
-// huge or binary file is never pulled into memory — binaries get a short hex
-// dump of their first bytes.
+// large remote text files through the agent's memory-bounded tail reader, of
+// which only the end is kept. A huge or binary file is never pulled into
+// memory — binaries get a short hex dump of their first bytes. Whatever was
+// left out is said in the note above the content.
 // ============================================================================
 
 const (
 	previewMaxBytes     = 64 << 10  // bytes of a local file read for preview
 	previewRemoteMax    = 256 << 10 // remote files up to this size are fetched whole
 	previewMaxLines     = 400       // highlighted lines kept per preview
+	previewMaxLineBytes = 4 << 10   // bytes kept of one line
 	previewTailLines    = 200       // lines fetched from the end of large remote text files
 	previewDirEntries   = 200       // local folder entries listed
 	previewDebounce     = 90 * time.Millisecond
@@ -47,6 +49,7 @@ type previewState struct {
 	on      bool
 	seq     int
 	key     string
+	target  string // the entry data belongs to: the key without its attributes
 	loading bool
 	data    *previewData
 	cache   *previewCache
@@ -101,20 +104,32 @@ func (c *previewCache) put(d *previewData) {
 type previewDebounceMsg struct{ seq int }
 
 type previewLoadedMsg struct {
-	key  string
-	data *previewData
+	key   string
+	data  *previewData
+	cache *previewCache // the cache in use when the load started
 }
 
-// previewKey identifies what the preview should show for the focused entry.
-// Size and mtime are part of it so an edited file is re-read.
-func (m filesModel) previewKey() string {
+// previewKey identifies what the preview should show for the focused entry:
+// target names it, key adds the listed attributes, so an edited file or one
+// with a new mode is re-read.
+func (m filesModel) previewKey() (key, target string) {
 	pane := m.paneRefConst(m.focus)
 	it := m.focusedItem(m.focus)
 	if it.name == "" || it.name == ".." {
-		return "dir\x00" + pane.source + "\x00" + pane.cwd
+		target = "dir\x00" + pane.source + "\x00" + pane.cwd
+		return target, target
 	}
-	return pane.source + "\x00" + joinPath(pane.cwd, it.name, pane.pathStyle) + "\x00" +
-		strconv.FormatInt(it.size, 10) + "\x00" + strconv.FormatInt(it.modTime.UnixNano(), 10)
+	target = pane.source + "\x00" + joinPath(pane.cwd, it.name, pane.pathStyle)
+	return target + "\x00" + strconv.FormatInt(it.size, 10) + "\x00" +
+		strconv.FormatInt(it.modTime.UnixNano(), 10) + "\x00" + strconv.FormatUint(uint64(it.mode), 8), target
+}
+
+// forgetPreviews drops every loaded preview, so the entry in focus is read
+// again. A listing shows only some changes (not an owner, say), so a reload
+// of a folder and turning the preview on start afresh.
+func (m *filesModel) forgetPreviews() {
+	m.preview.cache = &previewCache{}
+	m.preview.key = ""
 }
 
 // syncPreview is called after every update: when the focused entry changed it
@@ -126,18 +141,22 @@ func (m *filesModel) syncPreview() tea.Cmd {
 	if m.preview.cache == nil {
 		m.preview.cache = &previewCache{}
 	}
-	key := m.previewKey()
+	key, target := m.previewKey()
 	if key == m.preview.key {
 		return nil
 	}
-	m.preview.key = key
+	// The same entry read again keeps its place and what is shown meanwhile.
+	again := target == m.preview.target && m.preview.data != nil && !m.preview.loading
+	m.preview.key, m.preview.target = key, target
 	m.preview.seq++
-	m.preview.scroll = 0
+	if !again {
+		m.preview.scroll = 0
+	}
 	if d := m.preview.cache.get(key); d != nil {
 		m.preview.data, m.preview.loading = d, false
 		return nil
 	}
-	m.preview.loading = true
+	m.preview.loading = !again
 	seq := m.preview.seq
 	return tea.Tick(previewDebounce, func(time.Time) tea.Msg { return previewDebounceMsg{seq: seq} })
 }
@@ -150,13 +169,20 @@ func (m filesModel) onPreviewDebounce(msg previewDebounceMsg) (tea.Model, tea.Cm
 	it := m.focusedItem(m.focus)
 	key := m.preview.key
 	app := m.app
+	cache := m.preview.cache
 	return m, func() tea.Msg {
-		return previewLoadedMsg{key: key, data: buildPreview(app, pane, it, key)}
+		return previewLoadedMsg{key: key, data: buildPreview(app, pane, it, key), cache: cache}
 	}
 }
 
 func (m filesModel) onPreviewLoaded(msg previewLoadedMsg) (tea.Model, tea.Cmd) {
-	m.preview.cache.put(msg.data)
+	if msg.cache != nil && msg.cache != m.preview.cache {
+		return m, nil // read before a reload; a newer load is on its way
+	}
+	// A failure is not kept: the cause may be gone at the next visit.
+	if msg.data != nil && msg.data.errText == "" {
+		m.preview.cache.put(msg.data)
+	}
 	if msg.key == m.preview.key {
 		m.preview.data = msg.data
 		m.preview.loading = false
@@ -166,7 +192,8 @@ func (m filesModel) onPreviewLoaded(msg previewLoadedMsg) (tea.Model, tea.Cmd) {
 
 func (m filesModel) togglePreview() (tea.Model, tea.Cmd) {
 	m.preview.on = !m.preview.on
-	m.preview.key = ""
+	m.forgetPreviews()
+	m.preview.target = ""
 	if m.preview.on {
 		m.setStatus(levelInfo, "preview on — P or F3 to hide")
 	} else {
@@ -373,44 +400,83 @@ func previewRemoteFile(d *previewData, app *core.App, server, full string, it fi
 		d.errText = err.Error()
 		return
 	}
-	var b strings.Builder
+	lines := make([]string, 0, len(res.Lines))
 	for _, ln := range res.Lines {
-		b.WriteString(ln.Text)
-		b.WriteByte('\n')
+		lines = append(lines, ln.Text)
 	}
-	data := []byte(b.String())
-	if isBinary(data) {
+	previewTail(d, it.name, lines, it.size)
+}
+
+// previewTail shows the last lines of a file of the given size, as many as fit
+// in previewMaxBytes. A single line can be a megabyte long.
+func previewTail(d *previewData, name string, lines []string, size int64) {
+	long := false
+	kept, start := 0, len(lines)
+	for start > 0 {
+		ln := lines[start-1]
+		if len(ln) > previewMaxLineBytes {
+			ln = fmClipBytes(ln, previewMaxLineBytes)
+			long = true
+		}
+		if kept+len(ln)+1 > previewMaxBytes {
+			break
+		}
+		kept += len(ln) + 1
+		start--
+		lines[start] = ln
+	}
+	lines = lines[start:]
+	text := strings.Join(lines, "\n")
+	if isBinary([]byte(text)) {
 		d.note = "binary file"
 		return
 	}
-	d.lines = highlightPreview(it.name, string(data))
-	d.note = fmt.Sprintf("last %d lines of %s", len(res.Lines), humanSize(it.size))
+	d.lines = highlightLines(name, text)
+	d.note = fmt.Sprintf("last %s of %s", plural(len(lines), "line", "lines"), humanSize(size))
+	if long {
+		d.note += longLinesNote
+	}
 }
 
+const longLinesNote = " · long lines cut"
+
 // previewContent turns a capped byte slice into highlighted lines or a hex dump.
+// truncated says the file goes on after data.
 func previewContent(d *previewData, name string, data []byte, truncated bool, size int64) {
 	if isBinary(data) {
 		d.lines = hexDumpLines(data, 256)
 		d.note = "binary file · first 256 bytes"
 		return
 	}
-	d.lines = highlightPreview(name, string(data))
-	if truncated {
+	text := string(data)
+	if i := strings.LastIndexByte(text, '\n'); i >= 0 && truncated {
+		text = text[:i] // the last line may be cut
+	}
+	text = strings.TrimRight(text, "\n")
+	total := strings.Count(text, "\n") + 1
+	lines := strings.SplitN(text, "\n", previewMaxLines+1)
+	switch {
+	case total > previewMaxLines && truncated:
+		d.note = fmt.Sprintf("first %d lines of %s", previewMaxLines, humanSize(size))
+	case total > previewMaxLines:
+		d.note = fmt.Sprintf("first %d of %s lines", previewMaxLines, groupThousands(int64(total)))
+	case truncated:
 		d.note = fmt.Sprintf("first %s of %s", humanSize(int64(len(data))), humanSize(size))
 	}
-}
-
-// highlightPreview highlights text, dropping a possibly cut last line and
-// capping the number of lines kept.
-func highlightPreview(name, text string) []string {
-	if i := strings.LastIndexByte(text, '\n'); i >= 0 && len(text) >= previewMaxBytes {
-		text = text[:i]
-	}
-	lines := strings.SplitAfterN(text, "\n", previewMaxLines+1)
-	if len(lines) > previewMaxLines {
+	if total > previewMaxLines {
 		lines = lines[:previewMaxLines]
 	}
-	return highlightLines(name, strings.TrimRight(strings.Join(lines, ""), "\n"))
+	long := false
+	for i, ln := range lines {
+		if len(ln) > previewMaxLineBytes {
+			lines[i] = fmClipBytes(ln, previewMaxLineBytes)
+			long = true
+		}
+	}
+	if long {
+		d.note = strings.TrimPrefix(d.note+longLinesNote, " · ")
+	}
+	d.lines = highlightLines(name, strings.Join(lines, "\n"))
 }
 
 // hexDumpLines renders up to n bytes as "offset  hex  |ascii|" lines (16 bytes

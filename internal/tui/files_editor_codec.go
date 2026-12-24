@@ -22,7 +22,10 @@ import (
 //
 //   - a tab is shown as tabGlyph (one cell) and saved as a tab;
 //   - a file whose every line break is CRLF is edited with plain newlines and
-//     saved with CRLF again, including lines typed into it.
+//     saved with CRLF again, including lines typed into it;
+//   - a formatting character that cannot be seen or that reorders the text
+//     around it (see fmHiddenRune) is held as a private-use rune one cell
+//     wide, drawn as U+FFFD (see editorBodyView), and saved as it was.
 //
 // Nothing else the sanitizer touches has a faithful stand-in, so such a file
 // opens read-only. newEditorArea does not rely on that list alone: it loads
@@ -41,6 +44,71 @@ const tabGlyph = '⇥' // ⇥ RIGHTWARDS ARROW TO BAR
 // maxLines); it is used only to explain a read-only open.
 const textareaMaxLines = 10000
 
+// hiddenBase is where the stand-ins for hidden characters start: the low 16
+// bits of the character are added to it, which are different for each of them.
+// Plane 16 is private use; icon fonts use the BMP's area and plane 15.
+const hiddenBase = 0x100000
+
+// hiddenByStandIn maps a stand-in back to its character.
+var hiddenByStandIn = func() map[rune]rune {
+	out := map[rune]rune{}
+	add := func(lo, hi, stride rune) {
+		for r := lo; r <= hi; r += stride {
+			if fmHiddenRune(r, 0) {
+				out[hiddenStandIn(r)] = r
+			}
+		}
+	}
+	for _, rt := range unicode.Cf.R16 {
+		add(rune(rt.Lo), rune(rt.Hi), rune(rt.Stride))
+	}
+	for _, rt := range unicode.Cf.R32 {
+		add(rune(rt.Lo), rune(rt.Hi), rune(rt.Stride)) // #nosec G115 -- code points fit in a rune
+	}
+	add('\u2028', '\u2029', 1)
+	return out
+}()
+
+func hiddenStandIn(r rune) rune { return hiddenBase + r&0xffff }
+
+// hasPlane16 reports whether s may hold a rune of plane 16: only those start
+// with this byte.
+func hasPlane16(s string) bool { return strings.IndexByte(s, 0xf4) >= 0 }
+
+// standInHidden replaces the hidden characters in s by their stand-ins.
+func standInHidden(s string) string {
+	if fmIsASCII(s) {
+		return s
+	}
+	var prev rune
+	return strings.Map(func(r rune) rune {
+		was := prev
+		prev = r
+		if fmHiddenRune(r, was) {
+			return hiddenStandIn(r)
+		}
+		return r
+	}, s)
+}
+
+// mapStandIns replaces the stand-ins in s by what to makes of them.
+func mapStandIns(s string, to func(hidden rune) rune) string {
+	if !hasPlane16(s) {
+		return s
+	}
+	return strings.Map(func(r rune) rune {
+		if hidden, ok := hiddenByStandIn[r]; ok {
+			return to(hidden)
+		}
+		return r
+	}, s)
+}
+
+// editorBodyView is the textarea as drawn, hidden characters shown as U+FFFD.
+func editorBodyView(ta *textarea.Model) string {
+	return mapStandIns(ta.View(), func(rune) rune { return utf8.RuneError })
+}
+
 type editorCodec struct {
 	crlf bool // the file's line breaks are all CRLF
 }
@@ -51,12 +119,13 @@ func (c editorCodec) encode(raw string) string {
 	if c.crlf {
 		s = strings.ReplaceAll(s, "\r\n", "\n")
 	}
-	return strings.ReplaceAll(s, "\t", string(tabGlyph))
+	return standInHidden(strings.ReplaceAll(s, "\t", string(tabGlyph)))
 }
 
 // decode turns textarea text back into file text.
 func (c editorCodec) decode(text string) string {
 	s := strings.ReplaceAll(text, string(tabGlyph), "\t")
+	s = mapStandIns(s, func(hidden rune) rune { return hidden })
 	if c.crlf {
 		s = strings.ReplaceAll(s, "\n", "\r\n")
 	}
@@ -89,6 +158,8 @@ func chooseEditorCodec(raw string) (editorCodec, string) {
 			return editorCodec{}, "contains U+FFFD"
 		case unicode.IsControl(r):
 			return editorCodec{}, "has control characters"
+		case r >= hiddenBase && hiddenByStandIn[r] != 0:
+			return editorCodec{}, fmt.Sprintf("contains %U", r)
 		}
 	}
 	return c, ""

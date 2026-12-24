@@ -107,7 +107,7 @@ func TestLocalEditSaveKeepsWhatAWriteWould(t *testing.T) {
 	t.Run("owner", func(t *testing.T) {
 		t.Parallel()
 		if os.Geteuid() != 0 {
-			t.Skip("needs root to chown")
+			t.Skip("needs root to chown; TestLocalEditSetsTheOwnerFirst covers the refusal")
 		}
 		p := filepath.Join(t.TempDir(), "theirs.conf")
 		if err := os.WriteFile(p, []byte("v1\n"), 0o644); err != nil {

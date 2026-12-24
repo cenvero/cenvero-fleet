@@ -7,9 +7,6 @@ package tui
 
 import "os"
 
-// localLinkCount is not available here; files are treated as singly linked.
-func localLinkCount(os.FileInfo) uint64 { return 1 }
-
 // checkLocalWritable proves the file could be saved with an ordinary write
 // (a read-only file fails to open); opening it for writing changes nothing.
 func checkLocalWritable(root *os.Root, name string) error {

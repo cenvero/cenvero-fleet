@@ -951,6 +951,9 @@ func (m filesModel) onPaneLoaded(msg paneLoadedMsg) (tea.Model, tea.Cmd) {
 	pane.err = msg.err
 	pane.loading = false
 	pane.free = msg.free
+	if pane.listedCwd == pane.cwd {
+		m.forgetPreviews()
+	}
 	if msg.err != nil {
 		pane.entries = nil
 		pane.focusName = ""

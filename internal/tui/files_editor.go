@@ -350,7 +350,11 @@ func (m filesModel) handleEditorKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// Edit mode: forward to the textarea.
+	// Edit mode: forward to the textarea. Hidden characters in pasted text are
+	// held like those in the file.
+	if msg.Type == tea.KeyRunes {
+		msg.Runes = []rune(standInHidden(string(msg.Runes)))
+	}
 	var cmd tea.Cmd
 	ed.area, cmd = ed.area.Update(msg)
 	ed.dirty = ed.text() != ed.content
@@ -393,6 +397,9 @@ func (m filesModel) toggleEditorMode() (tea.Model, tea.Cmd) {
 		}
 		ed.mode = editorEdit
 		ed.status = ""
+		if hasPlane16(ed.area.Value()) {
+			ed.status = hiddenCharsStatus
+		}
 		w, h := m.editorAreaSize()
 		ed.area.SetWidth(w)
 		ed.area.SetHeight(h)
@@ -432,6 +439,9 @@ func (m filesModel) closeEditor() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// hiddenCharsStatus explains the placeholders of a text with hidden characters.
+const hiddenCharsStatus = "\uFFFD marks a hidden formatting character; it is saved as it is"
+
 // saveEditor writes the current content back to its source (local file or
 // remote upload) off the UI thread, then refreshes the owning pane.
 func (m filesModel) saveEditor() (tea.Model, tea.Cmd) {
@@ -470,6 +480,10 @@ type remoteEditor interface {
 // stand in for an agent.
 var remoteEditorFor = func(app *core.App) remoteEditor { return app }
 
+// editErrorCode returns an agent's error code. Tests replace it, since only
+// core can make such an error.
+var editErrorCode = core.EditErrorCode
+
 // plainUploadNote is shown after a save that had to use the plain upload.
 const plainUploadNote = "older agent: saved by upload, which keeps the file's mode but not its owner or extended attributes"
 
@@ -506,7 +520,7 @@ func saveFileFromEditNote(app *core.App, source, full string, content, base []by
 		return "", nil
 	}
 	changed := fmt.Errorf("the file changed on %s since you opened it; your text is still here — copy what you need, then reopen the file", source)
-	if core.EditErrorCode(err) == "edit_conflict" {
+	if editErrorCode(err) == "edit_conflict" {
 		return "", changed
 	}
 	if !errors.Is(err, core.ErrEditUnsupported) {
@@ -611,6 +625,7 @@ func saveLocalEdit(full string, content, base []byte) error {
 	// Reading one byte past base is enough to tell a longer file apart.
 	current, readErr := io.ReadAll(io.LimitReader(f, int64(len(base))+1))
 	opened, statErr := f.Stat()
+	links, linkErr := localLinkCount(f, opened)
 	_ = f.Close()
 	if readErr != nil {
 		return readErr
@@ -624,8 +639,11 @@ func saveLocalEdit(full string, content, base []byte) error {
 	if bytes.Equal(content, base) {
 		return nil // nothing to change: leave the file (and its inode) alone
 	}
-	if n := localLinkCount(before); n > 1 {
-		return fmt.Errorf("the file has %d hard links and replacing it would split them apart, so it was left unchanged — edit it in $EDITOR", n)
+	if linkErr != nil {
+		return fmt.Errorf("cannot tell whether the file has other hard links (%w), so it was left unchanged — edit it in $EDITOR", linkErr)
+	}
+	if links > 1 {
+		return fmt.Errorf("the file has %d hard links and replacing it would split them apart, so it was left unchanged — edit it in $EDITOR", links)
 	}
 	if err := checkLocalWritable(root, name); err != nil {
 		if errors.Is(err, os.ErrPermission) {
@@ -635,22 +653,27 @@ func saveLocalEdit(full string, content, base []byte) error {
 	}
 
 	mode := before.Mode() & (os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky)
-	out, err := core.CreateAtomicLocalFile(target, mode.Perm())
+	// The sidecar may start with the folder's group. Until it has the file's
+	// own owner and group, it is private and holds nothing.
+	out, err := core.CreateAtomicLocalFile(target, 0o600)
 	if err != nil {
 		return err
 	}
 	defer out.Abort() // a no-op once committed
+	if err := setLocalOwner(out.File(), before); err != nil {
+		return fmt.Errorf("cannot give the saved file its owner and group (%v), so it was left unchanged — edit it in $EDITOR", err)
+	}
 	if _, err := out.File().Write(content); err != nil {
 		return err
-	}
-	if err := keepLocalOwner(out.File(), before); err != nil {
-		return fmt.Errorf("cannot give the saved file its owner and group (%v), so it was left unchanged — edit it in $EDITOR", err)
 	}
 	if err := out.File().Chmod(mode); err != nil {
 		return err
 	}
 	return out.Commit()
 }
+
+// setLocalOwner is keepLocalOwner. Tests replace it to look at the sidecar.
+var setLocalOwner = keepLocalOwner
 
 func sha256Hex(b []byte) string {
 	sum := sha256.Sum256(b)
@@ -677,7 +700,7 @@ func (m filesModel) onEditorSaved(msg editorSavedMsg) (tea.Model, tea.Cmd) {
 		return m, m.reload(msg.side)
 	}
 	ed.saving = false
-	if msg.err != nil && core.EditErrorCode(msg.err) == "cannot_replace" && !ed.inPlace {
+	if msg.err != nil && editErrorCode(msg.err) == "cannot_replace" && !ed.inPlace {
 		ed.inPlace = true
 		ed.status = "can't replace this file — ^s again writes it in place"
 		m.status = "not saved: " + msg.err.Error()

@@ -34,27 +34,31 @@ func fmIsASCII(s string) bool {
 	return true
 }
 
-// fmSanitize replaces control characters (C0, DEL, C1 and the bidi/zero-width
-// formatting characters that can visually reorder text) with visible
-// placeholders so untrusted names, paths, error messages and file contents can
-// never inject escape sequences or spoof what is on screen. Tabs become a
-// single space; callers that want tab stops expand them first.
+// fmSanitize replaces control characters (C0, DEL, C1) and formatting
+// characters that cannot be seen or that reorder text (bidi marks, zero-width
+// characters) with visible placeholders so untrusted names, paths, error
+// messages and file contents can never inject escape sequences or spoof what
+// is on screen. Tabs become a single space; callers that want tab stops expand
+// them first.
 func fmSanitize(s string) string {
 	if fmIsASCII(s) {
 		return s
 	}
 	needs := false
+	var prev rune
 	for _, r := range s {
-		if fmUnsafeRune(r) || r == utf8.RuneError {
+		if fmUnsafeRune(r, prev) || r == utf8.RuneError {
 			needs = true
 			break
 		}
+		prev = r
 	}
 	if !needs {
 		return s
 	}
 	var b strings.Builder
 	b.Grow(len(s))
+	prev = 0
 	for _, r := range s {
 		switch {
 		case r == '\t':
@@ -62,27 +66,39 @@ func fmSanitize(s string) string {
 		case r == utf8.RuneError:
 			// Undecodable bytes (and a genuine U+FFFD) render as U+FFFD.
 			b.WriteRune('\uFFFD')
-		case fmUnsafeRune(r):
+		case fmUnsafeRune(r, prev):
 			b.WriteRune(fmControlPicture(r))
 		default:
 			b.WriteRune(r)
 		}
+		prev = r
 	}
 	return b.String()
 }
 
-// fmUnsafeRune reports runes that must not reach the terminal verbatim.
-func fmUnsafeRune(r rune) bool {
+// fmUnsafeRune reports runes that must not reach the terminal verbatim. prev
+// is the rune before r, 0 at the start.
+func fmUnsafeRune(r, prev rune) bool {
 	if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) {
 		return true
 	}
-	switch r {
-	case 0x200e, 0x200f, // LRM / RLM
-		0x202a, 0x202b, 0x202c, 0x202d, 0x202e, // embeddings / overrides
-		0x2066, 0x2067, 0x2068, 0x2069: // isolates
+	return fmHiddenRune(r, prev)
+}
+
+// fmHiddenRune reports formatting characters that show nothing themselves:
+// bidi marks, embeddings, overrides and isolates, zero-width characters, the
+// BOM, line separators. A zero-width joiner after a symbol, a modifier or a
+// combining mark is part of an emoji or a letter and stays.
+func fmHiddenRune(r, prev rune) bool {
+	switch {
+	case r < 0xad:
+		return false
+	case r == '\u200D':
+		return !unicode.In(prev, unicode.So, unicode.Sk, unicode.M)
+	case r == '\u2028', r == '\u2029':
 		return true
 	}
-	return false
+	return unicode.Is(unicode.Cf, r) && !unicode.Is(unicode.Prepended_Concatenation_Mark, r)
 }
 
 // fmControlPicture maps a control rune to a visible stand-in: the Unicode

@@ -12,11 +12,14 @@ import (
 )
 
 // localLinkCount returns how many directory entries name the file.
-func localLinkCount(info os.FileInfo) uint64 {
-	if st, ok := info.Sys().(*syscall.Stat_t); ok {
-		return uint64(st.Nlink) // #nosec G115 -- a link count is never negative
+func localLinkCount(_ *os.File, info os.FileInfo) (uint64, error) {
+	if info == nil {
+		return 0, errors.New("no file information")
 	}
-	return 1
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		return uint64(st.Nlink), nil // #nosec G115 -- a link count is never negative
+	}
+	return 1, nil
 }
 
 // checkLocalWritable proves the file could be saved with an ordinary write.

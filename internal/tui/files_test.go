@@ -274,4 +274,33 @@ func TestOverlayRendersCentered(t *testing.T) {
 	if !strings.Contains(out, "Open source") {
 		t.Fatal("source picker overlay should render its title")
 	}
+
+	// Find the box in the frame by the first line of it alone.
+	box := frameLines(stripANSI(overlayCenter(strings.Repeat(strings.Repeat(" ", 120)+"\n", 39)+strings.Repeat(" ", 120), 120, 40, m.renderSourcePicker())))
+	var boxTop, boxBottom = -1, -1
+	for y, ln := range box {
+		if strings.TrimSpace(ln) != "" {
+			if boxTop < 0 {
+				boxTop = y
+			}
+			boxBottom = y
+		}
+	}
+	left := len(box[boxTop]) - len(strings.TrimLeft(box[boxTop], " "))
+	right := lipgloss.Width(box[boxTop]) - lipgloss.Width(strings.TrimRight(box[boxTop], " "))
+	if d := left - right; d < -1 || d > 1 {
+		t.Errorf("the box has %d columns before it and %d after", left, right)
+	}
+	if d := boxTop - (39 - boxBottom); d < -1 || d > 1 {
+		t.Errorf("the box has %d rows above it and %d below", boxTop, 39-boxBottom)
+	}
+	// The real frame has the same box at the same place.
+	frame := frameLines(stripANSI(out))
+	for y := boxTop; y <= boxBottom; y++ {
+		want := strings.TrimSpace(box[y])
+		x := strings.Index(frame[y], want)
+		if x < 0 || lipgloss.Width(frame[y][:x]) != left {
+			t.Fatalf("row %d of the frame does not hold %q at column %d:\n%s", y, want, left, frame[y])
+		}
+	}
 }
