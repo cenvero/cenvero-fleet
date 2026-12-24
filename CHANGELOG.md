@@ -34,6 +34,200 @@ Omit sections that have no entries for that release.
 
 ## [Unreleased]
 
+### Security
+
+- **Signed release manifest.** `fleet` and `fleet-agent` refuse a manifest that is unsigned,
+  expired (after 30 days) or older than one they have already accepted. Downloads follow
+  redirects only to hosts the manifest names.
+- **Host keys.** `known_hosts` is read again under a lock for every check, a line that can't be
+  read blocks its server, and a key is pinned only after the agent has accepted the
+  controller. `server reconnect --accept-new-host-key=SHA256:…` accepts exactly the key you
+  checked.
+- **Enrolment tokens** expire (7 days by default) and are spent only by an agent that proves it
+  holds its key.
+- **The control socket** proves both ends to each other, bound to the address dialled, and
+  strangers that connect and say nothing can't block it.
+- **Agent keys.** The agent enforces `from=`, `expiry-time=`, `restrict`,
+  `no-port-forwarding` and `no-pty` in `authorized_keys`, refuses a key with any other option,
+  and closes a key's connections when you remove it. It accepts new controller pins only for
+  the controller address it was started with.
+- **Symlinks.** Without `--file-root`, the agent no longer changes files through a symlink that
+  belongs to another non-root user. With it, permissions, checksums and archives stay inside
+  the roots as well.
+- **Scoped tokens** can't change `--config-dir` or `--token` from inside a command, can't add or
+  remove servers when they are limited to some, and no longer see enrolment tokens.
+- **Web console.** Control runs an allow list of commands. The session token no longer travels
+  in API addresses: downloads, previews and streams use a ticket that works once, for a minute.
+- **Secrets** stay off the command line (`--value-file`, `--dsn-file`, `--enroll-token-file`)
+  and out of output: passwords in `config show`, `config export` and `database show` are
+  masked, and `notify list` hides webhook URLs.
+- **Redaction** covers the output of `fleet run` and of `guard`, `confirm` and `revert`, as it
+  does for `exec` and `job logs`.
+- **Audit log.** `fleet audit verify` checks the hash chain. After you have looked into a problem,
+  `fleet audit reseal` takes the log as it is now as the new reference. Failed downloads, uploads and copies are recorded too.
+- **Weak SSH algorithms.** SHA-1 key exchange and SHA-1 signatures are refused.
+- **Archives.** Extraction honours the umask and refuses links, special files, paths outside the
+  folder and archives over its limits.
+
+### Post-quantum
+
+- **Key exchange.** A current controller and agent agree on session keys with
+  `mlkem768x25519-sha256`. Agents from 2.7.0 or older still connect with a classical exchange,
+  and `fleet errors` lists them.
+- **Controller key.** New controllers get an `mldsa44-ed25519` key (ML-DSA-44 combined with
+  Ed25519). `fleet init` lets you choose Ed25519; `rsa-4096` and `both` need
+  `--accept-legacy-crypto`.
+- **`fleet key migrate`** moves an existing controller to the new key. The new key goes to every
+  server that can use it, and the old key is retired by itself once no server needs it.
+- **Release signatures.** Archives and the manifest carry an ML-DSA-87 signature next to the
+  minisign one. A build with an ML-DSA-87 key built in requires both.
+
+### Added
+
+- **`fleet key rotate --skip-unreachable`** leaves out servers that can't be reached, and
+  `--catch-up` brings them to the new key later. The background helper tries that hourly too.
+- **`fleet sync --dry-run` and `--allow-mass-delete`**, with safety rails for large deletions.
+- **`--ttl`** for enrolment tokens on `server add`, `server bootstrap` and
+  `server enroll-token`.
+- **Notifications:** the `alert` event for critical alerts, signed webhooks
+  (`--signing-secret-file`), and retries when a delivery fails.
+- **`fleet errors`** also lists a daemon or console that still runs an older release, and a
+  remote database whose connection does not require TLS.
+
+### Changed behaviour
+
+Read this list before you upgrade if scripts call `fleet`. After the upgrade, restart the daemon
+(`fleet stop && fleet start`) and a background web console.
+
+Exit status:
+
+- **`fleet drift`** exits 2, not 1, when there is no baseline or the server can't be reached. 1
+  still means that something changed.
+- **`fleet file diff`** exits 2, not 1, when it could not compare.
+- **`fleet update apply`, `fleet sync-agent` and `fleet agent update`** exit 3 when some servers
+  failed, and 1 when nothing succeeded. An interrupted rollout is an error, and its JSON lists the
+  servers it did not reach in `not_started`.
+- **`fleet svc status`** exits 1 for a unit that does not exist.
+- **`fleet job run`** exits 1 when the job did not start, and refuses Windows servers.
+- **`fleet exec --propagate-exit`** exits 1 for a remote code above 255. An `--idempotency-key`
+  that was used before repeats the first exit status.
+- **`fleet ssh`** exits with 128 plus the signal number when a signal ended it.
+- **`fleet confirm`** exits 1 when the revert has already run. **`fleet self-uninstall`** exits
+  non-zero when anything is left, and refuses a directory that is not Fleet's.
+
+Commands that ask or refuse:
+
+- **`fleet update apply` and `fleet key rotate`** ask on a terminal; the default is no. Pass
+  `--yes` in scripts. Without a terminal they go ahead with a warning for now; a later release
+  will require it.
+- **`--config-dir` and `--token`** must come before the command name, once.
+- **Tokens:** a token that may run commands (`exec`) needs `--destructive`. `token create --deny`
+  refuses unknown command names, token names must be unique, and a read-only-default token
+  needs explicit permission for `port open`, `port close`, `drift capture` and changes to
+  alerts.
+- **`fleet init --passphrase`** is refused, because fleet can't use such a key yet.
+- **`fleet config validate` and `config edit`** refuse a setting fleet does not know. Other
+  commands warn about it. An unknown `updates.policy` counts as `notify-only`.
+- **`fleet config edit`** does not save when `config.toml` changed while the editor was open. It
+  keeps your version and names the file.
+- **`fleet config import`** refuses an export with masked passwords. Export with
+  `--show-secrets` for that.
+- **`fleet config restore`** refuses while the daemon or a background console runs, and an
+  archive from a newer release. It keeps the replaced directory as
+  `<config-dir>.pre-restore-<time>`.
+- **`fleet database shift`** refuses while the daemon or a background console runs.
+- **`fleet recover`** fails when it can't connect to the database.
+- **`fleet run`** refuses to start when the redaction policy can't be read, like `fleet exec`.
+- **`fleet file compress`** refuses an archive name that exists. The terminal and web file
+  managers ask first.
+- **`fleet sync`** holds back deletions when the writer is empty, or when they are more than 100
+  entries or half of the replica. It skips `.git` and symlinks. With `--no-delete` it never
+  deletes anything.
+- **Templates and playbooks** with an unknown key are refused.
+- **`fleet fw enable --undo-after`** takes 30 seconds or more, and enabling is refused in more
+  cases where the agent's port would be cut off.
+- **`fleet port close`** fails when it could not close the port, and `port list` leaves out
+  denied, outbound and forwarded ports.
+- **`fleet automation set`** refuses empty input. **`fleet job logs` and `job wait`** refuse a
+  `--poll` below `500ms`.
+- **`fleet server bootstrap`** and the agent install of `server add` need systemd and refuse
+  before changing anything. A release build no longer uploads a `fleet-agent` it finds nearby;
+  name one with `--agent-binary`.
+
+Defaults and settings:
+
+- **Agents are no longer updated by default.** Automatic agent updates now need
+  `updates.policy = "auto-update"`, and one agent has to come back on the new version before
+  the others follow. With `notify-only` (the default) agents that are behind are only reported.
+  With `fleet sync-agent auto off` nothing updates agents, on connect either.
+- **`fleet server add`** without `--mode` uses the controller's default mode.
+- **Enrolment tokens** expire after 7 days, those made before the upgrade included.
+- **Durations** such as `job-log-retention` and `session-grace` need a unit (`7d`, `12h`).
+- **`fleet policy set redact-pattern`** takes one pattern per argument; commas no longer separate
+  patterns.
+- **`fleet notify`:** a target at a `100.64.0.0/10` address (Tailscale, for example) has to be
+  added again with `--allow-internal`. `notify list` shows full URLs only with `--show-urls`.
+- **A custom `manifest_url`** must be the final address: a redirect to another host is refused.
+- **`fleet update apply --allow-downgrade`** takes agents back too. Agents from before this
+  release are reported as too old for that.
+- **A server record without a port** connects to 2222, not 22.
+- **An RSA login key** needs a server with SHA-2 signatures (OpenSSH 7.2 or later).
+
+Output and files:
+
+- **`fleet health`** shows a value it could not read as unknown, not as healthy. The web console's
+  overview shows a dash, not 0%.
+- **Alert ids** change for servers with capitals, `.` or `_` in the name.
+- **Copied, uploaded and downloaded folders** keep the permissions of their source, without
+  write access for group and others, so a private folder stays private. Files lose that write
+  access too.
+- **`fleet journal --grep`** looks at the last 20,000 entries at most, unless `-n` is larger.
+- **Command policy** now matches other spacings and quotings of a pattern, so more commands may
+  be denied or need `--confirm`.
+- **Web console scripts** must send the token in the `X-Fleet-Token` header; `?t=` in an API
+  address is refused. Closing a terminal in the console ends its shell.
+- **`uninstall.sh`** asks first. Without a terminal it needs `--yes`.
+
+### Fixed
+
+- **`fleet guard`** arms the revert before it runs the risky command, and does not run the
+  command when it can't.
+- **Key rotation** keeps a journal: an interrupted one is finished or undone by the next
+  `fleet key rotate`.
+- **`fleet update rollback`** works after an interrupted update, and refuses a binary or backup
+  that is not the one it recorded.
+- **One unreadable server record** no longer makes every listing fail.
+- **`fleet backup`** takes a consistent snapshot of the databases and fails when the archive could
+  not be restored.
+- **`fleet adjust-init`** takes a missing key algorithm from the keys that exist, and asks only when
+  there are none.
+- **Reconnects** keep what you typed in a shell, show only the output you missed, and take over
+  from the old connection.
+- **Background jobs** survive a restart of the agent on systemd servers where it runs as root, and
+  running jobs keep their logs.
+- **`fleet fw enable --safe`** covers IPv6, and undoes only its own change.
+- **Tunnels** accept IPv6 targets.
+- **Editing files:** an edit is refused when owner or mode changed in the meantime, and edits of
+  empty files can be undone.
+- **The file managers** act only on what they show, and moves keep files that changed while they
+  were copied.
+- **Comments and unknown settings** in `config.toml` survive a change made by fleet.
+- **Removing a server** also removes its alerts, tags, pins, edit history and metrics.
+
+### For maintainers
+
+- **Releases need an ML-DSA-87 key.** Create one with `go run ./tools/releasesign keygen`, add
+  its public part to `internal/update/signing_key.go`, and store the private part as
+  `RELEASE_MLDSA87_SECRET_KEY` in the `release` environment. Until then `make release-ready` and
+  the release workflow refuse.
+- **The manifest expires after 30 days.** A weekly job signs it again and needs approval if the
+  `release` environment does.
+- **`scripts/sync-signing-key.sh`** replaces the minisign key only with
+  `FLEET_ROTATE_MINISIGN_KEY=1`.
+- **Pre-release tags** need a dot: `v3.0.0-beta.2`, not `v3.0.0-beta2`.
+- **Release archives** have a build provenance record (`gh attestation verify`), and the manifest
+  names a release only after its smoke test passed.
+
 ## [v2.7.0] — 2026-11-19 (stable)
 
 ### Added
