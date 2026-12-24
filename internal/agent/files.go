@@ -49,6 +49,7 @@ type FileManager interface {
 	Mkdir(context.Context, proto.FileMkdirPayload) (proto.FileOpResult, error)
 	Delete(context.Context, proto.FileDeletePayload) (proto.FileOpResult, error)
 	Rename(context.Context, proto.FileRenamePayload) (proto.FileOpResult, error)
+	Chmod(context.Context, proto.FileChmodPayload) (proto.FileOpResult, error)
 	Put(context.Context, proto.FilePutPayload) (proto.FileFinalizeResult, error)
 	Copy(context.Context, proto.FileCopyPayload) (proto.FileFinalizeResult, error)
 	Tree(context.Context, proto.FileTreePayload) (proto.FileTreeResult, error)
@@ -2632,6 +2633,68 @@ func (m *fileManager) Delete(_ context.Context, p proto.FileDeletePayload) (prot
 		return proto.FileOpResult{}, &RPCError{Code: "delete_failed", Message: err.Error()}
 	}
 	return proto.FileOpResult{Path: real}, nil
+}
+
+// Chmod changes a file or directory it has open, so what it changes is what it
+// checked: a name that another user swaps for a link meanwhile leads nowhere.
+func (m *fileManager) Chmod(_ context.Context, p proto.FileChmodPayload) (proto.FileOpResult, error) {
+	if runtime.GOOS == "windows" {
+		return proto.FileOpResult{}, &RPCError{Code: "unsupported_action", Message: "chmod is not supported on Windows"}
+	}
+	if p.Mode > 0o7777 {
+		return proto.FileOpResult{}, &RPCError{Code: "invalid_mode", Message: fmt.Sprintf("invalid mode %#o", p.Mode)}
+	}
+	real, rerr := validateTransferEntryPath(p.Path)
+	if rerr != nil {
+		return proto.FileOpResult{}, rerr
+	}
+	if real != p.Path {
+		return proto.FileOpResult{}, chmodSymlinkError(p.Path)
+	}
+	root, rel, rerr := openTransferParent(real)
+	if rerr != nil {
+		return proto.FileOpResult{}, rerr
+	}
+	defer root.Close()
+	info, err := root.Lstat(rel)
+	if err != nil {
+		return proto.FileOpResult{}, &RPCError{Code: "chmod_failed", Message: err.Error()}
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return proto.FileOpResult{}, chmodSymlinkError(p.Path)
+	}
+	if err := chmodChecked(root, rel, info, fileModeFromUnix(p.Mode)); err != nil {
+		return proto.FileOpResult{}, &RPCError{Code: "chmod_failed", Message: err.Error()}
+	}
+	return proto.FileOpResult{Path: real}, nil
+}
+
+func chmodSymlinkError(path string) *RPCError {
+	return &RPCError{Code: "is_symlink", Message: path + " is, or leads through, a symlink"}
+}
+
+// chmodChecked sets the mode of rel beneath root, which info describes.
+func chmodChecked(root *os.Root, rel string, info os.FileInfo, mode os.FileMode) error {
+	if info.IsDir() || info.Mode().IsRegular() {
+		f, _, err := openNonBlocking(root, rel, info, info.IsDir())
+		if err == nil {
+			return errors.Join(f.Chmod(mode), f.Close())
+		}
+		if !errors.Is(err, os.ErrPermission) {
+			return err
+		}
+	}
+	// A device, socket or FIFO, which opening could disturb, or a file that an
+	// agent not running as root owns but may not read. The change is made by
+	// name, which cannot leave the directory; whether the name still means the
+	// same is checked afterwards.
+	if err := root.Chmod(rel, mode); err != nil {
+		return err
+	}
+	if now, err := root.Lstat(rel); err != nil || !sameInode(info, now) {
+		return fmt.Errorf("%s changed while its mode was being set", filepath.Join(root.Name(), rel))
+	}
+	return nil
 }
 
 func (m *fileManager) Rename(_ context.Context, p proto.FileRenamePayload) (proto.FileOpResult, error) {

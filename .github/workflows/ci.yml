@@ -47,6 +47,20 @@ jobs:
           go-version-file: go.mod
       - name: Test with race detector
         run: go test -race -cover ./...
+      - name: Scale test (100 reverse agents)
+        run: go test -count=1 -run '^TestScaleSmoke100ReverseAgents$' ./internal/core
+        env:
+          FLEET_RUN_SCALE_TEST: "1"
+      # These skip without root: they need files of another user, a mount or a
+      # file capability. Only they run as root.
+      - name: Root-only tests of the agent's file operations
+        # Not required yet: they have not run on this runner before. Remove this
+        # line once they are green.
+        continue-on-error: true
+        run: |
+          go test -c -o "${RUNNER_TEMP}/agent.test" ./internal/agent
+          cd internal/agent
+          sudo "${RUNNER_TEMP}/agent.test" -test.v -test.run '^(TestEditPreservesSetIDBitsAndOwnerAsRoot|TestEditInPlaceKeepsFileCapability|TestOpenWriteIgnoresSidecarOwnedByAnotherUser|TestEditBindMountedFileNeedsInPlace|TestEditInPlaceRefusesWhenTheDiskIsFull)$'
 
   build-matrix:
     name: Build (${{ matrix.goos }} / ${{ matrix.goarch }})

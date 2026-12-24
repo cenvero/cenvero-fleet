@@ -95,7 +95,7 @@ func stopFleetProcess(pid int, recorded time.Time, _ ...string) error {
 
 func handleRunsFleet(h windows.Handle) (bool, string) {
 	buf := make([]uint16, windows.MAX_LONG_PATH)
-	n := uint32(len(buf))
+	n := uint32(windows.MAX_LONG_PATH)
 	if err := windows.QueryFullProcessImageName(h, 0, &buf[0], &n); err != nil {
 		return false, "Windows does not say which program it runs: " + err.Error()
 	}

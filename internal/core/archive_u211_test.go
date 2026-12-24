@@ -219,6 +219,59 @@ func TestChmodPathRemoteRefusesSymlinkAndAudits(t *testing.T) {
 	}
 }
 
+// FND-0378: a link that takes the target's place after it was checked is not
+// followed.
+func TestChmodPathRemoteRefusesALinkSwappedInAfterTheCheck(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("chmod is refused for Windows nodes")
+	}
+	rig := quietRig(t)
+	dir := t.TempDir()
+	secret, file := filepath.Join(dir, "secret"), filepath.Join(dir, "file")
+	for _, path := range []string{secret, file} {
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rig.fileMgr.FileManager = &hookedFileManager{FileManager: agent.NewFileManager(), chmod: func(proto.FileChmodPayload) {
+		_ = os.Remove(file)
+		if err := os.Symlink("secret", file); err != nil {
+			t.Error(err)
+		}
+	}}
+	if err := rig.app.ChmodPath("loopback", file, "777"); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("chmod of a file swapped for a link = %v, want a refusal", err)
+	}
+	if info, err := os.Stat(secret); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("the link's target now has mode %v, %v", info.Mode(), err)
+	}
+	if auditHas(t, rig.app, "file.chmod", file) {
+		t.Fatal("a refused chmod is audited as done")
+	}
+}
+
+// An agent from before file.chmod still gets chmod(1).
+func TestChmodPathOnAnAgentWithoutFileChmod(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("remote chmod runs chmod(1)")
+	}
+	rig := quietRig(t)
+	rig.fileMgr.FileManager = legacyFileManager{agent.NewFileManager()}
+	file := filepath.Join(t.TempDir(), "-rf")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.app.ChmodPath("loopback", file, "2750"); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(file); err != nil || info.Mode().Perm() != 0o750 {
+		t.Fatalf("mode = %v, %v; want 0750", info.Mode(), err)
+	}
+	if !auditHas(t, rig.app, "file.chmod", file) {
+		t.Fatal("no audit entry")
+	}
+}
+
 // FND-0379: tar.xz extraction is held to the same member and byte budgets as
 // the other formats, and nothing reaches the destination when it is exceeded.
 func TestExtractTarXZHonoursExtractionBudgets(t *testing.T) {

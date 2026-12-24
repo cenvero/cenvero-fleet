@@ -28,6 +28,7 @@ const (
 	ActionFileMkdir     = "file.mkdir"
 	ActionFileDelete    = "file.delete"
 	ActionFileRename    = "file.rename"
+	ActionFileChmod     = "file.chmod"
 	ActionFilePut       = "file.put"
 	ActionFileCopy      = "file.copy"
 	ActionFileTree      = "file.tree"
@@ -292,6 +293,15 @@ type FileDeletePayload struct {
 type FileRenamePayload struct {
 	From string `json:"from"`
 	To   string `json:"to"`
+}
+
+// FileChmodPayload sets the permission bits of an existing file or directory.
+// Path has to be the path itself, as file.stat reports it: a symlink at its end
+// or on the way there is refused (is_symlink), also one put there since the
+// controller looked. Agents older than the action answer unsupported_action.
+type FileChmodPayload struct {
+	Path string `json:"path"`
+	Mode uint32 `json:"mode"` // 0-07777, the special bits included
 }
 
 type FileOpResult struct {

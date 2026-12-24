@@ -69,6 +69,21 @@ func skipBackupPattern(name string) bool {
 	return false
 }
 
+// journalOfCopied reports whether path is the SQLite write-ahead log or
+// rollback journal of a database that was archived as it is. Such a database is
+// not one that config.toml names (those get a snapshot): for example the one
+// that came along when the directory was moved and config.toml still names the
+// old place. What is only in its journal would be lost without it. The database
+// comes first in a directory, as its name is a prefix of the journal's.
+func journalOfCopied(path string, info os.FileInfo, copied map[string]bool) bool {
+	for _, suffix := range []string{"-wal", "-journal"} {
+		if base, found := strings.CutSuffix(path, suffix); found {
+			return info.Size() > 0 && copied[base]
+		}
+	}
+	return false
+}
+
 // externalDatabaseDir is the archive directory that holds the snapshot of a
 // SQLite database configured outside the config directory. Restore extracts
 // it like any other directory and never writes outside the config directory,
@@ -162,6 +177,9 @@ func backupWithLimits(configDir string, opts BackupOptions, limits restoreLimits
 		info os.FileInfo
 	}
 	var deferred []walkedFile
+	// copied holds the files archived as they are, for the journals next to
+	// them.
+	copied := map[string]bool{}
 
 	gz := gzip.NewWriter(f)
 	stream := &tarByteCounter{w: gz}
@@ -220,7 +238,7 @@ func backupWithLimits(configDir string, opts BackupOptions, limits restoreLimits
 					return archive.addFile(archiveName, info.Mode().Perm(), info.ModTime(), snapshot.path)
 				}
 			}
-			if skipBackupPattern(path) {
+			if skipBackupPattern(path) && !journalOfCopied(path, info, copied) {
 				return nil
 			}
 			if strings.HasPrefix(archiveName, externalDatabaseDir+"/") {
@@ -231,6 +249,7 @@ func backupWithLimits(configDir string, opts BackupOptions, limits restoreLimits
 			if err != nil {
 				return err
 			}
+			copied[path] = true
 			return archive.addFile(archiveName, opened.Mode().Perm(), opened.ModTime(), spool)
 		})
 	}()

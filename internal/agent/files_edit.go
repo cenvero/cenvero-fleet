@@ -883,6 +883,22 @@ func unixModeBits(m os.FileMode) uint32 {
 	return bits
 }
 
+// fileModeFromUnix is the reverse of unixModeBits: os.FileMode keeps the
+// special bits elsewhere.
+func fileModeFromUnix(bits uint32) os.FileMode {
+	mode := os.FileMode(bits & 0o777)
+	if bits&0o4000 != 0 {
+		mode |= os.ModeSetuid
+	}
+	if bits&0o2000 != 0 {
+		mode |= os.ModeSetgid
+	}
+	if bits&0o1000 != 0 {
+		mode |= os.ModeSticky
+	}
+	return mode
+}
+
 // editDiff renders the diff reported with an edit, or "" for binary content.
 func editDiff(path string, before, after []byte) (string, bool) {
 	if textedit.IsBinary(before) || textedit.IsBinary(after) {

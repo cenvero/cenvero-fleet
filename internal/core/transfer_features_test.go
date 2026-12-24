@@ -93,6 +93,10 @@ func (legacyFileManager) Tree(context.Context, proto.FileTreePayload) (proto.Fil
 	return proto.FileTreeResult{}, unsupported()
 }
 
+func (legacyFileManager) Chmod(context.Context, proto.FileChmodPayload) (proto.FileOpResult, error) {
+	return proto.FileOpResult{}, unsupported()
+}
+
 func (m legacyFileManager) Read(ctx context.Context, p proto.FileReadPayload) (proto.FileReadResult, error) {
 	p.Stat = false
 	return m.FileManager.Read(ctx, p)
@@ -156,6 +160,14 @@ type hookedFileManager struct {
 	read     func(context.Context, proto.FileReadPayload) (proto.FileReadResult, error)
 	write    func(proto.FileWritePayload)
 	finalize func(context.Context, proto.FileFinalizePayload) (proto.FileFinalizeResult, error)
+	chmod    func(proto.FileChmodPayload) // runs before the agent handles it
+}
+
+func (h *hookedFileManager) Chmod(ctx context.Context, p proto.FileChmodPayload) (proto.FileOpResult, error) {
+	if h.chmod != nil {
+		h.chmod(p)
+	}
+	return h.FileManager.Chmod(ctx, p)
 }
 
 func (h *hookedFileManager) Stat(ctx context.Context, p proto.FileStatPayload) (proto.FileStatResult, error) {

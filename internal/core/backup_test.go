@@ -194,6 +194,53 @@ func TestBackupMatchesConfiguredDatabaseByIdentity(t *testing.T) {
 	}
 }
 
+// FND-0294: when the directory was moved and config.toml still names the old
+// place, the database that came along is archived as it is, with the
+// write-ahead log that holds its latest changes.
+func TestBackupKeepsTheJournalOfADatabaseNoSettingNames(t *testing.T) {
+	configDir := newBackupTestConfig(t)
+	cfg, err := LoadConfig(ConfigPath(configDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inDir := cfg.Database.SQLite.StatePath
+	st, err := store.Open(cfg.Database, store.WorkloadState)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close() // open, so that the change stays in the log
+	if err := st.PutState("only-in-wal", "present"); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(inDir + "-wal"); err != nil || info.Size() == 0 {
+		t.Fatalf("the change is not in a write-ahead log: %v", err)
+	}
+	elsewhere := t.TempDir()
+	cfg.Database.SQLite.StatePath = filepath.Join(elsewhere, "state.db")
+	cfg.Database.SQLite.MetricsPath = filepath.Join(elsewhere, "metrics.db")
+	cfg.Database.SQLite.EventsPath = filepath.Join(elsewhere, "events.db")
+	if err := SaveConfig(ConfigPath(configDir), cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	archive := filepath.Join(t.TempDir(), "backup.tar.gz")
+	if _, err := Backup(configDir, BackupOptions{OutputPath: archive}); err != nil {
+		t.Fatalf("Backup(): %v", err)
+	}
+	restored := filepath.Join(t.TempDir(), "restored")
+	if err := RestoreBackup(archive, restored); err != nil {
+		t.Fatalf("RestoreBackup(): %v", err)
+	}
+	restoredDB, err := store.Open(store.DefaultDatabaseConfig(restored), store.WorkloadState)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restoredDB.Close()
+	if got, err := restoredDB.GetState("only-in-wal"); err != nil || got != "present" {
+		t.Fatalf("restored state = %q, %v; what was in the write-ahead log is lost", got, err)
+	}
+}
+
 // FND-0294: a configured database outside the config dir is archived under
 // external-databases/, and a configured database that does not exist is not
 // created by the backup.

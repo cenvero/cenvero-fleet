@@ -893,7 +893,7 @@ func rpcCancelScopeFor(lowerAction string) rpcCancelScope {
 	case "service.control", "firewall.enable", "firewall.disable", "firewall.add_rule", "port.set",
 		"auth.update_keys", "auth.update_controller_host_keys",
 		proto.ActionFileOpenWrite, proto.ActionFileWrite, proto.ActionFileFinalize, proto.ActionFileMkdir,
-		proto.ActionFileDelete, proto.ActionFileRename, proto.ActionFilePut, proto.ActionFileCopy, proto.ActionFileEdit:
+		proto.ActionFileDelete, proto.ActionFileRename, proto.ActionFileChmod, proto.ActionFilePut, proto.ActionFileCopy, proto.ActionFileEdit:
 		return rpcCancelExplicit
 	}
 	return rpcCancelAll
@@ -1260,6 +1260,8 @@ func (s Server) handleRPC(ctx context.Context, encode func(proto.Envelope) error
 		handleFileRPCContext(ctx, encode, request, s.fileManager().Delete)
 	case proto.ActionFileRename:
 		handleFileRPCContext(ctx, encode, request, s.fileManager().Rename)
+	case proto.ActionFileChmod:
+		handleFileRPCContext(ctx, encode, request, s.fileManager().Chmod)
 	case proto.ActionFilePut:
 		handleFileRPCContext(ctx, encode, request, s.fileManager().Put)
 	case proto.ActionFileCopy:

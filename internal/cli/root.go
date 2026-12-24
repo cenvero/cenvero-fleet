@@ -3024,9 +3024,9 @@ func newConfigCommand(configDir *string) *cobra.Command {
 	})
 	configCmd.AddCommand(&cobra.Command{
 		Use:   "validate",
-		Short: "Validate the current configuration",
+		Short: "Validate the current configuration (an unknown setting is an error)",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, err := core.LoadConfig(core.ConfigPath(*configDir))
+			cfg, err := core.LoadConfigStrict(core.ConfigPath(*configDir))
 			if err != nil {
 				return err
 			}
@@ -5519,7 +5519,9 @@ broken upgrade that left the binary without its config.
 
 For SQLite (the default), fleet checks that the database files in the
 config dir still exist. For PostgreSQL/MySQL/MariaDB, it connects with
-the DSN from the existing config and verifies connectivity.
+the DSN from the existing config and verifies connectivity. --db-backend and
+--db-dsn replace what that config says for this check only; to change it, use
+'fleet config edit' afterwards.
 
 If the controller version does not match what was last used with that
 config, fleet will tell you which version to downgrade to before proceeding.`,
@@ -5541,9 +5543,9 @@ config, fleet will tell you which version to downgrade to before proceeding.`,
 		},
 	}
 	cmd.Flags().StringVar(&fromDir, "from-dir", "", "existing fleet config directory to recover from (required)")
-	cmd.Flags().StringVar(&dbBackend, "db-backend", "", "override the database backend (sqlite, postgres, mysql, mariadb)")
-	cmd.Flags().StringVar(&dbDSN, "db-dsn", "", "override the database DSN (for postgres/mysql/mariadb; on the command line other local users can see it, prefer --db-dsn-file)")
-	cmd.Flags().StringVar(&dbDSNFile, "db-dsn-file", "", "read the database DSN override from this file ('-' = standard input)")
+	cmd.Flags().StringVar(&dbBackend, "db-backend", "", "check this database backend instead of the one in the config (sqlite, postgres, mysql, mariadb)")
+	cmd.Flags().StringVar(&dbDSN, "db-dsn", "", "check this database DSN instead of the one in the config (for postgres/mysql/mariadb; on the command line other local users can see it, prefer --db-dsn-file)")
+	cmd.Flags().StringVar(&dbDSNFile, "db-dsn-file", "", "read the DSN for --db-dsn from this file ('-' = standard input)")
 	cmd.Flags().BoolVar(&skipVerify, "skip-version-check", false, "skip the version compatibility check (not recommended)")
 	return cmd
 }
@@ -5624,9 +5626,7 @@ var dsnKeyValueStyle = regexp.MustCompile(`^\s*[A-Za-z_]+\s*=`)
 // maskDSN hides the password in a database DSN or URL for display: the
 // password in user:password@ (URL form, and the MySQL driver's
 // user:password@tcp(host)/db form; the password may itself contain '@'), and
-// any password= / passwd= / pwd= parameter. It is a local copy of the idea in
-// core/recover.go's maskDSN, which stops at the first '@' and knows only URL
-// schemes.
+// any password= / passwd= / pwd= parameter.
 func maskDSN(dsn string) string {
 	if dsn == "" {
 		return dsn

@@ -35,13 +35,13 @@ import (
 // setgid and sticky bits) on a path. server=="" → local. A symlink is refused:
 // chmod would change whatever the link points at, not the link.
 //
-// Remote chmod still runs chmod(1) through the agent's shell, because the
-// agent has no file.chmod RPC yet. The target is checked first through the
-// file.stat RPC (see remoteChmodTarget: the agent's --file-root and blocked
-// paths apply, and a symlink is refused), chmod is given the path the agent
-// resolved, the command policy's deny list is applied, and the change is
-// audited. A symlink swapped in between the check and chmod(1) is still
-// followed; closing that needs a file.chmod RPC in the agent.
+// A remote target is checked first through the file.stat RPC (see
+// remoteChmodTarget: the agent's --file-root and blocked paths apply, and a
+// symlink is refused), the command policy's deny list is applied to the chmod
+// command it amounts to, and the change is audited. The agent then changes the
+// path it reported, and refuses it if a symlink has taken its place meanwhile.
+// An agent older than file.chmod is sent chmod(1) through its shell instead,
+// which would follow such a link.
 func (a *App) ChmodPath(server, p, octalMode string) error {
 	m, err := parseChmodMode(octalMode)
 	if err != nil {
@@ -86,7 +86,17 @@ func (a *App) ChmodPath(server, p, octalMode string) error {
 	if denied, pattern := policy.MatchDeny(command); denied {
 		return fmt.Errorf("chmod blocked by cmd-policy deny pattern %q", pattern)
 	}
-	if err := a.runRemoteShell(server, command); err != nil {
+	resp, err := a.callRPC(record, proto.Envelope{Action: proto.ActionFileChmod, Payload: proto.FileChmodPayload{Path: target, Mode: m}})
+	switch {
+	case err == nil && resp.Error == nil:
+	case err == nil && resp.Error.Code == errCodeUnsupportedAction:
+		err = a.runRemoteShell(server, command)
+	case err == nil && resp.Error.Code == "is_symlink":
+		err = errChmodSymlink(p)
+	case err == nil:
+		err = remoteErr(resp.Error)
+	}
+	if err != nil {
 		return err
 	}
 	a.auditArchive("file.chmod", server, fmt.Sprintf("%s mode %04o", p, m))

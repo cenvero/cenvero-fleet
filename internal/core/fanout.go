@@ -10,10 +10,10 @@ import (
 
 // DefaultFanoutLimit is how many per-server operations one fleet process runs at
 // once when it fans out across the fleet (top, health, inventory, exec on all
-// servers, ...). It deliberately stays below the daemon's control-socket limit
-// (maxConcurrentControlConnections = 32 in reverse.go): in reverse mode every
-// in-flight call is one control connection, and connections beyond the limit
-// are dropped, which used to make large fleets randomly show servers offline.
+// servers, ...). In reverse mode every call in flight is a connection to the
+// daemon's control socket, which serves many more at once
+// (maxInFlightControlCalls in reverse_control.go): this leaves room for other
+// fleet commands.
 const DefaultFanoutLimit = 24
 
 // ForEachLimit calls fn(i) for every i in [0, n) with at most limit calls in
