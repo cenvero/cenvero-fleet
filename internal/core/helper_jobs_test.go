@@ -162,7 +162,7 @@ func TestHelperAndJobWaitNotifyAFailureOnce(t *testing.T) {
 func TestHelperMarksAJobWithoutALogLost(t *testing.T) {
 	rig := newJobTrackingRig(t)
 	gate := filepath.Join(t.TempDir(), "gate")
-	rec := rig.start(t, "while [ ! -e "+shellQuote(gate)+" ]; do sleep 0.05; done")
+	rec := rig.start(t, "echo up; while [ ! -e "+shellQuote(gate)+" ]; do sleep 0.05; done")
 	t.Cleanup(func() {
 		// Let the job end, and wait until no process runs it any more.
 		_ = os.WriteFile(gate, nil, 0o600)
@@ -171,7 +171,9 @@ func TestHelperMarksAJobWithoutALogLost(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 		}
 	})
-	waitFor(t, "the job's log", func() bool { _, err := os.Stat(rec.Logfile); return err == nil })
+	// The launcher makes the log; a job that opens it only after it was removed
+	// would make it again, so wait for the job's own output.
+	waitFor(t, "the job's output", func() bool { out, _ := os.ReadFile(rec.Logfile); return strings.Contains(string(out), "up") })
 
 	// Started long enough ago to be given up on, then its log is swept.
 	if _, _, err := rig.app.Jobs().transition(rec.ID, func(j *JobRecord) bool {
