@@ -28,6 +28,7 @@ Typical layout (shown for `~/.cenvero-fleet`):
 │   ├── id_ed25519         ← host key for reverse-mode agents (the controller key itself on an Ed25519 install)
 │   ├── id_ed25519.pub
 │   ├── known_hosts
+│   ├── known_hosts.lock   ← serializes writers of known_hosts (bootstrap_known_hosts has one too)
 │   ├── agents/            ← pinned public keys for reverse-mode agents
 │   └── rotations/         ← archived key material from past rotations
 ├── servers/
@@ -35,14 +36,24 @@ Typical layout (shown for `~/.cenvero-fleet`):
 ├── logs/
 │   ├── _aggregated/
 │   ├── _audit.log
+│   ├── _audit.log.head    ← how many entries the audit log has and the last hash (checked by `fleet audit verify`)
 │   ├── _audit.log.lock    ← cross-process lock so concurrent fleet processes never fork the audit hash chain
 │   └── helper.log         ← the background helper's output (rotated to helper.log.1 at 5 MiB)
 ├── alerts/
+├── alerts.lock            ← serializes writers of the alerts
 ├── data/
 │   ├── state.db
 │   ├── metrics.db
 │   ├── events.db
 │   ├── update-available.json ← cached update check (a failed check is also recorded, so an offline controller retries at most every 10 minutes)
+│   ├── daemon.lock        ← held by the daemon while it runs; daemon.pid and daemon.version describe it
+│   ├── update.lock        ← held during `update apply` and `update rollback`
+│   ├── update-rollback.json ← what `update rollback` restores (update-transaction.json: an update in progress)
+│   ├── update-manifest-state.json ← the newest release manifest accepted, so an older one is refused
+│   ├── agent-sync.json    ← schedule and last result of the automatic agent sync
+│   ├── key-rotation.json  ← only while a key rotation is unfinished
+│   ├── key-rotation-skipped.json ← servers `key rotate --skip-unreachable` left out
+│   ├── edit-history/      ← earlier versions of files changed with `file edit`
 │   ├── control.token      ← per-run secret for the daemon's mutually authenticated control socket (removed when the daemon stops)
 │   ├── helper.lock        ← held by the background helper while it runs, so there is only ever one
 │   ├── helper.pid         ← the running helper's pid (informational; the lock is what counts)
@@ -55,6 +66,12 @@ Typical layout (shown for `~/.cenvero-fleet`):
 ├── backups/
 └── tmp/
 ```
+
+Lock files are never deleted while fleet is in use, and an empty one left behind means nothing. The file
+`_audit.log.torn` appears next to the audit log when a half-written line was set aside.
+
+Fleet stores absolute paths: a relative `--config-dir` is resolved against the current folder, and `~`
+is your home directory.
 
 The databases open on first use, so commands that never touch them (such as `server list` or
 `exec`) do not pay for opening them. Each database records its schema version in a small
@@ -80,18 +97,35 @@ Helpful commands:
 ```bash
 fleet config show
 fleet config validate
+fleet config edit
 fleet config export
 ```
 
+- `config show`, `database show` and `config export` mask passwords, and `config export` leaves out pending
+  enrolment tokens too. `--show-secrets` includes them. `config import` refuses a masked export, so use
+  `--show-secrets` for one you want to import, and keep that file private.
+- `config validate` and `config edit` refuse a setting fleet does not know. Other commands ignore it with
+  a warning.
+- `config edit` does not save when `config.toml` changed while your editor was open. Your version is kept
+  in a separate file, which the error names; copy your change over and try again.
+- `job_log_retention` and `session_reconnect_grace` need a unit: `30m`, `12h`, `7d`, `2w`. `0` turns the
+  feature off. The longest is 10 years, and 30 days for the session grace. A bare number that an earlier
+  release stored still means days.
+- `updates.policy` is `notify-only`, `auto-update` or `disabled`; anything else is read as `notify-only`,
+  with a warning. See [Update Model](releases-and-updates.md#update-model).
+
 ## Config Migrations
 
-When the fleet init wizard gains or removes options across versions, `config.toml` can drift out of sync. Fleet detects this on every command via the `init_version` field and prints a hint when a migration is pending.
+When the fleet init wizard gains or removes options across versions, `config.toml` can drift out of sync. Fleet detects this via the `init_version` field, and `fleet errors` lists a pending migration.
 
 To apply pending migrations interactively:
 
 ```bash
 fleet adjust-init
 ```
+
+If the config lacks the key algorithm (`crypto.algorithm`), `adjust-init` takes it from the controller key
+files that exist. It asks only when there are none.
 
 See [Operations Guide — Config Migrations](operations.md#config-migrations) for details.
 
@@ -117,11 +151,30 @@ That avoids turning the controller into one giant all-purpose SQLite file.
 You can move between backends with:
 
 ```bash
+fleet stop                       # the daemon and the background web console must not run
+fleet console stop
 fleet database show
-fleet database shift --backend postgres --dsn 'postgres://user:pass@host:5432/fleet?sslmode=require'
+fleet database shift --backend postgres --dsn-file ./fleet.dsn
 ```
 
-The database shift flow copies workload data first and only updates controller config after the destination backend is ready.
+`fleet.dsn` holds the connection string, so the password does not show up in the process list (`-` reads it from standard input):
+
+```text
+postgres://user:pass@db.example.com:5432/fleet?sslmode=verify-full
+```
+
+The database shift flow copies workload data first and only updates controller config after the destination backend is ready. It refuses while the daemon or a background console runs, and refuses the database that is already in use. The background helper is stopped for the time it takes.
+
+### Encrypt a remote database
+
+The controller's state crosses the network, so require TLS and check the server's certificate:
+
+| Backend | Add to the DSN |
+|---|---|
+| PostgreSQL | `sslmode=verify-full` |
+| MySQL, MariaDB | `tls=true` |
+
+`sslmode=require` encrypts but does not check the certificate, so it does not stop someone who can stand between the two machines. `tls=skip-verify` has the same gap. `fleet errors` warns while the connection to a database on another machine does not require TLS at all.
 
 ## Aggregated Service Logs
 
@@ -162,15 +215,25 @@ fleet backup
 fleet backup --output /path/to/fleet-backup.tar.gz
 ```
 
-The archive includes server records, keys, audit logs, and database files. Lock files, WAL journals, and in-progress temp files are excluded.
+The archive includes server records, keys, audit logs, and a consistent snapshot of the SQLite databases. Lock files, database journals and in-progress temp files are left out. A backup holds the controller's private keys, so treat it like one.
+
+- A SQLite database that you configured outside the config directory is saved under `external-databases/` in the archive. Restore does not write outside the config directory: copy that file back to its place yourself.
+- A PostgreSQL, MySQL or MariaDB database is not in the archive. Back it up with its own tools.
+- An archive holds at most 512 MiB per file, 2 GiB in all and 100,000 entries. `fleet backup` fails when it would exceed that, so every backup it completes can be restored.
 
 Restore from a backup:
 
 ```bash
+fleet stop
+fleet console stop
 fleet config restore /path/to/fleet-backup.tar.gz
 ```
 
-Use `fleet config export` and `fleet config import` when you want a JSON export/import path instead of a tarball backup.
+- The restore refuses to run while the daemon or a background console uses the directory; the background helper is stopped for it.
+- The archive is checked first. One that is not a fleet backup, or that was last used by a newer fleet, is refused and nothing changes.
+- The config directory it replaces is kept as `<config-dir>.pre-restore-<time>`, and the command prints the path. It holds keys too: delete it when the restored controller works.
+
+Use `fleet config export --show-secrets` and `fleet config import` when you want a JSON export/import path instead of a tarball backup.
 
 ## Recovery After Reinstall or Migration
 
@@ -182,9 +245,12 @@ fleet recover --from-dir /path/to/old-config
 
 `fleet recover` checks:
 
-- database files exist (SQLite) or that connectivity works (Postgres/MySQL/MariaDB)
+- database files exist (SQLite) or that it can connect (Postgres/MySQL/MariaDB); it fails when it can't
+- paths in the config that point outside the directory, which it warns about
 - the config is readable and structurally valid
 - the running fleet binary matches the version that last used this config
+
+`--db-backend`, `--db-dsn` and `--db-dsn-file` name another database for this check only; they are not saved.
 
 If a version mismatch is detected, fleet tells you which version to restore before proceeding. Use `--skip-version-check` only if you know what you are doing.
 
