@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/cenvero/fleet/internal/core"
 	"github.com/spf13/cobra"
@@ -42,6 +43,7 @@ func newErrorsCommand(configDir *string) *cobra.Command {
 				return writeJSON(cmd, notices)
 			}
 			writeNotices(cmd.OutOrStdout(), notices)
+			printNotifyHint(cmd, *configDir)
 			return nil
 		},
 	}
@@ -84,6 +86,29 @@ func printNoticeSummary(cmd *cobra.Command, configDir string) {
 	if n := len(core.CollectNotices(configDir)); n > 0 {
 		fmt.Fprintf(cmd.ErrOrStderr(), "\n⚠  %s attention — run `fleet errors` to see what and how to fix it.\n", needs(n))
 	}
+}
+
+// printNotifyHint ends the human output of `fleet status` and `fleet errors`
+// with one line on stderr when a server is offline or an alert is open and no
+// notification target is configured: nobody is told about it otherwise. A
+// scoped token gets none, since it can neither see the whole fleet nor add a
+// target.
+func printNotifyHint(cmd *cobra.Command, configDir string) {
+	if tok, err := currentVerifiedToken(cmd, configDir); err != nil || (tok != nil && tok.IsScoped()) {
+		return
+	}
+	var what []string
+	offline, alerts := core.NotificationsMissing(configDir)
+	if offline > 0 {
+		what = append(what, plural(offline, "server")+" offline")
+	}
+	if alerts > 0 {
+		what = append(what, plural(alerts, "open alert"))
+	}
+	if len(what) == 0 {
+		return
+	}
+	fmt.Fprintf(cmd.ErrOrStderr(), "\nHint: %s, and no notification target is set up to tell you. Add one: fleet notify add slack <webhook-url> --on offline,alert\n", strings.Join(what, " and "))
 }
 
 // needs reads "1 thing needs" or "3 things need".

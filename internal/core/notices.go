@@ -11,8 +11,10 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/cenvero/fleet/internal/alerts"
 	"github.com/cenvero/fleet/internal/safetext"
 	"github.com/cenvero/fleet/internal/store"
 	"github.com/cenvero/fleet/internal/transport"
@@ -194,6 +196,40 @@ func CollectNotices(configDir string) []Notice {
 	}
 
 	return notices
+}
+
+// NotificationsMissing says what is wrong right now that no notification
+// target exists to report: servers that are offline and alerts that nobody has
+// acknowledged or suppressed. Both are 0 once a target is configured, or when
+// that cannot be told. Like CollectNotices it reads only local files.
+func NotificationsMissing(configDir string) (offline, openAlerts int) {
+	targets, err := NewNotifyStore(configDir).List()
+	if err != nil || len(targets) > 0 {
+		return 0, 0
+	}
+	dir := filepath.Join(configDir, "servers")
+	entries, _ := os.ReadDir(dir)
+	for _, entry := range entries {
+		if !isServerRecordFile(entry) {
+			continue
+		}
+		s, err := decodeServerFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			continue
+		}
+		// A server nobody has tried to reach yet is pending, not offline.
+		if !s.Observed.Reachable && !s.Observed.LastSeen.IsZero() {
+			offline++
+		}
+	}
+	list, _ := alerts.NewStore(filepath.Join(configDir, "alerts")).List("")
+	now := time.Now()
+	for _, alert := range list {
+		if alert.AcknowledgedAt == nil && (alert.SuppressedUntil == nil || !alert.SuppressedUntil.After(now)) {
+			openAlerts++
+		}
+	}
+	return offline, openAlerts
 }
 
 // daemonMissing reports whether the daemon is known not to run, as opposed to

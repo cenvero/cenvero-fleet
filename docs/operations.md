@@ -74,6 +74,9 @@ fleet errors                # what needs attention, and the command that fixes e
   (`--json` for scripts); bare `fleet` lists them after the help and `fleet status` prints a
   count on stderr. They are worked out from the controller's state each time, so each disappears
   once fixed. Scoped tokens cannot run `fleet errors`, because the list names servers fleet-wide.
+- When a server is offline or an alert is open and no [notification target](#notifications) exists,
+  `fleet errors` and `fleet status` end with a one-line hint on stderr that suggests `fleet notify add`
+  (`fleet status` only on a terminal). `--json` output never has it.
 
 What `fleet errors` can report:
 

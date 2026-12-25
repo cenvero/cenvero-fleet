@@ -1102,6 +1102,9 @@ func newStatusCommand(configDir *string) *cobra.Command {
 				return err
 			}
 			printNoticeSummary(cmd, app.ConfigDir) // stderr, terminal only: stdout stays JSON
+			if writerIsTerminal(cmd.ErrOrStderr()) {
+				printNotifyHint(cmd, app.ConfigDir)
+			}
 			return nil
 		},
 	}
