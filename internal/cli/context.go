@@ -5,6 +5,7 @@ package cli
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -17,22 +18,109 @@ import (
 // CLI, aimed at AI coding agents. It is generated from the live command tree so
 // it never drifts from the binary, and needs no initialized controller.
 func newContextCommand() *cobra.Command {
-	var asJSON bool
+	var asJSON, summary bool
+	var sections []string
 	cmd := &cobra.Command{
 		Use:   "context",
 		Short: "Print the full agent-facing reference (commands, concepts, workflows)",
 		Long: "Print a complete, machine-readable reference for operating Cenvero Fleet.\n" +
-			"Designed for AI agents: run this first to learn every command and concept, then act.",
+			"Designed for AI agents: run this first to learn every command and concept, then act.\n\n" +
+			"The whole reference is long. Where output is limited, start with --summary: the\n" +
+			"concepts, the safety rules and one line per command, in about 8 KB. Then read the\n" +
+			"command groups the task needs with --section, or one command with `fleet ai`.\n\n" +
+			"  fleet context --summary\n" +
+			"  fleet context --section file --section exec",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if asJSON {
-				return writeJSON(cmd, buildContextJSON(cmd.Root()))
+			root := cmd.Root()
+			if cmd.Flags().Changed("section") {
+				groups, err := contextSections(root, sections)
+				if err != nil {
+					return err
+				}
+				if asJSON {
+					return writeJSON(cmd, buildContextJSON(groups))
+				}
+				var b strings.Builder
+				for _, c := range groups {
+					renderCommandMarkdown(&b, c, 2)
+				}
+				_, err = fmt.Fprint(cmd.OutOrStdout(), b.String())
+				return err
 			}
-			fmt.Fprint(cmd.OutOrStdout(), renderContextMarkdown(cmd.Root()))
-			return nil
+			if summary {
+				if asJSON {
+					return writeJSON(cmd, buildContextSummaryJSON(root))
+				}
+				_, err := fmt.Fprint(cmd.OutOrStdout(), renderContextSummary(root))
+				return err
+			}
+			if asJSON {
+				return writeJSON(cmd, buildContextJSON(visibleSubcommands(root)))
+			}
+			_, err := fmt.Fprint(cmd.OutOrStdout(), renderContextMarkdown(root))
+			return err
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit the command tree as JSON instead of markdown")
+	cmd.Flags().BoolVar(&summary, "summary", false, "only the concepts, the safety rules and one line per command (about 8 KB)")
+	cmd.Flags().StringSliceVar(&sections, "section", nil, "only the full reference of this command group, e.g. file (repeatable)")
+	cmd.MarkFlagsMutuallyExclusive("summary", "section")
 	return cmd
+}
+
+// contextSections finds the top-level commands named by --section (by name or
+// alias), once each and in the order given.
+func contextSections(root *cobra.Command, names []string) ([]*cobra.Command, error) {
+	all := visibleSubcommands(root)
+	var out []*cobra.Command
+	for _, name := range names {
+		name = strings.TrimSpace(name)
+		i := slices.IndexFunc(all, func(c *cobra.Command) bool { return c.Name() == name || c.HasAlias(name) })
+		if i < 0 {
+			return nil, fmt.Errorf("unknown --section %q; the sections are: %s", name, strings.Join(commandNames(all), ", "))
+		}
+		if !slices.Contains(out, all[i]) {
+			out = append(out, all[i])
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("--section needs a command group: %s", strings.Join(commandNames(all), ", "))
+	}
+	return out, nil
+}
+
+func commandNames(cmds []*cobra.Command) []string {
+	names := make([]string, len(cmds))
+	for i, c := range cmds {
+		names[i] = c.Name()
+	}
+	return names
+}
+
+// renderContextSummary is `context --summary`. The command list comes from the
+// command tree like everything else here: one line per top-level command, with
+// the names of its subcommands.
+func renderContextSummary(root *cobra.Command) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# %s — Agent Context (summary)\n\nVersion: `%s`\n\n", version.ProductName, version.Version)
+	b.WriteString("More: `fleet context --section <group>` (repeatable) is the full reference of a command group, `fleet ai <command>` that of one command, `fleet context` everything.\n\n")
+	b.WriteString("## Concepts\n\n")
+	for _, line := range contextSummaryConcepts {
+		fmt.Fprintf(&b, "- %s\n", line)
+	}
+	b.WriteString("\n## Safety rules\n\n")
+	for _, line := range contextSummaryRules {
+		fmt.Fprintf(&b, "- %s\n", line)
+	}
+	b.WriteString("\n## Commands (`fleet <command>`; subcommands in brackets)\n\n")
+	for _, c := range visibleSubcommands(root) {
+		fmt.Fprintf(&b, "- %s: %s", c.Name(), commandDescription(c))
+		if subs := visibleSubcommands(c); len(subs) > 0 {
+			fmt.Fprintf(&b, " [%s]", strings.Join(commandNames(subs), " "))
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
 }
 
 // newAICommand prints the full, machine-readable help for any command — the
@@ -65,7 +153,7 @@ func newAICommand() *cobra.Command {
 			}
 			if asJSON {
 				if target == root {
-					return writeJSON(cmd, buildContextJSON(root))
+					return writeJSON(cmd, buildContextJSON(visibleSubcommands(root)))
 				}
 				return writeJSON(cmd, commandNodeJSON(target))
 			}
@@ -77,8 +165,8 @@ func newAICommand() *cobra.Command {
 			} else {
 				renderCommandMarkdown(&b, target, 1)
 			}
-			fmt.Fprint(cmd.OutOrStdout(), b.String())
-			return nil
+			_, err := fmt.Fprint(cmd.OutOrStdout(), b.String())
+			return err
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit JSON instead of markdown")
@@ -89,6 +177,7 @@ func renderContextMarkdown(root *cobra.Command) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s — Agent Context\n\n", version.ProductName)
 	fmt.Fprintf(&b, "Binary: `%s`  ·  Version: `%s`\n\n", version.BinaryName, version.Version)
+	b.WriteString("This reference is long. `fleet context --summary` prints only the concepts, the safety rules and one line per command (about 8 KB), and `fleet context --section <group>` (repeatable) the full reference of only the command groups you need.\n\n")
 	b.WriteString(contextAbout)
 	b.WriteString(contextForAgents)
 	b.WriteString(contextConcepts)
@@ -197,17 +286,41 @@ type contextFlagJSON struct {
 	Default string `json:"default,omitempty"`
 }
 
-func buildContextJSON(root *cobra.Command) map[string]any {
+func buildContextJSON(commands []*cobra.Command) map[string]any {
 	return map[string]any{
 		"product":  version.ProductName,
 		"binary":   version.BinaryName,
 		"version":  version.Version,
-		"commands": commandsJSON(root),
+		"commands": commandsJSON(commands),
 	}
 }
 
-func commandsJSON(c *cobra.Command) []contextCommandJSON {
-	subs := visibleSubcommands(c)
+// contextSummaryCommandJSON is one command in `context --summary --json`:
+// what the markdown line says.
+type contextSummaryCommandJSON struct {
+	Path        string   `json:"path"`
+	Short       string   `json:"short,omitempty"`
+	Subcommands []string `json:"subcommands,omitempty"`
+}
+
+func buildContextSummaryJSON(root *cobra.Command) map[string]any {
+	var commands []contextSummaryCommandJSON
+	for _, c := range visibleSubcommands(root) {
+		commands = append(commands, contextSummaryCommandJSON{
+			Path: c.CommandPath(), Short: commandDescription(c), Subcommands: commandNames(visibleSubcommands(c)),
+		})
+	}
+	return map[string]any{
+		"product":      version.ProductName,
+		"binary":       version.BinaryName,
+		"version":      version.Version,
+		"concepts":     contextSummaryConcepts,
+		"safety_rules": contextSummaryRules,
+		"commands":     commands,
+	}
+}
+
+func commandsJSON(subs []*cobra.Command) []contextCommandJSON {
 	out := make([]contextCommandJSON, 0, len(subs))
 	for _, sub := range subs {
 		out = append(out, commandNodeJSON(sub))
@@ -224,7 +337,7 @@ func commandNodeJSON(c *cobra.Command) contextCommandJSON {
 		Usage:       strings.TrimSpace(c.UseLine()),
 		Short:       commandDescription(c),
 		Long:        strings.TrimSpace(c.Long),
-		Subcommands: commandsJSON(c),
+		Subcommands: commandsJSON(visibleSubcommands(c)),
 	}
 	c.LocalFlags().VisitAll(func(f *pflag.Flag) {
 		if f.Hidden || f.Name == "help" {
@@ -292,6 +405,26 @@ const contextForAgents = "## How to use this as an agent\n\n" +
 	"- **Multi-step changes** belong in a playbook: `fleet run <playbook.yaml>` runs idempotent check/apply steps and can " +
 	"`--on-fail rollback`; preview with `--dry-run` and target with `--group`.\n\n"
 
+// contextSummaryConcepts and contextSummaryRules are the short form of the
+// sections above and below for `context --summary`, which has to stay within
+// about 8 KB with the command list.
+var contextSummaryConcepts = []string{
+	"The controller (`fleet`, on this machine) manages agents (`fleet-agent`) on servers over SSH with pinned host keys. State lives in the config dir (`--config-dir`, default `~/.cenvero-fleet`).",
+	"Transport modes: `direct` (the controller dials the agent) and `reverse` (the agent dials the controller, which needs the daemon: `fleet start`).",
+	"Most commands print JSON to stdout, or do with `--json`. Look first: `status`, `server list`, `inventory --json`.",
+	"`exec <server> <cmd> --json` returns stdout, stderr and exit_code. Use `job run` for anything long.",
+	"`tag <server> key=value` labels servers; `--group role=web` targets every match.",
+	"Edit files in place: `file view` prints numbered lines and the sha256, `file edit --old TEXT --new TEXT --expect-sha256 H` changes them, `--undo` reverts. Never use `exec` with sed, or download and upload again.",
+}
+
+var contextSummaryRules = []string{
+	"Get the user's explicit intent before anything destructive or outward-facing: `server remove`, `file rm`, `key rotate`, `update apply`, `self-uninstall`, `config restore`, `init`.",
+	"Preview with `--dry-run` where a command has it.",
+	"Changes that can cut access (firewall, network, sshd): `guard <server> <cmd> --revert-after 2m --revert-cmd <undo>`, then `confirm <id>`, or it reverts itself.",
+	"Never put credentials in a command: `secret set <name>`, then `exec --secret VAR=@name`.",
+	"A token (`--token`, `FLEET_TOKEN`) limits what you may do; do not work around a denial. `exec --require-approval` stages a command for a person to approve.",
+}
+
 const contextConcepts = "## Concepts\n\n" +
 	"- Transport modes: `direct` (controller dials the agent's port) and `reverse` (agent dials out to the " +
 	"controller). Host keys are pinned on first contact (TOFU) and rejected if they change.\n" +
@@ -340,4 +473,4 @@ const contextWorkflows = "## Common workflows\n\n" +
 	"```\nfleet run deploy.yaml --group role=web --on-fail rollback --dry-run   # preview\nfleet run deploy.yaml --group role=web --on-fail rollback              # apply\n```\n\n" +
 	"Inspect health and plan against the inventory:\n" +
 	"```\nfleet health --json\nfleet inventory --json\nfleet doctor web-01 --json\n```\n\n" +
-	"Re-print this reference at any time with `fleet context` (add `--json` for a structured command tree).\n"
+	"Re-print this reference at any time with `fleet context` (add `--json` for a structured command tree, `--summary` for the short form).\n"

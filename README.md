@@ -287,7 +287,7 @@ Transfers are chunked, run over multiple concurrent channels, are SHA-256-checks
 
 Agentic control (**new in v2**):
 
-- `fleet context` — print the full, self-describing command reference for an AI agent (add `--json`)
+- `fleet context` — print the full, self-describing command reference for an AI agent (add `--json`; `--summary` for a short form of about 8 KB, `--section <group>` for single command groups)
 - `fleet ai <command>` — full machine-readable help for any one command (md or `--json`); the AI counterpart to `--help`
 - `fleet skill claude|codex|agents` — install a global skill so your AI coding agent can drive Fleet
 

@@ -250,7 +250,9 @@ func skillCoreBody() string {
 		"```bash\nfleet context\n```\n\n" +
 		"That prints the complete, always-current command reference, concepts, and workflows\n" +
 		"(generated from the installed binary). Use `fleet context --json` for a structured\n" +
-		"command tree, and `fleet ai <command>` (e.g. `fleet ai file upload`, add `--json`)\n" +
+		"command tree. If it is too long for your tool output, run `fleet context --summary`\n" +
+		"and then `fleet context --section <group>` for the command groups you need. Use\n" +
+		"`fleet ai <command>` (e.g. `fleet ai file upload`, add `--json`)\n" +
 		"to get the full help for any single command. Then operate with\n" +
 		"`fleet <group> <subcommand> ...`.\n\n" +
 		"Guidance:\n" +
@@ -290,7 +292,8 @@ func claudeSlashCommandMarkdown() string {
 		"complete, self-describing reference for the Cenvero Fleet CLI — every command,\n" +
 		"concept, and safety rule — generated live from the installed binary. Keep it in\n" +
 		"mind for the rest of this session; you do not need to reload it unless the context\n" +
-		"is compacted.\n\n" +
+		"is compacted. If it is too long for your tool output, run `fleet context --summary`\n" +
+		"and then `fleet context --section <group>` for the command groups you need.\n\n" +
 		"You are now the user's fleet operator:\n\n" +
 		"- Inspect and control their servers with `fleet <group> <subcommand> ...`; most\n" +
 		"  commands print JSON to stdout — parse it.\n" +

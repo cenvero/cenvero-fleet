@@ -73,6 +73,110 @@ func TestContextJSONIsValidAndHasFileGroup(t *testing.T) {
 	}
 }
 
+// #99: the whole reference is too long for one tool call of common AI agents.
+// The summary has to stay within about 8 KB as commands are added, and still
+// name every one of them.
+func TestContextSummary(t *testing.T) {
+	out, err := runFleet(t, "context", "--summary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) > 8*1024 {
+		t.Errorf("the summary is %d bytes, more than 8 KB: shorten its texts", len(out))
+	}
+	for _, want := range []string{"## Concepts", "## Safety rules", "--section <group>", "`server remove`"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the summary lacks %q", want)
+		}
+	}
+	jout, err := runFleet(t, "context", "--summary", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Concepts []string `json:"concepts"`
+		Rules    []string `json:"safety_rules"`
+		Commands []struct {
+			Path        string   `json:"path"`
+			Short       string   `json:"short"`
+			Subcommands []string `json:"subcommands"`
+		} `json:"commands"`
+	}
+	if err := json.Unmarshal([]byte(jout), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Concepts) == 0 || len(doc.Rules) == 0 {
+		t.Errorf("summary JSON without concepts or rules:\n%s", jout)
+	}
+	cmds := visibleSubcommands(NewRootCommand())
+	if len(doc.Commands) != len(cmds) {
+		t.Fatalf("summary JSON has %d commands, want %d", len(doc.Commands), len(cmds))
+	}
+	for i, c := range cmds {
+		line := "\n- " + c.Name() + ": " + c.Short
+		if subs := commandNames(visibleSubcommands(c)); len(subs) > 0 {
+			line += " [" + strings.Join(subs, " ") + "]"
+		}
+		if !strings.Contains(out, line+"\n") {
+			t.Errorf("the summary lacks the line %q", line)
+		}
+		if got := doc.Commands[i]; got.Path != c.CommandPath() || got.Short != c.Short {
+			t.Errorf("summary JSON has %+v for %s", got, c.CommandPath())
+		}
+	}
+}
+
+func TestContextSections(t *testing.T) {
+	out, err := runFleet(t, "context", "--section", "file", "--section", "drift", "--section", "file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"## `fleet file`", "### `fleet file upload`", "`--sha-only`", "## `fleet drift`"} {
+		if strings.Count(out, want) != 1 {
+			t.Errorf("%q appears %d times, want once", want, strings.Count(out, want))
+		}
+	}
+	if strings.Contains(out, "`fleet server`") || strings.Contains(out, "## Concepts") {
+		t.Error("the sections contain more than was asked for")
+	}
+	jout, err := runFleet(t, "context", "--section", "file", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Commands []struct {
+			Path        string            `json:"path"`
+			Subcommands []json.RawMessage `json:"subcommands"`
+		} `json:"commands"`
+	}
+	if err := json.Unmarshal([]byte(jout), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Commands) != 1 || doc.Commands[0].Path != "fleet file" || len(doc.Commands[0].Subcommands) == 0 {
+		t.Errorf("section JSON: %+v", doc)
+	}
+	for _, args := range [][]string{{"--section", "nope"}, {"--section", ""}, {"--section="}, {"--section", "file upload"}} {
+		_, err := runFleet(t, append([]string{"context"}, args...)...)
+		if err == nil || !strings.Contains(err.Error(), "exec, file,") {
+			t.Errorf("context %q: err = %v, want the list of sections", args, err)
+		}
+	}
+	if _, err := runFleet(t, "context", "--summary", "--section", "file"); err == nil {
+		t.Error("--summary with --section was accepted")
+	}
+
+	// The full reference tells an agent about both before it gets long.
+	full, err := runFleet(t, "context")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"`fleet context --summary`", "`fleet context --section <group>`"} {
+		if i := strings.Index(full, want); i < 0 || i > 1000 {
+			t.Errorf("%s is at byte %d of the full reference, want it near the top", want, i)
+		}
+	}
+}
+
 func TestAICommandPerCommandHelp(t *testing.T) {
 	// Markdown for a single command includes its usage, full Long help, and flags.
 	out, err := runFleet(t, "ai", "file", "upload")

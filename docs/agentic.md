@@ -22,7 +22,13 @@ The installed skill is deliberately tiny. It does not hard-code a command list (
 ```bash
 fleet context           # full markdown reference: concepts, safety guidance, command tree
 fleet context --json    # the same as a structured command tree
+fleet context --summary # concepts, safety rules and one line per command (about 8 KB)
+fleet context --section file --section exec   # the full reference of only these command groups
 ```
+
+The full reference is long, and the tools of some agents cut long output. There, start with
+`--summary` and then read the command groups the task needs with `--section`. An unknown group is an
+error that lists the valid ones. Both take `--json`.
 
 `fleet context` is generated **live from the installed binary** by walking the CLI command graph, so it always matches the version you have. It includes:
 
