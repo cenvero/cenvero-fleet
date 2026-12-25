@@ -5,6 +5,8 @@ package core
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -58,8 +60,9 @@ func newConnectHarness(t *testing.T, policy update.Policy, configure func(*agent
 		go func() {
 			err := server.ServeConn(serverConn)
 			// A dial the controller abandons on purpose (a host key it
-			// refuses) ends the agent's side with EOF.
-			if err != nil && strings.Contains(err.Error(), "EOF") {
+			// refuses) ends the agent's side with EOF, or with a closed pipe
+			// when the agent was writing just then.
+			if err != nil && (strings.Contains(err.Error(), "EOF") || errors.Is(err, io.ErrClosedPipe)) {
 				err = nil
 			}
 			errCh <- err

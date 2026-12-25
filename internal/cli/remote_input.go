@@ -90,11 +90,6 @@ type remoteCommand struct {
 	input   core.ExecInput
 }
 
-// plainRemoteCommand is a command without any options.
-func plainRemoteCommand(command string) remoteCommand {
-	return remoteCommand{display: command, command: command, checked: []string{command}}
-}
-
 // alongside returns command run with the same shell and environment, but
 // without the script or the input (for --on-fail).
 func (c remoteCommand) alongside(command string) remoteCommand {
