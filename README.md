@@ -268,12 +268,13 @@ File manager and transfers (**new in v2**):
 
 - `fleet file list <server> [path]` — browse a remote directory
 - `fleet file upload <server> <local> [remote] [--parallel N] [--chunk-size 8M]` (the remote path may also be written `<server>:/path`)
+- `fleet file stat <server> <path> [--sha256]` — size, mode, mtime and type, and the file's sha256
 - `fleet file download <server> <remote> [local] [--parallel N]`
 - `fleet file mkdir|rm|mv <server> ...`
 - `fleet file view <server> <path>` — show a text file with line numbers and the sha256 an edit can expect
 - `fleet file edit <server> <path> --old TEXT --new TEXT [--expect-sha256 H]` — **edit a file in place on the server** (also `--insert-after N --text`, `--edits FILE`, `--content FILE`, `--dry-run`, `--undo`; no flags opens `$EDITOR`): the agent applies the change and installs it atomically with the original owner, group, mode, ACLs and SELinux label, only if the file still has the expected sha256; a dropped connection never leaves a half-written file. A file that can't be replaced (bind-mounted into a container, in a folder the agent may not write) is written with `--in-place` after its current version is saved for `--undo`
 - `fleet file diff <serverA:path> <serverB:path>` (or `--group EXPR <path>`) — unified diff across servers (exit 0 same, 1 different, 2 could not compare)
-- `fleet file compress|extract <server> ...` — create and unpack archives (chmod, checksum and duplicate are in the file managers below)
+- `fleet file compress|extract <server> ...` — create and unpack archives (chmod and duplicate are in the file managers below)
 - `fleet file defaults show|set [server]` — per-server and global transfer defaults
 - `fleet files [server...]` (also `fleet filemanager` / `fleet fm`) — desktop-grade **dual-pane** terminal file manager: each pane is Local or any server, with full operations (new folder, rename, delete, copy, move), a right-click menu, a hidden-file toggle, List/Icons views, Finder-style drag-to-copy/move (local↔server **and** server↔server), a transfer queue with speed/ETA/retry, a preview pane, go-to/jump/bookmarks, and a `?` key reference
 - `fleet console` (alias `fleet web`) — the **web console**: everything below plus Control and Terminal on by default (`--control=false` / `--terminal=false` to drop them). On a terminal it shows a panel (open in the browser, show the link, keep running in the background, stop); a background console stops after an hour unused (30 minutes with Control/Terminal) and 8 hours at most (1 hour), and is reached with `fleet console open [--files]`, `fleet console status` and `fleet console stop`. The browser is opened with a one-time code, so the session token never appears in the process list

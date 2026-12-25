@@ -19,6 +19,7 @@ import (
 
 	"github.com/cenvero/fleet/internal/core"
 	"github.com/cenvero/fleet/internal/safetext"
+	"github.com/cenvero/fleet/pkg/proto"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
@@ -230,11 +231,19 @@ func newFileDownloadCommand(configDir *string) *cobra.Command {
 }
 
 func newFileStatCommand(configDir *string) *cobra.Command {
-	return &cobra.Command{
+	var withHash bool
+	cmd := &cobra.Command{
 		Use:               "stat <server> <path>",
 		ValidArgsFunction: serverNameComp(configDir),
 		Short:             "Show metadata (size, mode, mtime, type) for a remote path",
-		Args:              cobra.ExactArgs(2),
+		Long: "Print the size, mode, modification time and type of a remote path as JSON.\n\n" +
+			"With --sha256 the output also has the file's sha256, the hash that\n" +
+			"`fleet file edit --expect-sha256` takes. The file is read from the server to\n" +
+			"hash it (each chunk checksum-verified), so a big file takes as long as a\n" +
+			"download, and it works with every agent version. Only a regular file has a\n" +
+			"hash: --sha256 on a directory is an error.\n\n" +
+			"  fleet file stat web-01 /etc/nginx/nginx.conf --sha256",
+		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			app, err := openApp(*configDir)
 			if err != nil {
@@ -249,9 +258,49 @@ func newFileStatCommand(configDir *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return writeJSON(cmd, res.Entry)
+			if !withHash {
+				return writeJSON(cmd, res.Entry)
+			}
+			sum, err := remoteFileHash(app, args[0], path)
+			if err != nil {
+				return err
+			}
+			return writeJSON(cmd, fileStatWithHash{Entry: res.Entry, SHA256: sum})
 		},
 	}
+	cmd.Flags().BoolVar(&withHash, "sha256", false, "also print the file's sha256 (reads the whole file)")
+	return cmd
+}
+
+// remoteFileHash is the sha256 of a remote file, computed from its bytes, with
+// an error that says what was asked for when the path has none (a directory).
+func remoteFileHash(app *core.App, server, path string) (string, error) {
+	sum, err := app.ChecksumPath(server, path)
+	if err != nil {
+		return "", fmt.Errorf("no sha256 of %s: %w", path, err)
+	}
+	return sum, nil
+}
+
+// fileStatWithHash is `file stat --sha256`: the entry's own JSON object with
+// the hash added to it. FileEntry writes itself (it clamps odd times), so
+// embedding it here would lose the hash.
+type fileStatWithHash struct {
+	Entry  proto.FileEntry
+	SHA256 string
+}
+
+func (s fileStatWithHash) MarshalJSON() ([]byte, error) {
+	entry, err := json.Marshal(s.Entry)
+	if err != nil {
+		return nil, err
+	}
+	sum, err := json.Marshal(s.SHA256)
+	if err != nil {
+		return nil, err
+	}
+	out := append(entry[:len(entry)-1], `,"sha256":`...)
+	return append(append(out, sum...), '}'), nil
 }
 
 func newFileCatCommand(configDir *string) *cobra.Command {

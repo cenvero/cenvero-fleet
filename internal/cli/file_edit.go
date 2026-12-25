@@ -41,7 +41,7 @@ func parseTargetArgs(args []string) (server, remotePath string, err error) {
 
 func newFileViewCommand(configDir *string) *cobra.Command {
 	var lineRange string
-	var jsonOut bool
+	var jsonOut, shaOnly bool
 	cmd := &cobra.Command{
 		Use:               "view <server> <path> | <server:path>",
 		ValidArgsFunction: serverNameComp(configDir),
@@ -53,9 +53,12 @@ func newFileViewCommand(configDir *string) *cobra.Command {
 			"--insert-after; never copy them into --old text.\n\n" +
 			"Binary files and files over the edit size limit (8 MiB by default, see\n" +
 			"`fleet config set edit-max-size`) are refused; use `file tail` or `file download`.\n\n" +
+			"--sha-only prints nothing but the sha256 of the whole file, for scripts. It shows no\n" +
+			"content, so it also takes binary and larger files.\n\n" +
 			"  fleet file view web-01 /etc/nginx/nginx.conf\n" +
 			"  fleet file view web-01:/etc/nginx/nginx.conf --lines 20:60\n" +
-			"  fleet file view web-01 /etc/hosts --json      # content + sha256 as JSON",
+			"  fleet file view web-01 /etc/hosts --json      # content + sha256 as JSON\n" +
+			"  fleet file view web-01 /etc/hosts --sha-only  # just the sha256",
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			server, remotePath, err := parseTargetArgs(args)
@@ -68,6 +71,14 @@ func newFileViewCommand(configDir *string) *cobra.Command {
 			}
 			defer app.Close()
 			if remotePath, err = remotePathArg(app, server, remotePath); err != nil {
+				return err
+			}
+			if shaOnly {
+				sum, err := remoteFileHash(app, server, remotePath)
+				if err != nil {
+					return err
+				}
+				_, err = fmt.Fprintln(cmd.OutOrStdout(), sum)
 				return err
 			}
 			view, err := app.ViewRemoteFile(server, remotePath)
@@ -101,6 +112,9 @@ func newFileViewCommand(configDir *string) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&lineRange, "lines", "", "only show lines START:END (1-based, inclusive; START: or :END for open ranges)")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "print the file (or the selected lines) and its metadata as JSON")
+	cmd.Flags().BoolVar(&shaOnly, "sha-only", false, "print only the file's sha256 (any file, binary and large ones too)")
+	cmd.MarkFlagsMutuallyExclusive("sha-only", "json")
+	cmd.MarkFlagsMutuallyExclusive("sha-only", "lines")
 	return cmd
 }
 

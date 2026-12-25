@@ -43,7 +43,7 @@ the server before you repeat it.
 ```bash
 # Browse / inspect
 fleet file list <server> [path]
-fleet file stat <server> <path>                 # size, mode, mtime, type (JSON)
+fleet file stat <server> <path> [--sha256]      # size, mode, mtime, type, and the file's sha256 (JSON)
 fleet file cat  <server> <path>                  # stream a file to stdout (checksum-verified)
 fleet file tail <server> <path> [-n 200] [--search TEXT]
 fleet file diff <serverA:path> <serverB:path>    # unified line diff (exit 0 same, 1 different, 2 could not compare)
@@ -51,6 +51,7 @@ fleet file diff --group <expr> <path>            # diff one path across every se
 
 # Edit a file in place on the server (see "Editing files in place" below)
 fleet file view <server> <path> [--lines 20:60] [--json]   # numbered lines + the file's sha256
+fleet file view <server> <path> --sha-only                 # only the sha256
 fleet file edit <server> <path> --old TEXT --new TEXT [--all] [--expect-sha256 H] [--dry-run] [--json]
 fleet file edit <server> <path> --insert-after N --text TEXT
 fleet file edit <server> <path> --edits edits.json            # several edits, all or nothing
@@ -79,10 +80,13 @@ fleet file compress <server> <archive> <item>...   # zip · tar.gz · tar.bz2 ·
 fleet file extract  <server> <archivePath>          # into the archive's directory
 ```
 
-Permissions (chmod), SHA-256 checksums and duplicate are operations of the terminal and
-web file managers below; from the CLI use `fleet exec`, for example
-`fleet exec web-01 -- chmod 0644 /srv/www/index.html` or
-`fleet exec web-01 -- sha256sum /srv/releases/site.tar.gz`.
+`file stat --sha256` and `file view --sha-only` read the whole file from the server to hash it,
+so a big file takes as long as a download. They work with every agent version, and with binary
+files. A directory has no hash: the command says so and fails. On the server itself,
+`fleet exec web-01 -- sha256sum /srv/releases/site.tar.gz` needs no transfer.
+
+Permissions (chmod) and duplicate are operations of the terminal and web file managers below;
+from the CLI use `fleet exec`, for example `fleet exec web-01 -- chmod 0644 /srv/www/index.html`.
 
 Recursive transfers (`upload`/`download`/`copy`/`move -r`) move **several files in
 parallel** (a bounded worker pool) with aggregated progress, on top of each file's
