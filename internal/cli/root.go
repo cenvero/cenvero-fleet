@@ -288,6 +288,7 @@ func NewRootCommand() *cobra.Command {
 	root.AddCommand(newAICommand())
 	root.AddCommand(newSkillCommand())
 	installUnknownSubcommandCheck(root)
+	installClosedStdoutCheck(root)
 	return root
 }
 

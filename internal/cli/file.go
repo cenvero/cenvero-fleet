@@ -349,7 +349,9 @@ func newFileTailCommand(configDir *string) *cobra.Command {
 			}
 			out := cmd.OutOrStdout()
 			for _, line := range res.Lines {
-				fmt.Fprintln(out, safetext.Terminal(line.Text, false))
+				if _, err := fmt.Fprintln(out, safetext.Terminal(line.Text, false)); err != nil {
+					return err
+				}
 			}
 			return nil
 		},

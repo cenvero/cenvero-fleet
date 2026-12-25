@@ -73,7 +73,6 @@ func newSyncCommand(configDir *string) *cobra.Command {
 			if remoteDir, err = remotePathArg(app, server, remoteDir); err != nil {
 				return err
 			}
-			out := cmd.OutOrStdout()
 
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 			defer stop()
@@ -83,6 +82,9 @@ func newSyncCommand(configDir *string) *cobra.Command {
 				<-ctx.Done()
 				stop()
 			}()
+
+			// A mirror nobody watches any more (`fleet sync ... | head`) stops.
+			out := &closedStdoutWriter{Writer: cmd.OutOrStdout(), stop: stop}
 
 			fmt.Fprintf(out, "Live sync  %s\n", core.SyncSummary(server, localDir, remoteDir, direction))
 			mode := "mirror (replica extras are deleted)"
@@ -107,6 +109,9 @@ func newSyncCommand(configDir *string) *cobra.Command {
 				Parallel:        parallel,
 				From:            direction,
 			}, printer.event)
+			if out.err != nil {
+				return out.err
+			}
 			if dryRun && err == nil {
 				fmt.Fprintf(out, "\ndry run — %d to copy, %d to delete; nothing was changed\n", printer.copied, printer.deleted)
 				return nil

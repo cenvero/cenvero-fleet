@@ -88,6 +88,10 @@ files. A directory has no hash: the command says so and fails. On the server its
 Permissions (chmod) and duplicate are operations of the terminal and web file managers below;
 from the CLI use `fleet exec`, for example `fleet exec web-01 -- chmod 0644 /srv/www/index.html`.
 
+When the reader of the output goes away (`fleet file cat web-01 /var/log/syslog | head`), fleet
+stops reading from the server and ends without an error, with exit status 141 like other
+command-line tools.
+
 Recursive transfers (`upload`/`download`/`copy`/`move -r`) move **several files in
 parallel** (a bounded worker pool) with aggregated progress, on top of each file's
 own chunk parallelism.

@@ -52,7 +52,9 @@ func TestLogOutputNeutralisesControlSequences(t *testing.T) {
 
 func TestJournalLinesNeutraliseControlSequences(t *testing.T) {
 	var out bytes.Buffer
-	printJournalLines(&out, []string{hostileLogLine}, "")
+	if err := printJournalLines(&out, []string{hostileLogLine}, ""); err != nil {
+		t.Fatal(err)
+	}
 	if strings.ContainsAny(out.String(), "\x1b\x07\r") {
 		t.Fatalf("journal output passes control characters to the terminal: %q", out.String())
 	}

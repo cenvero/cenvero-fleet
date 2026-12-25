@@ -105,7 +105,9 @@ func newFileViewCommand(configDir *string) *cobra.Command {
 				if tty {
 					line = safetext.Terminal(line, false)
 				}
-				fmt.Fprintf(out, "%6d\t%s\n", i, line)
+				if _, err := fmt.Fprintf(out, "%6d\t%s\n", i, line); err != nil {
+					return err
+				}
 			}
 			return nil
 		},

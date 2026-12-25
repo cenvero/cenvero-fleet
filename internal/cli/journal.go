@@ -287,12 +287,15 @@ func (t journalTail) note(w io.Writer) {
 	}
 }
 
-func printJournalLines(out io.Writer, lines []string, grep string) {
+func printJournalLines(out io.Writer, lines []string, grep string) error {
 	for _, line := range lines {
 		if matchGrep(line, grep) {
-			fmt.Fprintln(out, safetext.Terminal(line, false))
+			if _, err := fmt.Fprintln(out, safetext.Terminal(line, false)); err != nil {
+				return err
+			}
 		}
 	}
+	return nil
 }
 
 // journalExecOn runs commands on server until ctx is cancelled.
@@ -311,7 +314,9 @@ func pageJournalTo(w, notes io.Writer, exec journalExec, server, unit, since, gr
 	if err != nil {
 		return err
 	}
-	printJournalLines(w, tail.lines, grep)
+	if err := printJournalLines(w, tail.lines, grep); err != nil {
+		return err
+	}
 	tail.note(notes)
 	return nil
 }
@@ -394,7 +399,9 @@ func (f *journalFollower) start() error {
 	if err != nil {
 		return err
 	}
-	f.printed(tail.lines)
+	if err := f.printed(tail.lines); err != nil {
+		return err
+	}
 	f.lastSeen, f.cursor = tail.last, tail.cursor
 	if f.notes != nil {
 		tail.note(f.notes)
@@ -411,7 +418,9 @@ func (f *journalFollower) poll() (bool, error) {
 			return false, err
 		}
 		if err == nil && cursor != "" {
-			f.print(lines)
+			if err := f.print(lines); err != nil {
+				return false, err
+			}
 			f.cursor = cursor
 			return len(lines) >= journalFollowPage, nil
 		}
@@ -424,7 +433,9 @@ func (f *journalFollower) poll() (bool, error) {
 		return false, err
 	}
 	fresh := newJournalLines(batch, f.lastSeen)
-	f.printed(fresh)
+	if err := f.printed(fresh); err != nil {
+		return false, err
+	}
 	if len(batch) > 0 {
 		f.lastSeen = batch[len(batch)-1]
 	}
@@ -436,15 +447,15 @@ func (f *journalFollower) tailQuery() journalQuery {
 	return journalQuery{unit: f.unit, since: f.since, tail: f.lines, showCursor: f.cursors}
 }
 
-func (f *journalFollower) print(lines []string) {
-	f.printed(lines)
+func (f *journalFollower) print(lines []string) error {
 	if len(lines) > 0 {
 		f.lastSeen = lines[len(lines)-1]
 	}
+	return f.printed(lines)
 }
 
-func (f *journalFollower) printed(lines []string) {
-	printJournalLines(f.out, lines, f.grep)
+func (f *journalFollower) printed(lines []string) error {
+	return printJournalLines(f.out, lines, f.grep)
 }
 
 // newJournalLines returns the lines in batch that appear after the last
