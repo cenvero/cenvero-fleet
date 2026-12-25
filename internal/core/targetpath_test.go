@@ -139,6 +139,16 @@ func TestInitialRemotePathUsesTargetMetadata(t *testing.T) {
 	}
 }
 
+// A remote directory typed as //srv/data (Git Bash leaves two slashes alone)
+// looks like a UNC share, which must not turn a Linux server into a Windows one.
+func TestTargetPathStyleForServerWithTwoSlashRemoteDir(t *testing.T) {
+	t.Parallel()
+	server := ServerRecord{Observed: ServerObservation{OS: "linux"}, FileTransfer: FileTransferDefaults{RemoteDir: "//srv/data"}}
+	if got := TargetPathStyleForServer(server); got != TargetPathPOSIX {
+		t.Fatalf("style = %q, want posix", got)
+	}
+}
+
 func TestTargetPathStyleForServerFallsBackToConfiguredPath(t *testing.T) {
 	t.Parallel()
 	server := ServerRecord{FileTransfer: FileTransferDefaults{RemoteDir: `D:\Data`}}

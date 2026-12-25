@@ -72,7 +72,7 @@ func (fileLogReader) Read(_ context.Context, payload proto.LogReadPayload) (prot
 	if !filepath.IsAbs(payload.Path) {
 		return proto.LogReadResult{}, &RPCError{
 			Code:    "invalid_log_path",
-			Message: "log path must be absolute",
+			Message: "log path must be absolute, but the agent received " + quotedPath(payload.Path),
 		}
 	}
 	// Resolve symlinks so a symlink pointing to /proc/1/mem (or anywhere outside

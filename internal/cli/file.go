@@ -72,7 +72,9 @@ func newFileListCommand(configDir *string) *cobra.Command {
 			defer app.Close()
 			path := ""
 			if len(args) == 2 {
-				path = args[1]
+				if path, err = remotePathArg(app, args[0], args[1]); err != nil {
+					return err
+				}
 			}
 			result, err := app.ListRemoteDir(args[0], path)
 			if err != nil {
@@ -97,6 +99,10 @@ func newFileUploadCommand(configDir *string) *cobra.Command {
 			"verified, and resumable: re-running the same command after an interruption\n" +
 			"skips the chunks already on the server. Progress goes to stderr: a live bar on\n" +
 			"a terminal, otherwise one JSON object per line about once a second.\n\n" +
+			"<remote> may name the server again, as in `file download` and `cp`. It has to be\n" +
+			"the same server. In Git Bash on Windows this keeps the remote path as typed\n" +
+			"while the local one is still converted:\n" +
+			"  fleet file upload web-01 /tmp/app.conf web-01:/etc/app/app.conf\n\n" +
 			"With -r/--recursive, <local> is a directory and <remote> (required) is the\n" +
 			"destination directory; the whole tree is uploaded, preserving structure.",
 		Args: cobra.RangeArgs(2, 3),
@@ -112,7 +118,12 @@ func newFileUploadCommand(configDir *string) *cobra.Command {
 			}
 			remote := ""
 			if len(args) == 3 {
-				remote = args[2]
+				if remote, err = uploadDestination(args[0], args[2]); err != nil {
+					return err
+				}
+				if remote, err = remotePathArg(app, args[0], remote); err != nil {
+					return err
+				}
 			}
 			if err := refuseScopedProtectedPath(cmd, *configDir, app, args[1], recursive); err != nil {
 				return err
@@ -179,6 +190,9 @@ func newFileDownloadCommand(configDir *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if remote, err = remotePathArg(app, server, remote); err != nil {
+				return err
+			}
 			if recursive {
 				dest := local
 				if dest == "" {
@@ -227,7 +241,11 @@ func newFileStatCommand(configDir *string) *cobra.Command {
 				return err
 			}
 			defer app.Close()
-			res, err := app.StatRemoteFile(args[0], args[1])
+			path, err := remotePathArg(app, args[0], args[1])
+			if err != nil {
+				return err
+			}
+			res, err := app.StatRemoteFile(args[0], path)
 			if err != nil {
 				return err
 			}
@@ -248,7 +266,11 @@ func newFileCatCommand(configDir *string) *cobra.Command {
 				return err
 			}
 			defer app.Close()
-			_, err = app.CatRemoteFile(args[0], args[1], cmd.OutOrStdout())
+			path, err := remotePathArg(app, args[0], args[1])
+			if err != nil {
+				return err
+			}
+			_, err = app.CatRemoteFile(args[0], path, cmd.OutOrStdout())
 			return err
 		},
 	}
@@ -268,7 +290,11 @@ func newFileTailCommand(configDir *string) *cobra.Command {
 				return err
 			}
 			defer app.Close()
-			res, err := app.TailRemoteFile(args[0], args[1], lines, search)
+			path, err := remotePathArg(app, args[0], args[1])
+			if err != nil {
+				return err
+			}
+			res, err := app.TailRemoteFile(args[0], path, lines, search)
 			if err != nil {
 				return err
 			}
@@ -653,6 +679,10 @@ var errFilesDiffer = errors.New("files differ")
 // so a hostile/huge file can't exhaust controller memory (diff buffers both
 // operands whole before comparing).
 func readRemoteForDiff(app *core.App, server, remotePath string) (string, error) {
+	remotePath, err := remotePathArg(app, server, remotePath)
+	if err != nil {
+		return "", err
+	}
 	cw := &cappedWriter{limit: maxDiffFileBytes}
 	if _, err := app.CatRemoteFile(server, remotePath, cw); err != nil {
 		if errors.Is(err, errDiffFileTooLarge) {
@@ -736,6 +766,12 @@ func newFileCopyCommand(configDir *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if srcPath, err = remotePathArg(app, srcServer, srcPath); err != nil {
+				return err
+			}
+			if dstPath, err = remotePathArg(app, dstServer, dstPath); err != nil {
+				return err
+			}
 			out := cmd.OutOrStdout()
 			if recursive {
 				n, err := app.CopyDir(srcServer, srcPath, dstServer, dstPath, opts, nil)
@@ -794,6 +830,12 @@ func newFileServerMoveCommand(configDir *string) *cobra.Command {
 			defer app.Close()
 			opts, err := transferOptsFromFlags(parallel, chunkSize)
 			if err != nil {
+				return err
+			}
+			if srcPath, err = remotePathArg(app, srcServer, srcPath); err != nil {
+				return err
+			}
+			if dstPath, err = remotePathArg(app, dstServer, dstPath); err != nil {
 				return err
 			}
 			out := cmd.OutOrStdout()
@@ -875,6 +917,14 @@ func newFileCompressCommand(configDir *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if archive, err = remotePathArg(app, server, archive); err != nil {
+				return err
+			}
+			for i := range items {
+				if items[i], err = remotePathArg(app, server, items[i]); err != nil {
+					return err
+				}
+			}
 			style := core.TargetPathStyleForServer(record)
 			dir, archiveBase, names, err := splitRemoteCompressPaths(style, archive, items)
 			if err != nil {
@@ -910,10 +960,14 @@ func newFileExtractCommand(configDir *string) *cobra.Command {
 				return err
 			}
 			defer app.Close()
-			if err := app.ExtractArchive(args[0], args[1]); err != nil {
+			path, err := remotePathArg(app, args[0], args[1])
+			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "extracted %s\n", args[1])
+			if err := app.ExtractArchive(args[0], path); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "extracted %s\n", path)
 			return nil
 		},
 	}
@@ -931,10 +985,14 @@ func newFileMkdirCommand(configDir *string) *cobra.Command {
 				return err
 			}
 			defer app.Close()
-			if err := app.RemoteMkdir(args[0], args[1]); err != nil {
+			path, err := remotePathArg(app, args[0], args[1])
+			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "created %s\n", args[1])
+			if err := app.RemoteMkdir(args[0], path); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "created %s\n", path)
 			return nil
 		},
 	}
@@ -953,10 +1011,14 @@ func newFileRemoveCommand(configDir *string) *cobra.Command {
 				return err
 			}
 			defer app.Close()
-			if err := app.RemoteDelete(args[0], args[1], recursive); err != nil {
+			path, err := remotePathArg(app, args[0], args[1])
+			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "removed %s\n", args[1])
+			if err := app.RemoteDelete(args[0], path, recursive); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "removed %s\n", path)
 			return nil
 		},
 	}
@@ -975,10 +1037,18 @@ func newFileMoveCommand(configDir *string) *cobra.Command {
 				return err
 			}
 			defer app.Close()
-			if err := app.RemoteRename(args[0], args[1], args[2]); err != nil {
+			from, err := remotePathArg(app, args[0], args[1])
+			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "moved %s -> %s\n", args[1], args[2])
+			to, err := remotePathArg(app, args[0], args[2])
+			if err != nil {
+				return err
+			}
+			if err := app.RemoteRename(args[0], from, to); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "moved %s -> %s\n", from, to)
 			return nil
 		},
 	}
@@ -1038,6 +1108,9 @@ func newFileDefaultsCommand(configDir *string) *cobra.Command {
 
 			if len(args) == 1 {
 				if _, err := app.GetServer(args[0]); err != nil {
+					return err
+				}
+				if remoteDir, err = remotePathArg(app, args[0], remoteDir); err != nil {
 					return err
 				}
 				// Change the record and the config as they are on disk now, so

@@ -70,6 +70,9 @@ func newSyncCommand(configDir *string) *cobra.Command {
 			if err := refuseScopedProtectedPath(cmd, *configDir, app, localDir, true); err != nil {
 				return err
 			}
+			if remoteDir, err = remotePathArg(app, server, remoteDir); err != nil {
+				return err
+			}
 			out := cmd.OutOrStdout()
 
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)

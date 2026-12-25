@@ -67,6 +67,9 @@ func newFileViewCommand(configDir *string) *cobra.Command {
 				return err
 			}
 			defer app.Close()
+			if remotePath, err = remotePathArg(app, server, remotePath); err != nil {
+				return err
+			}
 			view, err := app.ViewRemoteFile(server, remotePath)
 			if err != nil {
 				return err
@@ -341,6 +344,9 @@ func runFileEdit(cmd *cobra.Command, configDir, server, remotePath string, f fil
 		return err
 	}
 	defer app.Close()
+	if remotePath, err = remotePathArg(app, server, remotePath); err != nil {
+		return err
+	}
 
 	switch {
 	case f.history:

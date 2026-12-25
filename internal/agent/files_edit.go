@@ -280,7 +280,7 @@ func resolveEditTarget(path string) (string, *RPCError) {
 		return "", &RPCError{Code: "missing_path", Message: "path is required"}
 	}
 	if !filepath.IsAbs(path) {
-		return "", &RPCError{Code: "invalid_path", Message: "path must be absolute"}
+		return "", notAbsoluteError(path)
 	}
 	real, rerr := resolveParentDir(filepath.Clean(path))
 	if rerr != nil {

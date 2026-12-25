@@ -79,6 +79,12 @@ func newCpCommand(configDir *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if srcPath, err = remotePathArg(app, srcServer, srcPath); err != nil {
+				return err
+			}
+			if dstPath, err = remotePathArg(app, dstServer, dstPath); err != nil {
+				return err
+			}
 			out := cmd.OutOrStdout()
 			if recursive {
 				n, err := app.CopyDir(srcServer, srcPath, dstServer, dstPath, opts, nil)

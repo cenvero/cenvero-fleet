@@ -55,6 +55,7 @@ func TestScopedTokenCannotReachHomeSettingsOrTheBinary(t *testing.T) {
 		{"download into ~/.ssh", "home folder", []string{"file", "download", "srv-01", "/tmp/authorized_keys", filepath.Join(home, ".ssh")}},
 		{"download a dotfile into home", "home folder", []string{"file", "download", "srv-01", "/srv/.profile", home}},
 		{"upload a personal key", "home folder", []string{"file", "upload", "srv-01", personal, "/tmp/k"}},
+		{"upload a personal key to server:/path", "home folder", []string{"file", "upload", "srv-01", personal, "srv-01:/tmp/k"}},
 		{"upload the whole home", "home folder", []string{"file", "upload", "-r", "srv-01", home, "/tmp/h"}},
 		{"download over the fleet binary", "fleet binary", []string{"file", "download", "srv-01", "/tmp/fleet", exe}},
 		// $HOME is the caller's to set; the account's own home counts too.

@@ -62,6 +62,7 @@ fleet file edit <server:path>                    # interactive: $EDITOR, fallbac
 
 # Transfer (chunked, parallel, resumable; -r for whole directories)
 fleet file upload   <server> <local> [remote] [-r] [--parallel N] [--chunk-size 1920K]
+fleet file upload   <server> <local> <server:remote>         # the same; the server must match
 fleet file download <server> <remote> [local]  [-r] [--parallel N] [--chunk-size 1920K]
 fleet file download <server:remote> [local]                  # combined source form, e.g. web-01:/root/x.log ./
 fleet file copy     <srcServer:path> <dstServer:path> [-r]   # server → server copy (streamed; same server: on the agent)
@@ -110,6 +111,22 @@ With `-r/--recursive`, `upload` takes a local directory and a remote destination
 directory and ships the whole tree; `download` pulls a remote directory into a
 local one. Remote-provided names are validated so a compromised server cannot
 write outside the chosen local directory.
+
+### Git Bash on Windows
+
+Git Bash rewrites arguments that start with a slash before fleet sees them: `/etc/hosts` arrives as
+`C:/Program Files/Git/etc/hosts`. When the server is known not to run Windows, fleet refuses such a
+path before it sends anything and shows what it received. It does not guess the path you typed,
+because the command may delete or overwrite it. Use one of these:
+
+```bash
+fleet file stat web-01 //etc/hosts                               # two slashes; the same file as /etc/hosts
+MSYS_NO_PATHCONV=1 fleet file stat web-01 /etc/hosts             # no rewriting for this command
+fleet file upload web-01 /tmp/app.conf web-01:/etc/app/app.conf  # only the local path is rewritten
+```
+
+`MSYS_NO_PATHCONV=1` also stops the rewriting of local paths such as `/tmp/app.conf`, which fleet
+then can't find. For a transfer, use one of the other two.
 
 ### Archives
 

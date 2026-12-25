@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,6 +26,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/cenvero/fleet/internal/safetext"
 	"github.com/cenvero/fleet/pkg/proto"
 )
 
@@ -427,6 +429,19 @@ func dotComponentError() *RPCError {
 	return &RPCError{Code: "invalid_path", Message: `path must not contain "." or ".." components`}
 }
 
+// notAbsoluteError names the path the agent received, so an operator whose
+// shell changed it on the way (Git Bash turns /etc/hosts into
+// C:/Program Files/Git/etc/hosts) can see what happened.
+func notAbsoluteError(path string) *RPCError {
+	return &RPCError{Code: "invalid_path", Message: "path must be absolute, but the agent received " + quotedPath(path)}
+}
+
+// quotedPath is a path as an error message shows it: bounded, quoted, and with
+// every character that could drive a terminal escaped.
+func quotedPath(path string) string {
+	return strconv.Quote(safetext.Bound(path, 512))
+}
+
 // validateTransferPath resolves an EXISTING path (read/stat/list/delete/rename
 // source). It requires an absolute path, resolves symlinks so a symlink to
 // /proc/1/mem cannot bypass the block list, and rejects the OS pseudo
@@ -437,7 +452,7 @@ func validateTransferPath(path string) (string, *RPCError) {
 		return "", &RPCError{Code: "missing_path", Message: "path is required"}
 	}
 	if !filepath.IsAbs(path) {
-		return "", &RPCError{Code: "invalid_path", Message: "path must be absolute"}
+		return "", notAbsoluteError(path)
 	}
 	real := filepath.Clean(path)
 	if resolved, err := filepath.EvalSymlinks(real); err == nil {
@@ -468,7 +483,7 @@ func validateWriteTarget(path string) (string, *RPCError) {
 		return "", &RPCError{Code: "missing_path", Message: "path is required"}
 	}
 	if !filepath.IsAbs(path) {
-		return "", &RPCError{Code: "invalid_path", Message: "path must be absolute"}
+		return "", notAbsoluteError(path)
 	}
 	if hasDotComponent(path) {
 		return "", dotComponentError()
@@ -539,7 +554,7 @@ func validateTransferEntryPath(name string) (string, *RPCError) {
 		return "", &RPCError{Code: "missing_path", Message: "path is required"}
 	}
 	if !filepath.IsAbs(name) {
-		return "", &RPCError{Code: "invalid_path", Message: "path must be absolute"}
+		return "", notAbsoluteError(name)
 	}
 	if hasDotComponent(name) {
 		return "", dotComponentError()

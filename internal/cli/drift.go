@@ -72,6 +72,9 @@ func newBaselineCaptureCommand(configDir *string) *cobra.Command {
 			// path can never be captured into a baseline (defense in depth alongside
 			// the `--` end-of-options guard in readRemoteFile).
 			for _, p := range cleaned {
+				if isDrivePath(p) {
+					return fmt.Errorf("invalid --paths entry %q: drift reads files on servers with a POSIX shell, so paths start with a slash. Git Bash rewrites arguments that start with one: write two (--paths //etc/fstab), or set MSYS_NO_PATHCONV=1 for the command", p)
+				}
 				if !strings.HasPrefix(p, "/") {
 					return fmt.Errorf("invalid --paths entry %q: paths must be absolute (start with '/')", p)
 				}

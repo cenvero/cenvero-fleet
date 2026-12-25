@@ -267,7 +267,7 @@ Updates:
 File manager and transfers (**new in v2**):
 
 - `fleet file list <server> [path]` — browse a remote directory
-- `fleet file upload <server> <local> [remote] [--parallel N] [--chunk-size 8M]`
+- `fleet file upload <server> <local> [remote] [--parallel N] [--chunk-size 8M]` (the remote path may also be written `<server>:/path`)
 - `fleet file download <server> <remote> [local] [--parallel N]`
 - `fleet file mkdir|rm|mv <server> ...`
 - `fleet file view <server> <path>` — show a text file with line numbers and the sha256 an edit can expect

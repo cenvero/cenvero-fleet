@@ -99,12 +99,18 @@ func TargetPathStyleForPath(p string) TargetPathStyle {
 
 // TargetPathStyleForServer determines path syntax from target metadata. A
 // configured Windows remote directory remains a safe fallback when an old
-// record has not yet persisted Observed.OS.
+// record has not yet persisted Observed.OS. A remote directory with two forward
+// slashes is no such sign on a server known to run something else: //srv/data
+// is how /srv/data is typed in Git Bash.
 func TargetPathStyleForServer(server ServerRecord) TargetPathStyle {
 	if TargetPathStyleForOS(server.Observed.OS) == TargetPathWindows {
 		return TargetPathWindows
 	}
-	if TargetPathStyleForPath(server.FileTransfer.RemoteDir) == TargetPathWindows ||
+	remoteDir := server.FileTransfer.RemoteDir
+	if strings.TrimSpace(server.Observed.OS) != "" && strings.HasPrefix(remoteDir, "//") {
+		remoteDir = ""
+	}
+	if TargetPathStyleForPath(remoteDir) == TargetPathWindows ||
 		TargetPathStyleForPath(server.Metrics.DiskPath) == TargetPathWindows {
 		return TargetPathWindows
 	}
