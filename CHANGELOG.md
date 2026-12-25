@@ -239,6 +239,8 @@ Output and files:
   ignored. `fleet cron list --group` never did anything and now says so.
 - **`fleet adjust-init`** takes a missing key algorithm from the keys that exist, and asks only when
   there are none.
+- **The last output of a shell** or of a command in a terminal always arrives before its exit status,
+  also when the connection is slow.
 - **Reconnects** keep what you typed in a shell, show only the output you missed, and take over
   from the old connection.
 - **Background jobs** survive a restart of the agent on systemd servers where it runs as root, and

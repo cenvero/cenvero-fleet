@@ -67,12 +67,12 @@ func TestKilledSessionHangsUpAHeldTerminal(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = syscall.Kill(job, syscall.SIGKILL) })
 	session := storedSession(id)
-	waitUntil(t, "the session to wait for output", session.inRead.Load)
+	waitUntil(t, "the session to wait for output", func() bool { return session.reads.Load()%2 == 1 })
 
 	if !globalStore.kill(id) {
 		t.Fatal("no session to kill")
 	}
-	waitUntil(t, "the read of the terminal to end", func() bool { return !session.inRead.Load() })
+	waitUntil(t, "the read of the terminal to end", func() bool { return session.reads.Load()%2 == 0 })
 	if err := syscall.Kill(job, 0); err != nil {
 		t.Fatalf("the job is gone (%v), so nothing held the terminal", err)
 	}

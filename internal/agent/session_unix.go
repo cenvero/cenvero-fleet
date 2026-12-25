@@ -256,11 +256,10 @@ type persistentSession struct {
 	// after that.
 	exited   chan struct{}
 	exitCode int
-	// reads counts the terminal reads outputLoop has completed and inRead is
-	// set while it waits in one: reap uses them to tell a terminal with
+	// reads is counted up by outputLoop before and after every terminal read,
+	// so it is odd while one waits: reap uses it to tell a terminal with
 	// nothing left to read from output still being delivered.
-	reads  atomic.Uint64
-	inRead atomic.Bool
+	reads atomic.Uint64
 	// drainWait and deliveryCheck override shellDrainWait and
 	// deliveryCheckInterval when set (tests).
 	drainWait     time.Duration
@@ -467,7 +466,7 @@ func (s *persistentSession) reap(store *sessionStore, id string) {
 	if s.drainWait > 0 {
 		drain = s.drainWait
 	}
-	if !waitDrained(s.done, &s.reads, &s.inRead, drain) {
+	if !waitDrained(s.done, &s.reads, drain) {
 		s.closePTM()
 		s.finish(store, id)
 	}
@@ -478,7 +477,12 @@ func (s *persistentSession) reap(store *sessionStore, id string) {
 // when the reader has waited in one read for the whole of idle: something still
 // holds the terminal open but writes nothing. Output still flowing, or still
 // being delivered to a slow client, is waited for.
-func waitDrained(done <-chan struct{}, reads *atomic.Uint64, inRead *atomic.Bool, idle time.Duration) bool {
+//
+// reads is counted up before and after every read. Seeing the same odd number
+// at both ends of a period means that one read lasted all of it. (Asking only
+// whether a read is waiting now took one that had just begun, after a slow
+// delivery, for an idle terminal, and cut the output off.)
+func waitDrained(done <-chan struct{}, reads *atomic.Uint64, idle time.Duration) bool {
 	last := reads.Load()
 	for {
 		timer := time.NewTimer(idle)
@@ -489,7 +493,7 @@ func waitDrained(done <-chan struct{}, reads *atomic.Uint64, inRead *atomic.Bool
 		case <-timer.C:
 		}
 		now := reads.Load()
-		if now == last && inRead.Load() {
+		if now == last && now%2 == 1 {
 			return false
 		}
 		last = now
@@ -522,9 +526,8 @@ func (s *persistentSession) finish(store *sessionStore, id string) {
 func (s *persistentSession) outputLoop(store *sessionStore, id string) {
 	buf := make([]byte, 32*1024)
 	for {
-		s.inRead.Store(true)
+		s.reads.Add(1)
 		n, err := s.ptm.Read(buf)
-		s.inRead.Store(false)
 		s.reads.Add(1)
 		if n > 0 {
 			data := make([]byte, n)

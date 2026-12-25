@@ -387,8 +387,7 @@ func runWithPTY(channel ssh.Channel, requests <-chan *ssh.Request, cmd *exec.Cmd
 	// shell stdout/stderr → controller. After a failed write it keeps reading,
 	// so a command that is being hung up is not stuck writing.
 	var (
-		reads   atomic.Uint64
-		inRead  atomic.Bool
+		reads   atomic.Uint64 // see waitDrained
 		outDone = make(chan struct{})
 	)
 	go func() {
@@ -396,9 +395,8 @@ func runWithPTY(channel ssh.Channel, requests <-chan *ssh.Request, cmd *exec.Cmd
 		buf := make([]byte, 32*1024)
 		failed := false
 		for {
-			inRead.Store(true)
+			reads.Add(1)
 			n, err := ptm.Read(buf)
-			inRead.Store(false)
 			reads.Add(1)
 			if n > 0 && !failed {
 				_, werr := channel.Write(buf[:n])
@@ -422,7 +420,7 @@ func runWithPTY(channel ssh.Channel, requests <-chan *ssh.Request, cmd *exec.Cmd
 	// Step 1: the command's last output may still be in the terminal. Send it,
 	// then close ptm, which also ends the read when a job the command left
 	// behind holds the terminal open.
-	waitDrained(outDone, &reads, &inRead, shellDrainWait)
+	waitDrained(outDone, &reads, shellDrainWait)
 	closePTM()
 	<-outDone
 
