@@ -409,3 +409,31 @@ func TestPersistentSessionDeliversAllOutputToSlowClientBeforeExitStatus(t *testi
 		t.Fatal("runPersistentShell did not return")
 	}
 }
+
+// #97: a window that changes before the shell is asked for is not forgotten.
+func TestShellOpensAtTheLatestWindowSize(t *testing.T) {
+	ch := newShellTestChannel(t)
+	requests := make(chan *ssh.Request, 3)
+	requests <- &ssh.Request{Type: "pty-req", Payload: ssh.Marshal(ptyRequestPayload{Term: "xterm", Columns: 80, Rows: 24})}
+	requests <- &ssh.Request{Type: "window-change", Payload: ssh.Marshal(windowChangePayload{Columns: 216, Rows: 60})}
+	requests <- &ssh.Request{Type: "exec", Payload: ssh.Marshal(struct{ Command string }{"stty size"})}
+	defer close(requests) // only now: it means that the client is gone
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		serveShell(ch, requests, "", "/bin/sh", t.TempDir())
+	}()
+	select {
+	case <-ch.status:
+	case <-time.After(shellTestWait):
+		t.Fatal("the command did not end")
+	}
+	ch.mu.Lock()
+	out := ch.out.String()
+	ch.mu.Unlock()
+	if !strings.Contains(out, "60 216") {
+		t.Fatalf("stty size = %q, want 60 216", out)
+	}
+	_ = ch.inW.Close()
+	<-served
+}

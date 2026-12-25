@@ -85,6 +85,15 @@ func serveShell(channel ssh.Channel, requests <-chan *ssh.Request, sessionID, sh
 			hasPTY = true
 			replyReq(req, true)
 
+		case "window-change":
+			// The window changed before the shell was asked for.
+			var p windowChangePayload
+			ok := ssh.Unmarshal(req.Payload, &p) == nil && p.Columns > 0 && p.Rows > 0
+			if ok {
+				cols, rows = p.Columns, p.Rows
+			}
+			replyReq(req, ok)
+
 		case "env":
 			// Accept env vars from the client — same as AcceptEnv in sshd_config.
 			var p struct{ Name, Value string }

@@ -9,43 +9,19 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-
-	"golang.org/x/crypto/ssh"
-	"golang.org/x/term"
 )
 
 func stdinFd() int {
 	return int(os.Stdin.Fd()) //#nosec G115 -- fd fits in int on all supported platforms
 }
 
-// watchWindowResize listens for SIGWINCH and sends window-change channel
-// requests to the fleet agent so the remote PTY stays in sync with the
-// local terminal size.
-// windowChangePayload is the SSH "window-change" channel request (RFC 4254 §6.7).
-type windowChangePayload struct {
-	Columns uint32
-	Rows    uint32
-	Width   uint32
-	Height  uint32
-}
+// localWindowSize returns the size of the terminal fleet runs in.
+func localWindowSize() windowSize { return windowSizeOf(os.Stdin, os.Stdout, os.Stderr) }
 
-func watchWindowResize(channel ssh.Channel, fd int, done <-chan struct{}) {
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGWINCH)
-	defer signal.Stop(sigCh)
-	for {
-		select {
-		case <-done:
-			return
-		case <-sigCh:
-			w, h, err := term.GetSize(fd)
-			if err == nil {
-				payload := ssh.Marshal(windowChangePayload{
-					Columns: clampSSHDimension(w),
-					Rows:    clampSSHDimension(h),
-				})
-				_, _ = channel.SendRequest("window-change", false, payload)
-			}
-		}
-	}
+// windowChanges delivers a value when the terminal may have changed its size,
+// until stop is called.
+func windowChanges() (changed <-chan os.Signal, stop func()) {
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, syscall.SIGWINCH)
+	return ch, func() { signal.Stop(ch) }
 }

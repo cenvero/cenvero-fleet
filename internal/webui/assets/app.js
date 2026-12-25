@@ -292,6 +292,18 @@ function debounce(fn, ms) {
   return wrapped;
 }
 
+// throttle calls fn at once and then at most every ms while calls keep coming.
+// The last call is never lost: fn runs once more after it.
+function throttle(fn, ms) {
+  let timer = 0, again = false;
+  const run = () => {
+    again = false;
+    timer = setTimeout(() => { timer = 0; if (again) run(); }, ms);
+    fn();
+  };
+  return () => { if (timer) again = true; else run(); };
+}
+
 function randomHex(bytes) {
   const buf = new Uint8Array(bytes);
   crypto.getRandomValues(buf);
@@ -7276,6 +7288,10 @@ function newTerminalMenu(anchor) {
 async function openTerminal(server) {
   if (state.view !== "terminal") showView("terminal");
   try { await loadXterm(); } catch (err) { toast(err.message, "error"); return; }
+  // The first terminal's stage is still hidden, and a hidden terminal cannot
+  // be measured: it would open at a guessed size.
+  $("#term-empty").hidden = true;
+  $("#term-stage").hidden = false;
   const { xt, fit, host } = createXterm();
   const dims = proposedSize(fit);
   let res;
@@ -7284,6 +7300,7 @@ async function openTerminal(server) {
   } catch (err) {
     host.remove();
     xt.dispose();
+    renderTerminalTabs();
     toast("Terminal on " + server + ": " + err.message, "error");
     return;
   }
@@ -7337,18 +7354,28 @@ async function attachTerminal(summary, parts = {}) {
   const t = {
     id: summary.id, server: summary.server, state: summary.state, exitCode: summary.exit_code,
     xt: parts.xt, fit: parts.fit, host: parts.host, es: null, lastSeq: 0, sendQ: [], sending: false, title: "",
-    closed: false, retryTimer: 0, retryDelay: 0, inputPaused: false, pauseBar: null,
+    closed: false, retryTimer: 0, retryDelay: 0, inputPaused: false, pauseBar: null, fitted: false, sentSize: "", sendSize: null,
   };
   termUI.sessions.set(t.id, t);
   termUI.order.push(t.id);
   t.xt.onData((data) => sendTerminalInput(t, data));
   t.xt.onBinary((data) => sendTerminalInput(t, data, { binary: true }));
-  t.xt.onResize(debounce(({ cols, rows }) => {
-    if (t.state === "running") postJSON("/api/term/resize", { id: t.id, cols: String(cols), rows: String(rows) }).catch(() => {});
-  }, 120));
+  t.sendSize = throttle(() => sendTerminalSize(t), 100);
+  t.xt.onResize(t.sendSize);
   t.xt.onTitleChange((title) => { t.title = title; renderTerminalTabs(); });
   streamTerminal(t);
   activateTerminal(t.id);
+}
+
+// sendTerminalSize tells the server a terminal's size unless it has it. One
+// that could not be sent is sent again when the stream is next (re)opened.
+function sendTerminalSize(t) {
+  const size = t.xt.cols + "x" + t.xt.rows;
+  // Until it has been fitted to the page, xterm has a size of its own.
+  if (!t.fitted || t.closed || t.state !== "running" || size === t.sentSize) return;
+  t.sentSize = size;
+  postJSON("/api/term/resize", { id: t.id, cols: String(t.xt.cols), rows: String(t.xt.rows) })
+    .catch(() => { if (t.sentSize === size) t.sentSize = ""; });
 }
 
 // Reconnect delays for terminal, run and transfer streams: doubling from the
@@ -7373,7 +7400,7 @@ function streamTerminal(t) {
 function openTerminalStream(t, url) {
   const es = new EventSource(url);
   t.es = es;
-  es.onopen = () => { t.retryDelay = 0; };
+  es.onopen = () => { t.retryDelay = 0; sendTerminalSize(t); };
   es.addEventListener("data", (ev) => {
     const seq = Number(ev.lastEventId) || 0;
     if (seq && seq <= t.lastSeq) return;
@@ -7516,7 +7543,12 @@ function activateTerminal(id) {
 
 function fitTerminal(t) {
   if (!t || t.host.hidden || state.view !== "terminal") return;
-  try { t.fit.fit(); } catch { /* not visible */ }
+  try {
+    if (!t.fit.proposeDimensions()) return; // not laid out yet
+    t.fit.fit();
+    t.fitted = true;
+    t.sendSize();
+  } catch { /* not visible */ }
 }
 
 async function closeTerminal(id) {
@@ -7543,7 +7575,8 @@ async function closeTerminal(id) {
 
 function setupTerminal() {
   $("#term-new").addEventListener("click", (e) => newTerminalMenu(e.currentTarget));
-  termUI.ro = new ResizeObserver(debounce(() => fitTerminal(termUI.sessions.get(termUI.active)), 60));
+  // While the window is being dragged too, not only once it has stopped.
+  termUI.ro = new ResizeObserver(throttle(() => fitTerminal(termUI.sessions.get(termUI.active)), 50));
   termUI.ro.observe($("#term-stage"));
   const tabs = $("#term-tabs");
   tabs.addEventListener("keydown", (e) => {

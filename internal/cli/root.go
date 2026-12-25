@@ -39,6 +39,7 @@ import (
 	"github.com/cenvero/fleet/internal/update"
 	"github.com/cenvero/fleet/internal/version"
 	"github.com/cenvero/fleet/pkg/proto"
+	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
@@ -5476,6 +5477,11 @@ func newSSHCommand(configDir *string) *cobra.Command {
 			app, err := openApp(*configDir)
 			if err != nil {
 				return err
+			}
+			// Git Bash's own window is a pipe to a Windows program: there is
+			// no terminal to copy the size of, or to pass keys through.
+			if isatty.IsCygwinTerminal(os.Stdin.Fd()) {
+				fmt.Fprintln(cmd.ErrOrStderr(), "note: this window is not a Windows console, so the remote terminal can't follow its size; use Windows Terminal, or run: winpty fleet ssh "+args[0])
 			}
 			err = app.RunSSHSession(args[0], cmd.OutOrStdout())
 			_ = app.Close()

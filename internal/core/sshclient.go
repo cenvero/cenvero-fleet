@@ -459,18 +459,20 @@ func (a *App) runSSHOnce(ctx context.Context, at sshAttempt) (established bool, 
 	}()
 
 	fd := stdinFd()
-	if term.IsTerminal(fd) {
+	onTerminal := term.IsTerminal(fd)
+	var opened windowSize // what the remote terminal is opened with
+	if onTerminal {
 		oldState, err := term.MakeRaw(fd)
 		if err != nil {
 			return false, fmt.Errorf("make raw terminal: %w", err)
 		}
 		defer term.Restore(fd, oldState) //nolint:errcheck
 
-		w, h, _ := term.GetSize(fd)
+		opened = localWindowSize()
 		ptyPayload := ssh.Marshal(ptyRequestPayload{
 			Term:    "xterm-256color",
-			Columns: clampSSHDimension(w),
-			Rows:    clampSSHDimension(h),
+			Columns: opened.cols,
+			Rows:    opened.rows,
 		})
 		ok, err := channel.SendRequest("pty-req", true, ptyPayload)
 		if err != nil {
@@ -479,8 +481,6 @@ func (a *App) runSSHOnce(ctx context.Context, at sshAttempt) (established bool, 
 		if !ok {
 			return false, fmt.Errorf("agent rejected pty-req")
 		}
-
-		go watchWindowResize(channel, fd, done)
 	}
 
 	// Tell the agent how long to keep this session alive after an unexpected
@@ -502,6 +502,22 @@ func (a *App) runSSHOnce(ctx context.Context, at sshAttempt) (established bool, 
 	}
 	if !ok {
 		return false, fmt.Errorf("agent rejected shell request")
+	}
+	if onTerminal {
+		// Only now: agents up to v2.7.0 drop a new size that arrives before
+		// the shell runs.
+		changed, stopChanges := windowChanges()
+		watched, stopWatch := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(watched)
+			watchWindowResize(channel, opened, localWindowSize, changed, stopWatch)
+		}()
+		defer func() {
+			stopChanges()
+			close(stopWatch)
+			_ = client.Close() // ends a request that is still being written
+			<-watched
+		}()
 	}
 	if !stopSetup() {
 		// ctx was done while the shell was starting and the connection is

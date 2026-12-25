@@ -163,6 +163,10 @@ holds the old connection hands the shell over to the new one. Typing `exit` ends
 retry loop is triggered — and `fleet ssh` exits with the remote shell's exit status (agents older than this
 release always report 0), so `echo 'make test' | fleet ssh web-01` can be used in scripts.
 
+The remote terminal has the size of your window and follows it while you resize, so full-screen
+programs and wide tables use all of it. In Git Bash's own window (mintty) there is no Windows
+console to measure: use Windows Terminal, or run `winpty fleet ssh web-01`.
+
 The host fingerprint is shown only the first time a host is pinned. Subsequent connects to the same server print nothing unless the key has changed.
 
 Ending `fleet ssh` yourself (Ctrl-C with piped input, SIGTERM, or closing the window) ends the remote

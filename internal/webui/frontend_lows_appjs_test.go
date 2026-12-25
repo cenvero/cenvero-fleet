@@ -556,6 +556,7 @@ function postJSON() { return Promise.resolve({}); }
 const termUI = { sessions: new Map(), order: [], active: "" };
 function activateTerminal() {}
 function renderTerminalTabs() {}
+function sendTerminalSize() {}
 const ended = [];
 function h() { return {}; }
 function icon() { return null; }
@@ -615,6 +616,69 @@ function icon() { return null; }
 		appJSSection(t, src, "const STREAM_RETRY_FIRST", "function streamTerminal"),
 		appJSFunction(t, src, "streamTerminal"), appJSFunction(t, src, "openTerminalStream"), appJSFunction(t, src, "terminalStreamLost"),
 		appJSFunction(t, src, "endTerminal"), appJSFunction(t, src, "closeTerminal"), scenario)
+}
+
+// #97: the terminal follows the page's size while it changes, sends each size
+// once, and sends one again that did not arrive.
+func TestAppJSTerminalFollowsTheWindow(t *testing.T) {
+	t.Parallel()
+	src := appJSSource(t)
+	stubs := `
+let now = 0, timers = [];
+globalThis.setTimeout = (fn, ms) => { timers.push({ fn, at: now + ms }); return timers.length; };
+const advance = (ms) => {
+  const end = now + ms;
+  for (;;) {
+    const i = timers.findIndex((t) => t && t.at <= end);
+    if (i < 0) break;
+    const t = timers[i];
+    timers[i] = null;
+    now = Math.max(now, t.at);
+    t.fn();
+  }
+  now = end;
+};
+const settle = async () => { for (let i = 0; i < 5; i++) await null; };
+const state = { view: "terminal" };
+let sent = [], refuse = false, page = null;
+function postJSON(path, q) { sent.push(q.cols + "x" + q.rows); return refuse ? Promise.reject(new Error("offline")) : Promise.resolve({}); }
+`
+	scenario := `
+(async () => {
+  const t = { id: "s1", state: "running", closed: false, fitted: false, sentSize: "", host: { hidden: false }, xt: { cols: 80, rows: 24 },
+    fit: { proposeDimensions: () => page, fit() { [t.xt.cols, t.xt.rows] = [page.cols, page.rows]; } } };
+  t.sendSize = throttle(() => sendTerminalSize(t), 100);
+  fitTerminal(t);
+  sendTerminalSize(t);
+  check(sent, [], "a terminal that is not laid out does not send xterm's own 80x24");
+
+  page = { cols: 200, rows: 50 };
+  fitTerminal(t);
+  check(sent, ["200x50"], "the real size goes out at once");
+  for (let cols = 199; cols >= 180; cols--) { page = { cols, rows: 50 }; fitTerminal(t); advance(20); }
+  check(sent.length >= 3 && sent.length <= 6, true, "sizes go out while the window is dragged, not every one (" + sent.length + ")");
+  advance(200);
+  check(sent[sent.length - 1], "180x50", "the last size is never lost");
+  const before = sent.length;
+  fitTerminal(t);
+  advance(200);
+  check(sent.length, before, "an unchanged size is not sent again");
+
+  refuse = true;
+  page = { cols: 100, rows: 30 };
+  fitTerminal(t);
+  await settle();
+  refuse = false;
+  sendTerminalSize(t); // what a reopened stream does
+  check(sent.slice(before), ["100x30", "100x30"], "a size that did not arrive is sent again");
+  done();
+})().catch((e) => { console.error(e); process.exit(1); });
+`
+	runAppJSScenario(t, "terminal size", appJSCheckHelpers, stubs, appJSFunction(t, src, "throttle"),
+		appJSFunction(t, src, "sendTerminalSize"), appJSFunction(t, src, "fitTerminal"), scenario)
+	if !strings.Contains(appJSFunction(t, src, "openTerminal"), `$("#term-stage").hidden = false;`) {
+		t.Error("the first terminal is measured while its stage is hidden")
+	}
 }
 
 // FND-0308: run streams back off the same way and stop when the console

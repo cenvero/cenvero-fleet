@@ -523,7 +523,7 @@ the transfers dock. The same secure transfer engine runs underneath.
 - **Terminal** (the *Terminal* tab, with `--terminal`): interactive shells on direct-mode servers, in tabs,
   drawn by xterm.js (vendored; WebGL when available). Open one from the tab, a server card
   or its menu, Control → *Open a shell*, or the palette. Full-screen programs (`top`,
-  `vim`, `htop`) work, the window size follows the browser, a reload re-attaches to
+  `vim`, `htop`) work, the terminal follows the size of the page while you resize it, a reload re-attaches to
   shells that are still running, and an ended session offers *Reconnect*. Keys typed in a
   terminal go to the shell, not to the UI's shortcuts. Each tab is `fleet ssh <server>`
   run by the controller under a pseudo-terminal, with the same token, so RBAC, the rule
