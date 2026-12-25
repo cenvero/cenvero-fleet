@@ -243,10 +243,11 @@ func runPersistentShell(channel ssh.Channel, requests <-chan *ssh.Request, shell
 	var (
 		session    *persistentSession
 		attachment *shellAttachment
+		started    bool // by this connection
 	)
 	for attachment == nil { // nil: the session was killed just now; start anew
 		var err error
-		session, _, err = globalStore.getOrCreate(sessionID, newSession)
+		session, started, err = globalStore.getOrCreate(sessionID, newSession)
 		if err != nil {
 			agentEvents.refusal("could not start a shell: %v", err)
 			_, _ = fmt.Fprintf(channel, "fleet-agent: could not start a shell: %v\r\n", err)
@@ -272,6 +273,12 @@ func runPersistentShell(channel ssh.Channel, requests <-chan *ssh.Request, shell
 			case "signal":
 				var p signalPayload
 				ok = ssh.Unmarshal(req.Payload, &p) == nil && session.isActive(attachment) && session.signalShell(p.Signal)
+			case transport.ShellInputRequest:
+				if received, known := session.inputReceived(attachment); known {
+					_, err := channel.SendRequest(transport.ShellInputRequest, false,
+						ssh.Marshal(transport.ShellInputPosition{Received: received, Resumed: !started}))
+					ok = err == nil
+				}
 			case transport.ShellEndRequest:
 				// The client is leaving on purpose: end the shell now rather
 				// than keeping it for a reconnect that will not come.

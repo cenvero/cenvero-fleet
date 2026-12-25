@@ -241,8 +241,9 @@ Output and files:
   there are none.
 - **The last output of a shell** or of a command in a terminal always arrives before its exit status,
   also when the connection is slow.
-- **Reconnects** keep what you typed in a shell, show only the output you missed, and take over
-  from the old connection.
+- **Reconnects** keep what you typed in a shell, also before the lost connection was noticed, without
+  running a command twice. They show only the output you missed, and take over from the old
+  connection.
 - **Background jobs** survive a restart of the agent on systemd servers where it runs as root, and
   running jobs keep their logs.
 - **`fleet fw enable --safe`** covers IPv6, and undoes only its own change.

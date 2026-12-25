@@ -143,6 +143,20 @@ const ShellChannelType = "fleet-shell"
 // the shell then waits out the grace as a dropped one does.
 const ShellEndRequest = "fleet-end-session"
 
+// ShellInputRequest is the shell-channel request with which a client asks how
+// much of its input the shell has been given. The agent sends a request of the
+// same name with a ShellInputPosition, and then accepts the client's. Agents
+// that do not count refuse it.
+const ShellInputRequest = "fleet-input-position"
+
+// ShellInputPosition answers a ShellInputRequest.
+type ShellInputPosition struct {
+	// Received is how many bytes the shell has been given since it started.
+	Received uint64
+	// Resumed is false when this connection started the shell.
+	Resumed bool
+}
+
 // ShellGraceEnvVar is the variable the controller sends as an SSH "env"
 // request to set how many whole seconds the agent keeps the shell after a
 // dropped connection; "0" ends it at once. The agent never passes it on to the

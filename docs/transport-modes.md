@@ -163,6 +163,11 @@ holds the old connection hands the shell over to the new one. Typing `exit` ends
 retry loop is triggered — and `fleet ssh` exits with the remote shell's exit status (agents older than this
 release always report 0), so `echo 'make test' | fleet ssh web-01` can be used in scripts.
 
+What you type while the connection is down reaches the shell after the reconnect. That includes the
+time before the loss is noticed, which can take half a minute: the agent tells `fleet` how much input the
+shell got, so nothing is lost and no command runs twice. (An agent older than this release does not
+count; with one, input typed before the loss was noticed is lost.)
+
 The remote terminal has the size of your window and follows it while you resize, so full-screen
 programs and wide tables use all of it. In Git Bash's own window (mintty) there is no Windows
 console to measure: use Windows Terminal, or run `winpty fleet ssh web-01`.

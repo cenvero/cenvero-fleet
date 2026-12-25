@@ -439,10 +439,12 @@ func (a *App) runSSHOnce(ctx context.Context, at sshAttempt) (established bool, 
 	// kept so the caller can exit with it.
 	cleanExit := make(chan uint32, 1)
 	reqsDone := make(chan struct{})
+	positions := make(chan transport.ShellInputPosition, 1) // the latest one
 	go func() {
 		defer close(reqsDone)
 		for req := range reqs {
-			if req.Type == "exit-status" {
+			switch req.Type {
+			case "exit-status":
 				var status struct{ Status uint32 }
 				if ssh.Unmarshal(req.Payload, &status) != nil {
 					status.Status = 0 // malformed: treat as the clean exit it announces
@@ -450,6 +452,15 @@ func (a *App) runSSHOnce(ctx context.Context, at sshAttempt) (established bool, 
 				select {
 				case cleanExit <- status.Status:
 				default:
+				}
+			case transport.ShellInputRequest:
+				var pos transport.ShellInputPosition
+				if ssh.Unmarshal(req.Payload, &pos) == nil {
+					select {
+					case <-positions:
+					default:
+					}
+					positions <- pos
 				}
 			}
 			if req.WantReply {
@@ -539,10 +550,26 @@ func (a *App) runSSHOnce(ctx context.Context, at sshAttempt) (established bool, 
 
 	// Proxy I/O between the local terminal and the remote shell. The input is
 	// handed back before the next attempt, or the host-key question, reads it.
+	askInput := func() (transport.ShellInputPosition, bool, error) {
+		select {
+		case <-positions: // left over from a question given up on
+		default:
+		}
+		ok, err := channel.SendRequest(transport.ShellInputRequest, true, nil)
+		if err != nil || !ok {
+			return transport.ShellInputPosition{}, false, err
+		}
+		select {
+		case pos := <-positions: // sent before the reply
+			return pos, true, nil
+		case <-reqsDone:
+			return transport.ShellInputPosition{}, false, io.EOF
+		}
+	}
 	inputDone, stopInput := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(inputDone)
-		at.input.copyTo(channel, stopInput)
+		at.input.copyTo(channel, askInput, stopInput)
 	}()
 	defer func() {
 		close(stopInput)

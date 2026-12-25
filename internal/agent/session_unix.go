@@ -260,6 +260,11 @@ type persistentSession struct {
 	// so it is odd while one waits: reap uses it to tell a terminal with
 	// nothing left to read from output still being delivered.
 	reads atomic.Uint64
+	// received counts the input the shell has been given. inputMu is held
+	// while a channel's input is checked, written and counted, so a channel
+	// that has been replaced adds nothing once the count has been told.
+	inputMu  sync.Mutex
+	received uint64
 	// drainWait and deliveryCheck override shellDrainWait and
 	// deliveryCheckInterval when set (tests).
 	drainWait     time.Duration
@@ -353,10 +358,15 @@ func (s *persistentSession) attach(channel ssh.Channel, cols, rows uint32, store
 		for {
 			n, err := channel.Read(buf)
 			if n > 0 {
+				s.inputMu.Lock()
 				if !s.isActive(a) {
+					s.inputMu.Unlock()
 					return
 				}
-				if _, werr := s.ptm.Write(buf[:n]); werr != nil {
+				taken, werr := s.ptm.Write(buf[:n])
+				s.received += uint64(taken) // #nosec G115 -- a write returns 0 to n
+				s.inputMu.Unlock()
+				if werr != nil {
 					break
 				}
 			}
@@ -367,6 +377,23 @@ func (s *persistentSession) attach(channel ssh.Channel, cols, rows uint32, store
 		s.detach(a, store, id)
 	}()
 	return a
+}
+
+// inputPositionWait bounds how long inputReceived waits for a write to a shell
+// that is not reading its input.
+const inputPositionWait = 200 * time.Millisecond
+
+// inputReceived returns how much input the shell has been given, for the
+// client on a. It reports false when a is no longer attached, or when a write
+// is stuck and the number not final: the client then asks again.
+func (s *persistentSession) inputReceived(a *shellAttachment) (uint64, bool) {
+	for deadline := time.Now().Add(inputPositionWait); !s.inputMu.TryLock(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			return 0, false
+		}
+	}
+	defer s.inputMu.Unlock()
+	return s.received, s.isActive(a)
 }
 
 // resize sets the terminal size, unless the terminal has been closed.

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cenvero/fleet/internal/transport"
 	"golang.org/x/term"
 )
 
@@ -27,7 +28,13 @@ type operatorInput struct {
 	start  sync.Once
 	chunks chan []byte // closed when the input ended
 	stop   chan struct{}
-	rest   []byte // read, not yet delivered
+	rest   []byte // read, not yet sent
+	// counted is set once the agent has said how much input the shell got.
+	// sent is then the position in the shell's input up to which it has been
+	// sent, and log the end of that which the agent has not confirmed.
+	counted bool
+	sent    uint64
+	log     []byte
 }
 
 func newOperatorInput() *operatorInput {
@@ -63,9 +70,99 @@ func (in *operatorInput) read() <-chan []byte {
 // close ends the reader once the read it may be waiting in returns.
 func (in *operatorInput) close() { close(in.stop) }
 
+// askPosition asks the agent how much input the shell has been given. It
+// reports false when the agent does not say, and an error when the connection
+// has ended.
+type askPosition func() (transport.ShellInputPosition, bool, error)
+
+// maxUnconfirmedInput bounds the input kept because the shell may not have got
+// it. At that point the agent is asked before more is sent.
+const maxUnconfirmedInput = 256 << 10
+
+// inputAskAgain is the pause before an agent that was busy is asked again.
+const inputAskAgain = 20 * time.Millisecond
+
+// connect prepares the input for a new connection: what was sent on the last
+// one and never reached the shell is sent again, before anything newer.
+//
+// A connection that has died still takes input for a while, up to half a
+// minute until the keepalive notices, and TCP does not say what arrived.
+// Sending all of it again could run a command twice, so the agent, which
+// counts, decides. With one that does not count only what no connection took
+// is kept. It reports false when the connection has ended.
+func (in *operatorInput) connect(ask askPosition, done <-chan struct{}) bool {
+	for {
+		pos, ok, err := ask()
+		switch {
+		case err != nil:
+			return false
+		case ok:
+			in.resumeFrom(pos)
+			return true
+		case !in.counted:
+			return true // an agent that does not count
+		}
+		if !pause(inputAskAgain, done) {
+			return false
+		}
+	}
+}
+
+func (in *operatorInput) resumeFrom(pos transport.ShellInputPosition) {
+	// In a new shell the old one's input has no place: it may have run.
+	if pos.Resumed {
+		in.rest = append(bytes.Clone(in.unreceived(pos.Received)), in.rest...)
+	}
+	in.sent, in.log, in.counted = pos.Received, nil, true
+}
+
+// unreceived returns the sent input from position received on.
+func (in *operatorInput) unreceived(received uint64) []byte {
+	from := in.sent - uint64(len(in.log))
+	if received < from || received > in.sent {
+		return nil // not a position in this input
+	}
+	return in.log[received-from:]
+}
+
+// confirm waits until the agent has received enough of the sent input to send
+// more. It reports false when the connection has ended.
+func (in *operatorInput) confirm(ask askPosition, done <-chan struct{}) bool {
+	for {
+		pos, ok, err := ask()
+		if err != nil {
+			return false
+		}
+		if ok {
+			if in.log = bytes.Clone(in.unreceived(pos.Received)); len(in.log) < maxUnconfirmedInput {
+				return true
+			}
+		}
+		if !pause(inputAskAgain, done) {
+			return false
+		}
+	}
+}
+
+// pause waits for d, or returns false when done is closed first.
+func pause(d time.Duration, done <-chan struct{}) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-done:
+		return false
+	}
+}
+
 // copyTo sends the input to w until the input ends, w fails or done is closed.
-// What w did not take is kept for the next connection.
-func (in *operatorInput) copyTo(w io.Writer, done <-chan struct{}) {
+// What w did not take, and what the shell may not have got (see connect), is
+// kept for the next connection.
+func (in *operatorInput) copyTo(w io.Writer, ask askPosition, done <-chan struct{}) {
+	if !in.connect(ask, done) {
+		return
+	}
 	chunks := in.read()
 	for {
 		if len(in.rest) == 0 {
@@ -79,9 +176,16 @@ func (in *operatorInput) copyTo(w io.Writer, done <-chan struct{}) {
 				return
 			}
 		}
-		n, err := w.Write(in.rest)
+		n, err := w.Write(in.rest[:min(len(in.rest), maxUnconfirmedInput/2)])
+		if in.counted {
+			in.log = append(in.log, in.rest[:n]...)
+			in.sent += uint64(n) // #nosec G115 -- a write returns 0 or more
+		}
 		in.rest = in.rest[n:]
 		if err != nil {
+			return
+		}
+		if len(in.log) >= maxUnconfirmedInput && !in.confirm(ask, done) {
 			return
 		}
 	}

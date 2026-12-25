@@ -140,10 +140,14 @@ func shellResult(t *testing.T, result <-chan error) error {
 
 // flakyLink forwards connections to an agent and can break them.
 type flakyLink struct {
-	mu     sync.Mutex
-	refuse int // connections to accept and drop at once
-	seen   int
-	conns  []net.Conn
+	mu sync.Mutex
+	// While set, bytes in that direction vanish, as on a network that has
+	// gone without a word; vanished counts them.
+	loseInput, loseOutput bool
+	vanished              int
+	refuse                int // connections to accept and drop at once
+	seen                  int
+	conns                 []net.Conn
 }
 
 func newFlakyLink(t *testing.T, target string) (*flakyLink, net.Addr) {
@@ -171,19 +175,46 @@ func newFlakyLink(t *testing.T, target string) (*flakyLink, net.Addr) {
 			}
 			link.conns = append(link.conns, near, far)
 			link.mu.Unlock()
-			go func() { _, _ = io.Copy(near, far); _ = near.Close() }()
-			go func() { _, _ = io.Copy(far, near); _ = far.Close() }()
+			go func() { _, _ = io.Copy(link.lossy(near, &link.loseOutput), far); _ = near.Close() }()
+			go func() { _, _ = io.Copy(link.lossy(far, &link.loseInput), near); _ = far.Close() }()
 		}
 	}()
 	t.Cleanup(func() { link.cut(0) })
 	return link, ln.Addr()
 }
 
+func (l *flakyLink) lossy(w io.Writer, lose *bool) io.Writer {
+	return writerFunc(func(p []byte) (int, error) {
+		l.mu.Lock()
+		lost := *lose
+		if lost {
+			l.vanished += len(p)
+		}
+		l.mu.Unlock()
+		if lost {
+			return len(p), nil
+		}
+		return w.Write(p)
+	})
+}
+
+func (l *flakyLink) goSilent(input, output bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.loseInput, l.loseOutput, l.vanished = input, output, 0
+}
+
+func (l *flakyLink) lost() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.vanished
+}
+
 // cut breaks every connection and drops the next refuse ones at once.
 func (l *flakyLink) cut(refuse int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.refuse = refuse
+	l.refuse, l.loseInput, l.loseOutput = refuse, false, false
 	for _, c := range l.conns {
 		_ = c.Close()
 	}
@@ -222,6 +253,112 @@ func TestSSHReconnectKeepsTypedInput(t *testing.T) {
 	}
 	if n := strings.Count(out.String(), "Connection lost"); n != 2 {
 		t.Fatalf("lost the connection %d times, want 2 (the cut, and the dropped handshake after it):\n%s", n, out.String())
+	}
+}
+
+// A connection that dies without a word still takes what is typed until it is
+// found dead. That input reaches the shell after the reconnect, once: neither
+// lost, nor run a second time when only the answer had been lost.
+func TestSSHInputOnADeadConnectionRunsOnce(t *testing.T) {
+	old := sshReconnectDelay
+	sshReconnectDelay = 50 * time.Millisecond
+	t.Cleanup(func() { sshReconnectDelay = old })
+
+	app := sshTestApp(t)
+	agentLn := listenLocal(t, "127.0.0.1:0")
+	shellAgent(t, app, agentLn)
+	link, addr := newFlakyLink(t, agentLn.Addr().String())
+	addShellServer(t, app, addr)
+	if err := app.ReconnectServer("web", true); err != nil { // pin the host key
+		t.Fatal(err)
+	}
+	ran := filepath.Join(t.TempDir(), "ran")
+	runs := func() string {
+		data, _ := os.ReadFile(ran)
+		return strings.ReplaceAll(string(data), "\n", " ")
+	}
+
+	tty := newShellIO(t)
+	var out bytes.Buffer
+	result := make(chan error, 1)
+	go func() { result <- app.RunSSHSession("web", &out) }()
+	tty.typeLine(t, "echo first-$((40+2))")
+	tty.waitFor(t, "first-42")
+
+	// What is typed never arrives.
+	link.goSilent(true, false)
+	tty.typeLine(t, "echo one >> "+ran)
+	waitFor(t, "the input to vanish", func() bool { return link.lost() > 0 })
+	link.cut(0)
+	waitFor(t, "the lost command to run", func() bool { return runs() == "one " })
+
+	// It arrives and runs, but nothing comes back.
+	tty.typeLine(t, "echo ready-$((40+3))")
+	tty.waitFor(t, "ready-43")
+	link.goSilent(false, true)
+	tty.typeLine(t, "echo two >> "+ran)
+	waitFor(t, "the second command to run", func() bool { return runs() == "one two " })
+	link.cut(0)
+	tty.typeLine(t, "echo three >> "+ran)
+	waitFor(t, "the third command to run", func() bool { return strings.HasSuffix(runs(), "three ") })
+	if got := runs(); got != "one two three " {
+		t.Fatalf("commands that ran: %q, want each one once", got)
+	}
+	tty.typeLine(t, "exit 0")
+	if err := shellResult(t, result); err != nil {
+		t.Fatalf("RunSSHSession() error = %v\n%s", err, out.String())
+	}
+}
+
+// What is sent again after a reconnect, by what the agent says it has.
+func TestOperatorInputResume(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		pos  transport.ShellInputPosition
+		want string
+	}{
+		"nothing arrived":              {transport.ShellInputPosition{Received: 4, Resumed: true}, "efgh|new"},
+		"part of it arrived":           {transport.ShellInputPosition{Received: 6, Resumed: true}, "gh|new"},
+		"all of it arrived":            {transport.ShellInputPosition{Received: 8, Resumed: true}, "|new"},
+		"a new shell":                  {transport.ShellInputPosition{}, "|new"},
+		"older than what is kept":      {transport.ShellInputPosition{Received: 2, Resumed: true}, "|new"},
+		"a number that cannot be true": {transport.ShellInputPosition{Received: 99, Resumed: true}, "|new"},
+	} {
+		in := &operatorInput{counted: true, sent: 8, log: []byte("efgh"), rest: []byte("new")}
+		in.resumeFrom(tc.pos)
+		again, fresh, _ := strings.Cut(tc.want, "|")
+		if string(in.rest) != again+fresh || in.sent != tc.pos.Received || len(in.log) != 0 {
+			t.Errorf("%s: sends %q from %d with %q kept, want %q from %d", name, in.rest, in.sent, in.log, again+fresh, tc.pos.Received)
+		}
+	}
+
+	// An agent that does not count: nothing is kept that a connection took.
+	refuse := func() (transport.ShellInputPosition, bool, error) {
+		return transport.ShellInputPosition{}, false, nil
+	}
+	in := newOperatorInput()
+	in.rest = []byte("typed")
+	close(in.chunks)
+	in.start.Do(func() {})
+	var sent bytes.Buffer
+	in.copyTo(&sent, refuse, nil)
+	if sent.String() != "typed" || len(in.log) != 0 || len(in.rest) != 0 {
+		t.Errorf("without a count: sent %q, kept %q and %q", sent.String(), in.log, in.rest)
+	}
+
+	// Much input waits for the agent rather than being kept without bound.
+	in = newOperatorInput()
+	in.rest = bytes.Repeat([]byte("x"), 3*maxUnconfirmedInput)
+	close(in.chunks)
+	in.start.Do(func() {})
+	sent.Reset()
+	most := 0
+	in.copyTo(&sent, func() (transport.ShellInputPosition, bool, error) {
+		most = max(most, len(in.log))
+		return transport.ShellInputPosition{Received: uint64(sent.Len())}, true, nil
+	}, nil)
+	if sent.Len() != 3*maxUnconfirmedInput || most > 2*maxUnconfirmedInput {
+		t.Errorf("sent %d bytes and kept up to %d", sent.Len(), most)
 	}
 }
 
