@@ -12,12 +12,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -4328,6 +4330,7 @@ type execJSON struct {
 	Stdout     string `json:"stdout"`
 	Stderr     string `json:"stderr"`
 	ExitCode   int    `json:"exit_code"`
+	Signal     string `json:"signal,omitempty"` // the signal that killed the command, by name
 	DurationMs int64  `json:"duration_ms"`
 	TimedOut   bool   `json:"timed_out"`
 	AgentError string `json:"agent_error,omitempty"`
@@ -4480,6 +4483,7 @@ func newExecCommand(configDir *string) *cobra.Command {
 		idempotencyKey string
 		secretSpecs    []string
 		secretFiles    []string
+		remote         remoteInputFlags
 	)
 	cmd := &cobra.Command{
 		Use:               "exec <server> <command>",
@@ -4487,8 +4491,27 @@ func newExecCommand(configDir *string) *cobra.Command {
 		Short:             "Run a shell command on one server or all servers",
 		Long: `Run a shell command on a managed server via the fleet agent.
 
+The command runs as the agent's user (root, unless you installed it otherwise)
+as: /bin/sh -c '<command>'. On Debian and Ubuntu that is dash, not bash. It is
+no login shell: HOME, USER and SHELL are set, but no profile is read, so tools
+that a profile adds to PATH (nvm, pyenv) need --login. A pkill -f that matches
+its own command line kills that shell too. Windows servers use cmd.exe.
+
+How the command runs:
+  --shell bash      run it with this shell instead of /bin/sh
+  --login           run it in a login shell, so the user's profile is read
+  --script FILE     run this local script instead of a command ('-' = standard
+                    input). It is copied to a private file on the server, run by
+                    --shell, else the interpreter in its first line, else /bin/sh,
+                    and deleted. Its arguments follow the server
+  --stdin           send standard input to the command (up to 8 MiB). Without it
+                    the command reads nothing, and fleet warns when input is piped
+  --env NAME=VALUE  set an environment variable (for secrets use --secret)
+  These need an agent of this release or later, and stand before the command.
+
 Flags:
-  --json            structured output: {stdout, stderr, exit_code, duration_ms, timed_out, agent_error}
+  --json            structured output: {stdout, stderr, exit_code, duration_ms, timed_out, agent_error};
+                    a command killed by a signal has "signal": "SIGTERM" and exit code 128+N
   --timeout 30s     abort the command after a duration (reports timed_out)
   --retry N         retry ONLY transport failures (never re-runs a command that ran)
   --backoff 2s      delay between transport retries
@@ -4513,7 +4536,7 @@ Enforcement flags:
   --confirm             confirm a command that the cmd-policy marks confirm-required
   --require-approval    stage the command (with these options) for approval instead of
                         running it; 'fleet approve <id>' then runs it (secrets must be
-                        VAR=@name references)
+                        VAR=@name references, and --stdin can't be staged)
   --idempotency-key KEY return the cached result for KEY (for an hour) instead of
                         re-running; the cached exit code is replayed too. A run
                         that never reached the server is not cached
@@ -4533,15 +4556,25 @@ Options of the remote command:
   'fleet exec web-01 docker ps --all' runs 'docker ps' on EVERY server.
   Quote the remote command as one argument, or put '--' before it, so that
   its options reach it: fleet exec web-01 -- docker ps --all
-  Standard input is not forwarded: the remote command reads nothing.
+
+The command policy (fleet cmd-policy) and --guard also look at the text of a
+script and of the input sent with --stdin.
 
 Examples:
   fleet exec web-01 uptime
   fleet exec web-01 --json --timeout 10s "df -h /"
   fleet exec web-01 -- docker ps --all
+  fleet exec web-01 --shell bash --login 'pm2 list'
+  fleet exec web-01 --script ./deploy.sh -- v2.1 --force
+  fleet exec web-01 --stdin 'tar -xz -C /srv/app' < app.tar.gz
   fleet exec --all --json uptime
   fleet exec --group role=web uptime`,
-		Args:         cobra.MinimumNArgs(1),
+		Args: func(cmd *cobra.Command, args []string) error {
+			if remote.script != "" && (all || group != "") {
+				return nil // every argument is the script's
+			}
+			return cobra.MinimumNArgs(1)(cmd, args)
+		},
 		SilenceUsage: true, // a remote non-zero exit / transport error must not dump usage text
 		RunE: func(cmd *cobra.Command, args []string) error {
 			commandCtx, stopCommand := signal.NotifyContext(cmd.Context(), os.Interrupt)
@@ -4626,12 +4659,31 @@ Examples:
 				secrets = append(secrets, fileSecrets...)
 			}
 
-			// The remote command's stdin is the null device: piped input
-			// would be dropped without a word (`... | fleet exec web-01 'cat >
-			// f'` empties f), so say so, unless --secret-file VAR=- read it
-			// (FND-0540).
-			if !secretFileReadsStdin(secretFiles) && execStdinHasInput(cmd.InOrStdin()) {
-				fmt.Fprintln(cmd.ErrOrStderr(), "warning: fleet exec does not forward standard input: the remote command reads nothing (its stdin is /dev/null); copy data with `fleet file upload` or `fleet cp` instead")
+			// Which words are the command depends on the targets: with --all or
+			// --group there is no server among them.
+			words := args
+			if !all && group == "" {
+				if len(args) < 2 && remote.script == "" {
+					return fmt.Errorf("usage: fleet exec <server> <command>")
+				}
+				words = args[1:]
+			}
+			main, err := remote.resolve(cmd, *configDir, app, words, secretFileReadsStdin(secretFiles))
+			if err != nil {
+				return err
+			}
+			for _, sec := range secrets {
+				if _, twice := main.input.Env[sec.name]; twice {
+					return fmt.Errorf("%s is set by both --env and a secret", sec.name)
+				}
+			}
+			// Without --stdin the remote command's stdin is the null device:
+			// piped input would be dropped without a word (`... | fleet exec
+			// web-01 'cat > f'` empties f), so say so, unless another option
+			// read it (FND-0540). It is not sent unasked: inside a `while read`
+			// loop fleet would eat the rest of the loop's input.
+			if !remote.stdin && remote.script != "-" && !secretFileReadsStdin(secretFiles) && execStdinHasInput(cmd.InOrStdin()) {
+				fmt.Fprintln(cmd.ErrOrStderr(), "warning: standard input is not sent to the remote command, which reads nothing; add --stdin to send it")
 			}
 
 			// --require-approval persists the request so `fleet approve` can run it
@@ -4647,7 +4699,10 @@ Examples:
 						return fmt.Errorf("--require-approval only supports stored secrets (--secret VAR=@name): a literal value would be persisted in the approval queue")
 					}
 				}
-				stagedExec = stagedApprovalExec(cmd, timeout, retries, backoff, guard, guardWarn, confirm, onFail, idempotencyKey, secretSpecs)
+				stagedExec, err = stagedApprovalExec(cmd, timeout, retries, backoff, guard, guardWarn, confirm, onFail, idempotencyKey, secretSpecs, main.input)
+				if err != nil {
+					return err
+				}
 			}
 
 			// redact scrubs every resolved secret value (longest first) and then
@@ -4682,20 +4737,23 @@ Examples:
 				return s
 			}
 
-			// secretEnv maps each --secret VAR to its resolved value for actual
-			// execution. It contains secret VALUES and must NEVER be printed,
-			// echoed, or logged — only handed to app.ExecCommandEnvDeliveryContext, which
-			// makes the variables visible to the WHOLE remote command (a
-			// `VAR='v' cmd` prefix only reached the first simple command).
-			secretEnv := func() map[string]string {
+			// withSecrets adds each --secret VAR's resolved value to the
+			// variables of input for actual execution. The result contains
+			// secret VALUES and must NEVER be printed, echoed, or logged — only
+			// handed to app.ExecCommandInputContext, which makes the variables
+			// visible to the WHOLE remote command (a `VAR='v' cmd` prefix only
+			// reached the first simple command).
+			withSecrets := func(input core.ExecInput) core.ExecInput {
 				if len(secrets) == 0 {
-					return nil
+					return input
 				}
-				env := make(map[string]string, len(secrets))
+				env := make(map[string]string, len(secrets)+len(input.Env))
+				maps.Copy(env, input.Env)
 				for _, sec := range secrets {
 					env[sec.name] = sec.value
 				}
-				return env
+				input.Env = env
+				return input
 			}
 			// exportedSecrets holds the servers whose agent got the secrets on the
 			// command line, until warnExportedSecrets has said so.
@@ -4705,12 +4763,9 @@ Examples:
 					fmt.Fprintf(w.err, "warning: the agent on %s is too old to take secrets separately, so their values were part of the command line there, where other local users could see them; update it with `fleet update apply --server %s`\n", server, server)
 				}
 			}
-			execRemote := func(ctx context.Context, server, command string) (proto.ExecResult, error) {
-				if len(secrets) == 0 {
-					return app.ExecCommandContext(ctx, server, command)
-				}
-				r, delivery, err := app.ExecCommandEnvDeliveryContext(ctx, server, command, secretEnv())
-				if delivery == core.ExecEnvShellExport {
+			execRemote := func(ctx context.Context, server string, command remoteCommand) (proto.ExecResult, error) {
+				r, delivery, err := app.ExecCommandInputContext(ctx, server, command.command, withSecrets(command.input))
+				if len(secrets) > 0 && delivery == core.ExecEnvShellExport {
 					exportedSecrets.Store(server, true)
 				}
 				if err != nil {
@@ -4722,18 +4777,9 @@ Examples:
 				return r, err
 			}
 
-			// secretDisplayPrefix builds the SAFE assignment prefix for echo/dry-run:
-			// `VAR1=@name1 ... `. It never contains a secret value.
-			secretDisplayPrefix := func() string {
-				if len(secrets) == 0 {
-					return ""
-				}
-				parts := make([]string, len(secrets))
-				for i, sec := range secrets {
-					parts[i] = sec.display
-				}
-				return strings.Join(parts, " ") + " "
-			}
+			// displayPrefix builds the SAFE assignment prefix for echo/dry-run:
+			// `NAME=value VAR1=@name1 ... `. It never contains a secret value.
+			displayPrefix := envDisplayPrefix(main.input.Env, secrets)
 
 			// agentPortFor resolves a server's agent SSH port for the safety guard,
 			// matching firewallsafe.go: ServerRecord.Port, then the controller
@@ -4759,7 +4805,7 @@ Examples:
 			// side notices first, the result is reported as a timeout (see
 			// execTimedOut): the agent's own kill used to race the controller's
 			// deadline and surface as a bare exit -1 or a transport error.
-			runOnce := func(server, command string) (proto.ExecResult, bool, error) {
+			runOnce := func(server string, command remoteCommand) (proto.ExecResult, bool, error) {
 				if timeout <= 0 {
 					start := time.Now()
 					r, e := execRemote(commandCtx, server, command)
@@ -4783,12 +4829,13 @@ Examples:
 			// reverse agent was not connected, the request was never written),
 			// never a command that ran or might have: a connection that dropped
 			// while waiting for the reply may mean it ran.
-			run := func(server, command string) (res proto.ExecResult, timedOut bool, dur time.Duration, agentErr error) {
+			run := func(server string, command remoteCommand) (res proto.ExecResult, timedOut bool, dur time.Duration, agentErr error) {
 				for attempt := 0; ; attempt++ {
 					start := time.Now()
 					res, timedOut, agentErr = runOnce(server, command)
 					dur = time.Since(start)
-					if agentErr == nil || timedOut || attempt >= retries || !transport.RequestNotSent(agentErr) {
+					var tooOld *core.AgentTooOldError
+					if agentErr == nil || timedOut || attempt >= retries || !transport.RequestNotSent(agentErr) || errors.As(agentErr, &tooOld) {
 						return
 					}
 					select {
@@ -4799,7 +4846,7 @@ Examples:
 				}
 			}
 			toJSON := func(server string, r proto.ExecResult, timedOut bool, agentErr error, dur time.Duration) execJSON {
-				j := execJSON{Server: server, Stdout: redact(r.Stdout), Stderr: redact(r.Stderr), ExitCode: r.ExitCode, DurationMs: dur.Milliseconds(), TimedOut: timedOut}
+				j := execJSON{Server: server, Stdout: redact(r.Stdout), Stderr: redact(r.Stderr), ExitCode: r.ExitCode, Signal: r.Signal, DurationMs: dur.Milliseconds(), TimedOut: timedOut}
 				if agentErr != nil {
 					// Scrub secret/redacted content from the transport/agent error too:
 					// an agent error string can echo back a value that we redact from
@@ -4818,16 +4865,26 @@ Examples:
 			// (true, approvalID, nil) when the command was staged for approval, or
 			// (false, "", nil) to proceed. A non-nil err on block carries the reason.
 			// Human notes go to w (per server, so concurrent targets never interleave).
-			preflight := func(w execWriters, server, command string) (bool, string, error) {
+			preflight := func(w execWriters, server string, command remoteCommand) (bool, string, error) {
 				// 1. deny-list (always on).
 				if cmdPolicy != nil {
-					if denied, pat := cmdPolicy.MatchDeny(command); denied {
-						return true, "", fmt.Errorf("command blocked by cmd-policy deny pattern %q", pat)
+					for _, text := range command.checked {
+						if denied, pat := cmdPolicy.MatchDeny(text); denied {
+							return true, "", fmt.Errorf("command blocked by cmd-policy deny pattern %q", pat)
+						}
 					}
 				}
 				// 2. guard — detect self-lockout risk.
 				if guard || guardWarn {
-					if warnings := core.AnalyzeCommandSafety(command, agentPortFor(server)); len(warnings) > 0 {
+					var warnings []string
+					for _, text := range command.checked {
+						for _, warning := range core.AnalyzeCommandSafety(text, agentPortFor(server)) {
+							if !slices.Contains(warnings, warning) {
+								warnings = append(warnings, warning)
+							}
+						}
+					}
+					if len(warnings) > 0 {
 						for _, warning := range warnings {
 							fmt.Fprintf(w.err, "guard [%s]: %s\n", server, warning)
 						}
@@ -4838,8 +4895,10 @@ Examples:
 				}
 				// 3. confirm-required.
 				if cmdPolicy != nil {
-					if needs, pat := cmdPolicy.MatchConfirm(command); needs && !confirm {
-						return true, "", fmt.Errorf("command matches cmd-policy confirm pattern %q — pass --confirm to run it", pat)
+					for _, text := range command.checked {
+						if needs, pat := cmdPolicy.MatchConfirm(text); needs && !confirm {
+							return true, "", fmt.Errorf("command matches cmd-policy confirm pattern %q — pass --confirm to run it", pat)
+						}
 					}
 				}
 				// 4. require-approval — stage (with the exec options `fleet approve`
@@ -4858,11 +4917,11 @@ Examples:
 					} else if tok != nil {
 						origin.TokenHash = tok.Hash
 					}
-					id, serr := approvals.StageRequest(server, command, core.DefaultApprovalTTL, stagedExec, origin)
+					id, serr := approvals.StageRequest(server, command.stagedText(), core.DefaultApprovalTTL, stagedExec, origin)
 					if serr != nil {
 						return true, "", fmt.Errorf("stage approval: %w", serr)
 					}
-					_ = app.Audit("approval.stage", server, fmt.Sprintf("id=%s command=%q", id, auditText(secretDisplayPrefix()+command)))
+					_ = app.Audit("approval.stage", server, fmt.Sprintf("id=%s command=%q", id, auditText(displayPrefix+command.display)))
 					fmt.Fprintf(w.note, "staged approval %s for %s — run: fleet approve %s\n", id, server, id)
 					return true, id, nil
 				}
@@ -4882,12 +4941,12 @@ Examples:
 			// key. Composite-keying with the server and command isolates each entry.
 			// The "\x00" separators are bytes that cannot appear in a server name or
 			// the user key, so concatenation is unambiguous.
-			idemKey := func(server, command string) string {
-				sum := sha256.Sum256([]byte(idempotencyKey + "\x00" + server + "\x00" + command))
+			idemKey := func(server string, command remoteCommand) string {
+				sum := sha256.Sum256([]byte(idempotencyKey + "\x00" + server + "\x00" + command.identity()))
 				return hex.EncodeToString(sum[:])
 			}
 
-			execOne := func(w execWriters, server, command string, printHeader, human bool) (execJSON, bool, error) {
+			execOne := func(w execWriters, server string, command remoteCommand, printHeader, human bool) (execJSON, bool, error) {
 				if blocked, approvalID, berr := preflight(w, server, command); blocked {
 					if berr != nil {
 						return execJSON{Server: server, Status: execStatusBlocked, Error: redact(berr.Error())}, true, berr
@@ -4898,7 +4957,7 @@ Examples:
 				// DISPLAY prefix (VAR=@name) is shown, NEVER the resolved value. It
 				// comes before the idempotency lookup, which would claim the key.
 				if dryRun {
-					shown := redact(secretDisplayPrefix() + command)
+					shown := redact(displayPrefix + command.display)
 					fmt.Fprintf(w.note, "would run: %s [%s]\n", shown, server)
 					return execJSON{Server: server, Status: execStatusDryRun, Command: shown}, true, nil
 				}
@@ -4929,14 +4988,14 @@ Examples:
 				}
 				// Record what is about to run before it is sent, so a controller
 				// killed while the command runs still leaves an entry.
-				_ = app.Audit("exec.run.start", server, fmt.Sprintf("command=%q", auditText(secretDisplayPrefix()+command)))
+				_ = app.Audit("exec.run.start", server, fmt.Sprintf("command=%q", auditText(displayPrefix+command.display)))
 				// run, then redact, then handle on-fail.
 				r, timedOut, dur, agentErr := run(server, command)
 				warnExportedSecrets(w, server)
 				j := toJSON(server, r, timedOut, agentErr, dur)
 				// Audit what ran: the displayed command (secret references, never
 				// values), redacted, with its exit code / timeout / error.
-				_ = app.Audit("exec.run", server, execAuditDetails(auditText(secretDisplayPrefix()+command), j))
+				_ = app.Audit("exec.run", server, execAuditDetails(auditText(displayPrefix+command.display), j))
 				// Cache the outcome, unless the command never reached the server
 				// (nothing was sent, or this run was interrupted before or while
 				// sending): replaying that failure would keep a retry from ever
@@ -4952,7 +5011,8 @@ Examples:
 					// The on-fail command is a full remote command and MUST pass the
 					// same preflight gate as the main one (deny-list, guard, confirm,
 					// require-approval). Without this it was a complete gate bypass.
-					if blocked, _, berr := preflight(w, server, onFail); blocked {
+					undo := command.alongside(onFail)
+					if blocked, _, berr := preflight(w, server, undo); blocked {
 						if human {
 							printExecResult(w, j, printHeader)
 							if berr != nil {
@@ -4964,10 +5024,10 @@ Examples:
 						}
 						return j, false, berr
 					}
-					_ = app.Audit("exec.run.start", server, fmt.Sprintf("command=%q on_fail=true", auditText(secretDisplayPrefix()+onFail)))
-					or, oTimedOut, oDur, oAgentErr := run(server, onFail)
+					_ = app.Audit("exec.run.start", server, fmt.Sprintf("command=%q on_fail=true", auditText(displayPrefix+undo.display)))
+					or, oTimedOut, oDur, oAgentErr := run(server, undo)
 					oj := toJSON(server, or, oTimedOut, oAgentErr, oDur)
-					_ = app.Audit("exec.run", server, execAuditDetails(auditText(secretDisplayPrefix()+onFail), oj)+" on_fail=true")
+					_ = app.Audit("exec.run", server, execAuditDetails(auditText(displayPrefix+undo.display), oj)+" on_fail=true")
 					if human {
 						printExecResult(w, j, printHeader)
 						fmt.Fprintf(w.out, "--- on-fail: %s ---\n", redact(onFail))
@@ -5025,7 +5085,6 @@ Examples:
 				if len(targets) == 0 && group != "" {
 					return fmt.Errorf("no servers match --group %q", group)
 				}
-				command := strings.Join(args, " ")
 				n := len(targets)
 				out := make([]execJSON, n)
 				skipped := make([]bool, n)
@@ -5041,7 +5100,7 @@ Examples:
 				})
 				core.ForEachLimit(n, parallel, func(i int) {
 					w := captures[i].writers(asJSON)
-					out[i], skipped[i], errs[i] = execOne(w, targets[i], command, true, !asJSON)
+					out[i], skipped[i], errs[i] = execOne(w, targets[i], main, true, !asJSON)
 					if !asJSON {
 						// Human mode has printed (captured) this target's output;
 						// only its status decides the exit code, so the output
@@ -5074,14 +5133,9 @@ Examples:
 				return failure
 			}
 
-			if len(args) < 2 {
-				return fmt.Errorf("usage: fleet exec <server> <command>")
-			}
 			serverName := args[0]
-			command := strings.Join(args[1:], " ")
-
 			direct := execWriters{out: cmd.OutOrStdout(), err: cmd.ErrOrStderr(), note: noteStream}
-			j, skip, eerr := execOne(direct, serverName, command, false, !asJSON)
+			j, skip, eerr := execOne(direct, serverName, main, false, !asJSON)
 			if eerr != nil {
 				// --json always prints the object, refusals included: a blocked
 				// --on-fail still carries the main command's result.
@@ -5125,7 +5179,7 @@ Examples:
 					_ = app.Close()
 					exitProcess(propagatedExitCode(j.ExitCode))
 				}
-				return fmt.Errorf("exit status %d", j.ExitCode)
+				return remoteExitError(j)
 			}
 			return nil
 		},
@@ -5147,6 +5201,7 @@ Examples:
 	cmd.Flags().StringVar(&idempotencyKey, "idempotency-key", "", "return the cached result for KEY instead of re-running")
 	cmd.Flags().StringArrayVar(&secretSpecs, "secret", nil, "inject a secret as an env var: VAR=@name (resolve a stored secret) or VAR=literal (visible to other local users; prefer @name or --secret-file); exact copies of the values are scrubbed from the output (best effort)")
 	cmd.Flags().StringArrayVar(&secretFiles, "secret-file", nil, "inject a secret read from a file as an env var: VAR=PATH ('-' reads standard input); scrubbed from the output like --secret")
+	remote.register(cmd, true)
 	return cmd
 }
 

@@ -173,6 +173,8 @@ func printExecHuman(out, errw io.Writer, j execJSON, printHeader bool) {
 			return
 		case j.TimedOut:
 			fmt.Fprintf(out, "=== %s [timed out] ===\n", j.Server)
+		case j.Signal != "":
+			fmt.Fprintf(out, "=== %s [killed by %s] ===\n", j.Server, j.Signal)
 		default:
 			fmt.Fprintf(out, "=== %s [exit %d] ===\n", j.Server, j.ExitCode)
 		}

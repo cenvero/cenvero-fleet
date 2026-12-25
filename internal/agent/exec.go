@@ -6,6 +6,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -90,19 +91,23 @@ func runShellExec(ctx context.Context, payload proto.ExecPayload) (proto.ExecRes
 	runCtx, cancel := context.WithTimeout(ctx, defaultExecTimeout)
 	defer cancel()
 
-	cmd := exec.Command("/bin/sh", "-c", payload.Command) // #nosec G204 -- authenticated shell.exec RPC intentionally executes the operator command
+	env, err := execEnvironment(payload.Env)
+	if err != nil {
+		return proto.ExecResult{}, err
+	}
+	cmd, removeScript, err := prepareExec(payload)
+	if err != nil {
+		return proto.ExecResult{}, err
+	}
+	defer removeScript()
+	cmd.Env = env
+	if len(payload.Stdin) > 0 {
+		cmd.Stdin = bytes.NewReader(payload.Stdin)
+	}
 	// Setpgid puts the shell and everything it spawns in a new process group so we
 	// can signal the whole tree at once on timeout.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = execWaitDelay
-
-	if len(payload.Env) > 0 {
-		env, err := execEnvironment(payload.Env)
-		if err != nil {
-			return proto.ExecResult{}, err
-		}
-		cmd.Env = env
-	}
 
 	stdout := &cappedBuffer{max: maxExecOutputBytes}
 	stderr := &cappedBuffer{max: maxExecOutputBytes}
@@ -143,7 +148,7 @@ func runShellExec(ctx context.Context, payload proto.ExecPayload) (proto.ExecRes
 		}
 	}()
 
-	err := cmd.Wait()
+	err = cmd.Wait()
 	mu.Lock()
 	finished = true
 	wasKilled, shellHadExited := killed, shellExited
@@ -164,12 +169,20 @@ func runShellExec(ctx context.Context, payload proto.ExecPayload) (proto.ExecRes
 			return proto.ExecResult{}, err
 		}
 	}
-	return proto.ExecResult{
+	result := proto.ExecResult{
 		Stdout:   stdout.String(),
 		Stderr:   stderr.String(),
 		ExitCode: exitCode,
 		TimedOut: execKilledByDeadline(runCtx, wasKilled, shellHadExited, exitCode),
-	}, nil
+	}
+	// Killed by something other than this function: the kernel for lack of
+	// memory, an administrator, a pkill that matched its own shell.
+	if exitCode == -1 && !wasKilled {
+		if code, name, ok := signalExit(cmd.ProcessState); ok {
+			result.ExitCode, result.Signal = code, name
+		}
+	}
+	return result, nil
 }
 
 // signalExecGroup signals the process group of a command whose shell had the

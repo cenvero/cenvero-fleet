@@ -47,6 +47,8 @@ func execAuditDetails(displayCommand string, j execJSON) string {
 		return fmt.Sprintf("command=%q timed_out=true", displayCommand)
 	case j.AgentError != "":
 		return fmt.Sprintf("command=%q error=%q", displayCommand, j.AgentError)
+	case j.Signal != "":
+		return fmt.Sprintf("command=%q exit_code=%d signal=%s", displayCommand, j.ExitCode, j.Signal)
 	default:
 		return fmt.Sprintf("command=%q exit_code=%d", displayCommand, j.ExitCode)
 	}

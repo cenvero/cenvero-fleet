@@ -1937,20 +1937,7 @@ func (a *App) ExecCommandContext(ctx context.Context, serverName, command string
 	return a.execPayloadContext(ctx, server, proto.ExecPayload{Command: command})
 }
 
-// ExecCommandEnvContext runs command with extra environment variables (e.g.
-// resolved --secret values) visible to the WHOLE command, not just its first
-// simple command. Agents advertising proto.CapabilityExecEnv get them in the
-// payload and set them on the process, so the values never appear on a command
-// line. Older POSIX agents get an `export VAR='value'; ` prefix instead. Older
-// Windows agents run commands through cmd.exe, where no quoting carries
-// arbitrary values safely, so the call is refused. Errors name variables only,
-// never values.
-func (a *App) ExecCommandEnvContext(ctx context.Context, serverName, command string, env map[string]string) (proto.ExecResult, error) {
-	result, _, err := a.ExecCommandEnvDeliveryContext(ctx, serverName, command, env)
-	return result, err
-}
-
-// ExecEnvDelivery says how ExecCommandEnvDeliveryContext passed the
+// ExecEnvDelivery says how ExecCommandInputContext passed the
 // environment variables.
 type ExecEnvDelivery string
 
@@ -1966,36 +1953,6 @@ const (
 	// of the server in its process list while the command runs).
 	ExecEnvShellExport ExecEnvDelivery = "shell-export-prefix"
 )
-
-// ExecCommandEnvDeliveryContext is ExecCommandEnvContext and also reports how
-// the variables were delivered, so the caller can tell the operator when they
-// went on a command line. The choice follows what the agent running now
-// says it supports: when the server's record does not list exec.env (no
-// hello recorded yet, or recorded before an agent update), the agent is
-// asked first.
-func (a *App) ExecCommandEnvDeliveryContext(ctx context.Context, serverName, command string, env map[string]string) (proto.ExecResult, ExecEnvDelivery, error) {
-	server, err := a.GetServer(serverName)
-	if err != nil {
-		return proto.ExecResult{}, ExecEnvNone, err
-	}
-	if len(env) > 0 && !slices.Contains(server.Capabilities, proto.CapabilityExecEnv) {
-		a.refreshAgentCapabilities(ctx, &server)
-	}
-	payload, err := execPayloadWithEnv(server, command, env)
-	if err != nil {
-		return proto.ExecResult{}, ExecEnvNone, err
-	}
-	delivery := ExecEnvNone
-	switch {
-	case len(env) == 0:
-	case payload.Env != nil:
-		delivery = ExecEnvProcess
-	default:
-		delivery = ExecEnvShellExport
-	}
-	result, err := a.execPayloadContext(ctx, server, payload)
-	return result, delivery, err
-}
 
 // refreshAgentCapabilities replaces the capabilities and OS on server (a
 // copy) with what the agent's hello says now. On any failure the copy keeps
@@ -2020,7 +1977,7 @@ func (a *App) refreshAgentCapabilities(ctx context.Context, server *ServerRecord
 
 // execPayloadWithEnv builds the shell.exec payload for command + env, choosing
 // the process-environment field or the POSIX export prefix (see
-// ExecCommandEnvContext).
+// ExecCommandInputContext).
 func execPayloadWithEnv(server ServerRecord, command string, env map[string]string) (proto.ExecPayload, error) {
 	if len(env) == 0 {
 		return proto.ExecPayload{Command: command}, nil

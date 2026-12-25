@@ -21,12 +21,24 @@ const closedStdoutExitCode = 141
 // Execute runs the fleet command line and returns the exit status.
 func Execute() int { return exitStatus(NewRootCommand().Execute()) }
 
+// exitCodeError is an error that ends fleet with a status of its own.
+type exitCodeError struct {
+	code int
+	err  error
+}
+
+func (e exitCodeError) Error() string { return e.err.Error() }
+func (e exitCodeError) Unwrap() error { return e.err }
+
 func exitStatus(err error) int {
+	var coded exitCodeError
 	switch {
 	case err == nil:
 		return 0
 	case stdoutClosed(err):
 		return closedStdoutExitCode
+	case errors.As(err, &coded):
+		return coded.code
 	default:
 		return 1
 	}

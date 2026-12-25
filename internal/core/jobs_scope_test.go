@@ -50,7 +50,7 @@ func runLauncher(t *testing.T, command string) (logfile, out string, code int) {
 	t.Helper()
 	const nonce = "0123456789abcdef0123456789abcdef"
 	logfile = filepath.Join(t.TempDir(), "job.log")
-	raw, err := exec.Command("/bin/sh", "-c", buildJobLaunch(command, logfile, nonce)).CombinedOutput() // #nosec G204 -- test runs the launcher it builds
+	raw, err := exec.Command("/bin/sh", "-c", buildJobLaunch(command, ExecInput{}, logfile, nonce)).CombinedOutput() // #nosec G204 -- test runs the launcher it builds
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		code = exitErr.ExitCode()

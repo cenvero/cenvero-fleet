@@ -307,6 +307,43 @@ fleet exec --group role=web "uname -r"
 
 Results are shown per-server with the exit code. Non-zero exits are reported as errors.
 
+### Shell, scripts and input
+
+A command runs as the agent's user (root, unless you installed the agent otherwise) as
+`/bin/sh -c '<command>'`. On Debian and Ubuntu that is `dash`, so bash syntax such as `<( )` or `[[ ]]`
+fails. `HOME`, `USER`, `LOGNAME` and `SHELL` are set as for `ssh host cmd`. It is not a login shell, so
+tools that a profile adds to `PATH` (nvm with pm2, pyenv) are not found. Choose what you need:
+
+```bash
+fleet exec web-01 --shell bash 'diff <(ls /a) <(ls /b)'
+fleet exec web-01 --login 'pm2 list'                     # the user's own login shell, with its profile
+fleet exec web-01 --script ./deploy.sh -- v2.1 --force   # run a local script, with arguments
+fleet exec web-01 --stdin 'tar -xz -C /srv/app' < app.tar.gz
+fleet exec web-01 --env MODE=fast './build.sh'
+```
+
+- `--script FILE` (`-` for standard input, at most 1 MiB) copies the script to a private file on the
+  server and deletes it afterwards, also when the command is stopped. `--shell` runs it, else the
+  interpreter its first line names, else `/bin/sh`. With `--all` or `--group`, all words are its
+  arguments.
+- `--stdin` reads standard input to its end, at most 8 MiB, and gives it to the command. Without it the
+  command reads nothing, and `exec` warns when something is piped in. It is not sent unasked, because
+  fleet would eat the input of a `while read` loop around it.
+- Some profiles stop early in a shell that is not interactive (Ubuntu's `~/.bashrc`). What they set
+  after that point is missing with `--login` too.
+- `--login` runs the profile of the agent's user. On a server where others can change that file, don't
+  use it.
+- These options stand before the server or after a quoted command. Inside an unquoted one, as in
+  `fleet exec web-01 docker run --env A=1 app`, they are refused, because they may be meant for `docker`:
+  quote the command or put `--` before it.
+- They need an agent of this release or later. An older one is not sent the command. `--env` works with
+  older Linux and macOS agents too. Windows servers run commands through `cmd.exe` and take only
+  `--stdin` and `--env`.
+
+A command killed by a signal is reported as such: `killed by signal 15 (SIGTERM)`, with exit code 128
+plus the number and `"signal": "SIGTERM"` in the JSON. SIGKILL is often the kernel, out of memory.
+`pkill -f name` also matches the shell of its own command line, and kills it; write `pkill -f '[n]ame'`.
+
 ### Structured execution
 
 For anything a script or agent will parse or gate on, use the structured flags:
@@ -319,8 +356,8 @@ fleet exec web-01 "./deploy.sh" --propagate-exit         # exit with the remote 
 fleet exec web-01 "./deploy.sh" --idempotency-key v3-2026-06-11   # cached result on retry
 ```
 
-`--json` emits a structured result: `stdout`, `stderr`, `exit_code`, `duration_ms`, `timed_out` and
-`agent_error`, plus `on_fail` with the outcome of an `--on-fail` command that ran. `--timeout`
+`--json` emits a structured result: `stdout`, `stderr`, `exit_code`, `duration_ms`, `timed_out`,
+`signal` (when one killed the command) and `agent_error`, plus `on_fail` with the outcome of an `--on-fail` command that ran. `--timeout`
 aborts a hung command (reported as `timed_out`, whichever side notices the deadline first) and
 keeps the output it had printed; `--retry`/`--backoff` retry failures that
 certainly never reached the server (it could not be reached, the SSH handshake failed, a
@@ -332,7 +369,6 @@ re-running. A result is kept for an hour, a retry waits for a run of the same ke
 going, and a run that never reached the server is not cached.
 
 Fleet reads its own flags anywhere on the line, so quote the remote command or put `--` before it.
-Standard input is not passed to the remote command; `exec` warns when something is piped into it.
 A command that starts something in the background (`./server &`) returns about 2 seconds
 after its shell exits; the background process keeps running, but output it writes after
 that is not collected, so redirect it (`nohup ./server >/var/log/server.log 2>&1 &`) or use
@@ -909,7 +945,8 @@ fleet approve <id>                             # review, confirm and run it; or:
 
 A pattern matches anywhere in the command, whatever its spacing and quoting. The policy covers `exec`,
 `job run`, `cron add`, `guard` (with its `--revert-cmd`), playbook steps and `chmod` from the file
-managers, and while one is set `fleet ssh` is refused.
+managers, and while one is set `fleet ssh` is refused. For `--script` and `--stdin` it also looks at the
+text of the script and of the input, as `--guard` does.
 
 **It is a guard rail against mistakes, not a security boundary.** The controller checks it before it
 sends a command; the agent enforces nothing, and a command written to avoid the patterns gets past them.
@@ -919,7 +956,9 @@ Use a separate account or a [scoped token](#scoped-rbac-tokens) to limit what so
 `--require-approval` stages the command together with its exec options (`--timeout`, `--retry`,
 `--backoff`, `--guard`, `--confirm`, `--on-fail`, `--idempotency-key`, and secrets as
 `VAR=@name` references — a literal `--secret` value is refused, so no secret value is written to
-`approvals.json`), and records who staged it; only a registered server can be staged.
+`approvals.json`), and records who staged it. A `--script` (up to 256 KiB) is staged with its text, which
+`fleet approve` shows in full and then runs, whatever has become of the local file. `--stdin` can't be
+staged; only a registered server can be staged.
 `fleet approvals list` shows every staged option. `fleet approve <id>` first prints the full
 request — server, command, every option, who staged it and when — and asks for confirmation.
 Anything in the staged text that would not display as itself (control characters, carriage
@@ -975,13 +1014,24 @@ fleet job run web-01 "./long-import.sh" --name nightly-import   # optional --nam
 fleet jobs                                     # list tracked jobs (ID, NAME, server, status…)
 fleet job status <id>                          # detects completion + exit code
 fleet job logs   <id> --follow                 # stream captured output
-fleet job wait   <id> --timeout 30m            # block until it finishes; exits 1 if the job failed
+fleet job wait   <id> --timeout 30m            # block until it finishes (see the exit status below)
+fleet job run web-01 --script ./migrate.sh -- --from v1
+fleet job run web-01 --secret PGPASSWORD=@db 'pg_dump -h db app > /backup/app.sql'
 ```
 
 The optional `--name` label is shown in the `NAME` column of `fleet jobs` so a long-running
 job is easy to recognize. Captured output goes to a `0600`, per-job unpredictably-named
 logfile on the server (not world-readable).
 
+- `--shell`, `--login`, `--script` and `--env` work as for [`exec`](#shell-scripts-and-input). The copy of a
+  script stays on the server until the job ends.
+- `--secret VAR=@name` gives the job a stored secret as an environment variable, under the same token rules
+  as `exec`. `fleet job logs` hides exact copies of its value, as the secret is now: after a change, an
+  old log can show the former value. The log file on the server is not changed; only the agent's user
+  can read it.
+- `fleet job wait` exits 0 when the job succeeded, 1 when it failed, 2 when it was lost, 3 when it could not
+  be waited for (no such job, or the server can't be reached) and 124 when `--timeout` passed while the
+  job still runs. `--json` then has `"wait_timed_out": true`.
 - When the server can't start the job (it has no `setsid`, or it is a Windows server), `job run` fails
   with "nothing was started" and records no job.
 - On systemd servers a job runs in its own unit, so it goes on when the agent restarts or is updated.
@@ -1004,7 +1054,7 @@ job that can never report back is marked **`lost`**, with the reason in `fleet j
   `/proc`, others through `ps`; a server that can't tell is never held against the job.
 
 A job is not given up on within a minute of starting, and an unreachable server is retried, never
-counted against its jobs. `fleet job wait` ends on a lost job with exit status 1, `fleet job logs
+counted against its jobs. `fleet job wait` ends on a lost job with exit status 2, `fleet job logs
 --follow` stops, a lost job fires `job-failed`, and lost jobs are pruned like finished ones.
 
 **Job-log retention.** Detached-job logs are auto-deleted once they pass the configured

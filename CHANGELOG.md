@@ -96,6 +96,21 @@ Omit sections that have no entries for that release.
 - **`fleet errors`** also lists a daemon or console that still runs an older release, and a
   remote database whose connection does not require TLS.
 
+- **Run scripts and choose the shell.** `fleet exec` and `fleet job run` take `--script FILE` with
+  arguments, `--shell bash`, `--login` and `--env NAME=VALUE`; `exec` also takes `--stdin`. The command
+  policy and `--guard` check the text of scripts and input too (#99).
+- **Secrets for jobs.** `fleet job run --secret VAR=@name` gives a job a stored secret, and
+  `fleet job logs` hides its value (#99).
+- **Hashes for scripts.** `fleet file stat --sha256` adds the file's sha256 to the metadata, and
+  `fleet file view --sha-only` prints only the hash. Both work with agents already installed (#99).
+- **Shorter agent context.** `fleet context --summary` prints the concepts, the safety rules and
+  one line per command in less than 8 KB. `fleet context --section <group>` (repeatable) prints the
+  full reference of only those command groups. Both take `--json` (#99).
+- **Upload to `server:/path`.** `fleet file upload web-01 ./app.conf web-01:/etc/app.conf` works like
+  the paths of `file download` and `cp`; the server has to be the same (#98).
+- **Notification hint.** When a server is offline or an alert is open and no notification target
+  exists, `fleet errors` and `fleet status` suggest `fleet notify add` in one line on stderr (#99).
+
 ### Changed behaviour
 
 Read this list before you upgrade if scripts call `fleet`. After the upgrade, restart the daemon
@@ -114,6 +129,10 @@ Exit status:
 - **`fleet exec --propagate-exit`** exits 1 for a remote code above 255. An `--idempotency-key`
   that was used before repeats the first exit status.
 - **`fleet ssh`** exits with 128 plus the signal number when a signal ended it.
+- **`fleet exec`** reports a command killed by a signal with exit code 128 plus its number and
+  `"signal"` in the JSON, not with -1.
+- **`fleet job wait`** exits 2 for a lost job, 3 when the job can't be waited for and 124 when
+  `--timeout` passed. 1 now means only that the job failed (#99).
 - **`fleet confirm`** exits 1 when the revert has already run. **`fleet self-uninstall`** exits
   non-zero when anything is left, and refuses a directory that is not Fleet's.
 
@@ -194,6 +213,19 @@ Output and files:
 
 ### Fixed
 
+- **Terminals use the whole window.** On Windows, `fleet ssh` was always 80 columns wide and did not
+  follow a resize. On every system, a resize while the session started could be lost, and the web
+  console guessed the size of its first terminal. All of them now follow the window live (#97).
+- **`fleet exec` sets `HOME`,** `USER`, `LOGNAME` and `SHELL`, which were empty when the agent runs as a
+  service (#98).
+- **Killed commands** say which signal killed them instead of `exit status -1` (#98).
+- **Git Bash paths.** A remote path that Git Bash rewrote (`C:/Program Files/Git/etc/hosts`) is
+  refused before anything is sent to a server known not to run Windows, and the error says what to
+  type. `//etc/hosts` works as `/etc/hosts`. The agent's "path must be absolute" errors show the
+  path they received (#98).
+- **Closed pipes.** `fleet file cat … | head` ends quietly with exit status 141, on Windows too,
+  and stops reading from the server. Broken connections are still reported (#98).
+- **A call cancelled while it is sent** no longer costs the shared connection to that server.
 - **`fleet guard`** arms the revert before it runs the risky command, and does not run the
   command when it can't.
 - **Key rotation** keeps a journal: an interrupted one is finished or undone by the next

@@ -15,7 +15,7 @@ import (
 
 func TestBuildJobLaunch_QuotesAndDetaches(t *testing.T) {
 	const nonce = "deadbeefcafef00d"
-	got := buildJobLaunch("echo hi; rm -rf /tmp", "/var/tmp/fleet-job-7.log", nonce)
+	got := buildJobLaunch("echo hi; rm -rf /tmp", ExecInput{}, "/var/tmp/fleet-job-7.log", nonce)
 	// Detaching primitives must be present, and the marker must carry the nonce,
 	// start on a line of its own, and report the command's exit code.
 	for _, want := range []string{"setsid sh -c ", "</dev/null", ">/dev/null 2>&1 &", `\n` + jobExitMarker + nonce + `:%s\n`, `"$?"`} {
@@ -30,7 +30,7 @@ func TestBuildJobLaunch_QuotesAndDetaches(t *testing.T) {
 	}
 	// A logfile containing a quote must be safely escaped (package core's
 	// shellQuote uses the '"'"' escaping idiom).
-	tricky := buildJobLaunch("true", "/tmp/a'b.log", nonce)
+	tricky := buildJobLaunch("true", ExecInput{}, "/tmp/a'b.log", nonce)
 	if !strings.Contains(tricky, `'"'"'`) {
 		t.Fatalf("logfile single-quote not escaped: %s", tricky)
 	}

@@ -216,6 +216,7 @@ Shell access and remote execution:
 - `fleet ssh <server>` — interactive shell via fleet key, survives network drops
 - `fleet exec <server> <command>` — run one command on one server
 - `fleet exec --all <command>` — run one command across all servers concurrently
+- `fleet exec <server> --script ./deploy.sh -- <args>` — run a local script on a server; `--shell bash`, `--login`, `--stdin` and `--env` choose how a command runs
 
 Service and log operations:
 

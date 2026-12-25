@@ -64,7 +64,7 @@ func TestJobLaunchFinishesWhenOutputLacksTrailingNewline(t *testing.T) {
 		{"exit 4", ""},
 	} {
 		logfile := filepath.Join(t.TempDir(), "job.log")
-		launch := exec.Command("/bin/sh", "-c", buildJobLaunch(tc.command, logfile, nonce)) // #nosec G204 -- test runs the launcher it builds
+		launch := exec.Command("/bin/sh", "-c", buildJobLaunch(tc.command, ExecInput{}, logfile, nonce)) // #nosec G204 -- test runs the launcher it builds
 		if out, err := launch.CombinedOutput(); err != nil {
 			t.Fatalf("launch %q: %v: %s", tc.command, err, out)
 		}
@@ -304,7 +304,7 @@ func TestJobProbeAgainstARealShell(t *testing.T) {
 	// The loop also gives up after about a minute, so the job ends even if
 	// the test binary is killed before its cleanups run.
 	job := "printf started; i=0; while [ ! -e " + shellQuote(gate) + " ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done; printf ' and finished'"
-	if out, err := exec.Command("/bin/sh", "-c", buildJobLaunch(job, logfile, nonce)).CombinedOutput(); err != nil { // #nosec G204 -- test runs the launcher it builds
+	if out, err := exec.Command("/bin/sh", "-c", buildJobLaunch(job, ExecInput{}, logfile, nonce)).CombinedOutput(); err != nil { // #nosec G204 -- test runs the launcher it builds
 		t.Fatalf("launch: %v: %s", err, out)
 	}
 	waitForFileContaining(t, logfile, "started")
@@ -497,7 +497,7 @@ func TestJobProbeFindsAMarkerFollowedByMoreOutput(t *testing.T) {
 	const nonce = "33333333333333333333333333333333"
 	logfile := filepath.Join(t.TempDir(), "job.log")
 	job := "(sleep 0.3; printf '%2000s' tail-end) & exit 5"
-	if out, err := exec.Command("/bin/sh", "-c", buildJobLaunch(job, logfile, nonce)).CombinedOutput(); err != nil { // #nosec G204 -- test runs the launcher it builds
+	if out, err := exec.Command("/bin/sh", "-c", buildJobLaunch(job, ExecInput{}, logfile, nonce)).CombinedOutput(); err != nil { // #nosec G204 -- test runs the launcher it builds
 		t.Fatalf("launch: %v: %s", err, out)
 	}
 	waitForFileContaining(t, logfile, "tail-end")

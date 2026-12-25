@@ -134,7 +134,11 @@ const webTerminalOnlyFlag = "force-i-have-console"
 var webRefusedFlags = map[string]map[string]string{
 	// The secret's value goes into the remote command's environment, where the
 	// command can print it back past the redaction.
-	"exec": {"secret": "--secret puts a stored secret where the command can print it, and stored secrets never reach the browser. Run it in a terminal"}, // #nosec G101 -- a refusal message
+	"exec": {
+		"secret": "--secret puts a stored secret where the command can print it, and stored secrets never reach the browser. Run it in a terminal", // #nosec G101 -- a refusal message
+		"stdin":  "a command run from the browser has no standard input to send. Use --script, or upload the data first",
+	},
+	"job run": {"secret": "--secret puts a stored secret where the command can print it, and stored secrets never reach the browser. Run it in a terminal"}, // #nosec G101 -- a refusal message
 	// The generated script carries a reverse-mode server's enrolment secret.
 	"server bootstrap": {"print-script": "--print-script prints the server's enrolment secret, which never reaches the browser. Run it in a terminal"},
 	"update apply":     {"allow-unsigned": "--allow-unsigned turns off the release signature check, a decision for an operator at a terminal"},

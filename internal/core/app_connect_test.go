@@ -215,7 +215,7 @@ func TestExecEnvAsksTheAgentBeforeUsingTheCommandLine(t *testing.T) {
 		}
 	}
 	app.ReverseRPCContext = fake([]string{proto.CapabilityExecEnv})
-	_, delivery, err := app.ExecCommandEnvDeliveryContext(context.Background(), "edge", "deploy", map[string]string{"TOKEN": "s3cret"})
+	_, delivery, err := app.ExecCommandInputContext(context.Background(), "edge", "deploy", ExecInput{Env: map[string]string{"TOKEN": "s3cret"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +228,7 @@ func TestExecEnvAsksTheAgentBeforeUsingTheCommandLine(t *testing.T) {
 
 	// An agent without exec.env: the prefix is used, and the caller is told.
 	app.ReverseRPCContext = fake(nil)
-	if _, delivery, err = app.ExecCommandEnvDeliveryContext(context.Background(), "edge", "deploy", map[string]string{"TOKEN": "s3cret"}); err != nil {
+	if _, delivery, err = app.ExecCommandInputContext(context.Background(), "edge", "deploy", ExecInput{Env: map[string]string{"TOKEN": "s3cret"}}); err != nil {
 		t.Fatal(err)
 	}
 	if delivery != ExecEnvShellExport || !strings.HasPrefix(sent.Command, "export TOKEN=") {

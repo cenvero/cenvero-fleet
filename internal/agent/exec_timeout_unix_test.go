@@ -66,7 +66,7 @@ func TestRunShellExecCancelIsNotTimeout(t *testing.T) {
 	}
 	// A command that kills itself with a signal is not a timeout either.
 	res, err = runShellExec(context.Background(), proto.ExecPayload{Command: "kill -9 $$"})
-	if err != nil || res.TimedOut || res.ExitCode != -1 {
+	if err != nil || res.TimedOut || res.ExitCode != 137 || res.Signal != "SIGKILL" {
 		t.Fatalf("self-kill = %+v, %v", res, err)
 	}
 }

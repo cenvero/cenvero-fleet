@@ -5,13 +5,12 @@ package agent
 
 import (
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 )
 
-// execEnvironment returns the agent's environment plus the payload's extra
-// variables (later entries win, so these override inherited ones). Names must
+// execEnvironment returns the environment commands run in (see
+// baseExecEnvironment) plus the payload's extra variables (later entries win, so these override inherited ones). Names must
 // be [A-Za-z_][A-Za-z0-9_]*; values may not contain NUL. Errors name the
 // variable only — values are secrets and never appear in an error.
 func execEnvironment(extra map[string]string) ([]string, error) {
@@ -26,7 +25,7 @@ func execEnvironment(extra map[string]string) ([]string, error) {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	env := os.Environ()
+	env := baseExecEnvironment()
 	for _, name := range names {
 		env = append(env, name+"="+extra[name])
 	}

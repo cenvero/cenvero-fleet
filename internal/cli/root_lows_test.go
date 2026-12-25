@@ -465,7 +465,7 @@ func TestFanoutHumanResultDropsOutput(t *testing.T) {
 	}
 }
 
-// FND-0540: exec says that piped stdin is not forwarded.
+// FND-0540: exec says that piped stdin is not sent without --stdin.
 func TestExecWarnsAboutPipedStdin(t *testing.T) {
 	r, w, err := os.Pipe()
 	if err != nil {
@@ -487,7 +487,7 @@ func TestExecWarnsAboutPipedStdin(t *testing.T) {
 	orig := execStdinHasInput
 	execStdinHasInput = func(io.Reader) bool { return true }
 	t.Cleanup(func() { execStdinHasInput = orig })
-	if res := runExecFleet(t, dir, "exec", "w1", "true"); !strings.Contains(res.stderr, "does not forward standard input") {
+	if res := runExecFleet(t, dir, "exec", "w1", "true"); !strings.Contains(res.stderr, "add --stdin to send it") {
 		t.Fatalf("no warning about piped stdin:\n%s", res.stderr)
 	}
 	if !secretFileReadsStdin([]string{"TOKEN=-"}) || secretFileReadsStdin([]string{"TOKEN=/tmp/x"}) {

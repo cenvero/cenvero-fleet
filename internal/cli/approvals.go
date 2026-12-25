@@ -10,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -223,6 +225,20 @@ func describeApproval(w io.Writer, a core.Approval) {
 	} else {
 		fmt.Fprintln(w, "  options: (none)")
 	}
+	if a.Exec != nil && a.Exec.Script != "" {
+		fmt.Fprintln(w, "  script :")
+		for line := range strings.Lines(a.Exec.Script) {
+			line = strings.TrimSuffix(line, "\n")
+			// Tabs are ordinary in a script; anything else that does not show
+			// is escaped like the rest.
+			if plain := strings.ReplaceAll(line, "\t", "    "); !hasHiddenRunes(plain) {
+				fmt.Fprintf(w, "    | %s\n", plain)
+				continue
+			}
+			hidden = true
+			fmt.Fprintf(w, "    | %s\n", displayExact(line))
+		}
+	}
 	if hidden {
 		fmt.Fprintln(w, "  warning: this request contains control or invisible characters; they are shown escaped (Go syntax) above")
 	}
@@ -241,7 +257,9 @@ func runApprovedCommand(cmd *cobra.Command, configDir, tokenFlag string, approva
 	}
 	child := exec.CommandContext(cmd.Context(), exe, approvedExecArgs(configDir, approval, asJSON)...) // #nosec G204 -- re-invokes this same fleet binary with a fixed argv shape
 	child.Env = approvedExecEnv(os.Environ(), tokenFlag)
-	child.Stdin = nil
+	if approval.Exec != nil && approval.Exec.Script != "" {
+		child.Stdin = strings.NewReader(approval.Exec.Script) // --script -
+	}
 	// In --json mode `fleet exec` exits 0 for a timeout or an agent/transport
 	// error (the failure is in the JSON), so the outcome is read from the JSON
 	// result itself; the output still streams to the approver unchanged.
@@ -318,7 +336,11 @@ func approvedExecArgs(configDir string, approval core.Approval, asJSON bool) []s
 		args = append(args, "--json")
 	}
 	args = append(args, approvalOptionArgs(approval.Exec)...)
-	return append(args, "--", approval.Server, approval.Command)
+	args = append(args, "--", approval.Server)
+	if approval.Exec != nil && approval.Exec.Script != "" {
+		return append(args, approval.Exec.ScriptArgs...)
+	}
+	return append(args, approval.Command)
 }
 
 // approvalOptionArgs renders staged exec options as `fleet exec` flags.
@@ -354,6 +376,18 @@ func approvalOptionArgs(e *core.ApprovalExec) []string {
 	for _, spec := range e.Secrets {
 		args = append(args, "--secret", spec)
 	}
+	if e.Shell != "" {
+		args = append(args, "--shell", e.Shell)
+	}
+	if e.Login {
+		args = append(args, "--login")
+	}
+	for _, spec := range e.Env {
+		args = append(args, "--env", spec)
+	}
+	if e.Script != "" {
+		args = append(args, "--script", "-") // see runApprovedCommand
+	}
 	return args
 }
 
@@ -373,8 +407,18 @@ func shellJoin(args []string) string {
 // stagedApprovalExec captures the exec options a --require-approval request must
 // run with once approved. Only flags the operator actually set are recorded, so
 // defaults keep following the current fleet version.
-func stagedApprovalExec(cmd *cobra.Command, timeout time.Duration, retries int, backoff time.Duration, guard, guardWarn, confirm bool, onFail, idempotencyKey string, secretSpecs []string) *core.ApprovalExec {
+func stagedApprovalExec(cmd *cobra.Command, timeout time.Duration, retries int, backoff time.Duration, guard, guardWarn, confirm bool, onFail, idempotencyKey string, secretSpecs []string, input core.ExecInput) (*core.ApprovalExec, error) {
+	if len(input.Stdin) > 0 {
+		return nil, errors.New("--require-approval can't stage the input of --stdin, which nobody could review; use --script for commands, or upload the data first")
+	}
+	if len(input.Script) > maxStagedScriptBytes {
+		return nil, fmt.Errorf("--require-approval: the script is larger than the %d KiB an approval can hold", maxStagedScriptBytes>>10)
+	}
 	e := &core.ApprovalExec{
+		Shell:          input.Shell,
+		Login:          input.Login,
+		Script:         string(input.Script),
+		ScriptArgs:     input.ScriptArgs,
 		Retry:          retries,
 		Guard:          guard,
 		GuardWarn:      guardWarn,
@@ -389,8 +433,14 @@ func stagedApprovalExec(cmd *cobra.Command, timeout time.Duration, retries int, 
 	if cmd.Flags().Changed("backoff") {
 		e.Backoff = backoff.String()
 	}
-	return e
+	for _, name := range slices.Sorted(maps.Keys(input.Env)) {
+		e.Env = append(e.Env, name+"="+input.Env[name])
+	}
+	return e, nil
 }
+
+// maxStagedScriptBytes bounds a script kept in the approval queue.
+const maxStagedScriptBytes = 256 << 10
 
 // writeApprovalTable renders approvals as a sorted table.
 func writeApprovalTable(cmd *cobra.Command, approvals []core.Approval) error {

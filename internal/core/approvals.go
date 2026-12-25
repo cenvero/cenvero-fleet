@@ -119,6 +119,15 @@ type ApprovalExec struct {
 	OnFail         string   `json:"on_fail,omitempty"`
 	IdempotencyKey string   `json:"idempotency_key,omitempty"`
 	Secrets        []string `json:"secrets,omitempty"`
+	// Shell, Login and Env (NAME=VALUE) say how the command runs.
+	Shell string   `json:"shell,omitempty"`
+	Login bool     `json:"login,omitempty"`
+	Env   []string `json:"env,omitempty"`
+	// Script is the text of the script to run, as it was when the request was
+	// staged, and ScriptArgs its arguments. The approval's Command then only
+	// names it.
+	Script     string   `json:"script,omitempty"`
+	ScriptArgs []string `json:"script_args,omitempty"`
 }
 
 // Expired reports whether a still-pending approval has passed its expiry at the

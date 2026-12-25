@@ -51,6 +51,7 @@ func DetectCapabilities() []string {
 		// shell.exec honours ExecPayload.Env (e.g. --secret values reach the
 		// whole command via the process environment, not the command line).
 		proto.CapabilityExecEnv,
+		proto.CapabilityExecInput,
 	}
 	// The controller may add its hybrid post-quantum key to this agent's
 	// authorized keys only when this build can actually read that key type.

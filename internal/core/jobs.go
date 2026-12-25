@@ -4,6 +4,7 @@
 package core
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -89,7 +90,10 @@ type JobRecord struct {
 	Name    string `json:"name,omitempty"` // optional operator-supplied label
 	Server  string `json:"server"`
 	Command string `json:"command"`
-	Logfile string `json:"logfile"`
+	// Secrets are the references ("VAR=@name") of the stored secrets the job
+	// was given. Its log may hold their values, which are hidden when shown.
+	Secrets []string `json:"secrets,omitempty"`
+	Logfile string   `json:"logfile"`
 	// Nonce is the per-job unguessable token embedded in the launcher's
 	// completion marker ("FLEETEXIT:<nonce>:<code>"). Status detection accepts a
 	// marker only if it carries this exact nonce, so the user command cannot
@@ -286,7 +290,7 @@ func (s *JobStore) Prune(cutoff time.Time, exec ExecFunc) (int, error) {
 		return removed, err
 	}
 	for _, p := range pending {
-		_, _, _ = exec(p.server, "rm -f "+shellQuote(p.logfile))
+		_, _, _ = exec(p.server, "rm -f "+shellQuote(p.logfile)+" "+shellQuote(jobScriptFile(p.logfile)))
 	}
 	return removed, nil
 }
@@ -311,6 +315,11 @@ var jobLogDir = "/var/tmp"
 func JobLogfile(id int, nonce string) string {
 	return jobLogDir + "/fleet-job-" + strconv.Itoa(id) + "-" + nonce + ".log"
 }
+
+// jobScriptFile is where the script of the job with that log is kept while it
+// runs. The job deletes it at its end; the log sweep takes what a killed job
+// left.
+func jobScriptFile(logfile string) string { return logfile + ".script" }
 
 // buildJobLaunch builds the detached launcher command. The command is wrapped
 // so its combined output is redirected to the logfile and a
@@ -349,8 +358,12 @@ func JobLogfile(id int, nonce string) string {
 // says so and fails before it creates or starts anything. systemd-run --scope
 // execs the command in place, as setsid does here, so $! stays the wrapper
 // shell.
-func buildJobLaunch(command, logfile, nonce string) string {
-	log := shellQuote(logfile)
+//
+// input says which shell runs the command, or that a script is run instead:
+// the launcher then reads it from its standard input. The variables of input
+// are in the launcher's own environment, never in this text.
+func buildJobLaunch(command string, input ExecInput, logfile, nonce string) string {
+	log, script := shellQuote(logfile), shellQuote(jobScriptFile(logfile))
 	refuse := func(why string) string {
 		return "{ printf '" + jobLaunchErrorPrefix + "%s\\n' " + shellQuote(why) + "; exit " + strconv.Itoa(jobLaunchUnsupportedExit) + "; }; "
 	}
@@ -362,7 +375,15 @@ func buildJobLaunch(command, logfile, nonce string) string {
 	// and pipes pass) is refused. From then on it is ours, and the job appends.
 	create := "( umask 077; set -C; : > " + log + " ) 2>/dev/null && [ -f " + log + " ] && [ ! -L " + log + " ] || " +
 		refuse("could not create the job's log file "+logfile)
-	inner := "umask 077; { sh -c " + shellQuote(command) + "; printf '\\n" + jobExitMarker + nonce + ":%s\\n' \"$?\"; } >> " + log + " 2>&1"
+	run := input.commandLine(command, jobScriptFile(logfile)) + "; "
+	status := "$?"
+	if len(input.Script) > 0 {
+		create += "( umask 077; set -C; cat > " + script + " ) 2>/dev/null && [ -f " + script + " ] && [ ! -L " + script + " ] || { rm -f " + log + "; " +
+			refuse("could not store the job's script in "+jobLogDir) + "}; "
+		run += "c=$?; rm -f " + script + "; "
+		status = "$c"
+	}
+	inner := "umask 077; { " + run + "printf '\\n" + jobExitMarker + nonce + ":%s\\n' \"" + status + "\"; } >> " + log + " 2>&1"
 	detach := " </dev/null >/dev/null 2>&1 & "
 	// The background setsid is not a process group leader, so it does not
 	// fork: $! is the wrapper shell itself, reported for liveness checks.
@@ -425,8 +446,58 @@ func parseJobPID(out string) int {
 	return 0
 }
 
-// Start records a new job and launches it on the server via exec. The returned
-// record is the persisted job (status running). The exec call is expected to
+// JobSpec says what a job runs and where.
+type JobSpec struct {
+	Server string
+	Name   string // optional label
+	// Command is what the job runs, and Shown how it is recorded and shown
+	// (Command when empty). With Input.Script, Command is not used.
+	Command string
+	Shown   string
+	// Input says how it runs. Its Stdin is not used: a job reads nothing.
+	Input ExecInput
+	// Secrets are the references ("VAR=@name") of the stored secrets whose
+	// values are in Input.Env; the job's output is shown without them.
+	Secrets []string
+}
+
+// JobLaunchFunc is ExecFunc for a launch, which can carry variables and the
+// text of a script.
+type JobLaunchFunc func(server, command string, input ExecInput) (stdout string, exitCode int, err error)
+
+// Start is StartSpec for a plain command.
+func (s *JobStore) Start(exec ExecFunc, server, command, name string) (JobRecord, error) {
+	if exec == nil {
+		return JobRecord{}, fmt.Errorf("exec function is required")
+	}
+	launch := func(server, command string, _ ExecInput) (string, int, error) { return exec(server, command) }
+	return s.StartSpec(launch, JobSpec{Server: server, Command: command, Name: name})
+}
+
+// StartJob launches spec on its server. The returned delivery says how the
+// variables reached it, as for ExecCommandInputContext.
+func (a *App) StartJob(ctx context.Context, spec JobSpec) (JobRecord, ExecEnvDelivery, error) {
+	server, err := a.GetServer(spec.Server)
+	if err != nil {
+		return JobRecord{}, ExecEnvNone, err
+	}
+	if err := a.requireExecInput(ctx, &server, spec.Input.needs()); err != nil {
+		return JobRecord{}, ExecEnvNone, err
+	}
+	var delivery ExecEnvDelivery
+	rec, err := a.Jobs().StartSpec(func(server, command string, input ExecInput) (string, int, error) {
+		res, how, err := a.ExecCommandInputContext(ctx, server, command, input)
+		delivery = how
+		if err != nil {
+			return "", 0, err
+		}
+		return res.Stdout, res.ExitCode, nil
+	}, spec)
+	return rec, delivery, err
+}
+
+// StartSpec records a new job and launches it on the server. The returned
+// record is the persisted job (status running). The launch is expected to
 // return promptly because the remote launcher detaches the work.
 //
 // The job is recorded before the launch and the jobs lock is NOT held across
@@ -435,14 +506,15 @@ func parseJobPID(out string) int {
 // process that touches jobs.json until the lock timed out. Recording first
 // also means a launched job is always tracked, even if this process dies
 // before the launch returns (it then finishes or is marked lost as usual).
-func (s *JobStore) Start(exec ExecFunc, server, command, name string) (JobRecord, error) {
-	if exec == nil {
-		return JobRecord{}, fmt.Errorf("exec function is required")
+func (s *JobStore) StartSpec(launch JobLaunchFunc, spec JobSpec) (JobRecord, error) {
+	server, shown := spec.Server, spec.Shown
+	if shown == "" {
+		shown = spec.Command
 	}
 	if strings.TrimSpace(server) == "" {
 		return JobRecord{}, fmt.Errorf("server name is required")
 	}
-	if strings.TrimSpace(command) == "" {
+	if strings.TrimSpace(shown) == "" || (strings.TrimSpace(spec.Command) == "" && len(spec.Input.Script) == 0) {
 		return JobRecord{}, fmt.Errorf("command is required")
 	}
 	nonce, err := newJobNonce()
@@ -461,9 +533,10 @@ func (s *JobStore) Start(exec ExecFunc, server, command, name string) (JobRecord
 		id := s.reserve(&doc)
 		rec = JobRecord{
 			ID:      id,
-			Name:    strings.TrimSpace(name),
+			Name:    strings.TrimSpace(spec.Name),
 			Server:  server,
-			Command: command,
+			Command: shown,
+			Secrets: spec.Secrets,
 			Logfile: JobLogfile(id, nonce),
 			Nonce:   nonce,
 			Status:  JobRunning,
@@ -476,7 +549,8 @@ func (s *JobStore) Start(exec ExecFunc, server, command, name string) (JobRecord
 		return JobRecord{}, err
 	}
 
-	launchOut, exitCode, err := exec(server, buildJobLaunch(command, rec.Logfile, nonce))
+	launchOut, exitCode, err := launch(server, buildJobLaunch(spec.Command, spec.Input, rec.Logfile, nonce),
+		ExecInput{Env: spec.Input.Env, Stdin: spec.Input.Script})
 	if err == nil {
 		// The launcher reports the wrapper's pid as its last act, once the
 		// job is in the background. Without that line nothing was started:
@@ -1117,6 +1191,10 @@ func (s *JobStore) fireJobFailed(rec JobRecord) {
 	_ = NewNotifyStore(configDir).Fire(NotifyEventJobFailed, msg)
 }
 
+// ErrJobWaitTimeout is returned by Wait, with the job's record, when the job
+// was still running at the timeout.
+var ErrJobWaitTimeout = errors.New("timed out waiting")
+
 // Wait polls the job with Check until it is no longer running (done or lost)
 // or the timeout elapses. A non-positive timeout waits indefinitely. poll
 // controls the gap between checks; sleep abstracts time.Sleep so tests can run
@@ -1141,7 +1219,7 @@ func (s *JobStore) Wait(exec ExecFunc, id int, timeout, poll time.Duration, slee
 			return rec, nil
 		}
 		if !deadline.IsZero() && !time.Now().Before(deadline) {
-			return rec, fmt.Errorf("timed out waiting for job %d after %s", id, timeout)
+			return rec, fmt.Errorf("%w for job %d after %s; it is still running", ErrJobWaitTimeout, id, timeout)
 		}
 		sleep(poll)
 	}

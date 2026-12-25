@@ -87,7 +87,7 @@ func (a *App) pruneJobLogs(ctx context.Context, retention time.Duration) (int, e
 }
 
 // buildJobLogSweep builds the orphan sweep run on each server: it deletes
-// fleet-job logs in /var/tmp not modified for more than days, except the
+// fleet-job logs (and the scripts of killed jobs) in /var/tmp not modified for more than days, except the
 // logs named in keep (the controller's running jobs) and any log whose job
 // still runs on the server. A log's name carries its job's nonce, and the
 // job's wrapper carries "FLEETEXIT:<nonce>:" in its command line for as long
@@ -95,15 +95,15 @@ func (a *App) pruneJobLogs(ctx context.Context, retention time.Duration) (int, e
 // gone, is spared too. Where the server cannot tell (no /proc, no ps), only
 // the names in keep are spared, as the sweep has always deleted the rest.
 func buildJobLogSweep(days int, keep []string) string {
-	perFile := `for f do n=${f##*-}; n=${n%.log}; ` +
+	perFile := `for f do n=${f##*-}; n=${n%.script}; n=${n%.log}; ` +
 		`case $n in ''|*[!0-9a-f]*) ;; *) ` +
 		`if [ -r /proc/self/cmdline ]; then grep -qsa -e "[F]LEETEXIT:$n:" /proc/[0-9]*/cmdline && continue; ` +
 		`elif p=$(ps -A -ww -o args= 2>/dev/null) && [ -n "$p" ]; then printf '%s\n' "$p" | grep -qs -e "[F]LEETEXIT:$n:" && continue; fi ;; esac; ` +
 		`rm -f -- "$f"; done`
 	var b strings.Builder
-	fmt.Fprintf(&b, "find %s -maxdepth 1 -name 'fleet-job-*.log' -type f -mtime +%d", shellQuote(jobLogDir), days)
+	fmt.Fprintf(&b, "find %s -maxdepth 1 \\( -name 'fleet-job-*.log' -o -name 'fleet-job-*.log.script' \\) -type f -mtime +%d", shellQuote(jobLogDir), days)
 	for _, name := range keep {
-		b.WriteString(" ! -name " + shellQuote(name))
+		b.WriteString(" ! -name " + shellQuote(name) + " ! -name " + shellQuote(jobScriptFile(name)))
 	}
 	b.WriteString(" -exec sh -c " + shellQuote(perFile) + " sh {} \\; 2>/dev/null || true")
 	return b.String()

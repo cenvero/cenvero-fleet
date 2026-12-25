@@ -5,10 +5,13 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -112,10 +115,39 @@ func newJobsListCommand(configDir *string) *cobra.Command {
 func newJobRunCommand(configDir *string) *cobra.Command {
 	var asJSON bool
 	var name string
+	var secretSpecs []string
+	var remote remoteInputFlags
 	cmd := &cobra.Command{
-		Use:          "run <server> <command>",
-		Short:        "Start a detached background job on a server",
-		Args:         cobra.MinimumNArgs(2),
+		Use:   "run <server> <command>",
+		Short: "Start a detached background job on a server",
+		Long: `Start a background job: a command that keeps running on the server when fleet
+or the connection ends. It runs like a command of ` + "`fleet exec`" + `, by /bin/sh as the
+agent's user, and reads no input.
+
+  --shell bash        run it with this shell instead of /bin/sh
+  --login             run it in a login shell, so the user's profile is read
+  --script FILE       run this local script instead of a command ('-' = standard
+                      input); its arguments follow the server. The copy on the
+                      server is deleted when the job ends
+  --env NAME=VALUE    set an environment variable
+  --secret VAR=@name  inject a stored secret as an environment variable. It is not
+                      on a command line or in fleet's job list, and ` + "`fleet job logs`" + `
+                      hides exact copies of its present value (best effort). The
+                      log file on the server, which only the agent's user can
+                      read, is not changed
+  These need an agent of this release or later (--env and --secret do not), and
+  stand before the command.
+
+Examples:
+  fleet job run web-01 'apt-get -y upgrade'
+  fleet job run web-01 --name backup --secret PGPASSWORD=@db 'pg_dump -h db app > /backup/app.sql'
+  fleet job run web-01 --script ./migrate.sh -- --from v1`,
+		Args: func(cmd *cobra.Command, args []string) error {
+			if remote.script != "" {
+				return cobra.MinimumNArgs(1)(cmd, args)
+			}
+			return cobra.MinimumNArgs(2)(cmd, args)
+		},
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			app, err := openApp(*configDir)
@@ -123,12 +155,19 @@ func newJobRunCommand(configDir *string) *cobra.Command {
 				return err
 			}
 			defer app.Close()
-			command := strings.Join(args[1:], " ")
+			main, err := remote.resolve(cmd, *configDir, app, args[1:], false)
+			if err != nil {
+				return err
+			}
 			// `job run` executes an arbitrary operator-supplied command on a server,
 			// so it MUST pass the same cmd-policy deny/confirm gate that `exec` does;
 			// otherwise it was a complete bypass of the policy. job run has no
 			// --confirm flag, so a confirm-required pattern blocks it (fail-safe).
-			if err := enforceCmdPolicy(*configDir, command, false); err != nil {
+			if err := main.checkPolicy(*configDir, false); err != nil {
+				return err
+			}
+			secrets, err := jobSecrets(cmd, *configDir, secretSpecs, main.input.Env)
+			if err != nil {
 				return err
 			}
 			// Record the server under its own name, not however it was typed.
@@ -143,8 +182,31 @@ func newJobRunCommand(configDir *string) *cobra.Command {
 			}
 			// Audit before launching: the job runs detached for as long as it
 			// takes, and what was started must be on record either way.
-			_ = app.Audit("job.run.start", server.Name, fmt.Sprintf("name=%q command=%q", strings.TrimSpace(name), redactForAudit(app.ConfigDir, command)))
-			rec, err := app.Jobs().Start(appExec(app), server.Name, command, name)
+			spec := core.JobSpec{
+				Server: server.Name, Name: name, Command: main.command, Shown: envDisplayPrefix(main.input.Env, secrets) + main.display, Input: main.input,
+			}
+			if len(secrets) > 0 {
+				env := maps.Clone(main.input.Env)
+				if env == nil {
+					env = map[string]string{}
+				}
+				for _, sec := range secrets {
+					env[sec.name] = sec.value
+					spec.Secrets = append(spec.Secrets, sec.display)
+				}
+				spec.Input.Env = env
+			}
+			_ = app.Audit("job.run.start", server.Name, fmt.Sprintf("name=%q command=%q", strings.TrimSpace(name), redactForAudit(app.ConfigDir, spec.Shown)))
+			rec, delivery, err := app.StartJob(context.Background(), spec)
+			if err != nil {
+				// Defence in depth: never let a value slip out via an error.
+				if msg := redactSecretValues(err.Error(), secrets); msg != err.Error() {
+					err = redactedError{msg: msg, err: err}
+				}
+			}
+			if len(secrets) > 0 && delivery == core.ExecEnvShellExport {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: the agent on %s is too old to take secrets separately, so their values were part of the launch command there, where other local users could see them for a moment; update it with `fleet update apply --server %s`\n", server.Name, server.Name)
+			}
 			_ = app.Audit("job.run", server.Name, jobRunAuditDetails(app.ConfigDir, rec, err))
 			if err != nil {
 				if rec.ID != 0 {
@@ -172,7 +234,62 @@ func newJobRunCommand(configDir *string) *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "output the job record as JSON")
 	cmd.Flags().StringVar(&name, "name", "", "optional label for the job (shown in 'fleet jobs')")
+	cmd.Flags().StringArrayVar(&secretSpecs, "secret", nil, "inject a stored secret as an env var: VAR=@name (repeatable); `fleet job logs` hides its value")
+	remote.register(cmd, false)
 	return cmd
+}
+
+// jobSecrets resolves the --secret options of a job. Only stored secrets are
+// taken: a literal value could not be hidden when the log is shown later, as
+// fleet does not keep it.
+func jobSecrets(cmd *cobra.Command, configDir string, specs []string, env map[string]string) ([]resolvedSecret, error) {
+	if len(specs) == 0 {
+		return nil, nil
+	}
+	// A scoped token may use only the secrets it was given (see `exec`).
+	token, err := currentVerifiedToken(cmd, configDir)
+	if err != nil {
+		return nil, err
+	}
+	store := core.NewSecretStore(configDir)
+	secrets := make([]resolvedSecret, 0, len(specs))
+	for _, spec := range specs {
+		if name, value, _ := strings.Cut(spec, "="); !strings.HasPrefix(value, "@") {
+			return nil, fmt.Errorf("--secret %s: a job takes stored secrets only, as VAR=@name; store it with `fleet secret set`", name)
+		}
+		sec, err := parseSecretSpec(spec, store, token)
+		if err != nil {
+			return nil, err
+		}
+		if _, twice := env[sec.name]; twice {
+			return nil, fmt.Errorf("%s is set by both --env and --secret", sec.name)
+		}
+		secrets = append(secrets, sec)
+	}
+	return secrets, nil
+}
+
+// jobLogSecrets returns the values to hide in the log of a job, as the stored
+// secrets it was given are now, and the names of those that are gone.
+func jobLogSecrets(configDir string, rec core.JobRecord) (secrets []resolvedSecret, gone []string, err error) {
+	store := core.NewSecretStore(configDir)
+	metas, err := store.List()
+	if len(rec.Secrets) == 0 || err != nil {
+		return nil, nil, err
+	}
+	for _, ref := range rec.Secrets {
+		_, name, _ := strings.Cut(ref, "=@")
+		if !slices.ContainsFunc(metas, func(m core.SecretMeta) bool { return m.Name == name }) {
+			gone = append(gone, name)
+			continue
+		}
+		value, err := store.Get(name)
+		if err != nil {
+			return nil, nil, err
+		}
+		secrets = append(secrets, resolvedSecret{value: value})
+	}
+	return secrets, gone, nil
 }
 
 func newJobStatusCommand(configDir *string) *cobra.Command {
@@ -212,6 +329,19 @@ func newJobStatusCommand(configDir *string) *cobra.Command {
 	return cmd
 }
 
+// The exit statuses of `job wait` besides 0 (the job succeeded) and 1 (it
+// exited non-zero). 124 is what timeout(1) uses.
+const (
+	jobWaitLost     = 2
+	jobWaitFailed   = 3
+	jobWaitTimedOut = 124
+)
+
+type jobWaitJSON struct {
+	core.JobRecord
+	WaitTimedOut bool `json:"wait_timed_out,omitempty"`
+}
+
 func newJobWaitCommand(configDir *string) *cobra.Command {
 	var timeout, poll time.Duration
 	var asJSON bool
@@ -219,38 +349,49 @@ func newJobWaitCommand(configDir *string) *cobra.Command {
 		Use:   "wait <id>",
 		Short: "Block until a job finishes, then report its exit code",
 		Long: "Block until a background job finishes, then report its exit code.\n\n" +
-			"Exits 0 when the job succeeded and 1 when it exited non-zero, was lost (it can\n" +
-			"never report back; see `fleet job --help`) or could not be waited for, so\n" +
-			"`fleet job wait <id> && next-step` gates on the job. --json prints the final\n" +
-			"job record either way.",
+			"Exit status:\n" +
+			"  0    the job succeeded\n" +
+			"  1    the job exited non-zero\n" +
+			"  2    the job was lost: it can never report back (see `fleet job --help`)\n" +
+			"  3    the job could not be waited for, e.g. no such job, or its server can't be reached\n" +
+			"  124  --timeout passed and the job is still running; wait again later\n\n" +
+			"So `fleet job wait <id> && next-step` gates on the job. --json prints the job\n" +
+			"record, with \"wait_timed_out\": true when --timeout passed.",
 		Args:         cobra.ExactArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id, err := parseJobID(args[0])
 			if err != nil {
-				return err
+				return exitCodeError{code: jobWaitFailed, err: err}
 			}
 			app, err := openApp(*configDir)
 			if err != nil {
-				return err
+				return exitCodeError{code: jobWaitFailed, err: err}
 			}
 			defer app.Close()
 			if err := validJobPoll(poll); err != nil {
-				return err
+				return exitCodeError{code: jobWaitFailed, err: err}
 			}
 			rec, err := app.Jobs().Wait(appExec(app), id, timeout, poll, nil)
-			if err != nil {
-				return err
+			timedOut := errors.Is(err, core.ErrJobWaitTimeout)
+			if err != nil && !timedOut {
+				return exitCodeError{code: jobWaitFailed, err: err}
 			}
 			if asJSON {
-				if err := writeJSON(cmd, rec); err != nil {
+				if err := writeJSON(cmd, jobWaitJSON{JobRecord: rec, WaitTimedOut: timedOut}); err != nil {
 					return err
 				}
+			}
+			if timedOut {
+				return exitCodeError{code: jobWaitTimedOut, err: err}
+			}
+			if asJSON {
+				// The record says it all.
 			} else if rec.Status == core.JobDone {
 				fmt.Fprintf(cmd.OutOrStdout(), "job %d done (exit %d)\n", rec.ID, rec.ExitCode)
 			}
 			if rec.Status == core.JobLost {
-				return fmt.Errorf("job %d on %s was lost: %s", rec.ID, rec.Server, rec.LostReason)
+				return exitCodeError{code: jobWaitLost, err: fmt.Errorf("job %d on %s was lost: %s", rec.ID, rec.Server, rec.LostReason)}
 			}
 			if rec.ExitCode != 0 {
 				return fmt.Errorf("job %d on %s failed with exit code %d", rec.ID, rec.Server, rec.ExitCode)
@@ -273,7 +414,10 @@ func newJobLogsCommand(configDir *string) *cobra.Command {
 		Long: "Print a job's captured output, or with --follow stream it until the job ends or\n" +
 			"you press Ctrl-C (the job itself keeps running).\n\n" +
 			"The output goes through the patterns set with `fleet policy`, like that of\n" +
-			"`fleet exec`. While any are set, --follow shows a line once it is complete.",
+			"`fleet exec`. While any are set, --follow shows a line once it is complete.\n" +
+			"Exact copies of the secrets given with `job run --secret` are hidden too, by the\n" +
+			"value they have now: after a secret has been changed, an old log can show its\n" +
+			"former value.",
 		Args:         cobra.ExactArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -304,8 +448,19 @@ func newJobLogsCommand(configDir *string) *cobra.Command {
 				context.AfterFunc(ctx, stop)
 			}
 			store := app.Jobs()
+			job, err := store.Get(id)
+			if err != nil {
+				return err
+			}
+			secrets, gone, err := jobLogSecrets(*configDir, job)
+			if err != nil {
+				return fmt.Errorf("refusing to print the output: the secrets the job was given could not be read, so they can't be hidden in it: %w", err)
+			}
+			if len(gone) > 0 {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: this job was given secrets that are no longer stored (%s), so their values can't be hidden here\n", strings.Join(gone, ", "))
+			}
 			exec := appExecContext(ctx, app)
-			out := &redactedLog{out: cmd.OutOrStdout(), store: redactor}
+			out := &redactedLog{out: cmd.OutOrStdout(), store: redactor, secrets: secrets}
 			// The log is read by byte offset, so following it continues
 			// exactly where the last read stopped, however large it grows.
 			// The first read shows at most its last 4 MiB, and says so.
@@ -397,12 +552,13 @@ const maxHeldLogLine = 64 << 10
 type redactedLog struct {
 	out     io.Writer
 	store   *core.RedactStore
+	secrets []resolvedSecret // whose values are hidden too
 	held    string
 	midLine bool // what was printed does not end in a newline
 }
 
 func (l *redactedLog) write(s string) {
-	if len(l.store.Patterns()) == 0 && !l.store.DefaultsEnabled() {
+	if len(l.store.Patterns()) == 0 && !l.store.DefaultsEnabled() && len(l.secrets) == 0 {
 		l.print(s)
 		return
 	}
@@ -430,7 +586,7 @@ func (l *redactedLog) print(s string) {
 	if s == "" {
 		return
 	}
-	s = l.store.Redact(s)
+	s = l.store.Redact(redactSecretValues(s, l.secrets))
 	fmt.Fprint(l.out, s)
 	l.midLine = !strings.HasSuffix(s, "\n")
 }

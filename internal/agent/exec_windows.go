@@ -6,9 +6,11 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strconv"
 	"sync"
@@ -130,6 +132,9 @@ func killExecTree(cmd *exec.Cmd, job *execJob) {
 	})
 }
 
+// baseExecEnvironment is the environment commands run in: the agent's own.
+func baseExecEnvironment() []string { return os.Environ() }
+
 func runShellExec(ctx context.Context, payload proto.ExecPayload) (proto.ExecResult, error) {
 	// A request that is already cancelled or past its deadline must not run even
 	// a part of its command.
@@ -140,7 +145,13 @@ func runShellExec(ctx context.Context, payload proto.ExecPayload) (proto.ExecRes
 	runCtx, cancel := context.WithTimeout(ctx, defaultExecTimeoutWindows)
 	defer cancel()
 
+	if payload.Shell != "" || payload.Login || len(payload.Script) > 0 {
+		return proto.ExecResult{}, &RPCError{Code: "unsupported", Message: "a Windows server runs commands through cmd.exe only: --shell, --login and --script are not supported there"}
+	}
 	cmd := windowsShellCommand(payload.Command)
+	if len(payload.Stdin) > 0 {
+		cmd.Stdin = bytes.NewReader(payload.Stdin)
+	}
 	if len(payload.Env) > 0 {
 		env, err := execEnvironment(payload.Env)
 		if err != nil {

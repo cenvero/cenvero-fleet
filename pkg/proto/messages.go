@@ -395,6 +395,23 @@ type ExecPayload struct {
 	// spliced into its command line. Controllers send it only to agents that
 	// advertise CapabilityExecEnv; older agents would silently ignore it.
 	Env map[string]string `json:"env,omitempty"`
+
+	// The fields below need an agent that advertises CapabilityExecInput.
+
+	// Shell runs the command instead of /bin/sh: a program on the agent's PATH
+	// or an absolute path.
+	Shell string `json:"shell,omitempty"`
+	// Login makes it a login shell, which reads the user's profile. Without
+	// Shell it is the user's own login shell.
+	Login bool `json:"login,omitempty"`
+	// Stdin is the command's standard input; without it that is empty.
+	Stdin []byte `json:"stdin,omitempty"`
+	// Script is run instead of Command, from a private file that is deleted
+	// afterwards, with ScriptArgs as its arguments. Shell runs it, else the
+	// interpreter its first line names, else /bin/sh.
+	Script     []byte   `json:"script,omitempty"`
+	ScriptName string   `json:"script_name,omitempty"`
+	ScriptArgs []string `json:"script_args,omitempty"`
 }
 
 type ExecResult struct {
@@ -406,6 +423,10 @@ type ExecResult struct {
 	// older controllers ignore it, and older agents never set it (controllers
 	// then infer the timeout from a signal exit at the deadline).
 	TimedOut bool `json:"timed_out,omitempty"`
+	// Signal names the signal that ended the command's shell ("SIGTERM").
+	// ExitCode is then 128 plus its number, as a shell reports it. Agents up
+	// to v2.7.0 report exit code -1 and no name. Not set for a timeout.
+	Signal string `json:"signal,omitempty"`
 }
 
 func DecodeHelloPayload(payload any) (HelloPayload, error) {

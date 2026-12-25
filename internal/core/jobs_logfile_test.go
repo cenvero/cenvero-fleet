@@ -27,7 +27,7 @@ func runJobLaunch(t *testing.T, command, logfile string) (string, error) {
 			t.Fatal(err)
 		}
 	}
-	cmd := exec.Command("/bin/sh", "-c", buildJobLaunch(command, logfile, "0123abcd")) // #nosec G204 -- test runs the launcher it builds
+	cmd := exec.Command("/bin/sh", "-c", buildJobLaunch(command, ExecInput{}, logfile, "0123abcd")) // #nosec G204 -- test runs the launcher it builds
 	cmd.Env = append(os.Environ(), "PATH="+os.Getenv("PATH")+":"+bin)
 	out, err := cmd.Output()
 	return string(out), err

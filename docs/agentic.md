@@ -58,6 +58,7 @@ After loading the context, the agent operates Fleet with ordinary `fleet` comman
 
 - **Inspect** — `fleet status`, `fleet health --json`, `fleet inventory --json`, `fleet server list/show/metrics`, `fleet service list`, `fleet svc status`, `fleet logs`, `fleet file list`
 - **Run commands programmatically** — `fleet exec <server> <cmd> --json` returns `{stdout, stderr, exit_code, duration_ms, …}`; add `--timeout`, `--retry`, `--dry-run`, `--group EXPR`
+- **Run more than one line** — `fleet exec <server> --script ./step.sh -- <args>` instead of nested quotes; commands run in `/bin/sh`, so add `--shell bash` for bash syntax and `--login` for tools from a profile (nvm, pm2)
 - **Control any managed server** — start/stop/restart services, manage the firewall and ports, run commands, rotate keys
 - **Edit files in place** — `fleet file view <server> <path>` (numbered lines + sha256), then `fleet file edit <server> <path> --old '<exact text>' --new '<text>' --expect-sha256 <sha256>`; the agent keeps the file's owner, mode, ACLs and SELinux label, replaces it atomically, refuses the edit if the file changed since it was viewed, and `--undo` restores the previous version. Agents are told never to download/re-upload a file or rewrite it with `exec` + sed to change it.
 - **Move files** — `fleet file upload/download` (chunked, parallel, resumable)
