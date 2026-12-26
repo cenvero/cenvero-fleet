@@ -25,7 +25,7 @@ public struct FleetError: Error, Equatable, LocalizedError, Sendable {
         error.cause = cause
         return error
     }
-    var isUnreachable: Bool { code == "unreachable" && status == 0 }
+    public var isUnreachable: Bool { code == "unreachable" && status == 0 }
 }
 
 /// HTTP over the daemon's private socket, one connection per request.

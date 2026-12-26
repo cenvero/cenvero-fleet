@@ -136,6 +136,8 @@ public struct FleetClient: Sendable {
         return answer.id
     }
 
+    public func stopTransfer(_ id: String) async throws { try await post("/api/transfers/cancel", [("id", id)]) }
+
     // MARK: Terminals
 
     public func openTerminal(_ server: String, columns: Int, rows: Int) async throws -> API.Terminal {

@@ -180,6 +180,8 @@ public enum API {
         public var done: Bool
         public var error: String?
         public var cancelled, cancellable: Bool?
+        /// How much of how much.
+        public var words: String? { totalBytes > 0 ? "\(bytesDone.size) of \(totalBytes.size)" : bytesDone > 0 ? bytesDone.size : nil }
     }
 
     public struct Terminal: Decodable, Sendable { public var id, server, state: String; public var exitCode: Int?; public var error: String? }

@@ -18,17 +18,12 @@ struct ServicesPanel: View {
     }
 
     var body: some View {
-        let shown = shown, failed = services.filter(\.failed).count
+        let shown = shown, failed = services.count(where: \.failed)
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 20) {
-                Text(problem ?? (loading ? "Asking \(server)" : failed == 0 ? "\(services.count) services, all as they should be" : failed == 1 ? "One of \(services.count) services has failed" : "\(failed) of \(services.count) services have failed"))
-                    .font(.title).tracking(-0.45).foregroundStyle(problem == nil ? Ink.text : Ink.red).fixedSize(horizontal: false, vertical: true)
-                Spacer()
-                SearchField(prompt: "Find a service", text: $search).frame(width: 250)
-            }
-            .padding(.bottom, 20)
-            LazyVStack(spacing: 0) { ForEach(shown) { ServiceLine(server: server, service: $0).help($0.name) } }
-            if !loading && shown.isEmpty && problem == nil { Text(search.isEmpty ? "This server names no services." : "No service has this in its name.").font(.reading).foregroundStyle(Ink.text2) }
+            Head(text: problem ?? (loading ? "Asking \(server)" : "Services"), more: loading || problem != nil ? "" : failed > 0 ? "\(failed) of \(services.count) failed" : "\(services.count)", height: 48) { FilterField(prompt: "Filter", text: $search).frame(width: 220) }
+            Ink.line.frame(height: 1)
+            ScrollView { LazyVStack(spacing: 0) { ForEach(shown) { ServiceLine(server: server, service: $0) } } }
+            if !loading && shown.isEmpty && problem == nil { Text(search.isEmpty ? "This server names no services" : "No service has this in its name").font(.reading).foregroundStyle(Ink.text2).padding(Metrics.edge) }
         }
         .task(id: model.jobs.active.count) { await load() } // again when something was done to them
     }
@@ -58,29 +53,25 @@ struct LogsPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 14) {
-                Picker("Service", selection: $unit) { ForEach(units, id: \.self) { Text($0).tag($0) } }.labelsHidden().controlSize(.large).frame(maxWidth: 320)
+            HStack(spacing: 12) {
+                Picker("Service", selection: $unit) { ForEach(units, id: \.self) { Text($0).tag($0) } }.labelsHidden().frame(maxWidth: 300)
                 Spacer()
-                if problem == nil && !unit.isEmpty { HStack(spacing: 9) { Light(health: .ok); Text("Live") }.font(.system(size: 15, weight: .medium)).foregroundStyle(Ink.text2) }
+                if problem == nil && !unit.isEmpty { HStack(spacing: 7) { Sign(kind: .fine); Text("Live") }.font(.quiet).foregroundStyle(Ink.text2) }
             }
-            .padding(.bottom, 18)
+            .padding(.horizontal, Metrics.edge).frame(height: 48)
+            Ink.line.frame(height: 1)
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 8) {
-                    ForEach(lines) { Text($0.text).font(.code(13)).foregroundStyle(Ink.text).frame(maxWidth: .infinity, alignment: .leading) }
-                }
-                .textSelection(.enabled).padding(28)
+                LazyVStack(alignment: .leading, spacing: 4) { ForEach(lines) { Text($0.text).font(.code()).foregroundStyle(Ink.text2).frame(maxWidth: .infinity, alignment: .leading) } }.textSelection(.enabled).padding(Metrics.edge)
             }
             .defaultScrollAnchor(.bottom)
             .overlay { if let problem { ContentUnavailableView("No log to show", systemImage: "text.alignleft", description: Text(problem)) } }
-            .background(Ink.terminal, in: RoundedRectangle(cornerRadius: Metrics.tile, style: .continuous))
-            .clipShape(RoundedRectangle(cornerRadius: Metrics.tile, style: .continuous))
-            .environment(\.colorScheme, .dark)
+            .background(Ink.terminal).environment(\.colorScheme, .dark)
         }
         .task {
             let found = model.client == nil ? Demo.services : (try? await model.client?.services(server).services) ?? []
             units = found.sorted { ($0.tracked == true ? 0 : 1, $0.name) < ($1.tracked == true ? 0 : 1, $1.name) }.map(\.name)
             if unit.isEmpty { unit = units.first ?? "" }
-            if units.isEmpty { problem = "\(server) did not name any services." }
+            if units.isEmpty { problem = "\(server) did not name any services" }
         }
         .task(id: unit) { await follow() }
     }

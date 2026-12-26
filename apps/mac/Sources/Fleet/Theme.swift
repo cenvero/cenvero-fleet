@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
 import AppKit
+import FleetKit
 import SwiftUI
 
 extension Color {
@@ -19,250 +20,261 @@ extension Color {
     }
 }
 
-/// The colors, light or dark: a cool, quiet ground, so that the servers and what
-/// they need are what has color.
+/// The colors, light or dark. Everything is grey. Color means that something is
+/// wrong: red is lost or failed, amber needs a look soon.
 enum Ink {
-    static let canvas = Color.adaptive(light: 0xF2F5FB, dark: 0x10131B)
-    static let panel = Color.adaptive(light: 0xFFFFFF, dark: 0x1C212D)
-    static let lifted = Color.adaptive(light: 0xFFFFFF, dark: 0x262C3A)
-    /// The hairline around a panel.
-    static let edge = Color.adaptive(light: 0x293962, dark: 0xFFFFFF, veil: (0.09, 0.085))
-    /// What one types into.
-    static let field = Color.adaptive(light: 0x18284B, dark: 0xFFFFFF, veil: (0.055, 0.06))
-    /// A quiet button.
-    static let soft = Color.adaptive(light: 0x233256, dark: 0xFFFFFF, veil: (0.075, 0.09))
-    static let text = Color.adaptive(light: 0x141B2B, dark: 0xF6F7FD)
-    static let text2 = Color.adaptive(light: 0x475265, dark: 0xBEC5D5)
-    static let text3 = Color.adaptive(light: 0x59647A, dark: 0x9EA9BF)
-    static let line = Color.adaptive(light: 0x122444, dark: 0xFFFFFF, veil: (0.10, 0.10))
-    static let accent = Color.adaptive(light: 0xB34400, dark: 0xFF9659)
-    static let onAccent = Color(hex: 0x371604)
-    static let bright = Color.adaptive(light: 0x8F3600, dark: 0xFFC79E)
-    static let amber = Color.adaptive(light: 0x965000, dark: 0xFFBB57)
-    static let red = Color.adaptive(light: 0xC02E40, dark: 0xFF797C)
-    static let blue = Color.adaptive(light: 0x0968C2, dark: 0x70BAFF)
-    static let green = Color.adaptive(light: 0x007953, dark: 0x50DFB1)
-    static let purple = Color.adaptive(light: 0x7250CB, dark: 0xB5A0FF)
-    /// The button that helps when something is wrong.
-    static let hot = Color.adaptive(light: 0xC02E40, dark: 0xFF8C8F)
-    static let onHot = Color.adaptive(light: 0xFFFFFF, dark: 0x2A0709)
-    static let cable = Color.adaptive(light: 0x9AA6BC, dark: 0x55607A)
-    /// The one that matters most, in both appearances the color of the sign of Fleet.
-    static let main = LinearGradient(colors: [Color(hex: 0xFFA568), Color(hex: 0xFF8946)], startPoint: .top, endPoint: .bottom)
+    static let ground = Color.adaptive(light: 0xFFFFFF, dark: 0x1C1C1D)
+    static let raised = Color.adaptive(light: 0xFFFFFF, dark: 0x262628)
+    static let text = Color.adaptive(light: 0x1B1B1D, dark: 0xEDEDEF)
+    static let text2 = Color.adaptive(light: 0x5B5B61, dark: 0xA6A6AB)
+    static let text3 = Color.adaptive(light: 0x737379, dark: 0x85858B)
+    /// Hairlines, and the edge of what can be pressed or typed into.
+    static let line = Color.adaptive(light: 0x000000, dark: 0xFFFFFF, veil: (0.085, 0.075))
+    static let edge = Color.adaptive(light: 0x000000, dark: 0xFFFFFF, veil: (0.17, 0.14))
+    /// Behind what is picked, what the pointer is on, and what one types into.
+    static let picked = Color.adaptive(light: 0x000000, dark: 0xFFFFFF, veil: (0.06, 0.085))
+    static let hover = Color.adaptive(light: 0x000000, dark: 0xFFFFFF, veil: (0.025, 0.04))
+    /// The empty part of a gauge.
+    static let track = Color.adaptive(light: 0x000000, dark: 0xFFFFFF, veil: (0.12, 0.13))
+    static let red = Color.adaptive(light: 0xC0332A, dark: 0xF27067)
+    static let amber = Color.adaptive(light: 0x8F5A00, dark: 0xE0A33F)
+    /// The one button that matters.
+    static let strong = Color.adaptive(light: 0x1B1B1D, dark: 0xEDEDEF)
+    static let onStrong = Color.adaptive(light: 0xFFFFFF, dark: 0x1C1C1D)
+    static let terminal = Color(hex: 0x121213)
     /// From idle to flat out.
-    static let heat = [Color.adaptive(light: 0xE4E9F3, dark: 0x1E2431), .adaptive(light: 0xF6DDCB, dark: 0x3A2B28), .adaptive(light: 0xF0B791, dark: 0x764731),
-                       .adaptive(light: 0xE07B3E, dark: 0xD57740), .adaptive(light: 0xAD4308, dark: 0xFFB583)]
+    static let heat = [Color.adaptive(light: 0xF0F0F1, dark: 0x242426), .adaptive(light: 0xDDDDE0, dark: 0x343437), .adaptive(light: 0xBFBFC4, dark: 0x505055), .adaptive(light: 0x8E8E95, dark: 0x85858B), .adaptive(light: 0x4B4B50, dark: 0xD0D0D4)]
 }
 
+/// Sizes. Those that hold text grow with it.
 enum Metrics {
-    static let page: CGFloat = 46, narrow: CGFloat = 30, top: CGFloat = 92
-    static let section: CGFloat = 44
-    static let hero: CGFloat = 24, tile: CGFloat = 22, field: CGFloat = 13
-    /// The side bar, which floats.
-    static let bar: CGFloat = 242, gap: CGFloat = 12
-    /// Free at the lower end of a page, so that the shelf hides nothing.
-    static let shelf: CGFloat = 134
+    /// How large the person wants everything, from 0.85 to 1.4.
+    static var zoom = CGFloat(UserDefaults.standard.object(forKey: "zoom") as? Double ?? 1)
+    /// From the edge of a page or list to its content.
+    static let edge: CGFloat = 20
+    static let radius: CGFloat = 7
+    static var row: CGFloat { 38 * zoom }
+    static var compact: CGFloat { 30 * zoom }
+    static var tall: CGFloat { 54 * zoom }
+    static var details: CGFloat { 306 * zoom }
 }
 
 extension Font {
-    /// The name of a page.
-    static let statement = Font.system(size: 40, weight: .bold)
-    static let title = Font.system(size: 24, weight: .semibold)
-    static let heading = Font.system(size: 18, weight: .semibold)
-    static let reading = Font.system(size: 14.5)
-    static let quiet = Font.system(size: 13)
-    /// Names of servers and readings: digits of equal width, so that nothing jumps.
-    static func unit(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font { .system(size: size, weight: weight).monospacedDigit() }
-    /// Only for what is code: the text of files and logs.
-    static func code(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font { .system(size: size, weight: weight, design: .monospaced) }
+    static func sized(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font { .system(size: size * Metrics.zoom, weight: weight) }
+    static var title: Font { sized(16, .semibold) }
+    static var heading: Font { sized(14, .semibold) }
+    static var reading: Font { sized(14) }
+    static var quiet: Font { sized(12.5) }
+    /// Heads of columns and groups.
+    static var label: Font { sized(12, .medium) }
+    /// Only for what is code or an address: paths, ports, versions, commands.
+    static func code(_ size: CGFloat = 12.5, _ weight: Font.Weight = .regular) -> Font { .system(size: size * Metrics.zoom, weight: weight, design: .monospaced) }
 }
 
-/// The ground of every window: deep and cool, with light falling in from above.
-struct Backdrop: View {
-    @Environment(\.colorScheme) private var scheme
+/// How something stands, by shape and color. Words always stand beside it.
+struct Sign: View {
+    enum Kind { case fine, warning, failed, waiting, running, done }
+    var kind: Kind
 
     var body: some View {
-        let dark = scheme == .dark
-        Ink.canvas.overlay {
-            ZStack {
-                light(dark ? 0x352F5C : 0xDDD2FC, dark ? 0.62 : 0.95, .init(x: 0.84, y: -0.02), 0.62)
-                light(dark ? 0x2B4570 : 0xC6DFFF, dark ? 0.72 : 0.95, .init(x: 0.42, y: -0.16), 0.74)
-                light(dark ? 0x21406A : 0xB4D8FF, dark ? 0.80 : 0.95, .init(x: -0.05, y: 0.92), 0.46)
+        Group {
+            switch kind {
+            case .fine: Circle().fill(Ink.text3.opacity(0.75)).frame(width: 6, height: 6)
+            case .warning: Image(systemName: "triangle.fill").font(.sized(9)).foregroundStyle(Ink.amber)
+            case .failed: Image(systemName: "xmark.square.fill").font(.sized(11)).foregroundStyle(Ink.red)
+            case .waiting: Circle().strokeBorder(Ink.text3, style: StrokeStyle(lineWidth: 1, dash: [2, 2])).frame(width: 9, height: 9)
+            case .running: ProgressView().controlSize(.mini)
+            case .done: Image(systemName: "checkmark").font(.sized(9, .bold)).foregroundStyle(Ink.text2)
             }
         }
-        .ignoresSafeArea().accessibilityHidden(true)
-    }
-
-    private func light(_ color: UInt32, _ strength: Double, _ center: UnitPoint, _ reach: CGFloat) -> some View {
-        EllipticalGradient(colors: [Color(hex: color, opacity: strength), Color(hex: color, opacity: 0)], center: center, startRadiusFraction: 0, endRadiusFraction: reach)
+        .frame(width: 12, height: 12).accessibilityHidden(true)
     }
 }
 
-/// A surface for one thing that can be opened or decided about. With a tint,
-/// some of that color falls on its upper corner.
-struct Panel: ViewModifier {
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.colorSchemeContrast) private var contrast
-    var padding: CGFloat = 24
-    var radius = Metrics.tile
-    var lifted = false
-    var tint: Color?
-
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous), dark = scheme == .dark
-        content
-            .padding(padding)
-            .background {
-                shape.fill((lifted ? Ink.lifted : Ink.panel).opacity(0.94))
-                    .overlay { if let tint { shape.fill(EllipticalGradient(colors: [tint.opacity(dark ? 0.15 : 0.11), tint.opacity(0)], center: .topLeading, startRadiusFraction: 0, endRadiusFraction: 0.95)) } }
-                    .shadow(color: dark ? .black.opacity(lifted ? 0.34 : 0.10) : Color(hex: 0x344466, opacity: lifted ? 0.20 : 0.10), radius: lifted ? 20 : 11, y: lifted ? 10 : 5)
-            }
-            .overlay { shape.strokeBorder(contrast == .increased ? Ink.text3 : Ink.edge, lineWidth: 1) }
+extension Sign {
+    init(_ health: Health) {
+        switch health {
+        case .ok: self.init(kind: .fine)
+        case .attention: self.init(kind: .warning)
+        case .offline: self.init(kind: .failed)
+        case .pending: self.init(kind: .waiting)
+        }
     }
 }
 
-extension View {
-    func panel(padding: CGFloat = 24, radius: CGFloat = Metrics.tile, lifted: Bool = false, tint: Color? = nil) -> some View { modifier(Panel(padding: padding, radius: radius, lifted: lifted, tint: tint)) }
-}
+/// A share as a short bar with a mark where it gets too much, and the figure.
+struct Gauge: View {
+    var value: Double?
+    var limit = 0.85
+    /// Where it usually is, if enough is known.
+    var usual: ClosedRange<Double>?
+    var width: CGFloat = 52
+    /// What it is a share of, for those who cannot see the column.
+    var name = ""
 
-/// The sign of a feature on a soft square of its color.
-struct Medal: View {
-    var symbol: String
-    var tint: Color
-    var size: CGFloat = 46
     var body: some View {
-        Image(systemName: symbol).font(.system(size: size * 0.42, weight: .medium)).foregroundStyle(tint)
-            .frame(width: size, height: size).background(tint.opacity(0.15), in: RoundedRectangle(cornerRadius: size * 0.32, style: .continuous))
-            .accessibilityHidden(true)
+        if let value {
+            let much = value >= limit
+            HStack(spacing: 9) {
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Ink.track)
+                    if let usual { RoundedRectangle(cornerRadius: 1).fill(Ink.track).frame(width: max(3, width * (usual.upperBound - usual.lowerBound)), height: 8).offset(x: width * usual.lowerBound) }
+                    Capsule().fill(much ? Ink.amber : Ink.text2).frame(width: max(2, width * min(1, value)))
+                    if limit < 1 { Ink.text3.frame(width: 1, height: 8).offset(x: width * limit) }
+                }
+                .frame(width: width, height: 4)
+                Text(value.percent).monospacedDigit().foregroundStyle(much ? Ink.amber : Ink.text).frame(width: 38 * Metrics.zoom, alignment: .trailing)
+            }
+            .font(.reading).accessibilityElement(children: .ignore).accessibilityLabel("\(name) \(value.percent)\(much ? ", too much" : "")")
+        } else {
+            Text("–").font(.reading).foregroundStyle(Ink.text3).accessibilityLabel("\(name) unknown")
+        }
     }
 }
 
-/// The buttons of the app: round, quiet, and one that matters.
-struct Pill: ButtonStyle {
-    enum Kind { case soft, main, hot, bare }
-    var kind = Kind.soft
-    var height: CGFloat = 34
-    /// As wide as there is room, instead of as wide as its words.
-    var stretched = false
+extension [Double] {
+    /// Between which values most of the readings lie; nil when there are too few.
+    var usual: ClosedRange<Double>? {
+        guard count >= 24 else { return nil }
+        let sorted = sorted()
+        return sorted[count / 10]...sorted[count - 1 - count / 10]
+    }
+}
 
-    func makeBody(configuration: Configuration) -> some View { Face(kind: kind, height: height, stretched: stretched, configuration: configuration) }
+/// How a reading went, from 0 to 1, always on the same scale so that lines can be
+/// compared. It ends where the readings end.
+struct Spark: View {
+    var series: [Double?]
+    var tint = Ink.text2
+    var filled = false
+    var limit: Double?
+    /// Lines at every quarter, for the large ones.
+    var ruled = false
+
+    var body: some View {
+        Canvas { context, size in
+            func y(_ value: Double) -> CGFloat { size.height - 1 - CGFloat(min(1, max(0, value))) * (size.height - 2) }
+            if ruled { for quarter in 0...4 { let at = y(Double(quarter) / 4); context.fill(Path(CGRect(x: 0, y: at, width: size.width, height: 1)), with: .color(Ink.line)) } }
+            if let limit { context.stroke(Path { $0.move(to: CGPoint(x: 0, y: y(limit))); $0.addLine(to: CGPoint(x: size.width, y: y(limit))) }, with: .color(tint.opacity(0.7)), style: StrokeStyle(lineWidth: 1, dash: [3, 3])) }
+            guard series.count > 1 else { return }
+            let step = size.width / CGFloat(series.count - 1)
+            var line = Path(), last: CGPoint?, first: CGPoint?
+            for (i, value) in series.enumerated() {
+                guard let value else { last = nil; continue }
+                let point = CGPoint(x: CGFloat(i) * step, y: y(value))
+                if last == nil { line.move(to: point); if first == nil { first = point } } else { line.addLine(to: point) }
+                last = point
+            }
+            if filled, let first, let end = line.currentPoint, !series.contains(where: { $0 == nil }) {
+                var area = line
+                area.addLine(to: CGPoint(x: end.x, y: size.height)); area.addLine(to: CGPoint(x: first.x, y: size.height)); area.closeSubpath()
+                context.fill(area, with: .color(tint.opacity(0.08)))
+            }
+            context.stroke(line, with: .color(tint), style: StrokeStyle(lineWidth: ruled ? 1.3 : 1.2, lineJoin: .round))
+            if last == nil, let end = line.currentPoint { context.fill(Path(ellipseIn: CGRect(x: end.x - 1.7, y: end.y - 1.7, width: 3.4, height: 3.4)), with: .color(tint)) }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// The buttons: one that matters, ordinary ones, and quiet ones in rows.
+struct Press: ButtonStyle {
+    enum Kind { case strong, normal, quiet }
+    var kind = Kind.normal
+    var danger = false
+
+    func makeBody(configuration: Configuration) -> some View { Face(kind: kind, danger: danger, configuration: configuration) }
 
     private struct Face: View {
         @Environment(\.isEnabled) private var enabled
-        @Environment(\.colorSchemeContrast) private var contrast
         @State private var hovering = false
         var kind: Kind
-        var height: CGFloat
-        var stretched: Bool
+        var danger: Bool
         var configuration: Configuration
 
-        private var colors: (fill: Color, ink: Color) {
-            switch kind {
-            case .soft: (Ink.soft, Ink.text)
-            case .main: (.clear, Ink.onAccent)
-            case .hot: (Ink.hot, Ink.onHot)
-            case .bare: (hovering ? Ink.soft : .clear, Ink.text2)
-            }
-        }
-
         var body: some View {
-            configuration.label
-                .font(.system(size: height > 44 ? 15 : height < 34 ? 13 : 14, weight: .medium)).lineLimit(1).foregroundStyle(colors.ink)
-                .fixedSize(horizontal: !stretched, vertical: true).frame(maxWidth: stretched ? .infinity : nil)
-                .padding(.horizontal, height * 0.49).frame(minWidth: height, minHeight: height)
-                .background { if kind == .main { Capsule().fill(Ink.main).shadow(color: Color(hex: 0xEA7128, opacity: 0.24), radius: 9, y: 3) } else { Capsule().fill(colors.fill) } }
-                .overlay { if contrast == .increased { Capsule().strokeBorder(Ink.text3) } else if kind != .bare { Capsule().strokeBorder(LinearGradient(colors: [.white.opacity(kind == .main ? 0.42 : 0.12), .clear], startPoint: .top, endPoint: .center), lineWidth: 1) } }
-                .brightness(hovering && kind != .bare ? 0.05 : 0)
-                .scaleEffect(configuration.isPressed ? 0.97 : 1)
-                .opacity(enabled ? 1 : 0.4)
-                .contentShape(Capsule())
-                .onHover { hovering = $0 }
-                .animation(.smooth(duration: 0.16), value: hovering).animation(.smooth(duration: 0.12), value: configuration.isPressed)
+            let shape = RoundedRectangle(cornerRadius: Metrics.radius, style: .continuous)
+            configuration.label.font(.sized(13, .medium)).lineLimit(1).fixedSize()
+                .foregroundStyle(danger ? Ink.red : kind == .strong ? Ink.onStrong : kind == .quiet && !hovering ? Ink.text2 : Ink.text)
+                .padding(.horizontal, kind == .quiet ? 8 : 11).frame(height: 27 * Metrics.zoom)
+                .background(kind == .strong ? Ink.strong : kind == .normal ? Ink.raised : hovering ? Ink.hover : .clear, in: shape)
+                .overlay { if kind == .normal { shape.strokeBorder(Ink.edge) } }
+                .opacity(!enabled ? 0.4 : configuration.isPressed ? 0.7 : 1).contentShape(shape).onHover { hovering = $0 }
         }
     }
 }
 
-extension ButtonStyle where Self == Pill {
-    static var soft: Pill { Pill() }
-    static var main: Pill { Pill(kind: .main, height: 38) }
-    static var hot: Pill { Pill(kind: .hot, height: 36) }
-    static var bare: Pill { Pill(kind: .bare) }
-    static func pill(_ kind: Pill.Kind, _ height: CGFloat, stretched: Bool = false) -> Pill { Pill(kind: kind, height: height, stretched: stretched) }
-}
-
-/// A round button with a sign, on top of the window.
-struct RoundSign: View {
-    var symbol: String
-    @State private var hovering = false
-    var body: some View {
-        Image(systemName: symbol).font(.system(size: 14, weight: .medium)).foregroundStyle(Ink.text)
-            .frame(width: 36, height: 36).background(hovering ? Ink.lifted : Ink.soft, in: Circle()).overlay { Circle().strokeBorder(Ink.edge) }.contentShape(Circle())
-            .onHover { hovering = $0 }.animation(.smooth(duration: 0.16), value: hovering)
-    }
+extension ButtonStyle where Self == Press {
+    static var strong: Press { Press(kind: .strong) }
+    static var normal: Press { Press() }
+    static var quiet: Press { Press(kind: .quiet) }
+    static var danger: Press { Press(danger: true) }
 }
 
 /// The words between which one chooses; the chosen one is underlined.
 struct Tabs<Value: Hashable>: View {
-    var options: [(value: Value, title: String)]
+    var options: [(value: Value, title: String, count: Int)]
     @Binding var chosen: Value
-    @Namespace private var space
 
     var body: some View {
-        HStack(spacing: 31) {
+        HStack(spacing: 22) {
             ForEach(options, id: \.value) { option in
                 let on = option.value == chosen
-                Button { withAnimation(.smooth(duration: 0.25)) { chosen = option.value } } label: {
-                    Text(option.title).font(.system(size: 15, weight: on ? .semibold : .medium)).foregroundStyle(on ? Ink.text : Ink.text2).padding(.vertical, 17)
-                        .overlay(alignment: .bottom) { if on { Capsule().fill(Ink.accent).frame(height: 3).matchedGeometryEffect(id: "line", in: space) } }
-                        .contentShape(Rectangle())
+                Button { chosen = option.value } label: {
+                    HStack(spacing: 6) {
+                        Text(option.title).fontWeight(on ? .medium : .regular).foregroundStyle(on ? Ink.text : Ink.text2)
+                        if option.count > 0 { Text("\(option.count)").foregroundStyle(Ink.text3).monospacedDigit() }
+                    }
+                    .font(.reading).frame(height: 39 * Metrics.zoom).overlay(alignment: .bottom) { if on { Ink.text.frame(height: 1.5) } }.contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
             }
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(alignment: .bottom) { Ink.line.frame(height: 1) }
+        .padding(.horizontal, Metrics.edge).background(alignment: .bottom) { Ink.line.frame(height: 1) }
     }
 }
 
-/// A few choices in one round field.
+/// A few choices in one field.
 struct Switcher<Value: Hashable>: View {
     var options: [(value: Value, title: String)]
     @Binding var chosen: Value
-    @Namespace private var space
 
     var body: some View {
         HStack(spacing: 0) {
             ForEach(options, id: \.value) { option in
                 let on = option.value == chosen
-                Button { withAnimation(.smooth(duration: 0.25)) { chosen = option.value } } label: {
-                    Text(option.title).font(.system(size: 13.5, weight: .medium)).foregroundStyle(on ? Ink.text : Ink.text2).lineLimit(1).padding(.horizontal, 17).frame(height: 30)
-                        .background { if on { Capsule().fill(Ink.knob).shadow(color: .black.opacity(0.12), radius: 5, y: 2).matchedGeometryEffect(id: "knob", in: space) } }
-                        .contentShape(Capsule())
+                Button { chosen = option.value } label: {
+                    Text(option.title).font(.quiet).foregroundStyle(on ? Ink.text : Ink.text2).lineLimit(1).padding(.horizontal, 10).frame(height: 23 * Metrics.zoom)
+                        .background(on ? Ink.picked : .clear, in: RoundedRectangle(cornerRadius: 5, style: .continuous)).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
             }
         }
-        .padding(3).background(Ink.field, in: Capsule()).fixedSize()
+        .padding(2).background(Ink.hover, in: RoundedRectangle(cornerRadius: Metrics.radius, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: Metrics.radius, style: .continuous).strokeBorder(Ink.line) }.fixedSize()
     }
 }
 
-extension Ink {
-    static let knob = Color.adaptive(light: 0xFFFFFF, dark: 0x3B4356)
-    /// Behind terminals and logs, in light windows, too.
-    static let terminal = Color(hex: 0x080C14)
-}
-
-/// A round field to look for something.
-struct SearchField: View {
+/// A field to narrow down a list.
+struct FilterField: View {
     var prompt: String
     @Binding var text: String
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass").font(.system(size: 14, weight: .medium)).foregroundStyle(Ink.text3)
+        HStack(spacing: 7) {
+            Image(systemName: "magnifyingglass").font(.sized(11, .medium)).foregroundStyle(Ink.text3)
             TextField(prompt, text: $text).textFieldStyle(.plain).font(.reading)
-            if !text.isEmpty { Button { text = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Ink.text3) }.buttonStyle(.plain).accessibilityLabel("Clear") }
+            if !text.isEmpty { Button { text = "" } label: { Image(systemName: "xmark.circle.fill").font(.sized(11)).foregroundStyle(Ink.text3) }.buttonStyle(.plain).accessibilityLabel("Clear") }
         }
-        .padding(.horizontal, 14).frame(height: 36).background(Ink.field, in: Capsule()).overlay { Capsule().strokeBorder(Ink.edge) }
+        .typed()
+    }
+}
+
+extension View {
+    /// The look of something one types into.
+    func typed() -> some View {
+        textFieldStyle(.plain).font(.reading).padding(.horizontal, 10).frame(height: 28 * Metrics.zoom)
+            .background(Ink.hover, in: RoundedRectangle(cornerRadius: Metrics.radius, style: .continuous)).overlay { RoundedRectangle(cornerRadius: Metrics.radius, style: .continuous).strokeBorder(Ink.edge) }
     }
 }
 
@@ -270,115 +282,113 @@ struct SearchField: View {
 struct Field<Content: View>: View {
     var title: String
     @ViewBuilder var content: Content
-    var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Text(title).font(.system(size: 13.5, weight: .medium)).foregroundStyle(Ink.text2)
-            content
-        }
-    }
+    var body: some View { VStack(alignment: .leading, spacing: 5) { Text(title).font(.quiet).foregroundStyle(Ink.text2); content } }
 }
 
-extension View {
-    /// The look of something one types into.
-    func typed() -> some View { textFieldStyle(.plain).font(.system(size: 14.5)).padding(.horizontal, 14).frame(height: 40).background(Ink.field, in: RoundedRectangle(cornerRadius: Metrics.field, style: .continuous)).overlay { RoundedRectangle(cornerRadius: Metrics.field, style: .continuous).strokeBorder(Ink.edge) } }
-}
-
-/// The top of every page: one sentence that says how things are.
-struct PageHeader<Trailing: View>: View {
-    var title, subtitle: String
-    @ViewBuilder var trailing: Trailing
-
-    var body: some View {
-        HStack(alignment: .bottom, spacing: 32) {
-            Statement(title: title, subtitle: subtitle)
-            Spacer(minLength: 0)
-            HStack(spacing: 12) { trailing }.fixedSize()
-        }
-    }
-}
-
-extension PageHeader where Trailing == EmptyView {
-    init(title: String, subtitle: String) { self.init(title: title, subtitle: subtitle) { EmptyView() } }
-}
-
-struct Statement: View {
-    var title, subtitle: String
-    var width: CGFloat = 660
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text(title).font(.statement).tracking(-1.4).lineSpacing(-2).foregroundStyle(Ink.text)
-                .lineLimit(2).minimumScaleFactor(0.55).fixedSize(horizontal: false, vertical: true)
-                .contentTransition(.opacity).textSelection(.enabled).accessibilityAddTraits(.isHeader)
-            if !subtitle.isEmpty { Text(subtitle).font(.system(size: 15)).foregroundStyle(Ink.text2).lineSpacing(3).fixedSize(horizontal: false, vertical: true) }
-        }
-        .frame(maxWidth: width, alignment: .leading)
-    }
-}
-
-/// What a part of a page is about, with something to do at its end.
-struct SectionTitle<Trailing: View>: View {
+/// The line above a list: what it holds, how many, and what to do with it.
+struct Head<Trailing: View>: View {
     var text: String
     var more = ""
+    var height: CGFloat = 44
     @ViewBuilder var trailing: Trailing
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 14) {
-            Text(text).font(.title).tracking(-0.6).accessibilityAddTraits(.isHeader)
-            if !more.isEmpty { Text(more).font(.quiet).foregroundStyle(Ink.text3) }
-            Spacer(minLength: 0)
+        HStack(spacing: 7) {
+            Text(text).font(.heading).accessibilityAddTraits(.isHeader)
+            if !more.isEmpty { Text(more).font(.reading).foregroundStyle(Ink.text3).monospacedDigit() }
+            Spacer(minLength: 12)
             trailing
         }
-        .padding(.bottom, 16)
+        .lineLimit(1).padding(.horizontal, Metrics.edge).frame(height: height)
     }
 }
-
-extension SectionTitle where Trailing == EmptyView {
-    init(_ text: String, more: String = "") { self.init(text: text, more: more) { EmptyView() } }
+extension Head where Trailing == EmptyView {
+    init(_ text: String, more: String = "", height: CGFloat = 44) { self.init(text: text, more: more, height: height) { EmptyView() } }
 }
 
-/// A word that leads somewhere.
-struct Leads: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.system(size: 14, weight: .medium)).foregroundStyle(Ink.accent).opacity(configuration.isPressed ? 0.6 : 1).contentShape(Rectangle())
-    }
-}
-extension ButtonStyle where Self == Leads { static var leads: Leads { Leads() } }
-
-/// A scrolling page with the margins all pages share.
-struct Page<Content: View>: View {
-    /// Between the sentence on top and what follows.
-    var spacing: CGFloat = 30
+/// A line of a list. It can be picked, and tells the pointer that it can.
+struct Line<Content: View>: View {
+    var picked = false
+    var height = Metrics.row
     @ViewBuilder var content: Content
-    @State private var narrow = false
+    @State private var hovering = false
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: spacing) { content }
-                .foregroundStyle(Ink.text)
-                .padding(.horizontal, narrow ? Metrics.narrow : Metrics.page)
-                .padding(.top, Metrics.top).padding(.bottom, Metrics.shelf)
-                .frame(maxWidth: 1240 + 2 * Metrics.page, alignment: .leading)
-                .frame(maxWidth: .infinity)
-        }
-        .scrollEdgeEffectStyle(.soft, for: .top)
-        .onGeometryChange(for: Bool.self) { $0.size.width < 900 } action: { narrow = $0 }
+        HStack(spacing: 0) { content }
+            .font(.reading).lineLimit(1).padding(.horizontal, Metrics.edge).frame(height: height).frame(maxWidth: .infinity, alignment: .leading)
+            .background(picked ? Ink.picked : hovering ? Ink.hover : .clear).overlay(alignment: .bottom) { Ink.line.frame(height: 1) }
+            .contentShape(Rectangle()).onHover { hovering = $0 }
     }
 }
 
-/// When there is nothing to show yet: a sign, a sentence and what to do.
-struct Beginning<Action: View>: View {
-    var symbol, text: String
-    @ViewBuilder var action: Action
-
+/// A part of the details beside a list.
+struct Part<Content: View>: View {
+    var title: String
+    @ViewBuilder var content: Content
     var body: some View {
-        VStack(alignment: .leading, spacing: 26) {
-            Image(systemName: symbol).font(.system(size: 26, weight: .regular)).foregroundStyle(Ink.accent)
-                .frame(width: 68, height: 68).background(Ink.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-            Text(text).font(.system(size: 15)).foregroundStyle(Ink.text2).lineSpacing(4).frame(maxWidth: 480, alignment: .leading)
-            action
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title).font(.label).foregroundStyle(Ink.text3).padding(.bottom, 6).accessibilityAddTraits(.isHeader)
+            content
+            Ink.line.frame(height: 1).padding(.vertical, 15)
         }
-        .padding(.top, 20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Something, what it is about, and a value at the end of the line.
+struct Fact: View {
+    var name: String
+    var about = ""
+    var value = ""
+    var code = false
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(name).font(code ? .code() : .reading)
+            if !about.isEmpty { Text(about).foregroundStyle(Ink.text2).truncationMode(.middle) }
+            Spacer(minLength: 6)
+            Text(value).foregroundStyle(Ink.text3).monospacedDigit().layoutPriority(1)
+        }
+        .font(.reading).lineLimit(1).frame(height: 27 * Metrics.zoom).accessibilityElement(children: .combine)
+    }
+}
+
+/// Names and values under each other.
+struct Facts: View {
+    var rows: [(name: String, value: String, code: Bool)]
+    var body: some View {
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 8) {
+            ForEach(rows.filter { !$0.value.isEmpty }, id: \.name) { row in
+                GridRow {
+                    Text(row.name).foregroundStyle(Ink.text3).frame(width: 88 * Metrics.zoom, alignment: .leading)
+                    Text(row.value).font(row.code ? .code() : .reading).foregroundStyle(row.code ? Ink.text2 : Ink.text).textSelection(.enabled).lineLimit(3)
+                }
+            }
+        }
+        .font(.reading)
+    }
+}
+
+/// How far something is.
+struct Track: View {
+    var value: Double?
+    var width: CGFloat = 110
+    var body: some View {
+        ZStack(alignment: .leading) { Capsule().fill(Ink.track); Capsule().fill(Ink.text).frame(width: max(3, width * min(1, max(0, value ?? 0)))).opacity(value == nil ? 0 : 1) }
+            .frame(width: width, height: 4).accessibilityElement().accessibilityLabel("Progress").accessibilityValue(value?.percent ?? "going on")
+    }
+}
+
+/// When a list is empty: what it is for, and the one thing to begin with.
+struct Beginning<Action: View>: View {
+    var title, text: String
+    @ViewBuilder var action: Action
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.title)
+            Text(text).font(.reading).foregroundStyle(Ink.text2).lineSpacing(2).frame(maxWidth: 440, alignment: .leading)
+            HStack(spacing: 8) { action }.padding(.top, 11)
+        }
+        .padding(Metrics.edge).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
 

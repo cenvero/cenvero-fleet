@@ -84,6 +84,8 @@ final class Browser {
 struct FilesPanel: View {
     @Environment(AppModel.self) private var model
     var browser: Browser
+    /// The folder beside this one, to copy to.
+    var other: Browser?
     @State private var asking: Asking?
     @State private var answer = ""
     @State private var dropping = false
@@ -103,8 +105,8 @@ struct FilesPanel: View {
             list
             footer
         }
-        .overlay { if dropping { RoundedRectangle(cornerRadius: Metrics.tile, style: .continuous).strokeBorder(Ink.accent, lineWidth: 2.5).padding(-14) } }
-        .dropDestination(for: URL.self) { urls, _ in upload(urls) } isTargeted: { dropping = $0 }
+        .overlay { if dropping { RoundedRectangle(cornerRadius: Metrics.field, style: .continuous).strokeBorder(Ink.accent, lineWidth: 2).background(Ink.accent.opacity(0.07), in: RoundedRectangle(cornerRadius: Metrics.field, style: .continuous)).padding(-6).allowsHitTesting(false) } }
+        .dropDestination(for: Dropped.self) { items, _ in take(items) } isTargeted: { dropping = $0 }
         .task { await browser.start(model.client) }
         .sheet(item: $reading) { Reader(server: server, entry: $0).environment(model) }
         .alert(title, isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }), presenting: asking) { buttons($0) } message: { message($0) }
@@ -112,29 +114,34 @@ struct FilesPanel: View {
 
     private var crumbs: some View {
         HStack(spacing: 9) {
-            Button { Task { await browser.goBack(model.client) } } label: { Image(systemName: "chevron.left").font(.system(size: 15, weight: .semibold)).frame(width: 24, height: 30).contentShape(Rectangle()) }
+            Button { Task { await browser.goBack(model.client) } } label: { Image(systemName: "chevron.left").font(.system(size: 12, weight: .semibold)).frame(width: 22, height: 28).contentShape(Rectangle()) }
                 .buttonStyle(.plain).disabled(!browser.canGoBack).foregroundStyle(browser.canGoBack ? Ink.text : Ink.text3.opacity(0.5)).help("Back").padding(.trailing, 8)
-            Button { open("/") } label: { Image(systemName: "internaldrive").font(.system(size: 16)) }.buttonStyle(.plain).foregroundStyle(Ink.text2).help("Top folder")
+            Button { open("/") } label: { Image(systemName: "internaldrive").font(.system(size: 13)) }.buttonStyle(.plain).foregroundStyle(Ink.text2).help("Top folder")
             ForEach(Array(browser.parts.enumerated()), id: \.offset) { index, part in
-                Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(Ink.text3)
+                Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(Ink.text3)
                 Button(part.name) { open(part.path) }.buttonStyle(.plain)
-                    .font(.system(size: 17, weight: index == browser.parts.count - 1 ? .semibold : .regular)).foregroundStyle(index == browser.parts.count - 1 ? Ink.text : Ink.text2).lineLimit(1)
+                    .font(.system(size: 14, weight: index == browser.parts.count - 1 ? .semibold : .regular)).foregroundStyle(index == browser.parts.count - 1 ? Ink.text : Ink.text2).lineLimit(1)
             }
             Spacer()
             if browser.loading { ProgressView().controlSize(.small) }
-            Button("New folder") { ask(.folder, "New folder") }.buttonStyle(.soft)
+            Button { ask(.folder, "New folder") } label: { Image(systemName: "folder.badge.plus").font(.system(size: 14, weight: .medium)).foregroundStyle(Ink.text2).frame(width: 28, height: 28).contentShape(Rectangle()) }.buttonStyle(.plain).help("New folder").accessibilityLabel("New folder")
         }
-        .frame(height: 40).padding(.bottom, 18)
+        .padding(.horizontal, 12).frame(height: 38).background(Ink.field, in: RoundedRectangle(cornerRadius: 11, style: .continuous)).padding(.bottom, 8)
     }
 
     private var list: some View {
-        Table(browser.entries, selection: Binding(get: { browser.selection }, set: { browser.selection = $0 })) {
+        Table(of: FileEntry.self, selection: Binding(get: { browser.selection }, set: { browser.selection = $0 })) {
             TableColumn("Name") { entry in
-                Label { Text(entry.name).lineLimit(1) } icon: { Image(systemName: entry.isFolder ? "folder.fill" : entry.isLink ? "arrow.turn.up.right" : "doc.text").foregroundStyle(browser.selection.contains(entry.name) ? AnyShapeStyle(.primary) : AnyShapeStyle(entry.isFolder ? Ink.accent : Ink.text3)) }
-                    .font(.unit(15)).padding(.vertical, 7)
+                HStack(spacing: 11) {
+                    if entry.isFolder { FolderSign(size: 25).frame(width: 26) } else { Image(systemName: entry.isLink ? "arrow.turn.up.right" : "doc.text").font(.system(size: 15)).foregroundStyle(browser.selection.contains(entry.name) ? AnyShapeStyle(.primary) : AnyShapeStyle(Ink.text3)).frame(width: 26) }
+                    Text(entry.name).lineLimit(1)
+                }
+                .font(.unit(14, .medium)).padding(.vertical, 6)
             }
-            TableColumn("Size") { entry in Text(entry.isFolder ? "" : entry.size.size).font(.unit(15)) }.width(96).alignment(.trailing)
-            TableColumn("Changed") { Text($0.changed).font(.unit(15)).foregroundStyle(.secondary) }.width(150).alignment(.trailing)
+            TableColumn("Size") { entry in Text(entry.isFolder ? "" : entry.size.size).font(.unit(13.5)).foregroundStyle(.secondary) }.width(82).alignment(.trailing)
+            TableColumn("Changed") { Text($0.changed).font(.unit(13.5)).foregroundStyle(.secondary).lineLimit(1) }.width(112).alignment(.trailing)
+        } rows: {
+            ForEach(browser.entries) { entry in TableRow(entry).draggable(Carried(server: server, path: entry.path, name: entry.name, folder: entry.isFolder).text) }
         }
         .scrollContentBackground(.hidden).alternatingRowBackgrounds(.disabled).padding(.horizontal, -8)
         .contextMenu(forSelectionType: String.self) { names in
@@ -144,7 +151,8 @@ struct FilesPanel: View {
                 Button("Rename…") { ask(.rename(entry), entry.name) }
             }
             if !entries.isEmpty {
-                Button("Download") { download(entries) }
+                if let other { Button("Copy to \(other.server.isEmpty ? "this Mac" : other.server)") { bring(entries.map { Carried(server: server, path: $0.path, name: $0.name, folder: $0.isFolder) }, to: other) } }
+                if !server.isEmpty { Button("Download") { download(entries) } }
                 Button("Copy path") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(entries.map(\.path).joined(separator: "\n"), forType: .string) }
                 Divider()
                 Button("Delete…", role: .destructive) { asking = .delete(entries) }
@@ -158,24 +166,28 @@ struct FilesPanel: View {
                 ContentUnavailableView { Label("This folder can’t be shown", systemImage: "folder.badge.questionmark") } description: { Text(problem) } actions: {
                     Button("Try again") { open(browser.path) }
                 }
-                .background(Ink.canvas)
+                .background(Ink.panel)
             } else if browser.entries.isEmpty && !browser.loading {
-                ContentUnavailableView("Empty folder", systemImage: "folder", description: Text("Drop files here to upload them."))
+                ContentUnavailableView("Empty folder", systemImage: "folder", description: Text("Drop files here"))
             }
         }
     }
 
     private var footer: some View {
         HStack(spacing: 12) {
-            Text(summary).font(.system(size: 16, weight: .medium)).foregroundStyle(browser.chosen.isEmpty ? Ink.text3 : Ink.text).lineLimit(1)
+            Text(summary).font(.quiet).foregroundStyle(browser.chosen.isEmpty ? Ink.text3 : Ink.text).lineLimit(1)
             Spacer()
             if !browser.chosen.isEmpty {
-                Button("Compress") { compress() }
-                Button("Download") { download(browser.chosen) }
-                Button("Delete", role: .destructive) { asking = .delete(browser.chosen) }
+                if let other { Button { bring(browser.chosen.map { Carried(server: server, path: $0.path, name: $0.name, folder: $0.isFolder) }, to: other) } label: { Label("Copy to \(other.server.isEmpty ? "this Mac" : other.server)", systemImage: "arrow.right") }.buttonStyle(.pill(.main, 30)) }
+                Menu {
+                    Button("Pack into an archive") { compress() }
+                    if !server.isEmpty { Button("Download") { download(browser.chosen) } }
+                    Divider()
+                    Button("Delete…", role: .destructive) { asking = .delete(browser.chosen) }
+                } label: { Image(systemName: "ellipsis") }.menuStyle(.button).menuIndicator(.hidden).fixedSize().accessibilityLabel("More for what is selected")
             }
         }
-        .buttonStyle(.pill(.soft, 42)).frame(height: 42).padding(.top, 18)
+        .buttonStyle(.pill(.soft, 30)).frame(height: 32).padding(.top, 10)
     }
 
     private var summary: String {
@@ -210,7 +222,7 @@ struct FilesPanel: View {
         Button("Cancel", role: .cancel) {}
     }
     @ViewBuilder private func message(_ question: Asking) -> some View {
-        if case .delete = question { Text("There is no trash on \(server). This can’t be undone.") }
+        if case .delete = question { Text("There is no trash \(server.isEmpty ? "here" : "on \(server)"). This can’t be undone.") }
     }
 
     // MARK: Work
@@ -240,19 +252,33 @@ struct FilesPanel: View {
         change { try await $0.compress(names, in: path, archive: archive, server: server) }
     }
 
-    private func upload(_ urls: [URL]) -> Bool {
-        guard let client = model.client, !urls.isEmpty else { return false }
-        let taken = Set(browser.entries.map(\.name))
-        if let clash = urls.first(where: { taken.contains($0.lastPathComponent) }) {
-            model.report(FleetError(code: "exists", message: "“\(clash.lastPathComponent)” is already in this folder.", hint: "Rename one of them first."))
+    /// What was dropped here: from this Mac, or from another server.
+    private func take(_ items: [Dropped]) -> Bool {
+        let carried = items.compactMap { item -> Carried? in
+            switch item {
+            case .carried(let thing): return thing.server == server && (thing.path as NSString).deletingLastPathComponent == browser.path ? nil : thing
+            case .file(let url): return Carried(server: "", path: url.path(percentEncoded: false), name: url.lastPathComponent, folder: (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false)
+            }
+        }
+        guard !carried.isEmpty else { return false }
+        return bring(carried, to: browser)
+    }
+
+    /// Copies things into the folder another browser shows, one after the other.
+    @discardableResult
+    private func bring(_ things: [Carried], to target: Browser) -> Bool {
+        guard let client = model.client else { return false }
+        let taken = Set(target.entries.map(\.name)), where_ = target.server.isEmpty ? "this Mac" : target.server
+        if let clash = things.first(where: { taken.contains($0.name) }) {
+            model.report(FleetError(code: "exists", message: "“\(clash.name)” is already in that folder on \(where_)", hint: "Rename or delete one of them first"))
             return false
         }
-        model.attempt {
-            for url in urls {
-                let folder = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-                try await model.transfer(try await client.copy(from: ("", url.path(percentEncoded: false)), to: (server, browser.child(url.lastPathComponent)), isFolder: folder))
+        model.attempt("Copied to \(where_)") {
+            for thing in things {
+                let id = try await client.copy(from: (thing.server, thing.path), to: (target.server, target.child(thing.name)), isFolder: thing.folder)
+                try await model.transfer(id, way: "\(thing.server.isEmpty ? "This Mac" : thing.server) → \(target.server.isEmpty ? "this Mac" : target.server)")
             }
-            await browser.load(browser.path, client)
+            await target.load(target.path, client)
         }
         return true
     }
@@ -265,7 +291,7 @@ struct FilesPanel: View {
                 // Never over a file that is there already.
                 var name = entry.name, n = 2
                 while FileManager.default.fileExists(atPath: target.appending(path: name).path) { name = "\(n) " + entry.name; n += 1 }
-                try await model.transfer(try await client.copy(from: (server, entry.path), to: ("", target.appending(path: name).path(percentEncoded: false)), isFolder: entry.isFolder))
+                try await model.transfer(try await client.copy(from: (server, entry.path), to: ("", target.appending(path: name).path(percentEncoded: false)), isFolder: entry.isFolder), way: "\(server) → Downloads")
             }
         }
     }

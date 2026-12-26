@@ -10,15 +10,17 @@ struct FleetApp: App {
     var body: some Scene {
         Window("Fleet", id: "main") {
             RootView()
-                .environment(model)
-                .frame(minWidth: 960, minHeight: 640)
+                .environment(model).id(model.zoom)
+                .frame(minWidth: 900, minHeight: 600)
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in model.look(false) }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.look(true) }
                 .task { await Snapshots.takeIfAsked(model) }
                 .task { await LiveTest.runIfAsked(model) }
                 .task { await model.stayConnected() }
                 .task { if !model.isDemo { await model.updater.checkDaily() } }
         }
         .defaultSize(width: 1440, height: 900)
-        .windowToolbarStyle(.unified(showsTitle: false)).windowBackgroundDragBehavior(.enabled)
+        .windowToolbarStyle(.unified).windowBackgroundDragBehavior(.enabled)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("Add Server…") { model.addingServer = true }.keyboardShortcut("n")
@@ -26,6 +28,9 @@ struct FleetApp: App {
             SidebarCommands()
             CommandGroup(after: .toolbar) {
                 Button("Search…") { model.openPalette() }.keyboardShortcut("k")
+                Button("Larger") { model.zoom(by: 0.1) }.keyboardShortcut("+")
+                Button("Smaller") { model.zoom(by: -0.1) }.keyboardShortcut("-")
+                Button("Actual Size") { model.zoom(by: 0) }.keyboardShortcut("0")
                 Divider()
                 Button("Back") { model.goBack() }.keyboardShortcut("[").disabled(!model.canGoBack)
                 Button("Forward") { model.goForward() }.keyboardShortcut("]").disabled(!model.canGoForward)
@@ -38,7 +43,7 @@ struct FleetApp: App {
                 // The open server, or the marked ones.
                 let names = model.chosen
                 Group {
-                    Button("Open Terminal") { if let name = names.first { model.openTerminal(name) } }.keyboardShortcut("t").disabled(names.count != 1 || model.server(names.first ?? "")?.hasTerminal == false)
+                    Button("Open a Shell") { if let name = names.first { model.terminal(on: name) } }.keyboardShortcut("t").disabled(names.count != 1 || model.server(names.first ?? "")?.hasTerminal == false)
                     Divider()
                     Button("Look for Updates") { model.jobs.ask("check-updates", on: names, in: model) }.keyboardShortcut("u")
                     Button("Install Updates…") { model.jobs.ask("install-updates", on: names, in: model) }
@@ -60,7 +65,7 @@ struct FleetApp: App {
 
         Settings { SettingsView().environment(model) }
 
-        MenuBarExtra("Fleet", systemImage: model.insights.isEmpty ? "server.rack" : "exclamationmark.triangle.fill") {
+        MenuBarExtra("Fleet", systemImage: model.insights.isEmpty ? "server.rack" : "exclamationmark.triangle") {
             MenuBarView().environment(model)
         }
         .menuBarExtraStyle(.window)

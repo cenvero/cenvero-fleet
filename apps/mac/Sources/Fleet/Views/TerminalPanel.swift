@@ -12,7 +12,7 @@ struct TerminalWindow: View {
     var server: String
 
     var body: some View {
-        TerminalPanel(server: server).id(server).padding(8).background(SwiftUI.Color(hex: 0x111210))
+        TerminalPanel(server: server).id(server).padding(8).background(SwiftUI.Color(hex: 0x080C14))
             .navigationTitle(server).navigationSubtitle(model.server(server)?.system ?? "Terminal")
             .preferredColorScheme(.dark).frame(minWidth: 560, minHeight: 320)
     }
@@ -24,10 +24,10 @@ struct TerminalPanel: View {
     @State private var session = TerminalSession()
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         TerminalSurface(session: session)
             .padding(.leading, 14).padding(.vertical, 12).padding(.trailing, 4)
-            .background(SwiftUI.Color(hex: 0x161714), in: shape)
+            .background(SwiftUI.Color(hex: 0x080C14), in: shape)
             .overlay { if let ended = session.ended { over(ended) } }
             .clipShape(shape)
             .environment(\.colorScheme, .dark)
@@ -38,11 +38,11 @@ struct TerminalPanel: View {
 
     private func over(_ text: String) -> some View {
         VStack(spacing: 14) {
-            Text(text).font(.system(size: 17)).foregroundStyle(Ink.text2).multilineTextAlignment(.center).frame(maxWidth: 320)
+            Text(text).font(.system(size: 15)).foregroundStyle(Ink.text2).multilineTextAlignment(.center).frame(maxWidth: 320)
             Button("Open again") { Task { await session.run(on: server, client: model.client) } }.buttonStyle(.soft)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(SwiftUI.Color(hex: 0x161714).opacity(0.9))
+        .background(SwiftUI.Color(hex: 0x080C14).opacity(0.9))
     }
 }
 
@@ -51,6 +51,9 @@ struct TerminalPanel: View {
 final class TerminalSession: NSObject {
     /// Why it is over; nil while it runs.
     private(set) var ended: String?
+    /// Changes when something was printed, at most once a second.
+    private var printed = 0
+    @ObservationIgnored private var telling = false
     @ObservationIgnored let view = TerminalView(frame: .init(x: 0, y: 0, width: 560, height: 400))
     @ObservationIgnored private var client: FleetClient?
     @ObservationIgnored private var id: String?
@@ -61,15 +64,15 @@ final class TerminalSession: NSObject {
     override init() {
         super.init()
         view.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
-        view.nativeBackgroundColor = NSColor(SwiftUI.Color(hex: 0x161714))
-        view.nativeForegroundColor = NSColor(SwiftUI.Color(hex: 0xF6F4EC))
-        view.caretColor = NSColor(SwiftUI.Color(hex: 0xFF8B48))
-        view.selectedTextBackgroundColor = NSColor(SwiftUI.Color(hex: 0xFF8B48, opacity: 0.35))
+        view.nativeBackgroundColor = NSColor(SwiftUI.Color(hex: 0x080C14))
+        view.nativeForegroundColor = NSColor(SwiftUI.Color(hex: 0xE9EDF8))
+        view.caretColor = NSColor(SwiftUI.Color(hex: 0xFF9659))
+        view.selectedTextBackgroundColor = NSColor(SwiftUI.Color(hex: 0xFF9659, opacity: 0.35))
         view.terminalDelegate = self
     }
 
     func run(on server: String, client: FleetClient?) async {
-        guard let client else { return view.feed(text: Demo.terminal(server)) }
+        guard let client else { view.feed(text: Demo.terminal(server)); printed += 1; return }
         self.client = client
         ended = nil
         // The first layout decides how many columns the shell gets.
@@ -87,6 +90,7 @@ final class TerminalSession: NSObject {
                         if event.event == "data", let bytes = Data(base64Encoded: event.data) {
                             after = event.id ?? after
                             view.feed(byteArray: ArraySlice(bytes))
+                            tell()
                         } else if event.event == "exit" {
                             ended = "The session on \(server) has ended."
                             return
@@ -99,6 +103,17 @@ final class TerminalSession: NSObject {
             }
         } catch is CancellationError {
         } catch { ended = error.localizedDescription }
+    }
+
+    private func tell() {
+        guard !telling else { return }
+        telling = true
+        Task { try? await Task.sleep(for: .seconds(1)); telling = false; printed += 1 }
+    }
+    /// The last lines with something on them, for a small picture of it.
+    func lastLines(_ count: Int) -> String {
+        _ = printed
+        return String(decoding: view.getTerminal().getBufferAsData().suffix(16 << 10), as: UTF8.self).split(separator: "\n").filter { !$0.allSatisfy(\.isWhitespace) }.suffix(count).joined(separator: "\n")
     }
 
     private func close(_ terminal: String, _ client: FleetClient) {
@@ -152,7 +167,7 @@ extension TerminalSession: @preconcurrency TerminalViewDelegate {
     func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
 }
 
-private struct TerminalSurface: NSViewRepresentable {
+struct TerminalSurface: NSViewRepresentable {
     var session: TerminalSession
     func makeNSView(context: Context) -> TerminalView { session.view }
     func updateNSView(_ view: TerminalView, context: Context) {}

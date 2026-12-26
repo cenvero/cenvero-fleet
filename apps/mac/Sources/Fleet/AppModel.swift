@@ -46,6 +46,14 @@ enum Setup: Equatable {
     }
 }
 
+/// Something that is being copied.
+struct Moving: Identifiable, Equatable {
+    var id, title, way: String
+    var progress: Double
+    /// How much of how much, if it is known.
+    var size: String?
+}
+
 /// A short message at the bottom of the window.
 struct Notice: Identifiable, Equatable {
     var id = UUID()
@@ -56,9 +64,9 @@ struct Notice: Identifiable, Equatable {
 
 @Observable
 final class AppModel {
-    enum Page: Hashable { case home, servers, activity, updates, approvals, compare, run, automation, group(String) }
+    enum Page: Hashable { case home, servers, activity, updates, approvals, terminal, files, tunnels, automation, security, compare, run, group(String) }
     /// The parts of a server's page.
-    enum Part: String, CaseIterable { case overview = "Summary", files = "Files", services = "Services", logs = "Logs", network = "Network" }
+    enum Part: String, CaseIterable { case overview = "Summary", services = "Services", files = "Files", logs = "Logs", network = "Network", health = "Health", changes = "Changed files" }
 
     var setup: Setup = .looking
     /// False while a lost connection is being restored.
@@ -67,20 +75,37 @@ final class AppModel {
     /// The servers that are opened on top of the page.
     var path: [String] = []
     var part = Part.overview
-    /// The servers one has taken: they lie in the shelf, with what can be done with them.
+    /// The servers that are picked in a list.
     var marked: Set<String> = []
     var columns = NavigationSplitViewVisibility.all
-    /// The colors people chose for their servers, by name.
-    private(set) var tones = (UserDefaults.standard.dictionary(forKey: "tones") as? [String: String] ?? [:]).compactMapValues { Tone(rawValue: $0) }
+    /// Whether the details stand beside the lists.
+    var details = UserDefaults.standard.object(forKey: "details") as? Bool ?? true { didSet { UserDefaults.standard.set(details, forKey: "details") } }
+    /// When the app was last in front, to tell what is new since then.
+    private(set) var looked = UserDefaults.standard.object(forKey: "looked") as? Date ?? .now
+    @ObservationIgnored private var left: Date?
+    /// The app went to the back, or came to the front again.
+    func look(_ here: Bool) {
+        guard !isDemo else { return }
+        if here { if let left, Date.now.timeIntervalSince(left) > 60 { looked = left }; left = nil } else { left = .now; UserDefaults.standard.set(Date.now, forKey: "looked") }
+    }
+    /// How large everything is.
+    private(set) var zoom = Metrics.zoom
+    func zoom(by step: Double) {
+        Metrics.zoom = step == 0 ? 1 : min(1.4, max(0.85, Metrics.zoom + step))
+        zoom = Metrics.zoom
+        UserDefaults.standard.set(Double(zoom), forKey: "zoom")
+    }
+    /// When the readings came in.
+    private(set) var read = Date.now
     var remembered = Kind(rawValue: UserDefaults.standard.string(forKey: "playbooks") ?? "") ?? .fleet { didSet { UserDefaults.standard.set(remembered.rawValue, forKey: "playbooks") } }
-    /// The favorites on the first page.
-    private(set) var starred = Set(UserDefaults.standard.stringArray(forKey: "starred") ?? [])
     var paletteOpen = false
     var query = ""
     var addingServer = false
     /// The server that is about to be removed, after a question.
     var removing: Removal?
     var notice: Notice?
+    /// What is being copied right now, by this app.
+    var moving: [Moving] = []
 
     var servers: [Server] = []
     var insights: [Insight] = []
@@ -94,6 +119,10 @@ final class AppModel {
     let playbooks = PlaybookModel()
     let books = BookModel()
     let features = FeatureModel()
+    let terminals = TerminalCenter()
+    let files = FilesModel()
+    /// The server a new tunnel is for, when the page was opened from it.
+    var tunnelTo: String?
     let jobs = JobCenter()
     let updater = Updater()
     @ObservationIgnored let herald = Herald()
@@ -111,35 +140,23 @@ final class AppModel {
         jobs.show(offers: Demo.offers, runs: Demo.jobs)
         books.show(library: Demo.books, book: nil, catalog: Demo.catalog, run: nil)
         features.show(DemoFeatures())
+        read = Demo.now
+        looked = Demo.now.addingTimeInterval(-3.2 * 3600)
     }
 
     // MARK: What is shown
 
     var groups: [String] { servers.reduce(into: []) { if !$0.contains($1.group) { $0.append($1.group) } } }
 
-    /// How many are well, need a look, or cannot be reached. Everyone counts once.
-    var counts: [(count: Int, words: String, health: Health)] {
-        let troubled = Set(insights.map(\.server))
-        var well = 0, warned = 0, lost = 0, waiting = 0
-        for server in servers {
-            if server.health == .offline { lost += 1 } else if server.health == .pending { waiting += 1 } else if server.health == .attention || troubled.contains(server.name) { warned += 1 } else { well += 1 }
-        }
-        return [(well, "healthy", Health.ok), (warned, warned == 1 ? "warning" : "warnings", .attention), (lost, "offline", .offline), (waiting, "waiting", .pending)].filter { $0.0 > 0 }.map { (count: $0.0, words: $0.1, health: $0.2) }
+    /// The updates a server waits for, as far as is known.
+    private func found(_ name: String) -> Job.Value? {
+        guard let found = jobs.last("check-updates", on: name) else { return nil }
+        if let installed = jobs.last("install-updates", on: name), installed.run.startedAt > found.run.startedAt, installed.result.state == .done { return nil }
+        return found.result.value
     }
-
-    /// The color of a group: the one most of its servers have.
-    func groupTone(_ name: String) -> Tone {
-        let tones = servers.filter { $0.group == name }.map { tone($0.name) }
-        return Tone.allCases.max { a, b in tones.count { $0 == a } < tones.count { $0 == b } } ?? .silver
-    }
-    /// How many servers have updates, as far as is known.
-    var behind: Int {
-        servers.count { server in
-            guard let found = jobs.last("check-updates", on: server.name), (found.result.value?.count ?? 0) > 0 else { return false }
-            guard let installed = jobs.last("install-updates", on: server.name), installed.run.startedAt > found.run.startedAt else { return true }
-            return installed.result.state != .done
-        }
-    }
+    func updates(_ name: String) -> Int { found(name)?.count ?? 0 }
+    var waitingUpdates: Int { servers.reduce(0) { $0 + updates($1.name) } }
+    var securityUpdates: Int { servers.reduce(0) { $0 + (found($1.name)?.security ?? 0) } }
 
     var visibleServers: [Server] {
         guard case .group(let name) = page else { return servers }
@@ -179,7 +196,8 @@ final class AppModel {
 
     /// Where one is, to come back to it.
     private struct Place: Equatable { var page: Page; var path: [String]; var part: Part }
-    private var before: [Place] = [], ahead: [Place] = []
+    private var before: [Place] = []
+    private var ahead: [Place] = []
     private var here: Place {
         get { Place(page: page, path: path, part: part) }
         set { if newValue.page != page { marked = [] }; (page, path, part) = (newValue.page, newValue.path, newValue.part) }
@@ -217,27 +235,21 @@ final class AppModel {
         if case .group = page { place.page = page }
         go(to: place)
     }
-    /// Takes a server; the one that is already taken opens.
-    func pick(_ name: String) {
-        if marked == [name] { open(name) } else { withAnimation(.snappy(duration: 0.24)) { marked = [name] } }
-    }
-    /// What lies in the shelf: the open server, or the ones that were taken.
-    var inHand: [Server] { current.map { [$0] } ?? servers.filter { marked.contains($0.name) } }
-
-    func tone(_ name: String) -> Tone { tones[name] ?? .usual(for: name) }
-    func star(_ name: String) {
-        withAnimation(.smooth) { if starred.remove(name) == nil { starred.insert(name) } }
-        UserDefaults.standard.set(starred.sorted(), forKey: "starred")
-    }
-    func paint(_ name: String, _ tone: Tone?) {
-        withAnimation(.smooth) { tones[name] = tone }
-        UserDefaults.standard.set(tones.mapValues(\.rawValue), forKey: "tones")
-    }
-    func mark(_ name: String) { withAnimation(.snappy(duration: 0.24)) { if marked.remove(name) == nil { marked.insert(name) } } }
+    /// Picks one server: its details stand beside the list then.
+    func pick(_ name: String) { marked = [name] }
+    /// The one server that is picked.
+    var taken: Server? { marked.count == 1 ? marked.first.flatMap(server) : nil }
+    func mark(_ name: String) { if marked.remove(name) == nil { marked.insert(name) } }
     /// What a menu on a server is about: all marked ones if it is one of them.
     func about(_ name: String) -> [String] { marked.contains(name) ? marked.sorted() : [name] }
     /// Opens a window; only a view can do that.
     @ObservationIgnored var openTerminal: (String) -> Void = { _ in }
+    @ObservationIgnored var settings: () -> Void = {}
+    /// A new session on a server, on the page with the terminals.
+    func terminal(on server: String) {
+        show(.terminal)
+        terminals.open(on: server, client)
+    }
     /// The server whose page is open.
     var current: Server? { path.last.flatMap(server) }
     /// What a command from the menu is about: the open server, else the marked ones.
@@ -315,7 +327,7 @@ final class AppModel {
                 if hello?.features.contains("playbooks") == true { try await books.refresh(["playbooks.library", "playbooks.runs"]) }
                 if hello?.features.contains("tasks") == true { try await jobs.refresh() }
                 try await features.start(offering: hello?.features ?? [])
-                withAnimation(.smooth(duration: 0.5)) { setup = .ready; online = true }
+                (setup, online) = (.ready, true)
             case "changed":
                 struct Change: Decodable { var topics: [String] }
                 let change = try API.decoder().decode(Change.self, from: Data(event.data.utf8))
@@ -344,11 +356,11 @@ final class AppModel {
         if !topics.isDisjoint(with: [.overview, .alerts, .history]) {
             let loads = Dictionary(history.rows.map { ($0.server, $0.load) }, uniquingKeysWith: { a, _ in a })
             let rows = try await client.overview().servers.map { Server($0, history: (loads[$0.name] ?? []).map { $0.map { $0 * 100 } }) }
-            withAnimation(.smooth) { servers = rows }
+            (servers, read) = (rows, .now)
         }
         if !topics.isDisjoint(with: [.insights, .overview, .alerts, .approvals, .updates]) {
             let items = try await client.insights().insights.map(Insight.init)
-            withAnimation(.smooth) { insights = items }
+            insights = items
             herald.look(at: items, appIsActive: NSApp.isActive)
         }
         if topics.contains(.approvals) { approvals = try await client.approvals() }
@@ -487,16 +499,18 @@ final class AppModel {
     }
 
     /// Waits for a file transfer.
-    func transfer(_ id: String) async throws {
+    func transfer(_ id: String, way: String = "") async throws {
         guard let client else { return }
+        defer { moving.removeAll { $0.id == id } }
         for try await event in try await client.stream("/api/progress", [("id", id)]) {
             guard let now = try? API.decoder().decode(API.Transfer.self, from: Data(event.data.utf8)) else { continue }
             if let error = now.error { throw FleetError(code: "failed", message: error) }
-            notice = Notice(id: Self.progressNotice, text: "\(now.label), \(Int(now.percent)) %")
-            if now.done { notice = nil; return }
+            if now.done { return }
+            let step = Moving(id: id, title: now.label, way: way, progress: now.percent / 100, size: now.words)
+            if let i = moving.firstIndex(where: { $0.id == id }) { moving[i] = step } else { moving.append(step) }
         }
     }
-    private static let progressNotice = UUID()
+    func stop(_ item: Moving) { attempt { try await self.client?.stopTransfer(item.id) } }
 
     /// Waits for a fleet command and throws what it printed when it fails.
     func finish(_ run: API.Run, output: ((String) -> Void)? = nil) async throws {

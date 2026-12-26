@@ -47,21 +47,21 @@ final class FeatureModel {
         for topic in Self.names where topics.contains(topic) && has(topic) {
             do {
                 switch topic {
-                case "glance": let new = try await client.glance(); withAnimation(.smooth) { glance = new }
-                case "now": let new = try await client.now(); withAnimation(.snappy(duration: 0.28)) { now = new }
-                case "tunnels": let new = try await client.tunnels(); withAnimation(.smooth) { tunnels = new }
-                case "schedules": let new = try await client.schedules(); withAnimation(.smooth) { schedules = new }
-                case "jobs": let new = try await client.backgroundJobs(); withAnimation(.smooth) { jobs = new }
-                case "guards": let new = try await client.guards(); withAnimation(.smooth) { guards = new }
+                case "glance": glance = try await client.glance()
+                case "now": now = try await client.now()
+                case "tunnels": tunnels = try await client.tunnels()
+                case "schedules": schedules = try await client.schedules()
+                case "jobs": jobs = try await client.backgroundJobs()
+                case "guards": guards = try await client.guards()
                 case "scripts": scripts = try await client.scripts()
                 case "templates": templates = try await client.templates()
-                case "secrets": let new = try await client.secrets(); withAnimation(.smooth) { secrets = new }
-                case "tokens": let new = try await client.tokens(); withAnimation(.smooth) { tokens = new }
+                case "secrets": secrets = try await client.secrets()
+                case "tokens": tokens = try await client.tokens()
                 case "rules": rules = try await client.rules()
                 case "keys": keys = try await client.keys()
-                case "health": let new = try await client.health(); withAnimation(.smooth) { health = new }
+                case "health": health = try await client.health()
                 case "drift": drift = try await client.drift()
-                case "syncs": let new = try await client.syncs(); withAnimation(.smooth) { syncs = new }
+                case "syncs": syncs = try await client.syncs()
                 case "backups": backups = try await client.backups()
                 default: notices = try await client.notices()
                 }
