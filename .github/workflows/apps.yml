@@ -19,7 +19,7 @@ concurrency:
 jobs:
   mac-test:
     name: Mac app tests
-    runs-on: macos-26
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Test
@@ -27,9 +27,13 @@ jobs:
         run: swift test
 
   mac:
-    name: Mac app
-    runs-on: macos-26
-    timeout-minutes: 20
+    name: Mac app (${{ matrix.machine }})
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [macos-26, macos-26-intel]
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: apps/mac
@@ -50,6 +54,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ !cancelled() }}
         with:
-          name: mac-screens
+          name: mac-screens-${{ matrix.machine }}
           path: ${{ runner.temp }}/screens
           retention-days: 14
