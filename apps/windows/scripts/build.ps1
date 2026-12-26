@@ -39,3 +39,5 @@ $built = (Get-Item "$Output\FleetApp.exe").VersionInfo.ProductVersion
 if ($Version -and $built -cne $Version) { throw "the program says it is version $built, not $Version" }
 [IO.File]::WriteAllText("$Output\version.txt", $built)
 Write-Host ("{0:0} MB in {1}" -f ((Get-ChildItem $Output -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), $Output)
+Get-ChildItem $Output -Recurse -File | Sort-Object Length -Descending | Select-Object -First 25 | ForEach-Object { Write-Host ("  {0,6:0.0} MB {1}" -f ($_.Length / 1MB), $_.FullName.Substring((Resolve-Path $Output).Path.Length + 1)) }
+Get-ChildItem $Output -Directory | ForEach-Object { Write-Host ("  {0,6:0.0} MB {1}\" -f ((Get-ChildItem $_ -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), $_.Name) }

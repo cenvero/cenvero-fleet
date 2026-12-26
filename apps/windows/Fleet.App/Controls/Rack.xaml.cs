@@ -54,6 +54,7 @@ public sealed partial class AlarmSlot : Slot
     public Server Server { get; private set; }
     public Insight Insight { get; private set; }
     public List<StepButton> Steps { get; private set; }
+    public bool HasSeries => Insight.Series.Count > 1;
     public bool HasLimit => Insight.Kind == InsightKind.DiskFull;
 
     public void Update(Server server, Insight insight)

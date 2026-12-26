@@ -44,10 +44,7 @@ jobs:
       - name: Pictures of every screen
         if: ${{ !cancelled() }}
         run: |
-          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\screens" | Out-Null
-          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Host "the display keeps its size: $_" }
-          $env:FLEET_SNAPSHOTS = "$env:RUNNER_TEMP\screens"
-          apps/windows/scripts/watched.ps1 -Seconds 150 -Program "$env:RUNNER_TEMP\app\FleetApp.exe"
+          apps/windows/scripts/pictures.ps1 -App "$env:RUNNER_TEMP\app\FleetApp.exe" -Output "$env:RUNNER_TEMP\screens"
           exit $LASTEXITCODE
       - name: Against a real fleet
         if: ${{ !cancelled() }}

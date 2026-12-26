@@ -169,6 +169,13 @@ internal static class Demo
         ("26.log", 1_900, "14:41"), ("20.log.gz", 38, "Sun 00:10"), ("19.log.gz", 41, "Sat 00:10"), ("18.log.gz", 40, "Fri 00:10"), ("17.log.gz", 39, "Thu 00:10"),
     }.Select(f => new FileEntry("postgresql-2026-12-" + f.Name, "/var/log/postgresql/postgresql-2026-12-" + f.Name, false, false, f.Megabytes << 20, f.Changed))];
 
+    public static readonly IReadOnlyList<FileEntry> WindowsFiles =
+    [
+        new("W3SVC1", @"C:\inetpub\logs\LogFiles\W3SVC1", true, false, 0, "14:41"), new("W3SVC2", @"C:\inetpub\logs\LogFiles\W3SVC2", true, false, 0, "Mon 08:12"),
+        new("u_ex261224.log", @"C:\inetpub\logs\LogFiles\u_ex261224.log", false, false, 48_300_000, "Thu 23:59"), new("u_ex261225.log", @"C:\inetpub\logs\LogFiles\u_ex261225.log", false, false, 31_700_000, "Fri 23:59"),
+        new("u_ex261226.log", @"C:\inetpub\logs\LogFiles\u_ex261226.log", false, false, 22_100_000, "14:41"),
+    ];
+
     public const string LastLines = "11:51:38  kernel    Linux version 6.18.4-2-amd64\n11:51:44  kernel    EXT4-fs (sdb1): mounted\n11:51:58  networkd  ens18: no such device\n11:52:01  fleet     connection closed";
 
     public static string Terminal(string server)

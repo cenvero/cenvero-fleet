@@ -65,7 +65,7 @@
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
                         <TextBlock FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource GlowText}" Text="{x:Bind Insight.Title, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
-                        <TextBlock Grid.Row="1" Margin="0,2,0,0" Style="{StaticResource GlowReading}" FontSize="13" Text="{x:Bind Insight.Detail, Mode=OneWay}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Insight.Detail, Mode=OneWay}" />
+                        <TextBlock Grid.Row="1" Margin="0,2,0,0" Style="{StaticResource GlowReading}" FontSize="13" MaxLines="2" Text="{x:Bind Insight.Detail, Mode=OneWay}" TextTrimming="CharacterEllipsis" TextWrapping="Wrap" ToolTipService.ToolTip="{x:Bind Insight.Detail, Mode=OneWay}" />
                         <ItemsControl Grid.Row="2" IsTabStop="False" ItemTemplate="{StaticResource StepTemplate}" ItemsSource="{x:Bind Steps, Mode=OneWay}">
                             <ItemsControl.ItemsPanel>
                                 <ItemsPanelTemplate>
@@ -74,7 +74,9 @@
                             </ItemsControl.ItemsPanel>
                         </ItemsControl>
                     </Grid>
-                    <c:Trace Grid.Column="2" Width="236" Height="78" Margin="20,3,0,0" VerticalAlignment="Center" HasLimit="{x:Bind HasLimit}" Series="{x:Bind Insight.Series, Mode=OneWay}" Visibility="{x:Bind Frame.More, Mode=OneWay}" />
+                    <Grid Grid.Column="2" Visibility="{x:Bind Frame.More, Mode=OneWay}">
+                        <c:Trace Width="236" Height="78" Margin="20,3,0,0" VerticalAlignment="Center" HasLimit="{x:Bind HasLimit}" Series="{x:Bind Insight.Series, Mode=OneWay}" Visibility="{x:Bind HasSeries, Mode=OneWay}" />
+                    </Grid>
                 </Grid>
             </Border>
         </DataTemplate>

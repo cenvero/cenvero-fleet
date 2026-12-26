@@ -4,6 +4,9 @@ using System.Runtime.InteropServices;
 using Fleet.App.Views;
 using Microsoft.Graphics.Canvas;
 using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Media;
 using Windows.Graphics;
 using Windows.Graphics.DirectX;
 
@@ -47,25 +50,45 @@ internal static class Snapshots
                 ("21-small-server", true, () => Server(window)),
                 ("22-add-server", true, () => Do(() => { Stand(window, 1440, 940); window.Go("home"); window.AddServer(); })),
             };
+            // A few of them again with other settings of the display, see scripts/pictures.ps1.
+            var again = Environment.GetEnvironmentVariable("FLEET_SNAPSHOTS_AGAIN");
+            if (again is not null)
+            {
+                Stand(window, 1240, 690);
+                scenes = [.. scenes.Where(s => s.Name is "1-fleet" or "2-server" or "3-activity" or "4-run" or "5-playbooks" or "7-fleet-light" or "9-server-light" or "12-approvals" or "13-settings")];
+            }
+            var silent = new SortedSet<string>();
             foreach (var (name, dark, prepare) in scenes)
             {
                 window.Preferences.Theme = dark ? "dark" : "light";
                 window.ApplyTheme();
                 await prepare();
                 await Task.Delay(1400);
-                await Shoot(window.Handle, Path.Combine(folder, name + ".png"));
+                await Shoot(window.Handle, Path.Combine(folder, name + again + ".png"));
+                Listen(window.Content, name, silent);
             }
+            Console.WriteLine(silent.Count == 0 ? "ok   a screen reader has a name for everything one can reach" : $"BAD  no name for a screen reader: {string.Join("; ", silent)}");
+            if (again is not null) Environment.Exit(silent.Count > 0 ? 1 : 0);
             var tray = new TrayWindow(window);
             tray.Toggle();
             await Task.Delay(1200);
             await Shoot(WinRT.Interop.WindowNative.GetWindowHandle(tray), Path.Combine(folder, "23-tray.png"));
-            Environment.Exit(0);
+            Environment.Exit(silent.Count > 0 ? 1 : 0);
         }
         catch (Exception problem)
         {
             Log.Write("pictures", problem);
             Environment.Exit(1);
         }
+    }
+
+    /// <summary>What the keyboard can reach and a screen reader would only call "button" or "edit".</summary>
+    private static void Listen(DependencyObject item, string scene, SortedSet<string> silent)
+    {
+        if (item is UIElement { Visibility: Visibility.Collapsed }) return;
+        if (item is Control { IsTabStop: true, IsEnabled: true } control && control is (ButtonBase or TextBox or PasswordBox or ComboBox or ListViewBase or ToggleSwitch or NumberBox or WebView2 or Controls.Timeline)
+            && string.IsNullOrEmpty(FrameworkElementAutomationPeer.CreatePeerForElement(control)?.GetName())) silent.Add($"{scene} {control.GetType().Name} {control.Name}");
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(item); i++) Listen(VisualTreeHelper.GetChild(item, i), scene, silent);
     }
 
     private static Task Do(Action work) { work(); return Task.CompletedTask; }

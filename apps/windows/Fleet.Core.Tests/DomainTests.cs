@@ -62,6 +62,15 @@ public sealed class DomainTests
     }
 
     [Fact]
+    public void AnswersThatOnlyEndTheirLinesDifferentlyAreTheSame()
+    {
+        Api.ExecGroup Group(string server, string output) => new() { Servers = [server], Status = "ok", ExitCode = 0, Stdout = output };
+        var answers = new[] { Group("windows", "a\r\nb\r\n"), Group("other", "c\n"), Group("linux", "a\nb\n") }.ToAnswers();
+        Assert.Equal(["a\nb", "c"], answers.Select(a => a.Output));
+        Assert.Equal(["windows", "linux"], answers[0].Servers);
+    }
+
+    [Fact]
     public void HiddenCharactersBecomeVisible()
     {
         Assert.Equal("rm -rf \\u{202E}x\\u{000A}ü\\u{00A0}", Wording.Escaped("rm -rf \u202Ex\nü\u00A0"));

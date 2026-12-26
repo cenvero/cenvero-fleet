@@ -81,7 +81,7 @@ public sealed partial class Runner(AppModel model) : Observable
                 if (item.Event != "done" && (item.Event is not ("group" or "result") || DateTime.UtcNow - read < TimeSpan.FromMilliseconds(120))) continue;
                 var now = await client.Exec(started, stop);
                 read = DateTime.UtcNow;
-                Answers = [.. now.Groups.Select(Mapping.ToAnswer)];
+                Answers = now.Groups.ToAnswers();
                 Pending = now.Pending;
                 if (now.State != "running")
                 {

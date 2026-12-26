@@ -32,6 +32,7 @@ public sealed partial class ServerPage : Page
     {
         name = args.Parameter as string ?? "";
         main.Model.PropertyChanged += Changed;
+        if (!main.Model.HasTerminal(name)) WorkItem.Text = "Files and commands";
         Show();
         Loaded += (_, _) =>
         {
@@ -75,7 +76,7 @@ public sealed partial class ServerPage : Page
         Disk.Value = server.Disk;
         ShowNote(model.IsDemo ? null : model.Insight(name));
         if (!model.IsDemo) return;
-        Processor.Series = [.. server.CpuHistory.Select(v => (double?)v)];
+        Processor.Series = [.. (server.CpuHistory.Count > 0 ? server.CpuHistory : Demo.Wave(17, server.Cpu ?? 0, 0.03)).Select(v => (double?)v)];
         Memory.Series = [.. Demo.Wave(21, server.Memory ?? 0, 0.02).Select(v => (double?)v)];
         Disk.Series = model.Insight(name)?.Series ?? [.. Demo.Wave(9, server.Disk ?? 0, 0.002).Select(v => (double?)v)];
     }

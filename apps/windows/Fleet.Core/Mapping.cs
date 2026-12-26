@@ -103,8 +103,15 @@ public static class Mapping
         [.. answer.Servers.Select(s => new LoadRow(s.Name, [.. s.Cpu.Select(v => v is null ? (double?)null : Math.Clamp(v.Value / 100, 0, 1))]))],
         [.. answer.Events.SelectMany(ToActivities)]);
 
+    /// <summary>
+    /// The daemon keeps answers apart that differ only in how their lines end, as those
+    /// of Windows and Linux do. Nobody can see that difference, so here they are one.
+    /// </summary>
+    public static List<Answer> ToAnswers(this IEnumerable<Api.ExecGroup> groups) =>
+        [.. groups.Select(ToAnswer).GroupBy(a => (a.Status, a.ExitCode, a.Output)).Select(same => same.First() with { Servers = [.. same.SelectMany(a => a.Servers)] })];
+
     public static Answer ToAnswer(this Api.ExecGroup group) => new(group.Servers, group.Status, group.ExitCode ?? (group.Status == "ok" ? 0 : 1),
-        string.Join('\n', new[] { group.Stdout, group.Stderr, group.Error }.Where(t => !string.IsNullOrEmpty(t)).Select(t => t!.TrimEnd('\r', '\n'))) + (group.Truncated ? "\n(The rest was too long to keep.)" : ""));
+        string.Join('\n', new[] { group.Stdout, group.Stderr, group.Error }.Where(t => !string.IsNullOrEmpty(t)).Select(t => t!.ReplaceLineEndings("\n").TrimEnd('\n'))) + (group.Truncated ? "\n(The rest was too long to keep.)" : ""));
 
     public static FileEntry ToEntry(this Api.FolderEntry entry, DateTimeOffset now) => new(entry.Name, entry.Path, entry.IsDir, entry.Type == "symlink", entry.Size, entry.ModTime is { } time ? Wording.Moment(time, now) : "");
 }

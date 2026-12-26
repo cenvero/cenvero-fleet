@@ -24,6 +24,11 @@
             <!-- Before there is anything to run -->
             <c:Stage x:Name="Before" Visibility="Collapsed">
                 <StackPanel Padding="32,28,32,30" Spacing="18">
+                    <StackPanel x:Name="Instead" Padding="0,44" HorizontalAlignment="Center" Spacing="14" Visibility="Collapsed">
+                        <FontIcon FontSize="36" Foreground="{ThemeResource GlowText3}" Glyph="&#xE82D;" />
+                        <TextBlock MaxWidth="460" HorizontalTextAlignment="Center" Style="{StaticResource GlowReading}" Text="What works from here is a single command on as many servers as you like. Equal answers are put together." TextWrapping="Wrap" />
+                        <Button Margin="0,4,0,0" HorizontalAlignment="Center" Click="GoRun" Content="Run a command" Style="{StaticResource BigAccentButton}" />
+                    </StackPanel>
                     <StackPanel x:Name="Checks" Spacing="14" />
                     <StackPanel x:Name="Installing" Spacing="14" Visibility="Collapsed">
                         <StackPanel Orientation="Horizontal" Spacing="12">

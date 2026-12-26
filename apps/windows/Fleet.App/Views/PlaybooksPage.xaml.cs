@@ -55,11 +55,12 @@ public sealed partial class PlaybooksPage : Page
         if (usable) { ShowPlaybook(); return; }
 
         if (!known) Header.Say(("Playbooks need a newer Fleet", "Update the Fleet controller on this PC, and they show up here."));
-        else if (status is { Supported: false }) Header.Say(("Playbooks don’t run on this PC", "Ansible itself does not run on Windows. Put your fleet’s controller on a Linux computer or into WSL to use playbooks."));
+        else if (status is { Supported: false }) Header.Say(("Playbooks don’t run on this PC", "Ansible itself does not run on Windows. A Fleet controller on Linux, on a Mac or in WSL can run them."));
         else if (status is { Ready: false }) Header.Say(("Playbooks need Ansible", "Fleet brings the servers, the connection and your rules. Ansible does the work."));
         else Header.Say(("Bring your playbooks", "Choose the folder they are in. They stay where they are, and as they are."));
         Before.Visibility = known ? Visibility.Visible : Visibility.Collapsed;
-        ShowChecks(status is { Ready: false } ? status : null);
+        Instead.Visibility = status is { Supported: false } ? Visibility.Visible : Visibility.Collapsed;
+        ShowChecks(status is { Ready: false, Supported: true } ? status : null);
         ChooseFolder.Visibility = known && status is null or { Ready: true } ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -201,6 +202,7 @@ public sealed partial class PlaybooksPage : Page
     private void Approve(object sender, RoutedEventArgs args) => books.Decide(true);
     private void Reject(object sender, RoutedEventArgs args) => books.Decide(false);
     private void ToggleRoot(object sender, RoutedEventArgs args) => books.AsRoot = Root.IsOn;
+    private void GoRun(object sender, RoutedEventArgs args) => main.Go("run");
     private void SeeActivity(object sender, RoutedEventArgs args) => main.Go("activity");
 
     private void OpenServer(object sender, RoutedEventArgs args)

@@ -44,9 +44,10 @@ public sealed partial class FilesPanel : UserControl
     {
         if (main.Model.IsDemo)
         {
-            (path, entries) = ("/var/log/postgresql", [.. Demo.Files]);
+            var windows = main.Model.Server(server) is { IsWindows: true };
+            (style, path, entries) = (new PathStyle(windows), windows ? @"C:\inetpub\logs\LogFiles" : "/var/log/postgresql", [.. windows ? Demo.WindowsFiles : Demo.Files]);
             Show(null);
-            Files.SelectRange(new Microsoft.UI.Xaml.Data.ItemIndexRange(0, 5));
+            if (!windows) Files.SelectRange(new Microsoft.UI.Xaml.Data.ItemIndexRange(0, 5));
             return;
         }
         var start = "/";
