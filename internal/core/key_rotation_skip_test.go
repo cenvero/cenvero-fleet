@@ -6,6 +6,8 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -446,4 +448,90 @@ func TestRotateKeysResumesAfterAResealFailure(t *testing.T) {
 	}
 	f.assertAgentTrustsOnly(t, f.currentKey(t))
 	assertRotationSecretSurvives(t, f.configDir)
+}
+
+// steps records what a rotation says about its progress.
+func steps(out *[]string) func(KeyRotationStep, int, int) {
+	return func(step KeyRotationStep, done, total int) {
+		*out = append(*out, fmt.Sprintf("%s %d/%d", step, done, total))
+	}
+}
+
+func TestARotationSaysHowFarItIs(t *testing.T) {
+	t.Parallel()
+	f := newDirectRotationFixture(t, ServerRecord{})
+	f.addLateServer(t, f.oldKey)
+	var said []string
+	if _, err := f.app.RotateKeysWithOptions(t.Context(), KeyRotationOptions{Progress: steps(&said)}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"check 0/0", "spread 0/2", "spread 1/2", "spread 2/2", "prove 0/2", "prove 1/2", "prove 2/2", "switch 0/0", "clean 0/2", "clean 1/2", "clean 2/2"}
+	if !slices.Equal(said, want) {
+		t.Errorf("said %q, want %q", said, want)
+	}
+	// One that is taken back says so, and the next is not told about.
+	said = nil
+	f.unplugLate()
+	if _, err := f.app.RotateKeysWithOptions(t.Context(), KeyRotationOptions{Progress: steps(&said)}); err == nil {
+		t.Fatal("a rotation without one of the servers")
+	}
+	if !slices.Contains(said, "back 0/0") || slices.Contains(said, "switch 0/0") {
+		t.Errorf("said %q", said)
+	}
+	n := len(said)
+	_, _ = f.app.RotateKeys()
+	if len(said) != n {
+		t.Errorf("a rotation nobody asked about said %q", said[n:])
+	}
+}
+
+func TestTheKeysAndWhoAcceptsThem(t *testing.T) {
+	t.Parallel()
+	f := newDirectRotationFixture(t, ServerRecord{})
+	f.addLateServer(t, f.oldKey)
+	own := filepath.Join(t.TempDir(), "own")
+	if err := os.WriteFile(own, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.app.AddServer(ServerRecord{Name: "own", Address: "127.0.0.1", Port: 2224, Mode: transport.ModeDirect, User: "cenvero-agent", KeyPath: own}); err != nil {
+		t.Fatal(err)
+	}
+	state := func() ([]ControllerKey, map[string]string) {
+		t.Helper()
+		keys, holders, err := f.app.ControllerKeys()
+		if err != nil {
+			t.Fatal(err)
+		}
+		states := map[string]string{}
+		for _, h := range holders {
+			states[h.Server] = h.State
+		}
+		return keys, states
+	}
+	keys, states := state()
+	first := keys[0]
+	if len(keys) != 1 || !first.Current || first.Algorithm != "ed25519" || first.PostQuantum || first.Role != KeyRoleSignIn || !strings.HasPrefix(first.Fingerprint, "SHA256:") || first.Since.IsZero() {
+		t.Errorf("keys %+v", keys)
+	}
+	if !maps.Equal(states, map[string]string{"loopback": "current", "late": "current", "own": "own"}) {
+		t.Errorf("%v", states)
+	}
+	f.unplugLate()
+	if _, err := f.app.RotateKeysWithOptions(t.Context(), KeyRotationOptions{SkipUnreachable: true}); err != nil {
+		t.Fatal(err)
+	}
+	keys, states = state()
+	if len(keys) != 2 || !keys[0].Current || keys[0].Fingerprint == first.Fingerprint || keys[1].Current || keys[1].Fingerprint != first.Fingerprint {
+		t.Errorf("keys after one that left a server out: %+v", keys)
+	}
+	if !maps.Equal(states, map[string]string{"loopback": "current", "late": "old", "own": "own"}) {
+		t.Errorf("%v", states)
+	}
+	// With a server that connects to fleet, the key it knows fleet by counts too.
+	if err := f.app.AddServer(ServerRecord{Name: "rev", Mode: transport.ModeReverse}); err != nil {
+		t.Fatal(err)
+	}
+	if _, states = state(); states["rev"] != KeyHolderCurrent {
+		t.Errorf("%v", states)
+	}
 }

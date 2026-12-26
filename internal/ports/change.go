@@ -120,7 +120,9 @@ func (c Changer) Switch(ctx context.Context, server core.ServerRecord, on, confi
 }
 
 // rulePattern is what the agent takes (agent/firewall.go).
-var rulePattern = regexp.MustCompile(`^(?i)(allow|deny|limit|reject)\s+(\d{1,5}(/tcp|/udp)?|from\s+[\d./a-f:]+\s+to\s+any\s+port\s+\d{1,5}(/tcp|/udp)?)$`)
+var rulePattern = regexp.MustCompile(`^(?i)(allow|deny|limit|reject)\s+(\d{1,5}(/tcp|/udp)?|from\s+[\d./a-f:]+\s+to\s+any\s+port\s+\d{1,5}(/tcp|/udp|\s+proto\s+(tcp|udp))?)$`)
+
+var longProto = regexp.MustCompile(`(?i)\s+proto\s+(tcp|udp)$`)
 
 // AddRule adds a rule in ufw's own words.
 func (c Changer) AddRule(ctx context.Context, server, rule string) (*guards.Item, error) {
@@ -128,6 +130,8 @@ func (c Changer) AddRule(ctx context.Context, server, rule string) (*guards.Item
 	if !rulePattern.MatchString(rule) {
 		return nil, ErrBadRule
 	}
+	// The one way to write it that every agent knows.
+	rule = longProto.ReplaceAllString(rule, "/$1")
 	view, err := c.App.ReadFirewall(ctx, server)
 	if err != nil {
 		return nil, err

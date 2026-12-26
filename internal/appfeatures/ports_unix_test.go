@@ -230,3 +230,15 @@ func TestAChangeWithAnUndo(t *testing.T) {
 		t.Errorf("%s", s.guards())
 	}
 }
+
+// Both ways to name a protocol reach the server as the one every agent takes,
+// and the undo is the one ufw takes.
+func TestAFirewallRuleWithAProtocol(t *testing.T) {
+	for _, rule := range []string{"allow from 10.0.0.0/8 to any port 5432/tcp", "allow from 10.0.0.0/8 to any port 5432 proto tcp"} {
+		d, _ := portsDaemon(t)
+		guard := d.post("ports/rule", m{"server": "web-01", "rule": rule})["guard"].(m)
+		if guard["undo"] != "ufw --force delete allow from 10.0.0.0/8 to any port 5432 proto tcp" || guard["command"] != "ufw allow from 10.0.0.0/8 to any port 5432/tcp" {
+			t.Errorf("%s: %v", rule, guard)
+		}
+	}
+}

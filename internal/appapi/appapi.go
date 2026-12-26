@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/logs"
 	"github.com/cenvero/fleet/internal/version"
 	"github.com/cenvero/fleet/internal/webui"
 )
@@ -164,6 +165,10 @@ func (r *Registrar) Targets(w http.ResponseWriter, names []string, expr string) 
 	return r.api.execTargets(w, execRequest{Servers: names, Expr: expr})
 }
 
+// View opens an App of its own for work that changes the App it is done with,
+// such as a change of the controller's key. Close it afterwards.
+func (r *Registrar) View() (*core.App, error) { return r.api.view() }
+
 // Redact takes out of a text what must not be shown: what the output-redaction
 // policy names, and the paths of the controller's keys.
 func (r *Registrar) Redact(text string) string { return r.api.redactText(text) }
@@ -225,6 +230,7 @@ type API struct {
 	audit   *eventLog
 	buckets *core.MetricBuckets
 	trends  trendCache
+	uses    useBook
 	execs   *execHub
 	tasks   *taskHub
 	times   taskTimes
@@ -243,6 +249,7 @@ func New(ctx context.Context, opts Options) *API {
 	a := &API{ctx: ctx, opts: opts, app: opts.App, web: opts.Web}
 	a.events = newEvents(ctx, opts.App.ConfigDir)
 	a.audit = newEventLog(core.AuditLogPath(opts.App.ConfigDir))
+	a.uses.scan = logs.NewAuditScanner(core.AuditLogPath(opts.App.ConfigDir))
 	a.buckets = core.NewMetricBuckets(opts.App)
 	a.execs = newExecHub(ctx, a.runExecTarget, func() { a.events.notify(topicExec) })
 	if a.times = opts.times; a.times == (taskTimes{}) {
@@ -251,7 +258,7 @@ func New(ctx context.Context, opts Options) *API {
 	a.tasks = newTaskHub(ctx, filepath.Join(opts.App.ConfigDir, "data", "tasks"), a.doTask, func() { a.events.notify(topicTasks, topicHistory) })
 	a.adding = newStageHub(ctx, func() { a.events.notify(topicOverview, topicInsights, topicHistory, topicNow) })
 	a.updating = newStageHub(ctx, func() { a.events.notify(topicUpdates, topicOverview, topicInsights, topicHistory) })
-	a.features = []string{"alerts", "approvals", "events", "exec", "files", "glance", "history", "insights", "logs", "now", "overview", "runs", "server", "services", "tasks", "transfers", "updates"}
+	a.features = []string{"alerts", "approvals", "events", "exec", "files", "glance", "history", "insights", "log", "logs", "now", "overview", "runs", "server", "services", "tasks", "transfers", "updates"}
 	if webui.TerminalSupported() {
 		a.features = append(a.features, "terminal")
 	}
@@ -297,6 +304,8 @@ func (a *API) mount(mux *http.ServeMux) {
 	get("events", a.events.serve)
 	get("glance", a.handleGlance)
 	get("now", a.handleNow)
+	get("log/list", a.handleLog)
+	get("log/verify", a.handleLogVerify)
 	get("insights", a.handleInsights)
 	get("history", a.handleHistory)
 	get("server", a.handleServer)

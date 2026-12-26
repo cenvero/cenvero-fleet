@@ -6,8 +6,10 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -114,6 +116,32 @@ func validateTagKey(key string) error {
 		return fmt.Errorf("tag key %q must not have leading/trailing spaces", key)
 	}
 	return nil
+}
+
+// CheckTag says what is wrong with a tag somebody typed. Tags are matched by
+// `key=value[,key=value]` filters, so a key can't hold whitespace or a comma,
+// and a value can't hold a comma.
+func CheckTag(key, value string) error {
+	pair := key + "=" + value
+	switch {
+	case key == "":
+		return fmt.Errorf("invalid tag %q: empty key", pair)
+	case strings.ContainsAny(key, "=, \t\r\n"):
+		return fmt.Errorf("invalid tag %q: keys cannot contain spaces or commas", pair)
+	case strings.ContainsAny(value, ",\r\n"):
+		return fmt.Errorf("invalid tag %q: values cannot contain commas or newlines", pair)
+	}
+	return nil
+}
+
+// TagAuditDetails says for the audit log what was set and, with no value, what
+// was taken away.
+func TagAuditDetails(kv map[string]string) string {
+	parts := make([]string, 0, len(kv))
+	for _, key := range slices.Sorted(maps.Keys(kv)) {
+		parts = append(parts, key+"="+kv[key])
+	}
+	return fmt.Sprintf("tags=%q", strings.Join(parts, ","))
 }
 
 // SetTags merges the given key=value pairs into the server's tags. A pair whose

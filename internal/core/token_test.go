@@ -4,6 +4,7 @@
 package core
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1040,12 +1041,12 @@ func seedTokenRecord(t *testing.T, dir, name string) Token {
 // CLI then refused on every use. Create now applies the same pattern.
 func TestCreateRefusesNamesTheCLIWouldRefuse(t *testing.T) {
 	store := NewTokenStore(t.TempDir())
-	for _, name := range []string{"_ci", ".deploy", "-x", "", strings.Repeat("a", 65), "a b", "a/b", "ci\n"} {
+	for _, name := range []string{"_ci", ".deploy", "-x", "", strings.Repeat("a", 65), " ci", "ci ", "a  b", "a\tb", "a/b", "ci\n", "ci (app)", "a:b"} {
 		if _, err := store.Create(Token{Name: name}); err == nil {
 			t.Errorf("Create(%q) succeeded, want a refusal", name)
 		}
 	}
-	for _, name := range []string{"ci", "0day", "deploy.prod_v2-a", strings.Repeat("a", 64)} {
+	for _, name := range []string{"ci", "0day", "deploy.prod_v2-a", strings.Repeat("a", 64), "Build assistant"} {
 		if _, err := store.Create(Token{Name: name}); err != nil {
 			t.Errorf("Create(%q): %v", name, err)
 		}
@@ -1054,8 +1055,8 @@ func TestCreateRefusesNamesTheCLIWouldRefuse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 4 {
-		t.Fatalf("stored %d tokens, want only the 4 valid names", len(list))
+	if len(list) != 5 {
+		t.Fatalf("stored %d tokens, want only the 5 valid names", len(list))
 	}
 }
 
@@ -1098,5 +1099,54 @@ func TestCreateRefusesDuplicateNames(t *testing.T) {
 	}
 	if _, err := legacy.Get(b.ID); err != nil {
 		t.Fatalf("revoking one duplicate removed the other: %v", err)
+	}
+}
+
+func TestATokenEndsWhenItsTimeIsOver(t *testing.T) {
+	dir := t.TempDir()
+	store := NewTokenStore(dir)
+	if _, err := store.Create(Token{Name: "late", Expires: time.Now().Add(-time.Minute)}); err == nil {
+		t.Error("a token was made that had expired already")
+	}
+	if _, err := store.Create(Token{Name: "odd", Kind: "robot"}); err == nil {
+		t.Error("a token of an unknown kind was made")
+	}
+	tok, err := store.Create(Token{Name: "ci", Kind: "agent", Expires: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.Get(tok.ID); err != nil || got.Kind != "agent" || !got.Expires.Equal(tok.Expires) {
+		t.Fatalf("before its end: %+v, %v", got, err)
+	}
+	a := Approval{RequestedToken: tok.Hash, RequestedBy: "token:ci"}
+	if err := a.tokenStillValid(store); err != nil {
+		t.Fatal(err)
+	}
+	expireToken(t, store, tok.Hash)
+	var expired *TokenExpiredError
+	if _, err := store.Get(tok.ID); !errors.As(err, &expired) || !strings.Contains(TokenRefusal(err), "expired on") {
+		t.Fatalf("after its end: %v", err)
+	}
+	if err := a.tokenStillValid(store); err == nil || !strings.Contains(err.Error(), "expired") {
+		t.Errorf("what an expired token asked for can still be approved: %v", err)
+	}
+	// Who does not have the token is not told that there was one.
+	if _, err := store.Get("0000"); err == nil || TokenRefusal(err) != "denied: unknown or revoked token" {
+		t.Errorf("an unknown token: %v", err)
+	}
+}
+
+// expireToken lets the time of a token run out.
+func expireToken(t *testing.T, store *TokenStore, hash string) {
+	t.Helper()
+	doc, err := store.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := doc.Tokens[hash]
+	tok.Expires = time.Now().Add(-time.Minute)
+	doc.Tokens[hash] = tok
+	if err := store.write(doc); err != nil {
+		t.Fatal(err)
 	}
 }

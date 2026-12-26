@@ -4,12 +4,14 @@
 package logs
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func actions(entries []AuditEntry) []string {
@@ -140,5 +142,101 @@ func TestAuditScannerNoticesAnotherFile(t *testing.T) {
 	}
 	if _, ok := scanNew(t, s); ok {
 		t.Error("another file was read on")
+	}
+}
+
+// pages reads the log backwards in pages of limit entries.
+func pages(t *testing.T, path string, limit int, maxBytes int64) (entries []AuditEntry, n int) {
+	t.Helper()
+	for end := int64(-1); ; {
+		page := 0
+		next, err := ScanAuditBack(path, end, maxBytes, func(at int64, e AuditEntry) bool {
+			if end >= 0 && at >= end {
+				t.Fatalf("an entry at %d, though only those before %d were asked for", at, end)
+			}
+			entries = append(entries, e)
+			page++
+			return page < limit
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n++; next == 0 {
+			slices.Reverse(entries)
+			return entries, n
+		}
+		end = next
+	}
+}
+
+func TestTheAuditLogIsReadInPages(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "_audit.log")
+	if got, _ := pages(t, path, 5, 1<<20); len(got) != 0 {
+		t.Fatalf("a log that does not exist: %v", actions(got))
+	}
+	log := NewAuditLog(path)
+	for i := range 40 {
+		if err := log.Append(AuditEntry{Action: fmt.Sprintf("a%d", i), Details: strings.Repeat("x", (i*104729)%(3*auditScanChunk/2))}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, err := log.ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, limit := range []int{1, 3, 7, 40, 100} {
+		for _, maxBytes := range []int64{1, auditScanChunk, 1 << 30} { // a small one cuts the pages
+			if got, n := pages(t, path, limit, maxBytes); !slices.Equal(got, all) {
+				t.Errorf("pages of %d, %d bytes: %d pages with %v", limit, maxBytes, n, actions(got))
+			}
+		}
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, end := range []int64{3, info.Size() + 1, info.Size() - 2} {
+		if _, err := ScanAuditBack(path, end, 1<<20, func(int64, AuditEntry) bool { return true }); !errors.Is(err, ErrNoSuchEntry) {
+			t.Errorf("before %d, where no line begins: %v", end, err)
+		}
+	}
+}
+
+func TestTheAuditLogIsFoundByTime(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "_audit.log")
+	start := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	log := NewAuditLog(path)
+	const n = 60
+	for i := range n {
+		if err := log.Append(AuditEntry{Timestamp: start.Add(time.Duration(i) * time.Minute), Action: fmt.Sprintf("a%d", i), Details: strings.Repeat("x", auditScanChunk/5)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, i := range []int{-5, 0, 1, 30, 59, 100} {
+		at := start.Add(time.Duration(i) * time.Minute)
+		end, err := AuditOffset(path, at, 2*time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found, read := 0, 0
+		if _, err := ScanAuditBack(path, end, 1<<30, func(_ int64, e AuditEntry) bool {
+			if read++; e.Timestamp.Before(at) {
+				found++
+			}
+			return true
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if want := min(max(i, 0), n); found != want {
+			t.Errorf("before entry %d: %d entries, want %d", i, found, want)
+		}
+		if i == 30 && read > 45 {
+			t.Errorf("before entry %d: %d entries were read", i, read)
+		}
+	}
+	if end, err := AuditOffset(path+"-none", start, 0); err != nil || end != 0 {
+		t.Errorf("a log that does not exist: %d, %v", end, err)
 	}
 }

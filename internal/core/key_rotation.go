@@ -53,7 +53,23 @@ type KeyRotationOptions struct {
 	// which stays archived until CatchUpKeyRotation (or the next rotation) has
 	// moved that server on.
 	SkipUnreachable bool
+	// Progress, when set, is called before and after each server of a step.
+	Progress func(step KeyRotationStep, done, total int)
 }
+
+// KeyRotationStep is a part of a rotation, for people who watch.
+type KeyRotationStep string
+
+// The steps in their order. RotationGoesBack comes in the place of the rest when
+// something went wrong.
+const (
+	RotationChecks   KeyRotationStep = "check"  // that every server can be reached
+	RotationSpreads  KeyRotationStep = "spread" // the servers get the new key
+	RotationProves   KeyRotationStep = "prove"  // they let fleet in with it
+	RotationSwitches KeyRotationStep = "switch" // this controller uses it
+	RotationCleans   KeyRotationStep = "clean"  // the old key is taken off the servers
+	RotationGoesBack KeyRotationStep = "back"
+)
 
 // ErrKeyRotationBusy reports that another key rotation, or a key migration,
 // holds the lock they share.
@@ -220,6 +236,9 @@ func (a *App) RotateKeysWithOptions(ctx context.Context, opts KeyRotationOptions
 		return KeyRotationResult{}, err
 	}
 	defer release()
+	a.rotationProgress = opts.Progress
+	defer func() { a.rotationProgress = nil }()
+	a.rotationStep(RotationChecks, 0, 0)
 	// Rotation replaces the controller key every pooled connection
 	// authenticated with. Drop them all so later calls re-authenticate with
 	// the key now on disk.
@@ -251,6 +270,12 @@ func (a *App) RotateKeysWithOptions(ctx context.Context, opts KeyRotationOptions
 	}
 	result.Recovered = recovered
 	return result, nil
+}
+
+func (a *App) rotationStep(step KeyRotationStep, done, total int) {
+	if a.rotationProgress != nil {
+		a.rotationProgress(step, done, total)
+	}
 }
 
 // FinishInterruptedKeyRotation finishes or rolls back a key rotation an
@@ -637,6 +662,7 @@ func (a *App) runRotation(ctx context.Context, j *keyRotationJournal) (KeyRotati
 		}
 	}
 	if j.Phase == rotationPhasePromoting {
+		a.rotationStep(RotationSwitches, 0, 0)
 		if err := a.promoteRotation(j); err != nil {
 			return KeyRotationResult{}, a.rollBackRotation(ctx, j, err)
 		}
@@ -669,7 +695,9 @@ func (a *App) stageRotation(ctx context.Context, j *keyRotationJournal) error {
 			j.Staged = removeName(j.Staged, server)
 		}
 	}
-	for _, server := range direct {
+	total := len(direct) + len(reverse)
+	a.rotationStep(RotationSpreads, 0, total)
+	for i, server := range direct {
 		before := slices.Clone(j.Staged)
 		j.Staged = appendName(j.Staged, server.Name)
 		if err := j.save(a.ConfigDir); err != nil {
@@ -679,11 +707,12 @@ func (a *App) stageRotation(ctx context.Context, j *keyRotationJournal) error {
 			notSent(server.Name, before, err)
 			return fmt.Errorf("%s: add the new controller key: %w", server.Name, err)
 		}
+		a.rotationStep(RotationSpreads, i+1, total)
 		if err := a.rotationCheckpoint("staged:" + server.Name); err != nil {
 			return err
 		}
 	}
-	for _, server := range reverse {
+	for i, server := range reverse {
 		before := slices.Clone(j.Staged)
 		j.Staged = appendName(j.Staged, server.Name)
 		if err := j.save(a.ConfigDir); err != nil {
@@ -693,15 +722,18 @@ func (a *App) stageRotation(ctx context.Context, j *keyRotationJournal) error {
 			notSent(server.Name, before, err)
 			return fmt.Errorf("%s: add the new controller host key: %w", server.Name, err)
 		}
+		a.rotationStep(RotationSpreads, len(direct)+i+1, total)
 		if err := a.rotationCheckpoint("staged:" + server.Name); err != nil {
 			return err
 		}
 	}
-	for _, server := range direct {
+	a.rotationStep(RotationProves, 0, len(direct))
+	for i, server := range direct {
 		if err := a.verifyAuthorizedKey(ctx, server, j.newPrimaryPath(a.ConfigDir)); err != nil {
 			return fmt.Errorf("%s: log in with the new controller key: %w", server.Name, err)
 		}
 		j.Verified = appendName(j.Verified, server.Name)
+		a.rotationStep(RotationProves, i+1, len(direct))
 	}
 	return nil
 }
@@ -755,7 +787,9 @@ func (a *App) finishRotation(ctx context.Context, j *keyRotationJournal) error {
 	if err != nil {
 		return err
 	}
-	for _, server := range reverse {
+	total := len(direct) + len(reverse)
+	a.rotationStep(RotationCleans, 0, total)
+	for i, server := range reverse {
 		j.Cleaned = appendName(j.Cleaned, server.Name)
 		if err := j.save(a.ConfigDir); err != nil {
 			return err
@@ -766,8 +800,9 @@ func (a *App) finishRotation(ctx context.Context, j *keyRotationJournal) error {
 		if err := a.updateControllerHostKeys(ctx, server, nil, []string{j.OldHostKey}); err != nil {
 			return fmt.Errorf("%s: remove the previous controller host key: %w", server.Name, err)
 		}
+		a.rotationStep(RotationCleans, i+1, total)
 	}
-	for _, server := range direct {
+	for i, server := range direct {
 		j.Cleaned = appendName(j.Cleaned, server.Name)
 		if err := j.save(a.ConfigDir); err != nil {
 			return err
@@ -778,6 +813,7 @@ func (a *App) finishRotation(ctx context.Context, j *keyRotationJournal) error {
 		if err := a.updateAuthorizedKeysContext(ctx, server, j.newPrimaryPath(a.ConfigDir), nil, []string{j.OldKey}); err != nil {
 			return fmt.Errorf("%s: remove the previous controller key: %w", server.Name, err)
 		}
+		a.rotationStep(RotationCleans, len(reverse)+i+1, total)
 	}
 	return nil
 }
@@ -872,6 +908,7 @@ func (a *App) completeRotation(j *keyRotationJournal) (KeyRotationResult, error)
 // stopped half way must still give every server a key that works.
 func (a *App) rollBackRotation(ctx context.Context, j *keyRotationJournal, cause error) *KeyRotationError {
 	ctx = context.WithoutCancel(ctx)
+	a.rotationStep(RotationGoesBack, 0, 0)
 	result := &KeyRotationError{Cause: cause, NewKeyDir: j.newDir(a.ConfigDir)}
 	defer func() { a.auditRotationFailure(j, result) }()
 	j.Phase = rotationPhaseRollingBack
@@ -1966,9 +2003,12 @@ func copyControllerKeyFile(sourceDir, targetDir, name string) (bool, error) {
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 		return false, fmt.Errorf("refusing non-regular or symlink controller key %q", source)
 	}
-	if err := CopyLocalFileAtomic(source, filepath.Join(targetDir, name), info.Mode().Perm()); err != nil {
+	target := filepath.Join(targetDir, name)
+	if err := CopyLocalFileAtomic(source, target, info.Mode().Perm()); err != nil {
 		return false, err
 	}
+	// The time says since when the key is in use. Only people read it.
+	_ = os.Chtimes(target, time.Time{}, info.ModTime())
 	return true, nil
 }
 
