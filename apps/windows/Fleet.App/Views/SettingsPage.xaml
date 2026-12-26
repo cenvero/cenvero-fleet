@@ -6,10 +6,14 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:v="using:Fleet.App.Views">
     <ScrollViewer Style="{StaticResource PageScroller}">
-        <StackPanel MaxWidth="1000" HorizontalAlignment="Stretch" Spacing="4" Style="{StaticResource PageStack}">
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" MaxWidth="1040" />
+            </Grid.ColumnDefinitions>
+        <StackPanel Spacing="4" Style="{StaticResource PageStack}">
             <v:PageHeader Margin="0,0,0,12" Subtitle="Fleet and this app are two programs, and each has its own updates." Title="Settings" />
 
-            <TextBlock Margin="2,4,0,6" Style="{StaticResource Heading}" Text="Fleet controller" />
+            <TextBlock Margin="1,4,0,6" Style="{StaticResource Heading}" Text="Fleet controller" />
             <Border Padding="0" Style="{StaticResource Panel}">
                 <StackPanel>
                     <Grid Padding="18,16,16,16" ColumnSpacing="16">
@@ -38,7 +42,7 @@
                 </StackPanel>
             </Border>
 
-            <TextBlock Margin="2,22,0,6" Style="{StaticResource Heading}" Text="This app" />
+            <TextBlock Margin="1,22,0,6" Style="{StaticResource Heading}" Text="This app" />
             <Border Padding="0" Style="{StaticResource Panel}">
                 <StackPanel>
                     <Grid Padding="18,16,16,16" ColumnSpacing="16">
@@ -120,5 +124,6 @@
                 </Grid>
             </Border>
         </StackPanel>
+        </Grid>
     </ScrollViewer>
 </Page>

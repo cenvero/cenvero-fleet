@@ -122,8 +122,8 @@ public sealed partial class ServerPage : Page
     {
         var bench = new Grid { ColumnSpacing = 16, ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition() } };
         bench.Children.Add(new FilesPanel(name, left.Token));
-        // A controller on Windows has no terminals yet; single commands work everywhere.
-        FrameworkElement side = main.Model.Has("terminal") ? Terminal = new TerminalPanel() : Command = new CommandPanel(name, left.Token);
+        // Fleet's agent has no shell on Windows servers, and an old controller no terminals; single commands work everywhere.
+        FrameworkElement side = main.Model.HasTerminal(name) ? Terminal = new TerminalPanel() : Command = new CommandPanel(name, left.Token);
         if (Terminal is not null) Terminal.TakesFocus = main.TerminalFocus;
         main.TerminalFocus = false;
         Grid.SetColumn(side, 1);

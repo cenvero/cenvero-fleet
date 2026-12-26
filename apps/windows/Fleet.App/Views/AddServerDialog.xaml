@@ -36,7 +36,7 @@
                 </Border>
             </Grid>
         </c:Stage>
-        <InfoBar x:Name="Problem" IsClosable="False" IsOpen="False" Severity="Error" />
+        <InfoBar x:Name="Problem" IsClosable="False" IsOpen="True" Severity="Error" Visibility="Collapsed" />
         <Grid x:Name="Form" ColumnSpacing="14" RowSpacing="14">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
@@ -62,7 +62,7 @@
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBox x:Name="KeyFile" FontFamily="{StaticResource Mono}" FontSize="13" IsSpellCheckEnabled="False" TextChanged="Changed" AutomationProperties.Name="Key file" />
+                <TextBox x:Name="KeyFile" IsSpellCheckEnabled="False" TextChanged="Changed" AutomationProperties.Name="Key file" />
                 <Button Grid.Column="1" Click="PickKey" Content="Browse" />
             </Grid>
             <PasswordBox x:Name="Password" Grid.Row="3" Grid.ColumnSpan="2" PasswordChanged="PasswordChanged" PlaceholderText="Used once to install the agent, and not stored" Visibility="Collapsed" AutomationProperties.Name="Password" />

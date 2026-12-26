@@ -35,7 +35,7 @@ public sealed partial class LogsPanel : UserControl
             catch (OperationCanceledException) { return; }
             catch (FleetError problem) { Fail(problem.Message); return; }
         }
-        List<string> names = [.. services.OrderBy(s => !s.Tracked).ThenBy(s => s.Name, StringComparer.Ordinal).Select(s => s.Name)];
+        List<string> names = [.. services.OrderBy(s => !s.Tracked).ThenBy(s => s.ActiveState is not ("active" or "failed")).ThenBy(s => s.Name, StringComparer.Ordinal).Select(s => s.Name)];
         Units.ItemsSource = names;
         if (names.Count > 0) Units.SelectedIndex = 0; else Fail($"{server} did not name any services.");
     }

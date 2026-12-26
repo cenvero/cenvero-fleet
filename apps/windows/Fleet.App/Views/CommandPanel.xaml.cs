@@ -14,8 +14,8 @@ public sealed partial class Exchange(string command) : Observable
 }
 
 /// <summary>
-/// Single commands on one server, where the controller has no terminals: that
-/// is so on Windows for now. Everything the daemon offers for commands holds,
+/// Single commands on one server, where there can be no terminal: on Windows
+/// servers, whose agent has no shell. Everything the daemon offers for commands holds,
 /// such as rules, approvals and the audit log.
 /// </summary>
 public sealed partial class CommandPanel : UserControl
@@ -32,7 +32,7 @@ public sealed partial class CommandPanel : UserControl
         (this.server, this.left) = (server, left);
         InitializeComponent();
         Said.ItemsSource = said;
-        Hint.Text = $"This controller can’t open a terminal yet. Commands run on {server} one at a time, each in a shell of its own.";
+        Hint.Text = (main.Model.Server(server) is { IsWindows: true } ? "Windows servers have no terminal in Fleet." : "This controller has no terminals.") + " Commands run one at a time, each in a shell of its own.";
         Line.PlaceholderText = "hostname";
         AutomationProperties.SetName(Line, $"Command on {server}");
     }

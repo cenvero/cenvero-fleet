@@ -21,6 +21,9 @@ $go = Start-ThreadJob -ArgumentList $root, $Architecture, $Output, $Tools {
     New-Item -ItemType Directory -Force $tools | Out-Null
     go build -trimpath -o "$tools\" ./cmd/fleet ./cmd/fleet-agent 2>&1 | ForEach-Object { "$_" }
     if ($LASTEXITCODE -ne 0) { throw "go build ended with $LASTEXITCODE" }
+    $env:GOOS = "linux" # for a server that has a shell
+    try { go build -trimpath -o "$tools\fleet-agent-linux" ./cmd/fleet-agent 2>&1 | ForEach-Object { "$_" } } finally { Remove-Item Env:GOOS }
+    if ($LASTEXITCODE -ne 0) { throw "go build ended with $LASTEXITCODE" }
   }
   # Installs fleet where it is missing; the same Go code that updates fleet.
   $env:GOARCH = if ($architecture -eq "x64") { "amd64" } else { "arm64" }

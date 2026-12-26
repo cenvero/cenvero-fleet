@@ -17,13 +17,7 @@
                 <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="v:Request">
                         <Border Padding="22,18,22,22" Style="{StaticResource Panel}">
-                            <Grid RowSpacing="16">
-                                <Grid.RowDefinitions>
-                                    <RowDefinition Height="Auto" />
-                                    <RowDefinition Height="Auto" />
-                                    <RowDefinition Height="Auto" />
-                                    <RowDefinition Height="Auto" />
-                                </Grid.RowDefinitions>
+                            <StackPanel Spacing="16">
                                 <Grid ColumnSpacing="16">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
@@ -38,15 +32,15 @@
                                         <Button Click="{x:Bind Approve}" Content="Approve and run" Style="{StaticResource AccentButtonStyle}" />
                                     </StackPanel>
                                 </Grid>
-                                <Border Grid.Row="1" Padding="16,13,16,15" Style="{StaticResource Screen}">
+                                <Border Padding="16,14,16,15" Style="{StaticResource Screen}">
                                     <TextBlock Style="{StaticResource GlowCode}" FontSize="14" Foreground="{ThemeResource GlowText}" IsTextSelectionEnabled="True" LineHeight="22" Text="{x:Bind Command}" TextWrapping="Wrap" />
                                 </Border>
-                                <TextBlock Grid.Row="2" Style="{StaticResource Reading}" FontSize="13" IsTextSelectionEnabled="True" Text="{x:Bind Options}" Visibility="{x:Bind HasOptions}" />
-                                <StackPanel Grid.Row="3" Orientation="Horizontal" Spacing="10" Visibility="{x:Bind IsOdd}">
+                                <TextBlock Style="{StaticResource Reading}" FontSize="13" IsTextSelectionEnabled="True" Text="{x:Bind Options}" Visibility="{x:Bind HasOptions}" />
+                                <StackPanel Orientation="Horizontal" Spacing="10" Visibility="{x:Bind IsOdd}">
                                     <FontIcon FontSize="16" Foreground="{ThemeResource InkRed}" Glyph="&#xE7BA;" />
                                     <TextBlock Style="{StaticResource ReadingAlarm}" Text="This command has invisible characters. They are shown as codes." />
                                 </StackPanel>
-                            </Grid>
+                            </StackPanel>
                         </Border>
                     </DataTemplate>
                 </ItemsControl.ItemTemplate>

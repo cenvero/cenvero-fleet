@@ -25,6 +25,12 @@ public sealed partial class FilesPanel : UserControl
     {
         (this.server, this.left) = (server, left);
         InitializeComponent();
+        SizeChanged += (_, args) =>
+        {
+            var wide = args.NewSize.Width >= 500;
+            ChangedColumn.Width = new GridLength(wide ? 118 : 0);
+            Files.ItemTemplate = (DataTemplate)Resources[wide ? "Wide" : "Narrow"];
+        };
         Loaded += (_, _) => { if (!started) { started = true; Start(); } };
     }
 

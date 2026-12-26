@@ -65,7 +65,7 @@
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock MinWidth="40" Style="{StaticResource CodeQuiet}" Text="{x:Bind At}" />
+                                        <TextBlock MinWidth="40" VerticalAlignment="Center" Style="{StaticResource CodeQuiet}" Text="{x:Bind At}" />
                                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
                                             <TextBlock FontWeight="SemiBold" Style="{x:Bind TitleLook}" Text="{x:Bind Title}" />
                                             <TextBlock MaxWidth="520" Style="{StaticResource Reading}" Text="{x:Bind Detail}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" ToolTipService.ToolTip="{x:Bind Detail}" />

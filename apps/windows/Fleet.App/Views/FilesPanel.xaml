@@ -6,6 +6,39 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:core="using:Fleet.Core"
     xmlns:v="using:Fleet.App.Views">
+    <UserControl.Resources>
+        <DataTemplate x:Key="Wide" x:DataType="core:FileEntry">
+            <Grid AutomationProperties.Name="{x:Bind Name}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="28" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="90" />
+                    <ColumnDefinition Width="118" />
+                </Grid.ColumnDefinitions>
+                <FontIcon HorizontalAlignment="Left" FontSize="16" Foreground="{ThemeResource InkAccent}" Glyph="&#xE8D5;" Visibility="{x:Bind IsFolder}" />
+                <FontIcon HorizontalAlignment="Left" FontSize="16" Foreground="{ThemeResource InkText3}" Glyph="&#xE8A5;" Visibility="{x:Bind v:FilesPanel.IfFile(IsFolder, IsLink)}" />
+                <FontIcon HorizontalAlignment="Left" FontSize="16" Foreground="{ThemeResource InkText3}" Glyph="&#xE71B;" Visibility="{x:Bind IsLink}" />
+                <TextBlock Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource Code}" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
+                <TextBlock Grid.Column="2" VerticalAlignment="Center" HorizontalTextAlignment="Right" Style="{StaticResource Quiet}" Foreground="{ThemeResource InkText2}" Text="{x:Bind v:FilesPanel.Size(IsFolder, Size)}" />
+                <TextBlock Grid.Column="3" VerticalAlignment="Center" HorizontalTextAlignment="Right" Style="{StaticResource Quiet}" Text="{x:Bind Changed}" />
+            </Grid>
+        </DataTemplate>
+        <!-- In a narrow window the name matters more than the date. -->
+        <DataTemplate x:Key="Narrow" x:DataType="core:FileEntry">
+            <Grid AutomationProperties.Name="{x:Bind Name}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="28" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="90" />
+                </Grid.ColumnDefinitions>
+                <FontIcon HorizontalAlignment="Left" FontSize="16" Foreground="{ThemeResource InkAccent}" Glyph="&#xE8D5;" Visibility="{x:Bind IsFolder}" />
+                <FontIcon HorizontalAlignment="Left" FontSize="16" Foreground="{ThemeResource InkText3}" Glyph="&#xE8A5;" Visibility="{x:Bind v:FilesPanel.IfFile(IsFolder, IsLink)}" />
+                <FontIcon HorizontalAlignment="Left" FontSize="16" Foreground="{ThemeResource InkText3}" Glyph="&#xE71B;" Visibility="{x:Bind IsLink}" />
+                <TextBlock Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource Code}" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
+                <TextBlock Grid.Column="2" VerticalAlignment="Center" HorizontalTextAlignment="Right" Style="{StaticResource Quiet}" Foreground="{ThemeResource InkText2}" Text="{x:Bind v:FilesPanel.Size(IsFolder, Size)}" />
+            </Grid>
+        </DataTemplate>
+    </UserControl.Resources>
     <Border x:Name="Outside" Padding="0" Style="{StaticResource Panel}" AllowDrop="True" DragLeave="NoDrop" DragOver="OverDrop" Drop="Dropped">
         <Grid>
             <Grid.RowDefinitions>
@@ -50,18 +83,18 @@
                 </CommandBar>
             </Grid>
 
-            <Grid Grid.Row="1" Padding="50,0,22,0" BorderBrush="{ThemeResource InkLine}" BorderThickness="0,1,0,1">
+            <Grid Grid.Row="1" Padding="46,0,18,0" BorderBrush="{ThemeResource InkLine}" BorderThickness="0,1,0,1">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="90" />
-                    <ColumnDefinition Width="118" />
+                    <ColumnDefinition x:Name="ChangedColumn" Width="118" />
                 </Grid.ColumnDefinitions>
                 <TextBlock Margin="0,6,0,7" Style="{StaticResource Quiet}" FontSize="12" Text="Name" />
                 <TextBlock Grid.Column="1" Margin="0,6,0,7" HorizontalTextAlignment="Right" Style="{StaticResource Quiet}" FontSize="12" Text="Size" />
                 <TextBlock Grid.Column="2" Margin="0,6,0,7" HorizontalTextAlignment="Right" Style="{StaticResource Quiet}" FontSize="12" Text="Changed" />
             </Grid>
 
-            <ListView x:Name="Files" Grid.Row="2" Padding="4,4,4,4" CanDragItems="False" DoubleTapped="OpenTapped" KeyDown="Key" SelectionChanged="Selected" SelectionMode="Extended" AutomationProperties.Name="Files">
+            <ListView x:Name="Files" ItemTemplate="{StaticResource Wide}" Grid.Row="2" Padding="4,4,4,4" CanDragItems="False" DoubleTapped="OpenTapped" KeyDown="Key" SelectionChanged="Selected" SelectionMode="Extended" AutomationProperties.Name="Files">
                 <ListView.ItemContainerStyle>
                     <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
                         <Setter Property="MinHeight" Value="30" />
@@ -69,24 +102,6 @@
                         <Setter Property="HorizontalContentAlignment" Value="Stretch" />
                     </Style>
                 </ListView.ItemContainerStyle>
-                <ListView.ItemTemplate>
-                    <DataTemplate x:DataType="core:FileEntry">
-                        <Grid AutomationProperties.Name="{x:Bind Name}">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="28" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="90" />
-                                <ColumnDefinition Width="118" />
-                            </Grid.ColumnDefinitions>
-                            <FontIcon HorizontalAlignment="Left" FontSize="16" Foreground="{ThemeResource InkAccent}" Glyph="&#xE8D5;" Visibility="{x:Bind IsFolder}" />
-                            <FontIcon HorizontalAlignment="Left" FontSize="16" Foreground="{ThemeResource InkText3}" Glyph="&#xE8A5;" Visibility="{x:Bind v:FilesPanel.IfFile(IsFolder, IsLink)}" />
-                            <FontIcon HorizontalAlignment="Left" FontSize="16" Foreground="{ThemeResource InkText3}" Glyph="&#xE71B;" Visibility="{x:Bind IsLink}" />
-                            <TextBlock Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource Code}" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
-                            <TextBlock Grid.Column="2" VerticalAlignment="Center" HorizontalTextAlignment="Right" Style="{StaticResource Quiet}" Foreground="{ThemeResource InkText2}" Text="{x:Bind v:FilesPanel.Size(IsFolder, Size)}" />
-                            <TextBlock Grid.Column="3" VerticalAlignment="Center" HorizontalTextAlignment="Right" Style="{StaticResource Quiet}" Text="{x:Bind Changed}" />
-                        </Grid>
-                    </DataTemplate>
-                </ListView.ItemTemplate>
                 <ListView.ContextFlyout>
                     <MenuFlyout x:Name="Context" Opening="PrepareContext">
                         <MenuFlyoutItem x:Name="OpenItem" Click="OpenSelected" Text="Open">

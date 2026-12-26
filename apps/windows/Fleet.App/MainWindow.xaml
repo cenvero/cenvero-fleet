@@ -65,6 +65,8 @@
         <NavigationView
             x:Name="Nav"
             Loaded="NavLoaded"
+            PaneClosed="PaneChanged"
+            PaneOpened="PaneChanged"
             Grid.Row="1"
             CompactModeThresholdWidth="0"
             ExpandedModeThresholdWidth="1120"

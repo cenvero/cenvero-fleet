@@ -29,6 +29,8 @@ public sealed partial class Light : Grid
         Children.Add(bulb);
         Size = 8;
         Health = Health.Pending;
+        Loaded += (_, _) => Health = Health;
+        ActualThemeChanged += (_, _) => Health = Health;
     }
 
     public double Size
@@ -49,7 +51,9 @@ public sealed partial class Light : Grid
         set
         {
             field = value;
-            var color = Paint.Color(value switch { Health.Ok => "GlowGreen", Health.Attention or Health.Offline => "GlowRed", _ => "GlowText3" });
+            // Light green would hardly show on a light window.
+            var kind = ActualTheme == ElementTheme.Light ? "Ink" : "Glow";
+            var color = Paint.Color(kind + value switch { Health.Ok => "Green", Health.Attention or Health.Offline => "Red", _ => "Text3" }, ActualTheme);
             glow.Fill = Paint.HighContrast ? null : new RadialGradientBrush
             {
                 GradientStops = { new GradientStop { Offset = 0.3, Color = color.Fade(0.38) }, new GradientStop { Offset = 0.62, Color = color.Fade(0.12) }, new GradientStop { Offset = 1, Color = color.Fade(0) } },

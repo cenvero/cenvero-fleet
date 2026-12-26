@@ -6,7 +6,7 @@ namespace Fleet.Core;
 public enum Health { Ok, Attention, Offline, Pending }
 
 /// <summary>A server as it is shown. Shares are from 0 to 1, null when there is no reading.</summary>
-public sealed record Server(string Name, string Group, string Platform, string Doing, Health Health, double? Cpu, double? Memory, double? Disk, string Uptime, IReadOnlyList<double> CpuHistory)
+public sealed record Server(string Name, string Group, string Platform, string Doing, Health Health, double? Cpu, double? Memory, double? Disk, string Uptime, IReadOnlyList<double> CpuHistory, bool IsWindows = false)
 {
     /// <summary>For a screen reader: the whole row in one sentence.</summary>
     public string Sentence => Health == Health.Offline

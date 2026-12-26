@@ -79,19 +79,19 @@ internal static class LiveTest
         runner.Command = "echo %FLEET_LIVE_NAME%";
         runner.Run(_ => Task.FromResult(true));
         await Until("a second command starts afresh", () => runner.Ran == runner.Command && runner.Phase == Phase.Done, Answers);
-        Check("different answers are kept apart", runner.Answers.Count == 3 && runner.Answers.All(a => a.Servers is [var server] && a.Output == server), Answers());
+        Check("different answers are kept apart", runner.Answers.Count == 3 && runner.Answers.All(a => a.Servers is [var server] && (a.Output == server || model.Server(server) is { IsWindows: false })), Answers());
         await Task.Delay(500);
         await Picture(window, "4-run");
 
         window.Open(name);
         await Until("the server's page opens", () => window.Page is ServerPage { IsLoaded: true }, () => $"{window.Page}");
         var page = (ServerPage)window.Page!;
-        if (model.Has("terminal")) await UseTerminal(page);
-        else await UseCommands(page, name);
+        await UseCommands(page, name);
         await Task.Delay(700);
         await Picture(window, "5-server");
         await UseServices(window, client, name);
         await UseFiles(model, client, name);
+        await UseTerminal(window);
 
         window.Go("activity");
         await Until("what happened is in the history", () => model.Past.Events.Any(e => e.Kind == ActivityKind.Exec), () => string.Join(", ", model.Past.Events.Select(e => e.Title)));
@@ -111,28 +111,38 @@ internal static class LiveTest
         await Picture(window, "8-offline");
     }
 
-    private static async Task UseTerminal(ServerPage page)
+    /// <summary>Only a Linux server has a shell; the script starts one where it can.</summary>
+    private static async Task UseTerminal(MainWindow window)
     {
-        await Until("the page has a terminal", () => page.Terminal is not null, () => "");
-        if (page.Terminal is not { } terminal) return;
+        var name = window.Model.Servers.FirstOrDefault(s => !s.IsWindows)?.Name;
+        if (Environment.GetEnvironmentVariable("FLEET_LIVE_LINUX") is not { Length: > 0 }) { Console.WriteLine("skip the terminal: there is no Linux server"); return; }
+        Check("there is a Linux server", name is not null);
+        if (name is null) return;
+        window.TerminalFocus = true;
+        window.Open(name);
+        await Until("a Linux server has a terminal", () => window.Page is ServerPage { Terminal: not null }, () => $"{window.Page}");
+        if ((window.Page as ServerPage)?.Terminal is not { } terminal) return;
         var (columns, rows) = await terminal.Size().WaitAsync(TimeSpan.FromSeconds(30));
         var screen = "";
         async Task Shows(string what, string text)
         {
             var watch = Stopwatch.StartNew();
-            while (!(screen = await terminal.Screen()).Contains(text) && watch.Elapsed.TotalSeconds < 30) await Task.Delay(200);
-            Check(what, screen.Contains(text), $"\n{screen.Trim()}");
+            while (!(screen = await terminal.Screen()).Contains(text, StringComparison.Ordinal) && watch.Elapsed.TotalSeconds < 30) await Task.Delay(200);
+            Check(what, screen.Contains(text, StringComparison.Ordinal), $"{columns}x{rows}, {terminal.EndedBecause}\n{screen.Trim()}");
         }
-        await Shows("the terminal shows a prompt", ">");
-        // PowerShell and cmd both know this one.
-        terminal.Type("echo answer-%FLEET_LIVE_NAME%-$env:FLEET_LIVE_NAME\r");
-        await Shows("typing in the terminal works", "answer-");
-        Check("the terminal has a size", columns > 20 && rows > 5, $"{columns}x{rows}");
+        await Shows("the terminal shows a prompt", "#");
+        terminal.Type("echo \"answer-$((40+2))-$(stty size | tr ' ' x)\"\r");
+        await Shows("typing in the terminal works", "answer-42-");
+        await Shows("the shell knows the size of the terminal", $"answer-42-{rows}x{columns}");
+        await Task.Delay(500);
+        await Picture(window, "5c-terminal");
+        terminal.Type("exit\r");
+        await Until("the end of the shell is noticed", () => terminal.EndedBecause is not null, () => screen);
     }
 
     private static async Task UseCommands(ServerPage page, string name)
     {
-        await Until("without terminals the page takes single commands", () => page.Command is not null, () => "");
+        await Until("a Windows server takes single commands", () => page.Command is not null, () => "");
         if (page.Command is not { } panel) return;
         panel.Enter("echo %FLEET_LIVE_NAME%");
         await Until("a command on the server's page answers", () => panel.LastOutput == name, () => panel.LastOutput);

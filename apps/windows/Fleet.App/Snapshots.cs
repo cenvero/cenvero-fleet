@@ -42,6 +42,7 @@ internal static class Snapshots
                 ("17-playbooks-light", false, () => Do(() => window.Go("playbooks"))),
                 ("18-group", true, () => Do(() => { window.Go("group:Staging"); model.Notice = new("stage-01 answers again"); })),
                 ("19-problem", true, () => Do(() => model.Notice = new("backup-01 did not answer: connection refused", "Check that it is switched on and that its agent runs.", IsProblem: true))),
+                ("24-windows-server", true, () => Do(() => { model.Notice = null; window.Go("home"); window.Open("stage-win"); })),
                 ("20-small", true, () => Do(() => { model.Notice = null; window.Go("home"); Stand(window, 1000, 700); })),
                 ("21-small-server", true, () => Server(window)),
                 ("22-add-server", true, () => Do(() => { Stand(window, 1440, 940); window.Go("home"); window.AddServer(); })),

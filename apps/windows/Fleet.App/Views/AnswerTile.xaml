@@ -7,13 +7,13 @@
     xmlns:c="using:Fleet.App.Controls">
     <Border x:Name="Outside" Padding="22,18,22,20" Style="{StaticResource Panel}">
         <StackPanel Spacing="14">
-            <Grid ColumnSpacing="12">
+            <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <ProgressRing x:Name="Busy" Width="18" Height="18" VerticalAlignment="Center" IsActive="False" Visibility="Collapsed" />
+                <ProgressRing x:Name="Busy" Width="18" Height="18" Margin="0,0,12,0" VerticalAlignment="Center" IsActive="False" Visibility="Collapsed" />
                 <TextBlock x:Name="TitleText" Grid.Column="1" Style="{StaticResource Title}" />
                 <TextBlock x:Name="ExitText" Grid.Column="2" VerticalAlignment="Center" Style="{StaticResource CodeQuiet}" FontSize="12" />
                 <Button x:Name="ReviewButton" Grid.Column="2" Click="Review" Content="Review" Visibility="Collapsed" />

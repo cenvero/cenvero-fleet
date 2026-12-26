@@ -79,6 +79,8 @@ public sealed partial class TerminalPanel : UserControl
     /// <summary>What is on the screen, for the test.</summary>
     internal async Task<string> Screen() =>
         ready.Task.IsCompleted && await Web.CoreWebView2.ExecuteScriptAsync("screenText()") is { } json ? JsonSerializer.Deserialize(json, TerminalJson.Default.String) ?? "" : "";
+    /// <summary>Why it is over, or null.</summary>
+    internal string? EndedBecause => Ended.Visibility == Visibility.Visible ? Why.Text : null;
     internal async Task<(int Columns, int Rows)> Size() => await ready.Task;
     internal void Type(string text) => Take(System.Text.Encoding.UTF8.GetBytes(text));
 
@@ -160,7 +162,7 @@ public sealed partial class TerminalPanel : UserControl
             Send(new() { Type = "output", Data = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(Demo.Terminal(server))) });
             return;
         }
-        (Busy.Visibility, Ended.Visibility, Over.Visibility) = (Visibility.Visible, Visibility.Collapsed, Visibility.Visible);
+        (Ended.Visibility, Over.Visibility) = (Visibility.Collapsed, Visibility.Visible);
         var (columns, rows) = size ?? await ready.Task;
         var terminal = await client.OpenTerminal(server, Math.Max(20, columns), Math.Max(5, rows));
         id = terminal.Id;
@@ -197,7 +199,7 @@ public sealed partial class TerminalPanel : UserControl
     private void End(string why)
     {
         Why.Text = why;
-        (Busy.Visibility, Ended.Visibility, Over.Visibility) = (Visibility.Collapsed, Visibility.Visible, Visibility.Visible);
+        (Ended.Visibility, Over.Visibility) = (Visibility.Visible, Visibility.Collapsed);
     }
 
     /// <summary>One request at a time, or letters could overtake each other.</summary>

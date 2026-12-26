@@ -93,6 +93,7 @@ public sealed partial class AppModel : Observable
     public event Action<IReadOnlyList<Insight>>? InsightsRead;
 
     public bool Has(string feature) => IsDemo || Hello?.Features.Contains(feature) == true;
+    public bool HasTerminal(string server) => Has("terminal") && Server(server) is not { IsWindows: true };
     public Server? Server(string name) => Servers.FirstOrDefault(s => s.Name == name);
     public Insight? Insight(string server) => Insights.FirstOrDefault(i => i.Server == server);
     public IReadOnlyList<string> Groups => [.. Servers.Select(s => s.Group).Distinct()];

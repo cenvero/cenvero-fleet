@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # live-test.ps1 -App FleetApp.exe -Tools FOLDER -Output FOLDER: uses the app
 # against a real daemon with three real agents on this machine (see
-# LiveTest.cs). Everything is in a temporary folder.
+# LiveTest.cs): two run on Windows, and one in a small Linux system in WSL, as
+# only that has a shell for the terminal. Everything is in a temporary folder.
 param([Parameter(Mandatory)][string]$App, [Parameter(Mandatory)][string]$Tools, [Parameter(Mandatory)][string]$Output)
 $ErrorActionPreference = "Stop"
 # In the user's own folder: the app does not start a fleet that others could change.
@@ -14,8 +15,25 @@ $env:FLEET_CONFIG_DIR = "$work\config"
 $env:FLEET_LIVE = $Output
 $env:FLEET_LIVE_PIDS = "$work\pids"
 
-$servers = Start-ThreadJob -ArgumentList $work {
-  param($work)
+# WSL 1 shares the network of the computer and needs no virtual machine.
+$linux = $false
+$system = "fleet-live"
+try {
+  Invoke-WebRequest "https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/alpine-minirootfs-3.25.1-x86_64.tar.gz" -OutFile "$work\alpine.tar.gz"
+  if ((Get-FileHash "$work\alpine.tar.gz").Hash -ne "b1382140c8e6c1b83d2aa7a1e2f1ea96d049110e9e75f79ea64af63ec0fa5a53") { throw "the Linux system is not the expected one" }
+  $said = wsl --import $system "$work\wsl" "$work\alpine.tar.gz" --version 1 2>&1
+  if ($LASTEXITCODE -ne 0) { throw ("$said" -replace "`0") }
+  Copy-Item "$Tools\fleet-agent-linux" "$work\bin"
+  $drive = "/mnt/" + $work.Substring(0, 1).ToLowerInvariant() + $work.Substring(2).Replace("\", "/")
+  wsl -d $system -- sh -c "cp '$drive/bin/fleet-agent-linux' /root/fleet-agent && chmod 755 /root/fleet-agent"
+  if ($LASTEXITCODE -ne 0) { throw "the agent could not be copied" }
+  $linux = $true
+}
+catch { Write-Host "no Linux server here: $_" }
+$env:FLEET_LIVE_LINUX = if ($linux) { "1" } else { "" }
+
+$servers = Start-ThreadJob -ArgumentList $work, $linux, $system, $drive {
+  param($work, $linux, $system, $drive)
   function fleet { & "$work\bin\fleet.exe" @args 2>&1 | ForEach-Object { "$_" }; "fleet $args -> $LASTEXITCODE" }
   while (-not (Get-ChildItem "$work\config\keys\*.pub" -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 200 }
   Start-Sleep 4 # the app shows that it has no servers yet
@@ -26,8 +44,16 @@ $servers = Start-ThreadJob -ArgumentList $work {
   $port = 22320
   foreach ($name in "db-01", "web-01", "stage-01") {
     $port++
-    $start = [Diagnostics.ProcessStartInfo]::new("$work\bin\fleet-agent.exe")
-    "serve", "--mode", "direct", "--listen", "127.0.0.1:$port", "--host-key", "$work\host-$name", "--authorized-keys", "$work\authorized" | ForEach-Object { $start.ArgumentList.Add($_) }
+    if ($linux -and $name -eq "web-01") {
+      wsl -d $system -- sh -c "cp '$drive/authorized' /root/authorized && chmod 600 /root/authorized"
+      $start = [Diagnostics.ProcessStartInfo]::new("wsl.exe")
+      $arguments = "-d", $system, "--", "/root/fleet-agent", "serve", "--mode", "direct", "--listen", "127.0.0.1:$port", "--host-key", "/root/host", "--authorized-keys", "/root/authorized"
+    }
+    else {
+      $start = [Diagnostics.ProcessStartInfo]::new("$work\bin\fleet-agent.exe")
+      $arguments = "serve", "--mode", "direct", "--listen", "127.0.0.1:$port", "--host-key", "$work\host-$name", "--authorized-keys", "$work\authorized"
+    }
+    $arguments | ForEach-Object { $start.ArgumentList.Add($_) }
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     # So that the same command has another answer on each of them.
@@ -57,6 +83,7 @@ finally {
   }
   & "$work\bin\fleet.exe" stop 2>&1 | Out-Null
   Get-Content "$work\pids" -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }
+  if ($linux) { wsl --unregister $system | Out-Null }
   Start-Sleep 1
   Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }

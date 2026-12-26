@@ -18,7 +18,7 @@ public static class Mapping
         double? Share(double? percent) => health == Health.Offline || percent is null ? null : Math.Clamp(percent.Value / 100, 0, 1);
         return new Server(row.Name, Group(row.Tags), Platform(row), Doing(row), health,
             Share(row.Metrics?.CpuPercent), Share(row.Metrics?.MemoryPercent), Share(row.Metrics?.DiskPercent),
-            health == Health.Offline ? "–" : Duration(row.Metrics?.UptimeSeconds), [.. (history ?? []).OfType<double>()]);
+            health == Health.Offline ? "–" : Duration(row.Metrics?.UptimeSeconds), [.. (history ?? []).OfType<double>()], row.Os == "windows");
     }
 
     private static readonly string[] GroupTags = ["env", "environment", "group"];

@@ -39,7 +39,7 @@ internal static class Demo
         new("build-01", "Production", "Fedora 44", "Building release 4.12", Health.Ok, 0.88, 0.44, 0.58, "9 days", Wave(7, 0.2, 0.06, 60, (50, 60, 0.88))),
         new("stage-01", "Staging", "Ubuntu 26.04", "Idle", Health.Ok, 0.06, 0.21, 0.33, "18 days", []),
         new("stage-02", "Staging", "Ubuntu 26.04", "Idle", Health.Ok, 0.07, 0.22, 0.35, "18 days", []),
-        new("stage-win", "Staging", "Windows Server 2025", "IIS", Health.Ok, 0.18, 0.48, 0.37, "5 days", []),
+        new("stage-win", "Staging", "Windows Server 2025", "IIS", Health.Ok, 0.18, 0.48, 0.37, "5 days", [], IsWindows: true),
         new("backup-01", "Backups", "Debian 13", "No answer", Health.Offline, null, null, null, "–", []),
         new("backup-02", "Backups", "Debian 13", "Next backup at 02:00", Health.Ok, 0.08, 0.26, 0.64, "31 days", []),
     ];

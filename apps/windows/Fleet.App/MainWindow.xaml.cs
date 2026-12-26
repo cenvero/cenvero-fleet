@@ -201,12 +201,15 @@ public sealed partial class MainWindow : Window
     private void ShowServers()
     {
         var groups = Model.Groups;
-        GroupsHeader.Visibility = groups.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        // Without their names the groups would all look the same.
+        var shows = Nav.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed;
+        GroupsHeader.Visibility = groups.Count > 0 ? shows : Visibility.Collapsed;
         var first = Nav.MenuItems.IndexOf(GroupsHeader) + 1;
         for (var i = 0; i < groups.Count; i++)
         {
             if (first + i >= Nav.MenuItems.Count) Nav.MenuItems.Add(new NavigationViewItem { Icon = new FontIcon { Glyph = "\uE8EC" } });
             var item = (NavigationViewItem)Nav.MenuItems[first + i];
+            item.Visibility = shows;
             var count = Model.In(groups[i]).Count;
             if ((string?)item.Tag == "group:" + groups[i] && item.InfoBadge?.Value == count) continue;
             (item.Tag, item.Content) = ("group:" + groups[i], groups[i]);
@@ -226,7 +229,8 @@ public sealed partial class MainWindow : Window
         AutomationProperties.SetName(ApprovalsItem, waiting > 0 ? $"Approvals, {waiting} waiting" : "Approvals");
     }
 
-    private void NavLoaded(object sender, RoutedEventArgs args) => ShowUpdate();
+    private void NavLoaded(object sender, RoutedEventArgs args) { ShowUpdate(); ShowServers(); }
+    private void PaneChanged(NavigationView sender, object args) => ShowServers();
 
     /// <summary>A dot on Settings while there is a new version of the app.</summary>
     private void ShowUpdate()
@@ -331,7 +335,7 @@ public sealed partial class MainWindow : Window
         {
             yield return new("\uE977", server.Name, server.Doing, () => Open(server.Name));
             if (server.Health == Health.Offline) yield return new("\uE72C", $"Reconnect {server.Name}", "Command", () => Model.Reconnect(server.Name));
-            else yield return new("\uE756", $"{(Model.Has("terminal") ? "Terminal" : "Commands")} on {server.Name}", "Command", () => { TerminalFocus = true; Open(server.Name); });
+            else yield return new("\uE756", $"{(Model.HasTerminal(server.Name) ? "Terminal" : "Commands")} on {server.Name}", "Command", () => { TerminalFocus = true; Open(server.Name); });
         }
         foreach (var book in Model.Playbooks.Library.Playbooks) yield return new("\uE82D", book.Name, "Playbook", () => { Model.Playbooks.Choose(book.Path); Go("playbooks"); });
         yield return new("\uE710", "Add a server", "Ctrl+N", AddServer);

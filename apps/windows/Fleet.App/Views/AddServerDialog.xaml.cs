@@ -96,7 +96,7 @@ public sealed partial class AddServerDialog : ContentDialog
         catch (Exception problem)
         {
             Work(false);
-            (Problem.Message, Problem.IsOpen) = (problem.Message, true);
+            (Problem.Message, Problem.Visibility) = (problem.Message, Visibility.Visible);
             SecondaryButtonText = "Change the details";
             State.Health = Health.Offline;
             Unit.Style = Drawn.Style("AlarmPlate");
@@ -107,7 +107,7 @@ public sealed partial class AddServerDialog : ContentDialog
     private void Work(bool now)
     {
         working = now;
-        (Form.Visibility, Progress.Visibility, Problem.IsOpen) = (Visibility.Collapsed, Visibility.Visible, false);
+        (Form.Visibility, Progress.Visibility, Problem.Visibility) = (Visibility.Collapsed, Visibility.Visible, Visibility.Collapsed);
         Cable.Fill = Drawn.Brush(now ? "GlowAccent" : "GlowCable");
         PrimaryButtonText = now ? "Connecting" : "Add server";
         Check();
@@ -116,7 +116,7 @@ public sealed partial class AddServerDialog : ContentDialog
     private void GoBack(ContentDialog sender, ContentDialogButtonClickEventArgs args)
     {
         args.Cancel = true;
-        (Form.Visibility, Progress.Visibility, Problem.IsOpen, SecondaryButtonText) = (Visibility.Visible, Visibility.Collapsed, false, "");
+        (Form.Visibility, Progress.Visibility, Problem.Visibility, SecondaryButtonText) = (Visibility.Visible, Visibility.Collapsed, Visibility.Collapsed, "");
         State.Health = Health.Pending;
         Unit.Style = Drawn.Style("Plate");
         Check();
