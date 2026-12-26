@@ -148,8 +148,17 @@ func TestTokensShowTheirValueOnce(t *testing.T) {
 	if len(listed) != 1 || listed[0]["prefix"] != value[:8] || listed[0]["use"].(m)["count"] != 1.0 || listed[0]["scoped"] != true || text(listed[0]["deny_commands"]) != "[]" {
 		t.Errorf("%v", listed)
 	}
+	// Somebody uses it on the command line: the app hears of it, although nothing
+	// about the token itself has changed.
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		_ = logs.NewAuditLog(core.AuditLogPath(dir)).Append(logs.AuditEntry{Action: "exec", Target: "web-01", Operator: "token:Build assistant", Details: `cmd="uptime"`})
+	}()
+	d.stream("events", func(e event) bool { // one about its creation can still come first
+		return strings.Contains(text(e.data["topics"]), "tokens") && list(d.get("tokens/list"), "tokens")[0]["use"].(m)["count"] == 2.0
+	})
 	activity := d.get("tokens/activity?prefix=" + value[:8])
-	if entries := list(activity, "entries"); len(entries) != 1 || entries[0]["server"] != "web-01" {
+	if entries := list(activity, "entries"); len(entries) != 2 || entries[0]["server"] != "web-01" {
 		t.Errorf("%v", activity)
 	}
 	log, err := os.ReadFile(core.AuditLogPath(dir))

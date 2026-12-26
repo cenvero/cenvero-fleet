@@ -56,7 +56,7 @@ func tokensFeature() appapi.Extension {
 		Register: func(r *appapi.Registrar) error {
 			store := core.NewTokenStore(r.App().ConfigDir)
 			// What tokens do is in the audit log, so their use changes with it.
-			r.Watch("tokens", core.TokensPath(r.App().ConfigDir))
+			r.Watch("tokens", core.TokensPath(r.App().ConfigDir), core.AuditLogPath(r.App().ConfigDir))
 			r.Handle(http.MethodGet, "/list", func(w http.ResponseWriter, _ *http.Request) {
 				tokens, err := store.List()
 				if err != nil {
