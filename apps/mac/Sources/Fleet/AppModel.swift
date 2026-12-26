@@ -87,7 +87,10 @@ final class AppModel {
         path = []
     }
 
-    func open(_ name: String) { path = [name] }
+    func open(_ name: String) {
+        if case .group = page {} else { page = .home }
+        path = [name]
+    }
 
     func openPalette() {
         query = ""

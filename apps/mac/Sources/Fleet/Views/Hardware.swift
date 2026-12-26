@@ -66,11 +66,13 @@ struct Plate: ViewModifier {
         let top = alarm ? Color(hex: 0x3B2623) : Color(hex: lifted ? 0x3A3B36 : 0x2E2F2B)
         let bottom = alarm ? Color(hex: 0x2B1D1B) : Color(hex: lifted ? 0x2F302C : 0x252622)
         content
-            .background(LinearGradient(colors: [top, bottom], startPoint: .top, endPoint: .bottom), in: shape)
+            .background {
+                shape.fill(LinearGradient(colors: [top, bottom], startPoint: .top, endPoint: .bottom))
+                    .shadow(color: .black.opacity(0.35), radius: lifted ? 9 : 3, y: lifted ? 5 : 2)
+            }
             .overlay {
                 shape.strokeBorder(LinearGradient(colors: [(alarm ? Glow.red : .white).opacity(alarm ? 0.42 : 0.20), (alarm ? Glow.red : .white).opacity(alarm ? 0.14 : 0.05)], startPoint: .top, endPoint: .bottom))
             }
-            .shadow(color: .black.opacity(0.35), radius: lifted ? 9 : 3, y: lifted ? 5 : 2)
     }
 }
 

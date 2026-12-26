@@ -88,7 +88,7 @@ struct Timeline: View {
     @Binding var focus: Double
 
     var body: some View {
-        let height = Self.axis + CGFloat(history.rows.count) * (Self.row + Self.gap)
+        let height = Self.axis + CGFloat(history.rows.count) * (Self.row + Self.gap) + 4
         GeometryReader { proxy in
             let width = proxy.size.width - Self.label
             Canvas { context, _ in draw(in: &context, width: width) }

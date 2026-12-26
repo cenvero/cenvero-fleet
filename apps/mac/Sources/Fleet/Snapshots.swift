@@ -29,10 +29,14 @@ enum Snapshots {
 
     static func takeIfAsked(_ model: AppModel) async {
         guard let folder = ProcessInfo.processInfo.environment["FLEET_SNAPSHOTS"] else { return }
+        // Started from a script: without this the window never becomes active, and
+        // everything is drawn in its inactive look.
+        NSApp.setActivationPolicy(.regular)
+        allowTallWindows()
         try? await Task.sleep(for: .seconds(2))
-        NSApp.activate()
+        NSApp.activate(ignoringOtherApps: true)
         guard let window = NSApp.windows.first(where: { $0.canBecomeMain }) else { return print("no window") }
-        window.setFrame(NSRect(x: 40, y: 40, width: 1440, height: 930), display: true)
+        window.setFrame(NSRect(x: 0, y: 0, width: 1440, height: 940), display: true)
         for scene in scenes {
             NSApp.appearance = NSAppearance(named: scene.dark ? .darkAqua : .aqua)
             scene.prepare(model)
@@ -47,4 +51,14 @@ enum Snapshots {
         }
         NSApp.terminate(nil)
     }
+
+    /// The build machine has a small display, and AppKit shrinks windows to it.
+    private static func allowTallWindows() {
+        let original = #selector(NSWindow.constrainFrameRect(_:to:)), free = #selector(NSWindow.fleetUnconstrainedFrame(_:to:))
+        if let a = class_getInstanceMethod(NSWindow.self, original), let b = class_getInstanceMethod(NSWindow.self, free) { method_exchangeImplementations(a, b) }
+    }
+}
+
+extension NSWindow {
+    @objc fileprivate func fleetUnconstrainedFrame(_ frame: NSRect, to screen: NSScreen?) -> NSRect { frame }
 }

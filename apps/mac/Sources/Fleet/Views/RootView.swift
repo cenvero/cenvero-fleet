@@ -19,7 +19,9 @@ struct RootView: View {
             NavigationStack(path: $model.path) {
                 page.navigationDestination(for: String.self) { ServerView(name: $0) }
             }
+            .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
             .toolbar {
+                ToolbarSpacer(.flexible)
                 ToolbarItem {
                     Button { model.openPalette() } label: { Label("Search", systemImage: "magnifyingglass") }.help("Search (⌘K)")
                 }
@@ -64,7 +66,7 @@ private struct Sidebar: View {
             Label("Playbooks", systemImage: "book.closed").tag(AppModel.Page.playbooks)
             Section("Groups") {
                 ForEach(model.groups, id: \.self) { group in
-                    Label(group, systemImage: "circle.grid.2x1").badge(Text("\(model.servers.filter { $0.group == group }.count)").foregroundStyle(.secondary)).tag(AppModel.Page.group(group))
+                    Label(group, systemImage: "square.stack.3d.up").badge(Text("\(model.servers.filter { $0.group == group }.count)").foregroundStyle(.secondary)).tag(AppModel.Page.group(group))
                 }
             }
         }
@@ -72,7 +74,7 @@ private struct Sidebar: View {
         .safeAreaInset(edge: .bottom) {
             HStack(spacing: 9) {
                 Light(health: .ok, size: 7)
-                Text("Connected to fleet on this Mac").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                Text("Connected").font(.system(size: 11.5)).foregroundStyle(.secondary)
                 Spacer()
             }
             .padding(.horizontal, 18).padding(.vertical, 14)

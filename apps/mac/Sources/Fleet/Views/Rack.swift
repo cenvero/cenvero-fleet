@@ -73,15 +73,7 @@ struct Rack: View {
             }
         }
         .background(alignment: .leading) {
-            Wiring(ends: ends(of: slots), height: height(of: slots), width: Self.cableWidth)
-        }
-        .overlay(alignment: .leading) {
-            VStack(spacing: 12) {
-                Computer().frame(width: 132)
-                Text("this Mac").font(.unit(12)).foregroundStyle(Glow.text3)
-            }
-            .padding(.leading, 6)
-            .offset(y: 12)
+            Harness(ends: ends(of: slots), height: height(of: slots), width: Self.cableWidth)
         }
         .padding(.vertical, 26)
         .padding(.horizontal, 26)
@@ -101,10 +93,38 @@ struct Rack: View {
     }
 }
 
+/// This Mac with all cables. It stays in view while the rack scrolls by, and the
+/// cables follow.
+private struct Harness: View {
+    var ends: [Wiring.End]
+    var height, width: CGFloat
+    @State private var middle: CGFloat?
+
+    var body: some View {
+        let room: CGFloat = 84 // half the height of the computer with its label
+        let y = min(max(middle ?? height / 2, min(room, height / 2)), max(height - room, height / 2))
+        ZStack(alignment: .topLeading) {
+            Wiring(ends: ends, origin: y, height: height, width: width)
+            VStack(spacing: 12) {
+                Computer().frame(width: 132)
+                Text("this Mac").font(.unit(12)).foregroundStyle(Glow.text3)
+            }
+            .padding(.leading, 6)
+            .offset(y: y - 62)
+        }
+        .frame(width: width, height: height, alignment: .topLeading)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            (proxy.bounds(of: .scrollView) ?? CGRect(origin: .zero, size: proxy.size)).midY
+        } action: { middle = $0 }
+    }
+}
+
 /// The cables, with signals that travel along them while the servers answer.
 struct Wiring: View {
     struct End: Hashable { var name: String; var y: CGFloat; var live: Bool; var load: Double }
     var ends: [End]
+    /// Where the cables leave the computer.
+    var origin: CGFloat
     var height, width: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.controlActiveState) private var activeState
@@ -113,7 +133,7 @@ struct Wiring: View {
         TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion || activeState == .inactive)) { timeline in
             let now = timeline.date.timeIntervalSinceReferenceDate
             Canvas { context, _ in
-                let start = CGPoint(x: 140, y: height / 2)
+                let start = CGPoint(x: 140, y: origin)
                 for end in ends {
                     let cable = Cable(start: start, bendX: 172, end: CGPoint(x: width, y: end.y))
                     let path = Path {

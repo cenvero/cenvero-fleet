@@ -29,6 +29,7 @@ struct WelcomeView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundStyle(Glow.text)
         .background { Stage { Color.clear }.padding(-30).ignoresSafeArea() }
+        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .environment(\.colorScheme, .dark)
         .animation(.smooth(duration: 0.5), value: model.setup)
     }
