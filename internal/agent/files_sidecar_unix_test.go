@@ -20,6 +20,14 @@ import (
 // nobodyUID stands in for another local user on the managed server.
 const nobodyUID = 65534
 
+// openToOthers lets another user at path, so that it is not the agent's alone.
+func openToOthers(t *testing.T, path string) {
+	t.Helper()
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func fileUID(t *testing.T, path string) uint32 {
 	t.Helper()
 	info, err := os.Lstat(path)

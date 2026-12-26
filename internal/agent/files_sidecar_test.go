@@ -31,8 +31,8 @@ func uploadWhole(t *testing.T, m FileManager, id, dest string, data []byte) (pro
 }
 
 // TestOpenWriteReusesOnlyPrivateSidecars covers the non-root variants: only a
-// regular file owned by the agent, with one link and mode 0600 or tighter, is
-// resumed; a hard-linked, loose or symlinked one is ignored and left intact.
+// regular file owned by the agent, with one link and closed to others, is
+// resumed; a hard-linked, open or symlinked one is ignored and left intact.
 func TestOpenWriteReusesOnlyPrivateSidecars(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -46,16 +46,11 @@ func TestOpenWriteReusesOnlyPrivateSidecars(t *testing.T) {
 				t.Skipf("hard links unsupported: %v", err)
 			}
 		},
-		"group readable": func(t *testing.T, planted string) {
-			if !testutil.UnixPermissions {
-				t.Skip("no permission bits; see TestWindowsAgentResumesOnlyItsOwnUpload")
-			}
+		"open to others": func(t *testing.T, planted string) {
 			if err := os.WriteFile(planted, []byte("loosebytes!!"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Chmod(planted, 0o640); err != nil {
-				t.Fatal(err)
-			}
+			openToOthers(t, planted)
 		},
 		"symlink": func(t *testing.T, planted string) {
 			target := filepath.Join(filepath.Dir(planted), "target")
@@ -134,9 +129,10 @@ func TestOpenWriteDropsTamperedInMemoryUpload(t *testing.T) {
 		t.Fatal(err)
 	}
 	theirs := []byte("xxxxxxxxxxxx")
-	if err := os.WriteFile(ow.TempPath, theirs, 0o644); err != nil {
+	if err := os.WriteFile(ow.TempPath, theirs, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	openToOthers(t, ow.TempPath)
 	again, err := m.OpenWrite(ctx, proto.FileOpenWritePayload{Path: dest, TotalSize: int64(len(data)), TransferID: id})
 	if err != nil {
 		t.Fatalf("OpenWrite: %v", err)

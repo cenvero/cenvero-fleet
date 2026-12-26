@@ -49,6 +49,12 @@ func setAccess(t *testing.T, path string, everyone windows.ACCESS_MASK) {
 	}
 }
 
+// openToOthers lets every user change path, so that it is not the agent's alone.
+func openToOthers(t *testing.T, path string) {
+	t.Helper()
+	setAccess(t, path, windows.GENERIC_READ|windows.GENERIC_WRITE)
+}
+
 // After an agent restart an upload goes on in the temp file the last agent
 // left, unless somebody else can change that file.
 func TestWindowsAgentResumesOnlyItsOwnUpload(t *testing.T) {
