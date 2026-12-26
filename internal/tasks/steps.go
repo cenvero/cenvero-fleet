@@ -22,7 +22,7 @@ func ValidPackage(name string) bool { return packagePattern.MatchString(name) }
 // ValidPath accepts the whole path of a file, written without detours.
 func ValidPath(p string) bool {
 	tidy := p
-	if checkPath(&tidy) != nil {
+	if p == "" || checkPath(&tidy) != nil {
 		return false
 	}
 	return tidy == p || windowsPath(p) && tidy == strings.ReplaceAll(p, "/", `\`)
@@ -273,4 +273,11 @@ func SetOwner(owner, group, path string) string {
 		who += ":" + group
 	}
 	return "chown -- " + shQuote(who) + " " + shQuote(path)
+}
+
+// OwnerNumbers is the command that prints the numbers of a file's owner and
+// group.
+func OwnerNumbers(path string) string {
+	p := shQuote(path)
+	return "stat -L -c '%u %g' -- " + p + " 2>/dev/null || stat -L -f '%u %g' " + p
 }

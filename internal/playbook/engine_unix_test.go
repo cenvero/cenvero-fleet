@@ -44,13 +44,13 @@ func TestCommandsInOrder(t *testing.T) {
 - name: never
   apply: ` + note("apply5") + "\n"
 	}
-	d := f.run(steps(note("apply4")+"; echo boom >&2; exit 3"), Request{OnFail: OnFailRollback}, runs.StateFailed)
+	d := f.run(steps(note("apply4")+"; echo Boom. >&2; exit 3"), Request{OnFail: OnFailRollback}, runs.StateFailed)
 	if got := strings.Join(f.lines("did"), " "); got != "apply1 check2 apply2 check3 apply4 rollback1" {
 		t.Errorf("done: %s", got)
 	}
 	expect(t, d, "web-01", "changed Done / undone Undone", "changed Done / none The step has no command to undo it", "ok Already done",
-		"failed The command reported an error: boom", "skipped Not done, because a step before it failed")
-	if r := result(t, d, "web-01", 4); r.ExitCode == nil || *r.ExitCode != 3 || r.Stderr != "boom\n" {
+		"failed The command reported an error: Boom", "skipped Not done, because a step before it failed")
+	if r := result(t, d, "web-01", 4); r.ExitCode == nil || *r.ExitCode != 3 || r.Stderr != "Boom.\n" {
 		t.Errorf("%+v", r)
 	}
 	if want := (runs.Recap{Server: "web-01", Status: "failed", OK: 3, Changed: 2, Failed: 1, Skipped: 1}); d.Recap[0] != want {

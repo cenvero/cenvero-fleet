@@ -96,6 +96,17 @@ type Retry struct {
 	Wait  string `json:"wait"`
 }
 
+// Files are the files beside the playbook that its steps name.
+func (pb Playbook) Files() []string {
+	files := []string{}
+	for _, s := range pb.Steps {
+		if from := s.text("from"); from != "" && !slices.Contains(files, from) {
+			files = append(files, from)
+		}
+	}
+	return files
+}
+
 func (s Step) text(id string) string { v, _ := s.Fields[id].(string); return v }
 
 func (s Step) list(id string) []string { v, _ := s.Fields[id].([]string); return v }
@@ -128,6 +139,8 @@ type Problem struct {
 	Line  int
 	// Reason is a sentence for a person.
 	Reason string
+	// Hint is what the YAML parser said, when the file is not even YAML.
+	Hint string
 }
 
 func (p *Problem) Error() string {
@@ -143,6 +156,9 @@ func (p *Problem) Error() string {
 	}
 	if p.Line > 0 {
 		where += fmt.Sprintf(" (line %d)", p.Line)
+	}
+	if p.Hint != "" {
+		return where + " cannot be read: " + p.Reason + " (" + p.Hint + ")"
 	}
 	return where + ": " + p.Reason
 }
@@ -161,12 +177,12 @@ func Parse(data []byte) (pb Playbook, comments bool, err error) {
 	var doc, more yaml.Node
 	dec := yaml.NewDecoder(strings.NewReader(string(data)))
 	if err := dec.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
-		return Playbook{}, false, syntaxProblem(err)
+		return Playbook{}, false, syntaxProblem(data, err)
 	}
 	if err := dec.Decode(&more); err == nil {
 		return Playbook{}, false, &Problem{Step: -1, Line: more.Line, Reason: "the file holds more than one document; put each playbook in its own file"}
 	} else if !errors.Is(err, io.EOF) {
-		return Playbook{}, false, syntaxProblem(err)
+		return Playbook{}, false, syntaxProblem(data, err)
 	}
 	r := &reader{step: -1}
 	defer func() {
@@ -188,15 +204,52 @@ func Parse(data []byte) (pb Playbook, comments bool, err error) {
 
 var yamlLine = regexp.MustCompile(`^yaml: (?:line (\d+): )?`)
 
-func syntaxProblem(err error) error {
+// maxSearchedLines bounds the files that are searched for the line of an error.
+const maxSearchedLines = 500
+
+// brokenLine finds the line from which on a file cannot be read. The parser
+// often names the line where the list or the block begins that has the mistake.
+func brokenLine(data []byte, otherwise int) int {
+	lines := strings.SplitAfter(string(data), "\n")
+	if len(lines) > maxSearchedLines {
+		return otherwise
+	}
+	for n := len(lines); n > 0; n-- {
+		var node yaml.Node
+		if err := yaml.Unmarshal([]byte(strings.Join(lines[:n-1], "")), &node); err == nil {
+			return n
+		}
+	}
+	return otherwise
+}
+
+func syntaxProblem(data []byte, err error) error {
 	p := &Problem{Step: -1}
 	text := err.Error()
 	if m := yamlLine.FindStringSubmatch(text); m != nil {
 		p.Line, _ = strconv.Atoi(m[1])
 		text = text[len(m[0]):]
 	}
-	p.Reason = "this is not valid YAML: " + text
+	p.Line = brokenLine(data, p.Line)
+	p.Hint, p.Reason = text, "something is missing or not indented like the lines around it"
+	for _, usual := range usualMistakes {
+		if strings.Contains(text, usual.says) {
+			p.Reason = usual.means
+			break
+		}
+	}
 	return p
+}
+
+// usualMistakes are what is most often behind an error of the YAML parser.
+var usualMistakes = []struct{ says, means string }{
+	{"cannot start any token", "a text that begins with a sign such as @, % or ` has to stand in quotes, and lines are indented with spaces, not tabs"},
+	{"found a tab", "lines have to be indented with spaces, not tabs"},
+	{"mapping values are not allowed", "a text with a colon has to stand in quotes, or something is wrong with the line before"},
+	{"could not find expected ':'", "a colon is missing after a name"},
+	{"found unexpected end of stream", "a quote is not closed"},
+	{"expected ',' or", "a bracket is not closed, or a comma is missing"},
+	{"unknown anchor", "it refers with * to something that has no name; a text that begins with * has to stand in quotes"},
 }
 
 func hasComments(n *yaml.Node) bool {
@@ -222,6 +275,19 @@ func Load(file string) (Playbook, []byte, error) {
 		err = pb.Runnable()
 	}
 	return pb, data, err
+}
+
+// Check is Load that also looks at the files the playbook names and at its
+// tag expression.
+func Check(file, configDir string) (Playbook, error) {
+	pb, _, err := Load(file)
+	if err == nil {
+		err = pb.checkFiles(file, configDir)
+	}
+	if err == nil && pb.Hosts != "" && core.CheckTagExpr(pb.Hosts) != nil {
+		err = &Problem{Title: pb.Title, Step: -1, Field: "hosts", Reason: fmt.Sprintf("%q is not a tag expression; write it like role=web", pb.Hosts)}
+	}
+	return pb, err
 }
 
 func readFile(file string) ([]byte, error) {
@@ -805,7 +871,7 @@ func (s Step) checkValues(fill func(string) (string, bool)) (field string, err e
 		check("to", func(p string) bool {
 			return tasks.ValidPath(p) && !strings.HasSuffix(p, "/") && !strings.HasSuffix(p, `\`)
 		}, "%q is not the whole path of a file on the server")
-		check("mode", modePattern.MatchString, "%q are not permissions; write them like 0644")
+		check("mode", func(m string) bool { return modePattern.MatchString(m) && strings.Trim(m, "0") != "" }, "%q are not permissions; write them like 0644")
 		check("owner", userPattern.MatchString, "%q is not the name of a user")
 		check("group", userPattern.MatchString, "%q is not the name of a group")
 	case KindWait:

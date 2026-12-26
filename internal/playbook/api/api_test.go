@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/cenvero/fleet/internal/core"
 	"github.com/cenvero/fleet/internal/testutil"
@@ -259,6 +260,31 @@ func TestEditing(t *testing.T) {
 	defer c.mu.Unlock()
 	if !slices.Contains(c.topics, TopicLibrary) {
 		t.Errorf("topics %v", c.topics)
+	}
+}
+
+// Other programs change playbooks, too.
+func TestLibraryNoticesOtherPrograms(t *testing.T) {
+	c := newClient(t)
+	c.write("books/a.yaml", "name: a\nsteps: []\n")
+	c.do("POST", "library", m{"path": filepath.Join(c.home, "books")}, 200)
+	for what, change := range map[string]func(){
+		"a new one":     func() { c.write("fleet/playbooks/new.yaml", "name: new\nsteps: []\n") },
+		"a changed one": func() { c.write("books/a.yaml", "name: other\nsteps: []\n") },
+	} {
+		time.Sleep(2500 * time.Millisecond) // what the request itself caused is over
+		count := func() int {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			return len(slices.DeleteFunc(slices.Clone(c.topics), func(topic string) bool { return topic != TopicLibrary }))
+		}
+		before := count()
+		change()
+		for end := time.Now().Add(30 * time.Second); count() == before; time.Sleep(50 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("nobody noticed %s", what)
+			}
+		}
 	}
 }
 

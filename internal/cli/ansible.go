@@ -20,6 +20,7 @@ import (
 
 	"github.com/cenvero/fleet/internal/ansible"
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/runs"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/spf13/cobra"
 )
@@ -48,7 +49,7 @@ func newAnsibleCommand(configDir *string) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 	cmd.AddCommand(
-		newAnsibleRunCommand(configDir), newAnsibleRunsCommand(configDir), newAnsibleShowCommand(configDir), newAnsibleCancelCommand(configDir),
+		newAnsibleRunCommand(configDir), newRunsListCommand(ansibleRuns(configDir)), newAnsibleShowCommand(configDir), newRunCancelCommand(ansibleRuns(configDir)),
 		newAnsibleInventoryCommand(configDir), newAnsibleListCommand(configDir), newAnsibleFolderCommand(configDir, true), newAnsibleFolderCommand(configDir, false),
 		newAnsibleDoctorCommand(configDir), newAnsibleInstallCommand(configDir), newAnsibleUninstallCommand(configDir),
 	)
@@ -67,6 +68,13 @@ func withAnsible(configDir string, fn func(*core.App, *ansible.Engine) error) er
 		return err
 	}
 	return fn(app, engine)
+}
+
+// ansibleRuns opens the runs of Ansible playbooks.
+func ansibleRuns(configDir *string) withRuns {
+	return func(fn func(*runs.Keeper) error) error {
+		return withAnsible(*configDir, func(_ *core.App, engine *ansible.Engine) error { return fn(engine.Keeper) })
+	}
 }
 
 // ansibleRunFlags are the options of `fleet ansible run`.
@@ -356,62 +364,6 @@ func approveAnsibleRun(cmd *cobra.Command, configDir string, pending core.Approv
 	})
 }
 
-func newAnsibleRunsCommand(configDir *string) *cobra.Command {
-	var asJSON bool
-	var limit int
-	cmd := &cobra.Command{
-		Use:   "runs",
-		Short: "List past and current runs",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if limit < 1 {
-				return errors.New("--limit must be at least 1")
-			}
-			return withAnsible(*configDir, func(_ *core.App, engine *ansible.Engine) error {
-				runs, more, err := engine.List(limit, "", "")
-				if err != nil {
-					return err
-				}
-				if asJSON {
-					return writeJSON(cmd, runs)
-				}
-				out := cmd.OutOrStdout()
-				if len(runs) == 0 {
-					fmt.Fprintln(out, "no runs yet")
-					return nil
-				}
-				w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-				fmt.Fprintln(w, "ID\tSTATE\tPLAYBOOK\tSERVERS\tCHANGED\tFAILED\tTIME\tBY")
-				for _, run := range runs {
-					name := run.Name
-					if run.Check {
-						name += " (check)"
-					}
-					changed, failed := 0, 0
-					for _, r := range run.Recap {
-						changed += r.Changed
-						if r.Failed+r.Unreachable > 0 {
-							failed++
-						}
-					}
-					fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%d\t%d\t%s\t%s\n", run.ID, run.State, displayExact(name), len(run.Servers), changed, failed,
-						(time.Duration(run.DurationMS) * time.Millisecond).Round(100*time.Millisecond), displayExact(run.RequestedBy))
-				}
-				if err := w.Flush(); err != nil {
-					return err
-				}
-				if more {
-					fmt.Fprintf(out, "there are more; see them with --limit\n")
-				}
-				return nil
-			})
-		},
-	}
-	cmd.Flags().BoolVar(&asJSON, "json", false, "output as JSON")
-	cmd.Flags().IntVar(&limit, "limit", 20, "show at most this many runs")
-	return cmd
-}
-
 func newAnsibleShowCommand(configDir *string) *cobra.Command {
 	var asJSON, follow bool
 	cmd := &cobra.Command{
@@ -460,32 +412,6 @@ func newAnsibleShowCommand(configDir *string) *cobra.Command {
 }
 
 var errShown = errors.New("shown")
-
-func newAnsibleCancelCommand(configDir *string) *cobra.Command {
-	return &cobra.Command{
-		Use:   "cancel <id>",
-		Short: "Stop a run, on the servers as well, or withdraw one that waits for approval",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return withAnsible(*configDir, func(_ *core.App, engine *ansible.Engine) error {
-				run, err := engine.Cancel(args[0])
-				if err != nil {
-					return err
-				}
-				for deadline := time.Now().Add(30 * time.Second); run.State == ansible.StateRunning && time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
-					if run, err = engine.Get(args[0]); err != nil {
-						return err
-					}
-				}
-				if run.State == ansible.StateRunning {
-					return fmt.Errorf("run %s was asked to stop but is still going on", run.ID)
-				}
-				fmt.Fprintf(cmd.OutOrStdout(), "run %s: %s\n", run.ID, run.State)
-				return nil
-			})
-		},
-	}
-}
 
 func newAnsibleInventoryCommand(configDir *string) *cobra.Command {
 	var servers []string

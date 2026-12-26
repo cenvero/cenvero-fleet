@@ -481,6 +481,11 @@ func TestApprovalExtrasSurviveLegacyRewrite(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	book, err := s.StagePlaybook(ApprovalRun{RunID: "r1", Title: "Shop", Targets: map[string]string{"web-01": "reverse"}}, time.Hour, ApprovalOrigin{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	// What an older binary does: decode into the old struct, change something,
 	// write the old struct back.
 	type legacyApproval struct {
@@ -514,6 +519,10 @@ func TestApprovalExtrasSurviveLegacyRewrite(t *testing.T) {
 	res, err := s.Get(done)
 	if err != nil || res.ExitCode == nil || *res.ExitCode != 3 || res.ExecutedAt == nil {
 		t.Fatalf("recorded outcome lost after a legacy rewrite: %+v, %v", res, err)
+	}
+
+	if run, err := s.Get(book); err != nil || run.Playbook == nil || run.PlaybookRun().RunID != "r1" || ValidateApprovalServer(run.Server) == nil {
+		t.Fatalf("the run of a playbook after a legacy rewrite: %+v, %v", run, err)
 	}
 
 	// Rejected/removed approvals are pruned from the sidecar on the next write.

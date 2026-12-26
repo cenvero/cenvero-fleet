@@ -153,7 +153,7 @@ Who answers, and what it can do.
 ```
 
 - `features` lists what this daemon offers. `terminal` is missing where the controller has no pseudo-terminals
-  (Windows). `ansible` is added by its own extension.
+  (Windows). `ansible` and `playbooks` are added by their own extensions (see [ansible-api.md](ansible-api.md) and [playbooks-api.md](playbooks-api.md)).
 - `update` is what the daemon already knows; asking does not contact anything. `latest` and `checked_at` are left out until the first check.
 - `busy` counts what a restart of the daemon would interrupt. `calls` are the calls to servers it makes for other fleet
   commands; `extensions` (optional) is what extensions have in progress. `tasks` are tasks, servers being added and an
@@ -478,7 +478,9 @@ Approving runs the command at once, with the options it was staged with, and ans
 `not-pending`.
 
 A request with an `ansible` member is for an Ansible run. It can be rejected here; approving it answers 409
-`ansible-run`, as that is done with `/api/app/ansible/run/approve` (see [ansible-api.md](ansible-api.md)).
+`ansible-run`, as that is done with `/api/app/ansible/run/approve` (see [ansible-api.md](ansible-api.md)). The same goes for one with a
+`playbook` member, a run of one of Fleet's own playbooks: `playbook-run`, and `/api/app/playbooks/run/approve`
+(see [playbooks-api.md](playbooks-api.md)).
 
 ### POST /api/app/alerts
 

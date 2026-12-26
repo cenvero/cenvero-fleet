@@ -4,8 +4,8 @@
 """Uses the app's interface against a real server: this machine.
 
 For machines that are thrown away afterwards (.github/workflows/tasks.yml): it
-puts the agent on them as root, restarts a service, changes the firewall and
-installs updates. Run it as a user who may use sudo without a password:
+puts the agent on them as root, restarts a service, changes the firewall, runs
+playbooks (the starters, too) and installs updates. Run it as a user who may use sudo without a password:
 
     test_real_server.py FOLDER_WITH_FLEET_AND_FLEET_AGENT
 
@@ -107,6 +107,38 @@ class API:
         print(f"     {task} {params or ''}: {result['state']}, {result['summary']}", flush=True)
         return result
 
+    def playbook(self, path, answer=True, during=None, **options):
+        """Runs a playbook as the apps do and returns the run at its end."""
+        body = {"playbook": path, "servers": ["real"], **options}
+        status, run = self.ask("POST", "/api/app/playbooks/runs", body)
+        if status == 409 and run["error"]["code"] == "confirm-required":
+            status, run = self.ask("POST", "/api/app/playbooks/runs", {**body, "confirm": True})
+        if status != 202:
+            return {"state": "not started", "error": str(run), "recap": [{}], "plays": []}
+        for event, data in self.stream(f"/api/app/playbooks/run/stream?id={run['id']}"):
+            if event == "run" and data["run"]["state"] == "asking":
+                self.ask("POST", "/api/app/playbooks/run/answer", {"id": run["id"], "yes": answer})
+            if event == "result" and during:
+                during(run["id"], data["result"])
+        run = self.ask("GET", f"/api/app/playbooks/run?id={run['id']}")[1]
+        print(f"     {run['title']}{' (trial)' if run['check'] else ''}: {run['state']}", flush=True)
+        for task in run["plays"][0]["tasks"]:
+            for r in task["results"]:
+                undo = f"; {r['undo']['status']}: {r['undo']['message']}" if "undo" in r else ""
+                print(f"       {task['name']}: {r['status']}, {r.get('message', '')}{undo}", flush=True)
+                if r["status"] in ("failed", "unreachable"):
+                    print("         " + (r.get("stdout", "") + r.get("stderr", ""))[-1500:].replace("\n", "\n         "), flush=True)
+        return run
+
+    def starter(self, starter, title, then_fails=False):
+        """Makes a playbook from a starter, on request with a last step that fails."""
+        view = self.ask("POST", "/api/app/playbooks/playbook/new", {"title": title, "from": starter})[1]
+        if then_fails:
+            view["steps"].append({"name": "Fails on purpose", "kind": "command", "fields": {"apply": "exit 1"}, "options": {}})
+            view["on_fail"] = "rollback"
+            view = self.ask("POST", "/api/app/playbooks/playbook", {"path": view["path"], "digest": view["digest"], "playbook": view})[1]
+        return view["path"]
+
     def add(self, **server):
         status, answer = self.ask("POST", "/api/app/servers/add", server)
         if status != 200:
@@ -161,6 +193,121 @@ def services_and_ports(api):
         check("the agent's port stays open", r["state"] == "refused" and "2222" in must("sudo", "ufw", "status"), r)
     finally:
         must("sudo", "ufw", "disable")
+
+
+def twice(api, what, path, **options):
+    """The second time, there is nothing left to do."""
+    first = api.playbook(path, **options)
+    check(f"{what}: it works", first["state"] == "succeeded", first.get("error"))
+    second = api.playbook(path, **options)
+    check(f"{what}: a second time nothing changes", second["state"] == "succeeded" and second["recap"][0].get("changed") == 0, second["recap"])
+
+
+def undone(run):
+    """Whether a run failed and everything it changed was taken back."""
+    changed = [r for task in run["plays"][0]["tasks"] for r in task["results"] if r["status"] == "changed"] if run["plays"] else []
+    return run["state"] == "failed" and changed and all(r.get("undo", {}).get("status") == "undone" for r in changed)
+
+
+def root(*args):
+    return sh("sudo", *args)
+
+
+def playbooks(api):
+    check("the daemon offers playbooks", "playbooks" in api.ask("GET", "/api/app/hello")[1]["features"])
+
+    page = {"inputs": {"heading": "Ada & Co", "text": "Hello.", "port": "8081"}}
+    before = root("systemctl", "is-active", "nginx")[1], root("systemctl", "is-enabled", "nginx")[1], root("md5sum", "/var/www/html/index.html")[1]
+    trial = api.playbook(api.starter("web-server", "Try a page"), check=True, **page)
+    check("web server: a trial changes nothing", trial["state"] == "succeeded" and root("test", "-e", "/etc/nginx/conf.d/fleet-page.conf")[0] != 0)
+    run = api.playbook(api.starter("web-server", "Undo a page", then_fails=True), **page)
+    after = root("systemctl", "is-active", "nginx")[1], root("systemctl", "is-enabled", "nginx")[1], root("md5sum", "/var/www/html/index.html")[1]
+    check("web server: undone", undone(run) and after == before and root("test", "-e", "/etc/nginx/conf.d/fleet-page.conf")[0] != 0, (before, after))
+    twice(api, "web server", api.starter("web-server", "A page"), **page)
+    code, text = sh("curl", "-fsS", "http://127.0.0.1:8081/")
+    check("web server: the page is there", code == 0 and "<h1>Ada & Co</h1>" in text, text)
+
+    person = {"inputs": {"person": "ada", "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEXAMPLE someone's key", "admin": "yes"}}
+    run = api.playbook(api.starter("add-person", "Undo a person", then_fails=True), **person)
+    check("a person: undone", undone(run) and sh("id", "ada")[0] != 0 and root("test", "-e", "/etc/sudoers.d/fleet-ada")[0] != 0 and root("test", "-e", "/home/ada")[0] != 0)
+    twice(api, "a person", api.starter("add-person", "Add Ada"), **person)
+    check("a person: the key and the rights are there", root("cat", "/home/ada/.ssh/authorized_keys")[1] == person["inputs"]["key"]
+          and root("stat", "-c", "%U %a", "/home/ada/.ssh/authorized_keys")[1] == "ada 600" and root("sudo", "-u", "ada", "sudo", "-n", "true")[0] == 0)
+    run = api.playbook(api.starter("add-person", "Not a name"), inputs={**person["inputs"], "person": "x; touch /tmp/evil"})
+    check("a person: a name that is none", run["state"] == "failed" and not os.path.exists("/tmp/evil"))
+
+    must("sudo", "sh", "-c", "touch -d '40 days ago' /var/log/fleet-old.log.gz; touch /var/log/fleet-new.log.gz")
+    twice(api, "free space", api.starter("free-space", "Free space"))
+    check("free space: only what is old is gone", root("test", "-e", "/var/log/fleet-old.log.gz")[0] != 0 and root("test", "-e", "/var/log/fleet-new.log.gz")[0] == 0)
+
+    web = HOME / "web"
+    for version in ("1.0", "2.0", "3.0"):
+        (web / version).mkdir(parents=True)
+        (web / version / "VERSION").write_text(version + "\n")
+        must("tar", "-czf", str(web / f"{version}.tar.gz"), "-C", str(web / version), "VERSION")
+    server = subprocess.Popen([sys.executable, "-m", "http.server", "8090", "--bind", "127.0.0.1", "--directory", str(web)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    must("sudo", "tee", "/etc/systemd/system/fleet-app.service", stdin="[Service]\nExecStart=/bin/sh -c 'cp /srv/app/current/VERSION /run/fleet-app; exec sleep infinity'\n")
+    must("sudo", "systemctl", "daemon-reload")
+    try:
+        release = api.starter("new-version", "Release")
+
+        def version(number):
+            return {"inputs": {"version": number, "archive": f"http://127.0.0.1:8090/{number}.tar.gz", "service": "fleet-app"}}
+        time.sleep(1)
+        api.playbook(release, **version("1.0"))
+        twice(api, "a new version", release, **version("2.0"))
+        check("a new version: it runs", root("cat", "/run/fleet-app")[1] == "2.0")
+        run = api.playbook(release, answer=False, **version("3.0"))
+        check("a new version: no brings the former one back", run["state"] == "canceled" and root("cat", "/run/fleet-app")[1] == "2.0"
+              and root("readlink", "/srv/app/current")[1] == "releases/2.0" and root("test", "-e", "/srv/app/releases/3.0")[0] != 0)
+        run = api.playbook(release, **version("4.0"))
+        check("a new version: one that is not there", run["state"] == "failed" and root("cat", "/run/fleet-app")[1] == "2.0")
+    finally:
+        server.terminate()
+
+    own = api.ask("POST", "/api/app/playbooks/playbook/new", {"title": "Every kind"})[1]
+    (HOME / "motd").write_text("Hello from {{server}}, version {{version}}\n")
+    copied = api.ask("POST", "/api/app/playbooks/playbook/file", {"path": own["path"], "source": str(HOME / "motd")})[1]["from"]
+    fleet_secret = secrets.token_urlsafe(20)
+    subprocess.run([str(BIN / "fleet"), "secret", "set", "deploy-token", "--value-file", "-"], env=ENV, input=fleet_secret + "\n", text=True, check=True, capture_output=True)
+    steps = [
+        {"name": "Software", "kind": "package", "fields": {"name": ["{{tool}}"]}},
+        {"name": "File", "kind": "file", "fields": {"to": "/etc/fleet-test", "from": copied, "values": True, "mode": "0640", "owner": "root", "group": "adm"}},
+        {"name": "Secret", "kind": "command", "fields": {"check": "test -e /etc/fleet-token", "apply": 'umask 077; printf %s "$token" > /etc/fleet-token; echo "$token"', "rollback": "rm /etc/fleet-token"}},
+        {"name": "Service", "kind": "service", "fields": {"name": "cron", "state": "restarted"}, "options": {"if_changed": ["File"]}},
+        {"name": "Port", "kind": "wait", "fields": {"port": 22}},
+        {"name": "Page", "kind": "wait", "fields": {"url": "http://127.0.0.1:8081/", "status": 200}},
+        {"name": "Not here", "kind": "command", "fields": {"apply": "exit 1"}, "options": {"systems": ["windows"]}},
+    ]
+    document = {"title": "Every kind", "inputs": [{"name": "version", "label": "Version", "required": True}, {"name": "tool", "label": "Tool", "default": "cowsay"}, {"name": "token", "label": "Token", "secret": "deploy-token"}], "steps": steps}
+    failing = {**document, "on_fail": "rollback", "steps": steps + [{"name": "Fails on purpose", "kind": "command", "fields": {"apply": "exit 1"}}]}
+    saved = api.ask("POST", "/api/app/playbooks/playbook", {"path": own["path"], "digest": own["digest"], "playbook": failing})[1]
+    must("sudo", "tee", "/etc/fleet-test", stdin="the former one\n")
+    must("sudo", "chmod", "600", "/etc/fleet-test")
+    run = api.playbook(own["path"], inputs={"version": "7"})
+    check("every kind: undone", undone(run) and root("cat", "/etc/fleet-test")[1] == "the former one" and root("stat", "-c", "%U %G %a", "/etc/fleet-test")[1] == "root root 600"
+          and root("test", "-e", "/etc/fleet-token")[0] != 0 and sh("dpkg", "-s", "cowsay")[0] != 0)
+    api.ask("POST", "/api/app/playbooks/playbook", {"path": own["path"], "digest": saved["digest"], "playbook": document})
+    twice(api, "every kind", own["path"], inputs={"version": "7"})
+    check("every kind: the file is as it should be", root("cat", "/etc/fleet-test")[1] == "Hello from real, version 7" and root("stat", "-c", "%U %G %a", "/etc/fleet-test")[1] == "root adm 640")
+    check("every kind: the secret arrived", root("cat", "/etc/fleet-token")[1] == fleet_secret)
+    logs = "".join(p.read_text(errors="replace") for p in (HOME / "config").rglob("*") if p.is_file() and p.stat().st_size < 50 << 20)
+    check("every kind: the secret is written down nowhere", fleet_secret not in logs)
+
+    slow = api.ask("POST", "/api/app/playbooks/playbook/new", {"title": "Slow"})[1]
+    slow = api.ask("POST", "/api/app/playbooks/playbook", {"path": slow["path"], "digest": slow["digest"], "text": "name: Slow\nsteps:\n  - name: sleep\n    apply: exec sleep 4242\n"})[1]
+
+    def stop(run, result):
+        if result["status"] == "running":
+            time.sleep(2)
+            api.ask("POST", "/api/app/playbooks/run/cancel", {"id": run})
+    run = api.playbook(slow["path"], during=stop)
+    check("a run that is stopped stops the command", run["state"] == "canceled" and sh("pgrep", "-f", "sleep 4242")[0] != 0)
+
+    code, text = fleet("run", release, "real", "--set", "version=2.0", "--set", "archive=x", "--set", "service=fleet-app", "--yes")
+    check("the command line runs them too", code == 0 and "Release [" not in text and "satisfied" in text, text)
+    history = [f"{e['title']} {e['detail']}" for e in api.ask("GET", "/api/app/history?hours=1")[1]["events"] if e["kind"] == "playbook"]
+    check("the history speaks of them in plain words", any(e.startswith("Ran the playbook A page") for e in history) and not any("$" in e or "apt-get" in e for e in history), history)
 
 
 def updates(api):
@@ -228,6 +375,14 @@ def restarting(key):
     check("it really was", must(*ssh, "cat /proc/sys/kernel/random/boot_id") != boot)
     r = api.task("compare", {"what": "system"})
     check("the agent came back with it", r["state"] == "done" and r["value"]["text"].startswith("Debian "), r)
+    twice(api, "update all", api.starter("update-all", "Update all"))
+    always = api.ask("POST", "/api/app/playbooks/playbook/new", {"title": "Restart"})[1]
+    document = {"title": "Restart", "steps": [{"name": "Restart", "kind": "restart", "fields": {"how": "always"}},
+                                              {"name": "After it", "kind": "command", "fields": {"apply": "cat /proc/sys/kernel/random/boot_id"}}]}
+    api.ask("POST", "/api/app/playbooks/playbook", {"path": always["path"], "digest": always["digest"], "playbook": document})
+    boot = must(*ssh, "cat /proc/sys/kernel/random/boot_id")
+    run = api.playbook(always["path"])
+    check("a playbook goes on after the restart", run["state"] == "succeeded" and run["plays"][0]["tasks"][1]["results"][0]["stdout"].strip() not in ("", boot), run)
     r = api.task("install-updates")
     check("updates can be installed there", r["state"] == "done", r)
     if (r["value"] or {}).get("restart_needed"):
@@ -270,6 +425,7 @@ def main():
     r = api.task("compare", {"what": "system"})
     check("the system has a name", r["state"] == "done" and r["value"]["text"].startswith("Ubuntu "), r)
     services_and_ports(api)
+    playbooks(api)
     updates(api)
     history = [f"{e['title']} {e['detail']}" for e in API().ask("GET", "/api/app/history?hours=1")[1]["events"]]
     check("the history speaks of it in plain words", any("nstalled updates" in e for e in history) and not any("fleet:" in e or "apt-get" in e for e in history), history)

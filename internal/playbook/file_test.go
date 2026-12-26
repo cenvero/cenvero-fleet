@@ -141,7 +141,7 @@ func TestProblems(t *testing.T) {
 		step, line        int
 	}{
 		"no name":             {"steps:\n  - name: a\n    apply: x\n", "name is required", "title", -1, 1},
-		"not YAML":            {"name: [\n", "not valid YAML", "", -1, 0},
+		"no bracket":          {"name: x\nsteps: [\n", "something is missing", "", -1, 2},
 		"two documents":       {"name: a\n---\nname: b\n", "more than one document", "", -1, 0},
 		"unknown at the top":  {"name: p\nhost: x\n", `"host" is not known`, "host", -1, 2},
 		"twice":               {"name: p\nname: q\n", "there twice", "", -1, 2},
@@ -324,6 +324,35 @@ func TestCatalogIsComplete(t *testing.T) {
 		}
 		if k.scalar != "" && len(k.Fields) > 1 {
 			t.Errorf("%s cannot be written as one value", k.Kind)
+		}
+	}
+}
+
+// A file that is not YAML gets a sentence for people, with the right line.
+func TestNotYAML(t *testing.T) {
+	const good = "name: p\nsteps:\n  - name: a\n    apply: x\n"
+	for name, tc := range map[string]struct {
+		text string
+		line int
+		says string
+	}{
+		"an open bracket":       {good + "  - name: b\n    package: {name: nginx\n    timeout: 5m\n", 6, "a bracket is not closed"},
+		"not indented":          {good + "   - name: b\n     apply: y\n", 5, "not indented like the lines around it"},
+		"a colon in a text":     {good + "  - name: b: c\n    apply: y\n", 5, "a text with a colon has to stand in quotes"},
+		"a tab":                 {good + "  - name: b\n\tapply: y\n", 6, "not tabs"},
+		"a sign":                {good + "  - name: @b\n    apply: y\n", 5, "has to stand in quotes"},
+		"an open quote":         {good + "  - name: \"b\n    apply: y\n", 5, "a quote is not closed"},
+		"no colon":              {good + "  - name: b\n    apply y\n    timeout: 5m\n", 6, "a colon is missing after a name"},
+		"nothing it can expect": {good + "}\n", 5, "something is missing"},
+	} {
+		_, _, err := Parse([]byte(tc.text))
+		var p *Problem
+		if !errors.As(err, &p) || p.Hint == "" {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if tc.line != 0 && p.Line != tc.line || !strings.Contains(p.Sentence(), tc.says) || !strings.Contains(p.Sentence(), "cannot be read: ") || strings.Contains(p.Sentence(), p.Hint) || !strings.Contains(p.Error(), p.Hint) {
+			t.Errorf("%s: %q, line %d (%s)", name, p.Sentence(), p.Line, p.Hint)
 		}
 	}
 }

@@ -402,8 +402,10 @@ const contextForAgents = "## How to use this as an agent\n\n" +
 	"`approvals reject <id>` drops it; a scoped token cannot approve). `fleet cmd-policy` defines deny/confirm " +
 	"patterns; a confirm-flagged command needs `--confirm`. Use `--idempotency-key` so a retried `exec` returns the cached " +
 	"result instead of running twice.\n" +
-	"- **Multi-step changes** belong in a playbook: `fleet run <playbook.yaml>` runs idempotent check/apply steps and can " +
-	"`--on-fail rollback`; preview with `--dry-run` and target with `--group`.\n" +
+	"- **Multi-step changes** belong in a playbook: `fleet run <playbook.yaml>` does idempotent steps (commands with check/apply/rollback, " +
+	"`package`, `service`, `file`, `updates`, `restart`, `wait`, `ask`) and can `--on-fail rollback`. `--dry-run` prints the plan, `--trial` asks the " +
+	"servers what would change; target with `--group` or `--all`, give inputs with `--set NAME=VALUE`, `--json` prints events. Begin with " +
+	"`fleet playbook new <name> --from <starter>`, check with `fleet playbook check`.\n" +
 	"- **Ansible playbooks** run unmodified with `fleet ansible run <site.yml> --group role=web` (preview with `--check --diff`; " +
 	"`--json` for every task's result). Tags become groups: `role=web` is `role_web`. A scoped token can only stage such a run for approval.\n\n"
 
@@ -472,7 +474,7 @@ const contextWorkflows = "## Common workflows\n\n" +
 	"Make a risky change safely (auto-reverts unless confirmed):\n" +
 	"```\nfleet guard web-01 \"ufw default deny incoming && ufw reload\" --revert-after 2m --revert-cmd \"ufw default allow incoming && ufw reload\"\nfleet confirm <id>     # keep the change; or: fleet revert <id> to undo now\n```\n\n" +
 	"Apply a multi-step change as a transactional playbook:\n" +
-	"```\nfleet run deploy.yaml --group role=web --on-fail rollback --dry-run   # preview\nfleet run deploy.yaml --group role=web --on-fail rollback              # apply\n```\n\n" +
+	"```\nfleet run deploy.yaml --group role=web --on-fail rollback --trial     # what would change?\nfleet run deploy.yaml --group role=web --on-fail rollback              # apply\n```\n\n" +
 	"Inspect health and plan against the inventory:\n" +
 	"```\nfleet health --json\nfleet inventory --json\nfleet doctor web-01 --json\n```\n\n" +
 	"Re-print this reference at any time with `fleet context` (add `--json` for a structured command tree, `--summary` for the short form).\n"

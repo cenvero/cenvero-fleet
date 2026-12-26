@@ -407,18 +407,12 @@ func (r *running) step(s *server, i int) bool {
 		if o.unsure && !guarded {
 			break
 		}
-		d.say(fmt.Sprintf("%s. Trying again (%d of %d)", o.message, n, times))
+		d.say(fmt.Sprintf("%s; trying again (%d of %d)", o.message, n, times))
 		if r.pause(wait); r.ctx.Err() != nil {
 			break
 		}
 		before := o
-		if o = d.do(); o.back == nil {
-			// What an earlier attempt did still has to be undone.
-			o.back, o.repeat = before.back, before.repeat
-			if o.back != nil && o.status == runs.StatusOK {
-				o.status = runs.StatusChanged
-			}
-		}
+		o = d.do().after(before)
 	}
 	if o.status == runs.StatusChanged {
 		s.changes[step.Name], s.wouldChange = true, true
@@ -430,6 +424,28 @@ func (r *running) step(s *server, i int) bool {
 	ignored := !good && o.status == runs.StatusFailed && step.optionOn("ignore_failure") && r.ctx.Err() == nil
 	r.reportAs(s, i, o, began, ignored)
 	return good || ignored
+}
+
+// after is the outcome of another attempt: what the ones before it changed
+// has to be undone as well.
+func (o outcome) after(before outcome) outcome {
+	switch now := o.back; {
+	case before.back == nil:
+		return o
+	case now == nil:
+		o.back, o.repeat = before.back, before.repeat
+	default:
+		o.back = func(ctx context.Context) runs.Undo {
+			if undo := now(ctx); undo.Status == runs.UndoFailed {
+				return undo
+			}
+			return before.back(ctx)
+		}
+	}
+	if o.status == runs.StatusOK {
+		o.status = runs.StatusChanged
+	}
+	return o
 }
 
 // undo takes back what the steps changed on a server, the last one first.
@@ -477,7 +493,11 @@ func (r *running) ask(group []*server, i int) {
 			continue
 		}
 		if r.p.Request.Check {
-			r.report(s, i, skipped("Would ask: "+r.p.Playbook.show(step.text("question"))), began)
+			question := r.p.Playbook.show(step.text("question"))
+			if filled, _, err := s.fillIn(step); err == nil {
+				question = filled.text("question")
+			}
+			r.report(s, i, skipped("Would ask: "+question), began)
 			continue
 		}
 		why := s.leftOut(step)

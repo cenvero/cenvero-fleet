@@ -25,7 +25,7 @@ Today the repository includes:
 - Native apps for Mac and Windows ([docs](docs/apps.md)): your servers at a glance, updates, services, files, playbooks and approvals, with buttons instead of commands. They are user interface only and use the controller on the same computer, which they can install for you
 - Structured remote execution (`fleet exec --json`) with timeouts, retries, dry-run, concurrent tag-group fan-out (`--parallel`), and output redaction
 - Unattended-operation guardrails: scoped RBAC tokens (`fleet token` / `--token`), named secrets (`fleet secret`), a dead-man's-switch (`fleet guard`/`confirm`/`revert`), command policy (`fleet cmd-policy`), and an approval queue (`fleet approvals`/`approve`, which runs the approved command)
-- Transactional, idempotent playbooks (`fleet run`) with check/apply/rollback, plus tag-based grouping (`fleet tag`) and scheduled jobs (`fleet cron`)
+- [Playbooks](docs/playbooks.md) (`fleet run`) with steps for commands, packages, services, files, updates and restarts, which can be tried first, rolled out in groups and undone, plus tag-based grouping (`fleet tag`) and scheduled jobs (`fleet cron`)
 - Works with Ansible: runs existing, unmodified playbooks over Fleet's connections (`fleet ansible`), with groups from your tags. Ansible is your own; Fleet does not contain it
 - Fleet observability: `fleet health`, `fleet top`, `fleet svc`, `fleet journal`, `fleet drift`, `fleet inventory --json`, and event notifications (`fleet notify`)
 - Background jobs (`fleet job`/`jobs`), port tunneling (`fleet tunnel`), and health-gated rolling agent updates (`fleet agent update --canary`)
@@ -320,7 +320,8 @@ Access and safety:
 
 Orchestration:
 
-- `fleet run <playbook.yaml> [--group EXPR] [--on-fail rollback] [--dry-run]` — transactional, idempotent check/apply/rollback playbooks
+- `fleet run <playbook.yaml> [--group EXPR] [--set NAME=VALUE] [--on-fail rollback] [--trial] [--dry-run]` — idempotent playbooks that can be undone
+- `fleet playbook new|check|list|runs|show|cancel` — make and check playbooks, and look at their runs
 - `fleet ansible run <site.yml> --group EXPR [--check] [--diff]` — unmodified Ansible playbooks ([docs](docs/ansible.md)); `doctor`, `install`, `runs`, `show`, `cancel`, `inventory`, `list`
 - `fleet tag <server> key=value …` / `fleet tag --list` — label servers; `--group EXPR` (comma = AND) targets the matching set
 - `fleet cron add|list|rm <server>` — manage scheduled jobs on a server

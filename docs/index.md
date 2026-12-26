@@ -29,7 +29,7 @@ The documentation currently focuses on:
 - how operators use services, logs, alerts, templates, key rotation, and updates
 - how to run commands programmatically (`fleet exec --json`), tag and group servers, and observe fleet health (`fleet health`, `fleet top`, `fleet inventory`, `fleet drift`, `fleet doctor`)
 - how to operate unattended safely — scoped RBAC tokens, named secrets, the dead-man's-switch (`fleet guard`/`confirm`/`revert`), command policy, and approvals
-- how to apply multi-step changes with transactional playbooks (`fleet run`) and manage scheduled and background jobs (`fleet cron`, `fleet job`)
+- how to apply multi-step changes with [playbooks](playbooks.md) that can be tried first and undone (`fleet run`), and manage scheduled and background jobs (`fleet cron`, `fleet job`)
 - how to run existing Ansible playbooks over Fleet's connections (`fleet ansible`)
 - how to move files with the v2 file manager — `fleet file`, the `fleet files` TUI, and the `fleet file ui` web app
 - how AI coding agents drive the fleet via `fleet context` and `fleet skill`

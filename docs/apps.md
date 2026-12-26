@@ -27,7 +27,7 @@ system can change.
 | **Activity** | What happened when, on every server |
 | **Updates** | Which servers have updates, how many are for security, and the button that installs them |
 | **Compare** | Which system, kernel or version of a program runs where, and which server is different |
-| **Playbooks** | Your [Ansible playbooks](ansible.md), with the result of every task on every server |
+| **Playbooks** | [Fleet's own playbooks](playbooks.md), made by picking steps, and your [Ansible playbooks](ansible.md), with the result of every step on every server |
 | **Approvals** | What your rules hold back until a person has looked at it |
 | **A server** | Summary (load, services, what fills the disk, what happened lately), files, services, logs and open ports |
 

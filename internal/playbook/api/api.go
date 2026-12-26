@@ -66,7 +66,7 @@ func explain(err error) *runsapi.Error {
 	var problem *playbook.Problem
 	switch {
 	case errors.As(err, &problem):
-		e := &runsapi.Error{Status: http.StatusBadRequest, Code: "bad-playbook", Message: problem.Sentence(), Field: problem.Field}
+		e := &runsapi.Error{Status: http.StatusBadRequest, Code: "bad-playbook", Message: problem.Sentence(), Hint: problem.Hint, Field: problem.Field}
 		if problem.Step >= 0 {
 			e.Step = &problem.Step
 		}
@@ -261,7 +261,7 @@ func (a *API) plan(r *http.Request) (*playbook.Plan, runRequest, error) {
 		return nil, body, runsapi.BadRequest("%s is not in a folder of the playbook library", body.Playbook)
 	}
 	plan, err := a.engine.Plan(playbook.Request{Playbook: body.Playbook, Servers: body.Servers, Group: body.Group, All: body.All,
-		Check: body.Check, Inputs: body.Inputs, OnFail: body.OnFail, AtOnce: string(body.AtOnce)})
+		Check: body.Check, Inputs: body.Inputs, OnFail: body.OnFail, AtOnce: string(body.AtOnce), Confirmed: true})
 	if err != nil {
 		return nil, body, plainly(err)
 	}

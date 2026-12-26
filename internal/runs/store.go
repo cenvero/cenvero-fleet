@@ -424,13 +424,27 @@ func (l *EventLog) Update(announce bool, change func(*Run)) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	change(&l.run)
-	if announce {
-		copied := l.run
-		l.addLocked(Event{Type: EventRun, Run: &copied})
-	}
-	if announce || time.Since(l.written) > time.Second {
+	write := func() {
 		_ = l.store.Write(l.run)
 		l.written = time.Now()
+	}
+	if !announce {
+		if time.Since(l.written) > time.Second {
+			write()
+		}
+		return
+	}
+	// Whoever hears of a question may answer at once, so it is on disk by then.
+	// The end is the other way round: Follow takes a run that has ended without
+	// its last event for one whose process died.
+	ended := Finished(l.run.State)
+	if !ended {
+		write()
+	}
+	copied := l.run
+	l.addLocked(Event{Type: EventRun, Run: &copied})
+	if ended {
+		write()
 	}
 }
 
