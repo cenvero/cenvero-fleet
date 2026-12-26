@@ -28,6 +28,7 @@ An error is an HTTP status with
 | 409 | `not-installed` | Ansible is not installed: offer the installation |
 | 409 | `conflict` | the run is not in a state for this, or an installation is already going on |
 | 429 | `busy` | too many runs at once |
+| 503 | `stopping` | the daemon is stopping; nothing was started |
 | 501 | `unsupported` | this controller cannot run Ansible (Windows) |
 | 500 | `internal` | anything else |
 

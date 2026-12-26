@@ -39,6 +39,9 @@ var interruptWait = 5 * time.Second
 // ErrBusy: too many runs at once.
 var ErrBusy = fmt.Errorf("%d runs are going on already; wait for one to end", maxActiveRuns)
 
+// ErrClosed: the process that would supervise the run is stopping.
+var ErrClosed = errors.New("fleet is stopping; run it again when it is back")
+
 // ActiveRun is a run this process supervises.
 type ActiveRun struct {
 	ID   string
@@ -107,14 +110,23 @@ func (e *Engine) launch(ctx context.Context, p *Plan, run Run, opts launchOption
 	if err != nil {
 		return nil, err
 	}
-	active := &ActiveRun{ID: run.ID, done: make(chan struct{})}
+	// It can be stopped from the moment Close can see it.
+	runCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
+	active := &ActiveRun{ID: run.ID, done: make(chan struct{}), stop: stop}
 	e.mu.Lock()
-	if len(e.active) >= maxActiveRuns {
-		e.mu.Unlock()
-		return nil, ErrBusy
+	switch {
+	case e.closed:
+		err = ErrClosed
+	case len(e.active) >= maxActiveRuns:
+		err = ErrBusy
+	default:
+		e.active[run.ID] = active
 	}
-	e.active[run.ID] = active
 	e.mu.Unlock()
+	if err != nil {
+		stop()
+		return nil, err
+	}
 
 	var undo []func()
 	defer func() {
@@ -125,7 +137,11 @@ func (e *Engine) launch(ctx context.Context, p *Plan, run Run, opts launchOption
 		}
 	}()
 	onError := func(f func()) { undo = append(undo, f) }
-	onError(func() { e.forget(run.ID) })
+	onError(func() {
+		stop()
+		e.forget(run.ID)
+		close(active.done)
+	})
 
 	release, err := e.runs.own(run.ID)
 	if err != nil {
@@ -139,9 +155,6 @@ func (e *Engine) launch(ctx context.Context, p *Plan, run Run, opts launchOption
 	}
 	onError(active.log.close)
 
-	runCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
-	active.stop = stop
-	onError(stop)
 	gate, err := openGate(runCtx, filepath.Join(e.dir, "live"), e.fleet, p.inventory, e.stream, func(reason string) {
 		_ = e.app.Audit("ansible.refused", run.Name, fmt.Sprintf("run=%s reason=%q", run.ID, reason))
 	})
@@ -211,20 +224,18 @@ func (e *Engine) Active() int {
 	return len(e.active)
 }
 
-// Close stops every run of this engine and waits for them.
+// Close stops every run of this engine and waits for them. No more can be
+// started then.
 func (e *Engine) Close() {
 	e.mu.Lock()
+	e.closed = true
 	active := slices.Collect(maps.Values(e.active))
 	e.mu.Unlock()
 	for _, run := range active {
-		if run.stop != nil {
-			run.stop()
-		}
+		run.stop()
 	}
 	for _, run := range active {
-		if run.log != nil {
-			<-run.done
-		}
+		<-run.done
 	}
 }
 

@@ -39,6 +39,7 @@ type Engine struct {
 
 	mu     sync.Mutex
 	active map[string]*ActiveRun
+	closed bool
 }
 
 // New returns an engine. source says where its runs come from.
