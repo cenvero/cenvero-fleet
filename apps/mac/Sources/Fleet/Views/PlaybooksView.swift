@@ -316,7 +316,7 @@ private struct Waiting: View {
             Image(systemName: "person.2").font(.system(size: 19, weight: .medium)).foregroundStyle(Ink.accent)
             VStack(alignment: .leading, spacing: 4) {
                 Text("This run waits for a yes").font(.system(size: 15, weight: .semibold))
-                Text("\(run.requestedBy ?? "Someone") wants to run it on \(run.servers.joined(separator: ", ")). If the playbook changes before that, the yes no longer counts.").foregroundStyle(Ink.text2).fixedSize(horizontal: false, vertical: true)
+                Text("Asked by \(Wording.who(run.requestedBy)), to run on \(run.servers.joined(separator: ", ")). If the playbook changes before that, the yes no longer counts.").foregroundStyle(Ink.text2).fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
             Button("Reject") { model.attempt("Rejected") { try await model.client?.decidePlaybook(run.id, approve: false) } }.buttonStyle(.glass)

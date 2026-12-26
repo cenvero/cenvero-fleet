@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
 import AppKit
+import Metal
 import SwiftUI
 
 /// Pictures of every screen, for reviews on the build machine:
@@ -47,7 +48,8 @@ enum Snapshots {
         NSApp.activate(ignoringOtherApps: true)
         guard let window = NSApp.windows.first(where: { $0.canBecomeMain }) else { return print("no window") }
         place(window)
-        saveIcon("\(folder)/0-icon.png")
+        // Without a graphics chip macOS never answers when it is asked for the icon.
+        if MTLCreateSystemDefaultDevice() != nil { saveIcon("\(folder)/0-icon.png") }
         for scene in scenes {
             NSApp.appearance = NSAppearance(named: scene.dark ? .darkAqua : .aqua)
             scene.prepare(model)

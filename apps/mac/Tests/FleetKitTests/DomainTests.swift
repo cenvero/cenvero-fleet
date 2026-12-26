@@ -45,6 +45,13 @@ import Testing
         #expect(Wording.fleet(2, troubled: 0, resting: 2) == ("Two servers are not running", ""))
     }
 
+    @Test func whoAskedIsSaidInWords() {
+        #expect(Wording.who("token:deploy") == "the token “deploy”")
+        #expect(Wording.who("ada (app)") == "ada in the app")
+        #expect(Wording.who("PC\\ada") == "ada")
+        #expect(Wording.who(nil) == "someone")
+    }
+
     @Test func insightsHaveTheirTimesAsTheUserReadsThem() throws {
         let json = #"{"id":"memory:a","server":"a","kind":"memory","severity":"warning","title":"t","detail":"Seen 14:19.","pattern":"Seen {0}, then {1}.","times":["2026-12-26T14:19:00Z","2026-12-20T08:05:00Z"],"alert_ids":["x"],"actions":[{"id":"ack-alerts","label":"Acknowledge","alert_ids":["x"]},{"id":"open-terminal","label":"Open terminal"}]}"#
         let decoder = JSONDecoder()

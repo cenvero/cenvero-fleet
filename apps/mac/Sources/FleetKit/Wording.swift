@@ -20,6 +20,15 @@ public enum Wording {
         return (title, calm == 0 ? "" : calm == 1 ? "The other one is running normally." : "The other \(few) are running normally.")
     }
 
+    /// Who has asked: "token:deploy" is the token of that name, "ada (app)" is ada
+    /// in the app.
+    public static func who(_ name: String?) -> String {
+        guard var name, !name.isEmpty else { return "someone" }
+        if name.hasPrefix("token:") { return "the token “\(name.dropFirst(6))”" }
+        if let slash = name.firstIndex(of: "\\") { name = String(name[name.index(after: slash)...]) }
+        return name.hasSuffix(" (app)") ? name.dropLast(6) + " in the app" : name
+    }
+
     public static func spelled(_ n: Int) -> String {
         let words = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve"]
         return words.indices.contains(n) ? words[n] : "\(n)"

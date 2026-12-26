@@ -22,7 +22,7 @@ struct ApprovalsView: View {
                     ForEach(decided.prefix(30)) { approval in
                         HStack(spacing: 14) {
                             Text(approval.server).font(.unit(13, .medium)).frame(width: 130, alignment: .leading)
-                            Text("Asked \(model.ago(approval.requested))" + (approval.requestedBy.map { " by \($0)" } ?? "")).font(.system(size: 13)).foregroundStyle(Ink.text2).lineLimit(1).help(approval.command)
+                            Text("Asked \(model.ago(approval.requested))" + " by \(Wording.who(approval.requestedBy))").font(.system(size: 13)).foregroundStyle(Ink.text2).lineLimit(1).help(approval.command)
                             Spacer()
                             Text(approval.status.capitalized).font(.system(size: 13)).foregroundStyle(approval.status == "failed" ? Ink.red : Ink.text3)
                         }
@@ -40,7 +40,7 @@ struct ApprovalsView: View {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(title(approval)).font(.title)
-                    Text("Asked \(model.ago(approval.requested))" + (approval.requestedBy.map { " by \($0)" } ?? "")).foregroundStyle(Ink.text2)
+                    Text("Asked \(model.ago(approval.requested))" + " by \(Wording.who(approval.requestedBy))").foregroundStyle(Ink.text2)
                 }
                 Spacer()
                 Button("Reject") { decide(approval, false) }.buttonStyle(.glass)
