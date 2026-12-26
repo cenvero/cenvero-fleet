@@ -106,11 +106,13 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
     public var id: String { name }
     public var name: String
     public var isFolder: Bool
+    /// It points somewhere else, to a file or a folder.
+    public var isLink: Bool
     public var size: Int64
     public var changed: String
     public var path: String
-    public init(name: String, isFolder: Bool = false, size: Int64, changed: String, path: String = "") {
-        self.name = name; self.isFolder = isFolder; self.size = size; self.changed = changed; self.path = path
+    public init(name: String, isFolder: Bool = false, isLink: Bool = false, size: Int64, changed: String, path: String = "") {
+        self.name = name; self.isFolder = isFolder; self.isLink = isLink; self.size = size; self.changed = changed; self.path = path
     }
 }
 

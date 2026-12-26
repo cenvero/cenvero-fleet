@@ -45,7 +45,7 @@ enum Snapshots {
             NSApp.appearance = NSAppearance(named: scene.dark ? .darkAqua : .aqua)
             scene.prepare(model)
             window.makeKeyAndOrderFront(nil)
-            try? await Task.sleep(for: .seconds(1.6))
+            try? await Task.sleep(for: .milliseconds(700))
             await shoot(window, "\(folder)/\(scene.name).png")
         }
         exit(0) // terminate would ask an open sheet first
@@ -64,6 +64,7 @@ enum Snapshots {
 
     /// A picture of the window, or of the sheet on it.
     static func shoot(_ window: NSWindow, _ file: String) async {
+        try? await Task.sleep(for: .milliseconds(900)) // until what changed is drawn
         let shot = Process()
         shot.executableURL = URL(filePath: "/usr/sbin/screencapture")
         shot.arguments = ["-x", "-o", "-l", "\((window.attachedSheet ?? window).windowNumber)", file]

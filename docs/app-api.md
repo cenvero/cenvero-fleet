@@ -223,7 +223,7 @@ What needs the user, most urgent first. An empty list means that nothing does.
       "kind": "offline",
       "severity": "critical",
       "title": "web-02 is offline",
-      "detail": "Last seen 26 December, 09:41 UTC. Last error: connection refused. At 09:39 UTC, 2 minutes before: ran `reboot`.",
+      "detail": "Last seen 26 December, 09:41 UTC. It answers, but nothing listens on the agent's port. At 09:39 UTC, 2 minutes before: ran `reboot`.",
       "since": "2026-12-26T09:41:00Z",
       "alert_ids": ["metrics-web-02-collect-failed"],
       "event": {"at": "2026-12-26T09:39:00Z", "kind": "exec", "server": "web-02", "title": "Ran a command", "detail": "reboot (exit 0)", "ref": "audit:4b1f0c2a9e7d"},

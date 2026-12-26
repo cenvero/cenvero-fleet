@@ -389,10 +389,13 @@ final class Runner {
         case .cancelled: return "Stopped"
         case .done:
             if groups.count <= 1 { return groups.first.map { $0.status == "ok" ? (asked.count == 1 ? "Done" : "All agree") : "It did not work" } ?? "No answer" }
-            let common = groups.max { $0.servers.count < $1.servers.count }?.servers.count ?? 0, rest = asked.count - common
+            guard let common = common?.servers.count else { return asked.count == 2 ? "The two differ" : "Every server says something else" }
+            let rest = asked.count - common
             return "\(AppModel.spelled(common)) \(common == 1 ? "says one thing" : "agree"), \(AppModel.spelled(rest).lowercased()) \(rest == 1 ? "is" : "are") different"
         }
     }
+    /// What most servers answered; nil when no answer came twice.
+    var common: AnswerGroup? { groups.max { $0.servers.count < $1.servers.count }.flatMap { $0.servers.count > 1 || groups.count == 1 ? $0 : nil } }
     var subtitle: String {
         phase == .idle ? "Equal answers are put together, so you only read what differs."
             : "\(ran) on \(asked.count == 1 ? asked[0] : "\(asked.count) servers")" + (phase == .done ? ", \(seconds.formatted(.number.precision(.fractionLength(1)))) seconds" : "")

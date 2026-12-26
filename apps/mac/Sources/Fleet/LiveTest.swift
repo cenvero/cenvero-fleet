@@ -82,6 +82,10 @@ enum LiveTest {
         try bytes.write(to: source)
         try await model.transfer(try await client.copy(from: ("", base + "/from.bin"), to: (name, base + "/a & b/copy 1.bin"), isFolder: false))
         check("a file arrives whole", (try? Data(contentsOf: URL(filePath: base + "/a & b/copy 1.bin"))) == bytes)
+        try Data("grüße\n".utf8).write(to: place.appending(path: "a & b/note.txt"))
+        let note = try await client.preview(base + "/a & b/note.txt", server: name)
+        check("a text file can be read", note.content == "grüße\n" && !note.binary, "\(note)")
+        try FileManager.default.removeItem(at: place.appending(path: "a & b/note.txt"))
         try await client.rename(base + "/a & b/copy 1.bin", to: "copy 2.bin", server: name)
         check("the folder lists it", try await client.folder(name, base + "/a & b").entries.map(\.name) == ["copy 2.bin"])
         try await client.delete(base + "/a & b", isFolder: true, server: name)
@@ -97,7 +101,8 @@ enum LiveTest {
         if let text = ProcessInfo.processInfo.environment["FLEET_LIVE_PIDS"].flatMap({ try? String(contentsOfFile: $0, encoding: .utf8) }), let last = text.split(separator: "\n").last, let pid = Int32(last) {
             kill(pid, SIGKILL)
             await until("a dead server is noticed", seconds: 60, "\(model.servers.map { "\($0.name) \($0.health)" })") { model.servers.contains { $0.health == .offline } }
-            await until("and it is what the page is about", "\(model.headline) \(model.insights)") { model.headline == "One server needs you" }
+            // The build machine is busy, so there can be alerts about that, too.
+            await until("and it comes first", "\(model.headline) \(model.insights)") { model.visibleInsights.first?.kind == .offline }
             await Snapshots.shoot(window, "\(folder)/live-7-offline.png")
         } else { check("the agents' process ids are known", false) }
     }

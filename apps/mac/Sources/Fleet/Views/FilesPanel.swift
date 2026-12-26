@@ -74,6 +74,7 @@ struct FilesPanel: View {
     @State private var asking: Asking?
     @State private var answer = ""
     @State private var dropping = false
+    @State private var reading: FileEntry?
 
     private enum Asking: Identifiable {
         case delete([FileEntry]), rename(FileEntry), folder
@@ -98,6 +99,7 @@ struct FilesPanel: View {
         }
         .dropDestination(for: URL.self) { urls, _ in upload(urls) } isTargeted: { dropping = $0 }
         .task { await browser.start(model.client) }
+        .sheet(item: $reading) { Reader(server: server, entry: $0).environment(model) }
         .alert(title, isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }), presenting: asking) { buttons($0) } message: { message($0) }
     }
 
@@ -121,7 +123,7 @@ struct FilesPanel: View {
     private var list: some View {
         Table(browser.entries, selection: Binding(get: { browser.selection }, set: { browser.selection = $0 })) {
             TableColumn("Name") { entry in
-                Label { Text(entry.name).lineLimit(1) } icon: { Image(systemName: entry.isFolder ? "folder.fill" : "doc.text").foregroundStyle(browser.selection.contains(entry.name) ? AnyShapeStyle(.primary) : AnyShapeStyle(entry.isFolder ? Ink.accent : Ink.text3)) }
+                Label { Text(entry.name).lineLimit(1) } icon: { Image(systemName: entry.isFolder ? "folder.fill" : entry.isLink ? "arrow.turn.up.right" : "doc.text").foregroundStyle(browser.selection.contains(entry.name) ? AnyShapeStyle(.primary) : AnyShapeStyle(entry.isFolder ? Ink.accent : Ink.text3)) }
                     .font(.unit(12.5))
             }
             TableColumn("Size") { entry in Text(entry.isFolder ? "" : entry.size.formatted(.byteCount(style: .file))).monospacedDigit() }.width(78).alignment(.trailing)
@@ -131,7 +133,7 @@ struct FilesPanel: View {
         .contextMenu(forSelectionType: String.self) { names in
             let entries = browser.entries.filter { names.contains($0.name) }
             if let entry = entries.first, entries.count == 1 {
-                if entry.isFolder { Button("Open") { open(entry.path) } }
+                if entry.isFolder { Button("Open") { open(entry.path) } } else { Button("Read") { reading = entry } }
                 Button("Rename…") { ask(.rename(entry), entry.name) }
             }
             if !entries.isEmpty {
@@ -141,7 +143,8 @@ struct FilesPanel: View {
                 Button("Delete…", role: .destructive) { asking = .delete(entries) }
             }
         } primaryAction: { names in
-            if let entry = browser.entries.first(where: { names.contains($0.name) && $0.isFolder }) { open(entry.path) }
+            guard let entry = browser.entries.first(where: { names.contains($0.name) }) else { return }
+            if entry.isFolder { open(entry.path) } else if entry.isLink { follow(entry) } else { reading = entry }
         }
         .overlay {
             if let problem = browser.problem {
@@ -205,6 +208,14 @@ struct FilesPanel: View {
 
     // MARK: Work
 
+    /// A link leads to a folder or to a file; only the server knows.
+    private func follow(_ entry: FileEntry) {
+        guard let client = model.client else { return }
+        Task {
+            if (try? await client.folder(server, entry.path)) != nil { await browser.load(entry.path, client) } else { reading = entry }
+        }
+    }
+
     private func open(_ path: String) { Task { await browser.load(path, model.client) } }
 
     private func change(_ work: @escaping @MainActor (FleetClient) async throws -> Void) {
@@ -249,6 +260,43 @@ struct FilesPanel: View {
                 while FileManager.default.fileExists(atPath: target.appending(path: name).path) { name = "\(n) " + entry.name; n += 1 }
                 try await model.transfer(try await client.copy(from: (server, entry.path), to: ("", target.appending(path: name).path(percentEncoded: false)), isFolder: entry.isFolder))
             }
+        }
+    }
+}
+
+/// The beginning of a text file.
+private struct Reader: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    var server: String
+    var entry: FileEntry
+    @State private var file: API.Preview?
+    @State private var problem: String?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(entry.name).font(.unit(15, .semibold)).lineLimit(1)
+                    Text("\(server), \(entry.size.formatted(.byteCount(style: .file)))" + (file?.truncated == true ? ", the first 256 KB" : "")).font(.system(size: 12.5)).foregroundStyle(Ink.text3)
+                }
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction).controlSize(.large)
+            }
+            .padding(18)
+            Group {
+                if let problem { ContentUnavailableView("This file can’t be shown", systemImage: "doc.questionmark", description: Text(problem)) }
+                else if file?.binary == true { ContentUnavailableView("Not a text file", systemImage: "doc", description: Text("Download it to open it on this Mac.")) }
+                else if let file {
+                    ScrollView([.vertical, .horizontal]) { Text(file.content).font(.unit(12.5)).lineSpacing(4).textSelection(.enabled).padding(18).frame(maxWidth: .infinity, alignment: .topLeading) }
+                } else { ProgressView() }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity).foregroundStyle(Glow.text).background(Color(hex: 0x161714)).environment(\.colorScheme, .dark)
+        }
+        .frame(width: 860, height: 620)
+        .task {
+            guard let client = model.client else { return }
+            do { file = try await client.preview(entry.path, server: server) } catch { problem = error.localizedDescription }
         }
     }
 }

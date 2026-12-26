@@ -140,6 +140,9 @@ public enum API {
         public var entries: [Entry]
     }
 
+    /// The beginning of a file as text.
+    public struct Preview: Decodable, Sendable { public var content: String; public var size: Int64; public var truncated, binary: Bool }
+
     public struct Transfer: Decodable, Sendable, Identifiable {
         public var id, kind, label: String
         public var bytesDone, totalBytes: Int64
