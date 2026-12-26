@@ -75,10 +75,10 @@ func NotifyDestructiveAction(configDir, top, sub, target, acting, via string) er
 // OS user (the same order App.operator uses).
 func OperatorName(configDir, acting string) string {
 	if acting = strings.TrimSpace(acting); acting != "" {
-		return acting
+		return withAuditSource(acting, "")
 	}
 	if cfg, err := LoadConfigShared(ConfigPath(configDir)); err == nil && cfg.Operator != "" {
-		return cfg.Operator
+		return withAuditSource(cfg.Operator, "")
 	}
-	return localOperator()
+	return withAuditSource(localOperator(), "")
 }

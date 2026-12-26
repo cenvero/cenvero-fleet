@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cenvero/fleet/internal/appsock"
 	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/cenvero/fleet/internal/safetext"
 	"github.com/cenvero/fleet/internal/version"
@@ -334,11 +335,12 @@ func DefaultDaemonArgs(configDir string) []string {
 	return []string{"--config-dir", configDir, "daemon"}
 }
 
-// daemonEnv returns env without FLEET_TOKEN.
+// daemonEnv returns env without FLEET_TOKEN, and without the mark of the front
+// end that started this process: neither says anything about the new one.
 func daemonEnv(env []string) []string {
 	out := make([]string, 0, len(env))
 	for _, kv := range env {
-		if strings.HasPrefix(kv, "FLEET_TOKEN=") {
+		if strings.HasPrefix(kv, "FLEET_TOKEN=") || strings.HasPrefix(kv, AuditSourceEnv+"=") {
 			continue
 		}
 		out = append(out, kv)
@@ -570,6 +572,7 @@ func StopDaemon(configDir, controlAddress string, timeout time.Duration) (Daemon
 		if recorded, err := ReadDaemonPID(configDir); err != nil || recorded == pid {
 			_ = os.Remove(DaemonPIDPath(configDir))
 			_ = os.Remove(daemonVersionPath(configDir))
+			appsock.Cleanup(configDir)
 		}
 	})
 	return result, nil

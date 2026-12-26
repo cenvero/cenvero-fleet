@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -75,6 +76,18 @@ type App struct {
 	// presented --token has been verified — never from the environment, which any
 	// process could forge. Empty means "fall back to config/OS user".
 	actingOperator string
+	// auditSource, when set, names the front end this App acts for in the
+	// audit log (see LocalView and operator).
+	auditSource string
+
+	// DaemonServices run beside the daemon's own loops: RunDaemon starts each
+	// with its App once it has claimed its addresses, and cancels the context and waits a moment
+	// for them when it stops. One that ends or panics does not end the daemon.
+	DaemonServices []func(context.Context, *App)
+	// daemonHub is the hub of the daemon this App runs, or views.
+	daemonHub atomic.Pointer[ReverseHub]
+	// sharesSessions is set on a LocalView: the connections are the daemon's.
+	sharesSessions bool
 
 	serverMu sync.RWMutex
 
@@ -209,7 +222,11 @@ func (a *App) Close() error {
 	// Deliver notifications fired by this process (a CLI command or a stopping
 	// daemon) before exiting; bounded so a dead endpoint cannot hang us.
 	a.FlushNotifications(notifyFlushTimeout)
-	a.sessions.closeAllServers()
+	if a.sharesSessions {
+		daemonApps.Delete(a)
+	} else {
+		a.sessions.closeAllServers()
+	}
 	if a.StateDB != nil {
 		if err := a.StateDB.Close(); err != nil && firstErr == nil {
 			firstErr = err
@@ -2498,10 +2515,10 @@ func (a *App) noteServerSeen(server ServerRecord) {
 
 // noteServerUnreachable records a failed connection attempt on the server's
 // current record (never on a stale copy, never bringing back a removed one).
+// LastSeen stays: a failed attempt is no sighting.
 func (a *App) noteServerUnreachable(name string, cause string) {
 	_ = a.updateExistingServer(name, func(s *ServerRecord) bool {
 		s.Observed.Reachable = false
-		s.Observed.LastSeen = time.Now().UTC()
 		s.Observed.LastError = cause
 		return true
 	})
@@ -2677,6 +2694,10 @@ func (a *App) dropPooledSession(serverName string) {
 func (a *App) Operator() string { return a.operator() }
 
 func (a *App) operator() string {
+	return withAuditSource(a.operatorBase(), a.auditSource)
+}
+
+func (a *App) operatorBase() string {
 	// A verified RBAC token sets actingOperator via SetActingOperator (the CLI
 	// pre-run gate, AFTER it validates --token), so the audit log answers "which
 	// token did what" (FL-030). This is a programmatic field, NOT an environment

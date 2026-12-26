@@ -150,7 +150,7 @@ func updateAvailable(configDir, manifestURL, channel string, policy update.Polic
 	if strings.TrimSpace(channel) == "" {
 		channel = "stable"
 	}
-	cacheFile := filepath.Join(configDir, "data", "update-available.json")
+	cacheFile := UpdateCachePath(configDir)
 	var cache homebrewHintCache
 	if data, err := os.ReadFile(cacheFile); err == nil { // #nosec G304 -- cache path is fixed beneath the controller data directory
 		_ = json.Unmarshal(data, &cache)

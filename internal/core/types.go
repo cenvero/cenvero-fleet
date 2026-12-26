@@ -41,7 +41,19 @@ type Config struct {
 	Updates         UpdateConfig         `toml:"updates" json:"updates"`
 	Database        store.DatabaseConfig `toml:"database" json:"database"`
 	Runtime         RuntimeConfig        `toml:"runtime" json:"runtime"`
+	App             AppConfig            `toml:"app,omitempty" json:"app,omitzero"`
 }
+
+// AppConfig is about the local endpoint the Mac and Windows apps use (see
+// docs/app-api.md).
+type AppConfig struct {
+	// Enabled says whether the daemon serves it. Unset means yes; only an
+	// explicit false turns it off.
+	Enabled *bool `toml:"enabled,omitempty" json:"enabled,omitempty"`
+}
+
+// EndpointEnabled reports whether the daemon serves the app endpoint.
+func (c AppConfig) EndpointEnabled() bool { return c.Enabled == nil || *c.Enabled }
 
 type CryptoConfig struct {
 	Algorithm           string `toml:"algorithm" json:"algorithm"`
