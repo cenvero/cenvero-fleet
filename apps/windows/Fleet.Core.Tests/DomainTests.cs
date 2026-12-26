@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+using System.Collections.ObjectModel;
+using System.Text.Json;
+
+namespace Fleet.Core.Tests;
+
+public sealed class DomainTests
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 26, 14, 41, 0, TimeSpan.Zero);
+
+    private static Server Read(string json) => JsonSerializer.Deserialize(json, Json.Default.ServerRow)!.ToServer();
+
+    [Fact]
+    public void ServersGetGroupsAndPlainWords()
+    {
+        var web = Read("""{"name":"w","status":"online","os":"linux","arch":"arm64","tags":{"env":"prod","role":"web"},"metrics":{"cpu_percent":12.5,"disk_percent":40,"uptime_seconds":180000}}""");
+        Assert.Equal(("Production", "web", "Linux on arm64", 0.125, null, "2 days", Health.Ok), (web.Group, web.Doing, web.Platform, web.Cpu, web.Memory, web.Uptime, web.Health));
+        var gone = Read("""{"name":"g","status":"offline","metrics":{"cpu_percent":12.5}}""");
+        Assert.Equal(("Servers", "No answer", null, Health.Offline), (gone.Group, gone.Doing, gone.Cpu, gone.Health));
+        Assert.Equal(Health.Attention, Read("""{"name":"a","status":"online","alerts":{"critical":0,"warning":1,"info":0}}""").Health);
+    }
+
+    [Fact]
+    public void AnEventOnSeveralServersIsOnEachRow()
+    {
+        var several = JsonSerializer.Deserialize("""{"at":"2026-12-26T10:00:00Z","kind":"exec","server":"","servers":["a","b"],"title":"Ran a command","detail":"uptime"}""", Json.Default.Event)!;
+        Assert.Equal(["a", "b"], several.ToActivities().Select(e => e.Server));
+        var own = JsonSerializer.Deserialize("""{"at":"2026-12-26T10:00:00Z","kind":"config","server":"","title":"x"}""", Json.Default.Event)!;
+        Assert.Null(Assert.Single(own.ToActivities()).Server);
+        // The list under the time line has it once.
+        var past = new Past(Now.AddHours(-24), Now, [], [.. several.ToActivities()]);
+        Assert.Single(past.Near(past.Position(several.At), 0.03));
+    }
+
+    [Fact]
+    public void PositionsStayInsideTheHistory()
+    {
+        var past = new Past(Now, Now.AddSeconds(100), [], []);
+        Assert.Equal(0.25, past.Position(Now.AddSeconds(25)));
+        Assert.Equal(0, past.Position(Now.AddSeconds(-5)));
+        Assert.Equal(1, past.Position(Now.AddSeconds(500)));
+        Assert.Equal(0, new Past(Now, Now, [], []).Position(Now));
+        Assert.Equal(1, past.Start);
+    }
+
+    [Fact]
+    public void SentencesAreRight()
+    {
+        Assert.Equal(("Two servers need you", "The other ten are running normally."), Wording.Fleet(12, 2));
+        Assert.Equal(("All is well", "Your server is running normally."), Wording.Fleet(1, 0));
+        Assert.Equal("One server needs you", Wording.Fleet(2, 1).Title);
+        Answer same = new(["a", "b"], "ok", 0, "x"), other = new(["c"], "ok", 0, "y");
+        Assert.Equal("Two agree, one is different", Wording.Answers([same, other], 3));
+        Assert.Equal("All agree", Wording.Answers([same], 2));
+        Assert.Equal("It did not work", Wording.Answers([new(["a"], "failed", 1, "")], 1));
+        Assert.Equal("5 minutes ago", Wording.Ago(Now.AddMinutes(-5), Now));
+        Assert.Equal("1 hour ago", Wording.Ago(Now.AddMinutes(-61), Now));
+        Assert.Equal("4 days ago", Wording.Ago(Now.AddDays(-4), Now));
+    }
+
+    [Fact]
+    public void HiddenCharactersBecomeVisible()
+    {
+        Assert.Equal("rm -rf \\u{202E}x\\u{000A}ü\\u{00A0}", Wording.Escaped("rm -rf \u202Ex\nü\u00A0"));
+    }
+
+    [Theory]
+    [InlineData(1, "1 byte")]
+    [InlineData(1023, "1023 bytes")]
+    [InlineData(1536, "1.5 KB")]
+    [InlineData(12_600_000_000, "11.7 GB")]
+    public void SizesAreShownAsWindowsDoes(long size, string text) => Assert.Equal(text, Numbers.Bytes(size));
+
+    [Fact]
+    public void SharesAreWholePercent() => Assert.Equal(("42%", "100%", "–"), (0.416.Percent(), 1.0.Percent(), ((double?)null).Percent()));
+
+    [Fact]
+    public void PathsOfBothKindsCanBeWalked()
+    {
+        Assert.Equal([("var", "/var"), ("log", "/var/log")], new PathStyle(false).Parts("/var/log"));
+        Assert.Equal([("C:", @"C:\"), ("Users", @"C:\Users")], new PathStyle(true).Parts(@"C:\Users"));
+        Assert.Equal(@"C:\a", new PathStyle(true).Child(@"C:\", "a"));
+        Assert.Equal("/srv/a", new PathStyle(false).Child("/srv", "a"));
+    }
+
+    [Fact]
+    public void AnOfflineServerCanBeReconnected()
+    {
+        var insight = JsonSerializer.Deserialize("""{"id":"offline:a","server":"a","kind":"offline","title":"a is offline","detail":"","actions":[{"id":"ack-alerts","label":"Acknowledge","alert_ids":["x"]}]}""", Json.Default.InsightItem)!.ToInsight();
+        Assert.Equal(["reconnect", "ack-alerts"], insight.Steps.Select(s => s.Id));
+        Assert.Equal(["x"], insight.Steps[1].Alerts!);
+    }
+
+    /// <summary>A run built from its events is the same as one that was read whole.</summary>
+    [Fact]
+    public void ARunGrowsWithItsEvents()
+    {
+        const string head = "\"id\":\"r\",\"playbook\":\"/p/site.yml\",\"name\":\"site.yml\",\"servers\":[\"a\",\"b\"],\"created_at\":\"2026-12-26T10:15:00Z\"";
+        var run = JsonSerializer.Deserialize("{" + head + ",\"state\":\"running\",\"recap\":[]}", Json.Default.PlaybookRun)!;
+        foreach (var text in new[]
+        {
+            """{"seq":1,"play":{"id":1,"name":"Web"}}""",
+            """{"seq":2,"task":{"id":2,"play":1,"name":"Config"}}""",
+            """{"seq":2,"task":{"id":2,"play":1,"name":"Config"}}""",
+            """{"seq":3,"result":{"task":2,"server":"a","status":"changed"}}""",
+            """{"seq":4,"result":{"task":2,"server":"b","status":"failed","message":"no"}}""",
+            """{"seq":5,"output":{"stream":"stderr","text":"warning"}}""",
+            "{\"seq\":6,\"run\":{" + head + ",\"state\":\"failed\",\"recap\":[{\"server\":\"b\",\"status\":\"failed\"}]}}",
+        }) run = run.Apply(JsonSerializer.Deserialize(text, Json.Default.RunEvent)!);
+        Assert.True(run is { IsOver: true, LastSeq: 6, Output.Count: 1, Recap.Count: 1 });
+        Assert.Equal(["changed", "failed"], Assert.Single(run.Tasks).Results.Select(r => r.Status));
+        Assert.Equal("Run 4 hours ago. 1 of 2 servers finished.", Wording.Run(run, Now));
+    }
+
+    [Fact]
+    public void APlaybookRequestUsesTheNamesOfTheDaemonAndHidesItsPassword()
+    {
+        var request = new Ansible.RunRequest { Playbook = "/p/site.yml", Servers = ["a"], BecomePassword = "hush" };
+        Assert.Equal("""{"playbook":"/p/site.yml","servers":["a"],"check":false,"diff":true,"become":false,"become_password":"hush","confirm":false}""", JsonSerializer.Serialize(request, Json.Default.PlaybookRunRequest));
+        Assert.DoesNotContain("hush", request.ToString());
+    }
+
+    [Fact]
+    public void AListChangesOnlyWhereItHasTo()
+    {
+        ObservableCollection<string> shown = ["a", "b", "c", "d"];
+        var changes = 0;
+        shown.CollectionChanged += (_, _) => changes++;
+        void Become(params string[] wanted) => shown.Become(wanted, s => s[..1], s => s[..1], s => s, (_, _) => { });
+        Become("a", "c", "d", "e");
+        Assert.Equal(["a", "c", "d", "e"], shown);
+        Assert.Equal(2, changes);
+        Become("e", "a");
+        Assert.Equal(["e", "a"], shown);
+    }
+}

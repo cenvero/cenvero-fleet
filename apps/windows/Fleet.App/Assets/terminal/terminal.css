@@ -1,0 +1,4 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+html, body { margin: 0; height: 100%; overflow: hidden; background: #161714; }
+#terminal { position: absolute; inset: 0; }
+.xterm .xterm-viewport { background: transparent !important; scrollbar-width: thin; scrollbar-color: #57584f transparent; }

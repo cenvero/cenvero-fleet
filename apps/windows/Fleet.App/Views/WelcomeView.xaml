@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<UserControl
+    x:Class="Fleet.App.Views.WelcomeView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:c="using:Fleet.App.Controls"
+    RequestedTheme="Dark">
+    <Grid Background="{ThemeResource StageFill}">
+        <c:DotGrid />
+        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+            <Grid Margin="0,0,0,52" HorizontalAlignment="Center">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="150" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <c:Computer x:Name="Computer" Width="250" />
+                <Canvas x:Name="Plug" Grid.Column="1" Width="150" Height="40" Margin="0,12,0,0" VerticalAlignment="Center">
+                    <Path Data="M0,20 H34 M37,12 H49 A3,3 0 0 1 52,15 V25 A3,3 0 0 1 49,28 H37 A3,3 0 0 1 34,25 V15 A3,3 0 0 1 37,12 M52,16 H60 M52,24 H60" Stroke="{ThemeResource GlowText2}" StrokeThickness="1.4" />
+                    <Path Data="M95,11 H105 A3,3 0 0 1 108,14 V26 A3,3 0 0 1 105,29 H95 A3,3 0 0 1 92,26 V14 A3,3 0 0 1 95,11 M108,20 H150" Stroke="{ThemeResource GlowText3}" StrokeThickness="1.4" />
+                </Canvas>
+                <Rectangle x:Name="Cable" Grid.Column="1" Height="1.6" Margin="0,12,0,0" VerticalAlignment="Center" Fill="{ThemeResource GlowAccent}" Visibility="Collapsed" />
+                <StackPanel x:Name="Rack" Grid.Column="2" VerticalAlignment="Center" Spacing="8">
+                    <Border Width="212" Height="42" Padding="16,0" Style="{StaticResource Plate}">
+                        <Grid>
+                            <c:Light x:Name="Light1" HorizontalAlignment="Left" />
+                            <c:Slats x:Name="Slats1" Height="14" HorizontalAlignment="Right" Count="18" />
+                        </Grid>
+                    </Border>
+                    <Border Width="212" Height="42" Padding="16,0" Style="{StaticResource Plate}">
+                        <Grid>
+                            <c:Light x:Name="Light2" HorizontalAlignment="Left" />
+                            <c:Slats x:Name="Slats2" Height="14" HorizontalAlignment="Right" Count="18" />
+                        </Grid>
+                    </Border>
+                    <Border Width="212" Height="42" Padding="16,0" Style="{StaticResource Plate}">
+                        <Grid>
+                            <c:Light x:Name="Light3" HorizontalAlignment="Left" />
+                            <c:Slats x:Name="Slats3" Height="14" HorizontalAlignment="Right" Count="18" />
+                        </Grid>
+                    </Border>
+                </StackPanel>
+            </Grid>
+            <TextBlock x:Name="TitleText" HorizontalAlignment="Center" FontFamily="{StaticResource Display}" FontSize="38" FontWeight="SemiBold" CharacterSpacing="-15" Foreground="{ThemeResource GlowText}" AutomationProperties.HeadingLevel="Level1" AutomationProperties.LiveSetting="Polite" />
+            <TextBlock x:Name="BodyText" MaxWidth="540" Margin="0,8,0,0" HorizontalAlignment="Center" FontSize="16" HorizontalTextAlignment="Center" LineHeight="24" Style="{StaticResource GlowReading}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+            <Grid Height="156" Margin="0,30,0,0">
+                <Button x:Name="MainButton" HorizontalAlignment="Center" VerticalAlignment="Top" Click="Continue" Style="{StaticResource BigAccentButton}" />
+                <ProgressRing x:Name="Busy" Width="32" Height="32" VerticalAlignment="Top" />
+                <StackPanel x:Name="Steps" HorizontalAlignment="Center" Spacing="12" />
+            </Grid>
+        </StackPanel>
+    </Grid>
+</UserControl>

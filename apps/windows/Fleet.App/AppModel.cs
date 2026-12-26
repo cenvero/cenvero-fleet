@@ -1,0 +1,315 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+namespace Fleet.App;
+
+/// <summary>Where the app stands with the fleet controller on this computer.</summary>
+public enum SetupKind
+{
+    Looking, Missing, Installing,
+    /// <summary>Installed, but never set up.</summary>
+    Fresh,
+    Untrusted, TooOld, Disabled, Failed, Ready,
+}
+
+public sealed record Setup(SetupKind Kind, string Detail = "", int Step = 0)
+{
+    public static readonly string[] Steps = ["Downloading Fleet", "Checking both signatures", "Installing", "Starting the controller"];
+
+    public string Title => Kind switch
+    {
+        SetupKind.Looking => "Looking for Fleet",
+        SetupKind.Missing => "Fleet isn’t on this PC yet",
+        SetupKind.Installing => "Getting Fleet ready",
+        SetupKind.Fresh => "Ready for your first server",
+        SetupKind.Untrusted => "This copy of Fleet can’t be trusted",
+        SetupKind.TooOld => "Fleet needs an update",
+        SetupKind.Disabled => "The app is switched off",
+        SetupKind.Failed => "Fleet doesn’t answer",
+        _ => "Connected",
+    };
+
+    public string Text => Kind switch
+    {
+        SetupKind.Missing => "This app shows and controls your servers. The work is done by the Fleet controller, which runs quietly in the background.",
+        SetupKind.Installing => "This takes about a minute. Nothing on your servers changes.",
+        SetupKind.Fresh => "Fleet is installed. One click creates its keys and settings on this PC, and you can start.",
+        SetupKind.Untrusted => $"Other users of this PC can change {Detail}. Repair its permissions or install Fleet again.",
+        SetupKind.TooOld => "The version on this PC is from before the app. Update it once, and everything you have set up stays.",
+        SetupKind.Disabled => "Someone turned off app.enabled in Fleet’s settings on this PC.",
+        SetupKind.Failed => Detail,
+        _ => " ",
+    };
+
+    /// <summary>What the one button does; null while there is nothing to click.</summary>
+    public string? Button => Kind switch
+    {
+        SetupKind.Looking or SetupKind.Installing or SetupKind.Ready => null,
+        SetupKind.Missing or SetupKind.Untrusted => "Install Fleet",
+        SetupKind.TooOld => "Update Fleet",
+        SetupKind.Fresh => "Set up Fleet",
+        _ => "Try again",
+    };
+}
+
+/// <summary>A short message at the bottom of the window. Progress stays until it is replaced.</summary>
+public sealed record Notice(string Text, string? Hint = null, bool IsProblem = false, bool IsProgress = false);
+
+/// <summary>What the whole app knows. Lives on the window's thread.</summary>
+public sealed partial class AppModel : Observable
+{
+    private static readonly string[] AllTopics = ["overview", "insights", "history", "alerts", "approvals", "updates", "config"];
+    private CancellationTokenSource connecting = new();
+
+    public AppModel(bool demo)
+    {
+        IsDemo = demo;
+        Runner = new Runner(this);
+        Playbooks = new PlaybookModel(this);
+        if (!demo) return;
+        (Setup, Servers, Insights, Past, Approvals) = (new Setup(SetupKind.Ready), Demo.Servers, Demo.Insights, Demo.Past, Demo.Approvals);
+        Playbooks.Show(Demo.Library, Demo.Run);
+        Runner.Show("nginx -v", ["web-01", "web-02", "web-03"], Demo.Answers);
+    }
+
+    public bool IsDemo { get; }
+    public Runner Runner { get; }
+    public PlaybookModel Playbooks { get; }
+    /// <summary>The daemon; null in the demo and before the first connection.</summary>
+    public FleetClient? Client { get; private set; }
+
+    public Setup Setup { get; set => Set(ref field, value); } = new(SetupKind.Looking);
+    /// <summary>False while a lost connection is being restored.</summary>
+    public bool Online { get; private set => Set(ref field, value); } = true;
+    public Notice? Notice { get; set => Set(ref field, value); }
+
+    public IReadOnlyList<Server> Servers { get; private set => Set(ref field, value); } = [];
+    public IReadOnlyList<Insight> Insights { get; private set => Set(ref field, value); } = [];
+    public Past Past { get; private set => Set(ref field, value); } = Past.Empty;
+    public IReadOnlyList<Api.Approval> Approvals { get; private set => Set(ref field, value); } = [];
+    public Api.Hello? Hello { get; private set => Set(ref field, value); }
+    public int Hours { get; private set; } = 24;
+
+    /// <summary>New problems, for the notifications of the system.</summary>
+    public event Action<IReadOnlyList<Insight>>? InsightsRead;
+
+    public bool Has(string feature) => IsDemo || Hello?.Features.Contains(feature) == true;
+    public Server? Server(string name) => Servers.FirstOrDefault(s => s.Name == name);
+    public Insight? Insight(string server) => Insights.FirstOrDefault(i => i.Server == server);
+    public IReadOnlyList<string> Groups => [.. Servers.Select(s => s.Group).Distinct()];
+    public IReadOnlyList<Server> In(string? group) => group is null ? Servers : [.. Servers.Where(s => s.Group == group)];
+    /// <summary>What is about one of the servers, the most urgent one for each.</summary>
+    public IReadOnlyList<Insight> About(IReadOnlyList<Server> servers)
+    {
+        var names = servers.Select(s => s.Name).ToHashSet();
+        return [.. Insights.Where(i => names.Contains(i.Server)).DistinctBy(i => i.Server)];
+    }
+    /// <summary>How things are, in one sentence and one more.</summary>
+    public (string Title, string More) Headline(string? group = null)
+    {
+        var servers = In(group);
+        return Wording.Fleet(servers.Count, About(servers).Count);
+    }
+    public int Waiting => Approvals.Count(a => a.Status == "pending");
+
+    // Connection
+
+    /// <summary>Finds the controller, connects and stays connected. Only one of these runs.</summary>
+    public async void StayConnected()
+    {
+        if (IsDemo) return;
+        await connecting.CancelAsync();
+        connecting = new CancellationTokenSource();
+        var stop = connecting.Token;
+        while (!stop.IsCancellationRequested)
+        {
+            try
+            {
+                if (await Task.Run(() => Controller.Find(), stop) is not { } controller) { Setup = new(SetupKind.Missing); return; }
+                var state = await controller.Connect(stop);
+                switch (state.Status)
+                {
+                    case "ready":
+                        await Follow(new FleetClient(state.Socket ?? throw new ControllerProblem(ProblemKind.Failed, "Fleet did not say where it listens.")), stop);
+                        break;
+                    case "not-initialized": Setup = new(SetupKind.Fresh); return;
+                    case "disabled": Setup = new(SetupKind.Disabled); return;
+                    default: throw new ControllerProblem(ProblemKind.Failed, string.IsNullOrEmpty(state.Message) ? "Fleet could not be started." : state.Message);
+                }
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { return; }
+            catch (ControllerProblem problem) when (problem.Kind == ProblemKind.Untrusted) { Setup = new(SetupKind.Untrusted, problem.Message); return; }
+            catch (ControllerProblem problem) when (problem.Kind == ProblemKind.TooOld) { Setup = new(SetupKind.TooOld); return; }
+            catch (Exception problem) { Lost(problem.Message); }
+            try { await Task.Delay(Online ? 300 : 3000, stop); } catch (OperationCanceledException) { return; }
+        }
+    }
+
+    /// <summary>What was shown stays; only without anything to show does it fill the window.</summary>
+    private void Lost(string message)
+    {
+        if (Setup.Kind == SetupKind.Ready) Online = false; else Setup = new(SetupKind.Failed, message);
+    }
+
+    /// <summary>Shows what the daemon has and what it says has changed, until the connection ends.</summary>
+    private async Task Follow(FleetClient client, CancellationToken stop)
+    {
+        Client = client;
+        await foreach (var item in client.Stream("/api/app/events", stop))
+        {
+            if (item.Event == "ready")
+            {
+                Hello = await client.Hello(stop);
+                await Refresh(AllTopics, stop);
+                if (Has("ansible")) await Playbooks.Refresh(["ansible.status", "ansible.library", "ansible.runs"], stop);
+                (Setup, Online) = (new(SetupKind.Ready), true);
+            }
+            else if (item.Event == "changed" && Json.Try(item.Data, Json.Default.Change) is { } change)
+            {
+                await Refresh(change.Topics, stop);
+                if (change.Topics.Exists(t => t.StartsWith("ansible.", StringComparison.Ordinal))) await Playbooks.Refresh(change.Topics, stop);
+            }
+        }
+    }
+
+    private async Task Refresh(IReadOnlyCollection<string> topics, CancellationToken stop = default)
+    {
+        if (Client is not { } client) return;
+        bool Touched(params string[] some) => some.Any(t => topics.Contains(t));
+        if (Touched("history")) Past = (await client.History(Hours, Buckets(Hours), null, stop)).ToPast();
+        if (Touched("overview", "alerts", "history"))
+        {
+            var loads = Past.Rows.ToDictionary(r => r.Server, r => r.Load);
+            Servers = [.. (await client.Overview(stop)).Servers.Select(row => row.ToServer(loads.GetValueOrDefault(row.Name)))];
+        }
+        if (Touched("insights", "overview", "alerts", "approvals", "updates"))
+        {
+            Insights = [.. (await client.Insights(stop)).Items.Select(Mapping.ToInsight)];
+            InsightsRead?.Invoke(Insights);
+        }
+        if (Touched("approvals")) Approvals = await client.Approvals(stop);
+        if (Touched("config", "updates")) Hello = await client.Hello(stop);
+    }
+
+    private static int Buckets(int hours) => hours switch { <= 1 => 30, <= 24 => 48, <= 168 => 56, _ => 60 };
+
+    public void ShowHours(int hours)
+    {
+        Hours = hours;
+        if (!IsDemo) Attempt(() => Refresh(["history"]));
+    }
+
+    /// <summary>What the button on the welcome screen does.</summary>
+    public async void Continue()
+    {
+        var now = Setup.Kind;
+        try
+        {
+            switch (now)
+            {
+                case SetupKind.Fresh:
+                    if (Controller.Find() is not { } found) { Setup = new(SetupKind.Missing); return; }
+                    Setup = new(SetupKind.Installing, "", 3);
+                    if (await found.SetUp() is { Status: "error" } refused) throw new ControllerProblem(ProblemKind.Failed, refused.Message ?? "Fleet could not create its settings.");
+                    break;
+                case SetupKind.Missing or SetupKind.Untrusted or SetupKind.TooOld:
+                    await Install(now == SetupKind.TooOld);
+                    break;
+                default:
+                    Setup = new(SetupKind.Looking);
+                    break;
+            }
+            StayConnected();
+        }
+        catch (Exception problem) { Setup = new(SetupKind.Failed, problem.Message); }
+    }
+
+    /// <summary>Connects again, as after an update of fleet.</summary>
+    public void Reconnect() => StayConnected();
+
+    /// <summary>Installs fleet, or updates one from before the app, and sets it up.</summary>
+    private async Task Install(bool update)
+    {
+        Setup = new(SetupKind.Installing);
+        if (update && Controller.Find() is { } old) await old.Update();
+        else
+        {
+            var installer = Installer.Bundled(AppContext.BaseDirectory) ?? throw new ControllerProblem(ProblemKind.Failed, "This copy of the app has no installer. Download the app again.");
+            await installer.Install(stage => Setup = new(SetupKind.Installing, "", Installer.Step(stage)));
+        }
+        Setup = new(SetupKind.Installing, "", 3);
+        var controller = Controller.Find() ?? throw new ControllerProblem(ProblemKind.Failed, "Fleet was installed, but this app cannot find it.");
+        if (await controller.Connect() is { Status: "not-initialized" } && await controller.SetUp() is { Status: "error" } refused)
+            throw new ControllerProblem(ProblemKind.Failed, refused.Message ?? "Fleet could not create its settings.");
+    }
+
+    // Doing things
+
+    /// <summary>Does work and says so when it fails.</summary>
+    public async void Attempt(Func<Task> work, string? done = null)
+    {
+        try
+        {
+            await work();
+            if (done is not null) Notice = new(done);
+        }
+        catch (OperationCanceledException) { /* nobody waits for it any more */ }
+        catch (Exception problem) { Report(problem); }
+    }
+
+    public void Report(Exception problem) => Notice = new(problem.Message, (problem as FleetError)?.Hint, IsProblem: true);
+
+    /// <summary>What a suggestion does when it needs no page; true when it was done.</summary>
+    public bool Act(Insight insight, InsightStep step)
+    {
+        switch (step.Id)
+        {
+            case "reconnect": Reconnect(insight.Server); return true;
+            case "ack-alerts": Attempt(() => Client!.Acknowledge(step.Alerts ?? [])); return true;
+            case "restart-service" when step.Unit is { } unit:
+                Attempt(() => Client!.Act(insight.Server, unit, "restart", confirm: true), $"{unit} was restarted on {insight.Server}");
+                return true;
+            case "apply-update": Attempt(async () => await Finish(await Client!.ApplyUpdate()), "Fleet and its agents are up to date"); return true;
+            default: return false;
+        }
+    }
+
+    public void Reconnect(string server)
+    {
+        if (Client is not { } client) return;
+        Notice = new($"Trying to reach {server}", IsProgress: true);
+        Attempt(async () => await Finish(await client.Command(["server", "reconnect"], ["--", server])), $"{server} answers again");
+    }
+
+    /// <summary>Waits for a file transfer and shows how far it is.</summary>
+    public async Task Transfer(string id, CancellationToken stop = default)
+    {
+        await foreach (var item in Client!.Stream("/api/progress", stop, ("id", id)))
+        {
+            if (Json.Try(item.Data, Json.Default.Transfer) is not { } now) continue;
+            if (!string.IsNullOrEmpty(now.Error)) throw new FleetError(0, "failed", now.Error);
+            if (now.Done) { if (Notice is { IsProgress: true }) Notice = null; return; }
+            Notice = new($"{now.Label}, {now.Percent:0}%", IsProgress: true);
+        }
+    }
+
+    /// <summary>Waits for a fleet command and throws what it printed when it fails.</summary>
+    public async Task Finish(Api.Run run, Action<string>? output = null, CancellationToken stop = default)
+    {
+        var said = "";
+        await foreach (var item in Client!.Stream("/api/runs/stream", stop, ("id", run.Id)))
+        {
+            if (item.Event == "chunk" && Json.Try(item.Data, Json.Default.RunChunk) is { } chunk)
+            {
+                said += chunk.Text;
+                if (said.Length > 8000) said = said[^4000..];
+                output?.Invoke(chunk.Text);
+            }
+            else if (item.Event == "status" && Json.Try(item.Data, Json.Default.FleetRun) is { State: not "running" } now)
+            {
+                if (now.State == "ok") return;
+                var last = said.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
+                throw new FleetError(0, "failed", last ?? now.Error ?? "The command failed.");
+            }
+        }
+    }
+}

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<UserControl
+    x:Class="Fleet.App.Views.TerminalPanel"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Border Style="{StaticResource Screen}">
+        <Grid>
+            <WebView2 x:Name="Web" Margin="14,12,6,10" />
+            <Grid x:Name="Over" Background="{ThemeResource ScreenFill}" CornerRadius="{StaticResource PanelCorner}">
+                <ProgressRing x:Name="Busy" Width="28" Height="28" />
+                <StackPanel x:Name="Ended" MaxWidth="340" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="16" Visibility="Collapsed">
+                    <TextBlock x:Name="Why" HorizontalTextAlignment="Center" Style="{StaticResource GlowReading}" TextWrapping="Wrap" />
+                    <Button HorizontalAlignment="Center" Click="OpenAgain" Content="Open again" Style="{StaticResource StageButton}" />
+                </StackPanel>
+            </Grid>
+        </Grid>
+    </Border>
+</UserControl>

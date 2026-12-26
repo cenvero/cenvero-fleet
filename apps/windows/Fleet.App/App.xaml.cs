@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+using Microsoft.Windows.AppLifecycle;
+using Microsoft.Windows.AppNotifications;
+
+namespace Fleet.App;
+
+public sealed partial class App : Application
+{
+    private MainWindow? window;
+
+    public App()
+    {
+        UnhandledException += (_, args) =>
+        {
+            Log.Write("unexpected", args.Exception);
+            if (Script.Active) Environment.Exit(1);
+            // A problem in one place should not take the terminals of all others with it.
+            args.Handled = window is not null;
+        };
+        InitializeComponent();
+    }
+
+    protected override void OnLaunched(LaunchActivatedEventArgs args)
+    {
+        try
+        {
+            window = new MainWindow();
+            if (Script.Snapshots is { } folder) Snapshots.Take(window, folder);
+            else if (Script.Live is { } live) LiveTest.Run(window, live);
+        }
+        catch (Exception problem)
+        {
+            Log.Write("start", problem);
+            Environment.Exit(1);
+        }
+        if (Script.Active) return;
+        window.Start();
+        Open(AppInstance.GetCurrent().GetActivatedEventArgs());
+        AppInstance.GetCurrent().Activated += (_, again) => window.DispatcherQueue.TryEnqueue(() => { window.Reveal(); Open(again); });
+    }
+
+    /// <summary>Started by a click on a notification.</summary>
+    private void Open(AppActivationArguments? args)
+    {
+        if (args?.Data is AppNotificationActivatedEventArgs note && Notifier.Server(note) is { Length: > 0 } server) window?.Open(server);
+    }
+}

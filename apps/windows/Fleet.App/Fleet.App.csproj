@@ -1,0 +1,41 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
+    <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
+    <RootNamespace>Fleet.App</RootNamespace>
+    <!-- Not Fleet.exe: that is the name of the command line program. -->
+    <AssemblyName>FleetApp</AssemblyName>
+    <AssemblyTitle>Fleet</AssemblyTitle>
+    <Product>Fleet</Product>
+    <Company>Fleet</Company>
+    <Platforms>x64;ARM64</Platforms>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\Fleet.ico</ApplicationIcon>
+    <UseWinUI>true</UseWinUI>
+    <!-- A plain folder with everything in it: no store, no package, no runtime to install first. -->
+    <WindowsPackageType>None</WindowsPackageType>
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <SelfContained>true</SelfContained>
+    <PublishReadyToRun>true</PublishReadyToRun>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
+    <EnableDefaultContentItems>false</EnableDefaultContentItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" />
+    <PackageReference Include="Microsoft.Graphics.Win2D" />
+    <ProjectReference Include="..\Fleet.Core\Fleet.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="Assets\*.ico;Assets\*.png;Assets\terminal\*" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The terminal is the web console's copy of xterm.js (MIT), see VERSIONS.md there. -->
+    <Content Include="..\..\..\internal\webui\assets\vendor\xterm.js;..\..\..\internal\webui\assets\vendor\xterm.css;..\..\..\internal\webui\assets\vendor\xterm-addon-fit.js;..\..\..\internal\webui\assets\vendor\LICENSE-xterm;..\..\..\internal\webui\assets\vendor\LICENSE-xterm-addon-fit"
+             Link="Assets\terminal\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

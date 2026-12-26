@@ -1,0 +1,473 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<ResourceDictionary
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:c="using:Fleet.App.Controls">
+
+    <!--
+        Ink: the window itself, light or dark.
+        Glow: the stage, a dark display that looks the same in both.
+        High contrast uses the colors the user has chosen, everywhere.
+    -->
+    <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Default">
+            <!-- Over Mica: a layer in the brand's near-black, so that a little of the desktop still shows. -->
+            <SolidColorBrush x:Key="InkLayer" Color="#B3151613" />
+            <SolidColorBrush x:Key="InkPanel" Color="#0DFFFDF5" />
+            <SolidColorBrush x:Key="InkLine" Color="#17FFFDF5" />
+            <SolidColorBrush x:Key="InkText" Color="#F6F4EC" />
+            <SolidColorBrush x:Key="InkText2" Color="#C4C3BB" />
+            <SolidColorBrush x:Key="InkText3" Color="#A4A59C" />
+            <SolidColorBrush x:Key="InkAccent" Color="#FF8B48" />
+            <SolidColorBrush x:Key="InkAccentSoft" Color="#24FF8B48" />
+            <SolidColorBrush x:Key="InkRed" Color="#FF8A8A" />
+            <SolidColorBrush x:Key="InkGreen" Color="#5BE49B" />
+            <SolidColorBrush x:Key="InkChip" Color="#14FFFDF5" />
+            <StaticResource x:Key="NavigationViewContentBackground" ResourceKey="InkLayer" />
+
+            <SolidColorBrush x:Key="GlowText" Color="#F6F4EC" />
+            <SolidColorBrush x:Key="GlowText2" Color="#C4C3BB" />
+            <SolidColorBrush x:Key="GlowText3" Color="#A4A59C" />
+            <SolidColorBrush x:Key="GlowAccent" Color="#FF8B48" />
+            <SolidColorBrush x:Key="GlowBright" Color="#FFC79E" />
+            <SolidColorBrush x:Key="GlowRed" Color="#FF7A72" />
+            <SolidColorBrush x:Key="GlowGreen" Color="#5BE49B" />
+            <SolidColorBrush x:Key="GlowCable" Color="#6E6F67" />
+            <SolidColorBrush x:Key="GlowSlat" Color="#22FFFFFF" />
+            <SolidColorBrush x:Key="GlowWell" Color="#52000000" />
+            <SolidColorBrush x:Key="GlowWellEdge" Color="#1FFFFFFF" />
+            <SolidColorBrush x:Key="ScreenFill" Color="#161714" />
+            <SolidColorBrush x:Key="AlarmButtonFill" Color="#FF9A8E" />
+            <SolidColorBrush x:Key="AlarmButtonText" Color="#1C0B08" />
+            <LinearGradientBrush x:Key="StageFill" StartPoint="0,0" EndPoint="0,1">
+                <GradientStop Offset="0" Color="#20211E" />
+                <GradientStop Offset="1" Color="#171815" />
+            </LinearGradientBrush>
+            <LinearGradientBrush x:Key="StageEdge" StartPoint="0,0" EndPoint="0,1">
+                <GradientStop Offset="0" Color="#33FFFFFF" />
+                <GradientStop Offset="1" Color="#0DFFFFFF" />
+            </LinearGradientBrush>
+            <LinearGradientBrush x:Key="PlateFill" StartPoint="0,0" EndPoint="0,1">
+                <GradientStop Offset="0" Color="#2E2F2B" />
+                <GradientStop Offset="1" Color="#252622" />
+            </LinearGradientBrush>
+            <LinearGradientBrush x:Key="PlateFillLifted" StartPoint="0,0" EndPoint="0,1">
+                <GradientStop Offset="0" Color="#3B3C37" />
+                <GradientStop Offset="1" Color="#30312D" />
+            </LinearGradientBrush>
+            <LinearGradientBrush x:Key="PlateEdge" StartPoint="0,0" EndPoint="0,1">
+                <GradientStop Offset="0" Color="#33FFFFFF" />
+                <GradientStop Offset="1" Color="#0FFFFFFF" />
+            </LinearGradientBrush>
+            <LinearGradientBrush x:Key="AlarmFill" StartPoint="0,0" EndPoint="0,1">
+                <GradientStop Offset="0" Color="#3B2623" />
+                <GradientStop Offset="1" Color="#2B1D1B" />
+            </LinearGradientBrush>
+            <LinearGradientBrush x:Key="AlarmEdge" StartPoint="0,0" EndPoint="0,1">
+                <GradientStop Offset="0" Color="#6BFF7A72" />
+                <GradientStop Offset="1" Color="#26FF7A72" />
+            </LinearGradientBrush>
+        </ResourceDictionary>
+
+        <ResourceDictionary x:Key="Light">
+            <SolidColorBrush x:Key="InkLayer" Color="#B3F7F6F2" />
+            <SolidColorBrush x:Key="InkPanel" Color="#E6FFFFFF" />
+            <SolidColorBrush x:Key="InkLine" Color="#1A2A2410" />
+            <SolidColorBrush x:Key="InkText" Color="#151613" />
+            <SolidColorBrush x:Key="InkText2" Color="#484A44" />
+            <SolidColorBrush x:Key="InkText3" Color="#61635D" />
+            <SolidColorBrush x:Key="InkAccent" Color="#AE3D09" />
+            <SolidColorBrush x:Key="InkAccentSoft" Color="#1AAE3D09" />
+            <SolidColorBrush x:Key="InkRed" Color="#C62828" />
+            <SolidColorBrush x:Key="InkGreen" Color="#11692F" />
+            <SolidColorBrush x:Key="InkChip" Color="#0F151613" />
+            <StaticResource x:Key="NavigationViewContentBackground" ResourceKey="InkLayer" />
+
+            <SolidColorBrush x:Key="GlowText" Color="#F6F4EC" />
+            <SolidColorBrush x:Key="GlowText2" Color="#C4C3BB" />
+            <SolidColorBrush x:Key="GlowText3" Color="#A4A59C" />
+            <SolidColorBrush x:Key="GlowAccent" Color="#FF8B48" />
+            <SolidColorBrush x:Key="GlowBright" Color="#FFC79E" />
+            <SolidColorBrush x:Key="GlowRed" Color="#FF7A72" />
+            <SolidColorBrush x:Key="GlowGreen" Color="#5BE49B" />
+            <SolidColorBrush x:Key="GlowCable" Color="#6E6F67" />
+            <SolidColorBrush x:Key="GlowSlat" Color="#22FFFFFF" />
+            <SolidColorBrush x:Key="GlowWell" Color="#52000000" />
+            <SolidColorBrush x:Key="GlowWellEdge" Color="#1FFFFFFF" />
+            <SolidColorBrush x:Key="ScreenFill" Color="#161714" />
+            <SolidColorBrush x:Key="AlarmButtonFill" Color="#FF9A8E" />
+            <SolidColorBrush x:Key="AlarmButtonText" Color="#1C0B08" />
+            <SolidColorBrush x:Key="StageFill" Color="#1C1D1A" />
+            <SolidColorBrush x:Key="StageEdge" Color="#1FFFFFFF" />
+            <SolidColorBrush x:Key="PlateFill" Color="#2A2B27" />
+            <SolidColorBrush x:Key="PlateFillLifted" Color="#363732" />
+            <SolidColorBrush x:Key="PlateEdge" Color="#1FFFFFFF" />
+            <SolidColorBrush x:Key="AlarmFill" Color="#33211F" />
+            <SolidColorBrush x:Key="AlarmEdge" Color="#4DFF7A72" />
+        </ResourceDictionary>
+
+        <ResourceDictionary x:Key="HighContrast">
+            <SolidColorBrush x:Key="InkLayer" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="InkPanel" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="InkLine" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="InkText" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="InkText2" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="InkText3" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="InkAccent" Color="{ThemeResource SystemColorHotlightColor}" />
+            <SolidColorBrush x:Key="InkAccentSoft" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="InkRed" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="InkGreen" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="InkChip" Color="{ThemeResource SystemColorWindowColor}" />
+            <StaticResource x:Key="NavigationViewContentBackground" ResourceKey="InkLayer" />
+
+            <SolidColorBrush x:Key="GlowText" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="GlowText2" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="GlowText3" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="GlowAccent" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="GlowBright" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="GlowRed" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="GlowGreen" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="GlowCable" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="GlowSlat" Color="{ThemeResource SystemColorGrayTextColor}" />
+            <SolidColorBrush x:Key="GlowWell" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="GlowWellEdge" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="ScreenFill" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="AlarmButtonFill" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="AlarmButtonText" Color="{ThemeResource SystemColorHighlightTextColor}" />
+            <SolidColorBrush x:Key="StageFill" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="StageEdge" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="PlateFill" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="PlateFillLifted" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="PlateEdge" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="AlarmFill" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="AlarmEdge" Color="{ThemeResource SystemColorHighlightColor}" />
+        </ResourceDictionary>
+    </ResourceDictionary.ThemeDictionaries>
+
+    <FontFamily x:Key="Mono">Cascadia Mono, Consolas</FontFamily>
+    <FontFamily x:Key="Display">Segoe UI Variable Display, Segoe UI</FontFamily>
+    <CornerRadius x:Key="StageCorner">12</CornerRadius>
+    <CornerRadius x:Key="PanelCorner">8</CornerRadius>
+    <CornerRadius x:Key="PlateCorner">6</CornerRadius>
+    <ThemeShadow x:Key="StageShadow" />
+
+    <!-- The dialog to add a server needs the room. -->
+    <x:Double x:Key="ContentDialogMaxWidth">640</x:Double>
+    <x:Double x:Key="ContentDialogMaxHeight">860</x:Double>
+
+    <!-- Text -->
+    <Style x:Key="Statement" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource Display}" />
+        <Setter Property="FontSize" Value="34" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="CharacterSpacing" Value="-15" />
+        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        <Setter Property="Foreground" Value="{ThemeResource InkText}" />
+        <Setter Property="AutomationProperties.HeadingLevel" Value="Level1" />
+    </Style>
+    <Style x:Key="Lead" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="15" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+        <Setter Property="Foreground" Value="{ThemeResource InkText2}" />
+    </Style>
+    <Style x:Key="Title" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource Display}" />
+        <Setter Property="FontSize" Value="20" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+        <Setter Property="Foreground" Value="{ThemeResource InkText}" />
+        <Setter Property="AutomationProperties.HeadingLevel" Value="Level2" />
+    </Style>
+    <Style x:Key="AlarmTitle" TargetType="TextBlock" BasedOn="{StaticResource Title}">
+        <Setter Property="Foreground" Value="{ThemeResource InkRed}" />
+    </Style>
+    <Style x:Key="Heading" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="15" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{ThemeResource InkText}" />
+        <Setter Property="AutomationProperties.HeadingLevel" Value="Level3" />
+    </Style>
+    <Style x:Key="Reading" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="14" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+        <Setter Property="Foreground" Value="{ThemeResource InkText2}" />
+    </Style>
+    <Style x:Key="ReadingStrong" TargetType="TextBlock" BasedOn="{StaticResource Reading}">
+        <Setter Property="Foreground" Value="{ThemeResource InkText}" />
+    </Style>
+    <Style x:Key="ReadingAlarm" TargetType="TextBlock" BasedOn="{StaticResource Reading}">
+        <Setter Property="Foreground" Value="{ThemeResource InkRed}" />
+    </Style>
+    <Style x:Key="Quiet" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        <Setter Property="Foreground" Value="{ThemeResource InkText3}" />
+    </Style>
+    <Style x:Key="QuietAlarm" TargetType="TextBlock" BasedOn="{StaticResource Quiet}">
+        <Setter Property="Foreground" Value="{ThemeResource InkRed}" />
+    </Style>
+    <Style x:Key="Code" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource Mono}" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="Foreground" Value="{ThemeResource InkText}" />
+    </Style>
+    <Style x:Key="CodeQuiet" TargetType="TextBlock" BasedOn="{StaticResource Code}">
+        <Setter Property="Foreground" Value="{ThemeResource InkText3}" />
+    </Style>
+    <Style x:Key="GlowReading" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="14" />
+        <Setter Property="Foreground" Value="{ThemeResource GlowText2}" />
+    </Style>
+    <Style x:Key="GlowQuiet" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="Foreground" Value="{ThemeResource GlowText3}" />
+    </Style>
+    <Style x:Key="GlowCode" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource Mono}" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="Foreground" Value="{ThemeResource GlowText2}" />
+    </Style>
+
+    <!-- How many servers a group has: information, no call to act. -->
+    <Style x:Key="CountBadge" TargetType="InfoBadge" BasedOn="{StaticResource DefaultInfoBadgeStyle}">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Foreground" Value="{ThemeResource InkText3}" />
+    </Style>
+
+    <!-- Surfaces -->
+    <Style x:Key="Panel" TargetType="Border">
+        <Setter Property="Background" Value="{ThemeResource InkPanel}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource InkLine}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="{StaticResource PanelCorner}" />
+        <Setter Property="Padding" Value="20" />
+    </Style>
+    <Style x:Key="AlarmPanel" TargetType="Border" BasedOn="{StaticResource Panel}">
+        <Setter Property="BorderBrush" Value="{ThemeResource InkRed}" />
+    </Style>
+    <Style x:Key="Screen" TargetType="Border">
+        <Setter Property="RequestedTheme" Value="Dark" />
+        <Setter Property="Background" Value="{ThemeResource ScreenFill}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource GlowWellEdge}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="{StaticResource PanelCorner}" />
+    </Style>
+    <Style x:Key="Plate" TargetType="Border">
+        <Setter Property="Background" Value="{ThemeResource PlateFill}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource PlateEdge}" />
+        <Setter Property="BackgroundSizing" Value="OuterBorderEdge" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="{StaticResource PlateCorner}" />
+    </Style>
+    <Style x:Key="AlarmPlate" TargetType="Border" BasedOn="{StaticResource Plate}">
+        <Setter Property="Background" Value="{ThemeResource AlarmFill}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource AlarmEdge}" />
+    </Style>
+
+    <Style TargetType="c:Stage">
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="VerticalContentAlignment" Value="Stretch" />
+        <Setter Property="IsTabStop" Value="False" />
+        <Setter Property="Foreground" Value="{ThemeResource GlowText}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="c:Stage">
+                    <Border
+                        Background="{ThemeResource StageFill}"
+                        BackgroundSizing="OuterBorderEdge"
+                        BorderBrush="{ThemeResource StageEdge}"
+                        BorderThickness="1"
+                        CornerRadius="{StaticResource StageCorner}"
+                        Shadow="{StaticResource StageShadow}"
+                        Translation="0,0,24">
+                        <Grid>
+                            <c:DotGrid />
+                            <ContentPresenter
+                                Margin="{TemplateBinding Padding}"
+                                HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                Content="{TemplateBinding Content}" />
+                        </Grid>
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- A unit in the rack: a button that looks like its metal front. -->
+    <Style x:Key="PlateButton" TargetType="Button">
+        <Setter Property="HorizontalAlignment" Value="Stretch" />
+        <Setter Property="VerticalAlignment" Value="Stretch" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="VerticalContentAlignment" Value="Stretch" />
+        <Setter Property="UseSystemFocusVisuals" Value="True" />
+        <Setter Property="FocusVisualMargin" Value="-2" />
+        <Setter Property="CornerRadius" Value="{StaticResource PlateCorner}" />
+        <Setter Property="Background" Value="{ThemeResource PlateFill}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource PlateEdge}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Grid x:Name="Root" RenderTransformOrigin="0.5,0.5">
+                        <Grid.RenderTransform>
+                            <CompositeTransform x:Name="Press" />
+                        </Grid.RenderTransform>
+                        <VisualStateManager.VisualStateGroups>
+                            <VisualStateGroup x:Name="CommonStates">
+                                <VisualState x:Name="Normal">
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="Lifted" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.167" />
+                                        <DoubleAnimation Storyboard.TargetName="Press" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.167" />
+                                        <DoubleAnimation Storyboard.TargetName="Press" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.167" />
+                                    </Storyboard>
+                                </VisualState>
+                                <VisualState x:Name="PointerOver">
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="Lifted" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.083" />
+                                    </Storyboard>
+                                </VisualState>
+                                <VisualState x:Name="Pressed">
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="Lifted" Storyboard.TargetProperty="Opacity" To="0.6" Duration="0:0:0.083" />
+                                        <DoubleAnimation Storyboard.TargetName="Press" Storyboard.TargetProperty="ScaleX" To="0.994" Duration="0:0:0.083" />
+                                        <DoubleAnimation Storyboard.TargetName="Press" Storyboard.TargetProperty="ScaleY" To="0.97" Duration="0:0:0.083" />
+                                    </Storyboard>
+                                </VisualState>
+                                <VisualState x:Name="Disabled">
+                                    <VisualState.Setters>
+                                        <Setter Target="Root.Opacity" Value="0.5" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                            </VisualStateGroup>
+                        </VisualStateManager.VisualStateGroups>
+                        <Border Background="{TemplateBinding Background}" CornerRadius="{TemplateBinding CornerRadius}" />
+                        <Border x:Name="Lifted" Background="{ThemeResource PlateFillLifted}" CornerRadius="{TemplateBinding CornerRadius}" Opacity="0" />
+                        <Border BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="{TemplateBinding CornerRadius}">
+                            <ContentPresenter
+                                Margin="{TemplateBinding Padding}"
+                                HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                Content="{TemplateBinding Content}"
+                                ContentTemplate="{TemplateBinding ContentTemplate}" />
+                        </Border>
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- Buttons on a unit that has a problem. -->
+    <Style x:Key="StageButton" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="Padding" Value="12,4,12,5" />
+        <Setter Property="MinHeight" Value="30" />
+    </Style>
+    <Style x:Key="AlarmButton" TargetType="Button">
+        <Setter Property="Background" Value="{ThemeResource AlarmButtonFill}" />
+        <Setter Property="Foreground" Value="{ThemeResource AlarmButtonText}" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="Padding" Value="13,5,13,6" />
+        <Setter Property="MinHeight" Value="30" />
+        <Setter Property="UseSystemFocusVisuals" Value="True" />
+        <Setter Property="FocusVisualMargin" Value="-3" />
+        <Setter Property="CornerRadius" Value="{ThemeResource ControlCornerRadius}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Grid x:Name="Root" Background="{TemplateBinding Background}" CornerRadius="{TemplateBinding CornerRadius}">
+                        <VisualStateManager.VisualStateGroups>
+                            <VisualStateGroup x:Name="CommonStates">
+                                <VisualState x:Name="Normal" />
+                                <VisualState x:Name="PointerOver">
+                                    <VisualState.Setters>
+                                        <Setter Target="Root.Opacity" Value="0.9" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="Pressed">
+                                    <VisualState.Setters>
+                                        <Setter Target="Root.Opacity" Value="0.75" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="Disabled">
+                                    <VisualState.Setters>
+                                        <Setter Target="Root.Opacity" Value="0.4" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                            </VisualStateGroup>
+                        </VisualStateManager.VisualStateGroups>
+                        <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" Content="{TemplateBinding Content}" />
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="BigAccentButton" TargetType="Button" BasedOn="{StaticResource AccentButtonStyle}">
+        <Setter Property="FontSize" Value="15" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Padding" Value="26,9,26,11" />
+    </Style>
+    <Style x:Key="QuietButton" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="Padding" Value="8" />
+        <Setter Property="Foreground" Value="{ThemeResource InkText2}" />
+    </Style>
+    <Style x:Key="ChipButton" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+        <Setter Property="Background" Value="{ThemeResource InkChip}" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="FontFamily" Value="{StaticResource Mono}" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="Padding" Value="9,2,9,4" />
+        <Setter Property="MinWidth" Value="0" />
+    </Style>
+    <Style x:Key="ChipToggle" TargetType="ToggleButton" BasedOn="{StaticResource DefaultToggleButtonStyle}">
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="Padding" Value="12,4,12,5" />
+    </Style>
+
+    <!-- A line to type a command in, inside a well that shows the focus. -->
+    <Style x:Key="BareTextBox" TargetType="TextBox">
+        <Setter Property="Foreground" Value="{ThemeResource GlowText}" />
+        <Setter Property="SelectionHighlightColor" Value="{ThemeResource TextControlSelectionHighlightColor}" />
+        <Setter Property="FontFamily" Value="{StaticResource Mono}" />
+        <Setter Property="IsSpellCheckEnabled" Value="False" />
+        <Setter Property="IsTextPredictionEnabled" Value="False" />
+        <Setter Property="ScrollViewer.HorizontalScrollMode" Value="Auto" />
+        <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Hidden" />
+        <Setter Property="ScrollViewer.VerticalScrollMode" Value="Disabled" />
+        <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Disabled" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="TextBox">
+                    <Grid Background="Transparent">
+                        <ScrollViewer
+                            x:Name="ContentElement"
+                            Padding="{TemplateBinding Padding}"
+                            HorizontalScrollBarVisibility="{TemplateBinding ScrollViewer.HorizontalScrollBarVisibility}"
+                            HorizontalScrollMode="{TemplateBinding ScrollViewer.HorizontalScrollMode}"
+                            IsTabStop="False"
+                            VerticalScrollBarVisibility="{TemplateBinding ScrollViewer.VerticalScrollBarVisibility}"
+                            VerticalScrollMode="{TemplateBinding ScrollViewer.VerticalScrollMode}"
+                            ZoomMode="Disabled" />
+                        <TextBlock x:Name="PlaceholderTextContentPresenter" Padding="{TemplateBinding Padding}" Foreground="{ThemeResource GlowText3}" IsHitTestVisible="False" Opacity="0.7" Text="{TemplateBinding PlaceholderText}" />
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- The scrolling page all pages share. -->
+    <Style x:Key="PageScroller" TargetType="ScrollViewer">
+        <Setter Property="HorizontalScrollMode" Value="Disabled" />
+        <Setter Property="VerticalScrollBarVisibility" Value="Auto" />
+    </Style>
+    <Style x:Key="PageStack" TargetType="StackPanel">
+        <Setter Property="Spacing" Value="20" />
+        <Setter Property="Padding" Value="36,28,36,36" />
+        <Setter Property="MaxWidth" Value="1560" />
+    </Style>
+</ResourceDictionary>

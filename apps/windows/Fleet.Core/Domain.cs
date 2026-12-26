@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+namespace Fleet.Core;
+
+/// <summary>What the app says about a server at first sight.</summary>
+public enum Health { Ok, Attention, Offline, Pending }
+
+/// <summary>A server as it is shown. Shares are from 0 to 1, null when there is no reading.</summary>
+public sealed record Server(string Name, string Group, string Platform, string Doing, Health Health, double? Cpu, double? Memory, double? Disk, string Uptime, IReadOnlyList<double> CpuHistory)
+{
+    /// <summary>For a screen reader: the whole row in one sentence.</summary>
+    public string Sentence => Health == Health.Offline
+        ? $"{Name}, {Doing}"
+        : $"{Name}, {Doing}, processor {Cpu.Percent()}, memory {Memory.Percent()}, disk {Disk.Percent()}, up {Uptime}";
+}
+
+public enum InsightKind { DiskFull, Offline, Memory, ServiceFailed, Approval, Update, Alert }
+
+public sealed record InsightStep(string Id, string Title, string? Unit = null, string? Approval = null, IReadOnlyList<string>? Alerts = null);
+
+/// <summary>
+/// Something that needs the user, with what they can do about it. Server is
+/// empty when it is not about one. Series are the readings that show it, from
+/// 0 to 1, oldest first; null where none came in.
+/// </summary>
+public sealed record Insight(string Id, string Server, InsightKind Kind, string Title, string Detail, IReadOnlyList<double?> Series, IReadOnlyList<InsightStep> Steps);
+
+public enum ActivityKind { Exec, Playbook, Deploy, Transfer, Service, Alert, Offline, Online, Reboot, Config }
+
+public sealed record Activity(DateTimeOffset At, ActivityKind Kind, string? Server, string Title, string Detail)
+{
+    public bool IsTrouble => Kind is ActivityKind.Offline or ActivityKind.Alert;
+}
+
+public sealed record LoadRow(string Server, IReadOnlyList<double?> Load);
+
+/// <summary>The last hours of every server in equal steps.</summary>
+public sealed record Past(DateTimeOffset From, DateTimeOffset To, IReadOnlyList<LoadRow> Rows, IReadOnlyList<Activity> Events)
+{
+    public static Past Empty { get; } = new(DateTimeOffset.Now.AddDays(-1), DateTimeOffset.Now, [], []);
+
+    public int Steps => Rows.Count > 0 ? Rows[0].Load.Count : 0;
+
+    /// <summary>Where a moment lies between From (0) and To (1).</summary>
+    public double Position(DateTimeOffset at) => To > From ? Math.Clamp((at - From) / (To - From), 0, 1) : 0;
+    public DateTimeOffset At(double position) => From + (To - From) * Math.Clamp(position, 0, 1);
+
+    /// <summary>Where to look first: at the last trouble, else at now.</summary>
+    public double Start => Events.LastOrDefault(e => e.IsTrouble) is { } trouble ? Position(trouble.At) : 1;
+
+    /// <summary>The events near a position, each once, however many servers it touched.</summary>
+    public List<Activity> Near(double position, double reach) =>
+        [.. Events.Where(e => Math.Abs(Position(e.At) - position) < reach).DistinctBy(e => (e.At, e.Title, e.Detail))];
+}
+
+/// <summary>Servers that gave the same answer to a command. Status is ok, failed, timeout, error, blocked, staged or cancelled.</summary>
+public sealed record Answer(IReadOnlyList<string> Servers, string Status, int ExitCode, string Output);
+
+public sealed record FileEntry(string Name, string Path, bool IsFolder, long Size, string Changed);
+
+public static class Numbers
+{
+    /// <summary>0.42 as "42%".</summary>
+    public static string Percent(this double share) => $"{Math.Round(share * 100, MidpointRounding.AwayFromZero):0}%";
+    public static string Percent(this double? share) => share?.Percent() ?? "–";
+
+    /// <summary>A size as Windows writes it.</summary>
+    public static string Bytes(long size)
+    {
+        string[] units = ["bytes", "KB", "MB", "GB", "TB", "PB"];
+        var value = (double)size;
+        var unit = 0;
+        while (value >= 1024 && unit < units.Length - 1) { value /= 1024; unit++; }
+        return unit == 0 ? $"{size} {(size == 1 ? "byte" : "bytes")}" : FormattableString.Invariant($"{value:0.#} {units[unit]}");
+    }
+}

@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
+
+namespace Fleet.Core;
+
+/// <summary>The daemon, as the app sees it.</summary>
+public sealed class FleetClient(string socket) : IDisposable
+{
+    private readonly Connection connection = new(socket);
+
+    public void Dispose() => connection.Dispose();
+
+    // Reading
+
+    public Task<Api.Hello> Hello(CancellationToken stop = default) => Get("/api/app/hello", Json.Default.Hello, stop);
+    public Task<Api.Overview> Overview(CancellationToken stop = default) => Get("/api/overview", Json.Default.Overview, stop);
+    public Task<Api.Insights> Insights(CancellationToken stop = default) => Get("/api/app/insights", Json.Default.Insights, stop);
+    public Task<Api.History> History(int hours, int buckets, string? server = null, CancellationToken stop = default) =>
+        Get("/api/app/history", Json.Default.History, stop, server is null
+            ? [("hours", $"{hours}"), ("buckets", $"{buckets}")]
+            : [("hours", $"{hours}"), ("buckets", $"{buckets}"), ("server", server)]);
+    public Task<Api.Services> Services(string server, CancellationToken stop = default) => Get("/api/app/services", Json.Default.Services, stop, ("server", server));
+    public Task<Api.Updates> Updates(bool check = false, CancellationToken stop = default) => Get("/api/app/updates", Json.Default.Updates, stop, check ? [("check", "1")] : []);
+    public Task<Api.Places> Places(CancellationToken stop = default) => Get("/api/servers", Json.Default.Places, stop);
+    public Task<Api.Folder> Folder(string server, string path, bool hidden = false, CancellationToken stop = default) =>
+        Get("/api/list", Json.Default.Folder, stop, hidden ? [("server", server), ("path", path), ("hidden", "1")] : [("server", server), ("path", path)]);
+    public async Task<List<Api.Approval>> Approvals(CancellationToken stop = default) => (await Get("/api/app/approvals", Json.Default.Approvals, stop)).Items;
+
+    // Changing
+
+    public Task Act(string server, string unit, string action, bool confirm = false) =>
+        Post("/api/app/services", new Api.ServiceAction { Server = server, Unit = unit, Action = action, Confirm = confirm }, Json.Default.ServiceAction);
+
+    /// <summary>Runs a command on servers; returns the id to follow it with.</summary>
+    public async Task<string> Run(string command, IReadOnlyList<string> servers, bool confirm = false) =>
+        (await Post("/api/app/exec", new Api.ExecRequest { Servers = servers, Command = command, Confirm = confirm }, Json.Default.ExecRequest, Json.Default.IdAnswer)).Id;
+    public Task<Api.Exec> Exec(string id, CancellationToken stop = default) => Get("/api/app/exec", Json.Default.Exec, stop, ("id", id));
+    public Task CancelExec(string id) => Post("/api/app/exec/cancel", ("id", id));
+
+    public Task Decide(string approval, bool approve, string reason = "") =>
+        Post("/api/app/approvals", new Api.Decision { Id = approval, Verdict = approve ? "approve" : "reject", Reason = reason }, Json.Default.Decision);
+    public Task Acknowledge(IReadOnlyList<string> alerts) => Post("/api/app/alerts", new Api.AlertChange { Ids = alerts, Action = "ack" }, Json.Default.AlertChange);
+    public async Task<Api.Run> ApplyUpdate() => Read(await connection.Send(HttpMethod.Post, "/api/app/updates/apply"), Json.Default.RunAnswer).Run;
+
+    /// <summary>Starts a fleet command, such as "server reconnect". Secrets go in through input, never into the arguments.</summary>
+    public async Task<Api.Run> Command(IReadOnlyList<string> path, IReadOnlyList<string> arguments, string input = "") =>
+        (await Post("/api/runs", new Api.RunRequest { Path = path, Args = arguments, Stdin = input }, Json.Default.FleetRunRequest, Json.Default.RunAnswer)).Run;
+
+    // Files
+
+    public Task MakeFolder(string server, string folder, string name) => Post("/api/mkdir", ("server", server), ("dir", folder), ("name", name));
+    public Task Rename(string server, string path, string name) => Post("/api/mv", ("server", server), ("from", path), ("name", name));
+    public Task Delete(string server, string path, bool isFolder) =>
+        isFolder ? Post("/api/rm", ("server", server), ("path", path), ("recursive", "true")) : Post("/api/rm", ("server", server), ("path", path));
+    public Task Compress(string server, string folder, IEnumerable<string> names, string archive, string format) =>
+        Post("/api/compress", [("server", server), ("dir", folder), ("archive", archive), ("format", format), .. names.Select(n => ("name", n))]);
+    /// <summary>Copies between two places; "" is this computer. Returns the transfer.</summary>
+    public async Task<string> Copy(string fromServer, string fromPath, string toServer, string toPath, bool isFolder)
+    {
+        (string, string)[] query = [("srcServer", fromServer), ("srcPath", fromPath), ("dstServer", toServer), ("dstPath", toPath)];
+        if (isFolder) query = [.. query, ("recursive", "1")];
+        return Read(await connection.Send(HttpMethod.Post, "/api/copy", query), Json.Default.IdAnswer).Id;
+    }
+
+    // Terminals
+
+    public async Task<Api.Terminal> OpenTerminal(string server, int columns, int rows) =>
+        Read(await connection.Send(HttpMethod.Post, "/api/term/open", [("server", server), ("cols", $"{columns}"), ("rows", $"{rows}")]), Json.Default.TerminalAnswer).Session;
+    public Task Type(string terminal, byte[] bytes) => connection.Send(HttpMethod.Post, "/api/term/input", [("id", terminal)], bytes, "application/octet-stream");
+    public Task Resize(string terminal, int columns, int rows) => Post("/api/term/resize", ("id", terminal), ("cols", $"{columns}"), ("rows", $"{rows}"));
+    public Task CloseTerminal(string terminal) => Post("/api/term/close", ("id", terminal));
+
+    // Playbooks
+
+    public Task<Ansible.Status> AnsibleStatus(CancellationToken stop = default) => Get("/api/app/ansible/status", Json.Default.Status, stop);
+    public Task InstallAnsible() => Post("/api/app/ansible/install");
+    public Task<Ansible.Library> Library(CancellationToken stop = default) => Get("/api/app/ansible/library", Json.Default.Library, stop);
+    public Task AddLibrary(string folder) => Post("/api/app/ansible/library", new Ansible.PathRequest { Path = folder }, Json.Default.PathRequest);
+    public Task RemoveLibrary(string folder) => Post("/api/app/ansible/library/remove", new Ansible.PathRequest { Path = folder }, Json.Default.PathRequest);
+    public Task<Ansible.Run> Start(Ansible.RunRequest request) => Post("/api/app/ansible/runs", request, Json.Default.PlaybookRunRequest, Json.Default.PlaybookRun);
+    public Task<Ansible.Run> PlaybookRun(string id, CancellationToken stop = default) => Get("/api/app/ansible/run", Json.Default.PlaybookRun, stop, ("id", id));
+    public async Task<List<Ansible.Run>> PlaybookRuns(string playbook, CancellationToken stop = default) =>
+        (await Get("/api/app/ansible/runs", Json.Default.RunList, stop, ("playbook", playbook), ("limit", "20"))).Runs;
+    public Task CancelPlaybook(string id) => Post("/api/app/ansible/run/cancel", new Ansible.IdRequest { Id = id }, Json.Default.IdRequest);
+    public Task DecidePlaybook(string id, bool approve) => Post("/api/app/ansible/run/" + (approve ? "approve" : "reject"), new Ansible.IdRequest { Id = id }, Json.Default.IdRequest);
+
+    // Streams
+
+    public IAsyncEnumerable<ServerEvent> Stream(string path, CancellationToken stop, params (string, string)[] query) => connection.Stream(path, query, stop);
+
+    // Plumbing
+
+    private async Task<T> Get<T>(string path, JsonTypeInfo<T> type, CancellationToken stop, params (string, string)[] query) =>
+        Read(await connection.Send(HttpMethod.Get, path, query, stop: stop), type);
+    private Task Post(string path, params (string, string)[] query) => connection.Send(HttpMethod.Post, path, query);
+    private Task Post<TBody>(string path, TBody body, JsonTypeInfo<TBody> type) =>
+        connection.Send(HttpMethod.Post, path, null, JsonSerializer.SerializeToUtf8Bytes(body, type));
+    private async Task<T> Post<TBody, T>(string path, TBody body, JsonTypeInfo<TBody> type, JsonTypeInfo<T> answer) =>
+        Read(await connection.Send(HttpMethod.Post, path, null, JsonSerializer.SerializeToUtf8Bytes(body, type)), answer);
+
+    private static T Read<T>(byte[] answer, JsonTypeInfo<T> type)
+    {
+        try { return JsonSerializer.Deserialize(answer, type) ?? throw new JsonException(); }
+        catch (JsonException) { throw new FleetError(0, "internal", "The fleet controller gave an answer this app does not understand.", "Update the app and Fleet."); }
+    }
+}
