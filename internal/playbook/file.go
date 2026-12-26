@@ -177,12 +177,12 @@ func Parse(data []byte) (pb Playbook, comments bool, err error) {
 	var doc, more yaml.Node
 	dec := yaml.NewDecoder(strings.NewReader(string(data)))
 	if err := dec.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
-		return Playbook{}, false, syntaxProblem(err)
+		return Playbook{}, false, syntaxProblem(data, err)
 	}
 	if err := dec.Decode(&more); err == nil {
 		return Playbook{}, false, &Problem{Step: -1, Line: more.Line, Reason: "the file holds more than one document; put each playbook in its own file"}
 	} else if !errors.Is(err, io.EOF) {
-		return Playbook{}, false, syntaxProblem(err)
+		return Playbook{}, false, syntaxProblem(data, err)
 	}
 	r := &reader{step: -1}
 	defer func() {
@@ -204,13 +204,33 @@ func Parse(data []byte) (pb Playbook, comments bool, err error) {
 
 var yamlLine = regexp.MustCompile(`^yaml: (?:line (\d+): )?`)
 
-func syntaxProblem(err error) error {
+// maxSearchedLines bounds the files that are searched for the line of an error.
+const maxSearchedLines = 500
+
+// brokenLine finds the line from which on a file cannot be read. The parser
+// often names the line where the list or the block begins that has the mistake.
+func brokenLine(data []byte, otherwise int) int {
+	lines := strings.SplitAfter(string(data), "\n")
+	if len(lines) > maxSearchedLines {
+		return otherwise
+	}
+	for n := len(lines); n > 0; n-- {
+		var node yaml.Node
+		if err := yaml.Unmarshal([]byte(strings.Join(lines[:n-1], "")), &node); err == nil {
+			return n
+		}
+	}
+	return otherwise
+}
+
+func syntaxProblem(data []byte, err error) error {
 	p := &Problem{Step: -1}
 	text := err.Error()
 	if m := yamlLine.FindStringSubmatch(text); m != nil {
 		p.Line, _ = strconv.Atoi(m[1])
 		text = text[len(m[0]):]
 	}
+	p.Line = brokenLine(data, p.Line)
 	p.Hint, p.Reason = text, "something is missing or not indented like the lines around it"
 	for _, usual := range usualMistakes {
 		if strings.Contains(text, usual.says) {
@@ -225,7 +245,7 @@ func syntaxProblem(err error) error {
 var usualMistakes = []struct{ says, means string }{
 	{"cannot start any token", "a text that begins with a sign such as @, % or ` has to stand in quotes, and lines are indented with spaces, not tabs"},
 	{"found a tab", "lines have to be indented with spaces, not tabs"},
-	{"mapping values are not allowed", "a text with a colon has to stand in quotes, or the line is indented too far"},
+	{"mapping values are not allowed", "a text with a colon has to stand in quotes, or something is wrong with the line before"},
 	{"could not find expected ':'", "a colon is missing after a name"},
 	{"found unexpected end of stream", "a quote is not closed"},
 	{"expected ',' or", "a bracket is not closed, or a comma is missing"},

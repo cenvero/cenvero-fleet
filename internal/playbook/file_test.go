@@ -141,7 +141,7 @@ func TestProblems(t *testing.T) {
 		step, line        int
 	}{
 		"no name":             {"steps:\n  - name: a\n    apply: x\n", "name is required", "title", -1, 1},
-		"no bracket":          {"name: x\nsteps: [\n", "bracket is not closed", "", -1, 0},
+		"no bracket":          {"name: x\nsteps: [\n", "something is missing", "", -1, 2},
 		"two documents":       {"name: a\n---\nname: b\n", "more than one document", "", -1, 0},
 		"unknown at the top":  {"name: p\nhost: x\n", `"host" is not known`, "host", -1, 2},
 		"twice":               {"name: p\nname: q\n", "there twice", "", -1, 2},
@@ -336,13 +336,13 @@ func TestNotYAML(t *testing.T) {
 		line int
 		says string
 	}{
-		"an open bracket":       {good + "  - name: b\n    package: {name: nginx\n    timeout: 5m\n", 7, "a bracket is not closed"},
+		"an open bracket":       {good + "  - name: b\n    package: {name: nginx\n    timeout: 5m\n", 6, "a bracket is not closed"},
 		"not indented":          {good + "   - name: b\n     apply: y\n", 5, "not indented like the lines around it"},
 		"a colon in a text":     {good + "  - name: b: c\n    apply: y\n", 5, "a text with a colon has to stand in quotes"},
 		"a tab":                 {good + "  - name: b\n\tapply: y\n", 6, "not tabs"},
 		"a sign":                {good + "  - name: @b\n    apply: y\n", 5, "has to stand in quotes"},
-		"an open quote":         {good + "  - name: \"b\n    apply: y\n", 0, "a quote is not closed"},
-		"no colon":              {good + "  - name: b\n    apply y\n    timeout: 5m\n", 0, ""},
+		"an open quote":         {good + "  - name: \"b\n    apply: y\n", 5, "a quote is not closed"},
+		"no colon":              {good + "  - name: b\n    apply y\n    timeout: 5m\n", 6, "a colon is missing after a name"},
 		"nothing it can expect": {good + "}\n", 5, "something is missing"},
 	} {
 		_, _, err := Parse([]byte(tc.text))
