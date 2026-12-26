@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"sort"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -120,7 +119,7 @@ func loadOrBuildInventory(configDir, only string, refresh bool) (core.Inventory,
 			return core.Inventory{}, err
 		}
 		if inventoryCovers(cached, servers, only) {
-			return withCurrentTags(pruneInventory(cached, servers), store.AllTags()), nil
+			return core.InventoryWithTags(core.PruneInventory(cached, servers), store.AllTags()), nil
 		}
 	}
 
@@ -131,16 +130,16 @@ func loadOrBuildInventory(configDir, only string, refresh bool) (core.Inventory,
 
 	// When probing a single server, merge into the existing cache so we don't
 	// drop the other servers' records (servers removed since are dropped).
-	toSave := inv
-	if only != "" {
-		if previous, lerr := core.LoadInventory(configDir); lerr == nil {
-			toSave = mergeInventory(previous, inv)
-			if servers, lerr := app.ListServers(); lerr == nil {
-				toSave = pruneInventory(toSave, servers)
-			}
+	if err := core.UpdateInventory(configDir, func(previous core.Inventory) core.Inventory {
+		if only == "" || len(previous.Items) == 0 {
+			return inv
 		}
-	}
-	if err := core.SaveInventory(configDir, toSave); err != nil {
+		toSave := core.MergeInventory(previous, inv)
+		if servers, lerr := app.ListServers(); lerr == nil {
+			toSave = core.PruneInventory(toSave, servers)
+		}
+		return toSave
+	}); err != nil {
 		return core.Inventory{}, err
 	}
 	return inv, nil
@@ -173,33 +172,6 @@ func inventoryCovers(inv core.Inventory, servers []core.ServerRecord, only strin
 	return true
 }
 
-// pruneInventory drops the items of servers that no longer exist.
-func pruneInventory(inv core.Inventory, servers []core.ServerRecord) core.Inventory {
-	exists := make(map[string]bool, len(servers))
-	for _, s := range servers {
-		exists[s.Name] = true
-	}
-	out := inv
-	out.Items = make([]core.InventoryItem, 0, len(inv.Items))
-	for _, it := range inv.Items {
-		if exists[it.Server] {
-			out.Items = append(out.Items, it)
-		}
-	}
-	return out
-}
-
-// withCurrentTags replaces each item's tags with the server's tags now.
-func withCurrentTags(inv core.Inventory, tags map[string]map[string]string) core.Inventory {
-	out := inv
-	out.Items = make([]core.InventoryItem, len(inv.Items))
-	for i, it := range inv.Items {
-		it.Tags = tags[it.Server]
-		out.Items[i] = it
-	}
-	return out
-}
-
 // filterInventory keeps only the named server.
 func filterInventory(inv core.Inventory, server string) core.Inventory {
 	out := inv
@@ -210,36 +182,6 @@ func filterInventory(inv core.Inventory, server string) core.Inventory {
 		}
 	}
 	return out
-}
-
-// mergeInventory overlays fresh items onto a cached inventory by server name.
-func mergeInventory(base, fresh core.Inventory) core.Inventory {
-	byName := map[string]core.InventoryItem{}
-	for _, it := range base.Items {
-		byName[it.Server] = it
-	}
-	for _, it := range fresh.Items {
-		byName[it.Server] = it
-	}
-	// The fresh schema version, and the older generated-at while items from
-	// the older probe remain, so those are not passed off as fresh.
-	merged := fresh
-	probed := make(map[string]bool, len(fresh.Items))
-	for _, it := range fresh.Items {
-		probed[it.Server] = true
-	}
-	for _, it := range base.Items {
-		if !probed[it.Server] && !base.GeneratedAt.IsZero() && base.GeneratedAt.Before(merged.GeneratedAt) {
-			merged.GeneratedAt = base.GeneratedAt
-			break
-		}
-	}
-	merged.Items = make([]core.InventoryItem, 0, len(byName))
-	for _, it := range byName {
-		merged.Items = append(merged.Items, it)
-	}
-	sort.Slice(merged.Items, func(a, b int) bool { return merged.Items[a].Server < merged.Items[b].Server })
-	return merged
 }
 
 func writeInventoryTable(cmd *cobra.Command, inv core.Inventory) error {

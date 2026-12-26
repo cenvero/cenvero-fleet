@@ -66,6 +66,12 @@ type SyncOptions struct {
 	DryRun   bool
 	Parallel int           // parallel streams per file copy
 	From     SyncDirection // which side is the writer; default local
+	// AllowHeld, when set, is asked in a pass whose held deletions are those of
+	// the last SyncHeld event: true lets them through this once.
+	AllowHeld func() bool
+	// MaxErrorWait, when set, lets the time between two attempts grow up to it
+	// while they fail.
+	MaxErrorWait time.Duration
 }
 
 // SyncEventKind classifies a sync event.
@@ -85,7 +91,13 @@ const (
 	SyncHeld SyncEventKind = "held"
 	// SyncNotice carries information that is neither a change nor an error.
 	SyncNotice SyncEventKind = "notice"
-	// SyncPass marks the end of a scan pass. Callers may ignore it.
+	// SyncWork says that a pass has Count files and folders to compare or to
+	// copy. Each of them ends in a SyncCopy, SyncSame or SyncError.
+	SyncWork SyncEventKind = "work"
+	// SyncSame reports a file whose content is the same on both sides.
+	SyncSame SyncEventKind = "same"
+	// SyncPass marks the end of a scan pass, with Count deletions held back.
+	// Callers may ignore it.
 	SyncPass SyncEventKind = "pass"
 )
 
@@ -96,7 +108,9 @@ type SyncEvent struct {
 	Bytes   int64
 	Err     error
 	Message string // SyncSkip, SyncHeld, SyncNotice: what happened and why
-	Count   int    // SyncHeld: how many deletions are held back
+	Reason  string // SyncHeld: why alone
+	Count   int    // SyncHeld, SyncPass: how many deletions are held back
+	Files   int    // SyncPass: how many files the writer has; -1 when it could not be read
 	DryRun  bool   // SyncCopy, SyncDelete: would happen; nothing was changed
 }
 
@@ -343,7 +357,7 @@ func (a *App) SyncDir(ctx context.Context, serverName, localDir, remoteDir strin
 		rootNoticed = true
 		events(SyncEvent{Kind: SyncNotice, Message: fmt.Sprintf("the server resolves %s to %s; the mirror is applied there", remoteDir, resolved)})
 	}
-	wait := interval
+	wait, troubled := interval, time.Duration(0)
 	timer := time.NewTimer(interval)
 	defer timer.Stop()
 	for {
@@ -434,7 +448,16 @@ func (a *App) SyncDir(ctx context.Context, serverName, localDir, remoteDir strin
 				}
 			}
 		}
-		events(SyncEvent{Kind: SyncPass})
+		pass := SyncEvent{Kind: SyncPass, Count: len(pending.held), Files: -1}
+		if writer != nil {
+			pass.Files = 0
+			for _, meta := range writer {
+				if !meta.isDir() {
+					pass.Files++
+				}
+			}
+		}
+		events(pass)
 		select {
 		case <-ctx.Done():
 			stopAudit()
@@ -442,6 +465,12 @@ func (a *App) SyncDir(ctx context.Context, serverName, localDir, remoteDir strin
 		case <-timer.C:
 		}
 		wait = nextSyncWait(interval, wait, active || pending.outstanding(), scanDur)
+		if opts.MaxErrorWait > 0 && (err != nil || pending.outstanding()) {
+			troubled = min(max(2*troubled, interval), opts.MaxErrorWait)
+			wait = max(wait, troubled)
+		} else {
+			troubled = 0
+		}
 		timer.Reset(wait)
 	}
 }
@@ -851,12 +880,16 @@ func syncReconcile(ctx context.Context, writer, replica, prev map[string]fileMet
 				known++
 			}
 		}
-		if reason := syncMassDeleteReason(n, len(writer), known); reason != "" {
+		reason := syncMassDeleteReason(n, len(writer), known)
+		if reason != "" && !opts.DryRun && opts.AllowHeld != nil && maps.Equal(removeSet, pending.held) && opts.AllowHeld() {
+			reason = ""
+		}
+		if reason != "" {
 			if opts.DryRun {
-				events(SyncEvent{Kind: SyncHeld, Count: n, Message: fmt.Sprintf("a real run would refuse these %d deletions: %s; pass --allow-mass-delete to allow them", n, reason)})
+				events(SyncEvent{Kind: SyncHeld, Count: n, Reason: reason, Message: fmt.Sprintf("a real run would refuse these %d deletions: %s; pass --allow-mass-delete to allow them", n, reason)})
 			} else {
 				if !maps.Equal(removeSet, pending.held) {
-					events(SyncEvent{Kind: SyncHeld, Count: n, Message: fmt.Sprintf("refusing to delete %d replica entries: %s; nothing was deleted (pass --allow-mass-delete to allow it, or --dry-run to review)", n, reason)})
+					events(SyncEvent{Kind: SyncHeld, Count: n, Reason: reason, Message: fmt.Sprintf("refusing to delete %d replica entries: %s; nothing was deleted (pass --allow-mass-delete to allow it, or --dry-run to review)", n, reason)})
 				}
 				pending.held = removeSet
 				clear(pending.deletes)
@@ -975,6 +1008,9 @@ func syncReconcile(ctx context.Context, writer, replica, prev map[string]fileMet
 		meta := writer[rel]
 		if verify[rel] && plan.same != nil {
 			if same, err := plan.same(rel, meta); err == nil && same {
+				mu.Lock()
+				events(SyncEvent{Kind: SyncSame, Path: rel, Bytes: meta.size})
+				mu.Unlock()
 				return
 			}
 		}
@@ -996,6 +1032,9 @@ func syncReconcile(ctx context.Context, writer, replica, prev map[string]fileMet
 		}
 		delete(pending.copies, rel)
 		events(SyncEvent{Kind: SyncCopy, Path: rel, Bytes: bytes})
+	}
+	if n := len(dirs) + len(files); n > 0 {
+		events(SyncEvent{Kind: SyncWork, Count: n})
 	}
 	if len(dirs) == 1 {
 		copyOne(dirs[0])

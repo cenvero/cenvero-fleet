@@ -12,6 +12,22 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
+// ServerNames returns the names of the servers there are, without reading their
+// records, which takes a while when there are hundreds.
+func ServerNames(configDir string) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(configDir, "servers"))
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	var names []string
+	for _, entry := range entries {
+		if name, ok := strings.CutSuffix(entry.Name(), ".toml"); ok && !entry.IsDir() && !strings.HasPrefix(name, ".") {
+			names = append(names, name)
+		}
+	}
+	return names, err
+}
+
 // ServerCompletion is a minimal server summary for shell completion: the name
 // plus a short human-readable description (address · mode).
 type ServerCompletion struct {

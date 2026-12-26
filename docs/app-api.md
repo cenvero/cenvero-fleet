@@ -151,7 +151,7 @@ Who answers, and what it can do.
   "os": "darwin",
   "arch": "arm64",
   "config_dir": "/Users/ada/Library/Application Support/Cenvero Fleet",
-  "features": ["alerts", "approvals", "events", "exec", "files", "glance", "guards", "history", "insights", "jobs", "keys", "log", "logs", "now", "overview", "ports", "rules", "runs", "schedules", "secrets", "server", "services", "tags", "tasks", "terminal", "tokens", "transfers", "tunnels", "updates"],
+  "features": ["alerts", "approvals", "copies", "drift", "events", "exec", "files", "glance", "guards", "health", "history", "insights", "inventory", "jobs", "keys", "log", "logs", "now", "overview", "ports", "rules", "runs", "schedules", "secrets", "server", "services", "syncs", "tags", "tasks", "terminal", "tokens", "transfers", "tunnels", "updates"],
   "controller": {"alias": "fleet", "default_mode": "direct", "metrics_poll_seconds": 60},
   "update": {"available": true, "current": "v3.0.0", "latest": "v3.1.0", "checked_at": "2026-12-26T09:50:00Z"},
   "busy": {"transfers": 0, "runs": 0, "terminals": 1, "exec": 0, "tasks": 0, "calls": 0}
@@ -205,6 +205,7 @@ second. A change made by another fleet process (a command in a terminal) shows u
 | `ports` | `/api/app/ports/list`, `/api/app/ports/firewall` and `/api/app/tunnels/suggest`, for the server that is shown |
 | `secrets`, `tokens`, `rules`, `keys`, `tags` | `/list` of that feature. How often a token was used changes with `log` |
 | `log` | `/api/app/log/list` |
+| `health`, `inventory`, `drift`, `syncs` | `/list` of that feature, and `/api/app/health/doctor` |
 
 Extensions add topics; ignore the ones you do not know.
 
@@ -662,13 +663,31 @@ command or its output.
 
 `servers`, `expr` and `all` as for [`/api/app/exec`](#post-apiappexec). `params` is an object of strings. Answer: `{"id": "6f1c2a9e7d4b1f0c"}`.
 
+- `at_once` (optional) is how many servers are worked on at a time; left out or 0, as many as Fleet does (8).
+- `stop_on_failure` (optional): the servers that have not begun are left alone once one has failed. After each server Fleet waits until it answers again, and
+  looks whether a service has failed that was fine before; that counts as a failure too. The rest is then `cancelled`, and `summary` says why: "Not started, because
+  web-02 did not come back". A server that is `refused` stops nothing, as nothing was done there. Not together with `require_approval`.
+
 Before anything starts: 403 `blocked` (command policy), 409 `confirm-required` when the task has a `confirm` text or the policy asks for it (`message` is
 the question; send the request again with `"confirm": true` once the user has agreed), 400 `bad-request` and `unknown-server`, 429 `busy` when 8
 tasks are running. `require_approval` (optional) stages `check-updates`, `compare`, `disk-space` and `restart` for approval
 instead; the others cannot wait for one.
 
-Up to 8 servers are worked on at once. Everything goes the way of the command line (`fleet exec`, `fleet job run`, `fleet service`, `fleet fw`),
+Everything goes the way of the command line (`fleet exec`, `fleet job run`, `fleet service`, `fleet fw`),
 with the same policy, redaction and audit log; the audit log names the task (`task="restart"`) beside what was run.
+
+### POST /api/app/tasks/preview
+
+The same body as `tasks/run`. Says what would run, for a person who wants to see it. Nothing starts, no server is asked, and nothing is logged.
+
+```json
+{"commands": [
+  {"system": "Linux", "servers": ["web-01", "web-02"], "command": "systemctl restart nginx.service"},
+  {"system": "Linux", "servers": ["db-01"], "command": "ufw allow 443/tcp", "note": "This is how ufw does it. With another firewall it is that one's command"}
+]}
+```
+
+One entry for each different command, without the servers on which the task does not exist. `commands` is empty when nothing runs for it. What the rules hide is hidden here too.
 
 ### GET /api/app/tasks/run
 
@@ -686,7 +705,7 @@ with the same policy, redaction and audit log; the audit log names the task (`ta
   "total": 3,
   "counts": {"done": 1, "failed": 1, "refused": 1},
   "results": [
-    {"server": "web-01", "state": "done", "summary": "2 updates, 1 for security", "value": {"count": 2, "security": 1, "restart_needed": false, "names": ["openssl", "zstd"]}, "details": "Reading package lists...\n..."},
+    {"server": "web-01", "state": "done", "summary": "2 updates, 1 for security", "value": {"count": 2, "security": 1, "restart_needed": false, "names": ["openssl", "zstd"], "packages": [{"name": "openssl", "version": "3.5.10-1"}, {"name": "zstd", "version": "1.5.8-1"}]}, "details": "Reading package lists...\n..."},
     {"server": "web-02", "state": "failed", "summary": "No answer", "value": null, "details": "dial tcp 192.0.2.11:2222: connect: connection refused"},
     {"server": "db-01", "state": "refused", "summary": "Needs an agent that runs as root", "value": null, "details": ""}
   ]
@@ -706,11 +725,13 @@ with the same policy, redaction and audit log; the audit log names the task (`ta
   | `approval` | It waits for an approval; `approval_id` is its id in `/api/app/approvals`. The run does not learn how that ends |
   | `cancelled` | |
 
+- `progress` (optional) is from 0 to 1 while it runs. It is there only when it is really known: while updates are installed by a package manager that says how far it is.
 - `summary` is one short sentence for a person. `details` is the technical text, at most 16 KiB, redacted like the output of a command.
 - `value` is `null` when there is none:
   - `{"text": "Debian 13.2"}`
   - `{"count": 12, "security": 3, "restart_needed": false, "names": ["openssl"]}`. `security` is `null` when the system does not say; on SUSE it is the number of security
-    patches. `restart_needed` means now. `names` has at most 200.
+    patches. `restart_needed` means now. `names` has at most 200. `packages` (only of `check-updates`) are the same with the `version` that would be
+    installed, which is left out when the system does not say it.
   - `{"path": "/var", "total": 7220248, "items": [{"path": "/var/log", "bytes": 1024000, "folder": true}]}`, sizes in bytes
 - 404 once it is gone: the last 50 runs are kept, also when the daemon restarts.
 
@@ -969,7 +990,7 @@ Optionally `?server=NAME` and `&refresh=1`. It never waits for a server: it answ
 
 ### GET /api/app/schedules/preview
 
-`?schedule=0+2+*+*+*`, optionally `&server=NAME` for its time zone. Answer: `{"schedule", "words", "next", "zone"}`. 400 `bad-request` says what is wrong with it.
+`?schedule=0+2+*+*+*`, optionally `&server=NAME` for its time zone. Answer: `{"schedule", "words", "next", "zone"}`. `words` is left out when a short sentence does not say it, and `zone` when it is not known. 400 `bad-request` says what is wrong with it.
 
 ## Ports
 
@@ -1166,6 +1187,167 @@ sealed its log. It reads all of it, so ask only when the user wants to know.
 ### GET /api/app/tags/match
 
 `?expr=env=prod,role=web` answers `{"expr", "servers": ["web-01"]}`.
+
+## Health
+
+Whether servers are well: the checks of `fleet health` and `fleet doctor`.
+
+### GET /api/app/health/list, POST /api/app/health/run
+
+`list` answers with what is known and asks servers in the background when that is older than 15 minutes; `run` (or `&refresh=1`) asks now. Both take `?server=NAME` and answer:
+
+```json
+{
+  "servers": [
+    {"server": "db-01", "state": "problem", "as_of": "2026-12-26T10:00:00Z", "checks": [
+      {"id": "disk", "state": "problem", "title": "The disk is nearly full", "detail": "91% used", "fix": {"task": "disk-space"}},
+      {"id": "load", "state": "ok", "title": "It has time for more", "detail": "0.4 on 4 processors"}
+    ]},
+    {"server": "backup-01", "state": "problem", "checks": [], "error": "No answer"}
+  ],
+  "refreshing": false
+}
+```
+
+- `state` is `ok`, `problem` or `unknown`, of a server the worst of its checks. A server that does not answer is a `problem`; one that was not asked yet is `unknown` without `checks`.
+- `id`: `disk`, `load`, `swap`, `restart`, `clock`. A Windows server has one check, `system`, which says that Fleet cannot check it yet.
+- `fix` (optional) is a [task](#tasks) that helps. With an `error`, `checks` are those from `as_of`.
+
+### GET /api/app/health/doctor, POST /api/app/health/doctor
+
+`?server=NAME`. One server more thoroughly, in the form of a server of the list, with `refreshing`. It adds the checks `agent`, `agent-port` and `ssh`. `GET` waits up to two seconds for the very first answer; `POST` checks
+anew. 501 `unsupported` for Windows.
+
+## Inventory
+
+What servers are made of, as `fleet inventory` shows it. Both use the same cache.
+
+### GET /api/app/inventory/list, POST /api/app/inventory/refresh
+
+Optionally `?server=NAME`. `refresh` (or `&refresh=1`) asks now.
+
+```json
+{
+  "servers": [
+    {"server": "web-01", "hostname": "web-01", "os": "Debian GNU/Linux", "os_version": "13", "arch": "x86_64", "cpu_count": 4, "memory_bytes": 16777216000, "disk_bytes": 160000000000, "disk_used_bytes": 40000000000,
+     "public_ips": ["198.51.100.7"], "private_ips": ["10.0.0.5"], "listen_ports": [22, 443], "services": ["nginx.service"], "agent_port": 2222, "agent_version": "v3.0.0", "tags": {"env": "prod"}, "as_of": "2026-12-26T10:00:00Z"}
+  ],
+  "refreshing": false
+}
+```
+
+Everything but `server` is left out when it is not known. The disk is that of `/`.
+
+### GET /api/app/inventory/export
+
+`?format=csv` or `?format=json` (`{"servers": [...]}`): a file with what is known, optionally `&server=NAME`.
+
+## Files that should not change
+
+Files of servers that are compared with how they were captured, as with `fleet drift`.
+
+### GET /api/app/drift/list, POST /api/app/drift/check
+
+`check` (or `?refresh=1`) looks now, `list` in the background when the last look is older than 15 minutes. Both take `?server=NAME`.
+
+```json
+{
+  "servers": [
+    {"server": "web-01", "captured": "2026-12-01T09:00:00Z", "checked": "2026-12-26T10:00:00Z", "files": [
+      {"path": "/etc/nginx/nginx.conf", "state": "changed", "seen": "2026-12-26T09:15:00Z"},
+      {"path": "/etc/ssh/sshd_config", "state": "unchanged"}
+    ]}
+  ],
+  "refreshing": false
+}
+```
+
+- Only servers with files that are looked after. `state`: `unchanged`, `changed`, `missing` (or the agent may not read it; `why` says so) or `unknown` (not looked at yet).
+- `seen` is when the change was noticed first. The first notice also goes to the notifications for `drift`.
+
+### GET /api/app/drift/diff
+
+`?server=web-01&path=/etc/nginx/nginx.conf`: the file as in the list, with `server` and `diff`, a unified diff from what was captured to what is there. What the rules hide is hidden in it.
+`truncated` (optional): there is more. Without a `diff` of a changed file, `note` says why: it is too large, or what has changed is hidden by the rules.
+
+### POST /api/app/drift/capture
+
+`{"server": "web-01", "paths": ["/etc/nginx/nginx.conf", "/etc/ssh/sshd_config"]}` sets **all** files that are looked after there, at most 100. Those that are already stay as they were captured,
+new ones are captured now, and the others are let go. `[]` ends it. 502 `failed` when one cannot be read; then nothing is changed.
+
+### POST /api/app/drift/accept
+
+`{"server", "path"}`: the file is right as it is now. 409 `conflict` when it is not what the last look saw. One that is missing is let go.
+
+### POST /api/app/drift/restore
+
+`{"server", "path", "minutes": 3}` writes the file as it was captured. It [goes back by itself](#changes-that-go-back) unless it is kept. Answer: `{"changed": true, "guard": {...}}`, or
+`{"changed": false}` when it was so already. What was there stays on the server for two days, in `/var/lib/cenvero-fleet-agent/replaced`. 409 `conflict` when only a part of the file is known, or the agent may not read it.
+
+## Comparing folders
+
+### POST /api/app/copies/compare
+
+`{"a": {"server": "", "path": "/Users/ada/site"}, "b": {"server": "web-01", "path": "/srv/site"}}`. An empty `server` is this machine.
+
+```json
+{
+  "only_a": [{"path": "new", "folder": true, "files": 12, "bytes": 48000}],
+  "only_b": [{"path": "old.html", "bytes": 812}],
+  "different": [{"path": "index.html", "bytes_a": 2048, "bytes_b": 2050}],
+  "same": [{"path": "site.css", "bytes": 640}],
+  "unsure": [],
+  "counts": {"only_a": 1, "only_b": 1, "different": 1, "same": 1, "unsure": 0},
+  "more": false,
+  "skipped": 0
+}
+```
+
+- A folder that is on one side only is one entry for everything in it. `folder_a` or `folder_b` in `different`: it is a folder there and a file on the other side.
+- Files of the same size are compared by their content. `unsure` are those that could not be read, or not within 25 seconds.
+- At most 5000 entries are listed, what is the same last; `more` says that some are missing, `counts` has all of them. `skipped` counts links and `.git` folders.
+- 404 `not-found` when a folder does not exist, 413 `too-large` when the folders cannot even be listed in time, 403 `forbidden` for Fleet's own files. To copy: [`/api/copy`](#post-apicopy-post-apimove).
+
+## Folders that are kept the same
+
+As with `fleet sync`, while the daemon runs: one side is copied to the other whenever something changes.
+
+### GET /api/app/syncs/list
+
+```json
+{"syncs": [
+  {"id": "k3v9q2mxw7ab", "name": "site", "server": "web-01", "local": "/Users/ada/site", "remote": "/srv/site", "from": "local", "no_delete": false, "keep": true, "state": "watching", "files": 212, "last": "2026-12-26T09:58:00Z", "since": "2026-12-26T08:00:00Z"}
+]}
+```
+
+- `from` is the side that is copied: `local` or `remote`. What is only on the other side is deleted there, unless `no_delete`. `keep`: it goes on after a restart of the daemon.
+- `state`:
+
+  | State | Meaning |
+  |---|---|
+  | `watching` | Both sides are the same, and changes are looked for |
+  | `copying` | `progress` (optional) is from 0 to 1 |
+  | `held` | So much would be deleted that a person has to agree: `held` is how many files and folders, `held_why` why. Everything else goes on |
+  | `paused` | By a person |
+  | `failed` | `error` says why. It is tried again by itself |
+
+- `files` is how many files the copied side has, `last` when something was copied or deleted last, `skipped` (optional) how many links and other things are left alone. All are left out until they are known.
+
+### POST /api/app/syncs/preview
+
+The body of `start`. Says what would happen at first, and changes nothing: `{"copy": 3, "bytes": 4096, "delete": 1, "files": [{"path": "old.html", "action": "delete"}, {"path": "index.html", "action": "copy", "bytes": 4096}], "more": false}`.
+Deletions come first, at most 500 files are listed. `held` (optional): why the deletions would wait for a yes. 413 `too-large` when it takes longer than 25 seconds.
+
+### POST /api/app/syncs/start
+
+`{"server": "web-01", "local": "/Users/ada/site", "remote": "/srv/site", "from": "local", "no_delete": false, "keep": true, "name": "site"}`. Answer: `{"sync": {...}}`.
+
+- 409 `confirm-required` when something would be deleted, with its names in `conditions`; send `"confirmed": true` after the user agreed. A lot at once is `held` all the same.
+- 409 `conflict` when it would write into the folders of another one. 403 `forbidden` for Fleet's own files, 429 `busy` for more than 32.
+
+### POST /api/app/syncs/pause, /resume, /stop, /allow
+
+`?id=ID`. `allow` lets the deletions through that are held now, once; 409 `conflict` when there are none. `stop` ends it for good and leaves all files as they are: `{"status": "ok"}`. The others answer `{"sync": {...}}`.
 
 ## Shared endpoints
 

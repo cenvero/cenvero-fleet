@@ -4,6 +4,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -23,17 +24,22 @@ const InventorySchemaVersion = 1
 // InventoryItem is the per-server machine-readable inventory record. The JSON
 // tags form a stable schema consumed by `fleet inventory --json` and the cache.
 type InventoryItem struct {
-	Server       string            `json:"server"`
-	Hostname     string            `json:"hostname,omitempty"`
-	PublicIPs    []string          `json:"public_ips,omitempty"`
-	PrivateIPs   []string          `json:"private_ips,omitempty"`
-	OS           string            `json:"os,omitempty"`
-	OSVersion    string            `json:"os_version,omitempty"`
-	Arch         string            `json:"arch,omitempty"`
-	CPUCount     int               `json:"cpu_count,omitempty"`
-	MemoryTotal  string            `json:"memory_total,omitempty"`
-	DiskTotal    string            `json:"disk_total,omitempty"`
-	DiskUsed     string            `json:"disk_used,omitempty"`
+	Server      string   `json:"server"`
+	Hostname    string   `json:"hostname,omitempty"`
+	PublicIPs   []string `json:"public_ips,omitempty"`
+	PrivateIPs  []string `json:"private_ips,omitempty"`
+	OS          string   `json:"os,omitempty"`
+	OSVersion   string   `json:"os_version,omitempty"`
+	Arch        string   `json:"arch,omitempty"`
+	CPUCount    int      `json:"cpu_count,omitempty"`
+	MemoryTotal string   `json:"memory_total,omitempty"`
+	DiskTotal   string   `json:"disk_total,omitempty"`
+	DiskUsed    string   `json:"disk_used,omitempty"`
+	// The same sizes in bytes, when the server said them.
+	MemoryBytes   int64 `json:"memory_bytes,omitempty"`
+	DiskBytes     int64 `json:"disk_bytes,omitempty"`
+	DiskUsedBytes int64 `json:"disk_used_bytes,omitempty"`
+
 	ListenPorts  []int             `json:"listen_ports,omitempty"`
 	Services     []string          `json:"services,omitempty"`
 	AgentPort    int               `json:"agent_port,omitempty"`
@@ -84,6 +90,8 @@ echo "CPU=$(nproc 2>/dev/null)"
 echo "MEM=$(free -h 2>/dev/null | awk '/^Mem:/{print $2}')"
 echo "DISKTOTAL=$(df -h / 2>/dev/null | awk 'NR==2{print $2}')"
 echo "DISKUSED=$(df -h / 2>/dev/null | awk 'NR==2{print $3}')"
+echo "MEMKB=$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null)"
+echo "DISKKB=$(df -Pk / 2>/dev/null | awk 'NR==2{print $2" "$3}')"
 echo "IPS=$(ip -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | tr '\n' ' ')"
 PORTS=$(ss -tlnH 2>/dev/null | awk '{print $4}' | sed 's/.*://' | sort -un | tr '\n' ' ')
 if [ -z "$PORTS" ]; then PORTS=$(netstat -tln 2>/dev/null | awk 'NR>2{print $4}' | sed 's/.*://' | sort -un | tr '\n' ' '); fi
@@ -150,6 +158,36 @@ func BuildInventory(prober inventoryProber, tags *TagStore, only string) (Invent
 	}, nil
 }
 
+// ProbeInventory asks one server.
+func (a *App) ProbeInventory(ctx context.Context, server ServerRecord) InventoryItem {
+	return probeServer(contextProber{ctx, a}, server, nil)
+}
+
+// contextProber asks servers until its context ends.
+type contextProber struct {
+	ctx context.Context
+	app *App
+}
+
+func (p contextProber) ListServers() ([]ServerRecord, error)        { return p.app.ListServers() }
+func (p contextProber) GetServer(name string) (ServerRecord, error) { return p.app.GetServer(name) }
+func (p contextProber) ExecCommand(server, command string) (ExecResultLike, error) {
+	r, err := p.app.ExecCommandContext(p.ctx, server, command)
+	return ExecResultLike{Stdout: r.Stdout, Stderr: r.Stderr, ExitCode: r.ExitCode}, err
+}
+
+// UpdateInventory changes the cached inventory; one that is missing or cannot
+// be read counts as empty. Nobody else who does so comes in between.
+func UpdateInventory(configDir string, change func(Inventory) Inventory) error {
+	return withAdvisoryFileLock(InventoryPath(configDir)+".lock", func() error {
+		inv, err := LoadInventory(configDir)
+		if err != nil {
+			inv = Inventory{SchemaVersion: InventorySchemaVersion}
+		}
+		return SaveInventory(configDir, change(inv))
+	})
+}
+
 // probeServer runs the probe script on one server and parses the result. Static
 // fields (agent port/version, last-observed os/arch) come from the record so an
 // unreachable server still yields useful data.
@@ -211,6 +249,11 @@ func parseProbeOutput(item *InventoryItem, stdout string) {
 			item.DiskTotal = val
 		case "DISKUSED":
 			item.DiskUsed = val
+		case "MEMKB":
+			item.MemoryBytes = kilobytes(val)
+		case "DISKKB":
+			total, used, _ := strings.Cut(val, " ")
+			item.DiskBytes, item.DiskUsedBytes = kilobytes(total), kilobytes(used)
 		case "IPS":
 			for _, ip := range strings.Fields(val) {
 				if isPrivateIP(ip) {
@@ -232,6 +275,72 @@ func parseProbeOutput(item *InventoryItem, stdout string) {
 			item.Services = append(item.Services, strings.Fields(val)...)
 		}
 	}
+}
+
+// kilobytes reads a number of KiB as bytes, or 0 when it is none.
+func kilobytes(s string) int64 {
+	n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+	if err != nil || n < 0 || n > 1<<50 {
+		return 0
+	}
+	return n << 10
+}
+
+// PruneInventory drops the items of servers that no longer exist.
+func PruneInventory(inv Inventory, servers []ServerRecord) Inventory {
+	exists := make(map[string]bool, len(servers))
+	for _, s := range servers {
+		exists[s.Name] = true
+	}
+	out := inv
+	out.Items = make([]InventoryItem, 0, len(inv.Items))
+	for _, it := range inv.Items {
+		if exists[it.Server] {
+			out.Items = append(out.Items, it)
+		}
+	}
+	return out
+}
+
+// InventoryWithTags replaces each item's tags with the server's tags now.
+func InventoryWithTags(inv Inventory, tags map[string]map[string]string) Inventory {
+	out := inv
+	out.Items = make([]InventoryItem, len(inv.Items))
+	for i, it := range inv.Items {
+		it.Tags = tags[it.Server]
+		out.Items[i] = it
+	}
+	return out
+}
+
+// MergeInventory overlays fresh items onto a cached inventory by server name.
+func MergeInventory(base, fresh Inventory) Inventory {
+	byName := map[string]InventoryItem{}
+	for _, it := range base.Items {
+		byName[it.Server] = it
+	}
+	for _, it := range fresh.Items {
+		byName[it.Server] = it
+	}
+	// The fresh schema version, and the older generated-at while items from
+	// the older probe remain, so those are not passed off as fresh.
+	merged := fresh
+	probed := make(map[string]bool, len(fresh.Items))
+	for _, it := range fresh.Items {
+		probed[it.Server] = true
+	}
+	for _, it := range base.Items {
+		if !probed[it.Server] && !base.GeneratedAt.IsZero() && base.GeneratedAt.Before(merged.GeneratedAt) {
+			merged.GeneratedAt = base.GeneratedAt
+			break
+		}
+	}
+	merged.Items = make([]InventoryItem, 0, len(byName))
+	for _, it := range byName {
+		merged.Items = append(merged.Items, it)
+	}
+	sort.Slice(merged.Items, func(a, b int) bool { return merged.Items[a].Server < merged.Items[b].Server })
+	return merged
 }
 
 // LoadInventory reads the cached inventory from disk. Returns os.ErrNotExist

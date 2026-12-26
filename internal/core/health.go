@@ -4,6 +4,7 @@
 package core
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"strconv"
@@ -28,6 +29,13 @@ import (
 // HealthExecFunc runs a command on a server and returns its exec result. It
 // mirrors App.ExecCommand so the engine can be exercised with a fake.
 type HealthExecFunc func(server, command string) (proto.ExecResult, error)
+
+// ExecContext runs commands on servers until ctx ends.
+func ExecContext(ctx context.Context, app *App) HealthExecFunc {
+	return func(server, command string) (proto.ExecResult, error) {
+		return app.ExecCommandContext(ctx, server, command)
+	}
+}
 
 // HealthThresholds are the operator-tunable limits for the health checks.
 type HealthThresholds struct {

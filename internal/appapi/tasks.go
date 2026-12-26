@@ -52,10 +52,15 @@ type taskResult struct {
 	Server string `json:"server"`
 	State  string `json:"state"`
 	// Summary is one short sentence for a person, Details the technical text.
-	Summary    string `json:"summary"`
-	Value      any    `json:"value"`
-	Details    string `json:"details"`
-	ApprovalID string `json:"approval_id,omitempty"`
+	Summary string `json:"summary"`
+	// Progress is from 0 to 1 while it runs, when it is really known.
+	Progress   *float64 `json:"progress,omitempty"`
+	Value      any      `json:"value"`
+	Details    string   `json:"details"`
+	ApprovalID string   `json:"approval_id,omitempty"`
+
+	// halt is why no other server should get its turn.
+	halt string
 }
 
 // taskState is what is kept for one server.
@@ -110,6 +115,8 @@ type taskRun struct {
 	changed chan struct{}
 	cancel  context.CancelFunc
 	saved   time.Time
+	// halted is why the servers that have not begun are left alone.
+	halted string
 }
 
 type taskOptions struct {
@@ -119,6 +126,10 @@ type taskOptions struct {
 	// Confirm says that the user agreed to it.
 	Confirm         bool `json:"confirm"`
 	RequireApproval bool `json:"require_approval,omitempty"`
+	// AtOnce is how many servers are worked on at a time; 0 is as many as fleet
+	// does. StopOnFailure leaves the rest alone once one is not as it should be.
+	AtOnce        int  `json:"at_once,omitempty"`
+	StopOnFailure bool `json:"stop_on_failure,omitempty"`
 }
 
 // taskFile is a run on disk.
@@ -209,9 +220,13 @@ func (h *taskHub) start(summary taskSummary, req taskOptions, servers []string) 
 func (h *taskHub) begin(run *taskRun) {
 	ctx, cancel := context.WithCancel(h.ctx)
 	run.cancel = cancel
+	limit := execParallel
+	if run.req.AtOnce > 0 {
+		limit = min(limit, run.req.AtOnce)
+	}
 	h.wg.Go(func() {
 		defer cancel()
-		core.ForEachLimit(len(run.results), execParallel, func(i int) { h.work(ctx, run, run.results[i]) })
+		core.ForEachLimit(len(run.results), limit, func(i int) { h.work(ctx, run, run.results[i]) })
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if h.ctx.Err() == nil {
@@ -229,6 +244,12 @@ func needsServerAlone(task string) bool { return task == tasks.InstallUpdates ||
 func (h *taskHub) work(ctx context.Context, run *taskRun, s *taskState) {
 	h.mu.Lock()
 	if s.ended() || h.ctx.Err() != nil {
+		h.mu.Unlock()
+		return
+	}
+	if s.State == taskPending && run.halted != "" {
+		s.State, s.Summary = taskCancelled, run.halted
+		run.touch(s)
 		h.mu.Unlock()
 		return
 	}
@@ -263,6 +284,16 @@ func (h *taskHub) work(ctx context.Context, run *taskRun, s *taskState) {
 	result.Server = s.Server
 	s.taskResult = result
 	run.touch(s)
+	if result.halt != "" && run.halted == "" {
+		run.halted = "Not started, because " + result.halt
+		for _, other := range run.results {
+			if other.State == taskPending {
+				other.State, other.Summary = taskCancelled, run.halted
+				run.touch(other)
+			}
+		}
+		h.trySave(run)
+	}
 	if time.Since(run.saved) >= taskSaveInterval {
 		h.trySave(run)
 	}
@@ -536,44 +567,76 @@ func (a *API) handleTaskCatalog(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, map[string]any{"tasks": tasks.Catalog()})
 }
 
-func (a *API) handleTaskStart(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Task            string            `json:"task"`
-		Servers         []string          `json:"servers"`
-		Expr            string            `json:"expr"`
-		All             bool              `json:"all"`
-		Params          map[string]string `json:"params"`
-		Confirm         bool              `json:"confirm"`
-		RequireApproval bool              `json:"require_approval"`
-	}
+// taskRequest is what a task is started with.
+type taskRequest struct {
+	Task            string            `json:"task"`
+	Servers         []string          `json:"servers"`
+	Expr            string            `json:"expr"`
+	All             bool              `json:"all"`
+	Params          map[string]string `json:"params"`
+	Confirm         bool              `json:"confirm"`
+	RequireApproval bool              `json:"require_approval"`
+	AtOnce          int               `json:"at_once"`
+	StopOnFailure   bool              `json:"stop_on_failure"`
+}
+
+// readTask reads a request for a task and what it would run. When something is
+// wrong with it, it answers and returns false.
+func (a *API) readTask(w http.ResponseWriter, r *http.Request) (req taskRequest, task tasks.Task, params map[string]string, servers []string, commands []taskCommand, ok bool) {
 	if !ReadJSON(w, r, &req) {
 		return
 	}
-	task, ok := tasks.Find(req.Task)
-	if !ok {
+	task, found := tasks.Find(req.Task)
+	if !found {
 		badRequest(w, fmt.Sprintf("there is no task %q", req.Task))
 		return
 	}
 	params, err := task.CheckParams(req.Params)
-	if err != nil {
+	switch {
+	case err != nil:
 		badRequest(w, err.Error())
 		return
-	}
-	if req.RequireApproval && !stageable(task.ID, params) {
+	case req.AtOnce < 0:
+		badRequest(w, "at_once must be a number of servers, or 0 for all")
+		return
+	case req.RequireApproval && !stageable(task.ID, params):
 		badRequest(w, "this task cannot wait for an approval")
 		return
+	case req.RequireApproval && req.StopOnFailure:
+		badRequest(w, "what waits for an approval cannot stop on a failure")
+		return
 	}
-	servers, ok := a.execTargets(w, execRequest{Servers: req.Servers, Expr: req.Expr, All: req.All})
+	if servers, ok = a.execTargets(w, execRequest{Servers: req.Servers, Expr: req.Expr, All: req.All}); !ok {
+		return
+	}
+	if commands, err = a.taskCommands(task.ID, servers, params); err != nil {
+		a.failed(w, err)
+		return req, task, params, servers, nil, false
+	}
+	return req, task, params, servers, commands, true
+}
+
+// handleTaskPreview says what a task would run. It asks no server and starts
+// nothing.
+func (a *API) handleTaskPreview(w http.ResponseWriter, r *http.Request) {
+	_, _, _, _, commands, ok := a.readTask(w, r)
 	if !ok {
 		return
 	}
-	commands, err := a.taskCommands(task.ID, servers, params)
-	if err != nil {
-		a.failed(w, err)
+	for i := range commands {
+		commands[i].Command = a.redactText(commands[i].Command)
+	}
+	writeJSON(w, map[string]any{"commands": commands})
+}
+
+func (a *API) handleTaskStart(w http.ResponseWriter, r *http.Request) {
+	req, task, params, servers, commands, ok := a.readTask(w, r)
+	if !ok {
 		return
 	}
 	question := ""
-	for _, command := range commands {
+	for _, one := range commands {
+		command := one.Command
 		var refusal *PolicyError
 		if err := a.opts.Policy(a.app.ConfigDir, command); err == nil {
 			continue
@@ -591,7 +654,7 @@ func (a *API) handleTaskStart(w http.ResponseWriter, r *http.Request) {
 		req.Params = map[string]string{}
 	}
 	id, err := a.tasks.start(taskSummary{Task: task.ID, Title: taskTitle(task, params), Params: req.Params},
-		taskOptions{Params: params, Confirm: req.Confirm, RequireApproval: req.RequireApproval}, servers)
+		taskOptions{Params: params, Confirm: req.Confirm, RequireApproval: req.RequireApproval, AtOnce: req.AtOnce, StopOnFailure: req.StopOnFailure}, servers)
 	switch {
 	case errors.Is(err, errTasksBusy):
 		WriteError(w, http.StatusTooManyRequests, "busy", err.Error(), "")

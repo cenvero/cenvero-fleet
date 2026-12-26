@@ -169,6 +169,36 @@ func (r *Registrar) Targets(w http.ResponseWriter, names []string, expr string) 
 // such as a change of the controller's key. Close it afterwards.
 func (r *Registrar) View() (*core.App, error) { return r.api.view() }
 
+// LocalFolderError says why a folder of this computer cannot be used.
+type LocalFolderError struct {
+	// Protected: it is one of the controller's own, or holds one.
+	Protected bool
+	text      string
+}
+
+func (e *LocalFolderError) Error() string { return e.text }
+
+// LocalFolder checks a folder of this computer that a request names, as the file
+// manager does, and returns its whole path. "~" is the user's home folder. The
+// error is a *LocalFolderError.
+func (r *Registrar) LocalFolder(path string) (string, error) {
+	whole, err := localPath(path)
+	if err != nil {
+		return "", &LocalFolderError{text: "give the whole path of the folder on this computer"}
+	}
+	folder, err := r.api.web.LocalFolder(whole)
+	switch {
+	case webui.IsProtected(err):
+		return "", &LocalFolderError{Protected: true, text: "fleet's own files are in this folder, so it cannot be used for this"}
+	case err != nil:
+		return "", &LocalFolderError{text: err.Error()}
+	}
+	return folder, nil
+}
+
+// CountSyncs tells the first page how many folders are kept the same.
+func (r *Registrar) CountSyncs(count func() int) { r.api.syncs = count }
+
 // Redact takes out of a text what must not be shown: what the output-redaction
 // policy names, and the paths of the controller's keys.
 func (r *Registrar) Redact(text string) string { return r.api.redactText(text) }
@@ -231,6 +261,7 @@ type API struct {
 	buckets *core.MetricBuckets
 	trends  trendCache
 	uses    useBook
+	syncs   func() int // nil without that feature
 	execs   *execHub
 	tasks   *taskHub
 	times   taskTimes
@@ -328,6 +359,7 @@ func (a *API) mount(mux *http.ServeMux) {
 	get("servers/add/stream", a.adding.handleStream)
 	get("tasks/catalog", a.handleTaskCatalog)
 	post("tasks/run", a.handleTaskStart)
+	post("tasks/preview", a.handleTaskPreview)
 	get("tasks/run", a.handleTaskGet)
 	get("tasks/runs", a.handleTaskRuns)
 	get("tasks/stream", a.handleTaskStream)

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -37,8 +38,11 @@ type asked[T any] struct {
 	explain func(error) string
 	changed func()
 	path    string // where the answers are kept; "" for nowhere
-	limit   time.Duration
-	slots   chan struct{}
+	// keep, when set, stores the answers in the place of path. It is called
+	// without the lock, once several servers have answered.
+	keep  func(rows map[string]answer[T])
+	limit time.Duration
+	slots chan struct{}
 
 	mu   sync.Mutex
 	rows map[string]*answer[T]
@@ -97,7 +101,8 @@ func (a *asked[T]) refresh(servers []core.ServerRecord, age time.Duration) {
 	}
 	for _, server := range servers {
 		row := a.row(server.Name)
-		if row.asking || !row.Tried.IsZero() && time.Since(row.Tried) < age {
+		// A time in the future is from before the clock was set back.
+		if old := time.Since(row.Tried); row.asking || old >= 0 && old < age {
 			continue
 		}
 		row.asking, row.ended = true, make(chan struct{})
@@ -155,7 +160,11 @@ func (a *asked[T]) answered(row *answer[T], turn int, value T, err error) {
 	if last {
 		a.save()
 	}
+	keep := last && a.keep != nil
 	a.mu.Unlock()
+	if keep {
+		a.keep(a.all())
+	}
 	if tell {
 		a.changed()
 	}
@@ -181,6 +190,28 @@ func (a *asked[T]) learn(server string, value T) {
 	a.save()
 	a.mu.Unlock()
 	a.changed()
+}
+
+// offer records what somebody else found out at that time, unless something newer
+// is known.
+func (a *asked[T]) offer(server string, value T, at time.Time) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if row := a.row(server); at.After(row.AsOf) && !row.asking {
+		row.Value, row.AsOf = value, at
+		if at.After(row.Tried) {
+			row.Error, row.Tried = "", at
+		}
+	}
+}
+
+// asking says whether any of these servers is being asked. It has to be called
+// before what is known is read: an answer that comes in between would otherwise
+// be missing from what looks complete.
+func (a *asked[T]) asking(servers []core.ServerRecord) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.ContainsFunc(servers, func(s core.ServerRecord) bool { return a.rows[s.Name] != nil && a.rows[s.Name].asking })
 }
 
 // save keeps the answers. It is only for the next start, so a failure is not
@@ -220,6 +251,23 @@ func (a *asked[T]) firstAnswer(ctx context.Context, server string, patience time
 	a.mu.Lock()
 	row := a.rows[server]
 	if row == nil || !row.asking || !row.Tried.IsZero() {
+		a.mu.Unlock()
+		return
+	}
+	ended := row.ended
+	a.mu.Unlock()
+	select {
+	case <-ended:
+	case <-ctx.Done():
+	case <-time.After(patience):
+	}
+}
+
+// nextAnswer waits until a server that is being asked has answered.
+func (a *asked[T]) nextAnswer(ctx context.Context, server string, patience time.Duration) {
+	a.mu.Lock()
+	row := a.rows[server]
+	if row == nil || !row.asking {
 		a.mu.Unlock()
 		return
 	}

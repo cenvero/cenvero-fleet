@@ -41,7 +41,11 @@ func (a *API) ownGlance() []glancePart {
 	dir := a.app.ConfigDir
 	return []glancePart{
 		{"files", func() any {
-			return map[string]int{"moving": len(a.web.Moving()), "syncs": 0}
+			out := map[string]int{"moving": len(a.web.Moving()), "syncs": 0}
+			if a.syncs != nil {
+				out["syncs"] = a.syncs()
+			}
+			return out
 		}},
 		{"terminals", func() any { return map[string]int{"open": len(a.web.Terminals())} }},
 		{"secrets", func() any {

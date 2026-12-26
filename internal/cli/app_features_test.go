@@ -21,7 +21,7 @@ func TestTheDaemonOffersTheFeatures(t *testing.T) {
 		names = append(names, e.Feature)
 	}
 	slices.Sort(names)
-	if !slices.Equal(names, []string{"ansible", "guards", "jobs", "keys", "playbooks", "ports", "rules", "schedules", "secrets", "tags", "tokens", "tunnels"}) {
+	if !slices.Equal(names, []string{"ansible", "copies", "drift", "guards", "health", "inventory", "jobs", "keys", "playbooks", "ports", "rules", "schedules", "secrets", "syncs", "tags", "tokens", "tunnels"}) {
 		t.Errorf("features %v", names)
 	}
 	dir := t.TempDir()

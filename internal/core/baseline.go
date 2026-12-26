@@ -92,6 +92,48 @@ func (s *BaselineStore) Get(server string) (Baseline, bool, error) {
 	return b, true, nil
 }
 
+// Update changes a server's baseline, and removes one that has no paths left.
+// Nobody else who does so comes in between.
+func (s *BaselineStore) Update(server string, change func(*Baseline) error) error {
+	path, err := s.path(server)
+	if err != nil {
+		return err
+	}
+	return s.locked(func() error {
+		b, ok, err := s.Get(server)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			b = Baseline{Server: server, Paths: map[string]BaselineEntry{}}
+		}
+		if err := change(&b); err != nil {
+			return err
+		}
+		if len(b.Paths) == 0 {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			return nil
+		}
+		return s.Save(b)
+	})
+}
+
+func (s *BaselineStore) locked(fn func() error) error {
+	return withAdvisoryFileLock(filepath.Join(filepath.Dir(s.dir), "data", "baselines.lock"), fn)
+}
+
+// Replace stores a baseline in the place of the one there is.
+func (s *BaselineStore) Replace(b Baseline) error {
+	return s.locked(func() error { return s.Save(b) })
+}
+
+// BaselineFile returns where the baseline of a server is.
+func BaselineFile(configDir, server string) (string, error) {
+	return NewBaselineStore(configDir).path(server)
+}
+
 // Save persists a server's baseline document atomically (0600).
 func (s *BaselineStore) Save(b Baseline) error {
 	path, err := s.path(b.Server)
