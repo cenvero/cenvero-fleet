@@ -2,7 +2,6 @@
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
 import AppKit
-import Metal
 import SwiftUI
 
 /// Pictures of every screen, for reviews on the build machine:
@@ -24,6 +23,8 @@ enum Snapshots {
         Scene(name: "4-updates") { $0.show(.updates) },
         Scene(name: "4b-compare") { $0.show(.compare) },
         Scene(name: "5-playbooks") { $0.show(.playbooks) },
+        Scene(name: "5b-ansible") { UserDefaults.standard.set("ansible", forKey: "playbooks"); $0.playbooks.close() },
+        Scene(name: "5c-ansible-run") { $0.playbooks.show(library: Demo.library, run: Demo.run) },
         Scene(name: "6-search") { $0.show(.home); $0.openPalette(); $0.query = "db" },
         Scene(name: "7-fleet-light", dark: false) { $0.jobs.listOpen = false; $0.paletteOpen = false; $0.show(.home) },
         Scene(name: "8-updates-light", dark: false) { $0.show(.updates) },
@@ -48,8 +49,9 @@ enum Snapshots {
         NSApp.activate(ignoringOtherApps: true)
         guard let window = NSApp.windows.first(where: { $0.canBecomeMain }) else { return print("no window") }
         place(window)
-        // Without a graphics chip macOS never answers when it is asked for the icon.
-        if MTLCreateSystemDefaultDevice() != nil { saveIcon("\(folder)/0-icon.png") }
+        #if arch(arm64) // the Intel build machines never answer when they are asked for the icon
+        saveIcon("\(folder)/0-icon.png")
+        #endif
         for scene in scenes {
             NSApp.appearance = NSAppearance(named: scene.dark ? .darkAqua : .aqua)
             scene.prepare(model)

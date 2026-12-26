@@ -198,6 +198,15 @@ public struct FleetClient: Sendable {
 
     @discardableResult
     private func send(_ method: String, _ path: String, _ query: [(String, String)] = [], body: Data? = nil, type: String = "application/json") async throws -> Data {
+        // On a busy computer a connection can break off. Asking again changes
+        // nothing, so a question is asked three times before it counts as failed.
+        for pause in method == "GET" ? [250, 1000] : [] {
+            do { return try await once(method, path, query, body: body, type: type) } catch FleetError.unreachable { try await Task.sleep(for: .milliseconds(pause)) }
+        }
+        return try await once(method, path, query, body: body, type: type)
+    }
+
+    private func once(_ method: String, _ path: String, _ query: [(String, String)], body: Data?, type: String) async throws -> Data {
         let response = try await connection.open(method, path, query: query, body: body, type: type)
         guard (200..<300).contains(response.status) else { throw try await Self.failure(response) }
         return try await Self.collect(response)

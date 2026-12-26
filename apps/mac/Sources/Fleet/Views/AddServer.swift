@@ -27,67 +27,67 @@ struct AddServer: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            Text("Add a server").font(.title).frame(maxWidth: .infinity, alignment: .leading).padding([.horizontal, .top], 20).accessibilityAddTraits(.isHeader)
-            Stage {
-                HStack(spacing: 0) {
-                    Computer().frame(width: 104)
-                    Rectangle().fill(working ? Glow.accent : Glow.cable).frame(width: 110, height: 1.4)
-                    HStack {
-                        Light(health: problem != nil ? .offline : .pending)
-                        Text(name.isEmpty ? "new server" : name).font(.unit(13.5, .medium)).foregroundStyle(name.isEmpty ? Glow.text3 : Glow.text).lineLimit(1)
-                        Spacer()
-                        Slats(value: 0, count: 14).frame(width: 74, height: 14)
-                    }
-                    .padding(.horizontal, 16).frame(width: 268, height: 46).modifier(Plate(alarm: problem != nil))
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: 0) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(working || !steps.isEmpty ? (name.isEmpty ? "New server" : name) : "Add a server").font(.system(size: 36, weight: .semibold)).tracking(-1.1).lineLimit(1).minimumScaleFactor(0.6).accessibilityAddTraits(.isHeader)
+                    Text(working ? "Fleet puts its agent there." : problem == nil ? "One you can sign in to." : "That did not work yet.").font(.system(size: 17)).foregroundStyle(Ink.text2)
                 }
-                .frame(maxWidth: .infinity).padding(.vertical, 26)
+                Spacer(minLength: 20)
+                Computer(connected: problem == nil).frame(width: 128).shadow(color: Color(hex: 0xFF7832, opacity: 0.20), radius: 30, y: 12)
             }
-            .padding(20)
+            .padding(.bottom, 30)
             if working || !steps.isEmpty { progress } else { form }
-            HStack {
-                if let problem { Text(problem).font(.system(size: 13)).foregroundStyle(Ink.red).lineLimit(3).textSelection(.enabled) }
+            if let problem { Text(problem).font(.system(size: 15, weight: .medium)).foregroundStyle(Ink.red).lineLimit(3).fixedSize(horizontal: false, vertical: true).textSelection(.enabled).padding(.top, 22) }
+            HStack(spacing: 12) {
                 Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                if problem != nil && !steps.isEmpty { Button("Change the details") { steps = []; problem = nil; details = nil } }
-                Button(working ? "Adding" : "Add server") { add() }.buttonStyle(.glassProminent).keyboardShortcut(.defaultAction).disabled(!ready || working)
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(.pill(.bare, 46))
+                if problem != nil && !steps.isEmpty { Button("Change the details") { steps = []; problem = nil; details = nil }.buttonStyle(.pill(.soft, 46)) }
+                Button(working ? "Adding" : "Add server") { add() }.buttonStyle(.main).keyboardShortcut(.defaultAction).disabled(!ready || working)
             }
-            .controlSize(.large).padding(20)
+            .padding(.top, 34)
         }
-        .frame(width: 600)
+        .padding(44).frame(width: 640).background(Ink.canvas)
     }
 
     private var form: some View {
-        Form {
-            TextField("Address", text: $address, prompt: Text("203.0.113.20 or server.example.com"))
-                .onChange(of: address) { old, new in if name == Self.suggested(old) { name = Self.suggested(new) } }
-            TextField("Name", text: $name, prompt: Text("web-01"))
-            TextField("Sign in as", text: $user)
-            TextField("SSH port", text: $port)
-            Picker("With", selection: $way) { ForEach(Way.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
-            if way == .key { TextField("Key file", text: $key) } else { SecureField("Password", text: $password) }
-            if user != "root" { Toggle("Use sudo to install the agent", isOn: $sudo) }
+        VStack(alignment: .leading, spacing: 22) {
+            Field(title: "Address") {
+                TextField("Address", text: $address, prompt: Text("203.0.113.20 or server.example.com")).typed()
+                    .onChange(of: address) { old, new in if name == Self.suggested(old) { name = Self.suggested(new) } }
+            }
+            HStack(spacing: 18) {
+                Field(title: "Name") { TextField("Name", text: $name, prompt: Text("web-01")).typed() }
+                Field(title: "Sign in as") { TextField("Sign in as", text: $user).typed() }.frame(width: 150)
+                Field(title: "Port") { TextField("SSH port", text: $port).typed() }.frame(width: 96)
+            }
+            Field(title: "With") {
+                HStack(spacing: 14) {
+                    Switcher(options: Way.allCases.map { ($0, $0.rawValue) }, chosen: $way)
+                    if way == .key { TextField("Key file", text: $key).typed() } else { SecureField("Password", text: $password).typed() }
+                }
+            }
+            if user != "root" { Toggle("Use sudo to install the agent", isOn: $sudo).toggleStyle(.switch).font(.system(size: 16)) }
         }
-        .formStyle(.grouped).scrollDisabled(true).frame(height: user == "root" ? 268 : 306)
     }
 
     private static let stages = [("connect", "Signing in"), ("install", "Putting the agent there"), ("start", "Starting it"), ("answer", "Waiting for its first answer")]
 
     private var progress: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 24) {
             ForEach(Self.stages, id: \.0) { stage, title in
                 let step = steps.first { $0.stage == stage }
-                HStack(alignment: .top, spacing: 14) {
+                HStack(alignment: .top, spacing: 18) {
                     StateSign(state: step?.state ?? .pending)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(title).font(.system(size: 15, weight: .medium)).foregroundStyle(step == nil ? Ink.text3 : Ink.text)
-                        if let summary = step?.summary, !summary.isEmpty { Text(summary).font(.system(size: 13)).foregroundStyle(step?.state == .failed ? Ink.red : Ink.text2).fixedSize(horizontal: false, vertical: true) }
+                        Text(title).font(.system(size: 18, weight: .semibold)).foregroundStyle(step == nil ? Ink.text3 : Ink.text)
+                        if let summary = step?.summary, !summary.isEmpty { Text(summary).font(.reading).foregroundStyle(step?.state == .failed ? Ink.red : Ink.text2).fixedSize(horizontal: false, vertical: true) }
                     }
                 }
             }
-            if let details { DisclosureGroup("Details") { Details(text: details).padding(.top, 8) }.font(.system(size: 13)) }
+            if let details { DisclosureGroup("Details") { Details(text: details).padding(.top, 8) }.font(.reading) }
         }
-        .frame(maxWidth: .infinity, minHeight: 236, alignment: .topLeading).padding(.horizontal, 32).padding(.top, 14)
+        .frame(maxWidth: .infinity, minHeight: 236, alignment: .topLeading)
         .animation(.smooth(duration: 0.25), value: steps)
     }
 

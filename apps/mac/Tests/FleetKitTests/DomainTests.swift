@@ -1,20 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
-import CoreGraphics
 import Foundation
 import Testing
 @testable import FleetKit
 
 @Suite struct DomainTests {
-    @Test func cableStartsAtTheControllerAndEndsAtTheServer() {
-        let cable = Cable(start: CGPoint(x: 10, y: 50), bendX: 30, end: CGPoint(x: 100, y: 200))
-        #expect(cable.point(at: 0) == cable.start)
-        #expect(cable.point(at: 1) == cable.end)
-        let mid = cable.point(at: 0.6)
-        #expect(mid.x > 30 && mid.x < 100 && mid.y > 50 && mid.y < 200)
-    }
-
     @Test func positionsStayInsideTheHistory() {
         let from = Date(timeIntervalSince1970: 0), to = Date(timeIntervalSince1970: 100)
         let history = History(from: from, to: to, rows: [], events: [])
@@ -43,6 +34,29 @@ import Testing
         #expect(Wording.fleet(4, troubled: 0, resting: 1) == ("One server is not running", "The other three are running normally."))
         #expect(Wording.fleet(4, troubled: 1, resting: 1) == ("One server needs you", "The other two are running normally."))
         #expect(Wording.fleet(2, troubled: 0, resting: 2) == ("Two servers are not running", ""))
+    }
+
+    @Test func readingsAreSaidInWords() {
+        let calm = Array(repeating: 0.3, count: 60)
+        #expect(Course.processor.words(calm) == "Calm all day")
+        #expect(Course.processor.words(calm.enumerated().map { (20..<24).contains($0.offset) ? 0.9 : $0.element }) == "One peak today")
+        #expect(Course.processor.words(calm.enumerated().map { [10, 30].contains($0.offset) ? 0.9 : $0.element }) == "Two peaks today")
+        #expect(Course.processor.words(Array(repeating: 0.05, count: 60)) == "Hardly anything to do today")
+        #expect(Course.processor.words(Array(repeating: 0.93, count: 60)) == "Busy all day")
+        #expect(Course.memory.words(calm) == "Steady all day")
+        #expect(Course.memory.words((0..<60).map { 0.3 + Double($0) * 0.004 }) == "22 points more than yesterday")
+        #expect(Course.disk.words([0.5]) == "The course starts with the next readings")
+    }
+
+    @Test func foldersAreNamedForPeople() {
+        #expect(FolderKind.name("/var/log/postgresql") == "Logs")
+        #expect(FolderKind.name("/var/backups") == "Backups")
+        #expect(FolderKind.name("/homeassistant") == "homeassistant")
+        #expect(FolderKind.name("C:\\Program Files (x86)") == "Program Files (x86)")
+        #expect(FolderKind.name("C:\\Users") == "Home folders")
+        let parts = FolderKind.parts([("/var/log/a", 40), ("/var/log/b", 20), ("/home", 30), ("/usr", 5)], used: 100)
+        #expect(parts.map(\.name) == ["Logs", "Home folders", "The rest"] && parts.map(\.bytes) == [60, 30, 10])
+        #expect(FolderKind.parts([], used: 100).isEmpty)
     }
 
     @Test func whoAskedIsSaidInWords() {

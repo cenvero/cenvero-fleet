@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
-import Charts
 import FleetKit
 import SwiftUI
 
@@ -12,6 +11,7 @@ struct ServerView: View {
     @State private var day: API.History.Row?
     @State private var detail: API.ServerDetail?
     @State private var services: [API.Service]?
+    @State private var narrow = false
 
     init(name: String) {
         self.name = name
@@ -21,19 +21,20 @@ struct ServerView: View {
     var body: some View {
         @Bindable var model = model
         if let server = model.server(name) {
-            Page {
-                Stage { front(of: server) }
-                if let insight = model.insight(for: name), !model.isDemo { note(insight) }
-                Picker("Part", selection: $model.part) { ForEach(AppModel.Part.allCases, id: \.self) { Text($0.rawValue).tag($0) } }
-                    .pickerStyle(.segmented).labelsHidden().controlSize(.large).fixedSize()
-                switch model.part {
-                case .overview: overview(server)
-                case .files: FilesPanel(browser: browser).frame(height: 560)
-                case .services: ServicesPanel(server: name).frame(height: 560)
-                case .logs: LogsPanel(server: name).frame(height: 560)
-                case .network: NetworkPanel(server: name, record: detail?.record)
+            Page(spacing: 44) {
+                PageHeader(title: server.name, subtitle: server.health == .offline ? "\(server.system), no answer" : "\(server.system), running for \(server.uptime)") { controls(server) }
+                VStack(alignment: .leading, spacing: 44) {
+                    Tabs(options: AppModel.Part.allCases.map { ($0, $0.rawValue) }, chosen: $model.part)
+                    switch model.part {
+                    case .overview: overview(server)
+                    case .files: FilesPanel(browser: browser).frame(height: 600)
+                    case .services: ServicesPanel(server: name)
+                    case .logs: LogsPanel(server: name).frame(height: 600)
+                    case .network: NetworkPanel(server: name, record: detail?.record)
+                    }
                 }
             }
+            .onGeometryChange(for: Bool.self) { $0.size.width < 860 } action: { narrow = $0 }
             .navigationTitle(name)
             .task(id: model.jobs.active.count) { // asks again when something was done to them
                 guard let client = model.client else { return }
@@ -52,106 +53,80 @@ struct ServerView: View {
         }
     }
 
+    @ViewBuilder private func controls(_ server: Server) -> some View {
+        if server.health == .offline {
+            Button("Try to reconnect") { model.reconnect(server.name) }.buttonStyle(.main)
+        } else if server.hasTerminal {
+            Button { model.openTerminal(server.name) } label: { Label("Terminal", systemImage: "apple.terminal") }.buttonStyle(.pill(.soft, 46)).help("Opens a terminal in a window of its own")
+        }
+        Menu { ServerActions(names: [server.name]) } label: { Image(systemName: "ellipsis") }
+            .menuStyle(.button).buttonStyle(.pill(.soft, 46)).menuIndicator(.hidden).fixedSize().accessibilityLabel("More for \(server.name)")
+    }
+
     private func overview(_ server: Server) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 16) {
-                MeterPanel(title: "Processor", value: server.cpu, series: share(day?.cpu) ?? server.cpuHistory, tint: Ink.accent)
-                MeterPanel(title: "Memory", value: server.memory, series: share(day?.memory) ?? demo(21, server.memory, 0.02), tint: (server.memory ?? 0) > 0.92 ? Ink.red : Ink.accent)
-                MeterPanel(title: "Disk", value: server.disk, series: share(day?.disk) ?? demo(9, server.disk, 0.002), tint: (server.disk ?? 0) > 0.85 ? Ink.red : Ink.accent)
+        VStack(alignment: .leading, spacing: Metrics.section) {
+            if let insight = model.insight(for: name) { note(insight) }
+            let readings = narrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: 44)) : AnyLayout(HStackLayout(alignment: .top, spacing: 56))
+            let disk = share(day?.disk) ?? demo(9, server.disk, 0.002), memory = share(day?.memory) ?? demo(21, server.memory, 0.012), cpu = share(day?.cpu) ?? server.cpuHistory
+            readings {
+                Reading(title: "Processor", value: server.cpu, words: Course.processor.words(cpu), series: cpu)
+                Reading(title: "Memory", value: server.memory, words: Course.memory.words(memory), series: memory, trouble: (server.memory ?? 0) > 0.92)
+                Reading(title: "Disk", value: server.disk, words: free ?? Course.disk.words(disk), series: disk, trouble: (server.disk ?? 0) > 0.85)
             }
-            HStack(alignment: .top, spacing: 16) {
-                VStack(spacing: 16) {
-                    RunningPanel(server: name, services: services)
-                    RecentPanel(events: detail?.events ?? [])
-                }
-                VStack(spacing: 16) {
-                    StoragePanel(server: name, metrics: detail?.metrics ?? detail?.server.metrics) { browser.wanted = $0; model.part = .files }
-                    AboutPanel(server: server, row: detail?.server)
-                }
+            let columns = narrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: Metrics.section)) : AnyLayout(HStackLayout(alignment: .top, spacing: 84))
+            columns {
+                RunningPanel(server: name, services: services).frame(maxWidth: .infinity, alignment: .leading)
+                StoragePanel(server: name, metrics: detail?.metrics ?? detail?.server.metrics) { browser.wanted = $0; model.part = .files }.frame(maxWidth: .infinity, alignment: .leading)
             }
+            RecentPanel(events: detail?.events ?? [])
+            AboutPanel(server: server, row: detail?.server)
         }
     }
 
+    private var free: String? {
+        guard let metrics = detail?.metrics ?? detail?.server.metrics, let used = metrics.diskUsedBytes, let total = metrics.diskTotalBytes, total > used else { return nil }
+        return "\((total - used).size) free"
+    }
     private func share(_ percents: [Double?]?) -> [Double]? { percents.map { $0.compactMap { $0.map { $0 / 100 } } } }
     private func demo(_ seed: UInt64, _ base: Double?, _ swing: Double) -> [Double] {
         model.isDemo ? (seed == 9 ? model.insight(for: name)?.series.compactMap(\.self) : nil) ?? Demo.wave(seed: seed, base: base ?? 0, swing: swing) : []
     }
 
-    private func front(of server: Server) -> some View {
-        HStack(alignment: .center, spacing: 36) {
-            HStack(alignment: .firstTextBaseline, spacing: 16) {
-                Light(health: server.health, size: 12).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(server.name).font(.system(size: 34, weight: .semibold)).tracking(-0.8).textSelection(.enabled)
-                    Text(server.health == .offline ? "\(server.system), \(server.doing.lowercased())" : "\(server.system), up \(server.uptime), \(server.group)")
-                        .font(.system(size: 14)).foregroundStyle(Glow.text2)
-                }
+    private func note(_ insight: Insight) -> some View {
+        HStack(spacing: 24) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(insight.title).font(.heading).fixedSize(horizontal: false, vertical: true)
+                Text(insight.detail).font(.reading).foregroundStyle(Ink.text2).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 20)
-            if server.health != .offline { Slats(value: server.cpu ?? 0, count: 40).frame(width: 260, height: 40).animation(.smooth, value: server.cpu) }
-            HStack(spacing: 10) {
-                if server.health == .offline {
-                    Button("Try to reconnect") { model.reconnect(server.name) }.buttonStyle(PlateButton(prominent: true))
-                } else if server.hasTerminal {
-                    Button { model.openTerminal(server.name) } label: { Label("Terminal", systemImage: "apple.terminal") }.buttonStyle(PlateButton()).help("Opens a terminal in a window of its own")
-                }
-                Menu { ServerActions(names: [server.name]) } label: { Image(systemName: "ellipsis").font(.system(size: 14, weight: .semibold)).frame(width: 28, height: 28).background(.white.opacity(0.12), in: Circle()) }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("More for \(server.name)")
+            ForEach(Array(insight.actions.filter { $0.title != "Open \(name)" && $0.id != "reconnect" }.prefix(2).enumerated()), id: \.element) { index, action in
+                Button(action.title) { model.act(insight, action) }.buttonStyle(.pill(index == 0 ? .hot : .soft, 42))
             }
         }
-        .padding(.horizontal, 30).padding(.vertical, 28)
-    }
-
-    private func note(_ insight: Insight) -> some View {
-        HStack(spacing: 14) {
-            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 17)).foregroundStyle(Ink.red)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(insight.title).font(.system(size: 14, weight: .semibold))
-                Text(insight.detail).font(.system(size: 13)).foregroundStyle(Ink.text2).fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer()
-            ForEach(insight.actions.filter { $0.title != "Open \(name)" }, id: \.self) { action in
-                Button(action.title) { model.act(insight, action) }.buttonStyle(.glass)
-            }
-        }
-        .panel(padding: 16)
+        .padding(.horizontal, 30).padding(.vertical, 26)
+        .background(Ink.red.opacity(0.11), in: RoundedRectangle(cornerRadius: Metrics.tile, style: .continuous))
     }
 }
 
-/// One reading with its last day.
-struct MeterPanel: View {
+/// One reading: the figure, a sentence about it, and its last day.
+private struct Reading: View {
     var title: String
     var value: Double?
+    var words: String
     var series: [Double]
-    var tint: Color
+    var trouble = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(title).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.text2)
-                Spacer()
-                Text(value?.percent ?? "–").font(.system(size: 24, weight: .semibold)).monospacedDigit().tracking(-0.5)
-                    .foregroundStyle(tint == Ink.red ? Ink.red : Ink.text).contentTransition(.numericText())
-            }
-            Chart(Array(series.enumerated()), id: \.offset) { index, value in
-                AreaMark(x: .value("Time", index), y: .value(title, value))
-                    .foregroundStyle(LinearGradient(colors: [tint.opacity(0.30), tint.opacity(0.01)], startPoint: .top, endPoint: .bottom))
-                LineMark(x: .value("Time", index), y: .value(title, value))
-                    .foregroundStyle(tint).lineStyle(StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
-            }
-            .chartXAxis(.hidden).chartYAxis(.hidden).chartYScale(domain: 0...1)
-            .frame(height: 62)
-            .overlay { if series.count < 2 { Text(value == nil ? "No reading" : "The curve starts with the next readings").font(.system(size: 12)).foregroundStyle(Ink.text3) } }
-            .accessibilityLabel("\(title) in the last 24 hours, now \(value?.percent ?? "unknown")")
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title).font(.system(size: 16, weight: .medium)).foregroundStyle(Ink.text2)
+            if let value {
+                Text("\(Text("\(Int((value * 100).rounded()))").font(.system(size: 60, weight: .medium)).tracking(-2.6))\(Text(" %").font(.system(size: 25, weight: .medium)).foregroundStyle(trouble ? Ink.red.opacity(0.7) : Ink.text2))")
+                    .monospacedDigit().foregroundStyle(trouble ? Ink.red : Ink.text).contentTransition(.numericText()).padding(.top, 2)
+            } else { Text("–").font(.system(size: 60, weight: .medium)).foregroundStyle(Ink.text3) }
+            Text(words).font(.reading).foregroundStyle(Ink.text2).lineLimit(1)
+            Curve(series: series, tint: trouble ? Ink.red : Ink.accent).frame(height: 96).padding(.top, 20).opacity(series.count > 1 ? 1 : 0)
         }
-        .panel(padding: 18)
-    }
-}
-
-/// A panel whose content reaches its edges.
-struct Frame: ViewModifier {
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: Metrics.panel, style: .continuous)
-        content.background(Ink.panel, in: shape).clipShape(shape).overlay { shape.strokeBorder(Ink.line) }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 }

@@ -69,6 +69,7 @@ final class AppModel {
     var part = Part.overview
     /// Marked on the overview, to do something with all of them.
     var marked: Set<String> = []
+    var sidebarHidden = false
     var paletteOpen = false
     var query = ""
     var addingServer = false
@@ -147,6 +148,9 @@ final class AppModel {
         self.page = page
         path = []
     }
+    /// Whether something lies on top of the page.
+    var canGoBack: Bool { !path.isEmpty || (page == .playbooks && playbooks.chosen != nil) }
+    func goBack() { if path.isEmpty { playbooks.close() } else { path.removeLast() } }
     func open(_ name: String, _ part: Part = .overview) {
         if case .group = page {} else { page = .home }
         self.part = part

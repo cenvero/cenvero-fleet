@@ -26,7 +26,7 @@ struct SettingsView: View {
                     if checking || model.updating != nil { ProgressView().controlSize(.small) }
                     Text(model.updating.map(Self.words) ?? problem ?? (updates.map { $0.available ? "" : "Fleet is up to date." } ?? "")).font(.system(size: 12.5)).foregroundStyle(problem == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(Ink.red)).lineLimit(2)
                     Spacer()
-                    if updates?.available == true && updates?.canApply == true { Button("Update Fleet") { model.updateFleet() }.buttonStyle(.glassProminent).disabled(model.updating != nil) }
+                    if updates?.available == true && updates?.canApply == true { Button("Update Fleet") { model.updateFleet() }.buttonStyle(.pill(.main, 32)).disabled(model.updating != nil) }
                     Button("Check now") { Task { await check(true) } }.disabled(checking || model.updating != nil || model.client == nil)
                 }
             } header: { Text("Fleet controller") } footer: { Text("Does the work on this Mac and connects to your servers. It updates itself and the agents, separately from this app.") }
@@ -37,15 +37,15 @@ struct SettingsView: View {
                     Text(model.updater.text).font(.system(size: 12.5)).foregroundStyle(model.updater.problem ? AnyShapeStyle(Ink.red) : AnyShapeStyle(.secondary)).lineLimit(3)
                     Spacer()
                     switch model.updater.phase {
-                    case .available: Button("Update the app") { model.updater.update() }.buttonStyle(.glassProminent)
-                    case .installed: Button("Restart now") { model.updater.restart() }.buttonStyle(.glassProminent)
+                    case .available: Button("Update the app") { model.updater.update() }.buttonStyle(.pill(.main, 32))
+                    case .installed: Button("Restart now") { model.updater.restart() }.buttonStyle(.pill(.main, 32))
                     default: Button("Check now") { model.updater.check() }.disabled(model.updater.working)
                     }
                 }
                 Toggle("Tell me when a server needs me", isOn: $notify)
             } header: { Text("This app") } footer: { Text("Only shows and controls. It has versions of its own and updates apart from the Fleet controller.") }
         }
-        .formStyle(.grouped).frame(width: 520).fixedSize(horizontal: false, vertical: true)
+        .formStyle(.grouped).frame(width: 580).fixedSize(horizontal: false, vertical: true)
         .task(id: model.updating == nil) { await check(false) }
     }
 

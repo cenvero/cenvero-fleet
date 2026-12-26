@@ -83,6 +83,14 @@ enum Demo {
         return decoded(#"{"folders":[{"path":"/a","name":"ansible","playbooks":[\#(list.joined(separator: ","))]}]}"#)
     }()
 
+    static let books: [Playbook.Library.Entry] = decoded(#"""
+    [{"path":"/f/shop.yaml","name":"shop.yaml","title":"Release the shop","about":"One server first, then the others. Goes back by itself if something fails.","steps":5,"kinds":["package","file","service","wait","ask"]},
+     {"path":"/f/update-all.yaml","name":"update-all.yaml","title":"Update everything","about":"One server after the other, with a restart where it is needed.","steps":3,"kinds":["updates","restart","wait"]},
+     {"path":"/f/web-server.yaml","name":"web-server.yaml","title":"Set up a web server","about":"Installs nginx, with a page of your own.","steps":3,"kinds":["package","file","service"]},
+     {"path":"/f/free-space.yaml","name":"free-space.yaml","title":"Free some space","about":"Removes old packages and old logs.","steps":2,"kinds":["package","command"]},
+     {"path":"/f/add-person.yaml","name":"add-person.yaml","title":"Add a person","about":"An account with an SSH key. Can be undone.","steps":2,"kinds":["command","file"]}]
+    """#)
+
     static let run: Ansible.Run = {
         let servers = ["db-01", "queue-01", "cache-01", "backup-01"]
         let tasks: [(String, [String])] = [("Update the package lists", ["changed", "changed", "changed", "changed"]), ("Install all upgrades", ["changed", "changed", "changed", "changed"]), ("Restart changed services", ["changed", "changed", "ok", "ok"]),

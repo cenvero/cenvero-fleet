@@ -11,20 +11,21 @@ struct FleetApp: App {
         Window("Fleet", id: "main") {
             RootView()
                 .environment(model)
-                .frame(minWidth: 1040, minHeight: 640)
+                .frame(minWidth: 960, minHeight: 640)
                 .task { await Snapshots.takeIfAsked(model) }
                 .task { await LiveTest.runIfAsked(model) }
                 .task { await model.stayConnected() }
                 .task { if !model.isDemo { await model.updater.checkDaily() } }
         }
         .defaultSize(width: 1380, height: 900)
-        .windowToolbarStyle(.unified(showsTitle: false))
+        .windowStyle(.hiddenTitleBar).windowBackgroundDragBehavior(.enabled)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("Add Server…") { model.addingServer = true }.keyboardShortcut("n")
             }
             CommandGroup(after: .toolbar) {
                 Button("Search…") { model.openPalette() }.keyboardShortcut("k")
+                Button(model.sidebarHidden ? "Show Sidebar" : "Hide Sidebar") { model.sidebarHidden.toggle() }.keyboardShortcut("s", modifiers: [.command, .control])
                 Divider()
                 Button("Overview") { model.show(.home) }.keyboardShortcut("1")
                 Button("Activity") { model.show(.activity) }.keyboardShortcut("2")

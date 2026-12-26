@@ -29,7 +29,7 @@ final class PlaybookModel {
         if topics.contains("ansible.status") { status = try await client.ansible() }
         if topics.contains("ansible.library") || topics.contains("ansible.runs") {
             library = try await client.library()
-            if playbook == nil { chosen = library.playbooks.first?.path; run = nil }
+            if playbook == nil { chosen = nil; run = nil }
         }
         if topics.contains("ansible.runs") || run == nil { try await loadRuns() }
     }
@@ -39,6 +39,9 @@ final class PlaybookModel {
         (chosen, run, runs) = (path, nil, [])
         model.attempt { try await self.loadRuns() }
     }
+
+    /// Back to all of them.
+    func close() { (chosen, run, runs) = (nil, nil, []); following?.cancel() }
 
     private func loadRuns() async throws {
         guard let client, let chosen else { return }
@@ -105,6 +108,8 @@ final class PlaybookModel {
         model.attempt {
             try await client.addLibrary(folder.path(percentEncoded: false))
             try await self.refresh(["ansible.library"])
+            // A folder with one playbook was chosen for that one.
+            if let added = self.library.folders.last?.playbooks, added.count == 1 { self.choose(added[0].path, in: model) }
         }
     }
 
