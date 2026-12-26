@@ -247,7 +247,7 @@ func (a *App) SyncDir(ctx context.Context, serverName, localDir, remoteDir strin
 	if events == nil {
 		events = func(SyncEvent) {}
 	}
-	server, err := a.GetServer(serverName)
+	server, err := a.serverForPaths(ctx, serverName, remoteDir)
 	if err != nil {
 		return err
 	}
@@ -1361,7 +1361,7 @@ func (a *App) scanRemoteForSync(serverName, root string) (syncScan, error) {
 }
 
 func (a *App) scanRemote(serverName, root string, forSync bool) (syncScan, error) {
-	server, err := a.GetServer(serverName)
+	server, err := a.serverForPaths(context.Background(), serverName, root)
 	if err != nil {
 		return syncScan{}, err
 	}

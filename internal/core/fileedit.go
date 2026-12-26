@@ -5,6 +5,7 @@ package core
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -122,7 +123,7 @@ func EditErrorCode(err error) string { return remoteErrorCode(err) }
 // file still has req.BaseSHA256 (when given). A lost reply is retried with
 // the same edit id, so an edit is never applied twice.
 func (a *App) EditRemoteFile(serverName string, req EditRequest) (EditResult, error) {
-	server, err := a.GetServer(serverName)
+	server, err := a.serverForPaths(context.Background(), serverName, req.Path)
 	if err != nil {
 		return EditResult{}, err
 	}

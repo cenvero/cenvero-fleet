@@ -4,6 +4,7 @@
 package core
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -331,7 +332,7 @@ func (a *App) UploadDir(serverName, localDir, remoteDir string, opts FileTransfe
 // uploadDir is UploadDir; without keepPerm new directories get the usual
 // permissions instead.
 func (a *App) uploadDir(serverName, localDir, remoteDir string, opts FileTransferOptions, progress ProgressFunc, keepPerm bool) (int, error) {
-	server, err := a.GetServer(serverName)
+	server, err := a.serverForPaths(context.Background(), serverName, remoteDir)
 	if err != nil {
 		return 0, err
 	}
@@ -378,7 +379,7 @@ func (a *App) uploadDir(serverName, localDir, remoteDir string, opts FileTransfe
 // escape localDir. Returns the number of files downloaded (directories are not
 // counted).
 func (a *App) DownloadDir(serverName, remoteDir, localDir string, opts FileTransferOptions, progress ProgressFunc) (int, error) {
-	server, err := a.GetServer(serverName)
+	server, err := a.serverForPaths(context.Background(), serverName, remoteDir)
 	if err != nil {
 		return 0, err
 	}

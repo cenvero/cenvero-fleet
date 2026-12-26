@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"compress/bzip2"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -67,7 +68,7 @@ func (a *App) ChmodPath(server, p, octalMode string) error {
 		a.auditArchive("file.chmod", server, fmt.Sprintf("%s mode %04o", p, m))
 		return nil
 	}
-	record, err := a.GetServer(server)
+	record, err := a.serverForPaths(context.Background(), server, p)
 	if err != nil {
 		return err
 	}
@@ -454,7 +455,7 @@ func (a *App) CompressPathsWithOptions(server, dir string, names []string, archi
 		return a.CompressLocalFolder(root, dir, names, archiveName, format, opts)
 	}
 
-	record, err := a.GetServer(server)
+	record, err := a.serverForPaths(context.Background(), server, dir)
 	if err != nil {
 		return err
 	}
@@ -810,7 +811,7 @@ func (a *App) ExtractArchive(server, archivePath string) error {
 			return err
 		}
 	} else {
-		record, err := a.GetServer(server)
+		record, err := a.serverForPaths(context.Background(), server, archivePath)
 		if err != nil {
 			return err
 		}

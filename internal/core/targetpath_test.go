@@ -4,9 +4,15 @@
 package core
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/cenvero/fleet/internal/transport"
+	"github.com/cenvero/fleet/pkg/proto"
 )
 
 func TestTargetPathStyleOperationsAreHostIndependent(t *testing.T) {
@@ -229,4 +235,44 @@ func TestLocalPathCaseInsensitiveMatchesFilesystem(t *testing.T) {
 	if got != observed {
 		t.Fatalf("LocalPathCaseInsensitive = %v, observed aliasing = %v", got, observed)
 	}
+}
+
+// A server that was never reached has no OS on record. A path that looks like a
+// Windows one is not read by POSIX rules then: the agent is asked first.
+func TestPathsOfAServerWithUnknownOS(t *testing.T) {
+	app := newDashboardTestApp(t)
+	var sent []string
+	var down error
+	app.ReverseRPCContext = func(_ context.Context, _ string, env proto.Envelope) (proto.Envelope, error) {
+		sent = append(sent, env.Action)
+		if down != nil {
+			return proto.Envelope{}, down
+		}
+		if env.Action == "hello" {
+			return proto.Envelope{Payload: proto.HelloPayload{NodeName: "win", OS: "windows"}}, nil
+		}
+		return proto.Envelope{Payload: proto.FileOpResult{}}, nil
+	}
+	mustAddServer(t, app, ServerRecord{Name: "win", Mode: transport.ModeReverse})
+	check := func(what string, err error, wantErr, wantSent string) {
+		t.Helper()
+		if (err == nil) != (wantErr == "") || (err != nil && !strings.Contains(err.Error(), wantErr)) {
+			t.Errorf("%s: err = %v, want %q", what, err, wantErr)
+		}
+		if got := strings.Join(sent, " "); got != wantSent {
+			t.Errorf("%s: sent %q, want %q", what, got, wantSent)
+		}
+		sent = nil
+	}
+	check("a Windows path", app.RemoteMkdir("win", `C:\data\new`), "", "hello file.mkdir")
+	check("a Windows path with ..", app.RemoteDelete("win", `C:\data\..\new`, true), `".." components`, "hello")
+	check("a reserved name", app.RemoteMkdir("win", `C:\data\con`), "reserved", "hello")
+	check("a POSIX path", app.RemoteMkdir("win", "/data/new"), "", "file.mkdir")
+	down = errors.New("not connected")
+	check("an agent that does not answer", app.RemoteMkdir("win", `C:\data\new`), "not connected", "hello")
+	down = nil
+	if err := app.UpdateServer("win", func(s *ServerRecord) error { s.Observed.OS = "windows"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	check("a known OS", app.RemoteMkdir("win", `C:\data\new`), "", "file.mkdir")
 }

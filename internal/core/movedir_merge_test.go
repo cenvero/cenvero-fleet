@@ -4,11 +4,15 @@
 package core
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/cenvero/fleet/internal/transport"
+	"github.com/cenvero/fleet/pkg/proto"
 )
 
 func readOrEmpty(t *testing.T, path string) string {
@@ -120,6 +124,37 @@ func TestMoveDirSameServerKeepsTheRenameError(t *testing.T) {
 	}
 	if readOrEmpty(t, filepath.Join(src, "a.txt")) != "a" || readOrEmpty(t, dst) != "a file" {
 		t.Fatal("the failed move changed files")
+	}
+}
+
+// A rename on Windows replaces a file with a folder, so the controller refuses
+// that for a Windows server before it asks for the rename.
+func TestRenameOfAFolderOverAFileIsRefusedForWindows(t *testing.T) {
+	app := newDashboardTestApp(t)
+	isDir := map[string]bool{`C:\src`: true, `C:\file`: false, `C:\other`: false, `C:\dir`: true}
+	var renames []string
+	app.ReverseRPCContext = func(_ context.Context, _ string, env proto.Envelope) (proto.Envelope, error) {
+		switch p := env.Payload.(type) {
+		case proto.FileStatPayload:
+			dir, ok := isDir[p.Path]
+			if !ok {
+				return proto.Envelope{Error: &proto.Error{Code: "stat_failed", Message: "not there"}}, nil
+			}
+			return proto.Envelope{Payload: proto.FileStatResult{Entry: proto.FileEntry{Path: p.Path, IsDir: dir}}}, nil
+		case proto.FileRenamePayload:
+			renames = append(renames, p.To)
+		}
+		return proto.Envelope{Payload: proto.FileOpResult{}}, nil
+	}
+	mustAddServer(t, app, ServerRecord{Name: "win", Mode: transport.ModeReverse, Observed: ServerObservation{OS: "windows"}})
+	if err := app.RemoteRename("win", `C:\src`, `C:\file`); remoteErrorCode(err) != errCodeRenameFailed || len(renames) != 0 {
+		t.Fatalf("folder over a file: %v, renamed %q; want it refused", err, renames)
+	}
+	for _, mv := range [][2]string{{`C:\other`, `C:\file`}, {`C:\src`, `C:\new`}, {`C:\src`, `C:\dir`}} {
+		renames = nil
+		if err := app.RemoteRename("win", mv[0], mv[1]); err != nil || len(renames) != 1 {
+			t.Errorf("rename %s to %s: %v, sent %q; want it left to the agent", mv[0], mv[1], err, renames)
+		}
 	}
 }
 

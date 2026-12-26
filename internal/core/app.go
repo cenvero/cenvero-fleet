@@ -1958,21 +1958,53 @@ const (
 // copy) with what the agent's hello says now. On any failure the copy keeps
 // what the record says.
 func (a *App) refreshAgentCapabilities(ctx context.Context, server *ServerRecord) {
+	_ = a.askAgent(ctx, server)
+}
+
+// askAgent is refreshAgentCapabilities that says why the agent could not be
+// asked.
+func (a *App) askAgent(ctx context.Context, server *ServerRecord) error {
 	resp, err := a.callRPCContext(ctx, *server, proto.Envelope{
 		Action:  "hello",
 		Payload: map[string]any{"controller_id": a.Config.InstanceID},
 	})
-	if err != nil || resp.Error != nil {
-		return
+	if err != nil {
+		return err
+	}
+	if resp.Error != nil {
+		return remoteErr(resp.Error)
 	}
 	hello, err := proto.DecodeHelloPayload(resp.Payload)
 	if err != nil {
-		return
+		return err
 	}
 	server.Capabilities = hello.Capabilities
 	if strings.TrimSpace(hello.OS) != "" {
 		server.Observed.OS = hello.OS
 	}
+	return nil
+}
+
+// serverForPaths is GetServer for an operation on paths of that server. How a
+// path is read depends on the server's OS (see TargetPathStyleForServer), which
+// the record holds only once the agent has answered for the first time. Before
+// that C:\data would be refused, or taken for the name of one file. So when one
+// of the paths looks like a Windows path and the OS is not known, the agent is
+// asked first. The record it returns is a copy that has the answer.
+func (a *App) serverForPaths(ctx context.Context, name string, paths ...string) (ServerRecord, error) {
+	server, err := a.GetServer(name)
+	if err != nil || strings.TrimSpace(server.Observed.OS) != "" || TargetPathStyleForServer(server).IsWindows() {
+		return server, err
+	}
+	if !slices.ContainsFunc(paths, func(p string) bool {
+		return strings.Contains(p, `\`) || TargetPathStyleForPath(p).IsWindows()
+	}) {
+		return server, nil
+	}
+	if err := a.askAgent(ctx, &server); err != nil {
+		return ServerRecord{}, err
+	}
+	return server, nil
 }
 
 // execPayloadWithEnv builds the shell.exec payload for command + env, choosing

@@ -232,7 +232,7 @@ func (a *App) RemoteMkdir(serverName, remotePath string) error {
 
 // RemoteDelete removes a file or directory on a managed server.
 func (a *App) RemoteDelete(serverName, remotePath string, recursive bool) error {
-	server, err := a.GetServer(serverName)
+	server, err := a.serverForPaths(context.Background(), serverName, remotePath)
 	if err != nil {
 		return err
 	}
@@ -248,7 +248,7 @@ func (a *App) RemoteDelete(serverName, remotePath string, recursive bool) error 
 
 // RemoteRename renames/moves a path on a managed server.
 func (a *App) RemoteRename(serverName, from, to string) error {
-	server, err := a.GetServer(serverName)
+	server, err := a.serverForPaths(context.Background(), serverName, from)
 	if err != nil {
 		return err
 	}
@@ -258,11 +258,34 @@ func (a *App) RemoteRename(serverName, from, to string) error {
 	if err := a.validateRemoteTargetPath(serverName, to); err != nil {
 		return err
 	}
+	if TargetPathStyleForServer(server).IsWindows() {
+		if err := a.refuseFolderOverFile(serverName, from, to); err != nil {
+			return err
+		}
+	}
+	return a.renameRemote(serverName, from, to)
+}
+
+// refuseFolderOverFile refuses to rename a folder onto a file. Windows would
+// replace the file with the folder, and it would be gone without a word; every
+// other system refuses such a rename itself.
+func (a *App) refuseFolderOverFile(serverName, from, to string) error {
+	dst, err := a.StatRemoteFile(serverName, to)
+	if err != nil || dst.Entry.IsDir {
+		return nil // nothing there, or a folder: the rename itself decides
+	}
+	if src, err := a.StatRemoteFile(serverName, from); err != nil || !src.Entry.IsDir {
+		return nil
+	}
+	return &remoteError{Code: errCodeRenameFailed, Message: fmt.Sprintf("cannot replace the file %s with the folder %s", to, from)}
+}
+
+func (a *App) renameRemote(serverName, from, to string) error {
 	return a.simpleFileOp(serverName, proto.ActionFileRename, proto.FileRenamePayload{From: from, To: to}, "file.rename", from+" -> "+to)
 }
 
 func (a *App) validateRemoteTargetPath(serverName, target string) error {
-	server, err := a.GetServer(serverName)
+	server, err := a.serverForPaths(context.Background(), serverName, target)
 	if err != nil {
 		return err
 	}
@@ -837,7 +860,7 @@ func (a *App) UploadFile(serverName, localPath, remotePath string, opts FileTran
 // chunk is sent (one already on the wire completes first) and the partial
 // remote file is kept for a later run to resume.
 func (a *App) UploadFileContext(ctx context.Context, serverName, localPath, remotePath string, opts FileTransferOptions, progress ProgressFunc) (proto.FileFinalizeResult, error) {
-	server, err := a.GetServer(serverName)
+	server, err := a.serverForPaths(ctx, serverName, remotePath)
 	if err != nil {
 		return proto.FileFinalizeResult{}, err
 	}
@@ -1367,7 +1390,7 @@ var errRemoteChangedDuringDownload = errors.New("remote file changed while it wa
 // downloadFile is DownloadFile that also returns the SHA-256 of the installed
 // file.
 func (a *App) downloadFile(ctx context.Context, serverName, remotePath, localPath string, opts FileTransferOptions, progress ProgressFunc) (_ proto.FileStatResult, _ string, retErr error) {
-	server, err := a.GetServer(serverName)
+	server, err := a.serverForPaths(ctx, serverName, remotePath)
 	if err != nil {
 		return proto.FileStatResult{}, "", err
 	}

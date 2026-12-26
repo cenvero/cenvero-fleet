@@ -4,6 +4,7 @@
 package core
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -110,7 +111,7 @@ func sortListEntries(entries []proto.FileEntry) {
 // across both legs. An existing destination directory receives the file
 // inside it, as with cp.
 func (a *App) CopyFile(srcServer, srcPath, dstServer, dstPath string, opts FileTransferOptions, progress ProgressFunc) (proto.FileFinalizeResult, error) {
-	dstRecord, err := a.GetServer(dstServer)
+	dstRecord, err := a.serverForPaths(context.Background(), dstServer, dstPath)
 	if err != nil {
 		return proto.FileFinalizeResult{}, err
 	}
@@ -121,7 +122,7 @@ func (a *App) CopyFile(srcServer, srcPath, dstServer, dstPath string, opts FileT
 	if err := rejectDotComponents(dstStyle, dstPath); err != nil {
 		return proto.FileFinalizeResult{}, err
 	}
-	srcRecord, err := a.GetServer(srcServer)
+	srcRecord, err := a.serverForPaths(context.Background(), srcServer, srcPath)
 	if err != nil {
 		return proto.FileFinalizeResult{}, err
 	}
@@ -565,11 +566,11 @@ func (o *orderedHasher) sum() string {
 // own. Returns the number of regular files copied (directories are not
 // counted).
 func (a *App) CopyDir(srcServer, srcPath, dstServer, dstPath string, opts FileTransferOptions, progress ProgressFunc) (int, error) {
-	srcRecord, err := a.GetServer(srcServer)
+	srcRecord, err := a.serverForPaths(context.Background(), srcServer, srcPath)
 	if err != nil {
 		return 0, err
 	}
-	dstRecord, err := a.GetServer(dstServer)
+	dstRecord, err := a.serverForPaths(context.Background(), dstServer, dstPath)
 	if err != nil {
 		return 0, err
 	}
@@ -730,7 +731,7 @@ func (a *App) MoveDir(srcServer, srcPath, dstServer, dstPath string, opts FileTr
 // are removed only once empty, never recursively: whatever was not moved, or
 // appeared meanwhile, stays where it is.
 func (a *App) mergeRemoteDir(serverName, srcPath, dstPath string, renameErr error) (int, error) {
-	server, err := a.GetServer(serverName)
+	server, err := a.serverForPaths(context.Background(), serverName, srcPath, dstPath)
 	if err != nil {
 		return 0, err
 	}
@@ -822,7 +823,7 @@ func (a *App) mergeRemoteDir(serverName, srcPath, dstPath string, renameErr erro
 		return 0, err
 	}
 	for i, mv := range moves {
-		if err := a.RemoteRename(serverName, mv.from, mv.to); err != nil {
+		if err := a.renameRemote(serverName, mv.from, mv.to); err != nil {
 			return i, fmt.Errorf("merge %s into %s: moved %d of %d entries, the rest is still in the source; %s: %w",
 				srcPath, dstPath, i, len(moves), mv.from, err)
 		}
@@ -838,7 +839,7 @@ func (a *App) mergeRemoteDir(serverName, srcPath, dstPath string, renameErr erro
 
 // rejectRemoteDotPath applies rejectDotComponents with serverName's path style.
 func (a *App) rejectRemoteDotPath(serverName, p string) error {
-	server, err := a.GetServer(serverName)
+	server, err := a.serverForPaths(context.Background(), serverName, p)
 	if err != nil {
 		return err
 	}
@@ -857,7 +858,7 @@ func (a *App) auditMove(srcServer, srcPath, dstServer, dstPath string) {
 // EstimateRemoteTree returns the file count and total bytes under a remote path
 // (bounded by scanRemoteDir's depth/file caps). Used for transfer confirmations.
 func (a *App) EstimateRemoteTree(serverName, remotePath string) (files int, bytes int64, err error) {
-	server, err := a.GetServer(serverName)
+	server, err := a.serverForPaths(context.Background(), serverName, remotePath)
 	if err != nil {
 		return 0, 0, err
 	}
