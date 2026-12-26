@@ -6,6 +6,7 @@ import SwiftUI
 @main
 struct FleetApp: App {
     @State private var model = AppModel()
+    @AppStorage("menuBar") private var menuBar = true
     init() { quietScrollBars() }
 
     var body: some Scene {
@@ -18,6 +19,7 @@ struct FleetApp: App {
                 .frame(minWidth: 900, minHeight: 600)
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in model.look(false) }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.look(true) }
+                .onAppear { Look.chosen.apply() }
                 .task { await Snapshots.takeIfAsked(model) }
                 .task { await LiveTest.runIfAsked(model) }
                 .task { await model.stayConnected() }
@@ -72,7 +74,7 @@ struct FleetApp: App {
 
         Settings { SettingsView().environment(model) }
 
-        MenuBarExtra("Fleet", systemImage: model.insights.isEmpty ? "server.rack" : "exclamationmark.triangle") {
+        MenuBarExtra("Fleet", systemImage: model.insights.isEmpty ? "server.rack" : "exclamationmark.triangle", isInserted: $menuBar) {
             MenuBarView().environment(model)
         }
         .menuBarExtraStyle(.window)

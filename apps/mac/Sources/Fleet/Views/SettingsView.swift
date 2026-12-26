@@ -2,11 +2,15 @@
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
 import FleetKit
+import ServiceManagement
 import SwiftUI
 
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @AppStorage("notify") private var notify = true
+    @AppStorage("look") private var look = Look.system
+    @AppStorage("menuBar") private var menuBar = true
+    @State private var atLogin = SMAppService.mainApp.status == .enabled
     @State private var tab: Int
     @State private var updates: API.Updates?
     @State private var checking = false
@@ -19,20 +23,29 @@ struct SettingsView: View {
         TabView(selection: $tab) {
             Tab(value: 0) {
                 Form {
-                    Toggle("Show details beside lists", isOn: $model.details)
-                    LabeledContent("Text size") {
-                        HStack {
-                            Button("Smaller") { model.zoom(by: -0.1) }.disabled(model.zoom <= 0.85)
-                            Text("\(Int((model.zoom * 100).rounded()))%")
-                            Button("Larger") { model.zoom(by: 0.1) }.disabled(model.zoom >= 1.4)
-                            Button("Actual size") { model.zoom(by: 0) }
+                    Section("Appearance") {
+                        Explained("Colours", "Light, dark, or as the system has them") {
+                            Picker("Colours", selection: $look) { ForEach(Look.allCases, id: \.self) { Text($0.words).tag($0) } }.labelsHidden().fixedSize()
                         }
+                        Explained("Text size", "Everything in the window grows with it. ⌘+ and ⌘– do the same") {
+                            HStack {
+                                Button("Smaller") { model.zoom(by: -0.1) }.disabled(model.zoom <= 0.85)
+                                Text("\(Int((model.zoom * 100).rounded()))%").frame(width: 42)
+                                Button("Larger") { model.zoom(by: 0.1) }.disabled(model.zoom >= 1.4)
+                            }
+                        }
+                        Explained("Details beside lists", "What is picked in a list is explained beside it") { Toggle("Details beside lists", isOn: $model.details).labelsHidden() }
+                    }
+                    Section("While you do something else") {
+                        Explained("Tell me when a server needs me", "With a notification, while this window is not in front") { Toggle("Tell me when a server needs me", isOn: $notify).labelsHidden() }
+                        Explained("Show in the menu bar", "How your servers are, at a glance and without this window") { Toggle("Show in the menu bar", isOn: $menuBar).labelsHidden() }
+                        Explained("Open when I log in", "So that nothing is missed after a restart of this Mac") { Toggle("Open when I log in", isOn: Binding(get: { atLogin }, set: { openAtLogin($0) })).labelsHidden() }
                     }
                 }
+                .onChange(of: look) { look.apply() }
             } label: { Label("General", systemImage: "gearshape") }
             Tab(value: 1) {
                 Form {
-                    Toggle("Tell me when a server needs me", isOn: $notify)
                     if let notices = model.features.notices {
                         ForEach(notices.targets, id: \.id) { target in
                             Section(target.shown) {
@@ -48,6 +61,13 @@ struct SettingsView: View {
         }
         .formStyle(.grouped).font(.reading).monospacedDigit().tint(Ink.text2)
         .frame(width: 580 * Metrics.zoom, height: 410 * Metrics.zoom)
+    }
+
+    private func openAtLogin(_ on: Bool) {
+        do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch { model.report(error) }
+        // The system may want a yes in its own settings first.
+        if SMAppService.mainApp.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+        atLogin = SMAppService.mainApp.status == .enabled
     }
 
     private var backup: some View {
@@ -123,4 +143,20 @@ struct SettingsView: View {
         default: step.summary ?? "Updating"
         }
     }
+}
+
+/// Light, dark, or whatever the system has.
+enum Look: String, CaseIterable {
+    case system, light, dark
+    var words: String { switch self { case .system: "As the system"; case .light: "Light"; case .dark: "Dark" } }
+    func apply() { NSApp.appearance = switch self { case .system: nil; case .light: NSAppearance(named: .aqua); case .dark: NSAppearance(named: .darkAqua) } }
+    static var chosen: Look { UserDefaults.standard.string(forKey: "look").flatMap(Look.init) ?? .system }
+}
+
+/// A setting, what it does in a sentence, and its control.
+struct Explained<Control: View>: View {
+    var title, about: String
+    @ViewBuilder var control: Control
+    init(_ title: String, _ about: String, @ViewBuilder control: () -> Control) { self.title = title; self.about = about; self.control = control() }
+    var body: some View { LabeledContent { control } label: { Text(title); Text(about) } }
 }
