@@ -102,25 +102,6 @@ public struct AnswerGroup: Identifiable, Hashable, Sendable {
     }
 }
 
-public struct Playbook: Identifiable, Hashable, Sendable {
-    public enum Mark: String, Sendable { case ok, changed, skipped, failed, unreachable, running, waiting }
-    public struct Task: Identifiable, Hashable, Sendable {
-        public var id: String { name }
-        public var name: String
-        public var marks: [Mark]
-        public init(name: String, marks: [Mark]) { self.name = name; self.marks = marks }
-    }
-    public var id: String { name }
-    public var name, status: String
-    public var failed: Bool
-    public var servers: [String]
-    public var tasks: [Task]
-    public var failure: String?
-    public init(name: String, status: String, failed: Bool = false, servers: [String] = [], tasks: [Task] = [], failure: String? = nil) {
-        self.name = name; self.status = status; self.failed = failed; self.servers = servers; self.tasks = tasks; self.failure = failure
-    }
-}
-
 public struct FileEntry: Identifiable, Hashable, Sendable {
     public var id: String { name }
     public var name: String

@@ -5,7 +5,7 @@ import Foundation
 
 /// The daemon, as the app sees it.
 public struct FleetClient: Sendable {
-    private let connection: Connection
+    let connection: Connection
 
     public init(socket: String) { connection = Connection(socket: socket) }
 
@@ -126,17 +126,22 @@ public struct FleetClient: Sendable {
         }
     }
 
-    private func get<T: Decodable>(_ path: String, _ query: [(String, String)] = []) async throws -> T {
+    func get<T: Decodable>(_ path: String, _ query: [(String, String)] = []) async throws -> T {
         try API.decoder().decode(T.self, from: try await send("GET", path, query))
     }
-    private func post<T: Decodable>(_ path: String, json: [String: JSON]? = nil) async throws -> T {
+    func post<T: Decodable>(_ path: String, json: [String: JSON]? = nil) async throws -> T {
         try API.decoder().decode(T.self, from: try await send("POST", path, body: try json.map { try JSONEncoder().encode($0) }))
     }
-    private func post<T: Decodable>(_ path: String, _ query: [(String, String)]) async throws -> T {
+    func post<T: Decodable>(_ path: String, encoded value: some Encodable) async throws -> T {
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        return try API.decoder().decode(T.self, from: try await send("POST", path, body: try encoder.encode(value)))
+    }
+    func post<T: Decodable>(_ path: String, _ query: [(String, String)]) async throws -> T {
         try API.decoder().decode(T.self, from: try await send("POST", path, query))
     }
-    private func post(_ path: String, json: [String: JSON]) async throws { try await send("POST", path, body: try JSONEncoder().encode(json)) }
-    private func post(_ path: String, _ query: [(String, String)]) async throws { try await send("POST", path, query) }
+    func post(_ path: String, json: [String: JSON]) async throws { try await send("POST", path, body: try JSONEncoder().encode(json)) }
+    func post(_ path: String, _ query: [(String, String)]) async throws { try await send("POST", path, query) }
 
     @discardableResult
     private func send(_ method: String, _ path: String, _ query: [(String, String)] = [], body: Data? = nil, type: String = "application/json") async throws -> Data {

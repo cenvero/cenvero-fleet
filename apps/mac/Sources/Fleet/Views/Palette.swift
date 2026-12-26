@@ -23,7 +23,7 @@ struct Palette: View {
             all.append(Entry(symbol: "apple.terminal", title: "Terminal on \(server.name)", hint: "") { model.open(server.name) })
             if server.health == .offline { all.append(Entry(symbol: "arrow.clockwise", title: "Reconnect \(server.name)", hint: "") { model.reconnect(server.name) }) }
         }
-        for playbook in model.playbooks { all.append(Entry(symbol: "book.closed", title: "Run \(playbook.name)", hint: playbook.status) { model.show(.playbooks) }) }
+        for playbook in model.playbooks.library.playbooks { all.append(Entry(symbol: "book.closed", title: "Playbook \(playbook.name)", hint: "") { model.playbooks.choose(playbook.path, in: model); model.show(.playbooks) }) }
         all.append(Entry(symbol: "plus", title: "Add a server", hint: "") { model.addingServer = true })
         all.append(Entry(symbol: "command", title: "Run a command on many servers", hint: "") { model.show(.run) })
         let words = model.query.lowercased().split(separator: " ")

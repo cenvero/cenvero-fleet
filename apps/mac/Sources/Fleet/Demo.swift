@@ -76,19 +76,31 @@ enum Demo {
         AnswerGroup(servers: ["web-03"], exitCode: 0, output: "nginx version: nginx/1.28.0"),
     ]
 
-    static let playbooks = [
-        Playbook(name: "patch-debian.yml", status: "Failed on 1 of 4, today", failed: true, servers: ["db-01", "queue-01", "cache-01", "backup-01"], tasks: [
-            .init(name: "Update the package lists", marks: [.changed, .changed, .changed, .changed]),
-            .init(name: "Install all upgrades", marks: [.changed, .changed, .changed, .changed]),
-            .init(name: "Restart changed services", marks: [.changed, .changed, .ok, .ok]),
-            .init(name: "Restart for a new kernel", marks: [.skipped, .skipped, .skipped, .changed]),
-            .init(name: "Wait until it answers", marks: [.ok, .ok, .ok, .failed]),
-        ], failure: "TASK [Wait until it answers]\nfatal: [backup-01]: UNREACHABLE! => no answer for 300 seconds"),
-        Playbook(name: "web.yml", status: "No changes, today"),
-        Playbook(name: "users.yml", status: "2 changes, yesterday"),
-        Playbook(name: "backups.yml", status: "No changes, Thursday"),
-        Playbook(name: "firewall.yml", status: "Never run"),
-    ]
+    private static func decoded<T: Decodable>(_ json: String) -> T {
+        do { return try API.decoder().decode(T.self, from: Data(json.utf8)) } catch { fatalError("demo data: \(error)") }
+    }
+    private static func ago(_ hours: Double) -> String { now.addingTimeInterval(-hours * 3600).formatted(.iso8601) }
+
+    static let library: Ansible.Library = {
+        let list = [("patch-debian.yml", "all", "failed", 3.0), ("web.yml", "role_web", "succeeded", 5.4), ("users.yml", "all", "succeeded", 21), ("backups.yml", "role_backup", "succeeded", 51)].map { name, hosts, state, hours in
+            #"{"path":"/a/\#(name)","name":"\#(name)","plays":[{"name":"","hosts":"\#(hosts)"}],"prompts":false,"last_run":{"id":"\#(name)","state":"\#(state)","check":false,"created_at":"\#(ago(hours))"}}"#
+        }
+        return decoded(#"{"folders":[{"path":"/a","name":"ansible","playbooks":[\#(list.joined(separator: ","))]}]}"#)
+    }()
+
+    static let run: Ansible.Run = {
+        let servers = ["db-01", "queue-01", "cache-01", "backup-01"]
+        let tasks: [(String, [String])] = [("Update the package lists", ["changed", "changed", "changed", "changed"]), ("Install all upgrades", ["changed", "changed", "changed", "changed"]), ("Restart changed services", ["changed", "changed", "ok", "ok"]),
+                                           ("Restart for a new kernel", ["skipped", "skipped", "skipped", "changed"]), ("Wait until it answers", ["ok", "ok", "ok", "unreachable"])]
+        let rows = tasks.enumerated().map { number, task in
+            let results = zip(servers, task.1).map { server, status in
+                #"{"task":\#(number + 2),"server":"\#(server)","status":"\#(status)"\#(status == "unreachable" ? #","message":"No answer for 300 seconds. The server had just been restarted.""# : "")}"#
+            }
+            return #"{"id":\#(number + 2),"play":1,"name":"\#(task.0)","results":[\#(results.joined(separator: ","))]}"#
+        }
+        let recap = servers.map { #"{"server":"\#($0)","status":"\#($0 == "backup-01" ? "unreachable" : "changed")","ok":4,"changed":3,"failed":0,"skipped":1,"unreachable":\#($0 == "backup-01" ? 1 : 0)}"# }
+        return decoded(#"{"id":"demo","state":"failed","playbook":"/a/patch-debian.yml","name":"patch-debian.yml","servers":["\#(servers.joined(separator: #"",""#))"],"check":false,"created_at":"\#(ago(3))","recap":[\#(recap.joined(separator: ","))],"plays":[{"id":1,"name":"","tasks":[\#(rows.joined(separator: ","))]}]}"#)
+    }()
 
     static let approvals = [
         API.Approval(id: "1", server: "web-03", command: "apt-mark unhold nginx && apt-get install -y nginx=1.30.2-1", status: "pending", requested: .now.addingTimeInterval(-300), requestedBy: "token:deploy"),

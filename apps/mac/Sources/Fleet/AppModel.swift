@@ -73,10 +73,10 @@ final class AppModel {
     var insights: [Insight] = []
     var history = History(from: .now.addingTimeInterval(-86400), to: .now, rows: [], events: [])
     var hours = 24
-    var playbooks: [Playbook] = []
     var approvals: [API.Approval] = []
     var hello: API.Hello?
     let runner = Runner()
+    let playbooks = PlaybookModel()
 
     /// The daemon; nil in the demo.
     private(set) var client: FleetClient?
@@ -86,7 +86,7 @@ final class AppModel {
         isDemo = demo
         guard demo else { return }
         setup = .ready
-        servers = Demo.servers; insights = Demo.insights; history = Demo.history; playbooks = Demo.playbooks; approvals = Demo.approvals
+        servers = Demo.servers; insights = Demo.insights; history = Demo.history; playbooks.show(library: Demo.library, run: Demo.run); approvals = Demo.approvals
         runner.show(command: "nginx -v", servers: ["web-01", "web-02", "web-03"], groups: Demo.answers)
     }
 
@@ -181,17 +181,20 @@ final class AppModel {
     private func follow(_ client: FleetClient) async throws {
         self.client = client
         runner.client = client
+        playbooks.client = client
         let events = try await client.stream("/api/app/events")
         for try await event in events {
             switch event.event {
             case "ready":
                 hello = try await client.hello()
                 try await refresh(Set(Topic.allCases))
+                if hello?.features.contains("ansible") == true { try await playbooks.refresh(["ansible.status", "ansible.library", "ansible.runs"]) }
                 withAnimation(.smooth(duration: 0.5)) { setup = .ready; online = true }
             case "changed":
                 struct Change: Decodable { var topics: [String] }
                 let change = try API.decoder().decode(Change.self, from: Data(event.data.utf8))
                 try await refresh(Set(change.topics.compactMap(Topic.init)))
+                if change.topics.contains(where: { $0.hasPrefix("ansible.") }) { try await playbooks.refresh(Set(change.topics)) }
             default: break
             }
         }
