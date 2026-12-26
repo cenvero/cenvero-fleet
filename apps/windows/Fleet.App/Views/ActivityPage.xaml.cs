@@ -12,9 +12,9 @@ public sealed partial class EventRow(Activity activity, IReadOnlyList<string> se
     public string At => at;
     public string Title => activity.Title;
     private bool IsCommand => activity.Kind == ActivityKind.Exec && activity.Server is not null;
-    /// <summary>The text of a command is for engineers, who can ask for it.</summary>
-    public string Detail => IsCommand ? "" : activity.Detail;
-    public string Exact => IsCommand ? activity.Detail : "";
+    /// <summary>The text of a command and whole paths are for engineers, who can ask for them.</summary>
+    public string Detail => IsCommand ? "" : activity.Kind == ActivityKind.Transfer ? Wording.FileNames(activity.Detail) : activity.Detail;
+    public string Exact => Detail == activity.Detail ? "" : activity.Detail;
     public bool HasExact => Exact.Length > 0;
     /// <summary>Those that the title does not name already.</summary>
     public List<StepLink> Servers => [.. servers.Take(Most).Where(s => !activity.Title.Contains(s, StringComparison.Ordinal)).Select(s => new StepLink(s, () => open(s)))];

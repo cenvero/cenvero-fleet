@@ -158,7 +158,7 @@ public sealed partial class SummaryPanel : UserControl
         {
             var bad = item.Kind is "alert" or "offline";
             // The text of a command is for engineers; Activity has it.
-            var line = Row(new FontIcon { Glyph = Glyph(item.Kind), FontSize = 15, Width = 20, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 3, 0, 0), Foreground = Paint.Brush(bad ? "InkRed" : "InkText3", ActualTheme) }, Two(item.Title, item.Kind == "exec" ? "" : item.Detail, false));
+            var line = Row(new FontIcon { Glyph = Glyph(item.Kind), FontSize = 15, Width = 20, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 3, 0, 0), Foreground = Paint.Brush(bad ? "InkRed" : "InkText3", ActualTheme) }, Two(item.Title, item.Kind switch { "exec" => "", "transfer" => Wording.FileNames(item.Detail), _ => item.Detail }, false));
             End(line, new TextBlock { Text = Wording.Ago(item.At, main.Model.Now), Style = Paint.Style("Quiet"), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 1, 0, 0) });
             Events.Children.Add(line);
         }

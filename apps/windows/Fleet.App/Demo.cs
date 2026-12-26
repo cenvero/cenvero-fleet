@@ -42,7 +42,7 @@ internal static class Demo
         new("stage-02", "Staging", "Ubuntu 26.04", "Idle", Health.Ok, 0.07, 0.22, 0.35, "18 days", []),
         new("stage-win", "Staging", "Windows Server 2025", "IIS", Health.Ok, 0.18, 0.48, 0.37, "5 days", [], IsWindows: true),
         new("backup-01", "Backups", "Debian 13", "No answer", Health.Offline, null, null, null, "–", []),
-        new("backup-02", "Backups", "Debian 13", "Next backup at 02:00", Health.Ok, 0.08, 0.26, 0.64, "31 days", []),
+        new("backup-02", "Backups", "Debian 13", "Next backup at " + At("", 2, 0), Health.Ok, 0.08, 0.26, 0.64, "31 days", []),
     ];
 
     private static List<double?> Course(params IEnumerable<double?>[] parts) => [.. parts.SelectMany(p => p)];
@@ -212,29 +212,31 @@ internal static class Demo
         Name = name, ActiveState = state switch { "running" => "active", "failed" => "failed", _ => "inactive" }, SubState = state, Description = what, Failed = state == "failed", Tracked = tracked,
     };
 
+    private static string At(string day, int hour, int minute) => day + Wording.Clock(new DateTimeOffset(DateTime.Today.AddHours(hour).AddMinutes(minute)));
+
     public static IReadOnlyList<Api.Service> Services(string server) => server == "stage-win"
         ? [Service("W3SVC", "Two sites"), Service("MSSQLSERVER", "SQL Server 2025"), Service("TermService", "Lets you see the screen"), Service("Spooler", "Printing", "dead", tracked: false), Service("fleet-agent", "Talks to Fleet")]
         :
         [
             Service("postgresql.service", "Version 18, 214 connections"), Service("pgbouncer.service", "Connection pool"), Service("node-exporter.service", "Readings for Prometheus", "failed"),
-            Service("ssh.service", "Lets you sign in"), Service("cron.service", "Next one at 02:00"), Service("fleet-agent.service", "Talks to Fleet", tracked: false),
+            Service("ssh.service", "Lets you sign in"), Service("cron.service", "Next one at " + At("", 2, 0)), Service("fleet-agent.service", "Talks to Fleet", tracked: false),
             Service("apt-daily.service", "Daily package lists", "dead", tracked: false), Service("systemd-timesyncd.service", "Keeps the time right", tracked: false),
         ];
 
     public static readonly IReadOnlyList<FileEntry> Files = [.. new (string Name, long Megabytes, string Changed)[]
     {
-        ("21.log", 11_800, "Mon 23:59"), ("22.log", 12_100, "Tue 23:59"), ("23.log", 12_400, "Wed 23:59"), ("24.log", 12_200, "Thu 23:59"), ("25.log", 12_600, "Fri 23:59"),
-        ("26.log", 1_900, "14:41"), ("20.log.gz", 38, "Sun 00:10"), ("19.log.gz", 41, "Sat 00:10"), ("18.log.gz", 40, "Fri 00:10"), ("17.log.gz", 39, "Thu 00:10"),
+        ("21.log", 11_800, At("Mon ", 23, 59)), ("22.log", 12_100, At("Tue ", 23, 59)), ("23.log", 12_400, At("Wed ", 23, 59)), ("24.log", 12_200, At("Thu ", 23, 59)), ("25.log", 12_600, At("Fri ", 23, 59)),
+        ("26.log", 1_900, At("", 14, 41)), ("20.log.gz", 38, At("Sun ", 0, 10)), ("19.log.gz", 41, At("Sat ", 0, 10)), ("18.log.gz", 40, At("Fri ", 0, 10)), ("17.log.gz", 39, At("Thu ", 0, 10)),
     }.Select(f => new FileEntry("postgresql-2026-12-" + f.Name, "/var/log/postgresql/postgresql-2026-12-" + f.Name, false, false, f.Megabytes << 20, f.Changed))];
 
     public static readonly IReadOnlyList<FileEntry> WindowsFiles =
     [
-        new("W3SVC1", @"C:\inetpub\logs\LogFiles\W3SVC1", true, false, 0, "14:41"), new("W3SVC2", @"C:\inetpub\logs\LogFiles\W3SVC2", true, false, 0, "Mon 08:12"),
-        new("u_ex261224.log", @"C:\inetpub\logs\LogFiles\u_ex261224.log", false, false, 48_300_000, "Thu 23:59"), new("u_ex261225.log", @"C:\inetpub\logs\LogFiles\u_ex261225.log", false, false, 31_700_000, "Fri 23:59"),
-        new("u_ex261226.log", @"C:\inetpub\logs\LogFiles\u_ex261226.log", false, false, 22_100_000, "14:41"),
+        new("W3SVC1", @"C:\inetpub\logs\LogFiles\W3SVC1", true, false, 0, At("", 14, 41)), new("W3SVC2", @"C:\inetpub\logs\LogFiles\W3SVC2", true, false, 0, At("Mon ", 8, 12)),
+        new("u_ex261224.log", @"C:\inetpub\logs\LogFiles\u_ex261224.log", false, false, 48_300_000, At("Thu ", 23, 59)), new("u_ex261225.log", @"C:\inetpub\logs\LogFiles\u_ex261225.log", false, false, 31_700_000, At("Fri ", 23, 59)),
+        new("u_ex261226.log", @"C:\inetpub\logs\LogFiles\u_ex261226.log", false, false, 22_100_000, At("", 14, 41)),
     ];
 
-/// <summary>What a log shows in the demo.</summary>
+    /// <summary>What a log shows in the demo.</summary>
     public const string LastLines = "14:40:51  checkpoint complete: wrote 1204 buffers\n14:41:02  automatic vacuum of table shop.orders\n14:41:07  connection authorized: user=shop database=shop";
 
     public static string Terminal(string server)

@@ -41,6 +41,8 @@ public sealed partial class ComparePage : Page
         foreach (var choice in Choices) What.Items.Add(new ComboBoxItem { Content = choice.Title, Tag = choice.Id });
         What.SelectedItem = What.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == last?.Params.GetValueOrDefault("what")) ?? What.Items.FirstOrDefault();
         Program.Text = last?.Params.GetValueOrDefault("name") ?? "";
+        if (last is not null) chosen = [.. main.Model.Servers.Select(s => s.Name).Where(n => last.On(n) is not null)];
+        if (chosen.Count == 0) chosen = [.. main.Model.Servers.Select(s => s.Name)];
         Enable();
     }
 

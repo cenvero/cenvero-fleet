@@ -9,7 +9,7 @@
     xmlns:v="using:Fleet.App.Views">
     <Grid>
     <ScrollViewer x:Name="Scroller" Style="{StaticResource PageScroller}">
-        <StackPanel Style="{StaticResource PageStack}">
+        <StackPanel x:Name="Stack" Style="{StaticResource PageStack}">
             <v:PageHeader x:Name="Header">
                 <Button Click="AddServer" Style="{StaticResource AccentButtonStyle}" AutomationProperties.Name="Add server" ToolTipService.ToolTip="Add a server (Ctrl+N)">
                     <StackPanel Orientation="Horizontal" Spacing="8">

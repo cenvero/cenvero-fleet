@@ -19,7 +19,7 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <ComboBox x:Name="What" MinWidth="170" SelectionChanged="ChooseWhat" AutomationProperties.Name="What to compare" />
-                    <TextBox x:Name="Program" Grid.Column="1" MaxWidth="340" HorizontalAlignment="Stretch" IsSpellCheckEnabled="False" KeyDown="Key" PlaceholderText="Name of the program, such as nginx" TextChanged="Typed" Visibility="Collapsed" AutomationProperties.Name="Program" />
+                    <TextBox x:Name="Program" Grid.Column="1" Width="300" HorizontalAlignment="Left" IsSpellCheckEnabled="False" KeyDown="Key" PlaceholderText="Name of the program, such as nginx" TextChanged="Typed" Visibility="Collapsed" AutomationProperties.Name="Program" />
                     <TextBlock Grid.Column="2" VerticalAlignment="Center" Style="{StaticResource Quiet}" Text="On" />
                     <v:ServerPicker x:Name="Picker" Grid.Column="3" />
                     <Button x:Name="GoButton" Grid.Column="4" Click="Go" Content="Compare" Style="{StaticResource AccentButtonStyle}" />

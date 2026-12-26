@@ -20,6 +20,8 @@
             <SolidColorBrush x:Key="InkText" Color="#F6F4EC" />
             <SolidColorBrush x:Key="InkText2" Color="#C4C3BB" />
             <SolidColorBrush x:Key="InkText3" Color="#A4A59C" />
+            <SolidColorBrush x:Key="CountBack" Color="Transparent" />
+            <SolidColorBrush x:Key="CountInk" Color="#A4A59C" />
             <SolidColorBrush x:Key="InkAccent" Color="#FF8B48" />
             <SolidColorBrush x:Key="InkAccentSoft" Color="#24FF8B48" />
             <SolidColorBrush x:Key="InkRed" Color="#FF8A8A" />
@@ -79,6 +81,8 @@
             <SolidColorBrush x:Key="InkText" Color="#151613" />
             <SolidColorBrush x:Key="InkText2" Color="#484A44" />
             <SolidColorBrush x:Key="InkText3" Color="#61635D" />
+            <SolidColorBrush x:Key="CountBack" Color="Transparent" />
+            <SolidColorBrush x:Key="CountInk" Color="#61635D" />
             <SolidColorBrush x:Key="InkAccent" Color="#AE3D09" />
             <SolidColorBrush x:Key="InkAccentSoft" Color="#1AAE3D09" />
             <SolidColorBrush x:Key="InkRed" Color="#C62828" />
@@ -117,6 +121,9 @@
             <SolidColorBrush x:Key="InkText" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="InkText2" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="InkText3" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <!-- Readable on a chosen line of the menu, too. -->
+            <SolidColorBrush x:Key="CountBack" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="CountInk" Color="{ThemeResource SystemColorHighlightTextColor}" />
             <SolidColorBrush x:Key="InkAccent" Color="{ThemeResource SystemColorHotlightColor}" />
             <SolidColorBrush x:Key="InkAccentSoft" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="InkRed" Color="{ThemeResource SystemColorWindowTextColor}" />
@@ -270,8 +277,8 @@
 
     <!-- How many servers a group has: information, no call to act. -->
     <Style x:Key="CountBadge" TargetType="InfoBadge" BasedOn="{StaticResource DefaultInfoBadgeStyle}">
-        <Setter Property="Background" Value="Transparent" />
-        <Setter Property="Foreground" Value="{ThemeResource InkText3}" />
+        <Setter Property="Background" Value="{ThemeResource CountBack}" />
+        <Setter Property="Foreground" Value="{ThemeResource CountInk}" />
     </Style>
 
     <!-- Surfaces -->

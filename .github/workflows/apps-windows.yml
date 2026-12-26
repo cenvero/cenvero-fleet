@@ -37,27 +37,26 @@ jobs:
       # Everything is built once: the app as it is given to people, and fleet for the live test.
       - name: Build
         run: apps/windows/scripts/build.ps1 -Architecture x64 -Output "$env:RUNNER_TEMP\app" -Tools "$env:RUNNER_TEMP\fleet"
-      # Nothing here can run it, but it has to build. In a copy, beside the tests; the last step looks at it.
-      - name: Begin the build for ARM
-        run: |
-          git clone -q --local . "$env:RUNNER_TEMP\arm"
-          Set-Content "$env:RUNNER_TEMP\arm.ps1" @'
-          $ErrorActionPreference = "Stop"
-          & "$env:RUNNER_TEMP\arm\apps\windows\scripts\build.ps1" -Architecture arm64 -Version 1.2.3-beta.4 -Output "$env:RUNNER_TEMP\app-arm64"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & "$env:RUNNER_TEMP\arm\apps\windows\scripts\package.ps1" -Folder "$env:RUNNER_TEMP\app-arm64" -Version 1.2.3-beta.4 -Architecture arm64 -Output "$env:RUNNER_TEMP\package"
-          Set-Content "$env:RUNNER_TEMP\arm.done" "built"
-          '@
-          Start-Process pwsh -ArgumentList "-NoProfile", "-File", "$env:RUNNER_TEMP\arm.ps1" -RedirectStandardOutput "$env:RUNNER_TEMP\arm.log" -RedirectStandardError "$env:RUNNER_TEMP\arm.errors" -PassThru | ForEach-Object Id | Set-Content "$env:RUNNER_TEMP\arm.pid"
       - name: Test
         run: |
           dotnet test apps/windows/Fleet.Core.Tests -c Release --logger "console;verbosity=normal"
           exit $LASTEXITCODE
-      - name: Pictures of every screen
+      # Nothing here can run the app for ARM, but it has to build: in a copy, beside the pictures.
+      - name: Pictures of every screen, and the build for ARM
         if: ${{ !cancelled() }}
         run: |
+          git clone -q --local . "$env:RUNNER_TEMP\arm"
+          $arm = Start-ThreadJob {
+            & "$env:RUNNER_TEMP\arm\apps\windows\scripts\build.ps1" -Architecture arm64 -Version 1.2.3-beta.4 -Output "$env:RUNNER_TEMP\app-arm64" 2>&1 | ForEach-Object { "$_" }
+            & "$env:RUNNER_TEMP\arm\apps\windows\scripts\package.ps1" -Folder "$env:RUNNER_TEMP\app-arm64" -Version 1.2.3-beta.4 -Architecture arm64 -Output "$env:RUNNER_TEMP\package" 2>&1 | ForEach-Object { "$_" }
+            "ok   the build for ARM"
+          }
           apps/windows/scripts/pictures.ps1 -App "$env:RUNNER_TEMP\app\FleetApp.exe" -Output "$env:RUNNER_TEMP\screens"
-          exit $LASTEXITCODE
+          $status = $LASTEXITCODE
+          $said = Receive-Job $arm -Wait -AutoRemoveJob -ErrorAction Continue
+          $said
+          if ("$($said | Select-Object -Last 1)" -ne "ok   the build for ARM") { Write-Host "BAD  the build for ARM"; exit 1 }
+          exit $status
       - name: Against a real fleet
         if: ${{ !cancelled() }}
         run: |
@@ -76,8 +75,3 @@ jobs:
           name: windows-screens
           path: ${{ runner.temp }}/screens
           retention-days: 14
-      - name: End of the build for ARM
-        run: |
-          Get-Process -Id (Get-Content "$env:RUNNER_TEMP\arm.pid") -ErrorAction SilentlyContinue | Wait-Process -Timeout 600
-          Get-Content "$env:RUNNER_TEMP\arm.log", "$env:RUNNER_TEMP\arm.errors"
-          if (-not (Test-Path "$env:RUNNER_TEMP\arm.done")) { Write-Host "BAD  the build for ARM"; exit 1 }

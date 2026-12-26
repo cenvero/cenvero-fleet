@@ -37,7 +37,7 @@ public sealed partial class LogsPanel : UserControl
             catch (FleetError problem) { Fail(problem.Message); return; }
         }
         foreach (var service in services.OrderBy(s => !Known.Matters(s)).ThenBy(s => !s.IsRunning && !s.Failed).ThenBy(s => s.Title, StringComparer.CurrentCultureIgnoreCase)) Units.Items.Add(new ComboBoxItem { Content = service.Title, Tag = service.Name });
-        if (Units.Items.Count > 0) Units.SelectedIndex = 0; else Fail($"{server} did not name any services.");
+        if (Units.Items.Count > 0) Units.SelectedItem = Units.Items.FirstOrDefault(i => main.Model.IsDemo && i is ComboBoxItem { Content: "PostgreSQL" }) ?? Units.Items[0]; else Fail($"{server} did not name any services.");
     }
 
     private void Fail(string why)

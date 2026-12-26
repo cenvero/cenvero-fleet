@@ -123,6 +123,21 @@ public static class Mapping
 /// <summary>The app's sentences about how things are.</summary>
 public static class Wording
 {
+    /// <summary>
+    /// What happened to files, with their names instead of whole paths:
+    /// "/srv/a.txt -> /srv/b.txt" is "a.txt to b.txt". What follows a colon is a reason and stays.
+    /// </summary>
+    public static string FileNames(string detail)
+    {
+        var end = detail.IndexOf(": ", StringComparison.Ordinal);
+        var (paths, reason) = end < 0 ? (detail, "") : (detail[..end], detail[end..]);
+        static string Name(string path) => path.TrimEnd('/', '\\') is { Length: > 0 } whole ? whole[(whole.LastIndexOfAny(['/', '\\']) + 1)..] : path;
+        return string.Join(" to ", paths.Split(" -> ").Select(Name).Distinct()) + reason;
+    }
+
+    /// <summary>Who has asked, in words: "token:deploy" is the token of that name.</summary>
+    public static string Who(string name) => name.StartsWith("token:", StringComparison.Ordinal) ? $"the token “{name[6..]}”" : name;
+
     private static readonly CultureInfo Plain = CultureInfo.InvariantCulture;
     private static readonly string[] Words = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve"];
 
