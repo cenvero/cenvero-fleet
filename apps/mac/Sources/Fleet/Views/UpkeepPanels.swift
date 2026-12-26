@@ -193,7 +193,7 @@ private struct WatchedFiles: View {
                 }.buttonStyle(.strong).keyboardShortcut(.defaultAction).disabled(request.busy)
             }
         }
-        .font(.reading).padding(Metrics.edge).frame(width: 540 * Metrics.zoom).background(Ink.ground)
+        .font(.reading).tint(Ink.text2).padding(Metrics.edge).frame(width: 540 * Metrics.zoom).background(Ink.ground)
     }
 
     private func add() {

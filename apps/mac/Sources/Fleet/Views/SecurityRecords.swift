@@ -232,7 +232,7 @@ private struct KeyChange: View {
                 if !over && !running { Button(kind == .move ? "Change the key" : "Make the new key", action: start).buttonStyle(.strong).keyboardShortcut(.defaultAction).disabled(plan == nil || !blockers.isEmpty || !offline.isEmpty && (kind == .move || !leaveOut)) }
             }
         }
-        .font(.reading).padding(Metrics.edge).frame(width: 470 * Metrics.zoom).background(Ink.ground)
+        .font(.reading).tint(Ink.text2).padding(Metrics.edge).frame(width: 470 * Metrics.zoom).background(Ink.ground)
         .task { do { plan = try await model.client?.keyPlan() } catch { problem = error.localizedDescription } }
     }
 

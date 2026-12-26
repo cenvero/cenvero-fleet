@@ -30,7 +30,7 @@ struct MachineTable: View {
             Text(row.server.name).fontWeight(.medium).column(119)
             Text(row.machine.map(\.system).flatMap { $0.isEmpty ? nil : $0 } ?? row.server.system).foregroundStyle(Ink.text2).padding(.trailing, 10).column()
             Text(row.machine?.cpuCount.map(String.init) ?? "–").column(84, end: true)
-            Text(row.machine?.memoryBytes?.size ?? "–").column(88, end: true)
+            Text(row.machine?.memoryBytes?.formatted(.byteCount(style: .memory)) ?? "–").column(88, end: true)
             Text(row.machine?.diskBytes?.size ?? "–").column(96, end: true)
             Text(row.machine?.addresses.first ?? "–").font(.code()).foregroundStyle(Ink.text2).help(row.machine?.addresses.joined(separator: "\n") ?? "").textSelection(.enabled).padding(.leading, 22).column(170)
             Text(row.machine?.agentVersion ?? "–").font(.code()).foregroundStyle(Ink.text3).column(74, end: true)

@@ -166,7 +166,7 @@ struct JobQuestion: View {
                 Button(verb) { model.jobs.start(question, confirmed: question.rule != nil || offer.confirm != nil, in: model) }.buttonStyle(.strong).keyboardShortcut(.defaultAction).disabled(!ready)
             }
         }
-        .padding(22).frame(width: 440).background(Ink.raised).foregroundStyle(Ink.text)
+        .tint(Ink.text2).padding(22).frame(width: 440).background(Ink.raised).foregroundStyle(Ink.text)
         .task(id: question.params) {
             if !ready { commands = [] } else if model.isDemo { commands = Demo.commands(question) } else if let client = model.client { commands = (try? await client.preview(offer.id, on: question.servers, with: question.params)) ?? [] }
         }

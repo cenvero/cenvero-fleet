@@ -9,6 +9,8 @@ struct Place: Identifiable, Hashable {
     var server, path: String
     var id: String { server + ":" + path }
     var title: String { server.isEmpty ? "This Mac" : server }
+    /// Inside a sentence.
+    var spoken: String { server.isEmpty ? "this Mac" : server }
 
     /// The full path of something in it.
     func child(_ relative: String) -> String {
@@ -67,7 +69,7 @@ struct SyncList: View {
         }
         if item.state == "held" {
             Part(title: "Waits for you") {
-                Text("\(item.held ?? 0) files and folders would be deleted on \(item.target.title). \(item.heldWhy ?? "That is a lot at once")").foregroundStyle(Ink.text2).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+                Text("\(item.held ?? 0) files and folders would be deleted on \(item.target.spoken). \(item.heldWhy ?? "That is a lot at once")").foregroundStyle(Ink.text2).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
                 Button("Delete them there, too") { change(item, "allow") }.buttonStyle(.danger).padding(.top, 9)
             }
         }
@@ -75,7 +77,7 @@ struct SyncList: View {
             Facts(rows: [("From", item.source.title, false), ("Folder", item.source.path, true), ("To", item.target.title, false), ("Its folder", item.target.path, true)])
         }
         Part(title: "How") {
-            Facts(rows: [("Deletes", item.noDelete == true ? "Never" : "What is gone on \(item.source.title)", false), ("Restart", item.keep == true ? "Goes on after it" : "Ends with it", false), ("Last change", item.last.map(model.ago) ?? "", false),
+            Facts(rows: [("Deletes", item.noDelete == true ? "Never" : "What is gone on \(item.source.spoken)", false), ("Restart", item.keep == true ? "Goes on after it" : "Ends with it", false), ("Last change", item.last.map(model.ago) ?? "", false),
                          ("Left alone", item.skipped.map { $0 > 0 ? "\($0) links and the like" : "" } ?? "", false)])
         }
     }
@@ -163,7 +165,7 @@ struct NewSync: View {
                 }.buttonStyle(.strong).keyboardShortcut(.defaultAction).disabled(!ready || request.busy)
             }
         }
-        .font(.reading).padding(Metrics.edge).frame(width: 560 * Metrics.zoom).background(Ink.ground)
+        .font(.reading).tint(Ink.text2).padding(Metrics.edge).frame(width: 560 * Metrics.zoom).background(Ink.ground)
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { if case .success(let folder) = $0 { local = folder.path(percentEncoded: false).replacing(/\/$/, with: "") } }
         .task(id: order) { await look() }
     }
@@ -224,7 +226,7 @@ struct FolderCompare: View {
             }
             .padding(Metrics.edge)
             if let result {
-                Switcher(options: [(.different, "Different \(result.counts.different + (result.counts.unsure ?? 0))"), (.onlyA, "Only on \(a.title) \(result.counts.onlyA)"), (.onlyB, "Only on \(b.title) \(result.counts.onlyB)"), (.same, "The same \(result.counts.same)")], chosen: $shown).padding(.horizontal, Metrics.edge).padding(.bottom, 12)
+                Switcher(options: [(.different, "Different \(result.counts.different + (result.counts.unsure ?? 0))"), (.onlyA, "Only on \(a.spoken) \(result.counts.onlyA)"), (.onlyB, "Only on \(b.spoken) \(result.counts.onlyB)"), (.same, "The same \(result.counts.same)")], chosen: $shown).padding(.horizontal, Metrics.edge).padding(.bottom, 12)
                 Ink.line.frame(height: 1)
                 Rows(items: entries, selection: $selected, width: 560) {
                     if entries.isEmpty { Beginning(title: "Nothing here", text: shown == .same ? "No file is the same on both sides" : "Look at the other parts above") { EmptyView() } }
@@ -253,8 +255,8 @@ struct FolderCompare: View {
         Spacer(minLength: 12)
         Text(size(entry)).foregroundStyle(Ink.text3).monospacedDigit().padding(.trailing, 10)
         if done.contains(entry.path) { Sign(kind: .done).padding(.horizontal, 8) } else {
-            if shown != .onlyB && shown != .same { Button("To \(b.title)") { bring(entry, from: a, to: b, folder: entry.folder == true || entry.folderA == true) }.buttonStyle(.quiet) }
-            if shown != .onlyA && shown != .same { Button("To \(a.title)") { bring(entry, from: b, to: a, folder: entry.folder == true || entry.folderB == true) }.buttonStyle(.quiet) }
+            if shown != .onlyB && shown != .same { Button("To \(b.spoken)") { bring(entry, from: a, to: b, folder: entry.folder == true || entry.folderA == true) }.buttonStyle(.quiet) }
+            if shown != .onlyA && shown != .same { Button("To \(a.spoken)") { bring(entry, from: b, to: a, folder: entry.folder == true || entry.folderB == true) }.buttonStyle(.quiet) }
         }
     }
 
