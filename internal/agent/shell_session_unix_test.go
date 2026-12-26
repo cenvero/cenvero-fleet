@@ -146,6 +146,14 @@ func startTestShell(t *testing.T, channel ssh.Channel, requests chan *ssh.Reques
 		defer close(returned)
 		runPersistentShell(channel, requests, "/bin/sh", env, 80, 24, id, 0)
 	}()
+	// Before home is removed: a shell that ends may write its history there.
+	t.Cleanup(func() {
+		globalStore.kill(id)
+		select {
+		case <-returned:
+		case <-time.After(shellTestWait):
+		}
+	})
 	return home, returned
 }
 

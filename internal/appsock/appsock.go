@@ -253,7 +253,8 @@ func (l *Listener) Addr() net.Addr { return l.l.Addr() }
 // A cleaner of old files may have removed it; nobody can connect then.
 func (l *Listener) InPlace() bool {
 	now, err := os.Lstat(l.path)
-	return err == nil && os.SameFile(now, l.file)
+	// A file system may give a new file the number of one just removed.
+	return err == nil && os.SameFile(now, l.file) && now.ModTime().Equal(l.file.ModTime())
 }
 
 // Close stops accepting and removes the socket file. Connections stay open.
