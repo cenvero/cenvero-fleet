@@ -30,24 +30,24 @@ struct AddServer: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: 0) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(working || !steps.isEmpty ? (name.isEmpty ? "New server" : name) : "Add a server").font(.system(size: 36, weight: .semibold)).tracking(-1.1).lineLimit(1).minimumScaleFactor(0.6).accessibilityAddTraits(.isHeader)
-                    Text(working ? "Fleet puts its agent there." : problem == nil ? "One you can sign in to." : "That did not work yet.").font(.system(size: 17)).foregroundStyle(Ink.text2)
+                    Text(working || !steps.isEmpty ? (name.isEmpty ? "New server" : name) : "Add a server").font(.system(size: 30, weight: .bold)).tracking(-0.9).lineLimit(1).minimumScaleFactor(0.6).accessibilityAddTraits(.isHeader)
+                    Text(working ? "Fleet puts its agent there" : problem == nil ? "One you can sign in to" : "That did not work yet").font(.system(size: 15)).foregroundStyle(Ink.text2)
                 }
                 Spacer(minLength: 20)
-                Computer(connected: problem == nil).frame(width: 128).shadow(color: Color(hex: 0xFF7832, opacity: 0.20), radius: 30, y: 12)
+                Machine(tone: name.isEmpty ? .orange : model.tone(name), width: 104, lit: problem == nil, glows: true).animation(.smooth, value: name)
             }
             .padding(.bottom, 30)
             if working || !steps.isEmpty { progress } else { form }
             if let problem { Text(problem).font(.system(size: 15, weight: .medium)).foregroundStyle(Ink.red).lineLimit(3).fixedSize(horizontal: false, vertical: true).textSelection(.enabled).padding(.top, 22) }
             HStack(spacing: 12) {
                 Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(.pill(.bare, 46))
-                if problem != nil && !steps.isEmpty { Button("Change the details") { steps = []; problem = nil; details = nil }.buttonStyle(.pill(.soft, 46)) }
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(.pill(.bare, 38))
+                if problem != nil && !steps.isEmpty { Button("Change the details") { steps = []; problem = nil; details = nil }.buttonStyle(.pill(.soft, 38)) }
                 Button(working ? "Adding" : "Add server") { add() }.buttonStyle(.main).keyboardShortcut(.defaultAction).disabled(!ready || working)
             }
             .padding(.top, 34)
         }
-        .padding(44).frame(width: 640).background(Ink.canvas)
+        .padding(34).frame(width: 580).background(Ink.canvas)
     }
 
     private var form: some View {
@@ -67,20 +67,20 @@ struct AddServer: View {
                     if way == .key { TextField("Key file", text: $key).typed() } else { SecureField("Password", text: $password).typed() }
                 }
             }
-            if user != "root" { Toggle("Use sudo to install the agent", isOn: $sudo).toggleStyle(.switch).font(.system(size: 16)) }
+            if user != "root" { Toggle("Use sudo to install the agent", isOn: $sudo).toggleStyle(.switch).font(.system(size: 14)) }
         }
     }
 
     private static let stages = [("connect", "Signing in"), ("install", "Putting the agent there"), ("start", "Starting it"), ("answer", "Waiting for its first answer")]
 
     private var progress: some View {
-        VStack(alignment: .leading, spacing: 24) {
+        VStack(alignment: .leading, spacing: 20) {
             ForEach(Self.stages, id: \.0) { stage, title in
                 let step = steps.first { $0.stage == stage }
                 HStack(alignment: .top, spacing: 18) {
                     StateSign(state: step?.state ?? .pending)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(title).font(.system(size: 18, weight: .semibold)).foregroundStyle(step == nil ? Ink.text3 : Ink.text)
+                        Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(step == nil ? Ink.text3 : Ink.text)
                         if let summary = step?.summary, !summary.isEmpty { Text(summary).font(.reading).foregroundStyle(step?.state == .failed ? Ink.red : Ink.text2).fixedSize(horizontal: false, vertical: true) }
                     }
                 }

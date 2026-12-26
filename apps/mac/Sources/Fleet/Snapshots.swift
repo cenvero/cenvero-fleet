@@ -15,6 +15,9 @@ enum Snapshots {
 
     private static let scenes: [Scene] = [
         Scene(name: "1-fleet") { $0.show(.home) },
+        Scene(name: "1b-taken") { $0.marked = ["db-01"] },
+        Scene(name: "1c-servers") { $0.show(.servers) },
+        Scene(name: "1d-several", dark: false) { $0.marked = ["web-01", "web-02", "web-03"] },
         Scene(name: "2-server") { $0.open("db-01") },
         Scene(name: "2b-files") { $0.part = .files },
         Scene(name: "2c-network") { $0.part = .network },
@@ -22,7 +25,7 @@ enum Snapshots {
         Scene(name: "3-activity") { $0.show(.activity) },
         Scene(name: "4-updates") { $0.show(.updates) },
         Scene(name: "4b-compare") { $0.show(.compare) },
-        Scene(name: "5-playbooks") { $0.remembered = .fleet; $0.show(.playbooks) },
+        Scene(name: "5-playbooks") { $0.remembered = .fleet; $0.show(.automation) },
         Scene(name: "5d-playbook") { $0.books.show(library: Demo.books, book: Demo.book, catalog: Demo.catalog, run: nil) },
         Scene(name: "5e-asking") { $0.books.show(library: Demo.books, book: Demo.book, catalog: Demo.catalog, run: Demo.asking) },
         Scene(name: "5f-editor") { $0.books.show(library: Demo.books, book: Demo.book, catalog: Demo.catalog, run: nil); $0.books.edit(); $0.books.openStep = $0.books.draft?.steps[1].id },
@@ -31,7 +34,7 @@ enum Snapshots {
         Scene(name: "6-search") { $0.show(.home); $0.openPalette(); $0.query = "db" },
         Scene(name: "7-fleet-light", dark: false) { $0.jobs.listOpen = false; $0.paletteOpen = false; $0.show(.home) },
         Scene(name: "8-updates-light", dark: false) { $0.show(.updates) },
-        Scene(name: "8b-marked", dark: false) { $0.show(.home); $0.marked = ["web-01", "web-02", "web-03"] },
+        Scene(name: "8b-marked", dark: false) { $0.show(.servers); $0.marked = ["web-01", "web-02", "web-03"] },
         Scene(name: "8c-question", dark: false) { $0.jobs.ask("service", on: ["web-01", "web-02", "web-03"], with: ["action": "restart"], in: $0) },
         Scene(name: "8d-jobs") { $0.jobs.question = nil; $0.marked = []; $0.jobs.listOpen = true },
         Scene(name: "9-server-light", dark: false) { $0.jobs.listOpen = false; $0.open("db-01") },

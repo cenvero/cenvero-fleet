@@ -17,22 +17,22 @@ struct FleetApp: App {
                 .task { await model.stayConnected() }
                 .task { if !model.isDemo { await model.updater.checkDaily() } }
         }
-        .defaultSize(width: 1380, height: 900)
-        .windowStyle(.hiddenTitleBar).windowBackgroundDragBehavior(.enabled)
+        .defaultSize(width: 1440, height: 900)
+        .windowToolbarStyle(.unified(showsTitle: false)).windowBackgroundDragBehavior(.enabled)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("Add Server…") { model.addingServer = true }.keyboardShortcut("n")
             }
+            SidebarCommands()
             CommandGroup(after: .toolbar) {
                 Button("Search…") { model.openPalette() }.keyboardShortcut("k")
-                Button(model.sidebarHidden ? "Show Sidebar" : "Hide Sidebar") { model.sidebarHidden.toggle() }.keyboardShortcut("s", modifiers: [.command, .control])
                 Divider()
-                Button("Overview") { model.show(.home) }.keyboardShortcut("1")
-                Button("Activity") { model.show(.activity) }.keyboardShortcut("2")
-                Button("Updates") { model.show(.updates) }.keyboardShortcut("3")
-                Button("Compare") { model.show(.compare) }.keyboardShortcut("4")
-                Button("Playbooks") { model.show(.playbooks) }.keyboardShortcut("5")
-                Button("Approvals") { model.show(.approvals) }.keyboardShortcut("6")
+                Button("Back") { model.goBack() }.keyboardShortcut("[").disabled(!model.canGoBack)
+                Button("Forward") { model.goForward() }.keyboardShortcut("]").disabled(!model.canGoForward)
+                Divider()
+                ForEach(Array(Destination.all.enumerated()), id: \.element.title) { index, place in
+                    if index < 9 { Button(place.title) { model.show(place.page) }.keyboardShortcut(KeyEquivalent(Character("\(index + 1)"))) } else { Button(place.title) { model.show(place.page) } }
+                }
             }
             CommandMenu("Server") {
                 // The open server, or the marked ones.

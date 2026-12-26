@@ -4,32 +4,49 @@
 import FleetKit
 import SwiftUI
 
+/// The places in the side bar, in the order of the View menu.
+struct Destination {
+    var title, symbol: String
+    var page: AppModel.Page
+
+    static let watch = [Destination(title: "Overview", symbol: "square.grid.2x2", page: .home), Destination(title: "Servers", symbol: "server.rack", page: .servers),
+                        Destination(title: "Activity", symbol: "waveform.path.ecg", page: .activity), Destination(title: "Updates", symbol: "arrow.down.circle", page: .updates),
+                        Destination(title: "Approvals", symbol: "checkmark.circle", page: .approvals)]
+    static let work = [Destination(title: "Automation", symbol: "bolt", page: .automation), Destination(title: "Compare", symbol: "square.split.2x1", page: .compare)]
+    static let all = watch + work
+}
+
 struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        if model.setup == .ready { main } else { WelcomeView() }
+        Group { if model.setup == .ready { main } else { WelcomeView() } }
+            .containerBackground(for: .window) { Backdrop() }
+            .toolbar(removing: .title).toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
     }
 
     private var main: some View {
         @Bindable var model = model
         @Bindable var jobs = model.jobs
-        return HStack(spacing: 0) {
-            if !model.sidebarHidden { Sidebar().frame(width: 252).transition(.move(edge: .leading).combined(with: .opacity)) }
+        return NavigationSplitView(columnVisibility: $model.columns) {
+            Sidebar().navigationSplitViewColumnWidth(min: 210, ideal: Metrics.bar, max: 320)
+        } detail: {
             ZStack {
                 // A page keeps its place while a server is open on top of it.
                 page.opacity(model.path.isEmpty ? 1 : 0).allowsHitTesting(model.path.isEmpty).accessibilityHidden(!model.path.isEmpty)
                 // Every server has a page of its own: nothing of the last one may stay when one follows the other.
-                if let name = model.path.last { ServerView(name: name).id(name).transition(.opacity.combined(with: .offset(y: 10))) }
+                if let name = model.path.last { ServerView(name: name).id(name).transition(.opacity.combined(with: .scale(scale: 0.985))) }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .overlay(alignment: .top) { TopBar() }
-            .animation(.smooth(duration: 0.28), value: model.path)
+            .animation(.spring(duration: 0.28, bounce: 0.1), value: model.path)
+            .overlay(alignment: .bottom) { Shelf() }
+            .overlay(alignment: .bottom) {
+                if let notice = model.notice { NoticeView(notice: notice).padding(.bottom, model.inHand.isEmpty ? 24 : 122).transition(.move(edge: .bottom).combined(with: .opacity)) }
+            }
+            .animation(.smooth(duration: 0.3), value: model.notice)
+            .toolbar { bar }
         }
-        .background { Backdrop() }
-        .ignoresSafeArea(edges: .top)
-        .animation(.smooth(duration: 0.28), value: model.sidebarHidden)
         .sheet(isPresented: $model.addingServer) { AddServer().environment(model) }
         .sheet(item: $jobs.question) { JobQuestion(question: $0).environment(model) }
         .alert(model.removing.map { $0.problem == nil ? "Remove \($0.server) from Fleet?" : "The agent on \($0.server) could not be removed" } ?? "",
@@ -40,15 +57,11 @@ struct RootView: View {
             Text(removal.problem == nil ? "Fleet removes its agent there and forgets the server. The server itself and everything on it stays as it is." : "Probably the server does not answer. You can take it off the list anyway; the agent then stays on it.")
         }
         .onAppear { model.openTerminal = { openWindow(id: "terminal", value: $0) } }
-        .overlay(alignment: .bottom) {
-            if let notice = model.notice { NoticeView(notice: notice).padding(.bottom, 24).transition(.move(edge: .bottom).combined(with: .opacity)) }
-        }
-        .animation(.smooth(duration: 0.3), value: model.notice)
         .overlay {
             if model.paletteOpen {
                 ZStack(alignment: .top) {
-                    Color.black.opacity(0.28).ignoresSafeArea().onTapGesture { model.paletteOpen = false }
-                    Palette().padding(.top, 120)
+                    Color.black.opacity(0.30).ignoresSafeArea().onTapGesture { model.paletteOpen = false }
+                    Palette().padding(.top, 76)
                 }
                 .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
             }
@@ -56,95 +69,99 @@ struct RootView: View {
         .animation(.smooth(duration: 0.2), value: model.paletteOpen)
     }
 
+    @ToolbarContentBuilder private var bar: some ToolbarContent {
+        ToolbarItemGroup(placement: .navigation) {
+            Button("Back", systemImage: "chevron.left") { model.goBack() }.disabled(!model.canGoBack).help("Back (⌘[)")
+            Button("Forward", systemImage: "chevron.right") { model.goForward() }.disabled(!model.canGoForward).help("Forward (⌘])")
+        }
+        ToolbarItem(placement: .principal) { LivePill() }.sharedBackgroundVisibility(.hidden)
+        ToolbarItem(placement: .primaryAction) {
+            Button { model.openPalette() } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                    Text("Search Fleet")
+                    Spacer(minLength: 18)
+                    Text("⌘K").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Ink.text3)
+                }
+                .font(.system(size: 13)).foregroundStyle(Ink.text2).padding(.horizontal, 5).frame(width: 196)
+            }
+            .help("Find a server or something to do (⌘K)").accessibilityLabel("Search Fleet")
+        }
+        ToolbarSpacer(.fixed, placement: .primaryAction)
+        ToolbarItemGroup(placement: .primaryAction) {
+            JobsButton()
+            Menu("Add", systemImage: "plus") {
+                Button("Server…", systemImage: "server.rack") { model.addingServer = true }
+                Button("Playbook", systemImage: "bolt") { model.remembered = .fleet; model.show(.automation) }
+            }
+            .menuIndicator(.hidden).help("Add a server or a playbook")
+        }
+    }
+
     @ViewBuilder private var page: some View {
         switch model.page {
-        case .home, .group: HomeView()
+        case .home: HomeView()
+        case .servers, .group: ServersView()
         case .activity: ActivityView()
         case .updates: UpdatesView()
         case .compare: CompareView()
         case .run: RunView()
-        case .playbooks: PlaybooksView()
+        case .automation: PlaybooksView()
         case .approvals: ApprovalsView()
         }
-    }
-}
-
-/// The way back, and what is at hand on every page.
-private struct TopBar: View {
-    @Environment(AppModel.self) private var model
-    var body: some View {
-        HStack(spacing: 10) {
-            if model.canGoBack {
-                Button { model.goBack() } label: { RoundSign(symbol: "chevron.left") }.accessibilityLabel("Back").help("Back (⌘[)").keyboardShortcut("[")
-            }
-            Spacer()
-            JobsButton()
-            Button { model.openPalette() } label: { RoundSign(symbol: "magnifyingglass") }.accessibilityLabel("Search").help("Search (⌘K)")
-            Button { model.addingServer = true } label: { RoundSign(symbol: "plus") }.accessibilityLabel("Add server").help("Add a server (⌘N)")
-        }
-        .buttonStyle(.plain).padding(.leading, model.sidebarHidden ? 96 : 28).padding(.trailing, 28).padding(.top, 20)
     }
 }
 
 private struct Sidebar: View {
     @Environment(AppModel.self) private var model
 
-    /// How many servers have updates, as far as is known.
-    private var behind: Int {
-        model.servers.filter { server in
-            guard let found = model.jobs.last("check-updates", on: server.name), (found.result.value?.count ?? 0) > 0 else { return false }
-            guard let installed = model.jobs.last("install-updates", on: server.name), installed.run.startedAt > found.run.startedAt else { return true }
-            return installed.result.state != .done
-        }.count
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            row("Overview", "server.rack", .home, Set(model.insights.map(\.server)).subtracting([""]).count, urgent: true)
-            row("Activity", "waveform.path.ecg", .activity)
-            row("Updates", "arrow.down.circle", .updates, behind)
-            row("Compare", "square.on.square", .compare)
-            row("Playbooks", "book.closed", .playbooks)
-            row("Approvals", "checkmark.circle", .approvals, model.approvals.filter { $0.status == "pending" }.count, urgent: true)
-            Text("Groups").font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.text3).padding(.horizontal, 13).padding(.top, 30).padding(.bottom, 6)
-            ScrollView {
-                VStack(spacing: 4) { ForEach(model.groups, id: \.self) { row($0, "square.stack.3d.up", .group($0)) } }
+        List(selection: Binding(get: { model.page }, set: { if let page = $0 { model.show(page) } })) {
+            Section { ForEach(Destination.watch, id: \.title) { row($0) } }
+            Section("Workspace") { ForEach(Destination.work, id: \.title) { row($0) } }
+            if !model.groups.isEmpty {
+                Section("Groups") {
+                    ForEach(model.groups, id: \.self) { name in
+                        row(Destination(title: name, symbol: "square.stack.3d.up", page: .group(name)), tint: model.groupTone(name).ink)
+                    }
+                }
             }
-            .scrollBounceBehavior(.basedOnSize).scrollIndicators(.never)
+        }
+        .listStyle(.sidebar).scrollContentBackground(.hidden).tint(Ink.accent)
+        .safeAreaInset(edge: .top, spacing: 0) {
             HStack(spacing: 11) {
-                Light(health: model.online ? .ok : .pending)
-                Text(model.online ? "Connected" : "Connecting again").font(.system(size: 13)).foregroundStyle(Ink.text3)
+                Machine(tone: .orange, width: 34)
+                Text("Fleet").font(.system(size: 20, weight: .bold)).tracking(-0.5)
             }
-            .padding(.horizontal, 13).padding(.top, 12)
+            .padding(.horizontal, 19).padding(.top, 6).padding(.bottom, 12).frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
         }
-        .padding(.horizontal, 18).padding(.top, 66).padding(.bottom, 22)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            HStack(spacing: 10) {
+                Light(health: model.online ? .ok : .pending, size: 8)
+                Text(model.online ? "Connected" : "Connecting again").font(.system(size: 13)).foregroundStyle(Ink.text2)
+                Spacer()
+                SettingsLink { Image(systemName: "gearshape").font(.system(size: 14, weight: .medium)).foregroundStyle(Ink.text2).frame(width: 28, height: 28).contentShape(Rectangle()) }
+                    .buttonStyle(.plain).help("Settings (⌘,)").accessibilityLabel("Settings")
+            }
+            .padding(.leading, 21).padding(.trailing, 14).frame(height: 52)
+        }
     }
 
-    private func row(_ title: String, _ symbol: String, _ page: AppModel.Page, _ count: Int = 0, urgent: Bool = false) -> some View {
-        SidebarRow(title: title, symbol: symbol, count: count, urgent: urgent, chosen: model.page == page) { model.show(page) }
+    private func row(_ place: Destination, tint: Color? = nil) -> some View {
+        Label { Text(place.title).font(.system(size: 14, weight: .medium)) } icon: { Image(systemName: place.symbol).font(.system(size: 14, weight: .medium)).foregroundStyle(model.page == place.page ? Ink.accent : tint ?? Ink.text2) }
+            .badge(count(place.page)).padding(.vertical, 5).tag(place.page)
+            // The place that is chosen leads back from a server to its list.
+            .contentShape(Rectangle()).simultaneousGesture(TapGesture().onEnded { if model.page == place.page, !model.path.isEmpty { model.show(place.page) } })
     }
-}
 
-private struct SidebarRow: View {
-    var title, symbol: String
-    var count: Int
-    var urgent, chosen: Bool
-    var action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 13) {
-                Image(systemName: symbol).font(.system(size: 16, weight: .medium)).foregroundStyle(chosen ? Ink.accent : Ink.text3).frame(width: 22)
-                Text(title).font(.system(size: 15, weight: .medium)).foregroundStyle(chosen ? Ink.text : Ink.text2).lineLimit(1)
-                Spacer(minLength: 4)
-                if count > 0 { Text("\(count)").font(.unit(13, .medium)).foregroundStyle(urgent ? Ink.red : Ink.text3).contentTransition(.numericText()) }
-            }
-            .padding(.horizontal, 13).frame(height: 42)
-            .background(chosen ? Ink.text.opacity(0.085) : hovering ? Ink.text.opacity(0.04) : .clear, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-            .contentShape(Rectangle())
+    private func count(_ page: AppModel.Page) -> Int {
+        switch page {
+        case .servers: model.servers.count
+        case .updates: model.behind
+        case .approvals: model.approvals.count { $0.status == "pending" }
+        case .group(let name): model.servers.count { $0.group == name }
+        default: 0
         }
-        .buttonStyle(.plain).onHover { hovering = $0 }.accessibilityAddTraits(chosen ? .isSelected : [])
     }
 }
 
@@ -156,13 +173,13 @@ private struct NoticeView: View {
         HStack(spacing: 13) {
             Image(systemName: notice.isProblem ? "exclamationmark.triangle.fill" : "checkmark.circle.fill").font(.system(size: 16)).foregroundStyle(notice.isProblem ? Ink.red : Ink.green)
             VStack(alignment: .leading, spacing: 2) {
-                Text(notice.text).font(.system(size: 15, weight: .medium)).textSelection(.enabled)
+                Text(notice.text).font(.system(size: 14, weight: .medium)).textSelection(.enabled)
                 if let hint = notice.hint { Text(hint).font(.quiet).foregroundStyle(.secondary).textSelection(.enabled) }
             }
             Button { model.notice = nil } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .bold)) }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Close").padding(.leading, 8)
         }
-        .padding(.horizontal, 24).padding(.vertical, 18).frame(maxWidth: 680).fixedSize(horizontal: notice.text.count + (notice.hint?.count ?? 0) < 70, vertical: true)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .padding(.horizontal, 20).padding(.vertical, 15).frame(maxWidth: 640).fixedSize(horizontal: notice.text.count + (notice.hint?.count ?? 0) < 70, vertical: true)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .shadow(color: .black.opacity(0.25), radius: 20, y: 8)
         .task(id: notice.id) {
             try? await Task.sleep(for: .seconds(notice.isProblem ? 12 : 4))

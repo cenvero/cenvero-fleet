@@ -127,7 +127,7 @@ enum LiveTest {
     private static func playbooks(_ model: AppModel, _ window: NSWindow, _ client: FleetClient) async throws {
         let books = model.playbooks
         model.remembered = .ansible
-        model.show(.playbooks)
+        model.show(.automation)
         check("this fleet can run playbooks", model.hello?.features.contains("ansible") == true, "\(model.hello?.features ?? [])")
         await until("the app knows whether Ansible is there", "\(String(describing: books.status))") { books.status != nil }
         await Snapshots.shoot(window, "\(folder)/live-8-ansible.png")
@@ -177,7 +177,7 @@ enum LiveTest {
         let books = model.books, names = model.servers.filter { $0.group == "Production" }.map(\.name).sorted()
         model.remembered = .fleet
         model.playbooks.close()
-        model.show(.playbooks)
+        model.show(.automation)
         check("steps can be picked", ["package", "file", "service", "ask", "command"].allSatisfy { books.kind($0) != nil } && !books.starters.isEmpty, "\(books.catalog.steps.map(\.kind))")
         books.create("Greet everybody", from: "", in: model)
         await until("a new playbook opens in the editor", "\(String(describing: books.book)) \(model.notice?.text ?? "")") { books.draft != nil }

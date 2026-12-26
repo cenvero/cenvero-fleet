@@ -56,7 +56,7 @@ struct Notice: Identifiable, Equatable {
 
 @Observable
 final class AppModel {
-    enum Page: Hashable { case home, activity, updates, compare, run, playbooks, approvals, group(String) }
+    enum Page: Hashable { case home, servers, activity, updates, approvals, compare, run, automation, group(String) }
     /// The parts of a server's page.
     enum Part: String, CaseIterable { case overview = "Summary", files = "Files", services = "Services", logs = "Logs", network = "Network" }
 
@@ -67,10 +67,14 @@ final class AppModel {
     /// The servers that are opened on top of the page.
     var path: [String] = []
     var part = Part.overview
-    /// Marked on the overview, to do something with all of them.
+    /// The servers one has taken: they lie in the shelf, with what can be done with them.
     var marked: Set<String> = []
-    var sidebarHidden = false
+    var columns = NavigationSplitViewVisibility.all
+    /// The colors people chose for their servers, by name.
+    private(set) var tones = (UserDefaults.standard.dictionary(forKey: "tones") as? [String: String] ?? [:]).compactMapValues { Tone(rawValue: $0) }
     var remembered = Kind(rawValue: UserDefaults.standard.string(forKey: "playbooks") ?? "") ?? .fleet { didSet { UserDefaults.standard.set(remembered.rawValue, forKey: "playbooks") } }
+    /// The favorites on the first page.
+    private(set) var starred = Set(UserDefaults.standard.stringArray(forKey: "starred") ?? [])
     var paletteOpen = false
     var query = ""
     var addingServer = false
@@ -111,6 +115,30 @@ final class AppModel {
 
     var groups: [String] { servers.reduce(into: []) { if !$0.contains($1.group) { $0.append($1.group) } } }
 
+    /// How many are well, need a look, or cannot be reached. Everyone counts once.
+    var counts: [(count: Int, words: String, health: Health)] {
+        let troubled = Set(insights.map(\.server))
+        var well = 0, warned = 0, lost = 0, waiting = 0
+        for server in servers {
+            if server.health == .offline { lost += 1 } else if server.health == .pending { waiting += 1 } else if server.health == .attention || troubled.contains(server.name) { warned += 1 } else { well += 1 }
+        }
+        return [(well, "healthy", Health.ok), (warned, warned == 1 ? "warning" : "warnings", .attention), (lost, "offline", .offline), (waiting, "waiting", .pending)].filter { $0.0 > 0 }.map { (count: $0.0, words: $0.1, health: $0.2) }
+    }
+
+    /// The color of a group: the one most of its servers have.
+    func groupTone(_ name: String) -> Tone {
+        let tones = servers.filter { $0.group == name }.map { tone($0.name) }
+        return Tone.allCases.max { a, b in tones.count { $0 == a } < tones.count { $0 == b } } ?? .silver
+    }
+    /// How many servers have updates, as far as is known.
+    var behind: Int {
+        servers.count { server in
+            guard let found = jobs.last("check-updates", on: server.name), (found.result.value?.count ?? 0) > 0 else { return false }
+            guard let installed = jobs.last("install-updates", on: server.name), installed.run.startedAt > found.run.startedAt else { return true }
+            return installed.result.state != .done
+        }
+    }
+
     var visibleServers: [Server] {
         guard case .group(let name) = page else { return servers }
         return servers.filter { $0.group == name }
@@ -147,25 +175,63 @@ final class AppModel {
 
     // MARK: Going places
 
-    func show(_ page: Page) {
-        if page != self.page { marked = [] }
-        self.page = page
-        path = []
+    /// Where one is, to come back to it.
+    private struct Place: Equatable { var page: Page; var path: [String]; var part: Part }
+    private var before: [Place] = [], ahead: [Place] = []
+    private var here: Place {
+        get { Place(page: page, path: path, part: part) }
+        set { if newValue.page != page { marked = [] }; (page, path, part) = (newValue.page, newValue.path, newValue.part) }
     }
+    private func go(to place: Place) {
+        guard place != here else { return }
+        before.append(here)
+        if before.count > 60 { before.removeFirst() }
+        ahead = []
+        here = place
+    }
+    func show(_ page: Page) { go(to: Place(page: page, path: [], part: .overview)) }
     /// Whose playbooks are shown.
     enum Kind: String { case fleet, ansible }
     var bothKinds: Bool { isDemo || hello?.features.contains("playbooks") == true }
     var kind: Kind { bothKinds ? remembered : .ansible }
 
-    /// Whether something lies on top of the page.
-    var canGoBack: Bool { !path.isEmpty || (page == .playbooks && (kind == .ansible ? playbooks.chosen != nil : books.book != nil && books.draft == nil)) }
-    func goBack() { if !path.isEmpty { path.removeLast() } else if kind == .ansible { playbooks.close() } else { books.close() } }
-    func open(_ name: String, _ part: Part = .overview) {
-        if case .group = page {} else { page = .home }
-        self.part = part
-        path = [name]
+    /// Whether a playbook is open on its page: it is closed before one leaves.
+    private var bookOpen: Bool { path.isEmpty && page == .automation && (kind == .ansible ? playbooks.chosen != nil : books.book != nil && books.draft == nil) }
+    var canGoBack: Bool { bookOpen || !before.isEmpty }
+    var canGoForward: Bool { !ahead.isEmpty }
+    func goBack() {
+        if bookOpen { return kind == .ansible ? playbooks.close() : books.close() }
+        guard let last = before.popLast() else { return }
+        ahead.append(here)
+        here = last
     }
-    func mark(_ name: String) { withAnimation(.smooth(duration: 0.2)) { if marked.remove(name) == nil { marked.insert(name) } } }
+    func goForward() {
+        guard let next = ahead.popLast() else { return }
+        before.append(here)
+        here = next
+    }
+    func open(_ name: String, _ part: Part = .overview) {
+        var place = Place(page: .servers, path: [name], part: part)
+        if case .group = page { place.page = page }
+        go(to: place)
+    }
+    /// Takes a server; the one that is already taken opens.
+    func pick(_ name: String) {
+        if marked == [name] { open(name) } else { withAnimation(.snappy(duration: 0.24)) { marked = [name] } }
+    }
+    /// What lies in the shelf: the open server, or the ones that were taken.
+    var inHand: [Server] { current.map { [$0] } ?? servers.filter { marked.contains($0.name) } }
+
+    func tone(_ name: String) -> Tone { tones[name] ?? .usual(for: name) }
+    func star(_ name: String) {
+        withAnimation(.smooth) { if starred.remove(name) == nil { starred.insert(name) } }
+        UserDefaults.standard.set(starred.sorted(), forKey: "starred")
+    }
+    func paint(_ name: String, _ tone: Tone?) {
+        withAnimation(.smooth) { tones[name] = tone }
+        UserDefaults.standard.set(tones.mapValues(\.rawValue), forKey: "tones")
+    }
+    func mark(_ name: String) { withAnimation(.snappy(duration: 0.24)) { if marked.remove(name) == nil { marked.insert(name) } } }
     /// What a menu on a server is about: all marked ones if it is one of them.
     func about(_ name: String) -> [String] { marked.contains(name) ? marked.sorted() : [name] }
     /// Opens a window; only a view can do that.
@@ -199,7 +265,7 @@ final class AppModel {
             guard let self else { return }
             NSApp.activate()
             self.remembered = .fleet
-            self.show(.playbooks)
+            self.show(.automation)
             self.books.open(run: id, in: self)
         }
         while !Task.isCancelled {

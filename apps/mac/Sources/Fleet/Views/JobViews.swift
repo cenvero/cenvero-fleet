@@ -32,11 +32,11 @@ struct ServerChips: View {
         Flow(spacing: 9) {
             ForEach(names.prefix(limit), id: \.self) { name in
                 Button { model.open(name) } label: {
-                    Text(name).font(.system(size: 15, weight: .medium)).lineLimit(1).padding(.horizontal, 15).frame(height: 34).background(Ink.text.opacity(0.075), in: Capsule()).contentShape(Capsule())
+                    Text(name).font(.system(size: 13.5, weight: .medium)).lineLimit(1).padding(.horizontal, 12).frame(height: 28).background(Ink.text.opacity(0.075), in: Capsule()).contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
             }
-            if names.count > limit { Text("and \(names.count - limit) more").font(.reading).foregroundStyle(Ink.text3).frame(height: 34) }
+            if names.count > limit { Text("and \(names.count - limit) more").font(.reading).foregroundStyle(Ink.text3).frame(height: 28) }
         }
     }
 }
@@ -60,7 +60,7 @@ struct ServerPicker: View {
                 Toggle(server.name, isOn: Binding(get: { chosen.contains(server.name) }, set: { if $0 { chosen.insert(server.name) } else { chosen.remove(server.name) } }))
             }
         } label: { HStack(spacing: 11) { Text(title); Image(systemName: "chevron.down").font(.system(size: 12, weight: .bold)).foregroundStyle(Ink.text3) } }
-        .menuStyle(.button).buttonStyle(.pill(.soft, 46)).menuIndicator(.hidden).fixedSize()
+        .menuStyle(.button).buttonStyle(.pill(.soft, 36)).menuIndicator(.hidden).fixedSize()
     }
 
     private var title: String {
@@ -138,13 +138,12 @@ struct JobQuestion: View {
     private var ready: Bool { (offer.params ?? []).allSatisfy { $0.optional == true || question.params[$0.id]?.isEmpty == false } }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 28) {
-            VStack(alignment: .leading, spacing: 24) {
-                Image(systemName: symbol).font(.system(size: 24)).foregroundStyle(Ink.accent)
-                    .frame(width: 64, height: 64).background(Ink.accent.opacity(0.13), in: RoundedRectangle(cornerRadius: 21, style: .continuous))
+        VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: 17) {
+                Medal(symbol: symbol, tint: Ink.accent, size: 52)
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(title).font(.system(size: 30, weight: .semibold)).tracking(-0.8).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
-                    if let text = question.rule ?? offer.confirm ?? offer.about { Text(text).font(.system(size: 17)).foregroundStyle(Ink.text2).lineSpacing(3).fixedSize(horizontal: false, vertical: true) }
+                    Text(title).font(.system(size: 24, weight: .semibold)).tracking(-0.6).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+                    if let text = question.rule ?? offer.confirm ?? offer.about { Text(text).font(.system(size: 14.5)).foregroundStyle(Ink.text2).lineSpacing(3).fixedSize(horizontal: false, vertical: true) }
                 }
             }
             if question.servers.count > 1 { ServerChips(names: question.servers).allowsHitTesting(false) }
@@ -153,11 +152,11 @@ struct JobQuestion: View {
             }
             HStack {
                 Spacer()
-                Button("Cancel", role: .cancel) { model.jobs.question = nil }.keyboardShortcut(.cancelAction).buttonStyle(.pill(.bare, 46))
+                Button("Cancel", role: .cancel) { model.jobs.question = nil }.keyboardShortcut(.cancelAction).buttonStyle(.pill(.bare, 38))
                 Button(verb) { model.jobs.start(question, confirmed: question.rule != nil || offer.confirm != nil, in: model) }.buttonStyle(.main).keyboardShortcut(.defaultAction).disabled(!ready)
             }
         }
-        .padding(40).frame(width: 540).background(Ink.canvas)
+        .padding(30).frame(width: 480).background(Ink.canvas)
         .task {
             if model.isDemo { services = Demo.services }
             guard asked.contains(where: { $0.kind == "service" }), let server = question.servers.first, let found = try? await model.client?.services(server).services else { return }
@@ -186,26 +185,14 @@ struct JobQuestion: View {
     }
 }
 
-/// The button in the toolbar: how far things are, and the list of them.
+/// The button in the toolbar for what the servers were asked to do.
 struct JobsButton: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         @Bindable var jobs = model.jobs
-        Button { jobs.listOpen.toggle() } label: {
-            if jobs.active.isEmpty {
-                RoundSign(symbol: "checklist").accessibilityLabel("What was done")
-            } else {
-                ZStack {
-                    Circle().fill(Ink.soft)
-                    Circle().stroke(Ink.text.opacity(0.14), lineWidth: 3).padding(11)
-                    Circle().trim(from: 0, to: max(0.06, jobs.progress)).stroke(Ink.accent, style: StrokeStyle(lineWidth: 3, lineCap: .round)).rotationEffect(.degrees(-90)).padding(11)
-                }
-                .frame(width: 42, height: 42).contentShape(Circle()).animation(.smooth, value: jobs.progress).accessibilityLabel("Going on, \(jobs.progress.percent) done")
-            }
-        }
-        .help("What the servers were asked to do")
-        .popover(isPresented: $jobs.listOpen, arrowEdge: .bottom) { JobList().environment(model) }
+        Button("What was done", systemImage: "checklist") { jobs.listOpen.toggle() }.help("What the servers were asked to do")
+            .popover(isPresented: $jobs.listOpen, arrowEdge: .bottom) { JobList().environment(model) }
     }
 }
 
@@ -222,14 +209,14 @@ struct JobList: View {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(runs) { run in
                             JobCard(run: run, open: run.id == runs[0].id)
-                            if run.id != runs.last?.id { Ink.line.frame(height: 1).padding(.horizontal, 28) }
+                            if run.id != runs.last?.id { Ink.line.frame(height: 1).padding(.horizontal, 20) }
                         }
                     }
                 }
                 .frame(maxHeight: 560).fixedSize(horizontal: false, vertical: true)
             }
         }
-        .frame(width: 480)
+        .frame(width: 430)
     }
 }
 
@@ -248,7 +235,7 @@ private struct JobCard: View {
             HStack(spacing: 16) {
                 StateSign(state: !run.isOver ? .running : run.state == "cancelled" ? .cancelled : run.problems > 0 ? .failed : .done)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(run.words).font(.system(size: 17, weight: .semibold))
+                    Text(run.words).font(.system(size: 15, weight: .semibold))
                     Text(summary).font(.quiet).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -259,7 +246,7 @@ private struct JobCard: View {
             if !run.isOver && run.total > 1 { ProgressView(value: run.progress).tint(Ink.accent) }
             if open { VStack(alignment: .leading, spacing: 13) { ForEach(run.results ?? []) { ResultRow(result: $0) } }.padding(.leading, 36) }
         }
-        .padding(26)
+        .padding(20)
     }
 }
 
@@ -277,7 +264,7 @@ struct ResultRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(result.server).font(.system(size: 15, weight: .medium)).lineLimit(1).frame(width: 110, alignment: .leading)
+                Text(result.server).font(.system(size: 13.5, weight: .medium)).lineLimit(1).frame(width: 100, alignment: .leading)
                 Text(words).font(.reading).foregroundStyle(result.state == .failed || result.state == .refused ? Ink.red : Ink.text2).fixedSize(horizontal: false, vertical: true).contentTransition(.opacity)
                 Spacer(minLength: 4)
                 if result.state == .approval { Button("Review") { model.jobs.listOpen = false; model.show(.approvals) }.buttonStyle(.pill(.soft, 32)) }
