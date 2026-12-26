@@ -212,7 +212,9 @@ private struct Matrix: View {
             .font(.unit(13, .medium)).frame(height: wide ? 32 : 84, alignment: .bottom)
             ForEach(run.tasks) { task in
                 GridRow {
-                    Text(task.name.isEmpty ? task.action ?? "Task" : task.name).font(.system(size: 13.5, weight: .medium)).lineLimit(2).padding(.leading, 14).frame(minWidth: 190, maxWidth: wide ? .infinity : 320, alignment: .leading)
+                    Text(task.name.isEmpty ? task.action ?? "Task" : task.name).font(.system(size: 13.5, weight: .medium)).lineLimit(2).padding(.leading, 14)
+                        // A fixed width: a Grid gives flexible columns equal shares and then runs over the edge.
+                        .frame(width: wide ? 196 : 260, alignment: .leading)
                     ForEach(run.servers, id: \.self) { server in
                         let status = task.results?.first { $0.server == server }?.status ?? (run.isOver ? "none" : task.id == run.tasks.last?.id ? "running" : "none")
                         Button { looking = .init(task: task.id, server: server) } label: { Cell(status: status, wide: wide, chosen: looking == .init(task: task.id, server: server)) }
