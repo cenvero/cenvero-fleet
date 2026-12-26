@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -607,8 +606,8 @@ func (s *Store) SnapshotSQLite(ctx context.Context, destination string) error {
 }
 
 func verifySQLiteSnapshot(ctx context.Context, snapshotPath string) error {
-	u := &url.URL{Scheme: "file", Path: snapshotPath}
-	db, err := sql.Open("sqlite", u.String()+"?mode=ro&immutable=1")
+	// Not as a url.URL: it turns C:\dir\file into something SQLite can't open.
+	db, err := sql.Open("sqlite", sqliteURI(snapshotPath)+"?mode=ro&immutable=1")
 	if err != nil {
 		return fmt.Errorf("verify sqlite snapshot: open: %w", err)
 	}

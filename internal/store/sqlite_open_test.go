@@ -160,8 +160,8 @@ func TestFailedSQLiteSetupClosesThePool(t *testing.T) {
 	}
 }
 
-// A replay reads before it writes. With another connection writing all the
-// time it used to fail at once with SQLITE_BUSY.
+// A replay reads before it writes. With another connection writing again and
+// again it used to fail at once with SQLITE_BUSY.
 func TestAppendMetricSnapshotsWhileOthersWrite(t *testing.T) {
 	cfg := DefaultDatabaseConfig(t.TempDir())
 	poller, err := Open(cfg, WorkloadMetrics)
@@ -188,6 +188,9 @@ func TestAppendMetricSnapshotsWhileOthersWrite(t *testing.T) {
 				t.Errorf("poller: %v", err)
 				return
 			}
+			// SQLite does not queue its writers: without a pause this one can
+			// keep the lock from the other for longer than the busy timeout.
+			time.Sleep(time.Millisecond)
 		}
 	})
 	start := time.Now().Add(-time.Hour)

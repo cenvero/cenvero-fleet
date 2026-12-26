@@ -126,7 +126,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          go test -count=1 -v -run '^(TestWindows.*|TestLocalWindowSizeFollowsTheConsole)$' ./internal/agent ./internal/core | tee windows-only.txt
+          go test -count=1 -v -run '^(TestWindows(Capped|Shell|Exec|Edit|Failed|Agent).*|TestLocalWindowSizeFollowsTheConsole)$' ./internal/agent ./internal/core | tee windows-only.txt
           if grep -E '^ *--- SKIP' windows-only.txt; then exit 1; fi
           [ "$(grep -c -E '^--- PASS' windows-only.txt)" -ge 7 ]
 

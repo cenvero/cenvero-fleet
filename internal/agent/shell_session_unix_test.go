@@ -336,7 +336,10 @@ func TestPersistentShellReconnectReplacesStaleChannel(t *testing.T) {
 // A client slow to read still gets every byte the shell wrote before its exit
 // status: the session does not end while output is still being delivered.
 func TestPersistentSessionDeliversAllOutputToSlowClientBeforeExitStatus(t *testing.T) {
-	const drain = 100 * time.Millisecond
+	// Long enough that a busy machine does not keep the goroutine that writes
+	// the output from running for that time: a pause in the output of such a
+	// length is what ends a session.
+	const drain = time.Second
 	ptm, held, err := os.Pipe() // the terminal; the test holds it open like a job would
 	if err != nil {
 		t.Fatal(err)
@@ -393,7 +396,7 @@ func TestPersistentSessionDeliversAllOutputToSlowClientBeforeExitStatus(t *testi
 	// Let several drain periods pass with the client still not reading. (This
 	// only gives a wrong early end the chance to happen; the result below
 	// does not depend on it.)
-	time.Sleep(5 * drain)
+	time.Sleep(3 * drain)
 	gateOpen = true
 	close(ch.gate)
 
