@@ -254,7 +254,16 @@ public sealed class FolderEntry
     public string Path { get; set => field = value ?? ""; } = "";
     public long Size { get; set; }
     public bool IsDir { get; set; }
+    public string? Type { get; set; }
     public DateTimeOffset? ModTime { get; set; }
+}
+
+/// <summary>The beginning of a file as text.</summary>
+public sealed class Preview
+{
+    public string Content { get; set => field = value ?? ""; } = "";
+    public bool Truncated { get; set; }
+    public bool Binary { get; set; }
 }
 
 public sealed class Transfer

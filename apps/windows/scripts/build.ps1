@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# build.ps1 -Architecture x64|arm64 -Output FOLDER [-Tools FOLDER]: the app with
-# all it needs in one folder. With -Tools also fleet and its agent, for the live test.
+# build.ps1 -Architecture x64|arm64 -Output FOLDER [-Version X.Y.Z[-beta.N]] [-Tools FOLDER]:
+# the app with all it needs in one folder, and its version in version.txt. With
+# -Tools also fleet and its agent, for the live test.
 param(
   [ValidateSet("x64", "arm64")][string]$Architecture = "x64",
   [Parameter(Mandatory)][string]$Output,
+  [ValidatePattern("^(\d+\.\d+\.\d+(-beta\.\d+)?)?$")][string]$Version,
   [string]$Tools
 )
 $ErrorActionPreference = "Stop"
@@ -25,8 +27,12 @@ $go = Start-ThreadJob -ArgumentList $root, $Architecture, $Output, $Tools {
   try { go build -trimpath -ldflags "-s -w" -o "$output\fleet-setup.exe" ./cmd/fleet-setup } finally { Remove-Item Env:GOARCH }
   if ($LASTEXITCODE -ne 0) { throw "go build ended with $LASTEXITCODE" }
 }
-dotnet publish "$PSScriptRoot\..\Fleet.App\Fleet.App.csproj" -c Release -r "win-$Architecture" -p:Platform=$Architecture -o $Output
+dotnet publish "$PSScriptRoot\..\Fleet.App\Fleet.App.csproj" -c Release -r "win-$Architecture" -p:Platform=$Architecture @(if ($Version) { "-p:Version=$Version" }) -o $Output
 $status = $LASTEXITCODE
 Receive-Job $go -Wait -AutoRemoveJob
 if ($status -ne 0) { exit $status }
+# The updater reads it, and refuses an archive without it. It is what the program itself says.
+$built = (Get-Item "$Output\FleetApp.exe").VersionInfo.ProductVersion
+if ($Version -and $built -cne $Version) { throw "the program says it is version $built, not $Version" }
+[IO.File]::WriteAllText("$Output\version.txt", $built)
 Write-Host ("{0:0} MB in {1}" -f ((Get-ChildItem $Output -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), $Output)

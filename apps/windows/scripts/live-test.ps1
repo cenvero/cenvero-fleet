@@ -20,8 +20,9 @@ $servers = Start-ThreadJob -ArgumentList $work {
   while (-not (Get-ChildItem "$work\config\keys\*.pub" -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 200 }
   Start-Sleep 4 # the app shows that it has no servers yet
   [IO.File]::WriteAllText("$work\authorized", ((Get-ChildItem "$work\config\keys\*.pub" | ForEach-Object { [IO.File]::ReadAllText($_.FullName).Trim() }) -join "`n") + "`n")
-  fleet config set runtime.metrics_poll_interval 5s
-  fleet restart
+  $config = "$work\config\config.toml"
+  [IO.File]::WriteAllText($config, ([IO.File]::ReadAllText($config) -replace "(?m)^(\s*metrics_poll_interval\s*=\s*).*$", '$1"5s"'))
+  fleet stop # the app has to start it again
   $port = 22320
   foreach ($name in "db-01", "web-01", "stage-01") {
     $port++

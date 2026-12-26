@@ -28,6 +28,7 @@ public sealed partial class App : Application
             window = new MainWindow();
             if (Script.Snapshots is { } folder) Snapshots.Take(window, folder);
             else if (Script.Live is { } live) LiveTest.Run(window, live);
+            else if (Script.Update is { } file) UpdateTest(window, file);
         }
         catch (Exception problem)
         {
@@ -38,6 +39,15 @@ public sealed partial class App : Application
         window.Start();
         Open(AppInstance.GetCurrent().GetActivatedEventArgs());
         AppInstance.GetCurrent().Activated += (_, again) => window.DispatcherQueue.TryEnqueue(() => { window.Reveal(); Open(again); });
+    }
+
+    /// <summary>The first version finds the one beside it and restarts; the second one says that it is there.</summary>
+    private static async void UpdateTest(MainWindow window, string file)
+    {
+        window.Activate();
+        await Task.Delay(1500);
+        File.AppendAllText(file, $"{Updater.InFolder} {window.Updater.Phase}\n");
+        if (window.Updater.Phase == UpdatePhase.Installed) window.Restart(); else window.Quit();
     }
 
     /// <summary>Started by a click on a notification.</summary>

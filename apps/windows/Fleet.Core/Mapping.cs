@@ -106,7 +106,7 @@ public static class Mapping
     public static Answer ToAnswer(this Api.ExecGroup group) => new(group.Servers, group.Status, group.ExitCode ?? (group.Status == "ok" ? 0 : 1),
         string.Join('\n', new[] { group.Stdout, group.Stderr, group.Error }.Where(t => !string.IsNullOrEmpty(t)).Select(t => t!.TrimEnd('\r', '\n'))) + (group.Truncated ? "\n(The rest was too long to keep.)" : ""));
 
-    public static FileEntry ToEntry(this Api.FolderEntry entry, DateTimeOffset now) => new(entry.Name, entry.Path, entry.IsDir, entry.Size, entry.ModTime is { } time ? Wording.Moment(time, now) : "");
+    public static FileEntry ToEntry(this Api.FolderEntry entry, DateTimeOffset now) => new(entry.Name, entry.Path, entry.IsDir, entry.Type == "symlink", entry.Size, entry.ModTime is { } time ? Wording.Moment(time, now) : "");
 }
 
 /// <summary>The app's sentences about how things are.</summary>
@@ -150,9 +150,14 @@ public static class Wording
     {
         if (answers.Count == 0) return "No answer";
         if (answers.Count == 1) return answers[0].Status == "ok" ? (asked == 1 ? "Done" : "All agree") : "It did not work";
-        int common = answers.Max(a => a.Servers.Count), rest = asked - common;
-        return $"{Spelled(common)} {(common == 1 ? "says one thing" : "agree")}, {Spelled(rest).ToLowerInvariant()} {(rest == 1 ? "is" : "are")} different";
+        if (Common(answers) is not { } common) return asked == 2 ? "The two differ" : "Every server says something else";
+        var rest = asked - common.Servers.Count;
+        return $"{Spelled(common.Servers.Count)} agree, {Spelled(rest).ToLowerInvariant()} {(rest == 1 ? "is" : "are")} different";
     }
+
+    /// <summary>What most servers answered; null when no answer came twice.</summary>
+    public static Answer? Common(IReadOnlyList<Answer> answers) =>
+        answers.MaxBy(a => a.Servers.Count) is { } most && (most.Servers.Count > 1 || answers.Count == 1) ? most : null;
 
     /// <summary>How a playbook's last run went.</summary>
     public static string Run(Ansible.Run? run, DateTimeOffset now)

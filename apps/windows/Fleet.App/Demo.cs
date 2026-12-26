@@ -167,7 +167,7 @@ internal static class Demo
     {
         ("21.log", 11_800, "Mon 23:59"), ("22.log", 12_100, "Tue 23:59"), ("23.log", 12_400, "Wed 23:59"), ("24.log", 12_200, "Thu 23:59"), ("25.log", 12_600, "Fri 23:59"),
         ("26.log", 1_900, "14:41"), ("20.log.gz", 38, "Sun 00:10"), ("19.log.gz", 41, "Sat 00:10"), ("18.log.gz", 40, "Fri 00:10"), ("17.log.gz", 39, "Thu 00:10"),
-    }.Select(f => new FileEntry("postgresql-2026-12-" + f.Name, "/var/log/postgresql/postgresql-2026-12-" + f.Name, false, f.Megabytes << 20, f.Changed))];
+    }.Select(f => new FileEntry("postgresql-2026-12-" + f.Name, "/var/log/postgresql/postgresql-2026-12-" + f.Name, false, false, f.Megabytes << 20, f.Changed))];
 
     public const string LastLines = "11:51:38  kernel    Linux version 6.18.4-2-amd64\n11:51:44  kernel    EXT4-fs (sdb1): mounted\n11:51:58  networkd  ens18: no such device\n11:52:01  fleet     connection closed";
 

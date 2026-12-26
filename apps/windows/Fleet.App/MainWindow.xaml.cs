@@ -27,13 +27,15 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherQueueTimer hush;
     private Tray? tray;
     private TrayWindow? overview;
-    private bool quitting, busyDialog;
+    private bool quitting, restarting, busyDialog;
 
     public MainWindow()
     {
         Current = this;
         Preferences = Script.Active ? new Preferences() : Preferences.Load();
         Model = new AppModel(Script.Demo);
+        Updater = new Updater(Preferences);
+        Updater.PropertyChanged += (_, _) => ShowUpdate();
         InitializeComponent();
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(Bar);
@@ -63,6 +65,8 @@ public sealed partial class MainWindow : Window
     public static new MainWindow Current { get; private set; } = null!;
     public AppModel Model { get; }
     public Preferences Preferences { get; }
+    /// <summary>The updates of this app; fleet has its own.</summary>
+    public Updater Updater { get; }
     public bool IsActive { get; private set; } = true;
     public event Action<bool>? ActiveChanged;
     /// <summary>For the pictures and the test.</summary>
@@ -84,6 +88,7 @@ public sealed partial class MainWindow : Window
         ShowTray();
         Activate();
         Model.StayConnected();
+        Updater.Watch();
     }
 
     public void Reveal()
@@ -94,12 +99,20 @@ public sealed partial class MainWindow : Window
         Native.SetForegroundWindow(Handle);
     }
 
+    /// <summary>Ends this version and starts the new one.</summary>
+    public void Restart()
+    {
+        restarting = true;
+        Quit();
+    }
+
     public void Quit()
     {
         quitting = true;
         Remember();
         tray?.Dispose();
         notifier.Stop();
+        Updater.Finish(restart: restarting);
         Application.Current.Exit();
     }
 
@@ -208,15 +221,23 @@ public sealed partial class MainWindow : Window
         AutomationProperties.SetName(ApprovalsItem, waiting > 0 ? $"Approvals, {waiting} waiting" : "Approvals");
     }
 
+    private void NavLoaded(object sender, RoutedEventArgs args) => ShowUpdate();
+
+    /// <summary>A dot on Settings while there is a new version of the app.</summary>
+    private void ShowUpdate()
+    {
+        if (Nav.SettingsItem is NavigationViewItem settings) settings.InfoBadge = Updater.HasNews ? new InfoBadge { Style = Controls.Paint.Style("AttentionDotInfoBadgeStyle") } : null;
+    }
+
     private void ShowTray() => tray?.Show(Model.Setup.Kind == SetupKind.Ready ? $"Fleet: {Model.Headline().Title}" : $"Fleet: {Model.Setup.Title}", Model.Setup.Kind == SetupKind.Ready && Model.About(Model.Servers).Count > 0);
 
     private void ShowNotice()
     {
         hush.Stop();
-        if (Model.Notice is not { } notice) { Message.IsOpen = false; return; }
+        if (Model.Notice is not { } notice) { (Message.IsOpen, MessageFrame.Visibility) = (false, Visibility.Collapsed); return; }
         (Message.Title, Message.Message) = (notice.Text, notice.Hint ?? "");
         Message.Severity = notice.IsProblem ? InfoBarSeverity.Error : notice.IsProgress ? InfoBarSeverity.Informational : InfoBarSeverity.Success;
-        Message.IsOpen = true;
+        (Message.IsOpen, MessageFrame.Visibility) = (true, Visibility.Visible);
         if (notice.IsProgress) return;
         hush.Interval = TimeSpan.FromSeconds(notice.IsProblem ? 12 : 4);
         hush.Start();
@@ -368,6 +389,15 @@ public sealed partial class MainWindow : Window
             };
             return await dialog.ShowAsync() == ContentDialogResult.Primary;
         }
+        finally { busyDialog = false; }
+    }
+
+    /// <summary>Shows the beginning of a text file.</summary>
+    public async Task Read(string server, FileEntry entry)
+    {
+        if (busyDialog || Model.Client is not { } client) return;
+        busyDialog = true;
+        try { await new ReaderDialog(client, server, entry) { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme }.ShowAsync(); }
         finally { busyDialog = false; }
     }
 

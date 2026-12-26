@@ -56,7 +56,8 @@ public sealed record Past(DateTimeOffset From, DateTimeOffset To, IReadOnlyList<
 /// <summary>Servers that gave the same answer to a command. Status is ok, failed, timeout, error, blocked, staged or cancelled.</summary>
 public sealed record Answer(IReadOnlyList<string> Servers, string Status, int ExitCode, string Output);
 
-public sealed record FileEntry(string Name, string Path, bool IsFolder, long Size, string Changed);
+/// <summary>IsLink: it points somewhere else, to a file or a folder.</summary>
+public sealed record FileEntry(string Name, string Path, bool IsFolder, bool IsLink, long Size, string Changed);
 
 public static class Numbers
 {

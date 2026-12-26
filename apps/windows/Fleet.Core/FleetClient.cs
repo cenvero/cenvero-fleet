@@ -26,6 +26,8 @@ public sealed class FleetClient(string socket) : IDisposable
     public Task<Api.Places> Places(CancellationToken stop = default) => Get("/api/servers", Json.Default.Places, stop);
     public Task<Api.Folder> Folder(string server, string path, bool hidden = false, CancellationToken stop = default) =>
         Get("/api/list", Json.Default.Folder, stop, hidden ? [("server", server), ("path", path), ("hidden", "1")] : [("server", server), ("path", path)]);
+    /// <summary>The first 256 KiB of a file, as text.</summary>
+    public Task<Api.Preview> Preview(string server, string path, CancellationToken stop = default) => Get("/api/preview", Json.Default.Preview, stop, ("server", server), ("path", path), ("kind", "text"));
     public async Task<List<Api.Approval>> Approvals(CancellationToken stop = default) => (await Get("/api/app/approvals", Json.Default.Approvals, stop)).Items;
 
     // Changing

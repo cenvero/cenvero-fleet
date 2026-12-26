@@ -56,7 +56,7 @@ internal static class LiveTest
         await Task.Delay(700);
         await Picture(window, "2-empty");
 
-        // The script adds these from outside and restarts the daemon in between.
+        // The script stops the daemon, which the app has to start again, and adds these from outside.
         string Names() => $"{string.Join(", ", model.Servers.Select(s => $"{s.Name} {s.Health} {s.Cpu} {s.Memory} {s.Disk}"))}, online {model.Online}, {model.Notice?.Text}";
         await Until("servers added elsewhere appear", () => model.Servers.Count == 3, Names, 90);
         await Until("their readings arrive", () => model.Servers.All(s => s is { Cpu: not null, Memory: not null, Disk: not null }), Names, 60);

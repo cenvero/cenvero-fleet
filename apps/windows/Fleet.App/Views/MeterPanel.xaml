@@ -13,6 +13,7 @@
             </Grid.RowDefinitions>
             <TextBlock x:Name="TitleText" VerticalAlignment="Center" Style="{StaticResource Reading}" />
             <TextBlock x:Name="ValueText" HorizontalAlignment="Right" Style="{StaticResource Title}" FontSize="24" TextWrapping="NoWrap" />
+            <TextBlock x:Name="Nothing" Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center" Style="{StaticResource Quiet}" FontSize="12" Text="The curve starts with the next readings" Visibility="Collapsed" />
             <c:Trace x:Name="Line" Grid.Row="1" Ink="InkAccent" IsMeter="True" />
         </Grid>
     </Border>

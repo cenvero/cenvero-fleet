@@ -26,5 +26,13 @@ public sealed partial class MeterPanel : UserControl
         }
     }
 
-    public IReadOnlyList<double?>? Series { get; set { field = value; Line.Series = value; } }
+    public IReadOnlyList<double?>? Series 
+    {
+        get;
+        set
+        {
+            (field, Line.Series) = (value, value);
+            Nothing.Visibility = value is null || value.Count(v => v is not null) > 1 ? Visibility.Collapsed : Visibility.Visible;
+        }
+    }
 }

@@ -19,6 +19,8 @@ public sealed class Preferences
     public bool ToldAboutTray { get; set; }
     /// <summary>"system", "light" or "dark".</summary>
     public string Theme { get; set; } = "system";
+    /// <summary>When the app last looked for a new version of itself.</summary>
+    public DateTimeOffset LastUpdateCheck { get; set; }
     public int[]? Window { get; set; }
     public bool Maximized { get; set; }
 

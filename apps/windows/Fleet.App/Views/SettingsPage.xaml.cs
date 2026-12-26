@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-using System.Reflection;
-
 namespace Fleet.App.Views;
 
 /// <summary>Fleet's own update, apart from what concerns this app.</summary>
@@ -16,13 +14,32 @@ public sealed partial class SettingsPage : Page
         var preferences = main.Preferences;
         Theme.SelectedItem = Theme.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == preferences.Theme) ?? Theme.Items[0];
         (Notify.IsOn, Tray.IsOn) = (preferences.Notify, preferences.StayInTray);
-        AppTitle.Text = $"Version {Assembly.GetExecutingAssembly().GetName().Version?.ToString(3)}";
+        AppTitle.Text = $"Version {Updater.Current}";
+        main.Updater.PropertyChanged += (_, _) => ShowApp();
+        ShowApp();
         ready = true;
         ShowToggles();
         FleetTitle.Text = main.Model.IsDemo ? "Version 3.0.0" : main.Model.Hello is { } hello ? $"Version {hello.Version.TrimStart('v')}" : "Not connected";
         if (main.Model.IsDemo) FleetText.Text = "Fleet is up to date";
         else Loaded += async (_, _) => await Read(false);
     }
+
+    private void ShowApp()
+    {
+        var updater = main.Updater;
+        AppText.Text = main.Model.IsDemo ? "The app is up to date" : updater.Text;
+        AppText.Style = Controls.Paint.Style(updater.Phase == UpdatePhase.Failed ? "QuietAlarm" : "Quiet");
+        AppText.Visibility = AppText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        AppBusy.IsActive = updater.Working;
+        AppCheckButton.IsEnabled = !updater.Working;
+        AppCheckButton.Visibility = updater.HasNews ? Visibility.Collapsed : Visibility.Visible;
+        AppUpdateButton.Visibility = updater.Phase == UpdatePhase.Available ? Visibility.Visible : Visibility.Collapsed;
+        AppRestartButton.Visibility = updater.Phase == UpdatePhase.Installed ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void CheckApp(object sender, RoutedEventArgs args) => main.Updater.Check();
+    private void UpdateApp(object sender, RoutedEventArgs args) => main.Updater.Update();
+    private void RestartApp(object sender, RoutedEventArgs args) => main.Restart();
 
     private async void Check(object sender, RoutedEventArgs args) => await Read(true);
 

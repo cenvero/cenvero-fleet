@@ -101,10 +101,42 @@ public sealed class ControllerTests : IDisposable
             {"stage":"verify"}
             {"result":{"version":"v3.0.0","path":"C:\\f\\fleet.exe","in_path":false}}
             """), stages.Add, default);
-        Assert.Equal(@"C:\f\fleet.exe", done);
+        Assert.Equal(@"C:\f\fleet.exe", done.Result!.Path);
         Assert.Equal(["download", "verify"], stages);
         var refused = await Assert.ThrowsAsync<ControllerProblem>(() => Installer.Follow(new StringReader("""{"error":"bad signature"}"""), stages.Add, default));
         Assert.Equal("bad signature", refused.Message);
-        await Assert.ThrowsAsync<ControllerProblem>(() => Installer.Follow(new StringReader(""), stages.Add, default));
+    }
+
+    [Fact]
+    public async Task AsksForANewVersionOfTheApp()
+    {
+        var state = Path.Combine(folder.FullName, "state");
+const string yes = """(echo {"app":{"version":"v1.1.0","available":true}})""", no = """(echo {"error":"not asked like that"})""";
+        var helper = new Installer(Script("setup.cmd", $"if \"%*\"==\"app-check --current 1.0.0 --state {state}\" {yes} else {no}"));
+        var release = await helper.CheckApp("1.0.0", state);
+        Assert.Equal(("v1.1.0", true), (release.Version, release.Available));
+        Assert.True(Directory.Exists(state));
+        await Assert.ThrowsAsync<ControllerProblem>(() => helper.CheckApp("2.0.0", state));
+        await Assert.ThrowsAsync<ControllerProblem>(() => new Installer(Script("silent.cmd", "")).Install(_ => { }));
+    }
+
+    [Fact]
+    public void AFolderTheUserMayNotChangeIsNoticed()
+    {
+        var app = folder.CreateSubdirectory("Fleet");
+        File.WriteAllText(Path.Combine(app.FullName, "version.txt"), "1.2.0-beta.1\n");
+        Assert.Equal("1.2.0-beta.1", AppFolder.Version(app.FullName));
+        Assert.Null(AppFolder.Version(AppFolder.Next(app.FullName)));
+        Assert.True(AppFolder.MayReplace(app.FullName));
+        Assert.Empty(folder.GetFileSystemInfos(".fleet-probe-*", SearchOption.AllDirectories));
+
+        using var me = WindowsIdentity.GetCurrent();
+        var refusal = new FileSystemAccessRule(me.User!, FileSystemRights.CreateDirectories, AccessControlType.Deny);
+        var list = app.GetAccessControl();
+        list.AddAccessRule(refusal);
+        app.SetAccessControl(list);
+        Assert.False(AppFolder.MayReplace(app.FullName));
+        list.RemoveAccessRule(refusal);
+        app.SetAccessControl(list);
     }
 }

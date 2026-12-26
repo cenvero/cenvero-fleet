@@ -65,6 +65,7 @@
 
         <NavigationView
             x:Name="Nav"
+            Loaded="NavLoaded"
             Grid.Row="1"
             CompactModeThresholdWidth="0"
             ExpandedModeThresholdWidth="1120"
@@ -117,6 +118,8 @@
             <Frame x:Name="Pages" Navigated="Navigated" />
         </NavigationView>
 
-        <InfoBar x:Name="Message" Grid.Row="1" MaxWidth="620" Margin="24" HorizontalAlignment="Center" VerticalAlignment="Bottom" Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}" Closed="MessageClosed" IsOpen="False" Shadow="{StaticResource StageShadow}" Translation="0,0,32" />
+        <Border x:Name="MessageFrame" Grid.Row="1" MaxWidth="620" Margin="24" HorizontalAlignment="Center" VerticalAlignment="Bottom" CornerRadius="{ThemeResource ControlCornerRadius}" Shadow="{StaticResource StageShadow}" Translation="0,0,32" Visibility="Collapsed">
+            <InfoBar x:Name="Message" Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}" Closed="MessageClosed" IsOpen="False" />
+        </Border>
     </Grid>
 </Window>

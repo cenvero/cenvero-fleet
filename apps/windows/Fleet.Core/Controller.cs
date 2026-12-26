@@ -93,6 +93,8 @@ public sealed class Controller(string program)
             UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
+            // The daemon keeps the folder it is started in in use for as long as it runs.
+            WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         };
         // The app acts for the user, not for a limited token that happens to be set.
         start.Environment.Remove("FLEET_TOKEN");

@@ -78,8 +78,8 @@ public sealed partial class RunPage : Page
         Enable();
 
         List<UIElement> tiles = [];
-        var common = runner.Answers.MaxBy(a => a.Servers.Count);
-        foreach (var answer in runner.Answers) tiles.Add(new AnswerTile(answer, runner.Answers.Count > 1 && answer != common));
+        var common = Wording.Common(runner.Answers);
+        foreach (var answer in runner.Answers) tiles.Add(new AnswerTile(answer, common is not null && answer != common));
         if (runner.Pending.Count > 0) tiles.Add(new AnswerTile(runner.Pending));
         // The same tiles stay, so that nothing jumps while more answers come in.
         for (var i = 0; i < tiles.Count; i++)

@@ -30,7 +30,7 @@ public sealed partial class FilesPanel : UserControl
         Loaded += (_, _) => { if (!started) { started = true; Start(); } };
     }
 
-    public static Visibility IfFile(bool isFolder) => isFolder ? Visibility.Collapsed : Visibility.Visible;
+    public static Visibility IfFile(bool isFolder, bool isLink) => isFolder || isLink ? Visibility.Collapsed : Visibility.Visible;
     public static string Size(bool isFolder, long size) => isFolder ? "" : Numbers.Bytes(size);
 
     private FleetClient? Client => main.Model.Client;
@@ -105,10 +105,23 @@ public sealed partial class FilesPanel : UserControl
     private async void GoBack(object sender, RoutedEventArgs args) { if (back.TryPop(out var last)) await Load(last, remember: false); }
     private void OpenTapped(object sender, DoubleTappedRoutedEventArgs args)
     {
-        if ((args.OriginalSource as FrameworkElement)?.DataContext is FileEntry { IsFolder: true } folder) Open(folder);
+        if ((args.OriginalSource as FrameworkElement)?.DataContext is FileEntry entry) Open(entry);
     }
-    private void OpenSelected(object sender, RoutedEventArgs args) { if (Chosen is [{ IsFolder: true } folder]) Open(folder); }
-    private async void Open(FileEntry folder) => await Load(folder.Path);
+    private void OpenSelected(object sender, RoutedEventArgs args) { if (Chosen is [var entry]) Open(entry); }
+
+    /// <summary>A folder is shown here, a file in a window of its own. A link leads to either; only the server knows.</summary>
+    private async void Open(FileEntry entry)
+    {
+        if (Client is not { } client) return;
+        var isFolder = entry.IsFolder;
+        if (entry.IsLink)
+        {
+            try { await client.Folder(server, entry.Path, stop: left); isFolder = true; }
+            catch (OperationCanceledException) { return; }
+            catch (FleetError) { /* then it is a file, or leads nowhere, which reading it says */ }
+        }
+        if (isFolder) await Load(entry.Path); else await main.Read(server, entry);
+    }
 
     private void Key(object sender, KeyRoutedEventArgs args)
     {
@@ -129,7 +142,8 @@ public sealed partial class FilesPanel : UserControl
     {
         var chosen = Chosen;
         if (chosen.Count == 0) { Context.Hide(); return; }
-        OpenItem.Visibility = chosen is [{ IsFolder: true }] ? Visibility.Visible : Visibility.Collapsed;
+        OpenItem.Visibility = chosen.Count == 1 ? Visibility.Visible : Visibility.Collapsed;
+        OpenItem.Text = chosen[0].IsFolder ? "Open" : "Read";
         RenameItem.IsEnabled = chosen.Count == 1;
     }
 
