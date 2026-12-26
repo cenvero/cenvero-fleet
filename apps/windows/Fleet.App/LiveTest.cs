@@ -325,6 +325,19 @@ internal static class LiveTest
         await Until("nothing is asked any more", () => books.Questions.Count == 0 && !model.Insights.Any(i => i.Kind == InsightKind.Question), State);
         await Task.Delay(500);
         await Picture(window, "11e-done");
+        // A no ends it before the next server has its turn.
+        books.Type("word", "later");
+        books.Start(trial: false, _ => Task.FromResult(true));
+        await Until("it asks again", () => books.Run is { IsAsking: true }, State, 60);
+        if (books.Run is not { Question.Servers: [var begun, ..] } halted) return;
+        books.Answer(halted, yes: false);
+        await Until("a no stops it", () => books.Run is { State: "canceled" }, State, 60);
+        Check("the other server is left alone", servers.All(s => File.ReadAllText(File_(s)) == $"hello from {s}, {(s == begun ? "later" : "well")}"), State());
+        await Until("and nothing is asked any more", () => books.Questions.Count == 0, State);
+        await Task.Delay(500);
+        await Picture(window, "11i-stopped");
+        var before = File.ReadAllText(File_(name));
+
         var path = books.Book!.Path;
         var good = await File.ReadAllTextAsync(path);
 
@@ -351,7 +364,7 @@ internal static class LiveTest
         books.Aim([name]);
         books.Start(trial: false, _ => Task.FromResult(true));
         await Until("a failed step ends the run", () => books.Run is { State: "failed" }, State, 60);
-        Check("what it did is taken back", File.ReadAllText(File_(name)) == $"hello from {name}, well" && books.Run?.Tasks.FirstOrDefault()?.Results.Any(r => r.Undo?.Status == "undone") == true, State());
+        Check("what it did is taken back", File.ReadAllText(File_(name)) == before && books.Run?.Tasks.FirstOrDefault()?.Results.Any(r => r.Undo?.Status == "undone") == true, State());
         await Task.Delay(500);
         await Picture(window, "11f-undone");
 
@@ -379,6 +392,34 @@ internal static class LiveTest
         await Task.Delay(500);
         books.Delete();
         await Until("a deleted playbook is gone", () => books.Library.Playbooks.All(p => p.Path != path), State);
+
+        // From a starter, with a file of this computer and in another order. It is only saved, never run.
+        window.Go("playbooks");
+        await Task.Delay(300);
+        var starter = books.Starters[0];
+        books.Create("From a starter", starter.Id);
+        window.ShowBook(books);
+        await Until("a starter opens with its steps", () => (window.Page as BookPage)?.Editor is not null && books.Editor is { Title: "From a starter", Steps.Count: > 0 }, () => $"{starter.Id} {books.Editor?.Title} {books.Editor?.Steps.Count} {model.Notice?.Text}");
+        if ((window.Page as BookPage)?.Editor is not { } third || books.Editor is not { } ready) return;
+        var (count, home) = (ready.Steps.Count, Path.GetDirectoryName(ready.Book.Path)!);
+        var mine = Path.Combine(place, "a file of mine.txt");
+        await File.WriteAllTextAsync(mine, "brought along");
+        var brought = await books.BringFile(mine) ?? "";
+        Check("a file is brought beside the playbook", brought.Length > 0 && File.Exists(Path.Combine(home, brought)) && File.ReadAllText(Path.Combine(home, brought)) == "brought along", $"{brought} {model.Notice?.Text}");
+        var copies = third.Add("file");
+        ready.Set(copies.Step, Field("file", "to"), Say("/srv/mine.txt"));
+        ready.Set(copies.Step, Field("file", "from"), Say(brought));
+        third.Changed(copies);
+        third.Move(copies, -1);
+        List<string> order = [.. ready.Steps.Select(s => s.Name)];
+        await Task.Delay(500);
+        await Picture(window, "11j-starter");
+        Check("it is saved", await books.Save((_, _, _) => Task.FromResult(true)), $"{string.Join(", ", ready.Problems())} {model.Notice?.Text}");
+        var kept = await client.Book(ready.Book.Path);
+        Check("in the order that was shown", order.Count == count + 1 && order[^2] == copies.Step.Name && kept.Steps.Select(s => s.Name).SequenceEqual(order) && kept.Steps[^2].Fields.Text("from") == brought, $"{string.Join(", ", order)}; {string.Join(", ", kept.Steps.Select(s => s.Name))}");
+        Check("and was not run", (await client.PlaybookRuns(Engine.Fleet, ready.Book.Path)).Count == 0);
+        books.Delete();
+        await Until("it is gone as well", () => books.Library.Playbooks.All(p => p.Path != ready.Book.Path), State);
         Directory.Delete(place, recursive: true);
     }
 

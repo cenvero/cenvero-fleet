@@ -126,6 +126,49 @@ public sealed class BookTests
     }
 
     [Fact]
+    public void AFilledInPlaceIsNoName()
+    {
+        var editor = Empty();
+        var file = editor.Add("file");
+        editor.Set(file, Field("file", "to"), Say("/srv/{{server}}.txt"));
+        Assert.Equal("Put a file in place", file.Name);
+        editor.Set(file, Field("file", "to"), Say("/srv/{{server}}/shop.conf"));
+        Assert.Equal("Put shop.conf in place", file.Name);
+        var install = editor.Add("package");
+        editor.Set(install, Field("package", "name"), new[] { "{{program}}" }.ToJson());
+        Assert.Equal("Install software", install.Name);
+    }
+
+    /// <summary>What dragging and Alt with an arrow key do, down to what is sent to be saved.</summary>
+    [Fact]
+    public void TheOrderThatIsShownIsTheOrderThatIsSaved()
+    {
+        static List<string> Saved(BookEditor of) => [.. JsonSerializer.SerializeToNode(of.Content(), Json.Default.BookContent)!["steps"]!.AsArray().Select(s => (string)s!["name"]!)];
+        var editor = Edit();
+        var names = Saved(editor);
+        Assert.True(names.Count >= 4);
+        // Dragged: the last one to the top, and one from the middle to the end.
+        List<StepDraft> shown = [.. editor.Steps];
+        shown.Insert(0, shown[^1]);
+        shown.RemoveAt(shown.Count - 1);
+        shown.Add(shown[2]);
+        shown.RemoveAt(2);
+        editor.Arrange(shown);
+        Assert.Equal(shown, editor.Steps);
+        List<string> wanted = [.. shown.Select(s => s.Name)];
+        Assert.Equal(wanted, Saved(editor));
+        Assert.NotEqual(names, wanted);
+        Assert.True(editor.IsChanged);
+        // Alt+Down and Alt+Up: one place, and not beyond the ends.
+        var first = editor.Steps[0];
+        Assert.True(editor.Move(first, 1));
+        Assert.Equal(first.Name, Saved(editor)[1]);
+        Assert.True(editor.Move(first, 0));
+        Assert.False(editor.Move(first, -1));
+        Assert.Equal(wanted, Saved(editor));
+    }
+
+    [Fact]
     public void AStepCannotWaitForWhatComesLaterOrIsGone()
     {
         var editor = Edit();
