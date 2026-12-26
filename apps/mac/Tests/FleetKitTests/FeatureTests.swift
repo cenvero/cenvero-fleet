@@ -59,6 +59,24 @@ import Testing
         #expect(plan.canMove == true && plan.offline == ["b"])
     }
 
+    @Test func whatHasChangedInAFile() throws {
+        let lines = DiffLine.read("--- before\n+++ now\n@@ -8,3 +8,4 @@ server\n same\n-old\n+new\n+\n--- a remark\n\\ No newline at end of file\n")
+        #expect(lines.map(\.kind) == [.place, .same, .removed, .added, .added, .removed])
+        #expect(lines.map(\.text) == ["Line 8", "same", "old", "new", "", "-- a remark"])
+        #expect(DiffLine.read("").isEmpty)
+        let file = try read(#"{"path":"/etc/a","state":"missing","why":"The agent may not read it"}"#, as: Feature.Drift.File.self)
+        #expect(!file.isAsItWas && file.why != nil)
+    }
+
+    @Test func foldersAndMachines() throws {
+        let diff = try read(#"{"only_a":[{"path":"new","folder":true,"files":12,"bytes":48000}],"only_b":[],"different":[{"path":"index.html","bytes_a":2048,"bytes_b":2050,"folder_a":true}],"same":[],"unsure":[],"counts":{"only_a":1,"only_b":0,"different":1,"same":0,"unsure":0},"more":false,"skipped":0}"#, as: Feature.FolderDiff.self)
+        #expect(diff.onlyA.first?.files == 12 && diff.different.first?.bytesB == 2050 && diff.different.first?.folderA == true)
+        let machine = try read(#"{"server":"web-01","os":"Debian GNU/Linux","os_version":"13","cpu_count":4,"memory_bytes":16777216000,"public_ips":["198.51.100.7"],"private_ips":["10.0.0.5"]}"#, as: Feature.Machine.self)
+        #expect(machine.system == "Debian GNU/Linux 13" && machine.addresses == ["198.51.100.7", "10.0.0.5"] && machine.diskBytes == nil)
+        let sync = try read(#"{"id":"k3","server":"web-01","local":"/a","remote":"/b","from":"local","no_delete":false,"keep":true,"state":"held","held":300,"held_why":"That is a lot"}"#, as: Feature.Sync.self)
+        #expect(sync.held == 300 && sync.heldWhy == "That is a lot" && sync.noDelete == false)
+    }
+
     @Test func portsOfAServer() throws {
         let answer = try read(#"{"server":"db-01","ports":[{"port":2222,"protocol":"tcp","open":true,"listening":true,"program":"fleet-agent","name":"Fleet","from":"anywhere","yours":true},{"port":6000,"to":6010,"protocol":"udp","listening":true}],"firewall":{"enabled":true,"kind":"ufw"},"as_of":"2026-12-26T10:00:00Z","refreshing":false}"#, as: Feature.Ports.self)
         #expect(answer.ports?.first?.yours == true && answer.ports?.first?.shown == "2222" && answer.firewall?.enabled == true)

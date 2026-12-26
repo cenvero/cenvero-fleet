@@ -15,6 +15,9 @@ final class JobCenter {
         var params: [String: String] = [:]
         /// What the rules on this Mac want to have confirmed.
         var rule: String?
+        /// One server after the other, until one is not well.
+        var careful = true
+        var canBeCareful: Bool { offer.id == "install-updates" && servers.count > 1 }
     }
 
     private(set) var offers: [Job.Offer] = []
@@ -68,7 +71,7 @@ final class JobCenter {
         guard let client else { return }
         model.attempt {
             do {
-                let id = try await client.start(question.offer.id, on: question.servers, with: question.params, confirmed: confirmed)
+                let id = try await client.start(question.offer.id, on: question.servers, with: question.params, confirmed: confirmed, careful: question.careful && question.canBeCareful)
                 self.follow(try await client.job(id))
                 self.listOpen = true
             } catch let error as FleetError where error.code == "confirm-required" {

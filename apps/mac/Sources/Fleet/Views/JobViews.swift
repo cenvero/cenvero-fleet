@@ -142,6 +142,9 @@ struct JobQuestion: View {
             if !asked.isEmpty {
                 VStack(alignment: .leading, spacing: 12) { ForEach(asked) { field($0) } }
             }
+            if question.canBeCareful {
+                Toggle(isOn: $question.careful) { VStack(alignment: .leading, spacing: 1) { Text("One server after the other"); Text("Fleet looks whether each one is well before it goes on. If not, the rest is left alone").foregroundStyle(Ink.text2).fixedSize(horizontal: false, vertical: true) } }.toggleStyle(.checkbox).font(.reading)
+            }
             if !commands.isEmpty {
                 DisclosureGroup("Show what runs", isExpanded: $shown) {
                     ScrollView {

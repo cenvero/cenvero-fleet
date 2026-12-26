@@ -106,10 +106,30 @@ struct DemoFeatures {
      {"server":"backup-01","state":"unknown","checks":[],"error":"No answer"}],"refreshing":false}
     """#)
     let drift: Feature.Drift = decoded(#"""
-    {"servers":[{"server":"web-01","captured":"\#(at(-300))","checked":"\#(at(-0.2))","files":[{"path":"/etc/nginx/conf.d/shop.conf","state":"changed","seen":"\#(at(-17.6))"},{"path":"/etc/ssh/sshd_config","state":"same"}]},
+    {"servers":[{"server":"web-01","captured":"\#(at(-300))","checked":"\#(at(-0.2))","files":[{"path":"/etc/nginx/conf.d/shop.conf","state":"changed","seen":"\#(at(-17.6))"},{"path":"/etc/ssh/sshd_config","state":"unchanged"},{"path":"/etc/fstab","state":"unchanged"}]},
      {"server":"web-02","captured":"\#(at(-300))","checked":"\#(at(-0.2))","files":[{"path":"/etc/nginx/nginx.conf","state":"changed","seen":"\#(at(-20))"}]}]}
     """#)
-    let syncs: [Feature.Sync] = decoded(#"[{"id":"s1","name":"site","server":"web-01","local":"/Users/you/site","remote":"/srv/site","from":"local","state":"watching","files":212,"held":0,"last":"\#(at(-0.02))"}]"#)
+    let difference: Feature.FileDiff = decoded(#"""
+    {"path":"/etc/nginx/conf.d/shop.conf","state":"changed","diff":"--- before\n+++ now\n@@ -8,7 +8,8 @@\n server {\n     listen 443 ssl;\n     server_name shop.example.com;\n-    client_max_body_size 8m;\n+    client_max_body_size 64m;\n+    proxy_read_timeout 120s;\n     location / {\n         proxy_pass http://127.0.0.1:3000;\n     }\n"}
+    """#)
+    let machines: [Feature.Machine] = decoded(#"""
+    [{"server":"db-01","os":"Debian GNU/Linux","os_version":"13","arch":"x86_64","cpu_count":16,"memory_bytes":68719476736,"disk_bytes":160000000000,"disk_used_bytes":146000000000,"private_ips":["10.0.4.11"],"agent_version":"v3.0.0"},
+     {"server":"web-01","os":"Ubuntu","os_version":"26.04","arch":"x86_64","cpu_count":8,"memory_bytes":17179869184,"disk_bytes":80000000000,"public_ips":["203.0.113.21"],"private_ips":["10.0.4.21"],"agent_version":"v3.0.0"},
+     {"server":"web-02","os":"Ubuntu","os_version":"26.04","arch":"x86_64","cpu_count":8,"memory_bytes":17179869184,"disk_bytes":80000000000,"public_ips":["203.0.113.22"],"private_ips":["10.0.4.22"],"agent_version":"v3.0.0"},
+     {"server":"web-03","os":"Ubuntu","os_version":"26.04","arch":"x86_64","cpu_count":8,"memory_bytes":17179869184,"disk_bytes":80000000000,"public_ips":["203.0.113.23"],"private_ips":["10.0.4.23"],"agent_version":"v3.0.0"},
+     {"server":"queue-01","os":"Debian GNU/Linux","os_version":"13","arch":"aarch64","cpu_count":4,"memory_bytes":8589934592,"disk_bytes":40000000000,"private_ips":["10.0.4.31"],"agent_version":"v3.0.0"},
+     {"server":"build-01","os":"Fedora Linux","os_version":"44","arch":"x86_64","cpu_count":32,"memory_bytes":137438953472,"disk_bytes":1000000000000,"private_ips":["10.0.4.41"],"agent_version":"v3.0.0"},
+     {"server":"stage-win","os":"Windows Server","os_version":"2025","arch":"x86_64","cpu_count":4,"memory_bytes":17179869184,"disk_bytes":128000000000,"private_ips":["10.0.5.13"],"agent_version":"v3.0.0"}]
+    """#)
+    let folders: Feature.FolderDiff = decoded(#"""
+    {"only_a":[{"path":"img/new","folder":true,"files":12,"bytes":480000}],"only_b":[{"path":"old.html","bytes":812}],"different":[{"path":"index.html","bytes_a":2048,"bytes_b":1990},{"path":"css/site.css","bytes_a":9120,"bytes_b":9120}],
+     "same":[{"path":"robots.txt","bytes":64},{"path":"favicon.ico","bytes":4286}],"unsure":[],"counts":{"only_a":1,"only_b":1,"different":2,"same":2,"unsure":0},"more":false,"skipped":0}
+    """#)
+    let syncs: [Feature.Sync] = decoded(#"""
+    [{"id":"s1","name":"site","server":"web-01","local":"/Users/you/site","remote":"/srv/site","from":"local","keep":true,"no_delete":false,"state":"watching","files":212,"last":"\#(at(-0.02))"},
+     {"id":"s2","name":"Reports","server":"db-01","local":"/Users/you/Reports","remote":"/var/reports","from":"remote","keep":true,"no_delete":true,"state":"copying","progress":0.4,"files":1840,"last":"\#(at(-0.001))"},
+     {"id":"s3","name":"Pictures","server":"web-02","local":"/Users/you/Pictures/shop","remote":"/srv/shop/img","from":"local","keep":false,"no_delete":false,"state":"held","held":318,"held_why":"That is more than half of the folder","files":290,"last":"\#(at(-1.5))"}]
+    """#)
     let backups: Feature.Backups = decoded(#"{"backups":[{"file":"/Users/you/Fleet/fleet-2026-12-26.tar.gz","created":"\#(at(-12.5))","bytes":48000000}],"schedule":{"every":"day","keep":7}}"#)
     let notices: Feature.Notices = decoded(#"{"targets":[{"id":"n1","kind":"slack","shown":"\u0023ops on Slack","events":["offline","job-failed"]}],"events":[{"id":"offline","title":"A server stops answering"},{"id":"online","title":"It answers again"},{"id":"job-failed","title":"A job fails"},{"id":"destructive","title":"Something is deleted or restarted"},{"id":"drift","title":"A configuration file changed"},{"id":"alert","title":"A reading is too high"}]}"#)
 }

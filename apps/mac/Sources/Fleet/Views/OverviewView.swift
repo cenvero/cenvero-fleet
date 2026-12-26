@@ -126,9 +126,11 @@ private extension FleetDetails {
     /// What else there is to know in one look, each a way to its page.
     @ViewBuilder var glance: some View {
         let glance = model.features.glance, updates = model.waitingUpdates
-        if updates > 0 || glance.schedules != nil || glance.backup != nil || glance.secrets != nil {
+        if updates > 0 || glance.schedules != nil || glance.backup != nil || glance.secrets != nil || glance.health != nil || glance.drift != nil {
             Part(title: "At a glance") {
                 if updates > 0 { lead("Updates", model.securityUpdates > 0 ? "\(model.securityUpdates) for security" : "", "\(updates)") { model.show(.updates) } }
+                if let health = glance.health, health.problems > 0 { lead("Checks", health.problems == 1 ? "one server has something" : "\(health.problems) servers have something", "") { if let first = model.features.health?.servers.first(where: { $0.state == "problem" && $0.error == nil }) { model.open(first.server, .health) } } }
+                if let drift = glance.drift, drift.changed > 0 { lead("Changed files", "", "\(drift.changed)") { if let first = model.features.drift?.servers.first(where: { $0.files.contains { !$0.isAsItWas && $0.state != "unknown" } }) { model.open(first.server, .changes) } } }
                 if let schedules = glance.schedules, schedules.total > 0 { lead("Schedules", "", "\(schedules.total)") { model.automation = .schedules; model.show(.automation) } }
                 if let tokens = glance.tokens, tokens.total > 0 { lead("Access", "people, scripts, agents", "\(tokens.total)") { model.security = .access; model.show(.security) } }
                 if let secrets = glance.secrets, secrets.total > 0 { lead("Secrets", "", "\(secrets.total)") { model.security = .secrets; model.show(.security) } }

@@ -9,6 +9,7 @@ struct ServersView: View {
     @Environment(AppModel.self) private var model
     @State private var words = ""
     @State private var only = Only.all
+    @AppStorage("serversAs") private var shown = "load"
 
     private enum Only: Hashable { case all, problems, updates }
 
@@ -22,20 +23,26 @@ struct ServersView: View {
 
     var body: some View {
         let all = model.visibleServers, looked = words.lowercased().split(separator: " ")
-        let shown = all.filter { server in fits(server, only) && looked.allSatisfy { "\(server.name) \(server.group) \(server.system) \(server.doing)".lowercased().contains($0) } }
+        let fitting = all.filter { server in fits(server, only) && looked.allSatisfy { "\(server.name) \(server.group) \(server.system) \(server.doing)".lowercased().contains($0) } }
         Split {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
                     FilterField(prompt: "Filter by name, role or system", text: $words).frame(maxWidth: 260)
                     Switcher(options: [(.all, "All \(all.count)"), (.problems, "Problems \(all.count { fits($0, .problems) })"), (.updates, "Updates \(all.count { fits($0, .updates) })")], chosen: $only)
                     Spacer(minLength: 0)
+                    if model.features.has("inventory") {
+                        if shown == "machines" {
+                            Menu("Save as") { Button("Table (CSV)") { MachineTable.save("csv", model) }; Button("JSON") { MachineTable.save("json", model) } }.menuStyle(.button).buttonStyle(.normal).menuIndicator(.hidden).fixedSize()
+                        }
+                        Switcher(options: [("load", "Load"), ("machines", "Machines")], chosen: $shown)
+                    }
                 }
                 .padding(.horizontal, Metrics.edge).frame(height: 48)
-                if shown.isEmpty {
+                if fitting.isEmpty {
                     Beginning(title: all.isEmpty ? "No servers here" : "Nothing fits", text: all.isEmpty ? "Fleet needs an address and a way to sign in once." : "No server has this in its name, role or system.") {
                         if all.isEmpty { Button("Add a server") { model.addingServer = true }.buttonStyle(.strong) } else { Button("Show all") { words = ""; only = .all }.buttonStyle(.normal) }
                     }
-                } else { ScrollView { ServerTable(servers: shown) } }
+                } else if shown == "machines", model.features.has("inventory") { MachineTable(servers: fitting) } else { ScrollView { ServerTable(servers: fitting) } }
             }
         } details: {
             if model.marked.count > 1 { SeveralDetails() } else if let server = model.taken { ServerDetails(server: server) } else {

@@ -56,7 +56,7 @@ struct ServerView: View {
             case .services: services?.filter(\.matters).count ?? 0
             case .network: detail?.record?.openPorts?.count ?? 0
             case .health: model.features.health?.servers.first { $0.server == name }?.checks.count { $0.state == "problem" } ?? 0
-            case .changes: model.features.drift?.servers.first { $0.server == name }?.files.count { $0.state != "same" } ?? 0
+            case .changes: model.features.drift?.servers.first { $0.server == name }?.files.count { !$0.isAsItWas && $0.state != "unknown" } ?? 0
             default: 0
             }
             return (part, part.rawValue, count)
@@ -167,57 +167,4 @@ struct ServiceLine: View {
     }
 
     private func ask(_ action: String) { model.jobs.ask("service", on: [server], with: ["unit": service.name, "action": action], in: model) }
-}
-
-/// The checks of a server, what is wrong first.
-struct HealthPanel: View {
-    @Environment(AppModel.self) private var model
-    var server: String
-
-    var body: some View {
-        let row = model.features.health?.servers.first { $0.server == server }
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                Head(text: "Checks", more: row?.asOf.map { "from \(model.ago($0))" } ?? "", height: 48) { Button("Check now") { model.attempt { _ = try await model.client?.health(refresh: true) } }.buttonStyle(.normal) }
-                Ink.line.frame(height: 1)
-                if let problem = row?.error { Text(problem).font(.reading).foregroundStyle(Ink.red).padding(Metrics.edge) }
-                ForEach((row?.checks ?? []).sorted { ($0.state == "ok" ? 1 : 0, $0.title) < ($1.state == "ok" ? 1 : 0, $1.title) }) { check in
-                    Line(height: check.detail == nil ? Metrics.row : Metrics.tall) {
-                        Sign(kind: check.state == "ok" ? .done : check.state == "problem" ? .warning : .waiting).padding(.trailing, 9)
-                        VStack(alignment: .leading, spacing: 1) { Text(check.title); if let detail = check.detail { Text(detail).foregroundStyle(Ink.text3) } }
-                        Spacer(minLength: 12)
-                        if let task = check.fix?.task, let offer = model.jobs.offer(task) { Button(offer.title) { model.jobs.ask(task, on: [server], in: model) }.buttonStyle(.normal) }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Configuration files that Fleet remembers, and which of them have changed.
-struct ChangesPanel: View {
-    @Environment(AppModel.self) private var model
-    var server: String
-
-    var body: some View {
-        let row = model.features.drift?.servers.first { $0.server == server }
-        if let row, !row.files.isEmpty {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    Head(text: "Remembered files", more: row.captured.map { "as they were \(model.ago($0))" } ?? "", height: 48) { EmptyView() }
-                    Ink.line.frame(height: 1)
-                    ForEach(row.files.sorted { ($0.state == "same" ? 1 : 0, $0.path) < ($1.state == "same" ? 1 : 0, $1.path) }) { file in
-                        Line {
-                            Sign(kind: file.state == "same" ? .fine : .warning).padding(.trailing, 9)
-                            Text(file.path).font(.code())
-                            Spacer(minLength: 12)
-                            Text(file.state == "same" ? "Unchanged" : "Changed\(file.seen.map { " " + model.ago($0) } ?? "")").foregroundStyle(file.state == "same" ? Ink.text3 : Ink.amber)
-                        }
-                    }
-                }
-            }
-        } else {
-            Beginning(title: "No files remembered", text: "Fleet can keep how configuration files look now, and tell you when one of them changes.") { EmptyView() }
-        }
-    }
 }

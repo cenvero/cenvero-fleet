@@ -152,6 +152,69 @@ enum LiveTest {
         await until("a secret can be removed", "\(features.secrets)") { features.secrets.isEmpty }
     }
 
+    /// Checks, watched files, two folders held against each other and kept the same.
+    private static func upkeep(_ model: AppModel, _ window: NSWindow, _ client: FleetClient, _ name: String) async throws {
+        let features = model.features
+        for one in ["health", "inventory", "drift", "copies", "syncs"] { check("the daemon offers \(one)", features.has(one)) }
+        guard features.has("drift"), features.has("syncs") else { return }
+
+        let row = try await client.doctor(name, again: true)
+        check("a server is looked at thoroughly", (row?.checks.count ?? 0) >= 3 && row?.checks.allSatisfy { !$0.title.isEmpty } == true, "\(String(describing: row))")
+        model.open(name, .health)
+        await Snapshots.shoot(window, "\(folder)/live-18-health.png")
+
+        var machines = try await client.machines(refresh: true)
+        for _ in 0..<40 where !machines.contains(where: { ($0.cpuCount ?? 0) > 0 }) { try await Task.sleep(for: .milliseconds(500)); machines = try await client.machines() }
+        check("the inventory knows the machines", machines.count == 3 && machines.contains { ($0.cpuCount ?? 0) > 0 && ($0.memoryBytes ?? 0) > 1 << 30 }, "\(machines)")
+        let table = String(decoding: try await client.machinesFile("csv"), as: UTF8.self)
+        check("it can be taken along as a table", table.split(whereSeparator: \.isNewline).count == 4 && table.contains(name), table)
+
+        let place = FileManager.default.temporaryDirectory.appending(path: "fleet-care-\(UUID().uuidString.prefix(6))"), files = FileManager.default
+        for folder in ["mac", "server"] { try files.createDirectory(at: place.appending(path: folder), withIntermediateDirectories: true) }
+        let base = place.resolvingSymlinksInPath().path(percentEncoded: false).replacing(/\/$/, with: "")
+        func write(_ text: String, _ path: String) throws { try Data(text.utf8).write(to: place.appending(path: path)) }
+
+        try write("one\ntwo\nthree\n", "watched.conf")
+        try await client.watchFiles([base + "/watched.conf"], on: name)
+        await until("a file is watched", "\(String(describing: features.drift))") { features.drift?.servers.first?.files.first?.isAsItWas == true }
+        try write("one\n2\nthree\n", "watched.conf")
+        try await client.checkFiles(on: name)
+        await until("its change is noticed", "\(String(describing: features.drift))") { features.drift?.servers.first?.files.first?.state == "changed" }
+        let lines = DiffLine.read(try await client.difference(of: base + "/watched.conf", on: name).diff ?? "")
+        check("one sees what has changed", lines.contains { $0.kind == .removed && $0.text == "two" } && lines.contains { $0.kind == .added && $0.text == "2" }, "\(lines)")
+        model.open(name, .changes)
+        await Snapshots.shoot(window, "\(folder)/live-19-changed.png")
+        try await client.acceptFile(base + "/watched.conf", on: name)
+        await until("a change can be accepted", "\(String(describing: features.drift))") { features.drift?.servers.first?.files.first?.isAsItWas == true }
+        try await client.watchFiles([], on: name)
+
+        try write("the same", "mac/same.txt"); try write("the same", "server/same.txt")
+        try write("new", "mac/index.html"); try write("old", "server/index.html"); try write("only here", "mac/more.txt")
+        let result = try await client.compareFolders(("", base + "/mac"), (name, base + "/server"))
+        check("two folders are held against each other", result.different.map(\.path) == ["index.html"] && result.onlyA.map(\.path) == ["more.txt"] && result.onlyB.isEmpty && result.same.map(\.path) == ["same.txt"], "\(result)")
+
+        let sync = Feature.NewSync(server: name, local: base + "/mac", remote: base + "/server", from: "local", name: "Live", noDelete: true, keep: false)
+        let plan = try await client.planSync(sync)
+        check("one sees before what is copied", plan.copy == 2 && plan.delete == 0, "\(plan)")
+        try await client.startSync(sync, confirmed: false)
+        func there(_ path: String) -> String { (try? String(contentsOf: place.appending(path: "server/" + path), encoding: .utf8)) ?? "" }
+        await until("both folders are the same", "\(features.syncs)") { there("index.html") == "new" && there("more.txt") == "only here" }
+        try write("newer", "mac/index.html")
+        await until("a change is copied by itself", "\(features.syncs)") { there("index.html") == "newer" }
+        await until("and it says so", "\(features.syncs)") { features.syncs.first?.state == "watching" && features.syncs.first?.files == 3 }
+        model.files.same = true; model.show(.files)
+        await Snapshots.shoot(window, "\(folder)/live-20-same.png")
+        if let id = features.syncs.first?.id {
+            try await client.changeSync(id, "pause")
+            await until("it can be paused", "\(features.syncs)") { features.syncs.first?.state == "paused" }
+            try await client.changeSync(id, "stop")
+            await until("and stopped", "\(features.syncs)") { features.syncs.isEmpty }
+        }
+        check("the files stay", there("more.txt") == "only here")
+        model.files.same = false
+        try? files.removeItem(at: place)
+    }
+
     /// The command line with an access of its own.
     private static func fleet(_ arguments: [String], as token: String) async -> (code: Int32, text: String) {
         let run = Process(), out = Pipe(), environment = ProcessInfo.processInfo.environment
@@ -208,6 +271,7 @@ enum LiveTest {
         try await jobs(model, window, name)
         try await tunnelsAndJobs(model, window, client, name)
         try await safety(model, window, client, name)
+        try await upkeep(model, window, client, name)
 
         model.open(name)
         await Snapshots.shoot(window, "\(folder)/live-5-server.png")

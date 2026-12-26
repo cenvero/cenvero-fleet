@@ -23,6 +23,7 @@ final class FeatureModel {
     private(set) var health: Feature.HealthReport?
     private(set) var drift: Feature.Drift?
     private(set) var syncs: [Feature.Sync] = []
+    private(set) var machines: [Feature.Machine] = []
     private(set) var backups: Feature.Backups?
     private(set) var notices: Feature.Notices?
     /// What the connected daemon can do.
@@ -33,7 +34,7 @@ final class FeatureModel {
     @ObservationIgnored var client: FleetClient?
 
     /// The features this looks after, as the daemon names them.
-    static let names = ["glance", "now", "tunnels", "schedules", "jobs", "guards", "scripts", "templates", "secrets", "tokens", "rules", "keys", "health", "drift", "syncs", "backups", "notify"]
+    static let names = ["glance", "now", "tunnels", "schedules", "jobs", "guards", "scripts", "templates", "secrets", "tokens", "rules", "keys", "health", "drift", "syncs", "inventory", "backups", "notify"]
 
     func has(_ name: String) -> Bool { offered.contains(name) }
 
@@ -65,6 +66,7 @@ final class FeatureModel {
                 case "health": health = try await client.health()
                 case "drift": drift = try await client.drift()
                 case "syncs": syncs = try await client.syncs()
+                case "inventory": machines = try await client.machines()
                 case "backups": backups = try await client.backups()
                 default: notices = try await client.notices()
                 }
@@ -80,6 +82,7 @@ final class FeatureModel {
         guards = withGuards ? demo.guards : []
         (scripts, templates, secrets, tokens, rules, keys) = (demo.scripts, demo.templates, demo.secrets, demo.tokens, demo.rules, demo.keys)
         (health, drift, syncs, backups, notices) = (demo.health, demo.drift, demo.syncs, demo.backups, demo.notices)
-        offered = Set(Self.names + ["ports"])
+        machines = demo.machines
+        offered = Set(Self.names + ["ports", "copies"])
     }
 }

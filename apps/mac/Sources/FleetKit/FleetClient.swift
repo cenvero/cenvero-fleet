@@ -67,10 +67,11 @@ public struct FleetClient: Sendable {
         let answer: Answer = try await get("/api/app/tasks/catalog")
         return answer.tasks
     }
-    public func start(_ job: String, on servers: [String], with params: [String: String], confirmed: Bool) async throws -> String {
-        struct Order: Encodable { var task: String; var servers: [String]; var params: [String: String]; var confirm: Bool }
+    /// Careful is one server after the other, and an end as soon as one of them is not well afterwards.
+    public func start(_ job: String, on servers: [String], with params: [String: String], confirmed: Bool, careful: Bool = false) async throws -> String {
+        struct Order: Encodable { var task: String; var servers: [String]; var params: [String: String]; var confirm: Bool; var atOnce: Int?; var stopOnFailure: Bool? }
         struct Answer: Decodable { var id: String }
-        let answer: Answer = try await post("/api/app/tasks/run", encoded: Order(task: job, servers: servers, params: params, confirm: confirmed))
+        let answer: Answer = try await post("/api/app/tasks/run", encoded: Order(task: job, servers: servers, params: params, confirm: confirmed, atOnce: careful ? 1 : nil, stopOnFailure: careful ? true : nil))
         return answer.id
     }
     /// What a task would run, without running it. An older daemon does not know this.
@@ -206,6 +207,9 @@ public struct FleetClient: Sendable {
     }
     func post(_ path: String, json: [String: JSON]) async throws { try await send("POST", path, body: try JSONEncoder().encode(json)) }
     func post(_ path: String, _ query: [(String, String)]) async throws { try await send("POST", path, query) }
+
+    /// A file as it comes.
+    func raw(_ path: String, _ query: [(String, String)]) async throws -> Data { try await send("GET", path, query) }
 
     @discardableResult
     private func send(_ method: String, _ path: String, _ query: [(String, String)] = [], body: Data? = nil, type: String = "application/json") async throws -> Data {

@@ -166,20 +166,22 @@ public enum Feature {
 
     public struct HealthReport: Decodable, Sendable {
         public struct Check: Decodable, Sendable, Identifiable, Hashable { public struct Fix: Decodable, Sendable, Hashable { public var task: String }; public var id, state, title: String; public var detail: String?; public var fix: Fix? }
-        public struct Row: Decodable, Sendable, Identifiable, Hashable { public var id: String { server }; public var server, state: String; public var checks: [Check]; public var asOf: Date?; public var error: String? }
+        public struct Row: Decodable, Sendable, Identifiable, Hashable { public var id: String { server }; public var server, state: String; public var checks: [Check]; public var asOf: Date?; public var error: String?; public init(server: String, state: String, checks: [Check], asOf: Date?, error: String?) { (self.server, self.state, self.checks, self.asOf, self.error) = (server, state, checks, asOf, error) } }
         public var servers: [Row]
         public var refreshing: Bool?
     }
     public struct Drift: Decodable, Sendable {
-        public struct File: Decodable, Sendable, Identifiable, Hashable { public var id: String { path }; public var path, state: String; public var seen: Date? }
+        public struct File: Decodable, Sendable, Identifiable, Hashable { public var id: String { path }; public var path, state: String; public var seen: Date?; public var why: String?; public var isAsItWas: Bool { state == "unchanged" } }
         public struct Row: Decodable, Sendable, Identifiable, Hashable { public var id: String { server }; public var server: String; public var captured, checked: Date?; public var files: [File]; public var error: String? }
         public var servers: [Row]
     }
     public struct Sync: Decodable, Sendable, Identifiable, Hashable {
         public var id, server, local, remote, state: String
-        public var name, from, error: String?
-        public var files, held: Int?
-        public var last: Date?
+        public var name, from, error, heldWhy: String?
+        public var files, held, skipped: Int?
+        public var noDelete, keep: Bool?
+        public var progress: Double?
+        public var last, since: Date?
     }
     public struct Backups: Decodable, Sendable {
         public struct Backup: Decodable, Sendable, Identifiable, Hashable { public var id: String { file }; public var file: String; public var created: Date; public var bytes: Int64 }
