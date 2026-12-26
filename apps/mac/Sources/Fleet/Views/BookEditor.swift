@@ -44,7 +44,7 @@ struct BookEditor: View {
 
     @ViewBuilder private func problem(_ step: Int?, _ field: String) -> some View { Problem(step: step, field: field) }
     private func text(_ key: WritableKeyPath<Playbook.Book, String>) -> Binding<String> { Binding(get: { model.books.draft?[keyPath: key] ?? "" }, set: { model.books.draft?[keyPath: key] = $0 }) }
-    private func optional(_ key: WritableKeyPath<Playbook.Book, String?>) -> Binding<String> { Binding(get: { (model.books.draft?[keyPath: key] ?? "") ?? "" }, set: { model.books.draft?[keyPath: key] = $0 }) }
+    private func optional(_ key: WritableKeyPath<Playbook.Book, String?>) -> Binding<String> { Binding(get: { model.books.draft?[keyPath: key] ?? "" }, set: { model.books.draft?[keyPath: key] = $0 }) }
 }
 
 /// What the daemon found wrong, right where it is.

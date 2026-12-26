@@ -84,14 +84,14 @@ enum Demo {
     }()
 
     static let books: Playbook.Library = {
-        func last(_ state: String, _ hours: Double) -> String { #""last_run":{"id":"\#(state)\#(hours)","state":"\#(state)","check":false,"created_at":"\#(ago(hours))"}"# }
+        func last(_ state: String, _ when: String) -> String { #""last_run":{"id":"\#(state)\#(when)","state":"\#(state)","check":false,"created_at":"\#(when)"}"# }
         return decoded(#"""
         {"folders":[{"path":"/f","name":"My playbooks","own":true,"playbooks":[
-         {"path":"/f/shop.yaml","name":"shop.yaml","title":"Release the shop","about":"One server first, then the others. Goes back by itself if something fails.","steps":5,"kinds":["package","file","service","wait","ask"],\#(last("succeeded", 3))},
-         {"path":"/f/update-all.yaml","name":"update-all.yaml","title":"Update everything","about":"One server after the other, with a restart where it is needed.","steps":3,"kinds":["updates","restart","wait"],\#(last("succeeded", 26))},
-         {"path":"/f/web-server.yaml","name":"web-server.yaml","title":"Set up a web server","about":"Installs nginx, with a page of your own.","steps":3,"kinds":["package","file","service"],\#(last("failed", 22))},
+         {"path":"/f/shop.yaml","name":"shop.yaml","title":"Release the shop","about":"One server first, then the others. Goes back by itself if something fails.","steps":5,"kinds":["package","file","service","wait","ask"],\#(last("succeeded", ago(3)))},
+         {"path":"/f/update-all.yaml","name":"update-all.yaml","title":"Update everything","about":"One server after the other, with a restart where it is needed.","steps":3,"kinds":["updates","restart","wait"],\#(last("succeeded", ago(26)))},
+         {"path":"/f/web-server.yaml","name":"web-server.yaml","title":"Set up a web server","about":"Installs nginx, with a page of your own.","steps":3,"kinds":["package","file","service"],\#(last("failed", ago(22)))},
          {"path":"/f/free-space.yaml","name":"free-space.yaml","title":"Free some space","about":"Removes old packages and old logs.","steps":2,"kinds":["package","command"]},
-         {"path":"/f/add-person.yaml","name":"add-person.yaml","title":"Add a person","about":"An account with an SSH key. Can be undone.","steps":2,"kinds":["command","file"],\#(last("succeeded", 50))}]}]}
+         {"path":"/f/add-person.yaml","name":"add-person.yaml","title":"Add a person","about":"An account with an SSH key. Can be undone.","steps":2,"kinds":["command","file"],\#(last("succeeded", ago(50)))}]}]}
         """#)
     }()
 
