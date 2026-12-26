@@ -11,6 +11,7 @@ The docs are written to match the current repository state and focus on the real
 - [File Manager and Transfers](file-manager.md)
 - [Agentic Fleet (AI control)](agentic.md)
 - [Operations Guide](operations.md)
+- [The apps for Mac and Windows](apps.md): installing, updates and security
 - [App API](app-api.md)
 - [Releases and Updates](releases-and-updates.md)
 - [Publishing Stable Releases to WinGet](winget-publishing.md)
