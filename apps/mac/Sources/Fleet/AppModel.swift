@@ -87,6 +87,7 @@ final class AppModel {
     private(set) var updating: Step?
     let runner = Runner()
     let playbooks = PlaybookModel()
+    let books = BookModel()
     let jobs = JobCenter()
     let updater = Updater()
     @ObservationIgnored let herald = Herald()
@@ -102,6 +103,7 @@ final class AppModel {
         setup = .ready
         servers = Demo.servers; insights = Demo.insights; history = Demo.history; playbooks.show(library: Demo.library, run: Demo.run); approvals = Demo.approvals
         jobs.show(offers: Demo.offers, runs: Demo.jobs)
+        books.show(library: Demo.books, book: nil, catalog: Demo.catalog, run: nil)
     }
 
     // MARK: What is shown
@@ -149,8 +151,8 @@ final class AppModel {
         path = []
     }
     /// Whether something lies on top of the page.
-    var canGoBack: Bool { !path.isEmpty || (page == .playbooks && playbooks.chosen != nil) }
-    func goBack() { if path.isEmpty { playbooks.close() } else { path.removeLast() } }
+    var canGoBack: Bool { !path.isEmpty || (page == .playbooks && (playbooks.chosen != nil || (books.book != nil && books.draft == nil))) }
+    func goBack() { if path.isEmpty { playbooks.close(); if books.draft == nil { books.close() } } else { path.removeLast() } }
     func open(_ name: String, _ part: Part = .overview) {
         if case .group = page {} else { page = .home }
         self.part = part
@@ -186,6 +188,13 @@ final class AppModel {
             NSApp.activate()
             self?.open(server)
         }
+        herald.openRun = { [weak self] id in
+            guard let self else { return }
+            NSApp.activate()
+            UserDefaults.standard.set("fleet", forKey: "playbooks")
+            self.show(.playbooks)
+            self.books.open(run: id, in: self)
+        }
         while !Task.isCancelled {
             do {
                 guard let controller = try Controller.find() else { setup = .missing; return }
@@ -218,6 +227,7 @@ final class AppModel {
         self.client = client
         runner.client = client
         playbooks.client = client
+        books.client = client
         jobs.client = client
         let events = try await client.stream("/api/app/events")
         for try await event in events {
@@ -226,6 +236,7 @@ final class AppModel {
                 hello = try await client.hello()
                 try await refresh(Set(Topic.allCases))
                 if hello?.features.contains("ansible") == true { try await playbooks.refresh(["ansible.status", "ansible.library", "ansible.runs"]) }
+                if hello?.features.contains("playbooks") == true { try await books.refresh(["playbooks.library", "playbooks.runs"]) }
                 if hello?.features.contains("tasks") == true { try await jobs.refresh() }
                 withAnimation(.smooth(duration: 0.5)) { setup = .ready; online = true }
             case "changed":
@@ -234,6 +245,11 @@ final class AppModel {
                 try await refresh(Set(change.topics.compactMap(Topic.init)))
                 if change.topics.contains("tasks") { try await jobs.refresh() }
                 if change.topics.contains(where: { $0.hasPrefix("ansible.") }) { try await playbooks.refresh(Set(change.topics)) }
+                if change.topics.contains(where: { $0.hasPrefix("playbooks.") }) {
+                    let before = Set(books.asking.map(\.id))
+                    try await books.refresh(Set(change.topics))
+                    for run in books.asking where !before.contains(run.id) { herald.ask(run, appIsActive: NSApp.isActive) }
+                }
             default: break
             }
         }
@@ -311,7 +327,7 @@ final class AppModel {
     /// Lets a request run, or not. A playbook run is decided about as a run.
     func decide(_ approval: API.Approval, _ yes: Bool) {
         attempt(yes ? "Approved, it runs now" : "Rejected") {
-            if let run = approval.ansible { try await self.client?.decidePlaybook(run.runId, approve: yes) } else { try await self.client?.decide(approval.id, approve: yes) }
+            if let run = approval.ansible { try await self.client?.decidePlaybook(run.runId, approve: yes) } else if let run = approval.playbook { try await self.client?.decideBook(run.runId, approve: yes) } else { try await self.client?.decide(approval.id, approve: yes) }
         }
     }
 

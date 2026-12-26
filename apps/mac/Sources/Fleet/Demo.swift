@@ -83,13 +83,47 @@ enum Demo {
         return decoded(#"{"folders":[{"path":"/a","name":"ansible","playbooks":[\#(list.joined(separator: ","))]}]}"#)
     }()
 
-    static let books: [Playbook.Library.Entry] = decoded(#"""
-    [{"path":"/f/shop.yaml","name":"shop.yaml","title":"Release the shop","about":"One server first, then the others. Goes back by itself if something fails.","steps":5,"kinds":["package","file","service","wait","ask"]},
-     {"path":"/f/update-all.yaml","name":"update-all.yaml","title":"Update everything","about":"One server after the other, with a restart where it is needed.","steps":3,"kinds":["updates","restart","wait"]},
-     {"path":"/f/web-server.yaml","name":"web-server.yaml","title":"Set up a web server","about":"Installs nginx, with a page of your own.","steps":3,"kinds":["package","file","service"]},
-     {"path":"/f/free-space.yaml","name":"free-space.yaml","title":"Free some space","about":"Removes old packages and old logs.","steps":2,"kinds":["package","command"]},
-     {"path":"/f/add-person.yaml","name":"add-person.yaml","title":"Add a person","about":"An account with an SSH key. Can be undone.","steps":2,"kinds":["command","file"]}]
+    static let books: Playbook.Library = {
+        func last(_ state: String, _ hours: Double) -> String { #""last_run":{"id":"\#(state)\#(hours)","state":"\#(state)","check":false,"created_at":"\#(ago(hours))"}"# }
+        return decoded(#"""
+        {"folders":[{"path":"/f","name":"My playbooks","own":true,"playbooks":[
+         {"path":"/f/shop.yaml","name":"shop.yaml","title":"Release the shop","about":"One server first, then the others. Goes back by itself if something fails.","steps":5,"kinds":["package","file","service","wait","ask"],\#(last("succeeded", 3))},
+         {"path":"/f/update-all.yaml","name":"update-all.yaml","title":"Update everything","about":"One server after the other, with a restart where it is needed.","steps":3,"kinds":["updates","restart","wait"],\#(last("succeeded", 26))},
+         {"path":"/f/web-server.yaml","name":"web-server.yaml","title":"Set up a web server","about":"Installs nginx, with a page of your own.","steps":3,"kinds":["package","file","service"],\#(last("failed", 22))},
+         {"path":"/f/free-space.yaml","name":"free-space.yaml","title":"Free some space","about":"Removes old packages and old logs.","steps":2,"kinds":["package","command"]},
+         {"path":"/f/add-person.yaml","name":"add-person.yaml","title":"Add a person","about":"An account with an SSH key. Can be undone.","steps":2,"kinds":["command","file"],\#(last("succeeded", 50))}]}]}
+        """#)
+    }()
+
+    static let book: Playbook.Book = decoded(#"""
+    {"path":"/f/shop.yaml","name":"shop.yaml","digest":"1","title":"Release the shop","about":"One server first, then the others. Goes back by itself if something fails.","hosts":"role=web","on_fail":"rollback","own":true,"servers":["web-01","web-02","web-03"],
+     "inputs":[{"name":"version","label":"Version","default":"4.12"},{"name":"channel","label":"Channel","default":"stable","choices":["stable","beta"]}],
+     "rollout":{"first":1,"at_once":"100%","stop_after":1},
+     "steps":[{"name":"Install the web server","kind":"package","summary":"Installs nginx","undo":true,"fields":{"name":["nginx"],"state":"installed"}},
+              {"name":"Its configuration","kind":"file","summary":"Puts shop.conf into place","undo":true,"fields":{"to":"/etc/nginx/conf.d/shop.conf","from":"files/shop.conf","values":true}},
+              {"name":"Load the configuration","kind":"service","summary":"Reloads nginx, only if the file changed","fields":{"name":"nginx","state":"reloaded"},"options":{"if_changed":["Its configuration"]}},
+              {"name":"It answers","kind":"wait","summary":"Waits up to 2 minutes for the shop","fields":{"url":"http://{{server_address}}/health","for":"2m"}},
+              {"name":"Look at it","kind":"ask","summary":"Asks you: is the shop fine on the first server?","fields":{"ask":"Is the shop fine on the first server?"}}]}
     """#)
+
+    static let catalog: Playbook.Catalog = decoded(#"""
+    {"steps":[{"kind":"package","title":"Software","about":"Installs, updates or removes a program.","undo":"Fleet removes it again if this step installed it.","fields":[{"id":"name","title":"Program","kind":"list"},{"id":"state","title":"It should be","kind":"choice","default":"installed","choices":[{"id":"installed","title":"Installed"},{"id":"latest","title":"Up to date"},{"id":"removed","title":"Removed"}]}]},
+      {"kind":"file","title":"A file","about":"Puts a file on the server.","undo":"The former file comes back.","fields":[{"id":"to","title":"Where on the server","kind":"path"},{"id":"from","title":"A file","kind":"file","one_of":"source"},{"id":"text","title":"Text","kind":"long","one_of":"source"},{"id":"values","title":"Fill in the answers","kind":"toggle","optional":true}]},
+      {"kind":"service","title":"A service","about":"Starts, stops or reloads a service.","undo":"It goes back to the state before.","fields":[{"id":"name","title":"Service","kind":"service"},{"id":"state","title":"It should be","kind":"choice","default":"running","choices":[{"id":"running","title":"Running"},{"id":"stopped","title":"Stopped"},{"id":"restarted","title":"Restarted"},{"id":"reloaded","title":"Reloaded"}]}]},
+      {"kind":"updates","title":"Updates","about":"Installs what the system has ready.","fields":[]},
+      {"kind":"restart","title":"Restart","about":"Restarts the server and waits until it is back.","fields":[{"id":"restart","title":"When","kind":"choice","default":"if_needed","choices":[{"id":"if_needed","title":"If needed"},{"id":"always","title":"Always"}]}]},
+      {"kind":"wait","title":"Wait until it answers","fields":[{"id":"url","title":"A page","kind":"text","one_of":"what"},{"id":"port","title":"A port","kind":"number","one_of":"what"},{"id":"command","title":"A command","kind":"command","one_of":"what"},{"id":"for","title":"At most","kind":"duration","default":"1m"}]},
+      {"kind":"ask","title":"Ask me","about":"Stops until you say yes.","fields":[{"id":"ask","title":"Question","kind":"text"}]},
+      {"kind":"command","title":"A command","fields":[{"id":"apply","title":"What runs","kind":"command"},{"id":"check","title":"It is done already when this succeeds","kind":"command","optional":true},{"id":"rollback","title":"This takes it back","kind":"command","optional":true}]}],
+     "options":[{"id":"if_changed","title":"Only if one of these changed something","kind":"steps","optional":true},{"id":"timeout","title":"Give up after","kind":"duration","optional":true},{"id":"retry","title":"If it fails, try again","kind":"retry","optional":true},{"id":"ignore_failure","title":"Go on even if it fails","kind":"toggle","optional":true}]}
+    """#)
+
+    /// A rollout that has done its first server and asks.
+    static let asking: Ansible.Run = {
+        let servers = ["web-01", "web-02", "web-03"], steps = [("Install the web server", "ok"), ("Its configuration", "changed"), ("Load the configuration", "changed"), ("It answers", "ok"), ("Look at it", "running")]
+        let tasks = steps.enumerated().map { i, step in #"{"id":\#(i + 1),"play":1,"name":"\#(step.0)","results":[{"task":\#(i + 1),"server":"web-01","status":"\#(step.1)"}]}"# }
+        return decoded(#"{"id":"ask","state":"asking","playbook":"/f/shop.yaml","name":"shop.yaml","title":"Release the shop","servers":["\#(servers.joined(separator: #"",""#))"],"check":false,"created_at":"\#(ago(0.05))","recap":[],"question":{"text":"Is the shop fine on the first server?","servers":["web-01"]},"plays":[{"id":1,"name":"","tasks":[\#(tasks.joined(separator: ","))]}]}"#)
+    }()
 
     static let run: Ansible.Run = {
         let servers = ["db-01", "queue-01", "cache-01", "backup-01"]

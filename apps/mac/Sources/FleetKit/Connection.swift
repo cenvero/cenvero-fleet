@@ -9,6 +9,9 @@ public struct FleetError: Error, Equatable, LocalizedError, Sendable {
     public var status: Int
     public var code, message: String
     public var hint: String?
+    /// Where in a playbook something is wrong: the step, from 0, and its field.
+    public var step: Int?
+    public var field: String?
     public var errorDescription: String? { message }
     public var recoverySuggestion: String? { hint }
 

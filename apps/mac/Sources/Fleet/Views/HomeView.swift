@@ -23,6 +23,7 @@ struct HomeView: View {
             VStack(alignment: .leading, spacing: 0) {
                 hero.onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
                 if servers.isEmpty { empty }
+                ForEach(model.books.asking) { AskCard(run: $0).padding(.top, 44) }
                 if !insights.isEmpty { needs(insights) }
                 ForEach(model.generalInsights) { GeneralInsight(insight: $0).padding(.top, 24) }
                 let groups = servers.reduce(into: [String]()) { if !$0.contains($1.group) { $0.append($1.group) } }

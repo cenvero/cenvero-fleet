@@ -127,6 +127,8 @@ public enum API {
         public var conditions: [Condition]?
         /// Present when it is a playbook run.
         public var ansible: Run?
+        /// Present when it is a run of one of Fleet's own playbooks.
+        public var playbook: Run?
         public struct Condition: Decodable, Sendable, Hashable {
             public var label, value: String
             /// Text for a computer.

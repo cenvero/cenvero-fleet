@@ -26,7 +26,8 @@ struct Palette: View {
             if server.hasTerminal { all.append(Entry(symbol: "apple.terminal", title: "Terminal on \(server.name)", hint: "") { model.openTerminal(server.name) }) }
             if server.health == .offline { all.append(Entry(symbol: "arrow.clockwise", title: "Reconnect \(server.name)", hint: "") { model.reconnect(server.name) }) }
         }
-        for playbook in model.playbooks.library.playbooks { all.append(Entry(symbol: "book.closed", title: "Playbook \(playbook.name)", hint: "") { model.playbooks.choose(playbook.path, in: model); model.show(.playbooks) }) }
+        for book in model.books.library.playbooks { all.append(Entry(symbol: "book.closed", title: book.title, hint: "Playbook") { UserDefaults.standard.set("fleet", forKey: "playbooks"); model.books.open(book.path, in: model); model.show(.playbooks) }) }
+        for playbook in model.playbooks.library.playbooks { all.append(Entry(symbol: "book.closed", title: "Playbook \(playbook.name)", hint: "Ansible") { UserDefaults.standard.set("ansible", forKey: "playbooks"); model.playbooks.choose(playbook.path, in: model); model.show(.playbooks) }) }
         all.append(Entry(symbol: "plus", title: "Add a server", hint: "") { model.addingServer = true })
         all.append(Entry(symbol: "arrow.down.circle", title: "Look for updates on all servers", hint: "") { model.show(.updates); model.jobs.ask("check-updates", on: model.servers.filter { $0.health != .offline }.map(\.name), in: model) })
         all.append(Entry(symbol: "square.on.square", title: "Compare servers", hint: "") { model.show(.compare) })

@@ -17,7 +17,9 @@ struct PlaybooksView: View {
         let books = model.playbooks, both = model.isDemo || model.hello?.features.contains("playbooks") == true
         let kind = both ? remembered : .ansible
         Page {
-            if kind == .ansible, let playbook = books.playbook { AnsibleBook(playbook: playbook) } else {
+            if kind == .fleet, model.books.draft != nil { BookEditor() }
+            else if kind == .fleet, let book = model.books.book { FleetBook(book: book) }
+            else if kind == .ansible, let playbook = books.playbook { AnsibleBook(playbook: playbook) } else {
                 PageHeader(title: "Playbooks", subtitle: "Work that you write down once and do on as many servers as you like.") {
                     if both { Switcher(options: [(Kind.fleet, "Fleet"), (Kind.ansible, "Ansible")], chosen: $remembered) }
                 }

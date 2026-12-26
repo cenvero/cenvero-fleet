@@ -54,7 +54,7 @@ struct ApprovalsView: View {
                 }
                 .font(.reading)
             } else {
-                if approval.ansible == nil {
+                if approval.ansible == nil && approval.playbook == nil {
                     Text("Exactly this would run:").font(.reading).foregroundStyle(Ink.text2)
                     exactly(approval)
                 }
@@ -74,7 +74,7 @@ struct ApprovalsView: View {
     }
 
     private func title(_ approval: API.Approval) -> String {
-        guard let run = approval.ansible else {
+        guard let run = approval.ansible ?? approval.playbook else {
             guard let task = approval.task, let offer = model.jobs.offer(task) else { return "On \(approval.server)" }
             return task == "restart" ? "Restart \(approval.server)" : "\(offer.title) on \(approval.server)"
         }
