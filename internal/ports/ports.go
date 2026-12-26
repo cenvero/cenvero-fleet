@@ -153,7 +153,7 @@ func describe(listeners []listener, view core.FirewallView, known bool) State {
 
 const listenCommand = `PATH="$PATH:/usr/sbin:/sbin"; LC_ALL=C; export PATH LC_ALL
 has() { command -v "$1" >/dev/null 2>&1; }
-if [ "$(uname)" != Linux ] && has lsof; then lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null; exit 0
+if [ "$(uname)" != Linux ] && has lsof; then lsof +c 0 -nP -iTCP -sTCP:LISTEN 2>/dev/null; exit 0
 elif has ss; then ss -lntup 2>/dev/null
 elif has netstat; then netstat -lntup 2>/dev/null
 else exit 3; fi`

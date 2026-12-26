@@ -50,12 +50,16 @@ enum LiveTest {
         try await client.startBackgroundJob("Small website", "cd '\(place.path(percentEncoded: false))' && exec python3 -m http.server \(port) --bind 127.0.0.1", on: name)
         await until("a background job runs", "\(features.jobs)") { features.jobs.first?.status == "running" && features.jobs.first?.name == "Small website" }
         await until("and is among what goes on", "\(features.now)") { features.now.contains { $0.kind == "job" } }
+        // The server is this machine: a tunnel that came first would take the port.
+        var answers = false
+        for _ in 0..<60 where !answers { answers = await curl("http://127.0.0.1:\(port)/page.txt") == "through the tunnel"; if !answers { try await Task.sleep(for: .milliseconds(500)) } }
+        check("the job does its work", answers, "\(features.jobs)")
 
         let tunnel = try await client.openTunnel("Small website", to: "localhost", port, on: name, localPort: 0, keep: false)
         await until("a tunnel is open", "\(features.tunnels)") { features.tunnels.first?.isOpen == true }
         var page = ""
         for _ in 0..<20 where page.isEmpty { page = await curl("http://127.0.0.1:\(tunnel.localPort)/page.txt"); if page.isEmpty { try await Task.sleep(for: .milliseconds(500)) } }
-        check("a page can be read through it", page == "through the tunnel", page)
+        check("a page can be read through it", page == "through the tunnel" && tunnel.localPort != port, "\(page), \(tunnel)")
         await until("the overview counts it", "\(features.glance)") { features.glance.tunnels?.open == 1 }
         model.show(.tunnels)
         await Snapshots.shoot(window, "\(folder)/live-11-tunnels.png")
