@@ -42,10 +42,14 @@ final class PlaybookModel {
 
     private func loadRuns() async throws {
         guard let client, let chosen else { return }
-        runs = try await client.playbookRuns(of: chosen)
-        if run == nil, let last = runs.first {
+        let found = try await client.playbookRuns(of: chosen)
+        guard self.chosen == chosen else { return } // another playbook was chosen meanwhile
+        runs = found
+        if run == nil, let last = found.first {
+            let details = try await client.playbookRun(last.id)
+            guard self.chosen == chosen, run == nil else { return }
             targets = Set(last.servers)
-            follow(try await client.playbookRun(last.id))
+            follow(details)
         }
     }
 
@@ -63,7 +67,7 @@ final class PlaybookModel {
             while !Task.isCancelled, let now = run, now.id == first.id, !now.isOver {
                 do {
                     for try await event in try await client.stream("/api/app/ansible/run/stream", [("id", first.id), ("after", "\(now.lastSeq ?? 0)")]) {
-                        guard run?.id == first.id, let change = try? API.decoder().decode(Ansible.Event.self, from: Data(event.data.utf8)) else { continue }
+                        guard !Task.isCancelled, run?.id == first.id, let change = try? API.decoder().decode(Ansible.Event.self, from: Data(event.data.utf8)) else { continue }
                         withAnimation(.smooth(duration: 0.25)) { run?.apply(change) }
                     }
                 } catch is CancellationError { return

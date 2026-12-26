@@ -17,7 +17,9 @@ struct RootView: View {
             Sidebar().navigationSplitViewColumnWidth(min: 200, ideal: 224, max: 300)
         } detail: {
             NavigationStack(path: $model.path) {
-                page.modifier(Tools()).navigationDestination(for: String.self) { ServerView(name: $0).modifier(Tools()) }
+                page.modifier(Tools())
+                    // Every server has a page of its own: nothing of the last one may stay when one follows the other.
+                    .navigationDestination(for: String.self) { ServerView(name: $0).id($0).modifier(Tools()) }
             }
         }
         .sheet(isPresented: $model.addingServer) { AddServer().environment(model) }

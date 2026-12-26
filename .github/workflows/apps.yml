@@ -47,7 +47,8 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/screens"
           scripts/build-app.sh "${RUNNER_TEMP}/app"
       - name: Pictures of every screen
-        run: scripts/watched.sh 90 env FLEET_SNAPSHOTS="${RUNNER_TEMP}/screens" "${RUNNER_TEMP}/app/Fleet.app/Contents/MacOS/Fleet"
+        # The Intel machine has no graphics chip and draws slowly.
+        run: scripts/watched.sh 240 env FLEET_SNAPSHOTS="${RUNNER_TEMP}/screens" "${RUNNER_TEMP}/app/Fleet.app/Contents/MacOS/Fleet"
       - name: Against a real fleet
         if: ${{ !cancelled() }}
         run: scripts/live-test.sh "${RUNNER_TEMP}/app/Fleet.app" "${RUNNER_TEMP}/screens"

@@ -227,7 +227,10 @@ final class AppModel {
 
     private func refresh(_ topics: Set<Topic>) async throws {
         guard let client else { return }
-        if topics.contains(.history) { history = History(try await client.history(hours: hours, buckets: Self.buckets(hours))) }
+        if topics.contains(.history) {
+            let asked = hours, answer = try await client.history(hours: asked, buckets: Self.buckets(asked))
+            if asked == hours { history = History(answer) } // else another time was chosen meanwhile
+        }
         if !topics.isDisjoint(with: [.overview, .alerts, .history]) {
             let loads = Dictionary(history.rows.map { ($0.server, $0.load) }, uniquingKeysWith: { a, _ in a })
             let rows = try await client.overview().servers.map { Server($0, history: (loads[$0.name] ?? []).map { $0.map { $0 * 100 } }) }
@@ -429,6 +432,8 @@ final class Runner {
                 for try await event in try await client.stream("/api/app/exec/stream", [("id", id)]) where ["group", "result", "done"].contains(event.event) {
                     // The daemon has it all together; reading it again keeps the app simple.
                     let now = try await client.exec(id)
+                    // Another command may have been started while this answer was on its way.
+                    guard self.id == id else { return }
                     withAnimation(.smooth) {
                         groups = (now.groups ?? []).map(AnswerGroup.init)
                         pending = now.pending ?? []
@@ -437,9 +442,13 @@ final class Runner {
                             seconds = (now.endedAt ?? .now).timeIntervalSince(now.startedAt)
                         }
                     }
+                    if now.state != "running" { return }
                 }
             } catch is CancellationError {
-            } catch { model.report(error); phase = .cancelled }
+            } catch {
+                guard self.id == id else { return }
+                model.report(error); phase = .cancelled
+            }
         }
     }
 }

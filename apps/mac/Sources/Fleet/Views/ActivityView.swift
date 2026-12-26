@@ -49,10 +49,17 @@ struct ActivityView: View {
         .font(.system(size: 12.5)).foregroundStyle(Glow.text3).padding(.leading, Timeline.label)
     }
 
-    /// The events in the window, each once, however many servers it touched.
-    private func told(_ history: History, _ focus: Double) -> [ActivityEvent] {
-        var seen: Set<String> = []
-        return history.events.filter { abs(history.position(of: $0.at) - focus) < 0.03 && seen.insert("\($0.at)\($0.title)\($0.detail)").inserted }
+    /// An event with all the servers it touched.
+    private struct Told: Identifiable { var id: String { event.id }; var event: ActivityEvent; var servers: [String] }
+
+    /// The events in the window, each once.
+    private func told(_ history: History, _ focus: Double) -> [Told] {
+        var out: [Told] = [], known: [String: Int] = [:]
+        for event in history.events where abs(history.position(of: event.at) - focus) < 0.03 {
+            let key = "\(event.at.timeIntervalSince1970)\(event.title)\(event.detail)", servers = event.server.map { [$0] } ?? []
+            if let i = known[key] { out[i].servers += servers } else { known[key] = out.count; out.append(Told(event: event, servers: servers)) }
+        }
+        return out
     }
 
     private func detail(_ history: History, _ focus: Double) -> some View {
@@ -64,12 +71,16 @@ struct ActivityView: View {
                 Text("Between \(from.formatted(style)) and \(to.formatted(style))").font(.heading)
                 if events.isEmpty { Text("Nothing was recorded. Drag the frame on the time line to look elsewhere.").font(.reading).foregroundStyle(Ink.text2) }
                 VStack(alignment: .leading, spacing: 10) {
-                    ForEach(events.suffix(40)) { event in
+                    ForEach(events.suffix(40)) { told in
+                        let event = told.event
                         HStack(alignment: .firstTextBaseline, spacing: 14) {
                             Text(event.at.formatted(style)).font(.unit(12.5)).foregroundStyle(Ink.text3)
                             Text("\(Text(event.title).fontWeight(.semibold).foregroundStyle(event.kind == .offline || event.kind == .alert ? Ink.red : Ink.text)) \(event.detail)").font(.reading).textSelection(.enabled)
-                            if let server = event.server, !event.title.contains(server), !model.isDemo {
-                                Button(server) { model.open(server) }.buttonStyle(.plain).font(.unit(12.5, .medium)).foregroundStyle(Ink.accent)
+                            if !model.isDemo {
+                                ForEach(told.servers.prefix(4).filter { !event.title.contains($0) }, id: \.self) { server in
+                                    Button(server) { model.open(server) }.buttonStyle(.plain).font(.unit(12.5, .medium)).foregroundStyle(Ink.accent)
+                                }
+                                if told.servers.count > 4 { Text("and \(told.servers.count - 4) more").font(.system(size: 12.5)).foregroundStyle(Ink.text3).help(told.servers.joined(separator: ", ")) }
                             }
                         }
                     }
@@ -83,7 +94,7 @@ struct ActivityView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if let quiet = events.last(where: { $0.kind == .offline })?.server {
+            if let quiet = events.last(where: { $0.event.kind == .offline })?.event.server {
                 VStack(spacing: 8) {
                     Button { model.reconnect(quiet) } label: { Text("Try to reconnect").frame(maxWidth: .infinity) }.buttonStyle(.glassProminent)
                     Button { model.open(quiet) } label: { Text("Open \(quiet)").frame(maxWidth: .infinity) }.buttonStyle(.glass)
@@ -98,7 +109,8 @@ struct ActivityView: View {
 /// One row of steps per server; the darker the calmer.
 struct Timeline: View {
     static let label: CGFloat = 104
-    private static let row: CGFloat = 30, gap: CGFloat = 5, axis: CGFloat = 26
+    /// edge is room for a sign that sits exactly at now.
+    private static let row: CGFloat = 30, gap: CGFloat = 5, axis: CGFloat = 26, edge: CGFloat = 10
     var history: History
     var hours: Int
     @Binding var focus: Double
@@ -124,7 +136,7 @@ struct Timeline: View {
     var body: some View {
         let height = Self.axis + CGFloat(history.rows.count) * (Self.row + Self.gap) + 4
         GeometryReader { proxy in
-            let width = proxy.size.width - Self.label
+            let width = proxy.size.width - Self.label - Self.edge
             Canvas { context, _ in draw(in: &context, width: width) }
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 0).onChanged { value in
@@ -169,7 +181,8 @@ struct Timeline: View {
             context.draw(Text(Image(systemName: symbol)).font(.system(size: 17)).foregroundStyle(Color(hex: 0x1A1B18)), at: center)
             context.draw(Text(Image(systemName: symbol)).font(.system(size: 11.5)).foregroundStyle(color), at: center)
         }
-        let window = CGRect(x: Self.label + width * focus - step - 4, y: Self.axis - 6, width: step * 2 + 6, height: CGFloat(history.rows.count) * (Self.row + Self.gap) + 7)
+        let frame = step * 2 + 6, left = min(Self.label + width * focus - step - 4, Self.label + width + Self.edge - frame - 1)
+        let window = CGRect(x: left, y: Self.axis - 6, width: frame, height: CGFloat(history.rows.count) * (Self.row + Self.gap) + 7)
         context.stroke(Path(roundedRect: window, cornerRadius: 8), with: .color(Glow.text), lineWidth: 1.6)
     }
 }
