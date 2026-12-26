@@ -39,6 +39,8 @@ internal static class Fields
             AutomationProperties.SetName(list, name);
             return list;
         }
+        // The bar tells late about its first choice, which must not undo a newer one.
+        var known = now;
         var bar = new SelectorBar { Padding = new Thickness(0) };
         foreach (var choice in choices)
         {
@@ -47,7 +49,7 @@ internal static class Fields
             bar.Items.Add(item);
         }
         AutomationProperties.SetName(bar, name);
-        bar.SelectionChanged += (_, _) => { if (bar.SelectedItem is { Tag: string id }) set(id); };
+        bar.SelectionChanged += (_, _) => { if (bar.SelectedItem is { Tag: string id } && id != known) set(known = id); };
         var field = new Border { Style = Paint.Style("Switch"), Child = bar };
         if (stretch)
         {

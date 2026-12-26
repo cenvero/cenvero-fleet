@@ -57,6 +57,7 @@ public sealed partial class MainWindow : Window
         {
             IsActive = args.WindowActivationState != WindowActivationState.Deactivated;
             ActiveChanged?.Invoke(IsActive);
+            if (IsActive && Page is (Views.PlaybooksPage or Views.BookPage)) { Model.Books.LookAgain(); Model.Playbooks.LookAgain(); }
         };
         AppWindow.Closing += Close;
         // The back button of a mouse.

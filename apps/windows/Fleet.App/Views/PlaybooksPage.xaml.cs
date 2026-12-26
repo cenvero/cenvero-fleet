@@ -32,6 +32,7 @@ public sealed partial class PlaybooksPage : Page, IDrawn
         Side.SelectedItem = Side.Items[IsFleet ? 0 : 1];
         filling = false;
         Show();
+        Shown.LookAgain();
         // Installed or changed outside of the app, or servers were added.
         if (Model.Client is not null && Model.Playbooks.IsThere) Model.Attempt(() => Model.Playbooks.Refresh(["ansible.status"]));
     }

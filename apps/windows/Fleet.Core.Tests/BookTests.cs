@@ -290,7 +290,7 @@ public sealed class BookTests
         Assert.Equal("Version", RunForm.Missing(book, values)?.Heading);
         // The secret is never sent, and one that was emptied does not come back unseen.
         values["version"] = "";
-        Assert.Equal("""{"playbook":"p","servers":["a"],"check":true,"inputs":{"version":"","channel":"stable"},"confirm":false}""",
+        Assert.Equal("""{"playbook":"p","servers":["a"],"check":true,"inputs":{"version":"","channel":"stable"},"confirm":false,"require_approval":false}""",
             JsonSerializer.Serialize(new BookRunRequest { Playbook = "p", Servers = ["a"], Check = true, Inputs = RunForm.Answers(book, values) }, Json.Default.BookRunRequest));
     }
 

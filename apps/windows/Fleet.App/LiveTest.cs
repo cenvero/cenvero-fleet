@@ -294,7 +294,7 @@ internal static class LiveTest
         await Task.Delay(500);
         await Picture(window, "11b-editor");
         Check("it can be saved", editor.Problems().Count == 0 && editor.IsChanged && await books.Save((_, _, _) => Task.FromResult(true)) && books.Editor is null, $"{string.Join(", ", editor.Problems())} {model.Notice?.Text}");
-        await Until("its steps are shown", () => books.Book is { Steps.Count: 2, Inputs.Count: 1 } && !books.HasUnsaved, State);
+        await Until("its steps are shown", () => books.Book is { Steps.Count: 2, Inputs.Count: 2 } && !books.HasUnsaved, State);
 
         books.Aim(servers);
         Check("a question without a usual answer has to be answered", books.Book?.Inputs[1].Required == true && books.Missing is { Length: > 0 }, State());
@@ -330,7 +330,7 @@ internal static class LiveTest
 
         // The daemon says where a mistake is.
         var wrong = books.Book.Content();
-        wrong.Steps.Add(new BookStep { Kind = "wait", Fields = new System.Text.Json.Nodes.JsonObject { ["port"] = 70000 } });
+        wrong.Steps.Add(new BookStep { Name = "Wait", Kind = "wait", Fields = new System.Text.Json.Nodes.JsonObject { ["port"] = 70000 } });
         FleetError? refused = null;
         try { await client.Save(new BookSave { Path = path, Digest = books.Book.Digest, Playbook = wrong }); } catch (FleetError error) { refused = error; }
         Check("a mistake is said with its place", refused is { Code: "bad-playbook", Step: 2, Field: "port" }, $"{refused?.Code} {refused?.Step} {refused?.Field} {refused?.Message}");
@@ -356,8 +356,10 @@ internal static class LiveTest
         await Picture(window, "11f-undone");
 
         await File.WriteAllTextAsync(path, "fleet: 2\nname: [\n");
+        window.Go("playbooks");
         await Until("a broken file says what is wrong with it", () => books.Book is { IsBroken: true }, () => $"{books.Book?.Error} {books.Playbook?.Error}");
-        await Task.Delay(500);
+        window.ShowBook(books);
+        await Task.Delay(700);
         await Picture(window, "11g-broken");
         Check("and can be put right as text", books.Book is { } broken && await books.Save(broken, good) is null && books.Book is { IsBroken: false, Steps.Count: 2 }, $"{books.Book?.Error}");
 

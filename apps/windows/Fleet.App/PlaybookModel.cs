@@ -41,6 +41,12 @@ public abstract partial class PlaybookModel(AppModel app, Engine engine) : Obser
         Tell("");
     }
 
+    /// <summary>The daemon does not tell when somebody changes a file in another program.</summary>
+    public void LookAgain()
+    {
+        if (App is { Client: not null, Online: true } && IsThere) App.Attempt(() => Refresh([Topic + ".library"]));
+    }
+
     /// <summary>Everything there is, as after connecting.</summary>
     public Task Refresh(CancellationToken stop = default) => Refresh([Topic + ".status", Topic + ".library", Topic + ".runs"], stop);
     public bool Concerns(IEnumerable<string> topics) => topics.Any(t => t.StartsWith(Topic + ".", StringComparison.Ordinal));
