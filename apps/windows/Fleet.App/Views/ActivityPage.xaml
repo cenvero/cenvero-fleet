@@ -66,7 +66,7 @@
                 </ItemsControl.ItemTemplate>
             </ItemsControl>
             <StackPanel x:Name="Help" Margin="0,26,0,0" Orientation="Horizontal" Spacing="{StaticResource GapButtons}" Visibility="Collapsed">
-                <Button Click="Reconnect" Content="Try to reconnect" Style="{StaticResource NeedButton}" />
+                <Button Click="Reconnect" Content="Try to reconnect" Style="{StaticResource NeedAction}" />
                 <Button x:Name="OpenButton" VerticalAlignment="Center" Click="Open" />
             </StackPanel>
         </c:OpenPage>

@@ -125,7 +125,7 @@ public sealed partial class BookModel : PlaybookModel
     }
 
     /// <summary>Whether a run could begin; if not, the first thing that is missing.</summary>
-    public string? Missing => Book is not { } book ? "" : Playbook?.Error is { Length: > 0 } error ? error : Targets.Count == 0 ? "Choose the servers first" : RunForm.Missing(book, Values) is { } input ? $"{input.Heading} is missing" : null;
+    public string? Missing => Book is not { } book ? "" : Playbook?.Error is { Length: > 0 } error ? error : book.Error.Length > 0 ? book.Error : Targets.Count == 0 ? "Choose the servers first" : RunForm.Missing(book, Values) is { } input ? $"{input.Heading} is missing" : null;
 
     protected override Task<Ansible.Run> Send(FleetClient client, string playbook, bool trial, bool confirmed) =>
         client.Start(new BookRunRequest { Playbook = playbook, Servers = [.. Targets.Order(StringComparer.Ordinal)], Check = trial, Inputs = RunForm.Answers(Book!, Values), Confirm = confirmed });
@@ -230,6 +230,17 @@ public sealed partial class BookModel : PlaybookModel
                 return false;
             }
         }
+    }
+
+    /// <summary>Saves the file as text, which is how one is put right that Fleet cannot read. Answers what is wrong, or null.</summary>
+    public async Task<string?> Save(Book book, string text)
+    {
+        try
+        {
+            await Show(demo is not null ? book : await App.Client!.Save(new BookSave { Path = book.Path, Digest = book.Digest, Text = text }), isNew: false);
+            return null;
+        }
+        catch (FleetError error) { return error is { Status: 409, Code: "changed" } ? "The file was changed somewhere else since you opened it. Close this and look at it again." : error.Message; }
     }
 
     private async Task Show(Book book, bool isNew)

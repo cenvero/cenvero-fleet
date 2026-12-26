@@ -49,7 +49,8 @@
                     <Grid x:Name="Result" />
                     <StackPanel x:Name="Never" Spacing="8" Visibility="Collapsed">
                         <TextBlock x:Name="NeverTitle" Style="{StaticResource Section}" />
-                        <TextBlock x:Name="NeverText" MaxWidth="520" HorizontalAlignment="Left" Style="{StaticResource Reading}" FontSize="16" />
+                        <TextBlock x:Name="NeverText" IsTextSelectionEnabled="True" MaxWidth="520" HorizontalAlignment="Left" Style="{StaticResource Reading}" FontSize="16" />
+                        <Button x:Name="RepairButton" Margin="0,16,0,0" Click="ShowFile" Content="Put the file right" Visibility="Collapsed" />
                     </StackPanel>
                 </StackPanel>
                 <StackPanel x:Name="Go" Grid.Column="1">

@@ -11,7 +11,7 @@
         <c:OpenPage>
             <v:PageHeader x:Name="Header" IsName="True">
                 <StackPanel Orientation="Horizontal" Spacing="{StaticResource GapButtons}">
-                    <Button x:Name="Again" Click="Reconnect" Content="Try to reconnect" MinHeight="46" CornerRadius="23" Style="{StaticResource NeedButton}" Visibility="Collapsed" />
+                    <Button x:Name="Again" Click="Reconnect" Content="Try to reconnect" MinHeight="46" CornerRadius="23" Style="{StaticResource NeedAction}" Visibility="Collapsed" />
                     <Button x:Name="TerminalButton" Click="OpenTerminal" Style="{StaticResource TitleButton}" AutomationProperties.Name="Terminal" ToolTipService.ToolTip="Opens a terminal in a window of its own">
                         <StackPanel Orientation="Horizontal" Spacing="10">
                             <FontIcon FontSize="16" Glyph="&#xE756;" />

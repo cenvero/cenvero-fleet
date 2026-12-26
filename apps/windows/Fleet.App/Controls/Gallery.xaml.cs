@@ -71,7 +71,7 @@ public sealed partial class NeedSlot : ServerSlot
     /// <summary>What can be done, two at most, and always a way to the server.</summary>
     private List<StepButton> Buttons()
     {
-        List<StepButton> buttons = [.. Insight.Steps.Take(Insight.Steps.Any(s => s.Id is "open-files" or "view-logs") ? 3 : 2).Select((step, i) => new StepButton(step.Title, Paint.Style(i == 0 ? "NeedButton" : "NeedSoftButton"), () => act(Insight, step)))];
+        List<StepButton> buttons = [.. Insight.Steps.Take(Insight.Steps.Any(s => s.Id is "open-files" or "view-logs") ? 3 : 2).Select((step, i) => new StepButton(step.Title, Paint.Style(i == 0 ? "NeedAction" : "NeedSoftButton"), () => act(Insight, step)))];
         if (buttons.Count < 3) buttons.Add(new StepButton("Open", Paint.Style("NeedSoftButton"), open));
         return buttons;
     }

@@ -246,8 +246,7 @@ public sealed partial class BookEditorView : UserControl
         if (input.Secret.Length == 0)
         {
             form.Children.Add(With(Field("choices"), Fields.Labelled("Only one of these", Fields.Text(string.Join(", ", input.Choices), value => { input.Choices = [.. value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)]; Tell(Field("choices")); }, "Only one of these", "stable, beta"))));
-            form.Children.Add(With(Field("default"), Fields.Labelled("What is there at first", Fields.Text(input.Default, value => { input.Default = value; Tell(Field("default")); }, "What is there at first"))));
-            form.Children.Add(Fields.Toggle(input.Required, on => { input.Required = on; Tell(Field("required")); }, "It has to be answered", null));
+            form.Children.Add(With(Field("default"), Fields.Labelled("What is there at first", Fields.Text(input.Default, value => { input.Default = value; Tell(Field("default")); }, "What is there at first")), "Empty: it has to be answered before each run."));
         }
         var remove = new HyperlinkButton { Content = "Remove this question", Style = Paint.Style("LinkButton") };
         remove.Click += (_, _) => { Editor.Inputs.RemoveAt(at); openInput = -1; ShowSide(); };

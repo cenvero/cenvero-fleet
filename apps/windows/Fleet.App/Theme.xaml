@@ -465,22 +465,22 @@
     </Style>
 
     <!-- Surfaces. In high contrast their edge shows. -->
-    <Style x:Key="Tile" TargetType="Border">
+    <Style x:Key="TileBox" TargetType="Border">
         <Setter Property="Background" Value="{ThemeResource Tile}" />
         <Setter Property="BorderBrush" Value="{ThemeResource TileEdge}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="CornerRadius" Value="{StaticResource TileCorner}" />
         <Setter Property="Padding" Value="{StaticResource PadTile}" />
     </Style>
-    <Style x:Key="NeedTile" TargetType="Border" BasedOn="{StaticResource Tile}">
+    <Style x:Key="NeedTile" TargetType="Border" BasedOn="{StaticResource TileBox}">
         <Setter Property="Background" Value="{ThemeResource NeedFill}" />
         <Setter Property="CornerRadius" Value="{StaticResource NeedCorner}" />
     </Style>
-    <Style x:Key="AskTile" TargetType="Border" BasedOn="{StaticResource Tile}">
+    <Style x:Key="AskTile" TargetType="Border" BasedOn="{StaticResource TileBox}">
         <Setter Property="Background" Value="{ThemeResource SignFill}" />
         <Setter Property="CornerRadius" Value="{StaticResource BookCorner}" />
     </Style>
-    <Style x:Key="FieldBox" TargetType="Border" BasedOn="{StaticResource Tile}">
+    <Style x:Key="FieldBox" TargetType="Border" BasedOn="{StaticResource TileBox}">
         <Setter Property="Background" Value="{ThemeResource Field}" />
         <Setter Property="CornerRadius" Value="{StaticResource FieldCorner}" />
         <Setter Property="Padding" Value="{StaticResource PadField}" />
@@ -536,7 +536,7 @@
         <Setter Property="FontWeight" Value="Medium" />
         <Setter Property="MinWidth" Value="0" />
     </Style>
-    <Style x:Key="NeedButton" TargetType="Button">
+    <Style x:Key="NeedAction" TargetType="Button">
         <Setter Property="Background" Value="{ThemeResource NeedButton}" />
         <Setter Property="Foreground" Value="{ThemeResource NeedButtonText}" />
         <Setter Property="FontWeight" Value="SemiBold" />
@@ -576,7 +576,7 @@
             </Setter.Value>
         </Setter>
     </Style>
-    <Style x:Key="NeedSoftButton" TargetType="Button" BasedOn="{StaticResource NeedButton}">
+    <Style x:Key="NeedSoftButton" TargetType="Button" BasedOn="{StaticResource NeedAction}">
         <Setter Property="Background" Value="{ThemeResource NeedSoft}" />
         <Setter Property="BorderBrush" Value="{ThemeResource TileEdge}" />
         <Setter Property="Foreground" Value="{ThemeResource InkText}" />

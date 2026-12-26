@@ -6,7 +6,7 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:c="using:Fleet.App.Controls">
-    <Border x:Name="Outside" Style="{StaticResource Tile}">
+    <Border x:Name="Outside" Style="{StaticResource TileBox}">
         <StackPanel Spacing="18">
             <Grid>
                 <Grid.ColumnDefinitions>

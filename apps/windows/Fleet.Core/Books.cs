@@ -69,10 +69,15 @@ public sealed class Book
     public bool Comments { get; set; }
     /// <summary>It is in Fleet's own folder.</summary>
     public bool Own { get; set; }
+    /// <summary>Why it cannot be run; a file that is not valid has only its text then.</summary>
+    public string Error { get; set => field = value ?? ""; } = "";
+    /// <summary>The file has to be put right as text.</summary>
+    [JsonIgnore]
+    public bool IsBroken => Error.Length > 0 && Steps.Count == 0 && Error.StartsWith("Line ", StringComparison.Ordinal);
 
     [JsonIgnore]
     public string Heading => Title.Length > 0 ? Title : Name;
-    public BookContent Content() => new() { Title = Title, About = About, Hosts = Hosts, OnFail = OnFail, Inputs = Inputs, Rollout = Rollout, Steps = [.. Steps.Select(s => s.Bare())] };
+    public BookContent Content() => new() { Title = Title, About = About, Hosts = Hosts, OnFail = OnFail, Inputs = Inputs, Rollout = Rollout?.Copy() is { IsEmpty: false } order ? order : null, Steps = [.. Steps.Select(s => s.Bare())] };
 }
 
 /// <summary>Something that is asked before a run.</summary>
@@ -103,7 +108,8 @@ public sealed class Rollout
 
     [JsonIgnore]
     public bool IsEmpty => First is null && AtOnce is null && StopAfter is null && string.IsNullOrEmpty(Pause);
-    public Rollout Copy() => new() { First = First, AtOnce = AtOnce?.DeepClone(), StopAfter = StopAfter, Pause = Pause };
+    /// <summary>The daemon says 0 or "" for what is not set.</summary>
+    public Rollout Copy() => new() { First = First is 0 ? null : First, AtOnce = AtOnce.IsEmpty() || AtOnce.Text() == "0" ? null : AtOnce!.DeepClone(), StopAfter = StopAfter is 0 ? null : StopAfter, Pause = string.IsNullOrEmpty(Pause) ? null : Pause };
 }
 
 public sealed class BookStep

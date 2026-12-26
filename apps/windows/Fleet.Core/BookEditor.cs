@@ -107,6 +107,8 @@ public sealed partial class BookEditor
     {
         var step = new StepDraft { Number = ++numbers, Kind = kind };
         steps.Insert(Math.Clamp(at ?? steps.Count, 0, steps.Count), step);
+        // Where nothing is usual, the first is what is most often meant: a service that runs.
+        if (kind == "service" && catalog.Kind(kind)?.Fields.Find(f => f is { Id: "state", Default: null, Choices.Count: > 0 }) is { } state) step.Fields["state"] = state.Choices[0].Id;
         step.Name = Free(BookWords.Name(catalog.Kind(kind), kind, step.Fields), step);
         return step;
     }
@@ -242,7 +244,7 @@ public sealed partial class BookEditor
     public string Summary(StepDraft step) => step.Told ?? BookWords.Summary(catalog.Kind(step.Kind), step.Kind, step.Fields);
     /// <summary>What Fleet does to undo it; null when it cannot.</summary>
     public string? Undo(StepDraft step) => step.Kind == "command" ? step.Fields.Text("rollback").Trim().Length > 0 ? "Fleet runs the command that you have given for it." : null
-        : step.Kind == "restart" || catalog.Kind(step.Kind)?.Undo is not { Length: > 0 } undo ? null : undo;
+        : step.Kind == "package" && step.Fields.Text("state") == "removed" || catalog.Kind(step.Kind)?.Undo is not { Length: > 0 } undo ? null : undo;
 
     // What is wrong
 
@@ -264,7 +266,6 @@ public sealed partial class BookEditor
         if (Title.Trim().Length == 0) found.Add(new(null, "title", "Give it a name"));
         FindInRollout(found);
         FindInInputs(found);
-        if (steps.Count == 0) found.Add(new(null, "steps", "Add at least one step"));
         for (var i = 0; i < steps.Count; i++) FindInStep(found, i);
         if (refused is not null && !found.Exists(p => p.Step == refused.Step && p.Field == refused.Field)) found.Insert(0, refused);
         return found;

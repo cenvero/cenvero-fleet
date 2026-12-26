@@ -528,14 +528,14 @@ public sealed partial class MainWindow : Window
         finally { busyDialog = false; }
     }
 
-    /// <summary>Shows a text.</summary>
-    public async Task Show(string title, string text)
+    /// <summary>Shows a text that can be changed. Save answers what is wrong with it, or null; until then it stays open.</summary>
+    public async Task EditText(string title, string text, string wrong, Func<string, Task<string?>> save)
     {
         if (busyDialog) return;
         busyDialog = true;
         try
         {
-            var dialog = ReaderDialog.Of(title, text);
+            var dialog = ReaderDialog.Of(title, text, wrong, save);
             (dialog.XamlRoot, dialog.RequestedTheme) = (Root.XamlRoot, Root.ActualTheme);
             await dialog.ShowAsync();
         }

@@ -21,19 +21,19 @@
                 </Canvas>
                 <Rectangle x:Name="Cable" Grid.Column="1" Height="1.6" Margin="0,12,0,0" VerticalAlignment="Center" Fill="{ThemeResource InkAccent}" Visibility="Collapsed" />
                 <StackPanel x:Name="Rack" Grid.Column="2" VerticalAlignment="Center" Spacing="8">
-                    <Border Width="230" Height="54" Padding="20,0" CornerRadius="17" Style="{StaticResource Tile}">
+                    <Border Width="230" Height="54" Padding="20,0" CornerRadius="17" Style="{StaticResource TileBox}">
                         <Grid>
                             <c:Light x:Name="Light1" HorizontalAlignment="Left" />
                             <c:Slats x:Name="Slats1" Width="120" HorizontalAlignment="Right" VerticalAlignment="Center" Count="20" />
                         </Grid>
                     </Border>
-                    <Border Width="230" Height="54" Padding="20,0" CornerRadius="17" Style="{StaticResource Tile}">
+                    <Border Width="230" Height="54" Padding="20,0" CornerRadius="17" Style="{StaticResource TileBox}">
                         <Grid>
                             <c:Light x:Name="Light2" HorizontalAlignment="Left" />
                             <c:Slats x:Name="Slats2" Width="120" HorizontalAlignment="Right" VerticalAlignment="Center" Count="20" />
                         </Grid>
                     </Border>
-                    <Border Width="230" Height="54" Padding="20,0" CornerRadius="17" Style="{StaticResource Tile}">
+                    <Border Width="230" Height="54" Padding="20,0" CornerRadius="17" Style="{StaticResource TileBox}">
                         <Grid>
                             <c:Light x:Name="Light3" HorizontalAlignment="Left" />
                             <c:Slats x:Name="Slats3" Width="120" HorizontalAlignment="Right" VerticalAlignment="Center" Count="20" />

@@ -71,26 +71,29 @@ public sealed class BookTests
     public void AWebServerInAMinute()
     {
         var editor = Empty();
-        Assert.Contains(editor.Problems(), p => p.Field == "steps");
+        // An empty one can be saved, only not run.
+        Assert.Empty(editor.Problems());
         var install = editor.Add("package");
         Assert.Equal("Install software", install.Name);
         editor.Set(install, Field("package", "name"), new[] { "nginx" }.ToJson());
         Assert.Equal(("Install nginx", "Installs nginx"), (install.Name, editor.Summary(install)));
 
         var file = editor.Add("file");
-        Assert.Equal(["to", "text"], editor.Problems().Where(p => p.Step == 1).Select(p => p.Field));
+        Assert.Equal(["to", "from"], editor.Problems().Where(p => p.Step == 1).Select(p => p.Field));
         editor.Set(file, Field("file", "to"), Say("/etc/nginx/conf.d/shop.conf"));
+        editor.Pick(file, editor.Form(file).Single(p => p.Group is not null), Field("file", "text"));
         editor.Set(file, Field("file", "text"), Say("server {}"));
         Assert.Equal("Put shop.conf in place", file.Name);
 
         var reload = editor.Add("service");
+        Assert.Equal("running", reload.Fields.Text("state"));
         editor.Set(reload, Field("service", "name"), Say("nginx"));
         editor.Set(reload, Field("service", "state"), Say("reloaded"));
         editor.Set(reload, Option("if_changed"), new[] { file.Name }.ToJson(), isOption: true);
         var answers = editor.Add("wait");
         editor.Set(answers, Field("wait", "url"), Say("http://{{server_address}}/"));
         Assert.Empty(editor.Problems());
-        Assert.Equal("""[{"name":"Install nginx","kind":"package","fields":{"name":["nginx"]},"options":{}},{"name":"Put shop.conf in place","kind":"file","fields":{"to":"/etc/nginx/conf.d/shop.conf","text":"server {}"},"options":{}},{"name":"Reload nginx","kind":"service","fields":{"name":"nginx","state":"reloaded"},"options":{"if_changed":["Put shop.conf in place"]}},{"name":"Wait until it answers","kind":"wait","fields":{"url":"http://{{server_address}}/"},"options":{}}]""",
+        Assert.Equal("""[{"name":"Install nginx","kind":"package","fields":{"name":["nginx"]},"options":{}},{"name":"Put shop.conf in place","kind":"file","fields":{"to":"/etc/nginx/conf.d/shop.conf","text":"server {}"},"options":{}},{"name":"Reload nginx","kind":"service","fields":{"state":"reloaded","name":"nginx"},"options":{"if_changed":["Put shop.conf in place"]}},{"name":"Wait until it answers","kind":"wait","fields":{"url":"http://{{server_address}}/"},"options":{}}]""",
             JsonSerializer.SerializeToNode(editor.Content(), Json.Default.BookContent)!["steps"]!.ToJsonString(new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
     }
 
@@ -135,7 +138,7 @@ public sealed class BookTests
         var editor = Empty();
         var step = editor.Add("file");
         var source = editor.Form(step).Single(p => p.Group is not null);
-        Assert.Equal(["text", "from"], source.Fields.Select(f => f.Id));
+        Assert.Equal(["from", "text"], source.Fields.Select(f => f.Id));
         editor.Set(step, Field("file", "text"), Say("hello"));
         editor.Pick(step, source, Field("file", "from"));
         Assert.Equal("from", editor.Picked(step, source).Id);
@@ -240,6 +243,8 @@ public sealed class BookTests
         Assert.Equal([true, true, true, true, false, false], editor.Steps.Select(s => editor.Undo(s) is not null));
         editor.Set(editor.Steps[3], Field("command", "rollback"), null);
         Assert.Null(editor.Undo(editor.Steps[3]));
+        editor.Set(editor.Steps[0], Field("package", "state"), Say("removed"));
+        Assert.Null(editor.Undo(editor.Steps[0]));
     }
 
     [Theory]
@@ -248,6 +253,7 @@ public sealed class BookTests
     [InlineData("""{"first":1,"at_once":"25%","stop_after":1,"pause":"30s"}""", "First 1 server, then 25% at once. 30 seconds between groups. Stops when one server fails")]
     [InlineData("""{"at_once":3,"stop_after":2}""", "3 at once. Stops when 2 servers have failed")]
     [InlineData("""{"at_once":"100%"}""", "All at once")]
+    [InlineData("""{"first":0,"at_once":"","stop_after":0,"pause":""}""", "One server after the other")]
     public void TheOrderInWords(string json, string words) => Assert.Equal(words, BookWords.Order(JsonSerializer.Deserialize(json, Json.Default.Rollout)));
 
     [Theory]

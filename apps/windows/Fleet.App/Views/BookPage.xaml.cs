@@ -95,8 +95,12 @@ public sealed partial class BookPage : Page
         var results = now is not null && (showsRun || isAnsible);
         Result.Visibility = results ? Visibility.Visible : Visibility.Collapsed;
         Path.Visibility = results || isAnsible ? Visibility.Collapsed : Visibility.Visible;
-        Never.Visibility = isAnsible && now is null || !string.IsNullOrEmpty(playbook?.Error) ? Visibility.Visible : Visibility.Collapsed;
-        (NeverTitle.Text, NeverText.Text) = playbook?.Error is { Length: > 0 } error ? ("It cannot be run like this", error) : ("Not run yet", "Try it without changes first. You see what it would do on every server.");
+        var wrong = Own?.Book?.Error is { Length: > 0 } said ? said : playbook?.Error ?? "";
+        var isBroken = Own?.Book is { IsBroken: true };
+        if (isBroken) EditButton.Visibility = Visibility.Collapsed;
+        RepairButton.Visibility = isBroken ? Visibility.Visible : Visibility.Collapsed;
+        Never.Visibility = isAnsible && now is null || wrong.Length > 0 && !results ? Visibility.Visible : Visibility.Collapsed;
+        (NeverTitle.Text, NeverText.Text) = wrong.Length > 0 ? ("It cannot be run like this", wrong) : ("Not run yet", "Try it without changes first. You see what it would do on every server.");
         if (results) run.Show(); else ShowPath();
         ShowGo();
     }
@@ -212,7 +216,8 @@ public sealed partial class BookPage : Page
         Own.Discard();
     }
 
-    private async void ShowFile(object sender, RoutedEventArgs args) { if (Own?.Book is { } book) await main.Show(book.Name, book.Text); }
+    /// <summary>The file as it is, for those who want to see or write it themselves.</summary>
+    private async void ShowFile(object sender, RoutedEventArgs args) { if (Own?.Book is { } book) await main.EditText(book.Name, book.Text, book.Error, text => Own.Save(book, text)); }
 
     private async void Delete(object sender, RoutedEventArgs args)
     {

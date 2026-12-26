@@ -20,6 +20,7 @@
       "id": "state",
       "title": "It should be",
       "kind": "choice",
+      "optional": true,
       "default": "installed",
       "choices": [
        {
@@ -39,13 +40,75 @@
     ]
    },
    {
+    "kind": "file",
+    "title": "File",
+    "about": "Puts a file on the server, or changes the one that is there.",
+    "systems": [
+     "linux",
+     "darwin",
+     "windows"
+    ],
+    "undo": "The former file comes back. If there was none, the new one is deleted.",
+    "fields": [
+     {
+      "id": "to",
+      "title": "Where on the server",
+      "kind": "path",
+      "optional": false
+     },
+     {
+      "id": "from",
+      "title": "File to copy",
+      "kind": "file",
+      "optional": true,
+      "one_of": "source"
+     },
+     {
+      "id": "text",
+      "title": "Its text",
+      "kind": "long",
+      "optional": true,
+      "one_of": "source"
+     },
+     {
+      "id": "values",
+      "title": "Fill in the values",
+      "kind": "toggle",
+      "optional": true,
+      "about": "Puts the values of the run in place of names such as {{version}} in the file."
+     },
+     {
+      "id": "mode",
+      "title": "Permissions",
+      "kind": "text",
+      "optional": true,
+      "about": "For example 0644. Not on Windows."
+     },
+     {
+      "id": "owner",
+      "title": "Owner",
+      "kind": "text",
+      "optional": true,
+      "about": "Not on Windows."
+     },
+     {
+      "id": "group",
+      "title": "Group",
+      "kind": "text",
+      "optional": true,
+      "about": "Not on Windows."
+     }
+    ]
+   },
+   {
     "kind": "service",
     "title": "Service",
-    "about": "Starts, stops or reloads a service.",
+    "about": "Starts, stops or restarts a service.",
     "systems": [
-     "linux"
+     "linux",
+     "windows"
     ],
-    "undo": "Fleet brings it back to the state it was in.",
+    "undo": "The service goes back to the state it was in.",
     "fields": [
      {
       "id": "name",
@@ -57,7 +120,7 @@
       "id": "state",
       "title": "It should be",
       "kind": "choice",
-      "default": "running",
+      "optional": true,
       "choices": [
        {
         "id": "running",
@@ -73,72 +136,14 @@
        },
        {
         "id": "reloaded",
-        "title": "Reloaded"
+        "title": "Told to read its settings again"
        }
       ]
      },
      {
       "id": "at_boot",
-      "title": "Start it with the server",
+      "title": "Start with the server",
       "kind": "toggle",
-      "optional": true
-     }
-    ]
-   },
-   {
-    "kind": "file",
-    "title": "File",
-    "about": "Puts a file on the server.",
-    "systems": [
-     "linux",
-     "darwin",
-     "windows"
-    ],
-    "undo": "The former file comes back. If there was none, this one is deleted.",
-    "fields": [
-     {
-      "id": "to",
-      "title": "Where it goes",
-      "kind": "path",
-      "optional": false
-     },
-     {
-      "id": "text",
-      "title": "What is in it",
-      "kind": "long",
-      "optional": true,
-      "one_of": "source"
-     },
-     {
-      "id": "from",
-      "title": "A file from this computer",
-      "kind": "file",
-      "optional": true,
-      "one_of": "source"
-     },
-     {
-      "id": "values",
-      "title": "Fill in the answers and names in double braces",
-      "kind": "toggle",
-      "optional": true
-     },
-     {
-      "id": "mode",
-      "title": "Who may read and change it",
-      "kind": "text",
-      "optional": true,
-      "about": "As a number, such as 0644"
-     },
-     {
-      "id": "owner",
-      "title": "Owner",
-      "kind": "text",
-      "optional": true
-     },
-     {
-      "id": "group",
-      "title": "Group",
-      "kind": "text",
       "optional": true
      }
     ]
@@ -152,23 +157,24 @@
      "darwin",
      "windows"
     ],
-    "undo": "",
+    "undo": "Fleet runs the command you gave for undoing it.",
     "fields": [
      {
       "id": "apply",
-      "title": "What runs",
+      "title": "Command",
       "kind": "command",
       "optional": false
      },
      {
       "id": "check",
-      "title": "Not needed when this succeeds",
+      "title": "Is it done already?",
       "kind": "command",
-      "optional": true
+      "optional": true,
+      "about": "When this command succeeds, the step is left out."
      },
      {
       "id": "rollback",
-      "title": "What takes it back",
+      "title": "Undo it with",
       "kind": "command",
       "optional": true
      }
@@ -177,22 +183,14 @@
    {
     "kind": "updates",
     "title": "Updates",
-    "about": "Installs what the system has ready.",
+    "about": "Installs the updates the system has ready.",
     "systems": [
      "linux",
      "darwin",
      "windows"
     ],
     "undo": "",
-    "fields": [
-     {
-      "id": "all",
-      "title": "All updates, not only those for security",
-      "kind": "toggle",
-      "optional": true,
-      "default": true
-     }
-    ]
+    "fields": []
    },
    {
     "kind": "restart",
@@ -206,14 +204,15 @@
     "undo": "",
     "fields": [
      {
-      "id": "when",
-      "title": "When",
+      "id": "how",
+      "title": "Restart",
       "kind": "choice",
+      "optional": true,
       "default": "if_needed",
       "choices": [
        {
         "id": "if_needed",
-        "title": "Only if the system asks for it"
+        "title": "If it is needed"
        },
        {
         "id": "always",
@@ -226,7 +225,7 @@
    {
     "kind": "wait",
     "title": "Wait",
-    "about": "Waits until something answers.",
+    "about": "Goes on once something answers.",
     "systems": [
      "linux",
      "darwin",
@@ -235,33 +234,33 @@
     "undo": "",
     "fields": [
      {
-      "id": "url",
-      "title": "A web address",
-      "kind": "text",
-      "optional": true,
-      "one_of": "target"
-     },
-     {
       "id": "port",
-      "title": "A port",
+      "title": "A port of the server is in use",
       "kind": "number",
       "optional": true,
-      "one_of": "target"
+      "one_of": "what"
+     },
+     {
+      "id": "url",
+      "title": "A web address answers, asked from the server",
+      "kind": "text",
+      "optional": true,
+      "one_of": "what"
      },
      {
       "id": "command",
       "title": "A command succeeds",
       "kind": "command",
       "optional": true,
-      "one_of": "target"
+      "one_of": "what"
      },
      {
       "id": "status",
-      "title": "Answer it should give",
+      "title": "With the status",
       "kind": "number",
       "optional": true,
-      "default": 200,
-      "needs": "url"
+      "needs": "url",
+      "about": "Without one, everything below 400 is good."
      },
      {
       "id": "for",
@@ -274,8 +273,8 @@
    },
    {
     "kind": "ask",
-    "title": "Question",
-    "about": "Stops until somebody says yes.",
+    "title": "Ask",
+    "about": "Stops until a person says that it may go on.",
     "systems": [
      "linux",
      "darwin",
@@ -294,9 +293,9 @@
   ],
   "options": [
    {
-    "id": "if_changed",
-    "title": "Only if one of these changed something",
-    "kind": "steps",
+    "id": "when",
+    "title": "Only on servers with",
+    "kind": "tags",
     "optional": true
    },
    {
@@ -320,9 +319,9 @@
     ]
    },
    {
-    "id": "when",
-    "title": "Only on servers with the tag",
-    "kind": "tags",
+    "id": "if_changed",
+    "title": "Only if one of these changed something",
+    "kind": "steps",
     "optional": true
    },
    {
@@ -426,7 +425,8 @@
    "rollout": {
     "first": 1,
     "at_once": "50%",
-    "stop_after": 1
+    "stop_after": 1,
+    "pause": ""
    },
    "steps": [
     {
@@ -445,7 +445,7 @@
     {
      "name": "Its configuration",
      "kind": "file",
-     "summary": "Copies shop.conf to /etc/nginx/conf.d/shop.conf",
+     "summary": "Puts files/shop.conf at /etc/nginx/conf.d/shop.conf",
      "undo": true,
      "fields": {
       "to": "/etc/nginx/conf.d/shop.conf",
@@ -458,7 +458,7 @@
     {
      "name": "Load the configuration",
      "kind": "service",
-     "summary": "Has nginx read its settings again",
+     "summary": "Lets nginx read its settings again",
      "undo": true,
      "fields": {
       "name": "nginx",
@@ -473,7 +473,7 @@
     {
      "name": "Bring the new version",
      "kind": "command",
-     "summary": "Runs a command where it is needed",
+     "summary": "Runs a command, unless it is done already",
      "undo": true,
      "fields": {
       "apply": "/srv/shop/migrate \"$version\"",
@@ -487,7 +487,7 @@
     {
      "name": "It answers",
      "kind": "wait",
-     "summary": "Until http://{{server_address}}/health answers, for 2 minutes at most",
+     "summary": "Waits until the shop answers, for 2 minutes at most",
      "undo": false,
      "fields": {
       "url": "http://{{server_address}}/health",
@@ -499,7 +499,7 @@
     {
      "name": "Look at it",
      "kind": "ask",
-     "summary": "“Is the shop fine on the first server?”",
+     "summary": "Asks: Is the shop fine on the first server?",
      "undo": false,
      "fields": {
       "question": "Is the shop fine on the first server?"
@@ -509,7 +509,8 @@
    ],
    "comments": false,
    "own": true,
-   "text": "name: Release the shop\nabout: Takes one web server after the other, updates it and checks it.\nhosts: role=web\non_fail: rollback\ninputs:\n  version: {label: Version, default: \"4.12\"}\n  channel: {label: Channel, choices: [stable, beta], default: stable}\n  token: {label: Token, secret: deploy-token}\nrollout: {first: 1, at_once: 50%, stop_after: 1}\nsteps:\n  - name: Install the web server\n    package: {name: nginx, state: installed}\n  - name: Its configuration\n    file: {to: /etc/nginx/conf.d/shop.conf, from: files/shop.conf, mode: \"0644\", values: true}\n  - name: Load the configuration\n    service: {name: nginx, state: reloaded}\n    if_changed: [Its configuration]\n  - name: Bring the new version\n    check: test -e /srv/shop/.migrated-$version\n    apply: /srv/shop/migrate \"$version\"\n    rollback: /srv/shop/migrate --back\n    timeout: 5m\n  - name: It answers\n    wait: {url: \"http://{{server_address}}/health\", status: 200, for: 2m}\n  - name: Look at it\n    ask: Is the shop fine on the first server?\n"
+   "text": "name: Release the shop\nabout: Takes one web server after the other, updates it and checks it.\nhosts: role=web\non_fail: rollback\ninputs:\n  version: {label: Version, default: \"4.12\"}\n  channel: {label: Channel, choices: [stable, beta], default: stable}\n  token: {label: Token, secret: deploy-token}\nrollout: {first: 1, at_once: 50%, stop_after: 1}\nsteps:\n  - name: Install the web server\n    package: {name: nginx, state: installed}\n  - name: Its configuration\n    file: {to: /etc/nginx/conf.d/shop.conf, from: files/shop.conf, mode: \"0644\", values: true}\n  - name: Load the configuration\n    service: {name: nginx, state: reloaded}\n    if_changed: [Its configuration]\n  - name: Bring the new version\n    check: test -e /srv/shop/.migrated-$version\n    apply: /srv/shop/migrate \"$version\"\n    rollback: /srv/shop/migrate --back\n    timeout: 5m\n  - name: It answers\n    wait: {url: \"http://{{server_address}}/health\", status: 200, for: 2m}\n  - name: Look at it\n    ask: Is the shop fine on the first server?\n",
+   "error": ""
   },
   {
    "path": "/fleet/playbooks/update-everything.yaml",
@@ -525,20 +526,18 @@
     {
      "name": "Install updates",
      "kind": "updates",
-     "summary": "Installs what the system has ready",
+     "summary": "Installs all updates",
      "undo": false,
-     "fields": {
-      "all": true
-     },
+     "fields": {},
      "options": {}
     },
     {
      "name": "Restart if needed",
      "kind": "restart",
-     "summary": "Goes on once the server is back",
+     "summary": "Restarts the server if it needs that",
      "undo": false,
      "fields": {
-      "when": "if_needed"
+      "how": "if_needed"
      },
      "options": {}
     },
@@ -556,7 +555,14 @@
    ],
    "text": "name: Update everything\nsteps:\n  - name: Install updates\n    updates: {all: true}\n",
    "comments": false,
-   "own": true
+   "own": true,
+   "rollout": {
+    "first": 0,
+    "at_once": "",
+    "stop_after": 0,
+    "pause": ""
+   },
+   "error": ""
   },
   {
    "path": "/fleet/playbooks/a-web-server.yaml",
@@ -628,7 +634,14 @@
    ],
    "text": "name: A web server\n",
    "comments": false,
-   "own": true
+   "own": true,
+   "rollout": {
+    "first": 0,
+    "at_once": "",
+    "stop_after": 0,
+    "pause": ""
+   },
+   "error": ""
   }
  ],
  "runs": [

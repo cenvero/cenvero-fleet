@@ -159,7 +159,7 @@ public sealed partial class RunView : UserControl
         DetailText.Text = string.Join(" ", new[] { result.Hidden ? "The playbook keeps this result secret." : Whole(result.Message), Whole(BookWords.Undone(result.Undo)) }.Where(t => t.Length > 0));
         DetailText.Visibility = DetailText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         ServerButton.Content = badServer ? "Try to reconnect" : $"Open {result.Server}";
-        ServerButton.Style = Paint.Style(badServer ? "NeedButton" : "SoftButton");
+        ServerButton.Style = Paint.Style(badServer ? "NeedAction" : "SoftButton");
         var said = string.Join('\n', new[] { result.Stdout, result.Stderr }.Where(t => !string.IsNullOrEmpty(t)));
         if (said != (string?)Said.Tag)
         {

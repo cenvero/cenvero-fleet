@@ -18,7 +18,7 @@
                 </ItemsControl.ItemsPanel>
                 <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="v:Request">
-                        <Border Padding="34,30,34,34" CornerRadius="{StaticResource BookCorner}" Style="{StaticResource Tile}">
+                        <Border Padding="34,30,34,34" CornerRadius="{StaticResource BookCorner}" Style="{StaticResource TileBox}">
                             <StackPanel Spacing="22">
                                 <Grid ColumnSpacing="24">
                                     <Grid.ColumnDefinitions>
