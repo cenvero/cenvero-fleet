@@ -4,7 +4,7 @@
 import Foundation
 
 /// Reads one HTTP/1.1 response from bytes as they arrive.
-public struct HTTPParser {
+public struct HTTPParser: Sendable {
     public enum Event: Equatable, Sendable {
         case head(status: Int, headers: [String: String])
         case body(Data)
@@ -12,7 +12,7 @@ public struct HTTPParser {
     }
     public enum Failure: Error, Equatable { case malformed, tooLarge, endedEarly }
 
-    private enum State { case head, fixed(Int), untilClose, chunkSize, chunk(Int), chunkEnd, trailer, done }
+    private enum State: Sendable { case head, fixed(Int), untilClose, chunkSize, chunk(Int), chunkEnd, trailer, done }
     private var state = State.head
     private var buffer = Data()
     private static let maxHead = 64 << 10
@@ -130,7 +130,7 @@ public struct ServerEvent: Equatable, Sendable {
 }
 
 /// Reads text/event-stream from bytes as they arrive.
-public struct EventParser {
+public struct EventParser: Sendable {
     private var buffer = Data()
     private var current = ServerEvent()
     private var lines: [String] = []

@@ -20,7 +20,7 @@ final class Browser {
 
     var parts: [(name: String, path: String)] {
         let separator: Character = windows ? "\\" : "/"
-        var sofar = windows ? "" : ""
+        var sofar = ""
         return path.split(separator: separator).map { part in
             sofar += (windows && sofar.isEmpty ? "" : String(separator)) + part
             return (String(part), windows && !sofar.contains(separator) ? sofar + "\\" : sofar)

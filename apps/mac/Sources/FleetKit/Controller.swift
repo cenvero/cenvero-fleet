@@ -73,11 +73,20 @@ public struct Controller: Sendable {
         environment["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         environment["FLEET_TOKEN"] = nil
         process.environment = environment
+        let (ended, end) = AsyncStream<Int32>.makeStream()
+        process.terminationHandler = {
+            end.yield($0.terminationStatus)
+            end.finish()
+        }
         try process.run()
-        async let out = Task.detached { (try? output.fileHandleForReading.readToEnd()) ?? Data() }.value
-        async let err = Task.detached { (try? errors.fileHandleForReading.readToEnd()) ?? Data() }.value
-        let result = await (out, err)
-        await Task.detached { process.waitUntilExit() }.value
-        return (result.0, result.1, process.terminationStatus)
+        async let out = everything(output.fileHandleForReading), err = everything(errors.fileHandleForReading)
+        let (text, complaints) = await (out, err)
+        var status: Int32 = -1
+        for await value in ended { status = value }
+        return (text, complaints, status)
+    }
+
+    private static func everything(_ file: FileHandle) async -> Data {
+        await Task.detached { (try? file.readToEnd()) ?? Data() }.value
     }
 }

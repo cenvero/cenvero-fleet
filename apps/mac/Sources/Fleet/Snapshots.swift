@@ -23,7 +23,7 @@ enum Snapshots {
         Scene(name: "7-fleet-light", dark: false) { $0.paletteOpen = false; $0.show(.home) },
         Scene(name: "8-run-light", dark: false) { $0.show(.run) },
         Scene(name: "9-server-light", dark: false) { $0.open("db-01") },
-        Scene(name: "12-services", dark: false) { $0.open("db-01") },
+        Scene(name: "12-approvals", dark: false) { $0.show(.approvals) },
         Scene(name: "10-welcome") { $0.setup = .missing },
         Scene(name: "11-installing") { $0.setup = .installing(step: 1) },
     ]

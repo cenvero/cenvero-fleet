@@ -106,12 +106,14 @@ struct Timeline: View {
     /// Round times along the top, as many as fit.
     private var marks: [(Date, String)] {
         let calendar = Calendar.current
-        let (unit, every): (Calendar.Component, Int) = switch hours { case ...1: (.minute, 10); case ...24: (.hour, 3); case ...168: (.day, 1); default: (.day, 4) }
+        let unit: Calendar.Component = hours <= 1 ? .minute : hours <= 24 ? .hour : .day
+        let every = hours <= 1 ? 10 : hours <= 24 ? 3 : hours <= 168 ? 1 : 4
         var out: [(Date, String)] = []
         var date = calendar.dateInterval(of: unit, for: history.from)?.end ?? history.from
         let end = history.to.addingTimeInterval(-history.to.timeIntervalSince(history.from) * 0.05)
         while date < end {
-            if unit == .day ? (calendar.dateComponents([.day], from: .distantPast, to: date).day ?? 0) % every == 0 : calendar.component(unit, from: date) % every == 0 {
+            let number = unit == .day ? calendar.dateComponents([.day], from: .distantPast, to: date).day ?? 0 : calendar.component(unit, from: date)
+            if number % every == 0 {
                 out.append((date, unit == .day ? date.formatted(.dateTime.day().month(.abbreviated)) : date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute())))
             }
             date = calendar.date(byAdding: unit, value: 1, to: date) ?? end

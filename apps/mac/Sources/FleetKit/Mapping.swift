@@ -105,10 +105,13 @@ public extension AnswerGroup {
 
 public extension FileEntry {
     init(_ entry: API.Folder.Entry, now: Date = .now) {
-        let changed: String = if let time = entry.modTime {
-            Calendar.current.isDate(time, inSameDayAs: now) ? time.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute())
-                : time.formatted(now.timeIntervalSince(time) < 300 * 86400 ? .dateTime.day().month(.abbreviated).hour(.twoDigits(amPM: .omitted)).minute() : .dateTime.day().month(.abbreviated).year())
-        } else { "" }
-        self.init(name: entry.name, isFolder: entry.isDir, size: entry.size, changed: changed, path: entry.path)
+        self.init(name: entry.name, isFolder: entry.isDir, size: entry.size, changed: entry.modTime.map { Self.moment($0, now) } ?? "", path: entry.path)
+    }
+
+    /// The time for today, the date for older ones.
+    private static func moment(_ time: Date, _ now: Date) -> String {
+        let clock = Date.FormatStyle.dateTime.hour(.twoDigits(amPM: .omitted)).minute(), day = Date.FormatStyle.dateTime.day().month(.abbreviated)
+        if Calendar.current.isDate(time, inSameDayAs: now) { return time.formatted(clock) }
+        return now.timeIntervalSince(time) < 300 * 86400 ? time.formatted(day) + ", " + time.formatted(clock) : time.formatted(day.year())
     }
 }

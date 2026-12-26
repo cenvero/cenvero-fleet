@@ -86,7 +86,7 @@ final class AppModel {
         isDemo = demo
         guard demo else { return }
         setup = .ready
-        servers = Demo.servers; insights = Demo.insights; history = Demo.history; playbooks = Demo.playbooks
+        servers = Demo.servers; insights = Demo.insights; history = Demo.history; playbooks = Demo.playbooks; approvals = Demo.approvals
         runner.show(command: "nginx -v", servers: ["web-01", "web-02", "web-03"], groups: Demo.answers)
     }
 

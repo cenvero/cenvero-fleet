@@ -108,6 +108,9 @@ public enum API {
         public var expires: Date?
         public var requestedBy: String?
         public var unusualCharacters: Bool?
+        public init(id: String, server: String, command: String, status: String, requested: Date, requestedBy: String?) {
+            self.id = id; self.server = server; self.command = command; self.status = status; self.requested = requested; self.requestedBy = requestedBy
+        }
     }
 
     public struct Updates: Decodable, Sendable {
