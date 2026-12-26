@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"math"
 	"math/rand/v2"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -581,7 +582,7 @@ Variables: "PATH=/tmp\nA=b\u202ec"
 Secret: DB_PASSWORD, from the stored secret db
 If it fails, this runs: systemctl start nginx
 If the connection fails: It is tried up to 2 more times, waiting 5 seconds
-Stopped after: 1m30s
+Stopped after: 1 minute 30 seconds
 Could cut off Fleet: It does not run then
 Your rules: It counts as confirmed
 Runs only once: An earlier result for “deploy-7” is used again

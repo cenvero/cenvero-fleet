@@ -88,9 +88,13 @@ func approvalConditions(approval core.Approval) []condition {
 		}
 		add("If it fails, this runs", e.OnFail, true)
 		if e.Retry > 0 {
-			add("If the connection fails", "It is tried up to "+plural(e.Retry, "more time")+plainDuration(", waiting ", e.Backoff), false)
+			wait := ""
+			if e.Backoff != "" {
+				wait = ", waiting " + exactDuration(e.Backoff)
+			}
+			add("If the connection fails", "It is tried up to "+plural(e.Retry, "more time")+wait, false)
 		}
-		add("Stopped after", plainDuration("", e.Timeout), false)
+		add("Stopped after", exactDuration(e.Timeout), false)
 		switch {
 		case e.GuardWarn:
 			add("Could cut off Fleet", "It runs even then, with a warning", false)
@@ -119,23 +123,24 @@ func plural(n int, what string) string {
 	return strconv.Itoa(n) + " " + what + "s"
 }
 
-// plainDuration writes "1m0s" as "1 minute", after before. It is empty for an
-// empty text.
-func plainDuration(before, text string) string {
+// exactDuration writes "1m30s" as "1 minute 30 seconds". Unlike plainDuration
+// it leaves nothing out.
+func exactDuration(text string) string {
 	d, err := time.ParseDuration(text)
-	switch {
-	case text == "":
-		return ""
-	case err != nil:
-		return before + text
-	case d >= time.Hour && d%time.Hour == 0:
-		return before + plural(int(d/time.Hour), "hour")
-	case d >= time.Minute && d%time.Minute == 0:
-		return before + plural(int(d/time.Minute), "minute")
-	case d >= time.Second && d%time.Second == 0:
-		return before + plural(int(d/time.Second), "second")
+	if err != nil || d < time.Second || d%time.Second != 0 {
+		return text
 	}
-	return before + d.String()
+	var parts []string
+	for _, unit := range []struct {
+		size time.Duration
+		name string
+	}{{time.Hour, "hour"}, {time.Minute, "minute"}, {time.Second, "second"}} {
+		if n := d / unit.size; n > 0 {
+			parts = append(parts, plural(int(n), unit.name))
+			d %= unit.size
+		}
+	}
+	return strings.Join(parts, " ")
 }
 
 // approvalTask returns the task a request is for. One with options that could
