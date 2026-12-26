@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/testutil"
 	"github.com/cenvero/fleet/pkg/proto"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -403,6 +404,21 @@ func TestEditorEscAfterToggleNeedsSecondPress(t *testing.T) {
 	}
 }
 
+// statIdentity is os.Stat with the file's identity read at once. On Windows
+// os.SameFile otherwise reads it when it is first called, from whatever file
+// has the path by then.
+func statIdentity(t *testing.T, path string) os.FileInfo {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(info, info) {
+		t.Fatalf("%s has no identity", path)
+	}
+	return info
+}
+
 // TestLocalEditSaveIsAtomicAndChecked covers the local save path: it replaces
 // the file atomically, keeps its mode, and refuses when the file on disk is no
 // longer the one that was opened.
@@ -437,7 +453,7 @@ func TestLocalEditSaveIsAtomicAndChecked(t *testing.T) {
 		if err := os.WriteFile(p, []byte("same\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		before, _ := os.Stat(p)
+		before := statIdentity(t, p)
 		if err := saveFileFromEdit(nil, "", p, []byte("same\n"), []byte("same\n"), false); err != nil {
 			t.Fatalf("save: %v", err)
 		}
@@ -457,7 +473,7 @@ func TestLocalEditSaveIsAtomicAndChecked(t *testing.T) {
 		if err := os.Chmod(p, 0o750); err != nil {
 			t.Fatal(err)
 		}
-		before, _ := os.Stat(p)
+		before := statIdentity(t, p)
 		if err := saveFileFromEdit(nil, "", p, []byte("echo 2\n"), []byte("echo 1\n"), false); err != nil {
 			t.Fatalf("save: %v", err)
 		}
@@ -465,7 +481,7 @@ func TestLocalEditSaveIsAtomicAndChecked(t *testing.T) {
 		if got, _ := os.ReadFile(p); string(got) != "echo 2\n" {
 			t.Fatalf("content %q", got)
 		}
-		if after.Mode().Perm() != 0o750 {
+		if testutil.UnixPermissions && after.Mode().Perm() != 0o750 {
 			t.Fatalf("mode %v, want 0750", after.Mode().Perm())
 		}
 		if os.SameFile(before, after) {
@@ -738,6 +754,28 @@ func TestRenameCaseOnlyStillWorks(t *testing.T) {
 	names, _ := os.ReadDir(dir)
 	if len(names) != 1 || names[0].Name() != "A.txt" {
 		t.Fatalf("after rename: %v", names)
+	}
+}
+
+// On a Windows target names match whatever their case, so the entry being
+// renamed matches a new name that differs only in case. It is not in the way;
+// any other entry is.
+func TestNameExistsLeavesOutTheRenamedEntry(t *testing.T) {
+	t.Parallel()
+	m := localPaneModel(t.TempDir(), "a.txt", "b.txt")
+	m.left.pathStyle = core.TargetPathWindows
+	for _, c := range []struct {
+		name, except string
+		want         bool
+	}{
+		{"A.txt", "a.txt", false},
+		{"A.txt", "", true},
+		{"B.txt", "a.txt", true},
+		{"c.txt", "a.txt", false},
+	} {
+		if got := m.nameExists(0, c.name, c.except); got != c.want {
+			t.Errorf("nameExists(%q, except %q) = %v, want %v", c.name, c.except, got, c.want)
+		}
 	}
 }
 

@@ -648,7 +648,7 @@ func (m filesModel) submitPrompt() (tea.Model, tea.Cmd) {
 	style, cwd := pane.pathStyle, pane.cwd
 	switch m.prompt {
 	case promptNewFolder:
-		if m.nameExists(side, name) {
+		if m.nameExists(side, name, "") {
 			m.setStatus(levelWarn, name+" already exists here")
 			return m, nil
 		}
@@ -668,7 +668,7 @@ func (m filesModel) submitPrompt() (tea.Model, tea.Cmd) {
 			return fileOpDoneMsg{side: side, verb: "created folder", what: name, err: err}
 		}
 	case promptNewFile:
-		if m.nameExists(side, name) {
+		if m.nameExists(side, name, "") {
 			m.setStatus(levelWarn, name+" already exists here")
 			return m, nil
 		}
@@ -686,7 +686,7 @@ func (m filesModel) submitPrompt() (tea.Model, tea.Cmd) {
 		if name == m.promptItem.name {
 			return m, nil
 		}
-		if m.nameExists(side, name) {
+		if m.nameExists(side, name, m.promptItem.name) {
 			m.setStatus(levelWarn, name+" already exists here — pick another name")
 			return m, nil
 		}
@@ -714,10 +714,15 @@ func (m filesModel) submitPrompt() (tea.Model, tea.Cmd) {
 
 // nameExists reports whether the pane's current listing already has name
 // (case-insensitively on Windows targets). The listing may leave out hidden
-// entries, so a false here is only a hint; see ensureNameFree.
-func (m filesModel) nameExists(side int, name string) bool {
+// entries, so a false here is only a hint; see ensureNameFree. except is an
+// entry that does not count: the source of a rename, which on Windows matches
+// its own new name when only the case changes.
+func (m filesModel) nameExists(side int, name, except string) bool {
 	pane := m.paneRefConst(side)
 	for _, it := range pane.allItems {
+		if it.name == except {
+			continue
+		}
 		if it.name == name || (pane.pathStyle.IsWindows() && strings.EqualFold(it.name, name)) {
 			return true
 		}
