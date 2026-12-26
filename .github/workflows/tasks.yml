@@ -5,10 +5,10 @@ name: tasks
 on:
   push:
     branches: ["**"]
-    paths: ["internal/tasks/**", ".github/workflows/tasks.yml"]
+    paths: ["internal/tasks/**", "internal/appapi/**", "internal/core/ports.go", ".github/scripts/test_real_server.py", ".github/workflows/tasks.yml"]
   pull_request:
     branches: [main]
-    paths: ["internal/tasks/**", ".github/workflows/tasks.yml"]
+    paths: ["internal/tasks/**", "internal/appapi/**", "internal/core/ports.go", ".github/scripts/test_real_server.py", ".github/workflows/tasks.yml"]
 
 permissions:
   contents: read
@@ -41,6 +41,20 @@ jobs:
           wait "${read}" || status=1
           echo "== without an administrator"; cat "${RUNNER_TEMP}/read.txt"
           exit "${status}"
+
+  server:
+    name: A real server
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - name: Test
+        run: |
+          CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/bin/" ./cmd/fleet ./cmd/fleet-agent
+          .github/scripts/test_real_server.py "${RUNNER_TEMP}/bin"
 
   others:
     name: ${{ matrix.machine }}
