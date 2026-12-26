@@ -138,7 +138,7 @@ func TestAptFailsHalfWay(t *testing.T) {
 	b := newBox(t)
 	b.root()
 	b.apt()
-	b.file("after", strings.ReplaceAll(aptList, "Inst openssl", "Skip openssl"))
+	b.file("after", strings.NewReplacer("Inst openssl", "Skip openssl", "Conf openssl", "Skip openssl").Replace(aptList))
 	b.file("exit", "100")
 	b.want(b.run(InstallUpdates, "linux", nil), Failed, "Stopped by an error after 1 of 3 updates")
 }
