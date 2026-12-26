@@ -40,7 +40,7 @@ struct ApprovalsView: View {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 5) {
                     Text("On \(approval.server)").font(.title)
-                    Text("Asked \(approval.requested.formatted(.relative(presentation: .named)))" + (approval.requestedBy.map { " by \($0)" } ?? "")).foregroundStyle(Ink.text2)
+                    Text("Asked \(model.ago(approval.requested))" + (approval.requestedBy.map { " by \($0)" } ?? "")).foregroundStyle(Ink.text2)
                 }
                 Spacer()
                 Button("Reject") { decide(approval, false) }.buttonStyle(.glass)

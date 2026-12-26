@@ -121,7 +121,7 @@ struct FilesPanel: View {
     private var list: some View {
         Table(browser.entries, selection: Binding(get: { browser.selection }, set: { browser.selection = $0 })) {
             TableColumn("Name") { entry in
-                Label { Text(entry.name).lineLimit(1) } icon: { Image(systemName: entry.isFolder ? "folder.fill" : "doc.text").foregroundStyle(entry.isFolder ? Ink.accent : Ink.text3) }
+                Label { Text(entry.name).lineLimit(1) } icon: { Image(systemName: entry.isFolder ? "folder.fill" : "doc.text").foregroundStyle(browser.selection.contains(entry.name) ? AnyShapeStyle(.primary) : AnyShapeStyle(entry.isFolder ? Ink.accent : Ink.text3)) }
                     .font(.unit(12.5))
             }
             TableColumn("Size") { entry in Text(entry.isFolder ? "" : entry.size.formatted(.byteCount(style: .file))).monospacedDigit() }.width(78).alignment(.trailing)

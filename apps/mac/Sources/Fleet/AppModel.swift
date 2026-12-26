@@ -132,6 +132,15 @@ final class AppModel {
     func server(_ name: String) -> Server? { servers.first { $0.name == name } }
     func insight(for name: String) -> Insight? { insights.first { $0.server == name } }
 
+    /// A time in the past in words, such as "3 hours ago".
+    func ago(_ date: Date) -> String {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.dateTimeStyle = .named
+        // A clock that runs a little ahead must not make it the future.
+        let now = isDemo ? Demo.now : .now
+        return formatter.localizedString(for: min(date, now), relativeTo: now)
+    }
+
     // MARK: Going places
 
     func show(_ page: Page) {

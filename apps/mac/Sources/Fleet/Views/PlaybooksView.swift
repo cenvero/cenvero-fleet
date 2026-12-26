@@ -43,7 +43,7 @@ struct PlaybooksView: View {
     /// How the last run went, in a sentence.
     private var story: String {
         guard let run = model.playbooks.run else { return "Not run yet" }
-        let kind = run.check ? "Trial run" : "Run", when = run.createdAt.formatted(.relative(presentation: .named))
+        let kind = run.check ? "Trial run" : "Run", when = model.ago(run.createdAt)
         let bad = run.recap.filter { ["failed", "unreachable"].contains($0.status) }.count
         return switch run.state {
         case "running": run.currentTask.map { "Now: \($0)" } ?? "\(kind) in progress"
@@ -178,7 +178,7 @@ private struct LibraryPanel: View {
         return Button { books.choose(playbook.path, in: model) } label: {
             VStack(alignment: .leading, spacing: 2) {
                 Text(playbook.name).font(.unit(13, .medium)).lineLimit(1)
-                Text(playbook.lastRun.map { (bad ? "Failed " : $0.check ? "Tried " : "Ran ") + $0.createdAt.formatted(.relative(presentation: .named)) } ?? "Not run yet").font(.system(size: 12)).foregroundStyle(bad ? Ink.red : Ink.text3)
+                Text(playbook.lastRun.map { (bad ? "Failed " : $0.check ? "Tried " : "Ran ") + model.ago($0.createdAt) } ?? "Not run yet").font(.system(size: 12)).foregroundStyle(bad ? Ink.red : Ink.text3)
             }
             .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 9)
             .background(on ? Ink.accent.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -195,31 +195,32 @@ private struct Matrix: View {
 
     var body: some View {
         let wide = run.servers.count <= 5
-        ScrollView(.horizontal) {
-            Grid(alignment: .leading, horizontalSpacing: 6, verticalSpacing: 6) {
-                GridRow {
-                    Text("Task").foregroundStyle(Glow.text3).padding(.leading, 14)
-                    ForEach(run.servers, id: \.self) { server in
-                        let bad = run.tasks.contains { $0.results?.contains { $0.server == server && ["failed", "unreachable"].contains($0.status) && $0.ignored != true } == true }
-                        Text(server).foregroundStyle(bad ? Glow.red : Glow.text).padding(.leading, wide ? 12 : 0).fixedSize().frame(maxWidth: wide ? .infinity : 40, alignment: .leading)
-                            .rotationEffect(wide ? .zero : .degrees(-50), anchor: .bottomLeading)
-                    }
+        // Few servers share the width; many get narrow columns that scroll.
+        if wide { grid(wide) } else { ScrollView(.horizontal) { grid(wide) } }
+    }
+
+    private func grid(_ wide: Bool) -> some View {
+        Grid(alignment: .leading, horizontalSpacing: 6, verticalSpacing: 6) {
+            GridRow {
+                Text("Task").foregroundStyle(Glow.text3).padding(.leading, 14)
+                ForEach(run.servers, id: \.self) { server in
+                    let bad = run.tasks.contains { $0.results?.contains { $0.server == server && ["failed", "unreachable"].contains($0.status) && $0.ignored != true } == true }
+                    Text(server).foregroundStyle(bad ? Glow.red : Glow.text).padding(.leading, wide ? 12 : 0).fixedSize().frame(maxWidth: wide ? .infinity : 40, alignment: .leading)
+                        .rotationEffect(wide ? .zero : .degrees(-50), anchor: .bottomLeading)
                 }
-                .font(.unit(13, .medium)).frame(height: wide ? 32 : 84, alignment: .bottom)
-                ForEach(run.tasks) { task in
-                    GridRow {
-                        Text(task.name.isEmpty ? task.action ?? "Task" : task.name).font(.system(size: 13.5, weight: .medium)).lineLimit(2).padding(.leading, 14).frame(minWidth: 190, maxWidth: wide ? .infinity : 320, alignment: .leading)
-                        ForEach(run.servers, id: \.self) { server in
-                            let status = task.results?.first { $0.server == server }?.status ?? (run.isOver ? "none" : task.id == run.tasks.last?.id ? "running" : "none")
-                            Button { looking = .init(task: task.id, server: server) } label: { Cell(status: status, wide: wide, chosen: looking == .init(task: task.id, server: server)) }
-                                .buttonStyle(.plain).accessibilityLabel("\(task.name) on \(server): \(status)")
-                        }
+            }
+            .font(.unit(13, .medium)).frame(height: wide ? 32 : 84, alignment: .bottom)
+            ForEach(run.tasks) { task in
+                GridRow {
+                    Text(task.name.isEmpty ? task.action ?? "Task" : task.name).font(.system(size: 13.5, weight: .medium)).lineLimit(2).padding(.leading, 14).frame(minWidth: 190, maxWidth: wide ? .infinity : 320, alignment: .leading)
+                    ForEach(run.servers, id: \.self) { server in
+                        let status = task.results?.first { $0.server == server }?.status ?? (run.isOver ? "none" : task.id == run.tasks.last?.id ? "running" : "none")
+                        Button { looking = .init(task: task.id, server: server) } label: { Cell(status: status, wide: wide, chosen: looking == .init(task: task.id, server: server)) }
+                            .buttonStyle(.plain).accessibilityLabel("\(task.name) on \(server): \(status)")
                     }
                 }
             }
-            .frame(minWidth: 760)
         }
-        .scrollIndicators(wide ? .never : .automatic)
     }
 
     private struct Cell: View {

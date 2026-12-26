@@ -52,7 +52,7 @@ struct RootView: View {
 private struct Tools: ViewModifier {
     @Environment(AppModel.self) private var model
     func body(content: Content) -> some View {
-        content.toolbar {
+        content.toolbarBackgroundVisibility(.hidden, for: .windowToolbar).toolbar {
             ToolbarSpacer(.flexible)
             ToolbarItem {
                 Button { model.openPalette() } label: { Label("Search", systemImage: "magnifyingglass") }.help("Search (⌘K)")

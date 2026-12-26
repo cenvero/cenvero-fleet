@@ -66,7 +66,7 @@ struct AddServer: View {
             if way == .key { TextField("Key file", text: $key) } else { SecureField("Password", text: $password) }
             if user != "root" { Toggle("Use sudo to install the agent", isOn: $sudo) }
         }
-        .formStyle(.grouped).scrollDisabled(true).frame(height: user == "root" ? 330 : 376)
+        .formStyle(.grouped).scrollDisabled(true).frame(height: user == "root" ? 268 : 306)
     }
 
     private var progress: some View {

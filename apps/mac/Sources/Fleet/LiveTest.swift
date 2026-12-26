@@ -19,7 +19,7 @@ enum LiveTest {
         try? await Task.sleep(for: .seconds(1))
         NSApp.activate(ignoringOtherApps: true)
         guard let window = NSApp.windows.first(where: { $0.canBecomeMain }) else { print("BAD  no window"); exit(1) }
-        window.setFrame(NSRect(x: 0, y: 0, width: 1440, height: 940), display: true)
+        Snapshots.place(window)
         NSApp.appearance = NSAppearance(named: .darkAqua)
         do { try await use(model, window) } catch { check("no error", false, "\(error)") }
         print(failures == 0 ? "live test passed" : "live test: \(failures) problems")

@@ -14,7 +14,7 @@ servers() {
   until ls "$FLEET_CONFIG_DIR"/keys/*.pub >/dev/null 2>&1; do sleep 0.2; done
   sleep 4 # the app shows that it has no servers yet
   cat "$FLEET_CONFIG_DIR"/keys/*.pub > "$work/authorized"; chmod 600 "$work/authorized"
-  "$FLEET_PROGRAM" config set runtime.metrics_poll_interval 5s
+  sed -i.bak 's/^\( *metrics_poll_interval *= *\).*/\1"5s"/' "$FLEET_CONFIG_DIR/config.toml"; grep metrics_poll_interval "$FLEET_CONFIG_DIR/config.toml"
   "$FLEET_PROGRAM" restart
   port=22320
   for name in db-01 web-01 stage-01; do

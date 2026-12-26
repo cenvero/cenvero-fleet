@@ -39,7 +39,7 @@ enum Snapshots {
         try? await Task.sleep(for: .seconds(2))
         NSApp.activate(ignoringOtherApps: true)
         guard let window = NSApp.windows.first(where: { $0.canBecomeMain }) else { return print("no window") }
-        window.setFrame(NSRect(x: 0, y: 0, width: 1440, height: 940), display: true)
+        place(window)
         for scene in scenes {
             NSApp.appearance = NSAppearance(named: scene.dark ? .darkAqua : .aqua)
             scene.prepare(model)
@@ -61,6 +61,13 @@ enum Snapshots {
         if shot.isRunning { shot.terminate() }
         print("\(URL(filePath: file).lastPathComponent): \(shot.isRunning ? "took too long" : "\(shot.terminationStatus)")")
         fflush(stdout)
+    }
+
+    /// The top has to be on the display, or the sidebar makes room for what is
+    /// cut off there; the bottom may hang out.
+    static func place(_ window: NSWindow) {
+        let top = (window.screen ?? NSScreen.main)?.visibleFrame.maxY ?? 940
+        window.setFrame(NSRect(x: 0, y: top - 940, width: 1440, height: 940), display: true)
     }
 
     /// The build machine has a small display, and AppKit shrinks windows to it.
