@@ -1,0 +1,56 @@
+name: tasks
+
+# What the buttons in the apps do, on real systems: internal/tasks/real_test.go.
+# The updates are really installed, on machines that exist for this only.
+on:
+  push:
+    branches: ["**"]
+    paths: ["internal/tasks/**", ".github/workflows/tasks.yml"]
+  pull_request:
+    branches: [main]
+    paths: ["internal/tasks/**", ".github/workflows/tasks.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # Not the newest ones, so that there is something to install.
+        image: ["debian:12", "debian:13", "ubuntu:24.04", "ubuntu:26.04", "fedora:43", "almalinux:9", "amazonlinux:2", "opensuse/leap:15.6", "opensuse/tumbleweed", "archlinux:latest", "alpine:3.21"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - name: Test
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          CGO_ENABLED=0 go test -c -o "${RUNNER_TEMP}/tasks.test" ./internal/tasks
+          docker run --rm -v "${RUNNER_TEMP}/tasks.test:/tasks.test:ro" -e FLEET_REAL_TASKS=install "${IMAGE}" /tasks.test -test.v -test.run '^TestOnThisSystem$' -test.timeout 15m
+
+  others:
+    name: ${{ matrix.machine }}
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { machine: windows-latest, mode: install }
+          - { machine: macos-26-intel, mode: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - name: Test
+        env:
+          FLEET_REAL_TASKS: ${{ matrix.mode }}
+        run: go test -v -count=1 -timeout 25m -run "^TestOnThisSystem$" ./internal/tasks
