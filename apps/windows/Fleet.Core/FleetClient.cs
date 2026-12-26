@@ -59,6 +59,8 @@ public sealed class FleetClient(string socket) : IDisposable
     public async Task<string> Start(JobOrder order) => (await Post("/api/app/tasks/run", order, Json.Default.JobOrder, Json.Default.IdAnswer)).Id;
     public Task<JobRun> Job(string id, CancellationToken stop = default) => Get("/api/app/tasks/run", Json.Default.JobRun, stop, ("id", id));
     public async Task<List<JobRun>> JobRuns(CancellationToken stop = default) => (await Get("/api/app/tasks/runs", Json.Default.JobList, stop)).Runs;
+    /// <summary>What a job would run. It starts nothing and asks no server.</summary>
+    public async Task<List<PreviewCommand>> Preview(JobOrder order, CancellationToken stop = default) => (await Post("/api/app/tasks/preview", order, Json.Default.JobOrder, Json.Default.JobPreview)).Commands;
     public Task CancelJob(string id) => Post("/api/app/tasks/cancel", ("id", id));
 
     /// <summary>Follows something that goes in stages to its end, and throws when it failed. The hint is then what is technical about it.</summary>

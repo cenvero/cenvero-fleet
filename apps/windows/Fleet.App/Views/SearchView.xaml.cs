@@ -9,13 +9,14 @@ namespace Fleet.App.Views;
 /// <summary>Finds a server, a playbook or something to do, from anywhere: Ctrl+K.</summary>
 public sealed partial class SearchView : UserControl
 {
-    private const int Most = 8;
     private DependencyObject? before;
 
     public SearchView()
     {
         InitializeComponent();
         Controls.Spoken.Follow(Found);
+        // The name of a section is nothing to click on.
+        Found.ContainerContentChanging += (_, args) => { if (args.Item is Finding finding) (args.ItemContainer.IsHitTestVisible, args.ItemContainer.MinHeight) = (finding.Kind != FindingKind.Head, finding.Kind == FindingKind.Head ? 28 : 34); };
     }
 
     /// <summary>Everything that can be found.</summary>
@@ -43,19 +44,34 @@ public sealed partial class SearchView : UserControl
     private void Look()
     {
         var words = Words.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        var all = (Asked?.Invoke() ?? []).Where(f => Array.TrueForAll(words, w => $"{f.Title} {f.Hint}".Contains(w, StringComparison.CurrentCultureIgnoreCase)));
-        // Without a word: what one does most, not the first letters of the alphabet.
-        List<Finding> found = words.Length == 0
-            ? [.. all.TakeLast(5).SkipLast(1).Concat(all.Where(f => f.Glyph == "\uE977")).Take(Most)]
-            : [.. all.OrderBy(f => !f.Title.StartsWith(words[0], StringComparison.CurrentCultureIgnoreCase)).Take(Most)];
-        Found.ItemsSource = found;
-        Found.SelectedIndex = found.Count > 0 ? 0 : -1;
-        (Found.Visibility, Nothing.Visibility) = found.Count > 0 ? (Visibility.Visible, Visibility.Collapsed) : (Visibility.Collapsed, Visibility.Visible);
+        bool Fits(Finding f) => Array.TrueForAll(words, w => f.Known.Contains(w, StringComparison.CurrentCultureIgnoreCase));
+        List<Finding> all = [.. Asked?.Invoke() ?? []], shown = [];
+        void Section(string title, IEnumerable<Finding> some, int most)
+        {
+            List<Finding> found = [.. some.Take(most)];
+            if (found.Count == 0) return;
+            shown.Add(new(title));
+            shown.AddRange(found);
+        }
+        List<Finding> servers = [.. all.Where(f => f.Kind == FindingKind.Server && Fits(f)).OrderBy(f => words.Length == 0 ? f.Health == Health.Ok : !f.Title.StartsWith(words[0], StringComparison.CurrentCultureIgnoreCase))];
+        Section("Servers", servers, 5);
+        // What can be done with the one that was found comes right after it.
+        if (words.Length > 0 && servers.FirstOrDefault() is { } first)
+        {
+            var onIt = all.Where(f => f.Kind == FindingKind.OnServer && f.Server == first.Title).ToList();
+            Section($"On {first.Title}", onIt, 8);
+        }
+        // Words can also be about both: "restart web".
+        if (words.Length > 1) Section("To do", all.Where(f => f.Kind == FindingKind.OnServer && Fits(f) && f.Server != servers.FirstOrDefault()?.Title), 5);
+        Section(words.Length == 0 || servers.Count == 0 ? "To do" : "Elsewhere", all.Where(f => f.Kind == FindingKind.Else && Fits(f)), servers.Count == 0 ? 10 : 6);
+        Found.ItemsSource = shown;
+        Found.SelectedIndex = shown.FindIndex(f => f.Kind != FindingKind.Head);
+        (Found.Visibility, Nothing.Visibility) = shown.Count > 0 ? (Visibility.Visible, Visibility.Collapsed) : (Visibility.Collapsed, Visibility.Visible);
     }
 
     private void Do(object? item)
     {
-        if (item is not Finding finding) return;
+        if (item is not Finding { Kind: not FindingKind.Head } finding) return;
         Close();
         finding.Do();
     }
@@ -78,8 +94,10 @@ public sealed partial class SearchView : UserControl
 
     private void Choose(int step)
     {
-        if (Found.Items.Count == 0) return;
-        Found.SelectedIndex = (Found.SelectedIndex + step + Found.Items.Count) % Found.Items.Count;
+        if (Found.Items.Count == 0 || Found.SelectedIndex < 0) return;
+        var at = Found.SelectedIndex;
+        do at = (at + step + Found.Items.Count) % Found.Items.Count; while (Found.Items[at] is Finding { Kind: FindingKind.Head });
+        Found.SelectedIndex = at;
         Found.ScrollIntoView(Found.SelectedItem);
     }
 

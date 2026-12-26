@@ -51,18 +51,23 @@ public sealed partial class TrayWindow : Window
         (TitleText.Text, MoreText.Text) = ready ? model.Headline : (model.Setup.Title, model.Setup.Text);
         MoreText.Visibility = MoreText.Text.Trim().Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         Items.Children.Clear();
-        foreach (var insight in ready ? model.Insights.OrderBy(i => i.Kind != InsightKind.Offline).Take(4) : [])
+        void Add(StatusSign sign, string title, string more, Action go)
         {
-            var words = new StackPanel { Spacing = 1 };
-            words.Children.Add(new TextBlock { Text = insight.Title, FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
-            words.Children.Add(new TextBlock { Text = insight.Detail, Style = Paint.Style("Quiet"), TextWrapping = TextWrapping.Wrap, MaxLines = 2 });
-            var line = new Grid { ColumnSpacing = 16, ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition() } };
-            line.Children.Add(new StatusSign { Health = insight.Kind == InsightKind.Offline ? Health.Offline : Health.Attention, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 5, 0, 0) });
+            var words = new StackPanel { Children = { new TextBlock { Text = title, Style = Paint.Style("RowName"), TextWrapping = TextWrapping.Wrap } } };
+            if (more.Length > 0) words.Children.Add(new TextBlock { Text = more, Style = Paint.Style("Reading"), MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis });
+            (sign.VerticalAlignment, sign.Margin) = (VerticalAlignment.Top, new Thickness(0, 5, 0, 0));
             Grid.SetColumn(words, 1);
-            line.Children.Add(words);
-            var row = new Button { Content = line, Style = Paint.Style("QuietButton"), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(14, 11, 14, 12) };
-            row.Click += (_, _) => { Vanish(); main.Reveal(); if (insight.Server.Length > 0) main.Open(insight.Server); else if (insight.Kind == InsightKind.Question) main.OpenRun(insight.Steps[0].Run!); else main.Go("home"); };
+            var line = new Grid { ColumnSpacing = 9, ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition() }, Children = { sign, words } };
+            var row = new Button { Content = line, Style = Paint.Style("QuietButton"), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(10, 6, 10, 7) };
+            AutomationProperties.SetName(row, $"{title}. {more}");
+            row.Click += (_, _) => { Vanish(); main.Reveal(); go(); };
             Items.Children.Add(row);
+        }
+        if (ready)
+        {
+            foreach (var insight in model.Insights.Where(i => i.Kind == InsightKind.Question).Take(2)) Add(new StatusSign { Health = Health.Attention }, insight.Title, insight.Detail, () => main.OpenRun(insight.Steps[0].Run!));
+            foreach (var problem in model.Problems.Take(4)) Add(new StatusSign { Health = problem.IsLost ? Health.Offline : Health.Attention }, $"{problem.Name}: {char.ToLowerInvariant(problem.Text[0])}{problem.Text[1..]}", problem.Why, () => { if (problem.Servers is [var one]) main.Open(one); else main.Go("servers:problems"); });
+            if (model.Waiting > 0) Add(new StatusSign { Health = Health.Attention }, model.Waiting == 1 ? "One request waits for you" : $"{Wording.Spelled(model.Waiting)} requests wait for you", "", () => main.Go("approvals"));
         }
         Items.Visibility = Items.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         List<double> loads = [.. model.Servers.Select(s => s.Cpu).OfType<double>()];

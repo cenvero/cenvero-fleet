@@ -57,6 +57,15 @@ public sealed partial class Runner(AppModel model) : Observable
         });
     }
 
+    /// <summary>For the pictures: as if it had just ended.</summary>
+    internal void Pretend(string command, params Answer[] answers)
+    {
+        (Command, Ran, Answers, Pending, Phase, Seconds) = (command, command, answers, [], Phase.Done, 0.4);
+        Asked = [.. answers.SelectMany(a => a.Servers)];
+        Targets = [.. Asked];
+        Tell("");
+    }
+
     public void Stop()
     {
         if (id is { } now) model.Attempt(() => model.Client!.CancelExec(now));

@@ -145,28 +145,35 @@ internal static class LiveTest
         Check("there is a Linux server", name is not null);
         if (name is null) return;
         window.OpenTerminal(name);
-        var terminal = window.Terminal(name)!;
-        Snapshots.Front(terminal);
-        var (columns, rows) = await terminal.Panel.Size().WaitAsync(TimeSpan.FromSeconds(30));
+        var terminal = window.Terminals!.Panel(name)!;
+        var (columns, rows) = await terminal.Size().WaitAsync(TimeSpan.FromSeconds(30));
         var screen = "";
         async Task Shows(string what, string text)
         {
             var watch = Stopwatch.StartNew();
-            while (!(screen = await terminal.Panel.Screen()).Contains(text, StringComparison.Ordinal) && watch.Elapsed.TotalSeconds < 30) await Task.Delay(200);
-            Check(what, screen.Contains(text, StringComparison.Ordinal), $"{columns}x{rows}, {terminal.Panel.EndedBecause}\n{screen.Trim()}");
+            while (!(screen = await terminal.Screen()).Contains(text, StringComparison.Ordinal) && watch.Elapsed.TotalSeconds < 30) await Task.Delay(200);
+            Check(what, screen.Contains(text, StringComparison.Ordinal), $"{columns}x{rows}, {terminal.EndedBecause}\n{screen.Trim()}");
         }
         await Shows("the terminal shows a prompt", "#");
-        terminal.Panel.Type("echo \"answer-$((40+2))-$(stty size | tr ' ' x)\"\r");
+        terminal.Type("echo \"answer-$((40+2))-$(stty size | tr ' ' x)\"\r");
         await Shows("typing in the terminal works", "answer-42-");
         await Shows("the shell knows the size of the terminal", $"answer-42-{rows}x{columns}");
         await Task.Delay(500);
-        await Snapshots.Shoot(WinRT.Interop.WindowNative.GetWindowHandle(terminal), Path.Combine(folder, "live-5b-terminal.png"));
+        await Picture(window, "5b-terminal");
+        // A shell goes on while another page is shown.
+        window.Go("home");
+        await Task.Delay(400);
+        terminal.Type("echo still-$((6*7))\r");
+        await Task.Delay(400);
+        window.Go("terminal");
+        await Shows("a shell goes on while another page is shown", "still-42");
         window.OpenTerminal(name);
-        Check("a server has one terminal", window.Terminal(name) == terminal);
-        terminal.Panel.Type("exit\r");
-        await Until("the end of the shell is noticed", () => terminal.Panel.EndedBecause is not null, () => screen);
-        terminal.Close();
-        await Until("a closed window is gone", () => window.Terminal(name) is null, () => "");
+        Check("a server can have several shells", window.Terminals!.Count == 2);
+        window.Terminals.Close(name);
+        terminal.Type("exit\r");
+        await Until("the end of the shell is noticed", () => terminal.EndedBecause is not null, () => screen);
+        window.Terminals.Close(name);
+        Check("closed shells are gone", window.Terminals.Count == 0);
     }
 
     /// <summary>

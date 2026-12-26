@@ -74,7 +74,11 @@ public sealed partial class StatusSign : Grid, IDrawn
                 Children.Add(new Ellipse { Width = 8.5, Height = 8.5, Stroke = quiet, StrokeThickness = 1.2, StrokeDashArray = [1.6, 1.6] });
                 break;
             case Kind.Running:
-                Children.Add(new ProgressRing { Width = 12, Height = 12, MinWidth = 12, MinHeight = 12 });
+                Children.Add(new Ellipse { Width = 9.8, Height = 9.8, Stroke = Paint.Brush("Track"), StrokeThickness = 1.8 });
+                var arc = new Path { Data = Paint.Shape("M6,2 A4,4 0 0 1 10,6"), Stroke = Paint.Brush("InkText"), StrokeThickness = 1.8, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round };
+                var turning = new Grid { Width = 12, Height = 12, Children = { arc } };
+                Children.Add(turning);
+                Motion.Spin(turning, 6);
                 break;
             default:
                 Children.Add(new Path { Data = Paint.Shape("M2.5,6.3 L4.9,8.7 L9.7,3.5"), Stroke = Paint.Brush("InkText2"), StrokeThickness = 1.6, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round });
@@ -116,7 +120,7 @@ public sealed partial class Gauge : Grid, IDrawn
     }
 
     /// <summary>Whose reading it is. Rows are used again for others: then nothing glides, it is another value and not a new one.</summary>
-    public string Of { get; set { if (field == value) return; field = value; since = Environment.TickCount64; Draw(); } } = "";
+    public string Of { get; set { if (field == value) return; field = value; since = Environment.TickCount64; } } = "";
     public Reading Reading { get; set { if (field == value) return; field = value; Draw(); } }
     public void Redraw() => Draw();
 
@@ -266,6 +270,8 @@ public sealed partial class Chart : Grid, IDrawn
         Head();
         Draw();
         AutomationProperties.SetName(this, $"{Title}: {reading.Words}. {words}");
+        ToolTipService.SetToolTip(name, Glossary.Explain(Title));
+        ToolTipService.SetToolTip(value, reading.Usual is { } usual ? $"Usually {usual.Low.Percent()} to {usual.High.Percent()}" : null);
     }
 
     public void Redraw() { Head(); Draw(); }

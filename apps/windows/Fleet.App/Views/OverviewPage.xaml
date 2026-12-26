@@ -1,14 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- Copyright (C) 2026 Cenvero / Shubhdeep Singh -->
-<Page
+<UserControl
     x:Class="Fleet.App.Views.OverviewPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:c="using:Fleet.App.Controls"
     xmlns:v="using:Fleet.App.Views">
     <Grid>
         <v:ServerTable x:Name="Table" />
         <StackPanel x:Name="First" MaxWidth="520" Margin="20,17,20,0" HorizontalAlignment="Left" VerticalAlignment="Top" Visibility="Collapsed">
+            <c:Sprout x:Name="Sprout" Margin="0,6,0,18" HorizontalAlignment="Left" Grown="1" />
             <TextBlock Style="{StaticResource Sentence}" FontSize="22" LineHeight="28" Text="No servers yet" AutomationProperties.HeadingLevel="Level2" />
             <TextBlock Style="{StaticResource Reading}" Text="The first one is here in three steps" />
             <Grid Margin="0,18,0,20" ColumnSpacing="12" RowSpacing="8">
@@ -31,4 +33,4 @@
             <Button Click="AddServer" Content="Add a server" Style="{StaticResource AccentButton}" />
         </StackPanel>
     </Grid>
-</Page>
+</UserControl>

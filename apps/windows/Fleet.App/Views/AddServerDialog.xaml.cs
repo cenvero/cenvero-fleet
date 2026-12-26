@@ -2,7 +2,6 @@
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
 using Microsoft.Windows.Storage.Pickers;
-using Drawn = Fleet.App.Controls.Paint;
 
 namespace Fleet.App.Views;
 
@@ -11,12 +10,14 @@ public sealed partial class AddServerDialog : ContentDialog
 {
     private readonly MainWindow main = MainWindow.Current;
     private readonly CancellationTokenSource closed = new();
+    private const string First = "Fleet signs in and puts a small agent on the server. After that they talk to each other directly";
     private string suggested = "";
     private bool working;
 
     public AddServerDialog()
     {
         InitializeComponent();
+        Controls.Motion.Follow(Way);
         var ssh = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh");
         KeyFile.Text = new[] { "id_ed25519", "id_ecdsa", "id_rsa" }.Select(n => Path.Combine(ssh, n)).FirstOrDefault(File.Exists) ?? Path.Combine(ssh, "id_ed25519");
         if (main.Model.IsDemo) KeyFile.Text = @"C:\Users\ada\.ssh\id_ed25519";
@@ -27,7 +28,7 @@ public sealed partial class AddServerDialog : ContentDialog
     /// <summary>The server that was added.</summary>
     public string? Added { get; private set; }
 
-    private bool UsesKey => Way.SelectedIndex <= 0;
+    private bool UsesKey => Way.Items.IndexOf(Way.SelectedItem) <= 0;
 
     private void AddressChanged(object sender, TextChangedEventArgs args)
     {
@@ -43,7 +44,7 @@ public sealed partial class AddServerDialog : ContentDialog
     private void PortChanged(NumberBox sender, NumberBoxValueChangedEventArgs args) => Check();
     private void PasswordChanged(object sender, RoutedEventArgs args) => Check();
 
-    private void WayChanged(object sender, SelectionChangedEventArgs args)
+    private void WayChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
     {
         if (KeyRow is null || Password is null) return;
         (KeyRow.Visibility, Password.Visibility) = UsesKey ? (Visibility.Visible, Visibility.Collapsed) : (Visibility.Collapsed, Visibility.Visible);
@@ -54,8 +55,6 @@ public sealed partial class AddServerDialog : ContentDialog
     {
         if (Sudo is null) return; // still being built
         string name = ServerName.Text.Trim(), address = Address.Text.Trim(), user = User.Text.Trim();
-        UnitName.Text = name.Length > 0 ? name : "new server";
-        UnitName.Foreground = Drawn.Brush(name.Length > 0 ? "InkText" : "InkText3");
         Sudo.Visibility = user is "root" or "" ? Visibility.Collapsed : Visibility.Visible;
         IsPrimaryButtonEnabled = !working && name.Length > 0 && !name.StartsWith('-') && address.Length > 0 && !address.StartsWith('-') && user.Length > 0 && Port.Value is >= 1 and <= 65535
             && (UsesKey ? KeyFile.Text.Trim().Length > 0 : Password.Password.Length > 0);
@@ -68,7 +67,7 @@ public sealed partial class AddServerDialog : ContentDialog
         if (await picker.PickSingleFileAsync() is { } file) KeyFile.Text = file.Path;
     }
 
-    private static readonly (string, string)[] Stages = [("connect", "Signing in"), ("install", "Copying the agent"), ("start", "Starting the agent"), ("answer", "Waiting for its first answer")];
+    private static readonly (string, string)[] Stages = [("connect", "Signing in"), ("install", "Installing the agent"), ("start", "Starting the agent"), ("answer", "Waiting for its first answer")];
 
     private async void Add(ContentDialog sender, ContentDialogButtonClickEventArgs args)
     {
@@ -87,7 +86,6 @@ public sealed partial class AddServerDialog : ContentDialog
             Key = UsesKey ? KeyFile.Text.Trim() : null, Password = UsesKey ? null : Password.Password,
         };
         Work(true);
-        State.State = JobState.Running;
         Steps.Show("connect", JobState.Running);
         try
         {
@@ -105,7 +103,6 @@ public sealed partial class AddServerDialog : ContentDialog
             (Problem.Title, Problem.Message, Problem.Visibility) = (hint is null ? "" : problem.Message, hint ?? problem.Message, Visibility.Visible);
             if (problem is FleetError { Details: { } details }) Progress.Children.Add(ServerMenu.Details(details));
             SecondaryButtonText = "Change the details";
-            State.State = JobState.Failed;
             IsPrimaryButtonEnabled = false;
         }
     }
@@ -120,6 +117,7 @@ public sealed partial class AddServerDialog : ContentDialog
         }
         (Form.Visibility, Progress.Visibility, Problem.Visibility) = (Visibility.Collapsed, Visibility.Visible, Visibility.Collapsed);
         PrimaryButtonText = now ? "Adding" : "Add server";
+        (Title, Intro.Text) = (ServerName.Text.Trim(), "This takes about a minute");
         Check();
     }
 
@@ -132,7 +130,7 @@ public sealed partial class AddServerDialog : ContentDialog
     {
         if (Form.Visibility == Visibility.Collapsed) (Form.Visibility, Progress.Visibility) = (Visibility.Visible, Visibility.Collapsed);
         (Address.Text, ServerName.Text, Port.Value, User.Text, reached) = (address, name, port, "root", "");
-        Way.SelectedIndex = 1;
+        Way.SelectedItem = Way.Items[1];
         Password.Password = password;
         await Task.Delay(200);
         if (!IsPrimaryButtonEnabled) return ("", "the button cannot be pressed");
@@ -145,7 +143,6 @@ public sealed partial class AddServerDialog : ContentDialog
     {
         (Address.Text, ServerName.Text) = ("203.0.113.20", "web-04");
         Work(true);
-        State.State = JobState.Running;
         Steps.Show("install", JobState.Running);
     }
 
@@ -153,7 +150,7 @@ public sealed partial class AddServerDialog : ContentDialog
     {
         args.Cancel = true;
         (Form.Visibility, Progress.Visibility, Problem.Visibility, SecondaryButtonText) = (Visibility.Visible, Visibility.Collapsed, Visibility.Collapsed, "");
-        State.State = JobState.Pending;
+        (Title, Intro.Text) = ("Add a server", First);
         Check();
     }
 }

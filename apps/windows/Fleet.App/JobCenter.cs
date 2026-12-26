@@ -80,7 +80,21 @@ public sealed partial class JobCenter(AppModel model) : Observable
         });
     }
 
-    private static JobOrder Order(JobQuestion question, bool agreed) => new() { Task = question.Offer.Id, Servers = question.Servers, Params = question.Params, Confirm = agreed };
+    private static JobOrder Order(JobQuestion question, bool agreed) => new()
+    {
+         Task = question.Offer.Id, Servers = question.Servers, Params = question.Params, Confirm = agreed,
+        // Updates go from one server to the next, and no further when one does not come back.
+        AtOnce = question.Offer.Id == "install-updates" && question.Servers.Count > 1 ? 1 : null, StopOnFailure = question.Offer.Id == "install-updates" && question.Servers.Count > 1 ? true : null,
+    };
+
+    /// <summary>What a question would run, or null when this Fleet cannot say.</summary>
+    public async Task<IReadOnlyList<PreviewCommand>?> Preview(JobQuestion question)
+    {
+        if (model.IsDemo) return [new() { System = "Linux", Servers = [.. question.Servers], Command = question.Offer.Id switch { "restart" => "systemctl reboot", "install-updates" => "apt-get update && apt-get -y upgrade", "service" => $"systemctl {question.Params.GetValueOrDefault("action")} {question.Params.GetValueOrDefault("unit")}", _ => "ufw allow 443/tcp" } }];
+        if (model.Client is not { } client) return null;
+        try { return await client.Preview(Order(question, false)); }
+        catch (FleetError) { return null; }
+    }
 
     public void Stop(JobRun run) => model.Attempt(() => model.Client!.CancelJob(run.Id));
 

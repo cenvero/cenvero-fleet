@@ -19,9 +19,9 @@ internal static class Fields
 
     public static TextBox Text(string now, Action<string> set, string name, string hint = "", bool isCode = false, bool isLong = false)
     {
-        var box = new TextBox { Text = now.ReplaceLineEndings("\r"), PlaceholderText = hint, IsSpellCheckEnabled = !isCode && isLong, AcceptsReturn = isLong, TextWrapping = isLong ? TextWrapping.Wrap : TextWrapping.NoWrap, CornerRadius = (CornerRadius)Application.Current.Resources["FieldCorner"] };
-        if (isLong) (box.MinHeight, box.MaxHeight) = (104, 340);
-        if (isCode) (box.FontFamily, box.FontSize) = ((Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources["Mono"], 14);
+        var box = new TextBox { Text = now.ReplaceLineEndings("\r"), PlaceholderText = hint, IsSpellCheckEnabled = !isCode && isLong, AcceptsReturn = isLong, TextWrapping = isLong ? TextWrapping.Wrap : TextWrapping.NoWrap };
+        if (isLong) (box.MinHeight, box.MaxHeight) = (76, 300);
+        if (isCode) (box.FontFamily, box.FontSize) = ((Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources["Mono"], 12.5);
         AutomationProperties.SetName(box, name);
         box.TextChanged += (_, _) => set(box.Text.ReplaceLineEndings("\n"));
         return box;
@@ -32,13 +32,25 @@ internal static class Fields
     {
         if (choices.Count > MostSideBySide || choices.Sum(c => c.Title.Length) > 34)
         {
-            var list = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, PlaceholderText = "Choose", CornerRadius = (CornerRadius)Application.Current.Resources["FieldCorner"] };
-            foreach (var choice in choices) list.Items.Add(new ComboBoxItem { Content = choice.Title, Tag = choice.Id });
-            list.SelectedItem = list.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == now);
-            list.SelectionChanged += (_, _) => { if (list.SelectedItem is ComboBoxItem { Tag: string id }) set(id); };
-            AutomationProperties.SetName(list, name);
-            return list;
+            return List(choices, now, set, name);
         }
+        return Switch(choices, now, set, name, stretch);
+    }
+
+    /// <summary>A list that opens.</summary>
+    public static ComboBox List(IReadOnlyList<OfferChoice> choices, string now, Action<string> set, string name)
+    {
+        var list = new ComboBox { PlaceholderText = "Choose", MinWidth = 160 };
+        foreach (var choice in choices) list.Items.Add(new ComboBoxItem { Content = choice.Title, Tag = choice.Id });
+        list.SelectedItem = list.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == now);
+        list.SelectionChanged += (_, _) => { if (list.SelectedItem is ComboBoxItem { Tag: string id }) set(id); };
+        AutomationProperties.SetName(list, name);
+        return list;
+    }
+
+    /// <summary>A few choices side by side.</summary>
+    public static Border Switch(IReadOnlyList<OfferChoice> choices, string now, Action<string> set, string name, bool stretch = false)
+    {
         // The bar tells late about its first choice, which must not undo a newer one.
         var known = now;
         var bar = new SelectorBar { Padding = new Thickness(0) };
@@ -49,6 +61,7 @@ internal static class Fields
             bar.Items.Add(item);
         }
         AutomationProperties.SetName(bar, name);
+        Motion.Follow(bar);
         bar.SelectionChanged += (_, _) => { if (bar.SelectedItem is { Tag: string id } && id != known) set(known = id); };
         var field = new Border { Style = Paint.Style("Switch"), Child = bar };
         if (stretch)
@@ -67,12 +80,12 @@ internal static class Fields
         toggle.Toggled += (_, _) => set(toggle.IsOn);
         var words = new TextBlock { Text = title, Style = Paint.Style("Reading"), VerticalAlignment = VerticalAlignment.Center };
         if (!string.IsNullOrEmpty(about)) ToolTipService.SetToolTip(words, about);
-        return new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14, Children = { toggle, words } };
+        return new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { toggle, words } };
     }
 
     public static NumberBox Number(double? now, Action<int?> set, string name, int least = 0, int most = 1_000_000)
     {
-        var box = new NumberBox { Value = now ?? double.NaN, Minimum = least, Maximum = most, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact, HorizontalAlignment = HorizontalAlignment.Left, MinWidth = 120, CornerRadius = (CornerRadius)Application.Current.Resources["FieldCorner"] };
+        var box = new NumberBox { Value = now ?? double.NaN, Minimum = least, Maximum = most, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact, HorizontalAlignment = HorizontalAlignment.Left, MinWidth = 120 };
         AutomationProperties.SetName(box, name);
         box.ValueChanged += (_, _) => set(double.IsNaN(box.Value) ? null : (int)Math.Round(box.Value));
         return box;
@@ -82,7 +95,7 @@ internal static class Fields
     public static StackPanel Duration(string now, Action<string> set, string name)
     {
         var (number, unit) = Spans.Read(now) is { } span ? Spans.Split(span) : (0, 'm');
-        var units = new ComboBox { MinWidth = 130, CornerRadius = (CornerRadius)Application.Current.Resources["FieldCorner"] };
+        var units = new ComboBox { MinWidth = 110 };
         foreach (var (id, words) in new[] { ('s', "seconds"), ('m', "minutes"), ('h', "hours") }) units.Items.Add(new ComboBoxItem { Content = words, Tag = id, IsSelected = id == unit });
         AutomationProperties.SetName(units, $"{name}, unit");
         int? count = number > 0 ? number : null;
@@ -99,7 +112,7 @@ internal static class Fields
         var chosen = now.ToList();
         foreach (var choice in choices.Concat(now.Where(n => !choices.Any(c => c.Id == n)).Select(n => new OfferChoice { Id = n, Title = $"{n} (not there)" })))
         {
-            var box = new CheckBox { Content = choice.Title, IsChecked = chosen.Contains(choice.Id), CornerRadius = new CornerRadius(6) };
+            var box = new CheckBox { Content = choice.Title, IsChecked = chosen.Contains(choice.Id), MinHeight = 30 };
             box.Click += (_, _) =>
             {
                 if (box.IsChecked == true) chosen.Add(choice.Id); else chosen.Remove(choice.Id);
@@ -150,7 +163,7 @@ internal static class Fields
                 var name = new TextBlock { Text = text.Length > 0 ? text : "No file yet", Style = Paint.Style("Reading"), VerticalAlignment = VerticalAlignment.Center };
                 var choose = new Button { Content = "Choose a file", Style = Paint.Style("SoftButton") };
                 choose.Click += async (_, _) => { if (await bring() is { } from) { name.Text = from; Words(from); } };
-                return new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16, Children = { choose, name } };
+                return new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { choose, name } };
             case "path": return Text(text, Words, field.Title, "/etc/nginx/nginx.conf");
             case "tags": return Text(text, Words, field.Title, "role=web");
             case "service": return Text(text, Words, field.Title, "nginx");
@@ -158,13 +171,13 @@ internal static class Fields
         }
     }
 
-    public static StackPanel Labelled(string label, FrameworkElement field) => new() { Spacing = 8, Children = { new TextBlock { Text = label, Style = Paint.Style("FieldName") }, field } };
+    public static StackPanel Labelled(string label, FrameworkElement field) => Pane.Field(label, field);
 }
 
 /// <summary>A place for what is wrong with a field. Narrator says it when it appears.</summary>
 internal sealed partial class FieldError : Grid
 {
-    private readonly TextBlock words = new() { Style = Paint.Style("FieldError"), Margin = new Thickness(0, 8, 0, 0) };
+    private readonly TextBlock words = new() { Style = Paint.Style("FieldError"), Margin = new Thickness(0, 5, 0, 0) };
 
     public FieldError()
     {

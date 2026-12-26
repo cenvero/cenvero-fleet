@@ -57,6 +57,18 @@ internal static class Motion
     /// <summary>Glides to its place from beside it.</summary>
     public static void Come(UIElement item, double x, int time) { if (Paint.Moves && Of(item) is { } visual) Move(visual, new Vector3((float)x, 0, 0), time); }
 
+    /// <summary>Turns around its middle as long as it is there.</summary>
+    public static void Spin(UIElement item, float middle)
+    {
+        if (!Paint.Moves || Of(item) is not { } visual) return;
+        visual.CenterPoint = new Vector3(middle, middle, 0);
+        var turn = Compositor.CreateScalarKeyFrameAnimation();
+        turn.InsertKeyFrame(1, 360, Compositor.CreateLinearEasingFunction());
+        turn.Duration = TimeSpan.FromSeconds(0.9);
+        turn.IterationBehavior = AnimationIterationBehavior.Forever;
+        visual.StartAnimation("RotationAngleInDegrees", turn);
+    }
+
     /// <summary>What is said about something else now.</summary>
     public static void Refresh(UIElement? item) { if (Of(item) is { } visual) Fade(visual, 0.25f, 1, 120); }
 

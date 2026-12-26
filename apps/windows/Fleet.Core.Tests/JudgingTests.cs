@@ -70,7 +70,7 @@ public sealed class JudgingTests
         var (now, before) = News.Since(Events(
             Event("web-01", ActivityKind.Deploy, 500, "Release 4.12"), Event("web-02", ActivityKind.Deploy, 500, "Release 4.12"), Event("backup-01", ActivityKind.Offline, 169, "backup-01"),
             Event("db-01", ActivityKind.Playbook, 160, "Playbook failed", "patch-debian.yml"), Event("cache-01", ActivityKind.Reboot, 20, "cache-01")), Now.AddMinutes(-180));
-        Assert.Equal([("backup-01 lost", "", true), ("Playbook failed", "patch-debian.yml", false), ("cache-01 restarted", "", false)], now.Select(n => (n.Text, n.Where, n.IsTrouble)));
+        Assert.Equal([("backup-01 stopped answering", "", true), ("Playbook failed", "patch-debian.yml", false), ("cache-01 restarted", "", false)], now.Select(n => (n.Text, n.Where, n.IsTrouble)));
         Assert.Equal(("Release 4.12", "2 servers"), (Assert.Single(before).Text, before[0].Where));
         Assert.Equal(["web-01", "web-02"], before[0].Servers);
     }
@@ -85,21 +85,63 @@ public sealed class JudgingTests
     public void SpansInWords(int seconds, string words) => Assert.Equal(words, Wording.Span(TimeSpan.FromSeconds(seconds)));
 
     [Fact]
+    public void TheSameOnSeveralServersWithinMinutesIsOneThing()
+    {
+        var told = Told.All([
+            Event("db-01", ActivityKind.Playbook, 180, "Playbook started", "patch.yml"), Event("web-01", ActivityKind.Playbook, 176, "Playbook started", "patch.yml"), Event("web-02", ActivityKind.Playbook, 172, "Playbook started", "patch.yml"),
+            Event("web-02", ActivityKind.Playbook, 171, "Playbook started", "patch.yml"), Event("web-03", ActivityKind.Playbook, 165, "Playbook started", "patch.yml"), Event("db-01", ActivityKind.Playbook, 175, "Playbook started", "other.yml")]);
+        // Ten minutes count from the first one, so that a long row of them does not become one.
+        Assert.Equal([3, 1, 1], told.Select(t => t.Servers.Count));
+        Assert.Equal(["db-01", "web-01", "web-02"], told[0].Servers);
+        Assert.Equal(("Playbook started", "patch.yml, 3 servers"), News.Since(Events([.. told[0].Servers.Select(s => Event(s, ActivityKind.Playbook, 100, "Playbook started", "patch.yml"))]), Now.AddDays(-1)).New.Select(n => (n.Text, n.Where)).Single());
+        Assert.Equal(("Added the server", "2 servers"), News.Since(Events([Event("db-01", ActivityKind.Config, 100, "Added the server", "10.0.0.5:2222"), Event("web-01", ActivityKind.Config, 99, "Added the server", "10.0.0.6:2222")]), Now.AddDays(-1)).New.Select(n => (n.Text, n.Where)).Single());
+    }
+
+    [Fact]
     public void TheFleetInPlainSentences()
     {
         List<Server> servers = [Server("db-01", 0.91), Server("backup-01", null, Health.Offline), .. Enumerable.Range(1, 10).Select(i => Server($"web-{i:00}"))];
-        var problems = Problem.Of([Insight("db-01", InsightKind.DiskFull, "db-01 will be full in about 3 days"), Insight("backup-01", InsightKind.Offline, "backup-01 stopped answering")], servers, Events(), Now);
-        Assert.Equal(("Ten of your twelve servers are fine", "One cannot be reached, and one runs out of space in about 3 days"), Plainly.Fleet(servers, problems));
-        Assert.Equal(("All ten of your servers are fine", ""), Plainly.Fleet(servers[2..], []));
+        var problems = Problem.Of([Insight("db-01", InsightKind.DiskFull, "db-01 will be full in about 3 days"), Insight("backup-01", InsightKind.Offline, "backup-01 stopped answering")], servers, Events(Event("backup-01", ActivityKind.Offline, 169)), Now);
+        var both = $"backup-01 stopped answering at {Wording.Clock(Now.AddMinutes(-169))}, and db-01 will be full in about 3 days";
+        Assert.Equal(("Ten of your twelve servers are fine", both), Plainly.Fleet(servers, problems));
+        Assert.Equal(("All ten servers are fine", ""), Plainly.Fleet(servers[2..], []));
+        Assert.Equal(("Both servers are fine", ""), Plainly.Fleet(servers[2..4], []));
         Assert.Equal(("Your server is fine", ""), Plainly.Fleet(servers[2..3], []));
         Assert.Equal(("No servers yet", "Add the first one, and it shows up here"), Plainly.Fleet([], []));
-        Assert.Equal(("One of your two servers is fine", "One needs a look"), Plainly.Fleet([Server("a"), Server("b", 0.4, Health.Attention)], []));
+        Assert.Equal(("One of your two servers is fine", "b needs a look"), Plainly.Fleet([Server("a"), Server("b", 0.4, Health.Attention)], []));
         // Lost without a word from the daemon counts, too, and nothing is counted twice.
-        Assert.Equal(("Your server needs you", "One cannot be reached"), Plainly.Fleet(servers[1..2], []));
-        Assert.Equal(("None of your servers is fine", "One cannot be reached, and one runs out of space in about 3 days"), Plainly.Fleet(servers[..2], problems));
-        var mixed = Problem.Of([Insight("web-01", InsightKind.Memory, "low"), Insight("web-02", InsightKind.ServiceFailed, "nginx has failed"), Insight("web-03", InsightKind.Alert, "odd"), Insight("web-04", InsightKind.Alert, "odd")], servers, Events(), Now);
-        Assert.Equal("One cannot be reached, one is short of memory, on one a service has failed, and two need a look", Plainly.Fleet(servers, mixed).More);
-        Assert.All(new[] { InsightKind.Offline, InsightKind.DiskFull, InsightKind.Memory, InsightKind.ServiceFailed }, kind => Assert.NotEmpty(Plainly.Matters(kind)));
+        Assert.Equal(("Your server needs you", "backup-01 does not answer"), Plainly.Fleet(servers[1..2], []));
+        Assert.Equal(("None of your two servers is fine", both), Plainly.Fleet(servers[..2], problems));
+        Assert.Equal("a is slow, and the CPU of b is busy", Plainly.Both(["a is slow", "The CPU of b is busy", "never said"]));
+        Assert.All(new[] { InsightKind.Offline, InsightKind.DiskFull, InsightKind.Memory, InsightKind.ServiceFailed }, kind => Assert.NotNull(Advice.Of(kind)));
+        Assert.Null(Advice.Of(InsightKind.Update));
+    }
+
+    [Fact]
+    public void ServersAreNamedWithTheirGroup()
+    {
+        List<Server> servers = [Server("web-01"), Server("web-02"), Server("stage-01") with { Group = "Staging" }];
+        Assert.Equal("web-01, web-02 (Production), stage-01 (Staging)", Wording.Where(["stage-01", "web-02", "web-01"], servers));
+        Assert.Equal("web-01 (Production) and 2 more", Wording.Where(["stage-01", "web-02", "web-01"], servers, 1));
+        Assert.Equal("gone-01", Wording.Where(["gone-01"], servers));
+        Assert.Equal(["340 ms", "3 min 12 s"], new[] { Wording.Took(340), Wording.Took(192_000) });
+        Assert.Equal("someone", Wording.Who(null));
+    }
+
+    [Fact]
+    public void ARunSaysWhatBecameOfEachStep()
+    {
+        Ansible.PlayTask first = new() { Id = 1, Name = "one", Results = [new() { Task = 1, Server = "a", Status = "changed" }, new() { Task = 1, Server = "b", Status = "failed", Undo = new() { Status = "undone" } }] };
+        Ansible.PlayTask ask = new() { Id = 2, Action = "ask", Results = [new() { Task = 2, Server = "a", Status = "running" }, new() { Task = 2, Server = "b", Status = "unreachable" }] };
+        Ansible.Run run = new() { State = "running", Servers = ["a", "b"], Plays = [new() { Tasks = [first, ask] }] };
+        RunMark Of(Ansible.PlayTask task, string server, bool isAnsible = false) => RunMarks.Of(run, task, task.Results.Find(r => r.Server == server), isAnsible);
+        Assert.Equal([RunMark.Changed, RunMark.Back, RunMark.Asking, RunMark.Failed], [Of(first, "a"), Of(first, "b"), Of(ask, "a"), Of(ask, "b")]);
+        Assert.Equal((2, "b"), RunMarks.First(run, false));
+        ask.Results.Clear();
+        Assert.Equal((RunMark.Waiting, RunMark.Running), (Of(ask, "a"), Of(ask, "a", isAnsible: true)));
+        run.State = "failed";
+        Assert.Equal((RunMark.Never, null), (Of(ask, "a", isAnsible: true), RunMarks.First(run, false)));
+        Assert.Equal(("Would change", "Changed"), (RunMark.Changed.Words(true), RunMark.Changed.Words(false)));
     }
 
     private static List<(string, IReadOnlyList<string>)> Groups(params int[] counts) => [.. counts.Select((count, g) => ($"g{g}", (IReadOnlyList<string>)[.. Enumerable.Range(0, count).Select(i => $"s{g}-{i}")]))];

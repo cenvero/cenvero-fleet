@@ -108,15 +108,23 @@ internal static class Demo
         static JobResult Result(string server, string state, string? summary, JobValue? value = null) => new() { Server = server, StateName = state, Summary = summary, Value = value };
         static JobResult Updates(string server, int count, int security = 0, bool restart = false, params string[] names) =>
             Result(server, "done", count == 0 ? "Up to date" : $"{count} updates", new() { Count = count, Security = security, RestartNeeded = restart, Names = [.. names] });
+        static JobResult With(JobResult result, params (string Name, string Version)[] packages) { result.Value!.Packages = [.. packages.Select(p => new Package { Name = p.Name, Version = p.Version })]; return result; }
+        // One after the other: the first is done, the second at it, the rest waits.
+        static JobRun Installing()
+        {
+            var run = Run("j4", "install-updates", 0.02, [], Result("web-01", "done", "Installed, answers again after 3 s"), Result("web-02", "running", "Installing 3 of 6"), Result("web-03", "pending", null), Result("db-01", "pending", null), Result("build-01", "pending", null));
+            (run.AtOnce, run.Results[1].Progress) = (1, 0.5);
+            return run;
+        }
         static JobResult Version(string server, string text) => Result(server, "done", text, new() { Text = text });
         static JobRun Run(string id, string task, double hoursAgo, Dictionary<string, string> parameters, params JobResult[] results) =>
             new() { Id = id, Task = task, State = results.All(r => r.IsOver) ? "done" : "running", StartedAt = Now.AddHours(-hoursAgo), Params = parameters, Total = results.Length, Results = [.. results] };
         return
         [
-            Run("j4", "install-updates", 0.02, [], Result("stage-01", "done", "14 updates installed"), Result("stage-02", "running", "Installing 9 of 14"), Result("stage-win", "pending", null)),
+            Installing(),
             Run("j3", "restart", 0.4, [], Result("cache-01", "done", "Back after 41 seconds")),
             Run("j2", "check-updates", 1.1, [],
-                Updates("db-01", 23, 4, false, "openssl", "libssl3", "postgresql-18", "curl"), Updates("web-01", 6, 0, false, "nginx", "tzdata", "vim"), Updates("web-02", 6, 0, false, "nginx", "tzdata", "vim"),
+                Updates("db-01", 23, 4, false, "openssl", "libssl3", "postgresql-18", "curl"), Updates("web-01", 6, 0, false, "nginx", "tzdata", "vim"), With(Updates("web-02", 6, 0, false, "nginx", "openssl", "tzdata"), ("nginx", "1.30.2"), ("openssl", "3.5.4"), ("tzdata", "2026c")),
                 Updates("web-03", 31, 9, true, "nginx", "openssl", "linux-image"), Updates("queue-01", 0), Updates("cache-01", 0), Updates("build-01", 2, 0, false, "gcc", "make"),
                 Updates("stage-01", 14, 2, false, "openssl", "curl", "git"), Updates("stage-02", 14, 2, false, "openssl", "curl", "git"), Updates("stage-win", 1, 1, true, "2026-12 Cumulative Update"), Updates("backup-02", 0)),
             Run("j1", "compare", 2.3, new() { ["what"] = "package", ["name"] = "nginx" }, Version("web-01", "1.30.2"), Version("web-02", "1.30.2"), Version("web-03", "1.28.0")),
@@ -217,6 +225,18 @@ internal static class Demo
                     })],
                 },
             ],
+        };
+    }
+
+    /// <summary>The same run on another number of servers.</summary>
+    public static Ansible.Run RunOn(int count)
+    {
+        List<string> servers = [.. Enumerable.Range(1, count).Select(i => $"web-{i:00}")];
+        return new Ansible.Run
+        {
+            Id = $"on{count}", State = count == 1 ? "succeeded" : "failed", Playbook = "/a/patch-debian.yml", Name = "patch-debian.yml", Servers = servers, CreatedAt = Now.AddHours(-1), Check = count == 1,
+            Recap = [.. servers.Select((s, i) => new Ansible.Recap { Server = s, Status = i == 4 ? "failed" : "changed", Changed = 2 })],
+            Plays = [new Ansible.Play { Id = 1, Tasks = [.. Run.Tasks.Select((t, n) => new Ansible.PlayTask { Id = t.Id, Play = 1, Name = t.Name, Results = [.. servers.Select((s, i) => new Ansible.TaskResult { Task = t.Id, Server = s, Status = i == 4 && n == 2 ? "failed" : i == 4 && n > 2 ? "skipped" : (n + i) % 3 == 0 ? "ok" : "changed", Message = i == 4 && n == 2 ? "Job for nginx.service failed because the control process exited with error code." : null, DurationMs = 340 + n * 2100 + i * 90 })] })] }],
         };
     }
 

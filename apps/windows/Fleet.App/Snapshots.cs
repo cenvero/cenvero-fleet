@@ -54,17 +54,24 @@ internal static class Snapshots
                 ("3-activity", true, () => Do(() => window.Go("activity"))),
                 ("4-updates", true, () => Do(() => window.Go("updates"))),
                 ("4b-compare", true, () => Do(() => window.Go("compare"))),
-                ("5-books", true, () => Do(() => window.Go("playbooks"))),
-                ("5b-book", true, () => Do(() => window.OpenBook(model.Books, "/fleet/playbooks/a-web-server.yaml"))),
-                ("5c-asking", true, () => Do(() => window.OpenRun("ask"))),
-                ("5d-run", true, () => Do(() => { if (model.Books.Run is { } run) model.Books.Answer(run, true); })),
-                ("5e-new", true, () => Do(() => { model.Books.Create("My web server", ""); window.ShowBook(model.Books); })),
-                ("5f-step", true, () => Do(() => Fill(window))),
-                ("5g-problem", true, () => Do(() => { var editor = (window.Page as BookPage)?.Editor; editor?.Add("wait"); editor?.ShowProblems(); })),
-                ("5h-ansible", true, () => Do(() => { model.Books.Discard(); model.Books.Delete(); window.Preferences.Playbooks = "ansible"; window.Go("playbooks"); })),
-                ("5i-ansible-run", true, () => Do(() => window.OpenBook(model.Playbooks, "/a/patch-debian.yml"))),
+                ("4c-run", true, () => Do(() => window.Go("run"))),
+                ("4d-answers", true, () => Do(() => model.Runner.Pretend("uname -r", new(["web-01", "web-02"], "ok", 0, "6.14.0"), new(["web-03"], "ok", 0, "6.12.0"), new(["db-01"], "failed", 127, "sh: uname: not found")))),
+                ("4e-files", true, () => Do(() => window.Go("files:build-01"))),
+                ("4f-files-both", true, () => Do(() => (window.Page as FilesPage)?.Put("web-01", isLeft: false))),
+                ("5-books", true, () => Do(() => { window.Preferences.Playbooks = "fleet"; window.Go("playbooks"); })),
+                ("5b-new", true, () => Do(() => (window.Page as PlaybooksPage)?.Make())),
+                ("5c-book", true, () => Do(() => window.OpenBook(model.Books, "/fleet/playbooks/a-web-server.yaml"))),
+                ("5d-asking", true, () => Do(() => window.OpenRun("ask"))),
+                ("5e-run", true, () => Do(() => { if (model.Books.Run is { } run) model.Books.Answer(run, true); })),
+                ("5f-editor", true, () => Do(() => { model.Books.Create("My web server", ""); window.ShowBook(model.Books); })),
+                ("5g-step", true, () => Do(() => Fill(window))),
+                ("5h-problem", true, () => Do(() => { var editor = (window.Page as BookPage)?.Editor; editor?.Add("wait"); editor?.ShowProblems(); })),
+                ("5i-ansible", true, () => Do(() => { model.Books.Discard(); model.Books.Delete(); window.Preferences.Playbooks = "ansible"; window.Go("playbooks"); })),
+                ("5j-ansible-run", true, () => Do(() => window.OpenBook(model.Playbooks, "/a/patch-debian.yml"))),
+                ("5k-run-of-many", true, () => Do(() => { model.Playbooks.Show(Demo.Library, Demo.RunOn(14)); })),
+                ("5l-run-of-one", true, () => Do(() => { model.Playbooks.Show(Demo.Library, Demo.RunOn(1)); })),
                 ("6-search", true, () => Do(() => { window.Go("home"); window.Find("db"); })),
-                ("7-overview-light", false, () => Do(() => { window.EndSearch(); window.Go("home"); })),
+                ("7-overview-light", false, () => Do(() => { window.EndSearch(); model.Playbooks.Show(Demo.Library, Demo.Run); window.Go("home"); })),
                 ("7b-overview-picked-light", false, () => Do(() => model.Mark(["db-01"]))),
                 ("7c-servers-light", false, () => Do(() => Pick("servers", "db-01"))),
                 ("8-updates-light", false, () => Do(() => window.Go("updates"))),
@@ -72,18 +79,21 @@ internal static class Snapshots
                 ("8c-question", false, () => Do(() => jobs.Ask("service", ["web-01", "web-02", "web-03"], ("action", "restart")))),
                 ("8d-jobs", true, () => Do(() => { window.open?.Hide(); model.Mark([]); window.ShowJobs(); })),
                 ("8e-restart", true, () => Do(() => { window.HideJobs(); jobs.Ask("restart", ["db-01"]); })),
+                ("8e2-command", true, async () => { await Task.Delay(500); (window.open as JobDialog)?.Unfold(); }),
                 ("9-server-light", false, () => { window.open?.Hide(); return Server(window, "db-01"); }),
                 ("9b-compare-light", false, () => Do(() => window.Go("compare"))),
                 ("10-welcome", true, () => Do(() => model.Setup = new(SetupKind.Missing))),
                 ("11-installing", true, () => Do(() => model.Setup = new(SetupKind.Installing, "", 1))),
                 ("11b-ready", true, () => Do(() => model.Setup = new(SetupKind.Fresh))),
-                ("12-approvals", false, () => Do(() => { model.Setup = new(SetupKind.Ready); window.Go("approvals"); })),
+                ("12-approvals-light", false, () => Do(() => { model.Setup = new(SetupKind.Ready); window.Go("approvals"); })),
+                ("12b-approvals", true, () => Do(() => window.Go("approvals"))),
                 ("13-settings", true, () => Do(() => window.Go("settings"))),
                 ("16-activity-light", false, () => Do(() => window.Go("activity"))),
                 ("17-books-light", false, () => Do(() => { window.Preferences.Playbooks = "fleet"; window.Go("playbooks"); })),
                 ("17b-book-light", false, () => Do(() => window.OpenBook(model.Books, "/fleet/playbooks/release-the-shop.yaml"))),
                 ("17c-editor-light", false, () => Do(() => { model.Books.Edit(); (window.Page as BookPage)?.Editor?.Open(1); })),
-                ("18-zoomed", true, () => Do(() => { model.Books.Discard(); window.Go("home"); window.Zoom(1); window.Zoom(1); window.Zoom(1); })),
+                ("17d-files-light", false, () => Do(() => { model.Books.Discard(); window.Go("files"); })),
+                ("18-zoomed", true, () => Do(() => { window.Go("home"); window.Zoom(1); window.Zoom(1); window.Zoom(1); })),
                 ("19-group-problem", true, () => Do(() => { window.Zoom(0); window.Go("group:Staging"); model.Notice = new("backup-01 did not answer: connection refused", "Check that it is switched on and that its agent runs.", IsProblem: true); })),
                 ("14-many", true, () => Do(() => { model.Notice = null; model.Pretend(Demo.Crowd()); window.Go("servers"); (window.Page as ServersPage)?.Filter(""); })),
                 ("14b-overview-many", true, () => Do(() => window.Go("home"))),
@@ -98,7 +108,7 @@ internal static class Snapshots
             if (again is not null)
             {
                 Stand(window, 1240, 690);
-                scenes = [.. scenes.Where(s => s.Name is "1-overview" or "1b-overview-picked" or "1d-servers" or "2-server" or "2b-files" or "2d-services" or "3-activity" or "4-updates" or "4b-compare" or "5-books" or "5b-book" or "5c-asking" or "5e-new" or "5f-step" or "7-overview-light" or "8b-marked" or "8c-question" or "9-server-light")];
+                scenes = [.. scenes.Where(s => s.Name is "1-overview" or "1b-overview-picked" or "1d-servers" or "2-server" or "2b-files" or "2d-services" or "3-activity" or "4-updates" or "4b-compare" or "4d-answers" or "5-books" or "5d-asking" or "5e-run" or "5g-step" or "12b-approvals" or "13-settings" or "7-overview-light" or "8b-marked" or "8c-question" or "9-server-light")];
             }
             var silent = new SortedSet<string>();
             await Quick(window, silent);
@@ -110,17 +120,24 @@ internal static class Snapshots
                 await Task.Delay(900);
                 await Shoot(window.Handle, Path.Combine(folder, name + again + ".png"));
                 Listen(window.Content, name, silent);
+                await Readable(window, name, dark, silent);
             }
-            Console.WriteLine(silent.Count == 0 ? "ok   a screen reader has a name for everything one can reach" : $"BAD  no name for a screen reader: {string.Join("; ", silent)}");
-            if (again is not null) Native.End(silent.Count > 0 ? 1 : 0);
             window.open?.Hide();
-            window.OpenTerminal("db-01");
-            await window.Terminal("db-01")!.Panel.Size().WaitAsync(TimeSpan.FromSeconds(30));
-            await Task.Delay(1200);
-            Front(window.Terminal("db-01")!);
-            await Task.Delay(300);
-            await Shoot(WinRT.Interop.WindowNative.GetWindowHandle(window.Terminal("db-01")!), Path.Combine(folder, "15-terminal.png"));
-            window.Terminal("db-01")!.Close();
+            await Task.Delay(600);
+            await Alive(window, silent);
+            Console.WriteLine(silent.Count == 0 ? "ok   a screen reader has a name for everything one can reach" : $"BAD  not as it should be: {string.Join("; ", silent)}");
+            if (again is not null) Native.End(silent.Count > 0 ? 1 : 0);
+            foreach (var light in new[] { false, true })
+            {
+                window.Preferences.Theme = light ? "light" : "dark";
+                window.ApplyTheme();
+                if (!light) { window.OpenTerminal("web-01"); window.OpenTerminal("db-01"); }
+                await window.Terminals!.Panel("db-01")!.Size().WaitAsync(TimeSpan.FromSeconds(30));
+                await Task.Delay(1200);
+                await Shoot(window.Handle, Path.Combine(folder, light ? "15b-terminal-light.png" : "15-terminal.png"));
+            }
+            window.Preferences.Theme = "dark";
+            window.ApplyTheme();
             var tray = new TrayWindow(window);
             tray.Toggle();
             await Task.Delay(1200);
@@ -152,14 +169,27 @@ internal static class Snapshots
         model.Pretend(Demo.Crowd());
         await Task.Delay(400);
         await Measure("picking one of 300", () => model.Mark([model.Servers[4].Name]));
-        await Measure("filtering 300", () => (window.Page as ServersPage)?.Filter("db"));
-        await Measure("sorting 300", () => { (window.Page as ServersPage)?.Filter(""); (window.Page as ServersPage)?.Servers.Head.Sort("cpu"); });
-        await Measure("the overview of 300", () => window.Go("home"));
+        await Measure("sorting 300", () => (window.Page as ServersPage)?.Servers.Head.Sort("cpu"));
+        await Measure("sorting 300 the other way", () => (window.Page as ServersPage)?.Servers.Head.Sort("cpu"));
         (window.Page as ServersPage)?.Servers.Head.Sort("cpu");
+        await Measure("the overview of 300", () => window.Go("home"));
         model.Pretend(Demo.Servers);
-        await Measure("the overview", () => window.Go("activity"));
-        await Measure("back to it", () => window.Go("home"));
+        await Measure("the activity for the first time", () => window.Go("activity"));
+        await Measure("the overview again", () => window.Go("home"));
+        await Measure("the activity again", () => window.Go("activity"));
+        await Measure("the servers again", () => window.Go("servers"));
+        window.Go("home");
+        await Task.Delay(300);
+    }
 
+    /// <summary>After all the pictures, so that no frame of the focus is in them.</summary>
+    private static async Task Alive(MainWindow window, SortedSet<string> wrong)
+    {
+        var model = window.Model;
+        window.Zoom(0);
+        window.Go("activity");
+        window.Go("home");
+        await Task.Delay(400);
         // The tree has a circle for everything, and its signals run only while somebody can see them.
         void Check(bool right, string what) { if (!right) { wrong.Add(what); Console.WriteLine($"BAD  {what}"); } }
         if (Find(window.Content) is not { } tree) { Check(false, "the overview has no tree"); return; }
@@ -198,7 +228,7 @@ internal static class Snapshots
         FrameworkElement? Focused() => Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(window.Content.XamlRoot) as FrameworkElement;
         bool InPage()
         {
-            for (DependencyObject? item = Focused(); item is not null; item = VisualTreeHelper.GetParent(item)) if (ReferenceEquals(item, window.Page)) return true;
+            for (DependencyObject? item = Focused(); item is not null; item = VisualTreeHelper.GetParent(item)) if (ReferenceEquals(item, window.Page) || ReferenceEquals(item, (window.Page as IPlace)?.Details)) return true;
             return false;
         }
         string Name() => Focused() is { } item ? $"{item.GetType().Name} {AutomationProperties.GetName(item)}" : "nothing";
@@ -225,9 +255,11 @@ internal static class Snapshots
         var picked = model.Marked.FirstOrDefault();
         await Press(enter);
         check((window.Page as ServerPage)?.Server == picked && picked is not null, $"Return opens {picked}, but the page is {window.Page}");
+        for (var i = 0; i < 20 && !InPage(); i++) await Task.Delay(80);
         check(InPage(), $"the focus goes along to the server, but it is on {Name()}");
         await Press(left, alt);
         check(window.Page is OverviewPage && model.Marked.Count == 1 && model.Marked.Contains(picked ?? ""), $"Alt and left goes back to what was picked, but the page is {window.Page} with {model.Marked.Count}");
+        for (var i = 0; i < 20 && Focused() is not ListViewItem; i++) await Task.Delay(80);
         check(Focused() is ListViewItem && Name().Contains(picked ?? "-", StringComparison.Ordinal), $"the focus is back on {picked}, but it is on {Name()}");
         await Press((byte)'2', control);
         check(window.Page is ServersPage, $"Ctrl+2 are the servers, but the page is {window.Page}");
@@ -237,8 +269,93 @@ internal static class Snapshots
         check(model.Marked.Count == 1, $"down from the filter picks the first server, but {model.Marked.Count} are picked and the focus is on {Name()}");
         await Press(escape);
         check(model.Marked.Count == 0, "Escape picks none");
+        async Task Stays(string where)
+        {
+            for (var i = 0; i < 20 && !InPage(); i++) await Task.Delay(80);
+            check(InPage(), $"the focus stays in the page of {where}, but it is on {Name()}");
+        }
+        window.OpenBook(model.Books, "/fleet/playbooks/release-the-shop.yaml");
+        await Stays("a playbook");
+        model.Books.Edit();
+        await Stays("its editor");
+        model.Books.Discard();
+        await Stays("the playbook after editing");
+        window.Go("run");
+        await Stays("commands");
+        window.Go("approvals");
+        await Stays("the approvals");
         Console.WriteLine("ok   the first pages can be used with the keyboard alone");
         window.Go("home");
+    }
+
+    /// <summary>
+    /// The colors are switched while the page is open, as Windows does it in the evening. After that
+    /// every text has to stand out from its ground, also in what opens: lists, menus, questions.
+    /// </summary>
+    private static async Task Readable(MainWindow window, string scene, bool dark, SortedSet<string> wrong)
+    {
+        string moment;
+        if (Controls.Paint.HighContrast) return;
+        // As the picture shows it, and then in the other colors.
+        moment = "in its picture";
+        See(window.Content, Controls.Paint.Color("Canvas"), "page");
+        foreach (var popup in Popups()) See(popup, Controls.Paint.Color("Raise"), "what is open");
+        moment = "after the colors changed";
+        window.Preferences.Theme = dark ? "light" : "dark";
+        window.ApplyTheme();
+        await Task.Delay(260);
+        See(window.Content, Controls.Paint.Color("Canvas"), "page");
+        IEnumerable<DependencyObject> Popups() => VisualTreeHelper.GetOpenPopupsForXamlRoot(window.Content.XamlRoot).Select(p => p.Child).OfType<DependencyObject>();
+        foreach (var popup in Popups()) See(popup, Controls.Paint.Color("Raise"), "what is open");
+        if (window.open is not null) return;
+        List<Control> openers = [];
+        void Collect(DependencyObject item)
+        {
+            if (item is UIElement { Visibility: Visibility.Collapsed }) return;
+            if (item is ComboBox { IsEnabled: true } or Button { IsEnabled: true, Flyout: not null }) openers.Add((Control)item);
+            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(item); i++) Collect(VisualTreeHelper.GetChild(item, i));
+        }
+        Collect(window.Content);
+        foreach (var opener in openers.DistinctBy(o => $"{o.GetType().Name} {FrameworkElementAutomationPeer.CreatePeerForElement(o)?.GetName()}").Take(5))
+        {
+            if (opener is ComboBox list) list.IsDropDownOpen = true; else (opener as Button)?.Flyout.ShowAt(opener);
+            await Task.Delay(140);
+            foreach (var popup in Popups()) See(popup, Controls.Paint.Color("Raise"), $"what {FrameworkElementAutomationPeer.CreatePeerForElement(opener)?.GetName()} opens");
+            if (opener is ComboBox open) open.IsDropDownOpen = false; else (opener as Button)?.Flyout.Hide();
+            await Task.Delay(60);
+        }
+
+        void See(DependencyObject item, Windows.UI.Color below, string where)
+        {
+            if (item is UIElement { Visibility: Visibility.Collapsed } or UIElement { Opacity: < 0.1 } or Control { IsEnabled: false } or WebView2) return;
+            var brush = item switch { Border b => b.Background, Panel p => p.Background, ContentPresenter c => c.Background, _ => null };
+            if (brush is SolidColorBrush { Color: var color, Opacity: var opacity }) below = Over(color, opacity, below);
+            // The sign of a message lies on its own colored circle.
+            if (item is TextBlock { ActualWidth: > 0, Name: not "StandardIcon" } text)
+            {
+                // Parts of a line can have a color of their own.
+                foreach (var (words, brushed) in text.Inlines.OfType<Microsoft.UI.Xaml.Documents.Run>().Select(r => (r.Text, r.ReadLocalValue(Microsoft.UI.Xaml.Documents.TextElement.ForegroundProperty) as Brush ?? text.Foreground)).DefaultIfEmpty((text.Text, text.Foreground)))
+                    if (words.Trim().Length > 0 && brushed is SolidColorBrush ink && Contrast(Over(ink.Color, ink.Opacity * text.Opacity, below), below) is var far and < 2.4)
+                        wrong.Add($"{scene}, {where}, {moment}: “{words[..Math.Min(24, words.Length)]}” does not stand out ({far:0.0})");
+            }
+            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(item); i++) See(VisualTreeHelper.GetChild(item, i), below, where);
+        }
+        static Windows.UI.Color Over(Windows.UI.Color top, double opacity, Windows.UI.Color below)
+        {
+            var share = top.A / 255.0 * opacity;
+            byte Mix(byte a, byte b) => (byte)Math.Round(a * share + b * (1 - share));
+            return Windows.UI.Color.FromArgb(255, Mix(top.R, below.R), Mix(top.G, below.G), Mix(top.B, below.B));
+        }
+        static double Contrast(Windows.UI.Color a, Windows.UI.Color b)
+        {
+            static double Light(Windows.UI.Color c)
+            {
+                static double Part(byte v) => v / 255.0 is var s && s <= 0.03928 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4);
+                return 0.2126 * Part(c.R) + 0.7152 * Part(c.G) + 0.0722 * Part(c.B);
+            }
+            var (x, y) = (Light(a) + 0.05, Light(b) + 0.05);
+            return Math.Max(x, y) / Math.Min(x, y);
+        }
     }
 
     /// <summary>What the keyboard can reach and a screen reader would only call "button" or "edit".</summary>
@@ -260,8 +377,7 @@ internal static class Snapshots
         row = editor.Add("file");
         book.Set(row.Step, catalog.Kind("file")!.Fields[0], System.Text.Json.Nodes.JsonValue.Create("/var/www/html/index.html"));
         editor.Changed(row);
-        row.IsOpen = false;
-        row.IsOpen = true;
+        editor.Open(1);
     }
 
     private static Task Do(Action work) { work(); return Task.CompletedTask; }
@@ -271,13 +387,6 @@ internal static class Snapshots
         if ((window.Page as ServerPage)?.Server != name) window.Go("home");
         await Task.Delay(100);
         window.Open(name, part);
-    }
-
-    /// <summary>The main window is always on top for its pictures; another one has to be, too.</summary>
-    public static void Front(Window window)
-    {
-        if (window.AppWindow.Presenter is OverlappedPresenter presenter) presenter.IsAlwaysOnTop = true;
-        window.Activate();
     }
 
     /// <summary>In front of everything, in the same place and size every time.</summary>

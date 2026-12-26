@@ -37,38 +37,3 @@ public sealed partial class FlowPanel : Panel
         return new Size(Math.Max(0, widest), y + line);
     }
 }
-
-/// <summary>As many equal columns as fit; every row is as high as its highest child.</summary>
-public sealed partial class TilePanel : Panel
-{
-    public double Gap { get; set; } = 16;
-    public double Narrowest { get; set; } = 400;
-    /// <summary>No more columns than this, however wide it is.</summary>
-    public int Most { get; set; } = 99;
-
-    private int Columns(double width) => Math.Clamp((int)((width + Gap) / (Narrowest + Gap)), 1, Math.Min(Most, Math.Max(1, Children.Count)));
-
-    protected override Size MeasureOverride(Size available)
-    {
-        var columns = Columns(available.Width);
-        var width = (available.Width - Gap * (columns - 1)) / columns;
-        foreach (var child in Children) child.Measure(new Size(width, double.PositiveInfinity));
-        return new Size(available.Width, Rows(columns).Sum() + Gap * Math.Max(0, (Children.Count + columns - 1) / columns - 1));
-    }
-
-    protected override Size ArrangeOverride(Size size)
-    {
-        var columns = Columns(size.Width);
-        var width = (size.Width - Gap * (columns - 1)) / columns;
-        var rows = Rows(columns);
-        var y = 0.0;
-        for (var i = 0; i < Children.Count; i++)
-        {
-            Children[i].Arrange(new Rect(i % columns * (width + Gap), y, width, rows[i / columns]));
-            if (i % columns == columns - 1) y += rows[i / columns] + Gap;
-        }
-        return size;
-    }
-
-    private List<double> Rows(int columns) => [.. Children.Chunk(columns).Select(row => row.Max(child => child.DesiredSize.Height))];
-}

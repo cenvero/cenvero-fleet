@@ -3,12 +3,11 @@
 
 using System.ComponentModel;
 using Fleet.App.Controls;
-using Microsoft.UI.Xaml.Navigation;
 
 namespace Fleet.App.Views;
 
 /// <summary>The first page: how things are in one sentence, the fleet as a tree, what needs somebody, and all servers. Beside it what happened since somebody last looked.</summary>
-public sealed partial class OverviewPage : Page, IPlace, IDrawn
+public sealed partial class OverviewPage : UserControl, IPlace, IDrawn
 {
     private readonly MainWindow main = MainWindow.Current;
     private readonly OverviewDetails news = new();
@@ -23,7 +22,6 @@ public sealed partial class OverviewPage : Page, IPlace, IDrawn
     public OverviewPage()
     {
         InitializeComponent();
-        NavigationCacheMode = NavigationCacheMode.Enabled;
         beside.Children.Add(news);
         beside.Children.Add(picked);
         Table.Above = new StackPanel { Children = { new StackPanel { Padding = new Thickness(20, 17, 20, 0), Children = { hello, more } }, tree, attention, problems, servers } };
@@ -32,7 +30,6 @@ public sealed partial class OverviewPage : Page, IPlace, IDrawn
     }
 
     public FrameworkElement Details => beside;
-    public UIElement? Tools => null;
     public bool Land() => Table.Land() || tree.Stop?.Focus(FocusState.Programmatic) == true;
 
     public void Redraw()
@@ -42,17 +39,19 @@ public sealed partial class OverviewPage : Page, IPlace, IDrawn
         Show();
     }
 
-    protected override void OnNavigatedTo(NavigationEventArgs args)
+    public void Come(object? what, bool isNew)
     {
         main.Model.PropertyChanged += Changed;
         main.Model.Jobs.PropertyChanged += JobsChanged;
+        (Table.Rests, tree.Rests) = (false, false);
         Show();
     }
 
-    protected override void OnNavigatedFrom(NavigationEventArgs args)
+    public void Leave()
     {
         main.Model.PropertyChanged -= Changed;
         main.Model.Jobs.PropertyChanged -= JobsChanged;
+        (Table.Rests, tree.Rests) = (true, true);
     }
 
     private void Changed(object? sender, PropertyChangedEventArgs args)
@@ -120,7 +119,7 @@ public sealed partial class OverviewPage : Page, IPlace, IDrawn
     private Grid Row(Problem problem)
     {
         var steps = problem.Servers.Count == 1 ? Pane.Steps(main, problem.Insight) : new StackPanel { Children = { Pane.Act("Reconnect all", null, () => { foreach (var name in problem.Servers) main.Model.Reconnect(name); }) } };
-        return Row(problem.Name, new StatusSign { Health = problem.IsLost ? Health.Offline : Health.Attention }, problem.Text, problem.Why, problem.Since, steps, () => { if (problem.Servers is [var one]) main.Open(one); else main.Go("servers:problems"); }, Plainly.Matters(problem.Insight.Kind));
+        return Row(problem.Name, new StatusSign { Health = problem.IsLost ? Health.Offline : Health.Attention }, problem.Text, problem.Why, problem.Since, steps, () => { if (problem.Servers is [var one]) main.Open(one); else main.Go("servers:problems"); }, Advice.Of(problem.Insight.Kind) is { } advice ? $"{advice.Means} {advice.Helps}" : "");
     }
 
     /// <summary>Which, what and why, since when, and what helps.</summary>

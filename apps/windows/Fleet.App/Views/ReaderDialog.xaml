@@ -11,14 +11,13 @@
     <ContentDialog.Resources>
         <x:Double x:Key="ContentDialogMaxWidth">960</x:Double>
     </ContentDialog.Resources>
-    <StackPanel Width="900" Spacing="14">
+    <StackPanel Width="860" Spacing="10">
         <TextBlock x:Name="Facts" Style="{StaticResource Quiet}" />
         <Border Height="520" Padding="0" Style="{StaticResource FieldBox}">
             <Grid>
-                <ProgressRing x:Name="Busy" Width="28" Height="28" />
-                <TextBox x:Name="Words" AcceptsReturn="True" Background="Transparent" BorderThickness="0" FontFamily="{StaticResource Mono}" FontSize="14" IsReadOnly="True" IsSpellCheckEnabled="False" Padding="24,20" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto" Visibility="Collapsed" AutomationProperties.Name="Text of the file" />
+                <ProgressRing x:Name="Busy" Width="20" Height="20" />
+                <TextBox x:Name="Words" AcceptsReturn="True" Background="Transparent" BorderThickness="0" FontFamily="{StaticResource Mono}" FontSize="12.5" IsReadOnly="True" IsSpellCheckEnabled="False" Padding="16,12" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto" Visibility="Collapsed" AutomationProperties.Name="Text of the file" />
                 <StackPanel x:Name="Nothing" MaxWidth="460" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8" Visibility="Collapsed">
-                    <FontIcon FontSize="30" Foreground="{ThemeResource InkText3}" Glyph="&#xE8A5;" />
                     <TextBlock x:Name="NothingTitle" HorizontalAlignment="Center" Style="{StaticResource CardTitle}" />
                     <TextBlock x:Name="NothingText" HorizontalTextAlignment="Center" Style="{StaticResource Reading}" TextWrapping="Wrap" />
                 </StackPanel>

@@ -62,6 +62,7 @@
             <SolidColorBrush x:Key="NeedFill" Color="#1CF27067" />
             <SolidColorBrush x:Key="AmberWash" Color="#1AE0A33F" />
             <!-- Only for the signals of the tree and the screen of this computer -->
+            <SolidColorBrush x:Key="Term" Color="#121213" />
             <SolidColorBrush x:Key="Signal" Color="#FF9A5C" />
             <SolidColorBrush x:Key="InkAmber" Color="#E0A33F" />
             <SolidColorBrush x:Key="Line2" Color="#24FFFFFF" />
@@ -200,6 +201,7 @@
             <SolidColorBrush x:Key="NeedFill" Color="#11C0332A" />
             <SolidColorBrush x:Key="AmberWash" Color="#13B07000" />
             <!-- Only for the signals of the tree and the screen of this computer -->
+            <SolidColorBrush x:Key="Term" Color="#FBFBFB" />
             <SolidColorBrush x:Key="Signal" Color="#E06A1F" />
             <SolidColorBrush x:Key="InkAmber" Color="#8F5A00" />
             <SolidColorBrush x:Key="Line2" Color="#2B000000" />
@@ -338,6 +340,7 @@
             <SolidColorBrush x:Key="NeedFill" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="AmberWash" Color="{ThemeResource SystemColorWindowColor}" />
             <!-- Only for the signals of the tree and the screen of this computer -->
+            <SolidColorBrush x:Key="Term" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="Signal" Color="{ThemeResource SystemColorHighlightColor}" />
             <SolidColorBrush x:Key="InkAmber" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="Line2" Color="{ThemeResource SystemColorWindowTextColor}" />
@@ -363,8 +366,6 @@
     <FontFamily x:Key="Display">Segoe UI Variable Display, Segoe UI</FontFamily>
 
     <!-- Corners -->
-    <CornerRadius x:Key="NeedCorner">10</CornerRadius>
-    <CornerRadius x:Key="BookCorner">10</CornerRadius>
     <CornerRadius x:Key="TileCorner">10</CornerRadius>
     <CornerRadius x:Key="FieldCorner">8</CornerRadius>
     <CornerRadius x:Key="ControlCornerRadius">8</CornerRadius>
@@ -374,9 +375,6 @@
     <!-- Sizes: type -->
     <x:Double x:Key="TypeSentence">16</x:Double>
     <x:Double x:Key="TypeFigure">17</x:Double>
-    <x:Double x:Key="TypeCount">14</x:Double>
-    <x:Double x:Key="TypeAmount">17</x:Double>
-    <x:Double x:Key="TypeShare">14</x:Double>
     <x:Double x:Key="TypeSection">14</x:Double>
     <x:Double x:Key="TypeCard">14</x:Double>
     <x:Double x:Key="TypeName">14</x:Double>
@@ -387,18 +385,7 @@
 
     <!-- Sizes: rows and space -->
     <x:Double x:Key="RowHeight">44</x:Double>
-    <x:Double x:Key="EventHeight">38</x:Double>
-    <x:Double x:Key="UpdateHeight">56</x:Double>
-    <x:Double x:Key="StepHeight">96</x:Double>
-    <x:Double x:Key="BookHeight">232</x:Double>
-    <x:Double x:Key="GapTiles">12</x:Double>
-    <x:Double x:Key="GapWords">3</x:Double>
-    <x:Double x:Key="GapButtons">6</x:Double>
-    <Thickness x:Key="SpaceContent">0,14,0,0</Thickness>
-    <Thickness x:Key="SpaceSection">0,20,0,0</Thickness>
-    <Thickness x:Key="SpaceHeading">0,22,0,8</Thickness>
     <Thickness x:Key="PadTile">16,13,16,14</Thickness>
-    <Thickness x:Key="PadCard">16,14,16,14</Thickness>
     <Thickness x:Key="PadField">12,9,12,10</Thickness>
 
     <!-- Sizes: the controls of Windows -->
@@ -484,9 +471,6 @@
         <Setter Property="TextWrapping" Value="Wrap" />
         <Setter Property="TextTrimming" Value="None" />
     </Style>
-    <Style x:Key="FieldName" TargetType="TextBlock" BasedOn="{StaticResource Reading}">
-        <Setter Property="FontWeight" Value="Medium" />
-    </Style>
     <!-- Large figures; the unit beside them is small and quiet. -->
     <Style x:Key="Figure" TargetType="TextBlock">
         <Setter Property="FontSize" Value="{StaticResource TypeFigure}" />
@@ -530,14 +514,6 @@
         <Setter Property="CornerRadius" Value="{StaticResource TileCorner}" />
         <Setter Property="Padding" Value="{StaticResource PadTile}" />
     </Style>
-    <Style x:Key="NeedTile" TargetType="Border" BasedOn="{StaticResource TileBox}">
-        <Setter Property="Background" Value="{ThemeResource NeedFill}" />
-        <Setter Property="CornerRadius" Value="{StaticResource NeedCorner}" />
-    </Style>
-    <Style x:Key="AskTile" TargetType="Border" BasedOn="{StaticResource TileBox}">
-        <Setter Property="Background" Value="{ThemeResource SignFill}" />
-        <Setter Property="CornerRadius" Value="{StaticResource BookCorner}" />
-    </Style>
     <Style x:Key="FieldBox" TargetType="Border" BasedOn="{StaticResource TileBox}">
         <Setter Property="Background" Value="{ThemeResource Field}" />
         <Setter Property="CornerRadius" Value="{StaticResource FieldCorner}" />
@@ -559,28 +535,12 @@
         <Setter Property="FontSize" Value="13" />
         <Setter Property="FontWeight" Value="Medium" />
     </Style>
-    <Style x:Key="TitleButton" TargetType="Button" BasedOn="{StaticResource SoftButton}">
-        <Setter Property="Padding" Value="11,3,11,5" />
-        <Setter Property="MinHeight" Value="27" />
-        <Setter Property="CornerRadius" Value="8" />
-    </Style>
-    <Style x:Key="RoundButton" TargetType="Button" BasedOn="{StaticResource SoftButton}">
-        <Setter Property="Width" Value="28" />
-        <Setter Property="Height" Value="28" />
-        <Setter Property="MinHeight" Value="0" />
-        <Setter Property="Padding" Value="0" />
-    </Style>
     <Style x:Key="AccentButton" TargetType="Button" BasedOn="{StaticResource AccentButtonStyle}">
         <Setter Property="Padding" Value="11,3,11,5" />
         <Setter Property="MinHeight" Value="27" />
         <Setter Property="CornerRadius" Value="8" />
         <Setter Property="FontSize" Value="13" />
         <Setter Property="FontWeight" Value="Medium" />
-    </Style>
-    <Style x:Key="TitleAccentButton" TargetType="Button" BasedOn="{StaticResource AccentButton}">
-        <Setter Property="Padding" Value="11,3,11,5" />
-        <Setter Property="MinHeight" Value="27" />
-        <Setter Property="CornerRadius" Value="8" />
     </Style>
     <Style x:Key="MainButton" TargetType="Button" BasedOn="{StaticResource AccentButton}">
         <Setter Property="MinHeight" Value="32" />
@@ -594,8 +554,6 @@
         <Setter Property="FontWeight" Value="Medium" />
         <Setter Property="MinWidth" Value="0" />
     </Style>
-    <Style x:Key="NeedAction" TargetType="Button" BasedOn="{StaticResource SoftButton}" />
-    <Style x:Key="NeedSoftButton" TargetType="Button" BasedOn="{StaticResource SoftButton}" />
     <!-- The second thing one could do: only its words, until the pointer is on it. -->
     <Style x:Key="BareButton" TargetType="Button" BasedOn="{StaticResource SoftButton}">
         <Setter Property="Background" Value="Transparent" />
@@ -608,67 +566,6 @@
         <Setter Property="Foreground" Value="{ThemeResource InkRed}" />
     </Style>
     <!-- A surface that opens what it shows. -->
-    <Style x:Key="TileButton" TargetType="Button">
-        <Setter Property="HorizontalAlignment" Value="Stretch" />
-        <Setter Property="VerticalAlignment" Value="Stretch" />
-        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-        <Setter Property="VerticalContentAlignment" Value="Stretch" />
-        <Setter Property="Padding" Value="0" />
-        <Setter Property="UseSystemFocusVisuals" Value="True" />
-        <Setter Property="FocusVisualMargin" Value="-3" />
-        <Setter Property="CornerRadius" Value="{StaticResource TileCorner}" />
-        <Setter Property="Background" Value="{ThemeResource Tile}" />
-        <Setter Property="BorderBrush" Value="{ThemeResource TileEdge}" />
-        <Setter Property="Template">
-            <Setter.Value>
-                <ControlTemplate TargetType="Button">
-                    <Grid x:Name="Root" RenderTransformOrigin="0.5,0.5">
-                        <Grid.RenderTransform>
-                            <CompositeTransform x:Name="Press" />
-                        </Grid.RenderTransform>
-                        <VisualStateManager.VisualStateGroups>
-                            <VisualStateGroup x:Name="CommonStates">
-                                <VisualState x:Name="Normal">
-                                    <Storyboard>
-                                        <DoubleAnimation Storyboard.TargetName="Lifted" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.167" />
-                                        <DoubleAnimation Storyboard.TargetName="Press" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.167" />
-                                        <DoubleAnimation Storyboard.TargetName="Press" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.167" />
-                                    </Storyboard>
-                                </VisualState>
-                                <VisualState x:Name="PointerOver">
-                                    <Storyboard>
-                                        <DoubleAnimation Storyboard.TargetName="Lifted" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.083" />
-                                    </Storyboard>
-                                </VisualState>
-                                <VisualState x:Name="Pressed">
-                                    <Storyboard>
-                                        <DoubleAnimation Storyboard.TargetName="Lifted" Storyboard.TargetProperty="Opacity" To="0.6" Duration="0:0:0.083" />
-                                        <DoubleAnimation Storyboard.TargetName="Press" Storyboard.TargetProperty="ScaleX" To="0.992" Duration="0:0:0.083" />
-                                        <DoubleAnimation Storyboard.TargetName="Press" Storyboard.TargetProperty="ScaleY" To="0.992" Duration="0:0:0.083" />
-                                    </Storyboard>
-                                </VisualState>
-                                <VisualState x:Name="Disabled">
-                                    <VisualState.Setters>
-                                        <Setter Target="Root.Opacity" Value="0.5" />
-                                    </VisualState.Setters>
-                                </VisualState>
-                            </VisualStateGroup>
-                        </VisualStateManager.VisualStateGroups>
-                        <Border Background="{TemplateBinding Background}" CornerRadius="{TemplateBinding CornerRadius}" />
-                        <Border x:Name="Lifted" Background="{ThemeResource TileLifted}" CornerRadius="{TemplateBinding CornerRadius}" Opacity="0" />
-                        <Border BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="{TemplateBinding CornerRadius}">
-                            <ContentPresenter
-                                Margin="{TemplateBinding Padding}"
-                                HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
-                                VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
-                                Content="{TemplateBinding Content}"
-                                ContentTemplate="{TemplateBinding ContentTemplate}" />
-                        </Border>
-                    </Grid>
-                </ControlTemplate>
-            </Setter.Value>
-        </Setter>
-    </Style>
 
     <!-- Only its content until the pointer is on it. -->
     <Style x:Key="QuietButton" TargetType="Button">

@@ -161,7 +161,11 @@ public sealed partial class AnsibleModel(AppModel app) : PlaybookModel(app, Engi
     public Ansible.Status? Status { get; private set; }
     public bool AsRoot { get; set; }
 
-    public void Show(Ansible.Library library, Ansible.Run run) => (Library, Run, chosen, Targets) = (library, run, run.Playbook, [.. run.Servers]);
+    public void Show(Ansible.Library library, Ansible.Run run)
+    {
+        (Library, Run, chosen, Targets) = (library, run, run.Playbook, [.. run.Servers]);
+        Tell("");
+    }
 
     public override async Task Refresh(IReadOnlyCollection<string> topics, CancellationToken stop = default)
     {

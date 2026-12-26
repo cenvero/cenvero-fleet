@@ -17,16 +17,16 @@
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
                     <c:StatusSign Margin="0,2,0,0" Health="{x:Bind Health, Mode=OneWay}" />
-                    <TextBlock Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource RowName}" Text="{x:Bind Name}" ToolTipService.ToolTip="{x:Bind Name}" />
+                    <TextBlock Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource RowName}" Text="{x:Bind Name, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind Name, Mode=OneWay}" />
                 </Grid>
                 <TextBlock VerticalAlignment="Center" Foreground="{x:Bind RoleInk, Mode=OneWay}" Style="{StaticResource Plain}" Text="{x:Bind Role, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind Role, Mode=OneWay}" />
-                <c:Gauge Of="{x:Bind Name}" Reading="{x:Bind Cpu, Mode=OneWay}" />
-                <c:Gauge Of="{x:Bind Name}" Reading="{x:Bind Memory, Mode=OneWay}" />
-                <c:Gauge Of="{x:Bind Name}" Reading="{x:Bind Disk, Mode=OneWay}" />
+                <c:Gauge Of="{x:Bind Name, Mode=OneWay}" Reading="{x:Bind Cpu, Mode=OneWay}" />
+                <c:Gauge Of="{x:Bind Name, Mode=OneWay}" Reading="{x:Bind Memory, Mode=OneWay}" />
+                <c:Gauge Of="{x:Bind Name, Mode=OneWay}" Reading="{x:Bind Disk, Mode=OneWay}" />
                 <c:FineLine Height="18" VerticalAlignment="Center" Series="{x:Bind Day, Mode=OneWay}" />
                 <TextBlock VerticalAlignment="Center" Foreground="{x:Bind UpdatesInk, Mode=OneWay}" HorizontalTextAlignment="Right" Style="{StaticResource Plain}" Text="{x:Bind Updates, Mode=OneWay}" Typography.NumeralAlignment="Tabular" />
-                <TextBlock VerticalAlignment="Center" Foreground="{ThemeResource InkText2}" Style="{StaticResource Plain}" Text="{x:Bind Server.Platform, Mode=OneWay}" />
-                <TextBlock VerticalAlignment="Center" Foreground="{ThemeResource InkText2}" HorizontalTextAlignment="Right" Style="{StaticResource Plain}" Text="{x:Bind Server.Uptime, Mode=OneWay}" />
+                <TextBlock VerticalAlignment="Center" Foreground="{ThemeResource InkText2}" Style="{StaticResource Plain}" Text="{x:Bind Platform, Mode=OneWay}" />
+                <TextBlock VerticalAlignment="Center" Foreground="{ThemeResource InkText2}" HorizontalTextAlignment="Right" Style="{StaticResource Plain}" Text="{x:Bind Uptime, Mode=OneWay}" />
             </c:Cells>
         </DataTemplate>
         <DataTemplate x:Key="GroupHead" x:DataType="v:LineGroup">
@@ -47,7 +47,6 @@
             Grid.Row="1"
             ContextRequested="Menu"
             DoubleTapped="OpenTapped"
-            GettingFocus="Entered"
             ItemContainerStyle="{StaticResource OpenRow}"
             ItemTemplate="{StaticResource ServerRow}"
             PreviewKeyDown="Key"

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
-using System.Numerics;
 using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Hosting;
@@ -39,10 +38,11 @@ public sealed partial class Ring : Grid, IDrawn
 
     public void Show(Health now, double? share, bool atOnce = false)
     {
-        health = now;
-        words = share is { } s ? $"{Math.Round(s * 100)}" : "";
+        var said = share is { } s ? $"{Math.Round(s * 100)}" : "";
+        var isSame = now == health && said == words;
+        (health, words) = (now, said);
         glide.To(now == Health.Offline ? 0 : Math.Clamp(share ?? 0, 0, 1), atOnce);
-        Redraw();
+        if (!isSame) Redraw();
     }
 
     public void Redraw()
@@ -74,11 +74,9 @@ public sealed partial class Ring : Grid, IDrawn
 /// faster to a busy server and none to one that is lost. A click picks a server and opens a
 /// group, a double-click or Return opens a server, the arrows go from one to the next.
 /// </summary>
-public sealed partial class FleetTree : UserControl, IDrawn
+public sealed partial class FleetTree : UserControl, IDrawn, IOneStop
 {
-    private const int Steps = 28;
-    /// <summary>One run of a signal; the pace of each line is a part of it.</summary>
-    private const double Run = 3.4;
+    private const double Run = TreeParts.Run;
     private static readonly TimeSpan Settle = TimeSpan.FromMilliseconds(600);
 
     /// <summary>A circle with its line, and what was shown of it last.</summary>
@@ -94,6 +92,7 @@ public sealed partial class FleetTree : UserControl, IDrawn
         public SpriteVisual? Signal { get; set; }
         public Health? Health { get; set; }
         public double Pace { get; set; }
+        public string About { get; set; } = "";
         public double X { get; init; }
         public int Level { get; init; }
     }
@@ -119,20 +118,12 @@ public sealed partial class FleetTree : UserControl, IDrawn
         Content = stage;
         SizeChanged += (_, args) => { if (args.NewSize.Width != args.PreviousSize.Width) Show(); };
         KeyDown += Move;
-        Loaded += (_, _) =>
-        {
-            main.ActiveChanged += Wake;
-            PowerManager.EnergySaverStatusChanged += PowerChanged;
-            Show();
-            Wake(main.IsActive);
-        };
-        Unloaded += (_, _) =>
-        {
-            main.ActiveChanged -= Wake;
-            PowerManager.EnergySaverStatusChanged -= PowerChanged;
-            Wake(false);
-        };
+        main.ActiveChanged += _ => Wake();
+        PowerManager.EnergySaverStatusChanged += PowerChanged;
     }
+
+    /// <summary>While its page is not shown nothing moves.</summary>
+    public bool Rests { get; set { field = value; Wake(); } } = true;
 
     public void Redraw()
     {
@@ -157,7 +148,7 @@ public sealed partial class FleetTree : UserControl, IDrawn
         Visibility = shape is null ? Visibility.Collapsed : Visibility.Visible;
         foreach (var knob in all) Update(knob);
         Mark(main.Model.Marked);
-        Wake(main.IsActive);
+        Wake();
     }
 
     // Building
@@ -183,7 +174,7 @@ public sealed partial class FleetTree : UserControl, IDrawn
             var button = tree.IsFolded ? Circle(ring!, $"{name}  {main.Model.In(name).Count}", group.X, TreeShape.RowFolded, tree.Step) : Pill(name, main.Model.In(name).Count, group.X, group.Width);
             button.Click += (_, _) => main.Go("group:" + name);
             var pace = Run / (2.6 + group.Servers.Count * 0.12);
-            all.Add(new(name, button, ring, line, length) { X = group.X, Level = 1, Signal = Signal(group.Line, g * 0.23, pace), Pace = pace });
+            all.Add(new(name, button, ring, line, length) { X = group.X, Level = 1, Signal = TreeParts.Signal(running, group.Line, g * 0.23, pace), Pace = pace });
             foreach (var (i, leaf) in group.Servers.Index())
             {
                 var server = leaf.Server;
@@ -201,10 +192,13 @@ public sealed partial class FleetTree : UserControl, IDrawn
                     Views.ServerMenu.For(main, [server]).ShowAt(knob);
                     args.Handled = true;
                 };
-                all.Add(new(server, knob, circle, way, far) { X = leaf.X, Level = 2, Broken = broken, Signal = Signal(leaf.Line, i * 0.77 % 3 / Run, 1), Pace = 1 });
+                all.Add(new(server, knob, circle, way, far) { X = leaf.X, Level = 2, Broken = broken, Signal = TreeParts.Signal(running, leaf.Line, i * 0.77 % 3 / Run, 1), Pace = 1 });
             }
         }
-        var here = Here(tree);
+        var here = TreeParts.Here();
+        here.Click += (_, _) => main.Go("settings");
+        Canvas.SetLeft(here, tree.Width / 2 - here.Width / 2);
+        Canvas.SetTop(here, tree.Top - here.Height / 2);
         all.Insert(0, new("", here, null, new Path(), 0) { X = tree.Width / 2, Level = 0 });
         foreach (var knob in all) knobs.Children.Add(knob.Button);
     }
@@ -257,25 +251,6 @@ public sealed partial class FleetTree : UserControl, IDrawn
         return button;
     }
 
-    /// <summary>This computer, with a small screen on which its pulse is seen.</summary>
-    private Button Here(TreeShape tree)
-    {
-        const double wide = 116, high = 38;
-        var ink = Paint.Brush("OnAccent");
-        Path Part(string way, Brush brush, double thick) => new() { Data = Paint.Shape(way), Stroke = brush, StrokeThickness = thick, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round };
-        var screen = new Grid { Width = 23, Height = 15, Children = { Part("M3.5,1 H19.5 V11 H3.5 Z M0.8,14 H22.2", ink, 1.5), Part("M6,6 H8.5 L10,3 L12,9 L13.500,6 H17", Paint.Brush("Signal"), 1.3) } };
-        var button = new Button
-        {
-            Style = Paint.Style("AccentButton"), Width = wide, Height = high, CornerRadius = new CornerRadius(high / 2), Padding = new Thickness(0, 0, 0, 1),
-            HorizontalContentAlignment = HorizontalAlignment.Center,
-            Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 9, Children = { screen, new TextBlock { Text = "This PC", Style = Paint.Style("RowName"), Foreground = ink, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center } } },
-        };
-        button.Click += (_, _) => main.Go("settings");
-        Canvas.SetLeft(button, tree.Width / 2 - wide / 2);
-        Canvas.SetTop(button, tree.Top - high / 2);
-        return button;
-    }
-
     // What is shown of each
 
     private void Update(Knob knob)
@@ -299,8 +274,13 @@ public sealed partial class FleetTree : UserControl, IDrawn
         if (server.Doing.Length > 0 && health != Health.Offline) about.Add(server.Doing);
         if (problem.Length > 0) about.Add(problem);
         if (health != Health.Offline) about.Add($"CPU {server.Cpu.Percent()}, memory {server.Memory.Percent()}, disk {server.Disk.Percent()}");
-        ToolTipService.SetToolTip(knob.Button, string.Join('\n', about));
-        AutomationProperties.SetName(knob.Button, string.Join(", ", about));
+        var said = string.Join('\n', about);
+        if (said != knob.About)
+        {
+            knob.About = said;
+            ToolTipService.SetToolTip(knob.Button, said);
+            AutomationProperties.SetName(knob.Button, string.Join(", ", about));
+        }
         if (knob.Signal is { } signal)
         {
             var pace = Run / (Run - 2 * Math.Clamp(server.Cpu ?? 0, 0, 1));
@@ -346,58 +326,12 @@ public sealed partial class FleetTree : UserControl, IDrawn
 
     // Signals
 
-    private SpriteVisual? Signal(Curve curve, double phase, double pace)
-    {
-        if (running is null || !Paint.Moves) return null;
-        var compositor = running.Compositor;
-        var color = Paint.Color("Signal");
-        var glow = compositor.CreateRadialGradientBrush();
-        glow.ColorStops.Add(compositor.CreateColorGradientStop(0, color));
-        glow.ColorStops.Add(compositor.CreateColorGradientStop(0.34f, color));
-        glow.ColorStops.Add(compositor.CreateColorGradientStop(0.46f, color.Fade(0.35)));
-        glow.ColorStops.Add(compositor.CreateColorGradientStop(1, color.Fade(0)));
-        var signal = compositor.CreateSpriteVisual();
-        (signal.Size, signal.AnchorPoint, signal.Brush) = (new Vector2(11, 11), new Vector2(0.5f, 0.5f), glow);
-        // The same way for all of them, each begins somewhere else on it.
-        var (points, _) = curve.Even(Steps + 1);
-        Vector3 At(double way)
-        {
-            var place = way * Steps;
-            var i = Math.Min((int)place, Steps - 1);
-            var part = (float)(place - i);
-            return Vector3.Lerp(new((float)points[i].X, (float)points[i].Y, 0), new((float)points[i + 1].X, (float)points[i + 1].Y, 0), part);
-        }
-        phase -= Math.Floor(phase);
-        var path = compositor.CreateVector3KeyFrameAnimation();
-        var even = compositor.CreateLinearEasingFunction();
-        for (var i = 0; i <= Steps; i++)
-        {
-            var time = (double)i / Steps;
-            var over = phase + time;
-            // At the end of the line it is at the beginning again, at once.
-            var turn = 1 - phase;
-            if (phase > 0 && i > 0 && turn > (double)(i - 1) / Steps && turn <= time)
-            {
-                path.InsertKeyFrame((float)Math.Max(0.0001, turn - 0.0002), At(1), even);
-                path.InsertKeyFrame((float)Math.Min(0.9999, turn), At(0), even);
-                if (time - turn < 0.0005) continue;
-            }
-            path.InsertKeyFrame((float)time, At(over > 1 ? over - 1 : over), even);
-        }
-        path.Duration = TimeSpan.FromSeconds(Run);
-        path.IterationBehavior = AnimationIterationBehavior.Forever;
-        running.Children.InsertAtTop(signal);
-        signal.StartAnimation("Offset", path);
-        if (signal.TryGetAnimationController("Offset") is { } controller) controller.PlaybackRate = (float)pace;
-        return signal;
-    }
-
-    private void PowerChanged(object? sender, object args) => DispatcherQueue.TryEnqueue(() => Wake(main.IsActive));
+    private void PowerChanged(object? sender, object args) => DispatcherQueue.TryEnqueue(Wake);
 
     /// <summary>The signals run only while somebody can see them and nobody has asked for quiet.</summary>
-    private void Wake(bool isActive)
+    private void Wake()
     {
-        var now = isActive && IsLoaded && main.Model.Online && PowerManager.EnergySaverStatus != EnergySaverStatus.On;
+        var now = main.IsActive && !Rests && main.Model.Online && PowerManager.EnergySaverStatus != EnergySaverStatus.On;
         foreach (var knob in all)
             if (knob.Signal?.TryGetAnimationController("Offset") is { } controller)
                 if (now) controller.Resume(); else controller.Pause();
@@ -405,7 +339,7 @@ public sealed partial class FleetTree : UserControl, IDrawn
     }
 
     /// <summary>Where the Tab key arrives: at what is picked, else at the top.</summary>
-    internal Control? Stop => (all.Find(k => k.Level == 2 && main.Model.Marked.Contains(k.Name)) ?? all.FirstOrDefault())?.Button;
+    public Control? Stop => (all.Find(k => k.Level == 2 && main.Model.Marked.Contains(k.Name)) ?? all.FirstOrDefault())?.Button;
 
     /// <summary>For the test.</summary>
     internal bool IsAwake => isAwake;

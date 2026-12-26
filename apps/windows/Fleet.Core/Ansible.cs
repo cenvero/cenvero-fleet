@@ -128,6 +128,8 @@ public sealed class TaskResult
     public string? Stdout { get; set; }
     public string? Stderr { get; set; }
     public string? Diff { get; set; }
+    /// <summary>How long it took, in milliseconds.</summary>
+    public long? DurationMs { get; set; }
     /// <summary>What became of it when the run took things back.</summary>
     public Undo? Undo { get; set; }
     [JsonIgnore]

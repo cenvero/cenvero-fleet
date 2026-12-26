@@ -8,11 +8,20 @@ using Microsoft.UI.Xaml.Media;
 
 namespace Fleet.App.Views;
 
-/// <summary>A page of the window: what stands beside its list, and what can be done in the title bar.</summary>
+/// <summary>
+/// A page of the window: what stands beside its list, and what can be done in the title bar. Pages
+/// stay when another one is shown, so that coming back takes no time.
+/// </summary>
 public interface IPlace
 {
-    FrameworkElement? Details { get; }
-    UIElement? Tools { get; }
+    FrameworkElement? Details => null;
+    UIElement? Tools => null;
+    /// <summary>Whether the page is nothing without its details, because one fills in there what it is about.</summary>
+    bool Needs => false;
+    /// <summary>The page is shown now: for the first time, for something else, or again as it was.</summary>
+    void Come(object? what, bool isNew);
+    /// <summary>Another page is shown now.</summary>
+    void Leave();
     /// <summary>Takes the focus of the keyboard to where one goes on; false when there is no such place.</summary>
     bool Land() => false;
 }
@@ -40,6 +49,57 @@ internal static class Pane
 
     public static TextBlock Title(string text) => new() { Text = text, Style = Paint.Style("Sentence"), FontSize = 15, TextWrapping = TextWrapping.Wrap };
     public static TextBlock Words(string text, string ink = "InkText2") => Rich(new TextBlock { Style = Paint.Style("Reading"), Foreground = Paint.Brush(ink), IsTextSelectionEnabled = true }, text);
+
+    /// <summary>Something to fill in, with its name and, if one needs it, a word of help.</summary>
+    public static StackPanel Field(string title, FrameworkElement field, string help = "", double above = 0)
+    {
+        var all = new StackPanel { Margin = new Thickness(0, above, 0, 0), Children = { new TextBlock { Text = title, Style = Paint.Style("Label"), Margin = new Thickness(0, 0, 0, 5) }, field } };
+        if (help.Length > 0) all.Children.Add(new TextBlock { Text = help, Style = Paint.Style("Quiet"), Margin = new Thickness(0, 5, 0, 0), TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.None });
+        return all;
+    }
+
+    /// <summary>Buttons next to each other, on the next line when there is no room.</summary>
+    public static FlowPanel Acts(params IReadOnlyList<FrameworkElement?> buttons)
+    {
+        var all = new FlowPanel { Gap = 6, Margin = new Thickness(0, 12, 0, 0) };
+        foreach (var button in buttons) if (button is not null) all.Children.Add(button);
+        return all;
+    }
+
+    public static TextBlock Code(string text, string ink = "InkText") => new() { Text = text, Style = Paint.Style("Code"), Foreground = Paint.Brush(ink), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+
+    /// <summary>What a problem means, and what helps with the buttons that do.</summary>
+    public static IEnumerable<UIElement?> Advised(MainWindow main, InsightKind? kind, Insight? insight, params string[] without)
+    {
+        var advice = kind is { } known ? Advice.Of(known) : null;
+        if (advice is not null || insight is { Detail.Length: > 0 }) yield return Part("What this means", insight is { Detail.Length: > 0 } ? Words(insight.Detail, "InkText") : null, advice is null ? null : Words(advice.Means));
+        var steps = insight is null ? null : Steps(main, insight, without);
+        if (advice is null && steps is not { Children.Count: > 0 }) yield break;
+        if (steps is not null) steps.Margin = new Thickness(0, 10, 0, 0);
+        yield return Part("What helps", advice is null ? null : Words(advice.Helps), steps is { Children.Count: > 0 } ? steps : null);
+    }
+
+    /// <summary>Something that happened, whole, also when it takes a second line.</summary>
+    public static Button Event(string text, string more, string end, StatusSign? sign, Action go)
+    {
+        var words = new TextBlock { Style = Paint.Style("Plain"), TextWrapping = TextWrapping.Wrap, MaxLines = 3, TextTrimming = TextTrimming.CharacterEllipsis };
+        words.Inlines.Add(new Run { Text = text });
+        if (more.Length > 0) words.Inlines.Add(new Run { Text = "  " + more, Foreground = Paint.Brush("InkText2") });
+        var last = new TextBlock { Text = end, Style = Paint.Style("Plain"), Foreground = Paint.Brush("InkText3") };
+        Typography.SetNumeralAlignment(last, FontNumeralAlignment.Tabular);
+        if (sign is not null) (sign.VerticalAlignment, sign.Margin) = (VerticalAlignment.Top, new Thickness(0, 5, 9, 0));
+        var line = new Grid { ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } } };
+        Grid.SetColumn(words, 1);
+        Grid.SetColumn(last, 2);
+        last.Margin = new Thickness(10, 0, 0, 0);
+        if (sign is not null) line.Children.Add(sign);
+        line.Children.Add(words);
+        line.Children.Add(last);
+        var button = new Button { Content = line, Style = Paint.Style("QuietButton"), Padding = new Thickness(8, 3, 8, 4), Margin = new Thickness(-8, 0, -8, 0), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        AutomationProperties.SetName(button, string.Join(", ", new[] { text, more, end }.Where(t => t.Length > 0)));
+        button.Click += (_, _) => go();
+        return button;
+    }
 
     /// <summary>What, something quieter beside it, and at the end a time or a number. With something to do it is a way there.</summary>
     public static FrameworkElement Line(string text, string more = "", string end = "", FrameworkElement? sign = null, bool code = false, string ink = "InkText", string endInk = "InkText3", Action? go = null)
@@ -76,6 +136,7 @@ internal static class Pane
             var row = grid.RowDefinitions.Count;
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             var label = new TextBlock { Text = name, Style = Paint.Style("Plain"), Foreground = Paint.Brush("InkText3") };
+            ToolTipService.SetToolTip(label, Glossary.Explain(name));
             var words = new TextBlock { Text = value, Style = Paint.Style("Plain"), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
             if (isCode) (words.FontFamily, words.FontSize, words.FontWeight, words.Foreground, words.VerticalAlignment) = ((FontFamily)Application.Current.Resources["Mono"], 12.5, Microsoft.UI.Text.FontWeights.SemiLight, Paint.Brush("InkText2"), VerticalAlignment.Center);
             Grid.SetRow(label, row);
@@ -98,10 +159,10 @@ internal static class Pane
     }
 
     /// <summary>Two buttons for a problem: the one that helps, and a quieter one.</summary>
-    public static StackPanel Steps(MainWindow main, Insight insight)
+    public static StackPanel Steps(MainWindow main, Insight insight, params string[] without)
     {
         var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        foreach (var (i, step) in insight.Steps.Take(2).Index()) line.Children.Add(Act(step.Title, null, () => main.Act(insight, step), i == 0 ? "SoftButton" : "BareButton"));
+        foreach (var (i, step) in insight.Steps.Where(s => !without.Contains(s.Id)).Take(2).Index()) line.Children.Add(Act(step.Title, null, () => main.Act(insight, step), i == 0 ? "SoftButton" : "BareButton"));
         return line;
     }
 
@@ -149,6 +210,13 @@ public abstract partial class DetailsPane : UserControl, IDrawn
     }
 }
 
+/// <summary>Details whose page says what is in them.</summary>
+public sealed partial class FreePane(Action show) : DetailsPane
+{
+    public override void Show() => show();
+    public void Say(string subject, string print, Func<IEnumerable<UIElement?>> make) => Fill(subject, print, make);
+}
+
 /// <summary>Beside the first page: what happened since somebody last looked, and what goes on.</summary>
 public sealed partial class OverviewDetails : DetailsPane
 {
@@ -164,7 +232,7 @@ public sealed partial class OverviewDetails : DetailsPane
             Pane.Part(null,
             [
                 new TextBlock { Text = $"Since you last looked, {Wording.Moment(model.Looked, model.Now)}", Style = Paint.Style("Label"), Foreground = Paint.Brush("InkText"), Margin = new Thickness(0, 0, 0, 5) },
-                .. news.Count == 0 ? [Pane.Words("Nothing happened")] : news.Select(Line),
+                .. news.Count == 0 ? [Pane.Words("Nothing happened")] : news.Select(n => (UIElement?)Line(n)),
                 before.Count > 0 ? new TextBlock { Text = "Before", Style = Paint.Style("Label"), Margin = new Thickness(0, 12, 0, 5) } : null,
                 .. before.Select(Line),
             ]),
@@ -187,7 +255,7 @@ public sealed partial class OverviewDetails : DetailsPane
         return all;
     }
 
-    private FrameworkElement Line(News item) => Pane.Line(item.Text, item.Where, Wording.Moment(item.At, Main.Model.Now), item.IsTrouble ? new StatusSign { Health = item.IsBad ? Health.Offline : Health.Attention } : null, go: () => { if (item.Servers is [var one]) Main.Open(one); else Main.Go("activity"); });
+    private Button Line(News item) => Pane.Event(item.Text, item.Where, Wording.Moment(item.At, Main.Model.Now), item.IsTrouble ? new StatusSign { Health = item.IsBad ? Health.Offline : Health.Attention } : null, () => { if (item.Servers is [var one] && Main.Model.Server(one) is not null) Main.Open(one); else Main.Go("activity"); });
 }
 
 /// <summary>Beside a list of servers: the one that was picked, or what can be done with several.</summary>
@@ -223,17 +291,19 @@ public sealed partial class ServerDetails : DetailsPane
         var row = UpdateRow.Of(server, model.Jobs.Runs);
         var services = facts?.Telling ?? [];
         var lost = server.Health == Health.Offline;
-        var what = $"{name} {server.Health} {server.Cpu.Percent()} {server.Memory.Percent()} {server.Disk.Percent()} {server.Doing} {insight?.Id} {insight?.Title} {facts?.ReadAt} {facts?.Problem} {services.Count} {row.Count} {row.Newest?.StateName} {model.Jobs.Offers.Count} {day?.Load.Count}";
+        var problem = model.Trouble(server);
+        var what = $"{name} {problem} {server.Health} {server.Cpu.Percent()} {server.Memory.Percent()} {server.Disk.Percent()} {server.Doing} {insight?.Id} {insight?.Title} {facts?.ReadAt} {facts?.Problem} {services.Count} {row.Count} {row.Newest?.StateName} {model.Jobs.Offers.Count} {day?.Load.Count}";
         Fill(name, what, () =>
         [
-            Head(server, insight, lost),
+            Head(server, lost),
+            .. problem is null ? [] : Pane.Advised(Main, insight?.Kind ?? (lost ? InsightKind.Offline : null), insight, "reconnect"),
             lost ? null : Pane.Part("Readings", Load("CPU", server.Cpu, Limits.Cpu, day?.Load), Load("Memory", server.Memory, Limits.Memory, day?.Memory), Load("Disk", server.Disk, Limits.Disk, day?.Disk)),
-            lost || facts?.Services is null ? null : Pane.Explained("Services", Help.Services, services.Count == 0 ? [Pane.Words("None that Fleet watches")] : services.Take(MostServices).Select(s => Service(name, s))),
+            lost || facts?.Services is null ? null : Pane.Explained("Services", Glossary.Services, services.Count == 0 ? [Pane.Words("None that Fleet watches")] : services.Take(MostServices).Select(s => Service(name, s))),
             Pane.Part("Server", Pane.Pairs(About(server, facts, row))),
         ]);
     }
 
-    private StackPanel Head(Server server, Insight? insight, bool lost)
+    private StackPanel Head(Server server, bool lost)
     {
         var (model, name) = (Main.Model, server.Name);
         var more = new Button { Style = Paint.Style("QuietButton"), Padding = default, Width = 28, Height = 28, HorizontalContentAlignment = HorizontalAlignment.Center, Content = new FontIcon { Glyph = "\uE712", FontSize = 14 }, HorizontalAlignment = HorizontalAlignment.Right };
@@ -260,8 +330,6 @@ public sealed partial class ServerDetails : DetailsPane
         Add("Open", "\uE8A7", () => Main.Open(name));
         var all = new StackPanel { Children = { top, new TextBlock { Text = server.Group, Style = Paint.Style("Quiet") } } };
         if (problem is not null) all.Children.Add(new TextBlock { Text = problem, Style = Paint.Style("Reading"), Foreground = Paint.Brush(lost ? "InkRed" : "InkAmber"), Margin = new Thickness(0, 6, 0, 0) });
-        if (insight is { Detail.Length: > 0 }) all.Children.Add(Pane.Words(insight.Detail));
-        if (Plainly.Matters(insight?.Kind ?? (lost ? InsightKind.Offline : InsightKind.Alert)) is { Length: > 0 } matters) all.Children.Add(new TextBlock { Text = matters, Style = Paint.Style("Reading"), Foreground = Paint.Brush("InkText3"), Margin = new Thickness(0, 6, 0, 0) });
         all.Children.Add(acts);
         return all;
     }

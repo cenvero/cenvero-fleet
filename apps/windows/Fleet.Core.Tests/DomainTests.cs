@@ -52,7 +52,7 @@ public sealed class DomainTests
         Assert.Null(Assert.Single(own.ToActivities()).Server);
         // The list under the time line has it once.
         var past = new Past(Now.AddHours(-24), Now, [], [.. several.ToActivities()]);
-        Assert.Equal(["a", "b"], Assert.Single(past.Near(past.Position(several.At), 0.03)).Servers);
+        Assert.Equal(["a", "b"], Assert.Single(Told.All(past.Events)).Servers);
     }
 
     [Fact]
@@ -63,18 +63,6 @@ public sealed class DomainTests
         Assert.Equal(0, past.Position(Now.AddSeconds(-5)));
         Assert.Equal(1, past.Position(Now.AddSeconds(500)));
         Assert.Equal(0, new Past(Now, Now, [], []).Position(Now));
-        Assert.Equal(1, past.Start);
-    }
-
-    [Fact]
-    public void OnlyServersWithoutTroubleCarriedOn()
-    {
-        static string More(string[] troubled, string[] servers) =>
-            Wording.Story(new Past(Now, Now.AddMinutes(1), [.. servers.Select(s => new LoadRow(s, []))], [.. troubled.Select(s => new Activity(Now, ActivityKind.Alert, s, "", ""))])).More;
-        Assert.Equal("", More(["a"], ["a"]));
-        Assert.Equal("The other 2 servers carried on.", More(["a"], ["a", "b", "c"]));
-        Assert.Equal("Another server had trouble, too. One carried on.", More(["a", "b"], ["a", "b", "c"]));
-        Assert.Equal("The others had trouble, too.", More(["a", "b", "c"], ["a", "b", "c"]));
     }
 
     [Fact]

@@ -7,13 +7,15 @@ using Windows.Foundation;
 namespace Fleet.App.Controls;
 
 /// <summary>A column of a table: at least so wide, and with a part of what is left over. Those that leave first go when the window gets narrow.</summary>
-public sealed class Column(string id, string title, double least, double part = 0, bool right = false, int leaves = 0, bool sorts = true, string? help = null)
+public sealed class Column(string id, string title, double least, double part = 0, bool right = false, int leaves = 0, bool sorts = true, string? help = null, bool center = false)
 {
     public string Id { get; } = id;
     public string Title { get; } = title;
     public double Least { get; } = least;
     public double Part { get; } = part;
     public bool IsRight { get; } = right;
+    /// <summary>Only a sign stands in it, in the middle.</summary>
+    public bool IsCentered { get; } = center;
     /// <summary>What the word means, for those who have not met it before.</summary>
     public string? Help { get; } = help;
     /// <summary>The highest leaves first; 0 always stays.</summary>
@@ -55,7 +57,7 @@ public sealed class Columns(params Column[] all)
 }
 
 /// <summary>A row of a table: one child for each column, in their order.</summary>
-public sealed partial class Cells : Panel
+public partial class Cells : Panel
 {
     public Cells()
     {
@@ -145,7 +147,11 @@ public sealed partial class TableHead : Grid, IDrawn
     public string? By { get; private set; }
     public bool IsDown { get; private set; }
 
-    public void Redraw() => BorderBrush = Paint.Brush("Line");
+    public void Redraw()
+    {
+        BorderBrush = Paint.Brush("Line");
+        Show();
+    }
 
     public Columns Columns
     {
@@ -160,7 +166,7 @@ public sealed partial class TableHead : Grid, IDrawn
                 var arrow = new FontIcon { FontSize = 9, Visibility = Visibility.Collapsed, VerticalAlignment = VerticalAlignment.Center };
                 if (!column.Sorts)
                 {
-                    (title.Style, title.VerticalAlignment, title.HorizontalAlignment) = (Paint.Style("Label"), VerticalAlignment.Center, column.IsRight ? HorizontalAlignment.Right : HorizontalAlignment.Left);
+                    (title.Style, title.VerticalAlignment, title.HorizontalAlignment) = (Paint.Style("Label"), VerticalAlignment.Center, column.IsRight ? HorizontalAlignment.Right : column.IsCentered ? HorizontalAlignment.Center : HorizontalAlignment.Left);
                     ToolTipService.SetToolTip(title, column.Help);
                     cells.Children.Add(title);
                     continue;
