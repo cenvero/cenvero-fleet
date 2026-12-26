@@ -93,7 +93,7 @@ steps:
 		t.Errorf("nobody to ask: %v", res.err)
 	}
 	if res := runExecFleet(t, dir, "run", playbook, "--all", "--set", "title=a b", "--trial"); res.err != nil || got("page") != "" ||
-		!strings.Contains(res.stdout, "  applied          page: Would make the file\n") || !strings.Contains(res.stdout, "+a b") || !strings.Contains(res.stdout, "nothing was changed") {
+		!strings.Contains(res.stdout, "  would change     page: Would make the file\n") || !strings.Contains(res.stdout, "+a b") || !strings.Contains(res.stdout, "nothing was changed") {
 		t.Errorf("a trial: %v\n%s", res.err, res.stdout)
 	}
 	if res := runExecFleet(t, dir, "run", playbook, "box", "--set", "title=a b", "--yes"); res.err != nil || got("page") != "a b\n" || got("end") != "a b\n" ||

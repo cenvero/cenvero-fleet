@@ -312,6 +312,7 @@ func (d *doer) noAnswer(ctx context.Context, err error) answer {
 	switch why := serverwork.WhyNoAnswer(err.Error()); {
 	case d.r.ctx.Err() != nil && ctx.Err() != nil:
 		a.failure = d.stopped()
+		return a
 	case errors.As(err, &tooOld):
 		a.failure = impossible("Needs a newer agent")
 	case transport.RequestNotSent(err):

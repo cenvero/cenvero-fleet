@@ -414,6 +414,9 @@ func printPlaybookResult(out io.Writer, run runs.Run, pb playbook.Playbook, resu
 			if name == "" {
 				continue
 			}
+			if run.Check && step.Status == runs.StatusChanged {
+				name = "would change"
+			}
 			failure := step.Status == runs.StatusFailed || step.Status == runs.StatusUnreachable
 			if failure && !step.Ignored && failed == "" {
 				failed = pb.Steps[i].Name
