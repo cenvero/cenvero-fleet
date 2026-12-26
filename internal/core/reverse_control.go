@@ -645,6 +645,20 @@ func (h *ReverseHub) handleControl(ctx context.Context, conn net.Conn) bool {
 		}
 	}
 
+	if req.Type == controlTypeExecStream && req.BinaryLength == nil {
+		// The command's input follows the request's line. The end of that line
+		// may still be on its way: whether it came with the rest depends on how
+		// long the request is.
+		input, err := afterJSONLine(buffered, conn)
+		if err != nil {
+			_ = writeControlError(conn, "decode_error", "the control request is not a line")
+			return false
+		}
+		releaseReadSlot()
+		h.serveExecStream(ctx, conn, input, req)
+		return true
+	}
+
 	var attachment []byte
 	if req.BinaryLength == nil {
 		trailing, _ := io.ReadAll(buffered)
@@ -667,10 +681,6 @@ func (h *ReverseHub) handleControl(ctx context.Context, conn net.Conn) bool {
 	// The request is fully read and authenticated: hand the read slot back so
 	// a slow call does not hold up other callers' requests.
 	releaseReadSlot()
-	if req.Type == controlTypeExecStream {
-		h.serveExecStream(ctx, conn, buffered, req)
-		return true
-	}
 	framedResponse := mode == controlAuthMutual && slices.Contains(req.Accept, controlCapBinaryFrame)
 
 	var resp reverseControlResponse
