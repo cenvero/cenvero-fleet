@@ -34,7 +34,7 @@ struct ServicesPanel: View {
                     }
                 }
                 .width(min: 200, ideal: 280)
-                TableColumn("State") { Text($0.failed ? "Failed" : $0.subState.capitalized).foregroundStyle($0.failed ? Ink.red : Ink.text2) }.width(90)
+                TableColumn("State") { Text($0.failed ? "Failed" : $0.isRunning ? "Running" : "Not running").foregroundStyle($0.failed ? Ink.red : Ink.text2) }.width(90)
                 TableColumn("What it is") { Text($0.description ?? "").foregroundStyle(.secondary).lineLimit(1) }
                 TableColumn("") { service in
                     Menu {

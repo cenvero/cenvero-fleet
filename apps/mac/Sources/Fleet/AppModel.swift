@@ -58,7 +58,7 @@ struct Notice: Identifiable, Equatable {
 final class AppModel {
     enum Page: Hashable { case home, activity, updates, compare, run, playbooks, approvals, group(String) }
     /// The parts of a server's page.
-    enum Part: String, CaseIterable { case overview = "Overview", files = "Files", services = "Services", logs = "Logs", network = "Network" }
+    enum Part: String, CaseIterable { case overview = "Summary", files = "Files", services = "Services", logs = "Logs", network = "Network" }
 
     var setup: Setup = .looking
     /// False while a lost connection is being restored.

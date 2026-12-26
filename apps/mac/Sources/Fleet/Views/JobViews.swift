@@ -264,11 +264,16 @@ struct ResultRow: View {
     var result: Job.Result
     @State private var open = false
 
+    private var words: String {
+        if let summary = result.summary, !summary.isEmpty { return summary }
+        return result.state == .pending ? "Waiting for its turn" : result.state == .running ? "Working" : ""
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text(result.server).font(.system(size: 13, weight: .medium)).lineLimit(1).frame(width: 96, alignment: .leading)
-                Text(result.summary ?? (result.state == .pending ? "Waiting" : result.state == .running ? "Working" : "")).font(.system(size: 13)).foregroundStyle(result.state == .failed || result.state == .refused ? Ink.red : Ink.text2).fixedSize(horizontal: false, vertical: true).contentTransition(.opacity)
+                Text(words).font(.system(size: 13)).foregroundStyle(result.state == .failed || result.state == .refused ? Ink.red : Ink.text2).fixedSize(horizontal: false, vertical: true).contentTransition(.opacity)
                 Spacer(minLength: 4)
                 if result.state == .approval { Button("Review") { model.jobs.listOpen = false; model.show(.approvals) }.controlSize(.small) }
                 if let details = result.details, !details.isEmpty {

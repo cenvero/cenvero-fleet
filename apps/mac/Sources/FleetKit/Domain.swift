@@ -120,3 +120,15 @@ public extension Double {
     /// 0.42 as "42%".
     var percent: String { "\(Int((self * 100).rounded()))%" }
 }
+
+public extension Int64 {
+    /// A size as a person would say it: "330 GB", "12.3 MB", "512 bytes".
+    var size: String {
+        var value = Double(self), unit = 0
+        let units = ["KB", "MB", "GB", "TB", "PB"]
+        guard value >= 1000 else { return self == 1 ? "1 byte" : "\(self) bytes" }
+        value /= 1000
+        while value >= 999.5, unit < units.count - 1 { value /= 1000; unit += 1 }
+        return value.formatted(.number.precision(.fractionLength(0...(value < 99.95 ? 1 : 0)))) + " " + units[unit]
+    }
+}

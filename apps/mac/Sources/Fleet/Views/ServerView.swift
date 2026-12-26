@@ -11,6 +11,7 @@ struct ServerView: View {
     @State private var browser: Browser
     @State private var day: API.History.Row?
     @State private var detail: API.ServerDetail?
+    @State private var services: [API.Service]?
 
     init(name: String) {
         self.name = name
@@ -34,8 +35,15 @@ struct ServerView: View {
                 }
             }
             .navigationTitle(name)
+            .task(id: model.jobs.active.count) { // asks again when something was done to them
+                guard let client = model.client else { return }
+                if let now = try? await client.services(name).services { services = now }
+            }
             .task(id: model.history.to) {
-                guard let client = model.client else { return detail = model.isDemo ? Demo.detail : nil }
+                guard let client = model.client else {
+                    if model.isDemo { (detail, services) = (Demo.detail, Demo.detail.services) }
+                    return
+                }
                 day = try? await client.history(hours: 24, buckets: 96, server: name).servers.first
                 if let now = try? await client.server(name) { detail = now }
             }
@@ -53,7 +61,7 @@ struct ServerView: View {
             }
             HStack(alignment: .top, spacing: 16) {
                 VStack(spacing: 16) {
-                    RunningPanel(server: name, services: detail?.services ?? [])
+                    RunningPanel(server: name, services: services)
                     RecentPanel(events: detail?.events ?? [])
                 }
                 VStack(spacing: 16) {

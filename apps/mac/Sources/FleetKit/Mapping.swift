@@ -92,7 +92,7 @@ public extension History {
     var story: (title: String, more: String) {
         let trouble = events.filter { $0.kind == .offline || $0.kind == .alert }
         if let last = trouble.last(where: { $0.kind == .offline }) ?? trouble.last, let server = last.server {
-            let time = last.at.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute())
+            let time = last.at.formatted(.dateTime.hour().minute())
             let also = Set(trouble.compactMap(\.server)).subtracting([server]).count, calm = max(0, rows.count - 1 - also)
             var more: [String] = []
             if also > 0 { more.append(calm == 0 ? (also == 1 ? "The other server had trouble, too." : "The others had trouble, too.") : also == 1 ? "Another server had trouble, too." : "\(also) others had trouble, too.") }
@@ -119,7 +119,7 @@ public extension FileEntry {
 
     /// The time for today, the date for older ones.
     private static func moment(_ time: Date, _ now: Date) -> String {
-        let clock = Date.FormatStyle.dateTime.hour(.twoDigits(amPM: .omitted)).minute(), day = Date.FormatStyle.dateTime.day().month(.abbreviated)
+        let clock = Date.FormatStyle.dateTime.hour().minute(), day = Date.FormatStyle.dateTime.day().month(.abbreviated)
         if Calendar.current.isDate(time, inSameDayAs: now) { return time.formatted(clock) }
         return now.timeIntervalSince(time) < 300 * 86400 ? time.formatted(day) + ", " + time.formatted(clock) : time.formatted(day.year())
     }

@@ -17,13 +17,15 @@ private struct PanelTitle<Trailing: View>: View {
 struct RunningPanel: View {
     @Environment(AppModel.self) private var model
     var server: String
-    var services: [API.Service]
+    /// nil until the server has named them.
+    var services: [API.Service]?
 
     var body: some View {
-        let shown = services.sorted { ($0.failed ? 0 : 1, $0.title.lowercased()) < ($1.failed ? 0 : 1, $1.title.lowercased()) }.prefix(6)
+        let shown = (services ?? []).filter(\.matters).sorted { ($0.failed ? 0 : 1, $0.title.lowercased()) < ($1.failed ? 0 : 1, $1.title.lowercased()) }.prefix(6)
         VStack(alignment: .leading, spacing: 14) {
             PanelTitle(text: "Running here") { Button("All services") { model.part = .services }.buttonStyle(.plain).font(.system(size: 13)).foregroundStyle(Ink.accent) }
-            if shown.isEmpty { Text("Fleet watches no services here yet. Choose some under Services.").font(.reading).foregroundStyle(Ink.text2) }
+            if services == nil { ProgressView().controlSize(.small) }
+            else if shown.isEmpty { Text("No service that needs a look. The whole list is under Services.").font(.reading).foregroundStyle(Ink.text2) }
             ForEach(shown) { ServiceLine(server: server, service: $0) }
         }
         .panel()
@@ -73,7 +75,7 @@ struct StoragePanel: View {
             }
             if let used = metrics?.diskUsedBytes, let total = metrics?.diskTotalBytes, total > 0 {
                 let share = min(1, Double(used) / Double(total)), tight = share > 0.85
-                Text("\((total - used).formatted(.byteCount(style: .file))) free of \(total.formatted(.byteCount(style: .file)))").font(.system(size: 20, weight: .semibold)).tracking(-0.3).foregroundStyle(tight ? Ink.red : Ink.text)
+                Text("\((total - used).size) free of \(total.size)").font(.system(size: 20, weight: .semibold)).tracking(-0.3).foregroundStyle(tight ? Ink.red : Ink.text)
                 GeometryReader { proxy in
                     ZStack(alignment: .leading) {
                         Capsule().fill(Ink.text.opacity(0.09))
@@ -90,7 +92,7 @@ struct StoragePanel: View {
                             HStack(spacing: 11) {
                                 Image(systemName: item.folder == false ? "doc" : "folder.fill").font(.system(size: 13)).foregroundStyle(Ink.accent).frame(width: 18)
                                 VStack(alignment: .leading, spacing: 5) {
-                                    HStack { Text(item.path).font(.system(size: 13)).lineLimit(1).truncationMode(.middle); Spacer(); Text(item.bytes.formatted(.byteCount(style: .file))).font(.system(size: 13)).monospacedDigit().foregroundStyle(Ink.text2) }
+                                    HStack { Text(item.path).font(.system(size: 13)).lineLimit(1).truncationMode(.middle); Spacer(); Text(item.bytes.size).font(.system(size: 13)).monospacedDigit().foregroundStyle(Ink.text2) }
                                     GeometryReader { proxy in Capsule().fill(Ink.accent.opacity(0.55)).frame(width: max(3, proxy.size.width * Double(item.bytes) / largest)) }.frame(height: 4)
                                 }
                             }

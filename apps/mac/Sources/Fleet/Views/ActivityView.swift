@@ -65,7 +65,7 @@ struct ActivityView: View {
     private func detail(_ history: History, _ focus: Double) -> some View {
         let events = told(history, focus), span = history.to.timeIntervalSince(history.from)
         let from = history.from.addingTimeInterval(span * max(0, focus - 0.03)), to = history.from.addingTimeInterval(span * min(1, focus + 0.03))
-        let style: Date.FormatStyle = model.hours > 24 ? .dateTime.day().month(.abbreviated).hour(.twoDigits(amPM: .omitted)).minute() : .dateTime.hour(.twoDigits(amPM: .omitted)).minute()
+        let style: Date.FormatStyle = model.hours > 24 ? .dateTime.day().month(.abbreviated).hour().minute() : .dateTime.hour().minute()
         return HStack(alignment: .top, spacing: 28) {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Between \(from.formatted(style)) and \(to.formatted(style))").font(.heading)
@@ -74,8 +74,8 @@ struct ActivityView: View {
                     ForEach(events.suffix(40)) { told in
                         let event = told.event
                         HStack(alignment: .firstTextBaseline, spacing: 14) {
-                            Text(event.at.formatted(style)).font(.unit(12.5)).foregroundStyle(Ink.text3)
-                            Text("\(Text(event.title).fontWeight(.semibold).foregroundStyle(event.kind == .offline || event.kind == .alert ? Ink.red : Ink.text)) \(event.kind == .exec && !model.isDemo ? "" : event.detail)").font(.reading).textSelection(.enabled)
+                            Text(event.at.formatted(style)).font(.unit(12.5)).foregroundStyle(Ink.text3).frame(minWidth: 58, alignment: .leading)
+                            Text("\(Text(event.title).fontWeight(.semibold).foregroundStyle(event.kind == .offline || event.kind == .alert ? Ink.red : Ink.text)) \(event.kind == .exec && !model.isDemo ? "" : event.detail)").font(.reading).textSelection(.enabled).lineLimit(1).truncationMode(.middle).help(event.kind == .exec ? "" : event.detail)
                             if event.kind == .exec, !event.detail.isEmpty, !model.isDemo { More(text: event.detail) }
                             if !model.isDemo {
                                 ForEach(told.servers.prefix(4).filter { !event.title.contains($0) }, id: \.self) { server in
@@ -130,7 +130,7 @@ struct Timeline: View {
         while date < end {
             let number = unit == .day ? calendar.dateComponents([.day], from: .distantPast, to: date).day ?? 0 : calendar.component(unit, from: date)
             if number % every == 0 {
-                out.append((date, unit == .day ? date.formatted(.dateTime.day().month(.abbreviated)) : date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute())))
+                out.append((date, unit == .day ? date.formatted(.dateTime.day().month(.abbreviated)) : date.formatted(unit == .hour ? .dateTime.hour() : .dateTime.hour().minute())))
             }
             date = calendar.date(byAdding: unit, value: 1, to: date) ?? end
         }

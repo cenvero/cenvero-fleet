@@ -137,7 +137,7 @@ struct FilesPanel: View {
                 Label { Text(entry.name).lineLimit(1) } icon: { Image(systemName: entry.isFolder ? "folder.fill" : entry.isLink ? "arrow.turn.up.right" : "doc.text").foregroundStyle(browser.selection.contains(entry.name) ? AnyShapeStyle(.primary) : AnyShapeStyle(entry.isFolder ? Ink.accent : Ink.text3)) }
                     .font(.unit(12.5))
             }
-            TableColumn("Size") { entry in Text(entry.isFolder ? "" : entry.size.formatted(.byteCount(style: .file))).monospacedDigit() }.width(78).alignment(.trailing)
+            TableColumn("Size") { entry in Text(entry.isFolder ? "" : entry.size.size).monospacedDigit() }.width(78).alignment(.trailing)
             TableColumn("Changed") { Text($0.changed).foregroundStyle(.secondary) }.width(112).alignment(.trailing)
         }
         .scrollContentBackground(.hidden).alternatingRowBackgrounds(.disabled)
@@ -185,7 +185,7 @@ struct FilesPanel: View {
     private var summary: String {
         let chosen = browser.chosen
         guard !chosen.isEmpty else { return browser.entries.count == 1 ? "1 item" : "\(browser.entries.count) items" }
-        let size = chosen.contains(where: \.isFolder) ? "" : ", " + chosen.reduce(0) { $0 + $1.size }.formatted(.byteCount(style: .file))
+        let size = chosen.contains(where: \.isFolder) ? "" : ", " + chosen.reduce(0) { $0 + $1.size }.size
         return "\(chosen.count) selected" + size
     }
 
@@ -289,7 +289,7 @@ private struct Reader: View {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(entry.name).font(.unit(15, .semibold)).lineLimit(1)
-                    Text("\(server), \(entry.size.formatted(.byteCount(style: .file)))" + (file?.truncated == true ? ", the first 256 KB" : "")).font(.system(size: 12.5)).foregroundStyle(Ink.text3)
+                    Text("\(server), \(entry.size.size)" + (file?.truncated == true ? ", the first 256 KB" : "")).font(.system(size: 12.5)).foregroundStyle(Ink.text3)
                 }
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction).controlSize(.large)

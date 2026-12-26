@@ -81,7 +81,7 @@ struct UpdatesView: View {
                 Text(sentence(row, result)).font(.system(size: 13)).foregroundStyle(result?.state == .failed ? Ink.red : Ink.text2).lineLimit(1).truncationMode(.tail)
             }
             Spacer(minLength: 20)
-            if row.restart { Button("Restart to finish…") { model.jobs.ask("restart", on: [row.server.name], in: model) }.buttonStyle(.glass) }
+            if row.restart, row.installed?.state.isOver != false { Button("Restart to finish…") { model.jobs.ask("restart", on: [row.server.name], in: model) }.buttonStyle(.glass) }
             if row.installed?.state.isOver == false { ProgressView().controlSize(.small) } else if row.count > 0 { Button("Install…") { model.jobs.ask("install-updates", on: [row.server.name], in: model) }.buttonStyle(.glass) }
         }
         .controlSize(.large).padding(.horizontal, 18).padding(.vertical, 14)
@@ -99,7 +99,10 @@ struct UpdatesView: View {
 
     private func sentence(_ row: Row, _ result: Job.Result?) -> String {
         guard let result else { return row.server.health == .offline ? "No answer" : "Not asked yet" }
-        guard row.count > 0, let names = result.value?.names, !names.isEmpty else { return result.summary ?? "" }
+        guard row.count > 0, let names = result.value?.names, !names.isEmpty else {
+            if let summary = result.summary, !summary.isEmpty { return summary }
+            return result.state == .pending ? "Waiting for its turn" : result.state == .running ? "Working" : ""
+        }
         let shown = names.prefix(3).joined(separator: ", "), rest = row.count - min(3, names.count)
         return (row.security > 0 ? (row.security == row.count ? "All for security: " : "\(row.security) for security: ") : "") + shown + (rest > 0 ? " and \(rest) more" : "")
     }

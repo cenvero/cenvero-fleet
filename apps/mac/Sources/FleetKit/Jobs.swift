@@ -138,12 +138,13 @@ public extension API.Service {
     var isRunning: Bool { activeState == "active" }
 
     /// What people call it.
-    var title: String {
-        let known = ["postgresql": "PostgreSQL", "mysql": "MySQL", "mariadb": "MariaDB", "mongod": "MongoDB", "redis": "Redis", "redis-server": "Redis", "nginx": "nginx", "apache2": "Apache", "httpd": "Apache",
+    var title: String { Self.known[short] ?? short }
+    /// Whether it is worth showing without being asked.
+    var matters: Bool { tracked == true || failed || (isRunning && Self.known[short] != nil) }
+
+    private static let known = ["postgresql": "PostgreSQL", "mysql": "MySQL", "mariadb": "MariaDB", "mongod": "MongoDB", "redis": "Redis", "redis-server": "Redis", "nginx": "nginx", "apache2": "Apache", "httpd": "Apache",
                      "docker": "Docker", "containerd": "containerd", "ssh": "Remote login", "sshd": "Remote login", "cron": "Scheduled jobs", "crond": "Scheduled jobs", "fleet-agent": "Fleet agent",
                      "cenvero-fleet-agent": "Fleet agent", "php-fpm": "PHP", "caddy": "Caddy", "haproxy": "HAProxy", "postfix": "Mail (Postfix)", "chronyd": "Clock", "chrony": "Clock", "systemd-timesyncd": "Clock"]
-        return known[short] ?? short
-    }
 }
 
 /// What a port is for.

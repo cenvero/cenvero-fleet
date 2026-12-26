@@ -77,6 +77,11 @@ import Testing
         #expect(Job.answers(results) == [Job.Answer(text: "1.30", servers: ["a", "b"]), Job.Answer(text: "1.28", servers: ["c"])])
     }
 
+    @Test func sizesAreRounded() {
+        let texts = [Int64(1), 999, 1500, 12_340_000, 330_430_000_000, 999_960_000].map { $0.size.replacing(",", with: ".") }
+        #expect(texts == ["1 byte", "999 bytes", "1.5 KB", "12.3 MB", "330 GB", "1 GB"])
+    }
+
     @Test func aStateFromTheFutureIsNoError() throws {
         let result = try API.decoder().decode(Job.Result.self, from: Data(#"{"server":"a","state":"waiting-for-godot"}"#.utf8))
         #expect(result.state == .running)
