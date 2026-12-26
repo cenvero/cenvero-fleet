@@ -156,7 +156,7 @@ internal sealed partial class StepRow : UserControl
         form.Children.Add(With(field.Id, labelled));
     }
 
-    private StackPanel With(string field, FrameworkElement item) => new() { Children = { item, errors[field] = new FieldError() } };
+    private StackPanel With(string field, FrameworkElement item) => new() { Children = { item, (errors[field] = new FieldError()) } };
 
     /// <summary>Says what is wrong at its field; what has no field here is said below the step's name.</summary>
     public void Show(IReadOnlyList<Problem> problems)

@@ -422,7 +422,7 @@ public sealed partial class MainWindow : Window
         foreach (var item in Nav.MenuItems.Append(Nav.SettingsItem).OfType<NavigationViewItem>())
         {
             if (item.Icon is not { } icon) continue;
-            if (item == Nav.SettingsItem ? place == "settings" : (string?)item.Tag == place) icon.Foreground = Controls.Paint.Brush(Controls.Paint.HighContrast ? "InkChosen" : "InkAccent", Root.ActualTheme); else icon.ClearValue(IconElement.ForegroundProperty);
+            if (ReferenceEquals(item, Nav.SettingsItem) ? place == "settings" : (string?)item.Tag == place) icon.Foreground = Controls.Paint.Brush(Controls.Paint.HighContrast ? "InkChosen" : "InkAccent", Root.ActualTheme); else icon.ClearValue(IconElement.ForegroundProperty);
         }
         Nav.SelectedItem = place == "settings" ? Nav.SettingsItem : Nav.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(i => (string?)i.Tag == place) ?? HomeItem;
     }

@@ -209,7 +209,7 @@ public sealed partial class BookEditorView : UserControl
 
     private StackPanel With(string field, FrameworkElement item, string about = "")
     {
-        var panel = new StackPanel { Children = { item, errors[field] = new FieldError() } };
+        var panel = new StackPanel { Children = { item, (errors[field] = new FieldError()) } };
         if (about.Length > 0) panel.Children.Add(new TextBlock { Text = about, Style = Paint.Style("Quiet"), TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.None, Margin = new Thickness(0, 8, 0, 0) });
         return panel;
     }

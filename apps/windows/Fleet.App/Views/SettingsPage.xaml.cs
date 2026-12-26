@@ -26,7 +26,6 @@ public sealed partial class SettingsPage : Page
         ShowSteps();
         ShowApp();
         ready = true;
-        ShowToggles();
         FleetTitle.Text = main.Model.IsDemo ? "Version 3.0.0" : main.Model.Hello is { } hello ? $"Version {hello.Version.TrimStart('v')}" : "Not connected";
         if (main.Model.IsDemo) FleetText.Text = "Fleet is up to date";
         else Loaded += async (_, _) => await Read(false);
@@ -119,7 +118,6 @@ public sealed partial class SettingsPage : Page
         if (!ready) return;
         (main.Preferences.Notify, main.Preferences.StayInTray) = (Notify.IsOn, Tray.IsOn);
         main.Preferences.Save();
-        ShowToggles();
     }
 
 }
