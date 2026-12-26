@@ -47,11 +47,11 @@ public sealed partial class SummaryPanel : UserControl, IDrawn
         void Draw(Chart chart, double? value, double limit, IReadOnlyList<double?>? series, string words)
         {
             var reading = Reading.Of(value, limit, series);
-            chart.Show(reading, series, from, to, words.Length > 0 ? words : reading.Usual is { } usual ? $"usually {usual.Low.Percent()} to {usual.High.Percent()}" : "");
+            chart.Show(reading, series, from, to, words);
         }
         Draw(Disk, server?.Disk, Limits.Disk, day?.Disk, metrics is { DiskUsedBytes: > 0 and var used, DiskTotalBytes: > 0 and var total } ? Of(Numbers.Bytes(used), Numbers.Bytes(total)) : "");
-        Draw(Cpu, server?.Cpu, Limits.Cpu, day?.Load, "");
-        Draw(Memory, server?.Memory, Limits.Memory, day?.Memory, "");
+        Draw(Cpu, server?.Cpu, Limits.Cpu, day?.Load, server?.Cpu is null ? "" : Wording.Course(day?.Load, server.Cpu));
+        Draw(Memory, server?.Memory, Limits.Memory, day?.Memory, server?.Memory is null ? "" : Wording.Course(day?.Memory, server.Memory));
 
         var all = facts?.Services;
         List<Api.Service> services = [.. (facts?.Telling ?? []).Take(Most)];
@@ -106,7 +106,7 @@ public sealed partial class SummaryPanel : UserControl, IDrawn
 }
 
 /// <summary>Beside a server's page: its problem, what takes the space, what it is, and what happened to it.</summary>
-public sealed partial class AboutServer(string name, Action<string> openFolder) : DetailsPane
+public sealed partial class AboutServer(string name, Action<string> openFolder, bool isBeside = false) : DetailsPane
 {
     private const int MostFolders = 6, MostEvents = 5;
 
@@ -120,12 +120,16 @@ public sealed partial class AboutServer(string name, Action<string> openFolder) 
         List<Api.Event> events = [.. (facts?.Detail?.Events ?? []).TakeLast(MostEvents).Reverse()];
         Fill(name, $"{server.Health} {server.Uptime} {insight} {facts?.ReadAt} {row.Count} {row.Newest?.StateName} {measured?.StateName} {measured?.Summary} {jobs.Offers.Count} {events.Count}", () =>
         [
-            insight is null && !lost ? null : Pane.Part("Problem",
-                Pane.Words(model.Trouble(server) ?? "", lost ? "InkRed" : "InkAmber"),
-                insight is { Detail.Length: > 0 } ? Pane.Words(insight.Detail) : null, Plainly.Matters(insight?.Kind ?? InsightKind.Offline) is { Length: > 0 } matters ? Apart(Pane.Words(matters, "InkText3"), 6) : null, insight is null ? null : Apart(Pane.Steps(Main, insight))),
-            lost || measured is null && !jobs.Can("disk-space", name) ? null : Pane.Explained("Largest folders", Help.Folders, Folders(measured)),
+            !isBeside ? null : new StackPanel
+            {
+                Margin = new Thickness(0, 0, 0, 16),
+                Children = { Pane.Title(name), new TextBlock { Text = $"{server.Group}, {server.Platform}", Style = Paint.Style("Quiet") }, Pane.Acts(Pane.Act("Files", null, () => Main.Go("files:" + name)), Pane.Act("Logs", null, () => Main.Open(name, Part.Logs)), Pane.Act("Open", null, () => Main.Open(name))) },
+            },
+            model.Trouble(server) is { } trouble ? new TextBlock { Text = trouble, Style = Paint.Style("Section"), Foreground = Paint.Brush(lost ? "InkRed" : "InkAmber"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12) } : null,
+            .. insight is null && !lost ? [] : Pane.Advised(Main, insight?.Kind ?? InsightKind.Offline, insight),
+            lost || measured is null && !jobs.Can("disk-space", name) ? null : Pane.Explained("Largest folders", Glossary.Folders, Folders(measured)),
             Pane.Part("Server", Pane.Pairs(ServerDetails.About(server, facts, row)), Updates(row, lost)),
-            events.Count == 0 ? null : Pane.Part("Recent", events.Select(e => Pane.Line(e.Title, e.Kind == "transfer" ? Wording.FileNames(e.Detail) : e.Kind == "exec" && e.Task is null ? "" : e.Detail, Wording.Moment(e.At, model.Now), e.Kind is "offline" ? new StatusSign { Health = Health.Offline } : null, go: () => Main.Go("activity")))),
+            events.Count == 0 ? null : Pane.Part("Recent", events.Select(e => Pane.Event(e.Title, e.Kind == "transfer" ? Wording.FileNames(e.Detail) : e.Kind == "exec" && e.Task is null ? "" : e.Detail, Wording.Moment(e.At, model.Now), e.Kind is "offline" ? new StatusSign { Health = Health.Offline } : null, () => Main.Go("activity")))),
         ]);
     }
 

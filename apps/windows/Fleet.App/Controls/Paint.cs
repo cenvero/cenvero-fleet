@@ -46,7 +46,17 @@ public static class Paint
     public static Color Color(string name, ElementTheme theme = ElementTheme.Default) => Find(name, theme) is SolidColorBrush brush ? brush.Color : Colors.Magenta;
 
     public static Color Fade(this Color color, double opacity) => global::Windows.UI.Color.FromArgb((byte)Math.Round(color.A * Math.Clamp(opacity, 0, 1)), color.R, color.G, color.B);
-    public static SolidColorBrush Brush(string name, ElementTheme theme = ElementTheme.Default) => new(Color(name, theme));
+    /// <summary>One brush for each color, for everything that has it: a table of many lines asks for a few hundred of them.</summary>
+    public static SolidColorBrush Brush(string name, ElementTheme theme = ElementTheme.Default)
+    {
+        if (theme == ElementTheme.Default) theme = Theme;
+        return Brushes.TryGetValue((name, theme), out var known) ? known : Brushes[(name, theme)] = new(Color(name, theme));
+    }
+
+    /// <summary>The colors themselves are others now, as with high contrast.</summary>
+    public static void Forget() => Brushes.Clear();
+    private static readonly Dictionary<(string, ElementTheme), SolidColorBrush> Brushes = [];
+    public static SolidColorBrush Solid(Color color) => new(color);
     public static Style Style(string name) => (Style)Application.Current.Resources[name];
 
     /// <summary>A shape from its short form, such as "M0,0 L10,10".</summary>

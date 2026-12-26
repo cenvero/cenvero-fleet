@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (C) 2026 Cenvero / Shubhdeep Singh -->
+<UserControl
+    x:Class="Fleet.App.Controls.Sheet"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:c="using:Fleet.App.Controls">
+    <UserControl.Resources>
+        <CollectionViewSource x:Name="Source" IsSourceGrouped="True" />
+        <DataTemplate x:Key="SheetLine" x:DataType="c:SheetRow">
+            <c:SheetCells Row="{x:Bind}" />
+        </DataTemplate>
+        <DataTemplate x:Key="SheetHead" x:DataType="c:SheetGroup">
+            <c:SectionTitle Height="{x:Bind High}" Margin="20,0,12,0" More="{x:Bind Words}" Title="{x:Bind Title}" />
+        </DataTemplate>
+        <!-- The name of a section between the lines -->
+        <Style x:Key="SheetSection" TargetType="ListViewHeaderItem">
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Margin" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListViewHeaderItem">
+                        <Border Background="{ThemeResource Canvas}">
+                            <ContentPresenter Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}" />
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <ContentPresenter x:Name="Fixed" HorizontalContentAlignment="Stretch" />
+        <ListView
+            x:Name="List"
+            Grid.Row="1"
+            ContextRequested="ShowMenu"
+            DoubleTapped="OpenTapped"
+            ItemContainerStyle="{StaticResource OpenRow}"
+            ItemTemplate="{StaticResource SheetLine}"
+            PreviewKeyDown="Key"
+            SelectionChanged="Chosen"
+            SelectionMode="Single">
+            <ListView.ItemContainerTransitions>
+                <TransitionCollection />
+            </ListView.ItemContainerTransitions>
+            <ListView.GroupStyle>
+                <GroupStyle HeaderContainerStyle="{StaticResource SheetSection}" HeaderTemplate="{StaticResource SheetHead}" />
+            </ListView.GroupStyle>
+        </ListView>
+    </Grid>
+</UserControl>

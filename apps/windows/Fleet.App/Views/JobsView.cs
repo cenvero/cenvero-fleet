@@ -6,21 +6,20 @@ using Microsoft.UI.Text;
 
 namespace Fleet.App.Views;
 
-/// <summary>What goes on and what was done, below the button in the title bar.</summary>
+/// <summary>What goes on and what was done, above the bar at the lower edge.</summary>
 public sealed partial class JobsView : UserControl
 {
     private const int Most = 12;
     private readonly MainWindow main;
     private readonly StackPanel list = new();
-    private readonly StackPanel nothing = new() { Padding = new Thickness(36, 44, 36, 48), Spacing = 10 };
+    private readonly StackPanel nothing = new() { Padding = new Thickness(24, 20, 24, 22), Spacing = 2 };
 
     public JobsView(MainWindow main)
     {
         this.main = main;
         Width = 460;
-        nothing.Children.Add(new FontIcon { Glyph = "\uE9D5", FontSize = 32, Foreground = Paint.Brush("InkText3") });
-        nothing.Children.Add(new TextBlock { Text = "Nothing yet", Style = Paint.Style("RowName"), HorizontalAlignment = HorizontalAlignment.Center });
-        nothing.Children.Add(new TextBlock { Text = "Restarts, updates and everything else you ask your servers to do shows up here.", Style = Paint.Style("Reading"), HorizontalTextAlignment = TextAlignment.Center });
+        nothing.Children.Add(new TextBlock { Text = "Nothing yet", Style = Paint.Style("RowName"), });
+        nothing.Children.Add(new TextBlock { Text = "Restarts, updates and everything else you ask your servers to do shows up here", Style = Paint.Style("Reading")});
         Content = new ScrollViewer { MaxHeight = 560, Content = new Grid { Children = { list, nothing } } };
         Loaded += (_, _) => { main.Model.Jobs.PropertyChanged += Changed; Show(); };
         Unloaded += (_, _) => main.Model.Jobs.PropertyChanged -= Changed;
@@ -54,7 +53,7 @@ internal sealed partial class JobCard : UserControl
     private readonly TextBlock title = new() { Style = Paint.Style("RowName"), FontSize = 14 }, more = new() { Style = Paint.Style("Quiet") };
     private readonly Button stop = new() { Content = "Stop", Style = Paint.Style("ChipButton") };
     private readonly FontIcon arrow = new() { FontSize = 12 };
-    private readonly Button toggle = new() { Style = Paint.Style("QuietButton") };
+    private readonly Button toggle = new() { Style = Paint.Style("QuietButton"), Padding = default, Width = 28, Height = 28, HorizontalContentAlignment = HorizontalAlignment.Center };
     private readonly ProgressBar bar = new() { Maximum = 1, Margin = new Thickness(21, 9, 8, 2) };
     private readonly StackPanel rows = new() { Spacing = 6, Margin = new Thickness(21, 9, 8, 4) };
     private bool isOpen, chosen;
@@ -85,7 +84,7 @@ internal sealed partial class JobCard : UserControl
 
     public void Show(JobRun run, bool isFirst)
     {
-        outside.Padding = new Thickness(26, isFirst ? 24 : 12, 18, 14);
+        outside.Padding = new Thickness(18, isFirst ? 14 : 9, 12, 9);
         sign.State = run.Sign;
         (title.Text, more.Text) = (run.Words, run.Where(main.Model.Now));
         stop.Visibility = run.CanStop ? Visibility.Visible : Visibility.Collapsed;
@@ -145,7 +144,7 @@ internal sealed partial class ResultRow : UserControl
         body.Children.Add(line);
         if (string.IsNullOrEmpty(result.Details)) return;
         var details = ServerMenu.Details(result.Details);
-        details.Margin = new Thickness(124, 0, 0, 0);
+        details.Margin = new Thickness(112, 0, 0, 0);
         body.Children.Add(details);
     }
 }

@@ -17,6 +17,7 @@ namespace Fleet.Core;
 [JsonSerializable(typeof(JobResult))]
 [JsonSerializable(typeof(JobList))]
 [JsonSerializable(typeof(JobOrder))]
+[JsonSerializable(typeof(JobPreview))]
 [JsonSerializable(typeof(Step))]
 [JsonSerializable(typeof(StepsEnd))]
 [JsonSerializable(typeof(NewServer))]

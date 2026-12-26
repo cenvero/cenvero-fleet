@@ -42,26 +42,10 @@ internal static class ServerMenu
         return menu;
     }
 
-    /// <summary>The names of servers, each a way to its page.</summary>
-    public static void Chips(FlowPanel panel, IReadOnlyList<string> names, Action<string>? open, int most = 12)
-    {
-        panel.Children.Clear();
-        foreach (var name in names.Take(most))
-        {
-            var chip = new Button { Content = name, Style = Paint.Style("ChipButton"), IsHitTestVisible = open is not null, IsTabStop = open is not null };
-            if (open is not null) chip.Click += (_, _) => open(name);
-            panel.Children.Add(chip);
-        }
-        if (names.Count <= most) return;
-        var more = new TextBlock { Text = $"and {names.Count - most} more", Style = Paint.Style("Quiet"), Margin = new Thickness(4, 7, 0, 0) };
-        ToolTipService.SetToolTip(more, string.Join(", ", names));
-        panel.Children.Add(more);
-    }
-
     /// <summary>Technical text, small and only when asked for: a link that opens it.</summary>
     public static StackPanel Details(string text)
     {
-        var words = new TextBlock { Text = text, Style = Paint.Style("Code"), FontSize = 13, LineHeight = 21, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, Margin = new Thickness(20, 16, 20, 18) };
+        var words = new TextBlock { Text = text, Style = Paint.Style("Code"), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, Margin = new Thickness(12, 9, 12, 10) };
         var box = new Border { Style = Paint.Style("FieldBox"), Padding = new Thickness(0), Visibility = Visibility.Collapsed, Child = new ScrollViewer { MaxHeight = 240, Content = words } };
         var link = new HyperlinkButton { Content = "Details", Style = Paint.Style("LinkButton") };
         link.Click += (_, _) =>
@@ -69,6 +53,6 @@ internal static class ServerMenu
             var opens = box.Visibility == Visibility.Collapsed;
             (box.Visibility, link.Content) = (opens ? Visibility.Visible : Visibility.Collapsed, opens ? "Hide the details" : "Details");
         };
-        return new StackPanel { Spacing = 12, Children = { link, box } };
+        return new StackPanel { Spacing = 6, Children = { link, box } };
     }
 }

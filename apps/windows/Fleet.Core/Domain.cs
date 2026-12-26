@@ -63,13 +63,6 @@ public sealed record Past(DateTimeOffset From, DateTimeOffset To, IReadOnlyList<
     /// <summary>Where a moment lies between From (0) and To (1).</summary>
     public double Position(DateTimeOffset at) => To > From ? Math.Clamp((at - From) / (To - From), 0, 1) : 0;
     public DateTimeOffset At(double position) => From + (To - From) * Math.Clamp(position, 0, 1);
-
-    /// <summary>Where to look first: at the last trouble, else at now.</summary>
-    public double Start => Events.LastOrDefault(e => e.IsTrouble) is { } trouble ? Position(trouble.At) : 1;
-
-    /// <summary>The events near a position, each once, with all the servers it touched.</summary>
-    public List<(Activity Event, List<string> Servers)> Near(double position, double reach) =>
-        [.. Events.Where(e => Math.Abs(Position(e.At) - position) < reach).GroupBy(e => (e.At, e.Title, e.Detail)).Select(same => (same.First(), same.Select(e => e.Server).OfType<string>().ToList()))];
 }
 
 /// <summary>Servers that gave the same answer to a command. Status is ok, failed, timeout, error, blocked, staged or cancelled.</summary>

@@ -5,23 +5,18 @@
     x:Class="Fleet.App.Views.JobDialog"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:c="using:Fleet.App.Controls"
     CloseButtonText="Cancel"
     DefaultButton="Primary"
     Style="{StaticResource DefaultContentDialogStyle}">
-    <StackPanel Width="500" Spacing="26">
-        <Grid ColumnSpacing="20">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="*" />
-            </Grid.ColumnDefinitions>
-            <c:Badge x:Name="Sign" Width="56" Height="56" CornerRadius="6" VerticalAlignment="Top" Ink="Accent" />
-            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="5">
-                <TextBlock x:Name="TitleText" Style="{StaticResource CardTitle}" />
-                <TextBlock x:Name="About" Style="{StaticResource Reading}" />
-            </StackPanel>
-        </Grid>
-        <c:FlowPanel x:Name="Servers" Gap="8" Visibility="Collapsed" />
-        <StackPanel x:Name="Fields" Spacing="20" Visibility="Collapsed" />
-    </StackPanel>
+    <ScrollViewer Style="{StaticResource PageScroller}">
+        <StackPanel Width="440">
+            <TextBlock x:Name="About" Style="{StaticResource Reading}" />
+            <StackPanel x:Name="Servers" Margin="0,14,0,0" />
+            <StackPanel x:Name="Fields" Margin="0,14,0,0" Spacing="12" Visibility="Collapsed" />
+            <!-- For those who want to see the commands. Closed at first, and not there while this Fleet cannot say. -->
+            <Expander x:Name="Runs" Margin="0,16,0,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Header="Show what runs" Visibility="Collapsed">
+                <StackPanel x:Name="Commands" Spacing="10" />
+            </Expander>
+        </StackPanel>
+    </ScrollViewer>
 </ContentDialog>

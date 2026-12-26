@@ -4,13 +4,12 @@
 using System.ComponentModel;
 using Fleet.App.Controls;
 using Microsoft.UI.Xaml.Input;
-using Microsoft.UI.Xaml.Navigation;
 using Windows.System;
 
 namespace Fleet.App.Views;
 
 /// <summary>All servers, or those of a group, to look through: with a filter, in the order of any column, and with the details of what is picked beside them.</summary>
-public sealed partial class ServersPage : Page, IPlace
+public sealed partial class ServersPage : UserControl, IPlace
 {
     private readonly MainWindow main = MainWindow.Current;
     private readonly ServerDetails picked = new();
@@ -20,7 +19,6 @@ public sealed partial class ServersPage : Page, IPlace
     public ServersPage()
     {
         InitializeComponent();
-        NavigationCacheMode = NavigationCacheMode.Enabled;
         Table.Above = null;
         Table.Empty = "No server fits";
         Which.SelectedItem = Which.Items[0];
@@ -30,19 +28,19 @@ public sealed partial class ServersPage : Page, IPlace
     /// <summary>What the page is asked for to show only those that need somebody.</summary>
     public const string Problems = ":problems";
     public FrameworkElement Details => picked;
-    public UIElement? Tools => null;
     public bool Land() => Table.Land();
     /// <summary>For the pictures.</summary>
     internal ServerTable Servers => Table;
     internal void Filter(string words, int which = 0) => (Words.Text, Which.SelectedItem) = (words, Which.Items[which]);
 
     /// <summary>The name of a group, "problems" for all that need somebody, or nothing for all.</summary>
-    protected override void OnNavigatedTo(NavigationEventArgs args)
+    public void Come(object? what, bool isNew)
     {
-        var wanted = args.Parameter as string;
+        var wanted = what as string;
+        Table.Rests = false;
         main.Model.PropertyChanged += Changed;
         main.Model.Jobs.PropertyChanged += JobsChanged;
-        if (args.NavigationMode == NavigationMode.New || wanted != this.wanted)
+        if (isNew || wanted != this.wanted)
         {
             changing = true;
             this.wanted = wanted;
@@ -55,8 +53,9 @@ public sealed partial class ServersPage : Page, IPlace
         picked.Show();
     }
 
-    protected override void OnNavigatedFrom(NavigationEventArgs args)
+    public void Leave()
     {
+        Table.Rests = true;
         main.Model.PropertyChanged -= Changed;
         main.Model.Jobs.PropertyChanged -= JobsChanged;
     }

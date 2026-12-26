@@ -30,7 +30,7 @@ internal sealed partial class TerminalJson : JsonSerializerContext;
 /// in. The page is a part of the app: it is shown with everything switched off
 /// that a browser could do besides, and nothing else can be opened in it.
 /// </summary>
-public sealed partial class TerminalPanel : UserControl
+public sealed partial class TerminalPanel : UserControl, Controls.IDrawn
 {
     private const string Host = "terminal.fleet.example";
     private static Task<CoreWebView2Environment>? shared;
@@ -46,7 +46,13 @@ public sealed partial class TerminalPanel : UserControl
     public TerminalPanel()
     {
         InitializeComponent();
-        Web.DefaultBackgroundColor = Controls.Paint.Rgb(0x121213);
+        Web.DefaultBackgroundColor = Controls.Paint.Color("Term");
+    }
+
+    public void Redraw()
+    {
+        Web.DefaultBackgroundColor = Controls.Paint.Color("Term");
+        Send(new() { Type = "theme", Text = Controls.Paint.Theme == ElementTheme.Light ? "light" : "dark" });
     }
 
     /// <summary>Ends the shell and the browser it is shown in, with its processes.</summary>
@@ -60,6 +66,13 @@ public sealed partial class TerminalPanel : UserControl
 
     /// <summary>Whether typing goes to the terminal once it is there.</summary>
     public bool TakesFocus { get; set; }
+    /// <summary>One can type in it right away.</summary>
+    public bool Land()
+    {
+        if (!Web.Focus(FocusState.Programmatic)) return false;
+        Send(new() { Type = "focus" });
+        return true;
+    }
 
     /// <summary>Opens a shell; without a client it shows the demo.</summary>
     public async void Open(string name, FleetClient? daemon)
@@ -91,6 +104,8 @@ public sealed partial class TerminalPanel : UserControl
         ready.Task.IsCompleted && await Web.CoreWebView2.ExecuteScriptAsync("screenText()") is { } json ? JsonSerializer.Deserialize(json, TerminalJson.Default.String) ?? "" : "";
     /// <summary>Why it is over, or null.</summary>
     internal string? EndedBecause => Ended.Visibility == Visibility.Visible ? Why.Text : null;
+    /// <summary>The session is over, or began again.</summary>
+    public event Action? Changed;
     internal async Task<(int Columns, int Rows)> Size() => await ready.Task;
     internal void Type(string text) => Take(System.Text.Encoding.UTF8.GetBytes(text));
 
@@ -120,6 +135,7 @@ public sealed partial class TerminalPanel : UserControl
         core.SetVirtualHostNameToFolderMapping(Host, Path.Combine(AppContext.BaseDirectory, "Assets", "terminal"), CoreWebView2HostResourceAccessKind.Deny);
         core.Navigate($"https://{Host}/index.html");
         await ready.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        Redraw();
         if (AutomationPeer.ListenerExists(AutomationEvents.AutomationFocusChanged)) Send(new() { Type = "reader", On = true });
     }
 
@@ -173,6 +189,7 @@ public sealed partial class TerminalPanel : UserControl
             return;
         }
         (Ended.Visibility, Over.Visibility) = (Visibility.Collapsed, Visibility.Visible);
+        Changed?.Invoke();
         var (columns, rows) = size ?? await ready.Task;
         var terminal = await client.OpenTerminal(server, Math.Max(20, columns), Math.Max(5, rows));
         id = terminal.Id;
@@ -210,6 +227,7 @@ public sealed partial class TerminalPanel : UserControl
     {
         Why.Text = why;
         (Ended.Visibility, Over.Visibility) = (Visibility.Visible, Visibility.Collapsed);
+        Changed?.Invoke();
     }
 
     /// <summary>One request at a time, or letters could overtake each other.</summary>

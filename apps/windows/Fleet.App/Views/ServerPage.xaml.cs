@@ -2,7 +2,6 @@
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
 using System.ComponentModel;
-using Microsoft.UI.Xaml.Navigation;
 
 namespace Fleet.App.Views;
 
@@ -16,7 +15,7 @@ public sealed record ServerPlace(string Name, Part Part = Part.Summary, string? 
 /// One server. Every server gets a page of its own, and everything on it is
 /// made for that server: nothing of another one can stay behind.
 /// </summary>
-public sealed partial class ServerPage : Page, IPlace
+public sealed partial class ServerPage : UserControl, IPlace
 {
     private readonly MainWindow main = MainWindow.Current;
     private readonly CancellationTokenSource left = new();
@@ -31,8 +30,8 @@ public sealed partial class ServerPage : Page, IPlace
     {
         InitializeComponent();
         Controls.Motion.Follow(Parts);
-        ToolTipService.SetToolTip(Parts.Items[(int)Part.Services], Help.Services);
-        ToolTipService.SetToolTip(Parts.Items[(int)Part.Network], Help.Network);
+        ToolTipService.SetToolTip(Parts.Items[(int)Part.Services], Glossary.Services);
+        ToolTipService.SetToolTip(Parts.Items[(int)Part.Network], Glossary.OpenPorts);
     }
 
     /// <summary>For the test and the pictures.</summary>
@@ -43,9 +42,9 @@ public sealed partial class ServerPage : Page, IPlace
     public FrameworkElement Details => about;
     public UIElement Tools => tools;
 
-    protected override void OnNavigatedTo(NavigationEventArgs args)
+    public void Come(object? what, bool isNew)
     {
-        place = args.Parameter as ServerPlace ?? place;
+        place = what as ServerPlace ?? place;
         about = new AboutServer(place.Name, OpenFolder);
         main.Model.PropertyChanged += Changed;
         main.Model.Jobs.PropertyChanged += JobsChanged;
@@ -55,7 +54,7 @@ public sealed partial class ServerPage : Page, IPlace
         main.Model.Facts.Look(place.Name);
     }
 
-    protected override void OnNavigatedFrom(NavigationEventArgs args)
+    public void Leave()
     {
         main.Model.PropertyChanged -= Changed;
         main.Model.Jobs.PropertyChanged -= JobsChanged;

@@ -4,15 +4,20 @@
 <UserControl
     x:Class="Fleet.App.Views.WelcomeView"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:c="using:Fleet.App.Controls">
     <Grid Background="{ThemeResource Canvas}">
-        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
-            <TextBlock x:Name="TitleText" HorizontalAlignment="Center" HorizontalTextAlignment="Center" Style="{StaticResource Sentence}" FontSize="21" AutomationProperties.LiveSetting="Polite" />
-            <TextBlock x:Name="BodyText" MaxWidth="440" Margin="0,8,0,0" HorizontalAlignment="Center" HorizontalTextAlignment="Center" Style="{StaticResource Lead}" IsTextSelectionEnabled="True" />
-            <Grid Height="150" Margin="0,20,0,0">
-                <Button x:Name="MainButton" HorizontalAlignment="Center" VerticalAlignment="Top" Click="Continue" Style="{StaticResource MainButton}" />
+        <StackPanel Margin="20" HorizontalAlignment="Center" VerticalAlignment="Center">
+            <c:Sprout x:Name="Tree" Margin="0,0,0,28" />
+            <TextBlock x:Name="TitleText" HorizontalAlignment="Center" HorizontalTextAlignment="Center" Style="{StaticResource Sentence}" FontSize="26" LineHeight="33" AutomationProperties.HeadingLevel="Level1" AutomationProperties.LiveSetting="Polite" />
+            <TextBlock x:Name="BodyText" MaxWidth="440" Margin="0,8,0,0" HorizontalAlignment="Center" HorizontalTextAlignment="Center" Style="{StaticResource Lead}" FontSize="15" LineHeight="22" IsTextSelectionEnabled="True" />
+            <Grid Height="150" Margin="0,22,0,0">
+                <StackPanel Spacing="14">
+                    <Button x:Name="MainButton" HorizontalAlignment="Center" Click="Continue" Style="{StaticResource MainButton}" />
+                    <TextBlock x:Name="NoteText" HorizontalAlignment="Center" Style="{StaticResource Quiet}" Text="Fleet runs on this PC. There is no account to make" />
+                </StackPanel>
                 <ProgressRing x:Name="Busy" Width="20" Height="20" VerticalAlignment="Top" />
-                <StackPanel x:Name="Steps" HorizontalAlignment="Center" Spacing="10" />
+                <StackPanel x:Name="Steps" HorizontalAlignment="Center" Spacing="9" />
             </Grid>
         </StackPanel>
     </Grid>

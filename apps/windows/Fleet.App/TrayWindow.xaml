@@ -22,7 +22,7 @@
                 <TextBlock x:Name="TitleText" Style="{StaticResource CardTitle}" />
                 <TextBlock x:Name="MoreText" Style="{StaticResource Reading}" />
             </StackPanel>
-            <StackPanel x:Name="Items" Spacing="4" Margin="-14,0" />
+            <StackPanel x:Name="Items" Spacing="2" Margin="-10,0" />
             <TextBlock x:Name="LoadText" Style="{StaticResource Figures}" />
         </StackPanel>
         <Grid Grid.Row="1" Padding="18,2,18,16">

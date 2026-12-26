@@ -125,6 +125,16 @@
                             </NavigationViewItem.Icon>
                         </NavigationViewItem>
                         <NavigationViewItemHeader x:Name="WorkHeader" Content="Work" Loaded="HeaderLoaded" />
+                        <NavigationViewItem x:Name="TerminalItem" Content="Terminal" Tag="terminal">
+                            <NavigationViewItem.Icon>
+                                <FontIcon Glyph="&#xE756;" />
+                            </NavigationViewItem.Icon>
+                        </NavigationViewItem>
+                        <NavigationViewItem x:Name="FilesItem" Content="Files" Tag="files">
+                            <NavigationViewItem.Icon>
+                                <FontIcon Glyph="&#xE8B7;" />
+                            </NavigationViewItem.Icon>
+                        </NavigationViewItem>
                         <NavigationViewItem x:Name="PlaybooksItem" Content="Automation" Tag="playbooks">
                             <NavigationViewItem.Icon>
                                 <FontIcon Glyph="&#xE9F5;" />
@@ -148,7 +158,8 @@
                                 <TextBlock x:Name="BannerText" VerticalAlignment="Center" Style="{StaticResource Plain}" AutomationProperties.LiveSetting="Polite" />
                             </StackPanel>
                         </Border>
-                        <Frame x:Name="Pages" Grid.Row="1" />
+                        <!-- All pages that were shown stay here, and one of them is seen -->
+                        <Grid x:Name="Pages" Grid.Row="1" />
                         <Border x:Name="Side" Grid.Row="1" Grid.Column="1" Width="306" Background="{ThemeResource Canvas}" BorderBrush="{ThemeResource Line}" BorderThickness="1,0,0,0">
                             <ScrollViewer x:Name="SideScroller" Padding="18,18,18,4" Style="{StaticResource PageScroller}" IsTabStop="False">
                                 <ContentPresenter x:Name="SidePlace" HorizontalContentAlignment="Stretch" />

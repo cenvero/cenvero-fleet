@@ -144,4 +144,17 @@ public sealed class JobTests
         var typed = JsonSerializer.Deserialize("""{"at":"2026-12-26T10:00:00Z","kind":"exec","server":"a","title":"Ran a command","detail":"ls"}""", Json.Default.Event)!.ToActivities().Single();
         Assert.True(typed.IsCommand);
     }
+
+    [Fact]
+    public void AJobSaysHowFarItReallyIs()
+    {
+        var run = JsonSerializer.Deserialize("""{"id":"x","task":"install-updates","state":"running","at_once":1,"total":4,"results":[{"server":"a","state":"done"},{"server":"b","state":"running","progress":0.5},{"server":"c","state":"running","summary":"Installing 1 of 4"},{"server":"d","state":"pending","progress":0.9}]}""", Json.Default.JobRun)!;
+        Assert.Equal((1, (1 + 0.5 + 0.25) / 4), (run.AtOnce, run.Progress));
+        var order = JsonSerializer.Serialize(new JobOrder { Task = "install-updates", Servers = ["a"], Params = new Dictionary<string, string>(), AtOnce = 1, StopOnFailure = true }, Json.Default.JobOrder);
+        Assert.Contains("\"at_once\":1", order);
+        Assert.Contains("\"stop_on_failure\":true", order);
+        Assert.DoesNotContain("at_once", JsonSerializer.Serialize(new JobOrder { Task = "restart", Servers = ["a"], Params = new Dictionary<string, string>() }, Json.Default.JobOrder));
+        var preview = JsonSerializer.Deserialize("""{"commands":[{"system":"Linux","servers":["a"],"command":"systemctl reboot"}]}""", Json.Default.JobPreview)!;
+        Assert.Equal(("Linux", "systemctl reboot"), (preview.Commands[0].System, preview.Commands[0].Command));
+    }
 }

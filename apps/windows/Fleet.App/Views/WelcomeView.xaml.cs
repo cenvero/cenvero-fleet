@@ -6,16 +6,23 @@ using Drawn = Fleet.App.Controls.Paint;
 namespace Fleet.App.Views;
 
 /// <summary>Shown until a fleet controller on this computer answers.</summary>
-public sealed partial class WelcomeView : UserControl
+public sealed partial class WelcomeView : UserControl, Controls.IDrawn
 {
+    private Setup? shown;
+
     public WelcomeView() => InitializeComponent();
 
     /// <summary>What the button does.</summary>
     public event Action? Continued;
 
+    public void Redraw() { if (shown is not null) Show(shown); }
+
     public void Show(Setup setup)
     {
+        shown = setup;
         (TitleText.Text, BodyText.Text) = (setup.Title, setup.Text);
+        Tree.Grown = setup.Kind switch { SetupKind.Installing => (setup.Step + 1.0) / (Setup.Steps.Length + 1), SetupKind.Fresh or SetupKind.Ready => 1, _ => 0 };
+        NoteText.Visibility = setup.Kind == SetupKind.Missing ? Visibility.Visible : Visibility.Collapsed;
         MainButton.Content = setup.Button;
         MainButton.Visibility = setup.Button is null ? Visibility.Collapsed : Visibility.Visible;
         Busy.IsActive = setup.Kind == SetupKind.Looking;

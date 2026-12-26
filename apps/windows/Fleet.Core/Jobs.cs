@@ -51,7 +51,15 @@ public sealed class JobValue
     public int? Security { get; set; }
     public bool? RestartNeeded { get; set; }
     public List<string> Names { get; set => field = value ?? []; } = [];
+    /// <summary>What would be installed, with versions; missing from an older daemon.</summary>
+    public List<Package> Packages { get; set => field = value ?? []; } = [];
     public List<JobItem> Items { get; set => field = value ?? []; } = [];
+}
+
+public sealed class Package
+{
+    public string Name { get; set => field = value ?? ""; } = "";
+    public string? Version { get; set; }
 }
 
 /// <summary>A folder or a file and what it takes.</summary>
@@ -73,6 +81,8 @@ public sealed class JobResult
     /// <summary>One short sentence.</summary>
     public string? Summary { get; set; }
     public JobValue? Value { get; set; }
+    /// <summary>From 0 to 1 while it runs, when that is really known.</summary>
+    public double? Progress { get; set; }
     /// <summary>The technical side of it, for those who want to look.</summary>
     public string? Details { get; set; }
 
@@ -80,6 +90,9 @@ public sealed class JobResult
     public JobState State { get => Jobs.State(StateName); init => StateName = value.ToString().ToLowerInvariant(); }
     [JsonIgnore]
     public bool IsOver => State is not (JobState.Pending or JobState.Running);
+    /// <summary>How far it is, as far as it says so itself or in words.</summary>
+    [JsonIgnore]
+    public double? Share => State == JobState.Running ? Progress ?? Wording.Share(Summary) : null;
     /// <summary>Refused is not: nothing was done then, and the sentence says why.</summary>
     [JsonIgnore]
     public bool IsBad => State == JobState.Failed;
@@ -99,13 +112,15 @@ public sealed class JobRun
     public DateTimeOffset StartedAt { get; set; }
     public DateTimeOffset? EndedAt { get; set; }
     public int Total { get; set; }
+    /// <summary>How many servers have their turn at a time; 0 is all.</summary>
+    public int AtOnce { get; set; }
     public List<JobResult> Results { get; set => field = value ?? []; } = [];
 
     [JsonIgnore]
     public bool IsOver => State != "running";
     /// <summary>From 0 to 1.</summary>
     [JsonIgnore]
-    public double Progress => Total > 0 ? (double)Results.Count(r => r.IsOver) / Total : 1;
+    public double Progress => Total > 0 ? Results.Sum(r => r.IsOver ? 1 : r.Share ?? 0) / Total : 1;
     [JsonIgnore]
     public int Problems => Results.Count(r => r.IsBad);
     /// <summary>On how many servers nothing was done, for a reason.</summary>
@@ -180,8 +195,24 @@ public sealed class JobOrder
     public required IReadOnlyList<string> Servers { get; init; }
     public required IReadOnlyDictionary<string, string> Params { get; init; }
     public bool Confirm { get; init; }
+    /// <summary>One server after the other, and no further when one has trouble. An older daemon does not know these.</summary>
+    public int? AtOnce { get; init; }
+    public bool? StopOnFailure { get; init; }
     /// <summary>Lets a person decide first.</summary>
     public bool? RequireApproval { get; init; }
+}
+
+/// <summary>What a job would run, for those who want to see it before.</summary>
+public sealed class JobPreview
+{
+    public List<PreviewCommand> Commands { get; set => field = value ?? []; } = [];
+}
+
+public sealed class PreviewCommand
+{
+    public string System { get; set => field = value ?? ""; } = "";
+    public List<string> Servers { get; set => field = value ?? []; } = [];
+    public string Command { get; set => field = value ?? ""; } = "";
 }
 
 /// <summary>What several servers have.</summary>

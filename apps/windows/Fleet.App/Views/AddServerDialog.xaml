@@ -13,44 +13,65 @@
     PrimaryButtonClick="Add"
     PrimaryButtonText="Add server"
     SecondaryButtonClick="GoBack">
-    <StackPanel Width="520" Spacing="16">
-        <StackPanel Orientation="Horizontal" Spacing="9">
-            <c:StatusSign x:Name="State" />
-            <TextBlock x:Name="UnitName" VerticalAlignment="Center" Style="{StaticResource RowName}" Text="new server" />
-        </StackPanel>
-        <InfoBar x:Name="Problem" IsClosable="False" IsOpen="True" Severity="Error" Visibility="Collapsed" />
-        <Grid x:Name="Form" ColumnSpacing="12" RowSpacing="12">
+    <StackPanel Width="480">
+        <TextBlock x:Name="Intro" Style="{StaticResource Reading}" Text="Fleet signs in and puts a small agent on the server. After that they talk to each other directly" />
+        <InfoBar x:Name="Problem" Margin="0,14,0,0" IsClosable="False" IsOpen="True" Severity="Error" Visibility="Collapsed" />
+        <Grid x:Name="Form" Margin="0,16,0,0" ColumnSpacing="12" RowSpacing="14">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="150" />
+                <ColumnDefinition Width="130" />
+                <ColumnDefinition Width="82" />
             </Grid.ColumnDefinitions>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
-            <TextBox x:Name="Address" Header="Address" IsSpellCheckEnabled="False" PlaceholderText="203.0.113.20 or server.example.com" TextChanged="AddressChanged" />
-            <NumberBox x:Name="Port" Grid.Column="1" Header="SSH port" Maximum="65535" Minimum="1" ValueChanged="PortChanged" Value="22" />
-            <TextBox x:Name="ServerName" Grid.Row="1" Header="Name" IsSpellCheckEnabled="False" PlaceholderText="web-01" TextChanged="Changed" />
-            <TextBox x:Name="User" Grid.Row="1" Grid.Column="1" Header="Sign in as" IsSpellCheckEnabled="False" Text="root" TextChanged="Changed" />
-            <RadioButtons x:Name="Way" Grid.Row="2" Grid.ColumnSpan="2" Header="With" MaxColumns="2" SelectedIndex="0" SelectionChanged="WayChanged">
-                <x:String>An SSH key</x:String>
-                <x:String>A password</x:String>
-            </RadioButtons>
-            <Grid x:Name="KeyRow" Grid.Row="3" Grid.ColumnSpan="2" ColumnSpacing="8">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <TextBox x:Name="KeyFile" IsSpellCheckEnabled="False" TextChanged="Changed" AutomationProperties.Name="Key file" />
-                <Button Grid.Column="1" Click="PickKey" Content="Browse" />
-            </Grid>
-            <PasswordBox x:Name="Password" Grid.Row="3" Grid.ColumnSpan="2" PasswordChanged="PasswordChanged" PlaceholderText="Used once to install the agent, and not stored" Visibility="Collapsed" AutomationProperties.Name="Password" />
-            <CheckBox x:Name="Sudo" CornerRadius="6" Grid.Row="4" Grid.ColumnSpan="2" Content="Use sudo to install the agent" Visibility="Collapsed" />
+            <StackPanel Grid.ColumnSpan="3" Spacing="5">
+                <TextBlock Style="{StaticResource Label}" Text="Address" />
+                <TextBox x:Name="Address" IsSpellCheckEnabled="False" PlaceholderText="Host name or IP address" TextChanged="AddressChanged" AutomationProperties.Name="Address" />
+                <TextBlock Style="{StaticResource Quiet}" Text="Your provider shows it beside the server, for example 203.0.113.10" />
+            </StackPanel>
+            <StackPanel Grid.Row="1" Spacing="5">
+                <TextBlock Style="{StaticResource Label}" Text="Name" />
+                <TextBox x:Name="ServerName" IsSpellCheckEnabled="False" PlaceholderText="web-01" TextChanged="Changed" AutomationProperties.Name="Name" />
+            </StackPanel>
+            <StackPanel Grid.Row="1" Grid.Column="1" Spacing="5">
+                <TextBlock Style="{StaticResource Label}" Text="Sign in as" />
+                <TextBox x:Name="User" IsSpellCheckEnabled="False" Text="root" TextChanged="Changed" AutomationProperties.Name="Sign in as" />
+            </StackPanel>
+            <StackPanel Grid.Row="1" Grid.Column="2" Spacing="5">
+                <TextBlock Style="{StaticResource Label}" Text="Port" />
+                <NumberBox x:Name="Port" Maximum="65535" Minimum="1" ValueChanged="PortChanged" Value="22" AutomationProperties.Name="SSH port" />
+            </StackPanel>
+            <StackPanel Grid.Row="2" Grid.ColumnSpan="3" Spacing="5">
+                <TextBlock Style="{StaticResource Label}" Text="With" />
+                <Grid ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Border Style="{StaticResource Switch}">
+                        <SelectorBar x:Name="Way" Padding="0" SelectionChanged="WayChanged" AutomationProperties.Name="Sign in with">
+                            <SelectorBarItem IsSelected="True" Style="{StaticResource SwitchItem}" Text="SSH key" />
+                            <SelectorBarItem Style="{StaticResource SwitchItem}" Text="Password" />
+                        </SelectorBar>
+                    </Border>
+                    <Grid x:Name="KeyRow" Grid.Column="1" ColumnSpacing="6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="KeyFile" FontFamily="{StaticResource Mono}" FontSize="12.5" IsSpellCheckEnabled="False" TextChanged="Changed" AutomationProperties.Name="Key file" />
+                        <Button Grid.Column="1" Click="PickKey" Content="Browse" />
+                    </Grid>
+                    <PasswordBox x:Name="Password" Grid.Column="1" PasswordChanged="PasswordChanged" PlaceholderText="Used once, and not stored" Visibility="Collapsed" AutomationProperties.Name="Password" />
+                </Grid>
+            </StackPanel>
+            <CheckBox x:Name="Sudo" Grid.Row="3" Grid.ColumnSpan="3" Content="Use sudo to install the agent" Visibility="Collapsed" />
         </Grid>
-        <StackPanel x:Name="Progress" MinHeight="150" Padding="6,4,6,0" Spacing="18" Visibility="Collapsed">
+        <StackPanel x:Name="Progress" Margin="0,16,0,0" Spacing="14" Visibility="Collapsed">
             <c:StepList x:Name="Steps" />
         </StackPanel>
     </StackPanel>

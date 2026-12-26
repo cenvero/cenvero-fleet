@@ -39,7 +39,30 @@ public sealed partial class FilesPanel : UserControl
             Files.ItemTemplate = (DataTemplate)Resources[wide ? "Wide" : "Narrow"];
         };
         Loaded += (_, _) => { if (!started) { started = true; Start(); } };
+        if (server.Length > 0) return;
+        // On this PC there is nothing to bring here from this PC.
+        DownloadButton.Visibility = UploadButton.Visibility = DownloadItem.Visibility = Visibility.Collapsed;
     }
+
+    /// <summary>The place beside this one, which can take what is chosen here.</summary>
+    public FilesPanel? Beside
+    {
+        get;
+        set
+        {
+            field = value;
+            AcrossButton.Visibility = value is null ? Visibility.Collapsed : Visibility.Visible;
+            AcrossButton.Content = value is null ? "" : $"Copy to {value.Called}";
+            // In half the width there is only room for what one is here for.
+            CompressButton.Visibility = value is null ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    private string Called => server.Length > 0 ? server : "this PC";
+
+    /// <summary>What is dragged from one place to the other. It never leaves the app.</summary>
+    private sealed record Carried(FilesPanel From, IReadOnlyList<FileEntry> Entries);
+    private const string Mark = "fleet.files";
 
     public static Visibility IfFile(bool isFolder, bool isLink) => isFolder || isLink ? Visibility.Collapsed : Visibility.Visible;
     public static string Size(bool isFolder, long size) => isFolder ? "" : Numbers.Bytes(size);
@@ -69,7 +92,8 @@ public sealed partial class FilesPanel : UserControl
         var start = "/";
         try
         {
-            if ((await Client!.Places(left)).Servers.Find(p => p.Name == server) is { } place)
+            var places = await Client!.Places(left);
+            if ((server.Length == 0 ? places.Local : places.Servers.Find(p => p.Name == server)) is { } place)
             {
                 style = new PathStyle(place.PathStyle == "windows");
                 (start, top) = (place.InitialRoot, place.BrowseRoot);
@@ -206,7 +230,7 @@ public sealed partial class FilesPanel : UserControl
         var chosen = Chosen;
         if (chosen.Count == 0) return;
         var title = chosen.Count == 1 ? $"Delete “{chosen[0].Name}”?" : $"Delete {chosen.Count} items?";
-        if (await main.Confirm(title, $"There is no recycle bin on {server}. This can’t be undone.", "Delete")) Change(async client => { foreach (var entry in chosen) await client.Delete(server, entry.Path, entry.IsFolder); });
+        if (await main.Confirm(title, $"There is no recycle bin for files on {Called}. This can’t be undone.", "Delete")) Change(async client => { foreach (var entry in chosen) await client.Delete(server, entry.Path, entry.IsFolder); });
     }
 
     private void Compress(object sender, RoutedEventArgs args)
@@ -252,12 +276,42 @@ public sealed partial class FilesPanel : UserControl
         if (await picker.PickMultipleFilesAsync() is { Count: > 0 } files) Upload([.. files.Select(f => f.Path)]);
     }
 
+    private void CopyAcross(object sender, RoutedEventArgs args) => Beside?.Take(this, Chosen);
+
+    private void Drag(object sender, DragItemsStartingEventArgs args)
+    {
+        args.Data.Properties[Mark] = new Carried(this, [.. args.Items.OfType<FileEntry>()]);
+        args.Data.RequestedOperation = DataPackageOperation.Copy;
+    }
+
+    /// <summary>Copies files of another place into the folder that is shown. They go straight from there to here.</summary>
+    private async void Take(FilesPanel from, IReadOnlyList<FileEntry> files)
+    {
+        if (files.Count == 0 || !await Agreed([.. files.Select(f => f.Name)])) return;
+        Change(async client => { foreach (var file in files) await main.Model.Transfer(await client.Copy(from.server, file.Path, server, style.Child(path, file.Name), file.IsFolder)); });
+    }
+
+    private async Task<bool> Agreed(IReadOnlyList<string> names)
+    {
+        var taken = entries.Select(e => e.Name).ToHashSet(style.Windows ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        List<string> clashes = [.. names.Where(taken.Contains)];
+        return clashes.Count == 0 || await main.Confirm(clashes.Count == 1 ? $"Replace “{clashes[0]}” on {Called}?" : $"Replace {clashes.Count} items on {Called}?", "This folder already has something with the same name.", "Replace");
+    }
+
     private void OverDrop(object sender, DragEventArgs args)
     {
+        if (args.DataView.Properties.TryGetValue(Mark, out var carried) && carried is Carried { From: { } from })
+        {
+            if (from == this) return;
+            args.AcceptedOperation = DataPackageOperation.Copy;
+            args.DragUIOverride.Caption = $"Copy to {Called}";
+            Outside.BorderBrush = Controls.Paint.Brush("InkText3");
+            return;
+        }
         if (!args.DataView.Contains(StandardDataFormats.StorageItems)) return;
         args.AcceptedOperation = DataPackageOperation.Copy;
-        args.DragUIOverride.Caption = $"Upload to {server}";
-        Outside.BorderBrush = Controls.Paint.Brush("InkAccent");
+        args.DragUIOverride.Caption = $"Copy to {Called}";
+        Outside.BorderBrush = Controls.Paint.Brush("InkText3");
     }
 
     private void NoDrop(object sender, DragEventArgs args) => Outside.ClearValue(Border.BorderBrushProperty);
@@ -265,14 +319,13 @@ public sealed partial class FilesPanel : UserControl
     private async void Dropped(object sender, DragEventArgs args)
     {
         NoDrop(sender, args);
+        if (args.DataView.Properties.TryGetValue(Mark, out var carried) && carried is Carried { From: { } from, Entries: var files }) { if (from != this) Take(from, files); return; }
         if (args.DataView.Contains(StandardDataFormats.StorageItems)) Upload([.. (await args.DataView.GetStorageItemsAsync()).Select(i => i.Path).Where(p => p.Length > 0)]);
     }
 
     private async void Upload(List<string> files)
     {
-        var taken = entries.Select(e => e.Name).ToHashSet(style.Windows ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-        List<string> clashes = [.. files.Select(f => Path.GetFileName(f)).Where(taken.Contains)];
-        if (clashes.Count > 0 && !await main.Confirm(clashes.Count == 1 ? $"Replace “{clashes[0]}”?" : $"Replace {clashes.Count} items?", "This folder already has something with the same name.", "Replace")) return;
+        if (!await Agreed([.. files.Select(f => Path.GetFileName(f)!)])) return;
         Change(async client =>
         {
             foreach (var file in files) await main.Model.Transfer(await client.Copy("", file, server, style.Child(path, Path.GetFileName(file)), Directory.Exists(file)));

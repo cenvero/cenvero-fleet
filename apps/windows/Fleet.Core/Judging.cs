@@ -35,6 +35,8 @@ public readonly record struct Reading(double? Value, double Limit, (double Low, 
 /// </summary>
 public sealed record Problem(IReadOnlyList<string> Servers, Insight Insight, bool IsLost, string Text, string Why, string Since)
 {
+    /// <summary>When it began, if that is known.</summary>
+    public DateTimeOffset? At { get; init; }
     private const int Many = 3, MostNames = 12;
     private static readonly TimeSpan Together = TimeSpan.FromMinutes(2);
 
@@ -54,15 +56,15 @@ public sealed record Problem(IReadOnlyList<string> Servers, Insight Insight, boo
             if (same.Count >= Many)
             {
                 List<string> names = [.. same.Select(p => p.Server.Name)];
-                lines.Add(new(names, first, true, $"{names.Count} servers lost their connection at {Wording.Clock(at!.Value)}", Names(names), Wording.Span(now - at.Value)));
+                lines.Add(new(names, first, true, $"{names.Count} servers lost their connection at {Wording.Clock(at!.Value)}", Names(names), Wording.Span(now - at.Value)) { At = at });
                 lost.RemoveRange(0, same.Count);
                 continue;
             }
-            lines.Add(new([first.Server], first, true, Lost(at), first.Detail, at is null ? "" : Wording.Span(now - at.Value)));
+            lines.Add(new([first.Server], first, true, Lost(at), first.Detail, at is null ? "" : Wording.Span(now - at.Value)) { At = at });
             lost.RemoveAt(0);
         }
         foreach (var (insight, server, at) in all.Where(p => p.Insight.Kind != InsightKind.Offline))
-            lines.Add(new([server.Name], insight, false, Title(insight, server), insight.Detail, at is null ? "" : $"since {Wording.Moment(at.Value, now)}"));
+            lines.Add(new([server.Name], insight, false, Title(insight, server), insight.Detail, at is null ? "" : $"since {Wording.Moment(at.Value, now)}") { At = at });
         return lines;
     }
 
@@ -94,86 +96,134 @@ public sealed record Problem(IReadOnlyList<string> Servers, Insight Insight, boo
     }
 }
 
+/// <summary>Something that happened, on one server or the same on several within a few minutes.</summary>
+public sealed record Told(Activity Event, IReadOnlyList<string> Servers)
+{
+    public static readonly TimeSpan Together = TimeSpan.FromMinutes(10);
+    public DateTimeOffset At => Event.At;
+
+    /// <summary>All events oldest first, the same one on several servers once.</summary>
+    public static List<Told> All(IEnumerable<Activity> events)
+    {
+        List<(Activity Event, List<string> Servers)> all = [];
+        foreach (var now in events.OrderBy(e => e.At))
+        {
+            var at = all.FindLastIndex(t => t.Event.Kind == now.Kind && t.Event.Title == now.Title && t.Event.Detail == now.Detail && now.At - t.Event.At < Together);
+            if (at < 0) all.Add((now, now.Server is { } one ? [one] : []));
+            else if (now.Server is { } also && !all[at].Servers.Contains(also)) all[at].Servers.Add(also);
+        }
+        return [.. all.Select(t => new Told(t.Event, t.Servers))];
+    }
+}
+
 /// <summary>One thing that happened, in a line: a sign if it was trouble, what, and where.</summary>
 public sealed record News(DateTimeOffset At, string Text, string Where, IReadOnlyList<string> Servers, bool IsTrouble)
 {
     /// <summary>Lost or failed. Other trouble only needs a look.</summary>
-    public bool IsBad => IsTrouble && (Text.EndsWith(" lost", StringComparison.Ordinal) || Text.Contains("failed", StringComparison.OrdinalIgnoreCase));
+    public bool IsBad => IsTrouble && (Text.EndsWith(" stopped answering", StringComparison.Ordinal) || Text.Contains("failed", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>What happened since somebody last looked, oldest first, and a little of what was before, newest first.</summary>
     public static (List<News> New, List<News> Before) Since(Past past, DateTimeOffset looked, int most = 8, int before = 3)
     {
-        List<News> all = [.. past.Events.GroupBy(e => (e.At, e.Kind, e.Title, e.Detail)).Select(Of).OrderBy(n => n.At)];
+        // Only of playbooks the detail is told here, so only there it makes two things of one.
+        List<News> all = [.. Told.All(past.Events.Select(e => e.Kind == ActivityKind.Playbook ? e : e with { Detail = "" })).Select(Of)];
         return ([.. all.Where(n => n.At > looked).TakeLast(most)], [.. all.Where(n => n.At <= looked).Reverse().Take(before)]);
     }
 
-    private static News Of(IGrouping<(DateTimeOffset At, ActivityKind Kind, string Title, string Detail), Activity> same)
+    private static News Of(Told told)
     {
-        List<string> servers = [.. same.Select(e => e.Server).OfType<string>().Distinct()];
-        var (at, kind, title, detail) = same.Key;
-        var name = servers.Count == 1 ? servers[0] : "";
-        var where = servers.Count > 1 ? $"{servers.Count} servers" : name;
-        return kind switch
+        var (item, servers) = (told.Event, told.Servers);
+        string name = servers.Count == 1 ? servers[0] : "", where = servers.Count > 1 ? $"{servers.Count} servers" : name;
+        return item.Kind switch
         {
-            ActivityKind.Offline => new(at, name.Length > 0 ? $"{name} lost" : $"{where} lost", "", servers, true),
-            ActivityKind.Online => new(at, $"{where} answers again", "", servers, false),
-            ActivityKind.Reboot => new(at, $"{where} restarted", "", servers, false),
-            // For a playbook its name says more than where it ran.
-            ActivityKind.Playbook when detail.Length > 0 => new(at, title, detail, servers, same.First().IsTrouble),
-            _ => new(at, title, title.Contains(where, StringComparison.Ordinal) ? "" : where, servers, same.First().IsTrouble),
+            ActivityKind.Offline when where.Length > 0 => new(item.At, $"{where} stopped answering", "", servers, true),
+            ActivityKind.Online when where.Length > 0 => new(item.At, $"{where} answers again", "", servers, false),
+            ActivityKind.Reboot when where.Length > 0 => new(item.At, $"{where} restarted", "", servers, false),
+            // For a playbook its name says more than where it ran, unless it was several.
+            ActivityKind.Playbook when item.Detail.Length > 0 => new(item.At, item.Title, servers.Count > 1 ? $"{item.Detail}, {where}" : item.Detail, servers, item.IsTrouble),
+            _ => new(item.At, item.Title, item.Title.Contains(where, StringComparison.Ordinal) ? "" : where, servers, item.IsTrouble),
         };
     }
 }
 
-/// <summary>How the whole fleet is, in plain sentences, for people who do not read tables.</summary>
+/// <summary>How the whole fleet is, in plain sentences, for people who do not read tables. The Mac app says the same.</summary>
 public static class Plainly
 {
-    /// <summary>How many are fine, and what is with the others.</summary>
+    /// <summary>How many are fine, and what is with the first of the others.</summary>
     public static (string Title, string More) Fleet(IReadOnlyList<Server> servers, IReadOnlyList<Problem> problems)
     {
         if (servers.Count == 0) return ("No servers yet", "Add the first one, and it shows up here");
         var troubled = problems.SelectMany(p => p.Servers).ToHashSet(StringComparer.Ordinal);
-        var silent = servers.Count(s => !troubled.Contains(s.Name) && s.Health == Health.Offline);
-        var waiting = servers.Count(s => !troubled.Contains(s.Name) && s.Health == Health.Pending);
-        var noted = servers.Count(s => !troubled.Contains(s.Name) && s.Health == Health.Attention);
-        int all = servers.Count, fine = all - servers.Count(s => troubled.Contains(s.Name)) - silent - waiting - noted;
-        var title = (fine, all) switch
-        {
-            (1, 1) => "Your server is fine",
-            var (f, a) when f == a => $"All {Low(a)} of your servers are fine",
-            (0, 1) => "Your server needs you",
-            (0, _) => "None of your servers is fine",
-            (1, _) => $"One of your {Low(all)} servers is fine",
-            _ => $"{Wording.Spelled(fine)} of your {Low(all)} servers are fine",
-        };
-        var lost = problems.Where(p => p.IsLost).Sum(p => p.Servers.Count) + silent;
-        var full = problems.Where(p => p.Insight.Kind == InsightKind.DiskFull).ToList();
-        int memory = Of(InsightKind.Memory), service = Of(InsightKind.ServiceFailed);
-        var other = problems.Count(p => !p.IsLost) - full.Count - memory - service + noted;
-        List<string> rest = [];
-        if (lost > 0) rest.Add($"{Low(lost)} cannot be reached");
-        if (full is [var only]) rest.Add($"one runs out of space{When(only.Text)}");
-        if (full.Count > 1) rest.Add($"{Low(full.Count)} run out of space");
-        if (memory > 0) rest.Add($"{Low(memory)} {(memory == 1 ? "is" : "are")} short of memory");
-        if (service > 0) rest.Add($"on {Low(service)} a service has failed");
-        if (other > 0) rest.Add($"{Low(other)} {(other == 1 ? "needs" : "need")} a look");
-        if (waiting > 0) rest.Add($"{Low(waiting)} {(waiting == 1 ? "has" : "have")} not answered yet");
-        var more = rest.Count switch { 0 => "", 1 => rest[0], _ => string.Join(", ", rest.Take(rest.Count - 1)) + ", and " + rest[^1] };
-        return (title, more.Length > 0 ? char.ToUpperInvariant(more[0]) + more[1..] : "");
-
-        int Of(InsightKind kind) => problems.Count(p => !p.IsLost && p.Insight.Kind == kind);
+        List<Server> others = [.. servers.Where(s => !troubled.Contains(s.Name) && s.Health != Health.Ok)];
+        var fine = servers.Count(s => s.Health == Health.Ok && !troubled.Contains(s.Name));
+        List<string> sentences = [.. problems.Select(Sentence), .. others.Select(s => s.Health switch { Health.Offline => $"{s.Name} does not answer", Health.Attention => $"{s.Name} needs a look", _ => $"{s.Name} has not answered yet" })];
+        return (Fine(fine, servers.Count), Both(sentences));
     }
 
-    /// <summary>Why something matters and what helps, for people who have not seen it before.</summary>
-    public static string Matters(InsightKind kind) => kind switch
+    /// <summary>The one sentence on top of the first page.</summary>
+    public static string Fine(int fine, int all) => (fine, all) switch
     {
-        InsightKind.Offline => "What runs on it may not be reachable for others either. Try to reconnect, or check that it is switched on and has a network",
-        InsightKind.DiskFull => "On a full disk databases stop and nothing can be saved. Delete what nobody needs, or give the server a larger disk",
-        InsightKind.Memory => "Without free memory the system ends programs by itself. Restart what has grown, or give the server more memory",
-        InsightKind.ServiceFailed => "What the service does is not available until it runs again. Its log says why it stopped, a restart often helps",
-        _ => "",
+        (_, 0) => "No servers yet",
+        (1, 1) => "Your server is fine",
+        (2, 2) => "Both servers are fine",
+        (0, 1) => "Your server needs you",
+        (0, _) => $"None of your {Low(all)} servers is fine",
+        var (f, a) when f == a => $"All {Low(a)} servers are fine",
+        _ => $"{Wording.Spelled(fine)} of your {Low(all)} servers {(fine == 1 ? "is" : "are")} fine",
     };
 
+    /// <summary>Two sentences as one: "a is offline, and the CPU of b is busy".</summary>
+    public static string Both(IReadOnlyList<string> sentences) => sentences.Count switch
+    {
+        0 => "",
+        1 => sentences[0],
+        _ => $"{sentences[0]}, and {(sentences[1].StartsWith("The ", StringComparison.Ordinal) ? "t" + sentences[1][1..] : sentences[1])}",
+    };
+
+    private static string Sentence(Problem problem)
+    {
+        if (problem.IsLost) return problem.Servers.Count > 1 ? problem.Text : $"{problem.Name} stopped answering{(problem.At is { } at ? $" at {Wording.Clock(at)}" : "")}";
+        return problem.Insight.Title.Contains(problem.Name, StringComparison.Ordinal) ? problem.Insight.Title : $"{problem.Insight.Title} on {problem.Name}";
+    }
+
     private static string Low(int number) => Wording.Spelled(number).ToLowerInvariant();
-    private static string When(string text) => text.IndexOf("full in ", StringComparison.Ordinal) is var at and >= 0 ? text[(at + 4)..] : "";
+}
+
+/// <summary>
+/// What a problem means for the person who sees it, and what usually helps. For those who meet it
+/// the first time; the Mac app says the same.
+/// </summary>
+public sealed record Advice(string Means, string Helps)
+{
+    public static Advice? Of(InsightKind kind) => kind switch
+    {
+        InsightKind.DiskFull => new("When a disk is full, programs can no longer save anything. Databases stop, and signing in can fail.", "Find what takes the room. Old logs and old backups are usually what can go."),
+        InsightKind.Offline => new("Fleet can neither see nor change this server. It may still be working for the people who use it.", "Try to reconnect. If it stays silent, see at your provider whether it is switched on."),
+        InsightKind.Memory => new("When memory runs out, the system ends programs to save itself, often the largest one.", "See which service needs so much. Restarting that one frees the memory at once."),
+        InsightKind.ServiceFailed => new("What this service does is not available at the moment.", "The last lines of its log usually say why it stopped. Then restart it."),
+        InsightKind.Approval => new("Somebody asked for this. Nothing happens until you decide.", "Read what exactly runs, and on which servers."),
+        _ => null,
+    };
+}
+
+/// <summary>Words a newcomer may not know, each in one sentence. The Mac app says the same.</summary>
+public static class Glossary
+{
+    public const string
+        Cpu = "How busy the processor is. Short peaks are normal",
+        Memory = "How much of the working memory is taken. Close to full makes a server slow",
+        Disk = "How full the fullest disk is. A full disk stops programs",
+        Agent = "The small program Fleet has put on the server. This is its version",
+        Uptime = "How long the server has been running without a restart",
+        OpenPorts = "The doors the firewall leaves open to the outside",
+        Tags = "Labels of your own, to find servers and to choose them for playbooks",
+        Updates = "Newer versions of installed software that wait to be installed",
+        Address = "Where Fleet reaches the server",
+        Services = "Programs that run in the background, such as a web server or a database",
+        Folders = "What takes the most space on the disk";
+
+    public static string? Explain(string word) => word switch
+    {
+        "CPU" => Cpu, "Memory" => Memory, "Disk" => Disk, "Agent" => Agent, "Uptime" => Uptime, "Open ports" => OpenPorts, "Tags" => Tags, "Updates" => Updates, "Address" => Address, _ => null,
+    };
 }

@@ -19,7 +19,7 @@ public sealed record Setup(SetupKind Kind, string Detail = "", int Step = 0)
     public string Title => Kind switch
     {
         SetupKind.Looking => "Looking for Fleet",
-        SetupKind.Missing => "Fleet isn’t on this PC yet",
+        SetupKind.Missing => "All your servers, in one place",
         SetupKind.Installing => "Getting Fleet ready",
         SetupKind.Fresh => "Ready for your first server",
         SetupKind.Untrusted => "This copy of Fleet can’t be trusted",
@@ -319,7 +319,12 @@ public sealed partial class AppModel : Observable
         catch (Exception problem) { Report(problem); }
     }
 
-    public void Report(Exception problem) => Notice = new(problem.Message, (problem as FleetError)?.Hint, IsProblem: true);
+    public void Report(Exception problem)
+    {
+        // What the daemon says is for the user; everything else is a mistake of this app.
+        if (problem is not FleetError) Log.Write("unexpected", problem);
+        Notice = new(problem.Message, (problem as FleetError)?.Hint, IsProblem: true);
+    }
 
     /// <summary>What a suggestion does when it needs no page; true when it was done.</summary>
     public bool Act(Insight insight, InsightStep step)

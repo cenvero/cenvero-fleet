@@ -154,12 +154,45 @@ public static class Wording
     }
 
     /// <summary>Who has asked, in words: "token:deploy" is the token of that name, "PC\ada (app)" is ada in the app.</summary>
-    public static string Who(string name)
+    public static string Who(string? name)
     {
+        if (string.IsNullOrEmpty(name)) return "someone";
         if (name.StartsWith("token:", StringComparison.Ordinal)) return $"the token “{name[6..]}”";
         name = name[(name.IndexOf('\\') + 1)..];
         return name.EndsWith(" (app)", StringComparison.Ordinal) ? name[..^6] + " in the app" : name;
     }
+
+    /// <summary>The servers by name, each with where it belongs: "web-01, web-02 (Production), stage-01 (Staging)".</summary>
+    public static string Where(IEnumerable<string> names, IReadOnlyList<Server> servers, int most = 12)
+    {
+        var groups = servers.DistinctBy(s => s.Name).ToDictionary(s => s.Name, s => s.Group);
+        List<string> all = [.. names.Distinct()];
+        var shown = all.OrderBy(n => groups.GetValueOrDefault(n, ""), StringComparer.OrdinalIgnoreCase).ThenBy(n => n, StringComparer.OrdinalIgnoreCase).Take(most).GroupBy(n => groups.GetValueOrDefault(n, ""));
+        return string.Join(", ", shown.Select(g => string.Join(", ", g) + (g.Key.Length > 0 ? $" ({g.Key})" : ""))) + (all.Count > most ? $" and {all.Count - most} more" : "");
+    }
+
+    /// <summary>What a command lets one do; null for one without a word of its own.</summary>
+    public static string? May(string command) => command switch
+    {
+        "exec" or "run" => "Run commands",
+        "logs" => "Read logs",
+        "service" => "See and restart services",
+        "job" => "Run background jobs",
+        "file" or "sync" => "Move files",
+        "playbook" or "ansible" => "Run playbooks",
+        "update" => "Install updates",
+        "firewall" or "fw" or "port" => "Change the firewall",
+        "template" => "Use templates",
+        "script" => "Run scripts",
+        "tunnel" => "Open tunnels",
+        "server" => "Manage servers",
+        "secret" => "Manage secrets",
+        "status" or "metrics" or "health" => "See how servers are",
+        _ => null,
+    };
+
+    /// <summary>How long a step took: "340 ms", "2.4 s", "3 min 12 s".</summary>
+    public static string Took(long milliseconds) => milliseconds < 1000 ? $"{milliseconds} ms" : milliseconds < 60_000 ? string.Create(CultureInfo.CurrentCulture, $"{milliseconds / 1000.0:0.0} s") : $"{milliseconds / 60_000} min {milliseconds / 1000 % 60} s";
 
     /// <summary>How long something goes on: "41 s", "18 min", "2 h 49 min", "3 days".</summary>
     public static string Span(TimeSpan time) => time switch
@@ -208,26 +241,6 @@ public static class Wording
         var third = Math.Max(1, known.Count / 3);
         var change = known.TakeLast(third).Average() - known.Take(third).Average();
         return change > 0.04 ? "Slowly rising" : change < -0.04 ? "Slowly falling" : middle > 0.75 ? "High all day" : middle < 0.12 ? "Quiet all day" : "The same all day";
-    }
-
-    public static (string Title, string More) Story(Past past)
-    {
-        var trouble = past.Events.Where(e => e.IsTrouble).ToList();
-        if ((trouble.FindLast(e => e.Kind == ActivityKind.Offline) ?? trouble.LastOrDefault()) is { Server: { } server } last)
-        {
-            var also = trouble.Select(e => e.Server).OfType<string>().Where(s => s != server).Distinct().Count();
-            var calm = Math.Max(0, past.Rows.Count - 1 - also);
-            List<string> more = [];
-            if (also > 0) more.Add(calm == 0 ? (also == 1 ? "The other server had trouble, too." : "The others had trouble, too.") : also == 1 ? "Another server had trouble, too." : $"{also} others had trouble, too.");
-            if (calm > 0) more.Add(also > 0 ? (calm == 1 ? "One carried on." : $"{calm} carried on.") : calm == 1 ? "The other server carried on." : $"The other {calm} servers carried on.");
-            return ($"{server} {(last.Kind == ActivityKind.Offline ? "went quiet" : "had trouble")} at {Clock(last.At)}", string.Join(' ', more));
-        }
-        return ("A calm time", past.Events.Count switch
-        {
-            0 => "Nothing happened.",
-            1 => "One thing happened, and no server had trouble.",
-            var n => $"{n} things happened, and no server had trouble.",
-        });
     }
 
     /// <summary>What the answers to a command have in common.</summary>

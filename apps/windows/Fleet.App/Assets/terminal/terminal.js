@@ -6,6 +6,20 @@
 "use strict";
 
 const app = window.chrome.webview;
+const themes = {
+  dark: {
+    background: "#121213", foreground: "#dcdcdf", cursor: "#ededef", cursorAccent: "#121213",
+    selectionBackground: "#5b93f559", black: "#3a3a3d", red: "#f27067", green: "#5be49b", yellow: "#f2c063", blue: "#7fb0ff",
+    magenta: "#d79bff", cyan: "#62d6d6", white: "#c6c6ca", brightBlack: "#85858b", brightRed: "#ff9a8e", brightGreen: "#86f0b6",
+    brightYellow: "#ffd98a", brightBlue: "#a8caff", brightMagenta: "#e6bfff", brightCyan: "#93ebeb", brightWhite: "#ffffff",
+  },
+  light: {
+    background: "#fbfbfb", foreground: "#2a2a2d", cursor: "#1b1b1d", cursorAccent: "#fbfbfb",
+    selectionBackground: "#2a6bdc40", black: "#1b1b1d", red: "#c0332a", green: "#1a7a45", yellow: "#8f5a00", blue: "#1f5fc4",
+    magenta: "#8a3fc0", cyan: "#0f7480", white: "#6b6b70", brightBlack: "#737379", brightRed: "#a92219", brightGreen: "#12663a",
+    brightYellow: "#7a4d00", brightBlue: "#174fa8", brightMagenta: "#7430a5", brightCyan: "#0a5f69", brightWhite: "#1b1b1d",
+  },
+};
 const term = new Terminal({
   fontFamily: '"Cascadia Mono", Consolas, monospace',
   fontSize: 13,
@@ -20,12 +34,7 @@ const term = new Terminal({
   minimumContrastRatio: 4.5,
   rightClickSelectsWord: false,
   linkHandler: { activate: (_, uri) => app.postMessage({ type: "link", text: uri }) },
-  theme: {
-    background: "#121213", foreground: "#dcdcdf", cursor: "#ededef", cursorAccent: "#121213",
-    selectionBackground: "#5b93f559", black: "#3a3a3d", red: "#f27067", green: "#5be49b", yellow: "#f2c063", blue: "#7fb0ff",
-    magenta: "#d79bff", cyan: "#62d6d6", white: "#c6c6ca", brightBlack: "#85858b", brightRed: "#ff9a8e", brightGreen: "#86f0b6",
-    brightYellow: "#ffd98a", brightBlue: "#a8caff", brightMagenta: "#e6bfff", brightCyan: "#93ebeb", brightWhite: "#ffffff",
-  },
+  theme: themes.dark,
 });
 const fit = new FitAddon.FitAddon();
 term.loadAddon(fit);
@@ -76,6 +85,11 @@ app.addEventListener("message", ({ data }) => {
     case "paste": term.paste(data.text); break;
     case "reset": term.reset(); break;
     case "focus": term.focus(); break;
+    case "theme":
+      term.options.theme = themes[data.text] ?? themes.dark;
+      document.documentElement.style.background = term.options.theme.background;
+      document.body.style.background = term.options.theme.background;
+      break;
     case "reader": term.options.screenReaderMode = data.on; break;
   }
 });

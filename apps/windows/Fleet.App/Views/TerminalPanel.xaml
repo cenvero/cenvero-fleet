@@ -5,15 +5,15 @@
     x:Class="Fleet.App.Views.TerminalPanel"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <Border Background="#121213" CornerRadius="10">
+    <Border Background="{ThemeResource Term}">
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="*" />
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
-            <WebView2 x:Name="Web" Margin="14,12,4,10" />
-            <Grid x:Name="Over" Background="#121213" CornerRadius="10">
-                <ProgressRing Width="28" Height="28" />
+            <WebView2 x:Name="Web" Margin="20,14,4,10" />
+            <Grid x:Name="Over" Background="{ThemeResource Term}">
+                <ProgressRing Width="20" Height="20" />
             </Grid>
             <!-- Below, not above: what the shell said last is often the reason. -->
             <Grid x:Name="Ended" Grid.Row="1" Padding="18,8,8,8" Background="{ThemeResource Field}" ColumnSpacing="12" Visibility="Collapsed">
