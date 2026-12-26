@@ -107,13 +107,13 @@ func TestJobLaunchFallsBackToSetsidWhenSystemdRunFails(t *testing.T) {
 func TestJobLaunchRefusesWithoutSetsid(t *testing.T) {
 	t.Setenv("PATH", t.TempDir()) // no setsid (and no systemd-run)
 	logfile, out, code := runLauncher(t, "true")
-	if code != jobLaunchUnsupportedExit || parseJobPID(out) != 0 || !strings.Contains(out, jobLaunchErrorPrefix+"setsid is not installed") {
+	if code != jobLaunchUnsupportedExit || parseJobPID(out) != 0 || !strings.Contains(out, jobLaunchErrorPrefix+"neither setsid nor perl is installed") {
 		t.Fatalf("launch without setsid: exit %d, output %q", code, out)
 	}
 	if _, err := os.Stat(logfile); !os.IsNotExist(err) {
 		t.Fatalf("something ran: log %v", err)
 	}
-	if got := launchFailure(out, code); got != "setsid is not installed on this server" {
+	if got := launchFailure(out, code); got != "neither setsid nor perl is installed on this server" {
 		t.Fatalf("launchFailure = %q", got)
 	}
 }
@@ -216,5 +216,34 @@ func TestJobReadLogOffsetsCountFileBytes(t *testing.T) {
 	_ = f.Close()
 	if _, chunk, err = store.ReadLog(overJSON, 1, chunk.Next); err != nil || chunk.Output != "\nnext line" {
 		t.Fatalf("second read: %q, %v", chunk.Output, err)
+	}
+}
+
+// Macs have no setsid program: perl does it there.
+func TestJobLaunchWithoutSetsidUsesPerl(t *testing.T) {
+	perl, err := exec.LookPath("perl")
+	if err != nil {
+		t.Skip("no perl")
+	}
+	bin := t.TempDir()
+	for _, name := range []string{"sh", "rm", "sleep"} {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(path, filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(perl, filepath.Join(bin, "perl")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	logfile, out, code := runLauncher(t, "printf 'by perl'; exit 4")
+	if code != 0 || parseJobPID(out) == 0 {
+		t.Fatalf("launch: exit %d, output %q", code, out)
+	}
+	if content := waitForFileContaining(t, logfile, jobExitMarker); !strings.HasPrefix(content, "by perl") || !strings.Contains(content, ":4\n") {
+		t.Fatalf("job output = %q", content)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/tasks"
 )
 
 // auditLocal records a change to a local controller store (secrets, tokens,
@@ -36,6 +37,17 @@ func redactOutput(configDir, text string) string {
 		return ""
 	}
 	return redactForAudit(configDir, text)
+}
+
+// taskLabel begins the audit details of a command that does one of fleet's own
+// tasks (internal/tasks): `task="restart" `. It is "" for any other command.
+// command is the text as it is shown, which also has the options that could make
+// it do something else.
+func taskLabel(command string) string {
+	if id, ok := tasks.Identify(command); ok {
+		return fmt.Sprintf("task=%q ", id)
+	}
+	return ""
 }
 
 // execAuditDetails renders an exec outcome for the audit log: the command as

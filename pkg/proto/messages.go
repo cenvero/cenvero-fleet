@@ -175,10 +175,13 @@ func (e *Envelope) UnmarshalJSON(data []byte) error {
 }
 
 type HelloPayload struct {
-	NodeName     string   `json:"node_name"`
-	ControllerID string   `json:"controller_id,omitempty"`
-	AgentVersion string   `json:"agent_version"`
-	OS           string   `json:"os"`
+	NodeName     string `json:"node_name"`
+	ControllerID string `json:"controller_id,omitempty"`
+	AgentVersion string `json:"agent_version"`
+	OS           string `json:"os"`
+	// System is the readable name of the system ("Debian 13"). Agents up to
+	// v2.7 leave it out.
+	System       string   `json:"system,omitempty"`
 	Arch         string   `json:"arch"`
 	Transport    string   `json:"transport"`
 	FileRoot     string   `json:"file_root,omitempty"`

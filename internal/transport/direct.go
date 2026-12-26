@@ -671,6 +671,7 @@ func neutraliseHello(h proto.HelloPayload) proto.HelloPayload {
 	h.ControllerID = field(h.ControllerID)
 	h.AgentVersion = field(h.AgentVersion)
 	h.OS = field(h.OS)
+	h.System = field(h.System)
 	h.Arch = field(h.Arch)
 	h.Transport = field(h.Transport)
 	h.FileRoot = field(h.FileRoot)

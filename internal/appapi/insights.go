@@ -14,6 +14,7 @@ import (
 
 	"github.com/cenvero/fleet/internal/alerts"
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/tasks"
 	"github.com/cenvero/fleet/internal/version"
 	"github.com/cenvero/fleet/internal/webui"
 )
@@ -373,10 +374,14 @@ func approvalInsights(list []core.Approval, now time.Time) []Insight {
 		if by == "" {
 			by = "Someone"
 		}
+		title, wants := "A command waits for your approval", fmt.Sprintf("run %q", approval.Command)
+		if task, ok := approvalTask(approval); ok {
+			title, wants = "“"+task.Title+"” waits for your approval", "do this"
+		}
 		out = append(out, Insight{
 			ID: "approval:" + approval.ID, Server: approval.Server, Kind: "approval", Severity: string(alerts.SeverityWarning),
-			Title:  "A command waits for your approval",
-			Detail: eventText(fmt.Sprintf("%s wants to run %q on %s, until %s.", by, approval.Command, approval.Server, localTime(approval.Expires))),
+			Title:  title,
+			Detail: eventText(fmt.Sprintf("%s wants to %s on %s, until %s.", by, wants, approval.Server, localTime(approval.Expires))),
 			Since:  approval.Requested.UTC(), AlertIDs: []string{},
 			Actions: []action{{ID: "review-approval", Label: "Review", Server: approval.Server, ApprovalID: approval.ID}},
 		})
@@ -448,6 +453,9 @@ func eventNear(events []Event, server string, since, until time.Time) *Event {
 		if e.At.Before(since.Add(-eventBefore)) {
 			return nil
 		}
+		if task, ok := tasks.Find(e.Task); ok && task.Reads {
+			continue // it changed nothing
+		}
 		switch e.Kind {
 		case kindConfig:
 			if e.Title == auditEvents["server.add"].title {
@@ -462,10 +470,13 @@ func eventNear(events []Event, server string, since, until time.Time) *Event {
 }
 
 // eventSentence states when the event was and what it was. It names no
-// connection: that two things happened one after the other proves none.
+// connection: that two things happened one after the other proves none. The
+// text of a command is left to the event itself.
 func eventSentence(e Event) string {
 	s := localTime(e.At) + ": " + strings.ToLower(e.Title[:1]) + e.Title[1:]
-	if e.Detail != "" {
+	if e.Title == auditEvents["exec.run"].title {
+		s = localTime(e.At) + ": a command was run"
+	} else if e.Detail != "" && (e.Kind != kindExec || e.Task != "") {
 		s += ", " + e.Detail
 	}
 	return strings.TrimSuffix(s, ".") + "."

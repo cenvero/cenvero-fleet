@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/tasks"
 	"github.com/spf13/cobra"
 )
 
@@ -113,7 +114,7 @@ func newJobsListCommand(configDir *string) *cobra.Command {
 }
 
 func newJobRunCommand(configDir *string) *cobra.Command {
-	var asJSON bool
+	var asJSON, confirm bool
 	var name string
 	var secretSpecs []string
 	var remote remoteInputFlags
@@ -161,9 +162,8 @@ Examples:
 			}
 			// `job run` executes an arbitrary operator-supplied command on a server,
 			// so it MUST pass the same cmd-policy deny/confirm gate that `exec` does;
-			// otherwise it was a complete bypass of the policy. job run has no
-			// --confirm flag, so a confirm-required pattern blocks it (fail-safe).
-			if err := main.checkPolicy(*configDir, false); err != nil {
+			// otherwise it was a complete bypass of the policy.
+			if err := main.checkPolicy(*configDir, confirm); err != nil {
 				return err
 			}
 			secrets, err := jobSecrets(cmd, *configDir, secretSpecs, main.input.Env)
@@ -185,6 +185,8 @@ Examples:
 			spec := core.JobSpec{
 				Server: server.Name, Name: name, Command: main.command, Shown: envDisplayPrefix(main.input.Env, secrets) + main.display, Input: main.input,
 			}
+			spec.Task, _ = tasks.Identify(spec.Shown)
+			task := taskLabel(spec.Shown)
 			if len(secrets) > 0 {
 				env := maps.Clone(main.input.Env)
 				if env == nil {
@@ -196,7 +198,7 @@ Examples:
 				}
 				spec.Input.Env = env
 			}
-			_ = app.Audit("job.run.start", server.Name, fmt.Sprintf("name=%q command=%q", strings.TrimSpace(name), redactForAudit(app.ConfigDir, spec.Shown)))
+			_ = app.Audit("job.run.start", server.Name, task+fmt.Sprintf("name=%q command=%q", strings.TrimSpace(name), redactForAudit(app.ConfigDir, spec.Shown)))
 			rec, delivery, err := app.StartJob(context.Background(), spec)
 			if err != nil {
 				// Defence in depth: never let a value slip out via an error.
@@ -207,7 +209,7 @@ Examples:
 			if len(secrets) > 0 && delivery == core.ExecEnvShellExport {
 				fmt.Fprintf(cmd.ErrOrStderr(), "warning: the agent on %s is too old to take secrets separately, so their values were part of the launch command there, where other local users could see them for a moment; update it with `fleet update apply --server %s`\n", server.Name, server.Name)
 			}
-			_ = app.Audit("job.run", server.Name, jobRunAuditDetails(app.ConfigDir, rec, err))
+			_ = app.Audit("job.run", server.Name, task+jobRunAuditDetails(app.ConfigDir, rec, err))
 			if err != nil {
 				if rec.ID != 0 {
 					// The launch may have run, so the job stays recorded
@@ -233,6 +235,7 @@ Examples:
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "output the job record as JSON")
+	cmd.Flags().BoolVar(&confirm, "confirm", false, "confirm a command flagged confirm-required by cmd-policy")
 	cmd.Flags().StringVar(&name, "name", "", "optional label for the job (shown in 'fleet jobs')")
 	cmd.Flags().StringArrayVar(&secretSpecs, "secret", nil, "inject a stored secret as an env var: VAR=@name (repeatable); `fleet job logs` hides its value")
 	remote.register(cmd, false)

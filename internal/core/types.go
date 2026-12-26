@@ -247,14 +247,16 @@ type ServerObservation struct {
 	// MetricsAt is when the controller received Metrics, by its own clock
 	// (Metrics.Timestamp is the server's). Zero for a record of an older
 	// release and for metrics an agent collected while it was offline.
-	MetricsAt          time.Time `toml:"metrics_at,omitempty" json:"metrics_at,omitzero"`
-	NodeName           string    `toml:"node_name,omitempty" json:"node_name,omitempty"`
-	AgentVersion       string    `toml:"agent_version,omitempty" json:"agent_version,omitempty"`
-	OS                 string    `toml:"os,omitempty" json:"os,omitempty"`
-	Arch               string    `toml:"arch,omitempty" json:"arch,omitempty"`
-	Transport          string    `toml:"transport,omitempty" json:"transport,omitempty"`
-	FileRoot           string    `toml:"file_root,omitempty" json:"file_root,omitempty"`
-	HostKeyFingerprint string    `toml:"host_key_fingerprint,omitempty" json:"host_key_fingerprint,omitempty"`
+	MetricsAt    time.Time `toml:"metrics_at,omitempty" json:"metrics_at,omitzero"`
+	NodeName     string    `toml:"node_name,omitempty" json:"node_name,omitempty"`
+	AgentVersion string    `toml:"agent_version,omitempty" json:"agent_version,omitempty"`
+	OS           string    `toml:"os,omitempty" json:"os,omitempty"`
+	// System is the readable name of the system, such as "Debian 13".
+	System             string `toml:"system,omitempty" json:"system,omitempty"`
+	Arch               string `toml:"arch,omitempty" json:"arch,omitempty"`
+	Transport          string `toml:"transport,omitempty" json:"transport,omitempty"`
+	FileRoot           string `toml:"file_root,omitempty" json:"file_root,omitempty"`
+	HostKeyFingerprint string `toml:"host_key_fingerprint,omitempty" json:"host_key_fingerprint,omitempty"`
 	// KeyExchange is the SSH key-exchange algorithm of the last session with
 	// this server. Anything but the post-quantum hybrid
 	// (mlkem768x25519-sha256) means its agent predates it and should be

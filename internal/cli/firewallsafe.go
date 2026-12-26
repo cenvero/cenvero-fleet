@@ -113,50 +113,16 @@ func newFirewallSafeAllowCommand(configDir *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			app, engine, err := newFirewallSafeEngine(*configDir, args[0])
+			app, err := openApp(*configDir)
 			if err != nil {
 				return err
 			}
 			defer app.Close()
-			backend, err := engine.DetectBackend()
+			change, err := app.AllowPort(args[0], spec, nil)
 			if err != nil {
 				return err
 			}
-			if backend == core.FirewallBackendUnknown {
-				return fmt.Errorf("no supported firewall backend (nft/iptables/firewalld/ufw) detected on %q", args[0])
-			}
-			target := fmt.Sprintf("%s/%s", args[0], spec)
-			details := fmt.Sprintf("fw allow backend=%s", backend)
-			// Audit the attempt before the server is touched: a failed or
-			// lost reply may still have opened the port.
-			if err := app.AuditLog.Append(logs.AuditEntry{
-				Action:   "port.open.attempt",
-				Target:   target,
-				Operator: app.Operator(),
-				Details:  details,
-			}); err != nil {
-				return fmt.Errorf("not opening the port without an audit record: %w", err)
-			}
-			if _, err := engine.AllowPort(backend, spec); err != nil {
-				if auditErr := app.AuditLog.Append(logs.AuditEntry{
-					Action:   "port.open.failed",
-					Target:   target,
-					Operator: app.Operator(),
-					Details:  fmt.Sprintf("%s error=%q (the port may be open anyway)", details, err.Error()),
-				}); auditErr != nil {
-					return fmt.Errorf("%w (and the failure could not be audit-logged: %v)", err, auditErr)
-				}
-				return err
-			}
-			if err := app.AuditLog.Append(logs.AuditEntry{
-				Action:   "port.open",
-				Target:   target,
-				Operator: app.Operator(),
-				Details:  details,
-			}); err != nil {
-				return err
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "allowed %s on %q via %s\n", spec, args[0], backend)
+			fmt.Fprintf(cmd.OutOrStdout(), "allowed %s on %q via %s\n", spec, args[0], change.Backend)
 			return nil
 		},
 	}

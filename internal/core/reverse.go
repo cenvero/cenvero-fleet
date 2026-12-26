@@ -1265,6 +1265,7 @@ func (h *ReverseHub) setSession(serverName string, session *transport.Session, i
 			NodeName:           info.Hello.NodeName,
 			AgentVersion:       info.Hello.AgentVersion,
 			OS:                 info.Hello.OS,
+			System:             info.Hello.System,
 			Arch:               info.Hello.Arch,
 			Transport:          info.Hello.Transport,
 			FileRoot:           info.Hello.FileRoot,

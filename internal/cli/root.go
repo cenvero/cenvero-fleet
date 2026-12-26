@@ -5007,14 +5007,15 @@ Examples:
 				}
 				// Record what is about to run before it is sent, so a controller
 				// killed while the command runs still leaves an entry.
-				_ = app.Audit("exec.run.start", server, fmt.Sprintf("command=%q", auditText(displayPrefix+command.display)))
+				task := taskLabel(displayPrefix + command.display)
+				_ = app.Audit("exec.run.start", server, task+fmt.Sprintf("command=%q", auditText(displayPrefix+command.display)))
 				// run, then redact, then handle on-fail.
 				r, timedOut, dur, agentErr := run(server, command)
 				warnExportedSecrets(w, server)
 				j := toJSON(server, r, timedOut, agentErr, dur)
 				// Audit what ran: the displayed command (secret references, never
 				// values), redacted, with its exit code / timeout / error.
-				_ = app.Audit("exec.run", server, execAuditDetails(auditText(displayPrefix+command.display), j))
+				_ = app.Audit("exec.run", server, task+execAuditDetails(auditText(displayPrefix+command.display), j))
 				// Cache the outcome, unless the command never reached the server
 				// (nothing was sent, or this run was interrupted before or while
 				// sending): replaying that failure would keep a retry from ever

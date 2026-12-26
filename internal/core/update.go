@@ -339,6 +339,16 @@ func isNewerVersion(candidate, current string) bool {
 	return err == nil && comparison > 0
 }
 
+// UpdateAgents is the stage of UpdateProgress after those of update.Apply, in
+// which the agents are updated.
+const UpdateAgents = "agents"
+
+func (a *App) updateProgress(stage string, done, total int) {
+	if a.UpdateProgress != nil {
+		a.UpdateProgress(stage, done, total)
+	}
+}
+
 func (a *App) ApplyUpdate(ctx context.Context, allowUnsigned, allowDowngrade bool) (update.ApplyResult, error) {
 	apply := a.ControllerUpdater
 	if apply == nil {
@@ -356,6 +366,7 @@ func (a *App) ApplyUpdate(ctx context.Context, allowUnsigned, allowDowngrade boo
 		CurrentVersion: currentVersion,
 		AllowUnsigned:  allowUnsigned,
 		AllowDowngrade: allowDowngrade,
+		Stage:          func(stage string) { a.updateProgress(stage, 0, 0) },
 	})
 	if err != nil {
 		return update.ApplyResult{}, err
@@ -456,6 +467,7 @@ func (a *App) ApplyFleetUpdate(ctx context.Context, serverNames []string, allowU
 		Agents:     make([]FleetUpdateAgentResult, 0, len(targets)+len(unreadable)),
 	}
 	for i, server := range targets {
+		a.updateProgress(UpdateAgents, i, len(targets))
 		if ctx.Err() != nil {
 			for _, left := range targets[i:] {
 				result.NotStarted = append(result.NotStarted, left.Name)
@@ -470,6 +482,9 @@ func (a *App) ApplyFleetUpdate(ctx context.Context, serverNames []string, allowU
 		} else {
 			result.Failed++
 		}
+	}
+	if len(targets) > 0 && len(result.NotStarted) == 0 {
+		a.updateProgress(UpdateAgents, len(targets), len(targets))
 	}
 	// A record that cannot be read is a server this rollout could not update.
 	for _, problem := range unreadable {

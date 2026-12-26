@@ -78,6 +78,14 @@ func (e *bootstrapRunError) Error() string { return e.err.Error() }
 
 func (e *bootstrapRunError) Unwrap() error { return e.err }
 
+// AgentMayBeInstalled reports whether the server may hold an agent, or part of
+// one, after installing it failed with err.
+func AgentMayBeInstalled(err error) bool {
+	var run *bootstrapRunError
+	var completion *AgentInstallCompletionError
+	return errors.As(err, &run) || errors.As(err, &completion)
+}
+
 // AgentTeardownAuditError reports that an agent teardown completed but its
 // audit entry could not be written. The agent is gone; only the audit log
 // failed.
@@ -293,6 +301,7 @@ func (a *App) AutoInstallAgentContext(ctx context.Context, serverName, loginUser
 		Uploads:              uploads,
 		RunCommand:           "/bin/sh " + shellQuote(cfg.tempScriptPath),
 		StagingDir:           cfg.stagingDir,
+		Progress:             a.InstallProgress,
 	}
 	err = executor.Bootstrap(ctx, req)
 	if direct {

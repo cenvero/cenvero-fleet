@@ -79,6 +79,7 @@ type harness struct {
 	*API
 	client *http.Client
 	stop   context.CancelFunc
+	daemon *core.App
 
 	mu       sync.Mutex
 	agent    func(server string, env proto.Envelope) (proto.Envelope, error)
@@ -88,8 +89,14 @@ type harness struct {
 
 func newHarness(t *testing.T, change ...func(*Options)) *harness {
 	t.Helper()
-	daemon := newController(t)
-	h := &harness{}
+	return newHarnessOn(t, newController(t), change...)
+}
+
+// newHarnessOn is a daemon that is started on a controller; one that ran on it
+// before must have been ended with shutDown.
+func newHarnessOn(t *testing.T, daemon *core.App, change ...func(*Options)) *harness {
+	t.Helper()
+	h := &harness{daemon: daemon}
 	daemon.ReverseRPCContext = func(_ context.Context, server string, env proto.Envelope) (proto.Envelope, error) {
 		h.mu.Lock()
 		agent := h.agent
@@ -143,6 +150,12 @@ func newHarness(t *testing.T, change ...func(*Options)) *harness {
 	t.Cleanup(func() { s.stop(0) })
 	h.client = appsock.Client(listener.Path())
 	return h
+}
+
+// shutDown ends the daemon as `fleet stop` does.
+func (h *harness) shutDown() {
+	h.stop()
+	h.Close(10 * time.Second)
 }
 
 func (h *harness) addServer(t *testing.T, record core.ServerRecord) {

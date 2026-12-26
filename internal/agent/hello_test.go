@@ -7,7 +7,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"os"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -92,5 +95,16 @@ func TestAuthKeysManageIsAdvertisedOnlyWhereItWorks(t *testing.T) {
 	}
 	if slices.Contains(Hello(transport.ModeReverse).Capabilities, "auth.keys.manage") {
 		t.Error("a reverse agent advertises auth.keys.manage, which always fails there")
+	}
+}
+
+// The readable name of the system comes with the hello, where there is one.
+func TestHelloNamesTheSystem(t *testing.T) {
+	name := Hello(transport.ModeDirect).System
+	if _, err := os.Stat("/etc/os-release"); err == nil && runtime.GOOS == "linux" && name == "" {
+		t.Error("the system has no name")
+	}
+	if runtime.GOOS == "darwin" && !strings.HasPrefix(name, "macOS ") {
+		t.Errorf("System = %q", name)
 	}
 }

@@ -249,6 +249,4 @@ func TestUpdates(t *testing.T) {
 	if got["available"] != false || got["channel"] != "stable" || got["can_apply"] != true || got["command"] != "fleet update apply" || got["managed_by"] != "" {
 		t.Errorf("updates = %v", got)
 	}
-	// This harness has no commands at all.
-	h.refused(t, "POST", "/api/app/updates/apply", nil, 502, "failed")
 }

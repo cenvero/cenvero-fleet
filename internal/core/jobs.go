@@ -91,6 +91,8 @@ type JobRecord struct {
 	Name    string `json:"name,omitempty"` // optional operator-supplied label
 	Server  string `json:"server"`
 	Command string `json:"command"`
+	// Task is the task of internal/tasks this command does, if it is one.
+	Task string `json:"task,omitempty"`
 	// Secrets are the references ("VAR=@name") of the stored secrets the job
 	// was given. Its log may hold their values, which are hidden when shown.
 	Secrets []string `json:"secrets,omitempty"`
@@ -368,7 +370,11 @@ func buildJobLaunch(command string, input ExecInput, logfile, nonce string) stri
 	refuse := func(why string) string {
 		return "{ printf '" + jobLaunchErrorPrefix + "%s\\n' " + shellQuote(why) + "; exit " + strconv.Itoa(jobLaunchUnsupportedExit) + "; }; "
 	}
-	need := "command -v setsid >/dev/null 2>&1 || " + refuse("setsid is not installed on this server")
+	// macOS has no setsid program, but perl, which does the same and then becomes
+	// the command too.
+	need := "command -v setsid >/dev/null 2>&1 || " +
+		"{ perl -MPOSIX -e 1 >/dev/null 2>&1 && setsid() { exec perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' \"$@\"; }; } || " +
+		refuse("neither setsid nor perl is installed on this server")
 	// Any local user can read the path in this command line before the file
 	// exists, and plant a file or a link there. So the log is created first,
 	// where that is still an error: noclobber makes the shell open it with
@@ -455,6 +461,7 @@ type JobSpec struct {
 	// (Command when empty). With Input.Script, Command is not used.
 	Command string
 	Shown   string
+	Task    string // see JobRecord.Task
 	// Input says how it runs. Its Stdin is not used: a job reads nothing.
 	Input ExecInput
 	// Secrets are the references ("VAR=@name") of the stored secrets whose
@@ -537,6 +544,7 @@ func (s *JobStore) StartSpec(launch JobLaunchFunc, spec JobSpec) (JobRecord, err
 			Name:    strings.TrimSpace(spec.Name),
 			Server:  server,
 			Command: shown,
+			Task:    spec.Task,
 			Secrets: spec.Secrets,
 			Logfile: JobLogfile(id, nonce),
 			Nonce:   nonce,
@@ -1184,6 +1192,9 @@ func (s *JobStore) fireJobFailed(rec JobRecord) {
 	command := ""
 	if policy, err := NewRedactStore(configDir); err == nil {
 		command = ": " + policy.Redact(rec.Command)
+	}
+	if rec.Task != "" { // its command is a script of fleet's own
+		command = ": " + rec.Name
 	}
 	msg := fmt.Sprintf("job %d on %s failed (exit %d)%s", rec.ID, rec.Server, rec.ExitCode, command)
 	if rec.Status == JobLost {

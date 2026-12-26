@@ -27,6 +27,7 @@ const (
 	topicAlerts    = "alerts"
 	topicApprovals = "approvals"
 	topicExec      = "exec"
+	topicTasks     = "tasks"
 	topicUpdates   = "updates"
 	topicConfig    = "config"
 )

@@ -8,6 +8,7 @@ interface only: everything they show and do goes through the fleet daemon on the
 - [Conventions](#conventions)
 - [Security](#security)
 - [App endpoints](#app-endpoints): `/api/app/...`
+- [Tasks](#tasks): `/api/app/tasks/...`
 - [Shared endpoints](#shared-endpoints): the web console's handlers, `/api/...`
 - [Adding endpoints](#adding-endpoints)
 
@@ -144,10 +145,10 @@ Who answers, and what it can do.
   "os": "darwin",
   "arch": "arm64",
   "config_dir": "/Users/ada/Library/Application Support/Cenvero Fleet",
-  "features": ["alerts", "approvals", "events", "exec", "files", "history", "insights", "logs", "overview", "runs", "server", "services", "terminal", "transfers", "updates"],
+  "features": ["alerts", "approvals", "events", "exec", "files", "history", "insights", "logs", "overview", "runs", "server", "services", "tasks", "terminal", "transfers", "updates"],
   "controller": {"alias": "fleet", "default_mode": "direct", "metrics_poll_seconds": 60},
   "update": {"available": true, "current": "v3.0.0", "latest": "v3.1.0", "checked_at": "2026-12-26T09:50:00Z"},
-  "busy": {"transfers": 0, "runs": 0, "terminals": 1, "exec": 0, "calls": 0}
+  "busy": {"transfers": 0, "runs": 0, "terminals": 1, "exec": 0, "tasks": 0, "calls": 0}
 }
 ```
 
@@ -155,7 +156,8 @@ Who answers, and what it can do.
   (Windows). `ansible` is added by its own extension.
 - `update` is what the daemon already knows; asking does not contact anything. `latest` and `checked_at` are left out until the first check.
 - `busy` counts what a restart of the daemon would interrupt. `calls` are the calls to servers it makes for other fleet
-  commands; `extensions` (optional) is what extensions have in progress.
+  commands; `extensions` (optional) is what extensions have in progress. `tasks` are tasks, servers being added and an
+  update of fleet. Installing updates and a restart that has begun are not counted: they go on without the daemon.
 
 ### GET /api/app/events (stream)
 
@@ -183,6 +185,7 @@ second. A change made by another fleet process (a command in a terminal) shows u
 | `approvals` | `/api/app/approvals` |
 | `runs` | `/api/runs` |
 | `exec` | `/api/app/exec` |
+| `tasks` | `/api/app/tasks/runs`, when a run starts or ends |
 | `transfers` | `/api/transfers` (progress itself comes from `/api/transfers/stream`) |
 | `terminals` | `/api/term` |
 | `updates` | `/api/app/updates` |
@@ -223,7 +226,7 @@ What needs the user, most urgent first. An empty list means that nothing does.
       "kind": "offline",
       "severity": "critical",
       "title": "web-02 is offline",
-      "detail": "Last seen 26 December, 09:41 UTC. It answers, but nothing listens on the agent's port. At 09:39 UTC, 2 minutes before: ran `reboot`.",
+      "detail": "Last seen 09:41. It answers, but nothing listens on the agent's port. 09:39: a command was run.",
       "since": "2026-12-26T09:41:00Z",
       "alert_ids": ["metrics-web-02-collect-failed"],
       "event": {"at": "2026-12-26T09:39:00Z", "kind": "exec", "server": "web-02", "title": "Ran a command", "detail": "reboot (exit 0)", "ref": "audit:4b1f0c2a9e7d"},
@@ -244,7 +247,7 @@ What needs the user, most urgent first. An empty list means that nothing does.
 | `metric`, `value`, `series` | Optional: the reading it is about, in percent, and its recent course |
 | `forecast_full_at`, `basis` | Only `disk-full` with a clear trend: when the disk will be full if it goes on growing like this, and what that is computed from. Without a clear trend there is no date |
 | `alert_ids` | The open alerts this includes. An offline server and its alert are one insight |
-| `event` | Optional: something recorded for that server in the 10 minutes before `since`. It is a fact about time, not a cause; word it that way |
+| `event` | Optional: something recorded for that server in the 10 minutes before `since`. It is a fact about time, not a cause; word it that way. `detail` names a task ("restarted the server"); of any other command it only says that one was run. The text is in `event` |
 | `actions` | What the app can offer: `ack-alerts` (`alert_ids`), `open-files`, `open-terminal`, `restart-service` (`unit`), `view-logs` (`unit`), `review-approval` (`approval_id`), `apply-update`. All with `server` where one is meant |
 
 Acknowledged and suppressed alerts are left out, together with what they are about. `problems` (optional) lists
@@ -280,7 +283,8 @@ what could not be read, as text; the insights shown are then incomplete.
   of up to 12 readings spread over the bucket.
 - `events` is oldest first. `kind` is `exec`, `playbook`, `deploy`, `transfer`, `service`, `alert`, `offline`, `online`, `reboot` or `config`.
   `server` is empty for the controller itself. The same thing done to several servers within a minute is one event with
-  `servers` instead (`"server": "", "servers": ["web-01", "web-02"]`). `operator` says who did it. `detail` can be empty. `ref` is `audit:<id>`, `job:<number>` or `alert:<alert id>`.
+  `servers` instead (`"server": "", "servers": ["web-01", "web-02"]`). `task` (optional) is the id of the [task](#tasks) that did it;
+  the title is then what was done ("Restarted the server", "Installed updates"), without the script. `operator` says who did it. `detail` can be empty. `ref` is `audit:<id>`, `job:<number>` or `alert:<alert id>`.
   With `events_truncated` there were more, and these are the newest.
 
 ### GET /api/app/server
@@ -289,7 +293,7 @@ what could not be read, as text; the insights shown are then incomplete.
 
 ```json
 {
-  "server": {"name": "web-01", "status": "online", "reachable": true, "mode": "direct", "address": "192.0.2.10", "os": "linux", "arch": "amd64", "node": "web-01", "agent_version": "v3.0.0", "last_seen": "2026-12-26T10:00:00Z", "tags": {"role": "web"}, "alerts": {"critical": 0, "warning": 1, "info": 0}},
+  "server": {"name": "web-01", "status": "online", "reachable": true, "mode": "direct", "address": "192.0.2.10", "os": "linux", "system": "Debian 13", "arch": "amd64", "node": "web-01", "agent_version": "v3.0.0", "last_seen": "2026-12-26T10:00:00Z", "tags": {"role": "web"}, "alerts": {"critical": 0, "warning": 1, "info": 0}},
   "record": {"port": 2222, "user": "root", "capabilities": ["file.edit"], "open_ports": [22, 443], "firewall": {"enabled": true, "rules": ["allow 443/tcp"]}, "last_template": "", "agent_managed": true, "agent_service": "fleet-agent", "created_at": "2026-01-10T08:00:00Z", "updated_at": "2026-12-26T10:00:00Z"},
   "metrics": {"timestamp": "2026-12-26T10:00:00Z", "cpu_percent": 12.5, "memory_percent": 61, "memory_used_bytes": 5100273664, "memory_total_bytes": 8361160704, "disk_path": "/", "disk_percent": 40.2, "disk_used_bytes": 32212254720, "disk_total_bytes": 80530636800, "load1": 0.4, "load5": 0.5, "load15": 0.5, "uptime_seconds": 864000, "process_count": 143},
   "services": [{"name": "nginx.service", "active_state": "active", "sub_state": "running", "load_state": "loaded", "description": "nginx", "critical": true, "tracked": true, "failed": false, "log_path": "/var/log/nginx/error.log", "observed_at": "2026-12-26T09:00:00Z"}],
@@ -457,7 +461,8 @@ Newest first, at most 200. `status` is `pending`, `approved`, `rejected`, `expir
 requested; if that has changed, approving fails. `exec` holds the options it will run with
 (`timeout`, `retry`, `backoff`, `guard`, `guard_warn`, `confirm`, `on_fail`, `idempotency_key`, `secrets` by reference, `shell`,
 `login`, `env`, `script`, `script_args`). Show all of it before the user decides: a request can come from an AI agent. `unusual_characters` is
-true when the text holds control or invisible characters; show it escaped then.
+true when the text holds control or invisible characters; show it escaped then. `task` (optional) is the id of the [task](#tasks) that `command` is, unchanged; its
+title says more to a person than the script.
 
 ### POST /api/app/approvals
 
@@ -505,10 +510,231 @@ it is what the daemon last found.
 
 ### POST /api/app/updates/apply
 
-Updates fleet and the agents of all servers (`fleet update apply`). Answer: `{"run": {...}}`, a run as in
-[`/api/runs`](#get-apiruns); follow it with `/api/runs/stream`. When it has ended with `ok`, run `fleet app connect` again: it
-restarts the daemon on the new release. 409 `managed` when Homebrew or WinGet has to do it (`hint` is the command), 409
+Updates fleet and the agents of all servers. Answer: `{"id": "b0c1d2e3f4a5b6c7"}`; follow it as described under [Stages](#stages),
+with `/api/app/updates/apply/stream?id=ID`. 409 `managed` when Homebrew or WinGet has to do it (`hint` is the command), 409
 `conflict` when an update is running already.
+
+| Stage | What happens |
+|---|---|
+| `download` | The new fleet is downloaded. Its only stage, with "Fleet v3.1.0 is the newest already", when there is nothing to do |
+| `verify` | Its signatures are checked |
+| `install` | It replaces the present one |
+| `agents` | The agents get the same version. `done` and `total` count them. Left out without managed servers |
+
+Once `install` is done, run `fleet app connect` when the stream has ended: it restarts the daemon on the new release. That holds too
+when the end is not `ok` with the code `partial` (some agents were not updated; `details` has a line for each); any
+other failure is `failed`.
+
+### POST /api/app/servers/add
+
+Puts a server on the list and installs the agent on it over SSH.
+
+```json
+{"name": "web-01", "address": "192.0.2.10", "port": 22, "user": "root", "password": "...", "sudo": false}
+```
+
+| Field | Meaning |
+|---|---|
+| `name`, `address` | Required |
+| `port`, `user` | Optional: the SSH port (22) and the user to sign in with (`root`) |
+| `key` | The path of a private key on this machine, from `/` or `~/` on. Without a key and a password fleet's own key is used |
+| `password` | Instead of `key`. It is used for this one sign-in and not stored; it is on no command line, in no file and in no log |
+| `sudo` | The user is not root and may use `sudo` without a password |
+
+Answer: `{"id": "9a8b7c6d5e4f3a2b"}`; follow it as described under [Stages](#stages), with
+`/api/app/servers/add/stream?id=ID`. Before anything starts: 400 `bad-request`, 409 `exists` (the name is taken), 409 `conflict` (it is
+being added right now).
+
+| Stage | What happens |
+|---|---|
+| `connect` | Fleet signs in |
+| `install` | The server gets the agent, with its signatures checked |
+| `start` | It is put in place and started |
+| `answer` | Fleet waits for its answer |
+
+Codes of a failure: `sign-in-failed`, `unreachable` (nothing answers at the address and port), `bad-key`, `host-key-changed`, `not-allowed` (the user
+may not install software), `unsupported` (no systemd), `download-failed`, `no-answer` (the agent runs, but a firewall is in the way), `failed`,
+`internal`. When it failed before anything was changed there, the server is off the list again. After that it stays
+on it as `install-failed`, and the same request with the same name and address tries again.
+
+### Stages
+
+`servers/add` and `updates/apply` consist of stages. Their streams send the state of one stage whenever it changes:
+
+```
+id: 1
+event: stage
+data: {"stage":"connect","state":"running","summary":"Signing in"}
+
+id: 3
+event: stage
+data: {"stage":"install","state":"running","summary":"Copying the agent"}
+
+id: 9
+event: stage
+data: {"stage":"agents","state":"running","summary":"Updating the agents","done":3,"total":12}
+
+event: done
+data: {"ok":true}
+```
+
+- `state` is `running`, `done` or `failed`. Stages that have not begun are not sent. States that were passed
+  while the app was not reading are left out, so expect a stage to begin with `done`.
+- `done` is last: `{"ok": true}`, or `{"ok": false, "error": {"code", "message", "hint"}, "details": "..."}`. `details` is technical text.
+- `&after=SEQ` (or `Last-Event-ID`) goes on where a stream broke off.
+- Without `/stream`, `GET /api/app/servers/add?id=ID` and `GET /api/app/updates/apply?id=ID` answer
+  `{"id", "state": "running|done", "stages": [...], "result": {"ok": true}}`; `result` is there once it is over.
+- 404 `not-found` once it is gone. They are kept while the daemon runs, the last 20 of each.
+
+## Tasks
+
+What the apps offer as buttons. The daemon knows how each is done on every system; the apps show results as data, never a
+command or its output.
+
+### GET /api/app/tasks/catalog
+
+```json
+{
+  "tasks": [
+    {
+      "id": "install-updates",
+      "title": "Install updates",
+      "about": "Installs what the system has ready.",
+      "confirm": "Services may restart while updates are installed. Once it has begun on a server, it cannot be stopped.",
+      "systems": ["linux", "darwin", "windows"],
+      "params": [],
+      "value": "updates"
+    },
+    {
+      "id": "service",
+      "title": "Start or stop a service",
+      "about": "Starts, stops or restarts one service.",
+      "systems": ["linux"],
+      "params": [
+        {"id": "unit", "title": "Service", "kind": "service", "optional": false},
+        {"id": "action", "title": "Action", "kind": "choice", "optional": false, "choices": [{"id": "start", "title": "Start"}, {"id": "stop", "title": "Stop"}, {"id": "restart", "title": "Restart"}]}
+      ],
+      "value": "none"
+    }
+  ]
+}
+```
+
+- The order is that of display. `confirm` (optional) is what to ask before every run.
+- `systems` are the values `os` can have for which the task exists. On any other server it is `refused`.
+- `kind` of a parameter: `service` (a unit name), `text`, `port`, `choice` (with `choices`) or `path`.
+- `value` says what a result carries: `none`, `text`, `updates` or `sizes`.
+
+| Task | Parameters | Value |
+|---|---|---|
+| `check-updates` | | `updates`: what is ready. apt, dnf, yum, zypper, pacman, apk, macOS and Windows Update |
+| `install-updates` | | `updates`: what was installed |
+| `restart` | | |
+| `service` | `unit`, `action`: `start`, `stop`, `restart` | |
+| `compare` | `what`: `system`, `kernel`, `timezone`, `agent`, `package`; `name` of the program with `package` | `text`. A program that is not there is "Not installed", not a failure. On a Mac, programs are those of Homebrew |
+| `disk-space` | `path` (optional; without it the fullest disk) | `sizes`: the 12 largest entries, of one file system |
+| `open-port`, `close-port` | `port`: `443`, or `53/udp` | |
+
+### POST /api/app/tasks/run
+
+```json
+{"task": "service", "servers": ["web-01"], "params": {"unit": "nginx.service", "action": "restart"}, "confirm": false}
+```
+
+`servers`, `expr` and `all` as for [`/api/app/exec`](#post-apiappexec). `params` is an object of strings. Answer: `{"id": "6f1c2a9e7d4b1f0c"}`.
+
+Before anything starts: 403 `blocked` (command policy), 409 `confirm-required` when the task has a `confirm` text or the policy asks for it (`message` is
+the question; send the request again with `"confirm": true` once the user has agreed), 400 `bad-request` and `unknown-server`, 429 `busy` when 8
+tasks are running. `require_approval` (optional) stages `check-updates`, `compare`, `disk-space` and `restart` for approval
+instead; the others cannot wait for one.
+
+Up to 8 servers are worked on at once. Everything goes the way of the command line (`fleet exec`, `fleet job run`, `fleet service`, `fleet fw`),
+with the same policy, redaction and audit log; the audit log names the task (`task="restart"`) beside what was run.
+
+### GET /api/app/tasks/run
+
+`?id=ID`:
+
+```json
+{
+  "id": "6f1c2a9e7d4b1f0c",
+  "task": "check-updates",
+  "title": "Look for updates",
+  "params": {},
+  "state": "done",
+  "started_at": "2026-12-26T10:00:00Z",
+  "ended_at": "2026-12-26T10:00:09Z",
+  "total": 3,
+  "counts": {"done": 1, "failed": 1, "refused": 1},
+  "results": [
+    {"server": "web-01", "state": "done", "summary": "2 updates, 1 for security", "value": {"count": 2, "security": 1, "restart_needed": false, "names": ["openssl", "zstd"]}, "details": "Reading package lists...\n..."},
+    {"server": "web-02", "state": "failed", "summary": "No answer", "value": null, "details": "dial tcp 192.0.2.11:2222: connect: connection refused"},
+    {"server": "db-01", "state": "refused", "summary": "Needs an agent that runs as root", "value": null, "details": ""}
+  ]
+}
+```
+
+- `state` of the run: `running`, `done` or `cancelled`. `title` says what it does: "Restart nginx", "Open port 443".
+- `results` has every server from the start. Its `state`:
+
+  | State | Meaning |
+  |---|---|
+  | `pending` | Not begun |
+  | `running` | `summary` says how far it is: "Installing 12 updates", "Restarting" |
+  | `done` | |
+  | `failed` | It was tried and did not work, or there was no answer |
+  | `refused` | Nothing was done: the policy, the protection against locking fleet out, a system without this task, an agent without the rights, or updates that are being installed |
+  | `approval` | It waits for an approval; `approval_id` is its id in `/api/app/approvals`. The run does not learn how that ends |
+  | `cancelled` | |
+
+- `summary` is one short sentence for a person. `details` is the technical text, at most 16 KiB, redacted like the output of a command.
+- `value` is `null` when there is none:
+  - `{"text": "Debian 13.2"}`
+  - `{"count": 12, "security": 3, "restart_needed": false, "names": ["openssl"]}`. `security` is `null` when the system does not say; on SUSE it is the number of security
+    patches. `restart_needed` means now. `names` has at most 200.
+  - `{"path": "/var", "total": 7220248, "items": [{"path": "/var/log", "bytes": 1024000, "folder": true}]}`, sizes in bytes
+- 404 once it is gone: the last 50 runs are kept, also when the daemon restarts.
+
+**Up to date** is only said when the update servers were asked and answered. An agent that is not root
+can ask on Debian, Ubuntu, Fedora and their relatives; elsewhere it says that it needs root.
+
+**Installing updates** runs as a job of the server itself, so neither a lost connection nor a restart of the daemon or the agent ends
+it: the daemon finds it again. There is one at a time on a server, and no restart meanwhile. The package manager gets no
+answer but its own defaults and never replaces a configuration file that was changed. On Windows it is a scheduled task.
+
+**A restart** is `running` until the server runs a new start of its system, then `done` with "Back after 48 seconds". After 10 minutes it is `failed`:
+"No answer since the restart", or "It did not restart" when it still runs as before.
+
+When the daemon stops, these two go on and are followed again. What had not begun on a server is `cancelled`; what was
+in progress otherwise is `failed` with "Fleet was stopped before it knew the outcome".
+
+**Ports** are opened on ufw, firewalld, nftables and iptables. A port is closed when no rule opens it any more; if another rule does,
+the result is `failed` and `details` names it. The port through which fleet reaches the agent is never closed (`refused`). On ufw, closing a
+TCP port also closes the UDP port of the same number.
+
+### GET /api/app/tasks/stream (stream)
+
+`?id=ID`, optionally `&after=SEQ` (or `Last-Event-ID`). It begins with the present state of every server.
+
+```
+id: 4
+event: result
+data: {"server":"web-01","state":"running","summary":"Looking for updates","value":null,"details":""}
+
+event: done
+data: {"id":"6f1c2a9e7d4b1f0c","task":"check-updates","title":"Look for updates","params":{},"state":"done","started_at":"2026-12-26T10:00:00Z","ended_at":"2026-12-26T10:00:09Z","total":1,"counts":{"done":1}}
+```
+
+`result` is one server, whenever it changes; states that were passed while the app was not reading are left out. `done` is the run without `results`.
+
+### POST /api/app/tasks/cancel
+
+`?id=ID`. Servers that have not begun are left alone, and looking and counting are stopped. What changes a server is not broken off.
+Answer: `{"status": "cancelling"}`; 409 `conflict` when it is over, or when it has begun on every server and cannot be stopped.
+
+### GET /api/app/tasks/runs
+
+`{"runs": [...]}`, newest first, the last 50, each without `results`.
 
 ## Shared endpoints
 
@@ -526,7 +752,7 @@ The fleet as last seen by the daemon. It contacts no server.
   "servers": [
     {
       "name": "web-01", "status": "online", "reachable": true, "mode": "direct", "address": "192.0.2.10",
-      "os": "linux", "arch": "amd64", "node": "web-01", "agent_version": "v3.0.0", "last_seen": "2026-12-26T10:00:00Z",
+      "os": "linux", "system": "Debian 13", "arch": "amd64", "node": "web-01", "agent_version": "v3.0.0", "last_seen": "2026-12-26T10:00:00Z",
       "metrics": {"at": "2026-12-26T10:00:00Z", "cpu_percent": 12.5, "memory_percent": 61, "disk_percent": 40.2, "memory_used_bytes": 5100273664, "memory_total_bytes": 8361160704, "disk_used_bytes": 32212254720, "disk_total_bytes": 80530636800, "load1": 0.4, "uptime_seconds": 864000},
       "tags": {"role": "web"}, "alerts": {"critical": 0, "warning": 0, "info": 0}
     }
@@ -538,6 +764,8 @@ The fleet as last seen by the daemon. It contacts no server.
 ```
 
 - `status`: `online`, `offline`, `pending` (never seen), `install-failed` or `reconcile-required`. `summary.other` counts the last three.
+- `system` (optional) is the readable name of the system: "Debian 13", "Ubuntu 26.04", "macOS 26.2", "Windows Server 2025".
+  Agents before v3 do not send it.
 - `mode`: `direct` or `reverse`. Optional: `address`, `os`, `arch`, `node`, `agent_version`, `last_seen`, `last_error`, `metrics`, `tags`.
 - In `metrics` a missing percentage means "unknown", not 0.
 - `alerts` are the open ones: neither acknowledged nor suppressed. `alerts_error` and `tags_error` (optional) say why alerts or tags are missing.
