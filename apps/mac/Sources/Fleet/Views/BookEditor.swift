@@ -296,10 +296,10 @@ private struct InputRules: View {
                     HStack(alignment: .bottom, spacing: 14) {
                         Field(title: "Question") { TextField("Question", text: bind(i, { $0.label ?? $0.name }, { $0.label = $1 }), prompt: Text("Version")).typed() }
                         Field(title: "Name in the steps") { TextField("Name", text: bind(i, { $0.name }, { $0.name = $1 }), prompt: Text("version")).typed() }
-                        if books.secrets.isEmpty || inputs[i].secret?.isEmpty != false { Field(title: "Usually") { TextField("Usually", text: bind(i, { $0.default ?? "" }, { $0.default = $1.isEmpty ? nil : $1 })).typed() } }
+                        if books.secrets.isEmpty || inputs[i].secret?.isEmpty != false { Field(title: "Usually") { TextField("Usually", text: bind(i, { $0.default ?? "" }, { $0.default = $1.isEmpty ? nil : $1; $0.required = $1.isEmpty })).typed() } }
                         if !books.secrets.isEmpty {
                             Field(title: "Secret") {
-                                Picker("Secret", selection: bind(i, { $0.secret ?? "" }, { $0.secret = $1.isEmpty ? nil : $1 })) { Text("No").tag(""); ForEach(books.secrets, id: \.self) { Text($0).tag($0) } }.labelsHidden().controlSize(.extraLarge).frame(height: 50)
+                                Picker("Secret", selection: bind(i, { $0.secret ?? "" }, { $0.secret = $1.isEmpty ? nil : $1; $0.required = $1.isEmpty && $0.default?.isEmpty != false })) { Text("No").tag(""); ForEach(books.secrets, id: \.self) { Text($0).tag($0) } }.labelsHidden().controlSize(.extraLarge).frame(height: 50)
                             }
                         }
                         Button { books.draft?.inputs?.remove(at: i) } label: { Image(systemName: "xmark") }.buttonStyle(.pill(.bare, 50)).accessibilityLabel("Remove")

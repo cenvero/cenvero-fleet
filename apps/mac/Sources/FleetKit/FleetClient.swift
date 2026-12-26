@@ -201,7 +201,7 @@ public struct FleetClient: Sendable {
         // On a busy computer a connection can break off. Asking again changes
         // nothing, so a question is asked three times before it counts as failed.
         for pause in method == "GET" ? [250, 1000] : [] {
-            do { return try await once(method, path, query, body: body, type: type) } catch let error as FleetError where error == .unreachable { try await Task.sleep(for: .milliseconds(pause)) }
+            do { return try await once(method, path, query, body: body, type: type) } catch let error as FleetError where error.isUnreachable { try await Task.sleep(for: .milliseconds(pause)) }
         }
         return try await once(method, path, query, body: body, type: type)
     }

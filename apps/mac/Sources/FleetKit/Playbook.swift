@@ -117,7 +117,8 @@ public enum Playbook {
         public var required: Bool?
         /// The name of a stored secret it is taken from.
         public var secret: String?
-        public init(name: String, label: String? = nil) { self.name = name; self.label = label }
+        /// One without a usual value has to be filled in.
+        public init(name: String, label: String? = nil) { self.name = name; self.label = label; required = true }
         public var title: String { label.flatMap { $0.isEmpty ? nil : $0 } ?? name }
     }
 

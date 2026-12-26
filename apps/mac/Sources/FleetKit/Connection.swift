@@ -18,7 +18,14 @@ public struct FleetError: Error, Equatable, LocalizedError, Sendable {
     public init(status: Int = 0, code: String, message: String, hint: String? = nil) {
         self.status = status; self.code = code; self.message = message; self.hint = hint
     }
-    static let unreachable = FleetError(code: "unreachable", message: "The fleet controller does not answer.")
+    /// For those who look for the reason; not shown.
+    public var cause: String?
+    static func unreachable(_ cause: String) -> FleetError {
+        var error = FleetError(code: "unreachable", message: "The fleet controller does not answer.")
+        error.cause = cause
+        return error
+    }
+    var isUnreachable: Bool { code == "unreachable" && status == 0 }
 }
 
 /// HTTP over the daemon's private socket, one connection per request.
@@ -36,6 +43,15 @@ public struct Connection: Sendable {
     }
 
     public func open(_ method: String, _ path: String, query: [(String, String)] = [], body: Data? = nil, type: String = "application/json") async throws -> Response {
+        // Nothing has been asked yet while there is no connection, so it can be
+        // tried again: a busy computer refuses one now and then.
+        for pause in [200, 800] {
+            do { return try await once(method, path, query, body, type) } catch let error as FleetError where error.cause?.hasPrefix("connect") == true { try await Task.sleep(for: .milliseconds(pause)) }
+        }
+        return try await once(method, path, query, body, type)
+    }
+
+    private func once(_ method: String, _ path: String, _ query: [(String, String)], _ body: Data?, _ type: String) async throws -> Response {
         let wire = Wire(socket: socket)
         return try await withTaskCancellationHandler {
             try await wire.connect()
@@ -45,7 +61,7 @@ public struct Connection: Sendable {
             var parser = HTTPParser()
             var waiting: [HTTPParser.Event] = []
             while waiting.isEmpty {
-                guard let data = try await wire.receive(within: patience) else { throw FleetError.unreachable }
+                guard let data = try await wire.receive(within: patience) else { throw FleetError.unreachable("closed without an answer") }
                 waiting = try parser.feed(data)
             }
             guard case .head(let status, let headers) = waiting.removeFirst() else { throw HTTPParser.Failure.malformed }
@@ -110,8 +126,8 @@ private final class Wire: Sendable {
                 switch state {
                 case .ready: once.run { done.resume() }
                 // "waiting" would try again for ever; nobody listens there now.
-                case .waiting, .failed:
-                    once.run { done.resume(throwing: FleetError.unreachable) }
+                case .waiting(let error), .failed(let error):
+                    once.run { done.resume(throwing: FleetError.unreachable("connect: \(error)")) }
                     connection.cancel()
                 case .cancelled: once.run { done.resume(throwing: CancellationError()) }
                 default: break
@@ -124,7 +140,7 @@ private final class Wire: Sendable {
     func send(_ data: Data) async throws {
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
             connection.send(content: data, completion: .contentProcessed { error in
-                if error != nil { done.resume(throwing: FleetError.unreachable) } else { done.resume() }
+                if let error { done.resume(throwing: FleetError.unreachable("send: \(error)")) } else { done.resume() }
             })
         }
     }
@@ -139,7 +155,7 @@ private final class Wire: Sendable {
         return try await withCheckedThrowingContinuation { done in
             connection.receive(minimumIncompleteLength: 1, maximumLength: 256 << 10) { data, _, complete, error in
                 if let data, !data.isEmpty { done.resume(returning: data) }
-                else if error != nil { done.resume(throwing: FleetError.unreachable) }
+                else if let error { done.resume(throwing: FleetError.unreachable("receive: \(error)")) }
                 else { done.resume(returning: complete ? nil : Data()) }
             }
         }

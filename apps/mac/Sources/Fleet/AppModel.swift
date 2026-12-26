@@ -458,6 +458,8 @@ final class Runner {
     private(set) var phase = Phase.idle
     private(set) var ran = ""
     private(set) var seconds = 0.0
+    /// Why it broke off, when it did.
+    private(set) var problem: (any Error)?
     /// The daemon wants a yes before this one.
     var question: String?
     var client: FleetClient?
@@ -509,7 +511,7 @@ final class Runner {
         guard let client else { return }
         following?.cancel()
         self.id = id
-        withAnimation(.smooth) { (ran, asked, pending, groups, phase) = (command, servers, servers, [], .running) }
+        withAnimation(.smooth) { (ran, asked, pending, groups, phase, problem) = (command, servers, servers, [], .running, nil) }
         following = Task {
             do {
                 for try await event in try await client.stream("/api/app/exec/stream", [("id", id)]) where ["group", "result", "done"].contains(event.event) {
@@ -530,7 +532,7 @@ final class Runner {
             } catch is CancellationError {
             } catch {
                 guard self.id == id else { return }
-                model.report(error); phase = .cancelled
+                model.report(error); problem = error; phase = .cancelled
             }
         }
     }

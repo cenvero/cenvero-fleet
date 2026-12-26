@@ -59,7 +59,7 @@ enum LiveTest {
         model.runner.targets = Set(model.servers.map(\.name))
         model.runner.command = "echo same; test \"$PPID\" -gt 1"
         model.runner.run(in: model)
-        await until("a command on all servers ends", "\(model.runner.phase) \(model.notice?.text ?? "")") { model.runner.phase == .done }
+        await until("a command on all servers ends", "\(model.runner.phase) \(model.runner.problem.map { "\($0)" } ?? "")") { model.runner.phase == .done }
         check("equal answers are one group", model.runner.groups.count == 1 && model.runner.groups.first?.servers.count == 3 && model.runner.groups.first?.output == "same", "\(model.runner.groups)")
         model.runner.command = "echo \"$$\" | tr -d '0-9'; echo \"$RANDOM$RANDOM\""
         model.runner.run(in: model)
