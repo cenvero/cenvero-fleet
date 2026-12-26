@@ -10,7 +10,8 @@ cd "$(dirname "$0")/.."
 out=${1:-.build/app}; mkdir -p "$out"; app="$(cd "$out" && pwd)/Fleet.app"
 arches=(); goarches=("$(go env GOARCH)")
 if [ "${APP_UNIVERSAL:-}" = 1 ]; then arches=(--arch arm64 --arch x86_64); goarches=(arm64 amd64); fi
-swift build -c release --product Fleet ${arches[@]+"${arches[@]}"}
+swift build -c release --product Fleet ${arches[@]+"${arches[@]}"} 2>&1 | tee "$out/build.log" ||
+  { python3 scripts/who-crashed.py < "$out/build.log" || true; exit 1; }
 bin=$(swift build -c release --show-bin-path ${arches[@]+"${arches[@]}"})
 
 rm -rf "$app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Helpers"
