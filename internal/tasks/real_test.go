@@ -95,6 +95,8 @@ func TestOnThisSystem(t *testing.T) {
 		// administrator. Then that is what it has to say.
 		if r := do(CheckUpdates, nil); r.State != Done && (r.Value != nil || r.Summary == "" || strings.Contains(r.Summary, "p to date")) {
 			t.Errorf("without an administrator: %s, %q\n%s", r.State, r.Summary, r.Details)
+		} else if r.State == Failed {
+			t.Logf("why:\n%s", r.Details)
 		}
 		return
 	}
