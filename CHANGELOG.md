@@ -95,6 +95,7 @@ Omit sections that have no entries for that release.
 
 ### Added
 
+- **The terminal of the web console and of the apps** works on a Windows controller too.
 - **The local endpoint for the Mac and Windows apps.** The daemon serves them on a Unix domain socket
   in the config directory that only your own user can connect to, without a network port. `fleet app connect`
   starts the daemon if needed and says where the socket is, `fleet app status` only looks, and

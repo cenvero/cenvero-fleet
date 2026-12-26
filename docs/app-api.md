@@ -714,7 +714,7 @@ Answer: `{"run": {...}}` as below. `stdin` only for commands that have `stdin`. 
 }
 ```
 
-`state`: `running` or `exited`. Optional: `error`, `ended`. `supported` is false on a Windows controller.
+`state`: `running` or `exited`. Optional: `error`, `ended`. `supported` is false on a controller without pseudo-terminals.
 
 ### POST /api/term/open
 

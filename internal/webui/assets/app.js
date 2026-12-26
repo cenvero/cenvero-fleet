@@ -7241,7 +7241,7 @@ function renderTerminalEmpty() {
       ? codeText(termUI.disabled.charAt(0).toUpperCase() + termUI.disabled.slice(1) + ".")
       : termUI.supported
         ? "A shell on any server, right here in the browser. It's fleet ssh underneath: same access token, same audit log."
-        : "Browser terminals need a Linux or macOS controller. Use fleet ssh in a terminal instead."),
+        : "Browser terminals need Windows 10 (1809) or later on the controller. Use fleet ssh in a terminal instead."),
     termUI.disabled ? null : termUI.supported ? h("div", { class: "term-picks" }, servers.map((s) => h("button", {
       type: "button", class: "term-pick" + (s.reachable ? "" : " offline"), title: s.reachable ? "Open a shell on " + s.name : s.name + " looked offline; try anyway",
       onclick: () => openTerminal(s.name),
