@@ -160,6 +160,9 @@ func newPaneSource(app *core.App, source string) paneState {
 		root = style.DefaultRoot()
 		cwd = style.DefaultRoot()
 		if server, err := app.GetServer(source); err == nil {
+			known := []core.ServerRecord{server}
+			app.WithKnownOS(known)
+			server = known[0]
 			// Include the effective configured RemoteDir (server override or global
 			// default) before deriving style and the initial browse location.
 			if defaults, defaultsErr := app.FileTransferDefaultsFor(source); defaultsErr == nil {

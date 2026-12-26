@@ -48,6 +48,23 @@ func TestReplaceReportsOtherErrorsAtOnce(t *testing.T) {
 	}
 }
 
+// The file managers rename local folders with os.Rename and rely on it to refuse
+// a file's name. (os.Root.Rename does not on Windows; the agent checks itself.)
+func TestAFolderNeverReplacesAFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	folder, file := filepath.Join(dir, "folder"), filepath.Join(dir, "file")
+	if err := errors.Join(os.Mkdir(folder, 0o700), os.WriteFile(file, []byte("kept"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(folder, file); err == nil {
+		t.Error("the rename was carried out")
+	}
+	if got, err := os.ReadFile(file); err != nil || string(got) != "kept" {
+		t.Fatalf("file = %q, %v", got, err)
+	}
+}
+
 func TestStatPinnedTellsAReplacedFile(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

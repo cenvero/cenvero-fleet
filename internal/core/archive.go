@@ -28,6 +28,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cenvero/fleet/internal/logs"
 	"github.com/cenvero/fleet/pkg/proto"
@@ -1924,6 +1925,10 @@ func listTarXZMembers(archivePath string, caps extractCaps) ([]string, error) {
 	for i, shown := range names {
 		if names[i], err = unescapeTarName(shown); err != nil {
 			return nil, err
+		}
+		// The tar of Windows lists names in the system's own character set.
+		if runtime.GOOS == "windows" && !utf8.ValidString(names[i]) {
+			return nil, fmt.Errorf("cannot extract this .tar.xz on Windows: its tar cannot show the name %q so that it can be checked; use .zip or .tar.gz, or extract the archive on a server", names[i])
 		}
 	}
 	if err := rejectUnsafeMembers(names); err != nil {

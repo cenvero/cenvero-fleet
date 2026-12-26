@@ -54,9 +54,6 @@ jobs:
       # These skip without root: they need files of another user, a mount or a
       # file capability. Only they run as root.
       - name: Root-only tests of file operations
-        # Not required yet: they have not run on this runner before. Remove this
-        # line once they are green.
-        continue-on-error: true
         run: |
           go test -c -o "${RUNNER_TEMP}/agent.test" ./internal/agent
           cd internal/agent
@@ -133,9 +130,6 @@ jobs:
   platform-test:
     name: Full tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # Not required yet: when this job was added, the full suite had never run on
-    # these systems. Remove this line once both are green.
-    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:

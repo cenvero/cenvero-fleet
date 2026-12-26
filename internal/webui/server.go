@@ -730,6 +730,7 @@ func (s *Server) handleServers(w http.ResponseWriter, r *http.Request) {
 			writeError(w, err)
 			return
 		}
+		s.app.WithKnownOS(servers)
 	}
 	type sourceInfo struct {
 		Name            string               `json:"name"`

@@ -273,6 +273,8 @@ Output and files:
 - **A command the daemon refuses** says why, on Windows and macOS too, instead of "connection reset".
 - **An interrupted upload to a Windows server** continues where it stopped after an agent restart. It
   started over before.
+- **The file managers open a new Windows server** at `C:\` also before it was contacted for the first
+  time.
 - **Downloading a folder on Windows** refuses names that Windows can't have, such as `a:b` or `NUL`.
   The data of `a:b` disappeared in a hidden part of the file `a`.
 - **Folders that are links.** Downloading or saving to a file in one failed, and `/tmp` is one on every

@@ -6,9 +6,11 @@ package core
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/cenvero/fleet/internal/transport"
@@ -275,4 +277,45 @@ func TestPathsOfAServerWithUnknownOS(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("a known OS", app.RemoteMkdir("win", `C:\data\new`), "", "file.mkdir")
+}
+
+// A file manager must know where the files of a server begin that nothing has
+// reached yet. Its agent is asked for that, once, and a silent one is not asked
+// again right away.
+func TestWithKnownOSAsksNewServersOnce(t *testing.T) {
+	app := newDashboardTestApp(t)
+	var mu sync.Mutex
+	asked := map[string]int{}
+	app.ReverseRPCContext = func(_ context.Context, name string, env proto.Envelope) (proto.Envelope, error) {
+		mu.Lock()
+		asked[name+" "+env.Action]++
+		mu.Unlock()
+		if name == "down" {
+			return proto.Envelope{}, errors.New("not connected")
+		}
+		return proto.Envelope{Payload: proto.HelloPayload{NodeName: name, OS: "windows"}}, nil
+	}
+	for _, name := range []string{"down", "known", "win"} {
+		mustAddServer(t, app, ServerRecord{Name: name, Mode: transport.ModeReverse})
+	}
+	if err := app.UpdateServer("known", func(s *ServerRecord) error { s.Observed.OS = "linux"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		servers, err := app.ListServers()
+		if err != nil {
+			t.Fatal(err)
+		}
+		app.WithKnownOS(servers)
+		begins := map[string]string{}
+		for _, s := range servers {
+			begins[s.Name] = RemotePathBoundary(s)
+		}
+		if want := (map[string]string{"down": "/", "known": "/", "win": `C:\`}); !maps.Equal(begins, want) {
+			t.Fatalf("files begin at %q, want %q", begins, want)
+		}
+	}
+	if want := (map[string]int{"down hello": 1, "win hello": 1}); !maps.Equal(asked, want) {
+		t.Fatalf("asked %v, want %v", asked, want)
+	}
 }

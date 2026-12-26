@@ -43,6 +43,9 @@ import (
 var ErrNotInitialized = errors.New("cenvero fleet is not initialized")
 
 type App struct {
+	// firstContacts holds what WithKnownOS learned, by server and address.
+	firstContacts sync.Map
+
 	ConfigDir           string
 	Config              Config
 	ExecutablePath      string
@@ -2006,6 +2009,49 @@ func (a *App) serverForPaths(ctx context.Context, name string, paths ...string) 
 		return ServerRecord{}, err
 	}
 	return server, nil
+}
+
+// firstContactWait bounds the wait for servers that were never reached, and
+// firstContactAgain is when one that did not answer is asked again.
+const (
+	firstContactWait  = 3 * time.Second
+	firstContactAgain = time.Minute
+)
+
+type firstContact struct {
+	os string
+	at time.Time
+}
+
+// WithKnownOS fills in the OS of the servers whose record does not have it yet,
+// because nothing has reached them since they were added. A file manager needs
+// it to know where such a server's files begin: / or C:\. The agents are asked
+// side by side, for a short time and not over and over.
+func (a *App) WithKnownOS(servers []ServerRecord) {
+	ctx, cancel := context.WithTimeout(context.Background(), firstContactWait)
+	defer cancel()
+	slots := make(chan struct{}, 16)
+	var wg sync.WaitGroup
+	for i := range servers {
+		server := &servers[i]
+		if strings.TrimSpace(server.Observed.OS) != "" || TargetPathStyleForServer(*server).IsWindows() {
+			continue
+		}
+		key := fmt.Sprintf("%s\x00%s\x00%d", server.Name, server.Address, server.Port)
+		if v, ok := a.firstContacts.Load(key); ok {
+			if last := v.(firstContact); last.os != "" || time.Since(last.at) < firstContactAgain {
+				server.Observed.OS = last.os
+				continue
+			}
+		}
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			_ = a.askAgent(ctx, server) // without an answer the record stays as it is
+			a.firstContacts.Store(key, firstContact{os: server.Observed.OS, at: time.Now()})
+		})
+	}
+	wg.Wait()
 }
 
 // execPayloadWithEnv builds the shell.exec payload for command + env, choosing
