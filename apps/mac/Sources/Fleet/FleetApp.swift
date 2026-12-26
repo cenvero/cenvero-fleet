@@ -37,7 +37,7 @@ struct FleetApp: App {
                 // The open server, or the marked ones.
                 let names = model.chosen
                 Group {
-                    Button("Open Terminal") { if let name = names.first { model.openTerminal(name) } }.keyboardShortcut("t").disabled(names.count != 1)
+                    Button("Open Terminal") { if let name = names.first { model.openTerminal(name) } }.keyboardShortcut("t").disabled(names.count != 1 || model.server(names.first ?? "")?.hasTerminal == false)
                     Divider()
                     Button("Look for Updates") { model.jobs.ask("check-updates", on: names, in: model) }.keyboardShortcut("u")
                     Button("Install Updates…") { model.jobs.ask("install-updates", on: names, in: model) }

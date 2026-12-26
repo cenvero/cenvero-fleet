@@ -79,7 +79,7 @@ struct ServerActions: View {
         let servers = names.compactMap(model.server), jobs = model.jobs
         if let name = names.first, names.count == 1 {
             Button("Open") { model.open(name) }
-            Button("Open Terminal") { model.openTerminal(name) }
+            if model.server(name)?.hasTerminal != false { Button("Open Terminal") { model.openTerminal(name) } }
             Divider()
         }
         if jobs.can("check-updates", servers) { Button("Look for Updates") { jobs.ask("check-updates", on: names, in: model) } }

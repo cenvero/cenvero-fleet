@@ -152,6 +152,9 @@ func (a *API) insights(ctx context.Context, now time.Time) (insights []Insight, 
 	for _, server := range servers {
 		found := a.serverInsights(server, byServer[server.Name], trends)
 		for i := range found {
+			if systemOf(server) == "windows" { // where the agent has no terminal
+				found[i].Actions = slices.DeleteFunc(found[i].Actions, func(a action) bool { return a.ID == "open-terminal" })
+			}
 			until := found[i].Since
 			if found[i].Kind == "offline" {
 				until = until.Add(max(2*a.app.MetricsPollInterval(), time.Minute))

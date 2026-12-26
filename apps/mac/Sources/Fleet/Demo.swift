@@ -32,7 +32,7 @@ enum Demo {
         Server(name: "build-01", group: "Production", system: "Fedora 44", doing: "Building release 4.12", cpu: 0.88, memory: 0.44, disk: 0.58, uptime: "9 days", cpuHistory: wave(seed: 7, base: 0.2, swing: 0.06, bursts: [(50..<60, 0.88)])),
         Server(name: "stage-01", group: "Staging", system: "Ubuntu 26.04", doing: "Idle", cpu: 0.06, memory: 0.21, disk: 0.33, uptime: "18 days"),
         Server(name: "stage-02", group: "Staging", system: "Ubuntu 26.04", doing: "Idle", cpu: 0.07, memory: 0.22, disk: 0.35, uptime: "18 days"),
-        Server(name: "stage-win", group: "Staging", system: "Windows Server 2025", doing: "IIS", cpu: 0.18, memory: 0.48, disk: 0.37, uptime: "5 days"),
+        Server(name: "stage-win", group: "Staging", system: "Windows Server 2025", doing: "IIS", cpu: 0.18, memory: 0.48, disk: 0.37, uptime: "5 days", os: "windows"),
         Server(name: "backup-01", group: "Backups", system: "Debian 13", doing: "No answer", health: .offline, cpu: nil, memory: nil, disk: nil, uptime: "–"),
         Server(name: "backup-02", group: "Backups", system: "Debian 13", doing: "Next backup at 02:00", cpu: 0.08, memory: 0.26, disk: 0.64, uptime: "31 days"),
     ]

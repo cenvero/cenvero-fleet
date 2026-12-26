@@ -92,7 +92,7 @@ struct ServerView: View {
             HStack(spacing: 10) {
                 if server.health == .offline {
                     Button("Try to reconnect") { model.reconnect(server.name) }.buttonStyle(PlateButton(prominent: true))
-                } else {
+                } else if server.hasTerminal {
                     Button { model.openTerminal(server.name) } label: { Label("Terminal", systemImage: "apple.terminal") }.buttonStyle(PlateButton()).help("Opens a terminal in a window of its own")
                 }
                 Menu { ServerActions(names: [server.name]) } label: { Image(systemName: "ellipsis").font(.system(size: 14, weight: .semibold)).frame(width: 28, height: 28).background(.white.opacity(0.12), in: Circle()) }

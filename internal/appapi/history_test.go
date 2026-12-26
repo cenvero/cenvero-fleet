@@ -474,6 +474,20 @@ func TestInsights(t *testing.T) {
 		t.Errorf("not the most urgent first: %+v", got)
 	}
 
+	// A terminal is offered, but not on Windows, where the agent has none.
+	hasTerminal := func(in *Insight) bool {
+		return in != nil && slices.ContainsFunc(in.Actions, func(a action) bool { return a.ID == "open-terminal" })
+	}
+	if !hasTerminal(disk) {
+		t.Errorf("no terminal is offered: %+v", disk.Actions)
+	}
+	onWindows := up
+	onWindows.OS = "windows"
+	h.addServer(t, core.ServerRecord{Name: "filling", Observed: onWindows})
+	if in := findInsight(t, get(), "disk-full:filling"); in == nil || hasTerminal(in) || len(in.Actions) < 2 {
+		t.Errorf("on Windows: %+v", in)
+	}
+
 	// What the user has acknowledged is gone, forecast and all.
 	ids := []string{"gone-offline", "filling-disk"}
 	want[map[string]string](t, h, "POST", "/api/app/alerts", map[string]any{"ids": ids, "action": "ack"})
