@@ -440,12 +440,14 @@ func installError(err error, req addRequest) *webui.AppError {
 			hint = "This user must be allowed to use sudo without a password."
 		}
 		return &webui.AppError{Code: "not-allowed", Message: "This user may not install software there", Hint: hint}
-	case has("dial bootstrap target") || errors.As(err, &dial):
+	case has("dial bootstrap target") || (errors.As(err, &dial) && dial.Op == "dial"):
 		return &webui.AppError{Code: "unreachable", Message: fmt.Sprintf("Nothing answers at %s, port %d", req.Address, req.Port), Hint: "Check the address and the port."}
-	case has("handshake", "connection reset", "broken pipe", "unexpected eof", "connection lost", "remote side"):
-		return &webui.AppError{Code: "unreachable", Message: "The connection to the server broke off", Hint: "Try again in a moment. If it goes on, look at the server's own log of sign-ins."}
 	case has("release acquisition", "download"):
 		return &webui.AppError{Code: "download-failed", Message: "The server could not download the agent", Hint: "It needs a connection to the internet."}
+	case has("no common algorithm"):
+		return &webui.AppError{Code: "unsupported", Message: "This server's SSH is too old for fleet", Hint: "Update the SSH server there."}
+	case has("handshake", "connection reset", "broken pipe", "unexpected eof", "connection lost", "remote side"):
+		return &webui.AppError{Code: "unreachable", Message: "The connection to the server broke off", Hint: "Try again in a moment. If it goes on, look at the server's own log of sign-ins."}
 	}
 	return &webui.AppError{Code: "failed", Message: "The agent could not be installed"}
 }

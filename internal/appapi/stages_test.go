@@ -119,6 +119,17 @@ func TestAddServer(t *testing.T) {
 		t.Error("the server is on the list although nothing was done there")
 	}
 
+	// So does a server that the script found unfit before it changed anything.
+	i.fail = func(req core.BootstrapRequest) error {
+		req.Progress(core.InstallCopy)
+		req.Progress(core.InstallStart)
+		return errors.New("remote command failed: this host does not run systemd, which the agent service needs; nothing was changed")
+	}
+	_, end = h.awaitStages(t, path, want[struct{ ID string }](t, h, "POST", path, request).ID)
+	if end.OK || end.Error == nil || end.Error.Code != "unsupported" || exists() {
+		t.Errorf("a server without systemd: %+v, %+v, on the list: %v", end, end.Error, exists())
+	}
+
 	// What failed while the agent was started stays, and can be repeated.
 	i.fail = func(req core.BootstrapRequest) error {
 		req.Progress(core.InstallCopy)
@@ -226,5 +237,29 @@ func TestUpdateStages(t *testing.T) {
 	steps, end = h.awaitStages(t, path, start())
 	if !end.OK || steps[len(steps)-1] != "install done: Installed" {
 		t.Errorf("without agents: %q, %+v", steps, end)
+	}
+}
+
+func TestInstallErrors(t *testing.T) {
+	req := addRequest{Address: "web.example.com", Port: 22}
+	for text, code := range map[string]string{
+		"establish bootstrap ssh connection: ssh: handshake failed: read tcp 10.0.0.1:5->10.0.0.2:22: read: connection reset by peer": "unreachable",
+		"establish bootstrap ssh connection: ssh: handshake failed: EOF":                                                              "unreachable",
+		"ssh: handshake failed: ssh: unable to authenticate, attempted methods [none], no supported methods remain":                   "sign-in-failed",
+		"ssh: handshake failed: ssh: no common algorithm for key exchange; we offered: a, peer offered: b":                            "unsupported",
+		"release acquisition failed: curl: (56) unexpected eof while reading":                                                         "download-failed",
+		"something else": "failed",
+	} {
+		if e := installError(errors.New(text), req); e.Code != code || e.Message == "" {
+			t.Errorf("%s: %+v", text, e)
+		}
+	}
+	reset := &net.OpError{Op: "read", Net: "tcp", Err: errors.New("connection reset by peer")}
+	if e := installError(fmt.Errorf("ssh: %w", reset), req); e.Message != "The connection to the server broke off" {
+		t.Errorf("a connection that broke off: %+v", e)
+	}
+	refused := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+	if e := installError(fmt.Errorf("ssh: %w", refused), req); e.Message != "Nothing answers at web.example.com, port 22" {
+		t.Errorf("nobody there: %+v", e)
 	}
 }
