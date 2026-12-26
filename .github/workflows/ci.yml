@@ -120,6 +120,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go test ./internal/cli -count=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # These run nowhere else, so a skip must not pass for a success.
+      - name: Windows-only behaviour
+        shell: bash
+        run: |
+          set -o pipefail
+          go test -count=1 -v -run '^(TestWindows.*|TestLocalWindowSizeFollowsTheConsole)$' ./internal/agent ./internal/core | tee windows-only.txt
+          ! grep -E '^ *--- SKIP' windows-only.txt
+          [ "$(grep -c -E '^--- PASS' windows-only.txt)" -ge 7 ]
 
   platform-test:
     name: Full tests (${{ matrix.os }})
