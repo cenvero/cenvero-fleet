@@ -57,8 +57,10 @@ refresh() {
     fi
     apt-get -q $o -o DPkg::Lock::Timeout=120 update ;;
   zypper) if [ "$root" = 0 ]; then return 77; fi; zypper --non-interactive refresh ;;
-  dnf) dnf -q makecache --refresh ;;
-  yum) yum -q makecache fast || yum -q makecache ;;
+  dnf|yum)
+    # Without root they keep their lists in the home folder.
+    if [ "$root" = 0 ] && [ ! -w "${HOME:-/}" ]; then copy && HOME=$d && export HOME || return 1; fi
+    if [ $m = dnf ]; then dnf -q makecache --refresh; else yum -q makecache fast || yum -q makecache; fi ;;
   pacman)
     # pacman may download as a user of its own; there is nothing private in it.
     copy && chmod 755 "$d" && ln -s /var/lib/pacman/local "$d/local" || return 1
@@ -128,8 +130,14 @@ const linuxInstall = `install() {
   apt)
     DEBIAN_FRONTEND=noninteractive; APT_LISTCHANGES_FRONTEND=none; UCF_FORCE_CONFFOLD=1
     export DEBIAN_FRONTEND APT_LISTCHANGES_FRONTEND UCF_FORCE_CONFFOLD
-    dpkg --force-confdef --force-confold --configure -a
-    apt-get -q -y -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold --with-new-pkgs upgrade ;;
+    # What was begun is finished first. When systemd itself is updated, it does not
+    # answer for a moment, and a package that restarts its service then fails:
+    # dpkg's own advice is to let it finish, so that is done once.
+    finish() { dpkg --force-confdef --force-confold --configure -a; }
+    upgrade() { apt-get -q -y -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold --with-new-pkgs upgrade; }
+    finish; upgrade; c=$?
+    if [ $c != 0 ] && [ -n "$(dpkg --audit)" ]; then sleep 15; finish; upgrade; c=$?; fi
+    return $c ;;
   zypper)
     u=update; if grep -qi tumbleweed /etc/os-release; then u=dist-upgrade; fi
     zypper --non-interactive $u; c=$?

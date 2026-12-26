@@ -202,6 +202,8 @@ type pending struct {
 }
 
 var (
+	aptInst = regexp.MustCompile(`^Inst (\S+)`)
+	aptConf = regexp.MustCompile(`^Conf (\S+)`)
 	aptLine = regexp.MustCompile(`^Inst (\S+) (?:\[([^\]]*)\] )?\(([^)]*)`)
 	aptHeld = regexp.MustCompile(`(?m)^\d+ upgraded, .* and (\d+) not upgraded`)
 	rpmLine = regexp.MustCompile(`^(\S+)\.(x86_64|noarch|i[3-6]86|aarch64|armv7hl|ppc64le|ppc64|s390x|riscv64|src)\s+(\S+)\s+(\S+)$`)
@@ -219,13 +221,23 @@ func parseList(manager string, lines, security []string, advisories bool) pendin
 	switch manager {
 	case "apt":
 		n := 0
+		var unpacked []string
 		for _, line := range lines {
+			if m := aptInst.FindStringSubmatch(line); m != nil {
+				unpacked = append(unpacked, m[1])
+			}
 			// Without a version in [] it is a new package that an update needs.
 			if m := aptLine.FindStringSubmatch(line); m != nil && m[2] != "" {
 				p.names = append(p.names, m[1])
 				if strings.Contains(m[3], "-security") || strings.Contains(m[3], "Debian-Security:") {
 					n++
 				}
+			}
+		}
+		// Set up without being unpacked: an installation that was not finished.
+		for _, line := range lines {
+			if m := aptConf.FindStringSubmatch(line); m != nil && !slices.Contains(unpacked, m[1]) {
+				p.names = append(p.names, m[1])
 			}
 		}
 		p.security = &n
@@ -379,6 +391,10 @@ func readCheck(res *Result, goos string, r report, out Output) {
 		return
 	}
 	if r.fields["listed"] != "0" {
+		if _, problem := r.asked(goos); problem == needsRoot(goos) {
+			res.State, res.Summary = Refused, problem
+			return
+		}
 		res.Summary = Reason(r.rest+out.Stderr, "The updates could not be listed")
 		return
 	}

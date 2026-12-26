@@ -29,7 +29,7 @@ func newBox(t *testing.T) *box {
 	t.Helper()
 	testutil.NeedPOSIXShell(t)
 	b := &box{t: t, bin: t.TempDir(), home: t.TempDir()}
-	for _, name := range []string{"sh", "awk", "cat", "date", "du", "find", "grep", "head", "id", "ln", "ls", "mkdir", "mktemp", "nice", "readlink", "rm", "sed", "sleep", "sort", "tail", "uname", "df"} {
+	for _, name := range []string{"sh", "awk", "cat", "chmod", "date", "du", "find", "grep", "head", "id", "ln", "ls", "mkdir", "mktemp", "nice", "readlink", "rm", "sed", "sleep", "sort", "tail", "uname", "df"} {
 		path, err := exec.LookPath(name)
 		if err != nil {
 			t.Fatal(err)
@@ -141,6 +141,36 @@ func TestAptFailsHalfWay(t *testing.T) {
 	b.file("after", strings.ReplaceAll(aptList, "Inst openssl", "Skip openssl"))
 	b.file("exit", "100")
 	b.want(b.run(InstallUpdates, "linux", nil), Failed, "Stopped by an error after 1 of 3 updates")
+}
+
+// A package whose service cannot be restarted while systemd is being replaced
+// is set up by dpkg afterwards.
+func TestAptFinishesWhatFailed(t *testing.T) {
+	t.Parallel()
+	b := newBox(t)
+	b.root()
+	b.apt()
+	b.program("sleep", "exit 0")
+	b.program("dpkg", `case " $* " in
+*" --audit "*) if [ -e "$BOX/installed" ] && [ ! -e "$BOX/finished" ]; then echo "php8.5-fpm is only half configured"; fi ;;
+*" --configure "*) if [ -e "$BOX/installed" ]; then : >"$BOX/finished"; echo 0 >"$BOX/exit"; fi ;;
+esac`)
+	b.file("exit", "100")
+	b.want(b.run(InstallUpdates, "linux", nil), Done, "3 updates installed")
+}
+
+// Until it is, it counts as something that is left to install.
+func TestAptNamesWhatIsHalfDone(t *testing.T) {
+	t.Parallel()
+	b := newBox(t)
+	b.root()
+	b.apt()
+	b.file("list", aptNone+"1 not fully installed or removed.\nConf php8.5-fpm (8.5.4-0ubuntu1.9 Ubuntu:26.04/resolute-updates [amd64])\n")
+	r := b.run(CheckUpdates, "linux", nil)
+	b.want(r, Done, "1 update")
+	if names := r.Value.(Updates).Names; len(names) != 1 || names[0] != "php8.5-fpm" {
+		t.Errorf("names %q", names)
+	}
 }
 
 func TestAptWithoutRoot(t *testing.T) {
