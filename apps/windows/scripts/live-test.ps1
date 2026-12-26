@@ -29,6 +29,17 @@ try {
   wsl -d $system -- sh -c "cp '$drive/bin/fleet-agent-linux' /root/fleet-agent && chmod 755 /root/fleet-agent"
   if ($LASTEXITCODE -ne 0) { throw "the agent could not be copied" }
   $linux = $true
+  # For adding a server over SSH; OpenSSH needs a sandbox that WSL 1 does not have. A development build of fleet takes the agent that lies next to it.
+  $password = [Guid]::NewGuid().ToString("N")
+  wsl -d $system -- sh -c "apk add -q --no-cache dropbear && mkdir -p /etc/dropbear && echo 'root:$password' | chpasswd 2>/dev/null"
+  if ($LASTEXITCODE -eq 0) {
+    Copy-Item "$Tools\fleet-agent-linux" "$work\bin\fleet-agent"
+    $ssh = Start-Process wsl.exe -PassThru -WindowStyle Hidden -ArgumentList "-d", $system, "--", "/usr/sbin/dropbear", "-F", "-E", "-R", "-p", "127.0.0.1:22340" -RedirectStandardError "$work\ssh.log" -RedirectStandardOutput "$work\ssh.out"
+    Add-Content "$work\pids" $ssh.Id
+    $env:FLEET_LIVE_SSH = "22340"
+    $env:FLEET_LIVE_PASSWORD = $password
+  }
+  else { Write-Host "no SSH server here" }
 }
 catch { Write-Host "no Linux server here: $_" }
 $env:FLEET_LIVE_LINUX = if ($linux) { "1" } else { "" }
@@ -72,13 +83,15 @@ $servers = Start-ThreadJob -ArgumentList $work, $linux, $system, $drive {
 }
 $status = 1
 try {
-  & "$PSScriptRoot\watched.ps1" -Seconds 420 -Program $App
+  & "$PSScriptRoot\watched.ps1" -Seconds 540 -Program $App
   $status = $LASTEXITCODE
 }
 finally {
   if ($status -ne 0) {
     Write-Host "== adding the servers"
     Receive-Job $servers -ErrorAction Continue
+    Write-Host "== SSH"
+    Get-Content "$work\ssh.log" -ErrorAction SilentlyContinue
     Write-Host "== daemon"
     Get-ChildItem "$work\config\logs", "$work\config\data" -Filter *.log -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_.Name; Get-Content $_.FullName -Tail 40 }
   }

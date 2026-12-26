@@ -37,6 +37,8 @@ public sealed partial class JobsView : UserControl
         if (!list.Children.OfType<JobCard>().Select(c => c.Id).SequenceEqual(runs.Select(r => r.Id)))
         {
             list.Children.Clear();
+            // The newest is open; what is done closes when something new comes.
+            foreach (var run in runs.Where(r => r.IsOver)) known.GetValueOrDefault(run.Id)?.Rest();
             foreach (var run in runs) list.Children.Add(known.GetValueOrDefault(run.Id) ?? new JobCard(main, run, isOpen: run == runs[0]));
         }
         foreach (var (card, run) in list.Children.OfType<JobCard>().Zip(runs)) card.Show(run, isFirst: run == runs[0]);
@@ -55,13 +57,13 @@ internal sealed partial class JobCard : UserControl
     private readonly Button toggle = new() { Style = Paint.Style("QuietButton") };
     private readonly ProgressBar bar = new() { Maximum = 1, Margin = new Thickness(32, 12, 4, 2) };
     private readonly StackPanel rows = new() { Spacing = 10, Margin = new Thickness(32, 12, 4, 2) };
-    private bool isOpen;
+    private bool isOpen, chosen;
 
     public JobCard(MainWindow main, JobRun run, bool isOpen)
     {
         (this.main, this.isOpen, Id) = (main, isOpen, run.Id);
         toggle.Content = arrow;
-        toggle.Click += (_, _) => { this.isOpen = !this.isOpen; Open(); };
+        toggle.Click += (_, _) => { (this.isOpen, chosen) = (!this.isOpen, true); Open(); };
         var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { title, more } };
         var top = new Grid { ColumnSpacing = 12, ColumnDefinitions = { Column(0), Column(1), Column(0), Column(0) } };
         foreach (var (item, column) in new (FrameworkElement, int)[] { (sign, 0), (words, 1), (stop, 2), (toggle, 3) })
@@ -76,6 +78,9 @@ internal sealed partial class JobCard : UserControl
 
     public string Id { get; }
 
+    /// <summary>Closes, unless the user has opened or closed it.</summary>
+    public void Rest() { if (!chosen) { isOpen = false; Open(); } }
+
     private static ColumnDefinition Column(double stars) => new() { Width = stars > 0 ? new GridLength(stars, GridUnitType.Star) : GridLength.Auto };
 
     public void Show(JobRun run, bool isFirst)
@@ -84,7 +89,7 @@ internal sealed partial class JobCard : UserControl
         outside.BorderBrush = Paint.Brush("InkLine", ActualTheme);
         sign.State = run.Sign;
         (title.Text, more.Text) = (run.Words, run.Where(main.Model.Now));
-        stop.Visibility = run.IsOver ? Visibility.Collapsed : Visibility.Visible;
+        stop.Visibility = run.CanStop ? Visibility.Visible : Visibility.Collapsed;
         stop.Tag ??= Once(run);
         (bar.Value, bar.Visibility) = (run.Progress, run.IsOver || run.Total == 1 ? Visibility.Collapsed : Visibility.Visible);
         for (var i = 0; i < run.Results.Count; i++)

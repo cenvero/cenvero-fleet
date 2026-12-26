@@ -119,7 +119,8 @@ public sealed partial class AppModel : Observable
     public (string Title, string More) Headline(string? group = null)
     {
         var servers = In(group);
-        return Wording.Fleet(servers.Count, About(servers).Count);
+        var about = About(servers);
+        return Wording.Fleet(servers.Count, about.Count, servers.Count(s => s.Health is Health.Offline or Health.Pending && !about.Any(i => i.Server == s.Name)));
     }
     /// <summary>Now, or the moment the demo stands still at.</summary>
     public DateTimeOffset Now => IsDemo ? Demo.Now : DateTimeOffset.Now;
@@ -208,7 +209,7 @@ public sealed partial class AppModel : Observable
         }
         if (Touched("insights", "overview", "alerts", "approvals", "updates"))
         {
-            Insights = Due((await client.Insights(stop)).Items.Select(Mapping.ToInsight));
+            Insights = Due((await client.Insights(stop)).Items.Select(Mapping.ToInsight).Select(Possible));
             InsightsRead?.Invoke(Insights);
         }
         if (Touched("approvals")) Approvals = await client.Approvals(stop);
@@ -296,13 +297,17 @@ public sealed partial class AppModel : Observable
             case "reconnect": Reconnect(insight.Server); return true;
             case "ack-alerts": Attempt(() => Client!.Acknowledge(step.Alerts ?? [])); return true;
             case "restart-service" when step.Unit is { } unit:
-                Attempt(() => Client!.Act(insight.Server, unit, "restart", confirm: true), $"{unit} was restarted on {insight.Server}");
+                if (Jobs.Can("service", insight.Server)) Jobs.Ask("service", [insight.Server], ("unit", unit), ("action", "restart"));
+                else Attempt(() => Client!.Act(insight.Server, unit, "restart", confirm: true), $"{Known.Service(unit)} was restarted on {insight.Server}");
                 return true;
             case "apply-update": UpdateFleet(); return true;
             case "later": Later(insight); return true;
             default: return false;
         }
     }
+
+    /// <summary>Without what the server does not have: a terminal on Windows.</summary>
+    private Insight Possible(Insight insight) => insight.Server.Length > 0 && !HasTerminal(insight.Server) ? insight with { Steps = [.. insight.Steps.Where(s => s.Id != "open-terminal")] } : insight;
 
     /// <summary>What is not put off.</summary>
     private List<Insight> Due(IEnumerable<Insight> insights) => [.. insights.Where(i => !preferences.Later.TryGetValue(i.Id, out var until) || until < DateTimeOffset.Now)];
@@ -330,6 +335,12 @@ public sealed partial class AppModel : Observable
         Attempt(async () =>
         {
             try { await client.Steps("/api/app/updates/apply/stream", await client.ApplyUpdate(), step => Updating = step); }
+            catch (FleetError some) when (some.Code == "partial")
+            {
+                // Fleet itself is new, only some agents are not.
+                Reconnect();
+                throw;
+            }
             finally { Updating = null; }
             // The daemon still runs the old release; connecting again restarts it.
             Reconnect();

@@ -91,6 +91,8 @@ public sealed class DomainTests
         Assert.Equal(("Two servers need you", "The other ten are running normally."), Wording.Fleet(12, 2));
         Assert.Equal(("All is well", "Your server is running normally."), Wording.Fleet(1, 0));
         Assert.Equal("One server needs you", Wording.Fleet(2, 1).Title);
+        Assert.Equal(("One server is not running", "The other three are running normally."), Wording.Fleet(4, 0, 1));
+        Assert.Equal(("One server needs you", "The other two are running normally."), Wording.Fleet(4, 1, 1));
         Answer same = new(["a", "b"], "ok", 0, "x"), other = new(["c"], "ok", 0, "y");
         Assert.Equal("Two agree, one is different", Wording.Answers([same, other], 3));
         Assert.Equal("The two differ", Wording.Answers([new(["a"], "ok", 0, "x"), other], 2));
@@ -136,6 +138,7 @@ public sealed class DomainTests
         Assert.Equal([("C:", @"C:\"), ("Users", @"C:\Users")], new PathStyle(true).Parts(@"C:\Users"));
         Assert.Equal(@"C:\a", new PathStyle(true).Child(@"C:\", "a"));
         Assert.Equal("/srv/a", new PathStyle(false).Child("/srv", "a"));
+        Assert.Equal("ada in the app", Wording.Who(@"PC\ada (app)"));
         Assert.Equal(("a.txt to b.txt", "from.bin", "a & b", "nothing", "the token “deploy”", "ada"),
             (Wording.FileNames("/srv/a.txt -> /srv/b.txt"), Wording.FileNames(@"C:\up\from.bin -> /srv/from.bin"), Wording.FileNames(@"C:\x y\a & b"), Wording.FileNames(@"C:\x\nothing: no such file"), Wording.Who("token:deploy"), Wording.Who("ada")));
         Assert.Equal(("/srv", "/", @"C:\a", @"C:\"), (new PathStyle(false).Parent("/srv/a"), new PathStyle(false).Parent("/srv"), new PathStyle(true).Parent(@"C:\a\b"), new PathStyle(true).Parent(@"C:\a")));

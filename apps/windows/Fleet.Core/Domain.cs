@@ -9,8 +9,10 @@ namespace Fleet.Core;
 public enum Health { Ok, Attention, Offline, Pending }
 
 /// <summary>A server as it is shown. Shares are from 0 to 1, null when there is no reading.</summary>
-public sealed record Server(string Name, string Group, string Platform, string Doing, Health Health, double? Cpu, double? Memory, double? Disk, string Uptime, IReadOnlyList<double> CpuHistory, bool IsWindows = false)
+public sealed record Server(string Name, string Group, string Platform, string Doing, Health Health, double? Cpu, double? Memory, double? Disk, string Uptime, IReadOnlyList<double> CpuHistory, string Os = "")
 {
+    public bool IsWindows => Os == "windows";
+
     /// <summary>For a screen reader: the whole row in one sentence.</summary>
     public string Sentence => Health == Health.Offline
         ? $"{Name}, {Doing}"
@@ -36,6 +38,10 @@ public enum ActivityKind { Exec, Playbook, Deploy, Transfer, Service, Alert, Off
 
 public sealed record Activity(DateTimeOffset At, ActivityKind Kind, string? Server, string Title, string Detail)
 {
+    /// <summary>The job this was, when it was one of Fleet's own. Its title says what was done then.</summary>
+    public string? Task { get; init; }
+    /// <summary>A command somebody typed.</summary>
+    public bool IsCommand => Kind == ActivityKind.Exec && Task is null && Server is not null;
     public bool IsTrouble => Kind is ActivityKind.Offline or ActivityKind.Alert;
 }
 

@@ -101,7 +101,7 @@ public sealed partial class SettingsPage : Page
         CheckButton.IsEnabled = UpdateButton.IsEnabled = !updating;
         if (step is null) return;
         FleetText.Text = "Updating Fleet and the agents";
-        FleetSteps.Show(step.Stage, step.State, step is { Done: int done, Total: int total } ? $"{done} of {total}" : step.Summary);
+        FleetSteps.Show(step.Stage, step.State, step is { Done: int done, Total: int total } ? $"{done} of {total}" : null);
     }
 
     private async void ShowNotices(object sender, RoutedEventArgs args) => await main.Read("Licences", Path.Combine(AppContext.BaseDirectory, "ThirdPartyNotices.txt"));

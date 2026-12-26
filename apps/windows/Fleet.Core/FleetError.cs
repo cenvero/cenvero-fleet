@@ -4,11 +4,14 @@
 namespace Fleet.Core;
 
 /// <summary>What the daemon answered instead of a result. Status is 0 when it did not answer.</summary>
-public sealed class FleetError(int status, string code, string message, string? hint = null) : Exception(message)
+public sealed class FleetError(int status, string code, string message, string? hint = null, string? details = null) : Exception(message)
 {
     public int Status { get; } = status;
     public string Code { get; } = code;
     public string? Hint { get; } = string.IsNullOrEmpty(hint) ? null : hint;
+
+    /// <summary>The technical side of it, for those who want to look.</summary>
+    public string? Details { get; } = string.IsNullOrEmpty(details) ? null : details;
 
     /// <summary>The policy wants a yes first. The two parts of the API spell it differently.</summary>
     public bool WantsConfirmation => Code is "confirm-required" or "confirm_required";

@@ -31,18 +31,18 @@ internal static class Demo
 
     public static readonly IReadOnlyList<Server> Servers =
     [
-        new("db-01", "Production", "Debian 13", "PostgreSQL", Health.Attention, 0.42, 0.78, 0.91, "48 days", Wave(4, 0.44, 0.08, 60, (27, 31, 0.86), (38, 46, 0.7))),
-        new("web-01", "Production", "Ubuntu 26.04", "Serving the shop", Health.Ok, 0.38, 0.52, 0.41, "18 days", Wave(1, 0.36, 0.08)),
-        new("web-02", "Production", "Ubuntu 26.04", "Serving the shop", Health.Ok, 0.35, 0.49, 0.40, "18 days", Wave(2, 0.34, 0.08)),
-        new("web-03", "Production", "Ubuntu 26.04", "Serving the shop", Health.Ok, 0.41, 0.55, 0.43, "12 days", Wave(3, 0.40, 0.09)),
-        new("queue-01", "Production", "Debian 13", "6 workers busy", Health.Ok, 0.64, 0.61, 0.28, "31 days", Wave(5, 0.6, 0.1)),
-        new("cache-01", "Production", "Debian 13", "Redis", Health.Ok, 0.12, 0.35, 0.23, "47 days", Wave(6, 0.12, 0.04)),
-        new("build-01", "Production", "Fedora 44", "Building release 4.12", Health.Ok, 0.88, 0.44, 0.58, "9 days", Wave(7, 0.2, 0.06, 60, (50, 60, 0.88))),
-        new("stage-01", "Staging", "Ubuntu 26.04", "Idle", Health.Ok, 0.06, 0.21, 0.33, "18 days", []),
-        new("stage-02", "Staging", "Ubuntu 26.04", "Idle", Health.Ok, 0.07, 0.22, 0.35, "18 days", []),
-        new("stage-win", "Staging", "Windows Server 2025", "IIS", Health.Ok, 0.18, 0.48, 0.37, "5 days", [], IsWindows: true),
-        new("backup-01", "Backups", "Debian 13", "No answer", Health.Offline, null, null, null, "–", []),
-        new("backup-02", "Backups", "Debian 13", "Next backup at " + At("", 2, 0), Health.Ok, 0.08, 0.26, 0.64, "31 days", []),
+        new("db-01", "Production", "Debian 13", "PostgreSQL", Health.Attention, 0.42, 0.78, 0.91, "48 days", Wave(4, 0.44, 0.08, 60, (27, 31, 0.86), (38, 46, 0.7)), Os: "linux"),
+        new("web-01", "Production", "Ubuntu 26.04", "Serving the shop", Health.Ok, 0.38, 0.52, 0.41, "18 days", Wave(1, 0.36, 0.08), Os: "linux"),
+        new("web-02", "Production", "Ubuntu 26.04", "Serving the shop", Health.Ok, 0.35, 0.49, 0.40, "18 days", Wave(2, 0.34, 0.08), Os: "linux"),
+        new("web-03", "Production", "Ubuntu 26.04", "Serving the shop", Health.Ok, 0.41, 0.55, 0.43, "12 days", Wave(3, 0.40, 0.09), Os: "linux"),
+        new("queue-01", "Production", "Debian 13", "6 workers busy", Health.Ok, 0.64, 0.61, 0.28, "31 days", Wave(5, 0.6, 0.1), Os: "linux"),
+        new("cache-01", "Production", "Debian 13", "Redis", Health.Ok, 0.12, 0.35, 0.23, "47 days", Wave(6, 0.12, 0.04), Os: "linux"),
+        new("build-01", "Production", "Fedora 44", "Building release 4.12", Health.Ok, 0.88, 0.44, 0.58, "9 days", Wave(7, 0.2, 0.06, 60, (50, 60, 0.88)), Os: "linux"),
+        new("stage-01", "Staging", "Ubuntu 26.04", "Idle", Health.Ok, 0.06, 0.21, 0.33, "18 days", [], Os: "linux"),
+        new("stage-02", "Staging", "Ubuntu 26.04", "Idle", Health.Ok, 0.07, 0.22, 0.35, "18 days", [], Os: "linux"),
+        new("stage-win", "Staging", "Windows Server 2025", "IIS", Health.Ok, 0.18, 0.48, 0.37, "5 days", [], Os: "windows"),
+        new("backup-01", "Backups", "Debian 13", "No answer", Health.Offline, null, null, null, "–", [], Os: "linux"),
+        new("backup-02", "Backups", "Debian 13", "Next backup at " + At("", 2, 0), Health.Ok, 0.08, 0.26, 0.64, "31 days", [], Os: "linux"),
     ];
 
     private static List<double?> Course(params IEnumerable<double?>[] parts) => [.. parts.SelectMany(p => p)];
@@ -88,13 +88,13 @@ internal static class Demo
     public static readonly IReadOnlyList<Offer> Offers =
     [
         new() { Id = "check-updates", Title = "Look for updates" },
-        new() { Id = "install-updates", Title = "Install updates", Confirm = "Services may restart while updates are installed. Nothing restarts the whole server." },
-        new() { Id = "restart", Title = "Restart", Confirm = "It is offline for about a minute. Everything that runs there stops and starts again." },
-        new() { Id = "service", Title = "Restart a service", About = "Whoever uses it is interrupted for a moment.", Params = [Param("unit", "Service", "service"), Param("action", "Do", "choice", ("start", "Start"), ("stop", "Stop"), ("restart", "Restart"))] },
+        new() { Id = "install-updates", Title = "Install updates", Confirm = "Services may restart while updates are installed. Once it has begun on a server, it cannot be stopped." },
+        new() { Id = "restart", Title = "Restart", About = "Restarts the whole computer and waits until it is back.", Confirm = "Everything that runs on the server stops until it is back." },
+        new() { Id = "service", Title = "Start or stop a service", About = "Starts, stops or restarts one service.", Systems = ["linux"], Params = [Param("unit", "Service", "service"), Param("action", "Do", "choice", ("start", "Start"), ("stop", "Stop"), ("restart", "Restart"))] },
         new() { Id = "compare", Title = "Compare", Params = [Param("what", "What", "choice", ("system", "System"), ("kernel", "Kernel"), ("timezone", "Time zone"), ("agent", "Fleet agent"), ("package", "Program")), Param("name", "Name", "text")] },
         new() { Id = "disk-space", Title = "Measure the folders" },
-        new() { Id = "open-port", Title = "Open a port", About = "Others can reach it from then on.", Params = [Param("port", "Port", "port")] },
-        new() { Id = "close-port", Title = "Close a port", Confirm = "Whoever uses it is cut off.", Params = [Param("port", "Port", "port")] },
+        new() { Id = "open-port", Title = "Open a port", About = "Lets others reach a port of the server.", Systems = ["linux"], Params = [Param("port", "Port", "port")] },
+        new() { Id = "close-port", Title = "Close a port", Confirm = "What listens on this port can no longer be reached from outside.", Systems = ["linux"], Params = [Param("port", "Port", "port")] },
     ];
 
     public static readonly IReadOnlyList<JobRun> Jobs = MakeJobs();
@@ -203,6 +203,7 @@ internal static class Demo
     public static readonly IReadOnlyList<Api.Approval> Approvals =
     [
         new() { Id = "1", Server = "web-03", Command = "apt-mark unhold nginx && apt-get install -y nginx=1.30.2-1", Status = "pending", Requested = DateTimeOffset.Now.AddMinutes(-5), RequestedBy = "token:deploy" },
+        new() { Id = "4", Server = "queue-01", Command = "systemctl reboot", Task = "restart", Status = "pending", Requested = DateTimeOffset.Now.AddMinutes(-12), RequestedBy = "token:deploy" },
         new() { Id = "2", Server = "db-01", Command = "systemctl restart postgresql", Status = "executed", Requested = DateTimeOffset.Now.AddHours(-25), RequestedBy = "you" },
         new() { Id = "3", Server = "queue-01", Command = "rm -rf /var/tmp/spool", Status = "rejected", Requested = DateTimeOffset.Now.AddHours(-47), RequestedBy = "token:deploy" },
     ];

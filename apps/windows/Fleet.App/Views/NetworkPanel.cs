@@ -31,7 +31,7 @@ public sealed partial class NetworkPanel : UserControl
                 Children =
                 {
                     new TextBlock { Text = record is null ? "Asking" : isOn ? "The firewall is on" : "No firewall that Fleet knows of", Style = Paint.Style("Heading") },
-                    new TextBlock { Text = ports.Count switch { 0 => "Fleet has opened no ports here.", 1 => "Open to others: one port", var n => $"Open to others: {n} ports" }, Style = Paint.Style("Reading"), FontSize = 13 },
+                    new TextBlock { Text = !CanChange ? "Fleet manages the firewall of Linux servers only." : ports.Count switch { 0 => "Fleet has opened no ports here.", 1 => "Open to others: one port", var n => $"Open to others: {n} ports" }, Style = Paint.Style("Reading"), FontSize = 13 },
                 },
             },
             "Open a port…", "Open a port", () => main.Model.Jobs.Ask("open-port", [server]), isFirst: true));
@@ -40,6 +40,8 @@ public sealed partial class NetworkPanel : UserControl
                 "Close…", $"Close port {port}", () => main.Model.Jobs.Ask("close-port", [server], ("port", $"{port}")), isFirst: false));
     }
 
+    private bool CanChange => main.Model.Jobs.Can("open-port", server);
+
     private Grid Line(FrameworkElement sign, FrameworkElement words, string verb, string spoken, Action action, bool isFirst)
     {
         var line = new Grid
@@ -47,7 +49,7 @@ public sealed partial class NetworkPanel : UserControl
             ColumnSpacing = 16, Padding = isFirst ? new Thickness(18, 16, 18, 16) : new Thickness(20, 11, 18, 11), BorderThickness = new Thickness(0, isFirst ? 0 : 1, 0, 0), BorderBrush = Paint.Brush("InkLine", ActualTheme),
             ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } },
         };
-        var button = new Button { Content = verb, Visibility = main.Model.Jobs.Offer("open-port") is null ? Visibility.Collapsed : Visibility.Visible };
+        var button = new Button { Content = verb, Visibility = CanChange ? Visibility.Visible : Visibility.Collapsed };
         AutomationProperties.SetName(button, spoken);
         button.Click += (_, _) => action();
         Grid.SetColumn(words, 1);

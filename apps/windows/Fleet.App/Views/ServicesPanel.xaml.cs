@@ -3,8 +3,9 @@
 
 namespace Fleet.App.Views;
 
-public sealed partial class ServiceRow(Api.Service service, Action<string, string> act)
+public sealed partial class ServiceRow(Api.Service service, bool canAct, Action<string, string> act)
 {
+    public bool CanAct => canAct;
     public string Name => service.Name;
     public string Title => service.Title;
     public string About => service.Description ?? "";
@@ -80,7 +81,10 @@ public sealed partial class ServicesPanel : UserControl
     private void Filter() => List.ItemsSource = services
         .Where(s => (s.Title + " " + s.Name + " " + s.Description).Contains(Search.Text, StringComparison.CurrentCultureIgnoreCase))
         .OrderBy(s => !s.Failed).ThenBy(s => !Known.Matters(s)).ThenBy(s => s.Title, StringComparer.CurrentCultureIgnoreCase)
-        .Select(s => new ServiceRow(s, Act)).ToList();
+        .Select(s => new ServiceRow(s, CanAct, Act)).ToList();
+
+    /// <summary>An older daemon has no jobs, but its own way to do this.</summary>
+    private bool CanAct => main.Model.Jobs.Offer("service") is null || main.Model.Jobs.Can("service", server);
 
     /// <summary>As a job where the daemon has them; it then shows up with all others.</summary>
     private async void Act(string unit, string action)

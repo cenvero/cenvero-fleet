@@ -72,15 +72,16 @@ public sealed partial class ComparePage : Page
             var isOdd = answers.Count > 1 && answers[0].Servers.Count > 1 && answer != answers[0];
             Answers.Children.Add(Tile(answer.Text, isOdd ? "Different" : null, answer.Servers, isOdd));
         }
-        List<string> silent = [.. run.Results.Where(r => r.IsOver && r.State != JobState.Done).Select(r => r.Server)];
-        if (silent.Count > 0) Answers.Children.Add(Tile("No answer", null, silent, false));
+        // Why a server has nothing to compare is its own sentence: no answer, a rule, an approval.
+        foreach (var reason in run.Results.Where(r => r.IsOver && r.State != JobState.Done).GroupBy(r => r.Words))
+            Answers.Children.Add(Tile(reason.Key, null, [.. reason.Select(r => r.Server)], false, size: 18));
         List<string> waiting = [.. run.Results.Where(r => !r.IsOver).Select(r => r.Server)];
         if (waiting.Count > 0) Answers.Children.Add(Tile("Asking", null, waiting, false, isBusy: true));
     }
 
-    private Border Tile(string text, string? note, IReadOnlyList<string> servers, bool isOdd, bool isBusy = false)
+    private Border Tile(string text, string? note, IReadOnlyList<string> servers, bool isOdd, bool isBusy = false, double size = 26)
     {
-        var words = new TextBlock { Text = text, Style = Paint.Style(isOdd ? "AlarmTitle" : "Title"), FontSize = 26, MaxLines = 2, IsTextSelectionEnabled = true };
+        var words = new TextBlock { Text = text, Style = Paint.Style(isOdd ? "AlarmTitle" : "Title"), FontSize = size, TextWrapping = TextWrapping.Wrap, MaxLines = 2, IsTextSelectionEnabled = true };
         FrameworkElement end = isBusy ? new ProgressRing { Width = 20, Height = 20 }
             : new TextBlock { Text = note ?? (servers.Count == 1 ? "1 server" : $"{servers.Count} servers"), Style = Paint.Style(isOdd ? "QuietAlarm" : "Quiet"), Margin = new Thickness(0, 11, 0, 0) };
         end.VerticalAlignment = VerticalAlignment.Top;

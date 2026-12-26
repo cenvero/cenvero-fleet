@@ -19,7 +19,7 @@ public static class Mapping
         double? Share(double? percent) => health == Health.Offline || percent is null ? null : Math.Clamp(percent.Value / 100, 0, 1);
         return new Server(row.Name, Group(row.Tags), Platform(row), Doing(row), health,
             Share(row.Metrics?.CpuPercent), Share(row.Metrics?.MemoryPercent), Share(row.Metrics?.DiskPercent),
-            health == Health.Offline ? "–" : Duration(row.Metrics?.UptimeSeconds), [.. (history ?? []).OfType<double>()], row.Os == "windows");
+            health == Health.Offline ? "–" : Duration(row.Metrics?.UptimeSeconds), [.. (history ?? []).OfType<double>()], row.Os ?? "");
     }
 
     private static readonly string[] GroupTags = ["env", "environment", "group"];
@@ -100,7 +100,7 @@ public static class Mapping
         string? own = item.Server.Length > 0 ? item.Server : null;
         IEnumerable<string?> servers = item.Servers;
         if (item.Servers.Count == 0) servers = [own];
-        return servers.Select(server => new Activity(item.At, kind, server, item.Title, item.Detail));
+        return servers.Select(server => new Activity(item.At, kind, server, item.Title, item.Detail) { Task = item.Task });
     }
 
     public static Past ToPast(this Api.History answer) => new(answer.From, answer.To,
@@ -135,22 +135,30 @@ public static class Wording
         return string.Join(" to ", paths.Split(" -> ").Select(Name).Distinct());
     }
 
-    /// <summary>Who has asked, in words: "token:deploy" is the token of that name.</summary>
-    public static string Who(string name) => name.StartsWith("token:", StringComparison.Ordinal) ? $"the token “{name[6..]}”" : name;
+    /// <summary>Who has asked, in words: "token:deploy" is the token of that name, "PC\ada (app)" is ada in the app.</summary>
+    public static string Who(string name)
+    {
+        if (name.StartsWith("token:", StringComparison.Ordinal)) return $"the token “{name[6..]}”";
+        name = name[(name.IndexOf('\\') + 1)..];
+        return name.EndsWith(" (app)", StringComparison.Ordinal) ? name[..^6] + " in the app" : name;
+    }
 
     private static readonly CultureInfo Plain = CultureInfo.InvariantCulture;
     private static readonly string[] Words = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve"];
 
     public static string Spelled(int n) => n >= 0 && n < Words.Length ? Words[n] : n.ToString(Plain);
 
-    /// <summary>How things are, in one sentence and one more.</summary>
-    public static (string Title, string More) Fleet(int servers, int troubled)
+    /// <summary>
+    /// How things are, in one sentence and one more. Resting are servers that nobody has to look
+    /// at but that do not run either: not installed yet, or known to be off.
+    /// </summary>
+    public static (string Title, string More) Fleet(int servers, int troubled, int resting = 0)
     {
         if (servers == 0) return ("No servers yet", "Add the first one, and it shows up here.");
-        var calm = servers - troubled;
-        return troubled == 0
+        var calm = servers - troubled - resting;
+        return troubled + resting == 0
             ? ("All is well", calm == 1 ? "Your server is running normally." : $"All {Spelled(calm).ToLowerInvariant()} servers are running normally.")
-            : (troubled == 1 ? "One server needs you" : $"{Spelled(troubled)} servers need you",
+            : (troubled == 1 ? "One server needs you" : troubled > 1 ? $"{Spelled(troubled)} servers need you" : resting == 1 ? "One server is not running" : $"{Spelled(resting)} servers are not running",
                calm == 0 ? "" : calm == 1 ? "The other one is running normally." : $"The other {Spelled(calm).ToLowerInvariant()} are running normally.");
     }
 

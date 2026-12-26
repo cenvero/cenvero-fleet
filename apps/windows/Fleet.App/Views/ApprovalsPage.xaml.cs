@@ -8,10 +8,16 @@ using Microsoft.UI.Xaml.Navigation;
 namespace Fleet.App.Views;
 
 /// <summary>A request as it is shown. What it would run is shown completely before anybody decides.</summary>
-public sealed partial class Request(Api.Approval approval, Action<Api.Approval, bool> decide)
+public sealed partial class Request(Api.Approval approval, Offer? job, Action<Api.Approval, bool> decide)
 {
+    /// <summary>One of Fleet's own jobs is named; its script is there for those who want to read it.</summary>
+    public bool IsJob => job is not null && !IsOdd;
+    public bool IsOther => !IsJob;
+    public bool HasAbout => About.Length > 0;
+    public string About => job?.About ?? "";
     public string Server => approval.Server;
-    public string Title => approval.Ansible is null ? $"On {approval.Server}" : "A playbook run";
+    public string Title => approval.Ansible is not null ? "A playbook run" : IsJob ? job!.Id == "restart" ? $"Restart {approval.Server}" : $"{job.Title} on {approval.Server}" : $"On {approval.Server}";
+    public string Line => IsJob ? $"{job!.Title}. {Asked}" : Asked;
     public string Asked => $"Asked {When}{(string.IsNullOrEmpty(approval.RequestedBy) ? "" : $" by {Wording.Who(approval.RequestedBy)}")}{(approval.Expires is { } end && approval.Status == "pending" ? $", expires at {Wording.Clock(end)}" : "")}";
     public string When => Wording.Ago(approval.Requested, DateTimeOffset.Now);
     /// <summary>Invisible characters could hide what a command does.</summary>
@@ -59,14 +65,16 @@ public sealed partial class ApprovalsPage : Page
     private void Show()
     {
         var all = main.Model.Approvals;
-        List<Request> waiting = [.. all.Where(a => a.Status == "pending").Select(a => new Request(a, Decide))];
-        List<Request> decided = [.. all.Where(a => a.Status != "pending").Take(30).Select(a => new Request(a, Decide))];
+        List<Request> waiting = [.. all.Where(a => a.Status == "pending").Select(a => new Request(a, Job(a), Decide))];
+        List<Request> decided = [.. all.Where(a => a.Status != "pending").Take(30).Select(a => new Request(a, Job(a), Decide))];
         Header.Title = waiting.Count switch { 0 => "Nothing waits for you", 1 => "One request waits for you", var n => $"{Wording.Spelled(n)} requests wait for you" };
         Waiting.ItemsSource = waiting;
         Waiting.Visibility = waiting.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         Decided.ItemsSource = decided;
         DecidedFrame.Visibility = decided.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
+
+    private Offer? Job(Api.Approval approval) => approval.Task is { } task ? main.Model.Jobs.Offer(task) : null;
 
     private void Decide(Api.Approval approval, bool yes)
     {

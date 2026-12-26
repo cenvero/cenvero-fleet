@@ -15,7 +15,7 @@ public sealed partial class UpdateLine(UpdateRow row, bool isFirst, Action<strin
     public Thickness Edge => new(0, isFirst ? 0 : 1, 0, 0);
     public string Number => row.Count switch { 0 => "", > 999 => "999+", var n => $"{n}" };
     public string Ink => row.Security > 0 || row.Newest?.IsBad == true ? "Red" : row.Count > 0 ? "Accent" : row.Newest?.State == JobState.Done ? "Green" : "Text3";
-    public string Glyph => row.Newest?.State switch { JobState.Done => "\uE73E", JobState.Failed or JobState.Refused => "\uE783", JobState.Approval => "\uE8D7", null => "\uE738", _ => "\uE712" };
+    public string Glyph => row.Newest?.State switch { JobState.Done => "\uE73E", JobState.Failed => "\uE783", JobState.Refused => "\uE946", JobState.Approval => "\uE8D7", null => "\uE738", _ => "\uE712" };
     public bool NeedsRestart => row.NeedsRestart;
     public bool CanInstall => row.Count > 0 && !row.IsInstalling;
     public bool IsBusy => row.Newest is { IsOver: false };
