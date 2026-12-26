@@ -96,6 +96,22 @@ type BootstrapRequest struct {
 	// for the login user — often root — to write the agent binary or install
 	// script into, keep ownership of, and rewrite before it is installed or run.
 	StagingDir string
+	// Progress, when set, is told what the executor does now: InstallConnect,
+	// InstallCopy, InstallStart.
+	Progress func(stage string)
+}
+
+// The stages of installing an agent, in this order.
+const (
+	InstallConnect = "connect" // signs in to the server
+	InstallCopy    = "install" // the server gets the agent, verified
+	InstallStart   = "start"   // the install script puts it in place and starts it
+)
+
+func (r BootstrapRequest) progress(stage string) {
+	if r.Progress != nil {
+		r.Progress(stage)
+	}
 }
 
 // remoteStagingDir names the private directory a bootstrap, agent install or
@@ -1073,6 +1089,7 @@ func (e sshBootstrapExecutor) Bootstrap(ctx context.Context, req BootstrapReques
 		return fmt.Errorf("bootstrap: no authentication method provided (need --login-key or --login-password)")
 	}
 
+	req.progress(InstallConnect)
 	client, err := e.connect(ctx, req, authMethods)
 	if err != nil {
 		if skipped != nil {
@@ -1121,6 +1138,7 @@ func (e sshBootstrapExecutor) Bootstrap(ctx context.Context, req BootstrapReques
 		_ = cleanup(reconnectCtx, cleanupClient)
 	}()
 
+	req.progress(InstallCopy)
 	if req.StagingDir != "" {
 		if err := runRemoteCommand(ctx, client, buildStagingDirCommand(req.StagingDir)); err != nil {
 			return fmt.Errorf("create private staging directory %s on the target: %w", req.StagingDir, err)
@@ -1164,6 +1182,7 @@ func (e sshBootstrapExecutor) Bootstrap(ctx context.Context, req BootstrapReques
 			return err
 		}
 	}
+	req.progress(InstallStart)
 	if err := runRemoteCommand(ctx, client, req.RunCommand); err != nil {
 		// The command may have changed the target in part; see bootstrapRunError.
 		return &bootstrapRunError{err: err}

@@ -72,6 +72,13 @@ type App struct {
 	// changed key. The CLI sets this to an interactive y/N prompt on a terminal.
 	HostKeyChangedPrompt func(host, oldFP, newFP string) bool
 
+	// InstallProgress and UpdateProgress, when set, are told how far
+	// AutoInstallAgent (see BootstrapRequest.Progress) and ApplyFleetUpdate
+	// are: the stages of update.Apply, then UpdateAgents with the number of
+	// agents done and in all.
+	InstallProgress func(stage string)
+	UpdateProgress  func(stage string, done, total int)
+
 	// actingOperator attributes every audited action to a specific operator
 	// (e.g. "token:<name>"). It is set PROGRAMMATICALLY by the CLI only after a
 	// presented --token has been verified — never from the environment, which any
@@ -940,7 +947,7 @@ func normaliseServerRecordText(server *ServerRecord) {
 	server.Observed.LastError = boundServerRecordError(server.Observed.LastError, false)
 	observed := &server.Observed
 	for _, field := range []*string{
-		&observed.NodeName, &observed.AgentVersion, &observed.OS, &observed.Arch,
+		&observed.NodeName, &observed.AgentVersion, &observed.OS, &observed.System, &observed.Arch,
 		&observed.Transport, &observed.FileRoot, &observed.HostKeyFingerprint,
 		&observed.KeyExchange,
 	} {
@@ -1634,18 +1641,7 @@ func (a *App) SetPortGuarded(serverName string, port int, open bool, opts Firewa
 		return err
 	}
 	if !open {
-		if err := a.firewallGate(server, "port.close", fmt.Sprintf("close port %d", port), opts, func(link AgentLink) *AgentLockoutError {
-			if refusal := portCloseLockout(link, port); refusal != nil || link.reverse() {
-				return refusal
-			}
-			// Behind port forwarding the server's firewall sees the port the
-			// agent listens on there, not the record's: closing that one
-			// locks fleet out just the same.
-			if host := a.hostAgentLink(link); host.Port != link.Port {
-				return portCloseLockout(host, port)
-			}
-			return nil
-		}); err != nil {
+		if err := a.firewallGate(server, "port.close", fmt.Sprintf("close port %d", port), opts, a.closeLockout(port)); err != nil {
 			return err
 		}
 	}
@@ -2852,6 +2848,7 @@ func (a *App) openDirectSessionDial(ctx context.Context, server ServerRecord, pr
 		NodeName:           hello.NodeName,
 		AgentVersion:       hello.AgentVersion,
 		OS:                 hello.OS,
+		System:             hello.System,
 		Arch:               hello.Arch,
 		Transport:          hello.Transport,
 		FileRoot:           hello.FileRoot,
