@@ -61,6 +61,7 @@ type overviewServer struct {
 	Mode         string              `json:"mode"`
 	Address      string              `json:"address,omitempty"`
 	OS           string              `json:"os,omitempty"`
+	System       string              `json:"system,omitempty"`
 	Arch         string              `json:"arch,omitempty"`
 	Node         string              `json:"node,omitempty"`
 	AgentVersion string              `json:"agent_version,omitempty"`
@@ -248,6 +249,7 @@ func (s *Server) buildOverview() (overviewPayload, int, error) {
 			Mode:         string(srv.Mode),
 			Address:      srv.Address,
 			OS:           srv.Observed.OS,
+			System:       srv.Observed.System,
 			Arch:         srv.Observed.Arch,
 			Node:         srv.Observed.NodeName,
 			AgentVersion: srv.Observed.AgentVersion,

@@ -78,6 +78,7 @@ func Hello(mode transport.Mode) proto.HelloPayload {
 		NodeName:     hostname,
 		AgentVersion: version.Version,
 		OS:           runtime.GOOS,
+		System:       systemName(),
 		Arch:         runtime.GOARCH,
 		Transport:    mode.String(),
 		FileRoot:     nativeFileRoot(),
