@@ -124,12 +124,15 @@ def adding_a_server(api, user, password, key):
     check("nothing is left of it", names(api) == [], names(api))
     stages, end = api.add(name="nobody", address="127.0.0.1", port=1, user=user, password=password)
     check("an address without a server is said so", end.get("ok") is False and end["error"]["code"] == "unreachable", (stages, end))
-    # This version is not released, so its agent cannot be downloaded; that must
-    # be what fails, after the sign-in.
-    for how, secret in {"a password": {"password": password}, "a key": {"key": str(key)}}.items():
-        stages, end = api.add(name="new", address="127.0.0.1", port=22, user=user, sudo=True, **secret)
-        check(f"signing in with {how} works", stages.get("connect", {}).get("state") == "done", (stages, end))
-        check("the missing download is said so", end.get("ok") is False and end["error"]["code"] == "download-failed" and "new" not in names(api), (stages, end, names(api)))
+    # A build that is not a release takes the agent that lies beside it; a release
+    # downloads its own and checks the signatures.
+    done = {stage: "done" for stage in ("connect", "install", "start", "answer")}
+    stages, end = api.add(name="first", address="127.0.0.1", port=22, user=user, password=password, sudo=True)
+    check("a server is added with a password", end.get("ok") is True and {k: v["state"] for k, v in stages.items()} == done, (stages, end))
+    code, text = fleet("server", "remove", "first")
+    check("and removed, with its agent", code == 0 and names(api) == [] and sh("systemctl", "is-active", "cenvero-fleet-agent")[0] != 0, text)
+    stages, end = api.add(name="real", address="127.0.0.1", port=22, user="root", key=str(key))
+    check("another is added with a key", end.get("ok") is True and {k: v["state"] for k, v in stages.items()} == done and names(api) == ["real"], (stages, end))
     logs = "".join(p.read_text(errors="replace") for p in (HOME / "config").rglob("*") if p.is_file() and p.stat().st_size < 50 << 20)
     check("the password is written down nowhere", password not in logs)
 
@@ -221,10 +224,7 @@ def main():
     check("the daemon offers tasks", "tasks" in hello["features"], hello)
     adding_a_server(api, user, password, key)
 
-    code, text = fleet("server", "add", "real", "127.0.0.1", "--mode", "direct", "--no-agent")
-    check("a server on the list", code == 0, text)
-    code, text = fleet("server", "bootstrap", "real", "--login-user", "root", "--login-port", "22", "--login-key", str(key), "--agent-binary", str(BIN / "fleet-agent"))
-    if not check("the agent runs as a service of root", code == 0, text[-1500:]):
+    if "real" not in names(api):
         return
     r = api.task("compare", {"what": "system"})
     check("the system has a name", r["state"] == "done" and r["value"]["text"].startswith("Ubuntu "), r)
