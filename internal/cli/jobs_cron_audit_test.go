@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/schedules"
 	"github.com/cenvero/fleet/pkg/proto"
 )
 
@@ -36,9 +37,9 @@ func (h *crontabHost) call(_ context.Context, _ string, env proto.Envelope) (pro
 	h.commands = append(h.commands, payload.Command)
 	out := ""
 	switch command := payload.Command; {
-	case command == readCrontabCommand && h.readFails != "":
+	case command == schedules.ReadCommand && h.readFails != "":
 		return proto.Envelope{Payload: proto.ExecResult{Stderr: h.readFails, ExitCode: 1}}, nil
-	case command == readCrontabCommand:
+	case command == schedules.ReadCommand:
 		out = h.crontab
 		if h.edit != nil {
 			h.crontab = h.edit(h.crontab)

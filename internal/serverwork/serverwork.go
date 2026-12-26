@@ -209,6 +209,9 @@ func (w Worker) FollowJob(id int, said func(output string) bool, offline func())
 		if err == nil && job.Status == core.JobLost {
 			return tasks.Output{}, failed("It was broken off before it was finished", job.LostReason)
 		}
+		if err == nil && job.Status == core.JobStopped {
+			return tasks.Output{}, failed("It was stopped by "+job.StoppedBy, "")
+		}
 		var log core.JobLogChunk
 		if err == nil && (job.Status == core.JobDone || !heard) {
 			_, log, err = jobs.ReadLog(exec, id, -1)
@@ -238,17 +241,29 @@ func (w Worker) FollowJob(id int, said func(output string) bool, offline func())
 
 // StopJob ends a background job of a server with everything it started. It
 // reports whether that is certain.
-func (w Worker) StopJob(ctx context.Context, id int) bool {
+func (w Worker) StopJob(ctx context.Context, id int) bool { return w.EndJob(ctx, id) == nil }
+
+// EndJob is StopJob that says why it is not certain.
+func (w Worker) EndJob(ctx context.Context, id int) error {
 	job, err := w.App.Jobs().Get(id)
-	if err != nil || job.PID <= 1 {
-		return false
+	if err != nil {
+		return err
+	}
+	if job.PID <= 1 {
+		return errors.New("the process of the job is not known")
 	}
 	// The number may stand for something else by now, so the nonce is looked for.
 	r, err := w.App.ExecCommandContext(ctx, job.Server, fmt.Sprintf(`p=%d
 if ps -o args= -p $p 2>/dev/null | grep -q %s || grep -q %s /proc/$p/cmdline 2>/dev/null; then
   kill -TERM -$p; for i in 1 2 3; do sleep 1; kill -0 -$p 2>/dev/null || exit 0; done; kill -KILL -$p
 fi`, job.PID, job.Nonce, job.Nonce))
-	return err == nil && r.ExitCode == 0
+	if err != nil {
+		return err
+	}
+	if r.ExitCode != 0 {
+		return fmt.Errorf("the job could not be ended (exit %d): %s", r.ExitCode, strings.TrimSpace(r.Stderr))
+	}
+	return nil
 }
 
 // FollowInstall waits until a job has installed updates and says what came of

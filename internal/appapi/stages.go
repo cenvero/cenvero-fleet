@@ -56,6 +56,7 @@ type stagesEnd struct {
 type staged struct {
 	id      string
 	about   string // what it works on, which nothing else may do meanwhile
+	started time.Time
 	stages  []stageInfo
 	end     *stagesEnd
 	seq     int
@@ -111,7 +112,7 @@ func (h *stageHub) start(limit int, about string, do func(ctx context.Context, s
 	if h.ctx.Err() != nil {
 		return "", errors.New("the fleet daemon is stopping")
 	}
-	s := &staged{id: hex.EncodeToString(raw[:]), about: about, changed: make(chan struct{}), hub: h}
+	s := &staged{id: hex.EncodeToString(raw[:]), about: about, started: time.Now().UTC(), changed: make(chan struct{}), hub: h}
 	h.items = append(h.items, s)
 	if extra := len(h.items) - maxKeptStaged; extra > 0 {
 		h.items = slices.DeleteFunc(h.items, func(item *staged) bool {

@@ -38,6 +38,9 @@ type Endpoint struct {
 	// Build makes the API, on the first request. release runs after it was
 	// closed.
 	Build func(ctx context.Context, daemon *core.App) (api *API, release func(), err error)
+	// Wanted, when set, reports whether something has to go on before an app
+	// connects: then the API is made at once.
+	Wanted func(configDir string) bool
 }
 
 // Run serves until ctx ends.
@@ -66,6 +69,11 @@ func (e Endpoint) Run(ctx context.Context, daemon *core.App) {
 
 	api := &lazyAPI{ctx: ctx, daemon: daemon, build: e.Build, startedAt: info.StartedAt}
 	defer api.close(endpointStopGrace)
+	if e.Wanted != nil && endpointEnabled(configDir) && e.Wanted(configDir) {
+		if _, err := api.get(); err != nil {
+			logEndpoint("what goes on without an app could not be started: %v", err)
+		}
+	}
 	var open *serving
 	defer func() { open.stop(endpointRequestGrace) }()
 	var retryAt time.Time

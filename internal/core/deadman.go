@@ -71,8 +71,19 @@ type GuardRecord struct {
 	RevertCmd   string      `json:"revertCmd"`
 	RiskyCmd    string      `json:"riskyCmd,omitempty"`
 	RevertAfter string      `json:"revertAfter,omitempty"`
-	CreatedAt   time.Time   `json:"createdAt"`
-	UpdatedAt   time.Time   `json:"updatedAt"`
+	// Title says what the change is, for the apps, and Problem what went wrong
+	// with it.
+	Title     string    `json:"title,omitempty"`
+	Problem   string    `json:"problem,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// After is how long after its beginning the change goes back, in the whole
+// seconds the server counts.
+func (r GuardRecord) After() time.Duration {
+	d, _ := time.ParseDuration(r.RevertAfter)
+	return d.Round(time.Second)
 }
 
 // guardsDocument is the on-disk JSON shape: a per-server counter (so ids are
@@ -287,6 +298,11 @@ func (s *GuardStore) Get(id string) (GuardRecord, bool) {
 // SetStatus updates the status of a guard record. It returns an error if the id
 // is unknown.
 func (s *GuardStore) SetStatus(id string, status GuardStatus) error {
+	return s.Update(id, func(rec *GuardRecord) { rec.Status = status })
+}
+
+// Update changes a guard record. It returns an error if the id is unknown.
+func (s *GuardStore) Update(id string, change func(*GuardRecord)) error {
 	return s.withLock(func() error {
 		doc, err := s.read()
 		if err != nil {
@@ -296,7 +312,7 @@ func (s *GuardStore) SetStatus(id string, status GuardStatus) error {
 		if !ok || rec == nil {
 			return fmt.Errorf("guard %q not found", id)
 		}
-		rec.Status = status
+		change(rec)
 		rec.UpdatedAt = time.Now().UTC()
 		return s.write(doc)
 	})
@@ -327,6 +343,7 @@ const (
 	guardMarkerArmed    = "fleet-guard:armed:"
 	guardMarkerNotArmed = "fleet-guard:not-armed"
 	guardMarkerState    = "fleet-guard:state:"
+	guardMarkerAge      = "fleet-guard:age:"
 )
 
 // The ways an arm can schedule the revert, best first.
@@ -359,6 +376,9 @@ const (
 	// GuardHostLegacy: the guard was armed by an older fleet that kept no
 	// claim on the host, so whether its revert already ran cannot be known.
 	GuardHostLegacy GuardHostState = "legacy"
+	// GuardHostArmed: the timer has not fired and nobody has decided. Only
+	// BuildGuardStateCommand reports it.
+	GuardHostArmed GuardHostState = "armed"
 	// GuardHostUnknown: the host has no state for the guard.
 	GuardHostUnknown GuardHostState = "unknown"
 )
@@ -692,6 +712,48 @@ func (l guardLayout) confirmCommand(id string) (string, error) {
 		"  echo 'fleet-guard: this host has no state for guard " + id + " (it never armed here, or its state was removed)' >&2\n" +
 		"  exit 3\n" +
 		"fi\n", nil
+}
+
+// BuildGuardStateCommand builds the remote shell command that only looks: it
+// reports "fleet-guard:state:<who holds the claim, or armed>", and in a second
+// line "fleet-guard:age:<seconds>" for how long the timer has been running by the
+// server's own clock. After a reboot that is the time since then, as a
+// persistent timer starts again at boot (and another is lost).
+func BuildGuardStateCommand(id string) (string, error) { return defaultGuardLayout.stateCommand(id) }
+
+func (l guardLayout) stateCommand(id string) (string, error) {
+	if err := ValidateGuardID(id); err != nil {
+		return "", err
+	}
+	state := func(s GuardHostState) string { return "echo '" + guardMarkerState + string(s) + "'\n" }
+	return "if [ -d " + shellQuote(l.dir(id)) + " ]; then\n" +
+		"  fg_state=$(readlink " + shellQuote(l.claim(id)) + " 2>/dev/null)\n" +
+		"  echo \"" + guardMarkerState + "${fg_state:-" + string(GuardHostArmed) + "}\"\n" +
+		"  fg_from=$(stat -c %Y " + shellQuote(l.script(id)) + " 2>/dev/null) || exit 0\n" +
+		"  fg_now=$(date +%s)\n" +
+		"  if read -r fg_up fg_idle < /proc/uptime 2>/dev/null; then\n" +
+		"    fg_boot=$((fg_now - ${fg_up%%.*}))\n" +
+		"    if [ \"$fg_boot\" -gt \"$fg_from\" ]; then fg_from=$fg_boot; fi\n" +
+		"  fi\n" +
+		"  echo \"" + guardMarkerAge + "$((fg_now - fg_from))\"\n" +
+		"elif [ -e " + shellQuote(l.legacyScript(id)) + " ]; then\n" +
+		"  " + state(GuardHostLegacy) +
+		"else\n" +
+		"  " + state(GuardHostUnknown) +
+		"fi\n" +
+		"exit 0\n", nil
+}
+
+// ParseGuardAge reads how long the timer has been running, from the answer to
+// BuildGuardStateCommand.
+func ParseGuardAge(stdout string) (age time.Duration, ok bool) {
+	for line := range strings.Lines(stdout) {
+		if text, found := strings.CutPrefix(strings.TrimSpace(line), guardMarkerAge); found {
+			seconds, err := strconv.ParseInt(text, 10, 32)
+			return time.Duration(seconds) * time.Second, err == nil
+		}
+	}
+	return 0, false
 }
 
 // BuildGuardRevertCommand builds the remote shell command that reverts NOW. It

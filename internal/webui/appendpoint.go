@@ -108,6 +108,16 @@ type AppError struct {
 	// Step (from 0) and Field say where in a playbook a mistake is.
 	Step  *int   `json:"step,omitempty"`
 	Field string `json:"field,omitempty"`
+	// Conditions say what the user is asked to agree to.
+	Conditions []Condition `json:"conditions,omitempty"`
+}
+
+// Condition is something to know before a decision, in words. Code says that
+// Value is text for a computer.
+type Condition struct {
+	Label string `json:"label"`
+	Value string `json:"value"`
+	Code  bool   `json:"code,omitempty"`
 }
 
 // WriteAppError answers with an error.
@@ -246,6 +256,50 @@ func (s *Server) Busy() AppBusy {
 		h.mu.Unlock()
 	}
 	return b
+}
+
+// AppTransfer is a transfer that goes on, and AppTerminal a terminal that is open.
+type AppTransfer struct {
+	ID, Kind, Label string
+	// Source and Target are servers; "" is this machine.
+	Source, Target string
+	Done, Total    int64
+	Started        time.Time
+}
+
+type AppTerminal struct {
+	ID, Server string
+	Started    time.Time
+}
+
+// Moving lists the transfers in progress.
+func (s *Server) Moving() []AppTransfer {
+	s.hub.mu.Lock()
+	defer s.hub.mu.Unlock()
+	var out []AppTransfer
+	for id, t := range s.hub.items {
+		if !t.done {
+			out = append(out, AppTransfer{ID: id, Kind: t.meta.Kind, Label: t.meta.Label, Source: t.meta.SrcServer, Target: t.meta.DstServer,
+				Done: t.upd.BytesDone, Total: t.upd.TotalBytes, Started: t.started})
+		}
+	}
+	return out
+}
+
+// Terminals lists the terminals that are open.
+func (s *Server) Terminals() []AppTerminal {
+	if s.terminal == nil {
+		return nil
+	}
+	s.terminal.mu.Lock()
+	defer s.terminal.mu.Unlock()
+	var out []AppTerminal
+	for _, t := range s.terminal.sessions {
+		if t.state == "running" {
+			out = append(out, AppTerminal{ID: t.id, Server: t.server, Started: t.started})
+		}
+	}
+	return out
 }
 
 // TerminalSupported reports whether this machine can host terminals.

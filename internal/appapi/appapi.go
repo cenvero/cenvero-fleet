@@ -45,6 +45,9 @@ type Extension struct {
 	Register func(*Registrar) error
 	// Busy, when set, counts what a restart of the daemon would interrupt.
 	Busy func() int
+	// Wanted, when set, reports for a config dir whether the extension has
+	// something to do before an app connects. The API is built at once then.
+	Wanted func(configDir string) bool
 	// Close, when set, runs when the daemon stops, after Registrar.Context
 	// has ended. The daemon waits a few seconds for it.
 	Close func()
@@ -83,6 +86,88 @@ func (r *Registrar) Notify(topics ...string) { r.api.events.notify(topics...) }
 // are looked at only while an app is connected.
 func (r *Registrar) Watch(topic string, paths ...string) { r.api.events.watch(topic, paths...) }
 
+// ShowNow adds to the list of what is going on. list must not wait for a server.
+// The topic for it is one of those that stand for "now" too (see follows).
+func (r *Registrar) ShowNow(list func() []NowItem) { r.api.nowSources = append(r.api.nowSources, list) }
+
+// ShowGlance adds the extension's part to the first page: whatever part
+// returns, or nothing for nil. It has a few milliseconds and must not wait for a
+// server.
+func (r *Registrar) ShowGlance(part func() any) {
+	r.api.glanceParts = append(r.api.glanceParts, glancePart{name: r.feature, get: part})
+}
+
+// Policy returns the command policy: a function that refuses a command with a
+// *PolicyError. confirmed says that the user agreed to what the policy asks
+// about; nothing lifts a refusal.
+func (r *Registrar) Policy(confirmed bool) func(command string) error {
+	return func(command string) error {
+		err := r.api.opts.Policy(r.api.app.ConfigDir, command)
+		var refusal *PolicyError
+		switch {
+		case err == nil:
+			return nil
+		case !errors.As(err, &refusal):
+			// A policy that cannot be read refuses everything.
+			return &PolicyError{Reason: err.Error()}
+		case refusal.Confirm && confirmed:
+			return nil
+		}
+		return &PolicyError{Pattern: refusal.Pattern, Confirm: refusal.Confirm, Command: command}
+	}
+}
+
+// Refused answers a request when the command policy refuses one of commands or
+// asks about any, and reports whether it did. A question is about all of them.
+func (r *Registrar) Refused(w http.ResponseWriter, confirmed bool, commands ...string) bool {
+	policy := r.Policy(confirmed)
+	var question *PolicyError
+	var conditions []webui.Condition
+	for _, command := range commands {
+		var refusal *PolicyError
+		if !errors.As(policy(command), &refusal) {
+			continue
+		}
+		if !refusal.Confirm {
+			r.api.writeRefusal(w, refusal)
+			return true
+		}
+		question = refusal
+		conditions = append(conditions, r.api.policyConditions(refusal)...)
+	}
+	if question != nil {
+		WriteQuestion(w, question.Error(), conditions)
+	}
+	return question != nil
+}
+
+// Failed answers a request that failed: with a refusal or a question of the
+// command policy, and with "failed" otherwise.
+func (r *Registrar) Failed(w http.ResponseWriter, err error) {
+	var refusal *PolicyError
+	if errors.As(err, &refusal) {
+		r.api.writeRefusal(w, refusal)
+		return
+	}
+	r.api.failed(w, err)
+}
+
+// Server returns the record of the named server. When there is none it answers
+// the request and returns false.
+func (r *Registrar) Server(w http.ResponseWriter, name string) (core.ServerRecord, bool) {
+	return r.api.findServer(w, name)
+}
+
+// Targets returns the servers a request means: names, or those with the tags
+// expr says. When there are none it answers the request and returns false.
+func (r *Registrar) Targets(w http.ResponseWriter, names []string, expr string) ([]string, bool) {
+	return r.api.execTargets(w, execRequest{Servers: names, Expr: expr})
+}
+
+// Redact takes out of a text what must not be shown: what the output-redaction
+// policy names, and the paths of the controller's keys.
+func (r *Registrar) Redact(text string) string { return r.api.redactText(text) }
+
 // FleetCommand returns a fleet command that runs as the app's child: with this
 // binary, this controller, and audit entries that name the app.
 func (r *Registrar) FleetCommand(ctx context.Context, args ...string) (*exec.Cmd, error) {
@@ -113,9 +198,16 @@ type PolicyError struct {
 	Pattern string
 	// Confirm says that the command runs once the user has confirmed it.
 	Confirm bool
+	// Command is the command it is about, when it is known.
+	Command string
+	// Reason is why every command is refused: the policy cannot be read.
+	Reason string
 }
 
 func (e *PolicyError) Error() string {
+	if e.Reason != "" {
+		return e.Reason
+	}
 	if e.Confirm {
 		return fmt.Sprintf("the command policy asks for a confirmation of commands that match %q", e.Pattern)
 	}
@@ -139,9 +231,11 @@ type API struct {
 	// adding and updating follow servers/add and updates/apply.
 	adding, updating *stageHub
 
-	features   []string
-	extensions []Extension
-	handler    http.Handler
+	features    []string
+	extensions  []Extension
+	nowSources  []func() []NowItem
+	glanceParts []glancePart
+	handler     http.Handler
 }
 
 // New builds the API. What it starts ends with ctx.
@@ -155,12 +249,14 @@ func New(ctx context.Context, opts Options) *API {
 		a.times = defaultTaskTimes
 	}
 	a.tasks = newTaskHub(ctx, filepath.Join(opts.App.ConfigDir, "data", "tasks"), a.doTask, func() { a.events.notify(topicTasks, topicHistory) })
-	a.adding = newStageHub(ctx, func() { a.events.notify(topicOverview, topicInsights, topicHistory) })
+	a.adding = newStageHub(ctx, func() { a.events.notify(topicOverview, topicInsights, topicHistory, topicNow) })
 	a.updating = newStageHub(ctx, func() { a.events.notify(topicUpdates, topicOverview, topicInsights, topicHistory) })
-	a.features = []string{"alerts", "approvals", "events", "exec", "files", "history", "insights", "logs", "overview", "runs", "server", "services", "tasks", "transfers", "updates"}
+	a.features = []string{"alerts", "approvals", "events", "exec", "files", "glance", "history", "insights", "logs", "now", "overview", "runs", "server", "services", "tasks", "transfers", "updates"}
 	if webui.TerminalSupported() {
 		a.features = append(a.features, "terminal")
 	}
+	a.events.moving = func() bool { return len(a.web.Moving()) > 0 }
+	a.glanceParts = a.ownGlance()
 	a.web.ForApp(ctx, func(topic string) { a.events.notify(topic) })
 	a.handler = a.web.AppHandler(a.mount)
 	slices.Sort(a.features)
@@ -199,6 +295,8 @@ func (a *API) mount(mux *http.ServeMux) {
 	post := func(path string, h http.HandlerFunc) { a.handle(mux, http.MethodPost, "/api/app/"+path, h) }
 	get("hello", a.handleHello)
 	get("events", a.events.serve)
+	get("glance", a.handleGlance)
+	get("now", a.handleNow)
 	get("insights", a.handleInsights)
 	get("history", a.handleHistory)
 	get("server", a.handleServer)
@@ -334,7 +432,7 @@ func WriteError(w http.ResponseWriter, status int, code, message, hint string) {
 }
 
 // maxRequestBody bounds the JSON body of a request to /api/app.
-const maxRequestBody = 256 << 10
+const maxRequestBody = 1 << 20
 
 // ReadJSON decodes a request's JSON body into v. When that fails it answers
 // the request itself and returns false. Unknown fields are ignored: a newer app
@@ -362,6 +460,9 @@ func OpenStream(w http.ResponseWriter) (send func(event, id string, payload any)
 
 // StreamHeartbeat is how often an idle stream must be pinged.
 const StreamHeartbeat = webui.SSEHeartbeat
+
+// MaxStreamLifetime is how long a stream lasts that has no end of its own.
+const MaxStreamLifetime = webui.MaxSSELifetime
 
 func badRequest(w http.ResponseWriter, message string) {
 	WriteError(w, http.StatusBadRequest, "bad-request", message, "")
@@ -396,20 +497,33 @@ func (a *API) findServer(w http.ResponseWriter, name string) (core.ServerRecord,
 // refusedByPolicy answers a request whose command the command policy refuses,
 // and reports whether it did. confirmed says that the user agreed.
 func (a *API) refusedByPolicy(w http.ResponseWriter, command string, confirmed bool) bool {
-	err := a.opts.Policy(a.app.ConfigDir, command)
+	err := (&Registrar{api: a}).Policy(confirmed)(command)
 	var refusal *PolicyError
-	switch {
-	case err == nil:
+	if !errors.As(err, &refusal) {
 		return false
-	case !errors.As(err, &refusal):
-		// A policy that cannot be read refuses everything.
-		WriteError(w, http.StatusForbidden, "blocked", a.web.RedactPaths(nil)(err.Error()), "")
-	case !refusal.Confirm:
-		WriteError(w, http.StatusForbidden, "blocked", refusal.Error(), "")
-	case confirmed:
-		return false
-	default:
-		WriteError(w, http.StatusConflict, "confirm-required", refusal.Error(), "")
 	}
+	a.writeRefusal(w, refusal)
 	return true
+}
+
+func (a *API) writeRefusal(w http.ResponseWriter, refusal *PolicyError) {
+	message := a.web.RedactPaths(nil)(refusal.Error())
+	if !refusal.Confirm {
+		WriteError(w, http.StatusForbidden, "blocked", message, "")
+		return
+	}
+	WriteQuestion(w, message, a.policyConditions(refusal))
+}
+
+func (a *API) policyConditions(refusal *PolicyError) []webui.Condition {
+	return []webui.Condition{
+		{Label: "The policy asks about", Value: refusal.Pattern, Code: true},
+		{Label: "This would run", Value: a.redactCommand(refusal.Command), Code: true},
+	}
+}
+
+// WriteQuestion answers a request that needs the user's yes: the app shows
+// message with conditions, and sends the request again with "confirmed": true.
+func WriteQuestion(w http.ResponseWriter, message string, conditions []webui.Condition) {
+	webui.WriteAppError(w, http.StatusConflict, webui.AppError{Code: "confirm-required", Message: message, Conditions: conditions})
 }

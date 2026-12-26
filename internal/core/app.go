@@ -1645,6 +1645,17 @@ func (a *App) SetPortGuarded(serverName string, port int, open bool, opts Firewa
 			return err
 		}
 	}
+	if opts.Before != nil {
+		view, err := a.ReadFirewall(context.Background(), server.Name)
+		if err != nil {
+			return err
+		}
+		if undo, err := view.undoPort(PortSpec{Port: port, Proto: ProtoTCP}, open); err != nil || undo == "" {
+			return err
+		} else if err := opts.Before(undo); err != nil {
+			return err
+		}
+	}
 
 	state := "close"
 	if open {
@@ -1800,7 +1811,7 @@ func (a *App) AddFirewallRuleGuarded(serverName, rule string, opts FirewallGuard
 	// An allow rule only opens traffic, so it needs no gate, not even a known
 	// agent port.
 	if impact, _ := classifyFirewallRule(rule, 0); impact == ruleOpens {
-		return a.addFirewallRule(server, rule)
+		return a.addFirewallRule(server, rule, opts)
 	}
 	if err := a.firewallGate(server, "firewall.rule.add", fmt.Sprintf("add firewall rule %q", rule), opts, func(link AgentLink) *AgentLockoutError {
 		impact, why := classifyFirewallRule(rule, link.Port)
@@ -1823,11 +1834,22 @@ func (a *App) AddFirewallRuleGuarded(serverName, rule string, opts FirewallGuard
 	}); err != nil {
 		return err
 	}
-	return a.addFirewallRule(server, rule)
+	return a.addFirewallRule(server, rule, opts)
 }
 
 // addFirewallRule sends a rule the gate has already passed.
-func (a *App) addFirewallRule(server ServerRecord, rule string) error {
+func (a *App) addFirewallRule(server ServerRecord, rule string, opts FirewallGuardOptions) error {
+	if opts.Before != nil {
+		view, err := a.ReadFirewall(context.Background(), server.Name)
+		if err != nil {
+			return err
+		}
+		if undo, err := view.undoRule(rule); err != nil || undo == "" {
+			return err
+		} else if err := opts.Before(undo); err != nil {
+			return err
+		}
+	}
 	_, err := a.changeFirewall(server, proto.Envelope{
 		Action: "firewall.add_rule",
 		Payload: proto.FirewallRulePayload{
@@ -1844,6 +1866,11 @@ type FirewallGuardOptions struct {
 	// ForceIHaveConsole skips a lockout refusal. Only a person with out-of-band
 	// console access to the server should set it; every use is audit-logged.
 	ForceIHaveConsole bool
+	// Before, when set, is called right before the change, once nothing speaks
+	// against it any more, with the command that takes it back when run on the
+	// server. An error stops the change. When everything is so already, it is
+	// not called and nothing is changed.
+	Before func(undo string) error
 }
 
 // firewallGate runs the agent-lockout gate for one change to server. decide
@@ -1901,8 +1928,12 @@ func (a *App) AuditLockoutOverride(refusal *AgentLockoutError) error {
 // stderr appended to stdout so ruleset parsing and error messages see the
 // backend's whole output.
 func (a *App) FirewallExec(serverName string) FirewallExec {
+	return a.firewallExec(context.Background(), serverName)
+}
+
+func (a *App) firewallExec(ctx context.Context, serverName string) FirewallExec {
 	return func(command string) (string, int, error) {
-		res, err := a.ExecCommand(serverName, command)
+		res, err := a.ExecCommandContext(ctx, serverName, command)
 		if err != nil {
 			return "", 0, err
 		}

@@ -181,7 +181,7 @@ func (t *jobTracker) run(ctx context.Context, app *App) error {
 		}
 		t.serverOK(j.Server)
 		switch rec.Status {
-		case JobDone:
+		case JobDone, JobStopped:
 			finished++
 		case JobLost:
 			lost++

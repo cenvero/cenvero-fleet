@@ -8,35 +8,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"os/signal"
-	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/cenvero/fleet/internal/core"
-	"github.com/cenvero/fleet/internal/tasks"
+	"github.com/cenvero/fleet/internal/jobs"
 	"github.com/spf13/cobra"
 )
-
-// appExec adapts App.ExecCommand to the core.ExecFunc shape the job engine uses.
-func appExec(app *core.App) core.ExecFunc {
-	return appExecContext(context.Background(), app)
-}
-
-// appExecContext is appExec with calls that end when ctx is cancelled.
-func appExecContext(ctx context.Context, app *core.App) core.ExecFunc {
-	return func(server, command string) (string, int, error) {
-		res, err := app.ExecCommandContext(ctx, server, command)
-		if err != nil {
-			return "", 0, err
-		}
-		return res.Stdout, res.ExitCode, nil
-	}
-}
 
 // minJobPoll is the shortest --poll interval: every poll is a command on the
 // server. A variable so tests can go faster.
@@ -170,46 +152,21 @@ Examples:
 			if err != nil {
 				return err
 			}
-			// Record the server under its own name, not however it was typed.
-			server, err := app.GetServer(args[0])
-			if err != nil {
-				return err
-			}
-			// The launcher and every status probe are POSIX shell; a Windows
-			// agent runs commands through cmd.exe, where they cannot work.
-			if strings.EqualFold(server.Observed.OS, "windows") {
-				return fmt.Errorf("background jobs are not supported on Windows servers (%s): use `fleet exec`", server.Name)
-			}
-			// Audit before launching: the job runs detached for as long as it
-			// takes, and what was started must be on record either way.
 			spec := core.JobSpec{
-				Server: server.Name, Name: name, Command: main.command, Shown: envDisplayPrefix(main.input.Env, secrets) + main.display, Input: main.input,
+				Server: args[0], Name: name, Command: main.command, Shown: envDisplayPrefix(main.input.Env, secrets) + main.display, Input: main.input,
 			}
-			spec.Task, _ = tasks.Identify(spec.Shown)
-			task := taskLabel(spec.Shown)
-			if len(secrets) > 0 {
-				env := maps.Clone(main.input.Env)
-				if env == nil {
-					env = map[string]string{}
-				}
-				for _, sec := range secrets {
-					env[sec.name] = sec.value
-					spec.Secrets = append(spec.Secrets, sec.display)
-				}
-				spec.Input.Env = env
+			given := make([]jobs.Secret, len(secrets))
+			for i, sec := range secrets {
+				given[i] = jobs.Secret{Name: sec.name, Value: sec.value, Shown: sec.display}
 			}
-			_ = app.Audit("job.run.start", server.Name, task+fmt.Sprintf("name=%q command=%q", strings.TrimSpace(name), redactForAudit(app.ConfigDir, spec.Shown)))
-			rec, delivery, err := app.StartJob(context.Background(), spec)
-			if err != nil {
-				// Defence in depth: never let a value slip out via an error.
-				if msg := redactSecretValues(err.Error(), secrets); msg != err.Error() {
-					err = redactedError{msg: msg, err: err}
-				}
-			}
+			rec, delivery, err := jobs.Start(context.Background(), app, spec, given)
 			if len(secrets) > 0 && delivery == core.ExecEnvShellExport {
-				fmt.Fprintf(cmd.ErrOrStderr(), "warning: the agent on %s is too old to take secrets separately, so their values were part of the launch command there, where other local users could see them for a moment; update it with `fleet update apply --server %s`\n", server.Name, server.Name)
+				server := args[0]
+				if rec.Server != "" {
+					server = rec.Server
+				}
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: the agent on %s is too old to take secrets separately, so their values were part of the launch command there, where other local users could see them for a moment; update it with `fleet update apply --server %s`\n", server, server)
 			}
-			_ = app.Audit("job.run", server.Name, task+jobRunAuditDetails(app.ConfigDir, rec, err))
 			if err != nil {
 				if rec.ID != 0 {
 					// The launch may have run, so the job stays recorded
@@ -272,29 +229,6 @@ func jobSecrets(cmd *cobra.Command, configDir string, specs []string, env map[st
 	return secrets, nil
 }
 
-// jobLogSecrets returns the values to hide in the log of a job, as the stored
-// secrets it was given are now, and the names of those that are gone.
-func jobLogSecrets(configDir string, rec core.JobRecord) (secrets []resolvedSecret, gone []string, err error) {
-	store := core.NewSecretStore(configDir)
-	metas, err := store.List()
-	if len(rec.Secrets) == 0 || err != nil {
-		return nil, nil, err
-	}
-	for _, ref := range rec.Secrets {
-		_, name, _ := strings.Cut(ref, "=@")
-		if !slices.ContainsFunc(metas, func(m core.SecretMeta) bool { return m.Name == name }) {
-			gone = append(gone, name)
-			continue
-		}
-		value, err := store.Get(name)
-		if err != nil {
-			return nil, nil, err
-		}
-		secrets = append(secrets, resolvedSecret{value: value})
-	}
-	return secrets, gone, nil
-}
-
 func newJobStatusCommand(configDir *string) *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
@@ -312,7 +246,7 @@ func newJobStatusCommand(configDir *string) *cobra.Command {
 				return err
 			}
 			defer app.Close()
-			rec, err := app.Jobs().Check(appExec(app), id)
+			rec, err := app.Jobs().Check(jobs.Exec(context.Background(), app), id)
 			if err != nil {
 				return err
 			}
@@ -324,6 +258,9 @@ func newJobStatusCommand(configDir *string) *cobra.Command {
 			}
 			if rec.Status == core.JobLost {
 				fmt.Fprintf(cmd.OutOrStdout(), "\njob %d was lost: %s\n", rec.ID, rec.LostReason)
+			}
+			if rec.Status == core.JobStopped {
+				fmt.Fprintf(cmd.OutOrStdout(), "\njob %d was stopped by %s\n", rec.ID, rec.StoppedBy)
 			}
 			return nil
 		},
@@ -355,7 +292,8 @@ func newJobWaitCommand(configDir *string) *cobra.Command {
 			"Exit status:\n" +
 			"  0    the job succeeded\n" +
 			"  1    the job exited non-zero\n" +
-			"  2    the job was lost: it can never report back (see `fleet job --help`)\n" +
+			"  2    the job was lost: it can never report back (see `fleet job --help`), or\n" +
+			"       a person stopped it\n" +
 			"  3    the job could not be waited for, e.g. no such job, or its server can't be reached\n" +
 			"  124  --timeout passed and the job is still running; wait again later\n\n" +
 			"So `fleet job wait <id> && next-step` gates on the job. --json prints the job\n" +
@@ -375,7 +313,7 @@ func newJobWaitCommand(configDir *string) *cobra.Command {
 			if err := validJobPoll(poll); err != nil {
 				return exitCodeError{code: jobWaitFailed, err: err}
 			}
-			rec, err := app.Jobs().Wait(appExec(app), id, timeout, poll, nil)
+			rec, err := app.Jobs().Wait(jobs.Exec(context.Background(), app), id, timeout, poll, nil)
 			timedOut := errors.Is(err, core.ErrJobWaitTimeout)
 			if err != nil && !timedOut {
 				return exitCodeError{code: jobWaitFailed, err: err}
@@ -395,6 +333,9 @@ func newJobWaitCommand(configDir *string) *cobra.Command {
 			}
 			if rec.Status == core.JobLost {
 				return exitCodeError{code: jobWaitLost, err: fmt.Errorf("job %d on %s was lost: %s", rec.ID, rec.Server, rec.LostReason)}
+			}
+			if rec.Status == core.JobStopped {
+				return exitCodeError{code: jobWaitLost, err: fmt.Errorf("job %d on %s was stopped by %s", rec.ID, rec.Server, rec.StoppedBy)}
 			}
 			if rec.ExitCode != 0 {
 				return fmt.Errorf("job %d on %s failed with exit code %d", rec.ID, rec.Server, rec.ExitCode)
@@ -455,89 +396,52 @@ func newJobLogsCommand(configDir *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			secrets, gone, err := jobLogSecrets(*configDir, job)
+			secrets, gone, err := jobs.LogSecrets(*configDir, job)
 			if err != nil {
 				return fmt.Errorf("refusing to print the output: the secrets the job was given could not be read, so they can't be hidden in it: %w", err)
 			}
 			if len(gone) > 0 {
 				fmt.Fprintf(cmd.ErrOrStderr(), "warning: this job was given secrets that are no longer stored (%s), so their values can't be hidden here\n", strings.Join(gone, ", "))
 			}
-			exec := appExecContext(ctx, app)
-			out := &redactedLog{out: cmd.OutOrStdout(), store: redactor, secrets: secrets}
+			exec := jobs.Exec(ctx, app)
+			out := &redactedLog{out: cmd.OutOrStdout(), mask: jobs.NewMask(redactor, secrets)}
+			defer out.end()
 			// The log is read by byte offset, so following it continues
 			// exactly where the last read stopped, however large it grows.
 			// The first read shows at most its last 4 MiB, and says so.
-			offset := int64(-1)
-			read := func() (core.JobRecord, core.JobLogChunk, error) {
-				first := offset < 0
-				rec, chunk, err := store.ReadLog(exec, id, offset)
-				if err != nil {
-					return rec, chunk, err
-				}
+			first := true
+			show := func(chunk core.JobLogChunk) error {
 				if first && chunk.Start > 0 {
 					fmt.Fprintf(cmd.ErrOrStderr(), "(the log is %d bytes; earlier output is left out, showing its last %d)\n", chunk.Size, chunk.Size-chunk.Start)
 				}
-				if chunk.Output != "" {
-					out.write(chunk.Output)
-				}
-				offset = chunk.Next
-				return rec, chunk, nil
+				first = false
+				out.print(out.mask.Chunk(chunk))
+				return nil
 			}
 			if !follow {
-				_, _, err := read()
-				out.end()
-				return err
-			}
-
-			for {
-				before := offset
-				rec, chunk, err := read()
-				if ctx.Err() != nil {
-					out.end()
-					return nil // Ctrl-C: any error is the call it cut short
-				}
+				_, chunk, err := store.ReadLog(exec, id, -1)
 				if err != nil {
-					out.end()
 					return err
 				}
-				if chunk.More && chunk.Next != before && ctx.Err() == nil {
-					continue // more is already there: read on without waiting
-				}
-				if rec.Status == core.JobRunning {
-					// A read only spots a finish; the cheap probe also spots a
-					// job that can never finish, so following one doesn't hang.
-					if checked, cerr := store.Check(exec, id); cerr == nil {
-						rec = checked
-					}
-				}
-				if rec.Status != core.JobRunning {
-					// Print what the job wrote before it ended, which may
-					// have come after the last read.
-					for {
-						before := offset
-						_, chunk, err := read()
-						if err != nil || !chunk.More || chunk.Next == before {
-							break
-						}
-					}
-				}
-				switch rec.Status {
-				case core.JobDone:
-					out.end()
-					fmt.Fprintf(cmd.OutOrStdout(), "-- job %d done (exit %d) --\n", rec.ID, rec.ExitCode)
-					return nil
-				case core.JobLost:
-					out.end()
-					fmt.Fprintf(cmd.OutOrStdout(), "-- job %d lost: %s --\n", rec.ID, rec.LostReason)
-					return nil
-				}
-				select {
-				case <-ctx.Done():
-					out.end()
-					return nil
-				case <-time.After(poll):
-				}
+				return show(chunk)
 			}
+			rec, err := jobs.Follow(ctx, store, exec, id, -1, poll, show, nil)
+			if ctx.Err() != nil {
+				return nil // Ctrl-C
+			}
+			if err != nil {
+				return err
+			}
+			out.end()
+			switch rec.Status {
+			case core.JobDone:
+				fmt.Fprintf(cmd.OutOrStdout(), "-- job %d done (exit %d) --\n", rec.ID, rec.ExitCode)
+			case core.JobStopped:
+				fmt.Fprintf(cmd.OutOrStdout(), "-- job %d stopped by %s --\n", rec.ID, rec.StoppedBy)
+			case core.JobLost:
+				fmt.Fprintf(cmd.OutOrStdout(), "-- job %d lost: %s --\n", rec.ID, rec.LostReason)
+			}
+			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&follow, "follow", false, "stream new output until the job finishes")
@@ -545,40 +449,18 @@ func newJobLogsCommand(configDir *string) *cobra.Command {
 	return cmd
 }
 
-// maxHeldLogLine bounds the unfinished line redactedLog keeps back.
-const maxHeldLogLine = 64 << 10
-
-// redactedLog prints a job's output through the operator's redaction
-// patterns. The output arrives in pieces, so while patterns are set an
-// unfinished last line waits for its end: a secret cut in two by a read
-// would match no pattern.
+// redactedLog prints a job's output as it may be shown.
 type redactedLog struct {
 	out     io.Writer
-	store   *core.RedactStore
-	secrets []resolvedSecret // whose values are hidden too
-	held    string
+	mask    *jobs.Mask
 	midLine bool // what was printed does not end in a newline
 }
 
-func (l *redactedLog) write(s string) {
-	if len(l.store.Patterns()) == 0 && !l.store.DefaultsEnabled() && len(l.secrets) == 0 {
-		l.print(s)
-		return
-	}
-	s = l.held + s
-	end := strings.LastIndexByte(s, '\n') + 1
-	if len(s)-end > maxHeldLogLine {
-		end = len(s)
-	}
-	l.held = s[end:]
-	l.print(s[:end])
-}
+func (l *redactedLog) write(s string) { l.print(l.mask.Add(s)) }
 
 // end prints what was held back and finishes an unfinished line.
 func (l *redactedLog) end() {
-	held := l.held
-	l.held = ""
-	l.print(held)
+	l.print(l.mask.Rest())
 	if l.midLine {
 		fmt.Fprintln(l.out)
 		l.midLine = false
@@ -589,23 +471,8 @@ func (l *redactedLog) print(s string) {
 	if s == "" {
 		return
 	}
-	s = l.store.Redact(redactSecretValues(s, l.secrets))
 	fmt.Fprint(l.out, s)
 	l.midLine = !strings.HasSuffix(s, "\n")
-}
-
-// jobRunAuditDetails records how a `job run` launch ended: the job's id and
-// log when it started (or may have), and the error, redacted like the
-// command, when it did not.
-func jobRunAuditDetails(configDir string, rec core.JobRecord, err error) string {
-	switch {
-	case err == nil:
-		return fmt.Sprintf("id=%d started log=%s", rec.ID, rec.Logfile)
-	case rec.ID != 0:
-		return fmt.Sprintf("id=%d may_have_started log=%s error=%q", rec.ID, rec.Logfile, redactForAudit(configDir, err.Error()))
-	default:
-		return fmt.Sprintf("not_started error=%q", redactForAudit(configDir, err.Error()))
-	}
 }
 
 // writeJobsTable renders job records as an aligned table.

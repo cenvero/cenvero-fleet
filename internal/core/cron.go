@@ -196,6 +196,19 @@ func matchCronStart(line string) (string, bool) {
 	return name, true
 }
 
+// CronBlockStart and CronBlockEnd recognise the lines around a job of fleet's.
+
+func CronBlockStart(line string) (name string, ok bool) { return matchCronStart(line) }
+
+func CronBlockEnd(line, name string) bool { return name != "" && line == cronEndMarker(name) }
+
+// ParseCronLine reads a line of a crontab that runs a command. The job has no
+// name, and no command when the line is something else.
+func ParseCronLine(line string) CronJob {
+	schedule, command := splitCronEntry(line)
+	return CronJob{Schedule: schedule, Command: unescapeCronPercent(command)}
+}
+
 // splitCronEntry splits a crontab entry into its 5-field schedule and command.
 // @-shortcut entries (single first field) are handled too.
 func splitCronEntry(line string) (schedule, command string) {

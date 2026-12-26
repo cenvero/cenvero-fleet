@@ -35,6 +35,9 @@ const (
 	// more (the server rebooted, or the job was killed) while its log has no
 	// marker. LostReason says which; ExitCode is not valid. See jobLostStrikes.
 	JobLost JobStatus = "lost"
+	// JobStopped means a person ended the job; StoppedBy says who. ExitCode is
+	// not valid.
+	JobStopped JobStatus = "stopped"
 )
 
 // A running job is given up on (marked JobLost) once jobLostStrikes probes in a
@@ -111,6 +114,8 @@ type JobRecord struct {
 	Finished time.Time `json:"finished,omitempty"`
 	// LostReason says why a JobLost job was given up on.
 	LostReason string `json:"lost_reason,omitempty"`
+	// StoppedBy is who ended a JobStopped job.
+	StoppedBy string `json:"stopped_by,omitempty"`
 	// Strikes counts the probes in a row that found the job unable to finish;
 	// see jobLostStrikes. A probe that sees the job alive resets it.
 	Strikes int `json:"strikes,omitempty"`
@@ -260,11 +265,7 @@ func (s *JobStore) Prune(cutoff time.Time, exec ExecFunc) (int, error) {
 	// other `fleet` invocation until the 10s lock timeout. The record removal is
 	// the part that needs to be atomic; the log cleanup is best-effort and its
 	// failures are already ignored.
-	type pendingDelete struct {
-		server  string
-		logfile string
-	}
-	var pending []pendingDelete
+	var pending []JobRecord
 	err := s.withWriteLock(func() error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -276,10 +277,10 @@ func (s *JobStore) Prune(cutoff time.Time, exec ExecFunc) (int, error) {
 		removed = 0
 		pending = pending[:0]
 		for _, j := range doc.Jobs {
-			if (j.Status == JobDone || j.Status == JobLost) && !j.Finished.IsZero() && j.Finished.Before(cutoff) {
+			if j.Status != JobRunning && !j.Finished.IsZero() && j.Finished.Before(cutoff) {
 				removed++
-				if exec != nil && j.Logfile != "" {
-					pending = append(pending, pendingDelete{server: j.Server, logfile: j.Logfile})
+				if exec != nil {
+					pending = append(pending, j)
 				}
 				continue
 			}
@@ -294,8 +295,8 @@ func (s *JobStore) Prune(cutoff time.Time, exec ExecFunc) (int, error) {
 	if err != nil {
 		return removed, err
 	}
-	for _, p := range pending {
-		_, _, _ = exec(p.server, "rm -f "+shellQuote(p.logfile)+" "+shellQuote(jobScriptFile(p.logfile)))
+	for _, rec := range pending {
+		s.DeleteLog(exec, rec)
 	}
 	return removed, nil
 }
@@ -795,6 +796,9 @@ type JobLogChunk struct {
 	// after what was read (the read was capped at maxJobLogBytes).
 	Size int64
 	More bool
+	// WholeLine says that Output ends with a whole line: only its newline is
+	// held back.
+	WholeLine bool
 	// Missing says the log file does not exist (yet, or any more).
 	Missing bool
 }
@@ -847,6 +851,7 @@ func (s *JobStore) ReadLog(exec ExecFunc, id int, offset int64) (JobRecord, JobL
 	// held back is ASCII (a newline or part of the marker), the same length
 	// in both.
 	chunk.Next = chunk.Start + sent - int64(len(data)-consumed)
+	chunk.WholeLine = strings.HasPrefix(data[consumed:], "\n")
 	chunk.More = chunk.Start+sent < chunk.Size
 	if sawMarker && rec.Status == JobRunning {
 		if checked, cerr := s.Check(exec, id); cerr == nil {
@@ -1128,6 +1133,74 @@ func (s *JobStore) lose(id int, reason string) (JobRecord, error) {
 		return true
 	})
 	return rec, err
+}
+
+// Stopped records that a person ended a job, which its server has confirmed.
+// since is when that began: a probe in between may have taken the end for one
+// of the job's own, by a signal.
+func (s *JobStore) Stopped(id int, by string, since time.Time) (JobRecord, error) {
+	var rec JobRecord
+	err := s.withWriteLock(func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		doc, err := s.read()
+		if err != nil {
+			return err
+		}
+		for i := range doc.Jobs {
+			j := &doc.Jobs[i]
+			if j.ID != id {
+				continue
+			}
+			if j.Status == JobRunning || !j.Finished.Before(since) && (j.Status == JobLost || j.ExitCode > 128) {
+				j.Status, j.StoppedBy, j.ExitCode, j.LostReason, j.Strikes = JobStopped, by, 0, "", 0
+				j.Finished = time.Now().UTC()
+				rec = *j
+				return s.write(doc)
+			}
+			rec = *j
+			return nil
+		}
+		return fmt.Errorf("job %d not found", id)
+	})
+	return rec, err
+}
+
+// ErrJobRunning refuses to forget a job that goes on.
+var ErrJobRunning = errors.New("the job is still running")
+
+// Remove forgets a job that is over, and returns its record so that its log can
+// be deleted (see DeleteLog).
+func (s *JobStore) Remove(id int) (JobRecord, error) {
+	var rec JobRecord
+	err := s.withWriteLock(func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		doc, err := s.read()
+		if err != nil {
+			return err
+		}
+		for i, j := range doc.Jobs {
+			if j.ID != id {
+				continue
+			}
+			if j.Status == JobRunning {
+				return ErrJobRunning
+			}
+			rec = j
+			doc.Jobs = append(doc.Jobs[:i], doc.Jobs[i+1:]...)
+			return s.write(doc)
+		}
+		return fmt.Errorf("job %d not found", id)
+	})
+	return rec, err
+}
+
+// DeleteLog deletes the log of a job that was forgotten from its server.
+func (s *JobStore) DeleteLog(exec ExecFunc, rec JobRecord) {
+	if rec.Logfile != "" {
+		_, _, _ = exec(rec.Server, "rm -f "+shellQuote(rec.Logfile)+" "+shellQuote(jobScriptFile(rec.Logfile)))
+	}
 }
 
 // strike counts one probe that found a running job unable to finish, and

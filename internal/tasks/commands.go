@@ -4,8 +4,11 @@
 package tasks
 
 import (
+	"encoding/base64"
+	"encoding/binary"
 	"fmt"
 	"strings"
+	"unicode/utf16"
 )
 
 // The commands. Each is one text without anything a server would have to be
@@ -276,6 +279,17 @@ func psInstall() string {
 		`$o=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 12); ` +
 		`[void](Register-ScheduledTask -Force -TaskName '` + WindowsUpdateJob + `' -Action $a -Settings $o -User 'SYSTEM' -RunLevel Highest); ` +
 		`Start-ScheduledTask -TaskName '` + WindowsUpdateJob + `'; say 'started=1'`
+}
+
+// PowerShell is the command that runs a script on a Windows server, whatever
+// characters are in it.
+func PowerShell(script string) string {
+	units := utf16.Encode([]rune("$ProgressPreference='SilentlyContinue'; " + script))
+	raw := make([]byte, 0, 2*len(units))
+	for _, u := range units {
+		raw = binary.LittleEndian.AppendUint16(raw, u)
+	}
+	return "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + base64.StdEncoding.EncodeToString(raw)
 }
 
 // WindowsUpdateState is the command that says how far installing has come: the

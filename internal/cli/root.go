@@ -20,7 +20,6 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -5322,21 +5321,9 @@ type resolvedSecret struct {
 func redactSecretValues(output string, secrets []resolvedSecret) string {
 	values := make([]string, 0, len(secrets))
 	for _, secret := range secrets {
-		if secret.value != "" {
-			values = append(values, secret.value)
-		}
+		values = append(values, secret.value)
 	}
-	if len(values) == 0 {
-		return output
-	}
-	// strings.Replacer tries the old strings in argument order at each
-	// position, so the longest must come first.
-	sort.SliceStable(values, func(i, j int) bool { return len(values[i]) > len(values[j]) })
-	pairs := make([]string, 0, len(values)*2)
-	for _, v := range values {
-		pairs = append(pairs, v, core.RedactPlaceholder)
-	}
-	return strings.NewReplacer(pairs...).Replace(output)
+	return core.MaskValues(output, values)
 }
 
 // parseSecretSpec parses one --secret token. The safe form is `VAR=@name`, which

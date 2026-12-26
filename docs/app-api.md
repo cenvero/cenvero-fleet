@@ -9,6 +9,8 @@ interface only: everything they show and do goes through the fleet daemon on the
 - [Security](#security)
 - [App endpoints](#app-endpoints): `/api/app/...`
 - [Tasks](#tasks): `/api/app/tasks/...`
+- [Now and glance](#now-and-glance): what goes on, and the first page
+- [Tunnels](#tunnels), [Background jobs](#background-jobs), [Changes that go back](#changes-that-go-back), [Schedules](#schedules), [Ports](#ports)
 - [Shared endpoints](#shared-endpoints): the web console's handlers, `/api/...`
 - [Adding endpoints](#adding-endpoints)
 
@@ -89,7 +91,7 @@ servers), `--agent-port`, `--listen-address` and `--operator-name`.
   {"error": {"code": "unknown-server", "message": "there is no server named \"web-09\"", "hint": ""}}
   ```
 
-  `message` is for people. `hint` (optional) says what to do about it. Decide on `code`:
+  `message` is for people. `hint` (optional) says what to do about it, or has the technical text. Decide on `code`:
 
   | Status | Code |
   |---|---|
@@ -97,13 +99,17 @@ servers), `--agent-port`, `--listen-address` and `--operator-name`.
   | 403 | `forbidden` (a protected location, or a request a browser sent), `blocked` (command policy) |
   | 404 | `not-found`, `unknown-server` |
   | 405 | `method-not-allowed` |
-  | 409 | `conflict`, `exists` (the name is taken), `cannot_replace` (see `/api/write`), `confirm-required`, `not-pending`, `managed` |
+  | 409 | `conflict`, `exists` (the name is taken), `cannot_replace` (see `/api/write`), `confirm-required`, `not-pending`, `managed`, `lockout` (Fleet would lose the server) |
   | 413 | `too-large` |
   | 415 | `unsupported` |
   | 429 | `busy` |
   | 500 | `internal` |
   | 501 | `unsupported` |
   | 502 | `failed`: the server or its agent refused, or could not be reached |
+
+  `confirm-required` can have `conditions`: what the user is asked to agree to, as a list of `{"label": "This would run", "value": "reboot", "code": true}`
+  like those of an approval. Show `message` and all of them, then send the request again with `"confirmed": true` (the
+  older endpoints: `"confirm": true`). It lifts a question, never a `blocked`.
 
 - **Event streams** are `text/event-stream`. The server sends a comment line (`: ping`) at least every
   15 seconds; treat 45 seconds without any byte as a lost connection. A stream ends when what it reports is over,
@@ -145,7 +151,7 @@ Who answers, and what it can do.
   "os": "darwin",
   "arch": "arm64",
   "config_dir": "/Users/ada/Library/Application Support/Cenvero Fleet",
-  "features": ["alerts", "approvals", "events", "exec", "files", "history", "insights", "logs", "overview", "runs", "server", "services", "tasks", "terminal", "transfers", "updates"],
+  "features": ["alerts", "approvals", "events", "exec", "files", "glance", "guards", "history", "insights", "jobs", "logs", "now", "overview", "ports", "runs", "schedules", "server", "services", "tasks", "terminal", "transfers", "tunnels", "updates"],
   "controller": {"alias": "fleet", "default_mode": "direct", "metrics_poll_seconds": 60},
   "update": {"available": true, "current": "v3.0.0", "latest": "v3.1.0", "checked_at": "2026-12-26T09:50:00Z"},
   "busy": {"transfers": 0, "runs": 0, "terminals": 1, "exec": 0, "tasks": 0, "calls": 0}
@@ -190,6 +196,13 @@ second. A change made by another fleet process (a command in a terminal) shows u
 | `terminals` | `/api/term` |
 | `updates` | `/api/app/updates` |
 | `config` | `/api/app/hello` |
+| `now` | `/api/app/now` |
+| `glance` | `/api/app/glance`. At most once a second |
+| `tunnels` | `/api/app/tunnels/list`. Not when only the numbers of bytes change |
+| `jobs` | `/api/app/jobs/list` |
+| `guards` | `/api/app/guards/list` |
+| `schedules` | `/api/app/schedules/list` |
+| `ports` | `/api/app/ports/list`, `/api/app/ports/firewall` and `/api/app/tunnels/suggest`, for the server that is shown |
 
 Extensions add topics; ignore the ones you do not know.
 
@@ -740,6 +753,268 @@ Answer: `{"status": "cancelling"}`; 409 `conflict` when it is over, or when it h
 
 `{"runs": [...]}`, newest first, the last 50, each without `results`.
 
+## Now and glance
+
+### GET /api/app/now
+
+Everything that is happening or waits, newest first.
+
+```json
+{
+  "items": [
+    {"id": "web-02-1", "kind": "guard", "title": "Open port 443", "server": "web-02", "state": "waiting", "started": "2026-12-26T10:00:00Z", "until": "2026-12-26T10:03:00Z"},
+    {"id": "0123456789abcdef0123456789abcdef", "kind": "transfer", "title": "backup.tar", "server": "web-01", "state": "running", "progress": 0.25, "started": "2026-12-26T09:59:00Z", "detail": "This computer to web-01"}
+  ]
+}
+```
+
+- `kind`: `task`, `command` (`/api/app/exec`), `playbook`, `question` (a playbook asks somebody), `job`, `transfer`, `guard`, `tunnel`, `terminal`, `approval` or `install`
+  (a server being added, or an update of fleet). `id` is the one the feature itself uses. Ignore kinds you do not know.
+- `state`: `running`, `waiting` (for a person) or `open`.
+- `server`, or `servers` when it is on several. Optional: `progress` (0 to 1, only when it is known), `until` (when it ends by itself), `detail`.
+
+### GET /api/app/glance
+
+A line or two about every feature, for the first page. It is read from local files and from what is known already, and asks no server. A part that
+cannot be read, or about which nothing is known yet, is left out.
+
+```json
+{
+  "tunnels": {"open": 1, "first": {"name": "PostgreSQL", "server": "db-01", "port": 5432, "local_port": 5432}},
+  "schedules": {"total": 6, "servers": 4, "as_of": "2026-12-26T09:50:00Z", "next": {"name": "backup", "server": "db-01", "at": "2026-12-27T02:00:00+01:00"}},
+  "jobs": {"running": 1, "failed_today": 0},
+  "guards": {"waiting": 1, "until": "2026-12-26T10:03:00Z"},
+  "files": {"moving": 1, "syncs": 0},
+  "terminals": {"open": 2},
+  "secrets": {"total": 12, "oldest": "2025-03-01T08:00:00Z"},
+  "tokens": {"total": 3},
+  "rules": {"never": 4, "ask": 3, "hide": 2},
+  "keys": {"algorithm": "mldsa44-ed25519", "post_quantum": true, "since": "2026-11-02T08:00:00Z"},
+  "notify": {"targets": 1},
+  "templates": {"total": 4},
+  "scripts": {"total": 5},
+  "tags": {"env": {"prod": 7, "staging": 3}}
+}
+```
+
+`tags` counts the servers for each value of a tag. `as_of` of `schedules` is the oldest answer of a server.
+
+## Tunnels
+
+A tunnel leads from a port of this machine to a port that a server can reach. The daemon holds it open; it listens on 127.0.0.1 only.
+
+### GET /api/app/tunnels/list
+
+```json
+{
+  "tunnels": [
+    {"id": "t5f2c9a81b04e", "name": "PostgreSQL", "server": "db-01", "host": "localhost", "port": 5432, "local_port": 15432, "state": "open", "since": "2026-12-26T09:00:00Z", "keep": true, "connections": 2, "sent": 120400, "received": 8812000}
+  ]
+}
+```
+
+- `host` is where `port` is, as the server knows it. `state`: `open`, `connecting` (it tries again, with growing pauses up to a minute, and at once when
+  somebody connects), `closed` (by a person) or `failed` (it cannot work any more, `error` says why).
+- `error` (optional) also explains an `open` one: "Nothing answers at localhost:5432 there".
+- `keep`: it is opened again when the daemon starts, also before an app connects. The others are gone then.
+- An open tunnel counts in `busy.extensions` of `hello`, unless it is kept and nobody uses it.
+
+### POST /api/app/tunnels/open
+
+```json
+{"name": "PostgreSQL", "server": "db-01", "host": "localhost", "port": 5432, "local_port": 0, "keep": true}
+```
+
+Only `server` and `port` are required. `local_port` 0 (or none) picks a free one. One that is taken, also by a program that listens on all
+addresses, is replaced by the next free one: read `local_port` of the answer, `{"tunnel": {...}}`. The answer comes within three seconds, with `connecting` when
+the server has not answered by then. The same place again is the same tunnel: an open one is returned (with the new `name` and `keep`), a closed one is
+opened again. 501 `unsupported` for a server that connects to fleet, 429 `busy` beyond 64.
+
+### POST /api/app/tunnels/close, POST /api/app/tunnels/forget
+
+`?id=ID`. `close` answers `{"tunnel": {...}}`; it stays on the list. `forget` also takes it off. 404 `not-found`.
+
+### GET /api/app/tunnels/suggest
+
+`?server=NAME`, optionally `&refresh=1`. What a tunnel could lead to: the programs that listen on TCP ports of the server.
+
+```json
+{"services": [{"port": 5432, "name": "PostgreSQL", "program": "postgres", "web": false}], "as_of": "2026-12-26T10:00:00Z", "refreshing": false}
+```
+
+`web`: a browser can open it. `host` (optional) is to be given to `open`, for one that listens only on that address. `error` and the rest as in [`ports/list`](#get-apiappportslist).
+
+## Background jobs
+
+Commands that go on when fleet or the connection ends, as with `fleet job`.
+
+### GET /api/app/jobs/list, GET /api/app/jobs/job
+
+`{"jobs": [...]}`, newest first, or with `job?id=7` one: `{"job": {...}}`. For ten minutes after either, fleet keeps asking the servers of running jobs whether they are over.
+
+```json
+{"id": 7, "name": "Import the catalogue", "server": "queue-01", "command": "PW=@db /srv/shop/import.sh --all", "secrets": ["PW=@db"], "status": "running", "exit_code": 0, "started": "2026-12-26T10:00:00Z"}
+```
+
+`status`: `running`, `done` (`exit_code` counts), `stopped` (by a person: `stopped_by`) or `lost` (nobody will know how it ended: `lost_reason`). Optional: `name`,
+`finished`, `task` (it does one of the [tasks](#tasks)), `run` (it is a step of that playbook run). `command` is redacted.
+
+### POST /api/app/jobs/start
+
+```json
+{"server": "queue-01", "name": "Import the catalogue", "command": "/srv/shop/import.sh --all", "secrets": ["PW=@db"]}
+```
+
+`secrets` are stored ones, as variables. Answer: `{"job": {...}}`. The command policy applies. 501 `unsupported` for a Windows server. When the
+connection is lost during the start, the answer is 502 `failed`, and the job is on the list until its server says whether it runs.
+
+### GET /api/app/jobs/stream (stream)
+
+`?id=7`, optionally `&after=OFFSET` (or `Last-Event-ID`) to go on where a stream broke off.
+
+```
+id: 1024
+event: chunk
+data: {"text":"Reading 1200 products\n","after":1024}
+
+event: done
+data: {"job":{"id":7,"status":"done","exit_code":0}}
+```
+
+The output is redacted, and secrets of the job are hidden. `skipped` with `{"bytes": 1048576}` comes first when the beginning of a long log is left out (the last 4 MiB
+are sent). `offline` with `{"message": "No answer"}` says that the server cannot be asked right now; the stream goes on when it answers.
+
+### POST /api/app/jobs/stop, POST /api/app/jobs/forget
+
+`?id=7`. `stop` ends the job with everything it started, nothing else on the server, and answers `{"job": {...}}`. 409 `conflict` when it is over, and for one that installs updates.
+`forget` takes one that is over off the list and deletes its log from the server.
+
+## Changes that go back
+
+A change that goes back by itself unless somebody keeps it in time, as with `fleet guard`. The timer is on the server, so it also works when the change
+cuts fleet off.
+
+### GET /api/app/guards/list
+
+```json
+{
+  "guards": [
+    {"id": "web-02-1", "title": "New firewall rules", "server": "web-02", "state": "waiting", "command": "ufw enable", "undo": "ufw disable", "until": "2026-12-26T10:03:00Z", "created": "2026-12-26T10:00:00Z"}
+  ]
+}
+```
+
+- Newest first, at most 100, also those of the command line. `until` is by this machine's clock: fleet asks the server how long its timer has been running.
+- `state`: `waiting`, `kept`, `undone` or `unknown` (its time is over, and the server has not said what happened; that can still come).
+- `error` (optional) is what went wrong with it: "It did not end well (exit 1: ...)". It goes back all the same.
+
+### POST /api/app/guards/start
+
+```json
+{"server": "web-02", "title": "New firewall rules", "command": "ufw enable", "undo": "ufw disable", "minutes": 3}
+```
+
+`minutes` is 1 to 1440, without it 3. Answer: `{"guard": {...}}`, at the latest after ten seconds; a command that takes longer goes on. The command policy
+applies to both commands. 502 `failed` when the server could not promise to take it back: nothing was changed then. 501 `unsupported` for a Windows server.
+
+### POST /api/app/guards/keep, POST /api/app/guards/undo
+
+`?id=ID`. Answer: `{"guard": {...}}`, also when it was kept or taken back already. 409 `conflict` when it was the other. Before it keeps a change, fleet opens a new
+connection to the server; when that fails, nothing is kept (502 `failed`).
+
+## Schedules
+
+What servers do at set times: the crontab of the agent's user, as with `fleet cron`.
+
+### GET /api/app/schedules/list
+
+Optionally `?server=NAME` and `&refresh=1`. It never waits for a server: it answers with what is known, and asks the servers whose answer is older than 15 minutes (with
+`refresh=1` all) in the background, 8 at a time.
+
+```json
+{
+  "schedules": [
+    {"server": "db-01", "name": "backup", "schedule": "0 2 * * *", "command": "/usr/local/bin/backup", "words": "Every day at 02:00", "next": ["2026-12-27T02:00:00+01:00", "2026-12-28T02:00:00+01:00", "2026-12-29T02:00:00+01:00"], "zone": "Europe/Berlin", "managed": true}
+  ],
+  "servers": [{"server": "db-01", "as_of": "2026-12-26T10:00:00Z"}, {"server": "backup-01", "error": "No answer"}],
+  "refreshing": false
+}
+```
+
+- `next` are times of the server, with its offset. `words` is left out when a short sentence does not say it. `error` (optional): the schedule cannot be read.
+- `managed` is false for an entry somebody made by hand. Fleet runs it now, but does not change it; its `name` is made from the command.
+- `servers` are those that were asked. One with an `error` can still have an `as_of`: its schedules are from then.
+
+### POST /api/app/schedules/save
+
+```json
+{"servers": ["db-01"], "name": "backup", "schedule": "0 2 * * *", "command": "/usr/local/bin/backup", "previous": null}
+```
+
+- `server`, `servers` or `group` (tags, as `expr` of [`/api/app/exec`](#post-apiappexec)). Answer: `{"status": "ok"}` when all of them have it. Otherwise 502 `failed`, or 409 `conflict`; `message` names the
+  servers without it, and the others have it.
+- `previous` (optional) is the schedule as the app read it. If the server has another one by now, nothing is written: 409 `conflict`. With another `name` it is
+  renamed. `null` says that it is a new one: 409 `exists` if there is one of that name.
+- The command policy applies to the command and to `crontab -`.
+
+### POST /api/app/schedules/remove
+
+`{"server": "db-01", "name": "backup"}`, optionally `previous`. 404 `not-found`.
+
+### POST /api/app/schedules/run
+
+`{"server": "db-01", "name": "backup"}`. Runs the command now, as a [background job](#background-jobs), with the variables the crontab sets. Answer: `{"job": {...}}`.
+
+### GET /api/app/schedules/preview
+
+`?schedule=0+2+*+*+*`, optionally `&server=NAME` for its time zone. Answer: `{"schedule", "words", "next", "zone"}`. 400 `bad-request` says what is wrong with it.
+
+## Ports
+
+What listens on a server, and what its firewall (ufw, firewalld, nftables or iptables) lets in.
+
+### GET /api/app/ports/list
+
+`?server=NAME`, optionally `&refresh=1`. Answers with what is known, and asks the server in the background when that is older than a minute. Only the first time it
+waits, for up to two seconds.
+
+```json
+{
+  "server": "db-01",
+  "ports": [
+    {"port": 2222, "protocol": "tcp", "open": true, "listening": true, "program": "fleet-agent", "name": "Fleet", "from": "anywhere", "yours": true},
+    {"port": 5432, "protocol": "tcp", "open": true, "listening": true, "program": "postgres", "name": "PostgreSQL", "from": "10.0.0.0/8"}
+  ],
+  "firewall": {"enabled": true, "kind": "ufw"},
+  "as_of": "2026-12-26T10:00:00Z",
+  "refreshing": false
+}
+```
+
+- `open`: it can be reached from outside, from where `from` says. Left out when that is not known: on Windows and macOS, and when the agent may not read the firewall
+  (`firewall.error`).
+- `listening` is false for a port that a rule opens for nobody. `to` (optional) is the last one of several in a row. `local`: only programs of the server itself reach it. `address`: it
+  listens only there. `web`: a browser can open it.
+- `yours`: fleet reaches the server through it. It cannot be closed.
+- `kind` is "" without a firewall that fleet knows. `error` (optional) says why the server did not answer; `ports` are then as before.
+
+### GET /api/app/ports/firewall
+
+`?server=NAME`. The same with `rules` instead of `ports`: the rules as the firewall writes them.
+
+### POST /api/app/ports/set, POST /api/app/ports/firewall, POST /api/app/ports/rule
+
+```json
+{"server": "db-01", "port": 443, "protocol": "tcp", "open": true, "minutes": 3}
+{"server": "db-01", "enabled": true, "minutes": 3}
+{"server": "db-01", "rule": "allow from 10.0.0.0/8 to any port 5432", "minutes": 3}
+```
+
+- Every change [goes back by itself](#changes-that-go-back) unless it is kept within `minutes` (3 when left out). Answer: `{"changed": true, "guard": {...}}`, or `{"changed": false}` when it was so already.
+- What could cut fleet off is refused: 409 `lockout`, and nothing was changed. To switch a firewall on, fleet first opens its own port where that is needed.
+- Before a firewall is switched on: 409 `confirm-required`, with every program that could not be reached any more in `conditions`.
+- 409 `conflict` when there is no firewall, or another rule keeps the port open. 501 `unsupported`: switching nftables and iptables off, and rules for anything but ufw.
+
 ## Shared endpoints
 
 These are the web console's own handlers. Parameters are in the query string unless stated otherwise. All
@@ -989,6 +1264,10 @@ appapi.Extension{
 	Busy: func() int { return runningThings() }, // keeps connect from restarting the daemon
 }
 ```
+
+`Extension.Wanted` says that something is to go on before an app connects, such as tunnels that are kept. `Registrar.ShowNow` and
+`ShowGlance` add to [now and glance](#now-and-glance); `follows` in `events.go` lists the topics that stand for them. `Registrar.Refused` and `Policy`
+apply the command policy, `Failed` answers with an error.
 
 `Registrar.Notify` reports a change made in the daemon itself, `Registrar.Context` ends when the daemon stops, and
 `Registrar.FleetCommand` builds a fleet command whose audit entries name the app. `appapi.WriteError`, `ReadJSON` and
