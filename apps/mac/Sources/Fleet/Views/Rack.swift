@@ -130,7 +130,7 @@ struct Wiring: View {
     @Environment(\.controlActiveState) private var activeState
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion || activeState == .inactive)) { timeline in
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion || activeState == .inactive || ProcessInfo.processInfo.isLowPowerModeEnabled)) { timeline in
             let now = timeline.date.timeIntervalSinceReferenceDate
             Canvas { context, _ in
                 let start = CGPoint(x: 140, y: origin)
