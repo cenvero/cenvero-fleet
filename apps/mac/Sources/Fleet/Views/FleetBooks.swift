@@ -139,14 +139,15 @@ struct FleetBook: View {
                     Button("Steps") { withAnimation(.smooth) { books.steps = true } }.buttonStyle(.pill(.soft, 46))
                 } else {
                     if books.run != nil { Button("Last run") { withAnimation(.smooth) { books.steps = false } }.buttonStyle(.pill(.soft, 46)) }
-                    Button("Edit") { books.edit() }.buttonStyle(.pill(.soft, 46))
+                    if !broken { Button("Edit") { books.edit() }.buttonStyle(.pill(.soft, 46)) }
                     Menu {
                         Button(fileShown ? "Hide the File" : "Show the File") { fileShown.toggle() }
                         if book.own == true { Divider(); Button("Delete…", role: .destructive) { removing = true } }
                     } label: { Image(systemName: "ellipsis") }.menuStyle(.button).buttonStyle(.pill(.soft, 46)).menuIndicator(.hidden).fixedSize().accessibilityLabel("More")
                 }
             }
-            if results, let run = books.run {
+            if let error = book.error, !results { Text(error).font(.system(size: 17, weight: .medium)).foregroundStyle(book.steps.isEmpty && !broken ? Ink.text2 : Ink.red).fixedSize(horizontal: false, vertical: true) }
+            if broken, !results { FileRepair(book: book) } else if results, let run = books.run {
                 if run.state == "asking" { AskCard(run: run) }
                 RunResults(run: run)
             } else {
@@ -165,9 +166,11 @@ struct FleetBook: View {
         }
     }
 
+    /// The file cannot be read as a playbook; only its text can be shown.
+    private var broken: Bool { book.error != nil && book.steps.isEmpty && book.text?.contains("steps:") == true && book.text?.contains("steps: []") == false }
+
     private var path: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if book.steps.isEmpty { Text("It has no steps yet.").font(.system(size: 17)).foregroundStyle(Ink.text2) }
             ForEach(book.steps) { step in
                 HStack(spacing: 24) {
                     StepSign(symbol: StepKind.symbol(step.kind))
@@ -182,6 +185,24 @@ struct FleetBook: View {
                 .background(alignment: .bottomLeading) { if step.id != book.steps.last?.id { Rectangle().fill(Ink.accent.opacity(0.24)).frame(width: 2, height: 40).offset(x: 27, y: 20) } }
             }
         }
+    }
+}
+
+/// The text of a file that is not a playbook yet, to put it right.
+private struct FileRepair: View {
+    @Environment(AppModel.self) private var model
+    var book: Playbook.Book
+    @State private var text = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            TextEditor(text: $text).font(.code(14)).scrollContentBackground(.hidden).padding(20).frame(height: 420).background(Ink.field, in: RoundedRectangle(cornerRadius: Metrics.field, style: .continuous))
+            HStack(spacing: 16) {
+                Button("Save") { model.books.save(text: text, in: model) }.buttonStyle(.main).disabled(text == book.text || model.books.saving)
+                if let mistake = model.books.mistake { Text(mistake.message).font(.reading).foregroundStyle(Ink.red) }
+            }
+        }
+        .onAppear { text = book.text ?? "" }
     }
 }
 

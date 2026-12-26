@@ -130,7 +130,7 @@ public enum Playbook {
 
         /// "One server first, then 25% at once"
         public var words: String {
-            let once = atOnce?.words ?? "1"
+            let once = atOnce.map(\.words).flatMap { $0.isEmpty ? nil : $0 } ?? "1"
             let rest = once == "1" ? "one after the other" : once == "100%" ? "all at once" : "\(once) at once"
             guard let first, first > 0 else { return rest.prefix(1).uppercased() + rest.dropFirst() }
             return "\(first == 1 ? "One server" : "\(Wording.spelled(first)) servers") first, then \(once == "1" ? "the others" : rest)"
@@ -147,6 +147,8 @@ public enum Playbook {
         /// The servers that hosts means now.
         public var servers: [String]?
         public var text: String?
+        /// Why it cannot be run.
+        public var error: String?
         /// Saving it from the editor loses the comments of the file.
         public var comments, own: Bool?
         public init(title: String, steps: [Step] = []) { self.title = title; self.steps = steps }
@@ -216,8 +218,13 @@ public extension FleetClient {
     func save(_ book: Playbook.Book) async throws -> Playbook.Book {
         struct Body: Encodable { var path, digest: String; var playbook: Playbook.Book }
         var content = book
-        (content.path, content.name, content.digest, content.servers, content.text, content.comments, content.own) = (nil, nil, nil, nil, nil, nil, nil)
+        (content.path, content.name, content.digest, content.servers, content.text, content.error, content.comments, content.own) = (nil, nil, nil, nil, nil, nil, nil, nil)
         return try await post(Self.base + "playbook", encoded: Body(path: book.path ?? "", digest: book.digest ?? "", playbook: content))
+    }
+
+    /// Saves the text of a playbook, for a file that no editor can read.
+    func save(_ text: String, of book: Playbook.Book) async throws -> Playbook.Book {
+        try await post(Self.base + "playbook", json: ["path": .text(book.path ?? ""), "digest": .text(book.digest ?? ""), "text": .text(text)])
     }
 
     func start(_ request: Playbook.Request) async throws -> Ansible.Run { try await post(Self.base + "runs", encoded: request) }

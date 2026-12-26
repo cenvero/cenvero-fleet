@@ -103,7 +103,7 @@ enum Demo {
               {"name":"Its configuration","kind":"file","summary":"Puts shop.conf into place","undo":true,"fields":{"to":"/etc/nginx/conf.d/shop.conf","from":"files/shop.conf","values":true}},
               {"name":"Load the configuration","kind":"service","summary":"Reloads nginx, only if the file changed","fields":{"name":"nginx","state":"reloaded"},"options":{"if_changed":["Its configuration"]}},
               {"name":"It answers","kind":"wait","summary":"Waits up to 2 minutes for the shop","fields":{"url":"http://{{server_address}}/health","for":"2m"}},
-              {"name":"Look at it","kind":"ask","summary":"Asks you: is the shop fine on the first server?","fields":{"ask":"Is the shop fine on the first server?"}}]}
+              {"name":"Look at it","kind":"ask","summary":"Asks you: is the shop fine on the first server?","fields":{"question":"Is the shop fine on the first server?"}}]}
     """#)
 
     static let catalog: Playbook.Catalog = decoded(#"""
@@ -111,9 +111,9 @@ enum Demo {
       {"kind":"file","title":"A file","about":"Puts a file on the server.","undo":"The former file comes back.","fields":[{"id":"to","title":"Where on the server","kind":"path"},{"id":"from","title":"A file","kind":"file","one_of":"source"},{"id":"text","title":"Text","kind":"long","one_of":"source"},{"id":"values","title":"Fill in the answers","kind":"toggle","optional":true}]},
       {"kind":"service","title":"A service","about":"Starts, stops or reloads a service.","undo":"It goes back to the state before.","fields":[{"id":"name","title":"Service","kind":"service"},{"id":"state","title":"It should be","kind":"choice","default":"running","choices":[{"id":"running","title":"Running"},{"id":"stopped","title":"Stopped"},{"id":"restarted","title":"Restarted"},{"id":"reloaded","title":"Reloaded"}]}]},
       {"kind":"updates","title":"Updates","about":"Installs what the system has ready.","fields":[]},
-      {"kind":"restart","title":"Restart","about":"Restarts the server and waits until it is back.","fields":[{"id":"restart","title":"When","kind":"choice","default":"if_needed","choices":[{"id":"if_needed","title":"If needed"},{"id":"always","title":"Always"}]}]},
+      {"kind":"restart","title":"Restart","about":"Restarts the server and waits until it is back.","fields":[{"id":"how","title":"When","kind":"choice","default":"if_needed","choices":[{"id":"if_needed","title":"If needed"},{"id":"always","title":"Always"}]}]},
       {"kind":"wait","title":"Wait until it answers","fields":[{"id":"url","title":"A page","kind":"text","one_of":"what"},{"id":"port","title":"A port","kind":"number","one_of":"what"},{"id":"command","title":"A command","kind":"command","one_of":"what"},{"id":"for","title":"At most","kind":"duration","default":"1m"}]},
-      {"kind":"ask","title":"Ask me","about":"Stops until you say yes.","fields":[{"id":"ask","title":"Question","kind":"text"}]},
+      {"kind":"ask","title":"Ask me","about":"Stops until you say yes.","fields":[{"id":"question","title":"Question","kind":"text"}]},
       {"kind":"command","title":"A command","fields":[{"id":"apply","title":"What runs","kind":"command"},{"id":"check","title":"It is done already when this succeeds","kind":"command","optional":true},{"id":"rollback","title":"This takes it back","kind":"command","optional":true}]}],
      "options":[{"id":"if_changed","title":"Only if one of these changed something","kind":"steps","optional":true},{"id":"timeout","title":"Give up after","kind":"duration","optional":true},{"id":"retry","title":"If it fails, try again","kind":"retry","optional":true},{"id":"ignore_failure","title":"Go on even if it fails","kind":"toggle","optional":true}]}
     """#)

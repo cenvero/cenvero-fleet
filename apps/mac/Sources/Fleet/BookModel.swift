@@ -100,7 +100,7 @@ final class BookModel {
 
     /// Everything that has to be filled in is.
     var ready: Bool {
-        !targets.isEmpty && (book?.inputs ?? []).allSatisfy { input in input.secret?.isEmpty == false || input.required == false || (input.default?.isEmpty == false) || inputs[input.name]?.isEmpty == false }
+        book?.error == nil && !targets.isEmpty && (book?.inputs ?? []).allSatisfy { input in input.secret?.isEmpty == false || input.required == false || (input.default?.isEmpty == false) || inputs[input.name]?.isEmpty == false }
     }
 
     func start(trial: Bool, in model: AppModel) {
@@ -167,6 +167,21 @@ final class BookModel {
             } catch let error as FleetError where error.code == "bad-playbook" {
                 mistake = error
                 if let step = error.step, draft.steps.indices.contains(step) { withAnimation(.smooth) { openStep = draft.steps[step].id } }
+            } catch { model.report(error) }
+        }
+    }
+
+    /// Saves the file itself, when it is one that the editor cannot read.
+    func save(text: String, in model: AppModel) {
+        guard let client, let book, !saving else { return }
+        (saving, mistake) = (true, nil)
+        Task {
+            defer { saving = false }
+            do {
+                take(try await client.save(text, of: book), keeping: true)
+                library = try await client.books()
+                model.say("Saved")
+            } catch let error as FleetError where error.code == "bad-playbook" { mistake = error
             } catch { model.report(error) }
         }
     }
