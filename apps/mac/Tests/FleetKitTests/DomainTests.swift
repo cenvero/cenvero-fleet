@@ -28,6 +28,13 @@ import Testing
     }
 
     @Test func theOverviewCountsOnlyWhatRuns() {
+        #expect(Wording.fine(10, of: 12) == "Ten of your twelve servers are fine")
+        #expect(Wording.fine(1, of: 2) == "One of your two servers is fine")
+        #expect(Wording.fine(12, of: 12) == "All twelve servers are fine")
+        #expect(Wording.fine(2, of: 2) == "Both servers are fine")
+        #expect(Wording.fine(0, of: 1) == "Your server needs you")
+        #expect(Wording.fine(0, of: 3) == "None of your three servers is fine")
+        #expect(Wording.fine(298, of: 300) == "298 of your 300 servers are fine")
         #expect(Wording.fleet(0, troubled: 0) == ("No servers yet", "Add the first one, and it shows up here."))
         #expect(Wording.fleet(1, troubled: 0) == ("All is well", "Your server is running normally."))
         #expect(Wording.fleet(12, troubled: 2) == ("Two servers need you", "The other ten are running normally."))

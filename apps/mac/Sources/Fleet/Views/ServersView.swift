@@ -52,6 +52,7 @@ struct ServerTable: View {
     @State private var width: CGFloat = 900
     @AppStorage("serverOrder") private var order = Order.name
     @FocusState private var focused: Bool
+    @Namespace private var glide
 
     enum Order: String { case name, cpu, memory, disk, updates }
 
@@ -73,7 +74,7 @@ struct ServerTable: View {
             ForEach(groups, id: \.self) { name in
                 let members = order == .name ? servers.filter { $0.group == name } : sorted(servers)
                 Section {
-                    ForEach(members) { ServerLine(server: $0, width: width) }
+                    ForEach(members) { ServerLine(server: $0, width: width, glide: model.marked.count == 1 ? glide : nil) }
                 } header: {
                     if groups.count > 1 {
                         HStack(spacing: 7) { Text(name).foregroundStyle(Ink.text2); Text("\(members.count)").foregroundStyle(Ink.text3) }
@@ -83,6 +84,7 @@ struct ServerTable: View {
                 }
             }
         }
+        .moves(.pick, model.marked)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .focusable().focused($focused).focusEffectDisabled()
         .onMoveCommand { direction in move(direction, groups.flatMap { name in order == .name ? servers.filter { $0.group == name } : sorted(servers) }.map(\.name)) }
@@ -120,10 +122,11 @@ private struct ServerLine: View {
     @Environment(AppModel.self) private var model
     var server: Server
     var width: CGFloat
+    var glide: Namespace.ID?
 
     var body: some View {
         let picked = model.marked.contains(server.name), updates = model.updates(server.name)
-        Line(picked: picked) {
+        Line(picked: picked, glide: glide) {
             Sign(server.health).padding(.trailing, 9)
             Text(server.name).fontWeight(.medium).frame(width: 119 * Metrics.zoom, alignment: .leading)
             Text(server.doing).foregroundStyle(server.health == .offline ? Ink.red : Ink.text2)

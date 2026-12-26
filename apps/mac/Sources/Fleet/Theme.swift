@@ -52,7 +52,7 @@ enum Metrics {
     static var zoom = CGFloat(UserDefaults.standard.object(forKey: "zoom") as? Double ?? 1)
     /// From the edge of a page or list to its content.
     static let edge: CGFloat = 20
-    static let radius: CGFloat = 7
+    static let radius: CGFloat = 8
     static var row: CGFloat { 38 * zoom }
     static var compact: CGFloat { 30 * zoom }
     static var tall: CGFloat { 54 * zoom }
@@ -69,6 +69,30 @@ extension Font {
     static var label: Font { sized(12, .medium) }
     /// Only for what is code or an address: paths, ports, versions, commands.
     static func code(_ size: CGFloat = 12.5, _ weight: Font.Weight = .regular) -> Font { .system(size: size * Metrics.zoom, weight: weight, design: .monospaced) }
+}
+
+/// How things move: at once, smoothly and without a bounce. With reduced motion
+/// they only fade.
+enum Motion {
+    case pick, tab, page, slide, value
+    var animation: Animation {
+        switch self {
+        case .pick: .easeOut(duration: 0.14)
+        case .tab, .page: .easeOut(duration: 0.16)
+        case .slide: .spring(duration: 0.22, bounce: 0)
+        case .value: .smooth(duration: 0.3)
+        }
+    }
+}
+
+private struct Moved<Value: Equatable>: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var still
+    var motion: Motion
+    var value: Value
+    func body(content: Content) -> some View { content.animation(still ? .easeOut(duration: 0.1) : motion.animation, value: value) }
+}
+extension View {
+    func moves(_ motion: Motion, _ value: some Equatable) -> some View { modifier(Moved(motion: motion, value: value)) }
 }
 
 /// How something stands, by shape and color. Words always stand beside it.
@@ -125,6 +149,7 @@ struct Gauge: View {
                 .frame(width: width, height: 4)
                 Text(value.percent).monospacedDigit().foregroundStyle(much ? Ink.amber : Ink.text).frame(width: 38 * Metrics.zoom, alignment: .trailing)
             }
+            .contentTransition(.numericText(value: value)).moves(.value, value)
             .font(.reading).accessibilityElement(children: .ignore).accessibilityLabel("\(name) \(value.percent)\(much ? ", too much" : "")")
         } else {
             Text("–").font(.reading).foregroundStyle(Ink.text3).accessibilityLabel("\(name) unknown")
@@ -215,6 +240,7 @@ extension ButtonStyle where Self == Press {
 struct Tabs<Value: Hashable>: View {
     var options: [(value: Value, title: String, count: Int)]
     @Binding var chosen: Value
+    @Namespace private var space
 
     var body: some View {
         HStack(spacing: 22) {
@@ -225,13 +251,13 @@ struct Tabs<Value: Hashable>: View {
                         Text(option.title).fontWeight(on ? .medium : .regular).foregroundStyle(on ? Ink.text : Ink.text2)
                         if option.count > 0 { Text("\(option.count)").foregroundStyle(Ink.text3).monospacedDigit() }
                     }
-                    .font(.reading).frame(height: 39 * Metrics.zoom).overlay(alignment: .bottom) { if on { Ink.text.frame(height: 1.5) } }.contentShape(Rectangle())
+                    .font(.reading).frame(height: 39 * Metrics.zoom).overlay(alignment: .bottom) { if on { Ink.text.frame(height: 1.5).matchedGeometryEffect(id: "line", in: space) } }.contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, Metrics.edge).background(alignment: .bottom) { Ink.line.frame(height: 1) }
+        .moves(.tab, chosen).padding(.horizontal, Metrics.edge).background(alignment: .bottom) { Ink.line.frame(height: 1) }
     }
 }
 
@@ -239,6 +265,7 @@ struct Tabs<Value: Hashable>: View {
 struct Switcher<Value: Hashable>: View {
     var options: [(value: Value, title: String)]
     @Binding var chosen: Value
+    @Namespace private var space
 
     var body: some View {
         HStack(spacing: 0) {
@@ -246,12 +273,12 @@ struct Switcher<Value: Hashable>: View {
                 let on = option.value == chosen
                 Button { chosen = option.value } label: {
                     Text(option.title).font(.quiet).foregroundStyle(on ? Ink.text : Ink.text2).lineLimit(1).padding(.horizontal, 10).frame(height: 23 * Metrics.zoom)
-                        .background(on ? Ink.picked : .clear, in: RoundedRectangle(cornerRadius: 5, style: .continuous)).contentShape(Rectangle())
+                        .background { if on { RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Ink.picked).matchedGeometryEffect(id: "knob", in: space) } }.contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
             }
         }
-        .padding(2).background(Ink.hover, in: RoundedRectangle(cornerRadius: Metrics.radius, style: .continuous))
+        .moves(.tab, chosen).padding(2).background(Ink.hover, in: RoundedRectangle(cornerRadius: Metrics.radius, style: .continuous))
         .overlay { RoundedRectangle(cornerRadius: Metrics.radius, style: .continuous).strokeBorder(Ink.line) }.fixedSize()
     }
 }
@@ -310,13 +337,16 @@ extension Head where Trailing == EmptyView {
 struct Line<Content: View>: View {
     var picked = false
     var height = Metrics.row
+    /// Shared by the lines of a list, so that the highlight glides between them.
+    var glide: Namespace.ID?
     @ViewBuilder var content: Content
     @State private var hovering = false
 
     var body: some View {
         HStack(spacing: 0) { content }
             .font(.reading).lineLimit(1).padding(.horizontal, Metrics.edge).frame(height: height).frame(maxWidth: .infinity, alignment: .leading)
-            .background(picked ? Ink.picked : hovering ? Ink.hover : .clear).overlay(alignment: .bottom) { Ink.line.frame(height: 1) }
+            .background(hovering && !picked ? Ink.hover : .clear)
+            .background { if picked { if let glide { Ink.picked.matchedGeometryEffect(id: "picked", in: glide) } else { Ink.picked } } }.overlay(alignment: .bottom) { Ink.line.frame(height: 1) }
             .contentShape(Rectangle()).onHover { hovering = $0 }
     }
 }

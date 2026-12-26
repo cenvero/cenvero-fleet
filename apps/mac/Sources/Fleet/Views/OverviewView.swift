@@ -8,6 +8,7 @@ import SwiftUI
 /// comes next and what happened.
 struct OverviewView: View {
     @Environment(AppModel.self) private var model
+    @State private var width: CGFloat = 900
 
     var body: some View {
         Split {
@@ -16,46 +17,29 @@ struct OverviewView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                        counts
+                        greeting
+                        if width >= 560 { FleetTree(servers: model.servers).moves(.value, model.servers.map(\.name)) }
                         if !model.visibleInsights.isEmpty || !model.generalInsights.isEmpty { Problems() }
-                        Head("Servers", more: "\(model.servers.count)")
+                        Head("All servers", more: "\(model.servers.count)")
                         ServerTable(servers: model.servers)
                     }
                 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             }
         } details: {
             if let server = model.taken { ServerDetails(server: server) } else { FleetDetails() }
         }
     }
 
-    private struct Count: Identifiable { var id: String { words }; var figure, words: String; var tint = Ink.text; var page: AppModel.Page }
-
-    private var figures: [Count] {
-        let glance = model.features.glance, lost = model.servers.count { $0.health == .offline }, warned = Set(model.insights.filter { $0.kind != .offline }.map(\.server)).subtracting([""]).count
-        var all = [Count(figure: "\(model.servers.count)", words: model.servers.count == 1 ? "server" : "servers", page: .servers)]
-        if lost > 0 { all.append(Count(figure: "\(lost)", words: "unreachable", tint: Ink.red, page: .servers)) }
-        if warned > 0 { all.append(Count(figure: "\(warned)", words: warned == 1 ? "warning" : "warnings", tint: Ink.amber, page: .servers)) }
-        if model.waitingUpdates > 0 { all.append(Count(figure: "\(model.waitingUpdates)", words: model.securityUpdates > 0 ? "updates, \(model.securityUpdates) for security" : "updates", page: .updates)) }
-        if let schedules = glance.schedules, schedules.total > 0 { all.append(Count(figure: "\(schedules.total)", words: "scheduled", page: .automation)) }
-        if let secrets = glance.secrets, secrets.total > 0 { all.append(Count(figure: "\(secrets.total)", words: "secrets", page: .security)) }
-        if let last = glance.backup?.last { all.append(Count(figure: model.isDemo || Calendar.current.isDateInToday(last) ? last.formatted(.dateTime.hour().minute()) : last.formatted(.dateTime.day().month()), words: "last backup of Fleet", page: .home)) }
-        return all
-    }
-
-    private var counts: some View {
-        HStack(alignment: .top, spacing: 34) {
-            ForEach(figures) { count in
-                Button { if count.page == .home { model.settings() } else { model.show(count.page) } } label: {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(count.figure).font(.sized(21, .semibold)).tracking(-0.4).monospacedDigit().foregroundStyle(count.tint)
-                        Text(count.words).font(.quiet).foregroundStyle(Ink.text3)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
+    /// How things are, for everyone: one sentence, and one about what is not fine.
+    private var greeting: some View {
+        let troubled = Set(model.insights.map(\.server)).union(model.servers.filter { $0.health != .ok }.map(\.name)).subtracting([""])
+        let why = model.visibleInsights.sorted { ($0.kind == .offline ? 0 : 1) < ($1.kind == .offline ? 0 : 1) }.prefix(2).map(\.title).joined(separator: ", ")
+        return VStack(alignment: .leading, spacing: 2) {
+            Text(Wording.fine(model.servers.count { !troubled.contains($0.name) }, of: model.servers.count)).font(.sized(22, .semibold)).tracking(-0.4).contentTransition(.opacity).accessibilityAddTraits(.isHeader)
+            Text(why.isEmpty ? "Nothing needs you right now" : why).font(.reading).foregroundStyle(Ink.text2).lineLimit(2)
         }
-        .lineLimit(1).padding(.horizontal, Metrics.edge).padding(.top, 16).padding(.bottom, 14).frame(maxWidth: .infinity, alignment: .leading).overlay(alignment: .bottom) { Ink.line.frame(height: 1) }
+        .padding(.horizontal, Metrics.edge).padding(.top, 20)
     }
 }
 
@@ -110,6 +94,7 @@ private struct FleetDetails: View {
         // First what one has missed: on a live display most changes go unseen.
         if !new.isEmpty { Part(title: "Since you last looked, \(model.looked.formatted(.dateTime.hour().minute()))") { ForEach(Array(new)) { Happened(event: $0) } } }
         let running = features.jobs.filter { !$0.isOver }, next = features.schedules.schedules.compactMap { item in item.next?.first.map { (item, $0) } }.sorted { $0.1 < $1.1 }.prefix(4)
+        glance
         if !model.jobs.active.isEmpty || !running.isEmpty || !model.moving.isEmpty {
             Part(title: "Running") {
                 ForEach(model.jobs.active) { Fact(name: $0.words, about: $0.total == 1 ? $0.results?.first?.server ?? "" : "\($0.total) servers", value: $0.total > 1 ? $0.progress.percent : "") }
@@ -124,6 +109,25 @@ private struct FleetDetails: View {
             if events.isEmpty { Text("Nothing in the last day").font(.reading).foregroundStyle(Ink.text2) }
             ForEach(Array(old)) { Happened(event: $0) }
         }
+    }
+}
+
+private extension FleetDetails {
+    /// What else there is to know in one look, each a way to its page.
+    @ViewBuilder var glance: some View {
+        let glance = model.features.glance, updates = model.waitingUpdates
+        if updates > 0 || glance.schedules != nil || glance.backup != nil || glance.secrets != nil {
+            Part(title: "At a glance") {
+                if updates > 0 { lead("Updates", model.securityUpdates > 0 ? "\(model.securityUpdates) for security" : "", "\(updates)") { model.show(.updates) } }
+                if let schedules = glance.schedules, schedules.total > 0 { lead("Schedules", "", "\(schedules.total)") { model.automation = .schedules; model.show(.automation) } }
+                if let tokens = glance.tokens, tokens.total > 0 { lead("Access", "for people, scripts and agents", "\(tokens.total)") { model.security = .access; model.show(.security) } }
+                if let secrets = glance.secrets, secrets.total > 0 { lead("Secrets", "", "\(secrets.total)") { model.security = .secrets; model.show(.security) } }
+                if let last = glance.backup?.last { lead("Backup of Fleet", "", model.ago(last)) { model.settings() } }
+            }
+        }
+    }
+    func lead(_ name: String, _ about: String, _ value: String, _ go: @escaping () -> Void) -> some View {
+        Button(action: go) { Fact(name: name, about: about, value: value).contentShape(Rectangle()) }.buttonStyle(.plain)
     }
 }
 

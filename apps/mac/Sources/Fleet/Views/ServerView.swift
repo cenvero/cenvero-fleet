@@ -144,7 +144,7 @@ private struct Reading: View {
                 Text(about).foregroundStyle(Ink.text3)
             }
             .font(.reading).lineLimit(1)
-            Spark(series: series, tint: much ? Ink.amber : Ink.text2, filled: true, limit: much ? limit : nil, ruled: true).frame(height: 96).padding(.top, 9)
+            Spark(series: series, tint: much ? Ink.amber : Ink.text2, filled: true, limit: much ? limit : nil, ruled: true).moves(.value, series).frame(height: 96).padding(.top, 9)
             HStack { Text("24 h ago"); Spacer(); Text("12 h"); Spacer(); Text("now") }.font(.sized(11)).foregroundStyle(Ink.text3).padding(.top, 5)
         }
         .padding(.horizontal, Metrics.edge).padding(.top, 14).padding(.bottom, 11).frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)

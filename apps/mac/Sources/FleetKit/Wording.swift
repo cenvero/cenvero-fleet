@@ -20,6 +20,14 @@ public enum Wording {
         return (title, calm == 0 ? "" : calm == 1 ? "The other one is running normally." : "The other \(few) are running normally.")
     }
 
+    /// The one sentence on top of the overview.
+    public static func fine(_ fine: Int, of all: Int) -> String {
+        if all == 0 { return "No servers yet" }
+        if fine == all { return all == 1 ? "Your server is fine" : all == 2 ? "Both servers are fine" : "All \(spelled(all).lowercased()) servers are fine" }
+        if fine == 0 { return all == 1 ? "Your server needs you" : "None of your \(spelled(all).lowercased()) servers is fine" }
+        return "\(spelled(fine)) of your \(spelled(all).lowercased()) servers \(fine == 1 ? "is" : "are") fine"
+    }
+
     /// Who has asked: "token:deploy" is the token of that name, "ada (app)" is ada
     /// in the app.
     public static func who(_ name: String?) -> String {

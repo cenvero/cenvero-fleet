@@ -24,6 +24,7 @@ struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.accessibilityReduceMotion) private var still
 
     var body: some View {
         if model.setup == .ready { main } else { WelcomeView().background(Ink.ground) }
@@ -36,17 +37,21 @@ struct RootView: View {
             Sidebar().navigationSplitViewColumnWidth(min: 180, ideal: 212, max: 300)
         } detail: {
             VStack(spacing: 0) {
-                ForEach(model.features.guards.filter(\.isWaiting)) { GuardBanner(change: $0) }
+                ForEach(model.features.guards.filter(\.isWaiting)) { GuardBanner(change: $0).transition(.move(edge: .top).combined(with: .opacity)) }
                 ZStack {
                     // A page keeps its place while a server is open on top of it.
-                    page.opacity(model.path.isEmpty ? 1 : 0).allowsHitTesting(model.path.isEmpty).accessibilityHidden(!model.path.isEmpty)
+                    page.transition(.opacity.combined(with: .offset(y: still ? 0 : 6))).id(model.page)
+                        .opacity(model.path.isEmpty ? 1 : 0).allowsHitTesting(model.path.isEmpty).accessibilityHidden(!model.path.isEmpty)
                     // Every server has a page of its own: nothing of the last one may stay when one follows the other.
-                    if let name = model.path.last { ServerView(name: name).id(name).background(Ink.ground) }
+                    if let name = model.path.last { ServerView(name: name).id(name).background(Ink.ground).transition(.opacity.combined(with: .offset(x: still ? 0 : 12))) }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlay(alignment: .bottom) { if let notice = model.notice { NoticeView(notice: notice).padding(.bottom, 14) } }
+                .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
+                .moves(.page, model.page).moves(.slide, model.path)
+                .overlay(alignment: .bottom) { if let notice = model.notice { NoticeView(notice: notice).padding(.bottom, 14).transition(.opacity.combined(with: .offset(y: still ? 0 : 10))) } }
+                .moves(.slide, model.notice)
                 StatusBar()
             }
+            .moves(.slide, model.features.guards.count(where: \.isWaiting))
             .background(Ink.ground)
             .navigationTitle(model.path.last ?? title).navigationSubtitle(subtitle)
             .toolbar { bar }
@@ -71,8 +76,10 @@ struct RootView: View {
                     Color.black.opacity(0.28).ignoresSafeArea().onTapGesture { model.paletteOpen = false }
                     Palette().padding(.top, 58)
                 }
+                .transition(.opacity.combined(with: .scale(scale: still ? 1 : 0.985, anchor: .top)))
             }
         }
+        .moves(.pick, model.paletteOpen)
     }
 
     private var title: String {
@@ -153,9 +160,10 @@ struct Split<List: View, Details: View>: View {
             if model.details, !narrow {
                 Ink.line.frame(width: 1)
                 ScrollView { VStack(alignment: .leading, spacing: 0) { details }.padding(18).frame(maxWidth: .infinity, alignment: .topLeading) }
-                    .scrollBounceBehavior(.basedOnSize).frame(width: Metrics.details)
+                    .scrollBounceBehavior(.basedOnSize).frame(width: Metrics.details).transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
+        .moves(.slide, model.details)
         .onGeometryChange(for: Bool.self) { $0.size.width < 780 } action: { narrow = $0 }
     }
 }

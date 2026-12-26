@@ -42,11 +42,11 @@ struct Palette: View {
 
     private var things: [Entry] {
         var all = Destination.all.filter { $0.needs.map(model.features.has) ?? true }.map { place in Entry(group: "Pages", symbol: place.symbol, title: place.title) { model.show(place.page) } }
-        for part in [("Schedules", "schedules", "cron timer nightly"), ("Background jobs", "jobs", "nohup long running"), ("Scripts", "scripts", "automation shell"), ("Templates", "templates", "")] where model.features.has(part.1) {
-            all.append(Entry(group: "Pages", symbol: "clock", title: part.0, about: "Automation", also: part.2) { model.show(.automation) })
+        for part in [("Schedules", AppModel.Automation.schedules, "cron timer nightly"), ("Background jobs", .jobs, "nohup long running"), ("Scripts", .scripts, "automation shell"), ("Templates", .templates, "")] where model.features.has(part.1.rawValue) {
+            all.append(Entry(group: "Pages", symbol: "clock", title: part.0, about: "Automation", also: part.2) { model.automation = part.1; model.show(.automation) })
         }
-        for part in [("Access", "tokens", "token permission agent"), ("Secrets", "secrets", "password credentials"), ("Rules", "rules", "policy forbid deny"), ("Keys", "keys", "ssh rotate post-quantum")] where model.features.has(part.1) {
-            all.append(Entry(group: "Pages", symbol: "shield", title: part.0, about: "Security", also: part.2) { model.show(.security) })
+        for part in [("Access", AppModel.Security.access, "token permission agent"), ("Secrets", .secrets, "password credentials"), ("Rules", .rules, "policy forbid deny"), ("Keys", .keys, "ssh rotate post-quantum"), ("Audit log", .log, "who did what history")] where model.features.has(part.1.rawValue) {
+            all.append(Entry(group: "Pages", symbol: "shield", title: part.0, about: "Security", also: part.2) { model.security = part.1; model.show(.security) })
         }
         all.append(Entry(group: "Do", symbol: "plus", title: "Add a server", keys: "⌘N", also: "new host enroll") { model.addingServer = true })
         all.append(Entry(group: "Do", symbol: "square.stack", title: "Run a command on several servers", also: "exec ssh all") { model.show(.run) })
@@ -55,9 +55,9 @@ struct Palette: View {
         if model.features.has("backups") { all.append(Entry(group: "Do", symbol: "externaldrive", title: "Back up Fleet now", also: "export save") { model.attempt("Fleet is backed up") { try await model.client?.makeBackup() } }) }
         for book in model.books.library.playbooks { all.append(Entry(group: "Playbooks", symbol: "list.bullet.rectangle", title: book.title, about: book.name) { model.remembered = .fleet; model.books.open(book.path, in: model); model.show(.automation) }) }
         for book in model.playbooks.library.playbooks { all.append(Entry(group: "Playbooks", symbol: "list.bullet.rectangle", title: book.name, about: "Ansible") { model.remembered = .ansible; model.playbooks.choose(book.path, in: model); model.show(.automation) }) }
-        for item in model.features.schedules.schedules { all.append(Entry(group: "Elsewhere", symbol: "clock", title: item.name, about: "schedule on \(item.server)", also: item.command) { model.show(.automation) }) }
+        for item in model.features.schedules.schedules { all.append(Entry(group: "Elsewhere", symbol: "clock", title: item.name, about: "schedule on \(item.server)", also: item.command) { model.automation = .schedules; model.show(.automation) }) }
         for tunnel in model.features.tunnels { all.append(Entry(group: "Elsewhere", symbol: "point.topleft.down.to.point.bottomright.curvepath", title: tunnel.name, about: "tunnel to \(tunnel.server):\(tunnel.port)") { model.show(.tunnels) }) }
-        for secret in model.features.secrets { all.append(Entry(group: "Elsewhere", symbol: "lock", title: secret.name, about: "secret") { model.show(.security) }) }
+        for secret in model.features.secrets { all.append(Entry(group: "Elsewhere", symbol: "lock", title: secret.name, about: "secret") { model.security = .secrets; model.show(.security) }) }
         return all
     }
 
