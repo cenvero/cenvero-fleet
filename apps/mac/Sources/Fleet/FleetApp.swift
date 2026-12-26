@@ -10,6 +10,16 @@ struct FleetApp: App {
     var body: some Scene {
         Window("Fleet", id: "main") {
             RootView()
+                .toolbar {
+                    if model.page == .terminal, model.features.has("guards"), let tab = model.terminals.current {
+                        ToolbarItem(placement: .primaryAction) {
+                            Button("New guarded change") { model.guardedServer = tab.server }
+                        }
+                    }
+                }
+                .sheet(isPresented: Binding(get: { model.guardedServer != nil }, set: { if !$0 { model.guardedServer = nil } })) {
+                    if let server = model.guardedServer { NewGuardedChange(server: server).environment(model) }
+                }
                 .environment(model).id(model.zoom)
                 .frame(minWidth: 900, minHeight: 600)
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in model.look(false) }
@@ -52,6 +62,9 @@ struct FleetApp: App {
                 }
                 .disabled(names.isEmpty)
                 Divider()
+                if model.page == .terminal, model.features.has("guards"), let tab = model.terminals.current {
+                    Button("New guarded change…") { model.guardedServer = tab.server }
+                }
                 Button("Run a Command…") { model.show(.run) }
             }
         }

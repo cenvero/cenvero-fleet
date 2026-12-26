@@ -161,10 +161,16 @@ enum Demo {
         let version = { (server: String, text: String) in (server, "done", text, #"{"text":"\#(text)"}"#) }
         let folders = [("/var/log/postgresql", 71_800), ("/var/lib/postgresql", 48_300), ("/var/backups", 9_400), ("/usr", 4_100), ("/var/cache/apt", 1_900), ("/home", 700)].map { #"{"path":"\#($0.0)","bytes":\#($0.1)000000,"folder":true}"# }
         let all: [String] = [
-            run("j4", "install-updates", ago(0.02), "", state: "running", [("stage-01", "done", "14 updates installed", ""), ("stage-02", "running", "Installing 9 of 14", ""), ("stage-win", "pending", "", "")]),
+            run("j4", "install-updates", ago(0.02), "", state: "running", [
+                ("web-01", "done", "Installed, answers again after 3 s", ""),
+                ("web-02", "running", "Installing 3 of 6", ""),
+                ("web-03", "pending", "Waits for web-02", ""),
+                ("db-01", "pending", "Waits for web-03", ""),
+                ("build-01", "pending", "Waits for db-01", "")
+            ]),
             run("j3", "restart", ago(0.4), "", [("cache-01", "done", "Back after 41 seconds", "")]),
             run("j2", "check-updates", ago(1.1), "", [
-                updates("db-01", 23, 4, ["openssl", "libssl3", "postgresql-18", "curl"]), updates("web-01", 6, 0, ["nginx", "tzdata", "vim"]), updates("web-02", 6, 0, ["nginx", "tzdata", "vim"]), updates("web-03", 31, 9, ["nginx", "openssl", "linux-image"], restart: true),
+                updates("db-01", 23, 4, ["openssl", "libssl3", "postgresql-18", "curl"], restart: true), updates("web-01", 6, 0, ["nginx", "tzdata", "vim"]), updates("web-02", 6, 0, ["nginx", "openssl", "tzdata"]), updates("web-03", 31, 9, ["nginx", "openssl", "linux-image"], restart: true),
                 updates("queue-01", 0, 0, []), updates("cache-01", 0, 0, []), updates("build-01", 2, 0, ["gcc", "make"]), updates("stage-01", 14, 2, ["openssl", "curl", "git"]), updates("stage-02", 14, 2, ["openssl", "curl", "git"]),
                 updates("stage-win", 1, 1, ["2026-12 Cumulative Update"], restart: true), updates("backup-02", 0, 0, []),
             ]),

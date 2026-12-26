@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
 import AppKit
+import FleetKit
 import SwiftUI
 
 /// Pictures of every screen, for reviews on the build machine:
@@ -10,6 +11,7 @@ enum Snapshots {
     private struct Scene {
         var name: String
         var dark = true
+        var settings: Int?
         var prepare: @MainActor (AppModel) -> Void
     }
 
@@ -23,14 +25,31 @@ enum Snapshots {
         Scene(name: "2c-network") { $0.part = .network },
         Scene(name: "2d-services") { $0.part = .services },
         Scene(name: "3-activity") { $0.show(.activity) },
+        Scene(name: "3-activity-light", dark: false) { $0.show(.activity) },
         Scene(name: "4-updates") { $0.show(.updates) },
         Scene(name: "4b-compare") { $0.show(.compare) },
+        Scene(name: "4c-run") { $0.show(.run) },
+        Scene(name: "4d-answers") { model in
+            let names = ["web-01", "web-02", "web-03"]
+            model.runner.show(command: "uname -r", servers: names, groups: [
+                AnswerGroup(servers: Array(names.prefix(2)), exitCode: 0, output: "6.14.0"),
+                AnswerGroup(servers: [names[2]], exitCode: 0, output: "6.12.0")
+            ])
+        },
+        Scene(name: "4d-answers-light", dark: false) { $0.show(.run) },
         Scene(name: "5-playbooks") { $0.remembered = .fleet; $0.show(.automation) },
         Scene(name: "5d-playbook") { $0.books.show(library: Demo.books, book: Demo.book, catalog: Demo.catalog, run: nil) },
         Scene(name: "5e-asking") { $0.books.show(library: Demo.books, book: Demo.book, catalog: Demo.catalog, run: Demo.asking) },
         Scene(name: "5f-editor") { $0.books.show(library: Demo.books, book: Demo.book, catalog: Demo.catalog, run: nil); $0.books.edit(); $0.books.openStep = $0.books.draft?.steps[1].id },
-        Scene(name: "5b-ansible") { $0.remembered = .ansible; $0.playbooks.close() },
+        Scene(name: "5f-editor-light", dark: false) { $0.show(.automation) },
+        Scene(name: "5b-ansible") { $0.books.close(); $0.remembered = .ansible; $0.playbooks.close() },
         Scene(name: "5c-ansible-run") { $0.playbooks.show(library: Demo.library, run: Demo.run) },
+        Scene(name: "5c-ansible-run-light", dark: false) { $0.show(.automation) },
+        Scene(name: "5g-schedules") { $0.automation = .schedules },
+        Scene(name: "5g-schedules-light", dark: false) { $0.automation = .schedules },
+        Scene(name: "5h-background-jobs") { $0.automation = .jobs },
+        Scene(name: "5i-scripts") { $0.automation = .scripts },
+        Scene(name: "5j-templates") { $0.automation = .templates },
         Scene(name: "6-search") { $0.show(.home); $0.openPalette(); $0.query = "db" },
         Scene(name: "7-fleet-light", dark: false) { $0.jobs.listOpen = false; $0.paletteOpen = false; $0.show(.home) },
         Scene(name: "8-updates-light", dark: false) { $0.show(.updates) },
@@ -38,11 +57,34 @@ enum Snapshots {
         Scene(name: "8c-question", dark: false) { $0.jobs.ask("service", on: ["web-01", "web-02", "web-03"], with: ["action": "restart"], in: $0) },
         Scene(name: "8d-jobs") { $0.jobs.question = nil; $0.marked = []; $0.jobs.listOpen = true },
         Scene(name: "9-server-light", dark: false) { $0.jobs.listOpen = false; $0.open("db-01") },
-        Scene(name: "12-approvals", dark: false) { $0.show(.approvals) },
+        Scene(name: "12-approvals") { $0.show(.approvals) },
+        Scene(name: "12-approvals-light", dark: false) { $0.show(.approvals) },
+        Scene(name: "15-tunnels") { $0.show(.tunnels) },
+        Scene(name: "15-tunnels-light", dark: false) { $0.show(.tunnels) },
+        Scene(name: "16-access") { $0.show(.security); $0.security = .access },
+        Scene(name: "16-access-light", dark: false) { $0.security = .access },
+        Scene(name: "16b-new-access") { $0.newAccess = true },
+        Scene(name: "16b-new-access-light", dark: false) { $0.newAccess = true },
+        Scene(name: "16c-secrets") { $0.newAccess = false; $0.security = .secrets },
+        Scene(name: "16d-rules") { $0.security = .rules },
+        Scene(name: "16e-keys") { $0.security = .keys },
+        Scene(name: "16f-audit-log") { $0.security = .log },
+        Scene(name: "16f-audit-log-light", dark: false) { $0.security = .log },
+        Scene(name: "17-new-guard") { $0.show(.terminal); $0.guardedServer = "web-02" },
+        Scene(name: "17-new-guard-light", dark: false) { $0.guardedServer = "web-02" },
+        Scene(name: "17b-guard") { $0.guardedServer = nil; $0.features.show(DemoFeatures()); $0.open("web-02", .network) },
+        Scene(name: "18-general", settings: 0) { $0.features.show(DemoFeatures(), withGuards: false) },
+        Scene(name: "18b-notifications", settings: 1) { _ in },
+        Scene(name: "18c-backup", settings: 2) { _ in },
+        Scene(name: "18c-backup-light", dark: false, settings: 2) { _ in },
+        Scene(name: "18d-updates", settings: 3) { _ in },
+        Scene(name: "18e-fleet", settings: 4) { _ in },
         Scene(name: "10-welcome") { $0.setup = .missing },
+        Scene(name: "10-welcome-light", dark: false) { $0.setup = .missing },
         Scene(name: "11-installing") { $0.setup = .installing(step: 1) },
         Scene(name: "13-after-welcome") { $0.setup = .ready; $0.show(.activity) },
         Scene(name: "14-add-server") { $0.show(.home); $0.addingServer = true },
+        Scene(name: "14-add-server-light", dark: false) { $0.addingServer = true }
     ]
 
     static func takeIfAsked(_ model: AppModel) async {
@@ -58,9 +100,19 @@ enum Snapshots {
         #if arch(arm64) // the Intel build machines never answer when they are asked for the icon
         saveIcon("\(folder)/0-icon.png")
         #endif
+        model.features.show(DemoFeatures(), withGuards: false)
         for scene in scenes {
             NSApp.appearance = NSAppearance(named: scene.dark ? .darkAqua : .aqua)
             scene.prepare(model)
+            if let tab = scene.settings {
+                let settings = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(tab: tab).environment(model)))
+                settings.title = "Settings"
+                settings.center()
+                settings.makeKeyAndOrderFront(nil)
+                await shoot(settings, "\(folder)/\(scene.name).png")
+                settings.orderOut(nil)
+                continue
+            }
             window.makeKeyAndOrderFront(nil)
             try? await Task.sleep(for: .milliseconds(700))
             await shoot(window, "\(folder)/\(scene.name).png")

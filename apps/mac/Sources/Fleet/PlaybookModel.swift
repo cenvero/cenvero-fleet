@@ -16,14 +16,14 @@ final class RunWatch {
 
     func show(_ first: Ansible.Run?, _ client: FleetClient? = nil) {
         following?.cancel()
-        withAnimation(.smooth) { run = first }
+        run = first
         guard let first, !first.isOver, let client else { return }
         following = Task {
             while !Task.isCancelled, let now = run, now.id == first.id, !now.isOver {
                 do {
                     for try await event in try await client.stream(stream, [("id", first.id), ("after", "\(now.lastSeq ?? 0)")]) {
                         guard !Task.isCancelled, run?.id == first.id, let change = try? API.decoder().decode(Ansible.Event.self, from: Data(event.data.utf8)) else { continue }
-                        withAnimation(.smooth(duration: 0.25)) { run?.apply(change) }
+                        run?.apply(change)
                     }
                 } catch is CancellationError { return
                 } catch { try? await Task.sleep(for: .seconds(1)) }

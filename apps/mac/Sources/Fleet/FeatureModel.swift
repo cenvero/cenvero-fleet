@@ -71,8 +71,10 @@ final class FeatureModel {
         }
     }
 
-    func show(_ demo: DemoFeatures) {
-        (glance, now, tunnels, schedules, jobs, guards) = (demo.glance, demo.now, demo.tunnels, demo.schedules, demo.jobs, demo.guards)
+    func show(_ demo: DemoFeatures, withGuards: Bool = true) {
+        (glance, tunnels, schedules, jobs) = (demo.glance, demo.tunnels, demo.schedules, demo.jobs)
+        now = demo.now.filter { withGuards || $0.kind != "guard" }
+        guards = withGuards ? demo.guards : []
         (scripts, templates, secrets, tokens, rules, keys) = (demo.scripts, demo.templates, demo.secrets, demo.tokens, demo.rules, demo.keys)
         (health, drift, syncs, backups, notices) = (demo.health, demo.drift, demo.syncs, demo.backups, demo.notices)
         offered = Set(Self.names)
