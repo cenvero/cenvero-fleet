@@ -403,7 +403,28 @@ func (h *ReverseHub) serveControlConn(ctx context.Context, conn net.Conn) {
 	}
 	defer h.untrackConn(conn)
 	defer guardPanic("control connection")
-	h.handleControl(ctx, conn)
+	if !h.handleControl(ctx, conn) {
+		lingerRefusedControl(conn)
+	}
+}
+
+// controlRefusedLinger bounds how long a refused connection is kept open for
+// its caller to read why.
+const controlRefusedLinger = time.Second
+
+// lingerRefusedControl lets the caller of a refused request read the answer.
+// Closing a socket that still holds unread input resets the connection, and on
+// Windows and macOS the caller then gets that error instead of the answer
+// ("unauthorized" makes it try the current token, "busy" to dial the server
+// itself). So only the sending side is closed, and what is left of the request
+// is read and dropped until the caller hangs up or controlRefusedLinger passes.
+func lingerRefusedControl(conn net.Conn) {
+	half, ok := conn.(interface{ CloseWrite() error })
+	if !ok || half.CloseWrite() != nil {
+		return
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(controlRefusedLinger))
+	_, _ = io.Copy(io.Discard, io.LimitReader(conn, maxControlRequestBytes))
 }
 
 // acquireReadSlot waits, for at most controlSlotWait, until an authenticated
@@ -584,8 +605,9 @@ func (h *ReverseHub) readControlRequest(conn net.Conn, authenticated func() bool
 	return req, mode, io.MultiReader(decoder.Buffered(), recorded), limited, true
 }
 
-// handleControl serves one control connection.
-func (h *ReverseHub) handleControl(ctx context.Context, conn net.Conn) {
+// handleControl serves one control connection. It returns false when it refused
+// the request, or gave up on it, before reading all of it.
+func (h *ReverseHub) handleControl(ctx context.Context, conn net.Conn) bool {
 	_ = conn.SetDeadline(time.Now().Add(controlAuthTimeout))
 
 	releaseReadSlot := func() {}
@@ -604,7 +626,7 @@ func (h *ReverseHub) handleControl(ctx context.Context, conn net.Conn) {
 		return true
 	})
 	if !ok {
-		return
+		return false
 	}
 	if mode == controlAuthLegacy {
 		// Legacy callers only ever used these; everything newer requires the
@@ -613,11 +635,11 @@ func (h *ReverseHub) handleControl(ctx context.Context, conn net.Conn) {
 		case controlTypeCall, controlTypeStatus, controlTypeDisconnect:
 		default:
 			_ = writeControlError(conn, "unsupported_action", fmt.Sprintf("control request %q is not supported", req.Type))
-			return
+			return false
 		}
 		if req.BinaryLength != nil {
 			_ = writeControlError(conn, "decode_error", "legacy control requests cannot carry a raw attachment")
-			return
+			return false
 		}
 	}
 
@@ -626,17 +648,17 @@ func (h *ReverseHub) handleControl(ctx context.Context, conn net.Conn) {
 		trailing, _ := io.ReadAll(buffered)
 		if len(strings.TrimSpace(string(trailing))) != 0 {
 			_ = writeControlError(conn, "request_too_large", "control request exceeds limit or contains trailing data")
-			return
+			return false
 		}
 	} else {
 		if req.Type != controlTypeCallFramed && req.Type != controlTypeCallDirect {
 			_ = writeControlError(conn, "decode_error", fmt.Sprintf("control request %q cannot carry an attachment", req.Type))
-			return
+			return false
 		}
 		blob, trailing, err := readControlAttachment(buffered, limited, *req.BinaryLength)
 		if err != nil || limited.N <= 0 || len(strings.TrimSpace(string(trailing))) != 0 {
 			_ = writeControlError(conn, "request_too_large", "control request attachment is malformed, exceeds limit or has trailing data")
-			return
+			return false
 		}
 		attachment = blob
 	}
@@ -733,6 +755,7 @@ func (h *ReverseHub) handleControl(ctx context.Context, conn net.Conn) {
 	}
 
 	_ = writeControlResponse(conn, resp, respAttachment)
+	return true
 }
 
 // controlCallDeadline is when a relayed reverse-mode call must end: the
