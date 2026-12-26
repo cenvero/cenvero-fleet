@@ -1,14 +1,15 @@
 name: tasks
 
-# What the buttons in the apps do, on real systems: internal/tasks/real_test.go.
+# What the buttons in the apps and the steps of playbooks do, on real systems:
+# real_test.go in internal/tasks and internal/playbook.
 # The updates are really installed, on machines that exist for this only.
 on:
   push:
     branches: ["**"]
-    paths: ["internal/tasks/**", "internal/appapi/**", "internal/core/ports.go", ".github/scripts/test_real_server.py", ".github/workflows/tasks.yml"]
+    paths: ["internal/tasks/**", "internal/playbook/**", "internal/serverwork/**", "internal/appapi/**", "internal/core/ports.go", ".github/scripts/test_real_server.py", ".github/workflows/tasks.yml"]
   pull_request:
     branches: [main]
-    paths: ["internal/tasks/**", "internal/appapi/**", "internal/core/ports.go", ".github/scripts/test_real_server.py", ".github/workflows/tasks.yml"]
+    paths: ["internal/tasks/**", "internal/playbook/**", "internal/serverwork/**", "internal/appapi/**", "internal/core/ports.go", ".github/scripts/test_real_server.py", ".github/workflows/tasks.yml"]
 
 permissions:
   contents: read
@@ -33,13 +34,19 @@ jobs:
           IMAGE: ${{ matrix.image }}
         run: |
           CGO_ENABLED=0 go test -c -o "${RUNNER_TEMP}/tasks.test" ./internal/tasks
+          CGO_ENABLED=0 go test -c -o "${RUNNER_TEMP}/playbook.test" ./internal/playbook
           # First without an administrator and changing nothing, then with one, installing.
-          try() { docker run --rm -v "${RUNNER_TEMP}/tasks.test:/tasks.test:ro" "$@" "${IMAGE}" /tasks.test -test.v -test.run '^TestOnThisSystem$' -test.timeout 8m; }
+          try() { test=$1; shift; docker run --rm -v "${RUNNER_TEMP}/${test}.test:/${test}.test:ro" "$@" "${IMAGE}" "/${test}.test" -test.v -test.run '^TestOnThisSystem$' -test.timeout 12m; }
           docker pull -q "${IMAGE}"
-          try -e FLEET_REAL_TASKS=read --user 65534:65534 > "${RUNNER_TEMP}/read.txt" 2>&1 & read=$!
-          status=0; try -e FLEET_REAL_TASKS=install || status=1
+          try tasks -e FLEET_REAL_TASKS=read --user 65534:65534 > "${RUNNER_TEMP}/read.txt" 2>&1 & read=$!
+          try playbook -e FLEET_REAL_TASKS=read --user 65534:65534 > "${RUNNER_TEMP}/read-playbooks.txt" 2>&1 & read_playbooks=$!
+          try playbook -e FLEET_REAL_TASKS=install > "${RUNNER_TEMP}/playbooks.txt" 2>&1 & playbooks=$!
+          status=0; try tasks -e FLEET_REAL_TASKS=install || status=1
           wait "${read}" || status=1
-          echo "== without an administrator"; cat "${RUNNER_TEMP}/read.txt"
+          wait "${read_playbooks}" || status=1
+          wait "${playbooks}" || status=1
+          echo "== without an administrator"; cat "${RUNNER_TEMP}/read.txt" "${RUNNER_TEMP}/read-playbooks.txt"
+          echo "== playbooks"; cat "${RUNNER_TEMP}/playbooks.txt"
           exit "${status}"
 
   server:
@@ -106,4 +113,4 @@ jobs:
       - name: Test
         env:
           FLEET_REAL_TASKS: ${{ matrix.mode }}
-        run: go test -v -count=1 -timeout 25m -run "^TestOnThisSystem$" ./internal/tasks
+        run: go test -v -count=1 -timeout 25m -run "^TestOnThisSystem$" ./internal/tasks ./internal/playbook
