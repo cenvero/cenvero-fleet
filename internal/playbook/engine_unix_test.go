@@ -646,6 +646,22 @@ func TestApprovalCoversTheContent(t *testing.T) {
 		t.Error("approved twice")
 	}
 
+	// A tag can be part of a command, so it is approved as well.
+	run = stage()
+	tags := core.NewTagStore(f.app.ConfigDir)
+	if err := tags.SetTags("web-01", map[string]string{"folder": "/elsewhere"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.engine.Approve(context.Background(), run.ID, nil); err == nil || !strings.Contains(err.Error(), "the tags of its servers have changed") {
+		t.Fatalf("other tags: %v", err)
+	}
+	if err := tags.SetTags("web-01", map[string]string{"folder": ""}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.engine.Cancel(run.ID); err != nil {
+		t.Fatal(err)
+	}
+
 	// The server's name leads elsewhere now.
 	run = stage()
 	record, _ := f.app.GetServer("web-01")
@@ -688,5 +704,30 @@ func TestRunsAreAudited(t *testing.T) {
 	}
 	if _, err := f.engine.Start(context.Background(), f.plan("- {name: one, apply: exit 3}\n", Request{}), nil); err == nil || !strings.Contains(err.Error(), "redaction") {
 		t.Errorf("%v", err)
+	}
+}
+
+func TestApprovalShowsTheTagsThatMatter(t *testing.T) {
+	f := newFixture(t)
+	if err := core.NewTagStore(f.app.ConfigDir).SetTags("web-01", map[string]string{"size": "large"}); err != nil {
+		t.Fatal(err)
+	}
+	text := "- {name: a, apply: 'echo {{tag_zone}}'}\n- {name: b, apply: x, when: role=web}\n"
+	p := f.plan(text, Request{All: true})
+	if used := p.tagsUsed(); !slices.Contains(used, "zone") || !slices.Contains(used, "role") || slices.Contains(used, "size") {
+		t.Errorf("%v", used)
+	}
+	if got := p.tagValues("zone"); !strings.Contains(got, "01 on web-01") {
+		t.Errorf("%q", got)
+	}
+	run, err := f.engine.Stage(p, core.ApprovalOrigin{Operator: "someone"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approval, err := core.NewApprovalStore(f.app.ConfigDir).Get(run.ApprovalID)
+	if err != nil || !slices.ContainsFunc(approval.Playbook.Shown, func(d core.ApprovalDetail) bool {
+		return d.Label == "Tag zone" && strings.Contains(d.Value, "01 on web-01")
+	}) {
+		t.Errorf("%+v, %v", approval, err)
 	}
 }

@@ -6,9 +6,12 @@ package playbook
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -784,7 +787,7 @@ func (r *running) keptFile(name string) ([]byte, error) {
 // ---- approval ----
 
 // Stage records a run that waits for approval. The approval is for the content
-// the playbook and the files it names have now.
+// the playbook and the files it names have now, and for the servers' tags.
 func (e *Engine) Stage(p *Plan, origin core.ApprovalOrigin) (runs.Run, error) {
 	clean, err := runs.Redactor(e.app.ConfigDir)
 	if err != nil {
@@ -803,7 +806,7 @@ func (e *Engine) Stage(p *Plan, origin core.ApprovalOrigin) (runs.Run, error) {
 	}
 	return e.Keeper.Stage(run, func(store *core.ApprovalStore, targets map[string]string) (string, error) {
 		return store.StagePlaybook(core.ApprovalRun{
-			RunID: run.ID, Playbook: run.Playbook, Title: run.Title, Digest: p.Digest, Targets: targets, Check: run.Check, Options: run.Options, Shown: p.shown(run), Request: data,
+			RunID: run.ID, Playbook: run.Playbook, Title: run.Title, Digest: p.covered(), Targets: targets, Check: run.Check, Options: run.Options, Shown: p.shown(run), Request: data,
 		}, core.DefaultApprovalTTL, origin)
 	})
 }
@@ -818,6 +821,9 @@ func (p *Plan) shown(run runs.Run) []core.ApprovalDetail {
 	}
 	if run.Check {
 		return shown
+	}
+	for _, tag := range p.tagsUsed() {
+		add("Tag "+tag, p.tagValues(tag))
 	}
 	add("If a step fails", map[string]string{OnFailStop: "It stops there", OnFailRollback: "What was done is undone"}[run.OnFail])
 	groups := p.groups()
@@ -837,6 +843,73 @@ func (p *Plan) shown(run runs.Run) []core.ApprovalDetail {
 	return shown
 }
 
+// covered is the SHA-256 over everything an approval is for: the content, and
+// the tags of the servers, which can be part of a command or leave out a step.
+func (p *Plan) covered() string {
+	sum := sha256.New()
+	add := func(text string) { fmt.Fprintf(sum, "%d:%s", len(text), text) }
+	add(p.Digest)
+	for _, t := range p.targets {
+		add(t.name)
+		fmt.Fprintf(sum, "%d;", len(t.tags))
+		for _, key := range slices.Sorted(maps.Keys(t.tags)) {
+			add(key)
+			add(t.tags[key])
+		}
+	}
+	return hex.EncodeToString(sum.Sum(nil))
+}
+
+// tagsUsed are the tags that change what the playbook does.
+func (p *Plan) tagsUsed() []string {
+	used := map[string]bool{}
+	for _, t := range p.targets {
+		for key := range t.tags {
+			used[key] = used[key] || p.uses(key)
+		}
+	}
+	maps.DeleteFunc(used, func(_ string, uses bool) bool { return !uses })
+	return slices.Sorted(maps.Keys(used))
+}
+
+func (p *Plan) uses(tag string) bool {
+	names := []string{tagPrefix + tag, tagPrefix + notInNames.ReplaceAllString(tag, "_")}
+	in := func(text string) bool {
+		return slices.ContainsFunc(names, func(name string) bool { return strings.Contains(text, name) })
+	}
+	for _, content := range p.files {
+		if in(string(content)) {
+			return true
+		}
+	}
+	return in(p.text) || slices.ContainsFunc(p.Playbook.Steps, func(step Step) bool {
+		return slices.ContainsFunc(strings.Split(step.option("when"), ","), func(condition string) bool {
+			key, _, _ := strings.Cut(condition, "=")
+			return strings.TrimSpace(key) == tag
+		})
+	})
+}
+
+// tagValues says which of the servers have which value: "prod on web-01, web-02".
+func (p *Plan) tagValues(tag string) string {
+	const named = 5
+	servers := map[string][]string{}
+	for _, t := range p.targets {
+		if value, ok := t.tags[tag]; ok {
+			servers[value] = append(servers[value], t.name)
+		}
+	}
+	parts := make([]string, 0, len(servers))
+	for _, value := range slices.Sorted(maps.Keys(servers)) {
+		where := strings.Join(servers[value], ", ")
+		if n := len(servers[value]); n > named {
+			where = fmt.Sprintf("%d servers", n)
+		}
+		parts = append(parts, value+" on "+where)
+	}
+	return strings.Join(parts, "; ")
+}
+
 // Approve releases a waiting run and starts it. What is approved is what runs:
 // the files are read once, compared with what was requested, and run from
 // memory.
@@ -854,7 +927,10 @@ func (e *Engine) Approve(ctx context.Context, id string, each func(runs.Event)) 
 	if err != nil {
 		return nil, err
 	}
-	if p.Digest != asked.Digest {
+	if p.Digest == run.Digest && p.covered() != asked.Digest {
+		return nil, fmt.Errorf("the tags of its servers have changed since the run of %s was requested, so the request is no longer valid; reject it and request the run again", p.Name)
+	}
+	if p.covered() != asked.Digest {
 		return nil, fmt.Errorf("%s or a file it names has changed since the run was requested, so the request is no longer valid; reject it and request the run again", p.Name)
 	}
 	secrets, clean, err := e.open(p)

@@ -4,6 +4,7 @@
 package ansible
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -149,6 +150,17 @@ func BuildInventory(app *core.App, names []string) (Inventory, error) {
 	}
 	slices.SortFunc(inv.Groups, func(a, b InventoryGroup) int { return strings.Compare(a.Name, b.Name) })
 	return inv, nil
+}
+
+// covered adds the servers' tags to the digest of a project: they decide which
+// groups the servers are in, and playbooks can read them.
+func (inv Inventory) covered(digest string) string {
+	parts := []string{digest}
+	for _, server := range inv.Servers {
+		tags, _ := json.Marshal(server.Vars["fleet_tags"]) // its keys are sorted
+		parts = append(parts, server.Name, string(tags))
+	}
+	return hashStrings(parts...)
 }
 
 // tagGroups are the groups a server's tags put it in: key_value for each tag,

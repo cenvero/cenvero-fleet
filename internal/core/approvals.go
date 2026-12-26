@@ -95,7 +95,8 @@ type ApprovalRun struct {
 	// Title is what one of Fleet's own playbooks calls itself.
 	Title string `json:"title,omitempty"`
 	// Digest is the SHA-256 of the playbook's folder, or of one of Fleet's own
-	// playbooks and the files it names; only that content is approved.
+	// playbooks, the files it names and the tags of its servers; only that is
+	// approved.
 	Digest string `json:"digest"`
 	// Targets maps the run's servers to where their names led when the run was
 	// requested; see ApprovalTarget.

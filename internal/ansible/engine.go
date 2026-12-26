@@ -299,7 +299,7 @@ func (e *Engine) Inventory(req Request) (Inventory, error) {
 // --- approval ---
 
 // Stage records a run that waits for approval. The approval is for the content
-// the project has now.
+// the project has now, and for the servers' tags and groups.
 func (e *Engine) Stage(p *Plan, origin core.ApprovalOrigin) (Run, error) {
 	if !supported() {
 		return Run{}, ErrUnsupported
@@ -327,7 +327,7 @@ func (e *Engine) Stage(p *Plan, origin core.ApprovalOrigin) (Run, error) {
 	request.Servers, request.Group, request.All = p.Servers, "", false
 	return e.Keeper.Stage(run, func(store *core.ApprovalStore, targets map[string]string) (string, error) {
 		return store.StageAnsible(core.ApprovalRun{
-			RunID: run.ID, Playbook: run.Playbook, Digest: digest, Targets: targets, Check: run.Check, Options: run.Options, Request: mustJSON(request),
+			RunID: run.ID, Playbook: run.Playbook, Digest: p.inventory.covered(digest), Targets: targets, Check: run.Check, Options: run.Options, Request: mustJSON(request),
 		}, core.DefaultApprovalTTL, origin)
 	})
 }
@@ -365,7 +365,9 @@ func (e *Engine) Approve(ctx context.Context, id string, each func(Event)) (*Act
 	if err != nil {
 		return nil, fmt.Errorf("the run cannot be approved: %w", err)
 	}
-	if digest != asked.Digest {
+	if covered := plan.inventory.covered(digest); covered != asked.Digest && digest == run.Digest {
+		return nil, fmt.Errorf("the tags of its servers have changed since the run of %s was requested, so the request is no longer valid; reject it and request the run again", plan.Name)
+	} else if covered != asked.Digest {
 		return nil, fmt.Errorf("%s has changed since the run was requested, so the request is no longer valid; reject it and request the run again", plan.Project)
 	}
 	if run, err = e.Keeper.Approve(run); err != nil {

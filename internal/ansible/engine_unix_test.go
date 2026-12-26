@@ -454,6 +454,15 @@ func TestApproval(t *testing.T) {
 		t.Errorf("state %s", got.State)
 	}
 
+	// Tags decide which groups a server is in.
+	run = stage()
+	if err := core.NewTagStore(f.app.ConfigDir).SetTags("web-01", map[string]string{"role": "database"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.engine.Approve(context.Background(), run.ID, nil); err == nil || !strings.Contains(err.Error(), "the tags of its servers have changed") {
+		t.Errorf("other tags: %v", err)
+	}
+
 	run = stage()
 	if err := f.app.UpdateServer("web-01", func(s *core.ServerRecord) error { s.Address = "10.9.9.9"; return nil }); err != nil {
 		t.Fatal(err)

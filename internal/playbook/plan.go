@@ -77,6 +77,7 @@ type Plan struct {
 	Warnings []string
 	Confirm  string // why the policy wants a confirmation, "" if it does not
 
+	text    string // of the playbook
 	files   map[string][]byte
 	values  map[string]string // of the inputs, secrets aside
 	targets []*target
@@ -173,7 +174,7 @@ func (e *Engine) Plan(req Request) (*Plan, error) {
 	if p.files, err = pb.readFiles(file, e.app.ConfigDir); err != nil {
 		return nil, err
 	}
-	p.Digest = digest(data, p.files)
+	p.Digest, p.text = digest(data, p.files), string(data)
 	if p.values, err = pb.inputValues(req.Inputs); err != nil {
 		return nil, err
 	}
