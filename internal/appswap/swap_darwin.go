@@ -59,6 +59,9 @@ func Replace(ctx context.Context, app string, archive []byte, version string) (e
 	return nil // the old app is in work now, and goes with it
 }
 
+// Finish has nothing left to do on macOS: Replace did it all.
+func Finish(context.Context, string, int) error { return nil }
+
 func onlyApp(dir string) (string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {

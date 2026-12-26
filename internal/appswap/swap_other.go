@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
-//go:build !darwin
+//go:build !darwin && !windows
 
 // Package appswap puts a new version of the desktop app in the place of the
 // running one.
@@ -12,7 +12,10 @@ import (
 	"errors"
 )
 
-// Replace is only for macOS so far.
-func Replace(context.Context, string, []byte, string) error {
-	return errors.New("the app cannot update itself on this system yet; download the new version")
-}
+var errNoApp = errors.New("there is no desktop app for this system")
+
+// Replace has nothing to do here.
+func Replace(context.Context, string, []byte, string) error { return errNoApp }
+
+// Finish has nothing to do here.
+func Finish(context.Context, string, int) error { return errNoApp }
