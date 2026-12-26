@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -101,7 +102,9 @@ func RunReverse(ctx context.Context, opts ReverseOptions, server Server) error {
 			return fmt.Errorf("read enrollment token file metadata: %w", err)
 		}
 		if err == nil {
-			if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+			// Windows has no permission bits: Go reports 0666 for every file
+			// there, so the check would refuse each token file.
+			if !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0) {
 				return fmt.Errorf("enrollment token file %s must be a regular owner-only file (mode 0600)", opts.EnrollTokenPath)
 			}
 			data, err := os.ReadFile(opts.EnrollTokenPath)
