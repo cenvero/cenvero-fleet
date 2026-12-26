@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Cenvero / Shubhdeep Singh
+
+import FleetKit
+import SwiftUI
+
+/// One folder of a server.
+@Observable
+final class Browser {
+    let server: String
+    private(set) var path = "/"
+    private(set) var entries: [FileEntry] = []
+    private(set) var loading = false
+    private(set) var problem: String?
+    var selection: Set<String> = []
+    private var back: [String] = []
+    private var windows = false
+
+    init(server: String) { self.server = server }
+
+    var parts: [(name: String, path: String)] {
+        let separator: Character = windows ? "\\" : "/"
+        var sofar = windows ? "" : ""
+        return path.split(separator: separator).map { part in
+            sofar += (windows && sofar.isEmpty ? "" : String(separator)) + part
+            return (String(part), windows && !sofar.contains(separator) ? sofar + "\\" : sofar)
+        }
+    }
+    var chosen: [FileEntry] { entries.filter { selection.contains($0.name) } }
+
+    func start(_ client: FleetClient?) async {
+        guard let client else {
+            (path, entries) = ("/var/log/postgresql", Demo.logFiles)
+            selection = Set(Demo.logFiles.prefix(5).map(\.name))
+            return
+        }
+        guard entries.isEmpty else { return }
+        let place = try? await client.places().servers.first { $0.name == server }
+        windows = place?.pathStyle == "windows"
+        await load(place?.initialRoot ?? "/", client)
+    }
+
+    func load(_ target: String, _ client: FleetClient?) async {
+        guard let client else { return }
+        loading = true
+        defer { loading = false }
+        do {
+            let folder = try await client.folder(server, target)
+            entries = folder.entries.map { FileEntry($0) }.sorted { ($0.isFolder ? 0 : 1, $0.name.lowercased()) < ($1.isFolder ? 0 : 1, $1.name.lowercased()) }
+            if folder.path != path { back.append(path); selection = [] } else { selection.formIntersection(entries.map(\.name)) }
+            (path, problem) = (folder.path, nil)
+        } catch is CancellationError {
+        } catch { problem = error.localizedDescription }
+    }
+
+    var canGoBack: Bool { !back.isEmpty }
+    func goBack(_ client: FleetClient?) async {
+        guard let last = back.popLast() else { return }
+        await load(last, client)
+        if !back.isEmpty { back.removeLast() } // load remembers the folder that was left
+    }
+
+    /// The full path of a new name in this folder.
+    func child(_ name: String) -> String {
+        let separator = windows ? "\\" : "/"
+        return path.hasSuffix(separator) ? path + name : path + separator + name
+    }
+}
+
+struct FilesPanel: View {
+    @Environment(AppModel.self) private var model
+    var server: String
+    @State private var browser: Browser
+    @State private var asking: Asking?
+    @State private var answer = ""
+    @State private var dropping = false
+
+    private enum Asking: Identifiable {
+        case delete([FileEntry]), rename(FileEntry), folder
+        var id: String { switch self { case .delete: "delete"; case .rename: "rename"; case .folder: "folder" } }
+    }
+
+    init(server: String) {
+        self.server = server
+        _browser = State(initialValue: Browser(server: server))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            crumbs
+            list
+            Divider()
+            footer
+        }
+        .modifier(Frame())
+        .overlay {
+            if dropping { RoundedRectangle(cornerRadius: Metrics.panel, style: .continuous).strokeBorder(Ink.accent, lineWidth: 2.5) }
+        }
+        .dropDestination(for: URL.self) { urls, _ in upload(urls) } isTargeted: { dropping = $0 }
+        .task { await browser.start(model.client) }
+        .alert(title, isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }), presenting: asking) { buttons($0) } message: { message($0) }
+    }
+
+    private var crumbs: some View {
+        HStack(spacing: 6) {
+            Button { Task { await browser.goBack(model.client) } } label: { Image(systemName: "chevron.left").font(.system(size: 12, weight: .semibold)) }
+                .buttonStyle(.plain).disabled(!browser.canGoBack).foregroundStyle(browser.canGoBack ? Ink.text : Ink.text3.opacity(0.5)).help("Back").padding(.trailing, 6)
+            Button { open("/") } label: { Image(systemName: "internaldrive").font(.system(size: 12)) }.buttonStyle(.plain).foregroundStyle(Ink.text2).help("Top folder")
+            ForEach(Array(browser.parts.enumerated()), id: \.offset) { index, part in
+                Image(systemName: "chevron.right").font(.system(size: 8.5, weight: .semibold)).foregroundStyle(Ink.text3)
+                Button(part.name) { open(part.path) }.buttonStyle(.plain)
+                    .font(.system(size: 13, weight: index == browser.parts.count - 1 ? .semibold : .regular)).lineLimit(1)
+            }
+            Spacer()
+            if browser.loading { ProgressView().controlSize(.small) }
+            Button { ask(.folder, "New folder") } label: { Image(systemName: "folder.badge.plus") }.buttonStyle(.plain).foregroundStyle(Ink.text2).help("New folder")
+        }
+        .padding(.horizontal, 16).frame(height: 46)
+    }
+
+    private var list: some View {
+        Table(browser.entries, selection: Binding(get: { browser.selection }, set: { browser.selection = $0 })) {
+            TableColumn("Name") { entry in
+                Label { Text(entry.name).lineLimit(1) } icon: { Image(systemName: entry.isFolder ? "folder.fill" : "doc.text").foregroundStyle(entry.isFolder ? Ink.accent : Ink.text3) }
+                    .font(.unit(12.5))
+            }
+            TableColumn("Size") { entry in Text(entry.isFolder ? "" : entry.size.formatted(.byteCount(style: .file))).monospacedDigit() }.width(78).alignment(.trailing)
+            TableColumn("Changed") { Text($0.changed).foregroundStyle(.secondary) }.width(112).alignment(.trailing)
+        }
+        .scrollContentBackground(.hidden)
+        .contextMenu(forSelectionType: String.self) { names in
+            let entries = browser.entries.filter { names.contains($0.name) }
+            if let entry = entries.first, entries.count == 1 {
+                if entry.isFolder { Button("Open") { open(entry.path) } }
+                Button("Rename…") { ask(.rename(entry), entry.name) }
+            }
+            if !entries.isEmpty {
+                Button("Download") { download(entries) }
+                Button("Copy path") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(entries.map(\.path).joined(separator: "\n"), forType: .string) }
+                Divider()
+                Button("Delete…", role: .destructive) { asking = .delete(entries) }
+            }
+        } primaryAction: { names in
+            if let entry = browser.entries.first(where: { names.contains($0.name) && $0.isFolder }) { open(entry.path) }
+        }
+        .overlay {
+            if let problem = browser.problem {
+                ContentUnavailableView { Label("This folder can’t be shown", systemImage: "folder.badge.questionmark") } description: { Text(problem) } actions: {
+                    Button("Try again") { open(browser.path) }
+                }
+                .background(Ink.panel)
+            } else if browser.entries.isEmpty && !browser.loading {
+                ContentUnavailableView("Empty folder", systemImage: "folder", description: Text("Drop files here to upload them."))
+            }
+        }
+    }
+
+    private var footer: some View {
+        HStack(spacing: 8) {
+            Text(summary).font(.system(size: 13, weight: .medium)).lineLimit(1)
+            Spacer()
+            if !browser.chosen.isEmpty {
+                Button("Compress") { compress() }
+                Button("Download") { download(browser.chosen) }
+                Button("Delete…", role: .destructive) { asking = .delete(browser.chosen) }
+            }
+        }
+        .controlSize(.large).padding(.horizontal, 16).frame(height: 56)
+    }
+
+    private var summary: String {
+        let chosen = browser.chosen
+        guard !chosen.isEmpty else { return browser.entries.count == 1 ? "1 item" : "\(browser.entries.count) items" }
+        let size = chosen.contains(where: \.isFolder) ? "" : ", " + chosen.reduce(0) { $0 + $1.size }.formatted(.byteCount(style: .file))
+        return "\(chosen.count) selected" + size
+    }
+
+    // MARK: Questions
+
+    private func ask(_ question: Asking, _ text: String) { answer = text; asking = question }
+    private var title: String {
+        switch asking {
+        case .delete(let entries): entries.count == 1 ? "Delete “\(entries[0].name)”?" : "Delete \(entries.count) items?"
+        case .rename(let entry): "Rename “\(entry.name)”"
+        case .folder: "New folder"
+        case nil: ""
+        }
+    }
+    @ViewBuilder private func buttons(_ question: Asking) -> some View {
+        switch question {
+        case .delete(let entries):
+            Button("Delete", role: .destructive) { change { client in for entry in entries { try await client.delete(entry.path, isFolder: entry.isFolder, server: server) } } }
+        case .rename(let entry):
+            TextField("Name", text: $answer)
+            Button("Rename") { change { [answer] in try await $0.rename(entry.path, to: answer, server: server) } }
+        case .folder:
+            TextField("Name", text: $answer)
+            Button("Create") { change { [answer, path = browser.path] in try await $0.makeFolder(answer, in: path, server: server) } }
+        }
+        Button("Cancel", role: .cancel) {}
+    }
+    @ViewBuilder private func message(_ question: Asking) -> some View {
+        if case .delete = question { Text("There is no trash on \(server). This can’t be undone.") }
+    }
+
+    // MARK: Work
+
+    private func open(_ path: String) { Task { await browser.load(path, model.client) } }
+
+    private func change(_ work: @escaping @MainActor (FleetClient) async throws -> Void) {
+        guard let client = model.client else { return }
+        model.attempt {
+            // The folder is read again also when something failed half way.
+            do { try await work(client) } catch { await browser.load(browser.path, client); throw error }
+            await browser.load(browser.path, client)
+        }
+    }
+
+    private func compress() {
+        let names = browser.chosen.map(\.name), path = browser.path
+        let archive = (names.count == 1 ? names[0] : "Archive") + ".tar.gz"
+        change { try await $0.compress(names, in: path, archive: archive, server: server) }
+    }
+
+    private func upload(_ urls: [URL]) -> Bool {
+        guard let client = model.client, !urls.isEmpty else { return false }
+        let taken = Set(browser.entries.map(\.name))
+        if let clash = urls.first(where: { taken.contains($0.lastPathComponent) }) {
+            model.report(FleetError(code: "exists", message: "“\(clash.lastPathComponent)” is already in this folder.", hint: "Rename one of them first."))
+            return false
+        }
+        model.attempt {
+            for url in urls {
+                let folder = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                try await model.transfer(try await client.copy(from: ("", url.path(percentEncoded: false)), to: (server, browser.child(url.lastPathComponent)), isFolder: folder))
+            }
+            await browser.load(browser.path, client)
+        }
+        return true
+    }
+
+    private func download(_ entries: [FileEntry]) {
+        guard let client = model.client else { return }
+        let target = URL.downloadsDirectory
+        model.attempt("Saved to Downloads") {
+            for entry in entries {
+                // Never over a file that is there already.
+                var name = entry.name, n = 2
+                while FileManager.default.fileExists(atPath: target.appending(path: name).path) { name = "\(n) " + entry.name; n += 1 }
+                try await model.transfer(try await client.copy(from: (server, entry.path), to: ("", target.appending(path: name).path(percentEncoded: false)), isFolder: entry.isFolder))
+            }
+        }
+    }
+}

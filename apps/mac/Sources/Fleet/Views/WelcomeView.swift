@@ -8,12 +8,15 @@ import SwiftUI
 struct WelcomeView: View {
     @Environment(AppModel.self) private var model
 
+    /// Whether the picture shows a working connection.
+    private var lit: Bool { model.setup == .fresh || model.setup == .ready }
+
     var body: some View {
         VStack(spacing: 0) {
             Spacer(minLength: 20)
             HStack(spacing: 0) {
-                Computer(connected: model.setup.installed).frame(width: 250)
-                Plug(connected: model.setup.installed).frame(width: 150, height: 40).offset(y: 6)
+                Computer(connected: lit).frame(width: 250)
+                Plug(connected: lit).frame(width: 150, height: 40).offset(y: 6)
                 socket
             }
             .padding(.bottom, 54)
@@ -34,12 +37,21 @@ struct WelcomeView: View {
         .animation(.smooth(duration: 0.5), value: model.setup)
     }
 
-    private var buttons: some View {
+    @ViewBuilder private var buttons: some View {
         VStack(spacing: 16) {
-            Button { model.install() } label: { Text("Install Fleet").font(.system(size: 15, weight: .semibold)).padding(.horizontal, 22) }
-                .buttonStyle(.glassProminent).tint(Glow.accent).controlSize(.extraLarge).keyboardShortcut(.defaultAction)
-            Button("I have it somewhere else…") {}.buttonStyle(.plain).foregroundStyle(Glow.text3).font(.system(size: 13))
+            switch model.setup {
+            case .looking: ProgressView().controlSize(.large)
+            case .missing, .untrusted: main("Install Fleet") { model.install() }
+            case .tooOld: main("Update Fleet") { model.install() }
+            case .fresh: main("Set up Fleet") { model.setUp() }
+            default: main("Try again") { model.tryAgain() }
+            }
         }
+    }
+
+    private func main(_ title: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) { Text(title).font(.system(size: 15, weight: .semibold)).padding(.horizontal, 22) }
+            .buttonStyle(.glassProminent).tint(Glow.accent).controlSize(.extraLarge).keyboardShortcut(.defaultAction)
     }
 
     private func progress(_ step: Int) -> some View {
@@ -61,11 +73,11 @@ struct WelcomeView: View {
     private var socket: some View {
         VStack(spacing: 8) {
             ForEach(0..<3) { _ in
-                HStack { Light(health: model.setup.installed ? .ok : .pending); Spacer(); Slats(value: model.setup.installed ? 0.35 : 0, count: 16, dimmed: true).frame(width: 90, height: 14) }
+                HStack { Light(health: lit ? .ok : .pending); Spacer(); Slats(value: lit ? 0.35 : 0, count: 16, dimmed: true).frame(width: 90, height: 14) }
                     .padding(.horizontal, 16).frame(width: 210, height: 42).modifier(Plate())
             }
         }
-        .opacity(model.setup.installed ? 1 : 0.55)
+        .opacity(lit ? 1 : 0.55)
     }
 }
 

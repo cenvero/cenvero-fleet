@@ -26,6 +26,11 @@ struct PlaybooksView: View {
                     }
                     library
                 }
+            } else {
+                PageHeader(title: "Your playbooks, on your servers", subtitle: "Ansible playbooks run through Fleet, with its servers, rules and history.")
+                Stage {
+                    ContentUnavailableView("No playbooks yet", systemImage: "book.closed", description: Text("This part of Fleet is being built.")).padding(.vertical, 90)
+                }
             }
         }
     }
@@ -38,7 +43,7 @@ struct PlaybooksView: View {
                     Text("Its last lines say that the network card ens18 is missing.").foregroundStyle(Ink.text2)
                 }
                 Spacer()
-                Button("See it on the time line") { model.page = .activity }.buttonStyle(.glass)
+                Button("See it in Activity") { model.page = .activity }.buttonStyle(.glass)
                 Button("Try to reconnect") {}.buttonStyle(.glassProminent)
             }
             .controlSize(.large)

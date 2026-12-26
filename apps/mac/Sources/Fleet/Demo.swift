@@ -40,7 +40,7 @@ enum Demo {
     static let insights: [Insight] = [
         Insight(id: "disk", server: "db-01", kind: .diskFull, title: "db-01 will be full in about 3 days", detail: "Its log folder has grown by 62 GB since Monday.",
                 series: wave(seed: 9, base: 0.745, swing: 0.002, count: 33) + (1...7).map { 0.756 + Double($0) * 0.022 },
-                actions: [.init(id: "open", title: "Look at the logs"), .init(id: "later", title: "Remind me tomorrow")]),
+                actions: [.init(id: "open-files", title: "Look at the logs"), .init(id: "later", title: "Remind me tomorrow")]),
         Insight(id: "quiet", server: "backup-01", kind: .offline, title: "backup-01 stopped answering at 11:52", detail: "The playbook patch-debian had restarted it two minutes before.",
                 series: wave(seed: 11, base: 0.3, swing: 0.05, count: 30) + [0.5, 0.66] + Array(repeating: nil, count: 10),
                 actions: [.init(id: "reconnect", title: "Try to reconnect"), .init(id: "history", title: "See what happened")]),
@@ -89,6 +89,14 @@ enum Demo {
         Playbook(name: "backups.yml", status: "No changes, Thursday"),
         Playbook(name: "firewall.yml", status: "Never run"),
     ]
+
+    static let services: [API.Service] = {
+        func service(_ name: String, _ what: String, _ sub: String = "running", failed: Bool = false) -> API.Service {
+            API.Service(name: name + ".service", activeState: failed ? "failed" : sub == "running" ? "active" : "inactive", subState: failed ? "failed" : sub, description: what, failed: failed, tracked: true)
+        }
+        return [service("postgresql", "PostgreSQL 18"), service("pgbouncer", "Connection pool"), service("node-exporter", "Readings for Prometheus", failed: true), service("ssh", "OpenBSD Secure Shell server"),
+                service("cron", "Regular jobs"), service("fleet-agent", "Fleet agent"), service("apt-daily", "Daily package lists", "dead")]
+    }()
 
     static let logFiles: [FileEntry] = [
         ("21.log", 11_800, "Mon 23:59"), ("22.log", 12_100, "Tue 23:59"), ("23.log", 12_400, "Wed 23:59"), ("24.log", 12_200, "Thu 23:59"), ("25.log", 12_600, "Fri 23:59"),

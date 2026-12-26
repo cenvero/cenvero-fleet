@@ -6,75 +6,123 @@ import SwiftUI
 
 /// Where the app stands with the fleet controller on this Mac.
 enum Setup: Equatable {
+    case looking
     case missing
     case installing(step: Int)
+    /// Installed, but never set up.
+    case fresh
+    case untrusted(String)
+    case tooOld
+    case disabled
+    case failed(String)
     case ready
 
     static let steps = ["Downloading Fleet", "Checking both signatures", "Installing", "Starting the controller"]
 
-    var installed: Bool { self == .ready }
     var title: String {
         switch self {
+        case .looking: "Looking for Fleet"
         case .missing: "Fleet isn’t on this Mac yet"
         case .installing: "Getting Fleet ready"
+        case .fresh: "Ready for your first server"
+        case .untrusted: "This copy of Fleet can’t be trusted"
+        case .tooOld: "Fleet needs an update"
+        case .disabled: "The app is switched off"
+        case .failed: "Fleet doesn’t answer"
         case .ready: "Connected"
         }
     }
     var text: String {
         switch self {
+        case .looking, .ready: " "
         case .missing: "This app shows and controls your servers. The work is done by the Fleet controller, which runs quietly in the background."
         case .installing: "This takes about a minute. Nothing on your servers changes."
-        case .ready: ""
+        case .fresh: "Fleet is installed. One click creates its keys and settings on this Mac, and you can start."
+        case .untrusted(let path): "Other users of this Mac can change \(path). Repair its permissions or install Fleet again."
+        case .tooOld: "The version on this Mac is from before the app. Update it once, and everything you have set up stays."
+        case .disabled: "Someone turned off app.enabled in Fleet’s settings on this Mac."
+        case .failed(let message): message
         }
     }
 }
 
+/// A short message at the bottom of the window.
+struct Notice: Identifiable, Equatable {
+    var id = UUID()
+    var text: String
+    var hint: String?
+    var isProblem = false
+}
+
 @Observable
 final class AppModel {
-    enum Page: Hashable { case home, activity, run, playbooks, group(String) }
+    enum Page: Hashable { case home, activity, run, playbooks, approvals, group(String) }
 
-    var setup: Setup = .ready
+    var setup: Setup = .looking
+    /// False while a lost connection is being restored.
+    var online = true
     var page: Page = .home
     /// The servers that are opened on top of the page.
     var path: [String] = []
     var paletteOpen = false
     var query = ""
+    var addingServer = false
+    var notice: Notice?
 
-    var servers: [Server] = Demo.servers
-    var insights: [Insight] = Demo.insights
-    var history: History = Demo.history
-    var answers: [AnswerGroup] = Demo.answers
-    var playbooks: [Playbook] = Demo.playbooks
+    var servers: [Server] = []
+    var insights: [Insight] = []
+    var history = History(from: .now.addingTimeInterval(-86400), to: .now, rows: [], events: [])
+    var hours = 24
+    var playbooks: [Playbook] = []
+    var approvals: [API.Approval] = []
+    var hello: API.Hello?
+    let runner = Runner()
 
-    var groups: [String] {
-        servers.reduce(into: []) { if !$0.contains($1.group) { $0.append($1.group) } }
+    /// The daemon; nil in the demo.
+    private(set) var client: FleetClient?
+    let isDemo: Bool
+
+    init(demo: Bool = CommandLine.arguments.contains("--demo") || ProcessInfo.processInfo.environment["FLEET_SNAPSHOTS"] != nil) {
+        isDemo = demo
+        guard demo else { return }
+        setup = .ready
+        servers = Demo.servers; insights = Demo.insights; history = Demo.history; playbooks = Demo.playbooks
+        runner.show(command: "nginx -v", servers: ["web-01", "web-02", "web-03"], groups: Demo.answers)
     }
+
+    // MARK: What is shown
+
+    var groups: [String] { servers.reduce(into: []) { if !$0.contains($1.group) { $0.append($1.group) } } }
 
     var visibleServers: [Server] {
         guard case .group(let name) = page else { return servers }
         return servers.filter { $0.group == name }
     }
-
+    /// What is about one of the servers shown, the most urgent one per server.
     var visibleInsights: [Insight] {
         let names = Set(visibleServers.map(\.name))
-        return insights.filter { names.contains($0.server) }
+        var seen: Set<String> = []
+        return insights.filter { names.contains($0.server) && seen.insert($0.server).inserted }
     }
+    /// What is about the fleet itself.
+    var generalInsights: [Insight] { insights.filter { $0.server.isEmpty } }
 
     /// How things are, in one sentence.
     var headline: String {
-        switch visibleInsights.count {
+        if visibleServers.isEmpty { return "No servers yet" }
+        return switch visibleInsights.count {
         case 0: "All is well"
         case 1: "One server needs you"
         case let n: "\(Self.spelled(n)) servers need you"
         }
     }
-
     var subline: String {
+        if visibleServers.isEmpty { return "Add the first one, and it shows up here." }
         let calm = visibleServers.count - visibleInsights.count
-        return visibleInsights.isEmpty ? "All \(calm) servers are running normally." : "The other \(Self.spelled(calm).lowercased()) are running normally."
+        if visibleInsights.isEmpty { return calm == 1 ? "Your server is running normally." : "All \(Self.spelled(calm).lowercased()) servers are running normally." }
+        return calm == 0 ? "" : calm == 1 ? "The other one is running normally." : "The other \(Self.spelled(calm).lowercased()) are running normally."
     }
-
-    private static func spelled(_ n: Int) -> String {
+    static func spelled(_ n: Int) -> String {
         let words = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve"]
         return words.indices.contains(n) ? words[n] : "\(n)"
     }
@@ -82,28 +130,264 @@ final class AppModel {
     func server(_ name: String) -> Server? { servers.first { $0.name == name } }
     func insight(for name: String) -> Insight? { insights.first { $0.server == name } }
 
+    // MARK: Going places
+
     func show(_ page: Page) {
         self.page = page
         path = []
     }
-
     func open(_ name: String) {
         if case .group = page {} else { page = .home }
         path = [name]
     }
-
     func openPalette() {
         query = ""
         paletteOpen = true
     }
 
+    // MARK: Connection
+
+    /// Finds the controller, connects and stays connected.
+    func stayConnected() async {
+        guard !isDemo else { return }
+        while !Task.isCancelled {
+            do {
+                guard let controller = try Controller.find() else { setup = .missing; return }
+                let state = try await controller.connect()
+                switch state.status {
+                case "ready":
+                    guard let socket = state.socket else { throw Controller.Problem.failed("Fleet did not say where it listens.") }
+                    try await follow(FleetClient(socket: socket))
+                case "not-initialized": setup = .fresh; return
+                case "disabled": setup = .disabled; return
+                default: throw Controller.Problem.failed(state.message ?? "")
+                }
+            } catch Controller.Problem.untrusted(let path) { setup = .untrusted(path); return
+            } catch Controller.Problem.tooOld { setup = .tooOld; return
+            } catch Controller.Problem.failed(let message) { lost(message)
+            } catch is CancellationError { return
+            } catch { lost(error.localizedDescription) }
+            try? await Task.sleep(for: .seconds(online ? 0.3 : 3))
+        }
+    }
+
+    private func lost(_ message: String) {
+        // What was shown stays; only without anything to show does it fill the window.
+        if setup == .ready { online = false } else { setup = .failed(message) }
+    }
+
+    /// Shows what the daemon has and what it says has changed, until the
+    /// connection ends.
+    private func follow(_ client: FleetClient) async throws {
+        self.client = client
+        runner.client = client
+        let events = try await client.stream("/api/app/events")
+        for try await event in events {
+            switch event.event {
+            case "ready":
+                hello = try await client.hello()
+                try await refresh(Set(Topic.allCases))
+                withAnimation(.smooth(duration: 0.5)) { setup = .ready; online = true }
+            case "changed":
+                struct Change: Decodable { var topics: [String] }
+                let change = try API.decoder().decode(Change.self, from: Data(event.data.utf8))
+                try await refresh(Set(change.topics.compactMap(Topic.init)))
+            default: break
+            }
+        }
+    }
+
+    enum Topic: String, CaseIterable { case overview, insights, history, alerts, approvals, updates, config }
+
+    private func refresh(_ topics: Set<Topic>) async throws {
+        guard let client else { return }
+        if topics.contains(.history) { history = History(try await client.history(hours: hours, buckets: Self.buckets(hours))) }
+        if !topics.isDisjoint(with: [.overview, .alerts, .history]) {
+            let loads = Dictionary(history.rows.map { ($0.server, $0.load) }, uniquingKeysWith: { a, _ in a })
+            let rows = try await client.overview().servers.map { Server($0, history: (loads[$0.name] ?? []).map { $0.map { $0 * 100 } }) }
+            withAnimation(.smooth) { servers = rows }
+        }
+        if !topics.isDisjoint(with: [.insights, .overview, .alerts, .approvals, .updates]) {
+            let items = try await client.insights().insights.map(Insight.init)
+            withAnimation(.smooth) { insights = items }
+        }
+        if topics.contains(.approvals) { approvals = try await client.approvals() }
+        if topics.contains(.config) { hello = try await client.hello() }
+    }
+
+    static func buckets(_ hours: Int) -> Int { switch hours { case ...1: 30; case ...24: 48; case ...168: 56; default: 60 } }
+
+    func showHours(_ value: Int) {
+        hours = value
+        guard !isDemo else { return }
+        attempt { try await self.refresh([.history]) }
+    }
+
+    /// First-time setup after a fresh installation.
+    func setUp() {
+        Task {
+            do {
+                let state = try await Controller.find()?.setUp()
+                if state?.status == "error" { setup = .failed(state?.message ?? "") } else { setup = .looking; await stayConnected() }
+            } catch { setup = .failed(error.localizedDescription) }
+        }
+    }
+    func tryAgain() {
+        setup = .looking
+        Task { await stayConnected() }
+    }
+    func install() { setup = .installing(step: 0) }
+
+    // MARK: Doing things
+
+    /// Does work and says so when it fails.
+    func attempt(_ done: String? = nil, _ work: @escaping @MainActor () async throws -> Void) {
+        Task {
+            do {
+                try await work()
+                if let done { say(done) }
+            } catch is CancellationError {
+            } catch { report(error) }
+        }
+    }
+    func report(_ error: any Error) {
+        let problem = error as? FleetError
+        notice = Notice(text: problem?.message ?? error.localizedDescription, hint: problem?.hint, isProblem: true)
+    }
+    func say(_ text: String) { notice = Notice(text: text) }
+
     func act(_ insight: Insight, _ action: Insight.Action) {
         switch action.id {
-        case "open": open(insight.server)
+        case "open-files", "open-terminal", "view-logs": open(insight.server)
         case "history": show(.activity)
+        case "review-approval": show(.approvals)
+        case "reconnect": reconnect(insight.server)
+        case "ack-alerts": attempt { try await self.client?.acknowledge(action.alerts) }
+        case "restart-service":
+            guard let unit = action.unit else { return }
+            attempt("\(unit) was restarted on \(insight.server)") { try await self.client?.act(on: unit, server: insight.server, action: "restart", confirmed: true) }
+        case "apply-update": attempt("Fleet is updating itself and the agents") { _ = try await self.client?.applyUpdate() }
         default: break
         }
     }
 
-    func install() { setup = .installing(step: 0) }
+    func reconnect(_ name: String) {
+        guard let client else { return }
+        attempt("\(name) answers again") {
+            let run = try await client.command(["server", "reconnect"], ["--", name])
+            try await self.finish(run)
+        }
+    }
+
+    /// Waits for a file transfer.
+    func transfer(_ id: String) async throws {
+        guard let client else { return }
+        for try await event in try await client.stream("/api/progress", [("id", id)]) {
+            guard let now = try? API.decoder().decode(API.Transfer.self, from: Data(event.data.utf8)) else { continue }
+            if let error = now.error { throw FleetError(code: "failed", message: error) }
+            notice = Notice(id: Self.progressNotice, text: "\(now.label), \(Int(now.percent)) %")
+            if now.done { notice = nil; return }
+        }
+    }
+    private static let progressNotice = UUID()
+
+    /// Waits for a fleet command and throws what it printed when it fails.
+    func finish(_ run: API.Run, output: ((String) -> Void)? = nil) async throws {
+        guard let client else { return }
+        struct Chunk: Decodable { var stream, text: String }
+        var said = ""
+        for try await event in try await client.stream("/api/runs/stream", [("id", run.id)]) {
+            if event.event == "chunk", let chunk = try? API.decoder().decode(Chunk.self, from: Data(event.data.utf8)) {
+                said += chunk.text
+                output?(chunk.text)
+            } else if event.event == "status", let now = try? API.decoder().decode(API.Run.self, from: Data(event.data.utf8)), now.state != "running" {
+                guard now.state == "ok" else {
+                    let last = said.split(separator: "\n").last { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.map(String.init)
+                    throw FleetError(code: "failed", message: last ?? now.error ?? "The command failed.")
+                }
+                return
+            }
+        }
+    }
+}
+
+/// A command on several servers, and what they answered.
+@Observable
+final class Runner {
+    enum Phase: Equatable { case idle, running, done, cancelled }
+    var command = ""
+    var targets: Set<String> = []
+    private(set) var asked: [String] = []
+    private(set) var groups: [AnswerGroup] = []
+    private(set) var pending: [String] = []
+    private(set) var phase = Phase.idle
+    private(set) var ran = ""
+    private(set) var seconds = 0.0
+    /// The daemon wants a yes before this one.
+    var question: String?
+    var client: FleetClient?
+    private var id: String?
+    private var following: Task<Void, Never>?
+
+    func show(command: String, servers: [String], groups: [AnswerGroup]) {
+        (self.command, ran, targets, asked, self.groups, phase, seconds) = (command, command, Set(servers), servers, groups, .done, 0.4)
+    }
+
+    var title: String {
+        switch phase {
+        case .idle: return "Ask all your servers at once"
+        case .running: return pending.isEmpty ? "Asking" : "Waiting for \(pending.count) of \(asked.count)"
+        case .cancelled: return "Stopped"
+        case .done:
+            if groups.count <= 1 { return groups.first.map { $0.status == "ok" ? (asked.count == 1 ? "Done" : "All agree") : "It did not work" } ?? "No answer" }
+            let common = groups.max { $0.servers.count < $1.servers.count }?.servers.count ?? 0, rest = asked.count - common
+            return "\(AppModel.spelled(common)) \(common == 1 ? "says one thing" : "agree"), \(AppModel.spelled(rest).lowercased()) \(rest == 1 ? "is" : "are") different"
+        }
+    }
+    var subtitle: String {
+        phase == .idle ? "Equal answers are put together, so you only read what differs."
+            : "\(ran) on \(asked.count == 1 ? asked[0] : "\(asked.count) servers")" + (phase == .done ? ", \(seconds.formatted(.number.precision(.fractionLength(1)))) seconds" : "")
+    }
+
+    func run(in model: AppModel, confirmed: Bool = false) {
+        guard let client, !command.trimmingCharacters(in: .whitespaces).isEmpty, !targets.isEmpty else { return }
+        let (command, servers) = (command, targets.sorted())
+        model.attempt {
+            do {
+                let id = try await client.run(command, on: servers, confirmed: confirmed)
+                self.follow(id, command: command, servers: servers, in: model)
+            } catch let error as FleetError where error.code == "confirm-required" {
+                self.question = error.message
+            }
+        }
+    }
+
+    func stop(in model: AppModel) {
+        guard let id else { return }
+        model.attempt { try await self.client?.cancelExec(id) }
+    }
+
+    func follow(_ id: String, command: String, servers: [String], in model: AppModel) {
+        guard let client else { return }
+        following?.cancel()
+        self.id = id
+        withAnimation(.smooth) { (ran, asked, pending, groups, phase) = (command, servers, servers, [], .running) }
+        following = Task {
+            do {
+                for try await event in try await client.stream("/api/app/exec/stream", [("id", id)]) where ["group", "result", "done"].contains(event.event) {
+                    // The daemon has it all together; reading it again keeps the app simple.
+                    let now = try await client.exec(id)
+                    withAnimation(.smooth) {
+                        groups = (now.groups ?? []).map(AnswerGroup.init)
+                        pending = now.pending ?? []
+                        if now.state != "running" {
+                            phase = now.state == "done" ? .done : .cancelled
+                            seconds = (now.endedAt ?? .now).timeIntervalSince(now.startedAt)
+                        }
+                    }
+                }
+            } catch is CancellationError {
+            } catch { model.report(error); phase = .cancelled }
+        }
+    }
 }

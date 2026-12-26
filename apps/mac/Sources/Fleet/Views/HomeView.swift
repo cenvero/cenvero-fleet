@@ -10,10 +10,46 @@ struct HomeView: View {
     var body: some View {
         Page {
             PageHeader(title: model.headline, subtitle: model.subline)
+            ForEach(model.generalInsights) { GeneralInsight(insight: $0) }
             Stage {
-                Rack(servers: model.visibleServers, insights: model.visibleInsights, open: { model.open($0.name) }, act: model.act)
+                if model.visibleServers.isEmpty { empty } else {
+                    Rack(servers: model.visibleServers, insights: model.visibleInsights, open: { model.open($0.name) }, act: model.act)
+                }
             }
-            .animation(.smooth, value: model.visibleServers)
         }
+    }
+
+    private var empty: some View {
+        HStack(spacing: 44) {
+            Computer().frame(width: 190)
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Your Mac is ready").font(.system(size: 22, weight: .semibold))
+                Text("Give Fleet the address of a server you can sign in to. It installs a small agent there, and from then on the server is wired to this Mac.")
+                    .font(.system(size: 14.5)).foregroundStyle(Glow.text2).lineSpacing(3).frame(maxWidth: 420, alignment: .leading)
+                Button { model.addingServer = true } label: { Text("Add a server").fontWeight(.semibold).padding(.horizontal, 10) }
+                    .buttonStyle(.glassProminent).tint(Glow.accent).controlSize(.extraLarge).padding(.top, 6)
+            }
+        }
+        .frame(maxWidth: .infinity).padding(.vertical, 96)
+    }
+}
+
+/// Something about the fleet itself, such as an update or a request.
+private struct GeneralInsight: View {
+    @Environment(AppModel.self) private var model
+    var insight: Insight
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Image(systemName: insight.kind == .update ? "arrow.down.circle" : insight.kind == .approval ? "person.2" : "info.circle")
+                .font(.system(size: 19, weight: .medium)).foregroundStyle(Ink.accent)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(insight.title).font(.system(size: 14, weight: .semibold))
+                if !insight.detail.isEmpty { Text(insight.detail).font(.system(size: 13)).foregroundStyle(Ink.text2) }
+            }
+            Spacer()
+            ForEach(insight.actions, id: \.self) { action in Button(action.title) { model.act(insight, action) }.buttonStyle(.glass) }
+        }
+        .panel(padding: 16)
     }
 }

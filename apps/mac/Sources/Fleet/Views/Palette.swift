@@ -21,9 +21,11 @@ struct Palette: View {
         for server in model.servers {
             all.append(Entry(symbol: "server.rack", title: server.name, hint: server.doing) { model.open(server.name) })
             all.append(Entry(symbol: "apple.terminal", title: "Terminal on \(server.name)", hint: "") { model.open(server.name) })
+            if server.health == .offline { all.append(Entry(symbol: "arrow.clockwise", title: "Reconnect \(server.name)", hint: "") { model.reconnect(server.name) }) }
         }
-        for playbook in model.playbooks { all.append(Entry(symbol: "book.closed", title: "Run \(playbook.name)", hint: playbook.status) { model.page = .playbooks }) }
-        all.append(Entry(symbol: "plus", title: "Add a server", hint: "") {})
+        for playbook in model.playbooks { all.append(Entry(symbol: "book.closed", title: "Run \(playbook.name)", hint: playbook.status) { model.show(.playbooks) }) }
+        all.append(Entry(symbol: "plus", title: "Add a server", hint: "") { model.addingServer = true })
+        all.append(Entry(symbol: "command", title: "Run a command on many servers", hint: "") { model.show(.run) })
         let words = model.query.lowercased().split(separator: " ")
         return Array(all.filter { entry in words.allSatisfy { (entry.title + " " + entry.hint).lowercased().contains($0) } }.prefix(7))
     }

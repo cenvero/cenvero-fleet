@@ -30,12 +30,18 @@ public struct Server: Identifiable, Hashable, Sendable {
 
 /// Something that needs the user, with what they can do about it.
 public struct Insight: Identifiable, Hashable, Sendable {
-    public enum Kind: String, Sendable { case diskFull, offline, serviceFailed, approval, update, alert }
+    public enum Kind: String, Sendable { case diskFull = "disk-full", offline, memory, serviceFailed = "service-failed", approval, update, alert }
     public struct Action: Hashable, Sendable {
         public var id, title: String
-        public init(id: String, title: String) { self.id = id; self.title = title }
+        /// The service, the alerts or the request it is about.
+        public var unit, approval: String?
+        public var alerts: [String]
+        public init(id: String, title: String, unit: String? = nil, approval: String? = nil, alerts: [String] = []) {
+            self.id = id; self.title = title; self.unit = unit; self.approval = approval; self.alerts = alerts
+        }
     }
     public var id: String
+    /// Empty when it is not about one server.
     public var server: String
     public var kind: Kind
     public var title, detail: String
@@ -50,7 +56,7 @@ public struct Insight: Identifiable, Hashable, Sendable {
 }
 
 public struct ActivityEvent: Identifiable, Hashable, Sendable {
-    public enum Kind: String, Sendable { case exec, playbook, deploy, alert, offline, reboot }
+    public enum Kind: String, Sendable { case exec, playbook, deploy, transfer, service, alert, offline, online, reboot, config }
     public var id: String
     public var at: Date
     public var kind: Kind
@@ -89,6 +95,8 @@ public struct AnswerGroup: Identifiable, Hashable, Sendable {
     public var servers: [String]
     public var exitCode: Int
     public var output: String
+    /// ok, failed, timeout, error, blocked, staged or cancelled.
+    public var status = "ok"
     public init(servers: [String], exitCode: Int, output: String) {
         self.servers = servers; self.exitCode = exitCode; self.output = output
     }
@@ -119,8 +127,9 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
     public var isFolder: Bool
     public var size: Int64
     public var changed: String
-    public init(name: String, isFolder: Bool = false, size: Int64, changed: String) {
-        self.name = name; self.isFolder = isFolder; self.size = size; self.changed = changed
+    public var path: String
+    public init(name: String, isFolder: Bool = false, size: Int64, changed: String, path: String = "") {
+        self.name = name; self.isFolder = isFolder; self.size = size; self.changed = changed; self.path = path
     }
 }
 

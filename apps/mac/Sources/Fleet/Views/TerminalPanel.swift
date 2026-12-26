@@ -2,63 +2,146 @@
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
 import AppKit
+import FleetKit
 import SwiftTerm
 import SwiftUI
 
 struct TerminalPanel: View {
+    @Environment(AppModel.self) private var model
     var server: String
+    @State private var session = TerminalSession()
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Metrics.panel, style: .continuous)
-        TerminalSurface(server: server)
+        TerminalSurface(session: session)
             .padding(.leading, 14).padding(.vertical, 12).padding(.trailing, 4)
             .background(SwiftUI.Color(hex: 0x161714), in: shape)
             .overlay { shape.strokeBorder(.white.opacity(0.10)) }
+            .overlay { if let ended = session.ended { over(ended) } }
             .clipShape(shape)
             .environment(\.colorScheme, .dark)
             .accessibilityLabel("Terminal on \(server)")
+            .task(id: server) { await session.run(on: server, client: model.client) }
+    }
+
+    private func over(_ text: String) -> some View {
+        VStack(spacing: 14) {
+            Text(text).font(.system(size: 14)).foregroundStyle(Glow.text2).multilineTextAlignment(.center).frame(maxWidth: 320)
+            Button("Open again") { Task { await session.run(on: server, client: model.client) } }.buttonStyle(PlateButton(prominent: false))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(SwiftUI.Color(hex: 0x161714).opacity(0.9))
     }
 }
 
-/// The terminal emulator. What the user types goes to the session, what the
-/// session prints comes back in.
-private struct TerminalSurface: NSViewRepresentable {
-    var server: String
+/// A shell on a server: what is typed goes out in order, what it prints comes in.
+@Observable
+final class TerminalSession: NSObject {
+    /// Why it is over; nil while it runs.
+    private(set) var ended: String?
+    @ObservationIgnored let view = TerminalView(frame: .init(x: 0, y: 0, width: 560, height: 400))
+    @ObservationIgnored private var client: FleetClient?
+    @ObservationIgnored private var id: String?
+    @ObservationIgnored private var typed = Data()
+    @ObservationIgnored private var sending = false
+    @ObservationIgnored private var resizing: Task<Void, Never>?
 
-    func makeCoordinator() -> Session { Session() }
-
-    func makeNSView(context: Context) -> TerminalView {
-        let view = TerminalView(frame: .init(x: 0, y: 0, width: 560, height: 400))
+    override init() {
+        super.init()
         view.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         view.nativeBackgroundColor = NSColor(SwiftUI.Color(hex: 0x161714))
         view.nativeForegroundColor = NSColor(Glow.text)
         view.caretColor = NSColor(Glow.accent)
         view.selectedTextBackgroundColor = NSColor(Glow.accent.opacity(0.35))
-        view.terminalDelegate = context.coordinator
-        view.feed(text: Demo.terminal(server))
-        return view
+        view.terminalDelegate = self
     }
 
+    func run(on server: String, client: FleetClient?) async {
+        guard let client else { return view.feed(text: Demo.terminal(server)) }
+        self.client = client
+        ended = nil
+        // The first layout decides how many columns the shell gets.
+        try? await Task.sleep(for: .milliseconds(120))
+        do {
+            let size = view.getTerminal().getDims()
+            let terminal = try await client.openTerminal(server, columns: max(20, size.cols), rows: max(5, size.rows))
+            id = terminal.id
+            defer { close(terminal.id, client) }
+            var after = "0", failures = 0
+            while !Task.isCancelled {
+                do {
+                    for try await event in try await client.stream("/api/term/stream", [("id", terminal.id), ("after", after)]) {
+                        failures = 0
+                        if event.event == "data", let bytes = Data(base64Encoded: event.data) {
+                            after = event.id ?? after
+                            view.feed(byteArray: ArraySlice(bytes))
+                        } else if event.event == "exit" {
+                            ended = "The session on \(server) has ended."
+                            return
+                        }
+                    }
+                } catch let error as FleetError where error.status == 0 && failures < 5 {
+                    failures += 1 // the connection broke, the session is still there
+                    try await Task.sleep(for: .seconds(failures))
+                }
+            }
+        } catch is CancellationError {
+        } catch { ended = error.localizedDescription }
+    }
+
+    private func close(_ terminal: String, _ client: FleetClient) {
+        id = nil
+        Task { try? await client.closeTerminal(terminal) }
+    }
+
+    /// One request at a time, or letters could overtake each other.
+    private func flush() {
+        guard !sending, !typed.isEmpty, let id, let client else { return }
+        sending = true
+        let part = typed.prefix(32 << 10)
+        typed.removeFirst(part.count)
+        Task {
+            do { try await client.type(Data(part), into: id) } catch { ended = ended ?? error.localizedDescription }
+            sending = false
+            flush()
+        }
+    }
+}
+
+extension TerminalSession: @preconcurrency TerminalViewDelegate {
+    func send(source: TerminalView, data: ArraySlice<UInt8>) {
+        guard client != nil else { return source.feed(byteArray: data) }
+        typed.append(contentsOf: data)
+        flush()
+    }
+    func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
+        guard let id, let client else { return }
+        resizing?.cancel()
+        resizing = Task {
+            try? await Task.sleep(for: .milliseconds(80)) // while the window is dragged only the last size counts
+            if !Task.isCancelled { try? await client.resize(id, columns: newCols, rows: newRows) }
+        }
+    }
+    func setTerminalTitle(source: TerminalView, title: String) {}
+    func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
+    func scrolled(source: TerminalView, position: Double) {}
+    func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
+        if let url = URL(string: link), ["http", "https"].contains(url.scheme) { NSWorkspace.shared.open(url) }
+    }
+    func bell(source: TerminalView) { NSSound.beep() }
+    func clipboardCopy(source: TerminalView, content: Data) {
+        guard let text = String(data: content, encoding: .utf8) else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+    /// A server may not read what is on the clipboard.
+    func clipboardRead(source: TerminalView) -> Data? { nil }
+    func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {}
+    func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
+}
+
+private struct TerminalSurface: NSViewRepresentable {
+    var session: TerminalSession
+    func makeNSView(context: Context) -> TerminalView { session.view }
     func updateNSView(_ view: TerminalView, context: Context) {}
-
-    final class Session: NSObject, @preconcurrency TerminalViewDelegate {
-        func send(source: TerminalView, data: ArraySlice<UInt8>) { source.feed(byteArray: data) }
-        func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {}
-        func setTerminalTitle(source: TerminalView, title: String) {}
-        func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
-        func scrolled(source: TerminalView, position: Double) {}
-        func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
-            if let url = URL(string: link), ["http", "https"].contains(url.scheme) { NSWorkspace.shared.open(url) }
-        }
-        func bell(source: TerminalView) { NSSound.beep() }
-        func clipboardCopy(source: TerminalView, content: Data) {
-            guard let text = String(data: content, encoding: .utf8) else { return }
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text, forType: .string)
-        }
-        /// A server may not read what is on the clipboard.
-        func clipboardRead(source: TerminalView) -> Data? { nil }
-        func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {}
-        func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
-    }
 }

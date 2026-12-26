@@ -3,6 +3,8 @@ name: ci
 on:
   push:
     branches: ["**"]
+    # The apps have a workflow of their own (apps.yml).
+    paths-ignore: ["apps/**", ".github/workflows/apps.yml"]
   pull_request:
     branches: [main]
 

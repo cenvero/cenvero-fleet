@@ -13,10 +13,14 @@ struct FleetApp: App {
                 .environment(model)
                 .frame(minWidth: 1040, minHeight: 640)
                 .task { await Snapshots.takeIfAsked(model) }
+                .task { await model.stayConnected() }
         }
         .defaultSize(width: 1380, height: 900)
         .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("Add Server…") { model.addingServer = true }.keyboardShortcut("n")
+            }
             CommandGroup(after: .toolbar) {
                 Button("Search…") { model.openPalette() }.keyboardShortcut("k")
                 Divider()
@@ -24,6 +28,7 @@ struct FleetApp: App {
                 Button("Activity") { model.show(.activity) }.keyboardShortcut("2")
                 Button("Run") { model.show(.run) }.keyboardShortcut("3")
                 Button("Playbooks") { model.show(.playbooks) }.keyboardShortcut("4")
+                Button("Approvals") { model.show(.approvals) }.keyboardShortcut("5")
             }
         }
 

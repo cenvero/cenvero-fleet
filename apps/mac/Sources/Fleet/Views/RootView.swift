@@ -27,11 +27,16 @@ struct RootView: View {
                 }
                 ToolbarSpacer(.fixed)
                 ToolbarItem {
-                    Button { } label: { Label("Add server", systemImage: "plus") }.help("Add a server (⌘N)")
+                    Button { model.addingServer = true } label: { Label("Add server", systemImage: "plus") }.help("Add a server (⌘N)")
                 }
             }
         }
         .tint(Ink.accent)
+        .sheet(isPresented: $model.addingServer) { AddServer().environment(model) }
+        .overlay(alignment: .bottom) {
+            if let notice = model.notice { NoticeView(notice: notice).padding(.bottom, 24).transition(.move(edge: .bottom).combined(with: .opacity)) }
+        }
+        .animation(.smooth(duration: 0.3), value: model.notice)
         .overlay {
             if model.paletteOpen {
                 ZStack(alignment: .top) {
@@ -50,6 +55,7 @@ struct RootView: View {
         case .activity: ActivityView()
         case .run: RunView()
         case .playbooks: PlaybooksView()
+        case .approvals: ApprovalsView()
         }
     }
 }
@@ -60,10 +66,11 @@ private struct Sidebar: View {
     var body: some View {
         @Bindable var model = model
         List(selection: Binding(get: { model.page }, set: { model.show($0) })) {
-            Label("Fleet", systemImage: "server.rack").badge(model.insights.count).tag(AppModel.Page.home)
+            Label("Fleet", systemImage: "server.rack").badge(Set(model.insights.map(\.server)).subtracting([""]).count).tag(AppModel.Page.home)
             Label("Activity", systemImage: "waveform.path.ecg").tag(AppModel.Page.activity)
             Label("Run", systemImage: "apple.terminal").tag(AppModel.Page.run)
             Label("Playbooks", systemImage: "book.closed").tag(AppModel.Page.playbooks)
+            Label("Approvals", systemImage: "person.2").badge(model.approvals.filter { $0.status == "pending" }.count).tag(AppModel.Page.approvals)
             Section("Groups") {
                 ForEach(model.groups, id: \.self) { group in
                     Label(group, systemImage: "square.stack.3d.up").badge(Text("\(model.servers.filter { $0.group == group }.count)").foregroundStyle(.secondary)).tag(AppModel.Page.group(group))
@@ -73,11 +80,34 @@ private struct Sidebar: View {
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom) {
             HStack(spacing: 9) {
-                Light(health: .ok, size: 7)
-                Text("Connected").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                Light(health: model.online ? .ok : .pending, size: 7)
+                Text(model.online ? "Connected" : "Connecting again").font(.system(size: 11.5)).foregroundStyle(.secondary)
                 Spacer()
             }
             .padding(.horizontal, 18).padding(.vertical, 14)
+        }
+    }
+}
+
+private struct NoticeView: View {
+    @Environment(AppModel.self) private var model
+    var notice: Notice
+
+    var body: some View {
+        HStack(spacing: 13) {
+            Image(systemName: notice.isProblem ? "exclamationmark.triangle.fill" : "checkmark.circle.fill").font(.system(size: 16)).foregroundStyle(notice.isProblem ? Ink.red : Ink.green)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(notice.text).font(.system(size: 13.5, weight: .medium)).textSelection(.enabled)
+                if let hint = notice.hint { Text(hint).font(.system(size: 12.5)).foregroundStyle(.secondary).textSelection(.enabled) }
+            }
+            Button { model.notice = nil } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .bold)) }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Close").padding(.leading, 8)
+        }
+        .padding(.horizontal, 18).padding(.vertical, 13).frame(maxWidth: 620).fixedSize(horizontal: false, vertical: true)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .shadow(color: .black.opacity(0.25), radius: 20, y: 8)
+        .task(id: notice.id) {
+            try? await Task.sleep(for: .seconds(notice.isProblem ? 12 : 4))
+            if !Task.isCancelled, model.notice?.id == notice.id { model.notice = nil }
         }
     }
 }
@@ -90,7 +120,7 @@ struct MenuBarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(model.headline).font(.system(size: 17, weight: .semibold)).tracking(-0.3)
-            ForEach(model.insights) { insight in
+            ForEach(model.insights.prefix(5)) { insight in
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Light(health: .attention)
                     VStack(alignment: .leading, spacing: 2) {

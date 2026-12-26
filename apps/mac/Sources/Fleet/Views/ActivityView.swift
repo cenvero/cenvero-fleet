@@ -4,30 +4,34 @@
 import FleetKit
 import SwiftUI
 
-/// The last day of every server on one time line.
+/// The last hours of every server on one time line.
 struct ActivityView: View {
     @Environment(AppModel.self) private var model
-    @State private var hours = 24
-    /// The hour that is looked at, as a share of the time line.
-    @State private var focus = 0.875
+    /// The moment that is looked at, as a share of the time line.
+    @State private var focus: Double?
+
+    /// Where to look first: at the last trouble, else at now.
+    private func start(_ history: History) -> Double {
+        history.events.last { $0.kind == .offline || $0.kind == .alert }.map { history.position(of: $0.at) } ?? 1
+    }
 
     var body: some View {
-        let history = model.history
+        let history = model.history, focus = focus ?? start(history)
         Page {
-            PageHeader(title: "backup-01 went quiet at 11:52", subtitle: "It had just been restarted by a playbook. The other servers carried on.") {
-                Picker("Time shown", selection: $hours) {
+            PageHeader(title: history.story.title, subtitle: history.story.more) {
+                Picker("Time shown", selection: Binding(get: { model.hours }, set: { self.focus = nil; model.showHours($0) })) {
                     Text("1 hour").tag(1); Text("24 hours").tag(24); Text("7 days").tag(168); Text("30 days").tag(720)
                 }
                 .pickerStyle(.segmented).labelsHidden().controlSize(.large).fixedSize()
             }
             Stage {
                 VStack(alignment: .leading, spacing: 16) {
-                    Timeline(history: history, focus: $focus)
+                    Timeline(history: history, hours: model.hours, focus: Binding(get: { focus }, set: { self.focus = $0 }))
                     legend
                 }
                 .padding(26)
             }
-            detail(history)
+            detail(history, focus)
         }
     }
 
@@ -46,35 +50,46 @@ struct ActivityView: View {
     }
 
     /// The events in the window, each once, however many servers it touched.
-    private func told(_ history: History) -> [ActivityEvent] {
+    private func told(_ history: History, _ focus: Double) -> [ActivityEvent] {
         var seen: Set<String> = []
         return history.events.filter { abs(history.position(of: $0.at) - focus) < 0.03 && seen.insert("\($0.at)\($0.title)\($0.detail)").inserted }
     }
 
-    private func detail(_ history: History) -> some View {
-        HStack(alignment: .top, spacing: 16) {
+    private func detail(_ history: History, _ focus: Double) -> some View {
+        let events = told(history, focus), span = history.to.timeIntervalSince(history.from)
+        let from = history.from.addingTimeInterval(span * max(0, focus - 0.03)), to = history.from.addingTimeInterval(span * min(1, focus + 0.03))
+        let style: Date.FormatStyle = model.hours > 24 ? .dateTime.day().month(.abbreviated).hour(.twoDigits(amPM: .omitted)).minute() : .dateTime.hour(.twoDigits(amPM: .omitted)).minute()
+        return HStack(alignment: .top, spacing: 28) {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Between 11:30 and 12:30").font(.heading)
+                Text("Between \(from.formatted(style)) and \(to.formatted(style))").font(.heading)
+                if events.isEmpty { Text("Nothing was recorded. Drag the frame on the time line to look elsewhere.").font(.reading).foregroundStyle(Ink.text2) }
                 VStack(alignment: .leading, spacing: 10) {
-                    ForEach(told(history)) { event in
+                    ForEach(events.suffix(40)) { event in
                         HStack(alignment: .firstTextBaseline, spacing: 14) {
-                            Text(event.at, format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute()).font(.unit(12.5)).foregroundStyle(Ink.text3)
-                            Text("\(Text(event.title).fontWeight(.semibold).foregroundStyle(event.kind == .offline ? Ink.red : Ink.text)) \(event.detail)").font(.reading)
+                            Text(event.at.formatted(style)).font(.unit(12.5)).foregroundStyle(Ink.text3)
+                            Text("\(Text(event.title).fontWeight(.semibold).foregroundStyle(event.kind == .offline || event.kind == .alert ? Ink.red : Ink.text)) \(event.detail)").font(.reading).textSelection(.enabled)
+                            if let server = event.server, !event.title.contains(server), !model.isDemo {
+                                Button(server) { model.open(server) }.buttonStyle(.plain).font(.unit(12.5, .medium)).foregroundStyle(Ink.accent)
+                            }
                         }
                     }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            VStack(alignment: .leading, spacing: 14) {
-                Text("The last lines from backup-01").font(.heading)
-                Text(Demo.lastLines).font(.unit(12.5)).lineSpacing(6).textSelection(.enabled)
+            if model.isDemo {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("The last lines from backup-01").font(.heading)
+                    Text(Demo.lastLines).font(.unit(12.5)).lineSpacing(6)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            VStack(spacing: 8) {
-                Button { } label: { Text("Try to reconnect").frame(maxWidth: .infinity) }.buttonStyle(.glassProminent)
-                Button { model.page = .playbooks } label: { Text("Open the playbook").frame(maxWidth: .infinity) }.buttonStyle(.glass)
+            if let quiet = events.last(where: { $0.kind == .offline })?.server {
+                VStack(spacing: 8) {
+                    Button { model.reconnect(quiet) } label: { Text("Try to reconnect").frame(maxWidth: .infinity) }.buttonStyle(.glassProminent)
+                    Button { model.open(quiet) } label: { Text("Open \(quiet)").frame(maxWidth: .infinity) }.buttonStyle(.glass)
+                }
+                .controlSize(.large).frame(width: 190)
             }
-            .controlSize(.large).frame(width: 190)
         }
         .panel(padding: 22)
     }
@@ -85,7 +100,24 @@ struct Timeline: View {
     static let label: CGFloat = 104
     private static let row: CGFloat = 30, gap: CGFloat = 5, axis: CGFloat = 26
     var history: History
+    var hours: Int
     @Binding var focus: Double
+
+    /// Round times along the top, as many as fit.
+    private var marks: [(Date, String)] {
+        let calendar = Calendar.current
+        let (unit, every): (Calendar.Component, Int) = switch hours { case ...1: (.minute, 10); case ...24: (.hour, 3); case ...168: (.day, 1); default: (.day, 4) }
+        var out: [(Date, String)] = []
+        var date = calendar.dateInterval(of: unit, for: history.from)?.end ?? history.from
+        let end = history.to.addingTimeInterval(-history.to.timeIntervalSince(history.from) * 0.05)
+        while date < end {
+            if unit == .day ? (calendar.dateComponents([.day], from: .distantPast, to: date).day ?? 0) % every == 0 : calendar.component(unit, from: date) % every == 0 {
+                out.append((date, unit == .day ? date.formatted(.dateTime.day().month(.abbreviated)) : date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute())))
+            }
+            date = calendar.date(byAdding: unit, value: 1, to: date) ?? end
+        }
+        return out
+    }
 
     var body: some View {
         let height = Self.axis + CGFloat(history.rows.count) * (Self.row + Self.gap) + 4
@@ -99,19 +131,13 @@ struct Timeline: View {
         }
         .frame(height: height)
         .accessibilityElement()
-        .accessibilityLabel("Load of \(history.rows.count) servers in the last 24 hours, with \(history.events.count) events")
+        .accessibilityLabel("Load of \(history.rows.count) servers over the time shown, with \(history.events.count) events")
     }
 
     private func draw(in context: inout GraphicsContext, width: CGFloat) {
         let steps = max(1, history.steps), step = width / CGFloat(steps)
-        let calendar = Calendar.current
-        var hour = calendar.dateInterval(of: .hour, for: history.from)?.end ?? history.from
-        while hour < history.to.addingTimeInterval(-3600) {
-            if calendar.component(.hour, from: hour) % 3 == 0 {
-                let x = Self.label + width * history.position(of: hour)
-                context.draw(Text(hour, format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute()).font(.unit(11.5)).foregroundStyle(Glow.text3), at: CGPoint(x: x, y: 6), anchor: .topLeading)
-            }
-            hour += 3600
+        for (date, text) in marks {
+            context.draw(Text(text).font(.unit(11.5)).foregroundStyle(Glow.text3), at: CGPoint(x: Self.label + width * history.position(of: date), y: 6), anchor: .topLeading)
         }
         context.draw(Text("now").font(.unit(11.5)).foregroundStyle(Glow.text), at: CGPoint(x: Self.label + width, y: 6), anchor: .topTrailing)
         for (index, row) in history.rows.enumerated() {
