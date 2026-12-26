@@ -397,3 +397,39 @@ func TestUFWChangeSaysWhenOnlyTheStatusFailed(t *testing.T) {
 type runnerFunc func(args []string) ([]byte, error)
 
 func (f runnerFunc) Run(_ context.Context, _ string, args ...string) ([]byte, error) { return f(args) }
+
+// ufw knows "22/tcp" in its short form only: after "to any port" it answers
+// "Bad port '22/tcp'", so the agent writes "port 22 proto tcp" there.
+func TestUFWGetsAProtocolTheWayItTakesIt(t *testing.T) {
+	t.Parallel()
+	for rule, want := range map[string]string{
+		"allow 443/tcp": "allow 443/tcp",
+		"deny 53":       "deny 53",
+		"allow from 192.0.2.0/24 to any port 22/tcp":       "allow from 192.0.2.0/24 to any port 22 proto tcp",
+		"Deny from 192.0.2.7 to any port 53/UDP":           "deny from 192.0.2.7 to any port 53 proto udp",
+		"allow from 192.0.2.0/24 to any port 22 proto tcp": "allow from 192.0.2.0/24 to any port 22 proto tcp",
+		"allow from 2001:db8::/32 to any port 22":          "allow from 2001:db8::/32 to any port 22",
+	} {
+		var got []string
+		m := ufwFirewallManager{Runner: runnerFunc(func(args []string) ([]byte, error) {
+			got = append(got, strings.Join(args, " "))
+			return []byte("Status: active\n"), nil
+		})}
+		if _, err := m.AddRule(t.Context(), rule); err != nil {
+			t.Errorf("%s: %v", rule, err)
+			continue
+		}
+		if !slices.Contains(got, want) && !slices.Contains(got, "ufw "+want) {
+			t.Errorf("%s: ufw was asked %q, want %q", rule, got, want)
+		}
+	}
+	for _, bad := range []string{"allow from 192.0.2.0/24 to any port 22 proto gre", "allow 22 proto tcp", "allow from 192.0.2.0/24 to any port 22/tcp proto tcp", "deny from any to any port 22 proto tcp; reboot"} {
+		m := ufwFirewallManager{Runner: runnerFunc(func(args []string) ([]byte, error) {
+			t.Errorf("%s: ufw was asked %q", bad, args)
+			return nil, nil
+		})}
+		if _, err := m.AddRule(t.Context(), bad); err == nil {
+			t.Errorf("%s was taken", bad)
+		}
+	}
+}

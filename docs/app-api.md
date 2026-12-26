@@ -151,7 +151,7 @@ Who answers, and what it can do.
   "os": "darwin",
   "arch": "arm64",
   "config_dir": "/Users/ada/Library/Application Support/Cenvero Fleet",
-  "features": ["alerts", "approvals", "events", "exec", "files", "glance", "guards", "history", "insights", "jobs", "logs", "now", "overview", "ports", "runs", "schedules", "server", "services", "tasks", "terminal", "transfers", "tunnels", "updates"],
+  "features": ["alerts", "approvals", "events", "exec", "files", "glance", "guards", "history", "insights", "jobs", "keys", "log", "logs", "now", "overview", "ports", "rules", "runs", "schedules", "secrets", "server", "services", "tags", "tasks", "terminal", "tokens", "transfers", "tunnels", "updates"],
   "controller": {"alias": "fleet", "default_mode": "direct", "metrics_poll_seconds": 60},
   "update": {"available": true, "current": "v3.0.0", "latest": "v3.1.0", "checked_at": "2026-12-26T09:50:00Z"},
   "busy": {"transfers": 0, "runs": 0, "terminals": 1, "exec": 0, "tasks": 0, "calls": 0}
@@ -203,6 +203,8 @@ second. A change made by another fleet process (a command in a terminal) shows u
 | `guards` | `/api/app/guards/list` |
 | `schedules` | `/api/app/schedules/list` |
 | `ports` | `/api/app/ports/list`, `/api/app/ports/firewall` and `/api/app/tunnels/suggest`, for the server that is shown |
+| `secrets`, `tokens`, `rules`, `keys`, `tags` | `/list` of that feature. How often a token was used changes with `log` |
+| `log` | `/api/app/log/list` |
 
 Extensions add topics; ignore the ones you do not know.
 
@@ -1014,6 +1016,156 @@ waits, for up to two seconds.
 - What could cut fleet off is refused: 409 `lockout`, and nothing was changed. To switch a firewall on, fleet first opens its own port where that is needed.
 - Before a firewall is switched on: 409 `confirm-required`, with every program that could not be reached any more in `conditions`.
 - 409 `conflict` when there is no firewall, or another rule keeps the port open. 501 `unsupported`: switching nftables and iptables off, and rules for anything but ufw.
+
+## Secrets
+
+What `fleet secret` stores. No endpoint gives a value back, and none is in the audit log.
+
+### GET /api/app/secrets/list
+
+`{"secrets": [{"name": "deploy-token", "created": "2026-12-01T09:00:00Z", "used_by": [{"kind": "playbook", "name": "Release the shop"}, {"kind": "token", "name": "ci"}]}]}`. `created` is
+also the time of the last new value from `rotate`. `used_by` are playbooks of the library, by their title, and tokens that may read it.
+
+### POST /api/app/secrets/set, /make, /rotate, /remove
+
+```json
+{"name": "deploy-token", "value": "...", "new": true}
+{"name": "deploy-token", "length": 40}
+{"name": "deploy-token"}
+```
+
+- `set` stores a value; with `new` it is 409 `exists` if there is one of that name. `make` thinks of one with `length` characters (8 to 4096, 40 when left out): 409 `exists`.
+- `rotate` replaces it with a new one it thinks of, `remove` deletes it: 404 `not-found`. Neither asks, so the app does. Answer: `{"status": "ok"}`.
+
+## Tokens
+
+What `fleet token` manages: who may do what with fleet on this computer.
+
+### GET /api/app/tokens/list
+
+```json
+{"tokens": [
+  {"prefix": "a1b2c3d4", "name": "Build assistant", "kind": "agent", "servers": ["build-01"], "groups": [], "allow_commands": ["logs"], "deny_commands": [], "allow_secrets": [],
+   "read_only_default": true, "destructive_allowed": false, "scoped": true, "created": "2026-12-01T09:00:00Z", "expires": "2027-03-01T00:00:00Z", "use": {"count": 41, "last": "2026-12-26T09:00:00Z"}}
+]}
+```
+
+- `kind` (`person`, `script`, `agent`) is only for showing. `scoped` is false for one that may do everything. `expires` is left out when it never ends; `expired` is true once it is over: it then is refused everywhere.
+- `use` counts its entries in the audit log since it was made. `last` is left out when there are none.
+
+### POST /api/app/tokens/create
+
+The fields of the list from `name` to `destructive_allowed`, and `expires`; only `name` is needed. Answer: `{"token": {...}, "value": "..."}`. **`value` is the token itself. It is nowhere else
+and never again**: show it once and do not store it. 400 `bad-request` for a command, tag expression or secret that does not exist; 409 `exists` for a name in use.
+
+### POST /api/app/tokens/revoke, GET /api/app/tokens/activity
+
+`?prefix=a1b2c3d4`. `activity` answers `{"entries": [...]}`, the last 200 [entries of the audit log](#get-apiapploglist) of that token.
+
+## Rules
+
+Which commands never run or ask first (`fleet cmd-policy`), and what is hidden wherever fleet shows output (`fleet policy`).
+
+### GET /api/app/rules/list
+
+`{"never": ["rm -rf /"], "ask": ["reboot"], "hide": ["pin=\\d+"], "hide_usual": true}`. `never` and `ask` match a command that contains them. `hide` are regular expressions, `hide_usual` the ones
+fleet has itself for passwords, tokens and keys.
+
+### POST /api/app/rules/save
+
+The same four fields, all required, and optionally `previous`, the rules as the app read them: 409 `conflict` when they are others by now. All or nothing is saved. Answer: the rules.
+
+### POST /api/app/rules/try
+
+`{"command": "sudo rm -rf /"}` answers `{"result": "never", "rule": "rm -rf /"}` (or `ask`, or `allow` without `rule`). `{"text": "pin=1234"}` answers `{"text": "***REDACTED***", "hidden": true}`.
+Nothing runs and nothing is logged.
+
+## Keys
+
+The key with which fleet signs in to its servers. Private keys never leave the daemon.
+
+### GET /api/app/keys/list
+
+```json
+{
+  "keys": [{"algorithm": "mldsa44-ed25519", "post_quantum": true, "fingerprint": "SHA256:...", "role": "sign-in", "since": "2026-12-01T09:00:00Z", "current": true}],
+  "servers": [{"server": "web-01", "state": "current"}, {"server": "backup-01", "state": "old"}]
+}
+```
+
+- `role` is `identity` for the key by which servers that connect to fleet recognise it. A key that is not `current` is one some servers still need.
+- `state`: `current`, `old` (it accepts only the key from before), `moving` (it is getting a new kind of key) or `own` (a key of its own, which fleet does not change).
+
+### GET /api/app/keys/plan
+
+What a new key would mean: `{"algorithm", "post_quantum", "direct", "reverse", "own", "offline", "on_old_key", "interrupted", "moving", "can_move", "blockers"}`. The lists hold names of servers.
+`blockers` say why it is not possible now. `interrupted`: the last change did not end, and `rotate` finishes it first. `can_move`: [`move`](#post-apiappkeysrotate-post-apiappkeysmove) is possible.
+
+### POST /api/app/keys/rotate, POST /api/app/keys/move
+
+`rotate` gives all servers a new key of the same kind: `{"skip_unreachable": false}`. `move` changes to a post-quantum key: `{}`. Both ask first: 409 `confirm-required`; send
+`"confirmed": true` after the user agreed.
+
+- Answer: `{"id"}`. `GET /api/app/keys/stream?id=ID` and `GET /api/app/keys/rotate?id=ID` say how far either is, in [stages](#stages): `check`, `spread`, `prove`, `switch`, `clean`, or `back`
+  when it goes back to the old key.
+- A server that is away stops `rotate`, and the old key stays, unless `skip_unreachable` leaves it out: then the result is `partial`, and the server gets the key once it is back.
+- 409 `conflict` while one runs, also one that was started in a terminal.
+
+## Audit log
+
+Everything somebody did with fleet, on the command line too. [`history`](#get-apiapphistory) has only what happened to servers.
+
+### GET /api/app/log/list
+
+`?limit=100` (at most 500), and optionally `before`, `server`, `who`, `kind` and `q` (words that all have to be in the entry).
+
+```json
+{
+  "entries": [
+    {"id": "80412-f01409ac", "at": "2026-12-26T09:00:00Z", "who": "ada (app)", "action": "Restarted nginx", "code": "service.restart", "kind": "service", "server": "web-01", "target": "web-01/nginx", "detail": "..."}
+  ],
+  "more": true,
+  "next": "80412"
+}
+```
+
+- Newest first. For older ones send `next` as `before`; it is there as long as `more` is true. A page can have fewer entries than `limit`, or none, and still have `more`: one request reads at
+  most 32 MB of the log. `before` can also be an `id`, or a time; a time without fractions includes its whole second.
+- `action` is for people, `code` what the log calls it. `kind`: `access`, `exec`, `playbook`, `transfer`, `service`, `deploy`, `config` or one of [`history`](#get-apiapphistory). `server` is left out when it
+  was none that fleet has.
+- What the rules hide is hidden here, and a search does not find it.
+- 409 `conflict` when the log is another one by now: begin at its end.
+
+### GET /api/app/log/verify
+
+Whether somebody changed the log: `{"supported": true, "intact": true, "entries": 1204, "unchecked": 0, "problems": [], "checked_at": "..."}`. `unchecked` are entries from before fleet
+sealed its log. It reads all of it, so ask only when the user wants to know.
+
+## Tags
+
+### GET /api/app/tags/list
+
+```json
+{
+  "servers": [{"server": "web-01", "tags": {"env": "prod"}}],
+  "tags": {"env": ["prod", "staging"]},
+  "groups": [{"name": "Production", "expr": "env=prod", "color": "blue", "servers": ["web-01"]}]
+}
+```
+
+`tags` are the values in use. `groups` are for the side bar, in their order; `expr` is a tag expression like that of `fleet exec --group`.
+
+### POST /api/app/tags/set
+
+`{"servers": ["web-01"], "tags": {"env": "prod", "old": ""}}`, or `server`. The other tags stay; an empty value takes a tag away.
+
+### POST /api/app/tags/groups
+
+`{"groups": [{"name", "expr", "color"}], "previous": [...]}` replaces all groups. `color` (optional) is a word or `#rrggbb`. 409 `conflict` when they are not `previous` any more.
+
+### GET /api/app/tags/match
+
+`?expr=env=prod,role=web` answers `{"expr", "servers": ["web-01"]}`.
 
 ## Shared endpoints
 

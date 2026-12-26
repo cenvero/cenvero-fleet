@@ -78,6 +78,8 @@ type App struct {
 	// agents done and in all.
 	InstallProgress func(stage string)
 	UpdateProgress  func(stage string, done, total int)
+	// rotationProgress is KeyRotationOptions.Progress while a rotation runs.
+	rotationProgress func(step KeyRotationStep, done, total int)
 
 	// actingOperator attributes every audited action to a specific operator
 	// (e.g. "token:<name>"). It is set PROGRAMMATICALLY by the CLI only after a

@@ -769,7 +769,7 @@ Mint a token scoped to a set of servers (or a tag group) and a list of commands,
 it with `--token <id>` or the `FLEET_TOKEN` environment variable:
 
 ```bash
-fleet token create --name deploy --group role=web --allow exec,service --destructive
+fleet token create --name deploy --group role=web --allow exec,service --destructive --expires 90d
 fleet token list                 # IDs are shown as a short prefix only
 fleet token revoke <id>
 
@@ -779,14 +779,16 @@ FLEET_TOKEN=<id> fleet exec web-01 "./deploy.sh"
 `--config-dir` and `--token` must come before the command name, once each: `fleet --token <id> exec
 web-01 uptime`. Anywhere else they are refused, with or without a token.
 
-A token's name starts with a letter or digit, uses letters, digits, `.`, `_` and `-` (at most 64
-characters) and is unique. `token revoke` takes the ID prefix `token list` shows, the name, or the
+A token's name starts with a letter or digit, uses letters, digits, `.`, `_`, `-` and single spaces (at
+most 64 characters) and is unique. `token revoke` takes the ID prefix `token list` shows, the name, or the
 secret itself.
 
 Token flags: `--servers` (named servers), `--group EXPR` (tag scope), `--allow` / `--deny`
 (top-level commands), `--allow-secret <name>` (repeatable — secrets this token may inject),
-`--read-only-default` (deny non-read commands unless allowed), and `--destructive` (permit
-destructive operations). Enforcement is **controller-side and fails closed**: a server-scoped
+`--read-only-default` (deny non-read commands unless allowed), `--destructive` (permit
+destructive operations), `--expires` (when it stops working: `12h`, `30d`; without it, never) and
+`--kind` (`person`, `script` or `agent`, only shown in lists). An expired token is refused everywhere,
+and what it asked for can no longer be approved. Enforcement is **controller-side and fails closed**: a server-scoped
 token may run **only** an in-scope server command or a small set of safe local commands —
 anything else (controller management like `config`/`key`/`backup`, interactive multi-server
 UIs, fan-out reads, or cross-server transfers it can't fully vet) is denied, it can never mint

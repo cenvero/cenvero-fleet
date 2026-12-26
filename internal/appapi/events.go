@@ -32,6 +32,7 @@ const (
 	topicConfig    = "config"
 	topicNow       = "now"
 	topicGlance    = "glance"
+	topicLog       = "log"
 )
 
 // follows are the topics that change along with others. Extensions name theirs
@@ -106,7 +107,8 @@ func newEvents(ctx context.Context, configDir string) *events {
 	e.watchAll([]string{topicOverview, topicAlerts, topicInsights}, in("alerts"))
 	e.watchAll([]string{topicOverview}, core.TagsPath(configDir))
 	e.watchAll([]string{topicApprovals, topicInsights}, core.ApprovalsPath(configDir))
-	e.watchAll([]string{topicHistory}, core.JobsPath(configDir), core.AuditLogPath(configDir))
+	e.watchAll([]string{topicHistory}, core.JobsPath(configDir))
+	e.watchAll([]string{topicHistory, topicLog}, core.AuditLogPath(configDir))
 	e.watchAll([]string{topicUpdates, topicInsights}, core.UpdateCachePath(configDir))
 	e.watchAll([]string{topicConfig, topicGlance}, core.ConfigPath(configDir))
 	e.watchAll([]string{topicGlance}, core.SecretsPath(configDir), core.TokensPath(configDir), core.CmdPolicyPath(configDir), core.PolicyPath(configDir),

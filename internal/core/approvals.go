@@ -151,12 +151,15 @@ func (a Approval) tokenStillValid(tokens *TokenStore) error {
 	if a.RequestedToken == "" {
 		return nil
 	}
-	active, err := tokens.hasHash(a.RequestedToken)
+	token, active, err := tokens.byHash(a.RequestedToken)
 	if err != nil {
 		return fmt.Errorf("check the token that staged it: %w", err)
 	}
 	if !active {
 		return errors.New("the token that staged it has been revoked")
+	}
+	if token.expired(time.Now()) != nil {
+		return errors.New("the token that staged it has expired")
 	}
 	return nil
 }

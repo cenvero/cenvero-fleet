@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/cenvero/fleet/internal/core"
 	"github.com/spf13/cobra"
@@ -46,6 +47,7 @@ func newTokenCreateCommand(configDir *string) *cobra.Command {
 		allowSecrets    []string
 		readOnlyDefault bool
 		destructive     bool
+		expires, kind   string
 	)
 	cmd := &cobra.Command{
 		Use:   "create --name <n> [scope flags]",
@@ -60,7 +62,9 @@ func newTokenCreateCommand(configDir *string) *cobra.Command {
 			"  --allow-secret NAME   permit this stored secret (repeatable); a scoped\n" +
 			"                        token with none may read no secret at all\n" +
 			"  --read-only-default   deny non-read commands unless explicitly allowed\n" +
-			"  --destructive         permit destructive ops (server remove, file rm, ...)\n\n" +
+			"  --destructive         permit destructive ops (server remove, file rm, ...)\n" +
+			"  --expires 30d         the token stops working after that time (d, h, m)\n" +
+			"  --kind agent          who holds it: person, script or agent (only shown)\n\n" +
 			"Examples:\n" +
 			"  fleet token create --name ci --allow exec --group role=web --read-only-default --destructive\n" +
 			"  fleet token create --name ops --servers web-01,web-02 --destructive\n" +
@@ -78,6 +82,14 @@ func newTokenCreateCommand(configDir *string) *cobra.Command {
 				AllowSecrets:       splitCommaFlags(allowSecrets),
 				ReadOnlyDefault:    readOnlyDefault,
 				DestructiveAllowed: destructive,
+				Kind:               strings.TrimSpace(kind),
+			}
+			if expires != "" {
+				after, err := core.ParseFlexDuration(expires)
+				if err != nil || after <= 0 {
+					return fmt.Errorf("invalid --expires %q: give a time such as 30d or 12h", expires)
+				}
+				t.Expires = time.Now().Add(after)
 			}
 			if g := strings.TrimSpace(group); g != "" {
 				t.Groups = []string{g}
@@ -87,8 +99,7 @@ func newTokenCreateCommand(configDir *string) *cobra.Command {
 				return err
 			}
 			// Name and display id (prefix) only — never the bearer secret.
-			auditLocal(*configDir, "token.create", created.Name,
-				fmt.Sprintf("id=%s scoped=%t destructive=%t", tokenPrefix(created.ID), created.IsScoped(), created.DestructiveAllowed))
+			auditLocal(*configDir, "token.create", created.Name, created.AuditDetails())
 			out := cmd.OutOrStdout()
 			fmt.Fprintf(out, "Token %q created.\n\n", created.Name)
 			fmt.Fprintf(out, "  %s\n\n", created.ID)
@@ -105,6 +116,8 @@ func newTokenCreateCommand(configDir *string) *cobra.Command {
 	cmd.Flags().StringSliceVar(&allowSecrets, "allow-secret", nil, "stored secret name this token may read (repeatable; scoped token with none reads no secrets)")
 	cmd.Flags().BoolVar(&readOnlyDefault, "read-only-default", false, "deny non-read commands unless explicitly allowed")
 	cmd.Flags().BoolVar(&destructive, "destructive", false, "permit destructive operations")
+	cmd.Flags().StringVar(&expires, "expires", "", "time after which the token stops working, e.g. 30d or 12h (default: never)")
+	cmd.Flags().StringVar(&kind, "kind", "", "who holds the token: person, script or agent (only shown)")
 	_ = cmd.MarkFlagRequired("name")
 	return cmd
 }
@@ -189,7 +202,14 @@ func tokenScopeSummary(t core.Token) string {
 		parts = append(parts, "destructive")
 	}
 	if len(parts) == 0 {
-		return "(unrestricted)"
+		parts = append(parts, "(unrestricted)")
+	}
+	if !t.Expires.IsZero() {
+		word := "expires="
+		if !time.Now().Before(t.Expires) {
+			word = "expired="
+		}
+		parts = append(parts, word+t.Expires.UTC().Format(time.RFC3339))
 	}
 	return strings.Join(parts, " ")
 }

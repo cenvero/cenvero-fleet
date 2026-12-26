@@ -21,16 +21,6 @@ func auditLocal(configDir, action, target, details string) {
 // redactForAudit is core.RedactForAudit.
 func redactForAudit(configDir, text string) string { return core.RedactForAudit(configDir, text) }
 
-// redactOutput is redactForAudit for output about to be printed, for the
-// commands that have to finish whatever the state of the policy. Empty output
-// stays empty.
-func redactOutput(configDir, text string) string {
-	if text == "" {
-		return ""
-	}
-	return redactForAudit(configDir, text)
-}
-
 // taskLabel begins the audit details of a command that does one of fleet's own
 // tasks (internal/tasks): `task="restart" `. It is "" for any other command.
 // command is the text as it is shown, which also has the options that could make

@@ -52,20 +52,9 @@ import (
 // written to the environment, which would be forgeable.
 var actingOperator string
 
-// tokenNamePattern is the strict charset allowed for a token name used in audit
-// attribution: letters, digits, dot, underscore and hyphen, 1-64 chars. It
-// excludes whitespace and control characters so a token name can never inject a
-// forged operator label into the audit log.
-var tokenNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-
 // validateTokenName rejects a token name that is empty or contains characters
-// outside the strict attribution charset (root.go:223 INFO).
-func validateTokenName(name string) error {
-	if !tokenNamePattern.MatchString(name) {
-		return fmt.Errorf("name %q must be 1-64 chars of letters, digits, '.', '_' or '-'", name)
-	}
-	return nil
-}
+// that must not reach the audit log.
+func validateTokenName(name string) error { return core.ValidateTokenName(name) }
 
 // titleAction capitalizes the fixed ASCII action names used in command help.
 func titleAction(action string) string {
@@ -518,7 +507,7 @@ func currentVerifiedToken(cmd *cobra.Command, configDir string) (*core.Token, er
 	}
 	tok, err := core.NewTokenStore(configDir).Get(id)
 	if err != nil {
-		return nil, fmt.Errorf("denied: unknown or revoked token")
+		return nil, errors.New(core.TokenRefusal(err))
 	}
 	return &tok, nil
 }
@@ -583,7 +572,11 @@ func enforceToken(cmd *cobra.Command, configDir, tokenFlag string) error {
 	store := core.NewTokenStore(configDir)
 	token, err := store.Get(tokenID)
 	if err != nil {
-		fmt.Fprintln(cmd.ErrOrStderr(), "denied: unknown or revoked token")
+		var expired *core.TokenExpiredError
+		if errors.As(err, &expired) && validateTokenName(token.Name) == nil {
+			AuditDeniedHardExit(configDir, token.Name, "the token has expired")
+		}
+		fmt.Fprintln(cmd.ErrOrStderr(), core.TokenRefusal(err))
 		os.Exit(1)
 	}
 
@@ -1372,7 +1365,7 @@ func uiCommandAuthorizer(cmd *cobra.Command, configDir string) func(command stri
 	return func(command string) error {
 		token, err := core.NewTokenStore(configDir).Get(tokenID)
 		if err != nil {
-			return fmt.Errorf("denied: unknown or revoked token")
+			return errors.New(core.TokenRefusal(err))
 		}
 		// Every read the web UI authorizes here is fleet-wide (the overview
 		// lists every server, alert and tag). core.Authorize only enforces a

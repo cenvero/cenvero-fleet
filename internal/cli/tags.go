@@ -64,7 +64,7 @@ func newTagCommand(configDir *string) *cobra.Command {
 			if len(pairs) == 0 {
 				return runTagShow(cmd, store, server)
 			}
-			return runTagSet(cmd, store, server, pairs)
+			return runTagSet(cmd, store, *configDir, server, pairs)
 		},
 	}
 	cmd.Flags().BoolVar(&list, "list", false, "list all servers and their tags")
@@ -96,7 +96,7 @@ func checkTagServer(configDir string, store *core.TagStore, server string, pairs
 }
 
 // runTagSet parses key=value pairs and stores them for the server.
-func runTagSet(cmd *cobra.Command, store *core.TagStore, server string, pairs []string) error {
+func runTagSet(cmd *cobra.Command, store *core.TagStore, configDir, server string, pairs []string) error {
 	kv := make(map[string]string, len(pairs))
 	for _, pair := range pairs {
 		k, v, ok := strings.Cut(pair, "=")
@@ -105,22 +105,17 @@ func runTagSet(cmd *cobra.Command, store *core.TagStore, server string, pairs []
 		}
 		k = strings.TrimSpace(k)
 		v = strings.TrimSpace(v)
-		if k == "" {
-			return fmt.Errorf("invalid tag %q: empty key", pair)
-		}
-		// Tags are matched by `key=value[,key=value]` filters, so a key can't
-		// hold whitespace or a comma, and a value can't hold a comma.
-		if strings.ContainsAny(k, ", \t\r\n") {
-			return fmt.Errorf("invalid tag %q: keys cannot contain spaces or commas", pair)
-		}
-		if strings.ContainsAny(v, ",\r\n") {
-			return fmt.Errorf("invalid tag %q: values cannot contain commas or newlines", pair)
+		if err := core.CheckTag(k, v); err != nil {
+			return err
 		}
 		kv[k] = v
 	}
 	if err := store.SetTags(server, kv); err != nil {
 		return err
 	}
+	// A group of a token is a tag expression, so this can change what a token
+	// may do.
+	auditLocal(configDir, "tag.set", server, core.TagAuditDetails(kv))
 	return runTagShow(cmd, store, server)
 }
 

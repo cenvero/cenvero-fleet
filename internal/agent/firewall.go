@@ -21,7 +21,7 @@ import (
 // validUFWRule matches the safe subset of ufw rule syntax fleet supports:
 //
 //	allow|deny|limit|reject  PORT[/tcp|/udp]
-//	allow|deny|limit|reject  from IP to any port PORT[/tcp|/udp]
+//	allow|deny|limit|reject  from IP to any port PORT[/tcp|/udp| proto tcp| proto udp]
 //
 // This prevents passing subcommands like "disable", "reset", "delete allow ssh"
 // or any shell-special characters via the firewall.add_rule RPC action.
@@ -29,7 +29,7 @@ var validUFWRule = regexp.MustCompile(
 	`^(?i)(allow|deny|limit|reject)\s+` +
 		`(` +
 		`\d{1,5}(/tcp|/udp)?` + // allow 80 / allow 443/tcp
-		`|from\s+[\d./a-fA-F:]+\s+to\s+any(\s+port\s+\d{1,5}(/tcp|/udp)?)` + // allow from IP to any port 22
+		`|from\s+[\d./a-fA-F:]+\s+to\s+any(\s+port\s+\d{1,5}(/tcp|/udp|\s+proto\s+(tcp|udp))?)` + // allow from IP to any port 22
 		`)$`,
 )
 
@@ -182,8 +182,7 @@ func (m ufwFirewallManager) AddRule(ctx context.Context, rule string) (proto.Fir
 			Message: fmt.Sprintf("firewall rule %q does not match the supported format (e.g. \"allow 80\", \"allow 443/tcp\")", rule),
 		}
 	}
-	args := strings.Fields(rule)
-	output, err := m.Runner.Run(ctx, "ufw", args...)
+	output, err := m.Runner.Run(ctx, "ufw", ufwRuleArgs(rule)...)
 	if err != nil {
 		return proto.FirewallInfo{}, &RPCError{
 			Code:    "firewall_rule_failed",
@@ -191,6 +190,19 @@ func (m ufwFirewallManager) AddRule(ctx context.Context, rule string) (proto.Fir
 		}
 	}
 	return m.statusAfterChange(ctx)
+}
+
+// ufwRuleArgs are the words of a rule as ufw takes them. After "port" it wants a
+// number alone: it knows "22/tcp" only in the short form ("allow 22/tcp"), and
+// answers "Bad port '22/tcp'" to "from ... to any port 22/tcp".
+func ufwRuleArgs(rule string) []string {
+	args := strings.Fields(strings.ToLower(rule))
+	if n := len(args); n > 2 && args[n-2] == "port" {
+		if port, proto, ok := strings.Cut(args[n-1], "/"); ok {
+			args = append(args[:n-1], port, "proto", proto)
+		}
+	}
+	return args
 }
 
 func (m ufwFirewallManager) ListOpenPorts(ctx context.Context) ([]int, error) {

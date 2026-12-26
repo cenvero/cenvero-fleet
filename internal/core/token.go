@@ -8,10 +8,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -71,6 +73,38 @@ type Token struct {
 	ReadOnlyDefault    bool      `json:"read_only_default,omitempty"`
 	DestructiveAllowed bool      `json:"destructive_allowed,omitempty"`
 	Created            time.Time `json:"created"`
+	// Expires is when the token stops working; zero is never.
+	Expires time.Time `json:"expires,omitzero"`
+	// Kind says who holds it: "person", "script" or "agent". It is only shown,
+	// nothing is decided by it.
+	Kind string `json:"kind,omitempty"`
+}
+
+// TokenKinds are the values Kind can have besides "".
+var TokenKinds = []string{"person", "script", "agent"}
+
+// TokenExpiredError refuses a token whose time is over.
+type TokenExpiredError struct{ Expired time.Time }
+
+func (e *TokenExpiredError) Error() string {
+	return "this token expired on " + e.Expired.Local().Format("2 January 2006 at 15:04")
+}
+
+// TokenRefusal is what whoever presented a token is told when Get refused it.
+func TokenRefusal(err error) string {
+	var expired *TokenExpiredError
+	if errors.As(err, &expired) {
+		return "denied: " + expired.Error()
+	}
+	return "denied: unknown or revoked token"
+}
+
+// expired returns an error once the token's time is over.
+func (t Token) expired(now time.Time) error {
+	if t.Expires.IsZero() || now.Before(t.Expires) {
+		return nil
+	}
+	return &TokenExpiredError{Expired: t.Expires}
 }
 
 // tokensDocument is the on-disk JSON shape: token HASH -> token. The map key is
@@ -184,13 +218,13 @@ func newTokenID() (string, error) {
 // (validateTokenName in internal/cli/root.go), so a name Create accepts can
 // also be used: a leading '.', '_' or '-' was accepted here and then refused
 // on every invocation (FND-0175).
-// DUPLICATE: keep in step with tokenNamePattern in internal/cli/root.go.
-var tokenNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+// Single spaces inside a name are fine, as in "Build assistant".
+var tokenNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*( [A-Za-z0-9._-]+)*$`)
 
 // ValidateTokenName reports whether name is a safe token label.
 func ValidateTokenName(name string) error {
-	if !tokenNamePattern.MatchString(name) {
-		return fmt.Errorf("token name %q must be 1-64 chars of letters, digits, '.', '_' or '-', starting with a letter or digit", name)
+	if len(name) > 64 || !tokenNamePattern.MatchString(name) {
+		return fmt.Errorf("token name %q must be 1-64 chars of letters, digits, '.', '_', '-' or single spaces, starting with a letter or digit", name)
 	}
 	return nil
 }
@@ -201,6 +235,12 @@ func (s *TokenStore) Create(t Token) (Token, error) {
 	}
 	if err := validateDenyCommands(t.DenyCommands); err != nil {
 		return Token{}, err
+	}
+	if t.Kind != "" && !slices.Contains(TokenKinds, t.Kind) {
+		return Token{}, fmt.Errorf("the kind of a token is one of %s, not %q", strings.Join(TokenKinds, ", "), t.Kind)
+	}
+	if t.Expires = t.Expires.UTC(); !t.Expires.IsZero() && t.expired(time.Now()) != nil {
+		return Token{}, errors.New("the token would have expired already: its end must be in the future")
 	}
 	id, err := newTokenID()
 	if err != nil {
@@ -250,6 +290,15 @@ func (s *TokenStore) Create(t Token) (Token, error) {
 	return result, nil
 }
 
+// AuditDetails says for the audit log what a new token may do: never its value.
+func (t Token) AuditDetails() string {
+	details := fmt.Sprintf("id=%s… scoped=%t destructive=%t", t.Prefix, t.IsScoped(), t.DestructiveAllowed)
+	if !t.Expires.IsZero() {
+		details += " expires=" + t.Expires.Format(time.RFC3339)
+	}
+	return details
+}
+
 // validateDenyCommands refuses a deny entry that is not a top-level command
 // name. Authorize compares deny entries with the top-level command exactly, so
 // an entry like "Exec", "file rm" or a typo would deny nothing while `token
@@ -285,6 +334,10 @@ func topLevelCommandNames() map[string]bool {
 	return names
 }
 
+// IsTopLevelCommand reports whether name is a fleet command a token can allow or
+// deny.
+func IsTopLevelCommand(name string) bool { return topLevelCommandNames()[name] }
+
 // List returns all tokens sorted by creation time (oldest first). The cleartext
 // bearer id is never stored, so listed tokens carry no secret ID; for display
 // convenience the (non-secret) 8-char Prefix is surfaced in the ID field so
@@ -313,7 +366,8 @@ func (s *TokenStore) List() ([]Token, error) {
 // Get returns the token whose bearer id is the given value, or an error if it
 // does not exist (i.e. unknown or revoked). The id is hashed and looked up by
 // hash, since the cleartext id is never stored. The returned token does NOT
-// carry the cleartext ID (only Hash/Prefix), so callers must not rely on it.
+// carry the cleartext ID (only Hash/Prefix), so callers must not rely on it. A
+// token whose time is over comes with a *TokenExpiredError.
 func (s *TokenStore) Get(id string) (Token, error) {
 	doc, err := s.read()
 	if err != nil {
@@ -323,17 +377,18 @@ func (s *TokenStore) Get(id string) (Token, error) {
 	if !ok {
 		return Token{}, fmt.Errorf("token not found")
 	}
-	return t, nil
+	return t, t.expired(time.Now())
 }
 
-// hasHash reports whether the token with this at-rest id still exists.
-func (s *TokenStore) hasHash(hash string) (bool, error) {
+// byHash returns the token with this at-rest id; ok is false when it was
+// revoked.
+func (s *TokenStore) byHash(hash string) (t Token, ok bool, err error) {
 	doc, err := s.read()
 	if err != nil {
-		return false, err
+		return Token{}, false, err
 	}
-	_, ok := doc.Tokens[hash]
-	return ok, nil
+	t, ok = doc.Tokens[hash]
+	return t, ok, nil
 }
 
 // Revoke deletes the token whose bearer id is the given value. The id is hashed
