@@ -8,7 +8,6 @@ import SwiftUI
 struct UpdatesView: View {
     @Environment(AppModel.self) private var model
     @State private var selected: String?
-    @State private var demoRestart = "Ask"
 
     private struct Row: Identifiable {
         var id: String { server.name }
@@ -36,7 +35,7 @@ struct UpdatesView: View {
         let all = rows, current = active
         let names = current?.results?.map(\.server) ?? []
         let chosen = names.compactMap { name in all.first { $0.id == name } }
-        let others = all.filter { !names.contains($0.id) && (!model.isDemo || $0.found != nil) }
+        let others = all.filter { !names.contains($0.id) && (current == nil || $0.found != nil) }
         let first = chosen.first { $0.installed?.state == .running } ?? chosen.first ?? others.first
         WorkSplit {
             if model.jobs.offer("check-updates") == nil {
@@ -88,9 +87,7 @@ struct UpdatesView: View {
         Text(security == 0 ? "–" : "\(security)").foregroundStyle(security == 0 ? Ink.text3 : Ink.text).column(90, end: true)
         Text(row.restart ? "Yes" : count > 0 ? "No" : "").foregroundStyle(Ink.text2).padding(.leading, 20).column(110)
         HStack(spacing: 8) {
-            if state == .running, model.isDemo, let progress = DemoFeatures.installProgress[row.id] {
-                Track(value: progress, width: 120)
-            }
+            if state == .running, let progress = result?.progress { Track(value: progress, width: 120) }
             Text(stateText(row, result)).foregroundStyle(failed ? Ink.red : chosen && state != .pending ? Ink.text : Ink.text3)
         }.column()
     }
@@ -105,7 +102,7 @@ struct UpdatesView: View {
     @ViewBuilder private func details(_ row: Row, _ others: [Row]) -> some View {
         let names = (row.found?.value?.names ?? []).filter { !$0.isEmpty }
         let behind = others.filter { $0.count > 0 && $0.installed?.state.isOver != false }.map(\.id)
-        if model.isDemo && active != nil {
+        if let active, active.atOnce == 1 {
             Text("One after the other").font(.title)
             Text("Fleet looks at each server after its updates. If something is wrong, the next one waits.")
                 .foregroundStyle(Ink.text2).padding(.top, 3).padding(.bottom, 16)
@@ -115,16 +112,10 @@ struct UpdatesView: View {
             Track(value: active.progress, width: 120).padding(.bottom, 16)
         }
         Part(title: row.id) {
-            ForEach(names, id: \.self) { name in
-                Fact(name: name, value: model.isDemo ? DemoFeatures.versions[name] ?? "" : "", code: true)
-            }
+            let versions = Dictionary((row.found?.value?.packages ?? []).map { ($0.name, $0.version ?? "") }, uniquingKeysWith: { a, _ in a })
+            ForEach(names, id: \.self) { name in Fact(name: name, value: versions[name] ?? "", code: true) }
             if row.count > names.count { Text("\(row.count - names.count) more").foregroundStyle(Ink.text2) }
             if let detail = (row.installed ?? row.found)?.details { Text(detail).font(.code()).textSelection(.enabled) }
-        }
-        if model.isDemo && active != nil {
-            Part(title: "If a restart is needed") {
-                Switcher(options: ["Ask", "Restart", "Leave it"].map { ($0, $0) }, chosen: $demoRestart)
-            }
         }
         VStack(alignment: .leading, spacing: 8) {
             if let active, active.canStop {
@@ -136,12 +127,12 @@ struct UpdatesView: View {
                 if row.restart { Button("Restart to finish") { model.jobs.ask("restart", on: [row.id], in: model) }.buttonStyle(.normal) }
                 if row.count > 0 { Button("Install on \(row.id)") { model.jobs.ask("install-updates", on: [row.id], in: model) }.buttonStyle(.normal) }
             }
-            if !behind.isEmpty && (!model.isDemo || active == nil || selected != nil) {
+            if !behind.isEmpty {
                 Button(active == nil ? "Install all" : "Install on \(behind.count) other servers") {
                     model.jobs.ask("install-updates", on: behind, in: model)
                 }.buttonStyle(active == nil ? model.primary : .normal)
             }
-            if active != nil && (!model.isDemo || selected != nil) { Button("Look again") { look() }.buttonStyle(.quiet).disabled(model.jobs.last("check-updates")?.isOver == false) }
+            if active != nil { Button("Look again") { look() }.buttonStyle(.quiet).disabled(model.jobs.last("check-updates")?.isOver == false) }
         }
     }
 

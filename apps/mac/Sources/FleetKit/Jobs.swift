@@ -36,6 +36,9 @@ public enum Job {
         public var count, security: Int?
         public var restartNeeded: Bool?
         public var names: [String]?
+        /// The versions that would be installed, if the system says.
+        public struct Package: Decodable, Sendable, Hashable { public var name: String; public var version: String? }
+        public var packages: [Package]?
         public var path: String?
         public var total: Int64?
         public var items: [Item]?
@@ -54,6 +57,8 @@ public enum Job {
         public var server: String
         public var state: State
         public var summary: String?
+        /// From 0 to 1, only while it is really known.
+        public var progress: Double?
         public var value: Value?
         /// The technical side of it, for those who want to look.
         public var details: String?
@@ -66,6 +71,8 @@ public enum Job {
         public var startedAt: Date
         public var endedAt: Date?
         public var total: Int
+        /// How many servers have their turn at a time; all, when it is not said.
+        public var atOnce: Int?
         public var results: [Result]?
 
         public var isOver: Bool { state != "running" }

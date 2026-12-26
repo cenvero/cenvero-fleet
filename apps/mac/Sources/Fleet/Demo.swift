@@ -152,11 +152,11 @@ enum Demo {
 
     static let jobs: [Job.Run] = {
         func run(_ id: String, _ task: String, _ at: String, _ params: String, state: String = "done", _ results: [(String, String, String, String)]) -> String {
-            let rows = results.map { #"{"server":"\#($0.0)","state":"\#($0.1)","summary":"\#($0.2)","value":\#($0.3.isEmpty ? "null" : $0.3)}"# }
-            return #"{"id":"\#(id)","task":"\#(task)","title":"","params":{\#(params)},"state":"\#(state)","started_at":"\#(at)","total":\#(results.count),"results":[\#(rows.joined(separator: ","))]}"#
+            let rows = results.map { #"{"server":"\#($0.0)","state":"\#($0.1)","summary":"\#($0.2)","value":\#($0.3.isEmpty ? "null" : $0.3)\#($0.2 == "Installing 3 of 6" ? #","progress":0.5"# : "")}"# }
+            return #"{"id":"\#(id)","at_once":\#(task == "install-updates" ? 1 : 0),"task":"\#(task)","title":"","params":{\#(params)},"state":"\#(state)","started_at":"\#(at)","total":\#(results.count),"results":[\#(rows.joined(separator: ","))]}"#
         }
         func updates(_ server: String, _ count: Int, _ security: Int, _ names: [String], restart: Bool = false) -> (String, String, String, String) {
-            (server, "done", count == 0 ? "Up to date" : "\(count) updates", #"{"count":\#(count),"security":\#(security),"restart_needed":\#(restart),"names":["\#(names.joined(separator: #"",""#))"]}"#)
+            (server, "done", count == 0 ? "Up to date" : "\(count) updates", #"{"count":\#(count),"security":\#(security),"restart_needed":\#(restart),"names":["\#(names.joined(separator: #"",""#))"],"packages":[{"name":"nginx","version":"1.30.2"},{"name":"openssl","version":"3.5.4"},{"name":"tzdata","version":"2026c"}]}"#)
         }
         let version = { (server: String, text: String) in (server, "done", text, #"{"text":"\#(text)"}"#) }
         let folders = [("/var/log/postgresql", 71_800), ("/var/lib/postgresql", 48_300), ("/var/backups", 9_400), ("/usr", 4_100), ("/var/cache/apt", 1_900), ("/home", 700)].map { #"{"path":"\#($0.0)","bytes":\#($0.1)000000,"folder":true}"# }

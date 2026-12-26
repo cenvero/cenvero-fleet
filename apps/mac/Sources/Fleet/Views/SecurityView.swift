@@ -97,7 +97,7 @@ private struct AccessList: View {
         let now = model.isDemo ? Demo.now : Date.now
         Text(token.name).fontWeight(.medium).column(174)
         Text(token.who).foregroundStyle(Ink.text2).column(100)
-        Text(token.scope(demo: model.isDemo)).column(176)
+        Text(token.scope).column(176)
         Text(token.whereNames).foregroundStyle(Ink.text2).column()
         Text(token.expiry(now)).foregroundStyle((token.expires ?? .distantPast) <= now ? Ink.amber : Ink.text).column(94, end: true)
         Text(token.use?.last?.formatted(.dateTime.hour().minute()) ?? "–").foregroundStyle(Ink.text3).column(106, end: true)
@@ -112,12 +112,10 @@ private extension Feature.Token {
         let names = (groups ?? []) + (servers ?? [])
         return names.isEmpty ? "All servers" : names.joined(separator: ", ")
     }
-    func scope(demo: Bool) -> String {
-        if let commands = allowCommands, !commands.isEmpty {
-            if demo && readOnlyDefault == true && Set(commands) == ["logs", "service"] { return "Read only" }
-            return commands.joined(separator: ", ")
-        }
+    /// What it is for, in a word or two; the commands stand in the details.
+    var scope: String {
         if readOnlyDefault == true && destructiveAllowed != true { return "Read only" }
+        if let commands = allowCommands, !commands.isEmpty { return commands.joined(separator: ", ") }
         return destructiveAllowed == true ? "Read and change" : "Custom"
     }
     func expiry(_ now: Date) -> String {
@@ -139,15 +137,15 @@ private struct PassDetail: View {
         Text(token.name).font(.title)
         Text("\(token.who), made \(token.created.formatted(.dateTime.day().month(.wide)))").foregroundStyle(Ink.text2).padding(.top, 2).padding(.bottom, 16)
         Part(title: "May") {
-            if (token.allowCommands ?? []).isEmpty { Fact(name: token.scope(demo: model.isDemo)) }
+            if (token.allowCommands ?? []).isEmpty { Fact(name: token.scope) }
             ForEach((token.allowCommands ?? []).filter { !(token.denyCommands ?? []).contains($0) }, id: \.self) { name in
-                Fact(name: name == "logs" ? "Read logs" : name == "service" && token.scope(demo: model.isDemo) == "Read only" ? "See the state of services" : name)
+                Fact(name: name, code: true)
             }
             if token.destructiveAllowed == true { Fact(name: "Run destructive commands") }
             ForEach(token.allowSecrets ?? [], id: \.self) { Fact(name: "Use secret", about: $0) }
         }
         Part(title: "May not") {
-            if token.scope(demo: model.isDemo) == "Read only" { Fact(name: "Change anything") }
+            if token.scope == "Read only" { Fact(name: "Change anything") }
             else if token.destructiveAllowed == false { Fact(name: "Run destructive commands") }
             if (token.allowSecrets ?? []).isEmpty { Fact(name: "Use stored secrets") }
             ForEach(token.denyCommands ?? [], id: \.self) { Fact(name: $0, code: true) }

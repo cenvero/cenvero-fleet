@@ -16,8 +16,6 @@ struct DemoFeatures {
         return (Calendar.current.nextDate(after: start, matching: DateComponents(hour: hour, minute: minute), matchingPolicy: .nextTime) ?? Demo.now).formatted(.iso8601)
     }
 
-    static let installProgress: [String: Double] = ["web-02": 0.5]
-    static let versions = ["nginx": "1.30.2", "openssl": "3.5.4", "tzdata": "2026c"]
 
     let accessHistory: [Feature.LogEntry] = decoded(#"""
     [{"id":"a1","at":"\#(at(-0.066))","who":"Build assistant","action":"logs nginx","server":"build-01"},
