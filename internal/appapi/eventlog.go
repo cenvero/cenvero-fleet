@@ -5,7 +5,6 @@ package appapi
 
 import (
 	"cmp"
-	"math"
 	"net"
 	"path"
 	"regexp"
@@ -376,10 +375,10 @@ func plainSize(n int64) string {
 		size, unit = size/1000, unit+1
 	}
 	digits := 1
-	if size >= 100 || size == math.Trunc(size) {
+	if size >= 99.95 {
 		digits = 0
 	}
-	return strconv.FormatFloat(size, 'f', digits, 64) + " " + [...]string{"KB", "MB", "GB", "TB"}[unit]
+	return strings.TrimSuffix(strconv.FormatFloat(size, 'f', digits, 64), ".0") + " " + [...]string{"KB", "MB", "GB", "TB"}[unit]
 }
 
 // eventText makes text of the audit log, some of which comes from servers,
