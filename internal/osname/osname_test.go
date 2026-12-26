@@ -15,6 +15,7 @@ func TestLinux(t *testing.T) {
 		{"NAME=\"Fedora Linux\"\nVERSION_ID=43\nID=fedora\n", "", "Fedora 43"},
 		{"NAME='Rocky Linux'\nVERSION_ID='9.6'\n", "", "Rocky Linux 9.6"},
 		{"NAME=\"Arch Linux\"\nID=arch\n", "", "Arch Linux"},
+		{"NAME=\"Arch Linux\"\nID=arch\nVERSION_ID=20261220.0.641360\n", "", "Arch Linux"},
 		{"PRETTY_NAME=\"Something\"\n", "", "Something"},
 		{"", "", ""},
 	} {

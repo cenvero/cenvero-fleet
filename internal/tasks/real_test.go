@@ -90,6 +90,14 @@ func TestOnThisSystem(t *testing.T) {
 			conffile = changedConffile(t)
 		}
 	}
+	if mode != "install" && os.Geteuid() > 0 {
+		// Some package managers cannot look for updates without an
+		// administrator. Then that is what it has to say.
+		if r := do(CheckUpdates, nil); r.State != Done && (r.Value != nil || r.Summary == "" || strings.Contains(r.Summary, "p to date")) {
+			t.Errorf("without an administrator: %s, %q\n%s", r.State, r.Summary, r.Details)
+		}
+		return
+	}
 	before := good(CheckUpdates, nil).Value.(Updates)
 	if mode != "install" {
 		return

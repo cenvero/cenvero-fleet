@@ -211,7 +211,7 @@ var (
 	apkLine   = regexp.MustCompile(`^(\S+)-(\d\S*-r\d+)\s+<\s+\S+`)
 	macLabel  = regexp.MustCompile(`^\s*\* (?:Label: )?(.+?)\s*$`)
 	macTitle  = regexp.MustCompile(`^\s+(?:Title: )?(.+?)(?:, Version: |\s*\(|, \d+K)`)
-	aptFailed = regexp.MustCompile(`(?m)^([WE]: Failed to fetch|[WE]: Some index files failed|Err:\d)`)
+	aptFailed = regexp.MustCompile(`(?m)^[WE]: (Failed to fetch|Some index files failed)`)
 )
 
 func parseList(manager string, lines, security []string, advisories bool) pending {

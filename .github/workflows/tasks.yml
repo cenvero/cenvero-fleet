@@ -33,7 +33,14 @@ jobs:
           IMAGE: ${{ matrix.image }}
         run: |
           CGO_ENABLED=0 go test -c -o "${RUNNER_TEMP}/tasks.test" ./internal/tasks
-          docker run --rm -v "${RUNNER_TEMP}/tasks.test:/tasks.test:ro" -e FLEET_REAL_TASKS=install "${IMAGE}" /tasks.test -test.v -test.run '^TestOnThisSystem$' -test.timeout 15m
+          # First without an administrator and changing nothing, then with one, installing.
+          try() { docker run --rm -v "${RUNNER_TEMP}/tasks.test:/tasks.test:ro" "$@" "${IMAGE}" /tasks.test -test.v -test.run '^TestOnThisSystem$' -test.timeout 8m; }
+          docker pull -q "${IMAGE}"
+          try -e FLEET_REAL_TASKS=read --user 65534:65534 > "${RUNNER_TEMP}/read.txt" 2>&1 & read=$!
+          status=0; try -e FLEET_REAL_TASKS=install || status=1
+          wait "${read}" || status=1
+          echo "== without an administrator"; cat "${RUNNER_TEMP}/read.txt"
+          exit "${status}"
 
   others:
     name: ${{ matrix.machine }}

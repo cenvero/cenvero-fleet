@@ -60,7 +60,8 @@ refresh() {
   dnf) dnf -q makecache --refresh ;;
   yum) yum -q makecache fast || yum -q makecache ;;
   pacman)
-    copy && ln -s /var/lib/pacman/local "$d/local" || return 1
+    # pacman may download as a user of its own; there is nothing private in it.
+    copy && chmod 755 "$d" && ln -s /var/lib/pacman/local "$d/local" || return 1
     if [ "$root" = 1 ]; then pacman -Sy --noprogressbar --dbpath "$d" --logfile /dev/null
     elif has fakeroot; then fakeroot -- pacman -Sy --noprogressbar --dbpath "$d" --logfile /dev/null
     else return 77; fi ;;

@@ -28,6 +28,9 @@ func Linux(osRelease, version string) string {
 	if name == "" {
 		return clean(fields["PRETTY_NAME"])
 	}
+	if name == "Arch Linux" {
+		return name // it has no versions, only the day an image was made
+	}
 	if version = strings.TrimSpace(version); version == "" {
 		version = fields["VERSION_ID"]
 	}
