@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<UserControl
+    x:Class="Fleet.App.Views.ServerPicker"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:core="using:Fleet.Core">
+    <DropDownButton x:Name="Button">
+        <DropDownButton.Flyout>
+            <Flyout Opening="Open" Placement="BottomEdgeAlignedLeft">
+                <Flyout.FlyoutPresenterStyle>
+                    <Style TargetType="FlyoutPresenter" BasedOn="{StaticResource DefaultFlyoutPresenterStyle}">
+                        <Setter Property="Padding" Value="0" />
+                        <Setter Property="MinWidth" Value="300" />
+                    </Style>
+                </Flyout.FlyoutPresenterStyle>
+                <Grid Width="300">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <ListView x:Name="List" MaxHeight="360" Padding="0,4" SelectionChanged="Choose" SelectionMode="Multiple" AutomationProperties.Name="Servers">
+                        <ListView.ItemTemplate>
+                            <DataTemplate x:DataType="core:Server">
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Style="{StaticResource Code}" Text="{x:Bind Name}" />
+                                    <TextBlock Grid.Column="1" HorizontalAlignment="Right" Style="{StaticResource Quiet}" FontSize="12" Text="{x:Bind Group}" />
+                                </Grid>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                    <Grid Grid.Row="1" Padding="8" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0" ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Button HorizontalAlignment="Stretch" Click="All" Content="All" />
+                        <Button Grid.Column="1" HorizontalAlignment="Stretch" Click="None" Content="None" />
+                    </Grid>
+                </Grid>
+            </Flyout>
+        </DropDownButton.Flyout>
+    </DropDownButton>
+</UserControl>

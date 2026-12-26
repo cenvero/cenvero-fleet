@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<UserControl
+    x:Class="Fleet.App.Views.TerminalPanel"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Border Style="{StaticResource Screen}">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <WebView2 x:Name="Web" Margin="14,12,4,10" />
+            <Grid x:Name="Over" Background="{ThemeResource ScreenFill}" CornerRadius="{StaticResource PanelCorner}">
+                <ProgressRing Width="28" Height="28" />
+            </Grid>
+            <!-- Below, not above: what the shell said last is often the reason. -->
+            <Grid x:Name="Ended" Grid.Row="1" Padding="18,8,8,8" Background="{ThemeResource GlowWell}" BorderBrush="{ThemeResource GlowWellEdge}" BorderThickness="0,1,0,0" ColumnSpacing="12" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="Why" VerticalAlignment="Center" FontSize="13" Style="{StaticResource GlowReading}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+                <Button Grid.Column="1" Click="OpenAgain" Content="Open again" Style="{StaticResource StageButton}" />
+            </Grid>
+        </Grid>
+    </Border>
+</UserControl>

@@ -1,0 +1,15 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<Project>
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- WinUI alone, not the whole Windows App SDK: the rest is for AI, widgets and search. -->
+    <PackageVersion Include="Microsoft.WindowsAppSDK.WinUI" Version="[2.7.2]" />
+    <PackageVersion Include="Microsoft.Graphics.Win2D" Version="[1.4.0]" />
+    <!-- Tests only. -->
+    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="[18.13.0]" />
+    <PackageVersion Include="xunit" Version="[2.9.3]" />
+    <PackageVersion Include="xunit.runner.visualstudio" Version="[3.1.5]" />
+  </ItemGroup>
+</Project>

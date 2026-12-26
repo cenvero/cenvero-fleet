@@ -1,0 +1,132 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<Page
+    x:Class="Fleet.App.Views.PlaybooksPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:c="using:Fleet.App.Controls"
+    xmlns:v="using:Fleet.App.Views">
+    <ScrollViewer Style="{StaticResource PageScroller}">
+        <StackPanel Style="{StaticResource PageStack}">
+            <v:PageHeader x:Name="Header">
+                <StackPanel x:Name="Buttons" Orientation="Horizontal" Spacing="8">
+                    <Button x:Name="TryButton" Click="Try" Content="Try without changes" />
+                    <Button x:Name="RunButton" Click="Run" Style="{StaticResource AccentButtonStyle}" AutomationProperties.Name="Run">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon FontSize="13" Glyph="&#xE768;" />
+                            <TextBlock Text="Run" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="StopButton" Click="Stop" Content="Stop" Visibility="Collapsed" />
+                </StackPanel>
+            </v:PageHeader>
+
+            <!-- Before there is anything to run -->
+            <c:Stage x:Name="Before" Visibility="Collapsed">
+                <StackPanel Padding="32,28,32,30" Spacing="18">
+                    <StackPanel x:Name="Instead" Padding="0,44" HorizontalAlignment="Center" Spacing="14" Visibility="Collapsed">
+                        <FontIcon FontSize="36" Foreground="{ThemeResource GlowText3}" Glyph="&#xE82D;" />
+                        <TextBlock MaxWidth="460" HorizontalTextAlignment="Center" Style="{StaticResource GlowReading}" Text="What works from here is a single command on as many servers as you like. Equal answers are put together." TextWrapping="Wrap" />
+                        <Button Margin="0,4,0,0" HorizontalAlignment="Center" Click="GoRun" Content="Run a command" Style="{StaticResource BigAccentButton}" />
+                    </StackPanel>
+                    <StackPanel x:Name="Checks" Spacing="14" />
+                    <StackPanel x:Name="Installing" Spacing="14" Visibility="Collapsed">
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <ProgressRing Width="20" Height="20" />
+                            <TextBlock FontSize="18" FontWeight="SemiBold" Foreground="{ThemeResource GlowText}" Text="Installing Ansible" />
+                        </StackPanel>
+                        <ScrollViewer x:Name="LogScroller" Height="190">
+                            <TextBlock x:Name="LogText" Style="{StaticResource GlowCode}" FontSize="12" LineHeight="19" TextWrapping="Wrap" />
+                        </ScrollViewer>
+                    </StackPanel>
+                    <StackPanel x:Name="Offer" Orientation="Horizontal" Spacing="18" Visibility="Collapsed">
+                        <Button Click="Install" Content="Install Ansible" Style="{StaticResource BigAccentButton}" />
+                        <TextBlock MaxWidth="420" VerticalAlignment="Center" Style="{StaticResource GlowQuiet}" FontSize="13" Text="From its makers at pypi.org, into a folder of its own. Nothing else on this PC changes." TextWrapping="Wrap" />
+                    </StackPanel>
+                    <Button x:Name="ChooseFolder" Click="AddFolder" Content="Choose a folder" Style="{StaticResource BigAccentButton}" Visibility="Collapsed" />
+                </StackPanel>
+            </c:Stage>
+
+            <Grid x:Name="Main" ColumnSpacing="16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="248" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Spacing="16">
+                    <Border Padding="18,10,14,10" Style="{StaticResource Panel}">
+                        <Grid ColumnSpacing="14">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock VerticalAlignment="Center" Style="{StaticResource Quiet}" FontSize="14" Text="On" />
+                            <v:ServerPicker x:Name="Picker" Grid.Column="1" />
+                            <TextBlock x:Name="Hosts" Grid.Column="2" VerticalAlignment="Center" Style="{StaticResource Quiet}" />
+                            <TextBlock Grid.Column="3" VerticalAlignment="Center" Style="{StaticResource Reading}" Text="As root" />
+                            <ToggleSwitch x:Name="Root" Grid.Column="4" MinWidth="0" OffContent="" OnContent="" Toggled="ToggleRoot" AutomationProperties.Name="Run as root" />
+                        </Grid>
+                    </Border>
+                    <Border x:Name="Waiting" Style="{StaticResource Panel}" Visibility="Collapsed">
+                        <Grid ColumnSpacing="14">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <FontIcon VerticalAlignment="Top" FontSize="20" Foreground="{ThemeResource InkAccent}" Glyph="&#xE8D7;" />
+                            <StackPanel Grid.Column="1" Spacing="4">
+                                <TextBlock Style="{StaticResource Heading}" Text="This run waits for a yes" />
+                                <TextBlock x:Name="WaitingText" Style="{StaticResource Reading}" IsTextSelectionEnabled="True" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
+                                <Button Click="Reject" Content="Reject" />
+                                <Button Click="Approve" Content="Approve and run" Style="{StaticResource AccentButtonStyle}" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                    <c:Stage x:Name="Results">
+                        <Grid>
+                            <v:TaskMatrix x:Name="Matrix" />
+                            <StackPanel x:Name="Never" Padding="40,72" HorizontalAlignment="Center" Spacing="8">
+                                <FontIcon FontSize="32" Foreground="{ThemeResource GlowText3}" Glyph="&#xE768;" />
+                                <TextBlock x:Name="NeverTitle" HorizontalAlignment="Center" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource GlowText}" />
+                                <TextBlock x:Name="NeverText" MaxWidth="420" HorizontalTextAlignment="Center" Style="{StaticResource GlowReading}" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Grid>
+                    </c:Stage>
+                    <Border x:Name="Detail" Padding="22,18,20,20" Style="{StaticResource Panel}" Visibility="Collapsed">
+                        <StackPanel Spacing="14">
+                            <Grid ColumnSpacing="16">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Spacing="4">
+                                    <TextBlock x:Name="DetailTitle" Style="{StaticResource Title}" />
+                                    <TextBlock x:Name="DetailText" Style="{StaticResource Reading}" IsTextSelectionEnabled="True" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Top" Orientation="Horizontal" Spacing="8">
+                                    <Button Click="SeeActivity" Content="See it in Activity" />
+                                    <Button x:Name="ServerButton" Click="OpenServer" />
+                                </StackPanel>
+                            </Grid>
+                            <Border x:Name="DiffFrame" Padding="0,10" Style="{StaticResource Screen}" Visibility="Collapsed">
+                                <StackPanel x:Name="Diff" />
+                            </Border>
+                            <ScrollViewer x:Name="SaidScroller" MaxHeight="240" HorizontalScrollMode="Disabled" Visibility="Collapsed">
+                                <TextBlock x:Name="Said" Style="{StaticResource Code}" IsTextSelectionEnabled="True" LineHeight="20" TextWrapping="Wrap" />
+                            </ScrollViewer>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+                <Border Grid.Column="1" Padding="8,10" VerticalAlignment="Top" Style="{StaticResource Panel}">
+                    <StackPanel x:Name="Books" Spacing="2" />
+                </Border>
+            </Grid>
+            <TextBlock x:Name="Trademark" Style="{StaticResource Quiet}" FontSize="12" Text="Ansible is a trademark of Red Hat, Inc. Fleet is not affiliated with it." />
+        </StackPanel>
+    </ScrollViewer>
+</Page>

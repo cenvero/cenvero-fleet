@@ -1,0 +1,71 @@
+name: apps-windows
+
+on:
+  push:
+    branches: ["**"]
+    # The live test uses the daemon, too.
+    paths: ["apps/windows/**", ".github/workflows/apps-windows.yml", "cmd/fleet-setup/**", "internal/appswap/**", "internal/appapi/**", "internal/appsock/**", "internal/webui/assets/vendor/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apps-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows app
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+      NUGET_PACKAGES: ${{ github.workspace }}\.nuget
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .nuget
+          key: nuget-${{ runner.os }}-${{ hashFiles('apps/windows/Directory.Packages.props') }}
+      # Everything is built once: the app as it is given to people, and fleet for the live test.
+      - name: Build
+        run: apps/windows/scripts/build.ps1 -Architecture x64 -Output "$env:RUNNER_TEMP\app" -Tools "$env:RUNNER_TEMP\fleet"
+      - name: Test
+        run: |
+          dotnet test apps/windows/Fleet.Core.Tests -c Release --logger "console;verbosity=normal"
+          exit $LASTEXITCODE
+      - name: Pictures of every screen
+        if: ${{ !cancelled() }}
+        run: |
+          apps/windows/scripts/pictures.ps1 -App "$env:RUNNER_TEMP\app\FleetApp.exe" -Output "$env:RUNNER_TEMP\screens"
+          exit $LASTEXITCODE
+      - name: Against a real fleet
+        if: ${{ !cancelled() }}
+        run: |
+          apps/windows/scripts/live-test.ps1 -App "$env:RUNNER_TEMP\app\FleetApp.exe" -Tools "$env:RUNNER_TEMP\fleet" -Output "$env:RUNNER_TEMP\screens"
+          exit $LASTEXITCODE
+      - name: An update takes its place
+        if: ${{ !cancelled() }}
+        run: |
+          $version = [IO.File]::ReadAllText("$env:RUNNER_TEMP\app\version.txt")
+          apps/windows/scripts/package.ps1 -Folder "$env:RUNNER_TEMP\app" -Version $version -Architecture x64 -Output "$env:RUNNER_TEMP\package"
+          apps/windows/scripts/update-test.ps1 -Archive "$env:RUNNER_TEMP\package\fleet-app_${version}_windows_amd64.zip"
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ !cancelled() }}
+        with:
+          name: windows-screens
+          path: ${{ runner.temp }}/screens
+          retention-days: 14
+      # Nothing here can run it, but it has to build.
+      - name: Build for ARM
+        run: |
+          apps/windows/scripts/build.ps1 -Architecture arm64 -Version 1.2.3-beta.4 -Output "$env:RUNNER_TEMP\app-arm64"
+          apps/windows/scripts/package.ps1 -Folder "$env:RUNNER_TEMP\app-arm64" -Version 1.2.3-beta.4 -Architecture arm64 -Output "$env:RUNNER_TEMP\package"

@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<Page
+    x:Class="Fleet.App.Views.ServerPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:c="using:Fleet.App.Controls"
+    xmlns:v="using:Fleet.App.Views">
+    <ScrollViewer x:Name="Scroller" Style="{StaticResource PageScroller}">
+        <StackPanel x:Name="Stack" Style="{StaticResource PageStack}" Spacing="16">
+            <c:Stage x:Name="Front">
+                <Grid Padding="30,24,30,24" ColumnSpacing="32">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="18">
+                        <c:Light x:Name="State" Margin="0,18,0,0" VerticalAlignment="Top" Size="12" />
+                        <StackPanel Spacing="2">
+                            <TextBlock x:Name="NameText" FontFamily="{StaticResource Mono}" FontSize="32" FontWeight="SemiBold" Foreground="{ThemeResource GlowText}" IsTextSelectionEnabled="True" AutomationProperties.HeadingLevel="Level1" />
+                            <TextBlock x:Name="Facts" Style="{StaticResource GlowReading}" />
+                        </StackPanel>
+                    </StackPanel>
+                    <StackPanel x:Name="Meter" Grid.Column="1" VerticalAlignment="Center" Spacing="8">
+                        <c:Slats x:Name="Load" Height="42" HorizontalAlignment="Right" Count="56" Pitch="7" Thickness="3" />
+                        <TextBlock x:Name="LoadText" HorizontalAlignment="Right" Style="{StaticResource GlowCode}" FontSize="12" Foreground="{ThemeResource GlowText3}" />
+                    </StackPanel>
+                    <Button x:Name="Again" Grid.Column="1" VerticalAlignment="Center" Click="Reconnect" Content="Try to reconnect" Style="{StaticResource AlarmButton}" Visibility="Collapsed" />
+                </Grid>
+            </c:Stage>
+            <StackPanel x:Name="Notes" />
+            <Grid ColumnSpacing="16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <v:MeterPanel x:Name="Processor" Title="Processor" />
+                <v:MeterPanel x:Name="Memory" Grid.Column="1" Title="Memory" AlarmFrom="0.92" />
+                <v:MeterPanel x:Name="Disk" Grid.Column="2" Title="Disk" AlarmFrom="0.85" />
+            </Grid>
+            <SelectorBar x:Name="Tools" Margin="-12,-6,0,-6" SelectionChanged="ChooseTool">
+                <SelectorBarItem x:Name="WorkItem" IsSelected="True" Text="Files and terminal">
+                    <SelectorBarItem.Icon>
+                        <FontIcon Glyph="&#xE8B7;" />
+                    </SelectorBarItem.Icon>
+                </SelectorBarItem>
+                <SelectorBarItem x:Name="ServicesItem" Text="Services">
+                    <SelectorBarItem.Icon>
+                        <FontIcon Glyph="&#xE9F5;" />
+                    </SelectorBarItem.Icon>
+                </SelectorBarItem>
+                <SelectorBarItem x:Name="LogsItem" Text="Logs">
+                    <SelectorBarItem.Icon>
+                        <FontIcon Glyph="&#xE8A5;" />
+                    </SelectorBarItem.Icon>
+                </SelectorBarItem>
+            </SelectorBar>
+            <Grid x:Name="Place" Height="480" />
+        </StackPanel>
+    </ScrollViewer>
+</Page>

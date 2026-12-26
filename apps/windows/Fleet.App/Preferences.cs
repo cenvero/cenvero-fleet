@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Fleet.App;
+
+/// <summary>What the app itself remembers. Nothing about servers, and never a secret.</summary>
+public sealed class Preferences
+{
+    public static string Folder { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Fleet", "App");
+    private static string File => Path.Combine(Folder, "settings.json");
+
+    /// <summary>Tell the user about new problems while the window is not in front.</summary>
+    public bool Notify { get; set; } = true;
+    /// <summary>Closing the window leaves the app in the notification area.</summary>
+    public bool StayInTray { get; set; } = true;
+    /// <summary>Whether the user has been told about that once.</summary>
+    public bool ToldAboutTray { get; set; }
+    /// <summary>"system", "light" or "dark".</summary>
+    public string Theme { get; set; } = "system";
+    /// <summary>When the app last looked for a new version of itself.</summary>
+    public DateTimeOffset LastUpdateCheck { get; set; }
+    public int[]? Window { get; set; }
+    public bool Maximized { get; set; }
+
+    [JsonIgnore]
+    public ElementTheme ElementTheme => Theme switch { "light" => ElementTheme.Light, "dark" => ElementTheme.Dark, _ => ElementTheme.Default };
+
+    public static Preferences Load()
+    {
+        try { return JsonSerializer.Deserialize(System.IO.File.ReadAllText(File), PreferencesJson.Default.Preferences) ?? new(); }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or JsonException) { return new(); }
+    }
+
+    public void Save()
+    {
+        try
+        {
+            Directory.CreateDirectory(Folder);
+            System.IO.File.WriteAllText(File + ".new", JsonSerializer.Serialize(this, PreferencesJson.Default.Preferences));
+            System.IO.File.Move(File + ".new", File, overwrite: true);
+        }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { /* then it forgets */ }
+    }
+}
+
+[JsonSourceGenerationOptions(WriteIndented = true)]
+[JsonSerializable(typeof(Preferences))]
+internal sealed partial class PreferencesJson : JsonSerializerContext;

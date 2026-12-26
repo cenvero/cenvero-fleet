@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<UserControl
+    x:Class="Fleet.App.Views.AnswerTile"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:c="using:Fleet.App.Controls">
+    <Border x:Name="Outside" Padding="22,18,22,20" Style="{StaticResource Panel}">
+        <StackPanel Spacing="14">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <ProgressRing x:Name="Busy" Width="18" Height="18" Margin="0,0,12,0" VerticalAlignment="Center" IsActive="False" Visibility="Collapsed" />
+                <TextBlock x:Name="TitleText" Grid.Column="1" Style="{StaticResource Title}" />
+                <TextBlock x:Name="ExitText" Grid.Column="2" VerticalAlignment="Center" Style="{StaticResource CodeQuiet}" FontSize="12" />
+                <Button x:Name="ReviewButton" Grid.Column="2" Click="Review" Content="Review" Visibility="Collapsed" />
+            </Grid>
+            <c:FlowPanel x:Name="Names" Gap="6" />
+            <ScrollViewer x:Name="Said" MaxHeight="320" HorizontalScrollMode="Disabled" VerticalScrollBarVisibility="Auto">
+                <TextBlock x:Name="OutputText" Style="{StaticResource Code}" IsTextSelectionEnabled="True" LineHeight="20" TextWrapping="Wrap" />
+            </ScrollViewer>
+        </StackPanel>
+    </Border>
+</UserControl>

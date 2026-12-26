@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<UserControl
+    x:Class="Fleet.App.Controls.Rack"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:c="using:Fleet.App.Controls">
+    <UserControl.Resources>
+        <DataTemplate x:Key="GroupTemplate" x:DataType="c:GroupSlot">
+            <TextBlock Height="30" Padding="16,9,0,0" Style="{StaticResource GlowQuiet}" FontSize="13" Text="{x:Bind Name}" AutomationProperties.HeadingLevel="Level2" />
+        </DataTemplate>
+
+        <DataTemplate x:Key="UnitTemplate" x:DataType="c:UnitSlot">
+            <Button Height="44" Style="{StaticResource PlateButton}" Click="OnUnit" Tag="{x:Bind}" AutomationProperties.Name="{x:Bind Server.Sentence, Mode=OneWay}">
+                <Grid Padding="17,0,18,1" ColumnSpacing="0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="22" />
+                        <ColumnDefinition Width="108" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <c:Light HorizontalAlignment="Left" Health="{x:Bind Server.Health, Mode=OneWay}" />
+                    <TextBlock Grid.Column="1" VerticalAlignment="Center" FontFamily="{StaticResource Mono}" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource GlowText}" Text="{x:Bind Server.Name}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Grid.Column="2" Margin="12,0,12,0" VerticalAlignment="Center" Style="{StaticResource GlowReading}" Text="{x:Bind Server.Doing, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
+                    <c:Slats Grid.Column="3" Height="15" VerticalAlignment="Center" Load="{x:Bind Load, Mode=OneWay}" />
+                    <TextBlock Grid.Column="4" Width="46" VerticalAlignment="Center" HorizontalTextAlignment="Right" Style="{StaticResource GlowCode}" Text="{x:Bind Cpu, Mode=OneWay}" />
+                    <Grid Grid.Column="5" Width="106" Visibility="{x:Bind Frame.More, Mode=OneWay}">
+                        <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" Spacing="7">
+                            <TextBlock VerticalAlignment="Center" Style="{StaticResource GlowQuiet}" Text="Memory" />
+                            <TextBlock MinWidth="32" VerticalAlignment="Center" HorizontalTextAlignment="Right" Style="{StaticResource GlowCode}" Text="{x:Bind Memory, Mode=OneWay}" />
+                        </StackPanel>
+                    </Grid>
+                    <Grid Grid.Column="6" Width="84" Visibility="{x:Bind Frame.More, Mode=OneWay}">
+                        <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" Spacing="7">
+                            <TextBlock VerticalAlignment="Center" Style="{StaticResource GlowQuiet}" Text="Disk" />
+                            <TextBlock MinWidth="32" VerticalAlignment="Center" HorizontalTextAlignment="Right" Style="{StaticResource GlowCode}" Text="{x:Bind Disk, Mode=OneWay}" />
+                        </StackPanel>
+                    </Grid>
+                    <TextBlock Grid.Column="7" Width="82" VerticalAlignment="Center" FontFamily="{StaticResource Mono}" FontSize="13" Foreground="{ThemeResource GlowAccent}" HorizontalTextAlignment="Right" Text="{x:Bind Server.Uptime, Mode=OneWay}" Visibility="{x:Bind Frame.More, Mode=OneWay}" />
+                </Grid>
+            </Button>
+        </DataTemplate>
+
+        <DataTemplate x:Key="StepTemplate" x:DataType="c:StepButton">
+            <Button Click="{x:Bind Do}" Content="{x:Bind Title}" Style="{x:Bind Look}" />
+        </DataTemplate>
+
+        <DataTemplate x:Key="AlarmTemplate" x:DataType="c:AlarmSlot">
+            <Border Height="118" Style="{StaticResource AlarmPlate}">
+                <Grid Padding="17,13,20,13">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="24" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <c:Light Margin="0,8,0,0" HorizontalAlignment="Left" VerticalAlignment="Top" Health="Attention" Size="9" />
+                    <Grid Grid.Column="1">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <TextBlock FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource GlowText}" Text="{x:Bind Insight.Title, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Grid.Row="1" Margin="0,2,0,0" Style="{StaticResource GlowReading}" FontSize="13" MaxLines="2" Text="{x:Bind Insight.Detail, Mode=OneWay}" TextTrimming="CharacterEllipsis" TextWrapping="Wrap" ToolTipService.ToolTip="{x:Bind Insight.Detail, Mode=OneWay}" />
+                        <ItemsControl Grid.Row="2" IsTabStop="False" ItemTemplate="{StaticResource StepTemplate}" ItemsSource="{x:Bind Steps, Mode=OneWay}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <StackPanel Orientation="Horizontal" Spacing="8" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                        </ItemsControl>
+                    </Grid>
+                    <Grid Grid.Column="2" Visibility="{x:Bind Frame.More, Mode=OneWay}">
+                        <c:Trace Width="236" Height="78" Margin="20,3,0,0" VerticalAlignment="Center" HasLimit="{x:Bind HasLimit}" Series="{x:Bind Insight.Series, Mode=OneWay}" Visibility="{x:Bind HasSeries, Mode=OneWay}" />
+                    </Grid>
+                </Grid>
+            </Border>
+        </DataTemplate>
+
+        <c:SlotTemplates x:Key="SlotTemplates" Alarm="{StaticResource AlarmTemplate}" Group="{StaticResource GroupTemplate}" Unit="{StaticResource UnitTemplate}" />
+    </UserControl.Resources>
+
+    <Grid Margin="22,24,24,24">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition x:Name="CableColumn" Width="264" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+        <c:Harness x:Name="Harness" />
+        <ItemsRepeater x:Name="Units" Grid.Column="1" VerticalAlignment="Top" ItemTemplate="{StaticResource SlotTemplates}" ItemsSource="{x:Bind slots}" TabFocusNavigation="Local">
+            <ItemsRepeater.Layout>
+                <StackLayout Spacing="6" />
+            </ItemsRepeater.Layout>
+        </ItemsRepeater>
+    </Grid>
+</UserControl>

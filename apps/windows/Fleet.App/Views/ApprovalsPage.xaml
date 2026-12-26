@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<Page
+    x:Class="Fleet.App.Views.ApprovalsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:v="using:Fleet.App.Views">
+    <ScrollViewer Style="{StaticResource PageScroller}">
+        <StackPanel Style="{StaticResource PageStack}">
+            <v:PageHeader x:Name="Header" Subtitle="Commands your rules hold back until a person has looked at them." />
+            <ItemsControl x:Name="Waiting" IsTabStop="False">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <StackPanel Spacing="16" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="v:Request">
+                        <Border Padding="22,18,22,22" Style="{StaticResource Panel}">
+                            <StackPanel Spacing="16">
+                                <Grid ColumnSpacing="16">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Style="{StaticResource Title}" Text="{x:Bind Title}" />
+                                        <TextBlock Style="{StaticResource Reading}" Text="{x:Bind Asked}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Top" Orientation="Horizontal" Spacing="8">
+                                        <Button Click="{x:Bind Reject}" Content="Reject" />
+                                        <Button Click="{x:Bind Approve}" Content="Approve and run" Style="{StaticResource AccentButtonStyle}" />
+                                    </StackPanel>
+                                </Grid>
+                                <Border Padding="16,14,16,15" Style="{StaticResource Screen}">
+                                    <TextBlock Style="{StaticResource GlowCode}" FontSize="14" Foreground="{ThemeResource GlowText}" IsTextSelectionEnabled="True" LineHeight="22" Text="{x:Bind Command}" TextWrapping="Wrap" />
+                                </Border>
+                                <TextBlock Style="{StaticResource Reading}" FontSize="13" IsTextSelectionEnabled="True" Text="{x:Bind Options}" Visibility="{x:Bind HasOptions}" />
+                                <StackPanel Orientation="Horizontal" Spacing="10" Visibility="{x:Bind IsOdd}">
+                                    <FontIcon FontSize="16" Foreground="{ThemeResource InkRed}" Glyph="&#xE7BA;" />
+                                    <TextBlock Style="{StaticResource ReadingAlarm}" Text="This command has invisible characters. They are shown as codes." />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <Border x:Name="DecidedFrame" Padding="22,16,22,8" Style="{StaticResource Panel}">
+                <StackPanel>
+                    <TextBlock Margin="0,0,0,12" Style="{StaticResource Heading}" Text="Decided" />
+                    <ItemsControl x:Name="Decided" IsTabStop="False">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="v:Request">
+                                <Grid Height="42" BorderBrush="{ThemeResource InkLine}" BorderThickness="0,1,0,0" ColumnSpacing="16">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="130" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="110" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock VerticalAlignment="Center" Style="{StaticResource Code}" FontWeight="SemiBold" Text="{x:Bind Server}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource Code}" Foreground="{ThemeResource InkText2}" Text="{x:Bind Line}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Command}" />
+                                    <TextBlock Grid.Column="2" VerticalAlignment="Center" Style="{StaticResource Quiet}" Text="{x:Bind When}" />
+                                    <TextBlock Grid.Column="3" VerticalAlignment="Center" HorizontalTextAlignment="Right" Style="{x:Bind StateLook}" Text="{x:Bind State}" />
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

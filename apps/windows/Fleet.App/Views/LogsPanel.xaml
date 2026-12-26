@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<UserControl
+    x:Class="Fleet.App.Views.LogsPanel"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:c="using:Fleet.App.Controls">
+    <Border Style="{StaticResource Screen}">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="54" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <Grid Padding="12,0,18,0" BorderBrush="{ThemeResource GlowWellEdge}" BorderThickness="0,0,0,1">
+                <ComboBox x:Name="Units" MinWidth="280" VerticalAlignment="Center" FontFamily="{StaticResource Mono}" FontSize="13" SelectionChanged="Choose" AutomationProperties.Name="Service" />
+                <StackPanel x:Name="Live" HorizontalAlignment="Right" VerticalAlignment="Center" Orientation="Horizontal" Spacing="9" Visibility="Collapsed">
+                    <c:Light Health="Ok" Size="7" />
+                    <TextBlock Style="{StaticResource GlowQuiet}" FontSize="13" Foreground="{ThemeResource GlowGreen}" Text="Live" />
+                </StackPanel>
+            </Grid>
+            <ListView x:Name="Lines" Grid.Row="1" Padding="4,8,4,8" KeyDown="Key" SelectionMode="Extended" AutomationProperties.Name="Log">
+                <ListView.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <ItemsStackPanel ItemsUpdatingScrollMode="KeepLastItemInView" />
+                    </ItemsPanelTemplate>
+                </ListView.ItemsPanel>
+                <ListView.ItemContainerStyle>
+                    <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                        <Setter Property="MinHeight" Value="22" />
+                        <Setter Property="Padding" Value="14,2,14,2" />
+                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                    </Style>
+                </ListView.ItemContainerStyle>
+                <ListView.ItemContainerTransitions>
+                    <TransitionCollection />
+                </ListView.ItemContainerTransitions>
+                <ListView.ItemTemplate>
+                    <DataTemplate x:DataType="x:String">
+                        <TextBlock Style="{StaticResource GlowCode}" Foreground="{ThemeResource GlowText}" Text="{x:Bind}" TextWrapping="Wrap" />
+                    </DataTemplate>
+                </ListView.ItemTemplate>
+                <ListView.ContextFlyout>
+                    <MenuFlyout>
+                        <MenuFlyoutItem Click="Copy" KeyboardAcceleratorTextOverride="Ctrl+C" Text="Copy">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE8C8;" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
+                    </MenuFlyout>
+                </ListView.ContextFlyout>
+            </ListView>
+            <StackPanel x:Name="Nothing" Grid.Row="1" MaxWidth="420" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8" Visibility="Collapsed">
+                <FontIcon FontSize="30" Foreground="{ThemeResource GlowText3}" Glyph="&#xE8A5;" />
+                <TextBlock HorizontalAlignment="Center" FontSize="15" FontWeight="SemiBold" Foreground="{ThemeResource GlowText}" Text="No log to show" />
+                <TextBlock x:Name="Why" HorizontalTextAlignment="Center" Style="{StaticResource GlowReading}" TextWrapping="Wrap" />
+            </StackPanel>
+        </Grid>
+    </Border>
+</UserControl>

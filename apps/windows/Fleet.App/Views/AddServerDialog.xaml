@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<ContentDialog
+    x:Class="Fleet.App.Views.AddServerDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:c="using:Fleet.App.Controls"
+    Title="Add a server"
+    Style="{StaticResource DefaultContentDialogStyle}"
+    CloseButtonText="Cancel"
+    DefaultButton="Primary"
+    PrimaryButtonClick="Add"
+    PrimaryButtonText="Add server"
+    SecondaryButtonClick="GoBack">
+    <StackPanel Width="540" Spacing="18">
+        <c:Stage>
+            <Grid Height="136" HorizontalAlignment="Center">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="84" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <c:Computer Width="100" VerticalAlignment="Center" />
+                <Rectangle x:Name="Cable" Grid.Column="1" Height="1.4" VerticalAlignment="Center" Fill="{ThemeResource GlowCable}" />
+                <Border x:Name="Unit" Grid.Column="2" Width="270" Height="46" Padding="16,0" VerticalAlignment="Center" Style="{StaticResource Plate}">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <c:Light x:Name="State" />
+                        <TextBlock x:Name="UnitName" Grid.Column="1" VerticalAlignment="Center" FontFamily="{StaticResource Mono}" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource GlowText3}" Text="new server" TextTrimming="CharacterEllipsis" />
+                        <c:Slats Grid.Column="2" Height="14" VerticalAlignment="Center" Count="15" />
+                    </Grid>
+                </Border>
+            </Grid>
+        </c:Stage>
+        <InfoBar x:Name="Problem" IsClosable="False" IsOpen="True" Severity="Error" Visibility="Collapsed" />
+        <Grid x:Name="Form" ColumnSpacing="14" RowSpacing="14">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="150" />
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <TextBox x:Name="Address" Header="Address" IsSpellCheckEnabled="False" PlaceholderText="203.0.113.20 or server.example.com" TextChanged="AddressChanged" />
+            <NumberBox x:Name="Port" Grid.Column="1" Header="SSH port" Maximum="65535" Minimum="1" ValueChanged="PortChanged" Value="22" />
+            <TextBox x:Name="ServerName" Grid.Row="1" Header="Name" IsSpellCheckEnabled="False" PlaceholderText="web-01" TextChanged="Changed" />
+            <TextBox x:Name="User" Grid.Row="1" Grid.Column="1" Header="Sign in as" IsSpellCheckEnabled="False" Text="root" TextChanged="Changed" />
+            <RadioButtons x:Name="Way" Grid.Row="2" Grid.ColumnSpan="2" Header="With" MaxColumns="2" SelectedIndex="0" SelectionChanged="WayChanged">
+                <x:String>An SSH key</x:String>
+                <x:String>A password</x:String>
+            </RadioButtons>
+            <Grid x:Name="KeyRow" Grid.Row="3" Grid.ColumnSpan="2" ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="KeyFile" IsSpellCheckEnabled="False" TextChanged="Changed" AutomationProperties.Name="Key file" />
+                <Button Grid.Column="1" Click="PickKey" Content="Browse" />
+            </Grid>
+            <PasswordBox x:Name="Password" Grid.Row="3" Grid.ColumnSpan="2" PasswordChanged="PasswordChanged" PlaceholderText="Used once to install the agent, and not stored" Visibility="Collapsed" AutomationProperties.Name="Password" />
+            <CheckBox x:Name="Sudo" Grid.Row="4" Grid.ColumnSpan="2" Content="Use sudo to install the agent" Visibility="Collapsed" />
+        </Grid>
+        <Border x:Name="Progress" Height="250" Style="{StaticResource Screen}" Visibility="Collapsed">
+            <ScrollViewer x:Name="Scroller" Padding="16,12,16,12">
+                <TextBlock x:Name="Output" Style="{StaticResource GlowCode}" FontSize="12" Foreground="{ThemeResource GlowText}" IsTextSelectionEnabled="True" LineHeight="19" TextWrapping="Wrap" />
+            </ScrollViewer>
+        </Border>
+    </StackPanel>
+</ContentDialog>
