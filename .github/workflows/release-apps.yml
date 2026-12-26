@@ -1,0 +1,192 @@
+name: release-apps
+
+# The desktop apps have versions of their own: the tag app-v1.2.3 publishes the
+# app 1.2.3 and changes nothing about fleet. Both live in the same signed
+# manifest (scripts/update-manifest.sh --app).
+on:
+  push:
+    tags: ["app-v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check the tag
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      channel: ${{ steps.version.outputs.channel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - name: Require release tag on main history
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$(git rev-parse "${GITHUB_REF}^{commit}")" origin/main || {
+            echo "::error::release tag commit is not an ancestor of origin/main"
+            exit 1
+          }
+      - name: Version and channel
+        id: version
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#app-}"
+          channel="$(./scripts/release-channel.sh "${version}")"
+          printf 'version=%s\nchannel=%s\n' "${version}" "${channel}" >>"${GITHUB_OUTPUT}"
+
+  mac:
+    name: Mac app
+    needs: check
+    runs-on: macos-26
+    timeout-minutes: 60
+    environment: release
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      CHANNEL: ${{ needs.check.outputs.channel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      # Without a Developer ID and Apple's notarization macOS refuses to open a
+      # downloaded app, so a stable version must have both.
+      - name: Build, sign and notarize
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+        run: apps/mac/scripts/release-app.sh "${VERSION}" "${CHANNEL}" "${RUNNER_TEMP}/out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: app-darwin
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+
+  windows:
+    name: Windows app (${{ matrix.architecture }})
+    needs: check
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        architecture: [x64, arm64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - name: Build
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          ARCHITECTURE: ${{ matrix.architecture }}
+        run: |
+          $version = $env:VERSION.TrimStart('v')
+          apps/windows/scripts/build.ps1 -Architecture $env:ARCHITECTURE -Version $version -Output "$env:RUNNER_TEMP\app"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          apps/windows/scripts/package.ps1 -Folder "$env:RUNNER_TEMP\app" -Version $version -Architecture $env:ARCHITECTURE -Output "$env:RUNNER_TEMP\out"
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: app-windows-${{ matrix.architecture }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+
+  publish:
+    name: Sign and publish
+    needs: [check, mac, windows]
+    runs-on: ubuntu-latest
+    environment: release
+    # The same group as every other job that writes the manifest.
+    concurrency:
+      group: release-manifest
+      cancel-in-progress: false
+    permissions:
+      actions: write
+      contents: write
+      # For the build provenance record only.
+      id-token: write
+      attestations: write
+    env:
+      FLEET_VERSION: ${{ needs.check.outputs.version }}
+      FLEET_CHANNEL: ${{ needs.check.outputs.channel }}
+      FLEET_REPOSITORY: ${{ github.repository }}
+      FLEET_RELEASE_NOTES_URL: https://github.com/${{ github.repository }}/releases/tag/${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: app-*
+          merge-multiple: true
+          path: dist
+      - name: Install minisign
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y minisign
+      # The manifest names the app only once everyone can download it, and the
+      # manifest script checks both signatures of every archive again.
+      - name: Sign, publish and add to the manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FLEET_MINISIGN_PUBLIC_KEY: ${{ secrets.MINISIGN_PUBLIC_KEY }}
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+          RELEASE_MLDSA87_SECRET_KEY: ${{ secrets.RELEASE_MLDSA87_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          key_dir="$(mktemp -d)"
+          trap 'rm -rf "${key_dir}"' EXIT
+          (umask 077 && printf '%s' "${MINISIGN_SECRET_KEY}" | base64 -d > "${key_dir}/minisign.key" \
+            && printf '%s\n' "${RELEASE_MLDSA87_SECRET_KEY}" > "${key_dir}/mldsa87.key")
+          chmod 0600 "${key_dir}/minisign.key" "${key_dir}/mldsa87.key"
+          go build -o "${key_dir}/releasesign" ./tools/releasesign
+          export FLEET_MANIFEST_MINISIGN_KEY_FILE="${key_dir}/minisign.key"
+          export FLEET_MANIFEST_MLDSA87_KEY_FILE="${key_dir}/mldsa87.key"
+          export FLEET_RELEASESIGN="${key_dir}/releasesign"
+          for archive in dist/fleet-app_*.zip; do
+            printf '%s\n' "${MINISIGN_PASSWORD}" | ./scripts/sign-release-artifact.sh "${archive}" "${archive}.minisig" "${key_dir}/minisign.key"
+            "${key_dir}/releasesign" sign -key-file "${key_dir}/mldsa87.key" -purpose release-archive -out "${archive}.mldsa87.sig" "${archive}"
+          done
+          FLEET_RELEASE_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          export FLEET_RELEASE_DATE
+          ./scripts/update-manifest.sh --app
+          ./scripts/validate-release-manifest.sh --app
+          # Never "latest": that stays the newest release of fleet itself.
+          prerelease=(); [ "${FLEET_CHANNEL}" = stable ] || prerelease=(--prerelease)
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then # this job ran before
+            gh release upload "${GITHUB_REF_NAME}" dist/* --clobber
+          else
+            gh release create "${GITHUB_REF_NAME}" dist/* --verify-tag --latest=false ${prerelease[@]+"${prerelease[@]}"} \
+              --title "Fleet for Mac and Windows ${FLEET_VERSION#v}" --generate-notes
+          fi
+      - name: Record build provenance
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: |
+            dist/*.zip
+            dist/*.dmg
+      - name: Commit manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git add public/manifest.json public/manifest.json.minisig public/manifest.json.mldsa87.sig
+          git diff --cached --quiet && { echo "::error::the app changed nothing in the manifest"; exit 1; }
+          git commit -m "chore(release): ${GITHUB_REF_NAME}"
+          # Fails when main moved on in the meantime; run the job again then.
+          git push origin HEAD:main
+          gh workflow run pages.yml --repo "${GITHUB_REPOSITORY}" --ref main

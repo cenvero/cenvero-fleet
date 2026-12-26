@@ -270,6 +270,12 @@ To replace a key, ship its successor first: add the new ML-DSA-87 key with statu
 
 The weekly `resign-manifest` job in `release.yml` renews the manifest's 30 days (`FLEET_MANIFEST_LIFETIME_DAYS`, 1 to 90). Like every job with the keys it runs in the `release` environment, so if that needs approval, approve it. When nobody does for 30 days, the manifest expires and clients stop updating until it is signed again.
 
+### Releasing the desktop apps
+
+The [apps](apps.md) have versions of their own. The tag `app-v1.2.3` starts `release-apps.yml`, which builds the Mac app and the Windows app, signs every archive twice like fleet's, publishes them, and adds them to the same signed manifest as `app_channels` and `apps`. Nothing about fleet changes, and a release of fleet changes nothing about the apps. The channel follows from the tag by the same rule (`app-v1.2.3-beta.1` is a beta).
+
+A stable Mac app must be signed with a Developer ID and notarized by Apple, or macOS refuses to open it. That needs these secrets in the `release` environment: `APPLE_CERTIFICATE` (the certificate as a base64 `.p12`), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_NOTARY_KEY` (the text of an App Store Connect `.p8` key), `APPLE_NOTARY_KEY_ID` and `APPLE_NOTARY_ISSUER`. The Windows app has no code signing certificate yet, so Windows warns about an unknown publisher when it is first started.
+
 ## Practical Release Sequence
 
 Once GitHub is configured, a sensible release sequence is:

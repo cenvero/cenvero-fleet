@@ -8,6 +8,8 @@
 # is inside its validity window. There is no unverified mode.
 #
 #   validate-release-manifest.sh              release manifest and artifacts
+#   validate-release-manifest.sh --app        the same for the desktop app
+#                                              FLEET_VERSION in dist/
 #   validate-release-manifest.sh --manifest-only
 #                                              only the manifest signature and
 #                                              validity window (re-sign job)
@@ -33,8 +35,9 @@ MAX_LIFETIME_DAYS=90
 mode=release
 case "${1:-}" in
   "") ;;
+  --app) mode=app ;;
   --manifest-only) mode=manifest ;;
-  *) echo "usage: $0 [--manifest-only]" >&2; exit 2 ;;
+  *) echo "usage: $0 [--app|--manifest-only]" >&2; exit 2 ;;
 esac
 
 command -v jq >/dev/null 2>&1 || { echo "jq is required" >&2; exit 1; }
@@ -77,7 +80,7 @@ jq -e --argjson now "${now}" --argjson max "$((MAX_LIFETIME_DAYS * 86400))" '
        | $e > $i and $e > $now and ($e - $i) <= $max)
 ' "${MANIFEST_PATH}" >/dev/null 2>&1 || {
   echo "manifest validity window is missing, expired or longer than ${MAX_LIFETIME_DAYS} days (or sequence is invalid)" >&2; exit 1; }
-jq -e '(.channels.stable.version // "") | test("-") | not' "${MANIFEST_PATH}" >/dev/null || {
+jq -e '[.channels.stable.version, .app_channels.stable.version] | map(. // "" | test("-")) | any | not' "${MANIFEST_PATH}" >/dev/null || {
   echo "the stable channel points at a pre-release" >&2; exit 1; }
 
 if [ "${mode}" = manifest ]; then
@@ -87,9 +90,10 @@ fi
 
 : "${FLEET_VERSION:?FLEET_VERSION is required}"
 : "${FLEET_REPOSITORY:?FLEET_REPOSITORY is required}"
-[ -f "${ARTIFACTS_PATH}" ] || { echo "artifacts.json missing: ${ARTIFACTS_PATH}" >&2; exit 1; }
+[ "${mode}" = app ] || [ -f "${ARTIFACTS_PATH}" ] || { echo "artifacts.json missing: ${ARTIFACTS_PATH}" >&2; exit 1; }
 channel="$("${SCRIPT_DIR}/release-channel.sh" "${FLEET_VERSION}")" || { echo "${FLEET_VERSION} does not map to a channel" >&2; exit 1; }
-jq -e --arg c "${channel}" --arg v "${FLEET_VERSION}" '.channels[$c].version == $v' "${MANIFEST_PATH}" >/dev/null || {
+channels=channels; [ "${mode}" = app ] && channels=app_channels
+jq -e --arg k "${channels}" --arg c "${channel}" --arg v "${FLEET_VERSION}" '.[$k][$c].version == $v' "${MANIFEST_PATH}" >/dev/null || {
   echo "the ${channel} channel does not point at ${FLEET_VERSION}" >&2; exit 1; }
 
 resolve_artifact_path() {
@@ -100,6 +104,36 @@ resolve_artifact_path() {
   return 1
 }
 sha256_file() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"|awk '{print $1}'; else shasum -a 256 "$1"|awk '{print $1}'; fi; }
+
+# check_entry BINARY TARGET NAME PATH MANIFEST_KEY TAG: both signatures of the
+# archive are good and the manifest says of it what is true.
+check_entry() {
+  local binary="$1" target="$2" name="$3" artifact_path="$4" manifest_key="$5" tag="$6"
+  local signature_path pq_signature_path sha256 size url trusted
+  signature_path="${artifact_path}.minisig"; [ -s "${signature_path}" ] || { echo "signature missing for ${name}" >&2; exit 1; }
+  minisign -V -p "${PUBLIC_KEY_FILE}" -m "${artifact_path}" -x "${signature_path}" >/dev/null 2>&1 || {
+    echo "signature verification failed for ${name}" >&2; exit 1; }
+  pq_signature_path="${artifact_path}.mldsa87.sig"; [ -s "${pq_signature_path}" ] || { echo "ML-DSA-87 signature missing for ${name}" >&2; exit 1; }
+  "${releasesign}" verify -purpose release-archive -name "${name}" -sig "${pq_signature_path}" "${artifact_path}" >/dev/null || {
+    echo "ML-DSA-87 signature verification failed for ${name}" >&2; exit 1; }
+  sha256="$(sha256_file "${artifact_path}")"; size="$(wc -c <"${artifact_path}"|tr -d '[:space:]')"
+  url="https://github.com/${FLEET_REPOSITORY}/releases/download/${tag}/${name}"
+  trusted="$(sed -n '3s/^trusted comment: //p' "${signature_path}")"
+  [ "${trusted}" = "cenvero-fleet ${binary} ${FLEET_VERSION} ${target}" ] || { echo "trusted comment mismatch for ${name}" >&2; exit 1; }
+  jq -e --arg k "${manifest_key}" --arg v "${FLEET_VERSION}" --arg t "${target}" --arg u "${url}" --arg h "${sha256}" --arg s "${url}.minisig" --arg q "${url}.mldsa87.sig" --argjson z "${size}" '
+    .[$k][$v][$t].url==$u and .[$k][$v][$t].sha256==$h and .[$k][$v][$t].signature_url==$s and .[$k][$v][$t].mldsa87_signature_url==$q and .[$k][$v][$t].size==$z
+  ' "${MANIFEST_PATH}" >/dev/null || { echo "manifest entry mismatch for ${name}" >&2; exit 1; }
+}
+
+if [ "${mode}" = app ]; then
+  for target in darwin-universal windows-amd64 windows-arm64; do
+    name="fleet-app_${FLEET_VERSION#v}_${target/-/_}.zip"
+    [ -f "${DIST_DIR}/${name}" ] || { echo "incomplete app release: missing ${name}" >&2; exit 1; }
+    check_entry fleet-app "${target}" "${name}" "${DIST_DIR}/${name}" apps "app-${FLEET_VERSION}"
+  done
+  echo "the manifest is signed (minisign and ML-DSA-87), current, and matches the three verified archives of the app"
+  exit 0
+fi
 
 # A list, not an associative array: macOS's own bash is 3.2.
 seen=" "
@@ -112,20 +146,7 @@ while IFS= read -r artifact; do
   if [ "${goarch}" = arm ]; then [ "${goarm}" = 7 ] || exit 1; target="${goos}-armv7"; else target="${goos}-${goarch}"; fi
   key="${binary}:${target}"; [[ "${seen}" != *" ${key} "* ]] || { echo "duplicate ${key}" >&2; exit 1; }; seen="${seen}${key} "
   artifact_path="$(resolve_artifact_path "${path}")" || { echo "artifact path missing: ${path}" >&2; exit 1; }
-  signature_path="${artifact_path}.minisig"; [ -s "${signature_path}" ] || { echo "signature missing for ${name}" >&2; exit 1; }
-  minisign -V -p "${PUBLIC_KEY_FILE}" -m "${artifact_path}" -x "${signature_path}" >/dev/null 2>&1 || {
-    echo "signature verification failed for ${name}" >&2; exit 1; }
-  pq_signature_path="${artifact_path}.mldsa87.sig"; [ -s "${pq_signature_path}" ] || { echo "ML-DSA-87 signature missing for ${name}" >&2; exit 1; }
-  "${releasesign}" verify -purpose release-archive -name "${name}" -sig "${pq_signature_path}" "${artifact_path}" >/dev/null || {
-    echo "ML-DSA-87 signature verification failed for ${name}" >&2; exit 1; }
-  sha256="$(sha256_file "${artifact_path}")"; size="$(wc -c <"${artifact_path}"|tr -d '[:space:]')"
-  url="https://github.com/${FLEET_REPOSITORY}/releases/download/${FLEET_VERSION}/${name}"
-  trusted="$(sed -n '3s/^trusted comment: //p' "${signature_path}")"
-  [ "${trusted}" = "cenvero-fleet ${binary} ${FLEET_VERSION} ${target}" ] || { echo "trusted comment mismatch for ${name}" >&2; exit 1; }
-
-  jq -e --arg k "${manifest_key}" --arg v "${FLEET_VERSION}" --arg t "${target}" --arg u "${url}" --arg h "${sha256}" --arg s "${url}.minisig" --arg q "${url}.mldsa87.sig" --argjson z "${size}" '
-    .[$k][$v][$t].url==$u and .[$k][$v][$t].sha256==$h and .[$k][$v][$t].signature_url==$s and .[$k][$v][$t].mldsa87_signature_url==$q and .[$k][$v][$t].size==$z
-  ' "${MANIFEST_PATH}" >/dev/null || { echo "manifest entry mismatch for ${name}" >&2; exit 1; }
+  check_entry "${binary}" "${target}" "${name}" "${artifact_path}" "${manifest_key}" "${FLEET_VERSION}"
   validated=$((validated+1))
 done < <(jq -c '.[] | select(.type=="Archive" or .type=="Zip") | ((.extra.Binary // (.extra.Binaries[0] // ""))|sub("\\.exe$";"")) as $bin | select($bin=="fleet" or $bin=="fleet-agent") | {binary:$bin,name:.name,path:.path,goos:.goos,goarch:.goarch,goarm:(.goarm // "")}' "${ARTIFACTS_PATH}")
 

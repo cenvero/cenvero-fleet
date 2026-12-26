@@ -2,6 +2,9 @@
 # Generate and sign public/manifest.json.
 #
 #   update-manifest.sh            publish FLEET_VERSION on FLEET_CHANNEL (release job)
+#   update-manifest.sh --app      publish the desktop app FLEET_VERSION (vX.Y.Z of
+#                                 the tag app-vX.Y.Z) on FLEET_CHANNEL; nothing
+#                                 about fleet itself changes
 #   update-manifest.sh --resign   re-sign the current manifest with a new validity
 #                                 window and nothing else changed (scheduled job)
 #
@@ -35,13 +38,15 @@ PUBLIC_KEY_FILE="${ROOT_DIR}/internal/update/signing.pub"
 DIST_DIR="${FLEET_DIST_DIR:-${ROOT_DIR}/dist}"
 ARTIFACTS_PATH="${DIST_DIR}/artifacts.json"
 EXPECTED_TARGETS=(darwin-amd64 darwin-arm64 linux-amd64 linux-arm64 linux-armv7 windows-amd64 windows-arm64)
+APP_TARGETS=(darwin-universal windows-amd64 windows-arm64)
 MANIFEST_COMMENT="cenvero-fleet manifest"
 
 mode=release
 case "${1:-}" in
   "") ;;
+  --app) mode=app ;;
   --resign) mode=resign ;;
-  *) echo "usage: $0 [--resign]" >&2; exit 2 ;;
+  *) echo "usage: $0 [--app|--resign]" >&2; exit 2 ;;
 esac
 
 command -v jq >/dev/null 2>&1 || { echo "jq is required" >&2; exit 1; }
@@ -133,7 +138,7 @@ else
   FLEET_REPOSITORY="${FLEET_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
   : "${FLEET_REPOSITORY:?FLEET_REPOSITORY is required}"
   [[ "${FLEET_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "invalid FLEET_REPOSITORY" >&2; exit 1; }
-  [ -f "${ARTIFACTS_PATH}" ] || { echo "artifacts.json not found: ${ARTIFACTS_PATH}" >&2; exit 1; }
+  [ "${mode}" = app ] || [ -f "${ARTIFACTS_PATH}" ] || { echo "artifacts.json not found: ${ARTIFACTS_PATH}" >&2; exit 1; }
 
   # The channel is the one the shared rule gives this tag (a pre-release can
   # never land on stable), and a channel never moves to an older release.
@@ -141,7 +146,8 @@ else
     echo "refusing ${FLEET_VERSION}: not a release tag that maps to a channel" >&2; exit 1; }
   [ "${expected_channel}" = "${FLEET_CHANNEL}" ] || {
     echo "refusing to publish ${FLEET_VERSION} on ${FLEET_CHANNEL}: it belongs on ${expected_channel}" >&2; exit 1; }
-  current="$(jq -r --arg c "${FLEET_CHANNEL}" '.channels[$c].version // empty' "${MANIFEST_PATH}")"
+  channels=channels; [ "${mode}" = app ] && channels=app_channels
+  current="$(jq -r --arg k "${channels}" --arg c "${FLEET_CHANNEL}" '.[$k][$c].version // empty' "${MANIFEST_PATH}")"
   if [ -n "${current}" ]; then
     order="$(semver_cmp "${FLEET_VERSION}" "${current}")" || { echo "cannot compare ${FLEET_VERSION} with ${current}" >&2; exit 1; }
     [ "${order}" -ge 0 ] || {
@@ -162,10 +168,55 @@ else
     fi
   }
 
+  # signed_entry BINARY TARGET NAME PATH DECLARED_CHECKSUM TAG checks the archive's
+  # two signatures and prints its manifest entry.
+  signed_entry() {
+    local binary="$1" target="$2" name="$3" artifact_path="$4" declared="$5" tag="$6"
+    local sha256 signature_path trusted pq_signature_path size url
+    sha256="$(sha256_file "${artifact_path}")"
+    [ "${declared}" = "sha256:${sha256}" ] || { echo "artifact checksum metadata mismatch for ${name}" >&2; return 1; }
+    signature_path="${artifact_path}.minisig"
+    [ -s "${signature_path}" ] || { echo "mandatory minisign signature missing for ${name}" >&2; return 1; }
+    minisign -V -p "${PUBLIC_KEY_FILE}" -m "${artifact_path}" -x "${signature_path}" >/dev/null 2>&1 || {
+      echo "minisign signature of ${name} does not verify with the committed key" >&2; return 1; }
+    trusted="$(sed -n '3s/^trusted comment: //p' "${signature_path}")"
+    [ "${trusted}" = "cenvero-fleet ${binary} ${FLEET_VERSION} ${target}" ] || { echo "signature trusted comment mismatch for ${name}" >&2; return 1; }
+    pq_signature_path="${artifact_path}.mldsa87.sig"
+    [ -s "${pq_signature_path}" ] || { echo "mandatory ML-DSA-87 signature missing for ${name}" >&2; return 1; }
+    "${releasesign}" verify -purpose release-archive -name "${name}" -sig "${pq_signature_path}" "${artifact_path}" >/dev/null || {
+      echo "ML-DSA-87 signature of ${name} does not verify with a built-in key" >&2; return 1; }
+    size="$(wc -c <"${artifact_path}" | tr -d '[:space:]')"
+    url="https://github.com/${FLEET_REPOSITORY}/releases/download/${tag}/${name}"
+    jq -cn --arg url "${url}" --arg sha256 "${sha256}" --arg signature_url "${url}.minisig" --arg pq_signature_url "${url}.mldsa87.sig" --argjson size "${size}" \
+      '{url:$url,sha256:$sha256,signature_url:$signature_url,mldsa87_signature_url:$pq_signature_url,size:$size}'
+  }
+
+  version_no_v="${FLEET_VERSION#v}"
+fi
+
+if [ "${mode}" = app ]; then
+  # Versions of their own under a tag of their own: app-vX.Y.Z.
+  app_entries='{}'
+  for target in "${APP_TARGETS[@]}"; do
+    name="fleet-app_${version_no_v}_${target/-/_}.zip"
+    artifact_path="${DIST_DIR}/${name}"
+    [ -f "${artifact_path}" ] || { echo "incomplete app release: missing ${name}" >&2; exit 1; }
+    info="$(signed_entry fleet-app "${target}" "${name}" "${artifact_path}" "sha256:$(sha256_file "${artifact_path}")" "app-${FLEET_VERSION}")"
+    app_entries="$(jq -cn --argjson c "${app_entries}" --arg t "${target}" --argjson i "${info}" '$c+{($t):$i}')"
+  done
+  # An app only ever goes to the newest version, so older ones are dropped.
+  jq --arg channel "${FLEET_CHANNEL}" --arg version "${FLEET_VERSION}" --arg release_date "${FLEET_RELEASE_DATE}" \
+    --arg release_notes "${FLEET_RELEASE_NOTES_URL}" --argjson apps "${app_entries}" '
+    .app_channels[$channel]={version:$version,release_date:$release_date,release_notes_url:$release_notes}
+    | .apps[$version]=$apps
+    | ([.app_channels[].version]|unique) as $active
+    | .apps=(.apps|with_entries(select(.key as $k|any($active[];.==$k))))
+  ' "${MANIFEST_PATH}" >"${work}/base.json"
+  summary="Updated ${MANIFEST_PATH} for the app, ${FLEET_CHANNEL} ${FLEET_VERSION} (${#APP_TARGETS[@]} signed archives)"
+elif [ "${mode}" = release ]; then
   fleet_entries='{}'; agent_entries='{}'
   # A list, not an associative array: macOS's own bash is 3.2.
   seen=" "; seen_count=0
-  version_no_v="${FLEET_VERSION#v}"
 
   while IFS= read -r artifact; do
     binary="$(jq -r '.binary' <<<"${artifact}")"
@@ -190,24 +241,7 @@ else
     seen="${seen}${key} "; seen_count=$((seen_count + 1))
 
     artifact_path="$(resolve_artifact_path "${path}")" || { echo "artifact path not found: ${path}" >&2; exit 1; }
-    sha256="$(sha256_file "${artifact_path}")"
-    [ "${declared_checksum}" = "sha256:${sha256}" ] || { echo "artifact checksum metadata mismatch for ${name}" >&2; exit 1; }
-    signature_path="${artifact_path}.minisig"
-    [ -s "${signature_path}" ] || { echo "mandatory minisign signature missing for ${name}" >&2; exit 1; }
-    minisign -V -p "${PUBLIC_KEY_FILE}" -m "${artifact_path}" -x "${signature_path}" >/dev/null 2>&1 || {
-      echo "minisign signature of ${name} does not verify with the committed key" >&2; exit 1; }
-    trusted="$(sed -n '3s/^trusted comment: //p' "${signature_path}")"
-    expected_trusted="cenvero-fleet ${binary} ${FLEET_VERSION} ${target}"
-    [ "${trusted}" = "${expected_trusted}" ] || { echo "signature trusted comment mismatch for ${name}" >&2; exit 1; }
-    pq_signature_path="${artifact_path}.mldsa87.sig"
-    [ -s "${pq_signature_path}" ] || { echo "mandatory ML-DSA-87 signature missing for ${name}" >&2; exit 1; }
-    "${releasesign}" verify -purpose release-archive -name "${name}" -sig "${pq_signature_path}" "${artifact_path}" >/dev/null || {
-      echo "ML-DSA-87 signature of ${name} does not verify with a built-in key" >&2; exit 1; }
-
-    size="$(wc -c <"${artifact_path}" | tr -d '[:space:]')"
-    url="https://github.com/${FLEET_REPOSITORY}/releases/download/${FLEET_VERSION}/${name}"
-    info="$(jq -cn --arg url "${url}" --arg sha256 "${sha256}" --arg signature_url "${url}.minisig" --arg pq_signature_url "${url}.mldsa87.sig" --argjson size "${size}" \
-      '{url:$url,sha256:$sha256,signature_url:$signature_url,mldsa87_signature_url:$pq_signature_url,size:$size}')"
+    info="$(signed_entry "${binary}" "${target}" "${name}" "${artifact_path}" "${declared_checksum}" "${FLEET_VERSION}")"
     if [ "${binary}" = fleet ]; then
       fleet_entries="$(jq -cn --argjson c "${fleet_entries}" --arg t "${target}" --argjson i "${info}" '$c+{($t):$i}')"
     else

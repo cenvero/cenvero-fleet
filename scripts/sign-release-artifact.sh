@@ -11,6 +11,10 @@ if [[ "${name}" =~ ^(fleet|fleet-agent)_([^_]+)_(linux|darwin|windows)_(amd64|ar
   product="${BASH_REMATCH[1]}"
   version="${BASH_REMATCH[2]}"
   target="${BASH_REMATCH[3]}-${BASH_REMATCH[4]}"
+elif [[ "${name}" =~ ^fleet-app_([^_]+)_(darwin_universal|windows_amd64|windows_arm64)\.zip$ ]]; then
+  product=fleet-app
+  version="${BASH_REMATCH[1]}"
+  target="${BASH_REMATCH[2]/_/-}"
 else
   echo "refusing to sign artifact with an unrecognized release name: ${name}" >&2
   exit 1

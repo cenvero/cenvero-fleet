@@ -22,8 +22,8 @@ import (
 )
 
 const (
-	program     = "Fleet.exe"
-	versionFile = "version.txt" // what the archive says it is, like Info.plist on a Mac
+	program     = "FleetApp.exe" // fleet.exe is the command line program
+	versionFile = "version.txt"  // what the archive says it is, like Info.plist on a Mac
 	maxUnpacked = 2 << 30
 )
 

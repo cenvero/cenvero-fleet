@@ -148,13 +148,23 @@ func TestSignRefusesUnboundNamesAndLooseKeys(t *testing.T) {
 	keyPath, entry := newKey(t)
 	trusted := []update.TrustedKey{entry}
 	dir := t.TempDir()
-	for _, name := range []string{"checksums.txt", "fleet_1.2.3_windows_amd64.tar.gz", "fleet_1.2.3_linux_amd64.zip", "other_1.2.3_linux_amd64.tar.gz"} {
+	for _, name := range []string{"checksums.txt", "fleet_1.2.3_windows_amd64.tar.gz", "fleet_1.2.3_linux_amd64.zip", "other_1.2.3_linux_amd64.tar.gz",
+		"fleet-app_1.2.3_linux_amd64.zip", "fleet-app_1.2.3_darwin_arm64.zip", "fleet-app_1.2.3_darwin_universal.tar.gz", "fleet_1.2.3_darwin_universal.tar.gz"} {
 		path := filepath.Join(dir, name)
 		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if res := runTool(trusted, nil, "sign", "-key-file", keyPath, "-purpose", "release-archive", path); res.code == 0 {
 			t.Errorf("signed an unbound archive name %s", name)
+		}
+	}
+	for _, name := range []string{"fleet-app_1.2.3_darwin_universal.zip", "fleet-app_1.2.3-beta.1_windows_amd64.zip", "fleet-app_1.2.3_windows_arm64.zip"} {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if res := runTool(trusted, nil, "sign", "-key-file", keyPath, "-purpose", "release-archive", path); res.code != 0 {
+			t.Errorf("did not sign %s: %+v", name, res)
 		}
 	}
 	manifest := filepath.Join(dir, "other.json")

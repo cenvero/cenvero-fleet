@@ -18,9 +18,9 @@ cp "$bin/Fleet" "$app/Contents/MacOS/Fleet"
 cp Resources/Info.plist "$app/Contents/Info.plist"
 if [ -n "${APP_VERSION:-}" ]; then
   version=${APP_VERSION#v}
-  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "APP_VERSION must be like 1.2.3" >&2; exit 1; }
+  [[ "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.]+)?$ ]] || { echo "APP_VERSION must be like 1.2.3 or 1.2.3-beta.1" >&2; exit 1; }
   plutil -replace CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
-  plutil -replace CFBundleVersion -string "$version" "$app/Contents/Info.plist"
+  plutil -replace CFBundleVersion -string "${BASH_REMATCH[1]}" "$app/Contents/Info.plist"
 fi
 
 # Installs fleet where it is missing and updates this app; the same Go code
