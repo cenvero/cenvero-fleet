@@ -145,8 +145,9 @@ const ShellEndRequest = "fleet-end-session"
 
 // ShellInputRequest is the shell-channel request with which a client asks how
 // much of its input the shell has been given. The agent sends a request of the
-// same name with a ShellInputPosition, and then accepts the client's. Agents
-// that do not count refuse it.
+// same name with a ShellInputPosition and then REFUSES the client's: agents up
+// to v2.7.0 accept every request they do not know, so an accepted one means
+// that the agent does not count.
 const ShellInputRequest = "fleet-input-position"
 
 // ShellInputPosition answers a ShellInputRequest.
@@ -155,6 +156,9 @@ type ShellInputPosition struct {
 	Received uint64
 	// Resumed is false when this connection started the shell.
 	Resumed bool
+	// Known is false while the number is not final, because the shell is not
+	// taking its input. The client asks again.
+	Known bool
 }
 
 // ShellGraceEnvVar is the variable the controller sends as an SSH "env"

@@ -274,11 +274,11 @@ func runPersistentShell(channel ssh.Channel, requests <-chan *ssh.Request, shell
 				var p signalPayload
 				ok = ssh.Unmarshal(req.Payload, &p) == nil && session.isActive(attachment) && session.signalShell(p.Signal)
 			case transport.ShellInputRequest:
-				if received, known := session.inputReceived(attachment); known {
-					_, err := channel.SendRequest(transport.ShellInputRequest, false,
-						ssh.Marshal(transport.ShellInputPosition{Received: received, Resumed: !started}))
-					ok = err == nil
-				}
+				// Answered by a request of our own; ok stays false (see
+				// ShellInputRequest).
+				received, known := session.inputReceived(attachment)
+				_, _ = channel.SendRequest(transport.ShellInputRequest, false,
+					ssh.Marshal(transport.ShellInputPosition{Received: received, Resumed: !started, Known: known}))
 			case transport.ShellEndRequest:
 				// The client is leaving on purpose: end the shell now rather
 				// than keeping it for a reconnect that will not come.

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/cenvero/fleet/internal/transport"
+	"golang.org/x/crypto/ssh"
 	"golang.org/x/term"
 )
 
@@ -71,9 +72,38 @@ func (in *operatorInput) read() <-chan []byte {
 func (in *operatorInput) close() { close(in.stop) }
 
 // askPosition asks the agent how much input the shell has been given. It
-// reports false when the agent does not say, and an error when the connection
-// has ended.
+// reports false when the agent does not count, and an error when the
+// connection has ended.
 type askPosition func() (transport.ShellInputPosition, bool, error)
+
+// inputAnswerTimeout bounds the wait for the answer of an agent that has
+// refused the question, which sends its answer first.
+const inputAnswerTimeout = 5 * time.Second
+
+// askInputPosition is askPosition over a shell channel. positions delivers the
+// ShellInputRequests of the agent, until ended is closed.
+func askInputPosition(channel ssh.Channel, positions <-chan transport.ShellInputPosition, ended <-chan struct{}) askPosition {
+	return func() (transport.ShellInputPosition, bool, error) {
+		select {
+		case <-positions: // left over from a question given up on
+		default:
+		}
+		accepted, err := channel.SendRequest(transport.ShellInputRequest, true, nil)
+		if err != nil || accepted {
+			return transport.ShellInputPosition{}, false, err
+		}
+		timer := time.NewTimer(inputAnswerTimeout)
+		defer timer.Stop()
+		select {
+		case pos := <-positions:
+			return pos, true, nil
+		case <-timer.C:
+			return transport.ShellInputPosition{}, false, nil
+		case <-ended:
+			return transport.ShellInputPosition{}, false, io.EOF
+		}
+	}
+}
 
 // maxUnconfirmedInput bounds the input kept because the shell may not have got
 // it. At that point the agent is asked before more is sent.
@@ -96,11 +126,12 @@ func (in *operatorInput) connect(ask askPosition, done <-chan struct{}) bool {
 		switch {
 		case err != nil:
 			return false
-		case ok:
+		case !ok:
+			in.log, in.counted = nil, false // an agent that does not count
+			return true
+		case pos.Known:
 			in.resumeFrom(pos)
 			return true
-		case !in.counted:
-			return true // an agent that does not count
 		}
 		if !pause(inputAskAgain, done) {
 			return false
@@ -133,7 +164,11 @@ func (in *operatorInput) confirm(ask askPosition, done <-chan struct{}) bool {
 		if err != nil {
 			return false
 		}
-		if ok {
+		if !ok {
+			in.log, in.counted = nil, false
+			return true
+		}
+		if pos.Known {
 			if in.log = bytes.Clone(in.unreceived(pos.Received)); len(in.log) < maxUnconfirmedInput {
 				return true
 			}

@@ -550,22 +550,7 @@ func (a *App) runSSHOnce(ctx context.Context, at sshAttempt) (established bool, 
 
 	// Proxy I/O between the local terminal and the remote shell. The input is
 	// handed back before the next attempt, or the host-key question, reads it.
-	askInput := func() (transport.ShellInputPosition, bool, error) {
-		select {
-		case <-positions: // left over from a question given up on
-		default:
-		}
-		ok, err := channel.SendRequest(transport.ShellInputRequest, true, nil)
-		if err != nil || !ok {
-			return transport.ShellInputPosition{}, false, err
-		}
-		select {
-		case pos := <-positions: // sent before the reply
-			return pos, true, nil
-		case <-reqsDone:
-			return transport.ShellInputPosition{}, false, io.EOF
-		}
-	}
+	askInput := askInputPosition(channel, positions, reqsDone)
 	inputDone, stopInput := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(inputDone)

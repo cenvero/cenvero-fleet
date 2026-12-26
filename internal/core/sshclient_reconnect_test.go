@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+	"golang.org/x/crypto/ssh"
 	"golang.org/x/term"
 
 	"github.com/cenvero/fleet/internal/agent"
@@ -355,10 +356,61 @@ func TestOperatorInputResume(t *testing.T) {
 	most := 0
 	in.copyTo(&sent, func() (transport.ShellInputPosition, bool, error) {
 		most = max(most, len(in.log))
-		return transport.ShellInputPosition{Received: uint64(sent.Len())}, true, nil
+		return transport.ShellInputPosition{Received: uint64(sent.Len()), Known: true}, true, nil
 	}, nil)
 	if sent.Len() != 3*maxUnconfirmedInput || most > 2*maxUnconfirmedInput {
 		t.Errorf("sent %d bytes and kept up to %d", sent.Len(), most)
+	}
+}
+
+// answeringChannel answers every channel request with accept, after calling
+// before.
+type answeringChannel struct {
+	ssh.Channel
+	accept bool
+	before func()
+}
+
+func (c answeringChannel) SendRequest(string, bool, []byte) (bool, error) {
+	c.before()
+	return c.accept, nil
+}
+
+// Agents up to v2.7.0 say yes to every request, known or not, and send no
+// position: the client must not wait for one, or nothing typed is ever sent.
+func TestInputPositionOfReleasedAgents(t *testing.T) {
+	t.Parallel()
+	positions := make(chan transport.ShellInputPosition, 1)
+	released := answeringChannel{accept: true, before: func() {}}
+	in := newOperatorInput()
+	in.rest = []byte("typed")
+	close(in.chunks)
+	in.start.Do(func() {})
+	var sent bytes.Buffer
+	copied := make(chan struct{})
+	go func() {
+		defer close(copied)
+		in.copyTo(&sent, askInputPosition(released, positions, nil), nil)
+	}()
+	select {
+	case <-copied:
+	case <-time.After(inputAnswerTimeout / 2):
+		t.Fatal("the input waits for a position that a released agent never sends")
+	}
+	if sent.String() != "typed" || in.counted {
+		t.Fatalf("sent %q, counted %v", sent.String(), in.counted)
+	}
+
+	// An agent that counts sends the position and refuses. One that is busy
+	// is asked again.
+	asked := 0
+	counting := answeringChannel{before: func() {
+		asked++
+		positions <- transport.ShellInputPosition{Received: 7, Resumed: true, Known: asked == 3}
+	}}
+	in = &operatorInput{counted: true, sent: 9, log: []byte("ab")}
+	if !in.connect(askInputPosition(counting, positions, nil), nil) || asked != 3 || string(in.rest) != "ab" {
+		t.Fatalf("asked %d times, sends %q again; want 3 and %q", asked, in.rest, "ab")
 	}
 }
 
