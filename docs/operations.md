@@ -45,6 +45,27 @@ fleet daemon    # run it in the foreground (for systemd, launchd, a container, o
   reports it as running when its control address answers, but `fleet stop` asks you to stop it
   yourself.
 
+### The Mac and Windows apps
+
+The Fleet apps are user interface only. They work through this daemon, over a Unix domain socket in the
+config directory (`data/app.sock`) that only your own user can connect to. There is no network port, and
+nothing a web browser could reach. The daemon opens the socket by itself; the rest of the endpoint is loaded when an app connects.
+
+```bash
+fleet app connect    # start the daemon if needed, and print where the socket is
+fleet app status     # the same without starting anything
+fleet app setup      # first-time setup without questions, for the app's welcome screen
+fleet config set app.enabled off   # turn the endpoint off (takes effect within seconds)
+```
+
+The apps run `fleet app connect` themselves. After an update of fleet it restarts a daemon that still runs the
+older release. If the daemon is busy (transfers, commands, terminals, or calls of other fleet commands), it is left alone and
+`restart_pending` is set. What is done in an app is checked and recorded like the same thing on the command line; the audit log names the operator with `(app)` behind it. [App API](app-api.md) has the
+details, for anyone who writes a client.
+
+When a server stops answering, answers again or has been restarted, the daemon also records that in the audit log (`server.offline`,
+`server.online`, `server.reboot`), which is where the apps' timeline gets it from.
+
 ## Web Console and Notices
 
 ```bash

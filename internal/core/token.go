@@ -458,6 +458,7 @@ var commandMutationClassifications = map[string]bool{
 	"fleet": false,
 
 	"console": true, "console status": false, "console open": true, "console stop": true, "console serve": true,
+	"app": false, "app connect": true, "app status": false, "app setup": true,
 	"init": true, "status": false, "errors": false, "start": true, "stop": true, "daemon": true,
 	"dashboard": true, "files": true, "filemanager": true, "filemanager ui": true,
 

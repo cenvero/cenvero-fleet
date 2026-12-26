@@ -47,6 +47,7 @@ Typical layout (shown for `~/.cenvero-fleet`):
 │   ├── events.db
 │   ├── update-available.json ← cached update check (a failed check is also recorded, so an offline controller retries at most every 10 minutes)
 │   ├── daemon.lock        ← held by the daemon while it runs; daemon.pid and daemon.version describe it
+│   ├── app.sock, app.json ← where the daemon serves the Mac and Windows apps, and what it says about that (see [App API](app-api.md))
 │   ├── update.lock        ← held during `update apply` and `update rollback`
 │   ├── update-rollback.json ← what `update rollback` restores (update-transaction.json: an update in progress)
 │   ├── update-manifest-state.json ← the newest release manifest accepted, so an older one is refused
@@ -111,6 +112,8 @@ fleet config export
 - `job_log_retention` and `session_reconnect_grace` need a unit: `30m`, `12h`, `7d`, `2w`. `0` turns the
   feature off. The longest is 10 years, and 30 days for the session grace. A bare number that an earlier
   release stored still means days.
+- `app.enabled` (on by default) says whether the daemon serves the Mac and Windows apps on a local socket
+  that only you can use: `fleet config set app.enabled off`. See [App API](app-api.md#security).
 - `updates.policy` is `notify-only`, `auto-update` or `disabled`; anything else is read as `notify-only`,
   with a warning. See [Update Model](releases-and-updates.md#update-model).
 

@@ -452,6 +452,7 @@ func (s *Server) handleTermOpen(w http.ResponseWriter, r *http.Request) {
 	h.mu.Unlock()
 	h.startReaper()
 	s.audit(auditTermOpened, server, "session="+id)
+	s.changed(TopicTerminals)
 
 	go func() {
 		defer h.wg.Done()
@@ -489,6 +490,7 @@ func (s *Server) handleTermOpen(w http.ResponseWriter, r *http.Request) {
 		cancel()
 		t.notifyLocked()
 		h.mu.Unlock()
+		s.changed(TopicTerminals)
 		s.audit(auditTermEnded, server, fmt.Sprintf("session=%s reason=%q exit=%d duration=%s", id, reason, code, lasted.Round(time.Second)))
 	}()
 	writeJSON(w, map[string]any{"session": sum})
@@ -580,6 +582,7 @@ func (s *Server) handleTermClose(w http.ResponseWriter, r *http.Request) {
 		h.order = kept
 	}
 	h.mu.Unlock()
+	s.changed(TopicTerminals)
 	writeJSON(w, map[string]string{"status": "closed"})
 }
 

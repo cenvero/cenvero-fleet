@@ -1446,7 +1446,14 @@ func (a *App) runDaemonOn(ctx context.Context, reverseListener, controlListener 
 	// RunDaemon, and the App's Close, had returned.
 	bgCtx, stopBackground := context.WithCancel(ctx)
 	var background sync.WaitGroup
-	for _, loop := range []func(context.Context){a.runMetricsPoller, a.runUpdateChecker, a.runJobLogPruner} {
+	loops := []func(context.Context){a.runMetricsPoller, a.runUpdateChecker, a.runJobLogPruner}
+	for _, service := range a.DaemonServices {
+		loops = append(loops, func(ctx context.Context) {
+			defer guardPanic("a daemon service")
+			service(ctx, a)
+		})
+	}
+	for _, loop := range loops {
 		background.Add(1)
 		go func() {
 			defer background.Done()
@@ -1498,6 +1505,7 @@ func waitWithin(wg *sync.WaitGroup, d time.Duration) {
 // web UI callers. Hooks a caller has already installed (tests) are kept.
 // Call before starting anything that issues RPCs.
 func (a *App) useHubInProcess(hub *ReverseHub) {
+	a.daemonHub.Store(hub)
 	if a.ReverseRPCContext == nil && a.ReverseRPC == nil {
 		a.ReverseRPCContext = hub.CallContext
 	}

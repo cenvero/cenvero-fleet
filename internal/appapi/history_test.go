@@ -1,0 +1,415 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Cenvero / Shubhdeep Singh
+
+package appapi
+
+import (
+	"encoding/json"
+	"math"
+	"math/rand/v2"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/cenvero/fleet/internal/alerts"
+	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/logs"
+	"github.com/cenvero/fleet/internal/store"
+	"github.com/cenvero/fleet/pkg/proto"
+)
+
+// storeDisk writes one reading an hour of the server's disk: usage(h) is the
+// value h hours ago, and NaN leaves that hour out.
+func (h *harness) storeDisk(t *testing.T, server string, hours int, usage func(ago int) float64) {
+	t.Helper()
+	var entries []store.MetricSnapshotEntry
+	now := time.Now().UTC()
+	for ago := hours; ago >= 0; ago-- {
+		v := usage(ago)
+		if math.IsNaN(v) {
+			continue
+		}
+		at := now.Add(-time.Duration(ago) * time.Hour)
+		data, err := json.Marshal(proto.MetricsSnapshot{Timestamp: at, CPUPercent: 10, MemoryPercent: 50, DiskPercent: v})
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries = append(entries, store.MetricSnapshotEntry{Server: server, Timestamp: at, Payload: string(data)})
+	}
+	if err := h.app.MetricsDB.InsertMetricSnapshots(entries); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func audit(t *testing.T, app *core.App, action, target, details string) {
+	t.Helper()
+	if err := app.Audit(action, target, details); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHistory(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.addServer(t, core.ServerRecord{Name: "web"})
+	h.addServer(t, core.ServerRecord{Name: "db"})
+	h.storeDisk(t, "web", 23, func(ago int) float64 {
+		if ago == 12 {
+			return math.NaN()
+		}
+		return 40.04
+	})
+	audit(t, h.app, "exec.run", "web", `command="uptime" exit_code=0`)
+	audit(t, h.app, "exec.run", "db", `command="uptime" exit_code=0`)
+	audit(t, h.app, "exec.run.start", "db", `command="uptime"`)
+	audit(t, h.app, "service.restart", "web/nginx.service", "state=active/running")
+
+	got := want[historyAnswer](t, h, "GET", "/api/app/history?hours=24&buckets=24", nil)
+	if got.BucketSeconds != 3600 || !got.From.Add(24*time.Hour).Equal(got.To) || got.Sampled || time.Since(got.From) > 24*time.Hour || got.To.Before(time.Now()) {
+		t.Errorf("from %s to %s in steps of %d s, sampled %v", got.From, got.To, got.BucketSeconds, got.Sampled)
+	}
+	if len(got.Servers) != 2 || got.Servers[1].Name != "web" {
+		t.Fatalf("servers %+v", got.Servers)
+	}
+	gaps := 0
+	for i, v := range got.Servers[1].Disk {
+		if v == nil {
+			gaps++
+		} else if *v != 40 {
+			t.Errorf("bucket %d is %v", i, *v)
+		}
+	}
+	if gaps != 1 || len(got.Servers[1].CPU) != 24 || got.Servers[0].Memory[5] != nil {
+		t.Errorf("%d gaps in web, db has %v", gaps, got.Servers[0].Memory)
+	}
+	if len(got.Events) != 2 || got.EventsTruncated {
+		t.Fatalf("events %+v", got.Events)
+	}
+	both, restart := got.Events[0], got.Events[1]
+	if both.Kind != "exec" || both.Server != "" || !slices.Equal(both.Servers, []string{"web", "db"}) || both.Detail != "uptime (exit 0)" ||
+		!strings.HasSuffix(both.Operator, "(app)") || !strings.HasPrefix(both.Ref, "audit:") {
+		t.Errorf("one command on two servers: %+v", both)
+	}
+	if restart.Kind != "service" || restart.Server != "web" || restart.Detail != "nginx.service" {
+		t.Errorf("restart: %+v", restart)
+	}
+
+	one := want[historyAnswer](t, h, "GET", "/api/app/history?server=db&events=1&buckets=7", nil)
+	if len(one.Servers) != 1 || len(one.Servers[0].CPU) != 7 || len(one.Events) != 1 || one.Events[0].Server != "db" {
+		t.Errorf("one server: %+v", one)
+	}
+	if none := want[historyAnswer](t, h, "GET", "/api/app/history?events=0", nil); none.Events == nil || len(none.Events) != 0 {
+		t.Errorf("events=0: %+v", none.Events)
+	}
+	h.refused(t, "GET", "/api/app/history?hours=0", nil, 400, "bad-request")
+	h.refused(t, "GET", "/api/app/history?buckets=100000", nil, 400, "bad-request")
+	h.refused(t, "GET", "/api/app/history?server=none", nil, 404, "unknown-server")
+}
+
+func TestHistorySamples(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ servers, buckets, perBucket, want int }{
+		{0, 48, 30, 0},     // nothing to read
+		{10, 48, 30, 0},    // a day of a small fleet in full
+		{100, 48, 30, 5},   // a day of a hundred servers
+		{100, 48, 900, 5},  // a month
+		{3, 48, 900, 12},   // a month of three servers
+		{100, 720, 60, 1},  // very fine
+		{1000, 720, 60, 1}, // never none
+	} {
+		if got := historySamples(c.servers, c.buckets, c.perBucket); got != c.want {
+			t.Errorf("historySamples(%d, %d, %d) = %d, want %d", c.servers, c.buckets, c.perBucket, got, c.want)
+		}
+	}
+}
+
+func TestEventLogFollowsTheAuditLog(t *testing.T) {
+	t.Parallel()
+	app := newController(t)
+	now := time.Now().UTC()
+	add := func(ago time.Duration, action string) {
+		t.Helper()
+		if err := app.AuditLog.Append(logs.AuditEntry{Timestamp: now.Add(-ago), Action: action, Target: "web", Details: `command="x"`}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(48*time.Hour, "exec.run")
+	add(5*time.Hour, "exec.run")
+	add(time.Hour, "exec.run.failed")
+	log := newEventLog(core.AuditLogPath(app.ConfigDir))
+	count := func(since time.Duration, want int) {
+		t.Helper()
+		events, cut, err := log.Since(now.Add(-since))
+		if err != nil || cut || len(events) != want {
+			t.Fatalf("since %s: %d events, cut %v, %v; want %d", since, len(events), cut, err, want)
+		}
+		if !slices.IsSortedFunc(events, func(a, b Event) int { return a.At.Compare(b.At) }) {
+			t.Fatalf("not in order: %+v", events)
+		}
+	}
+	count(6*time.Hour, 2)
+	add(30*time.Minute, "server.reboot")
+	add(20*time.Minute, "server.list") // no event
+	count(6*time.Hour, 3)
+	count(72*time.Hour, 4) // further back than before
+	count(40*time.Minute, 1)
+}
+
+func TestDescribeAudit(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, c := range []struct {
+		action, target, details      string
+		kind, server, title, contain string
+	}{
+		{"exec.run", "web", `command="rm -rf \"/tmp/x\"" timed_out=true`, "exec", "web", "Ran a command", `rm -rf "/tmp/x" (timed out)`},
+		{"exec.run", "web", `command="a=1 b" exit_code=137 signal=SIGKILL`, "exec", "web", "Ran a command", "a=1 b (exit 137)"},
+		{"exec.run", "web", `command="x" error="connection refused"`, "exec", "web", "Ran a command", "x (no answer)"},
+		{"playbook.result", "web", `playbook="site" status=failed steps="a=ok"`, "playbook", "web", "Ran a playbook", "site (failed)"},
+		{"server.offline", "web", `error="connection refused"`, "offline", "web", "Went offline", "connection refused"},
+		{"file.upload", "web", "a -> b", "transfer", "web", "Uploaded a file", "a -> b"},
+		{"file.copy", "web -> web", "web:/a -> web:/b", "transfer", "web", "Copied files", "web:/a -> web:/b"},
+		{"file.copy.failed", "local -> web", "x", "transfer", "web", "Copied files (failed)", "x"},
+		{"file.delete", "local", "/tmp/x", "transfer", "", "Deleted files", "/tmp/x"},
+		{"agent.sync", "fleet", "ok=3", "deploy", "", "Updated the agent", "ok=3"},
+		{"config.set", "app.enabled", `value="off"`, "config", "", "Changed a setting", "app.enabled"},
+		{"server.add", "web", "mode=direct", "config", "web", "Added the server", "mode=direct"},
+	} {
+		e, ok := describeAudit(logs.AuditEntry{Timestamp: now, Action: c.action, Target: c.target, Details: c.details, Operator: "ada", Hash: strings.Repeat("ab", 32)})
+		if !ok || e.Kind != c.kind || e.Server != c.server || e.Title != c.title || !strings.Contains(e.Detail, c.contain) || e.Ref != "audit:abababababab" || e.Operator != "ada" {
+			t.Errorf("%s: %+v, %v", c.action, e, ok)
+		}
+	}
+	for _, action := range []string{"metrics.poll.failed", "file.list", "exec.run.start", "service.logs", "webui.command", ""} {
+		if e, ok := describeAudit(logs.AuditEntry{Action: action}); ok {
+			t.Errorf("%q became the event %+v", action, e)
+		}
+	}
+	// A server's text cannot draw on the screen, or fill it.
+	e, _ := describeAudit(logs.AuditEntry{Timestamp: now, Action: "server.offline", Target: "web", Details: `error="` + strings.Repeat("a", 9000) + `"`})
+	if len(e.Detail) > 2*maxEventDetail {
+		t.Errorf("a detail of %d bytes", len(e.Detail))
+	}
+	if e, _ := describeAudit(logs.AuditEntry{Action: "file.delete", Target: "web", Details: "a\x1b[2J\nb"}); strings.ContainsAny(e.Detail, "\x1b\n") {
+		t.Errorf("control characters in %q", e.Detail)
+	}
+	// A restart is noticed later than it happened.
+	reboot, _ := describeAudit(logs.AuditEntry{Timestamp: now, Action: "server.reboot", Target: "web", Details: "booted_at=" + now.Add(-90*time.Second).Format(time.RFC3339)})
+	if !reboot.At.Equal(now.Add(-90 * time.Second)) {
+		t.Errorf("restart at %s, noticed at %s", reboot.At, now)
+	}
+	lying, _ := describeAudit(logs.AuditEntry{Timestamp: now, Action: "server.reboot", Target: "web", Details: "booted_at=1999-01-01T00:00:00Z"})
+	if !lying.At.Equal(now) {
+		t.Errorf("an impossible time was believed: %s", lying.At)
+	}
+}
+
+func TestMergeEvents(t *testing.T) {
+	t.Parallel()
+	at := time.Now()
+	e := func(seconds int, server, detail string) Event {
+		return Event{At: at.Add(time.Duration(seconds) * time.Second), Kind: "exec", Server: server, Title: "Ran", Detail: detail}
+	}
+	got := mergeEvents([]Event{e(0, "a", "x"), e(1, "b", "y"), e(2, "b", "x"), e(3, "a", "x"), e(200, "c", "x"), e(201, "", "z"), e(202, "", "z")})
+	var brief []string
+	for _, e := range got {
+		brief = append(brief, e.Server+"["+strings.Join(e.Servers, ",")+"]"+e.Detail)
+	}
+	if want := []string{"[a,b]x", "b[]y", "c[]x", "[]z", "[]z"}; !slices.Equal(brief, want) {
+		t.Errorf("merged to %q, want %q", brief, want)
+	}
+}
+
+func points(hours int, value func(i int) float64) []trendPoint {
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	var out []trendPoint
+	for i := range hours {
+		if v := value(i); !math.IsNaN(v) {
+			out = append(out, trendPoint{At: start.Add(time.Duration(i) * time.Hour), Value: v})
+		}
+	}
+	return out
+}
+
+func TestDiskTrendFindsClearGrowth(t *testing.T) {
+	t.Parallel()
+	random := rand.New(rand.NewPCG(1, 2))
+	for name, value := range map[string]func(i int) float64{
+		"straight": func(i int) float64 { return 60 + 2.4*float64(i)/24 },
+		"noisy":    func(i int) float64 { return 60 + 2.4*float64(i)/24 + random.Float64() - 0.5 },
+		"in steps of a day": func(i int) float64 {
+			return 60 + 2.4*float64(i/24) + 1.2
+		},
+		"with wild readings": func(i int) float64 {
+			if i%25 == 7 {
+				return 3
+			}
+			return 60 + 2.4*float64(i)/24
+		},
+		"with an outage": func(i int) float64 {
+			if i > 60 && i < 110 {
+				return math.NaN()
+			}
+			return 60 + 2.4*float64(i)/24
+		},
+	} {
+		trend, ok := fitDiskTrend(points(168, value))
+		if !ok {
+			t.Errorf("%s: no trend", name)
+			continue
+		}
+		if math.Abs(trend.perDay-2.4) > 0.3 {
+			t.Errorf("%s: %.2f points a day, want 2.4", name, trend.perDay)
+		}
+		// 60 + 7 days at 2.4 is 76.8, so 23.2 points are left: 9.7 days.
+		left := trend.fullAt.Sub(trend.points[len(trend.points)-1].At).Hours() / 24
+		if math.Abs(left-9.7) > 1.5 {
+			t.Errorf("%s: full in %.1f days, want about 9.7", name, left)
+		}
+	}
+}
+
+func TestDiskTrendSaysNothingWhenUnclear(t *testing.T) {
+	t.Parallel()
+	random := rand.New(rand.NewPCG(3, 4))
+	for name, series := range map[string][]trendPoint{
+		"none":         nil,
+		"flat":         points(168, func(int) float64 { return 70 }),
+		"noise":        points(168, func(int) float64 { return 70 + 6*random.Float64() }),
+		"falling":      points(168, func(i int) float64 { return 90 - float64(i)/24 }),
+		"a short time": points(20, func(i int) float64 { return 50 + float64(i) }),
+		"far away":     points(168, func(i int) float64 { return 20 + 1.2*float64(i)/24/2 }),
+		"stopped":      points(168, func(i int) float64 { return 50 + 3*math.Min(float64(i), 90)/24 }),
+		"full already": points(168, func(i int) float64 { return math.Min(100, 90+5*float64(i)/24) }),
+		"cleaned up": points(168, func(i int) float64 {
+			v := 40 + 6*float64(i)/24
+			if i > 163 {
+				v -= 35
+			}
+			return v
+		}),
+		"up and down":    points(168, func(i int) float64 { return 60 + 15*math.Sin(float64(i)/12) }),
+		"daily rotation": points(168, func(i int) float64 { return 60 + float64(i%24)/2 }),
+	} {
+		if trend, ok := fitDiskTrend(series); ok {
+			t.Errorf("%s: a trend of %.2f a day, full at %s", name, trend.perDay, trend.fullAt)
+		}
+	}
+}
+
+// findInsight returns the insight with that id.
+func findInsight(t *testing.T, list []Insight, id string) *Insight {
+	t.Helper()
+	var found *Insight
+	for i := range list {
+		if list[i].ID == id {
+			if found != nil {
+				t.Errorf("%s is listed twice", id)
+			}
+			found = &list[i]
+		}
+	}
+	return found
+}
+
+func TestInsights(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	now := time.Now().UTC()
+	get := func() []Insight {
+		t.Helper()
+		got := want[insightsAnswer](t, h, "GET", "/api/app/insights", nil)
+		if len(got.Problems) != 0 {
+			t.Fatalf("problems %q", got.Problems)
+		}
+		return got.Insights
+	}
+	if got := get(); got == nil || len(got) != 0 {
+		t.Fatalf("a new controller has %+v", got)
+	}
+
+	up := core.ServerObservation{Reachable: true, LastSeen: now}
+	h.addServer(t, core.ServerRecord{Name: "fine", Observed: up})
+	h.addServer(t, core.ServerRecord{Name: "new"})
+	h.addServer(t, core.ServerRecord{Name: "gone", KeyPath: "/home/ada/.ssh/id_gone", Observed: core.ServerObservation{LastSeen: now.Add(-20 * time.Minute), LastError: "cannot use /home/ada/.ssh/id_gone"}})
+	h.addServer(t, core.ServerRecord{Name: "filling", Observed: up})
+	h.addServer(t, core.ServerRecord{Name: "web", Observed: up, Services: []core.ServiceRecord{
+		{Name: "nginx.service", ActiveState: "failed", Critical: true, ObservedAt: now}, {Name: "cron.service", ActiveState: "active"},
+	}})
+	h.storeDisk(t, "filling", 167, func(ago int) float64 { return 95 - 3*float64(ago)/24 })
+	h.storeDisk(t, "fine", 167, func(int) float64 { return 50 })
+	save := func(a alerts.Alert) {
+		t.Helper()
+		if err := h.app.Alerts.Save(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(alerts.Alert{ID: "gone-offline", Code: core.CollectionFailureAlertCode, Server: "gone", Severity: alerts.SeverityCritical, Message: "metrics collection failed", CreatedAt: now.Add(-19 * time.Minute)})
+	save(alerts.Alert{ID: "filling-disk", Code: "metrics.disk.warning", Server: "filling", Severity: alerts.SeverityWarning, Message: "disk usage is 95.0% on filling", CreatedAt: now.Add(-3 * time.Hour)})
+	save(alerts.Alert{ID: "fine-cpu", Code: "metrics.cpu.warning", Server: "fine", Severity: alerts.SeverityWarning, Message: "CPU usage is 85.0% on fine", CreatedAt: now.Add(-time.Minute)})
+	event := func(ago time.Duration, action, target, details string) {
+		t.Helper()
+		if err := h.app.AuditLog.Append(logs.AuditEntry{Timestamp: now.Add(-ago), Action: action, Target: target, Details: details, Operator: "ada"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	event(50*time.Minute, "exec.run", "gone", `command="too early" exit_code=0`)
+	event(21*time.Minute, "exec.run", "gone", `command="reboot" exit_code=0`)
+	event(21*time.Minute, "exec.run", "fine", `command="elsewhere" exit_code=0`)
+	event(5*time.Minute, "exec.run", "gone", `command="too late" exit_code=0`)
+	approval, err := core.NewApprovalStore(h.app.ConfigDir).Stage("web", "reboot", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := get()
+	if len(got) != 5 {
+		t.Errorf("%d insights: %+v", len(got), got)
+	}
+	gone := findInsight(t, got, "offline:gone")
+	if gone == nil || gone.Severity != "critical" || !slices.Equal(gone.AlertIDs, []string{"gone-offline"}) || !gone.Since.Equal(now.Add(-20*time.Minute).Truncate(time.Nanosecond)) {
+		t.Fatalf("offline: %+v", gone)
+	}
+	if gone.Event == nil || gone.Event.Detail != "reboot (exit 0)" || !strings.Contains(gone.Detail, "ran a command, reboot (exit 0)") {
+		t.Errorf("what was done before: %+v in %q", gone.Event, gone.Detail)
+	}
+	for _, word := range []string{"because", "caused", "due to", "/home/ada"} {
+		if strings.Contains(gone.Detail, word) {
+			t.Errorf("the detail says %q: %s", word, gone.Detail)
+		}
+	}
+	disk := findInsight(t, got, "disk-full:filling")
+	if disk == nil || disk.Severity != "critical" || disk.Basis == nil || math.Abs(disk.Basis.PercentPerDay-3) > 0.2 || !slices.Equal(disk.AlertIDs, []string{"filling-disk"}) {
+		t.Fatalf("disk: %+v", disk)
+	}
+	if left := disk.FullAt.Sub(now).Hours() / 24; math.Abs(left-1.67) > 0.5 {
+		t.Errorf("full in %.2f days", left)
+	}
+	if len(disk.Series) == 0 || len(disk.Series) > insightChartPoints || disk.Value == nil || *disk.Value < 94 {
+		t.Errorf("chart of %d points, value %v", len(disk.Series), disk.Value)
+	}
+	if service := findInsight(t, got, "service-failed:web:nginx.service"); service == nil || service.Severity != "critical" || service.Actions[0].Unit != "nginx.service" {
+		t.Errorf("service: %+v", service)
+	}
+	if waiting := findInsight(t, got, "approval:"+approval); waiting == nil || waiting.Actions[0].ApprovalID != approval {
+		t.Errorf("approval: %+v", waiting)
+	}
+	if cpu := findInsight(t, got, "alert:fine-cpu"); cpu == nil || cpu.Kind != "alert" || cpu.Metric != "cpu" || len(cpu.Series) == 0 {
+		t.Errorf("CPU: %+v", cpu)
+	}
+	if !slices.IsSortedFunc(got, func(a, b Insight) int { return severityOrder(a.Severity) - severityOrder(b.Severity) }) {
+		t.Errorf("not the most urgent first: %+v", got)
+	}
+
+	// What the user has acknowledged is gone, forecast and all.
+	ids := []string{"gone-offline", "filling-disk"}
+	want[map[string]string](t, h, "POST", "/api/app/alerts", map[string]any{"ids": ids, "action": "ack"})
+	got = get()
+	if findInsight(t, got, "offline:gone") != nil || findInsight(t, got, "disk-full:filling") != nil || len(got) != 3 {
+		t.Errorf("after acknowledging: %+v", got)
+	}
+	h.refused(t, "POST", "/api/app/alerts", map[string]any{"ids": []string{"nothing"}, "action": "ack"}, 404, "not-found")
+	h.refused(t, "POST", "/api/app/alerts", map[string]any{"ids": ids, "action": "suppress"}, 400, "bad-request")
+	h.refused(t, "POST", "/api/app/alerts", map[string]any{"ids": ids, "action": "delete"}, 400, "bad-request")
+}

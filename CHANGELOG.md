@@ -95,6 +95,13 @@ Omit sections that have no entries for that release.
 
 ### Added
 
+- **The local endpoint for the Mac and Windows apps.** The daemon serves them on a Unix domain socket
+  in the config directory that only your own user can connect to, without a network port. `fleet app connect`
+  starts the daemon if needed and says where the socket is, `fleet app status` only looks, and
+  `fleet app setup` does the first-time setup without questions. `fleet config set app.enabled off` turns
+  it off. The audit log marks what was done in an app. `docs/app-api.md` describes the API.
+- **Outages and restarts in the audit log.** The daemon records when a server stops answering, answers
+  again or was restarted (`server.offline`, `server.online`, `server.reboot`).
 - **`fleet key rotate --skip-unreachable`** leaves out servers that can't be reached, and
   `--catch-up` brings them to the new key later. The background helper tries that hourly too.
 - **`fleet sync --dry-run` and `--allow-mass-delete`**, with safety rails for large deletions.
@@ -225,6 +232,8 @@ Output and files:
 
 ### Fixed
 
+- **Last seen.** For a server that is down, "last seen" showed when fleet last tried to reach it, not when
+  it last answered.
 - **Terminals use the whole window.** On Windows, `fleet ssh` was always 80 columns wide and did not
   follow a resize. On every system, a resize while the session started could be lost, and the web
   console guessed the size of its first terminal. All of them now follow the window live (#97).

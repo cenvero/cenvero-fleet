@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -84,7 +85,9 @@ func (a *App) collectMetricsContext(ctx context.Context, serverName string, reco
 	// before the call would silently revert, and the server may have been
 	// removed while the poll was in flight, which saving would undo. A
 	// successful poll is also a sighting.
+	var before proto.MetricsSnapshot
 	if err := a.updateExistingServer(serverName, func(s *ServerRecord) bool {
+		before = s.Metrics
 		s.Metrics = snapshot
 		s.Observed.Reachable = true
 		s.Observed.LastSeen = time.Now().UTC()
@@ -94,6 +97,7 @@ func (a *App) collectMetricsContext(ctx context.Context, serverName string, reco
 	}); err != nil {
 		return proto.MetricsSnapshot{}, err
 	}
+	a.recordReboot(serverName, before, snapshot)
 	if err := a.persistMetricsSnapshot(serverName, snapshot); err != nil {
 		return proto.MetricsSnapshot{}, err
 	}
@@ -356,6 +360,7 @@ func (a *App) saveCollectionFailureAlert(serverName string, err error) error {
 
 	if !p.Offline && p.Failures >= offlineAfterFailures {
 		p.Offline, p.Notified = true, false
+		a.appendPollAudit(auditServerOffline, serverName, "error="+strconv.Quote(auditPollError(err)))
 		muted := (p.SuppressedUntil != nil && p.SuppressedUntil.After(now)) || p.AcknowledgedAt != nil
 		cooling := !p.LastOfflineNotice.IsZero() && now.Sub(p.LastOfflineNotice) < offlineNotifyCooldown
 		if !muted && !cooling {
@@ -397,6 +402,7 @@ func (a *App) clearCollectionFailureAlert(serverName string) error {
 				a.fireNotify(NotifyEventOnline, fmt.Sprintf("%s is back online: metrics collection recovered", serverName))
 			}
 			p.Offline, p.Notified, p.Successes, p.AcknowledgedAt = false, false, 0, nil
+			a.appendPollAudit(auditServerOnline, serverName, "")
 		}
 	} else {
 		p.Successes, p.AcknowledgedAt = 0, nil

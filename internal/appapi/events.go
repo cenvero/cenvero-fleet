@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Cenvero / Shubhdeep Singh
+
+package appapi
+
+import (
+	"context"
+	"fmt"
+	"hash/fnv"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/webui"
+)
+
+// Topics of change notifications; docs/app-api.md says what to fetch for each.
+const (
+	topicOverview  = "overview"
+	topicInsights  = "insights"
+	topicHistory   = "history"
+	topicAlerts    = "alerts"
+	topicApprovals = "approvals"
+	topicExec      = "exec"
+	topicUpdates   = "updates"
+	topicConfig    = "config"
+)
+
+const (
+	// eventInterval is the shortest time between two notifications.
+	eventInterval = 350 * time.Millisecond
+	// watchInterval is how often the watched files are looked at while an app
+	// is connected.
+	watchInterval = 1500 * time.Millisecond
+	// maxEventStreams bounds the event streams at once.
+	maxEventStreams = 32
+	// maxWatchedEntries bounds how many files of a watched folder are looked at.
+	maxWatchedEntries = 5000
+)
+
+// events tells connected apps what changed. Changes made in this process are
+// reported by those who make them; those of other fleet processes show in the
+// files they write, which are looked at while anyone listens.
+type events struct {
+	ctx context.Context
+
+	mu       sync.Mutex
+	rev      uint64
+	streams  map[*eventStream]struct{}
+	watched  []watchedPath
+	watching bool
+}
+
+// eventStream collects the topics one client was not told about yet.
+type eventStream struct {
+	topics map[string]struct{}
+	rev    uint64
+	wake   chan struct{} // has room for one
+}
+
+type watchedPath struct {
+	topics []string
+	path   string
+	print  uint64
+}
+
+func newEvents(ctx context.Context, configDir string) *events {
+	e := &events{ctx: ctx, streams: map[*eventStream]struct{}{}}
+	in := func(parts ...string) string { return filepath.Join(append([]string{configDir}, parts...)...) }
+	e.watchAll([]string{topicOverview, topicInsights, topicHistory}, in("servers"))
+	e.watchAll([]string{topicOverview, topicAlerts, topicInsights}, in("alerts"))
+	e.watchAll([]string{topicOverview}, core.TagsPath(configDir))
+	e.watchAll([]string{topicApprovals, topicInsights}, core.ApprovalsPath(configDir))
+	e.watchAll([]string{topicHistory}, core.JobsPath(configDir), core.AuditLogPath(configDir))
+	e.watchAll([]string{topicUpdates, topicInsights}, core.UpdateCachePath(configDir))
+	e.watchAll([]string{topicConfig}, core.ConfigPath(configDir))
+	return e
+}
+
+func (e *events) watch(topic string, paths ...string) { e.watchAll([]string{topic}, paths...) }
+
+func (e *events) watchAll(topics []string, paths ...string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, path := range paths {
+		e.watched = append(e.watched, watchedPath{topics: topics, path: path, print: fingerprint(path)})
+	}
+}
+
+// notify marks topics as changed for every connected client.
+func (e *events) notify(topics ...string) {
+	if len(topics) == 0 {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.rev++
+	for s := range e.streams {
+		for _, topic := range topics {
+			s.topics[topic] = struct{}{}
+		}
+		s.rev = e.rev
+		select {
+		case s.wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// fingerprint changes when the file at path, or a file in the folder there,
+// does. A missing one has a fingerprint too.
+func fingerprint(path string) uint64 {
+	h := fnv.New64a()
+	add := func(info os.FileInfo) {
+		fmt.Fprintf(h, "%s\x00%d\x00%d\x00", info.Name(), info.Size(), info.ModTime().UnixNano())
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0
+	}
+	if !info.IsDir() {
+		add(info)
+		return h.Sum64()
+	}
+	entries, _ := os.ReadDir(path)
+	for _, entry := range entries[:min(len(entries), maxWatchedEntries)] {
+		if name := entry.Name(); name[0] == '.' {
+			continue // a file being written, or a lock
+		}
+		if info, err := entry.Info(); err == nil && info.Mode().IsRegular() {
+			add(info)
+		}
+	}
+	return h.Sum64()
+}
+
+// startWatching looks at the files as long as a client is connected.
+func (e *events) startWatching() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.watching {
+		return
+	}
+	e.watching = true
+	go func() {
+		tick := time.NewTicker(watchInterval)
+		defer tick.Stop()
+		for {
+			select {
+			case <-e.ctx.Done():
+				return
+			case <-tick.C:
+			}
+			if !e.look() {
+				return
+			}
+		}
+	}()
+}
+
+// look compares the watched files with what they were and notifies. It
+// returns false once nobody listens any more.
+func (e *events) look() bool {
+	e.mu.Lock()
+	if len(e.streams) == 0 {
+		e.watching = false
+		e.mu.Unlock()
+		return false
+	}
+	watched := slices.Clone(e.watched)
+	e.mu.Unlock()
+
+	var changed []string
+	for i := range watched {
+		print := fingerprint(watched[i].path)
+		if print == watched[i].print {
+			continue
+		}
+		watched[i].print = print
+		changed = append(changed, watched[i].topics...)
+	}
+	if len(changed) == 0 {
+		return true
+	}
+	e.mu.Lock()
+	for i := range watched { // e.watched only ever grows at the end
+		e.watched[i].print = watched[i].print
+	}
+	e.mu.Unlock()
+	e.notify(changed...)
+	return true
+}
+
+func (e *events) join() (*eventStream, uint64, bool) {
+	s := &eventStream{topics: map[string]struct{}{}, wake: make(chan struct{}, 1)}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.streams) >= maxEventStreams {
+		return nil, 0, false
+	}
+	e.streams[s] = struct{}{}
+	return s, e.rev, true
+}
+
+func (e *events) leave(s *eventStream) {
+	e.mu.Lock()
+	delete(e.streams, s)
+	e.mu.Unlock()
+}
+
+// take returns what s was not told about yet, sorted.
+func (e *events) take(s *eventStream) ([]string, uint64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	topics := make([]string, 0, len(s.topics))
+	for topic := range s.topics {
+		topics = append(topics, topic)
+	}
+	clear(s.topics)
+	slices.Sort(topics)
+	return topics, s.rev
+}
+
+// serve is GET /api/app/events.
+func (e *events) serve(w http.ResponseWriter, r *http.Request) {
+	stream, rev, ok := e.join()
+	if !ok {
+		WriteError(w, http.StatusTooManyRequests, "busy", "too many event streams are open", "")
+		return
+	}
+	defer e.leave(stream)
+	e.startWatching()
+	send, ping := webui.AppSSE(w)
+	if !send("ready", "", map[string]uint64{"rev": rev}) {
+		return
+	}
+	heartbeat := time.NewTicker(webui.SSEHeartbeat)
+	defer heartbeat.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-heartbeat.C:
+			if !ping() {
+				return
+			}
+			continue
+		case <-stream.wake:
+		}
+		topics, rev := e.take(stream)
+		if len(topics) == 0 {
+			continue
+		}
+		if !send("changed", strconv.FormatUint(rev, 10), map[string]any{"topics": topics, "rev": rev}) {
+			return
+		}
+		// What changes in the meantime goes into the next event.
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(eventInterval):
+		}
+	}
+}

@@ -13,6 +13,26 @@ import (
 	"github.com/cenvero/fleet/pkg/proto"
 )
 
+// A server that is down was last seen when it last answered, not when fleet
+// last tried.
+func TestAFailedAttemptIsNoSighting(t *testing.T) {
+	t.Parallel()
+	app := newFanoutTestApp(t, 1)
+	name := fanoutServerName(0)
+	seen := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	if err := app.UpdateServer(name, func(s *ServerRecord) error {
+		s.Observed = ServerObservation{Reachable: true, LastSeen: seen}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	app.noteServerUnreachable(name, "connection refused")
+	got, err := app.GetServer(name)
+	if err != nil || got.Observed.Reachable || got.Observed.LastError != "connection refused" || !got.Observed.LastSeen.Equal(seen) {
+		t.Fatalf("%+v, %v; want last seen at %s", got.Observed, err, seen)
+	}
+}
+
 // TestSuccessfulCallsRefreshLastSeen: pooled/relayed calls never redial, so a
 // server's LastSeen froze at its last dial even while it answered every poll.
 func TestSuccessfulCallsRefreshLastSeen(t *testing.T) {

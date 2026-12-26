@@ -54,6 +54,15 @@ type progressHub struct {
 	retention time.Duration
 	// after runs fn once d has passed (time.AfterFunc; tests use their own).
 	after func(d time.Duration, fn func())
+	// onChange, when set, is called when a transfer starts, ends or is
+	// forgotten. It must not block or call the hub.
+	onChange func()
+}
+
+func (h *progressHub) changed() {
+	if h.onChange != nil {
+		h.onChange()
+	}
 }
 
 type liveTransfer struct {
@@ -125,7 +134,8 @@ func (h *progressHub) startWithID(id string, meta transferMeta) error {
 		}
 	}
 	h.rev++
-	h.items[id] = &liveTransfer{meta: meta, started: time.Now(), rev: h.rev}
+	h.items[id] = &liveTransfer{meta: meta, started: time.Now().UTC(), rev: h.rev}
+	h.changed()
 	return nil
 }
 
@@ -204,6 +214,7 @@ func (h *progressHub) finish(id string, err error) {
 	if !ok {
 		return
 	}
+	h.changed()
 	// Drop the record a little later so a slow poller can still read the
 	// terminal state.
 	h.after(retention, func() {
@@ -212,6 +223,7 @@ func (h *progressHub) finish(id string, err error) {
 			delete(h.items, id)
 		}
 		h.mu.Unlock()
+		h.changed()
 	})
 }
 

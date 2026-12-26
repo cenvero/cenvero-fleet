@@ -101,6 +101,10 @@ type Server struct {
 	tickets ticketStore
 	// uploadLimit, when positive, replaces maxWebUploadBytes (tests).
 	uploadLimit int64
+	// forApp is set on the server behind the app endpoint (appendpoint.go),
+	// and onChange is then called with the topic of whatever changed.
+	forApp   bool
+	onChange func(topic string)
 }
 
 // New builds a web UI server with a fresh random session token.
@@ -110,6 +114,7 @@ func New(app *core.App) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{app: app, token: token, hub: newProgressHub()}
+	s.hub.onChange = func() { s.changed(TopicTransfers) }
 	if app != nil {
 		s.files = app
 	}
@@ -314,6 +319,17 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/vendor/xterm-addon-webgl.js", s.staticAsset("vendor/xterm-addon-webgl.js", "text/javascript"))
 	mux.HandleFunc("/vendor/xterm.css", s.staticAsset("vendor/xterm.css", "text/css"))
 
+	s.apiRoutes(mux)
+	// Launch codes for `fleet console open`: authenticated by the launch key,
+	// not the session token (see launch.go).
+	mux.HandleFunc("/api/launch-code", s.handleLaunchCode)
+	mux.HandleFunc("/api/shutdown", s.handleShutdown)
+	return securityHeaders(s.withTickets(s.trackActivity(gzipHandler(mux))))
+}
+
+// apiRoutes adds the endpoints the browser and the app share. Every one of
+// them goes through guard.
+func (s *Server) apiRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/servers", s.guard(getOnly(s.handleServers)))
 	mux.HandleFunc("/api/formats", s.guard(getOnly(s.handleFormats)))
 	mux.HandleFunc("/api/list", s.guard(getOnly(s.handleList)))
@@ -359,11 +375,6 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/api/term/input", s.guard(postOnly(s.handleTermInput)))
 	mux.HandleFunc("/api/term/resize", s.guard(postOnly(s.handleTermResize)))
 	mux.HandleFunc("/api/term/close", s.guard(postOnly(s.handleTermClose)))
-	// Launch codes for `fleet console open`: authenticated by the launch key,
-	// not the session token (see launch.go).
-	mux.HandleFunc("/api/launch-code", s.handleLaunchCode)
-	mux.HandleFunc("/api/shutdown", s.handleShutdown)
-	return securityHeaders(s.withTickets(s.trackActivity(gzipHandler(mux))))
 }
 
 // ticketPath mints one-time tickets (see withTickets).
@@ -587,9 +598,16 @@ func getOnly(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// guard enforces loopback origin + token on every API request.
+// guard enforces loopback origin + token on every API request. A request that
+// came in over the app endpoint's socket needs neither: the socket admits only
+// the user this process runs as (see appendpoint.go).
 func (s *Server) guard(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if fromAppSocket(r) {
+			next(w, r)
+			dropListingsAfter(r)
+			return
+		}
 		if !isLoopbackRequest(r) {
 			http.Error(w, "forbidden: loopback only", http.StatusForbidden)
 			return
@@ -614,16 +632,21 @@ func (s *Server) guard(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		next(w, r)
-		// Every mutating endpoint is a POST, so this is the one place that
-		// catches them all — including /api/upload, which enforces POST itself
-		// rather than going through postOnly. Without this a create/delete could
-		// stay invisible (or a deleted file keep showing) for the cache TTL.
-		// Terminal keystrokes and Control runs are skipped: they change files,
-		// if at all, long after the POST returns, so flushing here would only
-		// empty the cache on every key typed. Minting a ticket changes no file.
-		if r.Method == http.MethodPost && r.URL.Path != ticketPath && !strings.HasPrefix(r.URL.Path, "/api/term/") && !strings.HasPrefix(r.URL.Path, "/api/runs") {
-			listCache.invalidate()
-		}
+		dropListingsAfter(r)
+	}
+}
+
+// dropListingsAfter empties the listing cache after a request that may have
+// changed files. Every mutating endpoint is a POST, so this is the one place
+// that catches them all — including /api/upload, which enforces POST itself
+// rather than going through postOnly. Without this a create/delete could stay
+// invisible (or a deleted file keep showing) for the cache TTL. Terminal
+// keystrokes and Control runs are skipped: they change files, if at all, long
+// after the POST returns, so flushing here would only empty the cache on every
+// key typed. Minting a ticket changes no file.
+func dropListingsAfter(r *http.Request) {
+	if r.Method == http.MethodPost && r.URL.Path != ticketPath && !strings.HasPrefix(r.URL.Path, "/api/term/") && !strings.HasPrefix(r.URL.Path, "/api/runs") {
+		listCache.invalidate()
 	}
 }
 
@@ -2718,7 +2741,9 @@ func freeTargetDuplicateName(style core.TargetPathStyle, p string, exists func(s
 // extract); this covers the ones the web UI performs on the controller's own
 // files itself, with core's action names. details carry paths only.
 func (s *Server) auditAction(action, target, details string, err error) {
-	details += " (web UI)"
+	if !s.forApp { // the app is named with the operator instead
+		details += " (web UI)"
+	}
 	if err != nil {
 		s.audit(action+".failed", target, details+" error="+err.Error())
 		return
@@ -2740,6 +2765,9 @@ func (s *Server) notifyDestructive(sub, target, via string) {
 		return
 	}
 	configDir, operator := s.app.ConfigDir, s.operator
+	if s.forApp {
+		via = strings.Replace(via, "web console", "app", 1)
+	}
 	_ = s.goBackground(func(context.Context) {
 		_ = core.NotifyDestructiveAction(configDir, "file", sub, target, operator, via)
 	})
