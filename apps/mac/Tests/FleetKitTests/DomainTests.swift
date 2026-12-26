@@ -29,6 +29,7 @@ import Testing
 
     @Test func theOverviewCountsOnlyWhatRuns() {
         #expect(Wording.both(["stage-01 is offline", "The CPU of web-01 is busy"]) == "stage-01 is offline, and the CPU of web-01 is busy")
+        #expect(Wording.lost(1) == "One server does not answer" && Wording.lost(3) == "Three servers do not answer")
         #expect(Wording.both(["a is offline"]) == "a is offline" && Wording.both([]).isEmpty)
         #expect(Wording.fine(10, of: 12) == "Ten of your twelve servers are fine")
         #expect(Wording.fine(1, of: 2) == "One of your two servers is fine")

@@ -28,6 +28,9 @@ public enum Wording {
         return "\(spelled(fine)) of your \(spelled(all).lowercased()) servers \(fine == 1 ? "is" : "are") fine"
     }
 
+    /// Servers that do not answer and about which nothing more is known.
+    public static func lost(_ count: Int) -> String { count == 1 ? "One server does not answer" : "\(spelled(count)) servers do not answer" }
+
     /// Two sentences as one: "a is offline, and the CPU of b is busy".
     public static func both(_ sentences: [String]) -> String {
         guard sentences.count > 1 else { return sentences.first ?? "" }

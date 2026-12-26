@@ -41,9 +41,10 @@ struct OverviewView: View {
     private var greeting: some View {
         let troubled = Set(model.insights.map(\.server)).union(model.servers.filter { $0.health != .ok }.map(\.name)).subtracting([""])
         let why = model.visibleInsights.sorted { ($0.kind == .offline ? 0 : 1) < ($1.kind == .offline ? 0 : 1) }.prefix(2).map(\.title)
+        let lost = model.servers.count { $0.health == .offline }
         return VStack(alignment: .leading, spacing: 2) {
             Text(Wording.fine(model.servers.count { !troubled.contains($0.name) }, of: model.servers.count)).font(.sized(22, .semibold)).contentTransition(.opacity).accessibilityAddTraits(.isHeader)
-            Text(why.isEmpty ? "Nothing needs you right now" : Wording.both(why)).font(.reading).foregroundStyle(Ink.text2).lineLimit(2)
+            Text(!why.isEmpty ? Wording.both(why) : lost > 0 ? Wording.lost(lost) : troubled.isEmpty ? "Nothing needs you right now" : "The others wait for their first reading").font(.reading).foregroundStyle(Ink.text2).lineLimit(2)
         }
         .padding(.horizontal, Metrics.edge).padding(.top, 20)
     }

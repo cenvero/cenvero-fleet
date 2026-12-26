@@ -32,7 +32,7 @@ struct FleetTree: View {
                 }
             }
         }
-        .frame(height: Plan.height).accessibilityElement(children: .contain).accessibilityLabel("This Mac and its servers")
+        .frame(height: servers.count > Self.most ? Plan.middle + 40 : Plan.height).accessibilityElement(children: .contain).accessibilityLabel("This Mac and its servers")
     }
 
     /// The pictures for reviews show the signals, whatever the build machine wants.
@@ -118,7 +118,8 @@ private struct Plan {
     struct Leaf: Identifiable { var id: String; var server: Server?; var at: CGPoint; var from: CGPoint }
 
     static let height: CGFloat = 286
-    private static let top: CGFloat = 42, middle: CGFloat = 124, bottom: CGFloat = 216, edge: CGFloat = 26, gap: CGFloat = 24
+    static let middle: CGFloat = 124
+    private static let top: CGFloat = 42, bottom: CGFloat = 216, edge: CGFloat = 26, gap: CGFloat = 24
     var origin = CGPoint.zero
     var groups: [Branch] = []
     var leaves: [Leaf] = []
