@@ -171,6 +171,7 @@ var controlSlotWait = 15 * time.Second
 const (
 	controlCapBinaryFrame = "binary-frame"
 	controlCapDirectCall  = "direct-call"
+	controlCapExecStream  = "exec-stream"
 )
 
 // Control request types.
@@ -180,11 +181,12 @@ const (
 	controlTypeCallDirect = "call.direct"
 	controlTypeStatus     = "status"
 	controlTypeDisconnect = "disconnect"
+	controlTypeExecStream = "exec.stream"
 )
 
 // controlCapabilities lists what this daemon's control socket understands.
 func (h *ReverseHub) controlCapabilities() []string {
-	return []string{controlCapBinaryFrame, controlCapDirectCall}
+	return []string{controlCapBinaryFrame, controlCapDirectCall, controlCapExecStream}
 }
 
 // controlAuthHello opens a mutually authenticated exchange. "auth" must stay
@@ -665,6 +667,10 @@ func (h *ReverseHub) handleControl(ctx context.Context, conn net.Conn) bool {
 	// The request is fully read and authenticated: hand the read slot back so
 	// a slow call does not hold up other callers' requests.
 	releaseReadSlot()
+	if req.Type == controlTypeExecStream {
+		h.serveExecStream(ctx, conn, buffered, req)
+		return true
+	}
 	framedResponse := mode == controlAuthMutual && slices.Contains(req.Accept, controlCapBinaryFrame)
 
 	var resp reverseControlResponse
@@ -1143,29 +1149,67 @@ func (a *App) controlExchangeOnce(ctx context.Context, spec controlRequestSpec, 
 		}
 		return a.controlLegacyExchange(ctx, spec, token)
 	}
-	conn, stop, err := a.controlDial(ctx, spec.kind)
+	session, conn, stop, err := a.controlConnect(ctx, spec, token)
 	if err != nil {
 		return reverseControlResponse{}, nil, err
 	}
-	session, err := controlHandshake(conn, token)
-	if err != nil {
-		stop()
-		_ = conn.Close()
-		if ctx.Err() != nil {
-			return reverseControlResponse{}, nil, &controlNotSentError{err: ctx.Err()}
-		}
-		// Never downgrade: the daemon that minted this token authenticates
-		// itself, so anything that does not is not that daemon.
-		return reverseControlResponse{}, nil, &controlNotSentError{err: err}
-	}
 	defer conn.Close()
 	defer stop()
-	if spec.requireCapability != "" && !slices.Contains(session.caps, spec.requireCapability) {
-		return reverseControlResponse{}, nil, &controlNotSentError{err: fmt.Errorf("%w: %s", errControlUnsupported, spec.requireCapability)}
-	}
 	req, attachment := spec.build(session.caps, false)
 	req.ClientProof = session.proof
 	return readControlReply(ctx, conn, session.reader, req, attachment)
+}
+
+// controlConnect connects to the daemon and has it prove that it holds token
+// and has the capability spec needs. Nothing but a nonce has been sent.
+func (a *App) controlConnect(ctx context.Context, spec controlRequestSpec, token string) (*controlSession, net.Conn, func(), error) {
+	conn, stop, err := a.controlDial(ctx, spec.kind)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	fail := func(err error) (*controlSession, net.Conn, func(), error) {
+		stop()
+		_ = conn.Close()
+		return nil, nil, nil, &controlNotSentError{err: err}
+	}
+	session, err := controlHandshake(conn, token)
+	if err != nil {
+		if ctx.Err() != nil {
+			return fail(ctx.Err())
+		}
+		// Never downgrade: the daemon that minted this token authenticates
+		// itself, so anything that does not is not that daemon.
+		return fail(err)
+	}
+	if spec.requireCapability != "" && !slices.Contains(session.caps, spec.requireCapability) {
+		return fail(fmt.Errorf("%w: %s", errControlUnsupported, spec.requireCapability))
+	}
+	return session, conn, stop, nil
+}
+
+// controlOpen is controlConnect with the token on disk, read again if the
+// daemon has been restarted since. Only a daemon that authenticates itself is
+// good enough.
+func (a *App) controlOpen(ctx context.Context, spec controlRequestSpec) (*controlSession, net.Conn, error) {
+	peer := a.controlPeer()
+	for attempt := 0; ; attempt++ {
+		token, err := peer.cachedToken()
+		if err != nil {
+			return nil, nil, &controlNotSentError{err: err}
+		}
+		if !tokenRequiresMutualAuth(token) {
+			return nil, nil, &controlNotSentError{err: errControlNotAuthenticated}
+		}
+		session, conn, stop, err := a.controlConnect(ctx, spec, token)
+		if err == nil {
+			stop()
+			return session, conn, nil
+		}
+		stale := errors.Is(err, errControlImpostor) || errors.Is(err, errControlNotAuthenticated)
+		if attempt > 0 || !stale || !peer.refreshToken(token) {
+			return nil, nil, err
+		}
+	}
 }
 
 // controlLegacyExchange sends the request the way a CLI from before mutual

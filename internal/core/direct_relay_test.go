@@ -48,7 +48,8 @@ type relayFleet struct {
 // newRelayFleet starts a real direct-mode agent on loopback TCP, a "daemon"
 // App serving the control socket, and a separate "CLI" App on the same config
 // directory — the shape of `fleet exec` running next to `fleet daemon`.
-func newRelayFleet(t *testing.T) *relayFleet {
+// adjust, when given, changes the agent before it starts.
+func newRelayFleet(t *testing.T, adjust ...func(*agent.Server)) *relayFleet {
 	t.Helper()
 	configDir := filepath.Join(t.TempDir(), "fleet")
 	if _, err := Initialize(InitOptions{ConfigDir: configDir, Alias: "fleet", DefaultMode: transport.ModeDirect,
@@ -64,6 +65,9 @@ func newRelayFleet(t *testing.T) *relayFleet {
 		Mode: transport.ModeDirect, HostKeyPath: filepath.Join(t.TempDir(), "agent_host_key"),
 		AuthorizedKeysPath: filepath.Join(configDir, "keys", "id_ed25519.pub"),
 		ServiceManager:     &fakeServiceManager{services: []proto.ServiceInfo{{Name: "nginx.service"}}},
+	}
+	for _, change := range adjust {
+		change(&srv)
 	}
 	agentCtx, stopAgent := context.WithCancel(context.Background())
 	agentDone := make(chan struct{})

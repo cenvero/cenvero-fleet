@@ -477,6 +477,22 @@ func (s Server) serveConnAfterAuth(rawConn net.Conn, config *ssh.ServerConfig, a
 				defer guardPanic("rpc channel")
 				s.serveRPC(channel)
 			}()
+		case transport.ExecChannelType:
+			if slices.Contains(s.WithheldCapabilities, proto.CapabilityExecStream) {
+				_ = newChannel.Reject(ssh.UnknownChannelType, "unsupported channel type")
+				continue
+			}
+			select {
+			case chanSlots <- struct{}{}:
+			default:
+				_ = newChannel.Reject(ssh.ResourceShortage, "too many concurrent channels")
+				continue
+			}
+			go func() {
+				defer func() { <-chanSlots }()
+				defer guardPanic("exec channel")
+				s.serveExecStream(newChannel, noPTY, markFirstAccepted)
+			}()
 		case transport.ShellChannelType:
 			if noPTY {
 				_ = newChannel.Reject(ssh.Prohibited, "interactive sessions are disabled for this key (no-pty or restrict in authorized_keys)")

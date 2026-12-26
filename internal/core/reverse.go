@@ -303,6 +303,9 @@ type reverseControlRequest struct {
 	// "call.direct" request, so the daemon only relays over its own pooled
 	// connection when both processes agree on where and how to connect.
 	Direct *controlDirectTarget `json:"direct,omitempty"`
+	// Exec is what an "exec.stream" request runs.
+	Exec             *transport.ExecStreamSpec `json:"exec,omitempty"`
+	ConnectTimeoutMS int64                     `json:"connect_timeout_ms,omitempty"`
 }
 
 func newReverseControlRequest(token, kind, server string, env proto.Envelope) reverseControlRequest {
@@ -1508,6 +1511,9 @@ func (a *App) useHubInProcess(hub *ReverseHub) {
 	a.daemonHub.Store(hub)
 	if a.ReverseRPCContext == nil && a.ReverseRPC == nil {
 		a.ReverseRPCContext = hub.CallContext
+	}
+	if a.ReverseExecStream == nil {
+		a.ReverseExecStream = hub.StreamExec
 	}
 	if a.ReverseStatusLookup == nil {
 		a.ReverseStatusLookup = hub.Status

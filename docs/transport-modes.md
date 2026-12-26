@@ -36,6 +36,10 @@ fleet server add web-01 192.0.2.10 --mode direct --port 2222
   cmd-policy, redaction and audit decision still happens in the CLI first; the daemon refuses and
   the CLI dials itself if the daemon's view of the server (address, port, user, key, known_hosts)
   differs, or if the daemon is older. Set `FLEET_NO_DAEMON_RELAY=1` to always dial directly.
+- the commands of an Ansible run ([ansible.md](ansible.md)) are streamed: each has an SSH channel of
+  its own (`fleet-exec`) on the same connection, without the size and time limits of
+  `fleet exec`. Agents up to v2.7.0 do not have that channel, and get them through the one
+  for interactive shells
 
 ## Reverse Mode
 
