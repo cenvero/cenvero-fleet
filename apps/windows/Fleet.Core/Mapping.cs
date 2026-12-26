@@ -148,14 +148,17 @@ public static class Wording
 
     public static string Spelled(int n) => n >= 0 && n < Words.Length ? Words[n] : n.ToString(Plain);
 
-    /// <summary>How things are, in one sentence and one more.</summary>
-    public static (string Title, string More) Fleet(int servers, int troubled)
+    /// <summary>
+    /// How things are, in one sentence and one more. Resting are servers that nobody has to look
+    /// at but that do not run either: not installed yet, or known to be off.
+    /// </summary>
+    public static (string Title, string More) Fleet(int servers, int troubled, int resting = 0)
     {
         if (servers == 0) return ("No servers yet", "Add the first one, and it shows up here.");
-        var calm = servers - troubled;
-        return troubled == 0
+        var calm = servers - troubled - resting;
+        return troubled + resting == 0
             ? ("All is well", calm == 1 ? "Your server is running normally." : $"All {Spelled(calm).ToLowerInvariant()} servers are running normally.")
-            : (troubled == 1 ? "One server needs you" : $"{Spelled(troubled)} servers need you",
+            : (troubled == 1 ? "One server needs you" : troubled > 1 ? $"{Spelled(troubled)} servers need you" : resting == 1 ? "One server is not running" : $"{Spelled(resting)} servers are not running",
                calm == 0 ? "" : calm == 1 ? "The other one is running normally." : $"The other {Spelled(calm).ToLowerInvariant()} are running normally.");
     }
 

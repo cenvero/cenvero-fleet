@@ -91,6 +91,8 @@ public sealed class DomainTests
         Assert.Equal(("Two servers need you", "The other ten are running normally."), Wording.Fleet(12, 2));
         Assert.Equal(("All is well", "Your server is running normally."), Wording.Fleet(1, 0));
         Assert.Equal("One server needs you", Wording.Fleet(2, 1).Title);
+        Assert.Equal(("One server is not running", "The other three are running normally."), Wording.Fleet(4, 0, 1));
+        Assert.Equal(("One server needs you", "The other two are running normally."), Wording.Fleet(4, 1, 1));
         Answer same = new(["a", "b"], "ok", 0, "x"), other = new(["c"], "ok", 0, "y");
         Assert.Equal("Two agree, one is different", Wording.Answers([same, other], 3));
         Assert.Equal("The two differ", Wording.Answers([new(["a"], "ok", 0, "x"), other], 2));

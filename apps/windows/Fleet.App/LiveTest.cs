@@ -317,6 +317,7 @@ internal static class LiveTest
             Check("a server lets the agent in and says that it cannot run it", reached == "start" && problem.Contains("systemd", StringComparison.Ordinal), $"{reached}: {problem}: {dialog.Said}");
             await Task.Delay(500);
             await Picture(window, "10b-unsupported");
+            await Until("a server without an agent does not count as running", () => model.Headline() is { Title: "One server is not running" or "One server needs you", More: "The other three are running normally." }, () => $"{model.Headline()} {Names()}");
         }
         else Console.WriteLine("skip signing in: there is no SSH server");
         dialog.Hide();

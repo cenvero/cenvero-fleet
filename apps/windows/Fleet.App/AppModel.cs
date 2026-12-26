@@ -119,7 +119,8 @@ public sealed partial class AppModel : Observable
     public (string Title, string More) Headline(string? group = null)
     {
         var servers = In(group);
-        return Wording.Fleet(servers.Count, About(servers).Count);
+        var about = About(servers);
+        return Wording.Fleet(servers.Count, about.Count, servers.Count(s => s.Health is Health.Offline or Health.Pending && !about.Any(i => i.Server == s.Name)));
     }
     /// <summary>Now, or the moment the demo stands still at.</summary>
     public DateTimeOffset Now => IsDemo ? Demo.Now : DateTimeOffset.Now;
