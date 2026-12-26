@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/cenvero/fleet/internal/runs"
 )
 
 func parseAll(t *testing.T, structured bool, output string) Detail {
@@ -18,7 +20,7 @@ func parseAll(t *testing.T, structured bool, output string) Detail {
 		func(e Event) { e.Seq = len(events) + 1; events = append(events, e) },
 		func(stats []Recap) {
 			for i := range stats {
-				stats[i].settle()
+				stats[i].Settle()
 			}
 			run.Recap = stats
 		})
@@ -30,7 +32,7 @@ func parseAll(t *testing.T, structured bool, output string) Detail {
 		}
 	})
 	p.finish()
-	return fold(run, events)
+	return runs.Fold(run, events, false)
 }
 
 func resultsOf(d Detail, task string) map[string]Result {

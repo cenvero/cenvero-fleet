@@ -23,44 +23,17 @@ import (
 
 	"github.com/cenvero/fleet/internal/ansible/entry"
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/runs"
 )
 
 const (
-	// maxActiveRuns bounds the runs of one engine at a time.
-	maxActiveRuns = 8
-	cancelPoll    = 250 * time.Millisecond
+	cancelPoll = 250 * time.Millisecond
 	// leftoverWait is how long the output is read after Ansible has ended.
 	leftoverWait = 10 * time.Second
 )
 
 // interruptWait is how long Ansible has to stop by itself; tests shorten it.
 var interruptWait = 5 * time.Second
-
-// ErrBusy: too many runs at once.
-var ErrBusy = fmt.Errorf("%d runs are going on already; wait for one to end", maxActiveRuns)
-
-// ErrClosed: the process that would supervise the run is stopping.
-var ErrClosed = errors.New("fleet is stopping; run it again when it is back")
-
-// ActiveRun is a run this process supervises.
-type ActiveRun struct {
-	ID   string
-	done chan struct{}
-	stop context.CancelFunc
-	log  *eventLog
-}
-
-// Cancel stops the run; Wait returns once that is done.
-func (a *ActiveRun) Cancel() { a.stop() }
-
-// Wait waits for the run's end.
-func (a *ActiveRun) Wait() Run {
-	<-a.done
-	return a.log.current()
-}
-
-// Run returns the run as it is now.
-func (a *ActiveRun) Run() Run { return a.log.current() }
 
 type launchOptions struct {
 	copied string // run this copy of the project; removed at the end
@@ -71,7 +44,7 @@ type launchOptions struct {
 // Start starts a planned run. each, when set, is given every event as it
 // happens. The run goes on when ctx ends; only Cancel stops it.
 func (e *Engine) Start(ctx context.Context, p *Plan, each func(Event)) (*ActiveRun, error) {
-	clean, err := e.redactor()
+	clean, err := runs.Redactor(e.app.ConfigDir)
 	if err != nil {
 		return nil, err
 	}
@@ -82,12 +55,12 @@ func (e *Engine) Start(ctx context.Context, p *Plan, each func(Event)) (*ActiveR
 	if _, err := e.find(ctx, p.Project, false); err != nil {
 		return nil, err // before there is a trace of the run
 	}
-	if err := e.runs.create(run.ID); err != nil {
+	if err := e.Runs.Create(run.ID); err != nil {
 		return nil, err
 	}
 	active, err := e.launch(ctx, p, run, launchOptions{each: each})
 	if err != nil {
-		_ = os.RemoveAll(e.runs.path(run.ID))
+		_ = os.RemoveAll(e.Runs.Path(run.ID))
 	}
 	return active, err
 }
@@ -106,25 +79,13 @@ func (e *Engine) launch(ctx context.Context, p *Plan, run Run, opts launchOption
 	if err != nil {
 		return nil, err
 	}
-	clean, err := e.redactor(become, vault)
+	clean, err := runs.Redactor(e.app.ConfigDir, become, vault)
 	if err != nil {
 		return nil, err
 	}
 	// It can be stopped from the moment Close can see it.
-	runCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
-	active := &ActiveRun{ID: run.ID, done: make(chan struct{}), stop: stop}
-	e.mu.Lock()
-	switch {
-	case e.closed:
-		err = ErrClosed
-	case len(e.active) >= maxActiveRuns:
-		err = ErrBusy
-	default:
-		e.active[run.ID] = active
-	}
-	e.mu.Unlock()
+	active, runCtx, err := e.Begin(ctx, run.ID)
 	if err != nil {
-		stop()
 		return nil, err
 	}
 
@@ -137,23 +98,19 @@ func (e *Engine) launch(ctx context.Context, p *Plan, run Run, opts launchOption
 		}
 	}()
 	onError := func(f func()) { undo = append(undo, f) }
-	onError(func() {
-		stop()
-		e.forget(run.ID)
-		close(active.done)
-	})
+	onError(active.End)
 
-	release, err := e.runs.own(run.ID)
+	release, err := e.Runs.Own(run.ID)
 	if err != nil {
 		return nil, err
 	}
 	onError(release)
 	started := time.Now().UTC().Truncate(time.Millisecond)
 	run.State, run.StartedAt, run.Ansible = StateRunning, &started, found.Version
-	if active.log, err = e.runs.openLog(run, opts.each); err != nil {
+	if active.Log, err = e.Runs.OpenLog(run, opts.each); err != nil {
 		return nil, err
 	}
-	onError(active.log.close)
+	onError(active.Log.Close)
 
 	gate, err := openGate(runCtx, filepath.Join(e.dir, "live"), e.fleet, p.inventory, e.stream, func(reason string) {
 		_ = e.app.Audit("ansible.refused", run.Name, fmt.Sprintf("run=%s reason=%q", run.ID, reason))
@@ -164,7 +121,7 @@ func (e *Engine) launch(ctx context.Context, p *Plan, run Run, opts launchOption
 	onError(gate.close)
 
 	// A run that cannot be recorded does not happen: it may change many servers.
-	if err := e.app.Audit("ansible.run", strings.Join(run.Servers, ","), runDetails(run)); err != nil {
+	if err := e.app.Audit("ansible.run", strings.Join(run.Servers, ","), runs.Details(run)); err != nil {
 		return nil, fmt.Errorf("refusing to run %s: could not write the audit log: %w", run.Name, err)
 	}
 
@@ -195,7 +152,7 @@ func (e *Engine) launch(ctx context.Context, p *Plan, run Run, opts launchOption
 	defer errWriter.Close()
 	onError(func() { _ = stderr.Close() })
 	cmd.Stdout, cmd.Stderr = outWriter, errWriter
-	active.log.update(true, func(*Run) {})
+	active.Log.Update(true, func(*Run) {})
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
@@ -205,38 +162,10 @@ func (e *Engine) launch(ctx context.Context, p *Plan, run Run, opts launchOption
 			_ = os.RemoveAll(opts.copied)
 		}
 		if opts.ended != nil {
-			opts.ended(active.log.current())
+			opts.ended(active.Log.Current())
 		}
 	})
 	return active, nil
-}
-
-func (e *Engine) forget(id string) {
-	e.mu.Lock()
-	delete(e.active, id)
-	e.mu.Unlock()
-}
-
-// Active counts the runs of this engine that are going on.
-func (e *Engine) Active() int {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return len(e.active)
-}
-
-// Close stops every run of this engine and waits for them. No more can be
-// started then.
-func (e *Engine) Close() {
-	e.mu.Lock()
-	e.closed = true
-	active := slices.Collect(maps.Values(e.active))
-	e.mu.Unlock()
-	for _, run := range active {
-		run.stop()
-	}
-	for _, run := range active {
-		<-run.done
-	}
 }
 
 // password returns a typed password, or the secret of that name.
@@ -340,19 +269,18 @@ func runEnvironment(found Installation, g *gate, req Request) map[string]string 
 
 // supervise reads what a run prints until it has ended, and records the end.
 func (e *Engine) supervise(ctx context.Context, active *ActiveRun, cmd *exec.Cmd, stdout, stderr *os.File, found Installation, project string, clean func(string) string, g *gate, cleanup func()) {
-	defer close(active.done)
-	defer e.forget(active.ID)
-	defer active.log.close()
+	defer active.End()
+	defer active.Log.Close()
 
 	var recap []Recap
 	var lastError string
 	parse := newParser(project, clean, func(event Event) {
-		active.log.add(event)
+		active.Log.Add(event)
 		if event.Play != nil {
 			g.forgetPasswords()
 		}
 		if event.Task != nil {
-			active.log.update(false, func(run *Run) { run.CurrentTask = event.Task.Name })
+			active.Log.Update(false, func(run *Run) { run.CurrentTask = event.Task.Name })
 		}
 	}, func(stats []Recap) { recap = stats })
 
@@ -404,9 +332,9 @@ func (e *Engine) supervise(ctx context.Context, active *ActiveRun, cmd *exec.Cmd
 	code := cmd.ProcessState.ExitCode()
 	slices.SortFunc(recap, func(a, b Recap) int { return strings.Compare(a.Server, b.Server) })
 	for i := range recap {
-		recap[i].settle()
+		recap[i].Settle()
 	}
-	active.log.update(true, func(run *Run) {
+	active.Log.Update(true, func(run *Run) {
 		run.EndedAt, run.DurationMS, run.CurrentTask = &ended, ended.Sub(*run.StartedAt).Milliseconds(), ""
 		if recap != nil {
 			run.Recap = recap
@@ -430,7 +358,7 @@ func (e *Engine) supervise(ctx context.Context, active *ActiveRun, cmd *exec.Cmd
 			}
 		}
 	})
-	run := active.log.current()
+	run := active.Log.Current()
 	for _, r := range recap {
 		_ = e.app.Audit("ansible.result", r.Server, fmt.Sprintf("run=%s status=%s ok=%d changed=%d failed=%d skipped=%d unreachable=%d commands=%d",
 			run.ID, r.Status, r.OK, r.Changed, r.Failed, r.Skipped, r.Unreachable, g.served(r.Server)))
@@ -444,7 +372,7 @@ func (e *Engine) supervise(ctx context.Context, active *ActiveRun, cmd *exec.Cmd
 	}
 	_ = e.app.Audit("ansible.end", strings.Join(run.Servers, ","), details)
 	cleanup()
-	e.runs.prune()
+	e.Runs.Prune()
 }
 
 // watchCancel stops the run when it is asked to, by this process or another
@@ -459,7 +387,7 @@ func (e *Engine) watchCancel(ctx context.Context, active *ActiveRun, p *os.Proce
 		case <-ctx.Done():
 			asked = true
 		case <-ticker.C:
-			asked = e.runs.cancelRequested(active.ID)
+			asked = e.Runs.CancelRequested(active.ID)
 		}
 	}
 	// What the run has started on this computer. Workers and local tasks are in

@@ -71,27 +71,39 @@ type Approval struct {
 
 	// Ansible is set on the request for an Ansible run, which has no single
 	// server: Server is then ApprovalAnsibleServer and Command a description.
-	Ansible *ApprovalAnsible `json:"ansible,omitempty"`
+	Ansible *ApprovalRun `json:"ansible,omitempty"`
+	// Playbook is the same for a run of one of Fleet's own playbooks, with
+	// ApprovalPlaybookServer.
+	Playbook *ApprovalRun `json:"playbook,omitempty"`
 }
+
+// ApprovalPlaybookServer is ApprovalAnsibleServer for Fleet's own playbooks.
+const ApprovalPlaybookServer = "(playbook)"
 
 // ApprovalAnsibleServer stands in for the server of an Ansible run's approval.
 // It is not a valid server name, so an older fleet, which would take the
 // request for a command, refuses to run it.
 const ApprovalAnsibleServer = "(ansible)"
 
-// ApprovalAnsible is the Ansible run an approval is for.
-type ApprovalAnsible struct {
+// ApprovalAnsible is an ApprovalRun of Ansible.
+type ApprovalAnsible = ApprovalRun
+
+// ApprovalRun is the run of a playbook an approval is for.
+type ApprovalRun struct {
 	RunID    string `json:"run_id"`
 	Playbook string `json:"playbook"`
-	// Digest is the SHA-256 of the playbook's folder; only that content is
-	// approved.
+	// Title is what one of Fleet's own playbooks calls itself.
+	Title string `json:"title,omitempty"`
+	// Digest is the SHA-256 of the playbook's folder, or of one of Fleet's own
+	// playbooks and the files it names; only that content is approved.
 	Digest string `json:"digest"`
 	// Targets maps the run's servers to where their names led when the run was
 	// requested; see ApprovalTarget.
 	Targets map[string]string `json:"targets"`
 	Check   bool              `json:"check"`
 	Options []string          `json:"options,omitempty"` // for display
-	// Request is what internal/ansible runs once it is approved.
+	// Request is what internal/ansible or internal/playbook runs once it is
+	// approved.
 	Request json.RawMessage `json:"request"`
 }
 
@@ -139,16 +151,20 @@ func (a Approval) tokenStillValid(tokens *TokenStore) error {
 	return nil
 }
 
-// AnsibleStillValid is RequestStillValid for an Ansible run, whose servers get
-// looks up. It also says when the approval is not for an Ansible run.
-func (a Approval) AnsibleStillValid(tokens *TokenStore, get func(string) (ServerRecord, error)) error {
-	if a.Ansible == nil || len(a.Ansible.Targets) == 0 {
-		return errors.New("the request does not say which Ansible run it is for")
+// PlaybookRun returns the run this approval is for, of either kind, or nil.
+func (a Approval) PlaybookRun() *ApprovalRun { return cmp.Or(a.Ansible, a.Playbook) }
+
+// RunStillValid is RequestStillValid for the run of a playbook, whose servers
+// get looks up. It also says when the approval is not for a run.
+func (a Approval) RunStillValid(tokens *TokenStore, get func(string) (ServerRecord, error)) error {
+	run := a.PlaybookRun()
+	if run == nil || len(run.Targets) == 0 {
+		return errors.New("the request does not say which run it is for")
 	}
 	if err := a.tokenStillValid(tokens); err != nil {
 		return err
 	}
-	for name, target := range a.Ansible.Targets {
+	for name, target := range run.Targets {
 		server, err := get(name)
 		if err != nil {
 			return err
@@ -277,7 +293,8 @@ type approvalExtras struct {
 	Target         string `json:"target,omitempty"`
 	ApprovedBy     string `json:"approved_by,omitempty"`
 
-	Ansible *ApprovalAnsible `json:"ansible,omitempty"`
+	Ansible  *ApprovalRun `json:"ansible,omitempty"`
+	Playbook *ApprovalRun `json:"playbook,omitempty"`
 }
 
 func (e approvalExtras) empty() bool { return e == approvalExtras{} }
@@ -322,9 +339,8 @@ func (s *ApprovalStore) mergeExtras(approvals []Approval) {
 		a.RequestedToken = cmp.Or(a.RequestedToken, e.RequestedToken)
 		a.Target = cmp.Or(a.Target, e.Target)
 		a.ApprovedBy = cmp.Or(a.ApprovedBy, e.ApprovedBy)
-		if a.Ansible == nil {
-			a.Ansible = e.Ansible
-		}
+		a.Ansible = cmp.Or(a.Ansible, e.Ansible)
+		a.Playbook = cmp.Or(a.Playbook, e.Playbook)
 	}
 }
 
@@ -339,7 +355,7 @@ func (s *ApprovalStore) write(approvals []Approval) error {
 	for _, a := range approvals {
 		e := approvalExtras{RequestedBy: a.RequestedBy, Exec: a.Exec, ApprovedAt: a.ApprovedAt,
 			ExecutedAt: a.ExecutedAt, ExitCode: a.ExitCode, Error: a.Error,
-			RequestedToken: a.RequestedToken, Target: a.Target, ApprovedBy: a.ApprovedBy, Ansible: a.Ansible}
+			RequestedToken: a.RequestedToken, Target: a.Target, ApprovedBy: a.ApprovedBy, Ansible: a.Ansible, Playbook: a.Playbook}
 		if !e.empty() {
 			extras[a.ID] = e
 		}
@@ -450,12 +466,21 @@ func (s *ApprovalStore) StageRequest(server, command string, ttl time.Duration, 
 }
 
 // StageAnsible records a new pending approval for an Ansible run.
-func (s *ApprovalStore) StageAnsible(run ApprovalAnsible, ttl time.Duration, origin ApprovalOrigin) (string, error) {
+func (s *ApprovalStore) StageAnsible(run ApprovalRun, ttl time.Duration, origin ApprovalOrigin) (string, error) {
 	command := "ansible-playbook " + run.Playbook
 	if run.Check {
 		command += " --check"
 	}
 	return s.stage(Approval{Server: ApprovalAnsibleServer, Command: command, Ansible: &run}, ttl, origin)
+}
+
+// StagePlaybook is StageAnsible for one of Fleet's own playbooks.
+func (s *ApprovalStore) StagePlaybook(run ApprovalRun, ttl time.Duration, origin ApprovalOrigin) (string, error) {
+	command := "fleet run " + run.Playbook
+	if run.Check {
+		command += " --trial"
+	}
+	return s.stage(Approval{Server: ApprovalPlaybookServer, Command: command, Playbook: &run}, ttl, origin)
 }
 
 // stage adds approval, with an id and its times filled in, as a pending one.
