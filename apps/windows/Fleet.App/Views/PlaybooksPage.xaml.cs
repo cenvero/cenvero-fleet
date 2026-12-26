@@ -122,7 +122,6 @@ public sealed partial class PlaybooksPage : Page, IDrawn
         });
         AutomationProperties.SetName(card, $"{book.Heading}. {about.Text} {last}");
         card.Click += (_, _) => main.OpenBook(Shown, book.Path);
-        Tiles.Settle(card);
         return card;
     }
 
@@ -146,8 +145,6 @@ public sealed partial class PlaybooksPage : Page, IDrawn
     private static Button CardButton(UIElement content)
     {
         var card = new Button { Content = content, Style = Paint.Style("TileButton"), Height = (double)Application.Current.Resources["BookHeight"], CornerRadius = (CornerRadius)Application.Current.Resources["BookCorner"], Padding = (Thickness)Application.Current.Resources["PadCard"] };
-        card.PointerEntered += (_, _) => Tiles.Lift(card, true);
-        card.PointerExited += (_, _) => Tiles.Lift(card, false);
         return card;
     }
 
@@ -226,7 +223,7 @@ public sealed partial class PlaybooksPage : Page, IDrawn
         var words = new StackPanel { Spacing = 2, MaxWidth = 620, Children = { new TextBlock { Text = text, Style = Paint.Style("RowName"), TextWrapping = TextWrapping.Wrap } } };
         if (!string.IsNullOrEmpty(more)) words.Children.Add(new TextBlock { Text = more, Style = Paint.Style("Reading"), IsTextSelectionEnabled = true });
         Grid.SetColumn(words, 1);
-        return new Grid { ColumnSpacing = 20, ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition() }, Children = { new Light { Health = health, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 9, 0, 0) }, words } };
+        return new Grid { ColumnSpacing = 20, ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition() }, Children = { new StatusSign { Health = health, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 9, 0, 0) }, words } };
     }
 
     private void Install(object sender, RoutedEventArgs args) => Model.Playbooks.Install();

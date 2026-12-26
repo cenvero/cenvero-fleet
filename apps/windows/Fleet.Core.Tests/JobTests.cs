@@ -78,7 +78,7 @@ public sealed class JobTests
     [Fact]
     public void ServicesAndPortsHaveNamesForPeople()
     {
-        Assert.Equal(("Remote login", "my-app", "Secure websites", "Port 4711"), (Known.Service("ssh.service"), Known.Service("my-app.service"), Known.Port(443), Known.Port(4711)));
+        Assert.Equal(("SSH", "my-app", "HTTPS", "Port 4711"), (Known.Service("ssh.service"), Known.Service("my-app.service"), Known.Port(443), Known.Port(4711)));
         Assert.True(Known.Matters(new() { Name = "nginx.service", ActiveState = "active" }));
         Assert.True(Known.Matters(new() { Name = "my-app.service", Failed = true }));
         Assert.False(Known.Matters(new() { Name = "my-app.service", ActiveState = "active" }));

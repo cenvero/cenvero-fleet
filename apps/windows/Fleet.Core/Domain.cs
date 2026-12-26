@@ -12,6 +12,8 @@ public enum Health { Ok, Attention, Offline, Pending }
 public sealed record Server(string Name, string Group, string Platform, string Doing, Health Health, double? Cpu, double? Memory, double? Disk, string Uptime, IReadOnlyList<double> CpuHistory, string Os = "")
 {
     public bool IsWindows => Os == "windows";
+    /// <summary>For how many seconds it has been running, to sort by.</summary>
+    public double? UpFor { get; init; }
 
     /// <summary>For a screen reader: the whole row in one sentence.</summary>
     public string Sentence => Health == Health.Offline
@@ -45,7 +47,11 @@ public sealed record Activity(DateTimeOffset At, ActivityKind Kind, string? Serv
     public bool IsTrouble => Kind is ActivityKind.Offline or ActivityKind.Alert;
 }
 
-public sealed record LoadRow(string Server, IReadOnlyList<double?> Load);
+public sealed record LoadRow(string Server, IReadOnlyList<double?> Load)
+{
+    public IReadOnlyList<double?> Memory { get; init; } = [];
+    public IReadOnlyList<double?> Disk { get; init; } = [];
+}
 
 /// <summary>The last hours of every server in equal steps.</summary>
 public sealed record Past(DateTimeOffset From, DateTimeOffset To, IReadOnlyList<LoadRow> Rows, IReadOnlyList<Activity> Events)

@@ -13,30 +13,13 @@
     PrimaryButtonClick="Add"
     PrimaryButtonText="Add server"
     SecondaryButtonClick="GoBack">
-    <StackPanel Width="580" Spacing="24">
-        <Grid Height="150" HorizontalAlignment="Center">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="84" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-            <c:Computer Width="124" VerticalAlignment="Center" />
-            <Rectangle x:Name="Cable" Grid.Column="1" Height="1.4" VerticalAlignment="Center" Fill="{ThemeResource Cable}" />
-            <Border x:Name="Unit" Grid.Column="2" Width="270" Height="60" Padding="22,0" VerticalAlignment="Center" Background="{ThemeResource Field}" CornerRadius="19">
-                <Grid ColumnSpacing="14">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="70" />
-                    </Grid.ColumnDefinitions>
-                    <c:Light x:Name="State" />
-                    <TextBlock x:Name="UnitName" Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource RowName}" Foreground="{ThemeResource InkText3}" Text="new server" />
-                    <c:Slats Grid.Column="2" VerticalAlignment="Center" Count="14" />
-                </Grid>
-            </Border>
-        </Grid>
+    <StackPanel Width="520" Spacing="16">
+        <StackPanel Orientation="Horizontal" Spacing="9">
+            <c:StatusSign x:Name="State" />
+            <TextBlock x:Name="UnitName" VerticalAlignment="Center" Style="{StaticResource RowName}" Text="new server" />
+        </StackPanel>
         <InfoBar x:Name="Problem" IsClosable="False" IsOpen="True" Severity="Error" Visibility="Collapsed" />
-        <Grid x:Name="Form" ColumnSpacing="18" RowSpacing="20">
+        <Grid x:Name="Form" ColumnSpacing="12" RowSpacing="12">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="150" />
@@ -67,7 +50,7 @@
             <PasswordBox x:Name="Password" Grid.Row="3" Grid.ColumnSpan="2" PasswordChanged="PasswordChanged" PlaceholderText="Used once to install the agent, and not stored" Visibility="Collapsed" AutomationProperties.Name="Password" />
             <CheckBox x:Name="Sudo" CornerRadius="6" Grid.Row="4" Grid.ColumnSpan="2" Content="Use sudo to install the agent" Visibility="Collapsed" />
         </Grid>
-        <StackPanel x:Name="Progress" MinHeight="236" Padding="6,4,6,0" Spacing="18" Visibility="Collapsed">
+        <StackPanel x:Name="Progress" MinHeight="150" Padding="6,4,6,0" Spacing="18" Visibility="Collapsed">
             <c:StepList x:Name="Steps" />
         </StackPanel>
     </StackPanel>

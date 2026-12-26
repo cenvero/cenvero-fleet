@@ -20,6 +20,12 @@ public sealed partial class App : Application
             args.Handled = window is not null;
         };
         InitializeComponent();
+        if (Script.Active)
+        {
+            // Windows says only "unspecified error" when a style names something that does not exist.
+            DebugSettings.IsXamlResourceReferenceTracingEnabled = true;
+            DebugSettings.XamlResourceReferenceFailed += (_, args) => Console.WriteLine($"BAD  {args.Message}");
+        }
         // Theme.xaml has colors for high contrast; without this Windows puts boxes behind all text.
         HighContrastAdjustment = ApplicationHighContrastAdjustment.None;
     }

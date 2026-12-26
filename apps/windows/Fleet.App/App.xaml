@@ -11,14 +11,14 @@
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
                 <ResourceDictionary Source="ms-appx:///Theme.xaml" />
             </ResourceDictionary.MergedDictionaries>
-            <!-- The brand's orange instead of the accent color of the system. -->
-            <Color x:Key="SystemAccentColor">#D9601F</Color>
-            <Color x:Key="SystemAccentColorLight1">#F07830</Color>
-            <Color x:Key="SystemAccentColorLight2">#FF8B48</Color>
-            <Color x:Key="SystemAccentColorLight3">#FFA36B</Color>
-            <Color x:Key="SystemAccentColorDark1">#C24A10</Color>
-            <Color x:Key="SystemAccentColorDark2">#A93F0C</Color>
-            <Color x:Key="SystemAccentColorDark3">#702503</Color>
+            <!-- What Windows fills with the accent color is black or white here: a switch that is on is no reason to look. -->
+            <Color x:Key="SystemAccentColor">#8E8E93</Color>
+            <Color x:Key="SystemAccentColorLight1">#D5D5D9</Color>
+            <Color x:Key="SystemAccentColorLight2">#EDEDEF</Color>
+            <Color x:Key="SystemAccentColorLight3">#F7F7F8</Color>
+            <Color x:Key="SystemAccentColorDark1">#1B1B1D</Color>
+            <Color x:Key="SystemAccentColorDark2">#111112</Color>
+            <Color x:Key="SystemAccentColorDark3">#000000</Color>
         </ResourceDictionary>
     </Application.Resources>
 </Application>

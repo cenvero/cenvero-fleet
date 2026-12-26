@@ -22,7 +22,7 @@
             <StackPanel x:Name="Before" Margin="{StaticResource SpaceContent}" HorizontalAlignment="Left" Spacing="24" Visibility="Collapsed">
                 <StackPanel x:Name="Instead" MaxWidth="620" Spacing="14" Visibility="Collapsed">
                     <TextBlock Style="{StaticResource Section}" Text="Linux on this PC can run them" />
-                    <TextBlock Style="{StaticResource Reading}" FontSize="16" LineHeight="25" Text="Windows can hold a small Linux next to itself, the Windows Subsystem for Linux (WSL). Fleet installed there is a controller of its own and runs your Ansible playbooks. Fleet’s own playbooks need none of this." />
+                    <TextBlock Style="{StaticResource Reading}" FontSize="14" LineHeight="25" Text="Windows can hold a small Linux next to itself, the Windows Subsystem for Linux (WSL). Fleet installed there is a controller of its own and runs your Ansible playbooks. Fleet’s own playbooks need none of this." />
                     <HyperlinkButton Click="AboutLinux" Content="Read about WSL at Microsoft" Style="{StaticResource LinkButton}" />
                 </StackPanel>
                 <StackPanel x:Name="Checks" Spacing="20" />

@@ -11,7 +11,7 @@
         <Border x:Name="Asking" Margin="0,0,0,36" Padding="30,26,30,30" Style="{StaticResource AskTile}" Visibility="Collapsed">
             <StackPanel>
                 <TextBlock x:Name="QuestionText" Style="{StaticResource Section}" IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Assertive" />
-                <TextBlock x:Name="QuestionMore" Margin="0,7,0,0" Style="{StaticResource Reading}" FontSize="16" />
+                <TextBlock x:Name="QuestionMore" Margin="0,7,0,0" Style="{StaticResource Reading}" FontSize="14" />
                 <StackPanel Margin="0,22,0,0" Orientation="Horizontal" Spacing="{StaticResource GapButtons}">
                     <Button Click="GoOn" Content="Go on" Style="{StaticResource TitleAccentButton}" />
                     <Button Click="StopHere" Content="Stop here" Style="{StaticResource TitleButton}" />
@@ -21,20 +21,20 @@
         <Border x:Name="Waiting" Margin="0,0,0,36" Padding="30,26,30,30" Style="{StaticResource AskTile}" Visibility="Collapsed">
             <StackPanel>
                 <TextBlock Style="{StaticResource Section}" Text="This run waits for a yes" />
-                <TextBlock x:Name="WaitingText" Margin="0,7,0,0" Style="{StaticResource Reading}" FontSize="16" IsTextSelectionEnabled="True" />
+                <TextBlock x:Name="WaitingText" Margin="0,7,0,0" Style="{StaticResource Reading}" FontSize="14" IsTextSelectionEnabled="True" />
                 <StackPanel Margin="0,22,0,0" Orientation="Horizontal" Spacing="{StaticResource GapButtons}">
                     <Button Click="Approve" Content="Approve and run" Style="{StaticResource TitleAccentButton}" />
                     <Button Click="Reject" Content="Reject" Style="{StaticResource TitleButton}" />
                 </StackPanel>
             </StackPanel>
         </Border>
-        <TextBlock x:Name="Status" Margin="0,0,0,14" Style="{StaticResource Reading}" FontSize="16" />
+        <TextBlock x:Name="Status" Margin="0,0,0,14" Style="{StaticResource Reading}" FontSize="14" />
         <ScrollViewer HorizontalScrollBarVisibility="Auto" HorizontalScrollMode="Auto" VerticalScrollBarVisibility="Disabled" VerticalScrollMode="Disabled">
             <Grid x:Name="Table" ColumnSpacing="6" />
         </ScrollViewer>
         <StackPanel x:Name="Detail" Margin="0,40,0,0" Spacing="16" Visibility="Collapsed">
             <TextBlock x:Name="DetailTitle" Style="{StaticResource Section}" IsTextSelectionEnabled="True" />
-            <TextBlock x:Name="DetailText" Margin="0,-10,0,0" Style="{StaticResource Reading}" FontSize="16" IsTextSelectionEnabled="True" />
+            <TextBlock x:Name="DetailText" Margin="0,-10,0,0" Style="{StaticResource Reading}" FontSize="14" IsTextSelectionEnabled="True" />
             <Border x:Name="DiffFrame" Padding="0,14" Style="{StaticResource FieldBox}" Visibility="Collapsed">
                 <StackPanel x:Name="Diff" />
             </Border>

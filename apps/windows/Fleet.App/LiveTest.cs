@@ -132,7 +132,7 @@ internal static class LiveTest
         if (Environment.GetEnvironmentVariable("FLEET_LIVE_PIDS") is not { } pids || !int.TryParse(File.ReadLines(pids).LastOrDefault(), out var pid)) { Check("the agents' process ids are known", false); return; }
         Process.GetProcessById(pid).Kill();
         await Until("a dead server is noticed", () => model.Servers.Any(s => s.Health == Health.Offline), Names, 90);
-        await Until("and it is what the page is about", () => model.Headline().Title == "One server needs you", () => model.Headline().Title);
+        await Until("and it is what the page is about", () => model.Headline.Title == "Two of your three servers are fine", () => $"{model.Headline}");
         await Task.Delay(700);
         await Picture(window, "8-offline");
     }
@@ -496,7 +496,7 @@ internal static class LiveTest
         // One that was added without its agent, as the command line can.
         await client.Command(["server", "add"], ["--mode", "direct", "--port", "1", "--no-agent", "--", "new-03", "127.0.0.1"]);
         await Until("it is on the list", () => model.Servers.Any(s => s.Name == "new-03"), Names, 60);
-        await Until("a server without an agent does not count as running", () => model.Headline() is { Title: "One server is not running" or "One server needs you", More: "The other three are running normally." }, () => $"{model.Headline()} {Names()}");
+        await Until("a server without an agent does not count as running", () => model.Headline.Title == "Three of your four servers are fine", () => $"{model.Headline} {Names()}");
         await client.Command(["server", "remove"], ["--force", "--", "new-03"]);
         await Until("the list is as before", () => model.Servers.Count == 3, Names, 60);
     }

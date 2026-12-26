@@ -15,7 +15,7 @@ public sealed partial class UpdateLine(UpdateRow row, bool isFirst, Action<strin
     public Style WordsLook => Controls.Paint.Style(row.Newest?.IsBad == true ? "ReadingAlarm" : "Reading");
     public Thickness Edge => new(0, isFirst ? 0 : 1, 0, 0);
     public string Number => row.Count switch { 0 => "–", > 999 => "999+", var n => $"{n}" };
-    public Microsoft.UI.Xaml.Media.Brush Ink => Controls.Paint.Brush(row.Security > 0 || row.Newest?.IsBad == true ? "InkRed" : row.Count > 0 ? "InkSign" : "InkText3");
+    public Microsoft.UI.Xaml.Media.Brush Ink => Controls.Paint.Brush(row.Count > 0 ? "InkText" : "InkText3");
     public bool NeedsRestart => row.NeedsRestart;
     public bool CanInstall => row.Count > 0 && !row.IsInstalling;
     public bool IsBusy => row.Newest?.State == JobState.Running;

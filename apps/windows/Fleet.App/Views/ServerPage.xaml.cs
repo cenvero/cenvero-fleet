@@ -2,13 +2,12 @@
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
 using System.ComponentModel;
-using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Navigation;
 
 namespace Fleet.App.Views;
 
 /// <summary>The parts of a server's page, in the order of the bar.</summary>
-public enum Part { Summary, Files, Services, Logs, Network }
+public enum Part { Summary, Services, Files, Logs, Network }
 
 /// <summary>Which server to show, and what of it.</summary>
 public sealed record ServerPlace(string Name, Part Part = Part.Summary, string? Folder = null);
@@ -17,20 +16,23 @@ public sealed record ServerPlace(string Name, Part Part = Part.Summary, string? 
 /// One server. Every server gets a page of its own, and everything on it is
 /// made for that server: nothing of another one can stay behind.
 /// </summary>
-public sealed partial class ServerPage : Page
+public sealed partial class ServerPage : Page, IPlace
 {
     private readonly MainWindow main = MainWindow.Current;
     private readonly CancellationTokenSource left = new();
     private readonly Dictionary<Part, FrameworkElement> parts = [];
+    private readonly StackPanel tools = new() { Orientation = Orientation.Horizontal, Spacing = 6 };
     private ServerPlace place = new("");
-    private DateTimeOffset readAt;
+    private AboutServer about = null!;
+    private string offered = "";
     private int going;
 
     public ServerPage()
     {
         InitializeComponent();
-        // Files, services and logs use the height the window has, but never too little.
-        Scroller.SizeChanged += (_, _) => Stretch();
+        Controls.Motion.Follow(Parts);
+        ToolTipService.SetToolTip(Parts.Items[(int)Part.Services], Help.Services);
+        ToolTipService.SetToolTip(Parts.Items[(int)Part.Network], Help.Network);
     }
 
     /// <summary>For the test and the pictures.</summary>
@@ -38,115 +40,98 @@ public sealed partial class ServerPage : Page
     internal FilesPanel? Files => parts.GetValueOrDefault(Part.Files) as FilesPanel;
     internal void Choose(Part part) => Parts.SelectedItem = Parts.Items[(int)part];
 
+    public FrameworkElement Details => about;
+    public UIElement Tools => tools;
+
     protected override void OnNavigatedTo(NavigationEventArgs args)
     {
         place = args.Parameter as ServerPlace ?? place;
+        about = new AboutServer(place.Name, OpenFolder);
         main.Model.PropertyChanged += Changed;
         main.Model.Jobs.PropertyChanged += JobsChanged;
-        AutomationProperties.SetName(MoreButton, $"More for {place.Name}");
+        main.Model.Facts.Read += Read;
         Show();
-        Loaded += (_, _) =>
-        {
-            ConnectedAnimationService.GetForCurrentView().GetAnimation("unit")?.TryStart(Header);
-            if (place.Part == Part.Summary) ShowPart(); else Choose(place.Part);
-            Read(services: true);
-        };
+        Loaded += (_, _) => { if (place.Part == Part.Summary) ShowPart(); else Choose(place.Part); };
+        main.Model.Facts.Look(place.Name);
     }
 
     protected override void OnNavigatedFrom(NavigationEventArgs args)
     {
         main.Model.PropertyChanged -= Changed;
         main.Model.Jobs.PropertyChanged -= JobsChanged;
+        main.Model.Facts.Read -= Read;
         left.Cancel();
     }
 
     private void Changed(object? sender, PropertyChangedEventArgs args)
     {
         if (args.PropertyName is nameof(AppModel.Servers) or nameof(AppModel.Insights)) Show();
-        if (args.PropertyName is nameof(AppModel.Past)) Read(services: false);
+        if (args.PropertyName is nameof(AppModel.Past)) main.Model.Facts.Look(place.Name);
     }
 
     private void JobsChanged(object? sender, PropertyChangedEventArgs args)
     {
-        (parts.GetValueOrDefault(Part.Summary) as SummaryPanel)?.ShowJobs();
         // What was done to the server may have changed it.
         var now = main.Model.Jobs.Active.Count(r => r.On(place.Name) is { IsOver: false });
-        if (now < going) { readAt = default; Read(services: true); }
+        if (now < going) main.Model.Facts.Look(place.Name, again: true);
         going = now;
+        Show();
     }
 
-    private void Reconnect(object sender, RoutedEventArgs args) => main.Model.Reconnect(place.Name);
-    private void OpenTerminal(object sender, RoutedEventArgs args) => main.OpenTerminal(place.Name);
-    private void More(object sender, RoutedEventArgs args) => ServerMenu.For(main, [place.Name], isOpen: true).ShowAt(MoreButton);
+    private void Read(string server) { if (server == place.Name) Show(); }
 
     private void Show()
     {
         var model = main.Model;
-        if (model.Server(place.Name) is not { } server)
-        {
-            Header.Say((place.Name, "This server is not part of the fleet any more."));
-            TerminalButton.Visibility = MoreButton.Visibility = Again.Visibility = Visibility.Collapsed;
-            return;
-        }
-        var offline = server.Health == Health.Offline;
-        Header.Say((place.Name, offline ? $"{server.Platform}, {server.Doing.ToLowerInvariant()}" : $"{server.Platform}, running for {server.Uptime}"));
-        Again.Visibility = offline ? Visibility.Visible : Visibility.Collapsed;
-        TerminalButton.Visibility = !offline && model.HasTerminal(server.Name) ? Visibility.Visible : Visibility.Collapsed;
-        (parts.GetValueOrDefault(Part.Summary) as SummaryPanel)?.ShowServer(server);
-        ShowNote(model.IsDemo ? null : model.Insight(place.Name));
+        var (server, facts) = (model.Server(place.Name), model.Facts.Of(place.Name));
+        about.Show();
+        ShowTools(server);
+        Parts.Items[1].Text = facts?.Services?.Count is > 0 and var services ? $"Services  {services}" : "Services";
+        Parts.Items[4].Text = facts?.Detail?.Record.OpenPorts.Distinct().Count() is > 0 and var ports ? $"Network  {ports}" : "Network";
+        (parts.GetValueOrDefault(Part.Summary) as SummaryPanel)?.Show(server, facts);
+        (parts.GetValueOrDefault(Part.Network) as NetworkPanel)?.Show(facts?.Detail?.Record);
     }
 
-    private void ShowNote(Insight? insight)
+    private void ShowTools(Server? server)
     {
-        if (Equals(Notes.Tag, insight)) return;
-        Notes.Tag = insight;
-        Notes.Children.Clear();
-        if (insight is not null) Notes.Children.Add(new NoteBar(insight, main.Act, insight.Steps));
-        Notes.Visibility = insight is null ? Visibility.Collapsed : Visibility.Visible;
-    }
-
-    /// <summary>What the page says about the server; answers that come after it was left are dropped.</summary>
-    private async void Read(bool services)
-    {
-        if (main.Model.IsDemo)
+        var name = place.Name;
+        var lost = server?.Health == Health.Offline;
+        var now = $"{server is null} {lost} {main.Model.HasTerminal(name)}";
+        if (now == offered) return;
+        offered = now;
+        tools.Children.Clear();
+        if (server is null) return;
+        if (lost) tools.Children.Add(Pane.Act("Reconnect", "\uE72C", () => main.Model.Reconnect(name)));
+        else
         {
-            Show(Demo.Detail(place.Name), null, Demo.Services(place.Name));
-            return;
+            if (main.Model.HasTerminal(name)) tools.Children.Add(Pane.Act("Shell", "\uE756", () => main.OpenTerminal(name)));
+            tools.Children.Add(Pane.Act("Files", "\uE8B7", () => Choose(Part.Files)));
         }
-        if (main.Model.Client is not { } client || (!services && DateTimeOffset.Now - readAt < TimeSpan.FromSeconds(20))) return;
-        readAt = DateTimeOffset.Now;
-        try
-        {
-            var day = client.History(24, 96, place.Name, left.Token);
-            Show(await client.Detail(place.Name, left.Token), (await day).Servers.FirstOrDefault(), null);
-            // The server itself is asked last: it may take its time or not answer at all.
-            if (services) Show(null, null, (await client.Services(place.Name, left.Token)).Items);
-        }
-        catch (OperationCanceledException) { /* the page was left */ }
-        catch (FleetError) { Show(null, null, []); }
-    }
-
-    private Api.ServerDetail? detail;
-    private Api.HistoryRow? day;
-    private IReadOnlyList<Api.Service>? running;
-
-    private void Show(Api.ServerDetail? newDetail, Api.HistoryRow? newDay, IReadOnlyList<Api.Service>? newServices)
-    {
-        if (left.IsCancellationRequested) return;
-        (detail, day, running) = (newDetail ?? detail, newDay ?? day, newServices is { Count: 0 } && running is not null ? running : newServices ?? running);
-        (parts.GetValueOrDefault(Part.Summary) as SummaryPanel)?.Show(detail, day, running);
-        (parts.GetValueOrDefault(Part.Network) as NetworkPanel)?.Show(detail?.Record);
+        var more = new Button { Style = Controls.Paint.Style("QuietButton"), Padding = default, Width = 28, Height = 28, HorizontalContentAlignment = HorizontalAlignment.Center, Content = new FontIcon { Glyph = "\uE712", FontSize = 14 } };
+        AutomationProperties.SetName(more, $"More for {name}");
+        more.Click += (_, _) => ServerMenu.For(main, [name], isOpen: true).ShowAt(more);
+        tools.Children.Add(more);
     }
 
     private void ChoosePart(SelectorBar sender, SelectorBarSelectionChangedEventArgs args) => ShowPart();
 
     /// <summary>Shows a folder on the part for files.</summary>
-    private void OpenFolder(string folder)
+    internal void OpenFolder(string folder)
     {
         place = place with { Folder = folder };
         Files?.Open(folder);
         Choose(Part.Files);
     }
+
+    /// <summary>Shows the log of a service.</summary>
+    private void OpenLog(string unit)
+    {
+        log = unit;
+        (parts.GetValueOrDefault(Part.Logs) as LogsPanel)?.Choose(unit);
+        Choose(Part.Logs);
+    }
+
+    private string? log;
 
     /// <summary>Parts are made when they are first looked at and stay until the page is left.</summary>
     private void ShowPart()
@@ -159,22 +144,14 @@ public sealed partial class ServerPage : Page
             parts[part] = view = part switch
             {
                 Part.Files => new FilesPanel(name, left.Token, place.Folder),
-                Part.Services => new ServicesPanel(name, left.Token),
-                Part.Logs => new LogsPanel(name, left.Token),
+                Part.Services => new ServicesPanel(name, left.Token, OpenLog),
+                Part.Logs => new LogsPanel(name, left.Token, log),
                 Part.Network => new NetworkPanel(name),
-                _ => new SummaryPanel(name, OpenFolder, () => Choose(Part.Services)),
+                _ => new SummaryPanel(name, OpenLog, () => Choose(Part.Services)),
             };
             Place.Children.Add(view);
-            if (main.Model.Server(name) is { } server) (view as SummaryPanel)?.ShowServer(server);
-            Show(null, null, null);
+            Show();
         }
         foreach (var other in parts.Values) other.Visibility = other == view ? Visibility.Visible : Visibility.Collapsed;
-        Stretch();
-    }
-
-    private void Stretch()
-    {
-        var fills = Parts.SelectedItem is { } item && (Part)Parts.Items.IndexOf(item) is Part.Files or Part.Services or Part.Logs;
-        Place.Height = fills ? Math.Clamp(Scroller.ActualHeight - 330, 460, 1100) : double.NaN;
     }
 }

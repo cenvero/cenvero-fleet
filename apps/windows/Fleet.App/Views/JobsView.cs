@@ -49,14 +49,14 @@ public sealed partial class JobsView : UserControl
 internal sealed partial class JobCard : UserControl
 {
     private readonly MainWindow main;
-    private readonly Border outside = new() { Padding = new Thickness(26, 16, 18, 16) };
-    private readonly StateSign sign = new();
-    private readonly TextBlock title = new() { Style = Paint.Style("RowName"), FontSize = 16 }, more = new() { Style = Paint.Style("Quiet") };
+    private readonly Border outside = new() { Padding = new Thickness(18, 10, 12, 10) };
+    private readonly StatusSign sign = new();
+    private readonly TextBlock title = new() { Style = Paint.Style("RowName"), FontSize = 14 }, more = new() { Style = Paint.Style("Quiet") };
     private readonly Button stop = new() { Content = "Stop", Style = Paint.Style("ChipButton") };
     private readonly FontIcon arrow = new() { FontSize = 12 };
     private readonly Button toggle = new() { Style = Paint.Style("QuietButton") };
-    private readonly ProgressBar bar = new() { Maximum = 1, Margin = new Thickness(34, 14, 8, 2) };
-    private readonly StackPanel rows = new() { Spacing = 12, Margin = new Thickness(34, 14, 8, 4) };
+    private readonly ProgressBar bar = new() { Maximum = 1, Margin = new Thickness(21, 9, 8, 2) };
+    private readonly StackPanel rows = new() { Spacing = 6, Margin = new Thickness(21, 9, 8, 4) };
     private bool isOpen, chosen;
 
     public JobCard(MainWindow main, JobRun run, bool isOpen)
@@ -65,7 +65,7 @@ internal sealed partial class JobCard : UserControl
         toggle.Content = arrow;
         toggle.Click += (_, _) => { (this.isOpen, chosen) = (!this.isOpen, true); Open(); };
         var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { title, more } };
-        var top = new Grid { ColumnSpacing = 14, ColumnDefinitions = { Column(0), Column(1), Column(0), Column(0) } };
+        var top = new Grid { ColumnSpacing = 9, ColumnDefinitions = { Column(0), Column(1), Column(0), Column(0) } };
         foreach (var (item, column) in new (FrameworkElement, int)[] { (sign, 0), (words, 1), (stop, 2), (toggle, 3) })
         {
             Grid.SetColumn(item, column);

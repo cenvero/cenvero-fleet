@@ -2,20 +2,22 @@
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
 using Fleet.App.Controls;
+using Microsoft.UI.Xaml.Media;
 
 namespace Fleet.App.Views;
 
-/// <summary>What others can reach on a server.</summary>
+/// <summary>The ports that others can reach on a server, and its firewall.</summary>
 public sealed partial class NetworkPanel : UserControl
 {
     private readonly MainWindow main = MainWindow.Current;
     private readonly string server;
     private readonly StackPanel list = new();
+    private string shown = "-";
 
     public NetworkPanel(string server)
     {
         this.server = server;
-        Content = list;
+        Content = new ScrollViewer { Style = Paint.Style("PageScroller"), Content = list };
         Show(null);
     }
 
@@ -23,29 +25,47 @@ public sealed partial class NetworkPanel : UserControl
     {
         List<int> ports = [.. (record?.OpenPorts ?? []).Distinct().Order()];
         var isOn = record?.Firewall?.Enabled == true;
+        var can = main.Model.Jobs.Can("open-port", server);
+        var now = $"{record is null} {isOn} {can} {string.Join(',', ports)}";
+        if (now == shown) return;
+        shown = now;
         list.Children.Clear();
-        list.Children.Add(Line(new Light { Health = isOn ? Health.Ok : Health.Pending }, record is null ? "Asking" : isOn ? "The firewall is on" : "No firewall that Fleet knows of",
-            !CanChange ? "Fleet manages the firewall of Linux servers only." : ports.Count switch { 0 => "Fleet has opened no ports here.", 1 => "One port is open to others.", var n => $"{n} ports are open to others." },
-            "Open a port", "Open a port", () => main.Model.Jobs.Ask("open-port", [server])));
+        var title = new SectionTitle { Title = "Reachable ports", More = record is null ? "asking" : $"{ports.Count}, firewall {(isOn ? "on" : "off")}", VerticalAlignment = VerticalAlignment.Center };
+        var top = new Grid { Height = 48, Padding = new Thickness(20, 0, 12, 0), ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { title } };
+        if (can)
+        {
+            var open = Pane.Act("Open a port", null, () => main.Model.Jobs.Ask("open-port", [server]));
+            open.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(open, 1);
+            top.Children.Add(open);
+        }
+        list.Children.Add(top);
+        list.Children.Add(Row(28, Paint.Style("Label"), "Port", "Service", null, isHead: true));
         foreach (var port in ports)
-            list.Children.Add(Line(new Light { Health = Health.Ok, Opacity = 0 }, Known.Port(port), $"Port {port}", "Close", $"Close port {port}", () => main.Model.Jobs.Ask("close-port", [server], ("port", $"{port}"))));
+        {
+            var close = Pane.Act("Close", null, () => main.Model.Jobs.Ask("close-port", [server], ("port", $"{port}")), "BareButton");
+            AutomationProperties.SetName(close, $"Close port {port}");
+            list.Children.Add(Row(38, Paint.Style("Plain"), $"{port}", Known.Port(port) is var name && name.StartsWith("Port ", StringComparison.Ordinal) ? "" : name, can ? close : null));
+        }
+        if (record is not null && ports.Count == 0) list.Children.Add(new TextBlock { Text = "Fleet has opened no ports here", Style = Paint.Style("Reading"), Margin = new Thickness(20, 12, 20, 0) });
+        if (record is not null && !can) list.Children.Add(new TextBlock { Text = "Fleet changes the firewall of Linux servers only", Style = Paint.Style("Quiet"), Margin = new Thickness(20, 12, 20, 0) });
     }
 
-    private bool CanChange => main.Model.Jobs.Can("open-port", server);
-
-    private Grid Line(FrameworkElement sign, string title, string more, string verb, string spoken, Action action)
+    private static Grid Row(double height, Style look, string port, string service, FrameworkElement? end, bool isHead = false)
     {
-        var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2, Children = { new TextBlock { Text = title, Style = Paint.Style("RowName") }, new TextBlock { Text = more, Style = Paint.Style("Reading") } } };
-        var button = new Button { Content = verb, Style = Paint.Style("SoftButton"), VerticalAlignment = VerticalAlignment.Center, Visibility = CanChange ? Visibility.Visible : Visibility.Collapsed };
-        AutomationProperties.SetName(button, spoken);
-        button.Click += (_, _) => action();
-        Grid.SetColumn(words, 1);
-        Grid.SetColumn(button, 2);
-        return new Grid
+        var number = new TextBlock { Text = port, Style = look, VerticalAlignment = VerticalAlignment.Center };
+        if (!isHead) (number.FontFamily, number.FontSize, number.FontWeight) = ((FontFamily)Application.Current.Resources["Mono"], 12.5, Microsoft.UI.Text.FontWeights.SemiLight);
+        var name = new TextBlock { Text = service, Style = look, VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(name, 1);
+        var row = new Grid
         {
-            Height = (double)Application.Current.Resources["RowHeight"], ColumnSpacing = 20,
-            ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } },
-            Children = { sign, words, button },
+            Height = height, Padding = new Thickness(20, 0, 12, 0), ColumnSpacing = 20, BorderBrush = Paint.Brush("Line"), BorderThickness = new Thickness(0, isHead ? 1 : 0, 0, 1),
+            ColumnDefinitions = { new ColumnDefinition { Width = new GridLength(70) }, new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { number, name },
         };
+        if (end is null) return row;
+        Grid.SetColumn(end, 2);
+        end.VerticalAlignment = VerticalAlignment.Center;
+        row.Children.Add(end);
+        return row;
     }
 }

@@ -26,8 +26,14 @@ public sealed class Preferences
     public Dictionary<string, DateTimeOffset> Later { get; set; } = [];
     /// <summary>Which playbooks were looked at last: "fleet" or "ansible".</summary>
     public string Playbooks { get; set; } = "fleet";
-    /// <summary>Whether the overview has lines instead of tiles; null while the size of the fleet decides.</summary>
-    public bool? Lines { get; set; }
+    /// <summary>Whether the details stand beside the list.</summary>
+    public bool Details { get; set; } = true;
+    /// <summary>How large everything is, from 0.85 to 1.4.</summary>
+    public double Zoom { get; set; } = 1;
+    /// <summary>Columns of the servers that somebody has shown or hidden.</summary>
+    public Dictionary<string, bool> Columns { get; set; } = [];
+    /// <summary>When the window was last left.</summary>
+    public DateTimeOffset? Looked { get; set; }
     public int[]? Window { get; set; }
     public bool Maximized { get; set; }
 

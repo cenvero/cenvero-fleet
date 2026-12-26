@@ -70,7 +70,9 @@ public sealed partial class AppModel : Observable
         Playbooks = new AnsibleModel(this);
         Books = new BookModel(this);
         Books.QuestionsChanged += Speak;
+        Facts = new FactBook(this);
         if (!demo) return;
+        (Looked, ReadingsAt) = (new(DateTime.Today.AddHours(11).AddMinutes(30)), Demo.Now.AddSeconds(7));
         (Setup, Servers, told, Past, Approvals) = (new Setup(SetupKind.Ready), Demo.Servers, Demo.Insights, Demo.Past, Demo.Approvals);
         Speak();
         Playbooks.Show(Demo.Library, Demo.Run);
@@ -83,6 +85,20 @@ public sealed partial class AppModel : Observable
     /// <summary>Fleet's own playbooks.</summary>
     public BookModel Books { get; }
     public JobCenter Jobs { get; }
+    /// <summary>What was read about each server.</summary>
+    public FactBook Facts { get; }
+    /// <summary>When the readings that are shown came in.</summary>
+    public DateTimeOffset? ReadingsAt { get; private set => Set(ref field, value); }
+    /// <summary>When somebody last had the app in front; what happened since is news.</summary>
+    public DateTimeOffset Looked { get; set => Set(ref field, value); } = DateTimeOffset.Now.AddDays(-1);
+    public LoadRow? Day(string server) => Past.Rows.FirstOrDefault(r => r.Server == server);
+    /// <summary>What needs somebody, as the lines of the first page.</summary>
+    public List<Problem> Problems => Problem.Of(Insights, Servers, Past, Now);
+    /// <summary>When a server was lost, as far as the events tell.</summary>
+    public DateTimeOffset? LostAt(string server) => Past.Events.LastOrDefault(e => e.Server == server && e.Kind == ActivityKind.Offline)?.At;
+    /// <summary>What is wrong with a server, in the same words everywhere; null when it is fine.</summary>
+    public string? Trouble(Server server) =>
+        server.Health == Health.Offline ? Problem.Lost(LostAt(server.Name)) : Insight(server.Name) is { } insight ? Problem.Title(insight, server) : null;
     /// <summary>The step an update of Fleet is at; null when there is none.</summary>
     public Step? Updating { get; private set => Set(ref field, value); }
     /// <summary>Marked on the overview, to do something with all of them.</summary>
@@ -120,13 +136,8 @@ public sealed partial class AppModel : Observable
         var names = servers.Select(s => s.Name).ToHashSet();
         return [.. Insights.Where(i => names.Contains(i.Server)).DistinctBy(i => i.Server)];
     }
-    /// <summary>How things are, in one sentence and one more.</summary>
-    public (string Title, string More) Headline(string? group = null)
-    {
-        var servers = In(group);
-        var about = About(servers);
-        return Wording.Fleet(servers.Count, about.Count, servers.Count(s => s.Health is Health.Offline or Health.Pending && !about.Any(i => i.Server == s.Name)));
-    }
+    /// <summary>How things are, in one plain sentence and one more, for all places that say it.</summary>
+    public (string Title, string More) Headline => Plainly.Fleet(Servers, Problems);
     /// <summary>Now, or the moment the demo stands still at.</summary>
     public DateTimeOffset Now => IsDemo ? Demo.Now : DateTimeOffset.Now;
     public int Waiting => Approvals.Count(a => a.Status == "pending");
@@ -213,6 +224,7 @@ public sealed partial class AppModel : Observable
         {
             var loads = Past.Rows.ToDictionary(r => r.Server, r => r.Load);
             Servers = [.. (await client.Overview(stop)).Servers.Select(row => row.ToServer(loads.GetValueOrDefault(row.Name)))];
+            ReadingsAt = DateTimeOffset.Now;
         }
         if (Touched("insights", "overview", "alerts", "approvals", "updates"))
         {
@@ -222,6 +234,9 @@ public sealed partial class AppModel : Observable
         if (Touched("approvals")) Approvals = await client.Approvals(stop);
         if (Touched("config", "updates")) Hello = await client.Hello(stop);
     }
+
+    /// <summary>For the pictures: another fleet, to see how many servers and long names look.</summary>
+    internal void Pretend(IReadOnlyList<Server> servers) => Servers = servers;
 
     /// <summary>What the daemon has told, without the playbooks that wait.</summary>
     private IReadOnlyList<Insight> told = [];

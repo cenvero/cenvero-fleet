@@ -31,7 +31,7 @@
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" VerticalAlignment="Top" Orientation="Horizontal" Spacing="12">
                                         <Button VerticalAlignment="Center" Click="{x:Bind Reject}" Content="Reject" />
-                                        <Button Click="{x:Bind Approve}" Content="Approve and run" MinHeight="42" CornerRadius="21" Style="{StaticResource AccentButton}" />
+                                        <Button Click="{x:Bind Approve}" Content="Approve and run" CornerRadius="6" Style="{StaticResource AccentButton}" />
                                     </StackPanel>
                                 </Grid>
                                 <TextBlock Style="{StaticResource Plain}" IsTextSelectionEnabled="True" Text="{x:Bind Options}" TextWrapping="Wrap" Visibility="{x:Bind IsBook}" />
@@ -54,7 +54,7 @@
                                 </StackPanel>
                                 <TextBlock Style="{StaticResource Reading}" IsTextSelectionEnabled="True" Text="{x:Bind Options}" Visibility="{x:Bind ShowOptions}" TextWrapping="Wrap" />
                                 <StackPanel Orientation="Horizontal" Spacing="10" Visibility="{x:Bind IsOdd}">
-                                    <FontIcon FontSize="16" Foreground="{ThemeResource InkRed}" Glyph="&#xE7BA;" />
+                                    <FontIcon FontSize="14" Foreground="{ThemeResource InkRed}" Glyph="&#xE7BA;" />
                                     <TextBlock Style="{StaticResource ReadingAlarm}" Text="This command has invisible characters. They are shown as codes." />
                                 </StackPanel>
                             </StackPanel>

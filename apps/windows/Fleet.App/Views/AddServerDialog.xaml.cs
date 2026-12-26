@@ -87,6 +87,7 @@ public sealed partial class AddServerDialog : ContentDialog
             Key = UsesKey ? KeyFile.Text.Trim() : null, Password = UsesKey ? null : Password.Password,
         };
         Work(true);
+        State.State = JobState.Running;
         Steps.Show("connect", JobState.Running);
         try
         {
@@ -104,8 +105,7 @@ public sealed partial class AddServerDialog : ContentDialog
             (Problem.Title, Problem.Message, Problem.Visibility) = (hint is null ? "" : problem.Message, hint ?? problem.Message, Visibility.Visible);
             if (problem is FleetError { Details: { } details }) Progress.Children.Add(ServerMenu.Details(details));
             SecondaryButtonText = "Change the details";
-            State.Health = Health.Offline;
-            Unit.Background = Drawn.Find("NeedFill");
+            State.State = JobState.Failed;
             IsPrimaryButtonEnabled = false;
         }
     }
@@ -119,7 +119,6 @@ public sealed partial class AddServerDialog : ContentDialog
             while (Progress.Children.Count > 1) Progress.Children.RemoveAt(1);
         }
         (Form.Visibility, Progress.Visibility, Problem.Visibility) = (Visibility.Collapsed, Visibility.Visible, Visibility.Collapsed);
-        Cable.Fill = Drawn.Brush(now ? "InkAccent" : "Cable");
         PrimaryButtonText = now ? "Adding" : "Add server";
         Check();
     }
@@ -146,6 +145,7 @@ public sealed partial class AddServerDialog : ContentDialog
     {
         (Address.Text, ServerName.Text) = ("203.0.113.20", "web-04");
         Work(true);
+        State.State = JobState.Running;
         Steps.Show("install", JobState.Running);
     }
 
@@ -153,8 +153,7 @@ public sealed partial class AddServerDialog : ContentDialog
     {
         args.Cancel = true;
         (Form.Visibility, Progress.Visibility, Problem.Visibility, SecondaryButtonText) = (Visibility.Visible, Visibility.Collapsed, Visibility.Collapsed, "");
-        State.Health = Health.Pending;
-        Unit.Background = Drawn.Find("Field");
+        State.State = JobState.Pending;
         Check();
     }
 }

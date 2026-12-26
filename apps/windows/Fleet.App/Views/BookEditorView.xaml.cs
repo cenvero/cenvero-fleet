@@ -6,6 +6,7 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using Fleet.App.Controls;
 using Fleet.Core.Books;
+using Problem = Fleet.Core.Books.Problem;
 using Microsoft.Windows.Storage.Pickers;
 
 namespace Fleet.App.Views;
@@ -229,7 +230,7 @@ public sealed partial class BookEditorView : UserControl
         var input = Editor.Inputs[at];
         string Field(string name) => $"inputs.{at}.{name}";
         var title = new TextBlock { Text = input.Heading.Length > 0 ? input.Heading : "New question", Style = Paint.Style("RowName") };
-        var head = new Button { Style = Paint.Style("QuietButton"), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left, Padding = new Thickness(20, 14, 20, 15), CornerRadius = new CornerRadius(17), Content = title };
+        var head = new Button { Style = Paint.Style("QuietButton"), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left, Padding = new Thickness(20, 14, 20, 15), CornerRadius = new CornerRadius(6), Content = title };
         AutomationProperties.SetName(head, $"Question {title.Text}");
         head.Click += (_, _) => { openInput = openInput == at ? -1 : at; ShowSide(); };
         var panel = new StackPanel { Children = { head } };

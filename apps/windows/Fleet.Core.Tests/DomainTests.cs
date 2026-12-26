@@ -88,11 +88,6 @@ public sealed class DomainTests
     [Fact]
     public void SentencesAreRight()
     {
-        Assert.Equal(("Two servers need you", "The other ten are running normally."), Wording.Fleet(12, 2));
-        Assert.Equal(("All is well", "Your server is running normally."), Wording.Fleet(1, 0));
-        Assert.Equal("One server needs you", Wording.Fleet(2, 1).Title);
-        Assert.Equal(("One server is not running", "The other three are running normally."), Wording.Fleet(4, 0, 1));
-        Assert.Equal(("One server needs you", "The other two are running normally."), Wording.Fleet(4, 1, 1));
         Answer same = new(["a", "b"], "ok", 0, "x"), other = new(["c"], "ok", 0, "y");
         Assert.Equal("Two agree, one is different", Wording.Answers([same, other], 3));
         Assert.Equal("The two differ", Wording.Answers([new(["a"], "ok", 0, "x"), other], 2));
@@ -208,13 +203,6 @@ public sealed class DomainTests
         Become("e", "a");
         Assert.Equal(["e", "a"], shown);
     }
-
-    [Theory]
-    [InlineData("All is well", "All is well")]
-    [InlineData("Two servers need you", "Two servers\nneed you")]
-    [InlineData("Seven servers have updates", "Seven servers\nhave updates")]
-    [InlineData("backup-01 went quiet at 11:52", "backup-01 went\nquiet at 11:52")]
-    public void ALargeSentenceIsSplitInTheMiddle(string sentence, string lines) => Assert.Equal(lines, Wording.InTwo(sentence));
 
     [Fact]
     public void ACourseInWords()

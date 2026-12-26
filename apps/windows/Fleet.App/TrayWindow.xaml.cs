@@ -48,16 +48,16 @@ public sealed partial class TrayWindow : Window
     {
         var model = main.Model;
         var ready = model.Setup.Kind == SetupKind.Ready;
-        (TitleText.Text, MoreText.Text) = ready ? model.Headline() : (model.Setup.Title, model.Setup.Text);
+        (TitleText.Text, MoreText.Text) = ready ? model.Headline : (model.Setup.Title, model.Setup.Text);
         MoreText.Visibility = MoreText.Text.Trim().Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         Items.Children.Clear();
-        foreach (var insight in ready ? model.Insights.Take(4) : [])
+        foreach (var insight in ready ? model.Insights.OrderBy(i => i.Kind != InsightKind.Offline).Take(4) : [])
         {
             var words = new StackPanel { Spacing = 1 };
             words.Children.Add(new TextBlock { Text = insight.Title, FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
             words.Children.Add(new TextBlock { Text = insight.Detail, Style = Paint.Style("Quiet"), TextWrapping = TextWrapping.Wrap, MaxLines = 2 });
             var line = new Grid { ColumnSpacing = 16, ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition() } };
-            line.Children.Add(new Light { Health = insight.Server.Length > 0 ? Health.Attention : Health.Pending, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 5, 0, 0) });
+            line.Children.Add(new StatusSign { Health = insight.Kind == InsightKind.Offline ? Health.Offline : Health.Attention, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 5, 0, 0) });
             Grid.SetColumn(words, 1);
             line.Children.Add(words);
             var row = new Button { Content = line, Style = Paint.Style("QuietButton"), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(14, 11, 14, 12) };
@@ -66,8 +66,8 @@ public sealed partial class TrayWindow : Window
         }
         Items.Visibility = Items.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         List<double> loads = [.. model.Servers.Select(s => s.Cpu).OfType<double>()];
-        Totals.Visibility = ready && loads.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        if (loads.Count > 0) (Load.Load, LoadText.Text) = (loads.Average(), $"{loads.Average().Percent()} busy");
+        LoadText.Visibility = ready && loads.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (loads.Count > 0) LoadText.Text = $"CPU {loads.Average().Percent()} on average";
         Place();
     }
 

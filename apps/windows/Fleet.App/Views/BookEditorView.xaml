@@ -34,7 +34,7 @@
                 <StackPanel Orientation="Horizontal" Spacing="24">
                     <Grid Width="56" Height="56">
                         <Rectangle RadiusX="19" RadiusY="19" Stroke="{ThemeResource InkText3}" StrokeDashArray="3,2.6" StrokeThickness="1.4" />
-                        <FontIcon FontSize="18" Foreground="{ThemeResource InkText2}" Glyph="&#xE710;" />
+                        <FontIcon FontSize="14" Foreground="{ThemeResource InkText2}" Glyph="&#xE710;" />
                     </Grid>
                     <TextBlock VerticalAlignment="Center" Style="{StaticResource Name}" Foreground="{ThemeResource InkText2}" Text="Add a step" />
                 </StackPanel>

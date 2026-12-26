@@ -33,7 +33,7 @@ internal static class ServerMenu
         Add("Restart a service…", "\uE9F5", () => jobs.Ask("service", names, ("action", "restart")), jobs.Can("service", names));
         Add("Open a port…", "\uE968", () => jobs.Ask("open-port", names), jobs.Can("open-port", names));
         Line();
-        Add("Try to reconnect", "\uE703", () => model.Reconnect(one!), one is not null && model.Server(one)?.Health == Health.Offline);
+        Add("Reconnect", "\uE703", () => model.Reconnect(one!), one is not null && model.Server(one)?.Health == Health.Offline);
         Add(one is null ? $"Restart {names.Count} servers…" : "Restart…", "\uE777", () => jobs.Ask("restart", names), jobs.Can("restart", names));
         Line();
         Add(names.All(model.Marked.Contains) ? "Remove the mark" : "Mark", "\uE73A", () => model.Mark(names.All(model.Marked.Contains) ? model.Marked.Except(names) : model.Marked.Union(names)), !isOpen);

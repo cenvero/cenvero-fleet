@@ -12,7 +12,7 @@
             <v:PageHeader Subtitle="Fleet and this app are two programs, and each has its own updates." Title="Settings" />
 
             <c:SectionTitle Title="Fleet controller" Margin="{StaticResource SpaceHeading}" />
-            <Grid MinHeight="92" ColumnSpacing="32">
+            <Grid MinHeight="52" ColumnSpacing="24">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
@@ -34,7 +34,7 @@
             <TextBlock MaxWidth="640" HorizontalAlignment="Left" Style="{StaticResource Quiet}" Text="Does the work on this PC and connects to your servers. It updates itself and the agents on them, separately from this app." TextTrimming="None" TextWrapping="Wrap" />
 
             <c:SectionTitle Title="This app" Margin="{StaticResource SpaceHeading}" />
-            <Grid MinHeight="92" ColumnSpacing="32">
+            <Grid MinHeight="52" ColumnSpacing="24">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
@@ -51,7 +51,7 @@
                 </StackPanel>
             </Grid>
             <StackPanel x:Name="AppDetails" Margin="0,0,0,20" Visibility="Collapsed" />
-            <Grid MinHeight="92" ColumnSpacing="32">
+            <Grid MinHeight="52" ColumnSpacing="24">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
@@ -66,7 +66,7 @@
                     <ComboBoxItem Content="Dark" Tag="dark" />
                 </ComboBox>
             </Grid>
-            <Grid MinHeight="92" ColumnSpacing="32">
+            <Grid MinHeight="52" ColumnSpacing="24">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
@@ -77,7 +77,7 @@
                 </StackPanel>
                 <ToggleSwitch x:Name="Notify" Grid.Column="1" MinWidth="0" VerticalAlignment="Center" OffContent="" OnContent="" Toggled="Toggle" AutomationProperties.Name="Tell me when a server needs me" />
             </Grid>
-            <Grid MinHeight="92" ColumnSpacing="32">
+            <Grid MinHeight="52" ColumnSpacing="24">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />

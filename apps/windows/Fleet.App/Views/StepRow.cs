@@ -3,6 +3,7 @@
 
 using Fleet.App.Controls;
 using Fleet.Core.Books;
+using Problem = Fleet.Core.Books.Problem;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Shapes;
 using Windows.System;
@@ -31,12 +32,12 @@ internal sealed partial class StepRow : UserControl
         Grid.SetColumn(words, 1);
         var row = Base(step.Kind, isLast: true);
         row.Children.Add(words);
-        var grip = new FontIcon { Glyph = "\uE76F", FontSize = 15, Foreground = Paint.Brush("InkText3"), VerticalAlignment = VerticalAlignment.Center };
+        var grip = new FontIcon { Glyph = "\uE76F", FontSize = 14, Foreground = Paint.Brush("InkText3"), VerticalAlignment = VerticalAlignment.Center };
         Grid.SetColumn(grip, 2);
         row.Children.Add(grip);
         head.Content = row;
         head.Click += (_, _) => IsOpen = !IsOpen;
-        var more = new Button { Content = new FontIcon { Glyph = "\uE712", FontSize = 16 }, Style = Paint.Style("QuietButton"), Width = 42, Height = 42, HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center, Flyout = Menu() };
+        var more = new Button { Content = new FontIcon { Glyph = "\uE712", FontSize = 14 }, Style = Paint.Style("QuietButton"), Width = 42, Height = 42, HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center, Flyout = Menu() };
         AutomationProperties.SetName(more, "More for this step");
         Grid.SetColumn(more, 1);
         var top = new Grid { ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { head, more } };
