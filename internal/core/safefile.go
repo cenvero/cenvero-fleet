@@ -230,8 +230,9 @@ func randomLocalTransferID() (string, error) {
 }
 
 // openVerifiedLocalDir opens path as a descriptor-backed root and verifies that
-// the entry opened is the same non-symlink directory that was inspected. This
-// closes the final-component lstat/open race for destination roots.
+// the entry opened is the same directory that was inspected. This closes the
+// final-component lstat/open race for destination roots. For a link see
+// OpenLocalFolderIn.
 func openVerifiedLocalDir(path string, perm os.FileMode) (*os.Root, error) {
 	clean := filepath.Clean(path)
 	parent, base := filepath.Dir(clean), filepath.Base(clean)
@@ -252,7 +253,37 @@ func openVerifiedLocalDir(path string, perm os.FileMode) (*os.Root, error) {
 		return nil, err
 	}
 	defer pr.Close()
-	return OpenLocalDirIn(pr, base, clean, perm)
+	return OpenLocalFolderIn(pr, base, clean, perm)
+}
+
+// OpenLocalFolderIn is OpenLocalDirIn for a folder the operator named, which is
+// often a link: /tmp on macOS, or one to a project on another disk. The link is
+// followed, as cp and scp do, when it belongs to this user or to the system.
+// One of another user, in a shared folder, could lead anywhere and is refused.
+func OpenLocalFolderIn(parent *os.Root, name, path string, perm os.FileMode) (*os.Root, error) {
+	link, err := parent.Lstat(name)
+	if err != nil || link.Mode()&os.ModeSymlink == 0 {
+		return OpenLocalDirIn(parent, name, path, perm)
+	}
+	if !ownLink(link) {
+		return nil, fmt.Errorf("refusing to follow the link %q: it belongs to another user", path)
+	}
+	// codeql[go/path-injection] operator-chosen folder; the link belongs to the operator or the system, and everything beneath it is opened through os.Root
+	if info, err := os.Stat(path); err != nil {
+		return nil, err
+	} else if !info.IsDir() {
+		return nil, fmt.Errorf("%q does not lead to a folder", path)
+	}
+	// codeql[go/path-injection] as above
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return nil, err
+	}
+	if now, err := parent.Lstat(name); err != nil || !os.SameFile(link, now) {
+		_ = root.Close()
+		return nil, fmt.Errorf("the link %q changed while it was opened", path)
+	}
+	return root, nil
 }
 
 // OpenLocalDirIn opens the folder name of the opened folder parent as a root of

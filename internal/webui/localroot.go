@@ -35,8 +35,8 @@ func (s *Server) openLocalParent(clean string, tree bool) (root *os.Root, name s
 }
 
 // openLocalTarget is openLocalParent for an entry that is read or written as a
-// whole file. As everywhere in core, the folder itself must not be a link then.
-// create makes missing folders.
+// whole file. As everywhere in core, a folder that is a link must belong to this
+// user or the system then. create makes missing folders.
 func (s *Server) openLocalTarget(clean string, tree, create bool) (root *os.Root, name string, err error) {
 	return s.openLocalEntry(clean, tree, func(g localGuard, dir string) (*os.Root, error) {
 		return g.openFolder(dir, 0o750, create)
@@ -67,8 +67,8 @@ func (s *Server) openLocalEntry(clean string, tree bool, open func(g localGuard,
 }
 
 // openLocalTree opens an approved folder whose whole content is copied or
-// written to. The folder must not be a link; create makes it, with perm, and
-// the folders above it.
+// written to. Another user's link is refused; create makes the folder, with
+// perm, and the folders above it.
 func (s *Server) openLocalTree(clean string, perm os.FileMode, create bool) (*os.Root, error) {
 	if localOpenHook != nil {
 		localOpenHook(clean)
@@ -103,7 +103,7 @@ func openFolderRoot(dir string) (*os.Root, error) {
 	return os.OpenRoot(dir) // #nosec G703 -- operator-selected local path approved by cleanLocal; what was opened is checked by the caller
 }
 
-// openFolder opens the folder dir, which must not be a link itself. With create
+// openFolder opens the folder dir (see core.OpenLocalFolderIn). With create
 // a missing folder is made with perm, and missing ones above it too. Each is
 // made through the handle of the folder it goes in, once that was checked. The
 // caller checks the folder returned.
@@ -128,7 +128,7 @@ func (g localGuard) openFolder(dir string, perm os.FileMode, create bool) (*os.R
 			return nil, core.LocalPathError("open", dir, err)
 		}
 	}
-	return core.OpenLocalDirIn(parent, name, dir, perm)
+	return core.OpenLocalFolderIn(parent, name, dir, perm)
 }
 
 // checkOpened refuses a change to the entry name of the opened folder dir (to

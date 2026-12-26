@@ -65,7 +65,7 @@ jobs:
           go test -c -o "${RUNNER_TEMP}/tui.test" ./internal/tui
           go test -c -o "${RUNNER_TEMP}/core.test" ./internal/core
           (cd internal/tui && sudo "${RUNNER_TEMP}/tui.test" -test.v -test.run '^TestLocalEditSaveKeepsWhatAWriteWould$')
-          (cd internal/core && sudo "${RUNNER_TEMP}/core.test" -test.v -test.run '^TestUploadIgnoresAPlantedSidecar$')
+          (cd internal/core && sudo "${RUNNER_TEMP}/core.test" -test.v -test.run '^(TestUploadIgnoresAPlantedSidecar|TestLinkedFolderOfAnotherUserIsRefused)$')
 
   build-matrix:
     name: Build (${{ matrix.goos }} / ${{ matrix.goarch }})

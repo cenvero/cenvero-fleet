@@ -322,6 +322,48 @@ func TestDownloadIntoASymlinkedDirectory(t *testing.T) {
 	syncAssertFile(t, filepath.Join(dir, "remote.txt"), "inside")
 }
 
+// The folder of a named file can be a link too, as /tmp is on macOS: a download
+// to /tmp/x was refused there. Another user's link still is.
+func TestTransfersThroughALinkedFolder(t *testing.T) {
+	t.Parallel()
+	rig := quietRig(t)
+	remote := filepath.Join(t.TempDir(), "remote.txt")
+	syncWrite(t, remote, "inside")
+	base := t.TempDir()
+	dir, link := filepath.Join(base, "real"), filepath.Join(base, "link")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir, link); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	if _, err := rig.app.DownloadFile("loopback", remote, filepath.Join(link, "new.txt"), FileTransferOptions{}, nil); err != nil {
+		t.Fatalf("download: %v", err)
+	}
+	syncAssertFile(t, filepath.Join(dir, "new.txt"), "inside")
+	if err := CopyLocalFileAtomic(filepath.Join(link, "new.txt"), filepath.Join(link, "copy.txt"), 0o600); err != nil {
+		t.Fatalf("copy: %v", err)
+	}
+	syncAssertFile(t, filepath.Join(dir, "copy.txt"), "inside")
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the link was replaced: %v, %v", info, err)
+	}
+
+	// Links that lead nowhere useful are refused, and nothing is made.
+	for name, target := range map[string]string{"gone": filepath.Join(base, "none"), "file": filepath.Join(dir, "new.txt")} {
+		bad := filepath.Join(base, name)
+		if err := os.Symlink(target, bad); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rig.app.DownloadFile("loopback", remote, filepath.Join(bad, "x.txt"), FileTransferOptions{}, nil); err == nil {
+			t.Errorf("a download through the link %q worked", name)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(base, "none")); !os.IsNotExist(err) {
+		t.Errorf("the target of a dangling link was made: %v", err)
+	}
+}
+
 // TestFailedDownloadIsAudited: a download that fails part way records that it
 // did and what it left behind, unless its caller keeps the records.
 func TestFailedDownloadIsAudited(t *testing.T) {

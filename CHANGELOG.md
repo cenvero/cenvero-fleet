@@ -65,6 +65,10 @@ Omit sections that have no entries for that release.
   does for `exec` and `job logs`.
 - **Audit log.** `fleet audit verify` checks the hash chain. After you have looked into a problem,
   `fleet audit reseal` takes the log as it is now as the new reference. Failed downloads, uploads and copies are recorded too.
+- **The web file manager** makes its changes to files on the controller in the exact folder that was
+  checked. Before, a folder replaced by a link at the right moment could redirect a change into the
+  controller's configuration directory. Copying or uploading a folder also stops at a hard link to
+  one of the controller's protected files.
 - **Weak SSH algorithms.** SHA-1 key exchange and SHA-1 signatures are refused.
 - **Archives.** Extraction honours the umask and refuses links, special files, paths outside the
   folder and archives over its limits.
@@ -251,6 +255,8 @@ Output and files:
   running jobs keep their logs.
 - **`fleet fw enable --safe`** covers IPv6, and undoes only its own change.
 - **Tunnels** accept IPv6 targets.
+- **Folders that are links.** Downloading or saving to a file in one failed, and `/tmp` is one on every
+  Mac. The link is followed when it belongs to you or to the system.
 - **Downloads** notice a file that was replaced meanwhile, even by one of the same size and time.
 - **A login link of the web console** that is used twice is noticed also when the console moved to the
   background in between.
