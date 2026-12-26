@@ -141,6 +141,7 @@ final class AppModel {
         formatter.dateTimeStyle = .named
         // A clock that runs a little ahead must not make it the future.
         let now = isDemo ? Demo.now : .now
+        if now.timeIntervalSince(date) < 45 { return "just now" }
         return formatter.localizedString(for: min(date, now), relativeTo: now)
     }
 

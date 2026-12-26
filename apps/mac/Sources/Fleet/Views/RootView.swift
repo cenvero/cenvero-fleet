@@ -161,7 +161,7 @@ private struct NoticeView: View {
             }
             Button { model.notice = nil } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .bold)) }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Close").padding(.leading, 8)
         }
-        .padding(.horizontal, 24).padding(.vertical, 18).frame(maxWidth: 680).fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 24).padding(.vertical, 18).frame(maxWidth: 680).fixedSize(horizontal: notice.text.count + (notice.hint?.count ?? 0) < 70, vertical: true)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         .shadow(color: .black.opacity(0.25), radius: 20, y: 8)
         .task(id: notice.id) {

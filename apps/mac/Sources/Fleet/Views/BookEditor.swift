@@ -266,7 +266,7 @@ private struct RunRules: View {
                 }
                 Stepper((rollout.first ?? 0) == 0 ? "No server goes ahead" : rollout.first == 1 ? "One server goes ahead" : "\(rollout.first ?? 0) servers go ahead", value: Binding(get: { rollout.first ?? 0 }, set: { n in change { $0.first = n == 0 ? nil : n } }), in: 0...50).font(.system(size: 16))
                 Field(title: "Then how many at once") {
-                    Switcher(options: [("1", "One"), ("25%", "A quarter"), ("50%", "Half"), ("100%", "All")], chosen: Binding(get: { rollout.atOnce?.words ?? "1" }, set: { n in change { $0.atOnce = .text(n) } }))
+                    Switcher(options: [("1", "One"), ("25%", "A quarter"), ("50%", "Half"), ("100%", "All")], chosen: Binding(get: { rollout.atOnce.map(\.words).flatMap { $0.isEmpty ? nil : $0 } ?? "1" }, set: { n in change { $0.atOnce = .text(n) } }))
                     Problem(step: nil, field: "rollout.at_once")
                 }
                 Toggle("Stop as soon as one server fails", isOn: Binding(get: { rollout.stopAfter == 1 }, set: { on in change { $0.stopAfter = on ? 1 : nil } })).toggleStyle(.switch).font(.system(size: 16))

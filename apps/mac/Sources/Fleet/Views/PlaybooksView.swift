@@ -167,7 +167,8 @@ enum RunWords {
         case "interrupted": "\(kind) \(when), broken off when Fleet stopped"
         case "asking": "Waits for your answer"
         case "succeeded": run.recap.contains { $0.changed > 0 } ? "\(kind) \(when). Everything worked." : "\(kind) \(when). Nothing had to change."
-        case "failed": "\(kind) \(when). \(run.servers.count - bad) of \(run.servers.count) servers finished."
+        case "failed": "\(kind) \(when). " + (run.servers.count == 1 ? "It failed on \(run.servers[0])." : "\(run.servers.count - bad) of \(run.servers.count) servers finished.")
+            + (run.tasks.contains { $0.results?.contains { $0.undo?.status == "undone" } == true } ? " What had been done was taken back." : "")
         case "canceled": run.error ?? "\(kind) \(when), stopped"
         default: run.error ?? "\(kind) \(when) did not work"
         }
@@ -242,8 +243,9 @@ private struct Matrix: View {
     /// Fleet's own playbooks say when a step begins somewhere. Ansible does not:
     /// there its newest task is the one that is worked on.
     private static func status(_ task: Ansible.Task, _ server: String, _ run: Ansible.Run) -> String {
-        if let known = task.results?.last(where: { $0.server == server })?.status {
-            return known == "running" && task.action == "ask" ? "asking" : known
+        if let result = task.results?.last(where: { $0.server == server }) {
+            if result.undo?.status == "undone" { return "undone" }
+            return result.status == "running" && task.action == "ask" ? "asking" : result.status
         }
         return run.title == nil && !run.isOver && task.id == run.tasks.last?.id ? "running" : "none"
     }
@@ -271,6 +273,7 @@ private struct Matrix: View {
             case "unreachable": ("bolt.slash.fill", "No answer", Ink.red)
             case "running": ("ellipsis", "Working", Ink.accent)
             case "asking": ("bubble.left", "Asks you", Ink.accent)
+            case "undone": ("arrow.uturn.backward", "Taken back", Ink.text2)
             default: ("circle.fill", "", Ink.text3.opacity(0.3))
             }
         }
