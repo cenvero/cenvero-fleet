@@ -240,10 +240,11 @@ func TestEnableSafeIptablesUndoRunsAsTheTimerRunsIt(t *testing.T) {
 	h, eng := newIptablesShellHost(t)
 	run := enableIptables(t, eng, "systemd-run path")
 	argv := h.read("systemd-run.cmd")
-	if argv != run.UndoCmd {
-		t.Fatalf("systemd-run got a different undo:\nwant %q\ngot  %q", run.UndoCmd, argv)
+	if argv != systemdLiteral(run.UndoCmd) {
+		t.Fatalf("systemd-run got a different undo:\nwant %q\ngot  %q", systemdLiteral(run.UndoCmd), argv)
 	}
-	if out, code := h.fire(argv); code != 0 {
+	// systemd makes $ of $$ before it starts the shell.
+	if out, code := h.fire(strings.ReplaceAll(argv, "$$", "$")); code != 0 {
 		t.Fatalf("the undo systemd-run received failed (exit %d): %s", code, out)
 	}
 	for _, name := range []string{"iptables", "ip6tables"} {

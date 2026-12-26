@@ -175,6 +175,9 @@ def adding_a_server(api, user, password, key):
 
 
 def services_and_ports(api):
+    # What Fleet hands to systemd is written for this: a service gets $ from $$.
+    said = must("sudo", "systemd-run", "--quiet", "--collect", "--wait", "--pipe", "/bin/sh", "-c", 'a=1; echo "$${a}-$$a"')
+    check("systemd makes one dollar of two", said == "1-1", said)
     before = must("systemctl", "show", "-p", "MainPID", "cron.service")
     r = api.task("service", {"unit": "cron.service", "action": "restart"})
     check("a service is restarted", r["state"] == "done" and must("systemctl", "show", "-p", "MainPID", "cron.service") != before, r)
