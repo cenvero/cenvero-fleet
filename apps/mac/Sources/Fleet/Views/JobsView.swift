@@ -92,13 +92,16 @@ private struct JobDetails: View {
             if !current.isOver {
                 Button("Stop") { model.attempt { try await model.client?.stopBackgroundJob(job.id) } }.buttonStyle(.normal)
             } else {
-                Button(expanded ? "Hide output" : "Show output") { expanded.toggle() }.buttonStyle(.normal)
+                Flow {
+                    Button(expanded ? "Hide output" : "Show output") { expanded.toggle() }.buttonStyle(.normal)
+                    Button("Remove from the list") { model.attempt { try await model.client?.forgetBackgroundJob(job.id) } }.buttonStyle(.quiet).help("Its output on the server is deleted, too")
+                }
             }
             if let reason = current.lostReason { Text(reason).foregroundStyle(Ink.red) }
-            if current.isOver, let code = current.exitCode { Text("Exit code \(code)").foregroundStyle(code == 0 ? Ink.text2 : Ink.red) }
+            if let by = current.stoppedBy, !by.isEmpty { Text("Stopped by \(Wording.who(by))").foregroundStyle(Ink.text2) }
             if !current.isOver || expanded { console }
         }
-        .onAppear { if !job.isOver { expanded = true } }
+        .onAppear { if !job.isOver || job.failed { expanded = true } }
     }
 
     private var console: some View {

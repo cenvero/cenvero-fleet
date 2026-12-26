@@ -87,7 +87,7 @@ struct TunnelsView: View {
             Text(item.name).font(.title)
             Text(item.isOpen ? "Whatever connects to \(address) on this Mac arrives at \(item.server)" : item.error ?? (item.state == "connecting" ? "Fleet tries to reach \(item.server)" : "It is closed")).foregroundStyle(item.state == "failed" ? Ink.red : Ink.text2).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
             Flow {
-                if active { CopyValue(text: address, label: "Copy the address").buttonStyle(.normal) }
+                if active { CopyValue(text: address, label: "Copy the address", title: "Copy the address", style: .normal) }
                 actions(item, address, copy: false)
             }
             .buttonStyle(.normal).padding(.top, 9)
@@ -96,7 +96,7 @@ struct TunnelsView: View {
             Facts(rows: [("On this Mac", address, true), ("Through", item.server, false), ("Leads to", "\(item.host):\(item.port)", true)])
         }
         Part(title: "Use") {
-            Facts(rows: [("Connections", item.connections.map { "\($0) now" } ?? "", false), ("Sent", item.sent?.size ?? "", false), ("Received", item.received?.size ?? "", false), ("After a restart", item.keep == true ? "Opens again" : "Stays closed", false)])
+            Facts(rows: [("Connections", item.connections.map { "\($0) now" } ?? "", false), ("Sent", item.sent?.size ?? "", false), ("Received", item.received?.size ?? "", false), ("Restart", item.keep == true ? "Opens again after it" : "Stays closed after it", false)])
         }
     }
 

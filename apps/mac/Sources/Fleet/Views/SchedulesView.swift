@@ -54,7 +54,7 @@ struct SchedulesView: View {
         Sign(kind: item.error != nil || last?.status == "failed" ? .failed : .fine).padding(.trailing, 9)
         Text(item.name).fontWeight(.medium).column(190 - 21 / Metrics.zoom)
         Text(item.server).foregroundStyle(Ink.text2).column()
-        Text(item.error ?? item.words ?? Timing(item.schedule).words).foregroundStyle(item.error == nil ? Ink.text : Ink.red).column(190)
+        Text(item.error ?? item.words.flatMap { $0.isEmpty ? nil : $0 } ?? Timing(item.schedule).words).foregroundStyle(item.error == nil ? Ink.text : Ink.red).column(190)
         Text(item.schedule).font(.code()).foregroundStyle(Ink.text3).column(112)
         Text(item.next?.first.map { "in " + span($0.timeIntervalSince(now)) } ?? "–").column(78, end: true)
         Text(last?.outcome ?? "–").foregroundStyle(Ink.text3).column(120, end: true)
@@ -242,10 +242,7 @@ private struct ScheduleEditor: View {
                 .padding(9).background(Ink.hover, in: RoundedRectangle(cornerRadius: Metrics.radius))
                 .overlay { RoundedRectangle(cornerRadius: Metrics.radius).strokeBorder(Ink.edge) }.disabled(!script.isEmpty)
             if !model.features.scripts.isEmpty {
-                Menu(script.isEmpty ? "Use script" : script) {
-                    Button("Command") { script = "" }
-                    ForEach(model.features.scripts) { item in Button(item.title ?? item.name) { script = item.name } }
-                }.fixedSize()
+                Choice("Script", [("", "A command")] + model.features.scripts.map { ($0.name, $0.title ?? $0.name) }, $script)
             }
             if command.contains(where: { $0.isNewline }) { Text("Choose a one-line script or enter its path on the server").foregroundStyle(Ink.amber) }
             else if !script.isEmpty { Text("Saves a copy of the script as the command").foregroundStyle(Ink.text2) }

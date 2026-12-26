@@ -8,7 +8,8 @@ public extension FleetClient {
         struct Preview: Decodable { var words: String?; var next: [Date]? }
         let preview: Preview = try await get("/api/app/schedules/preview", [("schedule", schedule)])
         // Not every schedule fits into a short sentence.
-        return preview.words ?? preview.next?.first.map { "Next on \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "At times of its own"
+        if let words = preview.words, !words.isEmpty { return words }
+        return preview.next?.first.map { "Next on \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "At times of its own"
     }
 
     /// Keep the original server's version with an edit, even if a newer list arrives.

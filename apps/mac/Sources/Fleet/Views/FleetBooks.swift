@@ -133,10 +133,11 @@ struct FleetBook: View {
                 } else {
                     if books.run != nil { Button("Last run") { books.steps = false }.buttonStyle(.normal) }
                     if !broken { Button("Edit") { books.edit() }.buttonStyle(.normal) }
-                    Menu("More") {
+                    Menu {
                         Button(fileShown ? "Hide file" : "Show file") { fileShown.toggle() }
                         if book.own == true { Button("Delete…", role: .destructive) { removing = true } }
-                    }.fixedSize()
+                    } label: { Image(systemName: "ellipsis").frame(width: 14) }
+                    .menuStyle(.button).buttonStyle(.normal).menuIndicator(.hidden).fixedSize().accessibilityLabel("More")
                 }
             }
             if let error = book.error, !results { Text(error).foregroundStyle(Ink.red).textSelection(.enabled) }

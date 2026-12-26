@@ -19,6 +19,8 @@ struct ServerField: View {
 struct CopyValue: View {
     var text: String
     var label: String
+    var title = "Copy"
+    var style = Press.quiet
     @State private var copied = false
 
     var body: some View {
@@ -26,9 +28,9 @@ struct CopyValue: View {
             NSPasteboard.general.clearContents()
             copied = NSPasteboard.general.setString(text, forType: .string)
         } label: {
-            Text(copied ? "Copied" : "Copy")
+            Text(copied ? "Copied" : title)
         }
-        .buttonStyle(.quiet).accessibilityLabel(copied ? "Copied" : label).help(label)
+        .buttonStyle(style).accessibilityLabel(copied ? "Copied" : label).help(label)
         .task(id: copied) {
             if copied { try? await Task.sleep(for: .seconds(2)); copied = false }
         }
