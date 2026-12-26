@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/cenvero/fleet/internal/fsx"
 )
 
 // openedInside reports whether the opened folder dir is a protected location or
@@ -56,7 +58,7 @@ func renameBetween(from *os.Root, fromName, src string, to *os.Root, toName, dst
 		return err
 	}
 	if os.SameFile(fromInfo, toInfo) {
-		return from.Rename(fromName, toName)
+		return fsx.RenameIn(from, fromName, toName)
 	}
 	for _, end := range []struct {
 		path   string
@@ -68,5 +70,5 @@ func renameBetween(from *os.Root, fromName, src string, to *os.Root, toName, dst
 		}
 	}
 	// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; both paths were approved by cleanLocalTree and their folders checked again above
-	return os.Rename(src, dst) // #nosec G703 -- operator-selected local path approved by cleanLocalTree
+	return fsx.Rename(src, dst) // #nosec G703 -- operator-selected local path approved by cleanLocalTree
 }

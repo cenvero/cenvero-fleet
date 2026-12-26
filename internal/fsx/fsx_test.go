@@ -48,19 +48,33 @@ func TestReplaceReportsOtherErrorsAtOnce(t *testing.T) {
 	}
 }
 
-// The file managers rename local folders with os.Rename and rely on it to refuse
-// a file's name. (os.Root.Rename does not on Windows; the agent checks itself.)
+// Windows would carry the rename out, and the file would be gone.
 func TestAFolderNeverReplacesAFile(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	folder, file := filepath.Join(dir, "folder"), filepath.Join(dir, "file")
-	if err := errors.Join(os.Mkdir(folder, 0o700), os.WriteFile(file, []byte("kept"), 0o600)); err != nil {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Rename(folder, file); err == nil {
-		t.Error("the rename was carried out")
+	defer root.Close()
+	path := func(name string) string { return filepath.Join(dir, name) }
+	if err := errors.Join(os.Mkdir(path("folder"), 0o700), os.WriteFile(path("file"), []byte("kept"), 0o600)); err != nil {
+		t.Fatal(err)
 	}
-	if got, err := os.ReadFile(file); err != nil || string(got) != "kept" {
+	for name, err := range map[string]error{"Rename": Rename(path("folder"), path("file")), "RenameIn": RenameIn(root, "folder", "file")} {
+		if err == nil {
+			t.Errorf("%s was carried out", name)
+		}
+		if got, err := os.ReadFile(path("file")); err != nil || string(got) != "kept" {
+			t.Fatalf("after %s: file = %q, %v", name, got, err)
+		}
+	}
+	// What is allowed still works: a new name, and a file over a file.
+	if err := errors.Join(Rename(path("folder"), path("moved")), RenameIn(root, "moved", "again"),
+		os.WriteFile(path("new"), []byte("new"), 0o600), Rename(path("new"), path("file"))); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path("file")); err != nil || string(got) != "new" {
 		t.Fatalf("file = %q, %v", got, err)
 	}
 }

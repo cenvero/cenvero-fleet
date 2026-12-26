@@ -26,6 +26,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/cenvero/fleet/internal/safetext"
 	"github.com/cenvero/fleet/pkg/proto"
 )
@@ -2748,22 +2749,11 @@ func (m *fileManager) Rename(_ context.Context, p proto.FileRenamePayload) (prot
 	if fromRel == "." || toRel == "." {
 		return proto.FileOpResult{}, &RPCError{Code: "invalid_path", Message: "refusing to rename a file root"}
 	}
-	if runtime.GOOS == "windows" && folderOverFile(fromRoot, fromRel, toRel) {
+	if fsx.FolderOverFile(fromRoot.Lstat, fromRel, toRel) {
 		return proto.FileOpResult{}, &RPCError{Code: "rename_failed", Message: fmt.Sprintf("cannot replace the file %s with the folder %s", quotedPath(to), quotedPath(from))}
 	}
 	if err := fromRoot.Rename(fromRel, toRel); err != nil {
 		return proto.FileOpResult{}, &RPCError{Code: "rename_failed", Message: err.Error()}
 	}
 	return proto.FileOpResult{Path: to}, nil
-}
-
-// folderOverFile reports whether a rename would put a folder in the place of a
-// file. Every other system refuses that; Windows does it, and the file is gone.
-func folderOverFile(root *os.Root, from, to string) bool {
-	src, err := root.Lstat(from)
-	if err != nil || !src.IsDir() {
-		return false
-	}
-	dst, err := root.Lstat(to)
-	return err == nil && !dst.IsDir()
 }

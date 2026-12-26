@@ -5,7 +5,9 @@
 package fsx
 
 import (
+	"errors"
 	"os"
+	"runtime"
 	"time"
 )
 
@@ -27,6 +29,41 @@ func Replace(tmp, path string) error {
 		time.Sleep(pause)
 		pause = min(2*pause, 100*time.Millisecond)
 	}
+}
+
+// ErrFolderOverFile is why Rename and RenameIn refuse.
+var ErrFolderOverFile = errors.New("a folder cannot replace a file")
+
+// Rename is os.Rename for names a user chose. A folder never takes the place of
+// a file: every other system refuses that, but Windows does it, and the file is
+// gone.
+func Rename(from, to string) error {
+	if FolderOverFile(os.Lstat, from, to) {
+		return &os.LinkError{Op: "rename", Old: from, New: to, Err: ErrFolderOverFile}
+	}
+	return os.Rename(from, to)
+}
+
+// RenameIn is Rename beneath root.
+func RenameIn(root *os.Root, from, to string) error {
+	if FolderOverFile(root.Lstat, from, to) {
+		return &os.LinkError{Op: "rename", Old: from, New: to, Err: ErrFolderOverFile}
+	}
+	return root.Rename(from, to)
+}
+
+// FolderOverFile reports whether renaming from to to would make Windows replace
+// a file with a folder. lstat looks a name up. It is false on other systems.
+func FolderOverFile(lstat func(string) (os.FileInfo, error), from, to string) bool {
+	if runtime.GOOS != "windows" {
+		return false
+	}
+	src, err := lstat(from)
+	if err != nil || !src.IsDir() {
+		return false
+	}
+	dst, err := lstat(to)
+	return err == nil && !dst.IsDir()
 }
 
 // PinIdentity makes info keep the identity of the file it describes, for a

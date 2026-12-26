@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/fsx"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	zone "github.com/lrstanley/bubblezone"
@@ -761,7 +762,7 @@ func runFileOp(app *core.App, srcServer, srcPath, dstServer, dstPath string, kin
 // first (cheap, cross-pane on the same FS) then falls back to copy+remove.
 func localFileCopyMove(srcPath, dstPath string, kind dirTransferKind, progress core.ProgressFunc) error {
 	if kind == dtMove {
-		if err := os.Rename(srcPath, dstPath); err == nil {
+		if err := fsx.Rename(srcPath, dstPath); err == nil {
 			if progress != nil {
 				if fi, e := os.Stat(dstPath); e == nil {
 					progress(core.ProgressUpdate{BytesDone: fi.Size(), TotalBytes: fi.Size(), Done: true})
@@ -821,7 +822,7 @@ func runDirOp(app *core.App, srcServer, srcPath, dstServer, dstPath string, kind
 // localDirCopyMove recursively copies (or moves) a local directory tree.
 func localDirCopyMove(srcPath, dstPath string, kind dirTransferKind, progress core.ProgressFunc) error {
 	if kind == dtMove {
-		if err := os.Rename(srcPath, dstPath); err == nil {
+		if err := fsx.Rename(srcPath, dstPath); err == nil {
 			if progress != nil {
 				progress(core.ProgressUpdate{Done: true})
 			}

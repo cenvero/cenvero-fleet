@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/fsx"
 	tea "github.com/charmbracelet/bubbletea"
 	zone "github.com/lrstanley/bubblezone"
 )
@@ -701,7 +702,7 @@ func (m filesModel) submitPrompt() (tea.Model, tea.Cmd) {
 				if remote {
 					err = app.RemoteRename(source, from, to)
 				} else {
-					err = os.Rename(from, to)
+					err = fsx.Rename(from, to)
 				}
 			}
 			return fileOpDoneMsg{side: side, verb: "renamed to", what: name, err: err}
@@ -1176,7 +1177,7 @@ func (m filesModel) sameDirMove(drag *dragState, dstDir fileItem) (tea.Model, te
 			if remote {
 				err = app.RemoteRename(source, from, to)
 			} else {
-				err = os.Rename(from, to)
+				err = fsx.Rename(from, to)
 			}
 			if err != nil {
 				fails = append(fails, opFailure{name: it.name, err: err})

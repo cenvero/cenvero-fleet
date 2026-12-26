@@ -268,7 +268,8 @@ Output and files:
 - **Saving settings on Windows** no longer fails with "Access is denied" while another fleet process
   reads the same file.
 - **Paths such as `C:\data`** work on a Windows server right after it was added.
-- **Moving a folder onto a file on a Windows server** is refused instead of replacing the file.
+- **Renaming or moving a folder onto a file on Windows** is refused, on the controller and on servers.
+  Windows replaced the file with the folder, and its content was lost.
 - **A program or settings file that was replaced** by one of the same size and time is noticed on Windows.
 - **A command the daemon refuses** says why, on Windows and macOS too, instead of "connection reset".
 - **An interrupted upload to a Windows server** continues where it stopped after an agent restart. It
