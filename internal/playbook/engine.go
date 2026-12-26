@@ -407,7 +407,7 @@ func (r *running) step(s *server, i int) bool {
 		if o.unsure && !guarded {
 			break
 		}
-		d.say(fmt.Sprintf("%s. Trying again (%d of %d)", o.message, n, times))
+		d.say(fmt.Sprintf("%s; trying again (%d of %d)", o.message, n, times))
 		if r.pause(wait); r.ctx.Err() != nil {
 			break
 		}

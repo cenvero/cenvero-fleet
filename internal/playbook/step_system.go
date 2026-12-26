@@ -154,7 +154,7 @@ func (d *doer) packageUndo(o *outcome, added []string) {
 			}
 			return runs.Undo{Status: runs.UndoFailed, Message: "Removing it failed: " + why, Detail: tasks.Details(out.Stdout)}
 		}
-		return runs.Undo{Status: runs.Undone, Message: "Removed " + andList(added) + " again. Packages it brought along may still be there"}
+		return runs.Undo{Status: runs.Undone, Message: "Removed " + andList(added) + " again; packages it brought along may still be there"}
 	}
 }
 

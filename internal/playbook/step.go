@@ -251,7 +251,7 @@ func (d *doer) windowsDanger(command string) string {
 	maps.Copy(env, d.r.secrets)
 	for _, name := range slices.Sorted(maps.Keys(env)) {
 		if cmdSyntax.MatchString(env[name]) && regexp.MustCompile(`(?i)%`+regexp.QuoteMeta(name)+`[%:]`).MatchString(command) {
-			return "The value of " + name + " has characters Windows would take for a part of the command. Use $env:" + name + " in PowerShell instead"
+			return "The value of " + name + " has characters Windows would take for a part of the command; use $env:" + name + " in PowerShell instead"
 		}
 	}
 	return ""
@@ -355,6 +355,9 @@ func lastLine(text string) string {
 	line := strings.TrimSpace(lines[len(lines)-1])
 	if len(line) > 300 {
 		return ""
+	}
+	if strings.HasSuffix(line, ".") && !strings.HasSuffix(line, "..") { // as all messages
+		line = line[:len(line)-1]
 	}
 	return line
 }

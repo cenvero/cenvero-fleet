@@ -162,6 +162,9 @@ func TestFilesStayInTheFolder(t *testing.T) {
 }
 
 func TestPackage(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the agent says which system it runs on, and packages are for Linux")
+	}
 	f := newFixture(t)
 	f.put("pkg-curl", "8.1")
 	install := "on_fail: rollback\nsteps:\n- {name: soft, package: {name: [nginx, curl]}}\n"
@@ -170,7 +173,7 @@ func TestPackage(t *testing.T) {
 		t.Fatalf("a trial did %q", f.got("did"))
 	}
 	d := f.run(install+bad, Request{}, runs.StateFailed)
-	expect(t, d, "web-01", "changed Installed nginx 2.0 / undone Removed nginx again. Packages it brought along may still be there")
+	expect(t, d, "web-01", "changed Installed nginx 2.0 / undone Removed nginx again; packages it brought along may still be there")
 	if f.got("pkg-nginx") != "" || f.got("pkg-curl") != "8.1" {
 		t.Errorf("nginx %q, curl %q", f.got("pkg-nginx"), f.got("pkg-curl"))
 	}
