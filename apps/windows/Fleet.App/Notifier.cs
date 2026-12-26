@@ -14,7 +14,7 @@ internal sealed class Notifier
     private bool works;
     public bool Works => works;
 
-    /// <summary>The user clicked a notification; the text is a server or empty. Comes on any thread.</summary>
+    /// <summary>The user clicked a notification; the text is a server, "run:" and a playbook run, or empty. Comes on any thread.</summary>
     public event Action<string>? Opened;
 
     public void Start()
@@ -46,8 +46,11 @@ internal sealed class Notifier
         if (before is null || !works) return;
         foreach (var over in before.Except(now)) Remove(over);
         if (inFront || !wanted) return;
-        foreach (var insight in insights) if (!before.Contains(insight.Id) && insight.Server.Length > 0) Tell(insight.Title, insight.Detail, insight.Server, insight.Id);
+        foreach (var insight in insights) if (!before.Contains(insight.Id) && Target(insight) is { Length: > 0 } target) Tell(insight.Title, insight.Detail, target, insight.Id);
     }
+
+    /// <summary>Where a notification leads. What leads nowhere is not worth one.</summary>
+    private static string Target(Insight insight) => insight.Kind == InsightKind.Question ? "run:" + insight.Steps[0].Run : insight.Server;
 
     public void Tell(string title, string text, string server = "", string id = "")
     {

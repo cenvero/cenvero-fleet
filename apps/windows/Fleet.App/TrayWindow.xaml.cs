@@ -54,14 +54,14 @@ public sealed partial class TrayWindow : Window
         foreach (var insight in ready ? model.Insights.Take(4) : [])
         {
             var words = new StackPanel { Spacing = 1 };
-            words.Children.Add(new TextBlock { Text = insight.Title, FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
-            words.Children.Add(new TextBlock { Text = insight.Detail, Style = Paint.Style("Quiet"), FontSize = 12, TextWrapping = TextWrapping.Wrap, MaxLines = 2 });
-            var line = new Grid { ColumnSpacing = 12, ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition() } };
+            words.Children.Add(new TextBlock { Text = insight.Title, FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+            words.Children.Add(new TextBlock { Text = insight.Detail, Style = Paint.Style("Quiet"), TextWrapping = TextWrapping.Wrap, MaxLines = 2 });
+            var line = new Grid { ColumnSpacing = 16, ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition() } };
             line.Children.Add(new Light { Health = insight.Server.Length > 0 ? Health.Attention : Health.Pending, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 5, 0, 0) });
             Grid.SetColumn(words, 1);
             line.Children.Add(words);
-            var row = new Button { Content = line, Style = Paint.Style("QuietButton"), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(10, 8, 10, 9) };
-            row.Click += (_, _) => { Vanish(); main.Reveal(); if (insight.Server.Length > 0) main.Open(insight.Server); else main.Go("home"); };
+            var row = new Button { Content = line, Style = Paint.Style("QuietButton"), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(14, 11, 14, 12) };
+            row.Click += (_, _) => { Vanish(); main.Reveal(); if (insight.Server.Length > 0) main.Open(insight.Server); else if (insight.Kind == InsightKind.Question) main.OpenRun(insight.Steps[0].Run!); else main.Go("home"); };
             Items.Children.Add(row);
         }
         Items.Visibility = Items.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;

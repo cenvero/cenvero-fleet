@@ -16,8 +16,8 @@
             <Color x:Key="SystemAccentColorLight1">#F07830</Color>
             <Color x:Key="SystemAccentColorLight2">#FF8B48</Color>
             <Color x:Key="SystemAccentColorLight3">#FFA36B</Color>
-            <Color x:Key="SystemAccentColorDark1">#AE3D09</Color>
-            <Color x:Key="SystemAccentColorDark2">#9A3608</Color>
+            <Color x:Key="SystemAccentColorDark1">#C24A10</Color>
+            <Color x:Key="SystemAccentColorDark2">#A93F0C</Color>
             <Color x:Key="SystemAccentColorDark3">#702503</Color>
         </ResourceDictionary>
     </Application.Resources>

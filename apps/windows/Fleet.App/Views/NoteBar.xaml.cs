@@ -13,7 +13,7 @@ public sealed partial class NoteBar : UserControl
         this.insight = insight;
         InitializeComponent();
         More.Visibility = insight.Detail.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        Sign.Glyph = insight.Kind switch { InsightKind.Update => "\uE896", InsightKind.Approval => "\uE716", _ => "\uE7BA" };
+        Sign.Glyph = insight.Kind switch { InsightKind.Update => "\uE896", InsightKind.Approval => "\uE716", InsightKind.Question => "\uE9CE", _ => "\uE7BA" };
         foreach (var step in steps)
         {
             var button = new Button { Content = step.Title };

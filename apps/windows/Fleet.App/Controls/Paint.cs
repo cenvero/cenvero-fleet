@@ -9,6 +9,12 @@ using Windows.UI.ViewManagement;
 
 namespace Fleet.App.Controls;
 
+/// <summary>Something with colors that were chosen in code, and have to be chosen again when the window turns light or dark.</summary>
+public interface IDrawn
+{
+    void Redraw();
+}
+
 /// <summary>The colors of Theme.xaml for what is drawn in code.</summary>
 public static class Paint
 {
@@ -19,32 +25,36 @@ public static class Paint
     public static bool Moves => Preferences.AnimationsEnabled || Script.Active;
     public static bool HighContrast => Accessibility.HighContrast;
 
-    public static Brush Find(string name, ElementTheme theme = ElementTheme.Dark)
+    /// <summary>Has everything below an element choose its colors again.</summary>
+    public static void Redraw(DependencyObject item)
     {
+        if (item is IDrawn drawn) drawn.Redraw();
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(item); i++) Redraw(VisualTreeHelper.GetChild(item, i));
+    }
+
+    /// <summary>What the window shows now. What is not in it yet cannot know, and what is in it learns it late.</summary>
+    public static ElementTheme Theme { get; set; } = ElementTheme.Dark;
+
+    public static Brush Find(string name, ElementTheme theme = ElementTheme.Default)
+    {
+        if (theme == ElementTheme.Default) theme = Theme;
         var all = Application.Current.Resources.MergedDictionaries[1].ThemeDictionaries;
         var brushes = (ResourceDictionary)all[HighContrast ? "HighContrast" : theme == ElementTheme.Light ? "Light" : "Default"];
         return (Brush)brushes[name];
     }
 
-    public static Color Color(string name, ElementTheme theme = ElementTheme.Dark) => Find(name, theme) is SolidColorBrush brush ? brush.Color : Colors.Magenta;
+    public static Color Color(string name, ElementTheme theme = ElementTheme.Default) => Find(name, theme) is SolidColorBrush brush ? brush.Color : Colors.Magenta;
 
     public static Color Fade(this Color color, double opacity) => global::Windows.UI.Color.FromArgb((byte)Math.Round(color.A * Math.Clamp(opacity, 0, 1)), color.R, color.G, color.B);
-    public static SolidColorBrush Brush(string name, ElementTheme theme = ElementTheme.Dark) => new(Color(name, theme));
+    public static SolidColorBrush Brush(string name, ElementTheme theme = ElementTheme.Default) => new(Color(name, theme));
     public static Style Style(string name) => (Style)Application.Current.Resources[name];
 
     /// <summary>A shape from its short form, such as "M0,0 L10,10".</summary>
     public static Geometry Shape(FormattableString path) => (Geometry)XamlBindingHelper.ConvertValue(typeof(Geometry), FormattableString.Invariant(path));
     public static Geometry Shape(string path) => (Geometry)XamlBindingHelper.ConvertValue(typeof(Geometry), path);
 
-    /// <summary>From idle to flat out.</summary>
-    public static Color Heat(double load) => Level(load) switch
-    {
-        0 => Rgb(0x262723),
-        1 => Rgb(0x4A3222),
-        2 => Rgb(0x854B28),
-        3 => Rgb(0xD8713A),
-        _ => Rgb(0xFFB583),
-    };
+    /// <summary>From idle to flat out. High contrast has no shades: the busier, the more of the text's color.</summary>
+    public static Color Heat(double load, ElementTheme theme = ElementTheme.Default) => HighContrast ? Color("InkText").Fade(0.12 + 0.2 * Level(load)) : Color($"Heat{Level(load)}", theme);
     public static int Level(double load) => Math.Clamp((int)(load * 5), 0, 4);
     public static Color Rgb(uint hex) => global::Windows.UI.Color.FromArgb(255, (byte)(hex >> 16), (byte)(hex >> 8), (byte)hex);
 }

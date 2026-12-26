@@ -24,9 +24,7 @@ public sealed partial class AnswerTile : UserControl
         var alarm = isOdd || answer.Status is not ("ok" or "staged" or "cancelled");
         says = (Title(answer, isOdd), string.Join(' ', answer.Servers), answer.Output);
         TitleText.Text = says.Title;
-        TitleText.Style = Controls.Paint.Style(alarm ? "AlarmTitle" : "Title");
-        if (alarm) Outside.Style = Controls.Paint.Style("AlarmPanel");
-        Outside.Padding = new Thickness(22, 18, 22, 20);
+        if (alarm) Outside.Style = Controls.Paint.Style("NeedTile");
         ReviewButton.Visibility = answer.Status == "staged" ? Visibility.Visible : Visibility.Collapsed;
         OutputText.Text = answer.Output.Length > 0 ? answer.Output : "Done, nothing to say";
         if (answer.Output.Length == 0) OutputText.Style = Controls.Paint.Style("Reading");

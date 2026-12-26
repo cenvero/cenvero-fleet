@@ -79,6 +79,31 @@ public sealed class WireTests
     }
 
     [Fact]
+    public async Task ReadingIsTriedAgainAndChangingIsNot()
+    {
+        const string answer = "HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"id\":\"e1\"}";
+        await using (var daemon = new FakeDaemon(answer, drops: 1))
+        {
+            using var client = new FleetClient(daemon.Path);
+            await client.Exec("e1");
+        }
+        await using var other = new FakeDaemon(answer, drops: 1);
+        using var changing = new FleetClient(other.Path);
+        Assert.Equal("unreachable", (await Assert.ThrowsAsync<FleetError>(() => changing.Run("reboot", ["a"]))).Code);
+    }
+
+    [Fact]
+    public async Task ADaemonThatIsNotThereYetIsWaitedFor()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"f{Guid.NewGuid():N}.sock");
+        using var client = new FleetClient(path);
+        var asked = client.Run("uptime", ["a"]);
+        await Task.Delay(100);
+        await using var daemon = new FakeDaemon("HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"id\":\"e1\"}", path: path);
+        Assert.Equal("e1", await asked);
+    }
+
+    [Fact]
     public async Task NobodyThereIsALostConnection()
     {
         using var client = new FleetClient(Path.Combine(Path.GetTempPath(), "nobody.sock"));
@@ -100,21 +125,23 @@ public sealed class WireTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => { await foreach (var item in patient.Stream("/x", null, stop.Token)) seen.Add(item.Event); });
     }
 
-    /// <summary>Takes one request on a socket and gives a fixed answer.</summary>
+    /// <summary>Takes one request on a socket and gives a fixed answer, after it has hung up on some.</summary>
     private sealed class FakeDaemon : IAsyncDisposable
     {
         private readonly Socket door = new(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         private readonly CancellationTokenSource over = new();
         private readonly Task work;
-        public string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"f{Guid.NewGuid():N}.sock");
+        public string Path { get; }
         public string Request { get; private set; } = "";
 
-        public FakeDaemon(string answer, bool stays = false)
+        public FakeDaemon(string answer, bool stays = false, int drops = 0, string? path = null)
         {
+            Path = path ?? System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"f{Guid.NewGuid():N}.sock");
             door.Bind(new UnixDomainSocketEndPoint(Path));
             door.Listen();
             work = Task.Run(async () =>
             {
+                for (; drops > 0; drops--) (await door.AcceptAsync(over.Token)).Dispose();
                 using var wire = await door.AcceptAsync(over.Token);
                 var buffer = new byte[4096];
                 using var all = new MemoryStream();
@@ -130,6 +157,8 @@ public sealed class WireTests
                 await wire.SendAsync(Encoding.UTF8.GetBytes(answer), over.Token);
                 if (stays) await Task.Delay(Timeout.Infinite, over.Token);
                 wire.Shutdown(SocketShutdown.Both);
+                // Nobody else is let in, or a second try would wait here.
+                door.Dispose();
             });
         }
 

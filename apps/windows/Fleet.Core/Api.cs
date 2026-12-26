@@ -214,6 +214,8 @@ public sealed class Approval
     public List<Condition> Conditions { get; set => field = value ?? []; } = [];
     /// <summary>Present when it is a playbook run, which is decided about elsewhere.</summary>
     public ApprovalRun? Ansible { get; set; }
+    /// <summary>The same for a run of one of Fleet's own.</summary>
+    public ApprovalRun? Playbook { get; set; }
     public bool UnusualCharacters { get; set; }
     /// <summary>The job this is, when the command is exactly Fleet's own for it.</summary>
     public string? Task { get; set; }
@@ -229,6 +231,7 @@ public sealed class ApprovalRun
 {
     public string RunId { get; set => field = value ?? ""; } = "";
     public string Playbook { get; set => field = value ?? ""; } = "";
+    public string Title { get; set => field = value ?? ""; } = "";
 }
 
 public sealed class Approvals
@@ -389,4 +392,7 @@ public sealed class ErrorDetail
     public string Code { get; set => field = value ?? ""; } = "";
     public string Message { get; set => field = value ?? ""; } = "";
     public string? Hint { get; set; }
+    /// <summary>The step of a playbook it is about, from 0, and the field in it.</summary>
+    public int? Step { get; set; }
+    public string? Field { get; set; }
 }

@@ -11,15 +11,15 @@
         <DataTemplate x:Key="Wide" x:DataType="core:FileEntry">
             <Grid AutomationProperties.Name="{x:Bind Name}">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="28" />
+                    <ColumnDefinition Width="38" />
                     <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="90" />
-                    <ColumnDefinition Width="118" />
+                    <ColumnDefinition Width="110" />
+                    <ColumnDefinition Width="170" />
                 </Grid.ColumnDefinitions>
-                <FontIcon HorizontalAlignment="Left" FontSize="16" Foreground="{ThemeResource InkAccent}" Glyph="&#xE8D5;" Visibility="{x:Bind IsFolder}" />
-                <FontIcon HorizontalAlignment="Left" FontSize="16" Foreground="{ThemeResource InkText3}" Glyph="&#xE8A5;" Visibility="{x:Bind v:FilesPanel.IfFile(IsFolder, IsLink)}" />
-                <FontIcon HorizontalAlignment="Left" FontSize="16" Foreground="{ThemeResource InkText3}" Glyph="&#xE71B;" Visibility="{x:Bind IsLink}" />
-                <TextBlock Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource Plain}" Text="{x:Bind Name}" />
+                <FontIcon HorizontalAlignment="Left" FontSize="19" Foreground="{ThemeResource InkSign}" Glyph="&#xE8B7;" Visibility="{x:Bind IsFolder}" />
+                <FontIcon HorizontalAlignment="Left" FontSize="19" Foreground="{ThemeResource InkText3}" Glyph="&#xE8A5;" Visibility="{x:Bind v:FilesPanel.IfFile(IsFolder, IsLink)}" />
+                <FontIcon HorizontalAlignment="Left" FontSize="19" Foreground="{ThemeResource InkText3}" Glyph="&#xE71B;" Visibility="{x:Bind IsLink}" />
+                <TextBlock Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource Plain}" Text="{x:Bind Name}" FontSize="16" />
                 <TextBlock Grid.Column="2" VerticalAlignment="Center" HorizontalTextAlignment="Right" Style="{StaticResource Figures}" Text="{x:Bind v:FilesPanel.Size(IsFolder, Size)}" />
                 <TextBlock Grid.Column="3" VerticalAlignment="Center" HorizontalTextAlignment="Right" Style="{StaticResource Quiet}" Text="{x:Bind Changed}" />
             </Grid>
@@ -28,28 +28,28 @@
         <DataTemplate x:Key="Narrow" x:DataType="core:FileEntry">
             <Grid AutomationProperties.Name="{x:Bind Name}">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="28" />
+                    <ColumnDefinition Width="38" />
                     <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="90" />
+                    <ColumnDefinition Width="110" />
                 </Grid.ColumnDefinitions>
-                <FontIcon HorizontalAlignment="Left" FontSize="16" Foreground="{ThemeResource InkAccent}" Glyph="&#xE8D5;" Visibility="{x:Bind IsFolder}" />
-                <FontIcon HorizontalAlignment="Left" FontSize="16" Foreground="{ThemeResource InkText3}" Glyph="&#xE8A5;" Visibility="{x:Bind v:FilesPanel.IfFile(IsFolder, IsLink)}" />
-                <FontIcon HorizontalAlignment="Left" FontSize="16" Foreground="{ThemeResource InkText3}" Glyph="&#xE71B;" Visibility="{x:Bind IsLink}" />
-                <TextBlock Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource Plain}" Text="{x:Bind Name}" />
+                <FontIcon HorizontalAlignment="Left" FontSize="19" Foreground="{ThemeResource InkSign}" Glyph="&#xE8B7;" Visibility="{x:Bind IsFolder}" />
+                <FontIcon HorizontalAlignment="Left" FontSize="19" Foreground="{ThemeResource InkText3}" Glyph="&#xE8A5;" Visibility="{x:Bind v:FilesPanel.IfFile(IsFolder, IsLink)}" />
+                <FontIcon HorizontalAlignment="Left" FontSize="19" Foreground="{ThemeResource InkText3}" Glyph="&#xE71B;" Visibility="{x:Bind IsLink}" />
+                <TextBlock Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource Plain}" Text="{x:Bind Name}" FontSize="16" />
                 <TextBlock Grid.Column="2" VerticalAlignment="Center" HorizontalTextAlignment="Right" Style="{StaticResource Figures}" Text="{x:Bind v:FilesPanel.Size(IsFolder, Size)}" />
             </Grid>
         </DataTemplate>
     </UserControl.Resources>
-    <Border x:Name="Outside" Padding="0" Style="{StaticResource Panel}" AllowDrop="True" DragLeave="NoDrop" DragOver="OverDrop" Drop="Dropped">
+    <Border x:Name="Outside" Background="Transparent" AllowDrop="True" DragLeave="NoDrop" DragOver="OverDrop" Drop="Dropped">
         <Grid>
             <Grid.RowDefinitions>
-                <RowDefinition Height="46" />
+                <RowDefinition Height="60" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <Grid Padding="8,0,10,0" ColumnSpacing="4">
+            <Grid Margin="-10,-6,0,0" VerticalAlignment="Top" ColumnSpacing="4">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
@@ -58,25 +58,25 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <Button x:Name="BackButton" Click="GoBack" IsEnabled="False" Style="{StaticResource QuietButton}" AutomationProperties.Name="Back" ToolTipService.ToolTip="Back (Backspace)">
-                    <FontIcon FontSize="14" Glyph="&#xE72B;" />
+                    <FontIcon FontSize="17" Glyph="&#xE72B;" />
                 </Button>
                 <Button Grid.Column="1" Click="GoTop" Style="{StaticResource QuietButton}" AutomationProperties.Name="Top folder" ToolTipService.ToolTip="Top folder">
-                    <FontIcon FontSize="14" Glyph="&#xEDA2;" />
+                    <FontIcon FontSize="17" Glyph="&#xEDA2;" />
                 </Button>
-                <BreadcrumbBar x:Name="Crumbs" Grid.Column="2" VerticalAlignment="Center" FontSize="14" ItemClicked="OpenCrumb" />
+                <BreadcrumbBar x:Name="Crumbs" Grid.Column="2" VerticalAlignment="Center" FontSize="17" ItemClicked="OpenCrumb" />
                 <ProgressRing x:Name="Busy" Grid.Column="3" Width="16" Height="16" IsActive="False" />
                 <CommandBar Grid.Column="4" Margin="0,-1,-6,0" VerticalAlignment="Center" Background="Transparent" DefaultLabelPosition="Collapsed" IsDynamicOverflowEnabled="False" OverflowButtonVisibility="Collapsed">
-                    <AppBarButton Width="40" Click="NewFolder" Label="New folder" ToolTipService.ToolTip="New folder">
+                    <AppBarButton Width="48" Click="NewFolder" Label="New folder" ToolTipService.ToolTip="New folder">
                         <AppBarButton.Icon>
                             <FontIcon Glyph="&#xE8F4;" />
                         </AppBarButton.Icon>
                     </AppBarButton>
-                    <AppBarButton Width="40" Click="PickFiles" Label="Upload" ToolTipService.ToolTip="Upload files">
+                    <AppBarButton Width="48" Click="PickFiles" Label="Upload" ToolTipService.ToolTip="Upload files">
                         <AppBarButton.Icon>
                             <FontIcon Glyph="&#xE898;" />
                         </AppBarButton.Icon>
                     </AppBarButton>
-                    <AppBarButton Width="40" Click="Reload" Label="Refresh" ToolTipService.ToolTip="Refresh (F5)">
+                    <AppBarButton Width="48" Click="Reload" Label="Refresh" ToolTipService.ToolTip="Refresh (F5)">
                         <AppBarButton.Icon>
                             <FontIcon Glyph="&#xE72C;" />
                         </AppBarButton.Icon>
@@ -84,22 +84,23 @@
                 </CommandBar>
             </Grid>
 
-            <Grid Grid.Row="1" Padding="46,0,18,0" BorderBrush="{ThemeResource InkLine}" BorderThickness="0,1,0,1">
+            <Grid Grid.Row="1" Padding="38,0,0,6">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="90" />
-                    <ColumnDefinition x:Name="ChangedColumn" Width="118" />
+                    <ColumnDefinition Width="110" />
+                    <ColumnDefinition x:Name="ChangedColumn" Width="170" />
                 </Grid.ColumnDefinitions>
-                <TextBlock Margin="0,6,0,7" Style="{StaticResource Quiet}" FontSize="12" Text="Name" />
-                <TextBlock Grid.Column="1" Margin="0,6,0,7" HorizontalTextAlignment="Right" Style="{StaticResource Quiet}" FontSize="12" Text="Size" />
-                <TextBlock Grid.Column="2" Margin="0,6,0,7" HorizontalTextAlignment="Right" Style="{StaticResource Quiet}" FontSize="12" Text="Changed" />
+                <TextBlock  Style="{StaticResource Quiet}" FontSize="{StaticResource TypeSmall}" Text="Name" />
+                <TextBlock Grid.Column="1"  HorizontalTextAlignment="Right" Style="{StaticResource Quiet}" FontSize="{StaticResource TypeSmall}" Text="Size" />
+                <TextBlock Grid.Column="2"  HorizontalTextAlignment="Right" Style="{StaticResource Quiet}" FontSize="{StaticResource TypeSmall}" Text="Changed" />
             </Grid>
 
-            <ListView x:Name="Files" ItemTemplate="{StaticResource Wide}" Grid.Row="2" Padding="4,4,4,4" CanDragItems="False" DoubleTapped="OpenTapped" KeyDown="Key" SelectionChanged="Selected" SelectionMode="Extended" AutomationProperties.Name="Files">
+            <ListView x:Name="Files" ItemTemplate="{StaticResource Wide}" Grid.Row="2" Margin="-16,0" CanDragItems="False" DoubleTapped="OpenTapped" KeyDown="Key" SelectionChanged="Selected" SelectionMode="Extended" AutomationProperties.Name="Files">
                 <ListView.ItemContainerStyle>
                     <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
-                        <Setter Property="MinHeight" Value="30" />
-                        <Setter Property="Padding" Value="14,0,14,0" />
+                        <Setter Property="MinHeight" Value="48" />
+                        <Setter Property="Padding" Value="16,0,16,0" />
+                        <Setter Property="CornerRadius" Value="14" />
                         <Setter Property="HorizontalContentAlignment" Value="Stretch" />
                     </Style>
                 </ListView.ItemContainerStyle>
@@ -141,32 +142,32 @@
             </ListView>
             <StackPanel x:Name="Nothing" Grid.Row="2" MaxWidth="360" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8" Visibility="Collapsed">
                 <FontIcon x:Name="NothingSign" FontSize="30" Foreground="{ThemeResource InkText3}" Glyph="&#xE8B7;" />
-                <TextBlock x:Name="NothingTitle" HorizontalAlignment="Center" Style="{StaticResource Heading}" />
+                <TextBlock x:Name="NothingTitle" HorizontalAlignment="Center" Style="{StaticResource CardTitle}" />
                 <TextBlock x:Name="NothingText" HorizontalTextAlignment="Center" Style="{StaticResource Reading}" />
                 <Button x:Name="Retry" HorizontalAlignment="Center" Click="Reload" Content="Try again" />
             </StackPanel>
 
-            <Grid Grid.Row="3" Height="52" Padding="18,0,8,0" BorderBrush="{ThemeResource InkLine}" BorderThickness="0,1,0,0">
+            <Grid Grid.Row="3" Height="64">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBlock x:Name="Summary" VerticalAlignment="Center" Style="{StaticResource Reading}" FontSize="13" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
-                <StackPanel x:Name="Doing" Grid.Column="1" VerticalAlignment="Center" Orientation="Horizontal" Spacing="4">
-                    <Button Click="Compress" Style="{StaticResource QuietButton}" Padding="10,5,10,6" AutomationProperties.Name="Compress">
-                        <StackPanel Orientation="Horizontal" Spacing="7">
+                <TextBlock x:Name="Summary" VerticalAlignment="Center" Style="{StaticResource Reading}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                <StackPanel x:Name="Doing" Grid.Column="1" VerticalAlignment="Center" Orientation="Horizontal" Spacing="10">
+                    <Button Click="Compress" Style="{StaticResource SoftButton}" AutomationProperties.Name="Compress">
+                        <StackPanel Orientation="Horizontal" Spacing="9">
                             <FontIcon FontSize="14" Glyph="&#xE7B8;" />
                             <TextBlock Text="Compress" />
                         </StackPanel>
                     </Button>
-                    <Button Click="Download" Style="{StaticResource QuietButton}" Padding="10,5,10,6" AutomationProperties.Name="Download">
-                        <StackPanel Orientation="Horizontal" Spacing="7">
+                    <Button Click="Download" Style="{StaticResource SoftButton}" AutomationProperties.Name="Download">
+                        <StackPanel Orientation="Horizontal" Spacing="9">
                             <FontIcon FontSize="14" Glyph="&#xE896;" />
                             <TextBlock Text="Download" />
                         </StackPanel>
                     </Button>
-                    <Button Click="Delete" Style="{StaticResource QuietButton}" Padding="10,5,10,6" AutomationProperties.Name="Delete">
-                        <StackPanel Orientation="Horizontal" Spacing="7">
+                    <Button Click="Delete" Style="{StaticResource SoftButton}" AutomationProperties.Name="Delete">
+                        <StackPanel Orientation="Horizontal" Spacing="9">
                             <FontIcon FontSize="14" Glyph="&#xE74D;" />
                             <TextBlock Text="Delete" />
                         </StackPanel>

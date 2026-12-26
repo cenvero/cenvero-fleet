@@ -13,6 +13,12 @@ public sealed class FleetError(int status, string code, string message, string? 
     /// <summary>The technical side of it, for those who want to look.</summary>
     public string? Details { get; } = string.IsNullOrEmpty(details) ? null : details;
 
+    public bool IsUnreachable => Status == 0 && Code == "unreachable";
+
+    /// <summary>The step of a playbook it is about, from 0, and the field in it.</summary>
+    public int? Step { get; init; }
+    public string? Field { get; init; }
+
     /// <summary>The policy wants a yes first. The two parts of the API spell it differently.</summary>
     public bool WantsConfirmation => Code is "confirm-required" or "confirm_required";
 

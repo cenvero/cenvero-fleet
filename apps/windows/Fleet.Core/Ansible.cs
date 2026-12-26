@@ -3,7 +3,7 @@
 
 using System.Text.Json.Serialization;
 
-// Playbooks, as docs/ansible-api.md describes them.
+// Playbooks, as docs/ansible-api.md describes them. Folders and runs are the same for Fleet's own.
 namespace Fleet.Core.Ansible;
 
 public sealed class Status
@@ -55,14 +55,27 @@ public sealed class LibraryFolder
     public string Name { get; set => field = value ?? ""; } = "";
     public List<Playbook> Playbooks { get; set => field = value ?? []; } = [];
     public string? Error { get; set; }
+    /// <summary>Fleet's own folder, which is always there.</summary>
+    public bool Own { get; set; }
 }
 
 public sealed class Playbook
 {
     public string Path { get; set => field = value ?? ""; } = "";
     public string Name { get; set => field = value ?? ""; } = "";
+    /// <summary>Only Fleet's own have a title; those of Ansible are known by their file.</summary>
+    public string Title { get; set => field = value ?? ""; } = "";
+    public string About { get; set => field = value ?? ""; } = "";
+    public string Hosts { get; set => field = value ?? ""; } = "";
+    public int Steps { get; set; }
+    /// <summary>The kinds of its steps in order, each once.</summary>
+    public List<string> Kinds { get; set => field = value ?? []; } = [];
+    /// <summary>Why it cannot be run.</summary>
+    public string? Error { get; set; }
     public List<PlaybookPlay> Plays { get; set => field = value ?? []; } = [];
     public LastRun? LastRun { get; set; }
+    [JsonIgnore]
+    public string Heading => Title.Length > 0 ? Title : Name;
 }
 
 public sealed class PlaybookPlay
@@ -115,8 +128,32 @@ public sealed class TaskResult
     public string? Stdout { get; set; }
     public string? Stderr { get; set; }
     public string? Diff { get; set; }
+    /// <summary>What became of it when the run took things back.</summary>
+    public Undo? Undo { get; set; }
     [JsonIgnore]
     public bool IsBad => Status is "failed" or "unreachable";
+}
+
+/// <summary>Status is undone, failed or none.</summary>
+public sealed class Undo
+{
+    public string Status { get; set => field = value ?? ""; } = "";
+    public string? Message { get; set; }
+}
+
+/// <summary>What a run waits for a person to answer, and the servers it is about.</summary>
+public sealed class Question
+{
+    /// <summary>Another one each time something is asked.</summary>
+    public int Id { get; set; }
+    public string Text { get; set => field = value ?? ""; } = "";
+    public List<string> Servers { get; set => field = value ?? []; } = [];
+}
+
+public sealed class RunInput
+{
+    public string Label { get; set => field = value ?? ""; } = "";
+    public string Value { get; set => field = value ?? ""; } = "";
 }
 
 public sealed class Output
@@ -131,6 +168,12 @@ public sealed class Run
     public string State { get; set => field = value ?? ""; } = "";
     public string Playbook { get; set => field = value ?? ""; } = "";
     public string Name { get; set => field = value ?? ""; } = "";
+    public string Title { get; set => field = value ?? ""; } = "";
+    /// <summary>What was filled in; a secret only says where it is from.</summary>
+    public List<RunInput> Inputs { get; set => field = value ?? []; } = [];
+    public string? OnFail { get; set; }
+    /// <summary>Only while the state is asking.</summary>
+    public Question? Question { get; set; }
     public List<string> Servers { get; set => field = value ?? []; } = [];
     public bool Check { get; set; }
     public List<string> Options { get; set => field = value ?? []; } = [];
@@ -145,7 +188,11 @@ public sealed class Run
     public int LastSeq { get; set; }
 
     [JsonIgnore]
-    public bool IsOver => State is not ("running" or "waiting");
+    public bool IsOver => State is not ("running" or "waiting" or "asking");
+    [JsonIgnore]
+    public bool IsAsking => State == "asking" && Question is not null;
+    [JsonIgnore]
+    public string Heading => Title.Length > 0 ? Title : Name;
     [JsonIgnore]
     public IEnumerable<PlayTask> Tasks => Plays.SelectMany(p => p.Tasks);
 

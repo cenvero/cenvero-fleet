@@ -68,7 +68,7 @@ public sealed partial class RunPage : Page
     private void Enable() => RunButton.IsEnabled = Line.Text.Trim().Length > 0 && runner.Targets.Count > 0;
     private void Typed(object sender, TextChangedEventArgs args) { runner.Command = Line.Text; Enable(); }
     private void Key(object sender, KeyRoutedEventArgs args) { if (args.Key == VirtualKey.Enter && RunButton.IsEnabled && runner.Phase != Phase.Running) { args.Handled = true; Run(sender, args); } }
-    private void Lit(object sender, RoutedEventArgs args) => Well.BorderBrush = Controls.Paint.Brush("GlowAccent");
+    private void Lit(object sender, RoutedEventArgs args) => Well.BorderBrush = Controls.Paint.Brush("InkAccent");
     private void Unlit(object sender, RoutedEventArgs args) => Well.ClearValue(Border.BorderBrushProperty);
     private void Run(object sender, RoutedEventArgs args) => runner.Run(why => main.Confirm("Run this command?", why, "Run it"));
     private void Stop(object sender, RoutedEventArgs args) => runner.Stop();

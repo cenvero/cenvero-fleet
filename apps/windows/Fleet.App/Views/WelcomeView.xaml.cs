@@ -33,12 +33,12 @@ public sealed partial class WelcomeView : UserControl
         {
             FrameworkElement sign = i == setup.Step
                 ? new ProgressRing { Width = 16, Height = 16, MinWidth = 16, MinHeight = 16 }
-                : new FontIcon { FontSize = 16, Glyph = i < setup.Step ? "\uEC61" : "\uEA3A", Foreground = Drawn.Brush(i < setup.Step ? "GlowGreen" : "GlowText3") };
-            var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14 };
+                : new FontIcon { FontSize = 16, Glyph = i < setup.Step ? "\uEC61" : "\uEA3A", Foreground = Drawn.Brush(i < setup.Step ? "InkGreen" : "InkText3") };
+            var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16 };
             line.Children.Add(sign);
             line.Children.Add(new TextBlock
             {
-                Text = Setup.Steps[i], FontSize = 14, Foreground = Drawn.Brush(i > setup.Step ? "GlowText3" : "GlowText"),
+                Text = Setup.Steps[i], FontSize = 16, Foreground = Drawn.Brush(i > setup.Step ? "InkText3" : "InkText"),
                 FontWeight = i == setup.Step ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
             });
             Steps.Children.Add(line);

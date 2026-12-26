@@ -8,25 +8,21 @@
     xmlns:c="using:Fleet.App.Controls"
     xmlns:v="using:Fleet.App.Views">
     <ScrollViewer Style="{StaticResource PageScroller}">
-        <StackPanel Style="{StaticResource PageStack}">
+        <c:OpenPage>
             <v:PageHeader x:Name="Header" />
-            <Border x:Name="Bar" Padding="16,14,14,14" Style="{StaticResource Panel}">
-                <Grid ColumnSpacing="12">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <ComboBox x:Name="What" MinWidth="170" SelectionChanged="ChooseWhat" AutomationProperties.Name="What to compare" />
-                    <TextBox x:Name="Program" Grid.Column="1" Width="300" HorizontalAlignment="Left" IsSpellCheckEnabled="False" KeyDown="Key" PlaceholderText="Name of the program, such as nginx" TextChanged="Typed" Visibility="Collapsed" AutomationProperties.Name="Program" />
-                    <TextBlock Grid.Column="2" VerticalAlignment="Center" Style="{StaticResource Quiet}" Text="On" />
-                    <v:ServerPicker x:Name="Picker" Grid.Column="3" />
-                    <Button x:Name="GoButton" Grid.Column="4" Click="Go" Content="Compare" Style="{StaticResource AccentButtonStyle}" />
-                </Grid>
-            </Border>
-            <c:TilePanel x:Name="Answers" Narrowest="340" />
-        </StackPanel>
+            <Grid x:Name="Bar" Margin="0,48,0,0" ColumnSpacing="14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <ComboBox x:Name="What" MinWidth="210" SelectionChanged="ChooseWhat" AutomationProperties.Name="What to compare" />
+                <TextBox x:Name="Program" Grid.Column="1" Width="230" IsSpellCheckEnabled="False" KeyDown="Key" PlaceholderText="Name, such as nginx" TextChanged="Typed" Visibility="Collapsed" AutomationProperties.Name="Program" />
+                <v:ServerPicker x:Name="Picker" Grid.Column="2" />
+                <Button x:Name="GoButton" Grid.Column="3" MinHeight="48" Padding="26,10,26,12" Click="Go" Content="Compare" CornerRadius="24" Style="{StaticResource AccentButton}" />
+            </Grid>
+            <c:TilePanel x:Name="Answers" Margin="0,46,0,0" Gap="22" Most="3" Narrowest="330" />
+        </c:OpenPage>
     </ScrollViewer>
 </Page>

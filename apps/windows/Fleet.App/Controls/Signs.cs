@@ -6,7 +6,7 @@ using Microsoft.UI.Xaml.Media;
 namespace Fleet.App.Controls;
 
 /// <summary>How something stands: waiting, going on, done or in trouble. Words next to it say the same.</summary>
-public sealed partial class StateSign : Grid
+public sealed partial class StateSign : Grid, IDrawn
 {
     private readonly FontIcon icon = new() { FontSize = 16 };
     private readonly ProgressRing ring = new() { Width = 16, Height = 16, MinWidth = 16, MinHeight = 16, IsActive = false };
@@ -18,8 +18,9 @@ public sealed partial class StateSign : Grid
         Children.Add(icon);
         Children.Add(ring);
         Loaded += (_, _) => State = State;
-        ActualThemeChanged += (_, _) => State = State;
     }
+
+    public void Redraw() => State = State;
 
     public JobState State
     {
@@ -38,24 +39,25 @@ public sealed partial class StateSign : Grid
                 JobState.Cancelled => ("\uE738", "Text3"),
                 _ => ("\uEA3A", "Text3"),
             };
-            (icon.Glyph, icon.Foreground) = (glyph, Paint.Brush("Ink" + ink, ActualTheme));
+            (icon.Glyph, icon.Foreground) = (glyph, Paint.Brush("Ink" + ink));
         }
     }
 }
 
 /// <summary>A small square with a sign or a number in it, in a soft shade of its color.</summary>
-public sealed partial class Badge : Grid
+public sealed partial class Badge : Grid, IDrawn
 {
     private readonly TextBlock number = new() { FontSize = 17, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-    private readonly FontIcon icon = new() { FontSize = 14 };
+    private readonly FontIcon icon = new() { FontSize = 20 };
 
     public Badge()
     {
         (Width, Height, CornerRadius) = (30, 30, new CornerRadius(6));
         AutomationProperties.SetAccessibilityView(this, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
         Loaded += (_, _) => Draw();
-        ActualThemeChanged += (_, _) => Draw();
     }
+
+    public void Redraw() => Draw();
 
     /// <summary>Red, Green, Accent or Text3.</summary>
     public string Ink { get; set { field = value; Draw(); } } = "Text3";
@@ -64,7 +66,7 @@ public sealed partial class Badge : Grid
 
     private void Draw()
     {
-        var color = Paint.Color("Ink" + Ink, ActualTheme);
+        var color = Paint.Color("Ink" + Ink);
         Background = new SolidColorBrush(color.Fade(Paint.HighContrast ? 0 : 0.14));
         (number.Text, number.Foreground) = (Text, new SolidColorBrush(color));
         (icon.Glyph, icon.Foreground) = (Glyph, new SolidColorBrush(color));

@@ -8,98 +8,67 @@
     xmlns:c="using:Fleet.App.Controls"
     xmlns:v="using:Fleet.App.Views">
     <ScrollViewer Style="{StaticResource PageScroller}">
-        <StackPanel Style="{StaticResource PageStack}">
+        <c:OpenPage>
             <v:PageHeader x:Name="Header">
-                <SelectorBar x:Name="Spans" SelectionChanged="ChooseSpan" AutomationProperties.Name="Time shown">
-                    <SelectorBarItem Tag="1" Text="1 hour" />
-                    <SelectorBarItem Tag="24" Text="24 hours" />
-                    <SelectorBarItem Tag="168" Text="7 days" />
-                    <SelectorBarItem Tag="720" Text="30 days" />
-                </SelectorBar>
+                <Border Style="{StaticResource Switch}">
+                    <SelectorBar x:Name="Spans" Padding="0" SelectionChanged="ChooseSpan" AutomationProperties.Name="Time shown">
+                        <SelectorBarItem Style="{StaticResource SwitchItem}" Tag="1" Text="Hour" />
+                        <SelectorBarItem Style="{StaticResource SwitchItem}" Tag="24" Text="Day" />
+                        <SelectorBarItem Style="{StaticResource SwitchItem}" Tag="168" Text="Week" />
+                        <SelectorBarItem Style="{StaticResource SwitchItem}" Tag="720" Text="Month" />
+                    </SelectorBar>
+                </Border>
             </v:PageHeader>
-            <c:Stage>
-                <StackPanel Padding="26,24,26,20" Spacing="14">
-                    <c:Timeline x:Name="Line" />
-                    <StackPanel Margin="108,0,0,0" Orientation="Horizontal" Spacing="22">
-                        <StackPanel Orientation="Horizontal" Spacing="9">
-                            <TextBlock VerticalAlignment="Center" Style="{StaticResource GlowQuiet}" FontSize="13" Text="Idle" />
-                            <StackPanel x:Name="Shades" VerticalAlignment="Center" Orientation="Horizontal" Spacing="2">
+            <c:Timeline x:Name="Line" Margin="0,54,0,0" />
+            <c:SectionTitle x:Name="EventsTitle" Title="What happened" Margin="{StaticResource SpaceHeading}" />
+            <TextBlock x:Name="Nothing" Style="{StaticResource Reading}" Text="Nothing was recorded. Choose another moment above." />
+            <ItemsControl x:Name="Events" Margin="0,-8,0,0" IsTabStop="False">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="v:EventRow">
+                        <Grid Height="{StaticResource EventHeight}" ColumnSpacing="24">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock MinWidth="72" VerticalAlignment="Center" Style="{StaticResource Figures}" FontSize="16" Foreground="{ThemeResource InkText3}" Text="{x:Bind At}" />
+                            <c:Light Grid.Column="1" Health="{x:Bind Health}" />
+                            <StackPanel Grid.Column="2" VerticalAlignment="Center" Orientation="Horizontal" Spacing="7">
+                                <TextBlock Style="{StaticResource RowName}" Text="{x:Bind Title}" />
+                                <TextBlock MaxWidth="460" Style="{StaticResource Reading}" FontSize="{StaticResource TypeRow}" Text="{x:Bind Detail}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" ToolTipService.ToolTip="{x:Bind Detail}" />
+                                <Button Margin="-2,-6" Padding="8" Style="{StaticResource QuietButton}" Visibility="{x:Bind HasExact}" AutomationProperties.Name="What exactly" ToolTipService.ToolTip="What exactly">
+                                    <FontIcon FontSize="15" Foreground="{ThemeResource InkText3}" Glyph="&#xE946;" />
+                                    <Button.Flyout>
+                                        <Flyout>
+                                            <TextBlock MaxWidth="480" Style="{StaticResource Code}" FontSize="{StaticResource TypeSmall}" IsTextSelectionEnabled="True" Text="{x:Bind Exact}" TextWrapping="Wrap" />
+                                        </Flyout>
+                                    </Button.Flyout>
+                                </Button>
                             </StackPanel>
-                            <TextBlock VerticalAlignment="Center" Style="{StaticResource GlowQuiet}" FontSize="13" Text="Busy" />
-                        </StackPanel>
-                        <StackPanel Orientation="Horizontal" Spacing="9">
-                            <Path VerticalAlignment="Center" Data="M6,0 L12,6 L6,12 L0,6 Z" Fill="{ThemeResource GlowText}" />
-                            <TextBlock VerticalAlignment="Center" Style="{StaticResource GlowQuiet}" FontSize="13" Text="Deploy" />
-                        </StackPanel>
-                        <StackPanel Orientation="Horizontal" Spacing="9">
-                            <Path VerticalAlignment="Center" Data="M0,0 H10 V10 H0 Z" Fill="{ThemeResource GlowText}" />
-                            <TextBlock VerticalAlignment="Center" Style="{StaticResource GlowQuiet}" FontSize="13" Text="Playbook" />
-                        </StackPanel>
-                        <StackPanel Orientation="Horizontal" Spacing="9">
-                            <Path VerticalAlignment="Center" Data="M6.5,0 L13,11 L0,11 Z" Fill="{ThemeResource GlowRed}" />
-                            <TextBlock VerticalAlignment="Center" Style="{StaticResource GlowQuiet}" FontSize="13" Text="Alert" />
-                        </StackPanel>
-                    </StackPanel>
-                </StackPanel>
-            </c:Stage>
-            <Border Padding="22,18,22,20" Style="{StaticResource Panel}">
-                <Grid ColumnSpacing="28">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <StackPanel Spacing="12">
-                        <TextBlock x:Name="Between" Style="{StaticResource Heading}" AutomationProperties.LiveSetting="Polite" />
-                        <TextBlock x:Name="Nothing" Style="{StaticResource Reading}" Text="Nothing was recorded. Drag the frame on the time line to look elsewhere." />
-                        <ItemsControl x:Name="Events" IsTabStop="False">
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate x:DataType="v:EventRow">
-                                    <Grid Padding="0,4" ColumnSpacing="16">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="*" />
-                                        </Grid.ColumnDefinitions>
-                                        <TextBlock MinWidth="64" VerticalAlignment="Center" Style="{StaticResource Figures}" Foreground="{ThemeResource InkText3}" Text="{x:Bind At}" />
-                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
-                                            <TextBlock FontWeight="SemiBold" Style="{x:Bind TitleLook}" Text="{x:Bind Title}" />
-                                            <TextBlock MaxWidth="520" Style="{StaticResource Reading}" Text="{x:Bind Detail}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" ToolTipService.ToolTip="{x:Bind Detail}" />
-                                            <Button Margin="-2,-5" Padding="6" Style="{StaticResource QuietButton}" Visibility="{x:Bind HasExact}" AutomationProperties.Name="What exactly" ToolTipService.ToolTip="What exactly">
-                                                <FontIcon FontSize="14" Foreground="{ThemeResource InkText3}" Glyph="&#xE946;" />
-                                                <Button.Flyout>
-                                                    <Flyout>
-                                                        <TextBlock MaxWidth="440" Style="{StaticResource Code}" FontSize="12" IsTextSelectionEnabled="True" Text="{x:Bind Exact}" TextWrapping="Wrap" />
-                                                    </Flyout>
-                                                </Button.Flyout>
-                                            </Button>
-                                        </StackPanel>
-                                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2">
-                                            <ItemsControl IsTabStop="False" ItemsSource="{x:Bind Servers}">
-                                                <ItemsControl.ItemsPanel>
-                                                    <ItemsPanelTemplate>
-                                                        <StackPanel Orientation="Horizontal" Spacing="2" />
-                                                    </ItemsPanelTemplate>
-                                                </ItemsControl.ItemsPanel>
-                                                <ItemsControl.ItemTemplate>
-                                                    <DataTemplate x:DataType="v:StepLink">
-                                                        <HyperlinkButton Margin="0,-4" Padding="4,2" Click="{x:Bind Do}" Content="{x:Bind Title}" />
-                                                    </DataTemplate>
-                                                </ItemsControl.ItemTemplate>
-                                            </ItemsControl>
-                                            <TextBlock VerticalAlignment="Center" Style="{StaticResource Quiet}" Text="{x:Bind More}" ToolTipService.ToolTip="{x:Bind All}" />
-                                        </StackPanel>
-                                    </Grid>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
-                    </StackPanel>
-                    <StackPanel x:Name="Help" Grid.Column="2" Width="176" Spacing="8" Visibility="Collapsed">
-                        <Button HorizontalAlignment="Stretch" Click="Reconnect" Content="Try to reconnect" Style="{StaticResource AccentButtonStyle}" />
-                        <Button x:Name="OpenButton" HorizontalAlignment="Stretch" Click="Open" />
-                    </StackPanel>
-                </Grid>
-            </Border>
-        </StackPanel>
+                            <StackPanel Grid.Column="3" VerticalAlignment="Center" Orientation="Horizontal" Spacing="2">
+                                <ItemsControl IsTabStop="False" ItemsSource="{x:Bind Servers}">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <StackPanel Orientation="Horizontal" Spacing="4" />
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="v:StepLink">
+                                            <HyperlinkButton Padding="6,3,6,5" Click="{x:Bind Do}" Content="{x:Bind Title}" FontSize="{StaticResource TypeText}" />
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <TextBlock VerticalAlignment="Center" Style="{StaticResource Quiet}" Text="{x:Bind More}" ToolTipService.ToolTip="{x:Bind All}" />
+                            </StackPanel>
+                        </Grid>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <StackPanel x:Name="Help" Margin="0,26,0,0" Orientation="Horizontal" Spacing="{StaticResource GapButtons}" Visibility="Collapsed">
+                <Button Click="Reconnect" Content="Try to reconnect" Style="{StaticResource NeedAction}" />
+                <Button x:Name="OpenButton" VerticalAlignment="Center" Click="Open" />
+            </StackPanel>
+        </c:OpenPage>
     </ScrollViewer>
 </Page>

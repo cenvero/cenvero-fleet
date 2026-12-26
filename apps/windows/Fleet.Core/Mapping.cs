@@ -96,6 +96,10 @@ public static class Mapping
         return new Insight(item.Id, item.Server ?? "", kind, item.Title, Words(item), Even(item.Series), [.. steps.Take(3)]) { Alerts = item.AlertIds };
     }
 
+    /// <summary>A playbook that waits for an answer is a matter for the user, too.</summary>
+    public static Insight ToInsight(this Ansible.Run run) => new($"question:{run.Id}:{run.Question!.Id}:{string.Join(',', run.Question.Servers)}", "", InsightKind.Question, $"“{run.Heading}” waits for your answer",
+        run.Question.Text, [], [new InsightStep("answer", "Look at it", Run: run.Id)]);
+
     /// <summary>Readings at any times as at most 60 equal steps.</summary>
     private static List<double?> Even(List<Api.InsightPoint> points) => points.Count <= 60
         ? [.. points.Select(p => (double?)p.Value / 100)]
@@ -170,6 +174,49 @@ public static class Wording
                calm == 0 ? "" : calm == 1 ? "The other one is running normally." : $"The other {Spelled(calm).ToLowerInvariant()} are running normally.");
     }
 
+    /// <summary>How far something is that says "Installing 9 of 14"; null when it does not say.</summary>
+    public static double? Share(string? words)
+    {
+        if (words is null) return null;
+        var parts = words.Split(' ');
+        for (var i = 1; i < parts.Length - 1; i++)
+            if (parts[i] == "of" && int.TryParse(parts[i - 1], NumberStyles.None, Plain, out var done) && int.TryParse(parts[i + 1].TrimEnd(',', '.'), NumberStyles.None, Plain, out var all) && all > 0) return Math.Clamp((double)done / all, 0, 1);
+        return null;
+    }
+
+    /// <summary>What the course of a reading says, for people who do not want to read a curve. From 0 to 1, oldest first.</summary>
+    public static string Course(IReadOnlyList<double?>? series, double? now)
+    {
+        if (now is null) return "No reading yet";
+        var known = (series ?? []).OfType<double>().ToList();
+        if (known.Count < 6) return "The curve starts with the next readings";
+        var middle = known.Order().ElementAt(known.Count / 2);
+        // A peak is well above the usual, and over again.
+        var peaks = 0;
+        var up = false;
+        foreach (var value in known)
+        {
+            var high = value > middle + (up ? 0.08 : 0.14);
+            if (high && !up) peaks++;
+            up = high;
+        }
+        if (peaks is > 0 and <= 3) return up ? "Busier than usual" : peaks switch { 1 => "One short peak today", 2 => "Two short peaks today", _ => "Three short peaks today" };
+        if (peaks > 3) return "Up and down all day";
+        var third = Math.Max(1, known.Count / 3);
+        var change = known.TakeLast(third).Average() - known.Take(third).Average();
+        return change > 0.04 ? "Slowly rising" : change < -0.04 ? "Slowly falling" : middle > 0.75 ? "High all day" : middle < 0.12 ? "Quiet all day" : "The same all day";
+    }
+
+    /// <summary>A long sentence in two lines of about the same length, as it looks best in large type.</summary>
+    public static string InTwo(string sentence)
+    {
+        if (sentence.Length <= 19 || sentence.Contains('\n')) return sentence;
+        var best = -1;
+        for (var at = sentence.IndexOf(' '); at > 0; at = sentence.IndexOf(' ', at + 1))
+            if (best < 0 || Math.Abs(sentence.Length - 1 - 2 * at) < Math.Abs(sentence.Length - 1 - 2 * best)) best = at;
+        return best < 0 ? sentence : sentence[..best] + "\n" + sentence[(best + 1)..];
+    }
+
     public static (string Title, string More) Story(Past past)
     {
         var trouble = past.Events.Where(e => e.IsTrouble).ToList();
@@ -209,14 +256,18 @@ public static class Wording
     {
         if (run is null) return "Not run yet";
         string kind = run.Check ? "Trial run" : "Run", when = Ago(run.CreatedAt, now);
-        var bad = run.Recap.Count(r => r.Status is "failed" or "unreachable");
+        // Those that never had their turn have not finished either.
+        var bad = run.Recap.Count(r => r.Status is "failed" or "unreachable" or "skipped" or "");
         return run.State switch
         {
             "running" => run.CurrentTask is { Length: > 0 } task ? $"Now: {task}" : $"{kind} in progress",
             "waiting" => "Waits for approval",
+            "asking" => "Waits for your answer",
+            "interrupted" => $"{kind} {when} was cut off, because Fleet was stopped",
             "succeeded" => run.Recap.Any(r => r.Changed > 0) ? $"{kind} {when}. Everything worked." : $"{kind} {when}. Nothing had to change.",
+            "failed" when run.Servers.Count == 1 => $"{kind} {when}. It did not work.",
             "failed" => $"{kind} {when}. {run.Servers.Count - bad} of {run.Servers.Count} servers finished.",
-            "canceled" => $"{kind} {when}, stopped",
+            "canceled" => string.IsNullOrEmpty(run.Error) ? $"{kind} {when}, stopped" : $"{kind} {when}, stopped. {run.Error}",
             _ => string.IsNullOrEmpty(run.Error) ? $"{kind} {when} did not work" : run.Error,
         };
     }
