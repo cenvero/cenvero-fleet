@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/cenvero/fleet/internal/fsx"
 )
 
 // TagStore is a small standalone key=value tag store for servers. Tags are
@@ -93,7 +95,7 @@ func (s *TagStore) write(doc tagsDocument) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("write tags: %w", err)
 	}
-	if err := os.Rename(tmpPath, s.path); err != nil {
+	if err := fsx.Replace(tmpPath, s.path); err != nil {
 		return fmt.Errorf("write tags: %w", err)
 	}
 	return nil

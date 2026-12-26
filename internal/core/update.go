@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/cenvero/fleet/internal/logs"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/internal/update"
@@ -239,7 +240,7 @@ func writeUpdateCache(path string, cache homebrewHintCache) {
 		_ = os.Remove(tmpPath)
 		return
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	if err := fsx.Replace(tmpPath, path); err != nil {
 		_ = os.Remove(tmpPath)
 	}
 }

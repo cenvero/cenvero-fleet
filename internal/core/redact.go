@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"sync"
+
+	"github.com/cenvero/fleet/internal/fsx"
 )
 
 // RedactPlaceholder replaces every match of a redaction pattern in exec output.
@@ -297,7 +299,7 @@ func (s *RedactStore) persist(patterns []string, useDefaults bool) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("write policy: %w", err)
 	}
-	if err := os.Rename(tmpPath, s.path); err != nil {
+	if err := fsx.Replace(tmpPath, s.path); err != nil {
 		return fmt.Errorf("write policy: %w", err)
 	}
 	return nil

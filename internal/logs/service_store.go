@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/cenvero/fleet/internal/logtail"
 	"github.com/cenvero/fleet/pkg/proto"
 )
@@ -448,6 +449,7 @@ func cachedLineCount(path string, info os.FileInfo) (int, bool) {
 }
 
 func rememberLineCount(path string, info os.FileInfo, lines int) {
+	fsx.PinIdentity(info)
 	lineCounts.Lock()
 	defer lineCounts.Unlock()
 	if len(lineCounts.entries) >= maxLineCountEntries {
@@ -513,7 +515,7 @@ func (s *ServiceStore) writeCursor(serverName, serviceName string, cursor logCur
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("write log cursor: %w", err)
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	if err := fsx.Replace(tmpPath, path); err != nil {
 		return fmt.Errorf("write log cursor: %w", err)
 	}
 	return nil

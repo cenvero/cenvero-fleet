@@ -319,23 +319,6 @@ func OpenLocalDirIn(parent *os.Root, name, path string, perm os.FileMode) (*os.R
 	return r, nil
 }
 
-// statPinned is os.Stat for an info that is compared with a later one. See
-// pinFileIdentity.
-func statPinned(path string) (os.FileInfo, error) {
-	// codeql[go/path-injection] only the metadata of a path fleet built or the operator chose is read
-	info, err := os.Stat(path)
-	if err == nil {
-		pinFileIdentity(info)
-	}
-	return info, err
-}
-
-// pinFileIdentity makes info keep the identity of the file it describes. On
-// Windows an info that was read by path looks the identity up only when it is
-// first given to os.SameFile. By then another file may have the name, and the
-// two would be taken for one.
-func pinFileIdentity(info os.FileInfo) { _ = os.SameFile(info, info) }
-
 // LocalPathError gives an error of an operation on an opened folder the
 // operation and full path it was about: os.Root only knows the entry's name.
 func LocalPathError(op, path string, err error) error {

@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+
+	"github.com/cenvero/fleet/internal/fsx"
 )
 
 // BaselineStore is a small standalone per-server config baseline store. Each
@@ -126,7 +128,7 @@ func (s *BaselineStore) Save(b Baseline) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("write baseline: %w", err)
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	if err := fsx.Replace(tmpPath, path); err != nil {
 		return fmt.Errorf("write baseline: %w", err)
 	}
 	return nil

@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/cenvero/fleet/internal/logs"
 	"github.com/cenvero/fleet/internal/safetext"
 	"github.com/cenvero/fleet/internal/store"
@@ -199,7 +200,7 @@ func SaveActiveConfigDir(configDir string) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmpName, locator)
+	return fsx.Replace(tmpName, locator)
 }
 
 // ClearActiveConfigDir removes the locator only when it names configDir.
@@ -506,7 +507,7 @@ func writeConfigFile(path string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("flush config file: %w", err)
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	if err := fsx.Replace(tmpPath, path); err != nil {
 		return fmt.Errorf("replace config file: %w", err)
 	}
 	return nil

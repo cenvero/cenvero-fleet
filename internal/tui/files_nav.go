@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/fsx"
 	tea "github.com/charmbracelet/bubbletea"
 	zone "github.com/lrstanley/bubblezone"
 )
@@ -277,7 +278,7 @@ func (m *filesModel) saveBookmarks() {
 		m.setStatus(levelWarn, "could not save bookmarks: "+err.Error())
 		return
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := fsx.Replace(tmp, path); err != nil {
 		_ = os.Remove(tmp)
 		m.setStatus(levelWarn, "could not save bookmarks: "+err.Error())
 	}

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/cenvero/fleet/internal/logs"
 )
 
@@ -157,7 +158,7 @@ func (s *TokenStore) write(doc tokensDocument) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("write tokens: %w", err)
 	}
-	if err := os.Rename(tmpPath, s.path); err != nil {
+	if err := fsx.Replace(tmpPath, s.path); err != nil {
 		return fmt.Errorf("write tokens: %w", err)
 	}
 	return nil

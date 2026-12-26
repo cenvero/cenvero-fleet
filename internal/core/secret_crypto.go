@@ -21,6 +21,8 @@ import (
 
 	"golang.org/x/crypto/hkdf"
 	"golang.org/x/crypto/ssh"
+
+	"github.com/cenvero/fleet/internal/fsx"
 )
 
 // secret_crypto.go holds the encryption-at-rest helpers for SecretStore. Secret
@@ -477,7 +479,7 @@ func writePinnedSource(keysDir, id string) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("write secret key source pin: %w", err)
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	if err := fsx.Replace(tmpPath, path); err != nil {
 		return fmt.Errorf("write secret key source pin: %w", err)
 	}
 	return nil
@@ -539,7 +541,7 @@ func loadOrCreateSecretKeyFile(keysDir string) ([]byte, error) {
 	if err := tmp.Close(); err != nil {
 		return nil, fmt.Errorf("write secret key: %w", err)
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	if err := fsx.Replace(tmpPath, path); err != nil {
 		// A racing writer may have created it first; fall back to its contents.
 		if existing, rerr := os.ReadFile(path); rerr == nil && len(existing) >= 32 { // #nosec G304 -- path is a fixed filename beneath the controller keys directory
 			return existing[:32], nil

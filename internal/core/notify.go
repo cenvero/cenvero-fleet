@@ -25,6 +25,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/cenvero/fleet/internal/fsx"
 )
 
 // NotifyStore is a small standalone store of notification targets (webhooks and
@@ -207,7 +209,7 @@ func (s *NotifyStore) write(doc notifyDocument) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("write notify targets: %w", err)
 	}
-	if err := os.Rename(tmpPath, s.path); err != nil {
+	if err := fsx.Replace(tmpPath, s.path); err != nil {
 		return fmt.Errorf("write notify targets: %w", err)
 	}
 	return nil

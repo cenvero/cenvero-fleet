@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/cenvero/fleet/internal/store"
 )
 
@@ -442,7 +443,7 @@ func (a *backupArchive) addFile(name string, mode os.FileMode, modTime time.Time
 // to spoolPath and returns the opened file's info. It reads at most one byte
 // more than limit, and fails if there was more.
 func spoolConfigFile(root *os.Root, rel string, walked os.FileInfo, spoolPath string, limit int64) (os.FileInfo, error) {
-	pinFileIdentity(walked)
+	fsx.PinIdentity(walked)
 	src, err := root.OpenFile(rel, os.O_RDONLY|oNoFollow, 0)
 	if err != nil {
 		return nil, fmt.Errorf("open config entry %q: %w", rel, err)

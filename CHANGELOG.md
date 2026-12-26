@@ -263,6 +263,12 @@ Output and files:
 - **The terminal file manager** can change only the case of a name on Windows and on Windows servers.
 - **Scoped tokens and the web console on Windows** can use files in your temp folder.
 - **`fleet file edit` on Windows** opens server files whose names Windows does not allow.
+- **Saving settings on Windows** no longer fails with "Access is denied" while another fleet process
+  reads the same file.
+- **Paths such as `C:\data`** work on a Windows server right after it was added.
+- **Moving a folder onto a file on a Windows server** is refused instead of replacing the file.
+- **A program or settings file that was replaced** by one of the same size and time is noticed on Windows.
+- **A command the daemon refuses** says why, on Windows and macOS too, instead of "connection reset".
 - **Downloading a folder on Windows** refuses names that Windows can't have, such as `a:b` or `NUL`.
   The data of `a:b` disappeared in a hidden part of the file `a`.
 - **Folders that are links.** Downloading or saving to a file in one failed, and `/tmp` is one on every

@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	fleetcrypto "github.com/cenvero/fleet/internal/crypto"
+	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/cenvero/fleet/internal/logs"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/term"
@@ -55,7 +56,7 @@ func (a *App) currentDiskCrypto() (CryptoConfig, bool) {
 		return CryptoConfig{}, false
 	}
 	path := ConfigPath(a.ConfigDir)
-	info, err := statPinned(path)
+	info, err := fsx.StatPinned(path)
 	if err != nil {
 		return CryptoConfig{}, false
 	}

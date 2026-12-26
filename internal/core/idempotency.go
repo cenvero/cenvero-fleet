@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/cenvero/fleet/internal/fsx"
 )
 
 // IdempotencyStore is a controller-side cache that maps an idempotency key to a
@@ -127,7 +129,7 @@ func (s *IdempotencyStore) write(doc idempotencyDocument) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("write idempotency cache: %w", err)
 	}
-	if err := os.Rename(tmpPath, s.path); err != nil {
+	if err := fsx.Replace(tmpPath, s.path); err != nil {
 		return fmt.Errorf("write idempotency cache: %w", err)
 	}
 	return nil

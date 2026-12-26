@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/cenvero/fleet/internal/safetext"
 	"github.com/cenvero/fleet/internal/version"
 )
@@ -284,7 +285,7 @@ func writeHelperFile(path string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmpPath, path)
+	return fsx.Replace(tmpPath, path)
 }
 
 func truncateHelperText(s string) string {
@@ -847,7 +848,7 @@ func RunHelper(ctx context.Context, configDir string, opts HelperOptions) (err e
 			return fmt.Errorf("locate the fleet binary: %w", err)
 		}
 	}
-	if r.exeInfo, err = statPinned(r.exe); err != nil {
+	if r.exeInfo, err = fsx.StatPinned(r.exe); err != nil {
 		return fmt.Errorf("stat %s: %w", r.exe, err)
 	}
 	started = true
@@ -953,7 +954,7 @@ func copyLogFile(src, dst string) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmpPath, dst)
+	return fsx.Replace(tmpPath, dst)
 }
 
 // stderrIsHelperLog reports whether this process's stderr is configDir's

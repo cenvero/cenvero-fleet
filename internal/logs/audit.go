@@ -16,6 +16,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/cenvero/fleet/internal/fsx"
 )
 
 // AuditEntry is one appended audit record.
@@ -635,7 +637,7 @@ func writeAuditHead(path string, head AuditHead) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("write audit head record: %w", err)
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	if err := fsx.Replace(tmpPath, path); err != nil {
 		return fmt.Errorf("write audit head record: %w", err)
 	}
 	return nil

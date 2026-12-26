@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/cenvero/fleet/internal/fsx"
 )
 
 // On Windows a running executable cannot be replaced or deleted, and the
@@ -97,7 +99,7 @@ func copyExecutable(src, dst, dir string) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpPath, dst); err != nil {
+	if err := fsx.Replace(tmpPath, dst); err != nil {
 		return fmt.Errorf("copy the fleet binary for the helper: %w", err)
 	}
 	return nil

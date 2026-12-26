@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/cenvero/fleet/internal/transport"
 )
 
@@ -228,7 +229,7 @@ func (s *JobStore) write(doc jobsDocument) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("write jobs: %w", err)
 	}
-	if err := os.Rename(tmpPath, s.path); err != nil {
+	if err := fsx.Replace(tmpPath, s.path); err != nil {
 		return fmt.Errorf("write jobs: %w", err)
 	}
 	return nil

@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/cenvero/fleet/internal/fsx"
 )
 
 // FL-001 dead-man's-switch.
@@ -161,7 +163,7 @@ func (s *GuardStore) write(doc guardsDocument) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("write guards: %w", err)
 	}
-	if err := os.Rename(tmpPath, s.path); err != nil {
+	if err := fsx.Replace(tmpPath, s.path); err != nil {
 		return fmt.Errorf("write guards: %w", err)
 	}
 	return nil

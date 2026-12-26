@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/cenvero/fleet/internal/logs"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/internal/update"
@@ -275,7 +276,7 @@ func writeAgentSyncState(configDir string, state AgentSyncState) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmpPath, path)
+	return fsx.Replace(tmpPath, path)
 }
 
 // AgentSyncRunning reports whether an agent sync currently holds the run lock.

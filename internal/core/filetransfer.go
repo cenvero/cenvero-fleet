@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/cenvero/fleet/internal/logs"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/pkg/proto"
@@ -1929,7 +1930,7 @@ func joinIntoDirectory(style TargetPathStyle, dir, name string) (string, error) 
 // between is refused too.
 func openUploadSource(localPath string) (*os.File, os.FileInfo, error) {
 	// codeql[go/path-injection] operator-chosen controller path (a CLI/TUI argument, or a web UI path already vetted by cleanLocal and the protected-path guard), not attacker input
-	before, err := statPinned(localPath)
+	before, err := fsx.StatPinned(localPath)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open local file: %w", err)
 	}

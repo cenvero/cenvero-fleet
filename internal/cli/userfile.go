@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/cenvero/fleet/internal/fsx"
 )
 
 // rewriteUserFile replaces the content of a file that belongs to the user (a
@@ -50,7 +52,7 @@ func rewriteUserFile(path string, before, after []byte) (backup string, err erro
 	if now, err := os.ReadFile(target); err != nil || !bytes.Equal(now, before) { // #nosec G304 -- the user's own file, resolved above
 		return fail(fmt.Errorf("%s changed while it was being updated, so it was left alone; try again", path))
 	}
-	if err := os.Rename(tmp.Name(), target); err != nil {
+	if err := fsx.Replace(tmp.Name(), target); err != nil {
 		return fail(err)
 	}
 	return backup, nil

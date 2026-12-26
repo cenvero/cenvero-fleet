@@ -23,6 +23,7 @@ import (
 	"time"
 
 	fleetcrypto "github.com/cenvero/fleet/internal/crypto"
+	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/cenvero/fleet/internal/logs"
 	"github.com/cenvero/fleet/internal/safetext"
 	"github.com/cenvero/fleet/internal/transport"
@@ -1104,7 +1105,7 @@ func writePublicFileAtomic(path string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmpPath, path)
+	return fsx.Replace(tmpPath, path)
 }
 
 // DefaultEnrollSecretTTL is how long a newly minted reverse enrollment token

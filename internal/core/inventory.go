@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/cenvero/fleet/internal/fsx"
 )
 
 // InventorySchemaVersion is the stable version of the JSON inventory schema.
@@ -273,7 +275,7 @@ func SaveInventory(configDir string, inv Inventory) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("write inventory: %w", err)
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	if err := fsx.Replace(tmpPath, path); err != nil {
 		return fmt.Errorf("write inventory: %w", err)
 	}
 	return nil

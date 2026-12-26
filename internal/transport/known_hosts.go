@@ -21,6 +21,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
+
+	"github.com/cenvero/fleet/internal/fsx"
 )
 
 // pinMu serializes, within this process, every read-decide-write of a
@@ -798,7 +800,7 @@ func atomicWriteKnownHosts(path string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("flush known_hosts temp: %w", err)
 	}
-	if err := os.Rename(tmpPath, target); err != nil {
+	if err := fsx.Replace(tmpPath, target); err != nil {
 		return fmt.Errorf("rename known_hosts into place: %w", err)
 	}
 	return nil

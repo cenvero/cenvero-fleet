@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/cenvero/fleet/internal/safetext"
 	"github.com/cenvero/fleet/internal/version"
 )
@@ -183,7 +184,7 @@ func writeDaemonPIDFile(configDir string, pid int) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("write daemon pid file: %w", err)
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	if err := fsx.Replace(tmpPath, path); err != nil {
 		return fmt.Errorf("write daemon pid file: %w", err)
 	}
 	return nil

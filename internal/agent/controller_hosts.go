@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/cenvero/fleet/pkg/proto"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
@@ -364,7 +365,7 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	if err := fsx.Replace(tmpPath, path); err != nil {
 		return err
 	}
 	// The new contents are in place; syncing the directory only makes the

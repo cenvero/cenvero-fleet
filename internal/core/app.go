@@ -29,6 +29,7 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/cenvero/fleet/internal/alerts"
 	"github.com/cenvero/fleet/internal/crypto"
+	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/cenvero/fleet/internal/logs"
 	"github.com/cenvero/fleet/internal/notify"
 	"github.com/cenvero/fleet/internal/safetext"
@@ -975,7 +976,7 @@ func (a *App) writeServerFile(server ServerRecord) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("write server %s: %w", server.Name, err)
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	if err := fsx.Replace(tmpPath, path); err != nil {
 		return fmt.Errorf("write server %s: %w", server.Name, err)
 	}
 	return nil

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/cenvero/fleet/internal/fsx"
 )
 
 // SecretStore is a small standalone named-secret store (FL-004, controller-side
@@ -252,7 +254,7 @@ func (s *SecretStore) write(doc secretsDocument) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("write secrets: %w", err)
 	}
-	if err := os.Rename(tmpPath, s.path); err != nil {
+	if err := fsx.Replace(tmpPath, s.path); err != nil {
 		return fmt.Errorf("write secrets: %w", err)
 	}
 	return nil

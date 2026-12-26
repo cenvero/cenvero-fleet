@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/cenvero/fleet/internal/fsx"
 )
 
 const (
@@ -614,6 +616,7 @@ func openTrustedFile(path string) (*os.File, os.FileInfo, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	fsx.PinIdentity(before)
 	if !before.Mode().IsRegular() {
 		return nil, nil, untrustedFileError{fmt.Errorf("%s is not a regular file", path)}
 	}
