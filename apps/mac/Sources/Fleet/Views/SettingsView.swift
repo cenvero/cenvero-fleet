@@ -59,7 +59,7 @@ struct SettingsView: View {
             Tab(value: 3) { appUpdates } label: { Label("Updates", systemImage: "arrow.down.circle") }
             Tab(value: 4) { controller } label: { Label("Fleet", systemImage: "point.3.connected.trianglepath.dotted") }
         }
-        .formStyle(.grouped).font(.reading).monospacedDigit().tint(Ink.text2)
+        .formStyle(.grouped).toggleStyle(.switch).font(.reading).monospacedDigit().tint(Ink.text2)
         .frame(width: 580 * Metrics.zoom, height: 410 * Metrics.zoom)
     }
 

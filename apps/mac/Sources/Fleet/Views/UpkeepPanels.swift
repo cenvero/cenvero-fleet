@@ -37,7 +37,7 @@ struct HealthPanel: View {
         .task(id: model.features.health?.servers.first { $0.server == server }?.asOf) { await look(again: false) }
     }
 
-    private static func rank(_ state: String) -> Int { state == "problem" ? 0 : state == "unknown" ? 1 : 2 }
+    private static func rank(_ state: String) -> Int { state == "problem" ? 0 : state == "unknown" ? 2 : 1 }
 
     private func look(again: Bool) async {
         guard let client = model.client else { return }
