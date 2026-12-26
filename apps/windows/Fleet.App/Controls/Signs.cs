@@ -32,7 +32,8 @@ public sealed partial class StateSign : Grid
             var (glyph, ink) = value switch
             {
                 JobState.Done => ("\uEC61", "Green"),
-                JobState.Failed or JobState.Refused => ("\uEB90", "Red"),
+                JobState.Failed => ("\uEB90", "Red"),
+                JobState.Refused => ("\uE946", "Text3"),
                 JobState.Approval => ("\uE8D7", "Accent"),
                 JobState.Cancelled => ("\uE738", "Text3"),
                 _ => ("\uEA3A", "Text3"),

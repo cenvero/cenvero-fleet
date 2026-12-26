@@ -125,6 +125,8 @@ public sealed class Event
     public string Title { get; set => field = value ?? ""; } = "";
     public string Detail { get; set => field = value ?? ""; } = "";
     public string Ref { get; set => field = value ?? ""; } = "";
+    /// <summary>The job that did it, when it was one of Fleet's own.</summary>
+    public string? Task { get; set; }
 }
 
 public sealed class History
@@ -212,6 +214,8 @@ public sealed class Approval
     /// <summary>Present when it is a playbook run, which is decided about elsewhere.</summary>
     public ApprovalRun? Ansible { get; set; }
     public bool UnusualCharacters { get; set; }
+    /// <summary>The job this is, when the command is exactly Fleet's own for it.</summary>
+    public string? Task { get; set; }
 }
 
 public sealed class ApprovalRun

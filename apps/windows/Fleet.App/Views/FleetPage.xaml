@@ -42,17 +42,17 @@
             <StackPanel Orientation="Horizontal" Spacing="6">
                 <TextBlock x:Name="MarkedText" Margin="0,0,8,0" VerticalAlignment="Center" Style="{StaticResource Name}" AutomationProperties.LiveSetting="Polite" />
                 <CommandBar x:Name="MarkedCommands" Background="Transparent" DefaultLabelPosition="Right" IsDynamicOverflowEnabled="False" OverflowButtonVisibility="Collapsed">
-                    <AppBarButton Click="InstallMarked" Label="Install updates">
+                    <AppBarButton x:Name="InstallButton" Click="InstallMarked" Label="Install updates">
                         <AppBarButton.Icon>
                             <FontIcon Glyph="&#xE896;" />
                         </AppBarButton.Icon>
                     </AppBarButton>
-                    <AppBarButton Click="RestartServices" Label="Restart a service">
+                    <AppBarButton x:Name="ServiceButton" Click="RestartServices" Label="Restart a service">
                         <AppBarButton.Icon>
                             <FontIcon Glyph="&#xE9F5;" />
                         </AppBarButton.Icon>
                     </AppBarButton>
-                    <AppBarButton Click="RestartMarked" Label="Restart">
+                    <AppBarButton x:Name="RestartButton" Click="RestartMarked" Label="Restart">
                         <AppBarButton.Icon>
                             <FontIcon Glyph="&#xE777;" />
                         </AppBarButton.Icon>

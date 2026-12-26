@@ -84,7 +84,7 @@ internal sealed partial class JobCard : UserControl
         outside.BorderBrush = Paint.Brush("InkLine", ActualTheme);
         sign.State = run.Sign;
         (title.Text, more.Text) = (run.Words, run.Where(main.Model.Now));
-        stop.Visibility = run.IsOver ? Visibility.Collapsed : Visibility.Visible;
+        stop.Visibility = run.CanStop ? Visibility.Visible : Visibility.Collapsed;
         stop.Tag ??= Once(run);
         (bar.Value, bar.Visibility) = (run.Progress, run.IsOver || run.Total == 1 ? Visibility.Collapsed : Visibility.Visible);
         for (var i = 0; i < run.Results.Count; i++)

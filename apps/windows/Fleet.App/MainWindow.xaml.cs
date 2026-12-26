@@ -428,8 +428,8 @@ public sealed partial class MainWindow : Window
             yield return new("\uE977", name, server.Doing, () => Open(name));
             if (server.Health == Health.Offline) yield return new("\uE703", $"Reconnect {name}", "", () => Model.Reconnect(name));
             yield return new("\uE8B7", $"Files on {name}", "", () => Open(name, Part.Files));
-            if (Model.Jobs.Offer("install-updates") is not null) yield return new("\uE896", $"Install updates on {name}…", "", () => Model.Jobs.Ask("install-updates", [name]));
-            if (Model.Jobs.Offer("restart") is not null) yield return new("\uE777", $"Restart {name}…", "", () => Model.Jobs.Ask("restart", [name]));
+            if (Model.Jobs.Can("install-updates", name)) yield return new("\uE896", $"Install updates on {name}…", "", () => Model.Jobs.Ask("install-updates", [name]));
+            if (Model.Jobs.Can("restart", name)) yield return new("\uE777", $"Restart {name}…", "", () => Model.Jobs.Ask("restart", [name]));
             if (Model.HasTerminal(name)) yield return new("\uE756", $"Terminal on {name}", "", () => OpenTerminal(name));
         }
         foreach (var book in Model.Playbooks.Library.Playbooks) yield return new("\uE82D", book.Name, "Playbook", () => { Model.Playbooks.Choose(book.Path); Go("playbooks"); });
@@ -475,7 +475,7 @@ public sealed partial class MainWindow : Window
             Model.Notice = new($"{name} is part of the fleet");
             Open(name);
         }
-        finally { busyDialog = false; }
+        finally { (busyDialog, open) = (false, null); }
     }
 
     /// <summary>A question with a yes. There is only ever one dialog.</summary>

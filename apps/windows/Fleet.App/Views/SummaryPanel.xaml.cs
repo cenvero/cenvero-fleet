@@ -81,7 +81,7 @@ public sealed partial class SummaryPanel : UserControl
         var words = Two(service.Title, service.IsRunning && !string.IsNullOrEmpty(service.Description) ? service.Description : service.StateWords, service.Failed);
         var line = Row(new Badge { Ink = service.Failed ? "Red" : service.IsRunning ? "Green" : "Text3", Glyph = service.Failed ? "\uE783" : service.IsRunning ? "\uE73E" : "\uE769" }, words);
         if (Center.Active.Any(r => r.Task == "service" && r.Params.GetValueOrDefault("unit") == service.Name && r.On(name) is { IsOver: false })) End(line, new ProgressRing { Width = 20, Height = 20 });
-        else if (Center.Offer("service") is not null)
+        else if (Center.Can("service", name))
         {
             var action = service.IsRunning ? "restart" : "start";
             var button = new Button { Content = service.IsRunning ? "Restart" : "Start", FontSize = 13, Padding = new Thickness(10, 4, 10, 5) };
@@ -111,7 +111,7 @@ public sealed partial class SummaryPanel : UserControl
         var measured = Center.Last("disk-space", name);
         var items = measured?.Value?.Items ?? [];
         var going = measured is { IsOver: false };
-        (Measuring.IsActive, MeasureButton.Visibility) = (going, going || Center.Offer("disk-space") is null ? Visibility.Collapsed : Visibility.Visible);
+        (Measuring.IsActive, MeasureButton.Visibility) = (going, going || !Center.Can("disk-space", name) ? Visibility.Collapsed : Visibility.Visible);
         MeasureButton.Content = items.Count == 0 ? "What takes the space?" : "Measure again";
 
         long used = metrics?.DiskUsedBytes ?? 0, total = metrics?.DiskTotalBytes ?? 0;
@@ -159,7 +159,7 @@ public sealed partial class SummaryPanel : UserControl
         {
             var bad = item.Kind is "alert" or "offline";
             // The text of a command is for engineers; Activity has it.
-            var line = Row(new FontIcon { Glyph = Glyph(item.Kind), FontSize = 15, Width = 20, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 3, 0, 0), Foreground = Paint.Brush(bad ? "InkRed" : "InkText3", ActualTheme) }, Two(item.Title, item.Kind switch { "exec" => "", "transfer" => Wording.FileNames(item.Detail), _ => item.Detail }, false));
+            var line = Row(new FontIcon { Glyph = Glyph(item.Kind), FontSize = 15, Width = 20, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 3, 0, 0), Foreground = Paint.Brush(bad ? "InkRed" : "InkText3", ActualTheme) }, Two(item.Title, item.Kind switch { "exec" when item.Task is null => "", "transfer" => Wording.FileNames(item.Detail), _ => item.Detail }, false));
             End(line, new TextBlock { Text = Wording.Ago(item.At, main.Model.Now), Style = Paint.Style("Quiet"), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 1, 0, 0) });
             Events.Children.Add(line);
         }
@@ -180,7 +180,7 @@ public sealed partial class SummaryPanel : UserControl
         (UpdatesBusy.IsActive, UpdatesBusy.Visibility) = (busy, busy ? Visibility.Visible : Visibility.Collapsed);
         UpdatesText.Text = row?.Newest is null ? "" : row.Count > 0 && !busy ? (row.Security > 0 ? $"{row.Count}, {row.Security} for security" : $"{row.Count}") : row.Newest.Words;
         UpdatesButton.Content = row?.Count > 0 ? "Install…" : "Look for updates";
-        UpdatesButton.Visibility = !busy && Center.Offer("check-updates") is not null && (row?.Newest is null || row.Count > 0) ? Visibility.Visible : Visibility.Collapsed;
+        UpdatesButton.Visibility = !busy && Center.Can("check-updates", name) && (row?.Newest is null || row.Count > 0) ? Visibility.Visible : Visibility.Collapsed;
         if (Center.Offer("check-updates") is null && row?.Newest is null) UpdatesText.Text = "–";
     }
 

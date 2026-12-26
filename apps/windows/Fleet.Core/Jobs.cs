@@ -13,7 +13,12 @@ public sealed class Offer
     public string? About { get; set; }
     /// <summary>What the user has to know, and agree to, before it starts.</summary>
     public string? Confirm { get; set; }
+    /// <summary>The systems it exists on: linux, darwin, windows. None named means all.</summary>
+    public List<string> Systems { get; set => field = value ?? []; } = [];
     public List<OfferParam> Params { get; set => field = value ?? []; } = [];
+
+    /// <summary>A server whose system is not known yet may be able to do it.</summary>
+    public bool Works(Server server) => server.Os.Length == 0 || Systems.Count == 0 || Systems.Contains(server.Os);
 }
 
 /// <summary>Kind is service, text, port, choice or path.</summary>
@@ -75,8 +80,9 @@ public sealed class JobResult
     public JobState State { get => Jobs.State(StateName); init => StateName = value.ToString().ToLowerInvariant(); }
     [JsonIgnore]
     public bool IsOver => State is not (JobState.Pending or JobState.Running);
+    /// <summary>Refused is not: nothing was done then, and the sentence says why.</summary>
     [JsonIgnore]
-    public bool IsBad => State is JobState.Failed or JobState.Refused;
+    public bool IsBad => State == JobState.Failed;
     [JsonIgnore]
     public string Words => !string.IsNullOrEmpty(Summary) ? Summary : State switch { JobState.Pending => "Waiting for its turn", JobState.Running => "Working", JobState.Approval => "Waits for approval", JobState.Cancelled => "Stopped", _ => "" };
 }
@@ -102,9 +108,15 @@ public sealed class JobRun
     public double Progress => Total > 0 ? (double)Results.Count(r => r.IsOver) / Total : 1;
     [JsonIgnore]
     public int Problems => Results.Count(r => r.IsBad);
+    /// <summary>On how many servers nothing was done, for a reason.</summary>
+    [JsonIgnore]
+    public int Refused => Results.Count(r => r.State == JobState.Refused);
     /// <summary>How it stands as a whole.</summary>
     [JsonIgnore]
-    public JobState Sign => !IsOver ? JobState.Running : State == "cancelled" ? JobState.Cancelled : Problems > 0 ? JobState.Failed : JobState.Done;
+    public JobState Sign => !IsOver ? JobState.Running : State == "cancelled" ? JobState.Cancelled : Problems > 0 ? JobState.Failed : Refused == Total && Total > 0 ? JobState.Refused : JobState.Done;
+    /// <summary>Looking can be stopped at any time; what changes a server only before it has begun there.</summary>
+    [JsonIgnore]
+    public bool CanStop => !IsOver && (Task is "check-updates" or "compare" or "disk-space" || Results.Any(r => r.State == JobState.Pending));
 
     public JobResult? On(string server) => Results.Find(r => r.Server == server);
 
@@ -144,6 +156,7 @@ public sealed class JobRun
             };
             if (!IsOver) return now;
             if (State == "cancelled") return $"Stopped: {char.ToLowerInvariant(now[0])}{now[1..]}";
+            if (Refused == Total && Total > 0) return $"Not done: {char.ToLowerInvariant(now[0])}{now[1..]}";
             return Problems == Total && Total > 0 ? $"{now} did not work" : then;
         }
     }
@@ -152,7 +165,7 @@ public sealed class JobRun
     public string Where(DateTimeOffset now)
     {
         var place = Total == 1 ? Results.FirstOrDefault()?.Server ?? "One server" : $"{Total} servers";
-        return IsOver ? $"{place}, {Wording.Ago(StartedAt, now)}{(Problems > 0 && Total > 1 ? $", {Problems} with a problem" : "")}" : place;
+        return IsOver ? $"{place}, {Wording.Ago(StartedAt, now)}{(Problems > 0 && Total > 1 ? $", {Problems} with a problem" : "")}{(Refused > 0 && Refused < Total ? $", {Refused} left out" : "")}" : place;
     }
 }
 
@@ -167,6 +180,8 @@ public sealed class JobOrder
     public required IReadOnlyList<string> Servers { get; init; }
     public required IReadOnlyDictionary<string, string> Params { get; init; }
     public bool Confirm { get; init; }
+    /// <summary>Lets a person decide first.</summary>
+    public bool? RequireApproval { get; init; }
 }
 
 /// <summary>What several servers have.</summary>

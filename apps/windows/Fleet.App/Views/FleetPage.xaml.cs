@@ -80,7 +80,8 @@ public sealed partial class FleetPage : Page
         Units.Mark(marked);
         MarkedBar.Visibility = marked.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         MarkedText.Text = marked.Count == 1 ? marked.First() : $"{marked.Count} servers";
-        foreach (var button in MarkedCommands.PrimaryCommands.OfType<AppBarButton>().Take(3)) button.Visibility = main.Model.Jobs.Offers.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var (button, job) in new[] { (InstallButton, "install-updates"), (ServiceButton, "service"), (RestartButton, "restart") })
+            button.Visibility = main.Model.Jobs.Can(job, marked) ? Visibility.Visible : Visibility.Collapsed;
         // The last units must not be hidden below the bar.
         Stack.Padding = new Thickness(36, 28, 36, marked.Count > 0 ? 108 : 36);
     }

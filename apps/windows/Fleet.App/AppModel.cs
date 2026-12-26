@@ -296,7 +296,8 @@ public sealed partial class AppModel : Observable
             case "reconnect": Reconnect(insight.Server); return true;
             case "ack-alerts": Attempt(() => Client!.Acknowledge(step.Alerts ?? [])); return true;
             case "restart-service" when step.Unit is { } unit:
-                Attempt(() => Client!.Act(insight.Server, unit, "restart", confirm: true), $"{unit} was restarted on {insight.Server}");
+                if (Jobs.Can("service", insight.Server)) Jobs.Ask("service", [insight.Server], ("unit", unit), ("action", "restart"));
+                else Attempt(() => Client!.Act(insight.Server, unit, "restart", confirm: true), $"{Known.Service(unit)} was restarted on {insight.Server}");
                 return true;
             case "apply-update": UpdateFleet(); return true;
             case "later": Later(insight); return true;
@@ -330,6 +331,12 @@ public sealed partial class AppModel : Observable
         Attempt(async () =>
         {
             try { await client.Steps("/api/app/updates/apply/stream", await client.ApplyUpdate(), step => Updating = step); }
+            catch (FleetError some) when (some.Code == "partial")
+            {
+                // Fleet itself is new, only some agents are not.
+                Reconnect();
+                throw;
+            }
             finally { Updating = null; }
             // The daemon still runs the old release; connecting again restarts it.
             Reconnect();

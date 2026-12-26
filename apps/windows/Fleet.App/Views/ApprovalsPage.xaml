@@ -33,10 +33,20 @@
                                         <Button Click="{x:Bind Approve}" Content="Approve and run" Style="{StaticResource AccentButtonStyle}" />
                                     </StackPanel>
                                 </Grid>
-                                <TextBlock Margin="0,0,0,-8" Style="{StaticResource Quiet}" Text="Exactly this would run:" />
-                                <Border Padding="16,14,16,15" Style="{StaticResource Screen}">
-                                    <TextBlock Style="{StaticResource GlowCode}" FontSize="14" Foreground="{ThemeResource GlowText}" IsTextSelectionEnabled="True" LineHeight="22" Text="{x:Bind Command}" TextWrapping="Wrap" />
-                                </Border>
+                                <StackPanel Spacing="14" Visibility="{x:Bind IsJob}">
+                                    <TextBlock Style="{StaticResource Plain}" Text="{x:Bind About}" TextWrapping="Wrap" />
+                                    <Expander HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Header="What exactly runs">
+                                        <Border Padding="16,14,16,15" Style="{StaticResource Screen}">
+                                            <TextBlock Style="{StaticResource GlowCode}" FontSize="14" Foreground="{ThemeResource GlowText}" IsTextSelectionEnabled="True" LineHeight="22" Text="{x:Bind Command}" TextWrapping="Wrap" />
+                                        </Border>
+                                    </Expander>
+                                </StackPanel>
+                                <StackPanel Spacing="8" Visibility="{x:Bind IsOther}">
+                                    <TextBlock Style="{StaticResource Quiet}" Text="Exactly this would run:" />
+                                    <Border Padding="16,14,16,15" Style="{StaticResource Screen}">
+                                        <TextBlock Style="{StaticResource GlowCode}" FontSize="14" Foreground="{ThemeResource GlowText}" IsTextSelectionEnabled="True" LineHeight="22" Text="{x:Bind Command}" TextWrapping="Wrap" />
+                                    </Border>
+                                </StackPanel>
                                 <TextBlock Style="{StaticResource Reading}" FontSize="13" IsTextSelectionEnabled="True" Text="{x:Bind Options}" Visibility="{x:Bind HasOptions}" />
                                 <StackPanel Orientation="Horizontal" Spacing="10" Visibility="{x:Bind IsOdd}">
                                     <FontIcon FontSize="16" Foreground="{ThemeResource InkRed}" Glyph="&#xE7BA;" />
@@ -61,7 +71,7 @@
                                         <ColumnDefinition Width="110" />
                                     </Grid.ColumnDefinitions>
                                     <TextBlock VerticalAlignment="Center" Style="{StaticResource Name}" Text="{x:Bind Server}" />
-                                    <TextBlock Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource Quiet}" Text="{x:Bind Asked}" ToolTipService.ToolTip="{x:Bind Command}" />
+                                    <TextBlock Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource Quiet}" Text="{x:Bind Line}" ToolTipService.ToolTip="{x:Bind Command}" />
                                     <TextBlock Grid.Column="3" VerticalAlignment="Center" HorizontalTextAlignment="Right" Style="{x:Bind StateLook}" Text="{x:Bind State}" />
                                 </Grid>
                             </DataTemplate>

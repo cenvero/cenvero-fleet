@@ -68,11 +68,16 @@ public sealed partial class AddServerDialog : ContentDialog
         if (await picker.PickSingleFileAsync() is { } file) KeyFile.Text = file.Path;
     }
 
-    private static readonly (string, string)[] Stages = [("connect", "Signing in"), ("install", "Putting the agent there"), ("start", "Starting it"), ("answer", "Waiting for its first answer")];
+    private static readonly (string, string)[] Stages = [("connect", "Signing in"), ("install", "Copying the agent"), ("start", "Starting the agent"), ("answer", "Waiting for its first answer")];
 
     private async void Add(ContentDialog sender, ContentDialogButtonClickEventArgs args)
     {
         args.Cancel = true; // it closes when the server is there
+        await Add();
+    }
+
+    private async Task Add()
+    {
         if (main.Model.Client is not { } client) return;
         var user = User.Text.Trim();
         // The password travels in the body of the request and nowhere else.
@@ -85,7 +90,7 @@ public sealed partial class AddServerDialog : ContentDialog
         Steps.Show("connect", JobState.Running);
         try
         {
-            await client.Steps("/api/app/servers/add/stream", await client.Add(server), step => Steps.Show(step.Stage, step.State, step.Summary), closed.Token);
+            await client.Steps("/api/app/servers/add/stream", await client.Add(server), step => { Steps.Show(step.Stage, step.State); reached = step.Stage; }, closed.Token);
             Added = server.Name;
             Hide();
         }
@@ -94,8 +99,9 @@ public sealed partial class AddServerDialog : ContentDialog
         {
             Work(false);
             Steps.Fail();
-            (Problem.Message, Problem.Visibility) = (problem.Message, Visibility.Visible);
-            if (problem is FleetError { Hint: { } details }) Progress.Children.Add(ServerMenu.Details(details));
+            var hint = (problem as FleetError)?.Hint;
+            (Problem.Title, Problem.Message, Problem.Visibility) = (hint is null ? "" : problem.Message, hint ?? problem.Message, Visibility.Visible);
+            if (problem is FleetError { Details: { } details }) Progress.Children.Add(ServerMenu.Details(details));
             SecondaryButtonText = "Change the details";
             State.Health = Health.Offline;
             Unit.Style = Drawn.Style("AlarmPlate");
@@ -117,13 +123,27 @@ public sealed partial class AddServerDialog : ContentDialog
         Check();
     }
 
+    private string reached = "";
+
+    /// <summary>For the test: fills in the form like a person and presses the button. Returns how far it came and what it says then.</summary>
+    internal async Task<(string Reached, string Problem)> Try(string name, string address, int port, string password)
+    {
+        if (Form.Visibility == Visibility.Collapsed) (Form.Visibility, Progress.Visibility) = (Visibility.Visible, Visibility.Collapsed);
+        (Address.Text, ServerName.Text, Port.Value, User.Text, reached) = (address, name, port, "root", "");
+        Way.SelectedIndex = 1;
+        Password.Password = password;
+        await Task.Delay(200);
+        if (!IsPrimaryButtonEnabled) return ("", "the button cannot be pressed");
+        await Add();
+        return (reached, Problem.Visibility == Visibility.Visible ? $"{Problem.Title} {Problem.Message}".Trim() : "");
+    }
+
     /// <summary>For the pictures: how it looks half way.</summary>
     internal void Pretend()
     {
         (Address.Text, ServerName.Text) = ("203.0.113.20", "web-04");
         Work(true);
-        Steps.Show("connect", JobState.Done, "Ubuntu 26.04 on amd64");
-        Steps.Show("install", JobState.Running, "12 of 18 MB");
+        Steps.Show("install", JobState.Running);
     }
 
     private void GoBack(ContentDialog sender, ContentDialogButtonClickEventArgs args)

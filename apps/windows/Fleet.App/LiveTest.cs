@@ -87,6 +87,8 @@ internal static class LiveTest
         await Picture(window, "4-run");
 
         await UseJobs(window, client, name);
+        await UseReminder(window, client);
+        await UseAdding(window, client);
 
         window.Open(name);
         await Until("the server's page opens", () => window.Page is ServerPage { IsLoaded: true }, () => $"{window.Page}");
@@ -188,17 +190,23 @@ internal static class LiveTest
     private static async Task UseJobs(MainWindow window, FleetClient client, string name)
     {
         var (model, jobs) = (window.Model, window.Model.Jobs);
-        // The daemon gets these on another branch; until then their absence is no mistake of the app.
-        if (!model.Has("tasks")) { Console.WriteLine("MISSING this fleet can do jobs"); return; }
         List<string> all = [.. model.Servers.Select(s => s.Name)];
         string Last(string task) => jobs.Last(task) is { } run ? $"{run.State}: {string.Join(" | ", run.Results.Select(r => $"{r.Server} {r.State} {r.Summary} {r.Value?.Text} {r.Details}"))}, {model.Notice?.Text}" : $"none, {model.Notice?.Text}";
-        await Until("this fleet can do jobs", () => jobs.Offers.Count >= 8, () => string.Join(' ', jobs.Offers.Select(o => o.Id)));
+        await Until("this fleet can do jobs", () => model.Has("tasks") && jobs.Offers.Count >= 8, () => string.Join(' ', jobs.Offers.Select(o => o.Id)));
+        if (jobs.Offers.Count == 0) return;
+        var linux = model.Servers.FirstOrDefault(s => !s.IsWindows)?.Name;
+        Check("services and ports are offered on Linux only", !jobs.Can("service", name) && !jobs.Can("open-port", name) && jobs.Can("restart", all)
+            && (linux is null || (jobs.Can("service", linux) && jobs.Can("open-port", linux) && !jobs.Can("service", all))), string.Join(' ', model.Servers.Select(s => $"{s.Name} {s.Os}")));
 
         window.Go("compare");
         jobs.Ask("compare", all, ("what", "system"));
         await Until("servers can be compared", () => jobs.Last("compare") is { IsOver: true }, () => Last("compare"), 60);
         var answers = Jobs.Compared(jobs.Last("compare")?.Results ?? []);
         Check("every server has said what it is", answers.Sum(a => a.Servers.Count) == all.Count && answers.All(a => a.Text.Length > 0), Last("compare"));
+        if (linux is not null)
+            Check("the systems are shown apart", answers is [{ Servers.Count: 2 } windows, { Servers: [var odd] }] && odd == linux && !windows.Servers.Contains(linux) && Jobs.Difference(answers) == $"{linux} is different", Last("compare"));
+        await Task.Delay(500);
+        await Picture(window, "4d-jobs");
         window.HideJobs();
         await Task.Delay(500);
         await Picture(window, "4b-compare");
@@ -211,7 +219,18 @@ internal static class LiveTest
         await Until("folders are measured", () => jobs.Last("disk-space") is { IsOver: true }, () => Last("disk-space"), 60);
         var items = jobs.Last("disk-space", name)?.Value?.Items ?? [];
         Check("the largest comes first", items.FirstOrDefault() is { Folder: true, Bytes: >= 3 << 20 } first && first.Path.EndsWith("big", StringComparison.Ordinal), Last("disk-space"));
+        window.HideJobs();
+        window.Open(name);
+        await Task.Delay(1500);
+        await Picture(window, "4e-storage");
         Directory.Delete(place, recursive: true);
+
+        // What a server cannot do is refused in a sentence, and that is no failure.
+        jobs.Ask("service", [name], ("unit", "nginx.service"), ("action", "restart"));
+        await Until("a server says what it cannot do", () => jobs.Last("service") is { IsOver: true }, () => Last("service"));
+        Check("that is no failure", jobs.Last("service") is { Sign: JobState.Refused, Problems: 0, CanStop: false } && jobs.Last("service", name) is { IsBad: false, Words.Length: > 0 }, Last("service"));
+        await Task.Delay(500);
+        await Picture(window, "4f-refused");
 
         window.HideJobs();
         jobs.Ask("restart", [name]);
@@ -221,6 +240,89 @@ internal static class LiveTest
         window.open?.Hide();
         await Task.Delay(300);
         Check("without a yes nothing is restarted", jobs.Last("restart") is null, Last("restart"));
+
+        // The same job, held back until a person has looked at it.
+        await client.Start(new JobOrder { Task = "compare", Servers = [name], Params = new Dictionary<string, string> { ["what"] = "kernel" }, RequireApproval = true });
+        string Requests() => string.Join(", ", model.Approvals.Select(a => $"{a.Server} {a.Status} {a.Task}"));
+        await Until("a request says which job it is", () => model.Approvals.Any(a => a is { Status: "pending", Task: "compare" }), Requests);
+        window.Go("approvals");
+        await Task.Delay(700);
+        await Picture(window, "4g-approval");
+        if (model.Approvals.FirstOrDefault(a => a.Status == "pending") is { } request) await client.Decide(request.Id, false);
+        await Until("a rejected request is decided", () => model.Approvals.All(a => a.Status != "pending"), Requests);
+    }
+
+    /// <summary>
+    /// Makes the disk of this computer look full with one large file, which takes no time to
+    /// make, and puts the warnings off until tomorrow.
+    /// </summary>
+    private static async Task UseReminder(MainWindow window, FleetClient client)
+    {
+        var model = window.Model;
+        List<Insight> Full() => [.. model.Insights.Where(i => i.Kind == InsightKind.DiskFull)];
+        string Said() => string.Join(", ", model.Insights.Select(i => $"{i.Server} {i.Kind} {i.Title} {string.Join('+', i.Alerts)}"));
+        var metrics = (await client.Detail(model.Servers.First(s => s.IsWindows).Name)).Metrics;
+        var drive = DriveInfo.GetDrives().FirstOrDefault(d => d is { IsReady: true, DriveType: DriveType.Fixed } && d.TotalSize == metrics?.DiskTotalBytes);
+        if (drive is null) { Console.WriteLine($"skip the reminder: no drive has {metrics?.DiskTotalBytes} bytes"); return; }
+        var file = Path.Combine(drive.Name == Path.GetPathRoot(Path.GetTempPath()) ? Path.GetTempPath() : drive.Name, $"fleet-live-{Environment.ProcessId}.bin");
+        try
+        {
+            // From 85% on there is a warning, from 95% on it is urgent.
+            var more = (long)(drive.TotalSize * 0.88) - (drive.TotalSize - drive.TotalFreeSpace);
+            if (more > 0) await using (var large = new FileStream(file, FileMode.CreateNew)) large.SetLength(more);
+            window.Go("home");
+            await Until("a full disk is a matter for the user", () => Full().Any(i => i.Alerts.Count > 0 && i.Steps.Any(s => s.Id == "later")), Said, 60);
+            await Task.Delay(700);
+            await Picture(window, "3b-disk");
+            var alerts = new HashSet<string>();
+            // Every server here is on the same disk.
+            var watch = Stopwatch.StartNew();
+            while (watch.Elapsed.TotalSeconds < 14)
+            {
+                foreach (var insight in Full())
+                {
+                    alerts.UnionWith(insight.Alerts);
+                    window.Act(insight, insight.Steps.First(s => s.Id == "later"));
+                }
+                await Task.Delay(500);
+            }
+            // Fleet itself has to keep quiet, not only this app, also after the next readings.
+            var open = (await client.Insights()).Items;
+            Check("until tomorrow Fleet does not speak of it", alerts.Count > 0 && !open.Any(i => i.AlertIds.Any(alerts.Contains)) && Full().Count == 0, $"{string.Join(' ', alerts)}; {string.Join(", ", open.Select(i => $"{i.Server} {i.Title}"))}; {model.Notice?.Text}");
+        }
+        finally { File.Delete(file); }
+    }
+
+    /// <summary>
+    /// Adding a server as far as it goes without a release: at an address where nothing is, and on
+    /// the Linux system of the script, which lets the agent in but has no systemd to run it.
+    /// </summary>
+    private static async Task UseAdding(MainWindow window, FleetClient client)
+    {
+        var model = window.Model;
+        string Names() => string.Join(' ', model.Servers.Select(s => $"{s.Name} {s.Health}"));
+        window.Go("home");
+        window.AddServer();
+        await Until("the dialog for a new server opens", () => window.open is AddServerDialog { IsLoaded: true }, () => $"{window.open}");
+        if (window.open is not AddServerDialog dialog) return;
+        var (reached, problem) = await dialog.Try("new-01", "127.0.0.1", 1, "none");
+        Check("a wrong address fails at the first step, in plain words", reached == "connect" && problem == "Nothing answers at 127.0.0.1, port 1 Check the address and the port.", $"{reached}: {problem}");
+        Check("nothing of it stays in the list", (await client.Overview()).Servers.All(s => s.Name != "new-01"), Names());
+        await Task.Delay(500);
+        await Picture(window, "10-wrong-address");
+        if (int.TryParse(Environment.GetEnvironmentVariable("FLEET_LIVE_SSH"), out var port))
+        {
+            (reached, problem) = await dialog.Try("new-02", "127.0.0.1", port, Environment.GetEnvironmentVariable("FLEET_LIVE_PASSWORD") ?? "");
+            Check("a server lets the agent in and says that it cannot run it", reached == "start" && problem.Contains("systemd", StringComparison.Ordinal), $"{reached}: {problem}");
+            await Task.Delay(500);
+            await Picture(window, "10b-unsupported");
+        }
+        else Console.WriteLine("skip signing in: there is no SSH server");
+        dialog.Hide();
+        await Until("the dialog closes", () => window.open is null, () => "");
+        // It stays on the list as not installed, so that it can be tried again.
+        if ((await client.Overview()).Servers.Any(s => s.Name == "new-02")) await client.Command(["server", "remove"], ["--force", "--", "new-02"]);
+        await Until("the list is as before", () => model.Servers.Count == 3, Names, 60);
     }
 
     /// <summary>These agents run on Windows, which has no services for fleet: the page has to say so.</summary>

@@ -19,7 +19,7 @@ public static class Mapping
         double? Share(double? percent) => health == Health.Offline || percent is null ? null : Math.Clamp(percent.Value / 100, 0, 1);
         return new Server(row.Name, Group(row.Tags), Platform(row), Doing(row), health,
             Share(row.Metrics?.CpuPercent), Share(row.Metrics?.MemoryPercent), Share(row.Metrics?.DiskPercent),
-            health == Health.Offline ? "–" : Duration(row.Metrics?.UptimeSeconds), [.. (history ?? []).OfType<double>()], row.Os == "windows");
+            health == Health.Offline ? "–" : Duration(row.Metrics?.UptimeSeconds), [.. (history ?? []).OfType<double>()], row.Os ?? "");
     }
 
     private static readonly string[] GroupTags = ["env", "environment", "group"];
@@ -100,7 +100,7 @@ public static class Mapping
         string? own = item.Server.Length > 0 ? item.Server : null;
         IEnumerable<string?> servers = item.Servers;
         if (item.Servers.Count == 0) servers = [own];
-        return servers.Select(server => new Activity(item.At, kind, server, item.Title, item.Detail));
+        return servers.Select(server => new Activity(item.At, kind, server, item.Title, item.Detail) { Task = item.Task });
     }
 
     public static Past ToPast(this Api.History answer) => new(answer.From, answer.To,

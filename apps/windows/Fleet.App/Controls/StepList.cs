@@ -28,16 +28,15 @@ public sealed partial class StepList : StackPanel
     }
 
     /// <summary>One step has got further. All before it are done then, even if nobody said so.</summary>
-    public void Show(string stage, JobState state, string? summary = null)
+    public void Show(string stage, JobState state, string? more = null)
     {
         var at = lines.FindIndex(l => l.Stage == stage);
         if (at < 0) return;
         for (var i = 0; i < at; i++) if (lines[i].Sign.State is JobState.Pending or JobState.Running) lines[i].Sign.State = JobState.Done;
-        var (_, sign, title, more) = lines[at];
+        var (_, sign, title, text) = lines[at];
         (sign.State, title.Opacity) = (state, 1);
-        if (summary is not null) more.Text = summary;
-        more.Style = Paint.Style(state == JobState.Failed ? "ReadingAlarm" : "Reading");
-        more.Visibility = more.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        text.Text = more ?? "";
+        text.Visibility = text.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         AutomationProperties.SetItemStatus(title, state.ToString());
     }
 

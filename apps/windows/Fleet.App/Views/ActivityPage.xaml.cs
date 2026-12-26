@@ -11,9 +11,8 @@ public sealed partial class EventRow(Activity activity, IReadOnlyList<string> se
     private const int Most = 4;
     public string At => at;
     public string Title => activity.Title;
-    private bool IsCommand => activity.Kind == ActivityKind.Exec && activity.Server is not null;
     /// <summary>The text of a command and whole paths are for engineers, who can ask for them.</summary>
-    public string Detail => IsCommand ? "" : activity.Kind == ActivityKind.Transfer ? Wording.FileNames(activity.Detail) : activity.Detail;
+    public string Detail => activity.IsCommand ? "" : activity.Kind == ActivityKind.Transfer ? Wording.FileNames(activity.Detail) : activity.Detail;
     public string Exact => Detail == activity.Detail ? "" : activity.Detail;
     public bool HasExact => Exact.Length > 0;
     /// <summary>Those that the title does not name already.</summary>

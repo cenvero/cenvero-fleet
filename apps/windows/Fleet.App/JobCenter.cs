@@ -25,6 +25,9 @@ public sealed partial class JobCenter(AppModel model) : Observable
     public event Action? Started;
 
     public Offer? Offer(string id) => Offers.FirstOrDefault(o => o.Id == id);
+    /// <summary>Whether all of these servers can do it.</summary>
+    public bool Can(string id, params IReadOnlyCollection<string> servers) =>
+        Offer(id) is { } offer && servers.Count > 0 && servers.All(s => model.Server(s) is not { } known || offer.Works(known));
     public JobRun? Last(string task) => Runs.FirstOrDefault(r => r.Task == task);
     /// <summary>The newest result of a job on a server.</summary>
     public JobResult? Last(string task, string server) => Runs.Where(r => r.Task == task).Select(r => r.On(server)).FirstOrDefault(r => r is not null);

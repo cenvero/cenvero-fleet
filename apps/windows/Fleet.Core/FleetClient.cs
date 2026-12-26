@@ -68,7 +68,7 @@ public sealed class FleetClient(string socket) : IDisposable
             if (item.Event == "stage" && Json.Try(item.Data, Json.Default.Step) is { } step) each(step);
             if (item.Event != "done" || Json.Try(item.Data, Json.Default.StepsEnd) is not { } end) continue;
             if (end.Ok) return;
-            throw new FleetError(0, end.Error?.Code ?? "failed", string.IsNullOrEmpty(end.Error?.Message) ? "It did not work." : end.Error.Message, end.Details ?? end.Error?.Hint);
+            throw new FleetError(0, end.Error?.Code ?? "failed", string.IsNullOrEmpty(end.Error?.Message) ? "It did not work." : end.Error.Message, end.Error?.Hint, end.Details);
         }
         throw new FleetError(0, "lost", "The connection to Fleet was lost. What was begun goes on.");
     }

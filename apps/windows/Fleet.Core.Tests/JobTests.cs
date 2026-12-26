@@ -108,4 +108,40 @@ public sealed class JobTests
         Assert.Equal(["d"], Read("disk-full").Alerts);
         Assert.Equal(["reconnect", "open-files", "ack-alerts"], Read("offline").Steps.Select(s => s.Id));
     }
+
+    [Fact]
+    public void RefusedIsNoFailure()
+    {
+        static JobResult Result(string server, string state) => new() { Server = server, StateName = state, Summary = state };
+        static JobRun Run(string task, string state, params JobResult[] results) => new() { Task = task, State = state, Total = results.Length, Results = [.. results] };
+        var none = Run("restart", "done", Result("a", "refused"), Result("b", "refused"));
+        Assert.Equal((JobState.Refused, 0, "Not done: restarting"), (none.Sign, none.Problems, none.Words));
+        var some = Run("restart", "done", Result("a", "done"), Result("b", "refused"));
+        Assert.Equal((JobState.Done, 0, "Restarted"), (some.Sign, some.Problems, some.Words));
+        Assert.EndsWith(", 1 left out", some.Where(DateTimeOffset.Now));
+        Assert.False(some.Results[1].IsBad);
+        // Looking can be stopped at any time, a restart only where it has not begun.
+        Assert.True(Run("compare", "running", Result("a", "running")).CanStop);
+        Assert.False(Run("restart", "running", Result("a", "running")).CanStop);
+        Assert.True(Run("restart", "running", Result("a", "running"), Result("b", "pending")).CanStop);
+        Assert.False(Run("compare", "done", Result("a", "done")).CanStop);
+    }
+
+    [Fact]
+    public void AJobIsOfferedWhereItExists()
+    {
+        static Server On(string os) => new("a", "", "", "", Health.Ok, null, null, null, "", [], os);
+        var offer = JsonSerializer.Deserialize("""{"id":"service","title":"t","systems":["linux"]}""", Json.Default.Offer)!;
+        Assert.Equal((true, false, true), (offer.Works(On("linux")), offer.Works(On("windows")), offer.Works(On(""))));
+        Assert.True(new Offer().Works(On("windows")));
+    }
+
+    [Fact]
+    public void AnEventNamesItsJob()
+    {
+        var done = JsonSerializer.Deserialize("""{"at":"2026-12-26T10:00:00Z","kind":"exec","server":"a","title":"Compared servers","task":"compare"}""", Json.Default.Event)!.ToActivities().Single();
+        Assert.Equal(("compare", false), (done.Task, done.IsCommand));
+        var typed = JsonSerializer.Deserialize("""{"at":"2026-12-26T10:00:00Z","kind":"exec","server":"a","title":"Ran a command","detail":"ls"}""", Json.Default.Event)!.ToActivities().Single();
+        Assert.True(typed.IsCommand);
+    }
 }

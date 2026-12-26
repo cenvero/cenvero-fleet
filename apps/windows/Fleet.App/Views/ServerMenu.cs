@@ -28,13 +28,13 @@ internal static class ServerMenu
             Add("Open terminal", "\uE756", () => main.OpenTerminal(one), model.HasTerminal(one));
             Line();
         }
-        Add("Look for updates", "\uE721", () => jobs.Ask("check-updates", names), jobs.Offer("check-updates") is not null);
-        Add("Install updates…", "\uE896", () => jobs.Ask("install-updates", names), jobs.Offer("install-updates") is not null);
-        Add("Restart a service…", "\uE9F5", () => jobs.Ask("service", names, ("action", "restart")), jobs.Offer("service") is not null);
-        Add("Open a port…", "\uE968", () => jobs.Ask("open-port", names), jobs.Offer("open-port") is not null);
+        Add("Look for updates", "\uE721", () => jobs.Ask("check-updates", names), jobs.Can("check-updates", names));
+        Add("Install updates…", "\uE896", () => jobs.Ask("install-updates", names), jobs.Can("install-updates", names));
+        Add("Restart a service…", "\uE9F5", () => jobs.Ask("service", names, ("action", "restart")), jobs.Can("service", names));
+        Add("Open a port…", "\uE968", () => jobs.Ask("open-port", names), jobs.Can("open-port", names));
         Line();
         Add("Try to reconnect", "\uE703", () => model.Reconnect(one!), one is not null && model.Server(one)?.Health == Health.Offline);
-        Add(one is null ? $"Restart {names.Count} servers…" : "Restart…", "\uE777", () => jobs.Ask("restart", names), jobs.Offer("restart") is not null);
+        Add(one is null ? $"Restart {names.Count} servers…" : "Restart…", "\uE777", () => jobs.Ask("restart", names), jobs.Can("restart", names));
         Line();
         Add(names.All(model.Marked.Contains) ? "Remove the mark" : "Mark", "\uE73A", () => model.Mark(names.All(model.Marked.Contains) ? model.Marked.Except(names) : model.Marked.Union(names)), !isOpen);
         // For engineers; everything else has a button.
