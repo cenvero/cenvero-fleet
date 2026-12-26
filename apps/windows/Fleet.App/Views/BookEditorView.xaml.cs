@@ -127,7 +127,7 @@ public sealed partial class BookEditorView : UserControl
     /// <summary>The list was put into another order with the mouse.</summary>
     private void Dropped(ListViewBase sender, DragItemsCompletedEventArgs args)
     {
-        for (var i = 0; i < rows.Count; i++) Editor.Move(rows[i].Step, i);
+        Editor.Arrange([.. rows.Select(r => r.Step)]);
         Changed(null);
     }
 

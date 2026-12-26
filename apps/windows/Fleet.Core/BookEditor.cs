@@ -153,6 +153,12 @@ public sealed partial class BookEditor
         return true;
     }
 
+    /// <summary>All steps in another order, as after dragging one.</summary>
+    public void Arrange(IReadOnlyList<StepDraft> order)
+    {
+        for (var i = 0; i < order.Count; i++) Move(order[i], i);
+    }
+
     /// <summary>Gives a step a name of its own, or the usual one again when it is empty. Steps that wait for this one follow.</summary>
     public void Rename(StepDraft step, string name)
     {

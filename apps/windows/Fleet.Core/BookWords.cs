@@ -82,7 +82,9 @@ public static class BookWords
     /// <summary>What a step is called until somebody gives it a name.</summary>
     public static string Name(StepKind? kind, string id, JsonObject fields)
     {
-        string what = Some(fields.List("name")), target = File(fields.Text("to"));
+        // Where a value is filled in later there is no name yet to call a step by.
+        static string Plain(string name) => name.Contains("{{", StringComparison.Ordinal) ? "" : name;
+        string what = Plain(Some(fields.List("name"))), target = Plain(File(fields.Text("to")));
         string With(string verb, string without) => what.Length > 0 ? $"{verb} {what}" : without;
         return id switch
         {

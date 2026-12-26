@@ -181,6 +181,10 @@ public sealed class DomainTests
         Assert.Equal("Run 4 hours ago. 1 of 2 servers finished.", Wording.Run(run, Now));
         run.Recap.Add(new Ansible.Recap { Server = "a", Status = "skipped" });
         Assert.Equal("Run 4 hours ago. 0 of 2 servers finished.", Wording.Run(run, Now));
+        (run.State, run.Error) = ("canceled", "the answer to “Go on?” was no");
+        Assert.Equal("Run 4 hours ago. It stopped, because the answer to “Go on?” was no.", Wording.Run(run, Now));
+        run.Error = null;
+        Assert.Equal("Run 4 hours ago, stopped", Wording.Run(run, Now));
     }
 
     [Fact]
