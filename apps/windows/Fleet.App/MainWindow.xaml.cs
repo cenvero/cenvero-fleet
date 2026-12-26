@@ -67,7 +67,7 @@ public sealed partial class MainWindow : Window
         Welcome.Continued += Model.Continue;
         Model.PropertyChanged += Changed;
         Search.Asked = Findings;
-        Root.ActualThemeChanged += (_, _) => Controls.Paint.Theme = Root.ActualTheme;
+        Root.ActualThemeChanged += (_, _) => { Controls.Paint.Theme = Root.ActualTheme; Light(); };
         ApplyTheme();
         ShowSetup();
         ShowServers();
@@ -252,7 +252,7 @@ public sealed partial class MainWindow : Window
         AutomationProperties.SetName(ApprovalsItem, waiting > 0 ? $"Approvals, {waiting} waiting" : "Approvals");
     }
 
-    private void NavLoaded(object sender, RoutedEventArgs args) { ShowUpdate(); ShowServers(); }
+    private void NavLoaded(object sender, RoutedEventArgs args) { Light(); ShowUpdate(); ShowServers(); }
     private void PaneChanged(NavigationView sender, object args) => ShowServers();
 
     // What goes on
@@ -419,12 +419,21 @@ public sealed partial class MainWindow : Window
         var place = shown;
         if (shown.StartsWith("server:", StringComparison.Ordinal)) place = behind.FirstOrDefault(p => !p.StartsWith("server:", StringComparison.Ordinal)) is { } from && from.StartsWith("group:", StringComparison.Ordinal) ? from : "home";
         if (shown.StartsWith("book:", StringComparison.Ordinal)) place = "playbooks";
+        chosen = place;
+        Light();
+        Nav.SelectedItem = place == "settings" ? Nav.SettingsItem : Nav.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(i => (string?)i.Tag == place) ?? HomeItem;
+    }
+
+    private string chosen = "home";
+
+    /// <summary>The sign of the chosen entry is orange.</summary>
+    private void Light()
+    {
         foreach (var item in Nav.MenuItems.Append(Nav.SettingsItem).OfType<NavigationViewItem>())
         {
             if (item.Icon is not { } icon) continue;
-            if (ReferenceEquals(item, Nav.SettingsItem) ? place == "settings" : (string?)item.Tag == place) icon.Foreground = Controls.Paint.Brush(Controls.Paint.HighContrast ? "InkChosen" : "InkAccent", Root.ActualTheme); else icon.ClearValue(IconElement.ForegroundProperty);
+            if (ReferenceEquals(item, Nav.SettingsItem) ? chosen == "settings" : (string?)item.Tag == chosen) icon.Foreground = Controls.Paint.Brush(Controls.Paint.HighContrast ? "InkChosen" : "InkAccent", Root.ActualTheme); else icon.ClearValue(IconElement.ForegroundProperty);
         }
-        Nav.SelectedItem = place == "settings" ? Nav.SettingsItem : Nav.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(i => (string?)i.Tag == place) ?? HomeItem;
     }
 
     private void Navigate(NavigationView sender, NavigationViewItemInvokedEventArgs args) => Go(args.IsSettingsInvoked ? "settings" : (string)args.InvokedItemContainer.Tag);

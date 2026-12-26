@@ -138,38 +138,42 @@ public sealed partial class Wires : Grid
         const float size = 16;
         var spark = Spark(size, "SlatBright", 1);
         var clock = compositor.CreatePropertySet();
-        clock.InsertVector2("At", new Vector2((float)left.X, (float)left.Y));
+        clock.InsertScalar("X", (float)left.X);
+        clock.InsertScalar("Y", (float)left.Y);
         clock.InsertScalar("Seen", 0);
         var wait = TimeSpan.FromSeconds(Travel * (item.Name.Aggregate(7, (sum, letter) => (sum * 31 + letter) % 997) / 997.0));
         // The course in small straight pieces, slow at both ends.
         const int pieces = 48;
-        var run = compositor.CreateVector2KeyFrameAnimation();
+        ScalarKeyFrameAnimation across = compositor.CreateScalarKeyFrameAnimation(), down = compositor.CreateScalarKeyFrameAnimation();
         var linear = compositor.CreateLinearEasingFunction();
         var length = course.ComputePathLength();
         for (var i = 0; i <= pieces; i++)
         {
             var share = (float)i / pieces;
-            run.InsertKeyFrame(share * 0.6f, course.ComputePointOnPath(length * share * share * (3 - 2 * share)), linear);
+            var at = course.ComputePointOnPath(length * share * share * (3 - 2 * share));
+            across.InsertKeyFrame(share * 0.6f, at.X, linear);
+            down.InsertKeyFrame(share * 0.6f, at.Y, linear);
         }
-        run.InsertKeyFrame(1, new Vector2((float)item.At.X, (float)item.At.Y), linear);
+        across.InsertKeyFrame(1, (float)item.At.X, linear);
+        down.InsertKeyFrame(1, (float)item.At.Y, linear);
         var seen = compositor.CreateScalarKeyFrameAnimation();
         seen.InsertKeyFrame(0, 0);
         seen.InsertKeyFrame(0.08f, 1);
         seen.InsertKeyFrame(0.55f, 1);
         seen.InsertKeyFrame(0.62f, 0);
         seen.InsertKeyFrame(1, 0);
-        foreach (var animation in new KeyFrameAnimation[] { run, seen })
+        foreach (var (name, animation) in new[] { ("X", across), ("Y", down), ("Seen", seen) })
         {
             animation.Duration = TimeSpan.FromSeconds(Travel);
             animation.DelayTime = wait;
             animation.IterationBehavior = AnimationIterationBehavior.Forever;
+            clock.StartAnimation(name, animation);
+            if (clock.TryGetAnimationController(name) is { } controller) signals.Add(controller);
         }
-        clock.StartAnimation("At", run);
-        clock.StartAnimation("Seen", seen);
-        foreach (var name in new[] { "At", "Seen" }) if (clock.TryGetAnimationController(name) is { } controller) signals.Add(controller);
-        var place = compositor.CreateExpressionAnimation(FormattableString.Invariant($"Vector3(clock.At.X - {size / 2}, clock.At.Y - {size / 2}, 0)"));
+        var place = compositor.CreateExpressionAnimation(FormattableString.Invariant($"Vector3(clock.X - {size / 2}, clock.Y - {size / 2}, 0)"));
         place.SetReferenceParameter("clock", clock);
         spark.StartAnimation("Offset", place);
+        spark.Opacity = 0;
         var shine = compositor.CreateExpressionAnimation("clock.Seen");
         shine.SetReferenceParameter("clock", clock);
         spark.StartAnimation("Opacity", shine);

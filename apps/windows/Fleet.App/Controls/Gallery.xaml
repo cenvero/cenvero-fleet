@@ -68,7 +68,7 @@
 
         <!-- A server that needs somebody. Its course runs along the lower edge from side to side. -->
         <DataTemplate x:Key="NeedTemplate" x:DataType="c:NeedSlot">
-            <Grid Height="{StaticResource NeedHeight}" ContextRequested="Menu" PointerEntered="Over" PointerExited="Out" Tag="{x:Bind}">
+            <Grid Height="{StaticResource NeedHeight}" ContextRequested="Menu" Tapped="OnNeed" PointerEntered="Over" PointerExited="Out" Tag="{x:Bind}">
                 <Grid Background="{ThemeResource NeedFill}" BorderBrush="{ThemeResource TileEdge}" BorderThickness="1" CornerRadius="{StaticResource NeedCorner}">
                     <c:Trace Height="132" VerticalAlignment="Bottom" Series="{x:Bind Insight.Series, Mode=OneWay}" />
                     <StackPanel Padding="34,32,34,0">

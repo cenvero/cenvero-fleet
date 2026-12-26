@@ -44,7 +44,8 @@ public sealed partial class Trace : Grid
             low = Math.Max(0, known.Min() - 0.14);
             high = Math.Max(known.Max() + 0.03, low + 0.4);
         }
-        const double top = 4;
+        // The highest point stays clear of what stands above.
+        var top = IsMeter ? 4 : height * 0.16;
         var step = width / (series.Count - 1);
         Point At(int i, double value) => new(i * step, height - Math.Clamp((value - low) / (high - low), 0.01, 1) * (height - top));
 

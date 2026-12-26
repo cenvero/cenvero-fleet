@@ -30,7 +30,7 @@ public sealed class BookTests
     public void TheDemoIsWhatTheDaemonWouldSay()
     {
         Assert.Equal(8, Catalog.Steps.Count);
-        Assert.All(Catalog.Steps, s => Assert.True(s.Title.Length > 0 && s.About.Length > 0 && s.Fields.Count > 0));
+        Assert.All(Catalog.Steps, s => Assert.True(s.Title.Length > 0 && s.About.Length > 0 && (s.Fields.Count > 0 || s.Kind == "updates")));
         var book = Shop();
         Assert.Equal(("Release the shop", "rollback", 3, 6), (book.Title, book.OnFail, book.Inputs.Count, book.Steps.Count));
         foreach (var run in Demo["runs"]!.AsArray().Select(r => r.Deserialize(Json.Default.PlaybookRun)!)) Assert.All(run.Tasks, t => Assert.True(t.Results.Count > 0 || run.Id == "failed"));

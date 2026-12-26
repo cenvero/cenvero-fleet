@@ -53,7 +53,7 @@ internal static class Demo
         new("disk", "db-01", InsightKind.DiskFull, "db-01 will be full in about 3 days", "Its log folder has grown by 62 GB since Monday.",
             Course(Known(Wave(9, 0.745, 0.002, 33)), Enumerable.Range(1, 7).Select(i => (double?)(0.756 + i * 0.022))),
             [new("open-files", "Look at the logs"), new("later", "Remind me tomorrow")]),
-        new("quiet", "backup-01", InsightKind.Offline, $"backup-01 stopped answering at {Wording.Clock(At(11, 52))}", "The playbook patch-debian had restarted it two minutes before.",
+        new("quiet", "backup-01", InsightKind.Offline, "backup-01 stopped answering", "A playbook had restarted it two minutes before.",
             Course(Known(Wave(11, 0.3, 0.05, 30)), [0.5, 0.66], new double?[10]),
             [new("reconnect", "Try to reconnect"), new("history", "See what happened")]),
     ];

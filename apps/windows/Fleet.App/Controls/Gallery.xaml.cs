@@ -68,11 +68,11 @@ public sealed partial class NeedSlot : ServerSlot
         Tell("");
     }
 
-    /// <summary>What can be done, two at most, and always a way to the server.</summary>
+    /// <summary>What can be done, two at most. A click on the card itself opens the server.</summary>
     private List<StepButton> Buttons()
     {
-        List<StepButton> buttons = [.. Insight.Steps.Take(Insight.Steps.Any(s => s.Id is "open-files" or "view-logs") ? 3 : 2).Select((step, i) => new StepButton(step.Title, Paint.Style(i == 0 ? "NeedAction" : "NeedSoftButton"), () => act(Insight, step)))];
-        if (buttons.Count < 3) buttons.Add(new StepButton("Open", Paint.Style("NeedSoftButton"), open));
+        List<StepButton> buttons = [.. Insight.Steps.Take(2).Select((step, i) => new StepButton(step.Title, Paint.Style(i == 0 ? "NeedAction" : "NeedSoftButton"), () => act(Insight, step)))];
+        if (buttons.Count < 2) buttons.Add(new StepButton($"Open {Name}", Paint.Style(buttons.Count == 0 ? "NeedAction" : "NeedSoftButton"), open));
         return buttons;
     }
 }
@@ -260,6 +260,12 @@ public sealed partial class Gallery : UserControl
         if (IsDown(VirtualKey.Shift)) Range(slot.Name);
         else if (IsDown(VirtualKey.Control)) Toggle(slot.Name);
         else Opened?.Invoke(slot.Name, button);
+    }
+
+    private void OnNeed(object sender, TappedRoutedEventArgs args)
+    {
+        if (sender is not Grid { Tag: NeedSlot slot }) return;
+        if (IsDown(VirtualKey.Shift)) Range(slot.Name); else if (IsDown(VirtualKey.Control)) Toggle(slot.Name); else Opened?.Invoke(slot.Name, null);
     }
 
     private void OnMark(object sender, RoutedEventArgs args)
