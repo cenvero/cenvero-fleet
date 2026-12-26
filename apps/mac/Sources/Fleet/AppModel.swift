@@ -77,6 +77,8 @@ final class AppModel {
     var hello: API.Hello?
     let runner = Runner()
     let playbooks = PlaybookModel()
+    @ObservationIgnored let herald = Herald()
+    @ObservationIgnored private var connecting: Task<Void, Never>?
 
     /// The daemon; nil in the demo.
     private(set) var client: FleetClient?
@@ -147,9 +149,20 @@ final class AppModel {
 
     // MARK: Connection
 
-    /// Finds the controller, connects and stays connected.
+    /// Finds the controller, connects and stays connected. Only one of these runs.
     func stayConnected() async {
+        connecting?.cancel()
+        let now = Task { await connect() }
+        connecting = now
+        await now.value
+    }
+
+    private func connect() async {
         guard !isDemo else { return }
+        herald.open = { [weak self] server in
+            NSApp.activate()
+            self?.open(server)
+        }
         while !Task.isCancelled {
             do {
                 guard let controller = try Controller.find() else { setup = .missing; return }
@@ -213,6 +226,7 @@ final class AppModel {
         if !topics.isDisjoint(with: [.insights, .overview, .alerts, .approvals, .updates]) {
             let items = try await client.insights().insights.map(Insight.init)
             withAnimation(.smooth) { insights = items }
+            herald.look(at: items, appIsActive: NSApp.isActive)
         }
         if topics.contains(.approvals) { approvals = try await client.approvals() }
         if topics.contains(.config) { hello = try await client.hello() }
@@ -236,7 +250,7 @@ final class AppModel {
         }
     }
     func tryAgain() {
-        setup = .looking
+        if setup != .ready { setup = .looking }
         Task { await stayConnected() }
     }
     /// Installs fleet, or updates one from before the app, sets it up and connects.

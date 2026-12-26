@@ -32,6 +32,8 @@ struct FleetApp: App {
             }
         }
 
+        Settings { SettingsView().environment(model) }
+
         MenuBarExtra("Fleet", systemImage: model.insights.isEmpty ? "server.rack" : "exclamationmark.triangle.fill") {
             MenuBarView().environment(model)
         }
