@@ -72,6 +72,8 @@ type taskState struct {
 	Launched bool `json:"launched,omitempty"`
 	// found is set for one that is taken up again after the daemon restarted.
 	found bool
+	// reserved is set for one of these that holds its server in alone already.
+	reserved bool
 }
 
 // goesOn reports whether what runs there does not need the daemon: it is
@@ -221,14 +223,17 @@ func (h *taskHub) begin(run *taskRun) {
 	})
 }
 
+// needsServerAlone reports whether a task excludes others like it on a server.
+func needsServerAlone(task string) bool { return task == tasks.InstallUpdates || task == tasks.Restart }
+
 func (h *taskHub) work(ctx context.Context, run *taskRun, s *taskState) {
 	h.mu.Lock()
 	if s.ended() || h.ctx.Err() != nil {
 		h.mu.Unlock()
 		return
 	}
-	exclusive := run.summary.Task == tasks.InstallUpdates || run.summary.Task == tasks.Restart
-	if exclusive && h.alone[s.Server] {
+	exclusive := needsServerAlone(run.summary.Task)
+	if exclusive && h.alone[s.Server] && !s.reserved {
 		s.State, s.Summary = tasks.Refused, "Updates are being installed or a restart is under way there"
 		run.touch(s)
 		h.mu.Unlock()
@@ -249,7 +254,9 @@ func (h *taskHub) work(ctx context.Context, run *taskRun, s *taskState) {
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	delete(h.alone, s.Server)
+	if exclusive {
+		delete(h.alone, s.Server)
+	}
 	if h.ctx.Err() != nil {
 		return // the daemon ends; see load
 	}
@@ -501,6 +508,10 @@ func (h *taskHub) load() {
 			case s.ended():
 			case s.goesOn(run.summary.Task):
 				s.found, goesOn = true, true
+				// Before anybody can ask for another one there.
+				if needsServerAlone(run.summary.Task) && !h.alone[s.Server] {
+					h.alone[s.Server], s.reserved = true, true
+				}
 			case s.State == taskPending:
 				s.State, s.Summary = taskCancelled, "Not started, because fleet was stopped before"
 				run.touch(s)

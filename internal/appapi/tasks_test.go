@@ -693,3 +693,91 @@ func TestInstallOnWindows(t *testing.T) {
 		t.Errorf("without rights: %+v", r)
 	}
 }
+
+// awaitEnd waits until a run is over.
+func (h *taskHub) awaitEnd(t *testing.T, id string) taskDetail {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(2 * time.Millisecond) {
+		if d, ok := h.detail(id); ok && d.State != taskRunning {
+			return d
+		}
+	}
+	t.Fatalf("the run %s does not end", id)
+	return taskDetail{}
+}
+
+// Another task that ends on a server does not release it for a restart while
+// updates are being installed.
+func TestAServerStaysReservedForItsInstallation(t *testing.T) {
+	t.Parallel()
+	begun, finish := make(chan struct{}), make(chan struct{})
+	h := newTaskHub(t.Context(), t.TempDir(), func(_ context.Context, run *taskRun, _ *taskState) taskResult {
+		if run.summary.Task == tasks.InstallUpdates {
+			close(begun)
+			<-finish
+		}
+		return taskResult{State: tasks.Done}
+	}, func() {})
+	start := func(task string) string {
+		t.Helper()
+		id, err := h.start(taskSummary{Task: task}, taskOptions{}, []string{"web"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	install := start(tasks.InstallUpdates)
+	<-begun
+	h.awaitEnd(t, start(tasks.Compare))
+	if r := h.awaitEnd(t, start(tasks.Restart)).Results[0]; r.State != tasks.Refused {
+		t.Errorf("a restart in the middle of an installation: %+v", r)
+	}
+	close(finish)
+	if r := h.awaitEnd(t, install).Results[0]; r.State != tasks.Done {
+		t.Errorf("the installation: %+v", r)
+	}
+	if r := h.awaitEnd(t, start(tasks.Restart)).Results[0]; r.State != tasks.Done {
+		t.Errorf("a restart afterwards: %+v", r)
+	}
+	h.wait()
+}
+
+// After the daemon restarted, what goes on has its server before anybody else,
+// also when its turn has not come yet.
+func TestWhatGoesOnKeepsItsServer(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	var states []*taskState
+	for _, name := range servers(execParallel + 1) {
+		states = append(states, &taskState{taskResult: taskResult{Server: name, State: taskRunning}, Job: 1})
+	}
+	last := states[execParallel].Server
+	before := newTaskHub(t.Context(), dir, nil, func() {})
+	if err := before.save(&taskRun{summary: taskSummary{ID: "0123456789abcdef", Task: tasks.InstallUpdates, State: taskRunning, StartedAt: time.Now()}, results: states}); err != nil {
+		t.Fatal(err)
+	}
+
+	finish := make(chan struct{})
+	h := newTaskHub(t.Context(), dir, func(context.Context, *taskRun, *taskState) taskResult {
+		<-finish
+		return taskResult{State: tasks.Done}
+	}, func() {})
+	h.load()
+	id, err := h.start(taskSummary{Task: tasks.InstallUpdates}, taskOptions{}, []string{last})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := h.awaitEnd(t, id).Results[0]; r.State != tasks.Refused {
+		t.Errorf("a second installation: %+v", r)
+	}
+	close(finish)
+	for _, r := range h.awaitEnd(t, "0123456789abcdef").Results {
+		if r.State != tasks.Done {
+			t.Errorf("what went on: %+v", r)
+		}
+	}
+	h.wait()
+	if len(h.alone) != 0 {
+		t.Errorf("still reserved: %v", h.alone)
+	}
+}
