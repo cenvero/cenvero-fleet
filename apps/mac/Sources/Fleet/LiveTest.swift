@@ -109,6 +109,7 @@ enum LiveTest {
         await Snapshots.shoot(window, "\(folder)/live-6-activity.png")
 
         try await playbooks(model, window, client)
+        if model.hello?.features.contains("playbooks") == true { try await books(model, window, client) }
 
         // One agent dies.
         model.show(.home)
@@ -167,6 +168,80 @@ enum LiveTest {
         await Snapshots.shoot(window, "\(folder)/live-9-playbook.png")
         try await approvals(model, window, client, names, books.chosen ?? "")
         for name in names { try? FileManager.default.removeItem(atPath: "\(file)-\(name)") }
+    }
+
+    /// Makes one of Fleet's own playbooks in the editor, runs it on one server
+    /// first, answers its question, and takes it back when a step fails.
+    private static func books(_ model: AppModel, _ window: NSWindow, _ client: FleetClient) async throws {
+        let books = model.books, names = model.servers.filter { $0.group == "Production" }.map(\.name).sorted()
+        UserDefaults.standard.set("fleet", forKey: "playbooks")
+        model.playbooks.close()
+        model.show(.playbooks)
+        check("steps can be picked", ["package", "file", "service", "ask", "command"].allSatisfy { books.kind($0) != nil } && !books.starters.isEmpty, "\(books.catalog.steps.map(\.kind))")
+        books.create("Greet everybody", from: "", in: model)
+        await until("a new playbook opens in the editor", "\(String(describing: books.book)) \(model.notice?.text ?? "")") { books.draft != nil }
+        await Snapshots.shoot(window, "\(folder)/live-10-editor.png")
+
+        let file = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: "fleet-book-\(UUID().uuidString.prefix(8))").path(percentEncoded: false)
+        if let kind = books.kind("file"), let ask = books.kind("ask") {
+            books.add(kind)
+            books.draft?.steps[0].name = "Leave a note"
+            books.draft?.steps[0].fields = ["to": .text("\(file)-{{server}}"), "text": .text("hello {{who}}\n"), "values": .flag(true)]
+            books.add(ask)
+            books.draft?.steps[1].name = "Look at it"
+            books.draft?.steps[1].fields = ["question": .text("Is it fine?")]
+        }
+        books.draft?.inputs = [Playbook.Input(name: "PATH", label: "Who")]
+        books.save(in: model)
+        await until("a mistake is shown at its field", "\(String(describing: books.mistake)) \(model.notice?.text ?? "")") { books.mistake?.field?.hasPrefix("inputs.0") == true }
+        books.draft?.inputs = [Playbook.Input(name: "who", label: "Who")]
+        books.draft?.rollout = { var rollout = Playbook.Rollout(); rollout.first = 1; rollout.atOnce = .text("100%"); return rollout }()
+        books.save(in: model)
+        await until("it is saved", "\(String(describing: books.mistake)) \(model.notice?.text ?? "")") { books.draft == nil && books.book?.steps.count == 2 }
+
+        books.targets = Set(names)
+        check("it does not run before it knows who", !books.ready)
+        books.inputs["who"] = "world"
+        check("then it can", books.ready, "\(books.book?.error ?? "")")
+        books.start(trial: true, in: model)
+        await until("a trial ends without a question", seconds: 60, "\(String(describing: books.run?.state)) \(books.run?.error ?? "") \(model.notice?.text ?? "")") { books.run?.isOver == true && books.run?.check == true }
+        check("and changes nothing", names.allSatisfy { !FileManager.default.fileExists(atPath: "\(file)-\($0)") })
+        books.start(trial: false, in: model)
+        await until("after the first server it asks", seconds: 60, "\(String(describing: books.run?.state)) \(books.run?.error ?? "") \(model.notice?.text ?? "")") { books.run?.state == "asking" }
+        let done = names.filter { FileManager.default.fileExists(atPath: "\(file)-\($0)") }
+        check("and only that one is done", done.count == 1 && books.run?.question?.servers == done, "\(done) \(String(describing: books.run?.question))")
+        await until("the overview knows of it", "\(books.asking.map(\.id))") { books.asking.first?.id == books.run?.id }
+        await Snapshots.shoot(window, "\(folder)/live-10b-asking.png")
+        if let run = books.run { books.answer(run, true, in: model) }
+        // The second group asks as well.
+        for _ in 0..<60 where books.run?.isOver == false {
+            if let run = books.run, run.state == "asking", run.question?.servers != done { books.answer(run, true, in: model) }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        check("after the yes all are done", books.run?.state == "succeeded" && names.allSatisfy { (try? String(contentsOfFile: "\(file)-\($0)", encoding: .utf8)) == "hello world\n" }, "\(books.run?.state ?? "") \(books.run?.error ?? "")")
+        await Snapshots.shoot(window, "\(folder)/live-10c-done.png")
+
+        // Now with a step that fails: what the run did is taken back.
+        books.edit()
+        if let command = books.kind("command") {
+            books.draft?.steps[0].fields["text"] = .text("bye {{who}}\n")
+            books.draft?.steps.remove(at: 1)
+            books.add(command)
+            books.draft?.steps[1].name = "Fail"
+            books.draft?.steps[1].fields = ["apply": .text("exit 3")]
+            books.draft?.onFail = "rollback"
+        }
+        books.save(in: model)
+        await until("the change is saved", "\(String(describing: books.mistake)) \(model.notice?.text ?? "")") { books.draft == nil && books.book?.steps.last?.name == "Fail" }
+        books.targets = [names[0]]
+        books.start(trial: false, in: model)
+        let before = books.run?.id
+        await until("it fails", seconds: 60, "\(String(describing: books.run?.state)) \(model.notice?.text ?? "")") { books.run?.id != before && books.run?.state == "failed" }
+        check("and the note is as it was", (try? String(contentsOfFile: "\(file)-\(names[0])", encoding: .utf8)) == "hello world\n", "\(books.run?.tasks.first?.results ?? [])")
+        await Snapshots.shoot(window, "\(folder)/live-10d-undone.png")
+        for name in names { try? FileManager.default.removeItem(atPath: "\(file)-\(name)") }
+        books.remove(in: model)
+        await until("a playbook can be deleted", "\(books.library.playbooks.map(\.title))") { books.book == nil && !books.library.playbooks.contains { $0.title == "Greet everybody" } }
     }
 
     /// Requests that wait for a yes, decided about on their page.

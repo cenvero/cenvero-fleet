@@ -167,10 +167,11 @@ enum RunWords {
         return switch run.state {
         case "running": run.currentTask.map { "Now: \($0)" } ?? "\(kind) in progress"
         case "waiting": "Waits for approval"
+        case "interrupted": "\(kind) \(when), broken off when Fleet stopped"
         case "asking": "Waits for your answer"
         case "succeeded": run.recap.contains { $0.changed > 0 } ? "\(kind) \(when). Everything worked." : "\(kind) \(when). Nothing had to change."
         case "failed": "\(kind) \(when). \(run.servers.count - bad) of \(run.servers.count) servers finished."
-        case "canceled": "\(kind) \(when), stopped"
+        case "canceled": run.error ?? "\(kind) \(when), stopped"
         default: run.error ?? "\(kind) \(when) did not work"
         }
     }
@@ -293,6 +294,7 @@ private struct ResultPanel: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(bad ? "\(result.server) failed at “\(task.name)”" : "“\(task.name)” on \(result.server)").font(.title).tracking(-0.45).foregroundStyle(bad ? Ink.red : Ink.text).fixedSize(horizontal: false, vertical: true)
                     if let message = result.message { Text(message).font(.system(size: 16)).foregroundStyle(Ink.text2).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+                    if let undo = result.undo { Label(undo.message ?? (undo.status == "undone" ? "Taken back" : undo.status == "failed" ? "Could not be taken back" : "Nothing to take back"), systemImage: "arrow.uturn.backward").font(.system(size: 16)).foregroundStyle(undo.status == "failed" ? Ink.red : Ink.text2) }
                 }
                 Spacer(minLength: 20)
                 Button("See it in Activity") { model.show(.activity) }.buttonStyle(.pill(.soft, 42))

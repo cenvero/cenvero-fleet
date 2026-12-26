@@ -78,6 +78,7 @@ struct ApprovalsView: View {
             guard let task = approval.task, let offer = model.jobs.offer(task) else { return "On \(approval.server)" }
             return task == "restart" ? "Restart \(approval.server)" : "\(offer.title) on \(approval.server)"
         }
+        if let title = run.title, !title.isEmpty { return title }
         let name = run.playbook.flatMap { $0.split { $0 == "/" || $0 == "\\" }.last }
         return name.map { "Playbook \($0)" } ?? "A playbook run"
     }
