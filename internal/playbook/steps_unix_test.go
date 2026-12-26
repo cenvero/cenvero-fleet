@@ -94,6 +94,14 @@ steps:
 		t.Errorf("%q", f.got("shop.conf"))
 	}
 
+	// What the first attempt did is undone, too.
+	f.put("chown-once", "x")
+	d = f.run(strings.Replace(owned("somebody"), "}}\n", "}, retry: {times: 1, wait: 1ms}}\n", 1)+bad, Request{}, runs.StateFailed)
+	expect(t, d, "web-01", "changed Gave it to somebody and the group staffx / undone Brought the former file back")
+	if f.got("shop.conf") != "former" {
+		t.Errorf("%q", f.got("shop.conf"))
+	}
+
 	// The numbers of the owner and the group mean the same as their names.
 	f.put("did", "")
 	d = f.run(fmt.Sprintf("- {name: own, file: {to: %q, text: \"former\\n\", owner: '%d', group: '%d'}}\n", target, os.Getuid(), groupOf(t, target)), Request{}, runs.StateSucceeded)

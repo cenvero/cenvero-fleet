@@ -170,7 +170,8 @@ func (d *doer) file() outcome {
 		}
 		was.chmod = true
 	}
-	o = changed(andList(parts))
+	message := andList(parts)
+	o = changed(strings.ToUpper(message[:1]) + message[1:])
 	o.diff, o.back = diff, was.back(d)
 	return o
 }
