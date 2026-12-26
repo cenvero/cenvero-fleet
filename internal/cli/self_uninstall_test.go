@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/testutil"
 )
 
 // uninstallSeams replaces everything self-uninstall would stop or remove
@@ -60,7 +61,7 @@ func uninstallSeams(t *testing.T) (string, *int) {
 
 func runUninstall(t *testing.T, configDir string, args ...string) (string, error) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
+	testutil.SetHome(t, t.TempDir())
 	return runFleetIn(t, configDir, append([]string{"self-uninstall"}, args...)...)
 }
 

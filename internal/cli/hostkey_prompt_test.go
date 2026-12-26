@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/testutil"
 	"github.com/spf13/cobra"
 )
 
@@ -106,7 +107,7 @@ func TestSelfUninstallPackageQuestionDefaultsToNo(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("HOME", t.TempDir())
+	testutil.SetHome(t, t.TempDir())
 	fakeTerminal(t, true)
 	emptyStdin(t)
 

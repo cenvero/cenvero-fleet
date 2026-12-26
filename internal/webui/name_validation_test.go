@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -92,6 +93,10 @@ func TestNameOnlyHandlersRejectInvalidComponents(t *testing.T) {
 		return res.StatusCode, string(body)
 	}
 
+	badName := `bad\\name`
+	if runtime.GOOS == "windows" {
+		badName = "bad|name" // a backslash there ends a folder's name
+	}
 	tests := []struct {
 		name     string
 		endpoint string
@@ -101,7 +106,7 @@ func TestNameOnlyHandlersRejectInvalidComponents(t *testing.T) {
 		{"mkdir Windows reserved", "/api/mkdir", url.Values{"server": {"windows-node"}, "dir": {`C:\\Data`}, "name": {"CON.txt"}}},
 		{"touch", "/api/touch", url.Values{"dir": {dir}, "name": {`nested\escape`}}},
 		{"rename", "/api/mv", url.Values{"from": {source}, "name": {"../escape"}}},
-		{"rename full-path bypass", "/api/mv", url.Values{"from": {source}, "to": {filepath.Join(dir, `bad\\name`)}}},
+		{"rename full-path bypass", "/api/mv", url.Values{"from": {source}, "to": {filepath.Join(dir, badName)}}},
 		{"archive output", "/api/compress", url.Values{"dir": {dir}, "archive": {"nested/archive.zip"}, "format": {"zip"}, "name": {"source.txt"}}},
 		{"archive selected name", "/api/compress", url.Values{"dir": {dir}, "archive": {"archive.zip"}, "format": {"zip"}, "name": {"nested/source.txt"}}},
 	}

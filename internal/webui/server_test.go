@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/testutil"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/internal/update"
 	"github.com/cenvero/fleet/pkg/proto"
@@ -522,8 +523,10 @@ func TestWebUIChmodAndDuplicate(t *testing.T) {
 	if code, body := post("/api/chmod", url.Values{"path": {file}, "mode": {"600"}}); code != http.StatusOK {
 		t.Fatalf("chmod status %d: %s", code, body)
 	}
-	if fi, err := os.Stat(file); err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("chmod did not apply 0600: mode=%v err=%v", fi.Mode().Perm(), err)
+	if fi, err := os.Stat(file); err != nil {
+		t.Fatal(err)
+	} else if testutil.UnixPermissions && fi.Mode().Perm() != 0o600 {
+		t.Fatalf("chmod did not apply 0600: mode=%v", fi.Mode().Perm())
 	}
 
 	if code, body := post("/api/duplicate", url.Values{"path": {file}}); code != http.StatusOK {

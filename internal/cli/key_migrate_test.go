@@ -14,6 +14,7 @@ import (
 
 	"github.com/cenvero/fleet/internal/core"
 	fleetcrypto "github.com/cenvero/fleet/internal/crypto"
+	"github.com/cenvero/fleet/internal/testutil"
 )
 
 // runFleetStdin runs a fleet command with the given standard input, keeping
@@ -135,8 +136,7 @@ func TestInitCryptoFlag(t *testing.T) {
 	if !fleetcrypto.PostQuantumSignaturesAvailable() {
 		t.Skip("this build has no ssh-mldsa44-ed25519 support")
 	}
-	t.Setenv("HOME", t.TempDir()) // init records the active config dir under HOME
-	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	testutil.SetHome(t, t.TempDir()) // init records the active config dir in the home folder
 	initIn := func(dir string, extra ...string) error {
 		root := NewRootCommand()
 		var out bytes.Buffer

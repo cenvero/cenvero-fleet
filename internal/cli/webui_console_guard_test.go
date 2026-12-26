@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/testutil"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/internal/webui"
 )
@@ -92,7 +93,7 @@ func TestWebConsoleRefusesSecretPrintingFlags(t *testing.T) {
 // get the marker that makes the child apply the protected-path guard.
 func TestWebConsoleChildrenStartInHome(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	configDir := t.TempDir()
 	root := NewRootCommand()
 	launch := webConsoleLauncher(root, configDir, "", webConsoleCatalog(root))
@@ -122,8 +123,9 @@ func TestWebConsoleChildrenStartInHome(t *testing.T) {
 	}
 
 	// A home inside the config dir is not used.
-	t.Setenv("HOME", filepath.Join(configDir, "home"))
-	if err := os.MkdirAll(os.Getenv("HOME"), 0o700); err != nil {
+	inside := filepath.Join(configDir, "home")
+	testutil.SetHome(t, inside)
+	if err := os.MkdirAll(inside, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if dir := webChildDir(configDir); pathWithin(configDir, dir) {

@@ -288,6 +288,9 @@ func TestFinalizeRejectsWrongOrIncompleteChunkDigest(t *testing.T) {
 
 func TestProbeRecordsHashedRangesForActiveUpload(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("a temp file left by another agent process is never resumed here: nothing shows that it is the agent's own (privateToAgent)")
+	}
 	ctx := context.Background()
 	dir := t.TempDir()
 	dest := filepath.Join(dir, "out.bin")
@@ -429,8 +432,11 @@ func TestPutWritesAtomicallyAndVerifies(t *testing.T) {
 		t.Fatalf("Put result = %+v", res)
 	}
 	info, err := os.Stat(dest)
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("mode = %v err=%v", info.Mode(), err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if testutil.UnixPermissions && info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %v", info.Mode())
 	}
 	if got, _ := os.ReadFile(dest); !bytes.Equal(got, data) {
 		t.Fatalf("content = %q", got)
@@ -504,7 +510,7 @@ func TestCopyOnAgent(t *testing.T) {
 	if res.SHA256 != sumHex(data) || res.Size != int64(len(data)) {
 		t.Fatalf("Copy result = %+v", res)
 	}
-	if info, _ := os.Stat(dst); info.Mode().Perm() != 0o640 {
+	if info, _ := os.Stat(dst); testutil.UnixPermissions && info.Mode().Perm() != 0o640 {
 		t.Fatalf("copy did not keep the source mode: %v", info.Mode())
 	}
 	if got, _ := os.ReadFile(dst); !bytes.Equal(got, data) {

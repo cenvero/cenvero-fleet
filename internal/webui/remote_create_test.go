@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -45,6 +46,8 @@ func newRemoteTestServer(t *testing.T) (*Server, *httptest.Server) {
 	}
 	if err := s.app.AddServer(core.ServerRecord{
 		Name: "web", Address: "127.0.0.1", Port: 2222, Mode: transport.ModeDirect, User: "cenvero-agent",
+		// What the first connection records: it decides the server's path style.
+		Observed: core.ServerObservation{OS: runtime.GOOS},
 	}); err != nil {
 		t.Fatal(err)
 	}

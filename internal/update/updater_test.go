@@ -471,8 +471,10 @@ func TestDownloadURLRejectsFileScheme(t *testing.T) {
 		t.Fatalf("WriteFile(secret) error = %v", err)
 	}
 
+	// A Windows path has no leading slash and backslashes: C:\x is file:///C:/x.
+	secretURL := "file:///" + strings.TrimPrefix(filepath.ToSlash(secret), "/")
 	for rawURL, want := range map[string]string{
-		"file://" + secret:                    "without an absolute scheme and host",
+		secretURL:                             "without an absolute scheme and host",
 		"file:///etc/passwd":                  "without an absolute scheme and host",
 		"ftp://example.invalid/fleet.tar.gz":  "only https:// is allowed",
 		"gopher://example.invalid/x":          "only https:// is allowed",

@@ -565,6 +565,9 @@ func TestLocalDownloadStreamsWithRFC6266Name(t *testing.T) {
 	s, ts := newTestServer(t)
 	dir := t.TempDir()
 	name := "résumé \"final\".txt"
+	if runtime.GOOS == "windows" {
+		name = "résumé final.txt" // no quotes in a Windows name
+	}
 	file := filepath.Join(dir, name)
 	if err := os.WriteFile(file, []byte("hello"), 0o600); err != nil {
 		t.Fatal(err)

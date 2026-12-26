@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cenvero/fleet/internal/testutil"
 	"github.com/glebarez/sqlite"
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
@@ -126,7 +127,7 @@ func TestSQLiteFilesAreOwnerOnly(t *testing.T) {
 	dataDir := filepath.Join(base, "data")
 	if fi, err := os.Stat(dataDir); err != nil {
 		t.Fatalf("stat data dir: %v", err)
-	} else if perm := fi.Mode().Perm(); perm != 0o700 {
+	} else if perm := fi.Mode().Perm(); testutil.UnixPermissions && perm != 0o700 {
 		t.Fatalf("data dir perms = %o, want 0700", perm)
 	}
 
@@ -140,7 +141,7 @@ func TestSQLiteFilesAreOwnerOnly(t *testing.T) {
 			}
 			t.Fatalf("stat %s: %v", name, err)
 		}
-		if perm := fi.Mode().Perm(); perm != 0o600 {
+		if perm := fi.Mode().Perm(); testutil.UnixPermissions && perm != 0o600 {
 			t.Fatalf("%s perms = %o, want 0600", name, perm)
 		}
 	}
@@ -168,7 +169,7 @@ func TestPrecreateSQLiteFilesAreOwnerOnly(t *testing.T) {
 		if err != nil {
 			t.Fatalf("stat %s: %v", p, err)
 		}
-		if perm := fi.Mode().Perm(); perm != 0o600 {
+		if perm := fi.Mode().Perm(); testutil.UnixPermissions && perm != 0o600 {
 			t.Fatalf("%s created with perms %o, want 0600 (readable window not closed)", p, perm)
 		}
 	}
@@ -179,7 +180,7 @@ func TestPrecreateSQLiteFilesAreOwnerOnly(t *testing.T) {
 	}
 	if fi, err := os.Stat(dbPath); err != nil {
 		t.Fatalf("stat after re-run: %v", err)
-	} else if perm := fi.Mode().Perm(); perm != 0o600 {
+	} else if perm := fi.Mode().Perm(); testutil.UnixPermissions && perm != 0o600 {
 		t.Fatalf("db perms after re-run = %o, want 0600", perm)
 	}
 }
@@ -204,7 +205,7 @@ func TestSnapshotSQLiteIncludesCommittedWALData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := info.Mode().Perm(); got != 0o600 {
+	if got := info.Mode().Perm(); testutil.UnixPermissions && got != 0o600 {
 		t.Fatalf("snapshot permissions = %o, want 0600", got)
 	}
 

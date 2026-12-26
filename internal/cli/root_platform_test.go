@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/testutil"
 )
 
 func TestDeferredSelfManagedRemovalCommandWindows(t *testing.T) {
@@ -113,8 +114,7 @@ func TestSelfManagedUninstallTargetResolvesExecutableSymlink(t *testing.T) {
 
 func TestNonInteractiveInitSavesActiveConfigDirectory(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home) // os.UserHomeDir on Windows
+	testutil.SetHome(t, home)
 	t.Setenv("LOCALAPPDATA", "")
 	t.Setenv("FLEET_CONFIG_DIR", "")
 	custom := filepath.Join(t.TempDir(), "custom-controller")

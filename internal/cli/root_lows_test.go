@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/testutil"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/pkg/proto"
 	"github.com/spf13/cobra"
@@ -146,7 +147,7 @@ func TestBackupAndExportAuditedAndExportHidesSecrets(t *testing.T) {
 // --init-config-dir (or --config-dir / FLEET_CONFIG_DIR), not the default.
 func TestInitWizardUsesTheGivenConfigDir(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	t.Setenv("FLEET_CONFIG_DIR", "")
 	target := filepath.Join(t.TempDir(), "chosen")
 	root := NewRootCommand()
@@ -193,7 +194,7 @@ func TestServerAddRefusesReverseFromWebConsole(t *testing.T) {
 func TestTeardownPromptsReadEveryAnswer(t *testing.T) {
 	fakeTerminal(t, false)
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	cmd := &cobra.Command{}
 	cmd.SetOut(io.Discard)
 
@@ -316,7 +317,7 @@ func TestServerAddTTLAndAbsoluteKeyPaths(t *testing.T) {
 		t.Fatalf("--key stored as %q, want it absolute", got)
 	}
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	if got, err := expandKeyPath("~/.ssh/id_rsa"); err != nil || got != filepath.Join(home, ".ssh", "id_rsa") {
 		t.Fatalf("expandKeyPath(~/.ssh/id_rsa) = %q, %v", got, err)
 	}

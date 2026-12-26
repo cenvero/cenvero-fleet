@@ -14,6 +14,7 @@ import (
 	"github.com/cenvero/fleet/internal/core"
 	"github.com/cenvero/fleet/internal/logs"
 	"github.com/cenvero/fleet/internal/store"
+	"github.com/cenvero/fleet/internal/testutil"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/spf13/cobra"
 )
@@ -344,7 +345,7 @@ func TestInitDSNFileFlagAndPassphraseRefusal(t *testing.T) {
 	root.SetOut(&out)
 	root.SetErr(&errb)
 	root.SetArgs([]string{"--config-dir", dir, "init", "--non-interactive", "--init-config-dir", dir, "--crypto", "ed25519", "--passphrase", "x"})
-	t.Setenv("HOME", t.TempDir())
+	testutil.SetHome(t, t.TempDir())
 	err := root.Execute()
 	if err == nil || !strings.Contains(err.Error(), "passphrase-protected controller keys are not supported yet") {
 		t.Fatalf("init --passphrase: err %v\n%s", err, errb.String())

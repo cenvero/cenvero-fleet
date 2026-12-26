@@ -11,6 +11,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/cenvero/fleet/internal/testutil"
 )
 
 func runShellInit(t *testing.T, shell string, args ...string) string {
@@ -30,8 +32,7 @@ func runShellInit(t *testing.T, shell string, args ...string) string {
 func useTempHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	testutil.SetHome(t, home)
 	return home
 }
 

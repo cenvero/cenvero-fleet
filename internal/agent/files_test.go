@@ -46,6 +46,9 @@ func TestValidateTransferPathRejectsSymlinkToBlocked(t *testing.T) {
 	link := filepath.Join(dir, "sneaky")
 	// /dev/null exists on Linux and macOS so EvalSymlinks resolves it; /dev/ is
 	// a blocked prefix. (A symlink to /proc would only resolve on Linux.)
+	if _, err := os.Stat("/dev/null"); err != nil {
+		t.Skipf("no /dev here: %v", err) // Windows has none of the blocked folders
+	}
 	if err := os.Symlink("/dev/null", link); err != nil {
 		t.Skipf("symlink unsupported: %v", err)
 	}
@@ -552,12 +555,12 @@ func TestListPagesThroughALargeDirectory(t *testing.T) {
 }
 
 // FND-0146: a page stops early when its entries would not fit in the reply
-// budget (measured as encoded JSON, where < takes six bytes), and a whole
+// budget (measured as encoded JSON, where & takes six bytes), and a whole
 // listing that does not fit fails at once instead of building an envelope the
 // codec refuses.
 func TestListStaysInsideTheReplyBudget(t *testing.T) {
 	dir := t.TempDir()
-	name := strings.Repeat("<", 200)
+	name := strings.Repeat("&", 200) // allowed in a Windows name too, unlike <
 	for i := range 40 {
 		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%s%02d", name, i)), nil, 0o600); err != nil {
 			t.Fatal(err)
@@ -693,6 +696,12 @@ func TestEntriesCarryNamesThatAreNotUTF8(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "caf\xe9.txt"), nil, 0o600); err != nil {
 		t.Skipf("this filesystem refuses a name that is not UTF-8: %v", err)
+	}
+	if stored, err := os.ReadDir(dir); err != nil || len(stored) != 1 {
+		t.Fatalf("read back the name: %v, %v", stored, err)
+	} else if stored[0].Name() != "caf\xe9.txt" {
+		// Windows stores names as UTF-16, so the byte became U+FFFD.
+		t.Skipf("this filesystem cannot hold a name that is not UTF-8: it stored %q", stored[0].Name())
 	}
 	m := NewFileManager()
 	for _, limit := range []int{0, 10} {

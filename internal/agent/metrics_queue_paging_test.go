@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cenvero/fleet/internal/testutil"
 	"github.com/cenvero/fleet/pkg/proto"
 )
 
@@ -153,7 +154,7 @@ func TestMetricsQueueByteCapBoundsTheFile(t *testing.T) {
 	if info.Size() > int64(q.maxBytes) {
 		t.Fatalf("queue file is %d bytes, cap %d", info.Size(), q.maxBytes)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if testutil.UnixPermissions && info.Mode().Perm() != 0o600 {
 		t.Fatalf("compacted queue mode = %v, want 0600", info.Mode().Perm())
 	}
 }
