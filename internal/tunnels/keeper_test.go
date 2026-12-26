@@ -57,6 +57,54 @@ type bench struct {
 	changes chan struct{} // has room for one
 }
 
+// Fleet can look after the machine it runs on. A tunnel to a port there must not
+// listen on that very port: it would lead to itself.
+func TestATunnelNeverLeadsToItself(t *testing.T) {
+	app := newApp(t)
+	free, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := portOf(free)
+	_ = free.Close()
+	addresses := map[string]string{"here-01": "127.0.0.1", "here-02": "localhost", "here-03": "::1"}
+	if name, err := os.Hostname(); err == nil && name != "" {
+		addresses["here-04"] = strings.ToUpper(name)
+	}
+	own, _ := net.InterfaceAddrs()
+	for _, a := range own {
+		if n, ok := a.(*net.IPNet); ok && !n.IP.IsLoopback() && n.IP.To4() != nil {
+			addresses["here-05"] = n.IP.String()
+		}
+	}
+	for name, address := range addresses {
+		if itself(address, "localhost", port) != port || itself(address, "10.0.0.5", port) != 0 {
+			t.Errorf("%s (%s) is this machine", name, address)
+		}
+	}
+	if itself("192.0.2.10", "localhost", port) != 0 || itself("db.example.com", "127.0.0.1", port) != 0 {
+		t.Error("another machine is not this one")
+	}
+
+	if err := app.AddServer(core.ServerRecord{Name: "here-01", Address: "127.0.0.1", Port: 2222, User: "cenvero-agent", Mode: transport.ModeDirect}); err != nil {
+		t.Fatal(err)
+	}
+	b := newBench(t, app)
+	for _, wish := range []int{0, port} {
+		got, err := b.Open(t.Context(), Request{Server: "here-01", Port: port, LocalPort: wish, Keep: true})
+		if err != nil || got.LocalPort == port {
+			t.Errorf("wished for %d: %+v, %v", wish, got, err)
+		}
+	}
+	b.end()
+	// Neither does it when the daemon opens it again.
+	for _, again := range newBench(t, app).List() {
+		if again.LocalPort == port || again.LocalPort == 0 {
+			t.Errorf("opened again: %+v", again)
+		}
+	}
+}
+
 func newBench(t *testing.T, app *core.App) *bench {
 	t.Helper()
 	b := &bench{t: t, app: app, changes: make(chan struct{}, 1)}

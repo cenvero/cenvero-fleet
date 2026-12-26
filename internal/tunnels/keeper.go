@@ -196,7 +196,11 @@ func newKeeper(ctx context.Context, app *core.App, changed func(), dial func(con
 			continue
 		}
 		l := k.lines[i]
-		listener, err := k.listen(l, t.LocalPort, t.Port)
+		avoid := 0
+		if server, err := app.GetServer(t.Server); err == nil {
+			avoid = itself(server.Address, t.Host, t.Port)
+		}
+		listener, err := k.listen(l, t.LocalPort, t.Port, avoid)
 		if err != nil {
 			l.State, l.Error = StateFailed, "No local port is free"
 			continue
@@ -302,7 +306,7 @@ func (k *Keeper) Open(ctx context.Context, req Request) (Tunnel, error) {
 		return Tunnel{}, ErrReverse
 	}
 	req.Server = server.Name
-	l, err := k.begin(req)
+	l, err := k.begin(req, itself(server.Address, req.Host, req.Port))
 	if err != nil {
 		return Tunnel{}, err
 	}
@@ -310,7 +314,7 @@ func (k *Keeper) Open(ctx context.Context, req Request) (Tunnel, error) {
 	return k.settled(ctx, l), nil
 }
 
-func (k *Keeper) begin(req Request) (*line, error) {
+func (k *Keeper) begin(req Request, avoid int) (*line, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.ctx.Err() != nil {
@@ -352,7 +356,7 @@ func (k *Keeper) begin(req Request) (*line, error) {
 	if want == 0 {
 		want = l.wanted
 	}
-	listener, err := k.listen(l, want, req.Port)
+	listener, err := k.listen(l, want, req.Port, avoid)
 	if err != nil {
 		return nil, err
 	}
@@ -394,10 +398,11 @@ func (k *Keeper) makeRoom() error {
 func portOf(l net.Listener) int { return l.Addr().(*net.TCPAddr).Port }
 
 // listen takes a port of this machine for l: want if it is free, else the next
-// free one. With want 0 it is one close to the remote port. The caller holds mu.
-func (k *Keeper) listen(l *line, want, remote int) (net.Listener, error) {
+// free one, and never avoid. With want 0 it is one close to the remote port. The
+// caller holds mu.
+func (k *Keeper) listen(l *line, want, remote, avoid int) (net.Listener, error) {
 	try := func(port int) net.Listener {
-		if answers(port) {
+		if port == avoid || answers(port) {
 			return nil
 		}
 		listener, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
@@ -426,6 +431,36 @@ func (k *Keeper) listen(l *line, want, remote int) (net.Listener, error) {
 		}
 	}
 	return net.Listen("tcp4", "127.0.0.1:0")
+}
+
+// itself is the local port on which a tunnel to port of host, as the server at
+// address knows it, would lead to itself, or 0. Fleet can look after the machine
+// it runs on: as long as nothing listens there, every connection would open the
+// next one, without end.
+func itself(address, host string, port int) int {
+	if IsLoopback(host) && isHere(address) {
+		return port
+	}
+	return 0
+}
+
+// isHere reports whether an address is one of this machine. It looks nothing up.
+func isHere(address string) bool {
+	address = strings.Trim(strings.TrimSpace(address), "[]")
+	if IsLoopback(address) {
+		return true
+	}
+	ip := net.ParseIP(address)
+	if ip == nil {
+		name, err := os.Hostname()
+		short := func(s string) string { return strings.TrimSuffix(strings.ToLower(s), ".local") }
+		return err == nil && name != "" && short(name) == short(address)
+	}
+	own, _ := net.InterfaceAddrs()
+	return slices.ContainsFunc(own, func(a net.Addr) bool {
+		n, ok := a.(*net.IPNet)
+		return ok && n.IP.Equal(ip)
+	})
 }
 
 // answers reports whether a program of this machine listens on a port already.
