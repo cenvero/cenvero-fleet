@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/playbook"
+	"github.com/cenvero/fleet/internal/runs"
 	"github.com/cenvero/fleet/internal/webui"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -459,7 +461,7 @@ func webConsoleLauncher(root *cobra.Command, configDir, tokenID string, catalog 
 // names. Run from the browser, their children apply the protected-location
 // guard whatever the token (FND-0556, FND-0557).
 var webLocalPathCommands = map[string]bool{
-	"file upload": true, "file download": true, "file edit": true, "sync": true, "service logs": true,
+	"file upload": true, "file download": true, "file edit": true, "sync": true, "service logs": true, "run": true,
 }
 
 // webChildDir is the working directory of a browser-started child: the
@@ -536,7 +538,11 @@ func webVetRun(configDir, dir, requested string, argv []string) error {
 	switch requested {
 	case "run":
 		if len(pos) > 0 {
-			local = append(local, localPath(pos[0]))
+			// Fleet's own folder for playbooks is there to be used, though it is
+			// in the config dir. The child looks at the files a playbook names.
+			if file := localPath(findPlaybook(configDir, pos[0])); !runs.Within(playbook.OwnFolder(configDir), file) {
+				local = append(local, file)
+			}
 		}
 	case "logs":
 		if v, _ := fl.GetString("export"); v != "" {

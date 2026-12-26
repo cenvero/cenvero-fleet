@@ -300,11 +300,22 @@ func (d *doer) serviceUndo(o *outcome, title string, was, now tasks.ServiceStatu
 	if len(actions) == 0 {
 		return
 	}
+	repeat := o.repeat
 	o.back = func(ctx context.Context) runs.Undo {
 		ctx, cancel := context.WithTimeout(ctx, d.limit(5*time.Minute))
 		defer cancel()
 		failed := func(why, detail string) runs.Undo {
 			return runs.Undo{Status: runs.UndoFailed, Message: title + " could not be brought back to its state: " + why, Detail: detail}
+		}
+		if repeat {
+			// What undid the steps before may have stopped it.
+			a := d.own(ctx, tasks.ServiceState(d.s.goos, d.step.text("name")), "look at "+d.step.does())
+			if a.err != nil {
+				return failed(a.failure.message, a.err.Error())
+			}
+			if s, why := tasks.ReadService(output(a.ExecResult)); why == "" && !s.Running {
+				return runs.Undo{Status: runs.Undone, Message: title + " does not run any more"}
+			}
 		}
 		a := d.own(ctx, tasks.ChangeService(d.s.goos, d.step.text("name"), actions...), d.step.does()+" ("+strings.Join(actions, " ")+") undo=true")
 		if a.err != nil {
@@ -485,11 +496,11 @@ func (s Step) waitCommand(goos string) string {
 }
 
 func (d *doer) wait() outcome {
-	what := "the command succeeds"
+	what, there := "the command succeeds", "The command succeeded"
 	if port := d.step.text("port"); port != "" {
-		what = "port " + port + " is in use"
+		what, there = "port "+port+" is in use", "Port "+port+" is in use"
 	} else if address := d.step.text("url"); address != "" {
-		what = address + " answers"
+		what, there = address+" answers", address+" answers"
 	}
 	if d.trial {
 		return skipped("Would wait until " + what)
@@ -514,7 +525,7 @@ func (d *doer) wait() outcome {
 			return a.failure
 		}
 		if good {
-			o := ok(strings.ToUpper(what[:1]) + what[1:])
+			o := ok(there)
 			if tries > 0 {
 				o.message += ", after " + serverwork.Duration(time.Since(began))
 			}

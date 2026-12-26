@@ -277,6 +277,7 @@ func NewRootCommand() *cobra.Command {
 	agentCmd.AddCommand(newAgentUpdateCommand(&configDir))
 	root.AddCommand(agentCmd)
 	root.AddCommand(newRunCommand(&configDir))
+	root.AddCommand(newPlaybookCommand(&configDir))
 	root.AddCommand(newAnsibleCommand(&configDir))
 	root.AddCommand(newGuardCommand(&configDir))
 	root.AddCommand(newConfirmCommand(&configDir))

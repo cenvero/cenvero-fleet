@@ -96,6 +96,17 @@ type Retry struct {
 	Wait  string `json:"wait"`
 }
 
+// Files are the files beside the playbook that its steps name.
+func (pb Playbook) Files() []string {
+	files := []string{}
+	for _, s := range pb.Steps {
+		if from := s.text("from"); from != "" && !slices.Contains(files, from) {
+			files = append(files, from)
+		}
+	}
+	return files
+}
+
 func (s Step) text(id string) string { v, _ := s.Fields[id].(string); return v }
 
 func (s Step) list(id string) []string { v, _ := s.Fields[id].([]string); return v }
@@ -222,6 +233,19 @@ func Load(file string) (Playbook, []byte, error) {
 		err = pb.Runnable()
 	}
 	return pb, data, err
+}
+
+// Check is Load that also looks at the files the playbook names and at its
+// tag expression.
+func Check(file, configDir string) (Playbook, error) {
+	pb, _, err := Load(file)
+	if err == nil {
+		err = pb.checkFiles(file, configDir)
+	}
+	if err == nil && pb.Hosts != "" && core.CheckTagExpr(pb.Hosts) != nil {
+		err = &Problem{Title: pb.Title, Step: -1, Field: "hosts", Reason: fmt.Sprintf("%q is not a tag expression; write it like role=web", pb.Hosts)}
+	}
+	return pb, err
 }
 
 func readFile(file string) ([]byte, error) {
@@ -805,7 +829,7 @@ func (s Step) checkValues(fill func(string) (string, bool)) (field string, err e
 		check("to", func(p string) bool {
 			return tasks.ValidPath(p) && !strings.HasSuffix(p, "/") && !strings.HasSuffix(p, `\`)
 		}, "%q is not the whole path of a file on the server")
-		check("mode", modePattern.MatchString, "%q are not permissions; write them like 0644")
+		check("mode", func(m string) bool { return modePattern.MatchString(m) && strings.Trim(m, "0") != "" }, "%q are not permissions; write them like 0644")
 		check("owner", userPattern.MatchString, "%q is not the name of a user")
 		check("group", userPattern.MatchString, "%q is not the name of a group")
 	case KindWait:

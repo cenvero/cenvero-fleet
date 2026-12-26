@@ -26,6 +26,8 @@ import (
 const (
 	// agentLimit is after how long an agent ends any command.
 	agentLimit = 10 * time.Minute
+	// agentTells is said of a server whose agent would show secrets to others.
+	agentTells = "Needs a newer agent: this one could not keep the secrets to itself"
 	// answerGrace is how much longer the answer to a command may take.
 	answerGrace = 30 * time.Second
 )
@@ -230,8 +232,7 @@ func (d *doer) written(ctx context.Context, command string) answer {
 		if hidden, err := d.r.e.app.HidesVariables(ctx, d.s.name); err != nil {
 			return d.noAnswer(ctx, transport.NotSent(err))
 		} else if !hidden {
-			why := "Needs a newer agent: this one could not keep the secrets to itself"
-			return answer{err: errors.New(why), failure: impossible(why)}
+			return answer{err: errors.New("the agent is too old to take secrets apart from the command"), failure: impossible(agentTells)}
 		}
 	}
 	return d.exec(ctx, command, env, fmt.Sprintf("command=%q", d.r.clean(command)))
@@ -449,7 +450,7 @@ func (d *doer) long(ctx context.Context, command string) outcome {
 	maps.Copy(env, d.r.secrets)
 	if len(d.r.secrets) > 0 {
 		if hidden, err := d.r.e.app.HidesVariables(ctx, d.s.name); err != nil || !hidden {
-			return impossible("Needs a newer agent: this one could not keep the secrets to itself")
+			return impossible(agentTells)
 		}
 	}
 	spec := core.JobSpec{Server: d.s.name, Name: d.jobName(), Command: "umask 022\n" + command, Shown: command, Input: core.ExecInput{Env: env}}

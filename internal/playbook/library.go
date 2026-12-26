@@ -580,7 +580,7 @@ func (e *Engine) AddFile(file, source string) (from string, err error) {
 	if err != nil {
 		return "", err
 	}
-	_ = e.app.Audit("playbook.file", file, fmt.Sprintf("from=%q sha256=%s", name, digestOf(data)))
+	_ = e.app.Audit("playbook.addfile", file, fmt.Sprintf("from=%q sha256=%s", name, digestOf(data)))
 	return filesFolder + "/" + name, nil
 }
 

@@ -477,7 +477,11 @@ func (r *running) ask(group []*server, i int) {
 			continue
 		}
 		if r.p.Request.Check {
-			r.report(s, i, skipped("Would ask: "+r.p.Playbook.show(step.text("question"))), began)
+			question := r.p.Playbook.show(step.text("question"))
+			if filled, _, err := s.fillIn(step); err == nil {
+				question = filled.text("question")
+			}
+			r.report(s, i, skipped("Would ask: "+question), began)
 			continue
 		}
 		why := s.leftOut(step)

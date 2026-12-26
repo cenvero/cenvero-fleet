@@ -423,6 +423,7 @@ func TestBackupLeavesOutAnsibleWorkFolders(t *testing.T) {
 	for name, skipped := range map[string]bool{
 		"data/ansible": false, "data/ansible/runs": false, "data/ansible/runs/20261226-101500-3fa9c1d2": false,
 		"data/ansible/live": true, "data/ansible/env-123": true, "data/ansible/runs/20261226-101500-3fa9c1d2/project-1": true,
+		"data/playbooks/runs/20261226-101500-3fa9c1d2": false, "data/playbooks/runs/20261226-101500-3fa9c1d2/former": true,
 		"live": false, "keys": false, "templates/env-1": false,
 	} {
 		if skipBackupDir(name) != skipped {

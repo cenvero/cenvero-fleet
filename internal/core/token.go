@@ -511,6 +511,8 @@ var commandMutationClassifications = map[string]bool{
 	"cmd-policy set": true, "cmd-policy show": false,
 	"health":    false,
 	"fw status": false, "fw allow": true, "fw enable": true,
+	"playbook": false, "playbook check": false, "playbook new": true, "playbook list": false, "playbook runs": false,
+	"playbook show": false, "playbook cancel": true,
 	"ansible": false, "ansible run": true, "ansible cancel": true, "ansible install": true, "ansible uninstall": true,
 	"ansible add": true, "ansible remove": true,
 	"ansible doctor": false, "ansible list": false, "ansible runs": false, "ansible show": false, "ansible inventory": false,

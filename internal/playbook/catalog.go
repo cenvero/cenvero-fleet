@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-
-	"github.com/cenvero/fleet/internal/tasks"
 )
 
 // Kinds of steps.
@@ -260,15 +258,6 @@ func andList(names []string) string {
 		return strings.Join(names, "")
 	}
 	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
-}
-
-// systemTitles writes systems as people know them.
-func systemTitles(systems []string) string {
-	titles := make([]string, len(systems))
-	for i, goos := range systems {
-		titles[i] = tasks.SystemTitle(goos)
-	}
-	return andList(titles)
 }
 
 func count(n int, thing string) string {

@@ -77,7 +77,14 @@ func (d *doer) file() outcome {
 		return d.fileFailure(err, false)
 	}
 	setMode := mode != 0 && look.Mode&0o7777 != mode
-	setOwner := owner != "" && !sameUser(look.Owner, owner) || group != "" && !sameUser(look.Group, group)
+	setOwner := false
+	if owner != "" && owner != look.Owner || group != "" && group != look.Group {
+		same, failure := d.sameNumbers(to, look.Owner, owner, look.Group, group)
+		if failure != nil {
+			return *failure
+		}
+		setOwner = !same
+	}
 	diff := look.Diff
 	if look.DiffTruncated {
 		diff += "\n…"
@@ -244,9 +251,25 @@ func ownerName(owner, group string) string {
 	return cmp.Or(owner, "the group "+group)
 }
 
-// sameUser compares names. One given as a number is compared as such; the
-// agent says a number only when the user has no name.
-func sameUser(is, wanted string) bool { return is == wanted }
+// sameNumbers reports whether a file belongs to an owner and a group that are
+// given as numbers, although the agent says their names.
+func (d *doer) sameNumbers(to, isOwner, owner, isGroup, group string) (bool, *outcome) {
+	number := func(is, wanted string) bool { return is == wanted || wanted == "" || isNumber(wanted) }
+	if !number(isOwner, owner) || !number(isGroup, group) {
+		return false, nil
+	}
+	ctx, cancel := d.attempt()
+	defer cancel()
+	a := d.own(ctx, tasks.OwnerNumbers(to), "look whose "+to+" is")
+	if a.err != nil {
+		o := d.notBegun(a)
+		return false, &o
+	}
+	user, team, _ := strings.Cut(strings.TrimSpace(a.Stdout), " ")
+	return (owner == "" || owner == isOwner || owner == user) && (group == "" || group == isGroup || group == team), nil
+}
+
+func isNumber(s string) bool { return s != "" && strings.Trim(s, "0123456789") == "" }
 
 func (d *doer) setOwner(owner, group, to string) *outcome {
 	ctx, cancel := d.attempt()

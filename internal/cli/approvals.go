@@ -82,9 +82,13 @@ func newApprovalsCommand(configDir *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if approval.Ansible != nil {
-				auditLocal(*configDir, "ansible.reject", approval.Server, fmt.Sprintf("run=%s approval=%s playbook=%q", approval.Ansible.RunID, approval.ID, approval.Ansible.Playbook))
-				fmt.Fprintf(cmd.OutOrStdout(), "rejected the run of %s\n", displayExact(approval.Ansible.Playbook))
+			if run := approval.PlaybookRun(); run != nil {
+				kind := "ansible"
+				if approval.Playbook != nil {
+					kind = "playbook"
+				}
+				auditLocal(*configDir, kind+".reject", approval.Server, fmt.Sprintf("run=%s approval=%s playbook=%q", run.RunID, approval.ID, run.Playbook))
+				fmt.Fprintf(cmd.OutOrStdout(), "rejected the run of %s\n", displayExact(run.Playbook))
 				return nil
 			}
 			auditLocal(*configDir, "approval.reject", approval.Server,
@@ -131,6 +135,9 @@ func newApproveCommand(configDir *string) *cobra.Command {
 			}
 			if pending.Ansible != nil {
 				return approveAnsibleRun(cmd, *configDir, pending, asJSON, yes)
+			}
+			if pending.Playbook != nil {
+				return approvePlaybookRun(cmd, *configDir, pending, asJSON, yes)
 			}
 			// An approval staged by an older fleet was not validated: never hand
 			// anything but a plain server name to `fleet exec`.
@@ -470,8 +477,8 @@ func writeApprovalTable(cmd *cobra.Command, approvals []core.Approval) error {
 		if opts := approvalOptionArgs(a.Exec); len(opts) > 0 {
 			options = displayArgs(opts)
 		}
-		if a.Ansible != nil && len(a.Ansible.Options) > 0 {
-			options = displayArgs(a.Ansible.Options)
+		if run := a.PlaybookRun(); run != nil && len(run.Options) > 0 {
+			options = displayArgs(run.Options)
 		}
 		if _, err := fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", displayExact(a.ID), displayExact(a.Server), displayExact(string(a.Status)), expires, options, displayExact(a.Command)); err != nil {
 			return err

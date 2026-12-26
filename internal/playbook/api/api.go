@@ -261,7 +261,7 @@ func (a *API) plan(r *http.Request) (*playbook.Plan, runRequest, error) {
 		return nil, body, runsapi.BadRequest("%s is not in a folder of the playbook library", body.Playbook)
 	}
 	plan, err := a.engine.Plan(playbook.Request{Playbook: body.Playbook, Servers: body.Servers, Group: body.Group, All: body.All,
-		Check: body.Check, Inputs: body.Inputs, OnFail: body.OnFail, AtOnce: string(body.AtOnce)})
+		Check: body.Check, Inputs: body.Inputs, OnFail: body.OnFail, AtOnce: string(body.AtOnce), Confirmed: true})
 	if err != nil {
 		return nil, body, plainly(err)
 	}

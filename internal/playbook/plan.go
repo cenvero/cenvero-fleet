@@ -59,6 +59,9 @@ type Request struct {
 	AtOnce string            `json:"at_once,omitempty"` // so does this
 	// Yes answers every question in advance.
 	Yes bool `json:"yes,omitempty"`
+	// Confirmed: what the command policy wants to be confirmed is. Plan says
+	// in Confirm what that is; whoever starts the run asks.
+	Confirmed bool `json:"-"`
 }
 
 // Plan is a request that has been looked at: what it would do, where.
@@ -81,7 +84,6 @@ type Plan struct {
 type target struct {
 	name    string
 	goos    string // "" until it is known
-	tooOld  bool   // for variables that nobody on the server can see
 	address string
 	tags    map[string]string
 	values  map[string]string // for {{names}}
@@ -172,6 +174,24 @@ func (e *Engine) Plan(req Request) (*Plan, error) {
 	p.Digest = digest(data, p.files)
 	if p.values, err = pb.inputValues(req.Inputs); err != nil {
 		return nil, err
+	}
+	// What is written in the playbook itself is judged first, wherever it
+	// should run.
+	everywhere := &target{goos: "linux", env: p.values, values: p.values}
+	written := *p
+	written.targets, written.Playbook.Steps = []*target{everywhere}, slices.DeleteFunc(slices.Clone(pb.Steps), func(s Step) bool { return s.Kind != KindCommand })
+	for i := range written.Playbook.Steps {
+		written.Playbook.Steps[i].Options = nil // it may be for any server
+	}
+	confirm, err := e.checkPolicy(&written)
+	if err != nil {
+		return nil, err
+	}
+	if confirm != "" && !req.Confirmed {
+		// Said before what else may be missing, as for every command.
+		if _, err := e.resolve(req, pb); err != nil {
+			return nil, &runs.ConfirmError{Reason: confirm}
+		}
 	}
 	if err := e.checkSecrets(pb); err != nil {
 		return nil, err

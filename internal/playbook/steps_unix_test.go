@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/cenvero/fleet/internal/runs"
@@ -93,6 +94,11 @@ steps:
 		t.Errorf("%q", f.got("shop.conf"))
 	}
 
+	// The numbers of the owner and the group mean the same as their names.
+	f.put("did", "")
+	d = f.run(fmt.Sprintf("- {name: own, file: {to: %q, text: \"former\\n\", owner: '%d', group: '%d'}}\n", target, os.Getuid(), groupOf(t, target)), Request{}, runs.StateSucceeded)
+	expect(t, d, "web-01", "ok Already as it should be")
+
 	for to, want := range map[string]string{
 		filepath.Join(f.box, "no", "folder"): "failed There is no folder for ",
 		f.box:                                "failed There is something at this place that is not a file",
@@ -102,6 +108,15 @@ steps:
 			t.Errorf("%s: %+v", to, r)
 		}
 	}
+}
+
+func groupOf(t *testing.T, path string) uint32 {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.Sys().(*syscall.Stat_t).Gid
 }
 
 func TestFilesStayInTheFolder(t *testing.T) {
@@ -206,6 +221,11 @@ steps:
 	if f.got("did") != "reload nginx\nreload nginx" || f.got("conf") != "old" {
 		t.Errorf("did %q, conf %q", f.got("did"), f.got("conf"))
 	}
+	// One that the undo has stopped is not told anything any more.
+	f.put("svc-nginx", "inactive")
+	d = f.run("on_fail: rollback\nsteps:\n- {name: r, service: {name: nginx, state: running}}\n- {name: s, service: {name: nginx, state: reloaded}}\n"+bad, Request{}, runs.StateFailed)
+	expect(t, d, "web-01", "changed nginx was started / undone nginx does not run any more", "changed nginx was told to read its settings again / undone nginx does not run any more")
+	f.put("svc-nginx", "active")
 	f.put("svc-fails", "x")
 	d = f.run(step("state: restarted"), Request{}, runs.StateFailed)
 	if r := result(t, d, "web-01", 1); !strings.HasPrefix(r.Message, "nginx: ") {
@@ -285,7 +305,7 @@ func TestWait(t *testing.T) {
 		}
 	}
 	d := f.run("- {name: c, wait: {command: 'echo x >> \"$BOX/looks\"; test \"$(wc -l < \"$BOX/looks\")\" -ge 3', for: 2m}}\n", Request{}, runs.StateSucceeded)
-	if r := result(t, d, "web-01", 1); !strings.HasPrefix(r.Message, "The command succeeds, after ") {
+	if r := result(t, d, "web-01", 1); !strings.HasPrefix(r.Message, "The command succeeded, after ") {
 		t.Errorf("%+v", r)
 	}
 	f.put("looks", "")
