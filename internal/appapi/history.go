@@ -175,6 +175,9 @@ func (a *API) eventsSince(since time.Time, server string) (events []Event, cut b
 			events = append(events, a.taskJobEvent(task, job))
 			continue
 		}
+		if job.Run != "" {
+			continue // the run of the playbook is an event
+		}
 		title := "Started a background job"
 		if job.Status == core.JobDone {
 			title = fmt.Sprintf("Ran a background job (exit %d)", job.ExitCode)

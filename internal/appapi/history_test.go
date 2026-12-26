@@ -236,6 +236,9 @@ func TestDescribeAuditInPlainWords(t *testing.T) {
 		{"exec.run", "web", `task="restart" command="shutdown" error="EOF"`, "Restarting the server failed", "no answer"},
 		{"exec.run", "web", `task="check-updates" command="say \" exit_code=1\"" exit_code=0`, "Looked for updates", ""},
 		{"exec.run", "web", `command="echo task=\"restart\"" exit_code=0`, "Ran a command", `echo task="restart" (exit 0)`},
+		{"playbook.end", "web", `run=1 playbook="/b/shop.yaml" title="Release the shop" check=false state=succeeded duration_ms=4`, "Ran the playbook Release the shop", ""},
+		{"playbook.end", "web", `run=1 playbook="/b/shop.yaml" title="Release the shop" check=true state=failed duration_ms=4`, "Tried the playbook Release the shop", "Something went wrong"},
+		{"playbook.end", "web", `run=1 playbook="/b/shop.yaml" title="x" check=false state=canceled duration_ms=4 error="no"`, "Ran the playbook x", "Stopped"},
 		{"ansible.end", "web", `run=1 playbook="/srv/site.yml" check=false state=succeeded duration_ms=4`, "Ran a playbook", "site.yml"},
 		{"ansible.end", "web", `run=1 playbook="/srv/site.yml" check=true state=failed duration_ms=4`, "Tried a playbook", "site.yml (failed)"},
 	} {
@@ -246,6 +249,9 @@ func TestDescribeAuditInPlainWords(t *testing.T) {
 	}
 	if e, ok := describeAudit(logs.AuditEntry{Action: "agent.sync", Target: "fleet", Details: "trigger=daemon synced=0 up_to_date=4 failed=0 skipped=0"}); ok {
 		t.Errorf("a sync that changed nothing became %+v", e)
+	}
+	if e, ok := describeAudit(logs.AuditEntry{Action: "playbook.result", Target: "web", Details: `playbook="x" status=ok steps="run=ok" run=1`}); ok {
+		t.Errorf("a server's part of a run became %+v", e)
 	}
 	e, _ := describeAudit(logs.AuditEntry{Action: "ansible.end", Target: "db,web", Details: `playbook="site.yml" state=canceled`})
 	if !slices.Equal(e.Servers, []string{"db", "web"}) || e.Server != "" || e.Detail != "site.yml (stopped)" {
@@ -631,5 +637,9 @@ Address: 10.0.0.1:2222
 	run := approvalConditions(core.Approval{Ansible: &core.ApprovalAnsible{Targets: map[string]string{"web": "", "db": ""}, Check: true, Options: []string{"--tags=x"}}})
 	if len(run) != 3 || run[0].Value != "db, web" || run[1].Label != "Trial run" || !run[2].Code {
 		t.Errorf("a playbook: %+v", run)
+	}
+	run = approvalConditions(core.Approval{Playbook: &core.ApprovalRun{Title: "Shop", Targets: map[string]string{"web": ""}, Options: []string{"--set", "v=1"}, Shown: []core.ApprovalDetail{{Label: "Version", Value: "1"}}}})
+	if want := []condition{{Label: "Playbook", Value: "Shop"}, {Label: "Servers", Value: "web"}, {Label: "Version", Value: "1"}}; !slices.Equal(run, want) {
+		t.Errorf("one of fleet's playbooks: %+v", run)
 	}
 }

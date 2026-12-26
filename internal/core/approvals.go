@@ -102,9 +102,18 @@ type ApprovalRun struct {
 	Targets map[string]string `json:"targets"`
 	Check   bool              `json:"check"`
 	Options []string          `json:"options,omitempty"` // for display
+	// Shown is what else decides what one of Fleet's own playbooks does, in
+	// words.
+	Shown []ApprovalDetail `json:"shown,omitempty"`
 	// Request is what internal/ansible or internal/playbook runs once it is
 	// approved.
 	Request json.RawMessage `json:"request"`
+}
+
+// ApprovalDetail is one thing about a request, in words.
+type ApprovalDetail struct {
+	Label string `json:"label"`
+	Value string `json:"value"`
 }
 
 // ApprovalOrigin says who staged a request and what the server name stood for.

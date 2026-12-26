@@ -181,15 +181,21 @@ func (d *doer) newFile(to string, data []byte, mode uint32, secret bool) outcome
 		first = mode & 0o600 // until it belongs to the right one
 	}
 	app := d.r.e.app
+	folder := to[:max(strings.LastIndexAny(to, `/\`), 0)]
+	if d.s.goos == "windows" || folder == "" {
+		folder += to[len(folder) : len(folder)+1] // C:\ and / are folders with it
+	}
+	if _, err := app.StatRemoteFile(d.s.name, folder); core.EditErrorCode(err) != "" {
+		if d.trial && d.s.wouldChange {
+			return changed("Would make the file, once a step before this one has made its folder")
+		}
+		return failed("There is no folder for "+to, err.Error())
+	} else if err != nil {
+		return d.fileFailure(err, false)
+	}
 	request := core.EditRequest{Path: to, Replace: true, Create: true, Content: data, Mode: max(first, 0o200), DryRun: true, AuditAs: auditFile}
 	look, err := app.EditRemoteFile(d.s.name, request)
 	if err != nil {
-		if code := core.EditErrorCode(err); code == "not_found" || code == "create_failed" || strings.Contains(err.Error(), "no such file") {
-			if d.trial && d.s.wouldChange {
-				return changed("Would make the file, once a step before this one has made its folder")
-			}
-			return failed("There is no folder for "+to, err.Error())
-		}
 		return d.fileFailure(err, false)
 	}
 	diff := look.Diff

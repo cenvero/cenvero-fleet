@@ -62,10 +62,17 @@ func approvalConditions(approval core.Approval) []condition {
 		}
 		out = append(out, condition{label, value, code})
 	}
-	if run := approval.Ansible; run != nil {
+	if run := approval.PlaybookRun(); run != nil {
+		add("Playbook", run.Title, false)
 		add("Servers", strings.Join(slices.Sorted(maps.Keys(run.Targets)), ", "), false)
 		if run.Check {
 			add("Trial run", "Nothing is changed", false)
+		}
+		if approval.Playbook != nil {
+			for _, d := range run.Shown {
+				add(d.Label, d.Value, false)
+			}
+			return out
 		}
 		add("Options", strings.Join(run.Options, "\n"), true)
 		return out
@@ -231,6 +238,11 @@ func (a *API) handleApprovalDecision(w http.ResponseWriter, r *http.Request) {
 	if approval.Ansible != nil {
 		WriteError(w, http.StatusConflict, "ansible-run", "this request is for an Ansible run",
 			"Approve run "+approval.Ansible.RunID+" with POST /api/app/ansible/run/approve.")
+		return
+	}
+	if approval.Playbook != nil {
+		WriteError(w, http.StatusConflict, "playbook-run", "this request is for the run of a playbook",
+			"Approve run "+approval.Playbook.RunID+" with POST /api/app/playbooks/run/approve.")
 		return
 	}
 	// `fleet approve` checks the request again, records the decision and the

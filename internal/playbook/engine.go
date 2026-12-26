@@ -783,9 +783,38 @@ func (e *Engine) Stage(p *Plan, origin core.ApprovalOrigin) (runs.Run, error) {
 	}
 	return e.Keeper.Stage(run, func(store *core.ApprovalStore, targets map[string]string) (string, error) {
 		return store.StagePlaybook(core.ApprovalRun{
-			RunID: run.ID, Playbook: run.Playbook, Title: run.Title, Digest: p.Digest, Targets: targets, Check: run.Check, Options: run.Options, Request: data,
+			RunID: run.ID, Playbook: run.Playbook, Title: run.Title, Digest: p.Digest, Targets: targets, Check: run.Check, Options: run.Options, Shown: p.shown(run), Request: data,
 		}, core.DefaultApprovalTTL, origin)
 	})
+}
+
+// shown is everything besides the content of the playbook that decides what a
+// run does, for whoever has to approve it.
+func (p *Plan) shown(run runs.Run) []core.ApprovalDetail {
+	shown := []core.ApprovalDetail{}
+	add := func(label, value string) { shown = append(shown, core.ApprovalDetail{Label: label, Value: value}) }
+	for _, in := range run.Inputs {
+		add(in.Label, cmp.Or(in.Value, "(empty)"))
+	}
+	if run.Check {
+		return shown
+	}
+	add("If a step fails", map[string]string{OnFailStop: "It stops there", OnFailRollback: "What was done is undone"}[run.OnFail])
+	groups := p.groups()
+	if len(run.Servers) > 1 {
+		sizes := make([]string, 0, len(groups))
+		for _, g := range groups[:min(len(groups), 5)] {
+			sizes = append(sizes, fmt.Sprint(len(g)))
+		}
+		if len(groups) > 5 {
+			sizes = append(sizes, "…")
+		}
+		add("Servers at once", strings.Join(sizes, ", then "))
+	}
+	if p.Request.Yes {
+		add("Its questions", "Are answered yes in advance")
+	}
+	return shown
 }
 
 // Approve releases a waiting run and starts it. What is approved is what runs:

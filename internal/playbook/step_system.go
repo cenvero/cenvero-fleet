@@ -377,7 +377,7 @@ func (d *doer) updates() outcome {
 		d.r.audit("job.run.start", d.s.name, fmt.Sprintf("task=%q playbook=%q", tasks.InstallUpdates, d.r.p.Playbook.Title))
 		launch, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		defer cancel()
-		rec, _, err := d.r.e.app.StartJob(launch, core.JobSpec{Server: d.s.name, Name: "Install updates", Command: command, Task: tasks.InstallUpdates})
+		rec, _, err := d.r.e.app.StartJob(launch, core.JobSpec{Server: d.s.name, Name: "Install updates", Command: command, Task: tasks.InstallUpdates, Run: d.r.active.ID})
 		details := fmt.Sprintf("task=%q playbook=%q id=%d", tasks.InstallUpdates, d.r.p.Playbook.Title, rec.ID)
 		if err != nil {
 			details += fmt.Sprintf(" error=%q", d.r.clean(err.Error()))

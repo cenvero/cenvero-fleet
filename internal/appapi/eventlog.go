@@ -148,6 +148,7 @@ var auditEvents = map[string]struct{ kind, title string }{
 	"cron.rm":        {kindConfig, "Removed a scheduled job"},
 
 	"playbook.result": {kindPlaybook, "Ran a playbook"},
+	"playbook.end":    {kindPlaybook, "Ran a playbook"},
 	"ansible.end":     {kindPlaybook, "Ran a playbook"},
 
 	"file.sync.stop":      {kindDeploy, "Synced a folder"},
@@ -224,6 +225,13 @@ func describeAudit(entry logs.AuditEntry) (Event, bool) {
 		if action == "ansible.end" {
 			describeAnsible(&e, target, details)
 			break
+		}
+		if action == "playbook.end" {
+			describePlaybook(&e, target, details)
+			break
+		}
+		if auditField(details, "run") != "" {
+			return Event{}, false // the end of the run is an entry of its own
 		}
 		e.Server = target
 		e.Detail = auditField(details, "playbook")
@@ -303,12 +311,34 @@ func describeTask(e *Event, task tasks.Task, details string) {
 	}
 }
 
-// describeAnsible fills in the end of an Ansible run.
-func describeAnsible(e *Event, servers, details string) {
+func (e *Event) on(servers string) {
 	e.Servers = strings.Split(servers, ",")
 	if len(e.Servers) == 1 {
 		e.Server, e.Servers = servers, nil
 	}
+}
+
+// describePlaybook fills in the end of a run of one of Fleet's own playbooks.
+func describePlaybook(e *Event, servers, details string) {
+	e.on(servers)
+	e.Title = "Ran the playbook "
+	if auditField(details, "check") == "true" {
+		e.Title = "Tried the playbook "
+	}
+	e.Title += eventText(auditField(details, "title"))
+	switch auditField(details, "state") {
+	case "failed":
+		e.Detail = "Something went wrong"
+	case "canceled":
+		e.Detail = "Stopped"
+	case "interrupted":
+		e.Detail = "Fleet was stopped before it was done"
+	}
+}
+
+// describeAnsible fills in the end of an Ansible run.
+func describeAnsible(e *Event, servers, details string) {
+	e.on(servers)
 	if auditField(details, "check") == "true" {
 		e.Title = "Tried a playbook"
 	}

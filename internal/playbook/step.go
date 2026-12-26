@@ -281,7 +281,14 @@ func (d *doer) exec(ctx context.Context, command string, env map[string]string, 
 	a := answer{ExecResult: r, err: err}
 	switch {
 	case err != nil:
-		return d.noAnswer(bounded, err)
+		if a = d.noAnswer(bounded, err); errors.Is(err, context.DeadlineExceeded) && !transport.RequestNotSent(err) && d.r.ctx.Err() == nil {
+			took := serverwork.Duration(time.Since(started))
+			a.failure.message, a.failure.unsure = "It took longer than "+took+" and was told to stop, but it is not known whether it did", true
+			if transport.SessionUsableAfterError(err) { // the agent said so
+				a.failure.message, a.failure.unsure = "Stopped, because it took longer than "+took, false
+			}
+		}
+		return a
 	case r.TimedOut || bounded.Err() != nil && r.ExitCode != 0:
 		if ctx.Err() == context.Canceled {
 			a.err, a.failure = context.Canceled, d.stopped()
@@ -465,6 +472,7 @@ func (d *doer) jobName() string { return shortName(d.r.p.Playbook.Title + ": " +
 // when there is no result. With stop, the job is ended when the step is
 // stopped or takes too long; without, it goes on, and that is said.
 func (d *doer) job(ctx context.Context, spec core.JobSpec, what string, stop bool) (tasks.Output, outcome) {
+	spec.Run = d.r.active.ID
 	d.r.audit("job.run.start", d.s.name, fmt.Sprintf("playbook=%q name=%q %s", d.r.p.Playbook.Title, spec.Name, what))
 	launch, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 	defer cancel()
