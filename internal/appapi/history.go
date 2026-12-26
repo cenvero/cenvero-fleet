@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/cenvero/fleet/internal/core"
@@ -185,7 +186,7 @@ func (a *API) eventsSince(since time.Time, server string) (events []Event, cut b
 		if alert.CreatedAt.Before(since) || alert.Code == core.CollectionFailureAlertCode {
 			continue // going offline is an event of its own
 		}
-		events = append(events, Event{At: alert.CreatedAt.UTC(), Kind: kindAlert, Server: alert.Server, Title: "Alert (" + string(alert.Severity) + ")", Detail: eventText(redact(alert.Message)), Ref: "alert:" + alert.ID})
+		events = append(events, Event{At: alert.CreatedAt.UTC(), Kind: kindAlert, Server: alert.Server, Title: "Alert (" + string(alert.Severity) + ")", Detail: eventText(strings.TrimSuffix(redact(alert.Message), " on "+alert.Server)), Ref: "alert:" + alert.ID})
 	}
 	slices.SortStableFunc(events, func(a, b Event) int { return a.At.Compare(b.At) })
 	if server != "" {

@@ -15,6 +15,8 @@ final class Browser {
     var selection: Set<String> = []
     private var back: [String] = []
     private var windows = false
+    /// Counts what was asked for, so that a late answer to an earlier question is not shown.
+    private var asked = 0
 
     init(server: String) { self.server = server }
 
@@ -40,24 +42,30 @@ final class Browser {
         await load(place?.initialRoot ?? "/", client)
     }
 
-    func load(_ target: String, _ client: FleetClient?) async {
-        guard let client else { return }
+    /// Reports whether the folder is shown now.
+    @discardableResult
+    func load(_ target: String, _ client: FleetClient?, remember: Bool = true) async -> Bool {
+        guard let client else { return false }
+        asked += 1
+        let mine = asked
         loading = true
-        defer { loading = false }
+        defer { if mine == asked { loading = false } }
         do {
             let folder = try await client.folder(server, target)
+            guard mine == asked else { return false }
             entries = folder.entries.map { FileEntry($0) }.sorted { ($0.isFolder ? 0 : 1, $0.name.lowercased()) < ($1.isFolder ? 0 : 1, $1.name.lowercased()) }
-            if folder.path != path { back.append(path); selection = [] } else { selection.formIntersection(entries.map(\.name)) }
+            if folder.path != path { if remember { back.append(path) }; selection = [] } else { selection.formIntersection(entries.map(\.name)) }
             (path, problem) = (folder.path, nil)
+            return true
         } catch is CancellationError {
-        } catch { problem = error.localizedDescription }
+        } catch { if mine == asked { problem = error.localizedDescription } }
+        return false
     }
 
     var canGoBack: Bool { !back.isEmpty }
     func goBack(_ client: FleetClient?) async {
-        guard let last = back.popLast() else { return }
-        await load(last, client)
-        if !back.isEmpty { back.removeLast() } // load remembers the folder that was left
+        guard let last = back.last else { return }
+        if await load(last, client, remember: false), back.last == last { back.removeLast() }
     }
 
     /// The full path of a new name in this folder.
@@ -69,7 +77,6 @@ final class Browser {
 
 struct FilesPanel: View {
     @Environment(AppModel.self) private var model
-    var server: String
     @State private var browser: Browser
     @State private var asking: Asking?
     @State private var answer = ""
@@ -81,10 +88,10 @@ struct FilesPanel: View {
         var id: String { switch self { case .delete: "delete"; case .rename: "rename"; case .folder: "folder" } }
     }
 
-    init(server: String) {
-        self.server = server
-        _browser = State(initialValue: Browser(server: server))
-    }
+    init(server: String) { _browser = State(initialValue: Browser(server: server)) }
+
+    /// Where the files that are shown are, so that nothing can happen to those of another server.
+    private var server: String { browser.server }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {

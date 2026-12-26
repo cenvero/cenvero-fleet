@@ -127,13 +127,13 @@ struct LogsPanel: View {
         var count = 0
         do {
             for try await event in try await client.stream("/api/app/logs/stream", [("server", server), ("unit", unit), ("lines", "300")]) {
+                if Task.isCancelled { return } // another service was chosen
                 if event.event == "lines", let chunk = try? API.decoder().decode(Chunk.self, from: Data(event.data.utf8)) {
                     lines += chunk.lines.enumerated().map { Line(id: count + $0.offset, text: $0.element) }
                     count += chunk.lines.count
                     if lines.count > 5000 { lines.removeFirst(lines.count - 4000) }
                 } else if event.event == "end", let end = try? API.decoder().decode(End.self, from: Data(event.data.utf8)) { problem = end.error?.message }
             }
-        } catch is CancellationError {
-        } catch { problem = error.localizedDescription }
+        } catch { if !Task.isCancelled { problem = error.localizedDescription } }
     }
 }

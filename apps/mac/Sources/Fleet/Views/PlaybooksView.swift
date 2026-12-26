@@ -34,6 +34,8 @@ struct PlaybooksView: View {
                 }
             }
         }
+        // Installed or changed outside of the app, or servers were added.
+        .task(id: model.servers.count) { try? await books.refresh(["ansible.status"]) }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { if case .success(let folder) = $0 { books.add(folder, in: model) } }
         .confirmationDialog(books.question?.text ?? "", isPresented: Binding(get: { books.question != nil }, set: { if !$0 { books.question = nil } })) {
             if let question = books.question { Button("Run it") { books.start(question.request, in: model) } }

@@ -73,6 +73,11 @@ enum LiveTest {
         await until("typing in the terminal works", screen(window)) { screen(window).contains("answer-42-") }
         if let size = terminal(window)?.getTerminal().getDims() { await until("the shell knows the size of the terminal", "\(size) in \(screen(window))") { screen(window).contains("answer-42-\(size.rows)x\(size.cols)") } }
         await Snapshots.shoot(window, "\(folder)/live-5-server.png")
+        // As the search does it: from one server straight to another.
+        if let other = model.servers.map(\.name).first(where: { $0 != name }) {
+            model.open(other)
+            await until("the next server has a page of its own", screen(window)) { !screen(window).contains("answer-42") && (screen(window).contains("$") || screen(window).contains("%") || screen(window).contains("#")) }
+        }
 
         let place = FileManager.default.temporaryDirectory.appending(path: "fleet live ü \(UUID().uuidString.prefix(6))")
         try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
