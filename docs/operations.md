@@ -1013,6 +1013,8 @@ expression.
   `apply` does not run.
 - Steps go through the command policy. `--confirm` allows the ones it marks confirm-required.
 
+Existing Ansible playbooks run with `fleet ansible run`; see [Ansible Playbooks](ansible.md).
+
 ## Scheduled Jobs and Background Jobs
 
 Manage cron jobs on a server:

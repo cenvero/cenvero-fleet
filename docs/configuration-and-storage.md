@@ -55,6 +55,7 @@ Typical layout (shown for `~/.cenvero-fleet`):
 │   ├── key-rotation.json  ← only while a key rotation is unfinished
 │   ├── key-rotation-skipped.json ← servers `key rotate --skip-unreachable` left out
 │   ├── edit-history/      ← earlier versions of files changed with `file edit`
+│   ├── ansible/           ← `fleet ansible`: runs/ (the last 200), library.json, live/ (only during a run) and, after `ansible install`, a private Python environment in env-*/
 │   ├── control.token      ← per-run secret for the daemon's mutually authenticated control socket (removed when the daemon stops)
 │   ├── helper.lock        ← held by the background helper while it runs, so there is only ever one
 │   ├── helper.pid         ← the running helper's pid (informational; the lock is what counts)
