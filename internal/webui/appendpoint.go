@@ -105,6 +105,9 @@ type AppError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 	Hint    string `json:"hint,omitempty"`
+	// Step (from 0) and Field say where in a playbook a mistake is.
+	Step  *int   `json:"step,omitempty"`
+	Field string `json:"field,omitempty"`
 }
 
 // WriteAppError answers with an error.

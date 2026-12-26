@@ -24,11 +24,10 @@ struct TerminalPanel: View {
     @State private var session = TerminalSession()
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Metrics.panel, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
         TerminalSurface(session: session)
             .padding(.leading, 14).padding(.vertical, 12).padding(.trailing, 4)
             .background(SwiftUI.Color(hex: 0x161714), in: shape)
-            .overlay { shape.strokeBorder(.white.opacity(0.10)) }
             .overlay { if let ended = session.ended { over(ended) } }
             .clipShape(shape)
             .environment(\.colorScheme, .dark)
@@ -39,8 +38,8 @@ struct TerminalPanel: View {
 
     private func over(_ text: String) -> some View {
         VStack(spacing: 14) {
-            Text(text).font(.system(size: 14)).foregroundStyle(Glow.text2).multilineTextAlignment(.center).frame(maxWidth: 320)
-            Button("Open again") { Task { await session.run(on: server, client: model.client) } }.buttonStyle(PlateButton(prominent: false))
+            Text(text).font(.system(size: 17)).foregroundStyle(Ink.text2).multilineTextAlignment(.center).frame(maxWidth: 320)
+            Button("Open again") { Task { await session.run(on: server, client: model.client) } }.buttonStyle(.soft)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(SwiftUI.Color(hex: 0x161714).opacity(0.9))
@@ -63,9 +62,9 @@ final class TerminalSession: NSObject {
         super.init()
         view.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         view.nativeBackgroundColor = NSColor(SwiftUI.Color(hex: 0x161714))
-        view.nativeForegroundColor = NSColor(Glow.text)
-        view.caretColor = NSColor(Glow.accent)
-        view.selectedTextBackgroundColor = NSColor(Glow.accent.opacity(0.35))
+        view.nativeForegroundColor = NSColor(SwiftUI.Color(hex: 0xF6F4EC))
+        view.caretColor = NSColor(SwiftUI.Color(hex: 0xFF8B48))
+        view.selectedTextBackgroundColor = NSColor(SwiftUI.Color(hex: 0xFF8B48, opacity: 0.35))
         view.terminalDelegate = self
     }
 

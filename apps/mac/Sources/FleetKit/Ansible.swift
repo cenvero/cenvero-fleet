@@ -61,6 +61,9 @@ public enum Ansible {
         public var ignored, hidden: Bool?
         public var message, stdout, stderr, diff: String?
         public var durationMs: Int?
+        /// What became of it when it was taken back; Fleet's own playbooks only.
+        public var undo: Undo?
+        public struct Undo: Decodable, Sendable { public var status: String; public var message: String? }
     }
     public struct Output: Decodable, Sendable { public var stream, text: String }
 
@@ -77,8 +80,15 @@ public enum Ansible {
         public var plays: [Play]?
         public var output: [Output]?
         public var lastSeq: Int?
+        /// These three only for Fleet's own playbooks.
+        public var title: String?
+        public var inputs: [Filled]?
+        /// What a person is asked while the state is "asking".
+        public var question: Question?
+        public struct Filled: Decodable, Sendable, Hashable { public var label, value: String }
+        public struct Question: Decodable, Sendable, Hashable { public var text: String; public var servers: [String]? }
 
-        public var isOver: Bool { !["running", "waiting"].contains(state) }
+        public var isOver: Bool { !["running", "waiting", "asking"].contains(state) }
         public var tasks: [Task] { (plays ?? []).flatMap { $0.tasks ?? [] } }
 
         /// Takes in one event of the stream.

@@ -101,13 +101,9 @@ struct FilesPanel: View {
         VStack(alignment: .leading, spacing: 0) {
             crumbs
             list
-            Divider()
             footer
         }
-        .modifier(Frame())
-        .overlay {
-            if dropping { RoundedRectangle(cornerRadius: Metrics.panel, style: .continuous).strokeBorder(Ink.accent, lineWidth: 2.5) }
-        }
+        .overlay { if dropping { RoundedRectangle(cornerRadius: Metrics.tile, style: .continuous).strokeBorder(Ink.accent, lineWidth: 2.5).padding(-14) } }
         .dropDestination(for: URL.self) { urls, _ in upload(urls) } isTargeted: { dropping = $0 }
         .task { await browser.start(model.client) }
         .sheet(item: $reading) { Reader(server: server, entry: $0).environment(model) }
@@ -115,32 +111,32 @@ struct FilesPanel: View {
     }
 
     private var crumbs: some View {
-        HStack(spacing: 6) {
-            Button { Task { await browser.goBack(model.client) } } label: { Image(systemName: "chevron.left").font(.system(size: 12, weight: .semibold)) }
-                .buttonStyle(.plain).disabled(!browser.canGoBack).foregroundStyle(browser.canGoBack ? Ink.text : Ink.text3.opacity(0.5)).help("Back").padding(.trailing, 6)
-            Button { open("/") } label: { Image(systemName: "internaldrive").font(.system(size: 12)) }.buttonStyle(.plain).foregroundStyle(Ink.text2).help("Top folder")
+        HStack(spacing: 9) {
+            Button { Task { await browser.goBack(model.client) } } label: { Image(systemName: "chevron.left").font(.system(size: 15, weight: .semibold)).frame(width: 24, height: 30).contentShape(Rectangle()) }
+                .buttonStyle(.plain).disabled(!browser.canGoBack).foregroundStyle(browser.canGoBack ? Ink.text : Ink.text3.opacity(0.5)).help("Back").padding(.trailing, 8)
+            Button { open("/") } label: { Image(systemName: "internaldrive").font(.system(size: 16)) }.buttonStyle(.plain).foregroundStyle(Ink.text2).help("Top folder")
             ForEach(Array(browser.parts.enumerated()), id: \.offset) { index, part in
-                Image(systemName: "chevron.right").font(.system(size: 8.5, weight: .semibold)).foregroundStyle(Ink.text3)
+                Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(Ink.text3)
                 Button(part.name) { open(part.path) }.buttonStyle(.plain)
-                    .font(.system(size: 13, weight: index == browser.parts.count - 1 ? .semibold : .regular)).lineLimit(1)
+                    .font(.system(size: 17, weight: index == browser.parts.count - 1 ? .semibold : .regular)).foregroundStyle(index == browser.parts.count - 1 ? Ink.text : Ink.text2).lineLimit(1)
             }
             Spacer()
             if browser.loading { ProgressView().controlSize(.small) }
-            Button { ask(.folder, "New folder") } label: { Image(systemName: "folder.badge.plus") }.buttonStyle(.plain).foregroundStyle(Ink.text2).help("New folder")
+            Button("New folder") { ask(.folder, "New folder") }.buttonStyle(.soft)
         }
-        .padding(.horizontal, 16).frame(height: 46)
+        .frame(height: 40).padding(.bottom, 18)
     }
 
     private var list: some View {
         Table(browser.entries, selection: Binding(get: { browser.selection }, set: { browser.selection = $0 })) {
             TableColumn("Name") { entry in
                 Label { Text(entry.name).lineLimit(1) } icon: { Image(systemName: entry.isFolder ? "folder.fill" : entry.isLink ? "arrow.turn.up.right" : "doc.text").foregroundStyle(browser.selection.contains(entry.name) ? AnyShapeStyle(.primary) : AnyShapeStyle(entry.isFolder ? Ink.accent : Ink.text3)) }
-                    .font(.unit(12.5))
+                    .font(.unit(15)).padding(.vertical, 7)
             }
-            TableColumn("Size") { entry in Text(entry.isFolder ? "" : entry.size.size).monospacedDigit() }.width(78).alignment(.trailing)
-            TableColumn("Changed") { Text($0.changed).foregroundStyle(.secondary) }.width(112).alignment(.trailing)
+            TableColumn("Size") { entry in Text(entry.isFolder ? "" : entry.size.size).font(.unit(15)) }.width(96).alignment(.trailing)
+            TableColumn("Changed") { Text($0.changed).font(.unit(15)).foregroundStyle(.secondary) }.width(150).alignment(.trailing)
         }
-        .scrollContentBackground(.hidden).alternatingRowBackgrounds(.disabled)
+        .scrollContentBackground(.hidden).alternatingRowBackgrounds(.disabled).padding(.horizontal, -8)
         .contextMenu(forSelectionType: String.self) { names in
             let entries = browser.entries.filter { names.contains($0.name) }
             if let entry = entries.first, entries.count == 1 {
@@ -162,7 +158,7 @@ struct FilesPanel: View {
                 ContentUnavailableView { Label("This folder can’t be shown", systemImage: "folder.badge.questionmark") } description: { Text(problem) } actions: {
                     Button("Try again") { open(browser.path) }
                 }
-                .background(Ink.panel)
+                .background(Ink.canvas)
             } else if browser.entries.isEmpty && !browser.loading {
                 ContentUnavailableView("Empty folder", systemImage: "folder", description: Text("Drop files here to upload them."))
             }
@@ -170,16 +166,16 @@ struct FilesPanel: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 8) {
-            Text(summary).font(.system(size: 13, weight: .medium)).lineLimit(1)
+        HStack(spacing: 12) {
+            Text(summary).font(.system(size: 16, weight: .medium)).foregroundStyle(browser.chosen.isEmpty ? Ink.text3 : Ink.text).lineLimit(1)
             Spacer()
             if !browser.chosen.isEmpty {
                 Button("Compress") { compress() }
                 Button("Download") { download(browser.chosen) }
-                Button("Delete…", role: .destructive) { asking = .delete(browser.chosen) }
+                Button("Delete", role: .destructive) { asking = .delete(browser.chosen) }
             }
         }
-        .controlSize(.large).padding(.horizontal, 16).frame(height: 56)
+        .buttonStyle(.pill(.soft, 42)).frame(height: 42).padding(.top, 18)
     }
 
     private var summary: String {
@@ -288,23 +284,23 @@ private struct Reader: View {
         VStack(spacing: 0) {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(entry.name).font(.unit(15, .semibold)).lineLimit(1)
-                    Text("\(server), \(entry.size.size)" + (file?.truncated == true ? ", the first 256 KB" : "")).font(.system(size: 12.5)).foregroundStyle(Ink.text3)
+                    Text(entry.name).font(.heading).lineLimit(1)
+                    Text("\(server), \(entry.size.size)" + (file?.truncated == true ? ", the first 256 KB" : "")).font(.reading).foregroundStyle(Ink.text3)
                 }
                 Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction).controlSize(.large)
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction).buttonStyle(.soft)
             }
-            .padding(18)
+            .padding(28)
             Group {
                 if let problem { ContentUnavailableView("This file can’t be shown", systemImage: "doc.questionmark", description: Text(problem)) }
                 else if file?.binary == true { ContentUnavailableView("Not a text file", systemImage: "doc", description: Text("Download it to open it on this Mac.")) }
                 else if let file {
-                    ScrollView([.vertical, .horizontal]) { Text(file.content).font(.code(12.5)).lineSpacing(4).textSelection(.enabled).padding(18).frame(maxWidth: .infinity, alignment: .topLeading) }
+                    ScrollView([.vertical, .horizontal]) { Text(file.content).font(.code(13)).lineSpacing(5).textSelection(.enabled).padding(28).frame(maxWidth: .infinity, alignment: .topLeading) }
                 } else { ProgressView() }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity).foregroundStyle(Glow.text).background(Color(hex: 0x161714)).environment(\.colorScheme, .dark)
+            .frame(maxWidth: .infinity, maxHeight: .infinity).foregroundStyle(Ink.text).background(Ink.terminal).environment(\.colorScheme, .dark)
         }
-        .frame(width: 860, height: 620)
+        .frame(width: 900, height: 660).background(Ink.canvas)
         .task {
             guard let client = model.client else { return }
             do { file = try await client.preview(entry.path, server: server) } catch { problem = error.localizedDescription }

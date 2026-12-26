@@ -127,6 +127,8 @@ public enum API {
         public var conditions: [Condition]?
         /// Present when it is a playbook run.
         public var ansible: Run?
+        /// Present when it is a run of one of Fleet's own playbooks.
+        public var playbook: Run?
         public struct Condition: Decodable, Sendable, Hashable {
             public var label, value: String
             /// Text for a computer.
@@ -135,7 +137,7 @@ public enum API {
         }
         public struct Run: Decodable, Sendable {
             public var runId: String
-            public var playbook: String?
+            public var playbook, title: String?
         }
         public init(id: String, server: String, command: String, status: String, requested: Date, requestedBy: String?, task: String? = nil, conditions: [Condition]? = nil) {
             self.id = id; self.server = server; self.command = command; self.status = status; self.requested = requested; self.requestedBy = requestedBy

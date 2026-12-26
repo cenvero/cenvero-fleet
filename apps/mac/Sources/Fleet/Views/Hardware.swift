@@ -7,21 +7,20 @@ import SwiftUI
 /// A status light. Its color is always repeated in words next to it.
 struct Light: View {
     var health: Health
-    var size: CGFloat = 8
+    var size: CGFloat = 9
+    @Environment(\.colorScheme) private var scheme
 
     private var color: Color {
         switch health {
-        case .ok: Glow.green
-        case .attention, .offline: Glow.red
-        case .pending: Glow.text3
+        case .ok: Ink.green
+        case .attention, .offline: Ink.red
+        case .pending: Ink.text3
         }
     }
 
     var body: some View {
-        Circle()
-            .fill(RadialGradient(colors: [.white.opacity(0.9), color], center: .init(x: 0.35, y: 0.3), startRadius: 0, endRadius: size * 0.7))
-            .frame(width: size, height: size)
-            .shadow(color: color.opacity(0.8), radius: size * 0.6)
+        Circle().fill(color).frame(width: size, height: size)
+            .shadow(color: scheme == .dark ? color.opacity(0.6) : .clear, radius: size * 0.7)
             .accessibilityHidden(true)
     }
 }
@@ -43,12 +42,11 @@ struct Slats: View, Animatable {
             for i in 0..<count {
                 let rect = CGRect(x: CGFloat(i) * step, y: 0, width: width, height: size.height)
                 let slat = Path(roundedRect: rect, cornerRadius: width / 2)
-                context.fill(slat, with: .color(.white.opacity(dimmed ? 0.07 : 0.13)))
+                context.fill(slat, with: .color(Ink.text.opacity(dimmed ? 0.06 : 0.11)))
                 let share = min(1, max(0, lit - Double(i)))
                 if share > 0 {
                     let heat = Double(i) / Double(count)
-                    let color = Glow.accent.mix(with: Glow.bright, by: max(0, heat - 0.45) * 1.6)
-                    context.fill(slat, with: .color(color.opacity(0.25 + 0.75 * share)))
+                    context.fill(slat, with: .color((heat < 0.55 ? Ink.accent : Ink.bright).opacity(0.25 + 0.75 * share)))
                 }
             }
         }
@@ -56,44 +54,26 @@ struct Slats: View, Animatable {
     }
 }
 
-/// The metal front of a unit in the rack.
-struct Plate: ViewModifier {
-    var alarm = false
-    var lifted = false
-
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: Metrics.plate, style: .continuous)
-        let top = alarm ? Color(hex: 0x3B2623) : Color(hex: lifted ? 0x3A3B36 : 0x2E2F2B)
-        let bottom = alarm ? Color(hex: 0x2B1D1B) : Color(hex: lifted ? 0x2F302C : 0x252622)
-        content
-            .background {
-                shape.fill(LinearGradient(colors: [top, bottom], startPoint: .top, endPoint: .bottom))
-                    .shadow(color: .black.opacity(0.35), radius: lifted ? 9 : 3, y: lifted ? 5 : 2)
-            }
-            .overlay {
-                shape.strokeBorder(LinearGradient(colors: [(alarm ? Glow.red : .white).opacity(alarm ? 0.42 : 0.20), (alarm ? Glow.red : .white).opacity(alarm ? 0.14 : 0.05)], startPoint: .top, endPoint: .bottom))
-            }
-    }
-}
-
-/// The controller, drawn in the line style of the website.
+/// The controller, drawn in the line style of the website. It is dark in light
+/// windows, too, like the thing it shows.
 struct Computer: View {
     var connected = true
+    private static let ink = Color(hex: 0xE4E3D7), shell = Color(hex: 0x191A17), glow = Color(hex: 0xFF914A), dead = Color(hex: 0x8F9087)
 
     var body: some View {
         Canvas { context, size in
             let k = size.width / 130
             func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x * k, y: y * k) }
             func shape(_ points: [CGPoint]) -> Path { Path { $0.addLines(points); $0.closeSubpath() } }
-            let line = GraphicsContext.Shading.color(Glow.text), thin = StrokeStyle(lineWidth: 1.1 * k, lineJoin: .round)
-            let body = Color(hex: 0x1B1C19)
+            let line = GraphicsContext.Shading.color(Self.ink), thin = StrokeStyle(lineWidth: 1.1 * k, lineJoin: .round)
+            let body = Self.shell
 
             let side = shape([p(100, 16), p(122, 7), p(122, 78), p(100, 91)])
             context.fill(side, with: .color(body)); context.stroke(side, with: line, style: thin)
             context.drawLayer { hatch in
                 hatch.clip(to: side)
                 for i in stride(from: CGFloat(0), to: 150, by: 3.4) {
-                    hatch.stroke(Path { $0.move(to: p(98, i)); $0.addLine(to: p(124, i - 22)) }, with: .color(Glow.text.opacity(0.45)), lineWidth: 0.6 * k)
+                    hatch.stroke(Path { $0.move(to: p(98, i)); $0.addLine(to: p(124, i - 22)) }, with: .color(Self.ink.opacity(0.45)), lineWidth: 0.6 * k)
                 }
             }
             let lid = shape([p(10, 16), p(30, 7), p(122, 7), p(100, 16)])
@@ -101,14 +81,14 @@ struct Computer: View {
             let front = Path(roundedRect: CGRect(origin: p(8, 16), size: CGSize(width: 92 * k, height: 75 * k)), cornerRadius: 5 * k)
             context.fill(front, with: .color(body)); context.stroke(front, with: line, style: thin)
             let screen = Path(roundedRect: CGRect(origin: p(17, 24), size: CGSize(width: 74 * k, height: 50 * k)), cornerRadius: 5 * k)
-            context.fill(screen, with: .color((connected ? Glow.accent : Glow.text3).opacity(0.13)))
+            context.fill(screen, with: .color((connected ? Self.glow : Self.dead).opacity(0.13)))
             context.drawLayer { lines in
                 lines.clip(to: screen)
                 for y in stride(from: CGFloat(26), to: 74, by: 3) {
-                    lines.stroke(Path { $0.move(to: p(17, y)); $0.addLine(to: p(91, y)) }, with: .color(Glow.accent.opacity(connected ? 0.16 : 0)), lineWidth: 0.8 * k)
+                    lines.stroke(Path { $0.move(to: p(17, y)); $0.addLine(to: p(91, y)) }, with: .color(Self.glow.opacity(connected ? 0.16 : 0)), lineWidth: 0.8 * k)
                 }
             }
-            let light = connected ? Glow.accent : Glow.text3
+            let light = connected ? Self.glow : Self.dead
             context.stroke(screen, with: .color(light), lineWidth: 1.5 * k)
             // The pulse of the fleet; flat while there is no connection.
             let pulse = connected ? [p(24, 50), p(38, 50), p(43, 43), p(48, 58), p(54, 34), p(60, 62), p(64, 50), p(84, 50)] : [p(24, 50), p(84, 50)]
@@ -120,9 +100,9 @@ struct Computer: View {
             context.fill(keys, with: .color(body)); context.stroke(keys, with: line, style: thin)
             for (i, y) in [CGFloat(100), 103.2, 106.4].enumerated() {
                 let inset = CGFloat(i) * 2
-                context.stroke(Path { $0.move(to: p(13 - inset, y)); $0.addLine(to: p(95 + inset, y)) }, with: .color(Glow.text.opacity(0.7)), style: StrokeStyle(lineWidth: 1.3 * k, dash: [3.2 * k, 1.6 * k]))
+                context.stroke(Path { $0.move(to: p(13 - inset, y)); $0.addLine(to: p(95 + inset, y)) }, with: .color(Self.ink.opacity(0.7)), style: StrokeStyle(lineWidth: 1.3 * k, dash: [3.2 * k, 1.6 * k]))
             }
-            context.stroke(Path { $0.move(to: p(0, 117)); $0.addLine(to: p(128, 117)) }, with: .color(Glow.cable), lineWidth: 0.9 * k)
+            context.stroke(Path { $0.move(to: p(0, 117)); $0.addLine(to: p(128, 117)) }, with: .color(Ink.cable), lineWidth: 0.9 * k)
         }
         .aspectRatio(130 / 119, contentMode: .fit)
         .accessibilityHidden(true)

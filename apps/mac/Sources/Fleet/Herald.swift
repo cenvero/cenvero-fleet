@@ -10,6 +10,7 @@ final class Herald: NSObject {
     /// What was already there when the app connected is on the screen, not news.
     private var known: Set<String>?
     var open: ((String) -> Void)?
+    var openRun: ((String) -> Void)?
 
     /// Notifications need a real app bundle.
     private var center: UNUserNotificationCenter? { Bundle.main.bundleIdentifier == nil ? nil : .current() }
@@ -21,6 +22,20 @@ final class Herald: NSObject {
         center.removeDeliveredNotifications(withIdentifiers: Array(known.subtracting(ids))) // over
         guard !appIsActive else { return }
         for insight in insights where !known.contains(insight.id) && !insight.server.isEmpty { Task { await tell(insight, center) } }
+    }
+
+    /// A rollout waits for an answer.
+    func ask(_ run: Ansible.Run, appIsActive: Bool) {
+        guard !appIsActive, UserDefaults.standard.object(forKey: "notify") as? Bool ?? true, let center else { return }
+        Task {
+            center.delegate = self
+            guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
+            let content = UNMutableNotificationContent()
+            content.title = run.question?.text ?? "Go on?"
+            content.body = "\(run.title ?? run.name) waits for your answer."
+            content.userInfo = ["run": run.id]
+            try? await center.add(UNNotificationRequest(identifier: "ask " + run.id, content: content, trigger: nil))
+        }
     }
 
     private func tell(_ insight: Insight, _ center: UNUserNotificationCenter) async {
@@ -37,7 +52,8 @@ final class Herald: NSObject {
 
 extension Herald: UNUserNotificationCenterDelegate {
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        guard let server = response.notification.request.content.userInfo["server"] as? String else { return }
-        await MainActor.run { open?(server) }
+        let about = response.notification.request.content.userInfo
+        let server = about["server"] as? String, run = about["run"] as? String
+        await MainActor.run { if let server { open?(server) } else if let run { openRun?(run) } }
     }
 }

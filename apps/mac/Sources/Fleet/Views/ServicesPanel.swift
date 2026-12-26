@@ -11,7 +11,6 @@ struct ServicesPanel: View {
     @State private var problem: String?
     @State private var loading = true
     @State private var search = ""
-    @State private var asking: (unit: String, action: String)?
 
     private var shown: [API.Service] {
         services.filter { search.isEmpty || ($0.name + ($0.description ?? "")).localizedCaseInsensitiveContains(search) }
@@ -19,47 +18,19 @@ struct ServicesPanel: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Text(problem ?? (loading ? "Asking \(server)" : "\(services.count) services, \(services.filter(\.failed).count) failed")).font(.system(size: 13, weight: .medium)).foregroundStyle(problem == nil ? Ink.text : Ink.red)
+        let shown = shown, failed = services.filter(\.failed).count
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 20) {
+                Text(problem ?? (loading ? "Asking \(server)" : failed == 0 ? "\(services.count) services, all as they should be" : failed == 1 ? "One of \(services.count) services has failed" : "\(failed) of \(services.count) services have failed"))
+                    .font(.title).tracking(-0.45).foregroundStyle(problem == nil ? Ink.text : Ink.red).fixedSize(horizontal: false, vertical: true)
                 Spacer()
-                TextField("Find a service", text: $search).textFieldStyle(.roundedBorder).frame(width: 220)
+                SearchField(prompt: "Find a service", text: $search).frame(width: 250)
             }
-            .padding(.horizontal, 16).frame(height: 52)
-            Table(shown) {
-                TableColumn("Service") { service in
-                    HStack(spacing: 10) {
-                        Circle().fill(service.failed ? Ink.red : service.activeState == "active" ? Ink.green : Ink.text3.opacity(0.5)).frame(width: 7, height: 7)
-                        Text(service.title).font(.system(size: 13.5, weight: .medium)).help(service.name)
-                    }
-                }
-                .width(min: 200, ideal: 280)
-                TableColumn("State") { Text($0.failed ? "Failed" : $0.isRunning ? "Running" : "Not running").foregroundStyle($0.failed ? Ink.red : Ink.text2) }.width(90)
-                TableColumn("What it is") { Text($0.description ?? "").foregroundStyle(.secondary).lineLimit(1) }
-                TableColumn("") { service in
-                    Menu {
-                        let running = service.activeState == "active"
-                        Button("Restart") { asking = (service.name, "restart") }
-                        Button(running ? "Stop" : "Start") { asking = (service.name, running ? "stop" : "start") }
-                    } label: { Image(systemName: "ellipsis") }
-                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("Actions for \(service.name)")
-                }
-                .width(30)
-            }
-            .scrollContentBackground(.hidden).alternatingRowBackgrounds(.disabled)
+            .padding(.bottom, 20)
+            LazyVStack(spacing: 0) { ForEach(shown) { ServiceLine(server: server, service: $0).help($0.name) } }
+            if !loading && shown.isEmpty && problem == nil { Text(search.isEmpty ? "This server names no services." : "No service has this in its name.").font(.reading).foregroundStyle(Ink.text2) }
         }
-        .modifier(Frame())
-        .task { await load() }
-        .confirmationDialog(asking.map { "\($0.action.capitalized) \($0.unit) on \(server)?" } ?? "", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } })) {
-            if let asked = asking {
-                Button(asked.action.capitalized) {
-                    model.attempt("\(asked.unit): \(asked.action) done") {
-                        try await model.client?.act(on: asked.unit, server: server, action: asked.action, confirmed: true)
-                        await load()
-                    }
-                }
-            }
-        }
+        .task(id: model.jobs.active.count) { await load() } // again when something was done to them
     }
 
     private func load() async {
@@ -86,26 +57,25 @@ struct LogsPanel: View {
     struct Line: Identifiable { var id: Int; var text: String }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Picker("Service", selection: $unit) { ForEach(units, id: \.self) { Text($0).tag($0) } }.labelsHidden().frame(maxWidth: 300)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 14) {
+                Picker("Service", selection: $unit) { ForEach(units, id: \.self) { Text($0).tag($0) } }.labelsHidden().controlSize(.large).frame(maxWidth: 320)
                 Spacer()
-                if problem == nil && !unit.isEmpty { Label("Live", systemImage: "dot.radiowaves.left.and.right").font(.system(size: 12.5, weight: .medium)).foregroundStyle(Glow.green) }
+                if problem == nil && !unit.isEmpty { HStack(spacing: 9) { Light(health: .ok); Text("Live") }.font(.system(size: 15, weight: .medium)).foregroundStyle(Ink.text2) }
             }
-            .padding(.horizontal, 16).frame(height: 52)
+            .padding(.bottom, 18)
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 5) {
-                    ForEach(lines) { Text($0.text).font(.code(12.5)).foregroundStyle(Glow.text).frame(maxWidth: .infinity, alignment: .leading) }
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    ForEach(lines) { Text($0.text).font(.code(13)).foregroundStyle(Ink.text).frame(maxWidth: .infinity, alignment: .leading) }
                 }
-                .textSelection(.enabled).padding(.horizontal, 18).padding(.vertical, 12)
+                .textSelection(.enabled).padding(28)
             }
             .defaultScrollAnchor(.bottom)
             .overlay { if let problem { ContentUnavailableView("No log to show", systemImage: "text.alignleft", description: Text(problem)) } }
+            .background(Ink.terminal, in: RoundedRectangle(cornerRadius: Metrics.tile, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: Metrics.tile, style: .continuous))
+            .environment(\.colorScheme, .dark)
         }
-        .background(Color(hex: 0x161714))
-        .clipShape(RoundedRectangle(cornerRadius: Metrics.panel, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: Metrics.panel, style: .continuous).strokeBorder(.white.opacity(0.10)) }
-        .environment(\.colorScheme, .dark)
         .task {
             let found = model.client == nil ? Demo.services : (try? await model.client?.services(server).services) ?? []
             units = found.sorted { ($0.tracked == true ? 0 : 1, $0.name) < ($1.tracked == true ? 0 : 1, $1.name) }.map(\.name)

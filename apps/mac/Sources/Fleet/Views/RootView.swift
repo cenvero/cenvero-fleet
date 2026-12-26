@@ -15,15 +15,21 @@ struct RootView: View {
     private var main: some View {
         @Bindable var model = model
         @Bindable var jobs = model.jobs
-        return NavigationSplitView {
-            Sidebar().navigationSplitViewColumnWidth(min: 200, ideal: 224, max: 300)
-        } detail: {
-            NavigationStack(path: $model.path) {
-                page.modifier(Tools())
-                    // Every server has a page of its own: nothing of the last one may stay when one follows the other.
-                    .navigationDestination(for: String.self) { ServerView(name: $0).id($0).modifier(Tools()) }
+        return HStack(spacing: 0) {
+            if !model.sidebarHidden { Sidebar().frame(width: 252).transition(.move(edge: .leading).combined(with: .opacity)) }
+            ZStack {
+                // A page keeps its place while a server is open on top of it.
+                page.opacity(model.path.isEmpty ? 1 : 0).allowsHitTesting(model.path.isEmpty).accessibilityHidden(!model.path.isEmpty)
+                // Every server has a page of its own: nothing of the last one may stay when one follows the other.
+                if let name = model.path.last { ServerView(name: name).id(name).transition(.opacity.combined(with: .offset(y: 10))) }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .top) { TopBar() }
+            .animation(.smooth(duration: 0.28), value: model.path)
         }
+        .background { Backdrop() }
+        .ignoresSafeArea(edges: .top)
+        .animation(.smooth(duration: 0.28), value: model.sidebarHidden)
         .sheet(isPresented: $model.addingServer) { AddServer().environment(model) }
         .sheet(item: $jobs.question) { JobQuestion(question: $0).environment(model) }
         .alert(model.removing.map { $0.problem == nil ? "Remove \($0.server) from Fleet?" : "The agent on \($0.server) could not be removed" } ?? "",
@@ -63,22 +69,20 @@ struct RootView: View {
     }
 }
 
-/// The buttons in the toolbar, on every page.
-private struct Tools: ViewModifier {
+/// The way back, and what is at hand on every page.
+private struct TopBar: View {
     @Environment(AppModel.self) private var model
-    func body(content: Content) -> some View {
-        content.toolbarBackgroundVisibility(.hidden, for: .windowToolbar).toolbar {
-            ToolbarSpacer(.flexible)
-            ToolbarItem { JobsButton() }
-            ToolbarSpacer(.fixed)
-            ToolbarItem {
-                Button { model.openPalette() } label: { Label("Search", systemImage: "magnifyingglass") }.help("Search (⌘K)")
+    var body: some View {
+        HStack(spacing: 10) {
+            if model.canGoBack {
+                Button { model.goBack() } label: { RoundSign(symbol: "chevron.left") }.accessibilityLabel("Back").help("Back (⌘[)").keyboardShortcut("[")
             }
-            ToolbarSpacer(.fixed)
-            ToolbarItem {
-                Button { model.addingServer = true } label: { Label("Add server", systemImage: "plus") }.help("Add a server (⌘N)")
-            }
+            Spacer()
+            JobsButton()
+            Button { model.openPalette() } label: { RoundSign(symbol: "magnifyingglass") }.accessibilityLabel("Search").help("Search (⌘K)")
+            Button { model.addingServer = true } label: { RoundSign(symbol: "plus") }.accessibilityLabel("Add server").help("Add a server (⌘N)")
         }
+        .buttonStyle(.plain).padding(.leading, model.sidebarHidden ? 96 : 28).padding(.trailing, 28).padding(.top, 20)
     }
 }
 
@@ -95,30 +99,52 @@ private struct Sidebar: View {
     }
 
     var body: some View {
-        @Bindable var model = model
-        List(selection: Binding(get: { model.page }, set: { model.show($0) })) {
-            Label("Overview", systemImage: "server.rack").badge(Set(model.insights.map(\.server)).subtracting([""]).count).tag(AppModel.Page.home)
-            Label("Activity", systemImage: "waveform.path.ecg").tag(AppModel.Page.activity)
-            Label("Updates", systemImage: "arrow.down.circle").badge(behind).tag(AppModel.Page.updates)
-            Label("Compare", systemImage: "square.on.square").tag(AppModel.Page.compare)
-            Label("Playbooks", systemImage: "book.closed").tag(AppModel.Page.playbooks)
-            Label("Approvals", systemImage: "person.2").badge(model.approvals.filter { $0.status == "pending" }.count).tag(AppModel.Page.approvals)
-            Section("Groups") {
-                ForEach(model.groups, id: \.self) { group in
-                    Label(group, systemImage: "square.stack.3d.up").badge(Text("\(model.servers.filter { $0.group == group }.count)").foregroundStyle(.secondary)).tag(AppModel.Page.group(group))
-                }
+        VStack(alignment: .leading, spacing: 4) {
+            row("Overview", "server.rack", .home, Set(model.insights.map(\.server)).subtracting([""]).count, urgent: true)
+            row("Activity", "waveform.path.ecg", .activity)
+            row("Updates", "arrow.down.circle", .updates, behind)
+            row("Compare", "square.on.square", .compare)
+            row("Playbooks", "book.closed", .playbooks)
+            row("Approvals", "checkmark.circle", .approvals, model.approvals.filter { $0.status == "pending" }.count, urgent: true)
+            Text("Groups").font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.text3).padding(.horizontal, 13).padding(.top, 30).padding(.bottom, 6)
+            ScrollView {
+                VStack(spacing: 4) { ForEach(model.groups, id: \.self) { row($0, "square.stack.3d.up", .group($0)) } }
             }
-        }
-        .listStyle(.sidebar)
-        .listItemTint(.monochrome)
-        .safeAreaInset(edge: .bottom) {
-            HStack(spacing: 9) {
-                Light(health: model.online ? .ok : .pending, size: 7)
-                Text(model.online ? "Connected" : "Connecting again").font(.system(size: 11.5)).foregroundStyle(.secondary)
-                Spacer()
+            .scrollBounceBehavior(.basedOnSize).scrollIndicators(.never)
+            HStack(spacing: 11) {
+                Light(health: model.online ? .ok : .pending)
+                Text(model.online ? "Connected" : "Connecting again").font(.system(size: 13)).foregroundStyle(Ink.text3)
             }
-            .padding(.horizontal, 18).padding(.vertical, 14)
+            .padding(.horizontal, 13).padding(.top, 12)
         }
+        .padding(.horizontal, 18).padding(.top, 66).padding(.bottom, 22)
+    }
+
+    private func row(_ title: String, _ symbol: String, _ page: AppModel.Page, _ count: Int = 0, urgent: Bool = false) -> some View {
+        SidebarRow(title: title, symbol: symbol, count: count, urgent: urgent, chosen: model.page == page) { model.show(page) }
+    }
+}
+
+private struct SidebarRow: View {
+    var title, symbol: String
+    var count: Int
+    var urgent, chosen: Bool
+    var action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 13) {
+                Image(systemName: symbol).font(.system(size: 16, weight: .medium)).foregroundStyle(chosen ? Ink.accent : Ink.text3).frame(width: 22)
+                Text(title).font(.system(size: 15, weight: .medium)).foregroundStyle(chosen ? Ink.text : Ink.text2).lineLimit(1)
+                Spacer(minLength: 4)
+                if count > 0 { Text("\(count)").font(.unit(13, .medium)).foregroundStyle(urgent ? Ink.red : Ink.text3).contentTransition(.numericText()) }
+            }
+            .padding(.horizontal, 13).frame(height: 42)
+            .background(chosen ? Ink.text.opacity(0.085) : hovering ? Ink.text.opacity(0.04) : .clear, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).onHover { hovering = $0 }.accessibilityAddTraits(chosen ? .isSelected : [])
     }
 }
 
@@ -130,13 +156,13 @@ private struct NoticeView: View {
         HStack(spacing: 13) {
             Image(systemName: notice.isProblem ? "exclamationmark.triangle.fill" : "checkmark.circle.fill").font(.system(size: 16)).foregroundStyle(notice.isProblem ? Ink.red : Ink.green)
             VStack(alignment: .leading, spacing: 2) {
-                Text(notice.text).font(.system(size: 13.5, weight: .medium)).textSelection(.enabled)
-                if let hint = notice.hint { Text(hint).font(.system(size: 12.5)).foregroundStyle(.secondary).textSelection(.enabled) }
+                Text(notice.text).font(.system(size: 15, weight: .medium)).textSelection(.enabled)
+                if let hint = notice.hint { Text(hint).font(.quiet).foregroundStyle(.secondary).textSelection(.enabled) }
             }
             Button { model.notice = nil } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .bold)) }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Close").padding(.leading, 8)
         }
-        .padding(.horizontal, 18).padding(.vertical, 13).frame(maxWidth: 620).fixedSize(horizontal: false, vertical: true)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .padding(.horizontal, 24).padding(.vertical, 18).frame(maxWidth: 680).fixedSize(horizontal: notice.text.count + (notice.hint?.count ?? 0) < 70, vertical: true)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         .shadow(color: .black.opacity(0.25), radius: 20, y: 8)
         .task(id: notice.id) {
             try? await Task.sleep(for: .seconds(notice.isProblem ? 12 : 4))
@@ -164,9 +190,9 @@ struct MenuBarView: View {
             }
             Divider()
             HStack {
-                Button("Open Fleet") { openWindow(id: "main"); NSApp.activate() }.buttonStyle(.glassProminent)
+                Button("Open Fleet") { openWindow(id: "main"); NSApp.activate() }.buttonStyle(.pill(.main, 34))
                 Spacer()
-                Button("Quit") { NSApp.terminate(nil) }.buttonStyle(.glass)
+                Button("Quit") { NSApp.terminate(nil) }.buttonStyle(.pill(.soft, 34))
             }
         }
         .padding(18).frame(width: 330)

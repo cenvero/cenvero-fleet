@@ -19,34 +19,28 @@ struct ActivityView: View {
         let history = model.history, focus = focus ?? start(history)
         Page {
             PageHeader(title: history.story.title, subtitle: history.story.more) {
-                Picker("Time shown", selection: Binding(get: { model.hours }, set: { self.focus = nil; model.showHours($0) })) {
-                    Text("1 hour").tag(1); Text("24 hours").tag(24); Text("7 days").tag(168); Text("30 days").tag(720)
-                }
-                .pickerStyle(.segmented).labelsHidden().controlSize(.large).fixedSize()
+                Switcher(options: [(1, "Hour"), (24, "Day"), (168, "Week"), (720, "Month")], chosen: Binding(get: { model.hours }, set: { self.focus = nil; model.showHours($0) }))
             }
-            Stage {
-                VStack(alignment: .leading, spacing: 16) {
-                    Timeline(history: history, hours: model.hours, focus: Binding(get: { focus }, set: { self.focus = $0 }))
-                    legend
-                }
-                .padding(26)
+            VStack(alignment: .leading, spacing: 20) {
+                Timeline(history: history, hours: model.hours, focus: Binding(get: { focus }, set: { self.focus = $0 }))
+                legend
             }
             detail(history, focus)
         }
     }
 
     private var legend: some View {
-        HStack(spacing: 22) {
-            HStack(spacing: 8) {
+        HStack(spacing: 28) {
+            HStack(spacing: 10) {
                 Text("Idle")
-                HStack(spacing: 2) { ForEach(Array(Glow.heat.enumerated()), id: \.offset) { RoundedRectangle(cornerRadius: 2.5).fill($0.element).frame(width: 14, height: 14) } }
+                HStack(spacing: 4) { ForEach(Array(Ink.heat.enumerated()), id: \.offset) { RoundedRectangle(cornerRadius: 5, style: .continuous).fill($0.element).frame(width: 18, height: 18) } }
                 Text("Busy")
             }
             Label("Deploy", systemImage: "diamond.fill")
             Label("Playbook", systemImage: "square.fill")
-            Label { Text("Alert") } icon: { Image(systemName: "triangle.fill").foregroundStyle(Glow.red) }
+            Label { Text("Alert") } icon: { Image(systemName: "triangle.fill").foregroundStyle(Ink.red) }
         }
-        .font(.system(size: 12.5)).foregroundStyle(Glow.text3).padding(.leading, Timeline.label)
+        .font(.quiet).foregroundStyle(Ink.text3).padding(.leading, Timeline.label)
     }
 
     /// An event with all the servers it touched.
@@ -66,37 +60,33 @@ struct ActivityView: View {
         let events = told(history, focus), span = history.to.timeIntervalSince(history.from)
         let from = history.from.addingTimeInterval(span * max(0, focus - 0.03)), to = history.from.addingTimeInterval(span * min(1, focus + 0.03))
         let style: Date.FormatStyle = model.hours > 24 ? .dateTime.day().month(.abbreviated).hour().minute() : .dateTime.hour().minute()
-        return HStack(alignment: .top, spacing: 28) {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("Between \(from.formatted(style)) and \(to.formatted(style))").font(.heading)
-                if events.isEmpty { Text("Nothing was recorded. Drag the frame on the time line to look elsewhere.").font(.reading).foregroundStyle(Ink.text2) }
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(events.suffix(40)) { told in
-                        let event = told.event
-                        HStack(alignment: .firstTextBaseline, spacing: 14) {
-                            Text(event.at.formatted(style)).font(.unit(12.5)).foregroundStyle(Ink.text3).frame(minWidth: 58, alignment: .leading)
-                            Text("\(Text(event.title).fontWeight(.semibold).foregroundStyle(event.kind == .offline || event.kind == .alert ? Ink.red : Ink.text)) \(event.kind == .exec && !model.isDemo ? "" : event.detail)").font(.reading).textSelection(.enabled).lineLimit(1).truncationMode(.middle).help(event.kind == .exec ? "" : event.detail)
-                            if event.kind == .exec, !event.detail.isEmpty, !model.isDemo { More(text: event.detail) }
-                            if !model.isDemo {
-                                ForEach(told.servers.prefix(4).filter { !event.title.contains($0) }, id: \.self) { server in
-                                    Button(server) { model.open(server) }.buttonStyle(.plain).font(.unit(12.5, .medium)).foregroundStyle(Ink.accent)
-                                }
-                                if told.servers.count > 4 { Text("and \(told.servers.count - 4) more").font(.system(size: 12.5)).foregroundStyle(Ink.text3).help(told.servers.joined(separator: ", ")) }
-                            }
-                        }
+        return VStack(alignment: .leading, spacing: 0) {
+            SectionTitle(text: "What happened", more: "\(from.formatted(style)) to \(to.formatted(style))") {
+                if let quiet = events.last(where: { $0.event.kind == .offline })?.event.server {
+                    HStack(spacing: 12) {
+                        Button("Open \(quiet)") { model.open(quiet) }.buttonStyle(.pill(.soft, 42))
+                        Button("Try to reconnect") { model.reconnect(quiet) }.buttonStyle(.hot)
                     }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if let quiet = events.last(where: { $0.event.kind == .offline })?.event.server {
-                VStack(spacing: 8) {
-                    Button { model.reconnect(quiet) } label: { Text("Try to reconnect").frame(maxWidth: .infinity) }.buttonStyle(.glassProminent)
-                    Button { model.open(quiet) } label: { Text("Open \(quiet)").frame(maxWidth: .infinity) }.buttonStyle(.glass)
+            if events.isEmpty { Text("Nothing was recorded. Drag the frame above to look elsewhere.").font(.reading).foregroundStyle(Ink.text2) }
+            ForEach(events.suffix(40)) { told in
+                let event = told.event, trouble = event.kind == .offline || event.kind == .alert
+                HStack(spacing: 20) {
+                    Text(event.at.formatted(style)).font(.unit(15)).foregroundStyle(Ink.text3).frame(minWidth: 72, alignment: .leading)
+                    Light(health: trouble ? .attention : .pending)
+                    Text("\(Text(event.title).fontWeight(.semibold).foregroundStyle(trouble ? Ink.red : Ink.text)) \(event.kind == .exec && !model.isDemo ? "" : event.detail)").font(.system(size: 17)).foregroundStyle(Ink.text2).textSelection(.enabled).lineLimit(1).truncationMode(.middle).help(event.kind == .exec ? "" : event.detail)
+                    if event.kind == .exec, !event.detail.isEmpty, !model.isDemo { More(text: event.detail) }
+                    if !model.isDemo {
+                        ForEach(told.servers.prefix(4).filter { !event.title.contains($0) }, id: \.self) { server in Button(server) { model.open(server) }.buttonStyle(.leads) }
+                        if told.servers.count > 4 { Text("and \(told.servers.count - 4) more").font(.reading).foregroundStyle(Ink.text3).help(told.servers.joined(separator: ", ")) }
+                    }
+                    Spacer(minLength: 0)
                 }
-                .controlSize(.large).frame(width: 190)
+                .frame(height: 54)
             }
         }
-        .panel(padding: 22)
+        .padding(.top, 10)
     }
 }
 
@@ -105,16 +95,16 @@ private struct More: View {
     var text: String
     @State private var open = false
     var body: some View {
-        Button { open = true } label: { Image(systemName: "info.circle").font(.system(size: 12.5)) }.buttonStyle(.plain).foregroundStyle(Ink.text3).help("What exactly")
+        Button { open = true } label: { Image(systemName: "info.circle").font(.system(size: 15)) }.buttonStyle(.plain).foregroundStyle(Ink.text3).help("What exactly")
             .popover(isPresented: $open) { Text(text).font(.code(12)).textSelection(.enabled).padding(16).frame(maxWidth: 460) }
     }
 }
 
 /// One row of steps per server; the darker the calmer.
 struct Timeline: View {
-    static let label: CGFloat = 104
+    static let label: CGFloat = 128
     /// edge is room for a sign that sits exactly at now.
-    private static let row: CGFloat = 30, gap: CGFloat = 5, axis: CGFloat = 26, edge: CGFloat = 10
+    private static let row: CGFloat = 34, gap: CGFloat = 9, edge: CGFloat = 10, axis: CGFloat = 34
     var history: History
     var hours: Int
     @Binding var focus: Double
@@ -138,7 +128,7 @@ struct Timeline: View {
     }
 
     var body: some View {
-        let height = Self.axis + CGFloat(history.rows.count) * (Self.row + Self.gap) + 4
+        let height = Self.axis + CGFloat(history.rows.count) * (Self.row + Self.gap) + 6
         GeometryReader { proxy in
             let width = proxy.size.width - Self.label - Self.edge
             Canvas { context, _ in draw(in: &context, width: width) }
@@ -155,38 +145,38 @@ struct Timeline: View {
     private func draw(in context: inout GraphicsContext, width: CGFloat) {
         let steps = max(1, history.steps), step = width / CGFloat(steps)
         for (date, text) in marks {
-            context.draw(Text(text).font(.unit(11.5)).foregroundStyle(Glow.text3), at: CGPoint(x: Self.label + width * history.position(of: date), y: 6), anchor: .topLeading)
+            context.draw(Text(text).font(.unit(14)).foregroundStyle(Ink.text3), at: CGPoint(x: Self.label + width * history.position(of: date), y: 2), anchor: .topLeading)
         }
-        context.draw(Text("now").font(.unit(11.5)).foregroundStyle(Glow.text), at: CGPoint(x: Self.label + width, y: 6), anchor: .topTrailing)
+        context.draw(Text("now").font(.unit(14)).foregroundStyle(Ink.text), at: CGPoint(x: Self.label + width, y: 2), anchor: .topTrailing)
         for (index, row) in history.rows.enumerated() {
             let y = Self.axis + CGFloat(index) * (Self.row + Self.gap)
             let silent = row.load.last.flatMap(\.self) == nil
-            context.draw(Text(row.server).font(.unit(13, .medium)).foregroundStyle(silent ? Glow.red : Glow.text), at: CGPoint(x: 0, y: y + Self.row / 2), anchor: .leading)
+            context.draw(Text(row.server).font(.unit(15.5, .semibold)).foregroundStyle(silent ? Ink.red : Ink.text), at: CGPoint(x: 0, y: y + Self.row / 2), anchor: .leading)
             for (i, value) in row.load.enumerated() {
                 guard let value else { continue }
-                let rect = CGRect(x: Self.label + CGFloat(i) * step, y: y, width: step - 2.5, height: Self.row)
-                context.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color(Glow.heat[min(4, Int(value * 5))]))
+                let rect = CGRect(x: Self.label + CGFloat(i) * step, y: y, width: step - min(5, step * 0.22), height: Self.row)
+                context.fill(Path(roundedRect: rect, cornerRadius: min(7, step * 0.3), style: .continuous), with: .color(Ink.heat[min(4, Int(value * 5))]))
             }
             if silent, let last = row.load.lastIndex(where: { $0 != nil }) {
                 let from = Self.label + CGFloat(last + 1) * step
-                context.stroke(Path { $0.move(to: CGPoint(x: from, y: y + Self.row / 2)); $0.addLine(to: CGPoint(x: Self.label + width, y: y + Self.row / 2)) }, with: .color(Glow.red), style: StrokeStyle(lineWidth: 1.6, dash: [2, 5]))
+                context.stroke(Path { $0.move(to: CGPoint(x: from, y: y + Self.row / 2)); $0.addLine(to: CGPoint(x: Self.label + width, y: y + Self.row / 2)) }, with: .color(Ink.red), style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [1, 6]))
             }
         }
         for event in history.events {
             guard let server = event.server, let index = history.rows.firstIndex(where: { $0.server == server }) else { continue }
             let symbol: String, color: Color
             switch event.kind {
-            case .deploy: (symbol, color) = ("diamond.fill", Glow.text)
-            case .playbook: (symbol, color) = ("square.fill", Glow.text)
-            case .alert, .offline: (symbol, color) = ("triangle.fill", Glow.red)
+            case .deploy: (symbol, color) = ("diamond.fill", Ink.text)
+            case .playbook: (symbol, color) = ("square.fill", Ink.text)
+            case .alert, .offline: (symbol, color) = ("triangle.fill", Ink.red)
             default: continue
             }
             let center = CGPoint(x: Self.label + width * history.position(of: event.at), y: Self.axis + CGFloat(index) * (Self.row + Self.gap) + Self.row / 2)
-            context.draw(Text(Image(systemName: symbol)).font(.system(size: 17)).foregroundStyle(Color(hex: 0x1A1B18)), at: center)
-            context.draw(Text(Image(systemName: symbol)).font(.system(size: 11.5)).foregroundStyle(color), at: center)
+            context.draw(Text(Image(systemName: symbol)).font(.system(size: 20)).foregroundStyle(Ink.canvas), at: center)
+            context.draw(Text(Image(systemName: symbol)).font(.system(size: 12.5)).foregroundStyle(color), at: center)
         }
         let frame = step * 2 + 6, left = min(Self.label + width * focus - step - 4, Self.label + width + Self.edge - frame - 1)
         let window = CGRect(x: left, y: Self.axis - 6, width: frame, height: CGFloat(history.rows.count) * (Self.row + Self.gap) + 7)
-        context.stroke(Path(roundedRect: window, cornerRadius: 8), with: .color(Glow.text), lineWidth: 1.6)
+        context.stroke(Path(roundedRect: window, cornerRadius: 12, style: .continuous), with: .color(Ink.text.opacity(0.85)), lineWidth: 2)
     }
 }
