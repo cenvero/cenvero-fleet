@@ -43,6 +43,10 @@ public enum API {
         }
         public struct Item: Decodable, Sendable {
             public var id, kind, severity, title, detail: String
+            /// detail with {0}, {1} and so on where the times go.
+            public var pattern: String?
+            public var times: [Date]?
+            public var alertIds: [String]?
             public var server: String?
             public var since, forecastFullAt: Date?
             public var series: [Point]?

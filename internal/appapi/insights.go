@@ -8,7 +8,9 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,12 +23,16 @@ import (
 
 // Insight is one thing that needs the user.
 type Insight struct {
-	ID       string         `json:"id"`
-	Server   string         `json:"server,omitempty"`
-	Kind     string         `json:"kind"`
-	Severity string         `json:"severity"`
-	Title    string         `json:"title"`
-	Detail   string         `json:"detail"`
+	ID       string `json:"id"`
+	Server   string `json:"server,omitempty"`
+	Kind     string `json:"kind"`
+	Severity string `json:"severity"`
+	Title    string `json:"title"`
+	Detail   string `json:"detail"`
+	// Pattern is Detail with {0}, {1} and so on in the place of Times, for a
+	// client that writes times the way its user does.
+	Pattern  string         `json:"pattern,omitempty"`
+	Times    []time.Time    `json:"times,omitempty"`
 	Since    time.Time      `json:"since,omitzero"`
 	Metric   string         `json:"metric,omitempty"`
 	Value    *float64       `json:"value,omitempty"`
@@ -83,6 +89,9 @@ func (a *API) handleInsights(w http.ResponseWriter, r *http.Request) {
 	insights, problems := a.insights(r.Context(), time.Now())
 	if r.Context().Err() != nil {
 		return
+	}
+	for i := range insights {
+		insights[i].writeTimes()
 	}
 	writeJSON(w, insightsAnswer{GeneratedAt: time.Now().UTC(), Insights: insights, Problems: problems})
 }
@@ -254,7 +263,7 @@ func (a *API) serverInsights(server core.ServerRecord, list *serverAlerts, trend
 				in.Since = offline[0].CreatedAt.UTC()
 			}
 		} else {
-			in.Detail = "Last seen " + localTime(server.Observed.LastSeen) + "."
+			in.Detail = "Last seen " + timeAt(server.Observed.LastSeen) + "."
 		}
 		if server.Observed.LastError != "" {
 			in.Detail += " " + whyOffline(eventText(redact(server.Observed.LastError)))
@@ -295,7 +304,7 @@ func (a *API) serverInsights(server core.ServerRecord, list *serverAlerts, trend
 				{ID: "view-logs", Label: "Show log", Server: name, Unit: service.Name},
 			}}
 		if !service.ObservedAt.IsZero() {
-			in.Detail = "Seen " + localTime(service.ObservedAt) + "."
+			in.Detail = "Seen " + timeAt(service.ObservedAt) + "."
 		}
 		out = append(out, in)
 	}
@@ -312,7 +321,7 @@ func diskInsight(server string, open []alerts.Alert, trend diskTrend, growing bo
 	}
 	if len(open) > 0 {
 		in.Title = "The disk of " + server + " is nearly full"
-		in.Detail = open[0].Message + "."
+		in.Detail = plainUsage(open[0].Message) + "."
 		in.Since = open[0].CreatedAt.UTC()
 	}
 	if growing {
@@ -347,6 +356,18 @@ func diskInsight(server string, open []alerts.Alert, trend diskTrend, growing bo
 func round2(v float64) float64 { return round1(v*10) / 10 }
 
 // alertInsight shows an alert as it is.
+// plainUsage says "88% in use" for the alert "disk usage is 88.0% on web-01",
+// whose title names the disk and the server already.
+func plainUsage(message string) string {
+	m := usage.FindStringSubmatch(message)
+	if m == nil {
+		return message
+	}
+	return strings.TrimSuffix(m[1], ".0") + "% in use"
+}
+
+var usage = regexp.MustCompile(`(?i)^(?:cpu|memory|disk) usage is ([0-9.]+)% on \S+$`)
+
 func alertInsight(server string, alert alerts.Alert) Insight {
 	ids := []string{alert.ID}
 	in := Insight{ID: "alert:" + alert.ID, Server: server, Kind: "alert", Severity: string(alert.Severity),
@@ -356,7 +377,7 @@ func alertInsight(server string, alert alerts.Alert) Insight {
 		in.Title = "The CPU of " + server + " is busy"
 	}
 	if in.Title != eventText(alert.Message) || alertSubject(alert) == "memory" {
-		in.Detail = eventText(alert.Message) + "."
+		in.Detail = plainUsage(eventText(alert.Message)) + "."
 	}
 	return in
 }
@@ -374,14 +395,14 @@ func approvalInsights(list []core.Approval, now time.Time) []Insight {
 		if by == "" {
 			by = "Someone"
 		}
-		title, wants := "A command waits for your approval", fmt.Sprintf("run %q", approval.Command)
+		title, wants := "A command waits for your approval", "run a command"
 		if task, ok := approvalTask(approval); ok {
 			title, wants = "“"+task.Title+"” waits for your approval", "do this"
 		}
 		out = append(out, Insight{
 			ID: "approval:" + approval.ID, Server: approval.Server, Kind: "approval", Severity: string(alerts.SeverityWarning),
 			Title:  title,
-			Detail: eventText(fmt.Sprintf("%s wants to %s on %s, until %s.", by, wants, approval.Server, localTime(approval.Expires))),
+			Detail: eventText(fmt.Sprintf("%s wants to %s on %s.", by, wants, approval.Server)) + " It can be decided until " + timeAt(approval.Expires) + ".",
 			Since:  approval.Requested.UTC(), AlertIDs: []string{},
 			Actions: []action{{ID: "review-approval", Label: "Review", Server: approval.Server, ApprovalID: approval.ID}},
 		})
@@ -473,13 +494,35 @@ func eventNear(events []Event, server string, since, until time.Time) *Event {
 // connection: that two things happened one after the other proves none. The
 // text of a command is left to the event itself.
 func eventSentence(e Event) string {
-	s := localTime(e.At) + ": " + strings.ToLower(e.Title[:1]) + e.Title[1:]
+	s := timeAt(e.At) + ": " + strings.ToLower(e.Title[:1]) + e.Title[1:]
 	if e.Title == auditEvents["exec.run"].title {
-		s = localTime(e.At) + ": a command was run"
+		s = timeAt(e.At) + ": a command was run"
 	} else if e.Detail != "" && (e.Kind != kindExec || e.Task != "") {
 		s += ", " + e.Detail
 	}
 	return strings.TrimSuffix(s, ".") + "."
+}
+
+// timeAt stands for a time in Insight.Detail until writeTimes.
+func timeAt(t time.Time) string { return "\x00" + t.UTC().Format(time.RFC3339) + "\x00" }
+
+var aTime = regexp.MustCompile("\x00([^\x00]*)\x00")
+
+// writeTimes puts the times into Detail, and Detail without them into Pattern.
+func (in *Insight) writeTimes() {
+	detail := in.Detail
+	in.Detail = aTime.ReplaceAllStringFunc(detail, func(mark string) string {
+		at, _ := time.Parse(time.RFC3339, strings.Trim(mark, "\x00"))
+		return localTime(at)
+	})
+	if in.Detail == detail || strings.Contains(detail, "{") {
+		return // nothing to put in, or no telling where
+	}
+	in.Pattern = aTime.ReplaceAllStringFunc(detail, func(mark string) string {
+		at, _ := time.Parse(time.RFC3339, strings.Trim(mark, "\x00"))
+		in.Times = append(in.Times, at)
+		return "{" + strconv.Itoa(len(in.Times)-1) + "}"
+	})
 }
 
 // localTime writes a time as the user of this machine would: without the date

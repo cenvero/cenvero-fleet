@@ -13,7 +13,7 @@ struct ApprovalsView: View {
 
     var body: some View {
         Page {
-            PageHeader(title: waiting.isEmpty ? "Nothing waits for you" : waiting.count == 1 ? "One request waits for you" : "\(AppModel.spelled(waiting.count)) requests wait for you",
+            PageHeader(title: waiting.isEmpty ? "Nothing waits for you" : waiting.count == 1 ? "One request waits for you" : "\(Wording.spelled(waiting.count)) requests wait for you",
                        subtitle: "What your rules hold back until a person has looked at it.")
             ForEach(waiting) { request($0) }
             if !decided.isEmpty {

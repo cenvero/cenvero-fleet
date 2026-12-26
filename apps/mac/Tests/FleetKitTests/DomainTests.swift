@@ -36,6 +36,31 @@ import Testing
         #expect(more(["a", "b", "c"], of: ["a", "b", "c"]) == "The others had trouble, too.")
     }
 
+    @Test func theOverviewCountsOnlyWhatRuns() {
+        #expect(Wording.fleet(0, troubled: 0) == ("No servers yet", "Add the first one, and it shows up here."))
+        #expect(Wording.fleet(1, troubled: 0) == ("All is well", "Your server is running normally."))
+        #expect(Wording.fleet(12, troubled: 2) == ("Two servers need you", "The other ten are running normally."))
+        #expect(Wording.fleet(4, troubled: 0, resting: 1) == ("One server is not running", "The other three are running normally."))
+        #expect(Wording.fleet(4, troubled: 1, resting: 1) == ("One server needs you", "The other two are running normally."))
+        #expect(Wording.fleet(2, troubled: 0, resting: 2) == ("Two servers are not running", ""))
+    }
+
+    @Test func insightsHaveTheirTimesAsTheUserReadsThem() throws {
+        let json = #"{"id":"memory:a","server":"a","kind":"memory","severity":"warning","title":"t","detail":"Seen 14:19.","pattern":"Seen {0}, then {1}.","times":["2026-12-26T14:19:00Z","2026-12-20T08:05:00Z"],"alert_ids":["x"],"actions":[{"id":"ack-alerts","label":"Acknowledge","alert_ids":["x"]},{"id":"open-terminal","label":"Open terminal"}]}"#
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        decoder.dateDecodingStrategy = .iso8601
+        let item = try decoder.decode(API.Insights.Item.self, from: Data(json.utf8))
+        let at = try #require(item.times)
+        let clock = Date.FormatStyle.dateTime.hour().minute()
+        #expect(Insight.text(item, now: at[0]) == "Seen \(at[0].formatted(clock)), then \(at[1].formatted(clock.day().month(.wide))).")
+        let insight = Insight(item)
+        #expect(insight.actions.map(\.id) == ["open-terminal", "later"] && insight.actions[1].alerts == ["x"])
+        var plain = item
+        plain.pattern = nil
+        #expect(Insight.text(plain) == "Seen 14:19.")
+    }
+
     @Test func sharesAreShownAsWholePercent() {
         #expect(0.416.percent == "42%")
         #expect(1.0.percent == "100%")

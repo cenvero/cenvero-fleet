@@ -54,7 +54,7 @@ struct CompareView: View {
         guard let run, run.isOver, !answers.isEmpty else { return run?.isOver == false ? "Comparing" : "What runs where?" }
         if answers.count == 1 { return answers[0].servers.count == 1 ? answers[0].text : "All the same" }
         let rest = answers.dropFirst().reduce(0) { $0 + $1.servers.count }
-        return answers[0].servers.count == 1 ? "Every one is different" : rest == 1 ? "\(answers[1].servers[0]) is different" : "\(AppModel.spelled(rest)) are different"
+        return answers[0].servers.count == 1 ? "Every one is different" : rest == 1 ? "\(answers[1].servers[0]) is different" : "\(Wording.spelled(rest)) are different"
     }
     private func subtitle(_ run: Job.Run?) -> String {
         guard let run, let asked = run.params?["what"] else { return "Compare the system, the kernel or any program across your servers." }

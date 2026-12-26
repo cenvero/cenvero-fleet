@@ -442,6 +442,9 @@ func TestInsights(t *testing.T) {
 	if gone.Event == nil || gone.Event.Detail != "reboot (exit 0)" || !strings.HasSuffix(gone.Detail, ": a command was run.") {
 		t.Errorf("what was done before: %+v in %q", gone.Event, gone.Detail)
 	}
+	if len(gone.Times) != 2 || !strings.HasPrefix(gone.Pattern, "Last seen {0}. ") || !strings.HasSuffix(gone.Pattern, " {1}: a command was run.") || strings.ContainsAny(gone.Detail+gone.Pattern, "\x00") {
+		t.Errorf("times %v in %q", gone.Times, gone.Pattern)
+	}
 	for _, word := range []string{"because", "caused", "due to", "/home/ada"} {
 		if strings.Contains(gone.Detail, word) {
 			t.Errorf("the detail says %q: %s", word, gone.Detail)
@@ -522,5 +525,37 @@ func TestInsightsSpeakOfTasks(t *testing.T) {
 	}
 	if info := describeApproval(core.Approval{Command: command, Exec: &core.ApprovalExec{Env: []string{"PATH=/tmp"}}}); info.Task != "" {
 		t.Errorf("with another PATH it is no task, but %q", info.Task)
+	}
+}
+
+func TestWriteTimes(t *testing.T) {
+	at := time.Date(2020, 3, 4, 5, 6, 7, 0, time.UTC)
+	in := Insight{Detail: "Seen " + timeAt(at) + " and " + timeAt(at.Add(time.Hour)) + "."}
+	in.writeTimes()
+	if in.Detail != "Seen "+localTime(at)+" and "+localTime(at.Add(time.Hour))+"." || in.Pattern != "Seen {0} and {1}." || len(in.Times) != 2 || !in.Times[0].Equal(at) {
+		t.Errorf("%+v", in)
+	}
+	braces := Insight{Detail: "{0} was seen " + timeAt(at) + "."}
+	braces.writeTimes()
+	if braces.Detail != "{0} was seen "+localTime(at)+"." || braces.Pattern != "" {
+		t.Errorf("%+v", braces)
+	}
+	none := Insight{Detail: "It was never reached."}
+	none.writeTimes()
+	if none.Detail != "It was never reached." || none.Pattern != "" || none.Times != nil {
+		t.Errorf("%+v", none)
+	}
+}
+
+func TestPlainUsage(t *testing.T) {
+	for message, want := range map[string]string{
+		"disk usage is 88.0% on web-01":  "88% in use",
+		"memory usage is 91.5% on db":    "91.5% in use",
+		"nginx is down on web-01":        "nginx is down on web-01",
+		"disk usage is 88.0% on a and b": "disk usage is 88.0% on a and b",
+	} {
+		if got := plainUsage(message); got != want {
+			t.Errorf("%q: %q", message, got)
+		}
 	}
 }

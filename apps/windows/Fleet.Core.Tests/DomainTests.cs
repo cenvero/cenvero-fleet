@@ -152,6 +152,14 @@ public sealed class DomainTests
         Assert.Equal(["x"], insight.Steps[1].Alerts!);
     }
 
+    [Fact]
+    public void InsightsHaveTheirTimesAsTheUserReadsThem()
+    {
+        var insight = JsonSerializer.Deserialize("""{"id":"memory:a","server":"a","kind":"memory","title":"t","detail":"Seen 14:19.","pattern":"Seen {0}, then {1}.","times":["2026-12-26T14:19:00Z","2026-12-20T08:05:00Z"],"actions":[]}""", Json.Default.InsightItem)!.ToInsight();
+        string At(string time) => Wording.Moment(DateTimeOffset.Parse(time, System.Globalization.CultureInfo.InvariantCulture), DateTimeOffset.Now);
+        Assert.Equal($"Seen {At("2026-12-26T14:19:00Z")}, then {At("2026-12-20T08:05:00Z")}.", insight.Detail);
+    }
+
     /// <summary>A run built from its events is the same as one that was read whole.</summary>
     [Fact]
     public void ARunGrowsWithItsEvents()

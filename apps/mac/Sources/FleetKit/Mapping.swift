@@ -62,7 +62,21 @@ public extension Insight {
         if let server = item.server, !["open-files", "open-terminal", "view-logs", "reconnect"].contains(where: { id in actions.contains { $0.id == id } }) {
             actions.insert(Action(id: "open-files", title: "Open \(server)"), at: 0)
         }
-        self.init(id: item.id, server: item.server ?? "", kind: kind, title: item.title, detail: item.detail, series: Self.even(item.series ?? []), actions: Array(actions.prefix(3)))
+        // What a day will not make worse can wait for one.
+        if [.diskFull, .memory, .serviceFailed, .alert].contains(kind), let alerts = item.alertIds, !alerts.isEmpty {
+            actions = Array(actions.filter { $0.id != "ack-alerts" }.prefix(2)) + [Action(id: "later", title: "Remind me tomorrow", alerts: alerts)]
+        }
+        self.init(id: item.id, server: item.server ?? "", kind: kind, title: item.title, detail: Self.text(item), series: Self.even(item.series ?? []), actions: Array(actions.prefix(3)))
+    }
+
+    /// The detail with its times as the user's settings have them.
+    static func text(_ item: API.Insights.Item, now: Date = .now) -> String {
+        guard let pattern = item.pattern, let times = item.times else { return item.detail }
+        let clock = Date.FormatStyle.dateTime.hour().minute()
+        return times.enumerated().reduce(pattern) { text, time in
+            let today = Calendar.current.isDate(time.element, inSameDayAs: now)
+            return text.replacingOccurrences(of: "{\(time.offset)}", with: time.element.formatted(today ? clock : clock.day().month(.wide)))
+        }
     }
 
     /// Readings at any times as at most 60 equal steps.

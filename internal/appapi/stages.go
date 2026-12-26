@@ -394,7 +394,8 @@ func (a *API) addServer(ctx context.Context, s *staged, req addRequest, isNew bo
 		}
 	}
 	if err := app.AutoInstallAgentContext(ctx, req.Name, req.User, req.Key, req.Password, req.Port, req.Sudo); err != nil {
-		if isNew && !started && !core.AgentMayBeInstalled(err) {
+		// The script looks before it changes anything, and says so.
+		if isNew && (!started && !core.AgentMayBeInstalled(err) || strings.Contains(err.Error(), "nothing was changed")) {
 			a.forgetServer(req.Name) // so that it can be tried again
 		}
 		return stagesEnd{Error: installError(err, req), Details: hide(err.Error())}
@@ -441,6 +442,8 @@ func installError(err error, req addRequest) *webui.AppError {
 		return &webui.AppError{Code: "not-allowed", Message: "This user may not install software there", Hint: hint}
 	case has("dial bootstrap target") || errors.As(err, &dial):
 		return &webui.AppError{Code: "unreachable", Message: fmt.Sprintf("Nothing answers at %s, port %d", req.Address, req.Port), Hint: "Check the address and the port."}
+	case has("handshake", "connection reset", "broken pipe", "unexpected eof", "connection lost", "remote side"):
+		return &webui.AppError{Code: "unreachable", Message: "The connection to the server broke off", Hint: "Try again in a moment. If it goes on, look at the server's own log of sign-ins."}
 	case has("release acquisition", "download"):
 		return &webui.AppError{Code: "download-failed", Message: "The server could not download the agent", Hint: "It needs a connection to the internet."}
 	}

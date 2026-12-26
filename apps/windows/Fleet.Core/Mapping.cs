@@ -69,6 +69,14 @@ public static class Mapping
         _ => $"{Math.Max(1, seconds.Value / 60)} min",
     };
 
+    /// <summary>The detail with its times as the user's settings have them.</summary>
+    private static string Words(Api.InsightItem item)
+    {
+        if (item.Pattern is not { } text) return item.Detail;
+        for (var i = 0; i < item.Times.Count; i++) text = text.Replace($"{{{i}}}", Wording.Moment(item.Times[i], DateTimeOffset.Now));
+        return text;
+    }
+
     public static Insight ToInsight(this Api.InsightItem item)
     {
         var kind = item.Kind switch
@@ -85,7 +93,7 @@ public static class Mapping
         if (kind == InsightKind.Offline) steps.Insert(0, new InsightStep("reconnect", "Try to reconnect"));
         // What a day will not make worse can wait for one.
         if (kind is InsightKind.DiskFull or InsightKind.Memory or InsightKind.ServiceFailed or InsightKind.Alert && steps.Count > 0) steps = [.. steps.Where(s => s.Id != "ack-alerts").Take(2), new InsightStep("later", "Remind me tomorrow")];
-        return new Insight(item.Id, item.Server ?? "", kind, item.Title, item.Detail, Even(item.Series), [.. steps.Take(3)]) { Alerts = item.AlertIds };
+        return new Insight(item.Id, item.Server ?? "", kind, item.Title, Words(item), Even(item.Series), [.. steps.Take(3)]) { Alerts = item.AlertIds };
     }
 
     /// <summary>Readings at any times as at most 60 equal steps.</summary>

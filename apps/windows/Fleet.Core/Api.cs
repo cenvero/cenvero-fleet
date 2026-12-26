@@ -94,6 +94,9 @@ public sealed class InsightItem
     public string Kind { get; set => field = value ?? ""; } = "";
     public string Title { get; set => field = value ?? ""; } = "";
     public string Detail { get; set => field = value ?? ""; } = "";
+    /// <summary>Detail with {0}, {1} and so on where Times go.</summary>
+    public string? Pattern { get; set; }
+    public List<DateTimeOffset> Times { get; set => field = value ?? []; } = [];
     public string? Server { get; set; }
     public List<string> AlertIds { get; set => field = value ?? []; } = [];
     public List<InsightPoint> Series { get; set => field = value ?? []; } = [];

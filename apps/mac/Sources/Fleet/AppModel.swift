@@ -121,25 +121,13 @@ final class AppModel {
     var generalInsights: [Insight] { insights.filter { $0.server.isEmpty } }
 
     /// How things are, in one sentence.
-    var headline: String {
-        if visibleServers.isEmpty { return "No servers yet" }
-        return switch visibleInsights.count {
-        case 0: "All is well"
-        case 1: "One server needs you"
-        case let n: "\(Self.spelled(n)) servers need you"
-        }
+    var headline: String { overview.title }
+    var subline: String { overview.more }
+    private var overview: (title: String, more: String) {
+        let troubled = Set(visibleInsights.map(\.server))
+        let resting = visibleServers.count { !troubled.contains($0.name) && ($0.health == .pending || $0.health == .offline) }
+        return Wording.fleet(visibleServers.count, troubled: troubled.count, resting: resting)
     }
-    var subline: String {
-        if visibleServers.isEmpty { return "Add the first one, and it shows up here." }
-        let calm = visibleServers.count - visibleInsights.count
-        if visibleInsights.isEmpty { return calm == 1 ? "Your server is running normally." : "All \(Self.spelled(calm).lowercased()) servers are running normally." }
-        return calm == 0 ? "" : calm == 1 ? "The other one is running normally." : "The other \(Self.spelled(calm).lowercased()) are running normally."
-    }
-    static func spelled(_ n: Int) -> String {
-        let words = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve"]
-        return words.indices.contains(n) ? words[n] : "\(n)"
-    }
-
     func server(_ name: String) -> Server? { servers.first { $0.name == name } }
     func insight(for name: String) -> Insight? { insights.first { $0.server == name } }
 
@@ -341,6 +329,7 @@ final class AppModel {
         case "review-approval": show(.approvals)
         case "reconnect": reconnect(insight.server)
         case "ack-alerts": attempt { try await self.client?.acknowledge(action.alerts) }
+        case "later": attempt("You are reminded tomorrow") { try await self.client?.snooze(action.alerts, minutes: 24 * 60) }
         case "restart-service":
             guard let unit = action.unit else { return }
             attempt("\(unit) was restarted on \(insight.server)") { try await self.client?.act(on: unit, server: insight.server, action: "restart", confirmed: true) }
@@ -455,7 +444,7 @@ final class Runner {
             if groups.count <= 1 { return groups.first.map { $0.status == "ok" ? (asked.count == 1 ? "Done" : "All agree") : "It did not work" } ?? "No answer" }
             guard let common = common?.servers.count else { return asked.count == 2 ? "The two differ" : "Every server says something else" }
             let rest = asked.count - common
-            return "\(AppModel.spelled(common)) \(common == 1 ? "says one thing" : "agree"), \(AppModel.spelled(rest).lowercased()) \(rest == 1 ? "is" : "are") different"
+            return "\(Wording.spelled(common)) \(common == 1 ? "says one thing" : "agree"), \(Wording.spelled(rest).lowercased()) \(rest == 1 ? "is" : "are") different"
         }
     }
     /// What most servers answered; nil when no answer came twice.

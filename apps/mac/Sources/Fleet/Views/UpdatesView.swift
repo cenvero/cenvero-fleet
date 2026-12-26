@@ -66,7 +66,7 @@ struct UpdatesView: View {
 
     private func title(_ behind: Int, _ last: Job.Run) -> String {
         if behind == 0 { return last.isOver ? "Everything is up to date" : "Looking for updates" }
-        return behind == 1 ? "One server has updates" : "\(AppModel.spelled(behind)) servers have updates"
+        return behind == 1 ? "One server has updates" : "\(Wording.spelled(behind)) servers have updates"
     }
 
     private func line(_ row: Row) -> some View {

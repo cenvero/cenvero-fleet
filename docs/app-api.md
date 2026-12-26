@@ -239,6 +239,7 @@ What needs the user, most urgent first. An empty list means that nothing does.
 | Field | Meaning |
 |---|---|
 | `title`, `detail` | One line and one or two sentences, with times as on this machine. `detail` can be empty |
+| `pattern`, `times` | Optional: `detail` with `{0}`, `{1}` and so on in the place of the times, and the times. Put them in as the user's settings have them |
 | `id` | Stable while the matter lasts, so an app can remember what was dismissed |
 | `server` | Optional: an update or a request has none or names it in `detail` |
 | `kind` | `disk-full`, `offline`, `memory`, `service-failed`, `update`, `approval` or `alert` (any other open alert) |

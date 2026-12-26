@@ -267,7 +267,7 @@ const (
 func psInstall() string {
 	return psNeedsRoot + psResultFile +
 		`$t=Get-ScheduledTask -TaskName '` + WindowsUpdateJob + `' -ErrorAction SilentlyContinue; ` +
-		`if($t -and $t.State -eq 'Running'){say 'busy=fleet'; exit 1}; ` +
+		`if($t -and 'Running','Queued' -contains $t.State){say 'busy=fleet'; exit 1}; ` +
 		`[void][IO.Directory]::CreateDirectory($d); [IO.File]::WriteAllText($f,''); ` +
 		`$w=` + psQuote(psWorker) + `; ` +
 		`$a=New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand '+[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($w))); ` +
@@ -281,7 +281,7 @@ func psInstall() string {
 func WindowsUpdateState() string {
 	return psBegin + psPrelude + psResultFile +
 		`$t=Get-ScheduledTask -TaskName '` + WindowsUpdateJob + `' -ErrorAction SilentlyContinue; ` +
-		`say ('running='+[int]($t -and $t.State -eq 'Running')); ` +
+		`say ('running='+[int]($t -and 'Running','Queued' -contains $t.State)); ` +
 		`if($t){say ('age='+[int64]((Get-Date)-(Get-ScheduledTaskInfo -TaskName '` + WindowsUpdateJob + `').LastRunTime).TotalSeconds)}; ` +
 		`if(Test-Path -LiteralPath $f){[Console]::Out.WriteLine([IO.File]::ReadAllText($f))}"`
 }
@@ -289,11 +289,17 @@ func WindowsUpdateState() string {
 const psPackage = `$i=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | ` +
 	`Where-Object {$_.DisplayName -eq $p -or $_.DisplayName -like ($p+' *')} | Select-Object -First 1; say ('text='+$i.DisplayVersion)`
 
-const psDiskSpace = `if($p -eq ''){$v=Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | Where-Object {$_.Size -gt 0} | Sort-Object {$_.FreeSpace/$_.Size} | Select-Object -First 1; $p=$v.DeviceID+'\'}; ` +
+// psDiskSpace has robocopy add up the folders: it only lists them (/L), leaves
+// out links (/XJ), and is many times faster than PowerShell. Its summary is
+// translated, so the third line with six numbers is taken, which is the bytes.
+const psDiskSpace = `function size($f){$r=@(robocopy.exe $f ($env:SystemRoot+'\CenveroFleet\none') /L /S /XJ /R:0 /W:0 /BYTES /NFL /NDL /NJH | ` +
+	`ForEach-Object {if($_ -match ':\s+(\d+)(\s+\d+){5}\s*$'){$matches[1]}}); if($r.Count -ge 3){return [int64]$r[2]}; ` +
+	`(Get-ChildItem -LiteralPath $f -Recurse -Force -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum}; ` +
+	`if($p -eq ''){$v=Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | Where-Object {$_.Size -gt 0} | Sort-Object {$_.FreeSpace/$_.Size} | Select-Object -First 1; $p=$v.DeviceID+'\'}; ` +
 	`say ('path='+$p); if(-not (Test-Path -LiteralPath $p -PathType Container)){say 'error=folder'; exit 1}; $all=0; ` +
 	`foreach($e in Get-ChildItem -LiteralPath $p -Force -ErrorAction SilentlyContinue){` +
 	`if($e.Attributes -band [IO.FileAttributes]::ReparsePoint){continue}; ` +
-	`if($e.PSIsContainer){$k='d'; $n=(Get-ChildItem -LiteralPath $e.FullName -Recurse -Force -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum}else{$k='f'; $n=$e.Length}; ` +
+	`if($e.PSIsContainer){$k='d'; $n=size $e.FullName}else{$k='f'; $n=$e.Length}; ` +
 	`$all+=$n; say ('size='+$k+' '+[int64]$n+' '+$e.FullName)}; say ('total='+[int64]$all); say 'end'`
 
 // psQuote writes s as a PowerShell string that means exactly s. PowerShell

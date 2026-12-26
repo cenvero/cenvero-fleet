@@ -213,6 +213,22 @@ func changedConffile(t *testing.T) func() {
 // takes too long to wait for the end.
 func installOnWindows(t *testing.T, do func(string, map[string]string) Result) {
 	t.Helper()
+	// A job of the same name that only waits stands for a long installation.
+	job := func(script string) {
+		t.Helper()
+		if out, err := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; $n='"+WindowsUpdateJob+"'; "+script).CombinedOutput(); err != nil { // #nosec G204 -- fixed scripts
+			t.Fatalf("%v\n%s", err, out)
+		}
+	}
+	job(`[void](Register-ScheduledTask -Force -TaskName $n -User 'SYSTEM' -Action (New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -Command Start-Sleep 120')); Start-ScheduledTask -TaskName $n; while((Get-ScheduledTask -TaskName $n).State -ne 'Running'){Start-Sleep -Milliseconds 200}`)
+	if o := run(t, WindowsUpdateState()); !strings.Contains(o.Stdout, "fleet:running=1") {
+		t.Errorf("a running installation is not seen:\n%s%s", o.Stdout, o.Stderr)
+	}
+	if r := do(InstallUpdates, nil); r.State != Refused {
+		t.Errorf("a second installation beside the first: %s, %q", r.State, r.Summary)
+	}
+	job(`Stop-ScheduledTask -TaskName $n; while((Get-ScheduledTask -TaskName $n).State -eq 'Running'){Start-Sleep -Milliseconds 200}`)
+
 	if r := do(InstallUpdates, nil); r.State != Done || r.Summary != "Started" {
 		t.Fatalf("starting: %s, %q\n%s", r.State, r.Summary, r.Details)
 	}
@@ -220,7 +236,7 @@ func installOnWindows(t *testing.T, do func(string, map[string]string) Result) {
 	for end := time.Now().Add(6 * time.Minute); time.Now().Before(end); time.Sleep(10 * time.Second) {
 		o := run(t, WindowsUpdateState())
 		output = o.Stdout + o.Stderr
-		if strings.Contains(output, "fleet:installed=") || strings.Contains(output, "fleet:install\r\n") {
+		if strings.Contains(output, "fleet:installed=") {
 			break
 		}
 	}
@@ -228,9 +244,11 @@ func installOnWindows(t *testing.T, do func(string, map[string]string) Result) {
 	if !strings.Contains(output, "fleet:manager=windows") || !strings.Contains(output, "fleet:listed=0") {
 		t.Error("the installation did not get as far as its list")
 	}
-	if strings.Contains(output, "fleet:running=1") {
-		if r := do(InstallUpdates, nil); r.State != Refused {
-			t.Errorf("a second installation beside the first: %s, %q", r.State, r.Summary)
+	if strings.Contains(output, "fleet:installed=") {
+		r := Read(InstallUpdates, "windows", nil, Output{Stdout: output})
+		t.Logf("the end: %s, %q", r.State, r.Summary)
+		if r.State != Done {
+			t.Errorf("the installation did not succeed:\n%s", r.Details)
 		}
 	}
 }

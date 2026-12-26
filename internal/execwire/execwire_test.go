@@ -60,8 +60,9 @@ func TestErrors(t *testing.T) {
 // The serving side notices that its peer has gone even while the command does
 // not read the input that is waiting for it.
 func TestPeerGoneWhileInputWaits(t *testing.T) {
-	stopped := make(chan struct{})
+	begun, stopped := make(chan struct{}), make(chan struct{})
 	client, _ := serve(t, func(ctx context.Context, _ Stdio) (int, error) {
+		close(begun)
 		<-ctx.Done()
 		close(stopped)
 		return 0, ctx.Err()
@@ -69,6 +70,7 @@ func TestPeerGoneWhileInputWaits(t *testing.T) {
 	go func() {
 		_, _ = Run(client, client, Stdio{Stdin: strings.NewReader(strings.Repeat("x", 4<<20)), Stdout: io.Discard, Stderr: io.Discard})
 	}()
+	<-begun
 	time.Sleep(50 * time.Millisecond)
 	_ = client.Close()
 	select {
