@@ -109,9 +109,9 @@ enum Demo {
     """#)
 
     static let jobs: [Job.Run] = {
-        func run(_ id: String, _ task: String, _ hours: Double, _ params: String, state: String = "done", _ results: [(String, String, String, String)]) -> String {
+        func run(_ id: String, _ task: String, _ at: String, _ params: String, state: String = "done", _ results: [(String, String, String, String)]) -> String {
             let rows = results.map { #"{"server":"\#($0.0)","state":"\#($0.1)","summary":"\#($0.2)","value":\#($0.3.isEmpty ? "null" : $0.3)}"# }
-            return #"{"id":"\#(id)","task":"\#(task)","title":"","params":{\#(params)},"state":"\#(state)","started_at":"\#(ago(hours))","total":\#(results.count),"results":[\#(rows.joined(separator: ","))]}"#
+            return #"{"id":"\#(id)","task":"\#(task)","title":"","params":{\#(params)},"state":"\#(state)","started_at":"\#(at)","total":\#(results.count),"results":[\#(rows.joined(separator: ","))]}"#
         }
         func updates(_ server: String, _ count: Int, _ security: Int, _ names: [String], restart: Bool = false) -> (String, String, String, String) {
             (server, "done", count == 0 ? "Up to date" : "\(count) updates", #"{"count":\#(count),"security":\#(security),"restart_needed":\#(restart),"names":["\#(names.joined(separator: #"",""#))"]}"#)
@@ -119,15 +119,15 @@ enum Demo {
         let version = { (server: String, text: String) in (server, "done", text, #"{"text":"\#(text)"}"#) }
         let folders = [("/var/log/postgresql", 71_800), ("/var/lib/postgresql", 48_300), ("/var/backups", 9_400), ("/usr", 4_100), ("/var/cache/apt", 1_900), ("/home", 700)].map { #"{"path":"\#($0.0)","bytes":\#($0.1)000000,"folder":true}"# }
         let all: [String] = [
-            run("j4", "install-updates", 0.02, "", state: "running", [("stage-01", "done", "14 updates installed", ""), ("stage-02", "running", "Installing 9 of 14", ""), ("stage-win", "pending", "", "")]),
-            run("j3", "restart", 0.4, "", [("cache-01", "done", "Back after 41 seconds", "")]),
-            run("j2", "check-updates", 1.1, "", [
+            run("j4", "install-updates", ago(0.02), "", state: "running", [("stage-01", "done", "14 updates installed", ""), ("stage-02", "running", "Installing 9 of 14", ""), ("stage-win", "pending", "", "")]),
+            run("j3", "restart", ago(0.4), "", [("cache-01", "done", "Back after 41 seconds", "")]),
+            run("j2", "check-updates", ago(1.1), "", [
                 updates("db-01", 23, 4, ["openssl", "libssl3", "postgresql-18", "curl"]), updates("web-01", 6, 0, ["nginx", "tzdata", "vim"]), updates("web-02", 6, 0, ["nginx", "tzdata", "vim"]), updates("web-03", 31, 9, ["nginx", "openssl", "linux-image"], restart: true),
                 updates("queue-01", 0, 0, []), updates("cache-01", 0, 0, []), updates("build-01", 2, 0, ["gcc", "make"]), updates("stage-01", 14, 2, ["openssl", "curl", "git"]), updates("stage-02", 14, 2, ["openssl", "curl", "git"]),
                 updates("stage-win", 1, 1, ["2026-12 Cumulative Update"], restart: true), updates("backup-02", 0, 0, []),
             ]),
-            run("j1", "compare", 2.3, #""what":"package","name":"nginx""#, [version("web-01", "1.30.2"), version("web-02", "1.30.2"), version("web-03", "1.28.0")]),
-            run("j0", "disk-space", 3, "", [("db-01", "done", "Measured", #"{"path":"/","total":156000000000,"items":[\#(folders.joined(separator: ","))]}"#)]),
+            run("j1", "compare", ago(2.3), #""what":"package","name":"nginx""#, [version("web-01", "1.30.2"), version("web-02", "1.30.2"), version("web-03", "1.28.0")]),
+            run("j0", "disk-space", ago(3), "", [("db-01", "done", "Measured", #"{"path":"/","total":156000000000,"items":[\#(folders.joined(separator: ","))]}"#)]),
         ]
         return decoded("[" + all.joined(separator: ",") + "]")
     }()
