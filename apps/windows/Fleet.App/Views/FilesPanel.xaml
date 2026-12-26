@@ -6,7 +6,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:core="using:Fleet.Core"
     xmlns:v="using:Fleet.App.Views">
-    <Border x:Name="Outside" Padding="0" Style="{StaticResource Panel}" AllowDrop="True" DragLeave="NoDrop" DragOver="OverDrop" Drop="Drop">
+    <Border x:Name="Outside" Padding="0" Style="{StaticResource Panel}" AllowDrop="True" DragLeave="NoDrop" DragOver="OverDrop" Drop="Dropped">
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="46" />

@@ -217,7 +217,7 @@ public sealed partial class FilesPanel : UserControl
 
     private void NoDrop(object sender, DragEventArgs args) => Outside.ClearValue(Border.BorderBrushProperty);
 
-    private async void Drop(object sender, DragEventArgs args)
+    private async void Dropped(object sender, DragEventArgs args)
     {
         NoDrop(sender, args);
         if (args.DataView.Contains(StandardDataFormats.StorageItems)) Upload([.. (await args.DataView.GetStorageItemsAsync()).Select(i => i.Path).Where(p => p.Length > 0)]);

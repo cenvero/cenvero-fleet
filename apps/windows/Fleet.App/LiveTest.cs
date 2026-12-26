@@ -2,6 +2,7 @@
 
 using System.Diagnostics;
 using Fleet.App.Views;
+using ActivityKind = Fleet.Core.ActivityKind;
 
 namespace Fleet.App;
 
