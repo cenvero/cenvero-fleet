@@ -26,6 +26,11 @@ Fleet does not contain Ansible. It uses the `ansible-playbook` on your PATH
   collection `ansible.posix` from Ansible Galaxy. The versions are fixed by the Fleet
   release, and every file is checked against its SHA-256. It needs Python 3.11 or later;
   on Debian and Ubuntu also the package `python3-venv`.
+- On a Mac with an Intel processor it gets `cryptography` 48.0.1, the last version that is
+  built for those. Three vulnerabilities known in it (checking chains of certificates and
+  decrypting PKCS#7) were fixed later. Ansible itself uses the package for encrypted vault
+  files only, which they do not affect. If your playbooks work with certificates on the
+  controller, use an Ansible of your own there.
 - That environment is then used instead of the one on the PATH, until
   `fleet ansible uninstall`. Playbooks that need more collections or Python packages than
   these are better off with an Ansible of your own.

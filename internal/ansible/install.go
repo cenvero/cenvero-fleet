@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -268,7 +269,18 @@ func runLogged(ctx context.Context, say func(string), path string, args ...strin
 		return ctx.Err()
 	}
 	if err != nil {
-		return fmt.Errorf("%w: %s", err, strings.Join(last, " / "))
+		return fmt.Errorf("%w: %s", err, whatFailed(last))
 	}
 	return nil
+}
+
+// whatFailed is the last error among the last lines a program printed, as pip
+// marks it, or all of them. The progress has everything.
+func whatFailed(last []string) string {
+	for _, line := range slices.Backward(last) {
+		if text, ok := strings.CutPrefix(line, "ERROR: "); ok {
+			return text
+		}
+	}
+	return strings.Join(last, " / ")
 }

@@ -176,3 +176,16 @@ func TestTextsAreMadeSafe(t *testing.T) {
 		t.Errorf("%d lines read around one that is too long", lines)
 	}
 }
+
+func TestWhatFailed(t *testing.T) {
+	t.Parallel()
+	for want, last := range map[string][]string{
+		"No matching distribution found for x==1": {"Collecting x", "ERROR: Could not find a version", "ERROR: No matching distribution found for x==1", "a notice"},
+		"one / two": {"one", "two"},
+		"":          nil,
+	} {
+		if got := whatFailed(last); got != want {
+			t.Errorf("%q: %q, want %q", last, got, want)
+		}
+	}
+}
