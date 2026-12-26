@@ -1,0 +1,263 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Cenvero / Shubhdeep Singh
+
+package ansible
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/cenvero/fleet/internal/fsx"
+)
+
+// minimumCore is the first ansible-core whose ssh connection has a transfer
+// method that needs nothing but ssh.
+var minimumCore = [2]int{2, 12}
+
+const (
+	jsonCallback = "ansible.posix.jsonl"
+	probeTimeout = 60 * time.Second
+	// probeAge is how long what was found out about an installation is believed.
+	probeAge = 24 * time.Hour
+)
+
+// Installation is an ansible-playbook that can be used.
+type Installation struct {
+	Path    string `json:"path"`
+	Version string `json:"version"`
+	Origin  string `json:"origin"` // "fleet" or "system"
+	// Structured: the callback that prints JSON lines is there. Without it the
+	// ordinary output is read.
+	Structured bool `json:"structured"`
+}
+
+var (
+	// ErrNotInstalled: there is no usable ansible-playbook.
+	ErrNotInstalled = errors.New("no ansible-playbook was found: `fleet ansible install` sets Ansible up for Fleet only, or install it yourself (https://docs.ansible.com)")
+	// ErrUnsupported: this system cannot run Ansible.
+	ErrUnsupported = errors.New("playbooks cannot be run from Windows, which is a limitation of Ansible itself: run Fleet in WSL to use them on this computer")
+)
+
+func supported() bool { return runtime.GOOS != "windows" }
+
+// environment is the private environment `fleet ansible install` made. The
+// document next to it names the current one, as an environment cannot be moved.
+type environment struct {
+	Dir     string `json:"dir"`
+	Version string `json:"version"`
+	Python  string `json:"python"`
+}
+
+func (e *Engine) environmentFile() string { return filepath.Join(e.dir, "environment.json") }
+
+func (e *Engine) privateEnvironment() (environment, bool) {
+	data, err := os.ReadFile(e.environmentFile())
+	if err != nil {
+		return environment{}, false
+	}
+	var env environment
+	if json.Unmarshal(data, &env) != nil || filepath.Dir(env.Dir) != e.dir {
+		return environment{}, false
+	}
+	return env, isFile(env.program("ansible-playbook"))
+}
+
+func (env environment) program(name string) string { return filepath.Join(env.Dir, "bin", name) }
+
+// searchPath is PATH with the folders package managers use. A daemon started by
+// the system does not get the PATH of the user's shell.
+func searchPath() []string {
+	dirs := filepath.SplitList(os.Getenv("PATH"))
+	more := []string{"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"}
+	if home, err := os.UserHomeDir(); err == nil {
+		more = append(more, filepath.Join(home, ".local", "bin"))
+	}
+	for _, dir := range more {
+		if !slices.Contains(dirs, dir) {
+			dirs = append(dirs, dir)
+		}
+	}
+	return slices.DeleteFunc(dirs, func(dir string) bool { return !filepath.IsAbs(dir) })
+}
+
+func findProgram(name string) string {
+	for _, dir := range searchPath() {
+		path := filepath.Join(dir, name)
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 {
+			return path
+		}
+	}
+	return ""
+}
+
+// find locates ansible-playbook: the private environment if the user has asked
+// for one, else what is on the PATH. dir is where it will run, which decides
+// what collections it sees. fresh asks again what is already known.
+func (e *Engine) find(ctx context.Context, dir string, fresh bool) (Installation, error) {
+	if !supported() {
+		return Installation{}, ErrUnsupported
+	}
+	found := Installation{Origin: "system", Path: findProgram("ansible-playbook")}
+	if env, ok := e.privateEnvironment(); ok {
+		found = Installation{Origin: "fleet", Path: env.program("ansible-playbook")}
+	}
+	if found.Path == "" {
+		return Installation{}, ErrNotInstalled
+	}
+	probed, err := e.probe(ctx, found.Path, dir, fresh)
+	if err != nil {
+		return Installation{}, err
+	}
+	found.Version, found.Structured = probed.Version, probed.Structured
+	if version := parseVersion(found.Version); version[0] < minimumCore[0] || version[0] == minimumCore[0] && version[1] < minimumCore[1] {
+		return Installation{}, fmt.Errorf("%s is Ansible %s; at least ansible-core %d.%d is needed. `fleet ansible install` sets up a current one for Fleet only", found.Path, found.Version, minimumCore[0], minimumCore[1])
+	}
+	return found, nil
+}
+
+func parseVersion(version string) (parts [2]int) {
+	for i, part := range strings.SplitN(version, ".", 3) {
+		if i < 2 {
+			parts[i], _ = strconv.Atoi(part)
+		}
+	}
+	return parts
+}
+
+// probe is what running an ansible-playbook told about it. Starting it takes
+// about half a second, so the answer is kept.
+type probe struct {
+	Key        string    `json:"key"`
+	At         time.Time `json:"at"`
+	Version    string    `json:"version"`
+	Structured bool      `json:"structured"`
+}
+
+const maxProbes = 32
+
+var versionPattern = regexp.MustCompile(`^ansible-playbook (?:\[core )?([0-9]+\.[0-9]+[^\s\]]*)`)
+
+func (e *Engine) probe(ctx context.Context, path, dir string, fresh bool) (probe, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return probe{}, err
+	}
+	key := strings.Join([]string{path, info.ModTime().UTC().String(), strconv.FormatInt(info.Size(), 10), dir,
+		os.Getenv("ANSIBLE_CONFIG"), os.Getenv("ANSIBLE_COLLECTIONS_PATH"), os.Getenv("ANSIBLE_COLLECTIONS_PATHS")}, "\n")
+	cache := filepath.Join(e.dir, "probes.json")
+	var known []probe
+	if data, err := os.ReadFile(cache); err == nil { // #nosec G304 -- a file in the config dir
+		_ = json.Unmarshal(data, &known)
+	}
+	if !fresh {
+		for _, p := range known {
+			if p.Key == key && time.Since(p.At) < probeAge && time.Since(p.At) >= 0 {
+				return p, nil
+			}
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	out, errOut, err := runIn(ctx, dir, path, "--version")
+	if err != nil {
+		return probe{}, fmt.Errorf("%s does not work: %s", path, firstLine(errOut, err.Error()))
+	}
+	match := versionPattern.FindStringSubmatch(out)
+	if match == nil {
+		return probe{}, fmt.Errorf("%s does not look like Ansible: it calls itself %q", path, firstLine(out, ""))
+	}
+	p := probe{Key: key, At: time.Now().UTC(), Version: match[1]}
+	// ansible-doc describes a plugin only if Ansible can find it.
+	doc := filepath.Join(filepath.Dir(path), "ansible-doc")
+	if !isFile(doc) {
+		doc = findProgram("ansible-doc")
+	}
+	if doc != "" {
+		out, _, err := runIn(ctx, dir, doc, "--type", "callback", "--json", jsonCallback)
+		var described map[string]struct {
+			Doc json.RawMessage `json:"doc"`
+		}
+		p.Structured = err == nil && json.Unmarshal([]byte(out), &described) == nil && len(described[jsonCallback].Doc) > 0
+	}
+	known = slices.DeleteFunc(known, func(old probe) bool { return old.Key == key })
+	known = append([]probe{p}, known...)
+	known = known[:min(len(known), maxProbes)]
+	if os.MkdirAll(e.dir, 0o700) == nil {
+		_ = writePrivate(cache, mustJSON(known)) // only a cache
+	}
+	return p, nil
+}
+
+// writePrivate replaces a file that only the user may read.
+func writePrivate(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*") // 0600
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(data)
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return fsx.Replace(tmp.Name(), path)
+}
+
+// runIn runs a helper program of Ansible or Python and returns its output.
+func runIn(ctx context.Context, dir, path string, args ...string) (stdout, stderr string, err error) {
+	cmd := exec.CommandContext(ctx, path, args...) // #nosec G204 -- the user's ansible or python, with fixed arguments
+	cmd.Dir = dir
+	cmd.Env = childEnvironment(nil)
+	cmd.WaitDelay = time.Second
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	err = cmd.Run()
+	return out.String(), errOut.String(), err
+}
+
+func firstLine(text, otherwise string) string {
+	for line := range strings.Lines(text) {
+		if line = strings.TrimSpace(line); line != "" {
+			return line
+		}
+	}
+	return otherwise
+}
+
+// childEnvironment is the environment Ansible gets: the user's own, so that all
+// of their settings apply, with a complete PATH, without Fleet's token, and
+// with set.
+func childEnvironment(set map[string]string) []string {
+	var env []string
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if _, replaced := set[name]; replaced || name == "PATH" || name == "FLEET_TOKEN" {
+			continue
+		}
+		env = append(env, entry)
+	}
+	env = append(env, "PATH="+strings.Join(searchPath(), string(filepath.ListSeparator)))
+	names := make([]string, 0, len(set))
+	for name := range set {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		env = append(env, name+"="+set[name])
+	}
+	return env
+}

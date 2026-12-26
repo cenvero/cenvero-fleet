@@ -115,7 +115,9 @@ func serveShell(channel ssh.Channel, requests <-chan *ssh.Request, sessionID, sh
 				cmd.Env = env
 				replyReq(req, true)
 				if hasPTY {
-					runWithPTY(channel, requests, cmd, cols, rows)
+					if runWithPTY(channel, requests, cmd, cols, rows) != nil {
+						sendExitStatus(channel, 1)
+					}
 				} else {
 					runDirect(channel, requests, cmd)
 				}
@@ -317,12 +319,13 @@ type signalPayload struct {
 //  2. Send exit-status channel request
 //  3. CloseWrite (EOF); the caller closes the channel
 //
-// A client that goes away first hangs the terminal up.
-func runWithPTY(channel ssh.Channel, requests <-chan *ssh.Request, cmd *exec.Cmd, cols, rows uint32) {
+// A client that goes away first hangs the terminal up. An error means that the
+// command was not started, and nothing has been sent. With cmd.SysProcAttr set
+// to another user, that user gets the terminal.
+func runWithPTY(channel ssh.Channel, requests <-chan *ssh.Request, cmd *exec.Cmd, cols, rows uint32) error {
 	ptm, pts, err := openPTY(rows, cols)
 	if err != nil {
-		sendExitStatus(channel, 1)
-		return
+		return fmt.Errorf("open a terminal: %w", err)
 	}
 	// ptmMu orders resizes against closing ptm: pty.Setsize uses the raw
 	// descriptor, which must not be closed (and reused) under it.
@@ -349,16 +352,19 @@ func runWithPTY(channel ssh.Channel, requests <-chan *ssh.Request, cmd *exec.Cmd
 	// Setsid: new session (detach from agent's controlling terminal)
 	// Setctty + Ctty:1: make the slave PTY the controlling terminal
 	// Ctty:1 = stdout fd in child — matches what creack/pty uses internally
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Setsid:  true,
-		Setctty: true,
-		Ctty:    1,
+	attr := &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 1}
+	if cmd.SysProcAttr != nil && cmd.SysProcAttr.Credential != nil {
+		attr.Credential = cmd.SysProcAttr.Credential
+		if err := pts.Chown(int(attr.Credential.Uid), -1); err != nil {
+			_ = pts.Close()
+			return fmt.Errorf("hand over the terminal: %w", err)
+		}
 	}
+	cmd.SysProcAttr = attr
 
 	if err := cmd.Start(); err != nil {
 		_ = pts.Close()
-		sendExitStatus(channel, 1)
-		return
+		return err
 	}
 	_ = pts.Close() // parent closes slave after fork — shell holds its own ref
 
@@ -415,12 +421,8 @@ func runWithPTY(channel ssh.Channel, requests <-chan *ssh.Request, cmd *exec.Cmd
 		}
 	}()
 
-	exitCode := 0
-	if err := cmd.Wait(); err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok {
-			exitCode = exitErr.ExitCode()
-		}
-	}
+	_ = cmd.Wait()
+	exitCode := exitStatusOf(cmd.ProcessState)
 
 	close(exited)
 
@@ -436,6 +438,15 @@ func runWithPTY(channel ssh.Channel, requests <-chan *ssh.Request, cmd *exec.Cmd
 
 	// Step 3: CloseWrite signals EOF to the controller's stdout reader.
 	_ = channel.CloseWrite()
+	return nil
+}
+
+// exitStatusOf is a finished command's exit code: 128+N if signal N ended it.
+func exitStatusOf(state *os.ProcessState) int {
+	if code, _, ok := signalExit(state); ok {
+		return code
+	}
+	return state.ExitCode()
 }
 
 // hangUpCommand ends a command whose client went away before it had finished:
@@ -496,14 +507,9 @@ func runDirect(channel ssh.Channel, requests <-chan *ssh.Request, cmd *exec.Cmd)
 		hangUpCommand(cmd.Process, exited, nil)
 	}()
 
-	exitCode := 0
-	if err := cmd.Wait(); err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok {
-			exitCode = exitErr.ExitCode()
-		}
-	}
+	_ = cmd.Wait()
 	close(exited)
-	sendExitStatus(channel, exitCode)
+	sendExitStatus(channel, exitStatusOf(cmd.ProcessState))
 	_ = channel.CloseWrite()
 }
 

@@ -416,3 +416,17 @@ func TestBackupReadsKeysAndSecretsUnderTheKeyMaterialLock(t *testing.T) {
 		t.Fatal("keys/id_ed25519 missing from the archive")
 	}
 }
+
+// What a running Ansible run keeps, passwords among it, and the environment
+// `fleet ansible install` made are not in a backup; the runs are.
+func TestBackupLeavesOutAnsibleWorkFolders(t *testing.T) {
+	for name, skipped := range map[string]bool{
+		"data/ansible": false, "data/ansible/runs": false, "data/ansible/runs/20261226-101500-3fa9c1d2": false,
+		"data/ansible/live": true, "data/ansible/env-123": true, "data/ansible/runs/20261226-101500-3fa9c1d2/project-1": true,
+		"live": false, "keys": false, "templates/env-1": false,
+	} {
+		if skipBackupDir(name) != skipped {
+			t.Errorf("%s: skipped is %v", name, !skipped)
+		}
+	}
+}

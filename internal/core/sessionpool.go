@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cenvero/fleet/internal/transport"
@@ -99,6 +100,11 @@ type pooledServer struct {
 	// poolIdentity), or "" when the caller did not say. A lookup for a
 	// record that no longer matches retires the connection.
 	identity string
+	// holds counts the streamed commands running on the connection; see
+	// connHold. They may take as long as they like.
+	holds int
+	// legacyExec is set once the agent has refused the fleet-exec channel.
+	legacyExec atomic.Bool
 }
 
 // poolIdentity describes the connection a server record asks for. Two records
@@ -118,6 +124,9 @@ func (p *pooledServer) trackLocked(l *lease) {
 // busyLocked reports whether a call is in progress on p's connection.
 // sp.mu must be held.
 func (p *pooledServer) busyLocked(now time.Time) bool {
+	if p.holds > 0 {
+		return true
+	}
 	for _, taken := range p.out {
 		if now.Sub(taken) < maxLeaseHold {
 			return true

@@ -90,26 +90,36 @@ var directRelayUnreachable sync.Map // control address → time.Time (retry afte
 // relayDirectCall runs on the daemon: it serves a "call.direct" request over
 // the daemon's own pooled connection to the server.
 func (a *App) relayDirectCall(ctx context.Context, name string, want *controlDirectTarget, env proto.Envelope) (proto.Envelope, error) {
+	server, err := a.relayTarget(name, want)
+	if err != nil {
+		return proto.Envelope{}, err
+	}
+	return a.callDirectPooledContext(ctx, server, env)
+}
+
+// relayTarget finds the server of a relayed call and checks that the caller
+// means the same one. It drops a pooled connection made with old credentials.
+func (a *App) relayTarget(name string, want *controlDirectTarget) (ServerRecord, error) {
 	if want == nil {
-		return proto.Envelope{}, &directRelayMismatchError{reason: "request did not identify its target"}
+		return ServerRecord{}, &directRelayMismatchError{reason: "request did not identify its target"}
 	}
 	// The name becomes a path under servers/; refuse anything but a plain name.
 	if err := validateSafeName(name); err != nil {
-		return proto.Envelope{}, &directRelayMismatchError{reason: err.Error()}
+		return ServerRecord{}, &directRelayMismatchError{reason: err.Error()}
 	}
 	server, err := a.GetServer(name)
 	if err != nil {
-		return proto.Envelope{}, &directRelayMismatchError{reason: err.Error()}
+		return ServerRecord{}, &directRelayMismatchError{reason: err.Error()}
 	}
 	if server.Mode != transport.ModeDirect {
-		return proto.Envelope{}, &directRelayMismatchError{reason: fmt.Sprintf("server %q is not in direct mode", name)}
+		return ServerRecord{}, &directRelayMismatchError{reason: fmt.Sprintf("server %q is not in direct mode", name)}
 	}
 	if got := a.directTargetFor(server); got != *want {
-		return proto.Envelope{}, &directRelayMismatchError{reason: fmt.Sprintf("server %q resolves differently in the daemon", name)}
+		return ServerRecord{}, &directRelayMismatchError{reason: fmt.Sprintf("server %q resolves differently in the daemon", name)}
 	}
 	a.sessions.evictIfCredentialsChanged(name, want.KeyPath, want.KnownHostsPath)
 	a.sessions.retireOldCredentials(name, false, want.KeyPath, want.KnownHostsPath)
-	return a.callDirectPooledContext(ctx, server, env)
+	return server, nil
 }
 
 // tryDaemonDirectRelay hands a direct-mode call to a running daemon. handled is
@@ -119,12 +129,8 @@ func (a *App) tryDaemonDirectRelay(ctx context.Context, server ServerRecord, env
 	if !a.directRelayEnabled(server) {
 		return proto.Envelope{}, false, nil
 	}
-	address := a.Config.Runtime.ControlAddress
-	if until, ok := directRelayUnreachable.Load(address); ok && time.Now().Before(until.(time.Time)) {
+	if !a.directRelayReachable() {
 		return proto.Envelope{}, false, nil
-	}
-	if _, err := a.controlPeer().cachedToken(); err != nil {
-		return proto.Envelope{}, false, nil // no daemon is running here
 	}
 	// controlCall only sends the envelope after whatever is listening on the
 	// control address has proved it holds the control token, and only if it
@@ -145,7 +151,7 @@ func (a *App) tryDaemonDirectRelay(ctx context.Context, server ServerRecord, env
 		// Unreachable, not authenticated, busy, or lacking the capability:
 		// nothing left this process. Dial the server ourselves, and do not
 		// knock again for a few seconds.
-		directRelayUnreachable.Store(address, time.Now().Add(directRelayRetryAfter))
+		a.directRelayFailed(err)
 		return proto.Envelope{}, false, nil
 	case errors.Is(err, errControlUnsupported):
 		return proto.Envelope{}, false, nil
@@ -173,6 +179,23 @@ func (a *App) tryDaemonDirectRelay(ctx context.Context, server ServerRecord, env
 		}
 	}
 	return proto.Envelope{}, true, err
+}
+
+// directRelayReachable reports whether a daemon runs here and was not found
+// unreachable a moment ago.
+func (a *App) directRelayReachable() bool {
+	if until, ok := directRelayUnreachable.Load(a.Config.Runtime.ControlAddress); ok && time.Now().Before(until.(time.Time)) {
+		return false
+	}
+	_, err := a.controlPeer().cachedToken()
+	return err == nil
+}
+
+// directRelayFailed notes that the daemon could not take a call because of err.
+func (a *App) directRelayFailed(err error) {
+	if !errors.Is(err, errControlUnsupported) {
+		directRelayUnreachable.Store(a.Config.Runtime.ControlAddress, time.Now().Add(directRelayRetryAfter))
+	}
 }
 
 // directRelayEnabled reports whether this process should try the daemon.

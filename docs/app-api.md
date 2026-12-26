@@ -470,6 +470,9 @@ Approving runs the command at once, with the options it was staged with, and ans
 `{"approval": {...}, "exec_id": "6f1c2a9e7d4b1f0c"}`, where the approval is as it was before; follow the command with `/api/app/exec/stream`. 404 `not-found`, 409
 `not-pending`.
 
+A request with an `ansible` member is for an Ansible run. It can be rejected here; approving it answers 409
+`ansible-run`, as that is done with `/api/app/ansible/run/approve` (see [ansible-api.md](ansible-api.md)).
+
 ### POST /api/app/alerts
 
 ```json

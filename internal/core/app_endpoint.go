@@ -62,6 +62,7 @@ func (a *App) LocalView(source string) (*App, error) {
 	view.BootstrapExecutor = a.BootstrapExecutor
 	view.NetworkDialContext = a.NetworkDialContext
 	view.ReverseRPC, view.ReverseRPCContext = a.ReverseRPC, a.ReverseRPCContext
+	view.ReverseExecStream = a.ReverseExecStream
 	view.ReverseStatusLookup, view.ReverseDisconnect = a.ReverseStatusLookup, a.ReverseDisconnect
 	view.daemonHub.Store(a.daemonHub.Load())
 	// Its calls must not go through the daemon's own control socket.
@@ -76,7 +77,7 @@ func (a *App) ActsForToken() bool { return strings.HasPrefix(a.actingOperator, "
 // other fleet processes right now.
 func (a *App) ControlCallsInProgress() int {
 	if hub := a.daemonHub.Load(); hub != nil {
-		return len(hub.controlCalls)
+		return len(hub.controlCalls) + len(daemonExecStreams)
 	}
 	return 0
 }

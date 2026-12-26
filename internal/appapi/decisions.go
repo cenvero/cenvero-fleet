@@ -109,6 +109,11 @@ func (a *API) handleApprovalDecision(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"approval": describeApproval(rejected)})
 		return
 	}
+	if approval.Ansible != nil {
+		WriteError(w, http.StatusConflict, "ansible-run", "this request is for an Ansible run",
+			"Approve run "+approval.Ansible.RunID+" with POST /api/app/ansible/run/approve.")
+		return
+	}
 	// `fleet approve` checks the request again, records the decision and the
 	// outcome, and runs the command through `fleet exec`.
 	a.startExec(w, execRequest{Command: approval.Command, approval: approval.ID}, []string{approval.Server}, func(id string) any {

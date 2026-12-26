@@ -277,6 +277,7 @@ func NewRootCommand() *cobra.Command {
 	agentCmd.AddCommand(newAgentUpdateCommand(&configDir))
 	root.AddCommand(agentCmd)
 	root.AddCommand(newRunCommand(&configDir))
+	root.AddCommand(newAnsibleCommand(&configDir))
 	root.AddCommand(newGuardCommand(&configDir))
 	root.AddCommand(newConfirmCommand(&configDir))
 	root.AddCommand(newRevertCommand(&configDir))
@@ -784,7 +785,11 @@ func enforceToken(cmd *cobra.Command, configDir, tokenFlag string) error {
 	// read-only- or deny-only-scoped token). Confining a command-only token to the
 	// same scoped-server-or-safe-local surface closes that bypass. An entirely
 	// UNSCOPED token (the admin-equivalent) is unaffected.
-	if token.IsScoped() && !serverArgCommands[top] && top != "inventory" && !scopedLocalCommands[top] {
+	//
+	// `ansible run` is let through for one purpose: to request a run. It checks
+	// the servers itself and then only stages the run for approval (see
+	// ansibleRun), because a playbook can run anything on this controller too.
+	if token.IsScoped() && !serverArgCommands[top] && top != "inventory" && !scopedLocalCommands[top] && commandPath != "ansible run" {
 		fmt.Fprintf(cmd.ErrOrStderr(), "denied: a scoped token cannot run %q — it is neither a scoped server command nor an allowed local command (RBAC v1)\n", strings.TrimSpace(top))
 		AuditDeniedHardExit(configDir, token.Name, fmt.Sprintf("%s (backstop: not a scoped server or allowed local command)", strings.TrimSpace(top+" "+sub)))
 		os.Exit(1)

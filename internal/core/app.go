@@ -60,6 +60,7 @@ type App struct {
 	NetworkDialContext  func(context.Context, string, string) (net.Conn, error)
 	ReverseRPC          func(string, proto.Envelope) (proto.Envelope, error)
 	ReverseRPCContext   func(context.Context, string, proto.Envelope) (proto.Envelope, error)
+	ReverseExecStream   func(context.Context, string, transport.ExecStreamSpec, transport.ExecStdio) (int, error)
 	ReverseStatusLookup func(string) (ReverseSessionInfo, error)
 	ReverseDisconnect   func(string) error
 

@@ -113,6 +113,14 @@ Omit sections that have no entries for that release.
 - **`fleet errors`** also lists a daemon or console that still runs an older release, and a
   remote database whose connection does not require TLS.
 
+- **Ansible playbooks.** `fleet ansible run site.yml --group role=web` runs existing, unmodified
+  playbooks over Fleet's own connections, on reverse-mode servers too. Groups come from your server
+  tags, variables from the `group_vars` and `host_vars` next to the playbook. Check mode, diffs,
+  tags, become and vault work as usual; results are kept task by task (`fleet ansible show`). A run
+  is checked, audited and, with `--require-approval`, approved as a whole. Ansible is your own:
+  `fleet ansible doctor` finds it, `fleet ansible install` sets it up from PyPI. See
+  [docs/ansible.md](docs/ansible.md). Ansible is a trademark of Red Hat, Inc.; Fleet is not
+  affiliated with Red Hat and does not contain Ansible.
 - **Run scripts and choose the shell.** `fleet exec` and `fleet job run` take `--script FILE` with
   arguments, `--shell bash`, `--login` and `--env NAME=VALUE`; `exec` also takes `--stdin`. The command
   policy and `--guard` check the text of scripts and input too (#99).
