@@ -530,8 +530,8 @@ func verifyArchivePQ(ctx context.Context, download func(context.Context, string)
 	return nil
 }
 
-// VerifyReleaseArchive verifies a release archive of role ("fleet" or
-// "fleet-agent") at version for target (e.g. "linux-amd64") with the keys
+// VerifyReleaseArchive verifies a release archive of role ("fleet",
+// "fleet-agent" or "fleet-app") at version for target (e.g. "linux-amd64") with the keys
 // built into this binary: the minisign signature and its trusted comment
 // binding, and the ML-DSA-87 signature when an ML-DSA-87 key is built in.
 // requirePQ makes a missing ML-DSA-87 key an error (release validation).
@@ -541,7 +541,7 @@ func VerifyReleaseArchive(archive, minisig, pqSig []byte, role, version, target 
 
 func verifyReleaseArchive(trust trustSet, archive, minisig, pqSig []byte, role, version, target string, requirePQ bool) error {
 	artifact := artifactRole(role)
-	if artifact != artifactRoleFleet && artifact != artifactRoleFleetAgent {
+	if artifact != artifactRoleFleet && artifact != artifactRoleFleetAgent && artifact != artifactRoleFleetApp {
 		return fmt.Errorf("unknown release role %q", role)
 	}
 	canonical, err := canonicalSemVersion(version)
@@ -960,6 +960,7 @@ var (
 	knownUpdateArch = map[string]bool{
 		"amd64": true, "arm64": true, "armv7": true, "386": true,
 		"ppc64le": true, "s390x": true, "riscv64": true,
+		"universal": true, // the Mac app, for both kinds of Mac
 	}
 )
 
@@ -968,6 +969,7 @@ type artifactRole string
 const (
 	artifactRoleFleet      artifactRole = "fleet"
 	artifactRoleFleetAgent artifactRole = "fleet-agent"
+	artifactRoleFleetApp   artifactRole = "fleet-app"
 )
 
 func artifactRoleFor(agent bool) artifactRole {
@@ -1036,7 +1038,7 @@ func buildGOARM() string {
 // identity trusted by the caller. No extra words, aliases, case folding, or
 // manifest-controlled display names are accepted.
 func assertSignedComment(signature []byte, role artifactRole, version, target string) error {
-	if role != artifactRoleFleet && role != artifactRoleFleetAgent {
+	if role != artifactRoleFleet && role != artifactRoleFleetAgent && role != artifactRoleFleetApp {
 		return fmt.Errorf("invalid trusted artifact role %q", role)
 	}
 	canonicalVersion, err := canonicalSemVersion(version)

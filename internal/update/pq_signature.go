@@ -268,7 +268,7 @@ func releaseArchiveName(role artifactRole, version, target string) (string, erro
 		return "", err
 	}
 	ext := "tar.gz"
-	if goos == "windows" {
+	if goos == "windows" || role == artifactRoleFleetApp {
 		ext = "zip"
 	}
 	return fmt.Sprintf("%s_%s_%s_%s.%s", role, strings.TrimPrefix(canonical, "v"), goos, arch, ext), nil
