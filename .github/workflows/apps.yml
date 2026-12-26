@@ -22,6 +22,12 @@ jobs:
     runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # The packages the app uses do not have to be built again every time.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: apps/mac/.build
+          key: mac-test-${{ runner.arch }}-${{ hashFiles('apps/mac/Package.swift') }}-${{ github.sha }}
+          restore-keys: mac-test-${{ runner.arch }}-${{ hashFiles('apps/mac/Package.swift') }}-
       - name: Test
         working-directory: apps/mac
         run: swift test
@@ -42,6 +48,12 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
+      # The packages the app uses do not have to be built again every time.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: apps/mac/.build
+          key: mac-app-${{ matrix.machine }}-${{ hashFiles('apps/mac/Package.swift') }}-${{ github.sha }}
+          restore-keys: mac-app-${{ matrix.machine }}-${{ hashFiles('apps/mac/Package.swift') }}-
       - name: Build
         run: |
           mkdir -p "${RUNNER_TEMP}/screens"
