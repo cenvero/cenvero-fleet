@@ -4,7 +4,7 @@ on:
   push:
     branches: ["**"]
     # The live test uses the daemon, too.
-    paths: ["apps/**", ".github/workflows/apps.yml", "internal/appapi/**", "internal/appsock/**", "internal/webui/**", "docs/app-api.md"]
+    paths: ["apps/**", ".github/workflows/apps.yml", "internal/appapi/**", "internal/appsock/**", "internal/ansible/**", "docs/ansible-api.md", "internal/webui/**", "docs/app-api.md"]
   pull_request:
     branches: [main]
     paths: ["apps/**", ".github/workflows/apps.yml"]

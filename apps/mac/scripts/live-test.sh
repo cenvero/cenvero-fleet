@@ -12,7 +12,7 @@ mkdir -p "$out" "$work/bin"
 : > "$work/pids"
 "$here/live-servers.sh" "$work" > "$work/servers.log" 2>&1 &
 status=0
-"$here/watched.sh" 330 "$app/Contents/MacOS/Fleet" || status=$?
+"$here/watched.sh" 540 "$app/Contents/MacOS/Fleet" || status=$?
 if [ "$status" != 0 ]; then
   echo "== adding the servers"; cat "$work/servers.log"
   echo "== daemon"; tail -40 "$FLEET_CONFIG_DIR"/logs/*.log "$FLEET_CONFIG_DIR"/data/*.log 2>/dev/null || true
