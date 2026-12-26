@@ -408,7 +408,7 @@ struct Facts: View {
         Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 8) {
             ForEach(rows.filter { !$0.value.isEmpty }, id: \.name) { row in
                 GridRow {
-                    Text(row.name).foregroundStyle(Ink.text3).frame(width: 88 * Metrics.zoom, alignment: .leading)
+                    Text(row.name).foregroundStyle(Ink.text3).frame(width: 88 * Metrics.zoom, alignment: .leading).help(Glossary.explain(row.name))
                     Text(row.value).font(row.code ? .code() : .reading).foregroundStyle(row.code ? Ink.text2 : Ink.text).textSelection(.enabled).lineLimit(3)
                 }
             }

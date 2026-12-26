@@ -96,6 +96,8 @@ struct JobQuestion: View {
     @Environment(AppModel.self) private var model
     @State var question: JobCenter.Question
     @State private var services: [API.Service] = []
+    @State private var commands: [Job.Command] = []
+    @State private var shown = false
 
     private var offer: Job.Offer { question.offer }
     private var place: String { question.servers.count == 1 ? question.servers[0] : "\(question.servers.count) servers" }
@@ -140,6 +142,21 @@ struct JobQuestion: View {
             if !asked.isEmpty {
                 VStack(alignment: .leading, spacing: 12) { ForEach(asked) { field($0) } }
             }
+            if !commands.isEmpty {
+                DisclosureGroup("Show what runs", isExpanded: $shown) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 10) {
+                            ForEach(commands, id: \.self) { item in
+                                if commands.count > 1 { Text("\(item.system): \(item.servers.joined(separator: ", "))").foregroundStyle(Ink.text2).lineLimit(2) }
+                                Text(verbatim: item.command).font(.code()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(height: 150 * Metrics.zoom).background(Ink.hover, in: RoundedRectangle(cornerRadius: Metrics.radius)).padding(.top, 8)
+                }
+                .font(.reading).foregroundStyle(Ink.text2).moves(.slide, shown)
+            }
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { model.jobs.question = nil }.keyboardShortcut(.cancelAction).buttonStyle(.normal)
@@ -147,6 +164,9 @@ struct JobQuestion: View {
             }
         }
         .padding(22).frame(width: 440).background(Ink.raised).foregroundStyle(Ink.text)
+        .task(id: question.params) {
+            if !ready { commands = [] } else if model.isDemo { commands = Demo.commands(question) } else if let client = model.client { commands = (try? await client.preview(offer.id, on: question.servers, with: question.params)) ?? [] }
+        }
         .task {
             if model.isDemo { services = Demo.services }
             guard asked.contains(where: { $0.kind == "service" }), let server = question.servers.first, let found = try? await model.client?.services(server).services else { return }

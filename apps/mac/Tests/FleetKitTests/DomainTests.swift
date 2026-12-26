@@ -141,4 +141,14 @@ import Testing
         let result = try API.decoder().decode(Job.Result.self, from: Data(#"{"server":"a","state":"waiting-for-godot"}"#.utf8))
         #expect(result.state == .running)
     }
+
+    /// Whoever meets a problem for the first time reads what it means and what helps.
+    @Test func problemsExplainThemselves() {
+        for kind in [Insight.Kind.diskFull, .offline, .memory, .serviceFailed, .approval] {
+            let advice = Advice(kind)
+            #expect(advice?.means.isEmpty == false && advice?.helps.isEmpty == false)
+        }
+        #expect(Advice(.update) == nil)
+        #expect(!Glossary.explain("Agent").isEmpty && Glossary.explain("Something else").isEmpty)
+    }
 }

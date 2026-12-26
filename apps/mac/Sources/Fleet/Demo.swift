@@ -203,6 +203,16 @@ enum Demo {
         API.Approval(id: "3", server: "queue-01", command: "rm -rf /var/tmp/spool", status: "rejected", requested: now.addingTimeInterval(-170_000), requestedBy: "token:deploy"),
     ]
 
+    static func commands(_ question: JobCenter.Question) -> [Job.Command] {
+        let command = switch question.offer.id {
+        case "service": "systemctl \(question.params["action"] ?? "restart") -- '\(question.params["unit"] ?? "")'"
+        case "restart": "systemctl reboot"
+        case "install-updates": "apt-get -y upgrade"
+        default: ""
+        }
+        return command.isEmpty ? [] : [Job.Command(system: "Linux", servers: question.servers, command: command)]
+    }
+
     static let services: [API.Service] = {
         func service(_ name: String, _ what: String, _ sub: String = "running", failed: Bool = false) -> API.Service {
             API.Service(name: name + ".service", activeState: failed ? "failed" : sub == "running" ? "active" : "inactive", subState: failed ? "failed" : sub, description: what, failed: failed, tracked: true)

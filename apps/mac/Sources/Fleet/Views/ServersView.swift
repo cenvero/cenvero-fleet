@@ -116,7 +116,7 @@ struct ServerTable: View {
 
     private func head(_ title: String, _ by: Order) -> some View {
         Button { order = by } label: { HStack(spacing: 3) { Text(title); if order == by, by != .name { Image(systemName: "chevron.down").font(.sized(8, .bold)) } }.contentShape(Rectangle()) }
-            .buttonStyle(.plain).foregroundStyle(order == by && by != .name ? Ink.text : Ink.text3).help(by == .name ? "By group and name" : "Highest first")
+            .buttonStyle(.plain).foregroundStyle(order == by && by != .name ? Ink.text : Ink.text3).help(by == .name ? "By group and name" : "\(Glossary.explain(title)). Click for the highest first")
     }
 }
 
@@ -183,6 +183,7 @@ struct ServerDetails: View {
                 Button("Open") { model.open(server.name) }
             }
             .buttonStyle(.normal).padding(.top, 13)
+            if let insight { AdviceParts(insight: insight, skip: ["reconnect"]) }
             if !offline {
                 Part(title: "Load, 24 hours") { load("CPU", server.cpuHistory, server.cpu, 0.95); load("Memory", shares(day?.memory), server.memory, 0.92); load("Disk", day == nil && insight?.kind == .diskFull ? insight?.series ?? [] : shares(day?.disk), server.disk, 0.85) }
             }
@@ -218,11 +219,41 @@ struct ServerDetails: View {
     private func load(_ title: String, _ series: [Double?], _ value: Double?, _ limit: Double) -> some View {
         let much = (value ?? 0) >= limit
         return HStack(spacing: 10) {
-            Text(title).foregroundStyle(Ink.text2).frame(width: 58, alignment: .leading)
+            Text(title).foregroundStyle(Ink.text2).frame(width: 58, alignment: .leading).help(Glossary.explain(title))
             Spark(series: series, tint: much ? Ink.amber : Ink.text2, filled: true).frame(height: 18)
             Text(value?.percent ?? "–").monospacedDigit().foregroundStyle(much ? Ink.amber : Ink.text).frame(width: 40, alignment: .trailing)
         }
         .frame(height: 26)
+    }
+}
+
+/// What a problem means and what helps, with the ways to do it.
+struct AdviceParts: View {
+    @Environment(AppModel.self) private var model
+    var insight: Insight
+    /// Actions that stand elsewhere already.
+    var skip: Set<String> = []
+
+    var body: some View {
+        let advice = Advice(insight.kind), actions = insight.actions.filter { !skip.contains($0.id) && $0.title != "Open \(insight.server)" }.prefix(2)
+        Part(title: "What this means") {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(insight.detail)
+                if let advice { Text(advice.means).foregroundStyle(Ink.text2) }
+            }
+            .lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+        }
+        if advice != nil || !actions.isEmpty {
+            Part(title: "What helps") {
+                if let advice { Text(advice.helps).foregroundStyle(Ink.text2).lineSpacing(2).fixedSize(horizontal: false, vertical: true) }
+                if !actions.isEmpty {
+                    HStack(spacing: 4) {
+                        ForEach(Array(actions.enumerated()), id: \.element) { index, action in Button(action.title) { model.act(insight, action) }.buttonStyle(Press(kind: index == 0 ? .normal : .quiet)) }
+                    }
+                    .padding(.top, 10)
+                }
+            }
+        }
     }
 }
 

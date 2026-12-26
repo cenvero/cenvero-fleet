@@ -5,6 +5,14 @@ import Foundation
 
 /// What the daemon can do on servers. It knows how; the app asks and shows.
 public enum Job {
+    /// What it would run on these servers, for those who want to see it before.
+    public struct Command: Decodable, Sendable, Hashable {
+        public var system: String
+        public var servers: [String]
+        public var command: String
+        public init(system: String, servers: [String], command: String) { self.system = system; self.servers = servers; self.command = command }
+    }
+
     /// One thing it offers to do.
     public struct Offer: Decodable, Sendable, Hashable, Identifiable {
         public struct Choice: Decodable, Sendable, Hashable, Identifiable { public var id, title: String }

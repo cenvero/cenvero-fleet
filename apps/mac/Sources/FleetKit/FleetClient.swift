@@ -73,6 +73,13 @@ public struct FleetClient: Sendable {
         let answer: Answer = try await post("/api/app/tasks/run", encoded: Order(task: job, servers: servers, params: params, confirm: confirmed))
         return answer.id
     }
+    /// What a task would run, without running it. An older daemon does not know this.
+    public func preview(_ job: String, on servers: [String], with params: [String: String]) async throws -> [Job.Command] {
+        struct Order: Encodable { var task: String; var servers: [String]; var params: [String: String] }
+        struct Answer: Decodable { var commands: [Job.Command] }
+        let answer: Answer = try await post("/api/app/tasks/preview", encoded: Order(task: job, servers: servers, params: params))
+        return answer.commands
+    }
     public func job(_ id: String) async throws -> Job.Run { try await get("/api/app/tasks/run", [("id", id)]) }
     public func jobs() async throws -> [Job.Run] {
         struct Answer: Decodable { var runs: [Job.Run] }

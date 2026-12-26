@@ -93,15 +93,8 @@ struct ServerView: View {
 
     @ViewBuilder private func beside(_ server: Server, _ metrics: API.Metrics?) -> some View {
         if let insight = model.insight(for: name) {
-            Part(title: "Problem") {
-                Text(insight.words).foregroundStyle(insight.kind == .offline ? Ink.red : Ink.amber)
-                Text(insight.detail).foregroundStyle(Ink.text2).fixedSize(horizontal: false, vertical: true).padding(.top, 2)
-                HStack(spacing: 4) {
-                    ForEach(Array(insight.actions.filter { $0.title != "Open \(name)" }.prefix(2).enumerated()), id: \.element) { index, action in Button(action.title) { model.act(insight, action) }.buttonStyle(Press(kind: index == 0 ? .normal : .quiet)) }
-                }
-                .padding(.top, 10)
-            }
-            .font(.reading)
+            Text(insight.words).font(.heading).foregroundStyle(insight.kind == .offline ? Ink.red : Ink.amber).fixedSize(horizontal: false, vertical: true)
+            AdviceParts(insight: insight).font(.reading)
         }
         let measured = model.jobs.last("disk-space", on: name), folders = measured?.result.value?.items ?? []
         if server.health != .offline {
