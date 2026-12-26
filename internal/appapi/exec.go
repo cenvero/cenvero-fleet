@@ -216,7 +216,8 @@ func (j *execJob) addLocked(server string, o execOutcome, took time.Duration) {
 // key is the same for equal answers. It covers all of the output, also what is
 // not kept.
 func (o execOutcome) key() [sha256.Size]byte {
-	return sha256.Sum256([]byte(strings.Join([]string{o.Status, strconv.Itoa(o.ExitCode), o.Signal, o.Error, o.Stdout, o.Stderr}, "\x00")))
+	text := strings.Join([]string{o.Status, strconv.Itoa(o.ExitCode), o.Signal, o.Error, o.Stdout, o.Stderr}, "\x00")
+	return sha256.Sum256([]byte(strings.ReplaceAll(text, "\r\n", "\n"))) // Windows ends its lines differently
 }
 
 // cutText returns the first max bytes of s, without half a character at the

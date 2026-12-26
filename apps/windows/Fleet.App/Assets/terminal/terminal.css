@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (C) 2026 Cenvero / Shubhdeep Singh */
 html, body { margin: 0; height: 100%; overflow: hidden; background: #161714; }
 #terminal { position: absolute; inset: 0; }
 .xterm .xterm-viewport { background: transparent !important; }

@@ -484,8 +484,13 @@ func localTime(t time.Time) string {
 // whyOffline says in plain words why a server could not be reached. An error it
 // does not know is shown as it is.
 func whyOffline(text string) string {
-	for _, known := range []struct{ ending, words string }{
+	for _, known := range []struct{ part, words string }{
 		{"connection refused", "It answers, but nothing listens on the agent's port."},
+		{"actively refused it", "It answers, but nothing listens on the agent's port."}, // Windows, as below
+		{"did not properly respond after a period of time", "It does not answer in time."},
+		{"unreachable host", "There is no way to it over the network."},
+		{"unreachable network", "This computer has no network connection to it."},
+		{"forcibly closed by the remote host", "It broke off the connection."},
 		{"i/o timeout", "It does not answer in time."},
 		{"context deadline exceeded", "It does not answer in time."},
 		{"operation timed out", "It does not answer in time."},
@@ -495,7 +500,7 @@ func whyOffline(text string) string {
 		{"no such host", "Its name is not known to the network."},
 		{"connection reset by peer", "It broke off the connection."},
 	} {
-		if strings.HasSuffix(strings.TrimSuffix(text, "."), known.ending) {
+		if strings.Contains(text, known.part) {
 			return known.words
 		}
 	}

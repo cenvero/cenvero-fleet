@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Cenvero / Shubhdeep Singh
 # update-test.ps1 -Archive ZIP: the last part of an update, with the real app. It
 # unpacks the archive twice, as the app and as a newer version beside it, and
 # starts the app. That has to end, change places with the new one, and come back.

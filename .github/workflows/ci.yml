@@ -4,7 +4,7 @@ on:
   push:
     branches: ["**"]
     # The apps have a workflow of their own (apps.yml).
-    paths-ignore: ["apps/**", ".github/workflows/apps.yml"]
+    paths-ignore: ["apps/**", ".github/workflows/apps.yml", ".github/workflows/apps-windows.yml"]
   pull_request:
     branches: [main]
 

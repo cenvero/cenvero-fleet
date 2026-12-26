@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Cenvero / Shubhdeep Singh
 # live-test.ps1 -App FleetApp.exe -Tools FOLDER -Output FOLDER: uses the app
 # against a real daemon with three real agents on this machine (see
 # LiveTest.cs): two run on Windows, and one in a small Linux system in WSL, as

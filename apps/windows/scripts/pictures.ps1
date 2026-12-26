@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Cenvero / Shubhdeep Singh
 # pictures.ps1 -App FleetApp.exe -Output FOLDER: pictures of every screen; then a
 # few at a scale of 150% and in high contrast. It changes the settings of the
 # display, so it is for build machines.

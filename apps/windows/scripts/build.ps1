@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Cenvero / Shubhdeep Singh
 # build.ps1 -Architecture x64|arm64 -Output FOLDER [-Version X.Y.Z[-beta.N]] [-Tools FOLDER]:
 # the app with all it needs in one folder, and its version in version.txt. With
 # -Tools also fleet and its agent, for the live test.

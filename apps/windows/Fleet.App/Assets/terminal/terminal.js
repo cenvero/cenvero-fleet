@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
 // The terminal inside the app: xterm.js on one side, messages to and from the
 // app on the other. Everything a server prints goes to xterm and nowhere else.

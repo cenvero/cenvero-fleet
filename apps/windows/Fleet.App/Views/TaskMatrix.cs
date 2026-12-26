@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
 using Microsoft.UI.Xaml.Media;
 using Drawn = Fleet.App.Controls.Paint;

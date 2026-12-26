@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Cenvero / Shubhdeep Singh
 # watched.ps1 -Seconds N -Program FILE: runs a program with a window, prints what
 # it says, ends it when it takes too long, and exits with its status.
 param([Parameter(Mandatory)][int]$Seconds, [Parameter(Mandatory)][string]$Program)

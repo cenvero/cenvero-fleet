@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Cenvero / Shubhdeep Singh
 # package.ps1 -Folder APPFOLDER -Version V -Architecture x64|arm64 -Output FOLDER:
 # puts the content of the app's folder into fleet-app_V_windows_ARCH.zip, as the
 # app's updater expects it.
