@@ -153,6 +153,7 @@ enum LiveTest {
         let marks = Dictionary(uniqueKeysWithValues: (books.run?.tasks ?? []).map { task in (task.name, (task.results ?? []).sorted { $0.server < $1.server }.map(\.status)) })
         check("the table shows what happened where", marks == ["Write a file": ["changed", "changed"], "Read it": ["ok", "ok"], "Only on the database": ["ok", "failed"]], "\(marks)")
         await Snapshots.shoot(window, "\(folder)/live-9-playbook.png")
+        for name in names { try? FileManager.default.removeItem(atPath: "\(file)-\(name)") }
     }
 
     private static func terminal(_ window: NSWindow) -> TerminalView? {
