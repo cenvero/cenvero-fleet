@@ -45,7 +45,7 @@
                                         </StackPanel>
                                     </Expander>
                                 </StackPanel>
-                                <StackPanel Spacing="8" Visibility="{x:Bind IsOther}">
+                                <StackPanel Spacing="8" Visibility="{x:Bind ShowCommand}">
                                     <TextBlock Style="{StaticResource Quiet}" Text="Exactly this would run:" />
                                     <Border Style="{StaticResource FieldBox}">
                                         <TextBlock Style="{StaticResource Code}" IsTextSelectionEnabled="True" Text="{x:Bind Command}" TextWrapping="Wrap" />

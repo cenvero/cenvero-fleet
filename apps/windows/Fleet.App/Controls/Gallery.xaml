@@ -34,7 +34,7 @@
                     </Grid>
                 </Button>
                 <Border BorderBrush="{ThemeResource InkAccent}" BorderThickness="2" CornerRadius="{StaticResource TileCorner}" IsHitTestVisible="False" Visibility="{x:Bind Marked, Mode=OneWay}" />
-                <CheckBox Width="28" MinWidth="0" MinHeight="0" Margin="0,24,18,0" Padding="0" HorizontalAlignment="Right" VerticalAlignment="Top" Click="OnMark" IsChecked="{x:Bind Marked, Mode=OneWay}" IsTabStop="False" Tag="{x:Bind}" Visibility="{x:Bind ShowsBox, Mode=OneWay}" AutomationProperties.Name="{x:Bind MarkName}" />
+                <CheckBox CornerRadius="10" Width="28" MinWidth="0" MinHeight="0" Margin="0,24,18,0" Padding="0" HorizontalAlignment="Right" VerticalAlignment="Top" Click="OnMark" IsChecked="{x:Bind Marked, Mode=OneWay}" IsTabStop="False" Tag="{x:Bind}" Visibility="{x:Bind ShowsBox, Mode=OneWay}" AutomationProperties.Name="{x:Bind MarkName}" />
             </Grid>
         </DataTemplate>
 
@@ -58,7 +58,7 @@
                     </Grid>
                 </Button>
                 <Border BorderBrush="{ThemeResource InkAccent}" BorderThickness="2" CornerRadius="{StaticResource FieldCorner}" IsHitTestVisible="False" Visibility="{x:Bind Marked, Mode=OneWay}" />
-                <CheckBox Width="24" MinWidth="0" Margin="14,0,0,0" Padding="0" HorizontalAlignment="Left" VerticalAlignment="Center" Click="OnMark" IsChecked="{x:Bind Marked, Mode=OneWay}" IsTabStop="False" Tag="{x:Bind}" Visibility="{x:Bind ShowsBox, Mode=OneWay}" AutomationProperties.Name="{x:Bind MarkName}" />
+                <CheckBox CornerRadius="10" Width="24" MinWidth="0" Margin="14,0,0,0" Padding="0" HorizontalAlignment="Left" VerticalAlignment="Center" Click="OnMark" IsChecked="{x:Bind Marked, Mode=OneWay}" IsTabStop="False" Tag="{x:Bind}" Visibility="{x:Bind ShowsBox, Mode=OneWay}" AutomationProperties.Name="{x:Bind MarkName}" />
             </Grid>
         </DataTemplate>
 
@@ -84,7 +84,7 @@
                     </StackPanel>
                 </Grid>
                 <Border BorderBrush="{ThemeResource InkAccent}" BorderThickness="2" CornerRadius="{StaticResource NeedCorner}" IsHitTestVisible="False" Visibility="{x:Bind Marked, Mode=OneWay}" />
-                <CheckBox Width="28" MinWidth="0" MinHeight="0" Margin="0,34,24,0" Padding="0" HorizontalAlignment="Right" VerticalAlignment="Top" Click="OnMark" IsChecked="{x:Bind Marked, Mode=OneWay}" IsTabStop="False" Tag="{x:Bind}" Visibility="{x:Bind ShowsBox, Mode=OneWay}" AutomationProperties.Name="{x:Bind MarkName}" />
+                <CheckBox CornerRadius="10" Width="28" MinWidth="0" MinHeight="0" Margin="0,34,24,0" Padding="0" HorizontalAlignment="Right" VerticalAlignment="Top" Click="OnMark" IsChecked="{x:Bind Marked, Mode=OneWay}" IsTabStop="False" Tag="{x:Bind}" Visibility="{x:Bind ShowsBox, Mode=OneWay}" AutomationProperties.Name="{x:Bind MarkName}" />
             </Grid>
         </DataTemplate>
     </UserControl.Resources>

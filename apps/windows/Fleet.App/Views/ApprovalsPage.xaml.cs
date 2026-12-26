@@ -13,6 +13,8 @@ public sealed partial class Request(Api.Approval approval, Offer? job, Action<Ap
     /// <summary>One of Fleet's own jobs is named; its script is there for those who want to read it.</summary>
     public bool IsJob => job is not null && !IsOdd;
     public bool IsOther => !IsJob;
+    /// <summary>A playbook says in its conditions what it does.</summary>
+    public bool ShowCommand => IsOther && Command.Length > 0;
     public bool HasAbout => About.Length > 0;
     public string About => job?.About ?? "";
     /// <summary>What a row begins with: the server, or the playbook.</summary>
@@ -70,7 +72,7 @@ public sealed partial class ApprovalsPage : Page
 
     private Offer? Job(Api.Approval approval) => approval.Task is { } task ? main.Model.Jobs.Offer(task) : null;
 
-    private void Decide(Api.Approval approval, bool yes)
+    internal void Decide(Api.Approval approval, bool yes)
     {
         if (main.Model.Client is not { } client) return;
         main.Model.Attempt(() => approval.Playbook is { RunId.Length: > 0 } own ? client.DecidePlaybook(Engine.Fleet, own.RunId, yes) : approval.Ansible is { RunId.Length: > 0 } run ? client.DecidePlaybook(Engine.Ansible, run.RunId, yes) : client.Decide(approval.Id, yes), yes ? "Approved, it runs now" : "Rejected");

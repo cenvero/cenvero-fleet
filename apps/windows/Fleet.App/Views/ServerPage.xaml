@@ -24,8 +24,9 @@
                 </StackPanel>
             </v:PageHeader>
             <StackPanel x:Name="Notes" Margin="0,36,0,0" Visibility="Collapsed" />
-            <SelectorBar x:Name="Parts" Margin="0,40,0,42" Padding="0" CornerRadius="0" SelectionChanged="ChoosePart">
-                <SelectorBarItem IsSelected="True" Style="{StaticResource WordItem}" Text="Summary" />
+            <!-- It rounds its corners, which would cut the line below the first word. -->
+            <SelectorBar x:Name="Parts" Margin="-16,40,0,42" Padding="0" SelectionChanged="ChoosePart">
+                <SelectorBarItem Margin="16,0,38,0" IsSelected="True" Style="{StaticResource WordItem}" Text="Summary" />
                 <SelectorBarItem Style="{StaticResource WordItem}" Text="Files" />
                 <SelectorBarItem Style="{StaticResource WordItem}" Text="Services" />
                 <SelectorBarItem Style="{StaticResource WordItem}" Text="Logs" />

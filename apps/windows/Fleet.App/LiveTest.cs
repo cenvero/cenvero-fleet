@@ -88,7 +88,7 @@ internal static class LiveTest
         await Picture(window, "4-run");
 
         await UseJobs(window, client, name);
-        await UseBooks(window, name);
+        await UseBooks(window, client, name);
         await UseReminder(window, client);
         await UseAdding(window, client);
 
@@ -256,9 +256,10 @@ internal static class LiveTest
 
     /// <summary>
     /// Makes a playbook of Fleet's own in the editor, tries it, runs it on both Windows servers one
-    /// after the other, answers its question and deletes it again.
+    /// after the other, answers its question, takes a run back, puts a broken file right, approves a
+    /// request and deletes it again.
     /// </summary>
-    private static async Task UseBooks(MainWindow window, string name)
+    private static async Task UseBooks(MainWindow window, FleetClient client, string name)
     {
         var (model, books) = (window.Model, window.Model.Books);
         await Until("Fleet has playbooks of its own", () => books.IsThere && books.Catalog is { Steps.Count: >= 8 } && books.Starters.Count > 0, () => $"{books.IsThere} {books.Catalog?.Steps.Count} {books.Starters.Count} {model.Notice?.Text}");
@@ -288,6 +289,7 @@ internal static class LiveTest
         editor.Set(ask.Step, Field("ask", "question"), Say("Shall it go on?"));
         view.Changed(ask);
         editor.Inputs.Add(new BookInput { Name = "word", Label = "A word", Default = "fine" });
+        editor.Inputs.Add(new BookInput { Name = "who", Label = "Who", Required = true });
         editor.Rollout.First = 1;
         await Task.Delay(500);
         await Picture(window, "11b-editor");
@@ -295,6 +297,8 @@ internal static class LiveTest
         await Until("its steps are shown", () => books.Book is { Steps.Count: 2, Inputs.Count: 1 } && !books.HasUnsaved, State);
 
         books.Aim(servers);
+        Check("a question without a usual answer has to be answered", books.Book?.Inputs[1].Required == true && books.Missing is { Length: > 0 }, State());
+        books.Type("who", "me");
         books.Start(trial: true, _ => Task.FromResult(true));
         await Until("trying it changes nothing", () => books.Run is { IsOver: true, Check: true }, State, 60);
         Check("but says what it would do", !File.Exists(File_(name)) && books.Run?.Tasks.FirstOrDefault()?.Results.Count(r => r.Status == "changed") == servers.Count, State());
@@ -321,7 +325,56 @@ internal static class LiveTest
         await Until("nothing is asked any more", () => books.Questions.Count == 0 && !model.Insights.Any(i => i.Kind == InsightKind.Question), State);
         await Task.Delay(500);
         await Picture(window, "11e-done");
-        var path = books.Book?.Path;
+        var path = books.Book!.Path;
+        var good = await File.ReadAllTextAsync(path);
+
+        // The daemon says where a mistake is.
+        var wrong = books.Book.Content();
+        wrong.Steps.Add(new BookStep { Kind = "wait", Fields = new System.Text.Json.Nodes.JsonObject { ["port"] = 70000 } });
+        FleetError? refused = null;
+        try { await client.Save(new BookSave { Path = path, Digest = books.Book.Digest, Playbook = wrong }); } catch (FleetError error) { refused = error; }
+        Check("a mistake is said with its place", refused is { Code: "bad-playbook", Step: 2, Field: "port" }, $"{refused?.Code} {refused?.Step} {refused?.Field} {refused?.Message}");
+
+        // A step that fails takes back what came before it. Meanwhile somebody else writes into the file.
+        books.Edit();
+        await Until("the playbook opens in the editor again", () => (window.Page as BookPage)?.Editor is not null && books.Editor is not null, State);
+        if ((window.Page as BookPage)?.Editor is not { } second || books.Editor is not { } again) return;
+        again.Set(again.Steps[0], Field("file", "text"), Say("this must not stay"));
+        again.Remove(again.Steps[1]);
+        var fails = second.Add("command");
+        again.Set(fails.Step, Field("command", "apply"), Say("exit 1"));
+        again.OnFail = "rollback";
+        await File.AppendAllTextAsync(path, "\n# a note of somebody else\n");
+        List<string> asked = [];
+        var saved = await books.Save((title, _, _) => { asked.Add(title); return Task.FromResult(true); });
+        Check("other changes are not lost without a question", saved && asked.Count > 0, $"{string.Join(", ", asked)} {string.Join(", ", again.Problems())} {model.Notice?.Text}");
+        books.Aim([name]);
+        books.Start(trial: false, _ => Task.FromResult(true));
+        await Until("a failed step ends the run", () => books.Run is { State: "failed" }, State, 60);
+        Check("what it did is taken back", File.ReadAllText(File_(name)) == $"hello from {name}, well" && books.Run?.Tasks.FirstOrDefault()?.Results.Any(r => r.Undo?.Status == "undone") == true, State());
+        await Task.Delay(500);
+        await Picture(window, "11f-undone");
+
+        await File.WriteAllTextAsync(path, "fleet: 2\nname: [\n");
+        await Until("a broken file says what is wrong with it", () => books.Book is { IsBroken: true }, () => $"{books.Book?.Error} {books.Playbook?.Error}");
+        await Task.Delay(500);
+        await Picture(window, "11g-broken");
+        Check("and can be put right as text", books.Book is { } broken && await books.Save(broken, good) is null && books.Book is { IsBroken: false, Steps.Count: 2 }, $"{books.Book?.Error}");
+
+        string Requests() => string.Join(", ", model.Approvals.Select(a => $"{a.Status} {a.Playbook?.RunId} {a.Playbook?.Title}"));
+        var held = await client.Start(new BookRunRequest { Playbook = path, Servers = [name], Inputs = new Dictionary<string, string> { ["word"] = "held", ["who"] = "me" }, Check = true, RequireApproval = true });
+        await Until("a held back playbook is a request", () => model.Approvals.Any(a => a is { Status: "pending", Playbook.RunId: var id } && id == held.Id), Requests);
+        window.Go("approvals");
+        await Task.Delay(700);
+        await Picture(window, "11h-approval");
+        if (model.Approvals.FirstOrDefault(a => a.Playbook?.RunId == held.Id) is { } request) (window.Page as ApprovalsPage)?.Decide(request, true);
+        await Until("it runs after a yes on the page", () => model.Approvals.All(a => a.Status != "pending"), Requests);
+        var state = "";
+        for (var i = 0; i < 100 && (state = (await client.PlaybookRun(Engine.Fleet, held.Id)).State) != "succeeded"; i++) await Task.Delay(200);
+        Check("and it worked", state == "succeeded", state);
+
+        window.ShowBook(books);
+        await Task.Delay(500);
         books.Delete();
         await Until("a deleted playbook is gone", () => books.Library.Playbooks.All(p => p.Path != path), State);
         Directory.Delete(place, recursive: true);

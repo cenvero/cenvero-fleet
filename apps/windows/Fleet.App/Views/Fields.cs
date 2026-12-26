@@ -97,7 +97,7 @@ internal static class Fields
         var chosen = now.ToList();
         foreach (var choice in choices.Concat(now.Where(n => !choices.Any(c => c.Id == n)).Select(n => new OfferChoice { Id = n, Title = $"{n} (not there)" })))
         {
-            var box = new CheckBox { Content = choice.Title, IsChecked = chosen.Contains(choice.Id) };
+            var box = new CheckBox { Content = choice.Title, IsChecked = chosen.Contains(choice.Id), CornerRadius = new CornerRadius(6) };
             box.Click += (_, _) =>
             {
                 if (box.IsChecked == true) chosen.Add(choice.Id); else chosen.Remove(choice.Id);

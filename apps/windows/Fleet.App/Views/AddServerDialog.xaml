@@ -65,7 +65,7 @@
                 <Button Grid.Column="1" Click="PickKey" Content="Browse" />
             </Grid>
             <PasswordBox x:Name="Password" Grid.Row="3" Grid.ColumnSpan="2" PasswordChanged="PasswordChanged" PlaceholderText="Used once to install the agent, and not stored" Visibility="Collapsed" AutomationProperties.Name="Password" />
-            <CheckBox x:Name="Sudo" Grid.Row="4" Grid.ColumnSpan="2" Content="Use sudo to install the agent" Visibility="Collapsed" />
+            <CheckBox x:Name="Sudo" CornerRadius="6" Grid.Row="4" Grid.ColumnSpan="2" Content="Use sudo to install the agent" Visibility="Collapsed" />
         </Grid>
         <StackPanel x:Name="Progress" MinHeight="236" Padding="6,4,6,0" Spacing="18" Visibility="Collapsed">
             <c:StepList x:Name="Steps" />

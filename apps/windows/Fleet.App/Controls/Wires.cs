@@ -96,7 +96,14 @@ public sealed partial class Wires : Grid, IDrawn
         using var path = new CanvasPathBuilder(CanvasDevice.GetSharedDevice());
         static Vector2 V(double x, double y) => new((float)x, (float)y);
         var middle = (left.X + right.X) / 2;
-        if (to.X < middle)
+        if (to.X < left.X && to.X > left.X - 190)
+        {
+            // Too near for two bends.
+            var reach = left.X - to.X;
+            path.BeginFigure(V(left.X, left.Y));
+            path.AddCubicBezier(V(left.X - reach * 0.7, left.Y), V(to.X, left.Y + (to.Y - left.Y) * 0.25), V(to.X, to.Y));
+        }
+        else if (to.X < middle)
         {
             var from = left;
             var half = from.Y + (to.Y - from.Y) * 0.52;

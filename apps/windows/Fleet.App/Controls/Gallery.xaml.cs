@@ -217,6 +217,7 @@ public sealed partial class Gallery : UserControl
                 ends.Add(new WireEnd(slot.Name, new Point(Math.Round(at.X), Math.Round(at.Y)), slot.Server.Health != Health.Offline));
             }
         }
+        if (groups.Count > 0) groups[0].Title.Aside = Needs.Children.Count == 0 && ends.Exists(e => e.At.X > ActualWidth - 100) ? 48 : 0;
         var (left, right) = Computer.Feet;
         var origin = Computer.TransformToVisual(Wires).TransformPoint(default);
         Wires.Show(new Point(origin.X + left.X, origin.Y + left.Y), new Point(origin.X + right.X, origin.Y + right.Y), ends);

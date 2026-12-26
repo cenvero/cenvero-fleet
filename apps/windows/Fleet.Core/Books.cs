@@ -94,6 +94,9 @@ public sealed class BookInput
 
     [JsonIgnore]
     public string Heading => Label.Length > 0 ? Label : Name;
+    /// <summary>A question without a usual answer has to be answered. The daemon takes one for optional that does not say so.</summary>
+    public void Usually(string value) => (Default, Required) = (value, value.Length == 0 && Secret.Length == 0);
+    public void From(string secret) => (Secret, Required) = (secret, secret.Length == 0 && Default.Length == 0);
     public BookInput Copy() => new() { Name = Name, Label = Label, About = About, Default = Default, Choices = [.. Choices], Required = Required, Secret = Secret };
 }
 
@@ -195,6 +198,8 @@ public sealed record BookRunRequest
     public bool Check { get; init; }
     public required IReadOnlyDictionary<string, string> Inputs { get; init; }
     public bool Confirm { get; init; }
+    /// <summary>Holds the run back until somebody approves it.</summary>
+    public bool RequireApproval { get; init; }
 }
 
 public sealed class RunAnswer

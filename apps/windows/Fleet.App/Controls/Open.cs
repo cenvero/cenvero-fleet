@@ -101,6 +101,8 @@ public sealed partial class SectionTitle : Grid
     public event Action? Followed;
     public string Title { get => title.Text; set => title.Text = value; }
     public string More { get => more.Text; set => more.Text = value; }
+    /// <summary>Keeps the link clear of a cable that comes down beside it.</summary>
+    public double Aside { set => link.Margin = new Thickness(0, 0, value, 0); }
     public string Link { get => link.Content as string ?? ""; set { link.Content = value; link.Visibility = value.Length > 0 ? Visibility.Visible : Visibility.Collapsed; } }
 }
 

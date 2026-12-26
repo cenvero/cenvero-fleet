@@ -14,7 +14,7 @@ namespace Fleet.App.Views;
 public sealed partial class RunView : UserControl, IDrawn
 {
     /// <summary>What the names of the steps and a cell with words need. Where that is too much, the cells shrink to signs.</summary>
-    private const int Title = 170, Word = 100, Between = 6;
+    private const int Title = 165, Word = 122, Tight = 101, Between = 6;
     private readonly MainWindow main = MainWindow.Current;
     private readonly PlaybookModel books;
     private readonly Dictionary<(int Task, string Server), (Button Cell, FontIcon Sign, TextBlock? Words)> cells = [];
@@ -31,7 +31,7 @@ public sealed partial class RunView : UserControl, IDrawn
         SizeChanged += (_, _) =>
         {
             if (books.Run is not { } run) return;
-            if (Fits(run) != wide) Show(); else if (wide) Table.Width = ActualWidth;
+            if (Fits(run) != wide || IsTight(run) != tight) Show(); else if (wide) Table.Width = ActualWidth;
         };
     }
 
@@ -52,8 +52,8 @@ public sealed partial class RunView : UserControl, IDrawn
         if (run.OnFail == "rollback" && run.State == "failed" && tasks.Any(t => t.Results.Any(r => r.Undo?.Status == "undone"))) Status.Text += " Fleet has taken back what it did where it failed.";
 
         // Built once; while a run goes on only the cells change.
-        wide = Fits(run);
-        var now = $"{wide} {run.Id} {string.Join(',', tasks.Select(t => t.Id))}";
+        (wide, tight) = (Fits(run), IsTight(run));
+        var now = $"{wide} {tight} {run.Id} {string.Join(',', tasks.Select(t => t.Id))}";
         if (now != shape) Build(run, tasks);
         shape = now;
         foreach (var name in run.Servers) if (names.TryGetValue(name, out var text)) text.Foreground = Paint.Brush(tasks.Exists(t => t.Results.Exists(r => r.Server == name && r.IsBad && !r.Ignored)) ? "InkRed" : "InkText");
@@ -87,8 +87,11 @@ public sealed partial class RunView : UserControl, IDrawn
 
     // The table
 
-    private bool wide = true;
-    private bool Fits(Ansible.Run run) => ActualWidth < 1 || ActualWidth >= Title + run.Servers.Count * (Word + Between);
+    private bool wide = true, tight;
+    private double Room(Ansible.Run run) => ActualWidth < 1 ? Word : (ActualWidth - Title) / Math.Max(1, run.Servers.Count) - Between;
+    // What a trial says is longer.
+    private bool Fits(Ansible.Run run) => Room(run) >= (run.Check ? Word : Tight);
+    private bool IsTight(Ansible.Run run) => Fits(run) && Room(run) < Word;
 
     private void Build(Ansible.Run run, List<Ansible.PlayTask> tasks)
     {
@@ -100,12 +103,12 @@ public sealed partial class RunView : UserControl, IDrawn
         // In a scroller nothing would hold the words back.
         Table.Width = wide && ActualWidth > 1 ? ActualWidth : double.NaN;
         if (tasks.Count == 0) return;
-        Table.ColumnDefinitions.Add(new ColumnDefinition { Width = wide ? new GridLength(1.6, GridUnitType.Star) : new GridLength(230), MinWidth = Title });
-        foreach (var _ in run.Servers) Table.ColumnDefinitions.Add(new ColumnDefinition { Width = wide ? new GridLength(1, GridUnitType.Star) : new GridLength(44), MinWidth = wide ? Word : 0 });
+        Table.ColumnDefinitions.Add(new ColumnDefinition { Width = tight ? new GridLength(Title) : wide ? new GridLength(1.6, GridUnitType.Star) : new GridLength(230), MinWidth = Title });
+        foreach (var _ in run.Servers) Table.ColumnDefinitions.Add(new ColumnDefinition { Width = wide ? new GridLength(1, GridUnitType.Star) : new GridLength(44), MinWidth = wide ? Tight : 0 });
         Table.RowDefinitions.Add(new RowDefinition { Height = new GridLength(wide ? 44 : 110) });
         for (var i = 0; i < run.Servers.Count; i++)
         {
-            var name = names[run.Servers[i]] = new TextBlock { Text = run.Servers[i], Style = Paint.Style("Plain"), FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(wide ? 14 : 16, 0, wide ? 0 : -160, 12), TextTrimming = wide ? TextTrimming.CharacterEllipsis : TextTrimming.None };
+            var name = names[run.Servers[i]] = new TextBlock { Text = run.Servers[i], Style = Paint.Style("Plain"), FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(tight ? 10 : wide ? 14 : 16, 0, wide ? 0 : -160, 12), TextTrimming = wide ? TextTrimming.CharacterEllipsis : TextTrimming.None };
             if (!wide) (name.RenderTransformOrigin, name.RenderTransform) = (new Windows.Foundation.Point(0, 1), new RotateTransform { Angle = -50 });
             Put(name, 0, i + 1);
         }
@@ -119,10 +122,10 @@ public sealed partial class RunView : UserControl, IDrawn
             {
                 var on = run.Servers[i];
                 var sign = new FontIcon { FontSize = 15 };
-                var words = wide ? new TextBlock { FontSize = 15, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis } : null;
-                var line = new Grid { ColumnSpacing = 10, ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition() }, Children = { sign } };
+                var words = wide ? new TextBlock { FontSize = tight ? 14 : 15, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis } : null;
+                var line = new Grid { ColumnSpacing = tight ? 7 : 10, ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition() }, Children = { sign } };
                 if (words is not null) { Grid.SetColumn(words, 1); line.Children.Add(words); }
-                var cell = new Button { Content = line, Style = Paint.Style("QuietButton"), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, MinHeight = 48, Padding = new Thickness(14, 8, 8, 9) };
+                var cell = new Button { Content = line, Style = Paint.Style("QuietButton"), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, MinHeight = 48, Padding = tight ? new Thickness(10, 8, 0, 9) : new Thickness(14, 8, 8, 9) };
                 cell.Click += (_, _) => { looking = (task.Id, on); Show(); };
                 cells[(task.Id, on)] = (cell, sign, words);
                 Put(cell, row + 1, i + 1);

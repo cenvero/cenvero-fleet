@@ -219,7 +219,7 @@ public sealed partial class BookEditorView : UserControl
         var all = new StackPanel { Spacing = 10, Children = { new TextBlock { Text = "What it asks before a run", Style = Paint.Style("FieldName") } } };
         for (var i = 0; i < Editor.Inputs.Count; i++) all.Children.Add(Input(i));
         var add = new HyperlinkButton { Content = "Add a question", Style = Paint.Style("LinkButton") };
-        add.Click += (_, _) => { Editor.Inputs.Add(new BookInput()); openInput = Editor.Inputs.Count - 1; ShowSide(); };
+        add.Click += (_, _) => { Editor.Inputs.Add(new BookInput { Required = true }); openInput = Editor.Inputs.Count - 1; ShowSide(); };
         all.Children.Add(add);
         Side.Children.Add(all);
     }
@@ -242,11 +242,11 @@ public sealed partial class BookEditorView : UserControl
         form.Children.Add(With(Field("name"), Fields.Labelled("Short name", Fields.Text(input.Name, value => { input.Name = value.Trim(); title.Text = input.Heading; Tell(Field("name")); }, "Short name", "version")),
             input.Name.Length > 0 ? $"Write {{{{{input.Name}}}}} in a step, and the answer takes its place. In commands it is ${input.Name}." : "With it the steps find the answer."));
         if (Books.Secrets.Count > 0 || input.Secret.Length > 0)
-            form.Children.Add(With(Field("secret"), Fields.Labelled("The answer comes from", Fields.Choice([new OfferChoice { Id = "", Title = "Whoever starts it" }, .. Books.Secrets.Union(input.Secret.Length > 0 ? [input.Secret] : []).Select(s => new OfferChoice { Id = s, Title = $"The secret “{s}”" })], input.Secret, id => { input.Secret = id; Tell(Field("secret")); DispatcherQueue.TryEnqueue(ShowSide); }, "The answer comes from"))));
+            form.Children.Add(With(Field("secret"), Fields.Labelled("The answer comes from", Fields.Choice([new OfferChoice { Id = "", Title = "Whoever starts it" }, .. Books.Secrets.Union(input.Secret.Length > 0 ? [input.Secret] : []).Select(s => new OfferChoice { Id = s, Title = $"The secret “{s}”" })], input.Secret, id => { input.From(id); Tell(Field("secret")); DispatcherQueue.TryEnqueue(ShowSide); }, "The answer comes from"))));
         if (input.Secret.Length == 0)
         {
             form.Children.Add(With(Field("choices"), Fields.Labelled("Only one of these", Fields.Text(string.Join(", ", input.Choices), value => { input.Choices = [.. value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)]; Tell(Field("choices")); }, "Only one of these", "stable, beta"))));
-            form.Children.Add(With(Field("default"), Fields.Labelled("What is there at first", Fields.Text(input.Default, value => { input.Default = value; Tell(Field("default")); }, "What is there at first")), "Empty: it has to be answered before each run."));
+            form.Children.Add(With(Field("default"), Fields.Labelled("What is there at first", Fields.Text(input.Default, value => { input.Usually(value); Tell(Field("default")); }, "What is there at first")), input.Default.Length > 0 || input.Required ? "Empty: it has to be answered before each run." : "Empty: it can stay unanswered."));
         }
         var remove = new HyperlinkButton { Content = "Remove this question", Style = Paint.Style("LinkButton") };
         remove.Click += (_, _) => { Editor.Inputs.RemoveAt(at); openInput = -1; ShowSide(); };

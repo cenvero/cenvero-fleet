@@ -27,6 +27,20 @@ public sealed class BookTests
     private static JsonNode Say(string text) => JsonValue.Create(text);
 
     [Fact]
+    public void AQuestionWithoutAUsualAnswerHasToBeAnswered()
+    {
+        var input = new BookInput { Name = "version", Required = true };
+        input.Usually("4.12");
+        Assert.False(input.Required);
+        input.Usually("");
+        Assert.True(input.Required);
+        input.From("deploy-token");
+        Assert.False(input.Copy().Required);
+        input.From("");
+        Assert.True(input.Copy().Required);
+    }
+
+    [Fact]
     public void TheDemoIsWhatTheDaemonWouldSay()
     {
         Assert.Equal(8, Catalog.Steps.Count);
