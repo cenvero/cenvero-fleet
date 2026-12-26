@@ -35,6 +35,12 @@ public enum Wording {
         return "\(sentences[0]), and \(second)"
     }
 
+    /// The same for a narrow column: the token by its name alone.
+    public static func whoShort(_ name: String?) -> String {
+        guard let name, name.hasPrefix("token:") else { return who(name) }
+        return String(name.dropFirst(6))
+    }
+
     /// Who has asked: "token:deploy" is the token of that name, "ada (app)" is ada
     /// in the app.
     public static func who(_ name: String?) -> String {

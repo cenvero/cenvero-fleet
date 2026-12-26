@@ -149,8 +149,12 @@ public enum Feature {
     public struct KeyPlan: Decodable, Sendable {
         public var algorithm: String?
         public var postQuantum: Bool?
-        public var direct, reverse, own, offline, onOldKey, moving, blockers: [String]?
-        public var interrupted, canMove: Bool?
+        public var direct, reverse, own, offline, onOldKey, blockers: [String]?
+        /// The last change did not end; the next one finishes it first.
+        public var interrupted: Bool?
+        /// Some servers are getting the new kind of key right now.
+        public var moving: Bool?
+        public var canMove: Bool?
     }
     public struct LogEntry: Decodable, Sendable, Identifiable, Hashable { public var id: String; public var at: Date; public var who, action: String; public var server, target, kind, detail: String? }
     public struct LogPage: Decodable, Sendable { public var entries: [LogEntry]; public var more: Bool?; public var next: String?; public init(entries: [LogEntry]) { self.entries = entries } }

@@ -157,7 +157,7 @@ struct KeyList: View {
                 Part(title: "The key") {
                     HStack(alignment: .firstTextBaseline, spacing: 8) { Sign(kind: key.postQuantum ? .done : .warning); Text(key.postQuantum ? "Safe against quantum computers, too" : "Not safe against quantum computers").fixedSize(horizontal: false, vertical: true) }.padding(.bottom, 9)
                     Facts(rows: [("Since", key.since?.formatted(date: .long, time: .omitted) ?? "", false), ("Kind", key.algorithm, true), ("Fingerprint", key.fingerprint, true)])
-                    CopyValue(text: key.fingerprint, label: "Copy the fingerprint").padding(.leading, -8).padding(.top, 4)
+                    CopyValue(text: key.fingerprint, label: "Copy the fingerprint", title: "Copy the fingerprint").padding(.leading, -8).padding(.top, 4)
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     if plan?.canMove == true { Button("Change to a quantum-safe key") { changing = .move }.buttonStyle(model.primary) }
@@ -203,6 +203,7 @@ private struct KeyChange: View {
             if steps.isEmpty && !running {
                 Text("Every server gets the new key first. Only when Fleet could sign in everywhere with it, the old one is taken away. If anything goes wrong before, the old key simply stays").foregroundStyle(Ink.text2).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
                 if plan == nil && problem == nil { ProgressView().controlSize(.small) }
+                if plan?.interrupted == true { Text("The last change did not end. It is finished first").foregroundStyle(Ink.amber) }
                 ForEach(blockers, id: \.self) { Text($0).foregroundStyle(Ink.red).fixedSize(horizontal: false, vertical: true) }
                 if !offline.isEmpty {
                     Text("\(offline.joined(separator: ", ")) \(offline.count == 1 ? "does" : "do") not answer right now").foregroundStyle(Ink.amber).fixedSize(horizontal: false, vertical: true)
@@ -290,7 +291,7 @@ struct AuditLog: View {
                     else if entries.isEmpty && !busy { Beginning(title: query.isEmpty && kind.isEmpty ? "No entries yet" : "Nothing fits", text: query.isEmpty && kind.isEmpty ? "Everything somebody does with Fleet is written down here" : "Try fewer words or another kind") { EmptyView() } }
                 } cells: { entry in
                     Text(entry.at.formatted(.dateTime.day().month().hour().minute().second())).foregroundStyle(Ink.text3).column(170)
-                    Text(Wording.who(entry.who)).column(160)
+                    Text(Wording.whoShort(entry.who)).truncationMode(.middle).padding(.trailing, 12).column(160)
                     Text(entry.action).fontWeight(.medium).column()
                     Text(entry.server ?? "–").foregroundStyle(Ink.text2).column(120, end: true)
                 }

@@ -55,7 +55,7 @@ import Testing
         let page = try read(#"{"entries":[{"id":"80412-f01409ac","at":"2026-12-26T09:00:00Z","who":"ada (app)","action":"Restarted nginx","code":"service.restart","kind":"service","server":"web-01","target":"web-01/nginx","detail":"x"}],"more":true,"next":"80412"}"#, as: Feature.LogPage.self)
         #expect(page.entries.first?.kind == "service" && page.next == "80412" && page.more == true)
         #expect(try read(#"{"supported":true,"intact":false,"entries":9,"unchecked":2,"problems":["Entry 4 is missing"],"checked_at":"2026-12-26T09:00:00Z"}"#, as: Feature.LogProof.self).problems == ["Entry 4 is missing"])
-        let plan = try read(#"{"algorithm":"ed25519","post_quantum":false,"direct":["a"],"reverse":[],"own":[],"offline":["b"],"on_old_key":[],"interrupted":false,"moving":[],"can_move":true,"blockers":[]}"#, as: Feature.KeyPlan.self)
+        let plan = try read(#"{"algorithm":"ed25519","post_quantum":false,"direct":["a"],"reverse":[],"own":[],"offline":["b"],"on_old_key":[],"interrupted":false,"moving":false,"can_move":true,"blockers":[]}"#, as: Feature.KeyPlan.self)
         #expect(plan.canMove == true && plan.offline == ["b"])
     }
 

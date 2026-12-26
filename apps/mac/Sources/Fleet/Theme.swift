@@ -434,6 +434,21 @@ struct Fact: View {
     }
 }
 
+/// Something that happened, in as many lines as it needs, and when.
+struct Noted: View {
+    var title: String
+    var detail = ""
+    var time: String
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text("\(title) \(Text(detail).foregroundStyle(Ink.text2))").lineLimit(3).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Text(time).foregroundStyle(Ink.text3).monospacedDigit().lineLimit(1).fixedSize()
+        }
+        .font(.reading).padding(.vertical, 4).accessibilityElement(children: .combine)
+    }
+}
+
 /// Names and values under each other.
 struct Facts: View {
     var rows: [(name: String, value: String, code: Bool)]

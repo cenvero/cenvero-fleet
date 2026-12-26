@@ -109,12 +109,7 @@ struct ServerView: View {
         Part(title: "Server") { ServerFacts(server: server, row: detail?.server, ports: detail?.record?.openPorts ?? []) }
         let events = (detail?.events ?? []).suffix(6).reversed()
         if !events.isEmpty { Part(title: "Recent") { ForEach(Array(events.enumerated()), id: \.offset) { _, event in
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text("\(event.title) \(Text(event.kind == "exec" ? "" : event.detail).foregroundStyle(Ink.text2))").lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 4)
-                    Text(model.ago(event.at)).foregroundStyle(Ink.text3).lineLimit(1).fixedSize()
-                }
-                .font(.reading).padding(.vertical, 4)
+                Noted(title: event.title, detail: event.kind == "exec" ? "" : event.detail, time: model.ago(event.at))
             } } }
     }
 

@@ -63,10 +63,10 @@ private struct AccessList: View {
                 if model.features.tokens.count > 8 { FilterField(prompt: "Filter by name", text: $query).frame(maxWidth: 260).padding(.horizontal, Metrics.edge).frame(maxWidth: .infinity, alignment: .leading).frame(height: 48) }
                 Rows(items: tokens, selection: $selected, width: 790) {
                     Columns {
-                        Text("Name").column(174)
-                        Text("For").column(100)
-                        Text("May").column(176)
-                        Text("Servers").column()
+                        Text("Name").column(160)
+                        Text("For").column(84)
+                        Text("May").column()
+                        Text("Servers").column(170)
                         Text("Expires").column(94, end: true)
                         Text("Last used").column(106, end: true)
                     }
@@ -87,12 +87,12 @@ private struct AccessList: View {
 
     @ViewBuilder private func row(_ token: Feature.Token) -> some View {
         let now = model.isDemo ? Demo.now : Date.now
-        Text(token.name).fontWeight(.medium).column(174)
-        Text(token.who).foregroundStyle(Ink.text2).column(100)
-        Text(token.rights.short).column(176)
-        Text(token.whereNames).foregroundStyle(Ink.text2).column()
+        Text(token.name).fontWeight(.medium).column(160)
+        Text(token.who).foregroundStyle(Ink.text2).column(84)
+        Text(token.rights.short).help(token.rights.may.joined(separator: "\n")).padding(.trailing, 14).column()
+        Text(token.whereNames).foregroundStyle(Ink.text2).help(token.whereNames).padding(.trailing, 10).column(170)
         Text(token.expiry(now)).foregroundStyle((token.expires ?? .distantPast) <= now ? Ink.amber : Ink.text).column(94, end: true)
-        Text(token.use?.last?.formatted(.dateTime.hour().minute()) ?? "–").foregroundStyle(Ink.text3).column(106, end: true)
+        Text(token.use?.last.map(model.ago) ?? "never").foregroundStyle(Ink.text3).column(106, end: true)
     }
 }
 
@@ -137,7 +137,7 @@ private struct PassDetail: View {
         Part(title: "Where") { Text(token.whereNames).textSelection(.enabled) }
         if let use = token.use {
             Part(title: use.count == 1 ? "Used once" : "Used \(use.count) times") {
-                ForEach(entries.prefix(3)) { Fact(name: $0.action, about: $0.server ?? "", value: $0.at.formatted(.dateTime.hour().minute())) }
+                ForEach(entries.prefix(5)) { Noted(title: $0.action, detail: $0.server ?? "", time: $0.at.formatted(.dateTime.hour().minute())) }
                 if entries.isEmpty, let last = use.last { Fact(name: "Last used", value: model.ago(last)) }
             }
         }
