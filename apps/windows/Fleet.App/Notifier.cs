@@ -11,6 +11,7 @@ internal sealed class Notifier
     /// <summary>What was already there when the app connected is on the screen, not news.</summary>
     private HashSet<string>? known;
     private bool works;
+    public bool Works => works;
 
     /// <summary>The user clicked a notification; the text is a server or empty. Comes on any thread.</summary>
     public event Action<string>? Opened;

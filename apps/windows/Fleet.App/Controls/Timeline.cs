@@ -194,7 +194,7 @@ public sealed partial class Timeline : UserControl
     }
 
     /// <summary>High contrast has no shades: the busier, the more of the text's color.</summary>
-    private static Windows.UI.Color Heat(double load) => Paint.HighContrast ? Paint.Color("GlowText").Fade(0.12 + 0.2 * Paint.Level(load)) : Paint.Heat(load);
+    public static Windows.UI.Color Heat(double load) => Paint.HighContrast ? Paint.Color("GlowText").Fade(0.12 + 0.2 * Paint.Level(load)) : Paint.Heat(load);
 
     private static void Mark(CanvasDrawingSession drawing, ActivityKind kind, Vector2 at)
     {

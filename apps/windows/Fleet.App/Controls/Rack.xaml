@@ -51,13 +51,13 @@
 
         <DataTemplate x:Key="AlarmTemplate" x:DataType="c:AlarmSlot">
             <Border Height="118" Style="{StaticResource AlarmPlate}">
-                <Grid Padding="17,15,20,14">
+                <Grid Padding="17,13,20,13">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="24" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <c:Light Margin="0,7,0,0" HorizontalAlignment="Left" VerticalAlignment="Top" Health="Attention" Size="9" />
+                    <c:Light Margin="0,8,0,0" HorizontalAlignment="Left" VerticalAlignment="Top" Health="Attention" Size="9" />
                     <Grid Grid.Column="1">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />

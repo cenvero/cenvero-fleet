@@ -22,12 +22,7 @@
                     <StackPanel Margin="108,0,0,0" Orientation="Horizontal" Spacing="22">
                         <StackPanel Orientation="Horizontal" Spacing="9">
                             <TextBlock VerticalAlignment="Center" Style="{StaticResource GlowQuiet}" FontSize="13" Text="Idle" />
-                            <StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="2">
-                                <Border Width="14" Height="14" Background="#262723" CornerRadius="3" />
-                                <Border Width="14" Height="14" Background="#4A3222" CornerRadius="3" />
-                                <Border Width="14" Height="14" Background="#854B28" CornerRadius="3" />
-                                <Border Width="14" Height="14" Background="#D8713A" CornerRadius="3" />
-                                <Border Width="14" Height="14" Background="#FFB583" CornerRadius="3" />
+                            <StackPanel x:Name="Shades" VerticalAlignment="Center" Orientation="Horizontal" Spacing="2">
                             </StackPanel>
                             <TextBlock VerticalAlignment="Center" Style="{StaticResource GlowQuiet}" FontSize="13" Text="Busy" />
                         </StackPanel>

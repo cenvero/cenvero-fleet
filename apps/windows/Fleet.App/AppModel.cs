@@ -140,7 +140,11 @@ public sealed partial class AppModel : Observable
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { return; }
             catch (ControllerProblem problem) when (problem.Kind == ProblemKind.Untrusted) { Setup = new(SetupKind.Untrusted, problem.Message); return; }
             catch (ControllerProblem problem) when (problem.Kind == ProblemKind.TooOld) { Setup = new(SetupKind.TooOld); return; }
-            catch (Exception problem) { Lost(problem.Message); }
+            catch (Exception problem)
+            {
+                if (problem is not (FleetError or ControllerProblem)) Log.Write("connection", problem);
+                Lost(problem.Message);
+            }
             try { await Task.Delay(Online ? 300 : 3000, stop); } catch (OperationCanceledException) { return; }
         }
     }

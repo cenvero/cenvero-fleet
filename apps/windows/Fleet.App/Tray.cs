@@ -16,6 +16,8 @@ internal sealed unsafe class Tray : IDisposable
     private string text = "Fleet";
     private bool alarm;
 
+    /// <summary>Whether Windows has taken the icon.</summary>
+    public bool IsThere { get; private set; }
     public event Action? Clicked;
     public event Action? Open;
     public event Action? Quit;
@@ -60,8 +62,9 @@ internal sealed unsafe class Tray : IDisposable
         var data = new Native.IconData { Size = (uint)sizeof(Native.IconData), Window = window, Id = 1, Flags = HasMessage | HasIcon | HasTip | ShowTip, Callback = Native.CallbackMessage, Icon = icon };
         var tip = text.Length > 127 ? text[..127] : text;
         tip.CopyTo(MemoryMarshal.CreateSpan(ref System.Runtime.CompilerServices.Unsafe.As<Native.Tip, char>(ref data.Tip), 128));
-        Native.NotifyIcon(message, &data);
+        var done = Native.NotifyIcon(message, &data);
         if (message != Add) return;
+        IsThere = done;
         data.Version = 4;
         Native.NotifyIcon(SetVersion, &data);
     }

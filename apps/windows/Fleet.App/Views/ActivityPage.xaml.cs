@@ -29,6 +29,7 @@ public sealed partial class ActivityPage : Page
         InitializeComponent();
         NavigationCacheMode = NavigationCacheMode.Enabled;
         Line.FocusMoved += to => { focus = to; Tell(to); };
+        for (var i = 0; i < 5; i++) Shades.Children.Add(new Border { Width = 14, Height = 14, CornerRadius = new CornerRadius(3), Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Controls.Timeline.Heat(i / 5.0 + 0.1)) });
         Spans.SelectedItem = Spans.Items.First(i => (string)i.Tag == $"{main.Model.Hours}");
     }
 

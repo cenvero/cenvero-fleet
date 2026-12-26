@@ -120,6 +120,13 @@
             <SolidColorBrush x:Key="InkAccentSoft" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="InkRed" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="InkGreen" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <!-- Text in lists has colors of its own; the mark at the side shows what is chosen. -->
+            <SolidColorBrush x:Key="ListViewItemBackgroundSelected" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="ListViewItemBackgroundSelectedPointerOver" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="ListViewItemBackgroundSelectedPressed" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="ListViewItemBackgroundPointerOver" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="ListViewItemBackgroundPressed" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="ListViewItemSelectionIndicatorBrush" Color="{ThemeResource SystemColorHighlightColor}" />
             <SolidColorBrush x:Key="BadgeRed" Color="{ThemeResource SystemColorHighlightColor}" />
             <SolidColorBrush x:Key="InkChip" Color="{ThemeResource SystemColorWindowColor}" />
             <StaticResource x:Key="NavigationViewContentBackground" ResourceKey="InkLayer" />

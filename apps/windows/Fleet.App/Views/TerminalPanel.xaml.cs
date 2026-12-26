@@ -40,13 +40,19 @@ public sealed partial class TerminalPanel : UserControl
     private FleetClient? client;
     private string server = "";
     private string? id;
-    private bool sending;
+    private bool sending, closed;
 
     public TerminalPanel()
     {
         InitializeComponent();
         Web.DefaultBackgroundColor = Controls.Paint.Rgb(0x161714);
-        Unloaded += (_, _) => { if (!IsLoaded) session?.Cancel(); };
+        Unloaded += (_, _) =>
+        {
+            if (IsLoaded || closed) return;
+            closed = true;
+            session?.Cancel();
+            Web.Close(); // and with it its processes
+        };
     }
 
     /// <summary>Whether typing goes to the terminal once it is there.</summary>
@@ -62,6 +68,7 @@ public sealed partial class TerminalPanel : UserControl
             await Prepare();
             await Work();
         }
+        catch (Exception) when (closed) { /* the page was left */ }
         catch (Exception problem)
         {
             Log.Write("terminal", problem);
@@ -117,7 +124,7 @@ public sealed partial class TerminalPanel : UserControl
 
     private void Send(TerminalMessage message)
     {
-        if (ready.Task.IsCompleted) Web.CoreWebView2?.PostWebMessageAsJson(JsonSerializer.Serialize(message, TerminalJson.Default.TerminalMessage));
+        if (ready.Task.IsCompleted && !closed) Web.CoreWebView2?.PostWebMessageAsJson(JsonSerializer.Serialize(message, TerminalJson.Default.TerminalMessage));
     }
 
     private void Receive(string json)

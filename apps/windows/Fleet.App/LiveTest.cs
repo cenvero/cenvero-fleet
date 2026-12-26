@@ -93,6 +93,23 @@ internal static class LiveTest
         await UseFiles(model, client, name);
         await UseTerminal(window);
 
+        // The app's own update asks the real server.
+        window.Go("settings");
+        window.Updater.Check();
+        await Until("the check for a new app ends", () => !window.Updater.Working, () => window.Updater.Text, 60);
+        Console.WriteLine($"note the check says: {window.Updater.Phase}, {window.Updater.Text}");
+        await Picture(window, "9-settings");
+        using (var tray = new Tray(window.Handle))
+        {
+            Check("Windows takes the icon for the notification area", tray.IsThere);
+            tray.Show("Fleet: One server needs you", true);
+        }
+        var notifier = new Notifier();
+        notifier.Start();
+        Console.WriteLine($"note notifications work in this session: {notifier.Works}");
+        if (notifier.Works) { notifier.Tell("db-01 needs you", "A <b>test</b> & more", "db-01", "live"); await Task.Delay(1500); }
+        notifier.Stop();
+
         window.Go("activity");
         await Until("what happened is in the history", () => model.Past.Events.Any(e => e.Kind == ActivityKind.Exec), () => string.Join(", ", model.Past.Events.Select(e => e.Title)));
         await Task.Delay(700);

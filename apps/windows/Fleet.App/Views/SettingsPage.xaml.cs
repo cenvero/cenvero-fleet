@@ -15,7 +15,8 @@ public sealed partial class SettingsPage : Page
         Theme.SelectedItem = Theme.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == preferences.Theme) ?? Theme.Items[0];
         (Notify.IsOn, Tray.IsOn) = (preferences.Notify, preferences.StayInTray);
         AppTitle.Text = $"Version {Updater.Current}";
-        main.Updater.PropertyChanged += (_, _) => ShowApp();
+        main.Updater.PropertyChanged += AppChanged;
+        Unloaded += (_, _) => main.Updater.PropertyChanged -= AppChanged;
         ShowApp();
         ready = true;
         ShowToggles();
@@ -23,6 +24,8 @@ public sealed partial class SettingsPage : Page
         if (main.Model.IsDemo) FleetText.Text = "Fleet is up to date";
         else Loaded += async (_, _) => await Read(false);
     }
+
+    private void AppChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args) => ShowApp();
 
     private void ShowApp()
     {
