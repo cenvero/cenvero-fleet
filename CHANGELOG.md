@@ -95,6 +95,10 @@ Omit sections that have no entries for that release.
 
 ### Added
 
+- **Native apps for Mac and Windows.** They show the fleet, open terminals and files, run commands and
+  playbooks, and decide about approvals. They are user interface only: the controller on the same
+  computer does the work, under the same rules and audit log. Without fleet they offer to install it.
+  The apps have versions and updates of their own. See [the apps](docs/apps.md).
 - **The terminal of the web console and of the apps** works on a Windows controller too.
 - **The local endpoint for the Mac and Windows apps.** The daemon serves them on a Unix domain socket
   in the config directory that only your own user can connect to, without a network port. `fleet app connect`
@@ -322,6 +326,9 @@ Output and files:
   `release` environment does.
 - **`scripts/sync-signing-key.sh`** replaces the minisign key only with
   `FLEET_ROTATE_MINISIGN_KEY=1`.
+- **The desktop apps are released by a tag of their own,** `app-v1.2.3` (`release-apps.yml`), into the
+  same signed manifest. A stable Mac app needs a Developer ID certificate and a notary key in the
+  `release` environment.
 - **The repository is now `cenvero/cenvero-fleet`.** The installers, the agent install and the WinGet
   scripts take release addresses under the new name, and under the old one for earlier releases.
 - **Pre-release tags** need a dot: `v3.0.0-beta.2`, not `v3.0.0-beta2`.

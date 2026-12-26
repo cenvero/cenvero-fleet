@@ -6,7 +6,7 @@ set -euo pipefail
 app=$1; out=$2; here=$(cd "$(dirname "$0")" && pwd); root=$(cd "$here/../../.." && pwd)
 work=$(mktemp -d /tmp/fleet-live.XXXXXX)
 export FLEET_PROGRAM="$work/bin/fleet" FLEET_CONFIG_DIR="$work/config" FLEET_LIVE="$out" FLEET_LIVE_PIDS="$work/pids" FLEET_NO_HELPER=1
-trap '"$FLEET_PROGRAM" stop >/dev/null 2>&1 || true; [ -f "$work/pids" ] && xargs kill -9 < "$work/pids" 2>/dev/null; rm -rf "$work"' EXIT
+trap '"$FLEET_PROGRAM" stop >/dev/null 2>&1 || true; xargs kill -9 < "$work/pids" 2>/dev/null || true; rm -rf "$work"' EXIT
 mkdir -p "$out" "$work/bin"
 (cd "$root" && go build -o "$work/bin/fleet" ./cmd/fleet && go build -o "$work/bin/fleet-agent" ./cmd/fleet-agent)
 : > "$work/pids"

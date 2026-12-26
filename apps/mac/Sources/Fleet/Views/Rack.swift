@@ -27,7 +27,7 @@ struct Rack: View {
             switch self {
             case .group: 30
             case .unit: 44
-            case .alarm: 118
+            case .alarm: 126
             }
         }
         var server: Server? {
@@ -237,10 +237,12 @@ private struct AlarmPlate: View {
             }
             .padding(.vertical, 15)
             Spacer(minLength: 20)
-            Trace(series: insight.series, limit: insight.kind == .diskFull)
-                .frame(width: 236, height: 78)
-                .padding(.vertical, 20)
-                .padding(.trailing, 22)
+            if insight.series.compactMap(\.self).count > 1 {
+                Trace(series: insight.series, limit: insight.kind == .diskFull)
+                    .frame(width: 236, height: 78)
+                    .padding(.vertical, 20)
+                    .padding(.trailing, 22)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .modifier(Plate(alarm: true))

@@ -169,8 +169,9 @@ const maxDaemonExecStreams = 512
 var daemonExecStreams = make(chan struct{}, maxDaemonExecStreams)
 
 // serveExecStream answers an "exec.stream" request on the control socket: one
-// response line as for any request, then execwire messages both ways.
-func (h *ReverseHub) serveExecStream(ctx context.Context, conn net.Conn, buffered io.Reader, req reverseControlRequest) {
+// response line as for any request, then execwire messages both ways. input is
+// what the caller sends after the request.
+func (h *ReverseHub) serveExecStream(ctx context.Context, conn net.Conn, input io.Reader, req reverseControlRequest) {
 	if req.Exec == nil {
 		_ = writeControlError(conn, "decode_error", "the request does not say what to run")
 		return
@@ -199,7 +200,7 @@ func (h *ReverseHub) serveExecStream(ctx context.Context, conn net.Conn, buffere
 	if writeControlResponse(conn, reverseControlResponse{}, nil) != nil {
 		return
 	}
-	_, _ = ServeExecWire(ctx, io.MultiReader(buffered, conn), conn, run)
+	_, _ = ServeExecWire(ctx, input, conn, run)
 }
 
 // ServeExecWire is execwire.Serve for a command that StreamExec, or something

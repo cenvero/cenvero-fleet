@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/cenvero/fleet/internal/agent"
+	"github.com/cenvero/fleet/internal/execwire"
 	"github.com/cenvero/fleet/internal/testutil"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/pkg/proto"
@@ -132,6 +134,51 @@ func TestStreamExecThroughDaemon(t *testing.T) {
 	checkStreamCancel(t, f.cli, "web", true)
 	if !f.daemon.sessions.has("web") || f.cli.sessions.has("web") {
 		t.Fatal("the commands did not go through the daemon's connection")
+	}
+}
+
+// The daemon may get the end of the request's line apart from the rest, which
+// happens for requests as long as its buffer. It is not part of the input.
+func TestStreamExecRequestInTwoPieces(t *testing.T) {
+	f := newRelayFleet(t, plainShell)
+	server, err := f.cli.GetServer("web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	target := f.cli.directTargetFor(server)
+	session, conn, err := f.cli.controlOpen(ctx, controlRequestSpec{
+		kind: controlTypeExecStream, server: "web", direct: &target, requireCapability: controlCapExecStream, requireMutualAuth: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	request, err := json.Marshal(reverseControlRequest{ClientProof: session.proof, Type: controlTypeExecStream, Server: "web", Direct: &target,
+		Exec: &transport.ExecStreamSpec{Command: "cat"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, piece := range [][]byte{request, []byte("\n")} {
+		if _, err := conn.Write(piece); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	decoder := json.NewDecoder(session.reader)
+	var response reverseControlResponse
+	if err := decoder.Decode(&response); err != nil || response.Error != nil {
+		t.Fatalf("%+v, %v", response.Error, err)
+	}
+	rest, err := afterJSONLine(decoder.Buffered(), session.reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	code, err := execwire.Run(rest, conn, execwire.Stdio{Stdin: strings.NewReader("all of it"), Stdout: &out, Stderr: &errOut})
+	if err != nil || code != 0 || out.String() != "all of it" {
+		t.Fatalf("code %d, %q, %q, %v", code, out.String(), errOut.String(), err)
 	}
 }
 

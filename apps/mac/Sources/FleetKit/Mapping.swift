@@ -92,9 +92,11 @@ public extension History {
         let trouble = events.filter { $0.kind == .offline || $0.kind == .alert }
         if let last = trouble.last(where: { $0.kind == .offline }) ?? trouble.last, let server = last.server {
             let time = last.at.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute())
-            let others = rows.count - 1
-            return (last.kind == .offline ? "\(server) went quiet at \(time)" : "\(server) had trouble at \(time)",
-                    others > 0 ? "\(others == 1 ? "The other server" : "The other \(others) servers") carried on." : "")
+            let also = Set(trouble.compactMap(\.server)).subtracting([server]).count, calm = max(0, rows.count - 1 - also)
+            var more: [String] = []
+            if also > 0 { more.append(calm == 0 ? (also == 1 ? "The other server had trouble, too." : "The others had trouble, too.") : also == 1 ? "Another server had trouble, too." : "\(also) others had trouble, too.") }
+            if calm > 0 { more.append(also > 0 ? (calm == 1 ? "One carried on." : "\(calm) carried on.") : calm == 1 ? "The other server carried on." : "The other \(calm) servers carried on.") }
+            return (last.kind == .offline ? "\(server) went quiet at \(time)" : "\(server) had trouble at \(time)", more.joined(separator: " "))
         }
         let count = events.count
         return ("A calm time", count == 0 ? "Nothing happened." : count == 1 ? "One thing happened, and no server had trouble." : "\(count) things happened, and no server had trouble.")

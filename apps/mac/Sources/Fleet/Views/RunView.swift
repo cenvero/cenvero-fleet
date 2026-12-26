@@ -23,7 +23,7 @@ struct RunView: View {
                         if runner.phase == .running {
                             Button { runner.stop(in: model) } label: { Text("Stop").font(.system(size: 15, weight: .semibold)).padding(.horizontal, 14) }.buttonStyle(.glass).controlSize(.extraLarge)
                         } else {
-                            Button { runner.run(in: model) } label: { Text("Run").font(.system(size: 15, weight: .semibold)).padding(.horizontal, 14) }
+                            Button { runner.run(in: model) } label: { Text("Run").font(.system(size: 15, weight: .semibold)).foregroundStyle(Glow.onAccent).padding(.horizontal, 14) }
                                 .buttonStyle(.glassProminent).tint(Glow.accent).controlSize(.extraLarge)
                                 .disabled(runner.command.isEmpty || runner.targets.isEmpty)
                         }
