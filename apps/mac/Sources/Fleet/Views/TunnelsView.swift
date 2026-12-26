@@ -20,7 +20,7 @@ struct TunnelsView: View {
         WorkSplit {
             VStack(spacing: 0) {
                 Head(text: "Tunnels", more: "\(tunnels.count)") { Button("New tunnel") { model.details = true; making = true }.buttonStyle(.normal).disabled(model.servers.isEmpty) }
-                Rows(items: tunnels, selection: $selected, width: 750) {
+                Rows(items: tunnels, selection: Binding(get: { selected }, set: { selected = $0; making = false }), width: 750) {
                     Columns {
                         Text("Name").column(150)
                         Text("On this Mac").column(156)
@@ -30,7 +30,7 @@ struct TunnelsView: View {
                         Color.clear.column(84)
                     }
                     if tunnels.isEmpty {
-                        Beginning(title: "No tunnels", text: "Reach something that only a server can reach, such as its database, from this Mac. Nobody else can use the way") {
+                        Beginning(title: "No tunnels", text: "Reach something that only a server can reach, such as its database, from this Mac. Only this Mac can use it") {
                             if model.servers.isEmpty { Button("Add a server") { model.addingServer = true }.buttonStyle(model.primary) }
                         }
                     }
@@ -54,7 +54,6 @@ struct TunnelsView: View {
             else if server.isEmpty { server = model.servers.first?.name ?? "" }
         }
         .onAppear { selected = tunnels.first?.id }
-        .onChange(of: selected) { if selected != nil { making = false } }
         .task(id: names + [String(reload)]) { await load() }
     }
 
