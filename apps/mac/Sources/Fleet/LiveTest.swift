@@ -90,6 +90,83 @@ enum LiveTest {
         try? FileManager.default.removeItem(at: place)
     }
 
+    /// Who may do what: an access can do what its ticks say, and nothing else.
+    private static func safety(_ model: AppModel, _ window: NSWindow, _ client: FleetClient, _ name: String) async throws {
+        let features = model.features
+        for one in ["secrets", "tokens", "rules", "keys", "log", "tags"] { check("the daemon offers \(one)", features.has(one)) }
+        guard features.has("tokens"), let other = model.servers.map(\.name).first(where: { $0 != name }) else { return }
+
+        try await client.setSecret("live-password", to: "correct horse", isNew: true)
+        await until("a secret is stored", "\(features.secrets)") { features.secrets.map(\.name) == ["live-password"] }
+        do { try await client.setSecret("live-password", to: "another", isNew: true); check("a new secret never replaces one", false) } catch let error as FleetError { check("a new secret never replaces one", error.code == "exists", "\(error)") }
+
+        func access(_ title: String, _ rights: [Right], servers: [String]) async throws -> String {
+            try await client.createToken(.init(name: title, kind: "script", servers: servers, allowCommands: rights.flatMap(\.commands), readOnlyDefault: true, destructiveAllowed: rights.contains(where: \.changes), expires: .now.addingTimeInterval(3600)))
+        }
+        let looker = try await access("Only looks", [.see, .logs], servers: []), worker = try await access("Runs commands", [.commands], servers: [name])
+        await until("two accesses are on the list", "\(features.tokens)") { features.tokens.count == 2 }
+        check("the list says what they may", features.tokens.first { $0.name == "Runs commands" }?.rights.may.first == "Run commands", "\(features.tokens.map(\.rights))")
+        var ran = await fleet(["status"], as: looker)
+        check("who may look can look", ran.code == 0, ran.text)
+        ran = await fleet(["exec", name, "echo no"], as: looker)
+        check("who may look runs nothing", ran.code != 0 && ran.text.contains("denied"), ran.text)
+        ran = await fleet(["exec", name, "echo answer-$((40+2))"], as: worker)
+        check("who may run commands does", ran.code == 0 && ran.text.contains("answer-42"), ran.text)
+        ran = await fleet(["exec", other, "echo no"], as: worker)
+        check("but on no other server", ran.code != 0 && ran.text.contains("denied"), ran.text)
+        ran = await fleet(["logs", name], as: worker)
+        check("and nothing else", ran.code != 0 && ran.text.contains("denied"), ran.text)
+        await until("its use is counted", "\(features.tokens)") { features.tokens.first { $0.name == "Runs commands" }?.use?.count ?? 0 > 0 }
+        model.security = .access; model.show(.security)
+        await Snapshots.shoot(window, "\(folder)/live-14-access.png")
+        if let token = features.tokens.first(where: { $0.name == "Runs commands" }) { try await client.revokeToken(token.prefix) }
+        ran = await fleet(["exec", name, "echo no"], as: worker)
+        check("a revoked access is worth nothing", ran.code != 0 && ran.text.contains("denied"), ran.text)
+
+        let before = features.rules
+        var rules = before
+        rules.ask.append("live-test-asks"); rules.never.append("live-test-never")
+        try await client.saveRules(rules, before: before)
+        await until("rules are saved", "\(features.rules)") { features.rules.never.contains("live-test-never") }
+        var verdicts: [String?] = []
+        for command in ["echo live-test-asks", "x live-test-never", "uptime"] { verdicts.append(try await client.testRules(command, output: false).result) }
+        check("a command is held against them", verdicts == ["ask", "never", "allow"], "\(verdicts)")
+        do { try await client.saveRules(before, before: before); check("nobody's change is overwritten", false) } catch let error as FleetError { check("nobody's change is overwritten", error.code == "conflict", "\(error)") }
+        model.security = .rules
+        await Snapshots.shoot(window, "\(folder)/live-15-rules.png")
+        try await client.saveRules(before, before: features.rules)
+
+        check("the key is known", features.keys?.keys.contains { $0.current && $0.postQuantum } == true, "\(String(describing: features.keys))")
+        let plan = try await client.keyPlan()
+        check("a new key could be made", (plan.blockers ?? []).isEmpty && (plan.direct ?? []).count == 3, "\(plan)")
+        model.security = .keys
+        await Snapshots.shoot(window, "\(folder)/live-16-keys.png")
+
+        let page = try await client.logPage("live-password")
+        check("the log knows of the secret, not of its value", page.entries.contains { $0.target?.contains("live-password") == true } && !"\(page)".contains("correct horse"), "\(page)")
+        let proof = try await client.proveLog()
+        check("nobody has changed the log", !proof.supported || proof.intact, "\(proof)")
+        model.security = .log
+        await Snapshots.shoot(window, "\(folder)/live-17-log.png")
+        try await client.removeSecret("live-password")
+        await until("a secret can be removed", "\(features.secrets)") { features.secrets.isEmpty }
+    }
+
+    /// The command line with an access of its own.
+    private static func fleet(_ arguments: [String], as token: String) async -> (code: Int32, text: String) {
+        let run = Process(), out = Pipe(), environment = ProcessInfo.processInfo.environment
+        guard let program = environment["FLEET_PROGRAM"] else { return (-1, "no FLEET_PROGRAM") }
+        run.executableURL = URL(filePath: program)
+        run.arguments = arguments
+        run.environment = environment.merging(["FLEET_TOKEN": token]) { $1 }
+        (run.standardOutput, run.standardError, run.standardInput) = (out, out, FileHandle.nullDevice)
+        do { try run.run() } catch { return (-1, "\(error)") }
+        let end = Date.now.addingTimeInterval(40)
+        while run.isRunning && Date.now < end { try? await Task.sleep(for: .milliseconds(50)) }
+        if run.isRunning { run.terminate(); return (-1, "it did not end") }
+        return (run.terminationStatus, String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
+    }
+
     private static func curl(_ address: String) async -> String {
         let curl = Process(), out = Pipe()
         curl.executableURL = URL(filePath: "/usr/bin/curl")
@@ -130,6 +207,7 @@ enum LiveTest {
 
         try await jobs(model, window, name)
         try await tunnelsAndJobs(model, window, client, name)
+        try await safety(model, window, client, name)
 
         model.open(name)
         await Snapshots.shoot(window, "\(folder)/live-5-server.png")

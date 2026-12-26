@@ -227,10 +227,12 @@ struct SecretEditor: View {
         Task {
             defer { busy = false }
             do {
-                if random { try await client.makeSecret(key, length: length) }
-                else { try await client.setSecret(key, to: value) }
+                if !random { try await client.setSecret(key, to: value, isNew: secret == nil) }
+                else if secret == nil { try await client.makeSecret(key, length: length) }
+                else { try await client.rotateSecret(key, length: length) }
+                try? await model.features.refresh(["secrets"])
                 dismiss()
-            } catch { errorText = "Fleet couldn’t save this secret. Check the name and try again." }
+            } catch { errorText = error.localizedDescription }
         }
     }
 }

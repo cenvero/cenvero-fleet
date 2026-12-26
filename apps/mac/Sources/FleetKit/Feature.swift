@@ -241,9 +241,11 @@ public extension FleetClient {
 
     func secrets() async throws -> [Feature.Secret] { struct Answer: Decodable { var secrets: [Feature.Secret] }; let answer: Answer = try await get("/api/app/secrets/list"); return answer.secrets }
     /// The value travels in the body of the request and never comes back.
-    func setSecret(_ name: String, to value: String) async throws { try await post("/api/app/secrets/set", json: ["name": .text(name), "value": .text(value)]) }
+    /// A new one never replaces another of that name.
+    func setSecret(_ name: String, to value: String, isNew: Bool) async throws { try await post("/api/app/secrets/set", json: ["name": .text(name), "value": .text(value), "new": .flag(isNew)]) }
     func makeSecret(_ name: String, length: Int) async throws { try await post("/api/app/secrets/make", json: ["name": .text(name), "length": .number(length)]) }
-    func rotateSecret(_ name: String) async throws { try await post("/api/app/secrets/rotate", json: ["name": .text(name)]) }
+    /// Another value for one that is there, thought of by the daemon.
+    func rotateSecret(_ name: String, length: Int) async throws { try await post("/api/app/secrets/rotate", json: ["name": .text(name), "length": .number(length)]) }
     func removeSecret(_ name: String) async throws { try await post("/api/app/secrets/remove", json: ["name": .text(name)]) }
 
     func tokens() async throws -> [Feature.Token] { struct Answer: Decodable { var tokens: [Feature.Token] }; let answer: Answer = try await get("/api/app/tokens/list"); return answer.tokens }
