@@ -24,7 +24,7 @@ struct ApprovalsView: View {
                             Text(approval.server).font(.unit(13, .medium)).frame(width: 130, alignment: .leading)
                             Text("Asked \(model.ago(approval.requested))" + " by \(Wording.who(approval.requestedBy))").font(.system(size: 13)).foregroundStyle(Ink.text2).lineLimit(1).help(approval.command)
                             Spacer()
-                            Text(approval.status.capitalized).font(.system(size: 13)).foregroundStyle(approval.status == "failed" ? Ink.red : Ink.text3)
+                            Text(Self.outcome(approval.status)).font(.system(size: 13)).foregroundStyle(approval.status == "failed" ? Ink.red : Ink.text3)
                         }
                         .padding(.vertical, 10)
                         .overlay(alignment: .top) { Ink.line.frame(height: 1) }
@@ -48,10 +48,7 @@ struct ApprovalsView: View {
             }
             .controlSize(.large)
             if let task = approval.task, let offer = model.jobs.offer(task) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(offer.title).font(.system(size: 16, weight: .semibold))
-                    if let about = offer.about { Text(about).font(.reading).foregroundStyle(Ink.text2) }
-                }
+                if let about = offer.about { Text(about).font(.reading) }
                 // Fleet's own job, unchanged; its conditions cannot make it another one.
                 DisclosureGroup("What exactly runs") {
                     VStack(alignment: .leading, spacing: 14) { exactly(approval); conditions(approval) }.padding(.top, 8)
@@ -69,8 +66,19 @@ struct ApprovalsView: View {
         .panel(padding: 22)
     }
 
+    private static func outcome(_ status: String) -> String {
+        switch status {
+        case "executed": "Approved and done"
+        case "failed": "Approved, but it failed"
+        default: status.capitalized
+        }
+    }
+
     private func title(_ approval: API.Approval) -> String {
-        guard let run = approval.ansible else { return "On \(approval.server)" }
+        guard let run = approval.ansible else {
+            guard let task = approval.task, let offer = model.jobs.offer(task) else { return "On \(approval.server)" }
+            return task == "restart" ? "Restart \(approval.server)" : "\(offer.title) on \(approval.server)"
+        }
         let name = run.playbook.flatMap { $0.split { $0 == "/" || $0 == "\\" }.last }
         return name.map { "Playbook \($0)" } ?? "A playbook run"
     }
