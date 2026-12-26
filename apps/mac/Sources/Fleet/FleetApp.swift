@@ -41,7 +41,7 @@ struct FleetApp: App {
                     Divider()
                     Button("Look for Updates") { model.jobs.ask("check-updates", on: names, in: model) }.keyboardShortcut("u")
                     Button("Install Updates…") { model.jobs.ask("install-updates", on: names, in: model) }
-                    Button("Restart a Service…") { model.jobs.ask("service", on: names, with: ["action": "restart"], in: model) }
+                    Button("Restart a Service…") { model.jobs.ask("service", on: names, with: ["action": "restart"], in: model) }.disabled(!model.jobs.can("service", names.compactMap(model.server)))
                     Button("Restart…") { model.jobs.ask("restart", on: names, in: model) }.keyboardShortcut("r", modifiers: [.command, .shift])
                 }
                 .disabled(names.isEmpty)

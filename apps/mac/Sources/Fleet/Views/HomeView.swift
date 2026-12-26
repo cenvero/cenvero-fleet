@@ -22,12 +22,12 @@ struct HomeView: View {
 
     /// What can be done with the marked servers.
     private var actions: some View {
-        let names = model.marked.sorted()
+        let names = model.marked.sorted(), servers = names.compactMap(model.server), jobs = model.jobs
         return HStack(spacing: 10) {
             Text(names.count == 1 ? names[0] : "\(names.count) servers").font(.system(size: 14, weight: .semibold)).contentTransition(.numericText()).padding(.horizontal, 8)
-            Button { model.jobs.ask("install-updates", on: names, in: model) } label: { Label("Install updates", systemImage: "arrow.down.circle") }
-            Button { model.jobs.ask("service", on: names, with: ["action": "restart"], in: model) } label: { Label("Restart a service", systemImage: "gearshape.2") }
-            Button { model.jobs.ask("restart", on: names, in: model) } label: { Label("Restart", systemImage: "arrow.clockwise") }
+            if jobs.can("install-updates", servers) { Button { jobs.ask("install-updates", on: names, in: model) } label: { Label("Install updates", systemImage: "arrow.down.circle") } }
+            if jobs.can("service", servers) { Button { jobs.ask("service", on: names, with: ["action": "restart"], in: model) } label: { Label("Restart a service", systemImage: "gearshape.2") } }
+            if jobs.can("restart", servers) { Button { jobs.ask("restart", on: names, in: model) } label: { Label("Restart", systemImage: "arrow.clockwise") } }
             Menu { ServerActions(names: names) } label: { Image(systemName: "ellipsis") }.menuIndicator(.hidden).fixedSize().accessibilityLabel("More")
             Button { withAnimation(.smooth(duration: 0.2)) { model.marked = [] } } label: { Image(systemName: "xmark") }.accessibilityLabel("Mark none").keyboardShortcut(.cancelAction)
         }

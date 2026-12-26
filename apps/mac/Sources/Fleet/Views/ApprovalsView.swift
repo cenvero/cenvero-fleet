@@ -47,14 +47,26 @@ struct ApprovalsView: View {
                 Button("Approve and run") { decide(approval, true) }.buttonStyle(.glassProminent)
             }
             .controlSize(.large)
-            Text("Exactly this would run:").font(.system(size: 13)).foregroundStyle(Ink.text2)
-            // Invisible characters could hide what a command does.
-            Text(approval.unusualCharacters == true ? approval.command.debugDescription : approval.command).font(.code(13)).lineSpacing(5).foregroundStyle(Glow.text).textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading).padding(16)
-                .background(Color(hex: 0x1A1B18), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            if let task = approval.task, let offer = model.jobs.offer(task) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(offer.title).font(.system(size: 16, weight: .semibold))
+                    if let about = offer.about { Text(about).font(.reading).foregroundStyle(Ink.text2) }
+                }
+                DisclosureGroup("What exactly runs") { exactly(approval).padding(.top, 8) }.font(.system(size: 13))
+            } else {
+                Text("Exactly this would run:").font(.system(size: 13)).foregroundStyle(Ink.text2)
+                exactly(approval)
+            }
             if approval.unusualCharacters == true { Label("This command has invisible characters. They are shown as codes.", systemImage: "exclamationmark.triangle.fill").foregroundStyle(Ink.red) }
         }
         .panel(padding: 22)
+    }
+
+    private func exactly(_ approval: API.Approval) -> some View {
+        // Invisible characters could hide what a command does.
+        Text(approval.unusualCharacters == true ? approval.command.debugDescription : approval.command).font(.code(13)).lineSpacing(5).foregroundStyle(Glow.text).textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(16)
+            .background(Color(hex: 0x1A1B18), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
     }
 
     private func decide(_ approval: API.Approval, _ yes: Bool) {

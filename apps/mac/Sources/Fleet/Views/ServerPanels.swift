@@ -49,7 +49,7 @@ private struct ServiceLine: View {
                 Text(service.failed ? "Has failed" : service.isRunning ? service.description ?? "Running" : "Not running").font(.system(size: 12.5)).foregroundStyle(service.failed ? Ink.red : Ink.text3).lineLimit(1)
             }
             Spacer()
-            if busy { ProgressView().controlSize(.small) } else {
+            if busy { ProgressView().controlSize(.small) } else if model.jobs.can("service", [model.server(server)].compactMap(\.self)) {
                 Button(service.isRunning ? "Restart" : "Start") { model.jobs.ask("service", on: [server], with: ["unit": service.name, "action": service.isRunning ? "restart" : "start"], in: model) }
                     .buttonStyle(.glass).opacity(hovering || service.failed ? 1 : 0)
             }
@@ -174,16 +174,16 @@ struct NetworkPanel: View {
     var record: API.ServerDetail.Record?
 
     var body: some View {
-        let ports = (record?.openPorts ?? []).sorted()
+        let ports = (record?.openPorts ?? []).sorted(), possible = model.jobs.can("open-port", [model.server(server)].compactMap(\.self))
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 14) {
                 Image(systemName: record?.firewall?.enabled == true ? "checkmark.shield.fill" : "shield.slash").font(.system(size: 20, weight: .medium)).foregroundStyle(record?.firewall?.enabled == true ? Ink.green : Ink.text3)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(record?.firewall?.enabled == true ? "The firewall is on" : "No firewall that Fleet knows of").font(.system(size: 15, weight: .semibold))
-                    Text(ports.isEmpty ? "Fleet has opened no ports here." : "Open to others: \(ports.count == 1 ? "one port" : "\(ports.count) ports")").font(.system(size: 13)).foregroundStyle(Ink.text2)
+                    Text(!possible ? "Fleet manages the firewall of Linux servers only." : ports.isEmpty ? "Fleet has opened no ports here." : "Open to others: \(ports.count == 1 ? "one port" : "\(ports.count) ports")").font(.system(size: 13)).foregroundStyle(Ink.text2)
                 }
                 Spacer()
-                Button("Open a port…") { model.jobs.ask("open-port", on: [server], in: model) }.buttonStyle(.glass).controlSize(.large)
+                if possible { Button("Open a port…") { model.jobs.ask("open-port", on: [server], in: model) }.buttonStyle(.glass).controlSize(.large) }
             }
             .padding(20)
             ForEach(ports, id: \.self) { port in
@@ -192,7 +192,7 @@ struct NetworkPanel: View {
                     Text(verbatim: "\(port)").font(.system(size: 15, weight: .semibold)).monospacedDigit().frame(width: 62, alignment: .leading)
                     Text(KnownPort.name(port)).font(.system(size: 14))
                     Spacer()
-                    Button("Close…") { model.jobs.ask("close-port", on: [server], with: ["port": "\(port)"], in: model) }.buttonStyle(.glass)
+                    if possible { Button("Close…") { model.jobs.ask("close-port", on: [server], with: ["port": "\(port)"], in: model) }.buttonStyle(.glass) }
                 }
                 .padding(.horizontal, 20).padding(.vertical, 12)
             }

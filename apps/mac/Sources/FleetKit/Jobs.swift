@@ -17,7 +17,11 @@ public enum Job {
         public var about: String?
         /// What the user has to know, and agree to, before it starts.
         public var confirm: String?
+        /// Where it exists.
+        public var systems: [String]?
         public var params: [Param]?
+
+        public func works(on server: Server) -> Bool { server.os.isEmpty || systems?.contains(server.os) != false }
     }
 
     /// What came out, as data. Each job fills in what it is about.
@@ -71,6 +75,8 @@ public enum Job {
             return Double((results ?? []).filter(\.state.isOver).count) / Double(total)
         }
         public var problems: Int { (results ?? []).filter { $0.state == .failed || $0.state == .refused }.count }
+        /// Looking can be stopped at any time; what changes a server only before it has begun.
+        public var canStop: Bool { !isOver && (["check-updates", "compare", "disk-space"].contains(task) || results?.contains { $0.state == .pending } == true) }
         public func result(for server: String) -> Result? { results?.first { $0.server == server } }
 
         public mutating func apply(_ result: Result) {

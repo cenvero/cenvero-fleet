@@ -31,6 +31,8 @@ final class JobCenter {
     var progress: Double { active.isEmpty ? 1 : active.map(\.progress).reduce(0, +) / Double(active.count) }
 
     func offer(_ id: String) -> Job.Offer? { offers.first { $0.id == id } }
+    /// Whether all of these servers can do it.
+    func can(_ id: String, _ servers: [Server]) -> Bool { offer(id).map { offer in !servers.isEmpty && servers.allSatisfy(offer.works) } ?? false }
     func last(_ task: String) -> Job.Run? { runs.first { $0.task == task } }
     /// The newest result of a job on a server.
     func last(_ task: String, on server: String) -> (run: Job.Run, result: Job.Result)? {

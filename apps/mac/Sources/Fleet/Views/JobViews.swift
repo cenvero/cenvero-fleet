@@ -76,18 +76,19 @@ struct ServerActions: View {
     var names: [String]
 
     var body: some View {
+        let servers = names.compactMap(model.server), jobs = model.jobs
         if let name = names.first, names.count == 1 {
             Button("Open") { model.open(name) }
             Button("Open Terminal") { model.openTerminal(name) }
             Divider()
         }
-        Button("Look for Updates") { model.jobs.ask("check-updates", on: names, in: model) }
-        Button("Install Updates…") { model.jobs.ask("install-updates", on: names, in: model) }
-        Button("Restart a Service…") { model.jobs.ask("service", on: names, with: ["action": "restart"], in: model) }
-        Button("Open a Port…") { model.jobs.ask("open-port", on: names, in: model) }
+        if jobs.can("check-updates", servers) { Button("Look for Updates") { jobs.ask("check-updates", on: names, in: model) } }
+        if jobs.can("install-updates", servers) { Button("Install Updates…") { jobs.ask("install-updates", on: names, in: model) } }
+        if jobs.can("service", servers) { Button("Restart a Service…") { jobs.ask("service", on: names, with: ["action": "restart"], in: model) } }
+        if jobs.can("open-port", servers) { Button("Open a Port…") { jobs.ask("open-port", on: names, in: model) } }
         Divider()
         if let name = names.first, names.count == 1, model.server(name)?.health == .offline { Button("Try to Reconnect") { model.reconnect(name) } }
-        Button(names.count == 1 ? "Restart…" : "Restart \(names.count) Servers…") { model.jobs.ask("restart", on: names, in: model) }
+        if jobs.can("restart", servers) { Button(names.count == 1 ? "Restart…" : "Restart \(names.count) Servers…") { jobs.ask("restart", on: names, in: model) } }
     }
 }
 
@@ -247,7 +248,7 @@ private struct JobCard: View {
                     Text(summary).font(.system(size: 12.5)).foregroundStyle(.secondary)
                 }
                 Spacer()
-                if !run.isOver { Button("Stop") { model.jobs.stop(run, in: model) }.controlSize(.small) }
+                if run.canStop { Button("Stop") { model.jobs.stop(run, in: model) }.controlSize(.small) }
                 Button { withAnimation(.smooth(duration: 0.2)) { open.toggle() } } label: { Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).rotationEffect(.degrees(open ? 90 : 0)).frame(width: 20, height: 20).contentShape(Rectangle()) }
                     .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel(open ? "Hide the servers" : "Show the servers")
             }

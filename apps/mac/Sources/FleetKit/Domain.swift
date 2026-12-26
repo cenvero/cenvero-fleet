@@ -20,11 +20,13 @@ public struct Server: Identifiable, Hashable, Sendable {
     public var cpu, memory, disk: Double?
     public var uptime: String
     public var cpuHistory: [Double]
+    /// "linux", "darwin" or "windows"; empty while it is not known.
+    public var os: String
 
     public init(name: String, group: String, system: String, doing: String, health: Health = .ok,
-                cpu: Double?, memory: Double?, disk: Double?, uptime: String, cpuHistory: [Double] = []) {
+                cpu: Double?, memory: Double?, disk: Double?, uptime: String, cpuHistory: [Double] = [], os: String = "") {
         self.name = name; self.group = group; self.system = system; self.doing = doing; self.health = health
-        self.cpu = cpu; self.memory = memory; self.disk = disk; self.uptime = uptime; self.cpuHistory = cpuHistory
+        self.cpu = cpu; self.memory = memory; self.disk = disk; self.uptime = uptime; self.cpuHistory = cpuHistory; self.os = os
     }
 }
 
