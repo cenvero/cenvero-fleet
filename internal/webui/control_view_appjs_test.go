@@ -18,7 +18,9 @@ func runAppJSScenario(t *testing.T, label string, parts ...string) {
 		t.Skip("node unavailable; cannot run the app.js scenarios")
 	}
 	script := strings.Join(parts, "\n")
-	cmd := exec.Command(node, "-e", script) // #nosec G204 -- node path is resolved locally and script is built from the repository's embedded static asset
+	// On standard input: a command line may hold 32 KB on Windows.
+	cmd := exec.Command(node, "-") // #nosec G204 -- node path is resolved locally and script is built from the repository's embedded static asset
+	cmd.Stdin = strings.NewReader(script)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%s: %v\n%s", label, err, output)
 	}

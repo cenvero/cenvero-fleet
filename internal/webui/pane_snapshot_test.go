@@ -293,7 +293,9 @@ async function main() {
 main().catch((e) => { console.error(String(e && e.message || e)); process.exit(1); });
 `
 	script := stubs + helpers + "\n" + actions + "\n" + openPreview + "\n" + scenarios
-	cmd := exec.Command(node, "-e", script) // #nosec G204 -- node path is resolved locally and script is built from the repository's embedded static asset
+	// On standard input: a command line may hold 32 KB on Windows.
+	cmd := exec.Command(node, "-") // #nosec G204 -- node path is resolved locally and script is built from the repository's embedded static asset
+	cmd.Stdin = strings.NewReader(script)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("app.js pane snapshot scenarios failed: %v\n%s", err, output)
 	}
