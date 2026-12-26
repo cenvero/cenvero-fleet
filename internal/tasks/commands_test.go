@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -138,7 +139,7 @@ func TestAptFailsHalfWay(t *testing.T) {
 	b := newBox(t)
 	b.root()
 	b.apt()
-	b.file("after", strings.NewReplacer("Inst openssl", "Skip openssl", "Conf openssl", "Skip openssl").Replace(aptList))
+	b.file("after", without(aptList, "openssl"))
 	b.file("exit", "100")
 	b.want(b.run(InstallUpdates, "linux", nil), Failed, "Stopped by an error after 1 of 3 updates")
 }
@@ -330,7 +331,9 @@ func TestComparePrograms(t *testing.T) {
 	t.Parallel()
 	what := func(name string) map[string]string { return map[string]string{"what": "package", "name": name} }
 	b := newBox(t)
-	b.want(b.run(Compare, "linux", what("nginx")), Failed, "No package manager that fleet knows")
+	if runtime.GOOS != "darwin" { // a Mac may have Homebrew, which counts as one
+		b.want(b.run(Compare, "linux", what("nginx")), Failed, "No package manager that fleet knows")
+	}
 	b.program("dpkg-query", `case "$*" in
 "-W dpkg") exit 0 ;;
 *nginx) printf 'installed 1.26.3-3\n' ;;

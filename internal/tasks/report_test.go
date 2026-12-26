@@ -149,7 +149,7 @@ func installOutput(list, install, installed, after string) string {
 
 func TestReadInstallUpdates(t *testing.T) {
 	t.Parallel()
-	half := strings.ReplaceAll(aptList, "Inst openssl", "Skip openssl")
+	half := without(aptList, "openssl")
 	for name, c := range map[string]struct {
 		goos, stdout   string
 		exit           int
@@ -159,7 +159,7 @@ func TestReadInstallUpdates(t *testing.T) {
 	}{
 		"all":            {stdout: installOutput(aptList, "Setting up openssl ...\n", "0", aptNone), state: Done, summary: "3 updates installed", count: 3, security: num(2)},
 		"nothing to do":  {stdout: installOutput(aptNone, "", "0", aptNone), state: Done, summary: "Already up to date", security: num(0)},
-		"some are left":  {stdout: installOutput(aptList, "", "0", strings.ReplaceAll(aptList, "Inst zstd", "Skip zstd")), state: Done, summary: "1 update installed, 2 left", count: 1},
+		"some are left":  {stdout: installOutput(aptList, "", "0", without(aptList, "zstd")), state: Done, summary: "1 update installed, 2 left", count: 1},
 		"broke off":      {stdout: installOutput(aptList, "dpkg: error processing package\n", "100", half), exit: 100, state: Failed, summary: "Stopped by an error after 1 of 3 updates", count: 1},
 		"disk full":      {stdout: installOutput(aptList, "E: You don't have enough free space in /var/cache/apt/archives/.\n", "100", aptList), exit: 100, state: Failed, summary: "The disk is full", security: num(0)},
 		"none installed": {stdout: installOutput(aptList, "", "0", aptList), state: Failed, summary: "None of the 3 updates could be installed", security: num(0)},
@@ -332,4 +332,9 @@ func TestCheckParams(t *testing.T) {
 			t.Errorf("%s %v: %v, %v; want %v", c.task, c.in, got, err, c.want)
 		}
 	}
+}
+
+// without is apt's list after name has been updated.
+func without(list, name string) string {
+	return strings.NewReplacer("Inst "+name+" ", "Skip "+name+" ", "Conf "+name+" ", "Skip "+name+" ").Replace(list)
 }
