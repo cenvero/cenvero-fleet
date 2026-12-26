@@ -4,6 +4,7 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -14,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cenvero/fleet/internal/logs"
 	"github.com/cenvero/fleet/internal/safetext"
 	"github.com/cenvero/fleet/internal/transport"
 )
@@ -123,6 +125,10 @@ type FirewallEngine struct {
 	// Mode is how the controller reaches the agent. Anything but reverse is
 	// treated as direct.
 	Mode transport.Mode
+	// Arm, when set, makes sure that the server takes the change back in time
+	// unless a person keeps it, instead of the engine's own timer. undo is the
+	// command for that. It is not called when there is nothing to take back.
+	Arm func(undo string, delaySecs int) error
 	// BeforeOverride, when set, runs before --force-i-have-console skips a
 	// refusal (callers audit-log it there). An error stops the change.
 	BeforeOverride func(*AgentLockoutError) error
@@ -433,7 +439,14 @@ func (e *FirewallEngine) EnableSafe(backend FirewallBackend, forceIHaveConsole b
 	undoCmd := undoCommand(backend, state, tag)
 	result.UndoCmd = undoCmd
 	scheduleCmd, armErr := armSelfRevertCommand(undoCmd, undoDelaySecs, revertID)
-	if armErr == nil {
+	if e.Arm != nil {
+		if undoCmd != "true" {
+			armErr = e.Arm(undoCmd, undoDelaySecs)
+		}
+		if result.UndoScheduled = armErr == nil; armErr != nil {
+			return result, armErr
+		}
+	} else if armErr == nil {
 		out, err := e.run(scheduleCmd)
 		method := revertMethodFrom(out)
 		switch {
@@ -478,6 +491,63 @@ func (e *FirewallEngine) EnableSafe(backend FirewallBackend, forceIHaveConsole b
 		return result, fmt.Errorf("enable firewall failed: %w", err)
 	}
 	return result, nil
+}
+
+// EnableSafeOptions are the choices of EnableFirewallSafe.
+type EnableSafeOptions struct {
+	ForceIHaveConsole bool
+	UndoDelaySecs     int
+	Arm               func(undo string, delaySecs int) error // see FirewallEngine.Arm
+}
+
+// EnableFirewallSafe is FirewallEngine.EnableSafe for a server of the fleet, with
+// its records in the audit log: the attempt before the server is touched, as a
+// failed or lost reply may still have allowed a port, armed the timer or enabled
+// the firewall, and then the outcome. auditErr says that the firewall was enabled
+// but the outcome could not be recorded.
+func (a *App) EnableFirewallSafe(serverName string, opts EnableSafeOptions) (result EnableSafeResult, auditErr, err error) {
+	server, err := a.GetServer(serverName)
+	if err != nil {
+		return result, nil, err
+	}
+	// Guard the REAL agent port, from the record, never a guessed default: an
+	// allow for the wrong port would leave the actual agent connection to be
+	// dropped. A direct record without a valid port makes `enable` refuse.
+	engine := &FirewallEngine{AgentPort: server.Port, Server: server.Name, Mode: server.Mode, Exec: a.FirewallExec(serverName),
+		BeforeOverride: a.AuditLockoutOverride, Arm: opts.Arm}
+	backend, err := engine.DetectBackend()
+	if err != nil {
+		return result, nil, err
+	}
+	if backend == FirewallBackendUnknown {
+		return result, nil, fmt.Errorf("%w on %q", ErrNoFirewall, serverName)
+	}
+	entry := func(action, details string) error {
+		return a.AuditLog.Append(logs.AuditEntry{Action: action, Target: serverName, Operator: a.operator(), Details: details})
+	}
+	if err := entry("firewall.enable.attempt", fmt.Sprintf("fw --safe backend=%s mode=%s undo_after=%d force_i_have_console=%t",
+		backend, engine.mode(), opts.UndoDelaySecs, opts.ForceIHaveConsole)); err != nil {
+		return result, nil, fmt.Errorf("not enabling the firewall without an audit record: %w", err)
+	}
+	result, err = engine.EnableSafe(backend, opts.ForceIHaveConsole, opts.UndoDelaySecs)
+	var refusal *AgentLockoutError
+	switch {
+	case errors.As(err, &refusal):
+		// Refused before the firewall changed; the refusal entry is this
+		// attempt's outcome.
+		if auditErr := a.AuditLockoutRefusal(refusal); auditErr != nil {
+			err = fmt.Errorf("%w (and the refusal could not be audit-logged: %v)", err, auditErr)
+		}
+		return result, nil, err
+	case err != nil:
+		if auditErr := entry("firewall.enable.failed", fmt.Sprintf("fw --safe backend=%s mode=%s undo_scheduled=%t revert=%s overrode=%d error=%q",
+			result.Backend, result.Mode, result.UndoScheduled, result.RevertID, len(result.Overrode), err.Error())); auditErr != nil {
+			err = fmt.Errorf("%w (and the failure could not be audit-logged: %v)", err, auditErr)
+		}
+		return result, nil, err
+	}
+	return result, entry("firewall.enable", fmt.Sprintf("fw --safe backend=%s mode=%s undo_scheduled=%t revert=%s overrode=%d",
+		result.Backend, result.Mode, result.UndoScheduled, result.RevertID, len(result.Overrode))), nil
 }
 
 // overrideOrRefuse returns the refusal unless force is set; with force it runs
@@ -1736,10 +1806,11 @@ func backendState(backend FirewallBackend, dump string) (active, defaultDrop boo
 type nftInputChain struct {
 	drop  bool // its policy
 	rules int
+	lines []string // the rules
 }
 
-// nftInputChains finds the base chains on the input hook in lowercased
-// `nft list ruleset` output.
+// nftInputChains finds the base chains on the input hook in `nft list ruleset`
+// output.
 func nftInputChains(ruleset string) []nftInputChain {
 	var chains []nftInputChain
 	lines := strings.Split(ruleset, "\n")
@@ -1759,6 +1830,7 @@ func nftInputChains(ruleset string) []nftInputChain {
 			case rule == "" || strings.HasPrefix(rule, "#") || strings.HasPrefix(rule, "comment "):
 			default:
 				c.rules++
+				c.lines = append(c.lines, rule)
 			}
 		}
 		if hooked {

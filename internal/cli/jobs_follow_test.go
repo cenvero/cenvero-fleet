@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/jobs"
 	"github.com/cenvero/fleet/pkg/proto"
 )
 
@@ -162,7 +163,7 @@ func TestRedactedLogHoldsAnUnfinishedLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out strings.Builder
-	l := &redactedLog{out: &out, store: store}
+	l := &redactedLog{out: &out, mask: jobs.NewMask(store, nil)}
 	l.write("50%")
 	if out.String() != "50%" {
 		t.Fatalf("without patterns = %q", out.String())
@@ -185,8 +186,8 @@ func TestRedactedLogHoldsAnUnfinishedLine(t *testing.T) {
 		t.Fatalf("got %q, want %q", out.String(), want)
 	}
 	out.Reset()
-	l.write(strings.Repeat("x", maxHeldLogLine+1))
-	if out.Len() != maxHeldLogLine+1 {
+	l.write(strings.Repeat("x", jobs.MaxHeldLine+1))
+	if out.Len() != jobs.MaxHeldLine+1 {
 		t.Fatal("an endless line is held back without limit")
 	}
 }

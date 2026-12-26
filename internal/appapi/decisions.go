@@ -18,6 +18,7 @@ import (
 	"github.com/cenvero/fleet/internal/safetext"
 	"github.com/cenvero/fleet/internal/tasks"
 	"github.com/cenvero/fleet/internal/version"
+	"github.com/cenvero/fleet/internal/webui"
 )
 
 const (
@@ -41,13 +42,7 @@ type approvalInfo struct {
 	Conditions []condition `json:"conditions,omitempty"`
 }
 
-// condition is one of them, in words. Code says that Value is text for a
-// computer.
-type condition struct {
-	Label string `json:"label"`
-	Value string `json:"value"`
-	Code  bool   `json:"code,omitempty"`
-}
+type condition = webui.Condition
 
 // approvalConditions puts the options of a request into words. Whoever decides
 // has to see all of them, so a new option needs a line here.
@@ -60,7 +55,7 @@ func approvalConditions(approval core.Approval) []condition {
 		if safetext.Terminal(strings.ReplaceAll(value, "\t", " "), true) != strings.ReplaceAll(value, "\t", " ") {
 			value, code = strconv.Quote(value), true // with what does not show
 		}
-		out = append(out, condition{label, value, code})
+		out = append(out, condition{Label: label, Value: value, Code: code})
 	}
 	if run := approval.PlaybookRun(); run != nil {
 		add("Playbook", run.Title, false)

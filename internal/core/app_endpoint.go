@@ -70,6 +70,10 @@ func (a *App) LocalView(source string) (*App, error) {
 	return view, nil
 }
 
+// ServerRemoved reports whether a server is known to be gone from the fleet. In
+// any doubt it is not.
+func (a *App) ServerRemoved(name string) bool { return a.serverRemoved(name) }
+
 // ActsForToken reports whether this App was opened under an RBAC token.
 func (a *App) ActsForToken() bool { return strings.HasPrefix(a.actingOperator, "token:") }
 

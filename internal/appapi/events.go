@@ -30,7 +30,19 @@ const (
 	topicTasks     = "tasks"
 	topicUpdates   = "updates"
 	topicConfig    = "config"
+	topicNow       = "now"
+	topicGlance    = "glance"
 )
+
+// follows are the topics that change along with others. Extensions name theirs
+// after their feature.
+var follows = map[string][]string{
+	topicTasks: {topicNow}, topicExec: {topicNow}, topicApprovals: {topicNow}, topicUpdates: {topicNow},
+	webui.TopicTransfers: {topicNow, topicGlance}, webui.TopicTerminals: {topicNow, topicGlance},
+	"playbooks.runs": {topicNow}, "ansible.runs": {topicNow},
+	"tunnels": {topicNow, topicGlance}, "jobs": {topicNow, topicGlance}, "guards": {topicNow, topicGlance}, "syncs": {topicNow, topicGlance},
+	"schedules": {topicGlance}, "health": {topicGlance}, "drift": {topicGlance}, "backups": {topicGlance},
+}
 
 const (
 	// eventInterval is the shortest time between two notifications.
@@ -42,6 +54,9 @@ const (
 	maxEventStreams = 32
 	// maxWatchedEntries bounds how many files of a watched folder are looked at.
 	maxWatchedEntries = 5000
+	// glanceInterval is the shortest time between two notifications of "glance",
+	// which stands for a bit of everything.
+	glanceInterval = time.Second
 )
 
 // events tells connected apps what changed. Changes made in this process are
@@ -55,6 +70,9 @@ type events struct {
 	streams  map[*eventStream]struct{}
 	watched  []watchedPath
 	watching bool
+	// moving, when set, says that something goes on whose progress nobody
+	// reports.
+	moving func() bool
 }
 
 // eventStream collects the topics one client was not told about yet.
@@ -62,6 +80,17 @@ type eventStream struct {
 	topics map[string]struct{}
 	rev    uint64
 	wake   chan struct{} // has room for one
+	// glanced is when "glance" was last told, and held that it is to be told
+	// later.
+	glanced time.Time
+	held    bool
+}
+
+func (s *eventStream) stir() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
 }
 
 type watchedPath struct {
@@ -79,7 +108,9 @@ func newEvents(ctx context.Context, configDir string) *events {
 	e.watchAll([]string{topicApprovals, topicInsights}, core.ApprovalsPath(configDir))
 	e.watchAll([]string{topicHistory}, core.JobsPath(configDir), core.AuditLogPath(configDir))
 	e.watchAll([]string{topicUpdates, topicInsights}, core.UpdateCachePath(configDir))
-	e.watchAll([]string{topicConfig}, core.ConfigPath(configDir))
+	e.watchAll([]string{topicConfig, topicGlance}, core.ConfigPath(configDir))
+	e.watchAll([]string{topicGlance}, core.SecretsPath(configDir), core.TokensPath(configDir), core.CmdPolicyPath(configDir), core.PolicyPath(configDir),
+		core.NotifyPath(configDir), core.TagsPath(configDir), in("templates"), in("automations"))
 	return e
 }
 
@@ -104,12 +135,12 @@ func (e *events) notify(topics ...string) {
 	for s := range e.streams {
 		for _, topic := range topics {
 			s.topics[topic] = struct{}{}
+			for _, along := range follows[topic] {
+				s.topics[along] = struct{}{}
+			}
 		}
 		s.rev = e.rev
-		select {
-		case s.wake <- struct{}{}:
-		default:
-		}
+		s.stir()
 	}
 }
 
@@ -175,6 +206,9 @@ func (e *events) look() bool {
 	}
 	watched := slices.Clone(e.watched)
 	e.mu.Unlock()
+	if e.moving != nil && e.moving() {
+		e.notify(topicNow)
+	}
 
 	var changed []string
 	for i := range watched {
@@ -219,10 +253,25 @@ func (e *events) take(s *eventStream) ([]string, uint64) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	topics := make([]string, 0, len(s.topics))
+	_, glance := s.topics[topicGlance]
+	early := glanceInterval - time.Since(s.glanced)
 	for topic := range s.topics {
-		topics = append(topics, topic)
+		if topic != topicGlance || early <= 0 {
+			topics = append(topics, topic)
+		}
 	}
 	clear(s.topics)
+	switch {
+	case !glance:
+	case early <= 0:
+		s.glanced, s.held = time.Now(), false
+	default:
+		s.topics[topicGlance] = struct{}{}
+		if !s.held {
+			s.held = true
+			time.AfterFunc(early, s.stir)
+		}
+	}
 	slices.Sort(topics)
 	return topics, s.rev
 }

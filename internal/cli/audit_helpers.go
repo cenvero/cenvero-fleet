@@ -18,16 +18,8 @@ func auditLocal(configDir, action, target, details string) {
 	_ = core.AuditEvent(configDir, core.OperatorName(configDir, actingOperator), action, target, details)
 }
 
-// redactForAudit applies the configured output-redaction policy to text bound
-// for the audit log (e.g. a staged command). If the policy cannot be loaded the
-// text is withheld rather than written unredacted.
-func redactForAudit(configDir, text string) string {
-	store, err := core.NewRedactStore(configDir)
-	if err != nil || store == nil {
-		return "[withheld: redaction policy unavailable]"
-	}
-	return store.Redact(text)
-}
+// redactForAudit is core.RedactForAudit.
+func redactForAudit(configDir, text string) string { return core.RedactForAudit(configDir, text) }
 
 // redactOutput is redactForAudit for output about to be printed, for the
 // commands that have to finish whatever the state of the policy. Empty output

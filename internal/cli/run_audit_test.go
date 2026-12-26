@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/guards"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/pkg/proto"
 	"github.com/spf13/cobra"
@@ -142,7 +143,7 @@ func TestPlaybookAndGuardOutputIsRedacted(t *testing.T) {
 	if err := os.WriteFile(core.PolicyPath(configDir), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := shownGuardResult(configDir, remote); strings.Contains(got.Stdout+got.Stderr, "hunter2") || got.Stdout == "" {
+	if got := guards.Shown(configDir, remote); strings.Contains(got.Stdout+got.Stderr, "hunter2") || got.Stdout == "" {
 		t.Fatalf("output with an unreadable policy = %+v", got)
 	}
 }

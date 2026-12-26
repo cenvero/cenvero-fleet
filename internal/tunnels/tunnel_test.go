@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
-package cli
+package tunnels
 
 import (
 	"bytes"
@@ -17,7 +17,7 @@ import (
 
 // FND-0560: an IPv6 target could not be given at all.
 func TestParseTunnelSpec(t *testing.T) {
-	for spec, want := range map[string]tunnelSpec{
+	for spec, want := range map[string]Spec{
 		"15432:5432":                {15432, "localhost", 5432},
 		"15432:10.0.0.2:5432":       {15432, "10.0.0.2", 5432},
 		"15432:db.internal:5432":    {15432, "db.internal", 5432},
@@ -26,8 +26,8 @@ func TestParseTunnelSpec(t *testing.T) {
 		"15432:[fd00::2]:5432":      {15432, "fd00::2", 5432},
 		"15432:[fe80::1%eth0]:5432": {15432, "fe80::1%eth0", 5432},
 	} {
-		if got, err := parseTunnelSpec(spec); err != nil || got != want {
-			t.Errorf("parseTunnelSpec(%q) = %+v, %v; want %+v", spec, got, err, want)
+		if got, err := ParseSpec(spec); err != nil || got != want {
+			t.Errorf("ParseSpec(%q) = %+v, %v; want %+v", spec, got, err, want)
 		}
 	}
 	for spec, reason := range map[string]string{
@@ -44,13 +44,13 @@ func TestParseTunnelSpec(t *testing.T) {
 		"15432:a:b:80":      "brackets",
 		"127.0.0.1:8080:80": "local port",
 	} {
-		if got, err := parseTunnelSpec(spec); err == nil || !strings.Contains(err.Error(), reason) {
-			t.Errorf("parseTunnelSpec(%q) = %+v, %v; want an error with %q", spec, got, err, reason)
+		if got, err := ParseSpec(spec); err == nil || !strings.Contains(err.Error(), reason) {
+			t.Errorf("ParseSpec(%q) = %+v, %v; want an error with %q", spec, got, err, reason)
 		}
 	}
 	for host, want := range map[string]bool{"localhost": true, "127.0.0.2": true, "::1": true, "::": false, "0.0.0.0": false, "fd00::2": false, "db": false} {
-		if got := isLoopbackTunnelTarget(host); got != want {
-			t.Errorf("isLoopbackTunnelTarget(%q) = %t", host, got)
+		if got := IsLoopback(host); got != want {
+			t.Errorf("IsLoopback(%q) = %t", host, got)
 		}
 	}
 }
@@ -78,7 +78,7 @@ func (d *fakeTunnelDialer) Dial(network, addr string) (net.Conn, error) {
 func (d *fakeTunnelDialer) Done() <-chan struct{} { return d.done }
 func (d *fakeTunnelDialer) Close() error          { d.closeOnce.Do(func() { close(d.done) }); return nil }
 
-func startTunnel(t *testing.T, dialer tunnelDialer, target string) (addr string, stop context.CancelFunc, result chan error, out *bytes.Buffer) {
+func startTunnel(t *testing.T, dialer Dialer, target string) (addr string, stop context.CancelFunc, result chan error, out *bytes.Buffer) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -88,7 +88,7 @@ func startTunnel(t *testing.T, dialer tunnelDialer, target string) (addr string,
 	t.Cleanup(cancel)
 	out = &bytes.Buffer{}
 	result = make(chan error, 1)
-	go func() { result <- runTunnel(ctx, ln, dialer, target, out) }()
+	go func() { result <- Forward(ctx, ln, dialer, target, out) }()
 	return ln.Addr().String(), cancel, result, out
 }
 
@@ -114,7 +114,7 @@ func dialLocal(t *testing.T, addr string) *net.TCPConn {
 	return c.(*net.TCPConn)
 }
 
-// FND-0558 through runTunnel: half-close, then read the answer.
+// FND-0558 through Forward: half-close, then read the answer.
 func TestTunnelHalfClose(t *testing.T) {
 	target, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -149,8 +149,8 @@ func TestTunnelEndsWithItsSession(t *testing.T) {
 	dialer := newFakeTunnelDialer(false)
 	addr, _, result, _ := startTunnel(t, dialer, "127.0.0.1:1")
 	_ = dialer.Close()
-	if err := tunnelResult(t, result); !errors.Is(err, errTunnelLost) {
-		t.Fatalf("err = %v, want %v", err, errTunnelLost)
+	if err := tunnelResult(t, result); !errors.Is(err, ErrLost) {
+		t.Fatalf("err = %v, want %v", err, ErrLost)
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 
 	"github.com/cenvero/fleet/internal/appapi"
 	"github.com/cenvero/fleet/internal/core"
@@ -25,9 +26,26 @@ import (
 // app's API.
 var appExtensions []func() appapi.Extension
 
+// appExtensionGroups lists those that add several which belong together.
+var appExtensionGroups []func() []appapi.Extension
+
+// allAppExtensions returns a new set of all of them.
+func allAppExtensions() []appapi.Extension {
+	var out []appapi.Extension
+	for _, extension := range appExtensions {
+		out = append(out, extension())
+	}
+	for _, group := range appExtensionGroups {
+		out = append(out, group()...)
+	}
+	return out
+}
+
 // appEndpoint returns the service with which `fleet daemon` serves the apps.
 func appEndpoint(cmd *cobra.Command) appapi.Endpoint {
-	return appapi.Endpoint{Build: func(ctx context.Context, daemon *core.App) (*appapi.API, func(), error) {
+	return appapi.Endpoint{Wanted: func(configDir string) bool {
+		return slices.ContainsFunc(allAppExtensions(), func(e appapi.Extension) bool { return e.Wanted != nil && e.Wanted(configDir) })
+	}, Build: func(ctx context.Context, daemon *core.App) (*appapi.API, func(), error) {
 		app, err := daemon.LocalView(core.AppAuditSource)
 		if err != nil {
 			return nil, nil, err
@@ -39,10 +57,7 @@ func appEndpoint(cmd *cobra.Command) appapi.Endpoint {
 		}
 		opts := appapi.Options{
 			App: app, Web: web, Command: appFleetCommand(app.ConfigDir),
-			Journal: followJournalFor, Policy: appCommandPolicy,
-		}
-		for _, extension := range appExtensions {
-			opts.Extensions = append(opts.Extensions, extension())
+			Journal: followJournalFor, Policy: appCommandPolicy, Extensions: allAppExtensions(),
 		}
 		return appapi.New(ctx, opts), func() { _ = app.Close() }, nil
 	}}

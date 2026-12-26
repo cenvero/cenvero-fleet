@@ -183,6 +183,8 @@ func (a *API) eventsSince(since time.Time, server string) (events []Event, cut b
 			title = fmt.Sprintf("Ran a background job (exit %d)", job.ExitCode)
 		} else if job.Status == core.JobLost {
 			title = "Lost a background job"
+		} else if job.Status == core.JobStopped {
+			title = "Stopped a background job"
 		}
 		events = append(events, Event{At: job.Started.UTC(), Kind: kindExec, Server: job.Server, Title: title, Detail: eventText(a.redactCommand(job.Command)), Ref: "job:" + strconv.Itoa(job.ID)})
 	}
@@ -215,7 +217,7 @@ func (a *API) taskJobEvent(task tasks.Task, job core.JobRecord) Event {
 		e.At = job.Finished.UTC()
 	}
 	e.Title, e.Detail = task.Done, eventText(a.tasks.installed(job.ID))
-	if job.Status == core.JobLost || job.ExitCode != 0 {
+	if job.Status != core.JobDone || job.ExitCode != 0 {
 		e.Title = task.Failed
 	}
 	return e

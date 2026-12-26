@@ -71,7 +71,8 @@ func TestChangesByOtherProcessesAreSeen(t *testing.T) {
 			t.Fatal("it stopped looking")
 		}
 		topics, _ := h.events.take(stream)
-		return topics
+		// It may come later than the change it stands for.
+		return slices.DeleteFunc(topics, func(topic string) bool { return topic == topicGlance })
 	}
 	look() // whatever happened so far
 	if got := look(); len(got) != 0 {

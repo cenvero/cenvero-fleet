@@ -40,6 +40,9 @@ type PortChange struct {
 	// Active is false for a firewall that is switched off or filters nothing,
 	// so the port was open before.
 	Active bool
+	// Unchanged says that the port was so already. Only a change with
+	// FirewallGuardOptions.Before finds out.
+	Unchanged bool
 }
 
 // portEngine returns the firewall engine for a server and what it drives.
@@ -56,8 +59,30 @@ func (a *App) portEngine(serverName string) (*FirewallEngine, ServerRecord, Fire
 	return engine, server, backend, err
 }
 
+// before calls opts.Before for the opening or closing of a port. unchanged says
+// that there is nothing to do.
+func (e *FirewallEngine) before(spec PortSpec, open bool, opts FirewallGuardOptions) (unchanged bool, err error) {
+	if opts.Before == nil {
+		return false, nil
+	}
+	view, err := e.view()
+	if err != nil {
+		return false, err
+	}
+	undo, err := view.undoPort(spec, open)
+	if err != nil || undo == "" {
+		return true, err
+	}
+	return false, opts.Before(undo)
+}
+
 // AllowPort opens a port. check, when set, may refuse the command first.
 func (a *App) AllowPort(serverName string, spec PortSpec, check func(command string) error) (PortChange, error) {
+	return a.AllowPortGuarded(serverName, spec, check, FirewallGuardOptions{})
+}
+
+// AllowPortGuarded is AllowPort with options.
+func (a *App) AllowPortGuarded(serverName string, spec PortSpec, check func(command string) error, opts FirewallGuardOptions) (PortChange, error) {
 	engine, server, backend, err := a.portEngine(serverName)
 	if err != nil {
 		return PortChange{}, err
@@ -70,6 +95,9 @@ func (a *App) AllowPort(serverName string, spec PortSpec, check func(command str
 		if err := check(command); err != nil {
 			return PortChange{}, err
 		}
+	}
+	if unchanged, err := engine.before(spec, true, opts); err != nil || unchanged {
+		return PortChange{Backend: backend, Active: true, Unchanged: unchanged}, err
 	}
 	if err := a.auditedPortChange("port.open", "allow", server.Name, backend, spec, func() error {
 		_, err := engine.run(command)
@@ -108,6 +136,12 @@ func (a *App) auditedPortChange(action, word, server string, backend FirewallBac
 // port any more. On ufw a TCP port is closed by the agent, which closes the UDP
 // port of that number with it.
 func (a *App) ClosePort(serverName string, spec PortSpec, check func(command string) error) (PortChange, error) {
+	return a.ClosePortGuarded(serverName, spec, check, FirewallGuardOptions{})
+}
+
+// ClosePortGuarded is ClosePort with options, whose override it does not use.
+func (a *App) ClosePortGuarded(serverName string, spec PortSpec, check func(command string) error, opts FirewallGuardOptions) (PortChange, error) {
+	opts.ForceIHaveConsole = false
 	engine, server, backend, err := a.portEngine(serverName)
 	if err != nil {
 		return PortChange{}, err
@@ -123,7 +157,12 @@ func (a *App) ClosePort(serverName string, spec PortSpec, check func(command str
 		}
 	}
 	if backend == FirewallBackendUFW && spec.Proto == ProtoTCP {
-		return change, a.SetPortGuarded(server.Name, spec.Port, false, FirewallGuardOptions{})
+		change.Unchanged = opts.Before != nil
+		if before := opts.Before; before != nil {
+			opts.Before = func(undo string) error { change.Unchanged = false; return before(undo) }
+		}
+		err := a.SetPortGuarded(server.Name, spec.Port, false, opts)
+		return change, err
 	}
 	if spec.Proto == ProtoTCP { // the agent is never reached over UDP
 		if err := a.firewallGate(server, "port.close", fmt.Sprintf("close port %d", spec.Port), FirewallGuardOptions{}, a.closeLockout(spec.Port)); err != nil {
@@ -138,6 +177,10 @@ func (a *App) ClosePort(serverName string, spec PortSpec, check func(command str
 		if _, drops := backendState(backend, dump); !drops {
 			return change, ErrFirewallAcceptsAll
 		}
+	}
+	if unchanged, err := engine.before(spec, false, opts); err != nil || unchanged {
+		change.Unchanged = unchanged
+		return change, err
 	}
 	return change, a.auditedPortChange("port.close", "close", server.Name, backend, spec, func() error {
 		if _, err := engine.run(command); err != nil {
@@ -154,6 +197,64 @@ func (a *App) ClosePort(serverName string, spec PortSpec, check func(command str
 		}
 		return nil
 	})
+}
+
+// ErrCannotSwitchOff: fleet has no way to switch this kind of firewall off that
+// could be taken back.
+var ErrCannotSwitchOff = errors.New("only ufw and firewalld can be switched off from here")
+
+// SwitchOffFirewall switches a server's firewall off, now and for the next
+// start of the server. check, when set, may refuse the command first.
+func (a *App) SwitchOffFirewall(serverName string, check func(command string) error, opts FirewallGuardOptions) (PortChange, error) {
+	engine, server, backend, err := a.portEngine(serverName)
+	if err != nil {
+		return PortChange{}, err
+	}
+	change := PortChange{Backend: backend}
+	command, undo := "", ""
+	switch backend {
+	case FirewallBackendUFW:
+		command, undo = "ufw disable", "ufw --force enable"
+	case FirewallBackendFirewalld:
+		command, undo = "systemctl disable --now firewalld", "systemctl enable --now firewalld"
+	default:
+		return change, ErrCannotSwitchOff
+	}
+	view, err := engine.view()
+	if err != nil {
+		return change, err
+	}
+	if !view.Active && view.Unreadable == "" {
+		change.Unchanged = true
+		return change, nil
+	}
+	if view.bootState == triNo {
+		undo = "systemctl start firewalld"
+	}
+	if check != nil {
+		if err := check(command); err != nil {
+			return change, err
+		}
+	}
+	if opts.Before != nil {
+		if err := opts.Before(undo); err != nil {
+			return change, err
+		}
+	}
+	if backend == FirewallBackendUFW {
+		return change, a.SetFirewall(server.Name, false)
+	}
+	entry := logs.AuditEntry{Action: "firewall.disable.attempt", Target: server.Name, Operator: a.operator(), Details: "backend=" + string(backend)}
+	if err := a.AuditLog.Append(entry); err != nil {
+		return change, fmt.Errorf("not switching the firewall off without an audit record: %w", err)
+	}
+	if _, err := engine.run(command); err != nil {
+		entry.Action = "firewall.disable.failed"
+		entry.Details += fmt.Sprintf(" error=%q", err.Error())
+		return change, errors.Join(err, a.AuditLog.Append(entry))
+	}
+	entry.Action = "firewall.disable"
+	return change, a.AuditLog.Append(entry)
 }
 
 // closeLockout decides for firewallGate whether closing port cuts fleet off.

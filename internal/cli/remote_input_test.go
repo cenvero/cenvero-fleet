@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/jobs"
 )
 
 // runFleetWithInput is runExecFleet with something on standard input.
@@ -197,12 +198,12 @@ func TestJobSecrets(t *testing.T) {
 	fake.mu.Lock()
 	fake.behave["srv"] = fakeExecBehavior{stdout: "x"}
 	fake.mu.Unlock()
-	jobs, _ := json.Marshal(rec)
-	if strings.Contains(r.combined+string(jobs), "s3cr3t-value") {
-		t.Fatalf("the value is shown:\n%s\n%s", r.combined, jobs)
+	record, _ := json.Marshal(rec)
+	if strings.Contains(r.combined+string(record), "s3cr3t-value") {
+		t.Fatalf("the value is shown:\n%s\n%s", r.combined, record)
 	}
 
-	values, gone, err := jobLogSecrets(dir, rec)
+	values, gone, err := jobs.LogSecrets(dir, rec)
 	if err != nil || len(gone) != 0 || len(values) != 1 {
 		t.Fatalf("log secrets = %d, %v, %v", len(values), gone, err)
 	}
@@ -211,7 +212,7 @@ func TestJobSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	log := &redactedLog{out: &out, store: store, secrets: values}
+	log := &redactedLog{out: &out, mask: jobs.NewMask(store, values)}
 	log.write("using s3cr3t-")
 	log.write("value now\nend")
 	log.end()
@@ -221,7 +222,7 @@ func TestJobSecrets(t *testing.T) {
 	if err := secrets.Remove("db"); err != nil {
 		t.Fatal(err)
 	}
-	if _, gone, err := jobLogSecrets(dir, rec); err != nil || !slices.Equal(gone, []string{"db"}) {
+	if _, gone, err := jobs.LogSecrets(dir, rec); err != nil || !slices.Equal(gone, []string{"db"}) {
 		t.Fatalf("a secret that is gone: %v, %v", gone, err)
 	}
 }

@@ -4,12 +4,10 @@
 package cli
 
 import (
-	"errors"
 	"fmt"
 	"io"
 
 	"github.com/cenvero/fleet/internal/core"
-	"github.com/cenvero/fleet/internal/logs"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/spf13/cobra"
 )
@@ -71,9 +69,6 @@ func newFirewallSafeEngine(configDir, server string) (*core.App, *core.FirewallE
 		_ = app.Close()
 		return nil, nil, err
 	}
-	// Guard the REAL agent port, from the record, never a guessed default: an
-	// allow for the wrong port would leave the actual agent connection to be
-	// dropped. A direct record without a valid port makes `enable` refuse.
 	engine := &core.FirewallEngine{
 		AgentPort: record.Port,
 		Server:    record.Name,
@@ -156,36 +151,12 @@ func newFirewallSafeEnableCommand(configDir *string) *cobra.Command {
 				return fmt.Errorf("--undo-after %d is too short: the self-revert must not fire before the enable has finished, so it must be at least %d seconds",
 					undoAfter, core.MinUndoDelaySecs)
 			}
-			app, engine, err := newFirewallSafeEngine(*configDir, args[0])
+			app, err := openApp(*configDir)
 			if err != nil {
 				return err
 			}
 			defer app.Close()
-			engine.BeforeOverride = app.AuditLockoutOverride
-			backend, err := engine.DetectBackend()
-			if err != nil {
-				return err
-			}
-			if backend == core.FirewallBackendUnknown {
-				return fmt.Errorf("no supported firewall backend (nft/iptables/firewalld/ufw) detected on %q", args[0])
-			}
-			// Audit the attempt before the server is touched: a failed or
-			// lost reply may still have allowed a port, armed the timer or
-			// enabled the firewall.
-			mode := transport.ModeDirect
-			if engine.Mode == transport.ModeReverse {
-				mode = transport.ModeReverse
-			}
-			if err := app.AuditLog.Append(logs.AuditEntry{
-				Action:   "firewall.enable.attempt",
-				Target:   args[0],
-				Operator: app.Operator(),
-				Details: fmt.Sprintf("fw --safe backend=%s mode=%s undo_after=%d force_i_have_console=%t",
-					backend, mode, undoAfter, forceConsole),
-			}); err != nil {
-				return fmt.Errorf("not enabling the firewall without an audit record: %w", err)
-			}
-			result, err := engine.EnableSafe(backend, forceConsole, undoAfter)
+			result, auditErr, err := app.EnableFirewallSafe(args[0], core.EnableSafeOptions{ForceIHaveConsole: forceConsole, UndoDelaySecs: undoAfter})
 			if err != nil {
 				// The enable step itself failed (or the connection dropped
 				// during it) after the timer was armed: say so, with how to
@@ -199,24 +170,6 @@ func newFirewallSafeEnableCommand(configDir *string) *cobra.Command {
 					}
 				} else {
 					writeUnconfirmedRevertNote(cmd.ErrOrStderr(), args[0], result)
-				}
-				var refusal *core.AgentLockoutError
-				if errors.As(err, &refusal) {
-					// Refused before the firewall changed; the refusal
-					// entry is this attempt's outcome.
-					if auditErr := app.AuditLockoutRefusal(refusal); auditErr != nil {
-						return fmt.Errorf("%w (and the refusal could not be audit-logged: %v)", err, auditErr)
-					}
-					return err
-				}
-				if auditErr := app.AuditLog.Append(logs.AuditEntry{
-					Action:   "firewall.enable.failed",
-					Target:   args[0],
-					Operator: app.Operator(),
-					Details: fmt.Sprintf("fw --safe backend=%s mode=%s undo_scheduled=%t revert=%s overrode=%d error=%q",
-						result.Backend, result.Mode, result.UndoScheduled, result.RevertID, len(result.Overrode), err.Error()),
-				}); auditErr != nil {
-					return fmt.Errorf("%w (and the failure could not be audit-logged: %v)", err, auditErr)
 				}
 				return err
 			}
@@ -241,13 +194,7 @@ func newFirewallSafeEnableCommand(configDir *string) *cobra.Command {
 			} else {
 				writeEnableSafeSummary(cmd.OutOrStdout(), args[0], result)
 			}
-			return app.AuditLog.Append(logs.AuditEntry{
-				Action:   "firewall.enable",
-				Target:   args[0],
-				Operator: app.Operator(),
-				Details: fmt.Sprintf("fw --safe backend=%s mode=%s undo_scheduled=%t revert=%s overrode=%d",
-					result.Backend, result.Mode, result.UndoScheduled, result.RevertID, len(result.Overrode)),
-			})
+			return auditErr
 		},
 	}
 	cmd.Flags().BoolVar(&safe, "safe", false, "required acknowledgement that this is a guarded, agent-safe enable")

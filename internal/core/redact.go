@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/cenvero/fleet/internal/fsx"
@@ -257,6 +259,34 @@ func (s *RedactStore) Redact(text string) string {
 		}
 	}
 	return text
+}
+
+// MaskValues replaces every occurrence of the values, secrets that were given to
+// a command, with RedactPlaceholder.
+func MaskValues(text string, values []string) string {
+	values = slices.DeleteFunc(slices.Clone(values), func(v string) bool { return v == "" })
+	if len(values) == 0 {
+		return text
+	}
+	// strings.Replacer tries the old strings in argument order at each
+	// position, so the longest must come first.
+	slices.SortStableFunc(values, func(a, b string) int { return len(b) - len(a) })
+	pairs := make([]string, 0, len(values)*2)
+	for _, v := range values {
+		pairs = append(pairs, v, RedactPlaceholder)
+	}
+	return strings.NewReplacer(pairs...).Replace(text)
+}
+
+// RedactForAudit applies the configured output-redaction policy to text bound
+// for the audit log (e.g. a staged command). If the policy cannot be loaded the
+// text is withheld rather than written unredacted.
+func RedactForAudit(configDir, text string) string {
+	store, err := NewRedactStore(configDir)
+	if err != nil || store == nil {
+		return "[withheld: redaction policy unavailable]"
+	}
+	return store.Redact(text)
 }
 
 // ensureDefaultsCompiled lazily compiles the built-in default patterns once.
