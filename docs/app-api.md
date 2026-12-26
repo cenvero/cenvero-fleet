@@ -1,0 +1,727 @@
+# App API
+
+This is the reference for the local API that the Mac and Windows apps use. The apps are user
+interface only: everything they show and do goes through the fleet daemon on the same machine
+(`fleet start`), over this API.
+
+- [Connecting](#connecting)
+- [Conventions](#conventions)
+- [Security](#security)
+- [App endpoints](#app-endpoints): `/api/app/...`
+- [Shared endpoints](#shared-endpoints): the web console's handlers, `/api/...`
+- [Adding endpoints](#adding-endpoints)
+
+## Connecting
+
+The app runs one command itself, and only to find or start the daemon:
+
+```bash
+fleet app connect --json
+```
+
+It starts the daemon when none runs, restarts one that still runs an older release (when nothing would be
+interrupted), waits until the endpoint answers and prints one JSON object on standard output:
+
+```json
+{
+  "status": "ready",
+  "socket": "/Users/ada/Library/Application Support/cenvero-fleet/data/app.sock",
+  "api": 1,
+  "version": "v3.0.0",
+  "daemon_version": "v3.0.0",
+  "config_dir": "/Users/ada/Library/Application Support/cenvero-fleet",
+  "restart_pending": false,
+  "message": ""
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `status` | `ready`, `not-initialized` (run `fleet app setup`), `disabled` (`app.enabled` is off) or `error` |
+| `socket` | Path of the Unix domain socket. Only set with `ready`. Never build this path yourself |
+| `api` | API version the daemon speaks. Only set with `ready` |
+| `version` | Release of the `fleet` binary that was run |
+| `daemon_version` | Release of the daemon that answers. Empty when none answers |
+| `config_dir` | The controller's config directory |
+| `restart_pending` | The daemon runs another release and was left alone, because transfers, commands, terminals or calls are in progress. The endpoint works; run `connect` again later |
+| `message` | What is wrong, for people. Empty when nothing is |
+
+The exit status is 0, except with `error` (1). Without `--json` it prints one line of text.
+
+`fleet app status [--json]` prints the same object and changes nothing: it starts no daemon. When none runs,
+`status` is `error` and `message` says so.
+
+`fleet app setup --json` does the first-time setup without questions, for the app's welcome screen:
+
+```json
+{
+  "status": "initialized",
+  "config_dir": "/Users/ada/Library/Application Support/cenvero-fleet",
+  "mode": "direct",
+  "message": ""
+}
+```
+
+`status` is `initialized`, `already-initialized` (nothing was changed, exit status 0) or `error` (exit status 1).
+Options: `--mode direct|reverse|per-node` (default `direct`, the mode in which the controller connects to its
+servers), `--agent-port`, `--listen-address` and `--operator-name`.
+
+## Conventions
+
+- HTTP/1.1 over the socket. The host in the URL does not matter; `http://fleet/api/app/hello` is fine.
+
+  ```bash
+  curl --unix-socket "$SOCKET" http://fleet/api/app/hello
+  ```
+
+- Requests need no credentials (see [Security](#security)). Do not send an `Origin` header.
+- Answers are JSON unless stated otherwise. **Ignore fields you do not know**; a field that is optional here is
+  left out when it is empty. A change that breaks clients raises `api`.
+- Times are RFC 3339. They can carry any number of fractional digits (0 to 9), and file times can carry an offset
+  other than `Z`, so use a parser that accepts both.
+- `server` is a server's name. In the file endpoints an empty `server` means this machine ("Local").
+- **Errors** always have this form, whatever the endpoint:
+
+  ```json
+  {"error": {"code": "unknown-server", "message": "there is no server named \"web-09\"", "hint": ""}}
+  ```
+
+  `message` is for people. `hint` (optional) says what to do about it. Decide on `code`:
+
+  | Status | Code |
+  |---|---|
+  | 400 | `bad-request`, `unknown-server` (a name in the request body), `cannot-run` |
+  | 403 | `forbidden` (a protected location, or a request a browser sent), `blocked` (command policy) |
+  | 404 | `not-found`, `unknown-server` |
+  | 405 | `method-not-allowed` |
+  | 409 | `conflict`, `exists` (the name is taken), `cannot_replace` (see `/api/write`), `confirm-required`, `not-pending`, `managed` |
+  | 413 | `too-large` |
+  | 429 | `busy` |
+  | 500 | `internal` |
+  | 501 | `unsupported` |
+  | 502 | `failed`: the server or its agent refused, or could not be reached |
+
+- **Event streams** are `text/event-stream`. The server sends a comment line (`: ping`) at least every
+  15 seconds; treat 45 seconds without any byte as a lost connection. A stream ends when what it reports is over,
+  or after 30 minutes for the ones that never are; reconnect then. Every stream uses its own connection.
+
+## Security
+
+- The endpoint is a Unix domain socket, also on Windows. There is no TCP port, no token and nothing a browser could
+  reach. A request with an `Origin` or `Sec-Fetch-Site` header is refused.
+- **macOS and Linux:** the socket file belongs to you (`0600`), and every connection's user, as the system
+  reports it, must be the one the daemon runs as. Other accounts are turned away, `root` included.
+- **Windows:** the socket is in a folder whose access list admits only you, SYSTEM and the administrators.
+  Windows applies it when a program connects.
+- The path is `<config dir>/data/app.sock` (Windows: `<config dir>\data\app\app.sock`). Systems limit the length of
+  a socket's path to about 100 characters. If the config directory is too deep, or is on a disk that cannot
+  hold a socket, the daemon uses a private folder of yours, `cenvero-fleet` in your cache folder. `fleet app connect` says where
+  it is.
+- Everything runs through the same code as the command line and the web console: command policy, approvals,
+  redaction, the protected locations of the file manager and the audit log. The audit log marks these entries: the
+  operator is `ada (app)` instead of `ada`.
+- `fleet config set app.enabled off` closes the endpoint within a few seconds, `on` opens it again.
+- The endpoint has your full authority over the fleet, like a terminal in which you type `fleet`. A daemon that was
+  started with a token (`--token`, `FLEET_TOKEN`) does not offer it.
+
+## App endpoints
+
+### GET /api/app/hello
+
+Who answers, and what it can do.
+
+```json
+{
+  "api": 1,
+  "version": "v3.0.0",
+  "pid": 4242,
+  "started_at": "2026-12-26T09:00:00Z",
+  "os": "darwin",
+  "arch": "arm64",
+  "config_dir": "/Users/ada/Library/Application Support/cenvero-fleet",
+  "features": ["alerts", "approvals", "events", "exec", "files", "history", "insights", "logs", "overview", "runs", "server", "services", "terminal", "transfers", "updates"],
+  "controller": {"alias": "fleet", "default_mode": "direct", "metrics_poll_seconds": 60},
+  "update": {"available": true, "current": "v3.0.0", "latest": "v3.1.0", "checked_at": "2026-12-26T09:50:00Z"},
+  "busy": {"transfers": 0, "runs": 0, "terminals": 1, "exec": 0, "calls": 0}
+}
+```
+
+- `features` lists what this daemon offers. `terminal` is missing where the controller has no pseudo-terminals
+  (Windows). `ansible` is added by its own extension.
+- `update` is what the daemon already knows; asking does not contact anything. `latest` and `checked_at` are left out until the first check.
+- `busy` counts what a restart of the daemon would interrupt.
+
+### GET /api/app/events (stream)
+
+Tells the app what changed, so that it fetches only that. It carries no data itself.
+
+```
+event: ready
+data: {"rev":17}
+
+id: 18
+event: changed
+data: {"topics":["overview","insights"],"rev":18}
+```
+
+`ready` comes first, once. After it (so also after every reconnect) fetch everything you show: changes made while
+you were not connected are not repeated. Changes are collected, so at most about three `changed` events arrive per
+second. A change made by another fleet process (a command in a terminal) shows up within two seconds.
+
+| Topic | Fetch again |
+|---|---|
+| `overview` | `/api/overview`, `/api/servers`, `/api/app/server` |
+| `insights` | `/api/app/insights` |
+| `history` | `/api/app/history` |
+| `alerts` | `/api/overview` (it lists the open alerts) |
+| `approvals` | `/api/app/approvals` |
+| `runs` | `/api/runs` |
+| `exec` | `/api/app/exec` |
+| `transfers` | `/api/transfers` (progress itself comes from `/api/transfers/stream`) |
+| `terminals` | `/api/term` |
+| `updates` | `/api/app/updates` |
+| `config` | `/api/app/hello` |
+
+Extensions add topics; ignore the ones you do not know.
+
+### GET /api/app/insights
+
+What needs the user, most urgent first. An empty list means that nothing does.
+
+```json
+{
+  "generated_at": "2026-12-26T10:00:00Z",
+  "insights": [
+    {
+      "id": "disk-full:db-01",
+      "server": "db-01",
+      "kind": "disk-full",
+      "severity": "warning",
+      "title": "The disk of db-01 will be full around 2 January",
+      "detail": "It is 81.4% full and has grown by 2.6 points a day since 19 December.",
+      "since": "2026-12-19T10:00:00Z",
+      "metric": "disk",
+      "value": 81.4,
+      "series": [{"at": "2026-12-25T10:00:00Z", "value": 78.9}, {"at": "2026-12-26T09:00:00Z", "value": 81.4}],
+      "forecast_full_at": "2027-01-02T13:45:00Z",
+      "basis": {"method": "theil-sen", "from": "2026-12-19T10:00:00Z", "to": "2026-12-26T09:00:00Z", "points": 167, "percent_per_day": 2.6, "fit_error": 0.3},
+      "alert_ids": [],
+      "actions": [
+        {"id": "open-files", "label": "Show files", "server": "db-01"},
+        {"id": "open-terminal", "label": "Open terminal", "server": "db-01"}
+      ]
+    },
+    {
+      "id": "offline:web-02",
+      "server": "web-02",
+      "kind": "offline",
+      "severity": "critical",
+      "title": "web-02 is offline",
+      "detail": "Last seen 26 December, 09:41 UTC. Last error: connection refused. At 09:39 UTC, 2 minutes before: ran `reboot`.",
+      "since": "2026-12-26T09:41:00Z",
+      "alert_ids": ["metrics-web-02-collect-failed"],
+      "event": {"at": "2026-12-26T09:39:00Z", "kind": "exec", "server": "web-02", "title": "Ran a command", "detail": "reboot (exit 0)", "ref": "audit:4b1f0c2a9e7d"},
+      "actions": [{"id": "ack-alerts", "label": "Acknowledge", "alert_ids": ["metrics-web-02-collect-failed"]}]
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `id` | Stable while the matter lasts, so an app can remember what was dismissed |
+| `server` | Optional: an update or a request has none or names it in `detail` |
+| `kind` | `disk-full`, `offline`, `memory`, `service-failed`, `update`, `approval` or `alert` (any other open alert) |
+| `severity` | `critical`, `warning` or `info` |
+| `since` | When it began, as far as fleet knows. Optional |
+| `metric`, `value`, `series` | Optional: the reading it is about, in percent, and its recent course |
+| `forecast_full_at`, `basis` | Only `disk-full` with a clear trend: when the disk will be full if it goes on growing like this, and what that is computed from. Without a clear trend there is no date |
+| `alert_ids` | The open alerts this includes. An offline server and its alert are one insight |
+| `event` | Optional: something recorded for that server in the 10 minutes before `since`. It is a fact about time, not a cause; word it that way |
+| `actions` | What the app can offer: `ack-alerts` (`alert_ids`), `open-files`, `open-terminal`, `restart-service` (`unit`), `view-logs` (`unit`), `review-approval` (`approval_id`), `apply-update`. All with `server` where one is meant |
+
+Acknowledged and suppressed alerts are left out, together with what they are about. `problems` (optional) lists
+what could not be read, as text; the insights shown are then incomplete.
+
+### GET /api/app/history
+
+`?hours=24&buckets=48`, optionally `&server=NAME` and `&events=N`.
+
+`hours` is 1 to 720 (30 days, which is as long as fleet keeps readings), `buckets` 1 to 720, `events` 0 to 2000 (default 500).
+
+```json
+{
+  "from": "2026-12-25T10:30:00Z",
+  "to": "2026-12-26T10:30:00Z",
+  "bucket_seconds": 1800,
+  "sampled": false,
+  "servers": [
+    {"name": "web-01", "cpu": [12.5, null, 14.1], "memory": [61, null, 61.3], "disk": [40.2, null, 40.2]}
+  ],
+  "events": [
+    {"at": "2026-12-26T09:39:00Z", "kind": "exec", "server": "web-02", "title": "Ran a command", "detail": "reboot (exit 0)", "operator": "ada (app)", "ref": "audit:4b1f0c2a9e7d"}
+  ],
+  "events_truncated": false
+}
+```
+
+- Every array has exactly `buckets` values, oldest first (the example is shortened). Bucket `i` starts at
+  `from + i * bucket_seconds`. A value is the average of the bucket's readings, in percent with one decimal;
+  `null` means that there is none (the server was offline, or the bucket is still to come), so draw a gap.
+- Buckets start at round times, so `from` can be a little later than `hours` ago and `to` a little in the future.
+- `sampled` is true when there are too many readings to average all of them. Each value is then the average
+  of up to 12 readings spread over the bucket.
+- `events` is oldest first. `kind` is `exec`, `playbook`, `deploy`, `transfer`, `service`, `alert`, `offline`, `online`, `reboot` or `config`.
+  `server` is empty for the controller itself. `ref` is `audit:<id>`, `job:<number>` or `alert:<alert id>`.
+  With `events_truncated` there were more, and these are the newest.
+
+### GET /api/app/server
+
+`?name=NAME`. One server in detail.
+
+```json
+{
+  "server": {"name": "web-01", "status": "online", "reachable": true, "mode": "direct", "address": "192.0.2.10", "os": "linux", "arch": "amd64", "node": "web-01", "agent_version": "v3.0.0", "last_seen": "2026-12-26T10:00:00Z", "tags": {"role": "web"}, "alerts": {"critical": 0, "warning": 1, "info": 0}},
+  "record": {"port": 2222, "user": "root", "capabilities": ["file.edit"], "open_ports": [22, 443], "firewall": {"enabled": true, "rules": ["allow 443/tcp"]}, "last_template": "", "agent_managed": true, "agent_service": "fleet-agent", "created_at": "2026-01-10T08:00:00Z", "updated_at": "2026-12-26T10:00:00Z"},
+  "metrics": {"timestamp": "2026-12-26T10:00:00Z", "cpu_percent": 12.5, "memory_percent": 61, "memory_used_bytes": 5100273664, "memory_total_bytes": 8361160704, "disk_path": "/", "disk_percent": 40.2, "disk_used_bytes": 32212254720, "disk_total_bytes": 80530636800, "load1": 0.4, "load5": 0.5, "load15": 0.5, "uptime_seconds": 864000, "process_count": 143},
+  "services": [{"name": "nginx.service", "active_state": "active", "sub_state": "running", "load_state": "loaded", "description": "nginx", "critical": true, "tracked": true, "failed": false, "log_path": "/var/log/nginx/error.log", "observed_at": "2026-12-26T09:00:00Z"}],
+  "alerts": [{"id": "metrics-web-01-disk-warning", "server": "web-01", "severity": "warning", "code": "metrics.disk.warning", "message": "disk usage is 86.0% on web-01", "created_at": "2026-12-26T08:00:00Z", "updated_at": "2026-12-26T10:00:00Z", "occurrences": 12}],
+  "events": []
+}
+```
+
+- `server` has the fields of a server in [`/api/overview`](#get-apioverview).
+- `metrics` is left out until there is a reading. In it `cpu_unavailable`, `memory_unavailable`, `disk_unavailable`,
+  `load_unavailable`, `uptime_unavailable` and `processes_unavailable` are true for a reading the agent could not
+  take; its value is then 0 and means nothing. With `swap_reported`, `swap_used_bytes` and `swap_total_bytes` count.
+- `services` are the services fleet tracks there, as last seen. For the live list ask `/api/app/services`.
+- `events` are the newest 50 of the last 7 days, oldest first, in the form of `/api/app/history`.
+- 404 `unknown-server`.
+
+### GET /api/app/services
+
+`?server=NAME`. Asks the server for its services.
+
+```json
+{
+  "server": "web-01",
+  "live": true,
+  "services": [
+    {"name": "nginx.service", "load_state": "loaded", "active_state": "active", "sub_state": "running", "description": "nginx", "critical": true, "tracked": true, "failed": false, "log_path": "/var/log/nginx/error.log", "observed_at": "2026-12-26T10:00:00Z"}
+  ]
+}
+```
+
+When the server cannot be asked, `live` is false, `error` says why and `services` are the tracked ones as last
+seen (`observed_at` says when; it is left out when they never were).
+
+### POST /api/app/services
+
+```json
+{"server": "web-01", "unit": "nginx.service", "action": "restart"}
+```
+
+`action` is `start`, `stop`, `restart`, `enable` or `disable`. Answer:
+
+```json
+{"server": "web-01", "action": "restart", "service": {"name": "nginx.service", "load_state": "loaded", "active_state": "active", "sub_state": "running", "description": "nginx", "critical": true, "tracked": true, "failed": false, "observed_at": "2026-12-26T10:00:02Z"}}
+```
+
+`service` is left out when its new state could not be read. The command policy applies as to
+`systemctl <action> <unit>`: 403 `blocked`, or 409 `confirm-required`; send the request again with
+`"confirm": true` once the user has agreed. 502 `failed` when the server refused.
+
+### GET /api/app/logs/stream (stream)
+
+`?server=NAME&unit=UNIT`, optionally `&lines=200` (1 to 5000), `&search=TEXT` and `&source=auto|file|journal`.
+
+Follows a service's log: the last `lines` lines, then every new one. `auto` reads the log file of a service that
+is tracked with one, and the systemd journal of the unit otherwise.
+
+```
+event: source
+data: {"source":"journal","server":"web-01","unit":"nginx.service"}
+
+event: lines
+data: {"lines":["Dec 26 10:00:01 web-01 nginx[811]: started"],"dropped":0}
+
+event: end
+data: {"error":{"code":"failed","message":"journal read on web-01 failed: No journal files were found."}}
+```
+
+`dropped` counts lines left out before these because they came faster than the app read them. `end` is last; it has no `error` when the 30 minutes were over.
+
+### POST /api/app/exec
+
+Runs a command on several servers.
+
+```json
+{"servers": ["web-01", "web-02"], "command": "df -h /", "timeout_s": 30}
+```
+
+| Field | Meaning |
+|---|---|
+| `servers` | Names; or `"expr": "role=web,env=prod"` (tags, a comma means "and"); or `"all": true`. Exactly one of the three |
+| `command` | The command line, at most 16 KiB |
+| `shell`, `login` | Optional: the shell to use instead of `/bin/sh`, and whether it is a login shell |
+| `timeout_s` | Optional, 1 to 86400. Without it the agent's own limit (10 minutes) applies |
+| `confirm` | Optional: the user agreed to a command the policy asks about |
+| `require_approval` | Optional: stage it for approval instead of running it |
+
+Answer: `{"id": "6f1c2a9e7d4b1f0c", "servers": ["web-01", "web-02"]}`.
+
+The command runs through `fleet exec`, one per server and up to 8 at once, so policy, approvals, redaction and audit are the same. Before anything
+starts: 403 `blocked` or 409 `confirm-required` (ask, then send it again with `"confirm": true`), 400 `unknown-server`, 429 `busy`
+when 8 of these are running already. Do not put secrets into `command`: it is recorded in the audit log, and other
+accounts on this machine can see it while it runs.
+
+### GET /api/app/exec
+
+`?id=ID` returns one:
+
+```json
+{
+  "id": "6f1c2a9e7d4b1f0c",
+  "command": "df -h /",
+  "state": "running",
+  "started_at": "2026-12-26T10:00:00Z",
+  "total": 3,
+  "counts": {"ok": 2},
+  "groups": [
+    {"id": 1, "servers": ["web-01", "web-02"], "status": "ok", "exit_code": 0, "stdout": "Filesystem ...\n", "stderr": ""}
+  ],
+  "results": [
+    {"server": "web-01", "group": 1, "status": "ok", "exit_code": 0, "duration_ms": 212},
+    {"server": "web-02", "group": 1, "status": "ok", "exit_code": 0, "duration_ms": 240}
+  ],
+  "pending": ["web-03"]
+}
+```
+
+- `state` is `running`, `done` or `cancelled`; `ended_at` is set once it is over.
+- Servers with the same answer (`status`, `exit_code`, `stdout`, `stderr`, `error`) are in one group. Groups are in
+  the order in which they first appeared.
+- `status` is `ok` (exit code 0), `failed` (another exit code; `signal` names the signal that ended it), `timeout`, `error` (the server could not be reached or its agent failed; see `error`),
+  `blocked` (see `error`), `staged` (waiting for approval; the result has an `approval_id`) or `cancelled`.
+- `truncated` is true in a group of which only the first 256 KiB of each output were kept.
+- 404 once it is gone: the last 50 are kept while the daemon runs, fewer when they are large.
+
+Without `id`: `{"execs": [...]}`, newest first, each without `groups`, `results` and `pending`.
+
+### GET /api/app/exec/stream (stream)
+
+`?id=ID`, optionally `&after=SEQ` (or `Last-Event-ID`) to go on where a stream broke off.
+
+```
+id: 1
+event: group
+data: {"id":1,"servers":["web-01"],"status":"ok","exit_code":0,"stdout":"Filesystem ...\n","stderr":""}
+
+id: 2
+event: result
+data: {"server":"web-01","group":1,"status":"ok","exit_code":0,"duration_ms":212}
+
+event: done
+data: {"id":"6f1c2a9e7d4b1f0c","command":"df -h /","state":"done","started_at":"2026-12-26T10:00:00Z","ended_at":"2026-12-26T10:00:01Z","total":1,"counts":{"ok":1}}
+```
+
+`group` comes before the first `result` that belongs to it; its `servers` then holds only that first one, and
+every later `result` adds its server. `done` is last.
+
+### POST /api/app/exec/cancel
+
+`?id=ID`. Stops what runs and starts no more. Answer: `{"status": "cancelling"}`; 409 `conflict` when it is over already.
+
+### GET /api/app/approvals
+
+```json
+{
+  "approvals": [
+    {"id": "9b7e4d21", "server": "db-01", "command": "systemctl restart postgresql", "status": "pending", "requested": "2026-12-26T09:55:00Z", "expires": "2026-12-26T10:55:00Z", "requested_by": "token:ci", "exec": {"timeout": "30s"}}
+  ]
+}
+```
+
+Newest first, at most 200. `status` is `pending`, `approved`, `rejected`, `expired`, `executed` or `failed`; a decided one can have
+`approved_by`, `approved_at`, `executed_at`, `exit_code` and `error`. `exec` holds the options it will run with
+(`timeout`, `retry`, `backoff`, `guard`, `guard_warn`, `confirm`, `on_fail`, `idempotency_key`, `secrets` by reference, `shell`,
+`login`, `env`, `script`, `script_args`). Show all of it before the user decides: a request can come from an AI agent. `unusual_characters` is
+true when the text holds control or invisible characters; show it escaped then.
+
+### POST /api/app/approvals
+
+```json
+{"id": "9b7e4d21", "decision": "approve", "reason": ""}
+```
+
+`decision` is `approve` or `reject`. Rejecting answers `{"approval": {...}}`; `reason` (optional, 500 characters) goes into the audit log.
+Approving runs the command at once, with the options it was staged with, and answers
+`{"approval": {...}, "exec_id": "6f1c2a9e7d4b1f0c"}`; follow it with `/api/app/exec/stream`. 404 `not-found`, 409
+`not-pending`.
+
+### POST /api/app/alerts
+
+```json
+{"ids": ["metrics-web-01-disk-warning"], "action": "suppress", "minutes": 120}
+```
+
+`action` is `ack`, `suppress` (needs `minutes`, 1 to 43200) or `unsuppress`. Answer: `{"status": "ok"}`. 404 `not-found`.
+
+### GET /api/app/updates
+
+About fleet itself, not the app. `?check=1` asks the update server now (at most every 10 minutes); otherwise
+it is what the daemon last found.
+
+```json
+{
+  "current": "v3.0.0",
+  "latest": "v3.1.0",
+  "available": true,
+  "channel": "stable",
+  "policy": "notify-only",
+  "checked_at": "2026-12-26T09:50:00Z",
+  "managed_by": "",
+  "command": "fleet update apply",
+  "can_apply": true
+}
+```
+
+`error` (optional) says why the last check failed. `managed_by` is `Homebrew` or `WinGet` when that installed fleet; `can_apply` is false then, and
+`command` is what the user runs instead.
+
+### POST /api/app/updates/apply
+
+Updates fleet and the agents of all servers (`fleet update apply`). Answer: `{"run": {...}}`, a run as in
+[`/api/runs`](#get-apiruns); follow it with `/api/runs/stream`. When it has ended with `ok`, run `fleet app connect` again: it
+restarts the daemon on the new release. 409 `managed` when Homebrew or WinGet has to do it (`hint` is the command), 409
+`conflict` when an update is running already.
+
+## Shared endpoints
+
+These are the web console's own handlers. Parameters are in the query string unless stated otherwise. All
+changes are POST.
+
+### GET /api/overview
+
+The fleet as last seen by the daemon. It contacts no server.
+
+```json
+{
+  "generated_at": "2026-12-26T10:00:00Z",
+  "summary": {"total": 2, "online": 1, "offline": 1, "other": 0, "alerts": {"critical": 1, "warning": 0, "info": 0}},
+  "servers": [
+    {
+      "name": "web-01", "status": "online", "reachable": true, "mode": "direct", "address": "192.0.2.10",
+      "os": "linux", "arch": "amd64", "node": "web-01", "agent_version": "v3.0.0", "last_seen": "2026-12-26T10:00:00Z",
+      "metrics": {"at": "2026-12-26T10:00:00Z", "cpu_percent": 12.5, "memory_percent": 61, "disk_percent": 40.2, "memory_used_bytes": 5100273664, "memory_total_bytes": 8361160704, "disk_used_bytes": 32212254720, "disk_total_bytes": 80530636800, "load1": 0.4, "uptime_seconds": 864000},
+      "tags": {"role": "web"}, "alerts": {"critical": 0, "warning": 0, "info": 0}
+    }
+  ],
+  "alerts": [
+    {"id": "metrics-web-02-collect-failed", "server": "web-02", "severity": "critical", "code": "metrics.collect.failed", "message": "metrics collection failed for web-02: connection refused", "created_at": "2026-12-26T09:42:00Z", "updated_at": "2026-12-26T10:00:00Z", "occurrences": 18}
+  ]
+}
+```
+
+- `status`: `online`, `offline`, `pending` (never seen), `install-failed` or `reconcile-required`. `summary.other` counts the last three.
+- `mode`: `direct` or `reverse`. Optional: `address`, `os`, `arch`, `node`, `agent_version`, `last_seen`, `last_error`, `metrics`, `tags`.
+- In `metrics` a missing percentage means "unknown", not 0.
+- `alerts` are the open ones: neither acknowledged nor suppressed. `alerts_error` and `tags_error` (optional) say why alerts or tags are missing.
+
+### GET /api/servers
+
+The places the file manager can show.
+
+```json
+{
+  "local": {"name": "", "reachable": true, "os": "darwin", "path_style": "posix", "initial_root": "/Users/ada", "browse_root": "/", "case_insensitive": true},
+  "servers": [
+    {"name": "web-01", "reachable": true, "mode": "direct", "os": "linux", "path_style": "posix", "initial_root": "/", "browse_root": "/", "case_insensitive": false}
+  ]
+}
+```
+
+`path_style` is `posix` or `windows`. Start in `initial_root`; `browse_root` is the top.
+
+### GET /api/list
+
+`?server=&path=/srv&hidden=1`. The contents of a folder. `path` must be absolute; for Local an empty one is the start folder. Without `hidden=1` names that begin with a dot are left out.
+
+```json
+{
+  "path": "/srv",
+  "entries": [
+    {"name": "app", "path": "/srv/app", "size": 4096, "mode": 2147484141, "type": "directory", "is_dir": true, "mod_time": "2026-12-01T12:00:00Z"},
+    {"name": "notes.txt", "path": "/srv/notes.txt", "size": 120, "mode": 420, "type": "file", "is_dir": false, "mod_time": "2026-12-20T08:30:00Z"}
+  ],
+  "case_insensitive": false
+}
+```
+
+- `type`: `file`, `directory`, `symlink` or `other`; old agents leave it out. `is_symlink` is set for links. `mode & 0777` are the permission bits.
+- A name that is not valid UTF-8 also has `name_b64` and `path_b64`; such an entry can be shown but not opened by its `name`.
+- 403 `forbidden` for the controller's own config directory and key files.
+
+### GET /api/read
+
+`?server=&path=`. A text file of up to 2 MiB, for an editor: `{"content": "...", "size": 120, "sha256": "9f86d0..."}`. A binary or
+larger file is a 502 `failed` with a message.
+
+### POST /api/write
+
+`?server=&path=&base=SHA256`, with the new content as the body (at most 2 MiB). `base` is the `sha256` from `/api/read`; with it a file that changed
+meanwhile is not overwritten (409 `conflict`). Answer: `{"status": "ok", "sha256": "60303a..."}`. 409 `cannot_replace` means that the
+server cannot replace the file atomically; after asking the user, send it again with `&in_place=1`. 413 `too-large`.
+
+### GET /api/preview
+
+`?server=&path=&kind=text`. The first part (at most 256 KiB) of a file as text:
+
+```json
+{"content": "line 1\n", "size": 120, "truncated": false, "binary": false}
+```
+
+With `binary` true `content` is empty. `kind=image` returns the bytes of a PNG, JPEG, GIF, WebP, AVIF, BMP or ICO file with its
+`Content-Type`; 413 `too-large` for one over 25 MiB, 415 `unsupported` for another type.
+
+### GET /api/checksum
+
+`?server=&path=`. Answer: `{"sha256": "9f86d0..."}`.
+
+### GET /api/formats
+
+The archive formats for `/api/compress`: `["zip", "tar.gz", "tar.bz2", "tar.xz", "tar"]`.
+
+### Changing files
+
+All POST, all answer `{"status": "ok"}` unless stated. 409 `exists` when the target name is taken.
+
+| Endpoint | Parameters | Notes |
+|---|---|---|
+| `/api/mkdir` | `server`, `dir`, `name` | A new folder |
+| `/api/touch` | `server`, `dir`, `name` | A new empty file |
+| `/api/mv` | `server`, `from`, and `name` (rename in place) or `to` | Within one server |
+| `/api/rm` | `server`, `path`, `recursive=true` | Without `recursive` a folder must be empty. There is no way back |
+| `/api/chmod` | `server`, `path`, `mode` (octal, `644`) | |
+| `/api/duplicate` | `server`, `path` | Also returns `path`, the copy |
+| `/api/compress` | `server`, `dir`, `archive`, `format`, `name` (repeated), `overwrite=1` | Query or form body |
+| `/api/extract` | `server`, `path` | Into the folder the archive is in |
+
+### POST /api/copy, POST /api/move
+
+`?srcServer=&srcPath=&dstServer=&dstPath=&recursive=1`. Between any two places; `recursive=1` for folders. `dstPath` is the full target path. Answer:
+`{"id": "0123456789abcdef0123456789abcdef"}`, a transfer.
+
+### POST /api/upload
+
+`?server=&dir=&name=`, with the file as the body. Answer: `{"id": "...", "remote_path": "/srv/notes.txt"}`, a transfer that goes on after the answer. For Local
+(`server` empty) the file is written when the answer comes: `{"local_path": "/Users/ada/notes.txt"}`. An existing file is replaced; ask first. For a file on this
+machine prefer `/api/copy` with an empty `srcServer`: it reads the file directly and shows progress from the start.
+
+### GET /api/download
+
+`?server=&path=`, optionally `&track=ID` (16 to 64 lowercase hex digits you choose) to see it among the transfers and to cancel it. The
+file's bytes, with `Content-Length`. A connection that ends early means that the download failed; never keep such a
+file. To save a file on this machine prefer `/api/copy` with an empty `dstServer`.
+
+### GET /api/transfers
+
+```json
+{
+  "transfers": [
+    {"bytes_done": 1048576, "total_bytes": 4194304, "rate_per_sec": 524288, "active_streams": 4, "percent": 25, "done": false, "id": "0123456789abcdef0123456789abcdef", "kind": "copy", "label": "backup.tar", "src_path": "/Users/ada/backup.tar", "dst_server": "web-01", "dst_path": "/srv/backup.tar", "started_at": "2026-12-26T10:00:00Z"}
+  ]
+}
+```
+
+Oldest first. `kind`: `upload`, `download`, `copy` or `move`. `error` is set for a failed one, `cancellable` and `cancelled` when true. A finished one stays for 30 seconds.
+
+### GET /api/transfers/stream (stream)
+
+Events without a name: `data:` is an array of transfers as above. The first has all of them, later ones only those that changed.
+
+### GET /api/progress (stream)
+
+`?id=ID`. The same for one transfer; `data:` is one object. It ends after `"done": true`, or with `event: gone` when there is no such transfer.
+
+### POST /api/transfers/cancel
+
+`?id=ID`. `{"status": "cancelling"}`. Only a download that has `cancellable` can be; otherwise 409 `conflict`.
+
+### GET /api/commands
+
+The fleet commands the app can run, from the command line itself: `{"commands": [...]}`.
+
+```json
+{
+  "path": ["server", "remove"], "use": "remove <name>", "short": "Remove a server",
+  "args": [{"name": "name", "required": true, "server": true}],
+  "flags": [{"name": "yes", "shorthand": "y", "type": "bool", "usage": "do not ask"}],
+  "destructive": true, "mutating": true, "stdin": true
+}
+```
+
+`unavailable` (optional) says why a command cannot run here. Ask before a `destructive` one. Optional: `long`, `example`; in an argument `variadic` and
+`suggest`; in a flag `default`, `required` and `sensitive`.
+
+### POST /api/runs
+
+Starts a fleet command as `fleet <path> <args>`.
+
+```json
+{"path": ["server", "reconnect"], "args": ["web-01"], "stdin": "", "background": false}
+```
+
+Answer: `{"run": {...}}` as below. `stdin` only for commands that have `stdin`. `background: true` marks a read that only feeds a page. 400 `cannot-run` with the reason,
+429 `busy` when 8 are running.
+
+### GET /api/runs
+
+`{"runs": [...]}`, newest first:
+
+```json
+{"id": "a1b2c3d4e5f60718", "path": ["server", "reconnect"], "command": ["fleet", "server", "reconnect", "web-01"], "state": "running", "exit_code": 0, "started": "2026-12-26T10:00:00Z", "bytes": 120, "last_seq": 3}
+```
+
+`state`: `running`, `ok`, `failed` or `cancelled`. Optional: `error`, `ended`, `truncated`, `background`. With `?id=ID`: `{"run": {...}, "output": [{"seq": 1, "stream": "out", "text": "..."}]}`.
+`stream` is `out` or `err`.
+
+### GET /api/runs/stream (stream)
+
+`?id=ID&after=SEQ`. `event: chunk` with `{"seq", "stream", "text"}` and `event: status` with the run. It ends after the status of a finished run.
+
+### POST /api/runs/cancel, POST /api/runs/clear
+
+`?id=ID` stops one: `{"status": "cancelling"}`, or 409 `conflict`. `clear` forgets the finished ones: `{"removed": 3}`.
+
+### GET /api/term
+
+```json
+{
+  "supported": true,
+  "sessions": [{"id": "0f1e2d3c4b5a6978", "server": "web-01", "state": "running", "exit_code": 0, "started": "2026-12-26T10:00:00Z", "cols": 120, "rows": 32}]
+}
+```
+
+`state`: `running` or `exited`. Optional: `error`, `ended`. `supported` is false on a Windows controller.
+
+### POST /api/term/open
+
+`?server=NAME&cols=120&rows=32`. Opens a shell through `fleet ssh`. Answer: `{"session": {...}}`. Only servers in direct mode (400); 429 `busy`
+beyond 8; 501 `unsupported`.
+
+### GET /api/term/stream (stream)
+
+`?id=ID&after=SEQ`. `event: data`: `data:` is the output in base64 (not JSON), `id:` the position to go on from. `event: exit` with the session comes last. A session keeps its last 1 MiB of output. One
+that nobody watches is closed after 15 minutes. At most 4 streams per session.
+
+### POST /api/term/input, POST /api/term/resize, POST /api/term/close
+
+- `input?id=ID` with the bytes to type as the body (at most 64 KiB): 204. 409 `conflict` when it has ended.
+- `resize?id=ID&cols=&rows=`: 204.
+- `close?id=ID`: `{"status": "closed"}`. On an ended session it forgets it.
+
+## Adding endpoints
+
+`internal/appapi` serves `/api/app/...`. Another package adds its own routes, feature name and event topics with an
+`appapi.Extension`; `internal/cli/app_endpoint.go` lists the extensions.
