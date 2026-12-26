@@ -105,6 +105,16 @@ Omit sections that have no entries for that release.
   starts the daemon if needed and says where the socket is, `fleet app status` only looks, and
   `fleet app setup` does the first-time setup without questions. `fleet config set app.enabled off` turns
   it off. The audit log marks what was done in an app. `docs/app-api.md` describes the API.
+- **Tasks for the apps.** Look for updates and install them, restart servers and wait until they are
+  back, start and stop services, compare versions, see what fills a disk, open and close ports: on
+  several servers at once, with the result in plain words instead of commands and output. Installing
+  updates goes on when the connection, the daemon or the agent ends, is never started twice on a
+  server and keeps your configuration files. The audit log names the task (`task="restart"`), and the
+  apps' history speaks of tasks, not of scripts. Adding a server and updating fleet show their stages.
+- **The system of a server by name.** Agents say "Debian 13" or "Windows Server 2025"; the overview for
+  the apps has it as `system`.
+- **`fleet job run --confirm`** runs a job whose command the command policy asks about. Jobs also work on
+  Mac servers, which have no `setsid`.
 - **Outages and restarts in the audit log.** The daemon records when a server stops answering, answers
   again or was restarted (`server.offline`, `server.online`, `server.reboot`).
 - **`fleet key rotate --skip-unreachable`** leaves out servers that can't be reached, and

@@ -1054,8 +1054,9 @@ logfile on the server (not world-readable).
 - `fleet job wait` exits 0 when the job succeeded, 1 when it failed, 2 when it was lost, 3 when it could not
   be waited for (no such job, or the server can't be reached) and 124 when `--timeout` passed while the
   job still runs. `--json` then has `"wait_timed_out": true`.
-- When the server can't start the job (it has no `setsid`, or it is a Windows server), `job run` fails
-  with "nothing was started" and records no job.
+- `--confirm` agrees to a command that the [command policy](#command-policy-and-approvals) asks about.
+- When the server can't start the job (it has neither `setsid` nor Perl, or it is a Windows server), `job run` fails
+  with "nothing was started" and records no job. Macs use Perl.
 - On systemd servers a job runs in its own unit, so it goes on when the agent restarts or is updated.
 - `job logs` masks output with the same [redaction patterns](#named-secrets) as `exec`, and is refused
   when they can't be loaded. While patterns are set, `--follow` prints whole lines only.
