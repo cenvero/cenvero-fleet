@@ -93,6 +93,7 @@ final class AppModel {
     let runner = Runner()
     let playbooks = PlaybookModel()
     let books = BookModel()
+    let features = FeatureModel()
     let jobs = JobCenter()
     let updater = Updater()
     @ObservationIgnored let herald = Herald()
@@ -109,6 +110,7 @@ final class AppModel {
         servers = Demo.servers; insights = Demo.insights; history = Demo.history; playbooks.show(library: Demo.library, run: Demo.run); approvals = Demo.approvals
         jobs.show(offers: Demo.offers, runs: Demo.jobs)
         books.show(library: Demo.books, book: nil, catalog: Demo.catalog, run: nil)
+        features.show(DemoFeatures())
     }
 
     // MARK: What is shown
@@ -302,6 +304,7 @@ final class AppModel {
         playbooks.client = client
         books.client = client
         jobs.client = client
+        features.client = client
         let events = try await client.stream("/api/app/events")
         for try await event in events {
             switch event.event {
@@ -311,12 +314,14 @@ final class AppModel {
                 if hello?.features.contains("ansible") == true { try await playbooks.refresh(["ansible.status", "ansible.library", "ansible.runs"]) }
                 if hello?.features.contains("playbooks") == true { try await books.refresh(["playbooks.library", "playbooks.runs"]) }
                 if hello?.features.contains("tasks") == true { try await jobs.refresh() }
+                try await features.start(offering: hello?.features ?? [])
                 withAnimation(.smooth(duration: 0.5)) { setup = .ready; online = true }
             case "changed":
                 struct Change: Decodable { var topics: [String] }
                 let change = try API.decoder().decode(Change.self, from: Data(event.data.utf8))
                 try await refresh(Set(change.topics.compactMap(Topic.init)))
                 if change.topics.contains("tasks") { try await jobs.refresh() }
+                try await features.refresh(Set(change.topics))
                 if change.topics.contains(where: { $0.hasPrefix("ansible.") }) { try await playbooks.refresh(Set(change.topics)) }
                 if change.topics.contains(where: { $0.hasPrefix("playbooks.") }) {
                     let before = Set(books.asking.map(\.id))

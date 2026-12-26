@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Cenvero / Shubhdeep Singh
+
+import FleetKit
+import Foundation
+
+/// The features of the made-up fleet.
+struct DemoFeatures {
+    private static func decoded<T: Decodable>(_ json: String) -> T {
+        do { return try API.decoder().decode(T.self, from: Data(json.utf8)) } catch { fatalError("demo features: \(error)") }
+    }
+    private static func at(_ hours: Double) -> String { Demo.now.addingTimeInterval(hours * 3600).formatted(.iso8601) }
+    /// The next time the clock shows this hour.
+    private static func next(_ hour: Int, _ minute: Int = 0) -> String {
+        (Calendar.current.nextDate(after: Demo.now, matching: DateComponents(hour: hour, minute: minute), matchingPolicy: .nextTime) ?? Demo.now).formatted(.iso8601)
+    }
+
+    let glance: Feature.Glance = decoded(#"""
+    {"tunnels":{"open":3,"first":{"name":"Shop website","server":"web-01","port":80,"local_port":8080}},"schedules":{"total":4,"next":{"name":"sales-report","server":"web-01","at":"\#(next(0))"}},
+     "jobs":{"running":1,"failed_today":0},"files":{"moving":1,"syncs":1},"secrets":{"total":4,"oldest":"\#(at(-9000))"},"tokens":{"total":4},"templates":{"total":2},"scripts":{"total":3},
+     "rules":{"never":3,"ask":2,"hide":2},"keys":{"algorithm":"ml-dsa-87","post_quantum":true,"since":"\#(at(-96))"},"backup":{"last":"\#(at(-12.5))","bytes":48000000},"notify":{"targets":1},
+     "health":{"ok":10,"problems":2,"as_of":"\#(at(-0.1))"},"drift":{"servers":8,"changed":2,"as_of":"\#(at(-0.2))"}}
+    """#)
+
+    let now: [Feature.Now] = decoded(#"""
+    [{"id":"c1","kind":"transfer","title":"Copying assets","state":"running","server":"web-01","detail":"build-01 to web-01","progress":0.63,"started":"\#(at(-0.01))"},
+     {"id":"web-02-1","kind":"guard","title":"New firewall rules","state":"waiting","server":"web-02","until":"\#(at(0.0756))","started":"\#(at(-0.008))"},
+     {"id":"7","kind":"job","title":"Import the catalog","state":"running","server":"queue-01","started":"\#(at(-0.3))"}]
+    """#)
+
+    let tunnels: [Feature.Tunnel] = decoded(#"""
+    [{"id":"t1","name":"Shop website","server":"web-01","host":"127.0.0.1","port":80,"local_port":8080,"state":"open","since":"\#(at(-2))","keep":true,"connections":2,"sent":120400,"received":8812000},
+     {"id":"t2","name":"Build reports","server":"build-01","host":"127.0.0.1","port":3000,"local_port":9090,"state":"open","since":"\#(at(-0.6))","keep":false,"connections":0,"sent":4100,"received":92000},
+     {"id":"t3","name":"Cache","server":"cache-01","host":"127.0.0.1","port":6379,"local_port":6380,"state":"open","since":"\#(at(-26))","keep":true,"connections":1,"sent":880000,"received":1200000}]
+    """#)
+    let listeners: [Feature.Listener] = decoded(#"[{"port":5432,"name":"PostgreSQL","program":"postgres"},{"port":6432,"name":"PgBouncer","program":"pgbouncer"},{"port":9100,"name":"Readings","program":"node_exporter","web":true}]"#)
+
+    let schedules: Feature.Schedules = decoded(#"""
+    {"schedules":[{"server":"web-01","name":"sales-report","schedule":"0 0 * * *","command":"/srv/shop/report.sh","words":"Every day at midnight","next":["\#(next(0))"],"managed":true},
+      {"server":"db-01","name":"backup-database","schedule":"0 2 * * *","command":"/usr/local/bin/backup-postgres","words":"Every day at 02:00","next":["\#(next(2))"],"managed":true},
+      {"server":"web-01","name":"renew-certificates","schedule":"0 3 * * *","command":"certbot renew -q","words":"Every day at 03:00","next":["\#(next(3))"],"managed":true},
+      {"server":"backup-02","name":"clean-up","schedule":"30 4 * * 0","command":"find /backup -mtime +30 -delete","words":"Every Sunday at 04:30","next":["\#(next(4, 30))"],"managed":true}],
+     "servers":[{"server":"db-01","as_of":"\#(at(-0.1))"}],"refreshing":false}
+    """#)
+    let jobs: [Feature.BackgroundJob] = decoded(#"""
+    [{"id":7,"name":"Import the catalog","server":"queue-01","command":"/srv/shop/import.sh --all","status":"running","exit_code":0,"started":"\#(at(-0.3))"},
+     {"id":6,"name":"Rebuild the search index","server":"db-01","command":"reindexdb shop","status":"done","exit_code":0,"started":"\#(at(-5))","finished":"\#(at(-4.6))"}]
+    """#)
+    let guards: [Feature.Guard] = decoded(#"[{"id":"web-02-1","title":"New firewall rules","server":"web-02","state":"waiting","command":"ufw allow from 10.0.0.0/8 to any port 22","undo":"ufw delete allow from 10.0.0.0/8 to any port 22","until":"\#(at(0.0756))","created":"\#(at(-0.008))"}]"#)
+    let scripts: [Feature.Script] = decoded(#"[{"name":"backup-postgres","title":"Back up PostgreSQL","lines":14,"changed":"\#(at(-200))"},{"name":"renew-certificates","title":"Renew certificates","lines":6,"changed":"\#(at(-900))"},{"name":"who-is-here","title":"Who is signed in","lines":3,"changed":"\#(at(-40))"}]"#)
+    let templates: [Feature.Template] = decoded(#"[{"name":"web","description":"Web server basics","services":2,"ports":[80,443],"used_by":["web-01","web-02","web-03"]},{"name":"database","description":"PostgreSQL with daily backups","services":3,"ports":[5432],"used_by":["db-01"]}]"#)
+
+    let secrets: [Feature.Secret] = decoded(#"""
+    [{"name":"shop-password","created":"\#(at(-300))","used_by":[{"kind":"playbook","name":"Release the shop"}]},{"name":"release-key","created":"\#(at(-9000))","used_by":[{"kind":"token","name":"Release pipeline"}]},
+     {"name":"mail-account","created":"\#(at(-2000))"},{"name":"db-password","created":"\#(at(-700))","used_by":[{"kind":"playbook","name":"Set up a web server"}]}]
+    """#)
+    let tokens: [Feature.Token] = decoded(#"""
+    [{"prefix":"a1b2c3d4","name":"Build assistant","kind":"agent","servers":["build-01"],"allow_commands":["logs","service"],"read_only_default":true,"created":"\#(at(-400))","expires":"\#(at(170))","use":{"count":41,"last":"\#(at(-0.07))"}},
+     {"prefix":"b2c3d4e5","name":"Mira","kind":"person","groups":["env=staging"],"destructive_allowed":true,"created":"\#(at(-900))","expires":"\#(at(1100))","use":{"count":12,"last":"\#(at(-3))"}},
+     {"prefix":"c3d4e5f6","name":"Release pipeline","kind":"script","servers":["web-01","web-02","web-03"],"allow_commands":["run"],"allow_secrets":["release-key"],"created":"\#(at(-2000))","expires":"\#(at(1500))","use":{"count":208,"last":"\#(at(-3.1))"}},
+     {"prefix":"d4e5f6a7","name":"Nightly checks","kind":"script","allow_commands":["health"],"read_only_default":true,"created":"\#(at(-3000))","use":{"count":125,"last":"\#(at(-11))"}}]
+    """#)
+    let rules: Feature.Rules = decoded(#"{"never":["rm -rf /","mkfs","dd if=.* of=/dev/"],"ask":["reboot","systemctl stop"],"hide":["password=\\S+","api[_-]?key\\S*"],"hide_usual":true}"#)
+    let keys: Feature.Keys = decoded(#"{"keys":[{"algorithm":"ml-dsa-87","fingerprint":"SHA256:Zk3p…9fQw","post_quantum":true,"current":true,"since":"\#(at(-96))"}],"servers":[{"server":"web-01","state":"current"},{"server":"backup-01","state":"old"}]}"#)
+
+    let health: Feature.HealthReport = decoded(#"""
+    {"servers":[{"server":"db-01","state":"problem","as_of":"\#(at(-0.1))","checks":[{"id":"disk","state":"problem","title":"The disk is nearly full","detail":"91% of 160 GB","fix":{"task":"disk-space"}},{"id":"swap","state":"problem","title":"There is no swap","detail":"If the memory runs out, programs are stopped"},
+      {"id":"load","state":"ok","title":"The processor keeps up"},{"id":"clock","state":"ok","title":"The clock is right"},{"id":"restart","state":"ok","title":"No restart is due"},{"id":"agent","state":"ok","title":"The agent is up to date"}]},
+     {"server":"backup-01","state":"unknown","checks":[],"error":"No answer"}],"refreshing":false}
+    """#)
+    let drift: Feature.Drift = decoded(#"""
+    {"servers":[{"server":"web-01","captured":"\#(at(-300))","checked":"\#(at(-0.2))","files":[{"path":"/etc/nginx/conf.d/shop.conf","state":"changed","seen":"\#(at(-17.6))"},{"path":"/etc/ssh/sshd_config","state":"same"}]},
+     {"server":"web-02","captured":"\#(at(-300))","checked":"\#(at(-0.2))","files":[{"path":"/etc/nginx/nginx.conf","state":"changed","seen":"\#(at(-20))"}]}]}
+    """#)
+    let syncs: [Feature.Sync] = decoded(#"[{"id":"s1","name":"site","server":"web-01","local":"/Users/you/site","remote":"/srv/site","from":"local","state":"watching","files":212,"held":0,"last":"\#(at(-0.02))"}]"#)
+    let backups: Feature.Backups = decoded(#"{"backups":[{"file":"/Users/you/Fleet/fleet-2026-12-26.tar.gz","created":"\#(at(-12.5))","bytes":48000000}],"schedule":{"every":"day","keep":7}}"#)
+    let notices: Feature.Notices = decoded(#"{"targets":[{"id":"n1","kind":"slack","shown":"\u0023ops on Slack","events":["offline","job-failed"]}],"events":[{"id":"offline","title":"A server stops answering"},{"id":"online","title":"It answers again"},{"id":"job-failed","title":"A job fails"},{"id":"destructive","title":"Something is deleted or restarted"},{"id":"drift","title":"A configuration file changed"},{"id":"alert","title":"A reading is too high"}]}"#)
+}

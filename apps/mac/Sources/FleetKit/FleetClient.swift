@@ -188,6 +188,7 @@ public struct FleetClient: Sendable {
     func post<T: Decodable>(_ path: String, encoded value: some Encodable) async throws -> T {
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
+        encoder.dateEncodingStrategy = .iso8601
         return try API.decoder().decode(T.self, from: try await send("POST", path, body: try encoder.encode(value)))
     }
     func post<T: Decodable>(_ path: String, _ query: [(String, String)]) async throws -> T {
