@@ -78,11 +78,27 @@ struct DemoFeatures {
     let tokens: [Feature.Token] = decoded(#"""
     [{"prefix":"a1b2c3d4","name":"Build assistant","kind":"agent","servers":["build-01"],"allow_commands":["logs","service"],"read_only_default":true,"created":"\#(at(-400))","expires":"\#(at(170))","use":{"count":41,"last":"\#(at(-0.07))"}},
      {"prefix":"b2c3d4e5","name":"Mira","kind":"person","groups":["env=staging"],"destructive_allowed":true,"created":"\#(at(-900))","expires":"\#(at(1100))","use":{"count":12,"last":"\#(at(-3))"}},
-     {"prefix":"c3d4e5f6","name":"Release pipeline","kind":"script","servers":["web-01","web-02","web-03"],"allow_commands":["run"],"allow_secrets":["release-key"],"created":"\#(at(-2000))","expires":"\#(at(1500))","use":{"count":208,"last":"\#(at(-3.1))"}},
+     {"prefix":"c3d4e5f6","name":"Release pipeline","kind":"script","servers":["web-01","web-02","web-03"],"allow_commands":["exec","run","service"],"read_only_default":true,"destructive_allowed":true,"allow_secrets":["release-key"],"created":"\#(at(-2000))","expires":"\#(at(1500))","use":{"count":208,"last":"\#(at(-3.1))"}},
      {"prefix":"d4e5f6a7","name":"Nightly checks","kind":"script","allow_commands":["health"],"read_only_default":true,"created":"\#(at(-3000))","use":{"count":125,"last":"\#(at(-11))"}}]
     """#)
     let rules: Feature.Rules = decoded(#"{"never":["rm -rf /","mkfs","dd if=.* of=/dev/"],"ask":["reboot","systemctl stop"],"hide":["password=\\S+","api[_-]?key\\S*"],"hide_usual":true}"#)
-    let keys: Feature.Keys = decoded(#"{"keys":[{"algorithm":"ml-dsa-87","fingerprint":"SHA256:Zk3p…9fQw","post_quantum":true,"current":true,"since":"\#(at(-96))"}],"servers":[{"server":"web-01","state":"current"},{"server":"backup-01","state":"old"}]}"#)
+    let keys: Feature.Keys = decoded(#"""
+    {"keys":[{"algorithm":"mldsa44-ed25519","fingerprint":"SHA256:Zk3pT1vQx8mWc2LrB7nYd4HsJ0aEuGfKiPo6RtNq9fQ","role":"sign-in","post_quantum":true,"current":true,"since":"\#(at(-96))"}],
+     "servers":[{"server":"backup-01","state":"old"},{"server":"backup-02","state":"current"},{"server":"build-01","state":"current"},{"server":"cache-01","state":"current"},{"server":"db-01","state":"current"},{"server":"queue-01","state":"current"},
+     {"server":"stage-01","state":"current"},{"server":"stage-02","state":"current"},{"server":"stage-win","state":"own"},{"server":"web-01","state":"current"},{"server":"web-02","state":"current"},{"server":"web-03","state":"current"}]}
+    """#)
+    let groups: [Feature.TagGroup] = decoded(#"[{"name":"Production","expr":"env=prod","servers":["db-01","web-01","web-02","web-03","queue-01","cache-01","build-01"]},{"name":"Staging","expr":"env=staging","servers":["stage-01","stage-02","stage-win"]},{"name":"Backups","expr":"env=backup","servers":["backup-01","backup-02"]}]"#)
+    let log: [Feature.LogEntry] = decoded(#"""
+    [{"id":"9","at":"\#(at(-0.0744))","who":"token:Build assistant","action":"Read a log","kind":"exec","server":"build-01","target":"build-01/runner","detail":"unit=runner lines=200"},
+     {"id":"8","at":"\#(at(-0.0833))","who":"token:deploy","action":"Asked to run a command","kind":"exec","server":"web-03","target":"web-03","detail":"command=\"apt-mark unhold nginx && apt-get install -y nginx=1.30.2-1\" waits for a yes"},
+     {"id":"7","at":"\#(at(-2.8))","who":"you (app)","action":"Ran a playbook","kind":"playbook","target":"patch-debian.yml","detail":"servers=4 failed=1"},
+     {"id":"6","at":"\#(at(-3))","who":"token:Mira","action":"Restarted a service","kind":"service","server":"stage-01","target":"stage-01/nginx"},
+     {"id":"5","at":"\#(at(-3.1))","who":"token:Release pipeline","action":"Ran a command","kind":"exec","server":"web-01","target":"web-01","detail":"command=\"systemctl reload nginx\" exit=0"},
+     {"id":"4","at":"\#(at(-8.6))","who":"you (app)","action":"Released a version","kind":"deploy","target":"shop 4.12","detail":"web-01, web-02, web-03"},
+     {"id":"3","at":"\#(at(-20.5))","who":"you","action":"Changed a rule","kind":"config","target":"cmd-policy","detail":"ask += \"systemctl stop\""},
+     {"id":"2","at":"\#(at(-21))","who":"you (app)","action":"Sent a file","kind":"transfer","server":"web-02","target":"web-02:/etc/nginx/conf.d/shop.conf"},
+     {"id":"1","at":"\#(at(-96))","who":"you","action":"Made a new key","kind":"access","target":"all servers","detail":"algorithm=mldsa44-ed25519 servers=11 partial=1"}]
+    """#)
 
     let health: Feature.HealthReport = decoded(#"""
     {"servers":[{"server":"db-01","state":"problem","as_of":"\#(at(-0.1))","checks":[{"id":"disk","state":"problem","title":"The disk is nearly full","detail":"91% of 160 GB","fix":{"task":"disk-space"}},{"id":"swap","state":"problem","title":"There is no swap","detail":"If the memory runs out, programs are stopped"},

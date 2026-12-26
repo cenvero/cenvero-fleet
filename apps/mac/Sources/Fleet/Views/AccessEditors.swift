@@ -4,116 +4,133 @@
 import FleetKit
 import SwiftUI
 
+/// Gives somebody or something a way in, with no more than it needs.
 struct NewPass: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    private enum Permission: String, CaseIterable {
-        case look = "Read only", ask = "Look and ask before changing", all = "Everything", chosen = "Chosen commands"
+    private enum Extent: String, CaseIterable { case look = "Look at everything", chosen = "Only what I tick", all = "Everything" }
+    private enum Place: String, CaseIterable { case servers = "Servers", groups = "Groups", all = "All servers" }
+    private enum Life: Int, CaseIterable {
+        case week = 7, month = 30, quarter = 90, year = 365, ever = 0
+        var words: String { switch self { case .week: "After 7 days"; case .month: "After 30 days"; case .quarter: "After 90 days"; case .year: "After a year"; case .ever: "Never" } }
     }
-    private enum Scope: String, CaseIterable { case servers = "Servers", groups = "Groups", all = "All servers" }
     @State private var name = ""
     @State private var kind = "person"
-    @State private var permission = Permission.look
-    @State private var scope = Scope.servers
+    @State private var extent = Extent.look
+    @State private var rights: Set<Right> = []
+    @State private var secrets: Set<String> = []
+    @State private var place = Place.servers
     @State private var servers: Set<String> = []
-    @State private var groups = ""
-    @State private var commands = ""
-    @State private var expires = true
-    @State private var until = Date.now.addingTimeInterval(30 * 86400)
+    @State private var groups: Set<String> = []
+    @State private var known: [Feature.TagGroup] = []
+    @State private var life = Life.month
     @State private var value = ""
     @State private var issue = ""
     @State private var busy = false
 
-    private var allowed: [String] { commands.split { $0.isWhitespace || $0 == "," }.map(String.init) }
-    private var expressions: [String] { groups.split(separator: ";").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
-    private var valid: Bool {
-        !name.trimmingCharacters(in: .whitespaces).isEmpty && (!expires || until > .now) &&
-        permission != .ask && (permission != .chosen || !allowed.isEmpty) &&
-        (scope != .servers || !servers.isEmpty) && (scope != .groups || !expressions.isEmpty)
+    private var missing: String? {
+        if name.trimmingCharacters(in: .whitespaces).isEmpty { return "Give it a name" }
+        if extent == .chosen && rights.isEmpty { return "Tick at least one thing" }
+        if place == .servers && servers.isEmpty { return "Choose the servers" }
+        if place == .groups && groups.isEmpty { return "Tick at least one group" }
+        return nil
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(value.isEmpty ? "New access" : "Token for \(name)").font(.title)
+            Text(value.isEmpty ? "New access" : "Access for \(name)").font(.title)
             if value.isEmpty { form } else { result }
         }
-        .font(.reading).monospacedDigit().tint(Ink.text2).padding(Metrics.edge).frame(width: 490 * Metrics.zoom).background(Ink.ground).interactiveDismissDisabled(busy || !value.isEmpty)
+        .font(.reading).monospacedDigit().tint(Ink.text2).padding(Metrics.edge).frame(width: 500 * Metrics.zoom).background(Ink.ground).interactiveDismissDisabled(busy || !value.isEmpty)
         .onDisappear { value = "" }
+        .task { if model.isDemo { known = DemoFeatures().groups } else { known = (try? await model.client?.tagGroups()) ?? [] } }
     }
 
     private var form: some View {
         VStack(alignment: .leading, spacing: 16) {
+            Text("Somebody else, a script or an AI agent can use Fleet with it, but only as far as you say here").foregroundStyle(Ink.text2).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
             Field(title: "For whom") {
-                Switcher(options: [("person", "Person"), ("script", "Script"), ("agent", "AI agent")], chosen: $kind)
-                TextField("Name", text: $name).typed()
+                HStack(spacing: 12) {
+                    Switcher(options: [("person", "Person"), ("script", "Script"), ("agent", "AI agent")], chosen: $kind)
+                    TextField("Name", text: $name, prompt: Text(kind == "person" ? "Mira" : kind == "script" ? "Nightly checks" : "Build assistant")).typed()
+                }
             }
-            permissions
-            location
-            HStack(spacing: 18) {
-                Toggle("Expires", isOn: $expires).toggleStyle(.switch)
-                if expires { DatePicker("Until", selection: $until, displayedComponents: [.date, .hourAndMinute]).labelsHidden() }
-                else { Text("No expiry").foregroundStyle(Ink.amber) }
+            Field(title: "May") {
+                Switcher(options: Extent.allCases.map { ($0, $0.rawValue) }, chosen: $extent)
+                if extent == .chosen { ticks }
+                if extent == .all { Text("Also change and remove things. This is as much as you may").font(.quiet).foregroundStyle(Ink.amber) }
             }
-            if !issue.isEmpty { Text(issue).foregroundStyle(Ink.red) }
+            Field(title: "Where") {
+                Switcher(options: Place.allCases.filter { $0 != .groups || !known.isEmpty }.map { ($0, $0.rawValue) }, chosen: $place)
+                if place == .servers {
+                    HStack(spacing: 10) { ServerPicker(chosen: $servers); Text(servers.isEmpty ? "" : model.targets(servers.sorted())).font(.quiet).foregroundStyle(Ink.text2).lineLimit(2) }.padding(.top, 3)
+                }
+                if place == .groups {
+                    ForEach(known) { group in tick(group.name, about: "\((group.servers ?? []).count) servers, and those that join later", in: $groups, group.expr) }
+                }
+            }
+            Field(title: "Ends") {
+                Choice("Ends", Life.allCases.map { ($0, $0.words) }, $life)
+                if life == .ever { Text("Whoever finds the token one day can still use it").font(.quiet).foregroundStyle(Ink.amber) }
+            }
+            if !issue.isEmpty { Text(issue).foregroundStyle(Ink.red).fixedSize(horizontal: false, vertical: true) }
             HStack {
+                if let missing, !name.isEmpty { Text(missing).font(.quiet).foregroundStyle(Ink.text3) }
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(.quiet)
-                Button("Create access") { create() }.buttonStyle(.strong).keyboardShortcut(.defaultAction).disabled(!valid)
-            }
-        }.disabled(busy)
-    }
-
-    private var permissions: some View {
-        Field(title: "What can they do?") {
-            Choice("Access", Permission.allCases.map { ($0, $0.rawValue) }, $permission)
-            switch permission {
-            case .chosen:
-                TextField("Command names, separated by commas", text: $commands).typed()
-                Text("Destructive actions stay blocked").font(.quiet).foregroundStyle(Ink.text2)
-            case .all: Text("Includes destructive actions").font(.quiet).foregroundStyle(Ink.amber)
-            case .ask: Text("This controller can’t require approval for each change. Choose another level of access.").foregroundStyle(Ink.amber)
-            case .look: EmptyView()
+                Button("Create access") { create() }.buttonStyle(.strong).keyboardShortcut(.defaultAction).disabled(missing != nil)
             }
         }
+        .disabled(busy).moves(.slide, extent).moves(.slide, place)
     }
 
-    private var location: some View {
-        Field(title: "Where") {
-            Switcher(options: Scope.allCases.map { ($0, $0.rawValue) }, chosen: $scope)
-            if scope == .servers {
-                ServerPicker(chosen: $servers)
-                if !servers.isEmpty { Text(model.targets(servers.sorted())).font(.quiet).foregroundStyle(Ink.text2) }
-            }
-            if scope == .groups {
-                TextField("Group expressions, separated by semicolons", text: $groups).typed()
-                Text("Use the group’s tag expression, such as role=web").font(.quiet).foregroundStyle(Ink.text2)
+    @ViewBuilder private var ticks: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            ForEach(Right.allCases) { right in tick(right.title, in: $rights, right) }
+            if rights.contains(where: \.isFullControl) {
+                Text("With this one can do anything on these servers in the end").font(.quiet).foregroundStyle(Ink.amber)
+                if !model.features.secrets.isEmpty {
+                    Text("Secrets it may use").font(.quiet).foregroundStyle(Ink.text2).padding(.top, 5)
+                    ForEach(model.features.secrets) { secret in tick(secret.name, in: $secrets, secret.name) }
+                }
             }
         }
+        .padding(.top, 5)
+    }
+
+    private func tick<Value: Hashable>(_ title: String, about: String = "", in chosen: Binding<Set<Value>>, _ value: Value) -> some View {
+        Toggle(isOn: Binding(get: { chosen.wrappedValue.contains(value) }, set: { if $0 { chosen.wrappedValue.insert(value) } else { chosen.wrappedValue.remove(value) } })) {
+            Text("\(title) \(Text(about).foregroundStyle(Ink.text3))")
+        }
+        .toggleStyle(.checkbox)
     }
 
     private func create() {
-        guard valid, !busy, let client = model.client else { issue = "Connect to Fleet to create a token"; return }
-        let token = FleetClient.NewToken(name: name, kind: kind, servers: scope == .servers ? servers.sorted() : [],
-                                         groups: scope == .groups ? expressions : [], allowCommands: permission == .chosen ? allowed : [],
-                                         readOnlyDefault: permission != .all, destructiveAllowed: permission == .all,
-                                         expires: expires ? until : nil)
+        guard missing == nil, !busy, let client = model.client else { issue = "Connect to Fleet to give access"; return }
+        let chosen = Right.allCases.filter { extent == .chosen && rights.contains($0) }
+        let token = FleetClient.NewToken(name: name.trimmingCharacters(in: .whitespaces), kind: kind, servers: place == .servers ? servers.sorted() : [], groups: place == .groups ? groups.sorted() : [],
+                                         allowCommands: chosen.flatMap(\.commands), allowSecrets: chosen.contains(where: \.isFullControl) ? secrets.sorted() : [],
+                                         readOnlyDefault: extent != .all, destructiveAllowed: extent == .all || chosen.contains(where: \.changes),
+                                         expires: life == .ever ? nil : Date.now.addingTimeInterval(Double(life.rawValue) * 86400))
         busy = true
         Task {
             defer { busy = false }
-            do { value = try await client.createToken(token) }
+            do { value = try await client.createToken(token); try? await model.features.refresh(["tokens"]) }
             catch { issue = error.localizedDescription }
         }
     }
 
     private var result: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Copy this token now. Fleet will only show it once.").font(.reading)
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Copy the token now. Fleet shows it only this once").foregroundStyle(Ink.text2)
             HStack {
-                Text(verbatim: value).font(.code(14)).textSelection(.enabled).privacySensitive()
+                Text(verbatim: value).font(.code(14)).textSelection(.enabled).privacySensitive().fixedSize(horizontal: false, vertical: true)
                 Spacer()
-                CopyValue(text: value, label: "Copy token")
+                CopyValue(text: value, label: "Copy token", style: .strong)
             }
-            HStack { Spacer(); Button("Done") { dismiss() }.buttonStyle(.strong) }
+            .padding(12).background(Ink.hover, in: RoundedRectangle(cornerRadius: Metrics.radius))
+            Text("Where it is used, it belongs into the variable \(Text("FLEET_TOKEN").font(.code()))").foregroundStyle(Ink.text2)
+            HStack { Spacer(); Button("Done") { dismiss() }.buttonStyle(.normal) }
         }
     }
 }

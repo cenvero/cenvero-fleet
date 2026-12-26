@@ -89,7 +89,7 @@ private struct AccessList: View {
         let now = model.isDemo ? Demo.now : Date.now
         Text(token.name).fontWeight(.medium).column(174)
         Text(token.who).foregroundStyle(Ink.text2).column(100)
-        Text(token.scope).column(176)
+        Text(token.rights.short).column(176)
         Text(token.whereNames).foregroundStyle(Ink.text2).column()
         Text(token.expiry(now)).foregroundStyle((token.expires ?? .distantPast) <= now ? Ink.amber : Ink.text).column(94, end: true)
         Text(token.use?.last?.formatted(.dateTime.hour().minute()) ?? "–").foregroundStyle(Ink.text3).column(106, end: true)
@@ -103,12 +103,6 @@ private extension Feature.Token {
     var whereNames: String {
         let names = (groups ?? []) + (servers ?? [])
         return names.isEmpty ? "All servers" : names.joined(separator: ", ")
-    }
-    /// What it is for, in a word or two; the commands stand in the details.
-    var scope: String {
-        if readOnlyDefault == true && destructiveAllowed != true { return "Read only" }
-        if let commands = allowCommands, !commands.isEmpty { return commands.map { Wording.may($0) ?? $0 }.joined(separator: ", ") }
-        return destructiveAllowed == true ? "Read and change" : "Custom"
     }
     func expiry(_ now: Date) -> String {
         guard let expires else { return "never" }
@@ -128,20 +122,18 @@ private struct PassDetail: View {
     var body: some View {
         Text(token.name).font(.title)
         Text("\(token.who), made \(token.created.formatted(.dateTime.day().month(.wide)))").foregroundStyle(Ink.text2).padding(.top, 2).padding(.bottom, 16)
+        let rights = token.rights
         Part(title: "May") {
-            if (token.allowCommands ?? []).isEmpty { Fact(name: token.scope) }
-            ForEach((token.allowCommands ?? []).filter { !(token.denyCommands ?? []).contains($0) }, id: \.self) { name in
-                Fact(name: Wording.may(name) ?? name, code: Wording.may(name) == nil)
-            }
-            if token.destructiveAllowed == true { Fact(name: "Run destructive commands") }
-            ForEach(token.allowSecrets ?? [], id: \.self) { Fact(name: "Use secret", about: $0) }
+            if rights.may.isEmpty { Text("Nothing").foregroundStyle(Ink.text2) }
+            ForEach(rights.may, id: \.self) { Fact(name: $0) }
+            ForEach(token.allowSecrets ?? [], id: \.self) { Fact(name: "Use the secret", about: $0) }
         }
-        Part(title: "May not") {
-            if token.scope == "Read only" { Fact(name: "Change anything") }
-            else if token.destructiveAllowed == false { Fact(name: "Run destructive commands") }
-            if (token.allowSecrets ?? []).isEmpty { Fact(name: "Use stored secrets") }
-            ForEach(token.denyCommands ?? [], id: \.self) { Fact(name: Wording.may($0) ?? $0, code: Wording.may($0) == nil) }
-        }.foregroundStyle(Ink.text2)
+        if !rights.mayNot.isEmpty || token.scoped != false && (token.allowSecrets ?? []).isEmpty {
+            Part(title: "May not") {
+                ForEach(rights.mayNot, id: \.self) { Fact(name: $0) }
+                if token.scoped != false, (token.allowSecrets ?? []).isEmpty { Fact(name: "Use stored secrets") }
+            }.foregroundStyle(Ink.text2)
+        }
         Part(title: "Where") { Text(token.whereNames).textSelection(.enabled) }
         if let use = token.use {
             Part(title: use.count == 1 ? "Used once" : "Used \(use.count) times") {

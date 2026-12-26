@@ -128,6 +128,8 @@ public enum Feature {
         public var kind: String?
         public var servers, groups, allowCommands, denyCommands, allowSecrets: [String]?
         public var readOnlyDefault, destructiveAllowed: Bool?
+        /// False for one without any limit.
+        public var scoped, expired: Bool?
         public var created: Date
         public var expires: Date?
         public var use: Use?
@@ -138,12 +140,23 @@ public enum Feature {
         public init(never: [String] = [], ask: [String] = [], hide: [String] = [], hideUsual: Bool = true) { (self.never, self.ask, self.hide, self.hideUsual) = (never, ask, hide, hideUsual) }
     }
     public struct Keys: Decodable, Sendable {
-        public struct Key: Decodable, Sendable, Hashable { public var algorithm, fingerprint: String; public var postQuantum, current: Bool; public var since: Date? }
+        public struct Key: Decodable, Sendable, Hashable { public var algorithm, fingerprint: String; public var role: String?; public var postQuantum, current: Bool; public var since: Date? }
         public struct Holder: Decodable, Sendable, Hashable { public var server, state: String }
         public var keys: [Key]
         public var servers: [Holder]?
     }
-    public struct LogEntry: Decodable, Sendable, Identifiable, Hashable { public var id: String; public var at: Date; public var who, action: String; public var server, detail: String? }
+    /// What a new key would mean. The lists name servers.
+    public struct KeyPlan: Decodable, Sendable {
+        public var algorithm: String?
+        public var postQuantum: Bool?
+        public var direct, reverse, own, offline, onOldKey, moving, blockers: [String]?
+        public var interrupted, canMove: Bool?
+    }
+    public struct LogEntry: Decodable, Sendable, Identifiable, Hashable { public var id: String; public var at: Date; public var who, action: String; public var server, target, kind, detail: String? }
+    public struct LogPage: Decodable, Sendable { public var entries: [LogEntry]; public var more: Bool?; public var next: String?; public init(entries: [LogEntry]) { self.entries = entries } }
+    public struct LogProof: Decodable, Sendable { public var supported, intact: Bool; public var entries, unchecked: Int?; public var problems: [String]? }
+    /// Servers that belong together by their tags; also those that join later.
+    public struct TagGroup: Decodable, Sendable, Identifiable, Hashable { public var id: String { expr }; public var name, expr: String; public var servers: [String]? }
 
     // MARK: Looking after things
 
@@ -246,6 +259,19 @@ public extension FleetClient {
     }
     /// Returns the value, which the daemon never tells again.
     func createToken(_ token: NewToken) async throws -> String { struct Answer: Decodable { var value: String }; let answer: Answer = try await post("/api/app/tokens/create", encoded: token); return answer.value }
+    func tagGroups() async throws -> [Feature.TagGroup] { struct Answer: Decodable { var groups: [Feature.TagGroup]? }; let answer: Answer = try await get("/api/app/tags/list"); return answer.groups ?? [] }
+
+    func keyPlan() async throws -> Feature.KeyPlan { try await get("/api/app/keys/plan") }
+    /// Gives all servers a new key, or moves them to one that is safe against quantum computers.
+    func changeKey(move: Bool, leaveOut: Bool) async throws -> String {
+        struct Answer: Decodable { var id: String }
+        let answer: Answer = try await post(move ? "/api/app/keys/move" : "/api/app/keys/rotate", json: move ? ["confirmed": .flag(true)] : ["skip_unreachable": .flag(leaveOut), "confirmed": .flag(true)])
+        return answer.id
+    }
+    func logPage(_ words: String = "", kind: String = "", before: String? = nil) async throws -> Feature.LogPage {
+        try await get("/api/app/log/list", [("limit", "100")] + [("q", words), ("kind", kind), ("before", before ?? "")].filter { !$0.1.isEmpty })
+    }
+    func proveLog() async throws -> Feature.LogProof { try await get("/api/app/log/verify") }
     func revokeToken(_ prefix: String) async throws { try await post("/api/app/tokens/revoke", [("prefix", prefix)]) }
 
     func rules() async throws -> Feature.Rules { try await get("/api/app/rules/list") }
@@ -255,12 +281,6 @@ public extension FleetClient {
         let _: Nothing = try await post("/api/app/rules/save", encoded: Order(never: rules.never, ask: rules.ask, hide: rules.hide, hideUsual: rules.hideUsual, previous: before))
     }
     func keys() async throws -> Feature.Keys { try await get("/api/app/keys/list") }
-    func log(before: String? = nil, server: String? = nil, limit: Int = 100) async throws -> [Feature.LogEntry] {
-        struct Answer: Decodable { var entries: [Feature.LogEntry] }
-        let answer: Answer = try await get("/api/app/log/list", [("limit", "\(limit)")] + (before.map { [("before", $0)] } ?? []) + (server.map { [("server", $0)] } ?? []))
-        return answer.entries
-    }
-
     // MARK: Looking after things
 
     func health(refresh: Bool = false) async throws -> Feature.HealthReport { try await get("/api/app/health/list", refresh ? [("refresh", "1")] : []) }

@@ -32,6 +32,33 @@ import Testing
         #expect(try read(#"{"id":"web-02-1","server":"web-02","state":"waiting"}"#, as: Feature.Guard.self).isWaiting)
     }
 
+    /// What an access is said to do has to be what Fleet lets it do.
+    @Test func rightsAreSaidAsTheyAre() {
+        // On its list, but whoever may not change anything cannot run a command.
+        let useless = Rights(allow: ["exec", "logs"], deny: [], onlyReads: true, changes: false, scoped: true)
+        #expect(useless.may == ["Read logs"] && useless.mayNot == ["Run commands", "Change anything"])
+        let pipeline = Rights(allow: ["exec", "job", "service"], deny: ["tunnel"], onlyReads: true, changes: true, scoped: true)
+        #expect(pipeline.may == ["Run commands", "Start, stop and restart services"] && pipeline.mayNot == ["Open tunnels"])
+        #expect(Rights(allow: [], deny: [], onlyReads: true, changes: false, scoped: true).short == "Read only")
+        #expect(Rights(allow: [], deny: [], onlyReads: false, changes: false, scoped: false).short == "Everything")
+        #expect(Rights(allow: ["exec"], deny: ["exec"], onlyReads: false, changes: true, scoped: true).short == "Nothing")
+        // Each tick is said back with the same words.
+        for right in Right.allCases {
+            let back = Rights(allow: right.commands, deny: [], onlyReads: true, changes: right.changes, scoped: true)
+            #expect(back.may.contains(right.title), "\(right): \(back.may)")
+            if !right.changes { #expect(back.may == [right.title]) }
+        }
+        #expect(Right.commands.isFullControl && Right.playbooks.isFullControl && !Right.logs.changes)
+    }
+
+    @Test func theLogComesInPages() throws {
+        let page = try read(#"{"entries":[{"id":"80412-f01409ac","at":"2026-12-26T09:00:00Z","who":"ada (app)","action":"Restarted nginx","code":"service.restart","kind":"service","server":"web-01","target":"web-01/nginx","detail":"x"}],"more":true,"next":"80412"}"#, as: Feature.LogPage.self)
+        #expect(page.entries.first?.kind == "service" && page.next == "80412" && page.more == true)
+        #expect(try read(#"{"supported":true,"intact":false,"entries":9,"unchecked":2,"problems":["Entry 4 is missing"],"checked_at":"2026-12-26T09:00:00Z"}"#, as: Feature.LogProof.self).problems == ["Entry 4 is missing"])
+        let plan = try read(#"{"algorithm":"ed25519","post_quantum":false,"direct":["a"],"reverse":[],"own":[],"offline":["b"],"on_old_key":[],"interrupted":false,"moving":[],"can_move":true,"blockers":[]}"#, as: Feature.KeyPlan.self)
+        #expect(plan.canMove == true && plan.offline == ["b"])
+    }
+
     @Test func portsOfAServer() throws {
         let answer = try read(#"{"server":"db-01","ports":[{"port":2222,"protocol":"tcp","open":true,"listening":true,"program":"fleet-agent","name":"Fleet","from":"anywhere","yours":true},{"port":6000,"to":6010,"protocol":"udp","listening":true}],"firewall":{"enabled":true,"kind":"ufw"},"as_of":"2026-12-26T10:00:00Z","refreshing":false}"#, as: Feature.Ports.self)
         #expect(answer.ports?.first?.yours == true && answer.ports?.first?.shown == "2222" && answer.firewall?.enabled == true)
