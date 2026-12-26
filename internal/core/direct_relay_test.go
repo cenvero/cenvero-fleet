@@ -6,19 +6,17 @@ package core
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/cenvero/fleet/internal/agent"
+	"github.com/cenvero/fleet/internal/testutil"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/internal/update"
 	"github.com/cenvero/fleet/pkg/proto"
@@ -224,15 +222,14 @@ func TestDirectRelayRedialsAfterCredentialChange(t *testing.T) {
 // caller's own deadline.
 func TestDirectRelayHonoursCancellationAndCallerDeadline(t *testing.T) {
 	f := newRelayFleet(t)
-	marker := filepath.Join(t.TempDir(), "relay-marker")
-	pidFile := filepath.Join(t.TempDir(), "relay-pid")
+	run := testutil.NewShellRun(t, 5)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		_, err := f.cli.ExecCommandContext(ctx, "web", fmt.Sprintf("echo $$ > %q.new; mv %q.new %q; sleep 1; touch %q", pidFile, pidFile, pidFile, marker))
+		_, err := f.cli.ExecCommandContext(ctx, "web", run.Command)
 		done <- err
 	}()
-	waitForTestPath(t, pidFile)
+	run.WaitRunning(t)
 	cancel()
 	select {
 	case err := <-done:
@@ -242,11 +239,7 @@ func TestDirectRelayHonoursCancellationAndCallerDeadline(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("cancelled relayed exec did not return")
 	}
-	// Once the remote shell is gone, killed or finished, the marker tells which.
-	waitForExit(t, pidFile)
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatalf("remote process survived the cancelled relay: %v", err)
-	}
+	run.RequireStopped(t)
 	if !f.daemon.sessions.has("web") {
 		t.Fatal("the call went direct instead of through the daemon")
 	}
@@ -255,33 +248,15 @@ func TestDirectRelayHonoursCancellationAndCallerDeadline(t *testing.T) {
 	deadlineCtx, cancelDeadline := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancelDeadline()
 	began := time.Now()
-	_, err := f.cli.ExecCommandContext(deadlineCtx, "web", "sleep 20")
+	late := testutil.NewShellRun(t, 20)
+	_, err := f.cli.ExecCommandContext(deadlineCtx, "web", late.Command)
 	if took := time.Since(began); !errors.Is(err, context.DeadlineExceeded) || took > 10*time.Second {
 		t.Fatalf("relayed exec past its deadline = %v after %s, want it ended at the deadline", err, took)
 	}
-	if result, err := f.cli.ExecCommandContext(context.Background(), "web", "printf ok"); err != nil || result.Stdout != "ok" {
+	late.RequireStopped(t)
+	if result, err := f.cli.ExecCommandContext(context.Background(), "web", "echo ok"); err != nil || strings.TrimSpace(result.Stdout) != "ok" {
 		t.Fatalf("relayed exec after a timeout = %+v, %v", result, err)
 	}
-}
-
-// waitForExit waits until the process whose id is in pidFile is gone.
-func waitForExit(t *testing.T, pidFile string) {
-	t.Helper()
-	raw, err := os.ReadFile(pidFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		proc, err := os.FindProcess(pid)
-		if err != nil || proc.Signal(syscall.Signal(0)) != nil {
-			return
-		}
-	}
-	t.Fatalf("process %d is still running", pid)
 }
 
 // replaceWithOlderFile puts a file with content and an old modification time

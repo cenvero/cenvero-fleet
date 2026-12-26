@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -507,15 +508,14 @@ func TestReverseNoDeadlineCancellationKillsProcessAndKeepsSession(t *testing.T) 
 	}()
 	waitForReverseSession(t, hub, "cancel-node")
 
-	marker := filepath.Join(t.TempDir(), "reverse-cancel-marker")
-	started := filepath.Join(t.TempDir(), "reverse-cancel-started")
+	run := testutil.NewShellRun(t, 5)
 	execCtx, cancelExec := context.WithCancel(context.Background())
 	execDone := make(chan error, 1)
 	go func() {
-		_, err := app.ExecCommandContext(execCtx, "cancel-node", fmt.Sprintf("touch %q; sleep 0.5; touch %q", started, marker))
+		_, err := app.ExecCommandContext(execCtx, "cancel-node", run.Command)
 		execDone <- err
 	}()
-	waitForTestPath(t, started)
+	run.WaitRunning(t)
 	cancelExec()
 	select {
 	case err := <-execDone:
@@ -525,15 +525,12 @@ func TestReverseNoDeadlineCancellationKillsProcessAndKeepsSession(t *testing.T) 
 	case <-time.After(2 * time.Second):
 		t.Fatal("reverse deadline-free cancelled exec did not return")
 	}
-	time.Sleep(600 * time.Millisecond)
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatalf("reverse cancelled process group survived and created marker: %v", err)
-	}
+	run.RequireStopped(t)
 	if _, err := hub.Status("cancel-node"); err != nil {
 		t.Fatalf("reverse session was retired by clean cancellation: %v", err)
 	}
-	result, err := app.ExecCommandContext(context.Background(), "cancel-node", "printf reusable")
-	if err != nil || result.Stdout != "reusable" {
+	result, err := app.ExecCommandContext(context.Background(), "cancel-node", "echo reusable")
+	if err != nil || strings.TrimSpace(result.Stdout) != "reusable" {
 		t.Fatalf("post-cancellation reverse exec = %#v, err=%v", result, err)
 	}
 

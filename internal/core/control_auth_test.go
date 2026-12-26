@@ -15,6 +15,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -171,11 +172,15 @@ func TestDirectCallsNeverReachAnImpostorDaemon(t *testing.T) {
 			f.cli.Config.Runtime.ControlAddress = address
 			directRelayUnreachable.Delete(address)
 
-			result, err := f.cli.ExecCommandContext(context.Background(), "web", "DB_PASSWORD=hunter2; printf real-%s \"$DB_PASSWORD\"")
+			command := `DB_PASSWORD=hunter2; echo "real-$DB_PASSWORD"`
+			if runtime.GOOS == "windows" {
+				command = `set "DB_PASSWORD=hunter2" & call echo real-%DB_PASSWORD%`
+			}
+			result, err := f.cli.ExecCommandContext(context.Background(), "web", command)
 			if err != nil {
 				t.Fatalf("exec with an impostor on the control address: %v", err)
 			}
-			if result.Stdout != "real-hunter2" {
+			if strings.TrimSpace(result.Stdout) != "real-hunter2" {
 				t.Fatalf("exec returned %q; want the server's own output, not the impostor's", result.Stdout)
 			}
 			if imp.conns.Load() == 0 {
@@ -431,8 +436,8 @@ func TestDirectRelaySkipsLegacyTokenEntirely(t *testing.T) {
 	address := imp.ln.Addr().String()
 	f.cli.Config.Runtime.ControlAddress = address
 	directRelayUnreachable.Delete(address)
-	result, err := f.cli.ExecCommandContext(context.Background(), "web", "printf direct")
-	if err != nil || result.Stdout != "direct" {
+	result, err := f.cli.ExecCommandContext(context.Background(), "web", "echo direct")
+	if err != nil || strings.TrimSpace(result.Stdout) != "direct" {
 		t.Fatalf("exec = %+v, %v", result, err)
 	}
 	if n := imp.conns.Load(); n != 0 {

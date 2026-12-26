@@ -34,11 +34,7 @@ func TestCopyFileRejectsBlankFinalizeDigest(t *testing.T) {
 	// The single in-memory agent backs both servers; make its Finalize blank out
 	// the digest so the destination leg returns no SHA.
 	rig.fileMgr.setBlankFinalize(true)
-	if err := rig.app.AddServer(ServerRecord{
-		Name: "loopback2", Address: "127.0.0.1", Port: 2222, Mode: transport.ModeDirect, User: "cenvero-agent",
-	}); err != nil {
-		t.Fatalf("AddServer loopback2: %v", err)
-	}
+	addSecondServer(t, rig)
 
 	base := t.TempDir()
 	src := filepath.Join(base, "src.txt")
@@ -212,11 +208,9 @@ func newTwoServerRig(t *testing.T) *twoServerRig {
 		go func() { _ = server.ServeConn(serverConn) }()
 		return clientConn, nil
 	}
-	if err := rig.app.AddServer(ServerRecord{
+	addLocalAgentServer(t, rig.app, ServerRecord{
 		Name: "loopback2", Address: "127.0.0.1", Port: 2223, Mode: transport.ModeDirect, User: "cenvero-agent",
-	}); err != nil {
-		t.Fatalf("AddServer loopback2: %v", err)
-	}
+	})
 	return rig
 }
 
@@ -352,11 +346,7 @@ func TestCopyDirRefusesRemoteSymlink(t *testing.T) {
 		for range rig.errCh {
 		}
 	}()
-	if err := rig.app.AddServer(ServerRecord{
-		Name: "loopback2", Address: "127.0.0.1", Port: 2222, Mode: transport.ModeDirect, User: "cenvero-agent",
-	}); err != nil {
-		t.Fatal(err)
-	}
+	addSecondServer(t, rig)
 	src := t.TempDir()
 	target := filepath.Join(src, "target.txt")
 	if err := os.WriteFile(target, []byte("target"), 0o644); err != nil {
@@ -439,11 +429,7 @@ func TestCopyProgressReportsFileSizeOnce(t *testing.T) {
 		for range rig.errCh {
 		}
 	}()
-	if err := rig.app.AddServer(ServerRecord{
-		Name: "loopback2", Address: "127.0.0.1", Port: 2222, Mode: transport.ModeDirect, User: "cenvero-agent",
-	}); err != nil {
-		t.Fatalf("AddServer loopback2: %v", err)
-	}
+	addSecondServer(t, rig)
 	base := t.TempDir()
 	big := filepath.Join(base, "big.bin")
 	const bigSize = 300 << 10 // several 64 KiB chunks: the chunked relay

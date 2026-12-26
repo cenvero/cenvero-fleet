@@ -16,6 +16,7 @@ import (
 	"time"
 
 	fleetcrypto "github.com/cenvero/fleet/internal/crypto"
+	"github.com/cenvero/fleet/internal/testutil"
 )
 
 // writeControllerKey generates a fresh controller ed25519 key set under
@@ -214,8 +215,8 @@ func TestSecretStoreFilePermissions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("secrets.json perm = %o, want 0600", perm)
+	if !testutil.PermIs(info, 0o600) {
+		t.Fatalf("secrets.json perm = %o, want 0600", info.Mode().Perm())
 	}
 }
 

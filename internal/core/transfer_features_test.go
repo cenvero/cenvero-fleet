@@ -50,11 +50,9 @@ func quietRig(t *testing.T) *transferTestRig {
 
 func addSecondServer(t *testing.T, rig *transferTestRig) {
 	t.Helper()
-	if err := rig.app.AddServer(ServerRecord{
+	addLocalAgentServer(t, rig.app, ServerRecord{
 		Name: "loopback2", Address: "127.0.0.1", Port: 2222, Mode: transport.ModeDirect, User: "cenvero-agent",
-	}); err != nil {
-		t.Fatalf("AddServer loopback2: %v", err)
-	}
+	})
 }
 
 func assertNoTempFiles(t *testing.T, dir string) {
@@ -525,7 +523,7 @@ func TestSmallUploadAndDownloadTakeOneRoundTrip(t *testing.T) {
 	if got, _ := os.ReadFile(remote); !bytes.Equal(got, data) {
 		t.Fatal("uploaded content differs")
 	}
-	if info, _ := os.Stat(remote); info.Mode().Perm() != 0o640 {
+	if info, _ := os.Stat(remote); !testutil.PermIs(info, 0o640) {
 		t.Fatalf("mode = %v", info.Mode())
 	}
 	if !auditDetailsContain(t, rig.app, "sha256="+hexSum(data)) {
@@ -721,7 +719,7 @@ func TestCrossServerRelayStreamsWithoutTempFile(t *testing.T) {
 	if got, _ := os.ReadFile(dst); !bytes.Equal(got, data) {
 		t.Fatal("relayed content differs")
 	}
-	if info, _ := os.Stat(dst); info.Mode().Perm() != 0o640 {
+	if info, _ := os.Stat(dst); !testutil.PermIs(info, 0o640) {
 		t.Fatalf("relay did not keep the source mode: %v", info.Mode())
 	}
 	if !auditDetailsContain(t, rig.app, "sha256="+hexSum(data)) {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -380,6 +381,9 @@ func TestSyncDirPushSkipsGitAndSymlinks(t *testing.T) {
 // another file. Sync skips it on both sides, says so, and leaves the replica's
 // alone; two such names are never taken for one.
 func TestSyncDirSkipsNamesThatAreNotUTF8(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows file names are UTF-16: every one of them has a UTF-8 form")
+	}
 	rig := quietRig(t)
 	for _, from := range []SyncDirection{SyncFromLocal, SyncFromRemote} {
 		localDir, remoteDir := t.TempDir(), t.TempDir()
@@ -478,8 +482,8 @@ func TestSyncPlanRemoveTreatsAbsentAsDone(t *testing.T) {
 	rig := quietRig(t)
 	localDir := t.TempDir()
 	remoteDir := t.TempDir()
-	push := rig.app.makeSyncPlan(context.Background(), "loopback", localDir, remoteDir, SyncOptions{}, false, TargetPathPOSIX)
-	pull := rig.app.makeSyncPlan(context.Background(), "loopback", localDir, remoteDir, SyncOptions{From: SyncFromRemote}, true, TargetPathPOSIX)
+	push := rig.app.makeSyncPlan(context.Background(), "loopback", localDir, remoteDir, SyncOptions{}, false, NativePathStyle())
+	pull := rig.app.makeSyncPlan(context.Background(), "loopback", localDir, remoteDir, SyncOptions{From: SyncFromRemote}, true, NativePathStyle())
 	for name, plan := range map[string]syncPlan{"push": push, "pull": pull} {
 		for _, rel := range []string{"never-created.tmp", "missing-dir/file.txt"} {
 			if err := plan.remove(rel, fileMeta{}); !errors.Is(err, errSyncAbsent) {
@@ -572,7 +576,7 @@ func TestRemoteDirCaseInsensitiveProbesTheFilesystem(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, target := range []string{dir, filepath.Join(dir, "not", "yet")} {
-		got, err := rig.app.remoteDirCaseInsensitive("loopback", TargetPathPOSIX, target)
+		got, err := rig.app.remoteDirCaseInsensitive("loopback", NativePathStyle(), target)
 		if err != nil {
 			t.Fatalf("probe %s: %v", target, err)
 		}

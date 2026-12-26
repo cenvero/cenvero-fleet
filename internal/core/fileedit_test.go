@@ -68,7 +68,7 @@ func TestEditHistoryRecordListPruneAndRemove(t *testing.T) {
 		if info.IsDir() {
 			want = 0o700
 		}
-		if info.Mode().Perm() != want {
+		if !testutil.PermIs(info, want) {
 			t.Errorf("%s has mode %v, want %v", p, info.Mode().Perm(), want)
 		}
 		return nil
@@ -198,15 +198,19 @@ func TestEditRemoteFileViewEditUndo(t *testing.T) {
 	if err := os.Chmod(remote, 0o640); err != nil {
 		t.Fatal(err)
 	}
+	mode := "0640"
+	if !testutil.UnixPermissions {
+		mode = "0666"
+	}
 	view, err := app.ViewRemoteFile("loopback", remote)
-	if err != nil || view.SHA256 != sha256Hex([]byte("port=80\n")) || view.Lines != 1 || view.ModeOctal != "0640" {
+	if err != nil || view.SHA256 != sha256Hex([]byte("port=80\n")) || view.Lines != 1 || view.ModeOctal != mode {
 		t.Fatalf("view = %+v, %v", view, err)
 	}
 	res, err := app.EditRemoteFile("loopback", EditRequest{
 		Path: remote, BaseSHA256: view.SHA256,
 		Ops: []proto.FileEditOp{{Kind: proto.FileEditOpReplace, Old: "port=80", New: "port=8080"}},
 	})
-	if err != nil || !res.Changed || res.BackupID == "" || res.ModeOctal != "0640" || res.Original != nil {
+	if err != nil || !res.Changed || res.BackupID == "" || res.ModeOctal != mode || res.Original != nil {
 		t.Fatalf("edit = %+v, %v", res, err)
 	}
 	if got, _ := os.ReadFile(remote); string(got) != "port=8080\n" {
@@ -223,7 +227,7 @@ func TestEditRemoteFileViewEditUndo(t *testing.T) {
 	if got, _ := os.ReadFile(remote); string(got) != "port=80\n" {
 		t.Fatalf("after undo = %q", got)
 	}
-	if fi, _ := os.Stat(remote); fi.Mode().Perm() != 0o640 {
+	if fi, _ := os.Stat(remote); !testutil.PermIs(fi, 0o640) {
 		t.Fatalf("undo changed the mode to %v", fi.Mode().Perm())
 	}
 	if _, err := app.UndoRemoteEdit("loopback", remote, false); err == nil {

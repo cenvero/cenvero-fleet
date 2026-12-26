@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/cenvero/fleet/internal/testutil"
 )
 
 func TestTokenStoreCreateGetListRevoke(t *testing.T) {
@@ -37,8 +39,8 @@ func TestTokenStoreCreateGetListRevoke(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat tokens.json: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("tokens.json perm = %o, want 600", perm)
+	if !testutil.PermIs(info, 0o600) {
+		t.Fatalf("tokens.json perm = %o, want 600", info.Mode().Perm())
 	}
 
 	got, err := store.Get(created.ID)

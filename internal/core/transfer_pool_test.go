@@ -11,8 +11,6 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
-
-	"github.com/cenvero/fleet/internal/transport"
 )
 
 // countDials wraps the rig's dialer so a test can assert how many SSH
@@ -57,11 +55,7 @@ func TestDirTransfersWithManyFilesShareOneConnection(t *testing.T) {
 		}
 	}()
 	dials := countDials(rig)
-	if err := rig.app.AddServer(ServerRecord{
-		Name: "loopback2", Address: "127.0.0.1", Port: 2222, Mode: transport.ModeDirect, User: "cenvero-agent",
-	}); err != nil {
-		t.Fatalf("AddServer loopback2: %v", err)
-	}
+	addSecondServer(t, rig)
 
 	src := t.TempDir()
 	want := writeTree(t, src, 10, 4) // 40 files, 5x the agent's per-key connection cap

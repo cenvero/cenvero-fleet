@@ -17,6 +17,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/cenvero/fleet/internal/store"
+	"github.com/cenvero/fleet/internal/testutil"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/internal/update"
 )
@@ -31,8 +32,8 @@ func TestBackupOutputIsOwnerOnlyAndExclusive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := info.Mode().Perm(); got != 0o600 {
-		t.Fatalf("backup permissions = %o, want 0600", got)
+	if !testutil.PermIs(info, 0o600) {
+		t.Fatalf("backup permissions = %o, want 0600", info.Mode().Perm())
 	}
 	if _, err := Backup(configDir, BackupOptions{OutputPath: output}); err == nil {
 		t.Fatal("second Backup() unexpectedly overwrote existing output")

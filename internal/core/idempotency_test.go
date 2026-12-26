@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cenvero/fleet/internal/testutil"
 )
 
 // newIdemStore opens a store that releases its keys when the test ends (a
@@ -288,8 +290,8 @@ func TestIdempotencyFilePermissions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("got perm %o, want 0600", perm)
+	if !testutil.PermIs(info, 0o600) {
+		t.Fatalf("got perm %o, want 0600", info.Mode().Perm())
 	}
 }
 

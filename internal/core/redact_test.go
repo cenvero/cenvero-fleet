@@ -7,6 +7,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/cenvero/fleet/internal/testutil"
 )
 
 func defaultsEnabledStore(t *testing.T) *RedactStore {
@@ -218,7 +220,7 @@ func TestRedactUserPatternsRedactAndReload(t *testing.T) {
 	if got := reloaded.Redact(input); got != want {
 		t.Fatalf("reloaded Redact = %q, want %q", got, want)
 	}
-	if info, err := os.Stat(PolicyPath(dir)); err != nil || info.Mode().Perm() != 0o600 {
+	if info, err := os.Stat(PolicyPath(dir)); err != nil || !testutil.PermIs(info, 0o600) {
 		t.Fatalf("policy.json: %v, mode %v; want 0600", err, info)
 	}
 }

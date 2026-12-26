@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cenvero/fleet/internal/testutil"
 )
 
 func TestCmdPolicySetAndPersist(t *testing.T) {
@@ -39,8 +41,8 @@ func TestCmdPolicySetAndPersist(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat cmd-policy.json: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("cmd-policy.json perm = %o, want 600", perm)
+	if !testutil.PermIs(info, 0o600) {
+		t.Fatalf("cmd-policy.json perm = %o, want 600", info.Mode().Perm())
 	}
 	if filepath.Base(CmdPolicyPath(dir)) != "cmd-policy.json" {
 		t.Fatalf("unexpected cmd policy path %s", CmdPolicyPath(dir))

@@ -82,11 +82,7 @@ func TestBootstrapAndInstallStageInsidePrivateDirectory(t *testing.T) {
 	}
 
 	// A dev build uploads the fleet-agent found on PATH.
-	binDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(binDir, "fleet-agent"), []byte("agent"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", binDir)
+	putDevAgentOnPath(t)
 	// Restored by a cleanup, so a t.Fatal below cannot leave a release
 	// version set for the tests that run after this one.
 	oldVersion := version.Version

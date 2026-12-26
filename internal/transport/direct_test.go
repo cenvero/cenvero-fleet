@@ -12,9 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -91,7 +89,7 @@ func TestDirectHelloRoundTrip(t *testing.T) {
 	oldCtx, stopOld := context.WithCancel(context.Background())
 	_, oldErr := session.Call(oldCtx, proto.Envelope{
 		Action:  "shell.exec",
-		Payload: proto.ExecPayload{Command: fmt.Sprintf("touch %q", oldAgentMarker)},
+		Payload: proto.ExecPayload{Command: fmt.Sprintf("echo ran > %q", oldAgentMarker)},
 	})
 	stopOld()
 	if oldErr == nil || !strings.Contains(oldErr.Error(), proto.CapabilityRequestCancel) {
@@ -102,12 +100,13 @@ func TestDirectHelloRoundTrip(t *testing.T) {
 	}
 	session.SetCapabilities(hello.Capabilities)
 
-	marker := filepath.Join(tempDir, "must-not-be-created")
-	pidFile := filepath.Join(tempDir, "timed-pid")
+	// Far longer than RequireStopped waits, so a command that was not killed
+	// fails there whatever the timing.
+	timed := testutil.NewShellRun(t, 60)
 	execCtx, cancelExec := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	execResp, execErr := session.Call(execCtx, proto.Envelope{
 		Action:  "shell.exec",
-		Payload: proto.ExecPayload{Command: fmt.Sprintf("echo $$ > %q; sleep 60; touch %q", pidFile, marker)},
+		Payload: proto.ExecPayload{Command: timed.Command},
 	})
 	cancelExec()
 	// The caller and the agent both hold the deadline, and either may notice
@@ -123,24 +122,19 @@ func TestDirectHelloRoundTrip(t *testing.T) {
 			t.Fatalf("timed exec returned %+v (decode err %v), want a timed-out result or context deadline exceeded", res, err)
 		}
 	}
-	requireShellGone(t, pidFile)
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatalf("timed-out remote process group survived and created marker: %v", err)
-	}
+	timed.RequireStopped(t)
 
-	cancelMarker := filepath.Join(tempDir, "cancel-must-not-be-created")
-	started := filepath.Join(tempDir, "cancel-started")
-	cancelPIDFile := filepath.Join(tempDir, "cancel-pid")
+	cancelled := testutil.NewShellRun(t, 60)
 	cancelCtx, cancel := context.WithCancel(context.Background())
 	cancelResult := make(chan error, 1)
 	go func() {
 		_, err := session.Call(cancelCtx, proto.Envelope{
 			Action:  "shell.exec",
-			Payload: proto.ExecPayload{Command: fmt.Sprintf("echo $$ > %q; touch %q; sleep 60; touch %q", cancelPIDFile, started, cancelMarker)},
+			Payload: proto.ExecPayload{Command: cancelled.Command},
 		})
 		cancelResult <- err
 	}()
-	waitForFile(t, started)
+	cancelled.WaitRunning(t)
 	cancel()
 	select {
 	case err := <-cancelResult:
@@ -150,20 +144,17 @@ func TestDirectHelloRoundTrip(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("deadline-free cancelled exec did not return")
 	}
-	requireShellGone(t, cancelPIDFile)
-	if _, err := os.Stat(cancelMarker); !os.IsNotExist(err) {
-		t.Fatalf("cancelled remote process group survived and created marker: %v", err)
-	}
+	cancelled.RequireStopped(t)
 
 	response, err := session.Call(context.Background(), proto.Envelope{
 		Action:  "shell.exec",
-		Payload: proto.ExecPayload{Command: "printf reusable"},
+		Payload: proto.ExecPayload{Command: "echo reusable"},
 	})
 	if err != nil {
 		t.Fatalf("post-cancellation call failed: %v", err)
 	}
 	result, err := proto.DecodePayload[proto.ExecResult](response.Payload)
-	if err != nil || result.Stdout != "reusable" {
+	if err != nil || strings.TrimSpace(result.Stdout) != "reusable" {
 		t.Fatalf("post-cancellation result = %#v, err=%v", result, err)
 	}
 
@@ -268,41 +259,6 @@ func TestDialledSessionHasAKeepalive(t *testing.T) {
 	if !transport.DialKeepaliveRunning(session) {
 		t.Fatal("DialContext returned a session without a keepalive")
 	}
-}
-
-// requireShellGone waits for the shell that wrote its process ID to pidFile to
-// be gone. The commands sleep far longer than this waits, so one that was not
-// killed fails here whatever the timing.
-func requireShellGone(t *testing.T, pidFile string) {
-	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	noFileUntil := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		data, err := os.ReadFile(pidFile)
-		pid, convErr := strconv.Atoi(strings.TrimSpace(string(data)))
-		if err != nil || convErr != nil {
-			// Killed before its first command ran, on a very slow machine.
-			if time.Now().After(noFileUntil) {
-				return
-			}
-		} else if process, err := os.FindProcess(pid); err != nil || process.Signal(syscall.Signal(0)) != nil {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("the remote shell recorded in %s is still running", filepath.Base(pidFile))
-}
-
-func waitForFile(t *testing.T, path string) {
-	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(path); err == nil {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("file %s was not created before timeout", path)
 }
 
 // hostKeyDialFixture is a direct-mode agent on an in-memory connection and a

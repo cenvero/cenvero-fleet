@@ -298,8 +298,8 @@ func TestEnsureLayoutKeysDirPerms(t *testing.T) {
 		if err != nil {
 			t.Fatalf("stat %s: %v", rel, err)
 		}
-		if perm := info.Mode().Perm(); perm != 0o700 {
-			t.Errorf("%s perm = %o, want 0700", rel, perm)
+		if !testutil.PermIs(info, 0o700) {
+			t.Errorf("%s perm = %o, want 0700", rel, info.Mode().Perm())
 		}
 	}
 	// A non-key dir is still 0750.
@@ -307,8 +307,8 @@ func TestEnsureLayoutKeysDirPerms(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat logs: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o750 {
-		t.Errorf("logs perm = %o, want 0750", perm)
+	if !testutil.PermIs(info, 0o750) {
+		t.Errorf("logs perm = %o, want 0750", info.Mode().Perm())
 	}
 }
 
@@ -330,8 +330,8 @@ func TestEnsureLayoutTightensExistingKeysDir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat keys: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o700 {
-		t.Errorf("existing keys/ not tightened: perm = %o, want 0700", perm)
+	if !testutil.PermIs(info, 0o700) {
+		t.Errorf("existing keys/ not tightened: perm = %o, want 0700", info.Mode().Perm())
 	}
 }
 

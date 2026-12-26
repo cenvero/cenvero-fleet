@@ -38,12 +38,10 @@ func reverseTransferRig(t *testing.T) (*App, *ReverseHub, context.CancelFunc) {
 	}
 	t.Cleanup(func() { _ = app.Close() })
 
-	if err := app.AddServer(ServerRecord{
+	addLocalAgentServer(t, app, ServerRecord{
 		Name: "reverse-node", Address: "unknown", Mode: transport.ModeReverse,
 		User: "cenvero-agent", EnrollSecret: testReverseEnroll,
-	}); err != nil {
-		t.Fatalf("AddServer() error = %v", err)
-	}
+	})
 
 	hub := NewReverseHub(app, "test-token")
 	app.ReverseRPC = hub.Call

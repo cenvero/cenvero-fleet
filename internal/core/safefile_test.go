@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -59,6 +60,9 @@ func TestAtomicLocalFileIntermediateSymlinkSwapFailsClosed(t *testing.T) {
 	// Replace an intermediate directory after the descriptor/sidecar is open.
 	held := filepath.Join(base, "held")
 	if err := os.Rename(sub, held); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows does not rename a folder with an open file in it, so nobody can swap it")
+		}
 		t.Fatal(err)
 	}
 	if err := os.Symlink(outside, sub); err != nil {

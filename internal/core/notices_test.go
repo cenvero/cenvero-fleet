@@ -7,12 +7,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	fleetcrypto "github.com/cenvero/fleet/internal/crypto"
-
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/internal/update"
 )
@@ -75,7 +75,7 @@ func TestCollectNoticesFollowsTheControllerState(t *testing.T) {
 
 	got := noticeIDs(CollectNotices(dir))
 	for id, fix := range map[string]string{
-		"passphrase-keys":   "ssh-keygen -p -N '' -f '" + keyPath + "'",
+		"passphrase-keys":   removePassphraseCommand(runtime.GOOS, keyPath),
 		"adjust-init":       "fleet adjust-init",
 		"agent-sync-failed": "fleet sync-agent auto status",
 		"daemon-needed":     "fleet start",

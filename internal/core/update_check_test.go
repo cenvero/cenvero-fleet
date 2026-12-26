@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cenvero/fleet/internal/testutil"
 	"github.com/cenvero/fleet/internal/update"
 	"github.com/cenvero/fleet/internal/version"
 )
@@ -190,7 +191,7 @@ func TestUpdateCacheCompatibleWithOldBinaries(t *testing.T) {
 	if !old.CheckedAt.Equal(checked) || old.Latest != "3.0.0" {
 		t.Fatalf("old reader sees %+v", old)
 	}
-	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+	if info, err := os.Stat(path); err != nil || !testutil.PermIs(info, 0o600) {
 		t.Fatalf("cache perms = %v, %v; want 0600", info.Mode().Perm(), err)
 	}
 }

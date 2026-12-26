@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -132,12 +133,21 @@ func newTransferRig(t *testing.T) *transferTestRig {
 		go func() { rig.errCh <- server.ServeConn(serverConn) }()
 		return clientConn, nil
 	}
-	if err := app.AddServer(ServerRecord{
+	addLocalAgentServer(t, app, ServerRecord{
 		Name: "loopback", Address: "127.0.0.1", Port: 2222, Mode: transport.ModeDirect, User: "cenvero-agent",
-	}); err != nil {
-		t.Fatalf("AddServer: %v", err)
-	}
+	})
 	return rig
+}
+
+// addLocalAgentServer adds a server whose agent runs in this test binary, with
+// the OS that a first contact would have put on its record: it decides how the
+// paths of the server are read.
+func addLocalAgentServer(t *testing.T, app *App, record ServerRecord) {
+	t.Helper()
+	record.Observed.OS = runtime.GOOS
+	if err := app.AddServer(record); err != nil {
+		t.Fatalf("AddServer(%s): %v", record.Name, err)
+	}
 }
 
 func TestUploadDownloadRoundTripParallel(t *testing.T) {

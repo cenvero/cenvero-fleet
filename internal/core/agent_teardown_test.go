@@ -32,6 +32,7 @@ type teardownRig struct {
 
 func newTeardownRig(t *testing.T, systemdRunExit int, stopAgent bool) teardownRig {
 	t.Helper()
+	testutil.NeedPOSIXShell(t) // the teardown is a script for a Linux server
 	oldSettle, oldGone, oldPoll := agentTeardownSettle, agentTeardownGoneTimeout, agentTeardownPoll
 	agentTeardownSettle, agentTeardownGoneTimeout, agentTeardownPoll = 10*time.Millisecond, 500*time.Millisecond, 10*time.Millisecond
 	t.Cleanup(func() {

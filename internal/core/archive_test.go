@@ -1345,6 +1345,9 @@ func TestTarXZNamesAreCheckedUnescaped(t *testing.T) {
 			}
 		}
 	}
+	if runtime.GOOS == "windows" {
+		return // its tar takes no locale from LC_ALL, and lists names in the ANSI code page
+	}
 	t.Setenv("TAR_OPTIONS", "")
 	t.Setenv("LC_ALL", "C") // tar lists every non-ASCII byte escaped
 	archive, dest := pack("caf\u00e9.txt"), t.TempDir()

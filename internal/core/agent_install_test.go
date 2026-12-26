@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,7 @@ import (
 
 	"aead.dev/minisign"
 	"github.com/cenvero/fleet/internal/logs"
+	"github.com/cenvero/fleet/internal/testutil"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/internal/update"
 	"github.com/cenvero/fleet/internal/version"
@@ -216,6 +218,7 @@ func TestFetchVerifiedAgentReleaseStopsBeforeArtifactOnInvalidManifest(t *testin
 }
 
 func TestRemoteAgentDownloadCommandFallsBackFromWgetToCurl(t *testing.T) {
+	testutil.NeedPOSIXShell(t)
 	binDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(binDir, "wget"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -246,6 +249,7 @@ exit 2
 }
 
 func TestRemoteAgentDownloadCommandPrefersSuccessfulWget(t *testing.T) {
+	testutil.NeedPOSIXShell(t)
 	binDir := t.TempDir()
 	curlMarker := filepath.Join(t.TempDir(), "curl-called")
 	wgetScript := `#!/bin/sh
@@ -281,6 +285,7 @@ exit 2
 }
 
 func TestRemoteAgentDownloadCommandRetriesBusyBoxCompatibleWget(t *testing.T) {
+	testutil.NeedPOSIXShell(t)
 	binDir := t.TempDir()
 	countPath := filepath.Join(t.TempDir(), "wget-count")
 	curlMarker := filepath.Join(t.TempDir(), "curl-called")
@@ -328,6 +333,7 @@ printf 'busybox-wget-payload' > "$out"
 }
 
 func TestRemoteAgentDownloadCommandRejectsOversizedPayloadAndCleansTemp(t *testing.T) {
+	testutil.NeedPOSIXShell(t)
 	binDir := t.TempDir()
 	marker := filepath.Join(t.TempDir(), "target-temp-path")
 	wgetScript := `#!/bin/sh
@@ -364,6 +370,7 @@ dd if=/dev/zero of="$out" bs=1024 count=8 2>/dev/null
 }
 
 func TestRemoteAgentDownloadCommandAppliesSharedDeadline(t *testing.T) {
+	testutil.NeedPOSIXShell(t)
 	binDir := t.TempDir()
 	wgetScript := `#!/bin/sh
 while [ "$#" -gt 0 ]; do
@@ -499,12 +506,7 @@ func TestAutoInstallAgentPreservesPortAndRecordsFailure(t *testing.T) {
 	version.Version = "dev"
 	t.Cleanup(func() { version.Version = oldVersion })
 
-	binDir := t.TempDir()
-	agentBinary := filepath.Join(binDir, "fleet-agent")
-	if err := os.WriteFile(agentBinary, []byte("agent"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", binDir)
+	putDevAgentOnPath(t)
 
 	configDir := filepath.Join(t.TempDir(), "fleet")
 	if _, err := Initialize(InitOptions{
@@ -565,11 +567,7 @@ func TestAutoInstallAgentAuditFailureDoesNotMisclassifyInstall(t *testing.T) {
 	version.Version = "dev"
 	t.Cleanup(func() { version.Version = oldVersion })
 
-	binDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(binDir, "fleet-agent"), []byte("agent"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", binDir)
+	putDevAgentOnPath(t)
 
 	configDir := filepath.Join(t.TempDir(), "fleet")
 	if _, err := Initialize(InitOptions{
@@ -607,16 +605,28 @@ func TestAutoInstallAgentAuditFailureDoesNotMisclassifyInstall(t *testing.T) {
 	}
 }
 
+// putDevAgentOnPath makes a fleet-agent the only program on PATH, for the
+// installs of a development build. Windows finds it there by its extension
+// only.
+func putDevAgentOnPath(t *testing.T) {
+	t.Helper()
+	name := "fleet-agent"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	binDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(binDir, name), []byte("agent"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+}
+
 func newAgentInstallTestApp(t *testing.T, name string) *App {
 	t.Helper()
 	oldVersion := version.Version
 	version.Version = "dev"
 	t.Cleanup(func() { version.Version = oldVersion })
-	binDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(binDir, "fleet-agent"), []byte("agent"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", binDir)
+	putDevAgentOnPath(t)
 	configDir := filepath.Join(t.TempDir(), "fleet")
 	if _, err := Initialize(InitOptions{
 		ConfigDir: configDir, Alias: "fleet", DefaultMode: transport.ModeDirect,
