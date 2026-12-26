@@ -83,6 +83,16 @@ func (e *Engine) Library() ([]Folder, error) {
 	return folders, nil
 }
 
+// libraryStamp changes when any program changes a playbook of the library.
+func (e *Engine) libraryStamp() string {
+	folders, _ := e.Keeper.Library.Folders()
+	var b strings.Builder
+	for _, dir := range append([]string{OwnFolder(e.app.ConfigDir)}, folders...) {
+		b.WriteString(runs.Stamp(dir, holdsNoPlaybooks))
+	}
+	return b.String()
+}
+
 // holdsNoPlaybooks names folders that hold files for playbooks, and folders
 // that are not worth reading.
 func holdsNoPlaybooks(name string) bool {
@@ -139,6 +149,9 @@ func (pb Playbook) unusable(file, configDir string, err error) string {
 
 // Sentence is the problem as an app shows it at the place where it is.
 func (p *Problem) Sentence() string {
+	if p.Hint != "" && p.Line > 0 { // not even YAML
+		return fmt.Sprintf("Line %d cannot be read: %s", p.Line, p.Reason)
+	}
 	reason := p.Reason
 	if r := []rune(reason); len(r) > 0 {
 		reason = string(unicode.ToUpper(r[0])) + string(r[1:])

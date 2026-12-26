@@ -48,6 +48,8 @@ type Keeper struct {
 	Dir     string // <config dir>/data/<kind>
 	Runs    Store
 	Library Library
+	// Stamp, when set, changes whenever a playbook of the library does.
+	Stamp func() string
 	// audit begins the names of what is written to the audit log.
 	audit string
 
@@ -405,7 +407,13 @@ type Changes struct {
 	keeper  *Keeper
 	runs    string
 	library time.Time
+	stamp   string
+	stampAt time.Time // when to look at the folders again
 }
+
+// stampEvery is how often the folders are looked at, at most. Large ones are
+// looked at so seldom that it takes a fiftieth of the time.
+const stampEvery = 2 * time.Second
 
 // Changes returns a watcher that knows the present state.
 func (k *Keeper) Changes() *Changes {
@@ -428,6 +436,12 @@ func (c *Changes) Look() (runs, library bool) {
 	if modified, ok := c.keeper.Library.modified(); ok {
 		library = !modified.Equal(c.library)
 		c.library = modified
+	}
+	if began := time.Now(); c.keeper.Stamp != nil && !began.Before(c.stampAt) {
+		if stamp := c.keeper.Stamp(); stamp != c.stamp {
+			library, c.stamp = true, stamp
+		}
+		c.stampAt = time.Now().Add(max(stampEvery, 50*time.Since(began)))
 	}
 	return runs, library
 }

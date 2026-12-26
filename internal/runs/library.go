@@ -4,6 +4,7 @@
 package runs
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -176,17 +177,55 @@ func Scan[P any](path string, skip func(name string) bool, read func(file, name 
 		folder.Error = "the folder does not exist"
 		return folder
 	}
+	err := walk(path, skip, func(file, name string, entry fs.DirEntry) bool {
+		if len(folder.Playbooks) >= maxLibraryPlaybooks {
+			return false
+		}
+		var modified time.Time
+		if stat, err := entry.Info(); err == nil {
+			modified = stat.ModTime().UTC().Truncate(time.Second)
+		}
+		if playbook, ok := read(file, name, modified); ok {
+			folder.Playbooks = append(folder.Playbooks, playbook)
+		}
+		return true
+	})
+	if errors.Is(err, errTooMany) {
+		folder.Truncated = true
+	} else if err != nil {
+		folder.Error = err.Error()
+	}
+	return folder
+}
+
+// Stamp says in a short text which playbooks there are in a folder, how large
+// they are and when they were changed. It reads no file.
+func Stamp(path string, skip func(name string) bool) string {
+	sum := sha256.New()
+	_ = walk(path, skip, func(_, name string, entry fs.DirEntry) bool {
+		if stat, err := entry.Info(); err == nil {
+			fmt.Fprintf(sum, "%s\x00%d\x00%d\x00", name, stat.Size(), stat.ModTime().UnixNano())
+		}
+		return true
+	})
+	return string(sum.Sum(nil))
+}
+
+var errTooMany = errors.New("there are too many files")
+
+// walk calls each with the YAML files in a folder that may be playbooks, until
+// it returns false. Too many are errTooMany.
+func walk(path string, skip func(name string) bool, each func(file, name string, entry fs.DirEntry) bool) error {
 	entries := 0
-	err := filepath.WalkDir(path, func(file string, entry fs.DirEntry, err error) error {
+	return filepath.WalkDir(path, func(file string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			if entry != nil && entry.IsDir() && file != path {
 				return fs.SkipDir // one that cannot be read
 			}
 			return err
 		}
-		if entries++; entries > maxLibraryEntries || len(folder.Playbooks) >= maxLibraryPlaybooks {
-			folder.Truncated = true
-			return fs.SkipAll
+		if entries++; entries > maxLibraryEntries {
+			return errTooMany
 		}
 		rel, _ := filepath.Rel(path, file)
 		if entry.IsDir() {
@@ -198,17 +237,9 @@ func Scan[P any](path string, skip func(name string) bool, read func(file, name 
 		if ext := strings.ToLower(filepath.Ext(file)); ext != ".yml" && ext != ".yaml" {
 			return nil
 		}
-		var modified time.Time
-		if stat, err := entry.Info(); err == nil {
-			modified = stat.ModTime().UTC().Truncate(time.Second)
-		}
-		if playbook, ok := read(file, filepath.ToSlash(rel), modified); ok {
-			folder.Playbooks = append(folder.Playbooks, playbook)
+		if !each(file, filepath.ToSlash(rel), entry) {
+			return errTooMany
 		}
 		return nil
 	})
-	if err != nil {
-		folder.Error = err.Error()
-	}
-	return folder
 }

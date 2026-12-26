@@ -66,7 +66,7 @@ func explain(err error) *runsapi.Error {
 	var problem *playbook.Problem
 	switch {
 	case errors.As(err, &problem):
-		e := &runsapi.Error{Status: http.StatusBadRequest, Code: "bad-playbook", Message: problem.Sentence(), Field: problem.Field}
+		e := &runsapi.Error{Status: http.StatusBadRequest, Code: "bad-playbook", Message: problem.Sentence(), Hint: problem.Hint, Field: problem.Field}
 		if problem.Step >= 0 {
 			e.Step = &problem.Step
 		}

@@ -139,6 +139,8 @@ type Problem struct {
 	Line  int
 	// Reason is a sentence for a person.
 	Reason string
+	// Hint is what the YAML parser said, when the file is not even YAML.
+	Hint string
 }
 
 func (p *Problem) Error() string {
@@ -154,6 +156,9 @@ func (p *Problem) Error() string {
 	}
 	if p.Line > 0 {
 		where += fmt.Sprintf(" (line %d)", p.Line)
+	}
+	if p.Hint != "" {
+		return where + " cannot be read: " + p.Reason + " (" + p.Hint + ")"
 	}
 	return where + ": " + p.Reason
 }
@@ -206,8 +211,25 @@ func syntaxProblem(err error) error {
 		p.Line, _ = strconv.Atoi(m[1])
 		text = text[len(m[0]):]
 	}
-	p.Reason = "this is not valid YAML: " + text
+	p.Hint, p.Reason = text, "something is missing or not indented like the lines around it"
+	for _, usual := range usualMistakes {
+		if strings.Contains(text, usual.says) {
+			p.Reason = usual.means
+			break
+		}
+	}
 	return p
+}
+
+// usualMistakes are what is most often behind an error of the YAML parser.
+var usualMistakes = []struct{ says, means string }{
+	{"cannot start any token", "a text that begins with a sign such as @, % or ` has to stand in quotes, and lines are indented with spaces, not tabs"},
+	{"found a tab", "lines have to be indented with spaces, not tabs"},
+	{"mapping values are not allowed", "a text with a colon has to stand in quotes, or the line is indented too far"},
+	{"could not find expected ':'", "a colon is missing after a name"},
+	{"found unexpected end of stream", "a quote is not closed"},
+	{"expected ',' or", "a bracket is not closed, or a comma is missing"},
+	{"unknown anchor", "it refers with * to something that has no name; a text that begins with * has to stand in quotes"},
 }
 
 func hasComments(n *yaml.Node) bool {

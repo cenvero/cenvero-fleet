@@ -19,7 +19,7 @@ differs and what is only here.
 | `POST run/answer` | [answering a question](#post-runanswer) |
 
 Topics of the event stream: `playbooks.runs` (a run was created, asked something, was answered,
-ended or was decided about) and `playbooks.library`.
+ended or was decided about) and `playbooks.library` (also when another program changed a playbook).
 
 More errors than Ansible's:
 
@@ -163,7 +163,8 @@ or the file itself: `{"path": "…", "digest": "9c1e…", "text": "name: …"}`.
 `step` counts from 0. `field` is the id of a field or an option of that step, or `name` or `kind`.
 Without `step` it is `title`, `hosts`, `on_fail`, `rollout.first`, `rollout.at_once`,
 `rollout.stop_after`, `rollout.pause`, or for example `inputs.0.label`. When `text` was sent, `message`
-begins with the line.
+begins with the line. If the file can't be read at all, `message` says what is usually wrong there, and
+`hint` what the parser said.
 
 ### POST playbook/new
 

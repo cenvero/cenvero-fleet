@@ -40,7 +40,9 @@ type Engine struct {
 
 // New returns an engine. source says where its runs come from.
 func New(app *core.App, source string) *Engine {
-	return &Engine{Keeper: runs.NewKeeper(app, source, "playbooks", "playbook", true), app: app, times: serverwork.DefaultTimes, answerLimit: 24 * time.Hour}
+	e := &Engine{Keeper: runs.NewKeeper(app, source, "playbooks", "playbook", true), app: app, times: serverwork.DefaultTimes, answerLimit: 24 * time.Hour}
+	e.Stamp = e.libraryStamp
+	return e
 }
 
 // Request is what `fleet run` and the apps ask for. It is also what an approval
