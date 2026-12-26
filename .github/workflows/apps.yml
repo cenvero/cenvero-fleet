@@ -1,0 +1,37 @@
+name: apps
+
+on:
+  push:
+    branches: ["**"]
+    paths: ["apps/**", ".github/workflows/apps.yml"]
+  pull_request:
+    branches: [main]
+    paths: ["apps/**", ".github/workflows/apps.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    name: Mac app
+    runs-on: xcode-27
+    defaults:
+      run:
+        working-directory: apps/mac
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Test
+        run: swift test
+      - name: Build
+        run: scripts/build-app.sh "${RUNNER_TEMP}/app"
+      - name: Pictures of every screen
+        run: |
+          mkdir -p "${RUNNER_TEMP}/screens"
+          FLEET_SNAPSHOTS="${RUNNER_TEMP}/screens" perl -e 'alarm 120; exec @ARGV' "${RUNNER_TEMP}/app/Fleet.app/Contents/MacOS/Fleet"
+          ls -la "${RUNNER_TEMP}/screens"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ !cancelled() }}
+        with:
+          name: mac-screens
+          path: ${{ runner.temp }}/screens
+          retention-days: 14

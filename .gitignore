@@ -11,3 +11,6 @@ _private/
 fleet
 fleet-agent
 __pycache__/
+
+# The apps have a folder of that name (see "fleet" above).
+!/apps/*/Sources/Fleet/

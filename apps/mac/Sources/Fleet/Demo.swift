@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Cenvero / Shubhdeep Singh
+
+import FleetKit
+import Foundation
+
+/// A made-up fleet, for screenshots and for trying the app without servers
+/// (started with --demo).
+enum Demo {
+    /// A curve that looks like a real reading and is the same every time.
+    static func wave(seed: UInt64, base: Double, swing: Double, count: Int = 60, bursts: [(Range<Int>, Double)] = []) -> [Double] {
+        var state = seed &* 0x9E37_79B9_7F4A_7C15 | 1
+        func next() -> Double {
+            state ^= state << 13; state ^= state >> 7; state ^= state << 17
+            return Double(state % 10_000) / 5_000 - 1
+        }
+        var value = base
+        return (0..<count).map { i in
+            value += (base - value) * 0.35 + next() * swing
+            let burst = bursts.first { $0.0.contains(i) }.map { $0.1 + next() * 0.04 }
+            return min(0.99, max(0.02, burst ?? value))
+        }
+    }
+
+    static let servers: [Server] = [
+        Server(name: "db-01", group: "Production", system: "Debian 13", doing: "PostgreSQL", health: .attention, cpu: 0.42, memory: 0.78, disk: 0.91, uptime: "48 days", cpuHistory: wave(seed: 4, base: 0.44, swing: 0.08, bursts: [(27..<31, 0.86), (38..<46, 0.7)])),
+        Server(name: "web-01", group: "Production", system: "Ubuntu 26.04", doing: "Serving the shop", cpu: 0.38, memory: 0.52, disk: 0.41, uptime: "18 days", cpuHistory: wave(seed: 1, base: 0.36, swing: 0.08)),
+        Server(name: "web-02", group: "Production", system: "Ubuntu 26.04", doing: "Serving the shop", cpu: 0.35, memory: 0.49, disk: 0.40, uptime: "18 days", cpuHistory: wave(seed: 2, base: 0.34, swing: 0.08)),
+        Server(name: "web-03", group: "Production", system: "Ubuntu 26.04", doing: "Serving the shop", cpu: 0.41, memory: 0.55, disk: 0.43, uptime: "12 days", cpuHistory: wave(seed: 3, base: 0.40, swing: 0.09)),
+        Server(name: "queue-01", group: "Production", system: "Debian 13", doing: "6 workers busy", cpu: 0.64, memory: 0.61, disk: 0.28, uptime: "31 days", cpuHistory: wave(seed: 5, base: 0.6, swing: 0.1)),
+        Server(name: "cache-01", group: "Production", system: "Debian 13", doing: "Redis", cpu: 0.12, memory: 0.35, disk: 0.23, uptime: "47 days", cpuHistory: wave(seed: 6, base: 0.12, swing: 0.04)),
+        Server(name: "build-01", group: "Production", system: "Fedora 44", doing: "Building release 4.12", cpu: 0.88, memory: 0.44, disk: 0.58, uptime: "9 days", cpuHistory: wave(seed: 7, base: 0.2, swing: 0.06, bursts: [(50..<60, 0.88)])),
+        Server(name: "stage-01", group: "Staging", system: "Ubuntu 26.04", doing: "Idle", cpu: 0.06, memory: 0.21, disk: 0.33, uptime: "18 days"),
+        Server(name: "stage-02", group: "Staging", system: "Ubuntu 26.04", doing: "Idle", cpu: 0.07, memory: 0.22, disk: 0.35, uptime: "18 days"),
+        Server(name: "stage-win", group: "Staging", system: "Windows Server 2025", doing: "IIS", cpu: 0.18, memory: 0.48, disk: 0.37, uptime: "5 days"),
+        Server(name: "backup-01", group: "Backups", system: "Debian 13", doing: "No answer", health: .offline, cpu: nil, memory: nil, disk: nil, uptime: "–"),
+        Server(name: "backup-02", group: "Backups", system: "Debian 13", doing: "Next backup at 02:00", cpu: 0.08, memory: 0.26, disk: 0.64, uptime: "31 days"),
+    ]
+
+    static let insights: [Insight] = [
+        Insight(id: "disk", server: "db-01", kind: .diskFull, title: "db-01 will be full in about 3 days", detail: "Its log folder has grown by 62 GB since Monday.",
+                series: wave(seed: 9, base: 0.745, swing: 0.002, count: 33) + (1...7).map { 0.756 + Double($0) * 0.022 },
+                actions: [.init(id: "open", title: "Look at the logs"), .init(id: "later", title: "Remind me tomorrow")]),
+        Insight(id: "quiet", server: "backup-01", kind: .offline, title: "backup-01 stopped answering at 11:52", detail: "The playbook patch-debian had restarted it two minutes before.",
+                series: wave(seed: 11, base: 0.3, swing: 0.05, count: 30) + [0.5, 0.66] + Array(repeating: nil, count: 10),
+                actions: [.init(id: "reconnect", title: "Try to reconnect"), .init(id: "history", title: "See what happened")]),
+    ]
+
+    static let now = Calendar.current.date(bySettingHour: 14, minute: 41, second: 0, of: Date()) ?? Date()
+    private static func today(_ hour: Int, _ minute: Int) -> Date { Calendar.current.date(bySettingHour: hour, minute: minute, second: 0, of: now) ?? now }
+
+    static let history: History = {
+        let deploy = 31..<38
+        func row(_ name: String, _ seed: UInt64, _ base: Double, _ swing: Double, _ bursts: [(Range<Int>, Double)] = []) -> History.Row {
+            History.Row(server: name, load: wave(seed: seed, base: base, swing: swing, count: 48, bursts: bursts))
+        }
+        var silent = wave(seed: 11, base: 0.09, swing: 0.03, count: 48, bursts: [(22..<25, 0.66)]).map(Optional.some)
+        for i in 42..<48 { silent[i] = nil }
+        let playbook = ["db-01", "queue-01", "cache-01", "backup-01"].map { ActivityEvent(id: "run " + $0, at: today(11, 41), kind: .playbook, server: $0, title: "patch-debian", detail: "started") }
+        let deploys = ["web-01", "web-02", "web-03"].map { ActivityEvent(id: "deploy " + $0, at: today(6, 5), kind: .deploy, server: $0, title: "Deploy", detail: "of the shop") }
+        return History(from: now.addingTimeInterval(-86400), to: now, rows: [
+            row("web-01", 1, 0.3, 0.08, [(deploy, 0.66)]), row("web-02", 2, 0.28, 0.08, [(deploy, 0.62)]), row("web-03", 3, 0.32, 0.08, [(deploy, 0.68)]),
+            row("db-01", 4, 0.44, 0.08, [(22..<24, 0.88), (deploy, 0.72)]), row("queue-01", 5, 0.56, 0.1, [(32..<39, 0.92)]), row("cache-01", 6, 0.1, 0.03),
+            row("build-01", 7, 0.1, 0.04, [(2..<5, 0.9), (28..<30, 0.92), (45..<48, 0.88)]), row("stage-01", 8, 0.07, 0.02), row("stage-02", 10, 0.08, 0.02, [(26..<28, 0.6)]),
+            row("stage-win", 12, 0.18, 0.05), History.Row(server: "backup-01", load: silent), row("backup-02", 13, 0.09, 0.03, [(22..<25, 0.7)]),
+        ], events: deploys + playbook.dropLast(3) + [
+            ActivityEvent(id: "queue", at: today(11, 41), kind: .playbook, server: "queue-01", title: "", detail: ""),
+        ].filter { !$0.title.isEmpty } + [
+            ActivityEvent(id: "done", at: today(11, 49), kind: .exec, server: nil, title: "3 servers", detail: "finished"),
+            ActivityEvent(id: "reboot", at: today(11, 50), kind: .reboot, server: "backup-01", title: "backup-01", detail: "restarted for a new kernel"),
+            ActivityEvent(id: "gone", at: today(11, 52), kind: .offline, server: "backup-01", title: "backup-01", detail: "stopped answering"),
+            ActivityEvent(id: "told", at: today(11, 57), kind: .exec, server: nil, title: "Fleet", detail: "told you about it"),
+        ])
+    }()
+
+    static let answers = [
+        AnswerGroup(servers: ["web-01", "web-02"], exitCode: 0, output: "nginx version: nginx/1.30.2"),
+        AnswerGroup(servers: ["web-03"], exitCode: 0, output: "nginx version: nginx/1.28.0"),
+    ]
+
+    static let playbooks = [
+        Playbook(name: "patch-debian.yml", status: "Failed on 1 of 4, today", failed: true, servers: ["db-01", "queue-01", "cache-01", "backup-01"], tasks: [
+            .init(name: "Update the package lists", marks: [.changed, .changed, .changed, .changed]),
+            .init(name: "Install all upgrades", marks: [.changed, .changed, .changed, .changed]),
+            .init(name: "Restart changed services", marks: [.changed, .changed, .ok, .ok]),
+            .init(name: "Restart for a new kernel", marks: [.skipped, .skipped, .skipped, .changed]),
+            .init(name: "Wait until it answers", marks: [.ok, .ok, .ok, .failed]),
+        ], failure: "TASK [Wait until it answers]\nfatal: [backup-01]: UNREACHABLE! => no answer for 300 seconds"),
+        Playbook(name: "web.yml", status: "No changes, today"),
+        Playbook(name: "users.yml", status: "2 changes, yesterday"),
+        Playbook(name: "backups.yml", status: "No changes, Thursday"),
+        Playbook(name: "firewall.yml", status: "Never run"),
+    ]
+
+    static let logFiles: [FileEntry] = [
+        ("21.log", 11_800, "Mon 23:59"), ("22.log", 12_100, "Tue 23:59"), ("23.log", 12_400, "Wed 23:59"), ("24.log", 12_200, "Thu 23:59"), ("25.log", 12_600, "Fri 23:59"),
+        ("26.log", 1_900, "14:41"), ("20.log.gz", 38, "Sun 00:10"), ("19.log.gz", 41, "Sat 00:10"), ("18.log.gz", 40, "Fri 00:10"), ("17.log.gz", 39, "Thu 00:10"),
+    ].map { FileEntry(name: "postgresql-2026-12-" + $0.0, size: Int64($0.1) * 1_000_000, changed: $0.2) }
+
+    static let lastLines = "11:51:38  kernel    Linux version 6.18.4-2-amd64\n11:51:44  kernel    EXT4-fs (sdb1): mounted\n11:51:58  networkd  ens18: no such device\n11:52:01  fleet     connection closed"
+
+    static func terminal(_ server: String) -> String {
+        let prompt = "\u{1B}[38;2;255;139;72m\(server)\u{1B}[0m \u{1B}[2m/var/log/postgresql\u{1B}[0m $ "
+        return [
+            prompt + "tail -n 3 postgresql-2026-12-26.log",
+            "LOG:  statement: SELECT id, total FROM orders", "LOG:  statement: SELECT id, total FROM orders", "LOG:  statement: UPDATE carts SET seen = now()", "",
+            prompt + "grep -rn log_statement /etc/postgresql", "conf.d/debug.conf:1:\u{1B}[1;31mlog_statement\u{1B}[0m = 'all'", "",
+            prompt + "ls -l /etc/postgresql/18/main/conf.d", "-rw-r--r-- 1 root root 24 Dec 21 09:14 debug.conf", "", prompt,
+        ].joined(separator: "\r\n")
+    }
+}
