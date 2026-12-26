@@ -29,13 +29,7 @@
                 <Button Grid.Column="1" Click="GoTop" Style="{StaticResource QuietButton}" AutomationProperties.Name="Top folder" ToolTipService.ToolTip="Top folder">
                     <FontIcon FontSize="14" Glyph="&#xEDA2;" />
                 </Button>
-                <BreadcrumbBar x:Name="Crumbs" Grid.Column="2" VerticalAlignment="Center" ItemClicked="OpenCrumb">
-                    <BreadcrumbBar.ItemTemplate>
-                        <DataTemplate x:DataType="v:Crumb">
-                            <BreadcrumbBarItem Content="{x:Bind Name}" FontSize="14" />
-                        </DataTemplate>
-                    </BreadcrumbBar.ItemTemplate>
-                </BreadcrumbBar>
+                <BreadcrumbBar x:Name="Crumbs" Grid.Column="2" VerticalAlignment="Center" FontSize="14" ItemClicked="OpenCrumb" />
                 <ProgressRing x:Name="Busy" Grid.Column="3" Width="16" Height="16" IsActive="False" />
                 <CommandBar Grid.Column="4" Margin="0,-1,-6,0" VerticalAlignment="Center" Background="Transparent" DefaultLabelPosition="Collapsed" IsDynamicOverflowEnabled="False" OverflowButtonVisibility="Collapsed">
                     <AppBarButton Width="40" Click="NewFolder" Label="New folder" ToolTipService.ToolTip="New folder">

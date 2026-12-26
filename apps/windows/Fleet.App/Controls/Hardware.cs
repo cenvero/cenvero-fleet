@@ -39,7 +39,7 @@ public sealed partial class Light : Grid
             field = value;
             (Width, Height) = (value, value);
             (bulb.Width, bulb.Height) = (value, value);
-            (glow.Width, glow.Height, glow.Margin) = (value * 3, value * 3, new Thickness(-value));
+            (glow.Width, glow.Height, glow.Margin) = (value * 2.6, value * 2.6, new Thickness(-value * 0.8));
         }
     }
 
@@ -52,7 +52,7 @@ public sealed partial class Light : Grid
             var color = Paint.Color(value switch { Health.Ok => "GlowGreen", Health.Attention or Health.Offline => "GlowRed", _ => "GlowText3" });
             glow.Fill = Paint.HighContrast ? null : new RadialGradientBrush
             {
-                GradientStops = { new GradientStop { Offset = 0.2, Color = color.Fade(0.55) }, new GradientStop { Offset = 1, Color = color.Fade(0) } },
+                GradientStops = { new GradientStop { Offset = 0.3, Color = color.Fade(0.38) }, new GradientStop { Offset = 0.62, Color = color.Fade(0.12) }, new GradientStop { Offset = 1, Color = color.Fade(0) } },
             };
             bulb.Fill = Paint.HighContrast ? new SolidColorBrush(color) : new RadialGradientBrush
             {

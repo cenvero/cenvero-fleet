@@ -9,8 +9,6 @@ using Windows.System;
 
 namespace Fleet.App.Views;
 
-public sealed record Crumb(string Name, string Path);
-
 /// <summary>The files of a server, one folder at a time.</summary>
 public sealed partial class FilesPanel : UserControl
 {
@@ -80,7 +78,7 @@ public sealed partial class FilesPanel : UserControl
     private void Show(string? problem)
     {
         Files.ItemsSource = problem is null ? entries : null;
-        Crumbs.ItemsSource = style.Parts(path).Select(p => new Crumb(p.Name, p.Path)).ToList();
+        Crumbs.ItemsSource = style.Parts(path).Select(p => p.Name).ToList();
         BackButton.IsEnabled = back.Count > 0;
         Nothing.Visibility = problem is not null || entries.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         Retry.Visibility = problem is null ? Visibility.Collapsed : Visibility.Visible;
@@ -99,7 +97,7 @@ public sealed partial class FilesPanel : UserControl
     // Going places
 
     private void Selected(object sender, SelectionChangedEventArgs args) => Summarize();
-    private async void OpenCrumb(BreadcrumbBar sender, BreadcrumbBarItemClickedEventArgs args) { if (args.Item is Crumb crumb) await Load(crumb.Path); }
+    private async void OpenCrumb(BreadcrumbBar sender, BreadcrumbBarItemClickedEventArgs args) => await Load(style.Parts(path)[args.Index].Path);
     private async void GoTop(object sender, RoutedEventArgs args) => await Load(top);
     private async void Reload(object sender, RoutedEventArgs args) => await Load(path);
     private async void GoBack(object sender, RoutedEventArgs args) { if (back.TryPop(out var last)) await Load(last, remember: false); }

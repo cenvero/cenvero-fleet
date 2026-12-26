@@ -15,7 +15,7 @@ public static class Paint
     private static readonly UISettings Preferences = new();
 
     /// <summary>Whether the user wants things to move.</summary>
-    public static bool Moves => Preferences.AnimationsEnabled;
+    public static bool Moves => Preferences.AnimationsEnabled || Script.Active;
     public static bool HighContrast => Accessibility.HighContrast;
 
     public static Brush Find(string name, ElementTheme theme = ElementTheme.Dark)

@@ -43,7 +43,7 @@
                 </StackPanel>
             </Grid>
             <TextBlock x:Name="TitleText" HorizontalAlignment="Center" FontFamily="{StaticResource Display}" FontSize="38" FontWeight="SemiBold" CharacterSpacing="-15" Foreground="{ThemeResource GlowText}" AutomationProperties.HeadingLevel="Level1" AutomationProperties.LiveSetting="Polite" />
-            <TextBlock x:Name="BodyText" MaxWidth="540" Margin="0,8,0,0" HorizontalAlignment="Center" FontSize="16" HorizontalTextAlignment="Center" LineHeight="24" Style="{StaticResource GlowReading}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+            <TextBlock x:Name="BodyText" MaxWidth="470" Margin="0,8,0,0" HorizontalAlignment="Center" FontSize="16" HorizontalTextAlignment="Center" LineHeight="24" Style="{StaticResource GlowReading}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
             <Grid Height="156" Margin="0,30,0,0">
                 <Button x:Name="MainButton" HorizontalAlignment="Center" VerticalAlignment="Top" Click="Continue" Style="{StaticResource BigAccentButton}" />
                 <ProgressRing x:Name="Busy" Width="32" Height="32" VerticalAlignment="Top" />
