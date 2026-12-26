@@ -32,6 +32,8 @@ internal static class ServerMenu
         Add("Install updates…", "\uE896", () => jobs.Ask("install-updates", names), jobs.Can("install-updates", names));
         Add("Restart a service…", "\uE9F5", () => jobs.Ask("service", names, ("action", "restart")), jobs.Can("service", names));
         Add("Open a port…", "\uE968", () => jobs.Ask("open-port", names), jobs.Can("open-port", names));
+        Add("Open a tunnel…", "\uE71B", () => main.Go("tunnel:" + one), one is not null && model.Has("tunnels") && model.Server(one)?.Health != Health.Offline);
+        Add("New guarded change…", "\uE72E", () => _ = main.Present(new GuardDialog(one!)), one is not null && model.Has("guards") && model.Server(one) is { IsWindows: false, Health: not Health.Offline });
         Line();
         Add("Reconnect", "\uE703", () => model.Reconnect(one!), one is not null && model.Server(one)?.Health == Health.Offline);
         Add(one is null ? $"Restart {names.Count} servers…" : "Restart…", "\uE777", () => jobs.Ask("restart", names), jobs.Can("restart", names));

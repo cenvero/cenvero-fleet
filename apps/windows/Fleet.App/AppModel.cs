@@ -71,12 +71,14 @@ public sealed partial class AppModel : Observable
         Books = new BookModel(this);
         Books.QuestionsChanged += Speak;
         Facts = new FactBook(this);
+        Features = new FeatureModel(this);
         if (!demo) return;
         (Looked, ReadingsAt) = (new(DateTime.Today.AddHours(11).AddMinutes(30)), Demo.Now.AddSeconds(7));
         (Setup, Servers, told, Past, Approvals) = (new Setup(SetupKind.Ready), Demo.Servers, Demo.Insights, Demo.Past, Demo.Approvals);
         Speak();
         Playbooks.Show(Demo.Library, Demo.Run);
         Jobs.Show(Demo.Offers, Demo.Jobs);
+        Features.Show(withGuards: false);
     }
 
     public bool IsDemo { get; }
@@ -85,6 +87,8 @@ public sealed partial class AppModel : Observable
     /// <summary>Fleet's own playbooks.</summary>
     public BookModel Books { get; }
     public JobCenter Jobs { get; }
+    /// <summary>Tunnels, schedules, access and everything else besides.</summary>
+    public FeatureModel Features { get; }
     /// <summary>What was read about each server.</summary>
     public FactBook Facts { get; }
     /// <summary>When the readings that are shown came in.</summary>
@@ -179,6 +183,9 @@ public sealed partial class AppModel : Observable
         }
     }
 
+    /// <summary>The app ends: nothing that still comes in is shown any more.</summary>
+    public void Disconnect() => connecting.Cancel();
+
     /// <summary>What was shown stays; only without anything to show does it fill the window.</summary>
     private void Lost(string message)
     {
@@ -198,6 +205,7 @@ public sealed partial class AppModel : Observable
                 if (Playbooks.IsThere) await Playbooks.Refresh(stop);
                 if (Books.IsThere) await Books.Refresh(stop);
                 if (Has("tasks")) await Jobs.Refresh(stop);
+                await Features.Refresh(stop);
                 (Setup, Online) = (new(SetupKind.Ready), true);
             }
             else if (item.Event == "changed" && Json.Try(item.Data, Json.Default.Change) is { } change)
@@ -206,6 +214,7 @@ public sealed partial class AppModel : Observable
                 if (Playbooks.Concerns(change.Topics)) await Playbooks.Refresh(change.Topics, stop);
                 if (Books.Concerns(change.Topics)) await Books.Refresh(change.Topics, stop);
                 if (change.Topics.Contains("tasks")) await Jobs.Refresh(stop);
+                await Features.Refresh(change.Topics, stop);
             }
         }
     }

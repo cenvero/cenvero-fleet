@@ -6,7 +6,7 @@ using System.ComponentModel;
 namespace Fleet.App.Views;
 
 /// <summary>The parts of a server's page, in the order of the bar.</summary>
-public enum Part { Summary, Services, Files, Logs, Network }
+public enum Part { Summary, Services, Files, Logs, Network, Health, Changes }
 
 /// <summary>Which server to show, and what of it.</summary>
 public sealed record ServerPlace(string Name, Part Part = Part.Summary, string? Folder = null);
@@ -41,6 +41,7 @@ public sealed partial class ServerPage : UserControl, IPlace
 
     public FrameworkElement Details => about;
     public UIElement Tools => tools;
+    public bool Land() => Parts.SelectedItem?.Focus(FocusState.Programmatic) == true;
 
     public void Come(object? what, bool isNew)
     {
@@ -48,6 +49,7 @@ public sealed partial class ServerPage : UserControl, IPlace
         about = new AboutServer(place.Name, OpenFolder);
         main.Model.PropertyChanged += Changed;
         main.Model.Jobs.PropertyChanged += JobsChanged;
+        main.Model.Features.PropertyChanged += FeaturesChanged;
         main.Model.Facts.Read += Read;
         Show();
         Loaded += (_, _) => { if (place.Part == Part.Summary) ShowPart(); else Choose(place.Part); };
@@ -58,6 +60,7 @@ public sealed partial class ServerPage : UserControl, IPlace
     {
         main.Model.PropertyChanged -= Changed;
         main.Model.Jobs.PropertyChanged -= JobsChanged;
+        main.Model.Features.PropertyChanged -= FeaturesChanged;
         main.Model.Facts.Read -= Read;
         left.Cancel();
     }
@@ -77,6 +80,7 @@ public sealed partial class ServerPage : UserControl, IPlace
         Show();
     }
 
+    private void FeaturesChanged(object? sender, PropertyChangedEventArgs args) { if (args.PropertyName is "health" or "drift") Show(); }
     private void Read(string server) { if (server == place.Name) Show(); }
 
     private void Show()
@@ -87,6 +91,12 @@ public sealed partial class ServerPage : UserControl, IPlace
         ShowTools(server);
         Parts.Items[1].Text = facts?.Services?.Count is > 0 and var services ? $"Services  {services}" : "Services";
         Parts.Items[4].Text = facts?.Detail?.Record.OpenPorts.Distinct().Count() is > 0 and var ports ? $"Network  {ports}" : "Network";
+        var (bad, changed) = (model.Features.HealthOf(place.Name)?.Checks?.Count(c => c.State == "problem") ?? 0, model.Features.WatchedOn(place.Name)?.Files?.Count(f => !f.IsAsItWas && f.State != "unknown") ?? 0);
+        foreach (var (part, feature, title, count) in new[] { (Part.Health, "health", "Health", bad), (Part.Changes, "drift", "Changed files", changed) })
+        {
+            Parts.Items[(int)part].Visibility = model.Has(feature) ? Visibility.Visible : Visibility.Collapsed;
+            Parts.Items[(int)part].Text = count > 0 ? $"{title}  {count}" : title;
+        }
         (parts.GetValueOrDefault(Part.Summary) as SummaryPanel)?.Show(server, facts);
         (parts.GetValueOrDefault(Part.Network) as NetworkPanel)?.Show(facts?.Detail?.Record);
     }
@@ -145,7 +155,10 @@ public sealed partial class ServerPage : UserControl, IPlace
                 Part.Files => new FilesPanel(name, left.Token, place.Folder),
                 Part.Services => new ServicesPanel(name, left.Token, OpenLog),
                 Part.Logs => new LogsPanel(name, left.Token, log),
-                Part.Network => new NetworkPanel(name),
+                // An older Fleet only knows what it has opened itself.
+                Part.Network => main.Model.Has("ports") ? new PortsPanel(name, left.Token) : new NetworkPanel(name),
+                Part.Health => new HealthPanel(name, left.Token),
+                Part.Changes => new ChangesPanel(name, left.Token),
                 _ => new SummaryPanel(name, OpenLog, () => Choose(Part.Services)),
             };
             Place.Children.Add(view);

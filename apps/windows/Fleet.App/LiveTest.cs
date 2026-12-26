@@ -12,7 +12,7 @@ namespace Fleet.App;
 /// Uses the app like a person would, against a real daemon with real agents,
 /// on the build machine: scripts/live-test.ps1. Off unless FLEET_LIVE names a folder.
 /// </summary>
-internal static class LiveTest
+internal static partial class LiveTest
 {
     private static int failures;
     private static string folder = "";
@@ -100,6 +100,7 @@ internal static class LiveTest
         await UseServices(window, client, name);
         await UseFiles(model, client, name);
         await UseTerminal(window);
+        await UseFeatures(window, client);
 
         // The app's own update asks the real server.
         window.Go("settings");

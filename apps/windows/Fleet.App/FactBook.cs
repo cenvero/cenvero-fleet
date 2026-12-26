@@ -38,7 +38,7 @@ public sealed class FactBook(AppModel app)
             Learn(server, facts => facts with { Detail = detail, Day = past.Servers.FirstOrDefault()?.ToRow(), From = past.From, To = past.To, ReadAt = DateTimeOffset.Now });
             if (app.Server(server)?.Health == Health.Offline) return;
             var services = await client.Services(server);
-            Learn(server, facts => facts with { Services = services.Items, Problem = services.Live ? null : services.Error });
+            Learn(server, facts => facts with { Services = services.Items, Problem = services.Live ? null : services.Error?.StartsWith("unsupported", StringComparison.Ordinal) == true ? "Fleet cannot look at the services of this system yet" : services.Error });
         }
         catch (FleetError problem) { Learn(server, facts => facts with { Problem = problem.Message, ReadAt = DateTimeOffset.Now }); }
         catch (OperationCanceledException) { /* the connection was closed */ }

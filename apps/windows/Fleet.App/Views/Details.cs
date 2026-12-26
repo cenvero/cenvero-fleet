@@ -226,7 +226,12 @@ public sealed partial class OverviewDetails : DetailsPane
         var (news, before) = News.Since(model.Past, model.Looked);
         List<JobRun> active = [.. model.Jobs.Active];
         var glance = Glance();
-        var what = $"{string.Join('|', glance.Select(g => g.Name + g.Value))} {model.Looked} {string.Join('|', news.Concat(before))} {string.Join('|', active.Select(r => $"{r.Id}{r.Results.Count(x => x.IsOver)}"))}";
+        // What else goes on; Fleet's own tasks are told by themselves, with more to say.
+        List<Feature.Now> others = [.. model.Features.Now.Where(n => n.State == "running" && n.Kind is "job" or "transfer" or "playbook" or "install")];
+        var next = (model.Features.Schedules.Schedules ?? []).Where(s => s.Next is { Count: > 0 }).OrderBy(s => s.Next![0]).Take(4).ToList();
+        var open = model.Features.Tunnels.Where(t => t.IsOpen).ToList();
+        string For(DateTimeOffset? since) => since is { } at ? Wording.Span(model.Now - at) : "";
+        var what = $"{string.Join('|', glance.Select(g => g.Name + g.More + g.Value))} {model.Looked} {string.Join('|', news.Concat(before))} {string.Join('|', active.Select(r => $"{r.Id}{r.Results.Count(x => x.IsOver)}"))} {string.Join('|', others.Select(o => $"{o.Id}{o.Progress}{For(o.Started)}"))} {string.Join('|', next.Select(n => $"{n.Id}{n.Next![0]}"))} {string.Join('|', open.Select(t => $"{t.Id}{t.LocalPort}{For(t.Since)}"))}";
         Fill("news", what, () =>
         [
             Pane.Part(null,
@@ -236,22 +241,31 @@ public sealed partial class OverviewDetails : DetailsPane
                 before.Count > 0 ? new TextBlock { Text = "Before", Style = Paint.Style("Label"), Margin = new Thickness(0, 12, 0, 5) } : null,
                 .. before.Select(Line),
             ]),
-            Pane.Part("At a glance", glance.Select(g => Pane.Line(g.Name, "", g.Value, endInk: g.Ink, go: g.Go))),
-            active.Count == 0 ? null : Pane.Part("Running", active.Select(run => Pane.Line(run.Words, run.Total == 1 ? run.Results.FirstOrDefault()?.Server ?? "" : $"{run.Total} servers", run.Total > 1 ? run.Progress.Percent() : Wording.Span(model.Now - run.StartedAt), go: Main.ShowJobs))),
+            Pane.Part("At a glance", glance.Select(g => Pane.Line(g.Name, g.More, g.Value, endInk: g.Ink, go: g.Go))),
+            active.Count + others.Count == 0 ? null : Pane.Part("Running", [.. active.Select(run => (UIElement?)Pane.Line(run.Words, run.Total == 1 ? run.Results.FirstOrDefault()?.Server ?? "" : $"{run.Total} servers", run.Total > 1 ? run.Progress.Percent() : Wording.Span(model.Now - run.StartedAt), go: Main.ShowJobs)),
+                .. others.Select(o => Pane.Line(o.Title, o.Kind == "transfer" && !string.IsNullOrEmpty(o.Detail) ? o.Detail : o.Servers is { Count: > 1 } some ? $"{some.Count} servers" : o.Server ?? "", o.Progress is { } share ? share.Percent() : For(o.Started), go: () => Main.Go(o.Kind switch { "job" => "jobs", "transfer" => "files", "playbook" => "playbooks", _ => "servers" })))]),
+            next.Count == 0 ? null : Pane.Part("Next", next.Select(s => Pane.Line(s.Name, s.Server, Timing.When(s.Next![0], model.Now) is var at && at.StartsWith("Today ", StringComparison.Ordinal) ? at[6..] : at, go: () => Main.Go("schedules")))),
+            open.Count == 0 ? null : Pane.Part("Tunnels", open.Take(4).Select(t => Pane.Line($":{t.LocalPort}", $"{t.Server}:{t.Port}", For(t.Since), code: true, go: () => Main.Go("tunnels")))),
         ]);
     }
 
     /// <summary>How many of what there is, each a way there. Only what is known.</summary>
-    private List<(string Name, string Value, string Ink, Action Go)> Glance()
+    private List<(string Name, string More, string Value, string Ink, Action Go)> Glance()
     {
         var model = Main.Model;
         Action<string> go = Main.Go;
         var rows = model.Servers.Select(s => UpdateRow.Of(s, model.Jobs.Runs)).ToList();
         int updates = rows.Sum(r => r.Count), security = rows.Sum(r => r.Security), restarts = rows.Count(r => r.NeedsRestart);
-        List<(string, string, string, Action)> all = [];
-        if (rows.Exists(r => r.Newest is not null)) all.Add(("Updates", updates == 0 ? "None" : security > 0 ? $"{updates}, {security} for security" : $"{updates}", "InkText2", () => go("updates")));
-        if (restarts > 0) all.Add(("Need a restart", $"{restarts}", "InkText2", () => go("updates")));
-        all.Add(("Wait for approval", model.Waiting == 0 ? "None" : $"{model.Waiting}", "InkText2", () => go("approvals")));
+        List<(string, string, string, string, Action)> all = [];
+        if (rows.Exists(r => r.Newest is not null)) all.Add(("Updates", "", updates == 0 ? "None" : security > 0 ? $"{updates}, {security} for security" : $"{updates}", "InkText2", () => go("updates")));
+        if (restarts > 0) all.Add(("Need a restart", "", $"{restarts}", "InkText2", () => go("updates")));
+        all.Add(("Wait for approval", "", model.Waiting == 0 ? "None" : $"{model.Waiting}", "InkText2", () => go("approvals")));
+        var known = model.Features.Glance;
+        if (known.Health is { Problems: > 0 and var ill } && model.Features.Health.Servers?.Find(s => s.State == "problem" && string.IsNullOrEmpty(s.Error)) is { } first) all.Add(("Checks", "", ill == 1 ? "1 server" : $"{ill} servers", "InkText2", () => Main.Open(first.Server, Part.Health)));
+        if (known.Drift is { Changed: > 0 and var other } && model.Features.Watched.Servers?.Find(s => s.Files?.Exists(f => !f.IsAsItWas && f.State != "unknown") == true) is { } where) all.Add(("Changed files", "", $"{other}", "InkText2", () => Main.Open(where.Server, Part.Changes)));
+        if (known.Schedules is { Total: > 0 and var schedules }) all.Add(("Schedules", "", $"{schedules}", "InkText2", () => go("schedules")));
+        if (known.Tokens is { Total: > 0 and var tokens }) all.Add(("Access", "people, scripts, agents", $"{tokens}", "InkText2", () => go("access")));
+        if (known.Secrets is { Total: > 0 and var secrets }) all.Add(("Secrets", "", $"{secrets}", "InkText2", () => go("secrets")));
         return all;
     }
 

@@ -13,17 +13,120 @@ public sealed partial class FilesPage : UserControl, IPlace, IDrawn
     private readonly CancellationTokenSource never = new();
     private (string Server, FilesPanel Panel)? left, right;
 
-    public FilesPage() => Content = all;
+    private readonly Grid bar = new() { Height = 40, BorderThickness = new Thickness(0, 0, 0, 1), ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } } };
+    private readonly SelectorBar words = new() { Padding = new Thickness(0), Margin = new Thickness(4, 0, 0, -1), VerticalAlignment = VerticalAlignment.Bottom };
+    private readonly StackPanel acts = new() { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
+    private SyncsView? syncs;
+    /// <summary>The folders that are kept the same are shown instead of the files.</summary>
+    private bool isSame;
+    private string offered = "";
+
+    public FilesPage()
+    {
+        AutomationProperties.SetName(words, "Files");
+        Motion.Follow(words);
+        foreach (var (id, title) in new[] { ("files", "Files"), ("same", "Kept the same") }) words.Items.Add(new SelectorBarItem { Text = title, Tag = id, Style = Paint.Style("WordItem"), IsSelected = id == "files", Margin = new Thickness(id == "files" ? 16 : 0, 0, 22, 0) });
+        // The bar tells late about its first choice, which must not undo a newer one.
+        var known = "files";
+        words.SelectionChanged += (_, _) => { if (words.SelectedItem?.Tag is string id && id != known) { known = id; Same(id == "same"); } };
+        Grid.SetColumn(acts, 1);
+        bar.Children.Add(words);
+        bar.Children.Add(acts);
+        Grid.SetRow(room, 1);
+        room.Children.Add(all);
+        Content = new Grid { RowDefinitions = { new RowDefinition { Height = GridLength.Auto }, new RowDefinition() }, Children = { bar, room } };
+    }
+
+    private readonly Grid room = new();
+
+    public FrameworkElement? Details => isSame ? syncs?.Details : null;
+
+    /// <summary>Shows the folders that are kept the same, or the files again.</summary>
+    internal void Same(bool now)
+    {
+        if (now == isSame || now && !main.Model.Has("syncs")) return;
+        if (!words.IsLoaded)
+        {
+            // Until it is in the window the bar goes back to its first word.
+            void Later(object sender, RoutedEventArgs args) { words.Loaded -= Later; DispatcherQueue.TryEnqueue(() => Same(now)); }
+            words.Loaded += Later;
+            return;
+        }
+        isSame = now;
+        words.SelectedItem = words.Items[now ? 1 : 0];
+        if (now)
+        {
+            if (syncs is null) room.Children.Add(syncs = new SyncsView());
+            syncs.Visibility = Visibility.Visible;
+            syncs.Come(null, isNew: false);
+        }
+        else if (syncs is not null) { syncs.Leave(); syncs.Visibility = Visibility.Collapsed; }
+        all.Visibility = now ? Visibility.Collapsed : Visibility.Visible;
+        Offer();
+        main.Relate();
+    }
+
+    /// <summary>What both folders can be used for together, as far as this Fleet knows it.</summary>
+    private void Offer()
+    {
+        var model = main.Model;
+        bool canKeep = model.Has("syncs"), canCompare = model.Has("copies"), isPair = left is not null && right is not null;
+        // This PC and one server.
+        var isMixed = isPair && left!.Value.Server.Length == 0 != (right!.Value.Server.Length == 0);
+        var count = model.Features.Syncs.Count;
+        var now = $"{canKeep} {canCompare} {isPair} {isMixed} {isSame} {count}";
+        if (now == offered) return;
+        offered = now;
+        bar.Visibility = canKeep || canCompare ? Visibility.Visible : Visibility.Collapsed;
+        words.Items[1].Visibility = canKeep ? Visibility.Visible : Visibility.Collapsed;
+        words.Items[1].Text = count > 0 ? $"Kept the same  {count}" : "Kept the same";
+        acts.Children.Clear();
+        if (isSame) { acts.Children.Add(Pane.Act("Keep a folder the same", null, () => syncs!.Make())); return; }
+        if (canCompare)
+        {
+            var compare = Pane.Act("Compare both folders", null, Compare);
+            compare.IsEnabled = isPair;
+            acts.Children.Add(compare);
+        }
+        if (canKeep && isMixed) acts.Children.Add(Pane.Act("Keep them the same", null, Keep));
+    }
+
+    private static FolderSpot Spot((string Server, FilesPanel Panel) side) => new(side.Server, side.Panel.Folder);
+
+    internal void Compare()
+    {
+        if (left is not { } one || right is not { } other || Spot(one).Path.Length == 0 || Spot(other).Path.Length == 0) return;
+        if (Spot(one) == Spot(other)) { main.Model.Notice = new("Both sides show the same folder"); return; }
+        _ = main.Present(new CompareDialog(Spot(one), Spot(other)));
+    }
+
+    internal void Keep()
+    {
+        if (left is not { } one || right is not { } other) return;
+        var (here, there) = one.Server.Length == 0 ? (Spot(one), Spot(other)) : (Spot(other), Spot(one));
+        _ = main.Present(new SyncDialog(here.Path, there.Server, there.Path, isFromHere: one.Server.Length == 0));
+    }
 
     public void Come(object? what, bool isNew)
     {
+        main.Model.PropertyChanged += Changed;
+        main.Model.Features.PropertyChanged += Changed;
+        // Whoever wants to see a server's files does not want the folders that are kept the same.
+        if (what is string { Length: > 0 }) Same(false); else if (isSame) syncs?.Come(null, isNew: false);
         if (what is string { Length: > 0 } wanted && left?.Server != wanted) Put(wanted, isLeft: true);
         else if (left is null && main.Model.Servers.FirstOrDefault(s => s.Health != Health.Offline) is { } first) Put(first.Name, isLeft: true);
         else Show();
     }
 
-    public void Leave() { }
+    public void Leave()
+    {
+        main.Model.PropertyChanged -= Changed;
+        main.Model.Features.PropertyChanged -= Changed;
+        if (isSame) syncs?.Leave();
+    }
+
     public void Redraw() => Show();
+    private void Changed(object? sender, System.ComponentModel.PropertyChangedEventArgs args) { if (args.PropertyName is nameof(AppModel.Hello) or "syncs") Offer(); }
 
     private IEnumerable<Server> Reachable => main.Model.Servers.Where(s => s.Health != Health.Offline);
     private static string Called(string server) => server.Length > 0 ? server : "This PC";
@@ -38,6 +141,8 @@ public sealed partial class FilesPage : UserControl, IPlace, IDrawn
 
     private void Show()
     {
+        bar.BorderBrush = Paint.Brush("Line");
+        Offer();
         foreach (var old in all.Children.OfType<Grid>()) old.Children.Clear();
         all.Children.Clear();
         if (left is not { } one) { all.Children.Add(Bars.Beginning("No server to look at", "The files of your servers are here once one of them answers")); return; }

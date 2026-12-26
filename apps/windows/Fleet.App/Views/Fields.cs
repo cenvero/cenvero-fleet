@@ -22,6 +22,8 @@ internal static class Fields
         var box = new TextBox { Text = now.ReplaceLineEndings("\r"), PlaceholderText = hint, IsSpellCheckEnabled = !isCode && isLong, AcceptsReturn = isLong, TextWrapping = isLong ? TextWrapping.Wrap : TextWrapping.NoWrap };
         if (isLong) (box.MinHeight, box.MaxHeight) = (76, 300);
         if (isCode) (box.FontFamily, box.FontSize) = ((Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources["Mono"], 12.5);
+        // The font of code sits higher in its line.
+        if (isCode && !isLong) box.Padding = new Thickness(9, 6, 9, 3);
         AutomationProperties.SetName(box, name);
         box.TextChanged += (_, _) => set(box.Text.ReplaceLineEndings("\n"));
         return box;

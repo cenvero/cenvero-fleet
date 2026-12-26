@@ -43,6 +43,7 @@ public sealed partial class OverviewPage : UserControl, IPlace, IDrawn
     {
         main.Model.PropertyChanged += Changed;
         main.Model.Jobs.PropertyChanged += JobsChanged;
+        main.Model.Features.PropertyChanged += FeaturesChanged;
         (Table.Rests, tree.Rests) = (false, false);
         Show();
     }
@@ -51,6 +52,7 @@ public sealed partial class OverviewPage : UserControl, IPlace, IDrawn
     {
         main.Model.PropertyChanged -= Changed;
         main.Model.Jobs.PropertyChanged -= JobsChanged;
+        main.Model.Features.PropertyChanged -= FeaturesChanged;
         (Table.Rests, tree.Rests) = (true, true);
     }
 
@@ -60,6 +62,7 @@ public sealed partial class OverviewPage : UserControl, IPlace, IDrawn
         if (args.PropertyName is nameof(AppModel.Marked)) { tree.Show(); ShowBeside(); }
     }
 
+    private void FeaturesChanged(object? sender, PropertyChangedEventArgs args) { if (args.PropertyName is "glance" or "now" or "tunnels" or "schedules") ShowBeside(); }
     private void JobsChanged(object? sender, PropertyChangedEventArgs args) => Show();
     private void AddServer(object sender, RoutedEventArgs args) => main.AddServer();
 

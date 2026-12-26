@@ -142,7 +142,7 @@ public sealed class Connection : IDisposable
     {
         var detail = Json.Try(Encoding.UTF8.GetString(body), Json.Default.ErrorAnswer)?.Error;
         return detail is { Message.Length: > 0 }
-            ? new FleetError(status, detail.Code, detail.Message, detail.Hint) { Step = detail.Step, Field = detail.Field }
+            ? new FleetError(status, detail.Code, detail.Message, detail.Hint) { Step = detail.Step, Field = detail.Field, Conditions = detail.Conditions ?? [] }
             : new FleetError(status, "internal", $"The fleet controller answered with status {status}.");
     }
 }

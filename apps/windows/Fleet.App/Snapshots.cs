@@ -17,6 +17,9 @@ namespace Fleet.App;
 /// <summary>Pictures of every screen, for reviews on the build machine: FLEET_SNAPSHOTS=folder FleetApp.exe</summary>
 internal static class Snapshots
 {
+    /// <summary>What is on the screen, for when something goes wrong.</summary>
+    internal static string Scene { get; private set; } = "";
+
     public static async void Take(MainWindow window, string folder)
     {
         try
@@ -59,7 +62,7 @@ internal static class Snapshots
                 ("4e-files", true, () => Do(() => window.Go("files:build-01"))),
                 ("4f-files-both", true, () => Do(() => (window.Page as FilesPage)?.Put("web-01", isLeft: false))),
                 ("5-books", true, () => Do(() => { window.Preferences.Playbooks = "fleet"; window.Go("playbooks"); })),
-                ("5b-new", true, () => Do(() => (window.Page as PlaybooksPage)?.Make())),
+                ("5b-new", true, () => Do(() => ((window.Page as AutomationPage)?.Now as PlaybooksPage)?.Make())),
                 ("5c-book", true, () => Do(() => window.OpenBook(model.Books, "/fleet/playbooks/a-web-server.yaml"))),
                 ("5d-asking", true, () => Do(() => window.OpenRun("ask"))),
                 ("5e-run", true, () => Do(() => { if (model.Books.Run is { } run) model.Books.Answer(run, true); })),
@@ -70,6 +73,40 @@ internal static class Snapshots
                 ("5j-ansible-run", true, () => Do(() => window.OpenBook(model.Playbooks, "/a/patch-debian.yml"))),
                 ("5k-run-of-many", true, () => Do(() => { model.Playbooks.Show(Demo.Library, Demo.RunOn(14)); })),
                 ("5l-run-of-one", true, () => Do(() => { model.Playbooks.Show(Demo.Library, Demo.RunOn(1)); })),
+                ("30-tunnels", true, () => Do(() => window.Go("tunnels"))),
+                ("30b-new-tunnel", true, () => Do(() => window.Go("tunnel:db-01"))),
+                ("31-schedules", true, () => Do(() => window.Go("schedules"))),
+                ("31b-new-schedule", true, () => Do(() => ((window.Page as TabsPage)?.Now as IPart)?.Make())),
+                ("31c-jobs", true, () => Do(() => window.Go("jobs"))),
+                ("31d-new-job", true, () => Do(() => ((window.Page as TabsPage)?.Now as IPart)?.Make())),
+                ("32-access", true, () => Do(() => window.Go("access"))),
+                ("32b-new-access", true, () => Do(() => ((window.Page as TabsPage)?.Now as IPart)?.Make())),
+                ("32c-token", true, () => Do(() => (window.open as NewAccessDialog)?.Pretend("Mira"))),
+                ("33-secrets", true, async () => { await Closed(window); window.Go("secrets"); }),
+                ("33b-new-secret", true, () => Do(() => ((window.Page as TabsPage)?.Now as IPart)?.Make())),
+                ("33c-rules", true, () => Do(() => window.Go("rules"))),
+                ("33d-keys", true, () => Do(() => window.Go("keys"))),
+                ("33e-new-key", true, () => Do(() => _ = window.Present(new KeyDialog(isMove: false)))),
+                ("33f-log", true, async () => { await Closed(window); window.Go("log"); }),
+                ("34-guard", true, () => Do(() => { window.Go("home"); model.Features.Show(withGuards: true); })),
+                ("34b-new-guard", true, () => Do(() => _ = window.Present(new GuardDialog("db-01")))),
+                ("34c-guard-light", false, async () => { await Closed(window); }),
+                ("35-network", true, async () => { await Closed(window); model.Features.Show(withGuards: false); await Server(window, "db-01", Part.Network); }),
+                ("35b-open-port", true, () => Do(() => _ = window.Present(new PortDialog("db-01", true, () => { })))),
+                ("35c-health", true, async () => { await Closed(window); await Server(window, "db-01", Part.Health); }),
+                ("35d-changed", true, () => Server(window, "web-01", Part.Changes)),
+                ("35e-watch", true, () => Do(() => _ = window.Present(new WatchDialog("web-01", ["/etc/nginx/conf.d/shop.conf"])))),
+                ("36-machines", true, async () => { await Closed(window); window.Go("servers"); (window.Page as ServersPage)?.AsMachines(true); }),
+                ("36b-same", true, () => Do(() => { (window.Page as ServersPage)?.AsMachines(false); window.Go("files"); (window.Page as FilesPage)?.Same(true); })),
+                ("36c-new-sync", true, () => Do(() => _ = window.Present(new SyncDialog(@"C:\Users\ada\site", "web-01", "/srv/site")))),
+                ("36d-compare", true, async () => { await Closed(window); (window.Page as FilesPage)?.Same(false); (window.Page as FilesPage)?.Compare(); }),
+                ("35f-network-light", false, async () => { await Closed(window); await Server(window, "db-01", Part.Network); }),
+                ("35g-changed-light", false, () => Server(window, "web-01", Part.Changes)),
+                ("30c-tunnels-light", false, () => Do(() => { model.Features.Show(withGuards: false); window.Go("tunnels"); })),
+                ("31e-schedules-light", false, () => Do(() => window.Go("schedules"))),
+                ("32d-access-light", false, () => Do(() => window.Go("access"))),
+                ("33g-rules-light", false, () => Do(() => window.Go("rules"))),
+                ("33h-log-light", false, () => Do(() => window.Go("log"))),
                 ("6-search", true, () => Do(() => { window.Go("home"); window.Find("db"); })),
                 ("7-overview-light", false, () => Do(() => { window.EndSearch(); model.Playbooks.Show(Demo.Library, Demo.Run); window.Go("home"); })),
                 ("7b-overview-picked-light", false, () => Do(() => model.Mark(["db-01"]))),
@@ -108,18 +145,26 @@ internal static class Snapshots
             if (again is not null)
             {
                 Stand(window, 1240, 690);
-                scenes = [.. scenes.Where(s => s.Name is "1-overview" or "1b-overview-picked" or "1d-servers" or "2-server" or "2b-files" or "2d-services" or "3-activity" or "4-updates" or "4b-compare" or "4d-answers" or "5-books" or "5d-asking" or "5e-run" or "5g-step" or "12b-approvals" or "13-settings" or "7-overview-light" or "8b-marked" or "8c-question" or "9-server-light")];
+                scenes = [.. scenes.Where(s => s.Name is "1-overview" or "1b-overview-picked" or "1d-servers" or "2-server" or "2b-files" or "2d-services" or "3-activity" or "4-updates" or "4b-compare" or "4d-answers" or "5-books" or "5d-asking" or "5e-run" or "5g-step" or "12b-approvals" or "13-settings" or "30-tunnels" or "31-schedules" or "32-access" or "33c-rules" or "34-guard" or "35-network" or "35d-changed" or "7-overview-light" or "8b-marked" or "8c-question" or "9-server-light")];
             }
             var silent = new SortedSet<string>();
             await Quick(window, silent);
             foreach (var (name, dark, prepare) in scenes)
             {
+                Scene = $"before {name}";
                 window.Preferences.Theme = dark ? "dark" : "light";
                 window.ApplyTheme();
                 await prepare();
+                Scene = $"at {name}";
                 await Task.Delay(900);
                 await Shoot(window.Handle, Path.Combine(folder, name + again + ".png"));
                 Listen(window.Content, name, silent);
+                Scene = $"after {name}";
+                if (scenes.Index().First(s => s.Item.Name == name).Index % 8 == 0)
+                {
+                    using var self = System.Diagnostics.Process.GetCurrentProcess();
+                    Console.WriteLine($"note {self.PrivateMemorySize64 >> 20} MB, {self.HandleCount} handles, {Native.GetGuiResources(self.Handle, 0)} GDI and {Native.GetGuiResources(self.Handle, 1)} window objects, {self.Threads.Count} threads");
+                }
                 await Readable(window, name, dark, silent);
             }
             window.open?.Hide();
@@ -187,6 +232,22 @@ internal static class Snapshots
     {
         var model = window.Model;
         window.Zoom(0);
+        // Groups that come and go while the side bar closes and opens again.
+        Scene = "with other groups";
+        window.Go("access");
+        await Task.Delay(300);
+        window.Go("home");
+        for (var i = 0; i < 3; i++)
+        {
+            model.Pretend([]);
+            await Task.Delay(300);
+            model.Pretend(Demo.Servers);
+            Stand(window, 1000, 700);
+            await Task.Delay(500);
+            Stand(window, 1440, 940);
+            await Task.Delay(400);
+        }
+        Scene = "with the keyboard";
         window.Go("activity");
         window.Go("home");
         await Task.Delay(400);
@@ -304,7 +365,16 @@ internal static class Snapshots
         window.Preferences.Theme = dark ? "light" : "dark";
         window.ApplyTheme();
         await Task.Delay(260);
+        // On a busy machine some colors are still on their way; what stays wrong is wrong.
+        var before = wrong.ToList();
         See(window.Content, Controls.Paint.Color("Canvas"), "page");
+        if (wrong.Count > before.Count)
+        {
+            await Task.Delay(900);
+            wrong.Clear();
+            wrong.UnionWith(before);
+            See(window.Content, Controls.Paint.Color("Canvas"), "page");
+        }
         IEnumerable<DependencyObject> Popups() => VisualTreeHelper.GetOpenPopupsForXamlRoot(window.Content.XamlRoot).Select(p => p.Child).OfType<DependencyObject>();
         foreach (var popup in Popups()) See(popup, Controls.Paint.Color("Raise"), "what is open");
         if (window.open is not null) return;
@@ -378,6 +448,14 @@ internal static class Snapshots
         book.Set(row.Step, catalog.Kind("file")!.Fields[0], System.Text.Json.Nodes.JsonValue.Create("/var/www/html/index.html"));
         editor.Changed(row);
         editor.Open(1);
+    }
+
+    /// <summary>Ends the question that is open. The next one can only be asked when it is really gone.</summary>
+    private static async Task Closed(MainWindow window)
+    {
+        window.open?.Hide();
+        for (var i = 0; i < 60 && window.open is not null; i++) await Task.Delay(50);
+        await Task.Delay(60);
     }
 
     private static Task Do(Action work) { work(); return Task.CompletedTask; }

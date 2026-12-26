@@ -14,7 +14,7 @@ public sealed partial class App : Application
     {
         UnhandledException += (_, args) =>
         {
-            Log.Write("unexpected", args.Exception);
+            Log.Write(Script.Active ? $"unexpected, {Snapshots.Scene}, {args.Message}" : "unexpected", args.Exception);
             if (Script.Active) Native.End(1);
             // A problem in one place should not take the terminals of all others with it.
             args.Handled = window is not null;
