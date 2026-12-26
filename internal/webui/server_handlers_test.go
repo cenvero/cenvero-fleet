@@ -369,7 +369,7 @@ func TestLocalToLocalMoveRefusesExistingDestination(t *testing.T) {
 		t.Fatalf("move onto an existing file: %d %s, want 409 exists", code, body)
 	}
 	// The background leg checks again (the destination can appear later).
-	if err := transferLocalToLocal(src, dst, true); err == nil {
+	if err := s.transferLocalToLocal(src, dst, true); err == nil {
 		t.Fatal("transferLocalToLocal replaced an existing destination")
 	}
 	for p, c := range map[string]string{src: "A", dst: "B"} {

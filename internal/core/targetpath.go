@@ -61,30 +61,42 @@ func LocalPathCaseInsensitive(p string) (bool, error) {
 		dir = parent
 	}
 	// codeql[go/path-injection] case-sensitivity probe of an operator-chosen directory: stats it and creates/removes a randomly named probe file only
-	probe, err := os.CreateTemp(dir, ".fleet-case-probe-a-*")
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return false, fmt.Errorf("probe local path case sensitivity: %w", err)
 	}
-	probePath := probe.Name()
-	if err := probe.Close(); err != nil {
-		_ = os.Remove(probePath)
+	defer root.Close()
+	return LocalRootCaseInsensitive(root)
+}
+
+// LocalRootCaseInsensitive is LocalPathCaseInsensitive for an opened folder.
+func LocalRootCaseInsensitive(root *os.Root) (bool, error) {
+	id, err := randomLocalTransferID()
+	if err != nil {
 		return false, err
 	}
-	defer os.Remove(probePath)
-	alternate := filepath.Join(dir, strings.ToUpper(filepath.Base(probePath)))
-	// codeql[go/path-injection] case-sensitivity probe of an operator-chosen directory: stats it and creates/removes a randomly named probe file only
-	alternateInfo, err := os.Stat(alternate)
+	name := ".fleet-case-probe-a-" + id
+	probe, err := root.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return false, fmt.Errorf("probe local path case sensitivity: %w", LocalPathError("open", filepath.Join(root.Name(), name), err))
+	}
+	defer root.Remove(name)
+	original, err := probe.Stat()
+	closeErr := probe.Close()
+	if err != nil {
+		return false, err
+	}
+	if closeErr != nil {
+		return false, closeErr
+	}
+	alternate, err := root.Lstat(strings.ToUpper(name))
 	if os.IsNotExist(err) {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("probe local path case sensitivity: %w", err)
 	}
-	originalInfo, err := os.Stat(probePath)
-	if err != nil {
-		return false, err
-	}
-	return os.SameFile(originalInfo, alternateInfo), nil
+	return os.SameFile(original, alternate), nil
 }
 
 // TargetPathStyleForPath infers Windows syntax only when a drive or UNC volume

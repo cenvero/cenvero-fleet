@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"path"
@@ -100,6 +101,32 @@ func (a *App) ChmodPath(server, p, octalMode string) error {
 		return err
 	}
 	a.auditArchive("file.chmod", server, fmt.Sprintf("%s mode %04o", p, m))
+	return nil
+}
+
+// ChmodLocalEntry is ChmodPath for the entry name of an opened controller
+// folder. path is what errors and the audit entry call it. vet sees the entry
+// first and can refuse it; the mode is then changed on that entry only, never
+// through a link that has taken its place.
+func (a *App) ChmodLocalEntry(dir *os.Root, name, path, octalMode string, vet func(os.FileInfo) error) error {
+	m, err := parseChmodMode(octalMode)
+	if err != nil {
+		return err
+	}
+	info, err := dir.Lstat(name)
+	if err != nil {
+		return LocalPathError("lstat", path, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return errChmodSymlink(path)
+	}
+	if err := vet(info); err != nil {
+		return err
+	}
+	if err := chmodLocalEntry(dir, name, info, m); err != nil {
+		return &os.PathError{Op: "chmod", Path: path, Err: err}
+	}
+	a.auditArchive("file.chmod", "", fmt.Sprintf("%s mode %04o", path, m))
 	return nil
 }
 
@@ -419,12 +446,12 @@ func (a *App) CompressPaths(server, dir string, names []string, archiveName, for
 // items and only then put in place, so no input is ever truncated or removed.
 func (a *App) CompressPathsWithOptions(server, dir string, names []string, archiveName, format string, opts CompressOptions) error {
 	if server == "" {
-		final, err := compressLocal(dir, names, archiveName, format, opts.Overwrite)
+		root, err := os.OpenRoot(filepath.Clean(dir))
 		if err != nil {
-			return err
+			return fmt.Errorf("prepare archive staging directory: %w", err)
 		}
-		a.auditArchive("file.compress", server, final)
-		return nil
+		defer root.Close()
+		return a.CompressLocalFolder(root, dir, names, archiveName, format, opts)
 	}
 
 	record, err := a.GetServer(server)
@@ -579,12 +606,25 @@ func errArchiveExists(p string) error {
 	return &archiveExistsError{path: p}
 }
 
-// compressLocal builds a controller-local archive of names (entries of dir)
+// CompressLocalFolder is CompressPathsWithOptions for an opened controller
+// folder. dir is its path, for messages and the audit entry.
+func (a *App) CompressLocalFolder(root *os.Root, dir string, names []string, archiveName, format string, opts CompressOptions) error {
+	final, err := compressLocal(root, dir, names, archiveName, format, opts.Overwrite)
+	if err != nil {
+		return err
+	}
+	a.auditArchive("file.compress", "", final)
+	return nil
+}
+
+// compressLocal builds an archive of names, entries of the opened folder root,
 // and returns the archive's final path. The tool writes into a private
 // directory created inside dir, never onto an existing entry; the finished
 // archive is then linked into place, which fails rather than replace anything
-// unless overwrite is set. A selected item is never replaced.
-func compressLocal(dir string, names []string, archiveName, format string, overwrite bool) (string, error) {
+// unless overwrite is set. A selected item is never replaced. dir is the
+// folder's path; everything is done through root, whatever dir leads to by now
+// (see toolWorkDir for the tool itself).
+func compressLocal(root *os.Root, dir string, names []string, archiveName, format string, overwrite bool) (string, error) {
 	base := filepath.Base(archiveName)
 	if base == "." || base == ".." || base == string(filepath.Separator) {
 		return "", fmt.Errorf("invalid archive name %q", archiveName)
@@ -593,10 +633,6 @@ func compressLocal(dir string, names []string, archiveName, format string, overw
 	if _, _, err := compressArgv(names, stagedName, format); err != nil {
 		return "", err
 	}
-	// Security: dir is the operator-chosen working directory (the web UI vets
-	// it with cleanLocalWrite and checkLocalCompress) and Base keeps the
-	// archive name a single entry inside it.
-	// codeql[go/path-injection] operator-chosen controller path (a CLI/TUI argument, or a web UI path already vetted by cleanLocal and the protected-path guard), not attacker input
 	final := filepath.Join(dir, base)
 	for _, n := range names {
 		switch filepath.Base(n) {
@@ -606,11 +642,11 @@ func compressLocal(dir string, names []string, archiveName, format string, overw
 			return "", errArchiveIsSelected(base)
 		}
 	}
-	if existing, err := os.Lstat(final); err == nil {
+	if existing, err := root.Lstat(base); err == nil {
 		// Also catches a name that differs from a selected item only in case
 		// on a case-insensitive filesystem.
 		for _, n := range names {
-			if member, err := os.Lstat(filepath.Join(dir, filepath.Base(n))); err == nil && os.SameFile(existing, member) {
+			if member, err := root.Lstat(filepath.Base(n)); err == nil && os.SameFile(existing, member) {
 				return "", errArchiveIsSelected(base)
 			}
 		}
@@ -626,41 +662,76 @@ func compressLocal(dir string, names []string, archiveName, format string, overw
 		}
 	}
 
-	stageDir, err := os.MkdirTemp(dir, ".fleet-compress-*")
-	if err != nil {
-		return "", fmt.Errorf("prepare archive staging directory: %w", err)
-	}
-	defer os.RemoveAll(stageDir)
-	tool, args, err := compressArgvOut(names, "./"+filepath.Base(stageDir)+"/"+stagedName, format)
+	id, err := randomLocalTransferID()
 	if err != nil {
 		return "", err
 	}
-	if err := runLocalTool(dir, tool, args); err != nil {
+	stageDir := ".fleet-compress-" + id
+	if err := root.Mkdir(stageDir, 0o700); err != nil {
+		return "", fmt.Errorf("prepare archive staging directory: %w", LocalPathError("mkdir", filepath.Join(dir, stageDir), err))
+	}
+	defer root.RemoveAll(stageDir)
+	tool, args, err := compressArgvOut(names, "./"+stageDir+"/"+stagedName, format)
+	if err != nil {
+		return "", err
+	}
+	folder, err := root.Open(".")
+	if err != nil {
+		return "", err
+	}
+	defer folder.Close() // open while the tool runs: its working directory may be named by it
+	work, err := toolWorkDir(folder, dir)
+	if err != nil {
+		return "", err
+	}
+	if err := runLocalTool(work, tool, args); err != nil {
 		return "", err
 	}
 	staged := filepath.Join(stageDir, stagedName)
 	if overwrite {
-		if err := os.Rename(staged, final); err != nil {
+		if err := root.Rename(staged, base); err != nil {
 			return "", fmt.Errorf("place archive %s: %w", final, err)
 		}
 		return final, nil
 	}
-	if err := os.Link(staged, final); err != nil {
+	if err := root.Link(staged, base); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return "", errArchiveExists(final)
 		}
 		// No hard links on this filesystem: claim the name exclusively and copy.
-		if err := copyLocalFileExclusive(staged, final); err != nil {
+		if err := copyLocalFileExclusive(root, staged, base, final); err != nil {
 			return "", err
 		}
 	}
 	return final, nil
 }
 
-// copyLocalFileExclusive copies src to a dst that must not exist yet. O_EXCL
-// refuses any existing entry, including a symlink, so nothing is replaced.
-func copyLocalFileExclusive(src, dst string) error {
-	in, err := os.Open(src) // #nosec G304 -- archive staged by compressLocal in its private directory
+// toolWorkDir returns the path an external tool is started in to work in the
+// opened folder f, whose path was dir. Where the system has a path for an open
+// folder that is used, so the tool cannot end up in another folder that has
+// been given the name dir since. Elsewhere it is dir, checked right before.
+func toolWorkDir(f *os.File, dir string) (string, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	for _, p := range []string{openedFolderPath(f), dir} {
+		if p == "" {
+			continue
+		}
+		// codeql[go/path-injection] only the identity of the operator-chosen directory is compared
+		if got, err := os.Stat(p); err == nil && os.SameFile(got, info) {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("folder %s was replaced while it was being archived", dir)
+}
+
+// copyLocalFileExclusive copies src to dst, both below root. dst must not exist
+// yet: O_EXCL refuses any existing entry, including a symlink, so nothing is
+// replaced. final is what errors call dst.
+func copyLocalFileExclusive(root *os.Root, src, dst, final string) error {
+	in, err := root.Open(src)
 	if err != nil {
 		return err
 	}
@@ -669,22 +740,21 @@ func copyLocalFileExclusive(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	// codeql[go/path-injection] operator-chosen controller path (a CLI/TUI argument, or a web UI path already vetted by cleanLocal and the protected-path guard), not attacker input
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm()) // #nosec G304 -- operator-chosen archive path
+	out, err := root.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
 	if err != nil {
 		if errors.Is(err, os.ErrExist) {
-			return errArchiveExists(dst)
+			return errArchiveExists(final)
 		}
-		return fmt.Errorf("place archive %s: %w", dst, err)
+		return fmt.Errorf("place archive %s: %w", final, err)
 	}
 	if _, err := io.Copy(out, in); err != nil {
 		_ = out.Close()
-		_ = os.Remove(dst)
-		return fmt.Errorf("place archive %s: %w", dst, err)
+		_ = root.Remove(dst)
+		return fmt.Errorf("place archive %s: %w", final, err)
 	}
 	if err := out.Close(); err != nil {
-		_ = os.Remove(dst)
-		return fmt.Errorf("place archive %s: %w", dst, err)
+		_ = root.Remove(dst)
+		return fmt.Errorf("place archive %s: %w", final, err)
 	}
 	return nil
 }
@@ -801,6 +871,56 @@ func (a *App) ExtractArchive(server, archivePath string) error {
 	return nil
 }
 
+// ExtractLocalArchive is ExtractArchive for an opened controller-local archive
+// and the opened folder it is extracted into. archivePath names the archive in
+// messages and the audit entry, and its extension selects the format.
+func (a *App) ExtractLocalArchive(archive *os.File, archivePath string, dest *os.Root) error {
+	if err := extractOpenedArchive(archive, archivePath, dest); err != nil {
+		return err
+	}
+	a.auditArchive("file.extract", "", archivePath)
+	return nil
+}
+
+func extractOpenedArchive(archive *os.File, archivePath string, dest *os.Root) error {
+	if strings.HasSuffix(strings.ToLower(archivePath), ".tar.xz") {
+		staged, cleanup, err := stageArchive(archivePath, archive)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+		entries, err := archiveNamespaceEntries(staged)
+		if err != nil {
+			return describeNotArchive(archivePath, err)
+		}
+		if err := validateTreeForLocalRoot(entries, dest); err != nil {
+			return fmt.Errorf("archive members cannot be represented on the local destination: %w", err)
+		}
+		return extractStagedTarXZ(staged, defaultExtractCaps, func(members string, entries map[string]fileMeta) error {
+			if err := validateTreeForLocalRoot(entries, dest); err != nil {
+				return fmt.Errorf("archive members cannot be represented on the local destination: %w", err)
+			}
+			from, err := os.OpenRoot(members)
+			if err != nil {
+				return err
+			}
+			defer from.Close()
+			return CopyLocalTreeIn(from, dest, nil, nil)
+		})
+	}
+	entries, err := openedArchiveEntries(archive, archivePath)
+	if err != nil {
+		return describeNotArchive(archivePath, err)
+	}
+	if err := validateTreeForLocalRoot(entries, dest); err != nil {
+		return fmt.Errorf("archive members cannot be represented on the local destination: %w", err)
+	}
+	if strings.HasSuffix(strings.ToLower(archivePath), ".zip") {
+		return extractZipInto(archive, dest)
+	}
+	return extractTarInto(archive, archivePath, dest)
+}
+
 // ExistingArchiveMembers lists the members of a controller-local archive that
 // extracting it into its own directory (as ExtractArchive does) would
 // replace: each file member whose path already exists there. Directory
@@ -914,15 +1034,49 @@ func validateArchiveNamespaceForLocal(archivePath, destination string, targetSty
 // the same limits as the extraction, so a list too long to extract is refused
 // here rather than collected in memory.
 func archiveNamespaceEntries(archivePath string) (map[string]fileMeta, error) {
+	low := strings.ToLower(archivePath)
+	if strings.HasSuffix(low, ".tar.xz") {
+		entries, err := tarXZEntries(archivePath, defaultExtractCaps)
+		if err != nil {
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) {
+				return nil, notArchive(archivePath, err) // tar could not list it
+			}
+			return nil, err
+		}
+		return entries, nil
+	}
+	// codeql[go/path-injection] operator-chosen controller path (a CLI/TUI argument, or a web UI path already vetted by cleanLocal and the protected-path guard), not attacker input
+	f, err := os.Open(archivePath) // #nosec G304 -- operator-chosen archive path
+	if err != nil {
+		if strings.HasSuffix(low, ".zip") {
+			return nil, notArchive(archivePath, err)
+		}
+		return nil, fmt.Errorf("open archive manifest: %w", err)
+	}
+	defer f.Close()
+	return openedArchiveEntries(f, archivePath)
+}
+
+// zipReader reads the zip archive in f.
+func zipReader(f *os.File) (*zip.Reader, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	return zip.NewReader(f, info.Size())
+}
+
+// openedArchiveEntries is archiveNamespaceEntries for an opened archive of any
+// format but tar.xz. It reads f from its start and leaves its offset alone.
+func openedArchiveEntries(f *os.File, archivePath string) (map[string]fileMeta, error) {
 	entries := make(map[string]fileMeta)
 	lim := newExtractLimiter()
-	low := strings.ToLower(archivePath)
-	if strings.HasSuffix(low, ".zip") {
-		zr, err := zip.OpenReader(archivePath)
+	if strings.HasSuffix(strings.ToLower(archivePath), ".zip") {
+		zr, err := zipReader(f)
 		if err != nil {
 			return nil, notArchive(archivePath, err)
 		}
-		defer zr.Close()
 		for _, member := range zr.File {
 			info := member.FileInfo()
 			kind := fileKindRegular
@@ -941,36 +1095,11 @@ func archiveNamespaceEntries(archivePath string) (map[string]fileMeta, error) {
 		return entries, nil
 	}
 
-	if strings.HasSuffix(low, ".tar.xz") {
-		entries, err := tarXZEntries(archivePath, defaultExtractCaps)
-		if err != nil {
-			var exitErr *exec.ExitError
-			if errors.As(err, &exitErr) {
-				return nil, notArchive(archivePath, err) // tar could not list it
-			}
-			return nil, err
-		}
-		return entries, nil
-	}
-
-	// codeql[go/path-injection] operator-chosen controller path (a CLI/TUI argument, or a web UI path already vetted by cleanLocal and the protected-path guard), not attacker input
-	f, err := os.Open(archivePath) // #nosec G304 -- operator-chosen archive path
+	src, closeSrc, err := tarStream(f, archivePath)
 	if err != nil {
-		return nil, fmt.Errorf("open archive manifest: %w", err)
+		return nil, notArchive(archivePath, err)
 	}
-	defer f.Close()
-	var src io.Reader = f
-	switch {
-	case strings.HasSuffix(low, ".tar.gz"), strings.HasSuffix(low, ".tgz"):
-		gz, err := gzip.NewReader(f)
-		if err != nil {
-			return nil, notArchive(archivePath, err)
-		}
-		defer gz.Close()
-		src = gz
-	case strings.HasSuffix(low, ".tar.bz2"):
-		src = bzip2.NewReader(f)
-	}
+	defer closeSrc()
 	tr := tar.NewReader(src)
 	for {
 		hdr, err := tr.Next()
@@ -1001,6 +1130,24 @@ func archiveNamespaceEntries(archivePath string) (map[string]fileMeta, error) {
 		}
 	}
 	return entries, nil
+}
+
+// tarStream returns the tar stream of an opened tar, tar.gz or tar.bz2, read
+// from its start, and what to call when done with it.
+func tarStream(f *os.File, archivePath string) (io.Reader, func(), error) {
+	src := io.NewSectionReader(f, 0, math.MaxInt64)
+	low := strings.ToLower(archivePath)
+	switch {
+	case strings.HasSuffix(low, ".tar.gz"), strings.HasSuffix(low, ".tgz"):
+		gz, err := gzip.NewReader(src)
+		if err != nil {
+			return nil, nil, err
+		}
+		return gz, func() { _ = gz.Close() }, nil
+	case strings.HasSuffix(low, ".tar.bz2"):
+		return bzip2.NewReader(src), func() {}, nil
+	}
+	return src, func() {}, nil
 }
 
 // tarXZEntries is archiveNamespaceEntries for a tar.xz, whose members are
@@ -1114,6 +1261,18 @@ func extractTarXZBounded(archivePath, destDir string, caps extractCaps) error {
 		return err
 	}
 	defer cleanup()
+	return extractStagedTarXZ(staged, caps, func(members string, entries map[string]fileMeta) error {
+		if err := validateTreeForLocalDestination(entries, destDir); err != nil {
+			return fmt.Errorf("archive members cannot be represented on the local destination: %w", err)
+		}
+		return CopyLocalTreeAtomic(members, destDir)
+	})
+}
+
+// extractStagedTarXZ is extractTarXZBounded for the private copy of the
+// archive. merge puts the checked members, extracted into the private folder
+// it is given, in place.
+func extractStagedTarXZ(staged string, caps extractCaps, merge func(members string, entries map[string]fileMeta) error) error {
 	if _, err := tarXZEntries(staged, caps); err != nil {
 		return err
 	}
@@ -1146,10 +1305,7 @@ func extractTarXZBounded(archivePath, destDir string, caps extractCaps) error {
 	if err != nil {
 		return err
 	}
-	if err := validateTreeForLocalDestination(entries, destDir); err != nil {
-		return fmt.Errorf("archive members cannot be represented on the local destination: %w", err)
-	}
-	return CopyLocalTreeAtomic(members, destDir)
+	return merge(members, entries)
 }
 
 // makeDirsWritable gives the owner full access to every directory of a staged
@@ -1372,16 +1528,25 @@ func archiveMemberRel(name string) (string, error) {
 // name is checked by archiveMemberRel first, so a "../" or absolute member is
 // refused rather than written.
 func extractZipNative(archivePath, destDir string) error {
-	zr, err := zip.OpenReader(archivePath)
+	// codeql[go/path-injection] operator-chosen controller path (a CLI/TUI argument, or a web UI path already vetted by cleanLocal and the protected-path guard), not attacker input
+	f, err := os.Open(archivePath) // #nosec G304 -- operator-chosen archive path
 	if err != nil {
 		return fmt.Errorf("open zip: %w", err)
 	}
-	defer zr.Close()
+	defer f.Close()
 	root, err := openVerifiedLocalDir(destDir, 0o750)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
+	return extractZipInto(f, root)
+}
+
+func extractZipInto(archive *os.File, root *os.Root) error {
+	zr, err := zipReader(archive)
+	if err != nil {
+		return fmt.Errorf("open zip: %w", err)
+	}
 	lim := newExtractLimiter()
 	for _, f := range zr.File {
 		rel, err := archiveMemberRel(f.Name)
@@ -1453,26 +1618,20 @@ func extractTarNative(archivePath, destDir string) error {
 		return fmt.Errorf("open archive: %w", err)
 	}
 	defer f.Close()
-
-	var src io.Reader = f
-	low := strings.ToLower(archivePath)
-	switch {
-	case strings.HasSuffix(low, ".tar.gz"), strings.HasSuffix(low, ".tgz"):
-		gz, gerr := gzip.NewReader(f)
-		if gerr != nil {
-			return fmt.Errorf("open gzip: %w", gerr)
-		}
-		defer gz.Close()
-		src = gz
-	case strings.HasSuffix(low, ".tar.bz2"):
-		src = bzip2.NewReader(f)
-	}
-
 	root, err := openVerifiedLocalDir(destDir, 0o750)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
+	return extractTarInto(f, archivePath, root)
+}
+
+func extractTarInto(archive *os.File, archivePath string, root *os.Root) error {
+	src, closeSrc, err := tarStream(archive, archivePath)
+	if err != nil {
+		return fmt.Errorf("open gzip: %w", err)
+	}
+	defer closeSrc()
 	tr := tar.NewReader(src)
 	lim := newExtractLimiter()
 	for {
@@ -1691,6 +1850,17 @@ func (l *extractLimiter) addBytes(n int64) { l.bytes += n }
 // invocations read this private, unpredictably-named 0600 file, so a local
 // attacker cannot swap the archive between the member-check and the extraction.
 func stageLocalArchiveCopy(archivePath string) (staged string, cleanup func(), err error) {
+	// codeql[go/path-injection] operator-chosen controller path (a CLI/TUI argument, or a web UI path already vetted by cleanLocal and the protected-path guard), not attacker input
+	src, err := os.Open(archivePath) // #nosec G304 -- operator-chosen archive path
+	if err != nil {
+		return "", func() {}, fmt.Errorf("stage archive copy: %w", err)
+	}
+	defer src.Close()
+	return stageArchive(archivePath, src)
+}
+
+// stageArchive is stageLocalArchiveCopy for an opened archive.
+func stageArchive(archivePath string, src io.Reader) (staged string, cleanup func(), err error) {
 	dir, err := os.MkdirTemp("", "fleet-extract-*")
 	if err != nil {
 		return "", func() {}, fmt.Errorf("stage archive copy: %w", err)
@@ -1700,13 +1870,6 @@ func stageLocalArchiveCopy(archivePath string) (staged string, cleanup func(), e
 		cleanup()
 		return "", func() {}, fmt.Errorf("stage archive copy: %w", err)
 	}
-	// codeql[go/path-injection] operator-chosen controller path (a CLI/TUI argument, or a web UI path already vetted by cleanLocal and the protected-path guard), not attacker input
-	src, err := os.Open(archivePath) // #nosec G304 -- operator-chosen archive path
-	if err != nil {
-		cleanup()
-		return "", func() {}, fmt.Errorf("stage archive copy: %w", err)
-	}
-	defer src.Close()
 	staged = filepath.Join(dir, filepath.Base(archivePath))
 	// codeql[go/path-injection] generated Base() name inside a freshly created private 0700 staging directory
 	dst, err := os.OpenFile(staged, os.O_WRONLY|os.O_CREATE|os.O_EXCL|oNoFollow, 0o600) // #nosec G304 -- path is generated inside an owner-only archive staging directory

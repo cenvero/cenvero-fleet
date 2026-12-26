@@ -312,7 +312,7 @@ func TestMoveLocalSourceKeepsWhatChangedDuringTheCopy(t *testing.T) {
 	write("sub/b.txt", "b")
 	write("sub/c.log", "c")
 	write("empty/keep-dir/x.txt", "x")
-	err := moveLocalSource(root, true, func() error {
+	err := (&Server{}).moveLocalSource(root, true, func() error {
 		// The copy is running: the log grows and a new file appears.
 		write("sub/c.log", "c and more")
 		write("sub/new.txt", "new")
@@ -338,7 +338,7 @@ func TestMoveLocalSourceKeepsWhatChangedDuringTheCopy(t *testing.T) {
 	}
 	write("a.txt", "a")
 	write("sub/b.txt", "b")
-	if err := moveLocalSource(root, true, func() error { return nil }); err != nil {
+	if err := (&Server{}).moveLocalSource(root, true, func() error { return nil }); err != nil {
 		t.Fatalf("unchanged move: %v", err)
 	}
 	if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
@@ -348,13 +348,13 @@ func TestMoveLocalSourceKeepsWhatChangedDuringTheCopy(t *testing.T) {
 	// A single file changed during the copy is kept; an unchanged one goes.
 	write("one.txt", "1")
 	file := filepath.Join(root, "one.txt")
-	if err := moveLocalSource(file, false, func() error { write("one.txt", "1 and more"); return nil }); err == nil {
+	if err := (&Server{}).moveLocalSource(file, false, func() error { write("one.txt", "1 and more"); return nil }); err == nil {
 		t.Fatal("changed single file was removed without an error")
 	}
 	if b, _ := os.ReadFile(file); string(b) != "1 and more" {
 		t.Fatalf("changed single file: %q", b)
 	}
-	if err := moveLocalSource(file, false, func() error { return nil }); err != nil {
+	if err := (&Server{}).moveLocalSource(file, false, func() error { return nil }); err != nil {
 		t.Fatalf("unchanged single file: %v", err)
 	}
 	if _, err := os.Lstat(file); !errors.Is(err, os.ErrNotExist) {
@@ -362,7 +362,7 @@ func TestMoveLocalSourceKeepsWhatChangedDuringTheCopy(t *testing.T) {
 	}
 	// A failed copy removes nothing.
 	write("two.txt", "2")
-	if err := moveLocalSource(filepath.Join(root, "two.txt"), false, func() error { return errors.New("boom") }); err == nil {
+	if err := (&Server{}).moveLocalSource(filepath.Join(root, "two.txt"), false, func() error { return errors.New("boom") }); err == nil {
 		t.Fatal("failed copy reported success")
 	}
 	if _, err := os.Lstat(filepath.Join(root, "two.txt")); err != nil {

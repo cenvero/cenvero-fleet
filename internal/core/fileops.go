@@ -399,23 +399,21 @@ func (a *App) DownloadDir(serverName, remoteDir, localDir string, opts FileTrans
 	if err != nil {
 		return 0, err
 	}
-	// Missing parents get the usual mode: the remote directory says nothing
-	// about them.
-	if err := os.MkdirAll(filepath.Dir(localDir), 0o750); err != nil {
-		return 0, err
+	open := openDownloadTree
+	if opts.Local != nil {
+		open = opts.Local.OpenTree
 	}
-	root, err := openVerifiedLocalDir(localDir, perm[""])
+	// Held open until the last file is in place, so all of them land in the
+	// folder that was opened, whatever takes its name meanwhile.
+	root, err := open(localDir, perm[""])
 	if err != nil {
 		return 0, err
 	}
+	defer root.Close()
 	for _, rel := range sortedDirKeys(entries) {
 		if err := root.MkdirAll(filepath.FromSlash(rel), perm[rel]); err != nil {
-			_ = root.Close()
 			return 0, fmt.Errorf("create local directory %s: %w", rel, err)
 		}
-	}
-	if err := root.Close(); err != nil {
-		return 0, err
 	}
 	files := sortedFileKeys(entries)
 	return runParallelTransfers(files, sumSizes(entries), progress, func(rel string, fp ProgressFunc) error {
@@ -427,9 +425,20 @@ func (a *App) DownloadDir(serverName, remoteDir, localDir string, opts FileTrans
 		confined := opts
 		confined.localRoot = localDir
 		confined.localRel = rel
+		confined.localDir = root
 		_, downloadErr := a.DownloadFile(serverName, remotePath, "", confined, fp)
 		return downloadErr
 	})
+}
+
+// openDownloadTree opens the folder DownloadDir writes into, creating it with
+// perm. Missing parents get the usual mode: the remote directory says nothing
+// about them.
+func openDownloadTree(localDir string, perm os.FileMode) (*os.Root, error) {
+	if err := os.MkdirAll(filepath.Dir(localDir), 0o750); err != nil {
+		return nil, err
+	}
+	return openVerifiedLocalDir(localDir, perm)
 }
 
 // downloadDirPerms returns the mode DownloadDir creates each directory with,

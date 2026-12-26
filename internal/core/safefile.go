@@ -252,20 +252,28 @@ func openVerifiedLocalDir(path string, perm os.FileMode) (*os.Root, error) {
 		return nil, err
 	}
 	defer pr.Close()
-	info, err := pr.Lstat(base)
+	return OpenLocalDirIn(pr, base, clean, perm)
+}
+
+// OpenLocalDirIn opens the folder name of the opened folder parent as a root of
+// its own, creating it with perm when it is missing. A symlink is refused, and
+// so is an entry that was replaced while it was being opened. path is what
+// errors call the folder.
+func OpenLocalDirIn(parent *os.Root, name, path string, perm os.FileMode) (*os.Root, error) {
+	info, err := parent.Lstat(name)
 	if os.IsNotExist(err) {
-		if err := pr.Mkdir(base, perm); err != nil && !os.IsExist(err) {
+		if err := parent.Mkdir(name, perm); err != nil && !os.IsExist(err) {
 			return nil, err
 		}
-		info, err = pr.Lstat(base)
+		info, err = parent.Lstat(name)
 	}
 	if err != nil {
 		return nil, err
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return nil, fmt.Errorf("refusing non-directory or symlink destination root %q", clean)
+		return nil, fmt.Errorf("refusing non-directory or symlink destination root %q", path)
 	}
-	r, err := pr.OpenRoot(base)
+	r, err := parent.OpenRoot(name)
 	if err != nil {
 		return nil, err
 	}
@@ -275,9 +283,19 @@ func openVerifiedLocalDir(path string, perm os.FileMode) (*os.Root, error) {
 		if err != nil {
 			return nil, err
 		}
-		return nil, fmt.Errorf("destination root changed while opening %q", clean)
+		return nil, fmt.Errorf("destination root changed while opening %q", path)
 	}
 	return r, nil
+}
+
+// LocalPathError gives an error of an operation on an opened folder the
+// operation and full path it was about: os.Root only knows the entry's name.
+func LocalPathError(op, path string, err error) error {
+	var pe *os.PathError
+	if errors.As(err, &pe) {
+		return &os.PathError{Op: op, Path: path, Err: pe.Err}
+	}
+	return err
 }
 
 // OpenAtomicLocalFile opens a resumable atomic sidecar beside path.
@@ -534,15 +552,22 @@ func openLocalRegular(path string) (*os.File, os.FileInfo, error) {
 		return nil, nil, err
 	}
 	defer root.Close()
-	rel := filepath.Base(clean)
-	before, err := root.Lstat(rel)
+	return OpenLocalRegularIn(root, filepath.Base(clean), path)
+}
+
+// OpenLocalRegularIn opens the regular file name of the opened folder dir for
+// reading. Symlinks and special files are refused, and so is an entry that was
+// replaced while it was being opened. path is what errors call the file.
+func OpenLocalRegularIn(dir *os.Root, name, path string) (*os.File, os.FileInfo, error) {
+	before, err := dir.Lstat(name)
 	if err != nil {
 		return nil, nil, err
 	}
 	if before.Mode()&os.ModeSymlink != 0 || !before.Mode().IsRegular() {
 		return nil, nil, fmt.Errorf("refusing to copy non-regular or symlink source %q", path)
 	}
-	file, err := root.OpenFile(rel, os.O_RDONLY|oNoFollow, 0)
+	// Non-blocking: a FIFO swapped in after the Lstat must not hang the open.
+	file, err := dir.OpenFile(name, os.O_RDONLY|oNoFollow|nonBlockingOpenFlag(), 0)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -565,22 +590,33 @@ func CopyLocalFileAtomic(src, dst string, mode os.FileMode) error {
 		return err
 	}
 	defer in.Close()
-	id, err := randomLocalTransferID()
+	out, err := CreateAtomicLocalFile(dst, mode.Perm())
 	if err != nil {
 		return err
 	}
-	out, err := OpenAtomicLocalFile(dst, id, mode.Perm())
+	return out.installCopy(in, info.Mode().Perm())
+}
+
+// CopyLocalFileIn is CopyLocalFileAtomic for an opened regular file and the
+// opened folder dir the copy is placed in as name.
+func CopyLocalFileIn(in *os.File, perm os.FileMode, dir *os.Root, name string) error {
+	out, err := CreateAtomicLocalFileIn(dir, name, perm.Perm())
 	if err != nil {
 		return err
 	}
-	defer out.Abort()
-	if _, err := io.Copy(out.File(), in); err != nil {
+	return out.installCopy(in, perm.Perm())
+}
+
+// installCopy fills f from in, gives it perm and installs it, or removes it.
+func (f *AtomicLocalFile) installCopy(in io.Reader, perm os.FileMode) error {
+	defer f.Abort()
+	if _, err := io.Copy(f.File(), in); err != nil {
 		return err
 	}
-	if err := out.File().Chmod(info.Mode().Perm()); err != nil {
+	if err := f.File().Chmod(perm); err != nil {
 		return err
 	}
-	return out.Commit()
+	return f.Commit()
 }
 
 // CopyLocalTreeAtomic recursively merges src into dst. Both source and
@@ -612,7 +648,41 @@ func CopyLocalTreeAtomic(src, dst string) error {
 		return err
 	}
 	defer dstRoot.Close()
-	return copyLocalTreeRoot(srcRoot, dstRoot, ".")
+	return CopyLocalTreeIn(srcRoot, dstRoot, nil, nil)
+}
+
+// LocalEntryCheck decides whether an operation on a tree may go on. It is given
+// each folder once it is open, with an empty name, and then the name of each
+// entry of that folder before the operation touches it.
+type LocalEntryCheck func(dir *os.Root, name string) error
+
+// CopyLocalTreeIn is CopyLocalTreeAtomic for two opened folders. Every folder
+// on the way is worked on through its own handle; checkSrc and checkDst (nil:
+// no check) see the source and destination ones.
+func CopyLocalTreeIn(src, dst *os.Root, checkSrc, checkDst LocalEntryCheck) error {
+	pass := func(*os.Root, string) error { return nil }
+	c := localTreeCopy{src: src, dst: dst, checkSrc: checkSrc, checkDst: checkDst}
+	if c.checkSrc == nil {
+		c.checkSrc = pass
+	}
+	if c.checkDst == nil {
+		c.checkDst = pass
+	}
+	var err error
+	if c.dstInfo, err = dst.Stat("."); err != nil {
+		return err
+	}
+	srcInfo, err := src.Stat(".")
+	if err != nil {
+		return err
+	}
+	return c.folder(".", srcInfo)
+}
+
+type localTreeCopy struct {
+	src, dst           *os.Root
+	dstInfo            os.FileInfo
+	checkSrc, checkDst LocalEntryCheck
 }
 
 // refuseCopyIntoItself refuses a destination that is the source directory or
@@ -649,83 +719,106 @@ func refuseCopyIntoItself(src, dst string, srcInfo os.FileInfo) error {
 	}
 }
 
-func copyLocalTreeRoot(srcRoot, dstRoot *os.Root, dir string) error {
-	dirFile, err := srcRoot.Open(dir)
+// folder copies the source folder rel, which was listed as want, into the
+// folder of the same name below the destination. Both are resolved from the
+// roots, so a link inside the destination tree is followed there as before, but
+// everything after that goes through the two folders that were opened. They are
+// closed again before the subfolders are copied: a deep tree must not run out
+// of descriptors.
+func (c *localTreeCopy) folder(rel string, want os.FileInfo) error {
+	if os.SameFile(want, c.dstInfo) {
+		return fmt.Errorf("cannot copy %q into itself (%q)", c.src.Name(), c.dst.Name())
+	}
+	dirs, err := c.files(rel, want)
 	if err != nil {
 		return err
 	}
-	entries, err := dirFile.ReadDir(-1)
-	closeErr := dirFile.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	for _, entry := range entries {
-		rel := entry.Name()
-		if dir != "." {
-			rel = filepath.Join(dir, rel)
-		}
-		info, err := srcRoot.Lstat(rel)
-		if err != nil {
-			return err
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("refusing symlink in local copy tree: %s", rel)
-		}
-		if info.IsDir() {
-			if err := dstRoot.MkdirAll(rel, info.Mode().Perm()); err != nil {
-				return err
-			}
-			if err := copyLocalTreeRoot(srcRoot, dstRoot, rel); err != nil {
-				return err
-			}
-			continue
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("refusing non-regular file in local copy tree: %s", rel)
-		}
-		in, err := srcRoot.OpenFile(rel, os.O_RDONLY|oNoFollow, 0)
-		if err != nil {
-			return err
-		}
-		opened, err := in.Stat()
-		if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
-			_ = in.Close()
-			if err != nil {
-				return err
-			}
-			return fmt.Errorf("source changed while opening %q", rel)
-		}
-		id, err := randomLocalTransferID()
-		if err != nil {
-			_ = in.Close()
-			return err
-		}
-		out, err := openAtomicLocalFileInRoot(dstRoot, rel, id, opened.Mode().Perm(), false)
-		if err != nil {
-			_ = in.Close()
-			return err
-		}
-		_, copyErr := io.Copy(out.File(), in)
-		closeErr := in.Close()
-		if copyErr != nil || closeErr != nil {
-			_ = out.Abort()
-			if copyErr != nil {
-				return copyErr
-			}
-			return closeErr
-		}
-		if err := out.File().Chmod(opened.Mode().Perm()); err != nil {
-			_ = out.Abort()
-			return err
-		}
-		if err := out.Commit(); err != nil {
+	for _, info := range dirs {
+		if err := c.folder(filepath.Join(rel, info.Name()), info); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// files copies the files of one folder, creates its subfolders and returns
+// those.
+func (c *localTreeCopy) files(rel string, want os.FileInfo) ([]os.FileInfo, error) {
+	from, err := c.src.OpenRoot(rel)
+	if err != nil {
+		return nil, err
+	}
+	defer from.Close()
+	if got, err := from.Stat("."); err != nil {
+		return nil, err
+	} else if !os.SameFile(want, got) {
+		return nil, fmt.Errorf("source changed while opening %q", rel)
+	}
+	if err := c.checkSrc(from, ""); err != nil {
+		return nil, err
+	}
+	to, err := c.dst.OpenRoot(rel)
+	if err != nil {
+		return nil, err
+	}
+	defer to.Close()
+	if err := c.checkDst(to, ""); err != nil {
+		return nil, err
+	}
+	list, err := from.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	names, err := list.Readdirnames(-1)
+	closeErr := list.Close()
+	if err != nil {
+		return nil, err
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	var dirs []os.FileInfo
+	for _, name := range names {
+		entry := filepath.Join(rel, name)
+		info, err := from.Lstat(name)
+		if err != nil {
+			return nil, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("refusing symlink in local copy tree: %s", entry)
+		}
+		if !info.IsDir() && !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("refusing non-regular file in local copy tree: %s", entry)
+		}
+		if err := c.checkSrc(from, name); err != nil {
+			return nil, err
+		}
+		if err := c.checkDst(to, name); err != nil {
+			return nil, err
+		}
+		if info.IsDir() {
+			// One that is there already is merged into; files refuses, on
+			// opening it, whatever is not a folder.
+			if err := to.Mkdir(name, info.Mode().Perm()); err != nil && !os.IsExist(err) {
+				return nil, err
+			}
+			dirs = append(dirs, info)
+			continue
+		}
+		if err := copyLocalEntry(from, to, name, entry); err != nil {
+			return nil, err
+		}
+	}
+	return dirs, nil
+}
+
+func copyLocalEntry(from, to *os.Root, name, path string) error {
+	in, info, err := OpenLocalRegularIn(from, name, path)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	return CopyLocalFileIn(in, info.Mode().Perm(), to, name)
 }
 
 // RemoveLocalUnder removes rel beneath base using a descriptor-backed root.
@@ -753,4 +846,14 @@ func CreateAtomicLocalFile(path string, perm os.FileMode) (*AtomicLocalFile, err
 		return nil, err
 	}
 	return OpenAtomicLocalFile(path, id, perm)
+}
+
+// CreateAtomicLocalFileIn is CreateAtomicLocalFile for the file name of the
+// opened folder dir, which stays the caller's to close after the file.
+func CreateAtomicLocalFileIn(dir *os.Root, name string, perm os.FileMode) (*AtomicLocalFile, error) {
+	id, err := randomLocalTransferID()
+	if err != nil {
+		return nil, err
+	}
+	return openAtomicLocalFileInRoot(dir, name, id, perm, false)
 }

@@ -76,8 +76,10 @@ func isProtectedErr(err error) bool {
 //
 // What the guard approves is a path, and the filesystem can change after
 // that. Reads therefore go through openLocalRegular, which checks the handle
-// it opened against the same identities. A tree that merely contains a hard
-// link to a protected file is not detected by the tree checks.
+// it opened against the same identities, and changes go through the opened
+// folder they are made in (see localroot.go), which is checked the same way. A
+// tree that merely contains a hard link to a protected file is not detected by
+// the tree checks; a copy or an upload stops when it reaches one.
 type localGuard struct {
 	roots []string
 	fold  bool
@@ -95,7 +97,8 @@ type localGuard struct {
 }
 
 // pathLink is one existing ancestor-or-self of a path: where it is, its
-// identity and the components of the original path beneath it.
+// identity and the components of the original path beneath it. path is empty for
+// an opened folder, which is only known by its identity.
 type pathLink struct {
 	path string
 	info os.FileInfo
@@ -338,7 +341,11 @@ func (g localGuard) sameMissing(q, a pathLink, tree bool) bool {
 	if diff < 0 {
 		return true
 	}
-	qi, qerr := g.stat(filepath.Join(q.path, filepath.Join(q.rest[:diff+1]...)))
+	base := q.path
+	if base == "" {
+		base = a.path // the same directory
+	}
+	qi, qerr := g.stat(filepath.Join(base, filepath.Join(q.rest[:diff+1]...)))
 	ai, aerr := g.stat(filepath.Join(a.path, filepath.Join(a.rest[:diff+1]...)))
 	if qerr == nil && aerr == nil {
 		return os.SameFile(qi, ai)
@@ -370,7 +377,12 @@ func (g localGuard) matches(p string, tree bool) bool {
 
 // matchesIdentity is the part of matches that compares file identities.
 func (g localGuard) matchesIdentity(p string, tree bool) bool {
-	chain := existingChainStat(p, g.stat)
+	return g.matchesLinks(existingChainStat(p, g.stat), tree)
+}
+
+// matchesLinks is matchesIdentity for what is already known of a path: some of
+// its existing ancestors-or-self.
+func (g localGuard) matchesLinks(chain []pathLink, tree bool) bool {
 	for _, q := range chain {
 		// p is, or lies beneath, an entry that is inside a protected root
 		// under another name: a hard link or a bind mount.
@@ -838,6 +850,9 @@ func (s *Server) checkLocalCompress(dir string, names []string, archive, format 
 //
 // Either way the audit log gets the archive's own path, and an extraction that
 // fails is recorded too: it can leave members in place.
+//
+// Both the archive and its folder are held open: what is read, and where the
+// members go, does not depend on what their paths lead to later.
 func (s *Server) extractLocalGuarded(archive string) error {
 	g := s.pathGuard()
 	// A FIFO or device named like an archive would block the extractor's
@@ -846,10 +861,20 @@ func (s *Server) extractLocalGuarded(archive string) error {
 	if err != nil {
 		return err
 	}
-	_ = f.Close()
+	defer f.Close()
 	destDir := filepath.Dir(archive)
-	if err := g.checkTree(destDir); err == nil {
-		err := s.app.ExtractArchive("", archive) // records a success itself
+	dest, _, err := s.openLocalTarget(archive, false, false)
+	if err != nil {
+		s.auditLocal("file.extract", archive, err)
+		return err
+	}
+	defer dest.Close()
+	err = g.checkTree(destDir)
+	if err == nil {
+		err = g.checkOpened(dest, "", true)
+	}
+	if err == nil {
+		err := s.app.ExtractLocalArchive(f, archive, dest) // records a success itself
 		if err != nil {
 			s.auditLocal("file.extract", archive, err)
 		}
@@ -857,14 +882,15 @@ func (s *Server) extractLocalGuarded(archive string) error {
 	} else if !errors.Is(err, errContainsProtected) {
 		return err
 	}
-	err = s.extractLocalStaged(g, archive, destDir)
+	err = s.extractLocalStaged(g, f, archive, dest)
 	s.auditLocal("file.extract", fmt.Sprintf("%s -> %s, extracted privately and every member checked because the folder contains protected controller files", archive, destDir), err)
 	return err
 }
 
 // extractLocalStaged is extractLocalGuarded's path for a destination that
-// contains a protected location.
-func (s *Server) extractLocalStaged(g localGuard, archive, destDir string) error {
+// contains a protected location. f is the opened archive and dest its folder.
+func (s *Server) extractLocalStaged(g localGuard, f *os.File, archive string, dest *os.Root) error {
+	destDir := filepath.Dir(archive)
 	stageParent := filepath.Join(s.app.ConfigDir, "tmp")
 	if err := os.MkdirAll(stageParent, 0o700); err != nil {
 		return fmt.Errorf("prepare private extraction directory: %w", err)
@@ -889,7 +915,7 @@ func (s *Server) extractLocalStaged(g localGuard, archive, destDir string) error
 	// already-guarded archive path) inside the private 0700 staging directory,
 	// which the Local source can never reach.
 	staged := filepath.Join(members, ".fleet-extract-"+tag[:16]+"-"+filepath.Base(archive))
-	if err := s.copyArchiveForStaging(archive, staged); err != nil {
+	if err := copyArchiveForStaging(f, staged); err != nil {
 		return err
 	}
 	// core records the archive path it is given. This one is a private copy
@@ -921,22 +947,21 @@ func (s *Server) extractLocalStaged(g localGuard, archive, destDir string) error
 	}); err != nil {
 		return err
 	}
-	if err := core.CopyLocalTreeAtomic(members, destDir); err != nil {
+	from, err := os.OpenRoot(members)
+	if err != nil {
+		return err
+	}
+	defer from.Close()
+	// Checked again as it goes: a folder on the way can have been replaced
+	// since the walk above.
+	if err := core.CopyLocalTreeIn(from, dest, nil, g.entryCheck(false)); err != nil {
 		return fmt.Errorf("extraction stopped part way, some files may already be in place: %w", err)
 	}
 	return nil
 }
 
 // copyArchiveForStaging copies the archive into the private staging dir.
-func (s *Server) copyArchiveForStaging(src, dst string) error {
-	in, _, err := s.openLocalRegular(src, true)
-	if errors.Is(err, errNotRegular) {
-		return fmt.Errorf("%s is not a regular file", filepath.Base(src))
-	}
-	if err != nil {
-		return err
-	}
-	defer in.Close()
+func copyArchiveForStaging(in io.Reader, dst string) error {
 	// codeql[go/path-injection] generated Base() name inside a freshly created private 0700 staging directory
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304,G703 -- generated name inside a private 0700 staging dir
 	if err != nil {
@@ -949,8 +974,9 @@ func (s *Server) copyArchiveForStaging(src, dst string) error {
 	return out.Close()
 }
 
-// localOpenHook, when set by a test, runs after a Local read path was approved
-// and right before it is opened: the window in which the filesystem can change.
+// localOpenHook, when set by a test, runs after a Local path was approved and
+// right before it (or its folder, for a change) is opened: the window in which
+// the filesystem can change.
 var localOpenHook func(clean string)
 
 // openLocalRegular opens an already-approved controller-local path for

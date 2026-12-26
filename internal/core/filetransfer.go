@@ -100,17 +100,37 @@ type FileTransferOptions struct {
 	// recursive transfers ignore it.
 	SkipAudit bool
 
+	// Local, when set, opens the controller's folders a transfer writes in and
+	// vets the files it reads, instead of the transfer using their paths
+	// directly. The web console checks there what a path really led to.
+	Local LocalAccess
+
 	// localRoot/localRel are set only by recursive download and sync-pull
 	// primitives. They confine remote-derived relative paths beneath a single
-	// descriptor-backed local root.
+	// descriptor-backed local root. localDir is that root when the caller
+	// already holds it open.
 	localRoot string
 	localRel  string
+	localDir  *os.Root
 
 	// keepRemoteMode installs a download with the remote permission bits
 	// exactly, instead of filtering them through the umask and dropping
 	// group/other write. Only for files staged in a private directory to
 	// be packed again (an archive must record the members' real modes).
 	keepRemoteMode bool
+}
+
+// LocalAccess is the controller side of a transfer (see
+// FileTransferOptions.Local).
+type LocalAccess interface {
+	// OpenParent opens the folder the file path is written in, creating it
+	// when it is missing.
+	OpenParent(path string) (*os.Root, error)
+	// OpenTree opens the folder a tree is written into, creating it with perm
+	// when it is missing.
+	OpenTree(path string, perm os.FileMode) (*os.Root, error)
+	// CheckSource vets an opened file before any of it is sent.
+	CheckSource(info os.FileInfo) error
 }
 
 // ProgressUpdate is emitted periodically during a transfer.
@@ -839,6 +859,11 @@ func (a *App) UploadFileContext(ctx context.Context, serverName, localPath, remo
 		return proto.FileFinalizeResult{}, err
 	}
 	defer lf.Close()
+	if opts.Local != nil {
+		if err := opts.Local.CheckSource(info); err != nil {
+			return proto.FileFinalizeResult{}, err
+		}
+	}
 	totalSize := info.Size()
 	if err := validateTransferSize(totalSize, resolved.ChunkSize); err != nil {
 		return proto.FileFinalizeResult{}, fmt.Errorf("refusing to upload %s: %w", localPath, err)
@@ -1425,9 +1450,18 @@ func (a *App) downloadFile(ctx context.Context, serverName, remotePath, localPat
 	// confined callers additionally keep every intermediate lookup beneath their
 	// descriptor-backed local root.
 	downloadID := transferIDFor(serverName+":"+remotePath, totalSize, fmt.Sprintf("%d", stat.Entry.ModTime.UnixNano()))
-	if opts.localRoot != "" {
+	switch {
+	case opts.localDir != nil:
+		atomicDest, err = openAtomicLocalFileInRoot(opts.localDir, filepath.FromSlash(opts.localRel), downloadID, 0o600, false)
+	case opts.localRoot != "":
 		atomicDest, err = OpenAtomicLocalFileUnder(opts.localRoot, opts.localRel, downloadID, 0o600)
-	} else {
+	case opts.Local != nil:
+		var dir *os.Root
+		if dir, err = opts.Local.OpenParent(localPath); err == nil {
+			defer dir.Close()
+			atomicDest, err = openAtomicLocalFileInRoot(dir, filepath.Base(localPath), downloadID, 0o600, false)
+		}
+	default:
 		atomicDest, err = OpenAtomicLocalFile(localPath, downloadID, 0o600)
 	}
 	if err != nil {

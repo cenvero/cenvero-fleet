@@ -196,7 +196,7 @@ func TestListLocalDir(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := listLocalDir(dir, false)
+	res, err := (&Server{}).listLocalDir(dir, false)
 	if err != nil {
 		t.Fatalf("listLocalDir: %v", err)
 	}
@@ -223,7 +223,7 @@ func TestListLocalDir(t *testing.T) {
 		}
 	}
 
-	resH, err := listLocalDir(dir, true)
+	resH, err := (&Server{}).listLocalDir(dir, true)
 	if err != nil {
 		t.Fatalf("listLocalDir hidden: %v", err)
 	}
@@ -323,7 +323,7 @@ func TestTransferLocalToLocal(t *testing.T) {
 
 	// copy
 	cp := filepath.Join(dir, "copy.txt")
-	if err := transferLocalToLocal(src, cp, false); err != nil {
+	if err := (&Server{}).transferLocalToLocal(src, cp, false); err != nil {
 		t.Fatalf("copy: %v", err)
 	}
 	if b, _ := os.ReadFile(cp); string(b) != "payload" {
@@ -335,7 +335,7 @@ func TestTransferLocalToLocal(t *testing.T) {
 
 	// move (rename)
 	mv := filepath.Join(dir, "moved.txt")
-	if err := transferLocalToLocal(src, mv, true); err != nil {
+	if err := (&Server{}).transferLocalToLocal(src, mv, true); err != nil {
 		t.Fatalf("move: %v", err)
 	}
 	if _, err := os.Stat(src); !os.IsNotExist(err) {
@@ -355,7 +355,7 @@ func TestTransferLocalToLocal(t *testing.T) {
 	if !info.IsDir() {
 		t.Fatal("tree should be dir")
 	}
-	if err := copyLocalTree(tree, dstTree); err != nil {
+	if err := (&Server{}).copyLocalTree(tree, dstTree); err != nil {
 		t.Fatalf("copyLocalTree: %v", err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(dstTree, "nested", "f.txt")); string(b) != "deep" {
@@ -365,7 +365,7 @@ func TestTransferLocalToLocal(t *testing.T) {
 
 func TestListLocalDirRejectsRelative(t *testing.T) {
 	t.Parallel()
-	if _, err := listLocalDir("not/absolute", false); err == nil || !strings.Contains(err.Error(), "absolute") {
+	if _, err := (&Server{}).listLocalDir("not/absolute", false); err == nil || !strings.Contains(err.Error(), "absolute") {
 		t.Fatalf("expected absolute-path error, got %v", err)
 	}
 }
@@ -812,7 +812,7 @@ func TestCopyLocalFileReplacesSymlinkEntry(t *testing.T) {
 	if err := os.Symlink(victim, dst); err != nil {
 		t.Skipf("symlink unsupported: %v", err)
 	}
-	if err := copyLocalFile(src, dst, 0o644); err != nil {
+	if err := (&Server{}).copyLocalFile(src, dst); err != nil {
 		t.Fatalf("copyLocalFile: %v", err)
 	}
 	if got, _ := os.ReadFile(victim); string(got) != "original" {

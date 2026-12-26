@@ -810,7 +810,7 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if server == "" {
-		result, err := listLocalDir(dir, showHidden)
+		result, err := s.listLocalDir(dir, showHidden)
 		if err != nil {
 			writeError(w, err)
 			return
@@ -1095,10 +1095,9 @@ func (g *gzipResponseWriter) Unwrap() http.ResponseWriter { return g.ResponseWri
 // the result with O_CREATE|O_EXCL, which refuses an existing final component,
 // a symlink included.
 //
-// This narrows the window but does not close it: the result is a path string,
-// and the open resolves the real parent again by name, so a parent swapped
-// between this call and the open is still followed. Closing that needs a
-// descriptor-based create (os.Root), as the atomic writers in core use.
+// The result is a path string, and the parent can still be swapped before it is
+// opened: handleTouch opens it with openLocalParent, which checks what was
+// opened, and creates the file through that handle.
 //
 // `clean` must be an absolute, filepath.Clean-ed path (from cleanLocalPath or a
 // filepath.Join of validated inputs). If the parent does not yet exist (so its
@@ -1116,36 +1115,51 @@ func resolveLocalWritePath(clean string) string {
 
 // listLocalDir reads a directory on the controller and returns it in the same
 // JSON shape as a remote listing, so the frontend renders Local and server panes
-// identically. Dotfiles are hidden unless showHidden is set.
-func listLocalDir(dir string, showHidden bool) (proto.FileListResult, error) {
+// identically. Dotfiles are hidden unless showHidden is set. The folder is
+// opened first and what was opened is checked again: the path can lead elsewhere
+// since cleanLocal approved it, and listing also writes there for a moment
+// (see core.LocalRootCaseInsensitive).
+func (s *Server) listLocalDir(dir string, showHidden bool) (proto.FileListResult, error) {
 	clean, err := cleanLocalPath(dir)
 	if err != nil {
 		return proto.FileListResult{}, err
 	}
-	// Security: listing any operator-chosen directory is this file manager's
-	// purpose (loopback + per-process token + Host check); handleList has
-	// already refused protected locations via cleanLocal.
-	// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; protected controller paths are refused by cleanLocal/cleanLocalWrite before this, and acting on operator-chosen local paths is its purpose
-	ents, err := os.ReadDir(clean)
+	if localOpenHook != nil {
+		localOpenHook(clean)
+	}
+	root, err := openFolderRoot(clean)
 	if err != nil {
 		return proto.FileListResult{}, err
 	}
-	caseInsensitive, err := core.LocalPathCaseInsensitive(clean)
+	defer root.Close()
+	if err := s.pathGuard().checkOpened(root, "", false); err != nil {
+		return proto.FileListResult{}, err
+	}
+	f, err := root.Open(".")
 	if err != nil {
 		return proto.FileListResult{}, err
 	}
-	out := proto.FileListResult{Path: clean, Entries: make([]proto.FileEntry, 0, len(ents)), CaseInsensitive: &caseInsensitive}
-	for _, de := range ents {
-		name := de.Name()
+	names, err := f.Readdirnames(-1)
+	_ = f.Close()
+	if err != nil {
+		return proto.FileListResult{}, err
+	}
+	sort.Strings(names)
+	caseInsensitive, err := core.LocalRootCaseInsensitive(root)
+	if err != nil {
+		return proto.FileListResult{}, err
+	}
+	out := proto.FileListResult{Path: clean, Entries: make([]proto.FileEntry, 0, len(names)), CaseInsensitive: &caseInsensitive}
+	for _, name := range names {
 		if !showHidden && strings.HasPrefix(name, ".") {
 			continue
 		}
-		info, err := de.Info()
+		info, err := root.Lstat(name)
 		if err != nil {
-			continue // entry vanished between ReadDir and Info; skip it
+			continue // entry vanished since the folder was read; skip it
 		}
 		entryType := proto.FileEntryTypeRegular
-		if de.IsDir() {
+		if info.IsDir() {
 			entryType = proto.FileEntryTypeDirectory
 		} else if info.Mode()&os.ModeSymlink != 0 {
 			entryType = proto.FileEntryTypeSymlink
@@ -1158,7 +1172,7 @@ func listLocalDir(dir string, showHidden bool) (proto.FileListResult, error) {
 			Size:      info.Size(),
 			Mode:      uint32(info.Mode()),
 			Type:      entryType,
-			IsDir:     de.IsDir(),
+			IsDir:     info.IsDir(),
 			IsSymlink: info.Mode()&os.ModeSymlink != 0,
 			ModTime:   info.ModTime(),
 		})
@@ -1174,7 +1188,7 @@ func listLocalDir(dir string, showHidden bool) (proto.FileListResult, error) {
 //	server→server : CopyFile/CopyDir   (move → MoveFile/MoveDir)
 //	local →server : UploadFile/UploadDir (move → upload, then remove local src)
 //	server→local  : DownloadFile/DownloadDir (move → download, then RemoteDelete)
-//	local →local  : os copy of file/tree (move → os.Rename)
+//	local →local  : os copy of file/tree (move → rename)
 func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request, move bool) {
 	q := r.URL.Query()
 	srcServer, srcPath := q.Get("srcServer"), q.Get("srcPath")
@@ -1267,7 +1281,7 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request, move boo
 		case !srcLocal && dstLocal: // server → local (download)
 			err = s.transferServerToLocal(ctx, srcServer, srcPath, dstPath, recursive, move, prog)
 		default: // local → local
-			err = transferLocalToLocal(srcPath, dstPath, move)
+			err = s.transferLocalToLocal(srcPath, dstPath, move)
 		}
 		// Recorded before the transfer reports done, so whoever waits for it
 		// finds the audit entry written.
@@ -1335,31 +1349,33 @@ func (s *Server) transferServerToServer(srcServer, srcPath, dstServer, dstPath s
 }
 
 func (s *Server) transferLocalToServer(ctx context.Context, srcPath, dstServer, dstPath string, recursive, move bool, prog core.ProgressFunc) error {
+	opts := core.FileTransferOptions{Local: localAccess{s}}
 	upload := func() error {
 		var err error
 		if recursive {
-			_, err = s.app.UploadDir(dstServer, srcPath, dstPath, core.FileTransferOptions{}, prog)
+			_, err = s.app.UploadDir(dstServer, srcPath, dstPath, opts, prog)
 		} else {
-			_, err = s.app.UploadFileContext(ctx, dstServer, srcPath, dstPath, core.FileTransferOptions{}, prog)
+			_, err = s.app.UploadFileContext(ctx, dstServer, srcPath, dstPath, opts, prog)
 		}
 		return err
 	}
 	if !move {
 		return upload()
 	}
-	return moveLocalSource(srcPath, recursive, upload)
+	return s.moveLocalSource(srcPath, recursive, upload)
 }
 
 func (s *Server) transferServerToLocal(ctx context.Context, srcServer, srcPath, dstPath string, recursive, move bool, prog core.ProgressFunc) error {
+	opts := core.FileTransferOptions{Local: localAccess{s}}
 	if !recursive {
-		got, err := s.app.DownloadFileContext(ctx, srcServer, srcPath, dstPath, core.FileTransferOptions{}, prog)
+		got, err := s.app.DownloadFileContext(ctx, srcServer, srcPath, dstPath, opts, prog)
 		if err != nil || !move {
 			return err
 		}
 		return s.removeRemoteFileIfUnchanged(srcServer, srcPath, got.Entry)
 	}
 	download := func() error {
-		_, err := s.app.DownloadDir(srcServer, srcPath, dstPath, core.FileTransferOptions{}, prog)
+		_, err := s.app.DownloadDir(srcServer, srcPath, dstPath, opts, prog)
 		return err
 	}
 	if !move {
@@ -1414,38 +1430,20 @@ func refuseLocalRenameOver(src, dst string) error {
 	if sInfo, serr := os.Lstat(src); serr == nil && os.SameFile(sInfo, d) { // #nosec G703 -- operator-selected local path approved by cleanLocalTree
 		return nil
 	}
+	return errLocalExists(dst)
+}
+
+func errLocalExists(dst string) error {
 	return fmt.Errorf("%q already exists there", filepath.Base(dst))
 }
 
-func transferLocalToLocal(srcPath, dstPath string, move bool) error {
+func (s *Server) transferLocalToLocal(srcPath, dstPath string, move bool) error {
 	if move {
-		// Checked again here: the destination can appear while the move waits
-		// to start.
-		if err := refuseLocalRenameOver(srcPath, dstPath); err != nil {
-			return err
-		}
-		// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; protected controller paths are refused by cleanLocal/cleanLocalWrite before this, and acting on operator-chosen local paths is its purpose
-		return os.Rename(srcPath, dstPath) // #nosec G703 -- localhost-only same-origin file manager intentionally accepts the operator-selected absolute local path
+		// Refuses an existing destination again: it can have appeared while
+		// the move waited to start.
+		return s.renameLocal(srcPath, dstPath)
 	}
-	// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; protected controller paths are refused by cleanLocal/cleanLocalWrite before this, and acting on operator-chosen local paths is its purpose
-	info, err := os.Lstat(srcPath) // #nosec G703 -- localhost-only same-origin file manager intentionally accepts the operator-selected absolute local path
-	if err != nil {
-		return err
-	}
-	if info.IsDir() {
-		return copyLocalTree(srcPath, dstPath)
-	}
-	return copyLocalFile(srcPath, dstPath, info.Mode())
-}
-
-// copyLocalFile copies a single regular file, preserving permission bits.
-func copyLocalFile(src, dst string, mode os.FileMode) error {
-	return core.CopyLocalFileAtomic(src, dst, mode)
-}
-
-// copyLocalTree recursively copies a directory tree on the controller.
-func copyLocalTree(src, dst string) error {
-	return core.CopyLocalTreeAtomic(src, dst)
+	return s.copyLocal(srcPath, dstPath)
 }
 
 // A move between the controller and a server copies, then removes its
@@ -1492,108 +1490,6 @@ func errMoveKept(kept []string, total int) error {
 func sameLocalVersion(a, b os.FileInfo) bool {
 	return a.Mode().IsRegular() && b.Mode().IsRegular() && os.SameFile(a, b) &&
 		a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
-}
-
-// moveLocalSource runs transfer (which copies src elsewhere) and then removes
-// from src only what transfer copied unchanged. src was approved by
-// cleanLocalTree.
-func moveLocalSource(src string, recursive bool, transfer func() error) error {
-	if !recursive {
-		before, err := os.Lstat(src) // #nosec G703 -- operator-selected local path approved by cleanLocalTree
-		if err != nil {
-			return err
-		}
-		if err := transfer(); err != nil {
-			return err
-		}
-		after, err := os.Lstat(src) // #nosec G703 -- operator-selected local path approved by cleanLocalTree
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
-		}
-		if err != nil || !sameLocalVersion(before, after) {
-			return errMoveKept([]string{filepath.Base(src)}, 1)
-		}
-		return os.Remove(src) // #nosec G703 -- operator-selected local path approved by cleanLocalTree
-	}
-	before, err := snapshotLocalTree(src)
-	if err != nil {
-		return err
-	}
-	if err := transfer(); err != nil {
-		return err
-	}
-	return removeLocalSnapshot(src, before)
-}
-
-// snapshotLocalTree lists every entry under root (root itself as "."),
-// without following symlinks.
-func snapshotLocalTree(root string) (map[string]os.FileInfo, error) {
-	out := map[string]os.FileInfo{}
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error { // #nosec G703 -- operator-selected local tree approved by cleanLocalTree
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			return err
-		}
-		if strings.Count(rel, string(filepath.Separator)) > maxMoveSnapshotDepth {
-			return fmt.Errorf("%s is nested too deeply to move", root)
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		out[rel] = info
-		return nil
-	})
-	return out, err
-}
-
-// removeLocalSnapshot removes the regular files of before that are unchanged,
-// then the folders of before that are left empty, deepest first.
-func removeLocalSnapshot(root string, before map[string]os.FileInfo) error {
-	var dirs []string
-	for rel, info := range before {
-		if info.IsDir() {
-			dirs = append(dirs, rel)
-			continue
-		}
-		p := filepath.Join(root, rel)
-		cur, err := os.Lstat(p) // #nosec G703 -- entry listed beneath an approved local tree
-		if err != nil || !sameLocalVersion(info, cur) {
-			continue // gone, changed or not a regular file: kept (reported below)
-		}
-		_ = os.Remove(p) // #nosec G703 -- entry listed beneath an approved local tree
-	}
-	sort.Slice(dirs, func(i, j int) bool { return pathDepth(dirs[i]) > pathDepth(dirs[j]) })
-	for _, rel := range dirs {
-		p := filepath.Join(root, rel)
-		cur, err := os.Lstat(p) // #nosec G703 -- entry listed beneath an approved local tree
-		if err != nil || !cur.IsDir() || !os.SameFile(before[rel], cur) {
-			continue
-		}
-		_ = os.Remove(p) // #nosec G703 -- only succeeds on an empty folder
-	}
-	if _, err := os.Lstat(root); errors.Is(err, fs.ErrNotExist) { // #nosec G703 -- approved local tree
-		return nil
-	}
-	var kept []string
-	total := 0
-	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error { // #nosec G703 -- approved local tree
-		if err != nil || d.IsDir() {
-			return nil
-		}
-		total++
-		if rel, err := filepath.Rel(root, p); err == nil && len(kept) < 3 {
-			kept = append(kept, filepath.ToSlash(rel))
-		}
-		return nil
-	})
-	if total == 0 {
-		return fmt.Errorf("copied, but the source folder %s could not be removed", filepath.Base(root))
-	}
-	return errMoveKept(kept, total)
 }
 
 func pathDepth(rel string) int {
@@ -1874,7 +1770,12 @@ func (s *Server) maxUploadBytes() int64 {
 // writeLocalUpload writes the request body to localPath on the controller,
 // atomically, and reports how many bytes it read.
 func (s *Server) writeLocalUpload(w http.ResponseWriter, r *http.Request, localPath string) (int64, error) {
-	out, err := core.CreateAtomicLocalFile(localPath, 0o600)
+	dir, name, err := s.openLocalTarget(localPath, false, true)
+	if err != nil {
+		return 0, symlinkClobberError(localPath, err)
+	}
+	defer dir.Close()
+	out, err := core.CreateAtomicLocalFileIn(dir, name, 0o600)
 	if err != nil {
 		return 0, symlinkClobberError(localPath, err)
 	}
@@ -2116,8 +2017,15 @@ var errLocalEditConflict = errors.New("the file changed since it was opened")
 // The check and the replace are separate steps: a change landing between
 // them is overwritten, as with any editor that saves by rename.
 func (s *Server) writeLocalEdit(clean, base string, body []byte) error {
-	// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; clean was approved by cleanLocalWrite
-	existing, err := os.Lstat(clean) // #nosec G703 -- operator-selected local path approved by cleanLocalWrite
+	dir, name, err := s.openLocalTarget(clean, false, base == "")
+	if base != "" && errors.Is(err, fs.ErrNotExist) {
+		return errLocalEditConflict // its folder is gone, and the file with it
+	}
+	if err != nil {
+		return symlinkClobberError(clean, err)
+	}
+	defer dir.Close()
+	existing, err := dir.Lstat(name)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		existing = nil
@@ -2130,8 +2038,12 @@ func (s *Server) writeLocalEdit(clean, base string, body []byte) error {
 		if existing == nil {
 			return errLocalEditConflict
 		}
-		f, _, err := s.openLocalRegular(clean, false)
+		f, info, err := core.OpenLocalRegularIn(dir, name, clean)
 		if err != nil {
+			return err
+		}
+		if err := s.pathGuard().checkFile(info); err != nil {
+			_ = f.Close()
 			return err
 		}
 		h := sha256.New()
@@ -2144,7 +2056,7 @@ func (s *Server) writeLocalEdit(clean, base string, body []byte) error {
 			return errLocalEditConflict
 		}
 	}
-	f, err := core.CreateAtomicLocalFile(clean, 0o600)
+	f, err := core.CreateAtomicLocalFileIn(dir, name, 0o600)
 	if err != nil {
 		return symlinkClobberError(clean, err)
 	}
@@ -2189,15 +2101,10 @@ func (s *Server) handleTouch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if server == "" { // Local
-		// Resolve the parent's symlinks so a symlinked intermediate directory can't
-		// redirect the create outside the named path; O_EXCL guards the final
-		// component against clobbering an existing file/symlink.
+		// Resolve the parent's symlinks, so the audit entry names the folder the
+		// file really lands in.
 		p = resolveLocalWritePath(p)
-		// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; protected controller paths are refused by cleanLocal/cleanLocalWrite before this, and acting on operator-chosen local paths is its purpose
-		f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- path validated, parent symlinks resolved, O_EXCL on final
-		if err == nil {
-			err = f.Close()
-		}
+		err := s.createLocal(p)
 		s.auditLocal("file.edit", p+" create=true", err)
 		if err != nil {
 			writeError(w, err)
@@ -2301,8 +2208,7 @@ func (s *Server) handleMkdir(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if server == "" { // Local
-		// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; protected controller paths are refused by cleanLocal/cleanLocalWrite before this, and acting on operator-chosen local paths is its purpose
-		err := os.Mkdir(p, 0o750) // #nosec G703 -- localhost-only same-origin file manager intentionally accepts the operator-selected absolute local path
+		err := s.mkdirLocal(p)
 		s.auditLocal("file.mkdir", p, err)
 		if err != nil {
 			writeError(w, err)
@@ -2331,16 +2237,7 @@ func (s *Server) handleRemove(w http.ResponseWriter, r *http.Request) {
 			writeError(w, fmt.Errorf("refusing to remove root"))
 			return
 		}
-		// RemoveAll handles both files and non-empty trees; the frontend only
-		// passes recursive=true for directories but RemoveAll is safe either way.
-		var rmErr error
-		if recursive {
-			// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; protected controller paths are refused by cleanLocal/cleanLocalWrite before this, and acting on operator-chosen local paths is its purpose
-			rmErr = os.RemoveAll(clean) // #nosec G703 -- localhost-only same-origin file manager intentionally accepts the operator-selected absolute local path
-		} else {
-			// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; protected controller paths are refused by cleanLocal/cleanLocalWrite before this, and acting on operator-chosen local paths is its purpose
-			rmErr = os.Remove(clean) // #nosec G703 -- localhost-only same-origin file manager intentionally accepts the operator-selected absolute local path
-		}
+		rmErr := s.removeLocal(clean, recursive)
 		details := clean
 		if recursive {
 			details += " recursive=true"
@@ -2419,15 +2316,14 @@ func (s *Server) handleMove(w http.ResponseWriter, r *http.Request) {
 			writeError(w, err)
 			return
 		}
-		// os.Rename replaces an existing file at the destination, so a rename or
+		// A rename replaces an existing file at the destination, so a rename or
 		// drag onto an existing name would silently destroy it. Refuse unless it
 		// is the source itself (a case-only rename on a case-insensitive disk).
 		if err := refuseLocalRenameOver(cf, ct); err != nil {
 			writeJSONStatus(w, http.StatusConflict, map[string]string{"error": err.Error(), "code": "exists"})
 			return
 		}
-		// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; protected controller paths are refused by cleanLocal/cleanLocalWrite before this, and acting on operator-chosen local paths is its purpose
-		err = os.Rename(cf, ct) // #nosec G703 -- localhost-only same-origin file manager intentionally accepts the operator-selected absolute local path
+		err = s.renameLocal(cf, ct)
 		s.auditLocal("file.rename", cf+" -> "+ct, err)
 		if err != nil {
 			writeError(w, err)
@@ -2523,7 +2419,13 @@ func (s *Server) handleCompress(w http.ResponseWriter, r *http.Request) {
 	}
 	// The archive name must be free unless the page asks to replace it.
 	overwrite := r.Form.Get("overwrite") == "1" || r.Form.Get("overwrite") == "true"
-	if err := s.app.CompressPathsWithOptions(server, dir, names, archive, format, core.CompressOptions{Overwrite: overwrite}); err != nil {
+	var err error
+	if server == "" {
+		err = s.compressLocal(dir, names, archive, format, overwrite)
+	} else {
+		err = s.app.CompressPathsWithOptions(server, dir, names, archive, format, core.CompressOptions{Overwrite: overwrite})
+	}
+	if err != nil {
 		writeError(w, err)
 		return
 	}
@@ -2577,7 +2479,13 @@ func (s *Server) handleChmod(w http.ResponseWriter, r *http.Request) {
 			writeError(w, err)
 			return
 		}
-		p = clean
+		err = s.chmodLocal(clean, mode)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, map[string]string{"status": "ok"})
+		return
 	}
 	if err := s.app.ChmodPath(server, p, mode); err != nil {
 		writeError(w, err)
@@ -2683,8 +2591,7 @@ func (s *Server) handleDuplicate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; protected controller paths are refused by cleanLocal/cleanLocalWrite before this, and acting on operator-chosen local paths is its purpose
-		info, err := os.Lstat(clean) // #nosec G703 -- localhost-only same-origin file manager intentionally accepts the operator-selected absolute local path
-		if err != nil {
+		if _, err := os.Lstat(clean); err != nil { // #nosec G703 -- localhost-only same-origin file manager intentionally accepts the operator-selected absolute local path
 			writeError(w, err)
 			return
 		}
@@ -2697,11 +2604,7 @@ func (s *Server) handleDuplicate(w http.ResponseWriter, r *http.Request) {
 			writeError(w, err)
 			return
 		}
-		if info.IsDir() {
-			err = copyLocalTree(clean, dst)
-		} else {
-			err = copyLocalFile(clean, dst, info.Mode())
-		}
+		err = s.copyLocal(clean, dst)
 		s.auditLocal("file.copy", clean+" -> "+dst+" duplicate=true", err)
 		if err != nil {
 			writeError(w, err)
@@ -2869,8 +2772,8 @@ func ensureLoopbackAddr(addr string) error {
 // path to catch platforms that report a symlink differently. Non-symlink errors
 // pass through unchanged.
 func symlinkClobberError(path string, err error) error {
-	if err == nil {
-		return nil
+	if err == nil || isProtectedErr(err) {
+		return err
 	}
 	symlinked := errors.Is(err, syscall.ELOOP)
 	if !symlinked {

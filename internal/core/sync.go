@@ -1249,6 +1249,16 @@ func validateTreeForLocalDestination(entries map[string]fileMeta, destination st
 	return validateTreeForStyleCase(entries, NativePathStyle(), caseInsensitive)
 }
 
+// validateTreeForLocalRoot is validateTreeForLocalDestination for an opened
+// destination folder.
+func validateTreeForLocalRoot(entries map[string]fileMeta, dest *os.Root) error {
+	caseInsensitive, err := LocalRootCaseInsensitive(dest)
+	if err != nil {
+		return err
+	}
+	return validateTreeForStyleCase(entries, NativePathStyle(), caseInsensitive)
+}
+
 func validateTreeForStyleCase(entries map[string]fileMeta, style TargetPathStyle, caseInsensitive bool) error {
 	// Some native POSIX-syntax filesystems (notably default macOS APFS) resolve
 	// components case-insensitively. Track implicit prefixes when either the path
