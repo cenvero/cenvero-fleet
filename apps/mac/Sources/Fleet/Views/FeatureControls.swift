@@ -55,7 +55,7 @@ final class WorkRequest {
             defer { busy = false }
             do { try await work(client, confirmed) }
             catch let error as FleetError where error.code == "confirm-required" && !confirmed {
-                question = [error.message, error.hint, about].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+                question = ([error.message, error.hint] + error.conditions.map { "\($0.label): \($0.value)" } + [about]).compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
                 retry = { [weak self] in self?.send(model, confirmed: true, work: work) }
             } catch { errorText = error.localizedDescription }
         }

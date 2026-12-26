@@ -5,9 +5,10 @@ import Foundation
 
 public extension FleetClient {
     func scheduleWords(_ schedule: String) async throws -> String {
-        struct Preview: Decodable { var words: String }
+        struct Preview: Decodable { var words: String?; var next: [Date]? }
         let preview: Preview = try await get("/api/app/schedules/preview", [("schedule", schedule)])
-        return preview.words
+        // Not every schedule fits into a short sentence.
+        return preview.words ?? preview.next?.first.map { "Next on \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "At times of its own"
     }
 
     /// Keep the original server's version with an edit, even if a newer list arrives.

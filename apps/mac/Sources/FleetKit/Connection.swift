@@ -9,6 +9,8 @@ public struct FleetError: Error, Equatable, LocalizedError, Sendable {
     public var status: Int
     public var code, message: String
     public var hint: String?
+    /// What one is asked to agree to.
+    public var conditions: [API.Approval.Condition] = []
     /// Where in a playbook something is wrong: the step, from 0, and its field.
     public var step: Int?
     public var field: String?

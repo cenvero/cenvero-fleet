@@ -27,6 +27,8 @@ final class FeatureModel {
     private(set) var notices: Feature.Notices?
     /// What the connected daemon can do.
     private(set) var offered: Set<String> = []
+    /// Changes with every word that the ports of some server are different now.
+    private(set) var portsStamp = 0
 
     @ObservationIgnored var client: FleetClient?
 
@@ -43,6 +45,7 @@ final class FeatureModel {
 
     /// Reads what changed. One feature that fails does not hide the others.
     func refresh(_ topics: Set<String>) async throws {
+        if topics.contains("ports") { portsStamp += 1 }
         guard let client else { return }
         for topic in Self.names where topics.contains(topic) && has(topic) {
             do {
@@ -77,6 +80,6 @@ final class FeatureModel {
         guards = withGuards ? demo.guards : []
         (scripts, templates, secrets, tokens, rules, keys) = (demo.scripts, demo.templates, demo.secrets, demo.tokens, demo.rules, demo.keys)
         (health, drift, syncs, backups, notices) = (demo.health, demo.drift, demo.syncs, demo.backups, demo.notices)
-        offered = Set(Self.names)
+        offered = Set(Self.names + ["ports"])
     }
 }

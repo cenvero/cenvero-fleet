@@ -39,6 +39,63 @@ enum LiveTest {
         check(what, good(), detail())
     }
 
+    /// A job that serves a page, and a tunnel through which it is read.
+    private static func tunnelsAndJobs(_ model: AppModel, _ window: NSWindow, _ client: FleetClient, _ name: String) async throws {
+        let features = model.features
+        for one in ["glance", "now", "tunnels", "jobs", "guards", "schedules", "ports"] { check("the daemon offers \(one)", features.has(one)) }
+        guard features.has("tunnels"), features.has("jobs") else { return }
+        let port = 18423, place = FileManager.default.temporaryDirectory.appending(path: "fleet-page-\(UUID().uuidString.prefix(6))")
+        try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+        try Data("through the tunnel".utf8).write(to: place.appending(path: "page.txt"))
+        try await client.startBackgroundJob("Small website", "cd '\(place.path(percentEncoded: false))' && exec python3 -m http.server \(port) --bind 127.0.0.1", on: name)
+        await until("a background job runs", "\(features.jobs)") { features.jobs.first?.status == "running" && features.jobs.first?.name == "Small website" }
+        await until("and is among what goes on", "\(features.now)") { features.now.contains { $0.kind == "job" } }
+
+        let tunnel = try await client.openTunnel("Small website", to: "localhost", port, on: name, localPort: 0, keep: false)
+        await until("a tunnel is open", "\(features.tunnels)") { features.tunnels.first?.isOpen == true }
+        var page = ""
+        for _ in 0..<20 where page.isEmpty { page = await curl("http://127.0.0.1:\(tunnel.localPort)/page.txt"); if page.isEmpty { try await Task.sleep(for: .milliseconds(500)) } }
+        check("a page can be read through it", page == "through the tunnel", page)
+        await until("the overview counts it", "\(features.glance)") { features.glance.tunnels?.open == 1 }
+        model.show(.tunnels)
+        await Snapshots.shoot(window, "\(folder)/live-11-tunnels.png")
+
+        var ports = try await client.ports(of: name, refresh: true)
+        for _ in 0..<20 where ports.ports?.contains(where: { $0.port == port }) != true { try await Task.sleep(for: .milliseconds(500)); ports = try await client.ports(of: name) }
+        check("the port is seen on the server", ports.ports?.contains { $0.port == port && $0.listening } == true, "\(ports)")
+        model.open(name, .network)
+        await Snapshots.shoot(window, "\(folder)/live-12-network.png")
+
+        if let job = features.jobs.first {
+            try await client.stopBackgroundJob(job.id)
+            await until("a job can be stopped", "\(features.jobs)") { features.jobs.first?.status == "stopped" }
+            model.automation = .jobs; model.show(.automation)
+            await Snapshots.shoot(window, "\(folder)/live-13-jobs.png")
+            try await client.forgetBackgroundJob(job.id)
+            await until("and forgotten", "\(features.jobs)") { features.jobs.isEmpty }
+        }
+        try await client.closeTunnel(tunnel.id)
+        await until("a tunnel can be closed", "\(features.tunnels)") { features.tunnels.first?.state == "closed" }
+        check("nothing listens there any more", await curl("http://127.0.0.1:\(tunnel.localPort)/page.txt").isEmpty)
+        try await client.forgetTunnel(tunnel.id)
+        await until("and taken off the list", "\(features.tunnels)") { features.tunnels.isEmpty }
+        let words = try await client.scheduleWords("0 2 * * *")
+        check("a schedule is said in words", words == "Every day at 02:00", words)
+        check("an odd one has words too", !(try await client.scheduleWords("7,11 3-5 * * 2").isEmpty))
+        do { _ = try await client.scheduleWords("61 * * * *"); check("a wrong one is refused", false) } catch let error as FleetError { check("a wrong one is refused", error.code == "bad-request", "\(error)") }
+        try? FileManager.default.removeItem(at: place)
+    }
+
+    private static func curl(_ address: String) async -> String {
+        let curl = Process(), out = Pipe()
+        curl.executableURL = URL(filePath: "/usr/bin/curl")
+        curl.arguments = ["-s", "-f", "-m", "5", address]
+        curl.standardOutput = out
+        do { try curl.run() } catch { return "" }
+        while curl.isRunning { try? await Task.sleep(for: .milliseconds(50)) }
+        return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    }
+
     private static func use(_ model: AppModel, _ window: NSWindow) async throws {
         await until("a fresh computer asks to be set up", "\(model.setup)") { model.setup == .fresh }
         await Snapshots.shoot(window, "\(folder)/live-1-fresh.png")
@@ -68,6 +125,7 @@ enum LiveTest {
         await Snapshots.shoot(window, "\(folder)/live-4-run.png")
 
         try await jobs(model, window, name)
+        try await tunnelsAndJobs(model, window, client, name)
 
         model.open(name)
         await Snapshots.shoot(window, "\(folder)/live-5-server.png")

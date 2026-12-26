@@ -42,6 +42,12 @@ struct DemoFeatures {
      {"id":"t3","name":"Cache","server":"cache-01","host":"127.0.0.1","port":6379,"local_port":6380,"state":"open","since":"\#(at(-26))","keep":true,"connections":1,"sent":880000,"received":1200000},
      {"id":"t4","name":"Old database","server":"backup-01","host":"127.0.0.1","port":5432,"local_port":15432,"state":"failed","error":"Server unreachable, tries again in 40 s"}]
     """#)
+    let ports: Feature.Ports = decoded(#"""
+    {"firewall":{"enabled":true,"kind":"ufw"},"as_of":"2026-12-26T10:00:00Z","rules":["ufw allow 22/tcp","ufw allow 2222/tcp","ufw allow from 10.0.0.0/8 to any port 5432 proto tcp"],
+     "ports":[{"port":22,"protocol":"tcp","open":true,"listening":true,"program":"sshd","name":"Remote login","from":"anywhere"},{"port":2222,"protocol":"tcp","open":true,"listening":true,"program":"fleet-agent","name":"Fleet agent","from":"anywhere","yours":true},
+     {"port":5432,"protocol":"tcp","open":true,"listening":true,"program":"postgres","name":"PostgreSQL","from":"10.0.0.0/8"},{"port":6432,"protocol":"tcp","open":false,"listening":true,"program":"pgbouncer","name":"PgBouncer"},
+     {"port":9100,"protocol":"tcp","open":false,"listening":true,"program":"node_exporter","name":"node_exporter","local":true,"address":"127.0.0.1","web":true}]}
+    """#)
     let listeners: [Feature.Listener] = decoded(#"[{"port":5432,"name":"PostgreSQL","program":"postgres"},{"port":6432,"name":"PgBouncer","program":"pgbouncer"},{"port":9100,"name":"node_exporter","program":"node_exporter","web":true}]"#)
 
     let schedules: Feature.Schedules = decoded(#"""

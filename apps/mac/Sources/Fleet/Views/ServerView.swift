@@ -174,43 +174,6 @@ struct ServiceLine: View {
     private func ask(_ action: String) { model.jobs.ask("service", on: [server], with: ["unit": service.name, "action": action], in: model) }
 }
 
-/// What others can reach on a server.
-struct NetworkPanel: View {
-    @Environment(AppModel.self) private var model
-    var server: String
-    var record: API.ServerDetail.Record?
-    @State private var listeners: [Feature.Listener] = []
-
-    var body: some View {
-        let ports = (record?.openPorts ?? []).sorted(), possible = model.jobs.can("open-port", [model.server(server)].compactMap(\.self)), on = record?.firewall?.enabled == true
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                Head(text: "Open ports", more: "\(ports.count), \(on ? "firewall on" : "no firewall that Fleet knows of")", height: 48) { if possible { Button("Open a port") { model.jobs.ask("open-port", on: [server], in: model) }.buttonStyle(.normal) } }
-                Ink.line.frame(height: 1)
-                if ports.isEmpty { Text(possible ? "Fleet has opened no ports here" : "Fleet manages the firewall of Linux servers only").font(.reading).foregroundStyle(Ink.text2).padding(Metrics.edge) }
-                ForEach(ports, id: \.self) { port in line(port, KnownPort.name(port), possible ? ("Close", { model.jobs.ask("close-port", on: [server], with: ["port": "\(port)"], in: model) }) : nil) }
-                let closed = listeners.filter { !ports.contains($0.port) }
-                if !closed.isEmpty {
-                    Head("Listening, but closed", more: "\(closed.count)", height: Metrics.tall)
-                    Ink.line.frame(height: 1)
-                    ForEach(closed) { item in line(item.port, item.name ?? item.program ?? "", possible ? ("Open", { model.jobs.ask("open-port", on: [server], with: ["port": "\(item.port)"], in: model) }) : nil) }
-                }
-            }
-        }
-        .task { listeners = model.isDemo ? DemoFeatures().listeners : model.features.has("tunnels") ? (try? await model.client?.listeners(on: server)) ?? [] : [] }
-    }
-
-    private func line(_ port: Int, _ name: String, _ action: (title: String, run: () -> Void)?) -> some View {
-        Line {
-            Text(verbatim: "\(port)").font(.code()).frame(width: 90, alignment: .leading)
-            Text(name)
-            Spacer(minLength: 12)
-            if model.features.has("tunnels") { Button("Tunnel") { model.tunnelTo = server; model.show(.tunnels) }.buttonStyle(.quiet) }
-            if let action { Button(action.title, action: action.run).buttonStyle(.quiet) }
-        }
-    }
-}
-
 /// The checks of a server, what is wrong first.
 struct HealthPanel: View {
     @Environment(AppModel.self) private var model

@@ -24,10 +24,10 @@ struct JobsView: View {
                     Button("New job") { model.details = true; creating = true }.buttonStyle(.normal)
                 } }
             } cells: { job in
-                Sign(kind: !job.isOver ? .running : job.status == "done" ? .done : .failed).padding(.trailing, 9)
+                Sign(kind: !job.isOver ? .running : job.failed ? .failed : job.status == "stopped" ? .fine : .done).padding(.trailing, 9)
                 Text(job.title).fontWeight(.medium).column()
                 Text(job.server).foregroundStyle(Ink.text2).column(140)
-                Text(job.status.capitalized).column(120)
+                Text(job.words).foregroundStyle(job.failed ? Ink.red : Ink.text2).column(120)
                 Text(model.ago(job.started)).foregroundStyle(Ink.text3).column(160, end: true)
             }
         } details: {
@@ -88,7 +88,7 @@ private struct JobDetails: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(job.title).font(.title)
             Text(model.target(job.server)).foregroundStyle(Ink.text2)
-            Fact(name: current.status.capitalized, value: model.ago(job.started))
+            Fact(name: current.words, value: model.ago(job.started))
             if !current.isOver {
                 Button("Stop") { model.attempt { try await model.client?.stopBackgroundJob(job.id) } }.buttonStyle(.normal)
             } else {

@@ -176,7 +176,7 @@ public struct FleetClient: Sendable {
     // MARK: Plumbing
 
     enum JSON: Encodable {
-        case text(String), list([String]), flag(Bool), number(Int)
+        case text(String), list([String]), flag(Bool), number(Int), none
         func encode(to encoder: any Encoder) throws {
             var container = encoder.singleValueContainer()
             switch self {
@@ -184,6 +184,7 @@ public struct FleetClient: Sendable {
             case .list(let value): try container.encode(value)
             case .flag(let value): try container.encode(value)
             case .number(let value): try container.encode(value)
+            case .none: try container.encodeNil()
             }
         }
     }
@@ -232,13 +233,13 @@ public struct FleetClient: Sendable {
     }
 
     private static func failure(_ response: Connection.Response) async throws -> FleetError {
-        struct Answer: Decodable { struct Detail: Decodable { var code, message: String; var hint: String?; var step: Int?; var field: String? }; var error: Detail }
+        struct Answer: Decodable { struct Detail: Decodable { var code, message: String; var hint: String?; var step: Int?; var field: String?; var conditions: [API.Approval.Condition]? }; var error: Detail }
         let data = try await collect(response)
         guard let detail = (try? API.decoder().decode(Answer.self, from: data))?.error else {
             return FleetError(status: response.status, code: "internal", message: "The fleet controller answered with status \(response.status).")
         }
         var error = FleetError(status: response.status, code: detail.code, message: detail.message, hint: detail.hint?.isEmpty == false ? detail.hint : nil)
-        (error.step, error.field) = (detail.step, detail.field)
+        (error.step, error.field, error.conditions) = (detail.step, detail.field, detail.conditions ?? [])
         return error
     }
 }

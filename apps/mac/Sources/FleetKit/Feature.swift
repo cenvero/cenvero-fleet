@@ -85,9 +85,19 @@ public enum Feature {
         public var exitCode: Int?
         public var started: Date
         public var finished: Date?
-        public var lostReason: String?
+        public var lostReason, stoppedBy: String?
         public var isOver: Bool { status != "running" }
         public var title: String { name.flatMap { $0.isEmpty ? nil : $0 } ?? command }
+        /// "done" only says that it is over; how it ended is in its exit code.
+        public var failed: Bool { status == "failed" || status == "lost" || status == "done" && exitCode ?? 0 != 0 }
+        public var words: String {
+            switch status {
+            case "running": "Running"
+            case "stopped": "Stopped"
+            case "lost": "Lost"
+            default: failed ? "Failed, exit \(exitCode ?? 1)" : "Done"
+            }
+        }
     }
 
     /// A change that goes back by itself.
@@ -192,7 +202,7 @@ public extension FleetClient {
 
     func schedules(refresh: Bool = false) async throws -> Feature.Schedules { try await get("/api/app/schedules/list", refresh ? [("refresh", "1")] : []) }
     func saveSchedule(_ name: String, _ schedule: String, _ command: String, on servers: [String], confirmed: Bool = false) async throws {
-        try await post("/api/app/schedules/save", json: ["servers": .list(servers), "name": .text(name), "schedule": .text(schedule), "command": .text(command), "confirmed": .flag(confirmed)])
+        try await post("/api/app/schedules/save", json: ["servers": .list(servers), "name": .text(name), "schedule": .text(schedule), "command": .text(command), "previous": .none, "confirmed": .flag(confirmed)])
     }
     func removeSchedule(_ item: Feature.Schedule) async throws { try await post("/api/app/schedules/remove", json: ["server": .text(item.server), "name": .text(item.name)]) }
     func runSchedule(_ item: Feature.Schedule, confirmed: Bool = false) async throws { try await post("/api/app/schedules/run", json: ["server": .text(item.server), "name": .text(item.name), "confirmed": .flag(confirmed)]) }

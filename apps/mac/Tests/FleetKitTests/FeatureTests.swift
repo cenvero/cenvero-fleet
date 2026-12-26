@@ -32,6 +32,22 @@ import Testing
         #expect(try read(#"{"id":"web-02-1","server":"web-02","state":"waiting"}"#, as: Feature.Guard.self).isWaiting)
     }
 
+    @Test func portsOfAServer() throws {
+        let answer = try read(#"{"server":"db-01","ports":[{"port":2222,"protocol":"tcp","open":true,"listening":true,"program":"fleet-agent","name":"Fleet","from":"anywhere","yours":true},{"port":6000,"to":6010,"protocol":"udp","listening":true}],"firewall":{"enabled":true,"kind":"ufw"},"as_of":"2026-12-26T10:00:00Z","refreshing":false}"#, as: Feature.Ports.self)
+        #expect(answer.ports?.first?.yours == true && answer.ports?.first?.shown == "2222" && answer.firewall?.enabled == true)
+        // Where nobody can tell whether it is open, nothing is claimed.
+        #expect(answer.ports?.last?.open == nil && answer.ports?.last?.shown == "6000–6010 UDP")
+    }
+
+    @Test func aJobSaysHowItEnded() throws {
+        func job(_ rest: String) throws -> Feature.BackgroundJob { try read(#"{"id":7,"server":"a","command":"x","started":"2026-12-26T10:00:00Z",\#(rest)}"#, as: Feature.BackgroundJob.self) }
+        #expect(try job(#""status":"done","exit_code":0"#).words == "Done")
+        #expect(try job(#""status":"done","exit_code":3"#).words == "Failed, exit 3")
+        let stopped = try job(#""status":"stopped","stopped_by":"ada""#)
+        #expect(stopped.words == "Stopped" && !stopped.failed && stopped.isOver)
+        #expect(try job(#""status":"lost""#).failed)
+    }
+
     @Test func safety() throws {
         let token = try read(#"{"prefix":"a1b2c3d4","name":"Build assistant","kind":"agent","servers":["build-01"],"groups":[],"allow_commands":["logs"],"deny_commands":[],"allow_secrets":[],"read_only_default":true,"destructive_allowed":false,"created":"2026-12-26T10:00:00Z","expires":"2027-01-02T10:00:00Z","use":{"count":41,"last":"2026-12-26T09:00:00Z"}}"#, as: Feature.Token.self)
         #expect(token.id == "a1b2c3d4" && token.use?.count == 41 && token.readOnlyDefault == true)
