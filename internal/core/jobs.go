@@ -93,6 +93,8 @@ type JobRecord struct {
 	Command string `json:"command"`
 	// Task is the task of internal/tasks this command does, if it is one.
 	Task string `json:"task,omitempty"`
+	// Run is the id of the playbook run this is a step of, if it is one.
+	Run string `json:"run,omitempty"`
 	// Secrets are the references ("VAR=@name") of the stored secrets the job
 	// was given. Its log may hold their values, which are hidden when shown.
 	Secrets []string `json:"secrets,omitempty"`
@@ -462,6 +464,7 @@ type JobSpec struct {
 	Command string
 	Shown   string
 	Task    string // see JobRecord.Task
+	Run     string // see JobRecord.Run
 	// Input says how it runs. Its Stdin is not used: a job reads nothing.
 	Input ExecInput
 	// Secrets are the references ("VAR=@name") of the stored secrets whose
@@ -545,6 +548,7 @@ func (s *JobStore) StartSpec(launch JobLaunchFunc, spec JobSpec) (JobRecord, err
 			Server:  server,
 			Command: shown,
 			Task:    spec.Task,
+			Run:     spec.Run,
 			Secrets: spec.Secrets,
 			Logfile: JobLogfile(id, nonce),
 			Nonce:   nonce,

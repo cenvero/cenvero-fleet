@@ -1,0 +1,62 @@
+name: Release a new version
+about: Fetches an archive with your app, switches to it on one server and asks you whether it is fine there. Then come the others. If something fails or you say no, the version before comes back.
+inputs:
+  version:
+    label: Version
+    about: Its folder on the server gets this name.
+  archive:
+    label: Address of the archive
+    about: A .tar.gz file the servers can download.
+  folder:
+    label: Folder of the app
+    about: The version in use is always in the folder current in it.
+    default: /srv/app
+  service:
+    label: Service to restart
+    about: Leave it empty if there is none.
+    default: ""
+rollout:
+  first: 1
+  at_once: 100%
+  stop_after: 1
+on_fail: rollback
+steps:
+  - name: Fetch the new version
+    check: test -e "$folder/releases/$version/.complete"
+    apply: |
+      case "$version" in ""|.*|-*|*/*) echo "This cannot be the name of a version: $version" >&2; exit 1 ;; esac
+      case "$folder" in /?*) ;; *) echo "This is not the whole path of a folder: $folder" >&2; exit 1 ;; esac
+      set -e
+      new=$folder/releases/$version
+      mkdir -p "$folder/releases"
+      rm -rf "$new.part" "$new.tar.gz"
+      mkdir "$new.part"
+      if command -v curl >/dev/null 2>&1; then curl -fsSL -o "$new.tar.gz" -- "$archive"; else wget -q -O "$new.tar.gz" -- "$archive"; fi
+      tar -xzf "$new.tar.gz" -C "$new.part"
+      rm -f "$new.tar.gz"
+      touch "$new.part/.complete"
+      rm -rf "$new"
+      mv "$new.part" "$new"
+    rollback: rm -rf "${folder:?}/releases/${version:?}"
+    timeout: 9m
+  - name: Switch to it
+    check: test "$(readlink "$folder/current")" = "releases/$version"
+    apply: |
+      cd "$folder" || exit 1
+      if [ -e current ] && [ ! -L current ]; then echo "$folder/current is not a link, so it is left alone" >&2; exit 1; fi
+      readlink current > .previous
+      ln -sfn "releases/$version" current || exit 1
+      if [ -n "$service" ] && ! systemctl restart -- "$service"; then
+        if [ -s .previous ]; then ln -sfn "$(cat .previous)" current; systemctl restart -- "$service"; else rm -f current; fi
+        exit 1
+      fi
+    rollback: |
+      cd "$folder" || exit 1
+      if [ -s .previous ]; then ln -sfn "$(cat .previous)" current; else rm -f current; fi || exit 1
+      if [ -n "$service" ]; then systemctl restart -- "$service"; fi
+  - name: It runs
+    wait:
+      command: test -z "$service" || systemctl is-active --quiet -- "$service"
+      for: 1m
+  - name: Your word
+    ask: Is version {{version}} fine there?

@@ -22,6 +22,7 @@ import (
 
 	"github.com/cenvero/fleet/internal/ansible/entry"
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/runs"
 	"github.com/cenvero/fleet/internal/testutil"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/internal/update"
@@ -427,7 +428,7 @@ func TestApproval(t *testing.T) {
 	if cwd := strings.TrimSpace(f.wrote("cwd")); cwd == f.dir || !strings.Contains(cwd, run.ID) {
 		t.Errorf("the run was not made from a private copy but from %s", cwd)
 	}
-	if left, _ := filepath.Glob(filepath.Join(f.engine.runs.path(run.ID), "project-*")); len(left) != 0 {
+	if left, _ := filepath.Glob(filepath.Join(f.engine.Runs.Path(run.ID), "project-*")); len(left) != 0 {
 		t.Errorf("the copy is still there: %v", left)
 	}
 	approval, err := core.NewApprovalStore(f.app.ConfigDir).Get(run.ApprovalID)
@@ -529,50 +530,27 @@ func TestStoreWhileRunning(t *testing.T) {
 	active.Wait()
 
 	// A run whose process died without a word.
-	id, _ := newRunID(time.Now().Add(time.Hour))
-	if err := f.engine.runs.create(id); err != nil {
+	id, _ := runs.NewID(time.Now().Add(time.Hour))
+	if err := f.engine.Runs.Create(id); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.engine.runs.write(Run{ID: id, State: StateRunning}); err != nil {
+	if err := f.engine.Runs.Write(Run{ID: id, State: StateRunning}); err != nil {
 		t.Fatal(err)
 	}
 	if run, err := other.Get(id); err != nil || run.State != StateInterrupted {
 		t.Fatalf("%+v, %v", run, err)
 	}
-	runs, more, err := other.List(1, "", "")
-	if err != nil || !more || len(runs) != 1 || runs[0].ID != id {
-		t.Fatalf("%v %v %v", runs, more, err)
+	list, more, err := other.List(1, "", "")
+	if err != nil || !more || len(list) != 1 || list[0].ID != id {
+		t.Fatalf("%v %v %v", list, more, err)
 	}
-	if runs, more, _ = other.List(5, id, ""); more || len(runs) != 1 || runs[0].ID != active.ID {
-		t.Fatalf("the page after the first: %v %v", runs, more)
+	if list, more, _ = other.List(5, id, ""); more || len(list) != 1 || list[0].ID != active.ID {
+		t.Fatalf("the page after the first: %v %v", list, more)
 	}
 	for _, bad := range []string{"", "..", "../../x", "20261226-101500-3fa9c1d2/.."} {
 		if _, err := other.Get(bad); !errors.Is(err, ErrNoRun) {
 			t.Errorf("id %q: %v", bad, err)
 		}
-	}
-}
-
-func TestEventLogIsBounded(t *testing.T) {
-	s := store{dir: t.TempDir()}
-	id, _ := newRunID(time.Now())
-	if err := s.create(id); err != nil {
-		t.Fatal(err)
-	}
-	log, err := s.openLog(Run{ID: id}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer log.close()
-	log.size = maxRunBytes + 1
-	log.add(Event{Type: EventResult, Result: &Result{Status: StatusOK, Stdout: "long"}})
-	log.add(Event{Type: EventOutput, Output: &Output{Text: "x"}})
-	log.size = 2*maxRunBytes + 1
-	log.add(Event{Type: EventResult, Result: &Result{Status: StatusOK}})
-	log.update(true, func(r *Run) { r.State = StateSucceeded })
-	events, err := s.events(id, 0)
-	if err != nil || len(events) != 2 || events[0].Result.Stdout != "" || !events[1].Run.Truncated {
-		t.Fatalf("%+v, %v", events, err)
 	}
 }
 

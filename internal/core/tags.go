@@ -228,6 +228,9 @@ func parseTagExpr(expr string) ([]tagFilter, error) {
 	return filters, nil
 }
 
+// CheckTagExpr reports what is wrong with a filter expression.
+func CheckTagExpr(expr string) error { _, err := parseTagExpr(expr); return err }
+
 // matches reports whether a server's tags satisfy every condition (AND).
 func (f tagFilter) matches(tags map[string]string) bool {
 	got, ok := tags[f.key]

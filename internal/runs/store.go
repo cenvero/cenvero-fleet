@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
-package ansible
+package runs
 
 import (
 	"bufio"
@@ -26,25 +26,26 @@ import (
 
 // What is kept of runs.
 const (
-	keepRuns = 200
-	// maxRunBytes bounds one run's events. Once it is reached, results are kept
+	KeepRuns = 200
+	// MaxRunBytes bounds one run's events. Once it is reached, results are kept
 	// without their texts, and at twice that nothing more but the outcome is.
-	maxRunBytes = 24 << 20
+	MaxRunBytes = 24 << 20
 )
 
-// store keeps runs in <config dir>/data/ansible/runs, a folder for each:
+// Store keeps runs in Dir, a folder for each:
 //
 //	run.json      the Run as it was last
 //	events.jsonl  its events, one a line
 //	lock          held by the process that runs it
 //	cancel        there once somebody asked to stop it
+//	answer-N      the answer to its question N
 //
 // Everything is private to the user (0700 and 0600), and any fleet process can
 // read a run while another one is running it.
-type store struct{ dir string }
-
-func newStore(configDir string) store {
-	return store{dir: filepath.Join(configDir, "data", "ansible", "runs")}
+type Store struct {
+	Dir string
+	// Latest: see Fold.
+	Latest bool
 }
 
 // ErrNoRun: there is no run with that id.
@@ -52,8 +53,8 @@ var ErrNoRun = errors.New("there is no such run")
 
 var runIDPattern = regexp.MustCompile(`^[0-9]{8}-[0-9]{6}-[0-9a-f]{8}$`)
 
-// newRunID returns an id that sorts by time.
-func newRunID(now time.Time) (string, error) {
+// NewID returns an id that sorts by time.
+func NewID(now time.Time) (string, error) {
 	var random [4]byte
 	if _, err := rand.Read(random[:]); err != nil {
 		return "", err
@@ -61,25 +62,25 @@ func newRunID(now time.Time) (string, error) {
 	return now.UTC().Format("20060102-150405-") + hex.EncodeToString(random[:]), nil
 }
 
-func (s store) path(id string, name ...string) string {
-	return filepath.Join(append([]string{s.dir, id}, name...)...)
+func (s Store) Path(id string, name ...string) string {
+	return filepath.Join(append([]string{s.Dir, id}, name...)...)
 }
 
-// create makes the folder of a new run.
-func (s store) create(id string) error {
-	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+// Create makes the folder of a new run.
+func (s Store) Create(id string) error {
+	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
 		return err
 	}
-	return os.Mkdir(s.path(id), 0o700)
+	return os.Mkdir(s.Path(id), 0o700)
 }
 
-func (s store) write(run Run) error {
+func (s Store) Write(run Run) error {
 	data, err := json.Marshal(run)
 	if err != nil {
 		return err
 	}
-	path := s.path(run.ID, "run.json")
-	tmp, err := os.CreateTemp(s.path(run.ID), ".run-*") // 0600
+	path := s.Path(run.ID, "run.json")
+	tmp, err := os.CreateTemp(s.Path(run.ID), ".run-*") // 0600
 	if err != nil {
 		return err
 	}
@@ -94,26 +95,26 @@ func (s store) write(run Run) error {
 	return fsx.Replace(tmp.Name(), path)
 }
 
-// get reads a run. One whose process is gone without having finished it is
+// Get reads a run. One whose process is gone without having finished it is
 // interrupted.
-func (s store) get(id string) (Run, error) {
+func (s Store) Get(id string) (Run, error) {
 	if !runIDPattern.MatchString(id) {
 		return Run{}, ErrNoRun
 	}
 	run, err := s.read(id)
-	if err != nil || run.State != StateRunning || !s.abandoned(id) {
+	if err != nil || !Active(run.State) || !s.abandoned(id) {
 		return run, err
 	}
 	// It may have ended between the two looks.
-	if run, err = s.read(id); err == nil && run.State == StateRunning {
-		run.State, run.CurrentTask = StateInterrupted, ""
+	if run, err = s.read(id); err == nil && Active(run.State) {
+		run.State, run.CurrentTask, run.Question = StateInterrupted, "", nil
 		run.Error = "the fleet process that ran it went away"
 	}
 	return run, err
 }
 
-func (s store) read(id string) (Run, error) {
-	data, err := os.ReadFile(s.path(id, "run.json"))
+func (s Store) read(id string) (Run, error) {
+	data, err := os.ReadFile(s.Path(id, "run.json"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return Run{}, ErrNoRun
 	}
@@ -130,9 +131,9 @@ func (s store) read(id string) (Run, error) {
 	return run, nil
 }
 
-// own takes the lock that says that this process runs the run.
-func (s store) own(id string) (release func(), err error) {
-	file, err := os.OpenFile(s.path(id, "lock"), os.O_RDWR|os.O_CREATE, 0o600)
+// Own takes the lock that says that this process runs the run.
+func (s Store) Own(id string) (release func(), err error) {
+	file, err := os.OpenFile(s.Path(id, "lock"), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -143,8 +144,8 @@ func (s store) own(id string) (release func(), err error) {
 	return func() { _ = fsx.Unlock(file) }, nil
 }
 
-func (s store) abandoned(id string) bool {
-	file, err := os.OpenFile(s.path(id, "lock"), os.O_RDWR, 0o600)
+func (s Store) abandoned(id string) bool {
+	file, err := os.OpenFile(s.Path(id, "lock"), os.O_RDWR, 0o600)
 	if err != nil {
 		return errors.Is(err, fs.ErrNotExist)
 	}
@@ -157,9 +158,9 @@ func (s store) abandoned(id string) bool {
 	return true
 }
 
-// ids lists the runs, newest first.
-func (s store) ids() ([]string, error) {
-	entries, err := os.ReadDir(s.dir)
+// IDs lists the runs, newest first.
+func (s Store) IDs() ([]string, error) {
+	entries, err := os.ReadDir(s.Dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -177,31 +178,71 @@ func (s store) ids() ([]string, error) {
 	return ids, nil
 }
 
-// prune removes the oldest finished runs beyond keepRuns.
-func (s store) prune() {
-	ids, err := s.ids()
+// Prune removes the oldest finished runs beyond KeepRuns.
+func (s Store) Prune() {
+	ids, err := s.IDs()
 	if err != nil {
 		return
 	}
-	for _, id := range ids[min(len(ids), keepRuns):] {
-		if run, err := s.get(id); err != nil || Finished(run.State) {
-			_ = os.RemoveAll(s.path(id))
+	for _, id := range ids[min(len(ids), KeepRuns):] {
+		if run, err := s.Get(id); err != nil || Finished(run.State) {
+			_ = os.RemoveAll(s.Path(id))
 		}
 	}
 }
 
-func (s store) requestCancel(id string) error {
-	return os.WriteFile(s.path(id, "cancel"), nil, 0o600)
+func (s Store) RequestCancel(id string) error {
+	return os.WriteFile(s.Path(id, "cancel"), nil, 0o600)
 }
 
-func (s store) cancelRequested(id string) bool {
-	_, err := os.Stat(s.path(id, "cancel"))
+func (s Store) CancelRequested(id string) bool {
+	_, err := os.Stat(s.Path(id, "cancel"))
 	return err == nil
 }
 
-// events reads the events of a run after seq.
-func (s store) events(id string, after int) ([]Event, error) {
-	reader := eventReader{path: s.path(id, "events.jsonl"), after: after}
+// Answer is a person's answer to a run's Question.
+type Answer struct {
+	Yes bool   `json:"yes"`
+	By  string `json:"by"`
+}
+
+func (s Store) answerPath(id string, question int) string {
+	return s.Path(id, fmt.Sprintf("answer-%d", question))
+}
+
+// ErrNotAsked: the run does not wait for an answer.
+var ErrNotAsked = errors.New("the run does not ask anything right now")
+
+// WriteAnswer answers a question of a run. The first answer counts.
+func (s Store) WriteAnswer(id string, question int, answer Answer) error {
+	data, err := json.Marshal(answer)
+	if err != nil {
+		return err
+	}
+	file, err := os.OpenFile(s.answerPath(id, question), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		return ErrNotAsked
+	}
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(data) // half of it is no answer to ReadAnswer
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	return err
+}
+
+// ReadAnswer returns the answer to a question, if there is one.
+func (s Store) ReadAnswer(id string, question int) (Answer, bool) {
+	var answer Answer
+	data, err := os.ReadFile(s.answerPath(id, question))
+	return answer, err == nil && json.Unmarshal(data, &answer) == nil
+}
+
+// Events reads the events of a run after seq.
+func (s Store) Events(id string, after int) ([]Event, error) {
+	reader := eventReader{path: s.Path(id, "events.jsonl"), after: after}
 	defer reader.close()
 	return reader.next()
 }
@@ -252,16 +293,16 @@ func (r *eventReader) next() ([]Event, error) {
 	}
 }
 
-// follow calls each with a run's events after seq, in order, until the run has
+// Follow calls each with a run's events after seq, in order, until the run has
 // ended, ctx ends or each fails. idle is called about every 15 seconds without
 // an event.
-func (s store) follow(ctx context.Context, id string, after int, each func(Event) error, idle func() error) error {
-	reader := eventReader{path: s.path(id, "events.jsonl"), after: after}
+func (s Store) Follow(ctx context.Context, id string, after int, each func(Event) error, idle func() error) error {
+	reader := eventReader{path: s.Path(id, "events.jsonl"), after: after}
 	defer reader.close()
 	quiet := time.Now()
 	for {
 		// Looked at before the events are read, so none is missed at the end.
-		run, err := s.get(id)
+		run, err := s.Get(id)
 		if err != nil {
 			return err
 		}
@@ -282,7 +323,23 @@ func (s store) follow(ctx context.Context, id string, after int, each func(Event
 			return nil
 		}
 		if Finished(run.State) {
-			// Its process did not live to write the last event.
+			// Its process did not live to write the last events.
+			if s.Latest {
+				events, err := s.Events(id, 0)
+				if err != nil {
+					return err
+				}
+				known := run
+				known.State = StateRunning
+				detail := Fold(known, events, true)
+				for _, r := range detail.open() {
+					result := NotFinished(*r)
+					reader.after++
+					if err := each(Event{Seq: reader.after, At: time.Now().UTC(), Type: EventResult, Result: &result}); err != nil {
+						return err
+					}
+				}
+			}
 			return each(Event{Seq: reader.after + 1, At: time.Now().UTC(), Type: EventRun, Run: &run})
 		}
 		if time.Since(quiet) > 15*time.Second {
@@ -299,9 +356,9 @@ func (s store) follow(ctx context.Context, id string, after int, each func(Event
 	}
 }
 
-// eventLog writes a run's events and keeps its run.json up to date.
-type eventLog struct {
-	store store
+// EventLog writes a run's events and keeps its run.json up to date.
+type EventLog struct {
+	store Store
 	// each, when set, is given every event as it happens.
 	each func(Event)
 
@@ -313,30 +370,30 @@ type eventLog struct {
 	written time.Time // when run.json was last written
 }
 
-func (s store) openLog(run Run, each func(Event)) (*eventLog, error) {
-	file, err := os.OpenFile(s.path(run.ID, "events.jsonl"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+func (s Store) OpenLog(run Run, each func(Event)) (*EventLog, error) {
+	file, err := os.OpenFile(s.Path(run.ID, "events.jsonl"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	l := &eventLog{store: s, run: run, file: file, each: each}
+	l := &EventLog{store: s, run: run, file: file, each: each}
 	// A run that waited for approval has events already.
-	if events, err := s.events(run.ID, 0); err == nil && len(events) > 0 {
+	if events, err := s.Events(run.ID, 0); err == nil && len(events) > 0 {
 		l.seq = events[len(events)-1].Seq
 	}
 	return l, nil
 }
 
-// add writes one event.
-func (l *eventLog) add(event Event) {
+// Add writes one event.
+func (l *EventLog) Add(event Event) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.addLocked(event)
 }
 
-func (l *eventLog) addLocked(event Event) {
-	if l.size > maxRunBytes && event.Run == nil {
+func (l *EventLog) addLocked(event Event) {
+	if l.size > MaxRunBytes && event.Run == nil {
 		l.run.Truncated = true
-		if event.Output != nil || l.size > 2*maxRunBytes {
+		if event.Output != nil || l.size > 2*MaxRunBytes {
 			return
 		}
 		if event.Result != nil {
@@ -362,8 +419,8 @@ func (l *eventLog) addLocked(event Event) {
 	}
 }
 
-// update changes the run. announce makes it an event as well.
-func (l *eventLog) update(announce bool, change func(*Run)) {
+// Update changes the run. announce makes it an event as well.
+func (l *EventLog) Update(announce bool, change func(*Run)) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	change(&l.run)
@@ -372,15 +429,17 @@ func (l *eventLog) update(announce bool, change func(*Run)) {
 		l.addLocked(Event{Type: EventRun, Run: &copied})
 	}
 	if announce || time.Since(l.written) > time.Second {
-		_ = l.store.write(l.run)
+		_ = l.store.Write(l.run)
 		l.written = time.Now()
 	}
 }
 
-func (l *eventLog) current() Run {
+// Current is the run as it is now.
+func (l *EventLog) Current() Run {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.run
 }
 
-func (l *eventLog) close() { _ = l.file.Close() }
+// Close closes the file.
+func (l *EventLog) Close() { _ = l.file.Close() }

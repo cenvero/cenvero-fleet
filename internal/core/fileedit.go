@@ -5,6 +5,7 @@ package core
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -94,6 +95,9 @@ type EditRequest struct {
 	// cannot give a new file. It is not atomic, so the file's current content
 	// is saved on the controller before anything is written (see editInPlace).
 	InPlace bool
+
+	// AuditAs is the action the change is in the audit log as; "" is file.edit.
+	AuditAs string
 
 	// undo and forced mark an edit made by UndoRemoteEdit, for the audit log.
 	undo, forced bool
@@ -363,7 +367,7 @@ func (a *App) editInPlace(serverName string, conn *transferConn, req EditRequest
 }
 
 func (a *App) auditEdit(serverName string, req EditRequest, res EditResult, err error) {
-	action := "file.edit"
+	action := cmp.Or(req.AuditAs, "file.edit")
 	details := req.Path
 	if res.Path != "" && res.Path != req.Path {
 		// The path led through a symlink to this file.

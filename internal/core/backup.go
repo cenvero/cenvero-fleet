@@ -73,8 +73,12 @@ func skipBackupPattern(name string) bool {
 // skipBackupDir reports whether a folder below the config directory stays out
 // of a backup: what `fleet ansible` keeps only while a run is going on (which
 // can hold passwords, and disappears any moment), and the Python environment
-// `fleet ansible install` made, which works only where it is.
+// `fleet ansible install` made, which works only where it is. So does what
+// `fleet run` keeps while it runs: the former files of servers.
 func skipBackupDir(name string) bool {
+	if rest, ok := strings.CutPrefix(name, "data/playbooks/runs/"); ok {
+		return path.Base(rest) == "former"
+	}
 	rest, ok := strings.CutPrefix(name, "data/ansible/")
 	if !ok {
 		return false
