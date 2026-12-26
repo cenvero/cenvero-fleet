@@ -148,7 +148,9 @@ enum Demo {
     """#)
 
     static let approvals = [
-        API.Approval(id: "1", server: "web-03", command: "apt-mark unhold nginx && apt-get install -y nginx=1.30.2-1", status: "pending", requested: now.addingTimeInterval(-300), requestedBy: "token:deploy"),
+        API.Approval(id: "1", server: "web-03", command: "apt-mark unhold nginx && apt-get install -y nginx=1.30.2-1", status: "pending", requested: now.addingTimeInterval(-300), requestedBy: "token:deploy",
+                     conditions: [.init("If it fails, this runs", "systemctl restart nginx", code: true), .init("Stopped after", "5 minutes")]),
+        API.Approval(id: "4", server: "queue-01", command: "shutdown -r now", status: "pending", requested: now.addingTimeInterval(-720), requestedBy: "token:deploy", task: "restart"),
         API.Approval(id: "2", server: "db-01", command: "systemctl restart postgresql", status: "executed", requested: now.addingTimeInterval(-90_000), requestedBy: "you"),
         API.Approval(id: "3", server: "queue-01", command: "rm -rf /var/tmp/spool", status: "rejected", requested: now.addingTimeInterval(-170_000), requestedBy: "token:deploy"),
     ]

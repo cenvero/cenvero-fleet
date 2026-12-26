@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -35,6 +37,105 @@ type approvalInfo struct {
 	Unusual bool `json:"unusual_characters,omitempty"`
 	// Task is the task of internal/tasks whose command this is, if it is one.
 	Task string `json:"task,omitempty"`
+	// Conditions is everything besides the command that decides what happens.
+	Conditions []condition `json:"conditions,omitempty"`
+}
+
+// condition is one of them, in words. Code says that Value is text for a
+// computer.
+type condition struct {
+	Label string `json:"label"`
+	Value string `json:"value"`
+	Code  bool   `json:"code,omitempty"`
+}
+
+// approvalConditions puts the options of a request into words. Whoever decides
+// has to see all of them, so a new option needs a line here.
+func approvalConditions(approval core.Approval) []condition {
+	var out []condition
+	add := func(label, value string, code bool) {
+		if value == "" {
+			return
+		}
+		if safetext.Terminal(strings.ReplaceAll(value, "\t", " "), true) != strings.ReplaceAll(value, "\t", " ") {
+			value, code = strconv.Quote(value), true // with what does not show
+		}
+		out = append(out, condition{label, value, code})
+	}
+	if run := approval.Ansible; run != nil {
+		add("Servers", strings.Join(slices.Sorted(maps.Keys(run.Targets)), ", "), false)
+		if run.Check {
+			add("Trial run", "Nothing is changed", false)
+		}
+		add("Options", strings.Join(run.Options, "\n"), true)
+		return out
+	}
+	if e := approval.Exec; e != nil {
+		add("The script", e.Script, true)
+		add("Given to the script", strings.Join(e.ScriptArgs, "\n"), true)
+		add("Run by", e.Shell, true)
+		if e.Login {
+			add("Signs in first", "With the user's own settings on the server", false)
+		}
+		add("Variables", strings.Join(e.Env, "\n"), true)
+		for _, spec := range e.Secrets {
+			name, from, _ := strings.Cut(spec, "=")
+			if stored, ok := strings.CutPrefix(from, "@"); ok {
+				add("Secret", name+", from the stored secret "+stored, false)
+			} else {
+				add("Secret", name, false)
+			}
+		}
+		add("If it fails, this runs", e.OnFail, true)
+		if e.Retry > 0 {
+			add("If the connection fails", "It is tried up to "+plural(e.Retry, "more time")+plainDuration(", waiting ", e.Backoff), false)
+		}
+		add("Stopped after", plainDuration("", e.Timeout), false)
+		switch {
+		case e.GuardWarn:
+			add("Could cut off Fleet", "It runs even then, with a warning", false)
+		case e.Guard:
+			add("Could cut off Fleet", "It does not run then", false)
+		}
+		if e.Confirm {
+			add("Your rules", "It counts as confirmed", false)
+		}
+		if e.IdempotencyKey != "" {
+			add("Runs only once", "An earlier result for “"+e.IdempotencyKey+"” is used again", false)
+		}
+	}
+	if address, ok := strings.CutPrefix(approval.Target, "direct "); ok {
+		add("Address", address, false)
+	} else if approval.Target != "" {
+		add("Address", "The server connects by itself", false)
+	}
+	return out
+}
+
+func plural(n int, what string) string {
+	if n == 1 {
+		return "1 " + what
+	}
+	return strconv.Itoa(n) + " " + what + "s"
+}
+
+// plainDuration writes "1m0s" as "1 minute", after before. It is empty for an
+// empty text.
+func plainDuration(before, text string) string {
+	d, err := time.ParseDuration(text)
+	switch {
+	case text == "":
+		return ""
+	case err != nil:
+		return before + text
+	case d >= time.Hour && d%time.Hour == 0:
+		return before + plural(int(d/time.Hour), "hour")
+	case d >= time.Minute && d%time.Minute == 0:
+		return before + plural(int(d/time.Minute), "minute")
+	case d >= time.Second && d%time.Second == 0:
+		return before + plural(int(d/time.Second), "second")
+	}
+	return before + d.String()
 }
 
 // approvalTask returns the task a request is for. One with options that could
@@ -54,7 +155,7 @@ func describeApproval(approval core.Approval) approvalInfo {
 		texts = append(append(append(texts, e.Env...), e.ScriptArgs...), e.Secrets...)
 	}
 	task, _ := approvalTask(approval)
-	return approvalInfo{Approval: approval, Task: task.ID, Unusual: slices.ContainsFunc(texts, func(s string) bool { return safetext.Terminal(s, true) != s })}
+	return approvalInfo{Approval: approval, Task: task.ID, Conditions: approvalConditions(approval), Unusual: slices.ContainsFunc(texts, func(s string) bool { return safetext.Terminal(s, true) != s })}
 }
 
 func (a *API) handleApprovals(w http.ResponseWriter, _ *http.Request) {

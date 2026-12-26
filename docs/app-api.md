@@ -461,7 +461,8 @@ Newest first, at most 200. `status` is `pending`, `approved`, `rejected`, `expir
 `approved_by`, `approved_at`, `executed_at`, `exit_code` and `error`. `target` is where the server's name led when it was
 requested; if that has changed, approving fails. `exec` holds the options it will run with
 (`timeout`, `retry`, `backoff`, `guard`, `guard_warn`, `confirm`, `on_fail`, `idempotency_key`, `secrets` by reference, `shell`,
-`login`, `env`, `script`, `script_args`). Show all of it before the user decides: a request can come from an AI agent. `unusual_characters` is
+`login`, `env`, `script`, `script_args`). `conditions` says the same in words, as a list of `{"label": "Stopped after", "value": "30 seconds"}`;
+with `"code": true` the value is text for a computer. Show all of it before the user decides: a request can come from an AI agent. `unusual_characters` is
 true when the text holds control or invisible characters; show it escaped then. `task` (optional) is the id of the [task](#tasks) that `command` is, unchanged; its
 title says more to a person than the script.
 

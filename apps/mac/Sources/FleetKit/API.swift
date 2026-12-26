@@ -123,8 +123,23 @@ public enum API {
         public var unusualCharacters: Bool?
         /// The job this is, when the command is exactly Fleet's own for it.
         public var task: String?
-        public init(id: String, server: String, command: String, status: String, requested: Date, requestedBy: String?) {
+        /// Everything besides the command that decides what happens.
+        public var conditions: [Condition]?
+        /// Present when it is a playbook run.
+        public var ansible: Run?
+        public struct Condition: Decodable, Sendable, Hashable {
+            public var label, value: String
+            /// Text for a computer.
+            public var code: Bool?
+            public init(_ label: String, _ value: String, code: Bool? = nil) { self.label = label; self.value = value; self.code = code }
+        }
+        public struct Run: Decodable, Sendable {
+            public var runId: String
+            public var playbook: String?
+        }
+        public init(id: String, server: String, command: String, status: String, requested: Date, requestedBy: String?, task: String? = nil, conditions: [Condition]? = nil) {
             self.id = id; self.server = server; self.command = command; self.status = status; self.requested = requested; self.requestedBy = requestedBy
+            self.task = task; self.conditions = conditions
         }
     }
 

@@ -202,7 +202,7 @@ internal static class Demo
 
     public static readonly IReadOnlyList<Api.Approval> Approvals =
     [
-        new() { Id = "1", Server = "web-03", Command = "apt-mark unhold nginx && apt-get install -y nginx=1.30.2-1", Status = "pending", Requested = DateTimeOffset.Now.AddMinutes(-5), RequestedBy = "token:deploy" },
+        new() { Id = "1", Server = "web-03", Command = "apt-mark unhold nginx && apt-get install -y nginx=1.30.2-1", Status = "pending", Requested = DateTimeOffset.Now.AddMinutes(-5), RequestedBy = "token:deploy", Conditions = [new() { Label = "If it fails, this runs", Value = "systemctl restart nginx" }, new() { Label = "Stopped after", Value = "5 minutes" }] },
         new() { Id = "4", Server = "queue-01", Command = "systemctl reboot", Task = "restart", Status = "pending", Requested = DateTimeOffset.Now.AddMinutes(-12), RequestedBy = "token:deploy" },
         new() { Id = "2", Server = "db-01", Command = "systemctl restart postgresql", Status = "executed", Requested = DateTimeOffset.Now.AddHours(-25), RequestedBy = "you" },
         new() { Id = "3", Server = "queue-01", Command = "rm -rf /var/tmp/spool", Status = "rejected", Requested = DateTimeOffset.Now.AddHours(-47), RequestedBy = "token:deploy" },

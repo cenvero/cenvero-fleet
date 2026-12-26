@@ -559,3 +559,62 @@ func TestPlainUsage(t *testing.T) {
 		}
 	}
 }
+
+// Whoever decides about a request sees every option it has.
+func TestApprovalConditions(t *testing.T) {
+	full := core.ApprovalExec{
+		Timeout: "1m30s", Retry: 2, Backoff: "5s", Guard: true, Confirm: true, OnFail: "systemctl start nginx", IdempotencyKey: "deploy-7",
+		Secrets: []string{"DB_PASSWORD=@db"}, Shell: "/bin/bash", Login: true, Env: []string{"PATH=/tmp", "A=b\u202ec"}, Script: "set -e\n\tid\n", ScriptArgs: []string{"one", "two words"},
+	}
+	got := ""
+	for _, c := range approvalConditions(core.Approval{Server: "web", Target: "direct 10.0.0.1:2222", Exec: &full}) {
+		got += c.Label + ": " + c.Value + "\n"
+	}
+	want := `The script: set -e
+	id
+
+Given to the script: one
+two words
+Run by: /bin/bash
+Signs in first: With the user's own settings on the server
+Variables: "PATH=/tmp\nA=b\u202ec"
+Secret: DB_PASSWORD, from the stored secret db
+If it fails, this runs: systemctl start nginx
+If the connection fails: It is tried up to 2 more times, waiting 5 seconds
+Stopped after: 1m30s
+Could cut off Fleet: It does not run then
+Your rules: It counts as confirmed
+Runs only once: An earlier result for “deploy-7” is used again
+Address: 10.0.0.1:2222
+`
+	if got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+
+	// An option without a line would be approved unseen.
+	fields := reflect.TypeFor[core.ApprovalExec]()
+	for i := range fields.NumField() {
+		e := core.ApprovalExec{}
+		switch f := reflect.ValueOf(&e).Elem().Field(i); f.Kind() {
+		case reflect.String:
+			f.SetString("1m")
+		case reflect.Bool:
+			f.SetBool(true)
+		case reflect.Int:
+			f.SetInt(1)
+		case reflect.Slice:
+			f.Set(reflect.ValueOf([]string{"A=b"}))
+		default:
+			t.Fatalf("%s is a %s", fields.Field(i).Name, f.Kind())
+		}
+		// The wait alone changes nothing: it is between the tries.
+		if name := fields.Field(i).Name; name != "Backoff" && len(approvalConditions(core.Approval{Exec: &e})) == 0 {
+			t.Errorf("%s is not shown", name)
+		}
+	}
+
+	run := approvalConditions(core.Approval{Ansible: &core.ApprovalAnsible{Targets: map[string]string{"web": "", "db": ""}, Check: true, Options: []string{"--tags=x"}}})
+	if len(run) != 3 || run[0].Value != "db, web" || run[1].Label != "Trial run" || !run[2].Code {
+		t.Errorf("a playbook: %+v", run)
+	}
+}

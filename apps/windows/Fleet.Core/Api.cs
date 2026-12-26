@@ -210,10 +210,8 @@ public sealed class Approval
     public DateTimeOffset Requested { get; set; }
     public DateTimeOffset? Expires { get; set; }
     public string? RequestedBy { get; set; }
-    /// <summary>Where the server's name led when it was requested.</summary>
-    public string? Target { get; set; }
-    /// <summary>The options it will run with; shown before anybody decides.</summary>
-    public JsonElement? Exec { get; set; }
+    /// <summary>Everything besides the command that decides what happens; shown before anybody does.</summary>
+    public List<Condition> Conditions { get; set => field = value ?? []; } = [];
     /// <summary>Present when it is a playbook run, which is decided about elsewhere.</summary>
     public ApprovalRun? Ansible { get; set; }
     public bool UnusualCharacters { get; set; }
@@ -221,9 +219,16 @@ public sealed class Approval
     public string? Task { get; set; }
 }
 
+public sealed class Condition
+{
+    public string Label { get; set => field = value ?? ""; } = "";
+    public string Value { get; set => field = value ?? ""; } = "";
+}
+
 public sealed class ApprovalRun
 {
     public string RunId { get; set => field = value ?? ""; } = "";
+    public string Playbook { get; set => field = value ?? ""; } = "";
 }
 
 public sealed class Approvals

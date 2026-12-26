@@ -39,7 +39,7 @@ struct ApprovalsView: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("On \(approval.server)").font(.title)
+                    Text(title(approval)).font(.title)
                     Text("Asked \(model.ago(approval.requested))" + (approval.requestedBy.map { " by \($0)" } ?? "")).foregroundStyle(Ink.text2)
                 }
                 Spacer()
@@ -52,14 +52,42 @@ struct ApprovalsView: View {
                     Text(offer.title).font(.system(size: 16, weight: .semibold))
                     if let about = offer.about { Text(about).font(.reading).foregroundStyle(Ink.text2) }
                 }
-                DisclosureGroup("What exactly runs") { exactly(approval).padding(.top, 8) }.font(.system(size: 13))
+                // Fleet's own job, unchanged; its conditions cannot make it another one.
+                DisclosureGroup("What exactly runs") {
+                    VStack(alignment: .leading, spacing: 14) { exactly(approval); conditions(approval) }.padding(.top, 8)
+                }
+                .font(.system(size: 13))
             } else {
-                Text("Exactly this would run:").font(.system(size: 13)).foregroundStyle(Ink.text2)
-                exactly(approval)
+                if approval.ansible == nil {
+                    Text("Exactly this would run:").font(.system(size: 13)).foregroundStyle(Ink.text2)
+                    exactly(approval)
+                }
+                conditions(approval)
             }
             if approval.unusualCharacters == true { Label("This command has invisible characters. They are shown as codes.", systemImage: "exclamationmark.triangle.fill").foregroundStyle(Ink.red) }
         }
         .panel(padding: 22)
+    }
+
+    private func title(_ approval: API.Approval) -> String {
+        guard let run = approval.ansible else { return "On \(approval.server)" }
+        let name = run.playbook.flatMap { $0.split { $0 == "/" || $0 == "\\" }.last }
+        return name.map { "Playbook \($0)" } ?? "A playbook run"
+    }
+
+    @ViewBuilder private func conditions(_ approval: API.Approval) -> some View {
+        if let conditions = approval.conditions, !conditions.isEmpty {
+            Grid(alignment: .topLeading, horizontalSpacing: 18, verticalSpacing: 8) {
+                ForEach(conditions, id: \.self) { condition in
+                    GridRow {
+                        Text(condition.label).foregroundStyle(Ink.text2).gridColumnAlignment(.leading)
+                        Text(condition.value).font(condition.code == true ? .code(12.5) : .system(size: 13)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+            .font(.system(size: 13))
+        }
     }
 
     private func exactly(_ approval: API.Approval) -> some View {
@@ -70,6 +98,8 @@ struct ApprovalsView: View {
     }
 
     private func decide(_ approval: API.Approval, _ yes: Bool) {
-        model.attempt(yes ? "Approved, it runs now" : "Rejected") { try await model.client?.decide(approval.id, approve: yes) }
+        model.attempt(yes ? "Approved, it runs now" : "Rejected") {
+            if let run = approval.ansible { try await model.client?.decidePlaybook(run.runId, approve: yes) } else { try await model.client?.decide(approval.id, approve: yes) }
+        }
     }
 }

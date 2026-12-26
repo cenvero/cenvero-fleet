@@ -2,7 +2,6 @@
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
 using System.ComponentModel;
-using System.Text.Json;
 using Microsoft.UI.Xaml.Navigation;
 
 namespace Fleet.App.Views;
@@ -16,7 +15,7 @@ public sealed partial class Request(Api.Approval approval, Offer? job, Action<Ap
     public bool HasAbout => About.Length > 0;
     public string About => job?.About ?? "";
     public string Server => approval.Server;
-    public string Title => approval.Ansible is not null ? "A playbook run" : IsJob ? job!.Id == "restart" ? $"Restart {approval.Server}" : $"{job.Title} on {approval.Server}" : $"On {approval.Server}";
+    public string Title => approval.Ansible is { } run ? run.Playbook.Length > 0 ? $"Playbook {run.Playbook[(run.Playbook.LastIndexOfAny(['/', '\\']) + 1)..]}" : "A playbook run" : IsJob ? job!.Id == "restart" ? $"Restart {approval.Server}" : $"{job.Title} on {approval.Server}" : $"On {approval.Server}";
     public string Line => IsJob ? $"{job!.Title}. {Asked}" : Asked;
     public string Asked => $"Asked {When}{(string.IsNullOrEmpty(approval.RequestedBy) ? "" : $" by {Wording.Who(approval.RequestedBy)}")}{(approval.Expires is { } end && approval.Status == "pending" ? $", expires at {Wording.Clock(end)}" : "")}";
     public string When => Wording.Ago(approval.Requested, DateTimeOffset.Now);
@@ -25,6 +24,8 @@ public sealed partial class Request(Api.Approval approval, Offer? job, Action<Ap
     public string Command => IsOdd ? Wording.Escaped(approval.Command) : approval.Command;
     public string Options => Describe(approval);
     public bool HasOptions => Options.Length > 0;
+    /// <summary>For one of Fleet's own jobs they are with its script, as they cannot make it another job.</summary>
+    public bool ShowOptions => HasOptions && IsOther;
     public string State => approval.Status switch
     {
         "" => "", "executed" => "Approved and done", "failed" => "Approved, but it failed", var other => char.ToUpperInvariant(other[0]) + other[1..],
@@ -33,16 +34,7 @@ public sealed partial class Request(Api.Approval approval, Offer? job, Action<Ap
     public void Approve() => decide(approval, true);
     public void Reject() => decide(approval, false);
 
-    private static string Describe(Api.Approval approval)
-    {
-        List<string> parts = [];
-        if (!string.IsNullOrEmpty(approval.Target)) parts.Add($"Goes to {approval.Target}");
-        if (approval.Exec is { ValueKind: JsonValueKind.Object } options)
-            foreach (var option in options.EnumerateObject())
-                if (option.Value.ValueKind is not (JsonValueKind.Null or JsonValueKind.False) && option.Value.GetRawText() is not ("\"\"" or "[]" or "{}" or "0"))
-                    parts.Add($"{option.Name.Replace('_', ' ')}: {Wording.Escaped(option.Value.ValueKind == JsonValueKind.String ? option.Value.GetString()! : option.Value.GetRawText())}");
-        return string.Join("\n", parts);
-    }
+    private static string Describe(Api.Approval approval) => string.Join("\n", approval.Conditions.Select(c => c.Value.Contains('\n') ? $"{c.Label}:\n{c.Value}" : $"{c.Label}: {c.Value}"));
 }
 
 /// <summary>Commands that wait for a yes.</summary>
