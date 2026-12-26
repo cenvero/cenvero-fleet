@@ -18,7 +18,7 @@ public sealed partial class UpdateLine(UpdateRow row, bool isFirst, Action<strin
     public Microsoft.UI.Xaml.Media.Brush Ink => Controls.Paint.Brush(row.Security > 0 || row.Newest?.IsBad == true ? "InkRed" : row.Count > 0 ? "InkSign" : "InkText3");
     public bool NeedsRestart => row.NeedsRestart;
     public bool CanInstall => row.Count > 0 && !row.IsInstalling;
-    public bool IsBusy => row.Newest is { IsOver: false };
+    public bool IsBusy => row.Newest?.State == JobState.Running;
     public double Share => Wording.Share(row.Newest?.Summary) ?? 0;
     public bool IsVague => IsBusy && Wording.Share(row.Newest?.Summary) is null;
     public string InstallName => $"Install the updates of {Name}";
@@ -77,6 +77,7 @@ public sealed partial class UpdatesPage : Page
         List.ItemsSource = rows.Except(fine).Select((r, i) => new UpdateLine(r, i == 0, (job, server) => jobs.Ask(job, [server]))).ToList();
         RestButton.Visibility = fine.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         RestText.Text = fine.Count == 1 ? "One server is up to date" : $"{Wording.Spelled(fine.Count)} servers are up to date";
+        AutomationProperties.SetName(RestButton, RestText.Text);
         Rest.Children.Clear();
         foreach (var row in fine) Rest.Children.Add(new TextBlock { Text = $"{row.Server.Name}, {row.Server.Platform}", Style = Controls.Paint.Style("Reading"), Margin = new Thickness(0, 7, 0, 7) });
         if (fine.Count == 0) Rest.Visibility = Visibility.Collapsed;

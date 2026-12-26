@@ -93,6 +93,7 @@ public sealed class BookTests
         var answers = editor.Add("wait");
         editor.Set(answers, Field("wait", "url"), Say("http://{{server_address}}/"));
         Assert.Empty(editor.Problems());
+        Assert.Equal("Until the server answers", editor.Summary(answers));
         Assert.Equal("""[{"name":"Install nginx","kind":"package","fields":{"name":["nginx"]},"options":{}},{"name":"Put shop.conf in place","kind":"file","fields":{"to":"/etc/nginx/conf.d/shop.conf","text":"server {}"},"options":{}},{"name":"Reload nginx","kind":"service","fields":{"state":"reloaded","name":"nginx"},"options":{"if_changed":["Put shop.conf in place"]}},{"name":"Wait until it answers","kind":"wait","fields":{"url":"http://{{server_address}}/"},"options":{}}]""",
             JsonSerializer.SerializeToNode(editor.Content(), Json.Default.BookContent)!["steps"]!.ToJsonString(new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
     }
@@ -249,8 +250,8 @@ public sealed class BookTests
 
     [Theory]
     [InlineData("""{}""", "One server after the other")]
-    [InlineData("""{"first":1}""", "First 1 server, then the others one after the other")]
-    [InlineData("""{"first":1,"at_once":"25%","stop_after":1,"pause":"30s"}""", "First 1 server, then 25% at once. 30 seconds between groups. Stops when one server fails")]
+    [InlineData("""{"first":1}""", "One first, then the others one after the other")]
+    [InlineData("""{"first":1,"at_once":"25%","stop_after":1,"pause":"30s"}""", "One first, then 25% at once. 30 seconds between groups. Stops when one server fails")]
     [InlineData("""{"at_once":3,"stop_after":2}""", "3 at once. Stops when 2 servers have failed")]
     [InlineData("""{"at_once":"100%"}""", "All at once")]
     [InlineData("""{"first":0,"at_once":"","stop_after":0,"pause":""}""", "One server after the other")]

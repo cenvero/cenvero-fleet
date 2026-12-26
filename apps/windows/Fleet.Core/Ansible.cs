@@ -144,6 +144,8 @@ public sealed class Undo
 /// <summary>What a run waits for a person to answer, and the servers it is about.</summary>
 public sealed class Question
 {
+    /// <summary>Another one each time something is asked.</summary>
+    public string Id { get; set => field = value ?? ""; } = "";
     public string Text { get; set => field = value ?? ""; } = "";
     public List<string> Servers { get; set => field = value ?? []; } = [];
 }

@@ -13,8 +13,8 @@ namespace Fleet.App.Views;
 /// </summary>
 public sealed partial class RunView : UserControl
 {
-    /// <summary>With more servers the cells shrink to signs.</summary>
-    private const int MostWithWords = 4;
+    /// <summary>What the names of the steps and a cell with words need. Where that is too much, the cells shrink to signs.</summary>
+    private const int Title = 170, Word = 100, Between = 6;
     private readonly MainWindow main = MainWindow.Current;
     private readonly PlaybookModel books;
     private readonly Dictionary<(int Task, string Server), (Button Cell, FontIcon Sign, TextBlock? Words)> cells = [];
@@ -29,6 +29,7 @@ public sealed partial class RunView : UserControl
         this.books = books;
         InitializeComponent();
         ActualThemeChanged += (_, _) => { shape = ""; Show(); };
+        SizeChanged += (_, _) => { if (books.Run is { } run && Fits(run) != wide) Show(); };
     }
 
     public void Show()
@@ -42,7 +43,8 @@ public sealed partial class RunView : UserControl
         if (run.OnFail == "rollback" && run.State == "failed" && tasks.Any(t => t.Results.Any(r => r.Undo?.Status == "undone"))) Status.Text += " Fleet has taken back what it did where it failed.";
 
         // Built once; while a run goes on only the cells change.
-        var now = $"{run.Id} {string.Join(',', tasks.Select(t => t.Id))}";
+        wide = Fits(run);
+        var now = $"{wide} {run.Id} {string.Join(',', tasks.Select(t => t.Id))}";
         if (now != shape) Build(run, tasks);
         shape = now;
         foreach (var name in run.Servers) if (names.TryGetValue(name, out var text)) text.Foreground = Paint.Brush(tasks.Exists(t => t.Results.Exists(r => r.Server == name && r.IsBad && !r.Ignored)) ? "InkRed" : "InkText", ActualTheme);
@@ -52,7 +54,7 @@ public sealed partial class RunView : UserControl
                 var result = task.Results.Find(r => r.Server == on);
                 // Ansible does not say when a task begins on a server, only when it begins at all.
                 var status = result?.Undo?.Status == "undone" ? "undone" : result?.Status ?? (books.Engine == Engine.Ansible && !run.IsOver && task == tasks[^1] ? "running" : "none");
-                Fill(cells[(task.Id, on)], status, result, $"{task.Title} on {on}", looking == (task.Id, on));
+                Fill(cells[(task.Id, on)], status, task.Action, result, $"{task.Title} on {on}", looking == (task.Id, on));
             }
         ShowDetail(tasks);
     }
@@ -76,17 +78,19 @@ public sealed partial class RunView : UserControl
 
     // The table
 
+    private bool wide = true;
+    private bool Fits(Ansible.Run run) => ActualWidth < 1 || ActualWidth >= Title + run.Servers.Count * (Word + Between);
+
     private void Build(Ansible.Run run, List<Ansible.PlayTask> tasks)
     {
-        var wide = run.Servers.Count <= MostWithWords;
         cells.Clear();
         names.Clear();
         Table.Children.Clear();
         Table.RowDefinitions.Clear();
         Table.ColumnDefinitions.Clear();
         if (tasks.Count == 0) return;
-        Table.ColumnDefinitions.Add(new ColumnDefinition { Width = wide ? new GridLength(1.6, GridUnitType.Star) : new GridLength(260), MinWidth = 180 });
-        foreach (var _ in run.Servers) Table.ColumnDefinitions.Add(new ColumnDefinition { Width = wide ? new GridLength(1, GridUnitType.Star) : new GridLength(44), MinWidth = wide ? 112 : 0 });
+        Table.ColumnDefinitions.Add(new ColumnDefinition { Width = wide ? new GridLength(1.6, GridUnitType.Star) : new GridLength(230), MinWidth = Title });
+        foreach (var _ in run.Servers) Table.ColumnDefinitions.Add(new ColumnDefinition { Width = wide ? new GridLength(1, GridUnitType.Star) : new GridLength(44), MinWidth = wide ? Word : 0 });
         Table.RowDefinitions.Add(new RowDefinition { Height = new GridLength(wide ? 44 : 110) });
         for (var i = 0; i < run.Servers.Count; i++)
         {
@@ -115,11 +119,11 @@ public sealed partial class RunView : UserControl
         }
     }
 
-    private void Fill((Button Cell, FontIcon Sign, TextBlock? Words) cell, string status, Ansible.TaskResult? result, string name, bool chosen)
+    private void Fill((Button Cell, FontIcon Sign, TextBlock? Words) cell, string status, string? kind, Ansible.TaskResult? result, string name, bool chosen)
     {
         var (sign, words, color) = status switch
         {
-            "ok" => ("\uE73E", "As it was", "InkText3"),
+            "ok" => ("\uE73E", kind switch { "ask" => "Yes", "wait" => "Answers", _ => "As it was" }, "InkText3"),
             "changed" => ("\uE73E", books.Run?.Check == true ? "Would change" : "Changed", "InkSign"),
             "undone" => ("\uE7A7", "Taken back", "InkText2"),
             "skipped" => ("\uE738", "Skipped", "InkText3"),

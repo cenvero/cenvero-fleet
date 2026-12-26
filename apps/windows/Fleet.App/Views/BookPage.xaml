@@ -63,7 +63,7 @@
                     </Grid>
                     <Button x:Name="RunButton" Margin="0,36,0,0" HorizontalAlignment="Stretch" Click="Run" Style="{StaticResource MainButton}" AutomationProperties.Name="Run">
                         <StackPanel Orientation="Horizontal" Spacing="11">
-                            <FontIcon FontSize="14" Glyph="&#xE768;" />
+                            <FontIcon FontSize="14" Glyph="&#xF5B0;" />
                             <TextBlock Text="Run" />
                         </StackPanel>
                     </Button>

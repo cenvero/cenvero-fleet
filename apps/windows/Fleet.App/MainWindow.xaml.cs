@@ -67,7 +67,7 @@ public sealed partial class MainWindow : Window
         Welcome.Continued += Model.Continue;
         Model.PropertyChanged += Changed;
         Search.Asked = Findings;
-        Root.ActualThemeChanged += (_, _) => { Controls.Paint.Theme = Root.ActualTheme; Light(); };
+        Root.ActualThemeChanged += (_, _) => { Controls.Paint.Theme = Root.ActualTheme; Light(); Pages.CacheSize = 0; Pages.CacheSize = 4; };
         ApplyTheme();
         ShowSetup();
         ShowServers();
@@ -300,7 +300,7 @@ public sealed partial class MainWindow : Window
         {
             var dialog = new JobDialog(question) { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme };
             open = dialog;
-            return await dialog.ShowAsync() == ContentDialogResult.Primary ? dialog.Answered : null;
+            return await Controls.Dialogs.Show(dialog) == ContentDialogResult.Primary ? dialog.Answered : null;
         }
         finally { (busyDialog, open) = (false, null); }
     }
@@ -494,7 +494,7 @@ public sealed partial class MainWindow : Window
         {
             var dialog = new AddServerDialog { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme };
             open = dialog;
-            await dialog.ShowAsync();
+            await Controls.Dialogs.Show(dialog);
             if (dialog.Added is not { } name) return;
             Model.Notice = new($"{name} is part of the fleet");
             Open(name);
@@ -514,7 +514,7 @@ public sealed partial class MainWindow : Window
                 Title = title, Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap }, PrimaryButtonText = yes, CloseButtonText = "Cancel",
                 DefaultButton = ContentDialogButton.Close, XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme, Style = Controls.Paint.Style("DefaultContentDialogStyle"),
             };
-            return await dialog.ShowAsync() == ContentDialogResult.Primary;
+            return await Controls.Dialogs.Show(dialog) == ContentDialogResult.Primary;
         }
         finally { busyDialog = false; }
     }
@@ -524,7 +524,7 @@ public sealed partial class MainWindow : Window
     {
         if (busyDialog || Model.Client is not { } client) return;
         busyDialog = true;
-        try { await new ReaderDialog(client, server, entry) { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme }.ShowAsync(); }
+        try { await Controls.Dialogs.Show(new ReaderDialog(client, server, entry) { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme }); }
         finally { busyDialog = false; }
     }
 
@@ -533,7 +533,7 @@ public sealed partial class MainWindow : Window
     {
         if (busyDialog) return;
         busyDialog = true;
-        try { await new ReaderDialog(title, file) { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme }.ShowAsync(); }
+        try { await Controls.Dialogs.Show(new ReaderDialog(title, file) { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme }); }
         finally { busyDialog = false; }
     }
 
@@ -546,7 +546,7 @@ public sealed partial class MainWindow : Window
         {
             var dialog = ReaderDialog.Of(title, text, wrong, save);
             (dialog.XamlRoot, dialog.RequestedTheme) = (Root.XamlRoot, Root.ActualTheme);
-            await dialog.ShowAsync();
+            await Controls.Dialogs.Show(dialog);
         }
         finally { busyDialog = false; }
     }
@@ -568,7 +568,7 @@ public sealed partial class MainWindow : Window
             box.TextChanged += (_, _) => dialog.IsPrimaryButtonEnabled = box.Text.Trim().Length > 0;
             // The name without its ending, as in Explorer.
             box.Loaded += (_, _) => { box.Focus(FocusState.Programmatic); box.Select(0, text.LastIndexOf('.') is var dot and > 0 ? dot : text.Length); };
-            return await dialog.ShowAsync() == ContentDialogResult.Primary ? box.Text.Trim() : null;
+            return await Controls.Dialogs.Show(dialog) == ContentDialogResult.Primary ? box.Text.Trim() : null;
         }
         finally { busyDialog = false; }
     }

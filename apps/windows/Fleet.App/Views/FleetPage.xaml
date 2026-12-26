@@ -20,38 +20,34 @@
         </ScrollViewer>
         <Border x:Name="MarkedBar" Margin="28" Padding="22,6,10,6" HorizontalAlignment="Center" VerticalAlignment="Bottom" Background="{ThemeResource AcrylicBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}" BorderThickness="1" CornerRadius="28" Shadow="{StaticResource SoftShadow}" Translation="0,0,32" Visibility="Collapsed">
             <StackPanel Orientation="Horizontal" Spacing="6">
-                <TextBlock x:Name="MarkedText" Margin="0,0,8,0" VerticalAlignment="Center" Style="{StaticResource Name}" AutomationProperties.LiveSetting="Polite" />
-                <CommandBar x:Name="MarkedCommands" Background="Transparent" DefaultLabelPosition="Right" IsDynamicOverflowEnabled="False" OverflowButtonVisibility="Collapsed">
-                    <AppBarButton x:Name="InstallButton" Click="InstallMarked" Label="Install updates">
-                        <AppBarButton.Icon>
-                            <FontIcon Glyph="&#xE896;" />
-                        </AppBarButton.Icon>
-                    </AppBarButton>
-                    <AppBarButton x:Name="ServiceButton" Click="RestartServices" Label="Restart a service">
-                        <AppBarButton.Icon>
-                            <FontIcon Glyph="&#xE9F5;" />
-                        </AppBarButton.Icon>
-                    </AppBarButton>
-                    <AppBarButton x:Name="RestartButton" Click="RestartMarked" Label="Restart">
-                        <AppBarButton.Icon>
-                            <FontIcon Glyph="&#xE777;" />
-                        </AppBarButton.Icon>
-                    </AppBarButton>
-                    <AppBarButton x:Name="MoreMarked" Click="MoreForMarked" Label="More" LabelPosition="Collapsed" ToolTipService.ToolTip="More">
-                        <AppBarButton.Icon>
-                            <FontIcon Glyph="&#xE712;" />
-                        </AppBarButton.Icon>
-                    </AppBarButton>
-                    <AppBarSeparator />
-                    <AppBarButton Click="MarkNone" Label="Mark none" LabelPosition="Collapsed" ToolTipService.ToolTip="Mark none (Esc)">
-                        <AppBarButton.KeyboardAccelerators>
-                            <KeyboardAccelerator Key="Escape" />
-                        </AppBarButton.KeyboardAccelerators>
-                        <AppBarButton.Icon>
-                            <FontIcon Glyph="&#xE711;" />
-                        </AppBarButton.Icon>
-                    </AppBarButton>
-                </CommandBar>
+                <TextBlock x:Name="MarkedText" Margin="0,0,8,0" VerticalAlignment="Center" Style="{StaticResource RowName}" AutomationProperties.LiveSetting="Polite" />
+                <Button x:Name="InstallButton" Padding="14,8,16,10" Click="InstallMarked" Style="{StaticResource QuietButton}" AutomationProperties.Name="Install updates">
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <FontIcon FontSize="16" Glyph="&#xE896;" />
+                        <TextBlock Text="Install updates" />
+                    </StackPanel>
+                </Button>
+                <Button x:Name="ServiceButton" Padding="14,8,16,10" Click="RestartServices" Style="{StaticResource QuietButton}" AutomationProperties.Name="Restart a service">
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <FontIcon FontSize="16" Glyph="&#xE713;" />
+                        <TextBlock Text="Restart a service" />
+                    </StackPanel>
+                </Button>
+                <Button x:Name="RestartButton" Padding="14,8,16,10" Click="RestartMarked" Style="{StaticResource QuietButton}" AutomationProperties.Name="Restart">
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <FontIcon FontSize="16" Glyph="&#xE72C;" />
+                        <TextBlock Text="Restart" />
+                    </StackPanel>
+                </Button>
+                <Button x:Name="MoreMarked" Width="42" Height="42" Click="MoreForMarked" HorizontalContentAlignment="Center" Style="{StaticResource QuietButton}" AutomationProperties.Name="More" ToolTipService.ToolTip="More">
+                    <FontIcon FontSize="16" Glyph="&#xE712;" />
+                </Button>
+                <Button Width="42" Height="42" Click="MarkNone" HorizontalContentAlignment="Center" Style="{StaticResource QuietButton}" AutomationProperties.Name="Mark none" ToolTipService.ToolTip="Mark none (Esc)">
+                    <Button.KeyboardAccelerators>
+                        <KeyboardAccelerator Key="Escape" />
+                    </Button.KeyboardAccelerators>
+                    <FontIcon FontSize="15" Glyph="&#xE711;" />
+                </Button>
             </StackPanel>
         </Border>
     </Grid>

@@ -97,7 +97,7 @@ public static class Mapping
     }
 
     /// <summary>A playbook that waits for an answer is a matter for the user, too.</summary>
-    public static Insight ToInsight(this Ansible.Run run) => new($"question:{run.Id}:{string.Join(',', run.Question!.Servers)}", "", InsightKind.Question, $"“{run.Heading}” waits for your answer",
+    public static Insight ToInsight(this Ansible.Run run) => new($"question:{run.Id}:{run.Question!.Id}:{string.Join(',', run.Question.Servers)}", "", InsightKind.Question, $"“{run.Heading}” waits for your answer",
         run.Question.Text, [], [new InsightStep("answer", "Look at it", Run: run.Id)]);
 
     /// <summary>Readings at any times as at most 60 equal steps.</summary>
@@ -210,7 +210,7 @@ public static class Wording
     /// <summary>A long sentence in two lines of about the same length, as it looks best in large type.</summary>
     public static string InTwo(string sentence)
     {
-        if (sentence.Length <= 18 || sentence.Contains('\n')) return sentence;
+        if (sentence.Length <= 19 || sentence.Contains('\n')) return sentence;
         var best = -1;
         for (var at = sentence.IndexOf(' '); at > 0; at = sentence.IndexOf(' ', at + 1))
             if (best < 0 || Math.Abs(sentence.Length - 1 - 2 * at) < Math.Abs(sentence.Length - 1 - 2 * best)) best = at;
@@ -265,7 +265,7 @@ public static class Wording
             "interrupted" => $"{kind} {when} was cut off, because Fleet was stopped",
             "succeeded" => run.Recap.Any(r => r.Changed > 0) ? $"{kind} {when}. Everything worked." : $"{kind} {when}. Nothing had to change.",
             "failed" => $"{kind} {when}. {run.Servers.Count - bad} of {run.Servers.Count} servers finished.",
-            "canceled" => $"{kind} {when}, stopped",
+            "canceled" => string.IsNullOrEmpty(run.Error) ? $"{kind} {when}, stopped" : $"{kind} {when}, stopped. {run.Error}",
             _ => string.IsNullOrEmpty(run.Error) ? $"{kind} {when} did not work" : run.Error,
         };
     }

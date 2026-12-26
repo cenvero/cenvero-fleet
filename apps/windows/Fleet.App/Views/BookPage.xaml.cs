@@ -133,7 +133,7 @@ public sealed partial class BookPage : Page
 
     private void ShowGo()
     {
-        Picker.More = Own?.Book is { } book ? BookWords.Order(book.Rollout) : "";
+        Picker.More = Own?.Book is { } book ? BookWords.Order(book.Rollout).Split(". ")[0] : "";
         Picker.Now = books.Targets;
         ShowInputs();
         Enable();

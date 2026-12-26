@@ -142,7 +142,7 @@ public sealed partial class BookEditorView : UserControl
 
     private void Mark()
     {
-        for (var i = 0; i < rows.Count; i++) rows[i].SetLast(i == rows.Count - 1);
+        for (var i = 0; i < rows.Count; i++) rows[i].SetPlace(i == 0, i == rows.Count - 1);
         BackButton.Visibility = Editor.Removed is null ? Visibility.Collapsed : Visibility.Visible;
         BackButton.Content = $"Bring “{Editor.Removed?.Name}” back";
     }

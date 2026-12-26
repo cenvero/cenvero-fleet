@@ -3,6 +3,7 @@
 
 using System.Diagnostics;
 using Fleet.App.Views;
+using Fleet.Core.Books;
 using ActivityKind = Fleet.Core.ActivityKind;
 
 namespace Fleet.App;
@@ -87,6 +88,7 @@ internal static class LiveTest
         await Picture(window, "4-run");
 
         await UseJobs(window, client, name);
+        await UseBooks(window, name);
         await UseReminder(window, client);
         await UseAdding(window, client);
 
@@ -250,6 +252,79 @@ internal static class LiveTest
         await Picture(window, "4g-approval");
         if (model.Approvals.FirstOrDefault(a => a.Status == "pending") is { } request) await client.Decide(request.Id, false);
         await Until("a rejected request is decided", () => model.Approvals.All(a => a.Status != "pending"), Requests);
+    }
+
+    /// <summary>
+    /// Makes a playbook of Fleet's own in the editor, tries it, runs it on both Windows servers one
+    /// after the other, answers its question and deletes it again.
+    /// </summary>
+    private static async Task UseBooks(MainWindow window, string name)
+    {
+        var (model, books) = (window.Model, window.Model.Books);
+        await Until("Fleet has playbooks of its own", () => books.IsThere && books.Catalog is { Steps.Count: >= 8 } && books.Starters.Count > 0, () => $"{books.IsThere} {books.Catalog?.Steps.Count} {books.Starters.Count} {model.Notice?.Text}");
+        if (books.Catalog is not { } catalog) return;
+        var place = Directory.CreateTempSubdirectory("fleet books ").FullName;
+        List<string> servers = [.. model.Servers.Where(s => s.IsWindows).Select(s => s.Name)];
+        string State() => $"{books.Run?.State} {books.Run?.Error} {string.Join(" | ", books.Run?.Tasks.SelectMany(t => t.Results.Select(r => $"{t.Name}/{r.Server}: {r.Status} {r.Message}")) ?? [])}, {books.Missing}, {model.Notice?.Text}";
+        string File_(string server) => Path.Combine(place, server + ".txt");
+
+        window.Go("playbooks");
+        await Task.Delay(700);
+        await Picture(window, "11-books");
+        books.Create("A test of the app", "");
+        window.ShowBook(books);
+        await Until("a new playbook opens in the editor", () => (window.Page as BookPage)?.Editor is not null && books.Editor is { Steps.Count: 0 }, () => $"{window.Page} {model.Notice?.Text}");
+        if ((window.Page as BookPage)?.Editor is not { } view || books.Editor is not { } editor) return;
+        StepField Field(string kind, string id) => catalog.Kind(kind)!.Fields.Find(f => f.Id == id)!;
+        System.Text.Json.Nodes.JsonNode Say(string text) => System.Text.Json.Nodes.JsonValue.Create(text);
+        var file = view.Add("file");
+        editor.Set(file.Step, Field("file", "to"), Say(Path.Combine(place, "{{server}}.txt")));
+        var source = editor.Form(file.Step).Single(p => p.Group is not null);
+        editor.Pick(file.Step, source, Field("file", "text"));
+        editor.Set(file.Step, Field("file", "text"), Say("hello from {{server}}, {{word}}"));
+        editor.Set(file.Step, Field("file", "values"), System.Text.Json.Nodes.JsonValue.Create(true));
+        view.Changed(file);
+        var ask = view.Add("ask");
+        editor.Set(ask.Step, Field("ask", "question"), Say("Shall it go on?"));
+        view.Changed(ask);
+        editor.Inputs.Add(new BookInput { Name = "word", Label = "A word", Default = "fine" });
+        editor.Rollout.First = 1;
+        await Task.Delay(500);
+        await Picture(window, "11b-editor");
+        Check("it can be saved", editor.Problems().Count == 0 && editor.IsChanged && await books.Save((_, _, _) => Task.FromResult(true)) && books.Editor is null, $"{string.Join(", ", editor.Problems())} {model.Notice?.Text}");
+        await Until("its steps are shown", () => books.Book is { Steps.Count: 2, Inputs.Count: 1 } && !books.HasUnsaved, State);
+
+        books.Aim(servers);
+        books.Start(trial: true, _ => Task.FromResult(true));
+        await Until("trying it changes nothing", () => books.Run is { IsOver: true, Check: true }, State, 60);
+        Check("but says what it would do", !File.Exists(File_(name)) && books.Run?.Tasks.FirstOrDefault()?.Results.Count(r => r.Status == "changed") == servers.Count, State());
+
+        books.Type("word", "well");
+        books.Start(trial: false, _ => Task.FromResult(true));
+        await Until("after the first server it asks", () => books.Run is { IsAsking: true, Check: false }, State, 60);
+        await Until("the overview and the menu say so", () => model.Insights.Any(i => i.Kind == InsightKind.Question) && books.Questions.Count == 1, State);
+        Check("only the first server had its turn", books.Run?.Question?.Servers.Count == 1 && servers.Count(s => File.Exists(File_(s))) == 1, State());
+        await Task.Delay(500);
+        await Picture(window, "11c-asking");
+        window.Go("home");
+        await Task.Delay(700);
+        await Picture(window, "11d-overview");
+        window.OpenRun(books.Questions[0].Id);
+        // Asked once for each group.
+        for (var i = 0; i < 2 && books.Run is { IsOver: false } run; i++)
+        {
+            var question = run.Question?.Id;
+            books.Answer(run, yes: true);
+            await Until("a yes lets it go on", () => books.Run is { IsOver: true } || books.Run is { IsAsking: true } now && now.Question!.Id != question, State, 60);
+        }
+        Check("it worked everywhere", books.Run?.State == "succeeded" && servers.All(s => File.Exists(File_(s)) && File.ReadAllText(File_(s)) == $"hello from {s}, well"), State());
+        await Until("nothing is asked any more", () => books.Questions.Count == 0 && !model.Insights.Any(i => i.Kind == InsightKind.Question), State);
+        await Task.Delay(500);
+        await Picture(window, "11e-done");
+        var path = books.Book?.Path;
+        books.Delete();
+        await Until("a deleted playbook is gone", () => books.Library.Playbooks.All(p => p.Path != path), State);
+        Directory.Delete(place, recursive: true);
     }
 
     /// <summary>

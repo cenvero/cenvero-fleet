@@ -22,7 +22,7 @@
             <ProgressRing x:Name="Busy" Grid.Column="1" Width="22" Height="22" />
             <AutoSuggestBox x:Name="Search" Grid.Column="2" VerticalAlignment="Center" PlaceholderText="Find a service" QueryIcon="Find" TextChanged="Find" />
         </Grid>
-        <ListView x:Name="List" Grid.Row="1" ItemContainerStyle="{StaticResource OpenRow}" SelectionMode="None" AutomationProperties.Name="Services">
+        <ListView x:Name="List" Grid.Row="1" Margin="-16,0" ItemContainerStyle="{StaticResource OpenRow}" SelectionMode="None" AutomationProperties.Name="Services">
             <ListView.ItemTemplate>
                 <DataTemplate x:DataType="v:ServiceRow">
                     <Grid ColumnSpacing="20" AutomationProperties.Name="{x:Bind Sentence}">

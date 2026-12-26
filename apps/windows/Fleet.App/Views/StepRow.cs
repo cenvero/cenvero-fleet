@@ -20,7 +20,7 @@ internal sealed partial class StepRow : UserControl
     private readonly Button head = new() { Style = Paint.Style("QuietButton"), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Center, Padding = new Thickness(12, 0, 8, 0), Margin = new Thickness(-12, 0, 0, 0) };
     private readonly StackPanel form = new() { Spacing = 24, Margin = new Thickness(80, 4, 0, 30), Visibility = Visibility.Collapsed };
     private readonly Dictionary<string, FieldError> errors = [];
-    private readonly Grid line = new();
+    private readonly Grid above = new(), below = new();
     private string shape = "";
     private bool showsOptions;
 
@@ -41,8 +41,9 @@ internal sealed partial class StepRow : UserControl
         Grid.SetColumn(more, 1);
         var top = new Grid { ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { head, more } };
         // The path goes on below, also past an open form.
-        line.Children.Add(new Rectangle { Width = 2, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(27, 76, 0, -20), Fill = Paint.Brush("StepLine") });
-        Content = new Grid { Children = { line, new StackPanel { Children = { top, form } } } };
+        below.Children.Add(new Rectangle { Width = 2, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(27, 76, 0, 0), Fill = Paint.Brush("StepLine") });
+        above.Children.Add(new Rectangle { Width = 2, Height = 20, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(27, 0, 0, 0), Fill = Paint.Brush("StepLine") });
+        Content = new Grid { Children = { below, above, new StackPanel { Children = { top, form } } } };
         KeyDown += Key;
         Refresh();
     }
@@ -69,7 +70,7 @@ internal sealed partial class StepRow : UserControl
         return row;
     }
 
-    public void SetLast(bool isLast) => line.Visibility = isLast ? Visibility.Collapsed : Visibility.Visible;
+    public void SetPlace(bool isFirst, bool isLast) => (above.Visibility, below.Visibility) = (isFirst ? Visibility.Collapsed : Visibility.Visible, isLast ? Visibility.Collapsed : Visibility.Visible);
 
     private MenuFlyout Menu()
     {
@@ -117,7 +118,7 @@ internal sealed partial class StepRow : UserControl
         errors.Clear();
         foreach (var part in parts)
         {
-            if (part.Group is null) { Add(part.Fields[0], isOption: false); continue; }
+            if (part.Group is null) { if (showsOptions || !IsExtra(part.Fields[0])) Add(part.Fields[0], isOption: false); continue; }
             var picked = editor.Picked(Step, part);
             var choice = Fields.Choice([.. part.Fields.Select(f => new OfferChoice { Id = f.Id, Title = f.Title })], picked.Id, id =>
             {
@@ -130,15 +131,18 @@ internal sealed partial class StepRow : UserControl
         // A name of its own is only needed where the usual one says too little.
         var name = Fields.Text(Step.IsNamed ? Step.Name : "", _ => { }, "Name of the step", Step.Name);
         name.LostFocus += (_, _) => { if (name.Text != (Step.IsNamed ? Step.Name : "")) { editor.Rename(Step, name.Text); name.PlaceholderText = Step.Name; owner.Changed(this); } };
-        form.Children.Add(With("name", Fields.Labelled("What the step is called", name)));
+        if (showsOptions || Step.IsNamed) form.Children.Add(With("name", Fields.Labelled("What the step is called", name)));
 
-        var used = editor.OptionsUsed(Step);
+        var used = editor.OptionsUsed(Step) + parts.Count(p => p.Group is null && IsExtra(p.Fields[0]) && !Step.Fields[p.Fields[0].Id].IsEmpty());
         var options = new HyperlinkButton { Content = showsOptions ? "Fewer details" : used > 0 ? $"More details, {used} in use" : "More details", Style = Paint.Style("LinkButton") };
         options.Click += (_, _) => { showsOptions = !showsOptions; Refresh(); };
         form.Children.Add(options);
         if (showsOptions) foreach (var option in owner.Books.Catalog?.Options ?? []) Add(option, isOption: true);
         if (editor.Undo(Step) is { } undo) form.Children.Add(new TextBlock { Text = undo, Style = Paint.Style("Quiet"), TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.None });
     }
+
+    /// <summary>What most people leave alone comes with the details.</summary>
+    private static bool IsExtra(StepField field) => field.Optional && field.Kind is ("text" or "toggle" or "command");
 
     private void Add(StepField field, bool isOption, bool withLabel = true)
     {
@@ -151,7 +155,7 @@ internal sealed partial class StepRow : UserControl
             editor.Set(Step, field, isUsual || isOff ? null : value, isOption);
             owner.Changed(this);
         }, editor.Earlier(Step), owner.BringFile);
-        var labelled = field.Kind == "toggle" || !withLabel ? box : Fields.Labelled(field.Optional && !isOption ? $"{field.Title} (if you like)" : field.Title, box);
+        var labelled = field.Kind == "toggle" || !withLabel ? box : Fields.Labelled(field.Title, box);
         if (!string.IsNullOrEmpty(field.About) && field.Kind != "toggle") labelled = new StackPanel { Spacing = 6, Children = { labelled, new TextBlock { Text = field.About, Style = Paint.Style("Quiet"), TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.None } } };
         form.Children.Add(With(field.Id, labelled));
     }
@@ -163,15 +167,16 @@ internal sealed partial class StepRow : UserControl
     {
         foreach (var (field, error) in errors) error.Text = problems.FirstOrDefault(p => p.Field == field)?.Text;
         var first = problems.Count > 0 ? problems[0] : null;
-        summary.Text = first is not null && (!IsOpen || !errors.ContainsKey(first.Field)) ? first.Text : owner.Editor.Summary(Step);
-        summary.Style = Paint.Style(first is null ? "Reading" : "ReadingAlarm");
+        var isSaidHere = first is not null && (!IsOpen || !errors.ContainsKey(first.Field));
+        summary.Text = isSaidHere ? first!.Text : owner.Editor.Summary(Step);
+        summary.Style = Paint.Style(isSaidHere ? "ReadingAlarm" : "Reading");
         (summary.TextWrapping, summary.TextTrimming) = (TextWrapping.NoWrap, TextTrimming.CharacterEllipsis);
     }
 
     /// <summary>Opens the form where the problem is, also among the options.</summary>
     public void Reveal(Problem problem)
     {
-        if (owner.Books.Catalog?.Options.Any(o => o.Id == problem.Field) == true) showsOptions = true;
+        if (problem.Field == "name" || owner.Books.Catalog is { } catalog && (catalog.Options.Any(o => o.Id == problem.Field) || catalog.Kind(Step.Kind)?.Fields.Find(f => f.Id == problem.Field) is { } field && IsExtra(field))) showsOptions = true;
         IsOpen = true;
         StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0.2 });
     }

@@ -144,3 +144,23 @@ public static class Tiles
 
     public static void Lift(UIElement tile, bool up) => tile.Translation = tile.Translation with { Y = up && Paint.Moves ? -2 : 0 };
 }
+
+/// <summary>Dialogs have round buttons that are as large as elsewhere. Windows gives them a style of its own that cannot be replaced.</summary>
+public static class Dialogs
+{
+    public static async Task<ContentDialogResult> Show(ContentDialog dialog)
+    {
+        dialog.Opened += (_, _) =>
+        {
+            foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(dialog.XamlRoot)) if (popup.Child is { } child) Round(child);
+            Round(dialog);
+        };
+        return await dialog.ShowAsync();
+    }
+
+    private static void Round(DependencyObject item)
+    {
+        if (item is Button { Name: "PrimaryButton" or "SecondaryButton" or "CloseButton" } button) (button.MinHeight, button.CornerRadius, button.FontWeight, button.FontSize) = (44, new CornerRadius(22), Microsoft.UI.Text.FontWeights.SemiBold, 15);
+        else for (var i = 0; i < VisualTreeHelper.GetChildrenCount(item); i++) Round(VisualTreeHelper.GetChild(item, i));
+    }
+}

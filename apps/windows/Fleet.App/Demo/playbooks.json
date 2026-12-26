@@ -624,7 +624,7 @@
     {
      "name": "Wait until it answers",
      "kind": "wait",
-     "summary": "Until http://{{server_address}}/ answers",
+     "summary": "Waits until the server answers",
      "undo": false,
      "fields": {
       "url": "http://{{server_address}}/"

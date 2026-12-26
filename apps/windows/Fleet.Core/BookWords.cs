@@ -70,6 +70,15 @@ public static class BookWords
 
     private static string Some(List<string> names) => names.Count switch { 0 => "", 1 => names[0], 2 => $"{names[0]} and {names[1]}", _ => $"{names[0]}, {names[1]} and {names.Count - 2} more" };
 
+    /// <summary>An address in words where it is that of the server itself.</summary>
+    private static string Place(string url)
+    {
+        var at = url.IndexOf("{{server_address}}", StringComparison.Ordinal);
+        if (at < 0) return url;
+        var rest = url[(at + 18)..];
+        return rest is "" or "/" ? "the server" : $"{rest} on the server";
+    }
+
     /// <summary>What a step is called until somebody gives it a name.</summary>
     public static string Name(StepKind? kind, string id, JsonObject fields)
     {
@@ -101,7 +110,7 @@ public static class BookWords
             "file" when fields.Text("to") is { Length: > 0 } to => fields.Text("from") is { Length: > 0 } from ? $"Copies {File(from)} to {to}" : $"Writes {to}",
             "updates" => "Installs what the system has ready",
             "restart" => "Goes on once the server is back",
-            "wait" => (fields.Text("url") is { Length: > 0 } url ? $"Until {url} answers" : fields.Text("port") is { Length: > 0 } port ? $"Until port {port} answers" : fields.Text("command").Length > 0 ? "Until a command succeeds" : "Until something answers")
+            "wait" => (fields.Text("url") is { Length: > 0 } url ? $"Until {Place(url)} answers" : fields.Text("port") is { Length: > 0 } port ? $"Until port {port} answers" : fields.Text("command").Length > 0 ? "Until a command succeeds" : "Until something answers")
                 + (fields.Text("for") is { Length: > 0 } most ? $", for {Spans.Words(most)} at most" : ""),
             "ask" => fields.Select(f => f.Value.Text()).FirstOrDefault(t => t.Length > 0) is { } question ? $"“{question}”" : "Stops until somebody says yes",
             "command" => fields.Text("check").Length > 0 ? "Runs a command where it is needed" : "Runs a command",
@@ -115,7 +124,7 @@ public static class BookWords
         var (at, isShare) = AtOnce(rollout?.AtOnce);
         var each = isShare ? at >= 100 ? "all at once" : $"{at}% at once" : at == 1 ? "one after the other" : $"{at} at once";
         List<string> said = [rollout?.First is > 0 and var first
-            ? $"First {(first == 1 ? "1 server" : $"{first} servers")}, then {(isShare || at > 1 ? each : "the others " + each)}"
+            ? $"{(first == 1 ? "One" : $"{first}")} first, then {(isShare || at > 1 ? each : "the others " + each)}"
             : Capital(isShare || at > 1 ? each : "one server after the other")];
         if (rollout?.Pause is { Length: > 0 } pause) said.Add($"{Capital(Spans.Words(pause))} between groups");
         if (rollout?.StopAfter is > 0 and var most) said.Add(most == 1 ? "Stops when one server fails" : $"Stops when {most} servers have failed");

@@ -40,7 +40,7 @@
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
-                <Button x:Name="RestButton" Margin="-14,30,0,0" Padding="14,10,16,12" Click="ShowRest" Style="{StaticResource QuietButton}">
+                <Button x:Name="RestButton" Margin="-14,30,0,0" Padding="14,10,16,12" Click="ShowRest" Style="{StaticResource QuietButton}" ToolTipService.ToolTip="Which ones?">
                     <StackPanel Orientation="Horizontal" Spacing="14">
                         <c:Light x:Name="RestLight" Health="Ok" />
                         <TextBlock x:Name="RestText" Style="{StaticResource Reading}" FontSize="16" />

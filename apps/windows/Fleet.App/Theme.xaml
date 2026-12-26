@@ -117,6 +117,19 @@
             <SolidColorBrush x:Key="ExpanderContentBorderBrush" Color="Transparent" />
             <SolidColorBrush x:Key="AccentButtonBorderBrush" Color="Transparent" />
             <SolidColorBrush x:Key="AccentButtonBorderBrushPointerOver" Color="Transparent" />
+            <SolidColorBrush x:Key="CountBack" Color="Transparent" />
+            <StaticResource x:Key="CountInk" ResourceKey="InkText3" />
+            <x:Boolean x:Key="ListViewItemSelectionIndicatorVisualEnabled">False</x:Boolean>
+            <StaticResource x:Key="ListViewItemBackgroundSelected" ResourceKey="Chosen" />
+            <StaticResource x:Key="ListViewItemBackgroundSelectedPointerOver" ResourceKey="Chosen" />
+            <StaticResource x:Key="ListViewItemBackgroundPointerOver" ResourceKey="Line" />
+            <StaticResource x:Key="ProgressBarBackground" ResourceKey="Soft" />
+            <!-- A dialog is one quiet surface, not a box with a second one for its buttons. -->
+            <SolidColorBrush x:Key="ContentDialogTopOverlay" Color="Transparent" />
+            <SolidColorBrush x:Key="ContentDialogSeparatorBorderBrush" Color="Transparent" />
+            <SolidColorBrush x:Key="ContentDialogBackground" Color="#22231F" />
+            <SolidColorBrush x:Key="FlyoutPresenterBackground" Color="#22231F" />
+            <SolidColorBrush x:Key="MenuFlyoutPresenterBackground" Color="#22231F" />
             <!-- The sidebar lies on the canvas itself -->
             <SolidColorBrush x:Key="NavigationViewExpandedPaneBackground" Color="Transparent" />
             <SolidColorBrush x:Key="NavigationViewDefaultPaneBackground" Color="Transparent" />
@@ -232,6 +245,19 @@
             <SolidColorBrush x:Key="ExpanderContentBorderBrush" Color="Transparent" />
             <SolidColorBrush x:Key="AccentButtonBorderBrush" Color="Transparent" />
             <SolidColorBrush x:Key="AccentButtonBorderBrushPointerOver" Color="Transparent" />
+            <SolidColorBrush x:Key="CountBack" Color="Transparent" />
+            <StaticResource x:Key="CountInk" ResourceKey="InkText3" />
+            <x:Boolean x:Key="ListViewItemSelectionIndicatorVisualEnabled">False</x:Boolean>
+            <StaticResource x:Key="ListViewItemBackgroundSelected" ResourceKey="Chosen" />
+            <StaticResource x:Key="ListViewItemBackgroundSelectedPointerOver" ResourceKey="Chosen" />
+            <StaticResource x:Key="ListViewItemBackgroundPointerOver" ResourceKey="Line" />
+            <StaticResource x:Key="ProgressBarBackground" ResourceKey="Soft" />
+            <!-- A dialog is one quiet surface, not a box with a second one for its buttons. -->
+            <SolidColorBrush x:Key="ContentDialogTopOverlay" Color="Transparent" />
+            <SolidColorBrush x:Key="ContentDialogSeparatorBorderBrush" Color="Transparent" />
+            <SolidColorBrush x:Key="ContentDialogBackground" Color="#FCFBF8" />
+            <SolidColorBrush x:Key="FlyoutPresenterBackground" Color="#FCFBF8" />
+            <SolidColorBrush x:Key="MenuFlyoutPresenterBackground" Color="#FCFBF8" />
             <!-- The sidebar lies on the canvas itself -->
             <SolidColorBrush x:Key="NavigationViewExpandedPaneBackground" Color="Transparent" />
             <SolidColorBrush x:Key="NavigationViewDefaultPaneBackground" Color="Transparent" />
@@ -296,6 +322,8 @@
             <SolidColorBrush x:Key="Heat3" Color="Transparent" />
             <SolidColorBrush x:Key="Heat4" Color="Transparent" />
             <SolidColorBrush x:Key="NeedFill" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="CountBack" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="CountInk" Color="{ThemeResource SystemColorHighlightTextColor}" />
             <!-- Text in lists has colors of its own; the mark at the side shows what is chosen. -->
             <SolidColorBrush x:Key="ListViewItemBackgroundSelected" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="ListViewItemBackgroundSelectedPointerOver" Color="{ThemeResource SystemColorWindowColor}" />
@@ -362,7 +390,13 @@
     <x:Double x:Key="ControlContentThemeFontSize">15</x:Double>
     <x:Double x:Key="NavigationViewItemOnLeftMinHeight">42</x:Double>
     <x:Double x:Key="NavigationViewItemOnLeftIconBoxHeight">18</x:Double>
-    <Thickness x:Key="NavigationViewItemButtonMargin">12,2</Thickness>
+    <Thickness x:Key="NavigationViewItemButtonMargin">6,2</Thickness>
+    <x:Double x:Key="NavigationViewCompactPaneLength">56</x:Double>
+    <CornerRadius x:Key="ListViewItemCornerRadius">14</CornerRadius>
+    <x:Double x:Key="ProgressBarMinHeight">8</x:Double>
+    <x:Double x:Key="ProgressBarTrackHeight">8</x:Double>
+    <CornerRadius x:Key="ProgressBarCornerRadius">4</CornerRadius>
+    <CornerRadius x:Key="ProgressBarTrackCornerRadius">4</CornerRadius>
     <Thickness x:Key="NavigationViewContentMargin">0</Thickness>
     <Thickness x:Key="NavigationViewContentGridBorderThickness">0</Thickness>
     <ThemeShadow x:Key="SoftShadow" />
@@ -451,6 +485,7 @@
     <!-- Only for logs, the text of files and what an approval would run. -->
     <Style x:Key="Code" TargetType="TextBlock">
         <Setter Property="FontFamily" Value="{StaticResource Mono}" />
+        <Setter Property="FontWeight" Value="SemiLight" />
         <Setter Property="FontSize" Value="{StaticResource TypeQuiet}" />
         <Setter Property="LineHeight" Value="23" />
         <Setter Property="Foreground" Value="{ThemeResource InkText}" />
@@ -458,8 +493,8 @@
 
     <!-- How many of something wait: information, no call to act. -->
     <Style x:Key="CountBadge" TargetType="InfoBadge" BasedOn="{StaticResource DefaultInfoBadgeStyle}">
-        <Setter Property="Background" Value="Transparent" />
-        <Setter Property="Foreground" Value="{ThemeResource InkText3}" />
+        <Setter Property="Background" Value="{ThemeResource CountBack}" />
+        <Setter Property="Foreground" Value="{ThemeResource CountInk}" />
         <Setter Property="FontSize" Value="{StaticResource TypeSmall}" />
     </Style>
 
@@ -551,7 +586,7 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
-                    <Grid x:Name="Root" Background="{TemplateBinding Background}" CornerRadius="{TemplateBinding CornerRadius}">
+                    <Grid x:Name="Root" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="{TemplateBinding CornerRadius}">
                         <VisualStateManager.VisualStateGroups>
                             <VisualStateGroup x:Name="CommonStates">
                                 <VisualState x:Name="Normal" />
@@ -738,7 +773,7 @@
         <Setter Property="Foreground" Value="{ThemeResource InkText3}" />
         <Setter Property="Padding" Value="0,4,0,13" />
         <Setter Property="Margin" Value="0,0,38,0" />
-        <Setter Property="CornerRadius" Value="4" />
+        <Setter Property="CornerRadius" Value="0" />
         <Setter Property="FocusVisualMargin" Value="-8,-4" />
         <Setter Property="Template">
             <Setter.Value>
@@ -872,7 +907,6 @@
     <Style x:Key="OpenRow" TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
         <Setter Property="MinHeight" Value="{StaticResource RowHeight}" />
         <Setter Property="Padding" Value="16,0,16,0" />
-        <Setter Property="Margin" Value="-16,0" />
         <Setter Property="CornerRadius" Value="{StaticResource FieldCorner}" />
         <Setter Property="HorizontalContentAlignment" Value="Stretch" />
     </Style>

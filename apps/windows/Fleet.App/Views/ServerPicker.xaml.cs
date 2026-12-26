@@ -19,7 +19,7 @@ public sealed partial class ServerPicker : UserControl
 
     private void Show()
     {
-        AutomationProperties.SetName(Button, $"On {Words}");
+        AutomationProperties.SetName(Button, Now.Count == 0 ? Words : $"On {Words}");
         if (More.Length == 0) { Button.Content = Words; return; }
         Button.Content = new StackPanel { Spacing = 2, Children = { new TextBlock { Text = Words, Style = Controls.Paint.Style("RowName") }, new TextBlock { Text = More, Style = Controls.Paint.Style("Reading") } } };
     }
@@ -30,7 +30,7 @@ public sealed partial class ServerPicker : UserControl
         get
         {
             var servers = main.Model.Servers;
-            if (Now.Count == 0) return "No server";
+            if (Now.Count == 0) return "Choose servers";
             if (Now.Count == 1) return Now.First();
             if (Now.Count == servers.Count) return "All servers";
             return main.Model.Groups.FirstOrDefault(g => main.Model.In(g) is var group && group.Count == Now.Count && group.All(s => Now.Contains(s.Name))) ?? $"{Now.Count} servers";

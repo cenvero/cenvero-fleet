@@ -23,7 +23,7 @@
                     </Button>
                 </StackPanel>
             </v:PageHeader>
-            <StackPanel x:Name="Notes" Margin="0,36,0,0" />
+            <StackPanel x:Name="Notes" Margin="0,36,0,0" Visibility="Collapsed" />
             <SelectorBar x:Name="Parts" Margin="0,40,0,42" Padding="0" SelectionChanged="ChoosePart">
                 <SelectorBarItem IsSelected="True" Style="{StaticResource WordItem}" Text="Summary" />
                 <SelectorBarItem Style="{StaticResource WordItem}" Text="Files" />

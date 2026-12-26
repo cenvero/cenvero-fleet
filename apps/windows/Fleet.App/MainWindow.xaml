@@ -110,10 +110,10 @@
                         <InfoBadge x:Name="ApprovalsBadge" Style="{StaticResource CountBadge}" />
                     </NavigationViewItem.InfoBadge>
                 </NavigationViewItem>
-                <NavigationViewItemHeader x:Name="GroupsHeader" Margin="4,18,0,0" Content="Groups" />
+                <NavigationViewItemHeader x:Name="GroupsHeader" Margin="8,18,0,0" FontWeight="Medium" Content="Groups" />
             </NavigationView.MenuItems>
             <NavigationView.PaneFooter>
-                <StackPanel Margin="29,8,8,14" Orientation="Horizontal" Spacing="12">
+                <StackPanel Margin="23,8,8,14" Orientation="Horizontal" Spacing="12">
                     <c:Light x:Name="State" />
                     <TextBlock x:Name="StateText" Style="{StaticResource Quiet}" FontSize="{StaticResource TypeSmall}" />
                 </StackPanel>

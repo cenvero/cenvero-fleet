@@ -13,6 +13,7 @@ namespace Fleet.App.Views;
 public sealed partial class PlaybooksPage : Page
 {
     private readonly MainWindow main = MainWindow.Current;
+    private const string Asks = "Waits for your answer";
     private bool filling;
 
     public PlaybooksPage() => InitializeComponent();
@@ -102,10 +103,12 @@ public sealed partial class PlaybooksPage : Page
     private Button Card(Ansible.Playbook book)
     {
         var signs = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        foreach (var kind in book.Kinds.Count > 0 ? book.Kinds.Take(6) : ["playbook"]) signs.Children.Add(new KindSign { Kind = kind });
+        foreach (var kind in book.Kinds.Count > 0 ? book.Kinds.Take(5) : ["playbook"]) signs.Children.Add(new KindSign { Kind = kind });
         var (last, isBad) = How(book);
+        var asks = last == Asks;
         var about = new TextBlock { Text = book.About.Length > 0 ? book.About : About(book), Style = Paint.Style("Reading"), MaxLines = 3, LineHeight = 23, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 7, 0, 0) };
         var end = new TextBlock { Text = last, Style = Paint.Style(isBad ? "QuietAlarm" : "Quiet") };
+        if (asks) (end.Foreground, end.FontWeight) = (Paint.Brush("InkAccent", ActualTheme), Microsoft.UI.Text.FontWeights.SemiBold);
         var title = new TextBlock { Text = book.Heading, Style = Paint.Style("CardTitle"), Margin = new Thickness(0, 22, 0, 0), MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis };
         Grid.SetRow(title, 1);
         Grid.SetRow(about, 2);
@@ -132,7 +135,7 @@ public sealed partial class PlaybooksPage : Page
     {
         if (!string.IsNullOrEmpty(book.Error)) return (book.Error, true);
         if (IsFleet && Model.Books.IsChanged(book.Path)) return ("You have changes that are not saved", false);
-        if (Shown is BookModel own && own.Questions.Any(q => q.Playbook == book.Path)) return ("Waits for your answer", false);
+        if (Shown is BookModel own && own.Questions.Any(q => q.Playbook == book.Path)) return (Asks, false);
         if (book.LastRun is not { } last) return ("Not run yet", false);
         var ago = Wording.Ago(last.CreatedAt, Model.Now);
         return last.State switch { "failed" or "error" => ($"Failed {ago}", true), "running" or "waiting" or "asking" => ("Runs now", false), _ => ($"{(last.Check ? "Tried" : "Ran")} {ago}", false) };
