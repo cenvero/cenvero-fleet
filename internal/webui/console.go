@@ -620,12 +620,20 @@ func (s *Server) startRun(w http.ResponseWriter, r *http.Request) {
 		writeJSONStatus(w, refused.status, map[string]string{"error": refused.err.Error()})
 		return
 	}
+	s.followRun(hub, spec, started)
+	writeJSON(w, map[string]any{"run": started.summary})
+}
+
+// followRun records a started run and waits in the background for its end.
+func (s *Server) followRun(hub *runHub, spec CommandSpec, started *launchedRun) {
 	run, cmd, stdout, stderr := started.run, started.cmd, started.stdout, started.stderr
 
 	s.audit(auditRunStarted, strings.Join(spec.Path, " "), "run="+run.id)
+	s.changed(TopicRuns)
 
 	go func() {
 		defer hub.wg.Done()
+		defer s.changed(TopicRuns)
 		err := cmd.Wait()
 		stdout.flush()
 		stderr.flush()
@@ -638,7 +646,6 @@ func (s *Server) startRun(w http.ResponseWriter, r *http.Request) {
 		run.cancel()
 		run.notifyLocked()
 	}()
-	writeJSON(w, map[string]any{"run": started.summary})
 }
 
 // launchedRun is a run whose child process has started.
@@ -787,6 +794,7 @@ func (s *Server) handleRunsClear(w http.ResponseWriter, r *http.Request) {
 	}
 	removed := s.console.runs.clearFinished()
 	if removed > 0 {
+		s.changed(TopicRuns)
 		s.audit(auditRunsCleared, "", fmt.Sprintf("removed=%d", removed))
 	}
 	writeJSON(w, map[string]int{"removed": removed})
