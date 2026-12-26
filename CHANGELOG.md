@@ -233,6 +233,7 @@ Output and files:
 
 ### Fixed
 
+- **`fleet svc start|stop|restart|enable|disable`** are in the audit log, also when they fail.
 - **Last seen.** For a server that is down, "last seen" showed when fleet last tried to reach it, not when
   it last answered.
 - **Terminals use the whole window.** On Windows, `fleet ssh` was always 80 columns wide and did not

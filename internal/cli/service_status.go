@@ -160,7 +160,7 @@ parses systemctl/journalctl directly over the live agent transport.
 					return err
 				}
 				defer app.Close()
-				if err := runSystemctlAction(app, server, action, unit); err != nil {
+				if err := controlUnit(app.ExecCommand, app.Audit, server, action, unit); err != nil {
 					return err
 				}
 				// Report the resulting state so the caller sees the effect.
@@ -178,11 +178,22 @@ parses systemctl/journalctl directly over the live agent transport.
 	return cmd
 }
 
+// controlUnit runs a systemctl action on the server and records it like the
+// actions of `fleet service`, also when it failed: the unit may have changed.
+func controlUnit(exec core.HealthExecFunc, audit func(action, target, details string) error, server, action, unit string) error {
+	err := runSystemctlAction(exec, server, action, unit)
+	entry, details := "service."+action, ""
+	if err != nil {
+		entry, details = entry+".failed", err.Error()
+	}
+	return errors.Join(err, audit(entry, server+"/"+unit, details))
+}
+
 // runSystemctlAction issues `systemctl <action> <unit>` on the server and fails
 // on a non-zero exit, surfacing stderr (e.g. permission denied).
-func runSystemctlAction(app *core.App, server, action, unit string) error {
+func runSystemctlAction(exec core.HealthExecFunc, server, action, unit string) error {
 	cmd := fmt.Sprintf("systemctl %s -- %s", action, shellQuote(unit))
-	res, err := app.ExecCommand(server, cmd)
+	res, err := exec(server, cmd)
 	if err != nil {
 		return err
 	}
