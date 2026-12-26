@@ -1,49 +1,127 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
-// Command fleet-setup installs fleet for the desktop apps, which are user
-// interface only and carry this small program for it. It prints one JSON object
-// per line: the stage it is in, then the result or an error.
+// Command fleet-setup does for the desktop apps what a user interface should
+// not do itself: it installs fleet and updates the app. Both apps carry it. It
+// prints one JSON object per line: the stage it is in, then the result or an
+// error.
+//
+//	fleet-setup install [--dir FOLDER] [--channel stable|beta]
+//	fleet-setup app-check --current VERSION --state FOLDER [--channel ...]
+//	fleet-setup app-update --current VERSION --state FOLDER --app PATH [--channel ...]
+//	fleet-setup app-finish --app PATH --pid PID [--start PROGRAM]
+//
+// app-update leaves the new version ready. On macOS it is in place at once; on
+// Windows app-finish, started from a copy outside the app's folder, puts it
+// there when the app has ended, and starts it.
 package main
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
+	"runtime"
 
+	"github.com/cenvero/fleet/internal/appswap"
 	"github.com/cenvero/fleet/internal/update"
 )
 
 type line struct {
 	Stage  string                `json:"stage,omitempty"`
 	Result *update.InstallResult `json:"result,omitempty"`
+	App    *update.AppRelease    `json:"app,omitempty"`
 	Error  string                `json:"error,omitempty"`
 }
 
 func main() { os.Exit(run(os.Args[1:])) }
 
 func run(args []string) int {
-	out := json.NewEncoder(os.Stdout)
-	if len(args) == 0 || args[0] != "install" {
-		fmt.Fprintln(os.Stderr, "usage: fleet-setup install [--dir FOLDER] [--channel stable|beta]")
-		return 2
+	commands := map[string]func(context.Context, []string, func(line)) (line, error){"install": install, "app-check": appCheck, "app-update": appUpdate, "app-finish": appFinish}
+	var command func(context.Context, []string, func(line)) (line, error)
+	if len(args) > 0 {
+		command = commands[args[0]]
 	}
-	flags := flag.NewFlagSet("fleet-setup install", flag.ContinueOnError)
-	dir := flags.String("dir", "", "folder for the program (default: /usr/local/bin if you may write there, else ~/.local/bin)")
-	channel := flags.String("channel", "stable", "release channel")
-	if err := flags.Parse(args[1:]); err != nil {
+	if command == nil {
+		fmt.Fprintln(os.Stderr, "usage: fleet-setup install|app-check|app-update|app-finish [options]")
 		return 2
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	result, err := update.Install(ctx, update.InstallOptions{Dir: *dir, Channel: *channel, Stage: func(stage string) { _ = out.Encode(line{Stage: stage}) }})
+	out := json.NewEncoder(os.Stdout)
+	result, err := command(ctx, args[1:], func(l line) { _ = out.Encode(l) })
 	if err != nil {
-		_ = out.Encode(line{Error: err.Error()})
+		result = line{Error: err.Error()}
+	}
+	_ = out.Encode(result)
+	if err != nil {
 		return 1
 	}
-	_ = out.Encode(line{Result: &result})
 	return 0
+}
+
+func install(ctx context.Context, args []string, say func(line)) (line, error) {
+	flags := flag.NewFlagSet("fleet-setup install", flag.ContinueOnError)
+	dir := flags.String("dir", "", "folder for the program (default: /usr/local/bin if you may write there, else ~/.local/bin)")
+	channel := flags.String("channel", "stable", "release channel")
+	if err := flags.Parse(args); err != nil {
+		return line{}, err
+	}
+	result, err := update.Install(ctx, update.InstallOptions{Dir: *dir, Channel: *channel, Stage: func(stage string) { say(line{Stage: stage}) }})
+	return line{Result: &result}, err
+}
+
+// appFlags are the options both app commands have.
+func appFlags(name string, say func(line)) (*flag.FlagSet, *update.AppOptions) {
+	opts := &update.AppOptions{Target: runtime.GOOS + "-" + runtime.GOARCH, Stage: func(stage string) { say(line{Stage: stage}) }}
+	if runtime.GOOS == "darwin" {
+		opts.Target = "darwin-universal"
+	}
+	flags := flag.NewFlagSet("fleet-setup "+name, flag.ContinueOnError)
+	flags.StringVar(&opts.CurrentVersion, "current", "", "version of the running app")
+	flags.StringVar(&opts.StateDir, "state", "", "private folder that remembers the newest list of releases seen")
+	flags.StringVar(&opts.Channel, "channel", "stable", "release channel")
+	return flags, opts
+}
+
+func appCheck(ctx context.Context, args []string, say func(line)) (line, error) {
+	flags, opts := appFlags("app-check", say)
+	if err := flags.Parse(args); err != nil {
+		return line{}, err
+	}
+	release, err := update.CheckApp(ctx, *opts)
+	return line{App: &release}, err
+}
+
+func appUpdate(ctx context.Context, args []string, say func(line)) (line, error) {
+	flags, opts := appFlags("app-update", say)
+	app := flags.String("app", "", "the app to replace")
+	if err := flags.Parse(args); err != nil {
+		return line{}, err
+	}
+	release, archive, err := update.DownloadApp(ctx, *opts)
+	if err != nil || !release.Available {
+		return line{App: &release}, err
+	}
+	say(line{Stage: update.StageInstall})
+	return line{App: &release}, appswap.Replace(ctx, *app, archive, release.Version)
+}
+
+func appFinish(ctx context.Context, args []string, _ func(line)) (line, error) {
+	flags := flag.NewFlagSet("fleet-setup app-finish", flag.ContinueOnError)
+	app := flags.String("app", "", "the app to replace")
+	pid := flags.Int("pid", 0, "process of the running app, which is waited for")
+	start := flags.String("start", "", "program to start afterwards")
+	if err := flags.Parse(args); err != nil {
+		return line{}, err
+	}
+	err := appswap.Finish(ctx, *app, *pid)
+	if *start != "" { // the old version when the new one did not make it
+		err = errors.Join(err, exec.Command(*start).Start()) // #nosec G204 -- the app names itself
+	}
+	return line{}, err
 }

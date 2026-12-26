@@ -11,7 +11,10 @@ The docs are written to match the current repository state and focus on the real
 - [File Manager and Transfers](file-manager.md)
 - [Agentic Fleet (AI control)](agentic.md)
 - [Operations Guide](operations.md)
+- [The apps for Mac and Windows](apps.md): installing, updates and security
 - [App API](app-api.md)
+- [Ansible Playbooks](ansible.md)
+- [Ansible API for the App](ansible-api.md)
 - [Releases and Updates](releases-and-updates.md)
 - [Publishing Stable Releases to WinGet](winget-publishing.md)
 
@@ -27,6 +30,7 @@ The documentation currently focuses on:
 - how to run commands programmatically (`fleet exec --json`), tag and group servers, and observe fleet health (`fleet health`, `fleet top`, `fleet inventory`, `fleet drift`, `fleet doctor`)
 - how to operate unattended safely — scoped RBAC tokens, named secrets, the dead-man's-switch (`fleet guard`/`confirm`/`revert`), command policy, and approvals
 - how to apply multi-step changes with transactional playbooks (`fleet run`) and manage scheduled and background jobs (`fleet cron`, `fleet job`)
+- how to run existing Ansible playbooks over Fleet's connections (`fleet ansible`)
 - how to move files with the v2 file manager — `fleet file`, the `fleet files` TUI, and the `fleet file ui` web app
 - how AI coding agents drive the fleet via `fleet context` and `fleet skill`
 - how to back up, restore, and recover a controller installation with `fleet backup` and `fleet recover`

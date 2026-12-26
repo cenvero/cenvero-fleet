@@ -39,19 +39,32 @@ enum Snapshots {
         try? await Task.sleep(for: .seconds(2))
         NSApp.activate(ignoringOtherApps: true)
         guard let window = NSApp.windows.first(where: { $0.canBecomeMain }) else { return print("no window") }
-        window.setFrame(NSRect(x: 0, y: 0, width: 1440, height: 940), display: true)
+        place(window)
+        saveIcon("\(folder)/0-icon.png")
         for scene in scenes {
             NSApp.appearance = NSAppearance(named: scene.dark ? .darkAqua : .aqua)
             scene.prepare(model)
             window.makeKeyAndOrderFront(nil)
-            try? await Task.sleep(for: .seconds(1.6))
+            try? await Task.sleep(for: .milliseconds(700))
             await shoot(window, "\(folder)/\(scene.name).png")
         }
         exit(0) // terminate would ask an open sheet first
     }
 
+    /// The icon as the Dock shows it.
+    private static func saveIcon(_ file: String) {
+        let icon = NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath), side = 512
+        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+        icon.draw(in: NSRect(x: 0, y: 0, width: side, height: side))
+        NSGraphicsContext.restoreGraphicsState()
+        try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(filePath: file))
+    }
+
     /// A picture of the window, or of the sheet on it.
     static func shoot(_ window: NSWindow, _ file: String) async {
+        try? await Task.sleep(for: .milliseconds(900)) // until what changed is drawn
         let shot = Process()
         shot.executableURL = URL(filePath: "/usr/sbin/screencapture")
         shot.arguments = ["-x", "-o", "-l", "\((window.attachedSheet ?? window).windowNumber)", file]
@@ -61,6 +74,13 @@ enum Snapshots {
         if shot.isRunning { shot.terminate() }
         print("\(URL(filePath: file).lastPathComponent): \(shot.isRunning ? "took too long" : "\(shot.terminationStatus)")")
         fflush(stdout)
+    }
+
+    /// The top has to be on the display, or the sidebar makes room for what is
+    /// cut off there; the bottom may hang out.
+    static func place(_ window: NSWindow) {
+        let top = (window.screen ?? NSScreen.main)?.visibleFrame.maxY ?? 940
+        window.setFrame(NSRect(x: 0, y: top - 940, width: 1440, height: 940), display: true)
     }
 
     /// The build machine has a small display, and AppKit shrinks windows to it.

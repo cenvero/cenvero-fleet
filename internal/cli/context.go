@@ -403,7 +403,9 @@ const contextForAgents = "## How to use this as an agent\n\n" +
 	"patterns; a confirm-flagged command needs `--confirm`. Use `--idempotency-key` so a retried `exec` returns the cached " +
 	"result instead of running twice.\n" +
 	"- **Multi-step changes** belong in a playbook: `fleet run <playbook.yaml>` runs idempotent check/apply steps and can " +
-	"`--on-fail rollback`; preview with `--dry-run` and target with `--group`.\n\n"
+	"`--on-fail rollback`; preview with `--dry-run` and target with `--group`.\n" +
+	"- **Ansible playbooks** run unmodified with `fleet ansible run <site.yml> --group role=web` (preview with `--check --diff`; " +
+	"`--json` for every task's result). Tags become groups: `role=web` is `role_web`. A scoped token can only stage such a run for approval.\n\n"
 
 // contextSummaryConcepts and contextSummaryRules are the short form of the
 // sections above and below for `context --summary`, which has to stay within

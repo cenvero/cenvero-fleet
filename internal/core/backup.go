@@ -70,6 +70,19 @@ func skipBackupPattern(name string) bool {
 	return false
 }
 
+// skipBackupDir reports whether a folder below the config directory stays out
+// of a backup: what `fleet ansible` keeps only while a run is going on (which
+// can hold passwords, and disappears any moment), and the Python environment
+// `fleet ansible install` made, which works only where it is.
+func skipBackupDir(name string) bool {
+	rest, ok := strings.CutPrefix(name, "data/ansible/")
+	if !ok {
+		return false
+	}
+	return rest == "live" || strings.HasPrefix(rest, "env-") ||
+		strings.HasPrefix(rest, "runs/") && strings.HasPrefix(path.Base(rest), "project-")
+}
+
 // journalOfCopied reports whether path is the SQLite write-ahead log or
 // rollback journal of a database that was archived as it is. Such a database is
 // not one that config.toml names (those get a snapshot): for example the one
@@ -222,6 +235,9 @@ func backupWithLimits(configDir string, opts BackupOptions, limits restoreLimits
 				return nil
 			}
 			if info.IsDir() {
+				if skipBackupDir(archiveName) {
+					return filepath.SkipDir
+				}
 				return archive.addDir(archiveName, info.Mode().Perm(), info.ModTime())
 			}
 			// filepath.Walk uses lstat semantics. Skipping every non-regular entry

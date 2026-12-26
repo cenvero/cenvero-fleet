@@ -5,6 +5,7 @@ package cli
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -235,5 +236,48 @@ func TestFormatHelpers(t *testing.T) {
 	}
 	if formatLoad(0.5) != "0.50" {
 		t.Errorf("formatLoad(0.5)=%q", formatLoad(0.5))
+	}
+}
+
+// `fleet svc restart` and the like change a server, so the audit log has them,
+// also when they failed.
+func TestSvcActionsAreAudited(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		exit    int
+		stderr  string
+		err     error
+		entry   string
+		details string
+	}{
+		"done":        {entry: "service.restart"},
+		"refused":     {exit: 1, stderr: "Access denied", entry: "service.restart.failed", details: "Access denied"},
+		"unreachable": {err: errors.New("connection refused"), entry: "service.restart.failed", details: "connection refused"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var command string
+			exec := func(server, cmd string) (proto.ExecResult, error) {
+				command = server + ": " + cmd
+				return proto.ExecResult{ExitCode: c.exit, Stderr: c.stderr}, c.err
+			}
+			var entries []string
+			audit := func(action, target, details string) error {
+				entries = append(entries, action+" "+target)
+				if !strings.Contains(details, c.details) {
+					t.Errorf("details = %q, want %q in it", details, c.details)
+				}
+				return nil
+			}
+			if err := controlUnit(exec, audit, "web-01", "restart", "nginx"); (err != nil) != (c.details != "") {
+				t.Errorf("err = %v", err)
+			}
+			if command != "web-01: systemctl restart -- 'nginx'" {
+				t.Errorf("ran %q", command)
+			}
+			if want := []string{c.entry + " web-01/nginx"}; !slices.Equal(entries, want) {
+				t.Errorf("audit = %q, want %q", entries, want)
+			}
+		})
 	}
 }

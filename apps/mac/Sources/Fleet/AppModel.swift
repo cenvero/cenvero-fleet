@@ -77,6 +77,7 @@ final class AppModel {
     var hello: API.Hello?
     let runner = Runner()
     let playbooks = PlaybookModel()
+    let updater = Updater()
     @ObservationIgnored let herald = Herald()
     @ObservationIgnored private var connecting: Task<Void, Never>?
 
@@ -131,6 +132,15 @@ final class AppModel {
 
     func server(_ name: String) -> Server? { servers.first { $0.name == name } }
     func insight(for name: String) -> Insight? { insights.first { $0.server == name } }
+
+    /// A time in the past in words, such as "3 hours ago".
+    func ago(_ date: Date) -> String {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.dateTimeStyle = .named
+        // A clock that runs a little ahead must not make it the future.
+        let now = isDemo ? Demo.now : .now
+        return formatter.localizedString(for: min(date, now), relativeTo: now)
+    }
 
     // MARK: Going places
 
@@ -379,10 +389,13 @@ final class Runner {
         case .cancelled: return "Stopped"
         case .done:
             if groups.count <= 1 { return groups.first.map { $0.status == "ok" ? (asked.count == 1 ? "Done" : "All agree") : "It did not work" } ?? "No answer" }
-            let common = groups.max { $0.servers.count < $1.servers.count }?.servers.count ?? 0, rest = asked.count - common
+            guard let common = common?.servers.count else { return asked.count == 2 ? "The two differ" : "Every server says something else" }
+            let rest = asked.count - common
             return "\(AppModel.spelled(common)) \(common == 1 ? "says one thing" : "agree"), \(AppModel.spelled(rest).lowercased()) \(rest == 1 ? "is" : "are") different"
         }
     }
+    /// What most servers answered; nil when no answer came twice.
+    var common: AnswerGroup? { groups.max { $0.servers.count < $1.servers.count }.flatMap { $0.servers.count > 1 || groups.count == 1 ? $0 : nil } }
     var subtitle: String {
         phase == .idle ? "Equal answers are put together, so you only read what differs."
             : "\(ran) on \(asked.count == 1 ? asked[0] : "\(asked.count) servers")" + (phase == .done ? ", \(seconds.formatted(.number.precision(.fractionLength(1)))) seconds" : "")

@@ -33,9 +33,19 @@ struct SettingsView: View {
                 }
             } header: { Text("Fleet controller") } footer: { Text("Does the work on this Mac and connects to your servers. It updates itself and the agents, separately from this app.") }
             Section {
-                LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
+                LabeledContent("Version", value: model.updater.current)
+                HStack {
+                    if model.updater.working { ProgressView().controlSize(.small) }
+                    Text(model.updater.text).font(.system(size: 12.5)).foregroundStyle(model.updater.problem ? AnyShapeStyle(Ink.red) : AnyShapeStyle(.secondary)).lineLimit(3)
+                    Spacer()
+                    switch model.updater.phase {
+                    case .available: Button("Update the app") { model.updater.update() }.buttonStyle(.glassProminent)
+                    case .installed: Button("Restart now") { model.updater.restart() }.buttonStyle(.glassProminent)
+                    default: Button("Check now") { model.updater.check() }.disabled(model.updater.working)
+                    }
+                }
                 Toggle("Tell me when a server needs me", isOn: $notify)
-            } header: { Text("This app") }
+            } header: { Text("This app") } footer: { Text("Only shows and controls. It has versions of its own and updates apart from the Fleet controller.") }
         }
         .formStyle(.grouped).frame(width: 520).fixedSize(horizontal: false, vertical: true)
         .task { await check(false) }

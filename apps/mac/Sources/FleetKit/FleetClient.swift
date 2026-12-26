@@ -24,6 +24,7 @@ public struct FleetClient: Sendable {
     public func folder(_ server: String, _ path: String, hidden: Bool = false) async throws -> API.Folder {
         try await get("/api/list", [("server", server), ("path", path)] + (hidden ? [("hidden", "1")] : []))
     }
+    public func preview(_ path: String, server: String) async throws -> API.Preview { try await get("/api/preview", [("server", server), ("path", path), ("kind", "text")]) }
     public func approvals() async throws -> [API.Approval] {
         struct Answer: Decodable { var approvals: [API.Approval] }
         let answer: Answer = try await get("/api/app/approvals")

@@ -58,6 +58,9 @@ public extension Insight {
         let kind = Kind(rawValue: item.kind) ?? .alert
         var actions = item.actions.map { Action(id: $0.id, title: $0.label, unit: $0.unit, approval: $0.approvalId, alerts: $0.alertIds ?? []) }
         if kind == .offline { actions.insert(Action(id: "reconnect", title: "Try to reconnect"), at: 0) }
+        if let server = item.server, !["open-files", "open-terminal", "view-logs", "reconnect"].contains(where: { id in actions.contains { $0.id == id } }) {
+            actions.insert(Action(id: "open-files", title: "Open \(server)"), at: 0)
+        }
         self.init(id: item.id, server: item.server ?? "", kind: kind, title: item.title, detail: item.detail, series: Self.even(item.series ?? []), actions: Array(actions.prefix(3)))
     }
 
@@ -108,7 +111,7 @@ public extension AnswerGroup {
 
 public extension FileEntry {
     init(_ entry: API.Folder.Entry, now: Date = .now) {
-        self.init(name: entry.name, isFolder: entry.isDir, size: entry.size, changed: entry.modTime.map { Self.moment($0, now) } ?? "", path: entry.path)
+        self.init(name: entry.name, isFolder: entry.isDir, isLink: entry.type == "symlink", size: entry.size, changed: entry.modTime.map { Self.moment($0, now) } ?? "", path: entry.path)
     }
 
     /// The time for today, the date for older ones.

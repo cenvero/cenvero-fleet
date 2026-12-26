@@ -226,7 +226,7 @@ private struct AlarmPlate: View {
             Light(health: .attention, size: 9).padding(.leading, 16).padding(.trailing, 12).padding(.top, 21)
             VStack(alignment: .leading, spacing: 4) {
                 Text(insight.title).font(.system(size: 16, weight: .semibold))
-                Text(insight.detail).font(.reading).foregroundStyle(Glow.text2)
+                Text(insight.detail).font(.reading).foregroundStyle(Glow.text2).lineLimit(2).help(insight.detail)
                 Spacer(minLength: 0)
                 HStack(spacing: 8) {
                     ForEach(Array(insight.actions.enumerated()), id: \.element) { index, action in

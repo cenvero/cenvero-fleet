@@ -24,7 +24,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -79,6 +78,8 @@ const (
 type termPTY interface {
 	io.ReadWriteCloser
 	Resize(cols, rows int) error
+	// Wait returns the exit code once the child has ended.
+	Wait() (int, error)
 }
 
 type termChunk struct {
@@ -355,7 +356,7 @@ func (s *Server) handleTermOpen(w http.ResponseWriter, r *http.Request) {
 	requested := r.URL.Query().Get("server")
 	if !termSupported {
 		s.auditTerminalRefused(requested, "unsupported controller")
-		writeJSONStatus(w, http.StatusNotImplemented, map[string]string{"error": "the browser terminal needs a Linux or macOS controller; use fleet ssh in a terminal"})
+		writeJSONStatus(w, http.StatusNotImplemented, map[string]string{"error": "terminals here need Windows 10 (1809) or later; use fleet ssh in a terminal"})
 		return
 	}
 	server, status, err := s.validTerminalServer(requested)
@@ -415,21 +416,8 @@ func (s *Server) handleTermOpen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Every way a session ends (Close, the idle reaper, the UI shutting down)
-	// cancels ctx. `fleet ssh` takes SIGTERM as the operator leaving and ends
-	// the remote shell; a SIGKILL would look to the agent like a dropped
-	// connection and leave the shell running for the reconnect grace. os/exec
-	// kills the child if it is still there termStopDelay later.
-	cmd.Cancel = func() error {
-		if cmd.Process == nil {
-			return nil
-		}
-		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
-			return cmd.Process.Kill()
-		}
-		return nil
-	}
-	cmd.WaitDelay = termStopDelay
-	pty, err := startTermPTY(cmd, cols, rows)
+	// cancels ctx, and startTermPTY then ends the child.
+	pty, err := startTermPTY(ctx, cmd, cols, rows)
 	if err != nil {
 		cancel()
 		s.auditTerminalRefused(server, "could not start")
@@ -466,21 +454,16 @@ func (s *Server) handleTermOpen(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 		}
-		werr := cmd.Wait()
+		code, werr := pty.Wait()
 		_ = pty.Close()
 		h.mu.Lock()
 		t.state = "exited"
 		t.ended = time.Now().UTC()
-		var exitErr *exec.ExitError
-		switch {
-		case werr == nil:
-		case errors.As(werr, &exitErr):
-			t.exitCode = exitErr.ExitCode()
-		default:
-			t.exitCode = -1
+		t.exitCode = code
+		if werr != nil {
 			t.errText = werr.Error()
 		}
-		reason, code, lasted := t.endReason, t.exitCode, t.ended.Sub(t.started)
+		reason, lasted := t.endReason, t.ended.Sub(t.started)
 		if reason == "" {
 			reason = termEndExited
 			if base.Err() != nil {

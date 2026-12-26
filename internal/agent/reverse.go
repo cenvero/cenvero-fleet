@@ -14,12 +14,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	fleetcrypto "github.com/cenvero/fleet/internal/crypto"
 	"github.com/cenvero/fleet/internal/transport"
+	"github.com/cenvero/fleet/pkg/proto"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 )
@@ -480,6 +482,9 @@ func runReverseSession(ctx context.Context, opts ReverseOptions, server Server, 
 	// simply leaves the controller on the single-channel path.
 	inbound := client.HandleChannelOpen(transport.RPCChannelType)
 	go serveReverseInboundChannels(inbound, server)
+	if !slices.Contains(server.WithheldCapabilities, proto.CapabilityExecStream) {
+		go serveReverseExecChannels(client.HandleChannelOpen(transport.ExecChannelType), server)
+	}
 
 	channel, requests, err := client.OpenChannel(transport.RPCChannelType, nil)
 	if err != nil {
@@ -645,6 +650,26 @@ func serveReverseInboundChannels(inbound <-chan ssh.NewChannel, server Server) {
 			defer func() { <-slots }()
 			defer guardPanic("reverse inbound rpc channel")
 			server.serveRPC(channel)
+		}()
+	}
+}
+
+// serveReverseExecChannels is serveReverseInboundChannels for streamed
+// commands. They have their own slots: they last as long as their commands and
+// must not keep the controller's calls out.
+func serveReverseExecChannels(inbound <-chan ssh.NewChannel, server Server) {
+	slots := make(chan struct{}, maxReverseInboundChannels)
+	for newChannel := range inbound {
+		select {
+		case slots <- struct{}{}:
+		default:
+			_ = newChannel.Reject(ssh.ResourceShortage, "too many concurrent channels")
+			continue
+		}
+		go func() {
+			defer func() { <-slots }()
+			defer guardPanic("reverse exec channel")
+			server.serveExecStream(newChannel, false, nil)
 		}()
 	}
 }

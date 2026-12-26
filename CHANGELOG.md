@@ -95,6 +95,7 @@ Omit sections that have no entries for that release.
 
 ### Added
 
+- **The terminal of the web console and of the apps** works on a Windows controller too.
 - **The local endpoint for the Mac and Windows apps.** The daemon serves them on a Unix domain socket
   in the config directory that only your own user can connect to, without a network port. `fleet app connect`
   starts the daemon if needed and says where the socket is, `fleet app status` only looks, and
@@ -112,6 +113,14 @@ Omit sections that have no entries for that release.
 - **`fleet errors`** also lists a daemon or console that still runs an older release, and a
   remote database whose connection does not require TLS.
 
+- **Ansible playbooks.** `fleet ansible run site.yml --group role=web` runs existing, unmodified
+  playbooks over Fleet's own connections, on reverse-mode servers too. Groups come from your server
+  tags, variables from the `group_vars` and `host_vars` next to the playbook. Check mode, diffs,
+  tags, become and vault work as usual; results are kept task by task (`fleet ansible show`). A run
+  is checked, audited and, with `--require-approval`, approved as a whole. Ansible is your own:
+  `fleet ansible doctor` finds it, `fleet ansible install` sets it up from PyPI. See
+  [docs/ansible.md](docs/ansible.md). Ansible is a trademark of Red Hat, Inc.; Fleet is not
+  affiliated with Red Hat and does not contain Ansible.
 - **Run scripts and choose the shell.** `fleet exec` and `fleet job run` take `--script FILE` with
   arguments, `--shell bash`, `--login` and `--env NAME=VALUE`; `exec` also takes `--stdin`. The command
   policy and `--guard` check the text of scripts and input too (#99).
@@ -232,6 +241,7 @@ Output and files:
 
 ### Fixed
 
+- **`fleet svc start|stop|restart|enable|disable`** are in the audit log, also when they fail.
 - **Last seen.** For a server that is down, "last seen" showed when fleet last tried to reach it, not when
   it last answered.
 - **Terminals use the whole window.** On Windows, `fleet ssh` was always 80 columns wide and did not

@@ -223,7 +223,7 @@ What needs the user, most urgent first. An empty list means that nothing does.
       "kind": "offline",
       "severity": "critical",
       "title": "web-02 is offline",
-      "detail": "Last seen 26 December, 09:41 UTC. Last error: connection refused. At 09:39 UTC, 2 minutes before: ran `reboot`.",
+      "detail": "Last seen 26 December, 09:41 UTC. It answers, but nothing listens on the agent's port. At 09:39 UTC, 2 minutes before: ran `reboot`.",
       "since": "2026-12-26T09:41:00Z",
       "alert_ids": ["metrics-web-02-collect-failed"],
       "event": {"at": "2026-12-26T09:39:00Z", "kind": "exec", "server": "web-02", "title": "Ran a command", "detail": "reboot (exit 0)", "ref": "audit:4b1f0c2a9e7d"},
@@ -470,6 +470,9 @@ Approving runs the command at once, with the options it was staged with, and ans
 `{"approval": {...}, "exec_id": "6f1c2a9e7d4b1f0c"}`, where the approval is as it was before; follow the command with `/api/app/exec/stream`. 404 `not-found`, 409
 `not-pending`.
 
+A request with an `ansible` member is for an Ansible run. It can be rejected here; approving it answers 409
+`ansible-run`, as that is done with `/api/app/ansible/run/approve` (see [ansible-api.md](ansible-api.md)).
+
 ### POST /api/app/alerts
 
 ```json
@@ -714,7 +717,7 @@ Answer: `{"run": {...}}` as below. `stdin` only for commands that have `stdin`. 
 }
 ```
 
-`state`: `running` or `exited`. Optional: `error`, `ended`. `supported` is false on a Windows controller.
+`state`: `running` or `exited`. Optional: `error`, `ended`. `supported` is false on a controller without pseudo-terminals.
 
 ### POST /api/term/open
 

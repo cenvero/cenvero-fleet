@@ -256,7 +256,7 @@ func (a *API) serverInsights(server core.ServerRecord, list *serverAlerts, trend
 			in.Detail = "Last seen " + localTime(server.Observed.LastSeen) + "."
 		}
 		if server.Observed.LastError != "" {
-			in.Detail += " Last error: " + strings.TrimSuffix(eventText(redact(server.Observed.LastError)), ".") + "."
+			in.Detail += " " + whyOffline(eventText(redact(server.Observed.LastError)))
 		}
 		in.Actions = ackAction(name, in.AlertIDs)
 		out = append(out, in)
@@ -479,4 +479,25 @@ func localTime(t time.Time) string {
 		return t.Format("15:04")
 	}
 	return t.Format("2 January, 15:04")
+}
+
+// whyOffline says in plain words why a server could not be reached. An error it
+// does not know is shown as it is.
+func whyOffline(text string) string {
+	for _, known := range []struct{ ending, words string }{
+		{"connection refused", "It answers, but nothing listens on the agent's port."},
+		{"i/o timeout", "It does not answer in time."},
+		{"context deadline exceeded", "It does not answer in time."},
+		{"operation timed out", "It does not answer in time."},
+		{"connection timed out", "It does not answer in time."},
+		{"no route to host", "There is no way to it over the network."},
+		{"network is unreachable", "This computer has no network connection to it."},
+		{"no such host", "Its name is not known to the network."},
+		{"connection reset by peer", "It broke off the connection."},
+	} {
+		if strings.HasSuffix(strings.TrimSuffix(text, "."), known.ending) {
+			return known.words
+		}
+	}
+	return "Last error: " + strings.TrimSuffix(text, ".") + "."
 }

@@ -34,9 +34,8 @@ struct RunView: View {
                 }
                 .padding(24)
             }
-            let common = runner.groups.max { $0.servers.count < $1.servers.count }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 420), spacing: 16, alignment: .top)], alignment: .leading, spacing: 16) {
-                ForEach(runner.groups) { group in AnswerPanel(group: group, odd: runner.groups.count > 1 && group != common) }
+                ForEach(runner.groups) { group in AnswerPanel(group: group, odd: runner.common != nil && group != runner.common) }
                 if !runner.pending.isEmpty { WaitingPanel(servers: runner.pending) }
             }
         }

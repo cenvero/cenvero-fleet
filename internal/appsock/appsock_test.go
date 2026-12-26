@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/cenvero/fleet/internal/testutil"
+
+	"github.com/cenvero/fleet/internal/fsx"
 )
 
 func TestMain(m *testing.M) {
@@ -134,9 +136,16 @@ func TestASocketLeftByADeadDaemonIsReplaced(t *testing.T) {
 	if err := dead.l.Close(); err != nil { // the file stays, as after a crash
 		t.Fatal(err)
 	}
-	if _, err := os.Lstat(path); err != nil {
+	// It crashed a while ago. (Windows cannot set the time of a socket, and
+	// does not use the number of a file again that soon.)
+	if err := os.Chtimes(path, time.Time{}, time.Now().Add(-time.Hour)); err != nil && runtime.GOOS != "windows" {
+		t.Fatal(err)
+	}
+	var err error
+	if dead.file, err = os.Lstat(path); err != nil {
 		t.Fatalf("no file left to replace: %v", err)
 	}
+	fsx.PinIdentity(dead.file)
 	next := listen(t, dir)
 	if next.Path() != path {
 		t.Fatalf("the new socket is at %s, want %s", next.Path(), path)

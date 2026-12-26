@@ -68,6 +68,31 @@ type Approval struct {
 	RequestedToken string `json:"requested_token,omitempty"`
 	Target         string `json:"target,omitempty"`
 	ApprovedBy     string `json:"approved_by,omitempty"`
+
+	// Ansible is set on the request for an Ansible run, which has no single
+	// server: Server is then ApprovalAnsibleServer and Command a description.
+	Ansible *ApprovalAnsible `json:"ansible,omitempty"`
+}
+
+// ApprovalAnsibleServer stands in for the server of an Ansible run's approval.
+// It is not a valid server name, so an older fleet, which would take the
+// request for a command, refuses to run it.
+const ApprovalAnsibleServer = "(ansible)"
+
+// ApprovalAnsible is the Ansible run an approval is for.
+type ApprovalAnsible struct {
+	RunID    string `json:"run_id"`
+	Playbook string `json:"playbook"`
+	// Digest is the SHA-256 of the playbook's folder; only that content is
+	// approved.
+	Digest string `json:"digest"`
+	// Targets maps the run's servers to where their names led when the run was
+	// requested; see ApprovalTarget.
+	Targets map[string]string `json:"targets"`
+	Check   bool              `json:"check"`
+	Options []string          `json:"options,omitempty"` // for display
+	// Request is what internal/ansible runs once it is approved.
+	Request json.RawMessage `json:"request"`
 }
 
 // ApprovalOrigin says who staged a request and what the server name stood for.
@@ -91,17 +116,46 @@ func ApprovalTarget(server ServerRecord) string {
 // server is the record that name has now. Requests staged before fleet
 // recorded these have nothing to check.
 func (a Approval) RequestStillValid(tokens *TokenStore, server ServerRecord) error {
-	if a.RequestedToken != "" {
-		active, err := tokens.hasHash(a.RequestedToken)
-		if err != nil {
-			return fmt.Errorf("check the token that staged it: %w", err)
-		}
-		if !active {
-			return errors.New("the token that staged it has been revoked")
-		}
+	if err := a.tokenStillValid(tokens); err != nil {
+		return err
 	}
 	if now := ApprovalTarget(server); a.Target != "" && a.Target != now {
 		return fmt.Errorf("server %q was %s when it was staged and is %s now", a.Server, a.Target, now)
+	}
+	return nil
+}
+
+func (a Approval) tokenStillValid(tokens *TokenStore) error {
+	if a.RequestedToken == "" {
+		return nil
+	}
+	active, err := tokens.hasHash(a.RequestedToken)
+	if err != nil {
+		return fmt.Errorf("check the token that staged it: %w", err)
+	}
+	if !active {
+		return errors.New("the token that staged it has been revoked")
+	}
+	return nil
+}
+
+// AnsibleStillValid is RequestStillValid for an Ansible run, whose servers get
+// looks up. It also says when the approval is not for an Ansible run.
+func (a Approval) AnsibleStillValid(tokens *TokenStore, get func(string) (ServerRecord, error)) error {
+	if a.Ansible == nil || len(a.Ansible.Targets) == 0 {
+		return errors.New("the request does not say which Ansible run it is for")
+	}
+	if err := a.tokenStillValid(tokens); err != nil {
+		return err
+	}
+	for name, target := range a.Ansible.Targets {
+		server, err := get(name)
+		if err != nil {
+			return err
+		}
+		if now := ApprovalTarget(server); target != now {
+			return fmt.Errorf("server %q was %s when it was staged and is %s now", name, target, now)
+		}
 	}
 	return nil
 }
@@ -222,6 +276,8 @@ type approvalExtras struct {
 	RequestedToken string `json:"requested_token,omitempty"`
 	Target         string `json:"target,omitempty"`
 	ApprovedBy     string `json:"approved_by,omitempty"`
+
+	Ansible *ApprovalAnsible `json:"ansible,omitempty"`
 }
 
 func (e approvalExtras) empty() bool { return e == approvalExtras{} }
@@ -266,6 +322,9 @@ func (s *ApprovalStore) mergeExtras(approvals []Approval) {
 		a.RequestedToken = cmp.Or(a.RequestedToken, e.RequestedToken)
 		a.Target = cmp.Or(a.Target, e.Target)
 		a.ApprovedBy = cmp.Or(a.ApprovedBy, e.ApprovedBy)
+		if a.Ansible == nil {
+			a.Ansible = e.Ansible
+		}
 	}
 }
 
@@ -280,7 +339,7 @@ func (s *ApprovalStore) write(approvals []Approval) error {
 	for _, a := range approvals {
 		e := approvalExtras{RequestedBy: a.RequestedBy, Exec: a.Exec, ApprovedAt: a.ApprovedAt,
 			ExecutedAt: a.ExecutedAt, ExitCode: a.ExitCode, Error: a.Error,
-			RequestedToken: a.RequestedToken, Target: a.Target, ApprovedBy: a.ApprovedBy}
+			RequestedToken: a.RequestedToken, Target: a.Target, ApprovedBy: a.ApprovedBy, Ansible: a.Ansible}
 		if !e.empty() {
 			extras[a.ID] = e
 		}
@@ -387,10 +446,23 @@ func (s *ApprovalStore) StageRequest(server, command string, ttl time.Duration, 
 	if strings.TrimSpace(command) == "" {
 		return "", fmt.Errorf("command is required")
 	}
+	return s.stage(Approval{Server: server, Command: command, Exec: exec, Target: origin.Target}, ttl, origin)
+}
+
+// StageAnsible records a new pending approval for an Ansible run.
+func (s *ApprovalStore) StageAnsible(run ApprovalAnsible, ttl time.Duration, origin ApprovalOrigin) (string, error) {
+	command := "ansible-playbook " + run.Playbook
+	if run.Check {
+		command += " --check"
+	}
+	return s.stage(Approval{Server: ApprovalAnsibleServer, Command: command, Ansible: &run}, ttl, origin)
+}
+
+// stage adds approval, with an id and its times filled in, as a pending one.
+func (s *ApprovalStore) stage(approval Approval, ttl time.Duration, origin ApprovalOrigin) (string, error) {
 	if ttl <= 0 {
 		ttl = DefaultApprovalTTL
 	}
-	var result string
 	err := s.withWriteLock(func() error {
 		id, err := newApprovalID(s.entropy)
 		if err != nil {
@@ -402,27 +474,15 @@ func (s *ApprovalStore) StageRequest(server, command string, ttl time.Duration, 
 		}
 		now := s.clock()
 		markExpired(approvals, now)
-		approval := Approval{
-			ID:          id,
-			Server:      server,
-			Command:     command,
-			Status:      ApprovalPending,
-			Requested:   now.UTC(),
-			Expires:     now.UTC().Add(ttl),
-			RequestedBy: strings.TrimSpace(origin.Operator),
-			Exec:        exec,
-
-			RequestedToken: origin.TokenHash,
-			Target:         origin.Target,
-		}
-		approvals = append(approvals, approval)
-		if err := s.write(approvals); err != nil {
-			return err
-		}
-		result = approval.ID
-		return nil
+		approval.ID, approval.Status = id, ApprovalPending
+		approval.Requested, approval.Expires = now.UTC(), now.UTC().Add(ttl)
+		approval.RequestedBy, approval.RequestedToken = strings.TrimSpace(origin.Operator), origin.TokenHash
+		return s.write(append(approvals, approval))
 	})
-	return result, err
+	if err != nil {
+		return "", err
+	}
+	return approval.ID, nil
 }
 
 // decide transitions a pending approval identified by id into status. It

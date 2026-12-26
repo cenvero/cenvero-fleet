@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
-//go:build !windows
-
 package webui
 
 import (
@@ -16,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -51,7 +50,7 @@ func TestTermHelperProcess(t *testing.T) {
 		line := strings.TrimSpace(sc.Text())
 		switch line {
 		case "size":
-			w, h, _ := term.GetSize(int(os.Stdin.Fd()))
+			w, h, _ := term.GetSize(int(os.Stdout.Fd()))
 			fmt.Printf("size=%dx%d\r\n", w, h)
 		case "exit":
 			os.Exit(7)
@@ -441,6 +440,9 @@ func TestTerminalCloseSendsSIGTERM(t *testing.T) {
 
 // A child that ignores SIGTERM is still killed after termStopDelay.
 func TestTerminalCloseKillsChildIgnoringSIGTERM(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a program cannot ignore that its console closes")
+	}
 	s, base, _ := newTermServer(t)
 	setTermHelperSIGTERM(s, "ignore")
 	sum := closeTermAndWait(t, s, base, termStopDelay+15*time.Second)

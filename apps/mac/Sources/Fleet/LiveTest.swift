@@ -19,7 +19,7 @@ enum LiveTest {
         try? await Task.sleep(for: .seconds(1))
         NSApp.activate(ignoringOtherApps: true)
         guard let window = NSApp.windows.first(where: { $0.canBecomeMain }) else { print("BAD  no window"); exit(1) }
-        window.setFrame(NSRect(x: 0, y: 0, width: 1440, height: 940), display: true)
+        Snapshots.place(window)
         NSApp.appearance = NSAppearance(named: .darkAqua)
         do { try await use(model, window) } catch { check("no error", false, "\(error)") }
         print(failures == 0 ? "live test passed" : "live test: \(failures) problems")
@@ -82,6 +82,10 @@ enum LiveTest {
         try bytes.write(to: source)
         try await model.transfer(try await client.copy(from: ("", base + "/from.bin"), to: (name, base + "/a & b/copy 1.bin"), isFolder: false))
         check("a file arrives whole", (try? Data(contentsOf: URL(filePath: base + "/a & b/copy 1.bin"))) == bytes)
+        try Data("grüße\n".utf8).write(to: place.appending(path: "a & b/note.txt"))
+        let note = try await client.preview(base + "/a & b/note.txt", server: name)
+        check("a text file can be read", note.content == "grüße\n" && !note.binary, "\(note)")
+        try FileManager.default.removeItem(at: place.appending(path: "a & b/note.txt"))
         try await client.rename(base + "/a & b/copy 1.bin", to: "copy 2.bin", server: name)
         check("the folder lists it", try await client.folder(name, base + "/a & b").entries.map(\.name) == ["copy 2.bin"])
         try await client.delete(base + "/a & b", isFolder: true, server: name)
@@ -92,14 +96,63 @@ enum LiveTest {
         await until("what happened is in the history", "\(model.history.events.map(\.title))") { model.history.events.contains { $0.kind == .exec } }
         await Snapshots.shoot(window, "\(folder)/live-6-activity.png")
 
+        try await playbooks(model, window, client)
+
         // One agent dies.
         model.show(.home)
         if let text = ProcessInfo.processInfo.environment["FLEET_LIVE_PIDS"].flatMap({ try? String(contentsOfFile: $0, encoding: .utf8) }), let last = text.split(separator: "\n").last, let pid = Int32(last) {
             kill(pid, SIGKILL)
             await until("a dead server is noticed", seconds: 60, "\(model.servers.map { "\($0.name) \($0.health)" })") { model.servers.contains { $0.health == .offline } }
-            await until("and it is what the page is about", "\(model.headline) \(model.insights)") { model.headline == "One server needs you" }
+            // The build machine is busy, so there can be alerts about that, too.
+            await until("and it comes first", "\(model.headline) \(model.insights)") { model.visibleInsights.first?.kind == .offline }
             await Snapshots.shoot(window, "\(folder)/live-7-offline.png")
         } else { check("the agents' process ids are known", false) }
+    }
+
+    /// Installs Ansible into fleet's own folder and runs a real playbook, first as
+    /// a trial.
+    private static func playbooks(_ model: AppModel, _ window: NSWindow, _ client: FleetClient) async throws {
+        let books = model.playbooks
+        model.show(.playbooks)
+        check("this fleet can run playbooks", model.hello?.features.contains("ansible") == true, "\(model.hello?.features ?? [])")
+        await until("the app knows whether Ansible is there", "\(String(describing: books.status))") { books.status != nil }
+        await Snapshots.shoot(window, "\(folder)/live-8-ansible.png")
+        // The machine may have one of its own; the app installs only when there is none.
+        if books.status?.ready != true { books.install(in: model) }
+        await until("Ansible is ready", seconds: 150, "\(books.status?.install.log.suffix(6) ?? []) \(books.status?.install.error ?? "") \(books.status?.checks ?? [])") { books.status?.ready == true }
+
+        let place = URL(filePath: NSString(string: folder).deletingLastPathComponent).appending(path: "live-playbooks")
+        try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+        let file = FileManager.default.temporaryDirectory.appending(path: "fleet-live-\(UUID().uuidString.prefix(8))").path(percentEncoded: false)
+        try Data("""
+        - name: Try it out
+          hosts: env_prod
+          gather_facts: false
+          tasks:
+            - name: Write a file
+              ansible.builtin.copy: { content: "hello from {{ inventory_hostname }}\\n", dest: "\(file)-{{ inventory_hostname }}" }
+            - name: Read it
+              ansible.builtin.command: cat "\(file)-{{ inventory_hostname }}"
+              changed_when: false
+              check_mode: false
+              ignore_errors: "{{ ansible_check_mode }}"
+            - name: Only on the database
+              ansible.builtin.command: test db = "{{ fleet_tags.role }}"
+              changed_when: false
+        """.utf8).write(to: place.appending(path: "site.yml"))
+        books.add(place, in: model)
+        await until("the folder's playbook is in the library", "\(books.library.folders) \(model.notice?.text ?? "")") { books.playbook?.name == "site.yml" }
+        books.targets = Set(model.servers.filter { $0.group == "Production" }.map(\.name))
+        let names = books.targets.sorted()
+        books.start(trial: true, in: model)
+        await until("a trial run ends", seconds: 60, "\(String(describing: books.run?.state)) \(books.run?.error ?? "") \(model.notice?.text ?? "")") { books.run?.isOver == true && books.run?.check == true }
+        check("a trial changes nothing", names.allSatisfy { !FileManager.default.fileExists(atPath: "\(file)-\($0)") })
+        books.start(trial: false, in: model)
+        await until("a run ends", seconds: 60, "\(String(describing: books.run?.state)) \(books.run?.error ?? "") \(model.notice?.text ?? "")") { books.run?.isOver == true && books.run?.check == false }
+        check("it did its work on both servers", names.allSatisfy { (try? String(contentsOfFile: "\(file)-\($0)", encoding: .utf8)) == "hello from \($0)\n" }, "\(books.run?.output ?? [])")
+        let marks = Dictionary(uniqueKeysWithValues: (books.run?.tasks ?? []).map { task in (task.name, (task.results ?? []).sorted { $0.server < $1.server }.map(\.status)) })
+        check("the table shows what happened where", marks == ["Write a file": ["changed", "changed"], "Read it": ["ok", "ok"], "Only on the database": ["ok", "failed"]], "\(marks)")
+        await Snapshots.shoot(window, "\(folder)/live-9-playbook.png")
     }
 
     private static func terminal(_ window: NSWindow) -> TerminalView? {

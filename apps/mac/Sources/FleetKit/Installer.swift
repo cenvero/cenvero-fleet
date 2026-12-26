@@ -17,29 +17,58 @@ public struct Installer: Sendable {
         return FileManager.default.isExecutableFile(atPath: program.path) ? Installer(program: program) : nil
     }
 
+    public struct AppRelease: Decodable, Sendable, Equatable { public var version: String; public var available: Bool }
+
+    private struct Line: Decodable {
+        struct Result: Decodable { var path: String }
+        var stage: String?
+        var result: Result?
+        var app: AppRelease?
+        var error: String?
+    }
+
     /// Installs the current release and returns where it is.
     public func install(stage: @escaping @Sendable (Stage) async -> Void) async throws -> URL {
-        struct Line: Decodable {
-            struct Result: Decodable { var path: String }
-            var stage: String?
-            var result: Result?
-            var error: String?
-        }
+        guard let path = try await run(["install"], stage).result?.path else { throw Controller.Problem.failed("The installation ended without a result.") }
+        return URL(filePath: path)
+    }
+
+    /// Whether there is a newer version of this app. state is a private folder
+    /// that remembers the newest list of releases seen.
+    public func checkApp(current: String, state: URL) async throws -> AppRelease {
+        try await app(["app-check"], current, state) { _ in }
+    }
+
+    /// Puts the newest version of this app in the place of the one at bundle. The
+    /// running one goes on until it is started again.
+    public func updateApp(current: String, state: URL, bundle: URL, stage: @escaping @Sendable (Stage) async -> Void) async throws -> AppRelease {
+        try await app(["app-update", "--app", bundle.path(percentEncoded: false).replacing(/\/$/, with: "")], current, state, stage)
+    }
+
+    private func app(_ command: [String], _ current: String, _ state: URL, _ stage: @escaping @Sendable (Stage) async -> Void) async throws -> AppRelease {
+        try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        guard let release = try await run(command + ["--current", current, "--state", state.path(percentEncoded: false)], stage).app else { throw Controller.Problem.failed("The check ended without a result.") }
+        return release
+    }
+
+    /// Runs the helper and returns its last line.
+    private func run(_ arguments: [String], _ stage: @escaping @Sendable (Stage) async -> Void) async throws -> Line {
         let process = Process(), output = Pipe()
         process.executableURL = program
-        process.arguments = ["install"]
+        process.arguments = arguments
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         try process.run()
         return try await withTaskCancellationHandler {
+            var last = Line()
             for try await text in output.fileHandleForReading.bytes.lines {
                 guard let line = try? JSONDecoder().decode(Line.self, from: Data(text.utf8)) else { continue }
                 if let name = line.stage, let now = Stage(rawValue: name) { await stage(now) }
                 if let error = line.error { throw Controller.Problem.failed(error) }
-                if let result = line.result { return URL(filePath: result.path) }
+                last = line
             }
-            throw Controller.Problem.failed("The installation ended without a result.")
+            return last
         } onCancel: { process.terminate() }
     }
 }

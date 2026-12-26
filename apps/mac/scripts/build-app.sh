@@ -1,20 +1,46 @@
 #!/usr/bin/env bash
-# build-app.sh [OUTPUT_FOLDER]: builds Fleet.app (release, ad-hoc signed).
+# build-app.sh [OUTPUT_FOLDER]: builds Fleet.app (release).
+#
+#   APP_VERSION     version of the app (default: the one in Info.plist)
+#   APP_UNIVERSAL=1 for Apple silicon and Intel; otherwise for this Mac only
+#   APP_IDENTITY    code signing identity ("Developer ID Application: ...");
+#                   without it the app is signed for this Mac only (ad hoc)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out=${1:-.build/app}; mkdir -p "$out"; app="$(cd "$out" && pwd)/Fleet.app"
-swift build -c release --product Fleet
-bin=$(swift build -c release --show-bin-path)
+arches=(); goarches=("$(go env GOARCH)")
+if [ "${APP_UNIVERSAL:-}" = 1 ]; then arches=(--arch arm64 --arch x86_64); goarches=(arm64 amd64); fi
+swift build -c release --product Fleet ${arches[@]+"${arches[@]}"}
+bin=$(swift build -c release --show-bin-path ${arches[@]+"${arches[@]}"})
+
 rm -rf "$app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Helpers"
 cp "$bin/Fleet" "$app/Contents/MacOS/Fleet"
 cp Resources/Info.plist "$app/Contents/Info.plist"
-# Installs fleet where it is missing; the same Go code that updates fleet.
-(cd ../.. && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$app/Contents/Helpers/fleet-setup" ./cmd/fleet-setup)
+if [ -n "${APP_VERSION:-}" ]; then
+  version=${APP_VERSION#v}
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "APP_VERSION must be like 1.2.3" >&2; exit 1; }
+  plutil -replace CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
+  plutil -replace CFBundleVersion -string "$version" "$app/Contents/Info.plist"
+fi
+
+# Installs fleet where it is missing and updates this app; the same Go code
+# that updates fleet.
+helpers=()
+for arch in "${goarches[@]}"; do
+  (cd ../.. && CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" go build -trimpath -ldflags "-s -w" -o "$app/Contents/Helpers/fleet-setup-$arch" ./cmd/fleet-setup)
+  helpers+=("$app/Contents/Helpers/fleet-setup-$arch")
+done
+lipo -create -output "$app/Contents/Helpers/fleet-setup" "${helpers[@]}"; rm "${helpers[@]}"
+
 # Resources of the packages the app uses.
 find "$bin" -maxdepth 1 -name '*.bundle' -exec cp -R {} "$app/Contents/Resources/" \;
 xcrun actool Resources/AppIcon.icon Resources/Assets.xcassets --compile "$app/Contents/Resources" --app-icon AppIcon --accent-color AccentColor \
   --output-partial-info-plist "$out/icon.plist" --platform macosx --minimum-deployment-target 26.0 --target-device mac >/dev/null
-codesign --force --sign - --options runtime "$app/Contents/Helpers/fleet-setup"
-codesign --force --sign - --options runtime "$app"
-codesign --verify --strict "$app"
+
+# From the inside out: the app's signature covers the helper's.
+sign=(--force --options runtime --sign "${APP_IDENTITY:--}")
+[ -z "${APP_IDENTITY:-}" ] || sign+=(--timestamp)
+codesign "${sign[@]}" "$app/Contents/Helpers/fleet-setup"
+codesign "${sign[@]}" "$app"
+codesign --verify --deep --strict "$app"
 echo "$app"

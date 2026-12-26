@@ -67,7 +67,11 @@ type Manifest struct {
 	Channels      map[string]ChannelInfo           `json:"channels"`
 	Binaries      map[string]map[string]BinaryInfo `json:"binaries"`
 	AgentBinaries map[string]map[string]BinaryInfo `json:"agent_binaries"`
-	GeneratedAt   string                           `json:"generated_at,omitempty"`
+	// AppChannels and Apps are the desktop apps, by channel, and by version and
+	// target. They have versions of their own (see app.go).
+	AppChannels map[string]ChannelInfo           `json:"app_channels,omitempty"`
+	Apps        map[string]map[string]BinaryInfo `json:"apps,omitempty"`
+	GeneratedAt string                           `json:"generated_at,omitempty"`
 	// IssuedAt and ExpiresAt (RFC 3339, UTC) bound when the signed manifest
 	// may be used; Sequence grows with every signing. All three are covered by
 	// the manifest signature: an expired manifest is refused, and a client

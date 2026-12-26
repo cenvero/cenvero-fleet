@@ -115,6 +115,7 @@ struct MeterPanel: View {
             }
             .chartXAxis(.hidden).chartYAxis(.hidden).chartYScale(domain: 0...1)
             .frame(height: 62)
+            .overlay { if series.count < 2 { Text(value == nil ? "No reading" : "The curve starts with the next readings").font(.system(size: 12)).foregroundStyle(Ink.text3) } }
             .accessibilityLabel("\(title) in the last 24 hours, now \(value?.percent ?? "unknown")")
         }
         .panel(padding: 18)

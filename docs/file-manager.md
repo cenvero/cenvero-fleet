@@ -555,7 +555,7 @@ the transfers dock. The same secure transfer engine runs underneath.
   that refuses `ssh` while a command policy is configured, host-key pinning and the audit
   log (`webui.terminal`) all apply. Up to 8 at once, each watched by up to 4 browser
   tabs. *Close* ends the shell; one that no browser tab has watched for 15 minutes is
-  ended as well. Needs a Linux or macOS controller.
+  ended as well. On a Windows controller it needs Windows 10 (1809) or later.
 
 ### How Control runs commands
 
