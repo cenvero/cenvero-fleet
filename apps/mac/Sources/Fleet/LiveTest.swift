@@ -86,6 +86,16 @@ enum LiveTest {
         await until("a closed window ends its terminal") { terminal(name) == nil }
         window.makeKeyAndOrderFront(nil)
 
+        // The same in a tab of the main window, which goes on while another page is shown.
+        model.terminal(on: name)
+        await until("a session opens in a tab", "\(model.terminals.sessions.count)") { model.terminals.current?.lastLines(3).contains("$") == true || model.terminals.current?.lastLines(3).contains("%") == true || model.terminals.current?.lastLines(3).contains("#") == true }
+        await Snapshots.shoot(window, "\(folder)/live-5c-tab.png")
+        model.show(.home)
+        model.terminals.current?.session.view.send(txt: "echo \"still-$((40+2))\"\n")
+        await until("it goes on in the background", model.terminals.current?.lastLines(6) ?? "") { model.terminals.current?.lastLines(6).contains("still-42") == true }
+        if let tab = model.terminals.current { model.terminals.close(tab.id) }
+        check("a closed tab is gone", model.terminals.sessions.isEmpty)
+
         let place = FileManager.default.temporaryDirectory.appending(path: "fleet live ü \(UUID().uuidString.prefix(6))")
         try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
         let base = place.resolvingSymlinksInPath().path(percentEncoded: false).replacing(/\/$/, with: "")
