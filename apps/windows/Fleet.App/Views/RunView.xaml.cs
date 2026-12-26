@@ -11,7 +11,7 @@ namespace Fleet.App.Views;
 /// A run of a playbook: what it waits for, every step on every server, and what
 /// one of them came to. The same for Fleet's own playbooks and for those of Ansible.
 /// </summary>
-public sealed partial class RunView : UserControl
+public sealed partial class RunView : UserControl, IDrawn
 {
     /// <summary>What the names of the steps and a cell with words need. Where that is too much, the cells shrink to signs.</summary>
     private const int Title = 170, Word = 100, Between = 6;
@@ -28,8 +28,17 @@ public sealed partial class RunView : UserControl
     {
         this.books = books;
         InitializeComponent();
-        ActualThemeChanged += (_, _) => { shape = ""; Show(); };
-        SizeChanged += (_, _) => { if (books.Run is { } run && Fits(run) != wide) Show(); };
+        SizeChanged += (_, _) =>
+        {
+            if (books.Run is not { } run) return;
+            if (Fits(run) != wide) Show(); else if (wide) Table.Width = ActualWidth;
+        };
+    }
+
+    public void Redraw()
+    {
+        shape = "";
+        Show();
     }
 
     public void Show()
@@ -47,7 +56,7 @@ public sealed partial class RunView : UserControl
         var now = $"{wide} {run.Id} {string.Join(',', tasks.Select(t => t.Id))}";
         if (now != shape) Build(run, tasks);
         shape = now;
-        foreach (var name in run.Servers) if (names.TryGetValue(name, out var text)) text.Foreground = Paint.Brush(tasks.Exists(t => t.Results.Exists(r => r.Server == name && r.IsBad && !r.Ignored)) ? "InkRed" : "InkText", ActualTheme);
+        foreach (var name in run.Servers) if (names.TryGetValue(name, out var text)) text.Foreground = Paint.Brush(tasks.Exists(t => t.Results.Exists(r => r.Server == name && r.IsBad && !r.Ignored)) ? "InkRed" : "InkText");
         foreach (var task in tasks)
             foreach (var on in run.Servers)
             {
@@ -88,6 +97,8 @@ public sealed partial class RunView : UserControl
         Table.Children.Clear();
         Table.RowDefinitions.Clear();
         Table.ColumnDefinitions.Clear();
+        // In a scroller nothing would hold the words back.
+        Table.Width = wide && ActualWidth > 1 ? ActualWidth : double.NaN;
         if (tasks.Count == 0) return;
         Table.ColumnDefinitions.Add(new ColumnDefinition { Width = wide ? new GridLength(1.6, GridUnitType.Star) : new GridLength(230), MinWidth = Title });
         foreach (var _ in run.Servers) Table.ColumnDefinitions.Add(new ColumnDefinition { Width = wide ? new GridLength(1, GridUnitType.Star) : new GridLength(44), MinWidth = wide ? Word : 0 });
@@ -132,10 +143,10 @@ public sealed partial class RunView : UserControl
             "running" => ("\uE712", books.Run?.IsAsking == true ? "Waits" : "Running", "InkAccent"),
             _ => ("", "", "InkText3"),
         };
-        var brush = Paint.Brush(color, ActualTheme);
+        var brush = Paint.Brush(color);
         (cell.Sign.Glyph, cell.Sign.Foreground) = (sign, brush);
         if (cell.Words is { } text) (text.Text, text.Foreground) = (words, brush);
-        cell.Cell.Background = Paint.Brush(chosen ? "Chosen" : "Field", ActualTheme);
+        cell.Cell.Background = Paint.Brush(chosen ? "Chosen" : "Field");
         if (!chosen) cell.Cell.Background.Opacity = 0;
         cell.Cell.IsEnabled = result is not null;
         ToolTipService.SetToolTip(cell.Cell, string.IsNullOrEmpty(result?.Message) ? null : result.Message);
@@ -179,8 +190,8 @@ public sealed partial class RunView : UserControl
             var kind = line.StartsWith('+') && !line.StartsWith("+++", StringComparison.Ordinal) ? "InkGreen" : line.StartsWith('-') && !line.StartsWith("---", StringComparison.Ordinal) ? "InkRed" : null;
             Diff.Children.Add(new Border
             {
-                Padding = new Thickness(22, 2, 22, 3), Background = kind is null ? null : new SolidColorBrush(Paint.Fade(Paint.Color(kind, ActualTheme), 0.1)),
-                Child = new TextBlock { Text = line, Style = Paint.Style("Code"), Foreground = Paint.Brush(kind ?? "InkText2", ActualTheme), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true },
+                Padding = new Thickness(22, 2, 22, 3), Background = kind is null ? null : new SolidColorBrush(Paint.Fade(Paint.Color(kind), 0.1)),
+                Child = new TextBlock { Text = line, Style = Paint.Style("Code"), Foreground = Paint.Brush(kind ?? "InkText2"), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true },
             });
         }
     }

@@ -9,6 +9,12 @@ using Windows.UI.ViewManagement;
 
 namespace Fleet.App.Controls;
 
+/// <summary>Something with colors that were chosen in code, and have to be chosen again when the window turns light or dark.</summary>
+public interface IDrawn
+{
+    void Redraw();
+}
+
 /// <summary>The colors of Theme.xaml for what is drawn in code.</summary>
 public static class Paint
 {
@@ -19,7 +25,14 @@ public static class Paint
     public static bool Moves => Preferences.AnimationsEnabled || Script.Active;
     public static bool HighContrast => Accessibility.HighContrast;
 
-    /// <summary>What the window shows now; for things that are not in it yet.</summary>
+    /// <summary>Has everything below an element choose its colors again.</summary>
+    public static void Redraw(DependencyObject item)
+    {
+        if (item is IDrawn drawn) drawn.Redraw();
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(item); i++) Redraw(VisualTreeHelper.GetChild(item, i));
+    }
+
+    /// <summary>What the window shows now. What is not in it yet cannot know, and what is in it learns it late.</summary>
     public static ElementTheme Theme { get; set; } = ElementTheme.Dark;
 
     public static Brush Find(string name, ElementTheme theme = ElementTheme.Default)

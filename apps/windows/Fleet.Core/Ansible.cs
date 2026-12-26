@@ -145,7 +145,7 @@ public sealed class Undo
 public sealed class Question
 {
     /// <summary>Another one each time something is asked.</summary>
-    public string Id { get; set => field = value ?? ""; } = "";
+    public int Id { get; set; }
     public string Text { get; set => field = value ?? ""; } = "";
     public List<string> Servers { get; set => field = value ?? []; } = [];
 }

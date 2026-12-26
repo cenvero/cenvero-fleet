@@ -333,6 +333,11 @@ public static class Known
         return parts;
     }
 
+    private static readonly HashSet<string> OfTheSystem = ["ssh", "sshd", "cron", "crond", "chrony", "chronyd", "systemd-timesyncd", "cenvero-fleet-agent", "fleet-agent", "termservice"];
+
+    /// <summary>What a server is there for comes before what every server has.</summary>
+    public static bool IsOfTheSystem(Api.Service service) => OfTheSystem.Contains(Short(service.Name));
+
     /// <summary>Whether a service is worth showing without being asked.</summary>
     public static bool Matters(Api.Service service) => service.Tracked || service.Failed || (service.IsRunning && Services.ContainsKey(Short(service.Name)));
 }

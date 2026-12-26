@@ -12,7 +12,7 @@ namespace Fleet.App.Views;
 /// One playbook: its steps as a path and beside it where it runs, what it asks and the
 /// button that starts it. While it runs, what happens takes the place of the path.
 /// </summary>
-public sealed partial class BookPage : Page
+public sealed partial class BookPage : Page, IDrawn
 {
     private readonly MainWindow main = MainWindow.Current;
     private PlaybookModel books = null!;
@@ -51,9 +51,14 @@ public sealed partial class BookPage : Page
         Root.IsOn = main.Model.Playbooks.AsRoot;
         RootRow.Visibility = books is AnsibleModel ? Visibility.Visible : Visibility.Collapsed;
         books.PropertyChanged += Changed;
-        ActualThemeChanged += (_, _) => { shownBook = shownInputs = null; Show(); };
         showsRun = books is AnsibleModel || books.Run is { IsOver: false };
         shownRun = books.Run?.Id;
+        Show();
+    }
+
+    public void Redraw()
+    {
+        shownBook = shownInputs = null;
         Show();
     }
 

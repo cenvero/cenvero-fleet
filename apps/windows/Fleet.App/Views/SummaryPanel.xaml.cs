@@ -6,7 +6,7 @@ using Fleet.App.Controls;
 namespace Fleet.App.Views;
 
 /// <summary>How a server is, at one glance: its readings, what runs there, its storage, what happened and what it is.</summary>
-public sealed partial class SummaryPanel : UserControl
+public sealed partial class SummaryPanel : UserControl, IDrawn
 {
     private const int MostServices = 3, MostFolders = 6, MostEvents = 3;
     private readonly MainWindow main = MainWindow.Current;
@@ -24,7 +24,6 @@ public sealed partial class SummaryPanel : UserControl
         ServicesTitle.Followed += openServices;
         EventsTitle.Followed += () => main.Go("activity");
         StorageTitle.Followed += Look;
-        ActualThemeChanged += (_, _) => ShowJobs();
         // In a small window the two halves stand below each other.
         SizeChanged += (_, args) =>
         {
@@ -38,6 +37,8 @@ public sealed partial class SummaryPanel : UserControl
         ShowStorage();
         ShowFacts();
     }
+
+    public void Redraw() => ShowJobs();
 
     private JobCenter Center => main.Model.Jobs;
 
@@ -85,7 +86,7 @@ public sealed partial class SummaryPanel : UserControl
     {
         ServicesBusy.IsActive = services is null;
         ServicesBusy.Visibility = services is null ? Visibility.Visible : Visibility.Collapsed;
-        List<Api.Service> shown = [.. (services ?? []).Where(Known.Matters).OrderBy(s => !s.Failed).ThenBy(s => s.Title, StringComparer.CurrentCultureIgnoreCase).Take(MostServices)];
+        List<Api.Service> shown = [.. (services ?? []).Where(Known.Matters).OrderBy(s => !s.Failed).ThenBy(Known.IsOfTheSystem).ThenBy(s => s.Title, StringComparer.CurrentCultureIgnoreCase).Take(MostServices)];
         NoServices.Visibility = services is not null && shown.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         Services.Children.Clear();
         foreach (var service in shown) Services.Children.Add(Line(service));
@@ -146,13 +147,13 @@ public sealed partial class SummaryPanel : UserControl
     {
         Bar.Children.Clear();
         Bar.ColumnDefinitions.Clear();
-        Bar.Background = Paint.Brush("Soft", ActualTheme);
+        Bar.Background = Paint.Brush("Soft");
         Legend.Children.Clear();
         var alarm = (double)used / total > 0.85;
         string[] inks = alarm ? ["LightRed", "AccentFill", "Heat2"] : ["AccentFill", "Heat3", "Heat2"];
         for (var i = 0; i < parts.Count; i++)
         {
-            var ink = Paint.Brush(Paint.HighContrast ? i % 2 == 0 ? "AccentFill" : "InkText3" : inks[Math.Min(i, 2)], ActualTheme);
+            var ink = Paint.Brush(Paint.HighContrast ? i % 2 == 0 ? "AccentFill" : "InkText3" : inks[Math.Min(i, 2)]);
             Bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(parts[i].Bytes, GridUnitType.Star) });
             var piece = new Border { Background = ink };
             Grid.SetColumn(piece, i);
@@ -184,7 +185,7 @@ public sealed partial class SummaryPanel : UserControl
         var line = new Grid
         {
             ColumnSpacing = 16, ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } },
-            Children = { new FontIcon { Glyph = isFile ? "\uE8A5" : "\uE8B7", FontSize = 17, Foreground = Paint.Brush("InkSign", ActualTheme) }, words, size },
+            Children = { new FontIcon { Glyph = isFile ? "\uE8A5" : "\uE8B7", FontSize = 17, Foreground = Paint.Brush("InkSign") }, words, size },
         };
         var button = new Button { Content = line, Style = Paint.Style("QuietButton"), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(14, 12, 14, 13) };
         AutomationProperties.SetName(button, $"{item.Path}, {size.Text}");
@@ -212,7 +213,7 @@ public sealed partial class SummaryPanel : UserControl
     private Grid Happened(string when, bool isBad, string title, string more)
     {
         var words = new TextBlock { Style = Paint.Style("Reading"), FontSize = 17, TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
-        words.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = title, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = Paint.Brush("InkText", ActualTheme) });
+        words.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = title, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = Paint.Brush("InkText") });
         if (more.Length > 0) words.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = "  " + more });
         var light = new Light { Health = isBad ? Health.Attention : Health.Ok };
         Grid.SetColumn(light, 1);

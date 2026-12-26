@@ -83,7 +83,7 @@ public sealed partial class ComparePage : Page
     {
         var words = new TextBlock { Text = text, Style = Paint.Style("Section"), FontSize = size, MaxLines = 3, IsTextSelectionEnabled = true };
         FrameworkElement more = isBusy ? new ProgressRing { Width = 22, Height = 22, HorizontalAlignment = HorizontalAlignment.Left } : new TextBlock { Text = note ?? (servers.Count == 1 ? "On one server" : $"On {servers.Count} servers"), Style = Paint.Style("Reading") };
-        if (isOdd && more is TextBlock odd) odd.Foreground = Paint.Brush("NeedText", ActualTheme);
+        if (isOdd && more is TextBlock odd) odd.Foreground = Paint.Brush("NeedText");
         var names = new FlowPanel { Gap = 8 };
         ServerMenu.Chips(names, servers, name => main.Open(name));
         return new Border { Style = Paint.Style(isOdd ? "NeedTile" : "TileBox"), MinHeight = 168, Child = new StackPanel { Spacing = 5, Children = { words, more, new Border { Margin = new Thickness(0, 17, 0, 0), Child = names } } } };

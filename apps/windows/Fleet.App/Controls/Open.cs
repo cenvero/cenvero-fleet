@@ -9,7 +9,7 @@ using Windows.Foundation;
 namespace Fleet.App.Controls;
 
 /// <summary>The window's ground: a wide warm glow at the top right and a faint cool one at the bottom left.</summary>
-public sealed partial class Backdrop : Grid
+public sealed partial class Backdrop : Grid, IDrawn
 {
     private readonly Rectangle warm = new(), cool = new();
 
@@ -20,13 +20,14 @@ public sealed partial class Backdrop : Grid
         Children.Add(warm);
         Children.Add(cool);
         SizeChanged += (_, _) => Draw();
-        ActualThemeChanged += (_, _) => Draw();
     }
+
+    public void Redraw() => Draw();
 
     private void Draw()
     {
         if (ActualWidth < 1 || Paint.HighContrast) { warm.Fill = cool.Fill = null; return; }
-        var light = ActualTheme == ElementTheme.Light;
+        var light = Paint.Theme == ElementTheme.Light;
         warm.Fill = Glow(new Point(ActualWidth * 0.86, -ActualHeight * 0.08), 1100, 620, Paint.Rgb(0xFF8B48).Fade(light ? 0.2 : 0.13), 0.62);
         cool.Fill = light ? null : Glow(new Point(ActualWidth * 0.12, ActualHeight * 1.1), 900, 700, Paint.Rgb(0x78826E).Fade(0.07), 0.6);
     }
@@ -104,7 +105,7 @@ public sealed partial class SectionTitle : Grid
 }
 
 /// <summary>What kind of step something is, as a sign on a soft ground.</summary>
-public sealed partial class KindSign : Grid
+public sealed partial class KindSign : Grid, IDrawn
 {
     private readonly FontIcon icon = new();
 
@@ -116,8 +117,9 @@ public sealed partial class KindSign : Grid
         Children.Add(icon);
         Size = 40;
         Loaded += (_, _) => Draw();
-        ActualThemeChanged += (_, _) => Draw();
     }
+
+    public void Redraw() => Draw();
 
     /// <summary>40 on a card, 56 on the path of a playbook.</summary>
     public double Size { get; set { field = value; (Width, Height, CornerRadius, icon.FontSize) = (value, value, new CornerRadius(Math.Round(value / 3)), value * 0.4); } }
@@ -128,7 +130,7 @@ public sealed partial class KindSign : Grid
         "package" => "\uE7B8", "service" => "\uE713", "file" => "\uE8A5", "updates" => "\uE896", "restart" => "\uE72C", "wait" => "\uE823", "ask" => "\uE8BD", "command" => "\uE756", _ => "\uE945",
     };
 
-    private void Draw() => (Background, BorderBrush, icon.Foreground) = (Paint.Brush("SignFill", ActualTheme), Paint.Brush("TileEdge", ActualTheme), Paint.Brush("InkSign", ActualTheme));
+    private void Draw() => (Background, BorderBrush, icon.Foreground) = (Paint.Brush("SignFill"), Paint.Brush("TileEdge"), Paint.Brush("InkSign"));
 }
 
 /// <summary>What code adds to tiles: they lift a little under the pointer, and on a light ground they cast a soft shadow.</summary>
@@ -137,7 +139,7 @@ public static class Tiles
     public static void Settle(UIElement tile)
     {
         if (Paint.Moves) tile.TranslationTransition ??= new Vector3Transition { Duration = TimeSpan.FromMilliseconds(180) };
-        var light = tile is FrameworkElement { ActualTheme: ElementTheme.Light } && !Paint.HighContrast;
+        var light = Paint.Theme == ElementTheme.Light && !Paint.HighContrast;
         tile.Shadow = light ? (ThemeShadow)Application.Current.Resources["SoftShadow"] : null;
         tile.Translation = new System.Numerics.Vector3(0, 0, light ? 14 : 0);
     }

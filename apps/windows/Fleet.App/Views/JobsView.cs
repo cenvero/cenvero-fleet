@@ -18,7 +18,7 @@ public sealed partial class JobsView : UserControl
     {
         this.main = main;
         Width = 460;
-        nothing.Children.Add(new FontIcon { Glyph = "\uE9D5", FontSize = 32, Foreground = Paint.Brush("InkText3", ActualTheme) });
+        nothing.Children.Add(new FontIcon { Glyph = "\uE9D5", FontSize = 32, Foreground = Paint.Brush("InkText3") });
         nothing.Children.Add(new TextBlock { Text = "Nothing yet", Style = Paint.Style("RowName"), HorizontalAlignment = HorizontalAlignment.Center });
         nothing.Children.Add(new TextBlock { Text = "Restarts, updates and everything else you ask your servers to do shows up here.", Style = Paint.Style("Reading"), HorizontalTextAlignment = TextAlignment.Center });
         Content = new ScrollViewer { MaxHeight = 560, Content = new Grid { Children = { list, nothing } } };

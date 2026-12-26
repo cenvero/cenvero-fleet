@@ -19,7 +19,7 @@ using Path = Microsoft.UI.Xaml.Shapes.Path;
 namespace Fleet.App.Controls;
 
 /// <summary>A status light. Its color is always repeated in words next to it.</summary>
-public sealed partial class Light : Grid
+public sealed partial class Light : Grid, IDrawn
 {
     private readonly Ellipse glow = new(), bulb = new();
 
@@ -32,8 +32,9 @@ public sealed partial class Light : Grid
         Size = 9;
         Health = Health.Pending;
         Loaded += (_, _) => Health = Health;
-        ActualThemeChanged += (_, _) => Health = Health;
     }
+
+    public void Redraw() => Health = Health;
 
     public double Size
     {
@@ -53,9 +54,9 @@ public sealed partial class Light : Grid
         set
         {
             field = value;
-            var color = Paint.Color("Light" + value switch { Health.Ok => "Green", Health.Attention or Health.Offline => "Red", _ => "Off" }, ActualTheme);
+            var color = Paint.Color("Light" + value switch { Health.Ok => "Green", Health.Attention or Health.Offline => "Red", _ => "Off" });
             // On a light ground a light does not glow.
-            glow.Fill = Paint.HighContrast || ActualTheme == ElementTheme.Light ? null : new RadialGradientBrush
+            glow.Fill = Paint.HighContrast || Paint.Theme == ElementTheme.Light ? null : new RadialGradientBrush
             {
                 GradientStops = { new GradientStop { Offset = 0.3, Color = color.Fade(0.34) }, new GradientStop { Offset = 0.62, Color = color.Fade(0.1) }, new GradientStop { Offset = 1, Color = color.Fade(0) } },
             };
@@ -65,7 +66,7 @@ public sealed partial class Light : Grid
 }
 
 /// <summary>How busy a server is: fine lines, lit up as far as it is. They fill the width they get.</summary>
-public sealed partial class Slats : Grid
+public sealed partial class Slats : Grid, IDrawn
 {
     private const double Thickness = 2;
     // Clipped, not redrawn, when the load changes: the compositor moves the edge.
@@ -81,8 +82,9 @@ public sealed partial class Slats : Grid
         Children.Add(dark);
         Children.Add(lit);
         SizeChanged += (_, _) => Build();
-        ActualThemeChanged += (_, _) => { built = 0; Build(); };
     }
+
+    public void Redraw() { built = 0; Build(); }
 
     public int Count { get; set; } = 34;
     public double Load { get; set { field = value; Light(); } }
@@ -96,11 +98,11 @@ public sealed partial class Slats : Grid
         // On half pixels, so that all lines are equally sharp.
         for (var i = 0; i < Count; i++) path.Append(FormattableString.Invariant($"M{Math.Round(i * pitch) + Thickness / 2},{Thickness / 2} V{ActualHeight - Thickness / 2} "));
         (dark.Data, lit.Data) = (Paint.Shape(path.ToString()), Paint.Shape(path.ToString()));
-        dark.Stroke = Paint.Brush("Slat", ActualTheme);
+        dark.Stroke = Paint.Brush("Slat");
         lit.Stroke = new LinearGradientBrush
         {
             MappingMode = BrushMappingMode.Absolute, StartPoint = new Point(0, 0), EndPoint = new Point(built, 0),
-            GradientStops = { new GradientStop { Offset = 0.5, Color = Paint.Color("SlatLit", ActualTheme) }, new GradientStop { Offset = 0.75, Color = Paint.Color("SlatBright", ActualTheme) } },
+            GradientStops = { new GradientStop { Offset = 0.5, Color = Paint.Color("SlatLit") }, new GradientStop { Offset = 0.75, Color = Paint.Color("SlatBright") } },
         };
         var visual = ElementCompositionPreview.GetElementVisual(lit);
         edge = visual.Compositor.CreateInsetClip(0, -2, edge?.RightInset ?? (float)built, -2);
@@ -125,7 +127,7 @@ public sealed partial class Slats : Grid
 /// The computer with the fleet's heartbeat on its screen, drawn as on the website. It is
 /// the same dark thing in a light window, too. The glow behind it is part of it.
 /// </summary>
-public sealed partial class Computer : Grid
+public sealed partial class Computer : Grid, IDrawn
 {
     /// <summary>The drawing's own size; its foot is a line at 135.</summary>
     private const float Wide = 176, High = 142;
@@ -150,8 +152,9 @@ public sealed partial class Computer : Grid
             canvas.RemoveFromVisualTree();
             canvas = null;
         };
-        ActualThemeChanged += (_, _) => canvas?.Invalidate();
     }
+
+    public void Redraw() => canvas?.Invalidate();
 
     /// <summary>What the glow needs around the drawing.</summary>
     private double Room => (double.IsNaN(Width) ? 212 : Width) * 0.42;
@@ -175,7 +178,7 @@ public sealed partial class Computer : Grid
         var drawing = args.DrawingSession;
         var scale = (float)(Width / Wide);
         var contrast = Paint.HighContrast;
-        var light = ActualTheme == ElementTheme.Light;
+        var light = Paint.Theme == ElementTheme.Light;
         if (!contrast && Connected)
         {
             // Warm air behind it.
@@ -187,9 +190,9 @@ public sealed partial class Computer : Grid
         }
         drawing.Transform = Matrix3x2.CreateScale(scale) * Matrix3x2.CreateTranslation((float)Room, (float)Room);
 
-        var body = contrast ? Paint.Color("Canvas", ActualTheme) : Paint.Rgb(0x191A17);
-        var ink = contrast ? Paint.Color("InkText", ActualTheme) : Paint.Rgb(light ? 0xF6F4ECu : 0xE4E3D7u);
-        var lit = contrast ? Paint.Color("AccentFill", ActualTheme) : Connected ? Paint.Rgb(0xFF914A) : Paint.Rgb(0x8F9087);
+        var body = contrast ? Paint.Color("Canvas") : Paint.Rgb(0x191A17);
+        var ink = contrast ? Paint.Color("InkText") : Paint.Rgb(light ? 0xF6F4ECu : 0xE4E3D7u);
+        var lit = contrast ? Paint.Color("AccentFill") : Connected ? Paint.Rgb(0xFF914A) : Paint.Rgb(0x8F9087);
         using var round = new CanvasStrokeStyle { LineJoin = CanvasLineJoin.Round, StartCap = CanvasCapStyle.Round, EndCap = CanvasCapStyle.Round };
         const float line = 1.4f;
 
@@ -236,6 +239,6 @@ public sealed partial class Computer : Grid
         drawing.DrawLine(31, 112, 123, 112, ink.Fade(0.75), line, keys);
         drawing.DrawLine(26, 116, 128, 116, ink.Fade(0.75), line, keys);
         drawing.DrawLine(19, 120, 135, 120, ink.Fade(0.75), line, keys);
-        if (!light) drawing.DrawLine(3, 135, 170, 135, Paint.Color("Cable", ActualTheme), 1);
+        if (!light) drawing.DrawLine(3, 135, 170, 135, Paint.Color("Cable"), 1);
     }
 }

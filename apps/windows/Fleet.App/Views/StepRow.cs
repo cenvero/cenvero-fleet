@@ -168,7 +168,7 @@ internal sealed partial class StepRow : UserControl
         foreach (var (field, error) in errors) error.Text = problems.FirstOrDefault(p => p.Field == field)?.Text;
         var first = problems.Count > 0 ? problems[0] : null;
         var isSaidHere = first is not null && (!IsOpen || !errors.ContainsKey(first.Field));
-        summary.Text = isSaidHere ? first!.Text : owner.Editor.Summary(Step);
+        summary.Text = isSaidHere ? first!.Text == "This is needed" ? "Something is missing here" : first.Text : owner.Editor.Summary(Step);
         summary.Style = Paint.Style(isSaidHere ? "ReadingAlarm" : "Reading");
         (summary.TextWrapping, summary.TextTrimming) = (TextWrapping.NoWrap, TextTrimming.CharacterEllipsis);
     }

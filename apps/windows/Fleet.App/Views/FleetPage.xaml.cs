@@ -10,7 +10,7 @@ using Windows.System.Power;
 namespace Fleet.App.Views;
 
 /// <summary>All servers, or those of one group.</summary>
-public sealed partial class FleetPage : Page
+public sealed partial class FleetPage : Page, Controls.IDrawn
 {
     private readonly MainWindow main = MainWindow.Current;
     private string? group;
@@ -28,7 +28,6 @@ public sealed partial class FleetPage : Page
         };
         Units.AllWanted += Show;
         Units.LinesWanted += lines => { main.Preferences.Lines = lines; main.Preferences.Save(); Show(); };
-        ActualThemeChanged += (_, _) => { if (IsLoaded) Show(); };
         Units.Opened += (server, unit) =>
         {
             // The tile grows into the top of the next page.
@@ -36,6 +35,8 @@ public sealed partial class FleetPage : Page
             main.Open(server);
         };
     }
+
+    public void Redraw() { if (IsLoaded) Show(); }
 
     protected override void OnNavigatedTo(NavigationEventArgs args)
     {

@@ -19,7 +19,7 @@ public sealed record WireEnd(string Name, Point At, bool Live);
 /// travels along each now and then. The compositor moves them, so they are smooth
 /// whatever the app does.
 /// </summary>
-public sealed partial class Wires : Grid
+public sealed partial class Wires : Grid, IDrawn
 {
     private const double Travel = 6.5;
     private readonly Compositor compositor;
@@ -32,8 +32,9 @@ public sealed partial class Wires : Grid
         AutomationProperties.SetAccessibilityView(this, AccessibilityView.Raw);
         IsHitTestVisible = false;
         compositor = ElementCompositionPreview.GetElementVisual(this).Compositor;
-        ActualThemeChanged += (_, _) => Draw();
     }
+
+    public void Redraw() => Draw();
 
     /// <summary>Signals rest while nobody looks.</summary>
     public bool Running
@@ -67,14 +68,14 @@ public sealed partial class Wires : Grid
             using var course = Course(item.At);
             var path = new CompositionPath(course);
             var wire = compositor.CreateSpriteShape(compositor.CreatePathGeometry(path));
-            wire.StrokeBrush = compositor.CreateColorBrush(Paint.Color(item.Live ? "Cable" : "CableBad", ActualTheme));
+            wire.StrokeBrush = compositor.CreateColorBrush(Paint.Color(item.Live ? "Cable" : "CableBad"));
             wire.StrokeThickness = 1.2f;
             if (!item.Live) { wire.StrokeDashArray.Add(2.5f); wire.StrokeDashArray.Add(5.5f); }
             cables.Shapes.Add(wire);
             var end = compositor.CreateSpriteShape(Circle(4));
-            end.FillBrush = compositor.CreateColorBrush(Paint.Color(item.Live ? "CableEnd" : "CableBad", ActualTheme));
+            end.FillBrush = compositor.CreateColorBrush(Paint.Color(item.Live ? "CableEnd" : "CableBad"));
             end.Offset = new Vector2((float)item.At.X, (float)item.At.Y);
-            if (ActualTheme != ElementTheme.Light && !Paint.HighContrast) root.Children.InsertAtTop(Halo(item));
+            if (Paint.Theme != ElementTheme.Light && !Paint.HighContrast) root.Children.InsertAtTop(Halo(item));
             cables.Shapes.Add(end);
             if (item.Live && Paint.Moves) root.Children.InsertAtTop(Signal(item, course));
         }
@@ -125,8 +126,8 @@ public sealed partial class Wires : Grid
     private SpriteVisual Spark(float size, string color, double strength)
     {
         var glow = compositor.CreateRadialGradientBrush();
-        glow.ColorStops.Add(compositor.CreateColorGradientStop(0, Paint.Color(color, ActualTheme).Fade(strength)));
-        glow.ColorStops.Add(compositor.CreateColorGradientStop(1, Paint.Color(color, ActualTheme).Fade(0)));
+        glow.ColorStops.Add(compositor.CreateColorGradientStop(0, Paint.Color(color).Fade(strength)));
+        glow.ColorStops.Add(compositor.CreateColorGradientStop(1, Paint.Color(color).Fade(0)));
         var spark = compositor.CreateSpriteVisual();
         (spark.Size, spark.Brush) = (new Vector2(size), glow);
         return spark;

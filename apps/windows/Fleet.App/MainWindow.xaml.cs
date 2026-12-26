@@ -67,7 +67,9 @@ public sealed partial class MainWindow : Window
         Welcome.Continued += Model.Continue;
         Model.PropertyChanged += Changed;
         Search.Asked = Findings;
-        Root.ActualThemeChanged += (_, _) => { Controls.Paint.Theme = Root.ActualTheme; Light(); Pages.CacheSize = 0; Pages.CacheSize = 4; };
+        Root.ActualThemeChanged += (_, _) => Redraw();
+        contrast = Microsoft.UI.System.ThemeSettings.CreateForWindowId(AppWindow.Id);
+        contrast.Changed += (_, _) => Redraw();
         ApplyTheme();
         ShowSetup();
         ShowServers();
@@ -181,10 +183,23 @@ public sealed partial class MainWindow : Window
         Preferences.Save();
     }
 
+    // Has to live as long as the window, or it tells nothing.
+    private readonly Microsoft.UI.System.ThemeSettings contrast;
+
+    /// <summary>Everything in the colors that hold now. A page that is only kept is made anew when it is needed.</summary>
+    private void Redraw()
+    {
+        Controls.Paint.Theme = Preferences.ElementTheme == ElementTheme.Default ? Root.ActualTheme : Preferences.ElementTheme;
+        Pages.CacheSize = 0;
+        Pages.CacheSize = 4;
+        Light();
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => Controls.Paint.Redraw(Root));
+    }
+
     public void ApplyTheme()
     {
         Root.RequestedTheme = Preferences.ElementTheme;
-        Controls.Paint.Theme = Root.ActualTheme;
+        Redraw();
         AppWindow.TitleBar.PreferredTheme = Preferences.Theme == "dark" ? TitleBarTheme.Dark : Preferences.Theme == "light" ? TitleBarTheme.Light : TitleBarTheme.UseDefaultAppMode;
     }
 
@@ -215,7 +230,9 @@ public sealed partial class MainWindow : Window
     private void ShowState()
     {
         State.Health = Model.Online ? Health.Ok : Health.Pending;
+        StateText.Visibility = Nav.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed;
         StateText.Text = Model.Online ? "Connected" : "Connecting again";
+        ToolTipService.SetToolTip(State, StateText.Text);
     }
 
     /// <summary>The groups in the menu, each with its number of servers.</summary>
@@ -253,7 +270,11 @@ public sealed partial class MainWindow : Window
     }
 
     private void NavLoaded(object sender, RoutedEventArgs args) { Light(); ShowUpdate(); ShowServers(); }
-    private void PaneChanged(NavigationView sender, object args) => ShowServers();
+    private void PaneChanged(NavigationView sender, object args)
+    {
+        ShowServers();
+        ShowState();
+    }
 
     // What goes on
 

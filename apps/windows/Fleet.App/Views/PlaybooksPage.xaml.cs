@@ -10,7 +10,7 @@ using Microsoft.Windows.Storage.Pickers;
 namespace Fleet.App.Views;
 
 /// <summary>All playbooks as cards: Fleet's own, which work at once, and those of Ansible.</summary>
-public sealed partial class PlaybooksPage : Page
+public sealed partial class PlaybooksPage : Page, IDrawn
 {
     private readonly MainWindow main = MainWindow.Current;
     private const string Asks = "Waits for your answer";
@@ -28,7 +28,6 @@ public sealed partial class PlaybooksPage : Page
         Model.Playbooks.PropertyChanged += Changed;
         Model.Books.PropertyChanged += Changed;
         Model.PropertyChanged += Changed;
-        ActualThemeChanged += (_, _) => Show();
         filling = true;
         Side.SelectedItem = Side.Items[IsFleet ? 0 : 1];
         filling = false;
@@ -36,6 +35,8 @@ public sealed partial class PlaybooksPage : Page
         // Installed or changed outside of the app, or servers were added.
         if (Model.Client is not null && Model.Playbooks.IsThere) Model.Attempt(() => Model.Playbooks.Refresh(["ansible.status"]));
     }
+
+    public void Redraw() => Show();
 
     protected override void OnNavigatedFrom(NavigationEventArgs args)
     {
@@ -108,7 +109,7 @@ public sealed partial class PlaybooksPage : Page
         var asks = last == Asks;
         var about = new TextBlock { Text = book.About.Length > 0 ? book.About : About(book), Style = Paint.Style("Reading"), MaxLines = 3, LineHeight = 23, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 7, 0, 0) };
         var end = new TextBlock { Text = last, Style = Paint.Style(isBad ? "QuietAlarm" : "Quiet") };
-        if (asks) (end.Foreground, end.FontWeight) = (Paint.Brush("InkAccent", ActualTheme), Microsoft.UI.Text.FontWeights.SemiBold);
+        if (asks) (end.Foreground, end.FontWeight) = (Paint.Brush("InkAccent"), Microsoft.UI.Text.FontWeights.SemiBold);
         var title = new TextBlock { Text = book.Heading, Style = Paint.Style("CardTitle"), Margin = new Thickness(0, 22, 0, 0), MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis };
         Grid.SetRow(title, 1);
         Grid.SetRow(about, 2);
@@ -154,13 +155,13 @@ public sealed partial class PlaybooksPage : Page
         var card = CardButton(new StackPanel
         {
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Spacing = 14,
-            Children = { new FontIcon { Glyph = "\uE710", FontSize = 26, Foreground = Paint.Brush("InkText2", ActualTheme) }, new TextBlock { Text = "New playbook", Style = Paint.Style("Name"), FontSize = 18, Foreground = Paint.Brush("InkText2", ActualTheme) } },
+            Children = { new FontIcon { Glyph = "\uE710", FontSize = 26, Foreground = Paint.Brush("InkText2") }, new TextBlock { Text = "New playbook", Style = Paint.Style("Name"), FontSize = 18, Foreground = Paint.Brush("InkText2") } },
         });
         (card.Background, card.BorderBrush) = (new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent), new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent));
         AutomationProperties.SetName(card, "New playbook");
         card.Flyout = Starters();
         var corner = card.CornerRadius.TopLeft;
-        return new Grid { Children = { new Rectangle { RadiusX = corner, RadiusY = corner, Stroke = Paint.Brush("InkText3", ActualTheme), Opacity = Paint.HighContrast ? 1 : 0.5, StrokeThickness = 1.5, StrokeDashArray = [3.5, 3], IsHitTestVisible = false }, card } };
+        return new Grid { Children = { new Rectangle { RadiusX = corner, RadiusY = corner, Stroke = Paint.Brush("InkText3"), Opacity = Paint.HighContrast ? 1 : 0.5, StrokeThickness = 1.5, StrokeDashArray = [3.5, 3], IsHitTestVisible = false }, card } };
     }
 
     /// <summary>What a new playbook can begin as.</summary>

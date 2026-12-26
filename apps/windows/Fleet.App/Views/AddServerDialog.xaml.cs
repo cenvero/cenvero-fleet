@@ -105,7 +105,7 @@ public sealed partial class AddServerDialog : ContentDialog
             if (problem is FleetError { Details: { } details }) Progress.Children.Add(ServerMenu.Details(details));
             SecondaryButtonText = "Change the details";
             State.Health = Health.Offline;
-            Unit.Background = Drawn.Find("NeedFill", ActualTheme);
+            Unit.Background = Drawn.Find("NeedFill");
             IsPrimaryButtonEnabled = false;
         }
     }
@@ -154,7 +154,7 @@ public sealed partial class AddServerDialog : ContentDialog
         args.Cancel = true;
         (Form.Visibility, Progress.Visibility, Problem.Visibility, SecondaryButtonText) = (Visibility.Visible, Visibility.Collapsed, Visibility.Collapsed, "");
         State.Health = Health.Pending;
-        Unit.Background = Drawn.Find("Field", ActualTheme);
+        Unit.Background = Drawn.Find("Field");
         Check();
     }
 }

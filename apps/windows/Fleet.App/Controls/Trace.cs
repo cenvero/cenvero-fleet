@@ -14,15 +14,16 @@ namespace Fleet.App.Controls;
 /// Readings as one soft line from side to side, with a shade below it. Where none
 /// came in there is a gap, and at the end of a problem's course a dotted line goes on.
 /// </summary>
-public sealed partial class Trace : Grid
+public sealed partial class Trace : Grid, IDrawn
 {
     public Trace()
     {
         AutomationProperties.SetAccessibilityView(this, AccessibilityView.Raw);
         IsHitTestVisible = false;
         SizeChanged += (_, _) => Draw();
-        ActualThemeChanged += (_, _) => Draw();
     }
+
+    public void Redraw() => Draw();
 
     public IReadOnlyList<double?>? Series { get; set { field = value; Draw(); } }
     /// <summary>The name of the line's color in Theme.xaml.</summary>
@@ -49,7 +50,7 @@ public sealed partial class Trace : Grid
         var step = width / (series.Count - 1);
         Point At(int i, double value) => new(i * step, height - Math.Clamp((value - low) / (high - low), 0.01, 1) * (height - top));
 
-        var color = Paint.Color(Ink, ActualTheme);
+        var color = Paint.Color(Ink);
         List<Point>? stretch = null;
         var last = default(Point);
         for (var i = 0; i <= series.Count; i++)

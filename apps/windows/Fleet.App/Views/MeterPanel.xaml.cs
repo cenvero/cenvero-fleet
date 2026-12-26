@@ -20,7 +20,7 @@ public sealed partial class MeterPanel : UserControl
     {
         var alarm = Value > AlarmFrom;
         ValueText.Text = Value is { } share ? $"{Math.Round(share * 100, MidpointRounding.AwayFromZero):0}" : "–";
-        ValueText.Foreground = UnitText.Foreground = Controls.Paint.Brush(alarm ? "InkRed" : "InkText", ActualTheme);
+        ValueText.Foreground = UnitText.Foreground = Controls.Paint.Brush(alarm ? "InkRed" : "InkText");
         UnitText.Visibility = Value is null ? Visibility.Collapsed : Visibility.Visible;
         Line.Ink = alarm ? "InkRed" : "InkAccent";
         WordsText.Text = Words ?? Wording.Course(Series, Value);

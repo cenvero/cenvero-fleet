@@ -20,7 +20,7 @@ namespace Fleet.App.Controls;
 /// One row of steps per server; the darker the calmer. The frame marks what
 /// the text below is about: it is moved with the mouse or the arrow keys.
 /// </summary>
-public sealed partial class Timeline : UserControl
+public sealed partial class Timeline : UserControl, IDrawn
 {
     /// <summary>What the names of the servers get.</summary>
     private const double Label = 128;
@@ -45,7 +45,6 @@ public sealed partial class Timeline : UserControl
         IsTabStop = true;
         UseSystemFocusVisuals = true;
         FocusVisualMargin = new Thickness(-10);
-        ActualThemeChanged += (_, _) => { canvas?.Invalidate(); PlaceWindow(); };
         ProtectedCursor = InputSystemCursor.Create(InputSystemCursorShape.SizeWestEast);
         ToolTipService.SetToolTip(root, tip);
         Loaded += (_, _) =>
@@ -78,6 +77,8 @@ public sealed partial class Timeline : UserControl
             args.Handled = true;
         };
     }
+
+    public void Redraw() { canvas?.Invalidate(); PlaceWindow(); }
 
     /// <summary>The moment that is looked at, as a share of the time line.</summary>
     public double Focused { get; private set; } = 1;
@@ -119,7 +120,7 @@ public sealed partial class Timeline : UserControl
         window.Height = past.Rows.Count * (Row + Gap) + 5;
         window.Margin = new Thickness(Math.Clamp(Label + Span * Focused - Step - 7, Label - 7, Math.Max(Label, ActualWidth - window.Width)), -7, -8, -8);
         // Hardly more than a breath on the ground; in high contrast a clear frame.
-        window.BorderBrush = Paint.Brush(Paint.HighContrast ? "InkText" : "InkText3", ActualTheme);
+        window.BorderBrush = Paint.Brush(Paint.HighContrast ? "InkText" : "InkText3");
         window.Opacity = Paint.HighContrast ? 1 : 0.55;
         window.Visibility = past.Rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -144,7 +145,7 @@ public sealed partial class Timeline : UserControl
         var from = past.From.ToLocalTime();
         var at = from.Date + TimeSpan.FromTicks((from.TimeOfDay.Ticks / every.Ticks + 1) * every.Ticks);
         // The word "now" needs its place at the end.
-        for (var end = past.To.ToLocalTime() - (past.To - past.From) * 0.07; at < end; at += every)
+        for (var end = past.To.ToLocalTime() - (past.To - past.From) * Math.Clamp(104 / Math.Max(Span, 1), 0, 0.5); at < end; at += every)
             yield return (at, hours > 24 ? Wording.Day(at) : Wording.Clock(at));
     }
 
@@ -166,7 +167,7 @@ public sealed partial class Timeline : UserControl
             VerticalAlignment = CanvasVerticalAlignment.Center, TrimmingGranularity = CanvasTextTrimmingGranularity.Character, TrimmingSign = CanvasTrimmingSign.Ellipsis,
         };
         using var dots = new CanvasStrokeStyle { CustomDashStyle = [0.1f, 2.6f], DashCap = CanvasCapStyle.Round };
-        Windows.UI.Color text = Paint.Color("InkText", ActualTheme), quiet = Paint.Color("InkText3", ActualTheme), red = Paint.Color("InkRed", ActualTheme);
+        Windows.UI.Color text = Paint.Color("InkText"), quiet = Paint.Color("InkText3"), red = Paint.Color("InkRed");
 
         // Steps end on whole pixels, or some gaps would look wider than others.
         double Side(int i) => Math.Round(Label + i * Step);
@@ -185,7 +186,7 @@ public sealed partial class Timeline : UserControl
                 if (row.Load[step] is not { } load) continue;
                 var width = Math.Max(1, Side(step + 1) - Side(step) - (Step > 12 ? Space : 2));
                 var corner = (float)Math.Min(7, width / 2);
-                drawing.FillRoundedRectangle(new Rect(Side(step), y, width, Row), corner, corner, Paint.Heat(load, ActualTheme));
+                drawing.FillRoundedRectangle(new Rect(Side(step), y, width, Row), corner, corner, Paint.Heat(load));
             }
             if (silent && last >= 0) drawing.DrawLine((float)Side(last + 1) + 3, (float)(y + Row / 2), (float)(Label + Span), (float)(y + Row / 2), red, 2.4f, dots);
         }
@@ -203,7 +204,7 @@ public sealed partial class Timeline : UserControl
             while (row < past.Rows.Count && past.Rows[row].Server != item.Server) row++;
             if (row == past.Rows.Count) continue;
             var at = new Vector2((float)(Label + Span * past.Position(item.At)), (float)(row * (Row + Gap) + Row / 2));
-            drawing.FillCircle(at, 9.5f, Paint.HighContrast ? Paint.Color("Canvas", ActualTheme) : Paint.Rgb(ActualTheme == ElementTheme.Light ? 0xFFFFFFu : 0x0F100Eu).Fade(0.78));
+            drawing.FillCircle(at, 9.5f, Paint.HighContrast ? Paint.Color("Canvas") : Paint.Rgb(Paint.Theme == ElementTheme.Light ? 0xFFFFFFu : 0x0F100Eu).Fade(0.78));
             drawing.FillCircle(at, 5.5f, item.IsTrouble ? red : text);
         }
     }
