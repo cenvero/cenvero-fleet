@@ -46,7 +46,7 @@ struct ServicesPanel: View {
                 }
                 .width(30)
             }
-            .scrollContentBackground(.hidden)
+            .scrollContentBackground(.hidden).alternatingRowBackgrounds(.disabled)
         }
         .modifier(Frame())
         .task { await load() }

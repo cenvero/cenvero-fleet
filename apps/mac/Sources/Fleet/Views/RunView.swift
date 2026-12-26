@@ -122,7 +122,7 @@ private struct AnswerPanel: View {
                 if group.status == "staged" { Button("Review") { model.show(.approvals) }.buttonStyle(.glass) }
                 if group.exitCode != 0 && group.status == "failed" { Text("exit \(group.exitCode)").font(.unit(12)).foregroundStyle(Ink.text3) }
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 84, maximum: 150), spacing: 6, alignment: .leading)], alignment: .leading, spacing: 6) {
+            Flow {
                 ForEach(group.servers, id: \.self) { name in
                     Button { model.open(name) } label: {
                         Text(name).font(.unit(12.5, .medium)).lineLimit(1).padding(.horizontal, 10).frame(height: 24).background(Ink.text.opacity(0.07), in: Capsule())

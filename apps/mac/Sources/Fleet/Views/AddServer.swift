@@ -53,7 +53,6 @@ struct AddServer: View {
             .controlSize(.large).padding(20)
         }
         .frame(width: 600)
-        .tint(Ink.accent)
     }
 
     private var form: some View {

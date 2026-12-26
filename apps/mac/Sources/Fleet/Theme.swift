@@ -144,6 +144,31 @@ struct Page<Content: View>: View {
                 .frame(maxWidth: 1500, alignment: .leading)
                 .frame(maxWidth: .infinity)
         }
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .background(Ink.canvas)
+    }
+}
+
+/// Lays its views out like words: next to each other, then on the next line.
+struct Flow: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rows = place(subviews, width: proposal.width ?? .infinity)
+        return CGSize(width: rows.map(\.frame.maxX).max() ?? 0, height: rows.map(\.frame.maxY).max() ?? 0)
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for item in place(subviews, width: bounds.width) {
+            item.view.place(at: CGPoint(x: bounds.minX + item.frame.minX, y: bounds.minY + item.frame.minY), proposal: ProposedViewSize(item.frame.size))
+        }
+    }
+    private func place(_ subviews: Subviews, width: CGFloat) -> [(view: LayoutSubview, frame: CGRect)] {
+        var x: CGFloat = 0, y: CGFloat = 0, line: CGFloat = 0
+        return subviews.map { view in
+            let size = view.sizeThatFits(.unspecified)
+            if x > 0 && x + size.width > width { (x, y, line) = (0, y + line + spacing, 0) }
+            defer { x += size.width + spacing; line = max(line, size.height) }
+            return (view, CGRect(origin: CGPoint(x: x, y: y), size: size))
+        }
     }
 }

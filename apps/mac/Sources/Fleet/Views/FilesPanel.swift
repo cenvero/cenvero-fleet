@@ -127,7 +127,7 @@ struct FilesPanel: View {
             TableColumn("Size") { entry in Text(entry.isFolder ? "" : entry.size.formatted(.byteCount(style: .file))).monospacedDigit() }.width(78).alignment(.trailing)
             TableColumn("Changed") { Text($0.changed).foregroundStyle(.secondary) }.width(112).alignment(.trailing)
         }
-        .scrollContentBackground(.hidden)
+        .scrollContentBackground(.hidden).alternatingRowBackgrounds(.disabled)
         .contextMenu(forSelectionType: String.self) { names in
             let entries = browser.entries.filter { names.contains($0.name) }
             if let entry = entries.first, entries.count == 1 {

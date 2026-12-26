@@ -17,21 +17,9 @@ struct RootView: View {
             Sidebar().navigationSplitViewColumnWidth(min: 200, ideal: 224, max: 300)
         } detail: {
             NavigationStack(path: $model.path) {
-                page.navigationDestination(for: String.self) { ServerView(name: $0) }
-            }
-            .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-            .toolbar {
-                ToolbarSpacer(.flexible)
-                ToolbarItem {
-                    Button { model.openPalette() } label: { Label("Search", systemImage: "magnifyingglass") }.help("Search (⌘K)")
-                }
-                ToolbarSpacer(.fixed)
-                ToolbarItem {
-                    Button { model.addingServer = true } label: { Label("Add server", systemImage: "plus") }.help("Add a server (⌘N)")
-                }
+                page.modifier(Tools()).navigationDestination(for: String.self) { ServerView(name: $0).modifier(Tools()) }
             }
         }
-        .tint(Ink.accent)
         .sheet(isPresented: $model.addingServer) { AddServer().environment(model) }
         .overlay(alignment: .bottom) {
             if let notice = model.notice { NoticeView(notice: notice).padding(.bottom, 24).transition(.move(edge: .bottom).combined(with: .opacity)) }
@@ -60,6 +48,23 @@ struct RootView: View {
     }
 }
 
+/// The buttons in the toolbar, on every page.
+private struct Tools: ViewModifier {
+    @Environment(AppModel.self) private var model
+    func body(content: Content) -> some View {
+        content.toolbar {
+            ToolbarSpacer(.flexible)
+            ToolbarItem {
+                Button { model.openPalette() } label: { Label("Search", systemImage: "magnifyingglass") }.help("Search (⌘K)")
+            }
+            ToolbarSpacer(.fixed)
+            ToolbarItem {
+                Button { model.addingServer = true } label: { Label("Add server", systemImage: "plus") }.help("Add a server (⌘N)")
+            }
+        }
+    }
+}
+
 private struct Sidebar: View {
     @Environment(AppModel.self) private var model
 
@@ -78,6 +83,7 @@ private struct Sidebar: View {
             }
         }
         .listStyle(.sidebar)
+        .listItemTint(.monochrome)
         .safeAreaInset(edge: .bottom) {
             HStack(spacing: 9) {
                 Light(health: model.online ? .ok : .pending, size: 7)

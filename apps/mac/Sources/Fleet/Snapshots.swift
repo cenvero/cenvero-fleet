@@ -26,6 +26,8 @@ enum Snapshots {
         Scene(name: "12-approvals", dark: false) { $0.show(.approvals) },
         Scene(name: "10-welcome") { $0.setup = .missing },
         Scene(name: "11-installing") { $0.setup = .installing(step: 1) },
+        Scene(name: "13-after-welcome") { $0.setup = .ready; $0.show(.activity) },
+        Scene(name: "14-add-server") { $0.show(.home); $0.addingServer = true },
     ]
 
     static func takeIfAsked(_ model: AppModel) async {
