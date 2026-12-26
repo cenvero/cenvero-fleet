@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# release-app.sh VERSION CHANNEL OUTPUT_FOLDER: the app for everyone, as
+# fleet-app_X.Y.Z_darwin_universal.zip (what the app updates itself with) and
+# Fleet-X.Y.Z.dmg (what people download). For .github/workflows/release-apps.yml.
+#
+# Signs with the Developer ID certificate in APPLE_CERTIFICATE (a .p12, base64)
+# and APPLE_CERTIFICATE_PASSWORD, and has Apple notarize the result with the
+# App Store Connect key APPLE_NOTARY_KEY (.p8 text), APPLE_NOTARY_KEY_ID and
+# APPLE_NOTARY_ISSUER. Only a beta or alpha can be built without them.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+version=${1#v}; channel=$2; mkdir -p "$3"; out="$(cd "$3" && pwd)"
+work="$(mktemp -d)"; keychain="$work/release.keychain-db"
+cleanup() { security delete-keychain "$keychain" >/dev/null 2>&1 || true; rm -rf "$work"; }
+trap cleanup EXIT
+
+signed=1
+for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_NOTARY_KEY APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER; do
+  [ -n "${!name:-}" ] || { signed=; missing="${missing:-} $name"; }
+done
+if [ -z "$signed" ]; then
+  [ "$channel" != stable ] || { echo "::error::a stable app must be signed and notarized; missing:$missing" >&2; exit 1; }
+  echo "::warning::not signed for other Macs; missing:$missing"
+else
+  password="$(openssl rand -hex 24)"
+  (umask 077; printf '%s' "$APPLE_CERTIFICATE" | base64 -D >"$work/certificate.p12"; printf '%s\n' "$APPLE_NOTARY_KEY" >"$work/notary.p8")
+  security create-keychain -p "$password" "$keychain"
+  security set-keychain-settings -lut 3600 "$keychain"
+  security unlock-keychain -p "$password" "$keychain"
+  security import "$work/certificate.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign >/dev/null
+  security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+  # codesign looks in the listed keychains only.
+  security list-keychains -d user -s "$keychain" login.keychain-db
+  APP_IDENTITY="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)"
+  [ -n "$APP_IDENTITY" ] || { echo "::error::APPLE_CERTIFICATE holds no Developer ID Application certificate" >&2; exit 1; }
+  export APP_IDENTITY
+fi
+notarize() { # FILE
+  xcrun notarytool submit "$1" --key "$work/notary.p8" --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_ISSUER" --wait --timeout 30m
+}
+
+APP_VERSION="$version" APP_UNIVERSAL=1 scripts/build-app.sh "$work/app"
+app="$work/app/Fleet.app"
+[ "$(lipo -archs "$app/Contents/MacOS/Fleet" | tr ' ' '\n' | sort | xargs)" = "arm64 x86_64" ]
+if [ -n "$signed" ]; then
+  ditto -c -k --keepParent "$app" "$work/notarize.zip"
+  notarize "$work/notarize.zip"
+  xcrun stapler staple "$app"
+  spctl --assess --type execute "$app"
+fi
+ditto -c -k --keepParent "$app" "$out/fleet-app_${version}_darwin_universal.zip"
+
+# The window people drag the app from.
+mkdir "$work/disk"; ditto "$app" "$work/disk/Fleet.app"; ln -s /Applications "$work/disk/Applications"
+dmg="$out/Fleet-${version}.dmg"
+hdiutil create -quiet -volname "Fleet" -srcfolder "$work/disk" -fs APFS -format ULFO "$dmg"
+if [ -n "$signed" ]; then
+  codesign --force --timestamp --sign "$APP_IDENTITY" "$dmg"
+  notarize "$dmg"
+  xcrun stapler staple "$dmg"
+fi
+ls -l "$out"

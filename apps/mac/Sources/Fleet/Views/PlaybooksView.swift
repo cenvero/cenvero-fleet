@@ -194,26 +194,27 @@ private struct Matrix: View {
     @Binding var looking: PlaybooksView.Spot?
 
     var body: some View {
-        let wide = run.servers.count <= 5
         // Few servers share the width; many get narrow columns that scroll.
-        if wide { grid(wide) } else { ScrollView(.horizontal) { grid(wide) } }
+        ViewThatFits(in: .horizontal) { table(true); ScrollView(.horizontal) { table(false) } }
     }
 
-    private func grid(_ wide: Bool) -> some View {
-        Grid(alignment: .leading, horizontalSpacing: 6, verticalSpacing: 6) {
-            GridRow {
-                Text("Task").foregroundStyle(Glow.text3).padding(.leading, 14)
+    // Rows and not a Grid, which gives all columns equal shares and then lets the
+    // wider first one run over the edge.
+    private func table(_ wide: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .bottom, spacing: 6) {
+                Text("Task").foregroundStyle(Glow.text3).padding(.leading, 14).frame(width: wide ? 196 : 260, alignment: .leading)
                 ForEach(run.servers, id: \.self) { server in
                     let bad = run.tasks.contains { $0.results?.contains { $0.server == server && ["failed", "unreachable"].contains($0.status) && $0.ignored != true } == true }
-                    Text(server).foregroundStyle(bad ? Glow.red : Glow.text).padding(.leading, wide ? 12 : 0).fixedSize().frame(maxWidth: wide ? .infinity : 40, alignment: .leading)
+                    Text(server).foregroundStyle(bad ? Glow.red : Glow.text).lineLimit(1).truncationMode(.middle).padding(.leading, wide ? 12 : 0).fixedSize(horizontal: !wide, vertical: false)
+                        .modifier(Column(wide: wide, alignment: .leading)).help(server)
                         .rotationEffect(wide ? .zero : .degrees(-50), anchor: .bottomLeading)
                 }
             }
             .font(.unit(13, .medium)).frame(height: wide ? 32 : 84, alignment: .bottom)
             ForEach(run.tasks) { task in
-                GridRow {
+                HStack(spacing: 6) {
                     Text(task.name.isEmpty ? task.action ?? "Task" : task.name).font(.system(size: 13.5, weight: .medium)).lineLimit(2).padding(.leading, 14)
-                        // A fixed width: a Grid gives flexible columns equal shares and then runs over the edge.
                         .frame(width: wide ? 196 : 260, alignment: .leading)
                     ForEach(run.servers, id: \.self) { server in
                         let status = task.results?.first { $0.server == server }?.status ?? (run.isOver ? "none" : task.id == run.tasks.last?.id ? "running" : "none")
@@ -222,6 +223,15 @@ private struct Matrix: View {
                     }
                 }
             }
+        }
+    }
+
+    /// The same width in every row.
+    private struct Column: ViewModifier {
+        var wide: Bool
+        var alignment: Alignment
+        func body(content: Content) -> some View {
+            if wide { content.frame(minWidth: 108, idealWidth: 108, maxWidth: .infinity, alignment: alignment) } else { content.frame(width: 40, alignment: alignment) }
         }
     }
 
@@ -244,10 +254,10 @@ private struct Matrix: View {
         var body: some View {
             HStack(spacing: 8) {
                 Image(systemName: look.symbol).font(.system(size: status == "none" ? 4 : 11, weight: .bold)).symbolEffect(.variableColor.iterative, isActive: status == "running")
-                if wide && !look.text.isEmpty { Text(look.text).font(.system(size: 13)) }
+                if wide && !look.text.isEmpty { Text(look.text).font(.system(size: 13)).lineLimit(1) }
             }
             .foregroundStyle(look.color).padding(.horizontal, wide ? 12 : 0)
-            .frame(maxWidth: wide ? .infinity : 40, minHeight: 42, alignment: wide ? .leading : .center)
+            .frame(minHeight: 42).modifier(Column(wide: wide, alignment: wide ? .leading : .center))
             .modifier(Plate(alarm: ["failed", "unreachable"].contains(status), lifted: chosen))
             .contentShape(Rectangle())
         }

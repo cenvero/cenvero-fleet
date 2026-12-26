@@ -346,6 +346,53 @@ wait
 	}
 }
 
+// A daemon can be told to stop while runs are being started: none of them may
+// go on without it.
+func TestCloseWhileStarting(t *testing.T) {
+	f := newFixture(t)
+	path := f.playbook(`echo $$ >> "$OUT/pids"; exec sleep 300`)
+	plan, err := f.engine.Plan(Request{Playbook: path, Servers: []string{"web-01"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const runs = 6
+	started := make(chan *ActiveRun, runs)
+	var starting sync.WaitGroup
+	for i := range runs {
+		starting.Go(func() {
+			time.Sleep(time.Duration(i) * 5 * time.Millisecond)
+			active, err := f.engine.Start(context.Background(), plan, nil)
+			if err != nil && !errors.Is(err, ErrClosed) && !errors.Is(err, context.Canceled) {
+				t.Errorf("start: %v", err)
+			}
+			if err == nil {
+				started <- active
+			}
+		})
+	}
+	time.Sleep(15 * time.Millisecond)
+	f.engine.Close()
+	starting.Wait()
+	close(started)
+	for active := range started {
+		if run := active.Wait(); run.State != StateCanceled && run.State != StateError {
+			t.Errorf("run %s is %s after the engine was closed", run.ID, run.State)
+		}
+	}
+	if n := f.engine.Active(); n != 0 {
+		t.Errorf("%d runs are left", n)
+	}
+	pids, _ := os.ReadFile(filepath.Join(f.out, "pids"))
+	for _, pid := range strings.Fields(string(pids)) {
+		if out, err := exec.Command("ps", "-o", "stat=,args=", "-p", pid).Output(); err == nil && !strings.HasPrefix(string(out), "Z") {
+			t.Errorf("still running: %s", out)
+		}
+	}
+	if _, err := f.engine.Start(context.Background(), plan, nil); !errors.Is(err, ErrClosed) {
+		t.Errorf("a run after Close: %v", err)
+	}
+}
+
 func TestRunThatNeverGotGoing(t *testing.T) {
 	f := newFixture(t)
 	d := f.run(Request{Playbook: f.playbook("echo '[ERROR]: no such role' >&2; exit 1\n"), Servers: []string{"web-01"}})

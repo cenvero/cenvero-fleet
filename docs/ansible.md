@@ -94,6 +94,8 @@ The code that Ansible generates for a task can't be judged command by command, a
   approval is for exactly the content the project folder had: the folder is copied, the copy
   is compared with the checksum in the request, and the copy is what runs. Files that such a
   run writes next to the playbook are therefore gone afterwards; write to an absolute path.
+  Roles and collections from elsewhere, such as `~/.ansible/roles`, are not covered by the
+  approval. Keep what matters in the project (`roles/`, `collections/`).
 - A **scoped token** can only request runs, for servers in its scope, and an operator has to
   approve them. A playbook can run things on the controller too, so a scope could not hold it.
 - Ansible reaches the servers through a private program that works only while the run is

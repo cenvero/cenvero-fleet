@@ -255,6 +255,9 @@ func loadPrivateKey(keyFile, keyEnv string, getenv func(string) string) (*mldsa.
 	}
 }
 
+// The desktop apps are always a zip, and only for these systems.
+var appArchiveNamePattern = regexp.MustCompile(`^fleet-app_(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?_(darwin_universal|windows_amd64|windows_arm64)\.zip$`)
+
 var archiveNamePattern = regexp.MustCompile(`^(fleet|fleet-agent)_(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?_(linux|darwin|windows)_(amd64|arm64|armv7)\.(tar\.gz|zip)$`)
 
 // checkSignedName refuses a name that is not the canonical name for purpose.
@@ -262,8 +265,8 @@ func checkSignedName(purpose, name string) error {
 	switch purpose {
 	case update.PurposeReleaseArchive:
 		m := archiveNamePattern.FindStringSubmatch(name)
-		if m == nil || (m[6] == "windows") != (m[8] == "zip") {
-			return fmt.Errorf("%q is not a release archive name (<fleet|fleet-agent>_<version>_<os>_<arch>.<tar.gz|zip>)", name)
+		if !appArchiveNamePattern.MatchString(name) && (m == nil || (m[6] == "windows") != (m[8] == "zip")) {
+			return fmt.Errorf("%q is not a release archive name (<fleet|fleet-agent>_<version>_<os>_<arch>.<tar.gz|zip> or fleet-app_<version>_<darwin_universal|windows_amd64|windows_arm64>.zip)", name)
 		}
 	case update.PurposeReleaseManifest:
 		if name != update.ManifestSignedName {

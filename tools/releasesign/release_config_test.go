@@ -165,16 +165,52 @@ func TestReleaseWorkflowSignsWithMLDSA87AndResignsTheManifest(t *testing.T) {
 	}
 }
 
+// The apps are released by a tag of their own, which must not start a release
+// of fleet, and end up in the same manifest.
+func TestTheAppsAreReleasedApartFromFleet(t *testing.T) {
+	t.Parallel()
+	tags := func(wf workflow) []string {
+		var on struct {
+			Tags []string `yaml:"tags"`
+		}
+		node := wf.On["push"]
+		if err := node.Decode(&on); err != nil {
+			t.Fatal(err)
+		}
+		return on.Tags
+	}
+	fleet, apps := loadWorkflow(t, ".github/workflows/release.yml"), loadWorkflow(t, ".github/workflows/release-apps.yml")
+	if got := tags(fleet); !slices.Equal(got, []string{"v*"}) {
+		t.Errorf("release.yml runs on the tags %v", got)
+	}
+	if got := tags(apps); !slices.Equal(got, []string{"app-v*"}) || len(apps.On) != 1 {
+		t.Errorf("release-apps.yml runs on the tags %v and %d events", got, len(apps.On))
+	}
+	publish, update := apps.Jobs["publish"], fleet.Jobs["update-manifest"]
+	if publish.Concurrency.Group != update.Concurrency.Group || publish.Concurrency.CancelInProgress {
+		t.Errorf("two jobs could write the manifest at once: %+v / %+v", publish.Concurrency, update.Concurrency)
+	}
+	run := publish.allRun()
+	at := -1
+	for _, want := range []string{"./scripts/sign-release-artifact.sh", "-purpose release-archive", "./scripts/update-manifest.sh --app", "./scripts/validate-release-manifest.sh --app", "gh release create", "--latest=false", "git push origin HEAD:main"} {
+		next := strings.Index(run, want)
+		if next <= at {
+			t.Errorf("publish does not run %q, or too early", want)
+		}
+		at = max(at, next)
+	}
+}
+
 // FND-0352: signing secrets are only read in the protected release
 // environment, never on a command line, and no secret is invented.
 func TestSigningSecretsStayInTheReleaseEnvironment(t *testing.T) {
 	t.Parallel()
-	allowed := []string{"GITHUB_TOKEN", "HOMEBREW_TOKEN", "MINISIGN_PASSWORD", "MINISIGN_PUBLIC_KEY", "MINISIGN_SECRET_KEY", "RELEASE_MLDSA87_SECRET_KEY"}
+	allowed := []string{"APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD", "APPLE_NOTARY_ISSUER", "APPLE_NOTARY_KEY", "APPLE_NOTARY_KEY_ID", "GITHUB_TOKEN", "HOMEBREW_TOKEN", "MINISIGN_PASSWORD", "MINISIGN_PUBLIC_KEY", "MINISIGN_SECRET_KEY", "RELEASE_MLDSA87_SECRET_KEY"}
 	secretRef := regexp.MustCompile(`secrets\.([A-Z0-9_]+)`)
-	for _, rel := range []string{".github/workflows/release.yml", ".github/workflows/secrets-preflight.yml"} {
+	for _, rel := range []string{".github/workflows/release.yml", ".github/workflows/release-apps.yml", ".github/workflows/secrets-preflight.yml"} {
 		wf := loadWorkflow(t, rel)
 		for name, job := range wf.Jobs {
-			for _, secret := range signingSecrets {
+			for _, secret := range slices.Concat(signingSecrets, []string{"APPLE_CERTIFICATE", "APPLE_NOTARY_KEY"}) {
 				if job.usesSecret(secret) && job.Environment != "release" {
 					t.Errorf("%s job %s reads %s outside the release environment", rel, name, secret)
 				}

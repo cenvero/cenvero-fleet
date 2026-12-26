@@ -191,6 +191,8 @@ func writeError(w http.ResponseWriter, err error) {
 		e = &apiError{status: http.StatusConflict, Code: "not-installed", Message: "Ansible is not installed", Hint: "Fleet can install it for its own use."}
 	case errors.Is(err, ansible.ErrUnsupported):
 		e = &apiError{status: http.StatusNotImplemented, Code: "unsupported", Message: err.Error()}
+	case errors.Is(err, ansible.ErrClosed):
+		e = &apiError{status: http.StatusServiceUnavailable, Code: "stopping", Message: err.Error()}
 	case errors.Is(err, ansible.ErrBusy):
 		e = &apiError{status: http.StatusTooManyRequests, Code: "busy", Message: err.Error()}
 	case errors.Is(err, ansible.ErrInstalling), errors.Is(err, ansible.ErrNotStoppable):
@@ -537,7 +539,7 @@ func (a *API) reject(w http.ResponseWriter, r *http.Request) error {
 // conflict is for a decision that could not be carried out: the errors with a
 // code of their own keep it.
 func conflict(err error) error {
-	for _, known := range []error{ansible.ErrNoRun, ansible.ErrNotInstalled, ansible.ErrUnsupported, ansible.ErrBusy} {
+	for _, known := range []error{ansible.ErrNoRun, ansible.ErrNotInstalled, ansible.ErrUnsupported, ansible.ErrBusy, ansible.ErrClosed} {
 		if errors.Is(err, known) {
 			return err
 		}

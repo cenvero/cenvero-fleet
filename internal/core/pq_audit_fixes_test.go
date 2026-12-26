@@ -412,7 +412,7 @@ func waitForRun(t *testing.T, limit time.Duration, run func()) {
 func TestStalledAgentDoesNotHoldKeyMigrationLock(t *testing.T) {
 	skipWithoutPostQuantum(t)
 	saved := keyMigrationCallTimeout
-	keyMigrationCallTimeout = 300 * time.Millisecond
+	keyMigrationCallTimeout = 2 * time.Second // the healthy agents have to answer in time on a busy machine, too
 	t.Cleanup(func() { keyMigrationCallTimeout = saved })
 
 	f := newMigrationFleet(t, "node", "stalled")

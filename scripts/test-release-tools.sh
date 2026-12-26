@@ -216,6 +216,41 @@ mv "${manifest}.mldsa87.sig" "${TMP_DIR}/kept.sig"
 refuse "a site with half a manifest signature" "only one of its two signatures" "${ROOT_DIR}/scripts/check-public-site.sh"
 mv "${TMP_DIR}/kept.sig" "${manifest}.mldsa87.sig"
 
+# The desktop app: versions of its own in the same manifest, which leave fleet's
+# entries as they are. Everything below, the installer too, reads the result.
+app_dist="${TMP_DIR}/app-dist"; mkdir "${app_dist}"
+for target in darwin_universal windows_amd64 windows_arm64; do
+  printf 'app %s\n' "${target}" >"${app_dist}/fleet-app_1.0.0_${target}.zip"
+  sign "${app_dist}/fleet-app_1.0.0_${target}.zip"; sign_pq "${app_dist}/fleet-app_1.0.0_${target}.zip"
+done
+app() { # SCRIPT VERSION CHANNEL
+  env FLEET_DIST_DIR="${app_dist}" FLEET_VERSION="$2" FLEET_CHANNEL="$3" FLEET_RELEASE_DATE=2026-04-14T12:00:00Z \
+    FLEET_RELEASE_NOTES_URL="https://github.com/cenvero/cenvero-fleet/releases/tag/app-$2" "${ROOT_DIR}/scripts/$1" --app
+}
+cp "${manifest}" "${TMP_DIR}/manifest.before"
+app_archive="${app_dist}/fleet-app_1.0.0_darwin_universal.zip"
+[ "$(sed -n '3s/^trusted comment: //p' "${app_archive}.minisig")" = 'cenvero-fleet fleet-app v1.0.0 darwin-universal' ]
+cp "${archive}" "${TMP_DIR}/dist/fleet-app_1.0.0_linux_amd64.zip"
+refuse "an app for a system there is none for" "unrecognized release name" sign "${TMP_DIR}/dist/fleet-app_1.0.0_linux_amd64.zip"
+rm "${TMP_DIR}/dist/fleet-app_1.0.0_linux_amd64.zip"
+for part in "" .minisig .mldsa87.sig; do
+  mv "${app_archive}${part}" "${TMP_DIR}/kept"
+  refuse "an app release without fleet-app_1.0.0_darwin_universal.zip${part}" "missing" app update-manifest.sh v1.0.0 stable
+  mv "${TMP_DIR}/kept" "${app_archive}${part}"
+done
+refuse "a beta of the app on stable" "it belongs on beta" app update-manifest.sh v1.0.0-beta.1 stable
+cmp "${manifest}" "${TMP_DIR}/manifest.before"
+app update-manifest.sh v1.0.0 stable >/dev/null
+app validate-release-manifest.sh v1.0.0 stable >/dev/null
+[ "$(jq -S 'del(.issued_at,.expires_at,.sequence,.app_channels,.apps)' "${manifest}")" = "$(jq -S 'del(.issued_at,.expires_at,.sequence)' "${TMP_DIR}/manifest.before")" ]
+jq -e '.app_channels.stable.version == "v1.0.0" and (.apps["v1.0.0"] | keys == ["darwin-universal","windows-amd64","windows-arm64"])
+  and (.apps["v1.0.0"]["windows-arm64"].url | endswith("/releases/download/app-v1.0.0/fleet-app_1.0.0_windows_arm64.zip"))' "${manifest}" >/dev/null
+refuse "an older app than the channel has" "refusing to move stable back from v1.0.0" app update-manifest.sh v0.9.0 stable
+# And a release of fleet leaves the app alone.
+publish v1.2.3 stable >/dev/null
+validate >/dev/null
+app validate-release-manifest.sh v1.0.0 stable >/dev/null
+
 # CodeQL markers count only as comments: above the flagged line, or after it.
 mkdir "${TMP_DIR}/codeql"
 cat >"${TMP_DIR}/codeql/x.go" <<'GO'
