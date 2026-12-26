@@ -165,7 +165,31 @@ enum LiveTest {
         let marks = Dictionary(uniqueKeysWithValues: (books.run?.tasks ?? []).map { task in (task.name, (task.results ?? []).sorted { $0.server < $1.server }.map(\.status)) })
         check("the table shows what happened where", marks == ["Write a file": ["changed", "changed"], "Read it": ["ok", "ok"], "Only on the database": ["ok", "failed"]], "\(marks)")
         await Snapshots.shoot(window, "\(folder)/live-9-playbook.png")
+        try await approvals(model, window, client, names, books.chosen ?? "")
         for name in names { try? FileManager.default.removeItem(atPath: "\(file)-\(name)") }
+    }
+
+    /// Requests that wait for a yes, decided about on their page.
+    private static func approvals(_ model: AppModel, _ window: NSWindow, _ client: FleetClient, _ names: [String], _ playbook: String) async throws {
+        var request = Ansible.Request(playbook: playbook, servers: names)
+        request.check = true
+        request.requireApproval = true
+        let run = try await client.start(request).id
+        func mine() -> API.Approval? { model.approvals.first { $0.ansible?.runId == run } }
+        model.show(.approvals)
+        await until("a playbook that needs a yes is on the page", "\(model.approvals.map(\.command))") { mine()?.status == "pending" }
+        let conditions = mine()?.conditions ?? []
+        check("it says where it runs, and that it is a trial", conditions.contains(.init("Servers", names.joined(separator: ", "))) && conditions.contains { $0.label == "Trial run" }, "\(conditions)")
+        await Snapshots.shoot(window, "\(folder)/live-9b-approval.png")
+        guard let approval = mine() else { return }
+        model.decide(approval, true)
+        await until("after the yes it is no longer waiting", "\(mine()?.status ?? "") \(model.notice?.text ?? "")") { mine()?.status != "pending" }
+        var after = try await client.playbookRun(run)
+        for _ in 0..<180 where !after.isOver {
+            try await Task.sleep(for: .seconds(1))
+            after = try await client.playbookRun(run)
+        }
+        check("and it runs", after.isOver && !after.tasks.isEmpty, "\(after.state) \(after.error ?? "")")
     }
 
     /// Asks the servers for things as the buttons do. Nothing here changes them.

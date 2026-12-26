@@ -304,6 +304,13 @@ final class AppModel {
 
     // MARK: Doing things
 
+    /// Lets a request run, or not. A playbook run is decided about as a run.
+    func decide(_ approval: API.Approval, _ yes: Bool) {
+        attempt(yes ? "Approved, it runs now" : "Rejected") {
+            if let run = approval.ansible { try await self.client?.decidePlaybook(run.runId, approve: yes) } else { try await self.client?.decide(approval.id, approve: yes) }
+        }
+    }
+
     /// Does work and says so when it fails.
     func attempt(_ done: String? = nil, _ work: @escaping @MainActor () async throws -> Void) {
         Task {

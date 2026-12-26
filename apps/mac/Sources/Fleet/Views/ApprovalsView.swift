@@ -43,8 +43,8 @@ struct ApprovalsView: View {
                     Text("Asked \(model.ago(approval.requested))" + " by \(Wording.who(approval.requestedBy))").foregroundStyle(Ink.text2)
                 }
                 Spacer()
-                Button("Reject") { decide(approval, false) }.buttonStyle(.glass)
-                Button("Approve and run") { decide(approval, true) }.buttonStyle(.glassProminent)
+                Button("Reject") { model.decide(approval, false) }.buttonStyle(.glass)
+                Button("Approve and run") { model.decide(approval, true) }.buttonStyle(.glassProminent)
             }
             .controlSize(.large)
             if let task = approval.task, let offer = model.jobs.offer(task) {
@@ -95,11 +95,5 @@ struct ApprovalsView: View {
         Text(approval.unusualCharacters == true ? approval.command.debugDescription : approval.command).font(.code(13)).lineSpacing(5).foregroundStyle(Glow.text).textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading).padding(16)
             .background(Color(hex: 0x1A1B18), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-    }
-
-    private func decide(_ approval: API.Approval, _ yes: Bool) {
-        model.attempt(yes ? "Approved, it runs now" : "Rejected") {
-            if let run = approval.ansible { try await model.client?.decidePlaybook(run.runId, approve: yes) } else { try await model.client?.decide(approval.id, approve: yes) }
-        }
     }
 }
