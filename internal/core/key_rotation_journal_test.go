@@ -15,6 +15,7 @@ import (
 
 	"github.com/cenvero/fleet/internal/agent"
 	fleetcrypto "github.com/cenvero/fleet/internal/crypto"
+	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/cenvero/fleet/internal/testutil"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/internal/update"
@@ -405,7 +406,7 @@ func TestRotateKeysHoldsTheKeyMaterialLockAcrossPromotion(t *testing.T) {
 			return err
 		}
 		defer file.Close()
-		acquired, err := tryAdvisoryFileLock(file)
+		acquired, err := fsx.TryLock(file)
 		if err != nil {
 			return err
 		}

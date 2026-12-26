@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/cenvero/fleet/internal/version"
 )
 
@@ -137,7 +138,7 @@ func ClaimConsole(configDir string) (*ConsoleInstance, error) {
 	// for an instant; wait a little for it rather than mistake it for one.
 	deadline := time.Now().Add(consoleClaimWait)
 	for {
-		acquired, err := tryAdvisoryFileLock(lock)
+		acquired, err := fsx.TryLock(lock)
 		if err != nil {
 			_ = lock.Close()
 			return nil, fmt.Errorf("acquire console lock %s: %w", lockPath, err)
@@ -198,7 +199,7 @@ func (c *ConsoleInstance) Release() {
 	if st, err := readConsoleStateFile(c.configDir); err != nil || st.PID == c.pid {
 		removeConsoleFiles(c.configDir)
 	}
-	_ = c.lock.Close()
+	_ = fsx.Unlock(c.lock)
 	c.lock = nil
 }
 

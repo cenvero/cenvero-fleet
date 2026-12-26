@@ -97,7 +97,7 @@ func lockUpdateTransaction(configDir string) (func(), error) {
 	if err != nil {
 		return nil, fmt.Errorf("open update lock %s: %w", path, err)
 	}
-	acquired, err := tryUpdateFileLock(file)
+	acquired, err := fsx.TryLock(file)
 	if err != nil {
 		_ = file.Close()
 		return nil, fmt.Errorf("lock %s: %w", path, err)
@@ -106,7 +106,7 @@ func lockUpdateTransaction(configDir string) (func(), error) {
 		_ = file.Close()
 		return nil, fmt.Errorf("another fleet update or rollback is in progress for %s (%s is locked); try again when it has finished", configDir, path)
 	}
-	return func() { _ = file.Close() }, nil
+	return func() { _ = fsx.Unlock(file) }, nil
 }
 
 // installUpdate installs payload as opts.ExecutablePath. stateDir holds the

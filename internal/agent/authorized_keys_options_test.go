@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/pkg/proto"
 	"golang.org/x/crypto/ssh"
@@ -401,7 +402,7 @@ func holdFileLock(t *testing.T, lockPath string) (release func()) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ok, err := tryAgentFileLock(file)
+	ok, err := fsx.TryLock(file)
 	if err != nil || !ok {
 		_ = file.Close()
 		t.Fatalf("take %s: %v, %v", lockPath, ok, err)

@@ -317,13 +317,13 @@ func withAgentFileLock(path string, fn func() error) (retErr error) {
 		return fmt.Errorf("open %s: %w", lockPath, err)
 	}
 	defer func() {
-		if closeErr := file.Close(); retErr == nil && closeErr != nil {
+		if closeErr := fsx.Unlock(file); retErr == nil && closeErr != nil {
 			retErr = fmt.Errorf("release %s: %w", lockPath, closeErr)
 		}
 	}()
 	deadline := time.Now().Add(agentFileLockTimeout)
 	for {
-		acquired, lockErr := tryAgentFileLock(file)
+		acquired, lockErr := fsx.TryLock(file)
 		if lockErr != nil {
 			return fmt.Errorf("lock %s: %w", lockPath, lockErr)
 		}

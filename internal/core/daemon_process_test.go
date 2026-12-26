@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/internal/update"
 )
@@ -227,7 +228,7 @@ func TestLockProbesDoNotSeeEachOther(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if free, err := trySharedAdvisoryFileLock(probe); !free || err != nil {
+	if free, err := fsx.TryLockShared(probe); !free || err != nil {
 		t.Fatalf("shared lock = %v, %v", free, err)
 	}
 	time.AfterFunc(100*time.Millisecond, func() { _ = probe.Close() })

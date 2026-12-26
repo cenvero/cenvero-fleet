@@ -936,7 +936,7 @@ type restoreLocks struct {
 
 func (l *restoreLocks) release() {
 	for _, f := range l.files {
-		_ = f.Close()
+		_ = fsx.Unlock(f)
 	}
 	l.files = nil
 }
@@ -1009,7 +1009,7 @@ func tryRestoreLock(path string) (*os.File, bool, error) {
 	}
 	deadline := time.Now().Add(restoreLockWait)
 	for {
-		acquired, err := tryAdvisoryFileLock(file)
+		acquired, err := fsx.TryLock(file)
 		if err != nil {
 			_ = file.Close()
 			return nil, false, fmt.Errorf("lock %s: %w", path, err)

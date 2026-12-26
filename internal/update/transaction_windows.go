@@ -5,37 +5,10 @@
 
 package update
 
-import (
-	"errors"
-	"os"
-
-	"golang.org/x/sys/windows"
-)
+import "os"
 
 func openUpdateLockFile(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600) // #nosec G304 -- fixed name under the config dir
-}
-
-// tryUpdateFileLock takes a non-blocking exclusive LockFileEx lock on the
-// first byte of file. Windows releases it when the handle is closed or the
-// process exits.
-func tryUpdateFileLock(file *os.File) (bool, error) {
-	overlapped := new(windows.Overlapped)
-	err := windows.LockFileEx(
-		windows.Handle(file.Fd()),
-		windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY,
-		0,
-		1,
-		0,
-		overlapped,
-	)
-	if err == nil {
-		return true, nil
-	}
-	if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
-		return false, nil
-	}
-	return false, err
 }
 
 // checkTrustedOwner has no Windows equivalent here: file ownership and ACLs

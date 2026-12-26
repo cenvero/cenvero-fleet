@@ -15,6 +15,7 @@ import (
 	"time"
 
 	fleetcrypto "github.com/cenvero/fleet/internal/crypto"
+	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/cenvero/fleet/internal/logs"
 	"github.com/cenvero/fleet/internal/safetext"
 	"github.com/cenvero/fleet/internal/transport"
@@ -114,7 +115,7 @@ func acquireKeyMigrationLock(configDir string) (func(), error) {
 	if err != nil {
 		return nil, fmt.Errorf("open key migration lock: %w", err)
 	}
-	acquired, err := tryAdvisoryFileLock(file)
+	acquired, err := fsx.TryLock(file)
 	if err != nil {
 		_ = file.Close()
 		return nil, fmt.Errorf("acquire key migration lock: %w", err)
@@ -123,7 +124,7 @@ func acquireKeyMigrationLock(configDir string) (func(), error) {
 		_ = file.Close()
 		return nil, ErrKeyMigrationBusy
 	}
-	return func() { _ = file.Close() }, nil
+	return func() { _ = fsx.Unlock(file) }, nil
 }
 
 // keyMigrationLockWait bounds how long acquireKeyMigrationLockWait waits for

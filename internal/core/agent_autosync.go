@@ -285,8 +285,8 @@ func AgentSyncRunning(configDir string) bool {
 	if err != nil {
 		return false
 	}
-	defer file.Close()
-	acquired, err := tryAdvisoryFileLock(file)
+	defer func() { _ = fsx.Unlock(file) }()
+	acquired, err := fsx.TryLock(file)
 	return err == nil && !acquired
 }
 
@@ -311,13 +311,13 @@ func acquireFileRunLock(ctx context.Context, path string, wait bool, onWait func
 	}
 	waited := false
 	for {
-		acquired, err := tryAdvisoryFileLock(file)
+		acquired, err := fsx.TryLock(file)
 		if err != nil {
 			_ = file.Close()
 			return nil, fmt.Errorf("acquire lock %s: %w", filepath.Base(path), err)
 		}
 		if acquired {
-			return func() { _ = file.Close() }, nil
+			return func() { _ = fsx.Unlock(file) }, nil
 		}
 		if !wait {
 			_ = file.Close()

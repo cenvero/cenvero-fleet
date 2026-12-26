@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"time"
+
+	"github.com/cenvero/fleet/internal/fsx"
 )
 
 const (
@@ -35,14 +37,14 @@ func withAuditFileLock(path string, fn func() error) (retErr error) {
 		return fmt.Errorf("open audit lock: %w", err)
 	}
 	defer func() {
-		if closeErr := file.Close(); retErr == nil && closeErr != nil {
+		if closeErr := fsx.Unlock(file); retErr == nil && closeErr != nil {
 			retErr = fmt.Errorf("release audit lock: %w", closeErr)
 		}
 	}()
 
 	deadline := time.Now().Add(auditLockTimeout)
 	for {
-		acquired, lockErr := tryAuditFileLock(file)
+		acquired, lockErr := fsx.TryLock(file)
 		if lockErr != nil {
 			return fmt.Errorf("acquire audit lock: %w", lockErr)
 		}

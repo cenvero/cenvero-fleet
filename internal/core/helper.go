@@ -317,7 +317,7 @@ func ClaimHelper(configDir string) (*HelperInstance, error) {
 	}
 	deadline := time.Now().Add(helperClaimWait)
 	for {
-		acquired, err := tryAdvisoryFileLock(lock)
+		acquired, err := fsx.TryLock(lock)
 		if err != nil {
 			_ = lock.Close()
 			return nil, fmt.Errorf("acquire helper lock %s: %w", lockPath, err)
@@ -333,7 +333,7 @@ func ClaimHelper(configDir string) (*HelperInstance, error) {
 	}
 	h := &HelperInstance{configDir: configDir, pid: os.Getpid(), lock: lock}
 	if err := writeHelperFile(HelperPIDPath(configDir), []byte(strconv.Itoa(h.pid)+"\n")); err != nil {
-		_ = lock.Close()
+		_ = fsx.Unlock(lock)
 		return nil, fmt.Errorf("write helper pid file: %w", err)
 	}
 	return h, nil
@@ -348,7 +348,7 @@ func (h *HelperInstance) Release() {
 	if pid, err := ReadHelperPID(h.configDir); err == nil && pid == h.pid {
 		_ = os.Remove(HelperPIDPath(h.configDir))
 	}
-	_ = h.lock.Close()
+	_ = fsx.Unlock(h.lock)
 	h.lock = nil
 }
 
@@ -394,7 +394,7 @@ func KeepHelperStopped(configDir string) (release func(), err error) {
 	if !acquired {
 		return nil, fmt.Errorf("%w for %s: another fleet command started it just now, or is replacing the controller itself", ErrHelperRunning, configDir)
 	}
-	return sync.OnceFunc(func() { _ = lock.Close() }), nil
+	return sync.OnceFunc(func() { _ = fsx.Unlock(lock) }), nil
 }
 
 // HelperState is what `fleet helper status` reports.

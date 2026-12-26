@@ -526,13 +526,13 @@ func withKnownHostsLock(path string, fn func() error) (retErr error) {
 		return fmt.Errorf("open known_hosts lock: %w", err)
 	}
 	defer func() {
-		if closeErr := file.Close(); retErr == nil && closeErr != nil {
+		if closeErr := fsx.Unlock(file); retErr == nil && closeErr != nil {
 			retErr = fmt.Errorf("release known_hosts lock: %w", closeErr)
 		}
 	}()
 	deadline := time.Now().Add(knownHostsLockTimeout)
 	for {
-		acquired, lockErr := tryKnownHostsFileLock(file)
+		acquired, lockErr := fsx.TryLock(file)
 		if lockErr != nil {
 			return fmt.Errorf("acquire known_hosts lock: %w", lockErr)
 		}

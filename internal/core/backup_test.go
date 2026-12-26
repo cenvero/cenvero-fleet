@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/cenvero/fleet/internal/store"
 )
 
@@ -372,7 +373,7 @@ func TestBackupReadsKeysAndSecretsUnderTheKeyMaterialLock(t *testing.T) {
 			return false
 		}
 		defer f.Close()
-		acquired, err := tryAdvisoryFileLock(f)
+		acquired, err := fsx.TryLock(f)
 		return err == nil && !acquired
 	}
 	type read struct {

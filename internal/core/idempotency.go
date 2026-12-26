@@ -261,7 +261,7 @@ func (s *IdempotencyStore) claim(key string) error {
 		if err != nil {
 			return fmt.Errorf("open idempotency lock: %w", err)
 		}
-		acquired, err := tryAdvisoryFileLock(file)
+		acquired, err := fsx.TryLock(file)
 		if err != nil {
 			_ = file.Close()
 			return fmt.Errorf("acquire idempotency lock: %w", err)
@@ -279,7 +279,7 @@ func (s *IdempotencyStore) claim(key string) error {
 				s.mu.Unlock()
 				return nil
 			}
-			_ = file.Close()
+			_ = fsx.Unlock(file)
 			continue
 		}
 		_ = file.Close()
@@ -305,7 +305,7 @@ func (s *IdempotencyStore) release(key string) {
 	}
 	path := s.runLockPath(key)
 	removed := os.Remove(path) == nil
-	_ = file.Close()
+	_ = fsx.Unlock(file)
 	if !removed {
 		// Windows does not remove a file that is open; one another process
 		// has opened by now stays, which is harmless.

@@ -534,8 +534,8 @@ func tryAdvisoryFileLockOnce(path string, fn func() error) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	defer file.Close()
-	acquired, err := tryAdvisoryFileLock(file)
+	defer func() { _ = fsx.Unlock(file) }()
+	acquired, err := fsx.TryLock(file)
 	if err != nil || !acquired {
 		return false, err
 	}

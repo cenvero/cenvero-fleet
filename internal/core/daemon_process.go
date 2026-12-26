@@ -94,7 +94,7 @@ func ClaimDaemon(configDir string) (*DaemonInstance, error) {
 	}
 	deadline := time.Now().Add(daemonClaimWait)
 	for {
-		acquired, err := tryAdvisoryFileLock(lock)
+		acquired, err := fsx.TryLock(lock)
 		if err != nil {
 			_ = lock.Close()
 			return nil, fmt.Errorf("acquire daemon lock %s: %w", lockPath, err)
@@ -113,7 +113,7 @@ func ClaimDaemon(configDir string) (*DaemonInstance, error) {
 	}
 	d := &DaemonInstance{configDir: configDir, pid: os.Getpid(), lock: lock}
 	if err := writeDaemonPIDFile(configDir, d.pid); err != nil {
-		_ = lock.Close()
+		_ = fsx.Unlock(lock)
 		return nil, err
 	}
 	// Informational, so a failure does not keep the daemon from running. The
@@ -147,7 +147,7 @@ func (d *DaemonInstance) Release() {
 		_ = os.Remove(DaemonPIDPath(d.configDir))
 		_ = os.Remove(daemonVersionPath(d.configDir))
 	}
-	_ = d.lock.Close()
+	_ = fsx.Unlock(d.lock)
 	d.lock = nil
 }
 

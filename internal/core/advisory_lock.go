@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/cenvero/fleet/internal/fsx"
 )
 
 const (
@@ -34,14 +36,14 @@ func withAdvisoryFileLock(path string, fn func() error) (retErr error) {
 		return fmt.Errorf("open advisory lock %s: %w", path, err)
 	}
 	defer func() {
-		if closeErr := file.Close(); retErr == nil && closeErr != nil {
+		if closeErr := fsx.Unlock(file); retErr == nil && closeErr != nil {
 			retErr = fmt.Errorf("release advisory lock %s: %w", path, closeErr)
 		}
 	}()
 
 	deadline := time.Now().Add(advisoryLockTimeout)
 	for {
-		acquired, lockErr := tryAdvisoryFileLock(file)
+		acquired, lockErr := fsx.TryLock(file)
 		if lockErr != nil {
 			return fmt.Errorf("acquire advisory lock %s: %w", path, lockErr)
 		}
@@ -68,8 +70,8 @@ func advisoryLockHeld(path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	defer file.Close()
-	free, err := trySharedAdvisoryFileLock(file)
+	defer func() { _ = fsx.Unlock(file) }()
+	free, err := fsx.TryLockShared(file)
 	if err != nil {
 		return false, fmt.Errorf("check the lock %s: %w", path, err)
 	}
@@ -84,11 +86,11 @@ func withFreeAdvisoryLock(path string, fn func()) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	defer file.Close()
+	defer func() { _ = fsx.Unlock(file) }()
 	// Someone asking whether the lock is held (advisoryLockHeld) has it for an
 	// instant.
 	for deadline := time.Now().Add(500 * time.Millisecond); ; time.Sleep(advisoryLockRetry) {
-		acquired, err := tryAdvisoryFileLock(file)
+		acquired, err := fsx.TryLock(file)
 		if err != nil {
 			return false, fmt.Errorf("acquire the lock %s: %w", path, err)
 		}

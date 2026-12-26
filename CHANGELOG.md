@@ -275,6 +275,8 @@ Output and files:
   started over before.
 - **The file managers open a new Windows server** at `C:\` also before it was contacted for the first
   time.
+- **"Another fleet update is in progress"** and similar messages no longer appear for a moment after the
+  other command has finished.
 - **Downloading a folder on Windows** refuses names that Windows can't have, such as `a:b` or `NUL`.
   The data of `a:b` disappeared in a hidden part of the file `a`.
 - **Folders that are links.** Downloading or saving to a file in one failed, and `/tmp` is one on every
