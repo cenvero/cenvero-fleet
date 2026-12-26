@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Cenvero / Shubhdeep Singh
 # notices.ps1 -Folder APPFOLDER -Architecture x64|arm64: writes the licences of
 # everything the app's folder holds into ThirdPartyNotices.txt there. They are
 # taken from the very packages the build has used; one that is missing is an error.
