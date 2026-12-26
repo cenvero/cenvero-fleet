@@ -4,6 +4,7 @@
 package appapi
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/tasks"
 )
 
 const (
@@ -169,6 +171,10 @@ func (a *API) eventsSince(since time.Time, server string) (events []Event, cut b
 		if job.Started.Before(since) {
 			continue
 		}
+		if task, ok := tasks.Find(job.Task); ok {
+			events = append(events, a.taskJobEvent(task, job))
+			continue
+		}
 		title := "Started a background job"
 		if job.Status == core.JobDone {
 			title = fmt.Sprintf("Ran a background job (exit %d)", job.ExitCode)
@@ -194,6 +200,22 @@ func (a *API) eventsSince(since time.Time, server string) (events []Event, cut b
 		return events, cut, nil
 	}
 	return mergeEvents(events), cut, nil
+}
+
+// taskJobEvent describes a background job that does one of fleet's own tasks.
+func (a *API) taskJobEvent(task tasks.Task, job core.JobRecord) Event {
+	e := Event{At: job.Started.UTC(), Kind: cmp.Or(taskKinds[task.ID], kindExec), Server: job.Server, Title: "Began to " + strings.ToLower(task.Title[:1]) + task.Title[1:], Task: task.ID, Ref: "job:" + strconv.Itoa(job.ID)}
+	if job.Status == core.JobRunning {
+		return e
+	}
+	if !job.Finished.IsZero() {
+		e.At = job.Finished.UTC()
+	}
+	e.Title, e.Detail = task.Done, eventText(a.tasks.installed(job.ID))
+	if job.Status == core.JobLost || job.ExitCode != 0 {
+		e.Title = task.Failed
+	}
+	return e
 }
 
 // redactCommand applies the output-redaction patterns, as the audit log does,

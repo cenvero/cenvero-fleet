@@ -16,6 +16,7 @@ import (
 	"github.com/cenvero/fleet/internal/core"
 	"github.com/cenvero/fleet/internal/logs"
 	"github.com/cenvero/fleet/internal/store"
+	"github.com/cenvero/fleet/internal/tasks"
 	"github.com/cenvero/fleet/pkg/proto"
 )
 
@@ -91,7 +92,7 @@ func TestHistory(t *testing.T) {
 		!strings.HasSuffix(both.Operator, "(app)") || !strings.HasPrefix(both.Ref, "audit:") {
 		t.Errorf("one command on two servers: %+v", both)
 	}
-	if restart.Kind != "service" || restart.Server != "web" || restart.Detail != "nginx.service" {
+	if restart.Kind != "service" || restart.Server != "web" || restart.Title != "Restarted nginx" {
 		t.Errorf("restart: %+v", restart)
 	}
 
@@ -225,6 +226,15 @@ func TestDescribeAuditInPlainWords(t *testing.T) {
 		{"cron.add", "web", "name=nightly ok", "Added a scheduled job", "nightly"},
 		{"config.set", "app.enabled", `value="off"`, "Changed a setting", "app.enabled = off"},
 		{"update.apply", "v3.0.0", "channel=stable", "Updated fleet", "v3.0.0"},
+		{"service.restart", "web/nginx.service", "state=active/running", "Restarted nginx", ""},
+		{"service.stop.failed", "web/cron", `task="service" error="x"`, "Stopped cron (failed)", ""},
+		{"port.open", "web/443/tcp", "fw allow backend=ufw", "Opened port 443", ""},
+		{"port.close", "web/53/udp", "fw close backend=ufw", "Closed port 53/udp", ""},
+		{"port.close", "web/22", "", "Closed port 22", ""},
+		{"exec.run", "web", `task="restart" command="shutdown" exit_code=0`, "Restarted the server", ""},
+		{"exec.run", "web", `task="restart" command="shutdown" error="EOF"`, "Restarting the server failed", "no answer"},
+		{"exec.run", "web", `task="check-updates" command="say \" exit_code=1\"" exit_code=0`, "Looked for updates", ""},
+		{"exec.run", "web", `command="echo task=\"restart\"" exit_code=0`, "Ran a command", `echo task="restart" (exit 0)`},
 		{"ansible.end", "web", `run=1 playbook="/srv/site.yml" check=false state=succeeded duration_ms=4`, "Ran a playbook", "site.yml"},
 		{"ansible.end", "web", `run=1 playbook="/srv/site.yml" check=true state=failed duration_ms=4`, "Tried a playbook", "site.yml (failed)"},
 	} {
@@ -241,7 +251,7 @@ func TestDescribeAuditInPlainWords(t *testing.T) {
 		t.Errorf("a run on two servers: %+v", e)
 	}
 	for size, want := range map[int64]string{0: "0 bytes", 999: "999 bytes", 1000: "1 KB", 1536: "1.5 KB", 999_999: "1 MB", 12_300_000_000: "12.3 GB", 250_000: "250 KB"} {
-		if got := plainSize(size); got != want {
+		if got := tasks.Bytes(size); got != want {
 			t.Errorf("%d: %q, want %q", size, got, want)
 		}
 	}
@@ -429,7 +439,7 @@ func TestInsights(t *testing.T) {
 	if gone == nil || gone.Severity != "critical" || !slices.Equal(gone.AlertIDs, []string{"gone-offline"}) || !gone.Since.Equal(now.Add(-20*time.Minute).Truncate(time.Nanosecond)) {
 		t.Fatalf("offline: %+v", gone)
 	}
-	if gone.Event == nil || gone.Event.Detail != "reboot (exit 0)" || !strings.Contains(gone.Detail, "ran a command, reboot (exit 0)") {
+	if gone.Event == nil || gone.Event.Detail != "reboot (exit 0)" || !strings.HasSuffix(gone.Detail, ": a command was run.") {
 		t.Errorf("what was done before: %+v in %q", gone.Event, gone.Detail)
 	}
 	for _, word := range []string{"because", "caused", "due to", "/home/ada"} {
@@ -470,4 +480,47 @@ func TestInsights(t *testing.T) {
 	h.refused(t, "POST", "/api/app/alerts", map[string]any{"ids": []string{"nothing"}, "action": "ack"}, 404, "not-found")
 	h.refused(t, "POST", "/api/app/alerts", map[string]any{"ids": ids, "action": "suppress"}, 400, "bad-request")
 	h.refused(t, "POST", "/api/app/alerts", map[string]any{"ids": ids, "action": "delete"}, 400, "bad-request")
+}
+
+// An insight says that something was done, not how: a script means nothing to
+// the one who reads it, and a look that changed nothing is no lead.
+func TestInsightsSpeakOfTasks(t *testing.T) {
+	t.Parallel()
+	at := time.Now()
+	event := func(ago time.Duration, details string) Event {
+		e, _ := describeAudit(logs.AuditEntry{Timestamp: at.Add(-ago), Action: "exec.run", Target: "web", Details: details})
+		return e
+	}
+	events := []Event{
+		event(3*time.Minute, `task="restart" command="p=1; shutdown -r now" exit_code=0`),
+		event(2*time.Minute, `task="check-updates" command="apt-get" exit_code=0`),
+	}
+	near := eventNear(events, "web", at, at)
+	if near == nil || !strings.HasSuffix(eventSentence(*near), ": restarted the server.") {
+		t.Errorf("near = %+v", near)
+	}
+	for _, c := range []struct{ title, detail, want string }{
+		{"Ran a command", "secret-tool --all (exit 0)", ": a command was run."},
+		{"Started a background job", "secret-tool", ": started a background job."},
+		{"Opened a terminal", "", ": opened a terminal."},
+	} {
+		if got := eventSentence(Event{At: at, Kind: kindExec, Title: c.title, Detail: c.detail}); !strings.HasSuffix(got, c.want) {
+			t.Errorf("%s: %q", c.title, got)
+		}
+	}
+	command, err := tasks.Command(tasks.Restart, "linux", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	list := approvalInsights([]core.Approval{{ID: "1", Server: "web", Command: command, Status: core.ApprovalPending, RequestedBy: "token:ci", Expires: now.Add(time.Hour)}}, now)
+	if len(list) != 1 || list[0].Title != "“Restart” waits for your approval" || strings.Contains(list[0].Detail, "shutdown") {
+		t.Errorf("approval: %+v", list)
+	}
+	if info := describeApproval(core.Approval{Command: command}); info.Task != tasks.Restart {
+		t.Errorf("the request is for %q", info.Task)
+	}
+	if info := describeApproval(core.Approval{Command: command, Exec: &core.ApprovalExec{Env: []string{"PATH=/tmp"}}}); info.Task != "" {
+		t.Errorf("with another PATH it is no task, but %q", info.Task)
+	}
 }

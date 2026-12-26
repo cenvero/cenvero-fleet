@@ -1,0 +1,230 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Cenvero / Shubhdeep Singh
+
+package appapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/cenvero/fleet/internal/agent"
+	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/tasks"
+	"github.com/cenvero/fleet/internal/transport"
+	"github.com/cenvero/fleet/internal/update"
+)
+
+// awaitStages follows a stream of stages. It returns each change as
+// "stage state: summary" and how it ended.
+func (h *harness) awaitStages(t *testing.T, path, id string) (steps []string, end stagesEnd) {
+	t.Helper()
+	next := h.stream(t, path+"/stream?id="+id)
+	for {
+		e, ok := next()
+		switch {
+		case !ok:
+			t.Fatal("the stream ended without done")
+		case e.name == "done":
+			if err := json.Unmarshal([]byte(e.data), &end); err != nil {
+				t.Fatal(err)
+			}
+			return steps, end
+		case e.name == "stage":
+			var s stageInfo
+			if err := json.Unmarshal([]byte(e.data), &s); err != nil {
+				t.Fatal(err)
+			}
+			text := s.Stage + " " + s.State + ": " + s.Summary
+			if s.Total != nil {
+				text += fmt.Sprintf(" %d/%d", *s.Done, *s.Total)
+			}
+			steps = append(steps, text)
+		}
+	}
+}
+
+// installer plays the sign-in to a server and the installation of the agent.
+type installer struct {
+	fail  func(req core.BootstrapRequest) error
+	calls []core.BootstrapRequest
+}
+
+func (i *installer) Bootstrap(_ context.Context, req core.BootstrapRequest) error {
+	i.calls = append(i.calls, req)
+	req.Progress(core.InstallConnect)
+	return i.fail(req)
+}
+
+func TestAddServer(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the agent is installed on Linux")
+	}
+	// A development build installs the agent it finds on PATH.
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "fleet-agent"), []byte("an agent"), 0o700); err != nil { // #nosec G306 -- a program
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	daemon := newController(t)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := agent.Server{Mode: transport.ModeDirect, HostKeyPath: filepath.Join(t.TempDir(), "host_key"), AuthorizedKeysPath: filepath.Join(daemon.ConfigDir, "keys", "id_ed25519.pub")}
+	ctx, stop := context.WithCancel(context.Background())
+	served := make(chan struct{})
+	go func() { defer close(served); _ = server.Serve(ctx, listener) }()
+	t.Cleanup(func() { stop(); _ = listener.Close(); <-served })
+
+	i := &installer{}
+	daemon.BootstrapExecutor = i
+	h := newHarnessOn(t, daemon, withTimes(quick))
+	h.app.Config.Runtime.DefaultAgentPort = listener.Addr().(*net.TCPAddr).Port
+	const path = "/api/app/servers/add"
+	const secret = "correct horse battery"
+	request := m{"name": "web", "address": "127.0.0.1", "user": "ada", "password": secret, "sudo": true}
+	exists := func() bool {
+		_, err := h.app.GetServer("web")
+		return err == nil
+	}
+
+	h.refused(t, "POST", path, m{"name": "web"}, 400, "bad-request")
+	h.refused(t, "POST", path, m{"name": "../web", "address": "127.0.0.1"}, 400, "bad-request")
+	h.refused(t, "POST", path, m{"name": "web", "address": "127.0.0.1", "port": 70000}, 400, "bad-request")
+	h.refused(t, "POST", path, m{"name": "web", "address": "127.0.0.1", "key": "/no/such/key"}, 400, "bad-request")
+	h.refused(t, "POST", path, m{"name": "web", "address": "127.0.0.1", "key": "/k", "password": "x"}, 400, "bad-request")
+	h.refused(t, "GET", path+"?id=none", nil, 404, "not-found")
+
+	// A wrong password leaves nothing behind, so it can be tried again.
+	i.fail = func(req core.BootstrapRequest) error {
+		return fmt.Errorf("establish bootstrap ssh connection: ssh: unable to authenticate with %s, attempted methods [none password]", req.Password)
+	}
+	steps, end := h.awaitStages(t, path, want[struct{ ID string }](t, h, "POST", path, request).ID)
+	if end.OK || end.Error == nil || end.Error.Code != "sign-in-failed" || strings.Contains(end.Details, secret) || !strings.Contains(end.Details, "[hidden]") {
+		t.Errorf("a wrong password: %+v, %+v", end, end.Error)
+	}
+	if got := strings.Join(steps, "; "); got != "connect failed: The server did not accept the sign-in" && got != "connect running: Signing in; connect failed: The server did not accept the sign-in" {
+		t.Errorf("steps: %s", got)
+	}
+	if exists() {
+		t.Error("the server is on the list although nothing was done there")
+	}
+
+	// What failed while the agent was started stays, and can be repeated.
+	i.fail = func(req core.BootstrapRequest) error {
+		req.Progress(core.InstallCopy)
+		req.Progress(core.InstallStart)
+		return errors.New("remote command failed: the install failed; the host was put back as it was")
+	}
+	_, end = h.awaitStages(t, path, want[struct{ ID string }](t, h, "POST", path, request).ID)
+	if end.OK || !exists() {
+		t.Errorf("a failed start: %+v, on the list: %v", end, exists())
+	}
+	i.fail = func(req core.BootstrapRequest) error {
+		req.Progress(core.InstallCopy)
+		time.Sleep(20 * time.Millisecond)
+		req.Progress(core.InstallStart)
+		return nil
+	}
+	id := want[struct{ ID string }](t, h, "POST", path, request).ID
+	steps, end = h.awaitStages(t, path, id)
+	if !end.OK || end.Error != nil {
+		t.Fatalf("%+v, %+v, %s", end, end.Error, steps)
+	}
+	for _, want := range []string{"connect done: Signed in", "install done: Agent copied", "start done: Agent started", "answer done: The agent answers"} {
+		if !strings.Contains(strings.Join(steps, "\n"), want) {
+			t.Errorf("missing %q in %q", want, steps)
+		}
+	}
+	got := want[struct {
+		State  string
+		Stages []stageInfo
+		Result stagesEnd
+	}](t, h, "GET", path+"?id="+id, nil)
+	if got.State != tasks.Done || len(got.Stages) != 4 || !got.Result.OK {
+		t.Errorf("afterwards: %+v", got)
+	}
+	record, err := h.app.GetServer("web")
+	if err != nil || !record.Agent.Managed || !record.Observed.Reachable || (runtime.GOOS == "linux" && record.Observed.System == "") {
+		t.Errorf("the record: %+v, %v", record, err)
+	}
+	last := i.calls[len(i.calls)-1]
+	if last.Password != secret || last.User != "ada" || last.Port != 22 || strings.Contains(last.RunCommand, secret) {
+		t.Errorf("signed in as %s on port %d", last.User, last.Port)
+	}
+	h.refused(t, "POST", path, request, 409, "exists")
+
+	// The password is nowhere on disk.
+	err = filepath.WalkDir(daemon.ConfigDir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		data, err := os.ReadFile(p) // #nosec G304 G122 -- of this test
+		if strings.Contains(string(data), secret) {
+			t.Errorf("the password is in %s", p)
+		}
+		return err
+	})
+	if err != nil {
+		t.Error(err)
+	}
+}
+
+func TestUpdateStages(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	const path = "/api/app/updates/apply"
+	hold := make(chan struct{})
+	fail := errors.New("download https://updates.example/fleet: no such host")
+	h.app.ControllerUpdater = func(_ context.Context, opts update.ApplyOptions) (update.ApplyResult, error) {
+		opts.Stage(update.StageDownload)
+		<-hold
+		if fail != nil {
+			return update.ApplyResult{}, fail
+		}
+		opts.Stage(update.StageVerify)
+		opts.Stage(update.StageInstall)
+		return update.ApplyResult{Applied: true, Version: "v9.9.9"}, nil
+	}
+	start := func() string { return want[struct{ ID string }](t, h, "POST", path, nil).ID }
+	id := start()
+	h.refused(t, "POST", path, nil, 409, "conflict")
+	if h.busy().Tasks != 1 {
+		t.Error("an update that runs does not count as busy")
+	}
+	close(hold)
+	steps, end := h.awaitStages(t, path, id)
+	if end.OK || end.Error == nil || end.Error.Code != "failed" || !strings.Contains(end.Details, "no such host") || steps[len(steps)-1] != "download failed: Fleet could not be updated" {
+		t.Errorf("a failed download: %q, %+v", steps, end)
+	}
+
+	// The agents: neither answers.
+	fail = nil
+	h.addServer(t, core.ServerRecord{Name: "a", Agent: core.AgentInstall{Managed: true}})
+	h.addServer(t, core.ServerRecord{Name: "b", Agent: core.AgentInstall{Managed: true}})
+	steps, end = h.awaitStages(t, path, start())
+	if end.OK || end.Error == nil || end.Error.Code != "partial" || !strings.Contains(end.Details, "a: ") {
+		t.Errorf("agents that do not answer: %+v", end)
+	}
+	if last := steps[len(steps)-1]; last != "agents failed: 2 of 2 agents could not be updated 2/2" {
+		t.Errorf("steps: %q", steps)
+	}
+	for _, name := range []string{"a", "b"} {
+		if err := h.app.RemoveServerWithOptions(name, core.RemoveOptions{Force: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	steps, end = h.awaitStages(t, path, start())
+	if !end.OK || steps[len(steps)-1] != "install done: Installed" {
+		t.Errorf("without agents: %q, %+v", steps, end)
+	}
+}

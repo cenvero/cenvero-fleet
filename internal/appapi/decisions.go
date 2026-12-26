@@ -14,8 +14,8 @@ import (
 
 	"github.com/cenvero/fleet/internal/core"
 	"github.com/cenvero/fleet/internal/safetext"
+	"github.com/cenvero/fleet/internal/tasks"
 	"github.com/cenvero/fleet/internal/version"
-	"github.com/cenvero/fleet/internal/webui"
 )
 
 const (
@@ -33,6 +33,18 @@ type approvalInfo struct {
 	// Unusual says that the text holds characters that do not show, or make it
 	// look different from what will run.
 	Unusual bool `json:"unusual_characters,omitempty"`
+	// Task is the task of internal/tasks whose command this is, if it is one.
+	Task string `json:"task,omitempty"`
+}
+
+// approvalTask returns the task a request is for. One with options that could
+// make its command do something else is for none.
+func approvalTask(approval core.Approval) (tasks.Task, bool) {
+	if e := approval.Exec; e != nil && (e.Shell != "" || e.Login || e.Script != "" || e.OnFail != "" || len(e.Env)+len(e.Secrets) > 0) {
+		return tasks.Task{}, false
+	}
+	id, _ := tasks.Identify(approval.Command)
+	return tasks.Find(id)
 }
 
 func describeApproval(approval core.Approval) approvalInfo {
@@ -41,7 +53,8 @@ func describeApproval(approval core.Approval) approvalInfo {
 		texts = append(texts, e.OnFail, e.Shell, strings.ReplaceAll(e.Script, "\t", " "))
 		texts = append(append(append(texts, e.Env...), e.ScriptArgs...), e.Secrets...)
 	}
-	return approvalInfo{Approval: approval, Unusual: slices.ContainsFunc(texts, func(s string) bool { return safetext.Terminal(s, true) != s })}
+	task, _ := approvalTask(approval)
+	return approvalInfo{Approval: approval, Task: task.ID, Unusual: slices.ContainsFunc(texts, func(s string) bool { return safetext.Terminal(s, true) != s })}
 }
 
 func (a *API) handleApprovals(w http.ResponseWriter, _ *http.Request) {
@@ -195,20 +208,4 @@ func (a *API) handleUpdates(w http.ResponseWriter, r *http.Request) {
 		out.ManagedBy = manager.DisplayName()
 	}
 	writeJSON(w, out)
-}
-
-func (a *API) handleUpdateApply(w http.ResponseWriter, _ *http.Request) {
-	if manager := core.RuntimeInstallManager(); manager.ManagesController() {
-		WriteError(w, http.StatusConflict, "managed", manager.DisplayName()+" installed fleet, so it has to update it", manager.UpgradeCommand())
-		return
-	}
-	run, err := a.web.StartRun([]string{"update", "apply"}, nil)
-	switch {
-	case errors.Is(err, webui.ErrRunActive):
-		WriteError(w, http.StatusConflict, "conflict", "an update is running already", "")
-	case err != nil:
-		WriteError(w, http.StatusBadGateway, "failed", err.Error(), "")
-	default:
-		writeJSON(w, map[string]any{"run": run})
-	}
 }

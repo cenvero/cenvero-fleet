@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -103,6 +104,8 @@ type Options struct {
 	Policy     func(configDir, command string) error
 	Extensions []Extension
 	StartedAt  time.Time
+
+	times taskTimes // those of tasks when set, in tests
 }
 
 // PolicyError is a refusal by the command policy.
@@ -131,6 +134,10 @@ type API struct {
 	buckets *core.MetricBuckets
 	trends  trendCache
 	execs   *execHub
+	tasks   *taskHub
+	times   taskTimes
+	// adding and updating follow servers/add and updates/apply.
+	adding, updating *stageHub
 
 	features   []string
 	extensions []Extension
@@ -144,13 +151,20 @@ func New(ctx context.Context, opts Options) *API {
 	a.audit = newEventLog(core.AuditLogPath(opts.App.ConfigDir))
 	a.buckets = core.NewMetricBuckets(opts.App)
 	a.execs = newExecHub(ctx, a.runExecTarget, func() { a.events.notify(topicExec) })
-	a.features = []string{"alerts", "approvals", "events", "exec", "files", "history", "insights", "logs", "overview", "runs", "server", "services", "transfers", "updates"}
+	if a.times = opts.times; a.times == (taskTimes{}) {
+		a.times = defaultTaskTimes
+	}
+	a.tasks = newTaskHub(ctx, filepath.Join(opts.App.ConfigDir, "data", "tasks"), a.doTask, func() { a.events.notify(topicTasks, topicHistory) })
+	a.adding = newStageHub(ctx, func() { a.events.notify(topicOverview, topicInsights, topicHistory) })
+	a.updating = newStageHub(ctx, func() { a.events.notify(topicUpdates, topicOverview, topicInsights, topicHistory) })
+	a.features = []string{"alerts", "approvals", "events", "exec", "files", "history", "insights", "logs", "overview", "runs", "server", "services", "tasks", "transfers", "updates"}
 	if webui.TerminalSupported() {
 		a.features = append(a.features, "terminal")
 	}
 	a.web.ForApp(ctx, func(topic string) { a.events.notify(topic) })
 	a.handler = a.web.AppHandler(a.mount)
 	slices.Sort(a.features)
+	a.tasks.load()
 	return a
 }
 
@@ -165,6 +179,9 @@ func (a *API) Close(grace time.Duration) {
 		defer close(done)
 		a.web.StopApp(grace)
 		a.execs.wait()
+		a.tasks.wait()
+		a.adding.wait()
+		a.updating.wait()
 		for _, ext := range a.extensions {
 			if ext.Close != nil {
 				ext.Close()
@@ -197,6 +214,17 @@ func (a *API) mount(mux *http.ServeMux) {
 	post("alerts", a.handleAlertAction)
 	get("updates", a.handleUpdates)
 	post("updates/apply", a.handleUpdateApply)
+	get("updates/apply", a.updating.handleGet)
+	get("updates/apply/stream", a.updating.handleStream)
+	post("servers/add", a.handleServerAdd)
+	get("servers/add", a.adding.handleGet)
+	get("servers/add/stream", a.adding.handleStream)
+	get("tasks/catalog", a.handleTaskCatalog)
+	post("tasks/run", a.handleTaskStart)
+	get("tasks/run", a.handleTaskGet)
+	get("tasks/runs", a.handleTaskRuns)
+	get("tasks/stream", a.handleTaskStream)
+	post("tasks/cancel", a.handleTaskCancel)
 	for _, ext := range a.opts.Extensions {
 		// Routes of an extension that fails to register are left out too.
 		sub := http.NewServeMux()
@@ -246,6 +274,9 @@ type helloUpdate struct {
 type Busy struct {
 	webui.AppBusy
 	Exec int `json:"exec"`
+	// Tasks are the tasks, updates of fleet and servers being added that would
+	// not go on by themselves.
+	Tasks int `json:"tasks"`
 	// Calls are what other fleet processes are doing through the daemon.
 	Calls int `json:"calls"`
 	// Extensions is the sum over the extensions.
@@ -254,11 +285,11 @@ type Busy struct {
 
 // Any reports whether anything is in progress.
 func (b Busy) Any() bool {
-	return b.Transfers+b.Runs+b.Terminals+b.Exec+b.Calls+b.Extensions > 0
+	return b.Transfers+b.Runs+b.Terminals+b.Exec+b.Tasks+b.Calls+b.Extensions > 0
 }
 
 func (a *API) busy() Busy {
-	b := Busy{AppBusy: a.web.Busy(), Exec: a.execs.running(), Calls: a.app.ControlCallsInProgress()}
+	b := Busy{AppBusy: a.web.Busy(), Exec: a.execs.running(), Tasks: a.tasks.interruptible() + a.adding.running() + a.updating.running(), Calls: a.app.ControlCallsInProgress()}
 	for _, ext := range a.extensions {
 		if ext.Busy != nil {
 			b.Extensions += ext.Busy()

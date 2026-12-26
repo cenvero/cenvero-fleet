@@ -16,6 +16,7 @@ import (
 
 	"github.com/cenvero/fleet/internal/logs"
 	"github.com/cenvero/fleet/internal/safetext"
+	"github.com/cenvero/fleet/internal/tasks"
 )
 
 // Event is something that happened, as the timeline shows it.
@@ -30,6 +31,8 @@ type Event struct {
 	Detail  string   `json:"detail"`
 	// Operator is who did it, as in the audit log.
 	Operator string `json:"operator,omitempty"`
+	// Task is the task of internal/tasks that did it, if one did.
+	Task string `json:"task,omitempty"`
 	// Ref names the record it comes from: audit:<id>, job:<number> or
 	// alert:<id>. Entries of old audit logs have no id.
 	Ref string `json:"ref"`
@@ -212,6 +215,10 @@ func describeAudit(entry logs.AuditEntry) (Event, bool) {
 	switch known.kind {
 	case kindExec:
 		e.Server = target
+		if task, ok := tasks.Find(auditField(details, "task")); ok && strings.HasPrefix(details, "task=") {
+			describeTask(&e, task, details)
+			break
+		}
 		e.Detail = describeCommand(details)
 	case kindPlaybook:
 		if action == "ansible.end" {
@@ -226,7 +233,13 @@ func describeAudit(entry logs.AuditEntry) (Event, bool) {
 	case kindService:
 		var unit string
 		e.Server, unit, _ = strings.Cut(target, "/")
-		e.Detail = unit
+		verb, failed := strings.CutSuffix(e.Title, " a service (failed)")
+		if verb, _ = strings.CutSuffix(verb, " a service"); unit != "" {
+			e.Title = verb + " " + eventText(serviceTitle(unit))
+			if failed {
+				e.Title += " (failed)"
+			}
+		}
 	case kindOffline:
 		e.Server = target
 		e.Detail = auditField(details, "error")
@@ -253,7 +266,10 @@ func describeAudit(entry logs.AuditEntry) (Event, bool) {
 	default:
 		if plain, ok := plainChange(action, target, details); ok {
 			e.Server, e.Detail = plain.server, plain.detail
-		} else if strings.HasPrefix(action, "server.") || strings.HasPrefix(action, "firewall.") || strings.HasPrefix(action, "port.") || strings.HasPrefix(action, "cron.") {
+		} else if strings.HasPrefix(action, "port.") {
+			server, port, _ := strings.Cut(target, "/")
+			e.Server, e.Title = server, strings.Replace(e.Title, "a port", "port "+eventText(portTitle(port)), 1)
+		} else if strings.HasPrefix(action, "server.") || strings.HasPrefix(action, "firewall.") || strings.HasPrefix(action, "cron.") {
 			e.Server = target
 			e.Detail = details
 		} else {
@@ -262,6 +278,29 @@ func describeAudit(entry logs.AuditEntry) (Event, bool) {
 	}
 	e.Detail = eventText(e.Detail)
 	return e, true
+}
+
+// taskKinds are the kinds of events of tasks that are more than a command.
+var taskKinds = map[string]string{tasks.InstallUpdates: kindDeploy, tasks.Restart: kindReboot}
+
+// describeTask fills in a run of one of fleet's own tasks: what was done, not
+// the script that did it. The audit log keeps that.
+func describeTask(e *Event, task tasks.Task, details string) {
+	e.Task, e.Title = task.ID, task.Done
+	if kind := taskKinds[task.ID]; kind != "" {
+		e.Kind = kind
+	}
+	// After the command, whose text could hold the same words.
+	outcome := details[strings.Index(details, "command=")+len("command="):]
+	if quoted, err := strconv.QuotedPrefix(outcome); err == nil {
+		outcome = outcome[len(quoted):]
+	}
+	if auditField(outcome, "exit_code") != "0" {
+		e.Title = task.Failed
+		if auditField(outcome, "error") != "" || strings.Contains(outcome, "timed_out=true") {
+			e.Detail = "no answer"
+		}
+	}
 }
 
 // describeAnsible fills in the end of an Ansible run.
@@ -319,7 +358,7 @@ func plainDetails(action, details string, between bool, server string) string {
 			if err != nil {
 				return ""
 			}
-			return " (" + plainSize(size) + ")"
+			return " (" + tasks.Bytes(size) + ")"
 		})
 		details = switchedOn.ReplaceAllString(details, "")
 		details = strings.NewReplacer(" undo=true", " (taken back)", " create=true", " (new)", " resolved=", " -> ").Replace(details)
@@ -363,22 +402,6 @@ func plainChange(action, target, details string) (plain plainEvent, ok bool) {
 		return plainEvent{detail: target}, true
 	}
 	return plainEvent{}, false
-}
-
-// plainSize is a file size as the systems' file managers show it.
-func plainSize(n int64) string {
-	if n < 1000 {
-		return strconv.FormatInt(n, 10) + " bytes"
-	}
-	size, unit := float64(n)/1000, 0
-	for size >= 999.5 && unit < 3 {
-		size, unit = size/1000, unit+1
-	}
-	digits := 1
-	if size >= 99.95 {
-		digits = 0
-	}
-	return strings.TrimSuffix(strconv.FormatFloat(size, 'f', digits, 64), ".0") + " " + [...]string{"KB", "MB", "GB", "TB"}[unit]
 }
 
 // eventText makes text of the audit log, some of which comes from servers,

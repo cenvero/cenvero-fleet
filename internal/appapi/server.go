@@ -16,6 +16,7 @@ import (
 
 	"github.com/cenvero/fleet/internal/alerts"
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/tasks"
 	"github.com/cenvero/fleet/internal/webui"
 	"github.com/cenvero/fleet/pkg/proto"
 )
@@ -172,7 +173,7 @@ func (a *API) handleServiceAction(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "action must be start, stop, restart, enable or disable")
 		return
 	}
-	if !validUnit(req.Unit) {
+	if !tasks.ValidUnit(req.Unit) {
 		badRequest(w, fmt.Sprintf("%q is not the name of a service", req.Unit))
 		return
 	}
@@ -203,29 +204,12 @@ func (a *API) handleServiceAction(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, answer)
 }
 
-// validUnit accepts the names systemd units and Windows services have. None
-// can be taken for an option or for more than one word of a command.
-func validUnit(unit string) bool {
-	if unit == "" || len(unit) > 256 || unit[0] == '-' {
-		return false
-	}
-	for _, r := range unit {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
-		case strings.ContainsRune(".-_@:", r):
-		default:
-			return false
-		}
-	}
-	return true
-}
-
 // switchService runs `systemctl enable` or `disable`. Agents have no request of
 // their own for them.
 func (a *API) switchService(ctx context.Context, server, unit, action string) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	// validUnit let nothing through that a shell would read differently.
+	// ValidUnit let nothing through that a shell would read differently.
 	result, err := a.app.ExecCommandContext(ctx, server, "systemctl "+action+" -- "+unit)
 	if err != nil {
 		return err
@@ -291,7 +275,7 @@ func (q *lineQueue) take() ([]string, int) {
 func (a *API) handleLogStream(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	unit, search, source := q.Get("unit"), q.Get("search"), q.Get("source")
-	if !validUnit(unit) {
+	if !tasks.ValidUnit(unit) {
 		badRequest(w, "unit must be the name of a service")
 		return
 	}
