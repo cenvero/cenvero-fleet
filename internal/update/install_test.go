@@ -33,7 +33,6 @@ func testInstall(t *testing.T, dir, version string, change func(files map[string
 			opts.DownloadURL, opts.manifestBody = release.download, release.manifestBody
 			opts.Now = func() time.Time { return testManifestNow }
 			opts.trust = &trustSet{minisign: []string{minisignKey.public}, mldsa87: []TrustedKey{pqTrusted}}
-			opts.stateLocator = &updateStateLocator{}
 			return opts
 		},
 	})
