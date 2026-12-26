@@ -81,11 +81,26 @@ func InventoryPath(configDir string) string {
 
 // inventoryProbeScript is a single shell pipeline that emits KEY=VALUE lines we
 // parse into an InventoryItem. Keeping it one round-trip avoids many ExecCommand
-// calls per server. Each probe is fault-tolerant (2>/dev/null, fallbacks).
+// calls per server. Each probe is fault-tolerant (2>/dev/null, fallbacks). macOS
+// has other programs for the same, and its netstat prints something else.
 const inventoryProbeScript = `
 echo "HOSTNAME=$(hostname 2>/dev/null)"
 if [ -r /etc/os-release ]; then . /etc/os-release 2>/dev/null; echo "OS=${NAME}"; echo "OSVERSION=${VERSION_ID:-$VERSION}"; fi
 echo "ARCH=$(uname -m 2>/dev/null)"
+if [ "$(uname 2>/dev/null)" = Darwin ]; then
+echo "OS=macOS"
+echo "OSVERSION=$(sw_vers -productVersion 2>/dev/null)"
+echo "CPU=$(sysctl -n hw.ncpu 2>/dev/null)"
+MEM=$(sysctl -n hw.memsize 2>/dev/null)
+if [ -n "$MEM" ]; then echo "MEM=$((MEM / 1073741824))Gi"; echo "MEMKB=$((MEM / 1024))"; fi
+D=/System/Volumes/Data; [ -d "$D" ] || D=/
+echo "DISKTOTAL=$(df -h "$D" 2>/dev/null | awk 'NR==2{print $2}')"
+echo "DISKUSED=$(df -h "$D" 2>/dev/null | awk 'NR==2{print $3}')"
+echo "DISKKB=$(df -Pk "$D" 2>/dev/null | awk 'NR==2{print $2" "$3}')"
+echo "IPS=$(ifconfig 2>/dev/null | awk '$1=="inet" && $2 !~ /^(127|169\.254)\./{print $2}' | tr '\n' ' ')"
+echo "PORTS=$(netstat -an -p tcp 2>/dev/null | awk '$6=="LISTEN"{print $4}' | sed 's/.*\.//' | sort -un | tr '\n' ' ')"
+exit 0
+fi
 echo "CPU=$(nproc 2>/dev/null)"
 echo "MEM=$(free -h 2>/dev/null | awk '/^Mem:/{print $2}')"
 echo "DISKTOTAL=$(df -h / 2>/dev/null | awk 'NR==2{print $2}')"
@@ -265,7 +280,7 @@ func parseProbeOutput(item *InventoryItem, stdout string) {
 		case "PORTS":
 			seen := map[int]bool{}
 			for _, p := range strings.Fields(val) {
-				if n, err := strconv.Atoi(p); err == nil && n > 0 && !seen[n] {
+				if n, err := strconv.Atoi(p); err == nil && n > 0 && n < 65536 && !seen[n] {
 					seen[n] = true
 					item.ListenPorts = append(item.ListenPorts, n)
 				}

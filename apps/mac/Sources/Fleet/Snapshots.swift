@@ -135,6 +135,11 @@ enum Snapshots {
     /// How it looks and how long things take with 300 servers. The build machine
     /// is slow; what counts is that nothing takes much longer than with twelve.
     private static func many(_ model: AppModel, _ window: NSWindow, _ folder: String) async {
+        #if arch(arm64)
+        let slow = 1.0
+        #else
+        let slow = 4.0 // the Intel build machines draw without a graphics card
+        #endif
         func measure(_ what: String, atMost limit: Double = 250, _ work: () -> Void) async {
             var times: [Double] = []
             for _ in 0..<3 {
@@ -147,7 +152,7 @@ enum Snapshots {
                 try? await Task.sleep(for: .milliseconds(350))
             }
             let took = times.sorted()[1]
-            print("\(took <= limit ? "ok  " : "BAD ") \(what): \(Int(took.rounded())) ms (\(times.map { String(Int($0.rounded())) }.joined(separator: ", ")))")
+            print("\(took <= limit * slow ? "ok  " : "BAD ") \(what): \(Int(took.rounded())) ms (\(times.map { String(Int($0.rounded())) }.joined(separator: ", ")))")
             fflush(stdout)
         }
         model.addingServer = false

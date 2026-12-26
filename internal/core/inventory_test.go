@@ -5,7 +5,11 @@ package core
 
 import (
 	"errors"
+	"net"
+	"os/exec"
 	"reflect"
+	"runtime"
+	"slices"
 	"testing"
 )
 
@@ -171,5 +175,42 @@ func TestIsPrivateIP(t *testing.T) {
 		if got := isPrivateIP(ip); got != want {
 			t.Errorf("isPrivateIP(%q) = %v, want %v", ip, got, want)
 		}
+	}
+}
+
+// The probe on whatever system the tests run on: it knows the machine, and says
+// nothing that cannot be.
+func TestInventoryProbeOnThisSystem(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("the probe is a shell script")
+	}
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	out, err := exec.Command("/bin/sh", "-c", inventoryProbeScript).Output() // #nosec G204 -- the probe itself
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := InventoryItem{}
+	parseProbeOutput(&item, string(out))
+	if item.OS == "" || item.OSVersion == "" || item.Arch == "" || item.CPUCount != runtime.NumCPU() && item.CPUCount < 1 || item.MemoryBytes < 256<<20 || item.DiskBytes < 1<<30 || item.DiskUsedBytes <= 0 {
+		t.Errorf("%+v\nfrom\n%s", item, out)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	if len(item.ListenPorts) > 0 && !slices.Contains(item.ListenPorts, port) {
+		t.Errorf("port %d is open, but only these were found: %v", port, item.ListenPorts)
+	}
+	if runtime.GOOS == "darwin" && len(item.ListenPorts) == 0 {
+		t.Error("no ports were found")
+	}
+}
+
+func TestInventoryTakesNoImpossiblePorts(t *testing.T) {
+	item := InventoryItem{}
+	parseProbeOutput(&item, "PORTS=22 0 -1 65535 65536 524288 22\n")
+	if !slices.Equal(item.ListenPorts, []int{22, 65535}) {
+		t.Errorf("%v", item.ListenPorts)
 	}
 }
