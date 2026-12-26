@@ -41,7 +41,7 @@ func checkStreamedExec(t *testing.T, app *App, server string) {
 
 	got := streamExec(t, app, server, transport.ExecStreamSpec{Command: "echo out; echo err >&2; exit 7"}, openInput)
 	if got.err != nil || got.code != 7 || got.out != "out\n" || got.errOut != "err\n" {
-		t.Fatalf("exit code and streams: %+v", got)
+		t.Fatalf("exit code and streams: %+v (%v)", got, got.err)
 	}
 
 	// More than any buffer on the way, and every byte value.
@@ -57,17 +57,17 @@ func checkStreamedExec(t *testing.T, app *App, server string) {
 	// A command that does not take its input.
 	got = streamExec(t, app, server, transport.ExecStreamSpec{Command: "echo done"}, bytes.NewReader(data))
 	if got.err != nil || got.code != 0 || got.out != "done\n" {
-		t.Fatalf("unread input: %+v", got)
+		t.Fatalf("unread input: %+v (%v)", got, got.err)
 	}
 
 	got = streamExec(t, app, server, transport.ExecStreamSpec{Command: "test -t 0 && test -t 1 && stty size", PTY: true, Columns: 91, Rows: 17}, openInput)
 	if got.err != nil || got.code != 0 || strings.TrimSpace(got.out) != "17 91" {
-		t.Fatalf("terminal: %+v", got)
+		t.Fatalf("terminal: %+v (%v)", got, got.err)
 	}
 
 	got = streamExec(t, app, server, transport.ExecStreamSpec{Command: "read -r x; echo \"got $x\"", PTY: true}, strings.NewReader("word\n"))
 	if got.err != nil || got.code != 0 || !strings.Contains(got.out, "got word") {
-		t.Fatalf("typed input: %+v", got)
+		t.Fatalf("typed input: %+v (%v)", got, got.err)
 	}
 }
 
@@ -116,7 +116,7 @@ func TestStreamExecDirect(t *testing.T) {
 	checkStreamCancel(t, f.cli, "web", false)
 	checkStreamCancel(t, f.cli, "web", true)
 	if got := streamExec(t, f.cli, "web", transport.ExecStreamSpec{Command: "kill -TERM $$"}, nil); got.code != 143 || got.err != nil {
-		t.Fatalf("killed command: %+v", got)
+		t.Fatalf("killed command: %+v (%v)", got, got.err)
 	}
 	if f.daemon.sessions.has("web") {
 		t.Fatal("the daemon was used although the relay is off")
@@ -145,11 +145,11 @@ func TestStreamExecAgentWithoutExecChannel(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := streamExec(t, f.cli, "web", transport.ExecStreamSpec{Command: "echo hi", User: me.Username}, nil); got.err != nil || got.out != "hi\n" {
-		t.Fatalf("as the agent's user: %+v", got)
+		t.Fatalf("as the agent's user: %+v (%v)", got, got.err)
 	}
 	got := streamExec(t, f.cli, "web", transport.ExecStreamSpec{Command: "echo hi", User: "no-such-user"}, nil)
 	if got.err != nil || got.code != 255 || got.out != "" || !strings.Contains(got.errOut, "too old") {
-		t.Fatalf("as another user: %+v", got)
+		t.Fatalf("as another user: %+v (%v)", got, got.err)
 	}
 }
 
@@ -158,7 +158,7 @@ func TestStreamExecRefusals(t *testing.T) {
 	f.cli.DisconnectPooledSessions()
 	got := streamExec(t, f.cli, "web", transport.ExecStreamSpec{Command: "echo hi", User: "no-such-user"}, nil)
 	if !isExecRefusal(got.err) || !transport.RequestNotSent(got.err) || got.out != "" {
-		t.Fatalf("unknown user: %+v", got)
+		t.Fatalf("unknown user: %+v (%v)", got, got.err)
 	}
 	got = streamExec(t, f.cli, "web", transport.ExecStreamSpec{Command: strings.Repeat("x", 300<<10)}, nil)
 	if !isExecRefusal(got.err) {
@@ -167,7 +167,7 @@ func TestStreamExecRefusals(t *testing.T) {
 	// Longer than a program's argument may be: the server says so.
 	got = streamExec(t, f.cli, "web", transport.ExecStreamSpec{Command: ": " + strings.Repeat("x", 140<<10)}, nil)
 	if !isExecRefusal(got.err) && got.code != 0 { // only Linux has this limit
-		t.Fatalf("command of 140 KiB: %+v", got)
+		t.Fatalf("command of 140 KiB: %+v (%v)", got, got.err)
 	}
 	if _, err := f.cli.StreamExec(context.Background(), "nope", transport.ExecStreamSpec{Command: "true"}, 0, transport.ExecStdio{Stdout: io.Discard, Stderr: io.Discard}); !transport.RequestNotSent(err) {
 		t.Fatalf("unknown server: %v", err)
@@ -215,7 +215,7 @@ func TestStreamExecReverse(t *testing.T) {
 				got := streamExec(t, f.cli, "rev", transport.ExecStreamSpec{Command: "echo hi"}, nil)
 				var tooOld *AgentTooOldError
 				if !errors.As(got.err, &tooOld) || got.out != "" {
-					t.Fatalf("an agent that cannot stream: %+v", got)
+					t.Fatalf("an agent that cannot stream: %+v (%v)", got, got.err)
 				}
 				return
 			}

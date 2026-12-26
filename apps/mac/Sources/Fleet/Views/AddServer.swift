@@ -27,6 +27,7 @@ struct AddServer: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            Text("Add a server").font(.title).frame(maxWidth: .infinity, alignment: .leading).padding([.horizontal, .top], 20).accessibilityAddTraits(.isHeader)
             Stage {
                 HStack(spacing: 0) {
                     Computer().frame(width: 104)
