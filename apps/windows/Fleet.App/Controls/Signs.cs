@@ -42,7 +42,7 @@ public sealed partial class StateSign : Grid
 }
 
 /// <summary>A small square with a sign or a number in it, in a soft shade of its color.</summary>
-public sealed partial class Badge : Border
+public sealed partial class Badge : Grid
 {
     private readonly TextBlock number = new() { FontSize = 17, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
     private readonly FontIcon icon = new() { FontSize = 14 };
@@ -66,6 +66,7 @@ public sealed partial class Badge : Border
         Background = new SolidColorBrush(color.Fade(Paint.HighContrast ? 0 : 0.14));
         (number.Text, number.Foreground) = (Text, new SolidColorBrush(color));
         (icon.Glyph, icon.Foreground) = (Glyph, new SolidColorBrush(color));
-        Child = Text.Length > 0 ? number : icon;
+        Children.Clear();
+        Children.Add(Text.Length > 0 ? number : icon);
     }
 }
