@@ -22,6 +22,16 @@ enum Demo {
         }
     }
 
+    /// A large fleet, to see how the app does with it.
+    static func many(_ count: Int, turn: Int = 0) -> [Server] {
+        let groups = ["Production", "Staging", "Backups", "Build", "Customers"], doing = ["Serving the shop", "PostgreSQL", "Redis", "Idle", "6 workers busy"]
+        return (1...count).map { n in
+            let cpu = Double((n * 37 + turn * 13) % 90) / 100, lost = n % 97 == 0
+            return Server(name: "srv-\(n)", group: groups[n % groups.count], system: "Debian 13", doing: lost ? "No answer" : doing[n % doing.count], health: lost ? .offline : .ok, cpu: lost ? nil : cpu, memory: lost ? nil : Double((n * 53 + turn * 7) % 95) / 100,
+                          disk: lost ? nil : Double((n * 29) % 84) / 100, uptime: "\(n % 60 + 1) days", cpuHistory: wave(seed: UInt64(n), base: cpu, swing: 0.06))
+        }
+    }
+
     static let servers: [Server] = [
         Server(name: "db-01", group: "Production", system: "Debian 13", doing: "PostgreSQL", health: .attention, cpu: 0.42, memory: 0.78, disk: 0.91, uptime: "48 days", cpuHistory: wave(seed: 4, base: 0.44, swing: 0.08, bursts: [(27..<31, 0.86), (38..<46, 0.7)])),
         Server(name: "web-01", group: "Production", system: "Ubuntu 26.04", doing: "Serving the shop", cpu: 0.38, memory: 0.52, disk: 0.41, uptime: "18 days", cpuHistory: wave(seed: 1, base: 0.36, swing: 0.08)),

@@ -120,7 +120,48 @@ enum Snapshots {
             try? await Task.sleep(for: .milliseconds(700))
             await shoot(window, "\(folder)/\(scene.name).png")
         }
+        await many(model, window, folder)
         exit(0) // terminate would ask an open sheet first
+    }
+
+    /// How it looks and how long things take with 300 servers. The build machine
+    /// is slow; what counts is that nothing takes much longer than with twelve.
+    private static func many(_ model: AppModel, _ window: NSWindow, _ folder: String) async {
+        func measure(_ what: String, atMost limit: Double = 250, _ work: () -> Void) async {
+            var times: [Double] = []
+            for _ in 0..<3 {
+                let start = ContinuousClock.now
+                work()
+                window.contentView?.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                CATransaction.flush()
+                times.append((ContinuousClock.now - start) / .milliseconds(1))
+                try? await Task.sleep(for: .milliseconds(350))
+            }
+            let took = times.sorted()[1]
+            print("\(took <= limit ? "ok  " : "BAD ") \(what): \(Int(took.rounded())) ms (\(times.map { String(Int($0.rounded())) }.joined(separator: ", ")))")
+            fflush(stdout)
+        }
+        model.addingServer = false
+        model.guardedServer = nil
+        try? await Task.sleep(for: .seconds(1))
+        model.servers = Demo.many(300)
+        model.marked = []
+        model.show(.home)
+        try? await Task.sleep(for: .seconds(1))
+        await shoot(window, "\(folder)/19-many-overview.png")
+        model.show(.servers)
+        await shoot(window, "\(folder)/19b-many-servers.png")
+        var turn = 0
+        await measure("300 servers, another page and back") { turn += 1; model.show(turn % 2 == 0 ? .servers : .home) }
+        model.show(.servers)
+        await measure("300 servers, picking one", atMost: 120) { turn += 1; model.marked = ["srv-\(100 + turn)"] }
+        await measure("300 servers, new readings for all") { turn += 1; model.servers = Demo.many(300, turn: turn) }
+        let order = UserDefaults.standard.string(forKey: "serverOrder")
+        await measure("300 servers, sorting") { turn += 1; UserDefaults.standard.set(turn % 2 == 0 ? "cpu" : "disk", forKey: "serverOrder") }
+        await shoot(window, "\(folder)/19c-many-sorted.png")
+        UserDefaults.standard.set(order ?? "name", forKey: "serverOrder")
+        await measure("300 servers, opening the search") { turn += 1; if turn % 2 == 0 { model.paletteOpen = false } else { model.openPalette() } }
     }
 
     /// The icon as the Dock shows it.
