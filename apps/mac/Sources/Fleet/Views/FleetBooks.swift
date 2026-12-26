@@ -229,8 +229,8 @@ private struct RunForm: View {
                 }
             }
             VStack(spacing: 10) {
-                Button { books.start(trial: false, in: model) } label: { Label("Run", systemImage: "play.fill").frame(maxWidth: .infinity) }.buttonStyle(.pill(.main, 56))
-                Button { books.start(trial: true, in: model) } label: { Text("Try without changes").frame(maxWidth: .infinity) }.buttonStyle(.pill(.bare, 50))
+                Button { books.start(trial: false, in: model) } label: { Label("Run", systemImage: "play.fill") }.buttonStyle(.pill(.main, 56, stretched: true))
+                Button { books.start(trial: true, in: model) } label: { Text("Try without changes") }.buttonStyle(.pill(.bare, 50, stretched: true))
             }
             .disabled(!books.ready || book.steps.isEmpty).padding(.top, 10)
         }

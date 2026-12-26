@@ -15,7 +15,9 @@ public enum Course {
         case .processor:
             if mean > 0.75 { return "Busy all day" }
             let edge = max(0.6, mean + 0.22)
-            let peaks = zip([0] + series, series).filter { $0.0 < edge && $0.1 >= edge }.count
+            // It is over only once it is clearly below, or one that wavers would count twice.
+            var peaks = 0, high = false
+            for value in series { if value >= edge { if !high { peaks += 1 }; high = true } else if value < edge - 0.15 { high = false } }
             return switch peaks {
             case 0: mean < 0.15 ? "Hardly anything to do today" : "Calm all day"
             case 1: "One peak today"
@@ -52,6 +54,7 @@ public enum FolderKind {
             let kind = name(item.path)
             if let i = sums.firstIndex(where: { $0.name == kind }) { sums[i].bytes += item.bytes } else { sums.append((kind, item.bytes)) }
         }
+        guard sums.reduce(0, { $0 + $1.bytes }) * 4 > used else { return [] } // too little is known to speak of parts
         let shown = sums.sorted { $0.bytes > $1.bytes }.prefix(most), rest = max(0, used - shown.reduce(0) { $0 + $1.bytes })
         return shown + (rest > 0 && !shown.isEmpty ? [("The rest", rest)] : [])
     }

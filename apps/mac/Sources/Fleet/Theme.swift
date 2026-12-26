@@ -9,10 +9,12 @@ extension Color {
         self.init(.sRGB, red: Double(hex >> 16 & 0xFF) / 255, green: Double(hex >> 8 & 0xFF) / 255, blue: Double(hex & 0xFF) / 255, opacity: opacity)
     }
 
-    /// A color that follows the appearance of the window.
-    static func adaptive(light: UInt32, dark: UInt32) -> Color {
+    /// A color that follows the appearance of the window. A veil lies over what
+    /// is below it, so that it stands out on every surface.
+    static func adaptive(light: UInt32, dark: UInt32, veil: (light: Double, dark: Double) = (1, 1)) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
-            NSColor(Color(hex: appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light))
+            let night = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            return NSColor(Color(hex: night ? dark : light, opacity: night ? veil.dark : veil.light))
         })
     }
 }
@@ -24,9 +26,9 @@ enum Ink {
     static let panel = Color.adaptive(light: 0xFFFFFF, dark: 0x1A1B19)
     static let lifted = Color.adaptive(light: 0xFFFFFF, dark: 0x232421)
     /// What one types into.
-    static let field = Color.adaptive(light: 0xEBE9E2, dark: 0x1F201D)
+    static let field = Color.adaptive(light: 0x2A2A1C, dark: 0xFFFFFF, veil: (0.07, 0.075))
     /// A quiet button.
-    static let soft = Color.adaptive(light: 0xE5E3DC, dark: 0x282926)
+    static let soft = Color.adaptive(light: 0x2A2A1C, dark: 0xFFFFFF, veil: (0.095, 0.115))
     static let text = Color.adaptive(light: 0x171814, dark: 0xF6F4EC)
     static let text2 = Color.adaptive(light: 0x5C5E57, dark: 0xA9AAA1)
     static let text3 = Color.adaptive(light: 0x6B6D65, dark: 0x8F9087)
@@ -106,8 +108,10 @@ struct Pill: ButtonStyle {
     enum Kind { case soft, main, hot, bare }
     var kind = Kind.soft
     var height: CGFloat = 38
+    /// As wide as there is room, instead of as wide as its words.
+    var stretched = false
 
-    func makeBody(configuration: Configuration) -> some View { Face(kind: kind, height: height, configuration: configuration) }
+    func makeBody(configuration: Configuration) -> some View { Face(kind: kind, height: height, stretched: stretched, configuration: configuration) }
 
     private struct Face: View {
         @Environment(\.isEnabled) private var enabled
@@ -115,6 +119,7 @@ struct Pill: ButtonStyle {
         @State private var hovering = false
         var kind: Kind
         var height: CGFloat
+        var stretched: Bool
         var configuration: Configuration
 
         private var colors: (fill: Color, ink: Color) {
@@ -129,6 +134,7 @@ struct Pill: ButtonStyle {
         var body: some View {
             configuration.label
                 .font(.system(size: height > 50 ? 16 : height < 34 ? 13.5 : 15, weight: .semibold)).lineLimit(1).foregroundStyle(colors.ink)
+                .fixedSize(horizontal: !stretched, vertical: true).frame(maxWidth: stretched ? .infinity : nil)
                 .padding(.horizontal, height * 0.49).frame(minWidth: height, minHeight: height)
                 .background(colors.fill, in: Capsule())
                 .overlay { if contrast == .increased { Capsule().strokeBorder(Ink.text3) } }
@@ -147,7 +153,7 @@ extension ButtonStyle where Self == Pill {
     static var main: Pill { Pill(kind: .main, height: 46) }
     static var hot: Pill { Pill(kind: .hot, height: 42) }
     static var bare: Pill { Pill(kind: .bare) }
-    static func pill(_ kind: Pill.Kind, _ height: CGFloat) -> Pill { Pill(kind: kind, height: height) }
+    static func pill(_ kind: Pill.Kind, _ height: CGFloat, stretched: Bool = false) -> Pill { Pill(kind: kind, height: height, stretched: stretched) }
 }
 
 /// A round button with a sign, on top of the window.

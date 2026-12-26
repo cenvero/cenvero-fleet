@@ -126,6 +126,7 @@ enum LiveTest {
     /// a trial.
     private static func playbooks(_ model: AppModel, _ window: NSWindow, _ client: FleetClient) async throws {
         let books = model.playbooks
+        model.remembered = .ansible
         model.show(.playbooks)
         check("this fleet can run playbooks", model.hello?.features.contains("ansible") == true, "\(model.hello?.features ?? [])")
         await until("the app knows whether Ansible is there", "\(String(describing: books.status))") { books.status != nil }
@@ -174,7 +175,7 @@ enum LiveTest {
     /// first, answers its question, and takes it back when a step fails.
     private static func books(_ model: AppModel, _ window: NSWindow, _ client: FleetClient) async throws {
         let books = model.books, names = model.servers.filter { $0.group == "Production" }.map(\.name).sorted()
-        UserDefaults.standard.set("fleet", forKey: "playbooks")
+        model.remembered = .fleet
         model.playbooks.close()
         model.show(.playbooks)
         check("steps can be picked", ["package", "file", "service", "ask", "command"].allSatisfy { books.kind($0) != nil } && !books.starters.isEmpty, "\(books.catalog.steps.map(\.kind))")

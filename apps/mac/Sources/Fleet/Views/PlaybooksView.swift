@@ -8,20 +8,17 @@ import SwiftUI
 /// playbooks and those of Ansible, side by side.
 struct PlaybooksView: View {
     @Environment(AppModel.self) private var model
-    @AppStorage("playbooks") private var remembered = Kind.fleet
     @State private var picking = false
 
-    enum Kind: String { case fleet, ansible }
-
     var body: some View {
-        let books = model.playbooks, both = model.isDemo || model.hello?.features.contains("playbooks") == true
-        let kind = both ? remembered : .ansible
+        @Bindable var model = model
+        let books = model.playbooks, both = model.bothKinds, kind = model.kind
         Page {
             if kind == .fleet, model.books.draft != nil { BookEditor() }
             else if kind == .fleet, let book = model.books.book { FleetBook(book: book) }
             else if kind == .ansible, let playbook = books.playbook { AnsibleBook(playbook: playbook) } else {
                 PageHeader(title: "Playbooks", subtitle: "Work that you write down once and do on as many servers as you like.") {
-                    if both { Switcher(options: [(Kind.fleet, "Fleet"), (Kind.ansible, "Ansible")], chosen: $remembered) }
+                    if both { Switcher(options: [(AppModel.Kind.fleet, "Fleet"), (AppModel.Kind.ansible, "Ansible")], chosen: $model.remembered) }
                 }
                 if kind == .ansible { ansible } else { FleetBooks() }
             }
@@ -231,7 +228,7 @@ private struct Matrix: View {
                 HStack(spacing: 8) {
                     Text(task.name.isEmpty ? task.action ?? "Step" : task.name).font(.system(size: 17, weight: .medium)).lineLimit(2).frame(width: 280, alignment: .leading)
                     ForEach(run.servers, id: \.self) { server in
-                        let status = task.results?.last { $0.server == server }?.status ?? (run.isOver ? "none" : task.id == run.tasks.last?.id ? "running" : "none")
+                        let status = Self.status(task, server, run)
                         Button { looking = .init(task: task.id, server: server) } label: { Cell(status: status, wide: wide, chosen: looking == .init(task: task.id, server: server)) }
                             .buttonStyle(.plain).disabled(status == "none").accessibilityLabel("\(task.name) on \(server): \(status)")
                     }
@@ -240,6 +237,15 @@ private struct Matrix: View {
                 if task.id != run.tasks.last?.id { Ink.line.frame(height: 1) }
             }
         }
+    }
+
+    /// Fleet's own playbooks say when a step begins somewhere. Ansible does not:
+    /// there its newest task is the one that is worked on.
+    private static func status(_ task: Ansible.Task, _ server: String, _ run: Ansible.Run) -> String {
+        if let known = task.results?.last(where: { $0.server == server })?.status {
+            return known == "running" && task.action == "ask" ? "asking" : known
+        }
+        return run.title == nil && !run.isOver && task.id == run.tasks.last?.id ? "running" : "none"
     }
 
     /// The same width in every row.
@@ -264,6 +270,7 @@ private struct Matrix: View {
             case "failed": ("xmark", "Failed", Ink.red)
             case "unreachable": ("bolt.slash.fill", "No answer", Ink.red)
             case "running": ("ellipsis", "Working", Ink.accent)
+            case "asking": ("bubble.left", "Asks you", Ink.accent)
             default: ("circle.fill", "", Ink.text3.opacity(0.3))
             }
         }

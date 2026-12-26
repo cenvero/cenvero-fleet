@@ -47,7 +47,7 @@ struct ServerPicker: View {
     @Binding var chosen: Set<String>
 
     var body: some View {
-        Menu(title) {
+        Menu {
             Button("All servers") { chosen = Set(model.servers.map(\.name)) }
             Button("None") { chosen = [] }
             Divider()
@@ -59,8 +59,8 @@ struct ServerPicker: View {
             ForEach(model.servers) { server in
                 Toggle(server.name, isOn: Binding(get: { chosen.contains(server.name) }, set: { if $0 { chosen.insert(server.name) } else { chosen.remove(server.name) } }))
             }
-        }
-        .menuStyle(.button).buttonStyle(.pill(.soft, 46)).fixedSize()
+        } label: { HStack(spacing: 11) { Text(title); Image(systemName: "chevron.down").font(.system(size: 12, weight: .bold)).foregroundStyle(Ink.text3) } }
+        .menuStyle(.button).buttonStyle(.pill(.soft, 46)).menuIndicator(.hidden).fixedSize()
     }
 
     private var title: String {

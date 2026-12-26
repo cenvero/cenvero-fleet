@@ -41,7 +41,7 @@ struct HomeView: View {
         return LazyVGrid(columns: grid(count, 24), spacing: 24) {
             ForEach(Array(insights.enumerated()), id: \.element.id) { index, insight in
                 let server = model.server(insight.server)
-                NeedCard(insight: insight)
+                NeedCard(insight: insight, paired: count > 1 && insights.contains { $0.detail.count > 52 })
                     .plugged(insight.server, inset: 62, live: server?.health != .offline, load: server?.cpu ?? 0, when: index < count)
                     .contextMenu { ServerActions(names: model.about(insight.server)) }
             }
@@ -110,12 +110,14 @@ private struct NeedCard: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     var insight: Insight
+    /// Another one stands beside it, whose buttons are at the same height.
+    var paired = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Metrics.hero, style: .continuous), course = insight.series.compactMap(\.self).count > 1
         VStack(alignment: .leading, spacing: 0) {
             Text(insight.title).font(.title).tracking(-0.45).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-            Text(insight.detail).font(.system(size: 16)).foregroundStyle(scheme == .dark ? Color(hex: 0xD3C5BF) : Color(hex: 0x6D4A44)).lineLimit(2).help(insight.detail).padding(.top, 8)
+            Text(insight.detail).font(.system(size: 16)).foregroundStyle(scheme == .dark ? Color(hex: 0xD3C5BF) : Color(hex: 0x6D4A44)).lineLimit(2, reservesSpace: paired).help(insight.detail).padding(.top, 8)
             HStack(spacing: 12) {
                 ForEach(Array(insight.actions.prefix(2).enumerated()), id: \.element) { index, action in
                     Button(action.title) { model.act(insight, action) }.buttonStyle(.pill(index == 0 ? .hot : .soft, 42))

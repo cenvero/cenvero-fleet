@@ -121,7 +121,7 @@ enum Demo {
     /// A rollout that has done its first server and asks.
     static let asking: Ansible.Run = {
         let servers = ["web-01", "web-02", "web-03"], steps = [("Install the web server", "ok"), ("Its configuration", "changed"), ("Load the configuration", "changed"), ("It answers", "ok"), ("Look at it", "running")]
-        let tasks = steps.enumerated().map { i, step in #"{"id":\#(i + 1),"play":1,"name":"\#(step.0)","results":[{"task":\#(i + 1),"server":"web-01","status":"\#(step.1)"}]}"# }
+        let tasks = steps.enumerated().map { i, step in #"{"id":\#(i + 1),"play":1,"name":"\#(step.0)","action":"\#(i == 4 ? "ask" : "step")","results":[{"task":\#(i + 1),"server":"web-01","status":"\#(step.1)"}]}"# }
         return decoded(#"{"id":"ask","state":"asking","playbook":"/f/shop.yaml","name":"shop.yaml","title":"Release the shop","servers":["\#(servers.joined(separator: #"",""#))"],"check":false,"created_at":"\#(ago(0.05))","recap":[],"question":{"text":"Is the shop fine on the first server?","servers":["web-01"]},"plays":[{"id":1,"name":"","tasks":[\#(tasks.joined(separator: ","))]}]}"#)
     }()
 

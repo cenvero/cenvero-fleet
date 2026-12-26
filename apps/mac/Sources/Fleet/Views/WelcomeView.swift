@@ -73,7 +73,7 @@ struct WelcomeView: View {
                     .panel(padding: 22, radius: 20)
             }
         }
-        .opacity(lit ? 1 : 0.55)
+        .opacity(lit ? 1 : 0.8)
     }
 }
 

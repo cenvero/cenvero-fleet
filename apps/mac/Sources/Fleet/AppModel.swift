@@ -70,6 +70,7 @@ final class AppModel {
     /// Marked on the overview, to do something with all of them.
     var marked: Set<String> = []
     var sidebarHidden = false
+    var remembered = Kind(rawValue: UserDefaults.standard.string(forKey: "playbooks") ?? "") ?? .fleet { didSet { UserDefaults.standard.set(remembered.rawValue, forKey: "playbooks") } }
     var paletteOpen = false
     var query = ""
     var addingServer = false
@@ -150,9 +151,14 @@ final class AppModel {
         self.page = page
         path = []
     }
+    /// Whose playbooks are shown.
+    enum Kind: String { case fleet, ansible }
+    var bothKinds: Bool { isDemo || hello?.features.contains("playbooks") == true }
+    var kind: Kind { bothKinds ? remembered : .ansible }
+
     /// Whether something lies on top of the page.
-    var canGoBack: Bool { !path.isEmpty || (page == .playbooks && (playbooks.chosen != nil || (books.book != nil && books.draft == nil))) }
-    func goBack() { if path.isEmpty { playbooks.close(); if books.draft == nil { books.close() } } else { path.removeLast() } }
+    var canGoBack: Bool { !path.isEmpty || (page == .playbooks && (kind == .ansible ? playbooks.chosen != nil : books.book != nil && books.draft == nil)) }
+    func goBack() { if !path.isEmpty { path.removeLast() } else if kind == .ansible { playbooks.close() } else { books.close() } }
     func open(_ name: String, _ part: Part = .overview) {
         if case .group = page {} else { page = .home }
         self.part = part
@@ -191,7 +197,7 @@ final class AppModel {
         herald.openRun = { [weak self] id in
             guard let self else { return }
             NSApp.activate()
-            UserDefaults.standard.set("fleet", forKey: "playbooks")
+            self.remembered = .fleet
             self.show(.playbooks)
             self.books.open(run: id, in: self)
         }

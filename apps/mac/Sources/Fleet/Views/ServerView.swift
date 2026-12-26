@@ -93,14 +93,14 @@ struct ServerView: View {
     }
 
     private func note(_ insight: Insight) -> some View {
-        HStack(spacing: 24) {
+        HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 5) {
                 Text(insight.title).font(.heading).fixedSize(horizontal: false, vertical: true)
                 Text(insight.detail).font(.reading).foregroundStyle(Ink.text2).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 20)
-            ForEach(Array(insight.actions.filter { $0.title != "Open \(name)" && $0.id != "reconnect" }.prefix(2).enumerated()), id: \.element) { index, action in
-                Button(action.title) { model.act(insight, action) }.buttonStyle(.pill(index == 0 ? .hot : .soft, 42))
+            ForEach(insight.actions.filter { $0.title != "Open \(name)" && $0.id != "reconnect" }.prefix(2), id: \.self) { action in
+                Button(action.title) { model.act(insight, action) }.buttonStyle(.pill(action.id == "later" ? .soft : .hot, 42))
             }
         }
         .padding(.horizontal, 30).padding(.vertical, 26)
@@ -124,7 +124,7 @@ private struct Reading: View {
                     .monospacedDigit().foregroundStyle(trouble ? Ink.red : Ink.text).contentTransition(.numericText()).padding(.top, 2)
             } else { Text("–").font(.system(size: 60, weight: .medium)).foregroundStyle(Ink.text3) }
             Text(words).font(.reading).foregroundStyle(Ink.text2).lineLimit(1)
-            Curve(series: series, tint: trouble ? Ink.red : Ink.accent).frame(height: 96).padding(.top, 20).opacity(series.count > 1 ? 1 : 0)
+            if series.count > 1 { Curve(series: series, tint: trouble ? Ink.red : Ink.accent).frame(height: 96).padding(.top, 20) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
