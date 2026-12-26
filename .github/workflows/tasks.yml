@@ -38,6 +38,10 @@ jobs:
           # First without an administrator and changing nothing, then with one, installing.
           try() { test=$1; shift; docker run --rm -v "${RUNNER_TEMP}/${test}.test:/${test}.test:ro" "$@" "${IMAGE}" "/${test}.test" -test.v -test.run '^TestOnThisSystem$' -test.timeout 12m; }
           docker pull -q "${IMAGE}"
+          # This one lacks what every real server of its kind has.
+          if [ "${IMAGE}" = amazonlinux:2 ]; then
+            docker run --name full "${IMAGE}" yum -y -q install util-linux tar gzip && docker commit -q full "${IMAGE}" && docker rm full
+          fi
           try tasks -e FLEET_REAL_TASKS=read --user 65534:65534 > "${RUNNER_TEMP}/read.txt" 2>&1 & read=$!
           try playbook -e FLEET_REAL_TASKS=read --user 65534:65534 > "${RUNNER_TEMP}/read-playbooks.txt" 2>&1 & read_playbooks=$!
           try playbook -e FLEET_REAL_TASKS=install > "${RUNNER_TEMP}/playbooks.txt" 2>&1 & playbooks=$!

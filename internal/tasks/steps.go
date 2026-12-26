@@ -28,14 +28,31 @@ func ValidPath(p string) bool {
 	return tidy == p || windowsPath(p) && tidy == strings.ReplaceAll(p, "/", `\`)
 }
 
-const shListPackages = `for p in $names; do
+// A package whose triggers wait for another one is installed as well.
+const shVersion = `version() {
   case $m in
-  apt) v=$(dpkg-query -W -f '${db:Status-Status} ${Version}\n' "$p" 2>/dev/null | sed -n 's/^installed //p' | head -n 1) ;;
-  zypper|dnf|yum) v=$(rpm -q --qf '%{VERSION}-%{RELEASE}\n' "$p" 2>/dev/null) || v=; v=$(printf '%s\n' "$v" | tail -n 1) ;;
-  pacman) v=$(pacman -Q "$p" 2>/dev/null); v=${v#"$p "} ;;
-  apk) v=$(apk list --installed "$p" 2>/dev/null | head -n 1); v=${v%% *}; v=${v#"$p-"} ;;
+  apt) dpkg-query -W -f '${db:Status-Status} ${Version}\n' "$1" 2>/dev/null | sed -n -e 's/^installed //p' -e 's/^triggers-[a-z]* //p' | head -n 1 ;;
+  zypper|dnf|yum) v=$(rpm -q --qf '%{VERSION}-%{RELEASE}\n' "$1" 2>/dev/null) || v=; printf '%s\n' "$v" | tail -n 1 ;;
+  pacman) v=$(pacman -Q "$1" 2>/dev/null); printf '%s\n' "${v#"$1 "}" ;;
+  apk) v=$(apk list --installed "$1" 2>/dev/null | head -n 1); v=${v%% *}; printf '%s\n' "${v#"$1-"}" ;;
   esac
+}
+`
+
+const shListPackages = `for p in $names; do
+  v=$(version "$p")
   say "package=$p $v"
+done
+`
+
+// shSettle gives the package manager a moment to write down what it has just
+// installed, and shows what it knows of a package that is still not there.
+const shSettle = `[ $c != 0 ] || for p in $names; do
+  for t in 1 2 3; do
+    if [ -n "$(version "$p")" ]; then continue 2; fi
+    sleep 1
+  done
+  if [ $m = apt ]; then dpkg-query -s "$p" 2>&1 | head -n 3; fi
 done
 `
 
@@ -79,13 +96,17 @@ func shNames(names []string) string { return "names='" + strings.Join(names, " "
 // PackageVersions is the command that lists the versions of packages;
 // ReadPackages reads it.
 func PackageVersions(names []string) string {
-	return shNames(names) + shPrelude + linuxManager + shListPackages
+	return shNames(names) + shPrelude + linuxManager + shVersion + shListPackages
 }
 
 // ChangePackages is the command that brings packages into a state: "installed",
 // "latest" or "removed". It lists them afterwards.
 func ChangePackages(state string, names []string) string {
-	return shNames(names) + shPrelude + shNeedsRoot + linuxManager + aptKeeps + packageChanges[state] + "c=$?\n" + shListPackages + "exit $c\n"
+	settle := shSettle
+	if state == "removed" {
+		settle = ""
+	}
+	return shNames(names) + shPrelude + shNeedsRoot + linuxManager + shVersion + aptKeeps + packageChanges[state] + "c=$?\n" + settle + shListPackages + "exit $c\n"
 }
 
 // ReadPackages returns the versions a command listed, "" for what is not
@@ -233,7 +254,8 @@ func PortInUse(goos string, port int) string {
 	case "darwin":
 		return fmt.Sprintf(`netstat -an -p tcp | awk '$NF == "LISTEN" && $4 ~ /[.]%d$/ { f = 1 } END { exit !f }'`, port)
 	}
-	return fmt.Sprintf(`cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk '$4 == "0A" && substr($2, length($2) - 4) == ":%04X" { f = 1 } END { exit !f }'`, port)
+	// Small systems have no awk.
+	return fmt.Sprintf(`cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | grep -Eq '^ *[0-9]+: [0-9A-F]+:%04X [0-9A-F]+:[0-9A-F]+ 0A '`, port)
 }
 
 // AskURL is the command that asks for a web address from the server;

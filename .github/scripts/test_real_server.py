@@ -229,10 +229,10 @@ def playbooks(api):
 
     person = {"inputs": {"person": "ada", "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEXAMPLE someone's key", "admin": "yes"}}
     run = api.playbook(api.starter("add-person", "Undo a person", then_fails=True), **person)
-    check("a person: undone", undone(run) and sh("id", "ada")[0] != 0 and root("test", "-e", "/etc/sudoers.d/fleet-ada")[0] != 0 and root("test", "-e", "/home/ada")[0] != 0)
+    check("a person: undone", bool(undone(run)) and sh("id", "ada")[0] != 0 and root("test", "-e", "/etc/sudoers.d/fleet-ada")[0] != 0 and root("test", "-e", "/home/ada")[0] != 0)
     twice(api, "a person", api.starter("add-person", "Add Ada"), **person)
-    check("a person: the key and the rights are there", root("cat", "/home/ada/.ssh/authorized_keys")[1] == person["inputs"]["key"]
-          and root("stat", "-c", "%U %a", "/home/ada/.ssh/authorized_keys")[1] == "ada 600" and root("sudo", "-u", "ada", "sudo", "-n", "true")[0] == 0)
+    there = [root("cat", "/home/ada/.ssh/authorized_keys")[1], root("stat", "-c", "%U %a", "/home/ada/.ssh/authorized_keys")[1], root("sudo", "-u", "ada", "sudo", "-n", "true")]
+    check("a person: the key and the rights are there", there[:2] == [person["inputs"]["key"], "ada 600"] and there[2][0] == 0, there)
     run = api.playbook(api.starter("add-person", "Not a name"), inputs={**person["inputs"], "person": "x; touch /tmp/evil"})
     check("a person: a name that is none", run["state"] == "failed" and not os.path.exists("/tmp/evil"))
 

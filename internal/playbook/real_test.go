@@ -139,7 +139,8 @@ func (r *real) cycle(name, text string, inputs map[string]string) runs.Detail {
 	r.run(file, runs.StateSucceeded, inputs, true)
 	failing := write(name+"-failing", text+"  - name: Fails on purpose\n    apply: exit 1\non_fail: rollback\n") // the steps are last in all of them
 	for _, task := range r.run(failing, runs.StateFailed, inputs, false).Plays[0].Tasks {
-		if res := task.Results[0]; res.Status == runs.StatusChanged && (res.Undo == nil || res.Undo.Status != runs.Undone) {
+		// What cleans up says that it cannot be undone.
+		if res := task.Results[0]; res.Status == runs.StatusChanged && (res.Undo == nil || res.Undo.Status != runs.Undone && name != "free-space") {
 			r.Errorf("%s: %s was not undone: %+v", name, task.Name, res.Undo)
 		}
 	}
@@ -249,7 +250,7 @@ func (r *real) starters() {
 	r.cycle("free-space", starterText("free-space"), nil)
 
 	// Small systems lack what makes accounts, and what downloads.
-	missing := map[string][]string{"useradd": {"shadow-utils", "shadow", "passwd"}, "su": {"util-linux", "util-linux-su"}, "getent": {"glibc-common", "musl-utils"}, "tar": {"tar"}, "curl": {"curl"}}
+	missing := map[string][]string{"useradd": {"shadow-utils", "shadow", "passwd"}, "su": {"util-linux", "util-linux-su"}, "getent": {"glibc-common", "musl-utils"}, "tar": {"tar"}, "gzip": {"gzip"}, "curl": {"curl"}}
 	for program, names := range missing {
 		for _, name := range names {
 			_, err := exec.LookPath(program)
@@ -273,6 +274,12 @@ func (r *real) starters() {
 
 // newVersion runs the starter of that name, without a service.
 func (r *real) newVersion() {
+	for _, program := range []string{"tar", "gzip"} {
+		if _, err := exec.LookPath(program); err != nil {
+			r.Logf("no %s here, so no archive can be unpacked", program)
+			return
+		}
+	}
 	archives := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		var buffer bytes.Buffer
 		z := gzip.NewWriter(&buffer)

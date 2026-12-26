@@ -27,7 +27,15 @@ steps:
       fi
     rollback: |
       PATH="$PATH:/usr/sbin:/sbin"
-      if command -v userdel >/dev/null 2>&1; then userdel --remove "$person"; else deluser --remove-home "$person"; fi
+      # An account that is in use cannot be removed.
+      loginctl terminate-user "$person" >/dev/null 2>&1
+      for try in 1 2 3 4 5; do
+        pkill -KILL -u "$person" >/dev/null 2>&1
+        if command -v userdel >/dev/null 2>&1; then userdel --remove "$person" && exit 0; else deluser --remove-home "$person" && exit 0; fi
+        id -- "$person" >/dev/null 2>&1 || exit 0
+        sleep 1
+      done
+      exit 1
   - name: The key
     systems: linux
     check: |
