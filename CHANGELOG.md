@@ -95,8 +95,8 @@ Omit sections that have no entries for that release.
 
 ### Added
 
-- **Native apps for Mac and Windows.** They show the fleet, open terminals and files, run commands and
-  playbooks, and decide about approvals. They are user interface only: the controller on the same
+- **Native apps for Mac and Windows.** They show the fleet, install updates, restart services and servers,
+  compare versions, open files, run playbooks and decide about approvals, with buttons instead of commands. They are user interface only: the controller on the same
   computer does the work, under the same rules and audit log. Without fleet they offer to install it.
   The apps have versions and updates of their own. See [the apps](docs/apps.md).
 - **The terminal of the web console and of the apps** works on a Windows controller too.

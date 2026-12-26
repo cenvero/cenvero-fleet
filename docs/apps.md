@@ -19,6 +19,21 @@ If fleet is there already, the app uses it with all your servers. It looks in th
 Homebrew, WinGet and the installer put it, and it starts only a program that nobody but you or the
 system can change.
 
+## What you can do in them
+
+| Page | What it is for |
+|---|---|
+| **Overview** | All servers and how they are, what needs you first. Mark several, or right-click one, to install updates, restart a service or restart the server |
+| **Activity** | What happened when, on every server |
+| **Updates** | Which servers have updates, how many are for security, and the button that installs them |
+| **Compare** | Which system, kernel or version of a program runs where, and which server is different |
+| **Playbooks** | Your [Ansible playbooks](ansible.md), with the result of every task on every server |
+| **Approvals** | What your rules hold back until a person has looked at it |
+| **A server** | Summary (load, services, what fills the disk, what happened lately), files, services, logs and open ports |
+
+The apps show results, not commands. The technical text of a job is under *Details*. The terminal opens
+in a window of its own, and *Run a Command…* is in the menu and the search.
+
 ## Two updates
 
 | | What it is | How it updates |
@@ -46,4 +61,4 @@ post-quantum one. Neither can go back to an older version unnoticed.
   file. Install it again, or take the write permission away from them.
 - **"Fleet needs an update"**: the installed version is from before the apps. *Update Fleet* keeps
   everything you have set up.
-- **The terminal is missing for a server**: it needs a server in direct mode.
+- **The terminal does not open for a server**: it needs a server in direct mode.
