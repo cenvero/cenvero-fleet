@@ -36,6 +36,7 @@ public sealed partial class App : Application
         {
             Log.Write("start", problem);
             Native.End(1);
+            return;
         }
         if (Script.Active) return;
         window.Start();
