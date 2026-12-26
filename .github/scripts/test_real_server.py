@@ -8,6 +8,11 @@ puts the agent on them as root, restarts a service, changes the firewall and
 installs updates. Run it as a user who may use sudo without a password:
 
     test_real_server.py FOLDER_WITH_FLEET_AND_FLEET_AGENT
+
+With the key of a virtual machine it adds that one, on SSH port 2200, and
+restarts it:
+
+    test_real_server.py FOLDER_WITH_FLEET_AND_FLEET_AGENT KEY
 """
 import http.client
 import json
@@ -203,7 +208,43 @@ def updates(api):
     check("fewer updates are left", left["state"] == "done" and left["value"]["count"] < found["value"]["count"], left)
 
 
+def restarting(key):
+    """A machine of its own, so that it can really be restarted."""
+    code, text = fleet("app", "setup", "--json")
+    check("first setup", code == 0, text)
+    api = API()
+    for _ in range(40): # it may still be starting
+        stages, end = api.add(name="real", address="127.0.0.1", port=2200, user="root", key=key)
+        if end.get("ok") or end["error"]["code"] not in ("unreachable", "sign-in-failed"):
+            break
+        time.sleep(5)
+    if not check("the machine is added", end.get("ok") is True, (stages, end)):
+        return
+    ssh = ["ssh", "-i", key, "-p", "2200", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "root@127.0.0.1"]
+    boot = must(*ssh, "cat /proc/sys/kernel/random/boot_id")
+    said = []
+    r = api.task("restart", each=lambda _, result: said.append(result["summary"]))
+    check("it is restarted, and that is only said when it is back", r["state"] == "done" and r["summary"].startswith("Back after ") and "Restarting" in said, (r, said))
+    check("it really was", must(*ssh, "cat /proc/sys/kernel/random/boot_id") != boot)
+    r = api.task("compare", {"what": "system"})
+    check("the agent came back with it", r["state"] == "done" and r["value"]["text"].startswith("Debian "), r)
+    r = api.task("install-updates")
+    check("updates can be installed there", r["state"] == "done", r)
+    if (r["value"] or {}).get("restart_needed"):
+        r = api.task("restart")
+        check("and the restart they need", r["state"] == "done", r)
+        left = api.task("check-updates")
+        check("nothing is left then", left["state"] == "done" and left["value"] == {"count": 0, "security": 0, "restart_needed": False, "names": []}, left)
+    # It is off now: the button says so in the end, and the server can be forgotten.
+    subprocess.run(ssh + ["poweroff"], capture_output=True)
+    time.sleep(8)
+    r = api.task("compare", {"what": "system"})
+    check("a machine that is off does not answer", r["state"] == "failed" and r["summary"] == "No answer", r)
+
+
 def main():
+    if len(sys.argv) > 2:
+        return restarting(sys.argv[2])
     user, password = os.environ["USER"], secrets.token_urlsafe(18)
     must("sudo", "chpasswd", stdin=f"{user}:{password}\n")
     must("sudo", "tee", "/etc/ssh/sshd_config.d/00-fleet-test.conf", stdin="PasswordAuthentication yes\nPermitRootLogin prohibit-password\n")

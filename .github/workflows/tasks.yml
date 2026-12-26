@@ -56,6 +56,38 @@ jobs:
           CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/bin/" ./cmd/fleet ./cmd/fleet-agent
           .github/scripts/test_real_server.py "${RUNNER_TEMP}/bin"
 
+  machine:
+    name: Restarting a real machine
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - name: Start a virtual machine
+        run: |
+          (sudo apt-get update -qq && sudo apt-get install -y -qq qemu-system-x86 qemu-utils cloud-image-utils) >/dev/null & tools=$!
+          cd "${RUNNER_TEMP}"
+          curl -fsSLO https://cloud.debian.org/images/cloud/trixie/latest/SHA512SUMS
+          curl -fsSLO https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-amd64.qcow2
+          grep ' debian-13-generic-amd64.qcow2$' SHA512SUMS | sha512sum -c -
+          wait "${tools}"
+          ssh-keygen -q -t ed25519 -N '' -f key
+          printf '#cloud-config\ndisable_root: false\nssh_authorized_keys: ["%s"]\nusers: [{name: root, ssh_authorized_keys: ["%s"]}]\n' "$(cat key.pub)" "$(cat key.pub)" > user-data
+          cloud-localds seed.img user-data
+          qemu-img resize -q debian-13-generic-amd64.qcow2 8G
+          sudo qemu-system-x86_64 -enable-kvm -cpu host -m 2048 -smp 2 -display none -serial file:"${RUNNER_TEMP}/console.txt" -daemonize \
+            -drive file=debian-13-generic-amd64.qcow2,if=virtio -drive file=seed.img,if=virtio,format=raw \
+            -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:2200-:22,hostfwd=tcp:127.0.0.1:2222-:2222
+      - name: Test
+        run: |
+          CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/bin/" ./cmd/fleet ./cmd/fleet-agent
+          .github/scripts/test_real_server.py "${RUNNER_TEMP}/bin" "${RUNNER_TEMP}/key"
+      - name: What the machine said
+        if: failure()
+        run: sudo tail -60 "${RUNNER_TEMP}/console.txt"
+
   others:
     name: ${{ matrix.machine }}
     runs-on: ${{ matrix.machine }}

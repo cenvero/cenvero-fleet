@@ -72,6 +72,8 @@ final class AppModel {
     var paletteOpen = false
     var query = ""
     var addingServer = false
+    /// The server that is about to be removed, after a question.
+    var removing: Removal?
     var notice: Notice?
 
     var servers: [Server] = []
@@ -357,6 +359,28 @@ final class AppModel {
             try await client.stages("/api/app/updates/apply/stream", id) { self.updating = $0 }
             // The daemon still runs the old release; connecting again restarts it.
             self.tryAgain()
+        }
+    }
+
+    /// The question before a server leaves the fleet.
+    struct Removal: Equatable {
+        var server: String
+        /// Set when its agent could not be removed: only the entry is left to remove.
+        var problem: String?
+    }
+
+    /// Removes the agent from a server and the server from the list.
+    func remove(_ removal: Removal) {
+        guard let client else { return }
+        let name = removal.server
+        attempt("\(name) is no longer part of the fleet") {
+            let run = try await client.command(["server", "remove"], (removal.problem == nil ? [] : ["--force"]) + ["--", name])
+            do { try await self.finish(run) } catch let error as FleetError where removal.problem == nil {
+                self.removing = Removal(server: name, problem: error.message)
+                throw CancellationError() // the next question says it
+            }
+            self.marked.remove(name)
+            if self.path.last == name { self.path = [] }
         }
     }
 

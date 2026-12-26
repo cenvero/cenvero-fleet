@@ -89,6 +89,10 @@ struct ServerActions: View {
         Divider()
         if let name = names.first, names.count == 1, model.server(name)?.health == .offline { Button("Try to Reconnect") { model.reconnect(name) } }
         if jobs.can("restart", servers) { Button(names.count == 1 ? "Restart…" : "Restart \(names.count) Servers…") { jobs.ask("restart", on: names, in: model) } }
+        if let name = names.first, names.count == 1 {
+            Divider()
+            Button("Remove from Fleet…", role: .destructive) { model.removing = .init(server: name) }
+        }
     }
 }
 

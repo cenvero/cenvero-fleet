@@ -26,6 +26,13 @@ struct RootView: View {
         }
         .sheet(isPresented: $model.addingServer) { AddServer().environment(model) }
         .sheet(item: $jobs.question) { JobQuestion(question: $0).environment(model) }
+        .alert(model.removing.map { $0.problem == nil ? "Remove \($0.server) from Fleet?" : "The agent on \($0.server) could not be removed" } ?? "",
+               isPresented: Binding(get: { model.removing != nil }, set: { if !$0 { model.removing = nil } }), presenting: model.removing) { removal in
+            Button(removal.problem == nil ? "Remove" : "Take It off the List", role: .destructive) { model.remove(removal) }
+            Button("Cancel", role: .cancel) {}
+        } message: { removal in
+            Text(removal.problem == nil ? "Fleet removes its agent there and forgets the server. The server itself and everything on it stays as it is." : "Probably the server does not answer. You can take it off the list anyway; the agent then stays on it.")
+        }
         .onAppear { model.openTerminal = { openWindow(id: "terminal", value: $0) } }
         .overlay(alignment: .bottom) {
             if let notice = model.notice { NoticeView(notice: notice).padding(.bottom, 24).transition(.move(edge: .bottom).combined(with: .opacity)) }
