@@ -45,18 +45,26 @@ enum Snapshots {
             scene.prepare(model)
             window.makeKeyAndOrderFront(nil)
             try? await Task.sleep(for: .seconds(1.6))
-            let shot = Process()
-            shot.executableURL = URL(filePath: "/usr/sbin/screencapture")
-            shot.arguments = ["-x", "-o", "-l", "\(window.windowNumber)", "\(folder)/\(scene.name).png"]
-            try? shot.run()
-            while shot.isRunning { try? await Task.sleep(for: .milliseconds(50)) }
-            print("\(scene.name): \(shot.terminationStatus)")
+            await shoot(window, "\(folder)/\(scene.name).png")
         }
-        NSApp.terminate(nil)
+        exit(0) // terminate would ask an open sheet first
+    }
+
+    /// A picture of the window, or of the sheet on it.
+    static func shoot(_ window: NSWindow, _ file: String) async {
+        let shot = Process()
+        shot.executableURL = URL(filePath: "/usr/sbin/screencapture")
+        shot.arguments = ["-x", "-o", "-l", "\((window.attachedSheet ?? window).windowNumber)", file]
+        do { try shot.run() } catch { return print("screencapture: \(error)") }
+        let end = Date.now.addingTimeInterval(10)
+        while shot.isRunning && Date.now < end { try? await Task.sleep(for: .milliseconds(50)) }
+        if shot.isRunning { shot.terminate() }
+        print("\(URL(filePath: file).lastPathComponent): \(shot.isRunning ? "took too long" : "\(shot.terminationStatus)")")
+        fflush(stdout)
     }
 
     /// The build machine has a small display, and AppKit shrinks windows to it.
-    private static func allowTallWindows() {
+    static func allowTallWindows() {
         let original = #selector(NSWindow.constrainFrameRect(_:to:)), free = #selector(NSWindow.fleetUnconstrainedFrame(_:to:))
         if let a = class_getInstanceMethod(NSWindow.self, original), let b = class_getInstanceMethod(NSWindow.self, free) { method_exchangeImplementations(a, b) }
     }

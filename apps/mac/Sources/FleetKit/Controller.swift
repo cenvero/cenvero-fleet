@@ -32,7 +32,8 @@ public struct Controller: Sendable {
     }
 
     /// The first usable program, or nil when there is none.
-    public static func find(chosen: URL? = nil, in places: [URL] = places()) throws -> Controller? {
+    /// chosen comes before all others; FLEET_PROGRAM can name it.
+    public static func find(chosen: URL? = ProcessInfo.processInfo.environment["FLEET_PROGRAM"].map { URL(filePath: $0) }, in places: [URL] = places()) throws -> Controller? {
         for place in (chosen.map { [$0] } ?? []) + places where FileManager.default.isExecutableFile(atPath: place.path) {
             guard trusted(place) else { throw Problem.untrusted(place.path) }
             return Controller(program: place)

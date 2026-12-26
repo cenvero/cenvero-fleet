@@ -69,16 +69,19 @@ public extension Insight {
 }
 
 public extension ActivityEvent {
-    init(_ event: API.Event) {
-        self.init(id: event.ref + event.server + "\(event.at.timeIntervalSince1970)", at: event.at, kind: Kind(rawValue: event.kind) ?? .exec,
-                  server: event.server.isEmpty ? nil : event.server, title: event.title, detail: event.detail)
+    /// One event per server, so that each server's row on the time line has it.
+    static func each(_ event: API.Event) -> [ActivityEvent] {
+        let servers: [String?] = event.servers.flatMap { $0.isEmpty ? nil : $0 } ?? [event.server.isEmpty ? nil : event.server]
+        return servers.map {
+            ActivityEvent(id: "\(event.ref) \($0 ?? "") \(event.at.timeIntervalSince1970)", at: event.at, kind: Kind(rawValue: event.kind) ?? .exec, server: $0, title: event.title, detail: event.detail)
+        }
     }
 }
 
 public extension History {
     init(_ answer: API.History) {
         self.init(from: answer.from, to: answer.to, rows: answer.servers.map { Row(server: $0.name, load: $0.cpu.map { $0.map { min(1, $0 / 100) } }) },
-                  events: answer.events.map(ActivityEvent.init))
+                  events: answer.events.flatMap(ActivityEvent.each))
     }
 
     /// How the time was, in one sentence and one more.

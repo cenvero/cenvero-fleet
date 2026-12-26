@@ -55,6 +55,8 @@ public enum API {
     public struct Event: Decodable, Sendable {
         public var at: Date
         public var kind, server, title, detail: String
+        /// The servers of one that happened on several; server is empty then.
+        public var servers: [String]?
         public var ref: String
     }
 

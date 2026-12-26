@@ -28,4 +28,21 @@ import Testing
         #expect(0.416.percent == "42%")
         #expect(1.0.percent == "100%")
     }
+
+    @Test func anEventOnSeveralServersIsOnEachRow() throws {
+        let event = try API.decoder().decode(API.Event.self, from: Data(#"{"at":"2026-12-26T10:00:00Z","kind":"exec","server":"","servers":["a","b"],"title":"Ran a command","detail":"uptime","ref":"audit:1"}"#.utf8))
+        let events = ActivityEvent.each(event)
+        #expect(events.map(\.server) == ["a", "b"] && Set(events.map(\.id)).count == 2)
+        let own = try API.decoder().decode(API.Event.self, from: Data(#"{"at":"2026-12-26T10:00:00Z","kind":"config","server":"","title":"x","detail":"","ref":"audit:2"}"#.utf8))
+        #expect(ActivityEvent.each(own).map(\.server) == [nil])
+    }
+
+    @Test func serversGetGroupsAndPlainWords() throws {
+        func server(_ json: String) throws -> Server { Server(try API.decoder().decode(API.ServerRow.self, from: Data(json.utf8))) }
+        let alerts = #""alerts":{"critical":0,"warning":0,"info":0}"#
+        let web = try server(#"{"name":"w","status":"online","mode":"direct","os":"linux","arch":"arm64","tags":{"env":"prod","role":"web"},"metrics":{"cpu_percent":12.5,"disk_percent":40,"uptime_seconds":180000},\#(alerts)}"#)
+        #expect(web.group == "Production" && web.doing == "web" && web.cpu == 0.125 && web.memory == nil && web.uptime == "2 days" && web.health == .ok)
+        let gone = try server(#"{"name":"g","status":"offline","mode":"direct","metrics":{"cpu_percent":12.5},\#(alerts)}"#)
+        #expect(gone.group == "Servers" && gone.health == .offline && gone.cpu == nil && gone.doing == "No answer")
+    }
 }

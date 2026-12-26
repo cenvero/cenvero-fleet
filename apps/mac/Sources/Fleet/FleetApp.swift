@@ -13,6 +13,7 @@ struct FleetApp: App {
                 .environment(model)
                 .frame(minWidth: 1040, minHeight: 640)
                 .task { await Snapshots.takeIfAsked(model) }
+                .task { await LiveTest.runIfAsked(model) }
                 .task { await model.stayConnected() }
         }
         .defaultSize(width: 1380, height: 900)

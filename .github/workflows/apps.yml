@@ -3,7 +3,8 @@ name: apps
 on:
   push:
     branches: ["**"]
-    paths: ["apps/**", ".github/workflows/apps.yml"]
+    # The live test uses the daemon, too.
+    paths: ["apps/**", ".github/workflows/apps.yml", "internal/appapi/**", "internal/appsock/**", "internal/webui/**", "docs/app-api.md"]
   pull_request:
     branches: [main]
     paths: ["apps/**", ".github/workflows/apps.yml"]
@@ -29,6 +30,7 @@ jobs:
   mac:
     name: Mac app
     runs-on: xcode-27
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: apps/mac
@@ -38,12 +40,14 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Build
-        run: scripts/build-app.sh "${RUNNER_TEMP}/app"
-      - name: Pictures of every screen
         run: |
           mkdir -p "${RUNNER_TEMP}/screens"
-          FLEET_SNAPSHOTS="${RUNNER_TEMP}/screens" perl -e 'alarm 120; exec @ARGV' "${RUNNER_TEMP}/app/Fleet.app/Contents/MacOS/Fleet"
-          ls -la "${RUNNER_TEMP}/screens"
+          scripts/build-app.sh "${RUNNER_TEMP}/app"
+      - name: Pictures of every screen
+        run: scripts/watched.sh 90 env FLEET_SNAPSHOTS="${RUNNER_TEMP}/screens" "${RUNNER_TEMP}/app/Fleet.app/Contents/MacOS/Fleet"
+      - name: Against a real fleet
+        if: ${{ !cancelled() }}
+        run: scripts/live-test.sh "${RUNNER_TEMP}/app/Fleet.app" "${RUNNER_TEMP}/screens"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ !cancelled() }}
         with:
