@@ -192,7 +192,8 @@ func (c blackholeConn) Write(p []byte) (int, error) {
 // fresh connection instead, once.
 func TestQuietPooledConnectionIsProbedBeforeACommand(t *testing.T) {
 	oldAfter, oldTimeout := pooledProbeAfter, pooledProbeTimeout
-	pooledProbeAfter, pooledProbeTimeout = 0, 300*time.Millisecond
+	// Less than any time: on Windows two moments can read the same.
+	pooledProbeAfter, pooledProbeTimeout = -1, 300*time.Millisecond
 	t.Cleanup(func() { pooledProbeAfter, pooledProbeTimeout = oldAfter, oldTimeout })
 
 	app := newImportTestApp(t)

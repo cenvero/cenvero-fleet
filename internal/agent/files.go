@@ -230,11 +230,11 @@ func (au *activeUpload) lookup(offset, length int64) (string, bool) {
 // its name. Returns the descriptor's current metadata.
 func (au *activeUpload) intact() (os.FileInfo, bool) {
 	info, err := au.f.Stat()
-	if err != nil || !exclusivelyOwned(info) {
+	if err != nil || !exclusiveFile(au.f, info) {
 		return nil, false
 	}
 	cur, err := au.root.Lstat(au.tempRel)
-	if err != nil || !sameInode(cur, info) {
+	if err != nil || !sameInode(au.root, cur, info) {
 		return nil, false
 	}
 	return info, true
@@ -1108,7 +1108,9 @@ func reapStalePartsRoot(root *os.Root, dirRel, keepName string, now time.Time) {
 		return
 	}
 	for _, s := range stale {
-		removeIfSame(root, filepath.Join(dirRel, s.name), s.info)
+		if rel := filepath.Join(dirRel, s.name); staleTempOurs(root, rel) {
+			removeIfSame(root, rel, s.info)
+		}
 	}
 }
 
@@ -1193,7 +1195,7 @@ func openNonBlocking(root *os.Root, rel string, named os.FileInfo, dir bool) (*o
 	if err == nil {
 		err = checkOpenKind(info, dir)
 	}
-	if err == nil && !sameInode(named, info) {
+	if err == nil && !sameInode(root, named, info) {
 		err = fmt.Errorf("%s changed while it was being opened", filepath.Join(root.Name(), rel))
 	}
 	if err != nil {
@@ -1730,7 +1732,7 @@ func targetIsDirectory(root *os.Root, rel string) *RPCError {
 // (/tmp, shared upload directories) anyone could pre-create a file of that
 // name, or a hard link to one, and then own the installed file or change its
 // bytes after a resume probe checked them. So an existing file is resumed only
-// when the open descriptor proves it is ours alone (privateToAgent). Anything
+// when the open descriptor proves it is ours alone (privateFile). Anything
 // else is left untouched and the upload starts in a new temp file created
 // exclusively under an unpredictable name.
 func openUploadSidecar(root *os.Root, finalRel, tempRel string) (*os.File, string, os.FileInfo, *RPCError) {
@@ -1741,14 +1743,8 @@ func openUploadSidecar(root *os.Root, finalRel, tempRel string) (*os.File, strin
 	if !errors.Is(err, fs.ErrExist) {
 		return nil, "", nil, &RPCError{Code: "open_failed", Message: err.Error()}
 	}
-	if named, err := root.Lstat(tempRel); err == nil && privateToAgent(named) {
-		if f, err := root.OpenFile(tempRel, os.O_RDWR|oNoFollow|oNonBlock, 0); err == nil {
-			// Decide on what was opened, not on the name looked up before.
-			if info, err := f.Stat(); err == nil && privateToAgent(info) && sameInode(named, info) {
-				return f, tempRel, info, nil
-			}
-			_ = f.Close()
-		}
+	if f, info, ok := openPrivate(root, tempRel, os.O_RDWR); ok {
+		return f, tempRel, info, nil
 	}
 	id, err := randomTempID()
 	if err != nil {
@@ -1763,6 +1759,25 @@ func openUploadSidecar(root *os.Root, finalRel, tempRel string) (*os.File, strin
 		return nil, "", nil, &RPCError{Code: "open_failed", Message: err.Error()}
 	}
 	return statSidecar(f, fresh)
+}
+
+// openPrivate opens the temp file rel when it is provably the agent's alone
+// (privateFile).
+func openPrivate(root *os.Root, rel string, flag int) (*os.File, os.FileInfo, bool) {
+	named, err := root.Lstat(rel)
+	if err != nil || !privateToAgent(named) {
+		return nil, nil, false
+	}
+	f, err := root.OpenFile(rel, flag|oNoFollow|oNonBlock, 0)
+	if err != nil {
+		return nil, nil, false
+	}
+	// Decide on what was opened, not on the name looked up before.
+	if info, err := f.Stat(); err == nil && privateFile(f, info) && sameInode(root, named, info) {
+		return f, info, true
+	}
+	_ = f.Close()
+	return nil, nil, false
 }
 
 func statSidecar(f *os.File, rel string) (*os.File, string, os.FileInfo, *RPCError) {
@@ -1781,7 +1796,7 @@ func statSidecar(f *os.File, rel string) (*os.File, string, os.FileInfo, *RPCErr
 // info, so cleaning up after a failure can never delete a file another local
 // user put in its place.
 func removeIfSame(root *os.Root, rel string, info os.FileInfo) {
-	if cur, err := root.Lstat(rel); err == nil && sameInode(cur, info) {
+	if cur, err := root.Lstat(rel); err == nil && sameInode(root, cur, info) {
 		_ = root.Remove(rel)
 	}
 }
@@ -1794,14 +1809,14 @@ func removeIfSame(root *os.Root, rel string, info os.FileInfo) {
 // fails.
 func installTemp(root *os.Root, tempRel, finalRel string, info os.FileInfo) *RPCError {
 	cur, err := root.Lstat(tempRel)
-	if err != nil || !sameInode(cur, info) {
+	if err != nil || !sameInode(root, cur, info) {
 		return &RPCError{Code: "temp_replaced", Message: "upload temp file was replaced before it could be installed"}
 	}
 	if err := root.Rename(tempRel, finalRel); err != nil {
 		removeIfSame(root, tempRel, info)
 		return &RPCError{Code: "rename_failed", Message: err.Error(), cause: err}
 	}
-	if got, err := root.Lstat(finalRel); err != nil || !sameInode(got, info) {
+	if got, err := root.Lstat(finalRel); err != nil || !sameInode(root, got, info) {
 		if err == nil {
 			_ = root.Remove(finalRel)
 		}
@@ -2138,7 +2153,7 @@ func (m *fileManager) Finalize(_ context.Context, p proto.FileFinalizePayload) (
 	// alone when it is installed: owned by the agent and with no second name
 	// through which another local user could reach it (a hard link made while
 	// the upload was in progress).
-	if !exclusivelyOwned(info) {
+	if !exclusiveFile(au.f, info) {
 		return fail("temp_not_private", "upload temp file is no longer private to the agent (owner or link count changed)")
 	}
 
@@ -2172,7 +2187,8 @@ func (m *fileManager) abortInactive(real, transferID string) (proto.FileFinalize
 	// Only ever remove a file that is provably the agent's own: the name is
 	// predictable, and a controller must not be able to delete another local
 	// user's file through it.
-	if info, err := root.Lstat(tempRel); err == nil && privateToAgent(info) {
+	if f, info, ok := openPrivate(root, tempRel, os.O_RDONLY); ok {
+		_ = f.Close()
 		removeIfSame(root, tempRel, info)
 	}
 	return proto.FileFinalizeResult{Path: real}, nil
@@ -2398,7 +2414,7 @@ func writeAtomically(root *os.Root, finalRel string, mode os.FileMode, fill func
 	if err != nil {
 		return cleanup(&RPCError{Code: "stat_failed", Message: err.Error()})
 	}
-	if !exclusivelyOwned(info) {
+	if !exclusiveFile(f, info) {
 		return cleanup(&RPCError{Code: "temp_not_private", Message: "temp file is no longer private to the agent (owner or link count changed)"})
 	}
 	if err := f.Close(); err != nil {
@@ -2709,7 +2725,7 @@ func chmodChecked(root *os.Root, rel string, info os.FileInfo, mode os.FileMode)
 	if err := root.Chmod(rel, mode); err != nil {
 		return err
 	}
-	if now, err := root.Lstat(rel); err != nil || !sameInode(info, now) {
+	if now, err := root.Lstat(rel); err != nil || !sameInode(root, info, now) {
 		return fmt.Errorf("%s changed while its mode was being set", filepath.Join(root.Name(), rel))
 	}
 	return nil

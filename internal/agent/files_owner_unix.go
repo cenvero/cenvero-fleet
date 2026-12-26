@@ -27,8 +27,17 @@ func privateToAgent(info os.FileInfo) bool {
 	return int64(st.Uid) == int64(os.Geteuid()) && st.Nlink == 1 && info.Mode().Perm()&^0o600 == 0
 }
 
-// sameInode reports whether two FileInfos describe the same file.
-func sameInode(a, b os.FileInfo) bool { return os.SameFile(a, b) }
+// privateFile and exclusiveFile are privateToAgent and exclusivelyOwned of an
+// open file. On Windows only the open file can tell.
+func privateFile(_ *os.File, info os.FileInfo) bool   { return privateToAgent(info) }
+func exclusiveFile(_ *os.File, info os.FileInfo) bool { return exclusivelyOwned(info) }
+
+// staleTempOurs: exclusivelyOwned has already told.
+func staleTempOurs(*os.Root, string) bool { return true }
+
+// sameInode reports whether two stats of names or files beneath root describe
+// the same file.
+func sameInode(_ *os.Root, a, b os.FileInfo) bool { return os.SameFile(a, b) }
 
 // exclusivelyOwned is the check made just before an upload is installed: the
 // temp file is still owned by the agent and has no second name through which

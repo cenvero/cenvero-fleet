@@ -128,7 +128,7 @@ jobs:
           set -o pipefail
           go test -count=1 -v -run '^(TestWindows(Capped|Shell|Exec|Edit|Failed|Agent).*|TestLocalWindowSizeFollowsTheConsole)$' ./internal/agent ./internal/core | tee windows-only.txt
           if grep -E '^ *--- SKIP' windows-only.txt; then exit 1; fi
-          [ "$(grep -c -E '^--- PASS' windows-only.txt)" -ge 7 ]
+          [ "$(grep -c -E '^--- PASS' windows-only.txt)" -ge 9 ]
 
   platform-test:
     name: Full tests (${{ matrix.os }})

@@ -72,6 +72,8 @@ Omit sections that have no entries for that release.
 - **Scoped tokens and the web console on Windows** can no longer reach protected settings in your home
   folder through its shortcuts such as `Application Data`, or transfer the whole Documents folder,
   which can hold a PowerShell profile. Other names of the home folder are recognised on every system.
+- **Uploads to a Windows server** are installed only while the temporary file is still the one the agent
+  wrote. Another user of that server who may change files in the folder could swap it before.
 - **Weak SSH algorithms.** SHA-1 key exchange and SHA-1 signatures are refused.
 - **Archives.** Extraction honours the umask and refuses links, special files, paths outside the
   folder and archives over its limits.
@@ -269,6 +271,8 @@ Output and files:
 - **Moving a folder onto a file on a Windows server** is refused instead of replacing the file.
 - **A program or settings file that was replaced** by one of the same size and time is noticed on Windows.
 - **A command the daemon refuses** says why, on Windows and macOS too, instead of "connection reset".
+- **An interrupted upload to a Windows server** continues where it stopped after an agent restart. It
+  started over before.
 - **Downloading a folder on Windows** refuses names that Windows can't have, such as `a:b` or `NUL`.
   The data of `a:b` disappeared in a hidden part of the file `a`.
 - **Folders that are links.** Downloading or saving to a file in one failed, and `/tmp` is one on every
