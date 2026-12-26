@@ -179,9 +179,9 @@ private struct StepForm: View {
         VStack(alignment: .leading, spacing: 9) {
             if let group = field.oneOf, !options {
                 let members = (model.books.kind(step.kind)?.fields ?? []).filter { $0.oneOf == group }
-                Picker("Source", selection: Binding(get: { field.id }, set: { next in
+                Choice("Source", members.map { ($0.id, $0.title) }, Binding(get: { field.id }, set: { next in
                     for member in members { set(member.id, member.id == next ? .text("") : nil, false) }
-                })) { ForEach(members) { Text($0.title).tag($0.id) } }.labelsHidden()
+                }))
             } else if field.kind != "toggle" { Text(field.title).font(.reading).foregroundStyle(Ink.text2) }
             input(field, options)
             if let about = field.about, !about.isEmpty { Text(about).font(.quiet).foregroundStyle(Ink.text3).fixedSize(horizontal: false, vertical: true) }
@@ -195,7 +195,7 @@ private struct StepForm: View {
             Toggle(field.title, isOn: Binding(get: { value(field.id, options) == .flag(true) }, set: { set(field.id, $0 ? .flag(true) : nil, options) })).toggleStyle(.switch).font(.reading)
         case "choice":
             let choices = field.choices ?? [], now = Binding(get: { value(field.id, options)?.words ?? field.default?.words ?? choices.first?.id ?? "" }, set: { set(field.id, .text($0), options) })
-            Picker(field.title, selection: now) { ForEach(choices) { Text($0.title).tag($0.id) } }.labelsHidden()
+            Choice(field.title, choices.map { ($0.id, $0.title) }, now)
         case "long", "command":
             TextField(field.title, text: text(field, options), axis: .vertical).textFieldStyle(.plain).font(.code()).lineLimit(field.kind == "long" ? 5...16 : 1...8)
                 .padding(8).background(Ink.hover, in: RoundedRectangle(cornerRadius: Metrics.radius))
@@ -296,7 +296,7 @@ private struct InputRules: View {
                         if books.secrets.isEmpty || inputs[i].secret?.isEmpty != false { Field(title: "Usually") { TextField("Usually", text: bind(i, { $0.default ?? "" }, { $0.default = $1.isEmpty ? nil : $1; $0.required = $1.isEmpty })).typed() } }
                         if !books.secrets.isEmpty {
                             Field(title: "Secret") {
-                                Picker("Secret", selection: bind(i, { $0.secret ?? "" }, { $0.secret = $1.isEmpty ? nil : $1; $0.required = $1.isEmpty && $0.default?.isEmpty != false })) { Text("No").tag(""); ForEach(books.secrets, id: \.self) { Text($0).tag($0) } }.labelsHidden().frame(height: 50)
+                                Choice("Secret", [("", "No")] + books.secrets.map { ($0, $0) }, bind(i, { $0.secret ?? "" }, { $0.secret = $1.isEmpty ? nil : $1; $0.required = $1.isEmpty && $0.default?.isEmpty != false }))
                             }
                         }
                         Button { books.draft?.inputs?.remove(at: i) } label: { Text("Remove") }.buttonStyle(.quiet).accessibilityLabel("Remove")

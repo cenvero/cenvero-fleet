@@ -54,7 +54,7 @@ struct LogsPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
-                Picker("Service", selection: $unit) { ForEach(units, id: \.self) { Text($0).tag($0) } }.labelsHidden().frame(maxWidth: 300)
+                Choice("Service", units.map { ($0, $0) }, $unit).frame(maxWidth: 300, alignment: .leading)
                 Spacer()
                 if problem == nil && !unit.isEmpty { HStack(spacing: 7) { Sign(kind: .fine); Text("Live") }.font(.quiet).foregroundStyle(Ink.text2) }
             }

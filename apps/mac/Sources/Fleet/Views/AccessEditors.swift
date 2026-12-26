@@ -65,9 +65,7 @@ struct NewPass: View {
 
     private var permissions: some View {
         Field(title: "What can they do?") {
-            Picker("Access", selection: $permission) {
-                ForEach(Permission.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }.labelsHidden()
+            Choice("Access", Permission.allCases.map { ($0, $0.rawValue) }, $permission)
             switch permission {
             case .chosen:
                 TextField("Command names, separated by commas", text: $commands).typed()

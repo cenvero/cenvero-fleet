@@ -100,10 +100,7 @@ private struct NewBook: View {
             Text("New playbook").font(.title)
             Field(title: "Name") { TextField("Name", text: $title, prompt: Text(example?.title ?? "Name")).typed() }
             Field(title: "Begin with") {
-                Picker("Begin with", selection: $starter) {
-                    Text("Empty playbook").tag("")
-                    ForEach(starters) { Text($0.title).tag($0.id) }
-                }.labelsHidden()
+                Choice("Begin with", [("", "Empty playbook")] + starters.map { ($0.id, $0.title) }, $starter)
                 Text(example?.about ?? "").foregroundStyle(Ink.text2)
             }
             HStack {
@@ -219,9 +216,7 @@ private struct RunForm: View {
                 Field(title: input.title) {
                     if let secret = input.secret, !secret.isEmpty { Text("From the secret “\(secret)”").font(.reading).foregroundStyle(Ink.text2) }
                     else if let choices = input.choices, !choices.isEmpty {
-                        Picker(input.title, selection: value(input)) {
-                            ForEach(choices, id: \.self) { Text($0).tag($0) }
-                        }.labelsHidden()
+                        Choice(input.title, choices.map { ($0, $0) }, value(input))
                     } else { TextField(input.title, text: value(input), prompt: Text(input.default ?? "")).typed() }
                     if let about = input.about, !about.isEmpty { Text(about).font(.quiet).foregroundStyle(Ink.text3) }
                 }

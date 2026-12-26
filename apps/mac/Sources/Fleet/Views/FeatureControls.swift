@@ -11,10 +11,7 @@ struct ServerField: View {
 
     var body: some View {
         Field(title: title) {
-            Picker(title, selection: $name) {
-                Text("Choose a server").tag("")
-                ForEach(model.servers) { server in Text(model.target(server.name)).tag(server.name) }
-            }.labelsHidden().frame(maxWidth: .infinity, alignment: .leading)
+            Choice(title, [("", "Choose a server")] + model.servers.map { ($0.name, model.target($0.name)) }, $name)
         }
     }
 }

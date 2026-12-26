@@ -204,9 +204,7 @@ private struct ScheduleEditor: View {
     private var when: some View {
         Field(title: item?.zone.map { "When · \($0)" } ?? "When") {
             HStack(spacing: 6) {
-                Picker("When", selection: $timing.frequency) {
-                    ForEach(Timing.Frequency.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }.labelsHidden()
+                Choice("When", Timing.Frequency.allCases.map { ($0, $0.rawValue) }, $timing.frequency)
                 if timing.frequency != .custom { time }
             }
             extra
@@ -217,19 +215,17 @@ private struct ScheduleEditor: View {
     private var time: some View {
         HStack(spacing: 4) {
             if timing.frequency != .hourly {
-                Picker("Hour", selection: $timing.hour) { ForEach(0..<24, id: \.self) { Text(String(format: "%02d", $0)).tag($0) } }
+                Choice("Hour", (0..<24).map { ($0, String(format: "%02d", $0)) }, $timing.hour)
                 Text(":")
             }
-            Picker("Minute", selection: $timing.minute) { ForEach(0..<60, id: \.self) { Text(String(format: "%02d", $0)).tag($0) } }
-        }.labelsHidden().controlSize(.small).monospacedDigit()
+            Choice("Minute", (0..<60).map { ($0, String(format: "%02d", $0)) }, $timing.minute)
+        }.monospacedDigit()
     }
 
     @ViewBuilder private var extra: some View {
         switch timing.frequency {
         case .weekly:
-            Picker("Day", selection: $timing.weekday) {
-                ForEach(0..<7, id: \.self) { Text(Calendar.current.weekdaySymbols[$0]).tag($0) }
-            }
+            Choice("Day", (0..<7).map { ($0, Calendar.current.weekdaySymbols[$0]) }, $timing.weekday)
         case .monthly:
             Stepper("Day \(timing.day)", value: $timing.day, in: 1...31)
             if timing.day > 28 { Text("Months without this day are skipped").font(.quiet).foregroundStyle(Ink.amber) }

@@ -11,44 +11,50 @@ struct TunnelsView: View {
     @State private var services: [String: [Feature.Listener]] = [:]
     @State private var errors: [String: String] = [:]
     @State private var reload = 0
+    @State private var making = false
 
     private var tunnels: [Feature.Tunnel] { model.features.tunnels }
     private var names: [String] { Set(tunnels.filter(\.isOpen).map(\.server) + [server]).subtracting([""]).sorted() }
 
     var body: some View {
         WorkSplit {
-            Rows(items: tunnels, selection: $selected, width: 750, open: { server = $0.server }) {
-                Columns {
-                    Text("Name").column(150)
-                    Text("On this Mac").column(156)
-                    Text("Leads to").column(150)
-                    Text("Open for").column()
-                    Text("Traffic").column(100, end: true)
-                    Color.clear.column(84)
-                }
-                if tunnels.isEmpty {
-                    Beginning(title: "No tunnels", text: "Reach a private service through a server") {
-                        if model.servers.isEmpty { Button("Add a server") { model.addingServer = true }.buttonStyle(model.primary) }
+            VStack(spacing: 0) {
+                Head(text: "Tunnels", more: "\(tunnels.count)") { Button("New tunnel") { model.details = true; making = true }.buttonStyle(.normal).disabled(model.servers.isEmpty) }
+                Rows(items: tunnels, selection: $selected, width: 750) {
+                    Columns {
+                        Text("Name").column(150)
+                        Text("On this Mac").column(156)
+                        Text("Leads to").column(150)
+                        Text("Open for").column()
+                        Text("Traffic").column(100, end: true)
+                        Color.clear.column(84)
                     }
+                    if tunnels.isEmpty {
+                        Beginning(title: "No tunnels", text: "Reach something that only a server can reach, such as its database, from this Mac. Nobody else can use the way") {
+                            if model.servers.isEmpty { Button("Add a server") { model.addingServer = true }.buttonStyle(model.primary) }
+                        }
+                    }
+                } cells: { item in
+                    HStack(spacing: 0) { row(item) }.contentShape(Rectangle())
+                        .contextMenu { actions(item, "127.0.0.1:\(item.localPort)") }
                 }
-            } cells: { item in
-                HStack(spacing: 0) { row(item) }.contentShape(Rectangle())
-                    .contextMenu { actions(item, "127.0.0.1:\(item.localPort)") }
             }
         } details: {
-            if !model.servers.isEmpty {
-                TunnelForm(server: $server, services: services[server], problem: errors[server]) {
+            if !making, let item = tunnels.first(where: { $0.id == selected }) { about(item) }
+            else if !model.servers.isEmpty {
+                TunnelForm(server: $server, services: services[server], problem: errors[server], refresh: {
                     services[server] = nil
                     errors[server] = nil
                     reload += 1
-                }.id(server)
+                }, close: tunnels.isEmpty ? nil : { making = false }, opened: { selected = $0; making = false }).id(server)
             }
         }
         .onChange(of: model.tunnelTo, initial: true) { _, name in
-            if let name { server = name; model.tunnelTo = nil; model.details = true }
+            if let name { server = name; model.tunnelTo = nil; model.details = true; making = true }
             else if server.isEmpty { server = model.servers.first?.name ?? "" }
         }
         .onAppear { selected = tunnels.first?.id }
+        .onChange(of: selected) { if selected != nil { making = false } }
         .task(id: names + [String(reload)]) { await load() }
     }
 
@@ -76,9 +82,28 @@ struct TunnelsView: View {
         }.buttonStyle(.quiet).column(84, end: true).accessibilityLabel("\(active ? "Stop" : "Remove") \(item.name)")
     }
 
-    @ViewBuilder private func actions(_ item: Feature.Tunnel, _ address: String) -> some View {
+    @ViewBuilder private func about(_ item: Feature.Tunnel) -> some View {
+        let address = "127.0.0.1:\(item.localPort)", active = item.isOpen || item.state == "connecting"
+        VStack(alignment: .leading, spacing: 4) {
+            Text(item.name).font(.title)
+            Text(item.isOpen ? "Whatever connects to \(address) on this Mac arrives at \(item.server)" : item.error ?? (item.state == "connecting" ? "Fleet tries to reach \(item.server)" : "It is closed")).foregroundStyle(item.state == "failed" ? Ink.red : Ink.text2).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+            Flow {
+                if active { CopyValue(text: address, label: "Copy the address").buttonStyle(.normal) }
+                actions(item, address, copy: false)
+            }
+            .buttonStyle(.normal).padding(.top, 9)
+        }
+        Part(title: "The way") {
+            Facts(rows: [("On this Mac", address, true), ("Through", item.server, false), ("Leads to", "\(item.host):\(item.port)", true)])
+        }
+        Part(title: "Use") {
+            Facts(rows: [("Connections", item.connections.map { "\($0) now" } ?? "", false), ("Sent", item.sent?.size ?? "", false), ("Received", item.received?.size ?? "", false), ("After a restart", item.keep == true ? "Opens again" : "Stays closed", false)])
+        }
+    }
+
+    @ViewBuilder private func actions(_ item: Feature.Tunnel, _ address: String, copy: Bool = true) -> some View {
         if item.isOpen {
-            Button("Copy address") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(address, forType: .string) }
+            if copy { Button("Copy address") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(address, forType: .string) } }
             if services[item.server]?.contains(where: { $0.port == item.port && $0.web == true }) == true,
                let url = URL(string: (item.port == 443 ? "https://" : "http://") + address) {
                 Link("Open in browser", destination: url)
@@ -112,6 +137,8 @@ private struct TunnelForm: View {
     var services: [Feature.Listener]?
     var problem: String?
     var refresh: () -> Void
+    var close: (() -> Void)?
+    var opened: (String) -> Void
     @State private var port = ""
     @State private var local = ""
     @State private var name = ""
@@ -134,7 +161,10 @@ private struct TunnelForm: View {
             Field(title: "Port on this Mac") { TextField("Automatic", text: $local).font(.code()).typed().accessibilityLabel("Port on this Mac") }
             if !valid && !port.isEmpty { Text("Choose a port from 1 to 65535").foregroundStyle(Ink.amber) }
             Toggle("Open again after a restart", isOn: $keep)
-            Button("Open tunnel") { open() }.buttonStyle(model.primary).disabled(!valid || model.server(server) == nil)
+            HStack {
+                Button("Open tunnel") { open() }.buttonStyle(model.primary).disabled(!valid || model.server(server) == nil)
+                if let close { Button("Cancel", action: close).buttonStyle(.quiet).keyboardShortcut(.cancelAction) }
+            }
         }
         .disabled(busy)
         .onChange(of: services, initial: true) { _, items in
@@ -186,6 +216,7 @@ private struct TunnelForm: View {
             let tunnel = try await client.openTunnel(name.isEmpty ? suggested : name, to: "127.0.0.1", remote, on: server, localPort: Int(local) ?? 0, keep: keep)
             if tunnel.isOpen { model.say("Open on 127.0.0.1:\(tunnel.localPort)") }
             try await model.features.refresh(["tunnels"])
+            opened(tunnel.id)
         }
     }
 }

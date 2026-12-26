@@ -55,7 +55,7 @@ struct CompareView: View {
                         }
                     }
                     Text("Compare").font(.title)
-                    Picker("What", selection: $what) { ForEach(choices) { Text($0.title).tag($0.id) } }
+                    Field(title: "What") { Choice("What", choices.map { ($0.id, $0.title) }, $what) }
                     if what == "package" { TextField("Program", text: $program).typed().onSubmit { if !program.isEmpty && run?.isOver != false { go() } } }
                     ServerPicker(chosen: $chosen)
                     Text(model.targets(chosen.sorted())).foregroundStyle(Ink.text2)

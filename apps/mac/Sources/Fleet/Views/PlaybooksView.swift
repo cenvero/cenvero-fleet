@@ -323,7 +323,7 @@ struct RunResults: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     if there.count > 1 {
-                        Picker("Server", selection: Binding(get: { one }, set: { server = $0 })) { ForEach(there, id: \.self) { Text(model.target($0)).tag($0) } }.labelsHidden().fixedSize()
+                        Choice("Server", there.map { ($0, model.target($0)) }, Binding(get: { one }, set: { server = $0 }))
                     }
                     details(task, result)
                 }

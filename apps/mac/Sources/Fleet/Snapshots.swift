@@ -61,6 +61,8 @@ enum Snapshots {
         Scene(name: "12-approvals-light", dark: false) { $0.show(.approvals) },
         Scene(name: "15-tunnels") { $0.show(.tunnels) },
         Scene(name: "15-tunnels-light", dark: false) { $0.show(.tunnels) },
+        Scene(name: "15b-new-tunnel") { $0.tunnelTo = "db-01" },
+        Scene(name: "15b-new-tunnel-light", dark: false) { _ in },
         Scene(name: "16-access") { $0.show(.security); $0.security = .access },
         Scene(name: "16-access-light", dark: false) { $0.security = .access },
         Scene(name: "16b-new-access") { $0.newAccess = true },

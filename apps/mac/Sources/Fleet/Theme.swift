@@ -239,6 +239,36 @@ extension ButtonStyle where Self == Press {
     static var danger: Press { Press(danger: true) }
 }
 
+/// A menu out of which one thing is chosen. It is drawn here because the system's
+/// own goes blank when light and dark change while it is on the screen.
+struct Choice<Value: Hashable>: View {
+    /// What is chosen, for those who do not see where it stands.
+    var title: String
+    var options: [(value: Value, title: String)]
+    @Binding var chosen: Value
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovering = false
+
+    init(_ title: String, _ options: [(Value, String)], _ chosen: Binding<Value>) {
+        self.title = title; self.options = options.map { (value: $0.0, title: $0.1) }; _chosen = chosen
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Metrics.radius, style: .continuous), now = options.first { $0.value == chosen }?.title ?? "Choose"
+        Menu {
+            Picker(title, selection: $chosen) { ForEach(options, id: \.value) { Text($0.title).tag($0.value) } }.pickerStyle(.inline).labelsHidden()
+        } label: {
+            HStack(spacing: 8) {
+                Text(now).lineLimit(1).truncationMode(.middle)
+                Image(systemName: "chevron.up.chevron.down").font(.sized(9, .semibold)).foregroundStyle(Ink.text3)
+            }
+            .font(.sized(13, .medium)).foregroundStyle(Ink.text).padding(.horizontal, 10).frame(height: 27 * Metrics.zoom).background(hovering ? Ink.picked : Ink.raised, in: shape).overlay { shape.strokeBorder(Ink.edge) }.contentShape(shape)
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).opacity(enabled ? 1 : 0.4).onHover { hovering = $0 }
+        .accessibilityLabel(title).accessibilityValue(now)
+    }
+}
+
 /// The words between which one chooses; the chosen one is underlined.
 struct Tabs<Value: Hashable>: View {
     var options: [(value: Value, title: String, count: Int)]

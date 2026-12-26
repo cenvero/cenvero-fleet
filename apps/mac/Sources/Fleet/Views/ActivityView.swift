@@ -49,14 +49,8 @@ struct ActivityView: View {
             HStack(spacing: 10) {
                 Switcher(options: [(1, "Hour"), (24, "Day"), (168, "Week"), (720, "Month")],
                          chosen: Binding(get: { model.hours }, set: { focus = nil; model.showHours($0) }))
-                Picker("Kind", selection: $kind) {
-                    Text("All kinds").tag("")
-                    ForEach(kinds, id: \.self) { Text(Self.words($0)).tag($0) }
-                }.labelsHidden().fixedSize()
-                Picker("Server", selection: $server) {
-                    Text("All servers").tag("")
-                    ForEach(names, id: \.self) { Text($0).tag($0) }
-                }.labelsHidden().fixedSize()
+                Choice("Kind", [("", "All kinds")] + kinds.map { ($0, Self.words($0)) }, $kind)
+                Choice("Server", [("", "All servers")] + names.map { ($0, $0) }, $server)
             }.padding(.horizontal, Metrics.edge)
         }.frame(height: 48 * Metrics.zoom)
     }

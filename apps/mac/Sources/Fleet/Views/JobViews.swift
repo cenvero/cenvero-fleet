@@ -180,13 +180,9 @@ struct JobQuestion: View {
         Field(title: param.title) {
             switch param.kind {
             case "service" where !services.isEmpty:
-                Picker(param.title, selection: value(param.id)) {
-                    Text("Choose").tag("")
-                    ForEach(services) { Text($0.title).tag($0.name) }
-                }
-                .labelsHidden()
+                Choice(param.title, [("", "Choose")] + services.map { ($0.name, $0.title) }, value(param.id))
             case "choice":
-                Picker(param.title, selection: value(param.id)) { ForEach(param.choices ?? []) { Text($0.title).tag($0.id) } }.labelsHidden()
+                Choice(param.title, (param.choices ?? []).map { ($0.id, $0.title) }, value(param.id))
             default:
                 TextField(param.title, text: value(param.id), prompt: Text(param.kind == "port" ? "443" : param.kind == "path" ? "/var" : "")).labelsHidden().typed()
             }
