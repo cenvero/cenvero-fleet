@@ -13,20 +13,42 @@ public sealed partial class ServerPicker : UserControl
 
     public event Action<IReadOnlyList<string>>? Chosen;
     /// <summary>What is chosen when the list opens.</summary>
-    public IReadOnlyCollection<string> Now { get; set; } = [];
-    public string Text { set => Button.Content = value; }
+    public IReadOnlyCollection<string> Now { get; set { field = value; Button.Content = Words; } } = [];
+
+    /// <summary>All, a whole group, or how many.</summary>
+    private string Words
+    {
+        get
+        {
+            var servers = main.Model.Servers;
+            if (Now.Count == 0) return "No server";
+            if (Now.Count == 1) return Now.First();
+            if (Now.Count == servers.Count) return "All servers";
+            return main.Model.Groups.FirstOrDefault(g => main.Model.In(g) is var group && group.Count == Now.Count && group.All(s => Now.Contains(s.Name))) ?? $"{Now.Count} servers";
+        }
+    }
 
     private void Open(object? sender, object args)
     {
         filling = true;
         List.ItemsSource = main.Model.Servers;
-        foreach (var server in main.Model.Servers) if (Now.Contains(server.Name)) List.SelectedItems.Add(server);
+        var before = Now;
+        foreach (var server in main.Model.Servers) if (before.Contains(server.Name)) List.SelectedItems.Add(server);
         filling = false;
+        Groups.Children.Clear();
+        foreach (var group in main.Model.Groups)
+        {
+            var chip = new Button { Content = group, Style = Controls.Paint.Style("ChipButton") };
+            chip.Click += (_, _) => { List.SelectedItems.Clear(); foreach (var server in main.Model.In(group)) List.SelectedItems.Add(server); };
+            Groups.Children.Add(chip);
+        }
     }
 
     private void Choose(object sender, SelectionChangedEventArgs args)
     {
-        if (!filling) Chosen?.Invoke([.. List.SelectedItems.OfType<Server>().Select(s => s.Name)]);
+        if (filling) return;
+        Now = [.. List.SelectedItems.OfType<Server>().Select(s => s.Name)];
+        Chosen?.Invoke([.. Now]);
     }
 
     private void All(object sender, RoutedEventArgs args) => List.SelectAll();

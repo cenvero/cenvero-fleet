@@ -42,7 +42,7 @@ public sealed partial class Harness : Grid
         AutomationProperties.SetAccessibilityView(this, AccessibilityView.Raw);
         IsHitTestVisible = false;
         picture.Children.Add(computer);
-        picture.Children.Add(new TextBlock { Text = "this PC", Style = Paint.Style("GlowCode"), FontSize = 12, Opacity = 0.85, HorizontalAlignment = HorizontalAlignment.Center });
+        picture.Children.Add(new TextBlock { Text = "This PC", Style = Paint.Style("GlowQuiet"), FontSize = 13, HorizontalAlignment = HorizontalAlignment.Center });
         Children.Add(wires);
         Children.Add(picture);
         ElementCompositionPreview.SetIsTranslationEnabled(picture, true);

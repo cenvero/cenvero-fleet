@@ -8,7 +8,7 @@
     xmlns:v="using:Fleet.App.Views">
     <ScrollViewer Style="{StaticResource PageScroller}">
         <StackPanel Style="{StaticResource PageStack}">
-            <v:PageHeader x:Name="Header" Subtitle="Commands your rules hold back until a person has looked at them." />
+            <v:PageHeader x:Name="Header" Subtitle="What your rules hold back until a person has looked at it." />
             <ItemsControl x:Name="Waiting" IsTabStop="False">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>
@@ -33,6 +33,7 @@
                                         <Button Click="{x:Bind Approve}" Content="Approve and run" Style="{StaticResource AccentButtonStyle}" />
                                     </StackPanel>
                                 </Grid>
+                                <TextBlock Margin="0,0,0,-8" Style="{StaticResource Quiet}" Text="Exactly this would run:" />
                                 <Border Padding="16,14,16,15" Style="{StaticResource Screen}">
                                     <TextBlock Style="{StaticResource GlowCode}" FontSize="14" Foreground="{ThemeResource GlowText}" IsTextSelectionEnabled="True" LineHeight="22" Text="{x:Bind Command}" TextWrapping="Wrap" />
                                 </Border>
@@ -59,9 +60,8 @@
                                         <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="110" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock VerticalAlignment="Center" Style="{StaticResource Code}" FontWeight="SemiBold" Text="{x:Bind Server}" TextTrimming="CharacterEllipsis" />
-                                    <TextBlock Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource Code}" Foreground="{ThemeResource InkText2}" Text="{x:Bind Line}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Command}" />
-                                    <TextBlock Grid.Column="2" VerticalAlignment="Center" Style="{StaticResource Quiet}" Text="{x:Bind When}" />
+                                    <TextBlock VerticalAlignment="Center" Style="{StaticResource Name}" Text="{x:Bind Server}" />
+                                    <TextBlock Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource Quiet}" Text="{x:Bind Asked}" ToolTipService.ToolTip="{x:Bind Command}" />
                                     <TextBlock Grid.Column="3" VerticalAlignment="Center" HorizontalTextAlignment="Right" Style="{x:Bind StateLook}" Text="{x:Bind State}" />
                                 </Grid>
                             </DataTemplate>

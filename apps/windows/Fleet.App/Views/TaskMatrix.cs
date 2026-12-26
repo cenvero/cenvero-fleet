@@ -50,7 +50,7 @@ public sealed partial class TaskMatrix : UserControl
             var bad = tasks.Exists(t => t.Results.Exists(r => r.Server == server && r.IsBad && !r.Ignored));
             var name = new TextBlock
             {
-                Text = server, Style = Drawn.Style("GlowCode"), FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = Drawn.Brush(bad ? "GlowRed" : "GlowText"),
+                Text = server, Style = Drawn.Style("GlowName"), Foreground = Drawn.Brush(bad ? "GlowRed" : "GlowText"),
                 VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(wide ? 12 : 14, 0, wide ? 0 : -140, 8), TextTrimming = wide ? TextTrimming.CharacterEllipsis : TextTrimming.None,
             };
             if (!wide) (name.RenderTransformOrigin, name.RenderTransform) = (new Windows.Foundation.Point(0, 1), new RotateTransform { Angle = -50 });

@@ -14,6 +14,15 @@ public sealed partial class ReaderDialog : ContentDialog
         Read(client, server, entry);
     }
 
+    /// <summary>A file of the app itself.</summary>
+    public ReaderDialog(string title, string file)
+    {
+        InitializeComponent();
+        (Title, Facts.Visibility) = (title, Visibility.Collapsed);
+        try { (Words.Text, Words.Visibility, Busy.IsActive) = (File.ReadAllText(file), Visibility.Visible, false); }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { Say("This file is missing", "Download the app again."); }
+    }
+
     private async void Read(FleetClient client, string server, FileEntry entry)
     {
         try

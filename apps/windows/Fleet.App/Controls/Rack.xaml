@@ -12,38 +12,42 @@
         </DataTemplate>
 
         <DataTemplate x:Key="UnitTemplate" x:DataType="c:UnitSlot">
-            <Button Height="44" Style="{StaticResource PlateButton}" Click="OnUnit" Tag="{x:Bind}" AutomationProperties.Name="{x:Bind Server.Sentence, Mode=OneWay}">
-                <Grid Padding="17,0,18,1" ColumnSpacing="0">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="22" />
-                        <ColumnDefinition Width="108" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <c:Light HorizontalAlignment="Left" Health="{x:Bind Server.Health, Mode=OneWay}" />
-                    <TextBlock Grid.Column="1" VerticalAlignment="Center" FontFamily="{StaticResource Mono}" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource GlowText}" Text="{x:Bind Server.Name}" TextTrimming="CharacterEllipsis" />
-                    <TextBlock Grid.Column="2" Margin="12,0,12,0" VerticalAlignment="Center" Style="{StaticResource GlowReading}" Text="{x:Bind Server.Doing, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
-                    <c:Slats Grid.Column="3" Height="15" VerticalAlignment="Center" Load="{x:Bind Load, Mode=OneWay}" />
-                    <TextBlock Grid.Column="4" Width="46" VerticalAlignment="Center" HorizontalTextAlignment="Right" Style="{StaticResource GlowCode}" Text="{x:Bind Cpu, Mode=OneWay}" />
-                    <Grid Grid.Column="5" Width="106" Visibility="{x:Bind Frame.More, Mode=OneWay}">
-                        <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" Spacing="7">
-                            <TextBlock VerticalAlignment="Center" Style="{StaticResource GlowQuiet}" Text="Memory" />
-                            <TextBlock MinWidth="32" VerticalAlignment="Center" HorizontalTextAlignment="Right" Style="{StaticResource GlowCode}" Text="{x:Bind Memory, Mode=OneWay}" />
-                        </StackPanel>
+            <Grid Height="44" ContextRequested="Menu" PointerEntered="Over" PointerExited="Out" Tag="{x:Bind}">
+                <Button Style="{StaticResource PlateButton}" Click="OnUnit" Tag="{x:Bind}" AutomationProperties.Name="{x:Bind Spoken, Mode=OneWay}">
+                    <Grid Padding="17,0,18,1">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="22" />
+                            <ColumnDefinition Width="108" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <c:Light HorizontalAlignment="Left" Health="{x:Bind Server.Health, Mode=OneWay}" Visibility="{x:Bind ShowsLight, Mode=OneWay}" />
+                        <TextBlock Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource GlowName}" Text="{x:Bind Server.Name}" />
+                        <TextBlock Grid.Column="2" Margin="12,0,12,0" VerticalAlignment="Center" Style="{StaticResource GlowReading}" Text="{x:Bind Server.Doing, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
+                        <c:Slats Grid.Column="3" Height="15" VerticalAlignment="Center" Load="{x:Bind Load, Mode=OneWay}" />
+                        <TextBlock Grid.Column="4" Width="46" VerticalAlignment="Center" HorizontalTextAlignment="Right" Style="{StaticResource GlowFigures}" Text="{x:Bind Cpu, Mode=OneWay}" />
+                        <Grid Grid.Column="5" Width="106" Visibility="{x:Bind Frame.More, Mode=OneWay}">
+                            <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" Spacing="7">
+                                <TextBlock VerticalAlignment="Center" Style="{StaticResource GlowQuiet}" Text="Memory" />
+                                <TextBlock MinWidth="32" VerticalAlignment="Center" HorizontalTextAlignment="Right" Style="{StaticResource GlowFigures}" Text="{x:Bind Memory, Mode=OneWay}" />
+                            </StackPanel>
+                        </Grid>
+                        <Grid Grid.Column="6" Width="84" Visibility="{x:Bind Frame.More, Mode=OneWay}">
+                            <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" Spacing="7">
+                                <TextBlock VerticalAlignment="Center" Style="{StaticResource GlowQuiet}" Text="Disk" />
+                                <TextBlock MinWidth="32" VerticalAlignment="Center" HorizontalTextAlignment="Right" Style="{StaticResource GlowFigures}" Text="{x:Bind Disk, Mode=OneWay}" />
+                            </StackPanel>
+                        </Grid>
+                        <TextBlock Grid.Column="7" Width="74" VerticalAlignment="Center" HorizontalTextAlignment="Right" Style="{StaticResource GlowFigures}" Foreground="{ThemeResource GlowText3}" Text="{x:Bind Server.Uptime, Mode=OneWay}" Visibility="{x:Bind Frame.More, Mode=OneWay}" />
                     </Grid>
-                    <Grid Grid.Column="6" Width="84" Visibility="{x:Bind Frame.More, Mode=OneWay}">
-                        <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" Spacing="7">
-                            <TextBlock VerticalAlignment="Center" Style="{StaticResource GlowQuiet}" Text="Disk" />
-                            <TextBlock MinWidth="32" VerticalAlignment="Center" HorizontalTextAlignment="Right" Style="{StaticResource GlowCode}" Text="{x:Bind Disk, Mode=OneWay}" />
-                        </StackPanel>
-                    </Grid>
-                    <TextBlock Grid.Column="7" Width="82" VerticalAlignment="Center" FontFamily="{StaticResource Mono}" FontSize="13" Foreground="{ThemeResource GlowAccent}" HorizontalTextAlignment="Right" Text="{x:Bind Server.Uptime, Mode=OneWay}" Visibility="{x:Bind Frame.More, Mode=OneWay}" />
-                </Grid>
-            </Button>
+                </Button>
+                <Border BorderBrush="{ThemeResource GlowAccent}" BorderThickness="1.5" CornerRadius="{StaticResource PlateCorner}" IsHitTestVisible="False" Visibility="{x:Bind Marked, Mode=OneWay}" />
+                <CheckBox Width="32" MinWidth="0" Margin="11,0,0,1" Padding="0" HorizontalAlignment="Left" VerticalAlignment="Center" Click="OnMark" IsChecked="{x:Bind Marked, Mode=OneWay}" IsTabStop="False" Tag="{x:Bind}" Visibility="{x:Bind ShowsBox, Mode=OneWay}" AutomationProperties.Name="{x:Bind MarkName}" />
+            </Grid>
         </DataTemplate>
 
         <DataTemplate x:Key="StepTemplate" x:DataType="c:StepButton">
@@ -51,14 +55,15 @@
         </DataTemplate>
 
         <DataTemplate x:Key="AlarmTemplate" x:DataType="c:AlarmSlot">
-            <Border Height="118" Style="{StaticResource AlarmPlate}">
+            <Grid Height="118" ContextRequested="Menu" PointerEntered="Over" PointerExited="Out" Tag="{x:Bind}">
+            <Border Style="{StaticResource AlarmPlate}">
                 <Grid Padding="17,13,20,13">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="24" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <c:Light Margin="0,8,0,0" HorizontalAlignment="Left" VerticalAlignment="Top" Health="Attention" Size="9" />
+                    <c:Light Margin="0,8,0,0" HorizontalAlignment="Left" VerticalAlignment="Top" Health="Attention" Size="9" Visibility="{x:Bind ShowsLight, Mode=OneWay}" />
                     <Grid Grid.Column="1">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
@@ -80,6 +85,9 @@
                     </Grid>
                 </Grid>
             </Border>
+                <Border BorderBrush="{ThemeResource GlowAccent}" BorderThickness="1.5" CornerRadius="{StaticResource PlateCorner}" IsHitTestVisible="False" Visibility="{x:Bind Marked, Mode=OneWay}" />
+                <CheckBox Width="32" MinWidth="0" MinHeight="0" Margin="11,15,0,0" Padding="0" HorizontalAlignment="Left" VerticalAlignment="Top" Click="OnMark" IsChecked="{x:Bind Marked, Mode=OneWay}" IsTabStop="False" Tag="{x:Bind}" Visibility="{x:Bind ShowsBox, Mode=OneWay}" AutomationProperties.Name="{x:Bind MarkName}" />
+            </Grid>
         </DataTemplate>
 
         <c:SlotTemplates x:Key="SlotTemplates" Alarm="{StaticResource AlarmTemplate}" Group="{StaticResource GroupTemplate}" Unit="{StaticResource UnitTemplate}" />

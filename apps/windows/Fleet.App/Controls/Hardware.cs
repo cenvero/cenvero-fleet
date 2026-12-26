@@ -197,16 +197,17 @@ public sealed partial class Computer : Grid
         drawing.FillRoundedRectangle(17, 24, 74, 50, 5, 5, light.Fade(0.13));
         if (Connected) for (var y = 26f; y < 74; y += 3) drawing.DrawLine(17.5f, y, 90.5f, y, light.Fade(0.16), 0.8f);
         drawing.DrawRoundedRectangle(17, 24, 74, 50, 5, 5, light, 1.5f);
-        using (var prompt = new CanvasPathBuilder(sender))
+        // The pulse of the fleet; flat while there is no connection.
+        Vector2[] pulse = Connected ? [new(24, 50), new(38, 50), new(43, 43), new(48, 58), new(54, 34), new(60, 62), new(64, 50), new(84, 50)] : [new(24, 50), new(84, 50)];
+        using (var path = new CanvasPathBuilder(sender))
+        using (var soft = new CanvasStrokeStyle { LineJoin = CanvasLineJoin.Round, StartCap = CanvasCapStyle.Round, EndCap = CanvasCapStyle.Round })
         {
-            prompt.BeginFigure(34, 39);
-            prompt.AddLine(46, 49);
-            prompt.AddLine(34, 59);
-            prompt.EndFigure(CanvasFigureLoop.Open);
-            using var shape = CanvasGeometry.CreatePath(prompt);
-            drawing.DrawGeometry(shape, light, 4.2f);
+            path.BeginFigure(pulse[0]);
+            foreach (var point in pulse[1..]) path.AddLine(point);
+            path.EndFigure(CanvasFigureLoop.Open);
+            using var shape = CanvasGeometry.CreatePath(path);
+            drawing.DrawGeometry(shape, light, 2.6f, soft);
         }
-        drawing.FillRectangle(51, 57.5f, 17, 3.8f, light);
 
         drawing.DrawLine(18, 83, 34, 83, ink, 1.2f);
         drawing.DrawLine(66, 83, 78, 83, ink, 1.2f);

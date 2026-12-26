@@ -53,7 +53,7 @@ internal static class Demo
         new("disk", "db-01", InsightKind.DiskFull, "db-01 will be full in about 3 days", "Its log folder has grown by 62 GB since Monday.",
             Course(Known(Wave(9, 0.745, 0.002, 33)), Enumerable.Range(1, 7).Select(i => (double?)(0.756 + i * 0.022))),
             [new("open-files", "Look at the logs"), new("later", "Remind me tomorrow")]),
-        new("quiet", "backup-01", InsightKind.Offline, "backup-01 stopped answering at 11:52", "The playbook patch-debian had restarted it two minutes before.",
+        new("quiet", "backup-01", InsightKind.Offline, $"backup-01 stopped answering at {Wording.Clock(At(11, 52))}", "The playbook patch-debian had restarted it two minutes before.",
             Course(Known(Wave(11, 0.3, 0.05, 30)), [0.5, 0.66], new double?[10]),
             [new("reconnect", "Try to reconnect"), new("history", "See what happened")]),
     ];
@@ -82,11 +82,65 @@ internal static class Demo
             ]);
     }
 
-    public static readonly IReadOnlyList<Answer> Answers =
+    private static OfferParam Param(string id, string title, string kind, params (string Id, string Title)[] choices) =>
+        new() { Id = id, Title = title, Kind = kind, Optional = id == "name", Choices = [.. choices.Select(c => new OfferChoice { Id = c.Id, Title = c.Title })] };
+
+    public static readonly IReadOnlyList<Offer> Offers =
     [
-        new(["web-01", "web-02"], "ok", 0, "nginx version: nginx/1.30.2"),
-        new(["web-03"], "ok", 0, "nginx version: nginx/1.28.0"),
+        new() { Id = "check-updates", Title = "Look for updates" },
+        new() { Id = "install-updates", Title = "Install updates", Confirm = "Services may restart while updates are installed. Nothing restarts the whole server." },
+        new() { Id = "restart", Title = "Restart", Confirm = "It is offline for about a minute. Everything that runs there stops and starts again." },
+        new() { Id = "service", Title = "Restart a service", About = "Whoever uses it is interrupted for a moment.", Params = [Param("unit", "Service", "service"), Param("action", "Do", "choice", ("start", "Start"), ("stop", "Stop"), ("restart", "Restart"))] },
+        new() { Id = "compare", Title = "Compare", Params = [Param("what", "What", "choice", ("system", "System"), ("kernel", "Kernel"), ("timezone", "Time zone"), ("agent", "Fleet agent"), ("package", "Program")), Param("name", "Name", "text")] },
+        new() { Id = "disk-space", Title = "Measure the folders" },
+        new() { Id = "open-port", Title = "Open a port", About = "Others can reach it from then on.", Params = [Param("port", "Port", "port")] },
+        new() { Id = "close-port", Title = "Close a port", Confirm = "Whoever uses it is cut off.", Params = [Param("port", "Port", "port")] },
     ];
+
+    public static readonly IReadOnlyList<JobRun> Jobs = MakeJobs();
+
+    private static IReadOnlyList<JobRun> MakeJobs()
+    {
+        static JobResult Result(string server, string state, string? summary, JobValue? value = null) => new() { Server = server, StateName = state, Summary = summary, Value = value };
+        static JobResult Updates(string server, int count, int security = 0, bool restart = false, params string[] names) =>
+            Result(server, "done", count == 0 ? "Up to date" : $"{count} updates", new() { Count = count, Security = security, RestartNeeded = restart, Names = [.. names] });
+        static JobResult Version(string server, string text) => Result(server, "done", text, new() { Text = text });
+        static JobRun Run(string id, string task, double hoursAgo, Dictionary<string, string> parameters, params JobResult[] results) =>
+            new() { Id = id, Task = task, State = results.All(r => r.IsOver) ? "done" : "running", StartedAt = Now.AddHours(-hoursAgo), Params = parameters, Total = results.Length, Results = [.. results] };
+        return
+        [
+            Run("j4", "install-updates", 0.02, [], Result("stage-01", "done", "14 updates installed"), Result("stage-02", "running", "Installing 9 of 14"), Result("stage-win", "pending", null)),
+            Run("j3", "restart", 0.4, [], Result("cache-01", "done", "Back after 41 seconds")),
+            Run("j2", "check-updates", 1.1, [],
+                Updates("db-01", 23, 4, false, "openssl", "libssl3", "postgresql-18", "curl"), Updates("web-01", 6, 0, false, "nginx", "tzdata", "vim"), Updates("web-02", 6, 0, false, "nginx", "tzdata", "vim"),
+                Updates("web-03", 31, 9, true, "nginx", "openssl", "linux-image"), Updates("queue-01", 0), Updates("cache-01", 0), Updates("build-01", 2, 0, false, "gcc", "make"),
+                Updates("stage-01", 14, 2, false, "openssl", "curl", "git"), Updates("stage-02", 14, 2, false, "openssl", "curl", "git"), Updates("stage-win", 1, 1, true, "2026-12 Cumulative Update"), Updates("backup-02", 0)),
+            Run("j1", "compare", 2.3, new() { ["what"] = "package", ["name"] = "nginx" }, Version("web-01", "1.30.2"), Version("web-02", "1.30.2"), Version("web-03", "1.28.0")),
+            Run("j0", "disk-space", 3, [], Result("db-01", "done", "Measured", new()
+            {
+                Items = [.. new (string Path, long Megabytes)[] { ("/var/log/postgresql", 68_400), ("/var/lib/postgresql", 46_100), ("/var/backups", 9_000), ("/usr", 3_900), ("/var/cache/apt", 1_800), ("/home", 670) }
+                    .Select(f => new JobItem { Path = f.Path, Bytes = f.Megabytes << 20, Folder = true })],
+            })),
+        ];
+    }
+
+    /// <summary>What the page of a server shows about it.</summary>
+    public static Api.ServerDetail Detail(string server)
+    {
+        var windows = server == "stage-win";
+        static Api.Event Event(double hoursAgo, string kind, string title, string detail) => new() { At = Now.AddHours(-hoursAgo), Kind = kind, Title = title, Detail = detail };
+        return new Api.ServerDetail
+        {
+            Server = new() { Name = server, Address = windows ? "10.0.7.4" : "10.0.4.11", AgentVersion = "3.0.0" },
+            Record = new() { OpenPorts = windows ? [80, 443, 3389] : [22, 2222, 5432], Firewall = new() { Enabled = true } },
+            Metrics = windows ? new() { DiskUsedBytes = 47L << 30, DiskTotalBytes = 127L << 30 } : new() { DiskUsedBytes = 136L << 30, DiskTotalBytes = 149L << 30 },
+            Events =
+            [
+                Event(27, "deploy", "Updated the agent", "3.0.0"), Event(21, "service", "Restarted a service", windows ? "Websites (IIS)" : "PostgreSQL"),
+                Event(3, "playbook", "Ran a playbook", "patch-debian.yml"), .. windows ? [] : new[] { Event(0.7, "alert", "The disk is getting full", "91% used") },
+            ],
+        };
+    }
 
     public static readonly Ansible.Library Library = new()
     {
@@ -153,16 +207,19 @@ internal static class Demo
         new() { Id = "3", Server = "queue-01", Command = "rm -rf /var/tmp/spool", Status = "rejected", Requested = DateTimeOffset.Now.AddHours(-47), RequestedBy = "token:deploy" },
     ];
 
-    private static Api.Service Service(string name, string what, string state = "running") => new()
+    private static Api.Service Service(string name, string what, string state = "running", bool tracked = true) => new()
     {
-        Name = name + ".service", ActiveState = state switch { "running" => "active", "failed" => "failed", _ => "inactive" }, SubState = state, Description = what, Failed = state == "failed", Tracked = true,
+        Name = name, ActiveState = state switch { "running" => "active", "failed" => "failed", _ => "inactive" }, SubState = state, Description = what, Failed = state == "failed", Tracked = tracked,
     };
 
-    public static readonly IReadOnlyList<Api.Service> Services =
-    [
-        Service("postgresql", "PostgreSQL 18"), Service("pgbouncer", "Connection pool"), Service("node-exporter", "Readings for Prometheus", "failed"), Service("ssh", "OpenBSD Secure Shell server"),
-        Service("cron", "Regular jobs"), Service("fleet-agent", "Fleet agent"), Service("apt-daily", "Daily package lists", "dead"),
-    ];
+    public static IReadOnlyList<Api.Service> Services(string server) => server == "stage-win"
+        ? [Service("W3SVC", "Two sites"), Service("MSSQLSERVER", "SQL Server 2025"), Service("TermService", "Lets you see the screen"), Service("Spooler", "Printing", "dead", tracked: false), Service("fleet-agent", "Talks to Fleet")]
+        :
+        [
+            Service("postgresql.service", "Version 18, 214 connections"), Service("pgbouncer.service", "Connection pool"), Service("node-exporter.service", "Readings for Prometheus", "failed"),
+            Service("ssh.service", "Lets you sign in"), Service("cron.service", "Next one at 02:00"), Service("fleet-agent.service", "Talks to Fleet", tracked: false),
+            Service("apt-daily.service", "Daily package lists", "dead", tracked: false), Service("systemd-timesyncd.service", "Keeps the time right", tracked: false),
+        ];
 
     public static readonly IReadOnlyList<FileEntry> Files = [.. new (string Name, long Megabytes, string Changed)[]
     {
@@ -177,7 +234,8 @@ internal static class Demo
         new("u_ex261226.log", @"C:\inetpub\logs\LogFiles\u_ex261226.log", false, false, 22_100_000, "14:41"),
     ];
 
-    public const string LastLines = "11:51:38  kernel    Linux version 6.18.4-2-amd64\n11:51:44  kernel    EXT4-fs (sdb1): mounted\n11:51:58  networkd  ens18: no such device\n11:52:01  fleet     connection closed";
+/// <summary>What a log shows in the demo.</summary>
+    public const string LastLines = "14:40:51  checkpoint complete: wrote 1204 buffers\n14:41:02  automatic vacuum of table shop.orders\n14:41:07  connection authorized: user=shop database=shop";
 
     public static string Terminal(string server)
     {

@@ -61,10 +61,18 @@
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock MinWidth="40" VerticalAlignment="Center" Style="{StaticResource CodeQuiet}" Text="{x:Bind At}" />
+                                        <TextBlock MinWidth="64" VerticalAlignment="Center" Style="{StaticResource Figures}" Foreground="{ThemeResource InkText3}" Text="{x:Bind At}" />
                                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
                                             <TextBlock FontWeight="SemiBold" Style="{x:Bind TitleLook}" Text="{x:Bind Title}" />
                                             <TextBlock MaxWidth="520" Style="{StaticResource Reading}" Text="{x:Bind Detail}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" ToolTipService.ToolTip="{x:Bind Detail}" />
+                                            <Button Margin="-2,-5" Padding="6" Style="{StaticResource QuietButton}" Visibility="{x:Bind HasExact}" AutomationProperties.Name="What exactly" ToolTipService.ToolTip="What exactly">
+                                                <FontIcon FontSize="14" Foreground="{ThemeResource InkText3}" Glyph="&#xE946;" />
+                                                <Button.Flyout>
+                                                    <Flyout>
+                                                        <TextBlock MaxWidth="440" Style="{StaticResource Code}" FontSize="12" IsTextSelectionEnabled="True" Text="{x:Bind Exact}" TextWrapping="Wrap" />
+                                                    </Flyout>
+                                                </Button.Flyout>
+                                            </Button>
                                         </StackPanel>
                                         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2">
                                             <ItemsControl IsTabStop="False" ItemsSource="{x:Bind Servers}">
@@ -85,10 +93,6 @@
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
-                    </StackPanel>
-                    <StackPanel x:Name="LastLines" Grid.Column="1" Spacing="12" Visibility="Collapsed">
-                        <TextBlock Style="{StaticResource Heading}" Text="The last lines from backup-01" />
-                        <TextBlock x:Name="LinesText" Style="{StaticResource Code}" LineHeight="24" />
                     </StackPanel>
                     <StackPanel x:Name="Help" Grid.Column="2" Width="176" Spacing="8" Visibility="Collapsed">
                         <Button HorizontalAlignment="Stretch" Click="Reconnect" Content="Try to reconnect" Style="{StaticResource AccentButtonStyle}" />

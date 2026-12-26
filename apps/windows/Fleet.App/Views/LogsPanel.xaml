@@ -13,7 +13,7 @@
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
             <Grid Padding="12,0,18,0" BorderBrush="{ThemeResource GlowWellEdge}" BorderThickness="0,0,0,1">
-                <ComboBox x:Name="Units" MinWidth="280" VerticalAlignment="Center" FontFamily="{StaticResource Mono}" FontSize="13" SelectionChanged="Choose" AutomationProperties.Name="Service" />
+                <ComboBox x:Name="Units" MinWidth="280" VerticalAlignment="Center" SelectionChanged="Choose" AutomationProperties.Name="Service" />
                 <StackPanel x:Name="Live" HorizontalAlignment="Right" VerticalAlignment="Center" Orientation="Horizontal" Spacing="9" Visibility="Collapsed">
                     <c:Light Health="Ok" Size="7" />
                     <TextBlock Style="{StaticResource GlowQuiet}" FontSize="13" Foreground="{ThemeResource GlowGreen}" Text="Live" />

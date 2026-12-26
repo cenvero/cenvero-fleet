@@ -30,7 +30,7 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <c:Slats x:Name="Load" Height="16" HorizontalAlignment="Left" Count="42" />
-                <TextBlock x:Name="LoadText" Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource Code}" FontSize="12" Foreground="{ThemeResource InkText2}" />
+                <TextBlock x:Name="LoadText" Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource Figures}" FontSize="12" />
             </Grid>
         </StackPanel>
         <Grid Grid.Row="1" Padding="20,12,20,12" Background="{ThemeResource LayerOnAcrylicFillColorDefaultBrush}" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0">

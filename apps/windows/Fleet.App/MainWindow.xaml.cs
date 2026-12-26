@@ -6,6 +6,7 @@ using Fleet.App.Views;
 using Microsoft.UI;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Navigation;
@@ -34,7 +35,10 @@ public sealed partial class MainWindow : Window
     {
         Current = this;
         Preferences = Script.Active ? new Preferences() : Preferences.Load();
-        Model = new AppModel(Script.Demo);
+        Model = new AppModel(Script.Demo, Preferences);
+        Model.Jobs.Asked = AskJob;
+        Model.Jobs.Started += ShowJobs;
+        Model.Jobs.PropertyChanged += (_, _) => ShowProgress();
         Updater = new Updater(Preferences);
         Updater.PropertyChanged += (_, _) => ShowUpdate();
         InitializeComponent();
@@ -116,6 +120,7 @@ public sealed partial class MainWindow : Window
     {
         quitting = true;
         Remember();
+        foreach (var window in terminals.Values.ToList()) window.Close();
         tray?.Dispose();
         notifier.Stop();
         Updater.Finish(restart: restarting);
@@ -232,13 +237,86 @@ public sealed partial class MainWindow : Window
     {
         int troubled = Model.About(Model.Servers).Count, waiting = Model.Waiting;
         (HomeBadge.Value, HomeBadge.Visibility) = (troubled, troubled > 0 ? Visibility.Visible : Visibility.Collapsed);
+        var behind = Model.Jobs.Behind;
+        if (UpdatesItem.InfoBadge?.Value != behind) UpdatesItem.InfoBadge = behind > 0 ? new InfoBadge { Value = behind, Style = Controls.Paint.Style("CountBadge") } : null;
+        AutomationProperties.SetName(UpdatesItem, behind > 0 ? $"Updates, {(behind == 1 ? "one server has" : $"{behind} servers have")} some" : "Updates");
         (ApprovalsBadge.Value, ApprovalsBadge.Visibility) = (waiting, waiting > 0 ? Visibility.Visible : Visibility.Collapsed);
-        AutomationProperties.SetName(HomeItem, troubled > 0 ? $"Fleet, {Model.Headline().Title}" : "Fleet");
+        AutomationProperties.SetName(HomeItem, troubled > 0 ? $"Overview, {Model.Headline().Title}" : "Overview");
         AutomationProperties.SetName(ApprovalsItem, waiting > 0 ? $"Approvals, {waiting} waiting" : "Approvals");
     }
 
     private void NavLoaded(object sender, RoutedEventArgs args) { ShowUpdate(); ShowServers(); }
     private void PaneChanged(NavigationView sender, object args) => ShowServers();
+
+    // What goes on
+
+    private Flyout? jobs;
+
+    /// <summary>How far everything is, in the title bar, and how many servers have updates.</summary>
+    private void ShowProgress()
+    {
+        var active = Model.Jobs.Active.Any();
+        (JobsIcon.Visibility, JobsRing.Visibility) = active ? (Visibility.Collapsed, Visibility.Visible) : (Visibility.Visible, Visibility.Collapsed);
+        // A ring without any arc would look like nothing.
+        JobsRing.Value = Math.Max(0.06, Model.Jobs.Progress);
+        AutomationProperties.SetName(JobsButton, active ? $"Going on, {Model.Jobs.Progress.Percent()} done" : "What was done");
+        ShowBadges();
+    }
+
+    private void ToggleJobs(object sender, RoutedEventArgs args) => ShowJobs();
+
+    public void ShowJobs()
+    {
+        if (Model.Setup.Kind != SetupKind.Ready) return;
+        if (jobs is null)
+        {
+            var look = new Style(typeof(FlyoutPresenter)) { BasedOn = Controls.Paint.Style("DefaultFlyoutPresenterStyle") };
+            look.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(0)));
+            look.Setters.Add(new Setter(FrameworkElement.MaxWidthProperty, 480.0));
+            jobs = new Flyout { Content = new JobsView(this), FlyoutPresenterStyle = look, Placement = FlyoutPlacementMode.BottomEdgeAlignedRight };
+        }
+        if (jobs.Content is FrameworkElement list) list.RequestedTheme = Root.ActualTheme;
+        jobs.ShowAt(JobsButton);
+    }
+
+    public void HideJobs() => jobs?.Hide();
+
+    public void LookForUpdates() => Model.Jobs.Ask("check-updates", [.. Model.Servers.Where(s => s.Health != Health.Offline).Select(s => s.Name)]);
+
+    /// <summary>A question about a job; null when the answer is no.</summary>
+    private async Task<JobQuestion?> AskJob(JobQuestion question)
+    {
+        if (busyDialog) return null;
+        busyDialog = true;
+        HideJobs();
+        try
+        {
+            var dialog = new JobDialog(question) { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme };
+            open = dialog;
+            return await dialog.ShowAsync() == ContentDialogResult.Primary ? dialog.Answered : null;
+        }
+        finally { (busyDialog, open) = (false, null); }
+    }
+
+    /// <summary>The question that is open, for the pictures and the test.</summary>
+    internal ContentDialog? open;
+
+    // Terminals
+
+    private readonly Dictionary<string, TerminalWindow> terminals = [];
+
+    /// <summary>The terminal of a server, in a window of its own. It is there once for each server.</summary>
+    public void OpenTerminal(string server)
+    {
+        if (!terminals.TryGetValue(server, out var window))
+        {
+            terminals[server] = window = new TerminalWindow(this, server);
+            window.Closed += (_, _) => terminals.Remove(server);
+        }
+        window.Activate();
+    }
+
+    internal TerminalWindow? Terminal(string server) => terminals.GetValueOrDefault(server);
 
     /// <summary>A dot on Settings while there is a new version of the app.</summary>
     private void ShowUpdate()
@@ -264,12 +342,14 @@ public sealed partial class MainWindow : Window
 
     // Going places
 
-    /// <summary>To one of the pages: home, activity, run, playbooks, approvals, settings or group:NAME.</summary>
+    /// <summary>To one of the pages: home, activity, updates, compare, run, playbooks, approvals, settings or group:NAME.</summary>
     public void Go(string page)
     {
         var (type, group) = page switch
         {
             "activity" => (typeof(ActivityPage), null),
+            "updates" => (typeof(UpdatesPage), null),
+            "compare" => (typeof(ComparePage), null),
             "run" => (typeof(RunPage), null),
             "playbooks" => (typeof(PlaybooksPage), null),
             "approvals" => (typeof(ApprovalsPage), null),
@@ -278,15 +358,17 @@ public sealed partial class MainWindow : Window
         };
         if (Pages.CurrentSourcePageType == type && shown == page) return;
         coming = page;
+        Model.Mark([]);
         Pages.Navigate(type, group, new EntranceNavigationTransitionInfo());
     }
 
-    /// <summary>To one server.</summary>
-    public void Open(string server)
+    /// <summary>To one server, or a part of its page. Every server gets a page of its own.</summary>
+    public void Open(string server, Part part = Part.Summary, string? folder = null)
     {
-        if (shown == "server:" + server) return;
+        if (shown == "server:" + server && Page is ServerPage page) { page.Choose(part); return; }
         coming = "server:" + server;
-        Pages.Navigate(typeof(ServerPage), server, Controls.Paint.Moves ? new DrillInNavigationTransitionInfo() : new SuppressNavigationTransitionInfo());
+        Model.Mark([]);
+        Pages.Navigate(typeof(ServerPage), new ServerPlace(server, part, folder), Controls.Paint.Moves ? new DrillInNavigationTransitionInfo() : new SuppressNavigationTransitionInfo());
     }
 
     private string shown = "", coming = "";
@@ -317,7 +399,7 @@ public sealed partial class MainWindow : Window
     private void PageKey(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         args.Handled = true;
-        if (Model.Setup.Kind == SetupKind.Ready) Go(new[] { "home", "activity", "run", "playbooks", "approvals" }[sender.Key - Windows.System.VirtualKey.Number1]);
+        if (Model.Setup.Kind == SetupKind.Ready) Go(new[] { "home", "activity", "updates", "compare", "playbooks", "approvals" }[sender.Key - Windows.System.VirtualKey.Number1]);
     }
 
     // Search
@@ -341,26 +423,28 @@ public sealed partial class MainWindow : Window
     {
         foreach (var server in Model.Servers)
         {
-            yield return new("\uE977", server.Name, server.Doing, () => Open(server.Name));
-            if (server.Health == Health.Offline) yield return new("\uE72C", $"Reconnect {server.Name}", "Command", () => Model.Reconnect(server.Name));
-            else yield return new("\uE756", $"{(Model.HasTerminal(server.Name) ? "Terminal" : "Commands")} on {server.Name}", "Command", () => { TerminalFocus = true; Open(server.Name); });
+            var name = server.Name;
+            yield return new("\uE977", name, server.Doing, () => Open(name));
+            if (server.Health == Health.Offline) yield return new("\uE703", $"Reconnect {name}", "", () => Model.Reconnect(name));
+            yield return new("\uE8B7", $"Files on {name}", "", () => Open(name, Part.Files));
+            if (Model.Jobs.Offer("install-updates") is not null) yield return new("\uE896", $"Install updates on {name}…", "", () => Model.Jobs.Ask("install-updates", [name]));
+            if (Model.Jobs.Offer("restart") is not null) yield return new("\uE777", $"Restart {name}…", "", () => Model.Jobs.Ask("restart", [name]));
+            if (Model.HasTerminal(name)) yield return new("\uE756", $"Terminal on {name}", "", () => OpenTerminal(name));
         }
         foreach (var book in Model.Playbooks.Library.Playbooks) yield return new("\uE82D", book.Name, "Playbook", () => { Model.Playbooks.Choose(book.Path); Go("playbooks"); });
+        if (Model.Jobs.Offer("check-updates") is not null) yield return new("\uE896", "Look for updates on all servers", "Ctrl+3", () => { Go("updates"); LookForUpdates(); });
+        if (Model.Jobs.Offer("compare") is not null) yield return new("\uF57C", "Compare servers", "Ctrl+4", () => Go("compare"));
         yield return new("\uE710", "Add a server", "Ctrl+N", AddServer);
-        yield return new("\uE756", "Run a command on many servers", "Ctrl+3", () => Go("run"));
-        yield return new("\uE9D9", "Activity", "Ctrl+2", () => Go("activity"));
         yield return new("\uE713", "Settings", "", () => Go("settings"));
+        yield return new("\uE943", "Run a command…", "For engineers", () => Go("run"));
     }
-
-    /// <summary>The next server page gives the keyboard to its terminal.</summary>
-    internal bool TerminalFocus { get; set; }
 
     private void Suggest()
     {
         var words = Search.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         // Without a word: what one does most, not the first letters of the alphabet.
         var all = Findings().Where(f => Array.TrueForAll(words, w => $"{f.Title} {f.Hint}".Contains(w, StringComparison.CurrentCultureIgnoreCase)));
-        Search.ItemsSource = (words.Length == 0 ? all.TakeLast(4).Concat(all.Where(f => f.Glyph == "\uE977")).Take(8) : all.OrderBy(f => !f.Title.StartsWith(words[0], StringComparison.CurrentCultureIgnoreCase)).Take(8)).ToList();
+        Search.ItemsSource = (words.Length == 0 ? all.TakeLast(5).SkipLast(1).Concat(all.Where(f => f.Glyph == "\uE977")).Take(8) : all.OrderBy(f => !f.Title.StartsWith(words[0], StringComparison.CurrentCultureIgnoreCase)).Take(8)).ToList();
         Search.IsSuggestionListOpen = true;
     }
 
@@ -384,6 +468,7 @@ public sealed partial class MainWindow : Window
         try
         {
             var dialog = new AddServerDialog { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme };
+            open = dialog;
             await dialog.ShowAsync();
             if (dialog.Added is not { } name) return;
             Model.Notice = new($"{name} is part of the fleet");
@@ -418,6 +503,15 @@ public sealed partial class MainWindow : Window
         finally { busyDialog = false; }
     }
 
+    /// <summary>Shows a text file that comes with the app.</summary>
+    public async Task Read(string title, string file)
+    {
+        if (busyDialog) return;
+        busyDialog = true;
+        try { await new ReaderDialog(title, file) { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme }.ShowAsync(); }
+        finally { busyDialog = false; }
+    }
+
     /// <summary>Asks for a name; null when it was cancelled.</summary>
     public async Task<string?> Ask(string title, string text, string yes)
     {
@@ -446,10 +540,9 @@ public sealed partial class MainWindow : Window
         if (Model.Act(insight, step)) return;
         switch (step.Id)
         {
-            case "open-files" or "open-terminal" or "view-logs" when insight.Server.Length > 0:
-                TerminalFocus = step.Id == "open-terminal";
-                Open(insight.Server);
-                break;
+            case "open-files" when insight.Server.Length > 0: Open(insight.Server, Part.Files); break;
+            case "view-logs" when insight.Server.Length > 0: Open(insight.Server, Part.Logs); break;
+            case "open-terminal" when Model.HasTerminal(insight.Server): OpenTerminal(insight.Server); break;
             case "history": Go("activity"); break;
             case "review-approval": Go("approvals"); break;
         }

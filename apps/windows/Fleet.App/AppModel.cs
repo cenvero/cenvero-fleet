@@ -58,23 +58,33 @@ public sealed record Notice(string Text, string? Hint = null, bool IsProblem = f
 /// <summary>What the whole app knows. Lives on the window's thread.</summary>
 public sealed partial class AppModel : Observable
 {
+    private readonly Preferences preferences;
     private static readonly string[] AllTopics = ["overview", "insights", "history", "alerts", "approvals", "updates", "config"];
     private CancellationTokenSource connecting = new();
 
-    public AppModel(bool demo)
+    public AppModel(bool demo, Preferences preferences)
     {
-        IsDemo = demo;
+        (IsDemo, this.preferences) = (demo, preferences);
         Runner = new Runner(this);
+        Jobs = new JobCenter(this);
         Playbooks = new PlaybookModel(this);
         if (!demo) return;
         (Setup, Servers, Insights, Past, Approvals) = (new Setup(SetupKind.Ready), Demo.Servers, Demo.Insights, Demo.Past, Demo.Approvals);
         Playbooks.Show(Demo.Library, Demo.Run);
-        Runner.Show("nginx -v", ["web-01", "web-02", "web-03"], Demo.Answers);
+        Jobs.Show(Demo.Offers, Demo.Jobs);
     }
 
     public bool IsDemo { get; }
     public Runner Runner { get; }
     public PlaybookModel Playbooks { get; }
+    public JobCenter Jobs { get; }
+    /// <summary>The step an update of Fleet is at; null when there is none.</summary>
+    public Step? Updating { get; private set => Set(ref field, value); }
+    /// <summary>Marked on the overview, to do something with all of them.</summary>
+    public IReadOnlyCollection<string> Marked { get; private set => Set(ref field, value); } = [];
+    public void Mark(IEnumerable<string> servers) => Marked = [.. servers.Distinct()];
+    /// <summary>What a menu on a server is about: all marked ones if it is one of them.</summary>
+    public IReadOnlyList<string> With(string server) => Marked.Contains(server) ? [.. Marked.Order(StringComparer.OrdinalIgnoreCase)] : [server];
     /// <summary>The daemon; null in the demo and before the first connection.</summary>
     public FleetClient? Client { get; private set; }
 
@@ -111,6 +121,8 @@ public sealed partial class AppModel : Observable
         var servers = In(group);
         return Wording.Fleet(servers.Count, About(servers).Count);
     }
+    /// <summary>Now, or the moment the demo stands still at.</summary>
+    public DateTimeOffset Now => IsDemo ? Demo.Now : DateTimeOffset.Now;
     public int Waiting => Approvals.Count(a => a.Status == "pending");
 
     // Connection
@@ -167,12 +179,14 @@ public sealed partial class AppModel : Observable
                 Hello = await client.Hello(stop);
                 await Refresh(AllTopics, stop);
                 if (Has("ansible")) await Playbooks.Refresh(["ansible.status", "ansible.library", "ansible.runs"], stop);
+                if (Has("tasks")) await Jobs.Refresh(stop);
                 (Setup, Online) = (new(SetupKind.Ready), true);
             }
             else if (item.Event == "changed" && Json.Try(item.Data, Json.Default.Change) is { } change)
             {
                 await Refresh(change.Topics, stop);
                 if (change.Topics.Exists(t => t.StartsWith("ansible.", StringComparison.Ordinal))) await Playbooks.Refresh(change.Topics, stop);
+                if (change.Topics.Contains("tasks")) await Jobs.Refresh(stop);
             }
         }
     }
@@ -194,7 +208,7 @@ public sealed partial class AppModel : Observable
         }
         if (Touched("insights", "overview", "alerts", "approvals", "updates"))
         {
-            Insights = [.. (await client.Insights(stop)).Items.Select(Mapping.ToInsight)];
+            Insights = Due((await client.Insights(stop)).Items.Select(Mapping.ToInsight));
             InsightsRead?.Invoke(Insights);
         }
         if (Touched("approvals")) Approvals = await client.Approvals(stop);
@@ -245,7 +259,12 @@ public sealed partial class AppModel : Observable
         else
         {
             var installer = Installer.Bundled(AppContext.BaseDirectory) ?? throw new ControllerProblem(ProblemKind.Failed, "This copy of the app has no installer. Download the app again.");
-            await installer.Install(stage => Setup = new(SetupKind.Installing, "", Installer.Step(stage)));
+            try { await installer.Install(stage => Setup = new(SetupKind.Installing, "", Installer.Step(stage))); }
+            catch (ControllerProblem problem)
+            {
+                Log.Write("install", problem);
+                throw new ControllerProblem(ProblemKind.Failed, Wording.UpdateProblem(problem.Message));
+            }
         }
         Setup = new(SetupKind.Installing, "", 3);
         var controller = Controller.Find() ?? throw new ControllerProblem(ProblemKind.Failed, "Fleet was installed, but this app cannot find it.");
@@ -279,9 +298,42 @@ public sealed partial class AppModel : Observable
             case "restart-service" when step.Unit is { } unit:
                 Attempt(() => Client!.Act(insight.Server, unit, "restart", confirm: true), $"{unit} was restarted on {insight.Server}");
                 return true;
-            case "apply-update": Attempt(async () => await Finish(await Client!.ApplyUpdate()), "Fleet and its agents are up to date"); return true;
+            case "apply-update": UpdateFleet(); return true;
+            case "later": Later(insight); return true;
             default: return false;
         }
+    }
+
+    /// <summary>What is not put off.</summary>
+    private List<Insight> Due(IEnumerable<Insight> insights) => [.. insights.Where(i => !preferences.Later.TryGetValue(i.Id, out var until) || until < DateTimeOffset.Now)];
+
+    /// <summary>
+    /// Keeps something quiet until tomorrow. Its alerts are, too, so that no other place
+    /// speaks of them; without an alert only this app knows of it.
+    /// </summary>
+    private void Later(Insight insight)
+    {
+        var day = TimeSpan.FromDays(1);
+        foreach (var over in preferences.Later.Where(l => l.Value < DateTimeOffset.Now).Select(l => l.Key).ToList()) preferences.Later.Remove(over);
+        preferences.Later[insight.Id] = DateTimeOffset.Now + day;
+        preferences.Save();
+        Insights = Due(Insights);
+        if (Client is { } client && insight.Alerts.Count > 0) Attempt(() => client.Snooze(insight.Alerts, day));
+        Notice = new("Fleet will remind you tomorrow");
+    }
+
+    /// <summary>Updates the controller and the agents. Updating says how far it is.</summary>
+    public void UpdateFleet()
+    {
+        if (Client is not { } client || Updating is not null) return;
+        Updating = new Step { Stage = "download", StateName = "running" };
+        Attempt(async () =>
+        {
+            try { await client.Steps("/api/app/updates/apply/stream", await client.ApplyUpdate(), step => Updating = step); }
+            finally { Updating = null; }
+            // The daemon still runs the old release; connecting again restarts it.
+            Reconnect();
+        }, "Fleet is up to date");
     }
 
     public void Reconnect(string server)
@@ -304,7 +356,7 @@ public sealed partial class AppModel : Observable
     }
 
     /// <summary>Waits for a fleet command and throws what it printed when it fails.</summary>
-    public async Task Finish(Api.Run run, Action<string>? output = null, CancellationToken stop = default)
+    private async Task Finish(Api.Run run, CancellationToken stop = default)
     {
         var said = "";
         await foreach (var item in Client!.Stream("/api/runs/stream", stop, ("id", run.Id)))
@@ -313,7 +365,6 @@ public sealed partial class AppModel : Observable
             {
                 said += chunk.Text;
                 if (said.Length > 8000) said = said[^4000..];
-                output?.Invoke(chunk.Text);
             }
             else if (item.Event == "status" && Json.Try(item.Data, Json.Default.FleetRun) is { State: not "running" } now)
             {

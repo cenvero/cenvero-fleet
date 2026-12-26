@@ -47,13 +47,15 @@ public sealed partial class TerminalPanel : UserControl
     {
         InitializeComponent();
         Web.DefaultBackgroundColor = Controls.Paint.Rgb(0x161714);
-        Unloaded += (_, _) =>
-        {
-            if (IsLoaded || closed) return;
-            closed = true;
-            session?.Cancel();
-            Web.Close(); // and with it its processes
-        };
+    }
+
+    /// <summary>Ends the shell and the browser it is shown in, with its processes.</summary>
+    public void Shut()
+    {
+        if (closed) return;
+        closed = true;
+        session?.Cancel();
+        Web.Close();
     }
 
     /// <summary>Whether typing goes to the terminal once it is there.</summary>

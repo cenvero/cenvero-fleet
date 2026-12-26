@@ -31,7 +31,7 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <c:Light x:Name="State" />
-                        <TextBlock x:Name="UnitName" Grid.Column="1" VerticalAlignment="Center" FontFamily="{StaticResource Mono}" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource GlowText3}" Text="new server" TextTrimming="CharacterEllipsis" />
+                        <TextBlock x:Name="UnitName" Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource GlowName}" Foreground="{ThemeResource GlowText3}" Text="new server" />
                         <c:Slats Grid.Column="2" Height="14" VerticalAlignment="Center" Count="15" />
                     </Grid>
                 </Border>
@@ -69,10 +69,8 @@
             <PasswordBox x:Name="Password" Grid.Row="3" Grid.ColumnSpan="2" PasswordChanged="PasswordChanged" PlaceholderText="Used once to install the agent, and not stored" Visibility="Collapsed" AutomationProperties.Name="Password" />
             <CheckBox x:Name="Sudo" Grid.Row="4" Grid.ColumnSpan="2" Content="Use sudo to install the agent" Visibility="Collapsed" />
         </Grid>
-        <Border x:Name="Progress" Height="250" Style="{StaticResource Screen}" Visibility="Collapsed">
-            <ScrollViewer x:Name="Scroller" Padding="16,12,16,12">
-                <TextBlock x:Name="Output" Style="{StaticResource GlowCode}" FontSize="12" Foreground="{ThemeResource GlowText}" IsTextSelectionEnabled="True" LineHeight="19" TextWrapping="Wrap" />
-            </ScrollViewer>
-        </Border>
+        <StackPanel x:Name="Progress" MinHeight="236" Padding="6,4,6,0" Spacing="18" Visibility="Collapsed">
+            <c:StepList x:Name="Steps" />
+        </StackPanel>
     </StackPanel>
 </ContentDialog>

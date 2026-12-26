@@ -24,9 +24,12 @@ public sealed partial class FilesPanel : UserControl
     /// <summary>Counts what was asked for, so that a late answer to an earlier question is not shown.</summary>
     private int asked;
 
-    public FilesPanel(string server, CancellationToken left)
+    /// <summary>The folder to begin with, when something else has led here.</summary>
+    private string? wanted;
+
+    public FilesPanel(string server, CancellationToken left, string? folder)
     {
-        (this.server, this.left) = (server, left);
+        (this.server, this.left, wanted) = (server, left, folder);
         InitializeComponent();
         SizeChanged += (_, args) =>
         {
@@ -40,6 +43,15 @@ public sealed partial class FilesPanel : UserControl
     public static Visibility IfFile(bool isFolder, bool isLink) => isFolder || isLink ? Visibility.Collapsed : Visibility.Visible;
     public static string Size(bool isFolder, long size) => isFolder ? "" : Numbers.Bytes(size);
 
+    /// <summary>What is shown, for the test.</summary>
+    internal string Folder => path;
+
+    /// <summary>Goes to a folder from outside.</summary>
+    public async void Open(string folder)
+    {
+        if (started) await Load(folder); else wanted = folder;
+    }
+
     private FleetClient? Client => main.Model.Client;
     private List<FileEntry> Chosen => [.. Files.SelectedItems.OfType<FileEntry>()];
 
@@ -48,7 +60,7 @@ public sealed partial class FilesPanel : UserControl
         if (main.Model.IsDemo)
         {
             var windows = main.Model.Server(server) is { IsWindows: true };
-            (style, path, entries) = (new PathStyle(windows), windows ? @"C:\inetpub\logs\LogFiles" : "/var/log/postgresql", [.. windows ? Demo.WindowsFiles : Demo.Files]);
+            (style, path, entries) = (new PathStyle(windows), wanted ?? (windows ? @"C:\inetpub\logs\LogFiles" : "/var/log/postgresql"), [.. windows ? Demo.WindowsFiles : Demo.Files]);
             Show(null);
             if (!windows) Files.SelectRange(new Microsoft.UI.Xaml.Data.ItemIndexRange(0, 5));
             return;
@@ -63,7 +75,7 @@ public sealed partial class FilesPanel : UserControl
             }
         }
         catch (Exception problem) when (problem is FleetError or OperationCanceledException) { /* the folder says the same in a moment */ }
-        await Load(start);
+        await Load(wanted ?? start);
     }
 
     /// <summary>Shows a folder, and says whether it is shown now.</summary>

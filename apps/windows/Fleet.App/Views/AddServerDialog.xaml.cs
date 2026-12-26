@@ -68,36 +68,34 @@ public sealed partial class AddServerDialog : ContentDialog
         if (await picker.PickSingleFileAsync() is { } file) KeyFile.Text = file.Path;
     }
 
+    private static readonly (string, string)[] Stages = [("connect", "Signing in"), ("install", "Putting the agent there"), ("start", "Starting it"), ("answer", "Waiting for its first answer")];
+
     private async void Add(ContentDialog sender, ContentDialogButtonClickEventArgs args)
     {
         args.Cancel = true; // it closes when the server is there
         if (main.Model.Client is not { } client) return;
-        string name = ServerName.Text.Trim(), user = User.Text.Trim();
-        List<string> arguments = [name, Address.Text.Trim(), "--mode=direct", "--login-user=" + user];
-        if ((int)Port.Value != 22) arguments.Add($"--login-port={(int)Port.Value}");
-        arguments.Add(UsesKey ? "--login-key=" + KeyFile.Text.Trim() : "--login-password-stdin");
-        arguments.Add("--yes");
-        if (user != "root" && Sudo.IsChecked == true) arguments.Add("--sudo");
+        var user = User.Text.Trim();
+        // The password travels in the body of the request and nowhere else.
+        var server = new NewServer
+        {
+            Name = ServerName.Text.Trim(), Address = Address.Text.Trim(), Port = (int)Port.Value, User = user, Sudo = user != "root" && Sudo.IsChecked == true,
+            Key = UsesKey ? KeyFile.Text.Trim() : null, Password = UsesKey ? null : Password.Password,
+        };
         Work(true);
-        Output.Text = $"Connecting to {Address.Text.Trim()}\n";
+        Steps.Show("connect", JobState.Running);
         try
         {
-            // The password goes in through the input, never into the command line.
-            var run = await client.Command(["server", "add"], arguments, UsesKey ? "" : Password.Password + "\n");
-            await main.Model.Finish(run, text =>
-            {
-                Output.Text += text;
-                Scroller.UpdateLayout();
-                Scroller.ChangeView(null, Scroller.ScrollableHeight, null);
-            }, closed.Token);
-            Added = name;
+            await client.Steps("/api/app/servers/add/stream", await client.Add(server), step => Steps.Show(step.Stage, step.State, step.Summary), closed.Token);
+            Added = server.Name;
             Hide();
         }
         catch (OperationCanceledException) { /* closed; the daemon goes on */ }
         catch (Exception problem)
         {
             Work(false);
+            Steps.Fail();
             (Problem.Message, Problem.Visibility) = (problem.Message, Visibility.Visible);
+            if (problem is FleetError { Hint: { } details }) Progress.Children.Add(ServerMenu.Details(details));
             SecondaryButtonText = "Change the details";
             State.Health = Health.Offline;
             Unit.Style = Drawn.Style("AlarmPlate");
@@ -108,10 +106,24 @@ public sealed partial class AddServerDialog : ContentDialog
     private void Work(bool now)
     {
         working = now;
+        if (now)
+        {
+            Steps.Plan(Stages);
+            while (Progress.Children.Count > 1) Progress.Children.RemoveAt(1);
+        }
         (Form.Visibility, Progress.Visibility, Problem.Visibility) = (Visibility.Collapsed, Visibility.Visible, Visibility.Collapsed);
         Cable.Fill = Drawn.Brush(now ? "GlowAccent" : "GlowCable");
-        PrimaryButtonText = now ? "Connecting" : "Add server";
+        PrimaryButtonText = now ? "Adding" : "Add server";
         Check();
+    }
+
+    /// <summary>For the pictures: how it looks half way.</summary>
+    internal void Pretend()
+    {
+        (Address.Text, ServerName.Text) = ("203.0.113.20", "web-04");
+        Work(true);
+        Steps.Show("connect", JobState.Done, "Ubuntu 26.04 on amd64");
+        Steps.Show("install", JobState.Running, "12 of 18 MB");
     }
 
     private void GoBack(ContentDialog sender, ContentDialogButtonClickEventArgs args)

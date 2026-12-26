@@ -17,7 +17,13 @@ public sealed partial class SettingsPage : Page
         (Notify.IsOn, Tray.IsOn) = (preferences.Notify, preferences.StayInTray);
         AppTitle.Text = $"Version {Updater.Current}";
         main.Updater.PropertyChanged += AppChanged;
-        Unloaded += (_, _) => main.Updater.PropertyChanged -= AppChanged;
+        main.Model.PropertyChanged += ModelChanged;
+        Unloaded += (_, _) =>
+        {
+            main.Updater.PropertyChanged -= AppChanged;
+            main.Model.PropertyChanged -= ModelChanged;
+        };
+        ShowSteps();
         ShowApp();
         ready = true;
         ShowToggles();
@@ -31,6 +37,9 @@ public sealed partial class SettingsPage : Page
     private void ShowApp()
     {
         var updater = main.Updater;
+        AppDetails.Children.Clear();
+        if (updater.Details.Length > 0) AppDetails.Children.Add(ServerMenu.Details(updater.Details));
+        AppDetails.Visibility = updater.Details.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         AppText.Text = main.Model.IsDemo ? "The app is up to date" : updater.Text;
         AppText.Style = Controls.Paint.Style(updater.Phase == UpdatePhase.Failed ? "QuietAlarm" : "Quiet");
         AppText.Visibility = AppText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -60,7 +69,7 @@ public sealed partial class SettingsPage : Page
     {
         FleetTitle.Text = $"Version {updates.Current.TrimStart('v')}";
         var checkedAt = updates.CheckedAt is { } at ? $". Checked {Wording.Ago(at, DateTimeOffset.Now)}" : "";
-        FleetText.Text = !string.IsNullOrEmpty(updates.Error) ? $"The last check did not work: {updates.Error}"
+        FleetText.Text = !string.IsNullOrEmpty(updates.Error) ? $"The last check did not work. {Wording.UpdateProblem(updates.Error)}"
             : updates.Available ? $"Version {updates.Latest?.TrimStart('v')} is there{checkedAt}" : $"Fleet is up to date{checkedAt}";
         UpdateButton.Visibility = updates is { Available: true, CanApply: true } ? Visibility.Visible : Visibility.Collapsed;
         // Whoever installed it has to update it, too.
@@ -71,22 +80,31 @@ public sealed partial class SettingsPage : Page
         if (!string.IsNullOrEmpty(updates.ManagedBy)) FleetText.Text += $". {updates.ManagedBy} installed it, so update it with this command:";
     }
 
-    private async void Update(object sender, RoutedEventArgs args)
+    private static readonly (string, string)[] Stages = [("download", "Downloading"), ("verify", "Checking both signatures"), ("install", "Installing on this PC"), ("agents", "Updating the agents")];
+
+    private void Update(object sender, RoutedEventArgs args) => main.Model.UpdateFleet();
+
+    /// <summary>The steps of an update of Fleet, also of one that was started elsewhere in the app.</summary>
+    private async void ModelChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
     {
-        if (main.Model.Client is not { } client) return;
-        (updating, Busy.IsActive, CheckButton.IsEnabled, UpdateButton.IsEnabled) = (true, true, false, false);
-        FleetText.Text = "Updating Fleet and the agents";
-        string? problem = null;
-        try
-        {
-            await main.Model.Finish(await client.ApplyUpdate(), text => { if (text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).LastOrDefault() is { } line) FleetText.Text = line; });
-            // The daemon still runs the old release; connecting again restarts it.
-            main.Model.Reconnect();
-        }
-        catch (FleetError failed) { problem = failed.Message; }
-        (updating, Busy.IsActive, CheckButton.IsEnabled, UpdateButton.IsEnabled) = (false, false, true, true);
-        if (problem is null) await Read(false); else FleetText.Text = problem;
+        if (args.PropertyName != nameof(AppModel.Updating)) return;
+        ShowSteps();
+        if (main.Model.Updating is null) await Read(false);
     }
+
+    private void ShowSteps()
+    {
+        var step = main.Model.Updating;
+        if (step is not null && !updating) FleetSteps.Plan(Stages);
+        updating = step is not null;
+        FleetSteps.Visibility = updating ? Visibility.Visible : Visibility.Collapsed;
+        CheckButton.IsEnabled = UpdateButton.IsEnabled = !updating;
+        if (step is null) return;
+        FleetText.Text = "Updating Fleet and the agents";
+        FleetSteps.Show(step.Stage, step.State, step is { Done: int done, Total: int total } ? $"{done} of {total}" : step.Summary);
+    }
+
+    private async void ShowNotices(object sender, RoutedEventArgs args) => await main.Read("Licences", Path.Combine(AppContext.BaseDirectory, "ThirdPartyNotices.txt"));
 
     private void ChooseTheme(object sender, SelectionChangedEventArgs args)
     {

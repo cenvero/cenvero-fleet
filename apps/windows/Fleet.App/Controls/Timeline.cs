@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
-using System.Globalization;
 using System.Numerics;
 using Microsoft.Graphics.Canvas;
 using Microsoft.Graphics.Canvas.Geometry;
@@ -141,7 +140,7 @@ public sealed partial class Timeline : UserControl
         var at = from.Date + TimeSpan.FromTicks((from.TimeOfDay.Ticks / every.Ticks + 1) * every.Ticks);
         // The word "now" needs its place at the end.
         for (var end = past.To.ToLocalTime() - (past.To - past.From) * 0.055; at < end; at += every)
-            yield return (at, hours > 24 ? at.ToString("d MMM", CultureInfo.InvariantCulture) : at.ToString("HH:mm", CultureInfo.InvariantCulture));
+            yield return (at, hours > 24 ? Wording.Day(at) : Wording.Clock(at));
     }
 
     private void Draw(CanvasVirtualControl sender, CanvasRegionsInvalidatedEventArgs args)
@@ -155,10 +154,10 @@ public sealed partial class Timeline : UserControl
 
     private void Draw(CanvasDrawingSession drawing, Rect region)
     {
-        using var small = new CanvasTextFormat { FontFamily = "Cascadia Mono", FontSize = 12, WordWrapping = CanvasWordWrapping.NoWrap };
+        using var small = new CanvasTextFormat { FontFamily = "Segoe UI Variable Text", FontSize = 12, WordWrapping = CanvasWordWrapping.NoWrap };
         using var names = new CanvasTextFormat
         {
-            FontFamily = "Cascadia Mono", FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, WordWrapping = CanvasWordWrapping.NoWrap,
+            FontFamily = "Segoe UI Variable Text", FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, WordWrapping = CanvasWordWrapping.NoWrap,
             VerticalAlignment = CanvasVerticalAlignment.Center, TrimmingGranularity = CanvasTextTrimmingGranularity.Character, TrimmingSign = CanvasTrimmingSign.Ellipsis,
         };
         using var dashes = new CanvasStrokeStyle { CustomDashStyle = [1.2f, 3], DashCap = CanvasCapStyle.Round };

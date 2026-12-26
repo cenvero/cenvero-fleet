@@ -41,6 +41,7 @@ public static class Mapping
 
     private static string Platform(Api.ServerRow row)
     {
+        if (!string.IsNullOrEmpty(row.System)) return row.System;
         var os = row.Os switch { "linux" => "Linux", "windows" => "Windows", "darwin" => "macOS", "freebsd" => "FreeBSD", null or "" => "System unknown", var other => other };
         return string.IsNullOrEmpty(row.Arch) ? os : $"{os} on {row.Arch}";
     }
@@ -82,7 +83,9 @@ public static class Mapping
         };
         List<InsightStep> steps = [.. item.Actions.Select(a => new InsightStep(a.Id, a.Label, a.Unit, a.ApprovalId, a.AlertIds))];
         if (kind == InsightKind.Offline) steps.Insert(0, new InsightStep("reconnect", "Try to reconnect"));
-        return new Insight(item.Id, item.Server ?? "", kind, item.Title, item.Detail, Even(item.Series), [.. steps.Take(3)]);
+        // What a day will not make worse can wait for one.
+        if (kind is InsightKind.DiskFull or InsightKind.Memory or InsightKind.ServiceFailed or InsightKind.Alert && steps.Count > 0) steps = [.. steps.Where(s => s.Id != "ack-alerts").Take(2), new InsightStep("later", "Remind me tomorrow")];
+        return new Insight(item.Id, item.Server ?? "", kind, item.Title, item.Detail, Even(item.Series), [.. steps.Take(3)]) { Alerts = item.AlertIds };
     }
 
     /// <summary>Readings at any times as at most 60 equal steps.</summary>
@@ -187,15 +190,16 @@ public static class Wording
         };
     }
 
-    public static string Clock(DateTimeOffset at) => at.ToLocalTime().ToString("HH:mm", Plain);
-    public static string Day(DateTimeOffset at) => at.ToLocalTime().ToString("d MMM", Plain);
+    /// <summary>Times and dates are as the user has set them in Windows.</summary>
+    public static string Clock(DateTimeOffset at) => at.ToLocalTime().ToString("t", CultureInfo.CurrentCulture);
+    public static string Day(DateTimeOffset at) => at.ToLocalTime().ToString(CultureInfo.CurrentCulture.DateTimeFormat.MonthDayPattern.Replace("MMMM", "MMM"), CultureInfo.CurrentCulture);
 
     /// <summary>The time for today, the date for older ones.</summary>
     public static string Moment(DateTimeOffset at, DateTimeOffset now)
     {
         at = at.ToLocalTime();
         now = now.ToLocalTime();
-        return at.Date == now.Date ? Clock(at) : now - at < TimeSpan.FromDays(300) ? $"{Day(at)}, {Clock(at)}" : at.ToString("d MMM yyyy", Plain);
+        return at.Date == now.Date ? Clock(at) : now - at < TimeSpan.FromDays(300) ? $"{Day(at)}, {Clock(at)}" : at.ToString("d", CultureInfo.CurrentCulture);
     }
 
     public static string Ago(DateTimeOffset at, DateTimeOffset now)
@@ -207,6 +211,23 @@ public static class Wording
         var days = (now.ToLocalTime().Date - at.ToLocalTime().Date).Days;
         return days <= 1 ? "yesterday" : days < 45 ? Some(days, "day") : Some(days / 30, "month");
         static string Some(int n, string unit) => n == 1 ? $"1 {unit} ago" : $"{n} {unit}s ago";
+    }
+
+    /// <summary>
+    /// What went wrong while updating the app or installing fleet, in words that
+    /// help. The helper's own text is for engineers and shown on request.
+    /// </summary>
+    public static string UpdateProblem(string text)
+    {
+        bool Says(params string[] some) => some.Any(s => text.Contains(s, StringComparison.OrdinalIgnoreCase));
+        if (Says("you may not change", "access is denied", "permission denied")) return "Windows does not let you change the folder it is in.";
+        if (Says("no space", "not enough space", "disk is full")) return "There is no room left on this PC.";
+        if (Says("no such host", "dial tcp", "timeout", "deadline exceeded", "connection refused", "connection reset", "network is unreachable", "wsarecv", "tls handshake")) return "The update server can’t be reached. Is this PC online?";
+        if (Says("404", "is not available for")) return "There is no release for this PC yet. Try again another day.";
+        if (Says("status 5", "status 429")) return "The update server has trouble right now. Try again later.";
+        if (Says("signature", "sha-256", "checksum", "signed", "rollback", "older than")) return "The download did not pass the check of its signatures. Nothing was changed.";
+        if (Says("in use")) return "Something still uses the app’s files. Close the app everywhere and try again.";
+        return "That did not work. Nothing was changed.";
     }
 
     /// <summary>Text with every control or invisible character as a code, for commands that could hide something.</summary>
@@ -237,6 +258,13 @@ public sealed record PathStyle(bool Windows)
             parts.Add((part, soFar.Contains(Separator) ? soFar : soFar + Separator));
         }
         return parts;
+    }
+
+    /// <summary>The folder something is in; the top is in itself.</summary>
+    public string Parent(string path)
+    {
+        var at = path.TrimEnd(Separator).LastIndexOf(Separator);
+        return at < 0 ? path : at == 0 || (Windows && at == 2) ? path[..(at + 1)] : path[..at];
     }
 
     public string Child(string folder, string name) => folder.EndsWith(Separator) ? folder + name : folder + Separator + name;

@@ -12,12 +12,11 @@ public sealed partial class Request(Api.Approval approval, Action<Api.Approval, 
 {
     public string Server => approval.Server;
     public string Title => approval.Ansible is null ? $"On {approval.Server}" : "A playbook run";
-    public string Asked => $"Asked {When}{(string.IsNullOrEmpty(approval.RequestedBy) ? "" : $" by {approval.RequestedBy}")}{(approval.Expires is { } end ? $", expires at {Wording.Clock(end)}" : "")}";
+    public string Asked => $"Asked {When}{(string.IsNullOrEmpty(approval.RequestedBy) ? "" : $" by {approval.RequestedBy}")}{(approval.Expires is { } end && approval.Status == "pending" ? $", expires at {Wording.Clock(end)}" : "")}";
     public string When => Wording.Ago(approval.Requested, DateTimeOffset.Now);
     /// <summary>Invisible characters could hide what a command does.</summary>
     public bool IsOdd => approval.UnusualCharacters;
     public string Command => IsOdd ? Wording.Escaped(approval.Command) : approval.Command;
-    public string Line => Command.ReplaceLineEndings(" ");
     public string Options => Describe(approval);
     public bool HasOptions => Options.Length > 0;
     public string State => approval.Status.Length > 0 ? char.ToUpperInvariant(approval.Status[0]) + approval.Status[1..] : "";

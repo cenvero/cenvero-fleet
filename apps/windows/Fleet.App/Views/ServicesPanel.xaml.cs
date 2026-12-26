@@ -6,15 +6,16 @@ namespace Fleet.App.Views;
 public sealed partial class ServiceRow(Api.Service service, Action<string, string> act)
 {
     public string Name => service.Name;
+    public string Title => service.Title;
     public string About => service.Description ?? "";
     public bool Failed => service.Failed;
-    public bool Running => !service.Failed && service.ActiveState == "active";
+    public bool Running => service.IsRunning;
     public bool Resting => !Failed && !Running;
     public bool NotRunning => !Running;
-    public string State => service.Failed ? "Failed" : service.SubState.Length > 0 ? char.ToUpperInvariant(service.SubState[0]) + service.SubState[1..] : service.ActiveState;
+    public string State => service.Failed ? "Failed" : service.StateWords;
     public Style StateLook => Controls.Paint.Style(service.Failed ? "QuietAlarm" : "Quiet");
-    public string Sentence => $"{Name}, {State}, {About}";
-    public string MenuName => $"Actions for {Name}";
+    public string Sentence => $"{Title}, {State}, {About}";
+    public string MenuName => $"Actions for {Title}";
     public void Restart() => act(Name, "restart");
     public void Stop() => act(Name, "stop");
     public void Start() => act(Name, "start");
@@ -34,13 +35,25 @@ public sealed partial class ServicesPanel : UserControl
         InitializeComponent();
         Summary.Text = $"Asking {server}";
         Read();
+        Loaded += (_, _) => main.Model.Jobs.PropertyChanged += Changed;
+        Unloaded += (_, _) => main.Model.Jobs.PropertyChanged -= Changed;
+    }
+
+    private int going;
+
+    /// <summary>Asks again when something was done to them.</summary>
+    private void Changed(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+    {
+        var now = main.Model.Jobs.Active.Count(r => r.Task == "service" && r.On(server) is { IsOver: false });
+        if (now < going) Read();
+        going = now;
     }
 
     private async void Read()
     {
         if (main.Model.Client is not { } client)
         {
-            Show([.. Demo.Services], null);
+            Show([.. Demo.Services(server)], null);
             return;
         }
         Busy.IsActive = true;
@@ -65,18 +78,25 @@ public sealed partial class ServicesPanel : UserControl
     private void Find(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args) => Filter();
 
     private void Filter() => List.ItemsSource = services
-        .Where(s => (s.Name + " " + s.Description).Contains(Search.Text, StringComparison.CurrentCultureIgnoreCase))
-        .OrderBy(s => !s.Failed).ThenBy(s => !s.Tracked).ThenBy(s => s.Name, StringComparer.Ordinal)
+        .Where(s => (s.Title + " " + s.Name + " " + s.Description).Contains(Search.Text, StringComparison.CurrentCultureIgnoreCase))
+        .OrderBy(s => !s.Failed).ThenBy(s => !Known.Matters(s)).ThenBy(s => s.Title, StringComparer.CurrentCultureIgnoreCase)
         .Select(s => new ServiceRow(s, Act)).ToList();
 
+    /// <summary>As a job where the daemon has them; it then shows up with all others.</summary>
     private async void Act(string unit, string action)
     {
-        var word = char.ToUpperInvariant(action[0]) + action[1..];
-        if (!await main.Confirm($"{word} {unit}?", $"On {server}, right away.", word) || main.Model.Client is not { } client) return;
+        if (main.Model.Jobs.Offer("service") is not null)
+        {
+            if (action == "stop" && !await main.Confirm($"Stop {Known.Service(unit)}?", $"On {server}, right away. Whoever uses it is cut off.", "Stop")) return;
+            main.Model.Jobs.Ask("service", [server], ("unit", unit), ("action", action));
+            return;
+        }
+        var (word, done) = action switch { "start" => ("Start", "started"), "stop" => ("Stop", "stopped"), _ => ("Restart", "restarted") };
+        if (!await main.Confirm($"{word} {Known.Service(unit)}?", $"On {server}, right away.", word) || main.Model.Client is not { } client) return;
         main.Model.Attempt(async () =>
         {
             await client.Act(server, unit, action, confirm: true);
             Read();
-        }, $"{unit}: {action} done");
+        }, $"{Known.Service(unit)} was {done} on {server}");
     }
 }

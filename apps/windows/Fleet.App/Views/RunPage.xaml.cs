@@ -2,73 +2,47 @@
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
 using System.ComponentModel;
-using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Navigation;
 using Windows.System;
 
 namespace Fleet.App.Views;
 
-/// <summary>One command on many servers. Equal answers are shown once.</summary>
+/// <summary>
+/// A command of one's own on many servers, for engineers. It is in the menus and
+/// the search, not in the navigation: what people do every day has buttons.
+/// </summary>
 public sealed partial class RunPage : Page
 {
     private readonly MainWindow main = MainWindow.Current;
-    private readonly ServerPicker picker = new() { Text = "Choose" };
     private readonly Runner runner;
 
     public RunPage()
     {
         runner = main.Model.Runner;
         InitializeComponent();
-        picker.Chosen += runner.Aim;
+        Picker.Chosen += runner.Aim;
         Loaded += (_, _) => { Line.Focus(FocusState.Programmatic); Line.SelectionStart = Line.Text.Length; };
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs args)
     {
         runner.PropertyChanged += Changed;
-        main.Model.PropertyChanged += ServersChanged;
         Line.Text = runner.Command;
-        ShowChips();
+        if (runner.Targets.Count == 0) runner.Aim(main.Model.Servers.Select(s => s.Name));
+        Picker.Now = runner.Targets;
         Show();
     }
 
     protected override void OnNavigatedFrom(NavigationEventArgs args)
     {
         runner.PropertyChanged -= Changed;
-        main.Model.PropertyChanged -= ServersChanged;
     }
-
-    private void ServersChanged(object? sender, PropertyChangedEventArgs args) { if (args.PropertyName == nameof(AppModel.Servers)) ShowChips(); }
 
     private void Changed(object? sender, PropertyChangedEventArgs args)
     {
-        if (args.PropertyName == nameof(Runner.Targets)) { ShowChips(); Enable(); }
+        if (args.PropertyName == nameof(Runner.Targets)) Enable();
         else if (args.PropertyName != nameof(Runner.Command)) Show();
-    }
-
-    /// <summary>Groups as switches, and a list for single servers.</summary>
-    private void ShowChips()
-    {
-        var groups = main.Model.Groups;
-        if (!Chips.Children.OfType<ToggleButton>().Select(c => (string)c.Tag).SequenceEqual(groups))
-        {
-            Chips.Children.Clear();
-            foreach (var group in groups)
-            {
-                var chip = new ToggleButton { Content = group, Tag = group, Style = Controls.Paint.Style("ChipToggle") };
-                chip.Click += (_, _) =>
-                {
-                    var names = main.Model.In(group).Select(s => s.Name);
-                    runner.Aim(chip.IsChecked == true ? runner.Targets.Union(names) : runner.Targets.Except(names));
-                };
-                Chips.Children.Add(chip);
-            }
-            Chips.Children.Add(picker);
-        }
-        foreach (var chip in Chips.Children.OfType<ToggleButton>()) chip.IsChecked = main.Model.In((string)chip.Tag).All(s => runner.Targets.Contains(s.Name));
-        picker.Now = runner.Targets;
-        Count.Text = runner.Targets.Count == 1 ? "1 server" : $"{runner.Targets.Count} servers";
     }
 
     private void Show()

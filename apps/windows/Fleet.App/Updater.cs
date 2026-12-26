@@ -42,9 +42,12 @@ public sealed partial class Updater : Observable
         _ => "",
     };
 
-    private void Go(UpdatePhase phase, string text = "")
+    /// <summary>What the helper said, for engineers.</summary>
+    public string Details { get; private set; } = "";
+
+    private void Go(UpdatePhase phase, string text = "", string details = "")
     {
-        (Phase, detail) = (phase, text);
+        (Phase, detail, Details) = (phase, text, details);
         Tell("");
     }
 
@@ -79,7 +82,7 @@ public sealed partial class Updater : Observable
             var release = await helper.CheckApp(Current, State);
             if (release.Available) Go(UpdatePhase.Available, release.Version.TrimStart('v')); else Go(UpdatePhase.Current);
         }
-        catch (Exception problem) { Go(UpdatePhase.Failed, problem.Message); }
+        catch (Exception problem) { Go(UpdatePhase.Failed, Wording.UpdateProblem(problem.Message), problem.Message); }
     }
 
     public async void Update()
@@ -96,7 +99,7 @@ public sealed partial class Updater : Observable
             await helper.UpdateApp(Current, State, Folder, stage => Go(UpdatePhase.Updating, Installer.Step(stage) switch { 0 => "Downloading", 1 => "Checking both signatures", _ => "Putting it in place" }));
             Go(UpdatePhase.Installed);
         }
-        catch (Exception problem) { Go(UpdatePhase.Failed, problem.Message); }
+        catch (Exception problem) { Go(UpdatePhase.Failed, Wording.UpdateProblem(problem.Message), problem.Message); }
     }
 
     /// <summary>While the app ends: lets the new version take its place, and starts it when that was asked for.</summary>

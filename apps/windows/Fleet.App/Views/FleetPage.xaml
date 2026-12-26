@@ -7,6 +7,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:c="using:Fleet.App.Controls"
     xmlns:v="using:Fleet.App.Views">
+    <Grid>
     <ScrollViewer x:Name="Scroller" Style="{StaticResource PageScroller}">
         <StackPanel Style="{StaticResource PageStack}">
             <v:PageHeader x:Name="Header">
@@ -37,4 +38,41 @@
             </c:Stage>
         </StackPanel>
     </ScrollViewer>
+        <Border x:Name="MarkedBar" Margin="24" Padding="14,2,6,2" HorizontalAlignment="Center" VerticalAlignment="Bottom" Background="{ThemeResource AcrylicBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}" BorderThickness="1" CornerRadius="{StaticResource PanelCorner}" Shadow="{StaticResource StageShadow}" Translation="0,0,32" Visibility="Collapsed">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+                <TextBlock x:Name="MarkedText" Margin="0,0,8,0" VerticalAlignment="Center" Style="{StaticResource Name}" AutomationProperties.LiveSetting="Polite" />
+                <CommandBar x:Name="MarkedCommands" Background="Transparent" DefaultLabelPosition="Right" IsDynamicOverflowEnabled="False" OverflowButtonVisibility="Collapsed">
+                    <AppBarButton Click="InstallMarked" Label="Install updates">
+                        <AppBarButton.Icon>
+                            <FontIcon Glyph="&#xE896;" />
+                        </AppBarButton.Icon>
+                    </AppBarButton>
+                    <AppBarButton Click="RestartServices" Label="Restart a service">
+                        <AppBarButton.Icon>
+                            <FontIcon Glyph="&#xE9F5;" />
+                        </AppBarButton.Icon>
+                    </AppBarButton>
+                    <AppBarButton Click="RestartMarked" Label="Restart">
+                        <AppBarButton.Icon>
+                            <FontIcon Glyph="&#xE777;" />
+                        </AppBarButton.Icon>
+                    </AppBarButton>
+                    <AppBarButton x:Name="MoreMarked" Click="MoreForMarked" Label="More" LabelPosition="Collapsed" ToolTipService.ToolTip="More">
+                        <AppBarButton.Icon>
+                            <FontIcon Glyph="&#xE712;" />
+                        </AppBarButton.Icon>
+                    </AppBarButton>
+                    <AppBarSeparator />
+                    <AppBarButton Click="MarkNone" Label="Mark none" LabelPosition="Collapsed" ToolTipService.ToolTip="Mark none (Esc)">
+                        <AppBarButton.KeyboardAccelerators>
+                            <KeyboardAccelerator Key="Escape" />
+                        </AppBarButton.KeyboardAccelerators>
+                        <AppBarButton.Icon>
+                            <FontIcon Glyph="&#xE711;" />
+                        </AppBarButton.Icon>
+                    </AppBarButton>
+                </CommandBar>
+            </StackPanel>
+        </Border>
+    </Grid>
 </Page>
