@@ -5,51 +5,34 @@
     x:Class="Fleet.App.Views.ServerPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:c="using:Fleet.App.Controls">
+    xmlns:c="using:Fleet.App.Controls"
+    xmlns:v="using:Fleet.App.Views">
     <ScrollViewer x:Name="Scroller" Style="{StaticResource PageScroller}">
-        <StackPanel Style="{StaticResource PageStack}" Spacing="16">
-            <c:Stage x:Name="Front">
-                <Grid Padding="30,22,24,22" ColumnSpacing="28">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <Grid VerticalAlignment="Center" ColumnSpacing="18">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <c:Light x:Name="State" Margin="0,19,0,0" VerticalAlignment="Top" Size="12" />
-                        <StackPanel Grid.Column="1" Spacing="1">
-                            <TextBlock x:Name="NameText" FontFamily="{StaticResource Display}" FontSize="34" FontWeight="SemiBold" CharacterSpacing="-15" Foreground="{ThemeResource GlowText}" IsTextSelectionEnabled="True" TextTrimming="CharacterEllipsis" AutomationProperties.HeadingLevel="Level1" />
-                            <TextBlock x:Name="Facts" Style="{StaticResource GlowReading}" TextTrimming="CharacterEllipsis" />
+        <c:OpenPage>
+            <v:PageHeader x:Name="Header" IsName="True">
+                <StackPanel Orientation="Horizontal" Spacing="{StaticResource GapButtons}">
+                    <Button x:Name="Again" Click="Reconnect" Content="Try to reconnect" MinHeight="46" CornerRadius="23" Style="{StaticResource NeedAction}" Visibility="Collapsed" />
+                    <Button x:Name="TerminalButton" Click="OpenTerminal" Style="{StaticResource TitleButton}" AutomationProperties.Name="Terminal" ToolTipService.ToolTip="Opens a terminal in a window of its own">
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <FontIcon FontSize="16" Glyph="&#xE756;" />
+                            <TextBlock Text="Terminal" />
                         </StackPanel>
-                    </Grid>
-                    <c:Slats x:Name="Load" Grid.Column="1" Height="38" VerticalAlignment="Center" Count="38" Pitch="7" Thickness="3" ToolTipService.ToolTip="How busy the processor is" />
-                    <StackPanel Grid.Column="2" VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
-                        <Button x:Name="Again" Click="Reconnect" Content="Try to reconnect" Style="{StaticResource AlarmButton}" Visibility="Collapsed" />
-                        <Button x:Name="TerminalButton" Click="OpenTerminal" Style="{StaticResource StageButton}" MinHeight="32" AutomationProperties.Name="Terminal" ToolTipService.ToolTip="Opens a terminal in a window of its own">
-                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                <FontIcon FontSize="14" Glyph="&#xE756;" />
-                                <TextBlock Text="Terminal" />
-                            </StackPanel>
-                        </Button>
-                        <Button x:Name="MoreButton" Click="More" Style="{StaticResource StageButton}" MinHeight="32" Padding="9,4,9,5" ToolTipService.ToolTip="More">
-                            <FontIcon FontSize="14" Glyph="&#xE712;" />
-                        </Button>
-                    </StackPanel>
-                </Grid>
-            </c:Stage>
-            <StackPanel x:Name="Notes" />
-            <SelectorBar x:Name="Parts" Margin="-12,-4,0,-6" SelectionChanged="ChoosePart">
-                <SelectorBarItem IsSelected="True" Text="Summary" />
-                <SelectorBarItem Text="Files" />
-                <SelectorBarItem Text="Services" />
-                <SelectorBarItem Text="Logs" />
-                <SelectorBarItem Text="Network" />
+                    </Button>
+                    <Button x:Name="MoreButton" Width="46" Height="46" Click="More" CornerRadius="23" Style="{StaticResource RoundButton}" ToolTipService.ToolTip="More">
+                        <FontIcon FontSize="16" Glyph="&#xE712;" />
+                    </Button>
+                </StackPanel>
+            </v:PageHeader>
+            <StackPanel x:Name="Notes" Margin="0,36,0,0" Visibility="Collapsed" />
+            <!-- It rounds its corners, which would cut the line below the first word. -->
+            <SelectorBar x:Name="Parts" Margin="-16,40,0,42" Padding="0" SelectionChanged="ChoosePart">
+                <SelectorBarItem Margin="16,0,38,0" IsSelected="True" Style="{StaticResource WordItem}" Text="Summary" />
+                <SelectorBarItem Style="{StaticResource WordItem}" Text="Files" />
+                <SelectorBarItem Style="{StaticResource WordItem}" Text="Services" />
+                <SelectorBarItem Style="{StaticResource WordItem}" Text="Logs" />
+                <SelectorBarItem Style="{StaticResource WordItem}" Text="Network" />
             </SelectorBar>
             <Grid x:Name="Place" />
-        </StackPanel>
+        </c:OpenPage>
     </ScrollViewer>
 </Page>

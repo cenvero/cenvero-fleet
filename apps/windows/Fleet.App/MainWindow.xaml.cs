@@ -57,6 +57,7 @@ public sealed partial class MainWindow : Window
         {
             IsActive = args.WindowActivationState != WindowActivationState.Deactivated;
             ActiveChanged?.Invoke(IsActive);
+            if (IsActive && Page is (Views.PlaybooksPage or Views.BookPage)) { Model.Books.LookAgain(); Model.Playbooks.LookAgain(); }
         };
         AppWindow.Closing += Close;
         // The back button of a mouse.
@@ -66,6 +67,10 @@ public sealed partial class MainWindow : Window
         }), handledEventsToo: true);
         Welcome.Continued += Model.Continue;
         Model.PropertyChanged += Changed;
+        Search.Asked = Findings;
+        Root.ActualThemeChanged += (_, _) => Redraw();
+        contrast = Microsoft.UI.System.ThemeSettings.CreateForWindowId(AppWindow.Id);
+        contrast.Changed += (_, _) => Redraw();
         ApplyTheme();
         ShowSetup();
         ShowServers();
@@ -89,13 +94,13 @@ public sealed partial class MainWindow : Window
     /// <summary>What only the real app does, not a script: connect, notify, and live in the notification area.</summary>
     public void Start()
     {
-        notifier.Opened += server => DispatcherQueue.TryEnqueue(() => { Reveal(); if (server.Length > 0) Open(server); });
+        notifier.Opened += target => DispatcherQueue.TryEnqueue(() => { Reveal(); if (target.StartsWith("run:", StringComparison.Ordinal)) OpenRun(target[4..]); else if (target.Length > 0) Open(target); });
         notifier.Start();
         Model.InsightsRead += insights => notifier.Look(insights, IsActive, Preferences.Notify);
         tray = new Tray(Handle);
         tray.Clicked += () => (overview ??= new TrayWindow(this)).Toggle();
         tray.Open += Reveal;
-        tray.Quit += Quit;
+        tray.Quit += () => Leave(Quit);
         ShowTray();
         Activate();
         Model.StayConnected();
@@ -111,10 +116,17 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>Ends this version and starts the new one.</summary>
-    public void Restart()
+    public void Restart() => Leave(() => { restarting = true; Quit(); });
+
+    /// <summary>Ends the app, but not with changes that nobody has saved, unless that is wanted.</summary>
+    private async void Leave(Action end)
     {
-        restarting = true;
-        Quit();
+        if (Model.Books.HasUnsaved)
+        {
+            Reveal();
+            if (!await Confirm("Quit without saving?", "You have changed a playbook. The changes are not saved yet.", "Quit without saving")) return;
+        }
+        end();
     }
 
     public void Quit()
@@ -140,7 +152,7 @@ public sealed partial class MainWindow : Window
         if (quitting || tray is null) return;
         args.Cancel = true;
         // Without a fleet to watch there is no reason to stay.
-        if (!Preferences.StayInTray || Model.Setup.Kind != SetupKind.Ready) { Quit(); return; }
+        if (!Preferences.StayInTray || Model.Setup.Kind != SetupKind.Ready) { Leave(Quit); return; }
         Remember();
         AppWindow.Hide();
         if (Preferences.ToldAboutTray) return;
@@ -172,13 +184,24 @@ public sealed partial class MainWindow : Window
         Preferences.Save();
     }
 
+    // Has to live as long as the window, or it tells nothing.
+    private readonly Microsoft.UI.System.ThemeSettings contrast;
+
+    /// <summary>Everything in the colors that hold now. A page that is only kept is made anew when it is needed.</summary>
+    private void Redraw()
+    {
+        Controls.Paint.Theme = Preferences.ElementTheme == ElementTheme.Default ? Root.ActualTheme : Preferences.ElementTheme;
+        Pages.CacheSize = 0;
+        Pages.CacheSize = 4;
+        Light();
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => Controls.Paint.Redraw(Root));
+    }
+
     public void ApplyTheme()
     {
-        var ready = Model.Setup.Kind == SetupKind.Ready;
         Root.RequestedTheme = Preferences.ElementTheme;
-        // The welcome screen is dark, and so are the title and the buttons on it.
-        Bar.RequestedTheme = ready ? ElementTheme.Default : ElementTheme.Dark;
-        AppWindow.TitleBar.PreferredTheme = !ready || Preferences.Theme == "dark" ? TitleBarTheme.Dark : Preferences.Theme == "light" ? TitleBarTheme.Light : TitleBarTheme.UseDefaultAppMode;
+        Redraw();
+        AppWindow.TitleBar.PreferredTheme = Preferences.Theme == "dark" ? TitleBarTheme.Dark : Preferences.Theme == "light" ? TitleBarTheme.Light : TitleBarTheme.UseDefaultAppMode;
     }
 
     // What is shown
@@ -200,7 +223,7 @@ public sealed partial class MainWindow : Window
         var ready = Model.Setup.Kind == SetupKind.Ready;
         if (!ready) Welcome.Show(Model.Setup);
         Welcome.Visibility = ready ? Visibility.Collapsed : Visibility.Visible;
-        Nav.Visibility = Search.Visibility = JobsButton.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
+        Nav.Visibility = Tools.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
         Bar.IsPaneToggleButtonVisible = ready;
         Bar.IsBackButtonVisible = ready && Pages.CanGoBack;
     }
@@ -208,7 +231,9 @@ public sealed partial class MainWindow : Window
     private void ShowState()
     {
         State.Health = Model.Online ? Health.Ok : Health.Pending;
+        StateText.Visibility = Nav.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed;
         StateText.Text = Model.Online ? "Connected" : "Connecting again";
+        ToolTipService.SetToolTip(State, StateText.Text);
     }
 
     /// <summary>The groups in the menu, each with its number of servers.</summary>
@@ -221,13 +246,11 @@ public sealed partial class MainWindow : Window
         var first = Nav.MenuItems.IndexOf(GroupsHeader) + 1;
         for (var i = 0; i < groups.Count; i++)
         {
-            if (first + i >= Nav.MenuItems.Count) Nav.MenuItems.Add(new NavigationViewItem { Icon = new FontIcon { Glyph = "\uE8EC" } });
+            if (first + i >= Nav.MenuItems.Count) Nav.MenuItems.Add(new NavigationViewItem { Icon = new FontIcon { Glyph = "\uE81E" } });
             var item = (NavigationViewItem)Nav.MenuItems[first + i];
             item.Visibility = shows;
             var count = Model.In(groups[i]).Count;
-            if ((string?)item.Tag == "group:" + groups[i] && item.InfoBadge?.Value == count) continue;
             (item.Tag, item.Content) = ("group:" + groups[i], groups[i]);
-            item.InfoBadge = new InfoBadge { Value = count, Style = Controls.Paint.Style("CountBadge") };
             AutomationProperties.SetName(item, $"{groups[i]}, {(count == 1 ? "1 server" : $"{count} servers")}");
         }
         while (Nav.MenuItems.Count > first + groups.Count) Nav.MenuItems.RemoveAt(Nav.MenuItems.Count - 1);
@@ -236,18 +259,23 @@ public sealed partial class MainWindow : Window
 
     private void ShowBadges()
     {
-        int troubled = Model.About(Model.Servers).Count, waiting = Model.Waiting;
-        (HomeBadge.Value, HomeBadge.Visibility) = (troubled, troubled > 0 ? Visibility.Visible : Visibility.Collapsed);
+        int troubled = Model.About(Model.Servers).Count, waiting = Model.Waiting, asking = Model.Books.Questions.Count;
         var behind = Model.Jobs.Behind;
         if (UpdatesItem.InfoBadge?.Value != behind) UpdatesItem.InfoBadge = behind > 0 ? new InfoBadge { Value = behind, Style = Controls.Paint.Style("CountBadge") } : null;
         AutomationProperties.SetName(UpdatesItem, behind > 0 ? $"Updates, {(behind == 1 ? "one server has" : $"{behind} servers have")} some" : "Updates");
+        if (PlaybooksItem.InfoBadge?.Value != asking) PlaybooksItem.InfoBadge = asking > 0 ? new InfoBadge { Value = asking, Style = Controls.Paint.Style("CountBadge") } : null;
+        AutomationProperties.SetName(PlaybooksItem, asking > 0 ? $"Playbooks, {(asking == 1 ? "one waits" : $"{asking} wait")} for your answer" : "Playbooks");
         (ApprovalsBadge.Value, ApprovalsBadge.Visibility) = (waiting, waiting > 0 ? Visibility.Visible : Visibility.Collapsed);
         AutomationProperties.SetName(HomeItem, troubled > 0 ? $"Overview, {Model.Headline().Title}" : "Overview");
         AutomationProperties.SetName(ApprovalsItem, waiting > 0 ? $"Approvals, {waiting} waiting" : "Approvals");
     }
 
-    private void NavLoaded(object sender, RoutedEventArgs args) { ShowUpdate(); ShowServers(); }
-    private void PaneChanged(NavigationView sender, object args) => ShowServers();
+    private void NavLoaded(object sender, RoutedEventArgs args) { Light(); ShowUpdate(); ShowServers(); }
+    private void PaneChanged(NavigationView sender, object args)
+    {
+        ShowServers();
+        ShowState();
+    }
 
     // What goes on
 
@@ -294,7 +322,7 @@ public sealed partial class MainWindow : Window
         {
             var dialog = new JobDialog(question) { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme };
             open = dialog;
-            return await dialog.ShowAsync() == ContentDialogResult.Primary ? dialog.Answered : null;
+            return await Controls.Dialogs.Show(dialog) == ContentDialogResult.Primary ? dialog.Answered : null;
         }
         finally { (busyDialog, open) = (false, null); }
     }
@@ -372,6 +400,31 @@ public sealed partial class MainWindow : Window
         Pages.Navigate(typeof(ServerPage), new ServerPlace(server, part, folder), Controls.Paint.Moves ? new DrillInNavigationTransitionInfo() : new SuppressNavigationTransitionInfo());
     }
 
+    /// <summary>To a playbook of either kind.</summary>
+    public void OpenBook(PlaybookModel books, string path)
+    {
+        books.Choose(path);
+        ShowBook(books);
+    }
+
+    /// <summary>To a run of one of Fleet's own playbooks.</summary>
+    public void OpenRun(string run)
+    {
+        Model.Books.Open(run);
+        ShowBook(Model.Books);
+        (Page as BookPage)?.ShowRun();
+    }
+
+    /// <summary>To the playbook that is chosen among those of its kind.</summary>
+    public void ShowBook(PlaybookModel books)
+    {
+        var place = books == Model.Books ? "book:fleet" : "book:ansible";
+        if (shown == place && Page is BookPage) return;
+        coming = place;
+        Model.Mark([]);
+        Pages.Navigate(typeof(BookPage), books, Controls.Paint.Moves ? new DrillInNavigationTransitionInfo() : new SuppressNavigationTransitionInfo());
+    }
+
     private string shown = "", coming = "";
     private readonly Stack<string> behind = new();
 
@@ -387,7 +440,22 @@ public sealed partial class MainWindow : Window
         // A server belongs to the group it was opened from, else to the overview.
         var place = shown;
         if (shown.StartsWith("server:", StringComparison.Ordinal)) place = behind.FirstOrDefault(p => !p.StartsWith("server:", StringComparison.Ordinal)) is { } from && from.StartsWith("group:", StringComparison.Ordinal) ? from : "home";
+        if (shown.StartsWith("book:", StringComparison.Ordinal)) place = "playbooks";
+        chosen = place;
+        Light();
         Nav.SelectedItem = place == "settings" ? Nav.SettingsItem : Nav.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(i => (string?)i.Tag == place) ?? HomeItem;
+    }
+
+    private string chosen = "home";
+
+    /// <summary>The sign of the chosen entry is orange.</summary>
+    private void Light()
+    {
+        foreach (var item in Nav.MenuItems.Append(Nav.SettingsItem).OfType<NavigationViewItem>())
+        {
+            if (item.Icon is not { } icon) continue;
+            if (ReferenceEquals(item, Nav.SettingsItem) ? chosen == "settings" : (string?)item.Tag == chosen) icon.Foreground = Controls.Paint.Brush(Controls.Paint.HighContrast ? "InkChosen" : "InkAccent", Root.ActualTheme); else icon.ClearValue(IconElement.ForegroundProperty);
+        }
     }
 
     private void Navigate(NavigationView sender, NavigationViewItemInvokedEventArgs args) => Go(args.IsSettingsInvoked ? "settings" : (string)args.InvokedItemContainer.Tag);
@@ -409,17 +477,13 @@ public sealed partial class MainWindow : Window
     /// <summary>Opens the search, with some text already in it.</summary>
     public void Find(string text)
     {
-        if (Model.Setup.Kind != SetupKind.Ready) return;
-        Search.Text = text;
-        Search.Focus(FocusState.Keyboard);
-        Suggest();
+        if (Model.Setup.Kind == SetupKind.Ready && !busyDialog) Search.Open(text);
     }
 
-    internal void EndSearch()
-    {
-        (Search.Text, Search.IsSuggestionListOpen) = ("", false);
-        Pages.Focus(FocusState.Programmatic);
-    }
+    private void OpenSearch(object sender, RoutedEventArgs args) => Find("");
+    private void AddClicked(object sender, RoutedEventArgs args) => AddServer();
+
+    internal void EndSearch() => Search.Close();
 
     private IEnumerable<Finding> Findings()
     {
@@ -433,32 +497,13 @@ public sealed partial class MainWindow : Window
             if (Model.Jobs.Can("restart", name)) yield return new("\uE777", $"Restart {name}…", "", () => Model.Jobs.Ask("restart", [name]));
             if (Model.HasTerminal(name)) yield return new("\uE756", $"Terminal on {name}", "", () => OpenTerminal(name));
         }
-        foreach (var book in Model.Playbooks.Library.Playbooks) yield return new("\uE82D", book.Name, "Playbook", () => { Model.Playbooks.Choose(book.Path); Go("playbooks"); });
+        foreach (var book in Model.Playbooks.Library.Playbooks) yield return new("\uE82D", book.Name, "Ansible playbook", () => OpenBook(Model.Playbooks, book.Path));
+        foreach (var book in Model.Books.Library.Playbooks) yield return new("\uE82D", book.Heading, "Playbook", () => OpenBook(Model.Books, book.Path));
         if (Model.Jobs.Offer("check-updates") is not null) yield return new("\uE896", "Look for updates on all servers", "Ctrl+3", () => { Go("updates"); LookForUpdates(); });
         if (Model.Jobs.Offer("compare") is not null) yield return new("\uF57C", "Compare servers", "Ctrl+4", () => Go("compare"));
         yield return new("\uE710", "Add a server", "Ctrl+N", AddServer);
         yield return new("\uE713", "Settings", "", () => Go("settings"));
         yield return new("\uE943", "Run a command…", "For engineers", () => Go("run"));
-    }
-
-    private void Suggest()
-    {
-        var words = Search.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        // Without a word: what one does most, not the first letters of the alphabet.
-        var all = Findings().Where(f => Array.TrueForAll(words, w => $"{f.Title} {f.Hint}".Contains(w, StringComparison.CurrentCultureIgnoreCase)));
-        Search.ItemsSource = (words.Length == 0 ? all.TakeLast(5).SkipLast(1).Concat(all.Where(f => f.Glyph == "\uE977")).Take(8) : all.OrderBy(f => !f.Title.StartsWith(words[0], StringComparison.CurrentCultureIgnoreCase)).Take(8)).ToList();
-        Search.IsSuggestionListOpen = true;
-    }
-
-    private void SearchFocused(object sender, RoutedEventArgs args) => Suggest();
-    private void SearchTyped(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args) { if (args.Reason == AutoSuggestionBoxTextChangeReason.UserInput) Suggest(); }
-    private void SearchChosen(AutoSuggestBox sender, AutoSuggestBoxSuggestionChosenEventArgs args) { /* only looked at; it is done when it is submitted */ }
-
-    private void SearchSubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
-    {
-        if ((args.ChosenSuggestion ?? (Search.ItemsSource as List<Finding>)?.FirstOrDefault()) is not Finding finding) return;
-        EndSearch();
-        finding.Do();
     }
 
     // Questions
@@ -471,7 +516,7 @@ public sealed partial class MainWindow : Window
         {
             var dialog = new AddServerDialog { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme };
             open = dialog;
-            await dialog.ShowAsync();
+            await Controls.Dialogs.Show(dialog);
             if (dialog.Added is not { } name) return;
             Model.Notice = new($"{name} is part of the fleet");
             Open(name);
@@ -491,7 +536,7 @@ public sealed partial class MainWindow : Window
                 Title = title, Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap }, PrimaryButtonText = yes, CloseButtonText = "Cancel",
                 DefaultButton = ContentDialogButton.Close, XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme, Style = Controls.Paint.Style("DefaultContentDialogStyle"),
             };
-            return await dialog.ShowAsync() == ContentDialogResult.Primary;
+            return await Controls.Dialogs.Show(dialog) == ContentDialogResult.Primary;
         }
         finally { busyDialog = false; }
     }
@@ -501,7 +546,7 @@ public sealed partial class MainWindow : Window
     {
         if (busyDialog || Model.Client is not { } client) return;
         busyDialog = true;
-        try { await new ReaderDialog(client, server, entry) { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme }.ShowAsync(); }
+        try { await Controls.Dialogs.Show(new ReaderDialog(client, server, entry) { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme }); }
         finally { busyDialog = false; }
     }
 
@@ -510,7 +555,21 @@ public sealed partial class MainWindow : Window
     {
         if (busyDialog) return;
         busyDialog = true;
-        try { await new ReaderDialog(title, file) { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme }.ShowAsync(); }
+        try { await Controls.Dialogs.Show(new ReaderDialog(title, file) { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme }); }
+        finally { busyDialog = false; }
+    }
+
+    /// <summary>Shows a text that can be changed. Save answers what is wrong with it, or null; until then it stays open.</summary>
+    public async Task EditText(string title, string text, string wrong, Func<string, Task<string?>> save)
+    {
+        if (busyDialog) return;
+        busyDialog = true;
+        try
+        {
+            var dialog = ReaderDialog.Of(title, text, wrong, save);
+            (dialog.XamlRoot, dialog.RequestedTheme) = (Root.XamlRoot, Root.ActualTheme);
+            await Controls.Dialogs.Show(dialog);
+        }
         finally { busyDialog = false; }
     }
 
@@ -531,7 +590,7 @@ public sealed partial class MainWindow : Window
             box.TextChanged += (_, _) => dialog.IsPrimaryButtonEnabled = box.Text.Trim().Length > 0;
             // The name without its ending, as in Explorer.
             box.Loaded += (_, _) => { box.Focus(FocusState.Programmatic); box.Select(0, text.LastIndexOf('.') is var dot and > 0 ? dot : text.Length); };
-            return await dialog.ShowAsync() == ContentDialogResult.Primary ? box.Text.Trim() : null;
+            return await Controls.Dialogs.Show(dialog) == ContentDialogResult.Primary ? box.Text.Trim() : null;
         }
         finally { busyDialog = false; }
     }
@@ -547,6 +606,7 @@ public sealed partial class MainWindow : Window
             case "open-terminal" when Model.HasTerminal(insight.Server): OpenTerminal(insight.Server); break;
             case "history": Go("activity"); break;
             case "review-approval": Go("approvals"); break;
+            case "answer" when step.Run is { } run: OpenRun(run); break;
         }
     }
 }

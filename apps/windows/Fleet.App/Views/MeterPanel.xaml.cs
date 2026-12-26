@@ -3,7 +3,7 @@
 
 namespace Fleet.App.Views;
 
-/// <summary>One reading with its last day.</summary>
+/// <summary>One reading: how much, what its day was like in one sentence, and the course.</summary>
 public sealed partial class MeterPanel : UserControl
 {
     public MeterPanel() => InitializeComponent();
@@ -11,29 +11,19 @@ public sealed partial class MeterPanel : UserControl
     public string Title { get; set { field = value; TitleText.Text = value; } } = "";
     /// <summary>From here on the reading is a worry.</summary>
     public double AlarmFrom { get; set; } = 2;
+    /// <summary>Something better to say than what the course says by itself.</summary>
+    public string? Words { get; set { field = value; Show(); } }
+    public double? Value { get; set { field = value; Show(); } }
+    public IReadOnlyList<double?>? Series { get; set { field = value; Line.Series = value; Show(); } }
 
-    public double? Value
+    private void Show()
     {
-        get;
-        set
-        {
-            field = value;
-            var alarm = value > AlarmFrom;
-            ValueText.Text = value.Percent();
-            ValueText.Style = Controls.Paint.Style(alarm ? "AlarmTitle" : "Title");
-            ValueText.FontSize = 24;
-            Line.Ink = alarm ? "InkRed" : "InkAccent";
-            AutomationProperties.SetName(this, $"{Title}: {(value is null ? "unknown" : value.Percent())}");
-        }
-    }
-
-    public IReadOnlyList<double?>? Series 
-    {
-        get;
-        set
-        {
-            (field, Line.Series) = (value, value);
-            Nothing.Visibility = value is null || value.Count(v => v is not null) > 1 ? Visibility.Collapsed : Visibility.Visible;
-        }
+        var alarm = Value > AlarmFrom;
+        ValueText.Text = Value is { } share ? $"{Math.Round(share * 100, MidpointRounding.AwayFromZero):0}" : "–";
+        ValueText.Foreground = UnitText.Foreground = Controls.Paint.Brush(alarm ? "InkRed" : "InkText");
+        UnitText.Visibility = Value is null ? Visibility.Collapsed : Visibility.Visible;
+        Line.Ink = alarm ? "InkRed" : "InkAccent";
+        WordsText.Text = Words ?? Wording.Course(Series, Value);
+        AutomationProperties.SetName(this, $"{Title}: {(Value is null ? "unknown" : Value.Percent())}. {WordsText.Text}");
     }
 }

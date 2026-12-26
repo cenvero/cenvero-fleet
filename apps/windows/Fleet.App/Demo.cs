@@ -53,7 +53,7 @@ internal static class Demo
         new("disk", "db-01", InsightKind.DiskFull, "db-01 will be full in about 3 days", "Its log folder has grown by 62 GB since Monday.",
             Course(Known(Wave(9, 0.745, 0.002, 33)), Enumerable.Range(1, 7).Select(i => (double?)(0.756 + i * 0.022))),
             [new("open-files", "Look at the logs"), new("later", "Remind me tomorrow")]),
-        new("quiet", "backup-01", InsightKind.Offline, $"backup-01 stopped answering at {Wording.Clock(At(11, 52))}", "The playbook patch-debian had restarted it two minutes before.",
+        new("quiet", "backup-01", InsightKind.Offline, "backup-01 stopped answering", "A playbook had restarted it two minutes before.",
             Course(Known(Wave(11, 0.3, 0.05, 30)), [0.5, 0.66], new double?[10]),
             [new("reconnect", "Try to reconnect"), new("history", "See what happened")]),
     ];
@@ -62,15 +62,15 @@ internal static class Demo
 
     private static Past MakePast()
     {
-        const int from = 31, to = 38;
-        LoadRow Row(string name, ulong seed, double middle, double swing, params (int, int, double)[] bursts) => new(name, [.. Known(Wave(seed, middle, swing, 48, bursts))]);
-        List<double?> silent = [.. Known(Wave(11, 0.09, 0.03, 42, (22, 25, 0.66))), .. new double?[6]];
+        const int from = 23, to = 28;
+        LoadRow Row(string name, ulong seed, double middle, double swing, params (int, int, double)[] bursts) => new(name, [.. Known(Wave(seed, middle, swing, 36, bursts))]);
+        List<double?> silent = [.. Known(Wave(11, 0.09, 0.03, 32, (16, 19, 0.66))), .. new double?[4]];
         return new Past(Now.AddDays(-1), Now,
             [
                 Row("web-01", 1, 0.3, 0.08, (from, to, 0.66)), Row("web-02", 2, 0.28, 0.08, (from, to, 0.62)), Row("web-03", 3, 0.32, 0.08, (from, to, 0.68)),
-                Row("db-01", 4, 0.44, 0.08, (22, 24, 0.88), (from, to, 0.72)), Row("queue-01", 5, 0.56, 0.1, (32, 39, 0.92)), Row("cache-01", 6, 0.1, 0.03),
-                Row("build-01", 7, 0.1, 0.04, (2, 5, 0.9), (28, 30, 0.92), (45, 48, 0.88)), Row("stage-01", 8, 0.07, 0.02), Row("stage-02", 10, 0.08, 0.02, (26, 28, 0.6)),
-                Row("stage-win", 12, 0.18, 0.05), new("backup-01", silent), Row("backup-02", 13, 0.09, 0.03, (22, 25, 0.7)),
+                Row("db-01", 4, 0.44, 0.08, (16, 18, 0.88), (from, to, 0.72)), Row("queue-01", 5, 0.56, 0.1, (24, 29, 0.92)), Row("cache-01", 6, 0.1, 0.03),
+                Row("build-01", 7, 0.1, 0.04, (2, 4, 0.9), (21, 22, 0.92), (34, 36, 0.88)), Row("stage-01", 8, 0.07, 0.02), Row("stage-02", 10, 0.08, 0.02, (19, 21, 0.6)),
+                Row("stage-win", 12, 0.18, 0.05), new("backup-01", silent), Row("backup-02", 13, 0.09, 0.03, (16, 19, 0.7)),
             ],
             [
                 .. new[] { "web-01", "web-02", "web-03" }.Select(s => new Activity(At(6, 5), ActivityKind.Deploy, s, "Deploy", "of the shop")),

@@ -47,7 +47,7 @@ public sealed partial class ServerPage : Page
         Show();
         Loaded += (_, _) =>
         {
-            ConnectedAnimationService.GetForCurrentView().GetAnimation("unit")?.TryStart(Front);
+            ConnectedAnimationService.GetForCurrentView().GetAnimation("unit")?.TryStart(Header);
             if (place.Part == Part.Summary) ShowPart(); else Choose(place.Part);
             Read(services: true);
         };
@@ -82,19 +82,16 @@ public sealed partial class ServerPage : Page
     private void Show()
     {
         var model = main.Model;
-        NameText.Text = place.Name;
         if (model.Server(place.Name) is not { } server)
         {
-            (State.Health, Facts.Text) = (Health.Pending, "This server is not part of the fleet any more.");
-            Load.Visibility = TerminalButton.Visibility = MoreButton.Visibility = Again.Visibility = Visibility.Collapsed;
+            Header.Say((place.Name, "This server is not part of the fleet any more."));
+            TerminalButton.Visibility = MoreButton.Visibility = Again.Visibility = Visibility.Collapsed;
             return;
         }
         var offline = server.Health == Health.Offline;
-        State.Health = server.Health;
-        Facts.Text = offline ? $"{server.Platform}, {server.Doing.ToLowerInvariant()}" : $"{server.Platform}, up {server.Uptime}, {server.Group}";
-        (Load.Visibility, Again.Visibility) = offline ? (Visibility.Collapsed, Visibility.Visible) : (Visibility.Visible, Visibility.Collapsed);
+        Header.Say((place.Name, offline ? $"{server.Platform}, {server.Doing.ToLowerInvariant()}" : $"{server.Platform}, running for {server.Uptime}"));
+        Again.Visibility = offline ? Visibility.Visible : Visibility.Collapsed;
         TerminalButton.Visibility = !offline && model.HasTerminal(server.Name) ? Visibility.Visible : Visibility.Collapsed;
-        Load.Load = server.Cpu ?? 0;
         (parts.GetValueOrDefault(Part.Summary) as SummaryPanel)?.ShowServer(server);
         ShowNote(model.IsDemo ? null : model.Insight(place.Name));
     }
@@ -178,6 +175,6 @@ public sealed partial class ServerPage : Page
     private void Stretch()
     {
         var fills = Parts.SelectedItem is { } item && (Part)Parts.Items.IndexOf(item) is Part.Files or Part.Services or Part.Logs;
-        Place.Height = fills ? Math.Clamp(Scroller.ActualHeight - 262, 420, 1000) : double.NaN;
+        Place.Height = fills ? Math.Clamp(Scroller.ActualHeight - 330, 460, 1100) : double.NaN;
     }
 }

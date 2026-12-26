@@ -8,32 +8,21 @@
     xmlns:c="using:Fleet.App.Controls"
     xmlns:v="using:Fleet.App.Views">
     <ScrollViewer Style="{StaticResource PageScroller}">
-        <StackPanel Style="{StaticResource PageStack}">
+        <c:OpenPage>
             <v:PageHeader x:Name="Header" />
-            <c:Stage>
-                <Grid Padding="24,20,24,24" RowSpacing="16">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
-                    <StackPanel Orientation="Horizontal" Spacing="12">
-                        <TextBlock VerticalAlignment="Center" Style="{StaticResource GlowReading}" Foreground="{ThemeResource GlowText3}" Text="On" />
-                        <v:ServerPicker x:Name="Picker" />
-                    </StackPanel>
-                    <Border x:Name="Well" Grid.Row="1" Height="64" Padding="20,0,12,0" Background="{ThemeResource GlowWell}" BorderBrush="{ThemeResource GlowWellEdge}" BorderThickness="1" CornerRadius="8">
-                        <Grid ColumnSpacing="14">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <TextBox x:Name="Line" Height="62" Padding="0,18,0,0" FontSize="18" GotFocus="Lit" KeyDown="Key" LostFocus="Unlit" PlaceholderText="What should the servers run?" Style="{StaticResource BareTextBox}" TextChanged="Typed" AutomationProperties.Name="Command" />
-                            <Button x:Name="RunButton" Grid.Column="1" MinWidth="104" VerticalAlignment="Center" Click="Run" Style="{StaticResource BigAccentButton}" Padding="20,7,20,9">Run</Button>
-                            <Button x:Name="StopButton" Grid.Column="1" MinWidth="104" VerticalAlignment="Center" Click="Stop" Visibility="Collapsed" Padding="20,7,20,9" FontSize="15">Stop</Button>
-                        </Grid>
-                    </Border>
+            <v:ServerPicker x:Name="Picker" Margin="0,48,0,14" HorizontalAlignment="Left" />
+            <Border x:Name="Well" Height="72" Padding="26,0,12,0" CornerRadius="36" Style="{StaticResource FieldBox}">
+                <Grid ColumnSpacing="14">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBox x:Name="Line" Height="70" Padding="0,22,0,0" FontSize="{StaticResource TypeName}" GotFocus="Lit" KeyDown="Key" LostFocus="Unlit" PlaceholderText="What should the servers run?" Style="{StaticResource BareTextBox}" TextChanged="Typed" AutomationProperties.Name="Command" />
+                    <Button x:Name="RunButton" Grid.Column="1" MinWidth="104" VerticalAlignment="Center" Click="Run" Content="Run" Style="{StaticResource TitleAccentButton}" />
+                    <Button x:Name="StopButton" Grid.Column="1" MinWidth="104" VerticalAlignment="Center" Click="Stop" Content="Stop" Style="{StaticResource TitleButton}" Visibility="Collapsed" />
                 </Grid>
-            </c:Stage>
-            <c:TilePanel x:Name="Answers" Narrowest="400" />
-        </StackPanel>
+            </Border>
+            <c:TilePanel x:Name="Answers" Margin="0,46,0,0" Gap="22" Most="3" Narrowest="330" />
+        </c:OpenPage>
     </ScrollViewer>
 </Page>

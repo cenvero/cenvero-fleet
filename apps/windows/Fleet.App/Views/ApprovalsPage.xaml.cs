@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
 using System.ComponentModel;
+using Fleet.Core.Books;
 using Microsoft.UI.Xaml.Navigation;
 
 namespace Fleet.App.Views;
@@ -12,10 +13,16 @@ public sealed partial class Request(Api.Approval approval, Offer? job, Action<Ap
     /// <summary>One of Fleet's own jobs is named; its script is there for those who want to read it.</summary>
     public bool IsJob => job is not null && !IsOdd;
     public bool IsOther => !IsJob;
+    /// <summary>One of Fleet's own playbooks says in its conditions, in plain words, what it does and where.</summary>
+    public bool IsBook => approval.Playbook is not null && HasOptions && !IsOdd;
+    /// <summary>Whether what exactly runs is there on request only.</summary>
+    public bool IsFolded => (IsJob || IsBook) && Command.Length > 0;
+    public bool ShowCommand => IsOther && !IsBook && Command.Length > 0;
     public bool HasAbout => About.Length > 0;
     public string About => job?.About ?? "";
-    public string Server => approval.Server;
-    public string Title => approval.Ansible is { } run ? run.Playbook.Length > 0 ? $"Playbook {run.Playbook[(run.Playbook.LastIndexOfAny(['/', '\\']) + 1)..]}" : "A playbook run" : IsJob ? job!.Id == "restart" ? $"Restart {approval.Server}" : $"{job.Title} on {approval.Server}" : $"On {approval.Server}";
+    /// <summary>What a row begins with: the server, or the playbook.</summary>
+    public string Name => approval.Server.Length > 0 ? approval.Server : Title;
+    public string Title => (approval.Playbook ?? approval.Ansible) is { } run ? run.Title.Length > 0 ? $"Run “{run.Title}”" : run.Playbook.Length > 0 ? $"Playbook {run.Playbook[(run.Playbook.LastIndexOfAny(['/', '\\']) + 1)..]}" : "A playbook run" : IsJob ? job!.Id == "restart" ? $"Restart {approval.Server}" : $"{job.Title} on {approval.Server}" : $"On {approval.Server}";
     public string Line => IsJob ? $"{job!.Title}. {Asked}" : Asked;
     public string Asked => $"Asked {When}{(string.IsNullOrEmpty(approval.RequestedBy) ? "" : $" by {Wording.Who(approval.RequestedBy)}")}{(approval.Expires is { } end && approval.Status == "pending" ? $", expires at {Wording.Clock(end)}" : "")}";
     public string When => Wording.Ago(approval.Requested, DateTimeOffset.Now);
@@ -25,7 +32,7 @@ public sealed partial class Request(Api.Approval approval, Offer? job, Action<Ap
     public string Options => Describe(approval);
     public bool HasOptions => Options.Length > 0;
     /// <summary>For one of Fleet's own jobs they are with its script, as they cannot make it another job.</summary>
-    public bool ShowOptions => HasOptions && IsOther;
+    public bool ShowOptions => HasOptions && IsOther && !IsBook;
     public string State => approval.Status switch
     {
         "" => "", "executed" => "Approved and done", "failed" => "Approved, but it failed", var other => char.ToUpperInvariant(other[0]) + other[1..],
@@ -68,9 +75,9 @@ public sealed partial class ApprovalsPage : Page
 
     private Offer? Job(Api.Approval approval) => approval.Task is { } task ? main.Model.Jobs.Offer(task) : null;
 
-    private void Decide(Api.Approval approval, bool yes)
+    internal void Decide(Api.Approval approval, bool yes)
     {
         if (main.Model.Client is not { } client) return;
-        main.Model.Attempt(() => approval.Ansible is { RunId: { Length: > 0 } run } ? client.DecidePlaybook(run, yes) : client.Decide(approval.Id, yes), yes ? "Approved, it runs now" : "Rejected");
+        main.Model.Attempt(() => approval.Playbook is { RunId.Length: > 0 } own ? client.DecidePlaybook(Engine.Fleet, own.RunId, yes) : approval.Ansible is { RunId.Length: > 0 } run ? client.DecidePlaybook(Engine.Ansible, run.RunId, yes) : client.Decide(approval.Id, yes), yes ? "Approved, it runs now" : "Rejected");
     }
 }

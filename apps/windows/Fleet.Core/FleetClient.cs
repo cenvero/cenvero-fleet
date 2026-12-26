@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using Fleet.Core.Books;
 
 namespace Fleet.Core;
 
@@ -105,15 +106,36 @@ public sealed class FleetClient(string socket) : IDisposable
 
     public Task<Ansible.Status> AnsibleStatus(CancellationToken stop = default) => Get("/api/app/ansible/status", Json.Default.Status, stop);
     public Task InstallAnsible() => Post("/api/app/ansible/install");
-    public Task<Ansible.Library> Library(CancellationToken stop = default) => Get("/api/app/ansible/library", Json.Default.Library, stop);
-    public Task AddLibrary(string folder) => Post("/api/app/ansible/library", new Ansible.PathRequest { Path = folder }, Json.Default.PathRequest);
-    public Task RemoveLibrary(string folder) => Post("/api/app/ansible/library/remove", new Ansible.PathRequest { Path = folder }, Json.Default.PathRequest);
-    public Task<Ansible.Run> Start(Ansible.RunRequest request) => Post("/api/app/ansible/runs", request, Json.Default.PlaybookRunRequest, Json.Default.PlaybookRun);
-    public Task<Ansible.Run> PlaybookRun(string id, CancellationToken stop = default) => Get("/api/app/ansible/run", Json.Default.PlaybookRun, stop, ("id", id));
-    public async Task<List<Ansible.Run>> PlaybookRuns(string playbook, CancellationToken stop = default) =>
-        (await Get("/api/app/ansible/runs", Json.Default.RunList, stop, ("playbook", playbook), ("limit", "20"))).Runs;
-    public Task CancelPlaybook(string id) => Post("/api/app/ansible/run/cancel", new Ansible.IdRequest { Id = id }, Json.Default.IdRequest);
-    public Task DecidePlaybook(string id, bool approve) => Post("/api/app/ansible/run/" + (approve ? "approve" : "reject"), new Ansible.IdRequest { Id = id }, Json.Default.IdRequest);
+    // Both kinds of playbooks
+
+    private static string Root(Engine engine) => engine == Engine.Fleet ? "/api/app/playbooks/" : "/api/app/ansible/";
+    public static string RunStream(Engine engine) => Root(engine) + "run/stream";
+
+    public Task<Ansible.Library> Library(Engine engine, CancellationToken stop = default) => Get(Root(engine) + "library", Json.Default.Library, stop);
+    public Task AddLibrary(Engine engine, string folder) => Post(Root(engine) + "library", new Ansible.PathRequest { Path = folder }, Json.Default.PathRequest);
+    public Task RemoveLibrary(Engine engine, string folder) => Post(Root(engine) + "library/remove", new Ansible.PathRequest { Path = folder }, Json.Default.PathRequest);
+    public Task<Ansible.Run> PlaybookRun(Engine engine, string id, CancellationToken stop = default) => Get(Root(engine) + "run", Json.Default.PlaybookRun, stop, ("id", id));
+    /// <summary>The newest runs, of one playbook or of all.</summary>
+    public async Task<List<Ansible.Run>> PlaybookRuns(Engine engine, string? playbook, CancellationToken stop = default) =>
+        (await Get(Root(engine) + "runs", Json.Default.RunList, stop, playbook is null ? [("limit", "50")] : [("playbook", playbook), ("limit", "20")])).Runs;
+    public Task CancelPlaybook(Engine engine, string id) => Post(Root(engine) + "run/cancel", new Ansible.IdRequest { Id = id }, Json.Default.IdRequest);
+    public Task DecidePlaybook(Engine engine, string id, bool approve) => Post(Root(engine) + "run/" + (approve ? "approve" : "reject"), new Ansible.IdRequest { Id = id }, Json.Default.IdRequest);
+    public Task<Ansible.Run> Start(Ansible.RunRequest request) => Post(Root(Engine.Ansible) + "runs", request, Json.Default.PlaybookRunRequest, Json.Default.PlaybookRun);
+
+    // Fleet's own
+
+    public Task<StepCatalog> StepCatalog(CancellationToken stop = default) => Get(Root(Engine.Fleet) + "catalog", Json.Default.StepCatalog, stop);
+    public async Task<List<Starter>> Starters(CancellationToken stop = default) => (await Get(Root(Engine.Fleet) + "starters", Json.Default.StarterList, stop)).Starters;
+    public async Task<List<string>> SecretNames(CancellationToken stop = default) => (await Get(Root(Engine.Fleet) + "secrets", Json.Default.SecretList, stop)).Secrets;
+    public Task<Book> Book(string path, CancellationToken stop = default) => Get(Root(Engine.Fleet) + "playbook", Json.Default.Book, stop, ("path", path));
+    public Task<Book> Save(BookSave book) => Post(Root(Engine.Fleet) + "playbook", book, Json.Default.BookSave, Json.Default.Book);
+    public Task<Book> New(NewBook book) => Post(Root(Engine.Fleet) + "playbook/new", book, Json.Default.NewBook, Json.Default.Book);
+    public Task RemoveBook(string path) => Post(Root(Engine.Fleet) + "playbook/remove", new Ansible.PathRequest { Path = path }, Json.Default.PathRequest);
+    /// <summary>Copies a file of this computer beside the playbook; answers what the step has to say to find it.</summary>
+    public async Task<string> BringFile(string playbook, string source) => (await Post(Root(Engine.Fleet) + "playbook/file", new FileRequest { Path = playbook, Source = source }, Json.Default.FileRequest, Json.Default.FileAnswer)).From;
+    public Task<Ansible.Run> Start(BookRunRequest request) => Post(Root(Engine.Fleet) + "runs", request, Json.Default.BookRunRequest, Json.Default.PlaybookRun);
+    /// <summary>Answers the question a run waits with.</summary>
+    public Task Answer(string run, bool yes) => Post(Root(Engine.Fleet) + "run/answer", new RunAnswer { Id = run, Yes = yes }, Json.Default.PlaybookAnswer);
 
     // Streams
 

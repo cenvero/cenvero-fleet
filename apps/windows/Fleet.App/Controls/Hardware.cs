@@ -4,6 +4,7 @@
 using System.Numerics;
 using System.Text;
 using Microsoft.Graphics.Canvas;
+using Microsoft.Graphics.Canvas.Brushes;
 using Microsoft.Graphics.Canvas.Geometry;
 using Microsoft.Graphics.Canvas.UI.Xaml;
 using Microsoft.UI;
@@ -18,7 +19,7 @@ using Path = Microsoft.UI.Xaml.Shapes.Path;
 namespace Fleet.App.Controls;
 
 /// <summary>A status light. Its color is always repeated in words next to it.</summary>
-public sealed partial class Light : Grid
+public sealed partial class Light : Grid, IDrawn
 {
     private readonly Ellipse glow = new(), bulb = new();
 
@@ -28,11 +29,12 @@ public sealed partial class Light : Grid
         VerticalAlignment = VerticalAlignment.Center;
         Children.Add(glow);
         Children.Add(bulb);
-        Size = 8;
+        Size = 9;
         Health = Health.Pending;
         Loaded += (_, _) => Health = Health;
-        ActualThemeChanged += (_, _) => Health = Health;
     }
+
+    public void Redraw() => Health = Health;
 
     public double Size
     {
@@ -42,7 +44,7 @@ public sealed partial class Light : Grid
             field = value;
             (Width, Height) = (value, value);
             (bulb.Width, bulb.Height) = (value, value);
-            (glow.Width, glow.Height, glow.Margin) = (value * 2.6, value * 2.6, new Thickness(-value * 0.8));
+            (glow.Width, glow.Height, glow.Margin) = (value * 3.2, value * 3.2, new Thickness(-value * 1.1));
         }
     }
 
@@ -52,80 +54,67 @@ public sealed partial class Light : Grid
         set
         {
             field = value;
-            // Light green would hardly show on a light window.
-            var kind = ActualTheme == ElementTheme.Light ? "Ink" : "Glow";
-            var color = Paint.Color(kind + value switch { Health.Ok => "Green", Health.Attention or Health.Offline => "Red", _ => "Text3" }, ActualTheme);
-            glow.Fill = Paint.HighContrast ? null : new RadialGradientBrush
+            var color = Paint.Color("Light" + value switch { Health.Ok => "Green", Health.Attention or Health.Offline => "Red", _ => "Off" });
+            // On a light ground a light does not glow.
+            glow.Fill = Paint.HighContrast || Paint.Theme == ElementTheme.Light ? null : new RadialGradientBrush
             {
-                GradientStops = { new GradientStop { Offset = 0.3, Color = color.Fade(0.38) }, new GradientStop { Offset = 0.62, Color = color.Fade(0.12) }, new GradientStop { Offset = 1, Color = color.Fade(0) } },
+                GradientStops = { new GradientStop { Offset = 0.3, Color = color.Fade(0.34) }, new GradientStop { Offset = 0.62, Color = color.Fade(0.1) }, new GradientStop { Offset = 1, Color = color.Fade(0) } },
             };
-            bulb.Fill = Paint.HighContrast ? new SolidColorBrush(color) : new RadialGradientBrush
-            {
-                Center = new Point(0.35, 0.3), GradientOrigin = new Point(0.35, 0.3), RadiusX = 0.7, RadiusY = 0.7,
-                GradientStops = { new GradientStop { Offset = 0, Color = Mix(color, 0.75) }, new GradientStop { Offset = 1, Color = color } },
-            };
+            bulb.Fill = new SolidColorBrush(color);
         }
     } = (Health)(-1);
-
-    private static Windows.UI.Color Mix(Windows.UI.Color color, double white) => Windows.UI.Color.FromArgb(255,
-        (byte)(color.R + (255 - color.R) * white), (byte)(color.G + (255 - color.G) * white), (byte)(color.B + (255 - color.B) * white));
 }
 
-/// <summary>The vents of a server unit, lit up as far as it is busy.</summary>
-public sealed partial class Slats : Grid
+/// <summary>How busy a server is: fine lines, lit up as far as it is. They fill the width they get.</summary>
+public sealed partial class Slats : Grid, IDrawn
 {
+    private const double Thickness = 2;
     // Clipped, not redrawn, when the load changes: the compositor moves the edge.
-    private readonly Path lit = new() { StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round };
-    private readonly Path dark = new() { StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round };
+    private readonly Path lit = new() { StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeThickness = Thickness };
+    private readonly Path dark = new() { StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeThickness = Thickness };
     private InsetClip? edge;
+    private double built;
 
     public Slats()
     {
         AutomationProperties.SetAccessibilityView(this, AccessibilityView.Raw);
+        Height = 14;
         Children.Add(dark);
         Children.Add(lit);
-        Loaded += (_, _) => Build();
+        SizeChanged += (_, _) => Build();
     }
 
-    public int Count { get; set; } = 28;
-    /// <summary>From one slat to the next, in whole pixels so that all are equally sharp.</summary>
-    public double Pitch { get; set; } = 5;
-    public double Thickness { get; set; } = 2;
-    public double Load { get; set { field = value; Light(animated: true); } }
+    public void Redraw() { built = 0; Build(); }
+
+    public int Count { get; set; } = 34;
+    public double Load { get; set { field = value; Light(); } }
 
     private void Build()
     {
-        if (Height is double.NaN || edge is not null) return;
-        Width = Count * Pitch;
+        if (ActualWidth < 1 || Math.Abs(built - ActualWidth) < 0.5) return;
+        built = ActualWidth;
         var path = new StringBuilder();
-        for (var i = 0; i < Count; i++)
-        {
-            var x = i * Pitch + Thickness / 2;
-            path.Append(FormattableString.Invariant($"M{x},{Thickness / 2} V{Height - Thickness / 2} "));
-        }
+        var pitch = (built - Thickness) / (Count - 1);
+        // On half pixels, so that all lines are equally sharp.
+        for (var i = 0; i < Count; i++) path.Append(FormattableString.Invariant($"M{Math.Round(i * pitch) + Thickness / 2},{Thickness / 2} V{ActualHeight - Thickness / 2} "));
         (dark.Data, lit.Data) = (Paint.Shape(path.ToString()), Paint.Shape(path.ToString()));
-        (dark.StrokeThickness, lit.StrokeThickness) = (Thickness, Thickness);
-        dark.Stroke = Paint.Brush("GlowSlat");
+        dark.Stroke = Paint.Brush("Slat");
         lit.Stroke = new LinearGradientBrush
         {
-            MappingMode = BrushMappingMode.Absolute, StartPoint = new Point(0, 0), EndPoint = new Point(Width, 0),
-            GradientStops =
-            {
-                new GradientStop { Offset = 0.45, Color = Paint.Color("GlowAccent") },
-                new GradientStop { Offset = 1, Color = Paint.Color("GlowBright") },
-            },
+            MappingMode = BrushMappingMode.Absolute, StartPoint = new Point(0, 0), EndPoint = new Point(built, 0),
+            GradientStops = { new GradientStop { Offset = 0.5, Color = Paint.Color("SlatLit") }, new GradientStop { Offset = 0.75, Color = Paint.Color("SlatBright") } },
         };
         var visual = ElementCompositionPreview.GetElementVisual(lit);
-        edge = visual.Compositor.CreateInsetClip(0, -2, (float)Width, -2);
+        edge = visual.Compositor.CreateInsetClip(0, -2, edge?.RightInset ?? (float)built, -2);
         visual.Clip = edge;
-        Light(animated: true);
+        Light();
     }
 
-    private void Light(bool animated)
+    private void Light()
     {
         if (edge is null) return;
-        var inset = (float)(Width * (1 - Math.Clamp(Load, 0, 1)));
-        if (!animated || !Paint.Moves) { edge.RightInset = inset; return; }
+        var inset = (float)(built * (1 - Math.Clamp(Load, 0, 1)));
+        if (!Paint.Moves) { edge.RightInset = inset; return; }
         var compositor = edge.Compositor;
         var move = compositor.CreateScalarKeyFrameAnimation();
         move.InsertKeyFrame(1, inset, compositor.CreateCubicBezierEasingFunction(new Vector2(0.1f, 0.9f), new Vector2(0.2f, 1)));
@@ -134,18 +123,24 @@ public sealed partial class Slats : Grid
     }
 }
 
-/// <summary>The controller, drawn in the line style of the website.</summary>
-public sealed partial class Computer : Grid
+/// <summary>
+/// The computer with the fleet's heartbeat on its screen, drawn as on the website. It is
+/// the same dark thing in a light window, too. The glow behind it is part of it.
+/// </summary>
+public sealed partial class Computer : Grid, IDrawn
 {
+    /// <summary>The drawing's own size; its foot is a line at 135.</summary>
+    private const float Wide = 176, High = 142;
     private CanvasControl? canvas;
 
     public Computer()
     {
         AutomationProperties.SetAccessibilityView(this, AccessibilityView.Raw);
+        IsHitTestVisible = false;
         Loaded += (_, _) =>
         {
             if (canvas is not null) return;
-            canvas = new CanvasControl { ClearColor = Colors.Transparent };
+            canvas = new CanvasControl { ClearColor = Colors.Transparent, Margin = new Thickness(-Room) };
             canvas.Draw += Draw;
             Children.Add(canvas);
         };
@@ -159,64 +154,91 @@ public sealed partial class Computer : Grid
         };
     }
 
+    public void Redraw() => canvas?.Invalidate();
+
+    /// <summary>What the glow needs around the drawing.</summary>
+    private double Room => (double.IsNaN(Width) ? 212 : Width) * 0.42;
     public bool Connected { get; set { field = value; canvas?.Invalidate(); } } = true;
+
+    /// <summary>Where cables begin: the two ends of its foot, from the upper left corner.</summary>
+    public (Point Left, Point Right) Feet
+    {
+        get { var one = Width / Wide; return (new Point(3 * one, 135 * one), new Point(150 * one, 135 * one)); }
+    }
 
     protected override Size MeasureOverride(Size available)
     {
-        var width = double.IsNaN(Width) ? 130 : Width;
-        var size = new Size(width, width * 119 / 130);
-        foreach (var child in Children) child.Measure(size);
-        return size;
+        var width = double.IsNaN(Width) ? 212 : Width;
+        base.MeasureOverride(new Size(width, width * High / Wide));
+        return new Size(width, width * High / Wide);
     }
 
     private void Draw(CanvasControl sender, CanvasDrawEventArgs args)
     {
         var drawing = args.DrawingSession;
-        drawing.Transform = Matrix3x2.CreateScale((float)sender.ActualWidth / 130);
-        var ink = Paint.Color("GlowText");
-        var light = Paint.Color(Connected ? "GlowAccent" : "GlowText3");
-        var body = Paint.HighContrast ? Paint.Color("StageFill") : Paint.Rgb(0x1B1C19);
-        using var round = new CanvasStrokeStyle { LineJoin = CanvasLineJoin.Round };
-
-        void Face(params Vector2[] points)
+        var scale = (float)(Width / Wide);
+        var contrast = Paint.HighContrast;
+        var light = Paint.Theme == ElementTheme.Light;
+        if (!contrast && Connected)
         {
-            using var face = CanvasGeometry.CreatePolygon(sender, points);
-            drawing.FillGeometry(face, body);
-            drawing.DrawGeometry(face, ink, 1.1f, round);
+            // Warm air behind it.
+            var center = new Vector2((float)sender.ActualWidth / 2, (float)sender.ActualHeight / 2);
+            using var warm = new CanvasRadialGradientBrush(sender,
+                [new CanvasGradientStop { Position = 0, Color = Paint.Rgb(light ? 0xE8783Au : 0xFF7832u).Fade(light ? 0.3 : 0.24) }, new CanvasGradientStop { Position = 0.55f, Color = Paint.Rgb(0xFF7832).Fade(0.09) }, new CanvasGradientStop { Position = 1, Color = Paint.Rgb(0xFF7832).Fade(0) }])
+                { Center = center, RadiusX = center.X, RadiusY = center.Y };
+            drawing.FillRectangle(0, 0, (float)sender.ActualWidth, (float)sender.ActualHeight, warm);
         }
+        drawing.Transform = Matrix3x2.CreateScale(scale) * Matrix3x2.CreateTranslation((float)Room, (float)Room);
 
-        Vector2[] side = [new(100, 16), new(122, 7), new(122, 78), new(100, 91)];
-        Face(side);
-        using (var edge = CanvasGeometry.CreatePolygon(sender, side))
-        using (drawing.CreateLayer(1, edge))
-            for (var y = 0f; y < 150; y += 3.4f) drawing.DrawLine(98, y, 124, y - 22, ink.Fade(0.45), 0.6f);
-        Face(new(10, 16), new(30, 7), new(122, 7), new(100, 16));
-        drawing.FillRoundedRectangle(8, 16, 92, 75, 5, 5, body);
-        drawing.DrawRoundedRectangle(8, 16, 92, 75, 5, 5, ink, 1.1f);
+        var body = contrast ? Paint.Color("Canvas") : Paint.Rgb(0x191A17);
+        var ink = contrast ? Paint.Color("InkText") : Paint.Rgb(light ? 0xF6F4ECu : 0xE4E3D7u);
+        var lit = contrast ? Paint.Color("AccentFill") : Connected ? Paint.Rgb(0xFF914A) : Paint.Rgb(0x8F9087);
+        using var round = new CanvasStrokeStyle { LineJoin = CanvasLineJoin.Round, StartCap = CanvasCapStyle.Round, EndCap = CanvasCapStyle.Round };
+        const float line = 1.4f;
 
-        drawing.FillRoundedRectangle(17, 24, 74, 50, 5, 5, light.Fade(0.13));
-        if (Connected) for (var y = 26f; y < 74; y += 3) drawing.DrawLine(17.5f, y, 90.5f, y, light.Fade(0.16), 0.8f);
-        drawing.DrawRoundedRectangle(17, 24, 74, 50, 5, 5, light, 1.5f);
-        // The pulse of the fleet; flat while there is no connection.
-        Vector2[] pulse = Connected ? [new(24, 50), new(38, 50), new(43, 43), new(48, 58), new(54, 34), new(60, 62), new(64, 50), new(84, 50)] : [new(24, 50), new(84, 50)];
-        using (var path = new CanvasPathBuilder(sender))
-        using (var soft = new CanvasStrokeStyle { LineJoin = CanvasLineJoin.Round, StartCap = CanvasCapStyle.Round, EndCap = CanvasCapStyle.Round })
+        void Face(params ReadOnlySpan<Vector2> points)
         {
-            path.BeginFigure(pulse[0]);
-            foreach (var point in pulse[1..]) path.AddLine(point);
+            using var face = CanvasGeometry.CreatePolygon(sender, points.ToArray());
+            drawing.FillGeometry(face, body);
+            drawing.DrawGeometry(face, ink, line, round);
+        }
+        void Stroke(Windows.UI.Color color, float width, params ReadOnlySpan<Vector2> points)
+        {
+            using var path = new CanvasPathBuilder(sender);
+            path.BeginFigure(points[0]);
+            foreach (var point in points[1..]) path.AddLine(point);
             path.EndFigure(CanvasFigureLoop.Open);
             using var shape = CanvasGeometry.CreatePath(path);
-            drawing.DrawGeometry(shape, light, 2.6f, soft);
+            drawing.DrawGeometry(shape, color, width, round);
         }
 
-        drawing.DrawLine(18, 83, 34, 83, ink, 1.2f);
-        drawing.DrawLine(66, 83, 78, 83, ink, 1.2f);
-        drawing.FillCircle(88, 83, 2, light);
-        drawing.DrawLine(44, 91, 44, 96, ink, 1.1f);
-        drawing.DrawLine(66, 91, 66, 96, ink, 1.1f);
-        Face(new(10, 96), new(98, 96), new(106, 110), new(2, 110));
-        using var keys = new CanvasStrokeStyle { CustomDashStyle = [2.5f, 1.25f] };
-        for (var i = 0; i < 3; i++) drawing.DrawLine(13 - i * 2, 100 + i * 3.2f, 95 + i * 2, 100 + i * 3.2f, ink.Fade(0.7), 1.3f, keys);
-        drawing.DrawLine(0, 117, 128, 117, Paint.Color("GlowCable"), 0.9f);
+        Face(new(24, 14), new(45, 4), new(142, 4), new(155, 13), new(155, 88), new(134, 101), new(24, 101));
+        Vector2[] side = [new(134, 14), new(151, 10), new(155, 14), new(155, 88), new(134, 101)];
+        using (var edge = CanvasGeometry.CreatePolygon(sender, side))
+        {
+            using (drawing.CreateLayer(1, edge)) for (var x = 100f; x < 260; x += 4) drawing.DrawLine(x, 0, x - 106, 106, Paint.Rgb(0xAAA99C).Fade(contrast ? 1 : 0.85), 0.85f);
+            drawing.DrawGeometry(edge, ink, line, round);
+        }
+        drawing.FillRoundedRectangle(17, 13, 118, 89, 7, 7, body);
+        drawing.DrawRoundedRectangle(17, 13, 118, 89, 7, 7, ink, line);
+        drawing.DrawRoundedRectangle(24, 19, 103, 69, 7, 7, ink.Fade(0.5), line);
+        if (Connected) for (var y = 24.5f; y < 84; y += 4) drawing.DrawLine(30, y, 121, y, lit.Fade(0.4), 0.6f);
+        drawing.DrawRoundedRectangle(29, 23, 93, 61, 8, 8, lit, line);
+        // The pulse of the fleet; flat while there is no connection.
+        if (Connected) Stroke(lit, 3.4f, new(37, 56), new(56, 56), new(62, 44), new(71, 68), new(78, 50), new(82, 56), new(114, 56)); else Stroke(lit, 3.4f, new(37, 56), new(114, 56));
+        Stroke(ink, line, new(30, 95), new(51, 95));
+        Stroke(ink, line, new(55, 95), new(60, 95));
+        Stroke(ink, line, new(102, 95), new(113, 95));
+        drawing.FillCircle(120, 95, 2, lit);
+        Stroke(ink, line, new(74, 102), new(74, 108));
+        Stroke(ink, line, new(97, 102), new(97, 108));
+        Face(new(142, 122), new(129, 108), new(143, 103), new(156, 113), new(156, 118), new(142, 128));
+        Face(new(25, 108), new(129, 108), new(142, 122), new(11, 122));
+        Face(new(11, 122), new(142, 122), new(142, 128), new(11, 128));
+        using var keys = new CanvasStrokeStyle { CustomDashStyle = [3.6f, 1.4f] };
+        drawing.DrawLine(31, 112, 123, 112, ink.Fade(0.75), line, keys);
+        drawing.DrawLine(26, 116, 128, 116, ink.Fade(0.75), line, keys);
+        drawing.DrawLine(19, 120, 135, 120, ink.Fade(0.75), line, keys);
+        if (!light) drawing.DrawLine(3, 135, 170, 135, Paint.Color("Cable"), 1);
     }
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
+using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
@@ -28,16 +29,22 @@ public sealed class Connection : IDisposable
             PooledConnectionLifetime = TimeSpan.Zero,
             ConnectCallback = async (_, stop) =>
             {
-                var wire = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
-                try
+                // Nothing has been asked yet, so this can be tried again: a busy computer refuses a connection now and then.
+                for (var pause = 200; ; pause *= 4)
                 {
-                    await wire.ConnectAsync(new UnixDomainSocketEndPoint(socket), stop);
-                    return new NetworkStream(wire, ownsSocket: true);
-                }
-                catch
-                {
-                    wire.Dispose();
-                    throw;
+                    var wire = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+                    try
+                    {
+                        await wire.ConnectAsync(new UnixDomainSocketEndPoint(socket), stop);
+                        return new NetworkStream(wire, ownsSocket: true);
+                    }
+                    catch (SocketException) when (pause <= 800) { wire.Dispose(); }
+                    catch
+                    {
+                        wire.Dispose();
+                        throw;
+                    }
+                    await Task.Delay(pause, stop);
                 }
             },
         };
@@ -59,8 +66,16 @@ public sealed class Connection : IDisposable
     /// <summary>The whole answer. Everything but a status of 2xx is a <see cref="FleetError"/>.</summary>
     public async Task<byte[]> Send(HttpMethod method, string path, (string, string)[]? query = null, byte[]? body = null, string type = "application/json", CancellationToken stop = default)
     {
-        using var answer = await Open(method, path, query, body, type, stop);
-        return await Collect(answer, stop);
+        var watch = Stopwatch.StartNew();
+        try { return await Once(); }
+        // Reading twice does no harm, changing something twice may. After a long silence there is no use in asking again.
+        catch (FleetError lost) when (lost.IsUnreachable && method == HttpMethod.Get && watch.Elapsed < TimeSpan.FromSeconds(5)) { return await Once(); }
+
+        async Task<byte[]> Once()
+        {
+            using var answer = await Open(method, path, query, body, type, stop);
+            return await Collect(answer, stop);
+        }
     }
 
     /// <summary>The events of a stream, until it ends.</summary>
@@ -127,7 +142,7 @@ public sealed class Connection : IDisposable
     {
         var detail = Json.Try(Encoding.UTF8.GetString(body), Json.Default.ErrorAnswer)?.Error;
         return detail is { Message.Length: > 0 }
-            ? new FleetError(status, detail.Code, detail.Message, detail.Hint)
+            ? new FleetError(status, detail.Code, detail.Message, detail.Hint) { Step = detail.Step, Field = detail.Field }
             : new FleetError(status, "internal", $"The fleet controller answered with status {status}.");
     }
 }

@@ -24,6 +24,10 @@ public sealed class Preferences
     public DateTimeOffset LastUpdateCheck { get; set; }
     /// <summary>What the user wants to be reminded of later: an insight, and until when it is quiet.</summary>
     public Dictionary<string, DateTimeOffset> Later { get; set; } = [];
+    /// <summary>Which playbooks were looked at last: "fleet" or "ansible".</summary>
+    public string Playbooks { get; set; } = "fleet";
+    /// <summary>Whether the overview has lines instead of tiles; null while the size of the fleet decides.</summary>
+    public bool? Lines { get; set; }
     public int[]? Window { get; set; }
     public bool Maximized { get; set; }
 

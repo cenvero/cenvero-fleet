@@ -23,6 +23,31 @@ public sealed partial class ReaderDialog : ContentDialog
         catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { Say("This file is missing", "Download the app again."); }
     }
 
+    /// <summary>A text that is here already.</summary>
+    public static ReaderDialog Of(string title, string text, string wrong, Func<string, Task<string?>> save)
+    {
+        var dialog = new ReaderDialog(title, "", isText: true);
+        dialog.Words.Text = text.ReplaceLineEndings("\r");
+        dialog.Words.IsReadOnly = false;
+        void Say(string? words) => (dialog.Facts.Text, dialog.Facts.Style, dialog.Facts.Visibility) = (words ?? "", Controls.Paint.Style("FieldError"), string.IsNullOrEmpty(words) ? Visibility.Collapsed : Visibility.Visible);
+        Say(wrong);
+        (dialog.PrimaryButtonText, dialog.CloseButtonText, dialog.IsPrimaryButtonEnabled) = ("Save", "Close", false);
+        dialog.Words.TextChanged += (_, _) => dialog.IsPrimaryButtonEnabled = true;
+        dialog.PrimaryButtonClick += async (_, args) =>
+        {
+            var wait = args.GetDeferral();
+            if (await save(dialog.Words.Text.ReplaceLineEndings("\n")) is { } problem) { args.Cancel = true; Say(problem); }
+            wait.Complete();
+        };
+        return dialog;
+    }
+
+    private ReaderDialog(string title, string _, bool isText)
+    {
+        InitializeComponent();
+        (Title, Facts.Visibility, Words.Visibility, Busy.IsActive) = (title, Visibility.Collapsed, isText ? Visibility.Visible : Visibility.Collapsed, false);
+    }
+
     private async void Read(FleetClient client, string server, FileEntry entry)
     {
         try

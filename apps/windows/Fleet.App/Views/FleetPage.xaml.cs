@@ -10,7 +10,7 @@ using Windows.System.Power;
 namespace Fleet.App.Views;
 
 /// <summary>All servers, or those of one group.</summary>
-public sealed partial class FleetPage : Page
+public sealed partial class FleetPage : Page, Controls.IDrawn
 {
     private readonly MainWindow main = MainWindow.Current;
     private string? group;
@@ -26,13 +26,17 @@ public sealed partial class FleetPage : Page
             var menu = ServerMenu.For(main, main.Model.With(server));
             if (at is { } point) menu.ShowAt(unit, new FlyoutShowOptions { Position = point }); else menu.ShowAt((FrameworkElement)unit);
         };
+        Units.AllWanted += Show;
+        Units.LinesWanted += lines => { main.Preferences.Lines = lines; main.Preferences.Save(); Show(); };
         Units.Opened += (server, unit) =>
         {
-            // The unit grows into the top of the next page.
+            // The tile grows into the top of the next page.
             if (unit is not null && Controls.Paint.Moves) ConnectedAnimationService.GetForCurrentView().PrepareToAnimate("unit", unit).Configuration = new DirectConnectedAnimationConfiguration();
             main.Open(server);
         };
     }
+
+    public void Redraw() { if (IsLoaded) Show(); }
 
     protected override void OnNavigatedTo(NavigationEventArgs args)
     {
@@ -66,11 +70,11 @@ public sealed partial class FleetPage : Page
     {
         var model = main.Model;
         var servers = model.In(group);
-        Header.Say(model.Headline(group));
-        Units.Show(servers, model.About(servers));
-        (Units.Visibility, Empty.Visibility) = servers.Count > 0 ? (Visibility.Visible, Visibility.Collapsed) : (Visibility.Collapsed, Visibility.Visible);
-        ShowMarked();
+        Units.Say(model.Headline(group));
         ShowGeneral([.. model.Insights.Where(i => i.Server.Length == 0)]);
+        Units.Show(servers, model.About(servers), main.Preferences.Lines ?? servers.Count > Controls.Gallery.ManyServers);
+        Empty.Visibility = servers.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
+        ShowMarked();
     }
 
     /// <summary>What can be done with the marked servers.</summary>
@@ -83,7 +87,7 @@ public sealed partial class FleetPage : Page
         foreach (var (button, job) in new[] { (InstallButton, "install-updates"), (ServiceButton, "service"), (RestartButton, "restart") })
             button.Visibility = main.Model.Jobs.Can(job, marked) ? Visibility.Visible : Visibility.Collapsed;
         // The last units must not be hidden below the bar.
-        Stack.Padding = new Thickness(36, 28, 36, marked.Count > 0 ? 108 : 36);
+        Under.Height = marked.Count > 0 ? 64 : 0;
     }
 
     private List<string> MarkedServers => [.. main.Model.Marked];
@@ -96,10 +100,10 @@ public sealed partial class FleetPage : Page
     /// <summary>Something about the fleet itself, such as an update or a request.</summary>
     private void ShowGeneral(List<Insight> insights)
     {
-        General.Visibility = insights.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        if (General.Tag is List<Insight> before && before.Select(i => (i.Id, i.Title, i.Detail)).SequenceEqual(insights.Select(i => (i.Id, i.Title, i.Detail)))) return;
-        General.Tag = insights;
-        General.Children.Clear();
-        foreach (var insight in insights) General.Children.Add(new NoteBar(insight, main.Act, insight.Steps));
+        Units.General.Visibility = insights.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (Units.General.Tag is List<Insight> before && before.Select(i => (i.Id, i.Title, i.Detail)).SequenceEqual(insights.Select(i => (i.Id, i.Title, i.Detail)))) return;
+        Units.General.Tag = insights;
+        Units.General.Children.Clear();
+        foreach (var insight in insights) Units.General.Children.Add(new NoteBar(insight, main.Act, insight.Steps));
     }
 }

@@ -6,16 +6,13 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:c="using:Fleet.App.Controls">
-    <Border Padding="18,14,18,16" Style="{StaticResource Panel}">
-        <Grid RowSpacing="10">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="56" />
-            </Grid.RowDefinitions>
-            <TextBlock x:Name="TitleText" VerticalAlignment="Center" Style="{StaticResource Reading}" />
-            <TextBlock x:Name="ValueText" HorizontalAlignment="Right" Style="{StaticResource Title}" FontSize="24" TextWrapping="NoWrap" />
-            <TextBlock x:Name="Nothing" Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center" Style="{StaticResource Quiet}" FontSize="12" Text="The curve starts with the next readings" Visibility="Collapsed" />
-            <c:Trace x:Name="Line" Grid.Row="1" Ink="InkAccent" IsMeter="True" />
-        </Grid>
-    </Border>
+    <StackPanel>
+        <TextBlock x:Name="TitleText" Style="{StaticResource Reading}" FontSize="16" />
+        <StackPanel Margin="-2,0,0,0" Orientation="Horizontal" Spacing="4">
+            <TextBlock x:Name="ValueText" Style="{StaticResource Figure}" />
+            <TextBlock x:Name="UnitText" Margin="0,0,0,11" VerticalAlignment="Bottom" FontSize="{StaticResource TypeSection}" Opacity="0.6" Text="%" />
+        </StackPanel>
+        <TextBlock x:Name="WordsText" Style="{StaticResource Reading}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+        <c:Trace x:Name="Line" Height="96" Margin="0,20,0,0" Ink="InkAccent" IsMeter="True" />
+    </StackPanel>
 </UserControl>

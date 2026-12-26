@@ -8,129 +8,88 @@
     xmlns:c="using:Fleet.App.Controls"
     xmlns:v="using:Fleet.App.Views">
     <ScrollViewer Style="{StaticResource PageScroller}">
-        <Grid>
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" MaxWidth="1040" />
-            </Grid.ColumnDefinitions>
-        <StackPanel Spacing="4" Style="{StaticResource PageStack}">
-            <v:PageHeader Margin="0,0,0,12" Subtitle="Fleet and this app are two programs, and each has its own updates." Title="Settings" />
+        <c:OpenPage>
+            <v:PageHeader Subtitle="Fleet and this app are two programs, and each has its own updates." Title="Settings" />
 
-            <TextBlock Margin="1,4,0,6" Style="{StaticResource Heading}" Text="Fleet controller" />
-            <Border Padding="0" Style="{StaticResource Panel}">
-                <StackPanel>
-                    <Grid Padding="18,16,16,16" ColumnSpacing="16">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <FontIcon FontSize="20" Glyph="&#xE895;" />
-                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-                            <TextBlock x:Name="FleetTitle" FontSize="14" />
-                            <TextBlock x:Name="FleetText" Style="{StaticResource Quiet}" FontSize="12" IsTextSelectionEnabled="True" TextTrimming="None" TextWrapping="Wrap" />
-                        </StackPanel>
-                        <StackPanel Grid.Column="2" VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
-                            <ProgressRing x:Name="Busy" Width="18" Height="18" Margin="0,0,6,0" IsActive="False" />
-                            <Button x:Name="CheckButton" Click="Check" Content="Check for updates" />
-                            <Button x:Name="UpdateButton" Click="Update" Content="Update Fleet" Style="{StaticResource AccentButtonStyle}" Visibility="Collapsed" />
-                        </StackPanel>
-                    </Grid>
-                    <c:StepList x:Name="FleetSteps" Margin="54,2,16,20" Visibility="Collapsed" />
-                    <Grid x:Name="CommandRow" Padding="54,0,16,16" ColumnSpacing="8" Visibility="Collapsed">
-                        <TextBox x:Name="CommandText" IsReadOnly="True" AutomationProperties.Name="Command that updates Fleet" />
-                    </Grid>
-                    <Border Padding="54,12,16,14" BorderBrush="{ThemeResource InkLine}" BorderThickness="0,1,0,0">
-                        <TextBlock Style="{StaticResource Quiet}" FontSize="12" Text="Does the work on this PC and connects to your servers. It updates itself and the agents on them, separately from this app." TextTrimming="None" TextWrapping="Wrap" />
-                    </Border>
+            <c:SectionTitle Title="Fleet controller" Margin="{StaticResource SpaceHeading}" />
+            <Grid MinHeight="92" ColumnSpacing="32">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center" Spacing="3">
+                    <TextBlock x:Name="FleetTitle" Style="{StaticResource RowName}" />
+                    <TextBlock x:Name="FleetText" IsTextSelectionEnabled="True" MaxWidth="560" HorizontalAlignment="Left" Style="{StaticResource Reading}" />
                 </StackPanel>
-            </Border>
+                <StackPanel Grid.Column="1" VerticalAlignment="Center" Orientation="Horizontal" Spacing="12">
+                    <ProgressRing x:Name="Busy" Width="22" Height="22" IsActive="False" />
+                    <Button x:Name="CheckButton" Click="Check" Content="Check for updates" />
+                    <Button x:Name="UpdateButton" Click="Update" Content="Update Fleet" Style="{StaticResource AccentButton}" Visibility="Collapsed" />
+                </StackPanel>
+            </Grid>
+            <c:StepList x:Name="FleetSteps" Margin="0,8,0,24" Visibility="Collapsed" />
+            <Grid x:Name="CommandRow" MaxWidth="560" Margin="0,0,0,20" HorizontalAlignment="Left" Visibility="Collapsed">
+                <TextBox x:Name="CommandText" IsReadOnly="True" AutomationProperties.Name="Command that updates Fleet" />
+            </Grid>
+            <TextBlock MaxWidth="640" HorizontalAlignment="Left" Style="{StaticResource Quiet}" Text="Does the work on this PC and connects to your servers. It updates itself and the agents on them, separately from this app." TextTrimming="None" TextWrapping="Wrap" />
 
-            <TextBlock Margin="1,22,0,6" Style="{StaticResource Heading}" Text="This app" />
-            <Border Padding="0" Style="{StaticResource Panel}">
-                <StackPanel>
-                    <Grid Padding="18,16,16,16" ColumnSpacing="16">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <FontIcon FontSize="20" Glyph="&#xE737;" />
-                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-                            <TextBlock x:Name="AppTitle" FontSize="14" />
-                            <TextBlock x:Name="AppText" Style="{StaticResource Quiet}" FontSize="12" IsTextSelectionEnabled="True" TextTrimming="None" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
-                        </StackPanel>
-                        <StackPanel Grid.Column="2" VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
-                            <ProgressRing x:Name="AppBusy" Width="18" Height="18" Margin="0,0,6,0" IsActive="False" />
-                            <Button x:Name="AppCheckButton" Click="CheckApp" Content="Check for updates" />
-                            <Button x:Name="AppUpdateButton" Click="UpdateApp" Content="Update the app" Style="{StaticResource AccentButtonStyle}" Visibility="Collapsed" />
-                            <Button x:Name="AppRestartButton" Click="RestartApp" Content="Restart now" Style="{StaticResource AccentButtonStyle}" Visibility="Collapsed" />
-                        </StackPanel>
-                    </Grid>
-                    <StackPanel x:Name="AppDetails" Padding="54,0,16,14" Visibility="Collapsed" />
-                    <Border Padding="54,12,16,14" BorderBrush="{ThemeResource InkLine}" BorderThickness="0,1,0,0">
-                        <StackPanel Spacing="10">
-                            <TextBlock Style="{StaticResource Quiet}" FontSize="12" Text="Only shows and controls. It has versions of its own and updates apart from the Fleet controller. Free software under the GNU AGPL 3.0 or later." TextTrimming="None" TextWrapping="Wrap" />
-                            <HyperlinkButton Click="ShowNotices" Content="Licences of the parts it is made with" Style="{StaticResource LinkButton}" FontSize="12" />
-                        </StackPanel>
-                    </Border>
+            <c:SectionTitle Title="This app" Margin="{StaticResource SpaceHeading}" />
+            <Grid MinHeight="92" ColumnSpacing="32">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center" Spacing="3">
+                    <TextBlock x:Name="AppTitle" Style="{StaticResource RowName}" />
+                    <TextBlock x:Name="AppText" IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite" MaxWidth="560" HorizontalAlignment="Left" Style="{StaticResource Reading}" />
                 </StackPanel>
-            </Border>
-            <Border Padding="18,14,16,14" Style="{StaticResource Panel}">
-                <Grid ColumnSpacing="16">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <FontIcon FontSize="20" Glyph="&#xE790;" />
-                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-                        <TextBlock FontSize="14" Text="Appearance" />
-                        <TextBlock Style="{StaticResource Quiet}" FontSize="12" Text="The rack stays dark in both" />
-                    </StackPanel>
-                    <ComboBox x:Name="Theme" Grid.Column="2" MinWidth="160" VerticalAlignment="Center" SelectionChanged="ChooseTheme" AutomationProperties.Name="Appearance">
-                        <ComboBoxItem Content="Like Windows" Tag="system" />
-                        <ComboBoxItem Content="Light" Tag="light" />
-                        <ComboBoxItem Content="Dark" Tag="dark" />
-                    </ComboBox>
-                </Grid>
-            </Border>
-            <Border Padding="18,14,16,14" Style="{StaticResource Panel}">
-                <Grid ColumnSpacing="16">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <FontIcon FontSize="20" Glyph="&#xEA8F;" />
-                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-                        <TextBlock FontSize="14" Text="Tell me when a server needs me" />
-                        <TextBlock Style="{StaticResource Quiet}" FontSize="12" Text="With a notification, while this window is not in front" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="2" VerticalAlignment="Center" Orientation="Horizontal" Spacing="12">
-                        <TextBlock x:Name="NotifyText" VerticalAlignment="Center" FontSize="14" />
-                        <ToggleSwitch x:Name="Notify" MinWidth="0" OffContent="" OnContent="" Toggled="Toggle" AutomationProperties.Name="Tell me when a server needs me" />
-                    </StackPanel>
-                </Grid>
-            </Border>
-            <Border Padding="18,14,16,14" Style="{StaticResource Panel}">
-                <Grid ColumnSpacing="16">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <FontIcon FontSize="20" Glyph="&#xE75A;" />
-                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-                        <TextBlock FontSize="14" Text="Stay in the notification area" />
-                        <TextBlock Style="{StaticResource Quiet}" FontSize="12" Text="When the window is closed, the app keeps watching from there" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="2" VerticalAlignment="Center" Orientation="Horizontal" Spacing="12">
-                        <TextBlock x:Name="TrayText" VerticalAlignment="Center" FontSize="14" />
-                        <ToggleSwitch x:Name="Tray" MinWidth="0" OffContent="" OnContent="" Toggled="Toggle" AutomationProperties.Name="Stay in the notification area" />
-                    </StackPanel>
-                </Grid>
-            </Border>
-        </StackPanel>
-        </Grid>
+                <StackPanel Grid.Column="1" VerticalAlignment="Center" Orientation="Horizontal" Spacing="12">
+                    <ProgressRing x:Name="AppBusy" Width="22" Height="22" IsActive="False" />
+                    <Button x:Name="AppCheckButton" Click="CheckApp" Content="Check for updates" />
+                    <Button x:Name="AppUpdateButton" Click="UpdateApp" Content="Update the app" Style="{StaticResource AccentButton}" Visibility="Collapsed" />
+                    <Button x:Name="AppRestartButton" Click="RestartApp" Content="Restart now" Style="{StaticResource AccentButton}" Visibility="Collapsed" />
+                </StackPanel>
+            </Grid>
+            <StackPanel x:Name="AppDetails" Margin="0,0,0,20" Visibility="Collapsed" />
+            <Grid MinHeight="92" ColumnSpacing="32">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center" Spacing="3">
+                    <TextBlock Text="Appearance" Style="{StaticResource RowName}" />
+                    <TextBlock Text="Light, dark, or whatever Windows shows" MaxWidth="560" HorizontalAlignment="Left" Style="{StaticResource Reading}" />
+                </StackPanel>
+                <ComboBox x:Name="Theme" Grid.Column="1" MinWidth="190" VerticalAlignment="Center" SelectionChanged="ChooseTheme" AutomationProperties.Name="Appearance">
+                    <ComboBoxItem Content="Like Windows" Tag="system" />
+                    <ComboBoxItem Content="Light" Tag="light" />
+                    <ComboBoxItem Content="Dark" Tag="dark" />
+                </ComboBox>
+            </Grid>
+            <Grid MinHeight="92" ColumnSpacing="32">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center" Spacing="3">
+                    <TextBlock Text="Tell me when a server needs me" Style="{StaticResource RowName}" />
+                    <TextBlock Text="With a notification, while this window is not in front" MaxWidth="560" HorizontalAlignment="Left" Style="{StaticResource Reading}" />
+                </StackPanel>
+                <ToggleSwitch x:Name="Notify" Grid.Column="1" MinWidth="0" VerticalAlignment="Center" OffContent="" OnContent="" Toggled="Toggle" AutomationProperties.Name="Tell me when a server needs me" />
+            </Grid>
+            <Grid MinHeight="92" ColumnSpacing="32">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center" Spacing="3">
+                    <TextBlock Text="Stay in the notification area" Style="{StaticResource RowName}" />
+                    <TextBlock Text="When the window is closed, the app keeps watching from there" MaxWidth="560" HorizontalAlignment="Left" Style="{StaticResource Reading}" />
+                </StackPanel>
+                <ToggleSwitch x:Name="Tray" Grid.Column="1" MinWidth="0" VerticalAlignment="Center" OffContent="" OnContent="" Toggled="Toggle" AutomationProperties.Name="Stay in the notification area" />
+            </Grid>
+            <TextBlock Margin="0,46,0,0" MaxWidth="640" HorizontalAlignment="Left" Style="{StaticResource Quiet}" Text="Only shows and controls. Free software under the GNU AGPL 3.0 or later." TextTrimming="None" TextWrapping="Wrap" />
+            <HyperlinkButton Margin="-8,8,0,0" Click="ShowNotices" Content="Licences of the parts it is made with" Style="{StaticResource LinkButton}" />
+        </c:OpenPage>
     </ScrollViewer>
 </Page>

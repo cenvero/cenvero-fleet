@@ -256,7 +256,7 @@ public sealed partial class FilesPanel : UserControl
         if (!args.DataView.Contains(StandardDataFormats.StorageItems)) return;
         args.AcceptedOperation = DataPackageOperation.Copy;
         args.DragUIOverride.Caption = $"Upload to {server}";
-        Outside.BorderBrush = Controls.Paint.Brush("InkAccent", ActualTheme);
+        Outside.BorderBrush = Controls.Paint.Brush("InkAccent");
     }
 
     private void NoDrop(object sender, DragEventArgs args) => Outside.ClearValue(Border.BorderBrushProperty);

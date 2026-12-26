@@ -11,7 +11,8 @@ public sealed partial class ServiceRow(Api.Service service, bool canAct, Action<
     public string About => service.Description ?? "";
     public bool Failed => service.Failed;
     public bool Running => service.IsRunning;
-    public bool Resting => !Failed && !Running;
+    public Health Health => Failed ? Health.Attention : Running ? Health.Ok : Health.Pending;
+    public bool HasAbout => About.Length > 0;
     public bool NotRunning => !Running;
     public string State => service.Failed ? "Failed" : service.StateWords;
     public Style StateLook => Controls.Paint.Style(service.Failed ? "QuietAlarm" : "Quiet");
@@ -71,7 +72,7 @@ public sealed partial class ServicesPanel : UserControl
     {
         services = now;
         Busy.IsActive = false;
-        Summary.Text = problem ?? $"{services.Count} services, {services.Count(s => s.Failed)} failed";
+        Summary.Text = problem ?? services.Count(s => s.Failed) switch { 0 => $"{services.Count} services, all of them fine", 1 => $"{services.Count} services, one has failed", var n => $"{services.Count} services, {n} have failed" };
         ToolTipService.SetToolTip(Summary, problem);
         Filter();
     }

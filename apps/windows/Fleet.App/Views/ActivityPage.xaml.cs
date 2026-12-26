@@ -19,7 +19,7 @@ public sealed partial class EventRow(Activity activity, IReadOnlyList<string> se
     public List<StepLink> Servers => [.. servers.Take(Most).Where(s => !activity.Title.Contains(s, StringComparison.Ordinal)).Select(s => new StepLink(s, () => open(s)))];
     public string More => servers.Count > Most ? $"and {servers.Count - Most} more" : "";
     public string All => string.Join(", ", servers);
-    public Style TitleLook => Controls.Paint.Style(activity.IsTrouble ? "ReadingAlarm" : "ReadingStrong");
+    public Health Health => activity.IsTrouble ? Health.Attention : Health.Ok;
 }
 
 public sealed partial class StepLink(string title, Action action)
@@ -41,7 +41,6 @@ public sealed partial class ActivityPage : Page
         InitializeComponent();
         NavigationCacheMode = NavigationCacheMode.Enabled;
         Line.FocusMoved += to => { focus = to; Tell(to); };
-        for (var i = 0; i < 5; i++) Shades.Children.Add(new Border { Width = 14, Height = 14, CornerRadius = new CornerRadius(3), Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Controls.Timeline.Heat(i / 5.0 + 0.1)) });
         Spans.SelectedItem = Spans.Items.First(i => (string)i.Tag == $"{main.Model.Hours}");
     }
 
@@ -78,7 +77,7 @@ public sealed partial class ActivityPage : Page
         var past = main.Model.Past;
         string Time(DateTimeOffset moment) => main.Model.Hours > 24 ? $"{Wording.Day(moment)}, {Wording.Clock(moment)}" : Wording.Clock(moment);
         var events = past.Near(at, Reach);
-        Between.Text = $"Between {Time(past.At(at - Reach))} and {Time(past.At(at + Reach))}";
+        EventsTitle.More = $"around {Time(past.At(at))}";
         Events.ItemsSource = events.TakeLast(40).Select(e => new EventRow(e.Event, main.Model.IsDemo ? [] : e.Servers, Time(e.Event.At), name => main.Open(name))).ToList();
         Nothing.Visibility = events.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         quiet = events.LastOrDefault(e => e.Event.Kind == ActivityKind.Offline).Event?.Server;
