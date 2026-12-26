@@ -200,7 +200,7 @@ public sealed partial class MainWindow : Window
         var ready = Model.Setup.Kind == SetupKind.Ready;
         if (!ready) Welcome.Show(Model.Setup);
         Welcome.Visibility = ready ? Visibility.Collapsed : Visibility.Visible;
-        Nav.Visibility = Search.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
+        Nav.Visibility = Search.Visibility = JobsButton.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
         Bar.IsPaneToggleButtonVisible = ready;
         Bar.IsBackButtonVisible = ready && Pages.CanGoBack;
     }

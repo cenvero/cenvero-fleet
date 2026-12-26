@@ -125,14 +125,14 @@ public static class Wording
 {
     /// <summary>
     /// What happened to files, with their names instead of whole paths:
-    /// "/srv/a.txt -> /srv/b.txt" is "a.txt to b.txt". What follows a colon is a reason and stays.
+    /// "/srv/a.txt -> /srv/b.txt" is "a.txt to b.txt". The reason of a failure, after a colon, is left out.
     /// </summary>
     public static string FileNames(string detail)
     {
         var end = detail.IndexOf(": ", StringComparison.Ordinal);
-        var (paths, reason) = end < 0 ? (detail, "") : (detail[..end], detail[end..]);
+        var paths = end < 0 ? detail : detail[..end];
         static string Name(string path) => path.TrimEnd('/', '\\') is { Length: > 0 } whole ? whole[(whole.LastIndexOfAny(['/', '\\']) + 1)..] : path;
-        return string.Join(" to ", paths.Split(" -> ").Select(Name).Distinct()) + reason;
+        return string.Join(" to ", paths.Split(" -> ").Select(Name).Distinct());
     }
 
     /// <summary>Who has asked, in words: "token:deploy" is the token of that name.</summary>
