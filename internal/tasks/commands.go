@@ -29,10 +29,8 @@ say "root=$root"
 const shNeedsRoot = `if [ "$root" = 0 ]; then say error=root; exit 77; fi
 `
 
-// linuxUpdates finds the package manager and defines how it is asked. Without
-// root, apt and pacman work on a copy of their lists; the others can't look for
-// new updates then.
-const linuxUpdates = `m=
+// linuxManager finds the package manager.
+const linuxManager = `m=
 if has apt-get && has dpkg-query && dpkg-query -W apt >/dev/null 2>&1; then m=apt
 elif has zypper; then m=zypper
 elif has dnf; then m=dnf
@@ -42,7 +40,11 @@ elif has apk; then m=apk
 fi
 say "manager=$m"
 if [ -z "$m" ]; then exit 1; fi
-o=
+`
+
+// linuxUpdates defines how it is asked. Without root, apt and pacman work on a
+// copy of their lists; the others can't look for new updates then.
+const linuxUpdates = linuxManager + `o=
 copy() {
   d=$(mktemp -d /tmp/fleet-updates.XXXXXX) || return 1
   trap 'rm -rf "$d"' 0

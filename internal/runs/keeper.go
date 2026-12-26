@@ -121,6 +121,13 @@ func (k *Keeper) Active() int {
 	return len(k.active)
 }
 
+// Closing reports whether Close was called.
+func (k *Keeper) Closing() bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.closed
+}
+
 // Close stops every run of this process and waits for them. No more can be
 // started then.
 func (k *Keeper) Close() {

@@ -27,8 +27,8 @@ import (
 type m = map[string]any
 
 var quick = taskTimes{
-	poll: 20 * time.Millisecond, maxPoll: 50 * time.Millisecond, silence: time.Minute,
-	restartPoll: 10 * time.Millisecond, restartLimit: 400 * time.Millisecond, answer: 5 * time.Second,
+	Poll: 20 * time.Millisecond, MaxPoll: 50 * time.Millisecond, Silence: time.Minute,
+	RestartPoll: 10 * time.Millisecond, RestartLimit: 400 * time.Millisecond, Answer: 5 * time.Second,
 }
 
 func withTimes(times taskTimes) func(*Options) { return func(o *Options) { o.times = times } }
@@ -308,7 +308,7 @@ func TestRestartTask(t *testing.T) {
 			t.Parallel()
 			times := quick
 			if c.up != 0 {
-				times.restartLimit = 20 * time.Second
+				times.RestartLimit = 20 * time.Second
 			}
 			h := newHarness(t, withTimes(times))
 			h.addServer(t, linux("web"))
@@ -353,7 +353,7 @@ func TestRestartIsFollowedByTheNextDaemon(t *testing.T) {
 	t.Parallel()
 	daemon := newController(t)
 	times := quick
-	times.restartLimit = time.Minute
+	times.RestartLimit = time.Minute
 	h := newHarnessOn(t, daemon, withTimes(times))
 	h.addServer(t, linux("web"))
 	h.addServer(t, linux("later"))

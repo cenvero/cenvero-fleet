@@ -219,21 +219,16 @@ func (s Store) WriteAnswer(id string, question int, answer Answer) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(s.Path(id), ".answer-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	_, err = tmp.Write(data)
-	if closeErr := tmp.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	// Unlike a rename, a link never takes the place of an earlier answer.
-	if err = os.Link(tmp.Name(), s.answerPath(id, question)); errors.Is(err, fs.ErrExist) {
+	file, err := os.OpenFile(s.answerPath(id, question), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, fs.ErrExist) {
 		return ErrNotAsked
+	}
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(data) // half of it is no answer to ReadAnswer
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
 	}
 	return err
 }

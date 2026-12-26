@@ -1,0 +1,61 @@
+name: Add a person
+about: Makes an account for somebody who signs in with an SSH key. If a step fails, everything is taken back.
+inputs:
+  person:
+    label: Name of the account
+    about: Small letters, digits, - and _.
+  key:
+    label: Public SSH key
+    about: One line that begins with ssh-ed25519, ssh-rsa or the like.
+  admin:
+    label: May do everything on the server
+    about: With yes, sudo asks for no password.
+    choices: ["no", "yes"]
+    default: "no"
+on_fail: rollback
+steps:
+  - name: The account
+    systems: linux
+    check: id -- "$person"
+    apply: |
+      PATH="$PATH:/usr/sbin:/sbin"
+      case "$person" in ""|[!a-z_]*|*[!a-z0-9_-]*) echo "This cannot be the name of an account: $person" >&2; exit 1 ;; esac
+      if command -v useradd >/dev/null 2>&1; then
+        useradd --create-home --shell "$(command -v bash || echo /bin/sh)" "$person"
+      else
+        adduser -D "$person" && echo "$person:*" | chpasswd -e
+      fi
+    rollback: |
+      PATH="$PATH:/usr/sbin:/sbin"
+      if command -v userdel >/dev/null 2>&1; then userdel --remove "$person"; else deluser --remove-home "$person"; fi
+  - name: The key
+    systems: linux
+    check: |
+      home=$(getent passwd "$person" | cut -d: -f6)
+      grep -qxF -- "$key" "$home/.ssh/authorized_keys"
+    apply: |
+      case "$key" in ssh-*|ecdsa-*|sk-*) ;; *) echo "This is not a public SSH key" >&2; exit 1 ;; esac
+      if [ "$(printf '%s\n' "$key" | wc -l)" -ne 1 ]; then echo "The key has to be one line" >&2; exit 1; fi
+      su -s /bin/sh "$person" -c '
+        umask 077
+        f=$HOME/.ssh/authorized_keys
+        mkdir -p "$HOME/.ssh" || exit 1
+        if [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then echo >> "$f"; fi
+        printf "%s\n" "$key" >> "$f"'
+    rollback: |
+      su -s /bin/sh "$person" -c '
+        umask 077
+        f=$HOME/.ssh/authorized_keys
+        grep -vxF -- "$key" "$f" > "$f.new"
+        cat "$f.new" > "$f" && rm -f "$f.new"'
+  - name: The rights
+    systems: linux
+    check: test "$admin" = no || test -e "/etc/sudoers.d/fleet-$(echo "$person" | tr . _)"
+    apply: |
+      PATH="$PATH:/usr/sbin:/sbin"
+      if ! command -v visudo >/dev/null 2>&1; then echo "There is no sudo on this server" >&2; exit 1; fi
+      f=/etc/sudoers.d/fleet-$(echo "$person" | tr . _)
+      umask 337
+      printf '%s ALL=(ALL) NOPASSWD: ALL\n' "$person" > "$f.new"
+      if visudo -cf "$f.new"; then mv "$f.new" "$f"; else rm -f "$f.new"; exit 1; fi
+    rollback: rm -f "/etc/sudoers.d/fleet-$(echo "$person" | tr . _)"

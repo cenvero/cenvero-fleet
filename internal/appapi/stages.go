@@ -401,12 +401,12 @@ func (a *API) addServer(ctx context.Context, s *staged, req addRequest, isNew bo
 		return stagesEnd{Error: installError(err, req), Details: hide(err.Error())}
 	}
 	s.begin("Agent started", "answer", "Waiting for the agent")
-	for until := time.Now().Add(a.times.answer); ; {
+	for until := time.Now().Add(a.times.Answer); ; {
 		if err = app.ReconnectServer(req.Name, false); err == nil {
 			s.set(func(last *stageInfo) { last.Summary = "The agent answers" })
 			return stagesEnd{OK: true}
 		}
-		if time.Now().After(until) || !a.pause(a.times.poll) {
+		if time.Now().After(until) || !a.worker().Pause(a.times.Poll) {
 			break
 		}
 	}

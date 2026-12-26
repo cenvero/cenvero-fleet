@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/serverwork"
 	"github.com/cenvero/fleet/internal/tasks"
 )
 
@@ -23,30 +24,21 @@ import (
 // `fleet service` and `fleet fw`.
 
 // taskTimes are the waiting times of tasks, shorter in tests.
-type taskTimes struct {
-	// poll is the time between two looks at an installation, at first; it
-	// grows to maxPoll.
-	poll, maxPoll time.Duration
-	// silence is how long a server on which updates are installed may be out
-	// of reach before nobody waits for it any more.
-	silence time.Duration
-	// restartPoll is the time between two looks whether a server is back, and
-	// restartLimit how long it has for it.
-	restartPoll, restartLimit time.Duration
-	// answer is how long a server has to answer such a look.
-	answer time.Duration
-}
+type taskTimes serverwork.Times
 
-var defaultTaskTimes = taskTimes{
-	poll: time.Second, maxPoll: 5 * time.Second, silence: 24 * time.Hour,
-	restartPoll: 3 * time.Second, restartLimit: 10 * time.Minute, answer: 20 * time.Second,
+var defaultTaskTimes = taskTimes(serverwork.DefaultTimes)
+
+// worker follows what goes on at servers without the daemon. ctx of a run does
+// not end it, only the daemon does.
+func (a *API) worker() serverwork.Worker {
+	return serverwork.Worker{Ctx: a.ctx, App: a.app, Times: serverwork.Times(a.times), Clean: a.redactText}
 }
 
 // Limits of the commands. An agent ends one after 10 minutes anyway.
 var taskLimits = map[string]int{tasks.CheckUpdates: 480, tasks.DiskSpace: 240, tasks.Compare: 60, tasks.Restart: 60}
 
 // noAnswerText is the summary for a server that cannot be reached.
-const noAnswerText = "No answer"
+const noAnswerText = serverwork.NoAnswer
 
 // stageable reports whether a task can wait for an approval: one that is done
 // with a single `fleet exec`.
@@ -171,7 +163,7 @@ func (a *API) execTask(ctx context.Context, run *taskRun, server, goos string) (
 		if ctx.Err() != nil {
 			return taskResult{State: taskCancelled, Summary: "Stopped"}, true
 		}
-		return failedTask(whyNoAnswer(o.Error), o.Error), true
+		return failedTask(serverwork.WhyNoAnswer(o.Error), o.Error), true
 	}
 	r := tasks.Read(task, goos, params, tasks.Output{Stdout: o.Stdout, Stderr: o.Stderr, ExitCode: o.ExitCode, TimedOut: o.Status == execTimeout})
 	return fromTask(r), o.Status == execTimeout || o.Signal != ""
@@ -181,31 +173,12 @@ func fromTask(r tasks.Result) taskResult {
 	return taskResult{State: r.State, Summary: r.Summary, Value: r.Value, Details: r.Details}
 }
 
-// whyNoAnswer says in a few words why a server could not be asked.
-func whyNoAnswer(text string) string {
-	lower := strings.ToLower(text)
-	has := func(parts ...string) bool {
-		return slices.ContainsFunc(parts, func(p string) bool { return strings.Contains(lower, p) })
-	}
-	switch {
-	case has("host key"):
-		return "Its identity has changed, so fleet did not connect"
-	case has("too old"):
-		return "Needs a newer agent"
-	case has("unable to authenticate", "unauthorized", "forbidden"):
-		return "It did not let fleet in"
-	case has("dial", "refused", "timeout", "timed out", "deadline", "unreachable", "no route", "not connected", "eof", "reset by", "broken pipe", "closed", "no such host", "connection"):
-		return noAnswerText
-	}
-	return "The agent reported an error"
-}
-
 func (a *API) agentVersion(ctx context.Context, server string) taskResult {
-	ctx, cancel := context.WithTimeout(ctx, a.times.answer)
+	ctx, cancel := context.WithTimeout(ctx, a.times.Answer)
 	defer cancel()
 	hello, err := a.app.ProbeAgent(ctx, server)
 	if err != nil {
-		return failedTask(whyNoAnswer(err.Error()), a.redactText(err.Error()))
+		return failedTask(serverwork.WhyNoAnswer(err.Error()), a.redactText(err.Error()))
 	}
 	return taskResult{State: tasks.Done, Summary: hello.AgentVersion, Value: tasks.Text{Text: hello.AgentVersion}}
 }
@@ -229,7 +202,7 @@ func (a *API) doService(server, unit, action string) taskResult {
 		case strings.Contains(lower, "service_control_failed"):
 			return failedTask(tasks.Reason(text, name+" could not be "+past(action)), text)
 		}
-		return failedTask(whyNoAnswer(text), text)
+		return failedTask(serverwork.WhyNoAnswer(text), text)
 	}
 	a.events.notify(topicOverview, topicInsights, topicHistory)
 	state := ""
@@ -306,7 +279,7 @@ func (a *API) doPort(run *taskRun, server, port string) taskResult {
 	if reason := tasks.Reason(text, ""); reason != "" {
 		return failedTask(reason, text)
 	}
-	if why := whyNoAnswer(text); why == noAnswerText {
+	if why := serverwork.WhyNoAnswer(text); why == noAnswerText {
 		return failedTask(why, text)
 	}
 	return failedTask("The firewall did not accept it", text)
@@ -314,35 +287,20 @@ func (a *API) doPort(run *taskRun, server, port string) taskResult {
 
 // ---- restart ----
 
-// bootID asks a server which start of its system this is.
-func (a *API) bootID(server, goos string) (string, error) {
-	ctx, cancel := context.WithTimeout(a.ctx, a.times.answer)
-	defer cancel()
-	r, err := a.app.ExecCommandContext(ctx, server, tasks.BootID(goos))
-	if err != nil {
-		return "", err
-	}
-	id := tasks.ReadBootID(r.Stdout)
-	if id == "" {
-		return "", errors.New("the server does not say when it was started: " + strings.TrimSpace(r.Stderr))
-	}
-	return id, nil
-}
-
 // restartServer restarts a server and waits until it runs a new start of its
-// system. That it answers proves nothing: it does so until it goes down.
+// system.
 func (a *API) restartServer(run *taskRun, s *taskState, goos string) taskResult {
 	began := s.Started
 	details := ""
 	if !s.found {
-		if id, err := a.installingOn(s.Server); err != nil {
+		if id, err := a.worker().InstallingOn(s.Server); err != nil {
 			return failedTask("Fleet could not see whether updates are being installed", err.Error())
 		} else if id != 0 {
 			return refusedTask("Updates are being installed there right now", "")
 		}
-		boot, err := a.bootID(s.Server, goos)
+		boot, err := a.worker().BootID(s.Server, goos)
 		if err != nil {
-			return failedTask(whyNoAnswer(err.Error()), a.redactText(err.Error()))
+			return failedTask(serverwork.WhyNoAnswer(err.Error()), a.redactText(err.Error()))
 		}
 		if !run.req.RequireApproval {
 			began = time.Now().UTC()
@@ -358,91 +316,20 @@ func (a *API) restartServer(run *taskRun, s *taskState, goos string) taskResult 
 		}
 		details = result.Details
 	}
-	deadline := began.Add(a.times.restartLimit)
-	if s.found {
-		deadline = laterOf(deadline, time.Now().Add(a.times.restartLimit/20))
-	}
-	answered := false
-	for first := true; ; first = false {
-		if !first || !s.found {
-			if !a.pause(a.times.restartPoll) {
-				return taskResult{State: taskRunning}
-			}
-		}
-		boot, err := a.bootID(s.Server, goos)
-		if answered = err == nil; answered && !tasks.SameBoot(boot, s.Boot) {
-			a.events.notify(topicOverview, topicInsights, topicHistory)
-			if s.found && first {
-				return taskResult{State: tasks.Done, Summary: "Back"} // it may have been for long
-			}
-			return taskResult{State: tasks.Done, Summary: "Back after " + plainDuration(time.Since(began))}
-		}
-		if time.Now().After(deadline) {
-			break
-		}
-	}
-	if answered {
-		return failedTask("It did not restart", details)
-	}
-	return failedTask("No answer since the restart", details)
+	return a.settle(a.worker().AwaitRestart(s.Server, goos, s.Boot, began, s.found, details))
 }
 
-func laterOf(a, b time.Time) time.Time {
-	if a.After(b) {
-		return a
+// settle turns the outcome of something that went on without the daemon into a
+// result, which the hub does not use when the daemon is stopping.
+func (a *API) settle(o serverwork.Outcome) taskResult {
+	if o.Stopped {
+		return taskResult{State: taskRunning}
 	}
-	return b
-}
-
-// pause waits, and returns false when the daemon stops.
-func (a *API) pause(d time.Duration) bool {
-	select {
-	case <-a.ctx.Done():
-		return false
-	case <-time.After(d):
-		return true
-	}
-}
-
-func plainDuration(d time.Duration) string {
-	seconds := max(int(d.Round(time.Second)/time.Second), 1)
-	switch {
-	case seconds == 1:
-		return "1 second"
-	case seconds < 120:
-		return fmt.Sprintf("%d seconds", seconds)
-	}
-	return fmt.Sprintf("%d minutes", (seconds+30)/60)
+	a.events.notify(topicOverview, topicInsights, topicHistory)
+	return fromTask(o.Result)
 }
 
 // ---- installing updates ----
-
-// installingOn returns the background job that installs updates on a server
-// right now, whoever started it, or 0.
-func (a *API) installingOn(server string) (int, error) {
-	jobs, err := a.app.Jobs().List()
-	if err != nil {
-		return 0, err
-	}
-	for _, job := range jobs {
-		if job.Server == server && job.Task == tasks.InstallUpdates && job.Status == core.JobRunning {
-			// What the list says may be old.
-			if now, err := a.app.Jobs().Check(a.jobExec(), job.ID); err != nil || now.Status == core.JobRunning {
-				return job.ID, nil
-			}
-		}
-	}
-	return 0, nil
-}
-
-func (a *API) jobExec() core.ExecFunc {
-	return func(server, command string) (string, int, error) {
-		ctx, cancel := context.WithTimeout(a.ctx, 6*a.times.answer)
-		defer cancel()
-		r, err := a.app.ExecCommandContext(ctx, server, command)
-		return r.Stdout, r.ExitCode, err
-	}
-}
 
 // installUpdates installs updates as a background job of the server, which
 // neither the daemon nor the agent nor the connection can end. ctx of the run
@@ -454,7 +341,7 @@ func (a *API) installUpdates(run *taskRun, s *taskState, goos string) taskResult
 	if s.Job == 0 {
 		problem := ""
 		if !s.found {
-			if id, err := a.installingOn(s.Server); err != nil {
+			if id, err := a.worker().InstallingOn(s.Server); err != nil {
 				return failedTask("Fleet could not see whether updates are being installed already", err.Error())
 			} else if id != 0 {
 				return refusedTask("Updates are being installed there already", "")
@@ -475,7 +362,7 @@ func (a *API) installUpdates(run *taskRun, s *taskState, goos string) taskResult
 		case id == 0 && strings.Contains(problem, "nothing was started"):
 			return failedTask("The installation could not be started there", problem)
 		case id == 0:
-			return failedTask(whyNoAnswer(problem), problem)
+			return failedTask(serverwork.WhyNoAnswer(problem), problem)
 		}
 		if err := a.tasks.update(run, s, true, func(s *taskState) { s.Job = id }); err != nil {
 			logEndpoint("a task could not be recorded: %v", err) // installJob finds it again
@@ -529,69 +416,16 @@ func (a *API) installJob(s *taskState) (int, error) {
 }
 
 func (a *API) followInstall(run *taskRun, s *taskState, goos string) taskResult {
-	jobs, exec := a.app.Jobs(), a.jobExec()
-	wait, lastAnswer := a.times.poll, time.Now()
-	announced := false
-	for {
-		if !a.pause(wait) {
-			return taskResult{State: taskRunning}
-		}
-		wait = min(wait*3/2, a.times.maxPoll)
-		job, err := jobs.Check(exec, s.Job)
-		if err == nil && job.Status == core.JobLost {
-			a.notifyInstalled()
-			return failedTask("It was broken off before it was finished", job.LostReason)
-		}
-		var log core.JobLogChunk
-		if err == nil && (job.Status == core.JobDone || !announced) {
-			_, log, err = jobs.ReadLog(exec, s.Job, -1)
-		}
-		if err != nil {
-			if _, gone := jobs.Get(s.Job); gone != nil {
-				return failedTask("The installation is not on record any more, so its outcome is not known", gone.Error())
-			}
-			if time.Since(lastAnswer) > a.times.silence {
-				return failedTask("No answer for a day, so the outcome is not known", a.redactText(err.Error()))
-			}
-			_ = a.tasks.update(run, s, false, func(s *taskState) {
-				s.Summary = "Installing, but there is no connection right now"
-			})
-			announced = false
-			continue
-		}
-		lastAnswer = time.Now()
-		if job.Status == core.JobDone {
-			r := fromTask(tasks.Read(tasks.InstallUpdates, goos, nil, tasks.Output{Stdout: log.Output, ExitCode: job.ExitCode}))
-			r.Details = a.redactCommand(r.Details)
-			a.notifyInstalled()
-			return r
-		}
-		if !announced {
-			announced = a.announceInstall(run, s, goos, log.Output)
-		}
-	}
+	return a.settle(a.worker().FollowInstall(s.Job, goos, a.announce(run, s)))
 }
 
-func (a *API) notifyInstalled() { a.events.notify(topicOverview, topicInsights, topicHistory) }
-
-// announceInstall says how many updates are being installed, once the output
-// tells.
-func (a *API) announceInstall(run *taskRun, s *taskState, goos, output string) bool {
-	n, ok := tasks.Installing(goos, output)
-	summary := "Looking for updates to install"
-	if ok {
-		summary = fmt.Sprintf("Installing %d updates", n)
-		switch n {
-		case 0:
-			summary = "Finishing"
-		case 1:
-			summary = "Installing 1 update"
+// announce returns the function that says how far an installation is.
+func (a *API) announce(run *taskRun, s *taskState) func(string) {
+	return func(summary string) {
+		if summary != s.Summary {
+			_ = a.tasks.update(run, s, false, func(s *taskState) { s.Summary = summary })
 		}
 	}
-	if summary != s.Summary {
-		_ = a.tasks.update(run, s, false, func(s *taskState) { s.Summary = summary })
-	}
-	return ok
 }
 
 // installOnWindows has the updates installed by a scheduled task of the server
@@ -607,38 +441,5 @@ func (a *API) installOnWindows(run *taskRun, s *taskState) taskResult {
 			return result
 		}
 	}
-	wait, lastAnswer, seen := a.times.poll, time.Now(), false
-	for {
-		if !a.pause(wait) {
-			return taskResult{State: taskRunning}
-		}
-		wait = min(wait*3/2, a.times.maxPoll)
-		output, _, err := a.jobExec()(s.Server, tasks.WindowsUpdateState())
-		if err != nil {
-			if time.Since(lastAnswer) > a.times.silence {
-				return failedTask("No answer for a day, so the outcome is not known", a.redactText(err.Error()))
-			}
-			continue
-		}
-		lastAnswer = time.Now()
-		if tasks.OlderInstall(output, time.Since(s.Started)) {
-			return failedTask("The installation could not be started there", a.redactCommand(output))
-		}
-		if strings.Contains(output, "fleet:installed=") {
-			r := fromTask(tasks.Read(tasks.InstallUpdates, goos, nil, tasks.Output{Stdout: output}))
-			r.Details = a.redactCommand(r.Details)
-			a.notifyInstalled()
-			return r
-		}
-		// Twice, as the task may just be starting.
-		if !strings.Contains(output, "fleet:running=1") {
-			if seen {
-				return failedTask("It was broken off before it was finished", a.redactCommand(output))
-			}
-			seen = true
-			continue
-		}
-		seen = false
-		a.announceInstall(run, s, goos, output)
-	}
+	return a.settle(a.worker().FollowWindowsInstall(s.Server, s.Started, a.announce(run, s)))
 }

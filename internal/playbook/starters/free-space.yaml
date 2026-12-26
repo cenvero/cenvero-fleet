@@ -1,0 +1,28 @@
+name: Free disk space
+about: Deletes the installation files of packages that are installed already, and logs that were put away some time ago. Nothing that is in use is touched.
+inputs:
+  days:
+    label: Keep logs for this many days
+    default: "14"
+steps:
+  - name: Installation files
+    systems: linux
+    check: |
+      test -z "$(find /var/cache/apt/archives /var/cache/dnf /var/cache/libdnf5 /var/cache/yum /var/cache/zypp/packages /var/cache/pacman/pkg /var/cache/apk -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.pkg.tar*' -o -name '*.apk' \) 2>/dev/null | head -n 1)"
+    apply: |
+      if command -v apt-get >/dev/null 2>&1; then apt-get clean; fi
+      find /var/cache/dnf /var/cache/libdnf5 /var/cache/yum /var/cache/zypp/packages /var/cache/pacman/pkg /var/cache/apk -type f \( -name '*.rpm' -o -name '*.pkg.tar*' -o -name '*.apk' \) -exec rm -f {} + 2>/dev/null
+      true
+  - name: Old logs
+    systems: linux
+    check: |
+      case "$days" in ""|*[!0-9]*) exit 1 ;; esac
+      test -z "$(find /var/log -type f \( -name '*.gz' -o -name '*.xz' -o -name '*.bz2' -o -name '*.zst' -o -name '*.old' -o -name '*.[0-9]' -o -name '*@*.journal*' \) -mtime "+$days" 2>/dev/null | head -n 1)"
+    apply: |
+      case "$days" in ""|*[!0-9]*) echo "This is not a number of days: $days" >&2; exit 1 ;; esac
+      if command -v journalctl >/dev/null 2>&1; then journalctl -q --vacuum-time="${days}d"; fi
+      find /var/log -type f \( -name '*.gz' -o -name '*.xz' -o -name '*.bz2' -o -name '*.zst' -o -name '*.old' -o -name '*.[0-9]' \) -mtime "+$days" -exec rm -f {} +
+  - name: What is free now
+    systems: [linux, darwin]
+    check: df -h /
+    apply: df -h /

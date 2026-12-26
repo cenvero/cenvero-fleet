@@ -105,7 +105,7 @@ type Question struct {
 // Recap is the outcome on one server.
 type Recap struct {
 	Server      string `json:"server"`
-	Status      string `json:"status"` // ok, changed, failed or unreachable; "" while running
+	Status      string `json:"status"` // ok, changed, failed, unreachable or skipped; "" while running
 	OK          int    `json:"ok"`     // includes the changed ones, as in Ansible's recap
 	Changed     int    `json:"changed"`
 	Failed      int    `json:"failed"`
@@ -126,6 +126,14 @@ func (r *Recap) Settle() {
 		r.Status = StatusChanged
 	default:
 		r.Status = StatusOK
+	}
+}
+
+// SettleSteps is Settle for Fleet's own playbooks, which also say when nothing
+// at all was done on a server, for example because the run ended before.
+func (r *Recap) SettleSteps() {
+	if r.Settle(); r.Status == StatusOK && r.OK == 0 && r.Skipped > 0 {
+		r.Status = StatusSkipped
 	}
 }
 
@@ -201,6 +209,11 @@ const (
 type Undo struct {
 	Status  string `json:"status"`
 	Message string `json:"message"`
+
+	// The technical side, for the command line.
+	ExitCode int    `json:"-"`
+	Stderr   string `json:"-"`
+	Detail   string `json:"-"`
 }
 
 // Output is text from Ansible that belongs to no task, such as a warning.
@@ -320,7 +333,7 @@ func (d *Detail) recap() []Recap {
 	}
 	if Finished(d.State) {
 		for i := range recap {
-			recap[i].Settle()
+			recap[i].SettleSteps()
 		}
 	}
 	return recap

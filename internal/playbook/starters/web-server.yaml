@@ -1,0 +1,65 @@
+name: Set up a web server
+about: Installs nginx and shows a page of your own. For Debian, Ubuntu, Fedora and systems like them.
+inputs:
+  heading:
+    label: Heading of the page
+    default: It works
+  text:
+    label: Text of the page
+    default: This page comes from Cenvero Fleet.
+  port:
+    label: Port
+    default: "80"
+on_fail: rollback
+steps:
+  - name: Install nginx
+    package:
+      name: nginx
+      state: installed
+  - name: A folder for the page
+    check: test -d /var/www/html
+    apply: |
+      mkdir -p /var/www/html
+      if command -v restorecon >/dev/null 2>&1; then restorecon -R /var/www; fi
+    rollback: rmdir /var/www/html
+  - name: The page
+    file:
+      to: /var/www/html/index.html
+      text: |
+        <!doctype html>
+        <html lang="en">
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width">
+        <title>{{heading}}</title>
+        <style>body { font: 1.1rem/1.6 system-ui, sans-serif; max-width: 40rem; margin: 20vh auto; padding: 0 1.5rem; }</style>
+        <h1>{{heading}}</h1>
+        <p>{{text}}</p>
+        </html>
+      values: true
+      mode: "0644"
+  - name: Tell nginx about it
+    file:
+      to: /etc/nginx/conf.d/fleet-page.conf
+      text: |
+        server {
+            listen {{port}};
+            server_name _;
+            root /var/www/html;
+            index index.html;
+        }
+      values: true
+      mode: "0644"
+  - name: Start nginx
+    service:
+      name: nginx
+      state: running
+      at_boot: true
+  - name: Use the new settings
+    service:
+      name: nginx
+      state: reloaded
+    if_changed: Tell nginx about it
+  - name: It answers
+    wait:
+      port: "{{port}}"
+      for: 30s

@@ -144,6 +144,7 @@ type report struct {
 	updates  []string // the values of all update= lines
 	done     []string // ... done=
 	sizes    []string // ... size=
+	packages []string // ... package=
 	rest     string   // everything that is no fleet: line
 }
 
@@ -171,6 +172,8 @@ func parseReport(stdout string) report {
 			r.done = append(r.done, value)
 		case name == "size":
 			r.sizes = append(r.sizes, value)
+		case name == "package":
+			r.packages = append(r.packages, value)
 		case name == "listed" && section == "after":
 			r.fields["after-listed"] = value
 		default:

@@ -71,6 +71,21 @@ func (a *App) requireExecInput(ctx context.Context, server *ServerRecord, needs 
 	return &AgentTooOldError{Server: server.Name, Needs: needs}
 }
 
+// HidesVariables reports whether the agent on a server takes variables apart
+// from the command, so that no other user of the server can see them.
+func (a *App) HidesVariables(ctx context.Context, serverName string) (bool, error) {
+	server, err := a.GetServer(serverName)
+	if err != nil {
+		return false, err
+	}
+	if !slices.Contains(server.Capabilities, proto.CapabilityExecEnv) {
+		if err := a.askAgent(ctx, &server); err != nil {
+			return false, err
+		}
+	}
+	return slices.Contains(server.Capabilities, proto.CapabilityExecEnv), nil
+}
+
 // ExecCommandInputContext runs command, or the script in input, on a server.
 // The variables of input.Env reach the whole command: an agent advertising
 // proto.CapabilityExecEnv sets them on the process, so the values never appear

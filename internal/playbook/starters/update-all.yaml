@@ -1,0 +1,14 @@
+name: Update all servers
+about: Takes one server after the other, installs its updates, restarts it if it needs that, and goes on once it answers. It stops at the first server on which something goes wrong.
+rollout:
+  at_once: 1
+  stop_after: 1
+steps:
+  - name: Install the updates
+    updates: all
+  - name: Restart if needed
+    restart: if_needed
+  - name: It answers
+    wait:
+      command: exit 0
+      for: 5m
