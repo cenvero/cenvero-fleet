@@ -43,8 +43,10 @@ public sealed partial class TilePanel : Panel
 {
     public double Gap { get; set; } = 16;
     public double Narrowest { get; set; } = 400;
+    /// <summary>No more columns than this, however wide it is.</summary>
+    public int Most { get; set; } = 99;
 
-    private int Columns(double width) => Math.Clamp((int)((width + Gap) / (Narrowest + Gap)), 1, Math.Max(1, Children.Count));
+    private int Columns(double width) => Math.Clamp((int)((width + Gap) / (Narrowest + Gap)), 1, Math.Min(Most, Math.Max(1, Children.Count)));
 
     protected override Size MeasureOverride(Size available)
     {

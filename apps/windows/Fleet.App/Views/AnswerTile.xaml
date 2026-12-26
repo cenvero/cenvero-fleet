@@ -6,8 +6,8 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:c="using:Fleet.App.Controls">
-    <Border x:Name="Outside" Padding="22,18,22,20" Style="{StaticResource Panel}">
-        <StackPanel Spacing="14">
+    <Border x:Name="Outside" Style="{StaticResource Tile}">
+        <StackPanel Spacing="18">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
@@ -15,12 +15,12 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <ProgressRing x:Name="Busy" Width="18" Height="18" Margin="0,0,12,0" VerticalAlignment="Center" IsActive="False" Visibility="Collapsed" />
-                <TextBlock x:Name="TitleText" Grid.Column="1" Style="{StaticResource Title}" />
+                <TextBlock x:Name="TitleText" Grid.Column="1" Style="{StaticResource CardTitle}" />
                 <Button x:Name="ReviewButton" Grid.Column="2" Click="Review" Content="Review" Visibility="Collapsed" />
             </Grid>
-            <c:FlowPanel x:Name="Names" Gap="6" />
+            <c:FlowPanel x:Name="Names" Gap="8" />
             <ScrollViewer x:Name="Said" MaxHeight="320" HorizontalScrollMode="Disabled" VerticalScrollBarVisibility="Auto">
-                <TextBlock x:Name="OutputText" Style="{StaticResource Code}" IsTextSelectionEnabled="True" LineHeight="20" TextWrapping="Wrap" />
+                <TextBlock x:Name="OutputText" Style="{StaticResource Code}" IsTextSelectionEnabled="True" TextWrapping="Wrap" />
             </ScrollViewer>
         </StackPanel>
     </Border>

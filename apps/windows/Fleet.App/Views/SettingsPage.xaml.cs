@@ -122,5 +122,4 @@ public sealed partial class SettingsPage : Page
         ShowToggles();
     }
 
-    private void ShowToggles() => (NotifyText.Text, TrayText.Text) = (Notify.IsOn ? "On" : "Off", Tray.IsOn ? "On" : "Off");
 }

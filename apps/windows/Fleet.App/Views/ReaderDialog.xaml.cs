@@ -23,6 +23,20 @@ public sealed partial class ReaderDialog : ContentDialog
         catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { Say("This file is missing", "Download the app again."); }
     }
 
+    /// <summary>A text that is here already.</summary>
+    public static ReaderDialog Of(string title, string text)
+    {
+        var dialog = new ReaderDialog(title, "", isText: true);
+        dialog.Words.Text = text;
+        return dialog;
+    }
+
+    private ReaderDialog(string title, string _, bool isText)
+    {
+        InitializeComponent();
+        (Title, Facts.Visibility, Words.Visibility, Busy.IsActive) = (title, Visibility.Collapsed, isText ? Visibility.Visible : Visibility.Collapsed, false);
+    }
+
     private async void Read(FleetClient client, string server, FileEntry entry)
     {
         try

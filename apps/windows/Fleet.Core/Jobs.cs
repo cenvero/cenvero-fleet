@@ -307,6 +307,32 @@ public static class Known
     public static string Service(string unit) => Services.GetValueOrDefault(Short(unit), Short(unit));
     public static string Port(int port) => Ports.GetValueOrDefault(port, $"Port {port}");
 
+    private static readonly (string Path, string Words)[] Folders =
+    [
+        ("/var/log", "Logs"), ("/var/lib/postgresql", "Databases"), ("/var/lib/mysql", "Databases"), ("/var/lib/mongodb", "Databases"), ("/var/lib/docker", "Containers"), ("/var/lib/containerd", "Containers"),
+        ("/var/cache", "Downloaded packages"), ("/var/backups", "Backups"), ("/var/www", "Websites"), ("/var/lib", "Data of programs"), ("/var/tmp", "Temporary files"), ("/tmp", "Temporary files"),
+        ("/home", "Home folders"), ("/root", "Home folders"), ("/Users", "Home folders"), ("/usr", "Programs"), ("/opt", "Programs"), ("/Applications", "Programs"), ("/Library", "Data of programs"), ("/srv", "What it serves"), ("/boot", "The system"), ("/swap", "Swap file"),
+        (@"C:\Windows", "Windows"), (@"C:\Program Files", "Programs"), (@"C:\ProgramData", "Data of programs"), (@"C:\Users", "Home folders"), (@"C:\inetpub", "Websites"), (@"C:\pagefile.sys", "Swap file"),
+    ];
+
+    /// <summary>What is in a folder, as people call it; for others their own name.</summary>
+    public static string Folder(string path)
+    {
+        foreach (var (known, words) in Folders)
+            if (path.StartsWith(known, StringComparison.OrdinalIgnoreCase) && (path.Length == known.Length || path[known.Length] is '/' or '\\' or '.' or ' ')) return words;
+        var name = path.TrimEnd('/', '\\');
+        return name.Length == 0 ? path : name[(name.LastIndexOfAny(['/', '\\']) + 1)..];
+    }
+
+    /// <summary>The largest of what was measured in words, each word once, and the rest of what is used as one.</summary>
+    public static List<(string Words, long Bytes)> Largest(IEnumerable<JobItem> items, long used, int most = 2)
+    {
+        List<(string, long)> parts = [.. items.GroupBy(i => Folder(i.Path)).Select(g => (g.Key, g.Sum(i => i.Bytes))).OrderByDescending(p => p.Item2).Take(most)];
+        var rest = used - parts.Sum(p => p.Item2);
+        if (rest > 0) parts.Add(("The rest", rest));
+        return parts;
+    }
+
     /// <summary>Whether a service is worth showing without being asked.</summary>
     public static bool Matters(Api.Service service) => service.Tracked || service.Failed || (service.IsRunning && Services.ContainsKey(Short(service.Name)));
 }

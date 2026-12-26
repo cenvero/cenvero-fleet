@@ -8,7 +8,7 @@ public sealed partial class StepList : StackPanel
 {
     private readonly List<(string Stage, StateSign Sign, TextBlock Title, TextBlock More)> lines = [];
 
-    public StepList() => Spacing = 16;
+    public StepList() => Spacing = 20;
 
     /// <summary>The steps there will be, in their order.</summary>
     public void Plan(params (string Stage, string Title)[] steps)
@@ -18,11 +18,11 @@ public sealed partial class StepList : StackPanel
         foreach (var (stage, title) in steps)
         {
             var sign = new StateSign { VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 1, 0, 0) };
-            var words = new TextBlock { Text = title, Style = Paint.Style("Plain"), FontSize = 15, Opacity = 0.65 };
-            var more = new TextBlock { Style = Paint.Style("Reading"), FontSize = 13, Visibility = Visibility.Collapsed };
+            var words = new TextBlock { Text = title, Style = Paint.Style("Plain"), FontSize = 16, Opacity = 0.65 };
+            var more = new TextBlock { Style = Paint.Style("Reading"), Visibility = Visibility.Collapsed };
             var text = new StackPanel { Spacing = 1, Children = { words, more } };
             Grid.SetColumn(text, 1);
-            Children.Add(new Grid { ColumnSpacing = 14, ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition() }, Children = { sign, text } });
+            Children.Add(new Grid { ColumnSpacing = 18, ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition() }, Children = { sign, text } });
             lines.Add((stage, sign, words, more));
         }
     }

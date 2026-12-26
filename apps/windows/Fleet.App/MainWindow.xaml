@@ -29,46 +29,29 @@
             <KeyboardAccelerator Key="Left" Invoked="BackKey" Modifiers="Menu" />
         </Grid.KeyboardAccelerators>
 
+        <Border Grid.RowSpan="2" Background="{ThemeResource Canvas}" />
+        <c:Backdrop Grid.RowSpan="2" />
         <v:WelcomeView x:Name="Welcome" Grid.RowSpan="2" />
 
         <TitleBar x:Name="Bar" Title="Fleet" BackRequested="BarBack" IsBackButtonVisible="False" IsPaneToggleButtonVisible="True" PaneToggleRequested="TogglePane">
             <TitleBar.IconSource>
                 <ImageIconSource ImageSource="ms-appx:///Assets/Fleet.png" />
             </TitleBar.IconSource>
-            <AutoSuggestBox
-                x:Name="Search"
-                Width="480"
-                VerticalAlignment="Center"
-                GotFocus="SearchFocused"
-                PlaceholderText="Find a server or something to do (Ctrl+K)"
-                QueryIcon="Find"
-                QuerySubmitted="SearchSubmitted"
-                SuggestionChosen="SearchChosen"
-                TextChanged="SearchTyped"
-                TextMemberPath="Title"
-                AutomationProperties.Name="Search">
-                <AutoSuggestBox.ItemTemplate>
-                    <DataTemplate x:DataType="local:Finding">
-                        <Grid Height="38" ColumnSpacing="14">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <FontIcon FontSize="16" Foreground="{ThemeResource InkAccent}" Glyph="{x:Bind Glyph}" />
-                            <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="{x:Bind Title}" />
-                            <TextBlock Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center" Style="{StaticResource Quiet}" Text="{x:Bind Hint}" />
-                        </Grid>
-                    </DataTemplate>
-                </AutoSuggestBox.ItemTemplate>
-            </AutoSuggestBox>
             <TitleBar.RightHeader>
-                <Button x:Name="JobsButton" Width="40" Height="34" Padding="0" Click="ToggleJobs" Style="{StaticResource QuietButton}" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" AutomationProperties.Name="What was done" ToolTipService.ToolTip="What the servers were asked to do">
-                    <Grid Width="40" Height="34">
-                        <FontIcon x:Name="JobsIcon" FontSize="16" Glyph="&#xE9D5;" />
-                        <ProgressRing x:Name="JobsRing" Width="18" Height="18" MinWidth="18" MinHeight="18" Background="{ThemeResource InkChip}" IsActive="True" IsIndeterminate="False" Maximum="1" Visibility="Collapsed" />
-                    </Grid>
-                </Button>
+                <StackPanel x:Name="Tools" Margin="0,0,14,0" Orientation="Horizontal" Spacing="10">
+                    <Button x:Name="SearchButton" Width="38" Height="38" Click="OpenSearch" CornerRadius="19" Style="{StaticResource RoundButton}" AutomationProperties.Name="Search" ToolTipService.ToolTip="Find a server or something to do (Ctrl+K)">
+                        <FontIcon FontSize="15" Glyph="&#xE721;" />
+                    </Button>
+                    <Button x:Name="JobsButton" Width="38" Height="38" Click="ToggleJobs" CornerRadius="19" Style="{StaticResource RoundButton}" AutomationProperties.Name="What was done" ToolTipService.ToolTip="What the servers were asked to do">
+                        <Grid>
+                            <FontIcon x:Name="JobsIcon" FontSize="15" Glyph="&#xE9D5;" />
+                            <ProgressRing x:Name="JobsRing" Width="20" Height="20" MinWidth="20" MinHeight="20" Background="{ThemeResource Soft}" IsActive="True" IsIndeterminate="False" Maximum="1" Visibility="Collapsed" />
+                        </Grid>
+                    </Button>
+                    <Button Width="38" Height="38" Click="AddClicked" CornerRadius="19" Style="{StaticResource RoundButton}" AutomationProperties.Name="Add a server" ToolTipService.ToolTip="Add a server (Ctrl+N)">
+                        <FontIcon FontSize="15" Glyph="&#xE710;" />
+                    </Button>
+                </StackPanel>
             </TitleBar.RightHeader>
         </TitleBar>
 
@@ -84,16 +67,20 @@
             IsPaneToggleButtonVisible="False"
             IsTitleBarAutoPaddingEnabled="False"
             ItemInvoked="Navigate"
-            OpenPaneLength="228">
+            OpenPaneLength="252">
+            <NavigationView.Resources>
+                <Style TargetType="NavigationViewItem">
+                    <Setter Property="CornerRadius" Value="13" />
+                    <Setter Property="FontSize" Value="15" />
+                    <Setter Property="FontWeight" Value="Medium" />
+                </Style>
+            </NavigationView.Resources>
             <NavigationView.MenuItems>
                 <NavigationViewItem x:Name="HomeItem" Content="Overview" Tag="home">
                     <NavigationViewItem.Icon>
                         <!-- Two units of a rack, as in the app's icon -->
                         <PathIcon Data="F0 M2,1 H14 A1.5,1.5 0 0 1 15.5,2.5 V5.5 A1.5,1.5 0 0 1 14,7 H2 A1.5,1.5 0 0 1 0.5,5.5 V2.5 A1.5,1.5 0 0 1 2,1 M2,2 A0.5,0.5 0 0 0 1.5,2.5 V5.5 A0.5,0.5 0 0 0 2,6 H14 A0.5,0.5 0 0 0 14.5,5.5 V2.5 A0.5,0.5 0 0 0 14,2 Z M3,3.5 H4.5 V4.5 H3 Z M8.5,3.5 H13 V4.5 H8.5 Z M2,9 H14 A1.5,1.5 0 0 1 15.5,10.5 V13.5 A1.5,1.5 0 0 1 14,15 H2 A1.5,1.5 0 0 1 0.5,13.5 V10.5 A1.5,1.5 0 0 1 2,9 M2,10 A0.5,0.5 0 0 0 1.5,10.5 V13.5 A0.5,0.5 0 0 0 2,14 H14 A0.5,0.5 0 0 0 14.5,13.5 V10.5 A0.5,0.5 0 0 0 14,10 Z M3,11.5 H4.5 V12.5 H3 Z M8.5,11.5 H13 V12.5 H8.5 Z" />
                     </NavigationViewItem.Icon>
-                    <NavigationViewItem.InfoBadge>
-                        <InfoBadge x:Name="HomeBadge" Background="{ThemeResource BadgeRed}" />
-                    </NavigationViewItem.InfoBadge>
                 </NavigationViewItem>
                 <NavigationViewItem x:Name="ActivityItem" Content="Activity" Tag="activity">
                     <NavigationViewItem.Icon>
@@ -120,22 +107,23 @@
                         <FontIcon Glyph="&#xE8D7;" />
                     </NavigationViewItem.Icon>
                     <NavigationViewItem.InfoBadge>
-                        <InfoBadge x:Name="ApprovalsBadge" />
+                        <InfoBadge x:Name="ApprovalsBadge" Style="{StaticResource CountBadge}" />
                     </NavigationViewItem.InfoBadge>
                 </NavigationViewItem>
-                <NavigationViewItemHeader x:Name="GroupsHeader" Content="Groups" />
+                <NavigationViewItemHeader x:Name="GroupsHeader" Margin="4,18,0,0" Content="Groups" />
             </NavigationView.MenuItems>
             <NavigationView.PaneFooter>
-                <StackPanel Margin="20,8,8,10" Orientation="Horizontal" Spacing="13">
+                <StackPanel Margin="29,8,8,14" Orientation="Horizontal" Spacing="12">
                     <c:Light x:Name="State" />
-                    <TextBlock x:Name="StateText" Style="{StaticResource Quiet}" FontSize="12" />
+                    <TextBlock x:Name="StateText" Style="{StaticResource Quiet}" FontSize="{StaticResource TypeSmall}" />
                 </StackPanel>
             </NavigationView.PaneFooter>
             <Frame x:Name="Pages" Navigated="Navigated" />
         </NavigationView>
 
-        <Border x:Name="MessageFrame" Grid.Row="1" MaxWidth="620" Margin="24" HorizontalAlignment="Center" VerticalAlignment="Bottom" CornerRadius="{ThemeResource ControlCornerRadius}" Shadow="{StaticResource StageShadow}" Translation="0,0,32" Visibility="Collapsed">
+        <Border x:Name="MessageFrame" Grid.Row="1" MaxWidth="620" Margin="24" HorizontalAlignment="Center" VerticalAlignment="Bottom" CornerRadius="20" Shadow="{StaticResource SoftShadow}" Translation="0,0,32" Visibility="Collapsed">
             <InfoBar x:Name="Message" Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}" Closed="MessageClosed" IsOpen="False" />
         </Border>
+        <v:SearchView x:Name="Search" Grid.RowSpan="2" Visibility="Collapsed" />
     </Grid>
 </Window>

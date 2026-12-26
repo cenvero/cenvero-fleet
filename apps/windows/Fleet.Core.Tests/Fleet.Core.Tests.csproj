@@ -11,5 +11,7 @@
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
     <ProjectReference Include="..\Fleet.Core\Fleet.Core.csproj" />
+    <!-- The demo's playbooks are written as the daemon would answer, so they are a test of what the app understands. -->
+    <EmbeddedResource Include="..\Fleet.App\Demo\playbooks.json" LogicalName="playbooks.json" />
   </ItemGroup>
 </Project>

@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (C) 2026 Cenvero / Shubhdeep Singh -->
+<UserControl
+    x:Class="Fleet.App.Controls.Gallery"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:c="using:Fleet.App.Controls">
+    <UserControl.Resources>
+        <!-- A server: its name, what it does, how busy it is, its light. More of it under the pointer. -->
+        <DataTemplate x:Key="TileTemplate" x:DataType="c:ServerSlot">
+            <Grid Height="{StaticResource TileHeight}" ContextRequested="Menu" Loaded="Settle" PointerEntered="Over" PointerExited="Out" Tag="{x:Bind}">
+                <Button Click="OnTile" GotFocus="Reached" LostFocus="Parted" Style="{StaticResource TileButton}" Tag="{x:Bind}" AutomationProperties.Name="{x:Bind Spoken, Mode=OneWay}">
+                    <Grid Padding="{StaticResource PadTile}">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <TextBlock Margin="0,0,34,0" Style="{StaticResource Name}" Text="{x:Bind Name}" />
+                        <c:Light HorizontalAlignment="Right" Health="{x:Bind Server.Health, Mode=OneWay}" Visibility="{x:Bind ShowsLight, Mode=OneWay}" />
+                        <TextBlock Grid.Row="1" Margin="0,3,0,0" Style="{StaticResource Reading}" MaxLines="2" Text="{x:Bind Doing, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
+                        <Grid Grid.Row="2" ColumnSpacing="20" Visibility="{x:Bind IsRunning, Mode=OneWay}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <c:Slats Margin="0,0,0,5" VerticalAlignment="Bottom" Load="{x:Bind Load, Mode=OneWay}" />
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="3">
+                                <TextBlock Margin="0,0,0,-4" VerticalAlignment="Bottom" Style="{StaticResource Figure}" FontSize="{StaticResource TypeShare}" Text="{x:Bind Busy, Mode=OneWay}" />
+                                <TextBlock VerticalAlignment="Bottom" Style="{StaticResource Reading}" Text="% busy" />
+                            </StackPanel>
+                        </Grid>
+                    </Grid>
+                </Button>
+                <Border BorderBrush="{ThemeResource InkAccent}" BorderThickness="2" CornerRadius="{StaticResource TileCorner}" IsHitTestVisible="False" Visibility="{x:Bind Marked, Mode=OneWay}" />
+                <CheckBox Width="28" MinWidth="0" MinHeight="0" Margin="0,24,18,0" Padding="0" HorizontalAlignment="Right" VerticalAlignment="Top" Click="OnMark" IsChecked="{x:Bind Marked, Mode=OneWay}" IsTabStop="False" Tag="{x:Bind}" Visibility="{x:Bind ShowsBox, Mode=OneWay}" AutomationProperties.Name="{x:Bind MarkName}" />
+            </Grid>
+        </DataTemplate>
+
+        <!-- The same as a line, for large fleets. -->
+        <DataTemplate x:Key="LineTemplate" x:DataType="c:ServerSlot">
+            <Grid Height="56" Margin="-20,0" ContextRequested="Menu" PointerEntered="Over" PointerExited="Out" Tag="{x:Bind}">
+                <Button Background="Transparent" Click="OnTile" CornerRadius="{StaticResource FieldCorner}" Style="{StaticResource TileButton}" Tag="{x:Bind}" AutomationProperties.Name="{x:Bind Spoken, Mode=OneWay}">
+                    <Grid Padding="20,0" ColumnSpacing="20">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="12" />
+                            <ColumnDefinition Width="2*" MaxWidth="260" />
+                            <ColumnDefinition Width="3*" />
+                            <ColumnDefinition Width="170" />
+                            <ColumnDefinition Width="96" />
+                        </Grid.ColumnDefinitions>
+                        <c:Light HorizontalAlignment="Left" Health="{x:Bind Server.Health, Mode=OneWay}" Visibility="{x:Bind ShowsLight, Mode=OneWay}" />
+                        <TextBlock Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource RowName}" Text="{x:Bind Name}" />
+                        <TextBlock Grid.Column="2" VerticalAlignment="Center" Style="{StaticResource Reading}" Text="{x:Bind Doing, Mode=OneWay}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                        <c:Slats Grid.Column="3" VerticalAlignment="Center" Load="{x:Bind Load, Mode=OneWay}" Visibility="{x:Bind IsRunning, Mode=OneWay}" />
+                        <TextBlock Grid.Column="4" VerticalAlignment="Center" HorizontalTextAlignment="Right" Style="{StaticResource Figures}" FontSize="{StaticResource TypeText}" Text="{x:Bind BusyWords, Mode=OneWay}" Visibility="{x:Bind IsRunning, Mode=OneWay}" />
+                    </Grid>
+                </Button>
+                <Border BorderBrush="{ThemeResource InkAccent}" BorderThickness="2" CornerRadius="{StaticResource FieldCorner}" IsHitTestVisible="False" Visibility="{x:Bind Marked, Mode=OneWay}" />
+                <CheckBox Width="24" MinWidth="0" Margin="14,0,0,0" Padding="0" HorizontalAlignment="Left" VerticalAlignment="Center" Click="OnMark" IsChecked="{x:Bind Marked, Mode=OneWay}" IsTabStop="False" Tag="{x:Bind}" Visibility="{x:Bind ShowsBox, Mode=OneWay}" AutomationProperties.Name="{x:Bind MarkName}" />
+            </Grid>
+        </DataTemplate>
+
+        <DataTemplate x:Key="StepTemplate" x:DataType="c:StepButton">
+            <Button VerticalAlignment="Center" Click="{x:Bind Do}" Content="{x:Bind Title}" Style="{x:Bind Look}" />
+        </DataTemplate>
+
+        <!-- A server that needs somebody. Its course runs along the lower edge from side to side. -->
+        <DataTemplate x:Key="NeedTemplate" x:DataType="c:NeedSlot">
+            <Grid Height="{StaticResource NeedHeight}" ContextRequested="Menu" PointerEntered="Over" PointerExited="Out" Tag="{x:Bind}">
+                <Grid Background="{ThemeResource NeedFill}" BorderBrush="{ThemeResource TileEdge}" BorderThickness="1" CornerRadius="{StaticResource NeedCorner}">
+                    <c:Trace Height="132" VerticalAlignment="Bottom" Series="{x:Bind Insight.Series, Mode=OneWay}" />
+                    <StackPanel Padding="34,32,34,0">
+                        <TextBlock Margin="0,0,30,0" Style="{StaticResource Section}" MaxLines="2" Text="{x:Bind Insight.Title, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Margin="0,7,0,0" Style="{StaticResource Reading}" FontSize="16" Foreground="{ThemeResource NeedText}" MaxLines="2" Text="{x:Bind Insight.Detail, Mode=OneWay}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Insight.Detail, Mode=OneWay}" />
+                        <ItemsControl Margin="0,22,0,0" IsTabStop="False" ItemTemplate="{StaticResource StepTemplate}" ItemsSource="{x:Bind Steps, Mode=OneWay}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <StackPanel Orientation="Horizontal" Spacing="{StaticResource GapButtons}" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                        </ItemsControl>
+                    </StackPanel>
+                </Grid>
+                <Border BorderBrush="{ThemeResource InkAccent}" BorderThickness="2" CornerRadius="{StaticResource NeedCorner}" IsHitTestVisible="False" Visibility="{x:Bind Marked, Mode=OneWay}" />
+                <CheckBox Width="28" MinWidth="0" MinHeight="0" Margin="0,34,24,0" Padding="0" HorizontalAlignment="Right" VerticalAlignment="Top" Click="OnMark" IsChecked="{x:Bind Marked, Mode=OneWay}" IsTabStop="False" Tag="{x:Bind}" Visibility="{x:Bind ShowsBox, Mode=OneWay}" AutomationProperties.Name="{x:Bind MarkName}" />
+            </Grid>
+        </DataTemplate>
+    </UserControl.Resources>
+
+    <Grid>
+        <StackPanel>
+            <Grid x:Name="Hero" MinHeight="228" ColumnSpacing="24">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center" Spacing="14">
+                    <TextBlock x:Name="SentenceText" Style="{StaticResource Sentence}" />
+                    <TextBlock x:Name="MoreText" Style="{StaticResource Lead}" />
+                </StackPanel>
+                <c:Computer x:Name="Computer" Grid.Column="1" Width="212" Margin="0,16,68,0" VerticalAlignment="Top" />
+            </Grid>
+            <c:TilePanel x:Name="Needs" Margin="0,44,0,0" Gap="24" Most="2" Narrowest="420" Visibility="Collapsed" />
+            <HyperlinkButton x:Name="MoreNeeds" Margin="-8,18,0,0" Click="ShowAll" Style="{StaticResource LinkButton}" Visibility="Collapsed" />
+            <StackPanel x:Name="Notes" Margin="0,24,0,0" Spacing="12" Visibility="Collapsed" />
+            <StackPanel x:Name="Groups" />
+        </StackPanel>
+        <c:Wires x:Name="Wires" />
+    </Grid>
+</UserControl>

@@ -1,22 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
+using Fleet.Core.Books;
+
 namespace Fleet.App;
 
-/// <summary>The playbooks the user has, and the run that is looked at.</summary>
-public sealed partial class PlaybookModel(AppModel model) : Observable
+/// <summary>Playbooks of one kind: the folders, the chosen one, and the run that is looked at. Both kinds have these in common.</summary>
+public abstract partial class PlaybookModel(AppModel app, Engine engine) : Observable
 {
     private CancellationTokenSource following = new();
-    private string? chosen;
+    protected string? chosen;
 
-    public Ansible.Status? Status { get; private set; }
-    public Ansible.Library Library { get; private set; } = new();
-    public Ansible.Run? Run { get; private set; }
-    public HashSet<string> Targets { get; private set; } = [];
-    public bool AsRoot { get; set; }
+    protected AppModel App { get; } = app;
+    public Engine Engine { get; } = engine;
+    private string Topic { get; } = engine == Engine.Fleet ? "playbooks" : "ansible";
+    /// <summary>Whether this fleet has playbooks of this kind.</summary>
+    public bool IsThere => App.Has(Topic);
+
+    public Ansible.Library Library { get; protected set; } = new();
+    public Ansible.Run? Run { get; protected set; }
+    public HashSet<string> Targets { get; protected set; } = [];
     public Ansible.Playbook? Playbook => Library.Playbooks.FirstOrDefault(p => p.Path == chosen);
-
-    public void Show(Ansible.Library library, Ansible.Run run) => (Library, Run, chosen, Targets) = (library, run, run.Playbook, [.. run.Servers]);
 
     public void Aim(IEnumerable<string> servers)
     {
@@ -25,56 +29,68 @@ public sealed partial class PlaybookModel(AppModel model) : Observable
     }
 
     /// <summary>Reads what changed; topics as in the daemon's events.</summary>
-    public async Task Refresh(IReadOnlyCollection<string> topics, CancellationToken stop = default)
+    public virtual async Task Refresh(IReadOnlyCollection<string> topics, CancellationToken stop = default)
     {
-        if (model.Client is not { } client) return;
-        if (topics.Contains("ansible.status")) Status = await client.AnsibleStatus(stop);
-        if (Status is { Supported: false }) { Tell(""); return; }
-        if (topics.Contains("ansible.library") || topics.Contains("ansible.runs"))
+        if (App.Client is not { } client) return;
+        if (topics.Contains(Topic + ".library") || topics.Contains(Topic + ".runs"))
         {
-            Library = await client.Library(stop);
+            Library = await client.Library(Engine, stop);
             if (Playbook is null) (chosen, Run) = (Library.Playbooks.FirstOrDefault()?.Path, null);
         }
         if (Run is null) await ReadLast(stop);
         Tell("");
     }
 
-    public void Choose(string path)
+    /// <summary>Everything there is, as after connecting.</summary>
+    public Task Refresh(CancellationToken stop = default) => Refresh([Topic + ".status", Topic + ".library", Topic + ".runs"], stop);
+    public bool Concerns(IEnumerable<string> topics) => topics.Any(t => t.StartsWith(Topic + ".", StringComparison.Ordinal));
+
+    public virtual void Choose(string path)
     {
         if (path == chosen) return;
         chosen = path;
-        if (model.IsDemo) { Tell(""); return; }
+        if (App.IsDemo) { Tell(""); return; }
         Run = null;
         Tell("");
-        model.Attempt(() => ReadLast());
+        App.Attempt(() => ReadLast());
     }
 
     /// <summary>The last run of the chosen playbook, and what it was for.</summary>
-    private async Task ReadLast(CancellationToken stop = default)
+    protected async Task ReadLast(CancellationToken stop = default)
     {
-        if (model.Client is not { } client || chosen is not { } playbook) return;
-        if ((await client.PlaybookRuns(playbook, stop)).FirstOrDefault() is not { } last || chosen != playbook) return;
-        var details = await client.PlaybookRun(last.Id, stop);
+        if (App.Client is not { } client || chosen is not { } playbook) return;
+        if ((await client.PlaybookRuns(Engine, playbook, stop)).FirstOrDefault() is not { } last || chosen != playbook) return;
+        var details = await client.PlaybookRun(Engine, last.Id, stop);
         if (chosen != playbook || Run is not null) return; // another one was chosen meanwhile
-        Targets = [.. last.Servers];
+        Remember(last);
         Follow(details);
     }
 
-    public void Open(string id) => model.Attempt(async () => Follow(await model.Client!.PlaybookRun(id)));
+    /// <summary>Begins with the servers of the last run.</summary>
+    protected virtual void Remember(Ansible.Run last) => Targets = [.. last.Servers];
+
+    /// <summary>Shows one run, and the playbook it is of.</summary>
+    public virtual void Open(string id) => App.Attempt(async () =>
+    {
+        var run = await App.Client!.PlaybookRun(Engine, id);
+        if (Library.Playbooks.Any(p => p.Path == run.Playbook)) chosen = run.Playbook;
+        Targets = [.. run.Servers];
+        Follow(run);
+    });
 
     /// <summary>Shows a run and keeps it current until it is over.</summary>
-    private async void Follow(Ansible.Run first)
+    protected async void Follow(Ansible.Run first)
     {
         await following.CancelAsync();
         following = new CancellationTokenSource();
         var stop = following.Token;
         Run = first;
         Tell("");
-        while (Run is { IsOver: false } now && now.Id == first.Id && model.Client is { } client)
+        while (Run is { IsOver: false } now && now.Id == first.Id && App.Client is { } client)
         {
             try
             {
-                await foreach (var item in client.Stream("/api/app/ansible/run/stream", stop, ("id", first.Id), ("after", $"{now.LastSeq}")))
+                await foreach (var item in client.Stream(FleetClient.RunStream(Engine), stop, ("id", first.Id), ("after", $"{now.LastSeq}")))
                 {
                     if (stop.IsCancellationRequested || Run?.Id != first.Id) return;
                     if (Json.Try(item.Data, Json.Default.RunEvent) is not { } change) continue;
@@ -88,51 +104,72 @@ public sealed partial class PlaybookModel(AppModel model) : Observable
         }
     }
 
+    /// <summary>Asks the daemon to run a playbook on the targets.</summary>
+    protected abstract Task<Ansible.Run> Send(FleetClient client, string playbook, bool trial, bool confirmed);
+
     /// <summary>Starts the chosen playbook. When the rules ask for a yes, asks for it and tries again.</summary>
-    public void Start(bool trial, Func<string, Task<bool>> confirm)
+    public virtual void Start(bool trial, Func<string, Task<bool>> confirm)
     {
-        if (model.Client is not { } client || chosen is not { } playbook || Targets.Count == 0) return;
-        var request = new Ansible.RunRequest { Playbook = playbook, Servers = [.. Targets.Order(StringComparer.Ordinal)], Check = trial, Become = AsRoot };
-        model.Attempt(async () =>
+        if (App.Client is not { } client || chosen is not { } playbook || Targets.Count == 0) return;
+        App.Attempt(async () =>
         {
-            try { Follow(await client.Start(request)); }
+            try { Follow(await Send(client, playbook, trial, confirmed: false)); }
             catch (FleetError wants) when (wants.WantsConfirmation)
             {
-                if (await confirm(wants.Message)) Follow(await client.Start(request with { Confirm = true }));
+                if (await confirm(wants.Message)) Follow(await Send(client, playbook, trial, confirmed: true));
             }
         });
     }
 
-    public void Stop()
+    public virtual void Stop()
     {
-        if (Run is { } now) model.Attempt(() => model.Client!.CancelPlaybook(now.Id));
+        if (Run is { } now && App.Client is { } client) App.Attempt(() => client.CancelPlaybook(Engine, now.Id));
     }
 
     public void Decide(bool approve)
     {
-        if (Run is not { } now) return;
-        model.Attempt(async () =>
+        if (Run is not { } now || App.Client is not { } client) return;
+        App.Attempt(async () =>
         {
-            await model.Client!.DecidePlaybook(now.Id, approve);
-            Follow(await model.Client.PlaybookRun(now.Id));
+            await client.DecidePlaybook(Engine, now.Id, approve);
+            Follow(await client.PlaybookRun(Engine, now.Id));
         }, approve ? "Approved, it runs now" : "Rejected");
     }
 
-    public void AddFolder(string folder) => model.Attempt(async () =>
+    public void AddFolder(string folder) => App.Attempt(async () =>
     {
-        await model.Client!.AddLibrary(folder);
-        await Refresh(["ansible.library"]);
+        await App.Client!.AddLibrary(Engine, folder);
+        await Refresh([Topic + ".library"]);
     });
 
-    public void RemoveFolder(string folder) => model.Attempt(async () =>
+    public void RemoveFolder(string folder) => App.Attempt(async () =>
     {
-        await model.Client!.RemoveLibrary(folder);
-        await Refresh(["ansible.library"]);
+        await App.Client!.RemoveLibrary(Engine, folder);
+        await Refresh([Topic + ".library"]);
     });
+}
 
-    public void Install() => model.Attempt(async () =>
+/// <summary>Ansible's playbooks. They need Ansible on this computer.</summary>
+public sealed partial class AnsibleModel(AppModel app) : PlaybookModel(app, Engine.Ansible)
+{
+    public Ansible.Status? Status { get; private set; }
+    public bool AsRoot { get; set; }
+
+    public void Show(Ansible.Library library, Ansible.Run run) => (Library, Run, chosen, Targets) = (library, run, run.Playbook, [.. run.Servers]);
+
+    public override async Task Refresh(IReadOnlyCollection<string> topics, CancellationToken stop = default)
     {
-        await model.Client!.InstallAnsible();
+        if (App.Client is not { } client) return;
+        if (topics.Contains("ansible.status")) Status = await client.AnsibleStatus(stop);
+        if (Status is { Supported: false }) Tell(""); else await base.Refresh(topics, stop);
+    }
+
+    protected override Task<Ansible.Run> Send(FleetClient client, string playbook, bool trial, bool confirmed) =>
+        client.Start(new Ansible.RunRequest { Playbook = playbook, Servers = [.. Targets.Order(StringComparer.Ordinal)], Check = trial, Become = AsRoot, Confirm = confirmed });
+
+    public void Install() => App.Attempt(async () =>
+    {
+        await App.Client!.InstallAnsible();
         await Refresh(["ansible.status"]);
     });
 }

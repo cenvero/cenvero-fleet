@@ -19,9 +19,9 @@ public sealed record Server(string Name, string Group, string Platform, string D
         : $"{Name}, {Doing}, processor {Cpu.Percent()}, memory {Memory.Percent()}, disk {Disk.Percent()}, up {Uptime}";
 }
 
-public enum InsightKind { DiskFull, Offline, Memory, ServiceFailed, Approval, Update, Alert }
+public enum InsightKind { DiskFull, Offline, Memory, ServiceFailed, Approval, Update, Alert, Question }
 
-public sealed record InsightStep(string Id, string Title, string? Unit = null, string? Approval = null, IReadOnlyList<string>? Alerts = null);
+public sealed record InsightStep(string Id, string Title, string? Unit = null, string? Approval = null, IReadOnlyList<string>? Alerts = null, string? Run = null);
 
 /// <summary>
 /// Something that needs the user, with what they can do about it. Server is

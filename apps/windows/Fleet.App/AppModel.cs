@@ -67,16 +67,21 @@ public sealed partial class AppModel : Observable
         (IsDemo, this.preferences) = (demo, preferences);
         Runner = new Runner(this);
         Jobs = new JobCenter(this);
-        Playbooks = new PlaybookModel(this);
+        Playbooks = new AnsibleModel(this);
+        Books = new BookModel(this);
+        Books.QuestionsChanged += Speak;
         if (!demo) return;
-        (Setup, Servers, Insights, Past, Approvals) = (new Setup(SetupKind.Ready), Demo.Servers, Demo.Insights, Demo.Past, Demo.Approvals);
+        (Setup, Servers, told, Past, Approvals) = (new Setup(SetupKind.Ready), Demo.Servers, Demo.Insights, Demo.Past, Demo.Approvals);
+        Speak();
         Playbooks.Show(Demo.Library, Demo.Run);
         Jobs.Show(Demo.Offers, Demo.Jobs);
     }
 
     public bool IsDemo { get; }
     public Runner Runner { get; }
-    public PlaybookModel Playbooks { get; }
+    public AnsibleModel Playbooks { get; }
+    /// <summary>Fleet's own playbooks.</summary>
+    public BookModel Books { get; }
     public JobCenter Jobs { get; }
     /// <summary>The step an update of Fleet is at; null when there is none.</summary>
     public Step? Updating { get; private set => Set(ref field, value); }
@@ -179,14 +184,16 @@ public sealed partial class AppModel : Observable
             {
                 Hello = await client.Hello(stop);
                 await Refresh(AllTopics, stop);
-                if (Has("ansible")) await Playbooks.Refresh(["ansible.status", "ansible.library", "ansible.runs"], stop);
+                if (Playbooks.IsThere) await Playbooks.Refresh(stop);
+                if (Books.IsThere) await Books.Refresh(stop);
                 if (Has("tasks")) await Jobs.Refresh(stop);
                 (Setup, Online) = (new(SetupKind.Ready), true);
             }
             else if (item.Event == "changed" && Json.Try(item.Data, Json.Default.Change) is { } change)
             {
                 await Refresh(change.Topics, stop);
-                if (change.Topics.Exists(t => t.StartsWith("ansible.", StringComparison.Ordinal))) await Playbooks.Refresh(change.Topics, stop);
+                if (Playbooks.Concerns(change.Topics)) await Playbooks.Refresh(change.Topics, stop);
+                if (Books.Concerns(change.Topics)) await Books.Refresh(change.Topics, stop);
                 if (change.Topics.Contains("tasks")) await Jobs.Refresh(stop);
             }
         }
@@ -209,14 +216,24 @@ public sealed partial class AppModel : Observable
         }
         if (Touched("insights", "overview", "alerts", "approvals", "updates"))
         {
-            Insights = Due((await client.Insights(stop)).Items.Select(Mapping.ToInsight).Select(Possible));
-            InsightsRead?.Invoke(Insights);
+            told = [.. (await client.Insights(stop)).Items.Select(Mapping.ToInsight).Select(Possible)];
+            Speak();
         }
         if (Touched("approvals")) Approvals = await client.Approvals(stop);
         if (Touched("config", "updates")) Hello = await client.Hello(stop);
     }
 
-    private static int Buckets(int hours) => hours switch { <= 1 => 30, <= 24 => 48, <= 168 => 56, _ => 60 };
+    /// <summary>What the daemon has told, without the playbooks that wait.</summary>
+    private IReadOnlyList<Insight> told = [];
+
+    /// <summary>What there is to say now: who waits for an answer first, then what the daemon has found.</summary>
+    private void Speak()
+    {
+        Insights = [.. Books.Questions.Select(Mapping.ToInsight), .. Due(told)];
+        InsightsRead?.Invoke(Insights);
+    }
+
+    private static int Buckets(int hours) => hours switch { <= 1 => 30, <= 24 => 36, <= 168 => 56, _ => 60 };
 
     public void ShowHours(int hours)
     {
@@ -322,7 +339,7 @@ public sealed partial class AppModel : Observable
         foreach (var over in preferences.Later.Where(l => l.Value < DateTimeOffset.Now).Select(l => l.Key).ToList()) preferences.Later.Remove(over);
         preferences.Later[insight.Id] = DateTimeOffset.Now + day;
         preferences.Save();
-        Insights = Due(Insights);
+        Speak();
         if (Client is { } client && insight.Alerts.Count > 0) Attempt(() => client.Snooze(insight.Alerts, day));
         Notice = new("Fleet will remind you tomorrow");
     }

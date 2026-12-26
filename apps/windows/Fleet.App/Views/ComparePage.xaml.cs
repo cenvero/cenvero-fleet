@@ -74,25 +74,19 @@ public sealed partial class ComparePage : Page
         }
         // Why a server has nothing to compare is its own sentence: no answer, a rule, an approval.
         foreach (var reason in run.Results.Where(r => r.IsOver && r.State != JobState.Done).GroupBy(r => r.Words))
-            Answers.Children.Add(Tile(reason.Key, null, [.. reason.Select(r => r.Server)], false, size: 18));
+            Answers.Children.Add(Tile(reason.Key, null, [.. reason.Select(r => r.Server)], false, size: 19));
         List<string> waiting = [.. run.Results.Where(r => !r.IsOver).Select(r => r.Server)];
         if (waiting.Count > 0) Answers.Children.Add(Tile("Asking", null, waiting, false, isBusy: true));
     }
 
-    private Border Tile(string text, string? note, IReadOnlyList<string> servers, bool isOdd, bool isBusy = false, double size = 26)
+    private Border Tile(string text, string? note, IReadOnlyList<string> servers, bool isOdd, bool isBusy = false, double size = 25)
     {
-        var words = new TextBlock { Text = text, Style = Paint.Style(isOdd ? "AlarmTitle" : "Title"), FontSize = size, TextWrapping = TextWrapping.Wrap, MaxLines = 2, IsTextSelectionEnabled = true };
-        FrameworkElement end = isBusy ? new ProgressRing { Width = 20, Height = 20 }
-            : new TextBlock { Text = note ?? (servers.Count == 1 ? "1 server" : $"{servers.Count} servers"), Style = Paint.Style(isOdd ? "QuietAlarm" : "Quiet"), Margin = new Thickness(0, 11, 0, 0) };
-        end.VerticalAlignment = VerticalAlignment.Top;
-        Grid.SetColumn(end, 1);
-        var names = new FlowPanel();
+        var words = new TextBlock { Text = text, Style = Paint.Style("Section"), FontSize = size, MaxLines = 3, IsTextSelectionEnabled = true };
+        FrameworkElement more = isBusy ? new ProgressRing { Width = 22, Height = 22, HorizontalAlignment = HorizontalAlignment.Left } : new TextBlock { Text = note ?? (servers.Count == 1 ? "On one server" : $"On {servers.Count} servers"), Style = Paint.Style("Reading") };
+        if (isOdd && more is TextBlock odd) odd.Foreground = Paint.Brush("NeedText", ActualTheme);
+        var names = new FlowPanel { Gap = 8 };
         ServerMenu.Chips(names, servers, name => main.Open(name));
-        return new Border
-        {
-            Style = Paint.Style(isOdd ? "AlarmPanel" : "Panel"), Padding = new Thickness(22, 16, 22, 20),
-            Child = new StackPanel { Spacing = 14, Children = { new Grid { ColumnSpacing = 12, ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { words, end } }, names } },
-        };
+        return new Border { Style = Paint.Style(isOdd ? "NeedTile" : "Tile"), MinHeight = 168, Child = new StackPanel { Spacing = 5, Children = { words, more, new Border { Margin = new Thickness(0, 17, 0, 0), Child = names } } } };
     }
 
     private void ChooseWhat(object sender, SelectionChangedEventArgs args) => Enable();

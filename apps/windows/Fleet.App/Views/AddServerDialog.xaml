@@ -13,32 +13,30 @@
     PrimaryButtonClick="Add"
     PrimaryButtonText="Add server"
     SecondaryButtonClick="GoBack">
-    <StackPanel Width="540" Spacing="18">
-        <c:Stage>
-            <Grid Height="136" HorizontalAlignment="Center">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="84" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <c:Computer Width="100" VerticalAlignment="Center" />
-                <Rectangle x:Name="Cable" Grid.Column="1" Height="1.4" VerticalAlignment="Center" Fill="{ThemeResource GlowCable}" />
-                <Border x:Name="Unit" Grid.Column="2" Width="270" Height="46" Padding="16,0" VerticalAlignment="Center" Style="{StaticResource Plate}">
-                    <Grid ColumnSpacing="12">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <c:Light x:Name="State" />
-                        <TextBlock x:Name="UnitName" Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource GlowName}" Foreground="{ThemeResource GlowText3}" Text="new server" />
-                        <c:Slats Grid.Column="2" Height="14" VerticalAlignment="Center" Count="15" />
-                    </Grid>
-                </Border>
-            </Grid>
-        </c:Stage>
+    <StackPanel Width="580" Spacing="24">
+        <Grid Height="150" HorizontalAlignment="Center">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="84" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <c:Computer Width="124" VerticalAlignment="Center" />
+            <Rectangle x:Name="Cable" Grid.Column="1" Height="1.4" VerticalAlignment="Center" Fill="{ThemeResource Cable}" />
+            <Border x:Name="Unit" Grid.Column="2" Width="270" Height="60" Padding="22,0" VerticalAlignment="Center" Background="{ThemeResource Field}" CornerRadius="19">
+                <Grid ColumnSpacing="14">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="70" />
+                    </Grid.ColumnDefinitions>
+                    <c:Light x:Name="State" />
+                    <TextBlock x:Name="UnitName" Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource RowName}" Foreground="{ThemeResource InkText3}" Text="new server" />
+                    <c:Slats Grid.Column="2" VerticalAlignment="Center" Count="14" />
+                </Grid>
+            </Border>
+        </Grid>
         <InfoBar x:Name="Problem" IsClosable="False" IsOpen="True" Severity="Error" Visibility="Collapsed" />
-        <Grid x:Name="Form" ColumnSpacing="14" RowSpacing="14">
+        <Grid x:Name="Form" ColumnSpacing="18" RowSpacing="20">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="150" />

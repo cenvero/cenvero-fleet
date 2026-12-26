@@ -8,47 +8,46 @@
     xmlns:c="using:Fleet.App.Controls"
     xmlns:v="using:Fleet.App.Views">
     <ScrollViewer Style="{StaticResource PageScroller}">
-        <StackPanel Style="{StaticResource PageStack}">
+        <c:OpenPage>
             <v:PageHeader x:Name="Header">
-                <StackPanel x:Name="Buttons" Orientation="Horizontal" Spacing="8">
-                    <Button x:Name="AgainButton" Click="Look" Content="Look again" />
-                    <Button x:Name="AllButton" Click="InstallAll" Content="Install all…" Style="{StaticResource AccentButtonStyle}" />
+                <StackPanel x:Name="Buttons" Orientation="Horizontal" Spacing="{StaticResource GapButtons}">
+                    <Button x:Name="AgainButton" Click="Look" Content="Look again" Style="{StaticResource TitleButton}" />
+                    <Button x:Name="AllButton" Click="InstallAll" Content="Install all" Style="{StaticResource TitleAccentButton}" />
                 </StackPanel>
             </v:PageHeader>
-            <c:Stage x:Name="Before" Visibility="Collapsed">
-                <StackPanel Padding="40,84" HorizontalAlignment="Center" Spacing="22">
-                    <FontIcon FontSize="44" Foreground="{ThemeResource GlowAccent}" Glyph="&#xE896;" />
-                    <Button x:Name="FirstButton" HorizontalAlignment="Center" Click="Look" Content="Look for updates" Style="{StaticResource BigAccentButton}" />
-                </StackPanel>
-            </c:Stage>
-            <Border x:Name="Rows" Padding="0" Style="{StaticResource Panel}">
+            <Button x:Name="FirstButton" Margin="{StaticResource SpaceContent}" Click="Look" Content="Look for updates" Style="{StaticResource MainButton}" Visibility="Collapsed" />
+            <StackPanel x:Name="Rows" Margin="0,46,0,0">
                 <ItemsControl x:Name="List" IsTabStop="False">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate x:DataType="v:UpdateLine">
-                            <Grid MinHeight="72" Padding="18,12,18,12" BorderBrush="{ThemeResource InkLine}" BorderThickness="{x:Bind Edge}" ColumnSpacing="16">
+                            <Grid Height="{StaticResource UpdateHeight}" BorderBrush="{ThemeResource Line}" BorderThickness="{x:Bind Edge}" ColumnSpacing="34">
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="84" />
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <c:Badge Width="44" Height="44" Ink="{x:Bind Ink}" Text="{x:Bind Number}" Glyph="{x:Bind Glyph}" />
-                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-                                    <StackPanel Orientation="Horizontal" Spacing="8">
-                                        <TextBlock Style="{StaticResource Name}" FontSize="15" Text="{x:Bind Name}" />
-                                        <TextBlock VerticalAlignment="Bottom" Margin="0,0,0,1" Style="{StaticResource Quiet}" Text="{x:Bind Platform}" />
-                                    </StackPanel>
-                                    <TextBlock Style="{x:Bind WordsLook}" FontSize="13" Text="{x:Bind Words}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" ToolTipService.ToolTip="{x:Bind Words}" />
+                                <TextBlock VerticalAlignment="Center" HorizontalTextAlignment="Right" Style="{StaticResource Figure}" FontSize="{StaticResource TypeCount}" Foreground="{x:Bind Ink}" Text="{x:Bind Number}" />
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="{StaticResource GapWords}">
+                                    <TextBlock Style="{StaticResource Name}" Text="{x:Bind Name}" ToolTipService.ToolTip="{x:Bind Platform}" />
+                                    <TextBlock Style="{x:Bind WordsLook}" Text="{x:Bind Words}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" ToolTipService.ToolTip="{x:Bind Words}" />
                                 </StackPanel>
-                                <Button Grid.Column="2" Click="{x:Bind Restart}" Content="Restart to finish…" Visibility="{x:Bind NeedsRestart}" AutomationProperties.Name="{x:Bind RestartName}" />
-                                <Button Grid.Column="3" Click="{x:Bind Install}" Content="Install…" Visibility="{x:Bind CanInstall}" AutomationProperties.Name="{x:Bind InstallName}" />
-                                <ProgressRing Grid.Column="4" Width="20" Height="20" Margin="0,0,12,0" IsActive="{x:Bind IsBusy}" Visibility="{x:Bind IsBusy}" />
+                                <StackPanel Grid.Column="2" VerticalAlignment="Center" Orientation="Horizontal" Spacing="{StaticResource GapButtons}">
+                                    <Button Click="{x:Bind Restart}" Content="Restart" Visibility="{x:Bind NeedsRestart}" AutomationProperties.Name="{x:Bind RestartName}" />
+                                    <Button Click="{x:Bind Install}" Content="Install" Visibility="{x:Bind CanInstall}" AutomationProperties.Name="{x:Bind InstallName}" />
+                                    <ProgressBar Width="170" Height="8" MinHeight="8" CornerRadius="4" IsIndeterminate="{x:Bind IsVague}" Maximum="1" Value="{x:Bind Share}" Visibility="{x:Bind IsBusy}" AutomationProperties.Name="{x:Bind Words}" />
+                                </StackPanel>
                             </Grid>
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
-            </Border>
-        </StackPanel>
+                <Button x:Name="RestButton" Margin="-14,30,0,0" Padding="14,10,16,12" Click="ShowRest" Style="{StaticResource QuietButton}">
+                    <StackPanel Orientation="Horizontal" Spacing="14">
+                        <c:Light x:Name="RestLight" Health="Ok" />
+                        <TextBlock x:Name="RestText" Style="{StaticResource Reading}" FontSize="16" />
+                    </StackPanel>
+                </Button>
+                <StackPanel x:Name="Rest" Margin="23,4,0,0" Visibility="Collapsed" />
+            </StackPanel>
+        </c:OpenPage>
     </ScrollViewer>
 </Page>

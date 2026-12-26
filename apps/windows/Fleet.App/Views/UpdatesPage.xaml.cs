@@ -10,15 +10,17 @@ public sealed partial class UpdateLine(UpdateRow row, bool isFirst, Action<strin
 {
     public string Name => row.Server.Name;
     public string Platform => row.Server.Platform;
-    public string Words => row.Words;
+    /// <summary>What is most important about them, in a sentence.</summary>
+    public string Words => NeedsRestart && row.Count > 0 ? $"{(row.Security > 0 ? $"{row.Security} for security. " : "")}It needs a restart to finish the last ones." : row.Words;
     public Style WordsLook => Controls.Paint.Style(row.Newest?.IsBad == true ? "ReadingAlarm" : "Reading");
     public Thickness Edge => new(0, isFirst ? 0 : 1, 0, 0);
-    public string Number => row.Count switch { 0 => "", > 999 => "999+", var n => $"{n}" };
-    public string Ink => row.Security > 0 || row.Newest?.IsBad == true ? "Red" : row.Count > 0 ? "Accent" : row.Newest?.State == JobState.Done ? "Green" : "Text3";
-    public string Glyph => row.Newest?.State switch { JobState.Done => "\uE73E", JobState.Failed => "\uE783", JobState.Refused => "\uE946", JobState.Approval => "\uE8D7", null => "\uE738", _ => "\uE712" };
+    public string Number => row.Count switch { 0 => "–", > 999 => "999+", var n => $"{n}" };
+    public Microsoft.UI.Xaml.Media.Brush Ink => Controls.Paint.Brush(row.Security > 0 || row.Newest?.IsBad == true ? "InkRed" : row.Count > 0 ? "InkSign" : "InkText3");
     public bool NeedsRestart => row.NeedsRestart;
     public bool CanInstall => row.Count > 0 && !row.IsInstalling;
     public bool IsBusy => row.Newest is { IsOver: false };
+    public double Share => Wording.Share(row.Newest?.Summary) ?? 0;
+    public bool IsVague => IsBusy && Wording.Share(row.Newest?.Summary) is null;
     public string InstallName => $"Install the updates of {Name}";
     public string RestartName => $"Restart {Name} to finish its updates";
     public void Install() => ask("install-updates", Name);
@@ -53,8 +55,8 @@ public sealed partial class UpdatesPage : Page
         var (model, jobs) = (main.Model, main.Model.Jobs);
         var last = jobs.Last("check-updates");
         var known = jobs.Offer("check-updates") is not null;
-        (Rows.Visibility, Buttons.Visibility) = last is null || !known ? (Visibility.Collapsed, Visibility.Collapsed) : (Visibility.Visible, Visibility.Visible);
-        Before.Visibility = known && last is null ? Visibility.Visible : Visibility.Collapsed;
+        Rows.Visibility = Buttons.Visibility = last is null || !known ? Visibility.Collapsed : Visibility.Visible;
+        FirstButton.Visibility = known && last is null ? Visibility.Visible : Visibility.Collapsed;
         FirstButton.IsEnabled = model.Servers.Count > 0;
         if (!known) { Header.Say(("Updates need a newer Fleet", "Update the Fleet controller in Settings, and they show up here.")); return; }
         if (last is null) { Header.Say(("Which servers have updates?", "Fleet asks each of them. Nothing is installed until you say so.")); return; }
@@ -70,9 +72,17 @@ public sealed partial class UpdatesPage : Page
         Header.Say((title, last.IsOver ? $"Looked {Wording.Ago(last.StartedAt, model.Now)}" : $"Asking {(last.Total == 1 ? "one server" : $"{last.Total} servers")}"));
         AgainButton.IsEnabled = last.IsOver;
         AllButton.Visibility = behind.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        List.ItemsSource = rows.Select((r, i) => new UpdateLine(r, i == 0, (job, server) => jobs.Ask(job, [server]))).ToList();
+        // What is fine is one line; what is not has a row.
+        var fine = rows.Where(r => r.Count == 0 && !r.NeedsRestart && r.Newest is { State: JobState.Done }).ToList();
+        List.ItemsSource = rows.Except(fine).Select((r, i) => new UpdateLine(r, i == 0, (job, server) => jobs.Ask(job, [server]))).ToList();
+        RestButton.Visibility = fine.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        RestText.Text = fine.Count == 1 ? "One server is up to date" : $"{Wording.Spelled(fine.Count)} servers are up to date";
+        Rest.Children.Clear();
+        foreach (var row in fine) Rest.Children.Add(new TextBlock { Text = $"{row.Server.Name}, {row.Server.Platform}", Style = Controls.Paint.Style("Reading"), Margin = new Thickness(0, 7, 0, 7) });
+        if (fine.Count == 0) Rest.Visibility = Visibility.Collapsed;
     }
 
+    private void ShowRest(object sender, RoutedEventArgs args) => Rest.Visibility = Rest.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
     private void Look(object sender, RoutedEventArgs args) => main.LookForUpdates();
     private void InstallAll(object sender, RoutedEventArgs args) => main.Model.Jobs.Ask("install-updates", behind);
 }

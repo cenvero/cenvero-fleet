@@ -39,6 +39,7 @@
     <ProjectReference Include="..\Fleet.Core\Fleet.Core.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Demo\playbooks.json" LogicalName="playbooks.json" />
     <Content Include="Assets\*.ico;Assets\*.png;Assets\terminal\*" CopyToOutputDirectory="PreserveNewest" />
     <!-- The terminal is the web console's copy of xterm.js (MIT), see VERSIONS.md there. -->
     <Content Include="..\..\..\internal\webui\assets\vendor\xterm.js;..\..\..\internal\webui\assets\vendor\xterm.css;..\..\..\internal\webui\assets\vendor\xterm-addon-fit.js;..\..\..\internal\webui\assets\vendor\LICENSE-xterm;..\..\..\internal\webui\assets\vendor\LICENSE-xterm-addon-fit"

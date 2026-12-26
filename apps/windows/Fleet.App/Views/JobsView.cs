@@ -12,14 +12,14 @@ public sealed partial class JobsView : UserControl
     private const int Most = 12;
     private readonly MainWindow main;
     private readonly StackPanel list = new();
-    private readonly StackPanel nothing = new() { Padding = new Thickness(28, 34, 28, 36), Spacing = 8 };
+    private readonly StackPanel nothing = new() { Padding = new Thickness(36, 44, 36, 48), Spacing = 10 };
 
     public JobsView(MainWindow main)
     {
         this.main = main;
-        Width = 420;
-        nothing.Children.Add(new FontIcon { Glyph = "\uE9D5", FontSize = 28, Foreground = Paint.Brush("InkText3", ActualTheme) });
-        nothing.Children.Add(new TextBlock { Text = "Nothing yet", Style = Paint.Style("Heading"), HorizontalAlignment = HorizontalAlignment.Center });
+        Width = 460;
+        nothing.Children.Add(new FontIcon { Glyph = "\uE9D5", FontSize = 32, Foreground = Paint.Brush("InkText3", ActualTheme) });
+        nothing.Children.Add(new TextBlock { Text = "Nothing yet", Style = Paint.Style("RowName"), HorizontalAlignment = HorizontalAlignment.Center });
         nothing.Children.Add(new TextBlock { Text = "Restarts, updates and everything else you ask your servers to do shows up here.", Style = Paint.Style("Reading"), HorizontalTextAlignment = TextAlignment.Center });
         Content = new ScrollViewer { MaxHeight = 560, Content = new Grid { Children = { list, nothing } } };
         Loaded += (_, _) => { main.Model.Jobs.PropertyChanged += Changed; Show(); };
@@ -49,14 +49,14 @@ public sealed partial class JobsView : UserControl
 internal sealed partial class JobCard : UserControl
 {
     private readonly MainWindow main;
-    private readonly Border outside = new() { Padding = new Thickness(18, 14, 14, 14), BorderBrush = Paint.Find("InkLine") };
+    private readonly Border outside = new() { Padding = new Thickness(26, 16, 18, 16) };
     private readonly StateSign sign = new();
-    private readonly TextBlock title = new() { Style = Paint.Style("Name") }, more = new() { Style = Paint.Style("Quiet"), FontSize = 12 };
-    private readonly Button stop = new() { Content = "Stop", FontSize = 13, Padding = new Thickness(10, 3, 10, 4) };
+    private readonly TextBlock title = new() { Style = Paint.Style("RowName"), FontSize = 16 }, more = new() { Style = Paint.Style("Quiet") };
+    private readonly Button stop = new() { Content = "Stop", Style = Paint.Style("ChipButton") };
     private readonly FontIcon arrow = new() { FontSize = 12 };
     private readonly Button toggle = new() { Style = Paint.Style("QuietButton") };
-    private readonly ProgressBar bar = new() { Maximum = 1, Margin = new Thickness(32, 12, 4, 2) };
-    private readonly StackPanel rows = new() { Spacing = 10, Margin = new Thickness(32, 12, 4, 2) };
+    private readonly ProgressBar bar = new() { Maximum = 1, Margin = new Thickness(34, 14, 8, 2) };
+    private readonly StackPanel rows = new() { Spacing = 12, Margin = new Thickness(34, 14, 8, 4) };
     private bool isOpen, chosen;
 
     public JobCard(MainWindow main, JobRun run, bool isOpen)
@@ -65,7 +65,7 @@ internal sealed partial class JobCard : UserControl
         toggle.Content = arrow;
         toggle.Click += (_, _) => { (this.isOpen, chosen) = (!this.isOpen, true); Open(); };
         var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { title, more } };
-        var top = new Grid { ColumnSpacing = 12, ColumnDefinitions = { Column(0), Column(1), Column(0), Column(0) } };
+        var top = new Grid { ColumnSpacing = 14, ColumnDefinitions = { Column(0), Column(1), Column(0), Column(0) } };
         foreach (var (item, column) in new (FrameworkElement, int)[] { (sign, 0), (words, 1), (stop, 2), (toggle, 3) })
         {
             Grid.SetColumn(item, column);
@@ -85,8 +85,7 @@ internal sealed partial class JobCard : UserControl
 
     public void Show(JobRun run, bool isFirst)
     {
-        outside.BorderThickness = new Thickness(0, isFirst ? 0 : 1, 0, 0);
-        outside.BorderBrush = Paint.Brush("InkLine", ActualTheme);
+        outside.Padding = new Thickness(26, isFirst ? 24 : 12, 18, 14);
         sign.State = run.Sign;
         (title.Text, more.Text) = (run.Words, run.Where(main.Model.Now));
         stop.Visibility = run.CanStop ? Visibility.Visible : Visibility.Collapsed;
@@ -131,9 +130,9 @@ internal sealed partial class ResultRow : UserControl
         if (shown == (result.Words, result.Details) && body.Children.Count > 0) return;
         shown = (result.Words, result.Details);
         body.Children.Clear();
-        var line = new Grid { ColumnSpacing = 12, ColumnDefinitions = { new ColumnDefinition { Width = new GridLength(92) }, new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } } };
-        line.Children.Add(new TextBlock { Text = result.Server, Style = Paint.Style("Name"), FontSize = 13 });
-        var words = new TextBlock { Text = result.Words, Style = Paint.Style(result.IsBad ? "ReadingAlarm" : "Reading"), FontSize = 13, FontWeight = FontWeights.Normal };
+        var line = new Grid { ColumnSpacing = 12, ColumnDefinitions = { new ColumnDefinition { Width = new GridLength(112) }, new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } } };
+        line.Children.Add(new TextBlock { Text = result.Server, Style = Paint.Style("Plain"), FontWeight = FontWeights.SemiBold });
+        var words = new TextBlock { Text = result.Words, Style = Paint.Style(result.IsBad ? "ReadingAlarm" : "Reading") };
         Grid.SetColumn(words, 1);
         line.Children.Add(words);
         if (result.State == JobState.Approval)
@@ -146,7 +145,7 @@ internal sealed partial class ResultRow : UserControl
         body.Children.Add(line);
         if (string.IsNullOrEmpty(result.Details)) return;
         var details = ServerMenu.Details(result.Details);
-        details.Margin = new Thickness(104, 0, 0, 0);
+        details.Margin = new Thickness(124, 0, 0, 0);
         body.Children.Add(details);
     }
 }

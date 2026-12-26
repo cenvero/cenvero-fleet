@@ -55,7 +55,7 @@ public sealed partial class AddServerDialog : ContentDialog
         if (Sudo is null) return; // still being built
         string name = ServerName.Text.Trim(), address = Address.Text.Trim(), user = User.Text.Trim();
         UnitName.Text = name.Length > 0 ? name : "new server";
-        UnitName.Foreground = Drawn.Brush(name.Length > 0 ? "GlowText" : "GlowText3");
+        UnitName.Foreground = Drawn.Brush(name.Length > 0 ? "InkText" : "InkText3");
         Sudo.Visibility = user is "root" or "" ? Visibility.Collapsed : Visibility.Visible;
         IsPrimaryButtonEnabled = !working && name.Length > 0 && !name.StartsWith('-') && address.Length > 0 && !address.StartsWith('-') && user.Length > 0 && Port.Value is >= 1 and <= 65535
             && (UsesKey ? KeyFile.Text.Trim().Length > 0 : Password.Password.Length > 0);
@@ -105,7 +105,7 @@ public sealed partial class AddServerDialog : ContentDialog
             if (problem is FleetError { Details: { } details }) Progress.Children.Add(ServerMenu.Details(details));
             SecondaryButtonText = "Change the details";
             State.Health = Health.Offline;
-            Unit.Style = Drawn.Style("AlarmPlate");
+            Unit.Background = Drawn.Find("NeedFill", ActualTheme);
             IsPrimaryButtonEnabled = false;
         }
     }
@@ -119,7 +119,7 @@ public sealed partial class AddServerDialog : ContentDialog
             while (Progress.Children.Count > 1) Progress.Children.RemoveAt(1);
         }
         (Form.Visibility, Progress.Visibility, Problem.Visibility) = (Visibility.Collapsed, Visibility.Visible, Visibility.Collapsed);
-        Cable.Fill = Drawn.Brush(now ? "GlowAccent" : "GlowCable");
+        Cable.Fill = Drawn.Brush(now ? "InkAccent" : "Cable");
         PrimaryButtonText = now ? "Adding" : "Add server";
         Check();
     }
@@ -154,7 +154,7 @@ public sealed partial class AddServerDialog : ContentDialog
         args.Cancel = true;
         (Form.Visibility, Progress.Visibility, Problem.Visibility, SecondaryButtonText) = (Visibility.Visible, Visibility.Collapsed, Visibility.Collapsed, "");
         State.Health = Health.Pending;
-        Unit.Style = Drawn.Style("Plate");
+        Unit.Background = Drawn.Find("Field", ActualTheme);
         Check();
     }
 }

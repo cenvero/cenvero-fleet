@@ -3,6 +3,7 @@
 
 using System.Runtime.InteropServices;
 using Fleet.App.Views;
+using Fleet.Core.Books;
 using Microsoft.Graphics.Canvas;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml.Automation.Peers;
@@ -37,7 +38,15 @@ internal static class Snapshots
                 ("3-activity", true, () => Do(() => window.Go("activity"))),
                 ("4-updates", true, () => Do(() => window.Go("updates"))),
                 ("4b-compare", true, () => Do(() => window.Go("compare"))),
-                ("5-playbooks", true, () => Do(() => window.Go("playbooks"))),
+                ("5-books", true, () => Do(() => window.Go("playbooks"))),
+                ("5b-book", true, () => Do(() => window.OpenBook(model.Books, "/fleet/playbooks/a-web-server.yaml"))),
+                ("5c-asking", true, () => Do(() => window.OpenRun("ask"))),
+                ("5d-run", true, () => Do(() => { if (model.Books.Run is { } run) model.Books.Answer(run, true); })),
+                ("5e-new", true, () => Do(() => { model.Books.Create("My web server", ""); window.ShowBook(model.Books); })),
+                ("5f-step", true, () => Do(() => Fill(window))),
+                ("5g-problem", true, () => Do(() => { var editor = (window.Page as BookPage)?.Editor; editor?.Add("wait"); editor?.ShowProblems(); })),
+                ("5h-ansible", true, () => Do(() => { model.Books.Discard(); model.Books.Delete(); window.Preferences.Playbooks = "ansible"; window.Go("playbooks"); })),
+                ("5i-ansible-run", true, () => Do(() => window.OpenBook(model.Playbooks, "/a/patch-debian.yml"))),
                 ("6-search", true, () => Do(() => { window.Go("home"); window.Find("db"); })),
                 ("7-fleet-light", false, () => Do(() => { window.EndSearch(); window.Go("home"); })),
                 ("8-updates-light", false, () => Do(() => window.Go("updates"))),
@@ -53,8 +62,11 @@ internal static class Snapshots
                 ("12-approvals", false, () => Do(() => { model.Setup = new(SetupKind.Ready); window.Go("approvals"); })),
                 ("13-settings", true, () => Do(() => window.Go("settings"))),
                 ("16-activity-light", false, () => Do(() => window.Go("activity"))),
-                ("17-playbooks-light", false, () => Do(() => window.Go("playbooks"))),
-                ("19-group-problem", true, () => Do(() => { window.Go("group:Staging"); model.Notice = new("backup-01 did not answer: connection refused", "Check that it is switched on and that its agent runs.", IsProblem: true); })),
+                ("17-books-light", false, () => Do(() => { window.Preferences.Playbooks = "fleet"; window.Go("playbooks"); })),
+                ("17b-book-light", false, () => Do(() => window.OpenBook(model.Books, "/fleet/playbooks/release-the-shop.yaml"))),
+                ("17c-editor-light", false, () => Do(() => { model.Books.Edit(); (window.Page as BookPage)?.Editor?.Open(1); })),
+                ("17d-lines", true, () => Do(() => { model.Books.Discard(); window.Preferences.Lines = true; window.Go("home"); })),
+                ("19-group-problem", true, () => Do(() => { window.Preferences.Lines = null; window.Go("group:Staging"); model.Notice = new("backup-01 did not answer: connection refused", "Check that it is switched on and that its agent runs.", IsProblem: true); })),
                 ("20-small", true, () => Do(() => { model.Notice = null; window.Go("home"); Stand(window, 1000, 700); })),
                 ("21-small-server", true, () => Server(window, "db-01")),
                 ("22-add-server", true, () => Do(() => { Stand(window, 1440, 940); window.Go("home"); window.AddServer(); })),
@@ -65,7 +77,7 @@ internal static class Snapshots
             if (again is not null)
             {
                 Stand(window, 1240, 690);
-                scenes = [.. scenes.Where(s => s.Name is "1-fleet" or "2-server" or "2b-files" or "2d-services" or "3-activity" or "4-updates" or "4b-compare" or "7-fleet-light" or "8b-marked" or "8c-question" or "8d-jobs" or "9-server-light")];
+                scenes = [.. scenes.Where(s => s.Name is "1-fleet" or "2-server" or "2b-files" or "2d-services" or "3-activity" or "4-updates" or "4b-compare" or "5-books" or "5b-book" or "5c-asking" or "5e-new" or "5f-step" or "7-fleet-light" or "8b-marked" or "8c-question" or "9-server-light")];
             }
             var silent = new SortedSet<string>();
             foreach (var (name, dark, prepare) in scenes)
@@ -104,9 +116,23 @@ internal static class Snapshots
     private static void Listen(DependencyObject item, string scene, SortedSet<string> silent)
     {
         if (item is UIElement { Visibility: Visibility.Collapsed }) return;
-        if (item is Control { IsTabStop: true, IsEnabled: true } control && control is (ButtonBase or TextBox or PasswordBox or ComboBox or ListViewBase or ToggleSwitch or NumberBox or Controls.Timeline)
+        if (item is Control { IsTabStop: true, IsEnabled: true } control && control is (ButtonBase or TextBox or PasswordBox or ComboBox or ListViewBase or ToggleSwitch or NumberBox or CheckBox or SelectorBar or Controls.Timeline)
             && string.IsNullOrEmpty(FrameworkElementAutomationPeer.CreatePeerForElement(control)?.GetName())) silent.Add($"{scene} {control.GetType().Name} {control.Name}");
         for (var i = 0; i < VisualTreeHelper.GetChildrenCount(item); i++) Listen(VisualTreeHelper.GetChild(item, i), scene, silent);
+    }
+
+    /// <summary>Makes "install nginx" as a person would.</summary>
+    private static void Fill(MainWindow window)
+    {
+        if ((window.Page as BookPage)?.Editor is not { } editor || window.Model.Books.Editor is not { } book || window.Model.Books.Catalog is not { } catalog) return;
+        var row = editor.Add("package");
+        book.Set(row.Step, catalog.Kind("package")!.Fields[0], new[] { "nginx" }.ToJson());
+        editor.Changed(row);
+        row = editor.Add("file");
+        book.Set(row.Step, catalog.Kind("file")!.Fields[0], System.Text.Json.Nodes.JsonValue.Create("/var/www/html/index.html"));
+        editor.Changed(row);
+        row.IsOpen = false;
+        row.IsOpen = true;
     }
 
     private static Task Do(Action work) { work(); return Task.CompletedTask; }

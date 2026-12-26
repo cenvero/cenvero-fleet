@@ -202,4 +202,34 @@ public sealed class DomainTests
         Become("e", "a");
         Assert.Equal(["e", "a"], shown);
     }
+
+    [Theory]
+    [InlineData("All is well", "All is well")]
+    [InlineData("Two servers need you", "Two servers\nneed you")]
+    [InlineData("Seven servers have updates", "Seven servers\nhave updates")]
+    [InlineData("backup-01 went quiet at 11:52", "backup-01 went\nquiet at 11:52")]
+    public void ALargeSentenceIsSplitInTheMiddle(string sentence, string lines) => Assert.Equal(lines, Wording.InTwo(sentence));
+
+    [Fact]
+    public void ACourseInWords()
+    {
+        static List<double?> Day(double value, params (int From, int To, double Value)[] peaks) => [.. Enumerable.Range(0, 48).Select(i => (double?)(peaks.Where(p => i >= p.From && i < p.To).Select(p => (double?)p.Value).FirstOrDefault() ?? value + i % 3 * 0.01))];
+        Assert.Equal("Two short peaks today", Wording.Course(Day(0.3, (10, 14, 0.8), (30, 33, 0.7)), 0.3));
+        Assert.Equal("Busier than usual", Wording.Course(Day(0.3, (44, 48, 0.8)), 0.8));
+        Assert.Equal("Quiet all day", Wording.Course(Day(0.04), 0.04));
+        Assert.Equal("High all day", Wording.Course(Day(0.8), 0.8));
+        Assert.Equal("Slowly rising", Wording.Course([.. Enumerable.Range(0, 48).Select(i => (double?)(0.4 + i * 0.002))], 0.5));
+        Assert.Equal("The curve starts with the next readings", Wording.Course([null, 0.3], 0.3));
+        Assert.Equal("No reading yet", Wording.Course(null, null));
+    }
+
+    [Fact]
+    public void WhatTakesTheSpaceInWords()
+    {
+        JobItem Item(string path, long gigabytes) => new() { Path = path, Bytes = gigabytes << 30, Folder = true };
+        var parts = Known.Largest([Item("/var/log/postgresql", 67), Item("/var/log/journal", 3), Item("/var/lib/postgresql", 45), Item("/usr", 4)], 136L << 30);
+        Assert.Equal([("Logs", 70L << 30), ("Databases", 45L << 30), ("The rest", 21L << 30)], parts);
+        Assert.Equal(("Windows", "Programs", "data", "Logs"), (Known.Folder(@"C:\Windows"), Known.Folder(@"C:\Program Files (x86)"), Known.Folder("/data"), Known.Folder("/var/log")));
+        Assert.Equal((0.5, null), (Wording.Share("Installing 7 of 14"), Wording.Share("Installing updates")));
+    }
 }

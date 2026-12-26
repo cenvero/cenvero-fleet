@@ -18,23 +18,23 @@
         <Grid.KeyboardAccelerators>
             <KeyboardAccelerator Key="Escape" Invoked="Escape" />
         </Grid.KeyboardAccelerators>
-        <StackPanel Padding="20,18,20,18" Spacing="16">
+        <StackPanel Padding="26,24,26,22" Spacing="20">
             <StackPanel Spacing="2">
-                <TextBlock x:Name="TitleText" Style="{StaticResource Title}" />
-                <TextBlock x:Name="MoreText" Style="{StaticResource Reading}" FontSize="13" />
+                <TextBlock x:Name="TitleText" Style="{StaticResource CardTitle}" />
+                <TextBlock x:Name="MoreText" Style="{StaticResource Reading}" />
             </StackPanel>
-            <StackPanel x:Name="Items" Spacing="4" Margin="-10,0" />
+            <StackPanel x:Name="Items" Spacing="4" Margin="-14,0" />
             <Grid x:Name="Totals" ColumnSpacing="16">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <c:Slats x:Name="Load" Height="16" HorizontalAlignment="Left" Count="42" />
-                <TextBlock x:Name="LoadText" Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource Figures}" FontSize="12" />
+                <c:Slats x:Name="Load" VerticalAlignment="Center" Count="36" />
+                <TextBlock x:Name="LoadText" Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource Figures}" FontSize="14" />
             </Grid>
         </StackPanel>
-        <Grid Grid.Row="1" Padding="20,12,20,12" Background="{ThemeResource LayerOnAcrylicFillColorDefaultBrush}" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0">
-            <Button Click="Open" Content="Open Fleet" Style="{StaticResource AccentButtonStyle}" />
+        <Grid Grid.Row="1" Padding="26,2,26,24">
+            <Button Click="Open" Content="Open Fleet" Style="{StaticResource AccentButton}" />
             <Button HorizontalAlignment="Right" Click="Quit" Content="Quit" />
         </Grid>
     </Grid>

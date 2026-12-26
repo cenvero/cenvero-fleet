@@ -9,19 +9,19 @@
     CloseButtonText="Cancel"
     DefaultButton="Primary"
     Style="{StaticResource DefaultContentDialogStyle}">
-    <StackPanel Width="440" Spacing="20">
-        <Grid ColumnSpacing="16">
+    <StackPanel Width="500" Spacing="26">
+        <Grid ColumnSpacing="20">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
-            <c:Badge x:Name="Sign" Width="46" Height="46" VerticalAlignment="Top" Ink="Accent" />
-            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4">
-                <TextBlock x:Name="TitleText" Style="{StaticResource Title}" />
+            <c:Badge x:Name="Sign" Width="56" Height="56" CornerRadius="19" VerticalAlignment="Top" Ink="Accent" />
+            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="5">
+                <TextBlock x:Name="TitleText" Style="{StaticResource CardTitle}" />
                 <TextBlock x:Name="About" Style="{StaticResource Reading}" />
             </StackPanel>
         </Grid>
-        <c:FlowPanel x:Name="Servers" Gap="6" Visibility="Collapsed" />
-        <StackPanel x:Name="Fields" Spacing="14" Visibility="Collapsed" />
+        <c:FlowPanel x:Name="Servers" Gap="8" Visibility="Collapsed" />
+        <StackPanel x:Name="Fields" Spacing="20" Visibility="Collapsed" />
     </StackPanel>
 </ContentDialog>

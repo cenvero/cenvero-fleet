@@ -1,0 +1,1068 @@
+{
+ "catalog": {
+  "steps": [
+   {
+    "kind": "package",
+    "title": "Software",
+    "about": "Installs, updates or removes a package.",
+    "systems": [
+     "linux"
+    ],
+    "undo": "Fleet removes it again if this step installed it.",
+    "fields": [
+     {
+      "id": "name",
+      "title": "Package",
+      "kind": "list",
+      "optional": false
+     },
+     {
+      "id": "state",
+      "title": "It should be",
+      "kind": "choice",
+      "default": "installed",
+      "choices": [
+       {
+        "id": "installed",
+        "title": "Installed"
+       },
+       {
+        "id": "latest",
+        "title": "Up to date"
+       },
+       {
+        "id": "removed",
+        "title": "Removed"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "kind": "service",
+    "title": "Service",
+    "about": "Starts, stops or reloads a service.",
+    "systems": [
+     "linux"
+    ],
+    "undo": "Fleet brings it back to the state it was in.",
+    "fields": [
+     {
+      "id": "name",
+      "title": "Service",
+      "kind": "service",
+      "optional": false
+     },
+     {
+      "id": "state",
+      "title": "It should be",
+      "kind": "choice",
+      "default": "running",
+      "choices": [
+       {
+        "id": "running",
+        "title": "Running"
+       },
+       {
+        "id": "stopped",
+        "title": "Stopped"
+       },
+       {
+        "id": "restarted",
+        "title": "Restarted"
+       },
+       {
+        "id": "reloaded",
+        "title": "Reloaded"
+       }
+      ]
+     },
+     {
+      "id": "at_boot",
+      "title": "Start it with the server",
+      "kind": "toggle",
+      "optional": true
+     }
+    ]
+   },
+   {
+    "kind": "file",
+    "title": "File",
+    "about": "Puts a file on the server.",
+    "systems": [
+     "linux",
+     "darwin",
+     "windows"
+    ],
+    "undo": "The former file comes back. If there was none, this one is deleted.",
+    "fields": [
+     {
+      "id": "to",
+      "title": "Where it goes",
+      "kind": "path",
+      "optional": false
+     },
+     {
+      "id": "text",
+      "title": "What is in it",
+      "kind": "long",
+      "optional": true,
+      "one_of": "source"
+     },
+     {
+      "id": "from",
+      "title": "A file from this computer",
+      "kind": "file",
+      "optional": true,
+      "one_of": "source"
+     },
+     {
+      "id": "values",
+      "title": "Fill in the answers and names in double braces",
+      "kind": "toggle",
+      "optional": true
+     },
+     {
+      "id": "mode",
+      "title": "Who may read and change it",
+      "kind": "text",
+      "optional": true,
+      "about": "As a number, such as 0644"
+     },
+     {
+      "id": "owner",
+      "title": "Owner",
+      "kind": "text",
+      "optional": true
+     },
+     {
+      "id": "group",
+      "title": "Group",
+      "kind": "text",
+      "optional": true
+     }
+    ]
+   },
+   {
+    "kind": "command",
+    "title": "Command",
+    "about": "Runs a command of your own.",
+    "systems": [
+     "linux",
+     "darwin",
+     "windows"
+    ],
+    "undo": "",
+    "fields": [
+     {
+      "id": "apply",
+      "title": "What runs",
+      "kind": "command",
+      "optional": false
+     },
+     {
+      "id": "check",
+      "title": "Not needed when this succeeds",
+      "kind": "command",
+      "optional": true
+     },
+     {
+      "id": "rollback",
+      "title": "What takes it back",
+      "kind": "command",
+      "optional": true
+     }
+    ]
+   },
+   {
+    "kind": "updates",
+    "title": "Updates",
+    "about": "Installs what the system has ready.",
+    "systems": [
+     "linux",
+     "darwin",
+     "windows"
+    ],
+    "undo": "",
+    "fields": [
+     {
+      "id": "all",
+      "title": "All updates, not only those for security",
+      "kind": "toggle",
+      "optional": true,
+      "default": true
+     }
+    ]
+   },
+   {
+    "kind": "restart",
+    "title": "Restart",
+    "about": "Restarts the server and goes on once it is back.",
+    "systems": [
+     "linux",
+     "darwin",
+     "windows"
+    ],
+    "undo": "",
+    "fields": [
+     {
+      "id": "when",
+      "title": "When",
+      "kind": "choice",
+      "default": "if_needed",
+      "choices": [
+       {
+        "id": "if_needed",
+        "title": "Only if the system asks for it"
+       },
+       {
+        "id": "always",
+        "title": "Always"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "kind": "wait",
+    "title": "Wait",
+    "about": "Waits until something answers.",
+    "systems": [
+     "linux",
+     "darwin",
+     "windows"
+    ],
+    "undo": "",
+    "fields": [
+     {
+      "id": "url",
+      "title": "A web address",
+      "kind": "text",
+      "optional": true,
+      "one_of": "target"
+     },
+     {
+      "id": "port",
+      "title": "A port",
+      "kind": "number",
+      "optional": true,
+      "one_of": "target"
+     },
+     {
+      "id": "command",
+      "title": "A command succeeds",
+      "kind": "command",
+      "optional": true,
+      "one_of": "target"
+     },
+     {
+      "id": "status",
+      "title": "Answer it should give",
+      "kind": "number",
+      "optional": true,
+      "default": 200,
+      "needs": "url"
+     },
+     {
+      "id": "for",
+      "title": "At most",
+      "kind": "duration",
+      "optional": true,
+      "default": "1m"
+     }
+    ]
+   },
+   {
+    "kind": "ask",
+    "title": "Question",
+    "about": "Stops until somebody says yes.",
+    "systems": [
+     "linux",
+     "darwin",
+     "windows"
+    ],
+    "undo": "",
+    "fields": [
+     {
+      "id": "question",
+      "title": "Question",
+      "kind": "text",
+      "optional": false
+     }
+    ]
+   }
+  ],
+  "options": [
+   {
+    "id": "if_changed",
+    "title": "Only if one of these changed something",
+    "kind": "steps",
+    "optional": true
+   },
+   {
+    "id": "systems",
+    "title": "Only on",
+    "kind": "list",
+    "optional": true,
+    "choices": [
+     {
+      "id": "linux",
+      "title": "Linux"
+     },
+     {
+      "id": "darwin",
+      "title": "macOS"
+     },
+     {
+      "id": "windows",
+      "title": "Windows"
+     }
+    ]
+   },
+   {
+    "id": "when",
+    "title": "Only on servers with the tag",
+    "kind": "tags",
+    "optional": true
+   },
+   {
+    "id": "timeout",
+    "title": "Give up after",
+    "kind": "duration",
+    "optional": true
+   },
+   {
+    "id": "retry",
+    "title": "Try again",
+    "kind": "retry",
+    "optional": true
+   },
+   {
+    "id": "ignore_failure",
+    "title": "Go on even if it fails",
+    "kind": "toggle",
+    "optional": true
+   }
+  ]
+ },
+ "starters": [
+  {
+   "id": "web-server",
+   "title": "A web server",
+   "about": "Installs nginx with a page of your own and checks that it answers.",
+   "steps": 5
+  },
+  {
+   "id": "update-all",
+   "title": "Update everything",
+   "about": "One server at a time: updates, a restart if it is needed, and a check that it is back.",
+   "steps": 3
+  },
+  {
+   "id": "new-version",
+   "title": "Release a new version",
+   "about": "One server first. Then it asks you, and goes on with the others.",
+   "steps": 5
+  },
+  {
+   "id": "free-space",
+   "title": "Make room",
+   "about": "Removes old packages and old logs.",
+   "steps": 3
+  },
+  {
+   "id": "add-person",
+   "title": "Give somebody access",
+   "about": "A user with an SSH key. Can be taken back.",
+   "steps": 2
+  }
+ ],
+ "books": [
+  {
+   "path": "/fleet/playbooks/release-the-shop.yaml",
+   "name": "release-the-shop.yaml",
+   "digest": "1",
+   "title": "Release the shop",
+   "about": "Takes one web server after the other, updates it and checks it.",
+   "hosts": "role=web",
+   "servers": [
+    "web-01",
+    "web-02",
+    "web-03"
+   ],
+   "on_fail": "rollback",
+   "inputs": [
+    {
+     "name": "version",
+     "label": "Version",
+     "about": "",
+     "default": "4.12",
+     "choices": [],
+     "required": true,
+     "secret": ""
+    },
+    {
+     "name": "channel",
+     "label": "Channel",
+     "about": "",
+     "default": "stable",
+     "choices": [
+      "stable",
+      "beta"
+     ],
+     "required": false,
+     "secret": ""
+    },
+    {
+     "name": "token",
+     "label": "Token",
+     "about": "",
+     "default": "",
+     "choices": [],
+     "required": false,
+     "secret": "deploy-token"
+    }
+   ],
+   "rollout": {
+    "first": 1,
+    "at_once": "50%",
+    "stop_after": 1
+   },
+   "steps": [
+    {
+     "name": "Install the web server",
+     "kind": "package",
+     "summary": "Installs nginx",
+     "undo": true,
+     "fields": {
+      "name": [
+       "nginx"
+      ],
+      "state": "installed"
+     },
+     "options": {}
+    },
+    {
+     "name": "Its configuration",
+     "kind": "file",
+     "summary": "Copies shop.conf to /etc/nginx/conf.d/shop.conf",
+     "undo": true,
+     "fields": {
+      "to": "/etc/nginx/conf.d/shop.conf",
+      "from": "files/shop.conf",
+      "mode": "0644",
+      "values": true
+     },
+     "options": {}
+    },
+    {
+     "name": "Load the configuration",
+     "kind": "service",
+     "summary": "Has nginx read its settings again",
+     "undo": true,
+     "fields": {
+      "name": "nginx",
+      "state": "reloaded"
+     },
+     "options": {
+      "if_changed": [
+       "Its configuration"
+      ]
+     }
+    },
+    {
+     "name": "Bring the new version",
+     "kind": "command",
+     "summary": "Runs a command where it is needed",
+     "undo": true,
+     "fields": {
+      "apply": "/srv/shop/migrate \"$version\"",
+      "check": "test -e /srv/shop/.migrated-$version",
+      "rollback": "/srv/shop/migrate --back"
+     },
+     "options": {
+      "timeout": "5m"
+     }
+    },
+    {
+     "name": "It answers",
+     "kind": "wait",
+     "summary": "Until http://{{server_address}}/health answers, for 2 minutes at most",
+     "undo": false,
+     "fields": {
+      "url": "http://{{server_address}}/health",
+      "status": 200,
+      "for": "2m"
+     },
+     "options": {}
+    },
+    {
+     "name": "Look at it",
+     "kind": "ask",
+     "summary": "“Is the shop fine on the first server?”",
+     "undo": false,
+     "fields": {
+      "question": "Is the shop fine on the first server?"
+     },
+     "options": {}
+    }
+   ],
+   "comments": false,
+   "own": true,
+   "text": "name: Release the shop\nabout: Takes one web server after the other, updates it and checks it.\nhosts: role=web\non_fail: rollback\ninputs:\n  version: {label: Version, default: \"4.12\"}\n  channel: {label: Channel, choices: [stable, beta], default: stable}\n  token: {label: Token, secret: deploy-token}\nrollout: {first: 1, at_once: 50%, stop_after: 1}\nsteps:\n  - name: Install the web server\n    package: {name: nginx, state: installed}\n  - name: Its configuration\n    file: {to: /etc/nginx/conf.d/shop.conf, from: files/shop.conf, mode: \"0644\", values: true}\n  - name: Load the configuration\n    service: {name: nginx, state: reloaded}\n    if_changed: [Its configuration]\n  - name: Bring the new version\n    check: test -e /srv/shop/.migrated-$version\n    apply: /srv/shop/migrate \"$version\"\n    rollback: /srv/shop/migrate --back\n    timeout: 5m\n  - name: It answers\n    wait: {url: \"http://{{server_address}}/health\", status: 200, for: 2m}\n  - name: Look at it\n    ask: Is the shop fine on the first server?\n"
+  },
+  {
+   "path": "/fleet/playbooks/update-everything.yaml",
+   "name": "update-everything.yaml",
+   "digest": "1",
+   "title": "Update everything",
+   "about": "One server at a time: updates, a restart if it is needed, and a check that it is back.",
+   "hosts": "",
+   "servers": [],
+   "on_fail": "stop",
+   "inputs": [],
+   "steps": [
+    {
+     "name": "Install updates",
+     "kind": "updates",
+     "summary": "Installs what the system has ready",
+     "undo": false,
+     "fields": {
+      "all": true
+     },
+     "options": {}
+    },
+    {
+     "name": "Restart if needed",
+     "kind": "restart",
+     "summary": "Goes on once the server is back",
+     "undo": false,
+     "fields": {
+      "when": "if_needed"
+     },
+     "options": {}
+    },
+    {
+     "name": "Wait until it answers",
+     "kind": "wait",
+     "summary": "Until port 22 answers, for 5 minutes at most",
+     "undo": false,
+     "fields": {
+      "port": 22,
+      "for": "5m"
+     },
+     "options": {}
+    }
+   ],
+   "text": "name: Update everything\nsteps:\n  - name: Install updates\n    updates: {all: true}\n",
+   "comments": false,
+   "own": true
+  },
+  {
+   "path": "/fleet/playbooks/a-web-server.yaml",
+   "name": "a-web-server.yaml",
+   "digest": "1",
+   "title": "A web server",
+   "about": "Installs nginx with a page of your own and checks that it answers.",
+   "hosts": "",
+   "servers": [],
+   "on_fail": "rollback",
+   "inputs": [
+    {
+     "name": "greeting",
+     "label": "What the page says",
+     "about": "",
+     "default": "Hello from Fleet",
+     "choices": [],
+     "required": false,
+     "secret": ""
+    }
+   ],
+   "steps": [
+    {
+     "name": "Install nginx",
+     "kind": "package",
+     "summary": "Installs nginx",
+     "undo": true,
+     "fields": {
+      "name": [
+       "nginx"
+      ]
+     },
+     "options": {}
+    },
+    {
+     "name": "Put index.html in place",
+     "kind": "file",
+     "summary": "Writes /var/www/html/index.html",
+     "undo": true,
+     "fields": {
+      "to": "/var/www/html/index.html",
+      "text": "<h1>{{greeting}}</h1>\n",
+      "values": true
+     },
+     "options": {}
+    },
+    {
+     "name": "Start nginx",
+     "kind": "service",
+     "summary": "Starts nginx unless it runs, also when the server starts",
+     "undo": true,
+     "fields": {
+      "name": "nginx",
+      "state": "running",
+      "at_boot": true
+     },
+     "options": {}
+    },
+    {
+     "name": "Wait until it answers",
+     "kind": "wait",
+     "summary": "Until http://{{server_address}}/ answers",
+     "undo": false,
+     "fields": {
+      "url": "http://{{server_address}}/"
+     },
+     "options": {}
+    }
+   ],
+   "text": "name: A web server\n",
+   "comments": false,
+   "own": true
+  }
+ ],
+ "runs": [
+  {
+   "id": "ask",
+   "state": "asking",
+   "playbook": "/fleet/playbooks/release-the-shop.yaml",
+   "name": "release-the-shop.yaml",
+   "title": "Release the shop",
+   "on_fail": "rollback",
+   "servers": [
+    "web-01",
+    "web-02",
+    "web-03"
+   ],
+   "check": false,
+   "requested_by": "ada (app)",
+   "created_at": "2026-12-26T10:00:00Z",
+   "inputs": [
+    {
+     "label": "Version",
+     "value": "4.12"
+    },
+    {
+     "label": "Channel",
+     "value": "stable"
+    },
+    {
+     "label": "Token",
+     "value": "from deploy-token"
+    }
+   ],
+   "question": {
+    "text": "Is the shop fine on the first server?",
+    "servers": [
+     "web-01"
+    ]
+   },
+   "current_task": "Look at it",
+   "recap": [
+    {
+     "server": "web-01",
+     "status": "changed",
+     "changed": 3
+    },
+    {
+     "server": "web-02",
+     "status": "ok",
+     "changed": 0
+    },
+    {
+     "server": "web-03",
+     "status": "ok",
+     "changed": 0
+    }
+   ],
+   "plays": [
+    {
+     "id": 1,
+     "name": "",
+     "tasks": [
+      {
+       "id": 2,
+       "play": 1,
+       "name": "Install the web server",
+       "action": "package",
+       "results": [
+        {
+         "task": 2,
+         "server": "web-01",
+         "status": "ok",
+         "message": "Already there"
+        }
+       ]
+      },
+      {
+       "id": 3,
+       "play": 1,
+       "name": "Its configuration",
+       "action": "file",
+       "results": [
+        {
+         "task": 3,
+         "server": "web-01",
+         "status": "changed",
+         "message": "Replaced the file",
+         "diff": "--- /etc/nginx/conf.d/shop.conf\n+++ /etc/nginx/conf.d/shop.conf\n@@ -4,3 +4,3 @@\n   root /srv/shop;\n-  set $version 4.11;\n+  set $version 4.12;\n   index index.html;\n"
+        }
+       ]
+      },
+      {
+       "id": 4,
+       "play": 1,
+       "name": "Load the configuration",
+       "action": "service",
+       "results": [
+        {
+         "task": 4,
+         "server": "web-01",
+         "status": "changed",
+         "message": "Reloaded nginx"
+        }
+       ]
+      },
+      {
+       "id": 5,
+       "play": 1,
+       "name": "Bring the new version",
+       "action": "command",
+       "results": [
+        {
+         "task": 5,
+         "server": "web-01",
+         "status": "changed",
+         "message": "Version 4.12 is in place"
+        }
+       ]
+      },
+      {
+       "id": 6,
+       "play": 1,
+       "name": "It answers",
+       "action": "wait",
+       "results": [
+        {
+         "task": 6,
+         "server": "web-01",
+         "status": "ok",
+         "message": "Answered after 2 seconds"
+        }
+       ]
+      },
+      {
+       "id": 7,
+       "play": 1,
+       "name": "Look at it",
+       "action": "ask",
+       "results": [
+        {
+         "task": 7,
+         "server": "web-01",
+         "status": "running",
+         "message": "Waits for your answer"
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "last_seq": 20
+  },
+  {
+   "id": "failed",
+   "state": "failed",
+   "playbook": "/fleet/playbooks/release-the-shop.yaml",
+   "name": "release-the-shop.yaml",
+   "title": "Release the shop",
+   "on_fail": "rollback",
+   "servers": [
+    "web-01",
+    "web-02",
+    "web-03"
+   ],
+   "check": false,
+   "requested_by": "ada (app)",
+   "created_at": "2026-12-26T10:00:00Z",
+   "inputs": [
+    {
+     "label": "Version",
+     "value": "4.12"
+    },
+    {
+     "label": "Channel",
+     "value": "stable"
+    },
+    {
+     "label": "Token",
+     "value": "from deploy-token"
+    }
+   ],
+   "recap": [
+    {
+     "server": "web-01",
+     "status": "changed",
+     "changed": 3
+    },
+    {
+     "server": "web-02",
+     "status": "failed",
+     "changed": 3
+    },
+    {
+     "server": "web-03",
+     "status": "ok",
+     "changed": 0
+    }
+   ],
+   "plays": [
+    {
+     "id": 1,
+     "name": "",
+     "tasks": [
+      {
+       "id": 2,
+       "play": 1,
+       "name": "Install the web server",
+       "action": "package",
+       "results": [
+        {
+         "task": 2,
+         "server": "web-01",
+         "status": "ok",
+         "message": "Already there"
+        },
+        {
+         "task": 2,
+         "server": "web-02",
+         "status": "ok",
+         "message": "Already there",
+         "undo": {
+          "status": "none",
+          "message": "It was there before"
+         }
+        }
+       ]
+      },
+      {
+       "id": 3,
+       "play": 1,
+       "name": "Its configuration",
+       "action": "file",
+       "results": [
+        {
+         "task": 3,
+         "server": "web-01",
+         "status": "changed",
+         "message": "Replaced the file"
+        },
+        {
+         "task": 3,
+         "server": "web-02",
+         "status": "changed",
+         "message": "Replaced the file",
+         "undo": {
+          "status": "undone",
+          "message": "The former file is back"
+         }
+        }
+       ]
+      },
+      {
+       "id": 4,
+       "play": 1,
+       "name": "Load the configuration",
+       "action": "service",
+       "results": [
+        {
+         "task": 4,
+         "server": "web-01",
+         "status": "changed",
+         "message": "Reloaded nginx"
+        },
+        {
+         "task": 4,
+         "server": "web-02",
+         "status": "changed",
+         "message": "Reloaded nginx",
+         "undo": {
+          "status": "undone",
+          "message": "Reloaded nginx with the former file"
+         }
+        }
+       ]
+      },
+      {
+       "id": 5,
+       "play": 1,
+       "name": "Bring the new version",
+       "action": "command",
+       "results": [
+        {
+         "task": 5,
+         "server": "web-01",
+         "status": "changed",
+         "message": "Version 4.12 is in place"
+        },
+        {
+         "task": 5,
+         "server": "web-02",
+         "status": "changed",
+         "message": "Version 4.12 is in place",
+         "undo": {
+          "status": "undone",
+          "message": "Version 4.11 is back"
+         }
+        }
+       ]
+      },
+      {
+       "id": 6,
+       "play": 1,
+       "name": "It answers",
+       "action": "wait",
+       "results": [
+        {
+         "task": 6,
+         "server": "web-01",
+         "status": "ok",
+         "message": "Answered after 2 seconds"
+        },
+        {
+         "task": 6,
+         "server": "web-02",
+         "status": "failed",
+         "message": "No answer for 2 minutes"
+        }
+       ]
+      },
+      {
+       "id": 7,
+       "play": 1,
+       "name": "Look at it",
+       "action": "ask",
+       "results": [
+        {
+         "task": 7,
+         "server": "web-01",
+         "status": "ok",
+         "message": "You said yes"
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "last_seq": 20
+  },
+  {
+   "id": "done",
+   "state": "succeeded",
+   "playbook": "/fleet/playbooks/update-everything.yaml",
+   "name": "update-everything.yaml",
+   "title": "Update everything",
+   "servers": [
+    "stage-01",
+    "stage-02"
+   ],
+   "check": false,
+   "created_at": "2026-12-26T10:00:00Z",
+   "inputs": [],
+   "recap": [
+    {
+     "server": "stage-01",
+     "status": "changed",
+     "changed": 2
+    },
+    {
+     "server": "stage-02",
+     "status": "changed",
+     "changed": 2
+    }
+   ],
+   "plays": [
+    {
+     "id": 1,
+     "name": "",
+     "tasks": [
+      {
+       "id": 2,
+       "play": 1,
+       "name": "Install updates",
+       "action": "updates",
+       "results": [
+        {
+         "task": 2,
+         "server": "stage-01",
+         "status": "changed",
+         "message": "Installed 14 updates"
+        },
+        {
+         "task": 2,
+         "server": "stage-02",
+         "status": "changed",
+         "message": "Installed 14 updates"
+        }
+       ]
+      },
+      {
+       "id": 3,
+       "play": 1,
+       "name": "Restart if needed",
+       "action": "restart",
+       "results": [
+        {
+         "task": 3,
+         "server": "stage-01",
+         "status": "changed",
+         "message": "Back after 41 seconds"
+        },
+        {
+         "task": 3,
+         "server": "stage-02",
+         "status": "skipped",
+         "message": "Not needed"
+        }
+       ]
+      },
+      {
+       "id": 4,
+       "play": 1,
+       "name": "Wait until it answers",
+       "action": "wait",
+       "results": [
+        {
+         "task": 4,
+         "server": "stage-01",
+         "status": "ok",
+         "message": "Answered at once"
+        },
+        {
+         "task": 4,
+         "server": "stage-02",
+         "status": "ok",
+         "message": "Answered at once"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "secrets": [
+  "deploy-token",
+  "registry-password"
+ ]
+}

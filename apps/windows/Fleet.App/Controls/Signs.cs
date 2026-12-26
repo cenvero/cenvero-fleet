@@ -47,7 +47,7 @@ public sealed partial class StateSign : Grid
 public sealed partial class Badge : Grid
 {
     private readonly TextBlock number = new() { FontSize = 17, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-    private readonly FontIcon icon = new() { FontSize = 14 };
+    private readonly FontIcon icon = new() { FontSize = 20 };
 
     public Badge()
     {
