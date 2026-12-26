@@ -110,7 +110,7 @@ func (a *App) listServerRecordsCachedLocked(c *ServerListCache) ([]ServerRecord,
 		name := entry.Name()
 		seen[name] = struct{}{}
 		path := filepath.Join(dir, name)
-		info, statErr := os.Stat(path)
+		info, statErr := statPinned(path)
 		if statErr == nil {
 			if cached, ok := c.entries[name]; ok && cached.fresh(info) {
 				servers = append(servers, cloneServerRecord(cached.record))

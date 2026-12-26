@@ -55,7 +55,7 @@ func (a *App) currentDiskCrypto() (CryptoConfig, bool) {
 		return CryptoConfig{}, false
 	}
 	path := ConfigPath(a.ConfigDir)
-	info, err := os.Stat(path)
+	info, err := statPinned(path)
 	if err != nil {
 		return CryptoConfig{}, false
 	}

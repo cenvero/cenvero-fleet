@@ -847,7 +847,7 @@ func RunHelper(ctx context.Context, configDir string, opts HelperOptions) (err e
 			return fmt.Errorf("locate the fleet binary: %w", err)
 		}
 	}
-	if r.exeInfo, err = os.Stat(r.exe); err != nil {
+	if r.exeInfo, err = statPinned(r.exe); err != nil {
 		return fmt.Errorf("stat %s: %w", r.exe, err)
 	}
 	started = true
