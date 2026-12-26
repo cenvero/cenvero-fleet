@@ -17,19 +17,32 @@ import (
 
 // fakeJobTools puts fake systemd-run and setsid on PATH and points the
 // launcher at a fake systemd. The fake systemd-run records its arguments and
-// then runs its command, as `systemd-run --scope` does; failSystemdRun makes
-// it fail instead. Not parallel-safe: it changes PATH and package variables.
-func fakeJobTools(t *testing.T, failSystemdRun bool) (calls string) {
+// then runs its command, as `systemd-run --scope` does. It is the newest one,
+// which empties every ${NAME} in a command unless it is told not to; "old" does
+// not know that option, and "broken" always fails. Not parallel-safe: it
+// changes PATH and package variables.
+func fakeJobTools(t *testing.T, kind string) (calls string) {
 	t.Helper()
 	bin := t.TempDir()
 	calls = filepath.Join(bin, "systemd-run.calls")
-	fail := ""
-	if failSystemdRun {
-		fail = "exit 1\n"
+	option := `expand=1
+if [ "$1" = ` + systemdNoExpansion + ` ]; then expand=; shift; fi
+`
+	switch kind {
+	case "old":
+		option = `[ "$1" != ` + systemdNoExpansion + ` ] || exit 1
+`
+	case "broken":
+		option = "exit 1\n"
 	}
 	scripts := map[string]string{
-		"systemd-run": "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + shellQuote(calls) + "\n" + fail +
-			"[ \"$1\" = --scope ] || exit 2\nshift\nexec \"$@\"\n",
+		"systemd-run": "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + shellQuote(calls) + "\n" + option + `[ "$1" = --scope ] || exit 2
+shift
+if [ -n "$expand" ] && [ $# = 4 ]; then
+  exec "$1" "$2" "$3" "$(printf '%s' "$4" | sed 's/[$][{][^}]*[}]//g')"
+fi
+exec "$@"
+`,
 		"setsid": "#!/bin/sh\nexec \"$@\"\n",
 	}
 	for name, body := range scripts {
@@ -65,7 +78,7 @@ func runLauncher(t *testing.T, command string) (logfile, out string, code int) {
 // Where systemd-run works the job runs in a transient scope of its own, and
 // the reported pid is still the wrapper.
 func TestJobLaunchRunsInASystemdScopeWhenItCan(t *testing.T) {
-	calls := fakeJobTools(t, false)
+	calls := fakeJobTools(t, "")
 	logfile, out, code := runLauncher(t, "printf scoped")
 	if code != 0 || parseJobPID(out) == 0 {
 		t.Fatalf("launch: exit %d, output %q", code, out)
@@ -79,15 +92,45 @@ func TestJobLaunchRunsInASystemdScopeWhenItCan(t *testing.T) {
 		t.Fatalf("systemd-run was never tried: %v", err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	if len(lines) != 2 || lines[0] != "--scope true" || !strings.HasPrefix(lines[1], "--scope setsid sh -c ") {
+	if len(lines) != 2 || lines[0] != systemdNoExpansion+" --scope true" || !strings.HasPrefix(lines[1], systemdNoExpansion+" --scope setsid sh -c ") {
 		t.Fatalf("systemd-run calls = %q; want the check, then the job in a scope", lines)
+	}
+}
+
+// The newest systemd-run empties every ${NAME} in a command: a job that asked
+// dpkg-query for '${Version}' got nothing. Older ones do not, and do not know
+// the option that turns it off.
+func TestJobKeepsItsCommandUnderEverySystemd(t *testing.T) {
+	for _, kind := range []string{"", "old", "broken"} {
+		t.Run("systemd "+kind, func(t *testing.T) {
+			fakeJobTools(t, kind)
+			logfile, out, code := runLauncher(t, `name=there; printf '%s|%s|' "${name}" '${Version}'`)
+			if code != 0 {
+				t.Fatalf("launch: exit %d, output %q", code, out)
+			}
+			if content := waitForFileContaining(t, logfile, jobExitMarker); !strings.HasPrefix(content, "there|${Version}|") {
+				t.Fatalf("job output = %q", content)
+			}
+		})
+	}
+}
+
+// A service is another matter: there every version does it, and $$ stands for $.
+func TestSelfRevertKeepsItsDollars(t *testing.T) {
+	command, err := armSelfRevertCommand(`f=/etc/x; cp "${f}.old" "$f"`, 60, "fleet-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, plain, ok := strings.Cut(command, "elif ")
+	if !ok || !strings.Contains(service, `"$${f}.old" "$$f"`) || !strings.Contains(plain, `"${f}.old" "$f"`) || strings.Contains(plain, "$$") {
+		t.Fatalf("%s", command)
 	}
 }
 
 // A systemd-run that does not work (the agent may not create units) is found
 // out before the job is backgrounded, and setsid is used as before.
 func TestJobLaunchFallsBackToSetsidWhenSystemdRunFails(t *testing.T) {
-	calls := fakeJobTools(t, true)
+	calls := fakeJobTools(t, "broken")
 	logfile, out, code := runLauncher(t, "printf plain")
 	if code != 0 || parseJobPID(out) == 0 {
 		t.Fatalf("launch: exit %d, output %q", code, out)
@@ -96,8 +139,8 @@ func TestJobLaunchFallsBackToSetsidWhenSystemdRunFails(t *testing.T) {
 		t.Fatalf("job output = %q", content)
 	}
 	data, _ := os.ReadFile(calls) // #nosec G304 -- test temp file
-	if got := strings.TrimSpace(string(data)); got != "--scope true" {
-		t.Fatalf("systemd-run calls = %q; want only the check", got)
+	if got := strings.TrimSpace(string(data)); got != systemdNoExpansion+" --scope true\n--scope true" {
+		t.Fatalf("systemd-run calls = %q; want only the two checks", got)
 	}
 }
 

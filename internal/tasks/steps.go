@@ -52,7 +52,7 @@ const shSettle = `[ $c != 0 ] || for p in $names; do
     if [ -n "$(version "$p")" ]; then continue 2; fi
     sleep 1
   done
-  if [ $m = apt ]; then dpkg-query -s "$p" 2>&1 | head -n 3; fi
+  if [ $m = apt ]; then dpkg-query -s "$p" 2>&1 | head -n 3; dpkg-query -W -f '${db:Status-Status} ${Version} ${Status}\n' "$p" 2>&1 | head -n 3; fi
 done
 `
 

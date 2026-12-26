@@ -885,7 +885,7 @@ func armSelfRevertCommand(undoCmd string, delaySecs int, id string) (string, err
 	}
 	secs := strconv.Itoa(delaySecs)
 	systemdPath := "systemd-run --on-active=" + shellQuote(secs+"s") + " --unit=" + shellQuote(id) +
-		" /bin/sh -c " + shellQuote(undoCmd) + " >/dev/null 2>&1"
+		" /bin/sh -c " + shellQuote(systemdLiteral(undoCmd)) + " >/dev/null 2>&1"
 	setsidPath := "setsid sh -c " + shellQuote("sleep "+secs+"; "+undoCmd) + " " + shellQuote(id) +
 		" </dev/null >/dev/null 2>&1 &"
 	return "if command -v systemd-run >/dev/null 2>&1 && " + systemdPath + "; then " +

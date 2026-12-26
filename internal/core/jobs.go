@@ -362,7 +362,8 @@ func jobScriptFile(logfile string) string { return logfile + ".script" }
 // reported; otherwise setsid is used as before. Without setsid the launcher
 // says so and fails before it creates or starts anything. systemd-run --scope
 // execs the command in place, as setsid does here, so $! stays the wrapper
-// shell.
+// shell. The newest ones put values in place of every ${NAME} in the command,
+// usually nothing; that is turned off where systemd-run knows how.
 //
 // input says which shell runs the command, or that a script is run instead:
 // the launcher then reads it from its standard input. The variables of input
@@ -399,8 +400,10 @@ func buildJobLaunch(command string, input ExecInput, logfile, nonce string) stri
 	launch := "setsid sh -c " + shellQuote(inner) + detach
 	if jobScopeRunner != "" {
 		run := shellQuote(jobScopeRunner)
+		try := " --scope true </dev/null >/dev/null 2>&1"
 		launch = "if command -v " + run + " >/dev/null 2>&1 && [ -d " + shellQuote(jobSystemdDir) + " ] && " +
-			run + " --scope true </dev/null >/dev/null 2>&1; then " + run + " --scope setsid sh -c " + shellQuote(inner) + detach +
+			"{ o=" + systemdNoExpansion + "; " + run + " $o" + try + " || { o=; " + run + try + "; }; }; then " +
+			run + " $o --scope setsid sh -c " + shellQuote(inner) + detach +
 			"else " + launch + "fi; "
 	}
 	return need + create + launch + "printf '" + jobPIDPrefix + "%s\\n' \"$!\""
@@ -414,6 +417,13 @@ var (
 	jobScopeRunner = "systemd-run"
 	jobSystemdDir  = "/run/systemd/system"
 )
+
+// systemdNoExpansion makes systemd-run (254 and newer) leave a command as it is.
+const systemdNoExpansion = "--expand-environment=no"
+
+// systemdLiteral keeps systemd from putting values in place of ${NAME} in an
+// argument of a transient service, which every version does.
+func systemdLiteral(arg string) string { return strings.ReplaceAll(arg, "$", "$$") }
 
 // jobPIDPrefix starts the line in which the launcher reports the wrapper's pid.
 const jobPIDPrefix = "fleet-job-pid:"

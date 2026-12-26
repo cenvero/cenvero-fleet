@@ -40,7 +40,7 @@ jobs:
           docker pull -q "${IMAGE}"
           # This one lacks what every real server of its kind has.
           if [ "${IMAGE}" = amazonlinux:2 ]; then
-            docker run --name full "${IMAGE}" yum -y -q install util-linux tar gzip && docker commit -q full "${IMAGE}" && docker rm full
+            docker run --name full "${IMAGE}" yum -y -q install util-linux tar gzip && docker commit full "${IMAGE}" >/dev/null && docker rm full
           fi
           try tasks -e FLEET_REAL_TASKS=read --user 65534:65534 > "${RUNNER_TEMP}/read.txt" 2>&1 & read=$!
           try playbook -e FLEET_REAL_TASKS=read --user 65534:65534 > "${RUNNER_TEMP}/read-playbooks.txt" 2>&1 & read_playbooks=$!

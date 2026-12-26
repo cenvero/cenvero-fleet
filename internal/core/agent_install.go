@@ -410,7 +410,7 @@ func (a *App) TeardownAgentViaConnection(ctx context.Context, server ServerRecor
 	script := buildAgentTeardownScript(serviceName, "", "", agentTeardownSettle)
 	// --no-block returns once the unit is queued, before the settle delay, so
 	// the reply leaves while the agent is still running.
-	command := "systemd-run --unit=" + shellQuote(unit) + " --collect --quiet --no-block /bin/sh -c " + shellQuote(script)
+	command := "systemd-run --unit=" + shellQuote(unit) + " --collect --quiet --no-block /bin/sh -c " + shellQuote(systemdLiteral(script))
 
 	result, err := a.execPayloadContext(ctx, server, proto.ExecPayload{Command: command})
 	if err != nil {

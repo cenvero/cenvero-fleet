@@ -49,7 +49,8 @@ steps:
         f=$HOME/.ssh/authorized_keys
         mkdir -p "$HOME/.ssh" || exit 1
         if [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then echo >> "$f"; fi
-        printf "%s\n" "$key" >> "$f"'
+        printf "%s\n" "$key" >> "$f"
+        chmod 700 "$HOME/.ssh" && chmod 600 "$f"'
     rollback: |
       su -s /bin/sh "$person" -c '
         umask 077
