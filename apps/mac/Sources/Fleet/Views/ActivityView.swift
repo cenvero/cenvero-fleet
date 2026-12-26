@@ -45,12 +45,18 @@ struct ActivityView: View {
         .font(.system(size: 12.5)).foregroundStyle(Glow.text3).padding(.leading, Timeline.label)
     }
 
+    /// The events in the window, each once, however many servers it touched.
+    private func told(_ history: History) -> [ActivityEvent] {
+        var seen: Set<String> = []
+        return history.events.filter { abs(history.position(of: $0.at) - focus) < 0.03 && seen.insert("\($0.at)\($0.title)\($0.detail)").inserted }
+    }
+
     private func detail(_ history: History) -> some View {
         HStack(alignment: .top, spacing: 16) {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Between 11:30 and 12:30").font(.heading)
                 VStack(alignment: .leading, spacing: 10) {
-                    ForEach(history.events.filter { abs(history.position(of: $0.at) - focus) < 0.03 }) { event in
+                    ForEach(told(history)) { event in
                         HStack(alignment: .firstTextBaseline, spacing: 14) {
                             Text(event.at, format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute()).font(.unit(12.5)).foregroundStyle(Ink.text3)
                             Text("\(Text(event.title).fontWeight(.semibold).foregroundStyle(event.kind == .offline ? Ink.red : Ink.text)) \(event.detail)").font(.reading)

@@ -8,7 +8,7 @@ import Foundation
 /// (started with --demo).
 enum Demo {
     /// A curve that looks like a real reading and is the same every time.
-    static func wave(seed: UInt64, base: Double, swing: Double, count: Int = 60, bursts: [(Range<Int>, Double)] = []) -> [Double] {
+    nonisolated static func wave(seed: UInt64, base: Double, swing: Double, count: Int = 60, bursts: [(Range<Int>, Double)] = []) -> [Double] {
         var state = seed &* 0x9E37_79B9_7F4A_7C15 | 1
         func next() -> Double {
             state ^= state << 13; state ^= state >> 7; state ^= state << 17
@@ -63,9 +63,7 @@ enum Demo {
             row("db-01", 4, 0.44, 0.08, [(22..<24, 0.88), (deploy, 0.72)]), row("queue-01", 5, 0.56, 0.1, [(32..<39, 0.92)]), row("cache-01", 6, 0.1, 0.03),
             row("build-01", 7, 0.1, 0.04, [(2..<5, 0.9), (28..<30, 0.92), (45..<48, 0.88)]), row("stage-01", 8, 0.07, 0.02), row("stage-02", 10, 0.08, 0.02, [(26..<28, 0.6)]),
             row("stage-win", 12, 0.18, 0.05), History.Row(server: "backup-01", load: silent), row("backup-02", 13, 0.09, 0.03, [(22..<25, 0.7)]),
-        ], events: deploys + playbook.dropLast(3) + [
-            ActivityEvent(id: "queue", at: today(11, 41), kind: .playbook, server: "queue-01", title: "", detail: ""),
-        ].filter { !$0.title.isEmpty } + [
+        ], events: deploys + playbook + [
             ActivityEvent(id: "done", at: today(11, 49), kind: .exec, server: nil, title: "3 servers", detail: "finished"),
             ActivityEvent(id: "reboot", at: today(11, 50), kind: .reboot, server: "backup-01", title: "backup-01", detail: "restarted for a new kernel"),
             ActivityEvent(id: "gone", at: today(11, 52), kind: .offline, server: "backup-01", title: "backup-01", detail: "stopped answering"),
