@@ -77,6 +77,7 @@ final class AppModel {
     var hello: API.Hello?
     let runner = Runner()
     let playbooks = PlaybookModel()
+    let updater = Updater()
     @ObservationIgnored let herald = Herald()
     @ObservationIgnored private var connecting: Task<Void, Never>?
 

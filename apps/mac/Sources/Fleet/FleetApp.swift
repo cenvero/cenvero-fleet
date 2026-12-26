@@ -15,6 +15,7 @@ struct FleetApp: App {
                 .task { await Snapshots.takeIfAsked(model) }
                 .task { await LiveTest.runIfAsked(model) }
                 .task { await model.stayConnected() }
+                .task { if !model.isDemo { await model.updater.checkDaily() } }
         }
         .defaultSize(width: 1380, height: 900)
         .windowToolbarStyle(.unified(showsTitle: false))

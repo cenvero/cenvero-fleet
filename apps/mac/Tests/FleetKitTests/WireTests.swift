@@ -91,6 +91,32 @@ import Testing
         #expect(throws: Controller.Problem.untrusted(program.path)) { _ = try Controller.find(in: [program]) }
     }
 
+    /// A stand-in for the helper in the bundle.
+    @Test func followsTheHelperThroughItsStages() async throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "fleet-setup")
+        let script = #"""
+        #!/bin/sh
+        case "$1" in
+          install) echo '{"stage":"download"}'; echo '{"stage":"verify"}'; echo '{"result":{"path":"/x/fleet"}}';;
+          app-check) [ "$2 $3 $4" = "--current 1.0.0 --state" ] && echo '{"app":{"version":"v1.1.0","available":true}}';;
+          *) echo '{"stage":"download"}'; echo '{"error":"signature is wrong"}'; exit 1;;
+        esac
+        """#
+        try Data(script.utf8).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+        let helper = Installer(program: file), seen = Stages()
+        #expect(try await helper.install { await seen.add($0) }.path == "/x/fleet")
+        #expect(await seen.all == [.download, .verify])
+        #expect(try await helper.checkApp(current: "1.0.0", state: folder.appending(path: "state")) == .init(version: "v1.1.0", available: true))
+        await #expect(throws: Controller.Problem.failed("signature is wrong")) {
+            _ = try await helper.updateApp(current: "1.0.0", state: folder, bundle: folder) { _ in }
+        }
+    }
+    private actor Stages { var all: [Installer.Stage] = []; func add(_ stage: Installer.Stage) { all.append(stage) } }
+
     /// A stand-in for the program: it answers like `fleet app connect --json`.
     @Test func asksTheProgramWhereTheDaemonIs() async throws {
         let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
