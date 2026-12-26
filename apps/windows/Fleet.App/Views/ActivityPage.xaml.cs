@@ -80,7 +80,7 @@ public sealed partial class ActivityPage : Page
         string Time(DateTimeOffset moment) => main.Model.Hours > 24 ? $"{Wording.Day(moment)}, {Wording.Clock(moment)}" : Wording.Clock(moment);
         var events = past.Near(at, Reach);
         Between.Text = $"Between {Time(past.At(at - Reach))} and {Time(past.At(at + Reach))}";
-        Events.ItemsSource = events.TakeLast(40).Select(e => new EventRow(e.Event, main.Model.IsDemo ? [] : e.Servers, Time(e.Event.At), main.Open)).ToList();
+        Events.ItemsSource = events.TakeLast(40).Select(e => new EventRow(e.Event, main.Model.IsDemo ? [] : e.Servers, Time(e.Event.At), name => main.Open(name))).ToList();
         Nothing.Visibility = events.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         quiet = events.LastOrDefault(e => e.Event.Kind == ActivityKind.Offline).Event?.Server;
         Help.Visibility = quiet is null ? Visibility.Collapsed : Visibility.Visible;

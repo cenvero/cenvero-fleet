@@ -83,7 +83,7 @@ public sealed partial class ComparePage : Page
         end.VerticalAlignment = VerticalAlignment.Top;
         Grid.SetColumn(end, 1);
         var names = new FlowPanel();
-        ServerMenu.Chips(names, servers, main.Open);
+        ServerMenu.Chips(names, servers, name => main.Open(name));
         return new Border
         {
             Style = Paint.Style(isOdd ? "AlarmPanel" : "Panel"), Padding = new Thickness(22, 16, 22, 20),
