@@ -52,11 +52,12 @@ struct PlaybooksView: View {
             }
         } details: {
             if let item = items.first(where: { $0.id == selected }) {
-                Part(title: item.name) {
-                    Text(item.path).font(.code()).textSelection(.enabled)
-                    Text(hosts(item)).foregroundStyle(Ink.text2).padding(.vertical, 8)
-                    Button("Open") { books.choose(item.path, in: model) }.buttonStyle(.normal)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(item.name).font(.title)
+                    if !hosts(item).isEmpty { Text("Written for \(hosts(item))").foregroundStyle(Ink.text2) }
+                    Button("Open to run it") { books.choose(item.path, in: model) }.buttonStyle(.normal).padding(.top, 4)
                 }
+                Part(title: "File") { Text(item.path).font(.code()).textSelection(.enabled) }
             }
             Part(title: "Folders") {
                 ForEach(books.library.folders) { folder in

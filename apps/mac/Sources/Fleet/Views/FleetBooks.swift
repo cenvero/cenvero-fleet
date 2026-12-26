@@ -21,10 +21,10 @@ struct FleetBooks: View {
                 }
                 Rows(items: items, selection: $selected, width: 660, open: { books.open($0.path, in: model) }) {
                     Columns {
-                        Text("Name").column()
-                        Text("Hosts").column(110)
+                        Text("Name").column(210)
+                        Text("What it does").column()
                         Text("Steps").column(66, end: true)
-                        Text("Last run").column(220, end: true)
+                        Text("Last run").column(180, end: true)
                     }
                     if items.isEmpty { Beginning(title: "No playbooks", text: "Add a folder or write a new playbook") { EmptyView() } }
                 } cells: { item in row(item) }
@@ -33,12 +33,14 @@ struct FleetBooks: View {
             if making { NewBook { making = false } }
             else {
                 if let item = items.first(where: { $0.id == selected }) {
-                    Part(title: item.title.isEmpty ? item.name : item.title) {
-                        Text(item.about ?? "").foregroundStyle(Ink.text2)
-                        Text(item.path).font(.code()).textSelection(.enabled).padding(.vertical, 8)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(item.title.isEmpty ? item.name : item.title).font(.title)
+                        if let about = item.about, !about.isEmpty { Text(about).foregroundStyle(Ink.text2).lineSpacing(2) }
+                        if let hosts = item.hosts, !hosts.isEmpty { Text("Usually on \(hosts)").foregroundStyle(Ink.text2) }
                         if let error = item.error { Text(error).foregroundStyle(Ink.red) }
-                        Button("Open") { books.open(item.path, in: model) }.buttonStyle(.normal)
+                        Button("Open to run or change it") { books.open(item.path, in: model) }.buttonStyle(.normal).padding(.top, 4)
                     }
+                    Part(title: "File") { Text(item.path).font(.code()).textSelection(.enabled) }
                 }
                 Part(title: "Folders") {
                     ForEach(books.library.folders) { folder in
@@ -60,10 +62,10 @@ struct FleetBooks: View {
         let bad = item.error != nil || ["failed", "error"].contains(item.lastRun?.state ?? "")
         let last = item.lastRun.map { ($0.check ? "Trial" : $0.state.capitalized) + " " + model.ago($0.createdAt) }
         Sign(kind: bad ? .failed : item.lastRun?.state == "running" ? .running : .fine).padding(.trailing, 9)
-        Text(item.title.isEmpty ? item.name : item.title).fontWeight(.medium).column().help(item.path)
-        Text(item.hosts ?? "").foregroundStyle(Ink.text2).column(110)
+        Text(item.title.isEmpty ? item.name : item.title).fontWeight(.medium).column(196).help(item.path)
+        Text(item.about ?? "").foregroundStyle(Ink.text2).column()
         Text("\(item.steps)").column(66, end: true)
-        Text(item.error ?? last ?? "Not run yet").foregroundStyle(bad ? Ink.red : Ink.text3).column(220, end: true)
+        Text(item.error ?? last ?? "Not run yet").foregroundStyle(bad ? Ink.red : Ink.text3).column(180, end: true)
     }
 }
 
@@ -149,7 +151,10 @@ struct FleetBook: View {
             } details: {
                 if results, let run = books.run {
                     Part(title: "Servers") { ForEach(run.servers, id: \.self) { Fact(name: $0, value: model.server($0)?.group ?? "") } }
-                    Fact(name: run.check ? "Trial run" : "Run", value: model.ago(run.createdAt))
+                    VStack(alignment: .leading, spacing: 10) {
+                        Fact(name: run.check ? "Trial run" : "Run", value: model.ago(run.createdAt))
+                        if run.isOver { Button(run.check ? "Run it for real" : "Run it again") { books.steps = true }.buttonStyle(.normal) }
+                    }
                 } else if !broken {
                     Text(book.about ?? "").foregroundStyle(Ink.text2).padding(.bottom, 14)
                     RunForm(book: book)
