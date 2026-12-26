@@ -22,6 +22,8 @@ public sealed class Preferences
     public string Theme { get; set; } = "system";
     /// <summary>When the app last looked for a new version of itself.</summary>
     public DateTimeOffset LastUpdateCheck { get; set; }
+    /// <summary>What the user wants to be reminded of later: an insight, and until when it is quiet.</summary>
+    public Dictionary<string, DateTimeOffset> Later { get; set; } = [];
     public int[]? Window { get; set; }
     public bool Maximized { get; set; }
 

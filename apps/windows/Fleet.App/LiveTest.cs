@@ -86,12 +86,13 @@ internal static class LiveTest
         await Task.Delay(500);
         await Picture(window, "4-run");
 
+        await UseJobs(window, client, name);
+
         window.Open(name);
         await Until("the server's page opens", () => window.Page is ServerPage { IsLoaded: true }, () => $"{window.Page}");
-        var page = (ServerPage)window.Page!;
-        await UseCommands(page, name);
-        await Task.Delay(700);
+        await Task.Delay(1500);
         await Picture(window, "5-server");
+        await UsePages(window, name, model.Servers.First(s => s.Name != name).Name);
         await UseServices(window, client, name);
         await UseFiles(model, client, name);
         await UseTerminal(window);
@@ -139,42 +140,95 @@ internal static class LiveTest
         if (Environment.GetEnvironmentVariable("FLEET_LIVE_LINUX") is not { Length: > 0 }) { Console.WriteLine("skip the terminal: there is no Linux server"); return; }
         Check("there is a Linux server", name is not null);
         if (name is null) return;
-        window.TerminalFocus = true;
-        window.Open(name);
-        await Until("a Linux server has a terminal", () => window.Page is ServerPage { Terminal: not null }, () => $"{window.Page}");
-        if ((window.Page as ServerPage)?.Terminal is not { } terminal) return;
-        var (columns, rows) = await terminal.Size().WaitAsync(TimeSpan.FromSeconds(30));
+        window.OpenTerminal(name);
+        var terminal = window.Terminal(name)!;
+        Snapshots.Front(terminal);
+        var (columns, rows) = await terminal.Panel.Size().WaitAsync(TimeSpan.FromSeconds(30));
         var screen = "";
         async Task Shows(string what, string text)
         {
             var watch = Stopwatch.StartNew();
-            while (!(screen = await terminal.Screen()).Contains(text, StringComparison.Ordinal) && watch.Elapsed.TotalSeconds < 30) await Task.Delay(200);
-            Check(what, screen.Contains(text, StringComparison.Ordinal), $"{columns}x{rows}, {terminal.EndedBecause}\n{screen.Trim()}");
+            while (!(screen = await terminal.Panel.Screen()).Contains(text, StringComparison.Ordinal) && watch.Elapsed.TotalSeconds < 30) await Task.Delay(200);
+            Check(what, screen.Contains(text, StringComparison.Ordinal), $"{columns}x{rows}, {terminal.Panel.EndedBecause}\n{screen.Trim()}");
         }
         await Shows("the terminal shows a prompt", "#");
-        terminal.Type("echo \"answer-$((40+2))-$(stty size | tr ' ' x)\"\r");
+        terminal.Panel.Type("echo \"answer-$((40+2))-$(stty size | tr ' ' x)\"\r");
         await Shows("typing in the terminal works", "answer-42-");
         await Shows("the shell knows the size of the terminal", $"answer-42-{rows}x{columns}");
         await Task.Delay(500);
-        await Picture(window, "5c-terminal");
-        terminal.Type("exit\r");
-        await Until("the end of the shell is noticed", () => terminal.EndedBecause is not null, () => screen);
+        await Snapshots.Shoot(WinRT.Interop.WindowNative.GetWindowHandle(terminal), Path.Combine(folder, "live-5b-terminal.png"));
+        window.OpenTerminal(name);
+        Check("a server has one terminal", window.Terminal(name) == terminal);
+        terminal.Panel.Type("exit\r");
+        await Until("the end of the shell is noticed", () => terminal.Panel.EndedBecause is not null, () => screen);
+        terminal.Close();
+        await Until("a closed window is gone", () => window.Terminal(name) is null, () => "");
     }
 
-    private static async Task UseCommands(ServerPage page, string name)
+    /// <summary>
+    /// Straight from one server to another while the first one is still being asked,
+    /// as the search does it: nothing of the first may show up on the second.
+    /// </summary>
+    private static async Task UsePages(MainWindow window, string first, string second)
     {
-        await Until("a Windows server takes single commands", () => page.Command is not null, () => "");
-        if (page.Command is not { } panel) return;
-        panel.Enter("echo %FLEET_LIVE_NAME%");
-        await Until("a command on the server's page answers", () => panel.LastOutput == name, () => panel.LastOutput);
+        var place = Directory.CreateTempSubdirectory("fleet first ").FullName;
+        window.Open(first, Part.Files, null);
+        await Until("a server's files are listed", () => (window.Page as ServerPage)?.Files is { Folder.Length: > 1 }, () => $"{(window.Page as ServerPage)?.Files?.Folder}");
+        var page = (ServerPage)window.Page!;
+        page.Files?.Open(place);
+        window.Open(second, Part.Files);
+        await Until("the next server has a page of its own", () => window.Page is ServerPage { Files: not null } now && now != page && now.Server == second, () => $"{window.Page}");
+        await Task.Delay(2500);
+        var shown = (window.Page as ServerPage)?.Files?.Folder;
+        Check("nothing of the first server is on it", shown != place && (window.Page as ServerPage)?.Server == second, $"{shown}");
+        Directory.Delete(place);
+    }
+
+    /// <summary>Asks the servers for things as the buttons do. Nothing here changes them.</summary>
+    private static async Task UseJobs(MainWindow window, FleetClient client, string name)
+    {
+        var (model, jobs) = (window.Model, window.Model.Jobs);
+        // The daemon gets these on another branch; until then their absence is no mistake of the app.
+        if (!model.Has("tasks")) { Console.WriteLine("MISSING this fleet can do jobs"); return; }
+        List<string> all = [.. model.Servers.Select(s => s.Name)];
+        string Last(string task) => jobs.Last(task) is { } run ? $"{run.State}: {string.Join(" | ", run.Results.Select(r => $"{r.Server} {r.State} {r.Summary} {r.Value?.Text} {r.Details}"))}, {model.Notice?.Text}" : $"none, {model.Notice?.Text}";
+        await Until("this fleet can do jobs", () => jobs.Offers.Count >= 8, () => string.Join(' ', jobs.Offers.Select(o => o.Id)));
+
+        window.Go("compare");
+        jobs.Ask("compare", all, ("what", "system"));
+        await Until("servers can be compared", () => jobs.Last("compare") is { IsOver: true }, () => Last("compare"), 60);
+        var answers = Jobs.Compared(jobs.Last("compare")?.Results ?? []);
+        Check("every server has said what it is", answers.Sum(a => a.Servers.Count) == all.Count && answers.All(a => a.Text.Length > 0), Last("compare"));
+        window.HideJobs();
+        await Task.Delay(500);
+        await Picture(window, "4b-compare");
+
+        var place = Directory.CreateTempSubdirectory("fleet size ").FullName;
+        Directory.CreateDirectory(Path.Combine(place, "big"));
+        await File.WriteAllBytesAsync(Path.Combine(place, "big", "file.bin"), new byte[3 << 20]);
+        await File.WriteAllBytesAsync(Path.Combine(place, "small.bin"), new byte[1 << 20]);
+        jobs.Ask("disk-space", [name], ("path", place));
+        await Until("folders are measured", () => jobs.Last("disk-space") is { IsOver: true }, () => Last("disk-space"), 60);
+        var items = jobs.Last("disk-space", name)?.Value?.Items ?? [];
+        Check("the largest comes first", items.FirstOrDefault() is { Folder: true, Bytes: >= 3 << 20 } first && first.Path.EndsWith("big", StringComparison.Ordinal), Last("disk-space"));
+        Directory.Delete(place, recursive: true);
+
+        window.HideJobs();
+        jobs.Ask("restart", [name]);
+        await Until("a restart asks first", () => window.open is JobDialog && jobs.Last("restart") is null, () => Last("restart"));
+        await Task.Delay(500);
+        await Picture(window, "4c-question");
+        window.open?.Hide();
+        await Task.Delay(300);
+        Check("without a yes nothing is restarted", jobs.Last("restart") is null, Last("restart"));
     }
 
     /// <summary>These agents run on Windows, which has no services for fleet: the page has to say so.</summary>
     private static async Task UseServices(MainWindow window, FleetClient client, string name)
     {
-        (window.Page as ServerPage)?.Choose(1);
+        window.Open(name, Part.Services);
         await Task.Delay(1500);
-        await Picture(window, "5b-services");
+        await Picture(window, "5c-services");
         try { Check("services are listed, or it is said why not", await client.Services(name) is { Live: true } or { Error.Length: > 0 }); }
         catch (FleetError problem) { Check("services are listed, or it is said why not", problem.Message.Length > 0); }
     }

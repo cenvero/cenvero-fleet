@@ -20,6 +20,8 @@
             <SolidColorBrush x:Key="InkText" Color="#F6F4EC" />
             <SolidColorBrush x:Key="InkText2" Color="#C4C3BB" />
             <SolidColorBrush x:Key="InkText3" Color="#A4A59C" />
+            <SolidColorBrush x:Key="CountBack" Color="Transparent" />
+            <SolidColorBrush x:Key="CountInk" Color="#A4A59C" />
             <SolidColorBrush x:Key="InkAccent" Color="#FF8B48" />
             <SolidColorBrush x:Key="InkAccentSoft" Color="#24FF8B48" />
             <SolidColorBrush x:Key="InkRed" Color="#FF8A8A" />
@@ -79,6 +81,8 @@
             <SolidColorBrush x:Key="InkText" Color="#151613" />
             <SolidColorBrush x:Key="InkText2" Color="#484A44" />
             <SolidColorBrush x:Key="InkText3" Color="#61635D" />
+            <SolidColorBrush x:Key="CountBack" Color="Transparent" />
+            <SolidColorBrush x:Key="CountInk" Color="#61635D" />
             <SolidColorBrush x:Key="InkAccent" Color="#AE3D09" />
             <SolidColorBrush x:Key="InkAccentSoft" Color="#1AAE3D09" />
             <SolidColorBrush x:Key="InkRed" Color="#C62828" />
@@ -117,6 +121,9 @@
             <SolidColorBrush x:Key="InkText" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="InkText2" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="InkText3" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <!-- Readable on a chosen line of the menu, too. -->
+            <SolidColorBrush x:Key="CountBack" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="CountInk" Color="{ThemeResource SystemColorHighlightTextColor}" />
             <SolidColorBrush x:Key="InkAccent" Color="{ThemeResource SystemColorHotlightColor}" />
             <SolidColorBrush x:Key="InkAccentSoft" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="InkRed" Color="{ThemeResource SystemColorWindowTextColor}" />
@@ -218,6 +225,21 @@
     <Style x:Key="QuietAlarm" TargetType="TextBlock" BasedOn="{StaticResource Quiet}">
         <Setter Property="Foreground" Value="{ThemeResource InkRed}" />
     </Style>
+    <!-- Numbers below each other: all digits are equally wide. -->
+    <Style x:Key="Figures" TargetType="TextBlock" BasedOn="{StaticResource Quiet}">
+        <Setter Property="Foreground" Value="{ThemeResource InkText2}" />
+        <Setter Property="Typography.NumeralAlignment" Value="Tabular" />
+    </Style>
+    <!-- Names of servers, services, files and everything else that is no sentence. -->
+    <Style x:Key="Plain" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="14" />
+        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        <Setter Property="Foreground" Value="{ThemeResource InkText}" />
+    </Style>
+    <Style x:Key="Name" TargetType="TextBlock" BasedOn="{StaticResource Plain}">
+        <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <!-- Only for logs, the text of files and what an approval would run. -->
     <Style x:Key="Code" TargetType="TextBlock">
         <Setter Property="FontFamily" Value="{StaticResource Mono}" />
         <Setter Property="FontWeight" Value="SemiLight" />
@@ -235,6 +257,17 @@
         <Setter Property="FontSize" Value="12" />
         <Setter Property="Foreground" Value="{ThemeResource GlowText3}" />
     </Style>
+    <Style x:Key="GlowFigures" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="Foreground" Value="{ThemeResource GlowText2}" />
+        <Setter Property="Typography.NumeralAlignment" Value="Tabular" />
+    </Style>
+    <Style x:Key="GlowName" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="14" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        <Setter Property="Foreground" Value="{ThemeResource GlowText}" />
+    </Style>
     <Style x:Key="GlowCode" TargetType="TextBlock">
         <Setter Property="FontFamily" Value="{StaticResource Mono}" />
         <Setter Property="FontWeight" Value="SemiLight" />
@@ -244,8 +277,8 @@
 
     <!-- How many servers a group has: information, no call to act. -->
     <Style x:Key="CountBadge" TargetType="InfoBadge" BasedOn="{StaticResource DefaultInfoBadgeStyle}">
-        <Setter Property="Background" Value="Transparent" />
-        <Setter Property="Foreground" Value="{ThemeResource InkText3}" />
+        <Setter Property="Background" Value="{ThemeResource CountBack}" />
+        <Setter Property="Foreground" Value="{ThemeResource CountInk}" />
     </Style>
 
     <!-- Surfaces -->
@@ -465,26 +498,24 @@
             </Setter.Value>
         </Setter>
     </Style>
+    <!-- A small way to more, at the end of a panel's title. -->
+    <Style x:Key="LinkButton" TargetType="HyperlinkButton" BasedOn="{StaticResource DefaultHyperlinkButtonStyle}">
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="Padding" Value="6,3,6,4" />
+        <Setter Property="Margin" Value="-6,-3" />
+    </Style>
     <Style x:Key="ChipButton" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
         <Setter Property="Background" Value="{ThemeResource InkChip}" />
         <Setter Property="BorderBrush" Value="Transparent" />
-        <Setter Property="FontFamily" Value="{StaticResource Mono}" />
         <Setter Property="FontSize" Value="13" />
         <Setter Property="Padding" Value="9,2,9,4" />
         <Setter Property="MinWidth" Value="0" />
-    </Style>
-    <Style x:Key="ChipToggle" TargetType="ToggleButton" BasedOn="{StaticResource DefaultToggleButtonStyle}">
-        <Setter Property="MinHeight" Value="32" />
-        <Setter Property="FontWeight" Value="SemiBold" />
-        <Setter Property="FontSize" Value="13" />
-        <Setter Property="Padding" Value="12,4,12,5" />
     </Style>
 
     <!-- A line to type a command in, inside a well that shows the focus. -->
     <Style x:Key="BareTextBox" TargetType="TextBox">
         <Setter Property="Foreground" Value="{ThemeResource GlowText}" />
         <Setter Property="SelectionHighlightColor" Value="{ThemeResource TextControlSelectionHighlightColor}" />
-        <Setter Property="FontFamily" Value="{StaticResource Mono}" />
         <Setter Property="IsSpellCheckEnabled" Value="False" />
         <Setter Property="IsTextPredictionEnabled" Value="False" />
         <Setter Property="ScrollViewer.HorizontalScrollMode" Value="Auto" />

@@ -22,6 +22,7 @@ public sealed class FleetClient(string socket) : IDisposable
         Get("/api/app/history", Json.Default.History, stop, server is null
             ? [("hours", $"{hours}"), ("buckets", $"{buckets}")]
             : [("hours", $"{hours}"), ("buckets", $"{buckets}"), ("server", server)]);
+    public Task<Api.ServerDetail> Detail(string server, CancellationToken stop = default) => Get("/api/app/server", Json.Default.ServerDetail, stop, ("name", server));
     public Task<Api.Services> Services(string server, CancellationToken stop = default) => Get("/api/app/services", Json.Default.Services, stop, ("server", server));
     public Task<Api.Updates> Updates(bool check = false, CancellationToken stop = default) => Get("/api/app/updates", Json.Default.Updates, stop, check ? [("check", "1")] : []);
     public Task<Api.Places> Places(CancellationToken stop = default) => Get("/api/servers", Json.Default.Places, stop);
@@ -45,7 +46,32 @@ public sealed class FleetClient(string socket) : IDisposable
     public Task Decide(string approval, bool approve, string reason = "") =>
         Post("/api/app/approvals", new Api.Decision { Id = approval, Verdict = approve ? "approve" : "reject", Reason = reason }, Json.Default.Decision);
     public Task Acknowledge(IReadOnlyList<string> alerts) => Post("/api/app/alerts", new Api.AlertChange { Ids = alerts, Action = "ack" }, Json.Default.AlertChange);
-    public async Task<Api.Run> ApplyUpdate() => Read(await connection.Send(HttpMethod.Post, "/api/app/updates/apply"), Json.Default.RunAnswer).Run;
+    /// <summary>Hides alerts for some time.</summary>
+    public Task Snooze(IReadOnlyList<string> alerts, TimeSpan time) => Post("/api/app/alerts", new Api.AlertChange { Ids = alerts, Action = "suppress", Minutes = (int)time.TotalMinutes }, Json.Default.AlertChange);
+    /// <summary>Returns the id to follow it with, as Add does.</summary>
+    public async Task<string> ApplyUpdate() => Read(await connection.Send(HttpMethod.Post, "/api/app/updates/apply"), Json.Default.IdAnswer).Id;
+    public async Task<string> Add(NewServer server) => (await Post("/api/app/servers/add", server, Json.Default.NewServer, Json.Default.IdAnswer)).Id;
+
+    // Jobs
+
+    public async Task<List<Offer>> Offers(CancellationToken stop = default) => (await Get("/api/app/tasks/catalog", Json.Default.Catalog, stop)).Tasks;
+    public async Task<string> Start(JobOrder order) => (await Post("/api/app/tasks/run", order, Json.Default.JobOrder, Json.Default.IdAnswer)).Id;
+    public Task<JobRun> Job(string id, CancellationToken stop = default) => Get("/api/app/tasks/run", Json.Default.JobRun, stop, ("id", id));
+    public async Task<List<JobRun>> JobRuns(CancellationToken stop = default) => (await Get("/api/app/tasks/runs", Json.Default.JobList, stop)).Runs;
+    public Task CancelJob(string id) => Post("/api/app/tasks/cancel", ("id", id));
+
+    /// <summary>Follows something that goes in stages to its end, and throws when it failed. The hint is then what is technical about it.</summary>
+    public async Task Steps(string path, string id, Action<Step> each, CancellationToken stop = default)
+    {
+        await foreach (var item in connection.Stream(path, [("id", id)], stop))
+        {
+            if (item.Event == "stage" && Json.Try(item.Data, Json.Default.Step) is { } step) each(step);
+            if (item.Event != "done" || Json.Try(item.Data, Json.Default.StepsEnd) is not { } end) continue;
+            if (end.Ok) return;
+            throw new FleetError(0, end.Error?.Code ?? "failed", string.IsNullOrEmpty(end.Error?.Message) ? "It did not work." : end.Error.Message, end.Details ?? end.Error?.Hint);
+        }
+        throw new FleetError(0, "lost", "The connection to Fleet was lost. What was begun goes on.");
+    }
 
     /// <summary>Starts a fleet command, such as "server reconnect". Secrets go in through input, never into the arguments.</summary>
     public async Task<Api.Run> Command(IReadOnlyList<string> path, IReadOnlyList<string> arguments, string input = "") =>

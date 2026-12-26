@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<UserControl
+    x:Class="Fleet.App.Views.SummaryPanel"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:v="using:Fleet.App.Views">
+    <StackPanel Spacing="16">
+        <Grid ColumnSpacing="16">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <v:MeterPanel x:Name="Processor" Title="Processor" />
+            <v:MeterPanel x:Name="Memory" Grid.Column="1" Title="Memory" AlarmFrom="0.92" />
+            <v:MeterPanel x:Name="Disk" Grid.Column="2" Title="Disk" AlarmFrom="0.85" />
+        </Grid>
+        <Grid ColumnSpacing="16">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Spacing="16">
+                <Border Padding="20,16,20,18" Style="{StaticResource Panel}">
+                    <StackPanel Spacing="14">
+                        <Grid>
+                            <TextBlock Style="{StaticResource Heading}" Text="Running here" />
+                            <HyperlinkButton HorizontalAlignment="Right" Click="AllServices" Content="All services" Style="{StaticResource LinkButton}" />
+                        </Grid>
+                        <ProgressRing x:Name="ServicesBusy" Width="20" Height="20" HorizontalAlignment="Left" />
+                        <TextBlock x:Name="NoServices" Style="{StaticResource Reading}" Text="No service that needs a look. The whole list is under Services." Visibility="Collapsed" />
+                        <StackPanel x:Name="Services" Spacing="12" />
+                    </StackPanel>
+                </Border>
+                <Border Padding="20,16,20,18" Style="{StaticResource Panel}">
+                    <StackPanel Spacing="14">
+                        <Grid>
+                            <TextBlock Style="{StaticResource Heading}" Text="Lately" />
+                            <HyperlinkButton HorizontalAlignment="Right" Click="AllActivity" Content="All activity" Style="{StaticResource LinkButton}" />
+                        </Grid>
+                        <TextBlock x:Name="NoEvents" Style="{StaticResource Reading}" Text="Nothing in the last seven days." />
+                        <StackPanel x:Name="Events" Spacing="12" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Spacing="16">
+                <Border Padding="20,16,20,18" Style="{StaticResource Panel}">
+                    <StackPanel Spacing="14">
+                        <Grid>
+                            <TextBlock Style="{StaticResource Heading}" Text="Storage" />
+                            <HyperlinkButton x:Name="MeasureButton" HorizontalAlignment="Right" Click="Measure" Style="{StaticResource LinkButton}" />
+                            <ProgressRing x:Name="Measuring" Width="18" Height="18" HorizontalAlignment="Right" IsActive="False" />
+                        </Grid>
+                        <StackPanel Spacing="9">
+                            <TextBlock x:Name="Free" Style="{StaticResource Title}" />
+                            <ProgressBar x:Name="Used" Height="8" MinHeight="8" CornerRadius="4" Maximum="1" AutomationProperties.Name="Used space" />
+                        </StackPanel>
+                        <TextBlock x:Name="StorageText" Style="{StaticResource Reading}" Visibility="Collapsed" />
+                        <StackPanel x:Name="Folders" Margin="-8,0" Spacing="0" />
+                    </StackPanel>
+                </Border>
+                <Border Padding="20,16,20,18" Style="{StaticResource Panel}">
+                    <StackPanel Spacing="13">
+                        <TextBlock Style="{StaticResource Heading}" Text="About this server" />
+                        <Grid RowSpacing="11" ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <TextBlock Style="{StaticResource Quiet}" FontSize="14" Text="System" />
+                            <TextBlock x:Name="PlatformText" Grid.Column="1" HorizontalAlignment="Right" Style="{StaticResource Plain}" IsTextSelectionEnabled="True" />
+                            <TextBlock Grid.Row="1" Style="{StaticResource Quiet}" FontSize="14" Text="Address" />
+                            <TextBlock x:Name="AddressText" Grid.Row="1" Grid.Column="1" HorizontalAlignment="Right" Style="{StaticResource Plain}" IsTextSelectionEnabled="True" />
+                            <TextBlock Grid.Row="2" Style="{StaticResource Quiet}" FontSize="14" Text="Running for" />
+                            <TextBlock x:Name="UptimeText" Grid.Row="2" Grid.Column="1" HorizontalAlignment="Right" Style="{StaticResource Plain}" />
+                            <TextBlock Grid.Row="3" Style="{StaticResource Quiet}" FontSize="14" Text="Fleet agent" />
+                            <TextBlock x:Name="AgentText" Grid.Row="3" Grid.Column="1" HorizontalAlignment="Right" Style="{StaticResource Plain}" />
+                            <TextBlock Grid.Row="4" Style="{StaticResource Quiet}" FontSize="14" Text="Updates" />
+                            <StackPanel Grid.Row="4" Grid.Column="1" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="14">
+                                <TextBlock x:Name="UpdatesText" Style="{StaticResource Plain}" />
+                                <HyperlinkButton x:Name="UpdatesButton" Click="Updates" Style="{StaticResource LinkButton}" FontSize="14" />
+                                <ProgressRing x:Name="UpdatesBusy" Width="18" Height="18" IsActive="False" Visibility="Collapsed" />
+                            </StackPanel>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </Grid>
+    </StackPanel>
+</UserControl>

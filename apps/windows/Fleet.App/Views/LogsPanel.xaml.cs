@@ -29,16 +29,15 @@ public sealed partial class LogsPanel : UserControl
 
     private async void Start()
     {
-        IEnumerable<Api.Service> services = Demo.Services;
+        IEnumerable<Api.Service> services = Demo.Services(server);
         if (main.Model.Client is { } client)
         {
             try { services = (await client.Services(server, left)).Items; }
             catch (OperationCanceledException) { return; }
             catch (FleetError problem) { Fail(problem.Message); return; }
         }
-        List<string> names = [.. services.OrderBy(s => !s.Tracked).ThenBy(s => s.ActiveState is not ("active" or "failed")).ThenBy(s => s.Name, StringComparer.Ordinal).Select(s => s.Name)];
-        Units.ItemsSource = names;
-        if (names.Count > 0) Units.SelectedIndex = 0; else Fail($"{server} did not name any services.");
+        foreach (var service in services.OrderBy(s => !Known.Matters(s)).ThenBy(s => !s.IsRunning && !s.Failed).ThenBy(s => s.Title, StringComparer.CurrentCultureIgnoreCase)) Units.Items.Add(new ComboBoxItem { Content = service.Title, Tag = service.Name });
+        if (Units.Items.Count > 0) Units.SelectedItem = Units.Items.FirstOrDefault(i => main.Model.IsDemo && i is ComboBoxItem { Content: "PostgreSQL" }) ?? Units.Items[0]; else Fail($"{server} did not name any services.");
     }
 
     private void Fail(string why)
@@ -48,7 +47,7 @@ public sealed partial class LogsPanel : UserControl
 
     private async void Choose(object sender, SelectionChangedEventArgs args)
     {
-        if (Units.SelectedItem is not string unit) return;
+        if (Units.SelectedItem is not ComboBoxItem { Tag: string unit }) return;
         await following.CancelAsync();
         following = CancellationTokenSource.CreateLinkedTokenSource(left);
         var stop = following.Token;

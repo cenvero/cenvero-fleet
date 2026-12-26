@@ -11,7 +11,7 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $Folder = (Resolve-Path $Folder).Path
-foreach ($name in "FleetApp.exe", "fleet-setup.exe", "version.txt") {
+foreach ($name in "FleetApp.exe", "fleet-setup.exe", "version.txt", "ThirdPartyNotices.txt") {
   if (-not (Test-Path "$Folder\$name" -PathType Leaf)) { throw "$name is missing in $Folder" }
 }
 $says = [IO.File]::ReadAllText("$Folder\version.txt")

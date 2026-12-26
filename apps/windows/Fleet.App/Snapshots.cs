@@ -23,40 +23,49 @@ internal static class Snapshots
             Stand(window, 1440, 940);
             var model = window.Model;
             await Task.Delay(2500);
+            var jobs = model.Jobs;
+            void Marked(params string[] servers) { window.Go("home"); model.Mark(servers); }
             var scenes = new (string Name, bool Dark, Func<Task> Prepare)[]
             {
                 ("1-fleet", true, () => Do(() => window.Go("home"))),
-                ("2-server", true, () => Server(window)),
+                ("2-server", true, () => Server(window, "db-01")),
+                ("2b-files", true, () => Server(window, "db-01", Part.Files)),
+                ("2c-network", true, () => Server(window, "db-01", Part.Network)),
+                ("2d-services", true, () => Server(window, "db-01", Part.Services)),
+                ("2e-logs", true, () => Server(window, "db-01", Part.Logs)),
+                ("2f-windows-server", true, () => Server(window, "stage-win")),
                 ("3-activity", true, () => Do(() => window.Go("activity"))),
-                ("4-run", true, () => Do(() => window.Go("run"))),
+                ("4-updates", true, () => Do(() => window.Go("updates"))),
+                ("4b-compare", true, () => Do(() => window.Go("compare"))),
                 ("5-playbooks", true, () => Do(() => window.Go("playbooks"))),
                 ("6-search", true, () => Do(() => { window.Go("home"); window.Find("db"); })),
                 ("7-fleet-light", false, () => Do(() => { window.EndSearch(); window.Go("home"); })),
-                ("8-run-light", false, () => Do(() => window.Go("run"))),
-                ("9-server-light", false, () => Server(window)),
+                ("8-updates-light", false, () => Do(() => window.Go("updates"))),
+                ("8b-marked", false, () => Do(() => Marked("web-01", "web-02", "web-03"))),
+                ("8c-question", false, () => Do(() => jobs.Ask("service", ["web-01", "web-02", "web-03"], ("action", "restart")))),
+                ("8d-jobs", true, () => Do(() => { window.open?.Hide(); model.Mark([]); window.ShowJobs(); })),
+                ("8e-restart", true, () => Do(() => { window.HideJobs(); jobs.Ask("restart", ["db-01"]); })),
+                ("9-server-light", false, () => { window.open?.Hide(); return Server(window, "db-01"); }),
+                ("9b-compare-light", false, () => Do(() => window.Go("compare"))),
                 ("10-welcome", true, () => Do(() => model.Setup = new(SetupKind.Missing))),
                 ("11-installing", true, () => Do(() => model.Setup = new(SetupKind.Installing, "", 1))),
                 ("11b-ready", true, () => Do(() => model.Setup = new(SetupKind.Fresh))),
                 ("12-approvals", false, () => Do(() => { model.Setup = new(SetupKind.Ready); window.Go("approvals"); })),
                 ("13-settings", true, () => Do(() => window.Go("settings"))),
-                ("13-settings-light", false, () => Do(() => { })),
-                ("14-services", false, () => Tool(window, 1)),
-                ("15-logs", true, () => Tool(window, 2)),
                 ("16-activity-light", false, () => Do(() => window.Go("activity"))),
                 ("17-playbooks-light", false, () => Do(() => window.Go("playbooks"))),
-                ("18-group", true, () => Do(() => { window.Go("group:Staging"); model.Notice = new("stage-01 answers again"); })),
-                ("19-problem", true, () => Do(() => model.Notice = new("backup-01 did not answer: connection refused", "Check that it is switched on and that its agent runs.", IsProblem: true))),
-                ("24-windows-server", true, () => Do(() => { model.Notice = null; window.Go("home"); window.Open("stage-win"); })),
+                ("19-group-problem", true, () => Do(() => { window.Go("group:Staging"); model.Notice = new("backup-01 did not answer: connection refused", "Check that it is switched on and that its agent runs.", IsProblem: true); })),
                 ("20-small", true, () => Do(() => { model.Notice = null; window.Go("home"); Stand(window, 1000, 700); })),
-                ("21-small-server", true, () => Server(window)),
+                ("21-small-server", true, () => Server(window, "db-01")),
                 ("22-add-server", true, () => Do(() => { Stand(window, 1440, 940); window.Go("home"); window.AddServer(); })),
+                ("22b-adding", true, () => Do(() => (window.open as AddServerDialog)?.Pretend())),
             };
             // A few of them again with other settings of the display, see scripts/pictures.ps1.
             var again = Environment.GetEnvironmentVariable("FLEET_SNAPSHOTS_AGAIN");
             if (again is not null)
             {
                 Stand(window, 1240, 690);
-                scenes = [.. scenes.Where(s => s.Name is "1-fleet" or "2-server" or "3-activity" or "4-run" or "5-playbooks" or "7-fleet-light" or "9-server-light" or "12-approvals" or "13-settings")];
+                scenes = [.. scenes.Where(s => s.Name is "1-fleet" or "2-server" or "2b-files" or "2d-services" or "3-activity" or "4-updates" or "4b-compare" or "7-fleet-light" or "8b-marked" or "8c-question" or "8d-jobs" or "9-server-light")];
             }
             var silent = new SortedSet<string>();
             foreach (var (name, dark, prepare) in scenes)
@@ -64,12 +73,20 @@ internal static class Snapshots
                 window.Preferences.Theme = dark ? "dark" : "light";
                 window.ApplyTheme();
                 await prepare();
-                await Task.Delay(1400);
+                await Task.Delay(900);
                 await Shoot(window.Handle, Path.Combine(folder, name + again + ".png"));
                 Listen(window.Content, name, silent);
             }
             Console.WriteLine(silent.Count == 0 ? "ok   a screen reader has a name for everything one can reach" : $"BAD  no name for a screen reader: {string.Join("; ", silent)}");
             if (again is not null) Native.End(silent.Count > 0 ? 1 : 0);
+            window.open?.Hide();
+            window.OpenTerminal("db-01");
+            await window.Terminal("db-01")!.Panel.Size().WaitAsync(TimeSpan.FromSeconds(30));
+            await Task.Delay(1200);
+            Front(window.Terminal("db-01")!);
+            await Task.Delay(300);
+            await Shoot(WinRT.Interop.WindowNative.GetWindowHandle(window.Terminal("db-01")!), Path.Combine(folder, "15-terminal.png"));
+            window.Terminal("db-01")!.Close();
             var tray = new TrayWindow(window);
             tray.Toggle();
             await Task.Delay(1200);
@@ -94,20 +111,18 @@ internal static class Snapshots
 
     private static Task Do(Action work) { work(); return Task.CompletedTask; }
 
-    private static async Task Server(MainWindow window)
+    private static async Task Server(MainWindow window, string name, Part part = Part.Summary)
     {
-        window.Go("home");
-        await Task.Delay(200);
-        window.Open("db-01");
-        await Task.Delay(500);
-        // Edge starts its processes the first time.
-        if ((window.Page as ServerPage)?.Terminal is { } terminal) await terminal.Size().WaitAsync(TimeSpan.FromSeconds(30));
+        if ((window.Page as ServerPage)?.Server != name) window.Go("home");
+        await Task.Delay(100);
+        window.Open(name, part);
     }
 
-    private static async Task Tool(MainWindow window, int number)
+    /// <summary>The main window is always on top for its pictures; another one has to be, too.</summary>
+    public static void Front(Window window)
     {
-        await Server(window);
-        (window.Page as ServerPage)?.Choose(number);
+        if (window.AppWindow.Presenter is OverlappedPresenter presenter) presenter.IsAlwaysOnTop = true;
+        window.Activate();
     }
 
     /// <summary>In front of everything, in the same place and size every time.</summary>

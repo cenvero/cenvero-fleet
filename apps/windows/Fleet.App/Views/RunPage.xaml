@@ -16,27 +16,19 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
-                    <Grid ColumnSpacing="10">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
+                    <StackPanel Orientation="Horizontal" Spacing="12">
                         <TextBlock VerticalAlignment="Center" Style="{StaticResource GlowReading}" Foreground="{ThemeResource GlowText3}" Text="On" />
-                        <c:FlowPanel x:Name="Chips" Grid.Column="1" VerticalAlignment="Center" Gap="8" />
-                        <TextBlock x:Name="Count" Grid.Column="2" VerticalAlignment="Center" Style="{StaticResource GlowCode}" Foreground="{ThemeResource GlowText}" />
-                    </Grid>
+                        <v:ServerPicker x:Name="Picker" />
+                    </StackPanel>
                     <Border x:Name="Well" Grid.Row="1" Height="64" Padding="20,0,12,0" Background="{ThemeResource GlowWell}" BorderBrush="{ThemeResource GlowWellEdge}" BorderThickness="1" CornerRadius="8">
                         <Grid ColumnSpacing="14">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock VerticalAlignment="Center" FontFamily="{StaticResource Mono}" FontSize="21" Foreground="{ThemeResource GlowAccent}" Text="$" />
-                            <TextBox x:Name="Line" Grid.Column="1" Height="62" Padding="0,17,0,0" FontSize="21" GotFocus="Lit" KeyDown="Key" LostFocus="Unlit" PlaceholderText="uptime" Style="{StaticResource BareTextBox}" TextChanged="Typed" AutomationProperties.Name="Command" />
-                            <Button x:Name="RunButton" Grid.Column="2" MinWidth="104" VerticalAlignment="Center" Click="Run" Style="{StaticResource BigAccentButton}" Padding="20,7,20,9">Run</Button>
-                            <Button x:Name="StopButton" Grid.Column="2" MinWidth="104" VerticalAlignment="Center" Click="Stop" Visibility="Collapsed" Padding="20,7,20,9" FontSize="15">Stop</Button>
+                            <TextBox x:Name="Line" Height="62" Padding="0,18,0,0" FontSize="18" GotFocus="Lit" KeyDown="Key" LostFocus="Unlit" PlaceholderText="What should the servers run?" Style="{StaticResource BareTextBox}" TextChanged="Typed" AutomationProperties.Name="Command" />
+                            <Button x:Name="RunButton" Grid.Column="1" MinWidth="104" VerticalAlignment="Center" Click="Run" Style="{StaticResource BigAccentButton}" Padding="20,7,20,9">Run</Button>
+                            <Button x:Name="StopButton" Grid.Column="1" MinWidth="104" VerticalAlignment="Center" Click="Stop" Visibility="Collapsed" Padding="20,7,20,9" FontSize="15">Stop</Button>
                         </Grid>
                     </Border>
                 </Grid>

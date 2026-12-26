@@ -24,22 +24,19 @@ public sealed partial class Runner(AppModel model) : Observable
 
     public string Title => Phase switch
     {
-        Phase.Idle => "Ask all your servers at once",
+        Phase.Idle => "Run a command",
         Phase.Running => Pending.Count == 0 ? "Asking" : $"Waiting for {Pending.Count} of {Asked.Count}",
         Phase.Cancelled => "Stopped",
         _ => Wording.Answers(Answers, Asked.Count),
     };
     public string Subtitle => Phase == Phase.Idle ? "Equal answers are put together, so you only read what differs."
-        : $"{Ran} on {(Asked.Count == 1 ? Asked[0] : $"{Asked.Count} servers")}" + (Phase == Phase.Done ? string.Create(CultureInfo.InvariantCulture, $", {Seconds:0.0} seconds") : "");
+        : $"{Ran} on {(Asked.Count == 1 ? Asked[0] : $"{Asked.Count} servers")}" + (Phase == Phase.Done ? string.Create(CultureInfo.CurrentCulture, $", {Seconds:0.0} seconds") : "");
 
     public void Aim(IEnumerable<string> servers)
     {
         Targets = [.. servers];
         Tell(nameof(Targets));
     }
-
-    public void Show(string command, List<string> servers, IReadOnlyList<Answer> answers) =>
-        (Command, Ran, Targets, Asked, Answers, Phase, Seconds) = (command, command, [.. servers], servers, answers, Phase.Done, 0.4);
 
     /// <summary>Starts the command. When the rules ask for a yes, asks for it and tries again.</summary>
     public void Run(Func<string, Task<bool>> confirm)

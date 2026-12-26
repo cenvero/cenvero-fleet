@@ -58,7 +58,7 @@ public sealed partial class PlaybooksPage : Page
         if (usable) { ShowPlaybook(); return; }
 
         if (!known) Header.Say(("Playbooks need a newer Fleet", "Update the Fleet controller on this PC, and they show up here."));
-        else if (status is { Supported: false }) Header.Say(("Playbooks don’t run on this PC", "Ansible itself does not run on Windows. A Fleet controller on Linux, on a Mac or in WSL can run them."));
+        else if (status is { Supported: false }) Header.Say(("Playbooks don’t run on Windows", "Ansible, which does the work, needs Linux or a Mac."));
         else if (status is { Ready: false }) Header.Say(("Playbooks need Ansible", "Fleet brings the servers, the connection and your rules. Ansible does the work."));
         else Header.Say(("Bring your playbooks", "Choose the folder they are in. They stay where they are, and as they are."));
         Before.Visibility = known ? Visibility.Visible : Visibility.Collapsed;
@@ -77,9 +77,10 @@ public sealed partial class PlaybooksPage : Page
         if (status is null) return;
         if (installing)
         {
-            LogText.Text = string.Join('\n', status.Install.Log);
-            LogScroller.UpdateLayout();
-            LogScroller.ChangeView(null, LogScroller.ScrollableHeight, null);
+            // About as many lines as the installation prints.
+            InstallBar.Value = Math.Min(0.96, status.Install.Log.Count / 34.0);
+            InstallDetails.Children.Clear();
+            if (status.Install.Log.Count > 0) InstallDetails.Children.Add(ServerMenu.Details(string.Join('\n', status.Install.Log)));
             return;
         }
         foreach (var check in status.Checks)
@@ -106,14 +107,13 @@ public sealed partial class PlaybooksPage : Page
     {
         var run = books.Run;
         if (run?.Id != shownRun) (shownRun, looking) = (run?.Id, null);
-        Header.Say((books.Playbook?.Name ?? "", Wording.Run(run, main.Model.IsDemo ? Demo.Now : DateTimeOffset.Now)));
+        Header.Say((books.Playbook?.Name ?? "", Wording.Run(run, main.Model.Now)));
 
         var running = run?.State == "running";
         StopButton.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
         TryButton.Visibility = RunButton.Visibility = running ? Visibility.Collapsed : Visibility.Visible;
         TryButton.IsEnabled = RunButton.IsEnabled = books.Targets.Count > 0;
         Picker.Now = books.Targets;
-        Picker.Text = books.Targets.Count == 1 ? books.Targets.First() : $"{books.Targets.Count} servers";
         List<string> hosts = [.. (books.Playbook?.Plays ?? []).Select(p => p.Hosts).Where(h => h.Length > 0).Distinct().Order(StringComparer.Ordinal)];
         Hosts.Text = hosts.Count > 0 ? $"It is written for {string.Join(", ", hosts)}" : "";
 
@@ -148,8 +148,14 @@ public sealed partial class PlaybooksPage : Page
         DetailText.Visibility = DetailText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         ServerButton.Content = badServer ? "Try to reconnect" : $"Open {result.Server}";
         ServerButton.Style = Paint.Style(badServer ? "AccentButtonStyle" : "DefaultButtonStyle");
-        Said.Text = string.Join('\n', new[] { result.Stdout, result.Stderr }.Where(t => !string.IsNullOrEmpty(t)));
-        SaidScroller.Visibility = Said.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var said = string.Join('\n', new[] { result.Stdout, result.Stderr }.Where(t => !string.IsNullOrEmpty(t)));
+        if (said != (string?)Said.Tag)
+        {
+            Said.Tag = said;
+            Said.Children.Clear();
+            if (said.Length > 0) Said.Children.Add(ServerMenu.Details(said));
+            Said.Visibility = said.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
         DiffFrame.Visibility = string.IsNullOrEmpty(result.Diff) ? Visibility.Collapsed : Visibility.Visible;
         Diff.Children.Clear();
         foreach (var line in (result.Diff ?? "").TrimEnd('\n').Split('\n').Take(300))
@@ -186,9 +192,9 @@ public sealed partial class PlaybooksPage : Page
     private ListViewItem Row(Ansible.Playbook book)
     {
         var failed = book.LastRun?.State is "failed" or "error";
-        var now = main.Model.IsDemo ? Demo.Now : DateTimeOffset.Now;
+        var now = main.Model.Now;
         var words = new StackPanel { Spacing = 1, Margin = new Thickness(0, 8, 0, 9) };
-        words.Children.Add(new TextBlock { Text = book.Name, Style = Paint.Style("Code"), FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+        words.Children.Add(new TextBlock { Text = book.Name, Style = Paint.Style("Name"), FontSize = 13 });
         words.Children.Add(new TextBlock
         {
             Text = book.LastRun is { } last ? $"{(failed ? "Failed" : last.Check ? "Tried" : "Ran")} {Wording.Ago(last.CreatedAt, now)}" : "Not run yet",
@@ -209,7 +215,7 @@ public sealed partial class PlaybooksPage : Page
     private void Approve(object sender, RoutedEventArgs args) => books.Decide(true);
     private void Reject(object sender, RoutedEventArgs args) => books.Decide(false);
     private void ToggleRoot(object sender, RoutedEventArgs args) => books.AsRoot = Root.IsOn;
-    private void GoRun(object sender, RoutedEventArgs args) => main.Go("run");
+    private async void AboutLinux(object sender, RoutedEventArgs args) => await Windows.System.Launcher.LaunchUriAsync(new Uri("https://learn.microsoft.com/windows/wsl/about"));
     private void SeeActivity(object sender, RoutedEventArgs args) => main.Go("activity");
 
     private void OpenServer(object sender, RoutedEventArgs args)

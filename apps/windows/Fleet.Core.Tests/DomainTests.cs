@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Text.Json;
 
 namespace Fleet.Core.Tests;
@@ -9,6 +10,26 @@ namespace Fleet.Core.Tests;
 public sealed class DomainTests
 {
     private static readonly DateTimeOffset Now = new(2026, 12, 26, 14, 41, 0, TimeSpan.Zero);
+
+    /// <summary>Does something as on a computer with other settings.</summary>
+    private static void In(string culture, Action work)
+    {
+        var before = CultureInfo.CurrentCulture;
+        CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
+        try { work(); } finally { CultureInfo.CurrentCulture = before; }
+    }
+
+    [Fact]
+    public void TimesAndNumbersAreAsTheUserHasThem()
+    {
+        var at = new DateTimeOffset(new DateTime(2026, 12, 24, 15, 5, 0, DateTimeKind.Local));
+        In("de-DE", () => Assert.Equal(("15:05", "24. Dez", "1,5 KB"), (Wording.Clock(at), Wording.Day(at).TrimEnd('.'), Numbers.Bytes(1536))));
+        In("en-US", () =>
+        {
+            Assert.Matches("^3:05\\sPM$", Wording.Clock(at));
+            Assert.Equal("Dec 24", Wording.Day(at));
+        });
+    }
 
     private static Server Read(string json) => JsonSerializer.Deserialize(json, Json.Default.ServerRow)!.ToServer();
 
@@ -101,7 +122,9 @@ public sealed class DomainTests
     [InlineData(1023, "1023 bytes")]
     [InlineData(1536, "1.5 KB")]
     [InlineData(12_600_000_000, "11.7 GB")]
-    public void SizesAreShownAsWindowsDoes(long size, string text) => Assert.Equal(text, Numbers.Bytes(size));
+    [InlineData(354_812_000_000, "330 GB")]
+    [InlineData(1_048_540, "1 MB")]
+    public void SizesAreShownAsWindowsDoes(long size, string text) => In("en-US", () => Assert.Equal(text, Numbers.Bytes(size)));
 
     [Fact]
     public void SharesAreWholePercent() => Assert.Equal(("42%", "100%", "–"), (0.416.Percent(), 1.0.Percent(), ((double?)null).Percent()));
@@ -113,6 +136,9 @@ public sealed class DomainTests
         Assert.Equal([("C:", @"C:\"), ("Users", @"C:\Users")], new PathStyle(true).Parts(@"C:\Users"));
         Assert.Equal(@"C:\a", new PathStyle(true).Child(@"C:\", "a"));
         Assert.Equal("/srv/a", new PathStyle(false).Child("/srv", "a"));
+        Assert.Equal(("a.txt to b.txt", "from.bin", "a & b", "nothing", "the token “deploy”", "ada"),
+            (Wording.FileNames("/srv/a.txt -> /srv/b.txt"), Wording.FileNames(@"C:\up\from.bin -> /srv/from.bin"), Wording.FileNames(@"C:\x y\a & b"), Wording.FileNames(@"C:\x\nothing: no such file"), Wording.Who("token:deploy"), Wording.Who("ada")));
+        Assert.Equal(("/srv", "/", @"C:\a", @"C:\"), (new PathStyle(false).Parent("/srv/a"), new PathStyle(false).Parent("/srv"), new PathStyle(true).Parent(@"C:\a\b"), new PathStyle(true).Parent(@"C:\a")));
     }
 
     [Fact]

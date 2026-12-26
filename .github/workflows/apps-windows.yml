@@ -41,11 +41,22 @@ jobs:
         run: |
           dotnet test apps/windows/Fleet.Core.Tests -c Release --logger "console;verbosity=normal"
           exit $LASTEXITCODE
-      - name: Pictures of every screen
+      # Nothing here can run the app for ARM, but it has to build: in a copy, beside the pictures.
+      - name: Pictures of every screen, and the build for ARM
         if: ${{ !cancelled() }}
         run: |
+          git clone -q --local . "$env:RUNNER_TEMP\arm"
+          $arm = Start-ThreadJob {
+            & "$env:RUNNER_TEMP\arm\apps\windows\scripts\build.ps1" -Architecture arm64 -Version 1.2.3-beta.4 -Output "$env:RUNNER_TEMP\app-arm64" 2>&1 | ForEach-Object { "$_" }
+            & "$env:RUNNER_TEMP\arm\apps\windows\scripts\package.ps1" -Folder "$env:RUNNER_TEMP\app-arm64" -Version 1.2.3-beta.4 -Architecture arm64 -Output "$env:RUNNER_TEMP\package" 2>&1 | ForEach-Object { "$_" }
+            "ok   the build for ARM"
+          }
           apps/windows/scripts/pictures.ps1 -App "$env:RUNNER_TEMP\app\FleetApp.exe" -Output "$env:RUNNER_TEMP\screens"
-          exit $LASTEXITCODE
+          $status = $LASTEXITCODE
+          $said = Receive-Job $arm -Wait -AutoRemoveJob -ErrorAction Continue
+          $said
+          if ("$($said | Select-Object -Last 1)" -ne "ok   the build for ARM") { Write-Host "BAD  the build for ARM"; exit 1 }
+          exit $status
       - name: Against a real fleet
         if: ${{ !cancelled() }}
         run: |
@@ -64,8 +75,3 @@ jobs:
           name: windows-screens
           path: ${{ runner.temp }}/screens
           retention-days: 14
-      # Nothing here can run it, but it has to build.
-      - name: Build for ARM
-        run: |
-          apps/windows/scripts/build.ps1 -Architecture arm64 -Version 1.2.3-beta.4 -Output "$env:RUNNER_TEMP\app-arm64"
-          apps/windows/scripts/package.ps1 -Folder "$env:RUNNER_TEMP\app-arm64" -Version 1.2.3-beta.4 -Architecture arm64 -Output "$env:RUNNER_TEMP\package"

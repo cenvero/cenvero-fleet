@@ -6,7 +6,6 @@ namespace Fleet.App.Views;
 /// <summary>Servers that gave the same answer, or those that have not answered yet.</summary>
 public sealed partial class AnswerTile : UserControl
 {
-    private const int MostNames = 40;
     private readonly MainWindow main = MainWindow.Current;
     private readonly (string Title, string Servers, string Output) says;
 
@@ -28,10 +27,9 @@ public sealed partial class AnswerTile : UserControl
         TitleText.Style = Controls.Paint.Style(alarm ? "AlarmTitle" : "Title");
         if (alarm) Outside.Style = Controls.Paint.Style("AlarmPanel");
         Outside.Padding = new Thickness(22, 18, 22, 20);
-        if (answer.Status == "failed" && answer.ExitCode != 0) ExitText.Text = $"exit {answer.ExitCode}";
         ReviewButton.Visibility = answer.Status == "staged" ? Visibility.Visible : Visibility.Collapsed;
-        OutputText.Text = answer.Output.Length > 0 ? answer.Output : "No output";
-        if (answer.Output.Length == 0) OutputText.Style = Controls.Paint.Style("CodeQuiet");
+        OutputText.Text = answer.Output.Length > 0 ? answer.Output : "Done, nothing to say";
+        if (answer.Output.Length == 0) OutputText.Style = Controls.Paint.Style("Reading");
         AddNames(answer.Servers);
     }
 
@@ -52,16 +50,7 @@ public sealed partial class AnswerTile : UserControl
         };
     }
 
-    private void AddNames(IReadOnlyList<string> servers)
-    {
-        foreach (var name in servers.Take(MostNames))
-        {
-            var chip = new Button { Content = name, Style = Controls.Paint.Style("ChipButton") };
-            chip.Click += (_, _) => main.Open(name);
-            Names.Children.Add(chip);
-        }
-        if (servers.Count > MostNames) Names.Children.Add(new TextBlock { Text = $"and {servers.Count - MostNames} more", Style = Controls.Paint.Style("Quiet"), Margin = new Thickness(4, 5, 0, 0) });
-    }
+    private void AddNames(IReadOnlyList<string> servers) => ServerMenu.Chips(Names, servers, name => main.Open(name));
 
     private void Review(object sender, RoutedEventArgs args) => main.Go("approvals");
 }

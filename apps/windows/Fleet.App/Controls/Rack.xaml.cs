@@ -2,6 +2,9 @@
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
 using System.Collections.ObjectModel;
+using Microsoft.UI.Input;
+using Microsoft.UI.Xaml.Input;
+using Windows.System;
 
 namespace Fleet.App.Controls;
 
@@ -10,6 +13,25 @@ public abstract class Slot(string key, double height) : Observable
 {
     public string Key { get; } = key;
     public double Height { get; } = height;
+}
+
+/// <summary>A server's place, which can be marked. The box is there while the pointer is, or while any is marked.</summary>
+public abstract class ServerSlot(string key, string name, double height) : Slot(key, height)
+{
+    public string Name { get; } = name;
+    public string MarkName { get; } = "Mark " + name;
+    public bool Marked { get; private set; }
+    public bool Marking { get; private set; }
+    public bool Hovered { get; set { field = value; Tell(nameof(ShowsBox)); Tell(nameof(ShowsLight)); } }
+    public bool ShowsBox => Marked || Marking || Hovered;
+    public bool ShowsLight => !ShowsBox;
+
+    public void SetMark(bool marked, bool marking)
+    {
+        if ((marked, marking) == (Marked, Marking)) return;
+        (Marked, Marking) = (marked, marking);
+        Tell("");
+    }
 }
 
 public sealed partial class GroupSlot(string name) : Slot("group " + name, 30)
@@ -23,11 +45,12 @@ public sealed partial class RackFrame : Observable
     public bool More { get; set => Set(ref field, value); } = true;
 }
 
-public sealed partial class UnitSlot(Server server, RackFrame frame) : Slot(server.Name, 44)
+public sealed partial class UnitSlot(Server server, RackFrame frame) : ServerSlot(server.Name, server.Name, 44)
 {
     public RackFrame Frame { get; } = frame;
     public Server Server { get; private set; } = server;
     public double Load => Server.Cpu ?? 0;
+    public string Spoken => Marked ? $"{Server.Sentence}, marked" : Server.Sentence;
     public string Cpu => Server.Cpu.Percent();
     public string Memory => Server.Memory.Percent();
     public string Disk => Server.Disk.Percent();
@@ -40,12 +63,12 @@ public sealed partial class UnitSlot(Server server, RackFrame frame) : Slot(serv
     }
 }
 
-public sealed partial class AlarmSlot : Slot
+public sealed partial class AlarmSlot : ServerSlot
 {
     private readonly Action<Insight, InsightStep> act;
     private readonly Action open;
 
-    public AlarmSlot(Server server, Insight insight, RackFrame frame, Action<Insight, InsightStep> act, Action open) : base("alarm " + server.Name, 118)
+    public AlarmSlot(Server server, Insight insight, RackFrame frame, Action<Insight, InsightStep> act, Action open) : base("alarm " + server.Name, server.Name, 118)
     {
         (this.act, this.open, Frame, Server, Insight) = (act, open, frame, server, insight);
         Steps = Buttons();
@@ -102,6 +125,13 @@ public sealed partial class Rack : UserControl
     /// <summary>A server was chosen; the element, if any, is its unit.</summary>
     public event Action<string, UIElement?>? Opened;
     public Action<Insight, InsightStep>? Act { get; set; }
+    /// <summary>The user marked other servers than before.</summary>
+    public event Action<IReadOnlyCollection<string>>? Marked;
+    /// <summary>The user wants the menu of a server.</summary>
+    public event Action<string, UIElement, Windows.Foundation.Point?>? MenuWanted;
+    private IReadOnlyCollection<string> marks = [];
+    /// <summary>Where a range begins that is marked with the Shift key.</summary>
+    private string? anchor;
     public bool Running { set => Harness.Running = value; }
 
     public Rack()
@@ -134,6 +164,7 @@ public sealed partial class Rack : UserControl
                 if (slot is AlarmSlot alarm) alarm.Update(w.Server!, w.Insight!);
             });
 
+        Mark(marks);
         List<CableEnd> ends = [];
         var y = 0.0;
         foreach (var slot in slots)
@@ -145,8 +176,51 @@ public sealed partial class Rack : UserControl
         Harness.Show(ends, Math.Max(0, y - Gap));
     }
 
+    /// <summary>Shows which servers are marked.</summary>
+    public void Mark(IReadOnlyCollection<string> servers)
+    {
+        marks = servers;
+        foreach (var slot in slots.OfType<ServerSlot>()) slot.SetMark(servers.Contains(slot.Name), servers.Count > 0);
+    }
+
+    /// <summary>As in Explorer: a click opens, with Ctrl it marks, with Shift it marks all up to here.</summary>
     private void OnUnit(object sender, RoutedEventArgs args)
     {
-        if (sender is Button { Tag: UnitSlot slot } button) Opened?.Invoke(slot.Server.Name, button);
+        if (sender is not Button { Tag: UnitSlot slot } button) return;
+        if (IsDown(VirtualKey.Shift)) Range(slot.Name);
+        else if (IsDown(VirtualKey.Control)) Toggle(slot.Name);
+        else Opened?.Invoke(slot.Name, button);
+    }
+
+    private void OnMark(object sender, RoutedEventArgs args)
+    {
+        if (sender is not CheckBox { Tag: ServerSlot slot }) return;
+        if (IsDown(VirtualKey.Shift)) Range(slot.Name); else Toggle(slot.Name);
+    }
+
+    private static bool IsDown(VirtualKey key) => InputKeyboardSource.GetKeyStateForCurrentThread(key).HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down);
+
+    private void Toggle(string server)
+    {
+        anchor = server;
+        Marked?.Invoke(marks.Contains(server) ? [.. marks.Where(m => m != server)] : [.. marks, server]);
+    }
+
+    private void Range(string server)
+    {
+        var names = slots.OfType<ServerSlot>().Select(s => s.Name).ToList();
+        int from = names.IndexOf(anchor ?? server), to = names.IndexOf(server);
+        if (from < 0) from = to;
+        Marked?.Invoke([.. marks.Union(names.GetRange(Math.Min(from, to), Math.Abs(to - from) + 1))]);
+    }
+
+    private void Over(object sender, PointerRoutedEventArgs args) { if (sender is Grid { Tag: ServerSlot slot }) slot.Hovered = true; }
+    private void Out(object sender, PointerRoutedEventArgs args) { if (sender is Grid { Tag: ServerSlot slot }) slot.Hovered = false; }
+
+    private void Menu(UIElement sender, ContextRequestedEventArgs args)
+    {
+        if (sender is not Grid { Tag: ServerSlot slot }) return;
+        MenuWanted?.Invoke(slot.Name, sender, args.TryGetPosition(sender, out var at) ? at : null);
+        args.Handled = true;
     }
 }

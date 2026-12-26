@@ -28,6 +28,8 @@ public sealed class Metrics
     public double? MemoryPercent { get; set; }
     public double? DiskPercent { get; set; }
     public long? UptimeSeconds { get; set; }
+    public long? DiskUsedBytes { get; set; }
+    public long? DiskTotalBytes { get; set; }
 }
 
 public sealed class AlertCounts
@@ -44,6 +46,8 @@ public sealed class ServerRow
     public string Mode { get; set => field = value ?? ""; } = "";
     public string? Address { get; set; }
     public string? Os { get; set; }
+    /// <summary>For people: "Debian 13".</summary>
+    public string? System { get; set; }
     public string? Arch { get; set; }
     public string? LastError { get; set; }
     public string? AgentVersion { get; set; }
@@ -56,6 +60,26 @@ public sealed class ServerRow
 public sealed class Overview
 {
     public List<ServerRow> Servers { get; set => field = value ?? []; } = [];
+}
+
+/// <summary>One server in detail.</summary>
+public sealed class ServerDetail
+{
+    public ServerRow Server { get; set => field = value ?? new(); } = new();
+    public ServerRecord Record { get; set => field = value ?? new(); } = new();
+    public Metrics? Metrics { get; set; }
+    public List<Event> Events { get; set => field = value ?? []; } = [];
+}
+
+public sealed class ServerRecord
+{
+    public List<int> OpenPorts { get; set => field = value ?? []; } = [];
+    public Firewall? Firewall { get; set; }
+}
+
+public sealed class Firewall
+{
+    public bool Enabled { get; set; }
 }
 
 public sealed class Insights
@@ -71,6 +95,7 @@ public sealed class InsightItem
     public string Title { get; set => field = value ?? ""; } = "";
     public string Detail { get; set => field = value ?? ""; } = "";
     public string? Server { get; set; }
+    public List<string> AlertIds { get; set => field = value ?? []; } = [];
     public List<InsightPoint> Series { get; set => field = value ?? []; } = [];
     public List<InsightAction> Actions { get; set => field = value ?? []; } = [];
 }
@@ -126,6 +151,12 @@ public sealed class Service
     public string? Description { get; set; }
     public bool Failed { get; set; }
     public bool Tracked { get; set; }
+    [JsonIgnore]
+    public string Title => Known.Service(Name);
+    [JsonIgnore]
+    public bool IsRunning => !Failed && ActiveState == "active";
+    [JsonIgnore]
+    public string StateWords => Failed ? "Has failed" : IsRunning ? "Running" : "Not running";
 }
 
 public sealed class Services

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
+using System.Globalization;
+
 namespace Fleet.Core;
 
 /// <summary>What the app says about a server at first sight.</summary>
@@ -24,7 +26,11 @@ public sealed record InsightStep(string Id, string Title, string? Unit = null, s
 /// empty when it is not about one. Series are the readings that show it, from
 /// 0 to 1, oldest first; null where none came in.
 /// </summary>
-public sealed record Insight(string Id, string Server, InsightKind Kind, string Title, string Detail, IReadOnlyList<double?> Series, IReadOnlyList<InsightStep> Steps);
+public sealed record Insight(string Id, string Server, InsightKind Kind, string Title, string Detail, IReadOnlyList<double?> Series, IReadOnlyList<InsightStep> Steps)
+{
+    /// <summary>The open alerts it includes.</summary>
+    public IReadOnlyList<string> Alerts { get; init; } = [];
+}
 
 public enum ActivityKind { Exec, Playbook, Deploy, Transfer, Service, Alert, Offline, Online, Reboot, Config }
 
@@ -66,13 +72,14 @@ public static class Numbers
     public static string Percent(this double share) => $"{Math.Round(share * 100, MidpointRounding.AwayFromZero):0}%";
     public static string Percent(this double? share) => share?.Percent() ?? "–";
 
-    /// <summary>A size as Windows writes it.</summary>
+    /// <summary>A size as Windows counts it and a person would say it: "330 GB", "12.3 MB".</summary>
     public static string Bytes(long size)
     {
         string[] units = ["bytes", "KB", "MB", "GB", "TB", "PB"];
         var value = (double)size;
         var unit = 0;
-        while (value >= 1024 && unit < units.Length - 1) { value /= 1024; unit++; }
-        return unit == 0 ? $"{size} {(size == 1 ? "byte" : "bytes")}" : FormattableString.Invariant($"{value:0.#} {units[unit]}");
+        // 1023.96 KB is shown as 1 MB and not as 1024 KB.
+        while (value >= (unit == 0 ? 1024 : 1023.5) && unit < units.Length - 1) { value /= 1024; unit++; }
+        return unit == 0 ? $"{size} {(size == 1 ? "byte" : "bytes")}" : $"{value.ToString(value < 99.95 ? "0.#" : "0", CultureInfo.CurrentCulture)} {units[unit]}";
     }
 }

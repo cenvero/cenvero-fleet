@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
 using System.ComponentModel;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Navigation;
 using Windows.System.Power;
@@ -19,6 +20,12 @@ public sealed partial class FleetPage : Page
         InitializeComponent();
         NavigationCacheMode = NavigationCacheMode.Enabled;
         Units.Act = main.Act;
+        Units.Marked += main.Model.Mark;
+        Units.MenuWanted += (server, unit, at) =>
+        {
+            var menu = ServerMenu.For(main, main.Model.With(server));
+            if (at is { } point) menu.ShowAt(unit, new FlyoutShowOptions { Position = point }); else menu.ShowAt((FrameworkElement)unit);
+        };
         Units.Opened += (server, unit) =>
         {
             // The unit grows into the top of the next page.
@@ -52,6 +59,7 @@ public sealed partial class FleetPage : Page
     private void Changed(object? sender, PropertyChangedEventArgs args)
     {
         if (args.PropertyName is nameof(AppModel.Servers) or nameof(AppModel.Insights)) Show();
+        if (args.PropertyName is nameof(AppModel.Marked)) ShowMarked();
     }
 
     private void Show()
@@ -61,8 +69,28 @@ public sealed partial class FleetPage : Page
         Header.Say(model.Headline(group));
         Units.Show(servers, model.About(servers));
         (Units.Visibility, Empty.Visibility) = servers.Count > 0 ? (Visibility.Visible, Visibility.Collapsed) : (Visibility.Collapsed, Visibility.Visible);
+        ShowMarked();
         ShowGeneral([.. model.Insights.Where(i => i.Server.Length == 0)]);
     }
+
+    /// <summary>What can be done with the marked servers.</summary>
+    private void ShowMarked()
+    {
+        var marked = main.Model.Marked;
+        Units.Mark(marked);
+        MarkedBar.Visibility = marked.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        MarkedText.Text = marked.Count == 1 ? marked.First() : $"{marked.Count} servers";
+        foreach (var button in MarkedCommands.PrimaryCommands.OfType<AppBarButton>().Take(3)) button.Visibility = main.Model.Jobs.Offers.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        // The last units must not be hidden below the bar.
+        Stack.Padding = new Thickness(36, 28, 36, marked.Count > 0 ? 108 : 36);
+    }
+
+    private List<string> MarkedServers => [.. main.Model.Marked];
+    private void InstallMarked(object sender, RoutedEventArgs args) => main.Model.Jobs.Ask("install-updates", MarkedServers);
+    private void RestartServices(object sender, RoutedEventArgs args) => main.Model.Jobs.Ask("service", MarkedServers, ("action", "restart"));
+    private void RestartMarked(object sender, RoutedEventArgs args) => main.Model.Jobs.Ask("restart", MarkedServers);
+    private void MoreForMarked(object sender, RoutedEventArgs args) => ServerMenu.For(main, MarkedServers).ShowAt(MoreMarked);
+    private void MarkNone(object sender, RoutedEventArgs args) => main.Model.Mark([]);
 
     /// <summary>Something about the fleet itself, such as an update or a request.</summary>
     private void ShowGeneral(List<Insight> insights)

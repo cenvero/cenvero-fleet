@@ -25,6 +25,7 @@
             <KeyboardAccelerator Key="Number3" Invoked="PageKey" Modifiers="Control" />
             <KeyboardAccelerator Key="Number4" Invoked="PageKey" Modifiers="Control" />
             <KeyboardAccelerator Key="Number5" Invoked="PageKey" Modifiers="Control" />
+            <KeyboardAccelerator Key="Number6" Invoked="PageKey" Modifiers="Control" />
             <KeyboardAccelerator Key="Left" Invoked="BackKey" Modifiers="Menu" />
         </Grid.KeyboardAccelerators>
 
@@ -39,7 +40,7 @@
                 Width="480"
                 VerticalAlignment="Center"
                 GotFocus="SearchFocused"
-                PlaceholderText="Search servers, commands and playbooks (Ctrl+K)"
+                PlaceholderText="Find a server or something to do (Ctrl+K)"
                 QueryIcon="Find"
                 QuerySubmitted="SearchSubmitted"
                 SuggestionChosen="SearchChosen"
@@ -61,6 +62,14 @@
                     </DataTemplate>
                 </AutoSuggestBox.ItemTemplate>
             </AutoSuggestBox>
+            <TitleBar.RightHeader>
+                <Button x:Name="JobsButton" Width="40" Height="34" Padding="0" Click="ToggleJobs" Style="{StaticResource QuietButton}" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" AutomationProperties.Name="What was done" ToolTipService.ToolTip="What the servers were asked to do">
+                    <Grid Width="40" Height="34">
+                        <FontIcon x:Name="JobsIcon" FontSize="16" Glyph="&#xE9D5;" />
+                        <ProgressRing x:Name="JobsRing" Width="18" Height="18" MinWidth="18" MinHeight="18" Background="{ThemeResource InkChip}" IsActive="True" IsIndeterminate="False" Maximum="1" Visibility="Collapsed" />
+                    </Grid>
+                </Button>
+            </TitleBar.RightHeader>
         </TitleBar>
 
         <NavigationView
@@ -77,7 +86,7 @@
             ItemInvoked="Navigate"
             OpenPaneLength="228">
             <NavigationView.MenuItems>
-                <NavigationViewItem x:Name="HomeItem" Content="Fleet" Tag="home">
+                <NavigationViewItem x:Name="HomeItem" Content="Overview" Tag="home">
                     <NavigationViewItem.Icon>
                         <!-- Two units of a rack, as in the app's icon -->
                         <PathIcon Data="F0 M2,1 H14 A1.5,1.5 0 0 1 15.5,2.5 V5.5 A1.5,1.5 0 0 1 14,7 H2 A1.5,1.5 0 0 1 0.5,5.5 V2.5 A1.5,1.5 0 0 1 2,1 M2,2 A0.5,0.5 0 0 0 1.5,2.5 V5.5 A0.5,0.5 0 0 0 2,6 H14 A0.5,0.5 0 0 0 14.5,5.5 V2.5 A0.5,0.5 0 0 0 14,2 Z M3,3.5 H4.5 V4.5 H3 Z M8.5,3.5 H13 V4.5 H8.5 Z M2,9 H14 A1.5,1.5 0 0 1 15.5,10.5 V13.5 A1.5,1.5 0 0 1 14,15 H2 A1.5,1.5 0 0 1 0.5,13.5 V10.5 A1.5,1.5 0 0 1 2,9 M2,10 A0.5,0.5 0 0 0 1.5,10.5 V13.5 A0.5,0.5 0 0 0 2,14 H14 A0.5,0.5 0 0 0 14.5,13.5 V10.5 A0.5,0.5 0 0 0 14,10 Z M3,11.5 H4.5 V12.5 H3 Z M8.5,11.5 H13 V12.5 H8.5 Z" />
@@ -91,9 +100,14 @@
                         <FontIcon Glyph="&#xE9D9;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem x:Name="RunItem" Content="Run" Tag="run">
+                <NavigationViewItem x:Name="UpdatesItem" Content="Updates" Tag="updates">
                     <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE756;" />
+                        <FontIcon Glyph="&#xE896;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem x:Name="CompareItem" Content="Compare" Tag="compare">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xF57C;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItem x:Name="PlaybooksItem" Content="Playbooks" Tag="playbooks">
