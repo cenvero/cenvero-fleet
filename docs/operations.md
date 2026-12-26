@@ -883,8 +883,12 @@ config changes it records:
   marks `--on-fail` runs)
 - `job.run.start`, `job.run`, `cron.add`, `cron.rm`, `guard.arm`, `guard.confirm`, `guard.revert` — jobs,
   cron changes and guards; the cron and guard actions have a `.start` entry too
-- `playbook.run`, `playbook.exec`, `playbook.result`, `tunnel.open`, `tunnel.connect` — a playbook or
-  tunnel does not start when its entry can't be written
+- `playbook.run`, `playbook.exec`, `playbook.file`, `playbook.undo`, `playbook.answer`, `playbook.result`,
+  `playbook.end`, `tunnel.open`, `tunnel.connect` — a playbook or tunnel does not start when its entry can't be
+  written. For the steps that are not commands, `playbook.exec` says what they did (`does="package nginx
+  installed"`)
+- `playbook.stage`, `playbook.approve`, `playbook.reject`, `playbook.cancel`, and `playbook.create`, `playbook.save`,
+  `playbook.delete`, `playbook.addfile` for changes of the playbooks themselves
 - `approval.stage`, `approval.approve`, `approval.reject` — the approval id and command
 - `cmd-policy.set`, `policy.set` (the redaction pattern count only)
 - `secret.set`, `secret.rotate`, `secret.remove` — the secret's name, never its value
@@ -964,7 +968,7 @@ fleet approve <id>                             # review, confirm and run it; or:
 ```
 
 A pattern matches anywhere in the command, whatever its spacing and quoting. The policy covers `exec`,
-`job run`, `cron add`, `guard` (with its `--revert-cmd`), playbook steps and `chmod` from the file
+`job run`, `cron add`, `guard` (with its `--revert-cmd`), playbook steps of every kind and `chmod` from the file
 managers, and while one is set `fleet ssh` is refused. For `--script` and `--stdin` it also looks at the
 text of the script and of the input, as `--guard` does.
 
@@ -993,18 +997,22 @@ address.
 
 ## Playbooks
 
-Apply a multi-step change as an idempotent, transactional playbook. For each target server every
-step runs in order: if its `check` exits 0 the step is already satisfied and its `apply` is
-skipped; otherwise `apply` runs. With `--on-fail rollback`, a failed step undoes the previously
-applied steps in reverse order before stopping that server.
+Apply a multi-step change as a playbook. A step runs a command, or puts a package, a service or a file
+into a state, installs updates, restarts the server, waits or asks. What is done already is left alone,
+and with `--on-fail rollback` a failed step undoes what the steps before it changed. The file is described in
+[Playbooks](playbooks.md).
 
 ```bash
+fleet playbook new "Web server" --from web-server           # begin with a starter
 fleet run deploy.yaml --group role=web --dry-run            # print the resolved plan
+fleet run deploy.yaml --group role=web --trial              # ask the servers what would change
 fleet run deploy.yaml --group role=web --on-fail rollback   # apply transactionally
 fleet run deploy.yaml web-01                                # a single named server
+fleet run deploy.yaml --all --at-once 25% --set version=4.12
+fleet playbook runs                                         # what was run, and what came of it
 ```
 
-Targets resolve from a positional server, else `--group EXPR`, else the playbook's own `hosts`
+Targets resolve from a positional server, else `--group EXPR` or `--all`, else the playbook's own `hosts`
 expression.
 
 - A key fleet does not know, in the playbook or a step, is an error, so a misspelled `rollback:` can't
@@ -1012,6 +1020,9 @@ expression.
 - A `check` that gives no answer (it timed out, or the server could not be reached) fails the step; its
   `apply` does not run.
 - Steps go through the command policy. `--confirm` allows the ones it marks confirm-required.
+- `--require-approval` stages the run for `fleet approve`. `--json` prints what happens as one JSON event a
+  line.
+- A playbook that asks needs a terminal, or `--yes`.
 
 Existing Ansible playbooks run with `fleet ansible run`; see [Ansible Playbooks](ansible.md).
 

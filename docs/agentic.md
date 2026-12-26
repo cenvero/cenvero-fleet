@@ -62,7 +62,7 @@ After loading the context, the agent operates Fleet with ordinary `fleet` comman
 - **Control any managed server** — start/stop/restart services, manage the firewall and ports, run commands, rotate keys
 - **Edit files in place** — `fleet file view <server> <path>` (numbered lines + sha256), then `fleet file edit <server> <path> --old '<exact text>' --new '<text>' --expect-sha256 <sha256>`; the agent keeps the file's owner, mode, ACLs and SELinux label, replaces it atomically, refuses the edit if the file changed since it was viewed, and `--undo` restores the previous version. Agents are told never to download/re-upload a file or rewrite it with `exec` + sed to change it.
 - **Move files** — `fleet file upload/download` (chunked, parallel, resumable)
-- **Apply multi-step changes** — `fleet run <playbook.yaml>` (idempotent check/apply, `--on-fail rollback`)
+- **Apply multi-step changes** — `fleet run <playbook.yaml>` ([playbooks](playbooks.md): idempotent steps, `--trial` to see what would change, `--on-fail rollback`, `--json` for events)
 - **Guide you** — explain state, propose next steps, and confirm before anything destructive
 
 ## Operating unattended

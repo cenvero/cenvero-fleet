@@ -127,6 +127,13 @@ Omit sections that have no entries for that release.
 - **`fleet errors`** also lists a daemon or console that still runs an older release, and a
   remote database whose connection does not require TLS.
 
+- **Playbooks.** `fleet run` does much more than commands: steps for packages, files, services, updates,
+  restarts, waiting and asking, with inputs (`--set`), secrets, tags and conditions. Servers can be
+  taken in groups (`rollout`, `--at-once`), and what was done can be undone when something fails or
+  somebody says no. `--trial` shows what would change, `--require-approval` waits for a second person,
+  and results are kept (`fleet playbook runs`). `fleet playbook new` has five starters. The Mac and
+  Windows apps make and run the same playbooks without showing the file. Existing playbooks work as
+  before. See [docs/playbooks.md](docs/playbooks.md).
 - **Ansible playbooks.** `fleet ansible run site.yml --group role=web` runs existing, unmodified
   playbooks over Fleet's own connections, on reverse-mode servers too. Groups come from your server
   tags, variables from the `group_vars` and `host_vars` next to the playbook. Check mode, diffs,

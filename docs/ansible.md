@@ -14,7 +14,7 @@ fleet ansible runs                                               # past and curr
 fleet ansible show <id>                                          # tasks, results, recap
 ```
 
-`fleet run` is something else: it runs Fleet's own small check/apply/rollback playbooks.
+`fleet run` is something else: it runs [Fleet's own playbooks](playbooks.md), which need no Ansible.
 
 ## Ansible itself
 
