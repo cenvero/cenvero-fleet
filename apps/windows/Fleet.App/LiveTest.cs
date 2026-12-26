@@ -317,13 +317,16 @@ internal static class LiveTest
             Check("a server lets the agent in and says that it cannot run it", reached == "start" && problem.Contains("systemd", StringComparison.Ordinal), $"{reached}: {problem}: {dialog.Said}");
             await Task.Delay(500);
             await Picture(window, "10b-unsupported");
-            await Until("a server without an agent does not count as running", () => model.Headline() is { Title: "One server is not running" or "One server needs you", More: "The other three are running normally." }, () => $"{model.Headline()} {Names()}");
+            Check("it does not stay in the list, as nothing was changed there", (await client.Overview()).Servers.All(s => s.Name != "new-02"), Names());
         }
         else Console.WriteLine("skip signing in: there is no SSH server");
         dialog.Hide();
         await Until("the dialog closes", () => window.open is null, () => "");
-        // It stays on the list as not installed, so that it can be tried again.
-        if ((await client.Overview()).Servers.Any(s => s.Name == "new-02")) await client.Command(["server", "remove"], ["--force", "--", "new-02"]);
+        // One that was added without its agent, as the command line can.
+        await client.Command(["server", "add"], ["--mode", "direct", "--port", "1", "--no-agent", "--", "new-03", "127.0.0.1"]);
+        await Until("it is on the list", () => model.Servers.Any(s => s.Name == "new-03"), Names, 60);
+        await Until("a server without an agent does not count as running", () => model.Headline() is { Title: "One server is not running" or "One server needs you", More: "The other three are running normally." }, () => $"{model.Headline()} {Names()}");
+        await client.Command(["server", "remove"], ["--force", "--", "new-03"]);
         await Until("the list is as before", () => model.Servers.Count == 3, Names, 60);
     }
 

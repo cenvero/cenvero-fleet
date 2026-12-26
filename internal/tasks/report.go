@@ -391,8 +391,10 @@ func readCheck(res *Result, goos string, r report, out Output) {
 		return
 	}
 	if r.fields["listed"] != "0" {
-		if _, problem := r.asked(goos); problem == needsRoot(goos) {
-			res.State, res.Summary = Refused, problem
+		// Some package managers cannot even look without an administrator.
+		_, problem := r.asked(goos)
+		if problem == needsRoot(goos) || (r.fields["root"] == "0" && strings.Contains(strings.ToLower(r.rest+out.Stderr+strings.Join(r.sections["refresh"], "\n")), "permission denied")) {
+			res.State, res.Summary = Refused, needsRoot(goos)
 			return
 		}
 		res.Summary = Reason(r.rest+out.Stderr, "The updates could not be listed")

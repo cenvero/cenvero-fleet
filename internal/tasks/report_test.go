@@ -131,6 +131,7 @@ func TestReadCheckUpdates(t *testing.T) {
 		"Windows fails": {goos: "windows", stdout: "fleet:root=0\r\nException from HRESULT: 0x8024402C\r\nfleet:listed=1\r\n", exit: 1, state: Failed, summary: "The updates could not be listed"},
 		"no manager":    {stdout: "fleet:root=1\nfleet:manager=\n", exit: 1, state: Failed, summary: "No package manager that fleet knows"},
 		"too slow":      {stdout: "fleet:root=1\nfleet:manager=apt\nfleet:refresh\n", timedOut: true, state: Failed, summary: TookTooLong},
+		"yum, no root":  {stdout: "fleet:root=0\nfleet:manager=yum\nfleet:refresh\nError making cache directory: [Errno 13] Permission denied\nfleet:refreshed=1\nfleet:list\nfleet:listed=1\n", exit: 1, state: Refused, summary: NeedsRoot},
 		"no output":     {exit: 127, stderr: "sh: not found", state: Failed, summary: "The updates could not be listed"},
 	} {
 		got := Read(CheckUpdates, c.goos, nil, Output{Stdout: c.stdout, Stderr: c.stderr, ExitCode: c.exit, TimedOut: c.timedOut})
