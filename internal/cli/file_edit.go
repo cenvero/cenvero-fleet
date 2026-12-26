@@ -694,7 +694,9 @@ func editTempName(remoteBase string) string {
 		name = name[i+1:]
 	}
 	name = strings.TrimPrefix(name, filepath.VolumeName(name))
-	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, ":\x00") {
+	// A server may use names this controller cannot: on Windows a file named
+	// `a?b` cannot be made, and NUL is a device that keeps nothing.
+	if strings.Contains(name, ":") || core.ValidateTargetPathComponent(core.NativePathStyle(), name) != nil {
 		return "file"
 	}
 	return name

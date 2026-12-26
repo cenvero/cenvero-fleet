@@ -7,13 +7,16 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/testutil"
 	"github.com/spf13/cobra"
 )
 
@@ -25,7 +28,7 @@ func TestScopedTokenCannotReachHomeSettingsOrTheBinary(t *testing.T) {
 	prevOperator := actingOperator
 	t.Cleanup(func() { actingOperator = prevOperator })
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	dir, fake := setupExecFanout(t, map[string]fakeExecBehavior{"srv-01": {}}, nil)
 	tok, err := core.NewTokenStore(dir).Create(core.Token{Name: "agent", Servers: []string{"srv-01"}, DestructiveAllowed: true})
 	if err != nil {
@@ -84,6 +87,89 @@ func TestScopedTokenCannotReachHomeSettingsOrTheBinary(t *testing.T) {
 	}
 }
 
+// What counts as settings in a home folder. On Windows the user's temp folder
+// lies in AppData, next to them, and is open except for fleet's own files.
+func TestHomeSettingsRel(t *testing.T) {
+	for _, c := range []struct {
+		goos, rel  string
+		file, tree bool // refused as a single path, refused as a whole tree
+	}{
+		{"linux", ".", false, true},
+		{"linux", "notes.txt", false, false},
+		{"linux", ".ssh/id_ed25519", true, true},
+		{"linux", "AppData/Roaming/x", false, false},
+		{"darwin", "Library/LaunchAgents/x.plist", true, true},
+		{"windows", "notes.txt", false, false},
+		{"windows", ".ssh/id_ed25519", true, true},
+		{"windows", "Documents", false, true}, // it can hold a PowerShell profile
+		{"windows", "Documents/reports", false, false},
+		{"windows", "documents/powershell/profile.ps1", true, true},
+		{"windows", "Documents/WindowsPowerShell", true, true},
+		{"windows", "AppData", true, true},
+		{"windows", "AppData/Local", true, true},
+		{"windows", "appdata/roaming/microsoft/windows/start menu/programs/startup/x.bat", true, true},
+		{"windows", "AppData/Local/Programs/fleet/fleet.exe", true, true},
+		{"windows", "AppData/LocalLow/Temp/x", true, true},
+		{"windows", "AppData/Roaming/Temp/x", true, true},
+		{"windows", "AppData/Local/Temporary/x", true, true},
+		{"windows", "AppData/Local/Temp", false, true},
+		{"windows", "AppData/Local/Temp/report.txt", false, false},
+		{"windows", "appdata/local/temp/job/out", false, false},
+		{"windows", "AppData/Local/Temp/fleet-backup-1/keys/id_ed25519", true, true},
+		{"windows", "AppData/Local/Temp/Fleet-Backup-1", true, true},
+	} {
+		if got := homeSettingsRel(c.goos, c.rel, false); got != c.file {
+			t.Errorf("homeSettingsRel(%s, %q, false) = %v, want %v", c.goos, c.rel, got, c.file)
+		}
+		if got := homeSettingsRel(c.goos, c.rel, true); got != c.tree {
+			t.Errorf("homeSettingsRel(%s, %q, true) = %v, want %v", c.goos, c.rel, got, c.tree)
+		}
+	}
+}
+
+// The path resolvers and the folder's identity find the settings under other
+// names of the home folder. A link stands in for a junction on Unix.
+func TestHomeSettingsPathSeesOtherNames(t *testing.T) {
+	base := t.TempDir()
+	home, alias := filepath.Join(base, "home"), filepath.Join(base, "alias")
+	settings := ".config"
+	if runtime.GOOS == "windows" {
+		settings = "AppData"
+	}
+	if err := os.MkdirAll(filepath.Join(home, settings), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := func(target, name string) {
+		t.Helper()
+		if runtime.GOOS == "windows" {
+			if out, err := exec.Command("cmd", "/c", "mklink", "/J", name, target).CombinedOutput(); err != nil { // #nosec G204 -- test paths
+				t.Fatalf("mklink: %v\n%s", err, out)
+			}
+			return
+		}
+		if err := os.Symlink(target, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link(home, alias)
+	link(filepath.Join(home, settings), filepath.Join(home, "Application Data"))
+	for _, p := range []string{
+		filepath.Join(alias, settings, "new"),
+		filepath.Join(home, "Application Data", "new"),
+		filepath.Join(alias, "Application Data"),
+	} {
+		if !homeSettingsPath(home, p, false) {
+			t.Errorf("%s was not seen as a setting in %s", p, home)
+		}
+	}
+	if !homeSettingsPath(home, alias, true) {
+		t.Error("the home folder under its other name was allowed as a tree")
+	}
+	if homeSettingsPath(home, filepath.Join(alias, "notes.txt"), false) {
+		t.Error("an ordinary file in the home folder was refused")
+	}
+}
+
 // FND-0551: DownloadFile names the local file with the server's path style,
 // so the guard must vet the name a POSIX server gives a file called
 // `cfg\tokens.json` or `C:\...\tokens.json` (one name there, a path to a
@@ -115,7 +201,7 @@ func TestDownloadLocalTargetsCoverBothPathStyles(t *testing.T) {
 // FND-0551: the interactive editor's local copy is named after the remote
 // file, but always as one name inside its temp folder.
 func TestEditTempNameStaysInItsFolder(t *testing.T) {
-	for in, want := range map[string]string{
+	names := map[string]string{
 		"nginx.conf": "nginx.conf",
 		"..":         "file",
 		".":          "file",
@@ -124,7 +210,13 @@ func TestEditTempNameStaysInItsFolder(t *testing.T) {
 		`a/b`:        "b",
 		`C:x.ini`:    "file",
 		`\`:          "file",
-	} {
+	}
+	if runtime.GOOS == "windows" {
+		names[`C:x.ini`] = "x.ini" // without the drive it is an ordinary name
+		names["a?b.txt"] = "file"
+		names["NUL"] = "file"
+	}
+	for in, want := range names {
 		if got := editTempName(in); got != want {
 			t.Errorf("editTempName(%q) = %q, want %q", in, got, want)
 		}

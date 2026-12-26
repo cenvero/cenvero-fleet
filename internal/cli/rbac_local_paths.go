@@ -28,7 +28,7 @@ func webConsoleRun() bool { return os.Getenv(webConsoleRunEnv) == "1" }
 
 var (
 	errControllerFiles = errors.New("it is, or contains, the controller's configuration directory or key files")
-	errHomeSettings    = errors.New("it is, or contains, the controller user's settings in their home folder (dot-files and dot-folders such as .ssh, .bashrc or .profile, and ~/Library on macOS or AppData on Windows)")
+	errHomeSettings    = errors.New("it is, or contains, the controller user's settings in their home folder (dot-files and dot-folders such as .ssh, .bashrc or .profile, and ~/Library on macOS or AppData on Windows, where only files in its Temp folder other than fleet's own are open)")
 	errBinaryFolder    = errors.New("it is, or contains, the folder that holds the fleet binary")
 )
 
@@ -110,30 +110,15 @@ func controllerHomes() []string {
 }
 
 // homeSettingsPath reports whether p is a dot-file or dot-folder directly in
-// home, or lies under one; with tree set, also whether p is home itself or a
-// folder that contains it.
+// home, or lies under one (homeSettingsRel); with tree set, also whether p is
+// home itself or a folder that contains it.
 func homeSettingsPath(home, p string, tree bool) bool {
+	forms := localPathForms(p)
 	for _, h := range localPathForms(home) {
-		for _, q := range localPathForms(p) {
+		for _, q := range forms {
 			if rel, ok := relWithin(h, q); ok {
-				if rel == "." {
-					return tree
-				}
-				first, after, _ := strings.Cut(rel, string(filepath.Separator))
-				if strings.HasPrefix(first, ".") {
+				if homeSettingsRel(runtime.GOOS, rel, tree) {
 					return true
-				}
-				if runtime.GOOS == "darwin" && strings.EqualFold(first, "Library") {
-					return true // LaunchAgents, Keychains, application settings
-				}
-				if runtime.GOOS == "windows" {
-					// Windows keeps the same kind of settings, start-up
-					// programs and PowerShell profiles here instead.
-					second, _, _ := strings.Cut(after, string(filepath.Separator))
-					if strings.EqualFold(first, "AppData") || (strings.EqualFold(first, "Documents") &&
-						(strings.EqualFold(second, "WindowsPowerShell") || strings.EqualFold(second, "PowerShell"))) {
-						return true
-					}
 				}
 				continue
 			}
@@ -144,7 +129,84 @@ func homeSettingsPath(home, p string, tree bool) bool {
 			}
 		}
 	}
+	// The home folder has other names too, which no comparison of paths
+	// finds: C:\Documents and Settings\<user> and \\localhost\C$\Users\<user> on
+	// Windows, /System/Volumes/Data/Users/<user> on macOS. It is the same
+	// folder under each of them.
+	homeInfo, err := os.Stat(home)
+	if err != nil {
+		return false
+	}
+	for _, q := range forms {
+		for cur, rel := q, "."; ; {
+			if info, err := os.Stat(cur); err == nil && os.SameFile(info, homeInfo) && homeSettingsRel(runtime.GOOS, rel, tree) {
+				return true
+			}
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				break
+			}
+			cur, rel = parent, filepath.Join(filepath.Base(cur), rel)
+		}
+		if !tree {
+			continue
+		}
+		info, err := os.Stat(q)
+		if err != nil {
+			continue
+		}
+		for cur := filepath.Dir(home); ; cur = filepath.Dir(cur) {
+			if above, err := os.Stat(cur); err == nil && os.SameFile(info, above) {
+				return true
+			}
+			if filepath.Dir(cur) == cur {
+				break
+			}
+		}
+	}
 	return false
+}
+
+// homeSettingsRel is homeSettingsPath for rel, a path relative to the home
+// folder of a user on goos.
+func homeSettingsRel(goos, rel string, tree bool) bool {
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	part := func(i int) string {
+		if i < len(parts) {
+			return parts[i]
+		}
+		return ""
+	}
+	first, second := part(0), part(1)
+	switch {
+	case rel == ".":
+		return tree
+	case strings.HasPrefix(first, "."):
+		return true
+	case goos == "darwin":
+		return strings.EqualFold(first, "Library") // LaunchAgents, Keychains, application settings
+	case goos != "windows":
+		return false
+	}
+	// Windows keeps the same kind of settings, start-up programs and
+	// PowerShell profiles here instead.
+	if strings.EqualFold(first, "Documents") {
+		return (tree && second == "") || strings.EqualFold(second, "WindowsPowerShell") || strings.EqualFold(second, "PowerShell")
+	}
+	if !strings.EqualFold(first, "AppData") {
+		return false
+	}
+	// The user's temp folder lies in AppData as well. It is where scripts keep
+	// their working files, as in /tmp elsewhere, and holds no settings. Only
+	// what fleet itself stages there (fleet-backup-* has copies of the keys)
+	// stays closed, and with it the folder as a whole.
+	if !strings.EqualFold(second, "Local") || !strings.EqualFold(part(2), "Temp") {
+		return true
+	}
+	if part(3) == "" {
+		return tree
+	}
+	return strings.HasPrefix(strings.ToLower(part(3)), "fleet-")
 }
 
 // pathWithin reports whether p is dir or lies under it, comparing every form
@@ -175,31 +237,34 @@ func relWithin(root, p string) (string, bool) {
 }
 
 // localPathForms returns p made absolute with the controller's own path rules
-// and, when it differs, the same path with the symlinks of its existing part
-// resolved.
+// and, where they differ, the same path with its existing part as each of
+// pathResolvers gives it: without symlinks, and on Windows without junctions.
 func localPathForms(p string) []string {
 	abs, err := filepath.Abs(p)
 	if err != nil {
 		return nil
 	}
 	forms := []string{abs}
-	cur, tail := abs, []string{}
-	for {
-		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
-			for i := len(tail) - 1; i >= 0; i-- {
-				resolved = filepath.Join(resolved, tail[i])
-			}
-			if resolved != abs {
-				forms = append(forms, resolved)
-			}
-			return forms
+	for _, resolve := range pathResolvers {
+		if resolved := resolveExistingPart(abs, resolve); resolved != "" && !slices.Contains(forms, resolved) {
+			forms = append(forms, resolved)
+		}
+	}
+	return forms
+}
+
+// resolveExistingPart returns abs with its longest part that resolve accepts
+// replaced by what resolve returns, or "" when it accepts none.
+func resolveExistingPart(abs string, resolve func(string) (string, error)) string {
+	for cur, tail := abs, ""; ; {
+		if resolved, err := resolve(cur); err == nil {
+			return filepath.Join(resolved, tail)
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {
-			return forms
+			return ""
 		}
-		tail = append(tail, filepath.Base(cur))
-		cur = parent
+		cur, tail = parent, filepath.Join(filepath.Base(cur), tail)
 	}
 }
 
