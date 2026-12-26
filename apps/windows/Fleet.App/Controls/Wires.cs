@@ -98,10 +98,9 @@ public sealed partial class Wires : Grid, IDrawn
         var middle = (left.X + right.X) / 2;
         if (to.X < left.X && to.X > left.X - 190)
         {
-            // Too near for two bends.
-            var reach = left.X - to.X;
+            // Too near for two bends. It drops at once, so that it does not cross those that go further.
             path.BeginFigure(V(left.X, left.Y));
-            path.AddCubicBezier(V(left.X - reach * 0.7, left.Y), V(to.X, left.Y + (to.Y - left.Y) * 0.25), V(to.X, to.Y));
+            path.AddCubicBezier(V(left.X - (left.X - to.X) * 0.35, left.Y), V(to.X, to.Y - (to.Y - left.Y) * 0.2), V(to.X, to.Y));
         }
         else if (to.X < middle)
         {

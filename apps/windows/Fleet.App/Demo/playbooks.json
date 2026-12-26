@@ -835,7 +835,7 @@
     },
     {
      "server": "web-03",
-     "status": "ok",
+     "status": "skipped",
      "changed": 0
     }
    ],

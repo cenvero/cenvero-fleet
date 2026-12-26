@@ -13,8 +13,11 @@ public sealed partial class Request(Api.Approval approval, Offer? job, Action<Ap
     /// <summary>One of Fleet's own jobs is named; its script is there for those who want to read it.</summary>
     public bool IsJob => job is not null && !IsOdd;
     public bool IsOther => !IsJob;
-    /// <summary>A playbook says in its conditions what it does.</summary>
-    public bool ShowCommand => IsOther && Command.Length > 0;
+    /// <summary>One of Fleet's own playbooks says in its conditions, in plain words, what it does and where.</summary>
+    public bool IsBook => approval.Playbook is not null && HasOptions && !IsOdd;
+    /// <summary>Whether what exactly runs is there on request only.</summary>
+    public bool IsFolded => (IsJob || IsBook) && Command.Length > 0;
+    public bool ShowCommand => IsOther && !IsBook && Command.Length > 0;
     public bool HasAbout => About.Length > 0;
     public string About => job?.About ?? "";
     /// <summary>What a row begins with: the server, or the playbook.</summary>
@@ -29,7 +32,7 @@ public sealed partial class Request(Api.Approval approval, Offer? job, Action<Ap
     public string Options => Describe(approval);
     public bool HasOptions => Options.Length > 0;
     /// <summary>For one of Fleet's own jobs they are with its script, as they cannot make it another job.</summary>
-    public bool ShowOptions => HasOptions && IsOther;
+    public bool ShowOptions => HasOptions && IsOther && !IsBook;
     public string State => approval.Status switch
     {
         "" => "", "executed" => "Approved and done", "failed" => "Approved, but it failed", var other => char.ToUpperInvariant(other[0]) + other[1..],

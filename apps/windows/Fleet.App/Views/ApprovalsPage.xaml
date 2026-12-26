@@ -34,14 +34,15 @@
                                         <Button Click="{x:Bind Approve}" Content="Approve and run" MinHeight="42" CornerRadius="21" Style="{StaticResource AccentButton}" />
                                     </StackPanel>
                                 </Grid>
-                                <StackPanel Spacing="14" Visibility="{x:Bind IsJob}">
+                                <TextBlock Style="{StaticResource Plain}" IsTextSelectionEnabled="True" Text="{x:Bind Options}" TextWrapping="Wrap" Visibility="{x:Bind IsBook}" />
+                                <StackPanel Spacing="14" Visibility="{x:Bind IsFolded}">
                                     <TextBlock Style="{StaticResource Plain}" Text="{x:Bind About}" TextWrapping="Wrap" Visibility="{x:Bind HasAbout}" />
                                     <Expander HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Header="What exactly runs">
                                         <StackPanel Spacing="14">
                                             <Border Style="{StaticResource FieldBox}">
                                                 <TextBlock Style="{StaticResource Code}" IsTextSelectionEnabled="True" Text="{x:Bind Command}" TextWrapping="Wrap" />
                                             </Border>
-                                            <TextBlock Style="{StaticResource Reading}" IsTextSelectionEnabled="True" Text="{x:Bind Options}" TextWrapping="Wrap" Visibility="{x:Bind HasOptions}" />
+                                            <TextBlock Style="{StaticResource Reading}" IsTextSelectionEnabled="True" Text="{x:Bind Options}" TextWrapping="Wrap" Visibility="{x:Bind IsJob}" />
                                         </StackPanel>
                                     </Expander>
                                 </StackPanel>

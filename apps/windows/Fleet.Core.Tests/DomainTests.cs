@@ -179,6 +179,8 @@ public sealed class DomainTests
         Assert.True(run is { IsOver: true, LastSeq: 6, Output.Count: 1, Recap.Count: 1 });
         Assert.Equal(["changed", "failed"], Assert.Single(run.Tasks).Results.Select(r => r.Status));
         Assert.Equal("Run 4 hours ago. 1 of 2 servers finished.", Wording.Run(run, Now));
+        run.Recap.Add(new Ansible.Recap { Server = "a", Status = "skipped" });
+        Assert.Equal("Run 4 hours ago. 0 of 2 servers finished.", Wording.Run(run, Now));
     }
 
     [Fact]

@@ -85,10 +85,12 @@ public sealed partial class SectionTitle : Grid
 {
     private readonly TextBlock title = new() { Style = Paint.Style("Section") }, more = new() { Style = Paint.Style("Quiet"), FontSize = 16, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 3) };
     private readonly HyperlinkButton link = new() { Style = Paint.Style("LinkButton"), VerticalAlignment = VerticalAlignment.Bottom, Visibility = Visibility.Collapsed };
+    private readonly Thickness space;
 
     public SectionTitle()
     {
         ColumnSpacing = 14;
+        space = link.Margin;
         foreach (var width in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto }) ColumnDefinitions.Add(new ColumnDefinition { Width = width });
         SetColumn(more, 1);
         SetColumn(link, 2);
@@ -102,7 +104,7 @@ public sealed partial class SectionTitle : Grid
     public string Title { get => title.Text; set => title.Text = value; }
     public string More { get => more.Text; set => more.Text = value; }
     /// <summary>Keeps the link clear of a cable that comes down beside it.</summary>
-    public double Aside { set => link.Margin = new Thickness(0, 0, value, 0); }
+    public double Aside { set => link.Margin = new Thickness(space.Left, space.Top, space.Right + value, space.Bottom); }
     public string Link { get => link.Content as string ?? ""; set { link.Content = value; link.Visibility = value.Length > 0 ? Visibility.Visible : Visibility.Collapsed; } }
 }
 

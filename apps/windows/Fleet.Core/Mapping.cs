@@ -256,7 +256,8 @@ public static class Wording
     {
         if (run is null) return "Not run yet";
         string kind = run.Check ? "Trial run" : "Run", when = Ago(run.CreatedAt, now);
-        var bad = run.Recap.Count(r => r.Status is "failed" or "unreachable");
+        // Those that never had their turn have not finished either.
+        var bad = run.Recap.Count(r => r.Status is "failed" or "unreachable" or "skipped" or "");
         return run.State switch
         {
             "running" => run.CurrentTask is { Length: > 0 } task ? $"Now: {task}" : $"{kind} in progress",
@@ -264,6 +265,7 @@ public static class Wording
             "asking" => "Waits for your answer",
             "interrupted" => $"{kind} {when} was cut off, because Fleet was stopped",
             "succeeded" => run.Recap.Any(r => r.Changed > 0) ? $"{kind} {when}. Everything worked." : $"{kind} {when}. Nothing had to change.",
+            "failed" when run.Servers.Count == 1 => $"{kind} {when}. It did not work.",
             "failed" => $"{kind} {when}. {run.Servers.Count - bad} of {run.Servers.Count} servers finished.",
             "canceled" => string.IsNullOrEmpty(run.Error) ? $"{kind} {when}, stopped" : $"{kind} {when}, stopped. {run.Error}",
             _ => string.IsNullOrEmpty(run.Error) ? $"{kind} {when} did not work" : run.Error,
