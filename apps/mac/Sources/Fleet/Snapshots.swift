@@ -40,6 +40,7 @@ enum Snapshots {
         NSApp.activate(ignoringOtherApps: true)
         guard let window = NSApp.windows.first(where: { $0.canBecomeMain }) else { return print("no window") }
         place(window)
+        saveIcon("\(folder)/0-icon.png")
         for scene in scenes {
             NSApp.appearance = NSAppearance(named: scene.dark ? .darkAqua : .aqua)
             scene.prepare(model)
@@ -48,6 +49,17 @@ enum Snapshots {
             await shoot(window, "\(folder)/\(scene.name).png")
         }
         exit(0) // terminate would ask an open sheet first
+    }
+
+    /// The icon as the Dock shows it.
+    private static func saveIcon(_ file: String) {
+        let icon = NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath), side = 512
+        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+        icon.draw(in: NSRect(x: 0, y: 0, width: side, height: side))
+        NSGraphicsContext.restoreGraphicsState()
+        try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(filePath: file))
     }
 
     /// A picture of the window, or of the sheet on it.
