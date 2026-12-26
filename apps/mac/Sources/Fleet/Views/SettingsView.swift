@@ -24,8 +24,8 @@ struct SettingsView: View {
             Tab(value: 0) {
                 Form {
                     Section("Appearance") {
-                        Explained("Colours", "Light, dark, or as the system has them") {
-                            Picker("Colours", selection: $look) { ForEach(Look.allCases, id: \.self) { Text($0.words).tag($0) } }.labelsHidden().fixedSize()
+                        Explained("Colors", "Light, dark, or as the system has them") {
+                            Picker("Colors", selection: $look) { ForEach(Look.allCases, id: \.self) { Text($0.words).tag($0) } }.labelsHidden().fixedSize()
                         }
                         Explained("Text size", "Everything in the window grows with it. ⌘+ and ⌘– do the same") {
                             HStack {
@@ -150,7 +150,7 @@ enum Look: String, CaseIterable {
     case system, light, dark
     var words: String { switch self { case .system: "As the system"; case .light: "Light"; case .dark: "Dark" } }
     func apply() { NSApp.appearance = switch self { case .system: nil; case .light: NSAppearance(named: .aqua); case .dark: NSAppearance(named: .darkAqua) } }
-    static var chosen: Look { UserDefaults.standard.string(forKey: "look").flatMap(Look.init) ?? .system }
+    static var chosen: Look { UserDefaults.standard.string(forKey: "look").flatMap(Look.init(rawValue:)) ?? .system }
 }
 
 /// A setting, what it does in a sentence, and its control.
