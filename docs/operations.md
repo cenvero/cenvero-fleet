@@ -333,9 +333,7 @@ fleet exec web-01 --env MODE=fast './build.sh'
   after that point is missing with `--login` too.
 - `--login` runs the profile of the agent's user. On a server where others can change that file, don't
   use it.
-- These options stand before the server or after a quoted command. Inside an unquoted one, as in
-  `fleet exec web-01 docker run --env A=1 app`, they are refused, because they may be meant for `docker`:
-  quote the command or put `--` before it.
+- These options stand before the server or after a quoted command.
 - They need an agent of this release or later. An older one is not sent the command. `--env` works with
   older Linux and macOS agents too. Windows servers run commands through `cmd.exe` and take only
   `--stdin` and `--env`.
@@ -368,7 +366,8 @@ before retrying" instead of running it again; `--dry-run` previews; `--propagate
 re-running. A result is kept for an hour, a retry waits for a run of the same key that is still
 going, and a run that never reached the server is not cached.
 
-Fleet reads its own flags anywhere on the line, so quote the remote command or put `--` before it.
+Quote the remote command or put `--` before it. An option of fleet inside an unquoted command, as in
+`fleet exec web-01 docker ps --all`, is refused, because fleet can't tell whose it is.
 A command that starts something in the background (`./server &`) returns about 2 seconds
 after its shell exits; the background process keeps running, but output it writes after
 that is not collected, so redirect it (`nohup ./server >/var/log/server.log 2>&1 &`) or use

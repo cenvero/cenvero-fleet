@@ -33,6 +33,9 @@ func sameInode(os.FileInfo, os.FileInfo) bool { return true }
 // size, modification time and mode) is checked.
 func sameOwnerAndChangeTime(os.FileInfo, os.FileInfo) bool { return true }
 
+// fileVersion cannot tell here: an os.FileInfo has no file ID or change time.
+func fileVersion(os.FileInfo) string { return "" }
+
 // exclusivelyOwned has no owner or link count in an os.FileInfo to inspect
 // here, so it checks only that the temp file is a regular file. It does not
 // establish that only the agent can reach the file: on Windows a file created

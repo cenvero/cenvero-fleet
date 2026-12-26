@@ -79,6 +79,8 @@ func TestExecRunsScriptsAndInput(t *testing.T) {
 		"script on every server":       {"", []string{"exec", "--all", "--script", script}, "=== box [exit 0] ===\ndeploy.sh||"},
 		"command with input":           {"echo got-$1\n", []string{"exec", "box", "--stdin", "sh -s"}, "got-\n"},
 		"flags after a quoted command": {"in", []string{"exec", "box", "cat; echo $X", "--stdin", "--env", "X=1"}, "in1\n"},
+		"an option after one word":     {"", []string{"exec", "box", "true", "--propagate-exit"}, ""},
+		"--all after one word":         {"", []string{"exec", "true", "--all"}, "=== box [exit 0] ===\n"},
 		"options of the command":       {"", []string{"exec", "box", "--", "printf", "%s,", "--env", "A=1", "--shell"}, "--env,A=1,--shell,"},
 	} {
 		if res := runFleetWithInput(t, dir, tc.input, tc.args...); res.err != nil || res.stdout != tc.want {
@@ -100,6 +102,9 @@ func TestExecRunsScriptsAndInput(t *testing.T) {
 		"options inside the command": {"", []string{"exec", "box", "docker", "run", "--env", "A=1", "app"}, "stands inside the remote command"},
 		"a flag inside the command":  {"", []string{"exec", "box", "su", "--login", "deploy"}, "stands inside the remote command"},
 		"fan-out":                    {"", []string{"exec", "--all", "docker", "--env", "A=1", "app"}, "stands inside the remote command"},
+		"--all of the command":       {"", []string{"exec", "box", "docker", "ps", "--all"}, "stands inside the remote command"},
+		"an older option":            {"", []string{"exec", "box", "docker", "inspect", "--json", "app"}, "stands inside the remote command"},
+		"job run":                    {"", []string{"job", "run", "box", "make", "all", "--name", "x"}, "stands inside the remote command"},
 		"no such shell":              {"", []string{"exec", "box", "--shell", "no-such-shell", "echo hi"}, `"no-such-shell" is not installed`},
 		"shell with options":         {"", []string{"exec", "box", "--shell", "bash -x", "echo hi"}, "takes one program"},
 		"input used twice":           {"x", []string{"exec", "box", "--stdin", "--script", "-"}, "already used by another option"},

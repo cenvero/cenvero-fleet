@@ -1592,7 +1592,9 @@ func (m *fileManager) Stat(_ context.Context, p proto.FileStatPayload) (proto.Fi
 	if err != nil {
 		return proto.FileStatResult{}, &RPCError{Code: "stat_failed", Message: err.Error()}
 	}
-	return proto.FileStatResult{Entry: fileEntryFromInfo(info.Name(), real, info)}, nil
+	entry := fileEntryFromInfo(info.Name(), real, info)
+	entry.Version = fileVersion(info)
+	return proto.FileStatResult{Entry: entry}, nil
 }
 
 func (m *fileManager) Read(ctx context.Context, p proto.FileReadPayload) (proto.FileReadResult, error) {
@@ -1658,6 +1660,7 @@ func (m *fileManager) read(_ context.Context, p proto.FileReadPayload, pooled bo
 		}
 		statInfo = info
 		fe := fileEntryFromInfo(info.Name(), real, info)
+		fe.Version = fileVersion(info)
 		entry = &fe
 		if !info.Mode().IsRegular() {
 			// Report what the path is and let the controller refuse it; there

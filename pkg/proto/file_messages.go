@@ -64,6 +64,10 @@ type FileEntry struct {
 	// file (or none). Agents that predate these fields omit them.
 	NameB64 []byte `json:"name_b64,omitempty"`
 	PathB64 []byte `json:"path_b64,omitempty"`
+	// Version changes when the file is replaced or changed in any way, even if
+	// its size and modification time end up the same. Its content means
+	// nothing else. Set for a stat, not in listings, by agents that can tell.
+	Version string `json:"version,omitempty"`
 }
 
 // MarshalJSON clamps ModTime to the years JSON can hold (0 to 9999).

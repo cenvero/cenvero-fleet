@@ -4552,10 +4552,10 @@ Secrets:
   command that transforms a value, e.g. base64 or set -x, can still print it).
 
 Options of the remote command:
-  fleet reads its own flags anywhere on the line, also after the command:
-  'fleet exec web-01 docker ps --all' runs 'docker ps' on EVERY server.
   Quote the remote command as one argument, or put '--' before it, so that
   its options reach it: fleet exec web-01 -- docker ps --all
+  fleet refuses one of its own options inside an unquoted command, as in
+  'fleet exec web-01 docker ps --all', because it can't tell whose it is.
 
 The command policy (fleet cmd-policy) and --guard also look at the text of a
 script and of the input sent with --stdin.

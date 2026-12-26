@@ -511,6 +511,38 @@ func TestDownloadRefusesARemoteFileChangedMidway(t *testing.T) {
 	assertNoTempFiles(t, localDir)
 }
 
+// The same with a file of the same size and modification time, as
+// `cp -p` or rsync leave it.
+func TestDownloadNoticesAReplacementWithTheSameTime(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("the agent has no file version there")
+	}
+	rig := quietRig(t)
+	dir := t.TempDir()
+	remote := filepath.Join(dir, "db.bin")
+	if err := os.WriteFile(remote, randomBytes(t, 192<<10), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	when := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	if err := os.Chtimes(remote, when, when); err != nil {
+		t.Fatal(err)
+	}
+	rig.fileMgr.FileManager = &rewritingAgent{FileManager: agent.NewFileManager(), atRead: 128 << 10, replace: func() {
+		next := filepath.Join(dir, "next")
+		if err := errors.Join(os.WriteFile(next, randomBytes(t, 192<<10), 0o600), os.Chtimes(next, when, when), os.Rename(next, remote)); err != nil {
+			t.Error(err)
+		}
+	}}
+	local := filepath.Join(t.TempDir(), "db.bin")
+	if _, err := rig.app.DownloadFile("loopback", remote, local, FileTransferOptions{Parallel: 1, ChunkSize: 64 << 10}, nil); !errors.Is(err, errRemoteChangedDuringDownload) {
+		t.Fatalf("download of a file replaced midway = %v", err)
+	}
+	if _, err := os.Stat(local); !os.IsNotExist(err) {
+		t.Fatalf("a mixed copy was installed (stat err %v)", err)
+	}
+}
+
 // ---- FND-0264 / FND-0404: modes ----
 
 func TestDownloadFiltersTheRemoteModeThroughTheUmask(t *testing.T) {

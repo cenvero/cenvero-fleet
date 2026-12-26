@@ -121,6 +121,21 @@ func sameOwnerAndChangeTime(a, b os.FileInfo) bool {
 	return sa.Uid == sb.Uid && sa.Gid == sb.Gid && sa.Mode == sb.Mode && okA && okB && ca == cb
 }
 
+// fileVersion names the state of a file: which file it is and when it was last
+// changed in any way. Unlike the modification time, the change time can't be
+// set back.
+func fileVersion(info os.FileInfo) string {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return ""
+	}
+	changed, ok := statChangeTime(st)
+	if !ok {
+		return ""
+	}
+	return fmt.Sprintf("%x.%x.%x.%x", st.Dev, st.Ino, changed[0], changed[1])
+}
+
 // statChangeTime returns st's ctime as seconds and nanoseconds. The field is
 // Ctim on most systems and Ctimespec on darwin and NetBSD; it is found by name
 // so one function serves every Unix.

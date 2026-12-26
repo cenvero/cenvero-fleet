@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -71,6 +72,47 @@ type launchCodes struct {
 type spentCode struct {
 	forget  time.Time
 	rotated bool
+}
+
+// SpentLaunchCode is a used launch code as one console hands it to the one
+// that takes over from it: a hash, so it opens nothing.
+type SpentLaunchCode struct {
+	Hash    [32]byte  `json:"hash"`
+	Forget  time.Time `json:"forget"`
+	Rotated bool      `json:"rotated,omitempty"`
+}
+
+// maxSpentHandover bounds the used codes handed over; the latest go first.
+const maxSpentHandover = 64
+
+// SpentLaunchCodes returns the used launch codes this server remembers. The
+// console that takes over needs them: a link used once here and once there was
+// used by two parties, and the session token must be replaced then too.
+func (s *Server) SpentLaunchCodes() []SpentLaunchCode {
+	s.launch.mu.Lock()
+	defer s.launch.mu.Unlock()
+	out := make([]SpentLaunchCode, 0, len(s.launch.spent))
+	for hash, sc := range s.launch.spent {
+		out = append(out, SpentLaunchCode{Hash: hash, Forget: sc.forget, Rotated: sc.rotated})
+	}
+	slices.SortFunc(out, func(a, b SpentLaunchCode) int { return b.Forget.Compare(a.Forget) })
+	return out[:min(len(out), maxSpentHandover)]
+}
+
+// AddSpentLaunchCodes makes the server remember codes used elsewhere.
+func (s *Server) AddSpentLaunchCodes(codes []SpentLaunchCode) {
+	s.launch.mu.Lock()
+	defer s.launch.mu.Unlock()
+	if s.launch.spent == nil {
+		s.launch.spent = map[[32]byte]spentCode{}
+	}
+	latest := time.Now().Add(spentCodeMemory)
+	for _, c := range codes[:min(len(codes), maxSpentHandover)] {
+		if c.Forget.After(latest) {
+			c.Forget = latest
+		}
+		s.launch.spent[c.Hash] = spentCode{forget: c.Forget, rotated: c.Rotated}
+	}
 }
 
 // What redeeming a launch code found.

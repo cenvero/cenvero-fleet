@@ -46,28 +46,38 @@ func (f *remoteInputFlags) register(cmd *cobra.Command, withStdin bool) {
 	}
 	for _, name := range names {
 		flag := flags.Lookup(name)
-		flag.Value = &leadingFlag{Value: flag.Value, name: name, flags: flags}
+		flag.Value = &leadingFlag{Value: flag.Value, name: name, flags: flags, strict: true}
 	}
+	// The older options may still follow a single word, as in
+	// `fleet exec web-01 uptime --json`.
+	flags.VisitAll(func(flag *pflag.Flag) {
+		if _, done := flag.Value.(*leadingFlag); !done {
+			flag.Value = &leadingFlag{Value: flag.Value, name: flag.Name, flags: flags}
+		}
+	})
 }
 
 // leadingFlag is a flag that must not follow an unquoted remote command.
-// fleet reads its flags anywhere on the line, so in
-// `fleet exec web-01 docker run --env A=1 app` the --env meant for docker
-// would be taken away from it without a word.
+// fleet reads its flags anywhere on the line, so
+// `fleet exec web-01 docker ps --all` ran `docker ps` on every server, and
+// `docker run --env A=1 app` lost its --env without a word.
 type leadingFlag struct {
 	pflag.Value
 	name  string
 	flags *pflag.FlagSet
+	// strict also refuses the flag after a command of a single word.
+	strict bool
 }
 
 func (f *leadingFlag) Set(value string) error {
 	// The words of the command seen so far. A single one with spaces in it is
 	// a quoted command, which is complete.
 	words := f.flags.Args()
-	if !f.flags.Changed("all") && !f.flags.Changed("group") && len(words) > 0 {
+	allServers := f.name == "all" || f.name == "group" || f.flags.Changed("all") || f.flags.Changed("group")
+	if !allServers && len(words) > 0 {
 		words = words[1:] // the server
 	}
-	if len(words) > 1 || (len(words) == 1 && !strings.ContainsAny(words[0], " \t\n")) {
+	if len(words) > 1 || (f.strict && len(words) == 1 && !strings.ContainsAny(words[0], " \t\n")) {
 		return fmt.Errorf("it stands inside the remote command. For fleet, put --%s before the server; for the command, quote the command or put '--' before it", f.name)
 	}
 	return f.Value.Set(value)

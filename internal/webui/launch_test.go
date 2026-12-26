@@ -563,3 +563,38 @@ func TestTokenResetCallbackMayReenterAndSettersAreSafe(t *testing.T) {
 	close(stop)
 	wg.Wait()
 }
+
+// FND-0555: a link used in one console and again in the one that took over
+// from it was used by two parties, and replaces the session token there too.
+func TestUsedLaunchCodesAreHandedOver(t *testing.T) {
+	t.Parallel()
+	before, _ := newTestServer(t)
+	after, _ := newTestServer(t)
+	code, err := before.NewLaunchCode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o := before.redeemLaunchCode(code); o != launchRedeemed {
+		t.Fatalf("first use = %v", o)
+	}
+	state, err := json.Marshal(before.SpentLaunchCodes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(state), code) {
+		t.Fatal("the code itself is handed over")
+	}
+	var spent []SpentLaunchCode
+	if err := json.Unmarshal(state, &spent); err != nil || len(spent) != 1 {
+		t.Fatalf("handed over: %s, %v", state, err)
+	}
+	after.AddSpentLaunchCodes(spent)
+	token := after.Token()
+	if o := after.redeemLaunchCode(code); o != launchReused || after.Token() == token {
+		t.Fatalf("second use in the new console = %v, token replaced: %v", o, after.Token() != token)
+	}
+	token = after.Token()
+	if o := after.redeemLaunchCode(code); o != launchReused || after.Token() != token {
+		t.Fatalf("third use = %v, token replaced again: %v", o, after.Token() != token)
+	}
+}

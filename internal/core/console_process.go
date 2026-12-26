@@ -275,6 +275,9 @@ type ConsoleStartOptions struct {
 	// replaces, so browser tabs it opened keep working. It is passed on the
 	// new process's standard input, never its command line or environment.
 	HandoverToken string
+	// HandoverState is one line of further state for the new console, passed
+	// after the token.
+	HandoverState string
 	// ExtraFiles are passed to the new process from fd 3 on (Unix): the
 	// listening socket of a console moving to the background.
 	ExtraFiles []*os.File
@@ -305,7 +308,7 @@ func StartConsole(opts ConsoleStartOptions) (ConsoleState, error) {
 	}
 	args := append([]string{"--config-dir", configDir, "console", "serve"}, opts.Args...)
 	if opts.HandoverToken != "" {
-		if len(opts.HandoverToken) > consoleHandoverTokenMaxLength || strings.ContainsAny(opts.HandoverToken, "\r\n") {
+		if len(opts.HandoverToken) > consoleHandoverTokenMaxLength || strings.ContainsAny(opts.HandoverToken+opts.HandoverState, "\r\n") {
 			return ConsoleState{}, errors.New("invalid session token to hand over")
 		}
 		args = append(args, "--token-stdin")
@@ -328,7 +331,7 @@ func StartConsole(opts ConsoleStartOptions) (ConsoleState, error) {
 	cmd.Dir = configDir
 	cmd.Env = env
 	if opts.HandoverToken != "" {
-		cmd.Stdin = strings.NewReader(opts.HandoverToken + "\n")
+		cmd.Stdin = strings.NewReader(opts.HandoverToken + "\n" + opts.HandoverState + "\n")
 	}
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile

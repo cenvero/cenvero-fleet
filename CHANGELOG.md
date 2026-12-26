@@ -146,6 +146,9 @@ Commands that ask or refuse:
   refuses unknown command names, token names must be unique, and a read-only-default token
   needs explicit permission for `port open`, `port close`, `drift capture` and changes to
   alerts.
+- **`fleet exec` and `fleet job run`** refuse an option of theirs inside an unquoted remote command.
+  `fleet exec web-01 docker ps --all` used to run `docker ps` on every server. Quote the command or put
+  `--` before it.
 - **`fleet init --passphrase`** is refused, because fleet can't use such a key yet.
 - **`fleet config validate` and `config edit`** refuse a setting fleet does not know. Other
   commands warn about it. An unknown `updates.policy` counts as `notify-only`.
@@ -248,6 +251,9 @@ Output and files:
   running jobs keep their logs.
 - **`fleet fw enable --safe`** covers IPv6, and undoes only its own change.
 - **Tunnels** accept IPv6 targets.
+- **Downloads** notice a file that was replaced meanwhile, even by one of the same size and time.
+- **A login link of the web console** that is used twice is noticed also when the console moved to the
+  background in between.
 - **Editing files:** an edit is refused when owner or mode changed in the meantime, and edits of
   empty files can be undone.
 - **The file managers** act only on what they show, and moves keep files that changed while they

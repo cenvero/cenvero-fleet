@@ -53,7 +53,7 @@ jobs:
           FLEET_RUN_SCALE_TEST: "1"
       # These skip without root: they need files of another user, a mount or a
       # file capability. Only they run as root.
-      - name: Root-only tests of the agent's file operations
+      - name: Root-only tests of file operations
         # Not required yet: they have not run on this runner before. Remove this
         # line once they are green.
         continue-on-error: true
@@ -61,6 +61,11 @@ jobs:
           go test -c -o "${RUNNER_TEMP}/agent.test" ./internal/agent
           cd internal/agent
           sudo "${RUNNER_TEMP}/agent.test" -test.v -test.run '^(TestEditPreservesSetIDBitsAndOwnerAsRoot|TestEditInPlaceKeepsFileCapability|TestOpenWriteIgnoresSidecarOwnedByAnotherUser|TestEditBindMountedFileNeedsInPlace|TestEditInPlaceRefusesWhenTheDiskIsFull)$'
+          cd ../..
+          go test -c -o "${RUNNER_TEMP}/tui.test" ./internal/tui
+          go test -c -o "${RUNNER_TEMP}/core.test" ./internal/core
+          (cd internal/tui && sudo "${RUNNER_TEMP}/tui.test" -test.v -test.run '^TestLocalEditSaveKeepsWhatAWriteWould$')
+          (cd internal/core && sudo "${RUNNER_TEMP}/core.test" -test.v -test.run '^TestUploadIgnoresAPlantedSidecar$')
 
   build-matrix:
     name: Build (${{ matrix.goos }} / ${{ matrix.goarch }})

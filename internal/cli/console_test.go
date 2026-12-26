@@ -432,3 +432,20 @@ func TestSettleLaunchWatchesForAReusedLink(t *testing.T) {
 		t.Fatalf("interrupted: %v", got)
 	}
 }
+
+func TestReadHandover(t *testing.T) {
+	t.Parallel()
+	state, err := json.Marshal([]webui.SpentLaunchCode{{Hash: [32]byte{1, 2}, Forget: time.Now().Add(time.Minute), Rotated: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, spent, err := readHandover(strings.NewReader("tok-1\n" + string(state) + "\n"))
+	if err != nil || token != "tok-1" || len(spent) != 1 || spent[0].Hash != [32]byte{1, 2} || !spent[0].Rotated {
+		t.Fatalf("readHandover = %q, %+v, %v", token, spent, err)
+	}
+	for in, ok := range map[string]bool{"tok-1\n": true, "tok-1\n\n": true, "": false, "\n": false, "tok-1\nnot json\n": false} {
+		if _, _, err := readHandover(strings.NewReader(in)); (err == nil) != ok {
+			t.Errorf("%q: err = %v, want ok = %v", in, err, ok)
+		}
+	}
+}

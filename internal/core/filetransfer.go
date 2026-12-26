@@ -1551,15 +1551,15 @@ func (a *App) downloadFile(ctx context.Context, serverName, remotePath, localPat
 	if len(chunks) > 1 {
 		// Each chunk was a separate read, and the agent opens the file anew
 		// for each, so a file replaced or rewritten meanwhile yields a copy
-		// that never existed on the server. Its size and mtime must still be
-		// the ones the plan was built from.
+		// that never existed on the server. Its size, mtime and, where the
+		// agent has one, version must still be those the plan was built from.
 		now, err := statFollowing(remotePath, func() bool { return conn.supports(proto.CapabilityFileReadStat) }, func(env proto.Envelope) (proto.Envelope, error) {
 			return conn.callRetry(0, env)
 		})
 		if err != nil {
 			return proto.FileStatResult{}, "", fmt.Errorf("re-check remote file: %w", err)
 		}
-		if now.Entry.Size != stat.Entry.Size || !now.Entry.ModTime.Equal(stat.Entry.ModTime) || requireRemoteRegular(now.Entry, remotePath) != nil {
+		if now.Entry.Size != stat.Entry.Size || !now.Entry.ModTime.Equal(stat.Entry.ModTime) || now.Entry.Version != stat.Entry.Version || requireRemoteRegular(now.Entry, remotePath) != nil {
 			// Its name was derived from the old size and mtime, so no later
 			// run would resume it.
 			_ = atomicDest.Abort()

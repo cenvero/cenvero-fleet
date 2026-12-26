@@ -412,10 +412,12 @@ func runForegroundConsole(cmd *cobra.Command, configDir string, o consoleOptions
 			// the socket for a moment; then this one stops.
 			if sock, ferr := listenerFile(listener); ferr == nil {
 				token := srv.Token()
+				spent, _ := json.Marshal(srv.SpentLaunchCodes())
 				st, err := core.StartConsole(core.ConsoleStartOptions{
 					ConfigDir:     configDir,
 					Args:          append(args, "--listen-fd", "3"),
 					HandoverToken: token,
+					HandoverState: string(spent),
 					ExtraFiles:    []*os.File{sock},
 				})
 				_ = sock.Close()
@@ -991,13 +993,14 @@ func newConsoleServeCommand(configDir *string) *cobra.Command {
 				return err
 			}
 			if tokenStdin {
-				token, err := readHandoverToken(cmd.InOrStdin())
+				token, spent, err := readHandover(cmd.InOrStdin())
 				if err != nil {
 					return err
 				}
 				if err := srv.SetToken(token); err != nil {
 					return err
 				}
+				srv.AddSpentLaunchCodes(spent)
 			}
 			key, err := core.NewConsoleLaunchKey()
 			if err != nil {
@@ -1075,24 +1078,35 @@ func watchConsoleLimits(ctx context.Context, stop func(), srv *webui.Server, idl
 	}
 }
 
-func readHandoverToken(r io.Reader) (string, error) {
+// readHandover reads what the console before this one passes on: a line with
+// its session token, and one with the launch codes that were used there.
+func readHandover(r io.Reader) (token string, spent []webui.SpentLaunchCode, _ error) {
 	type result struct {
-		line string
-		err  error
+		token, state string
+		err          error
 	}
 	ch := make(chan result, 1)
 	go func() {
-		line, err := bufio.NewReader(io.LimitReader(r, 512)).ReadString('\n')
-		ch <- result{strings.TrimSpace(line), err}
+		in := bufio.NewReader(io.LimitReader(r, 64<<10))
+		var res result
+		if res.token, res.err = in.ReadString('\n'); res.err == nil {
+			res.state, _ = in.ReadString('\n')
+		}
+		ch <- res
 	}()
 	select {
 	case res := <-ch:
-		if res.line == "" {
-			return "", fmt.Errorf("no session token on standard input: %v", res.err)
+		if token = strings.TrimSpace(res.token); token == "" {
+			return "", nil, fmt.Errorf("no session token on standard input: %v", res.err)
 		}
-		return res.line, nil
+		if state := strings.TrimSpace(res.state); state != "" {
+			if err := json.Unmarshal([]byte(state), &spent); err != nil {
+				return "", nil, fmt.Errorf("read the used launch codes: %w", err)
+			}
+		}
+		return token, spent, nil
 	case <-time.After(5 * time.Second):
-		return "", errors.New("timed out reading the session token from standard input")
+		return "", nil, errors.New("timed out reading the session token from standard input")
 	}
 }
 
