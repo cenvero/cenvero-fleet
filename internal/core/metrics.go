@@ -169,19 +169,20 @@ func (a *App) persistMetricsSnapshot(serverName string, snapshot proto.MetricsSn
 // A reading the agent could not take is zero in the snapshot but means
 // "unknown": it neither raises an alert nor clears an open one.
 func (a *App) evaluateMetricAlerts(serverName string, snapshot proto.MetricsSnapshot) error {
+	limits := a.liveConfig().Alerts.Whole()
 	if !snapshot.CPUUnavailable {
-		if err := a.syncThresholdAlert(serverName, "cpu", snapshot.CPUPercent, 80, 90, "CPU"); err != nil {
+		if err := a.syncThresholdAlert(serverName, "cpu", snapshot.CPUPercent, limits.CPU.Warning, limits.CPU.Critical, "CPU"); err != nil {
 			return err
 		}
 	}
 	if !snapshot.MemoryUnavailable {
-		if err := a.syncThresholdAlert(serverName, "memory", snapshot.MemoryPercent, 85, 95, "memory"); err != nil {
+		if err := a.syncThresholdAlert(serverName, "memory", snapshot.MemoryPercent, limits.Memory.Warning, limits.Memory.Critical, "memory"); err != nil {
 			return err
 		}
 	}
 	// Agents that predate DiskUnavailable report a failed disk reading as 0.
 	if !snapshot.DiskUnavailable && snapshot.DiskPercent > 0 {
-		if err := a.syncThresholdAlert(serverName, "disk", snapshot.DiskPercent, 85, 95, "disk"); err != nil {
+		if err := a.syncThresholdAlert(serverName, "disk", snapshot.DiskPercent, limits.Disk.Warning, limits.Disk.Critical, "disk"); err != nil {
 			return err
 		}
 	}

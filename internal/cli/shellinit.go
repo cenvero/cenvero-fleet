@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/cenvero/fleet/internal/userfile"
 	"github.com/spf13/cobra"
 )
 
@@ -106,9 +107,9 @@ end
 
 // replaceShellInitBlock replaces the loader block for name in path with
 // snippet when the file has one that differs. It then returns the name of the
-// copy kept of the file as it was (see rewriteUserFile).
+// copy kept of the file as it was (see userfile.Rewrite).
 func replaceShellInitBlock(path, name, snippet string) (backup string, err error) {
-	data, exists, err := readUserFile(path)
+	data, exists, err := userfile.Read(path)
 	if err != nil || !exists {
 		return "", err
 	}
@@ -127,7 +128,7 @@ func replaceShellInitBlock(path, name, snippet string) (backup string, err error
 	if text[i:j] == snippet {
 		return "", nil
 	}
-	return rewriteUserFile(path, data, []byte(text[:i]+snippet+text[j:]))
+	return userfile.Rewrite(path, data, []byte(text[:i]+snippet+text[j:]))
 }
 
 // ---- shared shell helpers (also used by autocomplete) ----

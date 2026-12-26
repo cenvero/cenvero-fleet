@@ -14,6 +14,8 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -76,6 +78,11 @@ type execRequest struct {
 	TimeoutS        int      `json:"timeout_s"`
 	Confirm         bool     `json:"confirm"`
 	RequireApproval bool     `json:"require_approval"`
+	// Secrets are given to the command as variables: "VARIABLE=@name of a stored
+	// secret".
+	Secrets []string `json:"secrets"`
+	// Script runs a stored script in the place of Command.
+	Script string `json:"script"`
 
 	// approval is the staged request this releases instead of running Command
 	// itself.
@@ -115,8 +122,10 @@ type execResult struct {
 }
 
 type execSummary struct {
-	ID        string         `json:"id"`
-	Command   string         `json:"command"`
+	ID      string `json:"id"`
+	Command string `json:"command"`
+	// Script is the stored script it is from.
+	Script    string         `json:"script,omitempty"`
 	State     string         `json:"state"`
 	StartedAt time.Time      `json:"started_at"`
 	EndedAt   time.Time      `json:"ended_at,omitzero"`
@@ -285,7 +294,7 @@ func (h *execHub) start(req execRequest, servers []string) (string, error) {
 	}
 	ctx, cancel := context.WithCancel(h.ctx)
 	job := &execJob{
-		summary: execSummary{ID: id, Command: req.Command, State: execRunning, StartedAt: time.Now().UTC(), Total: len(servers), Counts: map[string]int{}},
+		summary: execSummary{ID: id, Command: req.Command, Script: req.Script, State: execRunning, StartedAt: time.Now().UTC(), Total: len(servers), Counts: map[string]int{}},
 		servers: servers, req: req, cancel: cancel, byKey: map[[sha256.Size]byte]*execGroup{}, changed: make(chan struct{}),
 	}
 	h.jobs[id] = job
@@ -429,7 +438,34 @@ func execArgs(server string, req execRequest) []string {
 	if req.RequireApproval {
 		args = append(args, "--require-approval")
 	}
+	for _, secret := range req.Secrets {
+		args = append(args, "--secret", secret)
+	}
 	return append(args, "--", server, req.Command)
+}
+
+var execSecret = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=@[^\s=]+$`)
+
+// scriptCommand is the command that runs a stored script. ok is false when a
+// shell cannot run it.
+func scriptCommand(text string) (command string, ok bool) {
+	first, _, _ := strings.Cut(text, "\n")
+	program, isScript := strings.CutPrefix(strings.TrimSpace(first), "#!")
+	fields := strings.Fields(program)
+	if !isScript || len(fields) == 0 {
+		return text, true
+	}
+	name := path.Base(fields[0])
+	if name == "env" && len(fields) > 1 {
+		name = path.Base(fields[len(fields)-1])
+	}
+	switch name {
+	case "sh", "dash", "ash":
+		return text, true
+	case "bash":
+		return "bash -c " + core.ShellQuote(text), true
+	}
+	return "", false
 }
 
 // runExecTarget runs a command on one server in a fleet process of its own.
@@ -502,9 +538,40 @@ func (a *API) handleExecStart(w http.ResponseWriter, r *http.Request) {
 	if !ReadJSON(w, r, &req) {
 		return
 	}
+	a.runCommand(w, req)
+}
+
+// runCommand checks a request for a command and starts it.
+func (a *API) runCommand(w http.ResponseWriter, req execRequest) {
+	if req.Script != "" {
+		if req.Command != "" || req.Shell != "" {
+			badRequest(w, "give either a command or a script")
+			return
+		}
+		script, err := core.ReadAutomation(a.app.ConfigDir, req.Script)
+		if err != nil {
+			WriteError(w, http.StatusNotFound, "not-found", "there is no such script any more", "")
+			return
+		}
+		command, ok := scriptCommand(script.Text)
+		if !ok {
+			WriteError(w, http.StatusNotImplemented, "unsupported", "only scripts for sh and bash can be run on servers", "")
+			return
+		}
+		req.Command = command
+	}
+	for _, secret := range req.Secrets {
+		if !execSecret.MatchString(secret) {
+			badRequest(w, "a secret is given as VARIABLE=@name of a stored one") // the text may be a value
+			return
+		}
+	}
 	switch {
 	case strings.TrimSpace(req.Command) == "":
 		badRequest(w, "a command is required")
+		return
+	case len(req.Command) > maxExecCommandBytes && req.Script != "":
+		WriteError(w, http.StatusRequestEntityTooLarge, "too-large", fmt.Sprintf("a script can have at most %d KiB to be run like this", maxExecCommandBytes>>10), "Upload it as a file and run that.")
 		return
 	case len(req.Command) > maxExecCommandBytes:
 		WriteError(w, http.StatusRequestEntityTooLarge, "too-large", fmt.Sprintf("a command can have at most %d KiB", maxExecCommandBytes>>10), "Upload a script and run that.")

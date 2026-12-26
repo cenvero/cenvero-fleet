@@ -719,7 +719,7 @@ fleet notify test --event offline
 | Event | Sent when |
 |---|---|
 | `offline`, `online` | A server stops answering (2 failed polls in a row), or answers again. At most one `offline` per server every 30 minutes. |
-| `alert` | A critical CPU, memory or disk alert opens. While it stays open and is not acknowledged, it is sent again at most once per `runtime.alert_notify_cooldown` (default `6h`). |
+| `alert` | A critical CPU, memory or disk alert opens. While it stays open and is not acknowledged, it is sent again at most once per `runtime.alert_notify_cooldown` (default `6h`). The limits are in `[alerts]` of `config.toml`. |
 | `job-failed` | A tracked background job fails or is lost. |
 | `drift` | `fleet drift` finds a change. |
 | `destructive` | A destructive command succeeded (see below). |

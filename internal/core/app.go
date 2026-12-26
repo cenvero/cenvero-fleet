@@ -5,6 +5,7 @@ package core
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -120,12 +121,12 @@ type App struct {
 	agentSyncMu sync.Mutex
 	agentSyncQ  *agentConnectSyncQueue
 
-	// diskCrypto caches the crypto section of config.toml as another process
-	// may have rewritten it (see App.currentDiskCrypto); diskCryptoFile is the
+	// diskConfig caches config.toml as another process may have rewritten it
+	// (see App.currentDiskCrypto and App.liveConfig); diskCryptoFile is the
 	// file it was read from, to notice a replaced or changed config.
 	diskCryptoMu   sync.Mutex
 	diskCryptoFile os.FileInfo
-	diskCrypto     CryptoConfig
+	diskConfig     Config
 }
 
 // SetActingOperator records who is acting for audit attribution. The CLI calls
@@ -296,6 +297,9 @@ func (a *App) UpdateChannel(channel string) error {
 	})
 }
 
+// DefaultAgentPort is the port new agents listen on.
+func (a *App) DefaultAgentPort() int { return cmp.Or(a.liveConfig().Runtime.DefaultAgentPort, 2222) }
+
 func (a *App) AddServer(record ServerRecord) error {
 	if record.Name == "" {
 		return fmt.Errorf("server name is required")
@@ -310,10 +314,7 @@ func (a *App) AddServer(record ServerRecord) error {
 		return err
 	}
 	if record.Port == 0 {
-		record.Port = a.Config.Runtime.DefaultAgentPort
-		if record.Port == 0 {
-			record.Port = 2222
-		}
+		record.Port = a.DefaultAgentPort()
 	}
 	if record.Port < 1 || record.Port > 65535 {
 		return fmt.Errorf("invalid agent port %d: must be 1-65535", record.Port)
@@ -2263,23 +2264,12 @@ func (a *App) Backup(outputPath string) (string, error) {
 // databases configured outside the config directory (ExternalDatabases),
 // which the operator should be told about.
 func (a *App) BackupDetailed(outputPath string) (BackupResult, error) {
-	result, err := Backup(a.ConfigDir, BackupOptions{
-		OutputPath: outputPath,
-		SQLiteStores: map[store.Workload]*store.Store{
-			store.WorkloadState:   a.StateDB,
-			store.WorkloadMetrics: a.MetricsDB,
-		},
-	})
-	if err != nil {
-		return BackupResult{}, err
-	}
-	// Best-effort: backup is already written; don't fail on audit log error.
-	_ = a.AuditLog.Append(logs.AuditEntry{
-		Action:   "config.backup",
-		Target:   result.OutputPath,
-		Operator: a.operator(),
-	})
-	return result, nil
+	return a.backupTo(outputPath, false)
+}
+
+// liveStores are the databases this App has open, for a consistent copy.
+func (a *App) liveStores() map[store.Workload]*store.Store {
+	return map[store.Workload]*store.Store{store.WorkloadState: a.StateDB, store.WorkloadMetrics: a.MetricsDB}
 }
 
 // Export returns the controller's config and server records, as `fleet

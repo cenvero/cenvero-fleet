@@ -41,7 +41,9 @@ var follows = map[string][]string{
 	topicTasks: {topicNow}, topicExec: {topicNow}, topicApprovals: {topicNow}, topicUpdates: {topicNow},
 	webui.TopicTransfers: {topicNow, topicGlance}, webui.TopicTerminals: {topicNow, topicGlance},
 	"playbooks.runs": {topicNow}, "ansible.runs": {topicNow},
-	"tunnels": {topicNow, topicGlance}, "jobs": {topicNow, topicGlance}, "guards": {topicNow, topicGlance}, "syncs": {topicNow, topicGlance},
+	// Which secrets are used is read from the playbooks.
+	"playbooks.library": {"secrets"},
+	"tunnels":           {topicNow, topicGlance}, "jobs": {topicNow, topicGlance}, "guards": {topicNow, topicGlance}, "syncs": {topicNow, topicGlance},
 	"schedules": {topicGlance}, "health": {topicGlance}, "drift": {topicGlance}, "backups": {topicGlance},
 }
 
@@ -97,7 +99,22 @@ func (s *eventStream) stir() {
 type watchedPath struct {
 	topics []string
 	path   string
+	names  bool // only which files there are counts
 	print  uint64
+}
+
+func (w watchedPath) look() uint64 {
+	if !w.names {
+		return fingerprint(w.path)
+	}
+	h := fnv.New64a()
+	entries, _ := os.ReadDir(w.path)
+	for _, entry := range entries[:min(len(entries), maxWatchedEntries)] {
+		if name := entry.Name(); name[0] != '.' {
+			fmt.Fprintf(h, "%s\x00", name)
+		}
+	}
+	return h.Sum64()
 }
 
 func newEvents(ctx context.Context, configDir string) *events {
@@ -117,6 +134,14 @@ func newEvents(ctx context.Context, configDir string) *events {
 }
 
 func (e *events) watch(topic string, paths ...string) { e.watchAll([]string{topic}, paths...) }
+
+func (e *events) watchNames(topic, folder string) {
+	w := watchedPath{topics: []string{topic}, path: folder, names: true}
+	w.print = w.look()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.watched = append(e.watched, w)
+}
 
 func (e *events) watchAll(topics []string, paths ...string) {
 	e.mu.Lock()
@@ -214,7 +239,7 @@ func (e *events) look() bool {
 
 	var changed []string
 	for i := range watched {
-		print := fingerprint(watched[i].path)
+		print := watched[i].look()
 		if print == watched[i].print {
 			continue
 		}

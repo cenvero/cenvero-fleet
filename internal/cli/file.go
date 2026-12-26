@@ -8,11 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"os/exec"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1221,31 +1219,10 @@ func transferOptsFromFlags(parallel int, chunkSize string) (core.FileTransferOpt
 
 // parseSize parses a byte size with an optional K/M/G suffix (powers of 1024).
 func parseSize(s string) (int64, error) {
-	s = strings.TrimSpace(s)
-	if s == "" {
+	if strings.TrimSpace(s) == "" {
 		return 0, nil
 	}
-	upper := strings.ToUpper(strings.TrimSuffix(strings.ToUpper(s), "B"))
-	multiplier := int64(1)
-	switch {
-	case strings.HasSuffix(upper, "K"):
-		multiplier, upper = 1024, strings.TrimSuffix(upper, "K")
-	case strings.HasSuffix(upper, "M"):
-		multiplier, upper = 1024*1024, strings.TrimSuffix(upper, "M")
-	case strings.HasSuffix(upper, "G"):
-		multiplier, upper = 1024*1024*1024, strings.TrimSuffix(upper, "G")
-	}
-	value, err := strconv.ParseInt(strings.TrimSpace(upper), 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("invalid size %q: %w", s, err)
-	}
-	if value < 0 {
-		return 0, fmt.Errorf("invalid size %q: must not be negative", s)
-	}
-	if value > math.MaxInt64/multiplier {
-		return 0, fmt.Errorf("invalid size %q: too large", s)
-	}
-	return value * multiplier, nil
+	return core.ParseSize(s)
 }
 
 // newProgressReporter returns a core.ProgressFunc that renders a live one-line

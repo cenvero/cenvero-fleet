@@ -153,7 +153,7 @@ type ProgressFunc func(ProgressUpdate)
 // to proto.MaxRawChunkBytes; the engine additionally clamps it to the channel
 // window when a transfer runs (see resolveTransferOptions).
 func (a *App) effectiveFileTransferDefaults(server ServerRecord) FileTransferDefaults {
-	global := a.Config.Runtime.FileTransfer
+	global := a.liveConfig().Runtime.FileTransfer
 	out := FileTransferDefaults{
 		RemoteDir:       firstNonEmptyString(server.FileTransfer.RemoteDir, global.RemoteDir),
 		ParallelStreams: firstPositiveInt(server.FileTransfer.ParallelStreams, global.ParallelStreams, DefaultParallelStreams),

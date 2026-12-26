@@ -282,7 +282,7 @@ func NewRootCommand() *cobra.Command {
 	root.AddCommand(newApproveCommand(&configDir))
 	root.AddCommand(newAuditCommand(&configDir))
 	root.AddCommand(newAICommand())
-	root.AddCommand(newSkillCommand())
+	root.AddCommand(newSkillCommand(&configDir))
 	installUnknownSubcommandCheck(root)
 	installClosedStdoutCheck(root)
 	return root
@@ -2977,7 +2977,7 @@ func newConfigCommand(configDir *string) *cobra.Command {
 	})
 	configCmd.AddCommand(&cobra.Command{
 		Use:   "set <key> <value>",
-		Short: "Change a runtime setting after init (job-log-retention, session-grace, edit-*, agent-auto-sync, app.enabled)",
+		Short: "Change a setting after init (job-log-retention, session-grace, edit-*, agent-auto-sync, app.enabled, ...)",
 		Long: "Change a configurable runtime setting at any time. Supported keys:\n\n" +
 			"  job-log-retention   how long detached job logs are kept before they're\n" +
 			"                      auto-deleted on the controller + servers (e.g. 7d, 30d,\n" +
@@ -2996,7 +2996,15 @@ func newConfigCommand(configDir *string) *cobra.Command {
 			"                      agents on the controller's version automatically; off:\n" +
 			"                      only `fleet sync-agent` does\n" +
 			"  app.enabled         on (default): the daemon serves the Mac and Windows apps on\n" +
-			"                      a local socket that only you can use; off: it does not\n\n" +
+			"                      a local socket that only you can use; off: it does not\n" +
+			"  metrics-interval    how often servers are measured (10s to 24h, default 1m;\n" +
+			"                      counts once the daemon is started again)\n" +
+			"  agent-port          port of the agents of servers added from now on\n" +
+			"  update-policy       auto-update, notify-only or disabled\n" +
+			"  update-channel      stable or beta\n" +
+			"  transfer-streams    connections used for one file (1-32, default 8)\n" +
+			"  listen-address      where reverse-mode agents connect to, such as 0.0.0.0:9443\n" +
+			"                      (counts once the daemon is started again)\n\n" +
 			"Examples:\n" +
 			"  fleet config set job-log-retention 30d\n" +
 			"  fleet config set session-grace 15m\n" +
@@ -3010,49 +3018,16 @@ func newConfigCommand(configDir *string) *cobra.Command {
 			// Under the config lock, on the file as it is now: saving a copy read
 			// earlier would undo what another command changed meanwhile.
 			if _, err := core.ModifyConfig(*configDir, func(cfg *core.Config) error {
-				switch key {
-				case "job-log-retention", "job_log_retention", "job-logs", "jobs-retention":
-					if err := core.ValidateRetention(value); err != nil {
-						return fmt.Errorf("invalid job-log-retention %q: %w", value, err)
+				setting, ok := core.FindSetting(key)
+				if !ok {
+					var keys []string
+					for _, s := range core.Settings() {
+						keys = append(keys, s.Key)
 					}
-					cfg.Runtime.JobLogRetention = value
-				case "session-grace", "session-reconnect-grace", "session_reconnect_grace":
-					if err := core.ValidateSessionGrace(value); err != nil {
-						return fmt.Errorf("invalid session-grace %q: %w", value, err)
-					}
-					cfg.Runtime.SessionReconnectGrace = value
-				case "edit-backups", "edit_backups":
-					n, err := strconv.Atoi(value)
-					if err != nil {
-						return fmt.Errorf("invalid edit-backups %q: give a number from 0 to 100", value)
-					}
-					cfg.Runtime.FileEdit.Backups = &n
-				case "edit-max-size", "edit_max_size":
-					n, err := parseSize(value)
-					if err != nil || n <= 0 {
-						return fmt.Errorf("invalid edit-max-size %q: give a size such as 512K or 2M (at most 8M)", value)
-					}
-					cfg.Runtime.FileEdit.MaxBytes = n
-				case "edit-require-hash", "edit_require_hash":
-					on, err := parseOnOff(value)
-					if err != nil {
-						return fmt.Errorf("invalid edit-require-hash %q: use on or off", value)
-					}
-					cfg.Runtime.FileEdit.RequireHash = on
-				case "agent-auto-sync", "agent_auto_sync":
-					on, err := parseOnOff(value)
-					if err != nil {
-						return fmt.Errorf("invalid agent-auto-sync %q: use on or off", value)
-					}
-					cfg.Updates.AgentAutoSync = &on
-				case "app.enabled", "app-enabled":
-					on, err := parseOnOff(value)
-					if err != nil {
-						return fmt.Errorf("invalid app.enabled %q: use on or off", value)
-					}
-					cfg.App.Enabled = &on
-				default:
-					return fmt.Errorf("unknown key %q (supported: job-log-retention, session-grace, edit-backups, edit-max-size, edit-require-hash, agent-auto-sync, app.enabled)", args[0])
+					return fmt.Errorf("unknown key %q (supported: %s)", args[0], strings.Join(keys, ", "))
+				}
+				if err := setting.Set(cfg, value); err != nil {
+					return err
 				}
 				return cfg.Validate()
 			}); err != nil {
@@ -3779,6 +3754,7 @@ The archive can be used to restore or migrate a fleet controller installation.`,
 			if err != nil {
 				return err
 			}
+			core.RecordBackup(*configDir, result, false)
 			// The archive carries every key, token and secret: record it, as
 			// `config backup` does (FND-0517).
 			if err := appendCLIAudit(*configDir, "config.backup", result.OutputPath, "command=backup"); err != nil {

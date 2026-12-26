@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/cenvero/fleet/internal/helpers"
 )
 
 func runFleet(t *testing.T, args ...string) (string, error) {
@@ -264,7 +266,7 @@ func TestSkillAgentsAppendIdempotent(t *testing.T) {
 		t.Fatalf("skill agents (2nd): %v", err)
 	}
 	second, _ := os.ReadFile(target)
-	if strings.Count(string(second), agentsMarker) != 1 {
+	if strings.Count(string(second), helpers.AgentsMarker) != 1 {
 		t.Fatalf("fleet section duplicated on second run")
 	}
 }

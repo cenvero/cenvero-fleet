@@ -87,9 +87,18 @@ func (r *Registrar) Notify(topics ...string) { r.api.events.notify(topics...) }
 // are looked at only while an app is connected.
 func (r *Registrar) Watch(topic string, paths ...string) { r.api.events.watch(topic, paths...) }
 
+// WatchNames makes the endpoint notify topic when a file appears in a folder or
+// goes, but not when one is only written again.
+func (r *Registrar) WatchNames(topic, folder string) { r.api.events.watchNames(topic, folder) }
+
 // ShowNow adds to the list of what is going on. list must not wait for a server.
 // The topic for it is one of those that stand for "now" too (see follows).
 func (r *Registrar) ShowNow(list func() []NowItem) { r.api.nowSources = append(r.api.nowSources, list) }
+
+// ShowGlanceAs is ShowGlance under another name than the feature's.
+func (r *Registrar) ShowGlanceAs(name string, part func() any) {
+	r.api.glanceParts = append(r.api.glanceParts, glancePart{name: name, get: part})
+}
 
 // ShowGlance adds the extension's part to the first page: whatever part
 // returns, or nothing for nil. It has a few milliseconds and must not wait for a
@@ -182,11 +191,15 @@ func (e *LocalFolderError) Error() string { return e.text }
 // manager does, and returns its whole path. "~" is the user's home folder. The
 // error is a *LocalFolderError.
 func (r *Registrar) LocalFolder(path string) (string, error) {
+	return r.local(path, r.api.web.LocalFolder)
+}
+
+func (r *Registrar) local(path string, check func(string) (string, error)) (string, error) {
 	whole, err := localPath(path)
 	if err != nil {
-		return "", &LocalFolderError{text: "give the whole path of the folder on this computer"}
+		return "", &LocalFolderError{text: "give the whole path on this computer"}
 	}
-	folder, err := r.api.web.LocalFolder(whole)
+	folder, err := check(whole)
 	switch {
 	case webui.IsProtected(err):
 		return "", &LocalFolderError{Protected: true, text: "fleet's own files are in this folder, so it cannot be used for this"}
@@ -194,6 +207,30 @@ func (r *Registrar) LocalFolder(path string) (string, error) {
 		return "", &LocalFolderError{text: err.Error()}
 	}
 	return folder, nil
+}
+
+// ExecRequest runs a stored script on servers.
+type ExecRequest struct {
+	Script    string
+	Servers   []string
+	Expr      string
+	All       bool
+	Secrets   []string // "VARIABLE=@name of a stored secret"
+	TimeoutS  int
+	Confirmed bool
+}
+
+// RunScript starts it like POST /api/app/exec does, and answers like that.
+func (r *Registrar) RunScript(w http.ResponseWriter, req ExecRequest) {
+	r.api.runCommand(w, execRequest{Script: req.Script, Servers: req.Servers, Expr: req.Expr, All: req.All, Secrets: req.Secrets, TimeoutS: req.TimeoutS, Confirm: req.Confirmed})
+}
+
+// LocalPath checks a file or folder of this computer that a request names, as the
+// file manager does, and returns its whole path. Unlike LocalFolder it allows a
+// folder that holds one of the controller's own. The error is a
+// *LocalFolderError.
+func (r *Registrar) LocalPath(path string) (string, error) {
+	return r.local(path, r.api.web.LocalPath)
 }
 
 // CountSyncs tells the first page how many folders are kept the same.
@@ -350,6 +387,9 @@ func (a *API) mount(mux *http.ServeMux) {
 	get("approvals", a.handleApprovals)
 	post("approvals", a.handleApprovalDecision)
 	post("alerts", a.handleAlertAction)
+	get("alerts/list", a.handleAlertList)
+	get("alerts/limits", a.handleLimits)
+	post("alerts/limits", a.handleLimitsSave)
 	get("updates", a.handleUpdates)
 	post("updates/apply", a.handleUpdateApply)
 	get("updates/apply", a.updating.handleGet)

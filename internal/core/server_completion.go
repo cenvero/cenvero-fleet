@@ -12,10 +12,13 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
+// ServersPath is the folder with a record of each server.
+func ServersPath(configDir string) string { return filepath.Join(configDir, "servers") }
+
 // ServerNames returns the names of the servers there are, without reading their
 // records, which takes a while when there are hundreds.
 func ServerNames(configDir string) ([]string, error) {
-	entries, err := os.ReadDir(filepath.Join(configDir, "servers"))
+	entries, err := os.ReadDir(ServersPath(configDir))
 	if os.IsNotExist(err) {
 		return nil, nil
 	}

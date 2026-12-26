@@ -79,6 +79,7 @@ func keysFeature() appapi.Extension {
 			dir := r.App().ConfigDir
 			work = r.NewStages(func() { r.Notify("keys", "now", "glance") })
 			r.Watch("keys", core.ConfigPath(dir), core.KeysPath(dir), core.KeyRotationSkippedPath(dir))
+			r.WatchNames("keys", core.ServersPath(dir))
 			r.ShowNow(func() []appapi.NowItem { return work.Now("Changing fleet's key") })
 			r.Handle(http.MethodGet, "/list", func(w http.ResponseWriter, _ *http.Request) {
 				keys, servers, err := r.App().ControllerKeys()

@@ -449,6 +449,9 @@ func (c Config) Validate() error {
 			return fmt.Errorf("runtime metrics poll interval: %w", err)
 		}
 	}
+	if err := c.Alerts.Validate(); err != nil {
+		return fmt.Errorf("alerts: %w", err)
+	}
 	if err := c.Runtime.FileEdit.Validate(); err != nil {
 		return fmt.Errorf("runtime file edit: %w", err)
 	}
@@ -864,6 +867,7 @@ func restoreBackupWithLimits(inputPath, outputDir string, limits restoreLimits, 
 	result := RestoreResult{ConfigDir: absOutput}
 	if keptPrevious {
 		result.PreviousDir = previous
+		keepBackupList(previous, absOutput)
 	}
 	return result, nil
 }
@@ -1031,6 +1035,52 @@ func extractBackupToStage(inputPath, stage string, limits restoreLimits) error {
 		return fmt.Errorf("open backup: %w", err)
 	}
 	defer f.Close()
+	return readBackup(f, limits, func(cleanName string, header *tar.Header, content io.Reader) error {
+		target := filepath.Join(stage, filepath.FromSlash(cleanName))
+		if !pathWithinBase(stage, target) {
+			return fmt.Errorf("backup archive entry %q escapes the restore directory", header.Name)
+		}
+		if header.Typeflag == tar.TypeDir {
+			if err := os.MkdirAll(target, 0o700); err != nil {
+				return fmt.Errorf("create staged restore directory: %w", err)
+			}
+			if err := os.Chmod(target, 0o700); err != nil { // #nosec G302 -- directory is private but requires the owner execute bit for traversal
+				return fmt.Errorf("secure staged restore directory: %w", err)
+			}
+			return nil
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			return fmt.Errorf("create staged restore parent: %w", err)
+		}
+		out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL|oNoFollow, 0o600) // #nosec G304 -- target is validated within private staging
+		if err != nil {
+			return fmt.Errorf("create staged restore file %q: %w", header.Name, err)
+		}
+		_, copyErr := io.CopyN(out, content, header.Size)
+		if copyErr == nil {
+			copyErr = out.Sync()
+		}
+		closeErr := out.Close()
+		if copyErr != nil {
+			return fmt.Errorf("restore file %q contents: %w", header.Name, copyErr)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("close staged restore file %q: %w", header.Name, closeErr)
+		}
+		mode := os.FileMode(header.Mode & 0o700) // #nosec G115 -- masked to three owner permission bits before conversion
+		if mode == 0 {
+			mode = 0o600
+		}
+		if err := os.Chmod(target, mode); err != nil {
+			return fmt.Errorf("set staged restore file mode %q: %w", header.Name, err)
+		}
+		return nil
+	})
+}
+
+// readBackup reads a backup archive to its end, within the limits, and calls
+// each with every folder and file in it. name is safe to be used below a folder.
+func readBackup(f io.Reader, limits restoreLimits, each func(name string, header *tar.Header, content io.Reader) error) error {
 	gz, err := gzip.NewReader(f)
 	if err != nil {
 		return fmt.Errorf("open gzip backup: %w", err)
@@ -1048,7 +1098,7 @@ func extractBackupToStage(inputPath, stage string, limits restoreLimits) error {
 		// so far plus the one being read.
 		stream.limit = archiveStreamBudget(total, members+1)
 		// header.Name is untrusted: safeRestoreMemberName (filepath.IsLocal)
-		// and pathWithinBase below confine every member to the stage.
+		// confines every member to the folder it is unpacked into.
 		header, err := tr.Next()
 		if err == io.EOF {
 			// tar.Reader stops at the tar terminator. Drain a bounded tail so the
@@ -1081,19 +1131,9 @@ func extractBackupToStage(inputPath, stage string, limits restoreLimits) error {
 			return fmt.Errorf("backup archive contains duplicate member %q", header.Name)
 		}
 		seen[cleanName] = struct{}{}
-		target := filepath.Join(stage, filepath.FromSlash(cleanName))
-		if !pathWithinBase(stage, target) {
-			return fmt.Errorf("backup archive entry %q escapes the restore directory", header.Name)
-		}
 
 		switch header.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(target, 0o700); err != nil {
-				return fmt.Errorf("create staged restore directory: %w", err)
-			}
-			if err := os.Chmod(target, 0o700); err != nil { // #nosec G302 -- directory is private but requires the owner execute bit for traversal
-				return fmt.Errorf("secure staged restore directory: %w", err)
-			}
 		case tar.TypeReg:
 			if header.Size < 0 || header.Size > limits.fileSize {
 				return fmt.Errorf("backup archive entry %q exceeds %d byte file limit", header.Name, limits.fileSize)
@@ -1103,35 +1143,13 @@ func extractBackupToStage(inputPath, stage string, limits restoreLimits) error {
 			}
 			total += header.Size
 			stream.limit = archiveStreamBudget(total, members)
-			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-				return fmt.Errorf("create staged restore parent: %w", err)
-			}
-			out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL|oNoFollow, 0o600) // #nosec G304 -- target is validated within private staging
-			if err != nil {
-				return fmt.Errorf("create staged restore file %q: %w", header.Name, err)
-			}
-			_, copyErr := io.CopyN(out, tr, header.Size)
-			if copyErr == nil {
-				copyErr = out.Sync()
-			}
-			closeErr := out.Close()
-			if copyErr != nil {
-				return fmt.Errorf("restore file %q contents: %w", header.Name, copyErr)
-			}
-			if closeErr != nil {
-				return fmt.Errorf("close staged restore file %q: %w", header.Name, closeErr)
-			}
-			mode := os.FileMode(header.Mode & 0o700) // #nosec G115 -- masked to three owner permission bits before conversion
-			if mode == 0 {
-				mode = 0o600
-			}
-			if err := os.Chmod(target, mode); err != nil {
-				return fmt.Errorf("set staged restore file mode %q: %w", header.Name, err)
-			}
 		default:
 			// In particular, reject symlink and hard-link members rather than
 			// attempting to validate or follow their targets.
 			return fmt.Errorf("backup archive entry %q has unsupported type %d", header.Name, header.Typeflag)
+		}
+		if err := each(cleanName, header, tr); err != nil {
+			return err
 		}
 	}
 }

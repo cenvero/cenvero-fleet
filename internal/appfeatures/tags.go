@@ -23,6 +23,7 @@ func tagsFeature() appapi.Extension {
 			dir := r.App().ConfigDir
 			store := core.NewTagStore(dir)
 			r.Watch("tags", core.TagsPath(dir), core.TagGroupsPath(dir))
+			r.WatchNames("tags", core.ServersPath(dir))
 			r.Handle(http.MethodGet, "/list", func(w http.ResponseWriter, _ *http.Request) { listTags(r, store, w) })
 			r.Handle(http.MethodPost, "/set", func(w http.ResponseWriter, req *http.Request) { setTags(r, store, w, req) })
 			r.Handle(http.MethodGet, "/match", func(w http.ResponseWriter, req *http.Request) {

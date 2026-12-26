@@ -79,6 +79,7 @@ func healthFeature() appapi.Extension {
 			whole = newAsked(r.Context(), "", func(ctx context.Context, server core.ServerRecord) ([]check, error) { return doctor(ctx, app, server) },
 				noAnswer(r), func() { r.Notify("health") })
 			whole.limit = doctorLimit
+			r.WatchNames("health", core.ServersPath(app.ConfigDir))
 
 			list := func(w http.ResponseWriter, servers []core.ServerRecord, age time.Duration) {
 				askable := slices.DeleteFunc(slices.Clone(servers), isWindows)

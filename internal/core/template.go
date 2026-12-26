@@ -5,11 +5,13 @@ package core
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
+	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/cenvero/fleet/internal/logs"
 )
 
@@ -70,17 +72,69 @@ func (t ServerTemplate) Validate() error {
 	return nil
 }
 
+// TemplatesPath is the folder with the templates.
+func TemplatesPath(configDir string) string { return filepath.Join(configDir, "templates") }
+
+// templatePath is where a template is. Its name is that of its file.
+func (a *App) templatePath(name string) (string, error) {
+	if err := validateSafeName(name); err != nil {
+		return "", fmt.Errorf("invalid template name: %w", err)
+	}
+	return filepath.Join(TemplatesPath(a.ConfigDir), name), nil
+}
+
+// ReadTemplate returns a template by its name.
+func (a *App) ReadTemplate(name string) (ServerTemplate, error) {
+	path, err := a.templatePath(name)
+	if err != nil {
+		return ServerTemplate{}, err
+	}
+	return LoadTemplate(path)
+}
+
+// SaveTemplate writes a template.
+func (a *App) SaveTemplate(name string, t ServerTemplate) error {
+	path, err := a.templatePath(name)
+	if err != nil {
+		return err
+	}
+	if err := t.Validate(); err != nil {
+		return err
+	}
+	for _, rule := range t.Firewall.Rules {
+		if impact, why := classifyFirewallRule(rule, 0); impact == ruleUnreadable {
+			return fmt.Errorf("the rule %q: %s", rule, why)
+		}
+	}
+	var text strings.Builder
+	if err := toml.NewEncoder(&text).Encode(t); err != nil {
+		return err
+	}
+	if err := fsx.WritePrivate(path, []byte(text.String())); err != nil {
+		return err
+	}
+	return a.Audit("template.save", name, fmt.Sprintf("services=%d rules=%d ports=%d", len(t.Services), len(t.Firewall.Rules), len(t.Firewall.OpenPorts)))
+}
+
+// RemoveTemplate deletes a template. Servers it was applied to stay as they are.
+func (a *App) RemoveTemplate(name string) error {
+	path, err := a.templatePath(name)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil {
+		return err
+	}
+	return a.Audit("template.remove", name, "")
+}
+
 func (a *App) ApplyTemplate(serverName, templateName string) error {
 	server, err := a.GetServer(serverName)
 	if err != nil {
 		return err
 	}
 
-	if err := validateSafeName(templateName); err != nil {
-		return fmt.Errorf("invalid template name: %w", err)
-	}
-	templatePath := filepath.Join(a.ConfigDir, "templates", templateName)
-	tpl, err := LoadTemplate(templatePath)
+	tpl, err := a.ReadTemplate(templateName)
 	if err != nil {
 		return err
 	}

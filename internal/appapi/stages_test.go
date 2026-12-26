@@ -88,7 +88,13 @@ func TestAddServer(t *testing.T) {
 	i := &installer{}
 	daemon.BootstrapExecutor = i
 	h := newHarnessOn(t, daemon, withTimes(quick))
-	h.app.Config.Runtime.DefaultAgentPort = listener.Addr().(*net.TCPAddr).Port
+	// As a setting it counts at once, without starting the daemon again.
+	if _, err := core.ModifyConfig(h.app.ConfigDir, func(cfg *core.Config) error {
+		cfg.Runtime.DefaultAgentPort = listener.Addr().(*net.TCPAddr).Port
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	const path = "/api/app/servers/add"
 	const secret = "correct horse battery"
 	request := m{"name": "web", "address": "127.0.0.1", "user": "ada", "password": secret, "sudo": true}

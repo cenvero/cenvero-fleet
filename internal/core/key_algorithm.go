@@ -52,26 +52,45 @@ func (c CryptoConfig) PostQuantumKey() bool {
 // of every direct-mode server until restarted. ok is false when the file
 // cannot be read.
 func (a *App) currentDiskCrypto() (CryptoConfig, bool) {
+	cfg, ok := a.diskConfigNow()
+	return cfg.Crypto, ok
+}
+
+// liveConfig is the configuration for what a setting decides anew each time. In
+// the daemon it is config.toml as it is now, so that a change counts at once;
+// everywhere else, and when the file cannot be read, the one this App was opened
+// with.
+func (a *App) liveConfig() Config {
+	if _, daemon := daemonApps.Load(a); daemon {
+		if cfg, ok := a.diskConfigNow(); ok {
+			return cfg
+		}
+	}
+	return a.Config
+}
+
+// diskConfigNow reads config.toml when it was changed since the last time.
+func (a *App) diskConfigNow() (Config, bool) {
 	if a.ConfigDir == "" {
-		return CryptoConfig{}, false
+		return Config{}, false
 	}
 	path := ConfigPath(a.ConfigDir)
 	info, err := fsx.StatPinned(path)
 	if err != nil {
-		return CryptoConfig{}, false
+		return Config{}, false
 	}
 	a.diskCryptoMu.Lock()
 	defer a.diskCryptoMu.Unlock()
 	if cached := a.diskCryptoFile; cached != nil && os.SameFile(cached, info) &&
 		cached.ModTime().Equal(info.ModTime()) && cached.Size() == info.Size() {
-		return a.diskCrypto, true
+		return a.diskConfig, true
 	}
 	cfg, err := LoadConfig(path)
 	if err != nil {
-		return CryptoConfig{}, false
+		return Config{}, false
 	}
-	a.diskCryptoFile, a.diskCrypto = info, cfg.Crypto
-	return cfg.Crypto, true
+	a.diskCryptoFile, a.diskConfig = info, cfg
+	return cfg, true
 }
 
 // serverFallbackKeyPaths lists the keys offered to a direct-mode server after

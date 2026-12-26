@@ -272,6 +272,7 @@ func TestExecArguments(t *testing.T) {
 		{execRequest{Command: "id; ls --all"}, "exec|--json|--|web|id; ls --all"},
 		{execRequest{Command: "--help", TimeoutS: 90, Shell: "bash", Login: true, Confirm: true, RequireApproval: true},
 			"exec|--json|--timeout|1m30s|--shell|bash|--login|--confirm|--require-approval|--|web|--help"},
+		{execRequest{Command: "env", Secrets: []string{"A=@a", "B=@b"}}, "exec|--json|--secret|A=@a|--secret|B=@b|--|web|env"},
 		{execRequest{Command: "shown only", approval: "ab12"}, "approve|--yes|--json|--|ab12"},
 	} {
 		if got := strings.Join(execArgs("web", c.req), "|"); got != c.want {
