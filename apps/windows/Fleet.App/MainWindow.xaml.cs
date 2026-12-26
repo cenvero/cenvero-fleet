@@ -9,8 +9,9 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media.Animation;
-using Microsoft.UI.Xaml.Navigation;
 using Windows.Graphics;
+using VirtualKey = Windows.System.VirtualKey;
+using VirtualKeyModifiers = Windows.System.VirtualKeyModifiers;
 
 namespace Fleet.App;
 
@@ -44,10 +45,16 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(Bar);
+        foreach (var (key, by) in new[] { (VirtualKey.Add, 1), ((VirtualKey)187, 1), (VirtualKey.Subtract, -1), ((VirtualKey)189, -1), (VirtualKey.Number0, 0), (VirtualKey.NumberPad0, 0) })
+        {
+            var zoom = new KeyboardAccelerator { Key = key, Modifiers = VirtualKeyModifiers.Control };
+            zoom.Invoked += (_, args) => { args.Handled = true; Zoom(by); };
+            Root.KeyboardAccelerators.Add(zoom);
+        }
         ShowProgress();
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "Fleet.ico"));
         AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
-        if (AppWindow.Presenter is OverlappedPresenter presenter) (presenter.PreferredMinimumWidth, presenter.PreferredMinimumHeight) = ((int)(980 * Scale), (int)(640 * Scale));
+        if (AppWindow.Presenter is OverlappedPresenter presenter) (presenter.PreferredMinimumWidth, presenter.PreferredMinimumHeight) = ((int)(820 * Scale), (int)(560 * Scale));
         Place();
 
         hush = DispatcherQueue.CreateTimer();
@@ -55,15 +62,19 @@ public sealed partial class MainWindow : Window
         hush.Tick += (_, _) => { if (Model.Notice is { IsProgress: false }) Model.Notice = null; };
         Activated += (_, args) =>
         {
-            IsActive = args.WindowActivationState != WindowActivationState.Deactivated;
+            var now = args.WindowActivationState != WindowActivationState.Deactivated;
+            if (now != IsActive) Look(now);
+            IsActive = now;
             ActiveChanged?.Invoke(IsActive);
             if (IsActive && Page is (Views.PlaybooksPage or Views.BookPage)) { Model.Books.LookAgain(); Model.Playbooks.LookAgain(); }
         };
         AppWindow.Closing += Close;
-        // The back button of a mouse.
+        // The buttons of a mouse for back and forward.
         Root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, args) =>
         {
-            if (args.GetCurrentPoint(Root).Properties.IsXButton1Pressed) { Back(); args.Handled = true; }
+            var buttons = args.GetCurrentPoint(Root).Properties;
+            if (buttons.IsXButton1Pressed) { Back(); args.Handled = true; }
+            if (buttons.IsXButton2Pressed) { Forward(); args.Handled = true; }
         }), handledEventsToo: true);
         Welcome.Continued += Model.Continue;
         Model.PropertyChanged += Changed;
@@ -71,6 +82,7 @@ public sealed partial class MainWindow : Window
         Root.ActualThemeChanged += (_, _) => Redraw();
         contrast = Microsoft.UI.System.ThemeSettings.CreateForWindowId(AppWindow.Id);
         contrast.Changed += (_, _) => Redraw();
+        if (Preferences.Looked is { } looked && !Model.IsDemo) Model.Looked = looked;
         ApplyTheme();
         ShowSetup();
         ShowServers();
@@ -191,9 +203,9 @@ public sealed partial class MainWindow : Window
     private void Redraw()
     {
         Controls.Paint.Theme = Preferences.ElementTheme == ElementTheme.Default ? Root.ActualTheme : Preferences.ElementTheme;
+        Accent();
         Pages.CacheSize = 0;
         Pages.CacheSize = 4;
-        Light();
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => Controls.Paint.Redraw(Root));
     }
 
@@ -211,9 +223,9 @@ public sealed partial class MainWindow : Window
         switch (args.PropertyName)
         {
             case nameof(AppModel.Setup): ShowSetup(); ApplyTheme(); ShowTray(); break;
-            case nameof(AppModel.Servers): ShowServers(); ShowTray(); break;
-            case nameof(AppModel.Insights) or nameof(AppModel.Approvals): ShowBadges(); ShowTray(); break;
-            case nameof(AppModel.Online): ShowState(); break;
+            case nameof(AppModel.Servers): ShowServers(); ShowSign(); ShowTray(); break;
+            case nameof(AppModel.Insights) or nameof(AppModel.Approvals): ShowBadges(); ShowSign(); ShowTray(); break;
+            case nameof(AppModel.Online) or nameof(AppModel.ReadingsAt): ShowState(); break;
             case nameof(AppModel.Notice): ShowNotice(); break;
         }
     }
@@ -223,17 +235,22 @@ public sealed partial class MainWindow : Window
         var ready = Model.Setup.Kind == SetupKind.Ready;
         if (!ready) Welcome.Show(Model.Setup);
         Welcome.Visibility = ready ? Visibility.Collapsed : Visibility.Visible;
-        Nav.Visibility = Tools.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
+        Room.Visibility = Tools.Visibility = Crumbs.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
         Bar.IsPaneToggleButtonVisible = ready;
-        Bar.IsBackButtonVisible = ready && Pages.CanGoBack;
     }
 
+    /// <summary>The bar at the lower edge: the connection and how old the readings are. A lost connection also gets a line above the page.</summary>
     private void ShowState()
     {
-        State.Health = Model.Online ? Health.Ok : Health.Pending;
-        StateText.Visibility = Nav.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed;
+        State.Health = Model.Online ? Health.Ok : Health.Attention;
         StateText.Text = Model.Online ? "Connected" : "Connecting again";
-        ToolTipService.SetToolTip(State, StateText.Text);
+        AutomationProperties.SetName(StateButton, StateText.Text);
+        var at = Model.ReadingsAt?.ToLocalTime().ToString("T", System.Globalization.CultureInfo.CurrentCulture);
+        AgeText.Text = at is null ? "" : $"Readings from {at}";
+        BannerText.Text = $"The connection to Fleet was lost. {(at is null ? "" : $"What you see is from {at}. ")}Trying again";
+        if (Banner.Visibility == Visibility.Visible != Model.Online) return;
+        Banner.Visibility = Model.Online ? Visibility.Collapsed : Visibility.Visible;
+        if (!Model.Online) Controls.Motion.Enter(Banner, 0, -12, Controls.Motion.Side);
     }
 
     /// <summary>The groups in the menu, each with its number of servers.</summary>
@@ -242,6 +259,7 @@ public sealed partial class MainWindow : Window
         var groups = Model.Groups;
         // Without their names the groups would all look the same.
         var shows = Nav.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed;
+        WorkHeader.Visibility = shows;
         GroupsHeader.Visibility = groups.Count > 0 ? shows : Visibility.Collapsed;
         var first = Nav.MenuItems.IndexOf(GroupsHeader) + 1;
         for (var i = 0; i < groups.Count; i++)
@@ -251,6 +269,7 @@ public sealed partial class MainWindow : Window
             item.Visibility = shows;
             var count = Model.In(groups[i]).Count;
             (item.Tag, item.Content) = ("group:" + groups[i], groups[i]);
+            Count(item, count);
             AutomationProperties.SetName(item, $"{groups[i]}, {(count == 1 ? "1 server" : $"{count} servers")}");
         }
         while (Nav.MenuItems.Count > first + groups.Count) Nav.MenuItems.RemoveAt(Nav.MenuItems.Count - 1);
@@ -260,35 +279,53 @@ public sealed partial class MainWindow : Window
     private void ShowBadges()
     {
         int troubled = Model.About(Model.Servers).Count, waiting = Model.Waiting, asking = Model.Books.Questions.Count;
-        var behind = Model.Jobs.Behind;
-        if (UpdatesItem.InfoBadge?.Value != behind) UpdatesItem.InfoBadge = behind > 0 ? new InfoBadge { Value = behind, Style = Controls.Paint.Style("CountBadge") } : null;
-        AutomationProperties.SetName(UpdatesItem, behind > 0 ? $"Updates, {(behind == 1 ? "one server has" : $"{behind} servers have")} some" : "Updates");
-        if (PlaybooksItem.InfoBadge?.Value != asking) PlaybooksItem.InfoBadge = asking > 0 ? new InfoBadge { Value = asking, Style = Controls.Paint.Style("CountBadge") } : null;
-        AutomationProperties.SetName(PlaybooksItem, asking > 0 ? $"Playbooks, {(asking == 1 ? "one waits" : $"{asking} wait")} for your answer" : "Playbooks");
-        (ApprovalsBadge.Value, ApprovalsBadge.Visibility) = (waiting, waiting > 0 ? Visibility.Visible : Visibility.Collapsed);
-        AutomationProperties.SetName(HomeItem, troubled > 0 ? $"Overview, {Model.Headline().Title}" : "Overview");
+        var rows = Model.Servers.Select(server => UpdateRow.Of(server, Model.Jobs.Runs)).ToList();
+        int updates = rows.Sum(r => r.Count), behind = rows.Count(r => r.Count > 0);
+        Count(ServersItem, Model.Servers.Count);
+        Count(UpdatesItem, updates);
+        Count(PlaybooksItem, asking);
+        Count(ApprovalsItem, waiting);
+        AutomationProperties.SetName(ServersItem, $"Servers, {Model.Servers.Count}");
+        AutomationProperties.SetName(UpdatesItem, behind > 0 ? $"Updates, {updates} on {(behind == 1 ? "one server" : $"{behind} servers")}" : "Updates");
+        AutomationProperties.SetName(PlaybooksItem, asking > 0 ? $"Automation, {(asking == 1 ? "one playbook waits" : $"{asking} playbooks wait")} for your answer" : "Automation");
+        WaitingText.Text = asking > 0 ? asking == 1 ? "A playbook asks" : $"{asking} playbooks ask" : waiting == 1 ? "1 waits for approval" : $"{waiting} wait for approval";
+        AutomationProperties.SetName(WaitingButton, WaitingText.Text);
+        WaitingButton.Visibility = WaitingLine.Visibility = asking + waiting > 0 ? Visibility.Visible : Visibility.Collapsed;
+        AutomationProperties.SetName(HomeItem, troubled > 0 ? $"Overview, {Model.Headline.Title}" : "Overview");
         AutomationProperties.SetName(ApprovalsItem, waiting > 0 ? $"Approvals, {waiting} waiting" : "Approvals");
     }
 
-    private void NavLoaded(object sender, RoutedEventArgs args) { Light(); ShowUpdate(); ShowServers(); }
+    /// <summary>A number at the end of an entry, as long as there is room for it.</summary>
+    private void Count(NavigationViewItem item, int count)
+    {
+        if (count == 0 || !Nav.IsPaneOpen) { item.InfoBadge = null; return; }
+        if (item.InfoBadge is { } badge) badge.Value = count;
+        else item.InfoBadge = new InfoBadge { Value = count, Style = Controls.Paint.Style("CountBadge") };
+    }
+
+    /// <summary>The names above the entries are smaller than those. The control has no other way to say so.</summary>
+    private void HeaderLoaded(object sender, RoutedEventArgs args)
+    {
+        if (Controls.Motion.Part((DependencyObject)sender, "HeaderText") is TextBlock words) (words.FontSize, words.FontWeight, words.LineHeight) = (12, Microsoft.UI.Text.FontWeights.Medium, 16);
+    }
+
+    private void NavLoaded(object sender, RoutedEventArgs args) { ShowUpdate(); ShowServers(); }
     private void PaneChanged(NavigationView sender, object args)
     {
         ShowServers();
-        ShowState();
+        FitBar();
     }
 
     // What goes on
 
     private Flyout? jobs;
 
-    /// <summary>How far everything is, in the title bar, and how many servers have updates.</summary>
+    /// <summary>How far everything is, in the bar at the lower edge, and how many servers have updates.</summary>
     private void ShowProgress()
     {
-        var active = Model.Jobs.Active.Any();
-        (JobsIcon.Visibility, JobsRing.Visibility) = active ? (Visibility.Collapsed, Visibility.Visible) : (Visibility.Visible, Visibility.Collapsed);
-        // A ring without any arc would look like nothing.
-        JobsRing.Value = Math.Max(0.06, Model.Jobs.Progress);
-        AutomationProperties.SetName(JobsButton, active ? $"Going on, {Model.Jobs.Progress.Percent()} done" : "What was done");
+        var active = Model.Jobs.Active.Count();
+        JobsText.Text = active > 0 ? $"{active} running, {Model.Jobs.Progress.Percent()}" : "Nothing running";
+        AutomationProperties.SetName(JobsButton, JobsText.Text);
         ShowBadges();
     }
 
@@ -302,7 +339,7 @@ public sealed partial class MainWindow : Window
             var look = new Style(typeof(FlyoutPresenter)) { BasedOn = Controls.Paint.Style("DefaultFlyoutPresenterStyle") };
             look.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(0)));
             look.Setters.Add(new Setter(FrameworkElement.MaxWidthProperty, 480.0));
-            jobs = new Flyout { Content = new JobsView(this), FlyoutPresenterStyle = look, Placement = FlyoutPlacementMode.BottomEdgeAlignedRight };
+            jobs = new Flyout { Content = new JobsView(this), FlyoutPresenterStyle = look, Placement = FlyoutPlacementMode.TopEdgeAlignedLeft };
         }
         if (jobs.Content is FrameworkElement list) list.RequestedTheme = Root.ActualTheme;
         jobs.ShowAt(JobsButton);
@@ -353,16 +390,18 @@ public sealed partial class MainWindow : Window
         if (Nav.SettingsItem is NavigationViewItem settings) settings.InfoBadge = Updater.HasNews ? new InfoBadge { Style = Controls.Paint.Style("AttentionDotInfoBadgeStyle") } : null;
     }
 
-    private void ShowTray() => tray?.Show(Model.Setup.Kind == SetupKind.Ready ? $"Fleet: {Model.Headline().Title}" : $"Fleet: {Model.Setup.Title}", Model.Setup.Kind == SetupKind.Ready && Model.About(Model.Servers).Count > 0);
+    private void ShowTray() => tray?.Show(Model.Setup.Kind == SetupKind.Ready ? $"Fleet: {Model.Headline.Title}" : $"Fleet: {Model.Setup.Title}", Model.Setup.Kind == SetupKind.Ready && Model.About(Model.Servers).Count > 0);
 
     private void ShowNotice()
     {
         hush.Stop();
-        if (Model.Notice is not { } notice) { (Message.IsOpen, MessageFrame.Visibility) = (false, Visibility.Collapsed); return; }
+        // What is on its way says so quietly at the lower edge; only a result is a message.
+        ProgressText.Text = Model.Notice is { IsProgress: true } way ? way.Text : "";
+        if (Model.Notice is not { IsProgress: false } notice) { (Message.IsOpen, MessageFrame.Visibility) = (false, Visibility.Collapsed); return; }
         (Message.Title, Message.Message) = (notice.Text, notice.Hint ?? "");
-        Message.Severity = notice.IsProblem ? InfoBarSeverity.Error : notice.IsProgress ? InfoBarSeverity.Informational : InfoBarSeverity.Success;
+        Message.Severity = notice.IsProblem ? InfoBarSeverity.Error : InfoBarSeverity.Success;
+        if (MessageFrame.Visibility != Visibility.Visible) Controls.Motion.Enter(Message, 0, 12, Controls.Motion.Side);
         (Message.IsOpen, MessageFrame.Visibility) = (true, Visibility.Visible);
-        if (notice.IsProgress) return;
         hush.Interval = TimeSpan.FromSeconds(notice.IsProblem ? 12 : 4);
         hush.Start();
     }
@@ -371,11 +410,17 @@ public sealed partial class MainWindow : Window
 
     // Going places
 
-    /// <summary>To one of the pages: home, activity, updates, compare, run, playbooks, approvals, settings or group:NAME.</summary>
+    /// <summary>A place one has been to, and what was picked there.</summary>
+    private sealed record Stop(string Place, IReadOnlyCollection<string> Picked);
+    private readonly Stack<Stop> behind = new(), ahead = new();
+    private string shown = "";
+
+    /// <summary>To one of the pages: home, servers, servers:problems, group:NAME, activity, updates, compare, run, playbooks, approvals or settings.</summary>
     public void Go(string page)
     {
-        var (type, group) = page switch
+        var (type, what) = page switch
         {
+            "home" => (typeof(OverviewPage), null),
             "activity" => (typeof(ActivityPage), null),
             "updates" => (typeof(UpdatesPage), null),
             "compare" => (typeof(ComparePage), null),
@@ -383,21 +428,18 @@ public sealed partial class MainWindow : Window
             "playbooks" => (typeof(PlaybooksPage), null),
             "approvals" => (typeof(ApprovalsPage), null),
             "settings" => (typeof(SettingsPage), null),
-            _ => (typeof(FleetPage), page.StartsWith("group:", StringComparison.Ordinal) ? page[6..] : null),
+            "servers:problems" => (typeof(ServersPage), ServersPage.Problems),
+            _ => (typeof(ServersPage), page.StartsWith("group:", StringComparison.Ordinal) ? page[6..] : null),
         };
-        if (Pages.CurrentSourcePageType == type && shown == page) return;
-        coming = page;
-        Model.Mark([]);
-        Pages.Navigate(type, group, new EntranceNavigationTransitionInfo());
+        if (shown == page && Pages.CurrentSourcePageType == type) return;
+        To(page, type, what);
     }
 
     /// <summary>To one server, or a part of its page. Every server gets a page of its own.</summary>
     public void Open(string server, Part part = Part.Summary, string? folder = null)
     {
-        if (shown == "server:" + server && Page is ServerPage page) { page.Choose(part); return; }
-        coming = "server:" + server;
-        Model.Mark([]);
-        Pages.Navigate(typeof(ServerPage), new ServerPlace(server, part, folder), Controls.Paint.Moves ? new DrillInNavigationTransitionInfo() : new SuppressNavigationTransitionInfo());
+        if (shown == "server:" + server && Page is ServerPage page) { if (folder is null) page.Choose(part); else page.OpenFolder(folder); return; }
+        To("server:" + server, typeof(ServerPage), new ServerPlace(server, part, folder));
     }
 
     /// <summary>To a playbook of either kind.</summary>
@@ -420,56 +462,210 @@ public sealed partial class MainWindow : Window
     {
         var place = books == Model.Books ? "book:fleet" : "book:ansible";
         if (shown == place && Page is BookPage) return;
-        coming = place;
+        To(place, typeof(BookPage), books);
+    }
+
+    private void To(string place, Type page, object? what)
+    {
+        Leaving();
+        if (shown.Length > 0) behind.Push(new(shown, Model.Marked));
+        ahead.Clear();
+        shown = place;
         Model.Mark([]);
-        Pages.Navigate(typeof(BookPage), books, Controls.Paint.Moves ? new DrillInNavigationTransitionInfo() : new SuppressNavigationTransitionInfo());
+        Pages.Navigate(page, what, new SuppressNavigationTransitionInfo());
+        Arrive(isBack: false);
     }
 
-    private string shown = "", coming = "";
-    private readonly Stack<string> behind = new();
-
-    private void Navigated(object sender, NavigationEventArgs args)
+    private void Back()
     {
-        if (args.NavigationMode == NavigationMode.Back) shown = behind.Pop();
-        else
-        {
-            if (shown.Length > 0) behind.Push(shown);
-            shown = coming;
-        }
-        Bar.IsBackButtonVisible = Pages.CanGoBack && Model.Setup.Kind == SetupKind.Ready;
-        // A server belongs to the group it was opened from, else to the overview.
-        var place = shown;
-        if (shown.StartsWith("server:", StringComparison.Ordinal)) place = behind.FirstOrDefault(p => !p.StartsWith("server:", StringComparison.Ordinal)) is { } from && from.StartsWith("group:", StringComparison.Ordinal) ? from : "home";
-        if (shown.StartsWith("book:", StringComparison.Ordinal)) place = "playbooks";
-        chosen = place;
-        Light();
-        Nav.SelectedItem = place == "settings" ? Nav.SettingsItem : Nav.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(i => (string?)i.Tag == place) ?? HomeItem;
+        if (!Pages.CanGoBack || behind.Count == 0) return;
+        Leaving();
+        ahead.Push(new(shown, Model.Marked));
+        var stop = behind.Pop();
+        shown = stop.Place;
+        Pages.GoBack(new SuppressNavigationTransitionInfo());
+        Model.Mark(stop.Picked);
+        Arrive(isBack: true);
     }
 
-    private string chosen = "home";
-
-    /// <summary>The sign of the chosen entry is orange.</summary>
-    private void Light()
+    private void Forward()
     {
-        foreach (var item in Nav.MenuItems.Append(Nav.SettingsItem).OfType<NavigationViewItem>())
+        if (!Pages.CanGoForward || ahead.Count == 0) return;
+        Leaving();
+        behind.Push(new(shown, Model.Marked));
+        var stop = ahead.Pop();
+        shown = stop.Place;
+        Pages.GoForward();
+        Model.Mark(stop.Picked);
+        Arrive(isBack: false);
+    }
+
+    private bool wasInside;
+
+    /// <summary>Whether the focus of the keyboard goes away with the page, or is on something that stays, such as the side bar.</summary>
+    private void Leaving()
+    {
+        var item = Root.XamlRoot is { } root ? FocusManager.GetFocusedElement(root) as DependencyObject : null;
+        wasInside = item is null;
+        for (; item is not null && !wasInside; item = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(item)) wasInside = ReferenceEquals(item, Pages) || ReferenceEquals(item, Side) || ReferenceEquals(item, PlaceTools);
+    }
+
+    /// <summary>The focus goes on in the page that has come, once it is there.</summary>
+    private void Land()
+    {
+        if (!wasInside || busyDialog || Page is not { } page) return;
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
         {
-            if (item.Icon is not { } icon) continue;
-            if (ReferenceEquals(item, Nav.SettingsItem) ? chosen == "settings" : (string?)item.Tag == chosen) icon.Foreground = Controls.Paint.Brush(Controls.Paint.HighContrast ? "InkChosen" : "InkAccent", Root.ActualTheme); else icon.ClearValue(IconElement.ForegroundProperty);
-        }
+            if (!ReferenceEquals(Page, page) || (page as IPlace)?.Land() == true) return;
+            (FocusManager.FindFirstFocusableElement(page) as Control)?.Focus(FocusState.Programmatic);
+        });
+    }
+
+    /// <summary>Everything around the page belongs to where one is now.</summary>
+    private void Arrive(bool isBack)
+    {
+        (BackButton.IsEnabled, ForwardButton.IsEnabled) = (Pages.CanGoBack, Pages.CanGoForward);
+        var isServer = shown.StartsWith("server:", StringComparison.Ordinal);
+        var (parent, entry, title) = shown switch
+        {
+            "home" => ("", "home", "Overview"),
+            "servers" or "servers:problems" => ("", "servers", "Servers"),
+            "playbooks" => ("", "playbooks", "Automation"),
+            "settings" => ("", "settings", "Settings"),
+            "book:fleet" => ("Automation", "playbooks", "Playbook"),
+            "book:ansible" => ("Automation", "playbooks", "Ansible playbook"),
+            "run" => ("", "", "Run a command"),
+            var place when place.StartsWith("group:", StringComparison.Ordinal) => ("Servers", place, place[6..]),
+            var place when isServer => ("Servers", "servers", place[7..]),
+            var place => ("", place, char.ToUpperInvariant(place[0]) + place[1..]),
+        };
+        (ParentText.Text, PlaceText.Text) = (parent, title);
+        ParentButton.Visibility = Slash.Visibility = parent.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        AutomationProperties.SetName(ParentButton, $"To {parent}");
+        ShowSign();
+        // The entry one came from stays lit: a server of a group belongs to it.
+        if (isServer && behind.FirstOrDefault(s => !s.Place.StartsWith("server:", StringComparison.Ordinal))?.Place is { } from && from.StartsWith("group:", StringComparison.Ordinal)) entry = from;
+        Nav.SelectedItem = entry == "settings" ? Nav.SettingsItem : Nav.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(i => (string?)i.Tag == entry);
+        var page = Page as IPlace;
+        PlaceTools.Content = page?.Tools;
+        PlaceTools.Visibility = page?.Tools is null ? Visibility.Collapsed : Visibility.Visible;
+        SidePlace.Content = page?.Details;
+        SideScroller.ChangeView(null, 0, null, true);
+        FitSide(moves: false);
+        if (isServer) Controls.Motion.Enter(Page, 12, 0, Controls.Motion.Side);
+        else if (isBack && ahead.TryPeek(out var left) && left.Place.StartsWith("server:", StringComparison.Ordinal)) Controls.Motion.Enter(Page, -12, 0, Controls.Motion.Side);
+        else Controls.Motion.Enter(Page, 0, 6, Controls.Motion.Page);
+        Land();
+    }
+
+    /// <summary>How the server is whose page is shown, beside its name.</summary>
+    private void ShowSign()
+    {
+        var server = shown.StartsWith("server:", StringComparison.Ordinal) ? Model.Server(shown[7..]) : null;
+        PlaceSign.Visibility = server is null ? Visibility.Collapsed : Visibility.Visible;
+        if (server is not null) PlaceSign.Health = server.Health == Health.Ok && Model.Insight(server.Name) is not null ? Health.Attention : server.Health;
     }
 
     private void Navigate(NavigationView sender, NavigationViewItemInvokedEventArgs args) => Go(args.IsSettingsInvoked ? "settings" : (string)args.InvokedItemContainer.Tag);
-    private void BarBack(TitleBar sender, object args) => Back();
-    private void Back() { if (Pages.CanGoBack) Pages.GoBack(); }
     private void TogglePane(TitleBar sender, object args) => Nav.IsPaneOpen = !Nav.IsPaneOpen;
+    private void BackClicked(object sender, RoutedEventArgs args) => Back();
+    private void ForwardClicked(object sender, RoutedEventArgs args) => Forward();
+    private void ParentClicked(object sender, RoutedEventArgs args) => Go(ParentText.Text == "Automation" ? "playbooks" : "servers");
+    private void ShowController(object sender, RoutedEventArgs args) => Go("settings");
+    private void ShowWaiting(object sender, RoutedEventArgs args) { if (Model.Books.Questions is [var one, ..]) OpenRun(one.Id); else Go("approvals"); }
+
+    // Room
+
+    private const double RoomForSide = 1160, RoomForSearch = 1060;
+
+    private void Fit(object sender, SizeChangedEventArgs args) => Fit();
+
+    /// <summary>Everything below the title bar has the size somebody likes to read. Its place is as much smaller, so that it fits.</summary>
+    private void Fit()
+    {
+        var zoom = Math.Clamp(Preferences.Zoom, 0.85, 1.4);
+        Stage.RenderTransform = new Microsoft.UI.Xaml.Media.ScaleTransform { ScaleX = zoom, ScaleY = zoom };
+        (Stage.Width, Stage.Height) = (Math.Max(0, Room.ActualWidth / zoom), Math.Max(0, Room.ActualHeight / zoom));
+        FitSide(moves: false);
+        FitBar();
+    }
+
+    /// <summary>A step larger or smaller, or as it was.</summary>
+    internal void Zoom(int by)
+    {
+        double[] steps = [0.85, 0.92, 1, 1.1, 1.2, 1.3, 1.4];
+        var at = Array.FindIndex(steps, s => s >= Preferences.Zoom - 0.01);
+        Preferences.Zoom = by == 0 ? 1 : steps[Math.Clamp(at + by, 0, steps.Length - 1)];
+        if (!Script.Active) Preferences.Save();
+        Fit();
+    }
+
+    /// <summary>The details stand beside the page as long as both have room.</summary>
+    private void FitSide(bool moves)
+    {
+        var can = (Page as IPlace)?.Details is not null && Stage.Width >= RoomForSide;
+        var shows = can && Preferences.Details;
+        SideButton.IsEnabled = can;
+        if (shows == (Side.Visibility == Visibility.Visible)) return;
+        if (shows)
+        {
+            Side.Visibility = Visibility.Visible;
+            if (moves) Controls.Motion.Enter(Side, 40, 0, Controls.Motion.Side);
+            else Controls.Motion.Enter(Side, 0, 0, 1);
+        }
+        else if (moves) Controls.Motion.Leave(Side, Side.Width, 160, () => { if (!Preferences.Details) Side.Visibility = Visibility.Collapsed; });
+        else Side.Visibility = Visibility.Collapsed;
+    }
+
+    private void ToggleSide(object sender, RoutedEventArgs args)
+    {
+        Preferences.Details = !Preferences.Details;
+        if (!Script.Active) Preferences.Save();
+        FitSide(moves: true);
+    }
+
+    /// <summary>The name of the page stands where the page begins; in a narrow window the search is only its sign.</summary>
+    private void FitBar()
+    {
+        var wide = Nav.IsPaneOpen && Nav.DisplayMode == NavigationViewDisplayMode.Expanded;
+        BrandText.Visibility = wide ? Visibility.Visible : Visibility.Collapsed;
+        Brand.Width = wide ? Math.Max(120, 222 * Preferences.Zoom - 48) : 28;
+        var roomy = Room.ActualWidth >= RoomForSearch;
+        SearchButton.Width = roomy ? 220 : 34;
+        SearchText.Visibility = SearchKeyText.Visibility = roomy ? Visibility.Visible : Visibility.Collapsed;
+        PlaceText.MaxWidth = Math.Max(120, Room.ActualWidth - (wide ? 222 : 76) - (roomy ? 700 : 460));
+    }
+
+    private DateTimeOffset left = DateTimeOffset.Now;
+
+    /// <summary>What happens while the window is left is news when somebody comes back, but not after a glance at something else.</summary>
+    private void Look(bool isActive)
+    {
+        if (Model.IsDemo) return;
+        if (!isActive) { left = DateTimeOffset.Now; Preferences.Looked = left; }
+        else if (DateTimeOffset.Now - left > TimeSpan.FromMinutes(1)) Model.Looked = left;
+    }
+
+    /// <summary>The color somebody has chosen for Windows is used where one types and for the frame of the focus, nowhere else.</summary>
+    private static void Accent()
+    {
+        if (Controls.Paint.HighContrast) return;
+        var settings = new global::Windows.UI.ViewManagement.UISettings();
+        foreach (var theme in new[] { ElementTheme.Dark, ElementTheme.Light })
+            if (Controls.Paint.Find("Focus", theme) is Microsoft.UI.Xaml.Media.SolidColorBrush focus)
+                focus.Color = settings.GetColorValue(theme == ElementTheme.Dark ? global::Windows.UI.ViewManagement.UIColorType.AccentLight2 : global::Windows.UI.ViewManagement.UIColorType.AccentDark1);
+    }
 
     private void SearchKey(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args) { args.Handled = true; Find(""); }
     private void AddKey(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args) { args.Handled = true; AddServer(); }
     private void BackKey(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args) { args.Handled = true; Back(); }
+    private void ForwardKey(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args) { args.Handled = true; Forward(); }
+    private void JobsKey(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args) { args.Handled = true; ShowJobs(); }
+    private void FilterKey(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args) { if (Page is ServersPage page) { args.Handled = true; page.Find(); } }
     private void PageKey(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         args.Handled = true;
-        if (Model.Setup.Kind == SetupKind.Ready) Go(new[] { "home", "activity", "updates", "compare", "playbooks", "approvals" }[sender.Key - Windows.System.VirtualKey.Number1]);
+        if (Model.Setup.Kind == SetupKind.Ready) Go(new[] { "home", "servers", "activity", "updates", "approvals", "playbooks" }[sender.Key - VirtualKey.Number1]);
     }
 
     // Search
@@ -499,8 +695,8 @@ public sealed partial class MainWindow : Window
         }
         foreach (var book in Model.Playbooks.Library.Playbooks) yield return new("\uE82D", book.Name, "Ansible playbook", () => OpenBook(Model.Playbooks, book.Path));
         foreach (var book in Model.Books.Library.Playbooks) yield return new("\uE82D", book.Heading, "Playbook", () => OpenBook(Model.Books, book.Path));
-        if (Model.Jobs.Offer("check-updates") is not null) yield return new("\uE896", "Look for updates on all servers", "Ctrl+3", () => { Go("updates"); LookForUpdates(); });
-        if (Model.Jobs.Offer("compare") is not null) yield return new("\uF57C", "Compare servers", "Ctrl+4", () => Go("compare"));
+        if (Model.Jobs.Offer("check-updates") is not null) yield return new("\uE896", "Look for updates on all servers", "Ctrl+4", () => { Go("updates"); LookForUpdates(); });
+        if (Model.Jobs.Offer("compare") is not null) yield return new("\uF57C", "Compare servers", "", () => Go("compare"));
         yield return new("\uE710", "Add a server", "Ctrl+N", AddServer);
         yield return new("\uE713", "Settings", "", () => Go("settings"));
         yield return new("\uE943", "Run a command…", "For engineers", () => Go("run"));
@@ -588,7 +784,7 @@ public sealed partial class MainWindow : Window
                 DefaultButton = ContentDialogButton.Primary, XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme, Style = Controls.Paint.Style("DefaultContentDialogStyle"),
             };
             box.TextChanged += (_, _) => dialog.IsPrimaryButtonEnabled = box.Text.Trim().Length > 0;
-            // The name without its ending, as in Explorer.
+            // Without its ending, which one rarely wants to change.
             box.Loaded += (_, _) => { box.Focus(FocusState.Programmatic); box.Select(0, text.LastIndexOf('.') is var dot and > 0 ? dot : text.Length); };
             return await Controls.Dialogs.Show(dialog) == ContentDialogResult.Primary ? box.Text.Trim() : null;
         }

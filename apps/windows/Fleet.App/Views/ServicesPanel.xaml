@@ -9,58 +9,53 @@
     xmlns:v="using:Fleet.App.Views">
     <Grid>
         <Grid.RowDefinitions>
-            <RowDefinition Height="66" />
+            <RowDefinition Height="48" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
-        <Grid VerticalAlignment="Top" ColumnSpacing="18">
+        <Grid Padding="20,0" ColumnSpacing="12">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="300" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
-            <TextBlock x:Name="Summary" VerticalAlignment="Center" Style="{StaticResource Reading}" FontSize="16" TextTrimming="CharacterEllipsis" />
-            <ProgressRing x:Name="Busy" Grid.Column="1" Width="22" Height="22" />
-            <AutoSuggestBox x:Name="Search" Grid.Column="2" VerticalAlignment="Center" PlaceholderText="Find a service" QueryIcon="Find" TextChanged="Find" />
+            <TextBox x:Name="Search" Width="240" VerticalAlignment="Center" PlaceholderText="Filter services" TextChanged="Find" AutomationProperties.Name="Filter services" />
+            <ProgressRing x:Name="Busy" Grid.Column="1" Width="14" Height="14" MinWidth="14" MinHeight="14" IsActive="False" />
+            <TextBlock x:Name="Summary" Grid.Column="2" VerticalAlignment="Center" HorizontalTextAlignment="Right" Style="{StaticResource Quiet}" />
         </Grid>
-        <ListView x:Name="List" Grid.Row="1" Margin="-16,0" ItemContainerStyle="{StaticResource OpenRow}" SelectionMode="None" AutomationProperties.Name="Services">
+        <c:TableHead x:Name="Head" Grid.Row="1" />
+        <ListView x:Name="List" Grid.Row="2" ItemContainerStyle="{StaticResource OpenRow}" SelectionMode="Single" AutomationProperties.Name="Services">
+            <ListView.ItemContainerTransitions>
+                <TransitionCollection />
+            </ListView.ItemContainerTransitions>
             <ListView.ItemTemplate>
                 <DataTemplate x:DataType="v:ServiceRow">
-                    <Grid ColumnSpacing="20" AutomationProperties.Name="{x:Bind Sentence}">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <c:Light Health="{x:Bind Health}" />
-                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                            <TextBlock Style="{StaticResource RowName}" Text="{x:Bind Title}" ToolTipService.ToolTip="{x:Bind Name}" />
-                            <TextBlock Style="{StaticResource Reading}" Text="{x:Bind About}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" Visibility="{x:Bind HasAbout}" />
+                    <c:Cells Height="37" Columns="{x:Bind Columns}" AutomationProperties.Name="{x:Bind Sentence}">
+                        <Grid ColumnSpacing="9">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <c:StatusSign Margin="0,2,0,0" Health="{x:Bind Health}" />
+                            <TextBlock Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource RowName}" Text="{x:Bind Title}" ToolTipService.ToolTip="{x:Bind Name}" />
+                        </Grid>
+                        <TextBlock VerticalAlignment="Center" Foreground="{x:Bind StateInk}" Style="{StaticResource Plain}" Text="{x:Bind State}" />
+                        <TextBlock VerticalAlignment="Center" Foreground="{ThemeResource InkText2}" Style="{StaticResource Plain}" Text="{x:Bind About}" ToolTipService.ToolTip="{x:Bind About}" />
+                        <StackPanel HorizontalAlignment="Right" VerticalAlignment="Center" Orientation="Horizontal" Spacing="2">
+                            <Button Click="{x:Bind Restart}" Content="Restart" Visibility="{x:Bind Offers}" AutomationProperties.Name="{x:Bind RestartName}" />
+                            <Button Click="{x:Bind Log}" Content="Log" Style="{StaticResource BareButton}" AutomationProperties.Name="{x:Bind LogName}" />
+                            <Button Width="28" Padding="0" Height="28" HorizontalContentAlignment="Center" Style="{StaticResource QuietButton}" Visibility="{x:Bind CanAct}" AutomationProperties.Name="{x:Bind MenuName}">
+                                <FontIcon FontSize="14" Glyph="&#xE712;" />
+                                <Button.Flyout>
+                                    <MenuFlyout Placement="BottomEdgeAlignedRight">
+                                        <MenuFlyoutItem Click="{x:Bind Restart}" Text="Restart" Visibility="{x:Bind Running}" />
+                                        <MenuFlyoutItem Click="{x:Bind Stop}" Text="Stop" Visibility="{x:Bind Running}" />
+                                        <MenuFlyoutItem Click="{x:Bind Start}" Text="Start" Visibility="{x:Bind NotRunning}" />
+                                    </MenuFlyout>
+                                </Button.Flyout>
+                            </Button>
                         </StackPanel>
-                        <TextBlock Grid.Column="2" VerticalAlignment="Center" Style="{x:Bind StateLook}" FontSize="15" Text="{x:Bind State}" />
-                            <Button Grid.Column="3" Width="42" Height="42" Style="{StaticResource QuietButton}" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Visibility="{x:Bind CanAct}" AutomationProperties.Name="{x:Bind MenuName}">
-                            <FontIcon FontSize="16" Glyph="&#xE712;" />
-                            <Button.Flyout>
-                                <MenuFlyout Placement="BottomEdgeAlignedRight">
-                                    <MenuFlyoutItem Click="{x:Bind Restart}" Text="Restart" Visibility="{x:Bind Running}">
-                                        <MenuFlyoutItem.Icon>
-                                            <FontIcon Glyph="&#xE72C;" />
-                                        </MenuFlyoutItem.Icon>
-                                    </MenuFlyoutItem>
-                                    <MenuFlyoutItem Click="{x:Bind Stop}" Text="Stop" Visibility="{x:Bind Running}">
-                                        <MenuFlyoutItem.Icon>
-                                            <FontIcon Glyph="&#xE71A;" />
-                                        </MenuFlyoutItem.Icon>
-                                    </MenuFlyoutItem>
-                                    <MenuFlyoutItem Click="{x:Bind Start}" Text="Start" Visibility="{x:Bind NotRunning}">
-                                        <MenuFlyoutItem.Icon>
-                                            <FontIcon Glyph="&#xE768;" />
-                                        </MenuFlyoutItem.Icon>
-                                    </MenuFlyoutItem>
-                                </MenuFlyout>
-                            </Button.Flyout>
-                        </Button>
-                    </Grid>
+                    </c:Cells>
                 </DataTemplate>
             </ListView.ItemTemplate>
         </ListView>

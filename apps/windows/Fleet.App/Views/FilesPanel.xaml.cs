@@ -31,6 +31,7 @@ public sealed partial class FilesPanel : UserControl
     {
         (this.server, this.left, wanted) = (server, left, folder);
         InitializeComponent();
+        Controls.Spoken.Follow(Files);
         SizeChanged += (_, args) =>
         {
             var wide = args.NewSize.Width >= 500;

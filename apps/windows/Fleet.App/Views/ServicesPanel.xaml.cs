@@ -1,23 +1,31 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
+using Fleet.App.Controls;
+using Microsoft.UI.Xaml.Media;
+
 namespace Fleet.App.Views;
 
-public sealed partial class ServiceRow(Api.Service service, bool canAct, Action<string, string> act)
+public sealed partial class ServiceRow(Api.Service service, Columns columns, bool canAct, Action<string, string> act, Action<string> openLog)
 {
+    public Columns Columns => columns;
     public bool CanAct => canAct;
     public string Name => service.Name;
     public string Title => service.Title;
     public string About => service.Description ?? "";
     public bool Failed => service.Failed;
     public bool Running => service.IsRunning;
-    public Health Health => Failed ? Health.Attention : Running ? Health.Ok : Health.Pending;
-    public bool HasAbout => About.Length > 0;
+    public Health Health => Failed ? Health.Offline : Running ? Health.Ok : Health.Pending;
+    /// <summary>What has failed offers its restart openly; all else is in the menu.</summary>
+    public bool Offers => canAct && Failed;
     public bool NotRunning => !Running;
-    public string State => service.Failed ? "Failed" : service.StateWords;
-    public Style StateLook => Controls.Paint.Style(service.Failed ? "QuietAlarm" : "Quiet");
+    public string State => service.StateWords;
+    public Brush StateInk => Paint.Brush(service.Failed ? "InkRed" : "InkText3");
     public string Sentence => $"{Title}, {State}, {About}";
-    public string MenuName => $"Actions for {Title}";
+    public string MenuName => $"More for {Title}";
+    public string RestartName => $"Restart {Title}";
+    public string LogName => $"Log of {Title}";
+    public void Log() => openLog(Name);
     public void Restart() => act(Name, "restart");
     public void Stop() => act(Name, "stop");
     public void Start() => act(Name, "start");
@@ -29,12 +37,18 @@ public sealed partial class ServicesPanel : UserControl
     private readonly MainWindow main = MainWindow.Current;
     private readonly string server;
     private readonly CancellationToken left;
+    private readonly Action<string> openLog;
+    private readonly Columns columns = new(new("name", "Name", 200, 1), new("state", "State", 90), new("about", "Description", 120, 1.6), new("acts", "", 190, sorts: false));
     private List<Api.Service> services = [];
 
-    public ServicesPanel(string server, CancellationToken left)
+    public ServicesPanel(string server, CancellationToken left, Action<string> openLog)
     {
-        (this.server, this.left) = (server, left);
+        (this.server, this.left, this.openLog) = (server, left, openLog);
         InitializeComponent();
+        Head.Columns = columns;
+        Head.Sorted += Filter;
+        Motion.Follow(List);
+        Spoken.Follow(List);
         Summary.Text = $"Asking {server}";
         Read();
         Loaded += (_, _) => main.Model.Jobs.PropertyChanged += Changed;
@@ -72,17 +86,24 @@ public sealed partial class ServicesPanel : UserControl
     {
         services = now;
         Busy.IsActive = false;
-        Summary.Text = problem ?? services.Count(s => s.Failed) switch { 0 => $"{services.Count} services, all of them fine", 1 => $"{services.Count} services, one has failed", var n => $"{services.Count} services, {n} have failed" };
+        Summary.Text = problem ?? services.Count(s => s.Failed) switch { 0 => $"{services.Count} services", var n => $"{n} of {services.Count} failed" };
         ToolTipService.SetToolTip(Summary, problem);
         Filter();
     }
 
-    private void Find(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args) => Filter();
+    private void Find(object sender, TextChangedEventArgs args) => Filter();
 
-    private void Filter() => List.ItemsSource = services
-        .Where(s => (s.Title + " " + s.Name + " " + s.Description).Contains(Search.Text, StringComparison.CurrentCultureIgnoreCase))
-        .OrderBy(s => !s.Failed).ThenBy(s => !Known.Matters(s)).ThenBy(s => s.Title, StringComparer.CurrentCultureIgnoreCase)
-        .Select(s => new ServiceRow(s, CanAct, Act)).ToList();
+    private void Filter()
+    {
+        var found = services.Where(s => $"{s.Name} {s.Description}".Contains(Search.Text, StringComparison.CurrentCultureIgnoreCase));
+        IOrderedEnumerable<Api.Service> By(Func<Api.Service, string> key) => Head.IsDown ? found.OrderByDescending(key, StringComparer.CurrentCultureIgnoreCase) : found.OrderBy(key, StringComparer.CurrentCultureIgnoreCase);
+        var sorted = Head.By switch
+        {
+            "name" => By(s => s.Title), "state" => By(s => s.StateWords), "about" => By(s => s.Description ?? ""),
+            _ => found.OrderBy(s => !s.Failed).ThenBy(s => !Known.Matters(s)).ThenBy(s => s.Title, StringComparer.CurrentCultureIgnoreCase),
+        };
+        List.ItemsSource = sorted.Select(s => new ServiceRow(s, columns, CanAct, Act, openLog)).ToList();
+    }
 
     /// <summary>An older daemon has no jobs, but its own way to do this.</summary>
     private bool CanAct => main.Model.Jobs.Offer("service") is null || main.Model.Jobs.Can("service", server);

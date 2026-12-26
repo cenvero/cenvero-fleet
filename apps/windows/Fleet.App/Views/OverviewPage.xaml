@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (C) 2026 Cenvero / Shubhdeep Singh -->
+<Page
+    x:Class="Fleet.App.Views.OverviewPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:v="using:Fleet.App.Views">
+    <Grid>
+        <v:ServerTable x:Name="Table" />
+        <StackPanel x:Name="First" MaxWidth="520" Margin="20,17,20,0" HorizontalAlignment="Left" VerticalAlignment="Top" Visibility="Collapsed">
+            <TextBlock Style="{StaticResource Sentence}" FontSize="22" LineHeight="28" Text="No servers yet" AutomationProperties.HeadingLevel="Level2" />
+            <TextBlock Style="{StaticResource Reading}" Text="The first one is here in three steps" />
+            <Grid Margin="0,18,0,20" ColumnSpacing="12" RowSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <TextBlock Style="{StaticResource Plain}" Foreground="{ThemeResource InkText3}" Text="1" />
+                <TextBlock Grid.Column="1" Style="{StaticResource Plain}" Text="Say where it is and how one signs in to it" TextWrapping="Wrap" />
+                <TextBlock Grid.Row="1" Style="{StaticResource Plain}" Foreground="{ThemeResource InkText3}" Text="2" />
+                <TextBlock Grid.Row="1" Grid.Column="1" Style="{StaticResource Plain}" Text="Fleet signs in once and puts its small agent there" TextWrapping="Wrap" />
+                <TextBlock Grid.Row="2" Style="{StaticResource Plain}" Foreground="{ThemeResource InkText3}" Text="3" />
+                <TextBlock Grid.Row="2" Grid.Column="1" Style="{StaticResource Plain}" Text="The server appears here, and Fleet watches it from then on" TextWrapping="Wrap" />
+            </Grid>
+            <Button Click="AddServer" Content="Add a server" Style="{StaticResource AccentButton}" />
+        </StackPanel>
+    </Grid>
+</Page>

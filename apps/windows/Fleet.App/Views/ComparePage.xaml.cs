@@ -86,7 +86,7 @@ public sealed partial class ComparePage : Page
         if (isOdd && more is TextBlock odd) odd.Foreground = Paint.Brush("NeedText");
         var names = new FlowPanel { Gap = 8 };
         ServerMenu.Chips(names, servers, name => main.Open(name));
-        return new Border { Style = Paint.Style(isOdd ? "NeedTile" : "TileBox"), MinHeight = 168, Child = new StackPanel { Spacing = 5, Children = { words, more, new Border { Margin = new Thickness(0, 17, 0, 0), Child = names } } } };
+        return new Border { Style = Paint.Style(isOdd ? "NeedTile" : "TileBox"), MinHeight = 96, Child = new StackPanel { Spacing = 5, Children = { words, more, new Border { Margin = new Thickness(0, 17, 0, 0), Child = names } } } };
     }
 
     private void ChooseWhat(object sender, SelectionChangedEventArgs args) => Enable();

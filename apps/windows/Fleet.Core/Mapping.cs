@@ -19,7 +19,7 @@ public static class Mapping
         double? Share(double? percent) => health == Health.Offline || percent is null ? null : Math.Clamp(percent.Value / 100, 0, 1);
         return new Server(row.Name, Group(row.Tags), Platform(row), Doing(row), health,
             Share(row.Metrics?.CpuPercent), Share(row.Metrics?.MemoryPercent), Share(row.Metrics?.DiskPercent),
-            health == Health.Offline ? "–" : Duration(row.Metrics?.UptimeSeconds), [.. (history ?? []).OfType<double>()], row.Os ?? "");
+            health == Health.Offline ? "–" : Duration(row.Metrics?.UptimeSeconds), [.. (history ?? []).OfType<double>()], row.Os ?? "") { UpFor = health == Health.Offline ? null : row.Metrics?.UptimeSeconds };
     }
 
     private static readonly string[] GroupTags = ["env", "environment", "group"];
@@ -90,9 +90,9 @@ public static class Mapping
             _ => InsightKind.Alert,
         };
         List<InsightStep> steps = [.. item.Actions.Select(a => new InsightStep(a.Id, a.Label, a.Unit, a.ApprovalId, a.AlertIds))];
-        if (kind == InsightKind.Offline) steps.Insert(0, new InsightStep("reconnect", "Try to reconnect"));
+        if (kind == InsightKind.Offline) steps.Insert(0, new InsightStep("reconnect", "Reconnect"));
         // What a day will not make worse can wait for one.
-        if (kind is InsightKind.DiskFull or InsightKind.Memory or InsightKind.ServiceFailed or InsightKind.Alert && steps.Count > 0) steps = [.. steps.Where(s => s.Id != "ack-alerts").Take(2), new InsightStep("later", "Remind me tomorrow")];
+        if (kind is InsightKind.DiskFull or InsightKind.Memory or InsightKind.ServiceFailed or InsightKind.Alert && steps.Count > 0) steps = [.. steps.Where(s => s.Id != "ack-alerts").Take(2), new InsightStep("later", "Snooze")];
         return new Insight(item.Id, item.Server ?? "", kind, item.Title, Words(item), Even(item.Series), [.. steps.Take(3)]) { Alerts = item.AlertIds };
     }
 
@@ -116,8 +116,14 @@ public static class Mapping
     }
 
     public static Past ToPast(this Api.History answer) => new(answer.From, answer.To,
-        [.. answer.Servers.Select(s => new LoadRow(s.Name, [.. s.Cpu.Select(v => v is null ? (double?)null : Math.Clamp(v.Value / 100, 0, 1))]))],
+        [.. answer.Servers.Select(ToRow)],
         [.. answer.Events.SelectMany(ToActivities)]);
+
+    public static LoadRow ToRow(this Api.HistoryRow row)
+    {
+        static List<double?> Shares(List<double?> percents) => [.. percents.Select(v => v is null ? (double?)null : Math.Clamp(v.Value / 100, 0, 1))];
+        return new(row.Name, Shares(row.Cpu)) { Memory = Shares(row.Memory), Disk = Shares(row.Disk) };
+    }
 
     /// <summary>
     /// The daemon keeps answers apart that differ only in how their lines end, as those
@@ -155,24 +161,21 @@ public static class Wording
         return name.EndsWith(" (app)", StringComparison.Ordinal) ? name[..^6] + " in the app" : name;
     }
 
+    /// <summary>How long something goes on: "41 s", "18 min", "2 h 49 min", "3 days".</summary>
+    public static string Span(TimeSpan time) => time switch
+    {
+        { TotalSeconds: < 1 } => "0 s",
+        { TotalMinutes: < 1 } => $"{(int)time.TotalSeconds} s",
+        { TotalHours: < 1 } => $"{(int)time.TotalMinutes} min",
+        { TotalDays: < 1 } => time.Minutes == 0 ? $"{(int)time.TotalHours} h" : $"{(int)time.TotalHours} h {time.Minutes} min",
+        { TotalDays: < 2 } => "1 day",
+        _ => $"{(int)time.TotalDays} days",
+    };
+
     private static readonly CultureInfo Plain = CultureInfo.InvariantCulture;
     private static readonly string[] Words = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve"];
 
     public static string Spelled(int n) => n >= 0 && n < Words.Length ? Words[n] : n.ToString(Plain);
-
-    /// <summary>
-    /// How things are, in one sentence and one more. Resting are servers that nobody has to look
-    /// at but that do not run either: not installed yet, or known to be off.
-    /// </summary>
-    public static (string Title, string More) Fleet(int servers, int troubled, int resting = 0)
-    {
-        if (servers == 0) return ("No servers yet", "Add the first one, and it shows up here.");
-        var calm = servers - troubled - resting;
-        return troubled + resting == 0
-            ? ("All is well", calm == 1 ? "Your server is running normally." : $"All {Spelled(calm).ToLowerInvariant()} servers are running normally.")
-            : (troubled == 1 ? "One server needs you" : troubled > 1 ? $"{Spelled(troubled)} servers need you" : resting == 1 ? "One server is not running" : $"{Spelled(resting)} servers are not running",
-               calm == 0 ? "" : calm == 1 ? "The other one is running normally." : $"The other {Spelled(calm).ToLowerInvariant()} are running normally.");
-    }
 
     /// <summary>How far something is that says "Installing 9 of 14"; null when it does not say.</summary>
     public static double? Share(string? words)
@@ -205,16 +208,6 @@ public static class Wording
         var third = Math.Max(1, known.Count / 3);
         var change = known.TakeLast(third).Average() - known.Take(third).Average();
         return change > 0.04 ? "Slowly rising" : change < -0.04 ? "Slowly falling" : middle > 0.75 ? "High all day" : middle < 0.12 ? "Quiet all day" : "The same all day";
-    }
-
-    /// <summary>A long sentence in two lines of about the same length, as it looks best in large type.</summary>
-    public static string InTwo(string sentence)
-    {
-        if (sentence.Length <= 19 || sentence.Contains('\n')) return sentence;
-        var best = -1;
-        for (var at = sentence.IndexOf(' '); at > 0; at = sentence.IndexOf(' ', at + 1))
-            if (best < 0 || Math.Abs(sentence.Length - 1 - 2 * at) < Math.Abs(sentence.Length - 1 - 2 * best)) best = at;
-        return best < 0 ? sentence : sentence[..best] + "\n" + sentence[(best + 1)..];
     }
 
     public static (string Title, string More) Story(Past past)

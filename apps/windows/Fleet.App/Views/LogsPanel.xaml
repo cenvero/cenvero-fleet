@@ -9,26 +9,27 @@
     <Grid>
         <Grid>
             <Grid.RowDefinitions>
-                <RowDefinition Height="72" />
+                <RowDefinition Height="48" />
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
-            <Grid>
-                <ComboBox x:Name="Units" MinWidth="280" VerticalAlignment="Top" SelectionChanged="Choose" AutomationProperties.Name="Service" />
-                <StackPanel x:Name="Live" Margin="0,13,0,0" HorizontalAlignment="Right" VerticalAlignment="Top" Orientation="Horizontal" Spacing="12" Visibility="Collapsed">
-                    <c:Light Health="Ok" />
+            <Grid Padding="20,0">
+                <ComboBox x:Name="Units" MinWidth="240" VerticalAlignment="Center" SelectionChanged="Choose" AutomationProperties.Name="Service" />
+                <StackPanel x:Name="Live" HorizontalAlignment="Right" VerticalAlignment="Center" Orientation="Horizontal" Spacing="8" Visibility="Collapsed">
+                    <c:StatusSign Health="Ok" />
                     <TextBlock Style="{StaticResource Reading}" Text="Live" />
                 </StackPanel>
             </Grid>
-            <ListView x:Name="Lines" Grid.Row="1" Margin="-14,0" KeyDown="Key" SelectionMode="Extended" AutomationProperties.Name="Log">
+            <ListView x:Name="Lines" Grid.Row="1" BorderBrush="{ThemeResource Line}" BorderThickness="0,1,0,0" Padding="0,6" KeyDown="Key" SelectionMode="Extended" AutomationProperties.Name="Log">
                 <ListView.ItemsPanel>
                     <ItemsPanelTemplate>
                         <ItemsStackPanel ItemsUpdatingScrollMode="KeepLastItemInView" />
                     </ItemsPanelTemplate>
                 </ListView.ItemsPanel>
                 <ListView.ItemContainerStyle>
-                    <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
-                        <Setter Property="MinHeight" Value="28" />
-                        <Setter Property="Padding" Value="14,3,14,3" />
+                    <Style TargetType="ListViewItem" BasedOn="{StaticResource OpenRow}">
+                        <Setter Property="MinHeight" Value="20" />
+                        <Setter Property="Padding" Value="20,0,20,0" />
+                        <Setter Property="BorderThickness" Value="0" />
                         <Setter Property="HorizontalContentAlignment" Value="Stretch" />
                     </Style>
                 </ListView.ItemContainerStyle>
@@ -51,7 +52,6 @@
                 </ListView.ContextFlyout>
             </ListView>
             <StackPanel x:Name="Nothing" Grid.Row="1" MaxWidth="420" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8" Visibility="Collapsed">
-                <FontIcon FontSize="34" Foreground="{ThemeResource InkText3}" Glyph="&#xE8A5;" />
                 <TextBlock HorizontalAlignment="Center" Style="{StaticResource CardTitle}" Text="No log to show" />
                 <TextBlock x:Name="Why" HorizontalTextAlignment="Center" Style="{StaticResource Reading}" TextWrapping="Wrap" />
             </StackPanel>

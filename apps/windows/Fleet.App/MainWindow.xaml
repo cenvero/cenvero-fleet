@@ -6,7 +6,6 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:c="using:Fleet.App.Controls"
-    xmlns:local="using:Fleet.App"
     xmlns:v="using:Fleet.App.Views"
     Title="Fleet">
     <Window.SystemBackdrop>
@@ -14,12 +13,14 @@
     </Window.SystemBackdrop>
     <Grid x:Name="Root" KeyboardAcceleratorPlacementMode="Hidden">
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
+            <RowDefinition Height="48" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
         <Grid.KeyboardAccelerators>
             <KeyboardAccelerator Key="K" Invoked="SearchKey" Modifiers="Control" />
+            <KeyboardAccelerator Key="F" Invoked="FilterKey" Modifiers="Control" />
             <KeyboardAccelerator Key="N" Invoked="AddKey" Modifiers="Control" />
+            <KeyboardAccelerator Key="J" Invoked="JobsKey" Modifiers="Control" />
             <KeyboardAccelerator Key="Number1" Invoked="PageKey" Modifiers="Control" />
             <KeyboardAccelerator Key="Number2" Invoked="PageKey" Modifiers="Control" />
             <KeyboardAccelerator Key="Number3" Invoked="PageKey" Modifiers="Control" />
@@ -27,103 +28,166 @@
             <KeyboardAccelerator Key="Number5" Invoked="PageKey" Modifiers="Control" />
             <KeyboardAccelerator Key="Number6" Invoked="PageKey" Modifiers="Control" />
             <KeyboardAccelerator Key="Left" Invoked="BackKey" Modifiers="Menu" />
+            <KeyboardAccelerator Key="Right" Invoked="ForwardKey" Modifiers="Menu" />
         </Grid.KeyboardAccelerators>
 
-        <Border Grid.RowSpan="2" Background="{ThemeResource Canvas}" />
-        <c:Backdrop Grid.RowSpan="2" />
+        <!-- Only the title bar and the side bar let a little of the desktop through -->
         <v:WelcomeView x:Name="Welcome" Grid.RowSpan="2" />
 
-        <TitleBar x:Name="Bar" Title="Fleet" BackRequested="BarBack" IsBackButtonVisible="False" IsPaneToggleButtonVisible="True" PaneToggleRequested="TogglePane">
-            <TitleBar.IconSource>
-                <ImageIconSource ImageSource="ms-appx:///Assets/Fleet.png" />
-            </TitleBar.IconSource>
-            <TitleBar.RightHeader>
-                <StackPanel x:Name="Tools" Margin="0,0,14,0" Orientation="Horizontal" Spacing="10">
-                    <Button x:Name="SearchButton" Width="38" Height="38" Click="OpenSearch" CornerRadius="19" Style="{StaticResource RoundButton}" AutomationProperties.Name="Search" ToolTipService.ToolTip="Find a server or something to do (Ctrl+K)">
-                        <FontIcon FontSize="15" Glyph="&#xE721;" />
+        <TitleBar x:Name="Bar" IsBackButtonVisible="False" IsPaneToggleButtonVisible="True" PaneToggleRequested="TogglePane">
+            <TitleBar.LeftHeader>
+                <StackPanel x:Name="Crumbs" Orientation="Horizontal" Spacing="2">
+                    <StackPanel x:Name="Brand" Orientation="Horizontal" Spacing="9">
+                        <Image Width="16" Height="16" VerticalAlignment="Center" Source="ms-appx:///Assets/Fleet.png" AutomationProperties.AccessibilityView="Raw" />
+                        <TextBlock x:Name="BrandText" VerticalAlignment="Center" Style="{StaticResource Quiet}" Text="Fleet" />
+                    </StackPanel>
+                    <Button x:Name="BackButton" Width="28" Padding="0" Height="28" HorizontalContentAlignment="Center" Click="BackClicked" IsEnabled="False" Style="{StaticResource QuietButton}" AutomationProperties.Name="Back" ToolTipService.ToolTip="Back (Alt+Left)">
+                        <FontIcon FontSize="12" Glyph="&#xE76B;" />
                     </Button>
-                    <Button x:Name="JobsButton" Width="38" Height="38" Click="ToggleJobs" CornerRadius="19" Style="{StaticResource RoundButton}" AutomationProperties.Name="What was done" ToolTipService.ToolTip="What the servers were asked to do">
-                        <Grid>
-                            <FontIcon x:Name="JobsIcon" FontSize="15" Glyph="&#xE9D5;" />
-                            <ProgressRing x:Name="JobsRing" Width="20" Height="20" MinWidth="20" MinHeight="20" Background="{ThemeResource Soft}" IsActive="True" IsIndeterminate="False" Maximum="1" Visibility="Collapsed" />
+                    <Button x:Name="ForwardButton" Width="28" Padding="0" Height="28" HorizontalContentAlignment="Center" Click="ForwardClicked" IsEnabled="False" Style="{StaticResource QuietButton}" AutomationProperties.Name="Forward" ToolTipService.ToolTip="Forward (Alt+Right)">
+                        <FontIcon FontSize="12" Glyph="&#xE76C;" />
+                    </Button>
+                    <Button x:Name="ParentButton" Margin="4,0,-6,0" Padding="6,2,6,4" VerticalAlignment="Center" Click="ParentClicked" Style="{StaticResource QuietButton}" Visibility="Collapsed">
+                        <TextBlock x:Name="ParentText" Style="{StaticResource Sentence}" Foreground="{ThemeResource InkText3}" FontWeight="Normal" />
+                    </Button>
+                    <TextBlock x:Name="Slash" Margin="4,0,4,2" VerticalAlignment="Center" Style="{StaticResource Sentence}" Foreground="{ThemeResource InkText3}" FontWeight="Normal" Text="/" Visibility="Collapsed" />
+                    <c:StatusSign x:Name="PlaceSign" Margin="2,0,3,0" Visibility="Collapsed" />
+                    <TextBlock x:Name="PlaceText" Margin="4,0,0,2" MaxWidth="360" VerticalAlignment="Center" Style="{StaticResource Sentence}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" AutomationProperties.HeadingLevel="Level1" />
+                </StackPanel>
+            </TitleBar.LeftHeader>
+            <TitleBar.RightHeader>
+                <StackPanel x:Name="Tools" Margin="0,0,8,0" Orientation="Horizontal" Spacing="4">
+                    <ContentPresenter x:Name="PlaceTools" Margin="0,0,8,0" VerticalAlignment="Center" />
+                    <Button x:Name="SearchButton" Width="220" Height="28" Padding="9,0,9,1" VerticalAlignment="Center" HorizontalContentAlignment="Stretch" Background="{ThemeResource Field}" BorderBrush="{ThemeResource TileEdge}" Click="OpenSearch" AutomationProperties.Name="Search or run" ToolTipService.ToolTip="Find a server or something to do (Ctrl+K)">
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <FontIcon FontSize="13" Foreground="{ThemeResource InkText2}" Glyph="&#xE721;" />
+                            <TextBlock x:Name="SearchText" Grid.Column="1" VerticalAlignment="Center" Foreground="{ThemeResource InkText3}" Style="{StaticResource Plain}" Text="Search or run" />
+                            <TextBlock x:Name="SearchKeyText" Grid.Column="2" VerticalAlignment="Center" Style="{StaticResource Quiet}" FontSize="11" Text="Ctrl+K" />
                         </Grid>
                     </Button>
-                    <Button Width="38" Height="38" Click="AddClicked" CornerRadius="19" Style="{StaticResource RoundButton}" AutomationProperties.Name="Add a server" ToolTipService.ToolTip="Add a server (Ctrl+N)">
-                        <FontIcon FontSize="15" Glyph="&#xE710;" />
+                    <Button Width="28" Padding="0" Height="28" Margin="4,0,0,0" HorizontalContentAlignment="Center" Click="AddClicked" Style="{StaticResource QuietButton}" AutomationProperties.Name="Add a server" ToolTipService.ToolTip="Add a server (Ctrl+N)">
+                        <FontIcon FontSize="14" Glyph="&#xE710;" />
+                    </Button>
+                    <Button x:Name="SideButton" Width="28" Padding="0" Height="28" HorizontalContentAlignment="Center" Click="ToggleSide" Style="{StaticResource QuietButton}" AutomationProperties.Name="Details" ToolTipService.ToolTip="Show or hide the details">
+                        <Viewbox Width="16" Height="16">
+                            <!-- A window with a part at its side -->
+                            <PathIcon Data="F0 M3.5,2.5 H12.5 A2,2 0 0 1 14.5,4.5 V11.5 A2,2 0 0 1 12.5,13.5 H3.5 A2,2 0 0 1 1.5,11.5 V4.5 A2,2 0 0 1 3.5,2.5 Z M3.5,3.6 A0.9,0.9 0 0 0 2.6,4.5 V11.5 A0.9,0.9 0 0 0 3.5,12.4 H9.4 V3.6 Z M10.5,3.6 V12.4 H12.5 A0.9,0.9 0 0 0 13.4,11.5 V4.5 A0.9,0.9 0 0 0 12.5,3.6 Z" />
+                        </Viewbox>
                     </Button>
                 </StackPanel>
             </TitleBar.RightHeader>
         </TitleBar>
 
-        <NavigationView
-            x:Name="Nav"
-            Loaded="NavLoaded"
-            PaneClosed="PaneChanged"
-            PaneOpened="PaneChanged"
-            Grid.Row="1"
-            CompactModeThresholdWidth="0"
-            ExpandedModeThresholdWidth="1120"
-            IsBackButtonVisible="Collapsed"
-            IsPaneToggleButtonVisible="False"
-            IsTitleBarAutoPaddingEnabled="False"
-            ItemInvoked="Navigate"
-            OpenPaneLength="252">
-            <NavigationView.Resources>
-                <Style TargetType="NavigationViewItem">
-                    <Setter Property="CornerRadius" Value="13" />
-                    <Setter Property="FontSize" Value="15" />
-                    <Setter Property="FontWeight" Value="Medium" />
-                </Style>
-            </NavigationView.Resources>
-            <NavigationView.MenuItems>
-                <NavigationViewItem x:Name="HomeItem" Content="Overview" Tag="home">
-                    <NavigationViewItem.Icon>
-                        <!-- Two units of a rack, as in the app's icon -->
-                        <PathIcon Data="F0 M2,1 H14 A1.5,1.5 0 0 1 15.5,2.5 V5.5 A1.5,1.5 0 0 1 14,7 H2 A1.5,1.5 0 0 1 0.5,5.5 V2.5 A1.5,1.5 0 0 1 2,1 M2,2 A0.5,0.5 0 0 0 1.5,2.5 V5.5 A0.5,0.5 0 0 0 2,6 H14 A0.5,0.5 0 0 0 14.5,5.5 V2.5 A0.5,0.5 0 0 0 14,2 Z M3,3.5 H4.5 V4.5 H3 Z M8.5,3.5 H13 V4.5 H8.5 Z M2,9 H14 A1.5,1.5 0 0 1 15.5,10.5 V13.5 A1.5,1.5 0 0 1 14,15 H2 A1.5,1.5 0 0 1 0.5,13.5 V10.5 A1.5,1.5 0 0 1 2,9 M2,10 A0.5,0.5 0 0 0 1.5,10.5 V13.5 A0.5,0.5 0 0 0 2,14 H14 A0.5,0.5 0 0 0 14.5,13.5 V10.5 A0.5,0.5 0 0 0 14,10 Z M3,11.5 H4.5 V12.5 H3 Z M8.5,11.5 H13 V12.5 H8.5 Z" />
-                    </NavigationViewItem.Icon>
-                </NavigationViewItem>
-                <NavigationViewItem x:Name="ActivityItem" Content="Activity" Tag="activity">
-                    <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE9D9;" />
-                    </NavigationViewItem.Icon>
-                </NavigationViewItem>
-                <NavigationViewItem x:Name="UpdatesItem" Content="Updates" Tag="updates">
-                    <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE896;" />
-                    </NavigationViewItem.Icon>
-                </NavigationViewItem>
-                <NavigationViewItem x:Name="CompareItem" Content="Compare" Tag="compare">
-                    <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xF57C;" />
-                    </NavigationViewItem.Icon>
-                </NavigationViewItem>
-                <NavigationViewItem x:Name="PlaybooksItem" Content="Playbooks" Tag="playbooks">
-                    <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE82D;" />
-                    </NavigationViewItem.Icon>
-                </NavigationViewItem>
-                <NavigationViewItem x:Name="ApprovalsItem" Content="Approvals" Tag="approvals">
-                    <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE8D7;" />
-                    </NavigationViewItem.Icon>
-                    <NavigationViewItem.InfoBadge>
-                        <InfoBadge x:Name="ApprovalsBadge" Style="{StaticResource CountBadge}" />
-                    </NavigationViewItem.InfoBadge>
-                </NavigationViewItem>
-                <NavigationViewItemHeader x:Name="GroupsHeader" Margin="8,18,0,0" FontWeight="Medium" Content="Groups" />
-            </NavigationView.MenuItems>
-            <NavigationView.PaneFooter>
-                <StackPanel Margin="23,8,8,14" Orientation="Horizontal" Spacing="12">
-                    <c:Light x:Name="State" />
-                    <TextBlock x:Name="StateText" Style="{StaticResource Quiet}" FontSize="{StaticResource TypeSmall}" />
-                </StackPanel>
-            </NavigationView.PaneFooter>
-            <Frame x:Name="Pages" Navigated="Navigated" />
-        </NavigationView>
-
-        <Border x:Name="MessageFrame" Grid.Row="1" MaxWidth="620" Margin="24" HorizontalAlignment="Center" VerticalAlignment="Bottom" CornerRadius="20" Shadow="{StaticResource SoftShadow}" Translation="0,0,32" Visibility="Collapsed">
-            <InfoBar x:Name="Message" Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}" Closed="MessageClosed" IsOpen="False" />
-        </Border>
+        <Grid x:Name="Room" Grid.Row="1" SizeChanged="Fit">
+            <Grid x:Name="Stage" HorizontalAlignment="Left" VerticalAlignment="Top">
+                <NavigationView
+                    x:Name="Nav"
+                    CompactModeThresholdWidth="0"
+                    ExpandedModeThresholdWidth="1000"
+                    IsBackButtonVisible="Collapsed"
+                    IsPaneToggleButtonVisible="False"
+                    IsTitleBarAutoPaddingEnabled="False"
+                    ItemInvoked="Navigate"
+                    Loaded="NavLoaded"
+                    OpenPaneLength="222"
+                    PaneClosed="PaneChanged"
+                    PaneOpened="PaneChanged">
+                    <NavigationView.MenuItems>
+                        <NavigationViewItem x:Name="HomeItem" Content="Overview" Tag="home">
+                            <NavigationViewItem.Icon>
+                                <FontIcon Glyph="&#xF0E2;" />
+                            </NavigationViewItem.Icon>
+                        </NavigationViewItem>
+                        <NavigationViewItem x:Name="ServersItem" Content="Servers" Tag="servers">
+                            <NavigationViewItem.Icon>
+                                <!-- Two units of a rack, as in the app's icon -->
+                                <PathIcon Data="F0 M2,1 H14 A1.5,1.5 0 0 1 15.5,2.5 V5.5 A1.5,1.5 0 0 1 14,7 H2 A1.5,1.5 0 0 1 0.5,5.5 V2.5 A1.5,1.5 0 0 1 2,1 M2,2 A0.5,0.5 0 0 0 1.5,2.5 V5.5 A0.5,0.5 0 0 0 2,6 H14 A0.5,0.5 0 0 0 14.5,5.5 V2.5 A0.5,0.5 0 0 0 14,2 Z M3,3.5 H4.5 V4.5 H3 Z M2,9 H14 A1.5,1.5 0 0 1 15.5,10.5 V13.5 A1.5,1.5 0 0 1 14,15 H2 A1.5,1.5 0 0 1 0.5,13.5 V10.5 A1.5,1.5 0 0 1 2,9 M2,10 A0.5,0.5 0 0 0 1.5,10.5 V13.5 A0.5,0.5 0 0 0 2,14 H14 A0.5,0.5 0 0 0 14.5,13.5 V10.5 A0.5,0.5 0 0 0 14,10 Z M3,11.5 H4.5 V12.5 H3 Z" />
+                            </NavigationViewItem.Icon>
+                        </NavigationViewItem>
+                        <NavigationViewItem x:Name="ActivityItem" Content="Activity" Tag="activity">
+                            <NavigationViewItem.Icon>
+                                <FontIcon Glyph="&#xE9D9;" />
+                            </NavigationViewItem.Icon>
+                        </NavigationViewItem>
+                        <NavigationViewItem x:Name="UpdatesItem" Content="Updates" Tag="updates">
+                            <NavigationViewItem.Icon>
+                                <FontIcon Glyph="&#xE896;" />
+                            </NavigationViewItem.Icon>
+                        </NavigationViewItem>
+                        <NavigationViewItem x:Name="ApprovalsItem" Content="Approvals" Tag="approvals">
+                            <NavigationViewItem.Icon>
+                                <FontIcon Glyph="&#xE930;" />
+                            </NavigationViewItem.Icon>
+                        </NavigationViewItem>
+                        <NavigationViewItemHeader x:Name="WorkHeader" Content="Work" Loaded="HeaderLoaded" />
+                        <NavigationViewItem x:Name="PlaybooksItem" Content="Automation" Tag="playbooks">
+                            <NavigationViewItem.Icon>
+                                <FontIcon Glyph="&#xE9F5;" />
+                            </NavigationViewItem.Icon>
+                        </NavigationViewItem>
+                        <NavigationViewItemHeader x:Name="GroupsHeader" Content="Groups" Loaded="HeaderLoaded" />
+                    </NavigationView.MenuItems>
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="28" />
+                        </Grid.RowDefinitions>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Border x:Name="Banner" Grid.ColumnSpan="2" Height="40" Padding="20,0,16,0" Background="{ThemeResource AmberWash}" BorderBrush="{ThemeResource Line}" BorderThickness="0,0,0,1" Visibility="Collapsed">
+                            <StackPanel Orientation="Horizontal" Spacing="9">
+                                <c:StatusSign Health="Attention" />
+                                <TextBlock x:Name="BannerText" VerticalAlignment="Center" Style="{StaticResource Plain}" AutomationProperties.LiveSetting="Polite" />
+                            </StackPanel>
+                        </Border>
+                        <Frame x:Name="Pages" Grid.Row="1" />
+                        <Border x:Name="Side" Grid.Row="1" Grid.Column="1" Width="306" Background="{ThemeResource Canvas}" BorderBrush="{ThemeResource Line}" BorderThickness="1,0,0,0">
+                            <ScrollViewer x:Name="SideScroller" Padding="18,18,18,4" Style="{StaticResource PageScroller}" IsTabStop="False">
+                                <ContentPresenter x:Name="SidePlace" HorizontalContentAlignment="Stretch" />
+                            </ScrollViewer>
+                        </Border>
+                        <Border x:Name="MessageFrame" Grid.Row="1" Grid.ColumnSpan="2" MaxWidth="620" Margin="20,20,20,14" HorizontalAlignment="Center" VerticalAlignment="Bottom" CornerRadius="10" Shadow="{StaticResource SoftShadow}" Translation="0,0,32" Visibility="Collapsed">
+                            <InfoBar x:Name="Message" Background="{ThemeResource Raise}" Closed="MessageClosed" CornerRadius="10" IsOpen="False" />
+                        </Border>
+                        <Border Grid.Row="2" Grid.ColumnSpan="2" Padding="8,0,20,0" BorderBrush="{ThemeResource Line}" BorderThickness="0,1,0,0">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Orientation="Horizontal" AutomationProperties.Name="Status">
+                                    <Button Height="27" Padding="12,0" Click="ShowController" CornerRadius="0" Style="{StaticResource QuietButton}" x:Name="StateButton">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <c:StatusSign x:Name="State" Health="Ok" />
+                                            <TextBlock x:Name="StateText" Style="{StaticResource Plain}" Foreground="{ThemeResource InkText2}" FontSize="12.5" />
+                                        </StackPanel>
+                                    </Button>
+                                    <Rectangle Width="1" Fill="{ThemeResource Line}" />
+                                    <Button x:Name="JobsButton" Height="27" Padding="12,0" Click="ToggleJobs" CornerRadius="0" Style="{StaticResource QuietButton}" ToolTipService.ToolTip="What the servers were asked to do (Ctrl+J)">
+                                        <TextBlock x:Name="JobsText" Style="{StaticResource Plain}" Foreground="{ThemeResource InkText2}" FontSize="12.5" />
+                                    </Button>
+                                    <Rectangle Width="1" Fill="{ThemeResource Line}" />
+                                    <Button x:Name="WaitingButton" Height="27" Padding="12,0" Click="ShowWaiting" CornerRadius="0" Style="{StaticResource QuietButton}">
+                                        <TextBlock x:Name="WaitingText" Style="{StaticResource Plain}" Foreground="{ThemeResource InkText2}" FontSize="12.5" />
+                                    </Button>
+                                    <Rectangle x:Name="WaitingLine" Width="1" Fill="{ThemeResource Line}" />
+                                    <TextBlock x:Name="ProgressText" Margin="12,0" VerticalAlignment="Center" Style="{StaticResource Plain}" Foreground="{ThemeResource InkText2}" FontSize="12.5" AutomationProperties.LiveSetting="Polite" />
+                                </StackPanel>
+                                <TextBlock x:Name="AgeText" Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource Quiet}" FontSize="12.5" Typography.NumeralAlignment="Tabular" ToolTipService.ToolTip="When the newest readings came in" />
+                            </Grid>
+                        </Border>
+                    </Grid>
+                </NavigationView>
+            </Grid>
+        </Grid>
         <v:SearchView x:Name="Search" Grid.RowSpan="2" Visibility="Collapsed" />
     </Grid>
 </Window>

@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Cenvero / Shubhdeep Singh
+
+using Xunit;
+
+namespace Fleet.Core.Tests;
+
+public sealed class JudgingTests
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 26, 14, 41, 0, TimeSpan.Zero);
+
+    private static Server Server(string name, double? disk = 0.4, Health health = Health.Ok) => new(name, "Production", "Debian 13", "", health, 0.4, 0.5, disk, "2 days", []);
+    private static Insight Insight(string server, InsightKind kind, string title, string detail = "") => new(server + kind, server, kind, title, detail, [], []);
+    private static Activity Event(string server, ActivityKind kind, int minutesAgo, string title = "", string detail = "") => new(Now.AddMinutes(-minutesAgo), kind, server, title, detail);
+    private static Past Events(params Activity[] events) => new(Now.AddDays(-1), Now, [], [.. events.OrderBy(e => e.At)]);
+
+    [Fact]
+    public void TheUsualRangeNeedsEnoughReadings()
+    {
+        Assert.Null(Reading.Range([.. Enumerable.Repeat<double?>(0.4, 11), null, null]));
+        // One peak and one gap do not make the range wider.
+        var range = Reading.Range([0.95, null, .. Enumerable.Range(0, 20).Select(i => (double?)(0.30 + i * 0.01))]);
+        Assert.NotNull(range);
+        Assert.InRange(range.Value.Low, 0.31, 0.33);
+        Assert.InRange(range.Value.High, 0.46, 0.49);
+        Assert.True(new Reading(0.91, Limits.Disk).IsHigh);
+        Assert.False(new Reading(null, Limits.Disk).IsHigh);
+        Assert.Equal("91%, above the limit of 85%, usually 58% to 63%", new Reading(0.91, 0.85, (0.58, 0.63)).Words);
+        Assert.Equal("no reading", new Reading(null, 0.85).Words);
+    }
+
+    [Fact]
+    public void AProblemSaysWhatAndSinceWhen()
+    {
+        List<Server> servers = [Server("db-01", 0.91), Server("backup-01", null, Health.Offline), Server("web-01")];
+        var lines = Problem.Of(
+            [Insight("db-01", InsightKind.DiskFull, "db-01 will be full in about 3 days", "It grew."), Insight("backup-01", InsightKind.Offline, "backup-01 stopped answering", "Restarted before."), Insight("gone-01", InsightKind.Alert, "gone")],
+            servers, Events(Event("backup-01", ActivityKind.Offline, 169), Event("db-01", ActivityKind.Alert, 331, "Disk above 85%")), Now);
+        Assert.Equal(["backup-01", "db-01"], lines.Select(l => l.Name));
+        Assert.Equal((true, $"Unreachable since {Wording.Clock(Now.AddMinutes(-169))}", "Restarted before.", "2 h 49 min"), (lines[0].IsLost, lines[0].Text, lines[0].Why, lines[0].Since));
+        Assert.Equal((false, "Disk 91%, full in about 3 days"), (lines[1].IsLost, lines[1].Text));
+        Assert.StartsWith("since ", lines[1].Since);
+        Assert.Equal("Uses much memory", Problem.Title(Insight("web-01", InsightKind.Alert, "web-01 uses much memory"), Server("web-01")));
+    }
+
+    /// <summary>One cable that was pulled is one problem, not seven.</summary>
+    [Fact]
+    public void WhatWasLostTogetherIsOneProblem()
+    {
+        List<Server> servers = [.. Enumerable.Range(1, 15).Select(i => Server($"web-{i:00}", null, Health.Offline)), Server("db-01", null, Health.Offline)];
+        List<Insight> insights = [.. servers.Select(s => Insight(s.Name, InsightKind.Offline, $"{s.Name} stopped answering"))];
+        var lines = Problem.Of(insights, servers, Events([.. servers.SkipLast(1).Select((s, i) => Event(s.Name, ActivityKind.Offline, 60 + i / 10)), Event("db-01", ActivityKind.Offline, 5)]), Now);
+        Assert.Equal(2, lines.Count);
+        Assert.Equal((15, "15 servers"), (lines[0].Servers.Count, lines[0].Name));
+        Assert.StartsWith("15 servers lost their connection at ", lines[0].Text);
+        Assert.EndsWith(" and 3 more", lines[0].Why);
+        Assert.Equal("db-01", lines[1].Name);
+        // Of several alerts the one about the disk says since when.
+        var full = Problem.Of([Insight("db-01", InsightKind.DiskFull, "db-01 will be full in about 3 days")], [Server("db-01", 0.91)], Events(new(Now.AddMinutes(-300), ActivityKind.Alert, "db-01", "Disk above 85%", ""), new(Now.AddMinutes(-40), ActivityKind.Alert, "db-01", "node-exporter failed", "")), Now);
+        Assert.Equal($"since {Wording.Moment(Now.AddMinutes(-300), Now)}", full[0].Since);
+        // Two at once are still two; without a time nothing is guessed.
+        Assert.Equal(2, Problem.Of(insights.Take(2), servers, Events(Event("web-01", ActivityKind.Offline, 9), Event("web-02", ActivityKind.Offline, 9)), Now).Count);
+        Assert.Equal(["Unreachable", ""], new[] { Problem.Of(insights.Take(5), servers, Events(), Now)[0] }.SelectMany(l => new[] { l.Text, l.Since }));
+        Assert.Equal(5, Problem.Of(insights.Take(5), servers, Events(), Now).Count);
+    }
+
+    [Fact]
+    public void NewsSinceSomebodyLooked()
+    {
+        var (now, before) = News.Since(Events(
+            Event("web-01", ActivityKind.Deploy, 500, "Release 4.12"), Event("web-02", ActivityKind.Deploy, 500, "Release 4.12"), Event("backup-01", ActivityKind.Offline, 169, "backup-01"),
+            Event("db-01", ActivityKind.Playbook, 160, "Playbook failed", "patch-debian.yml"), Event("cache-01", ActivityKind.Reboot, 20, "cache-01")), Now.AddMinutes(-180));
+        Assert.Equal([("backup-01 lost", "", true), ("Playbook failed", "patch-debian.yml", false), ("cache-01 restarted", "", false)], now.Select(n => (n.Text, n.Where, n.IsTrouble)));
+        Assert.Equal(("Release 4.12", "2 servers"), (Assert.Single(before).Text, before[0].Where));
+        Assert.Equal(["web-01", "web-02"], before[0].Servers);
+    }
+
+    [Theory]
+    [InlineData(41, "41 s")]
+    [InlineData(18 * 60, "18 min")]
+    [InlineData(10140, "2 h 49 min")]
+    [InlineData(7200, "2 h")]
+    [InlineData(100000, "1 day")]
+    [InlineData(300000, "3 days")]
+    public void SpansInWords(int seconds, string words) => Assert.Equal(words, Wording.Span(TimeSpan.FromSeconds(seconds)));
+
+    [Fact]
+    public void TheFleetInPlainSentences()
+    {
+        List<Server> servers = [Server("db-01", 0.91), Server("backup-01", null, Health.Offline), .. Enumerable.Range(1, 10).Select(i => Server($"web-{i:00}"))];
+        var problems = Problem.Of([Insight("db-01", InsightKind.DiskFull, "db-01 will be full in about 3 days"), Insight("backup-01", InsightKind.Offline, "backup-01 stopped answering")], servers, Events(), Now);
+        Assert.Equal(("Ten of your twelve servers are fine", "One cannot be reached, and one runs out of space in about 3 days"), Plainly.Fleet(servers, problems));
+        Assert.Equal(("All ten of your servers are fine", ""), Plainly.Fleet(servers[2..], []));
+        Assert.Equal(("Your server is fine", ""), Plainly.Fleet(servers[2..3], []));
+        Assert.Equal(("No servers yet", "Add the first one, and it shows up here"), Plainly.Fleet([], []));
+        Assert.Equal(("One of your two servers is fine", "One needs a look"), Plainly.Fleet([Server("a"), Server("b", 0.4, Health.Attention)], []));
+        // Lost without a word from the daemon counts, too, and nothing is counted twice.
+        Assert.Equal(("Your server needs you", "One cannot be reached"), Plainly.Fleet(servers[1..2], []));
+        Assert.Equal(("None of your servers is fine", "One cannot be reached, and one runs out of space in about 3 days"), Plainly.Fleet(servers[..2], problems));
+        var mixed = Problem.Of([Insight("web-01", InsightKind.Memory, "low"), Insight("web-02", InsightKind.ServiceFailed, "nginx has failed"), Insight("web-03", InsightKind.Alert, "odd"), Insight("web-04", InsightKind.Alert, "odd")], servers, Events(), Now);
+        Assert.Equal("One cannot be reached, one is short of memory, on one a service has failed, and two need a look", Plainly.Fleet(servers, mixed).More);
+        Assert.All(new[] { InsightKind.Offline, InsightKind.DiskFull, InsightKind.Memory, InsightKind.ServiceFailed }, kind => Assert.NotEmpty(Plainly.Matters(kind)));
+    }
+
+    private static List<(string, IReadOnlyList<string>)> Groups(params int[] counts) => [.. counts.Select((count, g) => ($"g{g}", (IReadOnlyList<string>)[.. Enumerable.Range(0, count).Select(i => $"s{g}-{i}")]))];
+
+    [Theory]
+    [InlineData(912, 7, 3, 2)]
+    [InlineData(700, 7, 3, 2)]
+    [InlineData(700, 1, 1, 1)]
+    [InlineData(1300, 12, 1, 1, 6)]
+    public void TheTreeHasRoomForEveryServer(double width, params int[] counts)
+    {
+        var tree = TreeShape.Of(Groups(counts), width);
+        Assert.NotNull(tree);
+        Assert.False(tree.IsFolded);
+        Assert.Equal(counts, tree.Groups.Select(g => g.Servers.Count));
+        List<double> places = [.. tree.Groups.SelectMany(g => g.Servers).Select(s => s.X)];
+        Assert.Equal(places.Order(), places);
+        Assert.All(places.Zip(places.Skip(1)), pair => Assert.True(pair.Second - pair.First >= 2 * TreeShape.Radius));
+        Assert.All(tree.Groups, g => Assert.True(g.Width >= 111));
+        Assert.All(tree.Groups, g => Assert.InRange(g.X, 0, width));
+        // Each line ends at its circle.
+        Assert.All(tree.Groups.SelectMany(g => g.Servers), s => Assert.Equal((s.X, TreeShape.RowServers - TreeShape.Radius), (s.Line.X3, s.Line.Y3)));
+    }
+
+    [Fact]
+    public void TheTreeFoldsWithManyServersAndGoesWithoutRoom()
+    {
+        var many = TreeShape.Of(Groups(100, 120, 80), 912);
+        Assert.NotNull(many);
+        Assert.True(many.IsFolded);
+        Assert.All(many.Groups, g => Assert.Empty(g.Servers));
+        Assert.Equal(912 / 2.0, many.Groups[1].X, 3);
+        Assert.Null(TreeShape.Of(Groups(7, 3, 2), 540));
+        Assert.Null(TreeShape.Of([], 900));
+        Assert.Null(TreeShape.Of(Groups([.. Enumerable.Repeat(30, 20)]), 900));
+        Assert.False(TreeShape.Of(Groups(7, 3, 2), 660)?.HasNames ?? false);
+    }
+
+    [Fact]
+    public void ASignalKeepsItsSpeed()
+    {
+        var (points, length) = new Curve(450, 60, 450, 100, 100, 84, 100, 109).Even(24);
+        Assert.Equal((24, (450.0, 60.0)), (points.Count, points[0]));
+        Assert.Equal(100, points[^1].X, 3);
+        Assert.All(points.Zip(points.Skip(1)), pair => Assert.InRange(Math.Sqrt(Math.Pow(pair.Second.X - pair.First.X, 2) + Math.Pow(pair.Second.Y - pair.First.Y, 2)), length / 23 * 0.9, length / 23 * 1.1));
+    }
+}

@@ -46,7 +46,7 @@ public sealed partial class TerminalPanel : UserControl
     public TerminalPanel()
     {
         InitializeComponent();
-        Web.DefaultBackgroundColor = Controls.Paint.Rgb(0x161714);
+        Web.DefaultBackgroundColor = Controls.Paint.Rgb(0x121213);
     }
 
     /// <summary>Ends the shell and the browser it is shown in, with its processes.</summary>

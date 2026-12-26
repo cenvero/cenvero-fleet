@@ -32,13 +32,13 @@
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock MinWidth="72" VerticalAlignment="Center" Style="{StaticResource Figures}" FontSize="16" Foreground="{ThemeResource InkText3}" Text="{x:Bind At}" />
-                            <c:Light Grid.Column="1" Health="{x:Bind Health}" />
+                            <TextBlock MinWidth="72" VerticalAlignment="Center" Style="{StaticResource Figures}" FontSize="14" Foreground="{ThemeResource InkText3}" Text="{x:Bind At}" />
+                            <c:StatusSign Grid.Column="1" Health="{x:Bind Health}" />
                             <StackPanel Grid.Column="2" VerticalAlignment="Center" Orientation="Horizontal" Spacing="7">
                                 <TextBlock Style="{StaticResource RowName}" Text="{x:Bind Title}" />
                                 <TextBlock MaxWidth="460" Style="{StaticResource Reading}" FontSize="{StaticResource TypeRow}" Text="{x:Bind Detail}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" ToolTipService.ToolTip="{x:Bind Detail}" />
                                 <Button Margin="-2,-6" Padding="8" Style="{StaticResource QuietButton}" Visibility="{x:Bind HasExact}" AutomationProperties.Name="What exactly" ToolTipService.ToolTip="What exactly">
-                                    <FontIcon FontSize="15" Foreground="{ThemeResource InkText3}" Glyph="&#xE946;" />
+                                    <FontIcon FontSize="14" Foreground="{ThemeResource InkText3}" Glyph="&#xE946;" />
                                     <Button.Flyout>
                                         <Flyout>
                                             <TextBlock MaxWidth="480" Style="{StaticResource Code}" FontSize="{StaticResource TypeSmall}" IsTextSelectionEnabled="True" Text="{x:Bind Exact}" TextWrapping="Wrap" />
@@ -66,7 +66,7 @@
                 </ItemsControl.ItemTemplate>
             </ItemsControl>
             <StackPanel x:Name="Help" Margin="0,26,0,0" Orientation="Horizontal" Spacing="{StaticResource GapButtons}" Visibility="Collapsed">
-                <Button Click="Reconnect" Content="Try to reconnect" Style="{StaticResource NeedAction}" />
+                <Button Click="Reconnect" Content="Reconnect" Style="{StaticResource NeedAction}" />
                 <Button x:Name="OpenButton" VerticalAlignment="Center" Click="Open" />
             </StackPanel>
         </c:OpenPage>

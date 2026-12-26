@@ -157,11 +157,11 @@ public sealed class Service
     public bool Failed { get; set; }
     public bool Tracked { get; set; }
     [JsonIgnore]
-    public string Title => Known.Service(Name);
+    public string Title => Known.Unit(Name);
     [JsonIgnore]
     public bool IsRunning => !Failed && ActiveState == "active";
     [JsonIgnore]
-    public string StateWords => Failed ? "Has failed" : IsRunning ? "Running" : "Not running";
+    public string StateWords => Failed ? "Failed" : IsRunning ? "Running" : "Not running";
 }
 
 public sealed class Services

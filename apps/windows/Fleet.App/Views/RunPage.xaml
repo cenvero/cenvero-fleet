@@ -11,13 +11,13 @@
         <c:OpenPage>
             <v:PageHeader x:Name="Header" />
             <v:ServerPicker x:Name="Picker" Margin="0,48,0,14" HorizontalAlignment="Left" />
-            <Border x:Name="Well" Height="72" Padding="26,0,12,0" CornerRadius="36" Style="{StaticResource FieldBox}">
+            <Border x:Name="Well" Height="44" Padding="14,0,8,0" CornerRadius="6" Style="{StaticResource FieldBox}">
                 <Grid ColumnSpacing="14">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <TextBox x:Name="Line" Height="70" Padding="0,22,0,0" FontSize="{StaticResource TypeName}" GotFocus="Lit" KeyDown="Key" LostFocus="Unlit" PlaceholderText="What should the servers run?" Style="{StaticResource BareTextBox}" TextChanged="Typed" AutomationProperties.Name="Command" />
+                    <TextBox x:Name="Line" Height="42" Padding="0,11,0,0" FontSize="{StaticResource TypeName}" GotFocus="Lit" KeyDown="Key" LostFocus="Unlit" PlaceholderText="What should the servers run?" Style="{StaticResource BareTextBox}" TextChanged="Typed" AutomationProperties.Name="Command" />
                     <Button x:Name="RunButton" Grid.Column="1" MinWidth="104" VerticalAlignment="Center" Click="Run" Content="Run" Style="{StaticResource TitleAccentButton}" />
                     <Button x:Name="StopButton" Grid.Column="1" MinWidth="104" VerticalAlignment="Center" Click="Stop" Content="Stop" Style="{StaticResource TitleButton}" Visibility="Collapsed" />
                 </Grid>

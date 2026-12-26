@@ -7,73 +7,100 @@
     xmlns:c="using:Fleet.App.Controls">
 
     <!--
-        The one place for colors, type, sizes and corners. Space keeps things apart, not lines:
-        only what one can open or decide about has a surface of its own. High contrast uses the
-        colors the user has chosen, and there every surface has its edge again.
+        The one place for colors, type and sizes. Quiet until it matters: everything that is as it
+        should be is grey, and only red (lost or failed) and amber (needs a look soon) are colors.
+        High contrast uses the colors the user has chosen.
     -->
     <ResourceDictionary.ThemeDictionaries>
         <ResourceDictionary x:Key="Default">
             <!-- The window: a little of the desktop shows through, no more than keeps the text readable -->
-            <SolidColorBrush x:Key="Canvas" Color="#F20F100E" />
+            <SolidColorBrush x:Key="Canvas" Color="#1C1C1D" />
             <!-- What one can open or decide about -->
-            <SolidColorBrush x:Key="Tile" Color="#0BFFFFFF" />
-            <SolidColorBrush x:Key="TileLifted" Color="#13FFFFFF" />
-            <SolidColorBrush x:Key="TileEdge" Color="Transparent" />
-            <SolidColorBrush x:Key="Field" Color="#0FFFFFFF" />
-            <SolidColorBrush x:Key="FieldOver" Color="#17FFFFFF" />
-            <SolidColorBrush x:Key="Soft" Color="#1AFFFFFF" />
-            <SolidColorBrush x:Key="SoftOver" Color="#26FFFFFF" />
-            <SolidColorBrush x:Key="SoftPressed" Color="#12FFFFFF" />
+            <SolidColorBrush x:Key="Tile" Color="Transparent" />
+            <SolidColorBrush x:Key="TileLifted" Color="#0AFFFFFF" />
+            <SolidColorBrush x:Key="TileEdge" Color="#13FFFFFF" />
+            <SolidColorBrush x:Key="Field" Color="#0AFFFFFF" />
+            <SolidColorBrush x:Key="FieldOver" Color="#12FFFFFF" />
+            <SolidColorBrush x:Key="Soft" Color="#262628" />
+            <SolidColorBrush x:Key="SoftOver" Color="#303033" />
+            <SolidColorBrush x:Key="SoftPressed" Color="#222224" />
             <SolidColorBrush x:Key="Chosen" Color="#16FFFFFF" />
-            <SolidColorBrush x:Key="SegmentOn" Color="#21FFFFFF" />
-            <SolidColorBrush x:Key="Line" Color="#0EFFFFFF" />
+            <SolidColorBrush x:Key="SegmentOn" Color="#16FFFFFF" />
+            <SolidColorBrush x:Key="Line" Color="#13FFFFFF" />
             <!-- Text -->
-            <SolidColorBrush x:Key="InkText" Color="#F6F4EC" />
-            <SolidColorBrush x:Key="InkText2" Color="#A9AAA1" />
-            <SolidColorBrush x:Key="InkText3" Color="#8F9087" />
-            <SolidColorBrush x:Key="InkChosen" Color="#FFFFFF" />
-            <SolidColorBrush x:Key="InkSwitch" Color="#FFFFFF" />
-            <SolidColorBrush x:Key="InkAccent" Color="#FF8B48" />
-            <SolidColorBrush x:Key="OnAccent" Color="#1C0F07" />
-            <SolidColorBrush x:Key="AccentFill" Color="#FF8B48" />
-            <SolidColorBrush x:Key="AccentOver" Color="#FF9C63" />
-            <SolidColorBrush x:Key="InkRed" Color="#FF7A72" />
-            <SolidColorBrush x:Key="InkGreen" Color="#5BE49B" />
+            <SolidColorBrush x:Key="InkText" Color="#EDEDEF" />
+            <SolidColorBrush x:Key="InkText2" Color="#A6A6AB" />
+            <SolidColorBrush x:Key="InkText3" Color="#85858B" />
+            <SolidColorBrush x:Key="InkChosen" Color="#EDEDEF" />
+            <SolidColorBrush x:Key="InkSwitch" Color="#EDEDEF" />
+            <SolidColorBrush x:Key="InkAccent" Color="#EDEDEF" />
+            <SolidColorBrush x:Key="OnAccent" Color="#1C1C1D" />
+            <SolidColorBrush x:Key="AccentFill" Color="#EDEDEF" />
+            <SolidColorBrush x:Key="AccentOver" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="InkRed" Color="#F27067" />
+            <SolidColorBrush x:Key="InkGreen" Color="#A6A6AB" />
             <!-- Signs of the kinds of steps -->
-            <SolidColorBrush x:Key="SignFill" Color="#21FF8B48" />
-            <SolidColorBrush x:Key="InkSign" Color="#FF9E64" />
-            <SolidColorBrush x:Key="StepLine" Color="#38FF8B48" />
+            <SolidColorBrush x:Key="SignFill" Color="#0AFFFFFF" />
+            <SolidColorBrush x:Key="InkSign" Color="#A6A6AB" />
+            <SolidColorBrush x:Key="StepLine" Color="#24FFFFFF" />
             <!-- Lights -->
-            <SolidColorBrush x:Key="LightGreen" Color="#5BE49B" />
-            <SolidColorBrush x:Key="LightRed" Color="#FF7A72" />
-            <SolidColorBrush x:Key="LightOff" Color="#8F9087" />
-            <SolidColorBrush x:Key="Slat" Color="#1AFFFFFF" />
-            <SolidColorBrush x:Key="SlatLit" Color="#FF8B48" />
-            <SolidColorBrush x:Key="SlatBright" Color="#FFC79E" />
-            <SolidColorBrush x:Key="Cable" Color="#5D5E57" />
-            <SolidColorBrush x:Key="CableEnd" Color="#FFC79E" />
-            <SolidColorBrush x:Key="CableBad" Color="#FF7A72" />
+            <SolidColorBrush x:Key="LightGreen" Color="#85858B" />
+            <SolidColorBrush x:Key="LightRed" Color="#F27067" />
+            <SolidColorBrush x:Key="LightOff" Color="#85858B" />
             <!-- What needs somebody -->
-            <SolidColorBrush x:Key="NeedText" Color="#D3C5BF" />
-            <SolidColorBrush x:Key="NeedButton" Color="#FF9A8E" />
-            <SolidColorBrush x:Key="NeedButtonText" Color="#1C0B08" />
-            <SolidColorBrush x:Key="NeedSoft" Color="#1AFFFFFF" />
-            <SolidColorBrush x:Key="NeedLine" Color="#FF7A72" />
+            <SolidColorBrush x:Key="NeedText" Color="#A6A6AB" />
+            <SolidColorBrush x:Key="NeedButton" Color="#262628" />
+            <SolidColorBrush x:Key="NeedButtonText" Color="#EDEDEF" />
+            <SolidColorBrush x:Key="NeedSoft" Color="#262628" />
+            <SolidColorBrush x:Key="NeedLine" Color="#F27067" />
             <!-- Cells of the time line, from idle to flat out -->
-            <SolidColorBrush x:Key="Heat0" Color="#1D1E1B" />
-            <SolidColorBrush x:Key="Heat1" Color="#33251B" />
-            <SolidColorBrush x:Key="Heat2" Color="#6B3F24" />
-            <SolidColorBrush x:Key="Heat3" Color="#CF6D38" />
-            <SolidColorBrush x:Key="Heat4" Color="#FFB583" />
-            <LinearGradientBrush x:Key="NeedFill" StartPoint="0.33,0" EndPoint="0.67,1">
-                <GradientStop Offset="0" Color="#2BFF7A72" />
-                <GradientStop Offset="1" Color="#0FFF7A72" />
-            </LinearGradientBrush>
-            <!-- The controls of Windows in the same quiet fills, without edges -->
+            <SolidColorBrush x:Key="Heat0" Color="#232324" />
+            <SolidColorBrush x:Key="Heat1" Color="#37373A" />
+            <SolidColorBrush x:Key="Heat2" Color="#58585C" />
+            <SolidColorBrush x:Key="Heat3" Color="#8C8C92" />
+            <SolidColorBrush x:Key="Heat4" Color="#D2D2D6" />
+            <SolidColorBrush x:Key="NeedFill" Color="#1CF27067" />
+            <SolidColorBrush x:Key="AmberWash" Color="#1AE0A33F" />
+            <!-- Only for the signals of the tree and the screen of this computer -->
+            <SolidColorBrush x:Key="Signal" Color="#FF9A5C" />
+            <SolidColorBrush x:Key="InkAmber" Color="#E0A33F" />
+            <SolidColorBrush x:Key="Line2" Color="#24FFFFFF" />
+            <SolidColorBrush x:Key="Track" Color="#26FFFFFF" />
+            <SolidColorBrush x:Key="Raise" Color="#262628" />
+            <SolidColorBrush x:Key="RowOver" Color="#0AFFFFFF" />
+            <SolidColorBrush x:Key="RowChosen" Color="#16FFFFFF" />
+            <SolidColorBrush x:Key="RowEdge" Color="Transparent" />
+            <!-- The accent color of the system takes its place when the app starts -->
+            <SolidColorBrush x:Key="Focus" Color="#5B93F5" />
+            <!-- The controls of Windows in the same greys -->
+            <StaticResource x:Key="AccentButtonBackground" ResourceKey="AccentFill" />
+            <StaticResource x:Key="AccentButtonBackgroundPointerOver" ResourceKey="AccentOver" />
+            <StaticResource x:Key="AccentButtonBackgroundPressed" ResourceKey="InkText2" />
+            <StaticResource x:Key="ProgressBarForeground" ResourceKey="InkText" />
+            <StaticResource x:Key="ProgressRingForegroundThemeBrush" ResourceKey="InkText" />
+            <StaticResource x:Key="TextControlSelectionHighlightColor" ResourceKey="Focus" />
+            <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="Transparent" />
+            <StaticResource x:Key="ButtonBorderBrush" ResourceKey="Line2" />
+            <StaticResource x:Key="ButtonBorderBrushPointerOver" ResourceKey="Line2" />
+            <StaticResource x:Key="ButtonBorderBrushPressed" ResourceKey="Line2" />
+            <StaticResource x:Key="ButtonBorderBrushDisabled" ResourceKey="Line" />
+            <StaticResource x:Key="ComboBoxBorderBrush" ResourceKey="Line2" />
+            <StaticResource x:Key="ComboBoxBorderBrushPointerOver" ResourceKey="Line2" />
+            <StaticResource x:Key="ComboBoxBorderBrushPressed" ResourceKey="Line2" />
+            <StaticResource x:Key="TextControlBorderBrush" ResourceKey="Line2" />
+            <StaticResource x:Key="TextControlBorderBrushPointerOver" ResourceKey="Line2" />
+            <StaticResource x:Key="TextControlBorderBrushDisabled" ResourceKey="Line" />
+            <StaticResource x:Key="TextControlBorderBrushFocused" ResourceKey="Focus" />
+            <StaticResource x:Key="SystemControlFocusVisualPrimaryBrush" ResourceKey="Focus" />
+            <StaticResource x:Key="FocusStrokeColorOuterBrush" ResourceKey="Focus" />
+            <StaticResource x:Key="NavigationViewContentBackground" ResourceKey="Canvas" />
+            <StaticResource x:Key="NavigationViewContentGridBorderBrush" ResourceKey="Line" />
+            <StaticResource x:Key="HyperlinkButtonForeground" ResourceKey="InkText2" />
+            <StaticResource x:Key="HyperlinkButtonForegroundPointerOver" ResourceKey="InkText" />
+            <StaticResource x:Key="HyperlinkButtonForegroundPressed" ResourceKey="InkText3" />
             <StaticResource x:Key="ButtonBackground" ResourceKey="Soft" />
             <StaticResource x:Key="ButtonBackgroundPointerOver" ResourceKey="SoftOver" />
             <StaticResource x:Key="ButtonBackgroundPressed" ResourceKey="SoftPressed" />
-            <StaticResource x:Key="ButtonBackgroundDisabled" ResourceKey="SoftPressed" />
             <StaticResource x:Key="ButtonForeground" ResourceKey="InkText" />
             <StaticResource x:Key="ButtonForegroundPointerOver" ResourceKey="InkText" />
             <StaticResource x:Key="ButtonForegroundPressed" ResourceKey="InkText2" />
@@ -83,7 +110,6 @@
             <StaticResource x:Key="TextControlBackground" ResourceKey="Field" />
             <StaticResource x:Key="TextControlBackgroundPointerOver" ResourceKey="FieldOver" />
             <StaticResource x:Key="TextControlBackgroundFocused" ResourceKey="Field" />
-            <StaticResource x:Key="TextControlBorderBrushFocused" ResourceKey="InkAccent" />
             <StaticResource x:Key="TextControlPlaceholderForeground" ResourceKey="InkText3" />
             <StaticResource x:Key="TextControlPlaceholderForegroundPointerOver" ResourceKey="InkText3" />
             <StaticResource x:Key="TextControlPlaceholderForegroundFocused" ResourceKey="InkText3" />
@@ -94,23 +120,11 @@
             <StaticResource x:Key="NavigationViewItemBackgroundSelected" ResourceKey="Chosen" />
             <StaticResource x:Key="NavigationViewItemBackgroundSelectedPointerOver" ResourceKey="Chosen" />
             <StaticResource x:Key="NavigationViewItemHeaderForeground" ResourceKey="InkText3" />
-            <StaticResource x:Key="HyperlinkButtonForeground" ResourceKey="InkAccent" />
-            <StaticResource x:Key="HyperlinkButtonForegroundPointerOver" ResourceKey="InkAccent" />
             <StaticResource x:Key="ExpanderHeaderBackground" ResourceKey="Field" />
             <StaticResource x:Key="ExpanderContentBackground" ResourceKey="Field" />
             <StaticResource x:Key="AccentButtonForeground" ResourceKey="OnAccent" />
             <StaticResource x:Key="AccentButtonForegroundPointerOver" ResourceKey="OnAccent" />
             <StaticResource x:Key="AccentButtonForegroundPressed" ResourceKey="OnAccent" />
-            <SolidColorBrush x:Key="ButtonBorderBrush" Color="Transparent" />
-            <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="Transparent" />
-            <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="Transparent" />
-            <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="Transparent" />
-            <SolidColorBrush x:Key="ComboBoxBorderBrush" Color="Transparent" />
-            <SolidColorBrush x:Key="ComboBoxBorderBrushPointerOver" Color="Transparent" />
-            <SolidColorBrush x:Key="ComboBoxBorderBrushPressed" Color="Transparent" />
-            <SolidColorBrush x:Key="TextControlBorderBrush" Color="Transparent" />
-            <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="Transparent" />
-            <SolidColorBrush x:Key="TextControlBorderBrushDisabled" Color="Transparent" />
             <SolidColorBrush x:Key="ExpanderHeaderBorderBrush" Color="Transparent" />
             <SolidColorBrush x:Key="ExpanderHeaderBorderPointerOverBrush" Color="Transparent" />
             <SolidColorBrush x:Key="ExpanderHeaderBorderPressedBrush" Color="Transparent" />
@@ -127,14 +141,10 @@
             <!-- A dialog is one quiet surface, not a box with a second one for its buttons. -->
             <SolidColorBrush x:Key="ContentDialogTopOverlay" Color="Transparent" />
             <SolidColorBrush x:Key="ContentDialogSeparatorBorderBrush" Color="Transparent" />
-            <SolidColorBrush x:Key="ContentDialogBackground" Color="#22231F" />
-            <SolidColorBrush x:Key="FlyoutPresenterBackground" Color="#22231F" />
-            <SolidColorBrush x:Key="MenuFlyoutPresenterBackground" Color="#22231F" />
+            <SolidColorBrush x:Key="ContentDialogBackground" Color="#262628" />
             <!-- The sidebar lies on the canvas itself -->
             <SolidColorBrush x:Key="NavigationViewExpandedPaneBackground" Color="Transparent" />
             <SolidColorBrush x:Key="NavigationViewDefaultPaneBackground" Color="Transparent" />
-            <SolidColorBrush x:Key="NavigationViewContentBackground" Color="Transparent" />
-            <SolidColorBrush x:Key="NavigationViewContentGridBorderBrush" Color="Transparent" />
             <SolidColorBrush x:Key="NavigationViewSelectionIndicatorForeground" Color="Transparent" />
             <SolidColorBrush x:Key="HyperlinkButtonBackgroundPointerOver" Color="Transparent" />
             <SolidColorBrush x:Key="HyperlinkButtonBackgroundPressed" Color="Transparent" />
@@ -142,66 +152,93 @@
 
         <ResourceDictionary x:Key="Light">
             <!-- The window: a little of the desktop shows through, no more than keeps the text readable -->
-            <SolidColorBrush x:Key="Canvas" Color="#F2F6F5F0" />
+            <SolidColorBrush x:Key="Canvas" Color="#FFFFFF" />
             <!-- What one can open or decide about -->
-            <SolidColorBrush x:Key="Tile" Color="#FFFFFF" />
-            <SolidColorBrush x:Key="TileLifted" Color="#FFFFFF" />
-            <SolidColorBrush x:Key="TileEdge" Color="Transparent" />
-            <SolidColorBrush x:Key="Field" Color="#0F1E1E14" />
-            <SolidColorBrush x:Key="FieldOver" Color="#171E1E14" />
-            <SolidColorBrush x:Key="Soft" Color="#141E1E14" />
-            <SolidColorBrush x:Key="SoftOver" Color="#1F1E1E14" />
-            <SolidColorBrush x:Key="SoftPressed" Color="#0F1E1E14" />
-            <SolidColorBrush x:Key="Chosen" Color="#131E1E14" />
-            <SolidColorBrush x:Key="SegmentOn" Color="#FFFFFF" />
-            <SolidColorBrush x:Key="Line" Color="#141E1E14" />
+            <SolidColorBrush x:Key="Tile" Color="Transparent" />
+            <SolidColorBrush x:Key="TileLifted" Color="#06000000" />
+            <SolidColorBrush x:Key="TileEdge" Color="#16000000" />
+            <SolidColorBrush x:Key="Field" Color="#06000000" />
+            <SolidColorBrush x:Key="FieldOver" Color="#0C000000" />
+            <SolidColorBrush x:Key="Soft" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="SoftOver" Color="#F5F5F6" />
+            <SolidColorBrush x:Key="SoftPressed" Color="#EEEEF0" />
+            <SolidColorBrush x:Key="Chosen" Color="#0F000000" />
+            <SolidColorBrush x:Key="SegmentOn" Color="#0F000000" />
+            <SolidColorBrush x:Key="Line" Color="#16000000" />
             <!-- Text -->
-            <SolidColorBrush x:Key="InkText" Color="#171814" />
-            <SolidColorBrush x:Key="InkText2" Color="#5C5E57" />
-            <SolidColorBrush x:Key="InkText3" Color="#6B6D65" />
-            <SolidColorBrush x:Key="InkChosen" Color="#171814" />
-            <SolidColorBrush x:Key="InkSwitch" Color="#171814" />
-            <SolidColorBrush x:Key="InkAccent" Color="#BC460E" />
+            <SolidColorBrush x:Key="InkText" Color="#1B1B1D" />
+            <SolidColorBrush x:Key="InkText2" Color="#5B5B61" />
+            <SolidColorBrush x:Key="InkText3" Color="#737379" />
+            <SolidColorBrush x:Key="InkChosen" Color="#1B1B1D" />
+            <SolidColorBrush x:Key="InkSwitch" Color="#1B1B1D" />
+            <SolidColorBrush x:Key="InkAccent" Color="#1B1B1D" />
             <SolidColorBrush x:Key="OnAccent" Color="#FFFFFF" />
-            <SolidColorBrush x:Key="AccentFill" Color="#C24A10" />
-            <SolidColorBrush x:Key="AccentOver" Color="#CF5A20" />
-            <SolidColorBrush x:Key="InkRed" Color="#C62F27" />
-            <SolidColorBrush x:Key="InkGreen" Color="#17824A" />
+            <SolidColorBrush x:Key="AccentFill" Color="#1B1B1D" />
+            <SolidColorBrush x:Key="AccentOver" Color="#38383B" />
+            <SolidColorBrush x:Key="InkRed" Color="#C0332A" />
+            <SolidColorBrush x:Key="InkGreen" Color="#5B5B61" />
             <!-- Signs of the kinds of steps -->
-            <SolidColorBrush x:Key="SignFill" Color="#1FC24A10" />
-            <SolidColorBrush x:Key="InkSign" Color="#BC460E" />
-            <SolidColorBrush x:Key="StepLine" Color="#38C24A10" />
+            <SolidColorBrush x:Key="SignFill" Color="#06000000" />
+            <SolidColorBrush x:Key="InkSign" Color="#5B5B61" />
+            <SolidColorBrush x:Key="StepLine" Color="#2B000000" />
             <!-- Lights -->
-            <SolidColorBrush x:Key="LightGreen" Color="#1FAE5F" />
-            <SolidColorBrush x:Key="LightRed" Color="#D8433A" />
-            <SolidColorBrush x:Key="LightOff" Color="#A9A99F" />
-            <SolidColorBrush x:Key="Slat" Color="#1F1E1E14" />
-            <SolidColorBrush x:Key="SlatLit" Color="#E8642A" />
-            <SolidColorBrush x:Key="SlatBright" Color="#C24A10" />
-            <SolidColorBrush x:Key="Cable" Color="#A9A99F" />
-            <SolidColorBrush x:Key="CableEnd" Color="#E8642A" />
-            <SolidColorBrush x:Key="CableBad" Color="#D8433A" />
+            <SolidColorBrush x:Key="LightGreen" Color="#737379" />
+            <SolidColorBrush x:Key="LightRed" Color="#C0332A" />
+            <SolidColorBrush x:Key="LightOff" Color="#737379" />
             <!-- What needs somebody -->
-            <SolidColorBrush x:Key="NeedText" Color="#6D4A44" />
-            <SolidColorBrush x:Key="NeedButton" Color="#C62F27" />
-            <SolidColorBrush x:Key="NeedButtonText" Color="#FFFFFF" />
-            <SolidColorBrush x:Key="NeedSoft" Color="#1A781E14" />
-            <SolidColorBrush x:Key="NeedLine" Color="#D8433A" />
+            <SolidColorBrush x:Key="NeedText" Color="#5B5B61" />
+            <SolidColorBrush x:Key="NeedButton" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="NeedButtonText" Color="#1B1B1D" />
+            <SolidColorBrush x:Key="NeedSoft" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="NeedLine" Color="#C0332A" />
             <!-- Cells of the time line, from idle to flat out -->
-            <SolidColorBrush x:Key="Heat0" Color="#E7E5DD" />
-            <SolidColorBrush x:Key="Heat1" Color="#F6DCCB" />
-            <SolidColorBrush x:Key="Heat2" Color="#F0B48E" />
-            <SolidColorBrush x:Key="Heat3" Color="#E67B3F" />
-            <SolidColorBrush x:Key="Heat4" Color="#A83C0A" />
-            <LinearGradientBrush x:Key="NeedFill" StartPoint="0.33,0" EndPoint="0.67,1">
-                <GradientStop Offset="0" Color="#FFE3DE" />
-                <GradientStop Offset="1" Color="#FFF0EC" />
-            </LinearGradientBrush>
-            <!-- The controls of Windows in the same quiet fills, without edges -->
+            <SolidColorBrush x:Key="Heat0" Color="#F2F2F3" />
+            <SolidColorBrush x:Key="Heat1" Color="#DDDDE0" />
+            <SolidColorBrush x:Key="Heat2" Color="#BABABF" />
+            <SolidColorBrush x:Key="Heat3" Color="#84848A" />
+            <SolidColorBrush x:Key="Heat4" Color="#38383B" />
+            <SolidColorBrush x:Key="NeedFill" Color="#11C0332A" />
+            <SolidColorBrush x:Key="AmberWash" Color="#13B07000" />
+            <!-- Only for the signals of the tree and the screen of this computer -->
+            <SolidColorBrush x:Key="Signal" Color="#E06A1F" />
+            <SolidColorBrush x:Key="InkAmber" Color="#8F5A00" />
+            <SolidColorBrush x:Key="Line2" Color="#2B000000" />
+            <SolidColorBrush x:Key="Track" Color="#1F000000" />
+            <SolidColorBrush x:Key="Raise" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="RowOver" Color="#06000000" />
+            <SolidColorBrush x:Key="RowChosen" Color="#0F000000" />
+            <SolidColorBrush x:Key="RowEdge" Color="Transparent" />
+            <!-- The accent color of the system takes its place when the app starts -->
+            <SolidColorBrush x:Key="Focus" Color="#2A6BDC" />
+            <!-- The controls of Windows in the same greys -->
+            <StaticResource x:Key="AccentButtonBackground" ResourceKey="AccentFill" />
+            <StaticResource x:Key="AccentButtonBackgroundPointerOver" ResourceKey="AccentOver" />
+            <StaticResource x:Key="AccentButtonBackgroundPressed" ResourceKey="InkText2" />
+            <StaticResource x:Key="ProgressBarForeground" ResourceKey="InkText" />
+            <StaticResource x:Key="ProgressRingForegroundThemeBrush" ResourceKey="InkText" />
+            <StaticResource x:Key="TextControlSelectionHighlightColor" ResourceKey="Focus" />
+            <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="Transparent" />
+            <StaticResource x:Key="ButtonBorderBrush" ResourceKey="Line2" />
+            <StaticResource x:Key="ButtonBorderBrushPointerOver" ResourceKey="Line2" />
+            <StaticResource x:Key="ButtonBorderBrushPressed" ResourceKey="Line2" />
+            <StaticResource x:Key="ButtonBorderBrushDisabled" ResourceKey="Line" />
+            <StaticResource x:Key="ComboBoxBorderBrush" ResourceKey="Line2" />
+            <StaticResource x:Key="ComboBoxBorderBrushPointerOver" ResourceKey="Line2" />
+            <StaticResource x:Key="ComboBoxBorderBrushPressed" ResourceKey="Line2" />
+            <StaticResource x:Key="TextControlBorderBrush" ResourceKey="Line2" />
+            <StaticResource x:Key="TextControlBorderBrushPointerOver" ResourceKey="Line2" />
+            <StaticResource x:Key="TextControlBorderBrushDisabled" ResourceKey="Line" />
+            <StaticResource x:Key="TextControlBorderBrushFocused" ResourceKey="Focus" />
+            <StaticResource x:Key="SystemControlFocusVisualPrimaryBrush" ResourceKey="Focus" />
+            <StaticResource x:Key="FocusStrokeColorOuterBrush" ResourceKey="Focus" />
+            <StaticResource x:Key="NavigationViewContentBackground" ResourceKey="Canvas" />
+            <StaticResource x:Key="NavigationViewContentGridBorderBrush" ResourceKey="Line" />
+            <StaticResource x:Key="HyperlinkButtonForeground" ResourceKey="InkText2" />
+            <StaticResource x:Key="HyperlinkButtonForegroundPointerOver" ResourceKey="InkText" />
+            <StaticResource x:Key="HyperlinkButtonForegroundPressed" ResourceKey="InkText3" />
             <StaticResource x:Key="ButtonBackground" ResourceKey="Soft" />
             <StaticResource x:Key="ButtonBackgroundPointerOver" ResourceKey="SoftOver" />
             <StaticResource x:Key="ButtonBackgroundPressed" ResourceKey="SoftPressed" />
-            <StaticResource x:Key="ButtonBackgroundDisabled" ResourceKey="SoftPressed" />
             <StaticResource x:Key="ButtonForeground" ResourceKey="InkText" />
             <StaticResource x:Key="ButtonForegroundPointerOver" ResourceKey="InkText" />
             <StaticResource x:Key="ButtonForegroundPressed" ResourceKey="InkText2" />
@@ -211,7 +248,6 @@
             <StaticResource x:Key="TextControlBackground" ResourceKey="Field" />
             <StaticResource x:Key="TextControlBackgroundPointerOver" ResourceKey="FieldOver" />
             <StaticResource x:Key="TextControlBackgroundFocused" ResourceKey="Field" />
-            <StaticResource x:Key="TextControlBorderBrushFocused" ResourceKey="InkAccent" />
             <StaticResource x:Key="TextControlPlaceholderForeground" ResourceKey="InkText3" />
             <StaticResource x:Key="TextControlPlaceholderForegroundPointerOver" ResourceKey="InkText3" />
             <StaticResource x:Key="TextControlPlaceholderForegroundFocused" ResourceKey="InkText3" />
@@ -222,23 +258,11 @@
             <StaticResource x:Key="NavigationViewItemBackgroundSelected" ResourceKey="Chosen" />
             <StaticResource x:Key="NavigationViewItemBackgroundSelectedPointerOver" ResourceKey="Chosen" />
             <StaticResource x:Key="NavigationViewItemHeaderForeground" ResourceKey="InkText3" />
-            <StaticResource x:Key="HyperlinkButtonForeground" ResourceKey="InkAccent" />
-            <StaticResource x:Key="HyperlinkButtonForegroundPointerOver" ResourceKey="InkAccent" />
             <StaticResource x:Key="ExpanderHeaderBackground" ResourceKey="Field" />
             <StaticResource x:Key="ExpanderContentBackground" ResourceKey="Field" />
             <StaticResource x:Key="AccentButtonForeground" ResourceKey="OnAccent" />
             <StaticResource x:Key="AccentButtonForegroundPointerOver" ResourceKey="OnAccent" />
             <StaticResource x:Key="AccentButtonForegroundPressed" ResourceKey="OnAccent" />
-            <SolidColorBrush x:Key="ButtonBorderBrush" Color="Transparent" />
-            <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="Transparent" />
-            <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="Transparent" />
-            <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="Transparent" />
-            <SolidColorBrush x:Key="ComboBoxBorderBrush" Color="Transparent" />
-            <SolidColorBrush x:Key="ComboBoxBorderBrushPointerOver" Color="Transparent" />
-            <SolidColorBrush x:Key="ComboBoxBorderBrushPressed" Color="Transparent" />
-            <SolidColorBrush x:Key="TextControlBorderBrush" Color="Transparent" />
-            <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="Transparent" />
-            <SolidColorBrush x:Key="TextControlBorderBrushDisabled" Color="Transparent" />
             <SolidColorBrush x:Key="ExpanderHeaderBorderBrush" Color="Transparent" />
             <SolidColorBrush x:Key="ExpanderHeaderBorderPointerOverBrush" Color="Transparent" />
             <SolidColorBrush x:Key="ExpanderHeaderBorderPressedBrush" Color="Transparent" />
@@ -255,14 +279,10 @@
             <!-- A dialog is one quiet surface, not a box with a second one for its buttons. -->
             <SolidColorBrush x:Key="ContentDialogTopOverlay" Color="Transparent" />
             <SolidColorBrush x:Key="ContentDialogSeparatorBorderBrush" Color="Transparent" />
-            <SolidColorBrush x:Key="ContentDialogBackground" Color="#FCFBF8" />
-            <SolidColorBrush x:Key="FlyoutPresenterBackground" Color="#FCFBF8" />
-            <SolidColorBrush x:Key="MenuFlyoutPresenterBackground" Color="#FCFBF8" />
+            <SolidColorBrush x:Key="ContentDialogBackground" Color="#FFFFFF" />
             <!-- The sidebar lies on the canvas itself -->
             <SolidColorBrush x:Key="NavigationViewExpandedPaneBackground" Color="Transparent" />
             <SolidColorBrush x:Key="NavigationViewDefaultPaneBackground" Color="Transparent" />
-            <SolidColorBrush x:Key="NavigationViewContentBackground" Color="Transparent" />
-            <SolidColorBrush x:Key="NavigationViewContentGridBorderBrush" Color="Transparent" />
             <SolidColorBrush x:Key="NavigationViewSelectionIndicatorForeground" Color="Transparent" />
             <SolidColorBrush x:Key="HyperlinkButtonBackgroundPointerOver" Color="Transparent" />
             <SolidColorBrush x:Key="HyperlinkButtonBackgroundPressed" Color="Transparent" />
@@ -303,12 +323,6 @@
             <SolidColorBrush x:Key="LightGreen" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="LightRed" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="LightOff" Color="{ThemeResource SystemColorGrayTextColor}" />
-            <SolidColorBrush x:Key="Slat" Color="{ThemeResource SystemColorGrayTextColor}" />
-            <SolidColorBrush x:Key="SlatLit" Color="{ThemeResource SystemColorHighlightColor}" />
-            <SolidColorBrush x:Key="SlatBright" Color="{ThemeResource SystemColorHighlightColor}" />
-            <SolidColorBrush x:Key="Cable" Color="{ThemeResource SystemColorWindowTextColor}" />
-            <SolidColorBrush x:Key="CableEnd" Color="{ThemeResource SystemColorHighlightColor}" />
-            <SolidColorBrush x:Key="CableBad" Color="{ThemeResource SystemColorWindowTextColor}" />
             <!-- What needs somebody -->
             <SolidColorBrush x:Key="NeedText" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="NeedButton" Color="{ThemeResource SystemColorHighlightColor}" />
@@ -322,6 +336,17 @@
             <SolidColorBrush x:Key="Heat3" Color="Transparent" />
             <SolidColorBrush x:Key="Heat4" Color="Transparent" />
             <SolidColorBrush x:Key="NeedFill" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="AmberWash" Color="{ThemeResource SystemColorWindowColor}" />
+            <!-- Only for the signals of the tree and the screen of this computer -->
+            <SolidColorBrush x:Key="Signal" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="InkAmber" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="Line2" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="Track" Color="{ThemeResource SystemColorGrayTextColor}" />
+            <SolidColorBrush x:Key="Raise" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="RowOver" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="RowChosen" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="RowEdge" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="Focus" Color="{ThemeResource SystemColorHighlightColor}" />
             <SolidColorBrush x:Key="CountBack" Color="{ThemeResource SystemColorHighlightColor}" />
             <SolidColorBrush x:Key="CountInk" Color="{ThemeResource SystemColorHighlightTextColor}" />
             <!-- Text in lists has colors of its own; the mark at the side shows what is chosen. -->
@@ -338,77 +363,72 @@
     <FontFamily x:Key="Display">Segoe UI Variable Display, Segoe UI</FontFamily>
 
     <!-- Corners -->
-    <CornerRadius x:Key="NeedCorner">30</CornerRadius>
-    <CornerRadius x:Key="BookCorner">28</CornerRadius>
-    <CornerRadius x:Key="TileCorner">26</CornerRadius>
-    <CornerRadius x:Key="FieldCorner">18</CornerRadius>
-    <CornerRadius x:Key="ControlCornerRadius">14</CornerRadius>
-    <CornerRadius x:Key="OverlayCornerRadius">20</CornerRadius>
-    <CornerRadius x:Key="NavigationViewContentGridCornerRadius">0</CornerRadius>
+    <CornerRadius x:Key="NeedCorner">10</CornerRadius>
+    <CornerRadius x:Key="BookCorner">10</CornerRadius>
+    <CornerRadius x:Key="TileCorner">10</CornerRadius>
+    <CornerRadius x:Key="FieldCorner">8</CornerRadius>
+    <CornerRadius x:Key="ControlCornerRadius">8</CornerRadius>
+    <CornerRadius x:Key="OverlayCornerRadius">10</CornerRadius>
+    <CornerRadius x:Key="NavigationViewContentGridCornerRadius">10,0,0,0</CornerRadius>
 
     <!-- Sizes: type -->
-    <x:Double x:Key="TypeSentence">58</x:Double>
-    <x:Double x:Key="TypeFigure">60</x:Double>
-    <x:Double x:Key="TypeCount">46</x:Double>
-    <x:Double x:Key="TypeAmount">38</x:Double>
-    <x:Double x:Key="TypeShare">30</x:Double>
-    <x:Double x:Key="TypeSection">25</x:Double>
-    <x:Double x:Key="TypeCard">22</x:Double>
-    <x:Double x:Key="TypeName">19</x:Double>
-    <x:Double x:Key="TypeRow">17</x:Double>
-    <x:Double x:Key="TypeText">15</x:Double>
-    <x:Double x:Key="TypeQuiet">14</x:Double>
-    <x:Double x:Key="TypeSmall">13</x:Double>
+    <x:Double x:Key="TypeSentence">16</x:Double>
+    <x:Double x:Key="TypeFigure">17</x:Double>
+    <x:Double x:Key="TypeCount">14</x:Double>
+    <x:Double x:Key="TypeAmount">17</x:Double>
+    <x:Double x:Key="TypeShare">14</x:Double>
+    <x:Double x:Key="TypeSection">14</x:Double>
+    <x:Double x:Key="TypeCard">14</x:Double>
+    <x:Double x:Key="TypeName">14</x:Double>
+    <x:Double x:Key="TypeRow">14</x:Double>
+    <x:Double x:Key="TypeText">14</x:Double>
+    <x:Double x:Key="TypeQuiet">13</x:Double>
+    <x:Double x:Key="TypeSmall">12</x:Double>
 
     <!-- Sizes: rows and space -->
-    <x:Double x:Key="RowHeight">72</x:Double>
-    <x:Double x:Key="EventHeight">58</x:Double>
-    <x:Double x:Key="UpdateHeight">104</x:Double>
+    <x:Double x:Key="RowHeight">44</x:Double>
+    <x:Double x:Key="EventHeight">38</x:Double>
+    <x:Double x:Key="UpdateHeight">56</x:Double>
     <x:Double x:Key="StepHeight">96</x:Double>
-    <x:Double x:Key="TileHeight">186</x:Double>
-    <x:Double x:Key="NeedHeight">316</x:Double>
-    <x:Double x:Key="BookHeight">292</x:Double>
-    <x:Double x:Key="GapTiles">22</x:Double>
+    <x:Double x:Key="BookHeight">232</x:Double>
+    <x:Double x:Key="GapTiles">12</x:Double>
     <x:Double x:Key="GapWords">3</x:Double>
-    <x:Double x:Key="GapButtons">12</x:Double>
-    <Thickness x:Key="SpaceContent">0,54,0,0</Thickness>
-    <Thickness x:Key="SpaceSection">0,58,0,0</Thickness>
-    <Thickness x:Key="SpaceHeading">0,58,0,22</Thickness>
-    <Thickness x:Key="PadTile">28,26,28,26</Thickness>
-    <Thickness x:Key="PadCard">30,30,30,28</Thickness>
-    <Thickness x:Key="PadField">20,15,20,16</Thickness>
+    <x:Double x:Key="GapButtons">6</x:Double>
+    <Thickness x:Key="SpaceContent">0,14,0,0</Thickness>
+    <Thickness x:Key="SpaceSection">0,20,0,0</Thickness>
+    <Thickness x:Key="SpaceHeading">0,22,0,8</Thickness>
+    <Thickness x:Key="PadTile">16,13,16,14</Thickness>
+    <Thickness x:Key="PadCard">16,14,16,14</Thickness>
+    <Thickness x:Key="PadField">12,9,12,10</Thickness>
 
     <!-- Sizes: the controls of Windows -->
     <x:Double x:Key="ContentDialogMaxWidth">700</x:Double>
     <x:Double x:Key="ContentDialogMaxHeight">900</x:Double>
-    <Thickness x:Key="ContentDialogPadding">34,32,34,30</Thickness>
-    <x:Double x:Key="TextControlThemeMinHeight">48</x:Double>
-    <Thickness x:Key="TextControlThemePadding">18,13,14,13</Thickness>
+    <Thickness x:Key="ContentDialogPadding">24,22,24,22</Thickness>
+    <x:Double x:Key="TextControlThemeMinHeight">28</x:Double>
+    <Thickness x:Key="TextControlThemePadding">9,4,8,5</Thickness>
     <Thickness x:Key="TextControlBorderThemeThicknessFocused">2</Thickness>
-    <x:Double x:Key="ComboBoxMinHeight">48</x:Double>
-    <Thickness x:Key="ComboBoxPadding">18,12,0,13</Thickness>
-    <x:Double x:Key="ControlContentThemeFontSize">15</x:Double>
-    <x:Double x:Key="NavigationViewItemOnLeftMinHeight">42</x:Double>
-    <x:Double x:Key="NavigationViewItemOnLeftIconBoxHeight">18</x:Double>
-    <Thickness x:Key="NavigationViewItemButtonMargin">6,2</Thickness>
-    <x:Double x:Key="NavigationViewCompactPaneLength">56</x:Double>
-    <CornerRadius x:Key="ListViewItemCornerRadius">14</CornerRadius>
-    <x:Double x:Key="ProgressBarMinHeight">8</x:Double>
-    <x:Double x:Key="ProgressBarTrackHeight">8</x:Double>
-    <CornerRadius x:Key="ProgressBarCornerRadius">4</CornerRadius>
-    <CornerRadius x:Key="ProgressBarTrackCornerRadius">4</CornerRadius>
+    <x:Double x:Key="ComboBoxMinHeight">28</x:Double>
+    <Thickness x:Key="ComboBoxPadding">10,3,0,4</Thickness>
+    <x:Double x:Key="ControlContentThemeFontSize">14</x:Double>
+    <x:Double x:Key="NavigationViewItemOnLeftMinHeight">31</x:Double>
+    <x:Double x:Key="NavigationViewItemOnLeftIconBoxHeight">16</x:Double>
+    <Thickness x:Key="NavigationViewItemButtonMargin">8,1</Thickness>
+    <x:Double x:Key="NavigationViewCompactPaneLength">48</x:Double>
+    <CornerRadius x:Key="ListViewItemCornerRadius">0</CornerRadius>
+    <x:Double x:Key="ProgressBarMinHeight">4</x:Double>
+    <x:Double x:Key="ProgressBarTrackHeight">4</x:Double>
+    <CornerRadius x:Key="ProgressBarCornerRadius">2</CornerRadius>
+    <CornerRadius x:Key="ProgressBarTrackCornerRadius">2</CornerRadius>
     <Thickness x:Key="NavigationViewContentMargin">0</Thickness>
-    <Thickness x:Key="NavigationViewContentGridBorderThickness">0</Thickness>
+    <Thickness x:Key="NavigationViewContentGridBorderThickness">1,1,0,0</Thickness>
     <ThemeShadow x:Key="SoftShadow" />
 
     <!-- Text -->
     <Style x:Key="Sentence" TargetType="TextBlock">
-        <Setter Property="FontFamily" Value="{StaticResource Display}" />
         <Setter Property="FontSize" Value="{StaticResource TypeSentence}" />
         <Setter Property="FontWeight" Value="SemiBold" />
-        <Setter Property="CharacterSpacing" Value="-28" />
-        <Setter Property="LineHeight" Value="63" />
-        <Setter Property="LineStackingStrategy" Value="BlockLineHeight" />
+        <Setter Property="CharacterSpacing" Value="-10" />
         <Setter Property="TextWrapping" Value="Wrap" />
         <Setter Property="Foreground" Value="{ThemeResource InkText}" />
         <Setter Property="AutomationProperties.HeadingLevel" Value="Level1" />
@@ -419,11 +439,9 @@
         <Setter Property="Foreground" Value="{ThemeResource InkText2}" />
     </Style>
     <Style x:Key="Section" TargetType="TextBlock">
-        <Setter Property="FontFamily" Value="{StaticResource Display}" />
         <Setter Property="FontSize" Value="{StaticResource TypeSection}" />
         <Setter Property="FontWeight" Value="SemiBold" />
-        <Setter Property="CharacterSpacing" Value="-14" />
-        <Setter Property="TextWrapping" Value="Wrap" />
+                <Setter Property="TextWrapping" Value="Wrap" />
         <Setter Property="Foreground" Value="{ThemeResource InkText}" />
         <Setter Property="AutomationProperties.HeadingLevel" Value="Level2" />
     </Style>
@@ -434,12 +452,12 @@
     <Style x:Key="Name" TargetType="TextBlock">
         <Setter Property="FontSize" Value="{StaticResource TypeName}" />
         <Setter Property="FontWeight" Value="SemiBold" />
-        <Setter Property="CharacterSpacing" Value="-8" />
-        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+                <Setter Property="TextTrimming" Value="CharacterEllipsis" />
         <Setter Property="Foreground" Value="{ThemeResource InkText}" />
     </Style>
     <Style x:Key="RowName" TargetType="TextBlock" BasedOn="{StaticResource Name}">
         <Setter Property="FontSize" Value="{StaticResource TypeRow}" />
+        <Setter Property="FontWeight" Value="Medium" />
     </Style>
     <Style x:Key="Plain" TargetType="TextBlock">
         <Setter Property="FontSize" Value="{StaticResource TypeText}" />
@@ -471,10 +489,9 @@
     </Style>
     <!-- Large figures; the unit beside them is small and quiet. -->
     <Style x:Key="Figure" TargetType="TextBlock">
-        <Setter Property="FontFamily" Value="{StaticResource Display}" />
         <Setter Property="FontSize" Value="{StaticResource TypeFigure}" />
-        <Setter Property="FontWeight" Value="Medium" />
-        <Setter Property="CharacterSpacing" Value="-30" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Typography.NumeralAlignment" Value="Tabular" />
         <Setter Property="Foreground" Value="{ThemeResource InkText}" />
     </Style>
     <!-- Numbers below each other: all digits are equally wide. -->
@@ -485,9 +502,10 @@
     <!-- Only for logs, the text of files and what an approval would run. -->
     <Style x:Key="Code" TargetType="TextBlock">
         <Setter Property="FontFamily" Value="{StaticResource Mono}" />
+        <Setter Property="FontSize" Value="12.5" />
+        <!-- The font of code is heavy beside the font of the system -->
         <Setter Property="FontWeight" Value="SemiLight" />
-        <Setter Property="FontSize" Value="{StaticResource TypeQuiet}" />
-        <Setter Property="LineHeight" Value="23" />
+        <Setter Property="LineHeight" Value="19" />
         <Setter Property="Foreground" Value="{ThemeResource InkText}" />
     </Style>
 
@@ -498,7 +516,13 @@
         <Setter Property="FontSize" Value="{StaticResource TypeSmall}" />
     </Style>
 
-    <!-- Surfaces. In high contrast their edge shows. -->
+    <!-- The name of a part of the details. -->
+    <Style x:Key="Label" TargetType="TextBlock" BasedOn="{StaticResource Quiet}">
+        <Setter Property="FontSize" Value="{StaticResource TypeSmall}" />
+        <Setter Property="FontWeight" Value="Medium" />
+    </Style>
+
+    <!-- Surfaces: only a fine line around them. -->
     <Style x:Key="TileBox" TargetType="Border">
         <Setter Property="Background" Value="{ThemeResource Tile}" />
         <Setter Property="BorderBrush" Value="{ThemeResource TileEdge}" />
@@ -522,104 +546,66 @@
 
     <!-- Buttons are round at their ends. -->
     <Style TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
-        <Setter Property="Padding" Value="18,8,18,10" />
-        <Setter Property="MinHeight" Value="38" />
-        <Setter Property="CornerRadius" Value="19" />
-        <Setter Property="FontSize" Value="{StaticResource TypeText}" />
-        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Padding" Value="11,3,11,5" />
+        <Setter Property="MinHeight" Value="27" />
+        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="FontWeight" Value="Medium" />
     </Style>
     <Style x:Key="SoftButton" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
-        <Setter Property="Padding" Value="18,8,18,10" />
-        <Setter Property="MinHeight" Value="38" />
-        <Setter Property="CornerRadius" Value="19" />
-        <Setter Property="FontSize" Value="{StaticResource TypeText}" />
-        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Padding" Value="11,3,11,5" />
+        <Setter Property="MinHeight" Value="27" />
+        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="FontWeight" Value="Medium" />
     </Style>
     <Style x:Key="TitleButton" TargetType="Button" BasedOn="{StaticResource SoftButton}">
-        <Setter Property="MinHeight" Value="46" />
-        <Setter Property="CornerRadius" Value="23" />
-        <Setter Property="Padding" Value="24,10,24,12" />
+        <Setter Property="Padding" Value="11,3,11,5" />
+        <Setter Property="MinHeight" Value="27" />
+        <Setter Property="CornerRadius" Value="8" />
     </Style>
     <Style x:Key="RoundButton" TargetType="Button" BasedOn="{StaticResource SoftButton}">
-        <Setter Property="Width" Value="42" />
-        <Setter Property="Height" Value="42" />
+        <Setter Property="Width" Value="28" />
+        <Setter Property="Height" Value="28" />
         <Setter Property="MinHeight" Value="0" />
         <Setter Property="Padding" Value="0" />
-        <Setter Property="CornerRadius" Value="21" />
     </Style>
     <Style x:Key="AccentButton" TargetType="Button" BasedOn="{StaticResource AccentButtonStyle}">
-        <Setter Property="Padding" Value="18,8,18,10" />
-        <Setter Property="MinHeight" Value="38" />
-        <Setter Property="CornerRadius" Value="19" />
-        <Setter Property="FontSize" Value="{StaticResource TypeText}" />
-        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Padding" Value="11,3,11,5" />
+        <Setter Property="MinHeight" Value="27" />
+        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="FontWeight" Value="Medium" />
     </Style>
     <Style x:Key="TitleAccentButton" TargetType="Button" BasedOn="{StaticResource AccentButton}">
-        <Setter Property="MinHeight" Value="46" />
-        <Setter Property="CornerRadius" Value="23" />
-        <Setter Property="Padding" Value="26,10,26,12" />
+        <Setter Property="Padding" Value="11,3,11,5" />
+        <Setter Property="MinHeight" Value="27" />
+        <Setter Property="CornerRadius" Value="8" />
     </Style>
     <Style x:Key="MainButton" TargetType="Button" BasedOn="{StaticResource AccentButton}">
-        <Setter Property="MinHeight" Value="56" />
-        <Setter Property="CornerRadius" Value="28" />
-        <Setter Property="Padding" Value="32,13,32,15" />
-        <Setter Property="FontSize" Value="16" />
+        <Setter Property="MinHeight" Value="32" />
+        <Setter Property="Padding" Value="16,5,16,7" />
+        <Setter Property="FontSize" Value="14" />
     </Style>
     <Style x:Key="ChipButton" TargetType="Button" BasedOn="{StaticResource SoftButton}">
-        <Setter Property="MinHeight" Value="32" />
-        <Setter Property="CornerRadius" Value="16" />
-        <Setter Property="Padding" Value="14,4,14,6" />
-        <Setter Property="FontSize" Value="{StaticResource TypeQuiet}" />
+        <Setter Property="MinHeight" Value="24" />
+        <Setter Property="Padding" Value="8,1,8,3" />
+        <Setter Property="FontSize" Value="13" />
         <Setter Property="FontWeight" Value="Medium" />
         <Setter Property="MinWidth" Value="0" />
     </Style>
-    <Style x:Key="NeedAction" TargetType="Button">
-        <Setter Property="Background" Value="{ThemeResource NeedButton}" />
-        <Setter Property="Foreground" Value="{ThemeResource NeedButtonText}" />
-        <Setter Property="FontWeight" Value="SemiBold" />
-        <Setter Property="FontSize" Value="{StaticResource TypeText}" />
-        <Setter Property="Padding" Value="21,9,21,11" />
-        <Setter Property="MinHeight" Value="42" />
-        <Setter Property="UseSystemFocusVisuals" Value="True" />
-        <Setter Property="FocusVisualMargin" Value="-3" />
-        <Setter Property="CornerRadius" Value="21" />
-        <Setter Property="Template">
-            <Setter.Value>
-                <ControlTemplate TargetType="Button">
-                    <Grid x:Name="Root" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="{TemplateBinding CornerRadius}">
-                        <VisualStateManager.VisualStateGroups>
-                            <VisualStateGroup x:Name="CommonStates">
-                                <VisualState x:Name="Normal" />
-                                <VisualState x:Name="PointerOver">
-                                    <VisualState.Setters>
-                                        <Setter Target="Root.Opacity" Value="0.9" />
-                                    </VisualState.Setters>
-                                </VisualState>
-                                <VisualState x:Name="Pressed">
-                                    <VisualState.Setters>
-                                        <Setter Target="Root.Opacity" Value="0.75" />
-                                    </VisualState.Setters>
-                                </VisualState>
-                                <VisualState x:Name="Disabled">
-                                    <VisualState.Setters>
-                                        <Setter Target="Root.Opacity" Value="0.4" />
-                                    </VisualState.Setters>
-                                </VisualState>
-                            </VisualStateGroup>
-                        </VisualStateManager.VisualStateGroups>
-                        <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" Content="{TemplateBinding Content}" />
-                    </Grid>
-                </ControlTemplate>
-            </Setter.Value>
-        </Setter>
+    <Style x:Key="NeedAction" TargetType="Button" BasedOn="{StaticResource SoftButton}" />
+    <Style x:Key="NeedSoftButton" TargetType="Button" BasedOn="{StaticResource SoftButton}" />
+    <!-- The second thing one could do: only its words, until the pointer is on it. -->
+    <Style x:Key="BareButton" TargetType="Button" BasedOn="{StaticResource SoftButton}">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="Foreground" Value="{ThemeResource InkText2}" />
+        <Setter Property="Padding" Value="8,3,8,5" />
     </Style>
-    <Style x:Key="NeedSoftButton" TargetType="Button" BasedOn="{StaticResource NeedAction}">
-        <Setter Property="Background" Value="{ThemeResource NeedSoft}" />
-        <Setter Property="BorderBrush" Value="{ThemeResource TileEdge}" />
-        <Setter Property="Foreground" Value="{ThemeResource InkText}" />
-        <Setter Property="MinHeight" Value="38" />
-        <Setter Property="Padding" Value="18,7,18,9" />
-        <Setter Property="CornerRadius" Value="19" />
+    <!-- What cannot be taken back. -->
+    <Style x:Key="GraveButton" TargetType="Button" BasedOn="{StaticResource SoftButton}">
+        <Setter Property="Foreground" Value="{ThemeResource InkRed}" />
     </Style>
     <!-- A surface that opens what it shows. -->
     <Style x:Key="TileButton" TargetType="Button">
@@ -684,7 +670,7 @@
         </Setter>
     </Style>
 
-    <!-- Only its content until the pointer is on it, as in Explorer. -->
+    <!-- Only its content until the pointer is on it. -->
     <Style x:Key="QuietButton" TargetType="Button">
         <Setter Property="Background" Value="{ThemeResource SubtleFillColorTransparentBrush}" />
         <Setter Property="Foreground" Value="{ThemeResource InkText2}" />
@@ -728,10 +714,10 @@
     </Style>
     <!-- A small way to more, at the end of a panel's title. -->
     <Style x:Key="LinkButton" TargetType="HyperlinkButton" BasedOn="{StaticResource DefaultHyperlinkButtonStyle}">
-        <Setter Property="FontSize" Value="{StaticResource TypeText}" />
+        <Setter Property="FontSize" Value="13" />
         <Setter Property="FontWeight" Value="Medium" />
-        <Setter Property="Padding" Value="8,4,8,6" />
-        <Setter Property="Margin" Value="-8,-4" />
+        <Setter Property="Padding" Value="8,3,8,5" />
+        <Setter Property="Margin" Value="-8,-3" />
     </Style>
     <!-- A line to type a command in, inside a well that shows the focus. -->
     <Style x:Key="BareTextBox" TargetType="TextBox">
@@ -768,11 +754,11 @@
         <Setter Property="UseSystemFocusVisuals" Value="True" />
         <Setter Property="HorizontalAlignment" Value="Left" />
         <Setter Property="VerticalAlignment" Value="Center" />
-        <Setter Property="FontSize" Value="{StaticResource TypeRow}" />
-        <Setter Property="FontWeight" Value="Medium" />
-        <Setter Property="Foreground" Value="{ThemeResource InkText3}" />
-        <Setter Property="Padding" Value="0,4,0,13" />
-        <Setter Property="Margin" Value="0,0,38,0" />
+        <Setter Property="FontSize" Value="{StaticResource TypeText}" />
+        <Setter Property="FontWeight" Value="Normal" />
+        <Setter Property="Foreground" Value="{ThemeResource InkText2}" />
+        <Setter Property="Padding" Value="0,8,0,11" />
+        <Setter Property="Margin" Value="0,0,22,0" />
         <Setter Property="CornerRadius" Value="0" />
         <Setter Property="FocusVisualMargin" Value="-8,-4" />
         <Setter Property="Template">
@@ -822,7 +808,7 @@
                         </VisualStateManager.VisualStateGroups>
                         <ContentPresenter x:Name="PART_IconVisual" Visibility="Collapsed" />
                         <TextBlock x:Name="PART_TextVisual" Margin="{TemplateBinding Padding}" FontSize="{TemplateBinding FontSize}" FontWeight="{TemplateBinding FontWeight}" Foreground="{TemplateBinding Foreground}" Text="{TemplateBinding Text}" />
-                        <Rectangle x:Name="PART_SelectionVisual" Height="3" VerticalAlignment="Bottom" Fill="{ThemeResource InkAccent}" Opacity="0" RadiusX="1.5" RadiusY="1.5" />
+                        <Rectangle x:Name="PART_SelectionVisual" Height="1.5" VerticalAlignment="Bottom" Fill="{ThemeResource InkAccent}" Opacity="0" />
                     </Grid>
                 </ControlTemplate>
             </Setter.Value>
@@ -833,13 +819,13 @@
         <Setter Property="UseSystemFocusVisuals" Value="True" />
         <Setter Property="HorizontalAlignment" Value="Left" />
         <Setter Property="VerticalAlignment" Value="Center" />
-        <Setter Property="FontSize" Value="{StaticResource TypeText}" />
-        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="FontSize" Value="{StaticResource TypeSmall}" />
+        <Setter Property="FontWeight" Value="Normal" />
         <Setter Property="Foreground" Value="{ThemeResource InkText2}" />
-        <Setter Property="Padding" Value="24,9,24,11" />
+        <Setter Property="Padding" Value="10,2,10,4" />
         <Setter Property="Margin" Value="0" />
-        <Setter Property="CornerRadius" Value="20" />
-        <Setter Property="MinHeight" Value="40" />
+        <Setter Property="CornerRadius" Value="6" />
+        <Setter Property="MinHeight" Value="22" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="SelectorBarItem">
@@ -886,7 +872,7 @@
                             </VisualStateGroup>
                         </VisualStateManager.VisualStateGroups>
                         <ContentPresenter x:Name="PART_IconVisual" Visibility="Collapsed" />
-                        <Rectangle x:Name="PART_SelectionVisual" Fill="{ThemeResource SegmentOn}" Opacity="0" RadiusX="20" RadiusY="20" />
+                        <Rectangle x:Name="PART_SelectionVisual" Fill="{ThemeResource SegmentOn}" Opacity="0" RadiusX="6" RadiusY="6" />
                         <TextBlock x:Name="PART_TextVisual" Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="{TemplateBinding FontSize}" FontWeight="{TemplateBinding FontWeight}" Foreground="{TemplateBinding Foreground}" Text="{TemplateBinding Text}" />
                     </Grid>
                 </ControlTemplate>
@@ -897,18 +883,99 @@
         <Setter Property="Background" Value="{ThemeResource Field}" />
         <Setter Property="BorderBrush" Value="{ThemeResource TileEdge}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="25" />
-        <Setter Property="Padding" Value="4" />
+        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="Padding" Value="2" />
         <Setter Property="HorizontalAlignment" Value="Left" />
         <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
 
-    <!-- Rows without lines and with air. -->
-    <Style x:Key="OpenRow" TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
-        <Setter Property="MinHeight" Value="{StaticResource RowHeight}" />
-        <Setter Property="Padding" Value="16,0,16,0" />
-        <Setter Property="CornerRadius" Value="{StaticResource FieldCorner}" />
+    <!-- A line of a table, from edge to edge. What was picked is picked at once, its ground glides there. -->
+    <Style x:Key="OpenRow" TargetType="ListViewItem">
+        <Setter Property="MinHeight" Value="38" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="BorderThickness" Value="0,0,0,1" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Foreground" Value="{ThemeResource InkText}" />
+        <Setter Property="FontSize" Value="{StaticResource TypeText}" />
         <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="VerticalContentAlignment" Value="Stretch" />
+        <Setter Property="UseSystemFocusVisuals" Value="True" />
+        <Setter Property="FocusVisualMargin" Value="2" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ListViewItem">
+                    <Grid x:Name="Root" Background="{TemplateBinding Background}" BorderBrush="{ThemeResource Line}" BorderThickness="{TemplateBinding BorderThickness}">
+                        <VisualStateManager.VisualStateGroups>
+                            <VisualStateGroup x:Name="CommonStates">
+                                <VisualState x:Name="Normal" />
+                                <VisualState x:Name="PointerOver">
+                                    <VisualState.Setters>
+                                        <Setter Target="Root.Background" Value="{ThemeResource RowOver}" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="Pressed">
+                                    <VisualState.Setters>
+                                        <Setter Target="Root.Background" Value="{ThemeResource RowOver}" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="Selected">
+                                    <VisualState.Setters>
+                                        <Setter Target="Ground.Opacity" Value="1" />
+                                        <Setter Target="Edge.Opacity" Value="1" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="PointerOverSelected">
+                                    <VisualState.Setters>
+                                        <Setter Target="Ground.Opacity" Value="1" />
+                                        <Setter Target="Edge.Opacity" Value="1" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="PressedSelected">
+                                    <VisualState.Setters>
+                                        <Setter Target="Ground.Opacity" Value="1" />
+                                        <Setter Target="Edge.Opacity" Value="1" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                            </VisualStateGroup>
+                        </VisualStateManager.VisualStateGroups>
+                        <Rectangle x:Name="Ground" Fill="{ThemeResource RowChosen}" Opacity="0" />
+                        <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}" ContentTransitions="{TemplateBinding ContentTransitions}" />
+                        <!-- Only in high contrast, where the ground of a row stays as it is -->
+                        <Rectangle x:Name="Edge" Width="4" HorizontalAlignment="Left" Fill="{ThemeResource RowEdge}" Opacity="0" />
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <!-- The name of a group between the lines. -->
+    <Style x:Key="GroupRow" TargetType="ListViewHeaderItem">
+        <Setter Property="Padding" Value="20,0" />
+        <Setter Property="Height" Value="31" />
+        <Setter Property="Margin" Value="0" />
+        <Setter Property="MinHeight" Value="0" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ListViewHeaderItem">
+                    <!-- Lines pass below it while one scrolls, so it has the ground of the page behind it -->
+                    <Border Background="{ThemeResource Canvas}">
+                        <Border Background="{ThemeResource Field}" BorderBrush="{ThemeResource Line}" BorderThickness="0,0,0,1">
+                            <ContentPresenter Margin="{TemplateBinding Padding}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}" />
+                        </Border>
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <!-- The name of a column, which sorts by it. -->
+    <Style x:Key="HeadButton" TargetType="Button" BasedOn="{StaticResource QuietButton}">
+        <Setter Property="Foreground" Value="{ThemeResource InkText3}" />
+        <Setter Property="FontSize" Value="{StaticResource TypeSmall}" />
+        <Setter Property="FontWeight" Value="Medium" />
+        <Setter Property="Padding" Value="4,0,4,1" />
+        <Setter Property="Height" Value="22" />
+        <Setter Property="CornerRadius" Value="4" />
     </Style>
 
     <Style x:Key="PageScroller" TargetType="ScrollViewer">

@@ -29,56 +29,60 @@ internal static class Demo
     public static readonly DateTimeOffset Now = new(DateTime.Today.AddHours(14).AddMinutes(41));
     private static DateTimeOffset At(int hour, int minute) => new(DateTime.Today.AddHours(hour).AddMinutes(minute));
 
-    public static readonly IReadOnlyList<Server> Servers =
-    [
+    public static readonly IReadOnlyList<Server> Servers = [.. new Server[]
+    {
         new("db-01", "Production", "Debian 13", "PostgreSQL", Health.Attention, 0.42, 0.78, 0.91, "48 days", Wave(4, 0.44, 0.08, 60, (27, 31, 0.86), (38, 46, 0.7)), Os: "linux"),
-        new("web-01", "Production", "Ubuntu 26.04", "Serving the shop", Health.Ok, 0.38, 0.52, 0.41, "18 days", Wave(1, 0.36, 0.08), Os: "linux"),
-        new("web-02", "Production", "Ubuntu 26.04", "Serving the shop", Health.Ok, 0.35, 0.49, 0.40, "18 days", Wave(2, 0.34, 0.08), Os: "linux"),
-        new("web-03", "Production", "Ubuntu 26.04", "Serving the shop", Health.Ok, 0.41, 0.55, 0.43, "12 days", Wave(3, 0.40, 0.09), Os: "linux"),
-        new("queue-01", "Production", "Debian 13", "6 workers busy", Health.Ok, 0.64, 0.61, 0.28, "31 days", Wave(5, 0.6, 0.1), Os: "linux"),
+        new("web-01", "Production", "Ubuntu 26.04", "Shop", Health.Ok, 0.38, 0.52, 0.41, "18 days", Wave(1, 0.36, 0.08), Os: "linux"),
+        new("web-02", "Production", "Ubuntu 26.04", "Shop", Health.Ok, 0.35, 0.49, 0.40, "18 days", Wave(2, 0.34, 0.08), Os: "linux"),
+        new("web-03", "Production", "Ubuntu 26.04", "Shop", Health.Ok, 0.41, 0.55, 0.43, "12 days", Wave(3, 0.40, 0.09), Os: "linux"),
+        new("queue-01", "Production", "Debian 13", "6 workers", Health.Ok, 0.64, 0.61, 0.28, "31 days", Wave(5, 0.6, 0.1), Os: "linux"),
         new("cache-01", "Production", "Debian 13", "Redis", Health.Ok, 0.12, 0.35, 0.23, "47 days", Wave(6, 0.12, 0.04), Os: "linux"),
-        new("build-01", "Production", "Fedora 44", "Building release 4.12", Health.Ok, 0.88, 0.44, 0.58, "9 days", Wave(7, 0.2, 0.06, 60, (50, 60, 0.88)), Os: "linux"),
-        new("stage-01", "Staging", "Ubuntu 26.04", "Idle", Health.Ok, 0.06, 0.21, 0.33, "18 days", [], Os: "linux"),
-        new("stage-02", "Staging", "Ubuntu 26.04", "Idle", Health.Ok, 0.07, 0.22, 0.35, "18 days", [], Os: "linux"),
+        new("build-01", "Production", "Fedora 44", "Release 4.12", Health.Ok, 0.88, 0.44, 0.58, "9 days", Wave(7, 0.2, 0.06, 60, (50, 60, 0.88)), Os: "linux"),
+        new("stage-01", "Staging", "Ubuntu 26.04", "", Health.Ok, 0.06, 0.21, 0.33, "18 days", [], Os: "linux"),
+        new("stage-02", "Staging", "Ubuntu 26.04", "", Health.Ok, 0.07, 0.22, 0.35, "18 days", [], Os: "linux"),
         new("stage-win", "Staging", "Windows Server 2025", "IIS", Health.Ok, 0.18, 0.48, 0.37, "5 days", [], Os: "windows"),
         new("backup-01", "Backups", "Debian 13", "No answer", Health.Offline, null, null, null, "–", [], Os: "linux"),
-        new("backup-02", "Backups", "Debian 13", "Next backup at " + At("", 2, 0), Health.Ok, 0.08, 0.26, 0.64, "31 days", [], Os: "linux"),
-    ];
+        new("backup-02", "Backups", "Debian 13", "", Health.Ok, 0.08, 0.26, 0.64, "31 days", [], Os: "linux"),
+    }.Select(s => s with { UpFor = s.Uptime.Split(' ') is [var days, _] ? double.Parse(days, System.Globalization.CultureInfo.InvariantCulture) * 86400 : null })];
 
     private static List<double?> Course(params IEnumerable<double?>[] parts) => [.. parts.SelectMany(p => p)];
     private static IEnumerable<double?> Known(IEnumerable<double> values) => values.Select(v => (double?)v);
 
     public static readonly IReadOnlyList<Insight> Insights =
     [
-        new("disk", "db-01", InsightKind.DiskFull, "db-01 will be full in about 3 days", "Its log folder has grown by 62 GB since Monday.",
-            Course(Known(Wave(9, 0.745, 0.002, 33)), Enumerable.Range(1, 7).Select(i => (double?)(0.756 + i * 0.022))),
-            [new("open-files", "Look at the logs"), new("later", "Remind me tomorrow")]),
-        new("quiet", "backup-01", InsightKind.Offline, "backup-01 stopped answering", "A playbook had restarted it two minutes before.",
-            Course(Known(Wave(11, 0.3, 0.05, 30)), [0.5, 0.66], new double?[10]),
-            [new("reconnect", "Try to reconnect"), new("history", "See what happened")]),
+        new("disk", "db-01", InsightKind.DiskFull, "db-01 will be full in about 3 days", "/var/log/postgresql grew by 62 GB since Monday", [], [new("open-files", "Open folder"), new("later", "Snooze")]),
+        new("quiet", "backup-01", InsightKind.Offline, "backup-01 stopped answering", "Restarted by patch-debian.yml two minutes before", [], [new("reconnect", "Reconnect"), new("history", "Timeline")]),
     ];
 
     public static readonly Past Past = MakePast();
 
     private static Past MakePast()
     {
-        const int from = 23, to = 28;
-        LoadRow Row(string name, ulong seed, double middle, double swing, params (int, int, double)[] bursts) => new(name, [.. Known(Wave(seed, middle, swing, 36, bursts))]);
-        List<double?> silent = [.. Known(Wave(11, 0.09, 0.03, 32, (16, 19, 0.66))), .. new double?[4]];
+        const int steps = 48;
+        static List<double?> Line(ulong seed, double middle, double swing, params (int, int, double)[] bursts) => [.. Known(Wave(seed, middle, swing, steps, bursts))];
+        static LoadRow Row(string name, ulong seed, double middle, double swing, params (int, int, double)[] bursts)
+        {
+            var server = Servers.First(s => s.Name == name);
+            // The disk of db-01 fills up since this morning.
+            var disk = name == "db-01" ? Course(Line(9, 0.60, 0.002)[..30], Enumerable.Range(1, 18).Select(i => (double?)(0.60 + i * 0.0172))) : Line(seed + 20, server.Disk ?? 0.4, 0.002);
+            return new(name, Line(seed, middle, swing, bursts)) { Memory = Line(seed + 40, server.Memory ?? 0.4, 0.012), Disk = disk };
+        }
+        List<double?> silent = Line(11, 0.08, 0.02, (22, 25, 0.62));
+        for (var i = 42; i < steps; i++) silent[i] = null;
         return new Past(Now.AddDays(-1), Now,
             [
-                Row("web-01", 1, 0.3, 0.08, (from, to, 0.66)), Row("web-02", 2, 0.28, 0.08, (from, to, 0.62)), Row("web-03", 3, 0.32, 0.08, (from, to, 0.68)),
-                Row("db-01", 4, 0.44, 0.08, (16, 18, 0.88), (from, to, 0.72)), Row("queue-01", 5, 0.56, 0.1, (24, 29, 0.92)), Row("cache-01", 6, 0.1, 0.03),
-                Row("build-01", 7, 0.1, 0.04, (2, 4, 0.9), (21, 22, 0.92), (34, 36, 0.88)), Row("stage-01", 8, 0.07, 0.02), Row("stage-02", 10, 0.08, 0.02, (19, 21, 0.6)),
-                Row("stage-win", 12, 0.18, 0.05), new("backup-01", silent), Row("backup-02", 13, 0.09, 0.03, (16, 19, 0.7)),
+                Row("db-01", 4, 0.42, 0.05, (24, 28, 0.78), (35, 42, 0.68)), Row("web-01", 1, 0.36, 0.05), Row("web-02", 2, 0.33, 0.05), Row("web-03", 3, 0.39, 0.06), Row("queue-01", 5, 0.58, 0.08), Row("cache-01", 6, 0.11, 0.03),
+                Row("build-01", 7, 0.13, 0.04, (41, 48, 0.87)), Row("stage-01", 8, 0.06, 0.02), Row("stage-02", 10, 0.06, 0.02, (26, 28, 0.55)), Row("stage-win", 12, 0.17, 0.04), new("backup-01", silent), Row("backup-02", 13, 0.08, 0.02, (22, 25, 0.68)),
             ],
             [
-                .. new[] { "web-01", "web-02", "web-03" }.Select(s => new Activity(At(6, 5), ActivityKind.Deploy, s, "Deploy", "of the shop")),
-                .. new[] { "db-01", "queue-01", "cache-01", "backup-01" }.Select(s => new Activity(At(11, 41), ActivityKind.Playbook, s, "patch-debian", "started")),
-                new(At(11, 49), ActivityKind.Exec, null, "3 servers", "finished"),
-                new(At(11, 50), ActivityKind.Reboot, "backup-01", "backup-01", "restarted for a new kernel"),
-                new(At(11, 52), ActivityKind.Offline, "backup-01", "backup-01", "stopped answering"),
-                new(At(11, 57), ActivityKind.Exec, null, "Fleet", "told you about it"),
+                .. new[] { "web-01", "web-02", "web-03" }.Select(s => new Activity(At(6, 5), ActivityKind.Deploy, s, "Release 4.12", "")),
+                new(At(9, 10), ActivityKind.Alert, "db-01", "Disk above 85%", ""),
+                .. new[] { "db-01", "queue-01", "cache-01", "backup-01" }.Select(s => new Activity(At(11, 41), ActivityKind.Playbook, s, "Playbook started", "patch-debian.yml")),
+                new(At(11, 50), ActivityKind.Reboot, "backup-01", "Restarted for a new kernel", ""),
+                new(At(11, 52), ActivityKind.Offline, "backup-01", "Lost the connection", ""),
+                new(At(11, 57), ActivityKind.Playbook, "db-01", "Playbook failed", "patch-debian.yml"),
+                new(At(13, 58), ActivityKind.Alert, "db-01", "node-exporter failed", ""),
+                new(At(14, 17), ActivityKind.Reboot, "cache-01", "Restarted", ""),
             ]);
     }
 
@@ -118,11 +122,28 @@ internal static class Demo
             Run("j1", "compare", 2.3, new() { ["what"] = "package", ["name"] = "nginx" }, Version("web-01", "1.30.2"), Version("web-02", "1.30.2"), Version("web-03", "1.28.0")),
             Run("j0", "disk-space", 3, [], Result("db-01", "done", "Measured", new()
             {
-                Items = [.. new (string Path, long Megabytes)[] { ("/var/log/postgresql", 68_400), ("/var/lib/postgresql", 46_100), ("/var/backups", 9_000), ("/usr", 3_900), ("/var/cache/apt", 1_800), ("/home", 670) }
+                Items = [.. new (string Path, long Megabytes)[] { ("/var/log/postgresql", 73_700), ("/var/lib/postgresql", 49_100), ("/var/backups", 9_200), ("/usr", 3_900), ("/var/cache/apt", 1_800), ("/home", 670) }
                     .Select(f => new JobItem { Path = f.Path, Bytes = f.Megabytes << 20, Folder = true })],
             })),
         ];
     }
+
+    private static readonly Dictionary<string, ServerFacts> facts = [];
+
+    /// <summary>What was read about a server.</summary>
+    public static ServerFacts Facts(string server)
+    {
+        if (facts.TryGetValue(server, out var known)) return known;
+        var lost = Servers.FirstOrDefault(s => s.Name == server) is not { Health: not Health.Offline };
+        return facts[server] = new(Detail(server), Past.Rows.FirstOrDefault(r => r.Server == server), Past.From, Past.To, lost ? null : Services(server), lost ? "No answer" : null, Now);
+    }
+
+    /// <summary>Three hundred servers, some with very long names, to see that nothing breaks.</summary>
+    public static IReadOnlyList<Server> Crowd() => [.. Enumerable.Range(0, 300).Select(i =>
+    {
+        var like = Servers[i % 10];
+        return like with { Name = i == 3 ? "customer-portal-frontend-eu-central-1a-blue" : $"{like.Name[..like.Name.IndexOf('-')]}-{i + 1:000}", Group = new[] { "Production", "Staging", "Backups" }[i / 100], Doing = i == 5 ? "Payment gateway with a very long description of its role" : like.Doing, Health = i == 0 ? Health.Attention : i is 77 or 140 ? Health.Offline : Health.Ok };
+    })];
 
     /// <summary>What the page of a server shows about it.</summary>
     public static Api.ServerDetail Detail(string server)
@@ -131,13 +152,12 @@ internal static class Demo
         static Api.Event Event(double hoursAgo, string kind, string title, string detail) => new() { At = Now.AddHours(-hoursAgo), Kind = kind, Title = title, Detail = detail };
         return new Api.ServerDetail
         {
-            Server = new() { Name = server, Address = windows ? "10.0.7.4" : "10.0.4.11", AgentVersion = "3.0.0" },
+            Server = new() { Name = server, Address = windows ? "10.0.7.4" : "10.0.4.11", AgentVersion = "3.0.0", Tags = new() { ["env"] = windows ? "staging" : "prod", ["role"] = windows ? "web" : "db" } },
             Record = new() { OpenPorts = windows ? [80, 443, 3389] : [22, 2222, 5432], Firewall = new() { Enabled = true } },
-            Metrics = windows ? new() { DiskUsedBytes = 47L << 30, DiskTotalBytes = 127L << 30 } : new() { DiskUsedBytes = 136L << 30, DiskTotalBytes = 149L << 30 },
+            Metrics = windows ? new() { DiskUsedBytes = 47L << 30, DiskTotalBytes = 127L << 30 } : new() { DiskUsedBytes = 146L << 30, DiskTotalBytes = 160L << 30 },
             Events =
             [
-                Event(27, "deploy", "Updated the agent", "3.0.0"), Event(21, "service", "Restarted a service", windows ? "Websites (IIS)" : "PostgreSQL"),
-                Event(3, "playbook", "Ran a playbook", "patch-debian.yml"), .. windows ? [] : new[] { Event(0.7, "alert", "The disk is getting full", "91% used") },
+                Event(47, "service", "Restarted a service", windows ? "W3SVC" : "postgresql"), Event(3, "playbook", "Playbook started", "patch-debian.yml"), .. windows ? [] : new[] { Event(5.5, "alert", "Disk above 85%", "") },
             ],
         };
     }
@@ -219,9 +239,9 @@ internal static class Demo
         ? [Service("W3SVC", "Two sites"), Service("MSSQLSERVER", "SQL Server 2025"), Service("TermService", "Lets you see the screen"), Service("Spooler", "Printing", "dead", tracked: false), Service("fleet-agent", "Talks to Fleet")]
         :
         [
-            Service("postgresql.service", "Version 18, 214 connections"), Service("pgbouncer.service", "Connection pool"), Service("node-exporter.service", "Readings for Prometheus", "failed"),
-            Service("ssh.service", "Lets you sign in"), Service("cron.service", "Next one at " + At("", 2, 0)), Service("fleet-agent.service", "Talks to Fleet", tracked: false),
-            Service("apt-daily.service", "Daily package lists", "dead", tracked: false), Service("systemd-timesyncd.service", "Keeps the time right", tracked: false),
+            Service("node-exporter.service", "Prometheus exporter for machine metrics", "failed"), Service("postgresql.service", "PostgreSQL 18"), Service("pgbouncer.service", "Connection pool"),
+            Service("ssh.service", "OpenSSH server"), Service("cron.service", "Runs commands at set times"), Service("fleet-agent.service", "Fleet agent", tracked: false),
+            Service("apt-daily.service", "Daily package lists", "dead", tracked: false), Service("systemd-timesyncd.service", "Network time synchronization", tracked: false),
         ];
 
     public static readonly IReadOnlyList<FileEntry> Files = [.. new (string Name, long Megabytes, string Changed)[]

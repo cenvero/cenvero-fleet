@@ -12,7 +12,11 @@ public sealed partial class SearchView : UserControl
     private const int Most = 8;
     private DependencyObject? before;
 
-    public SearchView() => InitializeComponent();
+    public SearchView()
+    {
+        InitializeComponent();
+        Controls.Spoken.Follow(Found);
+    }
 
     /// <summary>Everything that can be found.</summary>
     public Func<IEnumerable<Finding>>? Asked { get; set; }

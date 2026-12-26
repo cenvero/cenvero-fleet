@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (C) 2026 Cenvero / Shubhdeep Singh -->
+<Page
+    x:Class="Fleet.App.Views.ServersPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:v="using:Fleet.App.Views">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="48" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <Grid Padding="20,0,12,0" ColumnSpacing="8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBox x:Name="Words" Width="240" VerticalAlignment="Center" PlaceholderText="Filter by name, role or system" PreviewKeyDown="WordsKey" TextChanged="Typed" AutomationProperties.Name="Filter" ToolTipService.ToolTip="Filter (Ctrl+F)" />
+            <Border Grid.Column="1" Style="{StaticResource Switch}">
+                <SelectorBar x:Name="Which" Padding="0" SelectionChanged="Chosen" AutomationProperties.Name="Which servers">
+                    <SelectorBarItem Style="{StaticResource SwitchItem}" Text="All" />
+                    <SelectorBarItem Style="{StaticResource SwitchItem}" Text="Problems" />
+                    <SelectorBarItem Style="{StaticResource SwitchItem}" Text="Updates" />
+                </SelectorBar>
+            </Border>
+            <Button x:Name="ColumnsButton" Grid.Column="3" VerticalAlignment="Center" Click="ChooseColumns" Content="Columns" Style="{StaticResource BareButton}" />
+        </Grid>
+        <v:ServerTable x:Name="Table" Grid.Row="1" />
+    </Grid>
+</Page>

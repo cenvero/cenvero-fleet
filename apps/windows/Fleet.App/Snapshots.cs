@@ -25,10 +25,26 @@ internal static class Snapshots
             var model = window.Model;
             await Task.Delay(2500);
             var jobs = model.Jobs;
-            void Marked(params string[] servers) { window.Go("home"); model.Mark(servers); }
+            void Pick(string page, params string[] servers) { window.Go(page); model.Mark(servers); }
+            var again = Environment.GetEnvironmentVariable("FLEET_SNAPSHOTS_AGAIN");
             var scenes = new (string Name, bool Dark, Func<Task> Prepare)[]
             {
-                ("1-fleet", true, () => Do(() => window.Go("home"))),
+                ("1-overview", true, () => Do(() => window.Go("home"))),
+                ("1b-overview-picked", true, () => Do(() => Pick("home", "db-01"))),
+                ("1c-overview-lost", true, () => Do(() => Pick("home", "backup-01"))),
+                ("1d-servers", true, () => Do(() => Pick("servers", "db-01"))),
+                ("1d2-next", true, async () =>
+                {
+                    // The ground of the picked row on its way to the next one.
+                    model.Mark(["queue-01"]);
+                    await Task.Delay(1);
+                    await Shoot(window.Handle, Path.Combine(folder, $"1d1-gliding{again}.png"));
+                }),
+                ("1e-servers-filter", true, () => Do(() => { model.Mark([]); (window.Page as ServersPage)?.Filter("web"); })),
+                ("1f-servers-sorted", true, () => Do(() => { (window.Page as ServersPage)?.Filter(""); (window.Page as ServersPage)?.Servers.Head.Sort("disk"); })),
+                ("1g-servers-several", true, () => Do(() => { (window.Page as ServersPage)?.Servers.Head.Sort("name"); model.Mark(["web-01", "web-02", "web-03"]); })),
+                ("1h-servers-problems", true, () => Do(() => window.Go("servers:problems"))),
+                ("1i-group", true, () => Do(() => window.Go("group:Staging"))),
                 ("2-server", true, () => Server(window, "db-01")),
                 ("2b-files", true, () => Server(window, "db-01", Part.Files)),
                 ("2c-network", true, () => Server(window, "db-01", Part.Network)),
@@ -48,9 +64,11 @@ internal static class Snapshots
                 ("5h-ansible", true, () => Do(() => { model.Books.Discard(); model.Books.Delete(); window.Preferences.Playbooks = "ansible"; window.Go("playbooks"); })),
                 ("5i-ansible-run", true, () => Do(() => window.OpenBook(model.Playbooks, "/a/patch-debian.yml"))),
                 ("6-search", true, () => Do(() => { window.Go("home"); window.Find("db"); })),
-                ("7-fleet-light", false, () => Do(() => { window.EndSearch(); window.Go("home"); })),
+                ("7-overview-light", false, () => Do(() => { window.EndSearch(); window.Go("home"); })),
+                ("7b-overview-picked-light", false, () => Do(() => model.Mark(["db-01"]))),
+                ("7c-servers-light", false, () => Do(() => Pick("servers", "db-01"))),
                 ("8-updates-light", false, () => Do(() => window.Go("updates"))),
-                ("8b-marked", false, () => Do(() => Marked("web-01", "web-02", "web-03"))),
+                ("8b-marked", false, () => Do(() => Pick("home", "web-01", "web-02", "web-03"))),
                 ("8c-question", false, () => Do(() => jobs.Ask("service", ["web-01", "web-02", "web-03"], ("action", "restart")))),
                 ("8d-jobs", true, () => Do(() => { window.open?.Hide(); model.Mark([]); window.ShowJobs(); })),
                 ("8e-restart", true, () => Do(() => { window.HideJobs(); jobs.Ask("restart", ["db-01"]); })),
@@ -65,21 +83,25 @@ internal static class Snapshots
                 ("17-books-light", false, () => Do(() => { window.Preferences.Playbooks = "fleet"; window.Go("playbooks"); })),
                 ("17b-book-light", false, () => Do(() => window.OpenBook(model.Books, "/fleet/playbooks/release-the-shop.yaml"))),
                 ("17c-editor-light", false, () => Do(() => { model.Books.Edit(); (window.Page as BookPage)?.Editor?.Open(1); })),
-                ("17d-lines", true, () => Do(() => { model.Books.Discard(); window.Preferences.Lines = true; window.Go("home"); })),
-                ("19-group-problem", true, () => Do(() => { window.Preferences.Lines = null; window.Go("group:Staging"); model.Notice = new("backup-01 did not answer: connection refused", "Check that it is switched on and that its agent runs.", IsProblem: true); })),
-                ("20-small", true, () => Do(() => { model.Notice = null; window.Go("home"); Stand(window, 1000, 700); })),
-                ("21-small-server", true, () => Server(window, "db-01")),
+                ("18-zoomed", true, () => Do(() => { model.Books.Discard(); window.Go("home"); window.Zoom(1); window.Zoom(1); window.Zoom(1); })),
+                ("19-group-problem", true, () => Do(() => { window.Zoom(0); window.Go("group:Staging"); model.Notice = new("backup-01 did not answer: connection refused", "Check that it is switched on and that its agent runs.", IsProblem: true); })),
+                ("14-many", true, () => Do(() => { model.Notice = null; model.Pretend(Demo.Crowd()); window.Go("servers"); (window.Page as ServersPage)?.Filter(""); })),
+                ("14b-overview-many", true, () => Do(() => window.Go("home"))),
+                ("14c-none", true, () => Do(() => model.Pretend([]))),
+                ("20-small", true, () => Do(() => { model.Pretend(Demo.Servers); window.Go("home"); Stand(window, 1000, 700); })),
+                ("20b-smallest", true, () => Do(() => Stand(window, 820, 560))),
+                ("21-small-server", true, () => { Stand(window, 1000, 700); return Server(window, "db-01"); }),
                 ("22-add-server", true, () => Do(() => { Stand(window, 1440, 940); window.Go("home"); window.AddServer(); })),
                 ("22b-adding", true, () => Do(() => (window.open as AddServerDialog)?.Pretend())),
             };
             // A few of them again with other settings of the display, see scripts/pictures.ps1.
-            var again = Environment.GetEnvironmentVariable("FLEET_SNAPSHOTS_AGAIN");
             if (again is not null)
             {
                 Stand(window, 1240, 690);
-                scenes = [.. scenes.Where(s => s.Name is "1-fleet" or "2-server" or "2b-files" or "2d-services" or "3-activity" or "4-updates" or "4b-compare" or "5-books" or "5b-book" or "5c-asking" or "5e-new" or "5f-step" or "7-fleet-light" or "8b-marked" or "8c-question" or "9-server-light")];
+                scenes = [.. scenes.Where(s => s.Name is "1-overview" or "1b-overview-picked" or "1d-servers" or "2-server" or "2b-files" or "2d-services" or "3-activity" or "4-updates" or "4b-compare" or "5-books" or "5b-book" or "5c-asking" or "5e-new" or "5f-step" or "7-overview-light" or "8b-marked" or "8c-question" or "9-server-light")];
             }
             var silent = new SortedSet<string>();
+            await Quick(window, silent);
             foreach (var (name, dark, prepare) in scenes)
             {
                 window.Preferences.Theme = dark ? "dark" : "light";
@@ -112,12 +134,119 @@ internal static class Snapshots
         }
     }
 
+    /// <summary>Picking, sorting and changing the page answer at once, also with 300 servers.</summary>
+    private static async Task Quick(MainWindow window, SortedSet<string> wrong)
+    {
+        async Task Measure(string what, Action act)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            act();
+            (window.Content as FrameworkElement)?.UpdateLayout();
+            Console.WriteLine($"note {what}: {clock.ElapsedMilliseconds} ms");
+            await Task.Delay(400);
+        }
+        var model = window.Model;
+        await Measure("the servers", () => window.Go("servers"));
+        await Measure("picking one", () => model.Mark(["web-01"]));
+        await Measure("picking the next", () => model.Mark(["web-02"]));
+        model.Pretend(Demo.Crowd());
+        await Task.Delay(400);
+        await Measure("picking one of 300", () => model.Mark([model.Servers[4].Name]));
+        await Measure("filtering 300", () => (window.Page as ServersPage)?.Filter("db"));
+        await Measure("sorting 300", () => { (window.Page as ServersPage)?.Filter(""); (window.Page as ServersPage)?.Servers.Head.Sort("cpu"); });
+        await Measure("the overview of 300", () => window.Go("home"));
+        (window.Page as ServersPage)?.Servers.Head.Sort("cpu");
+        model.Pretend(Demo.Servers);
+        await Measure("the overview", () => window.Go("activity"));
+        await Measure("back to it", () => window.Go("home"));
+
+        // The tree has a circle for everything, and its signals run only while somebody can see them.
+        void Check(bool right, string what) { if (!right) { wrong.Add(what); Console.WriteLine($"BAD  {what}"); } }
+        if (Find(window.Content) is not { } tree) { Check(false, "the overview has no tree"); return; }
+        Check(tree.Knobs.Count() == 1 + model.Groups.Count + model.Servers.Count, $"the tree has {tree.Knobs.Count()} circles");
+        Check(tree.IsAwake, "the signals of the tree do not run");
+        window.Go("activity");
+        await Task.Delay(300);
+        Check(!tree.IsAwake, "the signals of the tree run without anybody to see them");
+        window.Go("home");
+        await Task.Delay(300);
+        Check(tree.IsAwake, "the signals of the tree do not run again");
+        await Keys(window, tree, Check);
+
+        static Controls.FleetTree? Find(DependencyObject item)
+        {
+            if (item is Controls.FleetTree found) return found;
+            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(item); i++) if (Find(VisualTreeHelper.GetChild(item, i)) is { } below) return below;
+            return null;
+        }
+    }
+
+    /// <summary>The way through the first pages with real keys, without a mouse.</summary>
+    private static async Task Keys(MainWindow window, Controls.FleetTree tree, Action<bool, string> check)
+    {
+        const byte tab = 0x09, enter = 0x0D, escape = 0x1B, down = 0x28, right = 0x27, left = 0x25, control = 0x11, alt = 0x12;
+        async Task Press(byte key, byte with = 0)
+        {
+            // Arrows are on the second part of the keyboard, and say so.
+            var part = key is >= 0x25 and <= 0x28 ? 1u : 0;
+            if (with != 0) Native.Key(with, 0, 0, 0);
+            Native.Key(key, 0, part, 0);
+            Native.Key(key, 0, part | 2, 0);
+            if (with != 0) Native.Key(with, 0, 2, 0);
+            await Task.Delay(180);
+        }
+        FrameworkElement? Focused() => Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(window.Content.XamlRoot) as FrameworkElement;
+        bool InPage()
+        {
+            for (DependencyObject? item = Focused(); item is not null; item = VisualTreeHelper.GetParent(item)) if (ReferenceEquals(item, window.Page)) return true;
+            return false;
+        }
+        string Name() => Focused() is { } item ? $"{item.GetType().Name} {AutomationProperties.GetName(item)}" : "nothing";
+        bool InTree() => tree.Knobs.Any(k => ReferenceEquals(k, Focused()));
+
+        var model = window.Model;
+        model.Mark([]);
+        Native.SetForegroundWindow(window.Handle);
+        tree.Stop?.Focus(FocusState.Keyboard);
+        await Task.Delay(200);
+        var first = Focused();
+        await Press(down);
+        if (ReferenceEquals(first, Focused())) { Console.WriteLine($"note keys do not reach the window here ({Name()})"); return; }
+        check(InTree() && Name().Contains("Open the group", StringComparison.Ordinal), $"down from this PC is a group, but the focus is on {Name()}");
+        await Press(down);
+        await Press(right);
+        check(InTree() && !Name().Contains("group", StringComparison.Ordinal), $"down from a group are its servers, but the focus is on {Name()}");
+        await Press(tab);
+        check(!InTree() && Focused() is Button, $"after the tree come the problems, but the focus is on {Name()}");
+        for (var i = 0; i < 24 && Focused() is not ListViewItem; i++) await Press(tab);
+        check(Focused() is ListViewItem, $"Tab reaches the servers, but the focus is on {Name()}");
+        await Press(down);
+        check(model.Marked.Count == 1, $"an arrow picks a server, but {model.Marked.Count} are picked and the focus is on {Name()}");
+        var picked = model.Marked.FirstOrDefault();
+        await Press(enter);
+        check((window.Page as ServerPage)?.Server == picked && picked is not null, $"Return opens {picked}, but the page is {window.Page}");
+        check(InPage(), $"the focus goes along to the server, but it is on {Name()}");
+        await Press(left, alt);
+        check(window.Page is OverviewPage && model.Marked.Count == 1 && model.Marked.Contains(picked ?? ""), $"Alt and left goes back to what was picked, but the page is {window.Page} with {model.Marked.Count}");
+        check(Focused() is ListViewItem && Name().Contains(picked ?? "-", StringComparison.Ordinal), $"the focus is back on {picked}, but it is on {Name()}");
+        await Press((byte)'2', control);
+        check(window.Page is ServersPage, $"Ctrl+2 are the servers, but the page is {window.Page}");
+        await Press((byte)'F', control);
+        check(Focused() is TextBox, $"Ctrl+F is the filter, but the focus is on {Name()}");
+        await Press(down);
+        check(model.Marked.Count == 1, $"down from the filter picks the first server, but {model.Marked.Count} are picked and the focus is on {Name()}");
+        await Press(escape);
+        check(model.Marked.Count == 0, "Escape picks none");
+        Console.WriteLine("ok   the first pages can be used with the keyboard alone");
+        window.Go("home");
+    }
+
     /// <summary>What the keyboard can reach and a screen reader would only call "button" or "edit".</summary>
     private static void Listen(DependencyObject item, string scene, SortedSet<string> silent)
     {
         if (item is UIElement { Visibility: Visibility.Collapsed }) return;
-        if (item is Control { IsTabStop: true, IsEnabled: true } control && control is (ButtonBase or TextBox or PasswordBox or ComboBox or ListViewBase or ToggleSwitch or NumberBox or CheckBox or SelectorBar or Controls.Timeline)
-            && string.IsNullOrEmpty(FrameworkElementAutomationPeer.CreatePeerForElement(control)?.GetName())) silent.Add($"{scene} {control.GetType().Name} {control.Name}");
+        if (item is Control { IsTabStop: true, IsEnabled: true } control && control is (ButtonBase or TextBox or PasswordBox or ComboBox or ListViewBase or ToggleSwitch or NumberBox or CheckBox or SelectorBar or SelectorItem or Controls.Timeline)
+            && string.IsNullOrEmpty(FrameworkElementAutomationPeer.CreatePeerForElement(control)?.GetName())) silent.Add($"{scene} {control.GetType().Name} {control.Name}{(control is SelectorItem { Content: var of } ? $"of {of?.GetType().Name}" : "")}");
         for (var i = 0; i < VisualTreeHelper.GetChildrenCount(item); i++) Listen(VisualTreeHelper.GetChild(item, i), scene, silent);
     }
 

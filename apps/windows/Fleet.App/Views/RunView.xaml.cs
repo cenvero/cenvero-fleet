@@ -115,13 +115,13 @@ public sealed partial class RunView : UserControl, IDrawn
         for (var row = 0; row < tasks.Count; row++)
         {
             var task = tasks[row];
-            Table.RowDefinitions.Add(new RowDefinition { MinHeight = 60 });
-            var title = new TextBlock { Text = task.Title, Style = Paint.Style("Plain"), FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, MaxLines = 2, VerticalAlignment = VerticalAlignment.Center };
+            Table.RowDefinitions.Add(new RowDefinition { MinHeight = 40 });
+            var title = new TextBlock { Text = task.Title, Style = Paint.Style("Plain"), FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, MaxLines = 2, VerticalAlignment = VerticalAlignment.Center };
             Put(title, row + 1, 0);
             for (var i = 0; i < run.Servers.Count; i++)
             {
                 var on = run.Servers[i];
-                var sign = new FontIcon { FontSize = 15 };
+                var sign = new FontIcon { FontSize = 14 };
                 var words = wide ? new TextBlock { FontSize = tight ? 14 : 15, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis } : null;
                 var line = new Grid { ColumnSpacing = tight ? 7 : 10, ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition() }, Children = { sign } };
                 if (words is not null) { Grid.SetColumn(words, 1); line.Children.Add(words); }
@@ -176,7 +176,7 @@ public sealed partial class RunView : UserControl, IDrawn
         DetailTitle.Text = result.IsBad ? $"{result.Server} failed at “{task.Title}”" : $"“{task.Title}” on {result.Server}";
         DetailText.Text = string.Join(" ", new[] { result.Hidden ? "The playbook keeps this result secret." : Whole(result.Message), Whole(BookWords.Undone(result.Undo)) }.Where(t => t.Length > 0));
         DetailText.Visibility = DetailText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        ServerButton.Content = badServer ? "Try to reconnect" : $"Open {result.Server}";
+        ServerButton.Content = badServer ? "Reconnect" : $"Open {result.Server}";
         ServerButton.Style = Paint.Style(badServer ? "NeedAction" : "SoftButton");
         var said = string.Join('\n', new[] { result.Stdout, result.Stderr }.Where(t => !string.IsNullOrEmpty(t)));
         if (said != (string?)Said.Tag)

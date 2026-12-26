@@ -7,6 +7,8 @@ using Fleet.Core.Books;
 
 namespace Fleet.Core.Tests;
 
+using Problem = Fleet.Core.Books.Problem;
+
 /// <summary>Fleet's own playbooks: what the app understands of them, and how they are changed.</summary>
 public sealed class BookTests
 {

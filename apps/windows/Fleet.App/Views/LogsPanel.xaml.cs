@@ -19,10 +19,14 @@ public sealed partial class LogsPanel : UserControl
     private readonly CancellationToken left;
     private CancellationTokenSource following = new();
 
-    public LogsPanel(string server, CancellationToken left)
+    /// <summary>Which log to begin with, when something else has led here.</summary>
+    private string? wanted;
+
+    public LogsPanel(string server, CancellationToken left, string? unit)
     {
-        (this.server, this.left) = (server, left);
+        (this.server, this.left, wanted) = (server, left, unit);
         InitializeComponent();
+        Controls.Spoken.Follow(Lines);
         Lines.ItemsSource = lines;
         Start();
     }
@@ -37,7 +41,14 @@ public sealed partial class LogsPanel : UserControl
             catch (FleetError problem) { Fail(problem.Message); return; }
         }
         foreach (var service in services.OrderBy(s => !Known.Matters(s)).ThenBy(s => !s.IsRunning && !s.Failed).ThenBy(s => s.Title, StringComparer.CurrentCultureIgnoreCase)) Units.Items.Add(new ComboBoxItem { Content = service.Title, Tag = service.Name });
-        if (Units.Items.Count > 0) Units.SelectedItem = Units.Items.FirstOrDefault(i => main.Model.IsDemo && i is ComboBoxItem { Content: "PostgreSQL" }) ?? Units.Items[0]; else Fail($"{server} did not name any services.");
+        if (Units.Items.Count > 0) Units.SelectedItem = Units.Items.FirstOrDefault(i => wanted is not null && ((ComboBoxItem)i).Tag as string == wanted) ?? Units.Items.FirstOrDefault(i => main.Model.IsDemo && i is ComboBoxItem { Content: "postgresql" }) ?? Units.Items[0]; else Fail($"{server} did not name any services.");
+    }
+
+    /// <summary>Shows the log of a service, now or as soon as the services are known.</summary>
+    public void Choose(string unit)
+    {
+        wanted = unit;
+        if (Units.Items.FirstOrDefault(i => (i as ComboBoxItem)?.Tag as string == unit) is { } item) Units.SelectedItem = item;
     }
 
     private void Fail(string why)

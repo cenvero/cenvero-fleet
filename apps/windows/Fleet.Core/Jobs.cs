@@ -282,28 +282,30 @@ public sealed record UpdateRow(Server Server, JobResult? Found, JobResult? Insta
     }
 }
 
-/// <summary>What people call things that computers have other names for.</summary>
+/// <summary>The names of the trade for services, ports and folders.</summary>
 public static class Known
 {
     private static readonly Dictionary<string, string> Services = new(StringComparer.OrdinalIgnoreCase)
     {
         ["postgresql"] = "PostgreSQL", ["mysql"] = "MySQL", ["mariadb"] = "MariaDB", ["mongod"] = "MongoDB", ["redis"] = "Redis", ["redis-server"] = "Redis", ["nginx"] = "nginx",
-        ["apache2"] = "Apache", ["httpd"] = "Apache", ["docker"] = "Docker", ["containerd"] = "containerd", ["ssh"] = "Remote login", ["sshd"] = "Remote login", ["cron"] = "Scheduled jobs",
-        ["crond"] = "Scheduled jobs", ["fleet-agent"] = "Fleet agent", ["cenvero-fleet-agent"] = "Fleet agent", ["php-fpm"] = "PHP", ["caddy"] = "Caddy", ["haproxy"] = "HAProxy",
-        ["postfix"] = "Mail (Postfix)", ["chronyd"] = "Clock", ["chrony"] = "Clock", ["systemd-timesyncd"] = "Clock",
-        ["w3svc"] = "Websites (IIS)", ["mssqlserver"] = "SQL Server", ["termservice"] = "Remote desktop",
+        ["apache2"] = "Apache", ["httpd"] = "Apache", ["docker"] = "Docker", ["containerd"] = "containerd", ["ssh"] = "SSH", ["sshd"] = "SSH", ["cron"] = "cron",
+        ["crond"] = "cron", ["fleet-agent"] = "Fleet agent", ["cenvero-fleet-agent"] = "Fleet agent", ["php-fpm"] = "PHP", ["caddy"] = "Caddy", ["haproxy"] = "HAProxy",
+        ["postfix"] = "Postfix", ["chronyd"] = "chrony", ["chrony"] = "chrony", ["systemd-timesyncd"] = "timesyncd",
+        ["w3svc"] = "IIS", ["mssqlserver"] = "SQL Server", ["termservice"] = "Remote desktop",
     };
 
     private static readonly Dictionary<int, string> Ports = new()
     {
-        [20] = "File transfer", [21] = "File transfer", [22] = "Remote login", [25] = "Mail", [53] = "Names (DNS)", [80] = "Websites", [110] = "Mail", [123] = "Clock", [143] = "Mail",
-        [443] = "Secure websites", [465] = "Mail", [587] = "Mail", [993] = "Mail", [995] = "Mail", [1433] = "SQL Server", [2222] = "Fleet agent", [3000] = "Web app", [3306] = "MySQL",
-        [3389] = "Remote desktop", [5432] = "PostgreSQL", [5672] = "RabbitMQ", [6379] = "Redis", [8000] = "Web app", [8080] = "Web app", [8443] = "Secure web app", [9090] = "Prometheus",
+        [20] = "FTP", [21] = "FTP", [22] = "SSH", [25] = "SMTP", [53] = "DNS", [80] = "HTTP", [110] = "POP3", [123] = "NTP", [143] = "IMAP",
+        [443] = "HTTPS", [465] = "SMTP", [587] = "SMTP", [993] = "IMAP", [995] = "POP3", [1433] = "SQL Server", [2222] = "Fleet agent", [3000] = "HTTP", [3306] = "MySQL",
+        [3389] = "Remote desktop", [5432] = "PostgreSQL", [5672] = "RabbitMQ", [6379] = "Redis", [8000] = "HTTP", [8080] = "HTTP", [8443] = "HTTPS", [9090] = "Prometheus",
         [9100] = "Node exporter", [9200] = "Elasticsearch", [27017] = "MongoDB",
     };
 
     /// <summary>The name without what only systemd needs.</summary>
     private static string Short(string unit) => unit.EndsWith(".service", StringComparison.Ordinal) ? unit[..^8] : unit;
+    /// <summary>The name of a service as one types it.</summary>
+    public static string Unit(string unit) => Short(unit);
     public static string Service(string unit) => Services.GetValueOrDefault(Short(unit), Short(unit));
     public static string Port(int port) => Ports.GetValueOrDefault(port, $"Port {port}");
 

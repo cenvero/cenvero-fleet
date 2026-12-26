@@ -8,49 +8,17 @@ using Windows.Foundation;
 
 namespace Fleet.App.Controls;
 
-/// <summary>The window's ground: a wide warm glow at the top right and a faint cool one at the bottom left.</summary>
-public sealed partial class Backdrop : Grid, IDrawn
-{
-    private readonly Rectangle warm = new(), cool = new();
-
-    public Backdrop()
-    {
-        IsHitTestVisible = false;
-        AutomationProperties.SetAccessibilityView(this, AccessibilityView.Raw);
-        Children.Add(warm);
-        Children.Add(cool);
-        SizeChanged += (_, _) => Draw();
-    }
-
-    public void Redraw() => Draw();
-
-    private void Draw()
-    {
-        if (ActualWidth < 1 || Paint.HighContrast) { warm.Fill = cool.Fill = null; return; }
-        var light = Paint.Theme == ElementTheme.Light;
-        warm.Fill = Glow(new Point(ActualWidth * 0.86, -ActualHeight * 0.08), 1100, 620, Paint.Rgb(0xFF8B48).Fade(light ? 0.2 : 0.13), 0.62);
-        cool.Fill = light ? null : Glow(new Point(ActualWidth * 0.12, ActualHeight * 1.1), 900, 700, Paint.Rgb(0x78826E).Fade(0.07), 0.6);
-    }
-
-    private static RadialGradientBrush Glow(Point center, double x, double y, Windows.UI.Color color, double reach) => new()
-    {
-        MappingMode = BrushMappingMode.Absolute, Center = center, GradientOrigin = center, RadiusX = x, RadiusY = y,
-        // Three steps instead of two: a straight course would show where it ends.
-        GradientStops = { new GradientStop { Offset = 0, Color = color }, new GradientStop { Offset = reach * 0.5, Color = color.Fade(0.42) }, new GradientStop { Offset = reach, Color = color.Fade(0) } },
-    };
-}
-
 /// <summary>
 /// The content of a page: below each other, at most as wide as one can read
-/// comfortably, with wide margins that get smaller in a small window.
+/// comfortably, and from the left edge like everything else.
 /// </summary>
 public sealed partial class OpenPage : Panel
 {
-    public const double Widest = 1240;
-    private const double Top = 38, End = 72;
+    public const double Widest = 1200;
+    private const double Top = 16, End = 28;
 
     /// <summary>Left and right of the content.</summary>
-    public static double Side(double width) => width < 860 ? 40 : 72;
+    public static double Side(double width) => 20;
 
     protected override Size MeasureOverride(Size available)
     {
@@ -83,13 +51,13 @@ public sealed partial class OpenPage : Panel
 /// </summary>
 public sealed partial class SectionTitle : Grid
 {
-    private readonly TextBlock title = new() { Style = Paint.Style("Section") }, more = new() { Style = Paint.Style("Quiet"), FontSize = 16, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 3) };
-    private readonly HyperlinkButton link = new() { Style = Paint.Style("LinkButton"), VerticalAlignment = VerticalAlignment.Bottom, Visibility = Visibility.Collapsed };
+    private readonly TextBlock title = new() { Style = Paint.Style("Section"), VerticalAlignment = VerticalAlignment.Center }, more = new() { Style = Paint.Style("Quiet"), FontSize = 14, VerticalAlignment = VerticalAlignment.Center };
+    private readonly HyperlinkButton link = new() { Style = Paint.Style("LinkButton"), VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
     private readonly Thickness space;
 
     public SectionTitle()
     {
-        ColumnSpacing = 14;
+        ColumnSpacing = 7;
         space = link.Margin;
         foreach (var width in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto }) ColumnDefinitions.Add(new ColumnDefinition { Width = width });
         SetColumn(more, 1);
@@ -126,7 +94,7 @@ public sealed partial class KindSign : Grid, IDrawn
     public void Redraw() => Draw();
 
     /// <summary>40 on a card, 56 on the path of a playbook.</summary>
-    public double Size { get; set { field = value; (Width, Height, CornerRadius, icon.FontSize) = (value, value, new CornerRadius(Math.Round(value / 3)), value * 0.4); } }
+    public double Size { get; set { field = value; (Width, Height, CornerRadius, icon.FontSize) = (value, value, new CornerRadius(7), Math.Min(18, value * 0.42)); } }
     public string Kind { get; set { field = value; icon.Glyph = Glyph(value); } } = "";
 
     public static string Glyph(string kind) => kind switch
@@ -137,21 +105,7 @@ public sealed partial class KindSign : Grid, IDrawn
     private void Draw() => (Background, BorderBrush, icon.Foreground) = (Paint.Brush("SignFill"), Paint.Brush("TileEdge"), Paint.Brush("InkSign"));
 }
 
-/// <summary>What code adds to tiles: they lift a little under the pointer, and on a light ground they cast a soft shadow.</summary>
-public static class Tiles
-{
-    public static void Settle(UIElement tile)
-    {
-        if (Paint.Moves) tile.TranslationTransition ??= new Vector3Transition { Duration = TimeSpan.FromMilliseconds(180) };
-        var light = Paint.Theme == ElementTheme.Light && !Paint.HighContrast;
-        tile.Shadow = light ? (ThemeShadow)Application.Current.Resources["SoftShadow"] : null;
-        tile.Translation = new System.Numerics.Vector3(0, 0, light ? 14 : 0);
-    }
-
-    public static void Lift(UIElement tile, bool up) => tile.Translation = tile.Translation with { Y = up && Paint.Moves ? -2 : 0 };
-}
-
-/// <summary>Dialogs have round buttons that are as large as elsewhere. Windows gives them a style of its own that cannot be replaced.</summary>
+/// <summary>Dialogs have the buttons of the rest of the app. Windows gives them a style of its own that cannot be replaced.</summary>
 public static class Dialogs
 {
     public static async Task<ContentDialogResult> Show(ContentDialog dialog)
@@ -166,7 +120,7 @@ public static class Dialogs
 
     private static void Round(DependencyObject item)
     {
-        if (item is Button { Name: "PrimaryButton" or "SecondaryButton" or "CloseButton" } button) (button.MinHeight, button.CornerRadius, button.FontWeight, button.FontSize) = (44, new CornerRadius(22), Microsoft.UI.Text.FontWeights.SemiBold, 15);
+        if (item is Button { Name: "PrimaryButton" or "SecondaryButton" or "CloseButton" } button) (button.MinHeight, button.CornerRadius, button.FontWeight, button.FontSize) = (32, new CornerRadius(6), Microsoft.UI.Text.FontWeights.Medium, 14);
         else for (var i = 0; i < VisualTreeHelper.GetChildrenCount(item); i++) Round(VisualTreeHelper.GetChild(item, i));
     }
 }

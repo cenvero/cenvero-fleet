@@ -15,7 +15,7 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
-            <c:Badge x:Name="Sign" Width="56" Height="56" CornerRadius="19" VerticalAlignment="Top" Ink="Accent" />
+            <c:Badge x:Name="Sign" Width="56" Height="56" CornerRadius="6" VerticalAlignment="Top" Ink="Accent" />
             <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="5">
                 <TextBlock x:Name="TitleText" Style="{StaticResource CardTitle}" />
                 <TextBlock x:Name="About" Style="{StaticResource Reading}" />

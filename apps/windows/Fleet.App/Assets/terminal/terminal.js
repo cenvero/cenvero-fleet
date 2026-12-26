@@ -21,9 +21,9 @@ const term = new Terminal({
   rightClickSelectsWord: false,
   linkHandler: { activate: (_, uri) => app.postMessage({ type: "link", text: uri }) },
   theme: {
-    background: "#161714", foreground: "#f6f4ec", cursor: "#ff8b48", cursorAccent: "#161714",
-    selectionBackground: "#ff8b4859", black: "#3a3b36", red: "#ff7a72", green: "#5be49b", yellow: "#f2c063", blue: "#7fb0ff",
-    magenta: "#d79bff", cyan: "#62d6d6", white: "#c4c3bb", brightBlack: "#8b8c84", brightRed: "#ff9a8e", brightGreen: "#86f0b6",
+    background: "#121213", foreground: "#dcdcdf", cursor: "#ededef", cursorAccent: "#121213",
+    selectionBackground: "#5b93f559", black: "#3a3a3d", red: "#f27067", green: "#5be49b", yellow: "#f2c063", blue: "#7fb0ff",
+    magenta: "#d79bff", cyan: "#62d6d6", white: "#c6c6ca", brightBlack: "#85858b", brightRed: "#ff9a8e", brightGreen: "#86f0b6",
     brightYellow: "#ffd98a", brightBlue: "#a8caff", brightMagenta: "#e6bfff", brightCyan: "#93ebeb", brightWhite: "#ffffff",
   },
 });
@@ -41,7 +41,7 @@ term.onBinary((text) => app.postMessage({ type: "input", data: btoa(text) }));
 term.onResize(({ cols, rows }) => app.postMessage({ type: "size", columns: cols, rows }));
 term.onBell(() => app.postMessage({ type: "bell" }));
 
-// Copy and paste as in Windows Terminal. The app has the clipboard; a server cannot read it.
+// Ctrl+C copies when something is selected. The app has the clipboard; a server cannot read it.
 const copy = () => {
   if (!term.hasSelection()) return false;
   app.postMessage({ type: "copy", text: term.getSelection() });

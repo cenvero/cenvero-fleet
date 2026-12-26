@@ -7,39 +7,39 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:Fleet.App">
     <Grid Background="{ThemeResource ContentDialogSmokeFill}" Tapped="Outside">
-        <Border Width="660" MaxHeight="560" Margin="24,104,24,24" Padding="12" VerticalAlignment="Top" Background="{ThemeResource AcrylicBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}" BorderThickness="1" CornerRadius="{StaticResource BookCorner}" Shadow="{StaticResource SoftShadow}" Tapped="Inside" Translation="0,0,48">
+        <Border Width="640" MaxHeight="560" Margin="24,88,24,24" Padding="8,0,8,8" VerticalAlignment="Top" Background="{ThemeResource Raise}" BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}" BorderThickness="1" CornerRadius="{StaticResource OverlayCornerRadius}" Shadow="{StaticResource SoftShadow}" Tapped="Inside" Translation="0,0,48">
             <Grid RowSpacing="8">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
-                <FontIcon Margin="18,0,0,0" HorizontalAlignment="Left" FontSize="18" Foreground="{ThemeResource InkText3}" Glyph="&#xE721;" />
-                <TextBox x:Name="Words" Height="60" Padding="54,17,16,0" FontSize="{StaticResource TypeName}" PlaceholderText="Find a server or something to do" PreviewKeyDown="Key" Style="{StaticResource BareTextBox}" TextChanged="Typed" AutomationProperties.Name="Search" />
+                <FontIcon Margin="12,0,0,0" HorizontalAlignment="Left" FontSize="14" Foreground="{ThemeResource InkText3}" Glyph="&#xE721;" />
+                <TextBox x:Name="Words" Height="52" Padding="44,15,16,0" FontSize="{StaticResource TypeName}" PlaceholderText="Find a server or something to do" PreviewKeyDown="Key" Style="{StaticResource BareTextBox}" TextChanged="Typed" AutomationProperties.Name="Search" />
                 <ListView x:Name="Found" Grid.Row="1" IsItemClickEnabled="True" ItemClick="Clicked" SelectionMode="Single" AutomationProperties.Name="Found">
                     <ListView.ItemContainerStyle>
                         <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
-                            <Setter Property="MinHeight" Value="54" />
-                            <Setter Property="Padding" Value="18,0" />
-                            <Setter Property="CornerRadius" Value="16" />
+                            <Setter Property="MinHeight" Value="36" />
+                            <Setter Property="Padding" Value="12,0" />
+                            <Setter Property="CornerRadius" Value="6" />
                             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
                         </Style>
                     </ListView.ItemContainerStyle>
                     <ListView.ItemTemplate>
                         <DataTemplate x:DataType="local:Finding">
-                            <Grid ColumnSpacing="18">
+                            <Grid AutomationProperties.Name="{x:Bind Title}" ColumnSpacing="18">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <FontIcon FontSize="18" Foreground="{ThemeResource InkSign}" Glyph="{x:Bind Glyph}" />
-                                <TextBlock Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource Plain}" FontSize="16" Text="{x:Bind Title}" />
+                                <FontIcon FontSize="14" Foreground="{ThemeResource InkSign}" Glyph="{x:Bind Glyph}" />
+                                <TextBlock Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource Plain}" FontSize="14" Text="{x:Bind Title}" />
                                 <TextBlock Grid.Column="2" VerticalAlignment="Center" Style="{StaticResource Quiet}" Text="{x:Bind Hint}" />
                             </Grid>
                         </DataTemplate>
                     </ListView.ItemTemplate>
                 </ListView>
-                <TextBlock x:Name="Nothing" Grid.Row="1" Margin="18,14,0,22" Style="{StaticResource Reading}" Text="Nothing goes by this name." Visibility="Collapsed" />
+                <TextBlock x:Name="Nothing" Grid.Row="1" Margin="12,8,0,16" Style="{StaticResource Reading}" Text="Nothing goes by this name." Visibility="Collapsed" />
             </Grid>
         </Border>
     </Grid>

@@ -9,7 +9,11 @@ public sealed partial class ServerPicker : UserControl
     private readonly MainWindow main = MainWindow.Current;
     private bool filling;
 
-    public ServerPicker() => InitializeComponent();
+    public ServerPicker()
+    {
+        InitializeComponent();
+        Controls.Spoken.Follow(List);
+    }
 
     public event Action<IReadOnlyList<string>>? Chosen;
     /// <summary>What is chosen when the list opens.</summary>

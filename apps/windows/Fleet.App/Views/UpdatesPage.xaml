@@ -42,8 +42,8 @@
                 </ItemsControl>
                 <Button x:Name="RestButton" Margin="-14,30,0,0" Padding="14,10,16,12" Click="ShowRest" Style="{StaticResource QuietButton}" ToolTipService.ToolTip="Which ones?">
                     <StackPanel Orientation="Horizontal" Spacing="14">
-                        <c:Light x:Name="RestLight" Health="Ok" />
-                        <TextBlock x:Name="RestText" Style="{StaticResource Reading}" FontSize="16" />
+                        <c:StatusSign x:Name="RestLight" Health="Ok" />
+                        <TextBlock x:Name="RestText" Style="{StaticResource Reading}" FontSize="14" />
                     </StackPanel>
                 </Button>
                 <StackPanel x:Name="Rest" Margin="23,4,0,0" Visibility="Collapsed" />
