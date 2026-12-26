@@ -79,7 +79,11 @@ public sealed partial class PlaybooksPage : Page
             LogScroller.ChangeView(null, LogScroller.ScrollableHeight, null);
             return;
         }
-        foreach (var check in status.Checks) Checks.Children.Add(Line(check.Ok ? "\uE930" : "\uEA3A", check.Ok ? "GlowGreen" : "GlowText3", check.Detail, check.Hint));
+        foreach (var check in status.Checks)
+        {
+            var (title, more) = check.Words(status.Installable);
+            Checks.Children.Add(Line(check.Ok ? "\uE930" : "\uEA3A", check.Ok ? "GlowGreen" : "GlowText3", title, more));
+        }
         if (status.Install.Error is { Length: > 0 } error) Checks.Children.Add(Line("\uEA39", "GlowRed", "The installation did not work", error));
     }
 

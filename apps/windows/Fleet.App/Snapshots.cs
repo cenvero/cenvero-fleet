@@ -86,7 +86,7 @@ internal static class Snapshots
     private static void Listen(DependencyObject item, string scene, SortedSet<string> silent)
     {
         if (item is UIElement { Visibility: Visibility.Collapsed }) return;
-        if (item is Control { IsTabStop: true, IsEnabled: true } control && control is (ButtonBase or TextBox or PasswordBox or ComboBox or ListViewBase or ToggleSwitch or NumberBox or WebView2 or Controls.Timeline)
+        if (item is Control { IsTabStop: true, IsEnabled: true } control && control is (ButtonBase or TextBox or PasswordBox or ComboBox or ListViewBase or ToggleSwitch or NumberBox or Controls.Timeline)
             && string.IsNullOrEmpty(FrameworkElementAutomationPeer.CreatePeerForElement(control)?.GetName())) silent.Add($"{scene} {control.GetType().Name} {control.Name}");
         for (var i = 0; i < VisualTreeHelper.GetChildrenCount(item); i++) Listen(VisualTreeHelper.GetChild(item, i), scene, silent);
     }

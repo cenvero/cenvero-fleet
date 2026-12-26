@@ -45,6 +45,25 @@ public sealed class DomainTests
     }
 
     [Fact]
+    public void OnlyServersWithoutTroubleCarriedOn()
+    {
+        static string More(string[] troubled, string[] servers) =>
+            Wording.Story(new Past(Now, Now.AddMinutes(1), [.. servers.Select(s => new LoadRow(s, []))], [.. troubled.Select(s => new Activity(Now, ActivityKind.Alert, s, "", ""))])).More;
+        Assert.Equal("", More(["a"], ["a"]));
+        Assert.Equal("The other 2 servers carried on.", More(["a"], ["a", "b", "c"]));
+        Assert.Equal("Another server had trouble, too. One carried on.", More(["a", "b"], ["a", "b", "c"]));
+        Assert.Equal("The others had trouble, too.", More(["a", "b", "c"], ["a", "b", "c"]));
+    }
+
+    [Fact]
+    public void ChecksSpeakToAWindow()
+    {
+        Assert.Equal(("Ansible isn’t on this PC yet", "Fleet can install it. Everything it needs is there."), new Ansible.Check { Name = "ansible-playbook", Detail = "not installed", Hint = "`fleet ansible install` sets it up" }.Words(true));
+        Assert.Equal(("This computer runs Windows", "Playbooks cannot be run"), new Ansible.Check { Name = "system", Detail = "this computer runs Windows", Hint = "playbooks cannot be run" }.Words(false));
+        Assert.Equal("Your server can run playbooks", new Ansible.Check { Name = "servers", Ok = true, Detail = "all 1 can run playbooks" }.Words(true).Title);
+    }
+
+    [Fact]
     public void SentencesAreRight()
     {
         Assert.Equal(("Two servers need you", "The other ten are running normally."), Wording.Fleet(12, 2));

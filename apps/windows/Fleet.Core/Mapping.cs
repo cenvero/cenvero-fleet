@@ -137,12 +137,15 @@ public static class Wording
 
     public static (string Title, string More) Story(Past past)
     {
-        var last = past.Events.LastOrDefault(e => e.Kind == ActivityKind.Offline) ?? past.Events.LastOrDefault(e => e.Kind == ActivityKind.Alert);
-        if (last?.Server is { } server)
+        var trouble = past.Events.Where(e => e.IsTrouble).ToList();
+        if ((trouble.FindLast(e => e.Kind == ActivityKind.Offline) ?? trouble.LastOrDefault()) is { Server: { } server } last)
         {
-            var others = past.Rows.Count - 1;
-            return ($"{server} {(last.Kind == ActivityKind.Offline ? "went quiet" : "had trouble")} at {Clock(last.At)}",
-                others <= 0 ? "" : others == 1 ? "The other server carried on." : $"The other {others} servers carried on.");
+            var also = trouble.Select(e => e.Server).OfType<string>().Where(s => s != server).Distinct().Count();
+            var calm = Math.Max(0, past.Rows.Count - 1 - also);
+            List<string> more = [];
+            if (also > 0) more.Add(calm == 0 ? (also == 1 ? "The other server had trouble, too." : "The others had trouble, too.") : also == 1 ? "Another server had trouble, too." : $"{also} others had trouble, too.");
+            if (calm > 0) more.Add(also > 0 ? (calm == 1 ? "One carried on." : $"{calm} carried on.") : calm == 1 ? "The other server carried on." : $"The other {calm} servers carried on.");
+            return ($"{server} {(last.Kind == ActivityKind.Offline ? "went quiet" : "had trouble")} at {Clock(last.At)}", string.Join(' ', more));
         }
         return ("A calm time", past.Events.Count switch
         {

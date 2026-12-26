@@ -20,6 +20,18 @@ public sealed class Check
     public bool Ok { get; set; }
     public string Detail { get; set => field = value ?? ""; } = "";
     public string? Hint { get; set; }
+
+    /// <summary>The controller's words are made for a terminal; these are for a window.</summary>
+    public (string Title, string? More) Words(bool installable) => (Name, Ok) switch
+    {
+        ("ansible-playbook", false) when Detail == "not installed" => ("Ansible isn’t on this PC yet", installable ? "Fleet can install it. Everything it needs is there." : null),
+        ("python", false) => ("Python is missing", Sentence(Hint)),
+        ("servers", true) => (Detail.StartsWith("all 1 ", StringComparison.Ordinal) ? "Your server can run playbooks" : "All of your servers can run playbooks", null),
+        ("servers", false) when Detail == "there are none yet" => ("There are no servers yet", "Add one, and playbooks can run on it."),
+        _ => (Sentence(Detail)!, Sentence(Hint)),
+    };
+
+    private static string? Sentence(string? text) => string.IsNullOrEmpty(text) ? text : char.ToUpperInvariant(text[0]) + text[1..];
 }
 
 public sealed class Installation
