@@ -54,6 +54,9 @@ type ApplyOptions struct {
 	FetchManifest  func(context.Context, string) (Manifest, error)
 	DownloadURL    func(context.Context, string) ([]byte, error)
 	Now            func() time.Time
+	// Stage, when set, is told what the apply does now: StageDownload,
+	// StageVerify, StageInstall.
+	Stage func(string)
 
 	// fileOps is injected only by package tests to simulate platform-specific
 	// replacement/state failures without depending on the host OS.
@@ -66,6 +69,19 @@ type ApplyOptions struct {
 	// FetchManifest is nil (the manifest is then still verified, and its
 	// signatures come from DownloadURL); package tests only.
 	manifestBody func(context.Context, string) ([]byte, error)
+}
+
+// The stages an apply reports, in this order.
+const (
+	StageDownload = "download"
+	StageVerify   = "verify"
+	StageInstall  = "install"
+)
+
+func (opts ApplyOptions) stage(name string) {
+	if opts.Stage != nil {
+		opts.Stage(name)
+	}
 }
 
 // trustSet returns the keys this apply verifies against: the built-in lists,
@@ -316,10 +332,12 @@ func Apply(ctx context.Context, opts ApplyOptions) (ApplyResult, error) {
 		return download(ctx, rawURL, maxArtifactSignatureBytes)
 	}
 
+	opts.stage(StageDownload)
 	archive, err := download(ctx, binary.URL, archiveLimit)
 	if err != nil {
 		return ApplyResult{}, err
 	}
+	opts.stage(StageVerify)
 	if hasSize && int64(len(archive)) != binary.Size {
 		return ApplyResult{}, fmt.Errorf("download size mismatch for %s: got %d bytes, want %d", binary.URL, len(archive), binary.Size)
 	}
@@ -387,6 +405,7 @@ func Apply(ctx context.Context, opts ApplyOptions) (ApplyResult, error) {
 		Channel:         opts.Channel,
 		AppliedAt:       opts.Now().UTC(),
 	}
+	opts.stage(StageInstall)
 	backupPath, statePath, installNotes, err := installUpdate(opts, stateDir, payload, mode, state)
 	if err != nil {
 		return ApplyResult{}, err

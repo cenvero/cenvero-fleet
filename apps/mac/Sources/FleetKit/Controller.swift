@@ -53,6 +53,15 @@ public struct Controller: Sendable {
     /// First-time setup with sensible defaults.
     public func setUp() async throws -> State { try await ask(["app", "setup", "--json"]) }
 
+    /// Has the program update itself.
+    public func update() async throws {
+        let (_, errors, status) = try await Self.run(program, ["update", "apply"])
+        guard status == 0 else {
+            let text = String(decoding: errors, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw Problem.failed(text.isEmpty ? "The update ended with status \(status)." : text)
+        }
+    }
+
     private func ask(_ arguments: [String]) async throws -> State {
         let (output, errors, status) = try await Self.run(program, arguments)
         if let state = try? API.decoder().decode(State.self, from: output) { return state }

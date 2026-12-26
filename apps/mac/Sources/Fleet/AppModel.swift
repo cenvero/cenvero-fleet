@@ -236,7 +236,29 @@ final class AppModel {
         setup = .looking
         Task { await stayConnected() }
     }
-    func install() { setup = .installing(step: 0) }
+    /// Installs fleet, or updates one from before the app, sets it up and connects.
+    func install() {
+        let old = setup == .tooOld
+        setup = .installing(step: 0)
+        Task {
+            do {
+                if old, let controller = try Controller.find() {
+                    try await controller.update()
+                } else {
+                    guard let installer = Installer.bundled else { throw Controller.Problem.failed("This copy of the app has no installer. Download the app again.") }
+                    _ = try await installer.install { stage in
+                        await MainActor.run { self.setup = .installing(step: stage == .download ? 0 : stage == .verify ? 1 : 2) }
+                    }
+                }
+                setup = .installing(step: 3)
+                guard let controller = try Controller.find() else { throw Controller.Problem.failed("Fleet was installed, but this app cannot find it.") }
+                let state = try await controller.connect()
+                if state.status == "not-initialized", try await controller.setUp().status == "error" { throw Controller.Problem.failed("Fleet could not create its settings.") }
+                await stayConnected()
+            } catch Controller.Problem.failed(let message) { setup = .failed(message)
+            } catch { setup = .failed(error.localizedDescription) }
+        }
+    }
 
     // MARK: Doing things
 
