@@ -19,6 +19,8 @@ public sealed partial class App : Application
             args.Handled = window is not null;
         };
         InitializeComponent();
+        // Theme.xaml has colors for high contrast; without this Windows puts boxes behind all text.
+        HighContrastAdjustment = ApplicationHighContrastAdjustment.None;
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)

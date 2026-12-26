@@ -23,6 +23,7 @@
             <SolidColorBrush x:Key="InkAccentSoft" Color="#24FF8B48" />
             <SolidColorBrush x:Key="InkRed" Color="#FF8A8A" />
             <SolidColorBrush x:Key="InkGreen" Color="#5BE49B" />
+            <SolidColorBrush x:Key="BadgeRed" Color="#FF8A8A" />
             <SolidColorBrush x:Key="InkChip" Color="#14FFFDF5" />
             <StaticResource x:Key="NavigationViewContentBackground" ResourceKey="InkLayer" />
 
@@ -81,6 +82,7 @@
             <SolidColorBrush x:Key="InkAccentSoft" Color="#1AAE3D09" />
             <SolidColorBrush x:Key="InkRed" Color="#C62828" />
             <SolidColorBrush x:Key="InkGreen" Color="#11692F" />
+            <SolidColorBrush x:Key="BadgeRed" Color="#C62828" />
             <SolidColorBrush x:Key="InkChip" Color="#0F151613" />
             <StaticResource x:Key="NavigationViewContentBackground" ResourceKey="InkLayer" />
 
@@ -118,6 +120,7 @@
             <SolidColorBrush x:Key="InkAccentSoft" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="InkRed" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="InkGreen" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="BadgeRed" Color="{ThemeResource SystemColorHighlightColor}" />
             <SolidColorBrush x:Key="InkChip" Color="{ThemeResource SystemColorWindowColor}" />
             <StaticResource x:Key="NavigationViewContentBackground" ResourceKey="InkLayer" />
 

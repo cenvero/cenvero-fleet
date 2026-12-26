@@ -11,7 +11,7 @@
             <v:PageHeader x:Name="Header">
                 <StackPanel x:Name="Buttons" Orientation="Horizontal" Spacing="8">
                     <Button x:Name="TryButton" Click="Try" Content="Try without changes" />
-                    <Button x:Name="RunButton" Click="Run" Style="{StaticResource AccentButtonStyle}">
+                    <Button x:Name="RunButton" Click="Run" Style="{StaticResource AccentButtonStyle}" AutomationProperties.Name="Run">
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <FontIcon FontSize="13" Glyph="&#xE768;" />
                             <TextBlock Text="Run" />

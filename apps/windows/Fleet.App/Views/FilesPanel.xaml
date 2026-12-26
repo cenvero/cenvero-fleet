@@ -152,19 +152,19 @@
                 </Grid.ColumnDefinitions>
                 <TextBlock x:Name="Summary" VerticalAlignment="Center" Style="{StaticResource Reading}" FontSize="13" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
                 <StackPanel x:Name="Doing" Grid.Column="1" VerticalAlignment="Center" Orientation="Horizontal" Spacing="4">
-                    <Button Click="Compress" Style="{StaticResource QuietButton}" Padding="10,5,10,6">
+                    <Button Click="Compress" Style="{StaticResource QuietButton}" Padding="10,5,10,6" AutomationProperties.Name="Compress">
                         <StackPanel Orientation="Horizontal" Spacing="7">
                             <FontIcon FontSize="14" Glyph="&#xE7B8;" />
                             <TextBlock Text="Compress" />
                         </StackPanel>
                     </Button>
-                    <Button Click="Download" Style="{StaticResource QuietButton}" Padding="10,5,10,6">
+                    <Button Click="Download" Style="{StaticResource QuietButton}" Padding="10,5,10,6" AutomationProperties.Name="Download">
                         <StackPanel Orientation="Horizontal" Spacing="7">
                             <FontIcon FontSize="14" Glyph="&#xE896;" />
                             <TextBlock Text="Download" />
                         </StackPanel>
                     </Button>
-                    <Button Click="Delete" Style="{StaticResource QuietButton}" Padding="10,5,10,6">
+                    <Button Click="Delete" Style="{StaticResource QuietButton}" Padding="10,5,10,6" AutomationProperties.Name="Delete">
                         <StackPanel Orientation="Horizontal" Spacing="7">
                             <FontIcon FontSize="14" Glyph="&#xE74D;" />
                             <TextBlock Text="Delete" />

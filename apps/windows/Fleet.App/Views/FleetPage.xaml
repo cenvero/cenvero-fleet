@@ -9,7 +9,7 @@
     <ScrollViewer x:Name="Scroller" Style="{StaticResource PageScroller}">
         <StackPanel Style="{StaticResource PageStack}">
             <v:PageHeader x:Name="Header">
-                <Button Click="AddServer" Style="{StaticResource AccentButtonStyle}" ToolTipService.ToolTip="Add a server (Ctrl+N)">
+                <Button Click="AddServer" Style="{StaticResource AccentButtonStyle}" AutomationProperties.Name="Add server" ToolTipService.ToolTip="Add a server (Ctrl+N)">
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <FontIcon FontSize="14" Glyph="&#xE710;" />
                         <TextBlock Text="Add server" />
