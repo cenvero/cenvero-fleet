@@ -23,7 +23,8 @@ namespace Fleet.App.Controls;
 public sealed partial class Timeline : UserControl
 {
     public const double Label = 108;
-    private const double Row = 30, Gap = 5, Axis = 28;
+    /// <summary>Edge is room for a sign that sits exactly at now.</summary>
+    private const double Row = 30, Gap = 5, Axis = 28, Edge = 9;
 
     private readonly Grid root = new() { Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Colors.Transparent) };
     private readonly Border window = new()
@@ -98,7 +99,7 @@ public sealed partial class Timeline : UserControl
         protected override string GetItemStatusCore() => $"At {Wording.Moment(owner.past.At(owner.Focused), DateTimeOffset.Now)}";
     }
 
-    private double Span => Math.Max(1, ActualWidth - Label);
+    private double Span => Math.Max(1, ActualWidth - Label - Edge);
     private double Step => Span / Math.Max(1, past.Steps);
 
     private void Look(PointerRoutedEventArgs args) => Move((args.GetCurrentPoint(this).Position.X - Label) / Span);
@@ -114,7 +115,7 @@ public sealed partial class Timeline : UserControl
     {
         window.Width = Step * 2 + 6;
         window.Height = past.Rows.Count * (Row + Gap) + 7;
-        window.Margin = new Thickness(Math.Clamp(Label + Span * Focused - Step - 4, Label - 4, Math.Max(Label, ActualWidth - window.Width + 3)), Axis - 6, -8, -8);
+        window.Margin = new Thickness(Math.Clamp(Label + Span * Focused - Step - 4, Label - 4, Math.Max(Label, ActualWidth - window.Width)), Axis - 6, -8, -8);
         window.Visibility = past.Rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -167,7 +168,7 @@ public sealed partial class Timeline : UserControl
         if (past.Rows.Count > 0) drawing.DrawText("now", (float)(Label + Span), 2, text, small);
 
         // Steps end on whole pixels, or some gaps would look wider than others.
-        double Edge(int i) => Math.Round(Label + i * Step);
+        double Side(int i) => Math.Round(Label + i * Step);
         for (var i = Math.Max(0, (int)((region.Top - Axis) / (Row + Gap)) - 1); i < past.Rows.Count; i++)
         {
             var y = Axis + i * (Row + Gap);
@@ -180,8 +181,8 @@ public sealed partial class Timeline : UserControl
             drawing.DrawText(row.Server, new Rect(0, y, Label - 10, Row), silent ? red : text, names);
             for (var step = 0; step < row.Load.Count; step++)
                 if (row.Load[step] is { } load)
-                    drawing.FillRoundedRectangle(new Rect(Edge(step), y, Math.Max(1, Edge(step + 1) - Edge(step) - 2), Row), 3, 3, Heat(load));
-            if (silent && last >= 0) drawing.DrawLine((float)Edge(last + 1) + 2, (float)(y + Row / 2), (float)(Label + Span), (float)(y + Row / 2), red, 1.8f, dashes);
+                    drawing.FillRoundedRectangle(new Rect(Side(step), y, Math.Max(1, Side(step + 1) - Side(step) - 2), Row), 3, 3, Heat(load));
+            if (silent && last >= 0) drawing.DrawLine((float)Side(last + 1) + 2, (float)(y + Row / 2), (float)(Label + Span), (float)(y + Row / 2), red, 1.8f, dashes);
         }
 
         foreach (var item in past.Events)

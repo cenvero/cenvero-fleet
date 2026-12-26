@@ -14,7 +14,7 @@ public sealed partial class App : Application
         UnhandledException += (_, args) =>
         {
             Log.Write("unexpected", args.Exception);
-            if (Script.Active) Environment.Exit(1);
+            if (Script.Active) Native.End(1);
             // A problem in one place should not take the terminals of all others with it.
             args.Handled = window is not null;
         };
@@ -35,7 +35,7 @@ public sealed partial class App : Application
         catch (Exception problem)
         {
             Log.Write("start", problem);
-            Environment.Exit(1);
+            Native.End(1);
         }
         if (Script.Active) return;
         window.Start();

@@ -53,8 +53,10 @@ public sealed partial class PlaybookModel(AppModel model) : Observable
     {
         if (model.Client is not { } client || chosen is not { } playbook) return;
         if ((await client.PlaybookRuns(playbook, stop)).FirstOrDefault() is not { } last || chosen != playbook) return;
+        var details = await client.PlaybookRun(last.Id, stop);
+        if (chosen != playbook || Run is not null) return; // another one was chosen meanwhile
         Targets = [.. last.Servers];
-        Follow(await client.PlaybookRun(last.Id, stop));
+        Follow(details);
     }
 
     public void Open(string id) => model.Attempt(async () => Follow(await model.Client!.PlaybookRun(id)));
@@ -73,7 +75,7 @@ public sealed partial class PlaybookModel(AppModel model) : Observable
             {
                 await foreach (var item in client.Stream("/api/app/ansible/run/stream", stop, ("id", first.Id), ("after", $"{now.LastSeq}")))
                 {
-                    if (Run?.Id != first.Id) return;
+                    if (stop.IsCancellationRequested || Run?.Id != first.Id) return;
                     if (Json.Try(item.Data, Json.Default.RunEvent) is not { } change) continue;
                     Run = Run.Apply(change);
                     Tell("");

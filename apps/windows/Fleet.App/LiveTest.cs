@@ -25,7 +25,9 @@ internal static class LiveTest
         try { await Use(window); }
         catch (Exception problem) { Check("no error", false, problem.ToString()); }
         Console.WriteLine(failures == 0 ? "live test passed" : $"live test: {failures} problems");
-        Environment.Exit(failures == 0 ? 0 : 1);
+        // Like a person: the terminals are gone, and the app has to end by itself.
+        Environment.ExitCode = failures == 0 ? 0 : 1;
+        window.Quit();
     }
 
     private static void Check(string what, bool good, string detail = "")
@@ -98,6 +100,7 @@ internal static class LiveTest
         window.Updater.Check();
         await Until("the check for a new app ends", () => !window.Updater.Working, () => window.Updater.Text, 60);
         Console.WriteLine($"note the check says: {window.Updater.Phase}, {window.Updater.Text}");
+        await Task.Delay(500);
         await Picture(window, "9-settings");
         using (var tray = new Tray(window.Handle))
         {

@@ -3,6 +3,7 @@
 using System.ComponentModel;
 using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Navigation;
+using Windows.System.Power;
 
 namespace Fleet.App.Views;
 
@@ -30,6 +31,7 @@ public sealed partial class FleetPage : Page
         group = args.Parameter as string;
         main.Model.PropertyChanged += Changed;
         main.ActiveChanged += Pause;
+        PowerManager.EnergySaverStatusChanged += PowerChanged;
         Pause(main.IsActive);
         Show();
     }
@@ -38,9 +40,12 @@ public sealed partial class FleetPage : Page
     {
         main.Model.PropertyChanged -= Changed;
         main.ActiveChanged -= Pause;
+        PowerManager.EnergySaverStatusChanged -= PowerChanged;
     }
 
-    private void Pause(bool active) => Units.Running = active;
+    /// <summary>No moving lights while nobody looks or the computer saves energy.</summary>
+    private void Pause(bool active) => Units.Running = active && PowerManager.EnergySaverStatus != EnergySaverStatus.On;
+    private void PowerChanged(object? sender, object args) => DispatcherQueue.TryEnqueue(() => Pause(main.IsActive));
     private void AddServer(object sender, RoutedEventArgs args) => main.AddServer();
 
     private void Changed(object? sender, PropertyChangedEventArgs args)

@@ -32,6 +32,8 @@ public sealed partial class PlaybooksPage : Page
         main.Model.PropertyChanged += Changed;
         Root.IsOn = books.AsRoot;
         Show();
+        // Installed or changed outside of the app, or servers were added.
+        if (main.Model.Client is not null && main.Model.Has("ansible")) main.Model.Attempt(() => books.Refresh(["ansible.status"]));
     }
 
     protected override void OnNavigatedFrom(NavigationEventArgs args)

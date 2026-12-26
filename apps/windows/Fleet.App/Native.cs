@@ -36,6 +36,19 @@ internal static unsafe partial class Native
     [InlineArray(256)] public struct Info { private char first; }
     [InlineArray(64)] public struct Title { private char first; }
 
+    [LibraryImport("kernel32")]
+    private static partial nint GetCurrentProcess();
+    [LibraryImport("kernel32")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool TerminateProcess(nint process, uint status);
+
+    /// <summary>Ends the app now, whatever its windows and the browser in them are doing.</summary>
+    public static void End(int status)
+    {
+        Console.Out.Flush();
+        TerminateProcess(GetCurrentProcess(), (uint)status);
+    }
+
     [LibraryImport("shell32", EntryPoint = "Shell_NotifyIconW")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool NotifyIcon(uint message, IconData* data);

@@ -68,17 +68,17 @@ internal static class Snapshots
                 Listen(window.Content, name, silent);
             }
             Console.WriteLine(silent.Count == 0 ? "ok   a screen reader has a name for everything one can reach" : $"BAD  no name for a screen reader: {string.Join("; ", silent)}");
-            if (again is not null) Environment.Exit(silent.Count > 0 ? 1 : 0);
+            if (again is not null) Native.End(silent.Count > 0 ? 1 : 0);
             var tray = new TrayWindow(window);
             tray.Toggle();
             await Task.Delay(1200);
             await Shoot(WinRT.Interop.WindowNative.GetWindowHandle(tray), Path.Combine(folder, "23-tray.png"));
-            Environment.Exit(silent.Count > 0 ? 1 : 0);
+            Native.End(silent.Count > 0 ? 1 : 0);
         }
         catch (Exception problem)
         {
             Log.Write("pictures", problem);
-            Environment.Exit(1);
+            Native.End(1);
         }
     }
 

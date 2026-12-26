@@ -65,7 +65,21 @@
                                             <TextBlock FontWeight="SemiBold" Style="{x:Bind TitleLook}" Text="{x:Bind Title}" />
                                             <TextBlock MaxWidth="520" Style="{StaticResource Reading}" Text="{x:Bind Detail}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" ToolTipService.ToolTip="{x:Bind Detail}" />
                                         </StackPanel>
-                                        <HyperlinkButton Grid.Column="2" Margin="0,-4" Padding="4,2" Click="{x:Bind Open}" Content="{x:Bind Server}" Visibility="{x:Bind HasServer}" />
+                                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2">
+                                            <ItemsControl IsTabStop="False" ItemsSource="{x:Bind Servers}">
+                                                <ItemsControl.ItemsPanel>
+                                                    <ItemsPanelTemplate>
+                                                        <StackPanel Orientation="Horizontal" Spacing="2" />
+                                                    </ItemsPanelTemplate>
+                                                </ItemsControl.ItemsPanel>
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate x:DataType="v:StepLink">
+                                                        <HyperlinkButton Margin="0,-4" Padding="4,2" Click="{x:Bind Do}" Content="{x:Bind Title}" />
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                            <TextBlock VerticalAlignment="Center" Style="{StaticResource Quiet}" Text="{x:Bind More}" ToolTipService.ToolTip="{x:Bind All}" />
+                                        </StackPanel>
                                     </Grid>
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>

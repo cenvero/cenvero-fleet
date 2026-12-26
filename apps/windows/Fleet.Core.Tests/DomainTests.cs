@@ -30,7 +30,7 @@ public sealed class DomainTests
         Assert.Null(Assert.Single(own.ToActivities()).Server);
         // The list under the time line has it once.
         var past = new Past(Now.AddHours(-24), Now, [], [.. several.ToActivities()]);
-        Assert.Single(past.Near(past.Position(several.At), 0.03));
+        Assert.Equal(["a", "b"], Assert.Single(past.Near(past.Position(several.At), 0.03)).Servers);
     }
 
     [Fact]

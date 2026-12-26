@@ -118,6 +118,13 @@ public sealed partial class MainWindow : Window
         tray?.Dispose();
         notifier.Stop();
         Updater.Finish(restart: restarting);
+        // An update waits for the end of the app, so nothing may hold it up for long.
+        new Thread(() =>
+        {
+            Thread.Sleep(5000);
+            Log.Write("quit", new TimeoutException("BAD  the app did not end by itself"));
+            Native.End(Script.Active ? 1 : 0);
+        }) { IsBackground = true }.Start();
         Application.Current.Exit();
     }
 

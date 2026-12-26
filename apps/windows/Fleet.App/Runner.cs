@@ -80,6 +80,7 @@ public sealed partial class Runner(AppModel model) : Observable
                 // every single one of many servers, though: the last event is always read.
                 if (item.Event != "done" && (item.Event is not ("group" or "result") || DateTime.UtcNow - read < TimeSpan.FromMilliseconds(120))) continue;
                 var now = await client.Exec(started, stop);
+                stop.ThrowIfCancellationRequested(); // another command was started meanwhile
                 read = DateTime.UtcNow;
                 Answers = now.Groups.ToAnswers();
                 Pending = now.Pending;

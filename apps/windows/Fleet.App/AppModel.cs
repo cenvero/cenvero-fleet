@@ -180,7 +180,12 @@ public sealed partial class AppModel : Observable
     {
         if (Client is not { } client) return;
         bool Touched(params string[] some) => some.Any(t => topics.Contains(t));
-        if (Touched("history")) Past = (await client.History(Hours, Buckets(Hours), null, stop)).ToPast();
+        if (Touched("history"))
+        {
+            var asked = Hours;
+            var answer = await client.History(asked, Buckets(asked), null, stop);
+            if (asked == Hours) Past = answer.ToPast(); // else another time was chosen meanwhile
+        }
         if (Touched("overview", "alerts", "history"))
         {
             var loads = Past.Rows.ToDictionary(r => r.Server, r => r.Load);

@@ -62,6 +62,7 @@ public sealed partial class LogsPanel : UserControl
         {
             await foreach (var item in client.Stream("/api/app/logs/stream", stop, ("server", server), ("unit", unit), ("lines", "300")))
             {
+                if (stop.IsCancellationRequested) return; // another service was chosen
                 if (item.Event == "lines" && Json.Try(item.Data, Json.Default.LogLines) is { } part)
                 {
                     if (part.Dropped > 0) lines.Add($"({part.Dropped} lines were left out: they came too fast)");
@@ -76,7 +77,8 @@ public sealed partial class LogsPanel : UserControl
             Live.Visibility = Visibility.Collapsed;
         }
         catch (OperationCanceledException) { /* another service, or the page was left */ }
-        catch (FleetError problem) { if (lines.Count == 0) Fail(problem.Message); else { lines.Add(problem.Message); Live.Visibility = Visibility.Collapsed; } }
+        catch (FleetError) when (stop.IsCancellationRequested) { /* the same */ }
+        catch (FleetError problem) when (!stop.IsCancellationRequested) { if (lines.Count == 0) Fail(problem.Message); else { lines.Add(problem.Message); Live.Visibility = Visibility.Collapsed; } }
     }
 
     private void Key(object sender, KeyRoutedEventArgs args)

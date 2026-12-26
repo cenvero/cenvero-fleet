@@ -20,6 +20,8 @@ public sealed partial class FilesPanel : UserControl
     private PathStyle style = new(false);
     private string path = "/", top = "/";
     private bool started;
+    /// <summary>Counts what was asked for, so that a late answer to an earlier question is not shown.</summary>
+    private int asked;
 
     public FilesPanel(string server, CancellationToken left)
     {
@@ -63,23 +65,28 @@ public sealed partial class FilesPanel : UserControl
         await Load(start);
     }
 
-    private async Task Load(string target, bool remember = true)
+    /// <summary>Shows a folder, and says whether it is shown now.</summary>
+    private async Task<bool> Load(string target, bool remember = true)
     {
-        if (Client is not { } client) return;
+        if (Client is not { } client) return false;
+        var mine = ++asked;
         Busy.IsActive = true;
         try
         {
             var folder = await client.Folder(server, target, stop: left);
+            if (mine != asked) return false;
             var selected = folder.Path == path ? Chosen.Select(f => f.Name).ToHashSet() : [];
             if (folder.Path != path && remember && entries.Count + back.Count > 0) back.Push(path);
             path = folder.Path;
             entries = [.. folder.Entries.Select(e => e.ToEntry(DateTimeOffset.Now)).OrderBy(e => !e.IsFolder).ThenBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase)];
             Show(null);
             foreach (var entry in entries.Where(e => selected.Contains(e.Name))) Files.SelectedItems.Add(entry);
+            return true;
         }
         catch (OperationCanceledException) { /* the page was left */ }
-        catch (FleetError problem) { Show(problem.Message); }
-        finally { Busy.IsActive = false; }
+        catch (FleetError problem) { if (mine == asked) Show(problem.Message); }
+        finally { if (mine == asked) Busy.IsActive = false; }
+        return false;
     }
 
     private void Show(string? problem)
@@ -107,7 +114,12 @@ public sealed partial class FilesPanel : UserControl
     private async void OpenCrumb(BreadcrumbBar sender, BreadcrumbBarItemClickedEventArgs args) => await Load(style.Parts(path)[args.Index].Path);
     private async void GoTop(object sender, RoutedEventArgs args) => await Load(top);
     private async void Reload(object sender, RoutedEventArgs args) => await Load(path);
-    private async void GoBack(object sender, RoutedEventArgs args) { if (back.TryPop(out var last)) await Load(last, remember: false); }
+    private async void GoBack(object sender, RoutedEventArgs args) 
+    {
+        if (!back.TryPeek(out var last) || !await Load(last, remember: false)) return;
+        back.Pop();
+        BackButton.IsEnabled = back.Count > 0;
+    }
     private void OpenTapped(object sender, DoubleTappedRoutedEventArgs args)
     {
         if ((args.OriginalSource as FrameworkElement)?.DataContext is FileEntry entry) Open(entry);

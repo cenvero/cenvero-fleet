@@ -5,15 +5,23 @@ using Microsoft.UI.Xaml.Navigation;
 
 namespace Fleet.App.Views;
 
-public sealed partial class EventRow(Activity activity, string at, bool showServer, Action<string> open)
+public sealed partial class EventRow(Activity activity, IReadOnlyList<string> servers, string at, Action<string> open)
 {
+    private const int Most = 4;
     public string At => at;
     public string Title => activity.Title;
     public string Detail => activity.Detail;
-    public string Server => activity.Server ?? "";
-    public bool HasServer => showServer && activity.Server is { } server && !activity.Title.Contains(server, StringComparison.Ordinal);
+    /// <summary>Those that the title does not name already.</summary>
+    public List<StepLink> Servers => [.. servers.Take(Most).Where(s => !activity.Title.Contains(s, StringComparison.Ordinal)).Select(s => new StepLink(s, () => open(s)))];
+    public string More => servers.Count > Most ? $"and {servers.Count - Most} more" : "";
+    public string All => string.Join(", ", servers);
     public Style TitleLook => Controls.Paint.Style(activity.IsTrouble ? "ReadingAlarm" : "ReadingStrong");
-    public void Open() => open(Server);
+}
+
+public sealed partial class StepLink(string title, Action action)
+{
+    public string Title => title;
+    public void Do() => action();
 }
 
 /// <summary>The last hours of every server on one time line.</summary>
@@ -67,9 +75,9 @@ public sealed partial class ActivityPage : Page
         string Time(DateTimeOffset moment) => main.Model.Hours > 24 ? $"{Wording.Day(moment)}, {Wording.Clock(moment)}" : Wording.Clock(moment);
         var events = past.Near(at, Reach);
         Between.Text = $"Between {Time(past.At(at - Reach))} and {Time(past.At(at + Reach))}";
-        Events.ItemsSource = events.TakeLast(40).Select(e => new EventRow(e, Time(e.At), !main.Model.IsDemo, main.Open)).ToList();
+        Events.ItemsSource = events.TakeLast(40).Select(e => new EventRow(e.Event, main.Model.IsDemo ? [] : e.Servers, Time(e.Event.At), main.Open)).ToList();
         Nothing.Visibility = events.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        quiet = events.LastOrDefault(e => e.Kind == ActivityKind.Offline)?.Server;
+        quiet = events.LastOrDefault(e => e.Event.Kind == ActivityKind.Offline).Event?.Server;
         Help.Visibility = quiet is null ? Visibility.Collapsed : Visibility.Visible;
         OpenButton.Content = $"Open {quiet}";
         LastLines.Visibility = main.Model.IsDemo && quiet is not null ? Visibility.Visible : Visibility.Collapsed;
