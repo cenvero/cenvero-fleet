@@ -140,7 +140,7 @@ private struct TerminalDetails: View {
 
     var body: some View {
         let row = model.server(server), insight = model.insight(for: server)
-        VStack(alignment: .leading, spacing: 0) {
+        Parts {
             Text(server).font(.title)
             Text([row?.group ?? "", row?.system ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")).foregroundStyle(Ink.text2).padding(.top, 2)
             if let insight { Text(insight.words).foregroundStyle(insight.kind == .offline ? Ink.red : Ink.amber).padding(.top, 2) }
@@ -149,7 +149,7 @@ private struct TerminalDetails: View {
                 Button("Logs") { model.open(server, .logs) }
                 Button("Open") { model.open(server) }
             }
-            .buttonStyle(.normal).padding(.top, 13).padding(.bottom, 18)
+            .buttonStyle(.normal).padding(.top, 13)
             if let row, row.cpu != nil {
                 Part(title: "Load") { HStack { Text("CPU").foregroundStyle(Ink.text2); Spacer(); Gauge(value: row.cpu, limit: 0.95, usual: row.cpuHistory.usual, width: 110, name: "CPU") }.frame(height: 27 * Metrics.zoom)
                     HStack { Text("Memory").foregroundStyle(Ink.text2); Spacer(); Gauge(value: row.memory, limit: 0.92, width: 110, name: "Memory") }.frame(height: 27 * Metrics.zoom)
@@ -166,6 +166,12 @@ private struct TerminalDetails: View {
                         }
                         .frame(height: 27 * Metrics.zoom)
                     }
+                }
+            }
+            if model.features.has("guards") {
+                Part(title: "Try something risky") {
+                    Text("Give a command that takes it back. If you do not confirm in time, the server runs it by itself").foregroundStyle(Ink.text2).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+                    Button("New guarded change") { model.guardedServer = server }.buttonStyle(.normal).padding(.top, 9)
                 }
             }
             if !model.features.scripts.isEmpty { Part(title: "Scripts") { ForEach(model.features.scripts.prefix(6)) { Fact(name: $0.name, about: $0.title ?? "") } } }

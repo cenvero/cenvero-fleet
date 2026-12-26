@@ -28,6 +28,13 @@ public enum Wording {
         return "\(spelled(fine)) of your \(spelled(all).lowercased()) servers \(fine == 1 ? "is" : "are") fine"
     }
 
+    /// Two sentences as one: "a is offline, and the CPU of b is busy".
+    public static func both(_ sentences: [String]) -> String {
+        guard sentences.count > 1 else { return sentences.first ?? "" }
+        let second = sentences[1].hasPrefix("The ") ? "t" + sentences[1].dropFirst() : sentences[1]
+        return "\(sentences[0]), and \(second)"
+    }
+
     /// Who has asked: "token:deploy" is the token of that name, "ada (app)" is ada
     /// in the app.
     public static func who(_ name: String?) -> String {

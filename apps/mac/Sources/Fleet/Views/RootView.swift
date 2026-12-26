@@ -104,18 +104,7 @@ struct RootView: View {
             }
             ToolbarSpacer(.fixed, placement: .primaryAction)
         }
-        ToolbarItem(placement: .primaryAction) {
-            Button { model.openPalette() } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: "magnifyingglass").font(.sized(12.5, .medium))
-                    Text("Search or run")
-                    Spacer(minLength: 16)
-                    Text("⌘K").font(.sized(11)).foregroundStyle(Ink.text3)
-                }
-                .font(.reading).foregroundStyle(Ink.text2).padding(.horizontal, 4).frame(width: 190)
-            }
-            .help("Find a server or something to do (⌘K)").accessibilityLabel("Search or run")
-        }
+        ToolbarItem(placement: .primaryAction) { SearchButton() }.sharedBackgroundVisibility(.hidden)
         ToolbarSpacer(.fixed, placement: .primaryAction)
         ToolbarItemGroup(placement: .primaryAction) {
             Menu("Add", systemImage: "plus") {
@@ -146,6 +135,30 @@ struct RootView: View {
     }
 }
 
+/// With a mouse the system shows wide scroll bars all the time. Here they show
+/// while one scrolls, unless the person has asked for them always.
+func quietScrollBars() {
+    if UserDefaults.standard.string(forKey: "AppleShowScrollBars") != "Always" { UserDefaults.standard.set("WhenScrolling", forKey: "AppleShowScrollBars") }
+}
+
+/// Looks like a field, and opens the search over everything.
+private struct SearchButton: View {
+    @Environment(AppModel.self) private var model
+    @State private var hovering = false
+    var body: some View {
+        Button { model.openPalette() } label: {
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass").font(.system(size: 12, weight: .medium))
+                Text("Search or run").font(.system(size: 13))
+                Spacer(minLength: 24)
+                Text("⌘K").font(.system(size: 11.5)).foregroundStyle(Ink.text3)
+            }
+            .foregroundStyle(Ink.text2).padding(.horizontal, 12).frame(width: 216, height: 32).background(hovering ? Ink.picked : Ink.hover, in: Capsule()).overlay { Capsule().strokeBorder(Ink.edge) }.contentShape(Capsule())
+        }
+        .buttonStyle(.plain).onHover { hovering = $0 }.help("Find a server or something to do (⌘K)").accessibilityLabel("Search or run")
+    }
+}
+
 /// A list, and beside it the details of what is picked in it. All pages are
 /// built like this.
 struct Split<List: View, Details: View>: View {
@@ -159,8 +172,8 @@ struct Split<List: View, Details: View>: View {
             list.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             if model.details, !narrow {
                 Ink.line.frame(width: 1)
-                ScrollView { VStack(alignment: .leading, spacing: 0) { details }.padding(18).frame(maxWidth: .infinity, alignment: .topLeading) }
-                    .scrollBounceBehavior(.basedOnSize).frame(width: Metrics.details).transition(.move(edge: .trailing).combined(with: .opacity))
+                ScrollView { Parts { details }.padding(18).frame(maxWidth: .infinity, alignment: .topLeading) }
+                    .scrollIndicators(.never).scrollBounceBehavior(.basedOnSize).frame(width: Metrics.details).transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
         .moves(.slide, model.details)
@@ -241,8 +254,8 @@ struct GuardBanner: View {
             let now = model.isDemo ? Demo.now : timeline.date, left = max(0, Int((change.until ?? now).timeIntervalSince(now).rounded()))
             HStack(spacing: 10) {
                 Sign(kind: .warning)
-                Text("\(change.title ?? "A change") on \(change.server) \(left > 0 ? "is taken back in \(left / 60):\(String(format: "%02d", left % 60))" : "is being taken back")").fontWeight(.medium).monospacedDigit()
-                Text("unless you keep it. Check first that you can still sign in").foregroundStyle(Ink.text2)
+                Text("\(change.server): \(change.title ?? "a change")").fontWeight(.medium)
+                Text(left > 0 ? "goes back by itself in \(left / 60):\(String(format: "%02d", left % 60)). Check that you can still sign in, then keep it" : "is being taken back").foregroundStyle(Ink.text2).monospacedDigit()
                 Spacer(minLength: 12)
                 Button("Open a second shell") { model.openTerminal(change.server) }.buttonStyle(.normal)
                 Button("Take back now") { model.attempt { try await model.client?.undo(change) } }.buttonStyle(.quiet)

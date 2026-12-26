@@ -28,7 +28,8 @@ struct AddServer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(working || !steps.isEmpty ? name : "Add a server").font(.title).accessibilityAddTraits(.isHeader).padding(.bottom, 16)
+            Text(working || !steps.isEmpty ? name : "Add a server").font(.title).accessibilityAddTraits(.isHeader)
+            Text(working || !steps.isEmpty ? "This takes about a minute" : "Fleet signs in and puts a small agent on the server. After that they talk to each other directly").font(.reading).foregroundStyle(Ink.text2).lineSpacing(2).fixedSize(horizontal: false, vertical: true).padding(.top, 4).padding(.bottom, 18)
             if working || !steps.isEmpty { progress } else { form }
             if let problem { Text(problem).font(.reading).foregroundStyle(Ink.red).lineLimit(3).fixedSize(horizontal: false, vertical: true).textSelection(.enabled).padding(.top, 22) }
             HStack(spacing: 12) {
@@ -48,6 +49,7 @@ struct AddServer: View {
                 TextField("Address", text: $address, prompt: Text("Host name or IP address")).typed()
                     .onChange(of: address) { old, new in if name == Self.suggested(old) { name = Self.suggested(new) } }
             }
+            Text("Your provider shows it beside the server, for example 203.0.113.10").font(.quiet).foregroundStyle(Ink.text3).padding(.top, -6)
             HStack(spacing: 18) {
                 Field(title: "Name") { TextField("Name", text: $name, prompt: Text("web-01")).typed() }
                 Field(title: "Sign in as") { TextField("Sign in as", text: $user).typed() }.frame(width: 130 * Metrics.zoom)

@@ -6,6 +6,8 @@ import SwiftUI
 
 struct SecurityTabs: View {
     @Environment(AppModel.self) private var model
+    /// What can be made on the chosen page.
+    var new: (title: String, make: () -> Void)?
     var body: some View {
         @Bindable var model = model
         let f = model.features, rules = f.rules
@@ -13,9 +15,11 @@ struct SecurityTabs: View {
             (.access, "Access", f.tokens.count), (.secrets, "Secrets", f.secrets.count),
             (.rules, "Rules", rules.never.count + rules.ask.count + rules.hide.count), (.keys, "Keys", 0), (.log, "Audit log", 0)
         ]
-        ScrollView(.horizontal) {
-            Tabs(options: options.filter { f.has($0.0.rawValue) || ($0.0 == .log && model.isDemo) }, chosen: $model.security).fixedSize()
-        }.fixedSize(horizontal: false, vertical: true).overlay(alignment: .bottom) { Ink.line.frame(height: 1) }
+        HStack(spacing: 0) {
+            Tabs(options: options.filter { f.has($0.0.rawValue) || ($0.0 == .log && model.isDemo) }, chosen: $model.security)
+            if let new { Button(new.title, action: new.make).buttonStyle(.normal).padding(.trailing, Metrics.edge) }
+        }
+        .overlay(alignment: .bottom) { Ink.line.frame(height: 1) }
     }
 }
 
@@ -26,7 +30,8 @@ struct SecurityView: View {
     var body: some View {
         @Bindable var model = model
         let tabs = AppModel.Security.allCases.filter { model.features.has($0.rawValue) || ($0 == .log && model.isDemo) }
-        Group {
+        VStack(spacing: 0) {
+            SecurityTabs(new: model.security == .access ? ("New access", { model.newAccess = true }) : model.security == .secrets && !creating ? ("New secret", { model.details = true; creating = true }) : nil)
             switch model.security {
             case .access: AccessList()
             case .secrets: SecretsList(creating: $creating)
@@ -39,12 +44,6 @@ struct SecurityView: View {
             if !offered.contains(model.security), let first = offered.first { model.security = first }
         }
         .onChange(of: model.security) { creating = false }
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                if model.security == .access { Button("New access") { model.newAccess = true } }
-                else if model.security == .secrets { Button("New secret") { model.details = true; creating = true } }
-            }
-        }
         .sheet(isPresented: $model.newAccess) { NewPass().environment(model) }
     }
 }
@@ -53,7 +52,6 @@ private struct AccessList: View {
     @Environment(AppModel.self) private var model
     @State private var query = ""
     @State private var selected: String?
-    @State private var filtering = false
 
     private var tokens: [Feature.Token] {
         model.features.tokens.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.prefix.hasPrefix(query) }
@@ -62,12 +60,7 @@ private struct AccessList: View {
     var body: some View {
         WorkSplit {
             VStack(spacing: 0) {
-                if filtering {
-                    HStack {
-                        FilterField(prompt: "Name or token prefix", text: $query)
-                        Button("Done") { filtering = false; query = "" }.buttonStyle(.quiet)
-                    }.padding(.horizontal, Metrics.edge).frame(height: 48)
-                }
+                if model.features.tokens.count > 8 { FilterField(prompt: "Filter by name", text: $query).frame(maxWidth: 260).padding(.horizontal, Metrics.edge).frame(maxWidth: .infinity, alignment: .leading).frame(height: 48) }
                 Rows(items: tokens, selection: $selected, width: 790) {
                     Columns {
                         Text("Name").column(174)
@@ -90,7 +83,6 @@ private struct AccessList: View {
         .onChange(of: tokens.map(\.id), initial: true) { _, ids in
             if !ids.contains(where: { $0 == selected }) { selected = ids.first }
         }
-        .toolbar { ToolbarItem(placement: .secondaryAction) { Button("Find access") { filtering.toggle(); query = "" }.keyboardShortcut("f") } }
     }
 
     @ViewBuilder private func row(_ token: Feature.Token) -> some View {

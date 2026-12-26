@@ -69,6 +69,7 @@ struct ApprovalsView: View {
 
     private static func outcome(_ status: String) -> String {
         switch status {
+        case "pending": "Waits for you"
         case "executed": "Approved and done"
         case "failed": "Approved, but it failed"
         default: status.capitalized
@@ -77,12 +78,12 @@ struct ApprovalsView: View {
 
     private func title(_ approval: API.Approval) -> String {
         guard let run = approval.ansible ?? approval.playbook else {
-            guard let task = approval.task, let offer = model.jobs.offer(task) else { return "On \(approval.server)" }
+            guard let task = approval.task, let offer = model.jobs.offer(task) else { return "Run a command on \(approval.server)" }
             return task == "restart" ? "Restart \(approval.server)" : "\(offer.title) on \(approval.server)"
         }
-        if let title = run.title, !title.isEmpty { return title }
+        if let title = run.title, !title.isEmpty { return "Run “\(title)”" }
         let name = run.playbook.flatMap { $0.split { $0 == "/" || $0 == "\\" }.last }
-        return name.map { "Playbook \($0)" } ?? "A playbook run"
+        return name.map { "Run the playbook \($0)" } ?? "Run a playbook"
     }
 
 }

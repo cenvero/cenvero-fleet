@@ -6,6 +6,8 @@ import SwiftUI
 
 struct AutomationTabs: View {
     @Environment(AppModel.self) private var model
+    /// What can be made on the chosen page.
+    var new: (title: String, make: () -> Void)?
 
     private func option(_ tab: AppModel.Automation) -> (AppModel.Automation, String, Int)? {
         let features = model.features
@@ -23,9 +25,11 @@ struct AutomationTabs: View {
     var body: some View {
         @Bindable var model = model
         let tabs = AppModel.Automation.allCases.compactMap { option($0) }
-        ScrollView(.horizontal) { Tabs(options: tabs, chosen: $model.automation).fixedSize() }
-            .fixedSize(horizontal: false, vertical: true)
-            .overlay(alignment: .bottom) { Ink.line.frame(height: 1) }
+        HStack(spacing: 0) {
+            Tabs(options: tabs, chosen: $model.automation)
+            if let new { Button(new.title, action: new.make).buttonStyle(.normal).padding(.trailing, Metrics.edge) }
+        }
+        .overlay(alignment: .bottom) { Ink.line.frame(height: 1) }
     }
 }
 
@@ -44,7 +48,8 @@ struct AutomationView: View {
 
     var body: some View {
         let offered = AppModel.Automation.allCases.filter { model.features.has($0.rawValue) || ($0 == .playbooks && (model.features.has("ansible") || model.isDemo)) }
-        Group {
+        VStack(spacing: 0) {
+            AutomationTabs(new: creating ? nil : newTitle.map { title in (title, { model.details = true; creating = true }) })
             if offered.contains(model.automation) {
                 switch model.automation {
                 case .playbooks: PlaybooksView()
@@ -61,10 +66,5 @@ struct AutomationView: View {
             if !tabs.contains(model.automation), let first = tabs.first { model.automation = first }
         }
         .onChange(of: model.automation) { creating = false }
-        .toolbar {
-            if let newTitle, !creating {
-                ToolbarItem(placement: .primaryAction) { Button(newTitle) { model.details = true; creating = true } }
-            }
-        }
     }
 }

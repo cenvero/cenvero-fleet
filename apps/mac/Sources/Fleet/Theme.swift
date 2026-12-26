@@ -141,9 +141,9 @@ struct Gauge: View {
             let much = value >= limit
             HStack(spacing: 9) {
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Ink.track)
-                    if let usual { RoundedRectangle(cornerRadius: 1).fill(Ink.track).frame(width: max(3, width * (usual.upperBound - usual.lowerBound)), height: 8).offset(x: width * usual.lowerBound) }
-                    Capsule().fill(much ? Ink.amber : Ink.text2).frame(width: max(2, width * min(1, value)))
+                    Capsule().fill(Ink.track).frame(height: 4)
+                    if let usual { RoundedRectangle(cornerRadius: 1.5).fill(Ink.track).frame(width: max(3, width * (usual.upperBound - usual.lowerBound)), height: 9).offset(x: width * usual.lowerBound) }
+                    Capsule().fill(much ? Ink.amber : Ink.text2).frame(width: max(2, width * min(1, value)), height: 4)
                     if limit < 1 { Ink.text3.frame(width: 1, height: 8).offset(x: width * limit) }
                 }
                 .frame(width: width, height: 4)
@@ -359,7 +359,26 @@ struct Part<Content: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             Text(title).font(.label).foregroundStyle(Ink.text3).padding(.bottom, 6).accessibilityAddTraits(.isHeader)
             content
-            Ink.line.frame(height: 1).padding(.vertical, 15)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).containerValue(\.isPart, true)
+    }
+}
+
+extension ContainerValues { @Entry var isPart = false }
+
+/// Parts under each other, with a line between two of them.
+struct Parts<Content: View>: View {
+    @ViewBuilder var content: Content
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Group(subviews: content) { views in
+                ForEach(Array(views.enumerated()), id: \.element.id) { index, view in
+                    if index > 0, view.containerValues.isPart {
+                        if views[index - 1].containerValues.isPart { Ink.line.frame(height: 1).padding(.vertical, 15) } else { Color.clear.frame(height: 18) }
+                    }
+                    view
+                }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

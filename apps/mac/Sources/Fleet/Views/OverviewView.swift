@@ -13,7 +13,13 @@ struct OverviewView: View {
     var body: some View {
         Split {
             if model.servers.isEmpty {
-                Beginning(title: "No servers yet", text: "Give Fleet an address and a way to sign in once. It installs a small agent there, and the server appears here.") { Button("Add a server") { model.addingServer = true }.buttonStyle(.strong) }
+                VStack(spacing: 0) {
+                    Sprout().padding(.bottom, 26)
+                    Text("Connect your first server").font(.sized(24, .semibold)).tracking(-0.5)
+                    Text("Give Fleet an address and a way to sign in once. It puts a small agent there, and from then on the server hangs on a line here.").font(.sized(15)).foregroundStyle(Ink.text2).multilineTextAlignment(.center).lineSpacing(3).frame(maxWidth: 430).padding(.top, 8)
+                    Button("Add a server") { model.addingServer = true }.buttonStyle(.strong).controlSize(.large).padding(.top, 20)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
@@ -34,10 +40,10 @@ struct OverviewView: View {
     /// How things are, for everyone: one sentence, and one about what is not fine.
     private var greeting: some View {
         let troubled = Set(model.insights.map(\.server)).union(model.servers.filter { $0.health != .ok }.map(\.name)).subtracting([""])
-        let why = model.visibleInsights.sorted { ($0.kind == .offline ? 0 : 1) < ($1.kind == .offline ? 0 : 1) }.prefix(2).map(\.title).joined(separator: ", ")
+        let why = model.visibleInsights.sorted { ($0.kind == .offline ? 0 : 1) < ($1.kind == .offline ? 0 : 1) }.prefix(2).map(\.title)
         return VStack(alignment: .leading, spacing: 2) {
             Text(Wording.fine(model.servers.count { !troubled.contains($0.name) }, of: model.servers.count)).font(.sized(22, .semibold)).tracking(-0.4).contentTransition(.opacity).accessibilityAddTraits(.isHeader)
-            Text(why.isEmpty ? "Nothing needs you right now" : why).font(.reading).foregroundStyle(Ink.text2).lineLimit(2)
+            Text(why.isEmpty ? "Nothing needs you right now" : Wording.both(why)).font(.reading).foregroundStyle(Ink.text2).lineLimit(2)
         }
         .padding(.horizontal, Metrics.edge).padding(.top, 20)
     }
@@ -77,7 +83,8 @@ private struct Problems: View {
 extension Insight {
     /// Its title without the name of the server, which stands beside it.
     var words: String {
-        guard !server.isEmpty, title.hasPrefix(server + " ") else { return title }
+        guard !server.isEmpty else { return title }
+        guard title.hasPrefix(server + " ") else { return title.replacing(" of \(server) ", with: " ") }
         let rest = title.dropFirst(server.count + 1)
         return rest.prefix(1).uppercased() + rest.dropFirst()
     }
@@ -90,9 +97,9 @@ private struct FleetDetails: View {
 
     var body: some View {
         let features = model.features, now = model.isDemo ? Demo.now : .now
-        let events = model.history.events.sorted { $0.at < $1.at }, new = events.filter { $0.at > model.looked }.suffix(10), old = events.filter { $0.at <= model.looked }.suffix(new.isEmpty ? 6 : 3).reversed()
+        let events = Occasion.all(model.history.events), new = events.filter { $0.at > model.looked }.suffix(9), old = events.filter { $0.at <= model.looked }.suffix(new.isEmpty ? 6 : 3).reversed()
         // First what one has missed: on a live display most changes go unseen.
-        if !new.isEmpty { Part(title: "Since you last looked, \(model.looked.formatted(.dateTime.hour().minute()))") { ForEach(Array(new)) { Happened(event: $0) } } }
+        if !new.isEmpty { Part(title: "Since you last looked, \(model.looked.formatted(.dateTime.hour().minute()))") { ForEach(Array(new)) { Happened(what: $0) } } }
         let running = features.jobs.filter { !$0.isOver }, next = features.schedules.schedules.compactMap { item in item.next?.first.map { (item, $0) } }.sorted { $0.1 < $1.1 }.prefix(4)
         glance
         if !model.jobs.active.isEmpty || !running.isEmpty || !model.moving.isEmpty {
@@ -105,9 +112,11 @@ private struct FleetDetails: View {
         if !next.isEmpty { Part(title: "Next") { ForEach(Array(next), id: \.0.id) { Fact(name: $0.0.name, about: $0.0.server, value: $0.1.formatted(.dateTime.hour().minute())) } } }
         let open = features.tunnels.filter(\.isOpen)
         if !open.isEmpty { Part(title: "Tunnels") { ForEach(open.prefix(4)) { Fact(name: ":\($0.localPort)", about: "\($0.server):\($0.port)", value: $0.since.map { span(now.timeIntervalSince($0)) } ?? "", code: true) } } }
-        Part(title: new.isEmpty ? "Recent" : "Before") {
-            if events.isEmpty { Text("Nothing in the last day").font(.reading).foregroundStyle(Ink.text2) }
-            ForEach(Array(old)) { Happened(event: $0) }
+        if new.isEmpty || !old.isEmpty {
+            Part(title: new.isEmpty ? "Recent" : "Before") {
+                if events.isEmpty { Text("Nothing in the last day").font(.reading).foregroundStyle(Ink.text2) }
+                ForEach(Array(old)) { Happened(what: $0) }
+            }
         }
     }
 }
@@ -131,20 +140,37 @@ private extension FleetDetails {
     }
 }
 
-/// Something that happened, and a way to the server it was about.
+/// Something that happened, on one server or the same on several at once.
+struct Occasion: Identifiable {
+    var event: ActivityEvent
+    var servers: [String]
+    var id: String { event.id }
+    var at: Date { event.at }
+
+    static func all(_ events: [ActivityEvent]) -> [Occasion] {
+        events.sorted { $0.at < $1.at }.reduce(into: []) { all, event in
+            let server = event.server.map { [$0] } ?? []
+            if let i = all.lastIndex(where: { $0.event.kind == event.kind && $0.event.title == event.title && $0.event.detail == event.detail && event.at.timeIntervalSince($0.at) < 600 }) {
+                all[i].servers += server.filter { !all[i].servers.contains($0) }
+            } else { all.append(Occasion(event: event, servers: server)) }
+        }
+    }
+}
+
+/// An occasion in one line, and a way to the server it was about.
 private struct Happened: View {
     @Environment(AppModel.self) private var model
-    var event: ActivityEvent
+    var what: Occasion
     var body: some View {
-        Button { if let server = event.server, model.server(server) != nil { model.pick(server) } else { model.show(.activity) } } label: {
-            HStack(spacing: 8) {
+        let event = what.event, place = what.servers.count > 1 ? ", \(what.servers.count) servers" : what.servers.first.map { event.title.contains($0) ? "" : ", \($0)" } ?? ""
+        Button { if what.servers.count == 1, model.server(what.servers[0]) != nil { model.pick(what.servers[0]) } else { model.show(.activity) } } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 if event.kind == .offline || event.kind == .alert { Sign(kind: event.kind == .offline ? .failed : .warning) }
-                Text(event.title)
-                Text(event.detail).foregroundStyle(Ink.text2).truncationMode(.middle)
+                Text("\(event.title) \(Text(event.detail + place).foregroundStyle(Ink.text2))").lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 6)
-                Text(event.at, format: .dateTime.hour().minute()).foregroundStyle(Ink.text3).monospacedDigit().layoutPriority(1)
+                Text(event.at, format: .dateTime.hour().minute()).foregroundStyle(Ink.text3).monospacedDigit().lineLimit(1).fixedSize()
             }
-            .font(.reading).lineLimit(1).frame(height: 27 * Metrics.zoom).contentShape(Rectangle())
+            .font(.reading).padding(.vertical, 4).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }

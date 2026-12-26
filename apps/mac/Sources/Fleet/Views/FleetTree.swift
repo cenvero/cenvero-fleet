@@ -9,7 +9,7 @@ import SwiftUI
 /// The line to a lost server is broken.
 struct FleetTree: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.accessibilityReduceMotion) private var still
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.controlActiveState) private var active
     var servers: [Server]
     /// Above this many, a group is one circle.
@@ -35,7 +35,9 @@ struct FleetTree: View {
         .frame(height: Plan.height).accessibilityElement(children: .contain).accessibilityLabel("This Mac and its servers")
     }
 
-    private var resting: Bool { still || active == .inactive || model.page != .home || !model.path.isEmpty || ProcessInfo.processInfo.isLowPowerModeEnabled }
+    /// The pictures for reviews show the signals, whatever the build machine wants.
+    private var still: Bool { reduced && !model.isDemo }
+    private var resting: Bool { reduced || active == .inactive || model.page != .home || !model.path.isEmpty || ProcessInfo.processInfo.isLowPowerModeEnabled }
 
     private func lines(_ plan: Plan, in context: GraphicsContext) {
         for group in plan.groups { context.stroke(plan.way(to: group), with: .color(Ink.edge), lineWidth: 1.2) }
@@ -57,12 +59,51 @@ struct FleetTree: View {
             dot(on: plan.way(to: leaf), (now / (3.4 - 2 * (server.cpu ?? 0)) + seed).truncatingRemainder(dividingBy: 1), 2, in: context)
         }
     }
+}
 
-    private func dot(on way: Path, _ share: Double, _ size: CGFloat, in context: GraphicsContext) {
-        guard share > 0.01, let point = way.trimmedPath(from: 0, to: share).currentPoint else { return }
-        let seen = min(1, min(share, 1 - share) * 9)
-        context.fill(Path(ellipseIn: CGRect(x: point.x - 7, y: point.y - 7, width: 14, height: 14)), with: .radialGradient(Gradient(colors: [Ink.signal.opacity(0.45 * seen), .clear]), center: point, startRadius: 0, endRadius: 7))
-        context.fill(Path(ellipseIn: CGRect(x: point.x - size, y: point.y - size, width: 2 * size, height: 2 * size)), with: .color(Ink.signal.opacity(seen)))
+/// A signal on its way along a line.
+private func dot(on way: Path, _ share: Double, _ size: CGFloat, in context: GraphicsContext) {
+    guard share > 0.01, let point = way.trimmedPath(from: 0, to: share).currentPoint else { return }
+    let seen = min(1, min(share, 1 - share) * 9)
+    context.fill(Path(ellipseIn: CGRect(x: point.x - 7, y: point.y - 7, width: 14, height: 14)), with: .radialGradient(Gradient(colors: [Ink.signal.opacity(0.45 * seen), .clear]), center: point, startRadius: 0, endRadius: 7))
+    context.fill(Path(ellipseIn: CGRect(x: point.x - size, y: point.y - size, width: 2 * size, height: 2 * size)), with: .color(Ink.signal.opacity(seen)))
+}
+
+/// The tree before there are servers: this Mac and three places for them. While
+/// Fleet is being installed its lines grow, and then the first signals run.
+struct Sprout: View {
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.controlActiveState) private var active
+    /// How much of Fleet is there, from 0 to 1.
+    var grown = 1.0
+
+    private static let origin = CGPoint(x: 170, y: 20), places = [CGPoint(x: 34, y: 140), CGPoint(x: 170, y: 140), CGPoint(x: 306, y: 140)]
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(Array(Self.places.enumerated()), id: \.offset) { _, place in
+                way(to: place).stroke(Ink.edge, style: StrokeStyle(lineWidth: 1.3, lineCap: .round, dash: [2, 5]))
+                way(to: place).trim(from: 0, to: grown).stroke(Ink.text3, style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
+                Circle().fill(Ink.ground).strokeBorder(grown >= 1 ? Ink.text3 : Ink.edge, style: StrokeStyle(lineWidth: 1.4, lineCap: .round, dash: grown >= 1 ? [] : [2, 4.2])).frame(width: 32, height: 32).position(place)
+            }
+            TimelineView(.animation(minimumInterval: 1 / 30, paused: grown < 1 || reduced || active == .inactive)) { timeline in
+                Canvas { context, _ in
+                    guard grown >= 1, !reduced else { return }
+                    let now = timeline.date.timeIntervalSinceReferenceDate
+                    for (i, place) in Self.places.enumerated() { dot(on: way(to: place), (now / 2.6 + Double(i) * 0.36).truncatingRemainder(dividingBy: 1), 2.2, in: context) }
+                }
+            }
+            Origin(online: grown >= 1).position(Self.origin)
+        }
+        .frame(width: 340, height: 160).animation(.smooth(duration: 0.9), value: grown).accessibilityHidden(true)
+    }
+
+    private func way(to place: CGPoint) -> Path {
+        Path { path in
+            let start = CGPoint(x: Self.origin.x, y: Self.origin.y + 19), end = CGPoint(x: place.x, y: place.y - 16), bend = (end.y - start.y) * 0.62
+            path.move(to: start)
+            path.addCurve(to: end, control1: CGPoint(x: start.x, y: start.y + bend), control2: CGPoint(x: end.x, y: end.y - bend))
+        }
     }
 }
 

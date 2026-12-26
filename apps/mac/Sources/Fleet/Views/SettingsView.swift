@@ -29,7 +29,7 @@ struct SettingsView: View {
                         }
                     }
                 }
-            } label: { Text("General") }
+            } label: { Label("General", systemImage: "gearshape") }
             Tab(value: 1) {
                 Form {
                     Toggle("Tell me when a server needs me", isOn: $notify)
@@ -41,10 +41,10 @@ struct SettingsView: View {
                         }
                     }
                 }
-            } label: { Text("Notifications") }
-            Tab(value: 2) { backup } label: { Text("Backup") }
-            Tab(value: 3) { appUpdates } label: { Text("Updates") }
-            Tab(value: 4) { controller } label: { Text("Fleet") }
+            } label: { Label("Notifications", systemImage: "bell") }
+            Tab(value: 2) { backup } label: { Label("Backup", systemImage: "externaldrive") }
+            Tab(value: 3) { appUpdates } label: { Label("Updates", systemImage: "arrow.down.circle") }
+            Tab(value: 4) { controller } label: { Label("Fleet", systemImage: "point.3.connected.trianglepath.dotted") }
         }
         .formStyle(.grouped).font(.reading).monospacedDigit().tint(Ink.text2)
         .frame(width: 580 * Metrics.zoom, height: 410 * Metrics.zoom)

@@ -165,7 +165,7 @@ enum RunWords {
         case "waiting": "Waits for approval"
         case "interrupted": "\(kind) \(when), broken off when Fleet stopped"
         case "asking": "Waits for your answer"
-        case "succeeded": run.recap.contains { $0.changed > 0 } ? "\(kind) \(when). Everything worked." : "\(kind) \(when). Nothing had to change."
+        case "succeeded": run.recap.contains { $0.changed > 0 } ? "\(kind) \(when). Everything worked" : "\(kind) \(when). Nothing had to change"
         case "failed": "\(kind) \(when). " + (run.servers.count == 1 ? "It failed on \(run.servers[0])." : "\(run.servers.count - bad) of \(run.servers.count) servers finished.")
             + (run.tasks.contains { $0.results?.contains { $0.undo?.status == "undone" } == true } ? " What had been done was taken back." : "")
         case "canceled": run.error ?? "\(kind) \(when), stopped"
@@ -175,69 +175,169 @@ enum RunWords {
 }
 
 
+/// What became of a step on a server.
+private enum Mark: CaseIterable {
+    case failed, allowed, asking, running, back, changed, same, skipped, waiting, never
+
+    init(_ task: Ansible.Task, _ result: Ansible.Result?, in run: Ansible.Run) {
+        guard let result else {
+            self = run.isOver ? .never : run.title == nil && task.id == run.tasks.last?.id ? .running : .waiting
+            return
+        }
+        switch (result.undo?.status, result.status) {
+        case ("failed", _): self = .failed
+        case ("undone", _): self = .back
+        case (_, "failed"), (_, "unreachable"): self = result.ignored == true ? .allowed : .failed
+        case (_, "running"): self = task.action == "ask" ? .asking : .running
+        case (_, "changed"): self = .changed
+        case (_, "skipped"): self = .skipped
+        case (_, "pending"): self = .waiting
+        default: self = .same
+        }
+    }
+
+    func words(_ trial: Bool) -> String {
+        switch self {
+        case .failed: "Failed"
+        case .allowed: "Failed, which is allowed"
+        case .asking: "Waits for your answer"
+        case .running: "Going on"
+        case .back: "Taken back"
+        case .changed: trial ? "Would change" : "Changed"
+        case .same: "Was right already"
+        case .skipped: "Skipped"
+        case .waiting: "Not yet"
+        case .never: "Not reached"
+        }
+    }
+
+    @ViewBuilder var sign: some View {
+        switch self {
+        case .failed: Sign(kind: .failed)
+        case .allowed, .asking: Sign(kind: .warning)
+        case .running: Sign(kind: .running)
+        case .changed: Sign(kind: .done)
+        case .same: Sign(kind: .fine)
+        case .waiting: Sign(kind: .waiting)
+        case .back: Image(systemName: "arrow.uturn.backward").font(.sized(10, .semibold)).foregroundStyle(Ink.text2).frame(width: 12, height: 12).accessibilityHidden(true)
+        case .skipped, .never: Capsule().fill(Ink.text3.opacity(0.6)).frame(width: 8, height: 1.5).frame(width: 12, height: 12).accessibilityHidden(true)
+        }
+    }
+}
+
+/// The steps of a run from top to bottom and its servers from left to right, so
+/// that one sees at once where it stopped.
 struct RunResults: View {
     @Environment(AppModel.self) private var model
     var run: Ansible.Run
-    @State private var selected: String?
+    @State private var step: Int?
+    @State private var server: String?
+    /// More servers than this are counted instead of having a column each.
+    private static let most = 8
 
-    private struct Result: Identifiable {
-        var task: Ansible.Task
-        var server: String
-        var status: String
-        var result: Ansible.Result?
-        var id: String { "\(task.id)/\(server)" }
-        var failed: Bool { ["failed", "unreachable"].contains(status) || result?.undo?.status == "failed" }
-        var sign: Sign.Kind {
-            if failed { return .failed }
-            switch status {
-            case "running": return .running
-            case "asking": return .warning
-            case "pending": return .waiting
-            case "skipped": return .fine
-            default: return .done
-            }
-        }
+    private func results(_ task: Ansible.Task) -> [String: Ansible.Result] {
+        Dictionary((task.results ?? []).map { ($0.server, $0) }, uniquingKeysWith: { $1 })
     }
 
-    private var rows: [Result] {
-        run.tasks.flatMap { task in
-            run.servers.map { server in
-                let result = task.results?.last { $0.server == server }
-                var status = result?.status ?? (run.title == nil && !run.isOver && task.id == run.tasks.last?.id ? "running" : run.isOver ? "–" : "pending")
-                if result?.undo?.status == "undone" { status = "taken back" }
-                if status == "running" && task.action == "ask" { status = "asking" }
-                return Result(task: task, server: server, status: status, result: result)
-            }
-        }
-    }
+    private func name(_ task: Ansible.Task) -> String { task.name.isEmpty ? task.action ?? "Step" : task.name }
 
     var body: some View {
-        let items = rows
+        let wide = run.servers.count > 1 && run.servers.count <= Self.most
         VStack(spacing: 0) {
             if run.state == "waiting" { waiting }
             if run.state == "asking" { AskBanner(run: run) }
             Head(RunWords.story(run, model.ago(run.createdAt)))
-            if let error = run.error { Text(error).foregroundStyle(Ink.red).textSelection(.enabled) }
-            Rows(items: items, selection: $selected, width: 600) {
-                Columns { Text("Step").column(); Text("Server").column(140); Text("State").column(130); Text("Time").column(96, end: true) }
-            } cells: { item in
-                Sign(kind: item.sign).padding(.trailing, 9)
-                Text(item.task.name.isEmpty ? item.task.action ?? "Step" : item.task.name).column()
-                Text(item.server).foregroundStyle(Ink.text2).column(140)
-                Text(item.status.capitalized).foregroundStyle(item.failed ? Ink.red : Ink.text2).column(130)
-                Text(item.result?.durationMs.map { "\($0) ms" } ?? "–").foregroundStyle(Ink.text3).column(96, end: true)
+            if let error = run.error { Text(error).foregroundStyle(Ink.red).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Metrics.edge).padding(.bottom, 10) }
+            if wide { legend }
+            Rows(items: run.tasks, selection: $step, width: wide ? 220 + 96 * CGFloat(run.servers.count) : 540) {
+                Columns {
+                    Text("Step").column()
+                    if wide { ForEach(run.servers, id: \.self) { Text($0).truncationMode(.middle).help(model.target($0)).padding(.horizontal, 4).frame(width: 96 * Metrics.zoom) } }
+                    else if run.servers.count == 1 { Text("State").column(190); Text("Time").column(90, end: true) }
+                    else { Text("Servers").column(300) }
+                }
+            } cells: { task in
+                let found = results(task)
+                Text(name(task)).column()
+                if wide { ForEach(run.servers, id: \.self) { cell(task, $0, found[$0]) } }
+                else if run.servers.count == 1 { single(task, found[run.servers[0]]) }
+                else { counts(task, found) }
             }
-            if let item = items.first(where: { $0.id == selected }), let result = item.result {
-                Ink.line.frame(height: 1)
-                ScrollView { details(item.task, result).padding(Metrics.edge) }.frame(maxHeight: 230 * Metrics.zoom)
+            if let task = run.tasks.first(where: { $0.id == step }) { chosen(task) }
+        }
+        .onAppear(perform: begin)
+    }
+
+    /// Opens what went wrong first.
+    private func begin() {
+        for task in run.tasks {
+            let found = results(task)
+            if let bad = run.servers.first(where: { Mark(task, found[$0], in: run) == .failed }) { (step, server) = (task.id, bad); return }
+        }
+    }
+
+    private var legend: some View {
+        let seen = Set(run.tasks.flatMap { task in let found = results(task); return run.servers.map { Mark(task, found[$0], in: run) } })
+        return Flow(spacing: 16) {
+            ForEach(Mark.allCases.filter(seen.contains), id: \.self) { mark in
+                HStack(spacing: 6) { mark.sign; Text(mark.words(run.check)) }
             }
         }
-        .onAppear { selected = items.first { $0.failed && $0.result?.ignored != true }?.id }
+        .font(.quiet).foregroundStyle(Ink.text2).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Metrics.edge).padding(.bottom, 10)
     }
+
+    private func cell(_ task: Ansible.Task, _ name: String, _ result: Ansible.Result?) -> some View {
+        let mark = Mark(task, result, in: run)
+        return Button { step = task.id; server = name; model.details = true } label: {
+            mark.sign.frame(width: 96 * Metrics.zoom, height: Metrics.row - 10).background(step == task.id && server == name ? Ink.track : .clear, in: RoundedRectangle(cornerRadius: 6)).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).help("\(self.name(task)) on \(name): \(mark.words(run.check))").accessibilityLabel("\(name): \(mark.words(run.check))")
+    }
+
+    @ViewBuilder private func single(_ task: Ansible.Task, _ result: Ansible.Result?) -> some View {
+        let mark = Mark(task, result, in: run)
+        HStack(spacing: 8) { mark.sign; Text(mark.words(run.check)).foregroundStyle(mark == .failed ? Ink.red : Ink.text2) }.column(190)
+        Text(result?.durationMs.map(Self.time) ?? "").foregroundStyle(Ink.text3).column(90, end: true)
+    }
+
+    private func counts(_ task: Ansible.Task, _ found: [String: Ansible.Result]) -> some View {
+        let marks = run.servers.reduce(into: [Mark: Int]()) { $0[Mark(task, found[$1], in: run), default: 0] += 1 }
+        return HStack(spacing: 14) {
+            ForEach(Mark.allCases.filter { marks[$0] != nil }, id: \.self) { mark in
+                HStack(spacing: 5) { mark.sign; Text("\(marks[mark] ?? 0)").foregroundStyle(mark == .failed ? Ink.red : Ink.text2) }.help("\(mark.words(run.check)): \(marks[mark] ?? 0)").accessibilityElement().accessibilityLabel("\(mark.words(run.check)): \(marks[mark] ?? 0)")
+            }
+        }
+        .column(300)
+    }
+
+    private static func time(_ ms: Int) -> String { ms < 1000 ? "\(ms) ms" : ms < 60_000 ? "\((Double(ms) / 1000).formatted(.number.precision(.fractionLength(1)))) s" : "\(ms / 60_000) min \(ms / 1000 % 60) s" }
+
+    /// The step that is picked, on one server.
+    @ViewBuilder private func chosen(_ task: Ansible.Task) -> some View {
+        let found = results(task)
+        // Those that need a look come first.
+        let there = run.servers.filter { found[$0] != nil }.map { ($0, Mark(task, found[$0], in: run)) }.sorted { Self.rank($0.1) < Self.rank($1.1) }.map(\.0)
+        let one = server.flatMap { found[$0] == nil ? nil : $0 } ?? there.first
+        if let one, let result = found[one] {
+            Ink.line.frame(height: 1)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    if there.count > 1 {
+                        Picker("Server", selection: Binding(get: { one }, set: { server = $0 })) { ForEach(there, id: \.self) { Text(model.target($0)).tag($0) } }.labelsHidden().fixedSize()
+                    }
+                    details(task, result)
+                }
+                .padding(Metrics.edge)
+            }
+            .frame(maxHeight: 230 * Metrics.zoom)
+        }
+    }
+
+    private static func rank(_ mark: Mark) -> Int { Mark.allCases.firstIndex(of: mark) ?? 0 }
 
     private func details(_ task: Ansible.Task, _ result: Ansible.Result) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("\(task.name) · \(model.target(result.server))").font(.heading)
+            Text("\(name(task)) · \(model.target(result.server))").font(.heading)
             if result.hidden == true { Text("The playbook keeps this result secret").foregroundStyle(Ink.text3) }
             else {
                 if let message = result.message { Text(message).textSelection(.enabled) }

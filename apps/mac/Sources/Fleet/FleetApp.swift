@@ -6,17 +6,11 @@ import SwiftUI
 @main
 struct FleetApp: App {
     @State private var model = AppModel()
+    init() { quietScrollBars() }
 
     var body: some Scene {
         Window("Fleet", id: "main") {
             RootView()
-                .toolbar {
-                    if model.page == .terminal, model.features.has("guards"), let tab = model.terminals.current {
-                        ToolbarItem(placement: .primaryAction) {
-                            Button("New guarded change") { model.guardedServer = tab.server }
-                        }
-                    }
-                }
                 .sheet(isPresented: Binding(get: { model.guardedServer != nil }, set: { if !$0 { model.guardedServer = nil } })) {
                     if let server = model.guardedServer { NewGuardedChange(server: server).environment(model) }
                 }

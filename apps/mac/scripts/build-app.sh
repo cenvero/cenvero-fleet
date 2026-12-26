@@ -35,7 +35,7 @@ lipo -create -output "$app/Contents/Helpers/fleet-setup" "${helpers[@]}"; rm "${
 
 # Resources of the packages the app uses.
 find "$bin" -maxdepth 1 -name '*.bundle' -exec cp -R {} "$app/Contents/Resources/" \;
-xcrun actool Resources/AppIcon.icon Resources/Assets.xcassets --compile "$app/Contents/Resources" --app-icon AppIcon --accent-color AccentColor \
+xcrun actool Resources/AppIcon.icon --compile "$app/Contents/Resources" --app-icon AppIcon \
   --output-partial-info-plist "$out/icon.plist" --platform macosx --minimum-deployment-target 26.0 --target-device mac >/dev/null
 
 # From the inside out: the app's signature covers the helper's.

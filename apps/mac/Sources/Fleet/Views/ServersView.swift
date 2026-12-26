@@ -42,6 +42,8 @@ struct ServersView: View {
                 Text("Pick a server to see its details here. Return or a double-click opens it").font(.reading).foregroundStyle(Ink.text3).lineSpacing(2)
             }
         }
+        // The one that needs somebody is picked already.
+        .onAppear { if model.marked.isEmpty, let first = all.first(where: { $0.health == .offline }) ?? all.first(where: { model.insight(for: $0.name) != nil }) ?? all.first { model.pick(first.name) } }
     }
 }
 
@@ -165,7 +167,7 @@ struct ServerDetails: View {
 
     var body: some View {
         let insight = model.insight(for: server.name), offline = server.health == .offline
-        VStack(alignment: .leading, spacing: 0) {
+        Parts {
             HStack {
                 Text(server.name).font(.title).textSelection(.enabled)
                 Spacer()
@@ -180,7 +182,7 @@ struct ServerDetails: View {
                 }
                 Button("Open") { model.open(server.name) }
             }
-            .buttonStyle(.normal).padding(.top, 13).padding(.bottom, 18)
+            .buttonStyle(.normal).padding(.top, 13)
             if !offline {
                 Part(title: "Load, 24 hours") { load("CPU", server.cpuHistory, server.cpu, 0.95); load("Memory", shares(day?.memory), server.memory, 0.92); load("Disk", day == nil && insight?.kind == .diskFull ? insight?.series ?? [] : shares(day?.disk), server.disk, 0.85) }
             }

@@ -83,7 +83,11 @@ extension AppModel {
         return "\(name) · \(group)"
     }
     func targets(_ names: [String]) -> String {
-        names.prefix(12).map { target($0) }.joined(separator: ", ") + (names.count > 12 ? " and \(names.count - 12) more" : "")
+        // By group: "web-01, web-02 (Production), stage-01 (Staging)".
+        let shown = names.prefix(12), groups = shown.reduce(into: [String]()) { let group = server($1)?.group ?? ""; if !$0.contains(group) { $0.append(group) } }
+        return groups.map { group in
+            shown.filter { (server($0)?.group ?? "") == group }.joined(separator: ", ") + (group.isEmpty ? "" : " (\(group))")
+        }.joined(separator: ", ") + (names.count > 12 ? " and \(names.count - 12) more" : "")
     }
 }
 
@@ -112,8 +116,6 @@ struct WorkSplit<List: View, Details: View>: View {
         GeometryReader { box in
             Split {
                 VStack(spacing: 0) {
-                    if tabs && model.page == .automation { AutomationTabs() }
-                    if tabs && model.page == .security { SecurityTabs() }
                     list.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     if box.size.width < 780 && model.details {
                         Ink.line.frame(height: 1)
@@ -147,17 +149,19 @@ struct Rows<Item: Identifiable, Header: View, Cells: View>: View {
     @ViewBuilder var header: Header
     @ViewBuilder var cells: (Item) -> Cells
     @FocusState private var focused: Bool
+    @Namespace private var glide
 
     var body: some View {
         GeometryReader { box in
             ScrollViewReader { reader in
-                ScrollView([.vertical, .horizontal]) {
+                ScrollView(box.size.width < width * Metrics.zoom ? [.vertical, .horizontal] : .vertical) {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         header
                         ForEach(items) { item in row(item) }
-                    }.frame(width: max(box.size.width, width * Metrics.zoom))
+                    }
+                    .frame(width: max(box.size.width, width * Metrics.zoom), alignment: .topLeading).frame(minHeight: box.size.height, alignment: .topLeading)
                 }
-                .focusable().focused($focused).focusEffectDisabled()
+                .moves(.pick, selection).focusable().focused($focused).focusEffectDisabled()
                 .onMoveCommand { direction in
                     guard !items.isEmpty, direction == .up || direction == .down else { return }
                     let index = items.firstIndex { $0.id == selection }
@@ -185,7 +189,7 @@ struct Rows<Item: Identifiable, Header: View, Cells: View>: View {
             Head(section.title, more: String(section.count), height: Metrics.tall)
             Ink.line.frame(height: 1)
         }
-        Line(picked: selection == item.id) { cells(item) }
+        Line(picked: selection == item.id, glide: glide) { cells(item) }
             .onTapGesture(count: 2) { pick(item); open?(item) }
             .simultaneousGesture(TapGesture().onEnded { pick(item) })
             .accessibilityElement(children: .combine)
