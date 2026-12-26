@@ -25,11 +25,11 @@ interrupted), waits until the endpoint answers and prints one JSON object on sta
 ```json
 {
   "status": "ready",
-  "socket": "/Users/ada/Library/Application Support/cenvero-fleet/data/app.sock",
+  "socket": "/Users/ada/Library/Application Support/Cenvero Fleet/data/app.sock",
   "api": 1,
   "version": "v3.0.0",
   "daemon_version": "v3.0.0",
-  "config_dir": "/Users/ada/Library/Application Support/cenvero-fleet",
+  "config_dir": "/Users/ada/Library/Application Support/Cenvero Fleet",
   "restart_pending": false,
   "message": ""
 }
@@ -46,6 +46,8 @@ interrupted), waits until the endpoint answers and prints one JSON object on sta
 | `restart_pending` | The daemon runs another release and was left alone, because transfers, commands, terminals or calls are in progress. The endpoint works; run `connect` again later |
 | `message` | What is wrong, for people. Empty when nothing is |
 
+A daemon from before this endpoint existed (v2.7 and older) cannot say whether it is busy, so it is restarted at once.
+
 The exit status is 0, except with `error` (1). Without `--json` it prints one line of text.
 
 `fleet app status [--json]` prints the same object and changes nothing: it starts no daemon. When none runs,
@@ -56,7 +58,7 @@ The exit status is 0, except with `error` (1). Without `--json` it prints one li
 ```json
 {
   "status": "initialized",
-  "config_dir": "/Users/ada/Library/Application Support/cenvero-fleet",
+  "config_dir": "/Users/ada/Library/Application Support/Cenvero Fleet",
   "mode": "direct",
   "message": ""
 }
@@ -96,6 +98,7 @@ servers), `--agent-port`, `--listen-address` and `--operator-name`.
   | 405 | `method-not-allowed` |
   | 409 | `conflict`, `exists` (the name is taken), `cannot_replace` (see `/api/write`), `confirm-required`, `not-pending`, `managed` |
   | 413 | `too-large` |
+  | 415 | `unsupported` |
   | 429 | `busy` |
   | 500 | `internal` |
   | 501 | `unsupported` |
@@ -115,12 +118,14 @@ servers), `--agent-port`, `--listen-address` and `--operator-name`.
   Windows applies it when a program connects.
 - The path is `<config dir>/data/app.sock` (Windows: `<config dir>\data\app\app.sock`). Systems limit the length of
   a socket's path to about 100 characters. If the config directory is too deep, or is on a disk that cannot
-  hold a socket, the daemon uses a private folder of yours, `cenvero-fleet` in your cache folder. `fleet app connect` says where
+  hold a socket, the daemon uses a private folder of yours, `cenvero-fleet-app` in your cache folder or, failing that, the temporary one. `fleet app connect` says where
   it is.
 - Everything runs through the same code as the command line and the web console: command policy, approvals,
   redaction, the protected locations of the file manager and the audit log. The audit log marks these entries: the
   operator is `ada (app)` instead of `ada`.
 - `fleet config set app.enabled off` closes the endpoint within a few seconds, `on` opens it again.
+- A token (`fleet token`) limits what a fleet command does, not your account. A program that runs as you can use the
+  socket, as it can run `fleet` without the token. Run an agent you do not trust as another user.
 - The endpoint has your full authority over the fleet, like a terminal in which you type `fleet`. A daemon that was
   started with a token (`--token`, `FLEET_TOKEN`) does not offer it.
 
@@ -138,7 +143,7 @@ Who answers, and what it can do.
   "started_at": "2026-12-26T09:00:00Z",
   "os": "darwin",
   "arch": "arm64",
-  "config_dir": "/Users/ada/Library/Application Support/cenvero-fleet",
+  "config_dir": "/Users/ada/Library/Application Support/Cenvero Fleet",
   "features": ["alerts", "approvals", "events", "exec", "files", "history", "insights", "logs", "overview", "runs", "server", "services", "terminal", "transfers", "updates"],
   "controller": {"alias": "fleet", "default_mode": "direct", "metrics_poll_seconds": 60},
   "update": {"available": true, "current": "v3.0.0", "latest": "v3.1.0", "checked_at": "2026-12-26T09:50:00Z"},
@@ -149,7 +154,8 @@ Who answers, and what it can do.
 - `features` lists what this daemon offers. `terminal` is missing where the controller has no pseudo-terminals
   (Windows). `ansible` is added by its own extension.
 - `update` is what the daemon already knows; asking does not contact anything. `latest` and `checked_at` are left out until the first check.
-- `busy` counts what a restart of the daemon would interrupt.
+- `busy` counts what a restart of the daemon would interrupt. `calls` are the calls to servers it makes for other fleet
+  commands; `extensions` (optional) is what extensions have in progress.
 
 ### GET /api/app/events (stream)
 
@@ -229,6 +235,7 @@ What needs the user, most urgent first. An empty list means that nothing does.
 
 | Field | Meaning |
 |---|---|
+| `title`, `detail` | One line and one or two sentences, with times as on this machine. `detail` can be empty |
 | `id` | Stable while the matter lasts, so an app can remember what was dismissed |
 | `server` | Optional: an update or a request has none or names it in `detail` |
 | `kind` | `disk-full`, `offline`, `memory`, `service-failed`, `update`, `approval` or `alert` (any other open alert) |
@@ -272,7 +279,8 @@ what could not be read, as text; the insights shown are then incomplete.
 - `sampled` is true when there are too many readings to average all of them. Each value is then the average
   of up to 12 readings spread over the bucket.
 - `events` is oldest first. `kind` is `exec`, `playbook`, `deploy`, `transfer`, `service`, `alert`, `offline`, `online`, `reboot` or `config`.
-  `server` is empty for the controller itself. `ref` is `audit:<id>`, `job:<number>` or `alert:<alert id>`.
+  `server` is empty for the controller itself. The same thing done to several servers within a minute is one event with
+  `servers` instead (`"server": "", "servers": ["web-01", "web-02"]`). `operator` says who did it. `detail` can be empty. `ref` is `audit:<id>`, `job:<number>` or `alert:<alert id>`.
   With `events_truncated` there were more, and these are the newest.
 
 ### GET /api/app/server
@@ -291,6 +299,7 @@ what could not be read, as text; the insights shown are then incomplete.
 ```
 
 - `server` has the fields of a server in [`/api/overview`](#get-apioverview).
+- `record.agent_error` (optional) is why installing the agent failed.
 - `metrics` is left out until there is a reading. In it `cpu_unavailable`, `memory_unavailable`, `disk_unavailable`,
   `load_unavailable`, `uptime_unavailable` and `processes_unavailable` are true for a reading the agent could not
   take; its value is then 0 and means nothing. With `swap_reported`, `swap_used_bytes` and `swap_total_bytes` count.
@@ -313,7 +322,8 @@ what could not be read, as text; the insights shown are then incomplete.
 ```
 
 When the server cannot be asked, `live` is false, `error` says why and `services` are the tracked ones as last
-seen (`observed_at` says when; it is left out when they never were).
+seen (`observed_at` says when; it is left out when they never were). `last_action` (optional) is what fleet last did to
+the service.
 
 ### POST /api/app/services
 
@@ -443,7 +453,8 @@ every later `result` adds its server. `done` is last.
 ```
 
 Newest first, at most 200. `status` is `pending`, `approved`, `rejected`, `expired`, `executed` or `failed`; a decided one can have
-`approved_by`, `approved_at`, `executed_at`, `exit_code` and `error`. `exec` holds the options it will run with
+`approved_by`, `approved_at`, `executed_at`, `exit_code` and `error`. `target` is where the server's name led when it was
+requested; if that has changed, approving fails. `exec` holds the options it will run with
 (`timeout`, `retry`, `backoff`, `guard`, `guard_warn`, `confirm`, `on_fail`, `idempotency_key`, `secrets` by reference, `shell`,
 `login`, `env`, `script`, `script_args`). Show all of it before the user decides: a request can come from an AI agent. `unusual_characters` is
 true when the text holds control or invisible characters; show it escaped then.
@@ -456,7 +467,7 @@ true when the text holds control or invisible characters; show it escaped then.
 
 `decision` is `approve` or `reject`. Rejecting answers `{"approval": {...}}`; `reason` (optional, 500 characters) goes into the audit log.
 Approving runs the command at once, with the options it was staged with, and answers
-`{"approval": {...}, "exec_id": "6f1c2a9e7d4b1f0c"}`; follow it with `/api/app/exec/stream`. 404 `not-found`, 409
+`{"approval": {...}, "exec_id": "6f1c2a9e7d4b1f0c"}`, where the approval is as it was before; follow the command with `/api/app/exec/stream`. 404 `not-found`, 409
 `not-pending`.
 
 ### POST /api/app/alerts
@@ -710,6 +721,10 @@ Answer: `{"run": {...}}` as below. `stdin` only for commands that have `stdin`. 
 `?server=NAME&cols=120&rows=32`. Opens a shell through `fleet ssh`. Answer: `{"session": {...}}`. Only servers in direct mode (400); 429 `busy`
 beyond 8; 501 `unsupported`.
 
+The app is the terminal: like xterm it has to answer what programs ask it. `fleet ssh` itself asks for the background
+colour (`ESC ] 11 ; ? ESC \`) and the cursor position (`ESC [ 6 n`) when it starts. Without an answer it waits up to 5
+seconds, and what is typed meanwhile can be lost.
+
 ### GET /api/term/stream (stream)
 
 `?id=ID&after=SEQ`. `event: data`: `data:` is the output in base64 (not JSON), `id:` the position to go on from. `event: exit` with the session comes last. A session keeps its last 1 MiB of output. One
@@ -723,5 +738,23 @@ that nobody watches is closed after 15 minutes. At most 4 streams per session.
 
 ## Adding endpoints
 
-`internal/appapi` serves `/api/app/...`. Another package adds its own routes, feature name and event topics with an
-`appapi.Extension`; `internal/cli/app_endpoint.go` lists the extensions.
+`internal/appapi` serves `/api/app/...`. Another package adds its own routes and event topics with an
+`appapi.Extension`, which `appExtensions` in `internal/cli/app_endpoint.go` lists:
+
+```go
+appapi.Extension{
+	Feature: "demo", // in hello's features; the routes are below /api/app/demo/
+	Register: func(r *appapi.Registrar) error {
+		r.Handle(http.MethodGet, "/things", func(w http.ResponseWriter, req *http.Request) {
+			appapi.WriteJSON(w, listThings(r.App()))
+		})
+		r.Watch("demo.things", filepath.Join(r.App().ConfigDir, "things")) // changes by other processes
+		return nil
+	},
+	Busy: func() int { return runningThings() }, // keeps connect from restarting the daemon
+}
+```
+
+`Registrar.Notify` reports a change made in the daemon itself, `Registrar.Context` ends when the daemon stops, and
+`Registrar.FleetCommand` builds a fleet command whose audit entries name the app. `appapi.WriteError`, `ReadJSON` and
+`OpenStream` keep to the conventions above.

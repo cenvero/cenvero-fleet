@@ -134,6 +134,9 @@ func NewRootCommand() *cobra.Command {
 			// rely on is preserved.
 			case "token", "secret", "automation", "autocomplete", "update":
 				return enforceToken(cmd, configDir, tokenID)
+			// `fleet app` says itself, as JSON, that fleet is not set up yet.
+			case "app":
+				return enforceToken(cmd, configDir, tokenID)
 			}
 		}
 		if !core.IsInitialized(configDir) {
@@ -223,6 +226,7 @@ func NewRootCommand() *cobra.Command {
 	root.AddCommand(newStatusCommand(&configDir))
 	root.AddCommand(newErrorsCommand(&configDir))
 	root.AddCommand(newConsoleCommand(&configDir))
+	root.AddCommand(newAppCommand(&configDir))
 	root.AddCommand(newLifecycleCommand("start", &configDir))
 	root.AddCommand(newLifecycleCommand("stop", &configDir))
 	root.AddCommand(newLifecycleCommand("daemon", &configDir))
@@ -1166,6 +1170,7 @@ func newLifecycleCommand(action string, configDir *string) *cobra.Command {
 				// Announce the listeners only once they are bound, so a
 				// daemon that cannot bind never claims to be listening.
 				ctx = core.WithDaemonReady(ctx, func() { printDaemonBanner(cmd, app) })
+				app.DaemonServices = append(app.DaemonServices, appEndpoint(cmd).Run)
 				return app.RunDaemon(ctx)
 			}
 			switch action {
@@ -2974,7 +2979,7 @@ func newConfigCommand(configDir *string) *cobra.Command {
 	})
 	configCmd.AddCommand(&cobra.Command{
 		Use:   "set <key> <value>",
-		Short: "Change a runtime setting after init (job-log-retention, session-grace, edit-*, agent-auto-sync)",
+		Short: "Change a runtime setting after init (job-log-retention, session-grace, edit-*, agent-auto-sync, app.enabled)",
 		Long: "Change a configurable runtime setting at any time. Supported keys:\n\n" +
 			"  job-log-retention   how long detached job logs are kept before they're\n" +
 			"                      auto-deleted on the controller + servers (e.g. 7d, 30d,\n" +
@@ -2991,13 +2996,16 @@ func newConfigCommand(configDir *string) *cobra.Command {
 			"                      version that was viewed (good for AI agents); off: optional\n" +
 			"  agent-auto-sync     on (default): with updates.policy = \"auto-update\", keep\n" +
 			"                      agents on the controller's version automatically; off:\n" +
-			"                      only `fleet sync-agent` does\n\n" +
+			"                      only `fleet sync-agent` does\n" +
+			"  app.enabled         on (default): the daemon serves the Mac and Windows apps on\n" +
+			"                      a local socket that only you can use; off: it does not\n\n" +
 			"Examples:\n" +
 			"  fleet config set job-log-retention 30d\n" +
 			"  fleet config set session-grace 15m\n" +
 			"  fleet config set edit-backups 20\n" +
 			"  fleet config set edit-require-hash on\n" +
-			"  fleet config set agent-auto-sync off",
+			"  fleet config set agent-auto-sync off\n" +
+			"  fleet config set app.enabled off",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			key, value := strings.ToLower(strings.TrimSpace(args[0])), strings.TrimSpace(args[1])
@@ -3039,8 +3047,14 @@ func newConfigCommand(configDir *string) *cobra.Command {
 						return fmt.Errorf("invalid agent-auto-sync %q: use on or off", value)
 					}
 					cfg.Updates.AgentAutoSync = &on
+				case "app.enabled", "app-enabled":
+					on, err := parseOnOff(value)
+					if err != nil {
+						return fmt.Errorf("invalid app.enabled %q: use on or off", value)
+					}
+					cfg.App.Enabled = &on
 				default:
-					return fmt.Errorf("unknown key %q (supported: job-log-retention, session-grace, edit-backups, edit-max-size, edit-require-hash, agent-auto-sync)", args[0])
+					return fmt.Errorf("unknown key %q (supported: job-log-retention, session-grace, edit-backups, edit-max-size, edit-require-hash, agent-auto-sync, app.enabled)", args[0])
 				}
 				return cfg.Validate()
 			}); err != nil {
