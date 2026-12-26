@@ -30,7 +30,7 @@ struct ServicesPanel: View {
                 TableColumn("Service") { service in
                     HStack(spacing: 10) {
                         Circle().fill(service.failed ? Ink.red : service.activeState == "active" ? Ink.green : Ink.text3.opacity(0.5)).frame(width: 7, height: 7)
-                        Text(service.name).font(.unit(12.5, .medium))
+                        Text(service.title).font(.system(size: 13.5, weight: .medium)).help(service.name)
                     }
                 }
                 .width(min: 200, ideal: 280)
@@ -95,7 +95,7 @@ struct LogsPanel: View {
             .padding(.horizontal, 16).frame(height: 52)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 5) {
-                    ForEach(lines) { Text($0.text).font(.unit(12.5)).foregroundStyle(Glow.text).frame(maxWidth: .infinity, alignment: .leading) }
+                    ForEach(lines) { Text($0.text).font(.code(12.5)).foregroundStyle(Glow.text).frame(maxWidth: .infinity, alignment: .leading) }
                 }
                 .textSelection(.enabled).padding(.horizontal, 18).padding(.vertical, 12)
             }

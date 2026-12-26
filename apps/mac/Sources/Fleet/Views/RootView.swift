@@ -6,6 +6,7 @@ import SwiftUI
 
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         if model.setup == .ready { main } else { WelcomeView() }
@@ -13,6 +14,7 @@ struct RootView: View {
 
     private var main: some View {
         @Bindable var model = model
+        @Bindable var jobs = model.jobs
         return NavigationSplitView {
             Sidebar().navigationSplitViewColumnWidth(min: 200, ideal: 224, max: 300)
         } detail: {
@@ -23,6 +25,8 @@ struct RootView: View {
             }
         }
         .sheet(isPresented: $model.addingServer) { AddServer().environment(model) }
+        .sheet(item: $jobs.question) { JobQuestion(question: $0).environment(model) }
+        .onAppear { model.openTerminal = { openWindow(id: "terminal", value: $0) } }
         .overlay(alignment: .bottom) {
             if let notice = model.notice { NoticeView(notice: notice).padding(.bottom, 24).transition(.move(edge: .bottom).combined(with: .opacity)) }
         }
@@ -43,6 +47,8 @@ struct RootView: View {
         switch model.page {
         case .home, .group: HomeView()
         case .activity: ActivityView()
+        case .updates: UpdatesView()
+        case .compare: CompareView()
         case .run: RunView()
         case .playbooks: PlaybooksView()
         case .approvals: ApprovalsView()
@@ -56,6 +62,8 @@ private struct Tools: ViewModifier {
     func body(content: Content) -> some View {
         content.toolbarBackgroundVisibility(.hidden, for: .windowToolbar).toolbar {
             ToolbarSpacer(.flexible)
+            ToolbarItem { JobsButton() }
+            ToolbarSpacer(.fixed)
             ToolbarItem {
                 Button { model.openPalette() } label: { Label("Search", systemImage: "magnifyingglass") }.help("Search (⌘K)")
             }
@@ -70,12 +78,22 @@ private struct Tools: ViewModifier {
 private struct Sidebar: View {
     @Environment(AppModel.self) private var model
 
+    /// How many servers have updates, as far as is known.
+    private var behind: Int {
+        model.servers.filter { server in
+            guard let found = model.jobs.last("check-updates", on: server.name), (found.result.value?.count ?? 0) > 0 else { return false }
+            guard let installed = model.jobs.last("install-updates", on: server.name), installed.run.startedAt > found.run.startedAt else { return true }
+            return installed.result.state != .done
+        }.count
+    }
+
     var body: some View {
         @Bindable var model = model
         List(selection: Binding(get: { model.page }, set: { model.show($0) })) {
-            Label("Fleet", systemImage: "server.rack").badge(Set(model.insights.map(\.server)).subtracting([""]).count).tag(AppModel.Page.home)
+            Label("Overview", systemImage: "server.rack").badge(Set(model.insights.map(\.server)).subtracting([""]).count).tag(AppModel.Page.home)
             Label("Activity", systemImage: "waveform.path.ecg").tag(AppModel.Page.activity)
-            Label("Run", systemImage: "apple.terminal").tag(AppModel.Page.run)
+            Label("Updates", systemImage: "arrow.down.circle").badge(behind).tag(AppModel.Page.updates)
+            Label("Compare", systemImage: "square.on.square").tag(AppModel.Page.compare)
             Label("Playbooks", systemImage: "book.closed").tag(AppModel.Page.playbooks)
             Label("Approvals", systemImage: "person.2").badge(model.approvals.filter { $0.status == "pending" }.count).tag(AppModel.Page.approvals)
             Section("Groups") {

@@ -7,6 +7,7 @@ import SwiftUI
 
 /// The whole fleet as a rack: every server is a unit, wired to this Mac.
 struct Rack: View {
+    @Environment(AppModel.self) private var model
     var servers: [Server]
     var insights: [Insight]
     var open: (Server) -> Void
@@ -64,8 +65,8 @@ struct Rack: View {
                     Group {
                         switch slot {
                         case .group(let name): GroupLabel(name: name)
-                        case .unit(let server): UnitPlate(server: server) { open(server) }
-                        case .alarm(let server, let insight): AlarmPlate(server: server, insight: insight, open: { open(server) }) { act(insight, $0) }
+                        case .unit(let server): UnitPlate(server: server) { open(server) }.contextMenu { ServerActions(names: model.about(server.name)) }
+                        case .alarm(let server, let insight): AlarmPlate(server: server, insight: insight, open: { open(server) }) { act(insight, $0) }.contextMenu { ServerActions(names: model.about(server.name)) }
                         }
                     }
                     .frame(height: slot.height)
@@ -107,7 +108,7 @@ private struct Harness: View {
             Wiring(ends: ends, origin: y, height: height, width: width)
             VStack(spacing: 12) {
                 Computer().frame(width: 132)
-                Text("this Mac").font(.unit(12)).foregroundStyle(Glow.text3)
+                Text("This Mac").font(.system(size: 12.5, weight: .medium)).foregroundStyle(Glow.text3)
             }
             .padding(.leading, 6)
             .offset(y: y - 62)
@@ -179,25 +180,36 @@ private struct GroupLabel: View {
 }
 
 private struct UnitPlate: View {
+    @Environment(AppModel.self) private var model
     var server: Server
     var open: () -> Void
     @State private var hovering = false
 
     var body: some View {
-        Button(action: open) {
+        let marked = model.marked.contains(server.name)
+        // With the command key, as in the Finder, a click marks instead of opening.
+        Button { if NSEvent.modifierFlags.contains(.command) { model.mark(server.name) } else { open() } } label: {
             HStack(spacing: 0) {
-                Light(health: server.health).padding(.leading, 16).padding(.trailing, 13)
-                Text(server.name).font(.unit(13.5, .medium)).frame(width: 104, alignment: .leading)
+                ZStack {
+                    if hovering || !model.marked.isEmpty {
+                        Image(systemName: marked ? "checkmark.circle.fill" : "circle").font(.system(size: 15)).foregroundStyle(marked ? Glow.accent : Glow.text3)
+                            .contentShape(Rectangle().inset(by: -10)).onTapGesture { model.mark(server.name) }
+                            .accessibilityLabel(marked ? "Marked" : "Mark \(server.name)").accessibilityAddTraits(.isButton)
+                    } else { Light(health: server.health) }
+                }
+                .frame(width: 20).padding(.leading, 10).padding(.trailing, 9)
+                Text(server.name).font(.system(size: 14, weight: .semibold)).lineLimit(1).frame(width: 104, alignment: .leading)
                 Text(server.doing).font(.reading).foregroundStyle(Glow.text2).lineLimit(1)
                 Spacer(minLength: 16)
                 Slats(value: server.cpu ?? 0).frame(width: 156, height: 15)
                 Text((server.cpu ?? 0).percent).font(.unit(12.5)).foregroundStyle(Glow.text2).frame(width: 46, alignment: .trailing)
                 reading("Memory", server.memory)
                 reading("Disk", server.disk)
-                Text(server.uptime).font(.unit(12.5)).foregroundStyle(Glow.accent).frame(width: 92, alignment: .trailing).padding(.trailing, 18)
+                Text(server.uptime).font(.unit(12.5)).foregroundStyle(Glow.text3).frame(width: 92, alignment: .trailing).padding(.trailing, 18)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .modifier(Plate(lifted: hovering))
+            .modifier(Plate(lifted: hovering || marked))
+            .overlay { if marked { RoundedRectangle(cornerRadius: Metrics.plate, style: .continuous).strokeBorder(Glow.accent, lineWidth: 1.5) } }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

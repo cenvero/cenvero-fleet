@@ -74,15 +74,7 @@ struct PlaybooksView: View {
         @Bindable var books = model.playbooks
         return HStack(spacing: 14) {
             Text("On").foregroundStyle(Ink.text3)
-            Menu(books.targets.count == 1 ? books.targets.first! : "\(books.targets.count) servers") {
-                Button("All") { books.targets = Set(model.servers.map(\.name)) }
-                Button("None") { books.targets = [] }
-                Divider()
-                ForEach(model.servers) { server in
-                    Toggle(server.name, isOn: Binding(get: { books.targets.contains(server.name) }, set: { if $0 { books.targets.insert(server.name) } else { books.targets.remove(server.name) } }))
-                }
-            }
-            .fixedSize()
+            ServerPicker(chosen: $books.targets)
             if let hosts = books.playbook?.plays.map(\.hosts).filter({ !$0.isEmpty }), !hosts.isEmpty {
                 Text("It is written for \(Set(hosts).sorted().joined(separator: ", "))").font(.system(size: 13)).foregroundStyle(Ink.text3).lineLimit(1)
             }
@@ -130,7 +122,10 @@ private struct InstallAnsible: View {
             VStack(alignment: .leading, spacing: 18) {
                 if status.install.state == "running" {
                     HStack(spacing: 12) { ProgressView().controlSize(.small); Text("Installing Ansible").font(.system(size: 18, weight: .semibold)) }
-                    ScrollView { Text(status.install.log.joined(separator: "\n")).font(.unit(12)).foregroundStyle(Glow.text2).frame(maxWidth: .infinity, alignment: .leading) }.defaultScrollAnchor(.bottom).frame(height: 180)
+                    // About as many lines as the installation prints.
+                    ProgressView(value: min(0.96, Double(status.install.log.count) / 34)).tint(Glow.accent).animation(.smooth, value: status.install.log.count)
+                    Text("This takes about a minute. You can go on with something else.").font(.system(size: 13)).foregroundStyle(Glow.text2)
+                    if !status.install.log.isEmpty { DisclosureGroup("Details") { Details(text: status.install.log.joined(separator: "\n")).padding(.top, 8) }.font(.system(size: 13)) }
                 } else {
                     ForEach(status.checks) { check in
                         let words = check.words(installable: status.installable)
@@ -289,9 +284,8 @@ private struct ResultPanel: View {
             .controlSize(.large)
             if result.hidden == true { Label("The playbook keeps this result secret.", systemImage: "eye.slash").foregroundStyle(Ink.text3) }
             if let diff = result.diff { Difference(text: diff) }
-            ForEach([result.stdout, result.stderr].compactMap(\.self).filter { !$0.isEmpty }, id: \.self) { text in
-                ScrollView { Text(text).font(.unit(12.5)).lineSpacing(4).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 220).fixedSize(horizontal: false, vertical: true)
-            }
+            let said = [result.stdout, result.stderr].compactMap(\.self).filter { !$0.isEmpty }.joined(separator: "\n")
+            if !said.isEmpty { DisclosureGroup("Details") { Details(text: said).padding(.top, 8) }.font(.system(size: 13)).foregroundStyle(Ink.text2) }
         }
         .frame(maxWidth: .infinity, alignment: .leading).panel(padding: 22)
     }
@@ -303,7 +297,7 @@ private struct Difference: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(text.split(separator: "\n", omittingEmptySubsequences: false).prefix(200).enumerated()), id: \.offset) { _, line in
                 let added = line.hasPrefix("+") && !line.hasPrefix("+++"), removed = line.hasPrefix("-") && !line.hasPrefix("---")
-                Text(line.isEmpty ? " " : String(line)).font(.unit(12.5)).foregroundStyle(added ? Glow.green : removed ? Glow.red : Glow.text2)
+                Text(line.isEmpty ? " " : String(line)).font(.code(12)).foregroundStyle(added ? Glow.green : removed ? Glow.red : Glow.text2)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 2)
                     .background(added ? Glow.green.opacity(0.10) : removed ? Glow.red.opacity(0.10) : .clear)
             }

@@ -13,6 +13,8 @@ final class Browser {
     private(set) var loading = false
     private(set) var problem: String?
     var selection: Set<String> = []
+    /// The folder to begin with, when something else has led here.
+    var wanted: String?
     private var back: [String] = []
     private var windows = false
     /// Counts what was asked for, so that a late answer to an earlier question is not shown.
@@ -36,10 +38,14 @@ final class Browser {
             selection = Set(Demo.logFiles.prefix(5).map(\.name))
             return
         }
-        guard entries.isEmpty else { return }
-        let place = try? await client.places().servers.first { $0.name == server }
-        windows = place?.pathStyle == "windows"
-        await load(place?.initialRoot ?? "/", client)
+        let target = wanted
+        wanted = nil
+        guard entries.isEmpty || target != nil else { return }
+        if entries.isEmpty {
+            let place = try? await client.places().servers.first { $0.name == server }
+            windows = place?.pathStyle == "windows"
+            await load(target ?? place?.initialRoot ?? "/", client)
+        } else if let target { await load(target, client) }
     }
 
     /// Reports whether the folder is shown now.
@@ -77,7 +83,7 @@ final class Browser {
 
 struct FilesPanel: View {
     @Environment(AppModel.self) private var model
-    @State private var browser: Browser
+    var browser: Browser
     @State private var asking: Asking?
     @State private var answer = ""
     @State private var dropping = false
@@ -87,8 +93,6 @@ struct FilesPanel: View {
         case delete([FileEntry]), rename(FileEntry), folder
         var id: String { switch self { case .delete: "delete"; case .rename: "rename"; case .folder: "folder" } }
     }
-
-    init(server: String) { _browser = State(initialValue: Browser(server: server)) }
 
     /// Where the files that are shown are, so that nothing can happen to those of another server.
     private var server: String { browser.server }
@@ -295,7 +299,7 @@ private struct Reader: View {
                 if let problem { ContentUnavailableView("This file can’t be shown", systemImage: "doc.questionmark", description: Text(problem)) }
                 else if file?.binary == true { ContentUnavailableView("Not a text file", systemImage: "doc", description: Text("Download it to open it on this Mac.")) }
                 else if let file {
-                    ScrollView([.vertical, .horizontal]) { Text(file.content).font(.unit(12.5)).lineSpacing(4).textSelection(.enabled).padding(18).frame(maxWidth: .infinity, alignment: .topLeading) }
+                    ScrollView([.vertical, .horizontal]) { Text(file.content).font(.code(12.5)).lineSpacing(4).textSelection(.enabled).padding(18).frame(maxWidth: .infinity, alignment: .topLeading) }
                 } else { ProgressView() }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity).foregroundStyle(Glow.text).background(Color(hex: 0x161714)).environment(\.colorScheme, .dark)

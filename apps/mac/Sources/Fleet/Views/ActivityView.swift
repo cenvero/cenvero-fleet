@@ -75,7 +75,8 @@ struct ActivityView: View {
                         let event = told.event
                         HStack(alignment: .firstTextBaseline, spacing: 14) {
                             Text(event.at.formatted(style)).font(.unit(12.5)).foregroundStyle(Ink.text3)
-                            Text("\(Text(event.title).fontWeight(.semibold).foregroundStyle(event.kind == .offline || event.kind == .alert ? Ink.red : Ink.text)) \(event.detail)").font(.reading).textSelection(.enabled)
+                            Text("\(Text(event.title).fontWeight(.semibold).foregroundStyle(event.kind == .offline || event.kind == .alert ? Ink.red : Ink.text)) \(event.kind == .exec && !model.isDemo ? "" : event.detail)").font(.reading).textSelection(.enabled)
+                            if event.kind == .exec, !event.detail.isEmpty, !model.isDemo { More(text: event.detail) }
                             if !model.isDemo {
                                 ForEach(told.servers.prefix(4).filter { !event.title.contains($0) }, id: \.self) { server in
                                     Button(server) { model.open(server) }.buttonStyle(.plain).font(.unit(12.5, .medium)).foregroundStyle(Ink.accent)
@@ -87,13 +88,6 @@ struct ActivityView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if model.isDemo {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("The last lines from backup-01").font(.heading)
-                    Text(Demo.lastLines).font(.unit(12.5)).lineSpacing(6)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
             if let quiet = events.last(where: { $0.event.kind == .offline })?.event.server {
                 VStack(spacing: 8) {
                     Button { model.reconnect(quiet) } label: { Text("Try to reconnect").frame(maxWidth: .infinity) }.buttonStyle(.glassProminent)
@@ -103,6 +97,16 @@ struct ActivityView: View {
             }
         }
         .panel(padding: 22)
+    }
+}
+
+/// The technical side of an event, for those who ask for it.
+private struct More: View {
+    var text: String
+    @State private var open = false
+    var body: some View {
+        Button { open = true } label: { Image(systemName: "info.circle").font(.system(size: 12.5)) }.buttonStyle(.plain).foregroundStyle(Ink.text3).help("What exactly")
+            .popover(isPresented: $open) { Text(text).font(.code(12)).textSelection(.enabled).padding(16).frame(maxWidth: 460) }
     }
 }
 

@@ -20,12 +20,17 @@ struct Palette: View {
         var all: [Entry] = []
         for server in model.servers {
             all.append(Entry(symbol: "server.rack", title: server.name, hint: server.doing) { model.open(server.name) })
-            all.append(Entry(symbol: "apple.terminal", title: "Terminal on \(server.name)", hint: "") { model.open(server.name) })
+            all.append(Entry(symbol: "folder", title: "Files on \(server.name)", hint: "") { model.open(server.name, .files) })
+            all.append(Entry(symbol: "arrow.down.circle", title: "Install updates on \(server.name)…", hint: "") { model.jobs.ask("install-updates", on: [server.name], in: model) })
+            all.append(Entry(symbol: "arrow.clockwise", title: "Restart \(server.name)…", hint: "") { model.jobs.ask("restart", on: [server.name], in: model) })
+            all.append(Entry(symbol: "apple.terminal", title: "Terminal on \(server.name)", hint: "") { model.openTerminal(server.name) })
             if server.health == .offline { all.append(Entry(symbol: "arrow.clockwise", title: "Reconnect \(server.name)", hint: "") { model.reconnect(server.name) }) }
         }
         for playbook in model.playbooks.library.playbooks { all.append(Entry(symbol: "book.closed", title: "Playbook \(playbook.name)", hint: "") { model.playbooks.choose(playbook.path, in: model); model.show(.playbooks) }) }
         all.append(Entry(symbol: "plus", title: "Add a server", hint: "") { model.addingServer = true })
-        all.append(Entry(symbol: "command", title: "Run a command on many servers", hint: "") { model.show(.run) })
+        all.append(Entry(symbol: "arrow.down.circle", title: "Look for updates on all servers", hint: "") { model.show(.updates); model.jobs.ask("check-updates", on: model.servers.filter { $0.health != .offline }.map(\.name), in: model) })
+        all.append(Entry(symbol: "square.on.square", title: "Compare servers", hint: "") { model.show(.compare) })
+        all.append(Entry(symbol: "ellipsis.curlybraces", title: "Run a command…", hint: "For engineers") { model.show(.run) })
         let words = model.query.lowercased().split(separator: " ")
         return Array(all.filter { entry in words.allSatisfy { (entry.title + " " + entry.hint).lowercased().contains($0) } }.prefix(7))
     }
@@ -36,7 +41,7 @@ struct Palette: View {
         VStack(spacing: 0) {
             HStack(spacing: 13) {
                 Image(systemName: "magnifyingglass").font(.system(size: 19, weight: .medium)).foregroundStyle(.secondary)
-                TextField("Find a server, open a terminal, run a playbook", text: $model.query).textFieldStyle(.plain).font(.system(size: 20)).focused($typing)
+                TextField("Find a server or something to do", text: $model.query).textFieldStyle(.plain).font(.system(size: 20)).focused($typing)
             }
             .padding(.horizontal, 20).frame(height: 60)
             if !entries.isEmpty {

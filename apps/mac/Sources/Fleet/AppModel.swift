@@ -56,7 +56,9 @@ struct Notice: Identifiable, Equatable {
 
 @Observable
 final class AppModel {
-    enum Page: Hashable { case home, activity, run, playbooks, approvals, group(String) }
+    enum Page: Hashable { case home, activity, updates, compare, run, playbooks, approvals, group(String) }
+    /// The parts of a server's page.
+    enum Part: String, CaseIterable { case overview = "Overview", files = "Files", services = "Services", logs = "Logs", network = "Network" }
 
     var setup: Setup = .looking
     /// False while a lost connection is being restored.
@@ -64,6 +66,9 @@ final class AppModel {
     var page: Page = .home
     /// The servers that are opened on top of the page.
     var path: [String] = []
+    var part = Part.overview
+    /// Marked on the overview, to do something with all of them.
+    var marked: Set<String> = []
     var paletteOpen = false
     var query = ""
     var addingServer = false
@@ -75,8 +80,11 @@ final class AppModel {
     var hours = 24
     var approvals: [API.Approval] = []
     var hello: API.Hello?
+    /// The step an update of Fleet is at.
+    private(set) var updating: Step?
     let runner = Runner()
     let playbooks = PlaybookModel()
+    let jobs = JobCenter()
     let updater = Updater()
     @ObservationIgnored let herald = Herald()
     @ObservationIgnored private var connecting: Task<Void, Never>?
@@ -90,7 +98,7 @@ final class AppModel {
         guard demo else { return }
         setup = .ready
         servers = Demo.servers; insights = Demo.insights; history = Demo.history; playbooks.show(library: Demo.library, run: Demo.run); approvals = Demo.approvals
-        runner.show(command: "nginx -v", servers: ["web-01", "web-02", "web-03"], groups: Demo.answers)
+        jobs.show(offers: Demo.offers, runs: Demo.jobs)
     }
 
     // MARK: What is shown
@@ -145,13 +153,24 @@ final class AppModel {
     // MARK: Going places
 
     func show(_ page: Page) {
+        if page != self.page { marked = [] }
         self.page = page
         path = []
     }
-    func open(_ name: String) {
+    func open(_ name: String, _ part: Part = .overview) {
         if case .group = page {} else { page = .home }
+        self.part = part
         path = [name]
     }
+    func mark(_ name: String) { withAnimation(.smooth(duration: 0.2)) { if marked.remove(name) == nil { marked.insert(name) } } }
+    /// What a menu on a server is about: all marked ones if it is one of them.
+    func about(_ name: String) -> [String] { marked.contains(name) ? marked.sorted() : [name] }
+    /// Opens a window; only a view can do that.
+    @ObservationIgnored var openTerminal: (String) -> Void = { _ in }
+    /// The server whose page is open.
+    var current: Server? { path.last.flatMap(server) }
+    /// What a command from the menu is about: the open server, else the marked ones.
+    var chosen: [String] { current.map { [$0.name] } ?? marked.sorted() }
     func openPalette() {
         query = ""
         paletteOpen = true
@@ -205,6 +224,7 @@ final class AppModel {
         self.client = client
         runner.client = client
         playbooks.client = client
+        jobs.client = client
         let events = try await client.stream("/api/app/events")
         for try await event in events {
             switch event.event {
@@ -212,11 +232,13 @@ final class AppModel {
                 hello = try await client.hello()
                 try await refresh(Set(Topic.allCases))
                 if hello?.features.contains("ansible") == true { try await playbooks.refresh(["ansible.status", "ansible.library", "ansible.runs"]) }
+                if hello?.features.contains("tasks") == true { try await jobs.refresh() }
                 withAnimation(.smooth(duration: 0.5)) { setup = .ready; online = true }
             case "changed":
                 struct Change: Decodable { var topics: [String] }
                 let change = try API.decoder().decode(Change.self, from: Data(event.data.utf8))
                 try await refresh(Set(change.topics.compactMap(Topic.init)))
+                if change.topics.contains("tasks") { try await jobs.refresh() }
                 if change.topics.contains(where: { $0.hasPrefix("ansible.") }) { try await playbooks.refresh(Set(change.topics)) }
             default: break
             }
@@ -310,7 +332,9 @@ final class AppModel {
 
     func act(_ insight: Insight, _ action: Insight.Action) {
         switch action.id {
-        case "open-files", "open-terminal", "view-logs": open(insight.server)
+        case "open-files": open(insight.server, .files)
+        case "open-terminal": openTerminal(insight.server)
+        case "view-logs": open(insight.server, .logs)
         case "history": show(.activity)
         case "review-approval": show(.approvals)
         case "reconnect": reconnect(insight.server)
@@ -318,8 +342,21 @@ final class AppModel {
         case "restart-service":
             guard let unit = action.unit else { return }
             attempt("\(unit) was restarted on \(insight.server)") { try await self.client?.act(on: unit, server: insight.server, action: "restart", confirmed: true) }
-        case "apply-update": attempt("Fleet is updating itself and the agents") { _ = try await self.client?.applyUpdate() }
+        case "apply-update": updateFleet()
         default: break
+        }
+    }
+
+    /// Updates the controller and the agents. updating says how far it is.
+    func updateFleet() {
+        guard let client, updating == nil else { return }
+        updating = Step(stage: "download", state: .running)
+        attempt("Fleet is up to date") {
+            defer { self.updating = nil }
+            let id = try await client.applyUpdate()
+            try await client.stages("/api/app/updates/apply/stream", id) { self.updating = $0 }
+            // The daemon still runs the old release; connecting again restarts it.
+            self.tryAgain()
         }
     }
 

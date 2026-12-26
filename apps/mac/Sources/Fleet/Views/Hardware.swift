@@ -110,8 +110,9 @@ struct Computer: View {
             }
             let light = connected ? Glow.accent : Glow.text3
             context.stroke(screen, with: .color(light), lineWidth: 1.5 * k)
-            context.stroke(Path { $0.move(to: p(34, 39)); $0.addLine(to: p(46, 49)); $0.addLine(to: p(34, 59)) }, with: .color(light), style: StrokeStyle(lineWidth: 4.2 * k, lineJoin: .miter))
-            context.fill(Path(CGRect(origin: p(51, 57.5), size: CGSize(width: 17 * k, height: 3.8 * k))), with: .color(light))
+            // The pulse of the fleet; flat while there is no connection.
+            let pulse = connected ? [p(24, 50), p(38, 50), p(43, 43), p(48, 58), p(54, 34), p(60, 62), p(64, 50), p(84, 50)] : [p(24, 50), p(84, 50)]
+            context.stroke(Path { $0.addLines(pulse) }, with: .color(light), style: StrokeStyle(lineWidth: 2.6 * k, lineCap: .round, lineJoin: .round))
             context.stroke(Path { $0.move(to: p(18, 83)); $0.addLine(to: p(34, 83)); $0.move(to: p(66, 83)); $0.addLine(to: p(78, 83)) }, with: line, lineWidth: 1.2 * k)
             context.fill(Path(ellipseIn: CGRect(origin: p(86, 81), size: CGSize(width: 4 * k, height: 4 * k))), with: .color(light))
             context.stroke(Path { $0.move(to: p(44, 91)); $0.addLine(to: p(44, 96)); $0.move(to: p(66, 91)); $0.addLine(to: p(66, 96)) }, with: line, style: thin)

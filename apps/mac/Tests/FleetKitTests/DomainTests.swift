@@ -58,3 +58,27 @@ import Testing
         #expect(gone.group == "Servers" && gone.health == .offline && gone.cpu == nil && gone.doing == "No answer")
     }
 }
+
+@Suite struct JobTests {
+    private func run(_ json: String) throws -> Job.Run { try API.decoder().decode(Job.Run.self, from: Data(json.utf8)) }
+
+    @Test func aRunFollowsItsResults() throws {
+        var now = try run(#"{"id":"1","task":"service","title":"Service","params":{"unit":"nginx.service","action":"restart"},"state":"running","started_at":"2026-12-26T10:00:00Z","total":2,"results":[{"server":"a","state":"pending"},{"server":"b","state":"pending"}]}"#)
+        #expect(now.words == "Restarting nginx" && now.progress == 0 && !now.isOver)
+        now.apply(try API.decoder().decode(Job.Result.self, from: Data(#"{"server":"b","state":"failed","summary":"No answer","value":null}"#.utf8)))
+        now.apply(try API.decoder().decode(Job.Result.self, from: Data(#"{"server":"a","state":"done","summary":"Restarted"}"#.utf8)))
+        #expect(now.progress == 1 && now.problems == 1 && now.results?.map(\.server) == ["a", "b"])
+        now.end(as: try run(#"{"id":"1","task":"service","title":"","state":"done","started_at":"2026-12-26T10:00:00Z","ended_at":"2026-12-26T10:00:03Z","total":2}"#))
+        #expect(now.isOver && now.words == "Restarted nginx" && now.results?.count == 2)
+    }
+
+    @Test func theCommonAnswerComesFirst() throws {
+        let results = try API.decoder().decode([Job.Result].self, from: Data(#"[{"server":"c","state":"done","value":{"text":"1.28"}},{"server":"a","state":"done","value":{"text":"1.30"}},{"server":"x","state":"failed"},{"server":"b","state":"done","value":{"text":"1.30"}}]"#.utf8))
+        #expect(Job.answers(results) == [Job.Answer(text: "1.30", servers: ["a", "b"]), Job.Answer(text: "1.28", servers: ["c"])])
+    }
+
+    @Test func aStateFromTheFutureIsNoError() throws {
+        let result = try API.decoder().decode(Job.Result.self, from: Data(#"{"server":"a","state":"waiting-for-godot"}"#.utf8))
+        #expect(result.state == .running)
+    }
+}

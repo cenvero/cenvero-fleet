@@ -71,11 +71,6 @@ enum Demo {
         ])
     }()
 
-    static let answers = [
-        AnswerGroup(servers: ["web-01", "web-02"], exitCode: 0, output: "nginx version: nginx/1.30.2"),
-        AnswerGroup(servers: ["web-03"], exitCode: 0, output: "nginx version: nginx/1.28.0"),
-    ]
-
     private static func decoded<T: Decodable>(_ json: String) -> T {
         do { return try API.decoder().decode(T.self, from: Data(json.utf8)) } catch { fatalError("demo data: \(error)") }
     }
@@ -102,6 +97,56 @@ enum Demo {
         return decoded(#"{"id":"demo","state":"failed","playbook":"/a/patch-debian.yml","name":"patch-debian.yml","servers":["\#(servers.joined(separator: #"",""#))"],"check":false,"created_at":"\#(ago(3))","recap":[\#(recap.joined(separator: ","))],"plays":[{"id":1,"name":"","tasks":[\#(rows.joined(separator: ","))]}]}"#)
     }()
 
+    static let offers: [Job.Offer] = decoded(#"""
+    [{"id":"check-updates","title":"Look for updates"},
+     {"id":"install-updates","title":"Install updates","confirm":"Services may restart while updates are installed. Nothing restarts the whole server."},
+     {"id":"restart","title":"Restart","confirm":"It is offline for about a minute. Everything that runs there stops and starts again."},
+     {"id":"service","title":"Restart a service","about":"Whoever uses it is interrupted for a moment.","params":[{"id":"unit","title":"Service","kind":"service"},{"id":"action","title":"Do","kind":"choice","choices":[{"id":"start","title":"Start"},{"id":"stop","title":"Stop"},{"id":"restart","title":"Restart"}]}]},
+     {"id":"compare","title":"Compare","params":[{"id":"what","title":"What","kind":"choice","choices":[{"id":"system","title":"System"},{"id":"kernel","title":"Kernel"},{"id":"timezone","title":"Time zone"},{"id":"agent","title":"Fleet agent"},{"id":"package","title":"Program"}]},{"id":"name","title":"Name","kind":"text","optional":true}]},
+     {"id":"disk-space","title":"Measure the folders"},
+     {"id":"open-port","title":"Open a port","about":"Others can reach it from then on.","params":[{"id":"port","title":"Port","kind":"port"}]},
+     {"id":"close-port","title":"Close a port","confirm":"Whoever uses it is cut off.","params":[{"id":"port","title":"Port","kind":"port"}]}]
+    """#)
+
+    static let jobs: [Job.Run] = {
+        func run(_ id: String, _ task: String, _ hours: Double, _ params: String, state: String = "done", _ results: [(String, String, String, String)]) -> String {
+            let rows = results.map { #"{"server":"\#($0.0)","state":"\#($0.1)","summary":"\#($0.2)","value":\#($0.3.isEmpty ? "null" : $0.3)}"# }
+            return #"{"id":"\#(id)","task":"\#(task)","title":"","params":{\#(params)},"state":"\#(state)","started_at":"\#(ago(hours))","total":\#(results.count),"results":[\#(rows.joined(separator: ","))]}"#
+        }
+        func updates(_ server: String, _ count: Int, _ security: Int, _ names: [String], restart: Bool = false) -> (String, String, String, String) {
+            (server, "done", count == 0 ? "Up to date" : "\(count) updates", #"{"count":\#(count),"security":\#(security),"restart_needed":\#(restart),"names":["\#(names.joined(separator: #"",""#))"]}"#)
+        }
+        let version = { (server: String, text: String) in (server, "done", text, #"{"text":"\#(text)"}"#) }
+        let folders = [("/var/log/postgresql", 71_800), ("/var/lib/postgresql", 48_300), ("/var/backups", 9_400), ("/usr", 4_100), ("/var/cache/apt", 1_900), ("/home", 700)].map { #"{"path":"\#($0.0)","bytes":\#($0.1)000000,"folder":true}"# }
+        let all: [String] = [
+            run("j4", "install-updates", 0.02, "", state: "running", [("stage-01", "done", "14 updates installed", ""), ("stage-02", "running", "Installing 9 of 14", ""), ("stage-win", "pending", "", "")]),
+            run("j3", "restart", 0.4, "", [("cache-01", "done", "Back after 41 seconds", "")]),
+            run("j2", "check-updates", 1.1, "", [
+                updates("db-01", 23, 4, ["openssl", "libssl3", "postgresql-18", "curl"]), updates("web-01", 6, 0, ["nginx", "tzdata", "vim"]), updates("web-02", 6, 0, ["nginx", "tzdata", "vim"]), updates("web-03", 31, 9, ["nginx", "openssl", "linux-image"], restart: true),
+                updates("queue-01", 0, 0, []), updates("cache-01", 0, 0, []), updates("build-01", 2, 0, ["gcc", "make"]), updates("stage-01", 14, 2, ["openssl", "curl", "git"]), updates("stage-02", 14, 2, ["openssl", "curl", "git"]),
+                updates("stage-win", 1, 1, ["2026-12 Cumulative Update"], restart: true), updates("backup-02", 0, 0, []),
+            ]),
+            run("j1", "compare", 2.3, #""what":"package","name":"nginx""#, [version("web-01", "1.30.2"), version("web-02", "1.30.2"), version("web-03", "1.28.0")]),
+            run("j0", "disk-space", 3, "", [("db-01", "done", "Measured", #"{"path":"/","total":156000000000,"items":[\#(folders.joined(separator: ","))]}"#)]),
+        ]
+        return decoded("[" + all.joined(separator: ",") + "]")
+    }()
+
+    static let detail: API.ServerDetail = decoded(#"""
+    {"server":{"name":"db-01","status":"online","mode":"direct","address":"10.0.4.11","os":"linux","agent_version":"3.0.0","alerts":{"critical":1,"warning":0,"info":0}},
+     "record":{"open_ports":[22,2222,5432],"firewall":{"enabled":true}},
+     "metrics":{"disk_used_bytes":145600000000,"disk_total_bytes":160000000000},
+     "services":[{"name":"postgresql.service","active_state":"active","sub_state":"running","description":"Version 18, 214 connections","failed":false,"tracked":true},
+                 {"name":"pgbouncer.service","active_state":"active","sub_state":"running","description":"Connection pool","failed":false,"tracked":true},
+                 {"name":"node-exporter.service","active_state":"failed","sub_state":"failed","description":"Readings for Prometheus","failed":true,"tracked":true},
+                 {"name":"ssh.service","active_state":"active","sub_state":"running","description":"Lets you sign in","failed":false,"tracked":true},
+                 {"name":"cron.service","active_state":"active","sub_state":"running","description":"Next one at 02:00","failed":false,"tracked":true}],
+     "events":[{"at":"\#(ago(27))","kind":"deploy","server":"db-01","title":"Updated the agent","detail":"3.0.0","ref":""},
+               {"at":"\#(ago(21))","kind":"service","server":"db-01","title":"Restarted a service","detail":"PostgreSQL","ref":""},
+               {"at":"\#(ago(3))","kind":"playbook","server":"db-01","title":"Ran a playbook","detail":"patch-debian.yml","ref":""},
+               {"at":"\#(ago(0.7))","kind":"alert","server":"db-01","title":"Disk is getting full","detail":"91% used","ref":""}]}
+    """#)
+
     static let approvals = [
         API.Approval(id: "1", server: "web-03", command: "apt-mark unhold nginx && apt-get install -y nginx=1.30.2-1", status: "pending", requested: now.addingTimeInterval(-300), requestedBy: "token:deploy"),
         API.Approval(id: "2", server: "db-01", command: "systemctl restart postgresql", status: "executed", requested: now.addingTimeInterval(-90_000), requestedBy: "you"),
@@ -121,7 +166,8 @@ enum Demo {
         ("26.log", 1_900, "14:41"), ("20.log.gz", 38, "Sun 00:10"), ("19.log.gz", 41, "Sat 00:10"), ("18.log.gz", 40, "Fri 00:10"), ("17.log.gz", 39, "Thu 00:10"),
     ].map { FileEntry(name: "postgresql-2026-12-" + $0.0, size: Int64($0.1) * 1_000_000, changed: $0.2) }
 
-    static let lastLines = "11:51:38  kernel    Linux version 6.18.4-2-amd64\n11:51:44  kernel    EXT4-fs (sdb1): mounted\n11:51:58  networkd  ens18: no such device\n11:52:01  fleet     connection closed"
+    /// What a log shows in the demo.
+    static let lastLines = "14:40:51  checkpoint complete: wrote 1204 buffers\n14:41:02  automatic vacuum of table shop.orders\n14:41:07  connection authorized: user=shop database=shop"
 
     static func terminal(_ server: String) -> String {
         let prompt = "\u{1B}[38;2;255;139;72m\(server)\u{1B}[0m \u{1B}[2m/var/log/postgresql\u{1B}[0m $ "

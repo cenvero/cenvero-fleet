@@ -17,6 +17,22 @@ struct HomeView: View {
                 }
             }
         }
+        .overlay(alignment: .bottom) { if !model.marked.isEmpty { actions.transition(.move(edge: .bottom).combined(with: .opacity)) } }
+    }
+
+    /// What can be done with the marked servers.
+    private var actions: some View {
+        let names = model.marked.sorted()
+        return HStack(spacing: 10) {
+            Text(names.count == 1 ? names[0] : "\(names.count) servers").font(.system(size: 14, weight: .semibold)).contentTransition(.numericText()).padding(.horizontal, 8)
+            Button { model.jobs.ask("install-updates", on: names, in: model) } label: { Label("Install updates", systemImage: "arrow.down.circle") }
+            Button { model.jobs.ask("service", on: names, with: ["action": "restart"], in: model) } label: { Label("Restart a service", systemImage: "gearshape.2") }
+            Button { model.jobs.ask("restart", on: names, in: model) } label: { Label("Restart", systemImage: "arrow.clockwise") }
+            Menu { ServerActions(names: names) } label: { Image(systemName: "ellipsis") }.menuIndicator(.hidden).fixedSize().accessibilityLabel("More")
+            Button { withAnimation(.smooth(duration: 0.2)) { model.marked = [] } } label: { Image(systemName: "xmark") }.accessibilityLabel("Mark none").keyboardShortcut(.cancelAction)
+        }
+        .buttonStyle(.glass).controlSize(.large).padding(10)
+        .glassEffect(.regular, in: Capsule()).shadow(color: .black.opacity(0.3), radius: 24, y: 10).padding(.bottom, 22)
     }
 
     private var empty: some View {

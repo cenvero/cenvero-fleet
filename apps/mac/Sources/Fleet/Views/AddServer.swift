@@ -16,7 +16,8 @@ struct AddServer: View {
     @State private var password = ""
     @State private var sudo = false
     @State private var working = false
-    @State private var output = ""
+    @State private var steps: [Step] = []
+    @State private var details: String?
     @State private var problem: String?
 
     private enum Way: String, CaseIterable { case key = "SSH key", password = "Password" }
@@ -43,13 +44,13 @@ struct AddServer: View {
                 .frame(maxWidth: .infinity).padding(.vertical, 26)
             }
             .padding(20)
-            if working || !output.isEmpty { progress } else { form }
+            if working || !steps.isEmpty { progress } else { form }
             HStack {
                 if let problem { Text(problem).font(.system(size: 13)).foregroundStyle(Ink.red).lineLimit(3).textSelection(.enabled) }
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                if problem != nil && !output.isEmpty { Button("Change the details") { output = ""; problem = nil } }
-                Button(working ? "Connecting" : "Add server") { add() }.buttonStyle(.glassProminent).keyboardShortcut(.defaultAction).disabled(!ready || working)
+                if problem != nil && !steps.isEmpty { Button("Change the details") { steps = []; problem = nil; details = nil } }
+                Button(working ? "Adding" : "Add server") { add() }.buttonStyle(.glassProminent).keyboardShortcut(.defaultAction).disabled(!ready || working)
             }
             .controlSize(.large).padding(20)
         }
@@ -70,13 +71,24 @@ struct AddServer: View {
         .formStyle(.grouped).scrollDisabled(true).frame(height: user == "root" ? 268 : 306)
     }
 
+    private static let stages = [("connect", "Signing in"), ("install", "Putting the agent there"), ("start", "Starting it"), ("answer", "Waiting for its first answer")]
+
     private var progress: some View {
-        ScrollView {
-            Text(output.isEmpty ? "Connecting to \(address)" : output).font(.unit(12)).lineSpacing(4).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(14)
+        VStack(alignment: .leading, spacing: 18) {
+            ForEach(Self.stages, id: \.0) { stage, title in
+                let step = steps.first { $0.stage == stage }
+                HStack(alignment: .top, spacing: 14) {
+                    StateSign(state: step?.state ?? .pending)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title).font(.system(size: 15, weight: .medium)).foregroundStyle(step == nil ? Ink.text3 : Ink.text)
+                        if let summary = step?.summary, !summary.isEmpty { Text(summary).font(.system(size: 13)).foregroundStyle(step?.state == .failed ? Ink.red : Ink.text2).fixedSize(horizontal: false, vertical: true) }
+                    }
+                }
+            }
+            if let details { DisclosureGroup("Details") { Details(text: details).padding(.top, 8) }.font(.system(size: 13)) }
         }
-        .defaultScrollAnchor(.bottom)
-        .frame(height: 300).background(Color(hex: 0x161714), in: RoundedRectangle(cornerRadius: 12, style: .continuous)).foregroundStyle(Glow.text).environment(\.colorScheme, .dark)
-        .padding(.horizontal, 20)
+        .frame(maxWidth: .infinity, minHeight: 236, alignment: .topLeading).padding(.horizontal, 32).padding(.top, 14)
+        .animation(.smooth(duration: 0.25), value: steps)
     }
 
     /// The first part of a host name; an address of numbers suggests nothing.
@@ -87,23 +99,24 @@ struct AddServer: View {
 
     private func add() {
         guard let client = model.client else { return dismiss() }
-        var arguments = [name, address, "--mode=direct", "--login-user=" + user]
-        if port != "22" { arguments.append("--login-port=" + port) }
-        if way == .key { arguments.append("--login-key=" + NSString(string: key).expandingTildeInPath) } else { arguments.append("--login-password-stdin") }
-        arguments.append("--yes")
-        if sudo && user != "root" { arguments.append("--sudo") }
-        (working, problem, output) = (true, nil, "")
+        let server = FleetClient.NewServer(name: name, address: address, port: Int(port) ?? 22, user: user, key: way == .key ? NSString(string: key).expandingTildeInPath : nil,
+                                           password: way == .password ? password : nil, sudo: sudo && user != "root")
+        (working, problem, details, steps) = (true, nil, nil, [Step(stage: "connect", state: .running)])
         Task {
             defer { working = false }
             do {
-                // The password goes in through the input, never into the command line.
-                let run = try await client.command(["server", "add"], arguments, input: way == .password ? password + "\n" : "")
-                try await model.finish(run) { output += $0 }
+                let id = try await client.add(server)
+                try await client.stages("/api/app/servers/add/stream", id) { step in
+                    if let i = steps.firstIndex(where: { $0.stage == step.stage }) { steps[i] = step } else { steps.append(step) }
+                }
                 password = ""
                 model.say("\(name) is part of the fleet")
                 dismiss()
                 model.open(name)
-            } catch { problem = error.localizedDescription }
+            } catch {
+                (problem, details) = (error.localizedDescription, (error as? FleetError)?.hint)
+                if let i = steps.lastIndex(where: { $0.state == .running }) { steps[i] = Step(stage: steps[i].stage, state: .failed, summary: steps[i].summary) }
+            }
         }
     }
 }

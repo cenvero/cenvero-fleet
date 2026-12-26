@@ -26,13 +26,36 @@ struct FleetApp: App {
             CommandGroup(after: .toolbar) {
                 Button("Search…") { model.openPalette() }.keyboardShortcut("k")
                 Divider()
-                Button("Fleet") { model.show(.home) }.keyboardShortcut("1")
+                Button("Overview") { model.show(.home) }.keyboardShortcut("1")
                 Button("Activity") { model.show(.activity) }.keyboardShortcut("2")
-                Button("Run") { model.show(.run) }.keyboardShortcut("3")
-                Button("Playbooks") { model.show(.playbooks) }.keyboardShortcut("4")
-                Button("Approvals") { model.show(.approvals) }.keyboardShortcut("5")
+                Button("Updates") { model.show(.updates) }.keyboardShortcut("3")
+                Button("Compare") { model.show(.compare) }.keyboardShortcut("4")
+                Button("Playbooks") { model.show(.playbooks) }.keyboardShortcut("5")
+                Button("Approvals") { model.show(.approvals) }.keyboardShortcut("6")
+            }
+            CommandMenu("Server") {
+                // The open server, or the marked ones.
+                let names = model.chosen
+                Group {
+                    Button("Open Terminal") { if let name = names.first { model.openTerminal(name) } }.keyboardShortcut("t").disabled(names.count != 1)
+                    Divider()
+                    Button("Look for Updates") { model.jobs.ask("check-updates", on: names, in: model) }.keyboardShortcut("u")
+                    Button("Install Updates…") { model.jobs.ask("install-updates", on: names, in: model) }
+                    Button("Restart a Service…") { model.jobs.ask("service", on: names, with: ["action": "restart"], in: model) }
+                    Button("Restart…") { model.jobs.ask("restart", on: names, in: model) }.keyboardShortcut("r", modifiers: [.command, .shift])
+                }
+                .disabled(names.isEmpty)
+                Divider()
+                Button("Run a Command…") { model.show(.run) }
             }
         }
+
+        WindowGroup("Terminal", id: "terminal", for: String.self) { $server in
+            if let server { TerminalWindow(server: server).environment(model) }
+        }
+        .defaultSize(width: 820, height: 520)
+        .restorationBehavior(.disabled)
+        .commandsRemoved()
 
         Settings { SettingsView().environment(model) }
 

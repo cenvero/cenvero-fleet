@@ -55,8 +55,10 @@ extension Font {
     static let title = Font.system(size: 20, weight: .semibold)
     static let heading = Font.system(size: 15, weight: .semibold)
     static let reading = Font.system(size: 13.5)
-    /// Names of servers, commands and readings.
-    static func unit(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font { .system(size: size, weight: weight, design: .monospaced) }
+    /// Names of servers and readings: digits of equal width, so that nothing jumps.
+    static func unit(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font { .system(size: size, weight: weight).monospacedDigit() }
+    /// Only for what is code: the text of files and logs.
+    static func code(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font { .system(size: size, weight: weight, design: .monospaced) }
 }
 
 /// The dark display everything live is shown on.

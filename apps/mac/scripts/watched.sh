@@ -6,6 +6,8 @@ log=$(mktemp)
 "$@" > "$log" 2>&1 < /dev/null &
 pid=$!
 for _ in $(seq "$limit"); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+# What it is busy with, when it takes too long.
+if kill -0 "$pid" 2>/dev/null; then sample "$pid" 2 -file /dev/stdout 2>/dev/null | sed -n "/Call graph/,/Total number/p" | head -70 >> "$log"; fi
 if kill -9 "$pid" 2>/dev/null; then echo "took longer than $limit seconds" >> "$log"; code=124; wait "$pid" 2>/dev/null; else wait "$pid"; code=$?; fi
 cat "$log"
 exit "$code"

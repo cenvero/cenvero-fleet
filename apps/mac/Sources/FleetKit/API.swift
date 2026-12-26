@@ -25,7 +25,7 @@ public enum API {
 
     public struct ServerRow: Decodable, Sendable {
         public var name, status, mode: String
-        public var address, os, arch, node, agentVersion, lastError: String?
+        public var address, os, arch, node, agentVersion, lastError, system: String?
         public var lastSeen: Date?
         public var metrics: Metrics?
         public var tags: [String: String]?
@@ -81,7 +81,14 @@ public enum API {
     public struct Services: Decodable, Sendable { public var live: Bool; public var error: String?; public var services: [Service] }
 
     public struct ServerDetail: Decodable, Sendable {
+        public struct Record: Decodable, Sendable {
+            public struct Firewall: Decodable, Sendable { public var enabled: Bool? }
+            public var openPorts: [Int]?
+            public var firewall: Firewall?
+        }
         public var server: ServerRow
+        public var record: Record?
+        public var metrics: Metrics?
         public var services: [Service]
         public var events: [Event]
     }

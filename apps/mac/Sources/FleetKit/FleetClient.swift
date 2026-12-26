@@ -53,10 +53,62 @@ public struct FleetClient: Sendable {
     public func snooze(_ alerts: [String], minutes: Int) async throws {
         try await post("/api/app/alerts", json: ["ids": .list(alerts), "action": .text("suppress"), "minutes": .number(minutes)])
     }
-    public func applyUpdate() async throws -> API.Run {
-        struct Answer: Decodable { var run: API.Run }
+    /// Returns the id to follow it with, as addServer does.
+    public func applyUpdate() async throws -> String {
+        struct Answer: Decodable { var id: String }
         let answer: Answer = try await post("/api/app/updates/apply")
-        return answer.run
+        return answer.id
+    }
+
+    // MARK: Jobs
+
+    public func offers() async throws -> [Job.Offer] {
+        struct Answer: Decodable { var tasks: [Job.Offer] }
+        let answer: Answer = try await get("/api/app/tasks/catalog")
+        return answer.tasks
+    }
+    public func start(_ job: String, on servers: [String], with params: [String: String], confirmed: Bool) async throws -> String {
+        struct Order: Encodable { var task: String; var servers: [String]; var params: [String: String]; var confirm: Bool }
+        struct Answer: Decodable { var id: String }
+        let answer: Answer = try await post("/api/app/tasks/run", encoded: Order(task: job, servers: servers, params: params, confirm: confirmed))
+        return answer.id
+    }
+    public func job(_ id: String) async throws -> Job.Run { try await get("/api/app/tasks/run", [("id", id)]) }
+    public func jobs() async throws -> [Job.Run] {
+        struct Answer: Decodable { var runs: [Job.Run] }
+        let answer: Answer = try await get("/api/app/tasks/runs")
+        return answer.runs
+    }
+    public func cancelJob(_ id: String) async throws { try await post("/api/app/tasks/cancel", [("id", id)]) }
+
+    /// A server to add. The password only ever travels in the body of the request.
+    public struct NewServer: Encodable, Sendable {
+        public var name, address, user: String
+        public var port: Int
+        public var key, password: String?
+        public var sudo: Bool
+        public init(name: String, address: String, port: Int, user: String, key: String?, password: String?, sudo: Bool) {
+            self.name = name; self.address = address; self.port = port; self.user = user; self.key = key; self.password = password; self.sudo = sudo
+        }
+    }
+    public func add(_ server: NewServer) async throws -> String {
+        struct Answer: Decodable { var id: String }
+        let answer: Answer = try await post("/api/app/servers/add", encoded: server)
+        return answer.id
+    }
+
+    /// Follows something that goes in stages to its end, and throws when it failed.
+    public func stages(_ path: String, _ id: String, each: @MainActor @Sendable (Step) -> Void) async throws {
+        struct End: Decodable { struct Problem: Decodable { var code, message: String; var hint: String? }; var ok: Bool; var error: Problem?; var details: String? }
+        for try await event in try await stream(path, [("id", id)]) {
+            let data = Data(event.data.utf8)
+            if event.event == "stage", let stage = try? API.decoder().decode(Step.self, from: data) { await each(stage) }
+            if event.event == "done", let end = try? API.decoder().decode(End.self, from: data) {
+                if end.ok { return }
+                throw FleetError(code: end.error?.code ?? "failed", message: end.error?.message ?? "It did not work.", hint: end.error?.hint ?? end.details)
+            }
+        }
+        throw FleetError(code: "lost", message: "The connection to Fleet was lost. What was begun goes on.")
     }
 
     /// Starts a fleet command, such as ["server", "reconnect"]. Secrets go in through

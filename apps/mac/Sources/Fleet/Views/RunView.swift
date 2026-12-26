@@ -4,7 +4,8 @@
 import FleetKit
 import SwiftUI
 
-/// One command on many servers. Equal answers are shown once.
+/// A command of one's own on many servers. It is in the menu and the search, not
+/// in the sidebar: what people do every day has buttons.
 struct RunView: View {
     @Environment(AppModel.self) private var model
     @FocusState private var typing: Bool
@@ -17,9 +18,8 @@ struct RunView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     targets
                     HStack(spacing: 14) {
-                        Text("$").font(.unit(22, .medium)).foregroundStyle(Glow.accent)
-                        TextField("Command", text: $runner.command, prompt: Text("uptime").foregroundStyle(Glow.text3.opacity(0.6)))
-                            .textFieldStyle(.plain).font(.unit(22, .medium)).focused($typing).onSubmit { runner.run(in: model) }
+                        TextField("Command", text: $runner.command, prompt: Text("What should the servers run?").foregroundStyle(Glow.text3.opacity(0.7)))
+                            .textFieldStyle(.plain).font(.system(size: 19)).focused($typing).onSubmit { runner.run(in: model) }
                         if runner.phase == .running {
                             Button { runner.stop(in: model) } label: { Text("Stop").font(.system(size: 15, weight: .semibold)).padding(.horizontal, 14) }.buttonStyle(.glass).controlSize(.extraLarge)
                         } else {
@@ -45,42 +45,14 @@ struct RunView: View {
         }
     }
 
-    /// Groups as switches, and a menu for single servers.
     private var targets: some View {
-        let runner = model.runner
-        return HStack(spacing: 8) {
+        @Bindable var runner = model.runner
+        return HStack(spacing: 12) {
             Text("On").foregroundStyle(Glow.text3)
-            ForEach(model.groups, id: \.self) { group in
-                let names = Set(model.servers.filter { $0.group == group }.map(\.name)), on = names.isSubset(of: runner.targets)
-                TargetChip(text: group, on: on) { if on { runner.targets.subtract(names) } else { runner.targets.formUnion(names) } }
-            }
-            Menu("Choose") {
-                Button("All") { runner.targets = Set(model.servers.map(\.name)) }
-                Button("None") { runner.targets = [] }
-                Divider()
-                ForEach(model.servers) { server in
-                    Toggle(server.name, isOn: Binding(get: { runner.targets.contains(server.name) }, set: { if $0 { runner.targets.insert(server.name) } else { runner.targets.remove(server.name) } }))
-                }
-            }
-            .menuStyle(.borderlessButton).fixedSize().foregroundStyle(Glow.accent).padding(.leading, 6)
+            ServerPicker(chosen: $runner.targets)
             Spacer()
-            Text(runner.targets.count == 1 ? "1 server" : "\(runner.targets.count) servers").font(.unit(13, .medium)).contentTransition(.numericText())
         }
         .font(.system(size: 13, weight: .medium))
-    }
-}
-
-private struct TargetChip: View {
-    var text: String
-    var on: Bool
-    var toggle: () -> Void
-    var body: some View {
-        Button(action: toggle) {
-            Text(text).padding(.horizontal, 12).frame(height: 28).foregroundStyle(on ? Color(hex: 0x1D1006) : Glow.text)
-                .background(on ? AnyShapeStyle(Glow.accent) : AnyShapeStyle(.white.opacity(0.10)), in: Capsule())
-                .overlay { Capsule().strokeBorder(.white.opacity(0.14)) }
-        }
-        .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 
@@ -89,7 +61,7 @@ private struct WaitingPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) { ProgressView().controlSize(.small); Text("No answer yet").font(.title) }
-            Text(servers.joined(separator: "  ")).font(.unit(12.5)).foregroundStyle(Ink.text2)
+            ServerChips(names: servers)
         }
         .frame(maxWidth: .infinity, alignment: .leading).panel(padding: 22)
     }
@@ -119,18 +91,10 @@ private struct AnswerPanel: View {
                 Text(title).font(.title).foregroundStyle(alarm ? Ink.red : Ink.text)
                 Spacer()
                 if group.status == "staged" { Button("Review") { model.show(.approvals) }.buttonStyle(.glass) }
-                if group.exitCode != 0 && group.status == "failed" { Text("exit \(group.exitCode)").font(.unit(12)).foregroundStyle(Ink.text3) }
             }
-            Flow {
-                ForEach(group.servers, id: \.self) { name in
-                    Button { model.open(name) } label: {
-                        Text(name).font(.unit(12.5, .medium)).lineLimit(1).padding(.horizontal, 10).frame(height: 24).background(Ink.text.opacity(0.07), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
+            ServerChips(names: group.servers)
             ScrollView {
-                Text(group.output.isEmpty ? "No output" : group.output).font(.unit(13)).foregroundStyle(group.output.isEmpty ? Ink.text3 : Ink.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                Text(group.output.isEmpty ? "Done, nothing to say" : group.output).font(.code(12.5)).foregroundStyle(group.output.isEmpty ? Ink.text3 : Ink.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxHeight: 320).fixedSize(horizontal: false, vertical: true)
         }

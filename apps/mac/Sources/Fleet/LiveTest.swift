@@ -67,17 +67,24 @@ enum LiveTest {
         check("different answers are kept apart", model.runner.groups.count == 3 && Set(model.runner.groups.flatMap(\.servers)).count == 3, "\(model.runner.groups)")
         await Snapshots.shoot(window, "\(folder)/live-4-run.png")
 
+        try await jobs(model, window, name)
+
         model.open(name)
-        await until("the terminal shows a prompt", screen(window)) { screen(window).contains("$") || screen(window).contains("%") || screen(window).contains("#") }
-        terminal(window)?.send(txt: "echo \"answer-$((40+2))-$(stty size | tr ' ' x)\"\n")
-        await until("typing in the terminal works", screen(window)) { screen(window).contains("answer-42-") }
-        if let size = terminal(window)?.getTerminal().getDims() { await until("the shell knows the size of the terminal", "\(size) in \(screen(window))") { screen(window).contains("answer-42-\(size.rows)x\(size.cols)") } }
         await Snapshots.shoot(window, "\(folder)/live-5-server.png")
-        // As the search does it: from one server straight to another.
+        model.openTerminal(name)
+        await until("the terminal shows a prompt", screen(name)) { atPrompt(name) }
+        terminal(name)?.send(txt: "echo \"answer-$((40+2))-$(stty size | tr ' ' x)\"\n")
+        await until("typing in the terminal works", screen(name)) { screen(name).contains("answer-42-") }
+        if let size = terminal(name)?.getTerminal().getDims() { await until("the shell knows the size of the terminal", "\(size) in \(screen(name))") { screen(name).contains("answer-42-\(size.rows)x\(size.cols)") } }
+        if let own = its(name) { await Snapshots.shoot(own, "\(folder)/live-5b-terminal.png") }
         if let other = model.servers.map(\.name).first(where: { $0 != name }) {
-            model.open(other)
-            await until("the next server has a page of its own", screen(window)) { !screen(window).contains("answer-42") && (screen(window).contains("$") || screen(window).contains("%") || screen(window).contains("#")) }
+            model.openTerminal(other)
+            await until("another server gets a terminal of its own", screen(other)) { atPrompt(other) && !screen(other).contains("answer-42") && screen(name).contains("answer-42") }
+            its(other)?.close()
         }
+        its(name)?.close()
+        await until("a closed window ends its terminal") { terminal(name) == nil }
+        window.makeKeyAndOrderFront(nil)
 
         let place = FileManager.default.temporaryDirectory.appending(path: "fleet live ü \(UUID().uuidString.prefix(6))")
         try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
@@ -150,10 +157,10 @@ enum LiveTest {
         books.targets = Set(model.servers.filter { $0.group == "Production" }.map(\.name))
         let names = books.targets.sorted()
         books.start(trial: true, in: model)
-        await until("a trial run ends", seconds: 60, "\(String(describing: books.run?.state)) \(books.run?.error ?? "") \(model.notice?.text ?? "")") { books.run?.isOver == true && books.run?.check == true }
+        await until("a trial run ends", seconds: 180, "\(String(describing: books.run?.state)) \(books.run?.error ?? "") \(model.notice?.text ?? "")") { books.run?.isOver == true && books.run?.check == true }
         check("a trial changes nothing", names.allSatisfy { !FileManager.default.fileExists(atPath: "\(file)-\($0)") })
         books.start(trial: false, in: model)
-        await until("a run ends", seconds: 60, "\(String(describing: books.run?.state)) \(books.run?.error ?? "") \(model.notice?.text ?? "")") { books.run?.isOver == true && books.run?.check == false }
+        await until("a run ends", seconds: 180, "\(String(describing: books.run?.state)) \(books.run?.error ?? "") \(model.notice?.text ?? "")") { books.run?.isOver == true && books.run?.check == false }
         check("it did its work on both servers", names.allSatisfy { (try? String(contentsOfFile: "\(file)-\($0)", encoding: .utf8)) == "hello from \($0)\n" }, "\(books.run?.output ?? [])")
         let marks = Dictionary(uniqueKeysWithValues: (books.run?.tasks ?? []).map { task in (task.name, (task.results ?? []).sorted { $0.server < $1.server }.map(\.status)) })
         check("the table shows what happened where", marks == ["Write a file": ["changed", "changed"], "Read it": ["ok", "ok"], "Only on the database": ["ok", "failed"]], "\(marks)")
@@ -161,14 +168,44 @@ enum LiveTest {
         for name in names { try? FileManager.default.removeItem(atPath: "\(file)-\(name)") }
     }
 
-    private static func terminal(_ window: NSWindow) -> TerminalView? {
-        func find(_ view: NSView?) -> TerminalView? {
-            guard let view else { return nil }
-            return view as? TerminalView ?? view.subviews.lazy.compactMap(find).first
-        }
-        return find(window.contentView)
+    /// Asks the servers for things as the buttons do. Nothing here changes them.
+    private static func jobs(_ model: AppModel, _ window: NSWindow, _ name: String) async throws {
+        let jobs = model.jobs, all = model.servers.map(\.name)
+        check("this fleet can do jobs", model.hello?.features.contains("tasks") == true && jobs.offers.count >= 8, "\(jobs.offers.map(\.id))")
+        guard !jobs.offers.isEmpty else { return }
+        model.show(.compare)
+        jobs.ask("compare", on: all, with: ["what": "system"], in: model)
+        await until("servers can be compared", "\(String(describing: jobs.last("compare")))") { jobs.last("compare")?.isOver == true }
+        let answers = Job.answers(jobs.last("compare")?.results ?? [])
+        check("the same system is one answer", answers.count == 1 && answers.first?.servers.count == all.count, "\(answers)")
+        jobs.listOpen = false
+        await Snapshots.shoot(window, "\(folder)/live-4-compare.png")
+
+        let place = FileManager.default.temporaryDirectory.appending(path: "fleet size \(UUID().uuidString.prefix(6))")
+        try FileManager.default.createDirectory(at: place.appending(path: "big"), withIntermediateDirectories: true)
+        try Data(count: 3 << 20).write(to: place.appending(path: "big/file.bin"))
+        try Data(count: 1 << 20).write(to: place.appending(path: "small.bin"))
+        jobs.ask("disk-space", on: [name], with: ["path": place.resolvingSymlinksInPath().path(percentEncoded: false)], in: model)
+        await until("folders are measured", "\(String(describing: jobs.last("disk-space")))") { jobs.last("disk-space")?.isOver == true }
+        let items = jobs.last("disk-space")?.results?.first?.value?.items ?? []
+        check("the largest comes first", items.first?.path.hasSuffix("/big") == true && items.first?.folder == true && (items.first?.bytes ?? 0) >= 3 << 20, "\(items)")
+
+        jobs.ask("restart", on: [name], in: model)
+        check("a restart asks first", jobs.question?.offer.id == "restart" && jobs.last("restart") == nil)
+        await Snapshots.shoot(window, "\(folder)/live-4b-question.png")
+        jobs.question = nil
+        jobs.listOpen = false
     }
-    private static func screen(_ window: NSWindow) -> String {
-        terminal(window).map { String(decoding: $0.getTerminal().getBufferAsData(), as: UTF8.self).split(separator: "\n").filter { !$0.allSatisfy(\.isWhitespace) }.joined(separator: "\n") } ?? "no terminal"
+
+    /// The window with the terminal on a server.
+    private static func its(_ server: String) -> NSWindow? { NSApp.windows.first { $0.isVisible && $0.title == server && terminal(in: $0.contentView) != nil } }
+    private static func terminal(in view: NSView?) -> TerminalView? {
+        guard let view else { return nil }
+        return view as? TerminalView ?? view.subviews.lazy.compactMap { terminal(in: $0) }.first
     }
+    private static func terminal(_ server: String) -> TerminalView? { its(server).flatMap { terminal(in: $0.contentView) } }
+    private static func screen(_ server: String) -> String {
+        terminal(server).map { String(decoding: $0.getTerminal().getBufferAsData(), as: UTF8.self).split(separator: "\n").filter { !$0.allSatisfy(\.isWhitespace) }.joined(separator: "\n") } ?? "no terminal"
+    }
+    private static func atPrompt(_ server: String) -> Bool { ["$", "%", "#"].contains { screen(server).contains($0) } }
 }

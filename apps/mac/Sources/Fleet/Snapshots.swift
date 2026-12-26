@@ -16,13 +16,20 @@ enum Snapshots {
     private static let scenes: [Scene] = [
         Scene(name: "1-fleet") { $0.show(.home) },
         Scene(name: "2-server") { $0.open("db-01") },
+        Scene(name: "2b-files") { $0.part = .files },
+        Scene(name: "2c-network") { $0.part = .network },
+        Scene(name: "2d-services") { $0.part = .services },
         Scene(name: "3-activity") { $0.show(.activity) },
-        Scene(name: "4-run") { $0.show(.run) },
+        Scene(name: "4-updates") { $0.show(.updates) },
+        Scene(name: "4b-compare") { $0.show(.compare) },
         Scene(name: "5-playbooks") { $0.show(.playbooks) },
         Scene(name: "6-search") { $0.show(.home); $0.openPalette(); $0.query = "db" },
-        Scene(name: "7-fleet-light", dark: false) { $0.paletteOpen = false; $0.show(.home) },
-        Scene(name: "8-run-light", dark: false) { $0.show(.run) },
-        Scene(name: "9-server-light", dark: false) { $0.open("db-01") },
+        Scene(name: "7-fleet-light", dark: false) { $0.jobs.listOpen = false; $0.paletteOpen = false; $0.show(.home) },
+        Scene(name: "8-updates-light", dark: false) { $0.show(.updates) },
+        Scene(name: "8b-marked", dark: false) { $0.show(.home); $0.marked = ["web-01", "web-02", "web-03"] },
+        Scene(name: "8c-question", dark: false) { $0.jobs.ask("service", on: ["web-01", "web-02", "web-03"], with: ["action": "restart"], in: $0) },
+        Scene(name: "8d-jobs") { $0.jobs.question = nil; $0.marked = []; $0.jobs.listOpen = true },
+        Scene(name: "9-server-light", dark: false) { $0.jobs.listOpen = false; $0.open("db-01") },
         Scene(name: "12-approvals", dark: false) { $0.show(.approvals) },
         Scene(name: "10-welcome") { $0.setup = .missing },
         Scene(name: "11-installing") { $0.setup = .installing(step: 1) },
@@ -65,9 +72,11 @@ enum Snapshots {
     /// A picture of the window, or of the sheet on it.
     static func shoot(_ window: NSWindow, _ file: String) async {
         try? await Task.sleep(for: .milliseconds(900)) // until what changed is drawn
+        // A popover is a window of its own.
+        let popover = NSApp.windows.first { $0.isVisible && String(describing: type(of: $0)).contains("Popover") }
         let shot = Process()
         shot.executableURL = URL(filePath: "/usr/sbin/screencapture")
-        shot.arguments = ["-x", "-o", "-l", "\((window.attachedSheet ?? window).windowNumber)", file]
+        shot.arguments = ["-x", "-o", "-l", "\((popover ?? window.attachedSheet ?? window).windowNumber)", file]
         do { try shot.run() } catch { return print("screencapture: \(error)") }
         let end = Date.now.addingTimeInterval(10)
         while shot.isRunning && Date.now < end { try? await Task.sleep(for: .milliseconds(50)) }

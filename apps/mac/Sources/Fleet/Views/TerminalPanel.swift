@@ -6,6 +6,18 @@ import FleetKit
 import SwiftTerm
 import SwiftUI
 
+/// The terminal on one server, in a window that is opened on purpose.
+struct TerminalWindow: View {
+    @Environment(AppModel.self) private var model
+    var server: String
+
+    var body: some View {
+        TerminalPanel(server: server).id(server).padding(8).background(SwiftUI.Color(hex: 0x111210))
+            .navigationTitle(server).navigationSubtitle(model.server(server)?.system ?? "Terminal")
+            .preferredColorScheme(.dark).frame(minWidth: 560, minHeight: 320)
+    }
+}
+
 struct TerminalPanel: View {
     @Environment(AppModel.self) private var model
     var server: String
@@ -21,7 +33,8 @@ struct TerminalPanel: View {
             .clipShape(shape)
             .environment(\.colorScheme, .dark)
             .accessibilityLabel("Terminal on \(server)")
-            .task(id: server) { await session.run(on: server, client: model.client) }
+            // A window can be there before the connection is.
+            .task(id: "\(server) \(model.client != nil)") { if model.client != nil || model.isDemo { await session.run(on: server, client: model.client) } }
     }
 
     private func over(_ text: String) -> some View {

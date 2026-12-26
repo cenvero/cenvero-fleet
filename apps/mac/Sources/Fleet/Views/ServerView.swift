@@ -8,43 +8,59 @@ import SwiftUI
 struct ServerView: View {
     @Environment(AppModel.self) private var model
     var name: String
-    @State private var tool = Tool.workbench
+    @State private var browser: Browser
     @State private var day: API.History.Row?
+    @State private var detail: API.ServerDetail?
 
-    enum Tool: String, CaseIterable { case workbench = "Files and terminal", services = "Services", logs = "Logs" }
+    init(name: String) {
+        self.name = name
+        _browser = State(initialValue: Browser(server: name))
+    }
 
     var body: some View {
+        @Bindable var model = model
         if let server = model.server(name) {
             Page {
                 Stage { front(of: server) }
                 if let insight = model.insight(for: name), !model.isDemo { note(insight) }
-                HStack(spacing: 16) {
-                    MeterPanel(title: "Processor", value: server.cpu, series: share(day?.cpu) ?? server.cpuHistory, tint: Ink.accent)
-                    MeterPanel(title: "Memory", value: server.memory, series: share(day?.memory) ?? demo(21, server.memory, 0.02), tint: (server.memory ?? 0) > 0.92 ? Ink.red : Ink.accent)
-                    MeterPanel(title: "Disk", value: server.disk, series: share(day?.disk) ?? demo(9, server.disk, 0.002), tint: (server.disk ?? 0) > 0.85 ? Ink.red : Ink.accent)
-                }
-                Picker("Tool", selection: $tool) { ForEach(Tool.allCases, id: \.self) { Text($0.rawValue).tag($0) } }
+                Picker("Part", selection: $model.part) { ForEach(AppModel.Part.allCases, id: \.self) { Text($0.rawValue).tag($0) } }
                     .pickerStyle(.segmented).labelsHidden().controlSize(.large).fixedSize()
-                Group {
-                    switch tool {
-                    case .workbench:
-                        HStack(spacing: 16) {
-                            FilesPanel(server: name)
-                            TerminalPanel(server: name)
-                        }
-                    case .services: ServicesPanel(server: name)
-                    case .logs: LogsPanel(server: name)
-                    }
+                switch model.part {
+                case .overview: overview(server)
+                case .files: FilesPanel(browser: browser).frame(height: 560)
+                case .services: ServicesPanel(server: name).frame(height: 560)
+                case .logs: LogsPanel(server: name).frame(height: 560)
+                case .network: NetworkPanel(server: name, record: detail?.record)
                 }
-                .frame(height: 468)
             }
             .navigationTitle(name)
             .task(id: model.history.to) {
-                guard let client = model.client else { return }
+                guard let client = model.client else { return detail = model.isDemo ? Demo.detail : nil }
                 day = try? await client.history(hours: 24, buckets: 96, server: name).servers.first
+                if let now = try? await client.server(name) { detail = now }
             }
         } else {
             ContentUnavailableView("There is no server named \(name)", systemImage: "server.rack")
+        }
+    }
+
+    private func overview(_ server: Server) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 16) {
+                MeterPanel(title: "Processor", value: server.cpu, series: share(day?.cpu) ?? server.cpuHistory, tint: Ink.accent)
+                MeterPanel(title: "Memory", value: server.memory, series: share(day?.memory) ?? demo(21, server.memory, 0.02), tint: (server.memory ?? 0) > 0.92 ? Ink.red : Ink.accent)
+                MeterPanel(title: "Disk", value: server.disk, series: share(day?.disk) ?? demo(9, server.disk, 0.002), tint: (server.disk ?? 0) > 0.85 ? Ink.red : Ink.accent)
+            }
+            HStack(alignment: .top, spacing: 16) {
+                VStack(spacing: 16) {
+                    RunningPanel(server: name, services: detail?.services ?? [])
+                    RecentPanel(events: detail?.events ?? [])
+                }
+                VStack(spacing: 16) {
+                    StoragePanel(server: name, metrics: detail?.metrics ?? detail?.server.metrics) { browser.wanted = $0; model.part = .files }
+                    AboutPanel(server: server, row: detail?.server)
+                }
+            }
         }
     }
 
@@ -58,19 +74,21 @@ struct ServerView: View {
             HStack(alignment: .firstTextBaseline, spacing: 16) {
                 Light(health: server.health, size: 12).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(server.name).font(.unit(34, .semibold)).tracking(-0.8).textSelection(.enabled)
+                    Text(server.name).font(.system(size: 34, weight: .semibold)).tracking(-0.8).textSelection(.enabled)
                     Text(server.health == .offline ? "\(server.system), \(server.doing.lowercased())" : "\(server.system), up \(server.uptime), \(server.group)")
                         .font(.system(size: 14)).foregroundStyle(Glow.text2)
                 }
             }
             Spacer(minLength: 20)
-            if server.health == .offline {
-                Button("Try to reconnect") { model.reconnect(server.name) }.buttonStyle(PlateButton(prominent: true))
-            } else {
-                VStack(alignment: .trailing, spacing: 8) {
-                    Slats(value: server.cpu ?? 0, count: 56).frame(width: 420, height: 44).animation(.smooth, value: server.cpu)
-                    Text("Processor \(server.cpu?.percent ?? "unknown")").font(.unit(12)).foregroundStyle(Glow.text3)
+            if server.health != .offline { Slats(value: server.cpu ?? 0, count: 40).frame(width: 260, height: 40).animation(.smooth, value: server.cpu) }
+            HStack(spacing: 10) {
+                if server.health == .offline {
+                    Button("Try to reconnect") { model.reconnect(server.name) }.buttonStyle(PlateButton(prominent: true))
+                } else {
+                    Button { model.openTerminal(server.name) } label: { Label("Terminal", systemImage: "apple.terminal") }.buttonStyle(PlateButton()).help("Opens a terminal in a window of its own")
                 }
+                Menu { ServerActions(names: [server.name]) } label: { Image(systemName: "ellipsis").font(.system(size: 14, weight: .semibold)).frame(width: 28, height: 28).background(.white.opacity(0.12), in: Circle()) }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("More for \(server.name)")
             }
         }
         .padding(.horizontal, 30).padding(.vertical, 28)
@@ -84,7 +102,7 @@ struct ServerView: View {
                 Text(insight.detail).font(.system(size: 13)).foregroundStyle(Ink.text2).fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
-            ForEach(insight.actions.filter { !["open-files", "open-terminal", "view-logs"].contains($0.id) }, id: \.self) { action in
+            ForEach(insight.actions.filter { $0.title != "Open \(name)" }, id: \.self) { action in
                 Button(action.title) { model.act(insight, action) }.buttonStyle(.glass)
             }
         }

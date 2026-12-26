@@ -26,6 +26,7 @@ public extension Server {
     }
 
     private static func system(_ row: API.ServerRow) -> String {
+        if let system = row.system, !system.isEmpty { return system }
         let names = ["linux": "Linux", "windows": "Windows", "darwin": "macOS", "freebsd": "FreeBSD"]
         let os = row.os.map { names[$0] ?? $0 } ?? "System unknown"
         return row.arch.map { "\(os) on \($0)" } ?? os
