@@ -156,3 +156,19 @@ public extension FleetClient {
     func cancelPlaybook(_ id: String) async throws { try await post("/api/app/ansible/run/cancel", json: ["id": .text(id)]) }
     func decidePlaybook(_ id: String, approve: Bool) async throws { try await post("/api/app/ansible/run/" + (approve ? "approve" : "reject"), json: ["id": .text(id)]) }
 }
+
+public extension Ansible.Status.Check {
+    /// The controller's words are made for a terminal; these are for a window.
+    func words(installable: Bool, computer: String = "this Mac") -> (title: String, more: String?) {
+        switch (name, ok) {
+        case ("ansible-playbook", false) where detail == "not installed":
+            ("Ansible isn’t on \(computer) yet", installable ? "Fleet can install it. Everything it needs is there." : nil)
+        case ("python", false): ("Python is missing", hint.map(Self.sentence))
+        case ("servers", true): (detail.hasPrefix("all 1 ") ? "Your server can run playbooks" : "All of your servers can run playbooks", nil)
+        case ("servers", false) where detail == "there are none yet": ("There are no servers yet", "Add one, and playbooks can run on it.")
+        default: (Self.sentence(detail), hint.map(Self.sentence))
+        }
+    }
+
+    private static func sentence(_ text: String) -> String { text.prefix(1).uppercased() + text.dropFirst() }
+}

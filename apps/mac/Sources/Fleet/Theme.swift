@@ -34,6 +34,8 @@ enum Ink {
 enum Glow {
     static let text = Color(hex: 0xF6F4EC), text2 = Color(hex: 0xC4C3BB), text3 = Color(hex: 0xA4A59C)
     static let accent = Color(hex: 0xFF8B48), bright = Color(hex: 0xFFC79E)
+    /// Text on the accent colour.
+    static let onAccent = Color(hex: 0x1C0F07)
     static let red = Color(hex: 0xFF7A72), green = Color(hex: 0x5BE49B)
     static let cable = Color(hex: 0x6E6F67)
     /// From idle to flat out.

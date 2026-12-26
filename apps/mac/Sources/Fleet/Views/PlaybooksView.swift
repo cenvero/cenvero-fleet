@@ -98,7 +98,7 @@ struct PlaybooksView: View {
         Stage {
             VStack(spacing: 18) {
                 Image(systemName: "book.closed").font(.system(size: 42, weight: .light)).foregroundStyle(Glow.accent)
-                Button { picking = true } label: { Text("Choose a folder").fontWeight(.semibold).padding(.horizontal, 10) }.buttonStyle(.glassProminent).tint(Glow.accent).controlSize(.extraLarge)
+                Button { picking = true } label: { Text("Choose a folder").fontWeight(.semibold).foregroundStyle(Glow.onAccent).padding(.horizontal, 10) }.buttonStyle(.glassProminent).tint(Glow.accent).controlSize(.extraLarge)
             }
             .frame(maxWidth: .infinity).padding(.vertical, 100)
         }
@@ -131,18 +131,19 @@ private struct InstallAnsible: View {
                     ScrollView { Text(status.install.log.joined(separator: "\n")).font(.unit(12)).foregroundStyle(Glow.text2).frame(maxWidth: .infinity, alignment: .leading) }.defaultScrollAnchor(.bottom).frame(height: 180)
                 } else {
                     ForEach(status.checks) { check in
+                        let words = check.words(installable: status.installable)
                         HStack(alignment: .firstTextBaseline, spacing: 12) {
                             Image(systemName: check.ok ? "checkmark.circle.fill" : "circle").foregroundStyle(check.ok ? Glow.green : Glow.text3)
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(check.detail).font(.system(size: 14, weight: .medium))
-                                if let hint = check.hint { Text(hint).font(.system(size: 13)).foregroundStyle(Glow.text2).textSelection(.enabled) }
+                                Text(words.title).font(.system(size: 14, weight: .medium))
+                                if let more = words.more { Text(more).font(.system(size: 13)).foregroundStyle(Glow.text2).textSelection(.enabled) }
                             }
                         }
                     }
                     if let error = status.install.error { Text(error).font(.system(size: 13)).foregroundStyle(Glow.red).textSelection(.enabled) }
                     if status.supported && status.installable {
                         HStack(spacing: 16) {
-                            Button { model.playbooks.install(in: model) } label: { Text("Install Ansible").fontWeight(.semibold).padding(.horizontal, 10) }.buttonStyle(.glassProminent).tint(Glow.accent).controlSize(.extraLarge)
+                            Button { model.playbooks.install(in: model) } label: { Text("Install Ansible").fontWeight(.semibold).foregroundStyle(Glow.onAccent).padding(.horizontal, 10) }.buttonStyle(.glassProminent).tint(Glow.accent).controlSize(.extraLarge)
                             Text("From its makers at pypi.org, into a folder of its own. Nothing else on this Mac changes.").font(.system(size: 13)).foregroundStyle(Glow.text3)
                         }
                         .padding(.top, 6)

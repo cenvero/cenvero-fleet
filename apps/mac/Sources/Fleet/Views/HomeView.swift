@@ -26,7 +26,7 @@ struct HomeView: View {
                 Text("Your Mac is ready").font(.system(size: 22, weight: .semibold))
                 Text("Give Fleet the address of a server you can sign in to. It installs a small agent there, and from then on the server is wired to this Mac.")
                     .font(.system(size: 14.5)).foregroundStyle(Glow.text2).lineSpacing(3).frame(maxWidth: 420, alignment: .leading)
-                Button { model.addingServer = true } label: { Text("Add a server").fontWeight(.semibold).padding(.horizontal, 10) }
+                Button { model.addingServer = true } label: { Text("Add a server").fontWeight(.semibold).foregroundStyle(Glow.onAccent).padding(.horizontal, 10) }
                     .buttonStyle(.glassProminent).tint(Glow.accent).controlSize(.extraLarge).padding(.top, 6)
             }
         }

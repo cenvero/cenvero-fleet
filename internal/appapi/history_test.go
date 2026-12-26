@@ -169,12 +169,12 @@ func TestDescribeAudit(t *testing.T) {
 		{"playbook.result", "web", `playbook="site" status=failed steps="a=ok"`, "playbook", "web", "Ran a playbook", "site (failed)"},
 		{"server.offline", "web", `error="connection refused"`, "offline", "web", "Went offline", "connection refused"},
 		{"file.upload", "web", "a -> b", "transfer", "web", "Uploaded a file", "a -> b"},
-		{"file.copy", "web -> web", "web:/a -> web:/b", "transfer", "web", "Copied files", "web:/a -> web:/b"},
+		{"file.copy", "web -> web", "web:/a -> web:/b", "transfer", "web", "Copied files", "/a -> /b"},
 		{"file.copy.failed", "local -> web", "x", "transfer", "web", "Copied files (failed)", "x"},
 		{"file.delete", "local", "/tmp/x", "transfer", "", "Deleted files", "/tmp/x"},
-		{"agent.sync", "fleet", "ok=3", "deploy", "", "Updated the agent", "ok=3"},
+		{"agent.sync", "fleet", "trigger=daemon synced=3 up_to_date=1 failed=1 skipped=0", "deploy", "", "Updated the agents", "3 updated, 1 failed"},
 		{"config.set", "app.enabled", `value="off"`, "config", "", "Changed a setting", "app.enabled"},
-		{"server.add", "web", "mode=direct", "config", "web", "Added the server", "mode=direct"},
+		{"server.add", "web", "mode=direct address=10.0.0.5 port=2222 user=root", "config", "web", "Added the server", "10.0.0.5:2222, direct connection"},
 	} {
 		e, ok := describeAudit(logs.AuditEntry{Timestamp: now, Action: c.action, Target: c.target, Details: c.details, Operator: "ada", Hash: strings.Repeat("ab", 32)})
 		if !ok || e.Kind != c.kind || e.Server != c.server || e.Title != c.title || !strings.Contains(e.Detail, c.contain) || e.Ref != "audit:abababababab" || e.Operator != "ada" {
@@ -202,6 +202,64 @@ func TestDescribeAudit(t *testing.T) {
 	lying, _ := describeAudit(logs.AuditEntry{Timestamp: now, Action: "server.reboot", Target: "web", Details: "booted_at=1999-01-01T00:00:00Z"})
 	if !lying.At.Equal(now) {
 		t.Errorf("an impossible time was believed: %s", lying.At)
+	}
+}
+
+// What the audit log has as name=value reads as plain words.
+func TestDescribeAuditInPlainWords(t *testing.T) {
+	t.Parallel()
+	hash := strings.Repeat("0f", 32)
+	for _, c := range []struct{ action, target, details, title, detail string }{
+		{"file.upload", "web", "/a b -> /c (3000000 bytes, sha256=" + hash + ")", "Uploaded a file", "/a b -> /c (3 MB)"},
+		{"file.download", "web", "/a -> /c (12 bytes, sha256=" + hash + ")", "Downloaded a file", "/a -> /c (12 bytes)"},
+		{"file.copy", "local -> web", "local:/a -> web:/c (web UI)", "Copied files", "/a -> /c"},
+		{"file.copy", "web -> db", "web:/a -> db:/c", "Copied files", "web:/a -> db:/c"},
+		{"file.delete", "web", "/a recursive=true", "Deleted files", "/a"},
+		{"file.delete.failed", "web", "/a error=delete_failed: removeat a: no such file or directory", "Deleted files (failed)", "/a: removeat a: no such file or directory"},
+		{"file.edit", "web", "/etc/x resolved=/etc/y undo=true", "Edited a file", "/etc/x -> /etc/y (taken back)"},
+		{"server.add", "web", "mode=direct address=fd00::1 port=2222 user=root", "Added the server", "[fd00::1]:2222, direct connection"},
+		{"server.remove", "web", "record_unreadable=true force=true (agent state unknown)", "Removed the server", ""},
+		{"server.bootstrap", "web", "mode=direct login=root:22 service=x", "Installed the agent", "signed in as root:22"},
+		{"agent.install", "web", "version=3.0.0 service=x port=2222 login=root:22", "Installed the agent", "version 3.0.0"},
+		{"template.apply", "web", "base services=2 rules=1 ports=0", "Applied a template", "base"},
+		{"cron.add", "web", "name=nightly ok", "Added a scheduled job", "nightly"},
+		{"config.set", "app.enabled", `value="off"`, "Changed a setting", "app.enabled = off"},
+		{"update.apply", "v3.0.0", "channel=stable", "Updated fleet", "v3.0.0"},
+		{"ansible.end", "web", `run=1 playbook="/srv/site.yml" check=false state=succeeded duration_ms=4`, "Ran a playbook", "site.yml"},
+		{"ansible.end", "web", `run=1 playbook="/srv/site.yml" check=true state=failed duration_ms=4`, "Tried a playbook", "site.yml (failed)"},
+	} {
+		e, ok := describeAudit(logs.AuditEntry{Action: c.action, Target: c.target, Details: c.details})
+		if !ok || e.Title != c.title || e.Detail != c.detail {
+			t.Errorf("%s: %q, %q, want %q, %q", c.action, e.Title, e.Detail, c.title, c.detail)
+		}
+	}
+	if e, ok := describeAudit(logs.AuditEntry{Action: "agent.sync", Target: "fleet", Details: "trigger=daemon synced=0 up_to_date=4 failed=0 skipped=0"}); ok {
+		t.Errorf("a sync that changed nothing became %+v", e)
+	}
+	e, _ := describeAudit(logs.AuditEntry{Action: "ansible.end", Target: "db,web", Details: `playbook="site.yml" state=canceled`})
+	if !slices.Equal(e.Servers, []string{"db", "web"}) || e.Server != "" || e.Detail != "site.yml (stopped)" {
+		t.Errorf("a run on two servers: %+v", e)
+	}
+	for size, want := range map[int64]string{0: "0 bytes", 999: "999 bytes", 1000: "1 KB", 1536: "1.5 KB", 999_999: "1 MB", 12_300_000_000: "12.3 GB", 250_000: "250 KB"} {
+		if got := plainSize(size); got != want {
+			t.Errorf("%d: %q, want %q", size, got, want)
+		}
+	}
+}
+
+// The upload of one file is in the audit log as an upload and as a copy.
+func TestMergeEventsListsATransferOnce(t *testing.T) {
+	t.Parallel()
+	at := time.Now()
+	e := func(seconds int, server, title, detail string) Event {
+		return Event{At: at.Add(time.Duration(seconds) * time.Second), Kind: kindTransfer, Server: server, Title: title, Detail: detail}
+	}
+	got := mergeEvents([]Event{
+		e(0, "web", "Uploaded a file", "/a -> /b (3 MB)"), e(1, "web", "Copied files", "/a -> /b"),
+		e(2, "db", "Copied files", "/a -> /b"), e(3, "web", "Copied files", "/dir -> /b"), e(90, "web", "Copied files", "/a -> /b"),
+	})
+	if len(got) != 4 || got[0].Title != "Uploaded a file" || got[1].Server != "db" || got[2].Detail != "/dir -> /b" || got[3].Server != "web" {
+		t.Errorf("%+v", got)
 	}
 }
 

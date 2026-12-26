@@ -50,7 +50,7 @@ struct WelcomeView: View {
     }
 
     private func main(_ title: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) { Text(title).font(.system(size: 15, weight: .semibold)).padding(.horizontal, 22) }
+        Button(action: action) { Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(Glow.onAccent).padding(.horizontal, 22) }
             .buttonStyle(.glassProminent).tint(Glow.accent).controlSize(.extraLarge).keyboardShortcut(.defaultAction)
     }
 

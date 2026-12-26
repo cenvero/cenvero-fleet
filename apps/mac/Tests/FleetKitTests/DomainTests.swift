@@ -24,6 +24,18 @@ import Testing
         #expect(History(from: from, to: from, rows: [], events: []).position(of: to) == 0)
     }
 
+    @Test func onlyServersWithoutTroubleCarriedOn() {
+        let at = Date(timeIntervalSince1970: 1000)
+        func more(_ troubled: [String], of servers: [String]) -> String {
+            History(from: at, to: at.addingTimeInterval(60), rows: servers.map { .init(server: $0, load: []) },
+                    events: troubled.map { ActivityEvent(id: $0, at: at, kind: .alert, server: $0, title: "", detail: "") }).story.more
+        }
+        #expect(more(["a"], of: ["a"]) == "")
+        #expect(more(["a"], of: ["a", "b", "c"]) == "The other 2 servers carried on.")
+        #expect(more(["a", "b"], of: ["a", "b", "c"]) == "Another server had trouble, too. One carried on.")
+        #expect(more(["a", "b", "c"], of: ["a", "b", "c"]) == "The others had trouble, too.")
+    }
+
     @Test func sharesAreShownAsWholePercent() {
         #expect(0.416.percent == "42%")
         #expect(1.0.percent == "100%")

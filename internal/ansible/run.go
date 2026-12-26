@@ -435,7 +435,7 @@ func (e *Engine) supervise(ctx context.Context, active *ActiveRun, cmd *exec.Cmd
 		_ = e.app.Audit("ansible.result", r.Server, fmt.Sprintf("run=%s status=%s ok=%d changed=%d failed=%d skipped=%d unreachable=%d commands=%d",
 			run.ID, r.Status, r.OK, r.Changed, r.Failed, r.Skipped, r.Unreachable, g.served(r.Server)))
 	}
-	details := fmt.Sprintf("run=%s playbook=%q state=%s duration_ms=%d", run.ID, run.Playbook, run.State, run.DurationMS)
+	details := fmt.Sprintf("run=%s playbook=%q check=%t state=%s duration_ms=%d", run.ID, run.Playbook, run.Check, run.State, run.DurationMS)
 	if run.ExitCode != nil {
 		details += fmt.Sprintf(" exit_code=%d", *run.ExitCode)
 	}

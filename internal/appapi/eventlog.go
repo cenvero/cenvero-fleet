@@ -5,6 +5,10 @@ package appapi
 
 import (
 	"cmp"
+	"math"
+	"net"
+	"path"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -142,12 +146,13 @@ var auditEvents = map[string]struct{ kind, title string }{
 	"cron.rm":        {kindConfig, "Removed a scheduled job"},
 
 	"playbook.result": {kindPlaybook, "Ran a playbook"},
+	"ansible.end":     {kindPlaybook, "Ran a playbook"},
 
 	"file.sync.stop":      {kindDeploy, "Synced a folder"},
 	"template.apply":      {kindDeploy, "Applied a template"},
 	"server.bootstrap":    {kindDeploy, "Installed the agent"},
 	"agent.install":       {kindDeploy, "Installed the agent"},
-	"agent.sync":          {kindDeploy, "Updated the agent"},
+	"agent.sync":          {kindDeploy, "Updated the agents"},
 	"agent.update.failed": {kindDeploy, "Updating the agent failed"},
 
 	"file.upload":   {kindTransfer, "Uploaded a file"},
@@ -202,11 +207,18 @@ func describeAudit(entry logs.AuditEntry) (Event, bool) {
 		e.Ref = "audit:" + entry.Hash[:12]
 	}
 	target, details := entry.Target, entry.Details
+	if action == "agent.sync" && auditField(details, "synced") == "0" && auditField(details, "failed") == "0" {
+		return Event{}, false // the hourly look that found nothing to do
+	}
 	switch known.kind {
 	case kindExec:
 		e.Server = target
 		e.Detail = describeCommand(details)
 	case kindPlaybook:
+		if action == "ansible.end" {
+			describeAnsible(&e, target, details)
+			break
+		}
 		e.Server = target
 		e.Detail = auditField(details, "playbook")
 		if status := auditField(details, "status"); status != "" {
@@ -238,12 +250,11 @@ func describeAudit(entry logs.AuditEntry) (Event, bool) {
 		if len(e.Servers) == 1 {
 			e.Server, e.Servers = e.Servers[0], nil
 		}
-		if between {
-			details = strings.TrimSuffix(details, " (web UI)")
-		}
-		e.Detail = details
+		e.Detail = plainDetails(action, details, between, e.Server)
 	default:
-		if strings.HasPrefix(action, "server.") || strings.HasPrefix(action, "firewall.") || strings.HasPrefix(action, "port.") || strings.HasPrefix(action, "cron.") {
+		if plain, ok := plainChange(action, target, details); ok {
+			e.Server, e.Detail = plain.server, plain.detail
+		} else if strings.HasPrefix(action, "server.") || strings.HasPrefix(action, "firewall.") || strings.HasPrefix(action, "port.") || strings.HasPrefix(action, "cron.") {
 			e.Server = target
 			e.Detail = details
 		} else {
@@ -252,6 +263,123 @@ func describeAudit(entry logs.AuditEntry) (Event, bool) {
 	}
 	e.Detail = eventText(e.Detail)
 	return e, true
+}
+
+// describeAnsible fills in the end of an Ansible run.
+func describeAnsible(e *Event, servers, details string) {
+	e.Servers = strings.Split(servers, ",")
+	if len(e.Servers) == 1 {
+		e.Server, e.Servers = servers, nil
+	}
+	if auditField(details, "check") == "true" {
+		e.Title = "Tried a playbook"
+	}
+	e.Detail = path.Base(strings.ReplaceAll(auditField(details, "playbook"), `\`, "/"))
+	switch auditField(details, "state") {
+	case "failed":
+		e.Detail += " (failed)"
+	case "canceled":
+		e.Detail += " (stopped)"
+	case "error":
+		e.Detail += " (did not run)"
+	}
+}
+
+var (
+	sizeAndHash = regexp.MustCompile(` \((\d+) bytes, sha256=[0-9a-f]{64}\)`)
+	switchedOn  = regexp.MustCompile(` (recursive|force|in_place)=true`)
+	errorCode   = regexp.MustCompile(`^[a-z]+(_[a-z]+)+: `)
+)
+
+// plainDetails says in plain words what the audit log has as name=value. Paths
+// on the same server, or between it and this computer, need no name before
+// them.
+func plainDetails(action, details string, between bool, server string) string {
+	if between {
+		details = strings.TrimSuffix(details, " (web UI)")
+	}
+	details, reason, failed := strings.Cut(details, " error=")
+	switch action {
+	case "server.bootstrap":
+		details = "signed in as " + auditField(details, "login")
+	case "agent.sync":
+		synced, failures := auditField(details, "synced"), auditField(details, "failed")
+		details = synced + " updated"
+		if failures != "0" {
+			details += ", " + failures + " failed"
+		}
+	case "agent.update.failed":
+		details, _, _ = strings.Cut(details, " trigger=")
+	case "agent.install":
+		details = "version " + auditField(details, "version")
+	case "template.apply":
+		details, _, _ = strings.Cut(details, " services=")
+	default:
+		details = sizeAndHash.ReplaceAllStringFunc(details, func(text string) string {
+			size, err := strconv.ParseInt(sizeAndHash.FindStringSubmatch(text)[1], 10, 64)
+			if err != nil {
+				return ""
+			}
+			return " (" + plainSize(size) + ")"
+		})
+		details = switchedOn.ReplaceAllString(details, "")
+		details = strings.NewReplacer(" undo=true", " (taken back)", " create=true", " (new)", " resolved=", " -> ").Replace(details)
+	}
+	if between && server != "" {
+		details = strings.TrimPrefix(details, "local:")
+		details = strings.TrimPrefix(details, server+":")
+		details = strings.Replace(details, " -> local:", " -> ", 1)
+		details = strings.Replace(details, " -> "+server+":", " -> ", 1)
+	}
+	if failed {
+		details += ": " + errorCode.ReplaceAllString(reason, "")
+	}
+	return details
+}
+
+type plainEvent struct{ server, detail string }
+
+// plainChange is plainDetails for changes of settings and servers. ok is false
+// for those whose details are plain already.
+func plainChange(action, target, details string) (plain plainEvent, ok bool) {
+	switch action {
+	case "server.add":
+		address, mode := auditField(details, "address"), auditField(details, "mode")
+		if address == "" || mode == "" {
+			return plainEvent{}, false
+		}
+		if port := auditField(details, "port"); port != "" && port != "0" {
+			address = net.JoinHostPort(address, port)
+		}
+		return plainEvent{target, address + ", " + mode + " connection"}, true
+	case "server.remove":
+		return plainEvent{server: target}, true
+	case "cron.add", "cron.rm":
+		return plainEvent{target, auditField(details, "name")}, true
+	case "config.set":
+		return plainEvent{detail: target + " = " + auditField(details, "value")}, true
+	case "policy.set", "key.rotate", "key.migrate":
+		return plainEvent{}, true
+	case "update.apply", "update.rollback":
+		return plainEvent{detail: target}, true
+	}
+	return plainEvent{}, false
+}
+
+// plainSize is a file size as the systems' file managers show it.
+func plainSize(n int64) string {
+	if n < 1000 {
+		return strconv.FormatInt(n, 10) + " bytes"
+	}
+	size, unit := float64(n)/1000, 0
+	for size >= 999.5 && unit < 3 {
+		size, unit = size/1000, unit+1
+	}
+	digits := 1
+	if size >= 100 || size == math.Trunc(size) {
+		digits = 0
+	}
+	return strconv.FormatFloat(size, 'f', digits, 64) + " " + [...]string{"KB", "MB", "GB", "TB"}[unit]
 }
 
 // eventText makes text of the audit log, some of which comes from servers,
@@ -320,6 +448,9 @@ func mergeEvents(events []Event) []Event {
 	latest := map[key]int{}
 	out := make([]Event, 0, len(events))
 	for _, e := range events {
+		if e.Title == auditEvents["file.copy"].title && isTransferOf(out, e) {
+			continue
+		}
 		k := key{e.Kind, e.Title, e.Detail, e.Operator}
 		if i, ok := latest[k]; ok && e.Server != "" && e.At.Sub(out[i].At) <= time.Minute && (out[i].Server != "" || len(out[i].Servers) > 0) {
 			if out[i].Server != "" {
@@ -339,6 +470,21 @@ func mergeEvents(events []Event) []Event {
 		}
 	}
 	return out
+}
+
+// isTransferOf reports whether copied is the one file of an upload or a
+// download that has just been listed: both are in the audit log.
+func isTransferOf(listed []Event, copied Event) bool {
+	for _, e := range slices.Backward(listed) {
+		if copied.At.Sub(e.At) > time.Minute {
+			return false
+		}
+		if (e.Title == auditEvents["file.upload"].title || e.Title == auditEvents["file.download"].title) &&
+			e.Server == copied.Server && strings.HasPrefix(e.Detail, copied.Detail+" (") {
+			return true
+		}
+	}
+	return false
 }
 
 // concerns reports whether e happened on server.
