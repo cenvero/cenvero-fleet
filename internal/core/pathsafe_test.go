@@ -31,10 +31,10 @@ func TestSafeLocalJoin(t *testing.T) {
 	}
 	rooted := []string{"/etc/passwd", "/etc/cron.d/evil"}
 	if runtime.GOOS == "windows" {
-		bad = append(bad, `..\x`, `sub\..\..\x`, `C:\x`, `C:/x`, `\\host\share`, `\\host\share\x`)
+		bad = append(bad, `C:x`, `a:b`, `sub\a.txt:hidden`, `NUL`, `sub\COM1`, `..\x`, `sub\..\..\x`, `C:\x`, `C:/x`, `\\host\share`, `\\host\share\x`)
 		// Without a volume, or with one but no root, a path is not absolute
 		// here. It may be accepted if the result stays under base.
-		for _, rel := range append(rooted, `\x`, `C:x`) {
+		for _, rel := range append(rooted, `\x`) {
 			got, err := SafeLocalJoin(base, rel)
 			if err != nil {
 				continue

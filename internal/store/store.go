@@ -586,7 +586,9 @@ func (s *Store) SnapshotSQLite(ctx context.Context, destination string) error {
 	if err := os.Chmod(destination, 0o600); err != nil {
 		return fmt.Errorf("snapshot sqlite store: secure destination: %w", err)
 	}
-	f, err := os.Open(destination) // #nosec G304 -- destination is the caller-provided private SQLite snapshot path
+	// For writing: Windows flushes a file only through a handle that may write
+	// to it, and every backup failed there.
+	f, err := os.OpenFile(destination, os.O_RDWR, 0) // #nosec G304 -- destination is the caller-provided private SQLite snapshot path
 	if err != nil {
 		return fmt.Errorf("snapshot sqlite store: open destination: %w", err)
 	}

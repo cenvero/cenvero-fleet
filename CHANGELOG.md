@@ -255,6 +255,9 @@ Output and files:
   running jobs keep their logs.
 - **`fleet fw enable --safe`** covers IPv6, and undoes only its own change.
 - **Tunnels** accept IPv6 targets.
+- **`fleet backup` on Windows** failed every time ("Access is denied") and works now.
+- **Downloading a folder on Windows** refuses names that Windows can't have, such as `a:b` or `NUL`.
+  The data of `a:b` disappeared in a hidden part of the file `a`.
 - **Folders that are links.** Downloading or saving to a file in one failed, and `/tmp` is one on every
   Mac. The link is followed when it belongs to you or to the system.
 - **Downloads** notice a file that was replaced meanwhile, even by one of the same size and time.

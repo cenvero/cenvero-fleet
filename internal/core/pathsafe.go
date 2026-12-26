@@ -14,7 +14,7 @@ import (
 // absolute paths and any path that would escape base via "..", so a compromised
 // or malicious agent cannot make the controller read or write outside the
 // intended directory. The agent re-validates its own side; this protects the
-// controller's local filesystem.
+// controller's local filesystem. See safeRel for names that Windows can't have.
 func SafeLocalJoin(base, rel string) (string, error) {
 	if strings.TrimSpace(rel) == "" {
 		return "", fmt.Errorf("empty path from server")
@@ -25,6 +25,9 @@ func SafeLocalJoin(base, rel string) (string, error) {
 	}
 	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("refusing path %q from server: escapes target directory", rel)
+	}
+	if !filepath.IsLocal(clean) {
+		return "", fmt.Errorf("refusing path %q from server: this system can't have a file of that name", rel)
 	}
 	joined := filepath.Join(base, clean)
 	// Defense in depth: confirm the result really is within base.
@@ -42,18 +45,12 @@ func SafeComponent(name string) bool {
 	if name == "" || name == "." || name == ".." {
 		return false
 	}
-	return !strings.ContainsRune(name, '/') && !strings.ContainsRune(name, filepath.Separator)
+	return !strings.ContainsRune(name, '/') && !strings.ContainsRune(name, filepath.Separator) && filepath.IsLocal(name)
 }
 
 // safeRel reports whether an untrusted relative path is safe (not absolute, no
-// "..", non-empty).
+// "..", non-empty). On Windows a name with a colon or of a device is not: the
+// data of "a:b" would vanish in a hidden stream of the file "a".
 func safeRel(rel string) bool {
-	if strings.TrimSpace(rel) == "" {
-		return false
-	}
-	clean := filepath.Clean(rel)
-	if filepath.IsAbs(clean) {
-		return false
-	}
-	return clean != ".." && !strings.HasPrefix(clean, ".."+string(filepath.Separator))
+	return strings.TrimSpace(rel) != "" && filepath.IsLocal(rel)
 }

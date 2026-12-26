@@ -58,6 +58,27 @@ func posixShells(t *testing.T) []string {
 	return shells
 }
 
+// shellsRunningPath are the posixShells that run every command from PATH, so
+// that a test can replace it. Some builds of BusyBox, Ubuntu's among them, run
+// their own uname or id whatever PATH says.
+func shellsRunningPath(t *testing.T) []string {
+	t.Helper()
+	fake := t.TempDir()
+	writeExecutable(t, filepath.Join(fake, "id"), "#!/bin/sh\necho replaced\n")
+	var shells []string
+	for _, shell := range posixShells(t) {
+		cmd := shellCommand(shell, "-c", "id")
+		cmd.Env = []string{"PATH=" + fake}
+		if out, err := cmd.Output(); err == nil && string(out) == "replaced\n" {
+			shells = append(shells, shell)
+		}
+	}
+	if len(shells) == 0 {
+		t.Fatal("no shell here runs a replaced command")
+	}
+	return shells
+}
+
 func shellCommand(shell string, args ...string) *exec.Cmd {
 	fields := strings.Fields(shell)
 	return exec.Command(fields[0], append(fields[1:], args...)...) // #nosec G204 -- test shells
@@ -458,7 +479,7 @@ func TestInstallScriptsShareTheirHelpers(t *testing.T) {
 // downloaded, and the wrapper follows no redirect off the site.
 func TestInstallWrapperRefusals(t *testing.T) {
 	wrapper := filepath.Join("..", "..", "public", "install")
-	for _, shell := range posixShells(t) {
+	for _, shell := range shellsRunningPath(t) {
 		root := t.TempDir()
 		fake := filepath.Join(root, "fakebin")
 		if err := os.MkdirAll(fake, 0o700); err != nil {
@@ -505,7 +526,7 @@ func TestInstallShInstallsToolsWithoutSudoAsRoot(t *testing.T) {
 	if start < 0 || stop < start {
 		t.Fatal("pkg_install not found")
 	}
-	for _, shell := range posixShells(t) {
+	for _, shell := range shellsRunningPath(t) {
 		for _, tc := range []struct {
 			name, uid, aptUpdate string
 			sudo                 bool
