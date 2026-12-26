@@ -423,7 +423,7 @@ Output and files:
   Items are worked out from the controller's state each time, so each one goes away once
   its cause is fixed.
 
-- **Web UI redesign.** A calmer, Apple-style look across Files, Fleet and Control: one blue
+- **Web UI redesign.** A calmer look across Files, Fleet and Control: one blue
   accent, the system font, larger titles, softer corners, frosted toolbar, menus and
   dialogs, switches for on/off options, sentence-case labels, and matching light and dark
   themes. Icons are now the Lucide set (bundled, no external requests) with a new app icon.

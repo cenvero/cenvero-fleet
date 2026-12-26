@@ -23,7 +23,7 @@ struct Palette: View {
             all.append(Entry(symbol: "folder", title: "Files on \(server.name)", hint: "") { model.open(server.name, .files) })
             all.append(Entry(symbol: "arrow.down.circle", title: "Install updates on \(server.name)…", hint: "") { model.jobs.ask("install-updates", on: [server.name], in: model) })
             all.append(Entry(symbol: "arrow.clockwise", title: "Restart \(server.name)…", hint: "") { model.jobs.ask("restart", on: [server.name], in: model) })
-            if server.hasTerminal { all.append(Entry(symbol: "apple.terminal", title: "Terminal on \(server.name)", hint: "") { model.openTerminal(server.name) }) }
+            if server.hasTerminal { all.append(Entry(symbol: "terminal", title: "Terminal on \(server.name)", hint: "") { model.openTerminal(server.name) }) }
             if server.health == .offline { all.append(Entry(symbol: "arrow.clockwise", title: "Reconnect \(server.name)", hint: "") { model.reconnect(server.name) }) }
         }
         for book in model.books.library.playbooks { all.append(Entry(symbol: "book.closed", title: book.title, hint: "Playbook") { model.remembered = .fleet; model.books.open(book.path, in: model); model.show(.automation) }) }

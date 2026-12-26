@@ -81,7 +81,7 @@ struct Shelf: View {
         if server.health == .offline {
             ShelfAction("Reconnect", "arrow.clockwise", Ink.accent) { model.reconnect(server.name) }
         } else {
-            if server.hasTerminal { ShelfAction("Terminal", "apple.terminal") { model.openTerminal(server.name) } }
+            if server.hasTerminal { ShelfAction("Terminal", "terminal") { model.openTerminal(server.name) } }
             ShelfAction("Files", "folder", Ink.blue) { model.open(server.name, .files) }
             if jobs.can("install-updates", [server]) { ShelfAction("Updates", "arrow.down.circle", Ink.purple) { jobs.ask("install-updates", on: [server.name], in: model) } }
         }
