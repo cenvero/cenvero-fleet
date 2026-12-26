@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/drift"
 	"github.com/cenvero/fleet/pkg/proto"
 )
 
@@ -54,8 +55,8 @@ func setupDrift(t *testing.T) (dir string, down *atomic.Bool, notified *atomic.I
 			}
 			text := stdout.Bytes()
 			cut := ""
-			if len(text) > maxExecText {
-				text, cut = text[:maxExecText], "\n"+cutExecText
+			if len(text) > drift.MaxText {
+				text, cut = text[:drift.MaxText], "\n"+drift.CutText
 			}
 			res.Stdout, res.Stderr = string([]rune(string(text)))+cut, stderr.String()
 			return proto.Envelope{Payload: res}, nil
@@ -128,7 +129,7 @@ func TestDriftSeesChangesTheReceivedTextHides(t *testing.T) {
 	files := t.TempDir()
 	latin, big := filepath.Join(files, "it's latin1.conf"), filepath.Join(files, "big.bin")
 	mustWrite(t, latin, "name=caf\xe9\n", 0o600)
-	body := bytes.Repeat([]byte("0123456789abcde\n"), (maxExecText+4096)/16)
+	body := bytes.Repeat([]byte("0123456789abcde\n"), (drift.MaxText+4096)/16)
 	mustWrite(t, big, string(body), 0o600)
 	captureDrift(t, dir, latin, big)
 	if r := runExecFleet(t, dir, "drift", "web"); r.err != nil {

@@ -103,7 +103,7 @@ esac`,
 	socket := connectOnFreePorts(t, dir).Socket
 
 	check := awaitAppTask(t, socket, startAppTask(t, socket, `{"task":"check-updates","servers":["web"]}`), taskEnded)
-	if r := check.Results[0]; r.State != "done" || r.Summary != "1 update, 1 for security" || string(r.Value) != `{"count":1,"security":1,"restart_needed":false,"names":["openssl"]}` {
+	if r := check.Results[0]; r.State != "done" || r.Summary != "1 update, 1 for security" || string(r.Value) != `{"count":1,"security":1,"restart_needed":false,"names":["openssl"],"packages":[{"name":"openssl","version":"2"}]}` {
 		t.Fatalf("looking for updates: %+v", r)
 	}
 

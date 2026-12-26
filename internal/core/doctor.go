@@ -36,6 +36,8 @@ type DoctorCheck struct {
 	Name   string       `json:"name"`
 	Status DoctorStatus `json:"status"`
 	Detail string       `json:"detail,omitempty"`
+	// Unknown says that a warning means that it could not be found out.
+	Unknown bool `json:"-"`
 }
 
 // DoctorReport is the full result for one server.
@@ -185,7 +187,7 @@ func checkAgentPort(port int, exec doctorExec) DoctorCheck {
 		"else echo closed; fi"
 	res, err := runExec(exec, cmd)
 	if err != nil {
-		return DoctorCheck{Name: name, Status: DoctorWarn, Detail: err.Error()}
+		return DoctorCheck{Name: name, Status: DoctorWarn, Detail: err.Error(), Unknown: true}
 	}
 	if strings.TrimSpace(res.Stdout) == "open" {
 		return DoctorCheck{Name: name, Status: DoctorOK, Detail: "port " + p}
@@ -201,7 +203,7 @@ func checkSSHD(exec doctorExec) DoctorCheck {
 		"else echo closed; fi"
 	res, err := runExec(exec, cmd)
 	if err != nil {
-		return DoctorCheck{Name: name, Status: DoctorWarn, Detail: err.Error()}
+		return DoctorCheck{Name: name, Status: DoctorWarn, Detail: err.Error(), Unknown: true}
 	}
 	if strings.TrimSpace(res.Stdout) == "open" {
 		return DoctorCheck{Name: name, Status: DoctorOK}
@@ -214,15 +216,15 @@ func checkDisk(exec doctorExec) DoctorCheck {
 	// df -P / gives portable output; the 5th field of the data row is "NN%".
 	res, err := runExec(exec, "df -P / 2>/dev/null | awk 'NR==2{print $5}'")
 	if err != nil {
-		return DoctorCheck{Name: name, Status: DoctorWarn, Detail: err.Error()}
+		return DoctorCheck{Name: name, Status: DoctorWarn, Detail: err.Error(), Unknown: true}
 	}
 	pctStr := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(res.Stdout), "%"))
 	if pctStr == "" {
-		return DoctorCheck{Name: name, Status: DoctorWarn, Detail: "could not read df output"}
+		return DoctorCheck{Name: name, Status: DoctorWarn, Detail: "could not read df output", Unknown: true}
 	}
 	pct, perr := strconv.Atoi(pctStr)
 	if perr != nil {
-		return DoctorCheck{Name: name, Status: DoctorWarn, Detail: "unparseable df output: " + pctStr}
+		return DoctorCheck{Name: name, Status: DoctorWarn, Detail: "unparseable df output: " + pctStr, Unknown: true}
 	}
 	detail := fmt.Sprintf("root filesystem %d%% used", pct)
 	if pct > 90 {
@@ -236,15 +238,15 @@ func checkSwap(exec doctorExec) DoctorCheck {
 	// free outputs a "Swap:" row whose 2nd field is total swap. 0 => no swap.
 	res, err := runExec(exec, "free 2>/dev/null | awk '/^Swap:/{print $2}'")
 	if err != nil {
-		return DoctorCheck{Name: name, Status: DoctorWarn, Detail: err.Error()}
+		return DoctorCheck{Name: name, Status: DoctorWarn, Detail: err.Error(), Unknown: true}
 	}
 	out := strings.TrimSpace(res.Stdout)
 	if out == "" {
-		return DoctorCheck{Name: name, Status: DoctorWarn, Detail: "could not read swap total"}
+		return DoctorCheck{Name: name, Status: DoctorWarn, Detail: "could not read swap total", Unknown: true}
 	}
 	total, perr := strconv.ParseInt(out, 10, 64)
 	if perr != nil {
-		return DoctorCheck{Name: name, Status: DoctorWarn, Detail: "unparseable swap total: " + out}
+		return DoctorCheck{Name: name, Status: DoctorWarn, Detail: "unparseable swap total: " + out, Unknown: true}
 	}
 	if total == 0 {
 		return DoctorCheck{Name: name, Status: DoctorWarn, Detail: "no swap configured"}
@@ -256,7 +258,7 @@ func checkRebootRequired(exec doctorExec) DoctorCheck {
 	const name = "reboot required"
 	res, err := runExec(exec, rebootProbeScript)
 	if err != nil {
-		return DoctorCheck{Name: name, Status: DoctorWarn, Detail: err.Error()}
+		return DoctorCheck{Name: name, Status: DoctorWarn, Detail: err.Error(), Unknown: true}
 	}
 	answer := strings.TrimSpace(res.Stdout)
 	switch {
@@ -265,9 +267,9 @@ func checkRebootRequired(exec doctorExec) DoctorCheck {
 	case res.ExitCode == 0 && answer == "no":
 		return DoctorCheck{Name: name, Status: DoctorOK}
 	case res.ExitCode == 0 && answer == "unknown":
-		return DoctorCheck{Name: name, Status: DoctorWarn, Detail: "unknown: this host does not record whether it needs a reboot"}
+		return DoctorCheck{Name: name, Status: DoctorWarn, Detail: "unknown: this host does not record whether it needs a reboot", Unknown: true}
 	default:
-		return DoctorCheck{Name: name, Status: DoctorWarn, Detail: fmt.Sprintf("unknown: the check did not run (exit code %d)", res.ExitCode)}
+		return DoctorCheck{Name: name, Status: DoctorWarn, Detail: fmt.Sprintf("unknown: the check did not run (exit code %d)", res.ExitCode), Unknown: true}
 	}
 }
 
@@ -290,12 +292,12 @@ func checkClockSkew(controllerNow func() time.Time, exec doctorExec) DoctorCheck
 	res, err := runExec(exec, "date +%s")
 	now := before.Add(controllerNow().Sub(before) / 2)
 	if err != nil {
-		return DoctorCheck{Name: name, Status: DoctorWarn, Detail: err.Error()}
+		return DoctorCheck{Name: name, Status: DoctorWarn, Detail: err.Error(), Unknown: true}
 	}
 	out := strings.TrimSpace(res.Stdout)
 	remoteEpoch, perr := strconv.ParseInt(out, 10, 64)
 	if perr != nil {
-		return DoctorCheck{Name: name, Status: DoctorWarn, Detail: "unparseable remote time: " + out}
+		return DoctorCheck{Name: name, Status: DoctorWarn, Detail: "unparseable remote time: " + out, Unknown: true}
 	}
 	skew := now.Unix() - remoteEpoch
 	abs := skew

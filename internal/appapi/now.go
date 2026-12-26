@@ -85,17 +85,21 @@ func (a *API) nowTasks() []NowItem {
 		}
 		n := NowItem{ID: run.ID, Kind: "task", Title: run.Title, State: NowRunning, Started: run.StartedAt}
 		var servers []string
-		ended := 0
+		done := 0.0
 		for _, r := range detail.Results {
 			servers = append(servers, r.Server)
-			if r.State != taskPending && r.State != taskRunning {
-				ended++
+			switch {
+			case r.State != taskPending && r.State != taskRunning:
+				done++
+			case r.Progress != nil:
+				done += *r.Progress
 			}
 		}
 		if len(servers) == 1 {
-			n.Detail = detail.Results[0].Summary
+			n.Detail, n.Progress = detail.Results[0].Summary, detail.Results[0].Progress
 		} else {
-			n.Progress = share(int64(ended), int64(len(servers)))
+			done /= float64(len(servers))
+			n.Progress = &done
 		}
 		out = append(out, n.on(servers...))
 	}

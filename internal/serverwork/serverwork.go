@@ -43,6 +43,9 @@ var DefaultTimes = Times{
 // NoAnswer is said of a server that cannot be reached.
 const NoAnswer = "No answer"
 
+// NoAnswerSince is said of one that has not come back.
+const NoAnswerSince = "No answer since the restart"
+
 // Worker looks at servers until its context ends.
 type Worker struct {
 	Ctx   context.Context
@@ -50,6 +53,9 @@ type Worker struct {
 	Times Times
 	// Clean takes out of a text what must not be shown.
 	Clean func(string) string
+	// Progress, when set, is told how much of an installation is done, from 0 to
+	// 1, when the package manager says it.
+	Progress func(float64)
 }
 
 // Outcome is what came of something on a server.
@@ -170,7 +176,7 @@ func (w Worker) AwaitRestart(server, goos, boot string, began time.Time, resumed
 	if answered {
 		return failed("It did not restart", details)
 	}
-	return failed("No answer since the restart", details)
+	return failed(NoAnswerSince, details)
 }
 
 // ---- jobs ----
@@ -269,7 +275,25 @@ fi`, job.PID, job.Nonce, job.Nonce))
 // FollowInstall waits until a job has installed updates and says what came of
 // it.
 func (w Worker) FollowInstall(id int, goos string, say func(string)) Outcome {
-	out, o := w.FollowJob(id, func(output string) bool { return sayInstalling(goos, output, say) },
+	begun, part, words := false, 0.0, ""
+	said := func(output string) bool {
+		if begun {
+			// The beginning of a long output, which says what is installed, may
+			// not be read any more.
+			say(words)
+		} else {
+			begun = sayInstalling(goos, output, func(text string) { words = text; say(text) })
+		}
+		if w.Progress == nil {
+			return begun
+		}
+		if now, ok := tasks.InstallProgress(output); ok && begun && now > part {
+			part = now
+			w.Progress(part)
+		}
+		return false // it is read again
+	}
+	out, o := w.FollowJob(id, said,
 		func() { say("Installing, but there is no connection right now") })
 	if o.State != tasks.Done {
 		return o

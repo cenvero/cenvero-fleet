@@ -37,7 +37,7 @@ type LogEntry struct {
 	// ID is where the entry is, and stays what it is.
 	ID  string    `json:"id"`
 	At  time.Time `json:"at"`
-	Who string    `json:"who"`
+	Who string    `json:"who,omitempty"`
 	// Action says in words what was done, and Code how the log calls it.
 	Action string `json:"action"`
 	Code   string `json:"code"`

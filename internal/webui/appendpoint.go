@@ -390,6 +390,15 @@ func (s *Server) RedactPaths(servers []core.ServerRecord) func(string) string {
 	return s.pathRedactor(servers)
 }
 
+// LocalFolder checks a folder of this computer that something is to be done with
+// as a whole, as the file manager does: it is not one of the controller's own,
+// and holds none of them.
+func (s *Server) LocalFolder(path string) (string, error) { return s.cleanLocalTree(path) }
+
+// IsProtected reports whether an error refuses a path because of what the
+// controller keeps there.
+func IsProtected(err error) bool { return err != nil && isProtectedErr(err) }
+
 // ServerStatus is the state of a server as the overview names it.
 func ServerStatus(server core.ServerRecord) string { return serverStatus(server) }
 

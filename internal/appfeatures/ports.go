@@ -153,6 +153,12 @@ func (s *shared) changePorts(r *appapi.Registrar, w http.ResponseWriter, body po
 		portsFailed(r, w, err)
 		return
 	}
+	writeChange(w, item)
+}
+
+// writeChange answers with a change that goes back by itself, or with none when
+// it was so already.
+func writeChange(w http.ResponseWriter, item *guards.Item) {
 	out := map[string]any{"changed": item != nil}
 	if item != nil {
 		out["guard"] = item

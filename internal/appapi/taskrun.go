@@ -52,45 +52,55 @@ func stageable(task string, params map[string]string) bool {
 	return false
 }
 
+// taskCommand is a command with which a task is done, and where.
+type taskCommand struct {
+	System  string   `json:"system"`
+	Servers []string `json:"servers"`
+	Command string   `json:"command"`
+	// Note says how far the command is what really runs.
+	Note string `json:"note,omitempty"`
+}
+
 // taskCommands returns the commands with which a task is done on servers, for
-// the command policy. For what the agent does itself it is the command the
-// agent runs.
-func (a *API) taskCommands(task string, servers []string, params map[string]string) ([]string, error) {
-	port := portTitle(params["port"])
-	if port != params["port"] {
-		port += "/tcp"
-	}
-	switch task {
-	case tasks.Service:
-		return []string{"systemctl " + params["action"] + " " + params["unit"]}, nil
-	case tasks.OpenPort:
-		return []string{"ufw allow " + port}, nil
-	case tasks.ClosePort:
-		return []string{"ufw delete allow " + port}, nil
-	case tasks.Compare:
-		if params["what"] == "agent" {
-			return nil, nil
-		}
-	}
+// the command policy and for people. For what the agent does itself it is the
+// command the agent runs. There is none for servers on which the task does not
+// exist.
+func (a *API) taskCommands(task string, servers []string, params map[string]string) ([]taskCommand, error) {
 	records, err := a.app.ListServers()
 	if err != nil {
 		return nil, err
 	}
-	var commands []string
+	about, _ := tasks.Find(task)
+	commands := []taskCommand{}
 	for _, record := range records {
-		if !slices.Contains(servers, record.Name) {
-			continue
-		}
-		var impossible *tasks.NotPossibleError
-		command, err := tasks.Command(task, systemOf(record), params)
-		if errors.As(err, &impossible) {
+		goos := systemOf(record)
+		if !slices.Contains(servers, record.Name) || !about.On(goos) {
 			continue // it says so for that server
 		}
-		if err != nil {
-			return nil, err
+		one := taskCommand{System: tasks.SystemTitle(goos), Servers: []string{record.Name}}
+		port := portTitle(params["port"])
+		if port != params["port"] {
+			port += "/tcp"
 		}
-		if !slices.Contains(commands, command) {
-			commands = append(commands, command)
+		const elsewhere = "This is how ufw does it. With another firewall it is that one's command"
+		switch {
+		case task == tasks.Service:
+			one.Command = "systemctl " + params["action"] + " " + params["unit"]
+		case task == tasks.OpenPort:
+			one.Command, one.Note = "ufw allow "+port, elsewhere
+		case task == tasks.ClosePort:
+			one.Command, one.Note = "ufw delete allow "+port, elsewhere
+		case task == tasks.Compare && params["what"] == "agent":
+			return commands, nil // nothing runs, the agent says it
+		default:
+			if one.Command, err = tasks.Command(task, goos, params); err != nil {
+				return nil, err
+			}
+		}
+		if i := slices.IndexFunc(commands, func(c taskCommand) bool { return c.Command == one.Command && c.System == one.System }); i >= 0 {
+			commands[i].Servers = append(commands[i].Servers, record.Name)
+		} else {
+			commands = append(commands, one)
 		}
 	}
 	return commands, nil
@@ -112,9 +122,96 @@ func refusedTask(summary, details string) taskResult {
 	return taskResult{State: tasks.Refused, Summary: summary, Details: tasks.Details(details)}
 }
 
-// doTask does a task on one server and says what came of it. The hub does not
-// use the result when the daemon is stopping.
+// doTask does a task on one server. When the run is to stop on a failure, it
+// makes sure that the server is well afterwards.
 func (a *API) doTask(ctx context.Context, run *taskRun, s *taskState) taskResult {
+	task, _ := tasks.Find(run.summary.Task)
+	if !run.req.StopOnFailure {
+		return a.doOne(ctx, run, s)
+	}
+	var before []string
+	known := false
+	if !task.Reads && !s.found { // after a restart of the daemon nobody knows what was before
+		before, known, _ = a.failedServices(ctx, s.Server)
+	}
+	result := a.doOne(ctx, run, s)
+	if a.ctx.Err() != nil {
+		return result
+	}
+	if result.State == tasks.Done && !task.Reads {
+		result = a.stillWell(ctx, run, s, result, before, known)
+	}
+	if result.State == tasks.Failed && result.halt == "" {
+		result.halt = "it failed on " + s.Server
+		switch result.Summary {
+		case serverwork.NoAnswer:
+			result.halt = s.Server + " does not answer"
+		case serverwork.NoAnswerSince:
+			result.halt = s.Server + " did not come back"
+		}
+	}
+	return result
+}
+
+// failedServices returns the services of a server that have failed; known is
+// false when it does not say. An error means that the server does not answer.
+func (a *API) failedServices(ctx context.Context, server string) (units []string, known bool, err error) {
+	record, err := a.app.GetServer(server)
+	if err != nil {
+		return nil, false, err
+	}
+	command := tasks.FailedServices
+	if systemOf(record) != "linux" {
+		command = "exit 0" // whether it answers
+	}
+	ctx, cancel := context.WithTimeout(ctx, a.times.Answer)
+	defer cancel()
+	r, err := a.app.ExecCommandContext(ctx, server, command)
+	if err != nil {
+		return nil, false, err
+	}
+	units, known = tasks.ReadFailedServices(r.Stdout)
+	return units, known, nil
+}
+
+// stillWell waits until a server answers after a task, and looks whether a
+// service has failed that was fine before. result is that of the task.
+func (a *API) stillWell(ctx context.Context, run *taskRun, s *taskState, result taskResult, before []string, known bool) taskResult {
+	a.announce(run, s)("Looking whether the server is well")
+	looks := 0 // how often it had something that does not run; it may be on its way up
+	for until := time.Now().Add(a.times.RestartLimit / 5); ; {
+		if !a.worker().Pause(a.times.RestartPoll) {
+			return result
+		}
+		now, says, err := a.failedServices(ctx, s.Server)
+		switch broken := tasks.NewlyFailed(before, now); {
+		case ctx.Err() != nil:
+			return result
+		case err != nil && time.Now().After(until):
+			result.State, result.Summary, result.halt = tasks.Failed, "It did not come back", s.Server+" did not come back"
+			result.Details = tasks.Details(a.redactText(err.Error()) + "\n" + result.Details)
+			return result
+		case err != nil:
+		case !known || !says || len(broken) == 0:
+			return result
+		case looks == 0:
+			looks++
+		default:
+			name := serviceTitle(broken[0])
+			result.State, result.Summary, result.halt = tasks.Failed, name+" does not run any more", name+" does not run any more on "+s.Server
+			if n := len(broken); n > 1 {
+				result.Summary = fmt.Sprintf("%d services do not run any more, such as %s", n, name)
+				result.halt = fmt.Sprintf("%d services do not run any more on %s", n, s.Server)
+			}
+			result.Details = tasks.Details(strings.Join(broken, "\n") + "\n" + result.Details)
+			return result
+		}
+	}
+}
+
+// doOne does a task on one server and says what came of it. The hub does not
+// use the result when the daemon is stopping.
+func (a *API) doOne(ctx context.Context, run *taskRun, s *taskState) taskResult {
 	record, err := a.app.GetServer(s.Server)
 	if err != nil {
 		return failedTask("This server is not in the fleet any more", err.Error())
@@ -416,7 +513,11 @@ func (a *API) installJob(s *taskState) (int, error) {
 }
 
 func (a *API) followInstall(run *taskRun, s *taskState, goos string) taskResult {
-	return a.settle(a.worker().FollowInstall(s.Job, goos, a.announce(run, s)))
+	w := a.worker()
+	w.Progress = func(part float64) {
+		_ = a.tasks.update(run, s, false, func(s *taskState) { s.Progress = &part })
+	}
+	return a.settle(w.FollowInstall(s.Job, goos, a.announce(run, s)))
 }
 
 // announce returns the function that says how far an installation is.

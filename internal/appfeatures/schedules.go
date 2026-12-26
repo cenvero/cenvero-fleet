@@ -215,7 +215,12 @@ func (a *scheduleAPI) preview(w http.ResponseWriter, req *http.Request) {
 		badRequest(w, "this day never comes")
 		return
 	}
-	appapi.WriteJSON(w, map[string]any{"schedule": strings.TrimSpace(text), "words": parsed.Words(), "next": next, "zone": table.Zone})
+	appapi.WriteJSON(w, struct {
+		Schedule string      `json:"schedule"`
+		Words    string      `json:"words,omitempty"`
+		Next     []time.Time `json:"next"`
+		Zone     string      `json:"zone,omitempty"`
+	}{strings.TrimSpace(text), parsed.Words(), next, table.Zone})
 }
 
 // checkSchedule is what a schedule has to pass that somebody typed.

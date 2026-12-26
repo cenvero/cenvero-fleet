@@ -1409,6 +1409,9 @@ func loginShellCommand(command string) string {
 	return `exec /bin/sh -c 'eval "$(printf %b "$1")"' sh '` + encoded + `'`
 }
 
+// ShellQuote writes a text as one word of a shell command.
+func ShellQuote(text string) string { return shellQuote(text) }
+
 func shellQuote(value string) string {
 	if value == "" {
 		return "''"

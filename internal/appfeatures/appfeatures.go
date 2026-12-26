@@ -2,9 +2,9 @@
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
 // Package appfeatures serves to the apps what the command line can do besides
-// servers, files and playbooks: tunnels, background jobs, changes that go back by
-// themselves, schedules, ports, secrets, tokens, rules, keys and tags. The logic is in the packages the command line
-// uses, too; here are the requests and answers, which docs/app-api.md describes.
+// servers, files and playbooks, from tunnels to folders that are kept the same.
+// The logic is in the packages the command line uses, too; here are the requests
+// and answers, which docs/app-api.md describes.
 package appfeatures
 
 import (
@@ -22,7 +22,8 @@ import (
 func Extensions(ensureHelper func(configDir string)) []appapi.Extension {
 	s := &shared{}
 	return []appapi.Extension{guardsFeature(s), portsFeature(s), tunnelsFeature(s), jobsFeature(ensureHelper), schedulesFeature(ensureHelper),
-		secretsFeature(), tokensFeature(), rulesFeature(), keysFeature(), tagsFeature()}
+		secretsFeature(), tokensFeature(), rulesFeature(), keysFeature(), tagsFeature(),
+		healthFeature(), inventoryFeature(), driftFeature(s), copiesFeature(), syncsFeature()}
 }
 
 type shared struct {

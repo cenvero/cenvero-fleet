@@ -39,6 +39,15 @@ type Updates struct {
 	// RestartNeeded says that the system wants a restart now.
 	RestartNeeded bool     `json:"restart_needed"`
 	Names         []string `json:"names"`
+	// Packages are the same as Names, of check-updates.
+	Packages []Package `json:"packages,omitempty"`
+}
+
+// Package is an update that is ready, with the version that would be installed
+// when the system says it.
+type Package struct {
+	Name    string `json:"name"`
+	Version string `json:"version,omitempty"`
 }
 
 // Sizes is the value of disk-space, largest entry first.
@@ -199,6 +208,7 @@ func Details(s string) string {
 
 type pending struct {
 	names    []string
+	versions map[string]string // of names, as far as they are known
 	security *int
 	// held are updates the package manager keeps back.
 	held int
@@ -212,15 +222,16 @@ var (
 	rpmLine = regexp.MustCompile(`^(\S+)\.(x86_64|noarch|i[3-6]86|aarch64|armv7hl|ppc64le|ppc64|s390x|riscv64|src)\s+(\S+)\s+(\S+)$`)
 	// yum breaks a line that is too long after the name or the version.
 	rpmStart  = regexp.MustCompile(`^\S+\.(x86_64|noarch|i[3-6]86|aarch64|armv7hl|ppc64le|ppc64|s390x|riscv64|src)(\s+\S+)?$`)
-	pacLine   = regexp.MustCompile(`^(\S+) \S+ -> \S+( \[.*\])?$`)
-	apkLine   = regexp.MustCompile(`^(\S+)-(\d\S*-r\d+)\s+<\s+\S+`)
+	pacLine   = regexp.MustCompile(`^(\S+) \S+ -> (\S+)( \[.*\])?$`)
+	apkLine   = regexp.MustCompile(`^(\S+)-(\d\S*-r\d+)\s+<\s+(\S+)`)
 	macLabel  = regexp.MustCompile(`^\s*\* (?:Label: )?(.+?)\s*$`)
 	macTitle  = regexp.MustCompile(`^\s+(?:Title: )?(.+?)(?:, Version: |\s*\(|, \d+K)`)
+	macNumber = regexp.MustCompile(`, Version: ([^,\s]+)`)
 	aptFailed = regexp.MustCompile(`(?m)^[WE]: (Failed to fetch|Some index files failed)`)
 )
 
 func parseList(manager string, lines, security []string, advisories bool) pending {
-	var p pending
+	p := pending{versions: map[string]string{}}
 	switch manager {
 	case "apt":
 		n := 0
@@ -232,6 +243,7 @@ func parseList(manager string, lines, security []string, advisories bool) pendin
 			// Without a version in [] it is a new package that an update needs.
 			if m := aptLine.FindStringSubmatch(line); m != nil && m[2] != "" {
 				p.names = append(p.names, m[1])
+				p.versions[m[1]], _, _ = strings.Cut(m[3], " ")
 				if strings.Contains(m[3], "-security") || strings.Contains(m[3], "Debian-Security:") {
 					n++
 				}
@@ -248,13 +260,19 @@ func parseList(manager string, lines, security []string, advisories bool) pendin
 			p.held, _ = strconv.Atoi(m[1])
 		}
 	case "dnf", "yum":
-		p.names = parseRPM(lines)
+		p.names, p.versions = parseRPM(lines)
 		if advisories {
-			n := len(parseRPM(security))
+			names, _ := parseRPM(security)
+			n := len(names)
 			p.security = &n
 		}
 	case "zypper":
 		p.names = tableColumn(lines, "Name", nil)
+		for _, name := range p.names {
+			if v := tableColumn(lines, "Available Version", map[string]string{"Name": name}); len(v) > 0 {
+				p.versions[name] = v[0]
+			}
+		}
 		if patches := tableColumn(security, "Name", nil); len(patches) > 0 {
 			n := len(tableColumn(security, "Name", map[string]string{"Category": "security"}))
 			p.security = &n
@@ -262,21 +280,21 @@ func parseList(manager string, lines, security []string, advisories bool) pendin
 	case "pacman":
 		for _, line := range lines {
 			if m := pacLine.FindStringSubmatch(line); m != nil {
-				if m[2] != "" {
+				if m[3] != "" {
 					p.held++
 					continue
 				}
-				p.names = append(p.names, m[1])
+				p.names, p.versions[m[1]] = append(p.names, m[1]), m[2]
 			}
 		}
 	case "apk":
 		for _, line := range lines {
 			if m := apkLine.FindStringSubmatch(line); m != nil {
-				p.names = append(p.names, m[1])
+				p.names, p.versions[m[1]] = append(p.names, m[1]), m[3]
 			}
 		}
 	case "softwareupdate":
-		p.names = parseMac(lines)
+		p.names, p.versions = parseMac(lines)
 	}
 	if len(p.names) == 0 && p.security == nil {
 		p.security = new(int) // of no updates, none is for security
@@ -286,8 +304,8 @@ func parseList(manager string, lines, security []string, advisories bool) pendin
 
 // parseRPM reads what dnf and yum print: "NAME.ARCH VERSION REPOSITORY". What
 // follows "Obsoleting Packages" repeats packages.
-func parseRPM(lines []string) []string {
-	var names []string
+func parseRPM(lines []string) (names []string, versions map[string]string) {
+	versions = map[string]string{}
 	carried := ""
 	for _, line := range lines {
 		if strings.HasPrefix(line, "Obsoleting Packages") {
@@ -299,13 +317,13 @@ func parseRPM(lines []string) []string {
 		}
 		if m := rpmLine.FindStringSubmatch(line); m != nil {
 			if !slices.Contains(names, m[1]) {
-				names = append(names, m[1])
+				names, versions[m[1]] = append(names, m[1]), m[3]
 			}
 		} else if rpmStart.MatchString(line) {
 			carried = line
 		}
 	}
-	return names
+	return names, versions
 }
 
 // tableColumn reads a column of a table as zypper prints it, of the rows that
@@ -338,8 +356,8 @@ func tableColumn(lines []string, name string, wanted map[string]string) []string
 
 // parseMac reads `softwareupdate -l`. macOS 10.15 and later put the readable
 // title on the line after the label.
-func parseMac(lines []string) []string {
-	var names []string
+func parseMac(lines []string) (names []string, versions map[string]string) {
+	versions = map[string]string{}
 	labelled := false
 	for _, line := range lines {
 		if m := macLabel.FindStringSubmatch(line); m != nil {
@@ -348,10 +366,13 @@ func parseMac(lines []string) []string {
 		}
 		if m := macTitle.FindStringSubmatch(line); m != nil && labelled {
 			names[len(names)-1] = m[1]
+			if v := macNumber.FindStringSubmatch(line); v != nil {
+				versions[m[1]] = v[1]
+			}
 		}
 		labelled = false
 	}
-	return names
+	return names, versions
 }
 
 func (r report) pending(section string) pending {
@@ -413,7 +434,11 @@ func readCheck(res *Result, goos string, r report, out Output) {
 		}
 		return
 	}
-	res.State, res.Value = Done, value(p, restart)
+	ready := value(p, restart)
+	for _, name := range ready.Names {
+		ready.Packages = append(ready.Packages, Package{Name: name, Version: p.versions[name]})
+	}
+	res.State, res.Value = Done, ready
 	switch {
 	case n == 0 && p.held > 0:
 		res.Summary = "Up to date, " + count(p.held, "update") + " held back"
@@ -495,6 +520,54 @@ func Installing(goos, output string) (n int, ok bool) {
 		return 0, false
 	}
 	return len(r.pending("list").names), true
+}
+
+// What the package managers print while they install. The first one counts what
+// it unpacks and what it sets up, the others say how far they are.
+var (
+	aptAll  = regexp.MustCompile(`(?m)^(\d+) upgraded, (\d+) newly installed`)
+	aptStep = regexp.MustCompile(`(?m)^(?:Unpacking|Setting up) `)
+	// dnf4 and yum; those that verify count from the beginning again.
+	rpmStep = regexp.MustCompile(`(?m)^\s*(?:Upgrading|Updating|Installing|Cleanup|Erasing|Obsoleting|Removing)\s*:.*\s(\d+)/(\d+)\s*$`)
+	// dnf5 counts downloads the same way before "Running transaction".
+	dnf5Step = regexp.MustCompile(`(?m)^\[\s*(\d+)/\s*(\d+)\] `)
+	// zypper, pacman and apk.
+	pairStep = regexp.MustCompile(`(?mi)^\(\s*(\d+)/\s*(\d+)\) (?:installing|upgrading|reinstalling|replacing|purging)\b`)
+)
+
+// InstallProgress returns how much of an installation that still runs is done,
+// from 0 to 1. ok is false when the package manager does not say.
+func InstallProgress(output string) (part float64, ok bool) {
+	if _, after, found := strings.Cut(output, "\nfleet:install\n"); found {
+		output = after
+	} else if strings.Contains(output, "fleet:list\n") {
+		return 0, false // it only looks so far
+	}
+	share := func(done, all int) (float64, bool) {
+		if all <= 0 {
+			return 0, false
+		}
+		return min(float64(done)/float64(all), 1), true
+	}
+	if m := aptAll.FindStringSubmatchIndex(output); m != nil {
+		upgraded, _ := strconv.Atoi(output[m[2]:m[3]])
+		added, _ := strconv.Atoi(output[m[4]:m[5]])
+		return share(len(aptStep.FindAllString(output[m[1]:], -1)), 2*(upgraded+added))
+	}
+	steps := rpmStep.FindAllStringSubmatch(output, -1)
+	if _, after, found := strings.Cut(output, "Running transaction"); found && len(steps) == 0 {
+		steps = dnf5Step.FindAllStringSubmatch(after, -1)
+	}
+	if len(steps) == 0 {
+		steps = pairStep.FindAllStringSubmatch(output, -1)
+	}
+	if len(steps) == 0 {
+		return 0, false
+	}
+	last := steps[len(steps)-1]
+	done, _ := strconv.Atoi(last[1])
+	all, _ := strconv.Atoi(last[2])
+	return share(done, all)
 }
 
 // OlderInstall reports whether the output of WindowsUpdateState is about an

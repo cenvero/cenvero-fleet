@@ -81,7 +81,8 @@ func (s *shells) answer(ctx context.Context, server, command string) (proto.Exec
 	if strings.Contains(command, "/guards/") { // its timer needs an administrator
 		return s.guard(command), nil
 	}
-	command = strings.NewReplacer("/etc/ufw/", s.file(server, "")+"/", "/etc/default/ufw", s.file(server, "defaults")).Replace(command)
+	command = strings.NewReplacer("/etc/ufw/", s.file(server, "")+"/", "/etc/default/ufw", s.file(server, "defaults"),
+		"/var/lib/cenvero-fleet-agent/replaced", s.file(server, "replaced")).Replace(command)
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command) // #nosec G204 -- fleet's own commands
 	cmd.Env = []string{"PATH=" + filepath.Join(s.root, "bin") + ":/usr/sbin:/usr/bin:/sbin:/bin", "BOX=" + s.file(server, ""), "HOME=" + s.root}
 	var stdout, stderr bytes.Buffer

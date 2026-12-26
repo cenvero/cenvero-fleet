@@ -180,6 +180,15 @@ func TestWhatAScheduleHasToBe(t *testing.T) {
 	if next := preview["next"].([]any); preview["words"] != "Every Sunday at 04:30" || len(next) != 3 {
 		t.Errorf("%v", preview)
 	}
+	// What is not known is left out: a sentence that would be too long, and the
+	// time zone of no server.
+	odd := d.get("schedules/preview?schedule=0+4+13+*+5")
+	if _, words := odd["words"]; words || len(odd["next"].([]any)) != 3 {
+		t.Errorf("%v", odd)
+	}
+	if _, zone := odd["zone"]; zone {
+		t.Errorf("%v", odd)
+	}
 
 	body := m{"server": "web-01", "name": "clean", "schedule": "@daily", "command": "rm -rf /srv/tmp"}
 	d.rule(deny("rm -rf"))

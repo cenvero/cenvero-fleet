@@ -4,6 +4,7 @@
 package tasks
 
 import (
+	"encoding/json"
 	"reflect"
 	"slices"
 	"strings"
@@ -78,6 +79,10 @@ func updatesOutput(manager, refresh, refreshed, list, listed, security, restart 
 		"fleet:listed=" + listed + "\nfleet:security\n" + security + "fleet:end\nfleet:restart=" + restart + "\n"
 }
 
+func updates(count int, security *int, restart bool, names []string) Updates {
+	return Updates{Count: count, Security: security, RestartNeeded: restart, Names: names}
+}
+
 func TestReadCheckUpdates(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
@@ -88,46 +93,46 @@ func TestReadCheckUpdates(t *testing.T) {
 		value                any
 	}{
 		"apt": {stdout: updatesOutput("apt", aptUpdated, "0", aptList, "0", "", "1"), state: Done,
-			summary: "3 updates, 2 for security, restart needed", value: Updates{3, num(2), true, []string{"linux-image-amd64", "openssl", "zstd"}}},
+			summary: "3 updates, 2 for security, restart needed", value: updates(3, num(2), true, []string{"linux-image-amd64", "openssl", "zstd"})},
 		"apt, nothing": {stdout: updatesOutput("apt", aptUpdated, "0", aptNone, "0", "", "0"), state: Done,
-			summary: "Up to date", value: Updates{0, num(0), false, []string{}}},
+			summary: "Up to date", value: updates(0, num(0), false, []string{})},
 		"apt, held back": {stdout: updatesOutput("apt", aptUpdated, "0", strings.Replace(aptNone, "and 0 not", "and 2 not", 1), "0", "", "0"), state: Done,
-			summary: "Up to date, 2 updates held back", value: Updates{0, num(0), false, []string{}}},
+			summary: "Up to date, 2 updates held back", value: updates(0, num(0), false, []string{})},
 		"apt, a source is down": {stdout: updatesOutput("apt", "W: Failed to fetch http://ppa/InRelease  Could not connect\nW: Some index files failed to download. They have been ignored, or old ones used instead.\n", "0", aptNone, "0", "", "0"),
 			state: Failed, summary: "No updates found, but not all update servers answered"},
 		"apt, no network": {stdout: updatesOutput("apt", "E: Failed to fetch http://deb.debian.org/debian/dists/trixie/InRelease  Temporary failure resolving 'deb.debian.org'\n", "100", aptNone, "0", "", "0"),
 			state: Failed, summary: "The update servers could not be reached"},
 		"apt, no network, but some known": {stdout: updatesOutput("apt", "E: Failed to fetch x  Temporary failure resolving 'y'\n", "100", aptList, "0", "", "0"),
-			state: Done, summary: "At least 3 updates, 2 for security", value: Updates{3, num(2), false, []string{"linux-image-amd64", "openssl", "zstd"}}},
+			state: Done, summary: "At least 3 updates, 2 for security", value: updates(3, num(2), false, []string{"linux-image-amd64", "openssl", "zstd"})},
 		"apt, locked": {stdout: updatesOutput("apt", "E: Could not get lock /var/lib/apt/lists/lock. It is held by process 991 (apt-get)\n", "100", aptNone, "0", "", "0"),
 			state: Failed, summary: "Something is being installed there right now"},
 		"dnf": {stdout: updatesOutput("dnf", "", "0", dnfList, "0", "fleet:advisories=1\n"+dnfNoise+dnfSecurity, "0"), state: Done,
-			summary: "3 updates, 1 for security", value: Updates{3, num(1), false, []string{"NetworkManager", "kernel", "openssl-libs"}}},
+			summary: "3 updates, 1 for security", value: updates(3, num(1), false, []string{"NetworkManager", "kernel", "openssl-libs"})},
 		"dnf without advisories": {stdout: updatesOutput("dnf", "", "0", dnfList, "0", "", "0"), state: Done,
-			summary: "3 updates", value: Updates{3, nil, false, []string{"NetworkManager", "kernel", "openssl-libs"}}},
+			summary: "3 updates", value: updates(3, nil, false, []string{"NetworkManager", "kernel", "openssl-libs"})},
 		"yum": {stdout: updatesOutput("yum", "", "0", yumList, "0", "", "0"), state: Done,
-			summary: "3 updates", value: Updates{3, nil, false, []string{"NetworkManager-config-server", "java-1.8.0-openjdk-headless", "python-perf-with-a-very-long-name-indeed"}}},
+			summary: "3 updates", value: updates(3, nil, false, []string{"NetworkManager-config-server", "java-1.8.0-openjdk-headless", "python-perf-with-a-very-long-name-indeed"})},
 		"dnf fails": {stdout: updatesOutput("dnf", "Error: Failed to download metadata for repo 'baseos': Cannot download repomd.xml\n", "1", "Error: Failed to download metadata for repo 'baseos'\n", "1", "", "0"),
 			state: Failed, summary: "The update servers could not be reached"},
 		"zypper": {stdout: updatesOutput("zypper", "", "0", zypperList, "0", zypperPatches, "0"), state: Done,
-			summary: "2 updates, 1 for security", value: Updates{2, num(1), false, []string{"libopenssl1_1", "vim"}}},
+			summary: "2 updates, 1 for security", value: updates(2, num(1), false, []string{"libopenssl1_1", "vim"})},
 		"zypper, nothing": {stdout: updatesOutput("zypper", "", "0", "Loading repository data...\nReading installed packages...\nNo updates found.\n", "0", "No updates found.\n", "0"), state: Done,
-			summary: "Up to date", value: Updates{0, num(0), false, []string{}}},
+			summary: "Up to date", value: updates(0, num(0), false, []string{})},
 		"zypper without root": {stdout: updatesOutput("zypper", "", "77", "No updates found.\n", "0", "", "0"), state: Refused, summary: NeedsRoot},
 		"pacman": {stdout: updatesOutput("pacman", "", "0", pacmanList, "0", "", "0"), state: Done,
-			summary: "2 updates", value: Updates{2, nil, false, []string{"linux", "openssl"}}},
+			summary: "2 updates", value: updates(2, nil, false, []string{"linux", "openssl"})},
 		"apk": {stdout: updatesOutput("apk", "", "0", apkList, "0", "", "0"), state: Done,
-			summary: "2 updates", value: Updates{2, nil, false, []string{"musl", "ssl_client"}}},
+			summary: "2 updates", value: updates(2, nil, false, []string{"musl", "ssl_client"})},
 		"apk without root": {stdout: updatesOutput("apk", "", "77", apkList, "0", "", "0"), state: Done,
-			summary: "At least 2 updates", value: Updates{2, nil, false, []string{"musl", "ssl_client"}}},
+			summary: "At least 2 updates", value: updates(2, nil, false, []string{"musl", "ssl_client"})},
 		"macOS": {goos: "darwin", stdout: updatesOutput("softwareupdate", "", "0", macList, "0", "", "0"), state: Done,
-			summary: "2 updates", value: Updates{2, nil, false, []string{"macOS Tahoe 26.2", "Safari"}}},
+			summary: "2 updates", value: updates(2, nil, false, []string{"macOS Tahoe 26.2", "Safari"})},
 		"old macOS": {goos: "darwin", stdout: updatesOutput("softwareupdate", "", "0", macOldList, "0", "", "0"), state: Done,
-			summary: "1 update", value: Updates{1, nil, false, []string{"Security Update 2020-005"}}},
+			summary: "1 update", value: updates(1, nil, false, []string{"Security Update 2020-005"})},
 		"macOS, nothing": {goos: "darwin", stdout: updatesOutput("softwareupdate", "", "0", macNone, "0", "", "0"), state: Done,
-			summary: "Up to date", value: Updates{0, num(0), false, []string{}}},
+			summary: "Up to date", value: updates(0, num(0), false, []string{})},
 		"Windows": {goos: "windows", stdout: "fleet:root=1\r\nfleet:manager=windows\r\nfleet:update=s 2026-12 Cumulative Update for Windows Server 2025 (KB5072033)\r\nfleet:update=- Update for Microsoft Defender Antivirus\r\nfleet:listed=0\r\nfleet:restart=0\r\n", state: Done,
-			summary: "2 updates, 1 for security", value: Updates{2, num(1), false, []string{"2026-12 Cumulative Update for Windows Server 2025 (KB5072033)", "Update for Microsoft Defender Antivirus"}}},
+			summary: "2 updates, 1 for security", value: updates(2, num(1), false, []string{"2026-12 Cumulative Update for Windows Server 2025 (KB5072033)", "Update for Microsoft Defender Antivirus"})},
 		"Windows fails": {goos: "windows", stdout: "fleet:root=0\r\nException from HRESULT: 0x8024402C\r\nfleet:listed=1\r\n", exit: 1, state: Failed, summary: "The updates could not be listed"},
 		"no manager":    {stdout: "fleet:root=1\nfleet:manager=\n", exit: 1, state: Failed, summary: "No package manager that fleet knows"},
 		"too slow":      {stdout: "fleet:root=1\nfleet:manager=apt\nfleet:refresh\n", timedOut: true, state: Failed, summary: TookTooLong},
@@ -135,6 +140,13 @@ func TestReadCheckUpdates(t *testing.T) {
 		"no output":     {exit: 127, stderr: "sh: not found", state: Failed, summary: "The updates could not be listed"},
 	} {
 		got := Read(CheckUpdates, c.goos, nil, Output{Stdout: c.stdout, Stderr: c.stderr, ExitCode: c.exit, TimedOut: c.timedOut})
+		if u, ok := got.Value.(Updates); ok {
+			if len(u.Packages) != len(u.Names) || len(u.Names) > 0 && u.Packages[0].Name != u.Names[0] {
+				t.Errorf("%s: the packages are %v, and the names %v", name, u.Packages, u.Names)
+			}
+			u.Packages = nil // see TestTheVersionsOfUpdates
+			got.Value = u
+		}
 		if got.State != c.state || got.Summary != c.summary || !reflect.DeepEqual(got.Value, c.value) {
 			t.Errorf("%s: %s, %q, %+v; want %s, %q, %+v", name, got.State, got.Summary, got.Value, c.state, c.summary, c.value)
 		}
@@ -338,4 +350,81 @@ func TestCheckParams(t *testing.T) {
 // without is apt's list after name has been updated.
 func without(list, name string) string {
 	return strings.NewReplacer("Inst "+name+" ", "Skip "+name+" ", "Conf "+name+" ", "Skip "+name+" ").Replace(list)
+}
+
+func TestTheVersionsOfUpdates(t *testing.T) {
+	t.Parallel()
+	for manager, c := range map[string]struct {
+		goos, list string
+		want       []Package
+	}{
+		"apt": {list: aptList, want: []Package{{"linux-image-amd64", "6.12.122-1"}, {"openssl", "3.5.10-1~deb13u1"}, {"zstd", "1.5.7+dfsg-1+deb13u1"}}},
+		"dnf": {list: dnfList, want: []Package{{"NetworkManager", "1:1.52.0-7.el9_6"}, {"kernel", "5.14.0-570.12.1.el9_6"}, {"openssl-libs", "1:3.2.2-6.el9_5.1"}}},
+		"yum": {list: yumList, want: []Package{{"NetworkManager-config-server", "1:1.18.8-2.el7_9"}, {"java-1.8.0-openjdk-headless", "1:1.8.0.402.b06-1.el7_9"},
+			{"python-perf-with-a-very-long-name-indeed", "3.10.0-1160.108.1.el7"}}},
+		"zypper":         {list: zypperList, want: []Package{{"libopenssl1_1", "1.1.1l-150500.17.28.2"}, {"vim", "9.1.0111-150500.20.9.1"}}},
+		"pacman":         {list: pacmanList, want: []Package{{"linux", "6.17.2.arch1-1"}, {"openssl", "3.6.1-1"}}},
+		"apk":            {list: apkList, want: []Package{{"musl", "1.2.5-r1"}, {"ssl_client", "1.36.1-r29"}}},
+		"softwareupdate": {goos: "darwin", list: macList, want: []Package{{"macOS Tahoe 26.2", "26.2"}, {"Safari", "26.2"}}},
+	} {
+		got := Read(CheckUpdates, c.goos, nil, Output{Stdout: updatesOutput(manager, "", "0", c.list, "0", "", "0")}).Value.(Updates)
+		if !reflect.DeepEqual(got.Packages, c.want) {
+			t.Errorf("%s: %v, want %v", manager, got.Packages, c.want)
+		}
+	}
+	// One without a version leaves it out.
+	old := Read(CheckUpdates, "darwin", nil, Output{Stdout: updatesOutput("softwareupdate", "", "0", macOldList, "0", "", "0")}).Value.(Updates)
+	if data, _ := json.Marshal(old.Packages); string(data) != `[{"name":"Security Update 2020-005"}]` {
+		t.Errorf("%s", data)
+	}
+	// What was installed has none.
+	if got := Read(InstallUpdates, "linux", nil, Output{Stdout: installOutput(aptList, "", "0", aptNone)}).Value.(Updates); got.Packages != nil {
+		t.Errorf("%v", got.Packages)
+	}
+}
+
+func TestHowFarAnInstallationIs(t *testing.T) {
+	t.Parallel()
+	begin := "fleet:list\n" + aptList + "fleet:listed=0\nfleet:install\n"
+	apt := begin + "Reading package lists...\n3 upgraded, 1 newly installed, 0 to remove and 1 not upgraded.\nGet:1 http://x zstd\n"
+	for name, c := range map[string]struct {
+		output string
+		want   float64
+		ok     bool
+	}{
+		"only looked so far": {output: "fleet:list\n" + aptList},
+		"apt, downloading":   {output: apt, ok: true},
+		"apt, unpacked two":  {output: apt + "Unpacking zstd (1.5.7) over (1.5.6) ...\nUnpacking openssl (3) over (2) ...\n", want: 0.25, ok: true},
+		"apt, sets up":       {output: apt + strings.Repeat("Unpacking x (1) ...\n", 4) + "Setting up x (1) ...\nSetting up y (1) ...\n", want: 0.75, ok: true},
+		"apt, tried twice":   {output: apt + strings.Repeat("Setting up x (1) ...\n", 30), want: 1, ok: true},
+		"dnf4":               {output: "fleet:list\nfleet:install\nRunning transaction\n  Upgrading        : openssl-1:3.0.7-1.el9.x86_64          3/20 \n  Cleanup          : openssl-1:3.0.7-0.el9.x86_64          5/20 \n", want: 0.25, ok: true},
+		"dnf4, verifies":     {output: "fleet:list\nfleet:install\n  Upgrading        : openssl-1.x86_64   20/20 \n  Verifying        : openssl-1.x86_64     1/20 \n", want: 1, ok: true},
+		"dnf5, downloads":    {output: "fleet:list\nfleet:install\n[1/4] openssl-libs 100% | 2.3 MiB/s\n"},
+		"dnf5":               {output: "fleet:list\nfleet:install\n[4/4] Total 100%\nRunning transaction\n[ 2/ 8] Prepare transaction 100%\n[ 4/ 8] Upgrading openssl 100%\n", want: 0.5, ok: true},
+		"zypper":             {output: "fleet:list\nfleet:install\nRetrieving: vim (1/2)\n(1/2) Installing: vim-9.1.x86_64 [......done]\n", want: 0.5, ok: true},
+		"pacman":             {output: "fleet:list\nfleet:install\n(4/4) checking keys in keyring\n(1/4) upgrading linux\n", want: 0.25, ok: true},
+		"apk":                {output: "fleet:list\nfleet:install\n(3/4) Upgrading musl (1.2.5-r0 -> 1.2.5-r1)\n", want: 0.75, ok: true},
+		"macOS":              {output: "fleet:list\nfleet:install\nDownloading Safari\n"},
+		"a count of nothing": {output: "fleet:list\nfleet:install\n(0/0) Upgrading\n"},
+		"the start was cut":  {output: "ing up a (1) ...\n(3/4) Upgrading musl (1 -> 2)\n", want: 0.75, ok: true},
+		"it was only listed": {output: "fleet:install\nnothing to do\n"},
+	} {
+		if got, ok := InstallProgress(c.output); got != c.want || ok != c.ok {
+			t.Errorf("%s: %v, %v; want %v, %v", name, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+func TestFailedServices(t *testing.T) {
+	t.Parallel()
+	units, ok := ReadFailedServices("fleet:root=1\nfleet:failed=nginx.service\nfleet:failed=a b;c\nfleet:services=1\n")
+	if !ok || !reflect.DeepEqual(units, []string{"nginx.service"}) {
+		t.Errorf("%v, %v", units, ok)
+	}
+	if units, ok := ReadFailedServices("fleet:root=1\n"); ok || units != nil {
+		t.Errorf("without systemd: %v, %v", units, ok)
+	}
+	if got := NewlyFailed([]string{"old.service"}, []string{"old.service", "new.service"}); !reflect.DeepEqual(got, []string{"new.service"}) {
+		t.Errorf("%v", got)
+	}
 }
