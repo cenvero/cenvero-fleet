@@ -19,12 +19,12 @@ $go = Start-ThreadJob -ArgumentList $root, $Architecture, $Output, $Tools {
   $env:CGO_ENABLED = "0"
   if ($tools) {
     New-Item -ItemType Directory -Force $tools | Out-Null
-    go build -trimpath -o "$tools\" ./cmd/fleet ./cmd/fleet-agent
+    go build -trimpath -o "$tools\" ./cmd/fleet ./cmd/fleet-agent 2>&1 | ForEach-Object { "$_" }
     if ($LASTEXITCODE -ne 0) { throw "go build ended with $LASTEXITCODE" }
   }
   # Installs fleet where it is missing; the same Go code that updates fleet.
   $env:GOARCH = if ($architecture -eq "x64") { "amd64" } else { "arm64" }
-  try { go build -trimpath -ldflags "-s -w" -o "$output\fleet-setup.exe" ./cmd/fleet-setup } finally { Remove-Item Env:GOARCH }
+  try { go build -trimpath -ldflags "-s -w" -o "$output\fleet-setup.exe" ./cmd/fleet-setup 2>&1 | ForEach-Object { "$_" } } finally { Remove-Item Env:GOARCH }
   if ($LASTEXITCODE -ne 0) { throw "go build ended with $LASTEXITCODE" }
 }
 dotnet publish "$PSScriptRoot\..\Fleet.App\Fleet.App.csproj" -c Release -r "win-$Architecture" -p:Platform=$Architecture @(if ($Version) { "-p:Version=$Version" }) -o $Output

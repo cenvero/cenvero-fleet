@@ -53,6 +53,11 @@ public sealed partial class MainWindow : Window
             ActiveChanged?.Invoke(IsActive);
         };
         AppWindow.Closing += Close;
+        // The back button of a mouse.
+        Root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, args) =>
+        {
+            if (args.GetCurrentPoint(Root).Properties.IsXButton1Pressed) { Back(); args.Handled = true; }
+        }), handledEventsToo: true);
         Welcome.Continued += Model.Continue;
         Model.PropertyChanged += Changed;
         ApplyTheme();

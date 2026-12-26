@@ -25,7 +25,6 @@
             <KeyboardAccelerator Key="Number4" Invoked="PageKey" Modifiers="Control" />
             <KeyboardAccelerator Key="Number5" Invoked="PageKey" Modifiers="Control" />
             <KeyboardAccelerator Key="Left" Invoked="BackKey" Modifiers="Menu" />
-            <KeyboardAccelerator Key="GoBack" Invoked="BackKey" />
         </Grid.KeyboardAccelerators>
 
         <v:WelcomeView x:Name="Welcome" Grid.RowSpan="2" />
