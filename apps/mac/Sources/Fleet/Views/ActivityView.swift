@@ -51,7 +51,7 @@ struct ActivityView: View {
                          chosen: Binding(get: { model.hours }, set: { focus = nil; model.showHours($0) }))
                 Picker("Kind", selection: $kind) {
                     Text("All kinds").tag("")
-                    ForEach(kinds, id: \.self) { Text($0.capitalized).tag($0) }
+                    ForEach(kinds, id: \.self) { Text(Self.words($0)).tag($0) }
                 }.labelsHidden().fixedSize()
                 Picker("Server", selection: $server) {
                     Text("All servers").tag("")
@@ -80,8 +80,8 @@ struct ActivityView: View {
         let event = item.event
         Text(event.at.formatted(.dateTime.day().month().hour().minute())).foregroundStyle(Ink.text3).column(148)
         Sign(kind: event.kind == .offline ? .failed : event.kind == .alert ? .warning : .fine).padding(.trailing, 9)
-        Text(event.detail.isEmpty || event.kind == .exec ? event.title : event.title + " " + event.detail).fontWeight(.medium).column()
-        Text(event.kind.rawValue.capitalized).foregroundStyle(Ink.text2).column(106)
+        Text("\(Text(event.title).fontWeight(.medium)) \(Text(event.detail.replacing("\n", with: " ")).foregroundStyle(Ink.text2))").column()
+        Text(Self.words(event.kind.rawValue)).foregroundStyle(Ink.text2).column(106)
         Text(item.servers.joined(separator: ", ")).foregroundStyle(Ink.text2).column(170)
     }
 
@@ -90,16 +90,26 @@ struct ActivityView: View {
         Text(event.title).font(.title)
         Text(event.at.formatted(date: .abbreviated, time: .standard)).foregroundStyle(Ink.text3).padding(.bottom, 12)
         if !event.detail.isEmpty {
-            Part(title: "Details") {
-                if event.kind == .exec { DisclosureGroup("Command") { Text(verbatim: event.detail).font(.code()).textSelection(.enabled) } }
-                else { Text(event.detail).textSelection(.enabled) }
+            Part(title: event.kind == .exec ? "What ran" : "What happened") { Text(verbatim: event.detail).font(event.kind == .exec ? .code() : .reading).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+        }
+        if !item.servers.isEmpty {
+            Part(title: item.servers.count == 1 ? "Server" : "Servers") {
+                ForEach(item.servers, id: \.self) { name in
+                    Button { model.open(name) } label: { Fact(name: name, value: model.server(name)?.group ?? "").contentShape(Rectangle()) }.buttonStyle(.plain)
+                    if event.kind == .offline { Button("Reconnect") { model.reconnect(name) }.buttonStyle(.normal).padding(.top, 6) }
+                }
             }
         }
-        Part(title: "Servers") {
-            ForEach(item.servers, id: \.self) { name in
-                Button { model.open(name) } label: { Fact(name: name, value: model.server(name)?.group ?? "") }.buttonStyle(.plain)
-                if event.kind == .offline { Button("Reconnect") { model.reconnect(name) }.buttonStyle(.normal) }
-            }
+    }
+
+    private static func words(_ kind: String) -> String {
+        switch kind {
+        case "exec": "Command"
+        case "offline": "Lost"
+        case "online": "Back"
+        case "reboot": "Restart"
+        case "config": "Setting"
+        default: kind.capitalized
         }
     }
 

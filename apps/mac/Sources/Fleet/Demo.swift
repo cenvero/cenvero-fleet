@@ -30,11 +30,11 @@ enum Demo {
         Server(name: "queue-01", group: "Production", system: "Debian 13", doing: "6 workers busy", cpu: 0.64, memory: 0.61, disk: 0.28, uptime: "31 days", cpuHistory: wave(seed: 5, base: 0.6, swing: 0.1)),
         Server(name: "cache-01", group: "Production", system: "Debian 13", doing: "Redis", cpu: 0.12, memory: 0.35, disk: 0.23, uptime: "47 days", cpuHistory: wave(seed: 6, base: 0.12, swing: 0.04)),
         Server(name: "build-01", group: "Production", system: "Fedora 44", doing: "Building release 4.12", cpu: 0.88, memory: 0.44, disk: 0.58, uptime: "9 days", cpuHistory: wave(seed: 7, base: 0.2, swing: 0.06, bursts: [(50..<60, 0.88)])),
-        Server(name: "stage-01", group: "Staging", system: "Ubuntu 26.04", doing: "Idle", cpu: 0.06, memory: 0.21, disk: 0.33, uptime: "18 days"),
-        Server(name: "stage-02", group: "Staging", system: "Ubuntu 26.04", doing: "Idle", cpu: 0.07, memory: 0.22, disk: 0.35, uptime: "18 days"),
-        Server(name: "stage-win", group: "Staging", system: "Windows Server 2025", doing: "IIS", cpu: 0.18, memory: 0.48, disk: 0.37, uptime: "5 days", os: "windows"),
-        Server(name: "backup-01", group: "Backups", system: "Debian 13", doing: "No answer", health: .offline, cpu: nil, memory: nil, disk: nil, uptime: "–"),
-        Server(name: "backup-02", group: "Backups", system: "Debian 13", doing: "Next backup at 02:00", cpu: 0.08, memory: 0.26, disk: 0.64, uptime: "31 days"),
+        Server(name: "stage-01", group: "Staging", system: "Ubuntu 26.04", doing: "Idle", cpu: 0.06, memory: 0.21, disk: 0.33, uptime: "18 days", cpuHistory: wave(seed: 12, base: 0.06, swing: 0.02)),
+        Server(name: "stage-02", group: "Staging", system: "Ubuntu 26.04", doing: "Idle", cpu: 0.07, memory: 0.22, disk: 0.35, uptime: "18 days", cpuHistory: wave(seed: 13, base: 0.07, swing: 0.02)),
+        Server(name: "stage-win", group: "Staging", system: "Windows Server 2025", doing: "IIS", cpu: 0.18, memory: 0.48, disk: 0.37, uptime: "5 days", cpuHistory: wave(seed: 14, base: 0.17, swing: 0.05), os: "windows"),
+        Server(name: "backup-01", group: "Backups", system: "Debian 13", doing: "No answer", health: .offline, cpu: nil, memory: nil, disk: nil, uptime: "–", cpuHistory: wave(seed: 16, base: 0.1, swing: 0.04, count: 42)),
+        Server(name: "backup-02", group: "Backups", system: "Debian 13", doing: "Next backup at 02:00", cpu: 0.08, memory: 0.26, disk: 0.64, uptime: "31 days", cpuHistory: wave(seed: 15, base: 0.08, swing: 0.03)),
     ]
 
     static let insights: [Insight] = [
@@ -64,10 +64,10 @@ enum Demo {
             row("build-01", 7, 0.1, 0.04, [(2..<5, 0.9), (28..<30, 0.92), (45..<48, 0.88)]), row("stage-01", 8, 0.07, 0.02), row("stage-02", 10, 0.08, 0.02, [(26..<28, 0.6)]),
             row("stage-win", 12, 0.18, 0.05), History.Row(server: "backup-01", load: silent), row("backup-02", 13, 0.09, 0.03, [(22..<25, 0.7)]),
         ], events: deploys + playbook + [
-            ActivityEvent(id: "done", at: today(11, 49), kind: .exec, server: nil, title: "3 servers", detail: "finished"),
+            ActivityEvent(id: "done", at: today(11, 49), kind: .playbook, server: nil, title: "3 servers", detail: "finished"),
             ActivityEvent(id: "reboot", at: today(11, 50), kind: .reboot, server: "backup-01", title: "backup-01", detail: "restarted for a new kernel"),
             ActivityEvent(id: "gone", at: today(11, 52), kind: .offline, server: "backup-01", title: "backup-01", detail: "stopped answering"),
-            ActivityEvent(id: "told", at: today(11, 57), kind: .exec, server: nil, title: "Fleet", detail: "told you about it"),
+            ActivityEvent(id: "told", at: today(11, 57), kind: .alert, server: nil, title: "Fleet", detail: "told you about it"),
         ])
     }()
 

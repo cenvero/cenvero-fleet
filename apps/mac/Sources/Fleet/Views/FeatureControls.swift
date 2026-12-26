@@ -14,7 +14,7 @@ struct ServerField: View {
             Picker(title, selection: $name) {
                 Text("Choose a server").tag("")
                 ForEach(model.servers) { server in Text(model.target(server.name)).tag(server.name) }
-            }.labelsHidden().frame(maxWidth: .infinity)
+            }.labelsHidden().frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

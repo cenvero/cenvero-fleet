@@ -212,6 +212,7 @@ struct Press: ButtonStyle {
 
     private struct Face: View {
         @Environment(\.isEnabled) private var enabled
+        @Environment(\.controlSize) private var size
         @State private var hovering = false
         var kind: Kind
         var danger: Bool
@@ -219,9 +220,11 @@ struct Press: ButtonStyle {
 
         var body: some View {
             let shape = RoundedRectangle(cornerRadius: Metrics.radius, style: .continuous)
-            configuration.label.font(.sized(13, .medium)).lineLimit(1).fixedSize()
+            // Large ones are for the one thing to do on an otherwise empty page.
+            let large = size == .large
+            configuration.label.font(.sized(large ? 14.5 : 13, .medium)).lineLimit(1).fixedSize()
                 .foregroundStyle(danger ? Ink.red : kind == .strong ? Ink.onStrong : kind == .quiet && !hovering ? Ink.text2 : Ink.text)
-                .padding(.horizontal, kind == .quiet ? 8 : 11).frame(height: 27 * Metrics.zoom)
+                .padding(.horizontal, large ? 18 : kind == .quiet ? 8 : 11).frame(height: (large ? 36 : 27) * Metrics.zoom)
                 .background(kind == .strong ? Ink.strong : kind == .normal ? Ink.raised : hovering ? Ink.hover : .clear, in: shape)
                 .overlay { if kind == .normal { shape.strokeBorder(Ink.edge) } }
                 .opacity(!enabled ? 0.4 : configuration.isPressed ? 0.7 : 1).contentShape(shape).onHover { hovering = $0 }
@@ -375,7 +378,7 @@ struct Parts<Content: View>: View {
                 ForEach(Array(views.enumerated()), id: \.element.id) { index, view in
                     if index > 0, view.containerValues.isPart {
                         if views[index - 1].containerValues.isPart { Ink.line.frame(height: 1).padding(.vertical, 15) } else { Color.clear.frame(height: 18) }
-                    }
+                    } else if index > 0, views[index - 1].containerValues.isPart { Color.clear.frame(height: 16) }
                     view
                 }
             }

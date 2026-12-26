@@ -102,7 +102,8 @@ enum Snapshots {
         #endif
         model.features.show(DemoFeatures(), withGuards: false)
         for scene in scenes {
-            NSApp.appearance = NSAppearance(named: scene.dark ? .darkAqua : .aqua)
+            let name: NSAppearance.Name = scene.dark ? .darkAqua : .aqua
+            if NSApp.appearance?.name != name { NSApp.appearance = NSAppearance(named: name); try? await Task.sleep(for: .seconds(2)) }
             scene.prepare(model)
             if let tab = scene.settings {
                 let settings = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(tab: tab).environment(model)))

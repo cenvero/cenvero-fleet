@@ -11,7 +11,7 @@ struct WelcomeView: View {
     var body: some View {
         VStack(spacing: 0) {
             Sprout(grown: grown).padding(.bottom, 30)
-            Text(title).font(.sized(26, .semibold)).tracking(-0.5).accessibilityAddTraits(.isHeader)
+            Text(title).font(.sized(26, .semibold)).accessibilityAddTraits(.isHeader)
             Text(model.setup.text).font(.sized(15)).foregroundStyle(Ink.text2).lineSpacing(3).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 440).padding(.top, 9)
             Group {
                 switch model.setup {

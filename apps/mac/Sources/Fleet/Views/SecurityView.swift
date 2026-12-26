@@ -107,7 +107,7 @@ private extension Feature.Token {
     /// What it is for, in a word or two; the commands stand in the details.
     var scope: String {
         if readOnlyDefault == true && destructiveAllowed != true { return "Read only" }
-        if let commands = allowCommands, !commands.isEmpty { return commands.joined(separator: ", ") }
+        if let commands = allowCommands, !commands.isEmpty { return commands.map { Wording.may($0) ?? $0 }.joined(separator: ", ") }
         return destructiveAllowed == true ? "Read and change" : "Custom"
     }
     func expiry(_ now: Date) -> String {
@@ -131,7 +131,7 @@ private struct PassDetail: View {
         Part(title: "May") {
             if (token.allowCommands ?? []).isEmpty { Fact(name: token.scope) }
             ForEach((token.allowCommands ?? []).filter { !(token.denyCommands ?? []).contains($0) }, id: \.self) { name in
-                Fact(name: name, code: true)
+                Fact(name: Wording.may(name) ?? name, code: Wording.may(name) == nil)
             }
             if token.destructiveAllowed == true { Fact(name: "Run destructive commands") }
             ForEach(token.allowSecrets ?? [], id: \.self) { Fact(name: "Use secret", about: $0) }
@@ -140,7 +140,7 @@ private struct PassDetail: View {
             if token.scope == "Read only" { Fact(name: "Change anything") }
             else if token.destructiveAllowed == false { Fact(name: "Run destructive commands") }
             if (token.allowSecrets ?? []).isEmpty { Fact(name: "Use stored secrets") }
-            ForEach(token.denyCommands ?? [], id: \.self) { Fact(name: $0, code: true) }
+            ForEach(token.denyCommands ?? [], id: \.self) { Fact(name: Wording.may($0) ?? $0, code: Wording.may($0) == nil) }
         }.foregroundStyle(Ink.text2)
         Part(title: "Where") { Text(token.whereNames).textSelection(.enabled) }
         if let use = token.use {
@@ -156,7 +156,7 @@ private struct PassDetail: View {
                     Button("Cancel", role: .cancel) {}
                 } message: { Text("This token will stop working immediately") }
             Spacer()
-            Text(token.prefix).font(.code()).foregroundStyle(Ink.text3).textSelection(.enabled)
+            Text(token.prefix).font(.code()).foregroundStyle(Ink.text3).textSelection(.enabled).help("The first characters of the token, to recognise it")
         }
         .task(id: token.use?.last) {
             if model.isDemo { entries = DemoFeatures().accessHistory.filter { $0.who == token.name } }

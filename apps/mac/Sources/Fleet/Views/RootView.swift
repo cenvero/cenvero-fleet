@@ -104,8 +104,6 @@ struct RootView: View {
             }
             ToolbarSpacer(.fixed, placement: .primaryAction)
         }
-        ToolbarItem(placement: .primaryAction) { SearchButton() }.sharedBackgroundVisibility(.hidden)
-        ToolbarSpacer(.fixed, placement: .primaryAction)
         ToolbarItemGroup(placement: .primaryAction) {
             Menu("Add", systemImage: "plus") {
                 Button("Server…") { model.addingServer = true }
@@ -147,13 +145,14 @@ private struct SearchButton: View {
     @State private var hovering = false
     var body: some View {
         Button { model.openPalette() } label: {
+            let shape = RoundedRectangle(cornerRadius: Metrics.radius, style: .continuous)
             HStack(spacing: 7) {
-                Image(systemName: "magnifyingglass").font(.system(size: 12, weight: .medium))
-                Text("Search or run").font(.system(size: 13))
-                Spacer(minLength: 24)
-                Text("⌘K").font(.system(size: 11.5)).foregroundStyle(Ink.text3)
+                Image(systemName: "magnifyingglass").font(.sized(12, .medium))
+                Text("Search or run")
+                Spacer(minLength: 8)
+                Text("⌘K").font(.sized(11.5)).foregroundStyle(Ink.text3)
             }
-            .foregroundStyle(Ink.text2).padding(.horizontal, 12).frame(width: 216, height: 32).background(hovering ? Ink.picked : Ink.hover, in: Capsule()).overlay { Capsule().strokeBorder(Ink.edge) }.contentShape(Capsule())
+            .font(.reading).lineLimit(1).foregroundStyle(Ink.text2).padding(.horizontal, 9).frame(height: 29 * Metrics.zoom).background(hovering ? Ink.picked : Ink.hover, in: shape).overlay { shape.strokeBorder(Ink.edge) }.contentShape(shape)
         }
         .buttonStyle(.plain).onHover { hovering = $0 }.help("Find a server or something to do (⌘K)").accessibilityLabel("Search or run")
     }
@@ -163,6 +162,8 @@ private struct SearchButton: View {
 /// built like this.
 struct Split<List: View, Details: View>: View {
     @Environment(AppModel.self) private var model
+    /// False while there is nothing to tell beside the list.
+    var beside = true
     @ViewBuilder var list: List
     @ViewBuilder var details: Details
     @State private var narrow = false
@@ -170,7 +171,7 @@ struct Split<List: View, Details: View>: View {
     var body: some View {
         HStack(spacing: 0) {
             list.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            if model.details, !narrow {
+            if model.details, beside, !narrow {
                 Ink.line.frame(width: 1)
                 ScrollView { Parts { details }.padding(18).frame(maxWidth: .infinity, alignment: .topLeading) }
                     .scrollIndicators(.never).scrollBounceBehavior(.basedOnSize).frame(width: Metrics.details).transition(.move(edge: .trailing).combined(with: .opacity))
@@ -193,6 +194,7 @@ private struct Sidebar: View {
             }
         }
         .listStyle(.sidebar)
+        .safeAreaInset(edge: .top, spacing: 0) { SearchButton().padding(.horizontal, 10).padding(.top, 4).padding(.bottom, 8) }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             SettingsLink { Label("Settings", systemImage: "gearshape").font(.reading).foregroundStyle(Ink.text2).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()) }
                 .buttonStyle(.plain).padding(.horizontal, 19).frame(height: 40)

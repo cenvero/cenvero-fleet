@@ -11,11 +11,11 @@ struct OverviewView: View {
     @State private var width: CGFloat = 900
 
     var body: some View {
-        Split {
+        Split(beside: !model.servers.isEmpty) {
             if model.servers.isEmpty {
                 VStack(spacing: 0) {
                     Sprout().padding(.bottom, 26)
-                    Text("Connect your first server").font(.sized(24, .semibold)).tracking(-0.5)
+                    Text("Connect your first server").font(.sized(24, .semibold))
                     Text("Give Fleet an address and a way to sign in once. It puts a small agent there, and from then on the server hangs on a line here.").font(.sized(15)).foregroundStyle(Ink.text2).multilineTextAlignment(.center).lineSpacing(3).frame(maxWidth: 430).padding(.top, 8)
                     Button("Add a server") { model.addingServer = true }.buttonStyle(.strong).controlSize(.large).padding(.top, 20)
                 }
@@ -42,7 +42,7 @@ struct OverviewView: View {
         let troubled = Set(model.insights.map(\.server)).union(model.servers.filter { $0.health != .ok }.map(\.name)).subtracting([""])
         let why = model.visibleInsights.sorted { ($0.kind == .offline ? 0 : 1) < ($1.kind == .offline ? 0 : 1) }.prefix(2).map(\.title)
         return VStack(alignment: .leading, spacing: 2) {
-            Text(Wording.fine(model.servers.count { !troubled.contains($0.name) }, of: model.servers.count)).font(.sized(22, .semibold)).tracking(-0.4).contentTransition(.opacity).accessibilityAddTraits(.isHeader)
+            Text(Wording.fine(model.servers.count { !troubled.contains($0.name) }, of: model.servers.count)).font(.sized(22, .semibold)).contentTransition(.opacity).accessibilityAddTraits(.isHeader)
             Text(why.isEmpty ? "Nothing needs you right now" : Wording.both(why)).font(.reading).foregroundStyle(Ink.text2).lineLimit(2)
         }
         .padding(.horizontal, Metrics.edge).padding(.top, 20)
@@ -129,7 +129,7 @@ private extension FleetDetails {
             Part(title: "At a glance") {
                 if updates > 0 { lead("Updates", model.securityUpdates > 0 ? "\(model.securityUpdates) for security" : "", "\(updates)") { model.show(.updates) } }
                 if let schedules = glance.schedules, schedules.total > 0 { lead("Schedules", "", "\(schedules.total)") { model.automation = .schedules; model.show(.automation) } }
-                if let tokens = glance.tokens, tokens.total > 0 { lead("Access", "for people, scripts and agents", "\(tokens.total)") { model.security = .access; model.show(.security) } }
+                if let tokens = glance.tokens, tokens.total > 0 { lead("Access", "people, scripts, agents", "\(tokens.total)") { model.security = .access; model.show(.security) } }
                 if let secrets = glance.secrets, secrets.total > 0 { lead("Secrets", "", "\(secrets.total)") { model.security = .secrets; model.show(.security) } }
                 if let last = glance.backup?.last { lead("Backup of Fleet", "", model.ago(last)) { model.settings() } }
             }

@@ -16,8 +16,8 @@ struct ApprovalsView: View {
     var body: some View {
         let items = waiting + decided
         WorkSplit {
-            Rows(items: items, selection: $selected, width: 690) {
-                Head("Waiting", more: String(waiting.count))
+            Rows(items: items, selection: $selected, width: 690, section: waiting.isEmpty ? nil : decided.first.map { ($0.id, "Decided", decided.count) }) {
+                if !items.isEmpty { Head(waiting.isEmpty ? "Decided" : "Waits for you", more: String(waiting.isEmpty ? decided.count : waiting.count)) }
                 Columns {
                     Text("Request").column()
                     Text("Asked by").column(150)
@@ -26,7 +26,7 @@ struct ApprovalsView: View {
                 }
                 if items.isEmpty { Beginning(title: "No requests", text: "Commands that need approval appear here") { EmptyView() } }
             } cells: { item in
-                Sign(kind: item.status == "failed" ? .failed : item.status == "pending" ? .waiting : .done).padding(.trailing, 9)
+                Sign(kind: item.status == "failed" ? .failed : item.status == "pending" ? .warning : item.status == "executed" ? .done : .fine).padding(.trailing, 9)
                 Text(title(item)).fontWeight(.medium).column()
                 Text(Wording.who(item.requestedBy)).foregroundStyle(Ink.text2).column(150)
                 Text(model.ago(item.requested)).foregroundStyle(Ink.text3).column(136)

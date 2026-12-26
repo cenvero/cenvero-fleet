@@ -35,6 +35,27 @@ public enum Wording {
         return "\(sentences[0]), and \(second)"
     }
 
+    /// What a command lets one do; nil for one without a word of its own.
+    public static func may(_ command: String) -> String? {
+        switch command {
+        case "exec", "run": "Run commands"
+        case "logs": "Read logs"
+        case "service": "See and restart services"
+        case "job": "Run background jobs"
+        case "file", "sync": "Move files"
+        case "playbook", "ansible": "Run playbooks"
+        case "update": "Install updates"
+        case "firewall", "fw", "port": "Change the firewall"
+        case "template": "Use templates"
+        case "script": "Run scripts"
+        case "tunnel": "Open tunnels"
+        case "server": "Manage servers"
+        case "secret": "Manage secrets"
+        case "status", "metrics", "health": "See how servers are"
+        default: nil
+        }
+    }
+
     /// Who has asked: "token:deploy" is the token of that name, "ada (app)" is ada
     /// in the app.
     public static func who(_ name: String?) -> String {

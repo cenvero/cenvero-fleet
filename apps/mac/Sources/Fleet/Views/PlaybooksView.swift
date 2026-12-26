@@ -127,8 +127,7 @@ private struct AnsibleBook: View {
                 }
             } details: {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(Set(playbook.plays.map(\.hosts)).sorted().joined(separator: ", ")).foregroundStyle(Ink.text2)
-                    ServerPicker(chosen: $books.targets)
+                    Field(title: "Where") { ServerPicker(chosen: $books.targets) }
                     Text(model.targets(books.targets.sorted())).foregroundStyle(Ink.text2)
                     Toggle("As root", isOn: $books.asRoot)
                     if books.run?.state == "running" {
