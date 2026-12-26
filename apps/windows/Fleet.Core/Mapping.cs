@@ -267,7 +267,9 @@ public static class Wording
             "succeeded" => run.Recap.Any(r => r.Changed > 0) ? $"{kind} {when}. Everything worked." : $"{kind} {when}. Nothing had to change.",
             "failed" when run.Servers.Count == 1 => $"{kind} {when}. It did not work.",
             "failed" => $"{kind} {when}. {run.Servers.Count - bad} of {run.Servers.Count} servers finished.",
-            "canceled" => string.IsNullOrEmpty(run.Error) ? $"{kind} {when}, stopped" : $"{kind} {when}, stopped. {run.Error}",
+            // The daemon gives the reason as the rest of a sentence.
+            "canceled" when run.Error is { Length: > 0 } why => char.IsLower(why[0]) ? $"{kind} {when}. It stopped, because {why.TrimEnd('.')}." : $"{kind} {when}, stopped. {why}",
+            "canceled" => $"{kind} {when}, stopped",
             _ => string.IsNullOrEmpty(run.Error) ? $"{kind} {when} did not work" : run.Error,
         };
     }
