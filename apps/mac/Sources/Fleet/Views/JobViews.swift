@@ -4,21 +4,16 @@
 import FleetKit
 import SwiftUI
 
-/// How something stands: waiting, going on, done or in trouble.
-struct StateSign: View {
-    var state: Job.Result.State
-    var body: some View {
-        Group {
-            switch state {
-            case .pending: Image(systemName: "circle.dotted").foregroundStyle(Ink.text3)
-            case .running: ProgressView().controlSize(.small)
-            case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(Ink.green)
-            case .failed, .refused: Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Ink.red)
-            case .approval: Image(systemName: "person.crop.circle.badge.clock").foregroundStyle(Ink.accent)
-            case .cancelled: Image(systemName: "minus.circle").foregroundStyle(Ink.text3)
-            }
+extension Sign {
+    /// How something stands that was asked for.
+    init(_ state: Job.Result.State) {
+        switch state {
+        case .pending, .cancelled: self.init(kind: .waiting)
+        case .running: self.init(kind: .running)
+        case .done: self.init(kind: .done)
+        case .failed, .refused: self.init(kind: .failed)
+        case .approval: self.init(kind: .warning)
         }
-        .font(.system(size: 15, weight: .medium)).frame(width: 20, height: 20).transition(.scale.combined(with: .opacity))
     }
 }
 
@@ -29,10 +24,10 @@ struct ServerChips: View {
     var limit = 12
 
     var body: some View {
-        Flow(spacing: 9) {
+        Flow(spacing: 6) {
             ForEach(names.prefix(limit), id: \.self) { name in
                 Button { model.open(name) } label: {
-                    Text(name).font(.system(size: 13.5, weight: .medium)).lineLimit(1).padding(.horizontal, 12).frame(height: 28).background(Ink.text.opacity(0.075), in: Capsule()).contentShape(Capsule())
+                    Text(name).font(.reading).lineLimit(1).padding(.horizontal, 9).frame(height: 25 * Metrics.zoom).background(Ink.hover, in: RoundedRectangle(cornerRadius: 6, style: .continuous)).overlay { RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Ink.line) }.contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
@@ -59,8 +54,8 @@ struct ServerPicker: View {
             ForEach(model.servers) { server in
                 Toggle(server.name, isOn: Binding(get: { chosen.contains(server.name) }, set: { if $0 { chosen.insert(server.name) } else { chosen.remove(server.name) } }))
             }
-        } label: { HStack(spacing: 11) { Text(title); Image(systemName: "chevron.down").font(.system(size: 12, weight: .bold)).foregroundStyle(Ink.text3) } }
-        .menuStyle(.button).buttonStyle(.pill(.soft, 36)).menuIndicator(.hidden).fixedSize()
+        } label: { HStack(spacing: 7) { Text(title); Image(systemName: "chevron.down").font(.sized(9, .bold)).foregroundStyle(Ink.text3) } }
+        .menuStyle(.button).buttonStyle(.normal).menuIndicator(.hidden).fixedSize()
     }
 
     private var title: String {
@@ -79,7 +74,7 @@ struct ServerActions: View {
         let servers = names.compactMap(model.server), jobs = model.jobs
         if let name = names.first, names.count == 1 {
             Button("Open") { model.open(name) }
-            if model.server(name)?.hasTerminal != false { Button("Open Terminal") { model.openTerminal(name) } }
+            if model.server(name)?.hasTerminal != false { Button("Open a Shell") { model.terminal(on: name) } }
             Divider()
         }
         if jobs.can("check-updates", servers) { Button("Look for Updates") { jobs.ask("check-updates", on: names, in: model) } }
@@ -124,39 +119,34 @@ struct JobQuestion: View {
         default: "Go"
         }
     }
-    private var symbol: String {
-        switch offer.id {
-        case "restart": "arrow.clockwise"
-        case "install-updates": "arrow.down.circle"
-        case "service": "gearshape.2"
-        case "open-port", "close-port": "network"
-        default: "bolt"
-        }
-    }
     /// What is asked for; the kind of action was chosen before.
     private var asked: [Job.Offer.Param] { (offer.params ?? []).filter { !($0.id == "action" && question.params["action"] != nil) && !($0.id == "port" && offer.id == "close-port") } }
     private var ready: Bool { (offer.params ?? []).allSatisfy { $0.optional == true || question.params[$0.id]?.isEmpty == false } }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            VStack(alignment: .leading, spacing: 17) {
-                Medal(symbol: symbol, tint: Ink.accent, size: 52)
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(title).font(.system(size: 24, weight: .semibold)).tracking(-0.6).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
-                    if let text = question.rule ?? offer.confirm ?? offer.about { Text(text).font(.system(size: 14.5)).foregroundStyle(Ink.text2).lineSpacing(3).fixedSize(horizontal: false, vertical: true) }
-                }
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title).font(.title).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+                if let text = question.rule ?? offer.confirm ?? offer.about { Text(text).font(.reading).foregroundStyle(Ink.text2).lineSpacing(2).fixedSize(horizontal: false, vertical: true) }
             }
-            if question.servers.count > 1 { ServerChips(names: question.servers).allowsHitTesting(false) }
+            // By name and group, so that nobody means another server.
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(question.servers.prefix(12), id: \.self) { name in
+                    HStack(spacing: 9) { Sign(model.server(name)?.health ?? .pending); Text(name).fontWeight(.medium); Text([model.server(name)?.group ?? "", model.server(name)?.doing ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")).foregroundStyle(Ink.text2).lineLimit(1) }.frame(height: 25 * Metrics.zoom)
+                }
+                if question.servers.count > 12 { Text("and \(question.servers.count - 12) more").foregroundStyle(Ink.text3).frame(height: 25 * Metrics.zoom) }
+            }
+            .font(.reading)
             if !asked.isEmpty {
-                VStack(alignment: .leading, spacing: 20) { ForEach(asked) { field($0) } }
+                VStack(alignment: .leading, spacing: 12) { ForEach(asked) { field($0) } }
             }
             HStack {
                 Spacer()
-                Button("Cancel", role: .cancel) { model.jobs.question = nil }.keyboardShortcut(.cancelAction).buttonStyle(.pill(.bare, 38))
-                Button(verb) { model.jobs.start(question, confirmed: question.rule != nil || offer.confirm != nil, in: model) }.buttonStyle(.main).keyboardShortcut(.defaultAction).disabled(!ready)
+                Button("Cancel", role: .cancel) { model.jobs.question = nil }.keyboardShortcut(.cancelAction).buttonStyle(.normal)
+                Button(verb) { model.jobs.start(question, confirmed: question.rule != nil || offer.confirm != nil, in: model) }.buttonStyle(.strong).keyboardShortcut(.defaultAction).disabled(!ready)
             }
         }
-        .padding(30).frame(width: 480).background(Ink.canvas)
+        .padding(22).frame(width: 440).background(Ink.raised).foregroundStyle(Ink.text)
         .task {
             if model.isDemo { services = Demo.services }
             guard asked.contains(where: { $0.kind == "service" }), let server = question.servers.first, let found = try? await model.client?.services(server).services else { return }
@@ -174,9 +164,9 @@ struct JobQuestion: View {
                     Text("Choose").tag("")
                     ForEach(services) { Text($0.title).tag($0.name) }
                 }
-                .labelsHidden().controlSize(.extraLarge)
+                .labelsHidden()
             case "choice":
-                Picker(param.title, selection: value(param.id)) { ForEach(param.choices ?? []) { Text($0.title).tag($0.id) } }.labelsHidden().controlSize(.extraLarge)
+                Picker(param.title, selection: value(param.id)) { ForEach(param.choices ?? []) { Text($0.title).tag($0.id) } }.labelsHidden()
             default:
                 TextField(param.title, text: value(param.id), prompt: Text(param.kind == "port" ? "443" : param.kind == "path" ? "/var" : "")).labelsHidden().typed()
             }
@@ -185,17 +175,7 @@ struct JobQuestion: View {
     }
 }
 
-/// The button in the toolbar for what the servers were asked to do.
-struct JobsButton: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        @Bindable var jobs = model.jobs
-        Button("What was done", systemImage: "checklist") { jobs.listOpen.toggle() }.help("What the servers were asked to do")
-            .popover(isPresented: $jobs.listOpen, arrowEdge: .bottom) { JobList().environment(model) }
-    }
-}
-
+/// What the servers were asked to do, and how far it is.
 struct JobList: View {
     @Environment(AppModel.self) private var model
 
@@ -203,13 +183,13 @@ struct JobList: View {
         let runs = Array(model.jobs.runs.prefix(12))
         Group {
             if runs.isEmpty {
-                ContentUnavailableView("Nothing yet", systemImage: "checklist", description: Text("Restarts, updates and everything else you ask your servers to do shows up here.")).padding(24)
+                ContentUnavailableView("Nothing yet", systemImage: "checklist", description: Text("Restarts, updates and everything else you ask your servers to do")).padding(24)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(runs) { run in
                             JobCard(run: run, open: run.id == runs[0].id)
-                            if run.id != runs.last?.id { Ink.line.frame(height: 1).padding(.horizontal, 20) }
+                            if run.id != runs.last?.id { Ink.line.frame(height: 1).padding(.horizontal, 15) }
                         }
                     }
                 }
@@ -231,22 +211,22 @@ private struct JobCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(spacing: 16) {
-                StateSign(state: !run.isOver ? .running : run.state == "cancelled" ? .cancelled : run.problems > 0 ? .failed : .done)
+        VStack(alignment: .leading, spacing: 11) {
+            HStack(spacing: 10) {
+                Sign(!run.isOver ? .running : run.state == "cancelled" ? .cancelled : run.problems > 0 ? .failed : .done as Job.Result.State)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(run.words).font(.system(size: 15, weight: .semibold))
-                    Text(summary).font(.quiet).foregroundStyle(.secondary)
+                    Text(run.words).font(.heading)
+                    Text(summary).font(.quiet).foregroundStyle(Ink.text2)
                 }
                 Spacer()
-                if run.canStop { Button("Stop") { model.jobs.stop(run, in: model) }.buttonStyle(.pill(.soft, 32)) }
-                Button { withAnimation(.smooth(duration: 0.2)) { open.toggle() } } label: { Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).rotationEffect(.degrees(open ? 90 : 0)).frame(width: 26, height: 26).contentShape(Rectangle()) }
-                    .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel(open ? "Hide the servers" : "Show the servers")
+                if run.canStop { Button("Stop") { model.jobs.stop(run, in: model) }.buttonStyle(.normal) }
+                Button { withAnimation(.smooth(duration: 0.2)) { open.toggle() } } label: { Image(systemName: "chevron.right").font(.sized(10, .bold)).rotationEffect(.degrees(open ? 90 : 0)).frame(width: 26, height: 26).contentShape(Rectangle()) }
+                    .buttonStyle(.plain).foregroundStyle(Ink.text2).accessibilityLabel(open ? "Hide the servers" : "Show the servers")
             }
-            if !run.isOver && run.total > 1 { ProgressView(value: run.progress).tint(Ink.accent) }
-            if open { VStack(alignment: .leading, spacing: 13) { ForEach(run.results ?? []) { ResultRow(result: $0) } }.padding(.leading, 36) }
+            if !run.isOver && run.total > 1 { Track(value: run.progress, width: 340) }
+            if open { VStack(alignment: .leading, spacing: 7) { ForEach(run.results ?? []) { ResultRow(result: $0) } }.padding(.leading, 22) }
         }
-        .padding(20)
+        .padding(15)
     }
 }
 
@@ -264,12 +244,12 @@ struct ResultRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(result.server).font(.system(size: 13.5, weight: .medium)).lineLimit(1).frame(width: 100, alignment: .leading)
+                Text(result.server).font(.reading.weight(.medium)).lineLimit(1).frame(width: 96, alignment: .leading)
                 Text(words).font(.reading).foregroundStyle(result.state == .failed || result.state == .refused ? Ink.red : Ink.text2).fixedSize(horizontal: false, vertical: true).contentTransition(.opacity)
                 Spacer(minLength: 4)
-                if result.state == .approval { Button("Review") { model.jobs.listOpen = false; model.show(.approvals) }.buttonStyle(.pill(.soft, 32)) }
+                if result.state == .approval { Button("Review") { model.jobs.listOpen = false; model.show(.approvals) }.buttonStyle(.normal) }
                 if let details = result.details, !details.isEmpty {
-                    Button(open ? "Less" : "Details") { withAnimation(.smooth(duration: 0.2)) { open.toggle() } }.buttonStyle(.leads)
+                    Button(open ? "Less" : "Details") { withAnimation(.smooth(duration: 0.2)) { open.toggle() } }.buttonStyle(.quiet)
                 }
             }
             if open, let details = result.details { Details(text: details) }
@@ -281,8 +261,8 @@ struct ResultRow: View {
 struct Details: View {
     var text: String
     var body: some View {
-        ScrollView { Text(text).font(.code(12.5)).foregroundStyle(Ink.text2).lineSpacing(3).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(18) }
+        ScrollView { Text(text).font(.code()).foregroundStyle(Ink.text2).lineSpacing(2).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(11) }
             .defaultScrollAnchor(.bottom).frame(maxHeight: 160).fixedSize(horizontal: false, vertical: true)
-            .background(Ink.text.opacity(0.05), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .background(Ink.hover, in: RoundedRectangle(cornerRadius: Metrics.radius, style: .continuous))
     }
 }

@@ -12,7 +12,7 @@ struct TerminalWindow: View {
     var server: String
 
     var body: some View {
-        TerminalPanel(server: server).id(server).padding(8).background(SwiftUI.Color(hex: 0x080C14))
+        TerminalPanel(server: server).id(server).padding(8).background(SwiftUI.Color(hex: 0x121213))
             .navigationTitle(server).navigationSubtitle(model.server(server)?.system ?? "Terminal")
             .preferredColorScheme(.dark).frame(minWidth: 560, minHeight: 320)
     }
@@ -27,7 +27,7 @@ struct TerminalPanel: View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         TerminalSurface(session: session)
             .padding(.leading, 14).padding(.vertical, 12).padding(.trailing, 4)
-            .background(SwiftUI.Color(hex: 0x080C14), in: shape)
+            .background(SwiftUI.Color(hex: 0x121213), in: shape)
             .overlay { if let ended = session.ended { over(ended) } }
             .clipShape(shape)
             .environment(\.colorScheme, .dark)
@@ -38,11 +38,11 @@ struct TerminalPanel: View {
 
     private func over(_ text: String) -> some View {
         VStack(spacing: 14) {
-            Text(text).font(.system(size: 15)).foregroundStyle(Ink.text2).multilineTextAlignment(.center).frame(maxWidth: 320)
-            Button("Open again") { Task { await session.run(on: server, client: model.client) } }.buttonStyle(.soft)
+            Text(text).font(.reading).foregroundStyle(Ink.text2).multilineTextAlignment(.center).frame(maxWidth: 320)
+            Button("Open again") { Task { await session.run(on: server, client: model.client) } }.buttonStyle(.normal)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(SwiftUI.Color(hex: 0x080C14).opacity(0.9))
+        .background(SwiftUI.Color(hex: 0x121213).opacity(0.9))
     }
 }
 
@@ -64,10 +64,10 @@ final class TerminalSession: NSObject {
     override init() {
         super.init()
         view.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
-        view.nativeBackgroundColor = NSColor(SwiftUI.Color(hex: 0x080C14))
-        view.nativeForegroundColor = NSColor(SwiftUI.Color(hex: 0xE9EDF8))
-        view.caretColor = NSColor(SwiftUI.Color(hex: 0xFF9659))
-        view.selectedTextBackgroundColor = NSColor(SwiftUI.Color(hex: 0xFF9659, opacity: 0.35))
+        view.nativeBackgroundColor = NSColor(SwiftUI.Color(hex: 0x121213))
+        view.nativeForegroundColor = NSColor(SwiftUI.Color(hex: 0xD6D6DA))
+        view.caretColor = NSColor(SwiftUI.Color(hex: 0xEDEDEF))
+        view.selectedTextBackgroundColor = NSColor(SwiftUI.Color(hex: 0xFFFFFF, opacity: 0.22))
         view.terminalDelegate = self
     }
 
@@ -92,7 +92,7 @@ final class TerminalSession: NSObject {
                             view.feed(byteArray: ArraySlice(bytes))
                             tell()
                         } else if event.event == "exit" {
-                            ended = "The session on \(server) has ended."
+                            ended = "The session on \(server) has ended"
                             return
                         }
                     }

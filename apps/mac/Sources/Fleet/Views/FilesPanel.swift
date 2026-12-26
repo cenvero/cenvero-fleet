@@ -105,7 +105,7 @@ struct FilesPanel: View {
             list
             footer
         }
-        .overlay { if dropping { RoundedRectangle(cornerRadius: Metrics.field, style: .continuous).strokeBorder(Ink.accent, lineWidth: 2).background(Ink.accent.opacity(0.07), in: RoundedRectangle(cornerRadius: Metrics.field, style: .continuous)).padding(-6).allowsHitTesting(false) } }
+        .overlay { if dropping { RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(Ink.text2, lineWidth: 1.5).background(Ink.hover).allowsHitTesting(false) } }
         .dropDestination(for: Dropped.self) { items, _ in take(items) } isTargeted: { dropping = $0 }
         .task { await browser.start(model.client) }
         .sheet(item: $reading) { Reader(server: server, entry: $0).environment(model) }
@@ -113,37 +113,36 @@ struct FilesPanel: View {
     }
 
     private var crumbs: some View {
-        HStack(spacing: 9) {
-            Button { Task { await browser.goBack(model.client) } } label: { Image(systemName: "chevron.left").font(.system(size: 12, weight: .semibold)).frame(width: 22, height: 28).contentShape(Rectangle()) }
-                .buttonStyle(.plain).disabled(!browser.canGoBack).foregroundStyle(browser.canGoBack ? Ink.text : Ink.text3.opacity(0.5)).help("Back").padding(.trailing, 8)
-            Button { open("/") } label: { Image(systemName: "internaldrive").font(.system(size: 13)) }.buttonStyle(.plain).foregroundStyle(Ink.text2).help("Top folder")
+        HStack(spacing: 6) {
+            Button { Task { await browser.goBack(model.client) } } label: { Image(systemName: "chevron.left").font(.sized(11, .semibold)).frame(width: 20, height: 24).contentShape(Rectangle()) }
+                .buttonStyle(.plain).disabled(!browser.canGoBack).foregroundStyle(browser.canGoBack ? Ink.text2 : Ink.text3.opacity(0.4)).help("Back").accessibilityLabel("Back")
+            Button { open("/") } label: { Text("/").frame(width: 12).contentShape(Rectangle()) }.buttonStyle(.plain).foregroundStyle(Ink.text3).help("Top folder").accessibilityLabel("Top folder")
             ForEach(Array(browser.parts.enumerated()), id: \.offset) { index, part in
-                Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(Ink.text3)
-                Button(part.name) { open(part.path) }.buttonStyle(.plain)
-                    .font(.system(size: 14, weight: index == browser.parts.count - 1 ? .semibold : .regular)).foregroundStyle(index == browser.parts.count - 1 ? Ink.text : Ink.text2).lineLimit(1)
+                if index > 0 { Text("/").foregroundStyle(Ink.text3) }
+                Button(part.name) { open(part.path) }.buttonStyle(.plain).fontWeight(index == browser.parts.count - 1 ? .medium : .regular).foregroundStyle(index == browser.parts.count - 1 ? Ink.text : Ink.text2)
             }
-            Spacer()
+            Spacer(minLength: 8)
             if browser.loading { ProgressView().controlSize(.small) }
-            Button { ask(.folder, "New folder") } label: { Image(systemName: "folder.badge.plus").font(.system(size: 14, weight: .medium)).foregroundStyle(Ink.text2).frame(width: 28, height: 28).contentShape(Rectangle()) }.buttonStyle(.plain).help("New folder").accessibilityLabel("New folder")
+            Button { ask(.folder, "New folder") } label: { Image(systemName: "folder.badge.plus").font(.sized(12.5)).foregroundStyle(Ink.text2).frame(width: 26, height: 24).contentShape(Rectangle()) }.buttonStyle(.plain).help("New folder").accessibilityLabel("New folder")
         }
-        .padding(.horizontal, 12).frame(height: 38).background(Ink.field, in: RoundedRectangle(cornerRadius: 11, style: .continuous)).padding(.bottom, 8)
+        .font(.code()).lineLimit(1).padding(.leading, 10).padding(.trailing, 10).frame(height: 34 * Metrics.zoom).overlay(alignment: .bottom) { Ink.line.frame(height: 1) }
     }
 
     private var list: some View {
         Table(of: FileEntry.self, selection: Binding(get: { browser.selection }, set: { browser.selection = $0 })) {
             TableColumn("Name") { entry in
-                HStack(spacing: 11) {
-                    if entry.isFolder { FolderSign(size: 25).frame(width: 26) } else { Image(systemName: entry.isLink ? "arrow.turn.up.right" : "doc.text").font(.system(size: 15)).foregroundStyle(browser.selection.contains(entry.name) ? AnyShapeStyle(.primary) : AnyShapeStyle(Ink.text3)).frame(width: 26) }
-                    Text(entry.name).lineLimit(1)
+                HStack(spacing: 8) {
+                    Image(systemName: entry.isFolder ? "folder" : entry.isLink ? "arrow.turn.up.right" : "doc").font(.sized(12.5)).foregroundStyle(.secondary).frame(width: 18)
+                    Text(entry.name).lineLimit(1).truncationMode(.middle)
                 }
-                .font(.unit(14, .medium)).padding(.vertical, 6)
+                .font(.reading).padding(.vertical, 3)
             }
-            TableColumn("Size") { entry in Text(entry.isFolder ? "" : entry.size.size).font(.unit(13.5)).foregroundStyle(.secondary) }.width(82).alignment(.trailing)
-            TableColumn("Changed") { Text($0.changed).font(.unit(13.5)).foregroundStyle(.secondary).lineLimit(1) }.width(112).alignment(.trailing)
+            TableColumn("Size") { entry in Text(entry.isFolder ? "" : entry.size.size).font(.reading).monospacedDigit().foregroundStyle(.secondary) }.width(82).alignment(.trailing)
+            TableColumn("Changed") { Text($0.changed).font(.reading).monospacedDigit().foregroundStyle(.secondary).lineLimit(1) }.width(118).alignment(.trailing)
         } rows: {
             ForEach(browser.entries) { entry in TableRow(entry).draggable(Carried(server: server, path: entry.path, name: entry.name, folder: entry.isFolder).text) }
         }
-        .scrollContentBackground(.hidden).alternatingRowBackgrounds(.disabled).padding(.horizontal, -8)
+        .scrollContentBackground(.hidden).alternatingRowBackgrounds(.disabled)
         .contextMenu(forSelectionType: String.self) { names in
             let entries = browser.entries.filter { names.contains($0.name) }
             if let entry = entries.first, entries.count == 1 {
@@ -166,7 +165,7 @@ struct FilesPanel: View {
                 ContentUnavailableView { Label("This folder can’t be shown", systemImage: "folder.badge.questionmark") } description: { Text(problem) } actions: {
                     Button("Try again") { open(browser.path) }
                 }
-                .background(Ink.panel)
+                .background(Ink.ground)
             } else if browser.entries.isEmpty && !browser.loading {
                 ContentUnavailableView("Empty folder", systemImage: "folder", description: Text("Drop files here"))
             }
@@ -175,10 +174,16 @@ struct FilesPanel: View {
 
     private var footer: some View {
         HStack(spacing: 12) {
-            Text(summary).font(.quiet).foregroundStyle(browser.chosen.isEmpty ? Ink.text3 : Ink.text).lineLimit(1)
-            Spacer()
+            Text(summary).font(.reading).monospacedDigit().foregroundStyle(Ink.text2).lineLimit(1)
+            Spacer(minLength: 8)
+            if let moving = model.moving.first(where: { $0.to == server }) {
+                Text("\(moving.title)\(moving.size.map { ", " + $0 } ?? "")").font(.reading).foregroundStyle(Ink.text3).lineLimit(1)
+                Track(value: moving.progress, width: 90)
+                Text(moving.progress.percent).font(.reading).monospacedDigit()
+                Button { model.stop(moving) } label: { Image(systemName: "xmark").font(.sized(9, .bold)) }.buttonStyle(.plain).foregroundStyle(Ink.text3).help("Stop copying").accessibilityLabel("Stop copying")
+            }
             if !browser.chosen.isEmpty {
-                if let other { Button { bring(browser.chosen.map { Carried(server: server, path: $0.path, name: $0.name, folder: $0.isFolder) }, to: other) } label: { Label("Copy to \(other.server.isEmpty ? "this Mac" : other.server)", systemImage: "arrow.right") }.buttonStyle(.pill(.main, 30)) }
+                if let other { Button { bring(browser.chosen.map { Carried(server: server, path: $0.path, name: $0.name, folder: $0.isFolder) }, to: other) } label: { Text("Copy to \(other.server.isEmpty ? "this Mac" : other.server)") } }
                 Menu {
                     Button("Pack into an archive") { compress() }
                     if !server.isEmpty { Button("Download") { download(browser.chosen) } }
@@ -187,7 +192,7 @@ struct FilesPanel: View {
                 } label: { Image(systemName: "ellipsis") }.menuStyle(.button).menuIndicator(.hidden).fixedSize().accessibilityLabel("More for what is selected")
             }
         }
-        .buttonStyle(.pill(.soft, 30)).frame(height: 32).padding(.top, 10)
+        .buttonStyle(.normal).padding(.horizontal, 16).frame(height: 42 * Metrics.zoom).overlay(alignment: .top) { Ink.line.frame(height: 1) }
     }
 
     private var summary: String {
@@ -276,7 +281,7 @@ struct FilesPanel: View {
         model.attempt("Copied to \(where_)") {
             for thing in things {
                 let id = try await client.copy(from: (thing.server, thing.path), to: (target.server, target.child(thing.name)), isFolder: thing.folder)
-                try await model.transfer(id, way: "\(thing.server.isEmpty ? "This Mac" : thing.server) → \(target.server.isEmpty ? "this Mac" : target.server)")
+                try await model.transfer(id, way: "\(thing.server.isEmpty ? "This Mac" : thing.server) to \(target.server.isEmpty ? "this Mac" : target.server)", to: target.server)
             }
             await target.load(target.path, client)
         }
@@ -291,7 +296,7 @@ struct FilesPanel: View {
                 // Never over a file that is there already.
                 var name = entry.name, n = 2
                 while FileManager.default.fileExists(atPath: target.appending(path: name).path) { name = "\(n) " + entry.name; n += 1 }
-                try await model.transfer(try await client.copy(from: (server, entry.path), to: ("", target.appending(path: name).path(percentEncoded: false)), isFolder: entry.isFolder), way: "\(server) → Downloads")
+                try await model.transfer(try await client.copy(from: (server, entry.path), to: ("", target.appending(path: name).path(percentEncoded: false)), isFolder: entry.isFolder), way: "\(server) to Downloads", to: "")
             }
         }
     }
@@ -311,22 +316,22 @@ private struct Reader: View {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(entry.name).font(.heading).lineLimit(1)
-                    Text("\(server), \(entry.size.size)" + (file?.truncated == true ? ", the first 256 KB" : "")).font(.reading).foregroundStyle(Ink.text3)
+                    Text("\(server.isEmpty ? "This Mac" : server), \(entry.size.size)" + (file?.truncated == true ? ", the first 256 KB" : "")).font(.quiet).foregroundStyle(Ink.text3)
                 }
                 Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction).buttonStyle(.soft)
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction).buttonStyle(.normal)
             }
-            .padding(28)
+            .padding(16)
             Group {
                 if let problem { ContentUnavailableView("This file can’t be shown", systemImage: "doc.questionmark", description: Text(problem)) }
                 else if file?.binary == true { ContentUnavailableView("Not a text file", systemImage: "doc", description: Text("Download it to open it on this Mac.")) }
                 else if let file {
-                    ScrollView([.vertical, .horizontal]) { Text(file.content).font(.code(13)).lineSpacing(5).textSelection(.enabled).padding(28).frame(maxWidth: .infinity, alignment: .topLeading) }
+                    ScrollView([.vertical, .horizontal]) { Text(file.content).font(.code(13)).lineSpacing(3).textSelection(.enabled).padding(18).frame(maxWidth: .infinity, alignment: .topLeading) }
                 } else { ProgressView() }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity).foregroundStyle(Ink.text).background(Ink.terminal).environment(\.colorScheme, .dark)
         }
-        .frame(width: 900, height: 660).background(Ink.canvas)
+        .frame(width: 900, height: 660).background(Ink.raised)
         .task {
             guard let client = model.client else { return }
             do { file = try await client.preview(entry.path, server: server) } catch { problem = error.localizedDescription }

@@ -49,6 +49,8 @@ enum Setup: Equatable {
 /// Something that is being copied.
 struct Moving: Identifiable, Equatable {
     var id, title, way: String
+    /// The server it goes to; empty for this Mac.
+    var to = ""
     var progress: Double
     /// How much of how much, if it is known.
     var size: String?
@@ -499,14 +501,14 @@ final class AppModel {
     }
 
     /// Waits for a file transfer.
-    func transfer(_ id: String, way: String = "") async throws {
+    func transfer(_ id: String, way: String = "", to: String = "") async throws {
         guard let client else { return }
         defer { moving.removeAll { $0.id == id } }
         for try await event in try await client.stream("/api/progress", [("id", id)]) {
             guard let now = try? API.decoder().decode(API.Transfer.self, from: Data(event.data.utf8)) else { continue }
             if let error = now.error { throw FleetError(code: "failed", message: error) }
             if now.done { return }
-            let step = Moving(id: id, title: now.label, way: way, progress: now.percent / 100, size: now.words)
+            let step = Moving(id: id, title: now.label, way: way, to: to, progress: now.percent / 100, size: now.words)
             if let i = moving.firstIndex(where: { $0.id == id }) { moving[i] = step } else { moving.append(step) }
         }
     }

@@ -4,74 +4,116 @@
 import FleetKit
 import SwiftUI
 
-/// Everything the app can do, by typing.
+/// Everything there is and everything the app can do, by typing. What concerns
+/// the server that was found comes right after it.
 struct Palette: View {
     @Environment(AppModel.self) private var model
     @State private var chosen = 0
     @FocusState private var typing: Bool
 
     struct Entry: Identifiable {
-        var id: String { title }
-        var symbol, title, hint: String
+        var id: String { group + title + about }
+        var group: String
+        var symbol = ""
+        var sign: Sign.Kind?
+        var title: String
+        var about = ""
+        var keys = ""
+        /// Other words people look for it with.
+        var also = ""
         var action: @MainActor () -> Void
     }
 
-    private var entries: [Entry] {
+    // MARK: What there is
+
+    private func about(_ server: Server) -> [Entry] {
+        let group = "On \(server.name)", jobs = model.jobs, updates = model.updates(server.name)
         var all: [Entry] = []
-        for server in model.servers {
-            all.append(Entry(symbol: "server.rack", title: server.name, hint: server.doing) { model.open(server.name) })
-            all.append(Entry(symbol: "folder", title: "Files on \(server.name)", hint: "") { model.open(server.name, .files) })
-            all.append(Entry(symbol: "arrow.down.circle", title: "Install updates on \(server.name)…", hint: "") { model.jobs.ask("install-updates", on: [server.name], in: model) })
-            all.append(Entry(symbol: "arrow.clockwise", title: "Restart \(server.name)…", hint: "") { model.jobs.ask("restart", on: [server.name], in: model) })
-            if server.hasTerminal { all.append(Entry(symbol: "terminal", title: "Terminal on \(server.name)", hint: "") { model.openTerminal(server.name) }) }
-            if server.health == .offline { all.append(Entry(symbol: "arrow.clockwise", title: "Reconnect \(server.name)", hint: "") { model.reconnect(server.name) }) }
+        if server.health == .offline { all.append(Entry(group: group, symbol: "arrow.clockwise", title: "Reconnect") { model.reconnect(server.name) }) } else {
+            if server.hasTerminal { all.append(Entry(group: group, symbol: "terminal", title: "Open a shell", keys: "⌘T") { model.terminal(on: server.name) }) }
+            all.append(Entry(group: group, symbol: "folder", title: "Browse files", keys: "⇧⌘F") { model.files.begin(server.name); model.show(.files) })
+            if model.features.has("tunnels") { all.append(Entry(group: group, symbol: "point.topleft.down.to.point.bottomright.curvepath", title: "Open a tunnel") { model.tunnelTo = server.name; model.show(.tunnels) }) }
+            all.append(Entry(group: group, symbol: "text.alignleft", title: "Read logs") { model.open(server.name, .logs) })
+            if jobs.can("install-updates", [server]) { all.append(Entry(group: group, symbol: "arrow.down.to.line", title: updates > 0 ? "Install \(updates) updates" : "Install updates", about: "asks first") { jobs.ask("install-updates", on: [server.name], in: model) }) }
+            if jobs.can("restart", [server]) { all.append(Entry(group: group, symbol: "power", title: "Restart", about: "asks first", keys: "⇧⌘R") { jobs.ask("restart", on: [server.name], in: model) }) }
         }
-        for book in model.books.library.playbooks { all.append(Entry(symbol: "book.closed", title: book.title, hint: "Playbook") { model.remembered = .fleet; model.books.open(book.path, in: model); model.show(.automation) }) }
-        for playbook in model.playbooks.library.playbooks { all.append(Entry(symbol: "book.closed", title: "Playbook \(playbook.name)", hint: "Ansible") { model.remembered = .ansible; model.playbooks.choose(playbook.path, in: model); model.show(.automation) }) }
-        all.append(Entry(symbol: "plus", title: "Add a server", hint: "") { model.addingServer = true })
-        all.append(Entry(symbol: "arrow.down.circle", title: "Look for updates on all servers", hint: "") { model.show(.updates); model.jobs.ask("check-updates", on: model.servers.filter { $0.health != .offline }.map(\.name), in: model) })
-        all.append(Entry(symbol: "square.on.square", title: "Compare servers", hint: "") { model.show(.compare) })
-        all.append(Entry(symbol: "ellipsis.curlybraces", title: "Run a command…", hint: "For engineers") { model.show(.run) })
-        let words = model.query.lowercased().split(separator: " ")
-        return Array(all.filter { entry in words.allSatisfy { (entry.title + " " + entry.hint).lowercased().contains($0) } }.prefix(6))
+        return all
     }
+
+    private var things: [Entry] {
+        var all = Destination.all.filter { $0.needs.map(model.features.has) ?? true }.map { place in Entry(group: "Pages", symbol: place.symbol, title: place.title) { model.show(place.page) } }
+        for part in [("Schedules", "schedules", "cron timer nightly"), ("Background jobs", "jobs", "nohup long running"), ("Scripts", "scripts", "automation shell"), ("Templates", "templates", "")] where model.features.has(part.1) {
+            all.append(Entry(group: "Pages", symbol: "clock", title: part.0, about: "Automation", also: part.2) { model.show(.automation) })
+        }
+        for part in [("Access", "tokens", "token permission agent"), ("Secrets", "secrets", "password credentials"), ("Rules", "rules", "policy forbid deny"), ("Keys", "keys", "ssh rotate post-quantum")] where model.features.has(part.1) {
+            all.append(Entry(group: "Pages", symbol: "shield", title: part.0, about: "Security", also: part.2) { model.show(.security) })
+        }
+        all.append(Entry(group: "Do", symbol: "plus", title: "Add a server", keys: "⌘N", also: "new host enroll") { model.addingServer = true })
+        all.append(Entry(group: "Do", symbol: "square.stack", title: "Run a command on several servers", also: "exec ssh all") { model.show(.run) })
+        all.append(Entry(group: "Do", symbol: "square.split.2x1", title: "Compare servers", also: "diff version package") { model.show(.compare) })
+        all.append(Entry(group: "Do", symbol: "arrow.down.to.line", title: "Look for updates on all servers", also: "apt patch upgrade") { model.show(.updates); model.jobs.ask("check-updates", on: model.servers.filter { $0.health != .offline }.map(\.name), in: model) })
+        if model.features.has("backups") { all.append(Entry(group: "Do", symbol: "externaldrive", title: "Back up Fleet now", also: "export save") { model.attempt("Fleet is backed up") { try await model.client?.makeBackup() } }) }
+        for book in model.books.library.playbooks { all.append(Entry(group: "Playbooks", symbol: "list.bullet.rectangle", title: book.title, about: book.name) { model.remembered = .fleet; model.books.open(book.path, in: model); model.show(.automation) }) }
+        for book in model.playbooks.library.playbooks { all.append(Entry(group: "Playbooks", symbol: "list.bullet.rectangle", title: book.name, about: "Ansible") { model.remembered = .ansible; model.playbooks.choose(book.path, in: model); model.show(.automation) }) }
+        for item in model.features.schedules.schedules { all.append(Entry(group: "Elsewhere", symbol: "clock", title: item.name, about: "schedule on \(item.server)", also: item.command) { model.show(.automation) }) }
+        for tunnel in model.features.tunnels { all.append(Entry(group: "Elsewhere", symbol: "point.topleft.down.to.point.bottomright.curvepath", title: tunnel.name, about: "tunnel to \(tunnel.server):\(tunnel.port)") { model.show(.tunnels) }) }
+        for secret in model.features.secrets { all.append(Entry(group: "Elsewhere", symbol: "lock", title: secret.name, about: "secret") { model.show(.security) }) }
+        return all
+    }
+
+    private var entries: [Entry] {
+        let words = model.query.lowercased().split(separator: " ")
+        func fits(_ text: String) -> Bool { let text = text.lowercased(); return words.allSatisfy { text.contains($0) } }
+        let servers = model.servers.map { server in Entry(group: "Servers", sign: server.health == .offline ? .failed : model.insight(for: server.name) != nil ? .warning : .fine, title: server.name, about: [server.doing, server.group].filter { !$0.isEmpty }.joined(separator: ", ")) { model.open(server.name) } }
+        guard !words.isEmpty else { return Array((model.taken.map(about) ?? []) + things.filter { $0.group == "Do" } + servers.prefix(6)).prefix(12).map(\.self) }
+        // Words can name a server and something to do there: "db restart".
+        let named = model.servers.first { server in words.contains { server.name.lowercased().hasPrefix($0) } } ?? model.taken
+        let found = servers.filter { fits("\($0.title) \($0.about)") }.prefix(5), there = named.map(about)?.filter { entry in found.contains { $0.title == named?.name } && words.count == 1 || fits("\(named?.name ?? "") \(entry.title) \(entry.also)") } ?? []
+        return Array((Array(found) + there + things.filter { fits("\($0.title) \($0.about) \($0.also)") }).prefix(13))
+    }
+
+    // MARK: How it looks
 
     var body: some View {
         @Bindable var model = model
         let entries = entries
         VStack(spacing: 0) {
-            HStack(spacing: 18) {
-                Image(systemName: "magnifyingglass").font(.system(size: 22, weight: .medium)).foregroundStyle(.secondary)
-                TextField("Find a server or something to do", text: $model.query).textFieldStyle(.plain).font(.system(size: 24)).focused($typing)
+            HStack(spacing: 11) {
+                Image(systemName: "magnifyingglass").font(.sized(14, .medium)).foregroundStyle(Ink.text3)
+                TextField("Search or run", text: $model.query, prompt: Text("A server, a page, or something to do")).textFieldStyle(.plain).font(.sized(17)).focused($typing)
             }
-            .padding(.horizontal, 30).frame(height: 84)
-            if !entries.isEmpty {
-                VStack(spacing: 2) {
+            .padding(.horizontal, 18).frame(height: 52)
+            Ink.line.frame(height: 1)
+            if entries.isEmpty { Text("Nothing found").font(.reading).foregroundStyle(Ink.text3).padding(18).frame(maxWidth: .infinity, alignment: .leading) } else {
+                VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                        HStack(spacing: 18) {
-                            Image(systemName: entry.symbol).font(.system(size: 17)).frame(width: 24).foregroundStyle(Ink.accent)
-                            Text(entry.title).font(.system(size: 17, weight: .medium))
-                            Spacer()
-                            Text(entry.hint).font(.reading).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                        .padding(.horizontal, 18).frame(height: 56)
-                        .background(index == chosen ? Ink.text.opacity(0.10) : .clear, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                        .contentShape(Rectangle())
-                        .onTapGesture { run(entry) }
+                        if index == 0 || entries[index - 1].group != entry.group { Text(entry.group).font(.label).foregroundStyle(Ink.text3).padding(.horizontal, 12).padding(.top, index == 0 ? 4 : 10).padding(.bottom, 5) }
+                        row(entry, index == chosen).onTapGesture { run(entry) }.onHover { if $0 { chosen = index } }
                     }
                 }
-                .padding(.horizontal, 12).padding(.bottom, 14)
+                .padding(8)
             }
         }
-        .frame(width: 720)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 34, style: .continuous))
-        .shadow(color: .black.opacity(0.35), radius: 40, y: 20)
+        .frame(width: 640).background(Ink.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Ink.edge) }
+        .shadow(color: .black.opacity(0.35), radius: 36, y: 16)
         .onAppear { typing = true }
         .onChange(of: model.query) { chosen = 0 }
         .onKeyPress(.downArrow) { chosen = min(chosen + 1, max(0, entries.count - 1)); return .handled }
         .onKeyPress(.upArrow) { chosen = max(chosen - 1, 0); return .handled }
         .onKeyPress(.escape) { model.paletteOpen = false; return .handled }
         .onSubmit { if entries.indices.contains(chosen) { run(entries[chosen]) } }
+    }
+
+    private func row(_ entry: Entry, _ on: Bool) -> some View {
+        HStack(spacing: 11) {
+            Group { if let sign = entry.sign { Sign(kind: sign) } else { Image(systemName: entry.symbol).font(.sized(13)).foregroundStyle(Ink.text2) } }.frame(width: 18)
+            Text(entry.title)
+            Text(entry.about).foregroundStyle(Ink.text3)
+            Spacer(minLength: 8)
+            Text(on ? "↩" : entry.keys).font(.sized(12)).foregroundStyle(Ink.text3)
+        }
+        .font(.reading).lineLimit(1).padding(.horizontal, 12).frame(height: 35 * Metrics.zoom).background(on ? Ink.picked : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous)).contentShape(Rectangle())
+        .accessibilityElement(children: .combine).accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
     }
 
     private func run(_ entry: Entry) {
