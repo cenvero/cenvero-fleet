@@ -93,7 +93,9 @@ public static class Mapping
     public static IEnumerable<Activity> ToActivities(this Api.Event item)
     {
         var kind = Enum.TryParse<ActivityKind>(item.Kind, ignoreCase: true, out var known) ? known : ActivityKind.Exec;
-        IEnumerable<string?> servers = item.Servers.Count > 0 ? item.Servers : [item.Server.Length > 0 ? item.Server : null];
+        string? own = item.Server.Length > 0 ? item.Server : null;
+        IEnumerable<string?> servers = item.Servers;
+        if (item.Servers.Count == 0) servers = [own];
         return servers.Select(server => new Activity(item.At, kind, server, item.Title, item.Detail));
     }
 
