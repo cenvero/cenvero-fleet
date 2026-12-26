@@ -11,10 +11,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: apps-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   mac-test:
     name: Mac app tests
-    runs-on: xcode-27
+    # The oldest system the app supports; the app itself is built on the newest.
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Test
