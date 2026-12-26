@@ -10,149 +10,148 @@ struct PlaybooksView: View {
     @Environment(AppModel.self) private var model
     @State private var picking = false
 
+    @State private var selected: String?
+
     var body: some View {
-        @Bindable var model = model
-        let books = model.playbooks, both = model.bothKinds, kind = model.kind
-        Page {
-            if kind == .fleet, model.books.draft != nil { BookEditor() }
-            else if kind == .fleet, let book = model.books.book { FleetBook(book: book) }
-            else if kind == .ansible, let playbook = books.playbook { AnsibleBook(playbook: playbook) } else {
-                PageHeader(title: "Playbooks", subtitle: "Work that you write down once and do on as many servers as you like.") {
-                    if both { Switcher(options: [(AppModel.Kind.fleet, "Fleet"), (AppModel.Kind.ansible, "Ansible")], chosen: $model.remembered) }
-                }
-                if kind == .ansible { ansible } else { FleetBooks() }
-            }
+        let books = model.playbooks
+        Group {
+            if model.kind == .fleet, model.books.draft != nil { BookEditor() }
+            else if model.kind == .fleet, let book = model.books.book { FleetBook(book: book) }
+            else if model.kind == .ansible, let book = books.playbook { AnsibleBook(playbook: book) }
+            else if model.kind == .fleet { FleetBooks() }
+            else { ansible }
         }
-        // Installed or changed outside of the app, or servers were added.
         .task(id: model.servers.count) { try? await books.refresh(["ansible.status"]) }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { if case .success(let folder) = $0 { books.add(folder, in: model) } }
     }
 
-    @ViewBuilder private var ansible: some View {
-        let books = model.playbooks
-        if !model.isDemo && model.hello?.features.contains("ansible") == false {
-            Text("Ansible’s playbooks need a newer Fleet. Update the Fleet controller on this Mac, and they show up here.").font(.system(size: 17)).foregroundStyle(Ink.text2)
-        } else if let status = books.status, !status.ready {
-            InstallAnsible(status: status)
-        } else if books.library.playbooks.isEmpty {
-            Beginning(symbol: "folder", text: "Choose the folder your playbooks are in. They stay where they are, and as they are.") { Button("Choose a folder") { picking = true }.buttonStyle(.pill(.main, 52)) }
-        } else {
-            ForEach(books.library.folders) { folder in
-                VStack(alignment: .leading, spacing: 0) {
-                    SectionTitle(folder.name, more: folder.error ?? "").help(folder.path)
-                        .contextMenu { Button("Remove from the library") { model.attempt { try await model.client?.removeLibrary(folder.path); try await books.refresh(["ansible.library"]) } } }
-                    Gallery {
-                        ForEach(folder.playbooks) { playbook in
-                            let bad = ["failed", "error"].contains(playbook.lastRun?.state)
-                            BookCard(symbols: ["book.closed"], title: playbook.name, about: Self.about(playbook), last: playbook.lastRun.map { (bad ? "Failed " : $0.check ? "Tried " : "Ran ") + model.ago($0.createdAt) } ?? "Not run yet", trouble: bad) { books.choose(playbook.path, in: model) }
-                        }
-                        if folder.id == books.library.folders.last?.id { NewCard(title: "Add a folder") { picking = true } }
+    private var ansible: some View {
+        let books = model.playbooks, items = books.library.playbooks
+        return WorkSplit {
+            VStack(spacing: 0) {
+                LibraryBar { Button("Add a folder") { picking = true }.buttonStyle(.normal) }
+                if !model.isDemo && !model.features.has("ansible") {
+                    Beginning(title: "Ansible unavailable", text: "Update the Fleet controller on this Mac") { Button("Settings") { model.settings() }.buttonStyle(.normal) }
+                } else if let status = books.status, !status.ready {
+                    InstallAnsible(status: status)
+                } else {
+                    Rows(items: items, selection: $selected, width: 660, open: { books.choose($0.path, in: model) }) {
+                        Columns { Text("Name").column(); Text("Hosts").column(170); Text("Last run").column(210, end: true) }
+                        if items.isEmpty { Beginning(title: "No playbooks", text: "Choose the folder that contains your playbooks") {
+                            Button("Choose a folder") { picking = true }.buttonStyle(.normal)
+                        } }
+                    } cells: { book in
+                        let failed = ["failed", "error"].contains(book.lastRun?.state ?? "")
+                        Sign(kind: failed ? .failed : .fine).padding(.trailing, 9)
+                        Text(book.name).fontWeight(.medium).column().help(book.path)
+                        Text(hosts(book)).foregroundStyle(Ink.text2).column(170)
+                        Text(book.lastRun.map { (failed ? "Failed " : $0.check ? "Tried " : "Ran ") + model.ago($0.createdAt) } ?? "Not run yet")
+                            .foregroundStyle(failed ? Ink.red : Ink.text3).column(210, end: true)
                     }
                 }
             }
-        }
-    }
-
-    private static func about(_ playbook: Ansible.Library.Entry) -> String {
-        let hosts = Set(playbook.plays.map(\.hosts)).subtracting([""]).sorted()
-        return hosts.isEmpty ? "" : hosts == ["all"] ? "Written for all servers" : "Written for \(hosts.joined(separator: ", "))"
-    }
-}
-
-/// Cards next to each other, as many as fit.
-struct Gallery<Content: View>: View {
-    @ViewBuilder var content: Content
-    var body: some View { LazyVGrid(columns: [GridItem(.adaptive(minimum: 290), spacing: 24, alignment: .top)], alignment: .leading, spacing: 24) { content } }
-}
-
-/// A playbook to open: what it does, and how it went last.
-struct BookCard: View {
-    var symbols: [String]
-    var title, about, last: String
-    var trouble = false
-    var open: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: open) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 8) { ForEach(Array(symbols.prefix(5).enumerated()), id: \.offset) { StepSign(symbol: $0.element, size: 40) } }
-                Text(title).font(.system(size: 22, weight: .semibold)).tracking(-0.4).lineLimit(1).truncationMode(.middle).padding(.top, 24)
-                Text(about).font(.system(size: 15.5)).foregroundStyle(Ink.text2).lineSpacing(3).lineLimit(2).multilineTextAlignment(.leading).padding(.top, 8)
-                Spacer(minLength: 16)
-                Text(last).font(.quiet).foregroundStyle(trouble ? Ink.red : Ink.text3).lineLimit(1)
+        } details: {
+            if let item = items.first(where: { $0.id == selected }) {
+                Part(title: item.name) {
+                    Text(item.path).font(.code()).textSelection(.enabled)
+                    Text(hosts(item)).foregroundStyle(Ink.text2).padding(.vertical, 8)
+                    Button("Open") { books.choose(item.path, in: model) }.buttonStyle(.normal)
+                }
             }
-            .frame(maxWidth: .infinity, alignment: .leading).frame(height: 204).panel(padding: 30, radius: 28, lifted: hovering)
-            .offset(y: hovering ? -2 : 0).contentShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-        }
-        .buttonStyle(.plain).onHover { hovering = $0 }.animation(.smooth(duration: 0.2), value: hovering)
-    }
-}
-
-struct NewCard: View {
-    var title: String
-    var action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
-        Button(action: action) {
-            VStack(spacing: 16) {
-                Image(systemName: "plus").font(.system(size: 26, weight: .light))
-                Text(title).font(.system(size: 18, weight: .semibold))
+            Part(title: "Folders") {
+                ForEach(books.library.folders) { folder in
+                    LibraryFolder(name: folder.name, path: folder.path, error: folder.error) {
+                        model.attempt { try await model.client?.removeLibrary(folder.path); try await books.refresh(["ansible.library"]) }
+                    }
+                }
             }
-            .foregroundStyle(hovering ? Ink.text : Ink.text2).frame(maxWidth: .infinity).frame(height: 264)
-            .overlay { shape.strokeBorder(Ink.text.opacity(hovering ? 0.35 : 0.18), style: StrokeStyle(lineWidth: 1.5, dash: [5, 6])) }.contentShape(shape)
-        }
-        .buttonStyle(.plain).onHover { hovering = $0 }.animation(.smooth(duration: 0.2), value: hovering)
+        }.onAppear { selected = items.first?.id }
+    }
+
+    private func hosts(_ book: Ansible.Library.Entry) -> String {
+        Set(book.plays.map(\.hosts)).subtracting([""]).sorted().joined(separator: ", ")
     }
 }
 
-/// The sign for a kind of step.
-struct StepSign: View {
-    var symbol: String
-    var size: CGFloat = 56
-    var tint = Ink.accent
+struct LibraryBar<Actions: View>: View {
+    @Environment(AppModel.self) private var model
+    @ViewBuilder var actions: Actions
     var body: some View {
-        Image(systemName: symbol).font(.system(size: size * 0.4, weight: .regular)).foregroundStyle(tint)
-            .frame(width: size, height: size).background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: size * 0.34, style: .continuous)).accessibilityHidden(true)
+        @Bindable var model = model
+        HStack(spacing: 8) {
+            if model.bothKinds {
+                Switcher(options: [(AppModel.Kind.fleet, "Fleet"), (.ansible, "Ansible")], chosen: $model.remembered)
+            }
+            Spacer()
+            actions
+        }.padding(.horizontal, Metrics.edge).frame(height: 48 * Metrics.zoom)
     }
 }
 
-/// One of Ansible's playbooks: where it runs, and how it went.
+struct LibraryFolder: View {
+    var name, path: String
+    var error: String?
+    var remove: (() -> Void)?
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(name).lineLimit(1)
+                Spacer()
+                if let remove { Button("Remove", action: remove).buttonStyle(.quiet).accessibilityLabel("Remove \(name) from the library") }
+            }
+            Text(path).font(.code()).foregroundStyle(Ink.text3).textSelection(.enabled)
+            if let error { Text(error).foregroundStyle(Ink.red) }
+        }.padding(.bottom, 8)
+    }
+}
+
 private struct AnsibleBook: View {
     @Environment(AppModel.self) private var model
     var playbook: Ansible.Library.Entry
 
     var body: some View {
         @Bindable var books = model.playbooks
-        PageHeader(title: playbook.name, subtitle: books.run.map { RunWords.story($0, model.ago($0.createdAt)) } ?? "Not run yet") {
-            if books.run?.state == "running" {
-                Button("Stop") { books.stop(in: model) }.buttonStyle(.pill(.soft, 46))
-            } else {
-                Button("Try without changes") { books.start(trial: true, in: model) }.buttonStyle(.pill(.soft, 46)).disabled(books.targets.isEmpty)
-                Button { books.start(trial: false, in: model) } label: { Label("Run", systemImage: "play.fill") }.buttonStyle(.main).disabled(books.targets.isEmpty)
+        VStack(spacing: 0) {
+            Head(text: playbook.name) { Button("All playbooks") { books.close() }.buttonStyle(.quiet).keyboardShortcut(.cancelAction) }
+            WorkSplit(tabs: false) {
+                if let run = books.run { RunResults(run: run).id(run.id) }
+                else {
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            Columns { Text("Play").column(); Text("Hosts").column(180) }
+                            ForEach(Array(playbook.plays.enumerated()), id: \.offset) { _, play in
+                                Line { Text(play.name).column(); Text(play.hosts).foregroundStyle(Ink.text2).column(180) }
+                            }
+                        }
+                    }
+                }
+            } details: {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(Set(playbook.plays.map(\.hosts)).sorted().joined(separator: ", ")).foregroundStyle(Ink.text2)
+                    ServerPicker(chosen: $books.targets)
+                    Text(model.targets(books.targets.sorted())).foregroundStyle(Ink.text2)
+                    Toggle("As root", isOn: $books.asRoot)
+                    if books.run?.state == "running" {
+                        Button("Stop") { books.stop(in: model) }.buttonStyle(.normal)
+                    } else if books.run?.state != "waiting" {
+                        Flow {
+                            Button("Run") { books.start(trial: false, in: model) }.buttonStyle(model.primary)
+                            Button("Try without changes") { books.start(trial: true, in: model) }.buttonStyle(.normal)
+                        }.disabled(books.targets.isEmpty)
+                    }
+                    if !books.runs.isEmpty {
+                        Part(title: "Runs") {
+                            ForEach(books.runs) { run in
+                                Button { books.open(run.id, in: model) } label: { Fact(name: run.state.capitalized, value: model.ago(run.createdAt)) }.buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
             }
         }
         .confirmationDialog(books.question?.text ?? "", isPresented: Binding(get: { books.question != nil }, set: { if !$0 { books.question = nil } })) {
             if let question = books.question { Button("Run it") { books.start(question.request, in: model) } }
-        }
-        HStack(spacing: 18) {
-            ServerPicker(chosen: $books.targets)
-            Text(PlaybooksWords.hosts(playbook)).font(.reading).foregroundStyle(Ink.text3).lineLimit(1)
-            Spacer()
-            Toggle("As root", isOn: $books.asRoot).toggleStyle(.switch).font(.system(size: 16, weight: .medium))
-        }
-        if let run = books.run { RunResults(run: run) } else {
-            Text("Try it without changes first. You see what it would do on every server.").font(.system(size: 17)).foregroundStyle(Ink.text2)
-        }
-    }
-}
-
-private enum PlaybooksWords {
-    static func hosts(_ playbook: Ansible.Library.Entry) -> String {
-        let hosts = Set(playbook.plays.map(\.hosts)).subtracting([""]).sorted()
-        return hosts.isEmpty ? "" : "It is written for \(hosts.joined(separator: ", "))"
+        } message: { Text(model.targets(books.question?.request.servers ?? [])) }
     }
 }
 
@@ -162,7 +161,7 @@ enum RunWords {
         let kind = run.check ? "Trial run" : "Run"
         let bad = run.recap.filter { ["failed", "unreachable"].contains($0.status) }.count
         return switch run.state {
-        case "running": run.currentTask.map { "Now: \($0)" } ?? "\(kind) in progress"
+        case "running": run.currentTask.map { "Running \($0)" } ?? "\(kind) in progress"
         case "waiting": "Waits for approval"
         case "interrupted": "\(kind) \(when), broken off when Fleet stopped"
         case "asking": "Waits for your answer"
@@ -175,148 +174,101 @@ enum RunWords {
     }
 }
 
-/// Every step on every server, and what one of them did.
+
 struct RunResults: View {
-    var run: Ansible.Run
-    @State private var looking: Spot?
-
-    /// One step on one server.
-    struct Spot: Equatable { var task: Int; var server: String }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 44) {
-            if run.state == "waiting" { Waiting(run: run) }
-            if !run.tasks.isEmpty { Matrix(run: run, looking: $looking) }
-            let spot = looking ?? firstProblem
-            if let spot, let task = run.tasks.first(where: { $0.id == spot.task }), let result = task.results?.first(where: { $0.server == spot.server }) {
-                ResultPanel(task: task, result: result)
-            } else if let error = run.error { Text(error).font(.system(size: 17)).foregroundStyle(Ink.red).textSelection(.enabled) }
-        }
-    }
-
-    private var firstProblem: Spot? {
-        for task in run.tasks { if let bad = task.results?.first(where: { ["failed", "unreachable"].contains($0.status) && $0.ignored != true }) { return Spot(task: task.id, server: bad.server) } }
-        return nil
-    }
-}
-
-/// The table itself: signs and words on the ground, no boxes. With many servers
-/// only the signs are left.
-private struct Matrix: View {
-    var run: Ansible.Run
-    @Binding var looking: RunResults.Spot?
-
-    var body: some View {
-        // Few servers share the width; many get narrow columns that scroll.
-        ViewThatFits(in: .horizontal) { table(true); ScrollView(.horizontal) { table(false) } }
-    }
-
-    // Rows and not a Grid, which gives all columns equal shares and then lets the
-    // wider first one run over the edge.
-    private func table(_ wide: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .bottom, spacing: 8) {
-                Color.clear.frame(width: 280, height: 1)
-                ForEach(run.servers, id: \.self) { server in
-                    let bad = run.tasks.contains { $0.results?.contains { $0.server == server && ["failed", "unreachable"].contains($0.status) && $0.ignored != true } == true }
-                    Text(server).foregroundStyle(bad ? Ink.red : Ink.text).lineLimit(1).truncationMode(.middle).padding(.leading, wide ? 14 : 0).fixedSize(horizontal: !wide, vertical: false)
-                        .modifier(Column(wide: wide, alignment: .leading)).help(server)
-                        .rotationEffect(wide ? .zero : .degrees(-50), anchor: .bottomLeading)
-                }
-            }
-            .font(.unit(16, .semibold)).frame(height: wide ? 34 : 100, alignment: .bottom).padding(.bottom, 10)
-            ForEach(run.tasks) { task in
-                HStack(spacing: 8) {
-                    Text(task.name.isEmpty ? task.action ?? "Step" : task.name).font(.system(size: 17, weight: .medium)).lineLimit(2).frame(width: 280, alignment: .leading)
-                    ForEach(run.servers, id: \.self) { server in
-                        let status = Self.status(task, server, run)
-                        Button { looking = .init(task: task.id, server: server) } label: { Cell(status: status, wide: wide, chosen: looking == .init(task: task.id, server: server)) }
-                            .buttonStyle(.plain).disabled(status == "none").accessibilityLabel("\(task.name) on \(server): \(status)")
-                    }
-                }
-                .frame(minHeight: 60)
-                if task.id != run.tasks.last?.id { Ink.line.frame(height: 1) }
-            }
-        }
-    }
-
-    /// Fleet's own playbooks say when a step begins somewhere. Ansible does not:
-    /// there its newest task is the one that is worked on.
-    private static func status(_ task: Ansible.Task, _ server: String, _ run: Ansible.Run) -> String {
-        if let result = task.results?.last(where: { $0.server == server }) {
-            if result.undo?.status == "undone" { return "undone" }
-            return result.status == "running" && task.action == "ask" ? "asking" : result.status
-        }
-        return run.title == nil && !run.isOver && task.id == run.tasks.last?.id ? "running" : "none"
-    }
-
-    /// The same width in every row.
-    private struct Column: ViewModifier {
-        var wide: Bool
-        var alignment: Alignment
-        func body(content: Content) -> some View {
-            if wide { content.frame(minWidth: 124, idealWidth: 124, maxWidth: .infinity, alignment: alignment) } else { content.frame(width: 46, alignment: alignment) }
-        }
-    }
-
-    private struct Cell: View {
-        var status: String
-        var wide, chosen: Bool
-        @State private var hovering = false
-
-        private var look: (symbol: String, text: String, color: Color) {
-            switch status {
-            case "ok": ("checkmark", "As it was", Ink.text3)
-            case "changed": ("checkmark", "Changed", Ink.accent)
-            case "skipped": ("minus", "Skipped", Ink.text3)
-            case "failed": ("xmark", "Failed", Ink.red)
-            case "unreachable": ("bolt.slash.fill", "No answer", Ink.red)
-            case "running": ("ellipsis", "Working", Ink.accent)
-            case "asking": ("bubble.left", "Asks you", Ink.accent)
-            case "undone": ("arrow.uturn.backward", "Taken back", Ink.text2)
-            default: ("circle.fill", "", Ink.text3.opacity(0.3))
-            }
-        }
-
-        var body: some View {
-            HStack(spacing: 11) {
-                Image(systemName: look.symbol).font(.system(size: status == "none" ? 5 : 13, weight: .bold)).symbolEffect(.variableColor.iterative, isActive: status == "running").frame(width: 16)
-                if wide && !look.text.isEmpty { Text(look.text).font(.reading).lineLimit(1) }
-            }
-            .foregroundStyle(look.color).padding(.horizontal, wide ? 14 : 0)
-            .frame(minHeight: 42).modifier(Column(wide: wide, alignment: wide ? .leading : .center))
-            .background(["failed", "unreachable"].contains(status) ? Ink.red.opacity(chosen ? 0.22 : 0.13) : chosen ? Ink.text.opacity(0.11) : hovering ? Ink.text.opacity(0.05) : .clear, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .contentShape(Rectangle()).onHover { hovering = $0 }
-        }
-    }
-}
-
-/// What one step did on one server.
-private struct ResultPanel: View {
     @Environment(AppModel.self) private var model
-    var task: Ansible.Task
-    var result: Ansible.Result
+    var run: Ansible.Run
+    @State private var selected: String?
+
+    private struct Result: Identifiable {
+        var task: Ansible.Task
+        var server: String
+        var status: String
+        var result: Ansible.Result?
+        var id: String { "\(task.id)/\(server)" }
+        var failed: Bool { ["failed", "unreachable"].contains(status) || result?.undo?.status == "failed" }
+        var sign: Sign.Kind {
+            if failed { return .failed }
+            switch status {
+            case "running": return .running
+            case "asking": return .warning
+            case "pending": return .waiting
+            case "skipped": return .fine
+            default: return .done
+            }
+        }
+    }
+
+    private var rows: [Result] {
+        run.tasks.flatMap { task in
+            run.servers.map { server in
+                let result = task.results?.last { $0.server == server }
+                var status = result?.status ?? (run.title == nil && !run.isOver && task.id == run.tasks.last?.id ? "running" : run.isOver ? "–" : "pending")
+                if result?.undo?.status == "undone" { status = "taken back" }
+                if status == "running" && task.action == "ask" { status = "asking" }
+                return Result(task: task, server: server, status: status, result: result)
+            }
+        }
+    }
 
     var body: some View {
-        let bad = ["failed", "unreachable"].contains(result.status)
-        VStack(alignment: .leading, spacing: 20) {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(bad ? "\(result.server) failed at “\(task.name)”" : "“\(task.name)” on \(result.server)").font(.title).tracking(-0.45).foregroundStyle(bad ? Ink.red : Ink.text).fixedSize(horizontal: false, vertical: true)
-                    if let message = result.message { Text(message).font(.system(size: 16)).foregroundStyle(Ink.text2).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
-                    if let undo = result.undo { Label(undo.message ?? (undo.status == "undone" ? "Taken back" : undo.status == "failed" ? "Could not be taken back" : "Nothing to take back"), systemImage: "arrow.uturn.backward").font(.system(size: 16)).foregroundStyle(undo.status == "failed" ? Ink.red : Ink.text2) }
-                }
-                Spacer(minLength: 20)
-                Button("See it in Activity") { model.show(.activity) }.buttonStyle(.pill(.soft, 42))
-                if result.status == "unreachable" { Button("Try to reconnect") { model.reconnect(result.server) }.buttonStyle(.hot) } else { Button("Open \(result.server)") { model.open(result.server) }.buttonStyle(.pill(.soft, 42)) }
+        let items = rows
+        VStack(spacing: 0) {
+            if run.state == "waiting" { waiting }
+            if run.state == "asking" { AskBanner(run: run) }
+            Head(RunWords.story(run, model.ago(run.createdAt)))
+            if let error = run.error { Text(error).foregroundStyle(Ink.red).textSelection(.enabled) }
+            Rows(items: items, selection: $selected, width: 600) {
+                Columns { Text("Step").column(); Text("Server").column(140); Text("State").column(130); Text("Time").column(96, end: true) }
+            } cells: { item in
+                Sign(kind: item.sign).padding(.trailing, 9)
+                Text(item.task.name.isEmpty ? item.task.action ?? "Step" : item.task.name).column()
+                Text(item.server).foregroundStyle(Ink.text2).column(140)
+                Text(item.status.capitalized).foregroundStyle(item.failed ? Ink.red : Ink.text2).column(130)
+                Text(item.result?.durationMs.map { "\($0) ms" } ?? "–").foregroundStyle(Ink.text3).column(96, end: true)
             }
-            if result.hidden == true { Label("The playbook keeps this result secret.", systemImage: "eye.slash").font(.reading).foregroundStyle(Ink.text3) }
-            if let diff = result.diff { Difference(text: diff) }
-            let said = [result.stdout, result.stderr].compactMap(\.self).filter { !$0.isEmpty }.joined(separator: "\n")
-            if !said.isEmpty { DisclosureGroup("Details") { Details(text: said).padding(.top, 10) }.font(.reading).foregroundStyle(Ink.text2) }
+            if let item = items.first(where: { $0.id == selected }), let result = item.result {
+                Ink.line.frame(height: 1)
+                ScrollView { details(item.task, result).padding(Metrics.edge) }.frame(maxHeight: 230 * Metrics.zoom)
+            }
         }
-        .padding(.horizontal, 32).padding(.vertical, 30).frame(maxWidth: .infinity, alignment: .leading)
-        .background(bad ? Ink.red.opacity(0.11) : Ink.panel, in: RoundedRectangle(cornerRadius: Metrics.hero, style: .continuous))
+        .onAppear { selected = items.first { $0.failed && $0.result?.ignored != true }?.id }
+    }
+
+    private func details(_ task: Ansible.Task, _ result: Ansible.Result) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("\(task.name) · \(model.target(result.server))").font(.heading)
+            if result.hidden == true { Text("The playbook keeps this result secret").foregroundStyle(Ink.text3) }
+            else {
+                if let message = result.message { Text(message).textSelection(.enabled) }
+                if let undo = result.undo { Text(undo.message ?? undo.status.capitalized).foregroundStyle(undo.status == "failed" ? Ink.red : Ink.text2) }
+                if let diff = result.diff { Text(verbatim: diff).font(.code()).textSelection(.enabled) }
+                let said = [result.stdout, result.stderr].compactMap(\.self).joined(separator: "\n")
+                if !said.isEmpty { DisclosureGroup("Details") { Text(verbatim: said).font(.code()).textSelection(.enabled) } }
+            }
+            HStack {
+                Button("Activity") { model.show(.activity) }
+                Button("Open \(result.server)") { model.open(result.server) }
+                if result.status == "unreachable" { Button("Reconnect") { model.reconnect(result.server) } }
+            }.buttonStyle(.normal)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var waiting: some View {
+        HStack(spacing: 8) {
+            Sign(kind: .warning)
+            Text("\(Wording.who(run.requestedBy)) asks to run on \(model.targets(run.servers))")
+            Spacer()
+            Button("Reject") { decide(false) }.buttonStyle(.normal)
+            Button("Approve") { decide(true) }.buttonStyle(model.primary)
+        }.padding(.horizontal, Metrics.edge).frame(minHeight: 40).background(Ink.amber.opacity(0.10))
+    }
+
+    private func decide(_ yes: Bool) {
+        model.attempt {
+            if model.kind == .fleet { try await model.client?.decideBook(run.id, approve: yes) }
+            else { try await model.client?.decidePlaybook(run.id, approve: yes); model.playbooks.open(run.id, in: model) }
+        }
     }
 }
 
@@ -325,72 +277,27 @@ private struct InstallAnsible: View {
     var status: Ansible.Status
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 26) {
-            VStack(alignment: .leading, spacing: 24) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
                 if status.install.state == "running" {
-                    HStack(spacing: 12) { ProgressView().controlSize(.small); Text("Installing Ansible").font(.title) }
-                    // About as many lines as the installation prints.
-                    ProgressView(value: min(0.96, Double(status.install.log.count) / 34)).tint(Ink.accent).animation(.smooth, value: status.install.log.count)
-                    Text("This takes about a minute. You can go on with something else.").font(.reading).foregroundStyle(Ink.text2)
-                    if !status.install.log.isEmpty { DisclosureGroup("Details") { Details(text: status.install.log.joined(separator: "\n")).padding(.top, 8) }.font(.reading) }
+                    Head(text: "Installing Ansible") { Sign(kind: .running) }
+                    DisclosureGroup("Details") { Text(status.install.log.joined(separator: "\n")).font(.code()).textSelection(.enabled) }.padding(Metrics.edge)
                 } else {
                     ForEach(status.checks) { check in
                         let words = check.words(installable: status.installable)
-                        HStack(alignment: .firstTextBaseline, spacing: 18) {
-                            Image(systemName: check.ok ? "checkmark.circle.fill" : "circle").foregroundStyle(check.ok ? Ink.green : Ink.text3)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(words.title).font(.system(size: 17, weight: .semibold))
-                                if let more = words.more { Text(more).font(.reading).foregroundStyle(Ink.text2).textSelection(.enabled) }
-                            }
+                        Line {
+                            Sign(kind: check.ok ? .done : .waiting).padding(.trailing, 9)
+                            Text(words.title)
                         }
+                        if let more = words.more { Text(more).foregroundStyle(Ink.text2).textSelection(.enabled).padding(.horizontal, Metrics.edge) }
                     }
-                    if let error = status.install.error { Text(error).font(.reading).foregroundStyle(Ink.red).textSelection(.enabled) }
+                    if let error = status.install.error { Text(error).foregroundStyle(Ink.red).textSelection(.enabled).padding(Metrics.edge) }
                     if status.supported && status.installable {
-                        HStack(spacing: 24) {
-                            Button("Install Ansible") { model.playbooks.install(in: model) }.buttonStyle(.pill(.main, 52))
-                            Text("From its makers at pypi.org, into a folder of its own. Nothing else on this Mac changes.").font(.reading).foregroundStyle(Ink.text3)
-                        }
-                        .padding(.top, 6)
+                        Button("Install Ansible") { model.playbooks.install(in: model) }.buttonStyle(model.primary).padding(Metrics.edge)
                     }
                 }
-            }
-            .frame(maxWidth: 760, alignment: .leading)
-            Text("Ansible is a trademark of Red Hat, Inc. Fleet is not affiliated with it.").font(.quiet).foregroundStyle(Ink.text3)
-        }
-    }
-}
-
-private struct Difference: View {
-    var text: String
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(text.split(separator: "\n", omittingEmptySubsequences: false).prefix(200).enumerated()), id: \.offset) { _, line in
-                let added = line.hasPrefix("+") && !line.hasPrefix("+++"), removed = line.hasPrefix("-") && !line.hasPrefix("---")
-                Text(line.isEmpty ? " " : String(line)).font(.code(13.5)).foregroundStyle(added ? Ink.green : removed ? Ink.red : Ink.text2)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 24).padding(.vertical, 3)
-                    .background(added ? Ink.green.opacity(0.10) : removed ? Ink.red.opacity(0.10) : .clear)
+                Text("Ansible is a trademark of Red Hat, Inc. Fleet is not affiliated with it.").font(.quiet).foregroundStyle(Ink.text3).padding(Metrics.edge)
             }
         }
-        .padding(.vertical, 18).textSelection(.enabled)
-        .background(Ink.terminal, in: RoundedRectangle(cornerRadius: 18, style: .continuous)).environment(\.colorScheme, .dark)
-    }
-}
-
-private struct Waiting: View {
-    @Environment(AppModel.self) private var model
-    var run: Ansible.Run
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 24) {
-            StepSign(symbol: "checkmark.circle", size: 56)
-            VStack(alignment: .leading, spacing: 5) {
-                Text("This run waits for a yes").font(.title).tracking(-0.45)
-                Text("Asked by \(Wording.who(run.requestedBy)), to run on \(run.servers.joined(separator: ", ")). If the playbook changes before that, the yes no longer counts.").font(.system(size: 16)).foregroundStyle(Ink.text2).fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 20)
-            Button("Reject") { model.attempt("Rejected") { try await model.client?.decidePlaybook(run.id, approve: false) } }.buttonStyle(.pill(.soft, 46))
-            Button("Approve and run") { model.attempt { try await model.client?.decidePlaybook(run.id, approve: true); model.playbooks.open(run.id, in: model) } }.buttonStyle(.main)
-        }
-        .panel(padding: 30, radius: Metrics.hero)
     }
 }

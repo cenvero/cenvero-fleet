@@ -68,6 +68,13 @@ final class AppModel {
     /// The parts of a server's page.
     enum Part: String, CaseIterable { case overview = "Summary", services = "Services", files = "Files", logs = "Logs", network = "Network", health = "Health", changes = "Changed files" }
 
+    enum Automation: String, CaseIterable { case playbooks, schedules, jobs, scripts, templates }
+    enum Security: String, CaseIterable { case access = "tokens", secrets, rules, keys, log }
+    var automation = Automation.playbooks
+    var security = Security.access
+    var comparison: Set<String> = []
+    var newAccess = false
+    var guardedServer: String?
     var setup: Setup = .looking
     /// False while a lost connection is being restored.
     var online = true
@@ -97,7 +104,7 @@ final class AppModel {
     }
     /// When the readings came in.
     private(set) var read = Date.now
-    var remembered = Kind(rawValue: UserDefaults.standard.string(forKey: "playbooks") ?? "") ?? .fleet { didSet { UserDefaults.standard.set(remembered.rawValue, forKey: "playbooks") } }
+    var remembered = Kind(rawValue: UserDefaults.standard.string(forKey: "playbooks") ?? "") ?? .fleet { didSet { automation = .playbooks; UserDefaults.standard.set(remembered.rawValue, forKey: "playbooks") } }
     var paletteOpen = false
     var query = ""
     var addingServer = false
@@ -200,7 +207,14 @@ final class AppModel {
     private var ahead: [Place] = []
     private var here: Place {
         get { Place(page: page, path: path, part: part) }
-        set { if newValue.page != page { marked = [] }; (page, path, part) = (newValue.page, newValue.path, newValue.part) }
+        set {
+            if newValue.page != page {
+                if newValue.page == .run && !marked.isEmpty && runner.phase != .running { runner.targets = marked }
+                if newValue.page == .compare { comparison = marked }
+                marked = []
+            }
+            (page, path, part) = (newValue.page, newValue.path, newValue.part)
+        }
     }
     private func go(to place: Place) {
         guard place != here else { return }
@@ -216,7 +230,7 @@ final class AppModel {
     var kind: Kind { bothKinds ? remembered : .ansible }
 
     /// Whether a playbook is open on its page: it is closed before one leaves.
-    private var bookOpen: Bool { path.isEmpty && page == .automation && (kind == .ansible ? playbooks.chosen != nil : books.book != nil && books.draft == nil) }
+    private var bookOpen: Bool { path.isEmpty && page == .automation && automation == .playbooks && (kind == .ansible ? playbooks.chosen != nil : books.book != nil && books.draft == nil) }
     var canGoBack: Bool { bookOpen || !before.isEmpty }
     var canGoForward: Bool { !ahead.isEmpty }
     func goBack() {
@@ -547,7 +561,11 @@ final class Runner {
     /// Why it broke off, when it did.
     private(set) var problem: (any Error)?
     /// The daemon wants a yes before this one.
-    var question: String?
+    struct Question {
+        var message, command: String
+        var servers: [String]
+    }
+    var question: Question?
     var client: FleetClient?
     private var id: String?
     private var following: Task<Void, Never>?
@@ -575,15 +593,16 @@ final class Runner {
             : "\(ran) on \(asked.count == 1 ? asked[0] : "\(asked.count) servers")" + (phase == .done ? ", \(seconds.formatted(.number.precision(.fractionLength(1)))) seconds" : "")
     }
 
-    func run(in model: AppModel, confirmed: Bool = false) {
-        guard let client, !command.trimmingCharacters(in: .whitespaces).isEmpty, !targets.isEmpty else { return }
-        let (command, servers) = (command, targets.sorted())
+    func run(in model: AppModel, confirming request: Question? = nil) {
+        let command = request?.command ?? self.command
+        let servers = request?.servers ?? targets.sorted()
+        guard let client, !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !servers.isEmpty else { return }
         model.attempt {
             do {
-                let id = try await client.run(command, on: servers, confirmed: confirmed)
+                let id = try await client.run(command, on: servers, confirmed: request != nil)
                 self.follow(id, command: command, servers: servers, in: model)
             } catch let error as FleetError where error.code == "confirm-required" {
-                self.question = error.message
+                self.question = Question(message: error.message, command: command, servers: servers)
             }
         }
     }
@@ -597,7 +616,7 @@ final class Runner {
         guard let client else { return }
         following?.cancel()
         self.id = id
-        withAnimation(.smooth) { (ran, asked, pending, groups, phase, problem) = (command, servers, servers, [], .running, nil) }
+        (ran, asked, pending, groups, phase, problem) = (command, servers, servers, [], .running, nil)
         following = Task {
             do {
                 for try await event in try await client.stream("/api/app/exec/stream", [("id", id)]) where ["group", "result", "done"].contains(event.event) {
@@ -605,13 +624,11 @@ final class Runner {
                     let now = try await client.exec(id)
                     // Another command may have been started while this answer was on its way.
                     guard self.id == id else { return }
-                    withAnimation(.smooth) {
-                        groups = (now.groups ?? []).map(AnswerGroup.init)
-                        pending = now.pending ?? []
-                        if now.state != "running" {
-                            phase = now.state == "done" ? .done : .cancelled
-                            seconds = (now.endedAt ?? .now).timeIntervalSince(now.startedAt)
-                        }
+                    groups = (now.groups ?? []).map(AnswerGroup.init)
+                    pending = now.pending ?? []
+                    if now.state != "running" {
+                        phase = now.state == "done" ? .done : .cancelled
+                        seconds = (now.endedAt ?? .now).timeIntervalSince(now.startedAt)
                     }
                     if now.state != "running" { return }
                 }

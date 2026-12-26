@@ -11,9 +11,19 @@ struct DemoFeatures {
     }
     private static func at(_ hours: Double) -> String { Demo.now.addingTimeInterval(hours * 3600).formatted(.iso8601) }
     /// The next time the clock shows this hour.
-    private static func next(_ hour: Int, _ minute: Int = 0) -> String {
-        (Calendar.current.nextDate(after: Demo.now, matching: DateComponents(hour: hour, minute: minute), matchingPolicy: .nextTime) ?? Demo.now).formatted(.iso8601)
+    private static func next(_ hour: Int, _ minute: Int = 0, days: Int = 0) -> String {
+        let start = Calendar.current.date(byAdding: .day, value: days, to: Demo.now) ?? Demo.now
+        return (Calendar.current.nextDate(after: start, matching: DateComponents(hour: hour, minute: minute), matchingPolicy: .nextTime) ?? Demo.now).formatted(.iso8601)
     }
+
+    static let installProgress: [String: Double] = ["web-02": 0.5]
+    static let versions = ["nginx": "1.30.2", "openssl": "3.5.4", "tzdata": "2026c"]
+
+    let accessHistory: [Feature.LogEntry] = decoded(#"""
+    [{"id":"a1","at":"\#(at(-0.066))","who":"Build assistant","action":"logs nginx","server":"build-01"},
+     {"id":"a2","at":"\#(at(-0.083))","who":"Build assistant","action":"service list","server":"build-01"},
+     {"id":"a3","at":"\#(at(-1.65))","who":"Build assistant","action":"logs runner","server":"build-01"}]
+    """#)
 
     let glance: Feature.Glance = decoded(#"""
     {"tunnels":{"open":3,"first":{"name":"Shop website","server":"web-01","port":80,"local_port":8080}},"schedules":{"total":4,"next":{"name":"sales-report","server":"web-01","at":"\#(next(0))"}},
@@ -31,23 +41,30 @@ struct DemoFeatures {
     let tunnels: [Feature.Tunnel] = decoded(#"""
     [{"id":"t1","name":"Shop website","server":"web-01","host":"127.0.0.1","port":80,"local_port":8080,"state":"open","since":"\#(at(-2))","keep":true,"connections":2,"sent":120400,"received":8812000},
      {"id":"t2","name":"Build reports","server":"build-01","host":"127.0.0.1","port":3000,"local_port":9090,"state":"open","since":"\#(at(-0.6))","keep":false,"connections":0,"sent":4100,"received":92000},
-     {"id":"t3","name":"Cache","server":"cache-01","host":"127.0.0.1","port":6379,"local_port":6380,"state":"open","since":"\#(at(-26))","keep":true,"connections":1,"sent":880000,"received":1200000}]
+     {"id":"t3","name":"Cache","server":"cache-01","host":"127.0.0.1","port":6379,"local_port":6380,"state":"open","since":"\#(at(-26))","keep":true,"connections":1,"sent":880000,"received":1200000},
+     {"id":"t4","name":"Old database","server":"backup-01","host":"127.0.0.1","port":5432,"local_port":15432,"state":"failed","error":"Server unreachable, tries again in 40 s"}]
     """#)
-    let listeners: [Feature.Listener] = decoded(#"[{"port":5432,"name":"PostgreSQL","program":"postgres"},{"port":6432,"name":"PgBouncer","program":"pgbouncer"},{"port":9100,"name":"Readings","program":"node_exporter","web":true}]"#)
+    let listeners: [Feature.Listener] = decoded(#"[{"port":5432,"name":"PostgreSQL","program":"postgres"},{"port":6432,"name":"PgBouncer","program":"pgbouncer"},{"port":9100,"name":"node_exporter","program":"node_exporter","web":true}]"#)
 
     let schedules: Feature.Schedules = decoded(#"""
     {"schedules":[{"server":"web-01","name":"sales-report","schedule":"0 0 * * *","command":"/srv/shop/report.sh","words":"Every day at midnight","next":["\#(next(0))"],"managed":true},
-      {"server":"db-01","name":"backup-database","schedule":"0 2 * * *","command":"/usr/local/bin/backup-postgres","words":"Every day at 02:00","next":["\#(next(2))"],"managed":true},
+      {"server":"db-01","name":"backup-database","schedule":"0 2 * * *","command":"/usr/local/bin/backup-postgres --all","words":"Every day at 02:00","next":["\#(next(2))","\#(next(2, days: 1))"],"managed":true},
       {"server":"web-01","name":"renew-certificates","schedule":"0 3 * * *","command":"certbot renew -q","words":"Every day at 03:00","next":["\#(next(3))"],"managed":true},
       {"server":"backup-02","name":"clean-up","schedule":"30 4 * * 0","command":"find /backup -mtime +30 -delete","words":"Every Sunday at 04:30","next":["\#(next(4, 30))"],"managed":true}],
      "servers":[{"server":"db-01","as_of":"\#(at(-0.1))"}],"refreshing":false}
     """#)
     let jobs: [Feature.BackgroundJob] = decoded(#"""
     [{"id":7,"name":"Import the catalog","server":"queue-01","command":"/srv/shop/import.sh --all","status":"running","exit_code":0,"started":"\#(at(-0.3))"},
-     {"id":6,"name":"Rebuild the search index","server":"db-01","command":"reindexdb shop","status":"done","exit_code":0,"started":"\#(at(-5))","finished":"\#(at(-4.6))"}]
+     {"id":6,"name":"Rebuild the search index","server":"db-01","command":"reindexdb shop","status":"done","exit_code":0,"started":"\#(at(-5))","finished":"\#(at(-4.6))"},
+     {"id":5,"name":"backup-database","server":"db-01","command":"/usr/local/bin/backup-postgres --all","status":"done","exit_code":0,"started":"\#(at(-12.6833))","finished":"\#(at(-12.3833))"},
+     {"id":4,"name":"backup-database","server":"db-01","command":"/usr/local/bin/backup-postgres --all","status":"done","exit_code":0,"started":"\#(at(-36.6833))","finished":"\#(at(-36.4))"},
+     {"id":3,"name":"backup-database","server":"db-01","command":"/usr/local/bin/backup-postgres --all","status":"done","exit_code":0,"started":"\#(at(-60.6833))","finished":"\#(at(-60.4))"},
+     {"id":2,"name":"sales-report","server":"web-01","command":"/srv/shop/report.sh","status":"done","exit_code":0,"started":"\#(at(-14.6833))","finished":"\#(at(-14.6719))"},
+     {"id":1,"name":"renew-certificates","server":"web-01","command":"certbot renew -q","status":"done","exit_code":0,"started":"\#(at(-11.6833))","finished":"\#(at(-11.6821))"},
+     {"id":0,"name":"clean-up","server":"backup-02","command":"find /backup -mtime +30 -delete","status":"failed","exit_code":1,"started":"\#(at(-10.1833))","finished":"\#(at(-10.18))"}]
     """#)
     let guards: [Feature.Guard] = decoded(#"[{"id":"web-02-1","title":"New firewall rules","server":"web-02","state":"waiting","command":"ufw allow from 10.0.0.0/8 to any port 22","undo":"ufw delete allow from 10.0.0.0/8 to any port 22","until":"\#(at(0.0756))","created":"\#(at(-0.008))"}]"#)
-    let scripts: [Feature.Script] = decoded(#"[{"name":"backup-postgres","title":"Back up PostgreSQL","lines":14,"changed":"\#(at(-200))"},{"name":"renew-certificates","title":"Renew certificates","lines":6,"changed":"\#(at(-900))"},{"name":"who-is-here","title":"Who is signed in","lines":3,"changed":"\#(at(-40))"}]"#)
+    let scripts: [Feature.Script] = decoded(#"[{"name":"backup-postgres","title":"Back up PostgreSQL","text":"/usr/local/bin/backup-postgres --all","lines":1,"changed":"\#(at(-200))"},{"name":"renew-certificates","title":"Renew certificates","text":"certbot renew -q","lines":1,"changed":"\#(at(-900))"},{"name":"who-is-here","title":"Who is signed in","text":"who","lines":1,"changed":"\#(at(-40))"}]"#)
     let templates: [Feature.Template] = decoded(#"[{"name":"web","description":"Web server basics","services":2,"ports":[80,443],"used_by":["web-01","web-02","web-03"]},{"name":"database","description":"PostgreSQL with daily backups","services":3,"ports":[5432],"used_by":["db-01"]}]"#)
 
     let secrets: [Feature.Secret] = decoded(#"""

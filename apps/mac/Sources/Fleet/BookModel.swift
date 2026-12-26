@@ -166,7 +166,7 @@ final class BookModel {
                 model.say("Saved")
             } catch let error as FleetError where error.code == "bad-playbook" {
                 mistake = error
-                if let step = error.step, draft.steps.indices.contains(step) { withAnimation(.smooth) { openStep = draft.steps[step].id } }
+                if let step = error.step, draft.steps.indices.contains(step) { openStep = draft.steps[step].id }
             } catch { model.report(error) }
         }
     }
@@ -201,18 +201,18 @@ final class BookModel {
         var fields: [String: Playbook.Value] = [:]
         for field in kind.fields { if let value = field.default { fields[field.id] = value } }
         let step = Playbook.Step(name: kind.title, kind: kind.kind, fields: fields)
-        withAnimation(.smooth) { draft?.steps.append(step); openStep = step.id }
+        draft?.steps.append(step); openStep = step.id
     }
 
     /// Moves a step to the place of another one.
     func move(_ id: UUID, to target: UUID) {
         guard var steps = draft?.steps, let from = steps.firstIndex(where: { $0.id == id }), let to = steps.firstIndex(where: { $0.id == target }), from != to else { return }
         steps.insert(steps.remove(at: from), at: to)
-        withAnimation(.smooth) { draft?.steps = steps }
+        draft?.steps = steps
     }
     func move(_ id: UUID, by places: Int) {
         guard let steps = draft?.steps, let from = steps.firstIndex(where: { $0.id == id }), steps.indices.contains(from + places) else { return }
         move(id, to: steps[from + places].id)
     }
-    func delete(_ id: UUID) { withAnimation(.smooth) { draft?.steps.removeAll { $0.id == id } } }
+    func delete(_ id: UUID) { draft?.steps.removeAll { $0.id == id } }
 }

@@ -10,36 +10,61 @@ struct CompareView: View {
     @State private var what = "system"
     @State private var program = ""
     @State private var chosen: Set<String> = []
+    @State private var selected: [String]?
+    private struct Match: Identifiable {
+        var id: [String] { servers }
+        var answer: String
+        var servers: [String]
+        var failed = false
+    }
 
     private var choices: [Job.Offer.Choice] { model.jobs.offer("compare")?.params?.first { $0.id == "what" }?.choices ?? [] }
 
     var body: some View {
         let run = model.jobs.last("compare"), results = run?.results ?? [], answers = Job.answers(results)
         let silent = results.filter { $0.state.isOver && $0.state != .done }
-        Page {
+        WorkSplit {
             if choices.isEmpty {
-                PageHeader(title: "Comparing needs a newer Fleet", subtitle: "Update the Fleet controller on this Mac, and it shows up here.")
+                Beginning(title: "Compare unavailable", text: "Update the Fleet controller on this Mac") { Button("Settings") { model.settings() }.buttonStyle(.normal) }
             } else {
-                PageHeader(title: title(run, answers), subtitle: subtitle(run))
-                HStack(spacing: 14) {
-                    Switcher(options: choices.map { ($0.id, $0.title) }, chosen: $what)
-                    if what == "package" { TextField("Program", text: $program, prompt: Text("Such as nginx")).typed().frame(maxWidth: 220).onSubmit(go) }
-                    Spacer(minLength: 0)
-                    ServerPicker(chosen: $chosen)
-                    Button("Compare", action: go).buttonStyle(.main).disabled(chosen.isEmpty || (what == "package" && program.trimmingCharacters(in: .whitespaces).isEmpty) || run?.isOver == false)
+                let matches = answers.map { Match(answer: $0.text, servers: $0.servers) }
+                let missing = silent.isEmpty ? [] : [Match(answer: "No answer", servers: silent.map(\.server), failed: true)]
+                Rows(items: matches + missing, selection: $selected, open: { match in
+                    if let name = match.servers.first, match.servers.count == 1 { model.open(name) }
+                }) {
+                    Head(title(run, answers), more: subtitle(run))
+                    if let run, !run.isOver { Head(text: "Asking \(run.total) servers") { Track(value: run.progress) } }
+                    Columns { Text("Answer").column(); Text("Servers").column(); Text("Count").column(66, end: true) }
+                } cells: { match in
+                    HStack(spacing: 9) {
+                        Sign(kind: match.failed ? .failed : .fine)
+                        Text(match.answer).font(.code()).textSelection(.enabled)
+                    }.column()
+                    Text(match.servers.joined(separator: ", ")).column().foregroundStyle(Ink.text2)
+                    Text("\(match.servers.count)").column(66, end: true)
                 }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 360), spacing: 24, alignment: .top)], alignment: .leading, spacing: 24) {
-                    ForEach(answers) { answer in
-                        let odd = answers.count > 1 && answers[0].servers.count > 1 && answer != answers[0]
-                        card(answer.text, note: odd ? "Different" : nil, answer.servers, alarm: odd)
+            }
+        } details: {
+            if !choices.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let selected {
+                        Part(title: "Servers") {
+                            ForEach(selected, id: \.self) { name in
+                                Button { model.open(name) } label: { Fact(name: name, value: model.server(name)?.group ?? "") }.buttonStyle(.plain)
+                            }
+                        }
                     }
-                    if !silent.isEmpty { card("No answer", note: nil, silent.map(\.server), alarm: false) }
-                    if run?.isOver == false { HStack(spacing: 12) { ProgressView().controlSize(.small); Text("Asking \(run?.total ?? 0) servers").font(.reading).foregroundStyle(Ink.text2) }.frame(maxWidth: .infinity, minHeight: 90).panel() }
+                    Text("Compare").font(.title)
+                    Picker("What", selection: $what) { ForEach(choices) { Text($0.title).tag($0.id) } }
+                    if what == "package" { TextField("Program", text: $program).typed().onSubmit { if !program.isEmpty && run?.isOver != false { go() } } }
+                    ServerPicker(chosen: $chosen)
+                    Text(model.targets(chosen.sorted())).foregroundStyle(Ink.text2)
+                    Button("Compare", action: go).buttonStyle(model.primary).disabled(chosen.isEmpty || (what == "package" && program.trimmingCharacters(in: .whitespaces).isEmpty) || run?.isOver == false)
                 }
             }
         }
         .onAppear {
-            if chosen.isEmpty { chosen = Set(model.servers.map(\.name)) }
+            if chosen.isEmpty { chosen = model.comparison.isEmpty ? Set(model.servers.map(\.name)) : model.comparison }
             if let params = run?.params { what = params["what"] ?? what; program = params["name"] ?? program }
         }
     }
@@ -56,18 +81,8 @@ struct CompareView: View {
         return answers[0].servers.count == 1 ? "Every one is different" : rest == 1 ? "\(answers[1].servers[0]) is different" : "\(Wording.spelled(rest)) are different"
     }
     private func subtitle(_ run: Job.Run?) -> String {
-        guard let run, let asked = run.params?["what"] else { return "Compare the system, the kernel or any program across your servers." }
+        guard let run, let asked = run.params?["what"] else { return "Compare the system, the kernel or any program across your servers" }
         let name = asked == "package" ? run.params?["name"] ?? "" : choices.first { $0.id == asked }?.title ?? ""
         return "\(name) on \(run.total == 1 ? "one server" : "\(run.total) servers"), \(model.ago(run.startedAt))"
-    }
-
-    private func card(_ text: String, note: String?, _ servers: [String], alarm: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(note ?? (servers.count == 1 ? "1 server" : "\(servers.count) servers")).font(.system(size: 15, weight: .medium)).foregroundStyle(alarm ? Ink.red : Ink.text2)
-            Text(text).font(.system(size: 34, weight: .medium)).tracking(-1).foregroundStyle(alarm ? Ink.red : Ink.text).lineLimit(2).minimumScaleFactor(0.6).textSelection(.enabled).padding(.top, 4)
-            Spacer(minLength: 26)
-            ServerChips(names: servers)
-        }
-        .frame(maxWidth: .infinity, minHeight: 130, alignment: .topLeading).panel(padding: 32, radius: Metrics.hero)
     }
 }

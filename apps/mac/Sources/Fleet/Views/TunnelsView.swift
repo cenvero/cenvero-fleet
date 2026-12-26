@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Cenvero / Shubhdeep Singh
+
+import FleetKit
+import SwiftUI
+
+struct TunnelsView: View {
+    @Environment(AppModel.self) private var model
+    @State private var selected: String?
+    @State private var server = ""
+    @State private var services: [String: [Feature.Listener]] = [:]
+    @State private var errors: [String: String] = [:]
+    @State private var reload = 0
+
+    private var tunnels: [Feature.Tunnel] { model.features.tunnels }
+    private var names: [String] { Set(tunnels.filter(\.isOpen).map(\.server) + [server]).subtracting([""]).sorted() }
+
+    var body: some View {
+        WorkSplit {
+            Rows(items: tunnels, selection: $selected, width: 750, open: { server = $0.server }) {
+                Columns {
+                    Text("Name").column(150)
+                    Text("On this Mac").column(156)
+                    Text("Leads to").column(150)
+                    Text("Open for").column()
+                    Text("Traffic").column(100, end: true)
+                    Color.clear.column(84)
+                }
+                if tunnels.isEmpty {
+                    Beginning(title: "No tunnels", text: "Reach a private service through a server") {
+                        if model.servers.isEmpty { Button("Add a server") { model.addingServer = true }.buttonStyle(model.primary) }
+                    }
+                }
+            } cells: { item in
+                HStack(spacing: 0) { row(item) }.contentShape(Rectangle())
+                    .contextMenu { actions(item, "127.0.0.1:\(item.localPort)") }
+            }
+        } details: {
+            if !model.servers.isEmpty {
+                TunnelForm(server: $server, services: services[server], problem: errors[server]) {
+                    services[server] = nil
+                    errors[server] = nil
+                    reload += 1
+                }.id(server)
+            }
+        }
+        .onChange(of: model.tunnelTo, initial: true) { _, name in
+            if let name { server = name; model.tunnelTo = nil; model.details = true }
+            else if server.isEmpty { server = model.servers.first?.name ?? "" }
+        }
+        .onAppear { selected = tunnels.first?.id }
+        .task(id: names + [String(reload)]) { await load() }
+    }
+
+    @ViewBuilder private func row(_ item: Feature.Tunnel) -> some View {
+        let address = "127.0.0.1:\(item.localPort)", failed = item.state == "failed"
+        let active = item.isOpen || item.state == "connecting"
+        HStack(spacing: 9) {
+            Sign(kind: failed ? .failed : item.isOpen ? .fine : .waiting)
+            Text(item.name).fontWeight(.medium)
+        }.column(150).accessibilityLabel("\(item.name), \(item.state)")
+        Text(address).font(.code()).column(156)
+        Text(verbatim: "\(item.server):\(item.port)").font(.code()).foregroundStyle(Ink.text2).column(150)
+        if item.isOpen {
+            Text(item.since.map { span((model.isDemo ? Demo.now : Date.now).timeIntervalSince($0)) } ?? "–").foregroundStyle(Ink.text3).column()
+            Text(((item.sent ?? 0) + (item.received ?? 0)).size).foregroundStyle(Ink.text2).column(100, end: true)
+        } else {
+            let state = item.error ?? (item.keep == true && item.state == "closed" ? "Closed, opens after restart" : item.state.capitalized)
+            Text(state).foregroundStyle(failed ? Ink.red : Ink.text3).column(end: true).help(state)
+        }
+        Button(active ? "Stop" : "Remove") {
+            model.attempt {
+                if active { try await model.client?.closeTunnel(item.id) }
+                else { try await model.client?.forgetTunnel(item.id) }
+            }
+        }.buttonStyle(.quiet).column(84, end: true).accessibilityLabel("\(active ? "Stop" : "Remove") \(item.name)")
+    }
+
+    @ViewBuilder private func actions(_ item: Feature.Tunnel, _ address: String) -> some View {
+        if item.isOpen {
+            Button("Copy address") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(address, forType: .string) }
+            if services[item.server]?.contains(where: { $0.port == item.port && $0.web == true }) == true,
+               let url = URL(string: (item.port == 443 ? "https://" : "http://") + address) {
+                Link("Open in browser", destination: url)
+            }
+        } else if item.state != "connecting" {
+            Button("Open again") {
+                model.attempt { _ = try await model.client?.openTunnel(item.name, to: item.host, item.port, on: item.server, localPort: item.localPort, keep: item.keep == true) }
+            }
+        }
+    }
+
+    private func load() async {
+        for name in names where services[name] == nil {
+            do {
+                let items: [Feature.Listener]
+                if model.isDemo { items = name == Demo.servers.first?.name ? DemoFeatures().listeners : [] }
+                else if let client = model.client { items = try await client.listeners(on: name) }
+                else { return }
+                try Task.checkCancellation()
+                services[name] = items
+                errors[name] = nil
+            } catch { if !Task.isCancelled { errors[name] = error.localizedDescription } }
+        }
+    }
+
+}
+
+private struct TunnelForm: View {
+    @Environment(AppModel.self) private var model
+    @Binding var server: String
+    var services: [Feature.Listener]?
+    var problem: String?
+    var refresh: () -> Void
+    @State private var port = ""
+    @State private var local = ""
+    @State private var name = ""
+    @State private var keep = false
+    @State private var manual = false
+    @State private var busy = false
+
+    private var service: Feature.Listener? { services?.first { String($0.port) == port } }
+    private var suggested: String { service?.name ?? service?.program ?? "Port \(port)" }
+    private var valid: Bool { (1...65535).contains(Int(port) ?? -1) && (local.isEmpty || (0...65535).contains(Int(local) ?? -1)) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("New tunnel").font(.title)
+                Text("A port on this Mac that leads to something only the server can reach").foregroundStyle(Ink.text2)
+            }
+            ServerField(title: "Server", name: $server)
+            listeners
+            Field(title: "Port on this Mac") { TextField("Automatic", text: $local).font(.code()).typed().accessibilityLabel("Port on this Mac") }
+            if !valid && !port.isEmpty { Text("Choose a port from 1 to 65535").foregroundStyle(Ink.amber) }
+            Toggle("Open again after a restart", isOn: $keep)
+            Button("Open tunnel") { open() }.buttonStyle(model.primary).disabled(!valid || model.server(server) == nil)
+        }
+        .disabled(busy)
+        .onChange(of: services, initial: true) { _, items in
+            if !manual, port.isEmpty, let first = items?.first { choose(first) }
+        }
+    }
+
+    private var listeners: some View {
+        Field(title: "Listening on \(server)") {
+            if let problem { Text(problem).foregroundStyle(Ink.red) }
+            else if let services {
+                VStack(spacing: 0) {
+                    ForEach(services) { listener in
+                        let selected = !manual && String(listener.port) == port
+                        Button { choose(listener) } label: {
+                            HStack(spacing: 9) {
+                                Text(verbatim: String(listener.port)).font(.code()).column(42)
+                                Text(listener.name ?? listener.program ?? "Service").foregroundStyle(selected ? Ink.text : Ink.text2)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 9).frame(height: Metrics.compact)
+                            .background(selected ? Ink.picked : .clear, in: RoundedRectangle(cornerRadius: Metrics.radius)).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+            } else { Text("Looking for services").foregroundStyle(Ink.text2) }
+            if manual || services?.isEmpty == true || problem != nil {
+                TextField("Port on the server", text: $port).font(.code()).typed()
+            }
+            DisclosureGroup("Options") {
+                TextField("Name", text: $name, prompt: Text(suggested)).typed()
+                Button("Use another port") { manual = true; port = ""; local = "" }.buttonStyle(.quiet)
+                Button("Refresh services", action: refresh).buttonStyle(.quiet)
+            }.font(.quiet)
+        }
+    }
+
+    private func choose(_ listener: Feature.Listener) {
+        manual = false
+        port = String(listener.port)
+        local = listener.port < 55536 ? String(listener.port + 10000) : ""
+    }
+
+    private func open() {
+        guard let client = model.client, let remote = Int(port) else { model.say("Connect to Fleet to open a tunnel"); return }
+        busy = true
+        model.attempt {
+            defer { busy = false }
+            let tunnel = try await client.openTunnel(name.isEmpty ? suggested : name, to: "127.0.0.1", remote, on: server, localPort: Int(local) ?? 0, keep: keep)
+            if tunnel.isOpen { model.say("Open on 127.0.0.1:\(tunnel.localPort)") }
+            try await model.features.refresh(["tunnels"])
+        }
+    }
+}

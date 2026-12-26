@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Cenvero / Shubhdeep Singh
+
+import FleetKit
+import SwiftUI
+
+struct AutomationTabs: View {
+    @Environment(AppModel.self) private var model
+
+    private func option(_ tab: AppModel.Automation) -> (AppModel.Automation, String, Int)? {
+        let features = model.features
+        switch tab {
+        case .playbooks:
+            guard features.has("playbooks") || features.has("ansible") || model.isDemo else { return nil }
+            return (tab, "Playbooks", model.books.library.playbooks.count + model.playbooks.library.playbooks.count)
+        case .jobs: return features.has("jobs") ? (tab, "Background jobs", features.jobs.count { !$0.isOver }) : nil
+        case .schedules: return features.has("schedules") ? (tab, "Schedules", features.schedules.schedules.count) : nil
+        case .scripts: return features.has("scripts") ? (tab, "Scripts", features.scripts.count) : nil
+        case .templates: return features.has("templates") ? (tab, "Templates", features.templates.count) : nil
+        }
+    }
+
+    var body: some View {
+        @Bindable var model = model
+        let tabs = AppModel.Automation.allCases.compactMap { option($0) }
+        ScrollView(.horizontal) { Tabs(options: tabs, chosen: $model.automation).fixedSize() }
+            .fixedSize(horizontal: false, vertical: true)
+            .overlay(alignment: .bottom) { Ink.line.frame(height: 1) }
+    }
+}
+
+struct AutomationView: View {
+    @Environment(AppModel.self) private var model
+    @State private var creating = false
+
+    private var newTitle: String? {
+        switch model.automation {
+        case .schedules: "New schedule"
+        case .jobs: "New job"
+        case .scripts: "New script"
+        default: nil
+        }
+    }
+
+    var body: some View {
+        let offered = AppModel.Automation.allCases.filter { model.features.has($0.rawValue) || ($0 == .playbooks && (model.features.has("ansible") || model.isDemo)) }
+        Group {
+            if offered.contains(model.automation) {
+                switch model.automation {
+                case .playbooks: PlaybooksView()
+                case .schedules: SchedulesView(creating: $creating)
+                case .jobs: JobsView(creating: $creating)
+                case .scripts: ScriptsView(creating: $creating)
+                case .templates: TemplatesView()
+                }
+            } else {
+                Beginning(title: "Automation unavailable", text: "Update the Fleet controller on this Mac") { Button("Settings") { model.settings() }.buttonStyle(.normal) }
+            }
+        }
+        .onChange(of: offered, initial: true) { _, tabs in
+            if !tabs.contains(model.automation), let first = tabs.first { model.automation = first }
+        }
+        .onChange(of: model.automation) { creating = false }
+        .toolbar {
+            if let newTitle, !creating {
+                ToolbarItem(placement: .primaryAction) { Button(newTitle) { model.details = true; creating = true } }
+            }
+        }
+    }
+}
