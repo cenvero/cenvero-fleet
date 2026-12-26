@@ -356,7 +356,7 @@ func (s *Server) handleTermOpen(w http.ResponseWriter, r *http.Request) {
 	requested := r.URL.Query().Get("server")
 	if !termSupported {
 		s.auditTerminalRefused(requested, "unsupported controller")
-		writeJSONStatus(w, http.StatusNotImplemented, map[string]string{"error": "the browser terminal needs a Linux or macOS controller; use fleet ssh in a terminal"})
+		writeJSONStatus(w, http.StatusNotImplemented, map[string]string{"error": "terminals here need Windows 10 (1809) or later; use fleet ssh in a terminal"})
 		return
 	}
 	server, status, err := s.validTerminalServer(requested)
