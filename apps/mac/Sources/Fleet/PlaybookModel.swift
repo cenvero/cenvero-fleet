@@ -83,7 +83,7 @@ final class PlaybookModel {
     func start(_ request: Ansible.Request, in model: AppModel) {
         guard let client else { return }
         model.attempt {
-            do { self.follow(try await client.start(request)) } catch let error as FleetError where ["confirm_required", "confirm-required"].contains(error.code) {
+            do { self.follow(try await client.start(request)) } catch let error as FleetError where error.code == "confirm-required" {
                 var confirmed = request
                 confirmed.confirm = true
                 self.question = (error.message, confirmed)
