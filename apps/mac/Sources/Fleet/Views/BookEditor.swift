@@ -124,7 +124,7 @@ private struct StepForm: View {
         let kind = model.books.kind(step.kind), options = model.books.catalog.options ?? []
         VStack(alignment: .leading, spacing: 24) {
             if let about = kind?.about { Text(about).font(.system(size: 16)).foregroundStyle(Ink.text2) }
-            Field(title: "Name of the step") { TextField("Name", text: Binding(get: { step.name }, set: rename)).typed(); Problem(step: index, field: "name") }
+            Field(title: "Name of the step") { TextField("Name", text: Binding(get: { step.name }, set: { rename($0) })).typed(); Problem(step: index, field: "name") }
             ForEach(shown(kind?.fields ?? [])) { field in control(field, options: false) }
             if !options.isEmpty {
                 Button { withAnimation(.smooth(duration: 0.25)) { more.toggle() } } label: { Label(more ? "Fewer options" : "More options", systemImage: more ? "chevron.up" : "chevron.down") }.buttonStyle(.leads)
