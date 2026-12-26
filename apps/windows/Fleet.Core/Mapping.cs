@@ -135,8 +135,13 @@ public static class Wording
         return string.Join(" to ", paths.Split(" -> ").Select(Name).Distinct());
     }
 
-    /// <summary>Who has asked, in words: "token:deploy" is the token of that name.</summary>
-    public static string Who(string name) => name.StartsWith("token:", StringComparison.Ordinal) ? $"the token “{name[6..]}”" : name;
+    /// <summary>Who has asked, in words: "token:deploy" is the token of that name, "PC\ada (app)" is ada in the app.</summary>
+    public static string Who(string name)
+    {
+        if (name.StartsWith("token:", StringComparison.Ordinal)) return $"the token “{name[6..]}”";
+        name = name[(name.IndexOf('\\') + 1)..];
+        return name.EndsWith(" (app)", StringComparison.Ordinal) ? name[..^6] + " in the app" : name;
+    }
 
     private static readonly CultureInfo Plain = CultureInfo.InvariantCulture;
     private static readonly string[] Words = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve"];

@@ -100,6 +100,7 @@ public sealed partial class AddServerDialog : ContentDialog
             Work(false);
             Steps.Fail();
             var hint = (problem as FleetError)?.Hint;
+            Said = (problem as FleetError)?.Details ?? "";
             (Problem.Title, Problem.Message, Problem.Visibility) = (hint is null ? "" : problem.Message, hint ?? problem.Message, Visibility.Visible);
             if (problem is FleetError { Details: { } details }) Progress.Children.Add(ServerMenu.Details(details));
             SecondaryButtonText = "Change the details";
@@ -124,6 +125,8 @@ public sealed partial class AddServerDialog : ContentDialog
     }
 
     private string reached = "";
+    /// <summary>The technical side of the last failure.</summary>
+    internal string Said { get; private set; } = "";
 
     /// <summary>For the test: fills in the form like a person and presses the button. Returns how far it came and what it says then.</summary>
     internal async Task<(string Reached, string Problem)> Try(string name, string address, int port, string password)

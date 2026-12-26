@@ -13,9 +13,10 @@ public sealed partial class Request(Api.Approval approval, Offer? job, Action<Ap
     /// <summary>One of Fleet's own jobs is named; its script is there for those who want to read it.</summary>
     public bool IsJob => job is not null && !IsOdd;
     public bool IsOther => !IsJob;
+    public bool HasAbout => About.Length > 0;
     public string About => job?.About ?? "";
     public string Server => approval.Server;
-    public string Title => approval.Ansible is not null ? "A playbook run" : IsJob ? $"{job!.Title} on {approval.Server}" : $"On {approval.Server}";
+    public string Title => approval.Ansible is not null ? "A playbook run" : IsJob ? job!.Id == "restart" ? $"Restart {approval.Server}" : $"{job.Title} on {approval.Server}" : $"On {approval.Server}";
     public string Line => IsJob ? $"{job!.Title}. {Asked}" : Asked;
     public string Asked => $"Asked {When}{(string.IsNullOrEmpty(approval.RequestedBy) ? "" : $" by {Wording.Who(approval.RequestedBy)}")}{(approval.Expires is { } end && approval.Status == "pending" ? $", expires at {Wording.Clock(end)}" : "")}";
     public string When => Wording.Ago(approval.Requested, DateTimeOffset.Now);

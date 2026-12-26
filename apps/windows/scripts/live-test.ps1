@@ -34,7 +34,7 @@ try {
   wsl -d $system -- sh -c "apk add -q --no-cache openssh-server && ssh-keygen -A >/dev/null && echo 'root:$password' | chpasswd 2>/dev/null && mkdir -p /run/sshd"
   if ($LASTEXITCODE -eq 0) {
     Copy-Item "$Tools\fleet-agent-linux" "$work\bin\fleet-agent"
-    $ssh = Start-Process wsl.exe -PassThru -WindowStyle Hidden -ArgumentList "-d", $system, "--", "/usr/sbin/sshd", "-D", "-p", "22340", "-o", "ListenAddress=127.0.0.1", "-o", "PermitRootLogin=yes"
+    $ssh = Start-Process wsl.exe -PassThru -WindowStyle Hidden -ArgumentList "-d", $system, "--", "/usr/sbin/sshd", "-D", "-e", "-p", "22340", "-o", "ListenAddress=127.0.0.1", "-o", "PermitRootLogin=yes" -RedirectStandardError "$work\ssh.log" -RedirectStandardOutput "$work\ssh.out"
     Add-Content "$work\pids" $ssh.Id
     $env:FLEET_LIVE_SSH = "22340"
     $env:FLEET_LIVE_PASSWORD = $password
@@ -90,6 +90,8 @@ finally {
   if ($status -ne 0) {
     Write-Host "== adding the servers"
     Receive-Job $servers -ErrorAction Continue
+    Write-Host "== SSH"
+    Get-Content "$work\ssh.log" -ErrorAction SilentlyContinue
     Write-Host "== daemon"
     Get-ChildItem "$work\config\logs", "$work\config\data" -Filter *.log -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_.Name; Get-Content $_.FullName -Tail 40 }
   }

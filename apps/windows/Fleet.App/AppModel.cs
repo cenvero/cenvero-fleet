@@ -208,7 +208,7 @@ public sealed partial class AppModel : Observable
         }
         if (Touched("insights", "overview", "alerts", "approvals", "updates"))
         {
-            Insights = Due((await client.Insights(stop)).Items.Select(Mapping.ToInsight));
+            Insights = Due((await client.Insights(stop)).Items.Select(Mapping.ToInsight).Select(Possible));
             InsightsRead?.Invoke(Insights);
         }
         if (Touched("approvals")) Approvals = await client.Approvals(stop);
@@ -304,6 +304,9 @@ public sealed partial class AppModel : Observable
             default: return false;
         }
     }
+
+    /// <summary>Without what the server does not have: a terminal on Windows.</summary>
+    private Insight Possible(Insight insight) => insight.Server.Length > 0 && !HasTerminal(insight.Server) ? insight with { Steps = [.. insight.Steps.Where(s => s.Id != "open-terminal")] } : insight;
 
     /// <summary>What is not put off.</summary>
     private List<Insight> Due(IEnumerable<Insight> insights) => [.. insights.Where(i => !preferences.Later.TryGetValue(i.Id, out var until) || until < DateTimeOffset.Now)];

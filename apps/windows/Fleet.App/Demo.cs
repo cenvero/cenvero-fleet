@@ -89,7 +89,7 @@ internal static class Demo
     [
         new() { Id = "check-updates", Title = "Look for updates" },
         new() { Id = "install-updates", Title = "Install updates", Confirm = "Services may restart while updates are installed. Once it has begun on a server, it cannot be stopped." },
-        new() { Id = "restart", Title = "Restart", Confirm = "Everything that runs on the server stops until it is back." },
+        new() { Id = "restart", Title = "Restart", About = "Restarts the whole computer and waits until it is back.", Confirm = "Everything that runs on the server stops until it is back." },
         new() { Id = "service", Title = "Start or stop a service", About = "Starts, stops or restarts one service.", Systems = ["linux"], Params = [Param("unit", "Service", "service"), Param("action", "Do", "choice", ("start", "Start"), ("stop", "Stop"), ("restart", "Restart"))] },
         new() { Id = "compare", Title = "Compare", Params = [Param("what", "What", "choice", ("system", "System"), ("kernel", "Kernel"), ("timezone", "Time zone"), ("agent", "Fleet agent"), ("package", "Program")), Param("name", "Name", "text")] },
         new() { Id = "disk-space", Title = "Measure the folders" },

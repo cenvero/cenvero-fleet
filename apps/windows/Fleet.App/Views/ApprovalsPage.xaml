@@ -34,7 +34,7 @@
                                     </StackPanel>
                                 </Grid>
                                 <StackPanel Spacing="14" Visibility="{x:Bind IsJob}">
-                                    <TextBlock Style="{StaticResource Plain}" Text="{x:Bind About}" TextWrapping="Wrap" />
+                                    <TextBlock Style="{StaticResource Plain}" Text="{x:Bind About}" TextWrapping="Wrap" Visibility="{x:Bind HasAbout}" />
                                     <Expander HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Header="What exactly runs">
                                         <Border Padding="16,14,16,15" Style="{StaticResource Screen}">
                                             <TextBlock Style="{StaticResource GlowCode}" FontSize="14" Foreground="{ThemeResource GlowText}" IsTextSelectionEnabled="True" LineHeight="22" Text="{x:Bind Command}" TextWrapping="Wrap" />
@@ -68,7 +68,7 @@
                                         <ColumnDefinition Width="130" />
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="110" />
+                                        <ColumnDefinition Width="170" />
                                     </Grid.ColumnDefinitions>
                                     <TextBlock VerticalAlignment="Center" Style="{StaticResource Name}" Text="{x:Bind Server}" />
                                     <TextBlock Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource Quiet}" Text="{x:Bind Line}" ToolTipService.ToolTip="{x:Bind Command}" />

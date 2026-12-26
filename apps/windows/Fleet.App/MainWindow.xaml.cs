@@ -384,8 +384,9 @@ public sealed partial class MainWindow : Window
             shown = coming;
         }
         Bar.IsBackButtonVisible = Pages.CanGoBack && Model.Setup.Kind == SetupKind.Ready;
-        // A server belongs to the page it was opened from.
-        var place = shown.StartsWith("server:", StringComparison.Ordinal) ? behind.FirstOrDefault(p => !p.StartsWith("server:", StringComparison.Ordinal)) ?? "home" : shown;
+        // A server belongs to the group it was opened from, else to the overview.
+        var place = shown;
+        if (shown.StartsWith("server:", StringComparison.Ordinal)) place = behind.FirstOrDefault(p => !p.StartsWith("server:", StringComparison.Ordinal)) is { } from && from.StartsWith("group:", StringComparison.Ordinal) ? from : "home";
         Nav.SelectedItem = place == "settings" ? Nav.SettingsItem : Nav.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(i => (string?)i.Tag == place) ?? HomeItem;
     }
 

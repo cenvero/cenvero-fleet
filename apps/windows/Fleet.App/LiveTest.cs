@@ -272,6 +272,7 @@ internal static class LiveTest
             if (more > 0) await using (var large = new FileStream(file, FileMode.CreateNew)) large.SetLength(more);
             window.Go("home");
             await Until("a full disk is a matter for the user", () => Full().Any(i => i.Alerts.Count > 0 && i.Steps.Any(s => s.Id == "later")), Said, 60);
+            Check("a terminal is offered on Linux only", Full().All(i => !i.Steps.Any(s => s.Id == "open-terminal") || model.HasTerminal(i.Server)), Said());
             await Task.Delay(700);
             await Picture(window, "3b-disk");
             var alerts = new HashSet<string>();
@@ -313,7 +314,7 @@ internal static class LiveTest
         if (int.TryParse(Environment.GetEnvironmentVariable("FLEET_LIVE_SSH"), out var port))
         {
             (reached, problem) = await dialog.Try("new-02", "127.0.0.1", port, Environment.GetEnvironmentVariable("FLEET_LIVE_PASSWORD") ?? "");
-            Check("a server lets the agent in and says that it cannot run it", reached == "start" && problem.Contains("systemd", StringComparison.Ordinal), $"{reached}: {problem}");
+            Check("a server lets the agent in and says that it cannot run it", reached == "start" && problem.Contains("systemd", StringComparison.Ordinal), $"{reached}: {problem}: {dialog.Said}");
             await Task.Delay(500);
             await Picture(window, "10b-unsupported");
         }
