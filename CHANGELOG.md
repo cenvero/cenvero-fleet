@@ -69,6 +69,9 @@ Omit sections that have no entries for that release.
   checked. Before, a folder replaced by a link at the right moment could redirect a change into the
   controller's configuration directory. Copying or uploading a folder also stops at a hard link to
   one of the controller's protected files.
+- **Scoped tokens and the web console on Windows** can no longer reach protected settings in your home
+  folder through its shortcuts such as `Application Data`, or transfer the whole Documents folder,
+  which can hold a PowerShell profile. Other names of the home folder are recognised on every system.
 - **Weak SSH algorithms.** SHA-1 key exchange and SHA-1 signatures are refused.
 - **Archives.** Extraction honours the umask and refuses links, special files, paths outside the
   folder and archives over its limits.
@@ -256,6 +259,10 @@ Output and files:
 - **`fleet fw enable --safe`** covers IPv6, and undoes only its own change.
 - **Tunnels** accept IPv6 targets.
 - **`fleet backup` on Windows** failed every time ("Access is denied") and works now.
+- **`fleet-agent reverse --enroll-token-file` on Windows** refused every token file.
+- **The terminal file manager** can change only the case of a name on Windows and on Windows servers.
+- **Scoped tokens and the web console on Windows** can use files in your temp folder.
+- **`fleet file edit` on Windows** opens server files whose names Windows does not allow.
 - **Downloading a folder on Windows** refuses names that Windows can't have, such as `a:b` or `NUL`.
   The data of `a:b` disappeared in a hidden part of the file `a`.
 - **Folders that are links.** Downloading or saving to a file in one failed, and `/tmp` is one on every
