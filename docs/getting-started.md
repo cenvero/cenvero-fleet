@@ -229,6 +229,7 @@ Create a backup before a major change or migration:
 ```bash
 fleet backup
 fleet backup --output /path/to/fleet-backup.tar.gz
+fleet backup schedule day     # one every day by itself
 ```
 
 A backup contains the controller's private keys, so keep it somewhere safe.

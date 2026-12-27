@@ -240,6 +240,7 @@ Fleet visibility and control:
 Backup, restore, and recovery:
 
 - `fleet backup` — create a timestamped `.tar.gz` of the config directory
+- `fleet backup schedule day` — have one made every day (or `week`), and only the newest kept
 - `fleet recover --from-dir <path>` — re-attach to a config directory after reinstall or migration
 - `fleet config backup` — alias into config subcommand
 - `fleet config restore <file>`

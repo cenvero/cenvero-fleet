@@ -57,6 +57,9 @@ func skipHelperFor(cmd *cobra.Command) bool {
 	if helperSkip[path] {
 		return true
 	}
+	if path == "backup schedule" {
+		return false // the helper makes them
+	}
 	top, _, _ := strings.Cut(path, " ")
 	return helperSkip[top]
 }
@@ -127,14 +130,14 @@ func newHelperRunCommand(configDir *string) *cobra.Command {
 func newHelperCommand(configDir *string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "helper",
-		Short: "Inspect the background helper (job tracking, agent auto-sync, key migration, job-log pruning)",
+		Short: "Inspect the background helper (job tracking, agent auto-sync, key migration, job-log pruning, scheduled backups)",
 		Long: `Fleet runs one small background helper per config dir. It keeps checking
 running jobs (so ` + "`fleet jobs`" + ` is current and job-failed notifications fire), runs
 the hourly agent auto-sync, finishes a key migration, brings servers that a key
-rotation skipped to the new key, and prunes old job logs. Every fleet command
-starts it when it isn't running, and it exits by itself when fleet is upgraded; there
-is nothing to turn on or off. Each task follows its own setting instead (for
-example ` + "`fleet sync-agent auto off`" + `).
+rotation skipped to the new key, prunes old job logs, and makes the backups of
+` + "`fleet backup schedule`" + `. Every fleet command starts it when it isn't running, and it
+exits by itself when fleet is upgraded; there is nothing to turn on or off. Each task
+follows its own setting instead (for example ` + "`fleet sync-agent auto off`" + `).
 
   fleet helper status [--json]   is it running, and what each task last did
   fleet helper restart           restart it (after changing its environment)

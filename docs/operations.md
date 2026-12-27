@@ -122,6 +122,7 @@ the work that should happen without anyone asking:
 | `key-migration` | While a [move to the post-quantum controller key](#moving-to-the-post-quantum-controller-key) is unfinished, re-runs it (servers whose agents were updated since get the new key) and retires the old key once every server has the new one. Idle otherwise. | Hourly. |
 | `key-catch-up` | Moves servers that [`key rotate --skip-unreachable`](#rotating-the-controller-key) left out to the current key, once they are back. Idle otherwise. | Hourly. |
 | `job-log-prune` | Removes job records and remote job logs older than `job-log-retention`. | Daily. |
+| `backup` | Makes the backups of [`fleet backup schedule`](configuration-and-storage.md#backups-by-a-schedule) and deletes its oldest ones. Idle without a schedule. | Checks every 5 minutes whether one is due. |
 
 **It starts itself and there is nothing to turn on or off.** Every `fleet` command checks whether
 the helper is running (one lock probe; it costs nothing measurable) and starts it when it isn't.
@@ -1281,6 +1282,7 @@ Create a timestamped backup of the entire config directory:
 ```bash
 fleet backup
 fleet backup --output /backups/fleet-$(date +%Y%m%d).tar.gz
+fleet backup schedule day     # one every day by itself; week, off, --keep, --folder
 ```
 
 The archive includes server records, keys, audit logs, and a consistent snapshot of the SQLite databases. Lock files, database journals and in-progress temp files are left out. Keep the archive private: it holds the controller's keys.

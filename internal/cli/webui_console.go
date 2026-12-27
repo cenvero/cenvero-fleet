@@ -51,6 +51,7 @@ var webUnavailable = map[string]string{ // #nosec G101 -- command names and refu
 	// guardrails that hold unattended runs back. These commands do exactly
 	// that, so they stay terminal-only even with the Control view on.
 	"backup":              webCredentialReason,
+	"backup schedule":     webCredentialReason,
 	"config backup":       webCredentialReason,
 	"config restore":      webCredentialReason,
 	"config import":       webCredentialReason,

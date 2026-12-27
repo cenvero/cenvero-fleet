@@ -226,12 +226,28 @@ fleet backup --output /path/to/fleet-backup.tar.gz
 
 The archive includes server records, keys, audit logs, and a consistent snapshot of the SQLite databases. Lock files, database journals and in-progress temp files are left out. A backup holds the controller's private keys, so treat it like one.
 
-The apps can make backups by a schedule. The background helper makes them, beside the controller's folder (its name with
-`-backups` at the end) unless you choose another one, and keeps the newest 7 or as many as you say.
-
 - A SQLite database that you configured outside the config directory is saved under `external-databases/` in the archive. Restore does not write outside the config directory: copy that file back to its place yourself.
 - A PostgreSQL, MySQL or MariaDB database is not in the archive. Back it up with its own tools.
 - An archive holds at most 512 MiB per file, 2 GiB in all and 100,000 entries. `fleet backup` fails when it would exceed that, so every backup it completes can be restored.
+
+### Backups by a schedule
+
+```bash
+fleet backup schedule                          # show it (--json for scripts)
+fleet backup schedule day                      # one every day
+fleet backup schedule week --keep 8            # one every week, the newest 8 are kept
+fleet backup schedule day --folder /mnt/disk/fleet
+fleet backup schedule --folder default         # Fleet's own folder again
+fleet backup schedule off                      # none any more; what there is stays
+```
+
+It is the same schedule as in the apps. The [background helper](operations.md#background-helper) makes them, whether or not the
+daemon runs, beside the controller's folder (its name with `-backups` at the end) unless you choose another one, and keeps
+the newest 7 or as many as you say. It deletes only files that the schedule made and that are Fleet's backups, never one you
+made. While a folder you chose is not there, such as on a disk that is not connected, none is made, and it is tried again
+every hour. The file managers, folder sync and scoped tokens cannot open the backups, as little as the controller's own folder.
+
+### Restoring
 
 Restore from a backup. Quit the Fleet app first, if you use it: it starts the daemon again as soon as that is gone.
 

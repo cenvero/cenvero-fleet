@@ -822,6 +822,17 @@ func CheckLocalPath(app *core.App, p string, tree bool) error {
 	return g.check(abs)
 }
 
+// CheckBackupPath is CheckLocalPath for a folder that backups go into: these are
+// not in the way, but everything else of the controller's is.
+func CheckBackupPath(app *core.App, p string) error {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return err
+	}
+	_, err = (&Server{app: app}).LocalBackupPath(abs)
+	return err
+}
+
 // cleanLocal validates a controller-side path exactly like cleanLocalPath and
 // additionally refuses protected locations. Every Local-source handler that
 // touches a single entry goes through it.

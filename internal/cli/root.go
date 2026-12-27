@@ -3091,7 +3091,7 @@ func newConfigCommand(configDir *string) *cobra.Command {
 			"stopped for it; the next fleet command starts it again.\n\n" +
 			"The archive is checked first. The directory it replaces is kept beside it, as\n" +
 			"<config-dir>.pre-restore-<time>.",
-		Args:  cobra.ExactArgs(1),
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			result, err := core.RestoreBackupKeepingPrevious(args[0], *configDir)
 			if err != nil {
@@ -3750,7 +3750,11 @@ server records, keys, audit logs, and SQLite databases (as a consistent snapshot
 also while fleet is running).
 
 Ephemeral files (lock files, WAL journals, in-progress temp files) are excluded.
-The archive can be used to restore or migrate a fleet controller installation.`,
+The archive can be used to restore or migrate a fleet controller installation
+(fleet config restore).
+
+fleet backup schedule has backups made by themselves, every day or every week.`,
+		Args: noUnknownSubcommand,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if *configDir == "" {
 				*configDir = core.DefaultConfigDir("")
@@ -3780,6 +3784,7 @@ The archive can be used to restore or migrate a fleet controller installation.`,
 		},
 	}
 	cmd.Flags().StringVarP(&outputPath, "output", "o", "", "output path for the backup archive (default: fleet-backup-<timestamp>.tar.gz)")
+	cmd.AddCommand(newBackupScheduleCommand(configDir))
 	return cmd
 }
 
