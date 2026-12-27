@@ -205,12 +205,15 @@ func TestTheAppsAreReleasedApartFromFleet(t *testing.T) {
 // environment, never on a command line, and no secret is invented.
 func TestSigningSecretsStayInTheReleaseEnvironment(t *testing.T) {
 	t.Parallel()
-	allowed := []string{"APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD", "APPLE_NOTARY_ISSUER", "APPLE_NOTARY_KEY", "APPLE_NOTARY_KEY_ID", "GITHUB_TOKEN", "HOMEBREW_TOKEN", "MINISIGN_PASSWORD", "MINISIGN_PUBLIC_KEY", "MINISIGN_SECRET_KEY", "RELEASE_MLDSA87_SECRET_KEY"}
+	// Those of the apps: signing for macOS, and for Windows.
+	apps := []string{"APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD", "APPLE_NOTARY_ISSUER", "APPLE_NOTARY_KEY", "APPLE_NOTARY_KEY_ID",
+		"ARTIFACT_SIGNING_ACCOUNT", "ARTIFACT_SIGNING_ENDPOINT", "ARTIFACT_SIGNING_PROFILE", "AZURE_CLIENT_ID", "AZURE_TENANT_ID"}
+	allowed := append([]string{"GITHUB_TOKEN", "HOMEBREW_TOKEN", "MINISIGN_PASSWORD", "MINISIGN_PUBLIC_KEY", "MINISIGN_SECRET_KEY", "RELEASE_MLDSA87_SECRET_KEY"}, apps...)
 	secretRef := regexp.MustCompile(`secrets\.([A-Z0-9_]+)`)
 	for _, rel := range []string{".github/workflows/release.yml", ".github/workflows/release-apps.yml", ".github/workflows/secrets-preflight.yml"} {
 		wf := loadWorkflow(t, rel)
 		for name, job := range wf.Jobs {
-			for _, secret := range slices.Concat(signingSecrets, []string{"APPLE_CERTIFICATE", "APPLE_NOTARY_KEY"}) {
+			for _, secret := range slices.Concat(signingSecrets, apps) {
 				if job.usesSecret(secret) && job.Environment != "release" {
 					t.Errorf("%s job %s reads %s outside the release environment", rel, name, secret)
 				}
