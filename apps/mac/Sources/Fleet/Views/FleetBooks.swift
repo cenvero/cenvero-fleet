@@ -128,7 +128,7 @@ struct FleetBook: View {
             Head(text: book.title) {
                 Button("All playbooks") { books.close() }.buttonStyle(.quiet).keyboardShortcut(.cancelAction)
                 if results {
-                    if books.run?.isOver == false { Button("Stop") { books.stop(in: model) }.buttonStyle(.normal) }
+                    if books.run?.isOver == false, books.run?.state != "asking" { Button("Stop") { books.stop(in: model) }.buttonStyle(.normal) }
                     Button("Steps") { books.steps = true }.buttonStyle(.normal)
                 } else {
                     if books.run != nil { Button("Last run") { books.steps = false }.buttonStyle(.normal) }

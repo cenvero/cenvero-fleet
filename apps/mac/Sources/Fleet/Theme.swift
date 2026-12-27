@@ -181,7 +181,8 @@ struct Spark: View {
             func y(_ value: Double) -> CGFloat { size.height - 1 - CGFloat(min(1, max(0, value))) * (size.height - 2) }
             if ruled { for quarter in 0...4 { let at = y(Double(quarter) / 4); context.fill(Path(CGRect(x: 0, y: at, width: size.width, height: 1)), with: .color(Ink.line)) } }
             if let limit { context.stroke(Path { $0.move(to: CGPoint(x: 0, y: y(limit))); $0.addLine(to: CGPoint(x: size.width, y: y(limit))) }, with: .color(tint.opacity(0.7)), style: StrokeStyle(lineWidth: 1, dash: [3, 3])) }
-            guard series.count > 1 else { return }
+            // One reading is no line.
+            guard series.lazy.compactMap(\.self).prefix(2).count > 1 else { return }
             let step = size.width / CGFloat(series.count - 1)
             var line = Path(), last: CGPoint?, first: CGPoint?
             for (i, value) in series.enumerated() {

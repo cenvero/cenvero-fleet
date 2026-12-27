@@ -15,16 +15,19 @@ struct NewGuardedChange: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("New guarded change").font(.title)
-            Text(model.target(server)).foregroundStyle(Ink.text2)
-            Field(title: "Command") { TextField("Command", text: $command).font(.code()).typed() }
-            Field(title: "Command that takes it back") { TextField("Undo command", text: $undo).font(.code()).typed() }
-            Stepper("Take back after \(minutes) min", value: $minutes, in: 1...60)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Try something risky on \(server)").font(.title)
+                Text("The server runs your command. If you do not say in time that all is well, it runs the second one by itself, even if you can no longer reach it").foregroundStyle(Ink.text2).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.bottom, 4)
+            Field(title: "What you want to try") { TextField("What you want to try", text: $command, prompt: Text(verbatim: "ufw --force enable")).font(.code()).typed() }
+            Field(title: "What takes it back") { TextField("What takes it back", text: $undo, prompt: Text(verbatim: "ufw disable")).font(.code()).typed() }
+            Stepper("Back by itself after \(minutes) \(minutes == 1 ? "minute" : "minutes")", value: $minutes, in: 1...60)
             WorkStatus(request: request)
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.buttonStyle(.normal).keyboardShortcut(.cancelAction)
-                Button("Run on \(server)") {
+                Button("Try it") {
                     let change = command, back = undo, delay = minutes
                     request.send(model, about: "\(model.target(server))\n\(change)\nUndo with \(back)") { client, confirmed in
                         try await client.startGuard(on: server, command: change, undo: back, minutes: delay, confirmed: confirmed)

@@ -124,7 +124,7 @@ private struct StepForm: View {
             Field(title: "Name of the step") { TextField("Name", text: Binding(get: { step.name }, set: { rename($0) })).typed(); Problem(step: index, field: "name") }
             ForEach(shown(kind?.fields ?? [])) { field in control(field, options: false) }
             if !options.isEmpty {
-                Button(more ? "Fewer options" : "More options") { more.toggle() }.buttonStyle(.quiet)
+                Button(more ? "Fewer options" : "More options") { more.toggle() }.buttonStyle(.quiet).padding(.leading, -8)
                 if more { ForEach(options) { control($0, options: true) } }
             }
             VStack(alignment: .leading, spacing: 8) {

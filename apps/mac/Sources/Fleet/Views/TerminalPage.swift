@@ -171,7 +171,7 @@ private struct TerminalDetails: View {
             if model.features.has("guards") {
                 Part(title: "Try something risky") {
                     Text("Give a command that takes it back. If you do not confirm in time, the server runs it by itself").foregroundStyle(Ink.text2).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
-                    Button("New guarded change") { model.guardedServer = server }.buttonStyle(.normal).padding(.top, 9)
+                    Button("Try something") { model.guardedServer = server }.buttonStyle(.normal).padding(.top, 9)
                 }
             }
             if !model.features.scripts.isEmpty { Part(title: "Scripts") { ForEach(model.features.scripts.prefix(6)) { Fact(name: $0.name, about: $0.title ?? "") } } }

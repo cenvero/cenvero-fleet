@@ -65,7 +65,7 @@ private struct Problems: View {
                     Text(insight.server.isEmpty ? "Fleet" : insight.server).fontWeight(.medium).frame(width: 119 * Metrics.zoom, alignment: .leading)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(insight.words)
-                        Text(insight.detail).foregroundStyle(Ink.text3).truncationMode(.middle).help(insight.detail)
+                        Text(insight.detail).foregroundStyle(Ink.text3).truncationMode(.tail).help(insight.detail)
                     }
                     Spacer(minLength: 16)
                     HStack(spacing: 4) {
@@ -165,15 +165,17 @@ private struct Happened: View {
     @Environment(AppModel.self) private var model
     var what: Occasion
     var body: some View {
-        let event = what.event, place = what.servers.count > 1 ? ", \(what.servers.count) servers" : what.servers.first.map { event.title.contains($0) ? "" : ", \($0)" } ?? ""
+        // Of a long path only the end says something here.
+        let event = what.event, detail = event.detail.hasPrefix("/") ? event.detail.split(separator: "/").last.map(String.init) ?? event.detail : event.detail
+        let place = what.servers.count > 1 ? ", \(what.servers.count) servers" : what.servers.first.map { event.title.contains($0) ? "" : ", \($0)" } ?? ""
         Button { if what.servers.count == 1, model.server(what.servers[0]) != nil { model.pick(what.servers[0]) } else { model.show(.activity) } } label: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 if event.kind == .offline || event.kind == .alert { Sign(kind: event.kind == .offline ? .failed : .warning) }
-                Text("\(event.title) \(Text(event.detail + place).foregroundStyle(Ink.text2))").lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                Text("\(event.title)\(Text((detail.isEmpty ? "" : " " + detail) + place).foregroundStyle(Ink.text2))").lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 6)
                 Text(event.at, format: .dateTime.hour().minute()).foregroundStyle(Ink.text3).monospacedDigit().lineLimit(1).fixedSize()
             }
-            .font(.reading).padding(.vertical, 4).contentShape(Rectangle())
+            .font(.reading).padding(.vertical, 4).contentShape(Rectangle()).help(event.detail)
         }
         .buttonStyle(.plain)
     }

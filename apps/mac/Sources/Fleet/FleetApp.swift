@@ -59,7 +59,7 @@ struct FleetApp: App {
                 .disabled(names.isEmpty)
                 Divider()
                 if model.page == .terminal, model.features.has("guards"), let tab = model.terminals.current {
-                    Button("New guarded change…") { model.guardedServer = tab.server }
+                    Button("Try Something Risky…") { model.guardedServer = tab.server }
                 }
                 Button("Run a Command…") { model.show(.run) }
             }
