@@ -407,7 +407,14 @@ struct Part<Content: View>: View {
     }
 }
 
-extension ContainerValues { @Entry var isPart = false }
+// Written out, as @Entry needs all of Xcode: like this the command line tools can build the app.
+private struct IsPart: ContainerValueKey { static var defaultValue: Bool { false } }
+extension ContainerValues {
+    var isPart: Bool {
+        get { self[IsPart.self] }
+        set { self[IsPart.self] = newValue }
+    }
+}
 
 /// Parts under each other, with a line between two of them.
 struct Parts<Content: View>: View {
