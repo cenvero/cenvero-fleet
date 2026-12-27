@@ -40,7 +40,7 @@ struct BookEditor: View {
                     } else {
                         VStack(alignment: .leading, spacing: 12) {
                             Field(title: "Name") { TextField("Name", text: text(\.title)).typed(); problem(nil, "title") }
-                            Field(title: "What it does") { TextField("What it does", text: optional(\.about), prompt: Text("In a sentence, for whoever runs it later")).typed() }
+                            Field(title: "What it does") { TextField("What it does", text: optional(\.about), prompt: Text("In a sentence, for whoever runs it later"), axis: .vertical).lineLimit(1...5).typed() }
                             RunRules()
                             InputRules()
                         }
@@ -369,7 +369,7 @@ private struct InputRules: View {
                                 Choice("Stored secret", [("", "No, ask me")] + books.secrets.map { ($0, $0) }, bind(i, { $0.secret ?? "" }, { $0.secret = $1.isEmpty ? nil : $1; $0.required = $1.isEmpty && $0.default?.isEmpty != false }))
                             }
                         }
-                        Button { books.draft?.inputs?.remove(at: i) } label: { Text("Remove") }.buttonStyle(.quiet).accessibilityLabel("Remove")
+                        Button { books.draft?.inputs?.remove(at: i) } label: { Text("Remove this question") }.buttonStyle(.quiet).padding(.leading, -8)
                     }
                     Problem(step: nil, field: "inputs.\(i).label"); Problem(step: nil, field: "inputs.\(i).name")
                 }

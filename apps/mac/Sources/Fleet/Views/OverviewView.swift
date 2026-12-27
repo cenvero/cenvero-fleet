@@ -126,7 +126,8 @@ private extension FleetDetails {
     /// What else there is to know in one look, each a way to its page.
     @ViewBuilder var glance: some View {
         let glance = model.features.glance, updates = model.waitingUpdates
-        if updates > 0 || glance.schedules != nil || glance.backup != nil || glance.secrets != nil || glance.health != nil || glance.drift != nil {
+        let counts = [updates, glance.health?.problems, glance.drift?.changed, glance.schedules?.total, glance.tokens?.total, glance.secrets?.total]
+        if glance.backup?.last != nil || counts.contains(where: { ($0 ?? 0) > 0 }) {
             Part(title: "At a glance") {
                 if updates > 0 { lead("Updates", model.securityUpdates > 0 ? "\(model.securityUpdates) for security" : "", "\(updates)") { model.show(.updates) } }
                 if let health = glance.health, health.problems > 0 { lead("Checks", health.problems == 1 ? "one server has something" : "\(health.problems) servers have something", "") { if let first = model.features.health?.servers.first(where: { $0.state == "problem" && $0.error == nil }) { model.open(first.server, .health) } } }
@@ -167,11 +168,13 @@ private struct Happened: View {
     var body: some View {
         // Of a long path only the end says something here.
         let event = what.event, detail = event.detail.hasPrefix("/") ? event.detail.split(separator: "/").last.map(String.init) ?? event.detail : event.detail
-        let place = what.servers.count > 1 ? ", \(what.servers.count) servers" : what.servers.first.map { event.title.contains($0) ? "" : ", \($0)" } ?? ""
+        // Where comes first: in a narrow column the end is cut off.
+        let place = what.servers.count > 1 ? "\(what.servers.count) servers" : what.servers.first.map { event.title.contains($0) ? "" : $0 } ?? ""
+        let more = [place, detail].filter { !$0.isEmpty }.joined(separator: ", ")
         Button { if what.servers.count == 1, model.server(what.servers[0]) != nil { model.pick(what.servers[0]) } else { model.show(.activity) } } label: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 if event.kind == .offline || event.kind == .alert { Sign(kind: event.kind == .offline ? .failed : .warning) }
-                Text("\(event.title)\(Text((detail.isEmpty ? "" : " " + detail) + place).foregroundStyle(Ink.text2))").lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                Text("\(event.title) \(Text(more).foregroundStyle(Ink.text2))").lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 6)
                 Text(event.at, format: .dateTime.hour().minute()).foregroundStyle(Ink.text3).monospacedDigit().lineLimit(1).fixedSize()
             }

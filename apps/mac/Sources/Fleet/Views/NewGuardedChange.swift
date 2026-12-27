@@ -17,7 +17,7 @@ struct NewGuardedChange: View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Try something risky on \(server)").font(.title)
-                Text("The server runs your command. If you do not say in time that all is well, it runs the second one by itself, even if you can no longer reach it").foregroundStyle(Ink.text2).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+                Text("The server runs your command. Unless you say in time that all is well, it takes it back by itself, even if you can no longer reach it").foregroundStyle(Ink.text2).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
             }
             .padding(.bottom, 4)
             Field(title: "What you want to try") { TextField("What you want to try", text: $command, prompt: Text(verbatim: "ufw --force enable")).font(.code()).typed() }

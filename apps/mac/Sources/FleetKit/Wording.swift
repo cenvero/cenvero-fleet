@@ -24,7 +24,7 @@ public enum Wording {
     public static func fine(_ fine: Int, of all: Int) -> String {
         if all == 0 { return "No servers yet" }
         if fine == all { return all == 1 ? "Your server is fine" : all == 2 ? "Both servers are fine" : "All \(spelled(all).lowercased()) servers are fine" }
-        if fine == 0 { return all == 1 ? "Your server needs you" : "None of your \(spelled(all).lowercased()) servers is fine" }
+        if fine == 0 { return all == 1 ? "Your server needs you" : "\(all == 2 ? "Both" : "All \(spelled(all).lowercased())") servers need you" }
         return "\(spelled(fine)) of your \(spelled(all).lowercased()) servers \(fine == 1 ? "is" : "are") fine"
     }
 

@@ -197,7 +197,8 @@ func (a *API) eventsSince(since time.Time, server string) (events []Event, cut b
 		if alert.CreatedAt.Before(since) || alert.Code == core.CollectionFailureAlertCode {
 			continue // going offline is an event of its own
 		}
-		events = append(events, Event{At: alert.CreatedAt.UTC(), Kind: kindAlert, Server: alert.Server, Title: "Alert (" + string(alert.Severity) + ")", Detail: eventText(strings.TrimSuffix(redact(alert.Message), " on "+alert.Server)), Ref: "alert:" + alert.ID})
+		title, detail := alertWords(alert, eventText(redact(alert.Message)))
+		events = append(events, Event{At: alert.CreatedAt.UTC(), Kind: kindAlert, Server: alert.Server, Title: title, Detail: detail, Ref: "alert:" + alert.ID})
 	}
 	slices.SortStableFunc(events, func(a, b Event) int { return a.At.Compare(b.At) })
 	if server != "" {
@@ -205,6 +206,22 @@ func (a *API) eventsSince(since time.Time, server string) (events []Event, cut b
 		return events, cut, nil
 	}
 	return mergeEvents(events), cut, nil
+}
+
+// alertWords says what an alert is about without the name of its server, which
+// the event has, so that the same on several servers is one event.
+func alertWords(alert alerts.Alert, message string) (title, detail string) {
+	switch subject := alertSubject(alert); {
+	case strings.HasPrefix(alert.Code, "metrics.cpu."):
+		title = "The CPU is busy"
+	case subject == "memory":
+		title = "The memory is nearly full"
+	case subject == "disk":
+		title = "The disk is nearly full"
+	default:
+		return strings.TrimSuffix(message, " on "+alert.Server), ""
+	}
+	return title, plainUsage(message)
 }
 
 // taskJobEvent describes a background job that does one of fleet's own tasks.

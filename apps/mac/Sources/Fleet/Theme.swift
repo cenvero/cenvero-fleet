@@ -140,7 +140,7 @@ struct Gauge: View {
     var body: some View {
         if let value {
             let tint = limit.tint(value), mark = limit.warning / 100
-            HStack(spacing: 9) {
+            HStack(spacing: 7) {
                 ZStack(alignment: .leading) {
                     Capsule().fill(Ink.track).frame(height: 4)
                     if let usual { RoundedRectangle(cornerRadius: 1.5).fill(Ink.track).frame(width: max(3, width * (usual.upperBound - usual.lowerBound)), height: 9).offset(x: width * usual.lowerBound) }
@@ -148,7 +148,7 @@ struct Gauge: View {
                     if mark < 1 { Ink.text3.frame(width: 1, height: 8).offset(x: width * mark) }
                 }
                 .frame(width: width, height: 4)
-                Text(value.percent).monospacedDigit().foregroundStyle(tint ?? Ink.text).frame(width: 38 * Metrics.zoom, alignment: .trailing)
+                Text(value.percent).monospacedDigit().foregroundStyle(tint ?? Ink.text).lineLimit(1).fixedSize().frame(width: 40 * Metrics.zoom, alignment: .trailing)
             }
             .contentTransition(.numericText(value: value)).moves(.value, value)
             .font(.reading).accessibilityElement(children: .ignore).accessibilityLabel("\(name) \(value.percent)\(tint == nil ? "" : ", too much")")
@@ -343,7 +343,7 @@ struct FilterField: View {
 extension View {
     /// The look of something one types into.
     func typed() -> some View {
-        textFieldStyle(.plain).font(.reading).padding(.horizontal, 10).frame(height: 28 * Metrics.zoom)
+        textFieldStyle(.plain).font(.reading).padding(.horizontal, 10).padding(.vertical, 5).frame(minHeight: 28 * Metrics.zoom)
             .background(Ink.hover, in: RoundedRectangle(cornerRadius: Metrics.radius, style: .continuous)).overlay { RoundedRectangle(cornerRadius: Metrics.radius, style: .continuous).strokeBorder(Ink.edge) }
     }
 }

@@ -358,7 +358,6 @@ func diskInsight(server string, open []alerts.Alert, trend diskTrend, growing bo
 
 func round2(v float64) float64 { return round1(v*10) / 10 }
 
-// alertInsight shows an alert as it is.
 // plainUsage says "88% in use" for the alert "disk usage is 88.0% on web-01",
 // whose title names the disk and the server already.
 func plainUsage(message string) string {
@@ -371,6 +370,7 @@ func plainUsage(message string) string {
 
 var usage = regexp.MustCompile(`(?i)^(?:cpu|memory|disk) usage is ([0-9.]+)% on \S+$`)
 
+// alertInsight shows an alert as it is.
 func alertInsight(server string, alert alerts.Alert) Insight {
 	ids := []string{alert.ID}
 	in := Insight{ID: "alert:" + alert.ID, Server: server, Kind: "alert", Severity: string(alert.Severity),
