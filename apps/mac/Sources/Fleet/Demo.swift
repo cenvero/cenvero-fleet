@@ -66,7 +66,7 @@ enum Demo {
         }
         var silent = wave(seed: 11, base: 0.09, swing: 0.03, count: 48, bursts: [(22..<25, 0.66)]).map(Optional.some)
         for i in 42..<48 { silent[i] = nil }
-        let playbook = ["db-01", "queue-01", "cache-01", "backup-01"].map { ActivityEvent(id: "run " + $0, at: today(11, 41), kind: .playbook, server: $0, title: "patch-debian", detail: "started") }
+        let playbook = ["db-01", "queue-01", "cache-01", "backup-01"].map { ActivityEvent(id: "run " + $0, at: today(11, 41), kind: .playbook, server: $0, title: "Ran the playbook patch-debian", detail: "") }
         let deploys = ["web-01", "web-02", "web-03"].map { ActivityEvent(id: "deploy " + $0, at: today(6, 5), kind: .deploy, server: $0, title: "Deploy", detail: "of the shop") }
         return History(from: now.addingTimeInterval(-86400), to: now, rows: [
             row("web-01", 1, 0.3, 0.08, [(deploy, 0.66)]), row("web-02", 2, 0.28, 0.08, [(deploy, 0.62)]), row("web-03", 3, 0.32, 0.08, [(deploy, 0.68)]),
@@ -74,10 +74,10 @@ enum Demo {
             row("build-01", 7, 0.1, 0.04, [(2..<5, 0.9), (28..<30, 0.92), (45..<48, 0.88)]), row("stage-01", 8, 0.07, 0.02), row("stage-02", 10, 0.08, 0.02, [(26..<28, 0.6)]),
             row("stage-win", 12, 0.18, 0.05), History.Row(server: "backup-01", load: silent), row("backup-02", 13, 0.09, 0.03, [(22..<25, 0.7)]),
         ], events: deploys + playbook + [
-            ActivityEvent(id: "done", at: today(11, 49), kind: .playbook, server: nil, title: "3 servers", detail: "finished"),
-            ActivityEvent(id: "reboot", at: today(11, 50), kind: .reboot, server: "backup-01", title: "backup-01", detail: "restarted for a new kernel"),
-            ActivityEvent(id: "gone", at: today(11, 52), kind: .offline, server: "backup-01", title: "backup-01", detail: "stopped answering"),
-            ActivityEvent(id: "told", at: today(11, 57), kind: .alert, server: nil, title: "Fleet", detail: "told you about it"),
+            ActivityEvent(id: "done", at: today(11, 49), kind: .playbook, server: nil, title: "Updates installed", detail: "3 servers"),
+            ActivityEvent(id: "reboot", at: today(11, 50), kind: .reboot, server: "backup-01", title: "Restarted", detail: "for a new kernel"),
+            ActivityEvent(id: "gone", at: today(11, 52), kind: .offline, server: "backup-01", title: "Went offline", detail: ""),
+            ActivityEvent(id: "told", at: today(11, 57), kind: .alert, server: nil, title: "Fleet told you about it", detail: ""),
         ])
     }()
 

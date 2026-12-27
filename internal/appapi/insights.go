@@ -365,7 +365,11 @@ func plainUsage(message string) string {
 	if m == nil {
 		return message
 	}
-	return strings.TrimSuffix(m[1], ".0") + "% in use"
+	percent, err := strconv.ParseFloat(m[1], 64)
+	if err != nil {
+		return message
+	}
+	return strconv.FormatFloat(percent, 'f', 0, 64) + "% in use" // as the lists show it
 }
 
 var usage = regexp.MustCompile(`(?i)^(?:cpu|memory|disk) usage is ([0-9.]+)% on \S+$`)

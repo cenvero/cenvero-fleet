@@ -572,7 +572,7 @@ func TestWriteTimes(t *testing.T) {
 func TestPlainUsage(t *testing.T) {
 	for message, want := range map[string]string{
 		"disk usage is 88.0% on web-01":  "88% in use",
-		"memory usage is 91.5% on db":    "91.5% in use",
+		"memory usage is 91.6% on db":    "92% in use",
 		"nginx is down on web-01":        "nginx is down on web-01",
 		"disk usage is 88.0% on a and b": "disk usage is 88.0% on a and b",
 	} {
