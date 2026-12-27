@@ -597,6 +597,28 @@ func TestFoldersAreKeptTheSame(t *testing.T) {
 	d.refused("POST", "syncs/start", m{"server": "web-01", "local": filepath.Join(d.core.ConfigDir, "keys"), "remote": away, "confirmed": true}, 403, "forbidden")
 }
 
+// Backups of the controller that somebody has made in a folder that is kept the same
+// do not go to the server with it.
+func TestBackupsAreNotCopiedToAServer(t *testing.T) {
+	d := newDaemon(t)
+	d.realAgent("web-01")
+	here, away := t.TempDir(), t.TempDir()
+	put(t, here, "a.txt", "a")
+	d.post("syncs/start", m{"server": "web-01", "local": here, "remote": away, "confirmed": true})
+	d.until("syncs/list", func(a m) bool { return list(a, "syncs")[0]["state"] == "watching" })
+	d.post("backups/schedule", m{"every": "day", "folder": filepath.Join(here, "backups")})
+	d.post("backups/make", m{"folder": filepath.Join(here, "backups")})
+	put(t, here, "b.txt", "b")
+	item := list(d.until("syncs/list", func(a m) bool { return list(a, "syncs")[0]["state"] == "failed" }), "syncs")[0]
+	if !strings.Contains(item["error"].(string), "own files") {
+		t.Errorf("%v", item)
+	}
+	files, err := filepath.Glob(filepath.Join(away, "backups", "*"))
+	if err != nil || len(files) != 0 {
+		t.Errorf("the server has %v, %v", files, err)
+	}
+}
+
 // The server's folder is copied here, without deleting anything.
 func TestAFolderOfAServerIsKeptHere(t *testing.T) {
 	d := newDaemon(t)

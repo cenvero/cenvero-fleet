@@ -69,6 +69,10 @@ type SyncOptions struct {
 	// AllowHeld, when set, is asked in a pass whose held deletions are those of
 	// the last SyncHeld event: true lets them through this once.
 	AllowHeld func() bool
+	// BeforeChange, when set, is asked before a pass changes anything. An error
+	// ends the sync with it: what may be read or written can have changed since it
+	// began.
+	BeforeChange func() error
 	// MaxErrorWait, when set, lets the time between two attempts grow up to it
 	// while they fail.
 	MaxErrorWait time.Duration
@@ -342,6 +346,13 @@ func (a *App) SyncDir(ctx context.Context, serverName, localDir, remoteDir strin
 		})
 	}
 
+	var refused error
+	if check := opts.BeforeChange; check != nil {
+		opts.BeforeChange = func() error {
+			refused = check()
+			return refused
+		}
+	}
 	prev := map[string]fileMeta{}
 	pending := newSyncPending()
 	first := true
@@ -432,6 +443,10 @@ func (a *App) SyncDir(ctx context.Context, serverName, localDir, remoteDir strin
 			}
 			if err == nil {
 				complete := syncReconcile(ctx, writer, replica, prev, first, opts, plan, pending, events)
+				if refused != nil {
+					stopAudit()
+					return refused
+				}
 				prev = writer
 				if opts.DryRun {
 					stopAudit()
@@ -900,6 +915,12 @@ func syncReconcile(ctx context.Context, writer, replica, prev map[string]fileMet
 	if removeSet != nil {
 		clear(pending.held)
 	}
+	mayChange := func(n int) bool {
+		return n == 0 || opts.DryRun || opts.BeforeChange == nil || opts.BeforeChange() == nil
+	}
+	if !mayChange(len(removeSet)) {
+		return false
+	}
 	for _, rel := range sortedMetaKeys(removeSet, true) {
 		if ctx.Err() != nil {
 			complete = false
@@ -1032,6 +1053,9 @@ func syncReconcile(ctx context.Context, writer, replica, prev map[string]fileMet
 		}
 		delete(pending.copies, rel)
 		events(SyncEvent{Kind: SyncCopy, Path: rel, Bytes: bytes})
+	}
+	if !mayChange(len(dirs) + len(files)) {
+		return false
 	}
 	if n := len(dirs) + len(files); n > 0 {
 		events(SyncEvent{Kind: SyncWork, Count: n})

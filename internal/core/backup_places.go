@@ -22,6 +22,9 @@ type KeptPlaces struct {
 	// Beginnings are, for each folder that copies are made in beside other
 	// things, how the name of a copy begins, for one that is just being made.
 	Beginnings map[string][]string
+	// Chosen are folders that somebody chose for copies: also before there is one
+	// in them they are not to be copied, moved or deleted as a whole.
+	Chosen []string
 }
 
 func (p *KeptPlaces) add(folder string, beginnings ...string) {
@@ -48,7 +51,7 @@ func hasPrefixFold(name, beginning string) bool {
 
 // Join adds the places of another controller's folder.
 func (p *KeptPlaces) Join(other KeptPlaces) {
-	p.Paths = append(p.Paths, other.Paths...)
+	p.Paths, p.Chosen = append(p.Paths, other.Paths...), append(p.Chosen, other.Chosen...)
 	for folder, beginnings := range other.Beginnings {
 		if p.Beginnings == nil {
 			p.Beginnings = map[string][]string{}
@@ -74,6 +77,7 @@ func BackupPlaces(configDir string) (KeptPlaces, error) {
 	}
 	if folder := index.Schedule.Folder; filepath.IsAbs(folder) {
 		places.add(folder, backupNameBeginning)
+		places.Chosen = append(places.Chosen, folder)
 	}
 	for _, b := range index.Backups {
 		if !filepath.IsAbs(b.File) {

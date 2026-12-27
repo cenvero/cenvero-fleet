@@ -97,6 +97,9 @@ type localGuard struct {
 	// is there when the guard is made is among the roots; these say how the
 	// name of one that is made since begins (see nameKey).
 	kept []keptNames
+	// chosen are the folders of the backup schedule, as ids are: they count for
+	// the tree checks also while no backup is in them.
+	chosen [][]pathLink
 	// unavailable, when set, refuses every path (see errGuardUnavailable).
 	unavailable error
 	// stat is os.Stat, except in tests that play a filesystem which treats
@@ -415,6 +418,15 @@ func (g localGuard) matchesLinks(chain []pathLink, tree bool) bool {
 			}
 		}
 	}
+	if tree {
+		for _, folder := range g.chosen {
+			for _, q := range chain {
+				if slices.ContainsFunc(folder, func(a pathLink) bool { return os.SameFile(q.info, a.info) && g.hasPrefix(a.rest, q.rest) }) {
+					return true
+				}
+			}
+		}
+	}
 	for _, rootChain := range g.ids {
 		for _, q := range chain {
 			for _, a := range rootChain {
@@ -643,9 +655,13 @@ func (s *Server) pathGuard() localGuard {
 	}
 	s.guardMu.Lock()
 	defer s.guardMu.Unlock()
-	if !s.guardAt.IsZero() && time.Since(s.guardAt) < guardTTL {
+	// A new schedule or backup counts at once: a folder that is kept the same is
+	// copied right after a change in it.
+	list, _ := os.Stat(core.BackupsPath(s.app.ConfigDir))
+	if !s.guardAt.IsZero() && time.Since(s.guardAt) < guardTTL && sameList(list, s.guardList) {
 		return s.guardSnap
 	}
+	s.guardList = list
 	g := s.newGuard(true)
 	// Walking the protected trees for their identities costs more than the
 	// rest of the guard, so the walk is reused for identityTTL while the
@@ -661,6 +677,15 @@ func (s *Server) pathGuard() localGuard {
 	return s.guardSnap
 }
 
+// sameList reports whether two looks at the list of backups, nil without one, found
+// the same.
+func sameList(a, b os.FileInfo) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return os.SameFile(a, b) && a.ModTime().Equal(b.ModTime()) && a.Size() == b.Size()
+}
+
 // newGuard makes a guard for what is protected now. Without backups it lets
 // these through, for what is about them. Caller holds guardMu.
 func (s *Server) newGuard(backups bool) localGuard {
@@ -670,6 +695,11 @@ func (s *Server) newGuard(backups bool) localGuard {
 	for folder, beginnings := range places.Beginnings {
 		if info, err := os.Stat(folder); err == nil {
 			g.kept = append(g.kept, keptNames{info, beginnings})
+		}
+	}
+	for _, folder := range places.Chosen {
+		if resolved := resolveExistingPrefix(folder); resolved != "" { // as with the roots
+			g.chosen = append(g.chosen, existingChainStat(resolved, g.stat))
 		}
 	}
 	if g.unavailable = unavailable; unavailable == nil {

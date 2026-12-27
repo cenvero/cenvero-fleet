@@ -387,11 +387,16 @@ func (k *Keeper) run(ctx context.Context, m *mirror, turn int, item Item) {
 			m.allowed = m.allowed && !allowed
 			return allowed
 		}}
-	for pause := k.interval; ; pause = min(pause*2, k.maxPause) {
+	mayGoOn := func() error {
 		local, err := k.opts.Local(item.Local) // it may lead somewhere else by now
 		if err == nil && local != item.Local {
 			err = errors.New("the folder on this computer is another one now")
 		}
+		return err
+	}
+	opts.BeforeChange = mayGoOn // something of the controller's, such as a backup, may be in it by now
+	for pause := k.interval; ; pause = min(pause*2, k.maxPause) {
+		err := mayGoOn()
 		if err == nil {
 			err = k.dir(ctx, item.Server, item.Local, item.Remote, opts, func(e core.SyncEvent) { change(func() { k.heard(m, e) }) })
 		}

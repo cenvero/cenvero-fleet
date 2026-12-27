@@ -48,6 +48,12 @@ func TestLocalSourceRefusesBackupsOfTheConfigDir(t *testing.T) {
 	if err := s.app.SetBackupSchedule("day", 3, scheduled); err != nil {
 		t.Fatal(err)
 	}
+	if err := CheckLocalPath(s.app, scheduled, true); !IsProtected(err) {
+		t.Errorf("the folder of the schedule as a whole, before there is a backup in it: %v", err)
+	}
+	if err := CheckLocalPath(s.app, scheduled, false); err != nil {
+		t.Errorf("a look into it: %v", err)
+	}
 	notListed := filepath.Join(scheduled, "fleet-backup-20260102-030405.tar.gz")
 	aside := cfg + ".pre-restore-20260102T030405Z"
 	kept := filepath.Join(aside, "keys", "id_ed25519")
