@@ -72,6 +72,11 @@ jobs:
     needs: check
     runs-on: windows-latest
     timeout-minutes: 45
+    environment: release
+    permissions:
+      contents: read
+      # The signing service lets this job in because GitHub vouches for it.
+      id-token: write
     strategy:
       matrix:
         architecture: [x64, arm64]
@@ -80,16 +85,30 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
-      - name: Build
+      # Without a certificate Windows warns about an unknown publisher. That stops
+      # a stable version only when the variable WINDOWS_SIGNING_REQUIRED is "true".
+      - name: Build and sign
         shell: pwsh
         env:
           VERSION: ${{ needs.check.outputs.version }}
+          CHANNEL: ${{ needs.check.outputs.channel }}
           ARCHITECTURE: ${{ matrix.architecture }}
+          SIGNING_REQUIRED: ${{ vars.WINDOWS_SIGNING_REQUIRED }}
+          ARTIFACT_SIGNING_ENDPOINT: ${{ secrets.ARTIFACT_SIGNING_ENDPOINT }}
+          ARTIFACT_SIGNING_ACCOUNT: ${{ secrets.ARTIFACT_SIGNING_ACCOUNT }}
+          ARTIFACT_SIGNING_PROFILE: ${{ secrets.ARTIFACT_SIGNING_PROFILE }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
         run: |
           $version = $env:VERSION.TrimStart('v')
           apps/windows/scripts/build.ps1 -Architecture $env:ARCHITECTURE -Version $version -Output "$env:RUNNER_TEMP\app"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          apps/windows/scripts/sign.ps1 -Folder "$env:RUNNER_TEMP\app" -Channel $env:CHANNEL
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # The zip is what the app updates itself with, the installer what people download.
           apps/windows/scripts/package.ps1 -Folder "$env:RUNNER_TEMP\app" -Version $version -Architecture $env:ARCHITECTURE -Output "$env:RUNNER_TEMP\out"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          apps/windows/scripts/installer.ps1 -Folder "$env:RUNNER_TEMP\app" -Version $version -Architecture $env:ARCHITECTURE -Output "$env:RUNNER_TEMP\out"
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -177,6 +196,7 @@ jobs:
           subject-path: |
             dist/*.zip
             dist/*.dmg
+            dist/*.exe
       - name: Commit manifest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

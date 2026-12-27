@@ -12,17 +12,6 @@ $env:FLEET_UPDATE_TEST = "$work\log"
 $record = Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "Fleet\App\updates\prepared.json"
 $bad = 0
 function Check([string]$what, [bool]$good, [string]$detail) { if ($good) { Write-Host "ok   $what" } else { Write-Host "BAD  ${what}: $detail"; $script:bad++ } }
-# What internal/appswap notes about a folder.
-function Digest([string]$folder) {
-  $lines = [Collections.Generic.List[string]]::new()
-  foreach ($path in [IO.Directory]::GetFileSystemEntries($folder, "*", "AllDirectories")) {
-    $name = $path.Substring($folder.Length + 1).Replace("\", "/").ToLowerInvariant()
-    if ([IO.Directory]::Exists($path)) { $lines.Add("$name/`n") }
-    else { $lines.Add("$name`t$([IO.FileInfo]::new($path).Length)`t$((Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant())`n") }
-  }
-  $lines.Sort([StringComparer]::Ordinal)
-  [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes(-join $lines))).ToLowerInvariant()
-}
 try {
   foreach ($folder in $app, "$app.next") { [IO.Compression.ZipFile]::ExtractToDirectory($Archive, $folder) }
   $before = [IO.File]::ReadAllText("$app\version.txt")
@@ -35,8 +24,7 @@ try {
   Check "a folder without a record is refused" ("$(Get-Content "$work\planted" -ErrorAction SilentlyContinue)" -ceq "$before Failed") "$(Get-Content "$work\planted" -ErrorAction SilentlyContinue)"
   Check "and the app stays as it was" ([IO.File]::ReadAllText("$app\version.txt") -ceq $before -and (Test-Path "$app.next")) ""
   $env:FLEET_UPDATE_TEST = "$work\log"
-  New-Item -ItemType Directory -Force (Split-Path $record) | Out-Null
-  [IO.File]::WriteAllText($record, (@{ app = $app; version = "9.9.9"; digest = Digest "$app.next" } | ConvertTo-Json))
+  & "$PSScriptRoot\record.ps1" -App $app -Version "9.9.9" | Out-Null
   Set-Location $app # like somebody who starts it from its own folder in a terminal
   $first = Start-Process "$app\FleetApp.exe" -PassThru
   Set-Location $PSScriptRoot

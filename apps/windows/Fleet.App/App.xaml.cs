@@ -48,7 +48,12 @@ public sealed partial class App : Application
         if (Script.Active) return;
         window.Start();
         Open(AppInstance.GetCurrent().GetActivatedEventArgs());
-        AppInstance.GetCurrent().Activated += (_, again) => window.DispatcherQueue.TryEnqueue(() => { window.Reveal(); Open(again); });
+        AppInstance.GetCurrent().Activated += (_, again) => window.DispatcherQueue.TryEnqueue(() =>
+        {
+            if (Program.WantsEnd(again)) { window.MakeRoom(); return; }
+            window.Reveal();
+            Open(again);
+        });
     }
 
     /// <summary>The first version finds the one beside it and restarts; the second one says that it is there.</summary>

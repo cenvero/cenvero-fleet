@@ -46,7 +46,7 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherQueueTimer hush;
     private Tray? tray;
     private TrayWindow? overview;
-    private bool quitting, restarting, busyDialog;
+    private bool quitting, restarting, yielding, busyDialog;
 
     public MainWindow()
     {
@@ -149,6 +149,9 @@ public sealed partial class MainWindow : Window
     /// <summary>Ends this version and starts the new one.</summary>
     public void Restart() => Leave(() => { restarting = true; Quit(); });
 
+    /// <summary>Ends the app for the installer, which brings a version of its own.</summary>
+    public void MakeRoom() => Leave(() => { yielding = true; Quit(); });
+
     /// <summary>Ends the app, but not with changes that nobody has saved, unless that is wanted.</summary>
     private async void Leave(Action end)
     {
@@ -168,7 +171,7 @@ public sealed partial class MainWindow : Window
         (kept.GetValueOrDefault(typeof(TerminalPage)) as TerminalPage)?.Shut();
         tray?.Dispose();
         notifier.Stop();
-        Updater.Finish(restart: restarting);
+        if (!yielding) Updater.Finish(restart: restarting);
         // An update waits for the end of the app, so nothing may hold it up for long.
         new Thread(() =>
         {

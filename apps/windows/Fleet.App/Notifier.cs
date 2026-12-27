@@ -3,6 +3,7 @@
 
 using Microsoft.Windows.AppNotifications;
 using Microsoft.Windows.AppNotifications.Builder;
+using Registry = Microsoft.Win32.Registry;
 
 namespace Fleet.App;
 
@@ -34,6 +35,30 @@ internal sealed class Notifier
     {
         if (!works) return;
         try { AppNotificationManager.Default.Unregister(); } catch (Exception problem) { Log.Write("notifications", problem); }
+    }
+
+    /// <summary>Takes away everything that Windows has noted about the notifications of this copy of the app.</summary>
+    public static void Forget()
+    {
+        const string apps = @"Software\Classes\AppUserModelId\";
+        var place = apps + Environment.ProcessPath!.Replace('\\', '.');
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(place);
+            if (key?.GetValue("NotificationGUID") is not string { Length: 38 } id) return;
+            using var registered = Registry.CurrentUser.OpenSubKey(apps + id);
+            var starter = registered?.GetValue("CustomActivator") as string;
+            try { AppNotificationManager.Default.UnregisterAll(); }
+            finally
+            {
+                // It does nothing for an administrator, and leaves some of it for everybody.
+                if (starter is { Length: 38 }) Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\CLSID\" + starter, throwOnMissingSubKey: false);
+                Registry.CurrentUser.DeleteSubKeyTree(apps + id, throwOnMissingSubKey: false);
+                Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\" + id, throwOnMissingSubKey: false);
+                Registry.CurrentUser.DeleteSubKeyTree(place, throwOnMissingSubKey: false);
+            }
+        }
+        catch (Exception problem) { Log.Write("notifications", problem); }
     }
 
     public static string Server(AppNotificationActivatedEventArgs args) => args.Arguments.TryGetValue("server", out var server) ? server : "";
