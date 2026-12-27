@@ -65,7 +65,8 @@ or older. If something is missing afterwards, restore the backup from step 1.
 
 - **Native apps for Mac and Windows.** They show the fleet at a glance and do nearly everything the command line does, with buttons instead of commands:
   updates one server after the other, services, terminals in tabs, files side by side, tunnels, ports and the
-  firewall, playbooks, schedules, background jobs, access, secrets, rules, keys and the audit log. They are user
+  firewall, playbooks, schedules, background jobs, access, secrets, rules, keys and the audit log. Servers can be put
+  into groups, and text files changed right on a server. The apps are user
   interface only: the controller on the same computer does the work, under the same rules and audit log. Without fleet
   they offer to install it. They have versions and updates of their own. The Mac app needs macOS 26, the Windows app
   Windows 10 version 2004; it has an installer that needs no administrator. See [the guide](docs/apps.md).
