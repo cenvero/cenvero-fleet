@@ -155,7 +155,7 @@ func TestReconnectReplaysOnlyUnconfirmedOutput(t *testing.T) {
 	s := &persistentSession{ptm: ptm, replay: &replayBuffer{}, done: make(chan struct{}), deliveryCheck: time.Millisecond}
 	const id = "resume-id"
 	store := &sessionStore{sessions: map[string]*persistentSession{id: s}}
-	go s.outputLoop(store, id)
+	go s.outputLoop()
 	defer func() {
 		_ = terminal.Close()
 		<-s.done
@@ -195,11 +195,6 @@ func TestReplayBufferDelivered(t *testing.T) {
 	r.delivered(end)
 	if got := r.snapshot(); len(got) != 0 {
 		t.Fatalf("kept %q, want nothing", got)
-	}
-	r.write(make([]byte, replayBufCap+10))
-	r.delivered(end) // older than what the cap has left
-	if got := len(r.snapshot()); got != replayBufCap {
-		t.Fatalf("kept %d bytes, want %d", got, replayBufCap)
 	}
 }
 

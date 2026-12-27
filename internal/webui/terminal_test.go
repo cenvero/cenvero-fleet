@@ -54,12 +54,20 @@ func TestTermHelperProcess(t *testing.T) {
 			fmt.Printf("size=%dx%d\r\n", w, h)
 		case "exit":
 			os.Exit(7)
+		case "a lot":
+			for i := range termTestLines {
+				fmt.Printf("%07d\n", i)
+			}
+			os.Exit(7)
 		default:
 			fmt.Printf("got:%s\r\n", line)
 		}
 	}
 	os.Exit(0)
 }
+
+// termTestLines of 9 bytes are more than every buffer on the way.
+const termTestLines = 600000
 
 func newTermServer(t *testing.T) (*Server, string, *[]string) {
 	t.Helper()
@@ -217,6 +225,124 @@ func TestTerminalSessionRoundTrip(t *testing.T) {
 	}
 	if len(*seen) != 1 || (*seen)[0] != "web" {
 		t.Fatalf("launcher saw %v", *seen)
+	}
+}
+
+// A program prints more than is kept, and exits. Whoever reads slowly, or comes back
+// later, gets every line before the end; while nobody does, the program waits.
+func TestTerminalLosesNoOutputToASlowReader(t *testing.T) {
+	s, base, _ := newTermServer(t)
+	id := openTerm(t, s, base, "web")
+	tr := followTerm(t, s, base, id)
+	tr.waitFor(t, "ready on web")
+	tr.cancel()
+	if code, body := termPost(t, s, base, "/api/term/input", url.Values{"id": {id}}, "a lot\r"); code != http.StatusNoContent {
+		t.Fatalf("input: %d %s", code, body)
+	}
+	term, _ := s.terminal.get(id)
+	held := func() (waiting int) {
+		s.terminal.mu.Lock()
+		defer s.terminal.mu.Unlock()
+		if term.state != "running" {
+			t.Fatal("the program did not wait for a reader")
+		}
+		_, sent := term.sentLocked()
+		if term.bytes > 2*maxTermScrollback+termOutputChunkMax {
+			t.Fatalf("%d bytes are kept", term.bytes)
+		}
+		return term.bytes - sent
+	}
+
+	// Each stream reads a little, more slowly than the program prints, and breaks.
+	var got strings.Builder
+	after, broken := "0", 0
+	read := func(limit int) (done bool) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/term/stream?id="+id+"&after="+after, nil)
+		req.Header.Set("X-Fleet-Token", s.Token())
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		sc := bufio.NewScanner(res.Body)
+		sc.Buffer(nil, 4<<20)
+		event, position := "", ""
+		for size := 0; sc.Scan(); {
+			if v, ok := strings.CutPrefix(sc.Text(), "id: "); ok {
+				position = v
+			} else if v, ok := strings.CutPrefix(sc.Text(), "event: "); ok {
+				event = v
+			} else if v, ok := strings.CutPrefix(sc.Text(), "data: "); ok {
+				if event == "exit" {
+					return true
+				}
+				raw, err := base64.StdEncoding.DecodeString(v)
+				if err != nil || len(raw) > maxTermFrame {
+					t.Fatalf("an event of %d bytes, %v", len(raw), err)
+				}
+				got.Write(raw)
+				after = position
+				if size += len(raw); limit > 0 && size >= limit {
+					return false
+				}
+			}
+		}
+		t.Fatalf("the stream ended without the end of the session: %v", sc.Err())
+		return false
+	}
+	for ; broken < 3; broken++ {
+		if read(300 << 10) {
+			t.Fatal("it ended before everything was read")
+		}
+		// Nobody reads for a while: until the program has to wait.
+		for end := time.Now().Add(15 * time.Second); held() < maxTermScrollback; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("the output does not go on")
+			}
+		}
+	}
+	if !read(0) {
+		t.Fatal("no end")
+	}
+	_, lines, _ := strings.Cut(got.String(), "a lot\r\n")
+	for i := range termTestLines {
+		line := fmt.Sprintf("%07d\r\n", i)
+		if !strings.HasPrefix(lines, line) {
+			t.Fatalf("line %d is missing: %.40q", i, lines)
+		}
+		lines = lines[len(line):]
+	}
+}
+
+// A session that nobody reads can still be closed.
+func TestTerminalThatWaitsForAReaderCanBeClosed(t *testing.T) {
+	s, base, _ := newTermServer(t)
+	id := openTerm(t, s, base, "web")
+	tr := followTerm(t, s, base, id)
+	tr.waitFor(t, "ready on web")
+	tr.cancel()
+	termPost(t, s, base, "/api/term/input", url.Values{"id": {id}}, "a lot\r")
+	term, _ := s.terminal.get(id)
+	state := func() (waiting int, state string) {
+		s.terminal.mu.Lock()
+		defer s.terminal.mu.Unlock()
+		_, sent := term.sentLocked()
+		return term.bytes - sent, term.state
+	}
+	for end := time.Now().Add(30 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		waiting, now := state()
+		if now == "exited" && waiting >= maxTermScrollback {
+			break
+		}
+		if waiting >= maxTermScrollback {
+			termPost(t, s, base, "/api/term/close", url.Values{"id": {id}}, "")
+		}
+		if time.Now().After(end) {
+			t.Fatalf("%s, with %d bytes waiting", now, waiting)
+		}
 	}
 }
 

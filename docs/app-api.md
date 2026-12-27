@@ -1773,7 +1773,8 @@ seconds, and what is typed meanwhile can be lost.
 
 ### GET /api/term/stream (stream)
 
-`?id=ID&after=SEQ`. `event: data`: `data:` is the output in base64 (not JSON), `id:` the position to go on from. `event: exit` with the session comes last. A session keeps its last 1 MiB of output. One
+`?id=ID&after=SEQ`. `event: data`: `data:` is the output in base64 (not JSON), `id:` the position to go on from. `event: exit` with the session comes last. A session keeps the last 1 MiB of what it has sent, for a
+stream that comes back. What is not sent yet is never dropped: when 1 MiB of that waits, also because nobody watches, the program on the server waits too. A session
 that nobody watches is closed after 15 minutes. At most 4 streams per session.
 
 ### POST /api/term/input, POST /api/term/resize, POST /api/term/close

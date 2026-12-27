@@ -49,9 +49,13 @@ func (s *Server) SetTerminal(launch TerminalLauncher) {
 const errTerminalOff = "the Terminal view is off in this console. To turn it on, run `fleet console stop`, then `fleet console`; if you move it to the background, answer y to keep Terminal on"
 
 const (
-	maxTermSessions    = 8
-	maxTermScrollback  = 1 << 20 // bytes of output kept for reconnecting streams
-	maxTermChunks      = 20000   // and at most this many chunks of it
+	maxTermSessions = 8
+	// maxTermScrollback is how many bytes of the output that was sent are kept for
+	// streams that come back, and how many may wait to be sent: beyond that the
+	// program waits, as for a terminal that is not read, so that nothing is lost.
+	maxTermScrollback  = 1 << 20
+	maxTermChunks      = 20000    // and at most this many chunks of either
+	maxTermFrame       = 64 << 10 // bytes of output in one event
 	maxTermInputBytes  = 64 << 10
 	termDefaultCols    = 120
 	termDefaultRows    = 32
@@ -87,6 +91,8 @@ type termChunk struct {
 	data []byte
 }
 
+type termWatcher struct{ after uint64 }
+
 type termSession struct {
 	id       string
 	server   string
@@ -107,10 +113,15 @@ type termSession struct {
 	nextSeq uint64
 	changed chan struct{}
 
-	// watchers is how many output streams are attached right now; unwatched
-	// is when that last dropped to zero (or when the session started).
-	watchers  int
+	// watchers are the output streams that are attached right now, each with the
+	// last chunk it has sent; unwatched is when the last one left (or when the
+	// session started), and seen what that had sent.
+	watchers  map[*termWatcher]struct{}
 	unwatched time.Time
+	seen      uint64
+	// taken is the last chunk that any stream has begun to send. It does not change
+	// any more, nor do those before it.
+	taken uint64
 
 	// endReason is why the web UI ended the session (one of the termEnd
 	// values), empty while it did not: then the command ended by itself.
@@ -193,14 +204,53 @@ func (t *termSession) notifyLocked() {
 	t.changed = make(chan struct{})
 }
 
-func (h *termHub) appendOutput(t *termSession, p []byte) {
+// sentLocked returns how many chunks every stream has sent, and their bytes. The
+// caller holds the hub's mu.
+func (t *termSession) sentLocked() (chunks, bytes int) {
+	sent := t.seen
+	first := true
+	for w := range t.watchers {
+		if first || w.after < sent {
+			sent, first = w.after, false
+		}
+	}
+	for chunks < len(t.chunks) && t.chunks[chunks].seq <= sent {
+		bytes += len(t.chunks[chunks].data)
+		chunks++
+	}
+	return chunks, bytes
+}
+
+// appendOutput adds output for the streams, once they have sent enough of what was
+// there before. When stop is closed the session ends, and nobody is waited for.
+func (h *termHub) appendOutput(t *termSession, p []byte, stop <-chan struct{}) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	t.nextSeq++
-	t.chunks = append(t.chunks, termChunk{seq: t.nextSeq, data: append([]byte(nil), p...)})
+	var sent, sentBytes int
+	for waiting := true; waiting; {
+		sent, sentBytes = t.sentLocked()
+		if t.bytes-sentBytes < maxTermScrollback && len(t.chunks)-sent < maxTermChunks {
+			break
+		}
+		changed := t.changed
+		h.mu.Unlock()
+		select {
+		case <-changed:
+		case <-stop:
+			waiting = false
+		}
+		h.mu.Lock()
+	}
+	if last := len(t.chunks) - 1; last >= 0 && t.chunks[last].seq > t.taken && len(t.chunks[last].data)+len(p) <= termOutputChunkMax {
+		t.chunks[last].data = append(t.chunks[last].data, p...) // no stream has it yet
+	} else {
+		t.nextSeq++
+		t.chunks = append(t.chunks, termChunk{seq: t.nextSeq, data: append([]byte(nil), p...)})
+	}
 	t.bytes += len(p)
-	for (t.bytes > maxTermScrollback || len(t.chunks) > maxTermChunks) && len(t.chunks) > 1 {
-		t.bytes -= len(t.chunks[0].data)
+	for sent > 0 && (sentBytes > maxTermScrollback || sent > maxTermChunks) || t.bytes > 2*maxTermScrollback+len(p) {
+		n := len(t.chunks[0].data)
+		t.bytes, sentBytes, sent = t.bytes-n, sentBytes-n, sent-1
 		t.chunks[0] = termChunk{}
 		t.chunks = t.chunks[1:]
 	}
@@ -259,7 +309,7 @@ func (h *termHub) reapIdle(now time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, t := range h.sessions {
-		if t.state != "running" || t.watchers > 0 || t.cancel == nil {
+		if t.state != "running" || len(t.watchers) > 0 || t.cancel == nil {
 			continue
 		}
 		if now.Sub(t.unwatched) >= h.idleTimeout {
@@ -427,7 +477,7 @@ func (s *Server) handleTermOpen(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC()
 	t := &termSession{
 		id: id, server: server, started: now, state: "running", cols: cols, rows: rows,
-		cmd: cmd, pty: pty, cancel: cancel, changed: make(chan struct{}), unwatched: now,
+		cmd: cmd, pty: pty, cancel: cancel, changed: make(chan struct{}), watchers: map[*termWatcher]struct{}{}, unwatched: now,
 	}
 	h.mu.Lock()
 	h.reserved-- // the slot now belongs to the session
@@ -448,7 +498,7 @@ func (s *Server) handleTermOpen(w http.ResponseWriter, r *http.Request) {
 		for {
 			n, rerr := pty.Read(buf)
 			if n > 0 {
-				h.appendOutput(t, buf[:n])
+				h.appendOutput(t, buf[:n], ctx.Done())
 			}
 			if rerr != nil {
 				break
@@ -591,19 +641,21 @@ func (s *Server) handleTermStream(w http.ResponseWriter, r *http.Request) {
 	// Count this stream as a watcher: a session nobody watches is ended by the
 	// idle reaper, and one session takes at most maxTermStreams streams.
 	h.mu.Lock()
-	if t.watchers >= maxTermStreams {
+	if len(t.watchers) >= maxTermStreams {
 		h.mu.Unlock()
 		writeJSONStatus(w, http.StatusTooManyRequests, map[string]string{"error": fmt.Sprintf("this terminal already has %d viewers; close one first", maxTermStreams)})
 		return
 	}
-	t.watchers++
+	watcher := &termWatcher{after: after}
+	t.watchers[watcher] = struct{}{}
 	h.mu.Unlock()
 	defer func() {
 		h.mu.Lock()
-		t.watchers--
-		if t.watchers == 0 {
-			t.unwatched = time.Now().UTC()
+		delete(t.watchers, watcher)
+		if len(t.watchers) == 0 {
+			t.unwatched, t.seen = time.Now().UTC(), watcher.after
 		}
+		t.notifyLocked()
 		h.mu.Unlock()
 	}()
 	rc := http.NewResponseController(w)
@@ -619,10 +671,17 @@ func (s *Server) handleTermStream(w http.ResponseWriter, r *http.Request) {
 	for {
 		h.mu.Lock()
 		var pending []termChunk
+		size := 0
 		for _, c := range t.chunks {
-			if c.seq > after {
-				pending = append(pending, c)
+			if c.seq <= after {
+				continue
 			}
+			if size > 0 && size+len(c.data) > maxTermFrame {
+				break // a slow client then gets it piece by piece, each in its time
+			}
+			pending = append(pending, c)
+			size += len(c.data)
+			t.taken = max(t.taken, c.seq)
 		}
 		sum := t.summaryLocked()
 		changed := t.changed
@@ -641,6 +700,14 @@ func (s *Server) handleTermStream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			after = last
+			h.mu.Lock()
+			watcher.after = after
+			t.notifyLocked()
+			h.mu.Unlock()
+			if rc.Flush() != nil {
+				return
+			}
+			continue // what has come meanwhile, or the end
 		}
 		if sum.State != "running" {
 			extend()

@@ -140,6 +140,22 @@ func (in *execInput) end() {
 	_ = in.channel.CloseWrite()
 }
 
+// ChannelOutput reads an SSH channel, or its Stderr, to the end of what has
+// arrived. The channel's own Read returns an error along with data as soon as the
+// connection has broken, as it cannot ask for more any longer, and io.Copy stops
+// there: up to 2 MiB that a slow reader had not got to were lost.
+func ChannelOutput(r io.Reader) io.Reader { return channelOutput{r} }
+
+type channelOutput struct{ from io.Reader }
+
+func (c channelOutput) Read(p []byte) (int, error) {
+	n, err := c.from.Read(p)
+	if n > 0 {
+		return n, nil // without any more data the error comes again
+	}
+	return n, err
+}
+
 // pumpExec connects stdio to a channel whose command has been started, and
 // returns the command's exit code. interrupt, when set, is called before the
 // channel is closed because ctx ended.
@@ -186,7 +202,7 @@ func pumpExec(ctx context.Context, channel ssh.Channel, input *execInput, reques
 	// full window, could not send the exit status.
 	drain := func(w io.Writer, r io.Reader) {
 		defer output.Done()
-		_, _ = io.Copy(w, r)
+		_, _ = io.Copy(w, ChannelOutput(r))
 		_, _ = io.Copy(io.Discard, r)
 	}
 	go drain(stdio.Stdout, channel)

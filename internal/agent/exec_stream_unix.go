@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
-	"sync/atomic"
 	"syscall"
 
 	"github.com/cenvero/fleet/internal/transport"
@@ -143,10 +142,7 @@ func (c *execStreamCommand) run(channel ssh.Channel, requests <-chan *ssh.Reques
 // runPiped runs cmd with the channel as its input, output and error output.
 // Like runWithPTY it sends nothing when the command could not be started, and
 // ends the command when the client goes away.
-//
-// The pipes are its own rather than the ones os/exec makes: those would either
-// be waited for as long as anything the command left behind holds them open, or
-// be closed while a slow client is still being sent the last output.
+// See forwardedOutput for its pipes.
 func runPiped(channel ssh.Channel, requests <-chan *ssh.Request, cmd *exec.Cmd) error {
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -193,44 +189,9 @@ func runPiped(channel ssh.Channel, requests <-chan *ssh.Request, cmd *exec.Cmd) 
 
 	_ = cmd.Wait()
 	close(exited)
-	for _, stream := range []*forwardedOutput{stdout, stderr} {
-		if !waitDrained(stream.done, &stream.reads, shellDrainWait) {
-			_ = stream.from.Close() // held open by something the command left behind
-			<-stream.done
-		}
-	}
+	stdout.drain()
+	stderr.drain()
 	sendExitStatus(channel, exitStatusOf(cmd.ProcessState))
 	_ = channel.CloseWrite()
 	return nil
-}
-
-// forwardedOutput is one of a command's output streams on its way to the client.
-type forwardedOutput struct {
-	from  *os.File
-	reads atomic.Uint64 // see waitDrained
-	done  chan struct{}
-}
-
-// forwardOutput copies from to w until its end. After a failed write it keeps
-// reading, so a command that is being ended is not stuck writing.
-func forwardOutput(w io.Writer, from *os.File) *forwardedOutput {
-	f := &forwardedOutput{from: from, done: make(chan struct{})}
-	go func() {
-		defer close(f.done)
-		buf := make([]byte, 64*1024)
-		failed := false
-		for {
-			f.reads.Add(1)
-			n, err := from.Read(buf)
-			f.reads.Add(1)
-			if n > 0 && !failed {
-				_, werr := w.Write(buf[:n])
-				failed = werr != nil
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
-	return f
 }

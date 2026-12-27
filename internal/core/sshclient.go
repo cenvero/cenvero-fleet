@@ -561,10 +561,10 @@ func (a *App) runSSHOnce(ctx context.Context, at sshAttempt) (established bool, 
 		_ = client.Close() // ends a write that is still waiting
 		<-inputDone
 	}()
-	go func() { _, _ = io.Copy(os.Stderr, channel.Stderr()) }()
+	go func() { _, _ = io.Copy(os.Stderr, transport.ChannelOutput(channel.Stderr())) }()
 
 	// Blocks until the shell exits (channel closed by agent) or the connection drops.
-	_, copyErr := io.Copy(os.Stdout, channel)
+	_, copyErr := io.Copy(os.Stdout, transport.ChannelOutput(channel))
 
 	// Wait for the reqs goroutine to drain. The agent sends exit-status before
 	// closing the channel, so by the time reqs is closed, exit-status has been
