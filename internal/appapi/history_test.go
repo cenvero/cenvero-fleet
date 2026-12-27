@@ -217,7 +217,9 @@ func TestDescribeAuditInPlainWords(t *testing.T) {
 		{"file.copy", "local -> web", "local:/a -> web:/c (web UI)", "Copied files", "/a -> /c"},
 		{"file.copy", "web -> db", "web:/a -> db:/c", "Copied files", "web:/a -> db:/c"},
 		{"file.delete", "web", "/a recursive=true", "Deleted files", "/a"},
-		{"file.delete.failed", "web", "/a error=delete_failed: removeat a: no such file or directory", "Deleted files (failed)", "/a: removeat a: no such file or directory"},
+		{"file.delete.failed", "web", "/a error=delete_failed: removeat a: no such file or directory", "Deleted files (failed)", "/a: no such file or directory"},
+		{"file.sync.stop", "web", "/home/me/site (local->remote) web:/srv/site no-delete", "Synced a folder", "/home/me/site -> /srv/site"},
+		{"file.sync.stop", "web", "/home/me/site (remote->local) web:/srv/site dry-run", "Synced a folder", "/srv/site -> /home/me/site (only looked)"},
 		{"file.edit", "web", "/etc/x resolved=/etc/y undo=true", "Edited a file", "/etc/x -> /etc/y (taken back)"},
 		{"server.add", "web", "mode=direct address=fd00::1 port=2222 user=root", "Added the server", "[fd00::1]:2222, direct connection"},
 		{"server.remove", "web", "record_unreadable=true force=true (agent state unknown)", "Removed the server", ""},
@@ -250,6 +252,9 @@ func TestDescribeAuditInPlainWords(t *testing.T) {
 	}
 	if e, ok := describeAudit(logs.AuditEntry{Action: "agent.sync", Target: "fleet", Details: "trigger=daemon synced=0 up_to_date=4 failed=0 skipped=0"}); ok {
 		t.Errorf("a sync that changed nothing became %+v", e)
+	}
+	if e, ok := describeAudit(logs.AuditEntry{Action: "file.delete", Target: "web", Details: "/srv/.fleet-case-probe-0f16cc62e2"}); ok {
+		t.Errorf("a look at the server's file names became %+v", e)
 	}
 	if e, ok := describeAudit(logs.AuditEntry{Action: "playbook.result", Target: "web", Details: `playbook="x" status=ok steps="run=ok" run=1`}); ok {
 		t.Errorf("a server's part of a run became %+v", e)

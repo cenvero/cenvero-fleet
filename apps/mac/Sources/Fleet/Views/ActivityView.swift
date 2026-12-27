@@ -140,7 +140,7 @@ private struct Timeline: View {
         let every = hours <= 1 ? 10 : hours <= 24 ? 3 : hours <= 168 ? 1 : 4
         var out: [(Date, String)] = []
         var date = calendar.dateInterval(of: unit, for: history.from)?.end ?? history.from
-        let end = history.to.addingTimeInterval(-history.to.timeIntervalSince(history.from) * 0.05)
+        let end = history.to
         while date < end {
             let number = unit == .day ? calendar.dateComponents([.day], from: .distantPast, to: date).day ?? 0 : calendar.component(unit, from: date)
             if number % every == 0 {
@@ -177,7 +177,8 @@ private struct Timeline: View {
 
     private func draw(in context: inout GraphicsContext, width: CGFloat) {
         let steps = max(1, history.steps), step = width / CGFloat(steps)
-        for (date, text) in marks {
+        // The last ones make room for "now".
+        for (date, text) in marks where width * (1 - history.position(of: date)) > 78 * Metrics.zoom {
             context.draw(Text(text).font(.label).foregroundStyle(Ink.text3), at: CGPoint(x: Self.label + width * history.position(of: date), y: 2), anchor: .topLeading)
         }
         context.draw(Text("now").font(.label).foregroundStyle(Ink.text), at: CGPoint(x: Self.label + width, y: 2), anchor: .topTrailing)

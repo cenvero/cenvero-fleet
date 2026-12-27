@@ -163,6 +163,8 @@ enum Snapshots {
         model.addingServer = false
         model.guardedServer = nil
         try? await Task.sleep(for: .seconds(1))
+        var turn = 0
+        await measure("12 servers, another page and back") { turn += 1; model.show(turn % 2 == 0 ? .servers : .home) } // to compare with
         model.servers = Demo.many(300)
         model.marked = []
         model.show(.home)
@@ -170,7 +172,7 @@ enum Snapshots {
         await shoot(window, "\(folder)/19-many-overview.png")
         model.show(.servers)
         await shoot(window, "\(folder)/19b-many-servers.png")
-        var turn = 0
+        turn = 0
         await measure("300 servers, another page and back") { turn += 1; model.show(turn % 2 == 0 ? .servers : .home) }
         model.show(.servers)
         await measure("300 servers, picking one", atMost: 120) { turn += 1; model.marked = ["srv-\(100 + turn)"] }

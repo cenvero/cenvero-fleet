@@ -58,7 +58,9 @@ struct ServersView: View {
 struct ServerTable: View {
     @Environment(AppModel.self) private var model
     var servers: [Server]
-    @State private var width: CGFloat = 900
+    /// How wide the last one was, so that a new one is laid out only once.
+    private static var known: CGFloat = 900
+    @State private var width = Self.known
     @AppStorage("serverOrder") private var order = Order.name
     @FocusState private var focused: Bool
     @Namespace private var glide
@@ -94,7 +96,7 @@ struct ServerTable: View {
             }
         }
         .moves(.pick, model.marked)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0; Self.known = $0 }
         .focusable().focused($focused).focusEffectDisabled()
         .onMoveCommand { direction in move(direction, groups.flatMap { name in order == .name ? servers.filter { $0.group == name } : sorted(servers) }.map(\.name)) }
         .onKeyPress(.return) { if let name = model.taken?.name { model.open(name); return .handled }; return .ignored }

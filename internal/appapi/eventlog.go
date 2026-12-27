@@ -213,6 +213,9 @@ func describeAudit(entry logs.AuditEntry) (Event, bool) {
 	if action == "agent.sync" && auditField(details, "synced") == "0" && auditField(details, "failed") == "0" {
 		return Event{}, false // the hourly look that found nothing to do
 	}
+	if known.kind == kindTransfer && caseProbe.MatchString(details) {
+		return Event{}, false
+	}
 	switch known.kind {
 	case kindExec:
 		e.Server = target
@@ -357,6 +360,13 @@ var (
 	sizeAndHash = regexp.MustCompile(` \((\d+) bytes, sha256=[0-9a-f]{64}\)`)
 	switchedOn  = regexp.MustCompile(` (recursive|force|in_place)=true`)
 	errorCode   = regexp.MustCompile(`^[a-z]+(_[a-z]+)+: `)
+	// systemCall is what comes before the reason in an error of the system.
+	systemCall = regexp.MustCompile(`^[a-z]+ .*: (no such file or directory|permission denied|operation not permitted|file exists|directory not empty|is a directory|not a directory|no space left on device|read-only file system)$`)
+	// syncedFolders is how the audit log has the two sides of a sync.
+	syncedFolders = regexp.MustCompile(`^(.*) \((local->remote|remote->local)\) [^:]+:(.*?)(?: no-delete)?(?: allow-mass-delete)?( dry-run)?$`)
+	// caseProbe is a folder that a sync makes for a moment, to find out whether
+	// the server tells capital and small letters apart.
+	caseProbe = regexp.MustCompile(`[/\\]\.fleet-case-probe-[0-9a-f-]+$`)
 )
 
 // plainDetails says in plain words what the audit log has as name=value. Paths
@@ -382,6 +392,16 @@ func plainDetails(action, details string, between bool, server string) string {
 		details = "version " + auditField(details, "version")
 	case "template.apply":
 		details, _, _ = strings.Cut(details, " services=")
+	case "file.sync.stop":
+		if m := syncedFolders.FindStringSubmatch(details); m != nil {
+			from, to := m[1], m[3]
+			if m[2] == "remote->local" {
+				from, to = to, from
+			}
+			if details = from + " -> " + to; m[4] != "" {
+				details += " (only looked)"
+			}
+		}
 	default:
 		details = sizeAndHash.ReplaceAllStringFunc(details, func(text string) string {
 			size, err := strconv.ParseInt(sizeAndHash.FindStringSubmatch(text)[1], 10, 64)
@@ -400,7 +420,7 @@ func plainDetails(action, details string, between bool, server string) string {
 		details = strings.Replace(details, " -> "+server+":", " -> ", 1)
 	}
 	if failed {
-		details += ": " + errorCode.ReplaceAllString(reason, "")
+		details += ": " + systemCall.ReplaceAllString(errorCode.ReplaceAllString(reason, ""), "$1")
 	}
 	return details
 }
