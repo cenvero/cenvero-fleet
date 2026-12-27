@@ -70,6 +70,9 @@ fleet-agent reverse --controller controller.example.net:9443 --server-name edge-
 - **It expires** after 7 days. `--ttl` on `server add`, `server bootstrap` and `server enroll-token` sets another lifetime, with a unit (`30m`, `12h`, `7d`; at most `365d`).
 - **It is spent only by an agent that proves it holds its key.** A connection that knows the token but can't sign for its key registers nothing and leaves the token valid.
 - `fleet server enroll-token <server>` prints a new token, for an expired one or to give an already registered server a new agent key (after a reinstall, say). The new key then replaces the pinned one.
+- **In the Mac app**, *Add a server*, *It is behind a firewall* makes a token and one line to paste on the new server. The
+  line installs the agent, checks it against the signed list of releases and asks for the token (the app calls it a code),
+  which is good for 24 hours. See [Adding a server](apps.md#a-server-behind-a-firewall).
 - The first connect also needs `--controller-fingerprint`, the fingerprint of the controller's host key, so the agent registers only with your controller. `server add` and `enroll-token` print it with the token.
 
 ### Reverse-mode behavior

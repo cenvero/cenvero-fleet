@@ -96,7 +96,8 @@ The code that Ansible generates for a task can't be judged command by command, a
   (`fleet ansible run /path/site.yml --tags …`) and to the text of the playbook file. It does
   not look into roles.
 - `--require-approval` stages the run. `fleet approve <id>` shows it and starts it. The
-  approval is for exactly the content the project folder had: the folder is copied, the copy
+  approval is for the tags the servers had, which decide their groups, and for
+  exactly the content the project folder had: the folder is copied, the copy
   is compared with the checksum in the request, and the copy is what runs. Files that such a
   run writes next to the playbook are therefore gone afterwards; write to an absolute path.
   Roles and collections from elsewhere, such as `~/.ansible/roles`, are not covered by the

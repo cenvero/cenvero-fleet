@@ -34,71 +34,41 @@ Omit sections that have no entries for that release.
 
 ## [Unreleased]
 
-### Security
+### Upgrading to this release
 
-- **Signed release manifest.** `fleet` and `fleet-agent` refuse a manifest that is unsigned,
-  expired (after 30 days) or older than one they have already accepted. Downloads follow
-  redirects only to hosts the manifest names.
-- **Host keys.** `known_hosts` is read again under a lock for every check, a line that can't be
-  read blocks its server, and a key is pinned only after the agent has accepted the
-  controller. `server reconnect --accept-new-host-key=SHA256:…` accepts exactly the key you
-  checked.
-- **Enrolment tokens** expire (7 days by default) and are spent only by an agent that proves it
-  holds its key.
-- **The control socket** proves both ends to each other, bound to the address dialled, and
-  strangers that connect and say nothing can't block it.
-- **Agent keys.** The agent enforces `from=`, `expiry-time=`, `restrict`,
-  `no-port-forwarding` and `no-pty` in `authorized_keys`, refuses a key with any other option,
-  and closes a key's connections when you remove it. It accepts new controller pins only for
-  the controller address it was started with.
-- **Symlinks.** Without `--file-root`, the agent no longer changes files through a symlink that
-  belongs to another non-root user. With it, permissions, checksums and archives stay inside
-  the roots as well.
-- **Scoped tokens** can't change `--config-dir` or `--token` from inside a command, can't add or
-  remove servers when they are limited to some, and no longer see enrolment tokens.
-- **Web console.** Control runs an allow list of commands. The session token no longer travels
-  in API addresses: downloads, previews and streams use a ticket that works once, for a minute.
-- **Secrets** stay off the command line (`--value-file`, `--dsn-file`, `--enroll-token-file`)
-  and out of output: passwords in `config show`, `config export` and `database show` are
-  masked, and `notify list` hides webhook URLs.
-- **Redaction** covers the output of `fleet run` and of `guard`, `confirm` and `revert`, as it
-  does for `exec` and `job logs`.
-- **Audit log.** `fleet audit verify` checks the hash chain. After you have looked into a problem,
-  `fleet audit reseal` takes the log as it is now as the new reference. Failed downloads, uploads and copies are recorded too.
-- **The web file manager** makes its changes to files on the controller in the exact folder that was
-  checked. Before, a folder replaced by a link at the right moment could redirect a change into the
-  controller's configuration directory. Copying or uploading a folder also stops at a hard link to
-  one of the controller's protected files.
-- **Scoped tokens and the web console on Windows** can no longer reach protected settings in your home
-  folder through its shortcuts such as `Application Data`, or transfer the whole Documents folder,
-  which can hold a PowerShell profile. Other names of the home folder are recognised on every system.
-- **Uploads to a Windows server** are installed only while the temporary file is still the one the agent
-  wrote. Another user of that server who may change files in the folder could swap it before.
-- **Weak SSH algorithms.** SHA-1 key exchange and SHA-1 signatures are refused.
-- **Archives.** Extraction honours the umask and refuses links, special files, paths outside the
-  folder and archives over its limits.
+What to do, in this order. It takes a few minutes, and your servers keep running.
 
-### Post-quantum
+1. **Make a backup:** `fleet backup`. It works while Fleet runs.
+2. **Read [Changed](#changed)** if scripts call `fleet`. Some exit statuses, questions and defaults are different.
+   The most frequent ones: `fleet update apply` and `fleet key rotate` ask on a terminal (`--yes` skips
+   that), a token that uses `exec` needs `--destructive`, and an option of Fleet inside an unquoted remote
+   command is refused.
+3. **Update the controller:** `fleet update apply`, or `brew update && brew upgrade cenvero-fleet`, or
+   `winget upgrade --id Cenvero.Fleet --exact --source winget`.
+4. **Restart what still runs the old version:** `fleet stop && fleet start`, and `fleet console stop` before you open the
+   web console again.
+5. **Run `fleet errors`,** and then `fleet adjust-init` if it says so. The one new question is which key the
+   controller uses (step 7). A configuration from a much older release gets the questions it has
+   missed one after the other. You don't have to run `fleet init` again, and should not: your servers,
+   keys and settings stay.
+6. **Update the agents** that step 3 has not updated: `fleet sync-agent`. **They no longer update by themselves** unless
+   you turn it on with `fleet config set update-policy auto-update`. Many new features need the new agent. One
+   from v2.7.0 or older goes on working, without post-quantum protection.
+7. **Choose the post-quantum key** with `fleet key migrate` once you are sure that you stay with this release: v2.7.0 can't
+   use such a key. The old key stays valid until every server has the new one, and then is retired by itself.
+   Keep its file: it still opens your stored secrets.
 
-- **Key exchange.** A current controller and agent agree on session keys with
-  `mlkem768x25519-sha256`. Agents from 2.7.0 or older still connect with a classical exchange,
-  and `fleet errors` lists them.
-- **Controller key.** New controllers get an `mldsa44-ed25519` key (ML-DSA-44 combined with
-  Ed25519). `fleet init` lets you choose Ed25519; `rsa-4096` and `both` need
-  `--accept-legacy-crypto`.
-- **`fleet key migrate`** moves an existing controller to the new key. The new key goes to every
-  server that can use it, and the old key is retired by itself once no server needs it.
-- **Release signatures.** Archives and the manifest carry an ML-DSA-87 signature next to the
-  minisign one, and `fleet` and `fleet-agent` now require both. v2.7.0 and older check minisign
-  only and update as usual. Going back to them with `--allow-downgrade` is refused, because they
-  have no ML-DSA-87 signature: use `fleet update rollback`.
+**Going back:** `fleet update rollback` undoes step 3 where `fleet update apply` did it. `--allow-downgrade` can't go to v2.7.0
+or older. If something is missing afterwards, restore the backup from step 1.
 
 ### Added
 
-- **Native apps for Mac and Windows.** They show the fleet, install updates, restart services and servers,
-  compare versions, open files, run playbooks and decide about approvals, with buttons instead of commands. They are user interface only: the controller on the same
-  computer does the work, under the same rules and audit log. Without fleet they offer to install it.
-  The apps have versions and updates of their own. See [the apps](docs/apps.md).
+- **Native apps for Mac and Windows.** They show the fleet at a glance and do nearly everything the command line does, with buttons instead of commands:
+  updates one server after the other, services, terminals in tabs, files side by side, tunnels, ports and the
+  firewall, playbooks, schedules, background jobs, access, secrets, rules, keys and the audit log. They are user
+  interface only: the controller on the same computer does the work, under the same rules and audit log. Without fleet
+  they offer to install it. They have versions and updates of their own. The Mac app needs macOS 26, the Windows app
+  Windows 10 version 2004. See [the guide](docs/apps.md).
 - **The terminal of the web console and of the apps** works on a Windows controller too.
 - **The local endpoint for the Mac and Windows apps.** The daemon serves them on a Unix domain socket
   in the config directory that only your own user can connect to, without a network port. `fleet app connect`
@@ -126,7 +96,6 @@ Omit sections that have no entries for that release.
   (`--signing-secret-file`), and retries when a delivery fails.
 - **`fleet errors`** also lists a daemon or console that still runs an older release, and a
   remote database whose connection does not require TLS.
-
 - **Playbooks.** `fleet run` does much more than commands: steps for packages, files, services, updates,
   restarts, waiting and asking, with inputs (`--set`), secrets, tags and conditions. Servers can be
   taken in groups (`rollout`, `--at-once`), and what was done can be undone when something fails or
@@ -156,13 +125,24 @@ Omit sections that have no entries for that release.
   the paths of `file download` and `cp`; the server has to be the same (#98).
 - **Notification hint.** When a server is offline or an alert is open and no notification target
   exists, `fleet errors` and `fleet status` suggest `fleet notify add` in one line on stderr (#99).
+- **Tokens that end.** `fleet token create --expires 30d` makes a token that stops working by itself, and what it asked for
+  can't be approved any more either. `--kind person|script|agent` says in lists who has it. Names may
+  have single spaces.
+- **Limits for alerts.** `[alerts.cpu]`, `[alerts.memory]` and `[alerts.disk]` in `config.toml` say from how many percent
+  on Fleet warns.
+- **Backups by schedule,** daily or weekly, with the newest ones kept. They are turned on in the Mac app; the background helper makes
+  them.
+- **More settings for `fleet config set`:** `metrics-interval`, `agent-port`, `update-policy`, `update-channel`,
+  `transfer-streams`, `listen-address` and `app.enabled`. A running daemon follows most changes of
+  `config.toml` without a restart.
+- **A server behind a firewall in one line.** The Mac app makes a line to paste on a Linux server. It
+  installs the agent, which then connects to your computer.
 
-### Changed behaviour
+### Changed
 
-Read this list before you upgrade if scripts call `fleet`. After the upgrade, restart the daemon
-(`fleet stop && fleet start`) and a background web console.
+Read this list before you upgrade if scripts call `fleet`.
 
-Exit status:
+#### Exit status
 
 - **`fleet drift`** exits 2, not 1, when there is no baseline or the server can't be reached. 1
   still means that something changed.
@@ -177,12 +157,12 @@ Exit status:
 - **`fleet ssh`** exits with 128 plus the signal number when a signal ended it.
 - **`fleet exec`** reports a command killed by a signal with exit code 128 plus its number and
   `"signal"` in the JSON, not with -1.
-- **`fleet job wait`** exits 2 for a lost job, 3 when the job can't be waited for and 124 when
+- **`fleet job wait`** exits 2 for a job that was lost or that somebody stopped, 3 when the job can't be waited for and 124 when
   `--timeout` passed. 1 now means only that the job failed (#99).
 - **`fleet confirm`** exits 1 when the revert has already run. **`fleet self-uninstall`** exits
   non-zero when anything is left, and refuses a directory that is not Fleet's.
 
-Commands that ask or refuse:
+#### Commands that ask or refuse
 
 - **`fleet update apply` and `fleet key rotate`** ask on a terminal; the default is no. Pass
   `--yes` in scripts. Without a terminal they go ahead with a warning for now; a later release
@@ -224,7 +204,7 @@ Commands that ask or refuse:
   before changing anything. A release build no longer uploads a `fleet-agent` it finds nearby;
   name one with `--agent-binary`.
 
-Defaults and settings:
+#### Defaults and settings
 
 - **Agents are no longer updated by default.** Automatic agent updates now need
   `updates.policy = "auto-update"`, and one agent has to come back on the new version before
@@ -243,7 +223,7 @@ Defaults and settings:
 - **A server record without a port** connects to 2222, not 22.
 - **An RSA login key** needs a server with SHA-2 signatures (OpenSSH 7.2 or later).
 
-Output and files:
+#### Output and files
 
 - **`fleet health`** shows a value it could not read as unknown, not as healthy. The web console's
   overview shows a dash, not 0%.
@@ -259,6 +239,26 @@ Output and files:
 - **Web console scripts** must send the token in the `X-Fleet-Token` header; `?t=` in an API
   address is refused. Closing a terminal in the console ends its shell.
 - **`uninstall.sh`** asks first. Without a terminal it needs `--yes`.
+- **`fleet skill`** keeps your version of a file you have changed, as `<file>.fleet-backup-<time>`, before it
+  replaces it.
+
+#### For maintainers
+
+- **Releases are signed with an ML-DSA-87 key too.** The first one, `ec33bc98886e5cb1`, is built in;
+  its private part is the secret `RELEASE_MLDSA87_SECRET_KEY` of the `release` environment.
+  `make release-ready` and the release workflow refuse a key that is not built in.
+- **The manifest expires after 30 days.** A weekly job signs it again and needs approval if the
+  `release` environment does.
+- **`scripts/sync-signing-key.sh`** replaces the minisign key only with
+  `FLEET_ROTATE_MINISIGN_KEY=1`.
+- **The desktop apps are released by a tag of their own,** `app-v1.2.3` (`release-apps.yml`), into the
+  same signed manifest. A stable Mac app needs a Developer ID certificate and a notary key in the
+  `release` environment.
+- **The repository is now `cenvero/cenvero-fleet`.** The installers, the agent install and the WinGet
+  scripts take release addresses under the new name, and under the old one for earlier releases.
+- **Pre-release tags** need a dot: `v3.0.0-beta.2`, not `v3.0.0-beta2`.
+- **Release archives** have a build provenance record (`gh attestation verify`), and the manifest
+  names a release only after its smoke test passed.
 
 ### Fixed
 
@@ -333,24 +333,68 @@ Output and files:
   did between servers. Files of the same name are replaced.
 - **Comments and unknown settings** in `config.toml` survive a change made by fleet.
 - **Removing a server** also removes its alerts, tags, pins, edit history and metrics.
+- **`fleet inventory`** has processors, memory and the right ports of Mac servers.
 
-### For maintainers
+### Security
 
-- **Releases are signed with an ML-DSA-87 key too.** The first one, `ec33bc98886e5cb1`, is built in;
-  its private part is the secret `RELEASE_MLDSA87_SECRET_KEY` of the `release` environment.
-  `make release-ready` and the release workflow refuse a key that is not built in.
-- **The manifest expires after 30 days.** A weekly job signs it again and needs approval if the
-  `release` environment does.
-- **`scripts/sync-signing-key.sh`** replaces the minisign key only with
-  `FLEET_ROTATE_MINISIGN_KEY=1`.
-- **The desktop apps are released by a tag of their own,** `app-v1.2.3` (`release-apps.yml`), into the
-  same signed manifest. A stable Mac app needs a Developer ID certificate and a notary key in the
-  `release` environment.
-- **The repository is now `cenvero/cenvero-fleet`.** The installers, the agent install and the WinGet
-  scripts take release addresses under the new name, and under the old one for earlier releases.
-- **Pre-release tags** need a dot: `v3.0.0-beta.2`, not `v3.0.0-beta2`.
-- **Release archives** have a build provenance record (`gh attestation verify`), and the manifest
-  names a release only after its smoke test passed.
+#### Post-quantum
+
+- **Key exchange.** A current controller and agent agree on session keys with
+  `mlkem768x25519-sha256`. Agents from 2.7.0 or older still connect with a classical exchange,
+  and `fleet errors` lists them.
+- **Controller key.** New controllers get an `mldsa44-ed25519` key (ML-DSA-44 combined with
+  Ed25519). `fleet init` lets you choose Ed25519; `rsa-4096` and `both` need
+  `--accept-legacy-crypto`.
+- **`fleet key migrate`** moves an existing controller to the new key. The new key goes to every
+  server that can use it, and the old key is retired by itself once no server needs it.
+- **Release signatures.** Archives and the manifest carry an ML-DSA-87 signature next to the
+  minisign one, and `fleet` and `fleet-agent` now require both. v2.7.0 and older check minisign
+  only and update as usual. Going back to them with `--allow-downgrade` is refused, because they
+  have no ML-DSA-87 signature: use `fleet update rollback`.
+
+#### Everything else
+
+- **Signed release manifest.** `fleet` and `fleet-agent` refuse a manifest that is unsigned,
+  expired (after 30 days) or older than one they have already accepted. Downloads follow
+  redirects only to hosts the manifest names.
+- **Host keys.** `known_hosts` is read again under a lock for every check, a line that can't be
+  read blocks its server, and a key is pinned only after the agent has accepted the
+  controller. `server reconnect --accept-new-host-key=SHA256:…` accepts exactly the key you
+  checked.
+- **Enrolment tokens** expire (7 days by default) and are spent only by an agent that proves it
+  holds its key.
+- **The control socket** proves both ends to each other, bound to the address dialled, and
+  strangers that connect and say nothing can't block it.
+- **Agent keys.** The agent enforces `from=`, `expiry-time=`, `restrict`,
+  `no-port-forwarding` and `no-pty` in `authorized_keys`, refuses a key with any other option,
+  and closes a key's connections when you remove it. It accepts new controller pins only for
+  the controller address it was started with.
+- **Symlinks.** Without `--file-root`, the agent no longer changes files through a symlink that
+  belongs to another non-root user. With it, permissions, checksums and archives stay inside
+  the roots as well.
+- **Scoped tokens** can't change `--config-dir` or `--token` from inside a command, can't add or
+  remove servers when they are limited to some, and no longer see enrolment tokens.
+- **Web console.** Control runs an allow list of commands. The session token no longer travels
+  in API addresses: downloads, previews and streams use a ticket that works once, for a minute.
+- **Secrets** stay off the command line (`--value-file`, `--dsn-file`, `--enroll-token-file`)
+  and out of output: passwords in `config show`, `config export` and `database show` are
+  masked, and `notify list` hides webhook URLs.
+- **Redaction** covers the output of `fleet run` and of `guard`, `confirm` and `revert`, as it
+  does for `exec` and `job logs`.
+- **Audit log.** `fleet audit verify` checks the hash chain. After you have looked into a problem,
+  `fleet audit reseal` takes the log as it is now as the new reference. Failed downloads, uploads and copies are recorded too.
+- **The web file manager** makes its changes to files on the controller in the exact folder that was
+  checked. Before, a folder replaced by a link at the right moment could redirect a change into the
+  controller's configuration directory. Copying or uploading a folder also stops at a hard link to
+  one of the controller's protected files.
+- **Scoped tokens and the web console on Windows** can no longer reach protected settings in your home
+  folder through its shortcuts such as `Application Data`, or transfer the whole Documents folder,
+  which can hold a PowerShell profile. Other names of the home folder are recognised on every system.
+- **Uploads to a Windows server** are installed only while the temporary file is still the one the agent
+  wrote. Another user of that server who may change files in the folder could swap it before.
+- **Weak SSH algorithms.** SHA-1 key exchange and SHA-1 signatures are refused.
+- **Archives.** Extraction honours the umask and refuses links, special files, paths outside the
+  folder and archives over its limits.
 
 ## [v2.7.0] — 2026-11-19 (stable)
 

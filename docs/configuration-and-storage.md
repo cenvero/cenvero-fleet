@@ -33,6 +33,7 @@ Typical layout (shown for `~/.cenvero-fleet`):
 │   └── rotations/         ← archived key material from past rotations
 ├── servers/
 ├── templates/
+├── playbooks/            ← playbooks made with `fleet playbook new` or in an app
 ├── logs/
 │   ├── _aggregated/
 │   ├── _audit.log
@@ -57,6 +58,11 @@ Typical layout (shown for `~/.cenvero-fleet`):
 │   ├── backups.json       ← which backups were made, and the schedule for more
 │   ├── helpers.json       ← sums of the files `fleet skill` has written, to tell when somebody changed one
 │   ├── edit-history/      ← earlier versions of files changed with `file edit`
+│   ├── playbooks/         ← runs of Fleet's own playbooks (the last 200)
+│   ├── tasks/             ← what the apps asked servers to do (the last 50)
+│   ├── tunnels.json, syncs.json ← tunnels and folders the apps keep after a restart
+│   ├── health.json, drift.json, inventory.json ← what servers answered last
+│   ├── groups.json        ← groups of servers the apps show
 │   ├── ansible/           ← `fleet ansible`: runs/ (the last 200), library.json, live/ (only during a run) and, after `ansible install`, a private Python environment in env-*/
 │   ├── control.token      ← per-run secret for the daemon's mutually authenticated control socket (removed when the daemon stops)
 │   ├── helper.lock        ← held by the background helper while it runs, so there is only ever one
@@ -118,10 +124,38 @@ fleet config export
 - `app.enabled` (on by default) says whether the daemon serves the Mac and Windows apps on a local socket
   that only you can use: `fleet config set app.enabled off`. See [App API](app-api.md#security).
 - `[alerts.cpu]`, `[alerts.memory]` and `[alerts.disk]` say from how many percent on there is an alert: `warning` and
-  `critical`. Left out, they are 80 and 90 for the processor, and 85 and 95 for memory and disk.
+  `critical`. Left out, they are 80 and 90 for the processor, and 85 and 95 for memory and disk. See
+  [Alerts](operations.md#alerts).
 - The daemon follows a change of most settings at once. Only `metrics-interval` and `listen-address` need a restart.
 - `updates.policy` is `notify-only`, `auto-update` or `disabled`; anything else is read as `notify-only`,
   with a warning. See [Update Model](releases-and-updates.md#update-model).
+
+### Settings you can change with a command
+
+`fleet config set <key> <value>` changes one setting, checks it, and writes it to the audit log:
+
+```bash
+fleet config set metrics-interval 5m
+fleet config set update-policy auto-update
+```
+
+| Key | Default | What it does |
+|---|---|---|
+| `metrics-interval` | `1m` | How often the daemon measures every server, from `10s` to `24h`. **Needs a restart** |
+| `session-grace` | `10m` | How long a server keeps a shell after the connection broke. `0`: not at all |
+| `agent-port` | `2222` | Port of the agents of servers added from now on |
+| `update-policy` | `notify-only` | `auto-update` keeps the agents current, `notify-only` only reports, `disabled` does not look |
+| `update-channel` | `stable` | `stable` or `beta` |
+| `agent-auto-sync` | `on` | The hourly look at the agents. It updates them only with `update-policy` `auto-update` |
+| `edit-backups` | `10` | How many earlier versions of an edited file are kept for `file edit --undo` |
+| `edit-max-size` | `8M` | Largest file `file edit` changes |
+| `edit-require-hash` | `off` | `file edit` must name the version it changes (`--expect-sha256`) |
+| `transfer-streams` | `8` | Connections used for one file, from 1 to 32 |
+| `job-log-retention` | `7d` | How long the output of background jobs is kept. `0`: for good |
+| `listen-address` | `127.0.0.1:9443` | Where servers in reverse mode connect. `0.0.0.0:9443` lets other computers in. **Needs a restart** |
+| `app.enabled` | `on` | Whether the Mac and Windows apps can connect |
+
+*Needs a restart* means `fleet stop && fleet start`. The rest counts at once. `fleet config edit` changes everything else.
 
 ## Config Migrations
 
@@ -226,8 +260,18 @@ fleet backup --output /path/to/fleet-backup.tar.gz
 
 The archive includes server records, keys, audit logs, and a consistent snapshot of the SQLite databases. Lock files, database journals and in-progress temp files are left out. A backup holds the controller's private keys, so treat it like one.
 
-The apps can make backups by a schedule. The background helper makes them, beside the controller's folder (its name with
-`-backups` at the end) unless you choose another one, and keeps the newest 7 or as many as you say.
+### Backups by schedule
+
+The controller can make a backup every day or every week. You turn that on in the Mac app, under Settings, *Backup*; there is no
+command for it yet.
+
+- The [background helper](operations.md#background-helper) makes them, whether or not the daemon runs. The computer has to be on.
+- They go beside the controller's folder, into one of the same name with `-backups` at the end, unless you choose another folder. A
+  folder on another disk also helps when this one breaks.
+- The newest 7 are kept, or as many as you say. Fleet deletes only backups the schedule has made, never one that you made.
+- One that could not be made is tried again after an hour. The app and `fleet errors` say why it failed.
+- `fleet config restore` restores them like any other backup.
+
 
 - A SQLite database that you configured outside the config directory is saved under `external-databases/` in the archive. Restore does not write outside the config directory: copy that file back to its place yourself.
 - A PostgreSQL, MySQL or MariaDB database is not in the archive. Back it up with its own tools.

@@ -122,6 +122,7 @@ the work that should happen without anyone asking:
 | `key-migration` | While a [move to the post-quantum controller key](#moving-to-the-post-quantum-controller-key) is unfinished, re-runs it (servers whose agents were updated since get the new key) and retires the old key once every server has the new one. Idle otherwise. | Hourly. |
 | `key-catch-up` | Moves servers that [`key rotate --skip-unreachable`](#rotating-the-controller-key) left out to the current key, once they are back. Idle otherwise. | Hourly. |
 | `job-log-prune` | Removes job records and remote job logs older than `job-log-retention`. | Daily. |
+| `backup` | Makes the [backups by schedule](configuration-and-storage.md#backups-by-schedule) and deletes its own oldest ones. Idle without a schedule. | Checks every 5 minutes whether one is due; tries again after an hour when one failed. |
 
 **It starts itself and there is nothing to turn on or off.** Every `fleet` command checks whether
 the helper is running (one lock probe; it costs nothing measurable) and starts it when it isn't.
@@ -508,6 +509,26 @@ Current alert coverage includes:
 - Slack/webhook [notifications](#notifications) for critical alerts, through targets subscribed to the
   `alert` event (desktop pop-ups are paused until a dependency-free native implementation lands)
 - suppression windows and cooldown reminders
+
+An alert opens when a reading reaches a limit:
+
+| Reading | Warning from | Critical from |
+|---|---|---|
+| Processor | 80% | 90% |
+| Memory | 85% | 95% |
+| Disk | 85% | 95% |
+
+Change them in `config.toml` (`fleet config edit`) or, in the Mac app, under Settings, *Warnings*. What you leave out
+keeps the value above. A warning can't be higher than critical.
+
+```toml
+[alerts.disk]
+warning = 80
+critical = 92
+```
+
+`alert_notify_cooldown` in the section `[runtime]` says how soon an alert that stays open is sent again (`6h`; `0s`: only
+once). A running daemon uses the new values at once.
 
 ## Firewall and Ports
 
@@ -1064,7 +1085,7 @@ logfile on the server (not world-readable).
   as `exec`. `fleet job logs` hides exact copies of its value, as the secret is now: after a change, an
   old log can show the former value. The log file on the server is not changed; only the agent's user
   can read it.
-- `fleet job wait` exits 0 when the job succeeded, 1 when it failed, 2 when it was lost, 3 when it could not
+- `fleet job wait` exits 0 when the job succeeded, 1 when it failed, 2 when it was lost or somebody stopped it in an app, 3 when it could not
   be waited for (no such job, or the server can't be reached) and 124 when `--timeout` passed while the
   job still runs. `--json` then has `"wait_timed_out": true`.
 - `--confirm` agrees to a command that the [command policy](#command-policy-and-approvals) asks about.

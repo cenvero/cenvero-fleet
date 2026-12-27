@@ -1,64 +1,403 @@
 # The apps for Mac and Windows
 
-The desktop apps show and control your fleet. They are user interface only: the work is done by
-the fleet controller on the same computer, the same `fleet` you use in a terminal. Everything you
-do in the app, you can do there too, with the same rules, approvals and audit log.
+The apps show your servers and let you look after them with buttons instead of commands. They are
+user interface only. The work is done by the **controller**: the program `fleet`, which runs quietly
+on the same computer. It is the same one you use in a terminal, so everything you do in an app follows
+the same rules, asks for the same approvals and is written to the same log.
+
+You need no account. Nothing about your servers goes to anybody else, unless you set up notifications to a chat.
+
+- [First start](#first-start)
+- [Adding a server](#adding-a-server)
+- [The window](#the-window), [what the signs mean](#what-the-signs-mean) and [the pages](#the-pages), one by one
+- [Search and keyboard](#search-and-keyboard)
+- [Settings](#settings) and [the two updates](#the-two-updates)
+- [What is only in the Mac app so far](#what-is-only-in-the-mac-app-so-far)
+- [What the app stores](#what-the-app-stores) and [why the connection is safe](#why-the-connection-is-safe)
+- [Logs](#logs) and [when something does not work](#when-something-does-not-work)
 
 > The apps are part of the next release. Linux has the command line, the terminal dashboard and
 > the web console.
 
-## Installing
+## First start
 
-1. Open the app.
-2. If fleet is not on the computer yet, the app says so and offers **Install Fleet**. It downloads
-   the current release, checks both of its signatures and puts it where the installer would:
-   `/usr/local/bin` if you may write there, otherwise `~/.local/bin`. It needs no administrator.
-3. The app creates fleet's keys and settings, starts the controller and connects.
+You need macOS 26 or newer (Apple or Intel processor), or Windows 10 version 2004 or newer (x64 or ARM).
 
-If fleet is there already, the app uses it with all your servers. It looks in the places where
-Homebrew, WinGet and the installer put it, and it starts only a program that nobody but you or the
-system can change.
+1. Get the app from the project's [releases on GitHub](https://github.com/cenvero/cenvero-fleet/releases).
+   Its releases have a tag that begins with `app-v`.
+   - **Mac:** open `Fleet-<version>.dmg` and drag Fleet to Applications.
+   - **Windows:** unpack `fleet-app_<version>_windows_amd64.zip` (`arm64` for ARM) into a folder of your own,
+     and start `FleetApp.exe`. The app is not signed with a certificate for Windows yet, so Windows
+     can warn about an unknown publisher.
+2. If the controller is not on the computer yet, the app offers **Install Fleet**. It downloads the
+   current release, checks both of its signatures (proof that the project made it), and puts it into
+   `/usr/local/bin` if you may write there, otherwise into `.local/bin` in your home folder. It never asks for
+   an administrator.
+3. The app creates the controller's keys and settings, starts it and connects. That takes about a
+   minute and changes nothing on any server.
 
-## What you can do in them
+If the controller is there already, the app uses it, with all your servers. It looks where Homebrew,
+WinGet and the installers put it. If it was installed but never set up, the button is **Set up Fleet**.
 
-| Page | What it is for |
+## Adding a server
+
+Choose **Add a server** (⌘N, Ctrl+N). There are two ways, because either your computer can reach the
+server or the server has to reach your computer.
+
+### A server you can reach
+
+This is the usual way, for a rented server for example.
+
+1. Enter the address your provider shows, such as `203.0.113.10`, and a name, such as `web-01`.
+2. Say how to sign in: the user (often `root`), the SSH port (usually 22), and a key file or a password. If the
+   user is not `root`, turn on *Use sudo to install the agent*.
+3. **Add server.** You see four steps: signing in, installing the agent, starting it, and its first answer.
+
+**Behind it:** Fleet signs in with SSH once and installs its **agent**, a small program that does on the
+server what you ask for. The server downloads the agent itself, and Fleet checks its signatures. From then on Fleet
+talks only to the agent, on port 2222, with a key of its own. The password is used once and not stored. The
+server needs Linux with systemd; for others, install the agent [by hand](getting-started.md#direct-mode-walkthrough).
+
+If a firewall stands before the server, port 2222 has to be open for your computer.
+
+### A server behind a firewall
+
+A computer in a shop or at home often can't be reached from outside. Then the server connects to
+your computer instead, so nothing has to be opened in its firewall. (In the Mac app. On Windows,
+[use the command line](transport-modes.md#reverse-mode).)
+
+1. Fleet has to accept such connections. In Settings, *Fleet*, set *Where servers that call home reach
+   Fleet* to `0.0.0.0:9443`. This counts after the controller has started again: run `fleet stop`
+   in a terminal, and the app starts it again by itself.
+2. Choose **Add a server**, *It is behind a firewall*. Enter a name and the address at which the server finds this
+   Mac. If this Mac is behind a router, that is the router's address, and the router has to pass port 9443 on.
+3. **Make the code.** Copy the line into a terminal on the server. It asks for the code there. The server needs
+   Linux with systemd, and root or `sudo`.
+4. The app says when the server has connected.
+
+**Behind it:** the code is good once and for 24 hours. Fleet shows it only this once and keeps it out of the line you
+copy, so it doesn't end up in the server's command history. *What the line does* shows the
+whole script. The server stays connected only while the controller runs on an awake computer, so this
+way suits a computer that is always on.
+
+Such servers have no terminal in the app.
+
+## The window
+
+Every page works the same way:
+
+- **Left:** the pages, then your groups. A group comes from a server's tags, such as `env=prod`.
+- **Middle:** a list. Pick something with a click. Pick several servers with ⌘-click (Ctrl-click), and actions are for
+  all of them. A right-click shows what can be done.
+- **Right:** details of what you picked, with the actions that fit. Return or a double-click opens the full page.
+- **Bottom:** whether the app is connected, what is running, what waits for you, and how old the
+  readings are. Click a part to go there.
+
+**Before something important happens, the app asks.** The question names the servers and says what will
+happen. *Show what runs* shows the exact command.
+
+**Changes that could lock you out go back by themselves.** This is so for firewalls and ports. A bar at the top counts down
+three minutes. Check that you can still sign in (*Open a second shell*), then press **Keep it**. If you do
+nothing, the server undoes the change, even if Fleet can't reach it any more.
+
+### What the signs mean
+
+Colour means that something needs you. Everything that is fine is grey.
+
+| Sign | Meaning |
 |---|---|
-| **Overview** | All servers and how they are, what needs you first. Mark several, or right-click one, to install updates, restart a service or restart the server |
-| **Activity** | What happened when, on every server |
-| **Updates** | Which servers have updates, how many are for security, and the button that installs them |
-| **Compare** | Which system, kernel or version of a program runs where, and which server is different |
-| **Playbooks** | [Fleet's own playbooks](playbooks.md), made by picking steps, and your [Ansible playbooks](ansible.md), with the result of every step on every server |
-| **Approvals** | What your rules hold back until a person has looked at it |
-| **A server** | Summary (load, services, what fills the disk, what happened lately), files, services, logs and open ports |
+| Grey dot | Fine |
+| Amber triangle | Needs a look soon, such as a disk that is filling up |
+| Red square with a cross | The server does not answer, or something failed |
+| Dashed grey circle | Waiting: no first reading yet, or its turn has not come |
+| Turning wheel | Going on right now |
+| Grey tick | Done |
+| Small mark on a bar | From here on it gets too much |
+| A dash instead of a number | Not known. Fleet never shows a guess or 0 instead |
 
-The apps show results, not commands. The technical text of a job is under *Details*. The terminal opens
-in a window of its own, and *Run a Command…* is in the menu and the search.
+## The pages
 
-## Two updates
+### Overview
+
+**What it is for:** seeing in one look whether something needs you.
+
+One sentence says how things are: "Ten of your twelve servers are fine". Below it is a tree: your computer on
+top, then the groups, then the servers. The ring around a server and the number in it are its processor
+load. The orange dots that run along the lines are only a sign of life; they are faster for busy servers. The line to a lost server is
+red and broken. With more than 40 servers, each group is one circle.
+
+*Needs attention* lists each problem with its likely cause and what helps. The right side shows what happened since you last looked, what comes next, and one line about each
+other page.
+
+**Behind it:** the controller asks every server for its readings once a minute. It works out problems from them, for example when a disk will be full if it goes on growing like this.
+
+### Servers
+
+**What it is for:** all servers in one table, to compare them.
+
+Click *CPU*, *Memory*, *Disk* or *Updates* to sort by it. The filter finds names, roles and systems.
+*Machines* shows what they are made of (processors, memory, disk, address), and *Save as* writes that table to a CSV or JSON file.
+
+**Behind it:** the same data as `fleet server list` and `fleet inventory`.
+
+### A server
+
+Double-click a server to open it.
+
+| Tab | What it is for |
+|---|---|
+| **Summary** | The last 24 hours, the services, what fills the disk, and what happened lately |
+| **Services** | Programs that run in the background, such as a web server. Start, stop or restart one |
+| **Files** | [Files](#files) of this server |
+| **Logs** | What a service writes down, live. The place to look when it does not start |
+| **Network** | Which ports can be reached from outside, and the firewall. Opens and closes ports |
+| **Health** | A thorough check: disk, load, memory, clock, whether a restart is due, and more |
+| **Changed files** | Watches files you choose, such as a configuration. It shows what has changed and can put the old version back |
+
+The menu of a server has *Remove from Fleet*. That removes the agent and the entry. The server and everything on it stay as they are.
+
+**Behind it:** `fleet service`, `fleet port`, `fleet firewall`, `fleet doctor` and `fleet drift`. Windows servers have fewer tabs that work: Fleet can't
+manage their firewall or check their health yet.
+
+### Activity
+
+**What it is for:** finding out what happened when.
+
+Each server has a line that shows how busy it was, with a mark for every event. Move over it to see all
+servers at the same moment. Choose an hour, a day, a week or a month, and filter by kind or server.
+
+**Behind it:** the stored readings (30 days) and the audit log.
+
+### Updates
+
+**What it is for:** keeping the software on your servers current.
+
+1. **Look for updates** asks every server. You see how many there are, how many are for security, and which
+   servers have to restart.
+2. **Install all**, or pick a server and install only there. The app asks first.
+
+*One server after the other* is on in that question: Fleet looks at each server after its updates, and if one does not
+come back well, the rest is left alone. *Stop* leaves alone those that have not begun.
+
+**Behind it:** the server's own package manager does the work, as a job on the server. It goes on when the
+connection breaks or you close the app. Configuration files you have changed are not replaced. *Fleet's own
+agents* at the end of the page updates the agents.
+
+### Approvals
+
+**What it is for:** deciding about what somebody else, a script or an AI agent wants to do.
+
+You see who asks, on which servers, and exactly what would run. **Approve** runs it, **Reject** does not.
+
+**Behind it:** requests come from commands with `--require-approval`, such as `fleet exec --require-approval`. See
+[command policy and approvals](operations.md#command-policy-and-approvals).
+
+### Terminal
+
+**What it is for:** typing commands on a server yourself.
+
+Every session has a tab and goes on while you look at another page. *Try something risky* takes a
+command and one that undoes it; the server runs the second by itself unless you keep the change. *Run on
+several servers* sends one command to many servers and puts equal answers together.
+
+**Behind it:** `fleet ssh`. It needs a server that Fleet connects to (not one that calls home) and that is not a Windows server. While
+you have a [rule for commands](#security), Fleet refuses terminals, because it can't check what is
+typed into them.
+
+### Files
+
+**What it is for:** moving files between your computer and your servers, or from one server to another.
+
+Open a folder on each side and drag files across. Files of your own computer can be dropped in as well.
+*Download* puts a copy into your Downloads folder. A double-click shows the beginning of a text file. **There is no
+trash on a server:** what you delete is gone.
+
+- *Compare both folders* shows what is different, by content and not by date.
+- *Keep them the same* copies every change from one side to the other as long as the controller runs. One side leads.
+  When a lot would be deleted at once, it waits for your yes.
+
+**Behind it:** `fleet file` and `fleet sync`. Copies are checked, and go on where they stopped after a break.
+
+### Tunnels
+
+**What it is for:** using something that only a server can reach, such as its database, from your computer.
+
+Choose a server and one of the services Fleet finds there, then **Open tunnel**. Point your program at the address that is shown, such as
+`127.0.0.1:15432`. *Open again after a restart* keeps the tunnel.
+
+**Behind it:** the same as `fleet tunnel`, held open by the controller. Only your own computer can use it,
+and it connects again by itself.
+
+### Automation
+
+| Part | What it is for |
+|---|---|
+| **Playbooks** | Work written down once and done on many servers: [Fleet's own](playbooks.md), made by picking steps, and your [Ansible playbooks](ansible.md). *Try without changes* says what would happen. A run shows every step on every server, and can be undone where the playbook allows it |
+| **Schedules** | Commands that a server runs at set times, also while your computer is off (`fleet cron`) |
+| **Background jobs** | A long command that goes on when you disconnect. Come back later for its output (`fleet job`) |
+| **Scripts** | Commands you keep, to run on servers you choose (`fleet automation`) |
+| **Templates** | What a kind of server needs: its services and open ports. Set up a new one like the others (`fleet template`) |
+
+A playbook can stop and ask you something. The app then sends a notification, and the bottom bar shows that something waits for you.
+
+### Security
+
+| Part | What it is for |
+|---|---|
+| **Access** | Lets another person, a script or an AI agent use Fleet, with only what you tick, on the servers you choose, until a day you set. The token is shown once; it goes into the variable `FLEET_TOKEN` ([tokens](operations.md#scoped-rbac-tokens)) |
+| **Secrets** | Passwords and keys for playbooks and commands, used by name. Nobody can read a value back, only replace it |
+| **Rules** | Commands that never run, commands that ask first, and what is hidden in output. *Try a command* says what would happen without running it |
+| **Keys** | The key with which Fleet signs in to your servers. Make a new one, or change to one that is also safe against quantum computers |
+| **Audit log** | Who did what, on the command line too. *Check the log* says whether somebody has changed it |
+
+Rules protect against mistakes, not against somebody who wants to get around them. As soon as there is a rule for commands, terminals are refused.
+
+## Search and keyboard
+
+**⌘K** (Mac) or **Ctrl+K** (Windows) opens the search. It finds servers, pages, playbooks and things
+to do. Type a server and what you want, such as `web-01 restart`. Arrow keys choose, Return runs it, Escape
+closes. Anything with consequences still asks first.
+
+| Mac | Windows | What it does |
+|---|---|---|
+| ⌘K | Ctrl+K | Search |
+| ⌘N | Ctrl+N | Add a server |
+| ⌘1 to ⌘5 | Ctrl+1 to Ctrl+5 | Overview, Servers, Activity, Updates, Approvals |
+| ⌘6 to ⌘9 | | Terminal, Files, Tunnels, Automation |
+| | Ctrl+6 | Automation |
+| ⌘[ and ⌘] | Alt+Left and Alt+Right | Back and forward |
+| ⌘+, ⌘−, ⌘0 | Ctrl++, Ctrl+−, Ctrl+0 | Larger, smaller, usual size |
+| ⌥⌘I | | Show or hide the details |
+| ⌘, | | Settings |
+| ⌘T | | A shell on the server you picked |
+| ⌘U | | Look for updates on the servers you picked |
+| ⇧⌘R | | Restart the servers you picked (asks first) |
+| | Ctrl+J | What the servers were asked to do |
+| | Ctrl+F | The filter on the Servers page |
+| | Ctrl+T, Ctrl+W | New shell and close it, on the Terminal page |
+| ⌘S | Ctrl+S | Save a playbook. On the Mac also a script or a template |
+| ⌘Return | Return | Run the command under *Run on several servers* |
+
+In lists, Up and Down move, Return opens and Escape lets go. In the files of the Windows app, F2 renames,
+Delete deletes, F5 reads the folder again, Backspace goes back and Ctrl+C copies the path.
+
+## Settings
+
+On the Mac (⌘,), Settings has these parts:
+
+| Part | What it is for |
+|---|---|
+| **General** | Light or dark, text size, notifications on this Mac, the menu bar, opening at login |
+| **Notifications** | Messages to a chat channel or your own program, also while the app is closed (`fleet notify`) |
+| **Warnings** | From how many percent of processor, memory and disk Fleet warns, and how often it says so again |
+| **Backup** | Copies of everything the controller knows, daily or weekly. **Whoever has such a file can sign in to your servers**, so keep it safe |
+| **Updates** | [Both updates](#the-two-updates), and whether the agents update by themselves |
+| **AI helpers** | Teaches coding agents on this Mac to use Fleet (`fleet skill`) |
+| **Fleet** | The controller's own settings, the same as [`fleet config set`](configuration-and-storage.md#settings-you-can-change-with-a-command) |
+
+On Windows, Settings has the look, the text size, notifications, the notification area (closing the window leaves the app there), and both updates.
+
+**To restore a backup**, stop the controller and run one command in a terminal. The app starts the controller again, so quit the app first:
+
+```bash
+fleet stop
+fleet console stop      # only if you use the web console
+fleet config restore /path/to/fleet-backup.tar.gz
+```
+
+## The two updates
+
+There are two programs, and they update separately:
 
 | | What it is | How it updates |
 |---|---|---|
-| **Fleet controller** | `fleet` on this computer, and the agents on your servers | Settings, *Update Fleet*, or `fleet update apply`. With Homebrew or WinGet the app shows the command to use |
-| **The app** | Only the windows you see | Settings, *Update the app*. It has version numbers of its own |
+| **Fleet controller** | `fleet` on this computer. The agents on your servers follow it | Settings, **Update Fleet**, or `fleet update apply`. If Homebrew or WinGet installed it, the app shows their command to use instead |
+| **The app** | Only the windows you see, with version numbers of its own | Settings, **Update the app**. It looks once a day and never installs by itself. The new version starts the next time you open the app |
 
-Both come from the same signed list of releases and need two signatures, a classic and a
-post-quantum one. Neither can go back to an older version unnoticed.
+Both come from the same signed list of releases, and need two valid signatures: a classic one and one that
+is safe against quantum computers. Neither accepts an older version in the place of a newer one. See
+[Releases and Updates](releases-and-updates.md).
 
-## Security
+The updates of your servers' own software are something else. They are on the page [Updates](#updates).
 
-- The app talks to the controller over a private connection inside your computer that only your own
-  user account can open. There is no network port and nothing a website could reach. See
-  [the app API](app-api.md#security).
-- The app keeps no keys, no passwords and no list of servers. An SSH password you type when you add
-  a server goes to the controller once and is not stored.
-- `fleet config set app.enabled off` closes the connection, for computers on which nobody should
-  use the app.
+## What is only in the Mac app so far
+
+On Windows, use the command line for these:
+
+| In the Mac app | On Windows |
+|---|---|
+| Adding a server behind a firewall | `fleet server add shop-pc unknown --mode reverse`, see [Reverse Mode](transport-modes.md#reverse-mode) |
+| Notifications to a chat or program | `fleet notify add` |
+| Limits for warnings | `[alerts]` in `config.toml`, see [Alerts](operations.md#alerts) |
+| Backups | `fleet backup` |
+| Updating agents | `fleet sync-agent` |
+| Scripts and templates | `fleet automation`, `fleet template` |
+| AI helpers | `fleet skill` |
+| Settings of the controller | `fleet config set` |
+
+## What the app stores
+
+The app keeps no keys, no passwords and no list of your servers. All of that is with the controller, in
+[its folder](configuration-and-storage.md#default-layout).
+
+| | Mac | Windows |
+|---|---|---|
+| Its own settings: look, text size, order of lists, when you last looked | `~/Library/Preferences/com.cenvero.fleet.app.plist` | `%LOCALAPPDATA%\Fleet\App\settings.json` |
+| The newest list of releases it has seen, so that nobody can offer an old one | `~/Library/Application Support/com.cenvero.fleet.app/updates` | `%LOCALAPPDATA%\Fleet\App\updates` |
+
+On Windows the settings also have the problems you asked to be reminded of later, which name their servers.
+
+To remove everything: delete the app and these files. `fleet self-uninstall` removes the controller with all it
+knows. Remove your servers from Fleet first, or their agents stay on them.
+
+## Why the connection is safe
+
+The app talks to the controller's background process (the **daemon**) through a socket: a file that two programs on the same computer use
+to talk to each other.
+
+- **Only your own user account can open it.** There is no network port, and nothing a website could reach.
+- The app starts only a `fleet` program that belongs to you or the system. It refuses one that every user may change.
+  On Windows it also checks the folders above it.
+- Everything passes the same checks as the command line: rules, approvals, hidden secrets. The audit log marks
+  what was done in an app with `(app)` after your name.
+- The app has the same power as you have in a terminal. A program that runs under your account
+  could use the connection too, just as it could run `fleet`.
+- `fleet config set app.enabled off` closes the connection, for computers on which nobody should use the app.
+
+For developers: it is HTTP with JSON over a Unix domain socket, on Windows too. The app runs `fleet app connect --json` to
+start the daemon if needed and to learn where the socket is. [App API](app-api.md) describes all of it, and other
+programs may use it as well.
+
+## Logs
+
+| What | Where |
+|---|---|
+| The controller | `logs/daemon.log` in the [controller's folder](configuration-and-storage.md#default-layout) |
+| Its background work: agent updates, backups | `logs/helper.log` and `logs/agent-sync.log` there |
+| Who did what | `logs/_audit.log` there; page *Audit log*, or `fleet logs` |
+| The Windows app itself | `%LOCALAPPDATA%\Fleet\App\app.log` |
+| The Mac app itself | It writes no log. macOS keeps crash reports in the app *Console* |
+| The agent on a server | `fleet journal web-01 --unit cenvero-fleet-agent` |
 
 ## When something does not work
 
-- **"Fleet doesn't answer"**: run `fleet app connect` in a terminal. It says what is wrong.
-- **"This copy of Fleet can't be trusted"**: other users of the computer can change the program
-  file. Install it again, or take the write permission away from them.
-- **"Fleet needs an update"**: the installed version is from before the apps. *Update Fleet* keeps
-  everything you have set up.
-- **The terminal does not open for a server**: it needs a server in direct mode.
+`fleet app status` in a terminal says whether the controller runs and how the app reaches it.
+`fleet errors` lists everything that needs attention, with the command that helps.
+
+| What you see | What to do |
+|---|---|
+| **Fleet doesn't answer** | Run `fleet app connect`. It says what is wrong. The last lines of `logs/daemon.log` often say more |
+| **This copy of Fleet can't be trusted** | Other users of the computer can change the program that is named. Take that right away from them, or delete the file and install Fleet again |
+| **Fleet needs an update** | The controller is from before the apps. *Update Fleet* keeps everything you have set up. If Homebrew or WinGet installed it, update it there and open the app again |
+| **The app is switched off** | Somebody turned the connection off. `fleet config set app.enabled on` turns it on |
+| **Connecting again** | The controller stopped or is starting. The app starts it by itself. What you see is from before |
+| **A server does not answer** | Is it switched on, and is port 2222 open for you? Try *Reconnect*. The server may still work for others: only Fleet can't see it |
+| **Adding a server stops at "Signing in"** | Check address, user, port and key. Try the same with `ssh` in a terminal |
+| **Adding a server stops at "Waiting for its first answer"** | A firewall, often the provider's, blocks port 2222 |
+| **A terminal does not open** | See [Terminal](#terminal): the server calls home, or there is a rule for commands. On Windows, terminals also need Microsoft Edge WebView2 |
+| **The app can't update itself** (Windows) | You may not change the folder it is in. Move it to a folder of your own |
+| **A setting has no effect** | *Measure servers* and *Where servers that call home reach Fleet* count after `fleet stop`; the app starts the controller again |
+
+The controller does not start with your computer. The app starts it when it opens, and so does `fleet start`. For
+warnings and servers that call home, let the app open at login, or run
+[`fleet daemon` as a service](operations.md#controller-daemon).
