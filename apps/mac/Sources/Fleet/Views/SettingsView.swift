@@ -10,7 +10,8 @@ struct SettingsView: View {
     @AppStorage("notify") private var notify = true
     @AppStorage("look") private var look = Look.system
     @AppStorage("menuBar") private var menuBar = true
-    @State private var atLogin = SMAppService.mainApp.status == .enabled
+    /// Unknown until macOS has answered, which can take a while.
+    @State private var atLogin: Bool?
     @State private var tab: Int
     @State private var updates: API.Updates?
     @State private var checking = false
@@ -39,10 +40,11 @@ struct SettingsView: View {
                     Section("While you do something else") {
                         Explained("Tell me when a server needs me", "With a notification, while this window is not in front") { Toggle("Tell me when a server needs me", isOn: $notify).labelsHidden() }
                         Explained("Show in the menu bar", "How your servers are, at a glance and without this window") { Toggle("Show in the menu bar", isOn: $menuBar).labelsHidden() }
-                        Explained("Open when I log in", "So that nothing is missed after a restart of this Mac") { Toggle("Open when I log in", isOn: Binding(get: { atLogin }, set: { openAtLogin($0) })).labelsHidden() }
+                        Explained("Open when I log in", "So that nothing is missed after a restart of this Mac") { Toggle("Open when I log in", isOn: Binding(get: { atLogin ?? false }, set: { openAtLogin($0) })).labelsHidden().disabled(atLogin == nil) }
                     }
                 }
                 .onChange(of: look) { look.apply() }
+                .task { atLogin = await LoginItem.status() == .enabled }
             } label: { Label("General", systemImage: "gearshape") }
             Tab(value: 1) { NoticeSettings() } label: { Label("Notifications", systemImage: "bell") }
             if model.features.has("alerts") { Tab(value: 5) { LimitSettings() } label: { Label("Warnings", systemImage: "gauge.with.needle") } }
@@ -57,10 +59,14 @@ struct SettingsView: View {
     }
 
     private func openAtLogin(_ on: Bool) {
-        do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch { model.report(error) }
-        // The system may want a yes in its own settings first.
-        if SMAppService.mainApp.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
-        atLogin = SMAppService.mainApp.status == .enabled
+        atLogin = nil
+        Task {
+            do { try await LoginItem.set(on) } catch { model.report(error) }
+            let status = await LoginItem.status()
+            // The system may want a yes in its own settings first.
+            if status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+            atLogin = status == .enabled
+        }
     }
 
     private var updatesPage: some View {
@@ -141,4 +147,11 @@ struct Explained<Control: View>: View {
     @ViewBuilder var control: Control
     init(_ title: String, _ about: String, @ViewBuilder control: () -> Control) { self.title = title; self.about = about; self.control = control() }
     var body: some View { LabeledContent { control } label: { Text(title); Text(about) } }
+}
+
+/// Whether macOS opens this app at login. Another process answers that, so it is
+/// never asked where the window is drawn.
+private enum LoginItem {
+    @concurrent static func status() async -> SMAppService.Status { SMAppService.mainApp.status }
+    @concurrent static func set(_ on: Bool) async throws { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } }
 }

@@ -60,7 +60,7 @@ jobs:
           scripts/build-app.sh "${RUNNER_TEMP}/app"
       - name: Pictures of every screen
         # The Intel machine has no graphics chip and draws slowly.
-        run: scripts/watched.sh 240 env FLEET_SNAPSHOTS="${RUNNER_TEMP}/screens" "${RUNNER_TEMP}/app/Fleet.app/Contents/MacOS/Fleet"
+        run: scripts/watched.sh 420 env FLEET_SNAPSHOTS="${RUNNER_TEMP}/screens" "${RUNNER_TEMP}/app/Fleet.app/Contents/MacOS/Fleet"
       - name: Against a real fleet
         if: ${{ !cancelled() }}
         run: scripts/live-test.sh "${RUNNER_TEMP}/app/Fleet.app" "${RUNNER_TEMP}/screens"
