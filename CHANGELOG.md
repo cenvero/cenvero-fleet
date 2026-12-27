@@ -305,7 +305,7 @@ Read this list before you upgrade if scripts call `fleet`.
 - **A guarded change** is followed to its end also when Fleet's records can't be read for a moment, as on Windows while another
   Fleet program saves them.
 - **The rollback of the release playbook** from `fleet playbook new` deletes only the release it has made.
-- **The dashboard's colours** follow the limits under `[alerts]`.
+- **The colours of the dashboard and of the web console's meters** follow the limits under `[alerts]`.
 - **Reconnects** keep what you typed in a shell, also before the lost connection was noticed, without
   running a command twice. They show only the output you missed, and take over from the old
   connection.
