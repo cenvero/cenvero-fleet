@@ -82,11 +82,15 @@ public sealed partial class PortsPanel : UserControl, IDrawn
         List<FrameworkElement> acts = [];
         if (isKnown && !isOn) acts.Add(Pane.Act("Switch it on", null, () => Change((client, yes) => client.SwitchFirewall(server, true, yes))));
         if (isOn) acts.Add(Pane.Act("Open a port", null, () => _ = main.Present(new PortDialog(server, wall!.Kind == "ufw", () => Read(again: true)))));
-        var menu = new MenuFlyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight };
-        void Add(string text, Action action) { var item = new MenuFlyoutItem { Text = text }; item.Click += (_, _) => action(); menu.Items.Add(item); }
-        Add("Look again", () => Read(again: true));
-        if (isOn) Add("Switch the firewall off…", () => Off());
-        var more2 = new Button { Style = Paint.Style("QuietButton"), Padding = default, Width = 28, Height = 28, HorizontalContentAlignment = HorizontalAlignment.Center, Content = new FontIcon { Glyph = "\uE712", FontSize = 14 }, Flyout = menu };
+        MenuFlyout Others()
+        {
+            var menu = new MenuFlyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight };
+            void Add(string text, Action action) { var item = new MenuFlyoutItem { Text = text }; item.Click += (_, _) => action(); menu.Items.Add(item); }
+            Add("Look again", () => Read(again: true));
+            if (isOn) Add("Switch the firewall off…", () => Off());
+            return menu;
+        }
+        var more2 = Bars.Opens(new Button { Style = Paint.Style("QuietButton"), Padding = default, Width = 28, Height = 28, HorizontalContentAlignment = HorizontalAlignment.Center, Content = new FontIcon { Glyph = "\uE712", FontSize = 14 } }, Others);
         AutomationProperties.SetName(more2, "More for the firewall");
         acts.Add(more2);
         var head = Bars.Head(title, more, acts);

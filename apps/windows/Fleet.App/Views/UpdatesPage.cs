@@ -15,23 +15,29 @@ public sealed partial class UpdatesPage : UserControl, IPlace, IDrawn
     private readonly FreePane pane;
     private List<UpdateRow> rows = [];
     private string shown = "";
-    /// <summary>What the details show without a pick: the server that has its turn.</summary>
-    private string? turn;
+    private readonly Grid page;
+    private readonly Columns ready = Of("What is ready"), installing = Of("How far it is");
+    private static Columns Of(string what) => new(new("server", "Server", 170, 0.4, sorts: false), new("what", what, 260, 1, sorts: false));
     private readonly AgentsNote agents = new();
     internal AgentsNote Agents => agents;
 
     public UpdatesPage()
     {
         pane = new(ShowDetails);
-        sheet.Columns = new(new("server", "Server", 170, 0.4, sorts: false), new("updates", "Updates", 62, right: true, sorts: false, help: Glossary.Updates), new("security", "Security", 62, right: true, leaves: 2, sorts: false, help: "How many of them close a known hole"), new("restart", "Restart", 60, leaves: 3, sorts: false, help: "Whether the server has to restart before they work"), new("state", "State", 180, 1, sorts: false));
+        sheet.Columns = ready;
         sheet.Above = above;
         sheet.Picks += pane.Show;
         sheet.Opened += name => main.Open(name);
         sheet.Menu = name => ServerMenu.For(main, [name]);
-        Content = place;
+        // Fleet's own programs on the servers stand below all of them.
+        Grid.SetRow(agents, 1);
+        page = new Grid { RowDefinitions = { new RowDefinition(), new RowDefinition { Height = GridLength.Auto } }, Children = { place, agents } };
+        Content = page;
     }
 
     public FrameworkElement Details => pane;
+    public bool HasDetails => ReferenceEquals(place.Content, sheet) && sheet.Picked is not null;
+    public void LetGo() { sheet.Picked = null; pane.Show(); }
     public bool Land() => sheet.Enter();
 
     public void Come(object? what, bool isNew)
@@ -67,17 +73,28 @@ public sealed partial class UpdatesPage : UserControl, IPlace, IDrawn
         // Those of the installation stand on top, in the order of their turns.
         List<UpdateRow> chosen = [.. (going?.Results ?? []).Select(r => rows.Find(u => u.Server.Name == r.Server)).OfType<UpdateRow>()];
         List<UpdateRow> others = [.. rows.Except(chosen)];
-        turn = (chosen.Find(r => r.Installed?.State == JobState.Running) ?? chosen.FirstOrDefault() ?? others.FirstOrDefault())?.Server.Name;
-        var (title, more) = chosen.Count > 0 ? ("Installing", $"{chosen.Count(r => r.Installed?.State != JobState.Pending)} of {chosen.Count} servers")
+        var (title, more) = chosen.Count > 0 ? ("Installing", $"{chosen.Count(r => r.Installed?.State != JobState.Pending)} of {chosen.Count} servers{(going?.AtOnce == 1 ? ", one after the other" : "")}")
             : (last.IsOver ? rows.Exists(r => r.Count > 0) ? "Available updates" : "Everything is up to date" : "Looking for updates", last.IsOver ? $"looked {Wording.Ago(last.StartedAt, model.Now)}" : $"{last.Results.Count(r => r.IsOver)} of {last.Total} servers");
-        var now = $"{title} {more} {last.IsOver}";
+        var behind = Behind;
+        var running = going?.Results.Where(r => r.State == JobState.Running).ToList() ?? [];
+        var stop = going?.CanStop != true ? "" : running is [var turn] ? $"Stop after {turn.Server}" : "Stop what has not begun";
+        var now = $"{title} {more} {last.IsOver} {stop} {behind.Count} {going?.Id}";
         if (now != shown)
         {
             shown = now;
-            var again = Pane.Act("Look again", null, main.LookForUpdates);
-            again.IsEnabled = last.IsOver;
-            above.Content = Bars.Head(title, more, again);
+            List<FrameworkElement> acts = [];
+            if (going is null)
+            {
+                var again = Pane.Act("Look again", null, main.LookForUpdates, "BareButton");
+                again.IsEnabled = last.IsOver;
+                acts.Add(again);
+                if (behind.Count > 0) acts.Add(Pane.Act(behind.Count == 1 ? $"Install on {behind[0]}" : "Install all", null, () => Jobs.Ask("install-updates", Behind), "AccentButton"));
+            }
+            else if (stop.Length > 0) acts.Add(Pane.Act(stop, null, () => Jobs.Stop(going)));
+            above.Content = Bars.Head(title, more, acts);
         }
+        var columns = chosen.Count > 0 ? installing : ready;
+        if (!ReferenceEquals(sheet.Columns, columns)) sheet.Columns = columns;
         sheet.Show([.. chosen.Select(r => Row(r, true, chosen)), .. others.Select(r => Row(r, false, chosen))]);
         pane.Show();
     }
@@ -86,7 +103,7 @@ public sealed partial class UpdatesPage : UserControl, IPlace, IDrawn
     {
         if (shown != print) place.Content = Bars.Beginning(title, text, act);
         shown = print;
-        pane.Say("", print, () => [agents]);
+        pane.Say("", print, () => []);
     }
 
     private SheetRow Row(UpdateRow row, bool isChosen, List<UpdateRow> chosen)
@@ -99,10 +116,12 @@ public sealed partial class UpdatesPage : UserControl, IPlace, IDrawn
         var state = State(row, isChosen, chosen);
         var share = result?.Share;
         var sign = failed ? JobState.Failed : !isChosen ? JobState.Refused : result?.State ?? JobState.Pending;
-        var restart = row.NeedsRestart ? "Yes" : count > 0 ? "No" : "";
-        return new(name, $"{count} {security} {restart} {state} {sign} {share} {failed}", $"{name}, {count} updates, {security} for security, {state}", () =>
+        // Before anything is installed the sentence is about what there is.
+        if (!isChosen && !failed && count + (row.NeedsRestart ? 1 : 0) > 0) state = What(count, security, row.NeedsRestart);
+        var tip = isChosen ? What(count, security, row.NeedsRestart) : "";
+        return new(name, $"{state} {tip} {sign} {share} {failed} {isChosen}", $"{name}, {state}", () =>
         {
-            FrameworkElement words = Cell.Text(state, failed ? "InkRed" : isChosen && result?.State != JobState.Pending ? "InkText" : "InkText3");
+            FrameworkElement words = Cell.Tip(Cell.Text(state, failed ? "InkRed" : isChosen && result?.State != JobState.Pending ? "InkText" : !isChosen && count > 0 ? "InkText2" : "InkText3"), tip);
             if (share is { } part)
             {
                 var bar = new ProgressBar { MinWidth = 40, MaxWidth = 110, Maximum = 1, Value = part, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 1, 10, 0) };
@@ -111,15 +130,17 @@ public sealed partial class UpdatesPage : UserControl, IPlace, IDrawn
             }
             return
             [
-                Cell.Named(failed ? new StatusSign { Health = Health.Offline } : new StatusSign { State = sign }, name),
-                Cell.Text(count == 0 ? "–" : $"{count}", count == 0 ? "InkText3" : "InkText", right: true), Cell.Text(security == 0 ? "–" : $"{security}", security == 0 ? "InkText3" : "InkText", right: true), Cell.Text(restart), words,
+                Cell.Named(failed ? new StatusSign { Health = Health.Offline } : new StatusSign { State = sign }, name), words,
             ];
         }) { Section = isChosen || chosen.Count == 0 ? "" : "Other servers", SectionMore = isChosen || chosen.Count == 0 ? "" : $"{rows.Count - chosen.Count}" };
     }
 
+    /// <summary>"6 updates, 2 for security, needs a restart".</summary>
+    private static string What(int count, int security, bool restart) => Fields.Capital(string.Join(", ", new[] { count == 0 ? "" : count == 1 ? "1 update" : $"{count} updates", security > 0 ? $"{security} for security" : "", restart ? "needs a restart" : "" }.Where(t => t.Length > 0)));
+
     private string State(UpdateRow row, bool isChosen, List<UpdateRow> chosen)
     {
-        if (row.Newest is not { } newest) return row.Server.Health == Health.Offline ? "Unreachable" : "Not asked yet";
+        if (row.Newest is not { } newest) return row.Server.Health == Health.Offline ? "Does not answer" : "Not asked yet";
         if (isChosen && newest.State == JobState.Pending && Going?.AtOnce == 1 && chosen.IndexOf(row) is > 0 and var at) return $"Waits for {chosen[at - 1].Server.Name}";
         if (row.Installed is null && newest.State == JobState.Done) return row.Count == 0 ? "Up to date" : Going is null ? "Available" : "Not chosen";
         return newest.Words;
@@ -128,7 +149,7 @@ public sealed partial class UpdatesPage : UserControl, IPlace, IDrawn
     private void ShowDetails()
     {
         var (last, going, behind) = (Jobs.Last("check-updates"), Going, Behind);
-        if (rows.Find(r => r.Server.Name == (sheet.Picked ?? turn)) is not { } row || last is null) { pane.Say("", "none", () => []); return; }
+        if (rows.Find(r => r.Server.Name == sheet.Picked) is not { } row || last is null) { pane.Say("", "none", () => []); return; }
         var name = row.Server.Name;
         var details = row.Newest?.Details;
         pane.Say(name, $"{name} {row.Count} {row.Newest?.StateName} {row.NeedsRestart} {details?.Length} {going?.Id} {going?.Results.Count(r => r.IsOver)} {going?.CanStop} {behind.Count} {last.IsOver}", () =>
@@ -136,12 +157,10 @@ public sealed partial class UpdatesPage : UserControl, IPlace, IDrawn
             List<string> names = [.. (row.Found?.Value?.Names ?? []).Where(n => n.Length > 0)];
             var versions = (row.Found?.Value?.Packages ?? []).DistinctBy(p => p.Name).ToDictionary(p => p.Name, p => p.Version ?? "");
             var rest = Math.Max(row.Count, row.Found?.Value?.Count ?? 0) - Math.Min(names.Count, 20);
-            var running = going?.Results.Where(r => r.State == JobState.Running).ToList() ?? [];
             return
             [
-                going is null ? null : Pane.Title(going.AtOnce == 1 ? "One after the other" : "Installing updates"),
-                going is null ? null : new Border { Margin = new Thickness(0, 2, 0, 16), Child = Pane.Words(going.AtOnce == 1 ? "Fleet looks at each server after its updates. If something is wrong, the next one waits." : $"On {going.Total} servers") },
-                Pane.Part(name,
+                new StackPanel { Margin = new Thickness(0, 0, 0, 16), Children = { Pane.Title(name), Pane.Words("Fleet looks at each server after its updates. If something is wrong, the next one waits") } },
+                Pane.Part(row.Installed?.State == JobState.Done ? "What was installed" : "What is ready",
                 [
                     .. names.Take(20).Select(n => Pane.Line(n, "", versions.GetValueOrDefault(n, ""), code: true)),
                     rest > 0 && names.Count > 0 ? Pane.Words($"{rest} more") : null,
@@ -149,11 +168,11 @@ public sealed partial class UpdatesPage : UserControl, IPlace, IDrawn
                     string.IsNullOrEmpty(details) ? null : ServerMenu.Details(details),
                 ]),
                 Pane.Acts(
-                    going?.CanStop == true ? Pane.Act(running is [var one] ? $"Stop after {one.Server}" : "Stop what has not begun", null, () => Jobs.Stop(going)) : null,
                     row is { IsInstalling: false, NeedsRestart: true } && Jobs.Can("restart", name) ? Pane.Act("Restart to finish", null, () => Jobs.Ask("restart", [name])) : null,
                     row is { IsInstalling: false, Count: > 0 } && Jobs.Can("install-updates", name) ? Pane.Act($"Install on {name}", null, () => Jobs.Ask("install-updates", [name])) : null,
-                    behind.Count > 1 || behind is [var other] && other != name ? Pane.Act(going is null ? "Install all" : behind.Count == 1 ? $"Install on {behind[0]}" : $"Install on {behind.Count} other servers", null, () => Jobs.Ask("install-updates", behind), going is null ? "AccentButton" : "SoftButton") : null),
-                going is null ? agents : null,
+                    // What the head of the list offers is not said twice.
+                    going is not null && (behind.Count > 1 || behind is [var other] && other != name) ? Pane.Act(behind.Count == 1 ? $"Install on {behind[0]}" : $"Install on {behind.Count} other servers", null, () => Jobs.Ask("install-updates", behind)) : null,
+                    going is not null && last.IsOver ? Pane.Act("Look again", null, main.LookForUpdates, "BareButton") : null),
             ];
         });
     }

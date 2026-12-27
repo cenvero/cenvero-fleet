@@ -308,6 +308,13 @@ public sealed class FolderEntry
 }
 
 /// <summary>The beginning of a file as text.</summary>
+/// <summary>A whole text file, and by what to recognise it when it is written back.</summary>
+public sealed class TextFile
+{
+    public string Content { get; set => field = value ?? ""; } = "";
+    public string Sha256 { get; set => field = value ?? ""; } = "";
+}
+
 public sealed class Preview
 {
     public string Content { get; set => field = value ?? ""; } = "";

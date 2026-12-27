@@ -18,12 +18,12 @@ public sealed partial class PlaybooksPage : UserControl, IPart, IDrawn
     private readonly FreePane pane;
     private readonly ContentControl place = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, IsTabStop = false };
     private string shown = "";
-    private bool making;
+    private bool making, showsFolders;
 
     public PlaybooksPage()
     {
         pane = new(ShowDetails);
-        sheet.Picks += () => { if (sheet.Picked is not null) making = false; pane.Show(); };
+        sheet.Picks += () => { if (sheet.Picked is not null) making = showsFolders = false; pane.Show(); };
         sheet.Opened += path => main.OpenBook(Shown, path);
         Grid.SetRow(sheet, 1);
         Grid.SetRow(before, 1);
@@ -32,6 +32,9 @@ public sealed partial class PlaybooksPage : UserControl, IPart, IDrawn
     }
 
     public FrameworkElement Details => place;
+    public bool HasDetails => making || showsFolders || sheet.Picked is not null;
+    public bool IsMaking => making;
+    public void LetGo() { (making, showsFolders, sheet.Picked) = (false, false, null); pane.Show(); }
     public bool Land() => sheet.Enter();
 
     private AppModel Model => main.Model;
@@ -44,7 +47,8 @@ public sealed partial class PlaybooksPage : UserControl, IPart, IDrawn
         Model.Playbooks.PropertyChanged += Changed;
         Model.Books.PropertyChanged += Changed;
         Model.PropertyChanged += Changed;
-        making = false;
+        making = showsFolders = false;
+        if (isNew) sheet.Picked = null;
         Show();
         Shown.LookAgain();
         // Installed or changed outside of the app, or servers were added.
@@ -72,11 +76,10 @@ public sealed partial class PlaybooksPage : UserControl, IPart, IDrawn
         sheet.Columns = Table;
         sheet.Empty = IsFleet ? Bars.Beginning("No playbooks yet", "Work that you do once here, on as many servers as you like") : Bars.Beginning("Where are your Ansible playbooks?", "Choose the folder they are in. They stay where they are, and as they are", Pane.Act("Choose a folder", null, AddFolder));
         sheet.Show([.. books.Select(Row)]);
-        if (!making) sheet.Picked ??= books.FirstOrDefault()?.Path;
         pane.Show();
     }
 
-    private readonly Columns ofFleet = new(new("name", "Name", 170, 0.5, sorts: false), new("about", "What it does", 160, 1, leaves: 2, sorts: false), new("steps", "Steps", 44, right: true, leaves: 3, sorts: false), new("last", "Last run", 170, right: true, sorts: false));
+    private readonly Columns ofFleet = new(new("name", "Name", 170, 0.5, sorts: false), new("about", "What it does", 160, 1, leaves: 1, sorts: false), new("last", "Last run", 170, right: true, sorts: false));
     private readonly Columns ofAnsible = new(new("name", "Name", 200, 1, sorts: false), new("hosts", "Hosts", 140, 0.4, leaves: 1, sorts: false), new("last", "Last run", 170, right: true, sorts: false));
     private Columns Table => IsFleet ? ofFleet : ofAnsible;
 
@@ -94,18 +97,27 @@ public sealed partial class PlaybooksPage : UserControl, IPart, IDrawn
         if (Model.Books.IsThere) line.Children.Add(Fields.Switch([new() { Id = "fleet", Title = "Fleet" }, new() { Id = "ansible", Title = "Ansible" }], IsFleet ? "fleet" : "ansible", ChooseSide, "Which playbooks"));
         if (usable)
         {
-            var acts = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Children = { Pane.Act("Add a folder", null, AddFolder, IsFleet ? "BareButton" : "SoftButton") } };
-            if (IsFleet) acts.Children.Add(Pane.Act("New playbook", null, Make));
+            var folders = Pane.Act("Folders", null, ShowFolders, "BareButton");
+            ToolTipService.SetToolTip(folders, "Where your playbooks are");
+            var acts = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Children = { folders } };
+            acts.Children.Add(IsFleet ? Pane.Act("New playbook", null, Make) : Pane.Act("Add a folder", null, AddFolder));
             line.Children.Add(acts);
         }
         bar.Children.Add(line);
+    }
+
+    internal void ShowFolders()
+    {
+        (making, showsFolders, sheet.Picked) = (false, true, null);
+        pane.Show();
+        main.ShowSide();
     }
 
     private void ChooseSide(string side)
     {
         main.Preferences.Playbooks = side;
         if (!Script.Active) main.Preferences.Save();
-        (making, sheet.Picked) = (false, null);
+        (making, showsFolders, sheet.Picked) = (false, false, null);
         Show();
     }
 
@@ -116,7 +128,7 @@ public sealed partial class PlaybooksPage : UserControl, IPart, IDrawn
         return new(book.Path, $"{IsFleet} {book.Heading} {book.About} {book.Steps} {hosts} {last}", $"{book.Heading}, {book.About} {last}", () =>
         {
             var (name, end) = (Cell.Named(new StatusSign { State = sign }, book.Heading), Cell.Text(last, isBad ? "InkRed" : last == Asks ? "InkAmber" : "InkText3", right: true));
-            return IsFleet ? [name, Cell.Text(book.About), Cell.Text($"{book.Steps}", "InkText", right: true), end] : [name, Cell.Text(hosts), end];
+            return IsFleet ? [name, Cell.Text(book.About), end] : [name, Cell.Text(hosts), end];
         });
     }
 
@@ -138,11 +150,13 @@ public sealed partial class PlaybooksPage : UserControl, IPart, IDrawn
         if (making) { pane.Say("new", $"new {Model.Books.Starters.Count}", NewBook); return; }
         var book = Shown.Library.Playbooks.FirstOrDefault(b => b.Path == sheet.Picked);
         var folders = Shown.Library.Folders;
-        pane.Say(book?.Path ?? "", $"{IsFleet} {book?.Path} {book?.Heading} {book?.About} {book?.Error} {string.Join('|', folders.Select(f => f.Path + f.Error))}", () =>
+        if (book is null && !showsFolders) { pane.Say("", "none", () => []); return; }
+        pane.Say(book?.Path ?? "folders", $"{IsFleet} {book?.Path} {book?.Heading} {book?.About} {book?.Error} {string.Join('|', folders.Select(f => f.Path + f.Error))}", () =>
         [
             book is null ? null : About(book),
             book is null ? null : Pane.Part("File", Pane.Code(book.Path)),
-            folders.Count == 0 ? null : Pane.Part("Folders", folders.Select(Folder)),
+            book is not null ? null : new Border { Margin = new Thickness(0, 0, 0, 14), Child = Pane.Title("Folders with playbooks") },
+            book is not null ? null : Pane.Part(null, [.. folders.Select(Folder), folders.Count > 0 ? null : Pane.Words("None yet"), Pane.Acts(Pane.Act("Add a folder", null, AddFolder))]),
             IsFleet ? null : new TextBlock { Text = "Ansible is a trademark of Red Hat, Inc. Fleet is not affiliated with it.", Style = Paint.Style("Quiet"), FontSize = 12, TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.None },
         ]);
     }
@@ -153,7 +167,7 @@ public sealed partial class PlaybooksPage : UserControl, IPart, IDrawn
         var all = new StackPanel { Margin = new Thickness(0, 0, 0, 18), Children = { Pane.Title(book.Heading) } };
         if (about.Length > 0) all.Children.Add(Pane.Words(about));
         if (!string.IsNullOrEmpty(book.Error)) all.Children.Add(Pane.Words(book.Error, "InkRed"));
-        all.Children.Add(Pane.Acts(Pane.Act(IsFleet ? "Open to run or change it" : "Open to run it", null, () => main.OpenBook(Shown, book.Path))));
+        all.Children.Add(Pane.Acts(Pane.Act(IsFleet ? "Open to run or change it" : "Open to run it", null, () => main.OpenBook(Shown, book.Path), main.PrimaryStyle)));
         return all;
     }
 
@@ -175,7 +189,7 @@ public sealed partial class PlaybooksPage : UserControl, IPart, IDrawn
     void IPart.Make() => Make();
     internal void Make()
     {
-        (making, sheet.Picked) = (true, null);
+        (making, showsFolders, sheet.Picked) = (true, false, null);
         pane.Show();
         main.ShowSide();
     }
@@ -205,7 +219,7 @@ public sealed partial class PlaybooksPage : UserControl, IPart, IDrawn
         name.TextChanged += (_, _) => Check();
         name.Loaded += (_, _) => name.Focus(FocusState.Programmatic);
         Check();
-        return [Pane.Title("New playbook"), Pane.Field("Name", name, above: 12), Pane.Field("Begin with", from, above: 14), about, Pane.Acts(create, Pane.Act("Cancel", null, () => { making = false; Show(); }, "BareButton"))];
+        return [Pane.Title("New playbook"), Pane.Field("Name", name, above: 12), Pane.Field("Begin with", from, above: 14), about, Pane.Acts(create, Pane.Act("Cancel", null, () => { making = false; Show(); pane.Show(); main.FitDetails(); }, "BareButton"))];
     }
 
     // Before Ansible can work

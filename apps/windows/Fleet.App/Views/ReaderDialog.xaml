@@ -13,10 +13,17 @@
     </ContentDialog.Resources>
     <StackPanel Width="860" Spacing="10">
         <TextBlock x:Name="Facts" Style="{StaticResource Quiet}" />
-        <Border Height="520" Padding="0" Style="{StaticResource FieldBox}">
+        <TextBlock x:Name="Trouble" Style="{StaticResource Reading}" IsTextSelectionEnabled="True" Visibility="Collapsed" AutomationProperties.LiveSetting="Assertive" />
+        <Border x:Name="Box" Height="520" Padding="0" Style="{StaticResource FieldBox}">
             <Grid>
                 <ProgressRing x:Name="Busy" Width="20" Height="20" />
-                <TextBox x:Name="Words" AcceptsReturn="True" Background="Transparent" BorderThickness="0" FontFamily="{StaticResource Mono}" FontSize="12.5" IsReadOnly="True" IsSpellCheckEnabled="False" Padding="16,12" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto" Visibility="Collapsed" AutomationProperties.Name="Text of the file" />
+                <TextBox x:Name="Words" AcceptsReturn="True" Background="Transparent" BorderThickness="0" FontFamily="{StaticResource Mono}" FontSize="12.5" IsReadOnly="True" IsSpellCheckEnabled="False" Padding="16,12" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto" Visibility="Collapsed" AutomationProperties.Name="Text of the file">
+                    <TextBox.Resources>
+                        <!-- It lies on the ground of its box, whatever one does with it -->
+                        <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent" />
+                        <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent" />
+                    </TextBox.Resources>
+                </TextBox>
                 <StackPanel x:Name="Nothing" MaxWidth="460" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8" Visibility="Collapsed">
                     <TextBlock x:Name="NothingTitle" HorizontalAlignment="Center" Style="{StaticResource CardTitle}" />
                     <TextBlock x:Name="NothingText" HorizontalTextAlignment="Center" Style="{StaticResource Reading}" TextWrapping="Wrap" />

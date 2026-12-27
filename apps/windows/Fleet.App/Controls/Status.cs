@@ -122,13 +122,16 @@ public sealed partial class Gauge : Grid, IDrawn
     /// <summary>Whose reading it is. Rows are used again for others: then nothing glides, it is another value and not a new one.</summary>
     public string Of { get; set { if (field == value) return; field = value; since = Environment.TickCount64; } } = "";
     public Reading Reading { get; set { if (field == value) return; field = value; Draw(); } }
+    /// <summary>Only the number: quiet while it is fine, so that its color says that it is not.</summary>
+    public bool IsFigure { get; set { if (field == value) return; field = value; Draw(); } }
     public void Redraw() => Draw();
 
     private void Draw()
     {
         var now = Reading;
-        bar.Visibility = now.Value is null ? Visibility.Collapsed : Visibility.Visible;
-        var ink = Paint.Brush(now.Ink(now.Value is null ? "InkText3" : "InkText"));
+        bar.Visibility = IsFigure || now.Value is null ? Visibility.Collapsed : Visibility.Visible;
+        var ink = Paint.Brush(now.Ink(IsFigure || now.Value is null ? "InkText3" : "InkText"));
+        number.FontWeight = IsFigure && now.IsHigh ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
         number.Foreground = ink;
         glide.To(now.Value ?? 0, atOnce: !IsLoaded || now.Value is null || Environment.TickCount64 - since < 100);
         if (now.Value is null) return;

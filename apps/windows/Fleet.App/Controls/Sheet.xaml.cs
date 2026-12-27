@@ -27,7 +27,7 @@ public sealed partial class SheetRow(string id, string print, string spoken, Fun
     public int Reach { get; private set; } = 1;
     public int Over { init => Reach = value; }
     internal Columns? Columns { get; set; }
-    internal double High { get; set; } = 37;
+    internal double High { get; set; } = 41;
 
     internal void Become(SheetRow now)
     {
@@ -107,7 +107,7 @@ public sealed partial class Sheet : UserControl
     public string Called { set => AutomationProperties.SetName(List, value); }
     public Columns Columns { get => columns; set { columns = value; head.Columns = value; } }
     public TableHead Head => head;
-    public double RowHeight { get; set; } = 37;
+    public double RowHeight { get; set; } = 41;
     public event Action? Sorted;
     /// <summary>Another line was picked, by whatever means.</summary>
     public event Action? Picks;
@@ -192,6 +192,14 @@ public sealed partial class Sheet : UserControl
     /// <summary>What stays keeps its place and its focus, and is only made anew when it says something else.</summary>
     private static void Seat(ObservableCollection<SheetRow> shown, IReadOnlyList<SheetRow> now) => shown.Become(now, r => r.Id, r => r.Id, r => r, (old, row) => old.Become(row));
 
+    /// <summary>For the test and the pictures: picks a line as a click does, the first without a name.</summary>
+    internal bool Choose(string? id)
+    {
+        if (Lines.FirstOrDefault(r => id is null || r.Id == id) is not { } row) return false;
+        List.SelectedItem = row;
+        return true;
+    }
+
     /// <summary>Takes the focus into the lines.</summary>
     public bool Enter() => keys.Enter(FocusState.Programmatic);
 
@@ -215,8 +223,7 @@ public sealed partial class Sheet : UserControl
     {
         if (At(args.OriginalSource) is not { } row || Menu?.Invoke(row.Id) is not { } menu) return;
         List.SelectedItem = row;
-        if (args.TryGetPosition(List, out var at)) menu.ShowAt(List, new FlyoutShowOptions { Position = at }); else menu.ShowAt((FrameworkElement)args.OriginalSource);
-        args.Handled = true;
+        Bars.Open(menu, List, args);
     }
 }
 
@@ -232,6 +239,13 @@ internal static class Cell
         return words;
     }
 
+    /// <summary>A cell that says more to the pointer: the exact value, or what has no column of its own.</summary>
+    public static T Tip<T>(T cell, string more) where T : FrameworkElement
+    {
+        if (more.Length > 0) ToolTipService.SetToolTip(cell, more);
+        return cell;
+    }
+
     /// <summary>A sign and what it is about.</summary>
     public static Grid Named(StatusSign? sign, string text, string more = "", bool code = false)
     {
@@ -240,7 +254,7 @@ internal static class Cell
         {
             words.Inlines.Clear();
             words.Inlines.Add(new Run { Text = text });
-            words.Inlines.Add(new Run { Text = "  " + more, Foreground = Paint.Brush("InkText2"), FontWeight = Microsoft.UI.Text.FontWeights.Normal });
+            words.Inlines.Add(new Run { Text = "  " + more, Foreground = Paint.Brush("InkText2"), FontWeight = code ? Microsoft.UI.Text.FontWeights.SemiLight : Microsoft.UI.Text.FontWeights.Normal });
             ToolTipService.SetToolTip(words, $"{text} {more}");
         }
         if (sign is not null) sign.Margin = new Thickness(0, 2, 0, 0);
@@ -266,6 +280,54 @@ internal static class Bars
         Grid.SetColumn(all, 1);
         bar.Children.Add(all);
         return bar;
+    }
+
+    /// <summary>Above a list: what the page is for, in a sentence, and what can be made here.</summary>
+    public static Border Intro(string text, params IReadOnlyList<FrameworkElement> acts)
+    {
+        var words = new TextBlock { Text = text, Style = Paint.Style("Reading"), VerticalAlignment = VerticalAlignment.Center, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis };
+        ToolTipService.SetToolTip(words, text);
+        var all = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        foreach (var act in acts) all.Children.Add(act);
+        Grid.SetColumn(all, 1);
+        return new Border
+        {
+            MinHeight = 52, Padding = new Thickness(20, 8, 12, 8), BorderBrush = Paint.Brush("Line"), BorderThickness = new Thickness(0, 0, 0, 1),
+            Child = new Grid { ColumnSpacing = 16, ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { words, all } },
+        };
+    }
+
+    /// <summary>
+    /// Gives a button what it opens, a new one each time: Windows does not take the first click in a
+    /// menu that was open before.
+    /// </summary>
+    public static Button Opens(Button button, Func<FlyoutBase> make)
+    {
+        var next = make();
+        next.Closed += (_, _) => Opens(button, make);
+        button.Flyout = next;
+        return button;
+    }
+
+    /// <summary>Opens a menu where somebody has right-clicked, or below what has the focus.</summary>
+    public static void Open(MenuFlyout menu, UIElement on, ContextRequestedEventArgs args)
+    {
+        if (args.TryGetPosition(on, out var at)) menu.ShowAt(on, new FlyoutShowOptions { Position = at }); else menu.ShowAt((FrameworkElement)args.OriginalSource);
+        args.Handled = true;
+    }
+
+    /// <summary>A button with a word that opens a menu.</summary>
+    public static Button Menu(string word, string about, Func<MenuFlyout> menu)
+    {
+        var button = new Button
+        {
+            Style = Paint.Style("SoftButton"), VerticalAlignment = VerticalAlignment.Center,
+            Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7, Children = { new TextBlock { Text = word }, new FontIcon { Glyph = "\uE70D", FontSize = 9, Margin = new Thickness(0, 2, 0, 0) } } },
+        };
+        AutomationProperties.SetName(button, word);
+        ToolTipService.SetToolTip(button, about);
+        button.Click += (_, _) => menu().ShowAt(button);
+        return button;
     }
 
     /// <summary>What something is for, and the one thing with which it begins.</summary>

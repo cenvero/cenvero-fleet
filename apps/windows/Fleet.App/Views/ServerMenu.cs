@@ -38,6 +38,21 @@ internal static class ServerMenu
         Add("Reconnect", "\uE703", () => model.Reconnect(one!), one is not null && model.Server(one)?.Health == Health.Offline);
         Add(one is null ? $"Restart {names.Count} servers…" : "Restart…", "\uE777", () => jobs.Ask("restart", names), jobs.Can("restart", names));
         Line();
+        var group = new MenuFlyoutSubItem { Text = "Group", Icon = new FontIcon { Glyph = "\uE81E" } };
+        List<Server> servers = [.. names.Select(model.Server).OfType<Server>()];
+        void Put(string text, bool isNow, Action action)
+        {
+            var item = new ToggleMenuFlyoutItem { Text = text, IsChecked = isNow };
+            item.Click += (_, _) => action();
+            group.Items.Add(item);
+        }
+        foreach (var known in model.Grouped) Put(known.Name, servers.TrueForAll(s => s.Group == known.Name), () => model.Move(names, known.Name));
+        if (group.Items.Count > 0) group.Items.Add(new MenuFlyoutSeparator());
+        Put("New group…", false, () => main.NewGroup(names));
+        if (servers.Exists(s => GroupTag.Of(s.Tags) is not null)) Put("No group", false, () => model.Move(names, null));
+        if (model.Has("tags")) menu.Items.Add(group);
+        Add("Tags…", "\uE8EC", () => main.EditTags(one!), one is not null && model.Has("tags"));
+        Line();
         Add(names.All(model.Marked.Contains) ? "Remove the mark" : "Mark", "\uE73A", () => model.Mark(names.All(model.Marked.Contains) ? model.Marked.Except(names) : model.Marked.Union(names)), !isOpen);
         // For engineers; everything else has a button.
         Add("Run a command…", "\uE943", () => { model.Runner.Aim(names); main.Go("run"); });

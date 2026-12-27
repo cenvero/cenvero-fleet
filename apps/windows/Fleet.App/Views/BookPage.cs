@@ -8,8 +8,8 @@ using Fleet.Core.Books;
 namespace Fleet.App.Views;
 
 /// <summary>
-/// One playbook: its steps or how its last run went, and beside them where it runs, what it asks
-/// and the button that starts it. While it is changed, the steps and the form of one of them.
+/// One playbook: its steps, and beside them where it runs, what it asks and the button that starts
+/// it; or how its last run went, alone. While it is changed, the steps and the form of one of them.
 /// </summary>
 public sealed partial class BookPage : UserControl, IPlace, IDrawn
 {
@@ -27,12 +27,13 @@ public sealed partial class BookPage : UserControl, IPlace, IDrawn
     private Button? go, trial, save;
     private string? shownRun;
     private string shownHead = "";
-    private bool showsRun;
+    /// <summary>The next run is one that was begun here, however quickly it is over.</summary>
+    private bool showsRun, begins;
 
     public BookPage()
     {
         pane = new(ShowGo);
-        steps.Columns = new(new("step", "Step", 180, 0.6, sorts: false), new("action", "Action", 180, 1, leaves: 1, sorts: false), new("undo", "Can undo", 70, right: true, leaves: 2, sorts: false, help: "Whether Fleet can take the step back when something fails later"));
+        steps.Columns = new(new("step", "Step", 180, 0.6, sorts: false), new("action", "What it does", 180, 1, leaves: 1, sorts: false));
         Grid.SetRow(body, 1);
         Content = new Grid { RowDefinitions = { new RowDefinition { Height = GridLength.Auto }, new RowDefinition() }, Children = { head, body } };
         side.Content = pane;
@@ -40,7 +41,12 @@ public sealed partial class BookPage : UserControl, IPlace, IDrawn
     }
 
     public FrameworkElement Details => side;
-    public bool Needs => true;
+    /// <summary>A run needs all the room, and nothing is filled in while one looks at it.</summary>
+    public bool HasDetails => editor is not null ? editor.HasSide : !ShowsRun && books?.Playbook is not null;
+    public bool Needs => editor is null;
+    public bool IsMaking => editor is not null;
+    public void LetGo() => editor?.CloseSide();
+    private bool ShowsRun => books?.Run is not null && showsRun;
     public bool Land() => body.Content switch { Sheet steps => steps.Enter(), RunView now => now.Land(), BookEditorView now => now.Land(), _ => false };
 
     private BookModel? Own => books as BookModel;
@@ -53,7 +59,7 @@ public sealed partial class BookPage : UserControl, IPlace, IDrawn
         run = new RunView(books);
         picker.Chosen += books.Aim;
         books.PropertyChanged += Changed;
-        showsRun = books is AnsibleModel || books.Run is { IsOver: false };
+        showsRun = books.Run is { IsOver: false };
         shownRun = books.Run?.Id;
         Show();
     }
@@ -70,7 +76,7 @@ public sealed partial class BookPage : UserControl, IPlace, IDrawn
     private void Changed(object? sender, PropertyChangedEventArgs args)
     {
         // What just began is what one wants to see.
-        if (books.Run?.Id != shownRun) { shownRun = books.Run?.Id; if (books.Run is { IsOver: false }) showsRun = true; }
+        if (books.Run?.Id != shownRun) { shownRun = books.Run?.Id; if (begins || books.Run is { IsOver: false }) showsRun = true; begins = false; }
         if (args.PropertyName == nameof(BookModel.Values)) Enable(); else Show();
     }
 
@@ -84,8 +90,7 @@ public sealed partial class BookPage : UserControl, IPlace, IDrawn
     {
         if (Own?.Editor is { } changing) { ShowEditor(changing); return; }
         if (editor is not null) (editor, side.Content, shownHead) = (null, pane, "");
-        var now = books.Run;
-        var results = now is not null && (showsRun || books is AnsibleModel);
+        var results = ShowsRun;
         ShowHead(results);
         if (results) { run.Show(); body.Content = run; }
         else if (Own?.Book is { IsBroken: false, Steps.Count: > 0 } book)
@@ -95,9 +100,10 @@ public sealed partial class BookPage : UserControl, IPlace, IDrawn
         }
         else ShowNothing();
         pane.Show();
+        main.FitDetails();
     }
 
-    private static SheetRow Row(BookStep step, int at) => new($"{at}", $"{step.Name} {step.Summary} {step.Undo}", $"Step {at + 1}: {step.Name}. {step.Summary}", () => [Cell.Text(step.Name, "InkText", strong: true), Cell.Text(step.Summary ?? ""), Cell.Text(step.Undo == true ? "Yes" : "–", "InkText3", right: true)]);
+    private static SheetRow Row(BookStep step, int at) => new($"{at}", $"{step.Name} {step.Summary} {step.Undo}", $"Step {at + 1}: {step.Name}. {step.Summary}", () => [Cell.Text(step.Name, "InkText", strong: true), Cell.Tip(Cell.Text(step.Summary ?? ""), $"{step.Summary}\n{(step.Undo == true ? "Can be taken back" : "Cannot be taken back")}".Trim())]);
 
     private void ShowNothing()
     {
@@ -116,25 +122,33 @@ public sealed partial class BookPage : UserControl, IPlace, IDrawn
     {
         var title = books.Playbook?.Heading ?? "This playbook is gone";
         var (isOwn, hasRun, isOver) = (Own?.Book is not null, books.Run is not null, books.Run?.IsOver != false);
-        var now = $"{title} {isOwn} {Own?.Book?.IsBroken} {Own?.Book?.Own} {hasRun} {isOver} {results}";
+        var (going, waits, check) = (books.Run is { IsOver: false }, books.Run?.State == "waiting", books.Run?.Check == true);
+        var now = $"{title} {isOwn} {Own?.Book?.IsBroken} {Own?.Book?.Own} {hasRun} {isOver} {waits} {check} {results}";
         if (now == shownHead) return;
         shownHead = now;
         List<FrameworkElement> acts = [];
-        if (isOwn && hasRun) acts.Add(Fields.Switch([new() { Id = "steps", Title = "Steps" }, new() { Id = "run", Title = isOver ? "Last run" : "This run" }], results ? "run" : "steps", id => { showsRun = id == "run"; Show(); }, "What is shown"));
+        if (hasRun) acts.Add(Fields.Switch([new() { Id = "steps", Title = "Steps" }, new() { Id = "run", Title = isOver ? "Last run" : "This run" }], results ? "run" : "steps", id => { showsRun = id == "run"; Show(); }, "What is shown"));
+        if (results && going && !waits) acts.Add(Pane.Act("Stop", null, books.Stop));
+        // After a trial the real run is what one wants next. When something is missing, the form says what.
+        if (results && !going && books.Playbook is not null) acts.Add(Pane.Act(check ? "Run it for real" : "Run it again", null, () => { if (Why is null) Start(false); else { showsRun = false; Show(); } }, "AccentButton"));
         if (isOwn)
         {
             if (Own!.Book is { IsBroken: false }) acts.Add(Pane.Act("Edit", null, Own.Edit));
-            var menu = new MenuFlyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight };
-            var file = new MenuFlyoutItem { Text = "Show the file", Icon = new FontIcon { Glyph = "\uE8A5" } };
-            file.Click += (_, _) => ShowFile();
-            menu.Items.Add(file);
-            if (Own.Book is { Own: true })
+            MenuFlyout Others()
             {
-                var delete = new MenuFlyoutItem { Text = "Delete…", Icon = new FontIcon { Glyph = "\uE74D" } };
-                delete.Click += (_, _) => Delete();
-                menu.Items.Add(delete);
+                var menu = new MenuFlyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight };
+                var file = new MenuFlyoutItem { Text = "Show the file", Icon = new FontIcon { Glyph = "\uE8A5" } };
+                file.Click += (_, _) => ShowFile();
+                menu.Items.Add(file);
+                if (Own?.Book is { Own: true })
+                {
+                    var delete = new MenuFlyoutItem { Text = "Delete…", Icon = new FontIcon { Glyph = "\uE74D" } };
+                    delete.Click += (_, _) => Delete();
+                    menu.Items.Add(delete);
+                }
+                return menu;
             }
-            var more = new Button { Style = Paint.Style("QuietButton"), Padding = default, Width = 28, Height = 28, HorizontalContentAlignment = HorizontalAlignment.Center, Content = new FontIcon { Glyph = "\uE712", FontSize = 14 }, Flyout = menu };
+            var more = Bars.Opens(new Button { Style = Paint.Style("QuietButton"), Padding = default, Width = 28, Height = 28, HorizontalContentAlignment = HorizontalAlignment.Center, Content = new FontIcon { Glyph = "\uE712", FontSize = 14 } }, Others);
             AutomationProperties.SetName(more, "More for this playbook");
             acts.Add(more);
         }
@@ -149,14 +163,13 @@ public sealed partial class BookPage : UserControl, IPlace, IDrawn
         var (book, now) = (Own?.Book, books.Run);
         picker.Now = books.Targets;
         var going = now is { IsOver: false } && now.State != "waiting";
-        var tried = now is { IsOver: true, Check: true } && showsRun;
         // Only made anew when something of it is another one, so that typing is never interrupted.
-        var form = $"{books.Playbook.Path} {book?.Digest} {going} {tried} {now?.IsOver} {showsRun} {now?.Id}";
-        pane.Say(books.Playbook.Path, form, () => Form(book, now, going, tried));
+        var form = $"{books.Playbook.Path} {book?.Digest} {going} {now?.IsOver} {now?.Id}";
+        pane.Say(books.Playbook.Path, form, () => Form(book, now, going));
         Enable();
     }
 
-    private IEnumerable<UIElement?> Form(Book? book, Ansible.Run? now, bool going, bool tried)
+    private IEnumerable<UIElement?> Form(Book? book, Ansible.Run? now, bool going)
     {
         (go, trial) = (null, null);
         List<UIElement?> all = [];
@@ -178,9 +191,7 @@ public sealed partial class BookPage : UserControl, IPlace, IDrawn
             all.Add(Pane.Field(input.Heading, field, input.About, above: 14));
         }
         if (books is AnsibleModel) all.Add(new Border { Margin = new Thickness(0, 14, 0, 0), Child = Fields.Toggle(main.Model.Playbooks.AsRoot, on => main.Model.Playbooks.AsRoot = on, "As root", "Ansible becomes root on the servers, which most changes need") });
-        // After a trial the real run is what one wants next.
-        var again = now is { IsOver: true, Check: false } && showsRun;
-        go = Pane.Act(tried ? "Run it for real" : again ? "Run it again" : "Run", null, () => Start(false), "AccentButton");
+        go = Pane.Act("Run", null, () => Start(false), "AccentButton");
         trial = Pane.Act("Try without changes", null, () => Start(true));
         ToolTipService.SetToolTip(trial, "Shows what it would do on every server, and does nothing of it");
         all.Add(Pane.Acts(go, trial));
@@ -188,9 +199,12 @@ public sealed partial class BookPage : UserControl, IPlace, IDrawn
         return all;
     }
 
+    /// <summary>What has to be filled in before it can run.</summary>
+    private string? Why => Own is not null ? Own.Missing : books.Targets.Count == 0 ? "Choose the servers first" : null;
+
     private void Enable()
     {
-        var why = Own is not null ? Own.Missing : books.Targets.Count == 0 ? "Choose the servers first" : null;
+        var why = Why;
         if (go is not null) go.IsEnabled = why is null;
         if (trial is not null) trial.IsEnabled = why is null;
         missing.Text = why ?? "";
@@ -198,7 +212,7 @@ public sealed partial class BookPage : UserControl, IPlace, IDrawn
     }
 
     private Task<bool> Confirm(string why) => main.Confirm("Run this playbook?", why, "Run it");
-    private void Start(bool isTrial) { shownRun = null; books.Start(isTrial, Confirm); }
+    private void Start(bool isTrial) { begins = true; books.Start(isTrial, Confirm); }
 
     // Changing it
 
@@ -210,6 +224,7 @@ public sealed partial class BookPage : UserControl, IPlace, IDrawn
             editor.Renamed += HeadOfEditor;
             (body.Content, side.Content) = (editor, editor.Side);
             HeadOfEditor();
+            main.FitDetails();
         }
         else editor.Refresh();
     }

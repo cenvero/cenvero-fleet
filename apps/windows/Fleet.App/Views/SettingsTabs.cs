@@ -11,23 +11,20 @@ using Windows.System;
 namespace Fleet.App.Views;
 
 /// <summary>Everything one can arrange, in parts. What this Fleet does not know yet is not offered.</summary>
-public sealed partial class SettingsTabs : TabsPage, IPlace
+public sealed partial class SettingsTabs : TabsPage
 {
     private static AppModel Model => MainWindow.Current.Model;
 
     public SettingsTabs() : base("Settings",
     [
-        new("general", "General", () => true, () => 0, () => new SettingsPage(isUpdates: false)),
-        new("notifications", "Notifications", () => Model.Has("notify"), () => 0, () => new NoticeSettings()),
-        new("warnings", "Warnings", () => Model.Has("alerts"), () => 0, () => new LimitSettings()),
-        new("backup", "Backup", () => Model.Has("backups"), () => 0, () => new BackupSettings()),
-        new("updates", "Updates", () => true, () => 0, () => new SettingsPage(isUpdates: true)),
-        new("helpers", "AI helpers", () => Model.Has("helpers"), () => 0, () => new HelperSettings()),
-        new("fleet", "Fleet", () => Model.Has("settings"), () => 0, () => new FleetSettings()),
+        new("general", "General", () => true, () => new SettingsPage(isUpdates: false)),
+        new("notifications", "Notifications", () => Model.Has("notify"), () => new NoticeSettings()),
+        new("warnings", "Warnings", () => Model.Has("alerts"), () => new LimitSettings()),
+        new("backup", "Backup", () => Model.Has("backups"), () => new BackupSettings()),
+        new("updates", "Updates", () => true, () => new SettingsPage(isUpdates: true)),
+        new("helpers", "AI helpers", () => Model.Has("helpers"), () => new HelperSettings()),
+        new("fleet", "Fleet", () => Model.Has("settings"), () => new FleetSettings()),
     ]) { }
-
-    /// <summary>Nothing here has details: every line explains itself.</summary>
-    FrameworkElement? IPlace.Details => null;
 }
 
 /// <summary>Whom Fleet tells when something happens, also while this app is closed.</summary>
@@ -282,14 +279,18 @@ internal sealed partial class BackupSettings() : SettingsPart("backups")
 
     private Button More(Feature.Backup file)
     {
-        var menu = new MenuFlyout();
-        void Add(string title, Action action) { var item = new MenuFlyoutItem { Text = title }; item.Click += (_, _) => action(); menu.Items.Add(item); }
-        Add("What is in it", () => Look(file));
-        // The selection of Explorer is an argument of its own kind: the quotes belong only around the path.
-        Add("Show in File Explorer", () => { if (File.Exists(file.File)) Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{file.File}\""))?.Dispose(); });
-        menu.Items.Add(new MenuFlyoutSeparator());
-        Add("Delete…", () => Remove(file));
-        var more = new Button { Style = Paint.Style("QuietButton"), Padding = default, Width = 28, Height = 28, HorizontalContentAlignment = HorizontalAlignment.Center, Content = new FontIcon { Glyph = "\uE712", FontSize = 14 }, Flyout = menu };
+        MenuFlyout What()
+        {
+            var menu = new MenuFlyout();
+            void Add(string title, Action action) { var item = new MenuFlyoutItem { Text = title }; item.Click += (_, _) => action(); menu.Items.Add(item); }
+            Add("What is in it", () => Look(file));
+            // The selection of Explorer is an argument of its own kind: the quotes belong only around the path.
+            Add("Show in File Explorer", () => { if (File.Exists(file.File)) Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{file.File}\""))?.Dispose(); });
+            menu.Items.Add(new MenuFlyoutSeparator());
+            Add("Delete…", () => Remove(file));
+            return menu;
+        }
+        var more = Bars.Opens(new Button { Style = Paint.Style("QuietButton"), Padding = default, Width = 28, Height = 28, HorizontalContentAlignment = HorizontalAlignment.Center, Content = new FontIcon { Glyph = "\uE712", FontSize = 14 } }, What);
         AutomationProperties.SetName(more, $"More for the backup from {When(file)}");
         return more;
     }

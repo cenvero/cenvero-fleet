@@ -6,7 +6,7 @@ using Fleet.App.Controls;
 
 namespace Fleet.App.Views;
 
-/// <summary>One of several lists that share a page.</summary>
+/// <summary>A page on which something can be made.</summary>
 public interface IPart : IPlace
 {
     /// <summary>What can be made there, as the words of its button.</summary>
@@ -34,8 +34,28 @@ public abstract partial class FeaturePart : UserControl, IPart, IDrawn
             pane.Show();
             MadeChanged?.Invoke();
         };
-        Content = Sheet;
+        // Set for each kind of page, and never by what is in one.
+        if (Purpose is null) { Content = Sheet; return; }
+        Grid.SetRow(Sheet, 1);
+        Content = new Grid { RowDefinitions = { new RowDefinition { Height = GridLength.Auto }, new RowDefinition() }, Children = { intro, Sheet } };
+        MadeChanged += ShowIntro;
+        ShowIntro();
     }
+
+    /// <summary>What the page is for, in a sentence above its list.</summary>
+    protected virtual string? Purpose => null;
+    private readonly ContentControl intro = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, IsTabStop = false };
+    private bool offers;
+
+    private void ShowIntro()
+    {
+        if (Purpose is null) return;
+        offers = CanMake;
+        intro.Content = Bars.Intro(Purpose, New is { } title && offers && !IsMaking ? [Pane.Act(title, null, Make)] : []);
+    }
+
+    /// <summary>Whether it can be made now.</summary>
+    protected virtual bool CanMake => true;
 
     protected MainWindow Main { get; } = MainWindow.Current;
     protected AppModel Model => Main.Model;
@@ -46,6 +66,8 @@ public abstract partial class FeaturePart : UserControl, IPart, IDrawn
     public FrameworkElement Details => pane;
     public virtual string? New => null;
     public bool IsMaking => making is not null;
+    public virtual bool HasDetails => making is not null || Sheet.Picked is not null;
+    public void LetGo() { if (making is not null) Close(); else { Sheet.Picked = null; pane.Show(); } }
     /// <summary>A form was opened or closed beside the list.</summary>
     public event Action? MadeChanged;
     public virtual bool Land() => Sheet.Enter();
@@ -55,8 +77,10 @@ public abstract partial class FeaturePart : UserControl, IPart, IDrawn
         IsShown = true;
         Features.PropertyChanged += Changed;
         Model.PropertyChanged += ModelChanged;
+        // What was picked belongs to the last visit.
+        if (isNew) Sheet.Picked = null;
         Show();
-        Sheet.Picked ??= making is null ? First : null;
+        if (offers != CanMake) ShowIntro();
         if (isStale) pane.Redraw(); else pane.Show();
         isStale = false;
     }
@@ -71,6 +95,7 @@ public abstract partial class FeaturePart : UserControl, IPart, IDrawn
     public virtual void Redraw()
     {
         Show();
+        ShowIntro();
         // What nobody sees now gets its colors when somebody does.
         if (IsShown) pane.Redraw(); else isStale = true;
     }
@@ -81,12 +106,10 @@ public abstract partial class FeaturePart : UserControl, IPart, IDrawn
     protected void Refresh()
     {
         Show();
-        if (making is null) Sheet.Picked ??= First;
+        if (offers != CanMake) ShowIntro();
         pane.Show();
     }
 
-    /// <summary>What is picked when nobody has picked something.</summary>
-    protected virtual string? First => null;
     /// <summary>The lines of the list.</summary>
     protected abstract void Show();
     /// <summary>What there is to say about the picked line: what it is, a print of all that is said, and the parts.</summary>
@@ -118,28 +141,26 @@ public abstract partial class FeaturePart : UserControl, IPart, IDrawn
         if (making is null) return;
         making = null;
         Show();
-        Sheet.Picked = pick ?? First;
+        Sheet.Picked = pick;
         pane.Show();
         MadeChanged?.Invoke();
     }
 }
 
-/// <summary>A page of several lists, each behind a word at the top.</summary>
+/// <summary>A page in several parts, each behind a word at the top.</summary>
 public abstract partial class TabsPage : UserControl, IPlace
 {
-    /// <summary>A list, the feature the daemon has to offer for it, and how much there is in it.</summary>
-    protected sealed record Tab(string Id, string Title, Func<bool> IsThere, Func<int> Count, Func<UserControl> Make);
+    /// <summary>A part, and whether the daemon offers it.</summary>
+    protected sealed record Tab(string Id, string Title, Func<bool> IsThere, Func<UserControl> Make);
 
     private readonly MainWindow main = MainWindow.Current;
     private readonly IReadOnlyList<Tab> all;
     private readonly Dictionary<string, UserControl> made = [];
     private readonly Dictionary<string, int> drawn = [];
     private readonly SelectorBar bar = new() { Padding = new Thickness(0), Margin = new Thickness(4, 0, 0, -1), VerticalAlignment = VerticalAlignment.Bottom };
-    private readonly ContentControl acts = new() { IsTabStop = false, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
     private readonly Border top;
     private readonly Grid room = new();
-    private readonly ContentControl side = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, IsTabStop = false };
-    private string chosen = "", offered = "";
+    private string chosen = "";
     private bool filling;
 
     protected TabsPage(string called, params IReadOnlyList<Tab> tabs)
@@ -148,8 +169,7 @@ public abstract partial class TabsPage : UserControl, IPlace
         AutomationProperties.SetName(bar, called);
         Motion.Follow(bar);
         bar.SelectionChanged += (_, _) => { if (!filling && bar.SelectedItem?.Tag is string id) Choose(id); };
-        Grid.SetColumn(acts, 1);
-        top = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Height = 40, Child = new Grid { ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { bar, acts } } };
+        top = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Height = 40, Child = bar };
         Grid.SetRow(room, 1);
         Content = new Grid { RowDefinitions = { new RowDefinition { Height = GridLength.Auto }, new RowDefinition() }, Children = { top, room } };
         Loaded += (_, _) => Line();
@@ -158,53 +178,38 @@ public abstract partial class TabsPage : UserControl, IPlace
 
     private void Line() => top.BorderBrush = Paint.Brush("Line");
 
-    public FrameworkElement Details => side;
-    /// <summary>The list that is shown.</summary>
+    /// <summary>The part that is shown.</summary>
     internal UserControl? Now => made.GetValueOrDefault(chosen);
     internal string Chosen => chosen;
-    /// <summary>Into the list, or to its word at the top while there is nothing in it.</summary>
-    public bool Land() => Now is IPlace now && now.Land() || top.Visibility == Visibility.Visible && bar.SelectedItem?.Focus(FocusState.Programmatic) == true;
+    /// <summary>Into the part, or to its word at the top while there is nothing in it.</summary>
+    public bool Land() => Now is IPlace now && now.Land() || bar.SelectedItem?.Focus(FocusState.Programmatic) == true;
 
     public void Come(object? what, bool isNew)
     {
         main.Model.PropertyChanged += Changed;
-        main.Model.Features.PropertyChanged += Changed;
         Offer();
         var wanted = isNew && what is string id && all.Any(t => t.Id == id && t.IsThere()) ? id : chosen;
-        if (Now is IPlace now && wanted == chosen) now.Come(null, isNew: false); else Choose(wanted);
+        if (Now is IPlace now && wanted == chosen) now.Come(null, isNew); else Choose(wanted);
     }
 
     public void Leave()
     {
         main.Model.PropertyChanged -= Changed;
-        main.Model.Features.PropertyChanged -= Changed;
         (Now as IPlace)?.Leave();
     }
 
-    private void Changed(object? sender, PropertyChangedEventArgs args) => Offer();
+    private void Changed(object? sender, PropertyChangedEventArgs args) { if (args.PropertyName is nameof(AppModel.Hello)) Offer(); }
 
-    /// <summary>The words at the top, with how much there is behind each.</summary>
+    /// <summary>The words at the top.</summary>
     private void Offer()
     {
         List<Tab> there = [.. all.Where(t => t.IsThere())];
-        var now = string.Join('|', there.Select(t => $"{t.Id}{t.Count()}"));
-        if (now == offered) return;
-        offered = now;
+        if (bar.Items.Select(i => i.Tag).SequenceEqual(there.Select(t => (object)t.Id))) return;
         filling = true;
-        if (!bar.Items.Select(i => i.Tag).SequenceEqual(there.Select(t => (object)t.Id)))
-        {
-            bar.Items.Clear();
-            // The bar rounds its corners, which would cut the line below the first word.
-            foreach (var (at, tab) in there.Index()) bar.Items.Add(new SelectorBarItem { Tag = tab.Id, Style = Paint.Style("WordItem"), IsSelected = tab.Id == chosen, Margin = new Thickness(at == 0 ? 16 : 0, 0, 22, 0) });
-        }
-        foreach (var (item, tab) in bar.Items.Zip(there))
-        {
-            item.Text = tab.Count() is > 0 and var count ? $"{tab.Title}  {count}" : tab.Title;
-            AutomationProperties.SetName(item, item.Text);
-        }
+        bar.Items.Clear();
+        // The bar rounds its corners, which would cut the line below the first word.
+        foreach (var (at, tab) in there.Index()) bar.Items.Add(new SelectorBarItem { Tag = tab.Id, Text = tab.Title, Style = Paint.Style("WordItem"), IsSelected = tab.Id == chosen, Margin = new Thickness(at == 0 ? 16 : 0, 0, 22, 0) });
         filling = false;
-        // With a single list there is nothing to choose.
-        top.Visibility = there.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
         if (there.Count > 0 && !there.Any(t => t.Id == chosen) && IsLoaded) Choose(there[0].Id);
     }
 
@@ -220,23 +225,13 @@ public abstract partial class TabsPage : UserControl, IPlace
         if (!made.TryGetValue(chosen, out var now))
         {
             made[chosen] = now = tab.Make();
-            drawn[chosen] = main.Drawing;
             room.Children.Add(now);
-            if (now is FeaturePart part) part.MadeChanged += () => { if (Now == part) ShowActs(); };
         }
+        // What was not in the window has missed a change of the colors.
+        else if (drawn[chosen] != main.Drawing) Paint.Redraw(now);
+        drawn[chosen] = main.Drawing;
         now.Visibility = Visibility.Visible;
         ((IPlace)now).Come(null, isNew: false);
-        side.Content = ((IPlace)now).Details;
-        // What was not in the window has missed a change of the colors.
-        if (drawn[chosen] != main.Drawing && side.Content is DependencyObject details) Paint.Redraw(details);
-        drawn[chosen] = main.Drawing;
-        ShowActs();
         if (IsLoaded) Motion.Enter(now, 0, 0, Motion.Page);
-    }
-
-    private void ShowActs()
-    {
-        var part = Now as IPart;
-        acts.Content = part?.New is { } title && Now is not FeaturePart { IsMaking: true } ? Pane.Act(title, null, part.Make) : null;
     }
 }

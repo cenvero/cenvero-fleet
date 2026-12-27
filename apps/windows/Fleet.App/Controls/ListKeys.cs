@@ -26,7 +26,11 @@ internal sealed class ListKeys
     {
         (this.list, this.above) = (list, above);
         list.GettingFocus += Entered;
+        list.SelectionChanged += (_, _) => { if (list.SelectedItem is { } now) last = now; };
     }
+
+    /// <summary>What was picked last, to go on from there when nothing is picked any more.</summary>
+    private object? last;
 
     /// <summary>Goes on from where the focus is; false when Windows shall decide.</summary>
     public bool Step(object from)
@@ -41,11 +45,11 @@ internal sealed class ListKeys
         return Enter(FocusState.Keyboard);
     }
 
-    /// <summary>Into the lines: to what is picked, else to the first.</summary>
+    /// <summary>Into the lines: to what is or was picked, else to the first. Nothing is picked by that.</summary>
     public bool Enter(FocusState how)
     {
         if (list.Items.Count == 0) return false;
-        var line = list.SelectedItem ?? list.Items[0];
+        var line = list.SelectedItem ?? (last is not null && list.Items.Contains(last) ? last : list.Items[0]);
         list.ScrollIntoView(line);
         list.UpdateLayout();
         return (list.ContainerFromItem(line) as Control ?? list).Focus(how);

@@ -5,55 +5,79 @@ using Fleet.App.Controls;
 
 namespace Fleet.App.Views;
 
-/// <summary>The key with which Fleet signs in, and which servers know it.</summary>
+/// <summary>Whether the key with which Fleet signs in is safe, and the servers where something is odd with it.</summary>
 public sealed partial class KeysView : FeaturePart
 {
+    private readonly ContentControl words = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, IsTabStop = false };
     private Feature.KeyPlan? plan;
-    private string planned = "";
+    private string planned = "", shown = "";
+    private bool isWhole;
 
     public KeysView() : base("Servers and their key", new(new("server", "Server", 160, 1, sorts: false), new("knows", "Knows", 210, right: true, sorts: false)), "keys")
     {
-        Sheet.Empty = Bars.Beginning("No servers yet", "Every server you add learns the key with which Fleet signs in");
+        Sheet.Above = words;
         Sheet.Opened += name => Main.Open(name);
     }
 
-    protected override void Show() => Sheet.Show([.. (Features.Keys?.Servers ?? []).Select(holder =>
+    // What there is to say is about the key, not about one of the servers.
+    public override bool HasDetails => false;
+    public override void Redraw() { shown = ""; base.Redraw(); }
+    protected override (string, string, Func<IEnumerable<UIElement?>>) About(string? picked) => ("", "none", () => []);
+
+    /// <summary>Shows the kind and the fingerprint of the key, too.</summary>
+    internal void Tell(bool whole) { isWhole = whole; Show(); }
+
+    protected override void Show()
     {
-        var (words, old) = (holder.State switch { "current" => "The present key", "old" => "Only the key from before", "moving" => "Is getting the new kind of key", "own" => "A key of its own", var other => Fields.Capital(other) }, holder.State == "old");
-        return new SheetRow(holder.Server, words, $"{holder.Server}, {words}", () => [Cell.Named(holder.State == "moving" ? new StatusSign { State = JobState.Running } : new StatusSign { Health = old ? Health.Attention : Health.Ok }, holder.Server), Cell.Text(words, old ? "InkAmber" : "InkText2", right: true)]);
-    })]);
+        var (key, all) = (Features.Keys?.SignIn, Features.Keys?.Servers ?? []);
+        List<Feature.KeyHolder> odd = [.. all.Where(s => s.State != "current")];
+        Plan(key?.Fingerprint ?? "");
+        var known = all.Count == 0 ? "Every server you add learns it" : odd.Count == 0 ? "Every server knows it" : all.Count == odd.Count ? "" : all.Count - odd.Count == 1 ? "The other server knows it" : $"The other {all.Count - odd.Count} servers know it";
+        var now = $"{key} {plan?.CanMove} {isWhole} {known} {odd.Count}";
+        if (now != shown) { shown = now; words.Content = About(key, known, odd.Count > 0); }
+        Sheet.Show([.. odd.Select(holder =>
+        {
+            var (state, old) = (holder.State switch { "old" => "Only the key from before", "moving" => "Is getting the new kind of key", "own" => "A key of its own", var other => Fields.Capital(other) }, holder.State == "old");
+            return new SheetRow(holder.Server, state, $"{holder.Server}, {state}", () => [Cell.Named(holder.State == "moving" ? new StatusSign { State = JobState.Running } : new StatusSign { Health = old ? Health.Attention : Health.Ok }, holder.Server), Cell.Text(state, old ? "InkAmber" : "InkText2", right: true)]);
+        })]);
+    }
 
     /// <summary>What a new key would mean, asked once for each key.</summary>
     private async void Plan(string key)
     {
         if (planned == key || Model.Client is not { } client) return;
         planned = key;
-        try { plan = await client.KeyPlan(); ShowDetails(); }
+        try { plan = await client.KeyPlan(); Refresh(); }
         catch (FleetError) { planned = ""; }
     }
 
-    // What is said is about the key, whichever server is picked.
-    protected override (string, string, Func<IEnumerable<UIElement?>>) About(string? picked)
+    private StackPanel About(Feature.Key? key, string known, bool hasOdd)
     {
-        var key = Features.Keys?.SignIn;
-        Plan(key?.Fingerprint ?? "");
-        return ("key", $"{key} {plan?.CanMove}", () =>
-        [
-            new StackPanel { Margin = new Thickness(0, 0, 0, 18), Children = { Pane.Title("How Fleet signs in"), Pane.Words("Every server lets in only who has this key. It never leaves this PC") } },
-            key is null ? Pane.Words("Fleet could not read its keys") : Pane.Part("The key", Safe(key), Pane.Pairs([("Since", key.Since is { } since ? Wording.Day(since) : "", false), ("Kind", key.Algorithm, true), ("Fingerprint", key.Fingerprint, true)]), Pane.Acts(Inputs.Copy(key.Fingerprint, "Copy the fingerprint"))),
-            key is null ? null : Pane.Acts(plan?.CanMove == true ? Pane.Act(key.PostQuantum ? "Finish the change of the key" : "Change to a quantum-safe key", null, () => _ = Main.Present(new KeyDialog(isMove: true)), Main.PrimaryStyle) : null, New(Pane.Act("Make a new key", null, () => _ = Main.Present(new KeyDialog(isMove: false))))),
-        ]);
-
-        static Button New(Button button) { ToolTipService.SetToolTip(button, "If somebody could have seen the present one, or once a year"); return button; }
-    }
-
-    private static Grid Safe(Feature.Key key)
-    {
-        var words = Pane.Words(key.PostQuantum ? "Safe against quantum computers, too" : "Not safe against quantum computers", "InkText");
-        Grid.SetColumn(words, 1);
-        var sign = key.PostQuantum ? new StatusSign { State = JobState.Done } : new StatusSign { Health = Health.Attention };
-        (sign.VerticalAlignment, sign.Margin) = (VerticalAlignment.Top, new Thickness(0, 4, 0, 0));
-        return new Grid { Margin = new Thickness(0, 0, 0, 9), ColumnSpacing = 9, ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition() }, Children = { sign, words } };
+        var said = Pane.Words(key is null ? "Look into the settings whether the Fleet controller runs" : $"With it Fleet signs in to your servers, and only this PC has it. {(key.PostQuantum ? "Not even a quantum computer could break it" : "A quantum computer could break this kind one day")}");
+        said.Margin = new Thickness(0, 4, 0, 0);
+        var all = new StackPanel
+        {
+            Margin = new Thickness(20, 22, 20, 20), MaxWidth = 560, HorizontalAlignment = HorizontalAlignment.Left,
+            Children = { new TextBlock { Text = key is null ? "Fleet could not read its keys" : key.PostQuantum ? "Your key is safe" : "Your key could be safer", Style = Paint.Style("Sentence"), FontSize = 22, LineHeight = 28 }, said },
+        };
+        AutomationProperties.SetHeadingLevel(all.Children[0], Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level2);
+        if (key is not null)
+        {
+            var renew = Pane.Act("Make a new key", null, () => _ = Main.Present(new KeyDialog(isMove: false)));
+            ToolTipService.SetToolTip(renew, "If somebody could have seen the present one, or once a year");
+            var acts = Pane.Acts(plan?.CanMove == true ? Pane.Act(key.PostQuantum ? "Finish the change of the key" : "Change to a quantum-safe key", null, () => _ = Main.Present(new KeyDialog(isMove: true)), Main.PrimaryStyle) : null, renew, Pane.Act(isWhole ? "Less" : "Details", null, () => Tell(!isWhole), "BareButton"));
+            acts.Margin = new Thickness(0, 16, 0, 0);
+            all.Children.Add(acts);
+        }
+        if (key is not null && isWhole)
+        {
+            var facts = Pane.Pairs([("Since", key.Since is { } since ? Wording.Day(since) : "", false), ("Kind", key.Algorithm, true), ("Fingerprint", key.Fingerprint, true)]);
+            facts.Margin = new Thickness(0, 16, 0, 0);
+            all.Children.Add(facts);
+            all.Children.Add(Pane.Acts(Inputs.Copy(key.Fingerprint, "Copy the fingerprint")));
+        }
+        if (known.Length > 0) all.Children.Add(new TextBlock { Text = known, Style = Paint.Style("Reading"), Foreground = Paint.Brush("InkText3"), Margin = new Thickness(0, 20, 0, hasOdd ? 0 : 6) });
+        return all;
     }
 }
 
@@ -166,8 +190,6 @@ public sealed partial class LogView : FeaturePart
         foreach (var (item, row) in new (FrameworkElement, int)[] { (verdict, 1), (problem, 2), (list, 3), (earlier, 4) }) Grid.SetRow(item, row);
         Content = new Grid { RowDefinitions = { new RowDefinition { Height = GridLength.Auto }, new RowDefinition { Height = GridLength.Auto }, new RowDefinition { Height = GridLength.Auto }, new RowDefinition(), new RowDefinition { Height = GridLength.Auto } }, Children = { bar, verdict, problem, list, earlier } };
     }
-
-    protected override string? First => entries.FirstOrDefault()?.Id;
 
     public override void Come(object? what, bool isNew)
     {

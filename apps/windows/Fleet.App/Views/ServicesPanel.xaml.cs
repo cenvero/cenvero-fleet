@@ -18,7 +18,6 @@ public sealed partial class ServiceRow(Api.Service service, Columns columns, boo
     public Health Health => Failed ? Health.Offline : Running ? Health.Ok : Health.Pending;
     /// <summary>What has failed offers its restart openly; all else is in the menu.</summary>
     public bool Offers => canAct && Failed;
-    public bool NotRunning => !Running;
     public string State => service.StateWords;
     public Brush StateInk => Paint.Brush(service.Failed ? "InkRed" : "InkText3");
     public string Sentence => $"{Title}, {State}, {About}";
@@ -29,6 +28,13 @@ public sealed partial class ServiceRow(Api.Service service, Columns columns, boo
     public void Restart() => act(Name, "restart");
     public void Stop() => act(Name, "stop");
     public void Start() => act(Name, "start");
+    public void More(object sender, RoutedEventArgs args)
+    {
+        var menu = new MenuFlyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight };
+        void Add(string text, Action action) { var item = new MenuFlyoutItem { Text = text }; item.Click += (_, _) => action(); menu.Items.Add(item); }
+        if (Running) { Add("Restart", Restart); Add("Stop", Stop); } else Add("Start", Start);
+        menu.ShowAt((FrameworkElement)sender);
+    }
 }
 
 /// <summary>What runs on a server, with the failed ones first.</summary>

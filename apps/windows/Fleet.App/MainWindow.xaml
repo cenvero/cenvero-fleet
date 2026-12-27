@@ -17,6 +17,7 @@
             <KeyboardAccelerator Key="K" Invoked="SearchKey" Modifiers="Control" />
             <KeyboardAccelerator Key="F" Invoked="FilterKey" Modifiers="Control" />
             <KeyboardAccelerator Key="N" Invoked="AddKey" Modifiers="Control" />
+            <KeyboardAccelerator Key="N" Invoked="GroupKey" Modifiers="Control,Shift" />
             <KeyboardAccelerator Key="J" Invoked="JobsKey" Modifiers="Control" />
             <KeyboardAccelerator Key="Number1" Invoked="PageKey" Modifiers="Control" />
             <KeyboardAccelerator Key="Number2" Invoked="PageKey" Modifiers="Control" />
@@ -27,6 +28,7 @@
             <KeyboardAccelerator Key="Number7" Invoked="PageKey" Modifiers="Control" />
             <KeyboardAccelerator Key="Number8" Invoked="PageKey" Modifiers="Control" />
             <KeyboardAccelerator Key="Number9" Invoked="PageKey" Modifiers="Control" />
+            <KeyboardAccelerator Key="P" Invoked="DetailsKey" Modifiers="Menu,Shift" />
             <KeyboardAccelerator Key="Left" Invoked="BackKey" Modifiers="Menu" />
             <KeyboardAccelerator Key="Right" Invoked="ForwardKey" Modifiers="Menu" />
         </Grid.KeyboardAccelerators>
@@ -70,21 +72,8 @@
                             <TextBlock x:Name="SearchKeyText" Grid.Column="2" VerticalAlignment="Center" Style="{StaticResource Quiet}" FontSize="11" Text="Ctrl+K" />
                         </Grid>
                     </Button>
-                    <Button Width="28" Padding="0" Height="28" Margin="4,0,0,0" HorizontalContentAlignment="Center" Style="{StaticResource QuietButton}" AutomationProperties.Name="Add" ToolTipService.ToolTip="Add a server, a playbook or a tunnel">
+                    <Button x:Name="AddButton" Width="28" Padding="0" Height="28" Margin="4,0,0,0" HorizontalContentAlignment="Center" Style="{StaticResource QuietButton}" AutomationProperties.Name="Add" ToolTipService.ToolTip="Add a server, a group and more">
                         <FontIcon FontSize="14" Glyph="&#xE710;" />
-                        <Button.Flyout>
-                            <MenuFlyout Opening="AddOpening" Placement="BottomEdgeAlignedRight">
-                                <MenuFlyoutItem Click="AddClicked" KeyboardAcceleratorTextOverride="Ctrl+N" Text="Server…" />
-                                <MenuFlyoutItem x:Name="AddPlaybook" Click="AddPlaybookClicked" Text="Playbook" />
-                                <MenuFlyoutItem x:Name="AddTunnel" Click="AddTunnelClicked" Text="Tunnel" />
-                            </MenuFlyout>
-                        </Button.Flyout>
-                    </Button>
-                    <Button x:Name="SideButton" Width="28" Padding="0" Height="28" HorizontalContentAlignment="Center" Click="ToggleSide" Style="{StaticResource QuietButton}" AutomationProperties.Name="Details" ToolTipService.ToolTip="Show or hide the details">
-                        <Viewbox Width="16" Height="16">
-                            <!-- A window with a part at its side -->
-                            <PathIcon Data="F0 M3.5,2.5 H12.5 A2,2 0 0 1 14.5,4.5 V11.5 A2,2 0 0 1 12.5,13.5 H3.5 A2,2 0 0 1 1.5,11.5 V4.5 A2,2 0 0 1 3.5,2.5 Z M3.5,3.6 A0.9,0.9 0 0 0 2.6,4.5 V11.5 A0.9,0.9 0 0 0 3.5,12.4 H9.4 V3.6 Z M10.5,3.6 V12.4 H12.5 A0.9,0.9 0 0 0 13.4,11.5 V4.5 A0.9,0.9 0 0 0 12.5,3.6 Z" />
-                        </Viewbox>
                     </Button>
                 </StackPanel>
             </TitleBar.RightHeader>
@@ -95,7 +84,7 @@
                 <NavigationView
                     x:Name="Nav"
                     CompactModeThresholdWidth="0"
-                    ExpandedModeThresholdWidth="1000"
+                    ExpandedModeThresholdWidth="760"
                     IsBackButtonVisible="Collapsed"
                     IsPaneToggleButtonVisible="False"
                     IsTitleBarAutoPaddingEnabled="False"
@@ -104,66 +93,11 @@
                     OpenPaneLength="222"
                     PaneClosed="PaneChanged"
                     PaneOpened="PaneChanged">
-                    <NavigationView.MenuItems>
-                        <NavigationViewItem x:Name="HomeItem" Content="Overview" Tag="home">
-                            <NavigationViewItem.Icon>
-                                <FontIcon Glyph="&#xF0E2;" />
-                            </NavigationViewItem.Icon>
-                        </NavigationViewItem>
-                        <NavigationViewItem x:Name="ServersItem" Content="Servers" Tag="servers">
-                            <NavigationViewItem.Icon>
-                                <!-- Two units of a rack, as in the app's icon -->
-                                <PathIcon Data="F0 M2,1 H14 A1.5,1.5 0 0 1 15.5,2.5 V5.5 A1.5,1.5 0 0 1 14,7 H2 A1.5,1.5 0 0 1 0.5,5.5 V2.5 A1.5,1.5 0 0 1 2,1 M2,2 A0.5,0.5 0 0 0 1.5,2.5 V5.5 A0.5,0.5 0 0 0 2,6 H14 A0.5,0.5 0 0 0 14.5,5.5 V2.5 A0.5,0.5 0 0 0 14,2 Z M3,3.5 H4.5 V4.5 H3 Z M2,9 H14 A1.5,1.5 0 0 1 15.5,10.5 V13.5 A1.5,1.5 0 0 1 14,15 H2 A1.5,1.5 0 0 1 0.5,13.5 V10.5 A1.5,1.5 0 0 1 2,9 M2,10 A0.5,0.5 0 0 0 1.5,10.5 V13.5 A0.5,0.5 0 0 0 2,14 H14 A0.5,0.5 0 0 0 14.5,13.5 V10.5 A0.5,0.5 0 0 0 14,10 Z M3,11.5 H4.5 V12.5 H3 Z" />
-                            </NavigationViewItem.Icon>
-                        </NavigationViewItem>
-                        <NavigationViewItem x:Name="ActivityItem" Content="Activity" Tag="activity">
-                            <NavigationViewItem.Icon>
-                                <FontIcon Glyph="&#xE9D9;" />
-                            </NavigationViewItem.Icon>
-                        </NavigationViewItem>
-                        <NavigationViewItem x:Name="UpdatesItem" Content="Updates" Tag="updates">
-                            <NavigationViewItem.Icon>
-                                <FontIcon Glyph="&#xE896;" />
-                            </NavigationViewItem.Icon>
-                        </NavigationViewItem>
-                        <NavigationViewItem x:Name="ApprovalsItem" Content="Approvals" Tag="approvals">
-                            <NavigationViewItem.Icon>
-                                <FontIcon Glyph="&#xE930;" />
-                            </NavigationViewItem.Icon>
-                        </NavigationViewItem>
-                        <NavigationViewItemHeader x:Name="WorkHeader" Content="Work" Loaded="HeaderLoaded" />
-                        <NavigationViewItem x:Name="TerminalItem" Content="Terminal" Tag="terminal">
-                            <NavigationViewItem.Icon>
-                                <FontIcon Glyph="&#xE756;" />
-                            </NavigationViewItem.Icon>
-                        </NavigationViewItem>
-                        <NavigationViewItem x:Name="FilesItem" Content="Files" Tag="files">
-                            <NavigationViewItem.Icon>
-                                <FontIcon Glyph="&#xE8B7;" />
-                            </NavigationViewItem.Icon>
-                        </NavigationViewItem>
-                        <NavigationViewItem x:Name="TunnelsItem" Content="Tunnels" Tag="tunnels">
-                            <NavigationViewItem.Icon>
-                                <FontIcon Glyph="&#xE71B;" />
-                            </NavigationViewItem.Icon>
-                        </NavigationViewItem>
-                        <NavigationViewItem x:Name="PlaybooksItem" Content="Automation" Tag="automation">
-                            <NavigationViewItem.Icon>
-                                <FontIcon Glyph="&#xE9F5;" />
-                            </NavigationViewItem.Icon>
-                        </NavigationViewItem>
-                        <NavigationViewItem x:Name="SecurityItem" Content="Security" Tag="security">
-                            <NavigationViewItem.Icon>
-                                <FontIcon Glyph="&#xEA18;" />
-                            </NavigationViewItem.Icon>
-                        </NavigationViewItem>
-                        <NavigationViewItemHeader x:Name="GroupsHeader" Content="Groups" Loaded="HeaderLoaded" />
-                    </NavigationView.MenuItems>
                     <Grid>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="*" />
-                            <RowDefinition Height="28" />
+                            <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
@@ -179,45 +113,37 @@
                             </Border>
                         </StackPanel>
                         <!-- All pages that were shown stay here, and one of them is seen -->
-                        <Grid x:Name="Pages" Grid.Row="1" />
-                        <Border x:Name="Side" Grid.Row="1" Grid.Column="1" Width="306" Background="{ThemeResource Canvas}" BorderBrush="{ThemeResource Line}" BorderThickness="1,0,0,0">
-                            <ScrollViewer x:Name="SideScroller" Padding="18,18,18,4" Style="{StaticResource PageScroller}" IsTabStop="False">
-                                <ContentPresenter x:Name="SidePlace" HorizontalContentAlignment="Stretch" />
-                            </ScrollViewer>
+                        <Grid x:Name="Pages" Grid.Row="1" KeyDown="SideKey" />
+                        <Border x:Name="Side" KeyDown="SideKey" Grid.Row="1" Grid.Column="1" Width="306" Background="{ThemeResource Canvas}" BorderBrush="{ThemeResource Line}" BorderThickness="1,0,0,0">
+                            <Grid>
+                                <ScrollViewer x:Name="SideScroller" Padding="18,18,18,4" Style="{StaticResource PageScroller}" IsTabStop="False">
+                                    <ContentPresenter x:Name="SidePlace" HorizontalContentAlignment="Stretch" />
+                                </ScrollViewer>
+                                <Button x:Name="SideClose" Width="28" Height="28" Margin="0,12,10,0" Padding="0" HorizontalAlignment="Right" VerticalAlignment="Top" HorizontalContentAlignment="Center" Background="{ThemeResource Canvas}" Click="CloseSide" Style="{StaticResource QuietButton}" AutomationProperties.Name="Close the details" ToolTipService.ToolTip="Close (Esc)">
+                                    <FontIcon FontSize="10" Glyph="&#xE711;" />
+                                </Button>
+                            </Grid>
                         </Border>
                         <Border x:Name="MessageFrame" Grid.Row="1" Grid.ColumnSpan="2" MaxWidth="620" Margin="20,20,20,14" HorizontalAlignment="Center" VerticalAlignment="Bottom" CornerRadius="10" Shadow="{StaticResource SoftShadow}" Translation="0,0,32" Visibility="Collapsed">
                             <InfoBar x:Name="Message" Background="{ThemeResource Raise}" Closed="MessageClosed" CornerRadius="10" IsOpen="False" />
                         </Border>
-                        <Border Grid.Row="2" Grid.ColumnSpan="2" Padding="8,0,20,0" BorderBrush="{ThemeResource Line}" BorderThickness="0,1,0,0">
-                            <Grid ColumnSpacing="12">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <StackPanel Orientation="Horizontal" AutomationProperties.Name="Status">
-                                    <Button Height="27" Padding="12,0" Click="ShowController" CornerRadius="0" Style="{StaticResource QuietButton}" x:Name="StateButton">
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <c:StatusSign x:Name="State" Health="Ok" />
-                                            <TextBlock x:Name="StateText" Style="{StaticResource Plain}" Foreground="{ThemeResource InkText2}" FontSize="12.5" />
-                                        </StackPanel>
-                                    </Button>
-                                    <Rectangle Width="1" Fill="{ThemeResource Line}" />
-                                    <Button x:Name="JobsButton" Height="27" Padding="12,0" Click="ToggleJobs" CornerRadius="0" Style="{StaticResource QuietButton}" ToolTipService.ToolTip="What the servers were asked to do (Ctrl+J)">
-                                        <TextBlock x:Name="JobsText" Style="{StaticResource Plain}" Foreground="{ThemeResource InkText2}" FontSize="12.5" />
-                                    </Button>
-                                    <Rectangle Width="1" Fill="{ThemeResource Line}" />
-                                    <Button x:Name="WaitingButton" Height="27" Padding="12,0" Click="ShowWaiting" CornerRadius="0" Style="{StaticResource QuietButton}">
-                                        <TextBlock x:Name="WaitingText" Style="{StaticResource Plain}" Foreground="{ThemeResource InkText2}" FontSize="12.5" />
-                                    </Button>
-                                    <Rectangle x:Name="WaitingLine" Width="1" Fill="{ThemeResource Line}" />
-                                    <Button x:Name="TunnelsButton" Height="27" Padding="12,0" Click="ShowTunnels" CornerRadius="0" Style="{StaticResource QuietButton}">
-                                        <TextBlock x:Name="TunnelsText" Style="{StaticResource Plain}" Foreground="{ThemeResource InkText2}" FontSize="12.5" />
-                                    </Button>
-                                    <Rectangle x:Name="TunnelsLine" Width="1" Fill="{ThemeResource Line}" />
-                                    <TextBlock x:Name="ProgressText" Margin="12,0" VerticalAlignment="Center" Style="{StaticResource Plain}" Foreground="{ThemeResource InkText2}" FontSize="12.5" AutomationProperties.LiveSetting="Polite" />
-                                </StackPanel>
-                                <TextBlock x:Name="AgeText" Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource Quiet}" FontSize="12.5" Typography.NumeralAlignment="Tabular" ToolTipService.ToolTip="When the newest readings came in" />
-                            </Grid>
+                        <!-- Only while there is something to say -->
+                        <Border x:Name="StatusBar" Grid.Row="2" Grid.ColumnSpan="2" Height="28" Padding="8,0,20,0" BorderBrush="{ThemeResource Line}" BorderThickness="0,1,0,0" Visibility="Collapsed">
+                            <StackPanel Orientation="Horizontal" AutomationProperties.Name="Status">
+                                <Button x:Name="StateButton" Height="27" Padding="12,0" Click="ShowController" CornerRadius="0" Style="{StaticResource QuietButton}">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <c:StatusSign x:Name="State" Health="Ok" />
+                                        <TextBlock x:Name="StateText" Style="{StaticResource Plain}" Foreground="{ThemeResource InkText2}" FontSize="12.5" />
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="WaitingButton" Height="27" Padding="12,0" Click="ShowWaiting" CornerRadius="0" Style="{StaticResource QuietButton}">
+                                    <TextBlock x:Name="WaitingText" Style="{StaticResource Plain}" Foreground="{ThemeResource InkAmber}" FontSize="12.5" />
+                                </Button>
+                                <Button x:Name="JobsButton" Height="27" Padding="12,0" Click="ToggleJobs" CornerRadius="0" Style="{StaticResource QuietButton}">
+                                    <TextBlock x:Name="JobsText" Style="{StaticResource Plain}" Foreground="{ThemeResource InkText2}" FontSize="12.5" />
+                                </Button>
+                                <TextBlock x:Name="ProgressText" Margin="12,0" VerticalAlignment="Center" Style="{StaticResource Plain}" Foreground="{ThemeResource InkText2}" FontSize="12.5" AutomationProperties.LiveSetting="Polite" />
+                            </StackPanel>
                         </Border>
                     </Grid>
                 </NavigationView>

@@ -88,12 +88,22 @@ public sealed partial class FleetClient(string socket) : IDisposable
         isFolder ? Post("/api/rm", ("server", server), ("path", path), ("recursive", "true")) : Post("/api/rm", ("server", server), ("path", path));
     public Task Compress(string server, string folder, IEnumerable<string> names, string archive, string format) =>
         Post("/api/compress", [("server", server), ("dir", folder), ("archive", archive), ("format", format), .. names.Select(n => ("name", n))]);
-    /// <summary>Copies between two places; "" is this computer. Returns the transfer.</summary>
-    public async Task<string> Copy(string fromServer, string fromPath, string toServer, string toPath, bool isFolder)
+    /// <summary>Unpacks an archive into the folder it is in.</summary>
+    public Task Unpack(string server, string path) => Post("/api/extract", ("server", server), ("path", path));
+    /// <summary>A whole text file, to change it.</summary>
+    public Task<Api.TextFile> ReadText(string server, string path, CancellationToken stop = default) => Get("/api/read", Json.Default.TextFile, stop, ("server", server), ("path", path));
+    /// <summary>
+    /// Writes it, unless it has changed since it was read (conflict). In place only after a yes:
+    /// for a file that the server cannot swap in one go (cannot_replace).
+    /// </summary>
+    public Task WriteText(string server, string path, string content, string read, bool inPlace = false) =>
+        connection.Send(HttpMethod.Post, "/api/write", inPlace ? [("server", server), ("path", path), ("base", read), ("in_place", "1")] : [("server", server), ("path", path), ("base", read)], System.Text.Encoding.UTF8.GetBytes(content), "application/octet-stream");
+    /// <summary>Copies between two places, or moves; "" is this computer. Returns the transfer.</summary>
+    public async Task<string> Copy(string fromServer, string fromPath, string toServer, string toPath, bool isFolder, bool moves = false)
     {
         (string, string)[] query = [("srcServer", fromServer), ("srcPath", fromPath), ("dstServer", toServer), ("dstPath", toPath)];
         if (isFolder) query = [.. query, ("recursive", "1")];
-        return Read(await connection.Send(HttpMethod.Post, "/api/copy", query), Json.Default.IdAnswer).Id;
+        return Read(await connection.Send(HttpMethod.Post, moves ? "/api/move" : "/api/copy", query), Json.Default.IdAnswer).Id;
     }
 
     // Terminals

@@ -73,14 +73,15 @@
             <SolidColorBrush x:Key="RowChosen" Color="#16FFFFFF" />
             <SolidColorBrush x:Key="RowEdge" Color="Transparent" />
             <!-- The accent color of the system takes its place when the app starts -->
-            <SolidColorBrush x:Key="Focus" Color="#5B93F5" />
+            <SolidColorBrush x:Key="Focus" Color="#B9B9BF" />
+            <SolidColorBrush x:Key="Marker" Color="#5A5A60" />
             <!-- The controls of Windows in the same greys -->
             <StaticResource x:Key="AccentButtonBackground" ResourceKey="AccentFill" />
             <StaticResource x:Key="AccentButtonBackgroundPointerOver" ResourceKey="AccentOver" />
             <StaticResource x:Key="AccentButtonBackgroundPressed" ResourceKey="InkText2" />
             <StaticResource x:Key="ProgressBarForeground" ResourceKey="InkText" />
             <StaticResource x:Key="ProgressRingForegroundThemeBrush" ResourceKey="InkText" />
-            <StaticResource x:Key="TextControlSelectionHighlightColor" ResourceKey="Focus" />
+            <StaticResource x:Key="TextControlSelectionHighlightColor" ResourceKey="Marker" />
             <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="Transparent" />
             <StaticResource x:Key="ButtonBorderBrush" ResourceKey="Line2" />
             <StaticResource x:Key="ButtonBorderBrushPointerOver" ResourceKey="Line2" />
@@ -213,14 +214,15 @@
             <SolidColorBrush x:Key="RowChosen" Color="#0F000000" />
             <SolidColorBrush x:Key="RowEdge" Color="Transparent" />
             <!-- The accent color of the system takes its place when the app starts -->
-            <SolidColorBrush x:Key="Focus" Color="#2A6BDC" />
+            <SolidColorBrush x:Key="Focus" Color="#5C5C61" />
+            <SolidColorBrush x:Key="Marker" Color="#6B6B70" />
             <!-- The controls of Windows in the same greys -->
             <StaticResource x:Key="AccentButtonBackground" ResourceKey="AccentFill" />
             <StaticResource x:Key="AccentButtonBackgroundPointerOver" ResourceKey="AccentOver" />
             <StaticResource x:Key="AccentButtonBackgroundPressed" ResourceKey="InkText2" />
             <StaticResource x:Key="ProgressBarForeground" ResourceKey="InkText" />
             <StaticResource x:Key="ProgressRingForegroundThemeBrush" ResourceKey="InkText" />
-            <StaticResource x:Key="TextControlSelectionHighlightColor" ResourceKey="Focus" />
+            <StaticResource x:Key="TextControlSelectionHighlightColor" ResourceKey="Marker" />
             <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="Transparent" />
             <StaticResource x:Key="ButtonBorderBrush" ResourceKey="Line2" />
             <StaticResource x:Key="ButtonBorderBrushPointerOver" ResourceKey="Line2" />
@@ -401,9 +403,10 @@
     <x:Double x:Key="ComboBoxMinHeight">28</x:Double>
     <Thickness x:Key="ComboBoxPadding">10,3,0,4</Thickness>
     <x:Double x:Key="ControlContentThemeFontSize">14</x:Double>
-    <x:Double x:Key="NavigationViewItemOnLeftMinHeight">31</x:Double>
+    <!-- So low that every feature fits into a usual window -->
+    <x:Double x:Key="NavigationViewItemOnLeftMinHeight">23</x:Double>
     <x:Double x:Key="NavigationViewItemOnLeftIconBoxHeight">16</x:Double>
-    <Thickness x:Key="NavigationViewItemButtonMargin">8,1</Thickness>
+    <Thickness x:Key="NavigationViewItemButtonMargin">8,0.5</Thickness>
     <x:Double x:Key="NavigationViewCompactPaneLength">48</x:Double>
     <CornerRadius x:Key="ListViewItemCornerRadius">0</CornerRadius>
     <x:Double x:Key="ProgressBarMinHeight">4</x:Double>
@@ -853,6 +856,14 @@
         <Setter Property="Padding" Value="2" />
         <Setter Property="HorizontalAlignment" Value="Left" />
         <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+
+    <!--
+        Otherwise lines that came to a list while it was hidden are empty when it is shown, and only get
+        their words when the window has nothing else to do. While it is busy they stay empty.
+    -->
+    <Style TargetType="ListView">
+        <Setter Property="ShowsScrollingPlaceholders" Value="False" />
     </Style>
 
     <!-- A line of a table, from edge to edge. What was picked is picked at once, its ground glides there. -->

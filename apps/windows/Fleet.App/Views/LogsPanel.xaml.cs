@@ -99,6 +99,16 @@ public sealed partial class LogsPanel : UserControl
         args.Handled = true;
     }
 
+    /// <summary>The menu is about the line the pointer is on, unless it is one of those that are chosen.</summary>
+    private void ShowMenu(UIElement sender, ContextRequestedEventArgs args)
+    {
+        if (Controls.Spoken.Row(args.OriginalSource) is { IsSelected: false } line) Lines.SelectedIndex = Lines.IndexFromContainer(line);
+        if (Lines.SelectedItems.Count == 0) return;
+        var copy = new MenuFlyoutItem { Text = "Copy", Icon = new FontIcon { Glyph = "\uE8C8" }, KeyboardAcceleratorTextOverride = "Ctrl+C" };
+        copy.Click += Copy;
+        Controls.Bars.Open(new MenuFlyout { Items = { copy } }, Lines, args);
+    }
+
     private void Copy(object sender, RoutedEventArgs args)
     {
         // In the order of the log, not of the clicks.

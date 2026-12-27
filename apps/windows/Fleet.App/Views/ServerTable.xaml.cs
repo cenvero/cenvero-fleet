@@ -17,13 +17,17 @@ namespace Fleet.App.Views;
 public sealed partial class ServerLine(Columns columns) : Observable
 {
     public string Name { get; private set; } = "";
-    public Columns Columns { get; } = columns;
+    /// <summary>Those of the short table or of the whole one.</summary>
+    public Columns Columns { get; private set; } = columns;
+    public bool IsSimple { get; private set; }
+    public double High => IsSimple ? 45 : 41;
     public Server? Server { get; private set; }
     public string Platform => Server?.Platform ?? "";
     public string Uptime => Server?.Uptime ?? "";
     public Health Health { get; private set; }
     public string Role { get; private set; } = "";
-    public Brush RoleInk => Paint.Brush(Health == Health.Offline ? "InkRed" : "InkText2");
+    public Brush RoleInk => Paint.Brush(Health == Health.Offline ? "InkRed" : isTrouble ? "InkAmber" : "InkText2");
+    private bool isTrouble;
     /// <summary>Its role and its readings have no news when it is lost, so that is said over all of them.</summary>
     public int Reach => Health == Health.Offline ? 4 : 1;
     public Reading Cpu { get; private set; }
@@ -38,16 +42,26 @@ public sealed partial class ServerLine(Columns columns) : Observable
 
     private Limits limits = Limits.Usual;
 
+    /// <summary>The line becomes one of the other table.</summary>
+    public void Become(Columns columns, bool isSimple)
+    {
+        if (ReferenceEquals(columns, Columns) && isSimple == IsSimple) return;
+        (Columns, IsSimple) = (columns, isSimple);
+        Tell("");
+    }
+
     /// <summary>Takes over what is known now; false when it says the same as before.</summary>
     public bool Take(AppModel model, Server server, int? behind)
     {
         var day = model.Day(server.Name);
         var health = server.Health == Health.Ok && model.Insight(server.Name) is not null ? Health.Attention : server.Health;
         if (health == Health.Offline) behind = null;
-        if (server == Server && health == Health && behind == Behind && ReferenceEquals(day?.Load, Day) && ReferenceEquals(model.Limits, limits)) return false;
+        var trouble = model.Trouble(server);
+        var role = trouble ?? (server.Doing.Length > 0 ? server.Doing : health switch { Health.Pending => "Waits for its first reading", Health.Ok => "Fine", _ => "" });
+        if (role == Role && server == Server && health == Health && behind == Behind && ReferenceEquals(day?.Load, Day) && ReferenceEquals(model.Limits, limits)) return false;
         limits = model.Limits;
         (Name, Server, Health, Behind, Day) = (server.Name, server, health, behind, day?.Load);
-        Role = health == Health.Offline ? model.Trouble(server) ?? "" : server.Doing;
+        (Role, isTrouble) = (role, trouble is not null);
         (Cpu, Memory, Disk) = (Reading.Of(server.Cpu, limits.Cpu, day?.Load), Reading.Of(server.Memory, limits.Memory, day?.Memory), Reading.Of(server.Disk, limits.Disk, day?.Disk));
         Tell("");
         return true;
@@ -90,11 +104,14 @@ public sealed partial class ServerTable : UserControl, IDrawn
     public ServerTable()
     {
         InitializeComponent();
+        // The same cells in both, so that a line can become one of the other table.
+        simple = new(new("name", "Name", 170, 0.3), new("role", "How it is", 160, 1, sorts: false), new("cpu", "CPU", 62, right: true, help: Glossary.Cpu), new("memory", "Memory", 62, right: true, help: Glossary.Memory), new("disk", "Disk", 62, right: true, help: Glossary.Disk), new("day", "", 0), new("updates", "", 0), new("system", "", 0), new("uptime", "", 0));
+        foreach (var column in simple.All.Skip(5)) column.IsWanted = false;
         Columns = new(
-            new("name", "Name", 150, 1), new("role", "Role", 100, 1.3, leaves: 1), new("cpu", "CPU", 97, right: true, help: Glossary.Cpu + Marks), new("memory", "Memory", 97, right: true, help: Glossary.Memory + Marks), new("disk", "Disk", 97, right: true, help: Glossary.Disk + Marks),
+            new("name", "Name", 150, 1), new("role", "How it is", 100, 1.3, leaves: 1), new("cpu", "CPU", 97, right: true, help: Glossary.Cpu + Marks), new("memory", "Memory", 97, right: true, help: Glossary.Memory + Marks), new("disk", "Disk", 97, right: true, help: Glossary.Disk + Marks),
             new("day", "CPU, 24 h", 118, leaves: 3, sorts: false, help: "How busy the processors were over the last day"), new("updates", "Updates", 58, right: true, leaves: 2, help: Glossary.Updates), new("system", "System", 130, 0.6, leaves: 5), new("uptime", "Uptime", 70, right: true, leaves: 4, help: Glossary.Uptime));
         foreach (var column in Columns.All) column.IsWanted = main.Preferences.Columns.GetValueOrDefault(column.Id, column.Id is not ("system" or "uptime"));
-        head.Columns = Columns;
+        head.Columns = simple;
         head.Sorted += Fill;
         keys = new(List, above);
         Motion.Follow(List);
@@ -107,7 +124,21 @@ public sealed partial class ServerTable : UserControl, IDrawn
     /// <summary>While its page is not shown it does not follow what happens. When it is again, the page shows it anew.</summary>
     public bool Rests { get; set; } = true;
 
+    /// <summary>The columns of the whole table, of which one can choose.</summary>
     public Columns Columns { get; }
+    private readonly Columns simple;
+    /// <summary>With bars, the last day and the updates; otherwise a sentence and three figures.</summary>
+    public bool IsWhole
+    {
+        get;
+        set
+        {
+            if (field == value) return;
+            field = value;
+            head.Columns = Used;
+        }
+    }
+    private Columns Used => IsWhole ? Columns : simple;
     /// <summary>For the pictures.</summary>
     internal TableHead Head => head;
 
@@ -161,7 +192,8 @@ public sealed partial class ServerTable : UserControl, IDrawn
             while (places.Count > all.Count) places.RemoveAt(places.Count - 1);
             for (var i = 0; i < all.Count; i++)
             {
-                var line = i < places.Count ? places[i] : new ServerLine(Columns);
+                var line = i < places.Count ? places[i] : new ServerLine(Used);
+                line.Become(Used, !IsWhole);
                 if (line.Take(model, all[i], behind.GetValueOrDefault(all[i].Name)) && List.ContainerFromItem(line) is ListViewItem row) AutomationProperties.SetName(row, line.Spoken);
                 if (i >= places.Count) places.Add(line);
                 now[line.Name] = line;
@@ -212,8 +244,8 @@ public sealed partial class ServerTable : UserControl, IDrawn
         keys.Enter(FocusState.Keyboard);
     }
 
-    /// <summary>Back to the line that was picked, if there is one.</summary>
-    public bool Land() => List.SelectedItem is not null && keys.Enter(FocusState.Programmatic);
+    /// <summary>Back to the line that was picked, or to the first.</summary>
+    public bool Land() => keys.Enter(FocusState.Programmatic);
 
     /// <summary>Picks these and no others.</summary>
     public void Pick(IReadOnlyCollection<string> names)
@@ -251,8 +283,6 @@ public sealed partial class ServerTable : UserControl, IDrawn
     {
         if (At(args.OriginalSource) is not { } line) return;
         if (!main.Model.Marked.Contains(line.Name)) Pick([line.Name]);
-        var menu = ServerMenu.For(main, main.Model.With(line.Name));
-        if (args.TryGetPosition(List, out var at)) menu.ShowAt(List, new FlyoutShowOptions { Position = at }); else menu.ShowAt((FrameworkElement)args.OriginalSource);
-        args.Handled = true;
+        Bars.Open(ServerMenu.For(main, main.Model.With(line.Name)), List, args);
     }
 }

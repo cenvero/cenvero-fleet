@@ -41,7 +41,7 @@ public sealed partial class FilesPanel : UserControl
         Loaded += (_, _) => { if (!started) { started = true; Start(); } };
         if (server.Length > 0) return;
         // On this PC there is nothing to bring here from this PC.
-        DownloadButton.Visibility = UploadButton.Visibility = DownloadItem.Visibility = Visibility.Collapsed;
+        DownloadButton.Visibility = UploadButton.Visibility = Visibility.Collapsed;
     }
 
     /// <summary>The place beside this one, which can take what is chosen here.</summary>
@@ -175,7 +175,9 @@ public sealed partial class FilesPanel : UserControl
             catch (OperationCanceledException) { return; }
             catch (FleetError) { /* then it is a file, or leads nowhere, which reading it says */ }
         }
-        if (isFolder) await Load(entry.Path); else await main.Read(server, entry);
+        if (isFolder) { await Load(entry.Path); return; }
+        // It may have been changed there.
+        if (await main.Read(server, entry)) await Load(path);
     }
 
     private void Key(object sender, KeyRoutedEventArgs args)
@@ -193,13 +195,35 @@ public sealed partial class FilesPanel : UserControl
         args.Handled = true;
     }
 
-    private void PrepareContext(object? sender, object args)
+    /// <summary>The menu is about what the pointer is on, or about all that is chosen when that is one of them.</summary>
+    private void ShowContext(UIElement sender, ContextRequestedEventArgs args)
     {
-        var chosen = Chosen;
-        if (chosen.Count == 0) { Context.Hide(); return; }
-        OpenItem.Visibility = chosen.Count == 1 ? Visibility.Visible : Visibility.Collapsed;
-        OpenItem.Text = chosen[0].IsFolder ? "Open" : "Read";
-        RenameItem.IsEnabled = chosen.Count == 1;
+        if (Controls.Spoken.Row(args.OriginalSource) is { IsSelected: false, Content: FileEntry entry }) Files.SelectedItem = entry;
+        if (Chosen is { Count: > 0 } chosen) Controls.Bars.Open(What(chosen), Files, args);
+    }
+
+    /// <summary>What can be done with files.</summary>
+    private MenuFlyout What(List<FileEntry> chosen)
+    {
+        var menu = new MenuFlyout();
+        void Add(string text, string glyph, RoutedEventHandler act, bool isThere = true, string key = "")
+        {
+            if (!isThere) return;
+            var item = new MenuFlyoutItem { Text = text, Icon = new FontIcon { Glyph = glyph }, KeyboardAcceleratorTextOverride = key };
+            item.Click += act;
+            menu.Items.Add(item);
+        }
+        Add(chosen[0].IsFolder ? "Open" : "Read or change…", "\uE838", OpenSelected, chosen.Count == 1);
+        // On this PC there is nothing to bring here from this PC.
+        Add("Download", "\uE896", Download, server.Length > 0);
+        Add($"Move to {Beside?.Called}", "\uE8DE", MoveAcross, Beside is not null);
+        Add("Unpack here", "\uE7B8", Unpack, chosen is [{ IsArchive: true }]);
+        Add("Pack into an archive", "\uE7B8", Compress);
+        Add("Copy path", "\uE8C8", CopyPath);
+        menu.Items.Add(new MenuFlyoutSeparator());
+        Add("Rename", "\uE8AC", Rename, chosen.Count == 1, "F2");
+        Add("Delete", "\uE74D", Delete, key: "Del");
+        return menu;
     }
 
     // Changing things
@@ -233,13 +257,18 @@ public sealed partial class FilesPanel : UserControl
         if (await main.Confirm(title, $"There is no recycle bin for files on {Called}. This can’t be undone.", "Delete")) Change(async client => { foreach (var entry in chosen) await client.Delete(server, entry.Path, entry.IsFolder); });
     }
 
+    /// <summary>Fleet packs on this PC. Every Windows has a tar, and none has a zip.</summary>
+    internal const string Packs = "tar.gz";
+
     private void Compress(object sender, RoutedEventArgs args)
     {
         List<string> names = [.. Chosen.Select(f => f.Name)];
         if (names.Count == 0) return;
-        var format = style.Windows ? "zip" : "tar.gz";
-        Change(client => client.Compress(server, path, names, $"{(names.Count == 1 ? names[0] : "Archive")}.{format}", format));
+        Change(client => client.Compress(server, path, names, $"{(names.Count == 1 ? names[0] : "Archive")}.{Packs}", Packs));
     }
+
+    /// <summary>What is in it comes into the folder it is in.</summary>
+    private void Unpack(object sender, RoutedEventArgs args) { if (Chosen is [{ IsArchive: true } entry]) Change(client => client.Unpack(server, entry.Path)); }
 
     private void CopyPath(object sender, RoutedEventArgs args)
     {
@@ -277,6 +306,7 @@ public sealed partial class FilesPanel : UserControl
     }
 
     private void CopyAcross(object sender, RoutedEventArgs args) => Beside?.Take(this, Chosen);
+    private void MoveAcross(object sender, RoutedEventArgs args) => Beside?.Take(this, Chosen, moves: true);
 
     private void Drag(object sender, DragItemsStartingEventArgs args)
     {
@@ -284,11 +314,16 @@ public sealed partial class FilesPanel : UserControl
         args.Data.RequestedOperation = DataPackageOperation.Copy;
     }
 
-    /// <summary>Copies files of another place into the folder that is shown. They go straight from there to here.</summary>
-    private async void Take(FilesPanel from, IReadOnlyList<FileEntry> files)
+    /// <summary>Copies files of another place into the folder that is shown, or moves them. They go straight from there to here.</summary>
+    private async void Take(FilesPanel from, IReadOnlyList<FileEntry> files, bool moves = false)
     {
         if (files.Count == 0 || !await Agreed([.. files.Select(f => f.Name)])) return;
-        Change(async client => { foreach (var file in files) await main.Model.Transfer(await client.Copy(from.server, file.Path, server, style.Child(path, file.Name), file.IsFolder)); });
+        Change(async client =>
+        {
+            try { foreach (var file in files) await main.Model.Transfer(await client.Copy(from.server, file.Path, server, style.Child(path, file.Name), file.IsFolder, moves)); }
+            finally { if (moves) await from.Load(from.path); }
+            main.Model.Notice = new($"{(moves ? "Moved" : "Copied")} to {Called}");
+        });
     }
 
     private async Task<bool> Agreed(IReadOnlyList<string> names)

@@ -24,6 +24,7 @@ public sealed partial class ServerPage : UserControl, IPlace
     private ServerPlace place = new("");
     private AboutServer about = null!;
     private string offered = "";
+    private static readonly string[] Titles = ["Summary", "Services", "Files", "Logs", "Network", "Health", "Changed files"];
     private int going;
 
     public ServerPage()
@@ -40,6 +41,40 @@ public sealed partial class ServerPage : UserControl, IPlace
     internal void Choose(Part part) => Parts.SelectedItem = Parts.Items[(int)part];
 
     public FrameworkElement Details => about;
+    /// <summary>What there is to know about the server stands beside its summary, for those who want it.</summary>
+    public bool HasDetails => main.Preferences.ServerMore && Now == Part.Summary && about is not null;
+    public void LetGo() => TellMore(false);
+    /// <summary>How high the tabs are, see ServerPage.xaml. What lies over the page begins below them.</summary>
+    internal const double Tabs = 40;
+    private Part Now => Parts.SelectedItem is { } item ? (Part)Parts.Items.IndexOf(item) : Part.Summary;
+
+    internal void TellMore(bool now)
+    {
+        main.Preferences.ServerMore = now;
+        if (!Script.Active) main.Preferences.Save();
+        Show();
+        main.FitDetails();
+    }
+
+    private bool IsThere(Part part) => part switch { Part.Health => main.Model.Has("health"), Part.Changes => main.Model.Has("drift"), _ => true };
+    /// <summary>A number stands only where something is wrong.</summary>
+    private int Bad(Part part) => part switch
+    {
+        Part.Services => main.Model.Facts.Of(place.Name)?.Telling.Count(s => s.Failed) ?? 0,
+        Part.Health => main.Model.Features.HealthOf(place.Name)?.Checks?.Count(c => c.State == "problem") ?? 0,
+        Part.Changes => main.Model.Features.WatchedOn(place.Name)?.Files?.Count(f => f.HasChanged) ?? 0,
+        _ => 0,
+    };
+
+    private void ShowTabs()
+    {
+        foreach (var (at, item) in Parts.Items.Index())
+        {
+            item.Visibility = IsThere((Part)at) ? Visibility.Visible : Visibility.Collapsed;
+            item.Text = Bad((Part)at) is > 0 and var bad ? $"{Titles[at]}  {bad}" : Titles[at];
+        }
+    }
+
     public UIElement Tools => tools;
     public bool Land() => Parts.SelectedItem?.Focus(FocusState.Programmatic) == true;
 
@@ -89,14 +124,7 @@ public sealed partial class ServerPage : UserControl, IPlace
         var (server, facts) = (model.Server(place.Name), model.Facts.Of(place.Name));
         about.Show();
         ShowTools(server);
-        Parts.Items[1].Text = facts?.Services?.Count is > 0 and var services ? $"Services  {services}" : "Services";
-        Parts.Items[4].Text = facts?.Detail?.Record.OpenPorts.Distinct().Count() is > 0 and var ports ? $"Network  {ports}" : "Network";
-        var (bad, changed) = (model.Features.HealthOf(place.Name)?.Checks?.Count(c => c.State == "problem") ?? 0, model.Features.WatchedOn(place.Name)?.Files?.Count(f => !f.IsAsItWas && f.State != "unknown") ?? 0);
-        foreach (var (part, feature, title, count) in new[] { (Part.Health, "health", "Health", bad), (Part.Changes, "drift", "Changed files", changed) })
-        {
-            Parts.Items[(int)part].Visibility = model.Has(feature) ? Visibility.Visible : Visibility.Collapsed;
-            Parts.Items[(int)part].Text = count > 0 ? $"{title}  {count}" : title;
-        }
+        ShowTabs();
         (parts.GetValueOrDefault(Part.Summary) as SummaryPanel)?.Show(server, facts);
         (parts.GetValueOrDefault(Part.Network) as NetworkPanel)?.Show(facts?.Detail?.Record);
     }
@@ -145,8 +173,8 @@ public sealed partial class ServerPage : UserControl, IPlace
     /// <summary>Parts are made when they are first looked at and stay until the page is left.</summary>
     private void ShowPart()
     {
-        if (!IsLoaded || Parts.SelectedItem is not { } item) return;
-        var part = (Part)Parts.Items.IndexOf(item);
+        if (!IsLoaded || Parts.SelectedItem is null) return;
+        var part = Now;
         if (!parts.TryGetValue(part, out var view))
         {
             var name = place.Name;
@@ -159,11 +187,13 @@ public sealed partial class ServerPage : UserControl, IPlace
                 Part.Network => main.Model.Has("ports") ? new PortsPanel(name, left.Token) : new NetworkPanel(name),
                 Part.Health => new HealthPanel(name, left.Token),
                 Part.Changes => new ChangesPanel(name, left.Token),
-                _ => new SummaryPanel(name, OpenLog, () => Choose(Part.Services)),
+                _ => new SummaryPanel(name, OpenLog, () => Choose(Part.Services), () => TellMore(true)),
             };
             Place.Children.Add(view);
             Show();
         }
+        ShowTabs();
+        main.FitDetails();
         foreach (var other in parts.Values) other.Visibility = other == view ? Visibility.Visible : Visibility.Collapsed;
     }
 }

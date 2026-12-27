@@ -21,7 +21,7 @@ public sealed partial class ApprovalsPage : UserControl, IPlace, IDrawn
     public ApprovalsPage()
     {
         pane = new(ShowDetails);
-        sheet.Columns = new(new("request", "Request", 210, 1, sorts: false), new("who", "Asked by", 140, 0.2, leaves: 2, sorts: false), new("when", "When", 110, leaves: 1, sorts: false), new("state", "State", 150, right: true, sorts: false));
+        sheet.Columns = new(new("request", "Request", 210, 1, sorts: false), new("who", "Asked by", 150, 0.3, leaves: 1, sorts: false), new("state", "", 150, right: true, sorts: false));
         sheet.Above = above;
         sheet.Empty = Bars.Beginning("Nothing waits for you", "Commands that need a yes appear here, with all that they would do");
         sheet.Picks += pane.Show;
@@ -29,12 +29,20 @@ public sealed partial class ApprovalsPage : UserControl, IPlace, IDrawn
     }
 
     public FrameworkElement Details => pane;
-    public bool Needs => true;
+    public bool HasDetails => Picked is not null;
+    /// <summary>Nobody can decide without seeing what would run.</summary>
+    public bool IsMaking => Picked is { } item && Waits(item);
+    private Api.Approval? Picked => all.Find(a => a.Id == sheet.Picked);
+    /// <summary>The request somebody has closed; it does not come back by itself.</summary>
+    private string? closed;
+    public void LetGo() { closed = sheet.Picked; sheet.Picked = null; pane.Show(); }
     public bool Land() => sheet.Enter();
 
     public void Come(object? what, bool isNew)
     {
         main.Model.PropertyChanged += Changed;
+        closed = null;
+        if (isNew) sheet.Picked = null;
         Show();
     }
 
@@ -51,7 +59,8 @@ public sealed partial class ApprovalsPage : UserControl, IPlace, IDrawn
         var now = all.Count == 0 ? "" : waiting.Count > 0 ? $"Waits for you|{waiting.Count}" : $"Decided|{decided.Count}";
         if (now != shown) { shown = now; above.Content = now.Length == 0 ? null : Bars.Head(now.Split('|')[0], now.Split('|')[1]); }
         sheet.Show([.. all.Select(a => Row(a, waiting.Count > 0 && !Waits(a) ? $"{decided.Count}" : null))]);
-        sheet.Picked ??= all.FirstOrDefault()?.Id;
+        // What waits is what one came for.
+        if (waiting is [var first, ..] && first.Id != closed) sheet.Picked ??= first.Id;
         pane.Show();
     }
 
@@ -61,7 +70,7 @@ public sealed partial class ApprovalsPage : UserControl, IPlace, IDrawn
         return new(item.Id, $"{title} {who} {when} {state}", $"{title}, asked by {who} {when}, {state}", () =>
         [
             Cell.Named(item.Status switch { "pending" => new StatusSign { Health = Health.Attention }, "failed" => new StatusSign { Health = Health.Offline }, "executed" => new StatusSign { State = JobState.Done }, _ => new StatusSign { Health = Health.Ok } }, title),
-            Cell.Text(who), Cell.Text(when, "InkText3"), Cell.Text(state, item.Status == "failed" ? "InkRed" : "InkText2", right: true),
+            Cell.Text(who), Cell.Tip(Cell.Text(Waits(item) ? when : state, item.Status == "failed" ? "InkRed" : "InkText3", right: true), Waits(item) ? "" : $"Asked {when}"),
         ]) { Section = decided is null ? "" : "Decided", SectionMore = decided ?? "" };
     }
 
@@ -86,7 +95,7 @@ public sealed partial class ApprovalsPage : UserControl, IPlace, IDrawn
 
     private void ShowDetails()
     {
-        if (all.Find(a => a.Id == sheet.Picked) is not { } item) { pane.Say("", $"none {all.Count}", () => all.Count == 0 ? [] : [Pane.Words("Pick a request to see what it would do", "InkText3")]); return; }
+        if (Picked is not { } item) { pane.Say("", "none", () => []); return; }
         pane.Say(item.Id, $"{item.Id} {item.Status} {main.Model.Jobs.Offers.Count}", () =>
         {
             var command = item.UnusualCharacters ? Wording.Escaped(item.Command) : item.Command;

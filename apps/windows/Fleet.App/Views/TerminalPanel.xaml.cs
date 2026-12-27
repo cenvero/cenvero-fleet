@@ -189,6 +189,7 @@ public sealed partial class TerminalPanel : UserControl, Controls.IDrawn
         if (client is null)
         {
             Send(new() { Type = "output", Data = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(Demo.Terminal(server))) });
+            if (TakesFocus) Land();
             return;
         }
         (Ended.Visibility, Over.Visibility) = (Visibility.Collapsed, Visibility.Visible);

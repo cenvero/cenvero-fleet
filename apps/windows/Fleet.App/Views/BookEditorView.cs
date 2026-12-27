@@ -62,6 +62,8 @@ public sealed partial class BookEditorView : UserControl, IDrawn
     private Dictionary<string, FieldError> errors = [];
     /// <summary>What is missing is only said once somebody has wanted to save; nobody likes red before they began.</summary>
     private bool judges, showsOwnWay, showsOptions, filling;
+    /// <summary>What goes for the whole playbook stands beside the steps: only when somebody wants it, or when something is wrong there.</summary>
+    private bool settles;
     private int openInput = -1;
     private string shape = "";
 
@@ -93,6 +95,23 @@ public sealed partial class BookEditorView : UserControl, IDrawn
     internal Columns Columns { get; }
     /// <summary>The form beside the list: of the step that is picked, or of the playbook itself.</summary>
     public FrameworkElement Side => side;
+    public bool HasSide => settles || list.SelectedItem is StepLine;
+
+    /// <summary>Nothing beside the steps any more. What was typed stays.</summary>
+    public void CloseSide()
+    {
+        settles = false;
+        list.SelectedItem = null;
+        ShowSide();
+    }
+
+    /// <summary>What goes for the whole playbook, instead of one of its steps.</summary>
+    private void ShowSettings()
+    {
+        list.SelectedItem = null;
+        settles = true;
+        ShowSide();
+    }
     /// <summary>The playbook has another name now.</summary>
     public event Action? Renamed;
 
@@ -118,11 +137,12 @@ public sealed partial class BookEditorView : UserControl, IDrawn
         if (rows.Count > 0)
         {
             var add = Pane.Act("Add a step", null, () => { });
-            add.Flyout = Kinds();
-            acts = [Pane.Act("Playbook settings", null, () => list.SelectedItem = null, "BareButton"), add];
+            Bars.Opens(add, Kinds);
+            acts = [add];
             (adds, nothing.Content) = (add, null);
         }
         else nothing.Content ??= FirstStep();
+        acts.Insert(0, Pane.Act("Playbook settings", null, ShowSettings, "BareButton"));
         if (Editor.Removed is { } removed) acts.Insert(0, Pane.Act($"Bring “{removed.Name}” back", null, Restore, "BareButton"));
         head.Content = Bars.Head("Steps", rows.Count > 0 ? $"{rows.Count}" : "", acts);
     }
@@ -190,10 +210,10 @@ public sealed partial class BookEditorView : UserControl, IDrawn
     /// <summary>For the pictures: the settings of the playbook, with a question.</summary>
     internal void Settle(bool own)
     {
-        (list.SelectedItem, showsOwnWay) = (null, own);
+        showsOwnWay = own;
         if (Editor.Inputs.Count == 0) Editor.Inputs.Add(new BookInput { Label = "Which version?", Name = "version", Required = true });
         openInput = 0;
-        ShowSide();
+        ShowSettings();
     }
 
     /// <summary>For the pictures.</summary>
@@ -289,6 +309,8 @@ public sealed partial class BookEditorView : UserControl, IDrawn
             else
             {
                 list.SelectedItem = null;
+                // Without any step the first one is what is missing, and that is asked for in the middle.
+                settles = rows.Count > 0 || first.Field == "title" || first.Field.Contains('.');
                 if (first.Field.StartsWith("rollout.", StringComparison.Ordinal)) showsOwnWay = true;
                 if (first.Field.StartsWith("inputs.", StringComparison.Ordinal) && int.TryParse(first.Field.Split('.')[1], NumberStyles.None, CultureInfo.InvariantCulture, out var input)) openInput = input;
             }
@@ -317,8 +339,11 @@ public sealed partial class BookEditorView : UserControl, IDrawn
 
     private void ShowSide()
     {
-        if (list.SelectedItem is StepLine row) ShowStep(row); else ShowBook();
+        if (list.SelectedItem is StepLine row) { settles = false; ShowStep(row); }
+        else if (settles) ShowBook();
+        else { shape = ""; side.Children.Clear(); errors = []; }
         Judge();
+        main.FitDetails();
     }
 
     private StackPanel With(string field, FrameworkElement item) => new() { Margin = new Thickness(0, 0, 0, 14), Children = { item, (errors[field] = new FieldError()) } };

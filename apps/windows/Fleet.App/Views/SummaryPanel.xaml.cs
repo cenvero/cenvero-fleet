@@ -5,18 +5,18 @@ using Fleet.App.Controls;
 
 namespace Fleet.App.Views;
 
-/// <summary>What a server is doing: the last day of its readings on one scale, and its services.</summary>
+/// <summary>How a server is, in words, with what helps; the last day of its readings; and the services that have failed.</summary>
 public sealed partial class SummaryPanel : UserControl, IDrawn
 {
-    private const int Most = 8;
     private readonly MainWindow main = MainWindow.Current;
     private readonly string name;
     private readonly Action<string> openLog;
-    private string shown = "";
+    private readonly Action openServices, openMore;
+    private string shown = "", said = "";
 
-    public SummaryPanel(string name, Action<string> openLog, Action openServices)
+    public SummaryPanel(string name, Action<string> openLog, Action openServices, Action openMore)
     {
-        (this.name, this.openLog) = (name, openLog);
+        (this.name, this.openLog, this.openServices, this.openMore) = (name, openLog, openServices, openMore);
         InitializeComponent();
         Title.Followed += openServices;
         // In a narrow window the charts stand below each other.
@@ -28,14 +28,16 @@ public sealed partial class SummaryPanel : UserControl, IDrawn
                 Grid.SetColumn(box, narrow ? 0 : i);
                 Grid.SetColumnSpan(box, narrow ? 3 : 1);
                 Grid.SetRow(box, narrow ? i : 0);
-                box.BorderThickness = new Thickness(0, 0, narrow || i == 2 ? 0 : 1, 1);
             }
         };
     }
 
+    private void ShowServices(object sender, RoutedEventArgs args) => openServices();
+    private void ShowMore(object sender, RoutedEventArgs args) => openMore();
+
     public void Redraw()
     {
-        shown = "";
+        (shown, said) = ("", "");
         Show(main.Model.Server(name), main.Model.Facts.Of(name));
     }
 
@@ -54,17 +56,50 @@ public sealed partial class SummaryPanel : UserControl, IDrawn
         Draw(Cpu, server?.Cpu, limits.Cpu, day?.Load, server?.Cpu is null ? "" : Wording.Course(day?.Load, server.Cpu));
         Draw(Memory, server?.Memory, limits.Memory, day?.Memory, server?.Memory is null ? "" : Wording.Course(day?.Memory, server.Memory));
 
+        ShowWords(server);
+        More.Visibility = main.Preferences.ServerMore ? Visibility.Collapsed : Visibility.Visible;
+
         var all = facts?.Services;
-        List<Api.Service> services = [.. (facts?.Telling ?? []).Take(Most)];
-        var failed = all?.Count(s => s.Failed) ?? 0;
-        var now = $"{all is null} {facts?.Problem} {string.Join('|', services.Select(s => s.Name + s.StateWords + s.Description))} {main.Model.Jobs.Offers.Count} {string.Join(',', main.Model.Jobs.Active.Select(r => r.Id))}";
+        List<Api.Service> telling = [.. facts?.Telling ?? []], failed = [.. telling.Where(s => s.Failed)];
+        var now = $"{all is null} {facts?.Problem} {telling.Count} {string.Join('|', failed.Select(s => s.Name + s.StateWords + s.Description))} {main.Model.Jobs.Offers.Count} {string.Join(',', main.Model.Jobs.Active.Select(r => r.Id))}";
         if (now == shown) return;
         shown = now;
-        Title.More = failed > 0 ? $"{failed} failed" : "";
-        None.Text = services.Count > 0 ? "" : facts?.Problem is { } problem ? problem : all is null ? "Asking the server" : "None that Fleet watches. All of them are under Services";
-        None.Visibility = None.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        static Visibility See(bool yes) => yes ? Visibility.Visible : Visibility.Collapsed;
+        Failed.Visibility = See(failed.Count > 0);
+        Title.Title = failed.Count == 1 ? "One service has failed" : $"{Wording.Spelled(failed.Count)} services have failed";
+        All.Content = telling.Count == 1 ? "One service runs" : $"All {telling.Count} services run";
+        All.Visibility = See(failed.Count == 0 && telling.Count > 0);
+        None.Text = server?.Health != Health.Offline && facts?.Problem is { } problem ? problem : "";
+        None.Visibility = See(None.Text.Length > 0);
         Services.Children.Clear();
-        foreach (var service in services) Services.Children.Add(Row(service));
+        foreach (var service in failed) Services.Children.Add(Row(service));
+    }
+
+    /// <summary>One sentence for how it is. When something is wrong also why, what helps, and the buttons that do.</summary>
+    private void ShowWords(Server? server)
+    {
+        if (server is null) return;
+        var insight = main.Model.Insight(name);
+        var lost = server.Health == Health.Offline;
+        var trouble = main.Model.Trouble(server);
+        var how = trouble ?? server.Health switch { Health.Pending => "Waits for its first reading", Health.Attention => "It needs a look", _ => "It is fine" };
+        var fine = string.Join(", ", new[] { server.Doing, server.Uptime.Length == 0 || lost ? "" : $"runs for {server.Uptime}" }.Where(t => t.Length > 0));
+        var advice = trouble is null ? null : Advice.Of(insight?.Kind ?? InsightKind.Offline);
+        var now = $"{how}|{fine}|{insight}|{lost}|{main.Model.HasTerminal(name)}";
+        if (now == said) return;
+        said = now;
+        How.Text = how;
+        How.Foreground = Paint.Brush(lost ? "InkRed" : trouble is null ? "InkText" : "InkAmber");
+        Pane.Rich(Detail, trouble is null ? Fields.Capital(fine) : insight is { Detail.Length: > 0 } ? insight.Detail : advice?.Means ?? "");
+        Helps.Text = advice?.Helps ?? "";
+        (Detail.Visibility, Helps.Visibility) = (Detail.Inlines.Count > 0 && (trouble is not null || fine.Length > 0) ? Visibility.Visible : Visibility.Collapsed, Helps.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed);
+        // The page is open already.
+        List<(string Title, Action Do)> steps = [.. (insight?.Steps ?? []).Where(s => s.Title != $"Open {name}").Take(2).Select(step => (step.Title, (Action)(() => main.Act(insight!, step))))];
+        if (lost && insight is null) steps.Add(("Reconnect", () => main.Model.Reconnect(name)));
+        if (steps.Count == 0) { Steps.Content = null; return; }
+        var acts = Pane.Acts([.. steps.Select((s, i) => Pane.Act(s.Title, null, s.Do, i == 0 ? main.PrimaryStyle : "BareButton"))]);
+        acts.Margin = new Thickness(0, 14, 0, 0);
+        Steps.Content = acts;
     }
 
     /// <summary>"146 of 160 GB", the unit once when it is the same.</summary>
@@ -106,7 +141,7 @@ public sealed partial class SummaryPanel : UserControl, IDrawn
     }
 }
 
-/// <summary>Beside a server's page: its problem, what takes the space, what it is, and what happened to it.</summary>
+/// <summary>More about a server: what takes the space, what it is, and what happened to it. Beside a shell also how it is.</summary>
 public sealed partial class AboutServer(string name, Action<string> openFolder, bool isBeside = false) : DetailsPane
 {
     private const int MostFolders = 6, MostEvents = 5;
@@ -119,17 +154,19 @@ public sealed partial class AboutServer(string name, Action<string> openFolder, 
         var measured = jobs.Last("disk-space", name);
         var lost = server.Health == Health.Offline;
         List<Api.Event> events = [.. (facts?.Detail?.Events ?? []).TakeLast(MostEvents).Reverse()];
-        Fill(name, $"{server.Health} {server.Uptime} {insight} {facts?.ReadAt} {row.Count} {row.Newest?.StateName} {measured?.StateName} {measured?.Summary} {jobs.Offers.Count} {events.Count}", () =>
+        Fill(name, $"{server.Health} {server.Uptime} {insight} {facts?.ReadAt} {row.Count} {row.Newest?.StateName} {measured?.StateName} {measured?.Summary} {jobs.Offers.Count} {events.Count} {string.Join(',', server.Tags.Select(t => $"{t.Key}={t.Value}"))}", () =>
         [
             !isBeside ? null : new StackPanel
             {
                 Margin = new Thickness(0, 0, 0, 16),
                 Children = { Pane.Title(name), new TextBlock { Text = $"{server.Group}, {server.Platform}", Style = Paint.Style("Quiet") }, Pane.Acts(Pane.Act("Files", null, () => Main.Go("files:" + name)), Pane.Act("Logs", null, () => Main.Open(name, Part.Logs)), Pane.Act("Open", null, () => Main.Open(name))) },
             },
-            model.Trouble(server) is { } trouble ? new TextBlock { Text = trouble, Style = Paint.Style("Section"), Foreground = Paint.Brush(lost ? "InkRed" : "InkAmber"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12) } : null,
-            .. insight is null && !lost ? [] : Pane.Advised(Main, insight?.Kind ?? InsightKind.Offline, insight),
+            isBeside && model.Trouble(server) is { } trouble ? new TextBlock { Text = trouble, Style = Paint.Style("Section"), Foreground = Paint.Brush(lost ? "InkRed" : "InkAmber"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12) } : null,
+            .. !isBeside || insight is null && !lost ? [] : Pane.Advised(Main, insight?.Kind ?? InsightKind.Offline, insight),
             lost || measured is null && !jobs.Can("disk-space", name) ? null : Pane.Explained("Largest folders", Glossary.Folders, Folders(measured)),
             Pane.Part("Server", Pane.Pairs(ServerDetails.About(server, facts, row)), Updates(row, lost)),
+            Pane.Part("Group and tags", Pane.Pairs([("Group", GroupTag.Of(server.Tags)?.Name ?? "None", false), .. server.Tags.OrderBy(t => t.Key, StringComparer.Ordinal).Select(t => (t.Key, t.Value, true))]),
+                model.Has("tags") ? Apart(new StackPanel { Children = { Pane.Act("Change", null, () => Main.EditTags(name)) } }) : null),
             events.Count == 0 ? null : Pane.Part("Recent", events.Select(e => Pane.Event(e.Title, e.Kind == "exec" && e.Task is null ? "" : Wording.Brief(e.Detail), Wording.Moment(e.At, model.Now), e.Kind is "offline" ? new StatusSign { Health = Health.Offline } : null, () => Main.Go("activity"), e.Detail))),
         ]);
     }

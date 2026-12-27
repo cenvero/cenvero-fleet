@@ -5,21 +5,6 @@ using Fleet.App.Controls;
 
 namespace Fleet.App.Views;
 
-/// <summary>Everything that is done again and again: playbooks, what servers do at set times, and what goes on by itself.</summary>
-public sealed partial class AutomationPage : TabsPage
-{
-    private static AppModel Model => MainWindow.Current.Model;
-
-    public AutomationPage() : base("Automation",
-    [
-        new("playbooks", "Playbooks", () => true, () => Model.Books.Library.Playbooks.Count() + Model.Playbooks.Library.Playbooks.Count(), () => new PlaybooksPage()),
-        new("schedules", "Schedules", () => Model.Has("schedules"), () => Model.Features.Schedules.Schedules?.Count ?? 0, () => new SchedulesView()),
-        new("jobs", "Background jobs", () => Model.Has("jobs"), () => Model.Features.Running.Count, () => new BackgroundJobsView()),
-        new("scripts", "Scripts", () => Model.Has("scripts"), () => Model.Features.Scripts.Count, () => new ScriptsView()),
-        new("templates", "Templates", () => Model.Has("templates"), () => Model.Features.Templates.Count, () => new TemplatesView()),
-    ]) { }
-}
-
 /// <summary>What servers do at set times, also while this PC is off.</summary>
 public sealed partial class SchedulesView : FeaturePart
 {
@@ -28,15 +13,14 @@ public sealed partial class SchedulesView : FeaturePart
     private ScheduleForm? form;
 
     public SchedulesView() : base("Schedules", new(
-        new("name", "Name", 150, 0.7, sorts: false), new("server", "Server", 90, 0.5, sorts: false), new("when", "When", 150, 1, sorts: false),
-        new("cron", "", 100, leaves: 3, sorts: false), new("next", "Next", 84, right: true, leaves: 1, sorts: false), new("last", "Last run", 104, right: true, leaves: 2, sorts: false)), "schedules", "jobs")
+        new("what", "What", 200, 1, sorts: false), new("when", "When", 210, 0.3, sorts: false), new("next", "Next", 84, right: true, leaves: 1, sorts: false)), "schedules", "jobs")
     {
         Sheet.Above = above;
         Sheet.Empty = Bars.Beginning("No schedules", "Schedule work on a server, so that it runs even when this PC is off");
     }
 
     public override string? New => "New schedule";
-    protected override string? First => (All.FirstOrDefault(s => s.Managed && (!Model.IsDemo || s.Server == "db-01")) ?? All.FirstOrDefault())?.Id;
+    protected override string Purpose => "Commands that a server runs at set times, also while this PC is off";
     private IReadOnlyList<Feature.Schedule> All => Features.Schedules.Schedules ?? [];
 
     public override void Make() => Fill(new ScheduleForm(null, () => Close()));
@@ -72,8 +56,8 @@ public sealed partial class SchedulesView : FeaturePart
         var bad = item.Error is not null || last?.Failed == true;
         return new(item.Id, $"{when} {next} {last?.Id} {last?.Outcome} {item.Times} {bad}", $"{item.Name} on {item.Server}, {when}, next {next}{(last is null ? "" : $", last run {last.Outcome}")}", () =>
         [
-            Cell.Named(new StatusSign { Health = bad ? Health.Offline : Health.Ok }, item.Name), Cell.Text(item.Server), Cell.Text(when, item.Error is null ? "InkText" : "InkRed"),
-            Cell.Text(item.Times == when ? "" : item.Times, "InkText3", code: true), Cell.Text(next, "InkText", right: true), Cell.Text(last?.Outcome ?? "–", last?.Failed == true ? "InkRed" : "InkText3", right: true),
+            Cell.Named(new StatusSign { Health = bad ? Health.Offline : Health.Ok }, item.Name, item.Server),
+            Cell.Tip(Cell.Text(when, item.Error is null ? "InkText2" : "InkRed"), item.Times), Cell.Tip(Cell.Text(next, "InkText2", right: true), last is null ? "" : $"Last run: {last.Outcome}"),
         ]);
     }
 

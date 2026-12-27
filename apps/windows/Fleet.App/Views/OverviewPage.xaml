@@ -5,10 +5,21 @@
     x:Class="Fleet.App.Views.OverviewPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:c="using:Fleet.App.Controls"
-    xmlns:v="using:Fleet.App.Views">
+    xmlns:c="using:Fleet.App.Controls">
     <Grid>
-        <v:ServerTable x:Name="Table" />
+        <ScrollViewer x:Name="Whole" Style="{StaticResource PageScroller}">
+            <StackPanel Padding="0,0,0,34">
+                <TextBlock x:Name="Hello" Margin="20,34,20,0" HorizontalAlignment="Center" FontSize="27" LineHeight="34" Style="{StaticResource Sentence}" TextAlignment="Center" TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level2" AutomationProperties.LiveSetting="Polite" />
+                <TextBlock x:Name="More" Margin="20,3,20,0" HorizontalAlignment="Center" FontSize="15" Style="{StaticResource Reading}" TextAlignment="Center" TextWrapping="Wrap" />
+                <c:FleetTree x:Name="Tree" Margin="0,12,0,0" />
+                <c:EvenPanel x:Name="Cards" Margin="28,20,28,0" Least="500" Most="2" Widest="680" />
+                <Button x:Name="Else" Margin="0,10,0,0" HorizontalAlignment="Center" Click="ShowElse" Content="What happened lately" Style="{StaticResource BareButton}" />
+                <!-- Everything Fleet can do, each with how it stands -->
+                <Border Margin="28,14,28,0" Padding="0,18,0,0" BorderBrush="{ThemeResource Line}" BorderThickness="0,1,0,0">
+                    <c:EvenPanel x:Name="All" Gap="0" Least="200" Most="5" RowGap="22" />
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
         <StackPanel x:Name="First" MaxWidth="520" Margin="20,17,20,0" HorizontalAlignment="Left" VerticalAlignment="Top" Visibility="Collapsed">
             <c:Sprout x:Name="Sprout" Margin="0,6,0,18" HorizontalAlignment="Left" Grown="1" />
             <TextBlock Style="{StaticResource Sentence}" FontSize="22" LineHeight="28" Text="No servers yet" AutomationProperties.HeadingLevel="Level2" />

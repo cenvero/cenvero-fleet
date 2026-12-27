@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
 
 namespace Fleet.App.Controls;
@@ -116,10 +117,20 @@ public partial class Cells : Panel
 /// <summary>A row is read out as what its content says it is. Without this a screen reader would only know that it is a row.</summary>
 internal static class Spoken
 {
+    /// <summary>The words come right after this, so it is said then. The list itself would only ask again when a frame has time left.</summary>
     public static void Follow(ListViewBase list) => list.ContainerContentChanging += (_, args) =>
     {
-        if (!args.InRecycleQueue) args.RegisterUpdateCallback((_, now) => Say(now.ItemContainer));
+        if (args.InRecycleQueue) return;
+        var row = args.ItemContainer;
+        list.DispatcherQueue.TryEnqueue(() => Say(row));
     };
+
+    /// <summary>The row in which something was pressed.</summary>
+    public static SelectorItem? Row(object? source)
+    {
+        for (var item = source as DependencyObject; item is not null; item = VisualTreeHelper.GetParent(item)) if (item is SelectorItem row) return row;
+        return null;
+    }
 
     public static void Say(SelectorItem? row)
     {
@@ -158,6 +169,8 @@ public sealed partial class TableHead : Grid, IDrawn
         set
         {
             cells.Columns = value;
+            // Nobody could undo an order by a column that is not there.
+            if (By is not null && !value.All.Any(c => c.Id == By && c is { IsWanted: true, Sorts: true })) (By, IsDown) = (null, false);
             cells.Children.Clear();
             heads.Clear();
             foreach (var column in value.All)
