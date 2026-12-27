@@ -724,7 +724,10 @@ fleet drift web-01               # report what changed since the baseline
 | 1 | A file changed or is missing. |
 | 2 | It could not be checked: the server was not reachable, there is no baseline, or a file is `unknown` (see below). No `drift` notification is sent. |
 
-A baseline has the content of each file and, if the path is a link, where it leads. Both can drift.
+A baseline has the content of each file, its owner, group and permissions, and, if the path is a link,
+where it leads. A change of any of them is drift, and is said in words (`belongs to www-data now, not to
+root`). A baseline from v2.7 or older has only the content; `drift` says so, and a new capture adds the
+rest.
 
 Whoever can write to a folder decides what a name in it leads to. So a link is followed only when
 nobody but root and the agent's user can have made it or can put another one in its place. Capture

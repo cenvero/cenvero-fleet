@@ -1270,7 +1270,7 @@ Everything but `server` is left out when it is not known. The disk is that of `/
 
 ## Files that should not change
 
-Files of servers that are compared with how they were captured, as with `fleet drift`: their content, and where a link leads.
+Files of servers that are compared with how they were captured, as with `fleet drift`: their content, owner, group and permissions, and where a link leads.
 
 ### GET /api/app/drift/list, POST /api/app/drift/check
 
@@ -1280,9 +1280,9 @@ Files of servers that are compared with how they were captured, as with `fleet d
 {
   "servers": [
     {"server": "web-01", "captured": "2026-12-01T09:00:00Z", "checked": "2026-12-26T10:00:00Z", "files": [
-      {"path": "/etc/nginx/nginx.conf", "state": "changed", "seen": "2026-12-26T09:15:00Z"},
+      {"path": "/etc/nginx/nginx.conf", "state": "changed", "seen": "2026-12-26T09:15:00Z", "changes": ["belongs to www-data now, not to root", "everybody may write to it now (0666, before 0644)"]},
       {"path": "/etc/nginx/sites-enabled/shop", "state": "unchanged", "link": "/etc/nginx/sites-available/shop"},
-      {"path": "/etc/ssh/sshd_config", "state": "unchanged"}
+      {"path": "/etc/ssh/sshd_config", "state": "unchanged", "content_only": true}
     ]}
   ],
   "refreshing": false
@@ -1294,6 +1294,7 @@ Files of servers that are compared with how they were captured, as with `fleet d
 - `changes` (optional) are sentences about the file, without its name: what is different besides the content. Without them a `changed` file has another content; with them that can be different too, which `/diff` says.
 - `link` (optional) is where the path leads if it is a link. The file behind it is looked after with it. One that somebody else than root and the agent's user can have made, or can put another in the place of, is not followed:
   the file is `changed` then, `why` says so, and there is nothing to accept or to write back.
+- `content_only` (optional): an older Fleet captured only the content. Owner, permissions and links are not compared then. `/accept` of the file as it is now, also when it is `unchanged`, takes them over.
 - `seen` is when the change was noticed first. The first notice also goes to the notifications for `drift`.
 
 ### GET /api/app/drift/diff
@@ -1309,12 +1310,12 @@ agent); then nothing is changed.
 
 ### POST /api/app/drift/accept
 
-`{"server", "path"}`: the file is right as it is now, and so is where it leads. 409 `conflict` when it is not what the last look saw, or a link that is not followed. One that is missing is let go.
+`{"server", "path"}`: the file is right as it is now, with its owner, its permissions and where it leads. 409 `conflict` when it is not what the last look saw, or a link that is not followed. One that is missing is let go.
 
 ### POST /api/app/drift/restore
 
-`{"server", "path", "minutes": 3}` writes the file as it was captured. It [goes back by itself](#changes-that-go-back) unless it is kept. Answer: `{"changed": true, "guard": {...}}`, or
-`{"changed": false}` when it was so already. 409 `conflict` when
+`{"server", "path", "minutes": 3}` writes the file as it was captured, with its owner, its group and its permissions. It [goes back by itself](#changes-that-go-back) unless it is kept. Answer: `{"changed": true, "guard": {...}}`, or
+`{"changed": false}` when it was so already. `note` (optional) says that only the content was captured: a file that was there keeps its owner and permissions, and a missing one is made for everybody to read. 409 `conflict` when
 only a part of the file is known, the agent may not read it, or only a person can put it right: a link is neither made nor taken away.
 
 The agent keeps what was there for two days, in a folder of its own in `/var/lib/cenvero-fleet-agent/replaced` that only root can open, and brings it back itself, with its owner and

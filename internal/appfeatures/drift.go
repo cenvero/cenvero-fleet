@@ -69,10 +69,12 @@ type driftShown struct {
 	// different besides the content, in words.
 	Link    string   `json:"link,omitempty"`
 	Changes []string `json:"changes,omitempty"`
+	// ContentOnly: owner and permissions were not captured.
+	ContentOnly bool `json:"content_only,omitempty"`
 }
 
-func (f driftFile) shown() driftShown {
-	return driftShown{Path: f.Path, State: f.State, Seen: f.Seen, Why: f.Why, Link: f.Link, Changes: f.Changes}
+func (f driftFile) shown(contentOnly bool) driftShown {
+	return driftShown{Path: f.Path, State: f.State, Seen: f.Seen, Why: f.Why, Link: f.Link, Changes: f.Changes, ContentOnly: contentOnly}
 }
 
 type driftAPI struct {
@@ -92,7 +94,12 @@ type driftAPI struct {
 type baselineSummary struct {
 	stamp    string
 	captured time.Time
-	stamps   map[string]string // by path
+	entries  map[string]baselineFile
+}
+
+type baselineFile struct {
+	stamp string
+	whole bool // with owner and permissions
 }
 
 func driftFeature(s *shared) appapi.Extension {
@@ -147,19 +154,19 @@ func (d *driftAPI) baseline(server string) (baselineSummary, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if have, ok := d.known[server]; ok && have.stamp == stamp {
-		return have, len(have.stamps) > 0
+		return have, len(have.entries) > 0
 	}
 	b, _, err := d.store.Get(server)
 	if err != nil {
 		return baselineSummary{}, false
 	}
-	sum := baselineSummary{stamp: stamp, stamps: map[string]string{}}
+	sum := baselineSummary{stamp: stamp, entries: map[string]baselineFile{}}
 	sum.captured, _ = time.Parse(time.RFC3339, b.CapturedAt)
 	for path, entry := range b.Paths {
-		sum.stamps[path] = entry.Stamp()
+		sum.entries[path] = baselineFile{entry.Stamp(), entry.Whole()}
 	}
 	d.known[server] = sum
-	return sum, len(sum.stamps) > 0
+	return sum, len(sum.entries) > 0
 }
 
 // look reads all captured files of a server again.
@@ -215,10 +222,10 @@ func (d *driftAPI) row(server string) (row driftRow, stale, ok bool) {
 	}
 	known, _ := d.checks.look(server)
 	row = driftRow{Server: server, Captured: b.captured, Checked: known.AsOf, Files: []driftShown{}, Error: known.Error}
-	for path, stamp := range b.stamps {
-		file := driftShown{Path: path, State: notChecked}
-		if i := slices.IndexFunc(known.Value, func(f driftFile) bool { return f.Path == path && f.Against == stamp }); i >= 0 {
-			file = known.Value[i].shown()
+	for path, entry := range b.entries {
+		file := driftShown{Path: path, State: notChecked, ContentOnly: !entry.whole}
+		if i := slices.IndexFunc(known.Value, func(f driftFile) bool { return f.Path == path && f.Against == entry.stamp }); i >= 0 {
+			file = known.Value[i].shown(!entry.whole)
 		} else {
 			stale = stale || !known.AsOf.IsZero()
 		}
@@ -344,7 +351,7 @@ func (d *driftAPI) diff(w http.ResponseWriter, req *http.Request) {
 		Truncated bool   `json:"truncated,omitempty"`
 		// Note says why there is no diff, or not all of it.
 		Note string `json:"note,omitempty"`
-	}{Server: server.Name, driftShown: f.shown()}
+	}{Server: server.Name, driftShown: f.shown(!entry.Whole())}
 	switch {
 	case f.State != drift.Changed:
 	case f.Why != "":
@@ -547,6 +554,9 @@ func (d *driftAPI) restore(w http.ResponseWriter, req *http.Request) {
 		conflict(w, d.r.Redact(err.Error()), "")
 	case err != nil:
 		guardFailed(d.r, w, err)
+	case item != nil && !entry.Whole():
+		appapi.WriteJSON(w, map[string]any{"changed": true, "guard": item,
+			"note": "Only its content was captured, so look whether its owner and its permissions are right"})
 	default:
 		writeChange(w, item)
 	}

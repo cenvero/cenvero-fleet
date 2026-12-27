@@ -34,8 +34,8 @@ func newDriftCommand(configDir *string) *cobra.Command {
 			"  fleet drift capture web-01 --paths /etc/ssh/sshd_config,/etc/fstab\n\n" +
 			"Later, check for drift:\n\n" +
 			"  fleet drift web-01\n\n" +
-			"Each path is reported as unchanged, CHANGED (with where a link leads\n" +
-			"now, and a unified line diff),\n" +
+			"Each path is reported as unchanged, CHANGED (with what is different about its\n" +
+			"owner, group and permissions, or where a link leads, and a unified line diff),\n" +
 			"missing, or unknown: Fleet does not look at a file that somebody could have led\n" +
 			"its name to, through a link of theirs or in a folder they can change.\n" +
 			"The exit status is 0 when nothing drifted, 1 when something changed or went\n" +
@@ -61,8 +61,8 @@ func newBaselineCaptureCommand(configDir *string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "capture <server> --paths /etc/ssh/sshd_config,/etc/fstab",
 		Short: "Capture the current state of paths as a drift baseline",
-		Long: "Record the content of files, and where the path leads if it is a link. A link\n" +
-			"counts only when nobody but root and the\n" +
+		Long: "Record the content of files, their owner, group and permissions, and where the\n" +
+			"path leads if it is a link. A link counts only when nobody but root and the\n" +
 			"agent's user can have made it or put another in its place; name the file itself\n" +
 			"otherwise.",
 		Args: cobra.ExactArgs(1),
@@ -122,6 +122,9 @@ func runBaselineCapture(cmd *cobra.Command, configDir, server string, paths []st
 		}
 		baseline.Paths[path] = entry
 		about := fmt.Sprintf("%d bytes", len(entry.Content))
+		if entry.Whole() {
+			about += fmt.Sprintf(", %s, %s:%s", entry.Mode, entry.Owner, entry.Group)
+		}
 		if entry.Link != "" {
 			about += ", a link to " + entry.Link
 		}
@@ -156,7 +159,7 @@ func runDrift(cmd *cobra.Command, configDir, server string) error {
 	defer app.Close()
 
 	out := cmd.OutOrStdout()
-	drifted := false
+	drifted, contentOnly := false, 0
 	var unchecked error
 	for _, path := range baseline.SortedPaths() {
 		entry := baseline.Paths[path]
@@ -167,6 +170,9 @@ func runDrift(cmd *cobra.Command, configDir, server string) error {
 			// would most likely only wait for the same failure.
 			unchecked = fmt.Errorf("could not check %s on %q: %w", path, server, err)
 			break
+		}
+		if file.State != drift.Missing && !entry.Whole() {
+			contentOnly++
 		}
 		if file.State == drift.Unknown {
 			unchecked = fmt.Errorf("could not check %s on %q: %s", path, server, file.Why)
@@ -210,6 +216,9 @@ func runDrift(cmd *cobra.Command, configDir, server string) error {
 		}
 	}
 
+	if contentOnly > 0 {
+		fmt.Fprintf(out, "\ncaptured without owner and permissions, which are not compared then: %d; run 'fleet drift capture' again\n", contentOnly)
+	}
 	if drifted {
 		// Best-effort notification: a fire failure must not change the drift
 		// result the operator sees, so its error is intentionally ignored.

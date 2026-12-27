@@ -71,7 +71,7 @@ func (s *server) link(target, path string) {
 	}
 }
 
-func TestAFileThatIsLookedAfter(t *testing.T) {
+func TestAFileWithItsOwnerAndPermissions(t *testing.T) {
 	both(t, func(t *testing.T, s *server) {
 		path := filepath.Join(s.home, "it's here.conf")
 		s.write(path, "one\n", 0o640)
@@ -80,10 +80,30 @@ func TestAFileThatIsLookedAfter(t *testing.T) {
 			t.Fatalf("%+v", entry)
 		}
 		s.expect(path, entry, Unchanged)
+		s.chmod(path, 0o666)
+		if file := s.expect(path, entry, Changed, "everybody may read it and write to it now", "its group may write to it now (0666, before 0640)"); !file.SameContent {
+			t.Error("its content has not changed")
+		}
+		s.chmod(path, 0o640)
 		s.write(path, "two\n", 0o640)
 		if file := s.expect(path, entry, Changed); file.SameContent || file.Content != "two\n" {
 			t.Errorf("%+v", file)
 		}
+		if i := slices.IndexFunc(groups(), func(g int) bool { return g != os.Getegid() }); i >= 0 {
+			s.write(path, "one\n", 0o640)
+			if err := os.Chown(path, -1, os.Getegid()); err != nil {
+				t.Fatal(err)
+			}
+			entry = s.capture(path)
+			if err := os.Chown(path, -1, groups()[i]); err != nil {
+				t.Fatal(err)
+			}
+			now := s.look(path, entry)
+			if want := fmt.Sprintf("belongs to the group %s now, not to %s", now.Group, entry.Group); now.State != Changed || !slices.Equal(now.Changes, []string{want}) || now.Group == entry.Group {
+				t.Errorf("%s, %q; want %q", now.State, now.Changes, want)
+			}
+		}
+
 		// What was captured by a release up to v2.7 goes on as it did.
 		old := content("one\n")
 		s.write(path, "one\n", 0o777)
@@ -103,6 +123,11 @@ func TestAFileThatIsLookedAfter(t *testing.T) {
 			t.Error("a folder was captured")
 		}
 	})
+}
+
+func groups() []int {
+	list, _ := os.Getgroups()
+	return list
 }
 
 // Large files and such that are no text are compared by their hash.
@@ -256,4 +281,70 @@ func TestAFileAmongThoseOfOthers(t *testing.T) {
 			t.Errorf("a device: %v", err)
 		}
 	})
+}
+
+func TestRestoreBringsOwnerAndPermissionsBack(t *testing.T) {
+	s := newServer(t)
+	path := filepath.Join(s.home, "app.conf")
+	s.write(path, "one\n", 0o600)
+	entry := s.capture(path)
+	restore := func() {
+		t.Helper()
+		item, err := Restore(t.Context(), s.app, s.guards, "web-01", path, entry, time.Hour)
+		if err != nil || item == nil {
+			t.Fatalf("%+v, %v", item, err)
+		}
+		s.is(path, "one\n", 0o600)
+		s.expect(path, entry, Unchanged)
+		if _, err := s.guards.Undo(t.Context(), item.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.write(path, "two\n", 0o666)
+	restore()
+	s.is(path, "two\n", 0o666)
+	// Only who may read it has changed.
+	s.write(path, "one\n", 0o644)
+	restore()
+	s.is(path, "one\n", 0o644)
+	// One that is missing is not made for everybody to read.
+	_ = os.Remove(path)
+	restore()
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("%v", err)
+	}
+	// One whose owner is not known on the server any more is not written.
+	entry.Owner = "nobody-there"
+	if _, err := Restore(t.Context(), s.app, s.guards, "web-01", path, entry, time.Hour); err == nil || !strings.Contains(err.Error(), "there is no user") {
+		t.Errorf("%v", err)
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("%v", err)
+	}
+}
+
+func TestChangesOfPermissionsInWords(t *testing.T) {
+	t.Parallel()
+	for modes, want := range map[[2]string][]string{
+		{"0644", "0644"}: nil,
+		{"0644", "0666"}: {"everybody may write to it now", "its group may write to it now (0666, before 0644)"},
+		{"0640", "0644"}: {"everybody may read it now (0644, before 0640)"},
+		{"0755", "4755"}: {"runs with the rights of its owner now, whoever starts it (4755, before 0755)"},
+		{"0755", "2755"}: {"runs with the rights of its group now, whoever starts it (2755, before 0755)"},
+		{"0600", "0700"}: {"its owner may run it now (0700, before 0600)"},
+		{"0666", "0600"}: {"not everybody may read it or write to it any more (0600, before 0666)"},
+		{"0660", "0600"}: {"its group may not read it or write to it any more (0600, before 0660)"},
+		{"0600", "0400"}: {"its owner may not write to it any more (0400, before 0600)"},
+		{"4755", "0755"}: {"has other permissions now (0755, before 4755)"},
+		{"what", "0755"}: {"has other permissions now (0755, before what)"},
+	} {
+		if got := modeChanges(modes[0], modes[1]); !slices.Equal(got, want) {
+			t.Errorf("%v: %q, want %q", modes, got, want)
+		}
+	}
+	was := core.BaselineEntry{Mode: "0644", Owner: "root", Group: "root"}
+	now := Seen{Mode: "0644", Owner: "www-data", Group: "www-data"}
+	if got, want := changes(was, now), []string{"belongs to www-data now, not to root", "belongs to the group www-data now, not to root"}; !slices.Equal(got, want) {
+		t.Errorf("%q, want %q", got, want)
+	}
 }

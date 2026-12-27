@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,8 +29,9 @@ type NotRestoredError struct{ Reason string }
 
 func (e *NotRestoredError) Error() string { return e.Reason }
 
-// Restore writes a file as it was captured. The change goes back by itself unless
-// somebody keeps it. There is no item when the file was so already.
+// Restore writes a file as it was captured, with its owner and permissions if
+// these were captured. The change goes back by itself unless somebody keeps it.
+// There is no item when the file was so already.
 //
 // A link is neither made nor taken away: a file is written where one was
 // captured and still is, or into the one that the same link leads to.
@@ -56,6 +58,13 @@ func Restore(ctx context.Context, app *core.App, k *guards.Keeper, server, path 
 	if now.State == Missing {
 		edit.Create, edit.Mode, edit.BaseSHA256 = true, 0o644, ""
 	}
+	if entry.Whole() {
+		mode, err := strconv.ParseUint(entry.Mode, 8, 16)
+		if err != nil {
+			return nil, &NotRestoredError{"its permissions were not recorded properly; capture it again"}
+		}
+		edit.Owner, edit.Group, edit.Mode, edit.SetMode = entry.Owner, entry.Group, uint32(mode), true
+	}
 	request := guards.Request{Server: server, Title: "Restored " + path, Command: "write " + path + " as it was captured", After: after}
 	return k.Around(ctx, request, func(before func(undo string) error) error {
 		// The agent keeps what is there when it writes the file, and brings it back
@@ -67,7 +76,7 @@ func Restore(ctx context.Context, app *core.App, k *guards.Keeper, server, path 
 		switch {
 		case core.EditErrorCode(err) == "exists":
 			return ErrUnreadable
-		case errors.Is(err, core.ErrEditUndoUnsupported), errors.Is(err, core.ErrEditUnsupported):
+		case errors.Is(err, core.ErrEditUndoUnsupported), errors.Is(err, core.ErrEditAttributesUnsupported), errors.Is(err, core.ErrEditUnsupported):
 			return &guards.NotMadeError{Reason: "Fleet's agent on the server is too old to take it back by itself; update the agent first", Details: err.Error()}
 		case core.EditErrorCode(err) == "cannot_keep":
 			return &guards.NotMadeError{Reason: "the version from before could not be kept", Details: err.Error()}

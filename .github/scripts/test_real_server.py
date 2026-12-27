@@ -367,7 +367,7 @@ def beside_others(api):
         attack.wait()
     check("a link swapped in gives them nothing", state(victim) == untouched, state(victim))
 
-    # A file that is looked after, and where it leads.
+    # A file that is looked after, with its owner, its permissions and where it leads.
     kept = f"{home}/kept.conf"
 
     def drift(what, **more):
@@ -386,10 +386,18 @@ def beside_others(api):
         api.ask("POST", "/api/app/drift/check", {})
         return settled()
 
+    captured = ("regular file root root 600", "as captured")
     file(kept, "as captured\n")
     status, answer = drift("capture", paths=[kept])
     seen = look()
-    check("a file is captured in a folder of theirs", status == 200 and seen["state"] == "unchanged", (answer, seen))
+    check("a file is captured in a folder of theirs", status == 200 and seen["state"] == "unchanged" and "content_only" not in seen, (answer, seen))
+    root("chown", "mallory", kept)
+    root("chmod", "666", kept)
+    seen = look()
+    check("another owner is seen, and that everybody may write to it", seen["state"] == "changed" and seen["changes"][0] == "belongs to mallory now, not to root"
+          and any(change.startswith("everybody may") for change in seen["changes"]), seen)
+    status, answer = drift("restore", minutes=1)
+    check("both are brought back", status == 200 and state(kept) == captured, (answer, state(kept)))
     mallory(f"cd {home}; rm -f kept.conf; ln -s /etc/shadow kept.conf")
     seen, diff = look(), api.ask("GET", f"/api/app/drift/diff?server=real&path={kept}")[1]
     check("a link of theirs is shown and not followed", seen["state"] == "changed" and seen["changes"] == ["is a link to /etc/shadow now"] and "root:" not in json.dumps([seen, diff]), (seen, diff))
@@ -401,6 +409,8 @@ def beside_others(api):
     status, answer = drift("capture", paths=[kept, f"{home}/new.conf"])
     check("nor captured", status == 502 and "another user" in json.dumps(answer), answer)
     root("rm", "-f", kept)
+    status, answer = drift("restore", minutes=1)
+    check("a file that is gone comes back as it was", status == 200 and state(kept) == captured, (answer, state(kept)))
 
     # Restored files go back by the timer of the server, with nobody of Fleet there.
     paths = {name: f"{home}/{name}.conf" for name in ("link", "own", "folder/file", "gone")}

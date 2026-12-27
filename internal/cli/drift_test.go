@@ -176,8 +176,9 @@ func TestDriftReadsOlderBaselines(t *testing.T) {
 	}
 }
 
-// What Fleet could be led to is not looked at, which is no drift.
-func TestDriftDoesNotLookEverywhere(t *testing.T) {
+// Whose a file is and who may do what with it counts, and what Fleet could be led
+// to is not looked at, which is no drift.
+func TestDriftSaysWhatElseIsDifferent(t *testing.T) {
 	dir, _, notified := setupDrift(t)
 	files := t.TempDir()
 	a, shared := filepath.Join(files, "a.conf"), filepath.Join(files, "shared")
@@ -188,7 +189,7 @@ func TestDriftDoesNotLookEverywhere(t *testing.T) {
 	}
 	mustWrite(t, b, "two\n", 0o600)
 	r := runExecFleet(t, dir, "drift", "capture", "web", "--paths", a+","+b)
-	if r.err != nil || !strings.Contains(r.stdout, "captured "+a+" (4 bytes)\n") {
+	if r.err != nil || !strings.Contains(r.stdout, "captured "+a+" (4 bytes, 0600, ") {
 		t.Fatalf("%v\n%s", r.err, r.combined)
 	}
 	if err := os.Chmod(shared, 0o777); err != nil { // #nosec G302 -- what the test is about
@@ -200,5 +201,20 @@ func TestDriftDoesNotLookEverywhere(t *testing.T) {
 	}
 	if r := runExecFleet(t, dir, "drift", "capture", "web", "--paths", b); r.err == nil || !strings.Contains(r.err.Error(), "another user can change") {
 		t.Errorf("%v", r.err)
+	}
+	if err := os.Chmod(a, 0o666); err != nil { // #nosec G302 -- what the test is about
+		t.Fatal(err)
+	}
+	r = runExecFleet(t, dir, "drift", "web")
+	if !errors.Is(r.err, errDrift) || !strings.Contains(r.stdout, "CHANGED  "+a+"\n  everybody may read it and write to it now\n  its group may read it and write to it now (0666, before 0600)\n") || strings.Contains(r.stdout, "sha256") {
+		t.Fatalf("%v\n%s", r.err, r.stdout)
+	}
+	// An older baseline does not say, and that is said.
+	old := core.Baseline{Server: "web", Paths: map[string]core.BaselineEntry{a: {Content: "one\n", SHA256: core.HashContent("one\n")}}}
+	if err := core.NewBaselineStore(dir).Save(old); err != nil {
+		t.Fatal(err)
+	}
+	if r := runExecFleet(t, dir, "drift", "web"); r.err != nil || !strings.Contains(r.stdout, "captured without owner and permissions, which are not compared then: 1;") {
+		t.Errorf("%v\n%s", r.err, r.stdout)
 	}
 }

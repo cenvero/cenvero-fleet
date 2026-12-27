@@ -482,8 +482,9 @@ func TestAFileIsWrittenBack(t *testing.T) {
 	}
 }
 
-// Where a link leads belongs to what is looked after.
-func TestLinksAreLookedAfter(t *testing.T) {
+// Whose a file is, who may do what with it and where a link leads belong to what
+// is looked after.
+func TestRightsAndLinksAreLookedAfter(t *testing.T) {
 	d, s := driftDaemon(t)
 	for _, name := range []string{"a.conf", "b.conf", "secret"} {
 		s.write("web-01", name, name+"\n")
@@ -502,7 +503,7 @@ func TestLinksAreLookedAfter(t *testing.T) {
 	}
 	got := check()
 	for _, path := range []string{a, b, link} {
-		if f := fileOf(got, path); f["state"] != "unchanged" || f["changes"] != nil {
+		if f := fileOf(got, path); f["state"] != "unchanged" || f["changes"] != nil || f["content_only"] != nil {
 			t.Errorf("%v", f)
 		}
 	}
@@ -510,14 +511,58 @@ func TestLinksAreLookedAfter(t *testing.T) {
 		t.Errorf("%v", got)
 	}
 
+	if err := os.Chmod(a, 0o666); err != nil { // #nosec G302 -- what the test is about
+		t.Fatal(err)
+	}
 	if err := errors.Join(os.Remove(b), os.Symlink(secret, b)); err != nil {
 		t.Fatal(err)
 	}
 	got = check()
+	if f := fileOf(got, a); f["state"] != "changed" || text(f["changes"]) != `["everybody may read it and write to it now","its group may read it and write to it now (0666, before 0600)"]` {
+		t.Errorf("%v", f)
+	}
 	if f := fileOf(got, b); f["state"] != "changed" || f["link"] != secret || text(f["changes"]) != `["is a link to `+secret+` now"]` {
 		t.Errorf("%v", f)
 	}
+	if diff := d.get("drift/diff?server=web-01&path=" + a); diff["diff"] != nil || diff["note"] != "The content is as it was" {
+		t.Errorf("%v", diff)
+	}
 	d.refused("POST", "drift/restore", m{"server": "web-01", "path": b}, 409, "conflict")
+	d.post("drift/restore", m{"server": "web-01", "path": a})
+	if info, err := os.Stat(a); err != nil || info.Mode() != 0o600 {
+		t.Errorf("%v, %v", info, err)
+	}
+	// It is right as it is now, with its rights.
+	if err := os.Chmod(a, 0o640); err != nil { // #nosec G302 -- as above
+		t.Fatal(err)
+	}
+	check()
+	d.post("drift/accept", m{"server": "web-01", "path": a})
+	if f := fileOf(d.until("drift/list", allAnswered), a); f["state"] != "unchanged" {
+		t.Errorf("%v", f)
+	}
+
+	// What was captured without them goes on, and says so until it is accepted.
+	old := core.Baseline{Server: "web-01", Paths: map[string]core.BaselineEntry{a: {Content: "a.conf\n", SHA256: core.HashContent("a.conf\n")}}}
+	if err := core.NewBaselineStore(d.core.ConfigDir).Replace(old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(a, 0o666); err != nil { // #nosec G302 -- as above
+		t.Fatal(err)
+	}
+	if f := fileOf(check(), a); f["state"] != "unchanged" || f["content_only"] != true {
+		t.Errorf("%v", f)
+	}
+	s.write("web-01", "a.conf", "changed\n")
+	if out := d.post("drift/restore", m{"server": "web-01", "path": a}); out["note"] == nil {
+		t.Errorf("%v", out)
+	}
+	check()
+	d.post("drift/accept", m{"server": "web-01", "path": a})
+	if f := fileOf(d.until("drift/list", allAnswered), a); f["state"] != "unchanged" || f["content_only"] != nil {
+		t.Errorf("%v", f)
+	}
+
 	// A folder others can write to: a file in it is one, a link leads anywhere.
 	shared := s.file("web-01", "shared")
 	if err := errors.Join(os.Mkdir(shared, 0o700), os.Chmod(shared, 0o777), os.Symlink(secret, filepath.Join(shared, "x"))); err != nil { // #nosec G302 -- as above
