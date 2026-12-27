@@ -226,7 +226,7 @@ struct HelperSettings: View {
             Section {
                 ForEach(here) { row($0) }
                 if here.isEmpty { Text("None of the programs Fleet knows was found on this Mac").foregroundStyle(.secondary) }
-                WorkStatus(request: request)
+                if request.speaks { WorkStatus(request: request) }
             } header: { Text("On this Mac") } footer: { Text("They get instructions for Fleet and then use it like you do on the command line, within the same rules. To limit one, give it an access of its own under Security").foregroundStyle(.secondary) }
             if !others.isEmpty { Section("Not found here") { ForEach(others) { row($0) } } }
         }
@@ -264,7 +264,7 @@ struct FleetSettings: View {
         Form {
             if settings.isEmpty { Section("Fleet controller") { LabeledContent("Version", value: model.hello?.version ?? "Not connected") } }
             if restart { HStack { Sign(kind: .warning); Text("One change counts once Fleet has started again. It does so by itself after the next update or restart of this Mac").fixedSize(horizontal: false, vertical: true) } }
-            if !request.errorText.isEmpty || request.retry != nil { WorkStatus(request: request) }
+            if request.speaks { WorkStatus(request: request) }
             ForEach(sections, id: \.self) { section in
                 Section(section) { ForEach(settings.filter { $0.section == section }) { SettingRow(setting: $0) { change($0, $1) } } }
             }

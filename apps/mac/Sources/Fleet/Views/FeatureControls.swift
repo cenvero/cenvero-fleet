@@ -44,6 +44,8 @@ final class WorkRequest {
     var errorText = ""
     var question = ""
     var retry: (() -> Void)?
+    /// Whether there is anything to say about it.
+    var speaks: Bool { busy || !errorText.isEmpty || retry != nil }
 
     func send(_ model: AppModel, about: String = "", confirmed: Bool = false, work: @escaping @MainActor (FleetClient, Bool) async throws -> Void) {
         guard !busy else { return }

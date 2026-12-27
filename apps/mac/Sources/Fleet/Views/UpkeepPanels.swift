@@ -107,7 +107,7 @@ struct ChangesPanel: View {
                     }
                 }.buttonStyle(.normal).disabled(request.busy)
             }
-            if !request.errorText.isEmpty || request.retry != nil { WorkStatus(request: request).padding(.horizontal, Metrics.edge).padding(.bottom, 8) }
+            if request.speaks { WorkStatus(request: request).padding(.horizontal, Metrics.edge).padding(.bottom, 8) }
             if let problem { Text(problem).font(.reading).foregroundStyle(Ink.red).padding(.horizontal, Metrics.edge).padding(.bottom, 10) }
             else if let text = diff?.diff, diff?.path == file.path { DiffText(diff: text, more: diff?.truncated == true) }
             else if let note = diff?.note ?? file.why, diff?.path == file.path || diff == nil { Text(note).font(.reading).foregroundStyle(Ink.text2).padding(.horizontal, Metrics.edge).padding(.bottom, 14) }

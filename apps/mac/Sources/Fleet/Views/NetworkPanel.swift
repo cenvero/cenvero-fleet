@@ -30,7 +30,7 @@ private struct PortList: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 firewall
-                if request.busy || !request.errorText.isEmpty || request.retry != nil { WorkStatus(request: request).padding(.horizontal, Metrics.edge).padding(.bottom, 10) }
+                if request.speaks { WorkStatus(request: request).padding(.horizontal, Metrics.edge).padding(.bottom, 10) }
                 if let problem { Text(problem).font(.reading).foregroundStyle(Ink.red).padding(.horizontal, Metrics.edge).padding(.bottom, 10) }
                 if answer == nil && problem == nil { ProgressView().controlSize(.small).padding(Metrics.edge) }
                 part("Reachable from outside", reachable) { port in
