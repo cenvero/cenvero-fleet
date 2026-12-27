@@ -1018,8 +1018,11 @@ public sealed partial class MainWindow : Window
             await Show(dialog);
             if (dialog.Added is not { } name) return;
             Model.Notice = new($"{name} is part of the fleet");
-            busyDialog = false; // or the focus would not go along
+            busyDialog = false;
             Open(name);
+            // What had the focus before the dialog is gone with its page, so Windows moves it to the lower edge.
+            await Task.Delay(150);
+            if (ReferenceEquals(FocusManager.GetFocusedElement(Root.XamlRoot), StateButton)) { wasInside = true; Land(); }
         }
         finally { busyDialog = false; }
     }

@@ -321,6 +321,7 @@ internal static partial class LiveTest
         await Look(window, "27c-arrived");
         await Press(window, $"Open {name}");
         await Until("its page opens", () => window.Page is ServerPage { Server: name }, () => $"{window.Page}");
+        await Until("the focus goes along to it", () => Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(window.Content.XamlRoot) is DependencyObject at && AutomationProperties.GetName(at) != "Connected", () => "it is at the lower edge", 5);
         await Until("Fleet can talk to it", () => model.Server(name)?.Health == Health.Ok, All, 60);
         await Look(window, "27d-far-away");
         await Execute("wsl.exe", "", "-d", system, "--", "pkill", "-f", "far-host");
