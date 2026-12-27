@@ -289,3 +289,19 @@ func TestOverviewLeavesOutUnavailableReadings(t *testing.T) {
 	}
 	t.Fatalf("web-01 is missing: %s", raw)
 }
+
+// The page colours readings by the limits of alerts as config.toml has them now.
+func TestOverviewHasTheLimitsOfAlerts(t *testing.T) {
+	t.Parallel()
+	s, ts := newTestServer(t)
+	seedOverview(t, s)
+	if _, out, raw := getOverview(t, s, ts.URL); out.AlertLimits != core.DefaultAlertLimits || !strings.Contains(raw, `"alert_limits":{"cpu":{"warning":80,"critical":90}`) {
+		t.Errorf("Fleet's own limits: %s", raw)
+	}
+	if _, err := core.ModifyConfig(s.app.ConfigDir, func(cfg *core.Config) error { cfg.Alerts.Disk = core.AlertLimit{Warning: 40, Critical: 60}; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, out, raw := getOverview(t, s, ts.URL); out.AlertLimits.Disk != (core.AlertLimit{Warning: 40, Critical: 60}) || out.AlertLimits.CPU != core.DefaultAlertLimits.CPU {
+		t.Errorf("after a change: %s", raw)
+	}
+}
