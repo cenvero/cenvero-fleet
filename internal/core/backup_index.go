@@ -181,7 +181,7 @@ func (a *App) MakeBackup(folder string, scheduled bool) (BackupRecord, error) {
 		return BackupRecord{}, err
 	}
 	folder = cmp.Or(folder, BackupFolder(a.ConfigDir))
-	name := filepath.Join(folder, "fleet-backup-"+time.Now().UTC().Format("20060102-150405"))
+	name := filepath.Join(folder, backupNameBeginning+time.Now().UTC().Format("20060102-150405"))
 	result, err := a.backupTo(name+".tar.gz", scheduled)
 	for i := 2; errors.Is(err, os.ErrExist) && i < 10; i++ { // two within a second
 		result, err = a.backupTo(fmt.Sprintf("%s-%d.tar.gz", name, i), scheduled)

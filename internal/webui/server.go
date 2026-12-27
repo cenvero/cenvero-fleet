@@ -65,6 +65,10 @@ type Server struct {
 	guardSnap        localGuard
 	serverKeys       []string
 	serverKeysLoaded bool
+	// backupPlaces is where the controller's backups were when their list was
+	// last read, backupPlacesLoaded whether it ever was.
+	backupPlaces       core.KeptPlaces
+	backupPlacesLoaded bool
 	// ownPathsOnly leaves otherConfigDirs out of the guard (CheckLocalPath).
 	ownPathsOnly bool
 	// guardIDs is the identity walk of the protected roots (guardIDsKey) the

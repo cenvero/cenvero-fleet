@@ -233,6 +233,12 @@ func (r *Registrar) LocalPath(path string) (string, error) {
 	return r.local(path, r.api.web.LocalPath)
 }
 
+// BackupPath is LocalPath for a backup of the controller, or the folder for these.
+// Everything else refuses them, as they hold its keys and secrets.
+func (r *Registrar) BackupPath(path string) (string, error) {
+	return r.local(path, r.api.web.LocalBackupPath)
+}
+
 // CountSyncs tells the first page how many folders are kept the same.
 func (r *Registrar) CountSyncs(count func() int) { r.api.syncs = count }
 

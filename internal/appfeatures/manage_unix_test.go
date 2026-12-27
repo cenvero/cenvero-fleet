@@ -149,11 +149,18 @@ func TestBackupsOfTheApp(t *testing.T) {
 		t.Errorf("%v", s)
 	}
 	d.refused("POST", "backups/schedule", m{"every": "hour"}, 400, "bad-request")
+	// The file manager does not know them, but this page does.
+	disk := filepath.Dir(dir) + "/disk"
+	there := d.post("backups/make", m{"folder": disk})["backup"].(m)["file"].(string)
+	if c := d.get("backups/check?file=" + there); c["keys"] != true {
+		t.Errorf("a backup in the folder of the schedule: %v", c)
+	}
+	d.post("backups/remove?file="+there, nil)
 	d.post("backups/remove?file="+file, nil)
 	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) || len(list(d.get("backups/list"), "backups")) != 0 {
 		t.Errorf("not deleted: %v", err)
 	}
-	if len(d.audited("backup.remove")) != 1 || len(d.audited("backup.schedule")) != 1 || len(d.audited("config.backup")) != 1 {
+	if len(d.audited("backup.remove")) != 2 || len(d.audited("backup.schedule")) != 1 || len(d.audited("config.backup")) != 2 {
 		t.Error("changes are missing in the audit log")
 	}
 }

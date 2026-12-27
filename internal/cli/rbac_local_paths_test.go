@@ -33,6 +33,19 @@ func TestScopedTokenCannotReachProtectedLocalPaths(t *testing.T) {
 		t.Fatalf("controller key missing: %v", err)
 	}
 	parent := filepath.Dir(dir)
+	app, err := core.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	backup, err := app.MakeBackup("", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	elsewhere, err := app.MakeBackup(filepath.Join(t.TempDir(), "disk"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	denied := []struct {
 		name string
@@ -49,6 +62,12 @@ func TestScopedTokenCannotReachProtectedLocalPaths(t *testing.T) {
 		{"service log export over known_hosts", []string{"service", "logs", "srv-01", "nginx", "--export", filepath.Join(dir, "keys", "known_hosts")}},
 		{"file edit content from controller key", []string{"file", "edit", "srv-01", "/tmp/k", "--content", key, "--force"}},
 		{"file edit create from controller key", []string{"file", "edit", "srv-01:/tmp/k", "--content", key, "--create"}},
+		{"upload a backup", []string{"file", "upload", "srv-01", backup.File, "/tmp/k"}},
+		{"upload a backup in another folder", []string{"file", "upload", "srv-01", elsewhere.File, "/tmp/k"}},
+		{"upload a folder with a backup", []string{"file", "upload", "-r", "srv-01", filepath.Dir(elsewhere.File), "/tmp/k"}},
+		{"upload what a restore has put aside", []string{"file", "upload", "srv-01", dir + ".pre-restore-20260102T030405Z/keys/id_ed25519", "/tmp/k"}},
+		{"download over a backup", []string{"file", "download", "srv-01", "/tmp/t", backup.File}},
+		{"sync push of the backups", []string{"sync", "srv-01", filepath.Dir(backup.File), "/tmp/mirror"}},
 		{"file edit list from tokens.json", []string{"file", "edit", "srv-01", "/tmp/k", "--edits", filepath.Join(dir, "tokens.json")}},
 	}
 	for _, c := range denied {
