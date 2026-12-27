@@ -219,6 +219,11 @@ func TestATunnelFromItsOpeningToItsEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Bytes are counted once they are written, and the answer may be faster. The
+	// numbers alone are no change that the keeper reports, so this looks again.
+	for end := time.Now().Add(20 * time.Second); b.List()[0].Sent != 5 && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
+	}
 	if now := b.List()[0]; now.Connections != 1 || now.Sent != 5 || now.Received != 5 || b.Busy() != 1 {
 		t.Errorf("in use: %+v, busy %d", now, b.Busy())
 	}
