@@ -5,8 +5,11 @@ package update
 
 import (
 	"crypto/mldsa"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -22,6 +25,8 @@ import (
 	"time"
 
 	"aead.dev/minisign"
+	"golang.org/x/crypto/blake2b"
+	"golang.org/x/crypto/scrypt"
 )
 
 // Tests for scripts/update-manifest.sh, scripts/validate-release-manifest.sh
@@ -148,6 +153,45 @@ const fixtureRepository = "cenvero/cenvero-fleet"
 
 var fixtureNow = time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 
+// lockedMinisignKey is a secret key file that password unlocks, like
+// minisign.EncryptKey writes it, but with the smallest cost there is: that one takes
+// 1 GiB of memory to lock a key, and minisign as much for each signature. The file
+// says what its cost is, so minisign reads both alike.
+func lockedMinisignKey(t *testing.T, key minisign.PrivateKey, password string) []byte {
+	t.Helper()
+	const ops, mem = 1 << 15, 1 << 24 // for scrypt: N = 1024, r = 8, p = 1, which takes 1 MiB
+	// Without a password the file holds the key as it is.
+	plain, err := key.MarshalText()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, encoded, _ := strings.Cut(string(plain), "\n")
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
+	if err != nil || len(raw) != 158 {
+		t.Fatalf("a secret key of %d bytes, %v", len(raw), err)
+	}
+	// "Ed", "Sc", "B2", the salt, ops, mem, and then, locked, the ID, the key and
+	// the BLAKE2b-256 of "Ed" and both.
+	secret := raw[54:]
+	sum := blake2b.Sum256(append([]byte("Ed"), secret[:72]...))
+	copy(secret[72:], sum[:])
+	copy(raw[2:], "Sc")
+	salt := raw[6:38]
+	_, _ = rand.Read(salt)
+	binary.LittleEndian.PutUint64(raw[38:], ops)
+	binary.LittleEndian.PutUint64(raw[46:], mem)
+	stream, err := scrypt.Key([]byte(password), salt, 1024, 8, 1, len(secret))
+	if err != nil {
+		t.Fatal(err)
+	}
+	subtle.XORBytes(secret, secret, stream)
+	locked := []byte("untrusted comment: minisign encrypted secret key\n" + base64.StdEncoding.EncodeToString(raw) + "\n")
+	if opened, err := minisign.DecryptKey(password, locked); err != nil || !opened.Equal(key) {
+		t.Fatalf("the locked key does not open: %v", err)
+	}
+	return locked
+}
+
 func newReleaseFixture(t *testing.T, currentStable string) releaseFixture {
 	t.Helper()
 	bash, path := releaseScriptTools(t)
@@ -162,10 +206,7 @@ func newReleaseFixture(t *testing.T, currentStable string) releaseFixture {
 	if err := os.WriteFile(filepath.Join(root, "internal/update/signing.pub"), []byte(key.public+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	encrypted, err := minisign.EncryptKey("test-password", key.private)
-	if err != nil {
-		t.Fatal(err)
-	}
+	encrypted := lockedMinisignKey(t, key.private, "test-password")
 	keyFile := filepath.Join(t.TempDir(), "minisign.key")
 	if err := os.WriteFile(keyFile, encrypted, 0o600); err != nil {
 		t.Fatal(err)
