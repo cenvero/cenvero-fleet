@@ -1270,7 +1270,7 @@ Everything but `server` is left out when it is not known. The disk is that of `/
 
 ## Files that should not change
 
-Files of servers that are compared with how they were captured, as with `fleet drift`.
+Files of servers that are compared with how they were captured, as with `fleet drift`: their content, and where a link leads.
 
 ### GET /api/app/drift/list, POST /api/app/drift/check
 
@@ -1281,6 +1281,7 @@ Files of servers that are compared with how they were captured, as with `fleet d
   "servers": [
     {"server": "web-01", "captured": "2026-12-01T09:00:00Z", "checked": "2026-12-26T10:00:00Z", "files": [
       {"path": "/etc/nginx/nginx.conf", "state": "changed", "seen": "2026-12-26T09:15:00Z"},
+      {"path": "/etc/nginx/sites-enabled/shop", "state": "unchanged", "link": "/etc/nginx/sites-available/shop"},
       {"path": "/etc/ssh/sshd_config", "state": "unchanged"}
     ]}
   ],
@@ -1288,27 +1289,33 @@ Files of servers that are compared with how they were captured, as with `fleet d
 }
 ```
 
-- Only servers with files that are looked after. `state`: `unchanged`, `changed`, `missing` (or the agent may not read it; `why` says so) or `unknown` (not looked at yet).
+- Only servers with files that are looked after. `state`: `unchanged`, `changed`, `missing` (or the agent may not read it; `why` says so) or `unknown`: not looked at yet, or, with a `why`, not looked at because somebody
+  on the server could have led the name to another file. `unknown` is no change.
+- `changes` (optional) are sentences about the file, without its name: what is different besides the content. Without them a `changed` file has another content; with them that can be different too, which `/diff` says.
+- `link` (optional) is where the path leads if it is a link. The file behind it is looked after with it. One that somebody else than root and the agent's user can have made, or can put another in the place of, is not followed:
+  the file is `changed` then, `why` says so, and there is nothing to accept or to write back.
 - `seen` is when the change was noticed first. The first notice also goes to the notifications for `drift`.
 
 ### GET /api/app/drift/diff
 
 `?server=web-01&path=/etc/nginx/nginx.conf`: the file as in the list, with `server` and `diff`, a unified diff from what was captured to what is there. What the rules hide is hidden in it.
-`truncated` (optional): there is more. Without a `diff` of a changed file, `note` says why: it is too large, or what has changed is hidden by the rules.
+`truncated` (optional): there is more. Without a `diff` of a changed file, `note` says why: it is too large, what has changed is hidden by the rules, or the content is as it was.
 
 ### POST /api/app/drift/capture
 
 `{"server": "web-01", "paths": ["/etc/nginx/nginx.conf", "/etc/ssh/sshd_config"]}` sets **all** files that are looked after there, at most 100. Those that are already stay as they were captured,
-new ones are captured now, and the others are let go. `[]` ends it. 502 `failed` when one cannot be read; then nothing is changed.
+new ones are captured now, and the others are let go. `[]` ends it. 502 `failed` when one cannot be read, or not without the risk of being led to another file (the hint says why: name the file itself then, or update the
+agent); then nothing is changed.
 
 ### POST /api/app/drift/accept
 
-`{"server", "path"}`: the file is right as it is now. 409 `conflict` when it is not what the last look saw. One that is missing is let go.
+`{"server", "path"}`: the file is right as it is now, and so is where it leads. 409 `conflict` when it is not what the last look saw, or a link that is not followed. One that is missing is let go.
 
 ### POST /api/app/drift/restore
 
 `{"server", "path", "minutes": 3}` writes the file as it was captured. It [goes back by itself](#changes-that-go-back) unless it is kept. Answer: `{"changed": true, "guard": {...}}`, or
-`{"changed": false}` when it was so already. 409 `conflict` when only a part of the file is known, or the agent may not read it.
+`{"changed": false}` when it was so already. 409 `conflict` when
+only a part of the file is known, the agent may not read it, or only a person can put it right: a link is neither made nor taken away.
 
 The agent keeps what was there for two days, in a folder of its own in `/var/lib/cenvero-fleet-agent/replaced` that only root can open, and brings it back itself, with its owner and
 permissions; what was in the file by then stays in that folder too. A file whose place something else than a file has taken by then is left alone. 502 `failed`, and nothing is changed,

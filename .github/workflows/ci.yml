@@ -59,7 +59,7 @@ jobs:
         run: |
           go test -c -o "${RUNNER_TEMP}/agent.test" ./internal/agent
           cd internal/agent
-          sudo "${RUNNER_TEMP}/agent.test" -test.v -test.run '^(TestEditPreservesSetIDBitsAndOwnerAsRoot|TestEditInPlaceKeepsFileCapability|TestOpenWriteIgnoresSidecarOwnedByAnotherUser|TestEditBindMountedFileNeedsInPlace|TestEditInPlaceRefusesWhenTheDiskIsFull|TestSettingAnOwnerWhileAnotherUserSwapsAsRoot|TestANewOwnerIsTheOnlyOwnerAsRoot|TestTheUndoWhileAnotherUserSwapsAsRoot)$'
+          sudo "${RUNNER_TEMP}/agent.test" -test.v -test.run '^(TestEditPreservesSetIDBitsAndOwnerAsRoot|TestEditInPlaceKeepsFileCapability|TestOpenWriteIgnoresSidecarOwnedByAnotherUser|TestEditBindMountedFileNeedsInPlace|TestEditInPlaceRefusesWhenTheDiskIsFull|TestSettingAnOwnerWhileAnotherUserSwapsAsRoot|TestANewOwnerIsTheOnlyOwnerAsRoot|TestTheUndoWhileAnotherUserSwapsAsRoot|TestLookWhileAnotherUserSwapsAsRoot)$'
           cd ../..
           go test -c -o "${RUNNER_TEMP}/tui.test" ./internal/tui
           go test -c -o "${RUNNER_TEMP}/core.test" ./internal/core

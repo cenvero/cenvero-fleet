@@ -722,7 +722,15 @@ fleet drift web-01               # report what changed since the baseline
 |---|---|
 | 0 | Nothing changed. |
 | 1 | A file changed or is missing. |
-| 2 | It could not be checked: the server was not reachable, or there is no baseline. No `drift` notification is sent. |
+| 2 | It could not be checked: the server was not reachable, there is no baseline, or a file is `unknown` (see below). No `drift` notification is sent. |
+
+A baseline has the content of each file and, if the path is a link, where it leads. Both can drift.
+
+Whoever can write to a folder decides what a name in it leads to. So a link is followed only when
+nobody but root and the agent's user can have made it or can put another one in its place. Capture
+refuses any other: name the file itself. When a captured file has become such a link, that is the
+change that is shown, and what it leads to is not read. An agent of v2.7 or older can only be sure of files in
+folders that nobody else can write to, like `/etc`; others are `unknown` until it is updated.
 
 Files that are large or not text are compared by their SHA-256, computed on the server. If an older
 baseline holds only part of such a file, `drift` says so: capture it again.

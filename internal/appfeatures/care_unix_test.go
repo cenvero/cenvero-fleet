@@ -22,6 +22,7 @@ import (
 
 	"github.com/cenvero/fleet/internal/agent"
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/pkg/proto"
 )
 
@@ -238,15 +239,33 @@ func driftDaemon(t *testing.T) (*daemon, *shells) {
 	d.play(s.answer)
 	files := agent.NewFileManagerKeeping(s.file("web-01", "replaced")).(interface {
 		Edit(context.Context, proto.FileEditPayload) (proto.FileEditResult, error)
+		Look(context.Context, proto.FileLookPayload) (proto.FileLookResult, error)
 	})
 	d.mu.Lock()
-	d.agent = func(_ string, env proto.Envelope) (proto.Envelope, error) {
-		p, err := proto.DecodePayload[proto.FileEditPayload](env.Payload)
-		if err != nil || env.Action != proto.ActionFileEdit {
-			return proto.Envelope{}, fmt.Errorf("unexpected %s: %v", env.Action, err)
+	d.agent = func(server string, env proto.Envelope) (proto.Envelope, error) {
+		s.mu.Lock()
+		down := s.down[server]
+		s.mu.Unlock()
+		if down {
+			return proto.Envelope{}, transport.NotSent(errors.New("dial tcp 192.0.2.1:2222: connect: connection refused"))
 		}
-		proto.AttachBinary(&p, env)
-		result, err := files.Edit(context.Background(), p)
+		var result any
+		var err error
+		switch env.Action {
+		case proto.ActionFileEdit:
+			var p proto.FileEditPayload
+			if p, err = proto.DecodePayload[proto.FileEditPayload](env.Payload); err == nil {
+				proto.AttachBinary(&p, env)
+				result, err = files.Edit(context.Background(), p)
+			}
+		case proto.ActionFileLook:
+			var p proto.FileLookPayload
+			if p, err = proto.DecodePayload[proto.FileLookPayload](env.Payload); err == nil {
+				result, err = files.Look(context.Background(), p)
+			}
+		default:
+			err = fmt.Errorf("unexpected %s", env.Action)
+		}
 		var refused *agent.RPCError
 		if errors.As(err, &refused) {
 			return proto.Envelope{Error: &proto.Error{Code: refused.Code, Message: refused.Message}}, nil
@@ -460,6 +479,53 @@ func TestAFileIsWrittenBack(t *testing.T) {
 	}
 	if s.read("web-01", "a.conf") != "private\n" {
 		t.Error("it was changed")
+	}
+}
+
+// Where a link leads belongs to what is looked after.
+func TestLinksAreLookedAfter(t *testing.T) {
+	d, s := driftDaemon(t)
+	for _, name := range []string{"a.conf", "b.conf", "secret"} {
+		s.write("web-01", name, name+"\n")
+	}
+	a, b, secret := s.file("web-01", "a.conf"), s.file("web-01", "b.conf"), s.file("web-01", "secret")
+	if err := os.Symlink("a.conf", s.file("web-01", "link")); err != nil {
+		t.Fatal(err)
+	}
+	link := s.file("web-01", "link")
+	d.post("drift/capture", m{"server": "web-01", "paths": []string{a, b, link}})
+	check := func() m {
+		t.Helper()
+		d.until("drift/list", allAnswered) // a look on its way may be from before a change
+		d.post("drift/check", nil)
+		return d.until("drift/list", allAnswered)
+	}
+	got := check()
+	for _, path := range []string{a, b, link} {
+		if f := fileOf(got, path); f["state"] != "unchanged" || f["changes"] != nil {
+			t.Errorf("%v", f)
+		}
+	}
+	if fileOf(got, link)["link"] != "a.conf" || fileOf(got, a)["link"] != nil {
+		t.Errorf("%v", got)
+	}
+
+	if err := errors.Join(os.Remove(b), os.Symlink(secret, b)); err != nil {
+		t.Fatal(err)
+	}
+	got = check()
+	if f := fileOf(got, b); f["state"] != "changed" || f["link"] != secret || text(f["changes"]) != `["is a link to `+secret+` now"]` {
+		t.Errorf("%v", f)
+	}
+	d.refused("POST", "drift/restore", m{"server": "web-01", "path": b}, 409, "conflict")
+	// A folder others can write to: a file in it is one, a link leads anywhere.
+	shared := s.file("web-01", "shared")
+	if err := errors.Join(os.Mkdir(shared, 0o700), os.Chmod(shared, 0o777), os.Symlink(secret, filepath.Join(shared, "x"))); err != nil { // #nosec G302 -- as above
+		t.Fatal(err)
+	}
+	e := d.refused("POST", "drift/capture", m{"server": "web-01", "paths": []string{filepath.Join(shared, "x")}}, 502, "failed")
+	if !strings.Contains(text(e), "cannot be looked after") || !strings.Contains(text(e), "another user can change") {
+		t.Errorf("%v", e)
 	}
 }
 
@@ -687,8 +753,8 @@ func TestWhatIsCompleteHasEverything(t *testing.T) {
 	d.server("web-01")
 	d.play(func(_ context.Context, _, command string) (proto.ExecResult, error) {
 		switch {
-		case strings.HasPrefix(command, "cat"):
-			return proto.ExecResult{Stdout: "x"}, nil
+		case strings.HasSuffix(command, `cat -- "$at"`):
+			return proto.ExecResult{Stdout: "fleet:link=\nfleet:is=644 root 0 root 0\nx"}, nil
 		case strings.Contains(command, "HOSTNAME="):
 			return proto.ExecResult{Stdout: probed}, nil
 		}

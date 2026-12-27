@@ -7,16 +7,12 @@ package drift
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
-	"fmt"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/cenvero/fleet/internal/core"
 	"github.com/cenvero/fleet/internal/textdiff"
-	"github.com/cenvero/fleet/pkg/proto"
 )
 
 // States of a file.
@@ -24,63 +20,116 @@ const (
 	Unchanged = "unchanged"
 	Changed   = "changed"
 	Missing   = "missing"
+	// Unknown: Fleet does not look, as somebody could have led the name to another
+	// file, and nothing says that this was otherwise when it was captured.
+	Unknown = "unknown"
 )
 
 // File is a file as it is now, compared with its baseline.
 type File struct {
+	Seen
 	State string
-	// Content and Sum are what the server has. Content is all of it only when
-	// Exact says so.
-	Content, Sum string
-	// Partial: as far as the baseline can tell, which covers only part of a large
-	// or non-UTF-8 file.
-	Partial bool
-	// Why is the server's reason for a missing file.
+	// Why is why it is missing or not known, or why a link was not followed.
 	Why string
+	// Changes says in words what is different besides the content.
+	Changes []string
+	// SameContent: that is as it was. Partial: as far as the baseline can tell,
+	// which covers only part of a large or non-UTF-8 file.
+	SameContent, Partial bool
 }
 
-// Look reads a file again and compares it. An error says that nothing is known
-// about the file.
+// Look looks at a file again and compares it. An error says that nothing is
+// known about the file.
 func Look(ctx context.Context, app *core.App, server, path string, entry core.BaselineEntry) (File, error) {
-	content, sum, err := Read(ctx, app, server, path)
+	seen, err := See(ctx, app, server, path)
 	var refused *ReadError
-	switch {
-	case errors.As(err, &refused):
-		return File{State: Missing, Why: refused.Error()}, nil
-	case err != nil:
+	if errors.As(err, &refused) {
+		return File{State: absent(refused, entry), Why: refused.Error()}, nil
+	} else if err != nil {
 		return File{}, err
-	case sum == entry.SHA256:
-		return File{State: Unchanged, Content: content, Sum: sum}, nil
-	case content == entry.Content && !Exact(content) && core.HashContent(entry.Content) == entry.SHA256:
-		// An older fleet hashed the text it received, not the file.
-		return File{State: Unchanged, Content: content, Sum: sum, Partial: true}, nil
 	}
-	return File{State: Changed, Content: content, Sum: sum}, nil
+	return compare(seen, entry), nil
 }
 
-// ReadError is the server's answer that it cannot read a file, as
-// opposed to a server that could not be asked.
-type ReadError struct{ msg string }
+// absent is the state of a file the server cannot read, for the reason why. A
+// name that was safe when it was captured, and leads through somebody's link now,
+// does not lead to that file any more.
+func absent(why *ReadError, entry core.BaselineEntry) string {
+	if why.unsafe && (why.old || !entry.Whole()) {
+		return Unknown
+	}
+	return Missing
+}
 
-func (e *ReadError) Error() string { return e.msg }
+func compare(seen Seen, entry core.BaselineEntry) File {
+	file := File{Seen: seen, State: Changed, Changes: changes(entry, seen)}
+	if why := seen.notFollowed; why != nil {
+		file.Why = "it is a link to " + seen.Link + ", but " + why.Error()
+		if len(file.Changes) == 0 { // the link is as it was, or it is not known whether it is
+			file.State = absent(why, entry)
+		}
+		return file
+	}
+	file.SameContent = seen.Sum == entry.SHA256
+	if !file.SameContent && samePart(seen.Content, entry) {
+		file.SameContent, file.Partial = true, true
+	}
+	if file.SameContent && len(file.Changes) == 0 {
+		file.State = Unchanged
+	}
+	return file
+}
 
-// Read fetches the content of a path on a server via `cat`, and the
-// sha256 of the file. The path is single-quote shell-escaped so spaces or
-// metacharacters are safe, AND it is passed after a `--` end-of-options marker
-// so a flag-shaped path (e.g. "--help", "-n") cannot be parsed by `cat` as an
-// OPTION — shell-quoting prevents word splitting, not option parsing, so the
-// `--` guard is what actually contains it. A file `cat` cannot read is a
-// *ReadError.
-func Read(ctx context.Context, app *core.App, server, path string) (content, sum string, err error) {
-	res, err := execRead(ctx, app, server, "cat -- "+core.ShellQuote(path))
+// samePart reports whether content is what an older fleet recorded of a large or
+// non-UTF-8 file: it hashed the text it received, not the file.
+func samePart(content string, entry core.BaselineEntry) bool {
+	if Exact(entry.Content) || core.HashContent(entry.Content) != entry.SHA256 {
+		return false
+	}
+	if content == entry.Content {
+		return true
+	}
+	// How much of a large file arrives differs between agents.
+	now, cut := strings.CutSuffix(content, "\n"+CutText)
+	was, wasCut := strings.CutSuffix(entry.Content, "\n"+CutText)
+	return cut && wasCut && (strings.HasPrefix(now, was) || strings.HasPrefix(was, now))
+}
+
+// NotFollowedError: a file cannot be looked after under a name that leads
+// elsewhere at somebody's will.
+type NotFollowedError struct{ Link, Why string }
+
+func (e *NotFollowedError) Error() string {
+	return "it is a link to " + e.Link + ", but " + e.Why + "; name the file itself"
+}
+
+// Followed is false for a link when what it leads to was not looked at.
+func (s Seen) Followed() bool { return s.notFollowed == nil }
+
+// Entry is what is recorded of a file that is as it should be now.
+func (s Seen) Entry() (core.BaselineEntry, error) {
+	if s.notFollowed != nil {
+		return core.BaselineEntry{}, &NotFollowedError{Link: s.Link, Why: s.notFollowed.Error()}
+	}
+	return core.BaselineEntry{SHA256: s.Sum, Content: s.Content, Mode: s.Mode, Owner: s.Owner, Group: s.Group, Link: s.Link}, nil
+}
+
+// Stamp changes with anything that is there of the file. As Entry.Stamp of the
+// baseline, it is the hash of the content when only that is known.
+func (s Seen) Stamp() string {
+	if entry, err := s.Entry(); err == nil {
+		return entry.Stamp()
+	}
+	return core.HashContent("link " + s.Link)
+}
+
+// Capture looks at a file and returns what is recorded of it.
+func Capture(ctx context.Context, app *core.App, server, path string) (core.BaselineEntry, error) {
+	seen, err := See(ctx, app, server, path)
 	if err != nil {
-		return "", "", err
+		return core.BaselineEntry{}, err
 	}
-	if Exact(res.Stdout) {
-		return res.Stdout, core.HashContent(res.Stdout), nil
-	}
-	sum, err = remoteSum(ctx, app, server, path)
-	return res.Stdout, sum, err
+	return seen.Entry()
 }
 
 // An agent returns at most MaxText of a command's output, and at most
@@ -95,52 +144,6 @@ const (
 // that stands for each byte that is not UTF-8.
 func Exact(text string) bool {
 	return len(text) < MaxText && !strings.HasSuffix(text, CutText) && !strings.ContainsRune(text, utf8.RuneError)
-}
-
-// remoteSum has the server hash the file at path. The path is a redirect,
-// not an argument, so no tool can take it for an option or escape it.
-func remoteSum(ctx context.Context, app *core.App, server, path string) (string, error) {
-	res, err := execRead(ctx, app, server, "f="+core.ShellQuote(path)+"; "+
-		`if command -v sha256sum >/dev/null 2>&1; then sha256sum < "$f"; `+
-		`elif command -v shasum >/dev/null 2>&1; then shasum -a 256 < "$f"; `+
-		`elif command -v openssl >/dev/null 2>&1; then openssl dgst -sha256 -r < "$f"; `+
-		`else exit 127; fi`)
-	if err != nil {
-		return "", err
-	}
-	sum, _, _ := strings.Cut(strings.TrimSpace(res.Stdout), " ")
-	if raw, err := hex.DecodeString(sum); err != nil || len(raw) != sha256.Size {
-		return "", fmt.Errorf("the server's sha256 tool gave an unexpected answer: %.80q", res.Stdout)
-	}
-	return strings.ToLower(sum), nil
-}
-
-// execRead runs a command that reads a file. A command that ran and
-// failed is a *ReadError; every other error says nothing about the file.
-func execRead(ctx context.Context, app *core.App, server, command string) (proto.ExecResult, error) {
-	res, err := app.ExecCommandContext(ctx, server, command)
-	switch {
-	case err != nil:
-		return res, err
-	case res.TimedOut:
-		return res, errors.New("the server took too long to read it")
-	case res.ExitCode == 0:
-		return res, nil
-	}
-	msg := strings.TrimSpace(res.Stderr)
-	switch {
-	case res.ExitCode == 126 || res.ExitCode == 127:
-		// The shell found no tool to read the file with.
-		if msg == "" {
-			msg = "it needs sha256sum, shasum or openssl to hash a file that is large or not UTF-8 text"
-		}
-		return res, fmt.Errorf("the server cannot run the command: %s", msg)
-	case res.ExitCode < 0 || res.ExitCode > 128:
-		return res, fmt.Errorf("the command was stopped (exit code %d)", res.ExitCode)
-	case msg == "":
-		msg = fmt.Sprintf("exit code %d", res.ExitCode)
-	}
-	return res, &ReadError{msg: msg}
 }
 
 // Lines returns a simple unified-style line diff between old and new.

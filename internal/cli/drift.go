@@ -34,10 +34,13 @@ func newDriftCommand(configDir *string) *cobra.Command {
 			"  fleet drift capture web-01 --paths /etc/ssh/sshd_config,/etc/fstab\n\n" +
 			"Later, check for drift:\n\n" +
 			"  fleet drift web-01\n\n" +
-			"Each path is reported as unchanged, CHANGED (with a unified line diff), or missing.\n" +
+			"Each path is reported as unchanged, CHANGED (with where a link leads\n" +
+			"now, and a unified line diff),\n" +
+			"missing, or unknown: Fleet does not look at a file that somebody could have led\n" +
+			"its name to, through a link of theirs or in a folder they can change.\n" +
 			"The exit status is 0 when nothing drifted, 1 when something changed or went\n" +
 			"missing, and 2 when the check could not be done (the server was not reachable,\n" +
-			"say), which is not reported as drift.",
+			"or a file is unknown), which is not reported as drift.",
 		Args:         cobra.ExactArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -57,17 +60,20 @@ func newBaselineCaptureCommand(configDir *string) *cobra.Command {
 	var paths []string
 	cmd := &cobra.Command{
 		Use:   "capture <server> --paths /etc/ssh/sshd_config,/etc/fstab",
-		Short: "Capture the current content of paths as a drift baseline",
-		Args:  cobra.ExactArgs(1),
+		Short: "Capture the current state of paths as a drift baseline",
+		Long: "Record the content of files, and where the path leads if it is a link. A link\n" +
+			"counts only when nobody but root and the\n" +
+			"agent's user can have made it or put another in its place; name the file itself\n" +
+			"otherwise.",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cleaned := cleanPaths(paths)
 			if len(cleaned) == 0 {
 				return fmt.Errorf("--paths is required (comma-separated absolute paths)")
 			}
-			// Each path is read with `cat -- <path>` on the server; require an
+			// With an older agent a script on the server reads the path; require an
 			// ABSOLUTE path so a flag-shaped entry ("-n", "--help") or a relative
-			// path can never be captured into a baseline (defense in depth alongside
-			// the `--` end-of-options guard in readRemoteFile).
+			// path can never be captured into a baseline.
 			for _, p := range cleaned {
 				if isDrivePath(p) {
 					return fmt.Errorf("invalid --paths entry %q: drift reads files on servers with a POSIX shell, so paths start with a slash. Git Bash rewrites arguments that start with one: write two (--paths //etc/fstab), or set MSYS_NO_PATHCONV=1 for the command", p)
@@ -110,15 +116,16 @@ func runBaselineCapture(cmd *cobra.Command, configDir, server string, paths []st
 		Paths:      make(map[string]core.BaselineEntry, len(paths)),
 	}
 	for _, path := range paths {
-		content, sum, err := drift.Read(cmd.Context(), app, server, path)
+		entry, err := drift.Capture(cmd.Context(), app, server, path)
 		if err != nil {
 			return fmt.Errorf("capture %s: %w", path, err)
 		}
-		baseline.Paths[path] = core.BaselineEntry{
-			SHA256:  sum,
-			Content: content,
+		baseline.Paths[path] = entry
+		about := fmt.Sprintf("%d bytes", len(entry.Content))
+		if entry.Link != "" {
+			about += ", a link to " + entry.Link
 		}
-		fmt.Fprintf(out, "captured %s (%d bytes)\n", path, len(content))
+		fmt.Fprintf(out, "captured %s (%s)\n", path, safetext.Terminal(about, false))
 	}
 
 	if err := core.NewBaselineStore(configDir).Replace(baseline); err != nil {
@@ -161,13 +168,18 @@ func runDrift(cmd *cobra.Command, configDir, server string) error {
 			unchecked = fmt.Errorf("could not check %s on %q: %w", path, server, err)
 			break
 		}
+		if file.State == drift.Unknown {
+			unchecked = fmt.Errorf("could not check %s on %q: %s", path, server, file.Why)
+			fmt.Fprintf(out, "unknown  %s (%s)\n", shown, safetext.Terminal(file.Why, false))
+			continue
+		}
 		if file.State == drift.Missing {
 			// The server answered that it cannot read the file: drift.
 			drifted = true
 			fmt.Fprintf(out, "missing  %s (%s)\n", shown, safetext.Terminal(file.Why, false))
 			continue
 		}
-		if file.Partial {
+		if file.Partial && file.State == drift.Unchanged {
 			fmt.Fprintf(out, "unchanged  %s (as far as this baseline can tell: it covers only part of a large or non-UTF-8 file; run 'fleet drift capture' again)\n", shown)
 			continue
 		}
@@ -177,6 +189,15 @@ func runDrift(cmd *cobra.Command, configDir, server string) error {
 		}
 		drifted = true
 		fmt.Fprintf(out, "CHANGED  %s\n", shown)
+		for _, change := range file.Changes {
+			fmt.Fprintf(out, "  %s\n", safetext.Terminal(change, false))
+		}
+		if file.SameContent || !file.Followed() {
+			if file.Why != "" {
+				fmt.Fprintf(out, "  (%s)\n", safetext.Terminal(file.Why, false))
+			}
+			continue
+		}
 		diff := drift.Lines(entry.Content, file.Content)
 		for _, line := range diff {
 			if writerIsTerminal(out) {

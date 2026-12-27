@@ -2651,7 +2651,7 @@ var resendSafeActions = map[string]bool{
 	"hello": true, "inventory": true, "service.list": true, "metrics.collect": true,
 	"metrics.peek_queue": true, "log.read": true, "firewall.status": true, "port.list": true,
 	proto.ActionFileList: true, proto.ActionFileStat: true, proto.ActionFileRead: true,
-	proto.ActionFileProbe: true, proto.ActionFileTree: true,
+	proto.ActionFileProbe: true, proto.ActionFileTree: true, proto.ActionFileLook: true,
 }
 
 func safeToResend(action string) bool { return resendSafeActions[strings.ToLower(action)] }

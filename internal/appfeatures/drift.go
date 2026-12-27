@@ -38,11 +38,15 @@ type driftFile struct {
 	Path  string `json:"path"`
 	State string `json:"state"`
 	// Seen is since when it is known to be like this, unless it is unchanged.
-	Seen time.Time `json:"seen,omitzero"`
-	Why  string    `json:"why,omitempty"`
-	// Against is the sum of the baseline it was compared with, and Sum its own.
+	Seen    time.Time `json:"seen,omitzero"`
+	Why     string    `json:"why,omitempty"`
+	Link    string    `json:"link,omitempty"`
+	Changes []string  `json:"changes,omitempty"`
+	// Against is the stamp of the baseline it was compared with, and Sum its own.
 	Against string `json:"against"`
 	Sum     string `json:"sum,omitempty"`
+	// SameContent: only what Changes says is different.
+	SameContent bool `json:"same_content,omitempty"`
 
 	now *string // the content, of a changed file, until the daemon ends
 }
@@ -61,6 +65,14 @@ type driftShown struct {
 	State string    `json:"state"`
 	Seen  time.Time `json:"seen,omitzero"`
 	Why   string    `json:"why,omitempty"`
+	// Link is where the path leads when it is a link, and Changes what is
+	// different besides the content, in words.
+	Link    string   `json:"link,omitempty"`
+	Changes []string `json:"changes,omitempty"`
+}
+
+func (f driftFile) shown() driftShown {
+	return driftShown{Path: f.Path, State: f.State, Seen: f.Seen, Why: f.Why, Link: f.Link, Changes: f.Changes}
 }
 
 type driftAPI struct {
@@ -80,7 +92,7 @@ type driftAPI struct {
 type baselineSummary struct {
 	stamp    string
 	captured time.Time
-	sums     map[string]string // by path
+	stamps   map[string]string // by path
 }
 
 func driftFeature(s *shared) appapi.Extension {
@@ -135,19 +147,19 @@ func (d *driftAPI) baseline(server string) (baselineSummary, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if have, ok := d.known[server]; ok && have.stamp == stamp {
-		return have, len(have.sums) > 0
+		return have, len(have.stamps) > 0
 	}
 	b, _, err := d.store.Get(server)
 	if err != nil {
 		return baselineSummary{}, false
 	}
-	sum := baselineSummary{stamp: stamp, sums: map[string]string{}}
+	sum := baselineSummary{stamp: stamp, stamps: map[string]string{}}
 	sum.captured, _ = time.Parse(time.RFC3339, b.CapturedAt)
 	for path, entry := range b.Paths {
-		sum.sums[path] = entry.SHA256
+		sum.stamps[path] = entry.Stamp()
 	}
 	d.known[server] = sum
-	return sum, len(sum.sums) > 0
+	return sum, len(sum.stamps) > 0
 }
 
 // look reads all captured files of a server again.
@@ -165,18 +177,21 @@ func (d *driftAPI) look(ctx context.Context, server core.ServerRecord) ([]driftF
 		if err != nil {
 			return nil, err
 		}
-		file := driftFile{Path: path, State: now.State, Why: d.r.Redact(now.Why), Against: entry.SHA256, Sum: now.Sum}
-		if now.State == drift.Changed && len(now.Content) <= maxDiffText {
+		file := driftFile{Path: path, State: now.State, Why: d.r.Redact(now.Why), Link: now.Link, Changes: now.Changes, Against: entry.Stamp(), SameContent: now.SameContent}
+		if now.State == drift.Changed || now.State == drift.Unchanged {
+			file.Sum = now.Stamp()
+		}
+		if now.State == drift.Changed && now.Followed() && len(now.Content) <= maxDiffText {
 			file.now = &now.Content
 		}
 		if now.State != drift.Unchanged {
 			file.Seen = time.Now().UTC()
 			i := slices.IndexFunc(before.Value, func(f driftFile) bool {
-				return f.Path == path && f.State != drift.Unchanged && f.Against == entry.SHA256
+				return f.Path == path && f.State != drift.Unchanged && f.State != drift.Unknown && f.Against == entry.Stamp()
 			})
 			if i >= 0 {
 				file.Seen = before.Value[i].Seen
-			} else {
+			} else if now.State != drift.Unknown {
 				news++
 			}
 		}
@@ -200,11 +215,10 @@ func (d *driftAPI) row(server string) (row driftRow, stale, ok bool) {
 	}
 	known, _ := d.checks.look(server)
 	row = driftRow{Server: server, Captured: b.captured, Checked: known.AsOf, Files: []driftShown{}, Error: known.Error}
-	for path, sum := range b.sums {
+	for path, stamp := range b.stamps {
 		file := driftShown{Path: path, State: notChecked}
-		if i := slices.IndexFunc(known.Value, func(f driftFile) bool { return f.Path == path && f.Against == sum }); i >= 0 {
-			f := known.Value[i]
-			file.State, file.Seen, file.Why = f.State, f.Seen, f.Why
+		if i := slices.IndexFunc(known.Value, func(f driftFile) bool { return f.Path == path && f.Against == stamp }); i >= 0 {
+			file = known.Value[i].shown()
 		} else {
 			stale = stale || !known.AsOf.IsZero()
 		}
@@ -291,12 +305,12 @@ func (d *driftAPI) file(w http.ResponseWriter, name, path string) (server core.S
 func (d *driftAPI) checkedNow(ctx context.Context, server core.ServerRecord, path string, entry core.BaselineEntry, content bool) (driftFile, string) {
 	find := func() (driftFile, bool) {
 		known, _ := d.checks.look(server.Name)
-		i := slices.IndexFunc(known.Value, func(f driftFile) bool { return f.Path == path && f.Against == entry.SHA256 })
+		i := slices.IndexFunc(known.Value, func(f driftFile) bool { return f.Path == path && f.Against == entry.Stamp() })
 		if i < 0 {
 			return driftFile{}, false
 		}
 		f := known.Value[i]
-		return f, !content || f.State != drift.Changed || f.now != nil || f.Sum == ""
+		return f, !content || f.State != drift.Changed || f.now != nil || f.SameContent || f.Why != "" || f.Sum == ""
 	}
 	if f, ok := find(); ok {
 		return f, ""
@@ -330,9 +344,13 @@ func (d *driftAPI) diff(w http.ResponseWriter, req *http.Request) {
 		Truncated bool   `json:"truncated,omitempty"`
 		// Note says why there is no diff, or not all of it.
 		Note string `json:"note,omitempty"`
-	}{Server: server.Name, driftShown: driftShown{Path: path, State: f.State, Seen: f.Seen, Why: f.Why}}
+	}{Server: server.Name, driftShown: f.shown()}
 	switch {
 	case f.State != drift.Changed:
+	case f.Why != "":
+		out.Note = "What the link leads to is not read"
+	case f.SameContent:
+		out.Note = "The content is as it was"
 	case f.now == nil || len(entry.Content) > maxDiffText:
 		out.Note = "The file is too large to be shown"
 	default:
@@ -394,17 +412,21 @@ func (d *driftAPI) capture(w http.ResponseWriter, req *http.Request) {
 		if _, ok := have.Paths[path]; ok {
 			continue
 		}
-		content, sum, err := drift.Read(ctx, d.app, server.Name, path)
+		entry, err := drift.Capture(ctx, d.app, server.Name, path)
 		var refused *drift.ReadError
-		if errors.As(err, &refused) {
+		var link *drift.NotFollowedError
+		switch {
+		case errors.As(err, &refused):
 			appapi.WriteError(w, http.StatusBadGateway, "failed", "The server cannot read "+path, d.r.Redact(refused.Error()))
 			return
-		}
-		if err != nil {
+		case errors.As(err, &link):
+			appapi.WriteError(w, http.StatusBadGateway, "failed", path+" cannot be looked after", d.r.Redact(link.Error()))
+			return
+		case err != nil:
 			lost(d.r, w, err)
 			return
 		}
-		fresh[path] = core.BaselineEntry{SHA256: sum, Content: content}
+		fresh[path] = entry
 	}
 	err = d.store.Update(server.Name, func(b *core.Baseline) error {
 		for path := range b.Paths {
@@ -463,16 +485,27 @@ func (d *driftAPI) accept(w http.ResponseWriter, req *http.Request) {
 		lost(d.r, w, err)
 		return
 	}
-	if now.State != seen.State || now.Sum != seen.Sum {
+	if now.State != seen.State || now.State != drift.Missing && now.State != drift.Unknown && now.Stamp() != seen.Sum {
 		d.checks.again(server)
 		conflict(w, "The file was changed again since you looked at it, so nothing was accepted", "Look at it as it is now.")
 		return
+	}
+	var fresh core.BaselineEntry
+	if now.State != drift.Missing {
+		if now.State == drift.Unknown {
+			conflict(w, "It is not certain which file this is, so nothing was accepted", d.r.Redact(now.Why))
+			return
+		}
+		if fresh, err = now.Entry(); err != nil {
+			conflict(w, "This cannot be looked after, so nothing was accepted", d.r.Redact(err.Error()))
+			return
+		}
 	}
 	if err := d.store.Update(server.Name, func(b *core.Baseline) error {
 		if now.State == drift.Missing {
 			delete(b.Paths, body.Path)
 		} else {
-			b.Paths[body.Path] = core.BaselineEntry{SHA256: now.Sum, Content: now.Content}
+			b.Paths[body.Path] = fresh
 		}
 		return nil
 	}); err != nil {
@@ -508,9 +541,10 @@ func (d *driftAPI) restore(w http.ResponseWriter, req *http.Request) {
 	d.soon[server.Name] = time.Now().Add(after + time.Minute)
 	d.mu.Unlock()
 	d.checks.again(server)
+	var byHand *drift.NotRestoredError
 	switch {
-	case errors.Is(err, drift.ErrPartial), errors.Is(err, drift.ErrUnreadable):
-		conflict(w, err.Error(), "")
+	case errors.Is(err, drift.ErrPartial), errors.Is(err, drift.ErrUnreadable), errors.As(err, &byHand):
+		conflict(w, d.r.Redact(err.Error()), "")
 	case err != nil:
 		guardFailed(d.r, w, err)
 	default:

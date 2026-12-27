@@ -367,6 +367,41 @@ def beside_others(api):
         attack.wait()
     check("a link swapped in gives them nothing", state(victim) == untouched, state(victim))
 
+    # A file that is looked after, and where it leads.
+    kept = f"{home}/kept.conf"
+
+    def drift(what, **more):
+        return api.ask("POST", f"/api/app/drift/{what}", {"server": "real", "path": kept, **more})
+
+    def settled():
+        for _ in range(60):
+            answer = api.ask("GET", "/api/app/drift/list")[1]
+            if not answer["refreshing"]:
+                return next(f for s in answer["servers"] for f in s["files"] if f["path"] == kept)
+            time.sleep(1)
+        return {"state": "never answered"}
+
+    def look():
+        settled()  # a look on its way may be from before a change
+        api.ask("POST", "/api/app/drift/check", {})
+        return settled()
+
+    file(kept, "as captured\n")
+    status, answer = drift("capture", paths=[kept])
+    seen = look()
+    check("a file is captured in a folder of theirs", status == 200 and seen["state"] == "unchanged", (answer, seen))
+    mallory(f"cd {home}; rm -f kept.conf; ln -s /etc/shadow kept.conf")
+    seen, diff = look(), api.ask("GET", f"/api/app/drift/diff?server=real&path={kept}")[1]
+    check("a link of theirs is shown and not followed", seen["state"] == "changed" and seen["changes"] == ["is a link to /etc/shadow now"] and "root:" not in json.dumps([seen, diff]), (seen, diff))
+    status, answer = drift("restore", minutes=1)
+    check("nor is it written through", status == 409 and root("test", "-L", kept)[0] == 0, answer)
+    status, answer = drift("accept")
+    check("nor accepted", status == 409, answer)
+    mallory(f"ln -s /etc/shadow {home}/new.conf")
+    status, answer = drift("capture", paths=[kept, f"{home}/new.conf"])
+    check("nor captured", status == 502 and "another user" in json.dumps(answer), answer)
+    root("rm", "-f", kept)
+
     # Restored files go back by the timer of the server, with nobody of Fleet there.
     paths = {name: f"{home}/{name}.conf" for name in ("link", "own", "folder/file", "gone")}
     paths["plain"] = "/etc/fleet-drift.conf"

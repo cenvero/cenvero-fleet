@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/cenvero/fleet/internal/fsx"
@@ -25,10 +26,32 @@ type BaselineStore struct {
 	mu  sync.Mutex
 }
 
-// BaselineEntry captures the recorded content (and its sha256) for one path.
+// BaselineEntry is what is recorded of one path.
 type BaselineEntry struct {
 	SHA256  string `json:"sha256"`
 	Content string `json:"content"`
+	// Mode ("0644"), Owner and Group are who may do what with the file. Releases
+	// up to v2.7 did not record them: see Whole.
+	Mode  string `json:"mode,omitempty"`
+	Owner string `json:"owner,omitempty"`
+	Group string `json:"group,omitempty"`
+	// Link is where the path leads if it is a link. The rest is about the file
+	// it leads to then.
+	Link string `json:"link,omitempty"`
+}
+
+// Whole reports whether the entry has more than the content. An entry without it
+// does not say either whether its path was a link, or led through one that
+// anybody could change.
+func (e BaselineEntry) Whole() bool { return e.Mode != "" }
+
+// Stamp changes with anything that is recorded. For an entry of a release up to
+// v2.7 it is the hash of the content.
+func (e BaselineEntry) Stamp() string {
+	if !e.Whole() {
+		return e.SHA256
+	}
+	return HashContent(strings.Join([]string{e.SHA256, e.Mode, e.Owner, e.Group, e.Link}, "\x00"))
 }
 
 // Baseline is the on-disk JSON shape: the captured path -> entry map plus a

@@ -240,3 +240,34 @@ func TestTheUndoWhileAnotherUserSwapsAsRoot(t *testing.T) {
 		t.Errorf("beside their folder there are now %v (%v)", entries, err)
 	}
 }
+
+func TestLookWhileAnotherUserSwapsAsRoot(t *testing.T) {
+	u := newSecondUser(t)
+	u.does("echo theirs > app.conf; mkdir conf; echo theirs > conf/not-theirs")
+	stop := u.keepsDoing(swapForALink + `; rm -f app.conf; echo theirs > app.conf`)
+	stopFolder := u.keepsDoing(`mv conf was; ln -s .. conf; rm -f conf; mv was conf`)
+	seen, links := 0, 0
+	for range 2000 {
+		for _, path := range []string{u.file, filepath.Join(u.folder, "conf", "not-theirs")} {
+			res, err := look(path)
+			if strings.Contains(string(res.Content), "not theirs") {
+				t.Fatalf("%s: the file that is not theirs was read: %+v", path, res)
+			}
+			if err == nil && res.Link == "" {
+				seen++
+			} else if err == nil {
+				links++
+			}
+		}
+	}
+	stop()
+	stopFolder()
+	if seen == 0 {
+		t.Error("the file was never seen")
+	}
+	t.Logf("the file was seen %d times and a link %d times", seen, links)
+	u.does("rm -rf app.conf; ln -s ../not-theirs app.conf")
+	if res, err := look(u.file); err != nil || res.Link != "../not-theirs" || res.NotFollowedCode != proto.LookUnsafePath || len(res.Content) != 0 {
+		t.Errorf("%+v, %v", res, err)
+	}
+}

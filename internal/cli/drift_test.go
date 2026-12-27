@@ -38,6 +38,9 @@ func setupDrift(t *testing.T) (dir string, down *atomic.Bool, notified *atomic.I
 			if down.Load() {
 				return proto.Envelope{}, errors.New("agent is not connected")
 			}
+			if env.Action != "shell.exec" { // as every agent up to v2.7
+				return proto.Envelope{Error: &proto.Error{Code: "unsupported_action", Message: env.Action}}, nil
+			}
 			p, err := proto.DecodePayload[proto.ExecPayload](env.Payload)
 			if err != nil {
 				return proto.Envelope{}, err
@@ -170,5 +173,32 @@ func TestDriftReadsOlderBaselines(t *testing.T) {
 	mustWrite(t, latin, "tea\xe9\n", 0o600)
 	if r := runExecFleet(t, dir, "drift", "web"); !errors.Is(r.err, errDrift) || !strings.Contains(r.stdout, "CHANGED  "+latin) {
 		t.Fatalf("err = %v\n%s", r.err, r.stdout)
+	}
+}
+
+// What Fleet could be led to is not looked at, which is no drift.
+func TestDriftDoesNotLookEverywhere(t *testing.T) {
+	dir, _, notified := setupDrift(t)
+	files := t.TempDir()
+	a, shared := filepath.Join(files, "a.conf"), filepath.Join(files, "shared")
+	b := filepath.Join(shared, "b.conf")
+	mustWrite(t, a, "one\n", 0o600)
+	if err := os.Mkdir(shared, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, b, "two\n", 0o600)
+	r := runExecFleet(t, dir, "drift", "capture", "web", "--paths", a+","+b)
+	if r.err != nil || !strings.Contains(r.stdout, "captured "+a+" (4 bytes)\n") {
+		t.Fatalf("%v\n%s", r.err, r.combined)
+	}
+	if err := os.Chmod(shared, 0o777); err != nil { // #nosec G302 -- what the test is about
+		t.Fatal(err)
+	}
+	r = runExecFleet(t, dir, "drift", "web")
+	if r.exitCode != 2 || errors.Is(r.err, errDrift) || !strings.Contains(r.stdout, "unchanged  "+a) || !strings.Contains(r.stdout, "unknown  "+b+" (") || !strings.Contains(r.stdout, "another user can change") || notified.Load() != 0 {
+		t.Fatalf("exit %d, %v, %d notifications\n%s", r.exitCode, r.err, notified.Load(), r.combined)
+	}
+	if r := runExecFleet(t, dir, "drift", "capture", "web", "--paths", b); r.err == nil || !strings.Contains(r.err.Error(), "another user can change") {
+		t.Errorf("%v", r.err)
 	}
 }

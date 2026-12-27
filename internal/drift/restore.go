@@ -23,8 +23,16 @@ var (
 	ErrUnreadable = errors.New("the agent may not read this file, so it is left alone")
 )
 
-// Restore writes a file as it was captured. The change goes back by itself
-// unless somebody keeps it. There is no item when the file was so already.
+// NotRestoredError says why only a person can put a file right.
+type NotRestoredError struct{ Reason string }
+
+func (e *NotRestoredError) Error() string { return e.Reason }
+
+// Restore writes a file as it was captured. The change goes back by itself unless
+// somebody keeps it. There is no item when the file was so already.
+//
+// A link is neither made nor taken away: a file is written where one was
+// captured and still is, or into the one that the same link leads to.
 func Restore(ctx context.Context, app *core.App, k *guards.Keeper, server, path string, entry core.BaselineEntry, after time.Duration) (*guards.Item, error) {
 	if !Exact(entry.Content) || core.HashContent(entry.Content) != entry.SHA256 {
 		return nil, ErrPartial
@@ -32,6 +40,17 @@ func Restore(ctx context.Context, app *core.App, k *guards.Keeper, server, path 
 	now, err := Look(ctx, app, server, path, entry)
 	if err != nil || now.State == Unchanged {
 		return nil, err
+	}
+	switch {
+	case now.State == Unknown:
+		return nil, &NotRestoredError{"nothing was written: " + now.Why}
+	case now.State == Missing && entry.Link != "":
+		return nil, &NotRestoredError{"it was a link to " + entry.Link + ", which has to be put right by hand"}
+	case now.State == Changed && entry.Whole() && now.Link != entry.Link:
+		if entry.Link == "" {
+			return nil, &NotRestoredError{"there is a link to " + now.Link + " in its place now, which has to be taken away by hand"}
+		}
+		return nil, &NotRestoredError{"it was a link to " + entry.Link + ", which has to be put right by hand"}
 	}
 	edit := core.EditRequest{Path: path, Replace: true, Content: []byte(entry.Content), BaseSHA256: now.Sum, UndoID: strings.ToLower(rand.Text()), AuditAs: "drift.restore"}
 	if now.State == Missing {
