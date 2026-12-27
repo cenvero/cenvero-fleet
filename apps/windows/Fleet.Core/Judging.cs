@@ -107,6 +107,16 @@ public sealed record Problem(IReadOnlyList<string> Servers, Insight Insight, boo
         return text[(at + InUse.Length)..].TrimStart('.', ' ');
     }
 
+    /// <summary>What it is as a sentence beside the name of the server: "Will be full in about 3 days".</summary>
+    public static string Plain(Insight insight, Server server)
+    {
+        var text = insight.Title;
+        if (text.StartsWith(server.Name + " ", StringComparison.Ordinal)) text = text[(server.Name.Length + 1)..];
+        if (text.EndsWith(" on " + server.Name, StringComparison.Ordinal)) text = text[..^(server.Name.Length + 4)];
+        text = text.Replace($" of {server.Name} ", " ", StringComparison.Ordinal);
+        return text.Length > 0 ? char.ToUpperInvariant(text[0]) + text[1..] : text;
+    }
+
     /// <summary>What it is, without the name that stands beside it, and with the reading if there is one.</summary>
     public static string Title(Insight insight, Server server)
     {
@@ -218,7 +228,8 @@ public static class Plainly
         _ => $"{sentences[0]}, and {(sentences[1].StartsWith("The ", StringComparison.Ordinal) ? "t" + sentences[1][1..] : sentences[1])}",
     };
 
-    private static string Sentence(Problem problem)
+    /// <summary>A problem as one sentence, with the name of the server.</summary>
+    public static string Sentence(Problem problem)
     {
         if (problem.IsLost) return problem.Servers.Count > 1 ? problem.Text : $"{problem.Name} stopped answering{(problem.At is { } at ? $" at {Wording.Clock(at)}" : "")}";
         return problem.Insight.Title.Contains(problem.Name, StringComparison.Ordinal) ? problem.Insight.Title : $"{problem.Insight.Title} on {problem.Name}";

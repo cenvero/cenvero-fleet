@@ -32,11 +32,10 @@ internal sealed record FolderSpot(string Server, string Path)
 public sealed partial class SyncsView : FeaturePart
 {
     public SyncsView() : base("Folders kept the same", new(
-        new("name", "Name", 130, 0.5, sorts: false), new("from", "From", 150, 1, leaves: 2, sorts: false), new("to", "To", 150, 1, leaves: 1, sorts: false), new("state", "State", 160, 0.5, sorts: false), new("files", "Files", 60, right: true, leaves: 3, sorts: false)), "syncs") =>
+        new("name", "Name", 130, 0.5, sorts: false), new("way", "From and to", 220, 1, leaves: 1, sorts: false), new("state", "State", 180, right: true, sorts: false)), "syncs") =>
         Sheet.Empty = Bars.Beginning("No folders yet", "Fleet can keep a folder on this PC and one on a server the same. Whatever changes on one side is copied to the other at once", Pane.Act("Keep a folder the same", null, Make));
 
     public override string? New => "Keep a folder the same";
-    protected override string? First => Features.Syncs.FirstOrDefault()?.Id;
     public override void Make() => _ = Main.Present(new SyncDialog());
 
     private static string Called(Feature.Sync item) => string.IsNullOrEmpty(item.Name) ? item.Local.TrimEnd('\\', '/') is var path ? path[(path.LastIndexOfAny(['\\', '/']) + 1)..] : item.Local : item.Name;
@@ -52,16 +51,9 @@ public sealed partial class SyncsView : FeaturePart
         var state = State(item);
         return new SheetRow(item.Id, $"{Called(item)} {state} {item.Files}", $"{Called(item)}: {from.Path} on {from.Spoken} to {to.Path} on {to.Spoken}. {state}", () =>
         [
-            Cell.Named(Sign(item), Called(item)), Place(from), Place(to), Cell.Text(state, item.State switch { "failed" => "InkRed", "held" => "InkAmber", _ => "InkText2" }), Cell.Text(item.Files is { } count ? $"{count}" : "–", right: true),
+            Cell.Named(Sign(item), Called(item)), Cell.Tip(Cell.Text($"{from.Title} → {to.Title}"), $"{from.Title}: {from.Path}\n{to.Title}: {to.Path}"), Cell.Text(state, item.State switch { "failed" => "InkRed", "held" => "InkAmber", _ => "InkText2" }, right: true),
         ]);
     })]);
-
-    private static TextBlock Place(FolderSpot spot)
-    {
-        var words = Cell.Text(spot.Path, code: true);
-        ToolTipService.SetToolTip(words, $"{spot.Title}: {spot.Path}");
-        return words;
-    }
 
     protected override (string, string, Func<IEnumerable<UIElement?>>) About(string? picked)
     {
@@ -82,7 +74,7 @@ public sealed partial class SyncsView : FeaturePart
             Pane.Part("The way", Pane.Pairs([("From", from.Title, false), ("Folder", from.Path, true), ("To", to.Title, false), ("Its folder", to.Path, true)])),
             Pane.Part("How", Pane.Pairs(
             [
-                ("Deletes", item.NoDelete ? "Never" : $"What is gone on {from.Spoken}", false), ("Restart", item.Keep ? "Goes on after it" : "Ends with it", false), ("Last change", item.Last is { } at ? Wording.Ago(at, Model.Now) : "", false),
+                ("Deletes", item.NoDelete ? "Never" : $"What is gone on {from.Spoken}", false), ("Files", item.Files is { } count ? $"{count}" : "", false), ("Restart", item.Keep ? "Goes on after it" : "Ends with it", false), ("Last change", item.Last is { } at ? Wording.Ago(at, Model.Now) : "", false),
                 ("Left alone", item.Skipped is > 0 and var some ? $"{some} links and the like" : "", false),
             ])),
         ]);

@@ -10,7 +10,7 @@
     <UserControl.Resources>
         <CollectionViewSource x:Name="Source" IsSourceGrouped="True" />
         <DataTemplate x:Key="ServerRow" x:DataType="v:ServerLine">
-            <c:Cells Height="37" Columns="{x:Bind Columns}" Reach="{x:Bind Reach, Mode=OneWay}" AutomationProperties.Name="{x:Bind Spoken, Mode=OneWay}">
+            <c:Cells Height="{x:Bind High, Mode=OneWay}" Columns="{x:Bind Columns, Mode=OneWay}" Reach="{x:Bind Reach, Mode=OneWay}" AutomationProperties.Name="{x:Bind Spoken, Mode=OneWay}">
                 <Grid ColumnSpacing="9">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
@@ -20,9 +20,9 @@
                     <TextBlock Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource RowName}" Text="{x:Bind Name, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind Name, Mode=OneWay}" />
                 </Grid>
                 <TextBlock VerticalAlignment="Center" Foreground="{x:Bind RoleInk, Mode=OneWay}" Style="{StaticResource Plain}" Text="{x:Bind Role, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind Role, Mode=OneWay}" />
-                <c:Gauge Of="{x:Bind Name, Mode=OneWay}" Reading="{x:Bind Cpu, Mode=OneWay}" />
-                <c:Gauge Of="{x:Bind Name, Mode=OneWay}" Reading="{x:Bind Memory, Mode=OneWay}" />
-                <c:Gauge Of="{x:Bind Name, Mode=OneWay}" Reading="{x:Bind Disk, Mode=OneWay}" />
+                <c:Gauge IsFigure="{x:Bind IsSimple, Mode=OneWay}" Of="{x:Bind Name, Mode=OneWay}" Reading="{x:Bind Cpu, Mode=OneWay}" />
+                <c:Gauge IsFigure="{x:Bind IsSimple, Mode=OneWay}" Of="{x:Bind Name, Mode=OneWay}" Reading="{x:Bind Memory, Mode=OneWay}" />
+                <c:Gauge IsFigure="{x:Bind IsSimple, Mode=OneWay}" Of="{x:Bind Name, Mode=OneWay}" Reading="{x:Bind Disk, Mode=OneWay}" />
                 <c:FineLine Height="18" VerticalAlignment="Center" Series="{x:Bind Day, Mode=OneWay}" />
                 <TextBlock VerticalAlignment="Center" Foreground="{x:Bind UpdatesInk, Mode=OneWay}" HorizontalTextAlignment="Right" Style="{StaticResource Plain}" Text="{x:Bind Updates, Mode=OneWay}" Typography.NumeralAlignment="Tabular" />
                 <TextBlock VerticalAlignment="Center" Foreground="{ThemeResource InkText2}" Style="{StaticResource Plain}" Text="{x:Bind Platform, Mode=OneWay}" />

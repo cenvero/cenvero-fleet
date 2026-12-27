@@ -127,6 +127,8 @@ public sealed class JudgingTests
         Assert.Equal(("Your server needs you", "backup-01 does not answer"), Plainly.Fleet(servers[1..2], []));
         Assert.Equal(("Both servers need you", both), Plainly.Fleet(servers[..2], problems));
         Assert.Equal(["Your server needs you", "Both servers need you", "All three servers need you"], new[] { 1, 2, 3 }.Select(n => Plainly.Fine(0, n)));
+        string Plain(string title) => Problem.Plain(new("i", "db-01", InsightKind.Alert, title, "", [], []), Server("db-01"));
+        Assert.Equal(["Will be full in about 3 days", "The CPU is busy", "Nginx has failed", "Db-012 is slow"], new[] { "db-01 will be full in about 3 days", "The CPU of db-01 is busy", "nginx has failed on db-01", "db-012 is slow" }.Select(Plain));
         Assert.Equal("a is slow, and the CPU of b is busy", Plainly.Both(["a is slow", "The CPU of b is busy", "never said"]));
         Assert.All(new[] { InsightKind.Offline, InsightKind.DiskFull, InsightKind.Memory, InsightKind.ServiceFailed }, kind => Assert.NotNull(Advice.Of(kind)));
         Assert.Null(Advice.Of(InsightKind.Update));

@@ -5,21 +5,6 @@ using Fleet.App.Controls;
 
 namespace Fleet.App.Views;
 
-/// <summary>Who may do what with Fleet, and what has been done.</summary>
-public sealed partial class SecurityPage : TabsPage
-{
-    private static AppModel Model => MainWindow.Current.Model;
-
-    public SecurityPage() : base("Security",
-    [
-        new("access", "Access", () => Model.Has("tokens"), () => Model.Features.Tokens.Count, () => new AccessView()),
-        new("secrets", "Secrets", () => Model.Has("secrets"), () => Model.Features.Secrets.Count, () => new SecretsView()),
-        new("rules", "Rules", () => Model.Has("rules"), () => Model.Features.Rules.Count, () => new RulesView()),
-        new("keys", "Keys", () => Model.Has("keys"), () => 0, () => new KeysView()),
-        new("log", "Audit log", () => Model.Has("log"), () => 0, () => new LogView()),
-    ]) { }
-}
-
 /// <summary>Everybody and everything that has a way in, and how far it goes.</summary>
 public sealed partial class AccessView : FeaturePart
 {
@@ -27,21 +12,23 @@ public sealed partial class AccessView : FeaturePart
     private string asked = "";
 
     public AccessView() : base("Access", new(
-        new("name", "Name", 130, 0.4, sorts: false), new("for", "For", 80, leaves: 3, sorts: false), new("may", "May", 150, 1, sorts: false),
-        new("servers", "Servers", 110, 0.5, leaves: 2, sorts: false), new("expires", "Expires", 80, right: true, sorts: false), new("used", "Last used", 100, right: true, leaves: 1, sorts: false)), "tokens") =>
+        new("who", "Who", 200, 0.4, sorts: false), new("may", "May", 220, 1, sorts: false), new("ends", "Ends", 100, right: true, sorts: false)), "tokens") =>
         Sheet.Empty = Bars.Beginning("No access granted", "Give access to selected servers and commands");
 
     public override string? New => "New access";
-    protected override string? First => Features.Tokens.FirstOrDefault()?.Prefix;
+    protected override string Purpose => "Lets another person, a script or an AI agent use Fleet, with only what you tick";
     public override void Make() => _ = Main.Present(new NewAccessDialog());
+
+    private string Where(Feature.Token token) => token.Where(Model.Grouped) is { Length: > 0 } names ? names : "all servers";
 
     protected override void Show() => Sheet.Show([.. Features.Tokens.Select(token =>
     {
+        var where = Where(token);
         var (rights, expiry, last) = (token.Rights, token.Expiry(Model.Now), token.Use?.Last is { } at ? Wording.Ago(at, Model.Now) : "never");
-        return new SheetRow(token.Prefix, $"{token.Name} {rights.Short} {token.Where} {expiry} {last}", $"{token.Name}, {token.Who}. May: {string.Join(", ", rights.May)}. On {token.Where}. Ends {expiry}, last used {last}", () =>
+        return new SheetRow(token.Prefix, $"{token.Name} {rights.Short} {where} {expiry} {last}", $"{token.Name}, {token.Who}. May: {string.Join(", ", rights.May)}. On {where}. Ends {expiry}, last used {last}", () =>
         [
-            Cell.Text(token.Name, "InkText", strong: true), Cell.Text(token.Who), Cell.Text(rights.Short, "InkText"), Cell.Text(token.Where),
-            Cell.Text(expiry, token.IsOver(Model.Now) || token.Expires is null ? "InkAmber" : "InkText", right: true), Cell.Text(last, "InkText3", right: true),
+            Cell.Named(null, token.Name, token.Who), Cell.Tip(Cell.Text($"{rights.Short}, on {where}"), string.Join('\n', rights.May)),
+            Cell.Tip(Cell.Text(expiry, token.IsOver(Model.Now) || token.Expires is null ? "InkAmber" : "InkText2", right: true), $"Last used: {last}"),
         ]);
     })]);
 
@@ -68,7 +55,7 @@ public sealed partial class AccessView : FeaturePart
             new StackPanel { Margin = new Thickness(0, 0, 0, 16), Children = { Pane.Title(token.Name), Pane.Words($"{token.Who}, made {Wording.Day(token.Created)}") } },
             Pane.Part("May", [.. rights.May.Count == 0 ? [Pane.Words("Nothing")] : rights.May.Select(m => (UIElement?)Pane.Line(m)), .. secrets.Select(s => Pane.Line("Use the secret", s))]),
             mayNot.Count == 0 ? null : Pane.Part("May not", mayNot.Select(m => Pane.Line(m, ink: "InkText2"))),
-            Pane.Part("Where", Pane.Words(token.Where, "InkText")),
+            Pane.Part("Where", Pane.Words(Where(token) is "all servers" ? "All servers" : Where(token), "InkText")),
             token.Use is not { } use ? null : Pane.Part(use.Count == 1 ? "Used once" : $"Used {use.Count} times",
             [
                 .. entries.Take(5).Select(e => Pane.Event(e.Action, e.Server ?? "", Wording.Moment(e.At, Model.Now), null, () => Main.Go("log"))),
@@ -98,7 +85,7 @@ internal sealed partial class NewAccessDialog : FormDialog
 {
     private readonly HashSet<string> rights = [], secrets = [], groups = [];
     private IReadOnlyList<string> servers = [];
-    private IReadOnlyList<Feature.TagGroup> known = [];
+    private IReadOnlyList<ServerGroup> Known => Main.Model.Grouped;
     private string name = "", kind = "person", extent = "look", place = "servers", value = "";
     private int days = 30;
     private readonly TextBox called;
@@ -135,28 +122,20 @@ internal sealed partial class NewAccessDialog : FormDialog
         Opened += (_, _) => called.Focus(FocusState.Programmatic);
         // The value is nowhere else, so it is not kept longer than it is shown.
         Closed += (_, _) => value = "";
-        ReadGroups();
     }
 
     private static OfferChoice Choice(string id, string title) => new() { Id = id, Title = title };
 
-    private async void ReadGroups()
-    {
-        if (Main.Model.IsDemo) known = DemoFeatures.Groups;
-        else if (Main.Model.Client is { } client && Main.Model.Has("tags")) try { known = await client.TagGroups(); } catch (FleetError) { return; }
-        ShowPlaces();
-    }
-
     private void ShowPlaces()
     {
         List<OfferChoice> choices = [Choice("servers", "Servers"), Choice("all", "All servers")];
-        if (known.Count > 0) choices.Insert(1, Choice("groups", "Groups"));
+        if (Known.Count > 0) choices.Insert(1, Choice("groups", "Groups"));
         places.Content = Fields.Switch(choices, place, id => { place = id; Changed(); }, "Where");
         where.Children.Clear();
-        foreach (var group in known)
+        foreach (var group in Known)
         {
-            var count = group.Servers?.Count ?? 0;
-            where.Children.Add(Inputs.Tick(group.Name, groups.Contains(group.Expr), on => { if (on) groups.Add(group.Expr); else groups.Remove(group.Expr); Changed(); }, $"{(count == 1 ? "1 server" : $"{count} servers")}, and those that join later"));
+            var (count, tags) = (group.Servers.Count, group.Tag.Expression);
+            where.Children.Add(Inputs.Tick(group.Name, groups.Contains(tags), on => { if (on) groups.Add(tags); else groups.Remove(tags); Changed(); }, $"{(count == 1 ? "1 server" : $"{count} servers")}, and those that join later"));
         }
     }
 

@@ -14,18 +14,18 @@ public sealed partial class ScriptsView : FeaturePart
     private ScriptForm? form;
 
     public ScriptsView() : base("Scripts", new(
-        new("name", "Name", 170, 0.6, sorts: false), new("title", "Title", 150, 1, leaves: 1, sorts: false), new("lines", "Lines", 60, right: true, leaves: 2, sorts: false), new("changed", "Changed", 120, right: true, sorts: false)), "scripts") =>
+        new("title", "What it does", 220, 1, sorts: false), new("name", "Name", 220, right: true, leaves: 1, sorts: false)), "scripts") =>
         Sheet.Empty = Bars.Beginning("No scripts", "Save commands to run again on the servers you choose", Pane.Act("New script", null, Make));
 
     public override string? New => "New script";
-    protected override string? First => Features.Scripts.FirstOrDefault()?.Name;
+    protected override string Purpose => "Commands you keep, to run them on servers you choose";
     public override void Make() => Fill(new ScriptForm(null, Close));
 
     protected override void Show() => Sheet.Show([.. Features.Scripts.Select(item =>
     {
         var ago = item.Changed is { } at ? Wording.Ago(at, Model.Now) : "–";
         return new SheetRow(item.Name, $"{item.Title} {item.Lines} {ago}", $"{item.Heading}, {item.Name}, {(item.Lines == 1 ? "1 line" : $"{item.Lines} lines")}, changed {ago}", () =>
-            [Cell.Text(item.Name, "InkText", code: true), Cell.Text(item.Title ?? ""), Cell.Text(item.Lines is { } lines ? $"{lines}" : "–", "InkText", right: true), Cell.Text(ago, "InkText3", right: true)]);
+            [Cell.Text(item.Heading, "InkText", strong: true), Cell.Tip(Cell.Text(item.Name, "InkText3", right: true, code: true), $"Changed {ago}")]);
     })]);
 
     protected override (string, string, Func<IEnumerable<UIElement?>>) About(string? picked)

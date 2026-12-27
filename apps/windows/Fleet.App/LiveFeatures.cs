@@ -90,6 +90,7 @@ internal static partial class LiveTest
         await client.StartBackgroundJob(new(name, "Small website", $"echo begun; while true; do printf 'HTTP/1.0 200 OK\\r\\n\\r\\nthrough the tunnel' | nc -l -p {port} -s 127.0.0.1; done"));
         await Until("a background job runs", () => features.Jobs is [{ Status: "running", Name: "Small website" }, ..], Jobs);
         await Until("and is among what goes on", () => features.Now.Any(n => n.Kind == "job"), () => string.Join(" | ", features.Now));
+        Check("a job can be picked", Snapshots.Choose(window));
         await Until("the page shows what it prints", () => Texts(window.Content).Any(t => t.Contains("begun", StringComparison.Ordinal)), () => "no output");
         await Look(window, "13-jobs");
 
@@ -105,6 +106,7 @@ internal static partial class LiveTest
         Check("a page can be read through it", page == "through the tunnel", $"{page}, {tunnel}");
         await Until("the overview counts it", () => features.Glance.Tunnels?.Open == 1, () => $"{features.Glance}");
         window.Go("tunnels");
+        Snapshots.Choose(window);
         await Look(window, "11-tunnels");
         // The small Linux system here cannot say what listens on it, but the others can.
         var other = model.Servers.First(s => s.Name != name).Name;
@@ -151,6 +153,7 @@ internal static partial class LiveTest
         await client.RunSchedule(name, "live-clean", yes: false);
         await Until("it can be run right now", () => Mine() is { } item && features.Runs(item) is [{ IsOver: true, Failed: false }], () => string.Join(" | ", features.Jobs));
         window.Go("schedules");
+        Snapshots.Choose(window);
         await Look(window, "13b-schedules");
         await client.RemoveSchedule(name, "live-clean");
         await Until("and removed", () => Mine() is null, All);
@@ -210,7 +213,7 @@ internal static partial class LiveTest
         await Until("the token is shown", () => Find<Button>(window, "Copy the token") is not null, () => string.Join(", ", Texts(window.open ?? window.Content).Take(30)));
         await Look(window, "14b-token");
         window.open?.Hide();
-        await Until("it may look and nothing else", () => features.Tokens is [{ Name: "By hand", Rights.Short: "Read only", Where: "All servers" }], () => string.Join(" | ", features.Tokens));
+        await Until("it may look and nothing else", () => features.Tokens is [{ Name: "By hand", Rights.Short: "Read only" } only] && only.Where([]).Length == 0, () => string.Join(" | ", features.Tokens));
         foreach (var made in features.Tokens) await client.RevokeToken(made.Prefix);
         await Until("it can be revoked", () => features.Tokens.Count == 0, () => string.Join(" | ", features.Tokens));
 
@@ -229,6 +232,7 @@ internal static partial class LiveTest
         await Tries("and nothing else", false, worker, "logs", name);
         await Until("its use is counted", () => features.Tokens.FirstOrDefault(t => t.Name == "Runs commands")?.Use?.Count > 0, () => string.Join(" | ", features.Tokens.Select(t => t.Use)));
         window.Go("access");
+        Snapshots.Choose(window);
         await Look(window, "14-access");
         if (features.Tokens.FirstOrDefault(t => t.Name == "Runs commands") is { } gone) await client.RevokeToken(gone.Prefix);
         await Tries("a revoked access is worth nothing", false, worker, "exec", name, "echo no");
@@ -255,7 +259,7 @@ internal static partial class LiveTest
         window.Terminals?.Close(name);
         window.Go("terminal");
         await Press(window, "See the rules");
-        await Until("and leads to the rules", () => (window.Page as SecurityPage)?.Chosen == "rules", () => $"{window.Page}");
+        await Until("and leads to the rules", () => window.Page is RulesView, () => $"{window.Page}");
         window.Go("rules");
         await Look(window, "15-rules");
         await Press(window, "Remove live-test-asks");
@@ -279,6 +283,7 @@ internal static partial class LiveTest
         var proof = await client.ProveLog();
         Check("nobody has changed the log", !proof.Supported || proof.Intact, $"{proof} {string.Join(' ', proof.Problems ?? [])}");
         window.Go("log");
+        await Until("the log is read", () => Snapshots.Choose(window), () => string.Join(" | ", Texts(window.Content).TakeLast(20)));
         await Look(window, "17-log");
         await client.RemoveSecret("live-password");
         await Until("a secret can be removed", () => features.Secrets.Count == 0, () => string.Join(" | ", features.Secrets));
@@ -328,10 +333,25 @@ internal static partial class LiveTest
         Write("watched.conf", "one\n3\nthree\n");
         await client.CheckFiles(name);
         await Until("another change is noticed", () => features.WatchedOn(name)?.Files is [{ State: "changed" }], Watched);
-        Check("the old file can be put back", await client.RestoreFile(name, there + "/watched.conf", yes: true) && File.ReadAllText(Path.Combine(place, "watched.conf")) == "one\n2\nthree\n", File.ReadAllText(Path.Combine(place, "watched.conf")));
+        Check("the old file can be put back", (await client.RestoreFile(name, there + "/watched.conf", yes: true)).Changed && File.ReadAllText(Path.Combine(place, "watched.conf")) == "one\n2\nthree\n", File.ReadAllText(Path.Combine(place, "watched.conf")));
         await Until("and that waits to be kept, too", () => features.Waiting.Count == 1, () => string.Join(" | ", features.Guards));
         if (features.Waiting is [var change, ..]) await client.KeepGuard(change.Id);
         await client.WatchFiles(name, []);
+
+        // The disks of this PC have no permissions of that kind, so this file is in the Linux system itself.
+        const string config = "/etc/fleet-live.conf";
+        async Task<string> There(string command) { var (code, said) = await Fleet("", ["exec", name, command]); return $"{code} {said}"; }
+        await There($"echo one > {config}; chmod 644 {config}");
+        await client.WatchFiles(name, [config]);
+        await Until("a file of the system is watched", () => features.WatchedOn(name)?.Files is [{ IsAsItWas: true, ContentOnly: false }], Watched);
+        var changed = await There($"chmod 0666 {config}");
+        await client.CheckFiles(name);
+        await Until("it is noticed that everybody may write to it", () => features.WatchedOn(name)?.Files is [{ CanBeDecided: true, Changes: [var said, ..] }] && said.Contains("everybody may write", StringComparison.Ordinal), () => $"{Watched()} {changed}");
+        await Until("the page says it in words", () => Texts(window.Content).Any(t => t.StartsWith("Everybody may write", StringComparison.Ordinal)), () => string.Join(" | ", Texts(window.Content).TakeLast(30)));
+        await Look(window, "19c-permissions");
+        await client.AcceptFile(name, config);
+        await client.WatchFiles(name, []);
+        await There($"rm {config}");
 
         Write("pc/same.txt", "the same"); Write("server/same.txt", "the same");
         Write("pc/index.html", "new"); Write("server/index.html", "older"); Write("pc/more.txt", "only here");
@@ -350,6 +370,7 @@ internal static partial class LiveTest
         window.Go("files");
         (window.Page as FilesPage)?.Same(true);
         await Until("the page shows it", () => Texts(window.Content).Contains("Live"), () => string.Join(", ", Texts(window.Content).Take(40)));
+        Snapshots.Choose(window);
         await Look(window, "19b-same");
         if (features.Syncs is [{ Id: var id }])
         {
@@ -361,6 +382,97 @@ internal static partial class LiveTest
         Check("the files stay", ReadThere("more.txt") == "only here");
         (window.Page as FilesPage)?.Same(false);
         try { Directory.Delete(place, recursive: true); } catch (IOException) { /* it is a temporary folder */ }
+    }
+
+    /// <summary>Two servers make a group, which gets another name and goes again. Their other tags stay.</summary>
+    private static async Task UseGroups(MainWindow window)
+    {
+        var model = window.Model;
+        Check("the daemon offers tags", model.Has("tags"));
+        List<string> names = [.. model.Servers.Select(s => s.Name).Order(StringComparer.Ordinal).Take(2)];
+        var before = model.Servers.ToDictionary(s => s.Name);
+        string All() => $"{string.Join(" | ", model.Servers.Select(s => $"{s.Name} {s.Group} {string.Join(',', s.Tags.Select(t => $"{t.Key}={t.Value}"))}"))}, {window.Page} {model.Notice?.Text}";
+        List<string>? In(string group) => model.Grouped.FirstOrDefault(g => g.Name == group)?.Servers.Select(s => s.Name).Order(StringComparer.Ordinal).ToList();
+
+        window.NewGroup(names);
+        await Until("a new group can be named", () => Find<TextBox>(window, "Name") is not null, () => "no field");
+        Type(window, "Name", "Live group");
+        await Look(window, "28-new-group");
+        await Press(window, "Create group");
+        await Until("two servers make a group, and its page opens", () => In("Live group")?.SequenceEqual(names) == true && window.ChosenEntry == "group:Live group", All);
+        Check("their other tags stay", before.Values.All(was => was.Tags.All(t => model.Server(was.Name)?.Tags.GetValueOrDefault(t.Key) == t.Value)), All());
+        await Look(window, "28b-group");
+        window.EditGroup("Live group");
+        await Until("it can be changed", () => window.open is GroupDialog { IsLoaded: true }, All);
+        Type(window, "Name", "Other group");
+        await Press(window, "Save");
+        await Until("it has another name", () => In("Other group")?.SequenceEqual(names) == true && In("Live group") is null && window.ChosenEntry == "group:Other group", All);
+        model.Move([names[1]], null);
+        await Until("a server can leave its groups", () => In("Other group")?.SequenceEqual([names[0]]) == true && model.Server(names[1])?.Group == GroupTag.Without, All);
+        await model.Retag(new Dictionary<string, TagSet> { [names[1]] = before[names[1]].Tags });
+        window.EditGroup("Other group");
+        await Until("it can be deleted", () => window.open is GroupDialog { IsLoaded: true }, All);
+        await Press(window, "Delete the group");
+        await Until("which asks first", () => window.open is { IsLoaded: true } and not GroupDialog, All);
+        await Press(window, "Delete the group");
+        await Until("without it all is as it was", () => model.Servers.All(s => s.Group == before[s.Name].Group && s.Tags.Equals(before[s.Name].Tags)) && window.ChosenEntry == "servers", All);
+
+        window.EditTags(names[0]);
+        await Press(window, "Add a tag");
+        await Until("a tag can be typed", () => window.open is TagDialog { IsLoaded: true }, All);
+        window.open?.Hide();
+        await Until("the dialog is gone", () => window.open is null, All);
+
+        foreach (var place in Places.All.Where(p => p.IsOffered(model)))
+        {
+            window.Go(place.Id);
+            await Task.Delay(60);
+            Check($"the side bar leads to {place.Title}", window.ChosenEntry == place.Id && window.Entries.Contains(place.Id), $"{window.ChosenEntry}, {window.Page}");
+        }
+        Check("this fleet has all of it", Places.All.All(p => p.IsOffered(model)), string.Join(' ', Places.All.Where(p => !p.IsOffered(model)).Select(p => p.Id)));
+        window.Go("health");
+        await Until("the health of all servers is on one page", () => (model.Features.Health.Servers?.Count ?? 0) >= before.Count && model.Servers.All(s => Texts(window.Page!).Contains(s.Name)), () => string.Join(", ", Texts(window.Page!)), 60);
+        await Look(window, "29-health");
+        window.Go("home");
+        await Look(window, "29b-everything");
+    }
+
+    /// <summary>A text file is changed as a person does it, and what somebody else has written is not lost.</summary>
+    private static async Task UseEditing(MainWindow window, FleetClient client, string name)
+    {
+        var place = Directory.CreateTempSubdirectory("fleet text ü ").FullName;
+        var file = Path.Combine(place, "settings.txt");
+        string All() => $"{string.Join(" | ", Texts(window.open ?? window.Content).Take(20))} {window.Model.Notice?.Text}";
+        await File.WriteAllTextAsync(file, "grüße\r\ntwo\r\n");
+        TextBox? Field() => Find<TextBox>(window, "Text of the file");
+        var reading = window.Read(name, new FileEntry("settings.txt", file, false, false, 12, ""));
+        await Press(window, "Change");
+        await Until("a text file can be changed", () => Field() is { IsReadOnly: false }, All);
+        Type(window, "Text of the file", "grüße\rtwo\rthree\r");
+        await Look(window, "28c-editing");
+        await Press(window, "Save");
+        await Until("and is saved with its own ends of lines", () => File.ReadAllText(file) == "grüße\r\ntwo\r\nthree\r\n", () => File.ReadAllText(file) + All());
+        await Until("then it is only read again", () => Field() is { IsReadOnly: true }, All);
+        await Press(window, "Change");
+        await Until("it can be changed once more", () => Field() is { IsReadOnly: false }, All);
+        await File.WriteAllTextAsync(file, "somebody else\r\n");
+        Type(window, "Text of the file", "mine\r");
+        await Press(window, "Save");
+        await Until("what somebody else has written is not lost", () => Texts(window.open!).Any(t => t.StartsWith("Somebody else has changed this file", StringComparison.Ordinal)), All);
+        Check("the file is as they left it", await File.ReadAllTextAsync(file) == "somebody else\r\n" && Field()?.Text == "mine\r", await File.ReadAllTextAsync(file));
+        await Press(window, "Cancel");
+        await Press(window, "Leave without saving");
+        await Until("without saving it is as it is on the server", () => Field() is { IsReadOnly: true, Text: "somebody else\r" or "somebody else\r\n" }, () => $"{Field()?.Text} {All()}");
+        await Press(window, "Done");
+        Check("the window knows that it was changed", await reading.WaitAsync(TimeSpan.FromSeconds(10)));
+
+        await client.Compress(name, place, ["settings.txt"], $"settings.{FilesPanel.Packs}", FilesPanel.Packs);
+        File.Delete(file);
+        await client.Unpack(name, Path.Combine(place, $"settings.{FilesPanel.Packs}"));
+        Check("an archive is unpacked where it is", File.Exists(file) && await File.ReadAllTextAsync(file) == "somebody else\r\n");
+        await window.Model.Transfer(await client.Copy(name, file, "", Path.Combine(place, "moved.txt"), isFolder: false, moves: true));
+        Check("a file moves", File.Exists(Path.Combine(place, "moved.txt")) && !File.Exists(file));
+        Directory.Delete(place, recursive: true);
     }
 
     /// <summary>What has this name, in the window or in what is open above it.</summary>

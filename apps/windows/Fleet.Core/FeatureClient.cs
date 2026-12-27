@@ -56,7 +56,7 @@ public sealed partial class FleetClient
     public async Task<string> CreateToken(Feature.NewToken token) => (await Post("/api/app/tokens/create", token, All.NewToken, All.NewTokenAnswer)).Value;
     public Task RevokeToken(string prefix) => Post("/api/app/tokens/revoke", ("prefix", prefix));
     public async Task<List<Feature.LogEntry>> TokenActivity(string prefix, CancellationToken stop = default) => (await Get("/api/app/tokens/activity", All.LogEntries, stop, ("prefix", prefix))).Entries ?? [];
-    public async Task<List<Feature.TagGroup>> TagGroups(CancellationToken stop = default) => (await Get("/api/app/tags/list", All.TagList, stop)).Groups ?? [];
+    public Task SetTags(IReadOnlyList<string> servers, IReadOnlyDictionary<string, string> tags) => Post("/api/app/tags/set", new Feature.TagOrder(servers, tags), All.TagOrder);
 
     public Task<Feature.Rules> Rules(CancellationToken stop = default) => Get("/api/app/rules/list", All.Rules, stop);
     public Task SaveRules(Feature.Rules rules, Feature.Rules before) => Post("/api/app/rules/save", new Feature.RulesOrder(rules.Never, rules.Ask, rules.Hide, rules.HideUsual, before), All.RulesOrder);
@@ -100,16 +100,17 @@ public sealed partial class FleetClient
     public async Task<Feature.HealthRow?> Doctor(string server, bool again, CancellationToken stop = default) => (again
         ? Read(await connection.Send(HttpMethod.Post, "/api/app/health/doctor", [("server", server)], stop: stop), All.DoctorAnswer)
         : await Get("/api/app/health/doctor", All.DoctorAnswer, stop, ("server", server))).Row;
-    public Task CheckHealth(string server) => Post("/api/app/health/run", ("server", server));
+    /// <summary>Looks at one server, or at all of them.</summary>
+    public Task CheckHealth(string? server = null) => server is null ? Post("/api/app/health/run") : Post("/api/app/health/run", ("server", server));
 
     public Task<Feature.WatchReport> Watched(CancellationToken stop = default) => Get("/api/app/drift/list", All.WatchReport, stop);
-    public Task CheckFiles(string server) => Post("/api/app/drift/check", ("server", server));
+    public Task CheckFiles(string? server = null) => server is null ? Post("/api/app/drift/check") : Post("/api/app/drift/check", ("server", server));
     public Task<Feature.FileDiff> FileDifference(string server, string path, CancellationToken stop = default) => Get("/api/app/drift/diff", All.FileDiff, stop, ("server", server), ("path", path));
     /// <summary>Sets all files that are watched there; none ends it.</summary>
     public Task WatchFiles(string server, IReadOnlyList<string> paths) => Post("/api/app/drift/capture", new Feature.WatchOrder(server, paths), All.WatchOrder);
     public Task AcceptFile(string server, string path) => Post("/api/app/drift/accept", new Feature.FileOrder(server, path), All.FileOrder);
-    /// <summary>Writes the file as it was. That goes back by itself unless it is kept.</summary>
-    public async Task<bool> RestoreFile(string server, string path, bool yes) => (await Post("/api/app/drift/restore", new Feature.FileOrder(server, path, yes), All.FileOrder, All.ChangeAnswer)).Changed;
+    /// <summary>Writes the file as it was. That goes back by itself unless it is kept. The answer can have a note about it.</summary>
+    public Task<Feature.ChangeAnswer> RestoreFile(string server, string path, bool yes) => Post("/api/app/drift/restore", new Feature.FileOrder(server, path, yes), All.FileOrder, All.ChangeAnswer);
 
     public Task<Feature.MachineList> Machines(CancellationToken stop = default) => Get("/api/app/inventory/list", All.MachineList, stop);
     public Task RefreshMachines() => Post("/api/app/inventory/refresh");

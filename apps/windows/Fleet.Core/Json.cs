@@ -33,6 +33,7 @@ namespace Fleet.Core;
 [JsonSerializable(typeof(Api.Places))]
 [JsonSerializable(typeof(Api.Folder))]
 [JsonSerializable(typeof(Api.Preview))]
+[JsonSerializable(typeof(Api.TextFile))]
 [JsonSerializable(typeof(Api.Transfer))]
 [JsonSerializable(typeof(Api.TerminalAnswer))]
 [JsonSerializable(typeof(Api.RunAnswer))]

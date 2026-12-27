@@ -190,6 +190,7 @@ internal static partial class LiveTest
         await Until("it runs, and its answer is there", () => runner is { Ran: "live-hello", Phase: Phase.Done, Answers: [{ Output: "hello again from 42" }] }, () => $"{runner.Phase} {string.Join(" | ", runner.Answers.Select(a => a.Output))} {window.Model.Notice?.Text}");
         await Look(window, "24b-script-ran");
         window.Go("scripts");
+        Check("a script can be picked", Snapshots.Choose(window));
         await Press(window, "Delete…");
         await Agree(window, "deleting it asks first", "Delete");
         await Until("a script can be deleted", () => features.Scripts.Count == 0, All);
@@ -211,7 +212,8 @@ internal static partial class LiveTest
         Type(window, "Ports the firewall lets in", "8443");
         await Press(window, "Save");
         await Until("a template is kept", () => features.Templates.Any(t => t is { Name: "live", Services: 1, Ports: [8443] }), All);
-        ((window.Page as TabsPage)?.Now as TemplatesView)?.Pretend(name);
+        Check("a template can be picked", Snapshots.Choose(window, "live"));
+        (window.Page as TemplatesView)?.Pretend(name);
         await Until("one sees what it would change", () => Find<Button>(window, $"Set up {name} as live") is not null, () => string.Join(" | ", Texts(window.Content).TakeLast(20)), 60);
         var plan = await client.PlanTemplate("live", name);
         Check("step by step", plan is { Changes: > 0, Steps.Count: > 0 } && plan.Steps.TrueForAll(s => s.Title.Length > 0), $"{plan.Changes} {string.Join(" | ", plan.Steps ?? [])}");
@@ -221,8 +223,8 @@ internal static partial class LiveTest
         Check("a template changed meanwhile is not overwritten", await Refused(() => client.SaveTemplate(before with { Description = "Lost" }, before)) == "conflict");
         await Until("a change is kept", () => features.Templates.Any(t => t is { Name: "live", Description: "Changed" }), All);
         // Without a port it only has Fleet look after a service, which any server can.
-        ((window.Page as TabsPage)?.Now as TemplatesView)?.Pretend("");
-        ((window.Page as TabsPage)?.Now as TemplatesView)?.Pretend(name);
+        (window.Page as TemplatesView)?.Pretend("");
+        (window.Page as TemplatesView)?.Pretend(name);
         await Until("only the service is left", () => Texts(window.Content).Contains("One thing changes"), () => string.Join(" | ", Texts(window.Content).TakeLast(20)), 60);
         await Press(window, $"Set up {name} as live");
         await Until("setting it up asks first", () => window.open is { IsLoaded: true }, () => $"{window.open} {window.Model.Notice?.Text}");

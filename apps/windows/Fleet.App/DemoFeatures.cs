@@ -91,10 +91,6 @@ internal static partial class DemoFeatures
         {"server":"stage-01","state":"current"},{"server":"stage-02","state":"current"},{"server":"stage-win","state":"own"},{"server":"web-01","state":"current"},{"server":"web-02","state":"current"},{"server":"web-03","state":"current"}]}
         """, FeatureJson.Default.KeyReport);
 
-    public static readonly IReadOnlyList<Feature.TagGroup> Groups = Read($$$"""
-        {"groups":[{"name":"Production","expr":"env=prod","servers":["db-01","web-01","web-02","web-03","queue-01","cache-01","build-01"]},{"name":"Staging","expr":"env=staging","servers":["stage-01","stage-02","stage-win"]},{"name":"Backups","expr":"env=backup","servers":["backup-01","backup-02"]}]}
-        """, FeatureJson.Default.TagList).Groups!;
-
     public static readonly IReadOnlyList<Feature.LogEntry> LogEntries = Read($$$"""
         {"entries":[{"id":"9","at":"{{{At(-0.0744)}}}","who":"token:Build assistant","action":"Read a log","kind":"exec","server":"build-01","target":"build-01/runner","detail":"unit=runner lines=200"},
         {"id":"8","at":"{{{At(-0.0833)}}}","who":"token:deploy","action":"Asked to run a command","kind":"exec","server":"web-03","target":"web-03","detail":"command=\"apt-mark unhold nginx && apt-get install -y nginx=1.30.2-1\" waits for a yes"},
@@ -120,7 +116,7 @@ internal static partial class DemoFeatures
         """, FeatureJson.Default.HealthReport);
 
     public static readonly Feature.WatchReport Watched = Read($$$"""
-        {"servers":[{"server":"web-01","captured":"{{{At(-300)}}}","checked":"{{{At(-0.2)}}}","files":[{"path":"/etc/nginx/conf.d/shop.conf","state":"changed","seen":"{{{At(-17.6)}}}"},{"path":"/etc/ssh/sshd_config","state":"unchanged"},{"path":"/etc/fstab","state":"unchanged"}]},
+        {"servers":[{"server":"web-01","captured":"{{{At(-300)}}}","checked":"{{{At(-0.2)}}}","files":[{"path":"/etc/nginx/conf.d/shop.conf","state":"changed","seen":"{{{At(-17.6)}}}","changes":["everybody may write to it now (0666, before 0644)"]},{"path":"/etc/nginx/sites-enabled/shop","state":"unchanged","link":"/etc/nginx/sites-available/shop"},{"path":"/etc/ssh/sshd_config","state":"unchanged","content_only":true},{"path":"/etc/fstab","state":"unchanged"}]},
         {"server":"web-02","captured":"{{{At(-300)}}}","checked":"{{{At(-0.2)}}}","files":[{"path":"/etc/nginx/nginx.conf","state":"changed","seen":"{{{At(-20)}}}"}]}]}
         """, FeatureJson.Default.WatchReport);
 

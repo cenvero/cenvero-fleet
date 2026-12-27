@@ -28,6 +28,18 @@ public sealed class Preferences
     public string Playbooks { get; set; } = "fleet";
     /// <summary>Whether the details stand beside the list.</summary>
     public bool Details { get; set; } = true;
+    /// <summary>The sections of the side bar that somebody has folded; all are open at first.</summary>
+    public List<string> Folded { get; set; } = [];
+    /// <summary>Whether what happened lately stands beside the overview.</summary>
+    public bool OverviewMore { get; set; }
+    /// <summary>Whether everything about a server stands beside its summary.</summary>
+    public bool ServerMore { get; set; }
+    /// <summary>Whether the servers are shown with bars, their last day and their updates.</summary>
+    public bool WholeServers { get; set; }
+    /// <summary>Whether the activity begins with how busy every server was.</summary>
+    public bool ActivityLoad { get; set; }
+    /// <summary>Whether what belongs to the server stands beside its terminal.</summary>
+    public bool TerminalAbout { get; set; }
     /// <summary>How large everything is, from 0.85 to 1.4.</summary>
     public double Zoom { get; set; } = 1;
     /// <summary>Columns of the servers that somebody has shown or hidden.</summary>

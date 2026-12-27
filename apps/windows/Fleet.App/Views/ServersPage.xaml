@@ -12,32 +12,26 @@
             <RowDefinition Height="48" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
-        <Grid Padding="20,0,12,0" ColumnSpacing="8">
+        <Grid Padding="20,0,12,0" ColumnSpacing="10">
             <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <TextBox x:Name="Words" Width="240" VerticalAlignment="Center" PlaceholderText="Filter by name, role or system" PreviewKeyDown="WordsKey" TextChanged="Typed" AutomationProperties.Name="Filter" ToolTipService.ToolTip="Filter (Ctrl+F)" />
-            <Border Grid.Column="1" Style="{StaticResource Switch}">
-                <SelectorBar x:Name="Which" Padding="0" SelectionChanged="Chosen" AutomationProperties.Name="Which servers">
-                    <SelectorBarItem Style="{StaticResource SwitchItem}" Text="All" />
-                    <SelectorBarItem Style="{StaticResource SwitchItem}" Text="Problems" />
-                    <SelectorBarItem Style="{StaticResource SwitchItem}" Text="Updates" />
-                </SelectorBar>
-            </Border>
-            <StackPanel Grid.Column="3" VerticalAlignment="Center" Orientation="Horizontal" Spacing="6">
-                <Button x:Name="ColumnsButton" Click="ChooseColumns" Content="Columns" Style="{StaticResource BareButton}" />
-                <Button x:Name="SaveButton" Content="Save as" Style="{StaticResource BareButton}" Visibility="Collapsed">
-                    <Button.Flyout>
-                        <MenuFlyout Placement="BottomEdgeAlignedRight">
-                            <MenuFlyoutItem Click="SaveTable" Tag="csv" Text="Table (CSV)" />
-                            <MenuFlyoutItem Click="SaveTable" Tag="json" Text="JSON" />
-                        </MenuFlyout>
-                    </Button.Flyout>
+            <TextBox x:Name="Words" Width="220" VerticalAlignment="Center" PlaceholderText="Find a server" PreviewKeyDown="WordsKey" TextChanged="Typed" AutomationProperties.Name="Find a server" ToolTipService.ToolTip="By name, by what it does or by its system (Ctrl+F)" />
+            <ContentControl x:Name="Groups" Grid.Column="1" VerticalAlignment="Center" IsTabStop="False" />
+            <Button x:Name="Chip" Grid.Column="2" VerticalAlignment="Center" Click="ShowAll" Style="{StaticResource SoftButton}" Visibility="Collapsed" AutomationProperties.Name="Show all again" ToolTipService.ToolTip="Show all again">
+                <StackPanel Orientation="Horizontal" Spacing="7">
+                    <TextBlock x:Name="ChipText" />
+                    <FontIcon Margin="0,1,0,0" FontSize="9" Glyph="&#xE711;" />
+                </StackPanel>
+            </Button>
+            <StackPanel x:Name="Acts" Grid.Column="4" VerticalAlignment="Center" Orientation="Horizontal" Spacing="6">
+                <Button x:Name="GroupButton" Click="GroupClicked" Style="{StaticResource SoftButton}">
+                    <TextBlock x:Name="GroupText" />
                 </Button>
-                <ContentControl x:Name="As" IsTabStop="False" Visibility="Collapsed" />
             </StackPanel>
         </Grid>
         <v:ServerTable x:Name="Table" Grid.Row="1" />

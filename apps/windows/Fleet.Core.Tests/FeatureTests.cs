@@ -123,7 +123,11 @@ public sealed class FeatureTests
     public void Safety()
     {
         var token = Read("""{"tokens":[{"prefix":"a1b2c3d4","name":"Build assistant","kind":"agent","servers":["build-01"],"groups":[],"allow_commands":["logs"],"deny_commands":[],"allow_secrets":[],"read_only_default":true,"destructive_allowed":false,"scoped":true,"created":"2026-12-26T10:00:00Z","expires":"2027-01-02T14:41:00Z","use":{"count":41,"last":"2026-12-26T09:00:00Z"}}]}""", All.TokenList).Tokens![0];
-        Assert.Equal((41, "AI agent", "build-01", "in 7 days", "Expired"), (token.Use?.Count, token.Who, token.Where, token.Expiry(Now), token.Expiry(Now.AddDays(8))));
+        Assert.Equal((41, "AI agent", "build-01", "in 7 days", "Expired"), (token.Use?.Count, token.Who, token.Where([]), token.Expiry(Now), token.Expiry(Now.AddDays(8))));
+        // A group is called by its name, and tags without one are said as they are.
+        var shop = new Server("a", "", "", "", Health.Ok, null, null, null, "", []).Retag(new TagSet { ["group"] = "shop" });
+        Assert.Equal("Shop, role=db, build-01", (token with { Groups = ["group=shop", "role=db"] }).Where(ServerGroup.Of([shop])));
+        Assert.Equal("""{"servers":["a","b"],"tags":{"group":"Shop","env":""}}""", JsonSerializer.Serialize(new(["a", "b"], new TagSet { ["group"] = "Shop", ["env"] = "" }), All.TagOrder));
         // One from before there were limits says nothing about them.
         Assert.Equal("Everything", Read("""{"prefix":"a","name":"b","scoped":false,"created":"2026-12-26T10:00:00Z"}""", All.Token).Rights.Short);
         var rules = Read("""{"never":["rm -rf /"],"ask":["reboot"],"hide":["pin=\\d+"],"hide_usual":true}""", All.Rules);
@@ -175,6 +179,23 @@ public sealed class FeatureTests
         var machine = Read("""{"servers":[{"server":"web-01","os":"Debian GNU/Linux","os_version":"13","cpu_count":4,"memory_bytes":16777216000,"public_ips":["198.51.100.7"],"private_ips":["10.0.0.5"]}]}""", All.MachineList).Servers![0];
         Assert.Equal(("Debian GNU/Linux 13", null), (machine.System, machine.DiskBytes));
         Assert.Equal(["198.51.100.7", "10.0.0.5"], machine.Addresses);
+    }
+
+    [Fact]
+    public void AWatchedFileSaysWhatIsWithIt()
+    {
+        var files = Read("""
+            {"servers":[{"server":"web-01","files":[
+            {"path":"/a","state":"changed","seen":"2026-12-26T09:15:00Z","changes":["belongs to www-data now, not to root","everybody may write to it now (0666, before 0644)"]},
+            {"path":"/b","state":"unchanged","link":"/c"},{"path":"/d","state":"unchanged","content_only":true},
+            {"path":"/e","state":"changed","why":"The link belongs to ada"},{"path":"/f","state":"unknown","why":"Somebody could have led the name to another file"},{"path":"/g","state":"missing"}]}]}
+            """, All.WatchReport).Servers![0].Files!;
+        Assert.Equal(["belongs to www-data now, not to root", "everybody may write to it now (0666, before 0644)"], files[0].Changes!);
+        Assert.Equal(("/c", null, false, true), (files[1].Link, files[0].Link, files[1].ContentOnly, files[2].ContentOnly));
+        // A link of somebody else is neither right nor put back here, and what could not be looked at is no change.
+        Assert.Equal([true, false, false, false, false, true], files.Select(f => f.CanBeDecided));
+        Assert.Equal([true, false, false, true, false, true], files.Select(f => f.HasChanged));
+        Assert.Equal((true, "Only the content was captured"), Read("""{"changed":true,"guard":{"id":"x"},"note":"Only the content was captured"}""", All.ChangeAnswer) is var answer ? (answer.Changed, answer.Note) : default);
     }
 
     [Fact]

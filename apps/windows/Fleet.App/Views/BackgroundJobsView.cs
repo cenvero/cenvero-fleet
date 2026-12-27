@@ -13,12 +13,12 @@ public sealed partial class BackgroundJobsView : FeaturePart
     /// <summary>What a job has printed is read on while its details are made anew.</summary>
     private JobOutput? output;
 
-    public BackgroundJobsView() : base("Background jobs", new(new("name", "Name", 180, 1, sorts: false), new("server", "Server", 100, 0.3, sorts: false), new("state", "State", 110, 0.2, sorts: false), new("started", "Started", 130, right: true, leaves: 1, sorts: false)), "jobs") =>
+    public BackgroundJobsView() : base("Background jobs", new(new("name", "Name", 180, 1, sorts: false), new("server", "Server", 100, 0.3, sorts: false), new("state", "State", 130, right: true, sorts: false)), "jobs") =>
         Sheet.Empty = Bars.Beginning("No jobs", "Start work on a server and come back to the results");
 
     public override string? New => "New job";
+    protected override string Purpose => "Long commands that go on when you disconnect. Come back later for what they said";
     private List<Feature.BackgroundJob> All => [.. Features.Jobs.OrderBy(j => j.IsOver).ThenByDescending(j => j.Started)];
-    protected override string? First => All.FirstOrDefault() is { } job ? $"{job.Id}" : null;
 
     public override void Leave() { base.Leave(); output?.Stop(); output = null; }
     public override void Make() => Fill(new NewJobForm(id => Close(id is { } made ? $"{made}" : null)));
@@ -29,7 +29,7 @@ public sealed partial class BackgroundJobsView : FeaturePart
         return new SheetRow($"{job.Id}", $"{job.Title} {job.Words} {ago}", $"{job.Title} on {job.Server}, {job.Words}, {ago}", () =>
         [
             Cell.Named(!job.IsOver ? new StatusSign { State = JobState.Running } : job.Failed ? new StatusSign { Health = Health.Offline } : job.Status == "stopped" ? new StatusSign { Health = Health.Ok } : new StatusSign { State = JobState.Done }, job.Title),
-            Cell.Text(job.Server), Cell.Text(job.Words, job.Failed ? "InkRed" : "InkText2"), Cell.Text(ago, "InkText3", right: true),
+            Cell.Text(job.Server), Cell.Tip(Cell.Text(job.Words, job.Failed ? "InkRed" : "InkText2", right: true), $"Started {ago}"),
         ]);
     })]);
 

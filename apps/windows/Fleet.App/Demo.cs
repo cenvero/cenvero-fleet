@@ -41,9 +41,11 @@ internal static class Demo
         new("stage-01", "Staging", "Ubuntu 26.04", "", Health.Ok, 0.06, 0.21, 0.33, "18 days", [], Os: "linux"),
         new("stage-02", "Staging", "Ubuntu 26.04", "", Health.Ok, 0.07, 0.22, 0.35, "18 days", [], Os: "linux"),
         new("stage-win", "Staging", "Windows Server 2025", "IIS", Health.Ok, 0.18, 0.48, 0.37, "5 days", [], Os: "windows"),
-        new("backup-01", "Backups", "Debian 13", "No answer", Health.Offline, null, null, null, "–", [], Os: "linux"),
-        new("backup-02", "Backups", "Debian 13", "", Health.Ok, 0.08, 0.26, 0.64, "31 days", [], Os: "linux"),
-    }.Select(s => s with { UpFor = s.Uptime.Split(' ') is [var days, _] ? double.Parse(days, System.Globalization.CultureInfo.InvariantCulture) * 86400 : null })];
+        new("backup-01", "Storage", "Debian 13", "No answer", Health.Offline, null, null, null, "–", [], Os: "linux"),
+        new("backup-02", "Storage", "Debian 13", "", Health.Ok, 0.08, 0.26, 0.64, "31 days", [], Os: "linux"),
+    }.Select(s => s with { UpFor = s.Uptime.Split(' ') is [var days, _] ? double.Parse(days, System.Globalization.CultureInfo.InvariantCulture) * 86400 : null, Tags = Labels(s) })];
+
+    private static TagSet Labels(Server server) => server.Group switch { "Production" => new() { ["env"] = "prod" }, "Staging" => new() { ["env"] = "staging" }, var name => new() { ["group"] = name } };
 
     /// <summary>Somebody whose build server may be busy.</summary>
     public static readonly Limits Limits = Limits.Usual with { Cpu = new(90, 95) };
@@ -153,7 +155,7 @@ internal static class Demo
     public static IReadOnlyList<Server> Crowd() => [.. Enumerable.Range(0, 300).Select(i =>
     {
         var like = Servers[i % 10];
-        return like with { Name = i == 3 ? "customer-portal-frontend-eu-central-1a-blue" : $"{like.Name[..like.Name.IndexOf('-')]}-{i + 1:000}", Group = new[] { "Production", "Staging", "Backups" }[i / 100], Doing = i == 5 ? "Payment gateway with a very long description of its role" : like.Doing, Health = i == 0 ? Health.Attention : i is 77 or 140 ? Health.Offline : Health.Ok };
+        return like with { Name = i == 3 ? "customer-portal-frontend-eu-central-1a-blue" : $"{like.Name[..like.Name.IndexOf('-')]}-{i + 1:000}", Group = new[] { "Production", "Staging", "Storage" }[i / 100], Tags = new[] { new TagSet { ["env"] = "prod" }, new TagSet { ["env"] = "staging" }, new TagSet { ["group"] = "Storage" } }[i / 100], Doing = i == 5 ? "Payment gateway with a very long description of its role" : like.Doing, Health = i == 0 ? Health.Attention : i is 77 or 140 ? Health.Offline : Health.Ok };
     })];
 
     /// <summary>What the page of a server shows about it.</summary>

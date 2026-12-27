@@ -42,7 +42,8 @@ internal static class Program
             SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));
             _ = new App();
         });
-        return 0;
+        // A test that has found something says so with it.
+        return Environment.ExitCode;
     }
 
     /// <summary>Whether somebody has started the app only to have this one end.</summary>

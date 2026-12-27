@@ -10,17 +10,17 @@ namespace Fleet.App.Views;
 /// <summary>Stored passwords and the like: only their names, never what they are.</summary>
 public sealed partial class SecretsView : FeaturePart
 {
-    public SecretsView() : base("Secrets", new(new("name", "Name", 170, 0.6, sorts: false), new("used", "Used by", 150, 1, leaves: 1, sorts: false), new("created", "Created", 130, right: true, sorts: false)), "secrets") =>
+    public SecretsView() : base("Secrets", new(new("name", "Name", 190, 0.4, sorts: false), new("used", "Used by", 180, 1, sorts: false)), "secrets") =>
         Sheet.Empty = Bars.Beginning("No secrets", "Store a value so that playbooks can use it by name");
 
     public override string? New => "New secret";
-    protected override string? First => Features.Secrets.FirstOrDefault()?.Name;
+    protected override string Purpose => "Passwords and keys for playbooks and commands, used by name. Nobody can read a value back";
     public override void Make() => Fill(new SecretForm(null, name => Close(name)));
 
     protected override void Show() => Sheet.Show([.. Features.Secrets.Select(secret =>
     {
         var (used, ago) = (string.Join(", ", (secret.UsedBy ?? []).Select(u => u.Name)), Wording.Ago(secret.Created, Model.Now));
-        return new SheetRow(secret.Name, $"{used} {ago}", $"{secret.Name}, {(used.Length > 0 ? $"used by {used}" : "not used")}, created {ago}", () => [Cell.Text(secret.Name, "InkText", code: true), Cell.Text(used.Length > 0 ? used : "–"), Cell.Text(ago, "InkText3", right: true)]);
+        return new SheetRow(secret.Name, $"{used} {ago}", $"{secret.Name}, {(used.Length > 0 ? $"used by {used}" : "not used")}, created {ago}", () => [Cell.Text(secret.Name, "InkText", code: true), Cell.Text(used.Length > 0 ? used : "–")]);
     })]);
 
     protected override (string, string, Func<IEnumerable<UIElement?>>) About(string? picked)
@@ -29,7 +29,7 @@ public sealed partial class SecretsView : FeaturePart
         var used = secret.UsedBy ?? [];
         return (secret.Name, $"{secret.Name} {secret.Created} {string.Join(',', used)}", () =>
         [
-            new StackPanel { Margin = new Thickness(0, 0, 0, 16), Children = { Pane.Title(secret.Name), Pane.Words("Fleet never shows the value") } },
+            new StackPanel { Margin = new Thickness(0, 0, 0, 16), Children = { Pane.Title(secret.Name), Pane.Words($"Stored {Wording.Ago(secret.Created, Model.Now)}. Fleet never shows the value") } },
             used.Count == 0 ? null : Pane.Part("Used by", used.Select(u => Pane.Line(u.Name, "", u.Kind))),
             Pane.Acts(Pane.Act("Replace", null, () => Fill(new SecretForm(secret.Name, name => Close(name)))), Pane.Act("Remove", null, () => Remove(secret), "GraveButton")),
         ]);
@@ -117,6 +117,7 @@ public sealed partial class RulesView : UserControl, IPart, IDrawn
     private readonly MainWindow main = MainWindow.Current;
     private readonly StackPanel list = new();
     private readonly StackPanel details;
+    private bool isTrying;
     private readonly Note verdict = new(above: 10);
     private readonly StatusSign sign = new() { VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 14, 0, 0) };
     private readonly TextBox line;
@@ -137,9 +138,8 @@ public sealed partial class RulesView : UserControl, IPart, IDrawn
         {
             Children =
             {
-                Pane.Title("Rules for commands"),
-                Inputs.About("Fleet holds every command against them, whoever wants it to run: you, a playbook, a script or an AI agent. What is typed into a shell cannot be checked, so while there is a rule for what never runs or asks first, Fleet opens none"),
-                Pane.Field("Try a command", new StackPanel
+                Pane.Title("Try a command"),
+                new StackPanel
                 {
                     Children =
                     {
@@ -147,13 +147,26 @@ public sealed partial class RulesView : UserControl, IPart, IDrawn
                         new Grid { Margin = new Thickness(0, 7, 0, 0), ColumnSpacing = 6, ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { line, attempt } },
                         new Grid { ColumnSpacing = 9, ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition() }, Children = { sign, verdict } },
                     },
-                }, above: 18),
+                },
             },
         };
         Say("", JobState.Pending);
     }
 
     public FrameworkElement Details => details;
+    public bool HasDetails => isTrying;
+    public bool IsMaking => isTrying;
+    public void LetGo() => Try(false);
+
+    /// <summary>Opens the place to try a command beside the rules, or closes it.</summary>
+    internal void Try(bool now)
+    {
+        isTrying = now;
+        Show();
+        main.FitDetails();
+        if (now) line.Focus(FocusState.Programmatic);
+    }
+
     private Feature.Rules Now => main.Model.Features.Rules;
 
     public void Come(object? what, bool isNew) { main.Model.Features.PropertyChanged += Changed; Show(); }
@@ -163,10 +176,16 @@ public sealed partial class RulesView : UserControl, IPart, IDrawn
 
     private void Show()
     {
-        var now = $"{adding} {isBusy} {Now.HideUsual} {string.Join('\n', Parts.Select(p => string.Join('\t', Now.Of(p.Id))))}";
+        var now = $"{isTrying} {adding} {isBusy} {Now.HideUsual} {string.Join('\n', Parts.Select(p => string.Join('\t', Now.Of(p.Id))))}";
         if (now == shown) return;
         shown = now;
         list.Children.Clear();
+        var words = Pane.Words("Fleet holds every command against these, whoever wants it to run: you, a playbook, a script or an AI agent. While there is one for what never runs or asks first, no shell can be opened");
+        (words.MaxWidth, words.HorizontalAlignment) = (560, HorizontalAlignment.Left);
+        var attempts = Pane.Act("Try a command", null, () => Try(true));
+        (attempts.VerticalAlignment, attempts.Visibility) = (VerticalAlignment.Top, isTrying ? Visibility.Collapsed : Visibility.Visible);
+        Grid.SetColumn(attempts, 1);
+        list.Children.Add(new Border { BorderBrush = Paint.Brush("Line"), BorderThickness = new Thickness(0, 0, 0, 1), Child = new Grid { Padding = new Thickness(20, 16, 12, 18), ColumnSpacing = 16, ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { words, attempts } } });
         foreach (var (id, title, about, example) in Parts)
         {
             var add = Pane.Act("Add", null, () => { (adding, typed) = (id, ""); Show(); });

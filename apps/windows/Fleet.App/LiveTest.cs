@@ -120,6 +120,8 @@ internal static partial class LiveTest
         await UseFiles(model, client, name);
         await UseTerminal(window);
         await UseFeatures(window, client);
+        await UseGroups(window);
+        await UseEditing(window, client, name);
         await UseManaging(window, client);
 
         // The app's own update asks the real server.

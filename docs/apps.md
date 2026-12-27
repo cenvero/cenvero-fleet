@@ -97,7 +97,7 @@ Such servers have no terminal and no tunnels in the app.
 Every page works the same way:
 
 - **Left:** everything Fleet can do, in sections: your groups, *Tools*, *Maintenance*, *Automation* and *Security*. A click on the title of a
-  section folds it.
+  section folds it. In the Windows app the page you are on stays in sight all the same.
 - **Middle:** a list. Pick something with a click. Pick several servers with ⌘-click (Ctrl-click), and actions are for
   all of them. A right-click shows what can be done.
 - **Right:** only when you have picked something: its details, with the actions that fit. The cross closes them. Return or a double-click opens the full page.
@@ -236,7 +236,8 @@ typed into them.
 **What it is for:** moving files between your computer and your servers, or from one server to another.
 
 Open a folder on each side and drag files across. Files of your own computer can be dropped in as well.
-*Download* puts a copy into your Downloads folder. A double-click shows a text file, and *Change* edits it there (up to 2 MB). A file that somebody else has changed meanwhile is not overwritten. **There is no
+*Download* puts a copy into your Downloads folder. A double-click shows a text file, and *Change* edits it there (up to 2 MB). A file that somebody else has changed meanwhile is not overwritten.
+A right-click also moves a file to the other side, packs files into an archive or unpacks one. The Windows app only reads a file whose lines end in more than one way, because changing it there would change them all. **There is no
 trash on a server:** what you delete is gone.
 
 - *Compare both folders* shows what is different, by content and not by date.
@@ -307,16 +308,16 @@ closes. Anything with consequences still asks first.
 | ⌘1 to ⌘9 | Ctrl+1 to Ctrl+9 | Overview, Servers, Activity, Approvals, Terminal, Files, Tunnels, Updates, Playbooks |
 | ⌘[ and ⌘] | Alt+Left and Alt+Right | Back and forward |
 | ⌘+, ⌘−, ⌘0 | Ctrl++, Ctrl+−, Ctrl+0 | Larger, smaller, usual size |
-| ⌥⌘I | | Show or hide the details |
+| ⌥⌘I | Alt+Shift+P | Show or hide the details of what you pick |
 | ⌘, | | Settings |
 | ⌘T | | A shell on the server you picked |
 | ⇧⌘F | | The files of the server you picked |
 | ⌘U | | Look for updates on the servers you picked |
 | ⇧⌘R | | Restart the servers you picked (asks first) |
 | | Ctrl+J | What the servers were asked to do |
-| | Ctrl+F | The filter on the Servers page |
+| | Ctrl+F | Find a server, on the Servers page |
 | | Ctrl+T, Ctrl+W | New shell and close it, on the Terminal page |
-| ⌘S | Ctrl+S | Save a playbook. On the Mac also a script or a template |
+| ⌘S | Ctrl+S | Save a playbook or a text file. On the Mac also a script or a template |
 | ⌘Return | Return | Run the command under *Run on several servers* |
 
 In lists, Up and Down move, Return opens and Escape lets go. In the files of the Windows app, F2 renames,
@@ -366,7 +367,7 @@ The app keeps no keys, no passwords and no list of your servers. All of that is 
 
 | | Mac | Windows |
 |---|---|---|
-| Its own settings: look, text size, order of lists, when you last looked | `~/Library/Preferences/com.cenvero.fleet.app.plist` | `%LOCALAPPDATA%\Fleet\App\settings.json` |
+| Its own settings: look, text size, what is folded, order of lists, when you last looked | `~/Library/Preferences/com.cenvero.fleet.app.plist` | `%LOCALAPPDATA%\Fleet\App\settings.json` |
 | The newest list of releases it has seen, so that nobody can offer an old one | `~/Library/Application Support/com.cenvero.fleet.app/updates` | `%LOCALAPPDATA%\Fleet\App\updates` |
 
 On Windows the settings also have the problems you asked to be reminded of later, which name their servers.

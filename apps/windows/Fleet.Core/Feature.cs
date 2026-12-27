@@ -162,7 +162,8 @@ public static partial class Feature
         public TokenUse? Use { get; init; }
         [JsonIgnore] public Rights Rights => new(AllowCommands ?? [], DenyCommands ?? [], ReadOnlyDefault, DestructiveAllowed, Scoped != false);
         [JsonIgnore] public string Who => Kind switch { "person" => "Person", "agent" => "AI agent", "script" => "Script", _ => "Access token" };
-        [JsonIgnore] public string Where => string.Join(", ", [.. Groups ?? [], .. Servers ?? []]) is { Length: > 0 } names ? names : "All servers";
+        /// <summary>The groups and servers it is for, by the names people know; empty for all.</summary>
+        public string Where(IEnumerable<ServerGroup> groups) => string.Join(", ", [.. (Groups ?? []).Select(tags => ServerGroup.Named(groups, tags)), .. Servers ?? []]);
         public bool IsOver(DateTimeOffset now) => Expires <= now;
         public string Expiry(DateTimeOffset now)
         {
@@ -226,8 +227,8 @@ public static partial class Feature
     public sealed record LogProof(bool Supported, bool Intact, int? Entries, int? Unchecked, List<string>? Problems);
 
     /// <summary>Servers that belong together by their tags; also those that join later.</summary>
-    public sealed record TagGroup(string Name, string Expr, List<string>? Servers);
-    public sealed record TagList(List<TagGroup>? Groups);
+    /// <summary>The other tags of these servers stay; one without a value is taken away.</summary>
+    public sealed record TagOrder(IReadOnlyList<string> Servers, IReadOnlyDictionary<string, string> Tags);
 
     // Ports
 
@@ -265,7 +266,7 @@ public static partial class Feature
     public sealed record FirewallOrder(string Server, bool Enabled, bool Confirmed);
     public sealed record FirewallRule(string Server, string Rule, bool Confirmed);
     /// <summary>What became of a change that goes back unless it is kept.</summary>
-    public sealed record ChangeAnswer(bool Changed);
+    public sealed record ChangeAnswer(bool Changed, string? Note = null);
 
     // Looking after things
 
@@ -287,7 +288,18 @@ public static partial class Feature
 
     public sealed record WatchedFile(string Path, string State, DateTimeOffset? Seen, string? Why)
     {
+        /// <summary>What is different besides the content, in sentences without the file's name.</summary>
+        public List<string>? Changes { get; init; }
+        /// <summary>Where it leads, when it is a link. The file there is watched with it.</summary>
+        public string? Link { get; init; }
+        /// <summary>Captured by an older Fleet, without owner and permissions.</summary>
+        public bool ContentOnly { get; init; }
         [JsonIgnore] public bool IsAsItWas => State == "unchanged";
+        [JsonIgnore] public bool HasWhy => !string.IsNullOrEmpty(Why);
+        /// <summary>Changed or gone. What could not be looked at is no change.</summary>
+        [JsonIgnore] public bool HasChanged => State is "changed" or "missing";
+        /// <summary>Whether one can say that it is right, or have it put back. Only a person can put a link right that somebody else has made.</summary>
+        [JsonIgnore] public bool CanBeDecided => State == "missing" || State == "changed" && !HasWhy;
     }
     public sealed record WatchedServer(string Server, DateTimeOffset? Captured, DateTimeOffset? Checked, List<WatchedFile>? Files, string? Error);
     public sealed record WatchReport(List<WatchedServer>? Servers, bool Refreshing);
@@ -394,7 +406,7 @@ public static partial class Feature
 [JsonSerializable(typeof(Feature.LogPage))]
 [JsonSerializable(typeof(Feature.LogEntries))]
 [JsonSerializable(typeof(Feature.LogProof))]
-[JsonSerializable(typeof(Feature.TagList))]
+[JsonSerializable(typeof(Feature.TagOrder))]
 [JsonSerializable(typeof(Feature.PortsReport))]
 [JsonSerializable(typeof(Feature.PortOrder))]
 [JsonSerializable(typeof(Feature.FirewallOrder))]

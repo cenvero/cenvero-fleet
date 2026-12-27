@@ -40,6 +40,8 @@ public sealed partial class FilesPage : UserControl, IPlace, IDrawn
     private readonly Grid room = new();
 
     public FrameworkElement? Details => isSame ? syncs?.Details : null;
+    public bool HasDetails => isSame && syncs?.HasDetails == true;
+    public void LetGo() => syncs?.LetGo();
 
     /// <summary>Shows the folders that are kept the same, or the files again.</summary>
     internal void Same(bool now)
@@ -73,13 +75,14 @@ public sealed partial class FilesPage : UserControl, IPlace, IDrawn
         bool canKeep = model.Has("syncs"), canCompare = model.Has("copies"), isPair = left is not null && right is not null;
         // This PC and one server.
         var isMixed = isPair && left!.Value.Server.Length == 0 != (right!.Value.Server.Length == 0);
-        var count = model.Features.Syncs.Count;
-        var now = $"{canKeep} {canCompare} {isPair} {isMixed} {isSame} {count}";
+        // Only those that wait for a yes ask for something.
+        var held = model.Features.Syncs.Count(s => s.State == "held");
+        var now = $"{canKeep} {canCompare} {isPair} {isMixed} {isSame} {held}";
         if (now == offered) return;
         offered = now;
         bar.Visibility = canKeep || canCompare ? Visibility.Visible : Visibility.Collapsed;
         words.Items[1].Visibility = canKeep ? Visibility.Visible : Visibility.Collapsed;
-        words.Items[1].Text = count > 0 ? $"Kept the same  {count}" : "Kept the same";
+        words.Items[1].Text = held > 0 ? $"Kept the same  {held}" : "Kept the same";
         acts.Children.Clear();
         if (isSame) { acts.Children.Add(Pane.Act("Keep a folder the same", null, () => syncs!.Make())); return; }
         if (canCompare)

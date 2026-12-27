@@ -8,22 +8,24 @@ using Windows.System;
 
 namespace Fleet.App.Views;
 
-/// <summary>All servers, or those of a group, to look through: with a filter, in the order of any column, and with the details of what is picked beside them.</summary>
+/// <summary>All servers, or those of a group: how each of them is, in words. What else the list can show is in one menu, and what is picked has its details beside it.</summary>
 public sealed partial class ServersPage : UserControl, IPlace
 {
     private readonly MainWindow main = MainWindow.Current;
     private readonly ServerDetails picked = new();
     private string? group, wanted;
     private bool changing;
+    private readonly Button look;
+    /// <summary>All of them, only those with problems, or only those with updates.</summary>
+    private int only;
+    private string shownGroups = "";
 
     public ServersPage()
     {
         InitializeComponent();
+        Acts.Children.Add(look = Bars.Menu("View", "What the list shows", Choices));
         Table.Above = null;
         Table.Empty = "No server fits";
-        Which.SelectedItem = Which.Items[0];
-        Motion.Follow(Which);
-        ShowAs();
         Machines.Called = "Servers as machines";
         Machines.Columns = new(new("name", "Name", 120, 0.6, sorts: false), new("system", "System", 130, 1, sorts: false), new("cpu", "Processors", 76, right: true, leaves: 3, sorts: false), new("memory", "Memory", 76, right: true, leaves: 2, sorts: false),
             new("disk", "Disk", 76, right: true, leaves: 4, sorts: false), new("address", "Address", 130, 0.4, leaves: 1, sorts: false), new("agent", "Agent", 66, right: true, leaves: 5, sorts: false));
@@ -32,8 +34,6 @@ public sealed partial class ServersPage : UserControl, IPlace
         Machines.Menu = name => ServerMenu.For(main, [name]);
     }
 
-    private void ShowAs() => As.Content = Fields.Switch([new() { Id = "load", Title = "Load" }, new() { Id = "machines", Title = "Machines" }], main.Preferences.Machines ? "machines" : "load", id => AsMachines(id == "machines"), "What is shown of each server");
-
     /// <summary>What the servers are made of, to look up and to take along, instead of how they are.</summary>
     private bool IsMachines => main.Preferences.Machines && main.Model.Has("inventory");
 
@@ -41,7 +41,7 @@ public sealed partial class ServersPage : UserControl, IPlace
     {
         if (main.Preferences.Machines == now) return;
         main.Preferences.Machines = now;
-        if (!Script.Active) main.Preferences.Save(); else ShowAs();
+        if (!Script.Active) main.Preferences.Save();
         Show();
     }
 
@@ -61,9 +61,9 @@ public sealed partial class ServersPage : UserControl, IPlace
         Machines.Picked = main.Model.Marked.Count == 1 ? main.Model.Marked.First() : null;
     }
 
-    private async void SaveTable(object sender, RoutedEventArgs args)
+    private async void Save(string format)
     {
-        if (sender is not MenuFlyoutItem { Tag: string format } || main.Model.Client is not { } client) return;
+        if (main.Model.Client is not { } client) return;
         var picker = new Microsoft.Windows.Storage.Pickers.FileSavePicker(main.AppWindow.Id) { SuggestedFileName = "servers", DefaultFileExtension = $".{format}" };
         picker.FileTypeChoices.Add(format == "csv" ? "Table" : "JSON", [$".{format}"]);
         if (await picker.PickSaveFileAsync() is not { Path: var file }) return;
@@ -73,10 +73,14 @@ public sealed partial class ServersPage : UserControl, IPlace
     /// <summary>What the page is asked for to show only those that need somebody.</summary>
     public const string Problems = ":problems";
     public FrameworkElement Details => picked;
+    public bool HasDetails => main.Model.Marked.Count > 0;
+    public void LetGo() => main.Model.Mark([]);
     public bool Land() => IsMachines ? Machines.Enter() : Table.Land();
     /// <summary>For the pictures.</summary>
     internal ServerTable Servers => Table;
-    internal void Filter(string words, int which = 0) => (Words.Text, Which.SelectedItem) = (words, Which.Items[which]);
+    internal void Filter(string words, int which = 0) => (only, Words.Text) = (which, words);
+    /// <summary>For the pictures: the menu of what the list shows.</summary>
+    internal void OpenLook() => Choices().ShowAt(look);
 
     /// <summary>The name of a group, "problems" for all that need somebody, or nothing for all.</summary>
     public void Come(object? what, bool isNew)
@@ -92,7 +96,7 @@ public sealed partial class ServersPage : UserControl, IPlace
             this.wanted = wanted;
             group = wanted is null or Problems ? null : wanted;
             Words.Text = "";
-            Which.SelectedItem = Which.Items[wanted == Problems ? 1 : 0];
+            only = wanted == Problems ? 1 : 0;
             changing = false;
         }
         Show();
@@ -111,7 +115,7 @@ public sealed partial class ServersPage : UserControl, IPlace
     {
         if (args.PropertyName is nameof(AppModel.Servers) or nameof(AppModel.Insights) or nameof(AppModel.Hello)) Show();
         if (args.PropertyName is nameof(AppModel.Marked) && IsMachines) Machines.Picked = main.Model.Marked.Count == 1 ? main.Model.Marked.First() : null;
-        if (args.PropertyName is nameof(AppModel.Marked) or nameof(AppModel.Servers) or nameof(AppModel.Insights) or nameof(AppModel.Past)) picked.Show();
+        if (args.PropertyName is nameof(AppModel.Marked) or nameof(AppModel.Servers) or nameof(AppModel.Insights) or nameof(AppModel.Past)) { picked.Show(); main.FitDetails(); }
     }
 
     private void FeaturesChanged(object? sender, PropertyChangedEventArgs args) { if (args.PropertyName == "inventory" && IsMachines) Show(); }
@@ -121,21 +125,108 @@ public sealed partial class ServersPage : UserControl, IPlace
     {
         var model = main.Model;
         var all = model.In(group);
-        List<Server> problems = [.. all.Where(s => s.Health is Health.Offline or Health.Attention || model.Insight(s.Name) is not null)], behind = [.. all.Where(s => UpdateRow.Of(s, model.Jobs.Runs).Count > 0)];
-        foreach (var (i, (name, count)) in new[] { ("All", all.Count), ("Problems", problems.Count), ("Updates", behind.Count) }.Index()) Which.Items[i].Text = $"{name} {count}";
-        IReadOnlyList<Server> shown = Which.Items.IndexOf(Which.SelectedItem) switch { 1 => problems, 2 => behind, _ => all };
+        IReadOnlyList<Server> shown = only switch
+        {
+            1 => [.. all.Where(s => s.Health is Health.Offline or Health.Attention || model.Insight(s.Name) is not null)],
+            2 => [.. all.Where(s => UpdateRow.Of(s, model.Jobs.Runs).Count > 0)],
+            _ => all,
+        };
         var words = Words.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (words.Length > 0) shown = [.. shown.Where(s => Array.TrueForAll(words, w => $"{s.Name} {s.Doing} {s.Platform} {s.Group}".Contains(w, StringComparison.CurrentCultureIgnoreCase)))];
         static Visibility See(bool yes) => yes ? Visibility.Visible : Visibility.Collapsed;
-        (Machines.Visibility, SaveButton.Visibility, Table.Visibility, ColumnsButton.Visibility, As.Visibility) = (See(IsMachines), See(IsMachines), See(!IsMachines), See(!IsMachines), See(model.Has("inventory")));
-        if (IsMachines) ShowMachines(shown); else Table.Show(shown, inGroups: group is null);
+        (Machines.Visibility, Table.Visibility, Chip.Visibility) = (See(IsMachines), See(!IsMachines), See(only > 0));
+        GroupText.Text = IsMade ? "Change group" : "New group";
+        AutomationProperties.SetName(GroupButton, GroupText.Text);
+        GroupButton.Visibility = See(model.Has("tags"));
+        ChipText.Text = only == 1 ? "With problems" : "With updates";
+        ShowGroups();
+        Table.IsWhole = main.Preferences.WholeServers;
+        // Groups come first with many columns; the few are one list.
+        if (IsMachines) ShowMachines(shown); else Table.Show(shown, inGroups: group is null && Table.IsWhole);
+    }
+
+    /// <summary>The groups as buttons, or as a list when there are many.</summary>
+    private void ShowGroups()
+    {
+        var groups = main.Model.Groups;
+        var now = $"{group}|{string.Join('|', groups)}";
+        if (now == shownGroups) return;
+        shownGroups = now;
+        if (groups.Count < 2) { Groups.Content = null; return; }
+        void Choose(string id)
+        {
+            // The buttons know already which one it is, and what was typed goes on.
+            shownGroups = $"{(id.Length > 0 ? id : null)}|{string.Join('|', groups)}";
+            var (words, was) = (Words.Text, only);
+            main.Go(id.Length > 0 ? "group:" + id : "servers");
+            Filter(words, was);
+            Show();
+        }
+        var many = groups.Count > 4;
+        List<OfferChoice> all = [new() { Id = "", Title = many ? "All groups" : "All" }, .. groups.Select(g => new OfferChoice { Id = g, Title = g })];
+        Groups.Content = many ? Fields.List(all, group ?? "", Choose, "Group") : Fields.Switch(all, group ?? "", Choose, "Group");
+    }
+
+    private void ShowAll(object sender, RoutedEventArgs args) => Only(0);
+    private void Only(int now) { only = now; Show(); }
+
+    /// <summary>A group that has a tag behind it can be changed; everywhere else a new one can be made.</summary>
+    private bool IsMade => group is not null && main.Model.Grouped.Any(g => g.Name == group);
+    private void GroupClicked(object sender, RoutedEventArgs args) { if (IsMade) main.EditGroup(group!); else main.NewGroup(main.Model.Marked); }
+
+    /// <summary>All that the list can show besides. It is seldom changed, so it is one button.</summary>
+    private MenuFlyout Choices()
+    {
+        var menu = new MenuFlyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight };
+        void Line() => menu.Items.Add(new MenuFlyoutSeparator());
+        void Pick(string of, string words, bool isNow, Action choose)
+        {
+            var item = new RadioMenuFlyoutItem { Text = words, GroupName = of, IsChecked = isNow };
+            item.Click += (_, _) => choose();
+            menu.Items.Add(item);
+        }
+        void Do(string words, Action act)
+        {
+            var item = new MenuFlyoutItem { Text = words };
+            item.Click += (_, _) => act();
+            menu.Items.Add(item);
+        }
+        foreach (var (at, words) in new[] { "All servers", "Only with problems", "Only with updates" }.Index()) Pick("only", words, only == at, () => Only(at));
+        if (main.Model.Has("inventory"))
+        {
+            Line();
+            Pick("as", "How busy they are", !IsMachines, () => AsMachines(false));
+            Pick("as", "What machines they are", IsMachines, () => AsMachines(true));
+        }
+        Line();
+        if (IsMachines) { Do("Save as a table (CSV)…", () => Save("csv")); Do("Save as JSON…", () => Save("json")); return menu; }
+        var whole = new ToggleMenuFlyoutItem { Text = "More columns", IsChecked = main.Preferences.WholeServers };
+        whole.Click += (_, _) => AsWhole(whole.IsChecked);
+        menu.Items.Add(whole);
+        if (!main.Preferences.WholeServers) return menu;
+        var which = new MenuFlyoutSubItem { Text = "Which columns" };
+        foreach (var column in Table.Columns.All.Where(c => c.Id != "name"))
+        {
+            var item = new ToggleMenuFlyoutItem { Text = column.Title, IsChecked = column.IsWanted };
+            item.Click += (_, _) => Table.Want(column.Id, item.IsChecked);
+            which.Items.Add(item);
+        }
+        menu.Items.Add(which);
+        return menu;
+    }
+
+    /// <summary>Shows bars, the last day and the updates too, or only three figures.</summary>
+    internal void AsWhole(bool now)
+    {
+        main.Preferences.WholeServers = now;
+        if (!Script.Active) main.Preferences.Save();
+        Show();
     }
 
     /// <summary>Puts the cursor into the filter.</summary>
     public void Find() { Words.Focus(FocusState.Programmatic); Words.SelectAll(); }
 
     private void Typed(object sender, TextChangedEventArgs args) { if (!changing) Show(); }
-    private void Chosen(SelectorBar sender, SelectorBarSelectionChangedEventArgs args) { if (!changing && IsLoaded) Show(); }
 
     /// <summary>Down goes on into the list, Escape clears the filter.</summary>
     private void WordsKey(object sender, KeyRoutedEventArgs args)
@@ -144,17 +235,5 @@ public sealed partial class ServersPage : UserControl, IPlace
         else if (args.Key is VirtualKey.Down or VirtualKey.Enter) { if (IsMachines) Machines.Enter(); else Table.Enter(); }
         else return;
         args.Handled = true;
-    }
-
-    private void ChooseColumns(object sender, RoutedEventArgs args)
-    {
-        var menu = new MenuFlyout();
-        foreach (var column in Table.Columns.All.Where(c => c.Id != "name"))
-        {
-            var item = new ToggleMenuFlyoutItem { Text = column.Title, IsChecked = column.IsWanted };
-            item.Click += (_, _) => Table.Want(column.Id, item.IsChecked);
-            menu.Items.Add(item);
-        }
-        menu.ShowAt(ColumnsButton);
     }
 }

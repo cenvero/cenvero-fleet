@@ -16,8 +16,14 @@ public interface IPlace
 {
     FrameworkElement? Details => null;
     UIElement? Tools => null;
-    /// <summary>Whether the page is nothing without its details, because one fills in there what it is about.</summary>
+    /// <summary>Whether there is something to tell beside the page now. While nothing is picked it is the page alone.</summary>
+    bool HasDetails => Details is not null;
+    /// <summary>Whether the page is nothing without its details, because one fills in there what it is about. They cannot be closed then.</summary>
     bool Needs => false;
+    /// <summary>Whether something is being filled in there now, which is seen whatever somebody has chosen for details.</summary>
+    bool IsMaking => false;
+    /// <summary>Lets go of what is picked, or of what was being made.</summary>
+    void LetGo() { }
     /// <summary>The page is shown now: for the first time, for something else, or again as it was.</summary>
     void Come(object? what, bool isNew);
     /// <summary>Another page is shown now.</summary>
@@ -47,7 +53,8 @@ internal static class Pane
         return new Border { BorderBrush = Paint.Brush("Line"), BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(0, 0, 0, 14), Margin = new Thickness(0, 0, 0, 14), Child = inside };
     }
 
-    public static TextBlock Title(string text) => new() { Text = text, Style = Paint.Style("Sentence"), FontSize = 15, TextWrapping = TextWrapping.Wrap };
+    /// <summary>The first line of details, which leaves room for the cross that closes them.</summary>
+    public static TextBlock Title(string text) => new() { Text = text, Style = Paint.Style("Sentence"), FontSize = 15, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 26, 0) };
     public static TextBlock Words(string text, string ink = "InkText2") => Rich(new TextBlock { Style = Paint.Style("Reading"), Foreground = Paint.Brush(ink), IsTextSelectionEnabled = true }, text);
 
     /// <summary>Something to fill in, with its name and, if one needs it, a word of help.</summary>
@@ -208,6 +215,7 @@ public abstract partial class DetailsPane : UserControl, IDrawn
         stack.Children.Clear();
         foreach (var part in make()) if (part is not null) stack.Children.Add(part);
         if (stack.Children.OfType<Border>().LastOrDefault() is { } last && ReferenceEquals(stack.Children[^1], last)) last.BorderThickness = default;
+        Main.FitDetails();
     }
 }
 
@@ -226,13 +234,12 @@ public sealed partial class OverviewDetails : DetailsPane
         var model = Main.Model;
         var (news, before) = News.Since(model.Past, model.Looked);
         List<JobRun> active = [.. model.Jobs.Active];
-        var glance = Glance();
         // What else goes on; Fleet's own tasks are told by themselves, with more to say.
         List<Feature.Now> others = [.. model.Features.Now.Where(n => n.State == "running" && n.Kind is "job" or "transfer" or "playbook" or "install")];
         var next = (model.Features.Schedules.Schedules ?? []).Where(s => s.Next is { Count: > 0 }).OrderBy(s => s.Next![0]).Take(4).ToList();
         var open = model.Features.Tunnels.Where(t => t.IsOpen).ToList();
         string For(DateTimeOffset? since) => since is { } at ? Wording.Span(model.Now - at) : "";
-        var what = $"{string.Join('|', glance.Select(g => g.Name + g.More + g.Value))} {model.Looked} {string.Join('|', news.Concat(before))} {string.Join('|', active.Select(r => $"{r.Id}{r.Results.Count(x => x.IsOver)}"))} {string.Join('|', others.Select(o => $"{o.Id}{o.Progress}{For(o.Started)}"))} {string.Join('|', next.Select(n => $"{n.Id}{n.Next![0]}"))} {string.Join('|', open.Select(t => $"{t.Id}{t.LocalPort}{For(t.Since)}"))}";
+        var what = $"{model.Looked} {string.Join('|', news.Concat(before))} {string.Join('|', active.Select(r => $"{r.Id}{r.Results.Count(x => x.IsOver)}"))} {string.Join('|', others.Select(o => $"{o.Id}{o.Progress}{For(o.Started)}"))} {string.Join('|', next.Select(n => $"{n.Id}{n.Next![0]}"))} {string.Join('|', open.Select(t => $"{t.Id}{t.LocalPort}{For(t.Since)}"))}";
         Fill("news", what, () =>
         [
             Pane.Part(null,
@@ -242,33 +249,11 @@ public sealed partial class OverviewDetails : DetailsPane
                 before.Count > 0 ? new TextBlock { Text = "Before", Style = Paint.Style("Label"), Margin = new Thickness(0, 12, 0, 5) } : null,
                 .. before.Select(Line),
             ]),
-            glance.Count == 0 ? null : Pane.Part("At a glance", glance.Select(g => Pane.Line(g.Name, g.More, g.Value, endInk: g.Ink, go: g.Go))),
             active.Count + others.Count == 0 ? null : Pane.Part("Running", [.. active.Select(run => (UIElement?)Pane.Line(run.Words, run.Total == 1 ? run.Results.FirstOrDefault()?.Server ?? "" : $"{run.Total} servers", run.Total > 1 ? run.Progress.Percent() : Wording.Span(model.Now - run.StartedAt), go: Main.ShowJobs)),
                 .. others.Select(o => Pane.Line(o.Title, o.Kind == "transfer" && !string.IsNullOrEmpty(o.Detail) ? o.Detail : o.Servers is { Count: > 1 } some ? $"{some.Count} servers" : o.Server ?? "", o.Progress is { } share ? share.Percent() : For(o.Started), go: () => Main.Go(o.Kind switch { "job" => "jobs", "transfer" => "files", "playbook" => "playbooks", _ => "servers" })))]),
             next.Count == 0 ? null : Pane.Part("Next", next.Select(s => Pane.Line(s.Name, s.Server, Timing.When(s.Next![0], model.Now) is var at && at.StartsWith("Today ", StringComparison.Ordinal) ? at[6..] : at, go: () => Main.Go("schedules")))),
             open.Count == 0 ? null : Pane.Part("Tunnels", open.Take(4).Select(t => Pane.Line($":{t.LocalPort}", $"{t.Server}:{t.Port}", For(t.Since), code: true, go: () => Main.Go("tunnels")))),
         ]);
-    }
-
-    /// <summary>How many of what there is, each a way there. Only what is known.</summary>
-    private List<(string Name, string More, string Value, string Ink, Action Go)> Glance()
-    {
-        var model = Main.Model;
-        Action<string> go = Main.Go;
-        var rows = model.Servers.Select(s => UpdateRow.Of(s, model.Jobs.Runs)).ToList();
-        int updates = rows.Sum(r => r.Count), security = rows.Sum(r => r.Security), restarts = rows.Count(r => r.NeedsRestart);
-        List<(string, string, string, string, Action)> all = [];
-        if (updates > 0) all.Add(("Updates", "", security > 0 ? $"{updates}, {security} for security" : $"{updates}", "InkText2", () => go("updates")));
-        if (restarts > 0) all.Add(("Need a restart", "", $"{restarts}", "InkText2", () => go("updates")));
-        if (model.Waiting > 0) all.Add(("Wait for approval", "", $"{model.Waiting}", "InkText2", () => go("approvals")));
-        var known = model.Features.Glance;
-        if (known.Health is { Problems: > 0 and var ill } && model.Features.Health.Servers?.Find(s => s.State == "problem" && string.IsNullOrEmpty(s.Error)) is { } first) all.Add(("Checks", "", ill == 1 ? "1 server" : $"{ill} servers", "InkText2", () => Main.Open(first.Server, Part.Health)));
-        if (known.Drift is { Changed: > 0 and var other } && model.Features.Watched.Servers?.Find(s => s.Files?.Exists(f => !f.IsAsItWas && f.State != "unknown") == true) is { } where) all.Add(("Changed files", "", $"{other}", "InkText2", () => Main.Open(where.Server, Part.Changes)));
-        if (known.Schedules is { Total: > 0 and var schedules }) all.Add(("Schedules", "", $"{schedules}", "InkText2", () => go("schedules")));
-        if (known.Tokens is { Total: > 0 and var tokens }) all.Add(("Access", "people, scripts, agents", $"{tokens}", "InkText2", () => go("access")));
-        if (known.Secrets is { Total: > 0 and var secrets }) all.Add(("Secrets", "", $"{secrets}", "InkText2", () => go("secrets")));
-        if (known.Backup?.Last is { } last) all.Add(("Backup of Fleet", "", Wording.Ago(last, model.Now), "InkText2", () => go("settings:backup")));
-        return all;
     }
 
     private Button Line(News item) => Pane.Event(item.Text, item.Where, Wording.Moment(item.At, Main.Model.Now), item.IsTrouble ? new StatusSign { Health = item.IsBad ? Health.Offline : Health.Attention } : null, () => { if (item.Servers is [var one] && Main.Model.Server(one) is not null) Main.Open(one); else Main.Go("activity"); }, item.Whole);
@@ -277,8 +262,6 @@ public sealed partial class OverviewDetails : DetailsPane
 /// <summary>Beside a list of servers: the one that was picked, or what can be done with several.</summary>
 public sealed partial class ServerDetails : DetailsPane
 {
-    private const int MostServices = 4;
-
     public ServerDetails()
     {
         Loaded += (_, _) => { Main.Model.Facts.Read += Read; Main.Model.Jobs.PropertyChanged += Changed; };
@@ -294,7 +277,7 @@ public sealed partial class ServerDetails : DetailsPane
         List<Server> servers = [.. model.Marked.Select(model.Server).OfType<Server>()];
         switch (servers)
         {
-            case []: Fill("", "none", () => [Pane.Words("Pick a server to see its readings, its services and what you can do. A double-click opens its page", "InkText3")]); break;
+            case []: Fill("", "none", () => []); break;
             case [var one]: model.Facts.Look(one.Name); One(one); break;
             default: Several(servers); break;
         }
@@ -303,19 +286,16 @@ public sealed partial class ServerDetails : DetailsPane
     private void One(Server server)
     {
         var (model, name) = (Main.Model, server.Name);
-        var (facts, insight, day) = (model.Facts.Of(name), model.Insight(name), model.Day(name));
+        var (insight, day) = (model.Insight(name), model.Day(name));
         var row = UpdateRow.Of(server, model.Jobs.Runs);
-        var services = facts?.Telling ?? [];
         var lost = server.Health == Health.Offline;
         var problem = model.Trouble(server);
-        var what = $"{name} {problem} {server.Health} {server.Cpu.Percent()} {server.Memory.Percent()} {server.Disk.Percent()} {server.Doing} {insight?.Id} {insight?.Title} {facts?.ReadAt} {facts?.Problem} {services.Count} {row.Count} {row.Newest?.StateName} {model.Jobs.Offers.Count} {day?.Load.Count} {model.Limits}";
+        var what = $"{name} {problem} {server.Health} {server.Cpu.Percent()} {server.Memory.Percent()} {server.Disk.Percent()} {server.Doing} {insight?.Id} {insight?.Title} {row.Count} {row.Newest?.StateName} {model.Jobs.Offers.Count} {day?.Load.Count} {model.Limits}";
         Fill(name, what, () =>
         [
             Head(server, lost),
             .. problem is null ? [] : Pane.Advised(Main, insight?.Kind ?? (lost ? InsightKind.Offline : null), insight, "reconnect"),
-            lost ? null : Pane.Part("Readings", Load("CPU", server.Cpu, model.Limits.Cpu, day?.Load), Load("Memory", server.Memory, model.Limits.Memory, day?.Memory), Load("Disk", server.Disk, model.Limits.Disk, day?.Disk)),
-            lost || facts?.Services is null ? null : Pane.Explained("Services", Glossary.Services, services.Count == 0 ? [Pane.Words("None that Fleet watches")] : services.Take(MostServices).Select(s => Service(name, s))),
-            Pane.Part("Server", Pane.Pairs(About(server, facts, row))),
+            lost ? null : Pane.Part("Load, 24 hours", Load("CPU", server.Cpu, model.Limits.Cpu, day?.Load), Load("Memory", server.Memory, model.Limits.Memory, day?.Memory), Load("Disk", server.Disk, model.Limits.Disk, day?.Disk)),
         ]);
     }
 
@@ -327,8 +307,9 @@ public sealed partial class ServerDetails : DetailsPane
         more.Click += (_, _) => ServerMenu.For(Main, [name]).ShowAt(more);
         var title = Pane.Title(name);
         title.VerticalAlignment = VerticalAlignment.Center;
-        var top = new Grid { ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { title, more } };
-        Grid.SetColumn(more, 1);
+        // The name, what else can be done, and at the end the room for the cross.
+        var top = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { title, more } };
+        (title.TextWrapping, title.TextTrimming, title.MaxWidth, title.Margin) = (TextWrapping.NoWrap, TextTrimming.CharacterEllipsis, 200, default);
         var problem = model.Trouble(server);
         var acts = new Grid { ColumnSpacing = 6, Margin = new Thickness(0, 12, 0, 16) };
         void Add(string words, string glyph, Action action)
@@ -341,10 +322,12 @@ public sealed partial class ServerDetails : DetailsPane
             acts.Children.Add(button);
         }
         if (lost) Add("Reconnect", "\uE72C", () => model.Reconnect(name));
+        Add("Open", "\uE8A7", () => Main.Open(name));
         if (!lost && model.HasTerminal(name)) Add("Shell", "\uE756", () => Main.OpenTerminal(name));
         if (!lost) Add("Files", "\uE8B7", () => Main.Open(name, Part.Files));
-        Add("Open", "\uE8A7", () => Main.Open(name));
-        var all = new StackPanel { Children = { top, new TextBlock { Text = server.Group, Style = Paint.Style("Quiet") } } };
+        // One of them stands out.
+        ((Button)acts.Children[0]).Style = Paint.Style(Main.PrimaryStyle);
+        var all = new StackPanel { Children = { top, new TextBlock { Text = $"{server.Doing}{(server.Doing.Length > 0 ? ", " : "")}{server.Group}", Style = Paint.Style("Quiet") } } };
         if (problem is not null) all.Children.Add(new TextBlock { Text = problem, Style = Paint.Style("Reading"), Foreground = Paint.Brush(lost ? "InkRed" : "InkAmber"), Margin = new Thickness(0, 6, 0, 0) });
         all.Children.Add(acts);
         return all;
@@ -365,19 +348,6 @@ public sealed partial class ServerDetails : DetailsPane
         return row;
     }
 
-    private FrameworkElement Service(string server, Api.Service service)
-    {
-        var line = (Grid)Pane.Line(Known.Unit(service.Name), "", "", new StatusSign { Health = service.Failed ? Health.Offline : service.IsRunning ? Health.Ok : Health.Pending });
-        ToolTipService.SetToolTip(line, $"{Known.Unit(service.Name)}: {service.StateWords.ToLowerInvariant()}{(string.IsNullOrEmpty(service.Description) ? "" : $". {service.Description}")}");
-        if (!service.Failed || !Main.Model.Jobs.Can("service", server)) return line;
-        var again = Pane.Act("Restart", null, () => Main.Model.Jobs.Ask("service", [server], ("unit", service.Name), ("action", "restart")), "BareButton");
-        AutomationProperties.SetName(again, $"Restart {Known.Unit(service.Name)}");
-        (again.Foreground, again.Margin) = (Paint.Brush("InkText"), new Thickness(0, 0, -8, 0));
-        Grid.SetColumn(again, 2);
-        line.Children.Add(again);
-        return line;
-    }
-
     /// <summary>What a server is: the same beside a list and on its page.</summary>
     internal static List<(string, string, bool)> About(Server server, ServerFacts? facts, UpdateRow row)
     {
@@ -385,7 +355,7 @@ public sealed partial class ServerDetails : DetailsPane
         return
         [
             ("System", server.Platform, false), ("Address", known?.Server.Address ?? "", true), ("Uptime", server.Health == Health.Offline ? "" : server.Uptime, false), ("Agent", known?.Server.AgentVersion?.TrimStart('v') ?? "", true),
-            ("Open ports", string.Join(' ', known?.Record.OpenPorts.Distinct().Order() ?? Enumerable.Empty<int>()), true), ("Tags", string.Join(' ', known?.Server.Tags.OrderBy(t => t.Key, StringComparer.Ordinal).Select(t => $"{t.Key}={t.Value}") ?? []), true),
+            ("Open ports", string.Join(' ', known?.Record.OpenPorts.Distinct().Order() ?? Enumerable.Empty<int>()), true),
             ("Updates", row.Newest is null ? "" : row.Count == 0 ? "Up to date" : row.Security > 0 ? $"{row.Count}, {row.Security} for security" : $"{row.Count}", false),
         ];
     }

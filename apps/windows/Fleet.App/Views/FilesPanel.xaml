@@ -105,7 +105,17 @@
                                 <FontIcon Glyph="&#xE896;" />
                             </MenuFlyoutItem.Icon>
                         </MenuFlyoutItem>
-                        <MenuFlyoutItem Click="Compress" Text="Compress">
+                        <MenuFlyoutItem x:Name="MoveItem" Click="MoveAcross">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE8DE;" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
+                        <MenuFlyoutItem x:Name="UnpackItem" Click="Unpack" Text="Unpack here">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE7B8;" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
+                        <MenuFlyoutItem Click="Compress" Text="Pack into an archive">
                             <MenuFlyoutItem.Icon>
                                 <FontIcon Glyph="&#xE7B8;" />
                             </MenuFlyoutItem.Icon>
@@ -144,7 +154,7 @@
                 <TextBlock x:Name="Summary" VerticalAlignment="Center" Style="{StaticResource Reading}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
                 <StackPanel x:Name="Doing" Grid.Column="1" VerticalAlignment="Center" Orientation="Horizontal" Spacing="6">
                     <Button x:Name="AcrossButton" Click="CopyAcross" Style="{StaticResource SoftButton}" Visibility="Collapsed" />
-                    <Button x:Name="CompressButton" Click="Compress" Content="Compress" Style="{StaticResource SoftButton}" />
+                    <Button x:Name="CompressButton" Click="Compress" Content="Pack" Style="{StaticResource SoftButton}" />
                     <Button x:Name="DownloadButton" Click="Download" Content="Download" Style="{StaticResource SoftButton}" />
                     <Button Click="Delete" Content="Delete" Style="{StaticResource GraveButton}" />
                 </StackPanel>

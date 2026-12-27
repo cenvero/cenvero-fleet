@@ -143,7 +143,8 @@ try {
   Check "Windows knows about its notifications" ((Noted).Count -eq 3) "$(Noted)"
   New-Item -ItemType Directory -Force "$settings\terminal", "$settings\finish", "$root\.fleet-update-1", "$app.old" | Out-Null
   $status = Run $uninstaller $silent
-  for ($i = 0; $i -lt 20 -and (Test-Path $root); $i++) { Start-Sleep -Milliseconds 500 }
+  # A copy of the uninstaller does the rest: first its own folder goes, then what the app can make again.
+  for ($i = 0; $i -lt 20 -and ((Test-Path $root) -or (Test-Path "$settings\terminal") -or (Test-Path "$settings\app.log")); $i++) { Start-Sleep -Milliseconds 500 }
   Check "it is removed while it is open" ($status -eq 0 -and $third.HasExited) "status $status"
   Check "with its folder" (-not (Test-Path $root)) (InFolder)
   Check "its entries in the Start menu and under installed apps" (-not (Test-Path $link) -and -not (Entry)) ""

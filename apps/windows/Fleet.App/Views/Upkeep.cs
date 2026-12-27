@@ -96,7 +96,7 @@ public sealed partial class ChangesPanel : UserControl, IDrawn
     private readonly MainWindow main = MainWindow.Current;
     private readonly string server;
     private readonly CancellationToken left;
-    private readonly Sheet sheet = new() { Called = "Watched files", Columns = new(new("path", "File", 220, 1, sorts: false), new("state", "State", 190, right: true, sorts: false)) };
+    private readonly Sheet sheet = new() { Called = "Watched files", Columns = new(new("path", "File", 220, 1, sorts: false), new("state", "State", 250, 0.6, right: true, sorts: false)) };
     private readonly ContentControl head = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, IsTabStop = false };
     private readonly Border below = new() { BorderThickness = new Thickness(0, 1, 0, 0), Visibility = Visibility.Collapsed };
     private readonly Sending status = new(above: 0) { Margin = new Thickness(20, 0, 20, 10) };
@@ -121,11 +121,12 @@ public sealed partial class ChangesPanel : UserControl, IDrawn
     private Feature.WatchedServer? Watched => main.Model.Features.WatchedOn(server);
     private List<Feature.WatchedFile> Files => [.. (Watched?.Files ?? []).OrderBy(f => f.IsAsItWas).ThenBy(f => f.Path, StringComparer.Ordinal)];
     private Feature.WatchedFile? Picked => Files.Find(f => f.Path == sheet.Picked);
-    private static bool HasChanged(Feature.WatchedFile? file) => file is not null && !file.IsAsItWas && file.State != "unknown";
 
     private string Words(Feature.WatchedFile file) => file.State switch
     {
-        "unchanged" => "As it was", "changed" => file.Seen is { } at ? $"Changed {Wording.Ago(at, main.Model.Now)}" : "Changed", "missing" => string.IsNullOrEmpty(file.Why) ? "Gone" : file.Why, _ => "Not looked at yet",
+        "unchanged" => "As it was", "missing" => file.HasWhy ? file.Why! : "Gone",
+        "changed" => file.HasWhy ? "Another user’s link has its place" : file.Changes is [var one] ? Fields.Capital(one) : file.Seen is { } at ? $"Changed {Wording.Ago(at, main.Model.Now)}" : "Changed",
+        _ => file.HasWhy ? "Could not be looked at" : "Not looked at yet",
     };
 
     private void Show()
@@ -139,17 +140,25 @@ public sealed partial class ChangesPanel : UserControl, IDrawn
             head.Content = files.Count == 0 ? null : new StackPanel { Children = { Bars.Head("Watched files", more, Pane.Act("Look now", null, Look, "BareButton"), Pane.Act("Choose files", null, Choose)), new Note(Watched?.Error ?? "", "InkRed") { Margin = new Thickness(20, 0, 20, 10) } } };
         }
         sheet.Empty ??= Bars.Beginning("No files are watched here", "Choose files that should stay as they are, such as those of the web server. Fleet tells you when one changes, shows what changed and can put it back", Pane.Act("Choose files", null, Choose, "AccentButton"));
-        sheet.Show([.. files.Select(file => new SheetRow(file.Path, Words(file), $"{file.Path}, {Words(file)}", () =>
-            [Cell.Named(new StatusSign { Health = file.IsAsItWas ? Health.Ok : file.State == "unknown" ? Health.Pending : Health.Attention }, file.Path, code: true), Cell.Text(Words(file), HasChanged(file) ? "InkAmber" : "InkText3", right: true)]))]);
-        sheet.Picked ??= files.Find(HasChanged)?.Path;
+        sheet.Show([.. files.Select(file => new SheetRow(file.Path, $"{Words(file)} {file.Link}", $"{file.Path}, {Words(file)}", () =>
+            [Called(file), Cell.Text(Words(file), file.HasChanged ? "InkAmber" : "InkText3", right: true)]))]);
+        sheet.Picked ??= files.Find(f => f.HasChanged)?.Path;
         Read();
         ShowBelow();
+    }
+
+    /// <summary>The file, and where it leads when it is a link.</summary>
+    private static Grid Called(Feature.WatchedFile file)
+    {
+        var cell = Cell.Named(new StatusSign { Health = file.IsAsItWas ? Health.Ok : file.HasChanged ? Health.Attention : Health.Pending }, file.Path, string.IsNullOrEmpty(file.Link) ? "" : $"→ {file.Link}", code: true);
+        if (!string.IsNullOrEmpty(file.Link)) ToolTipService.SetToolTip(cell, "A link. The file it leads to is watched with it");
+        return cell;
     }
 
     private async void Read()
     {
         var file = Picked;
-        var now = HasChanged(file) ? $"{file!.Path} {file.Seen}" : "";
+        var now = file?.CanBeDecided == true ? $"{file!.Path} {file.Seen}" : "";
         if (now == read) return;
         (read, diff, problem) = (now, null, "");
         if (now.Length == 0) return;
@@ -167,13 +176,15 @@ public sealed partial class ChangesPanel : UserControl, IDrawn
     private void ShowBelow()
     {
         var file = Picked;
-        below.Visibility = HasChanged(file) ? Visibility.Visible : Visibility.Collapsed;
-        if (!HasChanged(file) || file is null) { shownBelow = "-"; return; }
-        var now = $"{file} {diff} {problem}";
+        var tells = file is not null && (file.CanBeDecided || file.HasWhy || file.ContentOnly);
+        below.Visibility = tells ? Visibility.Visible : Visibility.Collapsed;
+        if (!tells || file is null) { shownBelow = "-"; return; }
+        var now = $"{file} {string.Join('|', file.Changes ?? [])} {diff} {problem}";
         if (now == shownBelow) return;
         shownBelow = now;
         below.BorderBrush = Paint.Brush("Line");
         if (status.Parent is Panel old) old.Children.Remove(status);
+        if (!file.CanBeDecided) { below.Child = Explain(file); return; }
         var all = new StackPanel
         {
             Children =
@@ -182,9 +193,25 @@ public sealed partial class ChangesPanel : UserControl, IDrawn
                 new Note(problem.Length > 0 ? problem : diff?.Note ?? (diff?.Diff is null ? file.Why ?? "" : ""), problem.Length > 0 ? "InkRed" : "InkText2") { Margin = new Thickness(20, 0, 20, 14) },
             },
         };
+        foreach (var (at, said) in (file.Changes ?? []).Index())
+        {
+            var words = Pane.Words(Fields.Capital(said), "InkText");
+            Grid.SetColumn(words, 1);
+            all.Children.Insert(2 + at, new Grid { Margin = new Thickness(20, 0, 20, 8), ColumnSpacing = 9, ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition() }, Children = { new StatusSign { Health = Health.Attention }, words } });
+        }
         if (diff?.Diff is { Length: > 0 } text) all.Children.Add(new ScrollViewer { MaxHeight = 270, HorizontalScrollMode = ScrollMode.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, Content = Difference(text, diff.Truncated) });
         below.Child = all;
     }
+
+    /// <summary>A file about which there is something to know and little to do.</summary>
+    private StackPanel Explain(Feature.WatchedFile file) => new()
+    {
+        Children =
+        {
+            file.IsAsItWas ? Bars.Head("Only its content is watched", "", Pane.Act("Watch all of it", null, () => Accept(file, "Its owner and permissions are watched, too, from now on"))) : Bars.Head("Why"),
+            new Border { Margin = new Thickness(20, 0, 20, 16), MaxWidth = 560, HorizontalAlignment = HorizontalAlignment.Left, Child = Pane.Words(file.HasWhy ? file.Why! : "It was captured by an earlier version of Fleet, without its owner and who may read or change it. So a change of these would not be noticed") },
+        },
+    };
 
     /// <summary>What was taken away and what was added, line by line. Said by signs, not only by color.</summary>
     private static StackPanel Difference(string text, bool isMore)
@@ -201,13 +228,14 @@ public sealed partial class ChangesPanel : UserControl, IDrawn
     }
 
     private void Look() => main.Model.Attempt(async () => { if (main.Model.Client is { } client) await client.CheckFiles(server); await main.Model.Features.Refresh(["drift"]); });
-    private void Accept(Feature.WatchedFile file) => main.Model.Attempt(async () => { if (main.Model.Client is { } client) await client.AcceptFile(server, file.Path); await main.Model.Features.Refresh(["drift"]); }, "Fleet compares with this version from now on");
+    private void Accept(Feature.WatchedFile file, string done = "Fleet compares with this version from now on") => main.Model.Attempt(async () => { if (main.Model.Client is { } client) await client.AcceptFile(server, file.Path); await main.Model.Features.Refresh(["drift"]); }, done);
     private void Choose() => _ = main.Present(new WatchDialog(server, [.. Files.Select(f => f.Path)]));
 
     private async void Restore(Feature.WatchedFile file)
     {
-        var changed = true;
-        if (await status.Send(this, async (client, yes) => { changed = await client.RestoreFile(server, file.Path, yes); await main.Model.Features.Refresh(["guards", "drift"]); }, $"{Wording.Where([server], main.Model.Servers)}\n{file.Path}") && !changed) main.Model.Notice = new("It was like that already");
+        Feature.ChangeAnswer? answer = null;
+        if (!await status.Send(this, async (client, yes) => { answer = await client.RestoreFile(server, file.Path, yes); await main.Model.Features.Refresh(["guards", "drift"]); }, $"{Wording.Where([server], main.Model.Servers)}\n{file.Path}")) return;
+        if (answer is { Changed: false }) main.Model.Notice = new("It was like that already"); else if (answer?.Note is { Length: > 0 } note) main.Model.Notice = new(note);
     }
 }
 

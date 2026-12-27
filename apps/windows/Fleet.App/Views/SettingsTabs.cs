@@ -11,23 +11,20 @@ using Windows.System;
 namespace Fleet.App.Views;
 
 /// <summary>Everything one can arrange, in parts. What this Fleet does not know yet is not offered.</summary>
-public sealed partial class SettingsTabs : TabsPage, IPlace
+public sealed partial class SettingsTabs : TabsPage
 {
     private static AppModel Model => MainWindow.Current.Model;
 
     public SettingsTabs() : base("Settings",
     [
-        new("general", "General", () => true, () => 0, () => new SettingsPage(isUpdates: false)),
-        new("notifications", "Notifications", () => Model.Has("notify"), () => 0, () => new NoticeSettings()),
-        new("warnings", "Warnings", () => Model.Has("alerts"), () => 0, () => new LimitSettings()),
-        new("backup", "Backup", () => Model.Has("backups"), () => 0, () => new BackupSettings()),
-        new("updates", "Updates", () => true, () => 0, () => new SettingsPage(isUpdates: true)),
-        new("helpers", "AI helpers", () => Model.Has("helpers"), () => 0, () => new HelperSettings()),
-        new("fleet", "Fleet", () => Model.Has("settings"), () => 0, () => new FleetSettings()),
+        new("general", "General", () => true, () => new SettingsPage(isUpdates: false)),
+        new("notifications", "Notifications", () => Model.Has("notify"), () => new NoticeSettings()),
+        new("warnings", "Warnings", () => Model.Has("alerts"), () => new LimitSettings()),
+        new("backup", "Backup", () => Model.Has("backups"), () => new BackupSettings()),
+        new("updates", "Updates", () => true, () => new SettingsPage(isUpdates: true)),
+        new("helpers", "AI helpers", () => Model.Has("helpers"), () => new HelperSettings()),
+        new("fleet", "Fleet", () => Model.Has("settings"), () => new FleetSettings()),
     ]) { }
-
-    /// <summary>Nothing here has details: every line explains itself.</summary>
-    FrameworkElement? IPlace.Details => null;
 }
 
 /// <summary>Whom Fleet tells when something happens, also while this app is closed.</summary>

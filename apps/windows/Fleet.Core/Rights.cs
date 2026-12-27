@@ -48,7 +48,7 @@ public sealed class Rights
             foreach (var command in allow.Where(c => !deny.Contains(c)))
                 // On its list, but Fleet refuses it as long as nothing may be changed.
                 if (Words(command, changes) is { } words) Add(may, words); else Add(not, Words(command, true) ?? command);
-            Short = may.Count == 0 ? "Nothing" : string.Join(", ", may);
+            Short = may.Count == 0 ? "Nothing" : string.Join(", ", may.Select((words, at) => at == 0 ? words : Wording.Low(words)));
         }
         foreach (var command in deny) Add(not, Words(command, true) ?? command);
         if (!changes) Add(not, "Change anything");

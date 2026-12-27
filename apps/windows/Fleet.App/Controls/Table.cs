@@ -158,6 +158,8 @@ public sealed partial class TableHead : Grid, IDrawn
         set
         {
             cells.Columns = value;
+            // Nobody could undo an order by a column that is not there.
+            if (By is not null && !value.All.Any(c => c.Id == By && c is { IsWanted: true, Sorts: true })) (By, IsDown) = (null, false);
             cells.Children.Clear();
             heads.Clear();
             foreach (var column in value.All)

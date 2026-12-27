@@ -18,7 +18,7 @@ namespace Fleet.App;
 internal static class Snapshots
 {
     /// <summary>What is on the screen, for when something goes wrong.</summary>
-    internal static string Scene { get; private set; } = "";
+    internal static string Scene { get; private set { field = value; Console.WriteLine(value); } } = "";
 
     public static async void Take(MainWindow window, string folder)
     {
@@ -33,9 +33,11 @@ internal static class Snapshots
             var scenes = new (string Name, bool Dark, Func<Task> Prepare)[]
             {
                 ("1-overview", true, () => Do(() => window.Go("home"))),
-                ("1b-overview-picked", true, () => Do(() => Pick("home", "db-01"))),
+                ("1a-overview-else", true, () => Do(() => (window.Page as OverviewPage)?.TellElse(true))),
+                ("1b-overview-picked", true, () => Do(() => { (window.Page as OverviewPage)?.TellElse(false); Pick("home", "db-01"); })),
                 ("1c-overview-lost", true, () => Do(() => Pick("home", "backup-01"))),
-                ("1d-servers", true, () => Do(() => Pick("servers", "db-01"))),
+                ("1d-servers", true, () => Do(() => window.Go("servers"))),
+                ("1d0-server-picked", true, () => Do(() => Pick("servers", "db-01"))),
                 ("1d2-next", true, async () =>
                 {
                     // The ground of the picked row on its way to the next one.
@@ -48,9 +50,20 @@ internal static class Snapshots
                 ("1g-servers-several", true, () => Do(() => { (window.Page as ServersPage)?.Servers.Head.Sort("name"); model.Mark(["web-01", "web-02", "web-03"]); })),
                 ("1h-servers-problems", true, () => Do(() => window.Go("servers:problems"))),
                 ("1i-group", true, () => Do(() => window.Go("group:Staging"))),
+                ("1i2-servers-menu", true, () => Do(() => { window.Go("servers"); (window.Page as ServersPage)?.OpenLook(); })),
+                ("1i3-servers-whole", true, () => Do(() => { Hidden(window); (window.Page as ServersPage)?.AsWhole(true); })),
+                ("1l-group", true, () => Do(() => { (window.Page as ServersPage)?.AsWhole(false); window.Go("group:Production"); })),
+                ("1m-new-group", true, () => Do(() => window.NewGroup(["web-01", "web-02"]))),
+                ("1n-change-group", true, async () => { await Closed(window); window.EditGroup("Production"); }),
+                ("1o-change-group-light", false, async () => { await Closed(window); window.EditGroup("Storage"); }),
+                ("1p-tags", true, async () => { await Closed(window); window.EditTags("db-01"); }),
+                ("1q-group-of-a-server", true, async () => { await Closed(window); ServerMenu.For(window, ["db-01"]).ShowAt(window.Page); }),
+                ("1r-folded", true, () => Do(() => { Hidden(window); window.Fold("Maintenance"); window.Fold("Groups"); })),
                 ("1k-there", true, async () =>
                 {
                     // The page before is gone at once, and only the new one fades in.
+                    window.Fold("Maintenance");
+                    window.Fold("Groups");
                     window.Go("activity");
                     await Task.Delay(900);
                     window.Go("updates");
@@ -58,20 +71,33 @@ internal static class Snapshots
                     await Shoot(window.Handle, Path.Combine(folder, $"1j-between{again}.png"));
                 }),
                 ("2-server", true, () => Server(window, "db-01")),
-                ("2b-files", true, () => Server(window, "db-01", Part.Files)),
-                ("2c-network", true, () => Server(window, "db-01", Part.Network)),
+                ("2a-server-more", true, () => Do(() => (window.Page as ServerPage)?.TellMore(true))),
+                ("2b-files", true, () => { (window.Page as ServerPage)?.TellMore(false); return Server(window, "db-01", Part.Files); }),
+                ("2b2-read-a-file", true, () => Do(() => _ = window.Present(ReaderDialog.Pretend("db-01", Sample, SampleText, null)))),
+                ("2b3-change-a-file", true, async () => { await Closed(window); _ = window.Present(ReaderDialog.Pretend("db-01", Sample, SampleText, SampleText + "one more line")); }),
+                ("2b4-change-a-file-light", false, () => Do(() => { })),
+                ("2c-network", true, async () => { await Closed(window); await Server(window, "db-01", Part.Network); }),
                 ("2d-services", true, () => Server(window, "db-01", Part.Services)),
                 ("2e-logs", true, () => Server(window, "db-01", Part.Logs)),
                 ("2f-windows-server", true, () => Server(window, "stage-win")),
                 ("3-activity", true, () => Do(() => window.Go("activity"))),
-                ("4-updates", true, () => Do(() => window.Go("updates"))),
+                ("3b-activity-load", true, () => Do(() => { (window.Page as ActivityPage)?.ShowLoad(true); (window.Page as ActivityPage)?.Only("Deploy", "web-01"); Choose(window); })),
+                ("4-updates", true, () => Do(() => { (window.Page as ActivityPage)?.Only("", ""); (window.Page as ActivityPage)?.ShowLoad(false); window.Go("updates"); })),
+                ("4a-update-picked", true, () => Do(() => Choose(window))),
+                ("4a1-health", true, () => Do(() => window.Go("health"))),
+                ("4a2-watched", true, () => Do(() => window.Go("watched"))),
+                ("4a3-backups", true, () => Do(() => window.Go("backups"))),
+                ("4a4-notices", true, () => Do(() => window.Go("notices"))),
+                ("4a5-helpers", true, () => Do(() => window.Go("helpers"))),
                 ("4b-compare", true, () => Do(() => window.Go("compare"))),
                 ("4c-run", true, () => Do(() => window.Go("run"))),
                 ("4d-answers", true, () => Do(() => model.Runner.Pretend("uname -r", new(["web-01", "web-02"], "ok", 0, "6.14.0"), new(["web-03"], "ok", 0, "6.12.0"), new(["db-01"], "failed", 127, "sh: uname: not found")))),
                 ("4e-files", true, () => Do(() => window.Go("files:build-01"))),
                 ("4f-files-both", true, () => Do(() => (window.Page as FilesPage)?.Put("web-01", isLeft: false))),
                 ("5-books", true, () => Do(() => { window.Preferences.Playbooks = "fleet"; window.Go("playbooks"); })),
-                ("5b-new", true, () => Do(() => ((window.Page as AutomationPage)?.Now as PlaybooksPage)?.Make())),
+                ("5a-book-picked", true, () => Do(() => Choose(window))),
+                ("5a2-folders", true, () => Do(() => (window.Page as PlaybooksPage)?.ShowFolders())),
+                ("5b-new", true, () => Do(() => (window.Page as PlaybooksPage)?.Make())),
                 ("5c-book", true, () => Do(() => window.OpenBook(model.Books, "/fleet/playbooks/a-web-server.yaml"))),
                 ("5d-asking", true, () => Do(() => window.OpenRun("ask"))),
                 ("5e-run", true, () => Do(() => { if (model.Books.Run is { } run) model.Books.Answer(run, true); })),
@@ -80,26 +106,32 @@ internal static class Snapshots
                 ("5g2-settings", true, () => Do(() => (window.Page as BookPage)?.Editor?.Settle(own: true))),
                 ("5h-problem", true, () => Do(() => { var editor = (window.Page as BookPage)?.Editor; editor?.Add("wait"); editor?.ShowProblems(); })),
                 ("5i-ansible", true, () => Do(() => { model.Books.Discard(); model.Books.Delete(); window.Preferences.Playbooks = "ansible"; window.Go("playbooks"); })),
-                ("5j-ansible-run", true, () => Do(() => window.OpenBook(model.Playbooks, "/a/patch-debian.yml"))),
-                ("5k-run-of-many", true, () => Do(() => { model.Playbooks.Show(Demo.Library, Demo.RunOn(14)); })),
-                ("5l-run-of-one", true, () => Do(() => { model.Playbooks.Show(Demo.Library, Demo.RunOn(1)); })),
+                ("5i2-ansible-picked", true, () => Do(() => Choose(window))),
+                ("5j-ansible-book", true, () => Do(() => window.OpenBook(model.Playbooks, "/a/patch-debian.yml"))),
+                ("5k-run-of-many", true, () => Do(() => { model.Playbooks.Show(Demo.Library, Demo.RunOn(14)); (window.Page as BookPage)?.ShowRun(); })),
+                ("5l-run-of-one", true, () => Do(() => { model.Playbooks.Show(Demo.Library, Demo.RunOn(1)); (window.Page as BookPage)?.ShowRun(); })),
                 ("30-tunnels", true, () => Do(() => window.Go("tunnels"))),
+                ("30a-tunnel-picked", true, () => Do(() => Choose(window))),
                 ("30b-new-tunnel", true, () => Do(() => window.Go("tunnel:db-01"))),
                 ("30d-no-tunnel", true, () => Do(() => { model.Pretend([.. Demo.Servers.Select(s => s.Name == "stage-01" ? s with { CallsHome = true } : s)]); window.Go("tunnel:stage-01"); })),
                 ("30e-critical", true, () => Do(() => { model.Judge(new(new(50, 80), new(50, 70), new(80, 90), 6)); window.Go("servers"); })),
                 ("31-schedules", true, () => Do(() => { model.Pretend(Demo.Servers); model.Judge(Demo.Limits); window.Go("schedules"); })),
-                ("31b-new-schedule", true, () => Do(() => ((window.Page as TabsPage)?.Now as IPart)?.Make())),
-                ("31c-jobs", true, () => Do(() => window.Go("jobs"))),
-                ("31d-new-job", true, () => Do(() => ((window.Page as TabsPage)?.Now as IPart)?.Make())),
+                ("31a-schedule-picked", true, () => Do(() => Choose(window))),
+                ("31b-new-schedule", true, () => Do(() => (window.Page as IPart)?.Make())),
+                ("31c-jobs", true, () => Do(() => { window.Go("jobs"); Choose(window); })),
+                ("31d-new-job", true, () => Do(() => (window.Page as IPart)?.Make())),
                 ("32-access", true, () => Do(() => window.Go("access"))),
-                ("32b-new-access", true, () => Do(() => ((window.Page as TabsPage)?.Now as IPart)?.Make())),
+                ("32a-access-picked", true, () => Do(() => Choose(window))),
+                ("32b-new-access", true, () => Do(() => (window.Page as IPart)?.Make())),
                 ("32c-token", true, () => Do(() => (window.open as NewAccessDialog)?.Pretend("Mira"))),
                 ("33-secrets", true, async () => { await Closed(window); window.Go("secrets"); }),
-                ("33b-new-secret", true, () => Do(() => ((window.Page as TabsPage)?.Now as IPart)?.Make())),
+                ("33b-new-secret", true, () => Do(() => (window.Page as IPart)?.Make())),
                 ("33c-rules", true, () => Do(() => window.Go("rules"))),
+                ("33c2-try-a-command", true, () => Do(() => (window.Page as RulesView)?.Try(true))),
                 ("33d-keys", true, () => Do(() => window.Go("keys"))),
+                ("33d2-key-details", true, () => Do(() => (window.Page as KeysView)?.Tell(true))),
                 ("33e-new-key", true, () => Do(() => _ = window.Present(new KeyDialog(isMove: false)))),
-                ("33f-log", true, async () => { await Closed(window); window.Go("log"); }),
+                ("33f-log", true, async () => { await Closed(window); window.Go("log"); Choose(window); }),
                 ("34-guard", true, () => Do(() => { window.Go("home"); model.Features.Show(withGuards: true); })),
                 ("34b-new-guard", true, () => Do(() => _ = window.Present(new GuardDialog("db-01")))),
                 ("34c-guard-light", false, async () => { await Closed(window); }),
@@ -107,9 +139,10 @@ internal static class Snapshots
                 ("35b-open-port", true, () => Do(() => _ = window.Present(new PortDialog("db-01", true, () => { })))),
                 ("35c-health", true, async () => { await Closed(window); await Server(window, "db-01", Part.Health); }),
                 ("35d-changed", true, () => Server(window, "web-01", Part.Changes)),
+                ("35d2-content-only", true, () => Do(() => Choose(window, "/etc/ssh/sshd_config"))),
                 ("35e-watch", true, () => Do(() => _ = window.Present(new WatchDialog("web-01", ["/etc/nginx/conf.d/shop.conf"])))),
                 ("36-machines", true, async () => { await Closed(window); window.Go("servers"); (window.Page as ServersPage)?.AsMachines(true); }),
-                ("36b-same", true, () => Do(() => { (window.Page as ServersPage)?.AsMachines(false); window.Go("files"); (window.Page as FilesPage)?.Same(true); })),
+                ("36b-same", true, () => Do(() => { (window.Page as ServersPage)?.AsMachines(false); window.Go("files"); (window.Page as FilesPage)?.Same(true); Choose(window); })),
                 ("36c-new-sync", true, () => Do(() => _ = window.Present(new SyncDialog(@"C:\Users\ada\site", "web-01", "/srv/site")))),
                 ("36d-compare", true, async () => { await Closed(window); (window.Page as FilesPage)?.Same(false); (window.Page as FilesPage)?.Compare(); }),
                 ("35f-network-light", false, async () => { await Closed(window); await Server(window, "db-01", Part.Network); }),
@@ -122,10 +155,11 @@ internal static class Snapshots
                 ("33g-rules-light", false, () => Do(() => { if (window.Page is TerminalPage page) page.PretendsRules = false; window.Go("rules"); })),
                 ("33h-log-light", false, () => Do(() => window.Go("log"))),
                 ("37-scripts", true, () => Do(() => window.Go("scripts"))),
-                ("37b-new-script", true, () => Do(() => ((window.Page as TabsPage)?.Now as IPart)?.Make())),
+                ("37a-script-picked", true, () => Do(() => Choose(window))),
+                ("37b-new-script", true, () => Do(() => (window.Page as IPart)?.Make())),
                 ("37c-templates", true, () => Do(() => window.Go("templates"))),
-                ("37d-template-plan", true, () => Do(() => { window.Go("templates"); ((window.Page as TabsPage)?.Now as TemplatesView)?.Pretend("stage-01"); })),
-                ("37e-change-template", true, () => Do(() => ((window.Page as TabsPage)?.Now as TemplatesView)?.Edit("web"))),
+                ("37d-template-plan", true, () => Do(() => { window.Go("templates"); Choose(window); (window.Page as TemplatesView)?.Pretend("stage-01"); })),
+                ("37e-change-template", true, () => Do(() => (window.Page as TemplatesView)?.Edit("web"))),
                 ("38-notifications", true, () => Do(() => window.Go("settings:notifications"))),
                 ("38b-new-place", true, () => Do(() => _ = window.Present(new NoticeDialog(null, DemoFeatures.Notices.Events!)))),
                 ("38c-warnings", true, async () => { await Closed(window); window.Go("settings:warnings"); }),
@@ -146,14 +180,20 @@ internal static class Snapshots
                 ("6-search", true, async () => { jobs.Show(Demo.Offers, Demo.Jobs); await Closed(window); window.Go("home"); window.Find("db"); }),
                 ("7-overview-light", false, () => Do(() => { window.EndSearch(); model.Playbooks.Show(Demo.Library, Demo.Run); window.Go("home"); })),
                 ("7b-overview-picked-light", false, () => Do(() => model.Mark(["db-01"]))),
-                ("7c-servers-light", false, () => Do(() => Pick("servers", "db-01"))),
-                ("8-updates-light", false, () => Do(() => window.Go("updates"))),
+                ("7c-servers-light", false, () => Do(() => window.Go("servers"))),
+                ("7c2-server-picked-light", false, () => Do(() => Pick("servers", "db-01"))),
+                ("7d-terminal-light", false, () => Do(() => window.Go("terminal"))),
+                ("7e-health-light", false, () => Do(() => window.Go("health"))),
+                ("7f-watched-light", false, () => Do(() => window.Go("watched"))),
+                ("7g-group-light", false, () => Do(() => window.Go("group:Staging"))),
+                ("8-updates-light", false, () => Do(() => { window.Go("updates"); })),
                 ("8b-marked", false, () => Do(() => Pick("home", "web-01", "web-02", "web-03"))),
                 ("8c-question", false, () => Do(() => jobs.Ask("service", ["web-01", "web-02", "web-03"], ("action", "restart")))),
                 ("8d-jobs", true, () => Do(() => { window.open?.Hide(); model.Mark([]); window.ShowJobs(); })),
                 ("8e-restart", true, () => Do(() => { window.HideJobs(); jobs.Ask("restart", ["db-01"]); })),
                 ("8e2-command", true, async () => { await Task.Delay(500); (window.open as JobDialog)?.Unfold(); }),
                 ("9-server-light", false, () => { window.open?.Hide(); return Server(window, "db-01"); }),
+                ("9a-server-more-light", false, () => Do(() => (window.Page as ServerPage)?.TellMore(true))),
                 ("9b-compare-light", false, () => Do(() => window.Go("compare"))),
                 ("10-welcome", true, () => Do(() => model.Setup = new(SetupKind.Missing))),
                 ("10b-winget", true, () => Do(() => model.Setup = new(SetupKind.TooOld, WinGet.Upgrade))),
@@ -165,6 +205,7 @@ internal static class Snapshots
                 ("13-settings", true, () => Do(() => window.Go("settings:general"))),
                 ("16-activity-light", false, () => Do(() => window.Go("activity"))),
                 ("17-books-light", false, () => Do(() => { window.Preferences.Playbooks = "fleet"; window.Go("playbooks"); })),
+                ("17a-book-picked-light", false, () => Do(() => Choose(window))),
                 ("17b-book-light", false, () => Do(() => window.OpenBook(model.Books, "/fleet/playbooks/release-the-shop.yaml"))),
                 ("17c-editor-light", false, () => Do(() => { model.Books.Edit(); (window.Page as BookPage)?.Editor?.Open(1); })),
                 ("17c2-settings-light", false, () => Do(() => (window.Page as BookPage)?.Editor?.Settle(own: false))),
@@ -175,6 +216,7 @@ internal static class Snapshots
                 ("14b-overview-many", true, () => Do(() => window.Go("home"))),
                 ("14c-none", true, () => Do(() => model.Pretend([]))),
                 ("20-small", true, () => Do(() => { model.Pretend(Demo.Servers); window.Go("home"); Stand(window, 1000, 700); })),
+                ("20a-small-picked", true, () => Do(() => model.Mark(["db-01"]))),
                 ("20b-smallest", true, () => Do(() => Stand(window, 820, 560))),
                 ("21-small-server", true, () => { Stand(window, 1000, 700); return Server(window, "db-01"); }),
                 ("22-add-server", true, () => Do(() => { Stand(window, 1440, 940); window.Go("home"); window.AddServer(); })),
@@ -184,7 +226,7 @@ internal static class Snapshots
             if (again is not null)
             {
                 Stand(window, 1240, 690);
-                scenes = [.. scenes.Where(s => s.Name is "1-overview" or "1b-overview-picked" or "1d-servers" or "2-server" or "2b-files" or "2d-services" or "3-activity" or "4-updates" or "4b-compare" or "4d-answers" or "5-books" or "5d-asking" or "5e-run" or "5g-step" or "12b-approvals" or "13-settings" or "30-tunnels" or "31-schedules" or "32-access" or "33c-rules" or "34-guard" or "35-network" or "35d-changed" or "37-scripts" or "37d-template-plan" or "38-notifications" or "38b-new-place" or "38c-warnings" or "38d-backup" or "38g-fleet" or "39-firewall" or "39b-code" or "39d-agents" or "7-overview-light" or "8b-marked" or "8c-question" or "9-server-light")];
+                scenes = [.. scenes.Where(s => s.Name is "1-overview" or "1a-overview-else" or "1b-overview-picked" or "1d0-server-picked" or "1l-group" or "1m-new-group" or "1n-change-group" or "1p-tags" or "2b3-change-a-file" or "4a1-health" or "4a2-watched" or "4a3-backups" or "2a-server-more" or "4a-update-picked" or "1d-servers" or "2-server" or "2b-files" or "2d-services" or "3-activity" or "4-updates" or "4b-compare" or "4d-answers" or "5-books" or "5d-asking" or "5e-run" or "5g-step" or "12b-approvals" or "13-settings" or "30-tunnels" or "31-schedules" or "32-access" or "33c-rules" or "34-guard" or "35-network" or "35d-changed" or "37-scripts" or "37d-template-plan" or "38-notifications" or "38b-new-place" or "38c-warnings" or "38d-backup" or "38g-fleet" or "39-firewall" or "39b-code" or "39d-agents" or "7-overview-light" or "8b-marked" or "8c-question" or "9-server-light")];
             }
             var silent = new SortedSet<string>();
             await Quick(window, silent);
@@ -193,6 +235,8 @@ internal static class Snapshots
                 Scene = $"before {name}";
                 window.Preferences.Theme = dark ? "dark" : "light";
                 window.ApplyTheme();
+                // Of the few that are made again not all follow on what was there before.
+                if (again is not null && name != "39b-code") await Closed(window);
                 await prepare();
                 Scene = $"at {name}";
                 await Task.Delay(900);
@@ -200,7 +244,7 @@ internal static class Snapshots
                 var isLate = false;
                 for (var i = 0; i < 50 && window.open is { } dialog && !(dialog.IsLoaded && dialog.ActualHeight > 0); i++) { isLate = true; await Task.Delay(100); }
                 if (isLate || window.open is not null) await Task.Delay(500);
-                await Shoot(window.Handle, Path.Combine(folder, name + again + ".png"));
+                await Shoot(window.Handle, Path.Combine(folder, name + again + ".png"), name, silent);
                 Listen(window.Content, name, silent);
                 Scene = $"after {name}";
                 if (scenes.Index().First(s => s.Item.Name == name).Index % 8 == 0)
@@ -223,6 +267,9 @@ internal static class Snapshots
                 await window.Terminals!.Panel("db-01")!.Size().WaitAsync(TimeSpan.FromSeconds(90));
                 await Task.Delay(1200);
                 await Shoot(window.Handle, Path.Combine(folder, light ? "15b-terminal-light.png" : "15-terminal.png"));
+                window.Terminals!.Tell(!light);
+                await Task.Delay(500);
+                if (!light) await Shoot(window.Handle, Path.Combine(folder, "15a-terminal-about.png"));
             }
             window.Preferences.Theme = "dark";
             window.ApplyTheme();
@@ -285,17 +332,123 @@ internal static class Snapshots
             model.Pretend([]);
             await Task.Delay(300);
             model.Pretend(Demo.Servers);
+            window.OpenPane(false);
             Stand(window, 1000, 700);
             await Task.Delay(500);
+            window.OpenPane(true);
             Stand(window, 1440, 940);
             await Task.Delay(400);
         }
+        // A page has something beside it only when somebody has picked or begun something.
+        void Check(bool right, string what) { if (!right) { wrong.Add(what); Console.WriteLine($"BAD  {what}"); } }
+        Scene = "with nothing picked";
+        (window.Page as OverviewPage)?.TellElse(false);
+        foreach (var place in new[] { "home", "servers", "activity", "updates", "tunnels", "playbooks", "schedules", "jobs", "scripts", "templates", "access", "secrets", "rules", "keys", "log", "health", "watched", "backups", "notices", "helpers" })
+        {
+            window.Go(place);
+            // What somebody has begun to fill in is still there when they come back; the pictures have left such forms.
+            if (window.Page is IPlace { IsMaking: true } left) { left.LetGo(); window.FitDetails(); }
+            await Task.Delay(250);
+            Check(!window.ShowsSide, $"{place} has details although nothing is picked");
+            if (place is "home" or "rules" or "keys" or "health" or "watched" or "backups" or "notices" or "helpers") continue;
+            if (place == "servers") model.Mark(["web-01"]); else Choose(window);
+            await Task.Delay(250);
+            Check(window.ShowsSide, $"{place} has no details of what is picked");
+            window.CloseSide();
+            await Task.Delay(250);
+            Check(!window.ShowsSide, $"the details of {place} cannot be closed");
+        }
+        window.Go("approvals");
+        await Task.Delay(250);
+        Check(window.ShowsSide, "the first request that waits is not shown");
+        // Every feature stands in the side bar, and each entry leads to its page.
+        window.Go("home");
+        await Task.Delay(300);
+        List<string> wanted = ["home", "servers", "activity", "approvals", "fold:Groups", .. model.Grouped.Select(g => "group:" + g.Name), "new-group", .. Places.Sections.SelectMany(s => (IEnumerable<string>)[$"fold:{s.Title}", .. s.Places.Select(p => p.Id)])];
+        Check(window.Entries.SequenceEqual(wanted), $"the side bar has {string.Join(' ', window.Entries)}");
+        foreach (var place in window.Entries.Where(e => e != "new-group" && !e.StartsWith("fold:", StringComparison.Ordinal)).Append("settings").ToList())
+        {
+            window.Go(place);
+            await Task.Delay(120);
+            Check(window.ChosenEntry == place || place == "settings" && window.ChosenEntry != "log", $"{place} is not marked in the side bar, but {window.ChosenEntry}");
+        }
+        // Somebody can fold a section, but where one is stays in sight.
+        window.Go("scripts");
+        window.Fold("Automation");
+        await Task.Delay(300);
+        Check(window.Entries.Contains("scripts") && !window.Entries.Contains("jobs"), $"with Automation folded the side bar has {string.Join(' ', window.Entries)}");
+        window.Go("home");
+        await Task.Delay(300);
+        Check(!window.Entries.Contains("scripts"), "a folded section keeps what one has left");
+        window.Fold("Automation");
+        Check(window.Entries.SequenceEqual(wanted), "a section does not open again");
+        // The first page has them all, too, each with a word on how it stands.
+        Check(Places.All.Skip(1).All(p => Shown<Button>(window.Page, b => AutomationProperties.GetName(b).StartsWith(p.Title, StringComparison.Ordinal)) is not null), "something is missing on the first page");
+        // Groups are made, get other names, change their places and go, also while one looks at them.
+        Scene = "with groups that come and go";
+        var plain = model.Servers;
+        for (var i = 0; i < 6; i++)
+        {
+            await model.Retag(new GroupTag($"Shop {i}").Changes(model.Servers, null, ["web-01", "web-02"]));
+            window.Go($"group:Shop {i}");
+            await Task.Delay(i % 3 * 90 + 1);
+            Check(window.Entries.Contains($"group:Shop {i}") && window.ChosenEntry == $"group:Shop {i}", $"a new group is not in the side bar, but {window.ChosenEntry}");
+            await model.Retag(new GroupTag($"Store {i}").Changes(model.Servers, $"Shop {i}", ["web-01"]));
+            await Task.Delay(i % 2 * 120 + 1);
+            Check(window.Page is ServersPage && window.ChosenEntry == "servers", $"without its group the page is {window.Page}, and {window.ChosenEntry} is marked");
+            window.Go($"group:Store {i}");
+            await model.Retag(new GroupTag($"Store {i}").Changes(model.Servers, $"Store {i}", []));
+        }
+        Check(model.Servers.Zip(plain).All(p => p.First.Group == p.Second.Group && p.First.Tags.Equals(p.Second.Tags)), "the servers are not in their groups again");
+        // More groups than there are entries for, and then few again.
+        for (var i = 0; i < 2; i++)
+        {
+            model.Pretend([.. plain.Concat(plain.Select(s => s with { Name = s.Name + "-b" })).Select((s, at) => s.Retag(new TagSet { ["group"] = $"G{at}" }))]);
+            window.Go("group:G20");
+            await Task.Delay(200);
+            Check(window.Entries.Count(e => e.StartsWith("group:", StringComparison.Ordinal)) == 24 && window.ChosenEntry == "group:G20", $"of 24 groups the side bar has {string.Join(' ', window.Entries)}");
+            model.Pretend(plain);
+            await Task.Delay(i * 200 + 1);
+        }
+        await Task.Delay(300);
+        Check(window.Entries.SequenceEqual(wanted), $"after all that the side bar has {string.Join(' ', window.Entries)}");
+        // A new playbook begins with its first step, and with nothing beside it.
+        window.Preferences.Playbooks = "fleet";
+        model.Books.Create("Only a test", "");
+        window.ShowBook(model.Books);
+        await Task.Delay(400);
+        Check((window.Page as BookPage)?.Editor is not null && !window.ShowsSide, "a new playbook begins with its settings");
+        (window.Page as BookPage)?.Editor?.Add("wait");
+        await Task.Delay(300);
+        Check(window.ShowsSide, "a new step does not ask anything");
+        window.CloseSide();
+        await Task.Delay(300);
+        Check(!window.ShowsSide && model.Books.Editor?.Steps.Count == 1, "what a step asks cannot be closed");
+        (window.Page as BookPage)?.Editor?.Settle(own: false);
+        await Task.Delay(300);
+        Check(window.ShowsSide, "the settings of a playbook do not show up");
+        model.Books.Discard();
+        model.Books.Delete();
+        window.Go("home");
+        // Entries come and go while the mark of the chosen one is still on its way.
+        Scene = "with quick changes of the side bar";
+        foreach (var place in new[] { "servers", "terminal", "home", "tunnels", "updates", "activity", "files" })
+            foreach (var wait in new[] { 0, 40, 250 })
+            {
+                window.Fold("Tools");
+                window.Go(place);
+                await Task.Delay(1 + wait);
+                window.Fold("Maintenance");
+                window.Go(place == "home" ? "log" : "home");
+                await Task.Delay(1 + wait);
+                window.Fold("Tools");
+                window.Fold("Maintenance");
+            }
         Scene = "with the keyboard";
         window.Go("activity");
         window.Go("home");
         await Task.Delay(400);
         // The tree has a circle for everything, and its signals run only while somebody can see them.
-        void Check(bool right, string what) { if (!right) { wrong.Add(what); Console.WriteLine($"BAD  {what}"); } }
         if (Find(window.Content) is not { } tree) { Check(false, "the overview has no tree"); return; }
         Check(tree.Knobs.Count() == 1 + model.Groups.Count + model.Servers.Count, $"the tree has {tree.Knobs.Count()} circles");
         Check(tree.IsAwake, "the signals of the tree do not run");
@@ -351,9 +504,10 @@ internal static class Snapshots
         await Press(right);
         check(InTree() && !Name().Contains("group", StringComparison.Ordinal), $"down from a group are its servers, but the focus is on {Name()}");
         await Press(tab);
-        check(!InTree() && Focused() is Button, $"after the tree come the problems, but the focus is on {Name()}");
-        for (var i = 0; i < 24 && Focused() is not ListViewItem; i++) await Press(tab);
-        check(Focused() is ListViewItem, $"Tab reaches the servers, but the focus is on {Name()}");
+        check(!InTree() && Focused() is Button && InPage(), $"after the tree come the cards, but the focus is on {Name()}");
+        window.Go("servers");
+        for (var i = 0; i < 20 && Focused() is not ListViewItem; i++) await Task.Delay(80);
+        check(Focused() is ListViewItem && model.Marked.Count == 0, $"the focus goes along to the servers without picking one, but {model.Marked.Count} are picked and it is on {Name()}");
         await Press(down);
         check(model.Marked.Count == 1, $"an arrow picks a server, but {model.Marked.Count} are picked and the focus is on {Name()}");
         var picked = model.Marked.FirstOrDefault();
@@ -362,12 +516,16 @@ internal static class Snapshots
         for (var i = 0; i < 20 && !InPage(); i++) await Task.Delay(80);
         check(InPage(), $"the focus goes along to the server, but it is on {Name()}");
         await Press(left, alt);
-        check(window.Page is OverviewPage && model.Marked.Count == 1 && model.Marked.Contains(picked ?? ""), $"Alt and left goes back to what was picked, but the page is {window.Page} with {model.Marked.Count}");
+        check(window.Page is ServersPage && model.Marked.Count == 1 && model.Marked.Contains(picked ?? ""), $"Alt and left goes back to what was picked, but the page is {window.Page} with {model.Marked.Count}");
         for (var i = 0; i < 20 && Focused() is not ListViewItem; i++) await Task.Delay(80);
         check(Focused() is ListViewItem && Name().Contains(picked ?? "-", StringComparison.Ordinal), $"the focus is back on {picked}, but it is on {Name()}");
-        await Press((byte)'2', control);
-        check(window.Page is ServersPage, $"Ctrl+2 are the servers, but the page is {window.Page}");
-        foreach (var (at, page) in new[] { typeof(OverviewPage), typeof(ServersPage), typeof(ActivityPage), typeof(UpdatesPage), typeof(ApprovalsPage), typeof(TerminalPage), typeof(FilesPage), typeof(TunnelsPage), typeof(AutomationPage) }.Index())
+        // With the keyboard into the details and out of them again.
+        for (var i = 0; i < 12 && Name() != "Button Close the details"; i++) await Press(tab);
+        check(Name() == "Button Close the details", $"Tab reaches the cross of the details, but the focus is on {Name()}");
+        await Press(escape);
+        for (var i = 0; i < 20 && Focused() is not ListViewItem; i++) await Task.Delay(80);
+        check(model.Marked.Count == 0 && !window.ShowsSide && Focused() is ListViewItem && Name().Contains(picked ?? "-", StringComparison.Ordinal), $"Escape closes the details and goes back to {picked}, but {model.Marked.Count} are picked and the focus is on {Name()}");
+        foreach (var (at, page) in new[] { typeof(OverviewPage), typeof(ServersPage), typeof(ActivityPage), typeof(ApprovalsPage), typeof(TerminalPage), typeof(FilesPage), typeof(TunnelsPage), typeof(UpdatesPage), typeof(PlaybooksPage) }.Index())
         {
             await Press((byte)('1' + at), control);
             check(page.IsInstanceOfType(window.Page), $"Ctrl+{at + 1} is {page.Name}, but the page is {window.Page}");
@@ -387,6 +545,7 @@ internal static class Snapshots
         // A list stays open although what it is in would be drawn anew, and that is done once it is shut.
         model.Playbooks.Show(Demo.Library, Demo.RunOn(14));
         window.OpenBook(model.Playbooks, "/a/patch-debian.yml");
+        (window.Page as BookPage)?.ShowRun();
         await Task.Delay(500);
         ComboBox? List(DependencyObject item)
         {
@@ -461,7 +620,8 @@ internal static class Snapshots
             wrong.UnionWith(before);
             See(window.Content, Controls.Paint.Color("Canvas"), "page");
         }
-        IEnumerable<DependencyObject> Popups() => VisualTreeHelper.GetOpenPopupsForXamlRoot(window.Content.XamlRoot).Select(p => p.Child).OfType<DependencyObject>();
+        // The pointer of the machine can rest on something. Its words are gone as soon as it moves, and with them the old colors.
+        IEnumerable<DependencyObject> Popups() => VisualTreeHelper.GetOpenPopupsForXamlRoot(window.Content.XamlRoot).Select(p => p.Child).Where(c => c is not null and not ToolTip);
         foreach (var popup in Popups()) See(popup, Controls.Paint.Color("Raise"), "what is open");
         if (window.open is not null) return;
         List<Control> openers = [];
@@ -525,6 +685,35 @@ internal static class Snapshots
         for (var i = 0; i < VisualTreeHelper.GetChildrenCount(item); i++) Listen(VisualTreeHelper.GetChild(item, i), scene, silent);
     }
 
+    /// <summary>What is of this kind on the page that is shown.</summary>
+    private static T? Shown<T>(DependencyObject? item, Func<T, bool> fits) where T : DependencyObject
+    {
+        if (item is null or UIElement { Visibility: Visibility.Collapsed }) return null;
+        if (item is T it && fits(it)) return it;
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(item); i++) if (Shown(VisualTreeHelper.GetChild(item, i), fits) is { } below) return below;
+        return null;
+    }
+
+    /// <summary>Picks a line of the list that is shown as a click does, the first without a name.</summary>
+    internal static bool Choose(MainWindow window, string? id = null)
+    {
+        window.Content.UpdateLayout();
+        return Shown<Controls.Sheet>(window.Page, s => s.Count > 0)?.Choose(id) == true;
+    }
+
+    /// <summary>Opens the menu of a button.</summary>
+    private static void Open(MainWindow window, string button)
+    {
+        if (Shown<Button>(window.Page, b => b.Flyout is not null && AutomationProperties.GetName(b) == button) is { } found) found.Flyout.ShowAt(found);
+        else Console.WriteLine($"BAD  there is no button “{button}”");
+    }
+
+    /// <summary>Closes the menu that is open.</summary>
+    private static void Hidden(MainWindow window)
+    {
+        foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(window.Content.XamlRoot)) popup.IsOpen = false;
+    }
+
     /// <summary>Makes "install nginx" as a person would.</summary>
     private static void Fill(MainWindow window)
     {
@@ -546,6 +735,10 @@ internal static class Snapshots
         await Task.Delay(60);
     }
 
+    /// <summary>A file for the pictures.</summary>
+    private static readonly FileEntry Sample = new("shop.conf", "/etc/nginx/conf.d/shop.conf", false, false, 214, "");
+    private const string SampleText = "server {\r    listen 443 ssl;\r    server_name shop.example.com;\r    client_max_body_size 64m;\r    proxy_read_timeout 120s;\r    location / {\r        proxy_pass http://127.0.0.1:3000;\r    }\r}\r";
+
     private static Task Do(Action work) { work(); return Task.CompletedTask; }
 
     private static async Task Server(MainWindow window, string name, Part part = Part.Summary)
@@ -565,15 +758,32 @@ internal static class Snapshots
     }
 
     /// <summary>What the screen shows where the window is, menus and backdrop included.</summary>
-    public static async Task Shoot(nint window, string file)
+    public static async Task Shoot(nint window, string file, string scene = "", SortedSet<string>? wrong = null)
     {
         const uint copyWithLayers = 0x40CC0020, frame = 9;
         Native.DwmGetWindowAttribute(window, frame, out var at, 16);
         int width = at.Right - at.Left, height = at.Bottom - at.Top;
         var bytes = Copy(at.Left, at.Top, width, height, copyWithLayers);
+        // Color is for problems only: no blue of the system anywhere, whatever is picked, chosen or typed in.
+        if (wrong is not null && !Controls.Paint.HighContrast && Blue(bytes, width, height) is > 20 and var count) wrong.Add($"{scene}: {count} blue points");
         using var picture = CanvasBitmap.CreateFromBytes(CanvasDevice.GetSharedDevice(), bytes, width, height, DirectXPixelFormat.B8G8R8A8UIntNormalized);
         await picture.SaveAsync(file, CanvasBitmapFileFormat.Png);
         Console.WriteLine($"{Path.GetFileName(file)}: {width}x{height}");
+    }
+
+    private static int Blue(byte[] picture, int width, int height)
+    {
+        // The desktop shines through at the very edge.
+        const int edge = 12;
+        var count = 0;
+        for (var y = edge; y < height - edge; y++)
+            for (var x = edge; x < width - edge; x++)
+            {
+                var at = 4 * (y * width + x);
+                int blue = picture[at], green = picture[at + 1], red = picture[at + 2];
+                if (blue > red + 60 && blue > green + 15) count++;
+            }
+        return count;
     }
 
     private static unsafe byte[] Copy(int x, int y, int width, int height, uint how)

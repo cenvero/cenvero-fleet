@@ -107,7 +107,7 @@ public sealed partial class AppModel : Observable
     public DateTimeOffset? LostAt(string server) => Past.Events.LastOrDefault(e => e.Server == server && e.Kind == ActivityKind.Offline)?.At;
     /// <summary>What is wrong with a server, in the same words everywhere; null when it is fine.</summary>
     public string? Trouble(Server server) =>
-        server.Health == Health.Offline ? Problem.Lost(LostAt(server.Name)) : Insight(server.Name) is { } insight ? Problem.Title(insight, server) : null;
+        server.Health == Health.Offline ? LostAt(server.Name) is { } at ? $"Stopped answering at {Wording.Clock(at)}" : "Does not answer" : Insight(server.Name) is { } insight ? Problem.Plain(insight, server) : null;
     /// <summary>The step an update of Fleet is at; null when there is none.</summary>
     public Step? Updating { get; private set => Set(ref field, value); }
     /// <summary>Marked on the overview, to do something with all of them.</summary>

@@ -26,8 +26,8 @@ internal sealed partial class AgentsNote : UserControl, IDrawn
         going = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 9, Margin = new Thickness(0, 10, 0, 0), Visibility = Visibility.Collapsed, Children = { new StatusSign { State = JobState.Running }, said } };
         line = new Border
         {
-            BorderThickness = new Thickness(0, 1, 0, 0), Margin = new Thickness(0, 18, 0, 0), Padding = new Thickness(0, 14, 0, 0),
-            Child = new StackPanel { Children = { new TextBlock { Text = "Fleet’s own agents", Style = Paint.Style("Label"), Margin = new Thickness(0, 0, 0, 5) }, old, waiting, update, going, problem, details } },
+            BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(20, 14, 20, 16),
+            Child = new StackPanel { MaxWidth = 560, HorizontalAlignment = HorizontalAlignment.Left, Children = { new TextBlock { Text = "Fleet’s own agents", Style = Paint.Style("Label"), Margin = new Thickness(0, 0, 0, 5) }, old, waiting, update, going, problem, details } },
         };
         Content = line;
         Loaded += (_, _) => { main.Model.Features.PropertyChanged += Changed; Show(); };

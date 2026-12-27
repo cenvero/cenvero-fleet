@@ -15,11 +15,11 @@ public sealed partial class TemplatesView : FeaturePart
     private TemplateAbout? about;
 
     public TemplatesView() : base("Templates", new(
-        new("name", "Name", 130, 0.5, sorts: false), new("description", "Description", 160, 1, leaves: 1, sorts: false), new("services", "Services", 70, right: true, leaves: 2, sorts: false), new("ports", "Ports", 110, right: true, sorts: false)), "templates") =>
+        new("name", "Name", 170, 0.3, sorts: false), new("description", "What for", 200, 1, sorts: false)), "templates") =>
         Sheet.Empty = Bars.Beginning("No templates", "A template says which services and ports a kind of server has, such as a web server. Then a new one is set up like the others", Pane.Act("New template", null, Make));
 
     public override string? New => "New template";
-    protected override string? First => Features.Templates.FirstOrDefault()?.Name;
+    protected override string Purpose => "What a kind of server needs, its services and open ports, to set up the next one like it";
     public override void Make() => Fill(new TemplateForm(null, Close));
     internal void Edit(string name) => Fill(new TemplateForm(name, _ => { about = null; Close(name); }));
 
@@ -27,7 +27,7 @@ public sealed partial class TemplatesView : FeaturePart
     {
         var ports = string.Join(", ", item.Ports ?? []);
         return new SheetRow(item.Name, $"{item.Description} {item.Services} {ports} {item.Error}", $"{item.Name}, {item.Description}, {item.Services} services{(ports.Length > 0 ? $", ports {ports}" : "")}", () =>
-            [Cell.Text(item.Name, "InkText", strong: true), string.IsNullOrEmpty(item.Error) ? Cell.Text(item.Description ?? "") : Cell.Text(item.Error, "InkRed"), Cell.Text(item.Services is { } count ? $"{count}" : "–", "InkText", right: true), Cell.Text(ports.Length > 0 ? ports : "–", "InkText", right: true, code: ports.Length > 0)]);
+            [Cell.Text(item.Name, "InkText", strong: true), string.IsNullOrEmpty(item.Error) ? Cell.Text(item.Description ?? "") : Cell.Text(item.Error, "InkRed")]);
     })]);
 
     protected override (string, string, Func<IEnumerable<UIElement?>>) About(string? picked)

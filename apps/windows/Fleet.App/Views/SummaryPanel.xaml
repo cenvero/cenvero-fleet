@@ -8,6 +8,12 @@
     xmlns:c="using:Fleet.App.Controls">
     <ScrollViewer Style="{StaticResource PageScroller}">
         <StackPanel>
+            <StackPanel MaxWidth="660" Margin="20,24,20,18" HorizontalAlignment="Left">
+                <TextBlock x:Name="How" FontSize="22" LineHeight="29" Style="{StaticResource Sentence}" TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level2" />
+                <TextBlock x:Name="Detail" Margin="0,4,0,0" Style="{StaticResource Reading}" />
+                <TextBlock x:Name="Helps" Margin="0,2,0,0" Style="{StaticResource Reading}" />
+                <ContentControl x:Name="Steps" IsTabStop="False" />
+            </StackPanel>
             <Grid x:Name="Charts">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
@@ -19,20 +25,26 @@
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
-                <Border x:Name="First" BorderBrush="{ThemeResource Line}" BorderThickness="0,0,1,1">
-                    <c:Chart x:Name="Disk" Title="Disk" />
-                </Border>
-                <Border x:Name="Second" Grid.Column="1" BorderBrush="{ThemeResource Line}" BorderThickness="0,0,1,1">
+                <Border x:Name="First">
                     <c:Chart x:Name="Cpu" Title="CPU" />
                 </Border>
-                <Border x:Name="Third" Grid.Column="2" BorderBrush="{ThemeResource Line}" BorderThickness="0,0,0,1">
+                <Border x:Name="Second" Grid.Column="1">
                     <c:Chart x:Name="Memory" Title="Memory" />
                 </Border>
+                <Border x:Name="Third" Grid.Column="2">
+                    <c:Chart x:Name="Disk" Title="Disk" />
+                </Border>
             </Grid>
-            <c:SectionTitle x:Name="Title" Margin="20,12,20,12" Title="Services" Link="All services" />
-            <Border Height="1" Background="{ThemeResource Line}" />
-            <TextBlock x:Name="None" Margin="20,12" Style="{StaticResource Reading}" Visibility="Collapsed" />
-            <StackPanel x:Name="Services" />
+            <StackPanel x:Name="Failed" Visibility="Collapsed">
+                <c:SectionTitle x:Name="Title" Margin="20,16,20,12" Link="All services" />
+                <Border Height="1" Background="{ThemeResource Line}" />
+                <StackPanel x:Name="Services" />
+            </StackPanel>
+            <TextBlock x:Name="None" Margin="20,16,20,0" Style="{StaticResource Reading}" Visibility="Collapsed" />
+            <StackPanel Margin="12,16,20,18" Orientation="Horizontal" Spacing="4">
+                <Button x:Name="All" Click="ShowServices" Style="{StaticResource BareButton}" Visibility="Collapsed" />
+                <Button x:Name="More" Click="ShowMore" Content="More about this server" Style="{StaticResource BareButton}" />
+            </StackPanel>
         </StackPanel>
     </ScrollViewer>
 </UserControl>

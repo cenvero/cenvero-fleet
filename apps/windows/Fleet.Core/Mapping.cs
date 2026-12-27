@@ -17,26 +17,9 @@ public static class Mapping
             _ => Health.Pending,
         };
         double? Share(double? percent) => health == Health.Offline || percent is null ? null : Math.Clamp(percent.Value / 100, 0, 1);
-        return new Server(row.Name, Group(row.Tags), Platform(row), Doing(row), health,
+        return new Server(row.Name, GroupTag.Of(row.Tags)?.Name ?? GroupTag.Without, Platform(row), Doing(row), health,
             Share(row.Metrics?.CpuPercent), Share(row.Metrics?.MemoryPercent), Share(row.Metrics?.DiskPercent),
-            health == Health.Offline ? "–" : Duration(row.Metrics?.UptimeSeconds), [.. (history ?? []).OfType<double>()], row.Os ?? "") { UpFor = health == Health.Offline ? null : row.Metrics?.UptimeSeconds, CallsHome = row.Mode == "reverse" };
-    }
-
-    private static readonly string[] GroupTags = ["env", "environment", "group"];
-
-    /// <summary>The tag env (or environment, group) sorts servers into groups.</summary>
-    public static string Group(IReadOnlyDictionary<string, string> tags)
-    {
-        var name = GroupTags.Select(t => tags.GetValueOrDefault(t)).FirstOrDefault(v => !string.IsNullOrEmpty(v));
-        if (name is null) return "Servers";
-        return name.ToLowerInvariant() switch
-        {
-            "prod" or "production" => "Production",
-            "stage" or "staging" => "Staging",
-            "dev" or "development" => "Development",
-            "test" => "Test",
-            _ => char.ToUpperInvariant(name[0]) + name[1..],
-        };
+            health == Health.Offline ? "–" : Duration(row.Metrics?.UptimeSeconds), [.. (history ?? []).OfType<double>()], row.Os ?? "") { UpFor = health == Health.Offline ? null : row.Metrics?.UptimeSeconds, CallsHome = row.Mode == "reverse", Tags = new(row.Tags) };
     }
 
     private static string Platform(Api.ServerRow row)
@@ -56,7 +39,7 @@ public static class Mapping
             case "pending": return "Waiting for first contact";
         }
         if (row.Tags.GetValueOrDefault("role") is { Length: > 0 } role) return role;
-        var telling = row.Tags.Where(t => !GroupTags.Contains(t.Key)).OrderBy(t => t.Key, StringComparer.Ordinal).Take(2).Select(t => t.Value).ToList();
+        var telling = row.Tags.Where(t => !GroupTag.Keys.Contains(t.Key)).OrderBy(t => t.Key, StringComparer.Ordinal).Take(2).Select(t => t.Value).ToList();
         return telling.Count == 0 ? Platform(row) : string.Join(", ", telling);
     }
 
@@ -197,6 +180,9 @@ public static class Wording
 
     private static readonly CultureInfo Plain = CultureInfo.InvariantCulture;
     private static readonly string[] Words = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve"];
+
+    /// <summary>For the middle of a sentence. A name such as CPU stays as it is.</summary>
+    public static string Low(string text) => text.Length > 1 && !char.IsUpper(text[1]) ? char.ToLowerInvariant(text[0]) + text[1..] : text;
 
     public static string Spelled(int n) => n >= 0 && n < Words.Length ? Words[n] : n.ToString(Plain);
 

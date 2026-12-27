@@ -26,13 +26,16 @@ public sealed partial class TerminalPage : UserControl, IPlace, IDrawn
         tabs.TabCloseRequested += (_, args) => Close(args.Tab);
         tabs.AddTabButtonClick += (_, _) => Ask();
         tabs.SelectionChanged += (_, _) => ShowSide();
+        tells = Pane.Act("Details", null, () => Tell(!main.Preferences.TerminalAbout), "BareButton");
+        (tells.Margin, tells.VerticalAlignment, tells.HorizontalAlignment) = (new Thickness(4, 0, 8, 0), VerticalAlignment.Center, HorizontalAlignment.Right);
+        tabs.TabStripFooter = tells;
         KeyboardAccelerator add = new() { Key = VirtualKey.T, Modifiers = VirtualKeyModifiers.Control }, close = new() { Key = VirtualKey.W, Modifiers = VirtualKeyModifiers.Control };
         add.Invoked += (_, args) => { args.Handled = true; Ask(); };
         close.Invoked += (_, args) => { args.Handled = true; if (tabs.SelectedItem is TabViewItem tab) Close(tab); };
         KeyboardAccelerators.Add(add);
         KeyboardAccelerators.Add(close);
         KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;
-        places.Columns = new(new("server", "Server", 160, 0.5, sorts: false), new("group", "Group", 110, 0.3, sorts: false), new("system", "System", 140, 1, leaves: 1, sorts: false));
+        places.Columns = new(new("server", "Server", 160, 0.5, sorts: false), new("group", "Group", 160, 1, sorts: false));
         places.Above = Bars.Head("Open a shell on", "", Pane.Act("Run on several servers", null, () => main.Go("run"), "BareButton"));
         places.Clicked = name => main.OpenTerminal(name);
         Content = new Grid { Children = { places, closed, tabs } };
@@ -40,6 +43,18 @@ public sealed partial class TerminalPage : UserControl, IPlace, IDrawn
     }
 
     public FrameworkElement Details => side;
+    public bool HasDetails => about is not null && main.Preferences.TerminalAbout;
+    public void LetGo() => Tell(false);
+    /// <summary>The way to what belongs to the server, for those who want it beside the shell.</summary>
+    private readonly Button tells;
+
+    /// <summary>Shows what belongs to the server beside its shell, or gives the shell all the room again.</summary>
+    internal void Tell(bool now)
+    {
+        main.Preferences.TerminalAbout = now;
+        if (!Script.Active) main.Preferences.Save();
+        ShowSide();
+    }
     /// <summary>How many shells are open.</summary>
     public int Count => sessions.Count;
 
@@ -99,7 +114,7 @@ public sealed partial class TerminalPage : UserControl, IPlace, IDrawn
         ShowClosed(none);
         if (none)
         {
-            places.Show([.. Possible.Select(s => new SheetRow(s.Name, $"{s.Health} {s.Group} {s.Platform}", $"{s.Name}, {s.Group}, {s.Platform}", () => [Cell.Named(new StatusSign { Health = s.Health }, s.Name), Cell.Text(s.Group), Cell.Text(s.Platform, "InkText3")]))]);
+            places.Show([.. Possible.Select(s => new SheetRow(s.Name, $"{s.Health} {s.Group} {s.Platform}", $"{s.Name}, {s.Group}, {s.Platform}", () => [Cell.Named(new StatusSign { Health = s.Health }, s.Name), Cell.Tip(Cell.Text(s.Group), s.Platform)]))]);
             places.Picked = null;
         }
         foreach (var (tab, session) in sessions) Label(tab, session);
@@ -172,7 +187,10 @@ public sealed partial class TerminalPage : UserControl, IPlace, IDrawn
             about = server is null ? null : new AboutServer(server, folder => main.Open(server, Part.Files, folder), isBeside: true);
             side.Content = about;
         }
-        if (server is not null) main.Model.Facts.Look(server);
-        about?.Show();
+        AutomationProperties.SetName(tells, $"About {server}");
+        ToolTipService.SetToolTip(tells, $"About {server}");
+        // Nothing is asked that nobody looks at.
+        if (server is not null && main.Preferences.TerminalAbout) { main.Model.Facts.Look(server); about?.Show(); }
+        main.FitDetails();
     }
 }

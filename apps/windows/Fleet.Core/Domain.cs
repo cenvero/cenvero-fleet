@@ -17,6 +17,8 @@ public sealed record Server(string Name, string Group, string Platform, string D
     /// <summary>The agent has no terminal on Windows, and none for a server that connects by itself.</summary>
     public bool HasTerminal => !IsWindows && !CallsHome;
     public bool HasTunnels => !CallsHome;
+    /// <summary>Labels of the person's own. One of them says which group it is in.</summary>
+    public TagSet Tags { get; init; } = [];
     /// <summary>For how many seconds it has been running, to sort by.</summary>
     public double? UpFor { get; init; }
 
@@ -76,7 +78,14 @@ public sealed record Past(DateTimeOffset From, DateTimeOffset To, IReadOnlyList<
 public sealed record Answer(IReadOnlyList<string> Servers, string Status, int ExitCode, string Output);
 
 /// <summary>IsLink: it points somewhere else, to a file or a folder.</summary>
-public sealed record FileEntry(string Name, string Path, bool IsFolder, bool IsLink, long Size, string Changed);
+public sealed record FileEntry(string Name, string Path, bool IsFolder, bool IsLink, long Size, string Changed)
+{
+    private static readonly string[] Archives = [".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz"];
+    /// <summary>Something Fleet can unpack.</summary>
+    public bool IsArchive => !IsFolder && Archives.Any(end => Name.EndsWith(end, StringComparison.OrdinalIgnoreCase));
+    /// <summary>What can be changed as text has at most 2 MB.</summary>
+    public const long MostText = 2 << 20;
+}
 
 public static class Numbers
 {

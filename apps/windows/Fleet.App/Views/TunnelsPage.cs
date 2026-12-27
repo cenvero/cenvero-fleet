@@ -9,23 +9,20 @@ namespace Fleet.App.Views;
 /// <summary>Ports of this PC that lead to something only a server can reach.</summary>
 public sealed partial class TunnelsPage : FeaturePart
 {
-    private readonly ContentControl above = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, IsTabStop = false };
     /// <summary>What listens on the servers, as far as it was asked: whether a browser can open it.</summary>
     private readonly Dictionary<string, IReadOnlyList<Feature.Listener>> known = [];
     private readonly HashSet<string> asked = [];
-    private string shown = "";
 
     public TunnelsPage() : base("Tunnels", new(
-        new("name", "Name", 140, 0.6, sorts: false), new("here", "On this PC", 126, 0.1, sorts: false), new("leads", "Leads to", 130, 0.3, leaves: 2, sorts: false),
-        new("since", "Open for", 100, 1.2, leaves: 1, sorts: false), new("traffic", "Traffic", 70, right: true, leaves: 3, sorts: false), new("act", "", 74, right: true, sorts: false)), "tunnels")
+        new("name", "Name", 150, 0.5, sorts: false), new("here", "On this PC", 130, 0.1, sorts: false), new("leads", "Leads to", 140, 0.3, leaves: 2, sorts: false),
+        new("state", "", 110, 1, leaves: 1, sorts: false), new("act", "", 74, right: true, sorts: false)), "tunnels")
     {
-        Sheet.Above = above;
         Sheet.Empty = Bars.Beginning("No tunnels", "Reach something that only a server can reach, such as its database, from this PC. Only this PC can use it");
         Sheet.Menu = id => Features.Tunnels.FirstOrDefault(t => t.Id == id) is { } item ? Menu(item) : null;
     }
 
     public override string? New => "New tunnel";
-    protected override string? First => Features.Tunnels.FirstOrDefault()?.Id;
+    protected override string Purpose => "Something only a server can reach, such as its database, at an address on this PC";
 
     public override void Come(object? what, bool isNew)
     {
@@ -34,7 +31,7 @@ public sealed partial class TunnelsPage : FeaturePart
     }
 
     public override void Make() => Begin("");
-    public override void Redraw() { shown = ""; base.Redraw(); }
+    protected override bool CanMake => Model.Servers.Count > 0;
 
     /// <summary>A form for a new one, to this server if one is named.</summary>
     public void Begin(string server) => Fill(new TunnelForm(server.Length > 0 ? server : (Model.Servers.FirstOrDefault(s => s.Health != Health.Offline && s.HasTunnels) ?? Model.Servers.FirstOrDefault(s => s.Health != Health.Offline))?.Name ?? "", id => Close(id)));
@@ -42,14 +39,6 @@ public sealed partial class TunnelsPage : FeaturePart
     protected override void Show()
     {
         var tunnels = Features.Tunnels;
-        var head = $"{tunnels.Count} {IsMaking} {Model.Servers.Count > 0}";
-        if (head != shown)
-        {
-            shown = head;
-            var act = Pane.Act("New tunnel", null, Make);
-            act.IsEnabled = Model.Servers.Count > 0;
-            above.Content = Bars.Head("Tunnels", tunnels.Count > 0 ? $"{tunnels.Count}" : "", act);
-        }
         Sheet.Show([.. tunnels.Select(Row)]);
         foreach (var server in tunnels.Where(t => t.IsOpen).Select(t => t.Server)) Ask(server);
     }
@@ -80,8 +69,7 @@ public sealed partial class TunnelsPage : FeaturePart
             [
                 Cell.Named(bad ? new StatusSign { Health = Health.Offline } : new StatusSign { Health = item.IsOpen ? Health.Ok : Health.Pending }, item.Name),
                 Cell.Text(item.Address, "InkText", code: true), Cell.Text($"{item.Server}:{item.Port}", code: true),
-                item.IsOpen && state.Length == 0 ? Cell.Text(since, "InkText3") : Cell.Text(state.Split(',')[0], bad ? "InkRed" : item.IsOpen ? "InkAmber" : "InkText3"),
-                Cell.Text(item.IsOpen ? Numbers.Bytes(item.Traffic) : "", right: true), act,
+                Cell.Tip(Cell.Text(state.Split(',')[0], bad ? "InkRed" : item.IsOpen ? "InkAmber" : "InkText3"), state.Length > 0 ? state : $"Open for {since}, {Numbers.Bytes(item.Traffic)}"), act,
             ];
         });
     }
@@ -131,7 +119,7 @@ public sealed partial class TunnelsPage : FeaturePart
             Pane.Part("The way", Pane.Pairs([("On this PC", item.Address, true), ("Through", item.Server, false), ("Leads to", $"{item.Host}:{item.Port}", true)])),
             Pane.Part("Use", Pane.Pairs(
             [
-                ("Connections", item.Connections is { } count ? $"{count} now" : "", false), ("Sent", item.Sent is { } sent ? Numbers.Bytes(sent) : "", false), ("Received", item.Received is { } received ? Numbers.Bytes(received) : "", false),
+                ("Open for", item is { IsOpen: true, Since: { } from } ? Wording.Span(Model.Now - from) : "", false), ("Connections", item.Connections is { } count ? $"{count} now" : "", false), ("Sent", item.Sent is { } sent ? Numbers.Bytes(sent) : "", false), ("Received", item.Received is { } received ? Numbers.Bytes(received) : "", false),
                 ("Restart", item.Keep ? "Opens again after it" : "Stays closed after it", false),
             ])),
         ]);

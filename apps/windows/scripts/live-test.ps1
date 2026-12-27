@@ -83,7 +83,7 @@ $servers = Start-ThreadJob -ArgumentList $work, $linux, $system, $drive {
 }
 $status = 1
 try {
-  & "$PSScriptRoot\watched.ps1" -Seconds 780 -Program $App
+  & "$PSScriptRoot\watched.ps1" -Seconds 840 -Program $App
   $status = $LASTEXITCODE
 }
 finally {

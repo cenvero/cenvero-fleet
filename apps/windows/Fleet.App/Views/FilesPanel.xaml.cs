@@ -175,7 +175,9 @@ public sealed partial class FilesPanel : UserControl
             catch (OperationCanceledException) { return; }
             catch (FleetError) { /* then it is a file, or leads nowhere, which reading it says */ }
         }
-        if (isFolder) await Load(entry.Path); else await main.Read(server, entry);
+        if (isFolder) { await Load(entry.Path); return; }
+        // It may have been changed there.
+        if (await main.Read(server, entry)) await Load(path);
     }
 
     private void Key(object sender, KeyRoutedEventArgs args)
@@ -198,7 +200,10 @@ public sealed partial class FilesPanel : UserControl
         var chosen = Chosen;
         if (chosen.Count == 0) { Context.Hide(); return; }
         OpenItem.Visibility = chosen.Count == 1 ? Visibility.Visible : Visibility.Collapsed;
-        OpenItem.Text = chosen[0].IsFolder ? "Open" : "Read";
+        OpenItem.Text = chosen[0].IsFolder ? "Open" : "Read or change…";
+        UnpackItem.Visibility = chosen is [{ IsArchive: true }] ? Visibility.Visible : Visibility.Collapsed;
+        MoveItem.Visibility = Beside is null ? Visibility.Collapsed : Visibility.Visible;
+        MoveItem.Text = $"Move to {Beside?.Called}";
         RenameItem.IsEnabled = chosen.Count == 1;
     }
 
@@ -233,13 +238,18 @@ public sealed partial class FilesPanel : UserControl
         if (await main.Confirm(title, $"There is no recycle bin for files on {Called}. This can’t be undone.", "Delete")) Change(async client => { foreach (var entry in chosen) await client.Delete(server, entry.Path, entry.IsFolder); });
     }
 
+    /// <summary>Fleet packs on this PC. Every Windows has a tar, and none has a zip.</summary>
+    internal const string Packs = "tar.gz";
+
     private void Compress(object sender, RoutedEventArgs args)
     {
         List<string> names = [.. Chosen.Select(f => f.Name)];
         if (names.Count == 0) return;
-        var format = style.Windows ? "zip" : "tar.gz";
-        Change(client => client.Compress(server, path, names, $"{(names.Count == 1 ? names[0] : "Archive")}.{format}", format));
+        Change(client => client.Compress(server, path, names, $"{(names.Count == 1 ? names[0] : "Archive")}.{Packs}", Packs));
     }
+
+    /// <summary>What is in it comes into the folder it is in.</summary>
+    private void Unpack(object sender, RoutedEventArgs args) { if (Chosen is [{ IsArchive: true } entry]) Change(client => client.Unpack(server, entry.Path)); }
 
     private void CopyPath(object sender, RoutedEventArgs args)
     {
@@ -277,6 +287,7 @@ public sealed partial class FilesPanel : UserControl
     }
 
     private void CopyAcross(object sender, RoutedEventArgs args) => Beside?.Take(this, Chosen);
+    private void MoveAcross(object sender, RoutedEventArgs args) => Beside?.Take(this, Chosen, moves: true);
 
     private void Drag(object sender, DragItemsStartingEventArgs args)
     {
@@ -284,11 +295,16 @@ public sealed partial class FilesPanel : UserControl
         args.Data.RequestedOperation = DataPackageOperation.Copy;
     }
 
-    /// <summary>Copies files of another place into the folder that is shown. They go straight from there to here.</summary>
-    private async void Take(FilesPanel from, IReadOnlyList<FileEntry> files)
+    /// <summary>Copies files of another place into the folder that is shown, or moves them. They go straight from there to here.</summary>
+    private async void Take(FilesPanel from, IReadOnlyList<FileEntry> files, bool moves = false)
     {
         if (files.Count == 0 || !await Agreed([.. files.Select(f => f.Name)])) return;
-        Change(async client => { foreach (var file in files) await main.Model.Transfer(await client.Copy(from.server, file.Path, server, style.Child(path, file.Name), file.IsFolder)); });
+        Change(async client =>
+        {
+            try { foreach (var file in files) await main.Model.Transfer(await client.Copy(from.server, file.Path, server, style.Child(path, file.Name), file.IsFolder, moves)); }
+            finally { if (moves) await from.Load(from.path); }
+            main.Model.Notice = new($"{(moves ? "Moved" : "Copied")} to {Called}");
+        });
     }
 
     private async Task<bool> Agreed(IReadOnlyList<string> names)

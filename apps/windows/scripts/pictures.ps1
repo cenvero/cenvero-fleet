@@ -15,7 +15,7 @@ Add-Type -Namespace Fleet -Name Display -MemberDefinition @'
 try { Set-DisplayResolution -Width 1920 -Height 1080 -Force | Out-Null } catch { Write-Host "the display keeps its size: $_" }
 
 $bad = 0
-& "$PSScriptRoot\watched.ps1" -Seconds 560 -Program $App
+& "$PSScriptRoot\watched.ps1" -Seconds 720 -Program $App
 if ($LASTEXITCODE -ne 0) { $bad++ }
 
 $env:FLEET_SNAPSHOTS_AGAIN = "-150"
