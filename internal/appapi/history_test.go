@@ -226,6 +226,7 @@ func TestDescribeAuditInPlainWords(t *testing.T) {
 		{"template.apply", "web", "base services=2 rules=1 ports=0", "Applied a template", "base"},
 		{"cron.add", "web", "name=nightly ok", "Added a scheduled job", "nightly"},
 		{"config.set", "app.enabled", `value="off"`, "Changed a setting", "app.enabled = off"},
+		{"config.set", "alerts", limitsText(alertLimits{CPU: core.AlertLimit{Warning: 90, Critical: 95}, Memory: core.AlertLimit{Warning: 85, Critical: 95}, Disk: core.AlertLimit{Warning: 82.5, Critical: 95}, RepeatHours: 6}), "Changed a setting", "warnings from 90% CPU, 85% memory, 82.5% disk"},
 		{"update.apply", "v3.0.0", "channel=stable", "Updated fleet", "v3.0.0"},
 		{"service.restart", "web/nginx.service", "state=active/running", "Restarted nginx", ""},
 		{"service.stop.failed", "web/cron", `task="service" error="x"`, "Stopped cron (failed)", ""},

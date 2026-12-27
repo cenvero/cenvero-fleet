@@ -74,7 +74,7 @@ struct ActivityView: View {
         let event = item.event
         Text(event.at.formatted(.dateTime.day().month().hour().minute())).foregroundStyle(Ink.text3).column(148)
         Sign(kind: event.kind == .offline ? .failed : event.kind == .alert ? .warning : .fine).padding(.trailing, 9)
-        Text("\(Text(event.title).fontWeight(.medium)) \(Text(event.detail.replacing("\n", with: " ")).foregroundStyle(Ink.text2))").column()
+        Text("\(Text(event.title).fontWeight(.medium)) \(Text(event.brief).foregroundStyle(Ink.text2))").column()
         Text(Self.words(event.kind.rawValue)).foregroundStyle(Ink.text2).column(106)
         Text(item.servers.joined(separator: ", ")).foregroundStyle(Ink.text2).column(170)
     }

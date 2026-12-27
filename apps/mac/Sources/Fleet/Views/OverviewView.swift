@@ -166,11 +166,10 @@ private struct Happened: View {
     @Environment(AppModel.self) private var model
     var what: Occasion
     var body: some View {
-        // Of a long path only the end says something here.
-        let event = what.event, detail = event.detail.hasPrefix("/") ? event.detail.split(separator: "/").last.map(String.init) ?? event.detail : event.detail
+        let event = what.event
         // Where comes first: in a narrow column the end is cut off.
         let place = what.servers.count > 1 ? "\(what.servers.count) servers" : what.servers.first.map { event.title.contains($0) ? "" : $0 } ?? ""
-        let more = [place, detail].filter { !$0.isEmpty }.joined(separator: ", ")
+        let more = [place, event.brief].filter { !$0.isEmpty }.joined(separator: ", ")
         Button { if what.servers.count == 1, model.server(what.servers[0]) != nil { model.pick(what.servers[0]) } else { model.show(.activity) } } label: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 if event.kind == .offline || event.kind == .alert { Sign(kind: event.kind == .offline ? .failed : .warning) }

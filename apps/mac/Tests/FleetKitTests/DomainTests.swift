@@ -153,4 +153,14 @@ import Testing
         #expect(Advice(.update) == nil)
         #expect(!Glossary.explain("Agent").isEmpty && Glossary.explain("Something else").isEmpty)
     }
+
+    @Test func aLongPathIsShortInAList() {
+        func brief(_ detail: String) -> String { ActivityEvent(id: "1", at: .now, kind: .transfer, server: nil, title: "", detail: detail).brief }
+        #expect(brief("/srv/shop/a.conf") == "a.conf")
+        #expect(brief("/tmp/from.bin -> /srv/a & b/copy 1.bin (3 MB)") == "copy 1.bin (3 MB)")
+        #expect(brief("/srv/nothing: open /srv/nothing: no such file") == "nothing: open /srv/nothing: no such file")
+        #expect(brief("/srv/shop/") == "shop")
+        #expect(brief("/") == "/")
+        #expect(brief("echo a\necho /b") == "echo a echo /b")
+    }
 }

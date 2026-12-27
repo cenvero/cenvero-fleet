@@ -425,6 +425,13 @@ func plainChange(action, target, details string) (plain plainEvent, ok bool) {
 	case "cron.add", "cron.rm":
 		return plainEvent{target, auditField(details, "name")}, true
 	case "config.set":
+		if target == "alerts" {
+			from := func(name string) string {
+				warning, _, _ := strings.Cut(auditField(details, name), "/")
+				return warning
+			}
+			return plainEvent{detail: "warnings from " + from("cpu") + "% CPU, " + from("memory") + "% memory, " + from("disk") + "% disk"}, true
+		}
 		return plainEvent{detail: target + " = " + auditField(details, "value")}, true
 	case "policy.set", "key.rotate", "key.migrate":
 		return plainEvent{}, true
@@ -445,7 +452,7 @@ func eventText(s string) string {
 
 // describeCommand renders the details of an exec.run entry.
 func describeCommand(details string) string {
-	command := auditField(details, "command")
+	command := strings.TrimSpace(auditField(details, "command")) // a script ends with a line break
 	if command == "" {
 		return ""
 	}

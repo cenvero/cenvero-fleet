@@ -42,7 +42,8 @@ struct ApprovalsView: View {
 
     @ViewBuilder private func request(_ item: API.Approval) -> some View {
         Text(title(item)).font(.title)
-        Text(model.target(item.server)).foregroundStyle(Ink.text2).padding(.bottom, 14)
+        // A run of a playbook has its servers among the conditions.
+        Text(item.server.hasPrefix("(") ? "A playbook" : model.target(item.server)).foregroundStyle(Ink.text2).padding(.bottom, 14)
         Part(title: "What exactly runs") {
             if let task = item.task, let about = model.jobs.offer(task)?.about { Text(about).padding(.bottom, 6) }
             if let playbook = (item.ansible ?? item.playbook)?.playbook { Text(playbook).font(.code()).textSelection(.enabled) }

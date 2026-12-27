@@ -72,6 +72,15 @@ public struct ActivityEvent: Identifiable, Hashable, Sendable {
     public init(id: String, at: Date, kind: Kind, server: String?, title: String, detail: String) {
         self.id = id; self.at = at; self.kind = kind; self.server = server; self.title = title; self.detail = detail
     }
+
+    /// The detail for one line. Of a long path only the end says something there.
+    public var brief: String {
+        let line = detail.replacing("\n", with: " ")
+        guard line.hasPrefix("/") else { return line }
+        // What follows a path that failed is the reason, which can have paths too.
+        let path = line.prefix { $0 != ":" }, reason = line.dropFirst(path.count)
+        return (path.split(separator: "/").last.map(String.init) ?? String(path)) + reason
+    }
 }
 
 /// The last hours of every server in equal steps.
