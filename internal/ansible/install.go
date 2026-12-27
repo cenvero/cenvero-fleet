@@ -60,12 +60,12 @@ func findPython(ctx context.Context) (python, error) {
 			}
 			tried[path+want.version] = true
 			// macOS puts a stub in /usr/bin that asks to install developer tools.
-			out, _, err := runIn(ctx, "/", path, "-I", "-c", "import platform; print(platform.python_version())")
+			out, _, err := runIn(ctx, place{dir: "/"}, path, "-I", "-c", "import platform; print(platform.python_version())")
 			match := pythonPattern.FindStringSubmatch(strings.TrimSpace(out))
 			if err != nil || match == nil || match[1] != want.version {
 				continue
 			}
-			if _, _, err := runIn(ctx, "/", path, "-I", "-c", "import venv, ensurepip"); err != nil {
+			if _, _, err := runIn(ctx, place{dir: "/"}, path, "-I", "-c", "import venv, ensurepip"); err != nil {
 				unusable = append(unusable, fmt.Sprintf("%s (Python %s) cannot make environments; on Debian and Ubuntu install the package python%s-venv", path, match[1], match[1]))
 				continue
 			}
@@ -143,7 +143,7 @@ func (e *Engine) Install(ctx context.Context, say func(string)) (Installation, e
 		// Playbooks run without it; only the way results are read differs.
 		say("Note: " + err.Error() + ". Results will be read from Ansible's ordinary output instead.")
 	}
-	found, err := e.probe(ctx, env.program("ansible-playbook"), e.dir, true)
+	found, err := e.probe(ctx, env.program("ansible-playbook"), place{dir: e.dir}, askAgain)
 	if err != nil {
 		return Installation{}, err
 	}
@@ -189,7 +189,7 @@ func (e *Engine) installCollection(ctx context.Context, env environment, say fun
 		return fmt.Errorf("could not fetch the collection ansible.posix: %w", err)
 	}
 	defer os.Remove(archive)
-	site, _, err := runIn(ctx, env.Dir, env.program("python3"), "-I", "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])")
+	site, _, err := runIn(ctx, place{dir: env.Dir}, env.program("python3"), "-I", "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])")
 	if err != nil {
 		return err
 	}

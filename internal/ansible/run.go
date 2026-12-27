@@ -36,9 +36,10 @@ const (
 var interruptWait = 5 * time.Second
 
 type launchOptions struct {
-	copied string // run this copy of the project; removed at the end
-	each   func(Event)
-	ended  func(Run)
+	at    place        // a copy of the project is removed at the end
+	found Installation // as it is seen from there
+	each  func(Event)
+	ended func(Run)
 }
 
 // Start starts a planned run. each, when set, is given every event as it
@@ -52,13 +53,15 @@ func (e *Engine) Start(ctx context.Context, p *Plan, each func(Event)) (*ActiveR
 	if err != nil {
 		return nil, err
 	}
-	if _, err := e.find(ctx, p.Project, false); err != nil {
+	at := place{dir: p.Project}
+	found, err := e.find(ctx, at, askIfUnknown)
+	if err != nil {
 		return nil, err // before there is a trace of the run
 	}
 	if err := e.Runs.Create(run.ID); err != nil {
 		return nil, err
 	}
-	active, err := e.launch(ctx, p, run, launchOptions{each: each})
+	active, err := e.launch(ctx, p, run, launchOptions{at: at, found: found, each: each})
 	if err != nil {
 		_ = os.RemoveAll(e.Runs.Path(run.ID))
 	}
@@ -67,10 +70,7 @@ func (e *Engine) Start(ctx context.Context, p *Plan, each func(Event)) (*ActiveR
 
 // launch starts ansible-playbook for a run whose folder exists.
 func (e *Engine) launch(ctx context.Context, p *Plan, run Run, opts launchOptions) (_ *ActiveRun, err error) {
-	found, err := e.find(ctx, p.Project, false)
-	if err != nil {
-		return nil, err
-	}
+	found := opts.found
 	become, err := e.password(p.Request.BecomePassword, p.Request.BecomePasswordSecret)
 	if err != nil {
 		return nil, err
@@ -125,10 +125,9 @@ func (e *Engine) launch(ctx context.Context, p *Plan, run Run, opts launchOption
 		return nil, fmt.Errorf("refusing to run %s: could not write the audit log: %w", run.Name, err)
 	}
 
-	dir := p.Project
+	dir := opts.at.dir
 	playbook := p.Request.Playbook
-	if opts.copied != "" {
-		dir = opts.copied
+	if opts.at.original != "" {
 		playbook = filepath.Join(dir, filepath.FromSlash(p.Name))
 	}
 	args, err := commandLine(p.Request, p.project, dir, playbook, gate, become, vault)
@@ -137,7 +136,7 @@ func (e *Engine) launch(ctx context.Context, p *Plan, run Run, opts launchOption
 	}
 	cmd := exec.Command(found.Path, args...) // #nosec G204 -- the user's ansible-playbook with the options they gave
 	cmd.Dir = dir
-	cmd.Env = childEnvironment(runEnvironment(found, gate, p.Request))
+	cmd.Env = opts.at.environment(runEnvironment(found, gate, p.Request))
 	detach(cmd)
 	stdout, outWriter, err := os.Pipe()
 	if err != nil {
@@ -158,8 +157,8 @@ func (e *Engine) launch(ctx context.Context, p *Plan, run Run, opts launchOption
 	}
 	go e.supervise(runCtx, active, cmd, stdout, stderr, found, dir, clean, gate, func() {
 		release()
-		if opts.copied != "" {
-			_ = os.RemoveAll(opts.copied)
+		if opts.at.original != "" {
+			_ = os.RemoveAll(dir)
 		}
 		if opts.ended != nil {
 			opts.ended(active.Log.Current())

@@ -702,7 +702,7 @@ func TestFallbackAndMissingAnsible(t *testing.T) {
 	}
 	path := f.playbook("echo 'PLAY [x] ***'; echo 'TASK [y] ***'; echo 'ok: [web-01]'; echo 'PLAY RECAP ***'; echo 'web-01 : ok=1 changed=0 unreachable=0 failed=0'\n")
 	f.engine.Doctor(context.Background(), true)
-	if _, err := f.engine.probe(context.Background(), findProgram("ansible-playbook"), f.dir, true); err != nil {
+	if _, err := f.engine.probe(context.Background(), findProgram("ansible-playbook"), place{dir: f.dir}, askAgain); err != nil {
 		t.Fatal(err)
 	}
 	d := f.run(Request{Playbook: path, Servers: []string{"web-01"}})
@@ -713,7 +713,7 @@ func TestFallbackAndMissingAnsible(t *testing.T) {
 	if err := os.WriteFile(findProgram("ansible-playbook"), []byte(old), 0o700); err != nil { // #nosec G306 -- a program
 		t.Fatal(err)
 	}
-	if _, err := f.engine.find(context.Background(), f.dir, true); err == nil || !strings.Contains(err.Error(), "at least ansible-core") {
+	if _, err := f.engine.find(context.Background(), place{dir: f.dir}, askAgain); err == nil || !strings.Contains(err.Error(), "at least ansible-core") {
 		t.Errorf("an old Ansible: %v", err)
 	}
 }

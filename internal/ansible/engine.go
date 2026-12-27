@@ -4,6 +4,7 @@
 package ansible
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -80,7 +81,7 @@ func (e *Engine) Plan(req Request) (*Plan, error) {
 		return nil, err
 	}
 	p := &Plan{Request: req, Project: proj.dir, Name: proj.name, Config: proj.config, Servers: servers, project: proj, inventory: inv, Warnings: []string{}}
-	if p.Confirm, err = e.checkPolicy(proj, req); err != nil {
+	if p.Confirm, err = e.checkPolicy(proj, req, proj.playbook); err != nil {
 		return nil, err
 	}
 	if p.Digest, err = e.digest(&p.Request, proj, "", false); err != nil {
@@ -174,14 +175,15 @@ func (r Request) options() []string {
 }
 
 // checkPolicy applies the command policy to what can be judged beforehand: the
-// run as a command line, and the text of the playbook itself. What roles and
-// modules do is not in there; that is what approvals and the digest are for.
-func (e *Engine) checkPolicy(proj project, req Request) (confirm string, err error) {
+// run as a command line, and the text of the playbook itself, which is read
+// from file. What roles and modules do is not in there; that is what approvals
+// and the digest are for.
+func (e *Engine) checkPolicy(proj project, req Request, file string) (confirm string, err error) {
 	policy, err := core.NewCmdPolicyStore(e.app.ConfigDir)
 	if err != nil {
 		return "", &DeniedError{Reason: "refusing to run: the command policy could not be loaded: " + err.Error()}
 	}
-	data, err := os.ReadFile(proj.playbook)
+	data, err := os.ReadFile(file) // #nosec G304 -- the playbook, or the copy of it that runs
 	if err != nil {
 		return "", err
 	}
@@ -208,6 +210,11 @@ func (e *Engine) digest(req *Request, proj project, into string, whole bool) (st
 	if err != nil {
 		return "", err
 	}
+	if whole {
+		if err := proj.standsAlone(cmp.Or(into, proj.dir)); err != nil {
+			return "", err
+		}
+	}
 	for i, vars := range req.ExtraVars {
 		file, ok := strings.CutPrefix(vars, "@")
 		if !ok {
@@ -221,7 +228,7 @@ func (e *Engine) digest(req *Request, proj project, into string, whole bool) (st
 		if into != "" {
 			// Its name keeps its ending, which tells Ansible the format.
 			file = filepath.Join(into, fmt.Sprintf(".fleet-vars-%d%s", i, filepath.Ext(file)))
-			if err := os.WriteFile(file, data, 0o600); err != nil {
+			if err := writeNew(file, data); err != nil {
 				return "", err
 			}
 			req.ExtraVars[i] = "@" + file
@@ -298,6 +305,10 @@ func (e *Engine) Inventory(req Request) (Inventory, error) {
 
 // --- approval ---
 
+// testHookBeforeCopy, when set by a test, runs when an approval has looked at the
+// project and has not copied it yet. Production code never sets it.
+var testHookBeforeCopy func()
+
 // Stage records a run that waits for approval. The approval is for the content
 // the project has now, and for the servers' tags and groups.
 func (e *Engine) Stage(p *Plan, origin core.ApprovalOrigin) (Run, error) {
@@ -333,7 +344,9 @@ func (e *Engine) Stage(p *Plan, origin core.ApprovalOrigin) (Run, error) {
 }
 
 // Approve releases a waiting run and starts it. The run's files are copied to a
-// private folder and run from there, so what is approved is what runs.
+// private folder, the copy is compared with what was asked for, and the run is
+// made from there. Whoever can still write to the project's folder has no part
+// in what runs, and until the comparison nothing at all is started.
 func (e *Engine) Approve(ctx context.Context, id string, each func(Event)) (*ActiveRun, error) {
 	run, asked, err := e.Waiting(id)
 	if err != nil {
@@ -348,8 +361,8 @@ func (e *Engine) Approve(ctx context.Context, id string, each func(Event)) (*Act
 	if err != nil {
 		return nil, err
 	}
-	if _, err := e.find(ctx, plan.Project, false); err != nil {
-		return nil, err // before the approval is used up
+	if testHookBeforeCopy != nil {
+		testHookBeforeCopy()
 	}
 	copied, err := os.MkdirTemp(e.Runs.Path(run.ID), "project-")
 	if err != nil {
@@ -361,6 +374,8 @@ func (e *Engine) Approve(ctx context.Context, id string, each func(Event)) (*Act
 			_ = os.RemoveAll(copied)
 		}
 	}()
+	requested := plan.Request
+	requested.ExtraVars = slices.Clone(requested.ExtraVars)
 	digest, err := e.digest(&plan.Request, plan.project, copied, true)
 	if err != nil {
 		return nil, fmt.Errorf("the run cannot be approved: %w", err)
@@ -370,10 +385,19 @@ func (e *Engine) Approve(ctx context.Context, id string, each func(Event)) (*Act
 	} else if covered != asked.Digest {
 		return nil, fmt.Errorf("%s has changed since the run was requested, so the request is no longer valid; reject it and request the run again", plan.Project)
 	}
+	// Plan has judged the playbook that was in the folder a moment ago.
+	if _, err := e.checkPolicy(plan.project, requested, filepath.Join(copied, filepath.FromSlash(plan.Name))); err != nil {
+		return nil, err
+	}
+	at := place{dir: copied, original: plan.Project}
+	found, err := e.find(ctx, at, askOnce)
+	if err != nil {
+		return nil, err // before the approval is used up
+	}
 	if run, err = e.Keeper.Approve(run); err != nil {
 		return nil, err
 	}
-	active, err := e.launch(ctx, plan, run, launchOptions{copied: copied, each: each, ended: func(final Run) { e.Outcome(final, nil) }})
+	active, err := e.launch(ctx, plan, run, launchOptions{at: at, found: found, each: each, ended: func(final Run) { e.Outcome(final, nil) }})
 	if err != nil {
 		e.Outcome(run, err)
 		return nil, err
