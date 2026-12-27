@@ -125,17 +125,21 @@ func readNotifySecret(cmd *cobra.Command, configDir, path string) (string, error
 	if !cmd.Flags().Changed("signing-secret-file") {
 		return "", nil
 	}
+	var limits *localLimits
 	if path != "-" {
 		app, err := openApp(configDir)
 		if err != nil {
 			return "", err
 		}
 		defer app.Close()
-		if err := refuseScopedProtectedPath(cmd, configDir, app, path, false); err != nil {
+		if limits, err = limitsOf(cmd, configDir, app); err != nil {
+			return "", err
+		}
+		if err := limits.checkPath(path, false); err != nil {
 			return "", err
 		}
 	}
-	secrets, err := readSecretFiles([]string{"SIGNING_SECRET=" + path}, cmd.InOrStdin())
+	secrets, err := readSecretFiles([]string{"SIGNING_SECRET=" + path}, cmd.InOrStdin(), limits)
 	if err != nil {
 		return "", fmt.Errorf("--signing-secret-file: %w", err)
 	}

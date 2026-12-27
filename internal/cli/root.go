@@ -2499,10 +2499,9 @@ func newServiceCommand(configDir *string) *cobra.Command {
 				return err
 			}
 			defer app.Close()
-			if exportPath != "" {
-				if err := refuseLogExportPath(cmd, *configDir, app, exportPath); err != nil {
-					return err
-				}
+			limits, err := logExportLimits(cmd, *configDir, app, exportPath)
+			if err != nil {
+				return err
 			}
 			if cached && follow {
 				return fmt.Errorf("--cached cannot be combined with --follow")
@@ -2512,18 +2511,18 @@ func newServiceCommand(configDir *string) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				return writeLogOutput(cmd, result, exportPath)
+				return writeLogOutput(cmd, result, exportPath, limits)
 			}
 			if follow {
 				ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 				defer stop()
-				return followServiceLogs(ctx, cmd, app, args[0], args[1], search, tailLines, exportPath)
+				return followServiceLogs(ctx, cmd, app, args[0], args[1], search, tailLines, exportPath, limits)
 			}
 			result, err := app.ReadServiceLogs(args[0], args[1], search, tailLines, follow)
 			if err != nil {
 				return err
 			}
-			return writeLogOutput(cmd, result, exportPath)
+			return writeLogOutput(cmd, result, exportPath, limits)
 		},
 	}
 	logsCmd.Flags().Bool("follow", false, "follow the remote log")
@@ -2535,25 +2534,32 @@ func newServiceCommand(configDir *string) *cobra.Command {
 	return serviceCmd
 }
 
-// refuseLogExportPath vets a --export path of `logs` / `service logs`
+// logExportLimits vets a --export path of `logs` / `service logs`
 // before anything is written (FND-0531): a scoped token or a web console
 // run gets the full protected-location guard, and every run is refused the
 // controller's own files (its config directory, keys, logs and data), which
 // the export would truncate: an audit log or a server record replaced by a
-// log listing.
-func refuseLogExportPath(cmd *cobra.Command, configDir string, app *core.App, exportPath string) error {
-	if err := refuseScopedProtectedPath(cmd, configDir, app, exportPath, false); err != nil {
-		return err
+// log listing. The file is then written with the limits returned.
+func logExportLimits(cmd *cobra.Command, configDir string, app *core.App, exportPath string) (*localLimits, error) {
+	if exportPath == "" {
+		return nil, nil
+	}
+	limits, err := limitsOf(cmd, configDir, app)
+	if err != nil {
+		return nil, err
+	}
+	if err := limits.checkPath(exportPath, false); err != nil {
+		return nil, err
 	}
 	if controllerOwnPath(app, exportPath) {
-		return fmt.Errorf("--export %s: refused: %w", exportPath, errControllerFiles)
+		return nil, fmt.Errorf("--export %s: refused: %w", exportPath, errControllerFiles)
 	}
-	return nil
+	return limits, nil
 }
 
 // controllerOwnPath reports whether p is in the controller's config
 // directory or one of its configured data, log, key or database locations.
-// (Unlike webui.CheckLocalPath it needs no server record, so an unreadable
+// (Unlike webui.PathGuard it needs no server record, so an unreadable
 // record does not refuse every path.)
 func controllerOwnPath(app *core.App, p string) bool {
 	cfg := app.Config
@@ -2586,10 +2592,9 @@ func newLogsCommand(configDir *string) *cobra.Command {
 				return err
 			}
 			defer app.Close()
-			if exportPath != "" {
-				if err := refuseLogExportPath(cmd, *configDir, app, exportPath); err != nil {
-					return err
-				}
+			limits, err := logExportLimits(cmd, *configDir, app, exportPath)
+			if err != nil {
+				return err
 			}
 			if cached && (server == "" || service == "") {
 				return fmt.Errorf("--cached requires both --server and --service")
@@ -2614,18 +2619,18 @@ func newLogsCommand(configDir *string) *cobra.Command {
 					if err != nil {
 						return err
 					}
-					return writeLogOutput(cmd, result, exportPath)
+					return writeLogOutput(cmd, result, exportPath, limits)
 				}
 				if follow {
 					ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 					defer stop()
-					return followServiceLogs(ctx, cmd, app, server, service, search, 200, exportPath)
+					return followServiceLogs(ctx, cmd, app, server, service, search, 200, exportPath, limits)
 				}
 				result, err := app.ReadServiceLogs(server, service, search, 200, false)
 				if err != nil {
 					return err
 				}
-				return writeLogOutput(cmd, result, exportPath)
+				return writeLogOutput(cmd, result, exportPath, limits)
 			}
 			if follow {
 				return fmt.Errorf("--follow currently requires both --server and --service")
@@ -2652,7 +2657,7 @@ func newLogsCommand(configDir *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return os.WriteFile(exportPath, append(data, '\n'), 0o600)
+			return limits.writeExport(exportPath, append(data, '\n'), false)
 		},
 	}
 	cmd.Flags().StringVar(&server, "server", "", "filter by server name (the entry's target names this server)")
@@ -4280,7 +4285,7 @@ func goRuntimeInfo() string {
 	return runtime.GOOS + "/" + runtime.GOARCH
 }
 
-func writeLogOutput(cmd *cobra.Command, result proto.LogReadResult, exportPath string) error {
+func writeLogOutput(cmd *cobra.Command, result proto.LogReadResult, exportPath string, limits *localLimits) error {
 	lines := make([]string, 0, len(result.Lines))
 	for _, line := range result.Lines {
 		text := line.Text
@@ -4299,12 +4304,12 @@ func writeLogOutput(cmd *cobra.Command, result proto.LogReadResult, exportPath s
 		_, err := fmt.Fprint(cmd.OutOrStdout(), output)
 		return err
 	}
-	return os.WriteFile(exportPath, []byte(output), 0o600)
+	return limits.writeExport(exportPath, []byte(output), false)
 }
 
-func followServiceLogs(ctx context.Context, cmd *cobra.Command, app *core.App, serverName, serviceName, search string, tailLines int, exportPath string) error {
+func followServiceLogs(ctx context.Context, cmd *cobra.Command, app *core.App, serverName, serviceName, search string, tailLines int, exportPath string, limits *localLimits) error {
 	if exportPath != "" {
-		if err := os.WriteFile(exportPath, nil, 0o600); err != nil {
+		if err := limits.writeExport(exportPath, nil, false); err != nil {
 			return err
 		}
 	}
@@ -4314,13 +4319,7 @@ func followServiceLogs(ctx context.Context, cmd *cobra.Command, app *core.App, s
 			_, err := fmt.Fprintf(cmd.OutOrStdout(), "%6d  %s\n", line.Number, safetext.Terminal(line.Text, false))
 			return err
 		}
-		f, err := os.OpenFile(exportPath, os.O_APPEND|os.O_WRONLY, 0o600) // #nosec G304 -- operator-selected log export path is the command contract
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		_, err = f.WriteString(formatted)
-		return err
+		return limits.writeExport(exportPath, []byte(formatted), true)
 	})
 }
 
@@ -4646,14 +4645,18 @@ Examples:
 			if len(secretFiles) > 0 {
 				// A scoped token must not read the controller's own key or
 				// store files into a remote command's environment.
+				limits, err := limitsOf(cmd, *configDir, app)
+				if err != nil {
+					return err
+				}
 				for _, spec := range secretFiles {
 					if _, path, ok := strings.Cut(spec, "="); ok && path != "" && path != "-" {
-						if err := refuseScopedProtectedPath(cmd, *configDir, app, path, false); err != nil {
+						if err := limits.checkPath(path, false); err != nil {
 							return err
 						}
 					}
 				}
-				fileSecrets, ferr := readSecretFiles(secretFiles, cmd.InOrStdin())
+				fileSecrets, ferr := readSecretFiles(secretFiles, cmd.InOrStdin(), limits)
 				if ferr != nil {
 					return ferr
 				}
@@ -5356,7 +5359,7 @@ const maxSecretFileBytes = 1 << 20
 // standard input (at most one spec may). The value is the file's contents
 // with a single trailing newline (\n or \r\n) removed, as `echo` and editors
 // leave one.
-func readSecretFiles(specs []string, stdin io.Reader) ([]resolvedSecret, error) {
+func readSecretFiles(specs []string, stdin io.Reader, limits *localLimits) ([]resolvedSecret, error) {
 	out := make([]resolvedSecret, 0, len(specs))
 	usedStdin := false
 	for _, spec := range specs {
@@ -5381,6 +5384,13 @@ func readSecretFiles(specs []string, stdin io.Reader) ([]resolvedSecret, error) 
 				return nil, fmt.Errorf("--secret-file %s: %w", name, err)
 			}
 			defer f.Close()
+			info, err := f.Stat()
+			if err == nil {
+				err = limits.CheckSource(path, info)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("--secret-file %s: %w", name, err)
+			}
 			r = f
 		}
 		data, err := io.ReadAll(io.LimitReader(r, maxSecretFileBytes+1))

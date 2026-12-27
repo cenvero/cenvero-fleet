@@ -34,15 +34,25 @@ steps:
       # Somebody else may be able to write to the folder of the app. So everything is done inside
       # the new folder, once it is certain that this is where it goes on.
       cd "./$version.part"
-      if [ ! -O . ] || [ "$(pwd -P)" != "$(cd -P .. && pwd -P)/$version.part" ]; then echo "Somebody else is changing $folder at the moment" >&2; exit 1; fi
+      releases=$(cd -P .. && pwd -P)
+      if [ ! -O . ] || [ "$(pwd -P)" != "$releases/$version.part" ]; then echo "Somebody else is changing $folder at the moment" >&2; exit 1; fi
       if command -v curl >/dev/null 2>&1; then curl -fsSL -o .archive -- "$archive"; else wget -q -O .archive -- "$archive"; fi
       tar -xzf .archive
-      rm -f .archive
-      touch .complete
+      # It says what was made and where that really is, for the way back. It has to be a new file.
+      rm -f .archive .complete
+      (set -C; printf '%s\n' "$folder/releases/$version is $releases/$version" > .complete)
       cd -P ..
       rm -rf "./$version"
       mv "./$version.part" "./$version"
-    rollback: rm -rf "${folder:?}/releases/${version:?}"
+    rollback: |
+      made="${folder:?}/releases/${version:?}"
+      if [ ! -e "$made" ] && [ ! -L "$made" ]; then exit 0; fi
+      # Only what was made above is deleted, where it was made and from inside it, wherever the way there leads by now.
+      if ! cd "$made" || [ -L .complete ] || [ ! -O .complete ] || [ "$(cat .complete)" != "$made is $(pwd -P)" ]; then
+        echo "$made is not what was made there, so it is left alone" >&2
+        exit 1
+      fi
+      rm -rf -- ..?* .[!.]* * && cd -P .. && rmdir "./$version"
     timeout: 9m
   - name: Switch to it
     check: test "$(readlink "$folder/current")" = "releases/$version"

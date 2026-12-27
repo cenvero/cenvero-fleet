@@ -738,8 +738,8 @@ func TestDefaultConfigDirsAreProtectedFromACustomOne(t *testing.T) {
 		filepath.Join(home, ".cenvero-fleet", "config.toml"),
 	} {
 		f.expectRefused(t, "/api/write", url.Values{"path": {p}})
-		if err := CheckLocalPath(f.s.app, p, false); !errors.Is(err, errProtectedPath) {
-			t.Fatalf("CheckLocalPath(%s) = %v, want errProtectedPath", p, err)
+		if err := NewPathGuard(f.s.app).Check(p, false); !errors.Is(err, errProtectedPath) {
+			t.Fatalf("PathGuard.Check(%s) = %v, want errProtectedPath", p, err)
 		}
 	}
 }
@@ -760,30 +760,30 @@ func extractAudit(t *testing.T, s *Server) (out []logs.AuditEntry) {
 }
 
 // The CLI refuses a scoped token the whole home folder with a reason of its
-// own, so CheckLocalPath leaves that one to it; the web UI itself, and every
+// own, so PathGuard leaves that one to it; the web UI itself, and every
 // other path to a default config dir, stay refused here.
-func TestCheckLocalPathLeavesTheHomeTreeToTheCLI(t *testing.T) {
+func TestPathGuardLeavesTheHomeTreeToTheCLI(t *testing.T) {
 	t.Parallel()
 	s, _ := newTestServer(t)
 	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Skip(err)
 	}
-	if err := CheckLocalPath(s.app, home, true); err != nil {
-		t.Fatalf("CheckLocalPath of the home tree: %v", err)
+	if err := NewPathGuard(s.app).Check(home, true); err != nil {
+		t.Fatalf("PathGuard of the home tree: %v", err)
 	}
 	if err := s.pathGuard().checkTree(home); !errors.Is(err, errContainsProtected) {
 		t.Fatalf("the web UI's guard on the home tree: %v, want errContainsProtected", err)
 	}
 	legacy := filepath.Join(home, ".cenvero-fleet")
 	for _, tree := range []bool{false, true} {
-		if err := CheckLocalPath(s.app, legacy, tree); !errors.Is(err, errProtectedPath) {
-			t.Fatalf("CheckLocalPath of the legacy config dir (tree %v): %v", tree, err)
+		if err := NewPathGuard(s.app).Check(legacy, tree); !errors.Is(err, errProtectedPath) {
+			t.Fatalf("PathGuard of the legacy config dir (tree %v): %v", tree, err)
 		}
 	}
 	// This controller's own config dir is refused whatever contains it.
-	if err := CheckLocalPath(s.app, filepath.VolumeName(home)+string(filepath.Separator), true); !errors.Is(err, errContainsProtected) {
-		t.Fatalf("CheckLocalPath of the file system root: %v", err)
+	if err := NewPathGuard(s.app).Check(filepath.VolumeName(home)+string(filepath.Separator), true); !errors.Is(err, errContainsProtected) {
+		t.Fatalf("PathGuard of the file system root: %v", err)
 	}
 }
 

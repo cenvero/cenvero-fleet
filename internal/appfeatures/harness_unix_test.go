@@ -109,6 +109,9 @@ func startDaemon(t *testing.T, app *core.App) *daemon {
 		if env.Action != "shell.exec" && agent != nil {
 			return agent(server, env)
 		}
+		if env.Action == proto.ActionFileLook && answer != nil { // as an agent of v2.7
+			return proto.Envelope{Error: &proto.Error{Code: "unsupported_action", Message: env.Action}}, nil
+		}
 		if env.Action != "shell.exec" || answer == nil {
 			return proto.Envelope{}, transport.NotSent(errors.New("connection refused"))
 		}

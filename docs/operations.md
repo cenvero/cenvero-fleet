@@ -724,7 +724,18 @@ fleet drift web-01               # report what changed since the baseline
 |---|---|
 | 0 | Nothing changed. |
 | 1 | A file changed or is missing. |
-| 2 | It could not be checked: the server was not reachable, or there is no baseline. No `drift` notification is sent. |
+| 2 | It could not be checked: the server was not reachable, there is no baseline, or a file is `unknown` (see below). No `drift` notification is sent. |
+
+A baseline has the content of each file, its owner, group and permissions, and, if the path is a link,
+where it leads. A change of any of them is drift, and is said in words (`belongs to www-data now, not to
+root`). A baseline from v2.7 or older has only the content; `drift` says so, and a new capture adds the
+rest.
+
+Whoever can write to a folder decides what a name in it leads to. So a link is followed only when
+nobody but root and the agent's user can have made it or can put another one in its place. Capture
+refuses any other: name the file itself. When a captured file has become such a link, that is the
+change that is shown, and what it leads to is not read. An agent of v2.7 or older can only be sure of files in
+folders that nobody else can write to, like `/etc`; others are `unknown` until it is updated.
 
 Files that are large or not text are compared by their SHA-256, computed on the server. If an older
 baseline holds only part of such a file, `drift` says so: capture it again.
@@ -831,10 +842,12 @@ A scoped token also cannot use the controller's own files as the local side of a
 configuration directory (token store, secrets, policies, server records), private keys,
 `known_hosts`, data, logs and databases, the backups of all that wherever they are, and what `fleet config
 restore` has put aside are refused as a source or destination for `file
-upload`/`download`, `sync`, `service logs --export` and `file edit --content/--edits`, as is a
+upload`/`download`, `sync`, `service logs --export`, `exec --script/--secret-file` and `file edit --content/--edits`, as is a
 directory tree that contains them. So are the dot-files and dot-folders of your home directory and the
 folder of the `fleet` binary. That stops, for example, uploading the controller key to an
-in-scope server or downloading over `tokens.json`. Refusals are audited as `rbac.denied`.
+in-scope server or downloading over `tokens.json`. What counts is the file or folder that was really
+opened, so a link that is put in the way in the meantime does not help. Refusals are audited as
+`rbac.denied`.
 
 Tokens bound what an automation — an AI agent, a CI job — can do **through `fleet`**. They are
 not an operating-system security boundary: a process running as the same OS user as the

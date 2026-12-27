@@ -245,7 +245,11 @@ func (f *remoteInputFlags) resolve(cmd *cobra.Command, configDir string, app *co
 func readScript(cmd *cobra.Command, configDir string, app *core.App, path string) ([]byte, error) {
 	reader, name := cmd.InOrStdin(), "standard input"
 	if path != "-" {
-		if err := refuseScopedProtectedPath(cmd, configDir, app, path, false); err != nil {
+		limits, err := limitsOf(cmd, configDir, app)
+		if err != nil {
+			return nil, err
+		}
+		if err := limits.checkPath(path, false); err != nil {
 			return nil, err
 		}
 		info, err := os.Stat(path)
@@ -260,6 +264,12 @@ func readScript(cmd *cobra.Command, configDir string, app *core.App, path string
 			return nil, err
 		}
 		defer file.Close()
+		if info, err = file.Stat(); err == nil {
+			err = limits.CheckSource(path, info)
+		}
+		if err != nil {
+			return nil, err
+		}
 		reader, name = file, path
 	}
 	script, err := readLimited(reader, proto.MaxExecScriptBytes)

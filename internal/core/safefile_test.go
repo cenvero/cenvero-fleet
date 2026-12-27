@@ -49,7 +49,11 @@ func TestAtomicLocalFileIntermediateSymlinkSwapFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	outside := t.TempDir()
-	out, err := OpenAtomicLocalFileUnder(base, filepath.Join("sub", "out.txt"), "race-safe-id", 0o600)
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := openAtomicLocalFileInRoot(root, filepath.Join("sub", "out.txt"), "race-safe-id", 0o600, true)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -30,7 +30,7 @@ import (
 // protected location, for changes to a whole tree. The caller closes root.
 func (s *Server) openLocalParent(clean string, tree bool) (root *os.Root, name string, err error) {
 	return s.openLocalEntry(clean, tree, func(_ localGuard, dir string) (*os.Root, error) {
-		return openFolderRoot(dir)
+		return core.OpenLocalRoot(dir)
 	})
 }
 
@@ -88,47 +88,10 @@ func (s *Server) openLocalTree(clean string, perm os.FileMode, create bool) (*os
 	return root, nil
 }
 
-// openFolderRoot opens the folder dir, following links.
-func openFolderRoot(dir string) (*os.Root, error) {
-	// Only a folder is opened: opening a FIFO would wait for a writer.
-	// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; protected controller paths are refused by cleanLocal before this, and the opened folder is checked again
-	info, err := os.Stat(dir) // #nosec G703 -- operator-selected local path approved by cleanLocal
-	if err != nil {
-		return nil, err
-	}
-	if !info.IsDir() {
-		return nil, &os.PathError{Op: "open", Path: dir, Err: syscall.ENOTDIR}
-	}
-	// codeql[go/path-injection] web file manager: loopback-only, per-process token, same-origin POST; protected controller paths are refused by cleanLocal before this, and the opened folder is checked again
-	return os.OpenRoot(dir) // #nosec G703 -- operator-selected local path approved by cleanLocal; what was opened is checked by the caller
-}
-
-// openFolder opens the folder dir (see core.OpenLocalFolderIn). With create
-// a missing folder is made with perm, and missing ones above it too. Each is
-// made through the handle of the folder it goes in, once that was checked. The
-// caller checks the folder returned.
+// openFolder opens the folder dir (see core.OpenLocalFolder), whose parents are
+// checked on the way. The caller checks the folder returned.
 func (g localGuard) openFolder(dir string, perm os.FileMode, create bool) (*os.Root, error) {
-	above, name := filepath.Dir(dir), filepath.Base(dir)
-	if above == dir {
-		return openFolderRoot(dir)
-	}
-	parent, err := openFolderRoot(above)
-	if create && errors.Is(err, fs.ErrNotExist) {
-		parent, err = g.openFolder(above, perm, true)
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer parent.Close()
-	if err := g.checkOpened(parent, name, false); err != nil {
-		return nil, err
-	}
-	if !create {
-		if _, err := parent.Lstat(name); err != nil {
-			return nil, core.LocalPathError("open", dir, err)
-		}
-	}
-	return core.OpenLocalFolderIn(parent, name, dir, perm)
+	return core.OpenLocalFolder(dir, perm, create, func(parent *os.Root, name string) error { return g.checkOpened(parent, name, false) })
 }
 
 // checkOpened refuses a change to the entry name of the opened folder dir (to
@@ -241,11 +204,13 @@ func (a localAccess) OpenParent(path string) (*os.Root, error) {
 	return root, err
 }
 
-func (a localAccess) OpenTree(path string, perm os.FileMode) (*os.Root, error) {
-	return a.s.openLocalTree(path, perm, true)
+func (a localAccess) OpenTree(path string, perm os.FileMode, create bool) (*os.Root, error) {
+	return a.s.openLocalTree(path, perm, create)
 }
 
-func (a localAccess) CheckSource(info os.FileInfo) error { return a.s.pathGuard().checkFile(info) }
+func (a localAccess) CheckSource(_ string, info os.FileInfo) error {
+	return a.s.pathGuard().checkFile(info)
+}
 
 // copyLocal copies a file or a folder on the controller. Both paths were
 // approved by cleanLocalTree.

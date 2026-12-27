@@ -383,14 +383,24 @@ func wantedAttributes(p proto.FileEditPayload) (want newAttributes, rerr *RPCErr
 // resolveStrictly is resolveParentDir for such an edit.
 func resolveStrictly(path string) (string, *RPCError) {
 	return resolveLinks(path, func(link os.FileInfo, folder string) string {
-		if linkOwnerTrusted == nil || !linkOwnerTrusted(link) || linkCount(link) > 1 {
-			return "is a symlink owned by another user"
+		in, err := os.Lstat(folder)
+		if err != nil {
+			in = nil
 		}
-		if info, err := os.Lstat(folder); err != nil || !onlyAgentChanges(info) {
-			return "is a symlink in a folder that another user can change"
-		}
-		return ""
+		return unsafeLink(link, in)
 	})
+}
+
+// unsafeLink says why such an edit does not follow a link of the folder in, or
+// "" when it does.
+func unsafeLink(link, in os.FileInfo) string {
+	switch {
+	case linkOwnerTrusted == nil || !linkOwnerTrusted(link) || linkCount(link) > 1:
+		return "is a symlink owned by another user"
+	case in == nil || !onlyAgentChanges(in):
+		return "is a symlink in a folder that another user can change"
+	}
+	return ""
 }
 
 // onlyAgentChanges reports whether nobody but root and the agent's user can

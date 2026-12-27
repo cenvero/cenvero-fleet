@@ -38,6 +38,9 @@ func setupDrift(t *testing.T) (dir string, down *atomic.Bool, notified *atomic.I
 			if down.Load() {
 				return proto.Envelope{}, errors.New("agent is not connected")
 			}
+			if env.Action != "shell.exec" { // as every agent up to v2.7
+				return proto.Envelope{Error: &proto.Error{Code: "unsupported_action", Message: env.Action}}, nil
+			}
 			p, err := proto.DecodePayload[proto.ExecPayload](env.Payload)
 			if err != nil {
 				return proto.Envelope{}, err
@@ -170,5 +173,48 @@ func TestDriftReadsOlderBaselines(t *testing.T) {
 	mustWrite(t, latin, "tea\xe9\n", 0o600)
 	if r := runExecFleet(t, dir, "drift", "web"); !errors.Is(r.err, errDrift) || !strings.Contains(r.stdout, "CHANGED  "+latin) {
 		t.Fatalf("err = %v\n%s", r.err, r.stdout)
+	}
+}
+
+// Whose a file is and who may do what with it counts, and what Fleet could be led
+// to is not looked at, which is no drift.
+func TestDriftSaysWhatElseIsDifferent(t *testing.T) {
+	dir, _, notified := setupDrift(t)
+	files := t.TempDir()
+	a, shared := filepath.Join(files, "a.conf"), filepath.Join(files, "shared")
+	b := filepath.Join(shared, "b.conf")
+	mustWrite(t, a, "one\n", 0o600)
+	if err := os.Mkdir(shared, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, b, "two\n", 0o600)
+	r := runExecFleet(t, dir, "drift", "capture", "web", "--paths", a+","+b)
+	if r.err != nil || !strings.Contains(r.stdout, "captured "+a+" (4 bytes, 0600, ") {
+		t.Fatalf("%v\n%s", r.err, r.combined)
+	}
+	if err := os.Chmod(shared, 0o777); err != nil { // #nosec G302 -- what the test is about
+		t.Fatal(err)
+	}
+	r = runExecFleet(t, dir, "drift", "web")
+	if r.exitCode != 2 || errors.Is(r.err, errDrift) || !strings.Contains(r.stdout, "unchanged  "+a) || !strings.Contains(r.stdout, "unknown  "+b+" (") || !strings.Contains(r.stdout, "another user can change") || notified.Load() != 0 {
+		t.Fatalf("exit %d, %v, %d notifications\n%s", r.exitCode, r.err, notified.Load(), r.combined)
+	}
+	if r := runExecFleet(t, dir, "drift", "capture", "web", "--paths", b); r.err == nil || !strings.Contains(r.err.Error(), "another user can change") {
+		t.Errorf("%v", r.err)
+	}
+	if err := os.Chmod(a, 0o666); err != nil { // #nosec G302 -- what the test is about
+		t.Fatal(err)
+	}
+	r = runExecFleet(t, dir, "drift", "web")
+	if !errors.Is(r.err, errDrift) || !strings.Contains(r.stdout, "CHANGED  "+a+"\n  everybody may read it and write to it now\n  its group may read it and write to it now (0666, before 0600)\n") || strings.Contains(r.stdout, "sha256") {
+		t.Fatalf("%v\n%s", r.err, r.stdout)
+	}
+	// An older baseline does not say, and that is said.
+	old := core.Baseline{Server: "web", Paths: map[string]core.BaselineEntry{a: {Content: "one\n", SHA256: core.HashContent("one\n")}}}
+	if err := core.NewBaselineStore(dir).Save(old); err != nil {
+		t.Fatal(err)
+	}
+	if r := runExecFleet(t, dir, "drift", "web"); r.err != nil || !strings.Contains(r.stdout, "captured without owner and permissions, which are not compared then: 1;") {
+		t.Errorf("%v\n%s", r.err, r.stdout)
 	}
 }

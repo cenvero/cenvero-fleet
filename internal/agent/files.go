@@ -72,7 +72,7 @@ func fileCapabilities() []string {
 		proto.CapabilityFileModeSet,
 	}
 	if editsSetOwner {
-		caps = append(caps, proto.CapabilityFileEditAttributes, proto.CapabilityFileEditUndo)
+		caps = append(caps, proto.CapabilityFileEditAttributes, proto.CapabilityFileEditUndo, proto.CapabilityFileLook)
 	}
 	return caps
 }

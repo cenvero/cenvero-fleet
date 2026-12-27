@@ -1290,6 +1290,12 @@ func (s Server) handleRPC(ctx context.Context, encode func(proto.Envelope) error
 		} else {
 			_ = encode(errorEnvelope(request, &RPCError{Code: "unsupported_action", Message: "this agent's file manager does not support file.edit"}))
 		}
+	case proto.ActionFileLook:
+		if looker, ok := s.fileManager().(fileLooker); ok {
+			handleFileRPCContext(ctx, encode, request, looker.Look)
+		} else {
+			_ = encode(errorEnvelope(request, &RPCError{Code: "unsupported_action", Message: "this agent's file manager does not support file.look"}))
+		}
 	default:
 		_ = encode(proto.Envelope{
 			Type:            proto.EnvelopeTypeResponse,

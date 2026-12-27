@@ -130,6 +130,9 @@ or older. If something is missing afterwards, restore the backup from step 1.
   have single spaces.
 - **Limits for alerts.** `[alerts.cpu]`, `[alerts.memory]` and `[alerts.disk]` in `config.toml` say from how many percent
   on Fleet warns.
+- **Owner, group and permissions of watched files** are part of what `fleet drift capture` takes. A change of them is said in plain words
+  ("everybody may write to it now"), and a restore brings them back. Older captures go on with the content alone until you
+  capture again.
 - **Backups by schedule.** `fleet backup schedule day` (or `week`, `off`, `--keep`, `--folder`) has backups made by themselves, with
   the newest ones kept. The apps have the same setting.
 - **More settings for `fleet config set`:** `metrics-interval`, `agent-port`, `update-policy`, `update-channel`,
@@ -146,6 +149,8 @@ Read this list before you upgrade if scripts call `fleet`.
 
 - **`fleet drift`** exits 2, not 1, when there is no baseline or the server can't be reached. 1
   still means that something changed.
+- **`fleet drift`** reports a file as `unknown`, with exit status 2, when it can't look at it safely. With agents up to v2.7 these
+  are files in folders that others can change.
 - **`fleet file diff`** exits 2, not 1, when it could not compare.
 - **`fleet update apply`, `fleet sync-agent` and `fleet agent update`** exit 3 when some servers
   failed, and 1 when nothing succeeded. An interrupted rollout is an error, and its JSON lists the
@@ -299,6 +304,7 @@ Read this list before you upgrade if scripts call `fleet`.
   the connection breaks and comes back. A program goes on while nobody is connected; then the newest 4 MiB are kept.
 - **A guarded change** is followed to its end also when Fleet's records can't be read for a moment, as on Windows while another
   Fleet program saves them.
+- **The rollback of the release playbook** from `fleet playbook new` deletes only the release it has made.
 - **The dashboard's colours** follow the limits under `[alerts]`.
 - **Reconnects** keep what you typed in a shell, also before the lost connection was noticed, without
   running a command twice. They show only the output you missed, and take over from the old
@@ -409,6 +415,10 @@ Read this list before you upgrade if scripts call `fleet`.
   had. Restoring needs an agent of this release.
 - **Ansible runs that need approval:** nothing is started before the folder was compared with the request, and everything
   runs in the approved copy. An `ansible.cfg` that names its own folder by a whole path can't be approved.
+- **Watched files** (`fleet drift` and the apps) are read only where nobody else can have led their name elsewhere. A link is
+  shown as a link, and one of another user is never followed, captured or written back.
+- **Files of a scoped token** and of the web console's commands on this computer are checked once they are open, not only
+  by their path.
 - **What a server answers** can't keep the controller busy: lists of ports, firewall rules, schedules and updates are read once and
   have limits.
 - **Secrets with several lines** are hidden line by line in all output.

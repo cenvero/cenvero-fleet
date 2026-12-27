@@ -59,7 +59,7 @@ type server struct {
 	app         *core.App
 	guards      *guards.Keeper
 	state, home string
-	old         bool // its agent is from before edits could be taken back
+	old         bool // its agent is one of v2.7
 
 	mu       sync.Mutex
 	commands []string
@@ -131,6 +131,10 @@ func (s *server) answer(ctx context.Context, files agent.FileManager, env proto.
 		var out, errOut bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &errOut
 		_ = cmd.Run()
+		if text := out.String(); len(text) > MaxText { // as an agent does
+			out.Reset()
+			out.WriteString(text[:MaxText] + "\n" + CutText)
+		}
 		payload = proto.ExecResult{Stdout: out.String(), Stderr: errOut.String(), ExitCode: cmd.ProcessState.ExitCode()}
 	case proto.ActionFileEdit:
 		var p proto.FileEditPayload
@@ -139,11 +143,23 @@ func (s *server) answer(ctx context.Context, files agent.FileManager, env proto.
 		}
 		proto.AttachBinary(&p, env)
 		if s.old {
-			p.UndoID = ""
+			p.UndoID, p.Owner, p.Group, p.SetMode = "", "", "", false
 		}
 		payload, err = files.(interface {
 			Edit(context.Context, proto.FileEditPayload) (proto.FileEditResult, error)
 		}).Edit(ctx, p)
+	case proto.ActionFileLook:
+		if s.old {
+			err = &agent.RPCError{Code: "unsupported_action", Message: env.Action}
+			break
+		}
+		var p proto.FileLookPayload
+		if p, err = proto.DecodePayload[proto.FileLookPayload](env.Payload); err != nil {
+			return proto.Envelope{}, err
+		}
+		payload, err = files.(interface {
+			Look(context.Context, proto.FileLookPayload) (proto.FileLookResult, error)
+		}).Look(ctx, p)
 	default:
 		err = &agent.RPCError{Code: "unsupported_action", Message: env.Action}
 	}
@@ -186,8 +202,13 @@ func (s *server) is(path, text string, mode os.FileMode) {
 	}
 }
 
+// restore writes a file as it was captured by a release up to v2.7.
 func (s *server) restore(path string, after time.Duration) (*guards.Item, error) {
-	return Restore(s.t.Context(), s.app, s.guards, "web-01", path, core.BaselineEntry{Content: "as captured", SHA256: core.HashContent("as captured")}, after)
+	return Restore(s.t.Context(), s.app, s.guards, "web-01", path, content("as captured"), after)
+}
+
+func content(text string) core.BaselineEntry {
+	return core.BaselineEntry{Content: text, SHA256: core.HashContent(text)}
 }
 
 // over waits until the time of a change is over and the server has said what
@@ -326,8 +347,10 @@ func TestRestoreNeedsAnAgentThatTakesItBack(t *testing.T) {
 				t.Errorf("%v", err)
 			}
 			s.is(path, "changed", 0o640)
-			if len(s.commands) != 1 || !strings.HasPrefix(s.commands[0], "cat -- ") {
-				t.Errorf("commands: %q", s.commands)
+			for _, command := range s.commands { // which only looked
+				if !strings.HasPrefix(command, "p=") || !strings.HasSuffix(command, `cat -- "$at"`) {
+					t.Errorf("command: %q", command)
+				}
 			}
 		})
 	}

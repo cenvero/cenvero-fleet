@@ -448,7 +448,7 @@ func webConsoleLauncher(root *cobra.Command, configDir, tokenID string, catalog 
 		cmd.Env = webChildEnv(os.Environ(), tokenID, configDir)
 		if webLocalPathCommands[requested] {
 			// The child refuses local paths that reach the controller's own
-			// files (see refuseScopedProtectedPath), token or not.
+			// files (see localLimits), token or not.
 			cmd.Env = append(cmd.Env, webConsoleRunEnv+"=1")
 		}
 		// Relative paths and an omitted local destination resolve in the
@@ -562,8 +562,9 @@ func webVetRun(configDir, dir, requested string, argv []string) error {
 		return err
 	}
 	defer app.Close()
+	guard := webui.NewPathGuard(app)
 	for _, p := range local {
-		if err := checkProtectedLocalPath(app, p, false); err != nil {
+		if err := checkProtectedLocalPath(guard, p, false); err != nil {
 			return fmt.Errorf("fleet %s cannot use %s from the web UI: %w", requested, p, err)
 		}
 	}

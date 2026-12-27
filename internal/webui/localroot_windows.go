@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"golang.org/x/sys/windows"
 
@@ -22,24 +21,11 @@ func (g localGuard) openedInside(dir *os.Root) (bool, error) {
 		return false, err
 	}
 	defer f.Close()
-	buf := make([]uint16, windows.MAX_PATH)
-	for {
-		n, err := windows.GetFinalPathNameByHandle(windows.Handle(f.Fd()), &buf[0], uint32(len(buf)), 0) // #nosec G115 -- a small buffer
-		if err != nil {
-			// Some virtual drives have no such path. The identities of the
-			// folder and the entry are still compared (see checkOpened).
-			return false, nil
-		}
-		if int(n) < len(buf) {
-			break
-		}
-		buf = make([]uint16, n+1)
-	}
-	p := windows.UTF16ToString(buf)
-	if rest, ok := strings.CutPrefix(p, `\\?\UNC\`); ok {
-		p = `\\` + rest
-	} else {
-		p = strings.TrimPrefix(p, `\\?\`)
+	p, err := fsx.HandlePath(windows.Handle(f.Fd()))
+	if err != nil {
+		// Some virtual drives have no such path. The identities of the
+		// folder and the entry are still compared (see checkOpened).
+		return false, nil
 	}
 	return g.matches(p, false), nil
 }

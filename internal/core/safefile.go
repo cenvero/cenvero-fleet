@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -256,6 +257,49 @@ func openVerifiedLocalDir(path string, perm os.FileMode) (*os.Root, error) {
 	return OpenLocalFolderIn(pr, base, clean, perm)
 }
 
+// OpenLocalRoot opens the folder dir, following links.
+func OpenLocalRoot(dir string) (*os.Root, error) {
+	// Only a folder is opened: opening a FIFO would wait for a writer.
+	// codeql[go/path-injection] operator-chosen folder; where protected locations are refused, the path was checked before this, and the opened folder is checked again
+	info, err := os.Stat(dir) // #nosec G703 -- operator-selected local path
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, &os.PathError{Op: "open", Path: dir, Err: syscall.ENOTDIR}
+	}
+	// codeql[go/path-injection] as above
+	return os.OpenRoot(dir) // #nosec G703 -- operator-selected local path; what was opened is checked by the caller
+}
+
+// OpenLocalFolder opens the folder dir (see OpenLocalFolderIn). With create a
+// missing folder is made with perm, and missing ones above it too. Each is made
+// through the handle of the folder it goes in, once check let it pass. The
+// caller checks the folder returned.
+func OpenLocalFolder(dir string, perm os.FileMode, create bool, check LocalEntryCheck) (*os.Root, error) {
+	above, name := filepath.Dir(dir), filepath.Base(dir)
+	if above == dir {
+		return OpenLocalRoot(dir)
+	}
+	parent, err := OpenLocalRoot(above)
+	if create && errors.Is(err, fs.ErrNotExist) {
+		parent, err = OpenLocalFolder(above, perm, true, check)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer parent.Close()
+	if err := check(parent, name); err != nil {
+		return nil, err
+	}
+	if !create {
+		if _, err := parent.Lstat(name); err != nil {
+			return nil, LocalPathError("open", dir, err)
+		}
+	}
+	return OpenLocalFolderIn(parent, name, dir, perm)
+}
+
 // OpenLocalFolderIn is OpenLocalDirIn for a folder the operator named, which is
 // often a link: /tmp on macOS, or one to a project on another disk. The link is
 // followed, as cp and scp do, when it belongs to this user or to the system.
@@ -343,24 +387,9 @@ func OpenAtomicLocalFile(path, transferID string, perm os.FileMode) (*AtomicLoca
 	return f, err
 }
 
-// OpenAtomicLocalFileUnder opens a resumable atomic sidecar at rel beneath base.
+// openAtomicLocalFileInRoot opens a resumable atomic sidecar at rel beneath root.
 // Every intermediate lookup is performed by os.Root, which rejects symlink
-// traversal outside base even if entries are swapped concurrently.
-func OpenAtomicLocalFileUnder(base, rel, transferID string, perm os.FileMode) (*AtomicLocalFile, error) {
-	if !safeRel(rel) {
-		return nil, fmt.Errorf("refusing unsafe destination path %q", rel)
-	}
-	root, err := openVerifiedLocalDir(base, 0o750)
-	if err != nil {
-		return nil, err
-	}
-	f, err := openAtomicLocalFileInRoot(root, filepath.Clean(rel), transferID, perm, true)
-	if err != nil {
-		_ = root.Close()
-	}
-	return f, err
-}
-
+// traversal outside it even if entries are swapped concurrently.
 func openAtomicLocalFileInRoot(root *os.Root, rel, transferID string, perm os.FileMode, ownsRoot bool) (*AtomicLocalFile, error) {
 	if !safeRel(rel) || !SafeTransferID(transferID) {
 		return nil, fmt.Errorf("invalid atomic destination or transfer id")
@@ -850,23 +879,6 @@ func copyLocalEntry(from, to *os.Root, name, path string) error {
 	}
 	defer in.Close()
 	return CopyLocalFileIn(in, info.Mode().Perm(), to, name)
-}
-
-// RemoveLocalUnder removes rel beneath base using a descriptor-backed root.
-// Removing a symlink acts on the link entry and never dereferences its target.
-func RemoveLocalUnder(base, rel string, recursive bool) error {
-	if !safeRel(rel) {
-		return fmt.Errorf("refusing unsafe removal path %q", rel)
-	}
-	root, err := openVerifiedLocalDir(base, 0o750)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	if recursive {
-		return root.RemoveAll(filepath.Clean(rel))
-	}
-	return root.Remove(filepath.Clean(rel))
 }
 
 // CreateAtomicLocalFile opens a one-shot atomic destination with a random

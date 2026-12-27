@@ -124,9 +124,14 @@ func newFileUploadCommand(configDir *string) *cobra.Command {
 					return err
 				}
 			}
-			if err := refuseScopedProtectedPath(cmd, *configDir, app, args[1], recursive); err != nil {
+			limits, err := limitsOf(cmd, *configDir, app)
+			if err != nil {
 				return err
 			}
+			if err := limits.checkPath(args[1], recursive); err != nil {
+				return err
+			}
+			opts.Local = limits.access()
 			if recursive {
 				if remote == "" {
 					return fmt.Errorf("recursive upload requires a <remote> directory")
@@ -192,12 +197,17 @@ func newFileDownloadCommand(configDir *string) *cobra.Command {
 			if remote, err = remotePathArg(app, server, remote); err != nil {
 				return err
 			}
+			limits, err := limitsOf(cmd, *configDir, app)
+			if err != nil {
+				return err
+			}
+			opts.Local = limits.access()
 			if recursive {
 				dest := local
 				if dest == "" {
 					dest = "."
 				}
-				if err := refuseScopedProtectedPath(cmd, *configDir, app, dest, true); err != nil {
+				if err := limits.checkPath(dest, true); err != nil {
 					return err
 				}
 				n, err := app.DownloadDir(server, remote, dest, opts, nil)
@@ -208,7 +218,7 @@ func newFileDownloadCommand(configDir *string) *cobra.Command {
 				return nil
 			}
 			for _, target := range downloadLocalTargets(remote, local) {
-				if err := refuseScopedProtectedPath(cmd, *configDir, app, target, false); err != nil {
+				if err := limits.checkPath(target, false); err != nil {
 					return err
 				}
 			}

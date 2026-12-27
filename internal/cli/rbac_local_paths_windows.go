@@ -7,9 +7,10 @@ package cli
 
 import (
 	"path/filepath"
-	"strings"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/cenvero/fleet/internal/fsx"
 )
 
 // pathResolvers turn an existing path into the one it really leads to; see
@@ -32,20 +33,5 @@ func finalPath(p string) (string, error) {
 		return "", err
 	}
 	defer windows.CloseHandle(h) //nolint:errcheck // nothing was written
-	buf := make([]uint16, windows.MAX_PATH)
-	for {
-		n, err := windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), 0) // #nosec G115 -- a small buffer
-		if err != nil {
-			return "", err
-		}
-		if int(n) < len(buf) {
-			break
-		}
-		buf = make([]uint16, n+1)
-	}
-	final := windows.UTF16ToString(buf)
-	if rest, ok := strings.CutPrefix(final, `\\?\UNC\`); ok {
-		return `\\` + rest, nil
-	}
-	return strings.TrimPrefix(final, `\\?\`), nil
+	return fsx.HandlePath(h)
 }

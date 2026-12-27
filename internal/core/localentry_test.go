@@ -4,12 +4,14 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The archive tool works in the folder that was opened, not in what has been
@@ -124,12 +126,12 @@ func (r *recordingAccess) OpenParent(path string) (*os.Root, error) {
 	return os.OpenRoot(filepath.Dir(path))
 }
 
-func (r *recordingAccess) OpenTree(path string, _ os.FileMode) (*os.Root, error) {
+func (r *recordingAccess) OpenTree(path string, _ os.FileMode, _ bool) (*os.Root, error) {
 	r.opened = append(r.opened, path)
 	return os.OpenRoot(path)
 }
 
-func (r *recordingAccess) CheckSource(os.FileInfo) error { return r.deny }
+func (r *recordingAccess) CheckSource(string, os.FileInfo) error { return r.deny }
 
 func TestTransfersUseTheGivenLocalAccess(t *testing.T) {
 	rig := quietRig(t)
@@ -166,5 +168,74 @@ func TestTransfersUseTheGivenLocalAccess(t *testing.T) {
 	}
 	if _, err := os.Lstat(target); err == nil {
 		t.Fatal("a refused source was uploaded")
+	}
+}
+
+// elsewhere opens one folder, whatever it is asked for.
+type elsewhere struct {
+	recordingAccess
+	folder string
+}
+
+func (e *elsewhere) OpenTree(string, os.FileMode, bool) (*os.Root, error) {
+	return os.OpenRoot(e.folder)
+}
+
+// A sync only changes the local folder that was opened for it, and sends no
+// file that is refused.
+func TestSyncUsesTheGivenLocalAccess(t *testing.T) {
+	rig := quietRig(t)
+	run := func(local, remote string, opts SyncOptions) (problems []error) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		opts.Interval = 10 * time.Millisecond
+		err := rig.app.SyncDir(ctx, "loopback", local, remote, opts, func(e SyncEvent) {
+			if e.Kind == SyncError {
+				problems = append(problems, e.Err)
+			}
+			if e.Kind == SyncReady || e.Kind == SyncError {
+				cancel()
+			}
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		return problems
+	}
+	remote, named, opened := t.TempDir(), t.TempDir(), t.TempDir()
+	syncWrite(t, filepath.Join(remote, "a.txt"), "alpha")
+	syncWrite(t, filepath.Join(remote, "sub", "b.txt"), "beta")
+	syncWrite(t, filepath.Join(opened, "a.txt"), "alpha")
+	syncWrite(t, filepath.Join(opened, "stale.txt"), "old")
+	syncWrite(t, filepath.Join(named, "left.txt"), "alone")
+	if problems := run(named, remote, SyncOptions{From: SyncFromRemote, Local: &elsewhere{folder: opened}}); problems != nil {
+		t.Fatal(problems)
+	}
+	syncAssertFile(t, filepath.Join(opened, "a.txt"), "alpha")
+	syncAssertFile(t, filepath.Join(opened, "sub", "b.txt"), "beta")
+	if _, err := os.Lstat(filepath.Join(opened, "stale.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("what the server does not have was kept: %v", err)
+	}
+	if entries, err := os.ReadDir(named); err != nil || len(entries) != 1 {
+		t.Errorf("the folder of that name was changed: %v, %v", entries, err)
+	}
+
+	deny := errors.New("denied")
+	for name, there := range map[string]string{"new": "", "the same size": "XXXXX"} {
+		target := t.TempDir()
+		if there != "" {
+			syncWrite(t, filepath.Join(target, "left.txt"), there)
+		}
+		access := &recordingAccess{deny: deny}
+		if problems := run(named, target, SyncOptions{Local: access}); len(problems) == 0 || !errors.Is(problems[0], deny) {
+			t.Errorf("%s: %v", name, problems)
+		}
+		if len(access.opened) == 0 {
+			t.Errorf("%s: the folder was listed by its name", name)
+		}
+		if data, _ := os.ReadFile(filepath.Join(target, "left.txt")); string(data) != there {
+			t.Errorf("%s: %q was sent", name, data)
+		}
 	}
 }

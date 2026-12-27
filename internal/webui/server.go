@@ -70,7 +70,7 @@ type Server struct {
 	// last read, backupPlacesLoaded whether it ever was.
 	backupPlaces       core.KeptPlaces
 	backupPlacesLoaded bool
-	// ownPathsOnly leaves otherConfigDirs out of the guard (CheckLocalPath).
+	// ownPathsOnly leaves otherConfigDirs out of the guard (PathGuard).
 	ownPathsOnly bool
 	// guardIDs is the identity walk of the protected roots (guardIDsKey) the
 	// snapshots share for identityTTL.
@@ -1156,7 +1156,7 @@ func (s *Server) listLocalDir(dir string, showHidden bool) (proto.FileListResult
 	if localOpenHook != nil {
 		localOpenHook(clean)
 	}
-	root, err := openFolderRoot(clean)
+	root, err := core.OpenLocalRoot(clean)
 	if err != nil {
 		return proto.FileListResult{}, err
 	}

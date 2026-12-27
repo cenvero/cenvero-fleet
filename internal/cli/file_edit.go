@@ -474,7 +474,11 @@ func readEditSource(cmd *cobra.Command, configDir string, app *core.App, source 
 	if source == "-" {
 		return app.ReadEditInput(cmd.InOrStdin())
 	}
-	if err := refuseScopedProtectedPath(cmd, configDir, app, source, false); err != nil {
+	limits, err := limitsOf(cmd, configDir, app)
+	if err != nil {
+		return nil, err
+	}
+	if err := limits.checkPath(source, false); err != nil {
 		return nil, err
 	}
 	fh, err := os.Open(source) // #nosec G304 -- operator-chosen local input file
@@ -482,6 +486,13 @@ func readEditSource(cmd *cobra.Command, configDir string, app *core.App, source 
 		return nil, err
 	}
 	defer fh.Close()
+	info, err := fh.Stat()
+	if err == nil {
+		err = limits.CheckSource(source, info)
+	}
+	if err != nil {
+		return nil, err
+	}
 	return app.ReadEditInput(fh)
 }
 
