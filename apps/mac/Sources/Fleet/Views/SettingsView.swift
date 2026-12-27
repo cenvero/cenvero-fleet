@@ -44,23 +44,15 @@ struct SettingsView: View {
                 }
                 .onChange(of: look) { look.apply() }
             } label: { Label("General", systemImage: "gearshape") }
-            Tab(value: 1) {
-                Form {
-                    if let notices = model.features.notices {
-                        ForEach(notices.targets, id: \.id) { target in
-                            Section(target.shown) {
-                                ForEach(notices.events.filter { target.events.contains($0.id) }, id: \.id) { Text($0.title) }
-                            }
-                        }
-                    }
-                }
-            } label: { Label("Notifications", systemImage: "bell") }
-            Tab(value: 2) { backup } label: { Label("Backup", systemImage: "externaldrive") }
-            Tab(value: 3) { appUpdates } label: { Label("Updates", systemImage: "arrow.down.circle") }
-            Tab(value: 4) { controller } label: { Label("Fleet", systemImage: "point.3.connected.trianglepath.dotted") }
+            Tab(value: 1) { NoticeSettings() } label: { Label("Notifications", systemImage: "bell") }
+            if model.features.has("alerts") { Tab(value: 5) { LimitSettings() } label: { Label("Warnings", systemImage: "gauge.with.needle") } }
+            Tab(value: 2) { BackupSettings() } label: { Label("Backup", systemImage: "externaldrive") }
+            Tab(value: 3) { updatesPage } label: { Label("Updates", systemImage: "arrow.down.circle") }
+            if model.features.has("helpers") { Tab(value: 6) { HelperSettings() } label: { Label("AI helpers", systemImage: "sparkles") } }
+            Tab(value: 4) { FleetSettings() } label: { Label("Fleet", systemImage: "point.3.connected.trianglepath.dotted") }
         }
         .formStyle(.grouped).toggleStyle(.switch).font(.reading).monospacedDigit().tint(Ink.text2)
-        .frame(width: 580 * Metrics.zoom, height: 410 * Metrics.zoom)
+        .frame(width: 660 * Metrics.zoom, height: 500 * Metrics.zoom)
     }
 
     private func openAtLogin(_ on: Bool) {
@@ -70,28 +62,25 @@ struct SettingsView: View {
         atLogin = SMAppService.mainApp.status == .enabled
     }
 
-    private var backup: some View {
+    private var updatesPage: some View {
         Form {
-            if let backups = model.features.backups {
-                if let plan = backups.schedule {
-                    LabeledContent("Schedule", value: plan.every.flatMap { $0.isEmpty ? nil : "Every " + $0 } ?? "Off")
-                    if let keep = plan.keep { LabeledContent("Keep", value: "\(keep)") }
+            Section("This app") {
+                LabeledContent("Version", value: model.updater.current)
+                HStack {
+                    if model.updater.working { ProgressView().controlSize(.small) }
+                    Text(model.updater.text).font(.quiet).foregroundStyle(model.updater.problem ? AnyShapeStyle(Ink.red) : AnyShapeStyle(.secondary)).lineLimit(3)
+                    Spacer()
+                    switch model.updater.phase {
+                    case .available: Button("Update the app") { model.updater.update() }.buttonStyle(.strong)
+                    case .installed: Button("Restart now") { model.updater.restart() }.buttonStyle(.strong)
+                    default: Button("Check now") { model.updater.check() }.disabled(model.updater.working)
+                    }
                 }
-                ForEach(backups.backups) { file in
-                    LabeledContent(file.created.formatted(), value: file.bytes.size)
-                    Text(file.file).font(.code()).textSelection(.enabled)
-                }
-                Button("Back up now") { model.attempt { try await model.client?.makeBackup() } }.disabled(model.client == nil)
-            } else { Text("No backup information available") }
-        }
-    }
-
-    private var controller: some View {
-        Form {
-            Section {
+            }
+            Section("Fleet controller") {
                 LabeledContent("Version", value: model.hello?.version ?? "Not connected")
                 if let updates {
-                    LabeledContent("Newest", value: updates.latest ?? updates.current)
+                    if updates.available { LabeledContent("Newest", value: updates.latest ?? updates.current) }
                     if updates.available, let manager = updates.managedBy, !manager.isEmpty, let command = updates.command {
                         LabeledContent("Installed by \(manager)") { Text(command).font(.code(12)).textSelection(.enabled) }
                     }
@@ -104,27 +93,19 @@ struct SettingsView: View {
                     if updates?.available == true && updates?.canApply == true { Button("Update Fleet") { model.updateFleet() }.buttonStyle(.strong).disabled(model.updating != nil) }
                     Button("Check now") { Task { await check(true) } }.disabled(checking || model.updating != nil || model.client == nil)
                 }
-            } header: { Text("Fleet controller") }
-        }
-        .task(id: model.updating == nil) { await check(false) }
-    }
-
-    private var appUpdates: some View {
-        Form {
-            Section {
-                LabeledContent("Version", value: model.updater.current)
-                HStack {
-                    if model.updater.working { ProgressView().controlSize(.small) }
-                    Text(model.updater.text).font(.quiet).foregroundStyle(model.updater.problem ? AnyShapeStyle(Ink.red) : AnyShapeStyle(.secondary)).lineLimit(3)
-                    Spacer()
-                    switch model.updater.phase {
-                    case .available: Button("Update the app") { model.updater.update() }.buttonStyle(.strong)
-                    case .installed: Button("Restart now") { model.updater.restart() }.buttonStyle(.strong)
-                    default: Button("Check now") { model.updater.check() }.disabled(model.updater.working)
+            }
+            if let rounds = model.features.rounds {
+                Section("Agents on your servers") {
+                    Explained("Update them by themselves", rounds.why ?? "Once a day Fleet brings old agents to its own version") {
+                        Toggle("Update them by themselves", isOn: Binding(get: { rounds.enabled }, set: { on in model.attempt { _ = try await model.client?.setAgentRounds(on); try await model.features.refresh(["agents"]) } })).labelsHidden()
+                    }
+                    if let last = rounds.last {
+                        LabeledContent("Last time", value: "\(model.ago(last.at)): " + ((last.failed ?? 0) > 0 ? "\(last.failed ?? 0) did not work" : (last.updated ?? 0) > 0 ? "\(last.updated ?? 0) updated" : "all were up to date"))
                     }
                 }
-            } header: { Text("This app") }
+            }
         }
+        .task(id: model.updating == nil) { await check(false) }
     }
 
     private func check(_ ask: Bool) async {

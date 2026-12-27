@@ -77,6 +77,22 @@ import Testing
         #expect(sync.held == 300 && sync.heldWhy == "That is a lot" && sync.noDelete == false)
     }
 
+    @Test func settingsOfEveryKind() throws {
+        let settings = try read(#"[{"key":"a","section":"S","title":"A","help":"h","kind":"switch","value":true,"default":false},{"key":"b","section":"S","title":"B","help":"h","kind":"number","value":3,"default":3,"min":0,"max":100},{"key":"c","section":"S","title":"C","help":"h","kind":"choice","value":"1m","default":"1m","choices":[{"value":"1m","title":"Every minute"}],"restart":true}]"#, as: [Feature.Setting].self)
+        #expect(settings.map(\.value) == [.flag(true), .number(3), .text("1m")] && settings[1].max == 100 && settings[2].choices?.first?.title == "Every minute")
+        // A whole number goes out as one, not as 3.0.
+        #expect(String(decoding: try JSONEncoder().encode(settings.map(\.value)), as: UTF8.self) == #"[true,3,"1m"]"#)
+    }
+
+    @Test func whatOneArrangesOnce() throws {
+        let given = try read(#"{"server":"far","code":"abc","until":"2026-12-28T10:00:00Z","controller":"192.0.2.7:9443","fingerprint":"SHA256:x","line":"f=$(mktemp)","by_hand":"sudo fleet-agent reverse"}"#, as: Feature.Enrollment.self)
+        #expect(given.byHand.hasPrefix("sudo") && given.line != nil && given.note == nil)
+        let rounds = try read(#"{"enabled":true,"updates":false,"why":"This is a development build","running":false,"last":{"at":"2026-12-26T10:00:00Z","updated":1,"current":2,"failed":1,"left":0,"failed_on":["a"]}}"#, as: Feature.AgentRounds.self)
+        #expect(rounds.last?.failedOn == ["a"] && rounds.why != nil)
+        let template = try read(#"{"name":"web","services":[{"name":"nginx","critical":true,"log_path":"/var/log/nginx"}],"ports":[80],"rules":[],"firewall":true}"#, as: Feature.TemplateText.self)
+        #expect(template.services.first?.logPath == "/var/log/nginx" && template.firewall == true && template.description == nil)
+    }
+
     @Test func portsOfAServer() throws {
         let answer = try read(#"{"server":"db-01","ports":[{"port":2222,"protocol":"tcp","open":true,"listening":true,"program":"fleet-agent","name":"Fleet","from":"anywhere","yours":true},{"port":6000,"to":6010,"protocol":"udp","listening":true}],"firewall":{"enabled":true,"kind":"ufw"},"as_of":"2026-12-26T10:00:00Z","refreshing":false}"#, as: Feature.Ports.self)
         #expect(answer.ports?.first?.yours == true && answer.ports?.first?.shown == "2222" && answer.firewall?.enabled == true)

@@ -12,6 +12,8 @@ struct AddServer: View {
     @State private var user = "root"
     @State private var port = "22"
     @State private var way = Way.key
+    /// The server connects to Fleet instead of the other way round.
+    @State private var callsHome = false
     @State private var key = "~/.ssh/id_ed25519"
     @State private var password = ""
     @State private var sudo = false
@@ -30,6 +32,8 @@ struct AddServer: View {
         VStack(alignment: .leading, spacing: 0) {
             Text(working || !steps.isEmpty ? name : "Add a server").font(.title).accessibilityAddTraits(.isHeader)
             Text(working || !steps.isEmpty ? "This takes about a minute" : "Fleet signs in and puts a small agent on the server. After that they talk to each other directly").font(.reading).foregroundStyle(Ink.text2).lineSpacing(2).fixedSize(horizontal: false, vertical: true).padding(.top, 4).padding(.bottom, 18)
+            if !working, steps.isEmpty, model.features.has("enroll") { Switcher(options: [(false, "Fleet can reach it"), (true, "It is behind a firewall")], chosen: $callsHome).padding(.bottom, 16) }
+            if callsHome { EnrollServer() } else {
             if working || !steps.isEmpty { progress } else { form }
             if let problem { Text(problem).font(.reading).foregroundStyle(Ink.red).lineLimit(3).fixedSize(horizontal: false, vertical: true).textSelection(.enabled).padding(.top, 22) }
             HStack(spacing: 12) {
@@ -39,6 +43,7 @@ struct AddServer: View {
                 Button(working ? "Adding" : "Add server") { add() }.buttonStyle(.strong).keyboardShortcut(.defaultAction).disabled(!ready || working)
             }
             .padding(.top, 18)
+            }
         }
         .font(.reading).monospacedDigit().tint(Ink.text2).padding(Metrics.edge).frame(width: 520 * Metrics.zoom).background(Ink.ground)
     }

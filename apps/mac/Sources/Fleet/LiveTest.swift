@@ -215,6 +215,65 @@ enum LiveTest {
         try? files.removeItem(at: place)
     }
 
+    /// Settings, limits, backups, scripts, templates and what else one arranges once.
+    private static func managing(_ model: AppModel, _ window: NSWindow, _ client: FleetClient, _ name: String) async throws {
+        let features = model.features
+        for one in ["settings", "notify", "backups", "scripts", "templates", "agents", "enroll", "helpers"] { check("the daemon offers \(one)", features.has(one)) }
+        guard features.has("settings") else { return }
+
+        check("every setting explains itself", features.settings.count > 5 && features.settings.allSatisfy { !$0.title.isEmpty && !$0.help.isEmpty && !$0.section.isEmpty }, "\(features.settings)")
+        if let setting = features.settings.first(where: { $0.key == "edit-backups" }) {
+            try await client.save(setting, to: .number(7), confirmed: false)
+            await until("a setting is saved", "\(features.settings)") { features.settings.first { $0.key == "edit-backups" }?.value == .number(7) }
+            do { try await client.save(setting, to: .number(8), confirmed: false); check("a setting changed meanwhile is not overwritten", false) } catch let error as FleetError { check("a setting changed meanwhile is not overwritten", error.code == "conflict", "\(error)") }
+        }
+        let limits = try await client.limits()
+        var other = limits
+        other.disk.warning = 71
+        try await client.saveLimits(other, before: limits)
+        let read = try await client.limits()
+        check("limits are saved", read.disk.warning == 71 && read.cpu == limits.cpu, "\(read)")
+        try await client.saveLimits(limits, before: other)
+
+        try await client.saveNotice(nil, kind: "slack", address: "https://hooks.example.com/services/live-secret", events: ["offline"])
+        await until("somebody else is told", "\(String(describing: features.notices))") { features.notices?.targets.count == 1 }
+        check("the address is not given back", !"\(String(describing: features.notices))".contains("live-secret"), "\(String(describing: features.notices))")
+        if let id = features.notices?.targets.first?.id { try await client.removeNotice(id) }
+        await until("and no more", "\(String(describing: features.notices))") { features.notices?.targets.isEmpty == true }
+
+        try await client.makeBackup()
+        await until("a backup is made", "\(String(describing: features.backups))") { features.backups?.backups.isEmpty == false }
+        if let file = features.backups?.backups.first {
+            let contents = try await client.checkBackup(file.file)
+            check("one sees what is in it", contents.servers == 3 && contents.keys && contents.problem == nil, "\(contents)")
+            try await client.removeBackup(file.file)
+            await until("a backup can be deleted", "\(String(describing: features.backups))") { features.backups?.backups.isEmpty == true }
+        }
+
+        try await client.saveScript("live-hello", "echo \"hello from $((40+2))\"\n", before: nil)
+        await until("a script is kept", "\(features.scripts)") { features.scripts.first?.name == "live-hello" }
+        do { try await client.saveScript("live-hello", "echo no\n", before: nil); check("a new script never replaces one", false) } catch let error as FleetError { check("a new script never replaces one", error.code == "exists", "\(error)") }
+        model.runner.targets = [name]
+        model.runner.follow(try await client.runScript("live-hello", on: [name], confirmed: false), command: "live-hello", servers: [name], in: model)
+        await until("it runs, and its answer is there", "\(model.runner.groups) \(model.runner.problem.map { "\($0)" } ?? "")") { model.runner.phase == .done && model.runner.groups.first?.output.contains("hello from 42") == true }
+        try await client.removeScript("live-hello")
+
+        let template = Feature.TemplateText(name: "live", description: "For the test", services: [.init(name: "cron")], ports: [8443])
+        try await client.saveTemplate(template, before: nil)
+        await until("a template is kept", "\(features.templates)") { features.templates.contains { $0.name == "live" && $0.ports == [8443] } }
+        let plan = try await client.planTemplate("live", on: name)
+        check("one sees what it would change", plan.changes > 0 && plan.steps.allSatisfy { !$0.title.isEmpty }, "\(plan)")
+        try await client.removeTemplate("live")
+
+        check("every server has its agent on the list", features.agents?.agents.count == 3, "\(String(describing: features.agents))")
+        check("programs that can learn Fleet are known", !features.helpers.isEmpty && features.helpers.allSatisfy { !$0.name.isEmpty }, "\(features.helpers)")
+        do {
+            let enrollment = try await client.enroll("far-away", address: "192.0.2.7", confirmed: false)
+            check("a server behind a firewall gets its code", !enrollment.code.isEmpty && !(enrollment.line ?? "").contains(enrollment.code) && !enrollment.byHand.contains(enrollment.code), enrollment.byHand)
+            try await client.cancelEnroll("far-away")
+        } catch let error as FleetError { check("or it is said why not", error.code == "conflict" && error.hint != nil, "\(error)") }
+    }
+
     /// The command line with an access of its own.
     private static func fleet(_ arguments: [String], as token: String) async -> (code: Int32, text: String) {
         let run = Process(), out = Pipe(), environment = ProcessInfo.processInfo.environment
@@ -272,6 +331,7 @@ enum LiveTest {
         try await tunnelsAndJobs(model, window, client, name)
         try await safety(model, window, client, name)
         try await upkeep(model, window, client, name)
+        try await managing(model, window, client, name)
 
         model.open(name)
         await Snapshots.shoot(window, "\(folder)/live-5-server.png")

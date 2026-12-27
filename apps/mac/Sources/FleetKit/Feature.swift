@@ -185,12 +185,13 @@ public enum Feature {
     }
     public struct Backups: Decodable, Sendable {
         public struct Backup: Decodable, Sendable, Identifiable, Hashable { public var id: String { file }; public var file: String; public var created: Date; public var bytes: Int64 }
-        public struct Plan: Decodable, Sendable, Hashable { public var every: String?; public var keep: Int? }
+        public struct Plan: Decodable, Sendable, Hashable { public var every: String?; public var keep: Int?; public var folder, error: String?; public var next: Date? }
         public var backups: [Backup]
         public var schedule: Plan?
+        public var making: Bool?
     }
     public struct Notices: Decodable, Sendable {
-        public struct Target: Decodable, Sendable, Identifiable, Hashable { public var id, kind, shown: String; public var events: [String] }
+        public struct Target: Decodable, Sendable, Identifiable, Hashable { public var id, kind, shown: String; public var events: [String]; public var signed: Bool? }
         public struct Kind: Decodable, Sendable, Identifiable, Hashable { public var id, title: String }
         public var targets: [Target]
         public var events: [Kind]
@@ -239,7 +240,8 @@ public extension FleetClient {
 
     func scripts() async throws -> [Feature.Script] { struct Answer: Decodable { var scripts: [Feature.Script] }; let answer: Answer = try await get("/api/app/scripts/list"); return answer.scripts }
     func script(_ name: String) async throws -> Feature.Script { struct Answer: Decodable { var script: Feature.Script }; let answer: Answer = try await get("/api/app/scripts/script", [("name", name)]); return answer.script }
-    func saveScript(_ name: String, _ text: String) async throws { try await post("/api/app/scripts/save", json: ["name": .text(name), "text": .text(text)]) }
+    /// Before is its text as it was read; nil for a new one, which never replaces another.
+    func saveScript(_ name: String, _ text: String, before: String?) async throws { try await post("/api/app/scripts/save", json: ["name": .text(name), "text": .text(text), "new": .flag(before == nil), "previous": before.map { JSON.text($0) } ?? JSON.none]) }
     func removeScript(_ name: String) async throws { try await post("/api/app/scripts/remove", json: ["name": .text(name)]) }
     func templates() async throws -> [Feature.Template] { struct Answer: Decodable { var templates: [Feature.Template] }; let answer: Answer = try await get("/api/app/templates/list"); return answer.templates }
 

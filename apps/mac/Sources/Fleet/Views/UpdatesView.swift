@@ -132,9 +132,41 @@ struct UpdatesView: View {
                     model.jobs.ask("install-updates", on: behind, in: model)
                 }.buttonStyle(active == nil ? model.primary : .normal)
             }
+            if active == nil, let agents = model.features.agents, agents.agents.contains(where: { $0.state != "current" && $0.state != "newer" && $0.state != "unknown" }) { AgentsNote(agents: agents) }
             if active != nil { Button("Look again") { look() }.buttonStyle(.quiet).disabled(model.jobs.last("check-updates")?.isOver == false) }
         }
     }
 
     private func look() { model.jobs.ask("check-updates", on: model.servers.filter { $0.health != .offline }.map(\.name), in: model) }
+}
+
+/// Fleet's own programs on the servers, when some are older than Fleet itself.
+private struct AgentsNote: View {
+    @Environment(AppModel.self) private var model
+    var agents: Feature.Agents
+    @State private var request = WorkRequest()
+    @State private var said: String?
+
+    var body: some View {
+        let old = agents.agents.filter { $0.state == "old" }, waiting = agents.agents.filter { $0.state == "waiting" }
+        VStack(alignment: .leading, spacing: 7) {
+            Ink.line.frame(height: 1).padding(.vertical, 9)
+            Text("Fleet’s own agents").font(.label).foregroundStyle(Ink.text3)
+            if !old.isEmpty {
+                Text("\(old.count == 1 ? "One server has" : "\(old.count) servers have") an older agent than Fleet \(agents.version)").foregroundStyle(Ink.text2).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+                Button("Update \(old.count == 1 ? "it" : "them")") {
+                    let names = old.filter { $0.offline != true }.map(\.server)
+                    request.send(model) { client, confirmed in
+                        let id = try await client.updateAgents(names, confirmed: confirmed)
+                        try await client.stages("/api/app/agents/stream", id) { said = $0.summary }
+                        try await model.features.refresh(["agents"])
+                    }
+                }.buttonStyle(.normal).disabled(request.busy || old.allSatisfy { $0.offline == true })
+            }
+            if !waiting.isEmpty { Text("\(waiting.map(\.server).joined(separator: ", ")): the new agent is there and begins with the next restart").foregroundStyle(Ink.text2).fixedSize(horizontal: false, vertical: true) }
+            if request.busy, let said { HStack(spacing: 8) { ProgressView().controlSize(.small); Text(said).foregroundStyle(Ink.text2) } }
+            if !request.busy { WorkStatus(request: request) } else if request.retry != nil { WorkStatus(request: request) }
+        }
+        .font(.reading)
+    }
 }

@@ -132,4 +132,20 @@ struct DemoFeatures {
     """#)
     let backups: Feature.Backups = decoded(#"{"backups":[{"file":"/Users/you/Fleet/fleet-2026-12-26.tar.gz","created":"\#(at(-12.5))","bytes":48000000}],"schedule":{"every":"day","keep":7}}"#)
     let notices: Feature.Notices = decoded(#"{"targets":[{"id":"n1","kind":"slack","shown":"\u0023ops on Slack","events":["offline","job-failed"]}],"events":[{"id":"offline","title":"A server stops answering"},{"id":"online","title":"It answers again"},{"id":"job-failed","title":"A job fails"},{"id":"destructive","title":"Something is deleted or restarted"},{"id":"drift","title":"A configuration file changed"},{"id":"alert","title":"A reading is too high"}]}"#)
+    let limits: Feature.Limits = decoded(#"{"cpu":{"warning":85,"critical":95},"memory":{"warning":85,"critical":95},"disk":{"warning":85,"critical":95},"repeat_hours":6}"#)
+    let agents: Feature.Agents = decoded(#"{"version":"v3.0.0","agents":[{"server":"web-01","state":"current","version":"v3.0.0"},{"server":"backup-02","state":"old","version":"v2.7.0"}]}"#)
+    let rounds: Feature.AgentRounds = decoded(#"{"enabled":true,"updates":true,"running":false,"last":{"at":"\#(at(-9))","updated":2,"current":9,"failed":0,"left":0,"failed_on":[]}}"#)
+    let enrolling: Feature.Enrolling = decoded(#"{"servers":[],"listening":true,"port":9443,"addresses":["192.168.1.20","fleet.example.com"]}"#)
+    let helpers: [Feature.Helper] = decoded(#"""
+    [{"id":"claude","name":"Claude Code","found":true,"state":"current","files":[]},{"id":"codex","name":"Codex","found":true,"state":"none","files":[]},{"id":"agents","name":"Programs that read AGENTS.md","found":false,"state":"none","files":[]}]
+    """#)
+    let template: Feature.TemplateText = decoded(#"{"name":"web","description":"Web server basics","services":[{"name":"nginx","critical":true},{"name":"php-fpm","critical":false}],"ports":[80,443],"rules":["allow from 10.0.0.0/8 to any port 22"],"firewall":true}"#)
+    let settings: [Feature.Setting] = decoded(#"""
+    [{"key":"metrics-interval","section":"Servers","title":"Measure servers","help":"How often Fleet asks each one how busy it is","kind":"choice","value":"1m","default":"1m","choices":[{"value":"30s","title":"Every 30 seconds"},{"value":"1m","title":"Every minute"},{"value":"5m","title":"Every 5 minutes"}],"restart":true},
+     {"key":"session-grace","section":"Servers","title":"Keep a terminal after the connection breaks","help":"So that what runs in it goes on, and you find it again","kind":"choice","value":"1h","default":"1h","choices":[{"value":"0s","title":"No"},{"value":"1h","title":"For an hour"},{"value":"24h","title":"For a day"}]},
+     {"key":"edit-backups","section":"Files","title":"Earlier versions of files you edit","help":"This many stay beside each file on the server","kind":"number","value":3,"default":3,"min":0,"max":100},
+     {"key":"edit-require-hash","section":"Files","title":"Programs must say which version they change","help":"So that none overwrites what somebody has changed meanwhile","kind":"switch","value":false,"default":false},
+     {"key":"listen-address","section":"This computer","title":"Where servers that call home reach Fleet","help":"An address and a port of this computer","kind":"text","value":"0.0.0.0:9443","default":"127.0.0.1:9443","restart":true},
+     {"key":"app.enabled","section":"This computer","title":"Apps may connect","help":"Without it this app cannot be used any more","kind":"switch","value":true,"default":true,"warning":"This app cannot connect any more then"}]
+    """#)
 }

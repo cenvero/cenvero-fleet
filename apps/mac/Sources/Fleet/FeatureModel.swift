@@ -24,6 +24,11 @@ final class FeatureModel {
     private(set) var drift: Feature.Drift?
     private(set) var syncs: [Feature.Sync] = []
     private(set) var machines: [Feature.Machine] = []
+    private(set) var settings: [Feature.Setting] = []
+    private(set) var agents: Feature.Agents?
+    private(set) var rounds: Feature.AgentRounds?
+    private(set) var enrolling: Feature.Enrolling?
+    private(set) var helpers: [Feature.Helper] = []
     private(set) var backups: Feature.Backups?
     private(set) var notices: Feature.Notices?
     /// What the connected daemon can do.
@@ -34,7 +39,7 @@ final class FeatureModel {
     @ObservationIgnored var client: FleetClient?
 
     /// The features this looks after, as the daemon names them.
-    static let names = ["glance", "now", "tunnels", "schedules", "jobs", "guards", "scripts", "templates", "secrets", "tokens", "rules", "keys", "health", "drift", "syncs", "inventory", "backups", "notify"]
+    static let names = ["glance", "now", "tunnels", "schedules", "jobs", "guards", "scripts", "templates", "secrets", "tokens", "rules", "keys", "health", "drift", "syncs", "inventory", "backups", "notify", "settings", "agents", "enroll", "helpers"]
 
     func has(_ name: String) -> Bool { offered.contains(name) }
 
@@ -67,6 +72,10 @@ final class FeatureModel {
                 case "drift": drift = try await client.drift()
                 case "syncs": syncs = try await client.syncs()
                 case "inventory": machines = try await client.machines()
+                case "settings": settings = try await client.settings()
+                case "agents": (agents, rounds) = (try await client.agents(), try await client.agentRounds())
+                case "enroll": enrolling = try await client.enrolling()
+                case "helpers": helpers = try await client.helpers()
                 case "backups": backups = try await client.backups()
                 default: notices = try await client.notices()
                 }
@@ -83,6 +92,7 @@ final class FeatureModel {
         (scripts, templates, secrets, tokens, rules, keys) = (demo.scripts, demo.templates, demo.secrets, demo.tokens, demo.rules, demo.keys)
         (health, drift, syncs, backups, notices) = (demo.health, demo.drift, demo.syncs, demo.backups, demo.notices)
         machines = demo.machines
-        offered = Set(Self.names + ["ports", "copies"])
+        (settings, agents, rounds, enrolling, helpers) = (demo.settings, demo.agents, demo.rounds, demo.enrolling, demo.helpers)
+        offered = Set(Self.names + ["ports", "copies", "alerts"])
     }
 }

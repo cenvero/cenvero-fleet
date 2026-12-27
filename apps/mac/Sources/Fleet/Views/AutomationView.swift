@@ -42,7 +42,8 @@ struct AutomationView: View {
         case .schedules: "New schedule"
         case .jobs: "New job"
         case .scripts: "New script"
-        default: nil
+        case .templates: "New template"
+        case .playbooks: nil
         }
     }
 
@@ -56,7 +57,7 @@ struct AutomationView: View {
                 case .schedules: SchedulesView(creating: $creating)
                 case .jobs: JobsView(creating: $creating)
                 case .scripts: ScriptsView(creating: $creating)
-                case .templates: TemplatesView()
+                case .templates: TemplatesView(creating: $creating)
                 }
             } else {
                 Beginning(title: "Automation unavailable", text: "Update the Fleet controller on this Mac") { Button("Settings") { model.settings() }.buttonStyle(.normal) }

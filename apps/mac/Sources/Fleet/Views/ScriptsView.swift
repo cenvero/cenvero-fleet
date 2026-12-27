@@ -46,6 +46,8 @@ private struct ScriptEditor: View {
     var close: () -> Void
     @State private var name = ""
     @State private var text = ""
+    /// As it was read, to notice what somebody else has changed.
+    @State private var before: String?
     @State private var ready = false
     @State private var removing = false
     @State private var targets: Set<String> = []
@@ -67,7 +69,7 @@ private struct ScriptEditor: View {
                     Button("Delete…", role: .destructive) { removing = true }.buttonStyle(.danger)
                         .alert("Delete \(item.name)?", isPresented: $removing) {
                             Button("Delete", role: .destructive) {
-                                request.send(model) { client, _ in try await client.removeScript(item.name); close() }
+                                request.send(model) { client, _ in try await client.removeScript(item.name); try await model.features.refresh(["scripts"]); close() }
                             }
                             Button("Cancel", role: .cancel) {}
                         }
@@ -75,18 +77,22 @@ private struct ScriptEditor: View {
                 Spacer()
                 Button("Save") {
                     let title = name, source = text
-                    request.send(model) { client, _ in try await client.saveScript(title, source); close() }
+                    request.send(model) { client, _ in try await client.saveScript(title, source, before: before); try await model.features.refresh(["scripts"]); before = source }
                 }.buttonStyle(model.primary).keyboardShortcut("s").disabled(!ready || name.isEmpty || text.isEmpty)
             }
             Ink.line.frame(height: 1)
             VStack(alignment: .leading) {
                 ServerPicker(chosen: $targets)
                 Text(model.targets(targets.sorted())).foregroundStyle(Ink.text2)
-                Button("Review and run") {
-                    model.runner.command = text
-                    model.runner.targets = targets
-                    model.show(.run)
-                }.buttonStyle(.normal).disabled(!ready || text.isEmpty || targets.isEmpty || model.runner.phase == .running)
+                Button("Run it there") {
+                    let title = name, places = targets.sorted()
+                    request.send(model, about: model.targets(places)) { client, confirmed in
+                        let id = try await client.runScript(title, on: places, confirmed: confirmed)
+                        model.runner.targets = targets
+                        model.runner.follow(id, command: title, servers: places, in: model)
+                        model.show(.run)
+                    }
+                }.buttonStyle(.normal).disabled(!ready || item == nil || text != before || targets.isEmpty || model.runner.phase == .running).help(text != before ? "Save it first" : "")
             }
         }.disabled(request.busy)
         .task {
@@ -96,6 +102,7 @@ private struct ScriptEditor: View {
                 let loaded = try await model.client?.script(item.name)
                 guard let value = loaded?.text ?? item.text else { request.errorText = "No script text available"; return }
                 text = value
+                before = value
                 ready = true
             } catch { request.errorText = error.localizedDescription }
         }
