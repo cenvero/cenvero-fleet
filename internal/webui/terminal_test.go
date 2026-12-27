@@ -328,6 +328,10 @@ func startFlood(t *testing.T, s *Server, base string, lines int) (id string) {
 // of a line ending, macOS writes the \r again when it goes on.
 var lineEnd = regexp.MustCompile(`\r+\n`)
 
+// consoleEnd is what the console of Windows writes when its program has ended, before
+// the end of the last line: it switches off what it had switched on for the keyboard.
+const consoleEnd = "\x1b[?9001l\x1b[?1004l"
+
 // linesOf returns the first and the last number of what a program of startFlood has
 // printed, and requires that none between them is missing. The first line and the
 // last may be cut.
@@ -341,6 +345,9 @@ func linesOf(t *testing.T, out string) (first, last int) {
 	}
 	first = -1
 	out = out[:strings.LastIndex(out, "\r\n")+2]
+	if whole, ok := strings.CutSuffix(out, consoleEnd+"\r\n"); ok {
+		out = whole + "\r\n"
+	}
 	for line := range strings.Lines(out) {
 		if len(line) != termTestLine {
 			t.Fatalf("after line %d comes %q", last, line)
