@@ -145,7 +145,8 @@ final class AppModel {
     private(set) var client: FleetClient?
     let isDemo: Bool
 
-    init(demo: Bool = CommandLine.arguments.contains("--demo") || ProcessInfo.processInfo.environment["FLEET_SNAPSHOTS"] != nil) {
+    /// Fleet Demo.app says of itself that it is one (scripts/demo-app.sh).
+    init(demo: Bool = CommandLine.arguments.contains("--demo") || ProcessInfo.processInfo.environment["FLEET_SNAPSHOTS"] != nil || Bundle.main.object(forInfoDictionaryKey: "FleetDemo") as? Bool == true) {
         isDemo = demo
         guard demo else { return }
         setup = .ready

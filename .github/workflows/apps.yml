@@ -58,6 +58,16 @@ jobs:
         run: |
           mkdir -p "${RUNNER_TEMP}/screens"
           scripts/build-app.sh "${RUNNER_TEMP}/app"
+      # The app with example servers, for whoever wants to see how it feels.
+      - name: Demo
+        if: matrix.machine == 'macos-26'
+        run: scripts/demo-app.sh "${RUNNER_TEMP}/app/Fleet.app" "${RUNNER_TEMP}/demo"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: matrix.machine == 'macos-26'
+        with:
+          name: mac-demo
+          path: ${{ runner.temp }}/demo/fleet-demo.zip
+          retention-days: 14
       - name: Pictures of every screen
         # The Intel machine has no graphics chip and draws slowly.
         run: scripts/watched.sh 420 env FLEET_SNAPSHOTS="${RUNNER_TEMP}/screens" "${RUNNER_TEMP}/app/Fleet.app/Contents/MacOS/Fleet"
