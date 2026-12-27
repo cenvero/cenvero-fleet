@@ -96,6 +96,13 @@ type EditRequest struct {
 	// is saved on the controller before anything is written (see editInPlace).
 	InPlace bool
 
+	// Owner and Group give the file to a user and a group, each a name or a
+	// number, and SetMode gives it exactly the permissions Mode. The agent does it
+	// before the new content gets the file's name. They need Replace, and an agent
+	// that knows them (ErrEditAttributesUnsupported otherwise).
+	Owner, Group string
+	SetMode      bool
+
 	// AuditAs is the action the change is in the audit log as; "" is file.edit.
 	AuditAs string
 
@@ -116,6 +123,10 @@ type EditResult struct {
 
 // ErrEditUnsupported reports an agent too old to edit files in place.
 var ErrEditUnsupported = errors.New("this server's agent does not support safe in-place editing yet")
+
+// ErrEditAttributesUnsupported reports an agent too old to set the owner, the
+// group or the permissions of a file in the same step as its content.
+var ErrEditAttributesUnsupported = errors.New("this server's agent cannot set the owner or permissions of a file safely yet")
 
 // EditErrorCode returns the agent's error code for a failed edit (for example
 // "edit_conflict", "old_not_found", "old_not_unique"), or "".
@@ -164,6 +175,7 @@ func (a *App) EditRemoteFile(serverName string, req EditRequest) (EditResult, er
 		return EditResult{}, err
 	}
 	defer conn.closeFn()
+	attributesUnsupported := fmt.Errorf("%w: update it with `fleet agent update %s`", ErrEditAttributesUnsupported, serverName)
 	payload := &proto.FileEditPayload{
 		Path:           req.Path,
 		EditID:         editID,
@@ -176,7 +188,13 @@ func (a *App) EditRemoteFile(serverName string, req EditRequest) (EditResult, er
 		MaxBytes:       limit,
 		ReturnOriginal: backups > 0 && !req.DryRun && !req.Create,
 		InPlace:        req.InPlace,
+		Owner:          req.Owner,
+		Group:          req.Group,
+		SetMode:        req.SetMode,
 		Binary:         conn.binaryFrames,
+	}
+	if payload.Attributes() && !conn.supports(proto.CapabilityFileEditAttributes) {
+		return EditResult{}, attributesUnsupported
 	}
 	var contentSum string
 	if req.Replace {
@@ -201,9 +219,18 @@ func (a *App) EditRemoteFile(serverName string, req EditRequest) (EditResult, er
 	}
 	out := EditResult{FileEditResult: res, Server: serverName, ModeOctal: fmt.Sprintf("%04o", res.Mode&0o7777)}
 	out.Original = nil
-	if res.Changed && !res.DryRun {
+	if payload.Attributes() && !res.Attributes {
+		// What is recorded about this agent was true of a newer one: it did
+		// not know what it was asked for, and has left that out.
+		if !req.DryRun {
+			attributesUnsupported = fmt.Errorf("%w; only the content was written", attributesUnsupported)
+			a.auditEdit(serverName, req, out, attributesUnsupported)
+		}
+		return EditResult{}, attributesUnsupported
+	}
+	if res.Applied() && !res.DryRun {
 		switch {
-		case backups == 0 || req.Create:
+		case backups == 0 || req.Create || !res.Changed:
 		case !originalReturned(&res):
 			out.BackupWarning = "the previous version could not be kept for undo (the agent answered a retried request)"
 		default:
@@ -390,6 +417,12 @@ func (a *App) auditEdit(serverName string, req EditRequest, res EditResult, err 
 		details += " error=" + err.Error()
 	} else {
 		details += fmt.Sprintf(" sha256=%s->%s edits=%d", shortSum(res.OldSHA256), shortSum(res.NewSHA256), res.Edits)
+	}
+	if who := req.Owner + ":" + req.Group; who != ":" {
+		details += " owner=" + who
+	}
+	if req.SetMode {
+		details += fmt.Sprintf(" mode=%04o", req.Mode)
 	}
 	_ = a.AuditLog.Append(logs.AuditEntry{Action: action, Target: serverName, Operator: a.operator(), Details: details})
 }

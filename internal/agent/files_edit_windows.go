@@ -44,7 +44,9 @@ func checkEditWritable(*os.Root, string) *RPCError { return nil }
 // preserveMetadata has nothing to do before the install on Windows:
 // ReplaceFileW is asked to carry the original's ACL and attributes over, and
 // installEditedTemp reports only what it reads back afterwards.
-func preserveMetadata(_, _ *os.File, _ os.FileInfo) ([]string, *RPCError) { return nil, nil }
+func preserveMetadata(_, _ *os.File, _ os.FileInfo, _ newAttributes) ([]string, *RPCError) {
+	return nil, nil
+}
 
 // replaceBlockedReason: ReplaceFileW has no failure that writing the file in
 // place would reliably avoid.

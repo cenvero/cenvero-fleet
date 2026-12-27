@@ -7,6 +7,7 @@ package agent
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -26,7 +27,12 @@ const aclAccessXattr = "system.posix_acl_access"
 // its directory's default ACL, but the original did not have, is removed. Any
 // attribute that cannot be copied fails the edit. It returns which kinds of
 // metadata were carried over.
-func copyXattrs(dst, src *os.File) ([]string, *RPCError) {
+//
+// keep says which kinds are carried over at all (see xattrKind). An access ACL
+// contains the mode, and setting it sets that too: it is copied as it will be
+// once the file has the mode, so that no other mode is in force even for a
+// moment.
+func copyXattrs(dst, src *os.File, mode os.FileMode, keep func(kind string) bool) ([]string, *RPCError) {
 	var names []string
 	var kinds []string
 	var rerr *RPCError
@@ -41,6 +47,7 @@ func copyXattrs(dst, src *os.File) ([]string, *RPCError) {
 			rerr = &RPCError{Code: "cannot_preserve_xattrs", Message: fmt.Sprintf("cannot list the file's extended attributes (%v); nothing was changed", err)}
 			return
 		}
+		names = slices.DeleteFunc(names, func(name string) bool { return !keep(xattrKind(name)) })
 		for _, name := range names {
 			val, err := getXattr(srcFd, name)
 			if errors.Is(err, unix.ENODATA) {
@@ -49,6 +56,12 @@ func copyXattrs(dst, src *os.File) ([]string, *RPCError) {
 			if err != nil {
 				rerr = &RPCError{Code: "cannot_preserve_xattrs", Message: fmt.Sprintf("cannot read extended attribute %s (%v); nothing was changed", name, err)}
 				return
+			}
+			if name == aclAccessXattr {
+				if val, err = aclWithMode(val, mode); err != nil {
+					rerr = &RPCError{Code: "cannot_preserve_xattrs", Message: fmt.Sprintf("cannot read the file's ACL (%v); nothing was changed", err)}
+					return
+				}
 			}
 			if cur, err := getXattr(dstFd, name); err != nil || !bytes.Equal(cur, val) {
 				if err := unix.Fsetxattr(dstFd, name, val, 0); err != nil {
@@ -72,6 +85,62 @@ func copyXattrs(dst, src *os.File) ([]string, *RPCError) {
 		return nil, &RPCError{Code: "cannot_preserve_xattrs", Message: err.Error()}
 	}
 	return kinds, rerr
+}
+
+// Entries of an access ACL as Linux stores it: four bytes of version, then for
+// each entry its tag, its permissions (both 16 bits, little endian) and an id.
+const (
+	aclVersion   = 2
+	aclUserObj   = 0x01
+	aclGroupObj  = 0x04
+	aclMask      = 0x10
+	aclOther     = 0x20
+	aclHeaderLen = 4
+	aclEntryLen  = 8
+)
+
+// aclWithMode returns the access ACL acl as chmod(2) leaves it for mode: the
+// owner and the others get theirs, and those of the group become the most that
+// anybody named in the ACL gets.
+func aclWithMode(acl []byte, mode os.FileMode) ([]byte, error) {
+	if len(acl) < aclHeaderLen || (len(acl)-aclHeaderLen)%aclEntryLen != 0 || binary.LittleEndian.Uint32(acl) != aclVersion {
+		return nil, errors.New("it is of an unknown form")
+	}
+	acl = bytes.Clone(acl)
+	var group []byte
+	set := func(perm []byte, bits os.FileMode) { binary.LittleEndian.PutUint16(perm, uint16(bits&7)) } // #nosec G115 -- three bits
+	for entry := acl[aclHeaderLen:]; len(entry) > 0; entry = entry[aclEntryLen:] {
+		perm := entry[2:4]
+		switch binary.LittleEndian.Uint16(entry) {
+		case aclUserObj:
+			set(perm, mode>>6)
+		case aclGroupObj:
+			if group == nil {
+				group = perm
+			}
+		case aclMask:
+			group = perm
+		case aclOther:
+			set(perm, mode)
+		}
+	}
+	if group == nil {
+		return nil, errors.New("it says nothing about the group")
+	}
+	set(group, mode>>3)
+	return acl, nil
+}
+
+// dropACL takes away the access ACL a new file got from its folder.
+func dropACL(f *os.File) error {
+	var err error
+	if cerr := withFds(f, f, func(fd, _ int) { err = unix.Fremovexattr(fd, aclAccessXattr) }); cerr != nil {
+		return cerr
+	}
+	if errors.Is(err, unix.ENODATA) || errors.Is(err, unix.ENOTSUP) {
+		return nil
+	}
+	return err
 }
 
 func xattrKind(name string) string {

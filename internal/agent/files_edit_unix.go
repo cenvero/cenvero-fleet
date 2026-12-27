@@ -54,19 +54,37 @@ func checkEditWritable(root *os.Root, rel string) *RPCError {
 }
 
 // preserveMetadata gives the temp file tf the owner, group, extended
-// attributes and permission bits of the original. The order matters: chown
-// clears set-id bits and file capabilities, so it runs first; extended
-// attributes (ACLs, SELinux labels, capabilities) next; and the exact mode
-// last, which also leaves an ACL mask matching the original. Anything that
-// cannot be carried over makes the edit fail rather than install a file with
-// different permissions.
-func preserveMetadata(tf, orig *os.File, origInfo os.FileInfo) ([]string, *RPCError) {
+// attributes and permission bits of the original, or what want asks for
+// instead. The order matters: nobody but the agent may read tf until it belongs
+// to the right user, and chown clears set-id bits and file capabilities, so
+// it runs first; extended attributes (ACLs, SELinux labels, capabilities)
+// next; and the exact mode last. Anything that cannot be carried over makes the
+// edit fail rather than install a file with different permissions.
+//
+// What another owner or group does to a file is what chown does: set-id bits
+// and file capabilities are for the user the file had, and go. So does an ACL
+// that the former owner may have set to keep access.
+func preserveMetadata(tf, orig *os.File, origInfo os.FileInfo, want newAttributes) ([]string, *RPCError) {
 	st, ok := origInfo.Sys().(*syscall.Stat_t)
 	if !ok {
 		return nil, &RPCError{Code: "stat_failed", Message: "cannot read the file's owner"}
 	}
-	uid, gid := int(st.Uid), int(st.Gid)
-	kept := []string{"owner"}
+	uid, gid := int64(st.Uid), int64(st.Gid)
+	mode := origInfo.Mode() & editModeBits
+	given := !ownedAs(origInfo, want)
+	newOwner := want.uid >= 0 && want.uid != uid
+	if given {
+		mode &^= editSetIDBits
+		if want.uid >= 0 {
+			uid = want.uid
+		}
+		if want.gid >= 0 {
+			gid = want.gid
+		}
+	}
+	if want.setMode {
+		mode = want.mode
+	}
 	// Compared with the temp file as created, not with the agent's own ids:
 	// a new file takes its group from the folder on darwin and the BSDs, and
 	// from a set-gid folder on Linux.
@@ -74,35 +92,49 @@ func preserveMetadata(tf, orig *os.File, origInfo os.FileInfo) ([]string, *RPCEr
 	if err != nil {
 		return nil, &RPCError{Code: "stat_failed", Message: err.Error()}
 	}
-	tst, ok := tinfo.Sys().(*syscall.Stat_t)
-	if !ok {
-		return nil, &RPCError{Code: "stat_failed", Message: "cannot read the new file's owner"}
-	}
-	if int(tst.Uid) != uid || int(tst.Gid) != gid {
-		if err := tf.Chown(uid, gid); err != nil {
+	if !ownedAs(tinfo, newAttributes{uid: uid, gid: gid}) {
+		if err := chownFile(tf, uid, gid); err != nil {
+			if given {
+				return nil, cannotGive(err)
+			}
 			return nil, &RPCError{Code: "cannot_preserve_owner", Message: fmt.Sprintf("cannot give the new file the original owner %d:%d (%v); nothing was changed", uid, gid, err)}
 		}
 	}
-	xattrKinds, rerr := copyXattrs(tf, orig)
+	keepACL := !newOwner || linkOwnerTrusted(origInfo)
+	xattrKinds, rerr := copyXattrs(tf, orig, mode, func(kind string) bool {
+		return !(given && kind == "capabilities") && (keepACL || kind != "acl")
+	})
 	if rerr != nil {
 		return nil, rerr
 	}
-	kept = append(kept, xattrKinds...)
-	mode := origInfo.Mode() & (os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky)
 	if err := tf.Chmod(mode); err != nil {
-		return nil, &RPCError{Code: "cannot_preserve_mode", Message: fmt.Sprintf("cannot give the new file the original mode %04o (%v); nothing was changed", uint32(mode.Perm()), err)}
+		return nil, &RPCError{Code: "cannot_preserve_mode", Message: fmt.Sprintf("cannot give the new file the mode %04o (%v); nothing was changed", unixModeBits(mode), err)}
 	}
-	kept = append(kept, "mode")
-	// Check the result instead of trusting the calls.
-	got, err := tf.Stat()
-	if err != nil {
-		return nil, &RPCError{Code: "stat_failed", Message: err.Error()}
+	if rerr := checkGiven(tf, uid, gid, mode); rerr != nil {
+		return nil, rerr
 	}
-	gst, ok := got.Sys().(*syscall.Stat_t)
-	if !ok || int(gst.Uid) != uid || int(gst.Gid) != gid || got.Mode()&(os.ModePerm|os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != mode || gst.Nlink != 1 {
-		return nil, &RPCError{Code: "cannot_preserve_mode", Message: "the new file's owner or mode did not come out as the original's; nothing was changed"}
+	var kept []string
+	if !given {
+		kept = append(kept, "owner")
+	}
+	if kept = append(kept, xattrKinds...); mode == origInfo.Mode()&editModeBits {
+		kept = append(kept, "mode")
 	}
 	return kept, nil
+}
+
+// checkGiven looks at what came of giving tf an owner and a mode instead of
+// trusting the calls. A second name would be one through which somebody else
+// could still reach it.
+func checkGiven(tf *os.File, uid, gid int64, mode os.FileMode) *RPCError {
+	got, err := tf.Stat()
+	if err != nil {
+		return &RPCError{Code: "stat_failed", Message: err.Error()}
+	}
+	if !ownedAs(got, newAttributes{uid: uid, gid: gid}) || got.Mode()&editModeBits != mode || linkCount(got) != 1 {
+		return &RPCError{Code: "cannot_preserve_mode", Message: "the new file's owner or mode did not come out as it should; nothing was changed"}
+	}
+	return nil
 }
 
 // sameOwnerAndChangeTime reports whether a and b (stats of one file) have the

@@ -51,9 +51,10 @@ func (d *doer) content() (data []byte, secret bool, err error) {
 	return []byte(filled), secret, nil
 }
 
-// file puts a file on the server. It is written beside the old one and takes
-// its place in one piece, so there is never half a file, and it keeps the old
-// one's owner and permissions unless the step names others.
+// file puts a file on the server. The agent writes it beside the old one, gives
+// it its owner and its permissions there, and puts it in place in one piece. So
+// there is never half a file, nor one that the wrong people may read, and it
+// keeps the old one's owner and permissions unless the step names others.
 func (d *doer) file() outcome {
 	to, owner, group := d.step.text("to"), d.step.text("owner"), d.step.text("group")
 	if d.s.goos == "windows" && d.step.text("mode")+owner+group != "" {
@@ -69,21 +70,23 @@ func (d *doer) file() outcome {
 		mode = uint32(n)
 	}
 	app := d.r.e.app
-	look, err := app.EditRemoteFile(d.s.name, core.EditRequest{Path: to, Replace: true, Content: data, DryRun: true})
+	edit := core.EditRequest{Path: to, Replace: true, Content: data, Owner: owner, Group: group, Mode: mode, SetMode: mode != 0, AuditAs: auditFile}
+	look, err := app.EditRemoteFile(d.s.name, trial(edit))
+	if errors.Is(err, core.ErrEditAttributesUnsupported) {
+		// An agent up to v2.7 can put the file there when it has them already.
+		edit.Owner, edit.Group, edit.Mode, edit.SetMode = "", "", 0, false
+		look, err = app.EditRemoteFile(d.s.name, trial(edit))
+		look.OwnerChanged = owner != "" && owner != look.Owner || group != "" && group != look.Group
+		look.ModeChanged = mode != 0 && look.Mode&0o7777 != mode
+		if err == nil && (look.OwnerChanged || look.ModeChanged) {
+			return impossible(oldAgentAttributes)
+		}
+	}
 	if core.EditErrorCode(err) == "not_found" {
 		return d.newFile(to, data, mode, secret)
 	}
 	if err != nil {
 		return d.fileFailure(err, false)
-	}
-	setMode := mode != 0 && look.Mode&0o7777 != mode
-	setOwner := false
-	if owner != "" && owner != look.Owner || group != "" && group != look.Group {
-		same, failure := d.sameNumbers(to, look.Owner, owner, look.Group, group)
-		if failure != nil {
-			return *failure
-		}
-		setOwner = !same
 	}
 	diff := look.Diff
 	if look.DiffTruncated {
@@ -93,11 +96,11 @@ func (d *doer) file() outcome {
 	if look.Changed {
 		parts, would = append(parts, "Replaced the file"), append(would, "replace the file")
 	}
-	if setMode {
+	if look.ModeChanged {
 		parts = append(parts, fmt.Sprintf("changed its permissions from %04o to %04o", look.Mode&0o7777, mode))
 		would = append(would, fmt.Sprintf("change its permissions from %04o to %04o", look.Mode&0o7777, mode))
 	}
-	if setOwner {
+	if look.OwnerChanged {
 		parts, would = append(parts, "gave it to "+ownerName(owner, group)), append(would, "give it to "+ownerName(owner, group))
 	}
 	if len(parts) == 0 {
@@ -112,81 +115,58 @@ func (d *doer) file() outcome {
 		return d.stopped()
 	}
 
-	was := former{path: to, mode: look.Mode & 0o7777, owner: look.Owner, group: look.Group, sum: look.NewSHA256}
+	// The path without the links in it, which may lead elsewhere by the time of
+	// an undo.
+	was := former{path: look.Path, mode: look.Mode & 0o7777, owner: look.Owner, group: look.Group, sum: look.NewSHA256}
+	before := data
 	if look.Changed {
-		var before bytes.Buffer
-		if _, err := app.CatRemoteFile(d.s.name, to, &before); err != nil {
+		var now bytes.Buffer
+		if _, err := app.CatRemoteFile(d.s.name, to, &now); err != nil {
 			return d.fileFailure(err, false)
 		}
-		if digestOf(before.Bytes()) != look.OldSHA256 {
+		if before = now.Bytes(); digestOf(before) != look.OldSHA256 {
 			return failed("Something else is changing this file at the moment", "")
 		}
-		if err := was.keep(d.r, before.Bytes()); err != nil {
-			return failed("The former file could not be kept, so nothing was changed", err.Error())
-		}
 	}
-	var o outcome
-	fail := func(err error, changedSomething bool) outcome {
-		f := d.fileFailure(err, look.Changed)
-		if changedSomething {
-			f.back = was.back(d)
-		}
-		f.diff = diff
-		return f
+	if err := was.keep(d.r, before); err != nil {
+		return failed("The former file could not be kept, so nothing was changed", err.Error())
 	}
-	touched := false
-	if narrow := look.Mode & 0o7777 & mode; setMode && look.Changed && narrow != look.Mode&0o7777 {
-		// What others must not read any more is not shown to them for a moment.
-		if err := app.ChmodPath(d.s.name, to, fmt.Sprintf("%04o", narrow|look.Mode&0o200)); err != nil {
-			return fail(err, false)
+	edit.BaseSHA256 = look.OldSHA256
+	done, err := app.EditRemoteFile(d.s.name, edit)
+	if err != nil {
+		o := d.fileFailure(err, true)
+		if o.unsure {
+			o.back = was.back(d) // which looks first
 		}
-		touched, was.chmod = true, true
+		o.diff = diff
+		return o
 	}
-	if look.Changed {
-		if _, err := app.EditRemoteFile(d.s.name, core.EditRequest{Path: to, Replace: true, Content: data, BaseSHA256: look.OldSHA256, AuditAs: auditFile}); err != nil {
-			f := fail(err, touched)
-			if f.unsure {
-				was.written = true
-				f.back = was.back(d) // which looks first
-			}
-			return f
-		}
-		touched, was.written = true, true
-	}
-	if setOwner {
-		if failure := d.setOwner(owner, group, to); failure != nil {
-			o = *failure
-			if touched {
-				o.back = was.back(d)
-			}
-			o.diff = diff
-			return o
-		}
-		touched, was.chown = true, true
-	}
-	if setMode || was.chown && mode != 0 { // a new owner takes special permissions away
-		if err := app.ChmodPath(d.s.name, to, fmt.Sprintf("%04o", mode)); err != nil {
-			return fail(err, touched)
-		}
-		was.chmod = true
-	}
+	was.path = done.Path
 	message := andList(parts)
-	o = changed(strings.ToUpper(message[:1]) + message[1:])
+	o := changed(strings.ToUpper(message[:1]) + message[1:])
 	o.diff, o.back = diff, was.back(d)
 	return o
+}
+
+// oldAgentAttributes: chown and chmod as commands of their own would work on
+// whatever has the file's name by then, so there is no other way.
+const oldAgentAttributes = "Needs a newer agent: this one cannot set the owner or the permissions of a file safely"
+
+// trial is edit without doing it.
+func trial(edit core.EditRequest) core.EditRequest {
+	edit.DryRun = true
+	return edit
 }
 
 // newFile makes a file that is not there yet.
 func (d *doer) newFile(to string, data []byte, mode uint32, secret bool) outcome {
 	owner, group := d.step.text("owner"), d.step.text("group")
+	edit := core.EditRequest{Path: to, Replace: true, Create: true, Content: data, Owner: owner, Group: group, Mode: mode, SetMode: mode != 0, AuditAs: auditFile}
 	if mode == 0 {
-		if mode = 0o644; secret { // nobody said so, but a secret is not for everybody
-			mode = 0o600
+		if edit.Mode = 0o644; secret { // nobody said so, but a secret is not for everybody
+			edit.Mode = 0o600
 		}
-	}
-	first := mode
-	if owner+group != "" {
-		first = mode & 0o600 // until it belongs to the right one
+		edit.SetMode = owner+group != ""
 	}
 	app := d.r.e.app
 	folder := to[:max(strings.LastIndexAny(to, `/\`), 0)]
@@ -201,8 +181,15 @@ func (d *doer) newFile(to string, data []byte, mode uint32, secret bool) outcome
 	} else if err != nil {
 		return d.fileFailure(err, false)
 	}
-	request := core.EditRequest{Path: to, Replace: true, Create: true, Content: data, Mode: max(first, 0o200), DryRun: true, AuditAs: auditFile}
-	look, err := app.EditRemoteFile(d.s.name, request)
+	look, err := app.EditRemoteFile(d.s.name, trial(edit))
+	if errors.Is(err, core.ErrEditAttributesUnsupported) {
+		// An agent up to v2.7 can only give a new file ordinary permissions.
+		if owner+group != "" || edit.Mode&^0o777 != 0 {
+			return impossible(oldAgentAttributes)
+		}
+		edit.SetMode = false
+		look, err = app.EditRemoteFile(d.s.name, trial(edit))
+	}
 	if err != nil {
 		return d.fileFailure(err, false)
 	}
@@ -218,28 +205,19 @@ func (d *doer) newFile(to string, data []byte, mode uint32, secret bool) outcome
 	if d.ctx.Err() != nil {
 		return d.stopped()
 	}
-	request.DryRun = false
-	was := former{path: to, isNew: true, written: true, sum: digestOf(data)}
-	if _, err := app.EditRemoteFile(d.s.name, request); err != nil {
+	was := former{path: look.Path, isNew: true, sum: digestOf(data)}
+	done, err := app.EditRemoteFile(d.s.name, edit)
+	if err != nil {
 		o := d.fileFailure(err, true)
 		if o.unsure {
 			o.back = was.back(d)
 		}
 		return o
 	}
+	was.path = done.Path
 	o := changed("Made the file")
 	if owner+group != "" {
-		if failure := d.setOwner(owner, group, to); failure != nil {
-			o = *failure
-			o.back = was.back(d)
-			return o
-		}
 		o.message += " and gave it to " + ownerName(owner, group)
-	}
-	if first != mode || request.Mode != first {
-		if err := app.ChmodPath(d.s.name, to, fmt.Sprintf("%04o", mode)); err != nil {
-			o = d.fileFailure(err, false)
-		}
 	}
 	o.back, o.diff = was.back(d), diff
 	return o
@@ -250,43 +228,6 @@ func ownerName(owner, group string) string {
 		return owner + " and the group " + group
 	}
 	return cmp.Or(owner, "the group "+group)
-}
-
-// sameNumbers reports whether a file belongs to an owner and a group that are
-// given as numbers, although the agent says their names.
-func (d *doer) sameNumbers(to, isOwner, owner, isGroup, group string) (bool, *outcome) {
-	number := func(is, wanted string) bool { return is == wanted || wanted == "" || isNumber(wanted) }
-	if !number(isOwner, owner) || !number(isGroup, group) {
-		return false, nil
-	}
-	ctx, cancel := d.attempt()
-	defer cancel()
-	a := d.own(ctx, tasks.OwnerNumbers(to), "look whose "+to+" is")
-	if a.err != nil {
-		o := d.notBegun(a)
-		return false, &o
-	}
-	user, team, _ := strings.Cut(strings.TrimSpace(a.Stdout), " ")
-	return (owner == "" || owner == isOwner || owner == user) && (group == "" || group == isGroup || group == team), nil
-}
-
-func isNumber(s string) bool { return s != "" && strings.Trim(s, "0123456789") == "" }
-
-func (d *doer) setOwner(owner, group, to string) *outcome {
-	ctx, cancel := d.attempt()
-	defer cancel()
-	a := d.own(ctx, tasks.SetOwner(owner, group, to), "give "+to+" to "+ownerName(owner, group))
-	switch {
-	case a.err != nil:
-		return &a.failure
-	case a.ExitCode != 0:
-		o := problem("It could not be given to "+ownerName(owner, group), output(a.ExecResult))
-		if strings.Contains(a.Stderr, "invalid") || strings.Contains(a.Stderr, "unknown") || strings.Contains(a.Stderr, "illegal") {
-			o.message = "There is no " + strings.Replace(ownerName(owner, group), " and the group ", " or no group ", 1) + " on the server"
-		}
-		return &o
-	}
-	return nil
 }
 
 // fileFailure says in plain words why a file could not be read or written.
@@ -308,6 +249,12 @@ func (d *doer) fileFailure(err error, writing bool) outcome {
 		o.message = "The file is of a kind that cannot be replaced there"
 	case "no_space":
 		o.message = "The disk is full"
+	case "unknown_user":
+		o.message = "There is no user " + d.step.text("owner") + " on the server"
+	case "unknown_group":
+		o.message = "There is no group " + d.step.text("group") + " on the server"
+	case "cannot_set_owner":
+		o.message = "The agent may not give a file to " + ownerName(d.step.text("owner"), d.step.text("group"))
 	case "":
 		switch {
 		case errors.Is(err, core.ErrEditUnsupported):
@@ -319,7 +266,9 @@ func (d *doer) fileFailure(err error, writing bool) outcome {
 		}
 	default:
 		text := err.Error()
-		if reason := tasks.Reason(text, ""); reason != "" && !strings.Contains(reason, "update") {
+		if code == "invalid_path" && strings.Contains(text, "symlink") {
+			o.message = "The path leads through a link that another user can change, so name the real path instead"
+		} else if reason := tasks.Reason(text, ""); reason != "" && !strings.Contains(reason, "update") {
 			o.message = reason
 		} else if strings.Contains(text, "ermission denied") || strings.Contains(text, "not permitted") {
 			o.message = "The agent may not write there"
@@ -334,10 +283,8 @@ type former struct {
 	isNew        bool   // there was none
 	kept         string // where its content is kept on this computer
 	mode         uint32
-	owner, group string
+	owner, group string // "" on Windows
 	sum          string // of what the step wrote
-	// What the step did to it.
-	written, chown, chmod bool
 }
 
 // keep saves the content in the run's folder, which only the user can read.
@@ -355,8 +302,11 @@ func (f former) back(d *doer) func(context.Context) runs.Undo {
 		app := d.r.e.app
 		undoFailed := func(err error) runs.Undo {
 			message := d.fileFailure(err, false).message
-			if core.EditErrorCode(err) == "edit_conflict" {
+			switch core.EditErrorCode(err) {
+			case "edit_conflict":
 				message = "it was changed by something else since, so it was left alone"
+			case "unknown_user", "unknown_group":
+				message = "whom it belonged to is not known on the server any more"
 			}
 			return runs.Undo{Status: runs.UndoFailed, Message: "The former file could not be brought back: " + message, Detail: err.Error()}
 		}
@@ -376,30 +326,32 @@ func (f former) back(d *doer) func(context.Context) runs.Undo {
 			}
 			return runs.Undo{Status: runs.Undone, Message: "Deleted the new file again"}
 		}
-		if f.written {
-			data, err := d.r.keptFile(f.kept)
-			if err != nil {
-				return undoFailed(err)
-			}
-			// When it is not known whether the step wrote it, it may still be
-			// the former one.
-			now, err := app.EditRemoteFile(d.s.name, core.EditRequest{Path: f.path, Replace: true, Content: data, DryRun: true})
-			if err == nil && now.Changed {
-				_, err = app.EditRemoteFile(d.s.name, core.EditRequest{Path: f.path, Replace: true, Content: data, BaseSHA256: f.sum, AuditAs: auditFile})
-			}
-			if err != nil {
-				return undoFailed(err)
+		data, err := d.r.keptFile(f.kept)
+		if err != nil {
+			return undoFailed(err)
+		}
+		// The content goes back together with whom it belonged to and who could
+		// read it, whoever has made a file of this name since.
+		edit := core.EditRequest{Path: f.path, Replace: true, Content: data, AuditAs: auditFile}
+		if f.owner != "" {
+			edit.Owner, edit.Group, edit.Mode, edit.SetMode = f.owner, f.group, f.mode, true
+		}
+		// When it is not known whether the step wrote it, it may still be the
+		// former one.
+		now, err := app.EditRemoteFile(d.s.name, trial(edit))
+		if errors.Is(err, core.ErrEditAttributesUnsupported) {
+			// Such an agent has not changed them either.
+			edit.Owner, edit.Group, edit.Mode, edit.SetMode = "", "", 0, false
+			if now, err = app.EditRemoteFile(d.s.name, trial(edit)); err == nil && (now.Owner != f.owner || now.Group != f.group) {
+				return runs.Undo{Status: runs.UndoFailed, Message: "The former file could not be brought back: it belongs to somebody else now, so it was left alone"}
 			}
 		}
-		if f.chown && f.owner != "" {
-			if failure := d.setOwner(f.owner, f.group, f.path); failure != nil {
-				return runs.Undo{Status: runs.UndoFailed, Message: "The former file is back, but not its owner", Detail: failure.detail + failure.stderr}
-			}
+		if err == nil && now.Applied() {
+			edit.BaseSHA256 = f.sum
+			_, err = app.EditRemoteFile(d.s.name, edit)
 		}
-		if f.chmod || f.chown {
-			if err := app.ChmodPath(d.s.name, f.path, fmt.Sprintf("%04o", f.mode)); err != nil {
-				return runs.Undo{Status: runs.UndoFailed, Message: "The former file is back, but not its permissions", Detail: err.Error()}
-			}
+		if err != nil {
+			return undoFailed(err)
 		}
 		return runs.Undo{Status: runs.Undone, Message: "Brought the former file back"}
 	}
