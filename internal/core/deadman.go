@@ -737,7 +737,7 @@ func (l guardLayout) stateCommand(id string) (string, error) {
 		"  echo \"" + guardMarkerState + "${fg_state:-" + string(GuardHostArmed) + "}\"\n" +
 		"  fg_from=$(stat -c %Y " + shellQuote(l.script(id)) + " 2>/dev/null || stat -f %m " + shellQuote(l.script(id)) + " 2>/dev/null) || exit 0\n" +
 		"  fg_now=$(date +%s)\n" +
-		"  if read -r fg_up fg_idle < /proc/uptime 2>/dev/null; then\n" +
+		"  if [ -r /proc/uptime ] && read -r fg_up fg_idle < /proc/uptime; then\n" +
 		"    fg_boot=$((fg_now - ${fg_up%%.*}))\n" +
 		"    if [ \"$fg_boot\" -gt \"$fg_from\" ]; then fg_from=$fg_boot; fi\n" +
 		"  fi\n" +
