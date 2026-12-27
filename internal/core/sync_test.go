@@ -81,6 +81,47 @@ func TestSyncDirPush(t *testing.T) {
 	}
 }
 
+// A file that is seen while somebody writes it arrives whole in the end.
+func TestSyncDirBringsTheRestOfAFile(t *testing.T) {
+	t.Parallel()
+	rig := newTransferRig(t)
+	go func() {
+		for range rig.errCh {
+		}
+	}()
+	localDir, remoteDir := t.TempDir(), filepath.Join(t.TempDir(), "dest")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	evs := make(chan SyncEvent, 512)
+	done := make(chan error, 1)
+	go func() {
+		done <- rig.app.SyncDir(ctx, "loopback", localDir, remoteDir, SyncOptions{Interval: 20 * time.Millisecond}, func(e SyncEvent) { evs <- e })
+	}()
+	syncWaitKind(t, evs, SyncReady, "")
+
+	written := ""
+	for _, part := range []string{"", "one ", "two ", "three"} {
+		// Closed each time: before that, Windows may list a file with its old size.
+		f, err := os.OpenFile(filepath.Join(localDir, "growing.txt"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteString(part); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		written += part
+		syncWaitKind(t, evs, SyncCopy, "growing.txt")
+		syncAssertFile(t, filepath.Join(remoteDir, "growing.txt"), written)
+	}
+	cancel()
+	if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+}
+
 // TestSyncDirPull: the server is the writer; the local directory mirrors it,
 // and a pre-existing local extra is removed.
 func TestSyncDirPull(t *testing.T) {
@@ -142,14 +183,19 @@ func syncWrite(t *testing.T, path, content string) {
 	}
 }
 
+// syncAssertFile requires that a file has this content soon. A round can see a file
+// that is just being written, and copy what is there; the next one brings the rest.
 func syncAssertFile(t *testing.T, path, want string) {
 	t.Helper()
-	got, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
-	}
-	if string(got) != want {
-		t.Fatalf("%s = %q, want %q", path, got, want)
+	var got []byte
+	var err error
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if got, err = os.ReadFile(path); err == nil && string(got) == want {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("%s = %q, %v, want %q", path, got, err, want)
+		}
 	}
 }
 

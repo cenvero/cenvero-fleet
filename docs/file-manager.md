@@ -333,6 +333,9 @@ an interval:
   differ are still overwritten), and a path that is a file on one side and a directory
   on the other is reported and skipped.
 
+A file that is just being written can arrive in part first; the next pass brings the rest. On Windows,
+a file that a program keeps open, such as a log, may be updated only once the program has closed it.
+
 **Safety rails.** Start with `--dry-run`: it makes one pass that lists what would be
 copied and deleted, changes nothing, and exits. A pass also holds its deletions back and
 reports them when
