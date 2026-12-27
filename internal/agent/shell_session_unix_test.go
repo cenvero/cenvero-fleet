@@ -456,9 +456,12 @@ func TestShellOpensAtTheLatestWindowSize(t *testing.T) {
 func TestWaitDrainedNeedsAWholeIdlePeriod(t *testing.T) {
 	t.Parallel()
 	const idle = 60 * time.Millisecond
-	var reads atomic.Uint64 // even: output is being delivered
+	var (
+		reads  atomic.Uint64 // even: output is being delivered
+		unread atomic.Bool
+	)
 	done, drained := make(chan struct{}), make(chan bool, 1)
-	go func() { drained <- waitDrained(done, &reads, idle) }()
+	go func() { drained <- waitDrained(done, &reads, idle, unread.Load) }()
 	time.Sleep(idle / 2)
 	began := time.Now()
 	reads.Add(1) // a read begins and never returns
@@ -470,7 +473,15 @@ func TestWaitDrainedNeedsAWholeIdlePeriod(t *testing.T) {
 	case <-time.After(shellTestWait):
 		t.Fatal("a read that never returns is not seen as idle")
 	}
-	go func() { drained <- waitDrained(done, &reads, time.Hour) }()
+	// Nor is one that has something to read, which a busy machine has not got
+	// round to.
+	unread.Store(true)
+	go func() { drained <- waitDrained(done, &reads, time.Millisecond, unread.Load) }()
+	select {
+	case <-drained:
+		t.Fatal("output that waits was given up")
+	case <-time.After(idle):
+	}
 	close(done)
 	if !<-drained {
 		t.Fatal("the end of the output is not reported")

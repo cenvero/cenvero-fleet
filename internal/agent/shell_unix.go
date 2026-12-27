@@ -199,7 +199,8 @@ func buildEnv(termType, shellPath, home string, extra []string) []string {
 // runPersistentShell gets or creates a persistent shell session and attaches
 // the current channel to it. On network drops the shell keeps running and the
 // replay buffer accumulates output. On reconnect the buffer is sent first so
-// the user sees what happened while disconnected.
+// the user sees what happened while disconnected, also when the shell has
+// exited meanwhile.
 func runPersistentShell(channel ssh.Channel, requests <-chan *ssh.Request, shellPath string, env []string, cols, rows uint32, sessionID string, grace time.Duration) {
 	newSession := func() (*persistentSession, error) {
 		ptm, pts, err := openPTY(rows, cols)
@@ -289,16 +290,20 @@ func runPersistentShell(channel ssh.Channel, requests <-chan *ssh.Request, shell
 			// Anything else is refused rather than acknowledged and ignored.
 			replyReq(req, ok)
 		}
+		// The requests end with the channel. Its reader may not notice that: it
+		// waits while the shell does not take the input.
+		session.detach(attachment, globalStore, sessionID)
 	}()
 
 	// Block until the session ends or the channel disconnects.
 	select {
-	case <-session.done:
+	case <-attachment.finished:
 		// The shell exited (user typed exit / process died) or the session was
-		// ended: send the last output, then report the shell's status.
-		attachment.flush()
-		sendExitStatus(channel, session.exitStatus(shellExitStatusWait))
-		_ = channel.CloseWrite()
+		// ended, and the client has all of its output: report the shell's status.
+		if session.release(attachment, globalStore, sessionID) {
+			sendExitStatus(channel, session.exitStatus(shellExitStatusWait))
+			_ = channel.CloseWrite()
+		}
 	case <-attachment.gone:
 		// Channel closed — network drop or deliberate disconnect — or
 		// replaced by a newer one. The shell keeps running; the idle timer is
@@ -429,7 +434,7 @@ func runWithPTY(channel ssh.Channel, requests <-chan *ssh.Request, cmd *exec.Cmd
 	// Step 1: the command's last output may still be in the terminal. Send it,
 	// then close ptm, which also ends the read when a job the command left
 	// behind holds the terminal open.
-	waitDrained(outDone, &reads, shellDrainWait)
+	waitDrained(outDone, &reads, shellDrainWait, func() bool { return hasInput(ptm) })
 	closePTM()
 	<-outDone
 

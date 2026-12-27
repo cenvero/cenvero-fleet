@@ -1786,7 +1786,8 @@ seconds, and what is typed meanwhile can be lost.
 
 ### GET /api/term/stream (stream)
 
-`?id=ID&after=SEQ`. `event: data`: `data:` is the output in base64 (not JSON), `id:` the position to go on from. `event: exit` with the session comes last. A session keeps its last 1 MiB of output. One
+`?id=ID&after=SEQ`. `event: data`: `data:` is the output in base64 (not JSON), `id:` the position to go on from. `event: exit` with the session comes last. A session keeps the last 1 MiB of what it has sent, for a
+stream that comes back. What is not sent yet is never dropped: when 1 MiB of that waits, also because nobody watches, the program on the server waits too. A session
 that nobody watches is closed after 15 minutes. At most 4 streams per session.
 
 ### POST /api/term/input, POST /api/term/resize, POST /api/term/close
@@ -1819,7 +1820,7 @@ appapi.Extension{
 apply the command policy, `Failed` answers with an error.
 
 `Watch` looks at files, or at all of a folder. `WatchNames` only at which files a folder has: the records of the servers are written with every reading, so a list
-that shows their names uses that.
+that shows their names uses that. `WatchServers` asks what a list shows of each record, for one that shows more.
 
 `Registrar.Notify` reports a change made in the daemon itself, `Registrar.Context` ends when the daemon stops, and
 `Registrar.FleetCommand` builds a fleet command whose audit entries name the app. `appapi.WriteError`, `ReadJSON` and

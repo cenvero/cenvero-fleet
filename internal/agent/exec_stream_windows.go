@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"os/user"
 	"strings"
@@ -43,9 +44,24 @@ func (c *execStreamCommand) run(channel ssh.Channel, requests <-chan *ssh.Reques
 	if err != nil {
 		return err
 	}
-	cmd.Stdout, cmd.Stderr = channel, channel.Stderr()
-	cmd.WaitDelay = execWaitDelay
-	if err := cmd.Start(); err != nil {
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		_ = stdin.Close()
+		return err
+	}
+	defer outR.Close()
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		_ = stdin.Close()
+		_ = outW.Close()
+		return err
+	}
+	defer errR.Close()
+	cmd.Stdout, cmd.Stderr = outW, errW // see forwardedOutput
+	err = cmd.Start()
+	_ = outW.Close()
+	_ = errW.Close()
+	if err != nil {
 		return err
 	}
 	job, _ := newExecJob(cmd) // nil when unavailable: killExecTree falls back to taskkill
@@ -56,6 +72,8 @@ func (c *execStreamCommand) run(channel ssh.Channel, requests <-chan *ssh.Reques
 		_, _ = io.Copy(stdin, channel)
 		_ = stdin.Close()
 	}()
+	stdout := forwardOutput(channel, outR)
+	stderr := forwardOutput(channel.Stderr(), errR)
 	exited, watched := make(chan struct{}), make(chan struct{})
 	go func() {
 		for {
@@ -77,17 +95,23 @@ func (c *execStreamCommand) run(channel ssh.Channel, requests <-chan *ssh.Reques
 	err = cmd.Wait()
 	close(exited)
 	<-watched // the job must outlive killExecTree
+	stdout.drain()
+	stderr.drain()
 	code := cmd.ProcessState.ExitCode()
 	if err != nil {
 		var exitErr *exec.ExitError
-		if !errors.As(err, &exitErr) && !errors.Is(err, exec.ErrWaitDelay) && code == 0 {
-			code = 255 // the output could not all be delivered
+		if !errors.As(err, &exitErr) && code == 0 {
+			code = 255 // its result is not known
 		}
 	}
 	sendExecStatus(channel, code)
 	_ = channel.CloseWrite()
 	return nil
 }
+
+// hasInput would say whether there is something to read in f. It is not asked for
+// here: waitDrained then goes by how long a read lasts alone.
+func hasInput(*os.File) bool { return false }
 
 // sendExecStatus tells the client the command's exit code.
 func sendExecStatus(channel ssh.Channel, code int) {

@@ -142,7 +142,9 @@ type RuntimeConfig struct {
 	AggregatedLogMaxAge   string `toml:"aggregated_log_max_age" json:"aggregated_log_max_age"`
 	AlertNotifyCooldown   string `toml:"alert_notify_cooldown" json:"alert_notify_cooldown"`
 	MetricsPollInterval   string `toml:"metrics_poll_interval" json:"metrics_poll_interval"`
-	DesktopNotifications  bool   `toml:"desktop_notifications" json:"desktop_notifications"`
+	// DesktopNotifications has no effect (see notify.NewDesktopNotifier). It is read
+	// so that a file that has it stays valid, and not written into new ones.
+	DesktopNotifications bool `toml:"desktop_notifications,omitempty" json:"desktop_notifications,omitempty"`
 	// JobLogRetention is how long detached-job logs are kept before the pruner
 	// deletes them — both the controller's job records (jobs.json) and the remote
 	// /var/tmp/fleet-job-*.log files on each agent. Flexible duration string
@@ -213,6 +215,8 @@ type DashboardSnapshot struct {
 	Templates         []string           `json:"templates"`
 	RollbackAvailable bool               `json:"rollback_available"`
 	GeneratedAt       time.Time          `json:"generated_at"`
+	// AlertLimits are the readings from which there is an alert.
+	AlertLimits AlertLimits `json:"alert_limits"`
 	// UnreadableServers lists the server records that could not be read and
 	// are therefore missing from Servers.
 	UnreadableServers []UnreadableServerInfo `json:"unreadable_servers,omitempty"`

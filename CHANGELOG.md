@@ -295,8 +295,11 @@ Read this list before you upgrade if scripts call `fleet`.
   ignored. `fleet cron list --group` never did anything and now says so.
 - **`fleet adjust-init`** takes a missing key algorithm from the keys that exist, and asks only when
   there are none.
-- **The last output of a shell** or of a command in a terminal always arrives before its exit status,
-  also when the connection is slow.
+- **Output of a shell or a command** arrives complete and before its exit status, however slowly it is read, and also when
+  the connection breaks and comes back. A program goes on while nobody is connected; then the newest 4 MiB are kept.
+- **A guarded change** is followed to its end also when Fleet's records can't be read for a moment, as on Windows while another
+  Fleet program saves them.
+- **The dashboard's colours** follow the limits under `[alerts]`.
 - **Reconnects** keep what you typed in a shell, also before the lost connection was noticed, without
   running a command twice. They show only the output you missed, and take over from the old
   connection.

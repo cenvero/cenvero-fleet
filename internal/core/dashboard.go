@@ -219,8 +219,13 @@ func (a *App) DashboardData(opts DashboardOptions) (DashboardData, error) {
 		summary.OfflineServers++
 	}
 
+	cfg, ok := a.diskConfigNow() // a dashboard stays open while limits change
+	if !ok {
+		cfg = a.Config
+	}
 	return DashboardData{
 		DashboardSnapshot: DashboardSnapshot{
+			AlertLimits:       cfg.Alerts.Whole(),
 			Status:            status,
 			Summary:           summary,
 			Servers:           servers,

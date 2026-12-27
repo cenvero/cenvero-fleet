@@ -298,7 +298,9 @@ commands typed into a shell cannot be checked.
 
 On the **server** side the session is kept alive after an unexpected disconnect (internet drop,
 crash) for the configured **reconnect grace** (default `10m`) so a reconnect re-attaches to the
-same live shell and replays what you missed. The controller sends this value per-connection, so
+same live shell and replays what you missed. While you are away a program goes on, and the agent
+keeps the last 4 MiB it prints for you. If the shell exits meanwhile, you get that and its exit
+status. While you are connected nothing is lost, however slowly you read. The controller sends this value per-connection, so
 changing it takes effect on the next connect with no agent re-bootstrap:
 
 ```bash

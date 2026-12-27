@@ -349,6 +349,7 @@ type dashBase struct {
 	alerts   []fleetalerts.Alert
 	stats    core.AlertStats
 	fleet    dashFleetAgg
+	limits   core.AlertLimits
 	now      time.Time
 	// openOrder indexes the open alerts, most severe then newest first.
 	openOrder []int
@@ -380,6 +381,7 @@ func dashBuildBaseStale(snap *core.DashboardSnapshot, allAlerts []fleetalerts.Al
 		rows:   make([]dashSrvRow, len(snap.Servers)),
 		byName: make(map[string]int, len(snap.Servers)),
 		alerts: allAlerts,
+		limits: snap.AlertLimits.Whole(),
 		now:    now,
 	}
 	if stats != nil {
@@ -485,19 +487,19 @@ func dashBuildBaseStale(snap *core.DashboardSnapshot, allAlerts []fleetalerts.Al
 			// An unknown reading (NaN) counts neither here nor as hot.
 			if v := dashCPUOf(s); !math.IsNaN(v) {
 				cpus = append(cpus, v)
-				if v >= dashCPUWarn {
+				if v >= b.limits.CPU.Warning {
 					b.fleet.hotCPU++
 				}
 			}
 			if v := dashMemOf(s); !math.IsNaN(v) {
 				mems = append(mems, v)
-				if v >= dashMemWarn {
+				if v >= b.limits.Memory.Warning {
 					b.fleet.hotMem++
 				}
 			}
 			if v := dashDiskOf(s); !math.IsNaN(v) {
 				disks = append(disks, v)
-				if v >= dashDiskWarn {
+				if v >= b.limits.Disk.Warning {
 					b.fleet.hotDisk++
 				}
 			}

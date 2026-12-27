@@ -122,9 +122,6 @@ func TestDefaultConfigSetsRuntimePollingAndNotifications(t *testing.T) {
 	if cfg.Runtime.MetricsPollInterval == "" {
 		t.Fatalf("expected metrics poll interval to be set by default")
 	}
-	if !cfg.Runtime.DesktopNotifications {
-		t.Fatalf("expected desktop notifications to be enabled by default")
-	}
 	if cfg.Runtime.AggregatedLogDir == "" {
 		t.Fatalf("expected aggregated log dir to be set by default")
 	}
@@ -392,5 +389,35 @@ func TestResolveConfigDirDiscoversLegacyInstall(t *testing.T) {
 	}
 	if got := ResolveConfigDir(""); got != legacy {
 		t.Fatalf("legacy config resolution = %q, want %q", got, legacy)
+	}
+}
+
+// desktop_notifications does nothing. New files do not have it; one that does is
+// still read, and stays as it is.
+func TestDesktopNotificationsAreOnlyRead(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := SaveConfig(path, DefaultConfig(filepath.Dir(path))); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := os.ReadFile(path)
+	if err != nil || strings.Contains(string(fresh), "desktop_notifications") {
+		t.Fatalf("a new file, %v:\n%s", err, fresh)
+	}
+	for _, value := range []string{"true", "false"} {
+		old := strings.Replace(string(fresh), "[runtime]\n", "[runtime]\ndesktop_notifications = "+value+"\n", 1)
+		if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig(path)
+		if err != nil || cfg.Validate() != nil || cfg.Runtime.DesktopNotifications != (value == "true") {
+			t.Errorf("a file with %s: %v, %v", value, err, cfg.Validate())
+		}
+		if _, unknown, err := loadConfigFile(path); err != nil || len(unknown) != 0 {
+			t.Errorf("a file with %s: unknown %v, %v", value, unknown, err)
+		}
+		if err := SaveConfig(path, cfg); err != nil {
+			t.Errorf("a file with %s cannot be saved: %v", value, err)
+		}
 	}
 }

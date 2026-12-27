@@ -9,6 +9,7 @@ import (
 	"compress/gzip"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"time"
@@ -39,7 +40,10 @@ func enrollFeature() appapi.Extension {
 		Feature: "enroll",
 		Register: func(r *appapi.Registrar) error {
 			app := r.App()
-			r.WatchNames("enroll", core.ServersPath(app.ConfigDir))
+			r.WatchServers("enroll", func(s core.ServerRecord) string {
+				until, _ := core.EnrollSecretExpiry(s.EnrollSecret)
+				return fmt.Sprint(s.Mode, s.EnrollSecret != "", until.Unix())
+			})
 			r.Watch("enroll", filepath.Join(core.KeysPath(app.ConfigDir), "agents"))
 			r.Handle(http.MethodGet, "/list", func(w http.ResponseWriter, _ *http.Request) {
 				states, err := app.EnrollStates(time.Now().Add(-arrivedFor))

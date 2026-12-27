@@ -252,7 +252,6 @@ func DefaultConfig(configDir string) Config {
 			AggregatedLogMaxAge:   logs.DefaultAggregatedLogMaxAge.String(),
 			AlertNotifyCooldown:   "6h",
 			MetricsPollInterval:   "1m",
-			DesktopNotifications:  true,
 			JobLogRetention:       DefaultJobLogRetention,
 			SessionReconnectGrace: DefaultSessionReconnectGrace,
 			FileTransfer: FileTransferDefaults{
