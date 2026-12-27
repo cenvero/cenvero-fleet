@@ -137,7 +137,7 @@ public sealed partial class BookEditorView : UserControl, IDrawn
         if (rows.Count > 0)
         {
             var add = Pane.Act("Add a step", null, () => { });
-            add.Flyout = Kinds();
+            Bars.Opens(add, Kinds);
             acts = [add];
             (adds, nothing.Content) = (add, null);
         }

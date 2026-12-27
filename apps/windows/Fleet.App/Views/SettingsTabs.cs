@@ -279,14 +279,18 @@ internal sealed partial class BackupSettings() : SettingsPart("backups")
 
     private Button More(Feature.Backup file)
     {
-        var menu = new MenuFlyout();
-        void Add(string title, Action action) { var item = new MenuFlyoutItem { Text = title }; item.Click += (_, _) => action(); menu.Items.Add(item); }
-        Add("What is in it", () => Look(file));
-        // The selection of Explorer is an argument of its own kind: the quotes belong only around the path.
-        Add("Show in File Explorer", () => { if (File.Exists(file.File)) Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{file.File}\""))?.Dispose(); });
-        menu.Items.Add(new MenuFlyoutSeparator());
-        Add("Delete…", () => Remove(file));
-        var more = new Button { Style = Paint.Style("QuietButton"), Padding = default, Width = 28, Height = 28, HorizontalContentAlignment = HorizontalAlignment.Center, Content = new FontIcon { Glyph = "\uE712", FontSize = 14 }, Flyout = menu };
+        MenuFlyout What()
+        {
+            var menu = new MenuFlyout();
+            void Add(string title, Action action) { var item = new MenuFlyoutItem { Text = title }; item.Click += (_, _) => action(); menu.Items.Add(item); }
+            Add("What is in it", () => Look(file));
+            // The selection of Explorer is an argument of its own kind: the quotes belong only around the path.
+            Add("Show in File Explorer", () => { if (File.Exists(file.File)) Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{file.File}\""))?.Dispose(); });
+            menu.Items.Add(new MenuFlyoutSeparator());
+            Add("Delete…", () => Remove(file));
+            return menu;
+        }
+        var more = Bars.Opens(new Button { Style = Paint.Style("QuietButton"), Padding = default, Width = 28, Height = 28, HorizontalContentAlignment = HorizontalAlignment.Center, Content = new FontIcon { Glyph = "\uE712", FontSize = 14 } }, What);
         AutomationProperties.SetName(more, $"More for the backup from {When(file)}");
         return more;
     }

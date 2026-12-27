@@ -219,7 +219,9 @@ internal static class Snapshots
                 ("20a-small-picked", true, () => Do(() => model.Mark(["db-01"]))),
                 ("20b-smallest", true, () => Do(() => Stand(window, 820, 560))),
                 ("21-small-server", true, () => { Stand(window, 1000, 700); return Server(window, "db-01"); }),
-                ("22-add-server", true, () => Do(() => { Stand(window, 1440, 940); window.Go("home"); window.AddServer(); })),
+                ("21a-small-server-more", true, () => Do(() => (window.Page as ServerPage)?.TellMore(true))),
+                ("21b-small-server-more-light", false, () => Do(() => { })),
+                ("22-add-server", true, () => Do(() => { (window.Page as ServerPage)?.TellMore(false); Stand(window, 1440, 940); window.Go("home"); window.AddServer(); })),
                 ("22b-adding", true, () => Do(() => (window.open as AddServerDialog)?.Pretend())),
             };
             // A few of them again with other settings of the display, see scripts/pictures.ps1.
@@ -244,7 +246,7 @@ internal static class Snapshots
                 var isLate = false;
                 for (var i = 0; i < 50 && window.open is { } dialog && !(dialog.IsLoaded && dialog.ActualHeight > 0); i++) { isLate = true; await Task.Delay(100); }
                 if (isLate || window.open is not null) await Task.Delay(500);
-                await Shoot(window.Handle, Path.Combine(folder, name + again + ".png"), name, silent);
+                await Shoot(window.Handle, Path.Combine(folder, name + again + ".png"), name, silent, (picture, frame) => RowsInSight.Judge(window, picture, frame, name, silent));
                 Listen(window.Content, name, silent);
                 Scene = $"after {name}";
                 if (scenes.Index().First(s => s.Item.Name == name).Index % 8 == 0)
@@ -257,6 +259,8 @@ internal static class Snapshots
             window.open?.Hide();
             await Task.Delay(600);
             await Alive(window, silent);
+            if (!Controls.Paint.HighContrast) await Evening(window, silent);
+            Console.WriteLine($"note {RowsInSight.Seen} lines of lists were looked at in the pictures");
             Console.WriteLine(silent.Count == 0 ? "ok   a screen reader has a name for everything one can reach" : $"BAD  not as it should be: {string.Join("; ", silent)}");
             if (again is not null) Native.End(silent.Count > 0 ? 1 : 0);
             foreach (var light in new[] { false, true })
@@ -315,6 +319,20 @@ internal static class Snapshots
         await Measure("the servers again", () => window.Go("servers"));
         window.Go("home");
         await Task.Delay(300);
+    }
+
+    /// <summary>Waits until the window was drawn so many times.</summary>
+    private static Task Frames(int count)
+    {
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Next(object? sender, object args)
+        {
+            if (--count > 0) return;
+            CompositionTarget.Rendering -= Next;
+            done.TrySetResult();
+        }
+        CompositionTarget.Rendering += Next;
+        return done.Task;
     }
 
     /// <summary>After all the pictures, so that no frame of the focus is in them.</summary>
@@ -468,6 +486,126 @@ internal static class Snapshots
         }
     }
 
+    /// <summary>
+    /// In the evening Windows changes the colors while somebody looks at a page. Whatever that
+    /// page has made anew then, its lists say as much as before.
+    /// </summary>
+    private static async Task Evening(MainWindow window, SortedSet<string> wrong)
+    {
+        void Check(bool right, string what) { if (!right) { wrong.Add(what); Console.WriteLine($"BAD  {what}"); } }
+        void Turn(bool light)
+        {
+            window.Preferences.Theme = light ? "light" : "dark";
+            window.ApplyTheme();
+        }
+        var (looked, filled, turns) = (0, 0, new List<long>());
+        async Task Look(string where)
+        {
+            await Task.Delay(300);
+            var rows = RowsInSight.Filled(window);
+            Check(RowsInSight.Of(window).Count == rows, $"{where}: {RowsInSight.Of(window).Count - rows} lines are empty");
+            // Twice at once, once in the middle of the way, and then each of them for good.
+            foreach (var (light, wait) in new[] { (true, 0), (false, 1), (true, 40), (false, 180), (true, 180) })
+            {
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                Turn(light);
+                if (wait == 180)
+                {
+                    await Frames(3);
+                    turns.Add(clock.ElapsedMilliseconds);
+                }
+                if (wait > 0) await Task.Delay(wait);
+                if (wait == 180 && RowsInSight.Filled(window) is var now) Check(now == rows, $"{where}: {rows} lines say something, but {now} once it is {(light ? "light" : "dark")}");
+            }
+            Turn(false);
+            (looked, filled) = (looked + 1, filled + rows);
+        }
+        Scene = "with colors that change";
+        Stand(window, 1440, 940);
+        foreach (var place in window.Entries.Where(e => e != "new-group" && !e.StartsWith("fold:", StringComparison.Ordinal)).Append("settings").ToList())
+        {
+            window.Go(place);
+            await Look(place);
+        }
+        foreach (var part in Enum.GetValues<Part>())
+        {
+            await Server(window, "db-01", part);
+            await Look($"db-01, {part}");
+        }
+        Console.WriteLine($"note the colors changed on {looked} pages with {filled} lines, which took {turns.Average():0} ms and {turns.Max()} ms at most");
+        Check(turns.Average() < 600, $"other colors take {turns.Average():0} ms");
+
+        // The tabs of a server stay free where the window has no room beside the page.
+        Scene = "with little room";
+        Stand(window, 1000, 700);
+        await Server(window, "db-01");
+        (window.Page as ServerPage)?.TellMore(true);
+        await Task.Delay(500);
+        Check(window.ShowsSide, "a small window does not tell more about a server");
+        foreach (var name in new[] { "Summary", "Network", "Health", "Changed files" })
+            if (Shown<SelectorBarItem>(window.Page, t => t.Text.StartsWith(name, StringComparison.Ordinal)) is { } tab)
+                Check(RowsInSight.IsFree(window, tab, tab.TransformToVisual(window.Content).TransformBounds(new(0, 0, tab.ActualWidth, tab.ActualHeight))), $"in a small window something lies over the tab {name}");
+            else Check(false, $"there is no tab {name}");
+        (window.Page as ServerPage)?.TellMore(false);
+        Stand(window, 1440, 940);
+
+        // Lines that come to a list while its page is being left, and then a page that comes back in other colors.
+        async Task<(int Filled, int All)> Return()
+        {
+            window.Go("activity");
+            (window.Page as ActivityPage)?.Only("Deploy", "web-01");
+            await Task.Delay(300);
+            Choose(window);
+            Turn(true);
+            await Task.Delay(300);
+            Turn(false);
+            (window.Page as ActivityPage)?.Only("", "");
+            window.Go("updates");
+            await Task.Delay(300);
+            window.Go("settings");
+            await Task.Delay(300);
+            Turn(true);
+            window.Go("activity");
+            await Task.Delay(900);
+            return (RowsInSight.Filled(window), RowsInSight.Of(window).Count);
+        }
+        // The same while every frame takes longer than a list waits for.
+        async Task<(int Filled, int All)> Slowly()
+        {
+            static void Slow(object? sender, object args) => Thread.Sleep(60);
+            window.Go("activity");
+            (window.Page as ActivityPage)?.Only("Deploy", "web-01");
+            await Task.Delay(300);
+            (window.Page as ActivityPage)?.Only("", "");
+            window.Go("updates");
+            await Task.Delay(300);
+            CompositionTarget.Rendering += Slow;
+            window.Go("activity");
+            await Task.Delay(900);
+            var found = (RowsInSight.Filled(window), RowsInSight.Of(window).Count);
+            CompositionTarget.Rendering -= Slow;
+            await Task.Delay(300);
+            return found;
+        }
+        Scene = "with lines that come while their page is left";
+        for (var i = 0; i < 3; i++)
+        {
+            var back = await Return();
+            Check(back.All > 3 && back.Filled == back.All, $"of the lines that came while their page was left only {back.Filled} of {back.All} say something");
+        }
+        var slow = await Slowly();
+        Check(slow.All > 3 && slow.Filled == slow.All, $"on a busy PC only {slow.Filled} of {slow.All} lines say something");
+        // The same as a list does it by itself, to see that this is what the setting in Theme.xaml is for. Nothing uses this page after it.
+        if (Shown<ListView>(window.Page, l => l.Items.Count > 0) is { } list)
+        {
+            list.ShowsScrollingPlaceholders = true;
+            var (left, busy) = (await Return(), await Slowly());
+            Console.WriteLine($"note with placeholders {left.Filled} of {left.All} lines say something after their page was left, and {busy.Filled} of {busy.All} on a busy PC");
+        }
+        Turn(false);
+        window.Go("home");
+    }
+
     /// <summary>The way through the first pages with real keys, without a mouse.</summary>
     private static async Task Keys(MainWindow window, Controls.FleetTree tree, Action<bool, string> check)
     {
@@ -607,9 +745,12 @@ internal static class Snapshots
         See(window.Content, Controls.Paint.Color("Canvas"), "page");
         foreach (var popup in Popups()) See(popup, Controls.Paint.Color("Raise"), "what is open");
         moment = "after the colors changed";
+        var rows = RowsInSight.Filled(window);
         window.Preferences.Theme = dark ? "light" : "dark";
         window.ApplyTheme();
         await Task.Delay(260);
+        await Frames(3);
+        if (RowsInSight.Filled(window) is var now && now != rows) wrong.Add($"{scene}: {rows} lines say something, but {now} after the colors changed");
         // On a busy machine some colors are still on their way; what stays wrong is wrong.
         var before = wrong.ToList();
         See(window.Content, Controls.Paint.Color("Canvas"), "page");
@@ -758,7 +899,7 @@ internal static class Snapshots
     }
 
     /// <summary>What the screen shows where the window is, menus and backdrop included.</summary>
-    public static async Task Shoot(nint window, string file, string scene = "", SortedSet<string>? wrong = null)
+    public static async Task Shoot(nint window, string file, string scene = "", SortedSet<string>? wrong = null, Action<byte[], Native.Rect>? look = null)
     {
         const uint copyWithLayers = 0x40CC0020, frame = 9;
         Native.DwmGetWindowAttribute(window, frame, out var at, 16);
@@ -766,6 +907,7 @@ internal static class Snapshots
         var bytes = Copy(at.Left, at.Top, width, height, copyWithLayers);
         // Color is for problems only: no blue of the system anywhere, whatever is picked, chosen or typed in.
         if (wrong is not null && !Controls.Paint.HighContrast && Blue(bytes, width, height) is > 20 and var count) wrong.Add($"{scene}: {count} blue points");
+        look?.Invoke(bytes, at);
         using var picture = CanvasBitmap.CreateFromBytes(CanvasDevice.GetSharedDevice(), bytes, width, height, DirectXPixelFormat.B8G8R8A8UIntNormalized);
         await picture.SaveAsync(file, CanvasBitmapFileFormat.Png);
         Console.WriteLine($"{Path.GetFileName(file)}: {width}x{height}");

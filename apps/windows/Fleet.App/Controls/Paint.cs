@@ -27,11 +27,12 @@ public static class Paint
     public static string Ink(this Reading reading, string calm) => reading.IsUrgent ? "InkRed" : reading.IsHigh ? "InkAmber" : calm;
     public static bool HighContrast => Accessibility.HighContrast;
 
-    /// <summary>Has everything below an element choose its colors again.</summary>
-    public static void Redraw(DependencyObject item)
+    /// <summary>Has everything below an element choose its colors again, without some parts of it.</summary>
+    public static void Redraw(DependencyObject item, params ReadOnlySpan<DependencyObject> without)
     {
+        foreach (var part in without) if (ReferenceEquals(item, part)) return;
         if (item is IDrawn drawn) drawn.Redraw();
-        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(item); i++) Redraw(VisualTreeHelper.GetChild(item, i));
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(item); i++) Redraw(VisualTreeHelper.GetChild(item, i), without);
     }
 
     /// <summary>What the window shows now. What is not in it yet cannot know, and what is in it learns it late.</summary>

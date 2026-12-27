@@ -476,17 +476,21 @@ internal static partial class LiveTest
     }
 
     /// <summary>What has this name, in the window or in what is open above it.</summary>
-    private static T? Find<T>(MainWindow window, string name) where T : FrameworkElement
+    private static T? Find<T>(MainWindow window, string name) where T : FrameworkElement =>
+        Seek<T>(window, it => AutomationProperties.GetName(it) == name || it is ContentControl { Content: string text } && text == name || it is SelectorBarItem bar && bar.Text == name);
+
+    private static T? Seek<T>(MainWindow window, Func<T, bool> fits) where T : FrameworkElement
     {
-        T? In(DependencyObject item)
-        {
-            if (item is UIElement { Visibility: Visibility.Collapsed }) return null;
-            if (item is T it && (AutomationProperties.GetName(it) == name || it is ContentControl { Content: string text } && text == name || it is SelectorBarItem bar && bar.Text == name)) return it;
-            for (var i = 0; i < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(item); i++) if (In(Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(item, i)) is { } below) return below;
-            return null;
-        }
-        foreach (var popup in Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(window.Content.XamlRoot)) if (popup.Child is { } child && In(child) is { } found) return found;
-        return In(window.Content);
+        foreach (var popup in Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(window.Content.XamlRoot)) if (popup.Child is { } child && Seek(child, fits) is { } found) return found;
+        return Seek(window.Content, fits);
+    }
+
+    private static T? Seek<T>(DependencyObject item, Func<T, bool> fits) where T : FrameworkElement
+    {
+        if (item is UIElement { Visibility: Visibility.Collapsed }) return null;
+        if (item is T it && fits(it)) return it;
+        for (var i = 0; i < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(item); i++) if (Seek(Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(item, i), fits) is { } below) return below;
+        return null;
     }
 
     private static void Type(MainWindow window, string field, string text) { if (Find<TextBox>(window, field) is { } box) box.Text = text; else Check($"there is a field “{field}”", false); }

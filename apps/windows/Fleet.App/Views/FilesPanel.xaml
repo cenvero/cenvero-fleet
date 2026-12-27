@@ -85,7 +85,7 @@
                 <TextBlock Grid.Column="2" HorizontalTextAlignment="Right" VerticalAlignment="Center" Style="{StaticResource Label}" Text="Modified" />
             </Grid>
 
-            <ListView x:Name="Files" ItemTemplate="{StaticResource Wide}" Grid.Row="2" CanDragItems="True" DragItemsStarting="Drag" DoubleTapped="OpenTapped" KeyDown="Key" SelectionChanged="Selected" SelectionMode="Extended" AutomationProperties.Name="Files">
+            <ListView x:Name="Files" ItemTemplate="{StaticResource Wide}" Grid.Row="2" CanDragItems="True" ContextRequested="ShowContext" DragItemsStarting="Drag" DoubleTapped="OpenTapped" KeyDown="Key" SelectionChanged="Selected" SelectionMode="Extended" AutomationProperties.Name="Files">
                 <ListView.ItemContainerStyle>
                     <Style TargetType="ListViewItem" BasedOn="{StaticResource OpenRow}">
                         <Setter Property="MinHeight" Value="30" />
@@ -93,51 +93,6 @@
                         <Setter Property="HorizontalContentAlignment" Value="Stretch" />
                     </Style>
                 </ListView.ItemContainerStyle>
-                <ListView.ContextFlyout>
-                    <MenuFlyout x:Name="Context" Opening="PrepareContext">
-                        <MenuFlyoutItem x:Name="OpenItem" Click="OpenSelected" Text="Open">
-                            <MenuFlyoutItem.Icon>
-                                <FontIcon Glyph="&#xE838;" />
-                            </MenuFlyoutItem.Icon>
-                        </MenuFlyoutItem>
-                        <MenuFlyoutItem x:Name="DownloadItem" Click="Download" Text="Download">
-                            <MenuFlyoutItem.Icon>
-                                <FontIcon Glyph="&#xE896;" />
-                            </MenuFlyoutItem.Icon>
-                        </MenuFlyoutItem>
-                        <MenuFlyoutItem x:Name="MoveItem" Click="MoveAcross">
-                            <MenuFlyoutItem.Icon>
-                                <FontIcon Glyph="&#xE8DE;" />
-                            </MenuFlyoutItem.Icon>
-                        </MenuFlyoutItem>
-                        <MenuFlyoutItem x:Name="UnpackItem" Click="Unpack" Text="Unpack here">
-                            <MenuFlyoutItem.Icon>
-                                <FontIcon Glyph="&#xE7B8;" />
-                            </MenuFlyoutItem.Icon>
-                        </MenuFlyoutItem>
-                        <MenuFlyoutItem Click="Compress" Text="Pack into an archive">
-                            <MenuFlyoutItem.Icon>
-                                <FontIcon Glyph="&#xE7B8;" />
-                            </MenuFlyoutItem.Icon>
-                        </MenuFlyoutItem>
-                        <MenuFlyoutItem Click="CopyPath" Text="Copy path">
-                            <MenuFlyoutItem.Icon>
-                                <FontIcon Glyph="&#xE8C8;" />
-                            </MenuFlyoutItem.Icon>
-                        </MenuFlyoutItem>
-                        <MenuFlyoutSeparator />
-                        <MenuFlyoutItem x:Name="RenameItem" Click="Rename" KeyboardAcceleratorTextOverride="F2" Text="Rename">
-                            <MenuFlyoutItem.Icon>
-                                <FontIcon Glyph="&#xE8AC;" />
-                            </MenuFlyoutItem.Icon>
-                        </MenuFlyoutItem>
-                        <MenuFlyoutItem Click="Delete" KeyboardAcceleratorTextOverride="Del" Text="Delete">
-                            <MenuFlyoutItem.Icon>
-                                <FontIcon Glyph="&#xE74D;" />
-                            </MenuFlyoutItem.Icon>
-                        </MenuFlyoutItem>
-                    </MenuFlyout>
-                </ListView.ContextFlyout>
             </ListView>
             <StackPanel x:Name="Nothing" Grid.Row="2" MaxWidth="360" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8" Visibility="Collapsed">
                 <FontIcon x:Name="NothingSign" FontSize="20" Foreground="{ThemeResource InkText3}" Glyph="&#xE8B7;" />

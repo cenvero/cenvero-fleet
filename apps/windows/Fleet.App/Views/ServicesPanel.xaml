@@ -44,15 +44,8 @@
                         <StackPanel HorizontalAlignment="Right" VerticalAlignment="Center" Orientation="Horizontal" Spacing="2">
                             <Button Click="{x:Bind Restart}" Content="Restart" Visibility="{x:Bind Offers}" AutomationProperties.Name="{x:Bind RestartName}" />
                             <Button Click="{x:Bind Log}" Content="Log" Style="{StaticResource BareButton}" AutomationProperties.Name="{x:Bind LogName}" />
-                            <Button Width="28" Padding="0" Height="28" HorizontalContentAlignment="Center" Style="{StaticResource QuietButton}" Visibility="{x:Bind CanAct}" AutomationProperties.Name="{x:Bind MenuName}">
+                            <Button Width="28" Padding="0" Height="28" HorizontalContentAlignment="Center" Style="{StaticResource QuietButton}" Click="{x:Bind More}" Visibility="{x:Bind CanAct}" AutomationProperties.Name="{x:Bind MenuName}">
                                 <FontIcon FontSize="14" Glyph="&#xE712;" />
-                                <Button.Flyout>
-                                    <MenuFlyout Placement="BottomEdgeAlignedRight">
-                                        <MenuFlyoutItem Click="{x:Bind Restart}" Text="Restart" Visibility="{x:Bind Running}" />
-                                        <MenuFlyoutItem Click="{x:Bind Stop}" Text="Stop" Visibility="{x:Bind Running}" />
-                                        <MenuFlyoutItem Click="{x:Bind Start}" Text="Start" Visibility="{x:Bind NotRunning}" />
-                                    </MenuFlyout>
-                                </Button.Flyout>
                             </Button>
                         </StackPanel>
                     </c:Cells>

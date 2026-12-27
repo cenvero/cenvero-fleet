@@ -283,8 +283,6 @@ public sealed partial class ServerTable : UserControl, IDrawn
     {
         if (At(args.OriginalSource) is not { } line) return;
         if (!main.Model.Marked.Contains(line.Name)) Pick([line.Name]);
-        var menu = ServerMenu.For(main, main.Model.With(line.Name));
-        if (args.TryGetPosition(List, out var at)) menu.ShowAt(List, new FlyoutShowOptions { Position = at }); else menu.ShowAt((FrameworkElement)args.OriginalSource);
-        args.Handled = true;
+        Bars.Open(ServerMenu.For(main, main.Model.With(line.Name)), List, args);
     }
 }

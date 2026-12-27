@@ -12,11 +12,20 @@ public sealed partial class ServerPicker : UserControl
     private readonly MainWindow main = MainWindow.Current;
     private readonly DropDownButton button = new() { Padding = new Thickness(11, 3, 9, 5), MinHeight = 28, FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.Medium };
     private readonly TextBlock names = new() { Style = Paint.Style("Reading"), Margin = new Thickness(0, 7, 0, 0) };
-    private readonly StackPanel boxes = new() { Spacing = 0 };
-    private readonly FlowPanel groups = new() { Gap = 6, Margin = new Thickness(12, 12, 12, 8) };
+    private StackPanel boxes = new();
+    private FlowPanel groups = new();
 
     public ServerPicker()
     {
+        Bars.Opens(button, Places);
+        Content = new StackPanel { Children = { button, names } };
+        Show();
+    }
+
+    private Flyout Places()
+    {
+        boxes = new();
+        groups = new() { Gap = 6, Margin = new Thickness(12, 12, 12, 8) };
         var all = Pane.Act("All", null, () => Choose(main.Model.Servers.Select(s => s.Name)));
         var none = Pane.Act("None", null, () => Choose([]), "BareButton");
         var content = new Grid
@@ -30,9 +39,7 @@ public sealed partial class ServerPicker : UserControl
         look.Setters.Add(new Setter(PaddingProperty, new Thickness(0)));
         var flyout = new Flyout { Content = content, FlyoutPresenterStyle = look, Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft };
         flyout.Opening += (_, _) => { content.RequestedTheme = ActualTheme; Fill(); };
-        button.Flyout = flyout;
-        Content = new StackPanel { Children = { button, names } };
-        Show();
+        return flyout;
     }
 
     public event Action<IReadOnlyList<string>>? Chosen;

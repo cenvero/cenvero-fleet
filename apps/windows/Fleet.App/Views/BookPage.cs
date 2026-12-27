@@ -134,17 +134,21 @@ public sealed partial class BookPage : UserControl, IPlace, IDrawn
         if (isOwn)
         {
             if (Own!.Book is { IsBroken: false }) acts.Add(Pane.Act("Edit", null, Own.Edit));
-            var menu = new MenuFlyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight };
-            var file = new MenuFlyoutItem { Text = "Show the file", Icon = new FontIcon { Glyph = "\uE8A5" } };
-            file.Click += (_, _) => ShowFile();
-            menu.Items.Add(file);
-            if (Own.Book is { Own: true })
+            MenuFlyout Others()
             {
-                var delete = new MenuFlyoutItem { Text = "Delete…", Icon = new FontIcon { Glyph = "\uE74D" } };
-                delete.Click += (_, _) => Delete();
-                menu.Items.Add(delete);
+                var menu = new MenuFlyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight };
+                var file = new MenuFlyoutItem { Text = "Show the file", Icon = new FontIcon { Glyph = "\uE8A5" } };
+                file.Click += (_, _) => ShowFile();
+                menu.Items.Add(file);
+                if (Own?.Book is { Own: true })
+                {
+                    var delete = new MenuFlyoutItem { Text = "Delete…", Icon = new FontIcon { Glyph = "\uE74D" } };
+                    delete.Click += (_, _) => Delete();
+                    menu.Items.Add(delete);
+                }
+                return menu;
             }
-            var more = new Button { Style = Paint.Style("QuietButton"), Padding = default, Width = 28, Height = 28, HorizontalContentAlignment = HorizontalAlignment.Center, Content = new FontIcon { Glyph = "\uE712", FontSize = 14 }, Flyout = menu };
+            var more = Bars.Opens(new Button { Style = Paint.Style("QuietButton"), Padding = default, Width = 28, Height = 28, HorizontalContentAlignment = HorizontalAlignment.Center, Content = new FontIcon { Glyph = "\uE712", FontSize = 14 } }, Others);
             AutomationProperties.SetName(more, "More for this playbook");
             acts.Add(more);
         }

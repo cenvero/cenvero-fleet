@@ -286,14 +286,18 @@ public sealed partial class OverviewPage : UserControl, IPlace, IDrawn
             acts.Children.Add(Pane.Act(first.Title, null, first.Do));
             if (others.Count > 0)
             {
-                var menu = new MenuFlyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight };
-                foreach (var (name, act) in others)
+                MenuFlyout Others()
                 {
-                    var item = new MenuFlyoutItem { Text = name };
-                    item.Click += (_, _) => act();
-                    menu.Items.Add(item);
+                    var menu = new MenuFlyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight };
+                    foreach (var (name, act) in others)
+                    {
+                        var item = new MenuFlyoutItem { Text = name };
+                        item.Click += (_, _) => act();
+                        menu.Items.Add(item);
+                    }
+                    return menu;
                 }
-                var more = new Button { Style = Paint.Style("QuietButton"), Padding = default, Width = 28, Height = 28, HorizontalContentAlignment = HorizontalAlignment.Center, Content = new FontIcon { Glyph = "\uE712", FontSize = 14 }, Flyout = menu };
+                var more = Bars.Opens(new Button { Style = Paint.Style("QuietButton"), Padding = default, Width = 28, Height = 28, HorizontalContentAlignment = HorizontalAlignment.Center, Content = new FontIcon { Glyph = "\uE712", FontSize = 14 } }, Others);
                 AutomationProperties.SetName(more, $"More for {title}");
                 acts.Children.Add(more);
             }

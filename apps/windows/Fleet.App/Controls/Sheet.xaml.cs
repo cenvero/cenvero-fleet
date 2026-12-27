@@ -223,8 +223,7 @@ public sealed partial class Sheet : UserControl
     {
         if (At(args.OriginalSource) is not { } row || Menu?.Invoke(row.Id) is not { } menu) return;
         List.SelectedItem = row;
-        if (args.TryGetPosition(List, out var at)) menu.ShowAt(List, new FlyoutShowOptions { Position = at }); else menu.ShowAt((FrameworkElement)args.OriginalSource);
-        args.Handled = true;
+        Bars.Open(menu, List, args);
     }
 }
 
@@ -296,6 +295,25 @@ internal static class Bars
             MinHeight = 52, Padding = new Thickness(20, 8, 12, 8), BorderBrush = Paint.Brush("Line"), BorderThickness = new Thickness(0, 0, 0, 1),
             Child = new Grid { ColumnSpacing = 16, ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { words, all } },
         };
+    }
+
+    /// <summary>
+    /// Gives a button what it opens, a new one each time: Windows does not take the first click in a
+    /// menu that was open before.
+    /// </summary>
+    public static Button Opens(Button button, Func<FlyoutBase> make)
+    {
+        var next = make();
+        next.Closed += (_, _) => Opens(button, make);
+        button.Flyout = next;
+        return button;
+    }
+
+    /// <summary>Opens a menu where somebody has right-clicked, or below what has the focus.</summary>
+    public static void Open(MenuFlyout menu, UIElement on, ContextRequestedEventArgs args)
+    {
+        if (args.TryGetPosition(on, out var at)) menu.ShowAt(on, new FlyoutShowOptions { Position = at }); else menu.ShowAt((FrameworkElement)args.OriginalSource);
+        args.Handled = true;
     }
 
     /// <summary>A button with a word that opens a menu.</summary>

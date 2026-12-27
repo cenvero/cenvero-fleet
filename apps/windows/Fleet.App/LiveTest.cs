@@ -122,6 +122,7 @@ internal static partial class LiveTest
         await UseFeatures(window, client);
         await UseGroups(window);
         await UseEditing(window, client, name);
+        await UseMenus(window, client, name);
         await UseManaging(window, client);
 
         // The app's own update asks the real server.

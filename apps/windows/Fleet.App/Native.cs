@@ -93,7 +93,15 @@ internal static unsafe partial class Native
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool DestroyMenu(nint menu);
 
-    // For the test of the keyboard.
+    // For the tests with the keyboard and the mouse.
+    [LibraryImport("user32")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool SetCursorPos(int x, int y);
+    [LibraryImport("user32", EntryPoint = "mouse_event")]
+    public static partial void Mouse(uint flags, int x, int y, uint data, nuint extra);
+    [LibraryImport("user32")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool ClientToScreen(nint window, ref Point point);
     [LibraryImport("user32", EntryPoint = "keybd_event")]
     public static partial void Key(byte key, byte scan, uint flags, nuint extra);
 

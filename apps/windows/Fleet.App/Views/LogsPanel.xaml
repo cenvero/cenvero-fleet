@@ -19,7 +19,7 @@
                     <TextBlock Style="{StaticResource Reading}" Text="Live" />
                 </StackPanel>
             </Grid>
-            <ListView x:Name="Lines" Grid.Row="1" BorderBrush="{ThemeResource Line}" BorderThickness="0,1,0,0" Padding="0,6" KeyDown="Key" SelectionMode="Extended" AutomationProperties.Name="Log">
+            <ListView x:Name="Lines" Grid.Row="1" BorderBrush="{ThemeResource Line}" BorderThickness="0,1,0,0" Padding="0,6" KeyDown="Key" ContextRequested="ShowMenu" SelectionMode="Extended" AutomationProperties.Name="Log">
                 <ListView.ItemsPanel>
                     <ItemsPanelTemplate>
                         <ItemsStackPanel ItemsUpdatingScrollMode="KeepLastItemInView" />
@@ -41,15 +41,6 @@
                         <TextBlock Style="{StaticResource Code}" Text="{x:Bind}" TextWrapping="Wrap" />
                     </DataTemplate>
                 </ListView.ItemTemplate>
-                <ListView.ContextFlyout>
-                    <MenuFlyout>
-                        <MenuFlyoutItem Click="Copy" KeyboardAcceleratorTextOverride="Ctrl+C" Text="Copy">
-                            <MenuFlyoutItem.Icon>
-                                <FontIcon Glyph="&#xE8C8;" />
-                            </MenuFlyoutItem.Icon>
-                        </MenuFlyoutItem>
-                    </MenuFlyout>
-                </ListView.ContextFlyout>
             </ListView>
             <StackPanel x:Name="Nothing" Grid.Row="1" MaxWidth="420" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8" Visibility="Collapsed">
                 <TextBlock HorizontalAlignment="Center" Style="{StaticResource CardTitle}" Text="No log to show" />

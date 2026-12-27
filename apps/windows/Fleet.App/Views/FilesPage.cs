@@ -134,6 +134,9 @@ public sealed partial class FilesPage : UserControl, IPlace, IDrawn
     private IEnumerable<Server> Reachable => main.Model.Servers.Where(s => s.Health != Health.Offline);
     private static string Called(string server) => server.Length > 0 ? server : "This PC";
 
+    /// <summary>For the test.</summary>
+    internal (FilesPanel? Left, FilesPanel? Right) Panels => (left?.Panel, right?.Panel);
+
     /// <summary>Opens a place on one of the sides.</summary>
     internal void Put(string server, bool isLeft)
     {
@@ -170,21 +173,25 @@ public sealed partial class FilesPage : UserControl, IPlace, IDrawn
         var words = new TextBlock { Style = Paint.Style("RowName"), VerticalAlignment = VerticalAlignment.Center };
         words.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = Called(side.Server) });
         words.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = group.Length > 0 ? $"  {group}" : "", Foreground = Paint.Brush("InkText3"), FontWeight = Microsoft.UI.Text.FontWeights.Normal });
-        var menu = new MenuFlyout();
-        void Add(string server)
+        MenuFlyout Others()
         {
-            var item = new MenuFlyoutItem { Text = Called(server), Icon = new FontIcon { Glyph = server.Length > 0 ? "\uE977" : "\uE7F8" } };
-            item.Click += (_, _) => Put(server, isLeft);
-            menu.Items.Add(item);
+            var menu = new MenuFlyout();
+            void Add(string server)
+            {
+                var item = new MenuFlyoutItem { Text = Called(server), Icon = new FontIcon { Glyph = server.Length > 0 ? "\uE977" : "\uE7F8" } };
+                item.Click += (_, _) => Put(server, isLeft);
+                menu.Items.Add(item);
+            }
+            Add("");
+            menu.Items.Add(new MenuFlyoutSeparator());
+            foreach (var server in Reachable) Add(server.Name);
+            return menu;
         }
-        Add("");
-        menu.Items.Add(new MenuFlyoutSeparator());
-        foreach (var server in Reachable) Add(server.Name);
-        var where = new Button
+        var where = Bars.Opens(new Button
         {
-            Style = Paint.Style("QuietButton"), Padding = new Thickness(8, 4, 8, 5), Margin = new Thickness(12, 0, 0, 0), Flyout = menu,
+            Style = Paint.Style("QuietButton"), Padding = new Thickness(8, 4, 8, 5), Margin = new Thickness(12, 0, 0, 0),
             Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { words, new FontIcon { Glyph = "\uE70D", FontSize = 9, Foreground = Paint.Brush("InkText3") } } },
-        };
+        }, Others);
         AutomationProperties.SetName(where, $"{Called(side.Server)}, choose another place");
         var top = new Grid { ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { where } };
         if (isLeft) return Half(top, side.Panel, isLeft);

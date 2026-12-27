@@ -858,6 +858,14 @@
         <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
 
+    <!--
+        Otherwise lines that came to a list while it was hidden are empty when it is shown, and only get
+        their words when the window has nothing else to do. While it is busy they stay empty.
+    -->
+    <Style TargetType="ListView">
+        <Setter Property="ShowsScrollingPlaceholders" Value="False" />
+    </Style>
+
     <!-- A line of a table, from edge to edge. What was picked is picked at once, its ground glides there. -->
     <Style x:Key="OpenRow" TargetType="ListViewItem">
         <Setter Property="MinHeight" Value="38" />

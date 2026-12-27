@@ -44,6 +44,8 @@ public sealed partial class ServerPage : UserControl, IPlace
     /// <summary>What there is to know about the server stands beside its summary, for those who want it.</summary>
     public bool HasDetails => main.Preferences.ServerMore && Now == Part.Summary && about is not null;
     public void LetGo() => TellMore(false);
+    /// <summary>How high the tabs are, see ServerPage.xaml. What lies over the page begins below them.</summary>
+    internal const double Tabs = 40;
     private Part Now => Parts.SelectedItem is { } item ? (Part)Parts.Items.IndexOf(item) : Part.Summary;
 
     internal void TellMore(bool now)

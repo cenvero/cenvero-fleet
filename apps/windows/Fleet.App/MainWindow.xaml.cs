@@ -99,7 +99,9 @@ public sealed partial class MainWindow : Window
         Root.GotFocus += Focused;
         Model.PropertyChanged += Changed;
         Search.Asked = Findings;
-        Root.ActualThemeChanged += (_, _) => Redraw();
+        Controls.Bars.Opens(AddButton, Additions);
+        // Windows itself went from light to dark. What was chosen here is drawn already.
+        Root.ActualThemeChanged += (_, _) => { if (Controls.Paint.Theme != Root.ActualTheme) Redraw(); };
         contrast = Microsoft.UI.System.ThemeSettings.CreateForWindowId(AppWindow.Id);
         contrast.Changed += (_, _) => Redraw();
         if (Preferences.Looked is { } looked && !Model.IsDemo) Model.Looked = looked;
@@ -228,11 +230,16 @@ public sealed partial class MainWindow : Window
     private readonly Dictionary<UserControl, int> drawn = [];
     private bool redraws;
 
-    /// <summary>The details of a page are not in the window while another one is shown, so they get their colors when they are.</summary>
+    /// <summary>
+    /// The page that is shown gets the colors that hold now, with its details and its tools. The
+    /// others get theirs when they are shown again: all at once would take a second and more, in
+    /// which nothing answers and lists stay empty.
+    /// </summary>
     private void Freshen()
     {
         if (Page is not { } page || drawn.GetValueOrDefault(page) == drawing) return;
         drawn[page] = drawing;
+        Controls.Paint.Redraw(page);
         if (page is IPlace { Details: { } details }) Controls.Paint.Redraw(details);
         if (page is IPlace { Tools: { } tools }) Controls.Paint.Redraw(tools);
     }
@@ -255,7 +262,7 @@ public sealed partial class MainWindow : Window
             // Nobody catches what goes wrong in here, and a wrong color is no reason to end.
             try
             {
-                Controls.Paint.Redraw(Root);
+                Controls.Paint.Redraw(Root, Pages, Side, PlaceTools);
                 Freshen();
                 if (open is { } question) Controls.Paint.Redraw(question);
                 if (jobs?.Content is { } done) Controls.Paint.Redraw(done);
@@ -530,8 +537,9 @@ public sealed partial class MainWindow : Window
             var look = new Style(typeof(FlyoutPresenter)) { BasedOn = Controls.Paint.Style("DefaultFlyoutPresenterStyle") };
             look.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(0)));
             look.Setters.Add(new Setter(FrameworkElement.MaxWidthProperty, 480.0));
+            // A new one each time, see Bars.Opens.
             jobs = new Flyout { Content = new JobsView(this), FlyoutPresenterStyle = look, Placement = FlyoutPlacementMode.TopEdgeAlignedLeft };
-            jobs.Closed += (_, _) => { showsJobs = false; ShowStatus(); };
+            jobs.Closed += (_, _) => { (jobs, showsJobs) = (null, false); ShowStatus(); };
         }
         if (jobs.Content is FrameworkElement list) list.RequestedTheme = Controls.Paint.Theme;
         // It stands on its word in the bar, which may be away while nothing runs.
@@ -1020,6 +1028,8 @@ public sealed partial class MainWindow : Window
             Grid.SetColumn(Side, over ? 0 : 1);
             Grid.SetColumnSpan(Side, over ? 2 : 1);
             Side.HorizontalAlignment = over ? HorizontalAlignment.Right : HorizontalAlignment.Stretch;
+            // It may lie over what is on the page, but not over the way to the other tabs.
+            Side.Margin = new(0, over && page is ServerPage ? ServerPage.Tabs : 0, 0, 0);
             Side.Translation = new(0, 0, over ? 32 : 0);
             Side.Shadow = over ? (Microsoft.UI.Xaml.Media.Shadow)Application.Current.Resources["SoftShadow"] : null;
         }
@@ -1132,26 +1142,32 @@ public sealed partial class MainWindow : Window
     }
 
     private void OpenSearch(object sender, RoutedEventArgs args) => Find("");
-    private void AddClicked(object sender, RoutedEventArgs args) => AddServer();
-    private void AddOpening(object? sender, object args)
+    /// <summary>What can be made, as far as this Fleet knows it when somebody looks.</summary>
+    private MenuFlyout Additions()
     {
-        static Visibility See(bool yes) => yes ? Visibility.Visible : Visibility.Collapsed;
-        var some = Model.Servers.Count > 0;
-        (AddGroup.Visibility, AddPlaybook.Visibility, AddSchedule.Visibility, AddAccess.Visibility, AddTunnel.Visibility) = (See(some && Model.Has("tags")), See(Model.Books.IsThere), See(some && Model.Has("schedules")), See(Model.Has("tokens")), See(some && Model.Has("tunnels")));
+        var menu = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight };
+        List<(MenuFlyoutItem Item, Func<bool> IsThere)> all = [];
+        void Add(string text, Action act, Func<bool> isThere, string keys = "")
+        {
+            var item = new MenuFlyoutItem { Text = text, KeyboardAcceleratorTextOverride = keys };
+            item.Click += (_, _) => act();
+            menu.Items.Add(item);
+            all.Add((item, isThere));
+        }
+        bool For(string feature) => Model.Servers.Count > 0 && Model.Has(feature);
+        Add("Server…", AddServer, () => true, "Ctrl+N");
+        Add("Group…", () => NewGroup(Model.Marked), () => For("tags"), "Ctrl+Shift+N");
+        menu.Items.Add(new MenuFlyoutSeparator());
+        Add("Playbook", () => { Preferences.Playbooks = "fleet"; Begin("playbooks"); }, () => Model.Books.IsThere);
+        Add("Schedule", () => Begin("schedules"), () => For("schedules"));
+        Add("Access…", () => Begin("access"), () => Model.Has("tokens"));
+        Add("Tunnel", () => Go("tunnel:"), () => For("tunnels"));
+        menu.Opening += (_, _) => { foreach (var (item, isThere) in all) item.Visibility = isThere() ? Visibility.Visible : Visibility.Collapsed; };
+        return menu;
     }
 
-    private void AddGroupClicked(object sender, RoutedEventArgs args) => NewGroup(Model.Marked);
-    private void AddScheduleClicked(object sender, RoutedEventArgs args) => Begin("schedules");
-    private void AddAccessClicked(object sender, RoutedEventArgs args) => Begin("access");
     /// <summary>To a page, to make there what can be made.</summary>
     private void Begin(string page) { Go(page); (Page as IPart)?.Make(); }
-    private void AddTunnelClicked(object sender, RoutedEventArgs args) => Go("tunnel:");
-    private void AddPlaybookClicked(object sender, RoutedEventArgs args)
-    {
-        Preferences.Playbooks = "fleet";
-        Begin("playbooks");
-    }
-
     internal void EndSearch() => Search.Close();
 
     private IEnumerable<Finding> Findings()
