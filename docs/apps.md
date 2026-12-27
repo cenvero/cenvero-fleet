@@ -80,7 +80,7 @@ copy, so it doesn't end up in the server's command history. *What the line does*
 whole script. The server stays connected only while the controller runs on an awake computer, so this
 way suits a computer that is always on.
 
-Such servers have no terminal in the app.
+Such servers have no terminal and no tunnels in the app.
 
 ## The window
 
@@ -112,7 +112,7 @@ Colour means that something needs you. Everything that is fine is grey.
 | Dashed grey circle | Waiting: no first reading yet, or its turn has not come |
 | Turning wheel | Going on right now |
 | Grey tick | Done |
-| Small mark on a bar | From here on it gets too much |
+| Small mark on a bar | From here on Fleet warns. You choose where that is in the settings, under *Warnings* |
 | A dash instead of a number | Not known. Fleet never shows a guess or 0 instead |
 
 ## The pages
@@ -270,6 +270,7 @@ closes. Anything with consequences still asks first.
 | ⌥⌘I | | Show or hide the details |
 | ⌘, | | Settings |
 | ⌘T | | A shell on the server you picked |
+| ⇧⌘F | | The files of the server you picked |
 | ⌘U | | Look for updates on the servers you picked |
 | ⇧⌘R | | Restart the servers you picked (asks first) |
 | | Ctrl+J | What the servers were asked to do |
@@ -312,7 +313,7 @@ There are two programs, and they update separately:
 | | What it is | How it updates |
 |---|---|---|
 | **Fleet controller** | `fleet` on this computer. The agents on your servers follow it | Settings, **Update Fleet**, or `fleet update apply`. If Homebrew or WinGet installed it, the app shows their command to use instead |
-| **The app** | Only the windows you see, with version numbers of its own | Settings, **Update the app**. It looks once a day and never installs by itself. The new version starts the next time you open the app |
+| **The app** | Only the windows you see, with version numbers of its own | Settings, **Update the app**. It looks once a day and never installs by itself. The new version starts the next time you open the app. A beta of the app also finds newer betas; any other version never does |
 
 Both come from the same signed list of releases, and need two valid signatures: a classic one and one that
 is safe against quantum computers. Neither accepts an older version in the place of a newer one. See
@@ -356,8 +357,9 @@ The app talks to the controller's background process (the **daemon**) through a 
 to talk to each other.
 
 - **Only your own user account can open it.** There is no network port, and nothing a website could reach.
-- The app starts only a `fleet` program that belongs to you or the system. It refuses one that every user may change.
-  On Windows it also checks the folders above it.
+- The app starts only a `fleet` program that you, the system or an administrator put there. It passes over one that other
+  users could change or replace, also through one of the folders above it.
+- A program on a server can neither read your clipboard nor put something on it.
 - Everything passes the same checks as the command line: rules, approvals, hidden secrets. The audit log marks
   what was done in an app with `(app)` after your name.
 - The app has the same power as you have in a terminal. A program that runs under your account
@@ -388,7 +390,7 @@ programs may use it as well.
 |---|---|
 | **Fleet doesn't answer** | Run `fleet app connect`. It says what is wrong. The last lines of `logs/daemon.log` often say more |
 | **This copy of Fleet can't be trusted** | Other users of the computer can change the program that is named. Take that right away from them, or delete the file and install Fleet again |
-| **Fleet needs an update** | The controller is from before the apps. *Update Fleet* keeps everything you have set up. If Homebrew or WinGet installed it, update it there and open the app again |
+| **Fleet needs an update** | The controller is from before the apps. *Update Fleet* keeps everything you have set up. If Homebrew or WinGet installed it, the app shows the command that updates it there |
 | **The app is switched off** | Somebody turned the connection off. `fleet config set app.enabled on` turns it on |
 | **Connecting again** | The controller stopped or is starting. The app starts it by itself. What you see is from before |
 | **A server does not answer** | Is it switched on, and is port 2222 open for you? Try *Reconnect*. The server may still work for others: only Fleet can't see it |
