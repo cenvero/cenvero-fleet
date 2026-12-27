@@ -17,12 +17,7 @@ public sealed partial class Updater : Observable
     private readonly Preferences preferences;
     private string detail = "";
 
-    public Updater(Preferences preferences)
-    {
-        this.preferences = preferences;
-        // An update that was made ready and not finished, such as when the computer was switched off.
-        if (AppFolder.Version(AppFolder.Next(Folder)) is { } waiting && waiting != Current) Phase = UpdatePhase.Installed;
-    }
+    public Updater(Preferences preferences) => this.preferences = preferences;
 
     public static string Current { get; } = Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "0";
     /// <summary>For the update test: which version's folder this is.</summary>
@@ -51,13 +46,35 @@ public sealed partial class Updater : Observable
         Tell("");
     }
 
+    /// <summary>
+    /// Finds an update that was made ready and not finished, such as when the computer was
+    /// switched off. Others may be able to put a folder there too, so only the one that was
+    /// checked counts.
+    /// </summary>
+    internal async Task Resume()
+    {
+        if (!Directory.Exists(AppFolder.Next(Folder)) || Installer.Bundled(Folder) is not { } helper) return;
+        Go(UpdatePhase.Checking);
+        try
+        {
+            var waiting = await helper.ReadyApp(Folder, State);
+            Go(waiting.Available && waiting.Version != Current ? UpdatePhase.Installed : UpdatePhase.Idle);
+        }
+        catch (Exception problem)
+        {
+            Log.Write("waiting update", problem);
+            Go(UpdatePhase.Failed, "The update beside the app is not the one Fleet has checked, so it is not used. It has to be fetched again.", problem.Message);
+        }
+    }
+
     /// <summary>Looks once a day, without a word when there is nothing or no network.</summary>
     public async void Watch()
     {
         Clean();
+        await Resume();
         while (true)
         {
-            if (Phase is UpdatePhase.Idle or UpdatePhase.Current && DateTimeOffset.Now - preferences.LastUpdateCheck > TimeSpan.FromDays(1) && Installer.Bundled(Folder) is { } helper)
+            if (!Working && !HasNews && DateTimeOffset.Now - preferences.LastUpdateCheck > TimeSpan.FromDays(1) && Installer.Bundled(Folder) is { } helper)
             {
                 try
                 {
@@ -106,7 +123,7 @@ public sealed partial class Updater : Observable
     public void Finish(bool restart)
     {
         if (Phase != UpdatePhase.Installed || Installer.Bundled(Folder) is not { } helper) return;
-        try { helper.FinishApp(Folder, Path.Combine(Work, Guid.NewGuid().ToString("N")), restart ? Environment.ProcessPath : null); }
+        try { helper.FinishApp(Folder, State, Path.Combine(Work, Guid.NewGuid().ToString("N")), restart ? Environment.ProcessPath : null); }
         catch (Exception problem) { Log.Write("update", problem); }
     }
 

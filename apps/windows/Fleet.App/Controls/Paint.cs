@@ -23,6 +23,8 @@ public static class Paint
 
     /// <summary>Whether the user wants things to move.</summary>
     public static bool Moves => Preferences.AnimationsEnabled || Script.Active;
+    /// <summary>The color of a reading: only one that is worth a warning has a color of its own.</summary>
+    public static string Ink(this Reading reading, string calm) => reading.IsUrgent ? "InkRed" : reading.IsHigh ? "InkAmber" : calm;
     public static bool HighContrast => Accessibility.HighContrast;
 
     /// <summary>Has everything below an element choose its colors again.</summary>

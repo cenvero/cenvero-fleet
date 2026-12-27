@@ -19,7 +19,7 @@ public static class Mapping
         double? Share(double? percent) => health == Health.Offline || percent is null ? null : Math.Clamp(percent.Value / 100, 0, 1);
         return new Server(row.Name, Group(row.Tags), Platform(row), Doing(row), health,
             Share(row.Metrics?.CpuPercent), Share(row.Metrics?.MemoryPercent), Share(row.Metrics?.DiskPercent),
-            health == Health.Offline ? "–" : Duration(row.Metrics?.UptimeSeconds), [.. (history ?? []).OfType<double>()], row.Os ?? "") { UpFor = health == Health.Offline ? null : row.Metrics?.UptimeSeconds };
+            health == Health.Offline ? "–" : Duration(row.Metrics?.UptimeSeconds), [.. (history ?? []).OfType<double>()], row.Os ?? "") { UpFor = health == Health.Offline ? null : row.Metrics?.UptimeSeconds, CallsHome = row.Mode == "reverse" };
     }
 
     private static readonly string[] GroupTags = ["env", "environment", "group"];
@@ -154,9 +154,11 @@ public static class Wording
     }
 
     /// <summary>Who has asked, in words: "token:deploy" is the token of that name, "PC\ada (app)" is ada in the app.</summary>
-    public static string Who(string? name)
+    public static string Who(string? name, bool isShort = false)
     {
         if (string.IsNullOrEmpty(name)) return "someone";
+        // In a narrow column the token is known by its name alone.
+        if (isShort && name.StartsWith("token:", StringComparison.Ordinal)) return name[6..];
         if (name.StartsWith("token:", StringComparison.Ordinal)) return $"the token “{name[6..]}”";
         name = name[(name.IndexOf('\\') + 1)..];
         return name.EndsWith(" (app)", StringComparison.Ordinal) ? name[..^6] + " in the app" : name;
@@ -170,26 +172,6 @@ public static class Wording
         var shown = all.OrderBy(n => groups.GetValueOrDefault(n, ""), StringComparer.OrdinalIgnoreCase).ThenBy(n => n, StringComparer.OrdinalIgnoreCase).Take(most).GroupBy(n => groups.GetValueOrDefault(n, ""));
         return string.Join(", ", shown.Select(g => string.Join(", ", g) + (g.Key.Length > 0 ? $" ({g.Key})" : ""))) + (all.Count > most ? $" and {all.Count - most} more" : "");
     }
-
-    /// <summary>What a command lets one do; null for one without a word of its own.</summary>
-    public static string? May(string command) => command switch
-    {
-        "exec" or "run" => "Run commands",
-        "logs" => "Read logs",
-        "service" => "See and restart services",
-        "job" => "Run background jobs",
-        "file" or "sync" => "Move files",
-        "playbook" or "ansible" => "Run playbooks",
-        "update" => "Install updates",
-        "firewall" or "fw" or "port" => "Change the firewall",
-        "template" => "Use templates",
-        "script" => "Run scripts",
-        "tunnel" => "Open tunnels",
-        "server" => "Manage servers",
-        "secret" => "Manage secrets",
-        "status" or "metrics" or "health" => "See how servers are",
-        _ => null,
-    };
 
     /// <summary>How long a step took: "340 ms", "2.4 s", "3 min 12 s".</summary>
     public static string Took(long milliseconds) => milliseconds < 1000 ? $"{milliseconds} ms" : milliseconds < 60_000 ? string.Create(CultureInfo.CurrentCulture, $"{milliseconds / 1000.0:0.0} s") : $"{milliseconds / 60_000} min {milliseconds / 1000 % 60} s";

@@ -156,6 +156,9 @@ public sealed partial class RunView : UserControl, IDrawn
 
     // The step that is picked, on one server
 
+    /// <summary>The list of the servers there, when there are several.</summary>
+    private ComboBox? others;
+
     private void ShowBelow()
     {
         var run = books.Run;
@@ -167,15 +170,17 @@ public sealed partial class RunView : UserControl, IDrawn
         below.Visibility = result is null ? Visibility.Collapsed : Visibility.Visible;
         if (run is null || task is null || result is null || on is null) { shownBelow = ""; return; }
         var now = $"{run.Id} {task.Id} {on} {result.Status} {result.Message} {result.Undo?.Status} {result.Stdout?.Length} {result.Stderr?.Length} {result.Diff?.Length} {there.Count}";
-        if (now == shownBelow) return;
-        shownBelow = now;
+        // A run that goes on does not take the list away from somebody who is choosing in it.
+        if (now == shownBelow || others is { IsLoaded: true, IsDropDownOpen: true }) return;
+        (shownBelow, others) = (now, null);
         var all = new StackPanel { Spacing = 8, Padding = new Thickness(20, 13, 20, 16) };
         var title = new TextBlock { Text = $"{task.Title}, {Wording.Where([on], main.Model.Servers)}", Style = Paint.Style("Section"), VerticalAlignment = VerticalAlignment.Center };
         if (there.Count > 1)
         {
-            var other = Fields.List([.. there.Select(s => new OfferChoice { Id = s, Title = Wording.Where([s], main.Model.Servers) })], on, id => { (server, isChosen) = (id, true); Show(); }, "Server");
-            Grid.SetColumn(other, 1);
-            all.Children.Add(new Grid { ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { title, other } });
+            others = Fields.List([.. there.Select(s => new OfferChoice { Id = s, Title = Wording.Where([s], main.Model.Servers) })], on, id => { (server, isChosen) = (id, true); Show(); }, "Server");
+            others.DropDownClosed += (_, _) => ShowBelow();
+            Grid.SetColumn(others, 1);
+            all.Children.Add(new Grid { ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { title, others } });
         }
         else all.Children.Add(title);
         if (result.Hidden) all.Children.Add(Pane.Words("The playbook keeps this result secret"));

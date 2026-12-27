@@ -52,6 +52,46 @@ public sealed class ControllerTests : IDisposable
         Assert.Equal((ProblemKind.Untrusted, program), (problem.Kind, problem.Message));
     }
 
+    [Fact]
+    public void AGoodOneFurtherOnIsTaken()
+    {
+        string open = Script("open.exe", ""), other = Script("other.exe", ""), good = Script("good.exe", ""), missing = Path.Combine(folder.FullName, "missing.exe");
+        foreach (var bad in new[] { open, other }) LetEveryone(new FileInfo(bad), FileSystemRights.Write);
+        Assert.Equal(good, Controller.Find([open, good])!.Program);
+        Assert.Equal(open, Assert.Throws<ControllerProblem>(() => Controller.Find([missing, open, other])).Message);
+        // Unless this very one was asked for.
+        Assert.Equal(open, Assert.Throws<ControllerProblem>(() => Controller.Find([good], chosen: open)).Message);
+        Assert.Equal(good, Controller.Find([open], chosen: good)!.Program);
+        Assert.Equal(good, Controller.Find([good], chosen: missing)!.Program);
+    }
+
+    [Theory]
+    [InlineData(@"C:\Users\ada\AppData\Local\Microsoft\WinGet\Links\fleet.exe", true)]
+    [InlineData(@"C:\Users\ada\AppData\Local\Microsoft\WinGet\Packages\Cenvero.Fleet_Microsoft.Winget.Source_8wekyb3d8bbwe\fleet.exe", true)]
+    [InlineData(@"D:\Program Files (x86)\winget\links\fleet.exe", true)]
+    [InlineData(@"C:\Users\ada\.local\bin\fleet.exe", false)]
+    [InlineData(@"C:\Users\ada\WinGet\Links\fleet.exe", false)]
+    public void WhatWinGetInstalledIsUpdatedWithIt(string program, bool isIts) =>
+        Assert.Equal(isIts ? "winget upgrade --id Cenvero.Fleet --exact --source winget" : null, new Controller(program).UpdatedWith);
+
+    [Fact]
+    public void WinGetKnowsWhatItHasPutSomewhereElse()
+    {
+        var place = @"Software\FleetAppTest-" + Guid.NewGuid().ToString("N");
+        using var programs = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(place);
+        try
+        {
+            using (var own = programs.CreateSubKey("some-id")) { own.SetValue("WinGetPackageIdentifier", "cenvero.fleet"); own.SetValue("InstallLocation", @"D:\Tools\Fleet"); }
+            using (var icon = programs.CreateSubKey("Cenvero.Fleet_x")) icon.SetValue("DisplayIcon", "\"E:\\Fleet\\fleet.exe\",0");
+            using (var other = programs.CreateSubKey("Other")) other.SetValue("InstallLocation", @"D:\Other");
+            Assert.True(WinGet.Registered(programs, @"d:\tools\fleet\fleet.exe"));
+            Assert.True(WinGet.Registered(programs, @"E:\Fleet\fleet.exe"));
+            Assert.False(WinGet.Registered(programs, @"D:\Tools\Fleet2\fleet.exe"));
+            Assert.False(WinGet.Registered(programs, @"D:\Other\fleet.exe"));
+        }
+        finally { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(place); }
+    }
+
     [Theory]
     [InlineData(FileSystemRights.CreateFiles)]
     [InlineData(FileSystemRights.DeleteSubdirectoriesAndFiles)]
@@ -119,6 +159,17 @@ const string yes = """(echo {"app":{"version":"v1.1.0","available":true}})""", n
         Assert.True(Directory.Exists(state));
         await Assert.ThrowsAsync<ControllerProblem>(() => helper.CheckApp("2.0.0", state));
         await Assert.ThrowsAsync<ControllerProblem>(() => new Installer(Script("silent.cmd", "")).Install("1.0.0", _ => { }));
+    }
+
+    [Fact]
+    public async Task AsksWhetherTheUpdateThatWaitsIsTheOneThatWasChecked()
+    {
+        string app = Path.Combine(folder.FullName, "Fleet"), state = Path.Combine(folder.FullName, "state");
+        const string yes = """(echo {"app":{"version":"1.1.0","available":true}})""", no = """(echo {"error":"not the one"})""";
+        var helper = new Installer(Script("ready.cmd", $"if \"%*\"==\"app-ready --app {app} --state {state}\" {yes} else {no}"));
+        var release = await helper.ReadyApp(app, state);
+        Assert.Equal(("1.1.0", true), (release.Version, release.Available));
+        Assert.Equal("not the one", (await Assert.ThrowsAsync<ControllerProblem>(() => helper.ReadyApp(app + "2", state))).Message);
     }
 
     [Fact]

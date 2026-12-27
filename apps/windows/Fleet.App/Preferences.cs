@@ -32,6 +32,8 @@ public sealed class Preferences
     public double Zoom { get; set; } = 1;
     /// <summary>Columns of the servers that somebody has shown or hidden.</summary>
     public Dictionary<string, bool> Columns { get; set; } = [];
+    /// <summary>Whether the servers are shown as what they are made of instead of how they are.</summary>
+    public bool Machines { get; set; }
     /// <summary>When the window was last left.</summary>
     public DateTimeOffset? Looked { get; set; }
     public int[]? Window { get; set; }

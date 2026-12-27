@@ -39,6 +39,8 @@ jobs:
         run: apps/windows/scripts/build.ps1 -Architecture x64 -Output "$env:RUNNER_TEMP\app" -Tools "$env:RUNNER_TEMP\fleet"
       - name: Test
         run: |
+          go test -v ./internal/appswap
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           dotnet test apps/windows/Fleet.Core.Tests -c Release --logger "console;verbosity=normal"
           exit $LASTEXITCODE
       # Nothing here can run the app for ARM, but it has to build: in a copy, beside the pictures.

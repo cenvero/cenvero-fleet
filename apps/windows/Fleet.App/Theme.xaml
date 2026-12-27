@@ -520,6 +520,10 @@
         <Setter Property="Padding" Value="{StaticResource PadField}" />
     </Style>
 
+    <!-- With the round corners of buttons a box to tick would look like a circle. -->
+    <Style TargetType="CheckBox" BasedOn="{StaticResource DefaultCheckBoxStyle}">
+        <Setter Property="CornerRadius" Value="4" />
+    </Style>
     <!-- Buttons are round at their ends. -->
     <Style TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
         <Setter Property="Padding" Value="11,3,11,5" />

@@ -18,6 +18,8 @@
                 <SelectorBarItem Style="{StaticResource WordItem}" Text="Files" />
                 <SelectorBarItem Style="{StaticResource WordItem}" Text="Logs" />
                 <SelectorBarItem Style="{StaticResource WordItem}" Text="Network" />
+                <SelectorBarItem Style="{StaticResource WordItem}" Text="Health" />
+                <SelectorBarItem Style="{StaticResource WordItem}" Text="Changed files" />
             </SelectorBar>
         </Border>
         <Grid x:Name="Place" Grid.Row="1" />

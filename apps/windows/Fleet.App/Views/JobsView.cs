@@ -7,11 +7,13 @@ using Microsoft.UI.Text;
 namespace Fleet.App.Views;
 
 /// <summary>What goes on and what was done, above the bar at the lower edge.</summary>
-public sealed partial class JobsView : UserControl
+public sealed partial class JobsView : UserControl, IDrawn
 {
     private const int Most = 12;
     private readonly MainWindow main;
     private readonly StackPanel list = new();
+    /// <summary>What goes on on the servers by itself. All about it is on its own page.</summary>
+    private readonly StackPanel quiet = new() { Padding = new Thickness(18, 2, 12, 10) };
     private readonly StackPanel nothing = new() { Padding = new Thickness(24, 20, 24, 22), Spacing = 2 };
 
     public JobsView(MainWindow main)
@@ -20,9 +22,24 @@ public sealed partial class JobsView : UserControl
         Width = 460;
         nothing.Children.Add(new TextBlock { Text = "Nothing yet", Style = Paint.Style("RowName"), });
         nothing.Children.Add(new TextBlock { Text = "Restarts, updates and everything else you ask your servers to do shows up here", Style = Paint.Style("Reading")});
-        Content = new ScrollViewer { MaxHeight = 560, Content = new Grid { Children = { list, nothing } } };
-        Loaded += (_, _) => { main.Model.Jobs.PropertyChanged += Changed; Show(); };
-        Unloaded += (_, _) => main.Model.Jobs.PropertyChanged -= Changed;
+        Content = new ScrollViewer { MaxHeight = 560, Content = new StackPanel { Children = { quiet, list, nothing } } };
+        Loaded += (_, _) => { main.Model.Jobs.PropertyChanged += Changed; main.Model.Features.PropertyChanged += Changed; Show(); };
+        Unloaded += (_, _) => { main.Model.Jobs.PropertyChanged -= Changed; main.Model.Features.PropertyChanged -= Changed; };
+    }
+
+    private string shownQuiet = "";
+
+    public void Redraw() { shownQuiet = ""; ShowQuiet(main.Model.Features.Running); }
+
+    private void ShowQuiet(IReadOnlyList<Feature.BackgroundJob> running)
+    {
+        var now = string.Join('|', running.Select(j => $"{j.Id} {Wording.Span(main.Model.Now - j.Started)}"));
+        quiet.Visibility = running.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (now == shownQuiet) return;
+        shownQuiet = now;
+        quiet.Children.Clear();
+        quiet.Children.Add(new TextBlock { Text = "In the background", Style = Paint.Style("Label"), Margin = new Thickness(0, 12, 0, 4) });
+        foreach (var job in running) quiet.Children.Add(Pane.Line(job.Title, job.Server, Wording.Span(main.Model.Now - job.Started), new StatusSign { State = JobState.Running }, go: () => { main.HideJobs(); main.Go("jobs"); }));
     }
 
     private void Changed(object? sender, System.ComponentModel.PropertyChangedEventArgs args) => Show();
@@ -31,7 +48,9 @@ public sealed partial class JobsView : UserControl
     private void Show()
     {
         List<JobRun> runs = [.. main.Model.Jobs.Runs.Take(Most)];
-        nothing.Visibility = runs.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        var running = main.Model.Features.Running;
+        nothing.Visibility = runs.Count + running.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        ShowQuiet(running);
         var known = list.Children.OfType<JobCard>().ToDictionary(c => c.Id);
         if (!list.Children.OfType<JobCard>().Select(c => c.Id).SequenceEqual(runs.Select(r => r.Id)))
         {

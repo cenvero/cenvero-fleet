@@ -100,6 +100,8 @@ internal static unsafe partial class Native
     // For the pictures of the screens.
     [LibraryImport("dwmapi")]
     public static partial int DwmGetWindowAttribute(nint window, uint attribute, out Rect value, uint size);
+    [LibraryImport("user32.dll")]
+    public static partial uint GetGuiResources(nint process, uint kind);
     [LibraryImport("user32")]
     public static partial nint GetDC(nint window);
     [LibraryImport("user32")]

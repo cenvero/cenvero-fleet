@@ -9,14 +9,16 @@
 //	fleet-setup install [--dir FOLDER] [--for VERSION] [--channel stable|beta]
 //	fleet-setup app-check --current VERSION --state FOLDER [--channel ...]
 //	fleet-setup app-update --current VERSION --state FOLDER --app PATH [--channel ...]
-//	fleet-setup app-finish --app PATH --pid PID [--start PROGRAM]
+//	fleet-setup app-ready --app PATH --state FOLDER
+//	fleet-setup app-finish --app PATH --state FOLDER --pid PID [--start PROGRAM]
 //
 // Without --channel a stable version looks for stable ones only, and a trial
 // version (1.2.0-beta.1, given with --current or --for) for the newest of both.
 //
 // app-update leaves the new version ready. On macOS it is in place at once; on
 // Windows app-finish, started from a copy outside the app's folder, puts it
-// there when the app has ended, and starts it.
+// there when the app has ended, and starts it. app-ready tells whether one
+// waits. Both take only what app-update has noted in the private folder.
 package main
 
 import (
@@ -44,13 +46,13 @@ type line struct {
 func main() { os.Exit(run(os.Args[1:])) }
 
 func run(args []string) int {
-	commands := map[string]func(context.Context, []string, func(line)) (line, error){"install": install, "app-check": appCheck, "app-update": appUpdate, "app-finish": appFinish}
+	commands := map[string]func(context.Context, []string, func(line)) (line, error){"install": install, "app-check": appCheck, "app-update": appUpdate, "app-ready": appReady, "app-finish": appFinish}
 	var command func(context.Context, []string, func(line)) (line, error)
 	if len(args) > 0 {
 		command = commands[args[0]]
 	}
 	if command == nil {
-		fmt.Fprintln(os.Stderr, "usage: fleet-setup install|app-check|app-update|app-finish [options]")
+		fmt.Fprintln(os.Stderr, "usage: fleet-setup install|app-check|app-update|app-ready|app-finish [options]")
 		return 2
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -112,18 +114,31 @@ func appUpdate(ctx context.Context, args []string, say func(line)) (line, error)
 		return line{App: &release}, err
 	}
 	say(line{Stage: update.StageInstall})
-	return line{App: &release}, appswap.Replace(ctx, *app, archive, release.Version)
+	return line{App: &release}, appswap.Replace(ctx, *app, archive, release.Version, opts.StateDir)
+}
+
+// appReady tells which version waits beside the app and may take its place.
+func appReady(_ context.Context, args []string, _ func(line)) (line, error) {
+	flags := flag.NewFlagSet("fleet-setup app-ready", flag.ContinueOnError)
+	app := flags.String("app", "", "the app to replace")
+	state := flags.String("state", "", "private folder with the record of the update")
+	if err := flags.Parse(args); err != nil {
+		return line{}, err
+	}
+	version, err := appswap.Prepared(*app, *state)
+	return line{App: &update.AppRelease{Version: version, Available: version != ""}}, err
 }
 
 func appFinish(ctx context.Context, args []string, _ func(line)) (line, error) {
 	flags := flag.NewFlagSet("fleet-setup app-finish", flag.ContinueOnError)
 	app := flags.String("app", "", "the app to replace")
+	state := flags.String("state", "", "private folder with the record of the update")
 	pid := flags.Int("pid", 0, "process of the running app, which is waited for")
 	start := flags.String("start", "", "program to start afterwards")
 	if err := flags.Parse(args); err != nil {
 		return line{}, err
 	}
-	err := appswap.Finish(ctx, *app, *pid)
+	err := appswap.Finish(ctx, *app, *state, *pid)
 	if *start != "" { // the old version when the new one did not make it
 		err = errors.Join(err, exec.Command(*start).Start()) // #nosec G204 -- the app names itself
 	}

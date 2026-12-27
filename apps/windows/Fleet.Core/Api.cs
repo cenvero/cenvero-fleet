@@ -225,6 +225,8 @@ public sealed class Condition
 {
     public string Label { get; set => field = value ?? ""; } = "";
     public string Value { get; set => field = value ?? ""; } = "";
+    /// <summary>It is something one could type.</summary>
+    public bool Code { get; set; }
 }
 
 public sealed class ApprovalRun
@@ -395,4 +397,6 @@ public sealed class ErrorDetail
     /// <summary>The step of a playbook it is about, from 0, and the field in it.</summary>
     public int? Step { get; set; }
     public string? Field { get; set; }
+    /// <summary>What a yes would agree to.</summary>
+    public List<Condition>? Conditions { get; set; }
 }

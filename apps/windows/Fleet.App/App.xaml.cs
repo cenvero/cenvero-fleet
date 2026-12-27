@@ -14,7 +14,7 @@ public sealed partial class App : Application
     {
         UnhandledException += (_, args) =>
         {
-            Log.Write("unexpected", args.Exception);
+            Log.Write(Script.Active ? $"unexpected, {Snapshots.Scene}, {args.Message}" : "unexpected", args.Exception);
             if (Script.Active) Native.End(1);
             // A problem in one place should not take the terminals of all others with it.
             args.Handled = window is not null;
@@ -56,6 +56,7 @@ public sealed partial class App : Application
     {
         window.Activate();
         await Task.Delay(1500);
+        await window.Updater.Resume();
         File.AppendAllText(file, $"{Updater.InFolder} {window.Updater.Phase}\n");
         if (window.Updater.Phase == UpdatePhase.Installed) window.Restart(); else window.Quit();
     }

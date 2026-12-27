@@ -44,14 +44,15 @@ public sealed partial class SummaryPanel : UserControl, IDrawn
         var day = facts?.Day;
         var metrics = facts?.Detail?.Metrics ?? facts?.Detail?.Server.Metrics;
         var (from, to) = facts is { Day: not null } ? (facts.From, facts.To) : (main.Model.Now.AddDays(-1), main.Model.Now);
-        void Draw(Chart chart, double? value, double limit, IReadOnlyList<double?>? series, string words)
+        var limits = main.Model.Limits;
+        void Draw(Chart chart, double? value, Limit limit, IReadOnlyList<double?>? series, string words)
         {
             var reading = Reading.Of(value, limit, series);
             chart.Show(reading, series, from, to, words);
         }
-        Draw(Disk, server?.Disk, Limits.Disk, day?.Disk, metrics is { DiskUsedBytes: > 0 and var used, DiskTotalBytes: > 0 and var total } ? Of(Numbers.Bytes(used), Numbers.Bytes(total)) : "");
-        Draw(Cpu, server?.Cpu, Limits.Cpu, day?.Load, server?.Cpu is null ? "" : Wording.Course(day?.Load, server.Cpu));
-        Draw(Memory, server?.Memory, Limits.Memory, day?.Memory, server?.Memory is null ? "" : Wording.Course(day?.Memory, server.Memory));
+        Draw(Disk, server?.Disk, limits.Disk, day?.Disk, metrics is { DiskUsedBytes: > 0 and var used, DiskTotalBytes: > 0 and var total } ? Of(Numbers.Bytes(used), Numbers.Bytes(total)) : "");
+        Draw(Cpu, server?.Cpu, limits.Cpu, day?.Load, server?.Cpu is null ? "" : Wording.Course(day?.Load, server.Cpu));
+        Draw(Memory, server?.Memory, limits.Memory, day?.Memory, server?.Memory is null ? "" : Wording.Course(day?.Memory, server.Memory));
 
         var all = facts?.Services;
         List<Api.Service> services = [.. (facts?.Telling ?? []).Take(Most)];

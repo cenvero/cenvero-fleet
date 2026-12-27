@@ -22,6 +22,8 @@ internal static class Fields
         var box = new TextBox { Text = now.ReplaceLineEndings("\r"), PlaceholderText = hint, IsSpellCheckEnabled = !isCode && isLong, AcceptsReturn = isLong, TextWrapping = isLong ? TextWrapping.Wrap : TextWrapping.NoWrap };
         if (isLong) (box.MinHeight, box.MaxHeight) = (76, 300);
         if (isCode) (box.FontFamily, box.FontSize) = ((Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources["Mono"], 12.5);
+        // The font of code sits higher in its line.
+        if (isCode && !isLong) box.Padding = new Thickness(9, 6, 9, 3);
         AutomationProperties.SetName(box, name);
         box.TextChanged += (_, _) => set(box.Text.ReplaceLineEndings("\n"));
         return box;
@@ -43,7 +45,11 @@ internal static class Fields
         var list = new ComboBox { PlaceholderText = "Choose", MinWidth = 160 };
         foreach (var choice in choices) list.Items.Add(new ComboBoxItem { Content = choice.Title, Tag = choice.Id });
         list.SelectedItem = list.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == now);
-        list.SelectionChanged += (_, _) => { if (list.SelectedItem is ComboBoxItem { Tag: string id }) set(id); };
+        // What is chosen may replace the list itself, so it has to be shut by then.
+        var picked = false;
+        void Tell() { picked = false; if (list.SelectedItem is ComboBoxItem { Tag: string id }) set(id); }
+        list.SelectionChanged += (_, _) => { if (list.IsDropDownOpen) picked = true; else Tell(); };
+        list.DropDownClosed += (_, _) => { if (picked) Tell(); };
         AutomationProperties.SetName(list, name);
         return list;
     }

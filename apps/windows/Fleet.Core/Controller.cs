@@ -50,21 +50,27 @@ public sealed class Controller(string program)
     }
 
     /// <summary>
-    /// The first program there is, or null. One that somebody else could have
-    /// changed is not used and not passed over either: that would hide it.
-    /// The variable FLEET_PROGRAM comes before all places.
+    /// The first program that can be trusted, or null when there is none at all.
+    /// One that somebody else could have changed is passed over, as a good one
+    /// may come after it. Chosen comes before all others; the variable
+    /// FLEET_PROGRAM can name it.
     /// </summary>
-    public static Controller? Find(IEnumerable<string>? places = null)
+    public static Controller? Find(IEnumerable<string>? places = null, string? chosen = null)
     {
-        var chosen = Environment.GetEnvironmentVariable("FLEET_PROGRAM");
-        IEnumerable<string> all = places ?? (string.IsNullOrEmpty(chosen) ? Places() : [chosen, .. Places()]);
-        foreach (var place in all)
+        if (places is null && chosen is null) chosen = Environment.GetEnvironmentVariable("FLEET_PROGRAM");
+        string? doubtful = null;
+        foreach (var place in (IEnumerable<string>)(string.IsNullOrEmpty(chosen) ? places ?? Places() : [chosen, .. places ?? Places()]))
         {
             if (!File.Exists(place)) continue;
-            return Trust.OnlyOursToChange(place) ? new Controller(place) : throw new ControllerProblem(ProblemKind.Untrusted, place);
+            if (Trust.OnlyOursToChange(place)) return new Controller(place);
+            if (place == chosen) throw new ControllerProblem(ProblemKind.Untrusted, place);
+            doubtful ??= place;
         }
-        return null;
+        return doubtful is null ? null : throw new ControllerProblem(ProblemKind.Untrusted, doubtful);
     }
+
+    /// <summary>How to update a program that WinGet looks after; it would not let the program replace itself.</summary>
+    public string? UpdatedWith => WinGet.Owns(Program) ? WinGet.Upgrade : null;
 
     /// <summary>Makes sure the daemon runs, and says where to reach it.</summary>
     public Task<ControllerState> Connect(CancellationToken stop = default) => Ask(["app", "connect", "--json"], stop);

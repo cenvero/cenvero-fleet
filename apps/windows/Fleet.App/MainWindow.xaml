@@ -27,6 +27,9 @@
             <KeyboardAccelerator Key="Number4" Invoked="PageKey" Modifiers="Control" />
             <KeyboardAccelerator Key="Number5" Invoked="PageKey" Modifiers="Control" />
             <KeyboardAccelerator Key="Number6" Invoked="PageKey" Modifiers="Control" />
+            <KeyboardAccelerator Key="Number7" Invoked="PageKey" Modifiers="Control" />
+            <KeyboardAccelerator Key="Number8" Invoked="PageKey" Modifiers="Control" />
+            <KeyboardAccelerator Key="Number9" Invoked="PageKey" Modifiers="Control" />
             <KeyboardAccelerator Key="Left" Invoked="BackKey" Modifiers="Menu" />
             <KeyboardAccelerator Key="Right" Invoked="ForwardKey" Modifiers="Menu" />
         </Grid.KeyboardAccelerators>
@@ -70,8 +73,15 @@
                             <TextBlock x:Name="SearchKeyText" Grid.Column="2" VerticalAlignment="Center" Style="{StaticResource Quiet}" FontSize="11" Text="Ctrl+K" />
                         </Grid>
                     </Button>
-                    <Button Width="28" Padding="0" Height="28" Margin="4,0,0,0" HorizontalContentAlignment="Center" Click="AddClicked" Style="{StaticResource QuietButton}" AutomationProperties.Name="Add a server" ToolTipService.ToolTip="Add a server (Ctrl+N)">
+                    <Button Width="28" Padding="0" Height="28" Margin="4,0,0,0" HorizontalContentAlignment="Center" Style="{StaticResource QuietButton}" AutomationProperties.Name="Add" ToolTipService.ToolTip="Add a server, a playbook or a tunnel">
                         <FontIcon FontSize="14" Glyph="&#xE710;" />
+                        <Button.Flyout>
+                            <MenuFlyout Opening="AddOpening" Placement="BottomEdgeAlignedRight">
+                                <MenuFlyoutItem Click="AddClicked" KeyboardAcceleratorTextOverride="Ctrl+N" Text="Server…" />
+                                <MenuFlyoutItem x:Name="AddPlaybook" Click="AddPlaybookClicked" Text="Playbook" />
+                                <MenuFlyoutItem x:Name="AddTunnel" Click="AddTunnelClicked" Text="Tunnel" />
+                            </MenuFlyout>
+                        </Button.Flyout>
                     </Button>
                     <Button x:Name="SideButton" Width="28" Padding="0" Height="28" HorizontalContentAlignment="Center" Click="ToggleSide" Style="{StaticResource QuietButton}" AutomationProperties.Name="Details" ToolTipService.ToolTip="Show or hide the details">
                         <Viewbox Width="16" Height="16">
@@ -135,9 +145,19 @@
                                 <FontIcon Glyph="&#xE8B7;" />
                             </NavigationViewItem.Icon>
                         </NavigationViewItem>
-                        <NavigationViewItem x:Name="PlaybooksItem" Content="Automation" Tag="playbooks">
+                        <NavigationViewItem x:Name="TunnelsItem" Content="Tunnels" Tag="tunnels">
+                            <NavigationViewItem.Icon>
+                                <FontIcon Glyph="&#xE71B;" />
+                            </NavigationViewItem.Icon>
+                        </NavigationViewItem>
+                        <NavigationViewItem x:Name="PlaybooksItem" Content="Automation" Tag="automation">
                             <NavigationViewItem.Icon>
                                 <FontIcon Glyph="&#xE9F5;" />
+                            </NavigationViewItem.Icon>
+                        </NavigationViewItem>
+                        <NavigationViewItem x:Name="SecurityItem" Content="Security" Tag="security">
+                            <NavigationViewItem.Icon>
+                                <FontIcon Glyph="&#xEA18;" />
                             </NavigationViewItem.Icon>
                         </NavigationViewItem>
                         <NavigationViewItemHeader x:Name="GroupsHeader" Content="Groups" Loaded="HeaderLoaded" />
@@ -152,12 +172,15 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <Border x:Name="Banner" Grid.ColumnSpan="2" Height="40" Padding="20,0,16,0" Background="{ThemeResource AmberWash}" BorderBrush="{ThemeResource Line}" BorderThickness="0,0,0,1" Visibility="Collapsed">
-                            <StackPanel Orientation="Horizontal" Spacing="9">
-                                <c:StatusSign Health="Attention" />
-                                <TextBlock x:Name="BannerText" VerticalAlignment="Center" Style="{StaticResource Plain}" AutomationProperties.LiveSetting="Polite" />
-                            </StackPanel>
-                        </Border>
+                        <StackPanel Grid.ColumnSpan="2">
+                            <v:GuardBars x:Name="Guards" />
+                            <Border x:Name="Banner" Height="40" Padding="20,0,16,0" Background="{ThemeResource AmberWash}" BorderBrush="{ThemeResource Line}" BorderThickness="0,0,0,1" Visibility="Collapsed">
+                                <StackPanel Orientation="Horizontal" Spacing="9">
+                                    <c:StatusSign Health="Attention" />
+                                    <TextBlock x:Name="BannerText" VerticalAlignment="Center" Style="{StaticResource Plain}" AutomationProperties.LiveSetting="Polite" />
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
                         <!-- All pages that were shown stay here, and one of them is seen -->
                         <Grid x:Name="Pages" Grid.Row="1" />
                         <Border x:Name="Side" Grid.Row="1" Grid.Column="1" Width="306" Background="{ThemeResource Canvas}" BorderBrush="{ThemeResource Line}" BorderThickness="1,0,0,0">
@@ -190,6 +213,10 @@
                                         <TextBlock x:Name="WaitingText" Style="{StaticResource Plain}" Foreground="{ThemeResource InkText2}" FontSize="12.5" />
                                     </Button>
                                     <Rectangle x:Name="WaitingLine" Width="1" Fill="{ThemeResource Line}" />
+                                    <Button x:Name="TunnelsButton" Height="27" Padding="12,0" Click="ShowTunnels" CornerRadius="0" Style="{StaticResource QuietButton}">
+                                        <TextBlock x:Name="TunnelsText" Style="{StaticResource Plain}" Foreground="{ThemeResource InkText2}" FontSize="12.5" />
+                                    </Button>
+                                    <Rectangle x:Name="TunnelsLine" Width="1" Fill="{ThemeResource Line}" />
                                     <TextBlock x:Name="ProgressText" Margin="12,0" VerticalAlignment="Center" Style="{StaticResource Plain}" Foreground="{ThemeResource InkText2}" FontSize="12.5" AutomationProperties.LiveSetting="Polite" />
                                 </StackPanel>
                                 <TextBlock x:Name="AgeText" Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource Quiet}" FontSize="12.5" Typography.NumeralAlignment="Tabular" ToolTipService.ToolTip="When the newest readings came in" />

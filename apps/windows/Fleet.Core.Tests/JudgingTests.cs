@@ -23,10 +23,14 @@ public sealed class JudgingTests
         Assert.NotNull(range);
         Assert.InRange(range.Value.Low, 0.31, 0.33);
         Assert.InRange(range.Value.High, 0.46, 0.49);
-        Assert.True(new Reading(0.91, Limits.Disk).IsHigh);
-        Assert.False(new Reading(null, Limits.Disk).IsHigh);
-        Assert.Equal("91%, above the limit of 85%, usually 58% to 63%", new Reading(0.91, 0.85, (0.58, 0.63)).Words);
-        Assert.Equal("no reading", new Reading(null, 0.85).Words);
+        Assert.True(new Reading(0.91, Limits.Usual.Disk) is { IsHigh: true, IsUrgent: false });
+        Assert.False(new Reading(null, Limits.Usual.Disk).IsHigh);
+        Assert.True(new Reading(0.85, Limits.Usual.Disk).IsHigh);
+        Assert.False(new Reading(0.849, Limits.Usual.Disk).IsHigh);
+        Assert.True(new Reading(0.95, Limits.Usual.Disk).IsUrgent);
+        Assert.Equal("96%, above the limit of 95%", new Reading(0.96, Limits.Usual.Disk).Words);
+        Assert.Equal("91%, above the limit of 85%, usually 58% to 63%", new Reading(0.91, Limits.Usual.Disk, (0.58, 0.63)).Words);
+        Assert.Equal("no reading", new Reading(null, Limits.Usual.Disk).Words);
     }
 
     [Fact]

@@ -23,7 +23,7 @@ import (
 // verified by the caller; here the app inside must be the same app, of the
 // version that was announced, with an intact code signature by the same
 // developer.
-func Replace(ctx context.Context, app string, archive []byte, version string) (err error) {
+func Replace(ctx context.Context, app string, archive []byte, version, _ string) (err error) {
 	info, err := os.Lstat(app)
 	if err != nil {
 		return err
@@ -60,7 +60,10 @@ func Replace(ctx context.Context, app string, archive []byte, version string) (e
 }
 
 // Finish has nothing left to do on macOS: Replace did it all.
-func Finish(context.Context, string, int) error { return nil }
+func Finish(context.Context, string, string, int) error { return nil }
+
+// Prepared has nothing to tell on macOS: no update ever waits beside the app.
+func Prepared(string, string) (string, error) { return "", nil }
 
 func onlyApp(dir string) (string, error) {
 	entries, err := os.ReadDir(dir)

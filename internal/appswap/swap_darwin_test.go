@@ -60,7 +60,7 @@ func TestReplaceChangesTheAppInOneStep(t *testing.T) {
 	folder := t.TempDir()
 	app := makeApp(t, folder, "org.example.fleet", "1.0.0")
 	next := zipped(t, makeApp(t, t.TempDir(), "org.example.fleet", "1.1.0"))
-	if err := Replace(context.Background(), app, next, "v1.1.0"); err != nil {
+	if err := Replace(context.Background(), app, next, "v1.1.0", ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := versionOf(t, app); got != "1.1.0" {
@@ -86,7 +86,7 @@ func TestReplaceRefusesWhatIsNotTheNextVersion(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			folder := t.TempDir()
 			app := makeApp(t, folder, "org.example.fleet", "1.0.0")
-			if err := Replace(context.Background(), app, archive, "v1.1.0"); err == nil {
+			if err := Replace(context.Background(), app, archive, "v1.1.0", ""); err == nil {
 				t.Error("it was put in place")
 			}
 			if got := versionOf(t, app); got != "1.0.0" {

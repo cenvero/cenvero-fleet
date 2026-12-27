@@ -19,6 +19,9 @@ public sealed class FleetError(int status, string code, string message, string? 
     public int? Step { get; init; }
     public string? Field { get; init; }
 
+    /// <summary>What a yes would agree to, when the daemon asks for one.</summary>
+    public IReadOnlyList<Api.Condition> Conditions { get; init; } = [];
+
     /// <summary>The policy wants a yes first. The two parts of the API spell it differently.</summary>
     public bool WantsConfirmation => Code is "confirm-required" or "confirm_required";
 

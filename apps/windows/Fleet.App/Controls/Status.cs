@@ -128,13 +128,13 @@ public sealed partial class Gauge : Grid, IDrawn
     {
         var now = Reading;
         bar.Visibility = now.Value is null ? Visibility.Collapsed : Visibility.Visible;
-        var ink = Paint.Brush(now.IsHigh ? "InkAmber" : now.Value is null ? "InkText3" : "InkText");
+        var ink = Paint.Brush(now.Ink(now.Value is null ? "InkText3" : "InkText"));
         number.Foreground = ink;
         glide.To(now.Value ?? 0, atOnce: !IsLoaded || now.Value is null || Environment.TickCount64 - since < 100);
         if (now.Value is null) return;
         (track.Fill, usual.Fill, limit.Fill) = (Paint.Brush("Track"), Paint.Brush("Track"), Paint.Brush("InkText3"));
         value.Fill = now.IsHigh ? ink : Paint.Brush("InkText2");
-        Canvas.SetLeft(limit, Math.Round(Math.Clamp(now.Limit, 0, 1) * Long));
+        Canvas.SetLeft(limit, Math.Round(Math.Clamp(now.Limit.Warning, 0, 1) * Long));
         usual.Visibility = now.Usual is null ? Visibility.Collapsed : Visibility.Visible;
         if (now.Usual is not { } range) return;
         Canvas.SetLeft(usual, range.Low * Long);
@@ -279,7 +279,7 @@ public sealed partial class Chart : Grid, IDrawn
     private void Head()
     {
         roll.To(Reading.Value ?? 0, atOnce: !IsLoaded || Reading.Value is null);
-        value.Foreground = Paint.Brush(Reading.IsHigh ? "InkAmber" : Reading.Value is null ? "InkText3" : "InkText");
+        value.Foreground = Paint.Brush(Reading.Ink(Reading.Value is null ? "InkText3" : "InkText"));
         more.Text = about;
     }
 
@@ -293,10 +293,10 @@ public sealed partial class Chart : Grid, IDrawn
             var y = Math.Min(High - 0.5, Math.Round(High * i / 4) + 0.5);
             plot.Children.Add(new Line { X2 = width, Y1 = y, Y2 = y, Stroke = Paint.Brush("Line"), StrokeThickness = 1 });
         }
-        var ink = Paint.Brush(Reading.IsHigh ? "InkAmber" : "InkText2");
+        var ink = Paint.Brush(Reading.Ink("InkText2"));
         if (Reading.IsHigh)
         {
-            var y = Math.Round(High * (1 - Reading.Limit)) + 0.5;
+            var y = Math.Round(High * (1 - Reading.Limit.Warning)) + 0.5;
             plot.Children.Add(new Line { X2 = width, Y1 = y, Y2 = y, Stroke = ink, StrokeThickness = 1, StrokeDashArray = [3, 3], Opacity = 0.7 });
         }
         if (Series.Count > 1 && Series.Any(v => v is not null))

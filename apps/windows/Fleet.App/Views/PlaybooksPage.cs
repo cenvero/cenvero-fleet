@@ -8,7 +8,7 @@ using Microsoft.Windows.Storage.Pickers;
 namespace Fleet.App.Views;
 
 /// <summary>Work that is written down once and done on many servers: Fleet's own playbooks, which work at once, and those of Ansible.</summary>
-public sealed partial class PlaybooksPage : UserControl, IPlace, IDrawn
+public sealed partial class PlaybooksPage : UserControl, IPart, IDrawn
 {
     private const string Asks = "Waits for your answer";
     private readonly MainWindow main = MainWindow.Current;
@@ -172,6 +172,7 @@ public sealed partial class PlaybooksPage : UserControl, IPlace, IDrawn
         return all;
     }
 
+    void IPart.Make() => Make();
     internal void Make()
     {
         (making, sheet.Picked) = (true, null);

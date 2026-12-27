@@ -25,6 +25,8 @@ public sealed partial class WelcomeView : UserControl, Controls.IDrawn
         NoteText.Visibility = setup.Kind == SetupKind.Missing ? Visibility.Visible : Visibility.Collapsed;
         MainButton.Content = setup.Button;
         MainButton.Visibility = setup.Button is null ? Visibility.Collapsed : Visibility.Visible;
+        CommandPlace.Visibility = setup.Command is null ? Visibility.Collapsed : Visibility.Visible;
+        CommandPlace.Content = setup.Command is { } command ? Command(command) : null;
         Busy.IsActive = setup.Kind == SetupKind.Looking;
         Steps.Children.Clear();
         if (setup.Kind != SetupKind.Installing) return;
@@ -40,6 +42,18 @@ public sealed partial class WelcomeView : UserControl, Controls.IDrawn
             });
             Steps.Children.Add(line);
         }
+    }
+
+    /// <summary>A command to take to a terminal.</summary>
+    private static Border Command(string text)
+    {
+        var copy = Inputs.Copy(text, "Copy", "BareButton");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(copy, "Copy the command");
+        return new Border
+        {
+            Style = Drawn.Style("FieldBox"), Padding = new Thickness(12, 4, 4, 4),
+            Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { new TextBlock { Text = text, Style = Drawn.Style("Code"), IsTextSelectionEnabled = true, VerticalAlignment = VerticalAlignment.Center }, copy } },
+        };
     }
 
     private void Continue(object sender, RoutedEventArgs args) => Continued?.Invoke();
