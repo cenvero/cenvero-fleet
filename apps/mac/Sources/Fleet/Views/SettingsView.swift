@@ -153,5 +153,5 @@ struct Explained<Control: View>: View {
 /// never asked where the window is drawn.
 private enum LoginItem {
     @concurrent static func status() async -> SMAppService.Status { SMAppService.mainApp.status }
-    @concurrent static func set(_ on: Bool) async throws { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } }
+    @concurrent static func set(_ on: Bool) async throws { if on { try SMAppService.mainApp.register() } else { try await SMAppService.mainApp.unregister() } }
 }

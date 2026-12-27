@@ -47,8 +47,8 @@ public struct Controller: Sendable {
 
     /// How to update a program that a package manager put here; it would not
     /// let the program replace itself.
-    public var updatedWith: String? {
-        program.resolvingSymlinksInPath().path.contains("/Cellar/") ? "brew update && brew upgrade cenvero-fleet" : nil
+    public static func updateCommand(for program: String) -> String? {
+        URL(filePath: program).resolvingSymlinksInPath().path.contains("/Cellar/") ? "brew update && brew upgrade cenvero-fleet" : nil
     }
 
     /// Whether only the user, root and the administrators of this Mac can have

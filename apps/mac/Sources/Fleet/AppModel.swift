@@ -315,7 +315,7 @@ final class AppModel {
                 default: throw Controller.Problem.failed(state.message ?? "")
                 }
             } catch Controller.Problem.untrusted(let path) { setup = .untrusted(path); return
-            } catch Controller.Problem.tooOld(let path) { setup = .tooOld(command: Controller(program: URL(filePath: path)).updatedWith); return
+            } catch Controller.Problem.tooOld(let path) { setup = .tooOld(command: Controller.updateCommand(for: path)); return
             } catch Controller.Problem.failed(let message) { lost(message)
             } catch is CancellationError { return
             } catch { lost(error.localizedDescription) }
