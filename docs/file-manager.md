@@ -173,7 +173,10 @@ missing variable in a unit file can't turn the limit off.
 
 Without `--file-root`, the agent still refuses to create, replace, edit, rename or
 delete something through a symlink that belongs to another, non-root user. Such a link
-could lead a root agent anywhere. Use the real path instead.
+could lead a root agent anywhere. Use the real path instead. When an edit also sets the
+owner or the permissions of a file, as the file step of a [playbook](playbooks.md#a-file) does,
+the agent is stricter, with `--file-root` too: it follows a link only when nobody else can put
+another one in its place.
 
 Abandoned upload temp files (`<name>.fleet-<id>.part`) left by interrupted
 transfers are reaped automatically (after 24h) when a new upload to the same
@@ -241,8 +244,9 @@ editor does. It is built to be safe to hand to an AI agent:
   `--undo` writes an in-place edit back in place.
 - **Undo.** The previous version of every edited file is kept on the controller
   (`data/edit-history`, 10 versions per file by default — `fleet config set
-  edit-backups N`, 0 turns it off). `--undo` restores it, but only while the file is
-  still exactly what that edit produced (`--undo --force` restores it anyway);
+  edit-backups N`, 0 turns it off). `--undo` restores it with the owner and the permissions
+  it had, but only while the file still has the content that edit produced
+  (`--undo --force` restores it anyway);
   `--history` lists what is kept. The kept
   versions are plain copies in the controller's owner-only config directory (and so
   in `fleet config backup` archives): if the files you edit hold secrets you do not

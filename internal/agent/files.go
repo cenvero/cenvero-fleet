@@ -62,7 +62,7 @@ type FileManager interface {
 // agent implements. They are advertised in the hello so controllers only use
 // them where supported.
 func fileCapabilities() []string {
-	return []string{
+	caps := []string{
 		proto.CapabilityFileChunkDigests,
 		proto.CapabilityFilePut,
 		proto.CapabilityFileReadStat,
@@ -71,6 +71,10 @@ func fileCapabilities() []string {
 		proto.CapabilityFileEdit,
 		proto.CapabilityFileModeSet,
 	}
+	if editsSetOwner {
+		caps = append(caps, proto.CapabilityFileEditAttributes, proto.CapabilityFileEditUndo)
+	}
+	return caps
 }
 
 // chunkRecord is a byte range of an upload's temp file whose content this
@@ -274,6 +278,8 @@ type fileManager struct {
 	now func() time.Time
 	// sweep, while uploads are open, runs evictIdleUploads.
 	sweep *time.Timer
+	// kept is the folder for the files that edits keep for an undo.
+	kept string
 }
 
 func (m *fileManager) clock() time.Time {
@@ -357,7 +363,13 @@ func defaultFileManager() FileManager {
 // process-wide singleton (defaultFileManager); tests use this to get isolated
 // upload state.
 func NewFileManager() FileManager {
-	return &fileManager{active: make(map[string]*activeUpload), opening: make(map[string]struct{})}
+	return NewFileManagerKeeping(keptEditsFolder)
+}
+
+// NewFileManagerKeeping is NewFileManager with another folder for the files that
+// its edits keep for an undo.
+func NewFileManagerKeeping(folder string) FileManager {
+	return &fileManager{active: make(map[string]*activeUpload), opening: make(map[string]struct{}), kept: folder}
 }
 
 // ---- buffers ----
@@ -614,7 +626,18 @@ func resolveParentDir(dir string) (string, *RPCError) {
 	if linkOwnerTrusted == nil {
 		return evalExistingPrefix(dir), nil
 	}
-	requireTrusted := len(allowedFileRoots) == 0
+	return resolveLinks(dir, func(link os.FileInfo, _ string) string {
+		if len(allowedFileRoots) > 0 || linkOwnerTrusted(link) {
+			return ""
+		}
+		return "is a symlink owned by another user"
+	})
+}
+
+// resolveLinks resolves the symlinks in dir as resolveParentDir says. refuse is
+// asked about every link and the folder it is in, and says what is wrong with
+// following it.
+func resolveLinks(dir string, refuse func(link os.FileInfo, folder string) string) (string, *RPCError) {
 	vol := filepath.VolumeName(dir)
 	resolved := vol + string(filepath.Separator)
 	pending := splitPathComponents(dir[len(vol):])
@@ -644,8 +667,8 @@ func resolveParentDir(dir string) (string, *RPCError) {
 			resolved = next
 			continue
 		}
-		if requireTrusted && !linkOwnerTrusted(info) {
-			return "", &RPCError{Code: "invalid_path", Message: fmt.Sprintf("%s is a symlink owned by another user; give the real path instead", next)}
+		if why := refuse(info, resolved); why != "" {
+			return "", &RPCError{Code: "invalid_path", Message: fmt.Sprintf("%s %s; give the real path instead", next, why)}
 		}
 		if links++; links > maxPathLinks {
 			return "", &RPCError{Code: "invalid_path", Message: "too many levels of symbolic links"}

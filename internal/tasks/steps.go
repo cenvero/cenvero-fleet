@@ -288,18 +288,14 @@ func ReadStatus(out Output) (status int, problem string) {
 	return status, ""
 }
 
-// SetOwner is the command that gives a file to a user, a group or both.
+// SetOwner is the command that giving a file to a user, a group or both amounts
+// to. It is what the command policy is asked about, and is not run: the agent
+// does it to the file it has opened (proto.FileEditPayload), as a command would
+// do it to whatever has the name by then.
 func SetOwner(owner, group, path string) string {
 	who := owner
 	if group != "" {
 		who += ":" + group
 	}
 	return "chown -- " + shQuote(who) + " " + shQuote(path)
-}
-
-// OwnerNumbers is the command that prints the numbers of a file's owner and
-// group.
-func OwnerNumbers(path string) string {
-	p := shQuote(path)
-	return "stat -L -c '%u %g' -- " + p + " 2>/dev/null || stat -L -f '%u %g' " + p
 }

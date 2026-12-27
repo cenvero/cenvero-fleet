@@ -244,6 +244,9 @@ func NewRootCommand() *cobra.Command {
 			})
 		},
 	})
+	if undo := newUndoEditCommand(); undo != nil {
+		root.AddCommand(undo)
+	}
 	return root
 }
 

@@ -98,10 +98,15 @@ The code that Ansible generates for a task can't be judged command by command, a
 - `--require-approval` stages the run. `fleet approve <id>` shows it and starts it. The
   approval is for the tags the servers had, which decide their groups, and for
   exactly the content the project folder had: the folder is copied, the copy
-  is compared with the checksum in the request, and the copy is what runs. Files that such a
-  run writes next to the playbook are therefore gone afterwards; write to an absolute path.
+  is compared with the checksum in the request, and the copy is what runs. No program of
+  Ansible is started before that, not even to ask for its version, and none in the folder
+  itself. Files that such a run writes next to the playbook are therefore gone afterwards;
+  write to an absolute path.
   Roles and collections from elsewhere, such as `~/.ansible/roles`, are not covered by the
-  approval. Keep what matters in the project (`roles/`, `collections/`).
+  approval. Keep what matters in the project (`roles/`, `collections/`), and name it by a
+  relative path: a whole path leads to the folder itself and not to the copy. In
+  `ansible.cfg` that is refused (`ANSIBLE_*` variables with such a path are understood), but in
+  a playbook or a role Fleet can't see it.
 - A **scoped token** can only request runs, for servers in its scope, and an operator has to
   approve them. A playbook can run things on the controller too, so a scope could not hold it.
 - Ansible reaches the servers through a private program that works only while the run is

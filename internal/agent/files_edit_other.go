@@ -17,7 +17,7 @@ func checkEditWritable(*os.Root, string) *RPCError { return nil }
 
 // preserveMetadata refuses: this platform has no way to carry a file's
 // ownership over to its replacement, so editing is not offered here.
-func preserveMetadata(_, _ *os.File, _ os.FileInfo) ([]string, *RPCError) {
+func preserveMetadata(_, _ *os.File, _ os.FileInfo, _ newAttributes) ([]string, *RPCError) {
 	return nil, &RPCError{Code: "unsupported_platform", Message: "file.edit cannot preserve file metadata on this platform"}
 }
 

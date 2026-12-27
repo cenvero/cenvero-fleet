@@ -53,13 +53,13 @@ jobs:
         run: go test -count=1 -run '^TestScaleSmoke100ReverseAgents$' ./internal/core
         env:
           FLEET_RUN_SCALE_TEST: "1"
-      # These skip without root: they need files of another user, a mount or a
+      # These skip without root: they need another user, a mount or a
       # file capability. Only they run as root.
       - name: Root-only tests of file operations
         run: |
           go test -c -o "${RUNNER_TEMP}/agent.test" ./internal/agent
           cd internal/agent
-          sudo "${RUNNER_TEMP}/agent.test" -test.v -test.run '^(TestEditPreservesSetIDBitsAndOwnerAsRoot|TestEditInPlaceKeepsFileCapability|TestOpenWriteIgnoresSidecarOwnedByAnotherUser|TestEditBindMountedFileNeedsInPlace|TestEditInPlaceRefusesWhenTheDiskIsFull)$'
+          sudo "${RUNNER_TEMP}/agent.test" -test.v -test.run '^(TestEditPreservesSetIDBitsAndOwnerAsRoot|TestEditInPlaceKeepsFileCapability|TestOpenWriteIgnoresSidecarOwnedByAnotherUser|TestEditBindMountedFileNeedsInPlace|TestEditInPlaceRefusesWhenTheDiskIsFull|TestSettingAnOwnerWhileAnotherUserSwapsAsRoot|TestANewOwnerIsTheOnlyOwnerAsRoot|TestTheUndoWhileAnotherUserSwapsAsRoot)$'
           cd ../..
           go test -c -o "${RUNNER_TEMP}/tui.test" ./internal/tui
           go test -c -o "${RUNNER_TEMP}/core.test" ./internal/core

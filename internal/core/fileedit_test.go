@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -447,5 +448,116 @@ func TestEditRemoteFileInPlaceInterruptedWriteCanBeRestored(t *testing.T) {
 	}
 	if items, err := app.EditHistory("loopback", remote); err != nil || len(items) != 0 {
 		t.Fatalf("the restored version is still listed: %+v, %v", items, err)
+	}
+}
+
+// forgetfulEditor is an agent that does not know some fields of an edit, as one
+// from before they were there: it leaves them out without a word.
+type forgetfulEditor struct {
+	agent.FileManager
+	forget func(*proto.FileEditPayload)
+	edits  int
+}
+
+func (e *forgetfulEditor) Edit(ctx context.Context, p proto.FileEditPayload) (proto.FileEditResult, error) {
+	e.edits++
+	e.forget(&p)
+	return e.FileManager.(interface {
+		Edit(context.Context, proto.FileEditPayload) (proto.FileEditResult, error)
+	}).Edit(ctx, p)
+}
+
+func TestEditAttributesNeedAnAgentThatKnowsThem(t *testing.T) {
+	if !testutil.UnixPermissions {
+		t.Skip("files have no owner and mode here")
+	}
+	t.Parallel()
+	old := &forgetfulEditor{FileManager: agent.NewFileManager(), forget: func(p *proto.FileEditPayload) { p.Owner, p.Group, p.SetMode = "", "", false }}
+	app := newEditRig(t, old)
+	remote := filepath.Join(testutil.CanonicalTempDir(t), "app.conf")
+	if err := os.WriteFile(remote, []byte("a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	req := EditRequest{Path: remote, Replace: true, Content: []byte("b\n"), Mode: 0o644, SetMode: true, Owner: "root", DryRun: true}
+	// The hello of this one says that it does know them.
+	if _, err := app.EditRemoteFile("loopback", req); !errors.Is(err, ErrEditAttributesUnsupported) || old.edits != 1 {
+		t.Errorf("%v after %d edits", err, old.edits)
+	}
+	req.DryRun = false
+	if _, err := app.EditRemoteFile("loopback", req); !errors.Is(err, ErrEditAttributesUnsupported) || !strings.Contains(err.Error(), "only the content was written") {
+		t.Errorf("%v", err)
+	}
+	// One that says it does not is not asked at all.
+	plain := newEditRig(t, old)
+	old.edits = 0
+	plain.NetworkDialContext = func(context.Context, string, string) (net.Conn, error) {
+		server := agent.Server{Mode: transport.ModeDirect, HostKeyPath: filepath.Join(plain.ConfigDir, "agent_host_key"),
+			AuthorizedKeysPath: filepath.Join(plain.ConfigDir, "keys", "id_ed25519.pub"), FileManager: old, WithheldCapabilities: []string{proto.CapabilityFileEditAttributes}}
+		clientConn, serverConn := testutil.NewBufferedConnPair("127.0.0.1:40001", "127.0.0.1:2222")
+		go func() { _ = server.ServeConn(serverConn) }()
+		return clientConn, nil
+	}
+	if _, err := plain.EditRemoteFile("loopback", req); !errors.Is(err, ErrEditAttributesUnsupported) || !strings.Contains(err.Error(), "fleet agent update loopback") || old.edits != 0 {
+		t.Errorf("%v after %d edits", err, old.edits)
+	}
+}
+
+func TestEditOfAttributesIsInTheAuditLog(t *testing.T) {
+	if !testutil.UnixPermissions {
+		t.Skip("files have no owner and mode here")
+	}
+	t.Parallel()
+	app := newEditRig(t, agent.NewFileManager())
+	remote := filepath.Join(testutil.CanonicalTempDir(t), "app.conf")
+	if err := os.WriteFile(remote, []byte("a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := app.EditRemoteFile("loopback", EditRequest{Path: remote, Replace: true, Content: []byte("a\n"), Mode: 0o640, SetMode: true})
+	if err != nil || res.Changed || !res.ModeChanged || res.ModeOctal != "0640" || res.BackupID != "" {
+		t.Fatalf("%+v, %v", res, err)
+	}
+	if got := auditDetailsOf(t, app, "file.edit"); len(got) != 1 || !strings.HasPrefix(got[0], remote+" sha256=") || !strings.HasSuffix(got[0], " mode=0640") {
+		t.Errorf("audit entries %q", got)
+	}
+}
+
+// The version from before goes back with who could read it, not into whatever
+// file has the same name and content by then.
+func TestUndoOfAnEditRestoresThePermissions(t *testing.T) {
+	if !testutil.UnixPermissions {
+		t.Skip("files have no owner and mode here")
+	}
+	t.Parallel()
+	app := newEditRig(t, agent.NewFileManager())
+	remote := filepath.Join(testutil.CanonicalTempDir(t), "app.conf")
+	write := func(text string, mode os.FileMode) {
+		t.Helper()
+		_ = os.Remove(remote)
+		if err := os.WriteFile(remote, []byte(text), mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(remote, mode); err != nil { // not subject to the umask
+			t.Fatal(err)
+		}
+	}
+	write("secret\n", 0o600)
+	if _, err := app.EditRemoteFile("loopback", EditRequest{Path: remote, Replace: true, Content: []byte("public\n")}); err != nil {
+		t.Fatal(err)
+	}
+	write("public\n", 0o666)
+	theirs, err := os.Open(remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer theirs.Close()
+	if _, err := app.UndoRemoteEdit("loopback", remote, false); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(remote)
+	if data, _ := os.ReadFile(remote); err != nil || string(data) != "secret\n" || info.Mode() != 0o600 {
+		t.Errorf("%q, %v, %v", data, info, err)
+	}
+	if data, _ := io.ReadAll(theirs); string(data) != "public\n" {
+		t.Errorf("the other file has %q", data)
 	}
 }

@@ -20,6 +20,15 @@ const ActionFileEdit = "file.edit"
 // CapabilityFileEdit is advertised by agents that implement file.edit.
 const CapabilityFileEdit = "file.edit"
 
+// CapabilityFileEditAttributes is advertised by agents that honour Owner, Group
+// and SetMode of FileEditPayload. An older agent would leave them out without a
+// word, so they are only sent to agents that advertise it.
+const CapabilityFileEditAttributes = "file.edit-attributes"
+
+// CapabilityFileEditUndo is advertised by agents that honour UndoID of
+// FileEditPayload.
+const CapabilityFileEditUndo = "file.edit-undo"
+
 // MaxEditFileBytes bounds the size of a file file.edit loads. The agent holds
 // the original and the edited copy in memory, and the original can travel back
 // in the reply for the controller's undo history.
@@ -87,6 +96,23 @@ type FileEditPayload struct {
 	// the original back, and only if that fails too does it answer
 	// "write_incomplete".
 	InPlace bool `json:"in_place,omitempty"`
+	// Owner and Group give the file to a user and a group of the agent's host,
+	// each a name or a number; "" leaves the one the file has. SetMode gives it
+	// exactly the permissions Mode, with the set-uid, set-gid and sticky bits.
+	// The new file has all of it before it gets its name. They need Replace, so
+	// that nobody is given a file whose content the caller does not know, and
+	// they are carried out when the content stays the same too. See
+	// CapabilityFileEditAttributes.
+	Owner   string `json:"owner,omitempty"`
+	Group   string `json:"group,omitempty"`
+	SetMode bool   `json:"set_mode,omitempty"`
+	// UndoID has the agent keep, under this name on its host, the file as it is
+	// when the edit replaces it, or that there was none. FileEditResult.Undo is
+	// the command that brings it back, also when there is no controller by then.
+	// A dry run keeps nothing, but says what the command will be; without an edit
+	// after it, that command does nothing. It needs Replace. See
+	// CapabilityFileEditUndo.
+	UndoID string `json:"undo_id,omitempty"`
 	// Binary asks for the reply's bulk bytes (Original) as a binary frame.
 	Binary bool `json:"binary,omitempty"`
 }
@@ -102,6 +128,9 @@ func (p *FileEditPayload) PutBinary(b []byte) { p.Content = b }
 
 // WantsBinary reports whether the reply's Original may be a binary frame.
 func (p FileEditPayload) WantsBinary() bool { return p.Binary }
+
+// Attributes reports whether the edit asks for an owner, a group or permissions.
+func (p FileEditPayload) Attributes() bool { return p.Owner != "" || p.Group != "" || p.SetMode }
 
 // FileEditResult reports what file.edit did.
 type FileEditResult struct {
@@ -124,6 +153,21 @@ type FileEditResult struct {
 	Mode  uint32 `json:"mode"`
 	Owner string `json:"owner,omitempty"`
 	Group string `json:"group,omitempty"`
+	// OldMode, OldOwner and OldGroup describe the file that was replaced, as it was
+	// when its content was read. Agents up to v2.7 leave them out.
+	OldMode  uint32 `json:"old_mode,omitempty"`
+	OldOwner string `json:"old_owner,omitempty"`
+	OldGroup string `json:"old_group,omitempty"`
+	// Attributes says that the agent has read Owner, Group and SetMode of the
+	// request. OwnerChanged and ModeChanged: the file got another owner or group,
+	// or other permissions, because the request asked for them (or would, for a
+	// dry run). Changed is about the content only.
+	Attributes   bool `json:"attributes,omitempty"`
+	OwnerChanged bool `json:"owner_changed,omitempty"`
+	ModeChanged  bool `json:"mode_changed,omitempty"`
+	// Undo is the program on the agent's host, with its arguments, that takes an
+	// edit with an UndoID back.
+	Undo []string `json:"undo,omitempty"`
 	// Preserved lists the metadata carried over from the original
 	// ("owner", "mode", "xattrs", "acl", "symlink").
 	Preserved []string `json:"preserved,omitempty"`
@@ -139,6 +183,9 @@ type FileEditResult struct {
 	// was set and the file changed (or would change, for a dry run).
 	Original []byte `json:"original,omitempty"`
 }
+
+// Applied reports whether the edit changes anything about the file.
+func (r FileEditResult) Applied() bool { return r.Changed || r.OwnerChanged || r.ModeChanged }
 
 // TakeBinary/PutBinary let Original ride as a binary frame attachment.
 func (r *FileEditResult) TakeBinary() []byte {

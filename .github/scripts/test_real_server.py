@@ -5,7 +5,8 @@
 
 For machines that are thrown away afterwards (.github/workflows/tasks.yml): it
 puts the agent on them as root, restarts a service, changes the firewall, runs
-playbooks (the starters, too) and installs updates. Run it as a user who may use sudo without a password:
+playbooks (the starters, too), makes a user who means no good and installs
+updates. Run it as a user who may use sudo without a password:
 
     test_real_server.py FOLDER_WITH_FLEET_AND_FLEET_AGENT
 
@@ -313,6 +314,93 @@ def playbooks(api):
     check("the history speaks of them in plain words", any(e.startswith("Ran the playbook A page") for e in history) and not any("$" in e or "apt-get" in e for e in history), history)
 
 
+def beside_others(api):
+    """Files in the folder of a user of the server who does what they can to be given another one."""
+    must("sudo", "useradd", "--create-home", "--shell", "/bin/sh", "mallory")
+    home, victim = "/home/mallory", "/etc/fleet-not-theirs"
+    target = f"{home}/app.conf"
+
+    def file(path, text, owner="root:root", mode="600"):
+        must("sudo", "tee", path, stdin=text)
+        must("sudo", "chown", owner, path)
+        must("sudo", "chmod", mode, path)
+
+    def state(path):
+        return root("stat", "-c", "%F %U %G %a", path)[1], root("cat", path)[1]
+
+    def mallory(script):
+        return sh("sudo", "-u", "mallory", "sh", "-c", script)[1]
+
+    file(victim, "not theirs\n")
+    untouched = state(victim)
+
+    book = api.ask("POST", "/api/app/playbooks/playbook/new", {"title": "A file of theirs"})[1]
+    digest = book["digest"]
+
+    def put(fields, more=""):
+        nonlocal digest
+        text = f'name: A file of theirs\non_fail: rollback\nsteps:\n  - name: conf\n    file: {{to: {target}, text: "theirs\\n", {fields}}}\n{more}'
+        digest = api.ask("POST", "/api/app/playbooks/playbook", {"path": book["path"], "digest": digest, "text": text})[1]["digest"]
+        return api.playbook(book["path"])
+
+    run = put("owner: mallory, group: mallory, mode: '0640'")
+    check("a file is given to its owner", run["state"] == "succeeded" and state(target) == ("regular file mallory mallory 640", "theirs"), state(target))
+    run = put("owner: mallory, group: mallory, mode: '0640'")
+    check("and that is found the second time", run["recap"][0].get("changed") == 0, run["recap"])
+    file(target, "the former one\n", "mallory:mallory", "4755")
+    run = put("owner: root", "  - {name: fails, apply: exit 1}\n")
+    check("undone, it is the former owner's again", undone(run) and state(target) == ("regular file mallory mallory 4755", "the former one"), state(target))
+    put("owner: root")
+    check("another owner gets no set-uid bit along", state(target) == ("regular file root mallory 755", "theirs"), state(target))
+    run = put("owner: nobody-there")
+    message = run["plays"][0]["tasks"][0]["results"][0].get("message")
+    check("an owner that does not exist changes nothing", message == "There is no user nobody-there on the server" and state(target) == ("regular file root mallory 755", "theirs"), (message, state(target)))
+
+    swap = f"cd {home}; while :; do if [ -f app.conf ] && [ ! -L app.conf ]; then ln -sfn {victim} .swap && mv -f .swap app.conf; fi; done 2>/dev/null"
+    attack = subprocess.Popen(["sudo", "-u", "mallory", "sh", "-c", swap], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(8):
+            root("rm", "-f", target)
+            put("owner: mallory, group: mallory, mode: '0666'")
+    finally:
+        root("pkill", "-KILL", "-u", "mallory")
+        attack.wait()
+    check("a link swapped in gives them nothing", state(victim) == untouched, state(victim))
+
+    # Restored files go back by the timer of the server, with nobody of Fleet there.
+    paths = {name: f"{home}/{name}.conf" for name in ("link", "own", "folder/file", "gone")}
+    paths["plain"] = "/etc/fleet-drift.conf"
+    must("sudo", "-u", "mallory", "mkdir", f"{home}/folder")
+    for path in paths.values():
+        file(path, "as captured\n")
+    status, answer = api.ask("POST", "/api/app/drift/capture", {"server": "real", "paths": sorted(paths.values())})
+    check("files are captured", status == 200, answer)
+    file(paths["link"], "* * * * * root touch /run/fleet-evil\n", "mallory:mallory", "644")
+    file(paths["own"], "TOP-SECRET\n")
+    file(paths["folder/file"], "theirs\n", "mallory:mallory", "644")
+    file(paths["plain"], "changed\n", "root:adm", "640")
+    root("rm", "-f", paths["gone"])
+    for name, path in paths.items():
+        status, answer = api.ask("POST", "/api/app/drift/restore", {"server": "real", "path": path, "minutes": 1})
+        check(f"{name}: restored", status == 200 and answer.get("changed") is True and state(path)[1] == "as captured", answer)
+    evil = "/etc/cron.d/fleet-evil"
+    mallory(f"cd {home}; rm -f link.conf; ln -s {evil} link.conf; mv own.conf away; echo mine > own.conf; chmod 666 own.conf; mv folder was; mkdir other; ln -s /etc folder")
+    file("/etc/file.conf", "not theirs either\n")
+    code, text = fleet("stop")
+    check("the daemon stops", code == 0, text)
+    time.sleep(80)
+    check("nothing is written through a link", root("test", "-e", evil)[0] != 0 and root("test", "-L", paths["link"])[0] == 0, state(paths["link"]))
+    check("nor through one for the folder", state("/etc/file.conf") == ("regular file root root 600", "not theirs either"), state("/etc/file.conf"))
+    seen = mallory(f"cat {home}/own.conf {home}/away 2>&1")
+    check("what only root could read stays so", "TOP-SECRET" not in seen and state(paths["own"]) == ("regular file root root 600", "TOP-SECRET"), (seen, state(paths["own"])))
+    check("a file goes back with its owner and permissions", state(paths["plain"]) == ("regular file root adm 640", "changed"), state(paths["plain"]))
+    check("one that was not there goes", root("test", "-e", paths["gone"])[0] != 0)
+    kept = root("stat", "-c", "%U %a", "/var/lib/cenvero-fleet-agent/replaced")[1]
+    check("what is kept is only the agent's", kept == "root 700", kept)
+    root("rm", "-f", "/etc/file.conf", paths["plain"], victim)
+    return API()
+
+
 def updates(api):
     found = api.task("check-updates")
     if not check("updates are found", found["state"] == "done" and found["value"]["count"] > 0, found):
@@ -429,6 +517,7 @@ def main():
     check("the system has a name", r["state"] == "done" and r["value"]["text"].startswith("Ubuntu "), r)
     services_and_ports(api)
     playbooks(api)
+    api = beside_others(api)
     updates(api)
     history = [f"{e['title']} {e['detail']}" for e in API().ask("GET", "/api/app/history?hours=1")[1]["events"]]
     check("the history speaks of it in plain words", any("nstalled updates" in e for e in history) and not any("fleet:" in e or "apt-get" in e for e in history), history)

@@ -210,6 +210,24 @@ func (m *fileManager) Edit(_ context.Context, p proto.FileEditPayload) (proto.Fi
 	if p.Create && !p.Replace {
 		return proto.FileEditResult{}, &RPCError{Code: "invalid_edit", Message: "creating a file needs its content"}
 	}
+	if p.Attributes() {
+		switch {
+		case !editsSetOwner:
+			return proto.FileEditResult{}, &RPCError{Code: "unsupported_platform", Message: "an edit cannot set the owner, group or permissions of a file on this system"}
+		case !p.Replace || p.InPlace:
+			return proto.FileEditResult{}, &RPCError{Code: "invalid_edit", Message: "setting the owner, group or permissions needs the whole content and a new file"}
+		case p.SetMode && p.Mode > 0o7777:
+			return proto.FileEditResult{}, &RPCError{Code: "invalid_mode", Message: fmt.Sprintf("invalid mode %#o", p.Mode)}
+		}
+	}
+	if p.UndoID != "" {
+		switch {
+		case !editsSetOwner:
+			return proto.FileEditResult{}, &RPCError{Code: "unsupported_platform", Message: "an edit cannot be kept for an undo on this system"}
+		case !p.Replace || p.InPlace || !validTransferID(p.UndoID):
+			return proto.FileEditResult{}, &RPCError{Code: "invalid_edit", Message: "an edit that is kept for an undo needs the whole content, a new file and a bounded safe undo_id"}
+		}
+	}
 	if hasDotComponent(p.Path) {
 		return proto.FileEditResult{}, dotComponentError()
 	}
@@ -254,7 +272,7 @@ func cachedEdit(p proto.FileEditPayload) (proto.FileEditResult, bool) {
 // rememberEdit records an applied edit's result; call it before the file's
 // edit lock is released.
 func rememberEdit(p proto.FileEditPayload, res proto.FileEditResult) {
-	if res.Changed && !res.DryRun {
+	if res.Applied() && !res.DryRun {
 		editResults.put(p.EditID, p.Path, res, time.Now())
 	}
 }
@@ -333,8 +351,84 @@ func openEditFile(root *os.Root, rel string, flag int) (*os.File, os.FileInfo, e
 	return f, info, nil
 }
 
+// newAttributes are the owner, the group and the permissions an edit asks for.
+type newAttributes struct {
+	uid, gid int64 // -1 leaves the one there is
+	mode     os.FileMode
+	setMode  bool
+}
+
+// wantedAttributes looks up whom p gives the file to. With an error the owner or
+// the group is not known.
+func wantedAttributes(p proto.FileEditPayload) (want newAttributes, rerr *RPCError) {
+	want = newAttributes{uid: -1, gid: -1, mode: fileModeFromUnix(p.Mode), setMode: p.SetMode}
+	if p.Owner != "" {
+		if want.uid, rerr = lookupUser(p.Owner); rerr != nil {
+			return want, rerr
+		}
+	}
+	if p.Group != "" {
+		want.gid, rerr = lookupGroup(p.Group)
+	}
+	return want, rerr
+}
+
+// An edit that sets who may do what with a file, or that can be taken back
+// later, needs the way to the file to be beyond doubt: whoever could lead it
+// elsewhere would be given a file there. So for such an edit a link counts only
+// when nobody but root and the agent can have made it or can put another in its
+// place, with --file-root too, and the file's folder is opened without following
+// any.
+
+// resolveStrictly is resolveParentDir for such an edit.
+func resolveStrictly(path string) (string, *RPCError) {
+	return resolveLinks(path, func(link os.FileInfo, folder string) string {
+		if linkOwnerTrusted == nil || !linkOwnerTrusted(link) || linkCount(link) > 1 {
+			return "is a symlink owned by another user"
+		}
+		if info, err := os.Lstat(folder); err != nil || !onlyAgentChanges(info) {
+			return "is a symlink in a folder that another user can change"
+		}
+		return ""
+	})
+}
+
+// onlyAgentChanges reports whether nobody but root and the agent's user can
+// take an entry of a folder away or put another in its place.
+func onlyAgentChanges(folder os.FileInfo) bool {
+	return linkOwnerTrusted != nil && linkOwnerTrusted(folder) && (folder.Mode()&0o022 == 0 || folder.Mode()&os.ModeSticky != 0)
+}
+
+// editPlace returns where the file of an edit is and its opened folder.
+func editPlace(p proto.FileEditPayload) (real string, open func() (*os.Root, string, *RPCError), rerr *RPCError) {
+	if p.Attributes() || p.UndoID != "" {
+		if path := filepath.Clean(p.Path); p.Path == "" {
+			rerr = &RPCError{Code: "missing_path", Message: "path is required"}
+		} else if !filepath.IsAbs(p.Path) {
+			rerr = notAbsoluteError(p.Path)
+		} else if !p.Create {
+			real, rerr = resolveStrictly(path)
+		} else if real, rerr = resolveStrictly(filepath.Dir(path)); rerr == nil {
+			real = filepath.Join(real, filepath.Base(path))
+		}
+		if rerr == nil {
+			rerr = checkBlockedTransferPath(real)
+		}
+		return real, func() (*os.Root, string, *RPCError) {
+			root, missing, rerr := openDirNoFollow(filepath.Dir(real))
+			return root, filepath.Join(missing, filepath.Base(real)), rerr
+		}, rerr
+	}
+	if p.Create {
+		real, rerr = validateWriteTarget(p.Path)
+	} else {
+		real, rerr = resolveEditTarget(p.Path)
+	}
+	return real, func() (*os.Root, string, *RPCError) { return openTransferParent(real) }, rerr
+}
+
 func (m *fileManager) editExisting(p proto.FileEditPayload, limit int64) (proto.FileEditResult, *RPCError) {
-	real, rerr := resolveEditTarget(p.Path)
+	real, openFolder, rerr := editPlace(p)
 	if rerr != nil {
 		return proto.FileEditResult{}, rerr
 	}
@@ -349,7 +443,7 @@ func (m *fileManager) editExisting(p proto.FileEditPayload, limit int64) (proto.
 	// Without --file-root the root is the file's own directory, opened
 	// without following links, so no directory above it can be swapped for
 	// a link after the checks above.
-	root, rel, rerr := openTransferParent(real)
+	root, rel, rerr := openFolder()
 	if rerr != nil {
 		return proto.FileEditResult{}, rerr
 	}
@@ -424,8 +518,24 @@ func (m *fileManager) editExisting(p proto.FileEditPayload, limit int64) (proto.
 		res.Edits = edits
 		res.Diff, res.DiffTruncated = editDiff(real, content, next)
 	}
-	if !res.Changed || p.DryRun {
-		describeFile(&res, info)
+	describeFile(&res, info)
+	res.OldMode, res.OldOwner, res.OldGroup = res.Mode, res.Owner, res.Group
+	want, unknown := wantedAttributes(p)
+	if unknown != nil && !p.DryRun {
+		return proto.FileEditResult{}, unknown
+	}
+	if res.Attributes = p.Attributes(); res.Attributes {
+		// Nobody unknown has the file. That is no error in a dry run, as
+		// whoever asks may be about to make the user first.
+		res.OwnerChanged = unknown != nil || !ownedAs(info, want)
+		res.ModeChanged = p.SetMode && info.Mode()&editModeBits != fileModeFromUnix(p.Mode)
+	}
+	if p.UndoID != "" {
+		if res.Undo, rerr = m.undoCommand(p.UndoID); rerr != nil {
+			return proto.FileEditResult{}, rerr
+		}
+	}
+	if !res.Applied() || p.DryRun {
 		if res.Changed && p.ReturnOriginal {
 			// The controller saves this before an in-place write.
 			res.Original = content
@@ -450,8 +560,22 @@ func (m *fileManager) editExisting(p proto.FileEditPayload, limit int64) (proto.
 		}
 		res.InPlace = true
 		preserved = inPlacePreserved(f, info, capsBefore)
-	} else if preserved, rerr = installEdit(root, rel, f, info, oldSum, next, newSum); rerr != nil {
-		return proto.FileEditResult{}, rerr
+	} else {
+		next := replacement{data: next, sum: newSum, like: f, likeInfo: info, want: want}
+		kept := false
+		if p.UndoID != "" {
+			next.ready = func() *RPCError {
+				rerr := m.keepEdit(p, real, f, info, content)
+				kept = rerr == nil
+				return rerr
+			}
+		}
+		if preserved, rerr = installEdit(root, rel, f, info, oldSum, next); rerr != nil {
+			if kept {
+				m.forgetEdit(p.UndoID)
+			}
+			return proto.FileEditResult{}, rerr
+		}
 	}
 	res.Verified = true
 	if lst, err := os.Lstat(filepath.Clean(p.Path)); err == nil && lst.Mode()&os.ModeSymlink != 0 {
@@ -460,8 +584,6 @@ func (m *fileManager) editExisting(p proto.FileEditPayload, limit int64) (proto.
 	res.Preserved = preserved
 	if installed, err := root.Lstat(rel); err == nil {
 		describeFile(&res, installed)
-	} else {
-		describeFile(&res, info)
 	}
 	if p.ReturnOriginal {
 		res.Original = content
@@ -474,7 +596,7 @@ func (m *fileManager) editExisting(p proto.FileEditPayload, limit int64) (proto.
 // existing file: the finished temp file is hard-linked into place, which fails
 // if anything appeared at the name in the meantime.
 func (m *fileManager) editCreate(p proto.FileEditPayload) (proto.FileEditResult, *RPCError) {
-	real, rerr := validateWriteTarget(p.Path)
+	real, openFolder, rerr := editPlace(p)
 	if rerr != nil {
 		return proto.FileEditResult{}, rerr
 	}
@@ -489,7 +611,7 @@ func (m *fileManager) editCreate(p proto.FileEditPayload) (proto.FileEditResult,
 	// As in editExisting: the new file's own directory, opened without
 	// following links. The temp file is created there exclusively and
 	// hard-linked into place, and neither follows a link at its name.
-	root, rel, rerr := openTransferParent(real)
+	root, rel, rerr := openFolder()
 	if rerr != nil {
 		return proto.FileEditResult{}, rerr
 	}
@@ -499,29 +621,67 @@ func (m *fileManager) editCreate(p proto.FileEditPayload) (proto.FileEditResult,
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return proto.FileEditResult{}, &RPCError{Code: "stat_failed", Message: err.Error()}
 	}
-	mode := os.FileMode(p.Mode) & os.ModePerm
-	if p.Mode == 0 {
-		mode = 0o644
+	want, unknown := wantedAttributes(p)
+	if !want.setMode {
+		if want.mode = fileModeFromUnix(p.Mode) & os.ModePerm; p.Mode == 0 {
+			want.mode = 0o644
+		}
 	}
 	sum := sha256Hex(p.Content)
-	res := proto.FileEditResult{Path: real, Changed: true, Created: true, DryRun: p.DryRun, Edits: 1, NewSHA256: sum, NewSize: int64(len(p.Content)), Mode: unixModeBits(mode)}
+	res := proto.FileEditResult{Path: real, Changed: true, Created: true, DryRun: p.DryRun, Edits: 1, NewSHA256: sum, NewSize: int64(len(p.Content)), Mode: unixModeBits(want.mode), Attributes: p.Attributes()}
 	res.Diff, res.DiffTruncated = editDiff(real, nil, p.Content)
+	if p.UndoID != "" {
+		if res.Undo, rerr = m.undoCommand(p.UndoID); rerr != nil {
+			return proto.FileEditResult{}, rerr
+		}
+	}
 	if p.DryRun {
 		return res, nil
+	}
+	if unknown != nil {
+		return proto.FileEditResult{}, unknown
 	}
 	tf, tempRel, created, rerr := writeVerifiedTemp(root, rel, p.Content, sum)
 	if rerr != nil {
 		return proto.FileEditResult{}, rerr
 	}
-	if err := tf.Chmod(mode); err != nil {
+	if res.Attributes {
+		rerr = giveNewFile(root, rel, tf, want)
+	} else if err := tf.Chmod(want.mode); err != nil {
+		rerr = &RPCError{Code: "chmod_failed", Message: err.Error()}
+	}
+	if rerr != nil {
 		_ = tf.Close()
 		removeIfSame(root, tempRel, created)
-		return proto.FileEditResult{}, &RPCError{Code: "chmod_failed", Message: err.Error()}
+		return proto.FileEditResult{}, rerr
 	}
 	if err := tf.Close(); err != nil {
 		removeIfSame(root, tempRel, created)
 		return proto.FileEditResult{}, &RPCError{Code: "close_failed", Message: err.Error()}
 	}
+	if p.UndoID != "" {
+		if rerr := m.keepEdit(p, real, nil, nil, nil); rerr != nil {
+			removeIfSame(root, tempRel, created)
+			return proto.FileEditResult{}, rerr
+		}
+	}
+	if rerr := linkNewFile(root, tempRel, rel, created); rerr != nil {
+		if p.UndoID != "" {
+			m.forgetEdit(p.UndoID)
+		}
+		return proto.FileEditResult{}, rerr
+	}
+	res.Verified = true
+	if installed, err := root.Lstat(rel); err == nil {
+		describeFile(&res, installed)
+	}
+	rememberEdit(p, res)
+	return res, nil
+}
+
+// linkNewFile gives the finished temp file of a new file, which created
+// describes, its name. It fails when something has that name already.
+func linkNewFile(root *os.Root, tempRel, rel string, created os.FileInfo) *RPCError {
 	if testHookBeforeCreateLink != nil {
 		testHookBeforeCreateLink(filepath.Join(root.Name(), tempRel))
 	}
@@ -532,14 +692,14 @@ func (m *fileManager) editCreate(p proto.FileEditPayload) (proto.FileEditResult,
 	// does for a replacement). Whatever has the temp name after a swap is
 	// not this edit's to remove.
 	if cur, err := root.Lstat(tempRel); err != nil || !os.SameFile(cur, created) {
-		return proto.FileEditResult{}, &RPCError{Code: "temp_replaced", Message: "the edit's temp file was replaced before it could be linked into place; nothing was changed"}
+		return &RPCError{Code: "temp_replaced", Message: "the edit's temp file was replaced before it could be linked into place; nothing was changed"}
 	}
 	if err := root.Link(tempRel, rel); err != nil {
 		removeIfSame(root, tempRel, created)
 		if errors.Is(err, fs.ErrExist) {
-			return proto.FileEditResult{}, &RPCError{Code: "exists", Message: "the file was created by something else while this edit ran; nothing was changed"}
+			return &RPCError{Code: "exists", Message: "the file was created by something else while this edit ran; nothing was changed"}
 		}
-		return proto.FileEditResult{}, &RPCError{Code: "create_failed", Message: err.Error()}
+		return &RPCError{Code: "create_failed", Message: err.Error()}
 	}
 	if got, err := root.Lstat(rel); err != nil || !os.SameFile(got, created) {
 		// The link published whatever had the temp name. The name rel did
@@ -548,16 +708,11 @@ func (m *fileManager) editCreate(p proto.FileEditPayload) (proto.FileEditResult,
 		if linked, lerr := root.Lstat(tempRel); err == nil && lerr == nil && os.SameFile(got, linked) {
 			_ = root.Remove(rel)
 		}
-		return proto.FileEditResult{}, &RPCError{Code: "temp_replaced", Message: "the edit's temp file was replaced while it was being linked into place; nothing was created"}
+		return &RPCError{Code: "temp_replaced", Message: "the edit's temp file was replaced while it was being linked into place; nothing was created"}
 	}
 	removeIfSame(root, tempRel, created)
 	syncParentDir(root, rel)
-	res.Verified = true
-	if installed, err := root.Lstat(rel); err == nil {
-		describeFile(&res, installed)
-	}
-	rememberEdit(p, res)
-	return res, nil
+	return nil
 }
 
 // writeVerifiedTemp writes data to a new private temp file beside rel, fsyncs
@@ -614,14 +769,27 @@ func writeVerifiedTemp(root *os.Root, rel string, data []byte, sum string) (*os.
 	return tf, tempRel, created, nil
 }
 
-// installEdit writes data (whose SHA-256 is sum) over the file rel, which is
-// open as orig and was described by origInfo when it was read. The new file
-// gets the original's owner, group, mode and extended attributes before it is
-// renamed into place, and it is installed only if the original is still the
-// file that was read, with the content whose SHA-256 is oldSum. It returns the
-// metadata it preserved.
-func installEdit(root *os.Root, rel string, orig *os.File, origInfo os.FileInfo, oldSum string, data []byte, sum string) ([]string, *RPCError) {
-	tf, tempRel, created, rerr := writeVerifiedTemp(root, rel, data, sum)
+// replacement is the new file that takes the place of one.
+type replacement struct {
+	data []byte
+	sum  string // its SHA-256
+	// like is the open file, described by likeInfo, whose owner, group, mode and
+	// extended attributes it gets, where want does not ask for others.
+	like     *os.File
+	likeInfo os.FileInfo
+	want     newAttributes
+	// ready, when set, runs once the new file is complete, right before the last
+	// look at the one it replaces.
+	ready func() *RPCError
+}
+
+// installEdit puts next in the place of the file rel, which is open as orig and
+// was described by origInfo when it was read. The new file has its owner and all
+// else before it is renamed into place, and it is installed only if the original
+// is still the file that was read, with the content whose SHA-256 is oldSum. It
+// returns the metadata it preserved.
+func installEdit(root *os.Root, rel string, orig *os.File, origInfo os.FileInfo, oldSum string, next replacement) ([]string, *RPCError) {
+	tf, tempRel, created, rerr := writeVerifiedTemp(root, rel, next.data, next.sum)
 	if rerr != nil {
 		if rerr.Code == "open_failed" && errors.Is(rerr, fs.ErrPermission) {
 			return nil, cannotReplace(fmt.Sprintf("the agent may not create files in the file's folder (%v), which replacing the file needs", rerr.cause))
@@ -633,7 +801,7 @@ func installEdit(root *os.Root, rel string, orig *os.File, origInfo os.FileInfo,
 		removeIfSame(root, tempRel, created)
 		return nil, rerr
 	}
-	preserved, rerr := preserveMetadata(tf, orig, origInfo)
+	preserved, rerr := preserveMetadata(tf, next.like, next.likeInfo, next.want)
 	if rerr != nil {
 		switch rerr.Code {
 		case "cannot_preserve_owner", "cannot_preserve_xattrs", "cannot_preserve_mode":
@@ -648,6 +816,11 @@ func installEdit(root *os.Root, rel string, orig *os.File, origInfo os.FileInfo,
 	tempInfo, err := tf.Stat()
 	if err != nil {
 		return fail(&RPCError{Code: "stat_failed", Message: err.Error()})
+	}
+	if next.ready != nil {
+		if rerr := next.ready(); rerr != nil {
+			return fail(rerr)
+		}
 	}
 	if testHookBeforeEditInstall != nil {
 		testHookBeforeEditInstall()

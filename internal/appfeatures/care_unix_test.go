@@ -8,6 +8,7 @@ package appfeatures
 import (
 	"context"
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -233,9 +234,9 @@ func TestTheInventory(t *testing.T) {
 func driftDaemon(t *testing.T) (*daemon, *shells) {
 	t.Helper()
 	d, s := newDaemon(t), newShells(t, map[string]string{})
-	d.server("web-01")
+	d.server("web-01", func(r *core.ServerRecord) { r.Capabilities = agent.DetectCapabilities() })
 	d.play(s.answer)
-	files := agent.NewFileManager().(interface {
+	files := agent.NewFileManagerKeeping(s.file("web-01", "replaced")).(interface {
 		Edit(context.Context, proto.FileEditPayload) (proto.FileEditResult, error)
 	})
 	d.mu.Lock()
@@ -244,7 +245,12 @@ func driftDaemon(t *testing.T) (*daemon, *shells) {
 		if err != nil || env.Action != proto.ActionFileEdit {
 			return proto.Envelope{}, fmt.Errorf("unexpected %s: %v", env.Action, err)
 		}
+		proto.AttachBinary(&p, env)
 		result, err := files.Edit(context.Background(), p)
+		var refused *agent.RPCError
+		if errors.As(err, &refused) {
+			return proto.Envelope{Error: &proto.Error{Code: refused.Code, Message: refused.Message}}, nil
+		}
 		return proto.Envelope{Payload: result}, err
 	}
 	d.mu.Unlock()
@@ -410,7 +416,7 @@ func TestAFileIsWrittenBack(t *testing.T) {
 	}
 	undo := func(guard m) {
 		t.Helper()
-		command := strings.ReplaceAll(guard["undo"].(string), "/var/lib/cenvero-fleet-agent/replaced", s.file("web-01", "replaced"))
+		command := guard["undo"].(string)
 		if out, err := exec.Command("/bin/sh", "-c", command).CombinedOutput(); err != nil { // #nosec G204 -- fleet's own command
 			t.Fatalf("%s: %v %s", command, err, out)
 		}

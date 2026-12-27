@@ -27,8 +27,8 @@ import (
 // that the original does not have. So do flags a replacement cannot keep
 // (immutable, append-only, restricted). Nothing that changes who can use the
 // file is dropped in silence. It returns which kinds of metadata were carried
-// over.
-func copyXattrs(dst, src *os.File) ([]string, *RPCError) {
+// over. No kind that keep could refuse is among them.
+func copyXattrs(dst, src *os.File, _ os.FileMode, _ func(kind string) bool) ([]string, *RPCError) {
 	var kinds []string
 	var rerr *RPCError
 	fail := func(format string, args ...any) {
@@ -93,6 +93,20 @@ func copyXattrs(dst, src *os.File) ([]string, *RPCError) {
 		return nil, &RPCError{Code: "cannot_preserve_xattrs", Message: err.Error()}
 	}
 	return kinds, rerr
+}
+
+// dropACL refuses a new file that got an access control list from its folder:
+// the agent cannot take it away.
+func dropACL(f *os.File) error {
+	var err error
+	var has bool
+	if cerr := withFds(f, f, func(fd, _ int) { has, err = fdHasACL(fd) }); cerr != nil {
+		return cerr
+	}
+	if err == nil && has {
+		err = errors.New("the new file would get an access control list (ACL) from its folder")
+	}
+	return err
 }
 
 // File flags (chflags) a replacement is given: hiding it and excluding it

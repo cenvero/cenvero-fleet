@@ -185,6 +185,7 @@ Read this list before you upgrade if scripts call `fleet`.
 - **`fleet config restore`** refuses while the daemon or a background console runs, and an
   archive from a newer release. It keeps the replaced directory as
   `<config-dir>.pre-restore-<time>`.
+- **`fleet file edit --undo`** also restores the owner and permissions.
 - **`fleet backup`** refuses arguments it does not know.
 - **Shells and rules.** While there are rules for commands, `fleet ssh`, the console and the apps say why no shell opens, and
   what to do instead.
@@ -399,6 +400,12 @@ Read this list before you upgrade if scripts call `fleet`.
   tokens, like the controller's own folder. Only files that are Fleet's backups are deleted as such.
 - **Approvals** show all of a request, each variable, argument and option by itself. One that is too long to read is
   refused when it is made.
+- **Files of a playbook** get their owner and permissions together with their content, before they take their place. Setting
+  them needs an agent of this release.
+- **Restored files** (`drift`) are brought back by the agent itself, into their own folder only, with the owner and permissions they
+  had. Restoring needs an agent of this release.
+- **Ansible runs that need approval:** nothing is started before the folder was compared with the request, and everything
+  runs in the approved copy. An `ansible.cfg` that names its own folder by a whole path can't be approved.
 - **What a server answers** can't keep the controller busy: lists of ports, firewall rules, schedules and updates are read once and
   have limits.
 - **Secrets with several lines** are hidden line by line in all output.

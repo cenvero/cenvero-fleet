@@ -16,11 +16,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/cenvero/fleet/internal/runs"
+	"github.com/cenvero/fleet/pkg/proto"
 )
 
 const bad = "- {name: bad, apply: exit 1}\n"
@@ -79,34 +82,6 @@ steps:
 		t.Errorf("%+v, %q", r.Undo, f.got("shop.conf"))
 	}
 
-	owned := func(owner string) string {
-		return "on_fail: rollback\nsteps:\n" + `- {name: own, file: {to: "` + target + `", text: "x\n", owner: ` + owner + `, group: staffx}}` + "\n"
-	}
-	d = f.run(owned("somebody"), Request{}, runs.StateSucceeded)
-	expect(t, d, "web-01", "changed Replaced the file and gave it to somebody and the group staffx")
-	if !strings.Contains(f.got("did"), "chown -- somebody:staffx "+target) {
-		t.Errorf("did %q", f.got("did"))
-	}
-	f.put("shop.conf", "former")
-	d = f.run(owned("nobody-there"), Request{}, runs.StateFailed)
-	expect(t, d, "web-01", "failed There is no nobody-there or no group staffx on the server / undone Brought the former file back")
-	if f.got("shop.conf") != "former" {
-		t.Errorf("%q", f.got("shop.conf"))
-	}
-
-	// What the first attempt did is undone, too.
-	f.put("chown-once", "x")
-	d = f.run(strings.Replace(owned("somebody"), "}}\n", "}, retry: {times: 1, wait: 1ms}}\n", 1)+bad, Request{}, runs.StateFailed)
-	expect(t, d, "web-01", "changed Gave it to somebody and the group staffx / undone Brought the former file back")
-	if f.got("shop.conf") != "former" {
-		t.Errorf("%q", f.got("shop.conf"))
-	}
-
-	// The numbers of the owner and the group mean the same as their names.
-	f.put("did", "")
-	d = f.run(fmt.Sprintf("- {name: own, file: {to: %q, text: \"former\\n\", owner: '%d', group: '%d'}}\n", target, os.Getuid(), groupOf(t, target)), Request{}, runs.StateSucceeded)
-	expect(t, d, "web-01", "ok Already as it should be")
-
 	for to, want := range map[string]string{
 		filepath.Join(f.box, "no", "folder"): "failed There is no folder for ",
 		f.box:                                "failed There is something at this place that is not a file",
@@ -118,13 +93,186 @@ steps:
 	}
 }
 
-func groupOf(t *testing.T, path string) uint32 {
+// secondGroup is a group of the user of the tests besides their first, which a
+// file can be given to without being root. -1 is none.
+func secondGroup() int {
+	groups, _ := os.Getgroups()
+	i := slices.IndexFunc(groups, func(g int) bool { return g != os.Getegid() })
+	if i < 0 {
+		return -1
+	}
+	return groups[i]
+}
+
+func statOf(t *testing.T, path string) *syscall.Stat_t {
 	t.Helper()
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return info.Sys().(*syscall.Stat_t).Gid
+	return info.Sys().(*syscall.Stat_t)
+}
+
+func TestFileOwner(t *testing.T) {
+	f := newFixture(t)
+	target := filepath.Join(f.box, "shop.conf")
+	step := func(fields string) string {
+		return "on_fail: rollback\nsteps:\n- {name: own, file: {to: " + strconv.Quote(target) + ", text: \"x\\n\", " + fields + "}}\n"
+	}
+	f.put("shop.conf", "former")
+	me, group := strconv.Itoa(os.Getuid()), int(statOf(t, target).Gid)
+
+	// One that does not exist is found out before anything is written, and a
+	// trial does not mind: a step before this one may be there to make it.
+	for fields, want := range map[string]string{
+		"owner: nobody-there":                    "failed There is no user nobody-there on the server",
+		"owner: '" + me + "', group: nobodies-x": "failed There is no group nobodies-x on the server",
+	} {
+		expect(t, f.run(step(fields), Request{}, runs.StateFailed), "web-01", want)
+		if r := result(t, f.run(step(fields), Request{Check: true}, runs.StateSucceeded), "web-01", 1); !strings.Contains(r.Message, "Would replace the file and give it to ") {
+			t.Errorf("%s: a trial says %q", fields, r.Message)
+		}
+	}
+	if os.Getuid() != 0 {
+		expect(t, f.run(step("owner: root"), Request{}, runs.StateFailed), "web-01", "failed The agent may not give a file to root")
+	}
+	if f.got("shop.conf") != "former" {
+		t.Errorf("a step that failed left %q", f.got("shop.conf"))
+	}
+
+	// The numbers of the owner and the group mean the same as their names.
+	f.put("shop.conf", "x")
+	expect(t, f.run(step(fmt.Sprintf("owner: '%s', group: '%d'", me, group)), Request{}, runs.StateSucceeded), "web-01", "ok Already as it should be")
+
+	if other := secondGroup(); other >= 0 {
+		f.put("shop.conf", "former")
+		fields := fmt.Sprintf("group: '%d', mode: \"0640\"", other)
+		is := func(text string, group, mode int) {
+			t.Helper()
+			if st := statOf(t, target); f.got("shop.conf") != text || int(st.Gid) != group || int(st.Mode)&0o7777 != mode {
+				t.Errorf("%q, group %d, mode %04o; want %q, %d, %04o", f.got("shop.conf"), st.Gid, st.Mode&0o7777, text, group, mode)
+			}
+		}
+		done := fmt.Sprintf("changed Replaced the file, changed its permissions from 0600 to 0640 and gave it to the group %d", other)
+		expect(t, f.run(step(fields)+bad, Request{}, runs.StateFailed), "web-01", done+" / undone Brought the former file back")
+		is("former", group, 0o600)
+		expect(t, f.run(step(fields), Request{}, runs.StateSucceeded), "web-01", done)
+		is("x", other, 0o640)
+		expect(t, f.run(step(fields), Request{}, runs.StateSucceeded), "web-01", "ok Already as it should be")
+		// Only who may read it changes.
+		expect(t, f.run(step(fmt.Sprintf("group: '%d'", group))+bad, Request{}, runs.StateFailed), "web-01", fmt.Sprintf("changed Gave it to the group %d / undone Brought the former file back", group))
+		is("x", other, 0o640)
+		if err := os.Remove(target); err != nil {
+			t.Fatal(err)
+		}
+		expect(t, f.run(step(fmt.Sprintf("group: '%d', mode: \"2750\"", other)), Request{}, runs.StateSucceeded), "web-01", fmt.Sprintf("changed Made the file and gave it to the group %d", other))
+		is("x", other, 0o2750)
+	}
+	if f.got("did") != "" {
+		t.Errorf("a program was run on the file's name: %s", f.got("did"))
+	}
+}
+
+// An agent that cannot set them itself is not helped out with commands, which
+// work on whatever has the file's name by then.
+func TestFileOwnerNeedsANewAgent(t *testing.T) {
+	f := newFixture(t)
+	f.old = []string{proto.CapabilityFileEditAttributes}
+	f.program("chmod", `echo "chmod $*" >> "$BOX/did"; exec /bin/chmod "$@"`)
+	target := filepath.Join(f.box, "shop.conf")
+	step := func(fields string) string {
+		return "on_fail: rollback\nsteps:\n- {name: own, file: {to: " + strconv.Quote(target) + ", text: \"x\\n\"" + fields + "}}\n"
+	}
+	const refused = "failed Needs a newer agent: this one cannot set the owner or the permissions of a file safely"
+	for _, there := range []bool{false, true} {
+		for _, fields := range []string{", owner: root", ", group: daemon", ", mode: \"4755\""} {
+			expect(t, f.run(step(fields), Request{}, runs.StateFailed), "web-01", refused)
+			expect(t, f.run(step(fields), Request{Check: true}, runs.StateFailed), "web-01", refused)
+		}
+		if there && f.got("shop.conf") != "former" || !there && f.got("shop.conf") != "" {
+			t.Errorf("it wrote %q", f.got("shop.conf"))
+		}
+		f.put("shop.conf", "former")
+	}
+	// What needs neither goes on as before.
+	expect(t, f.run(step("")+bad, Request{}, runs.StateFailed), "web-01", "changed Replaced the file / undone Brought the former file back")
+	expect(t, f.run(step(", mode: \"0600\""), Request{}, runs.StateSucceeded), "web-01", "changed Replaced the file")
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, f.run(step(", mode: \"0640\""), Request{}, runs.StateSucceeded), "web-01", "changed Made the file")
+	if st := statOf(t, target); st.Mode&0o7777 != 0o640 {
+		t.Errorf("mode %04o", st.Mode&0o7777)
+	}
+	if f.got("did") != "" {
+		t.Errorf("a program was run on the file's name: %s", f.got("did"))
+	}
+}
+
+// A link in a folder that others can write to is no way to set an owner by. The
+// content alone goes through one of the agent's own, as with any other edit, and
+// so does taking that back.
+func TestFileBehindALink(t *testing.T) {
+	f := newFixture(t)
+	shared, link := filepath.Join(f.box, "shared"), filepath.Join(f.box, "shared", "link")
+	if err := errors.Join(os.Mkdir(shared, 0o700), os.Chmod(shared, 0o777), os.Symlink(filepath.Join(f.box, "shop.conf"), link)); err != nil { // #nosec G302 -- what the test is about
+		t.Fatal(err)
+	}
+	f.put("shop.conf", "former")
+	step := func(fields string) string {
+		return "on_fail: rollback\nsteps:\n- {name: own, file: {to: " + strconv.Quote(link) + ", text: \"x\\n\"" + fields + "}}\n"
+	}
+	expect(t, f.run(step("")+bad, Request{}, runs.StateFailed), "web-01", "changed Replaced the file / undone Brought the former file back")
+	expect(t, f.run(step(", mode: \"0644\""), Request{}, runs.StateFailed), "web-01", "failed The path leads through a link that another user can change, so name the real path instead")
+	if st := statOf(t, filepath.Join(f.box, "shop.conf")); f.got("shop.conf") != "former" || st.Mode&0o7777 != 0o600 {
+		t.Errorf("%q, mode %04o", f.got("shop.conf"), st.Mode&0o7777)
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&fs.ModeSymlink == 0 {
+		t.Errorf("the link is %v (%v)", info, err)
+	}
+}
+
+// Whoever may write to the folder a file is put in puts a link in its place as
+// soon as it is there. The file the link leads to stays as it is.
+func TestAnOwnerIsOnlySetOnTheFileOfTheStep(t *testing.T) {
+	f := newFixture(t)
+	f.program("chown", `exec /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin chown "$@"`)
+	home, elsewhere := filepath.Join(f.box, "home"), filepath.Join(f.box, "elsewhere")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.put("elsewhere", "not theirs")
+	target := filepath.Join(home, "app.conf")
+	// Any chown moves the time of the last change, even one that changes nothing.
+	changed := func() string { info, _ := os.Lstat(elsewhere); return fmt.Sprintf("%+v", info.Sys()) }
+	before := changed()
+	for range 20 {
+		_ = os.Remove(target)
+		stop, ended := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(ended)
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if info, err := os.Lstat(target); err == nil && info.Mode().IsRegular() {
+					link := filepath.Join(home, "swap")
+					_ = os.Symlink(elsewhere, link)
+					_ = os.Rename(link, target)
+					return
+				}
+			}
+		}()
+		text := fmt.Sprintf("steps:\n- name: conf\n  file: {to: %q, text: \"x\\n\", owner: \"%d\", group: \"%d\"}\n", target, os.Getuid(), max(secondGroup(), os.Getgid()))
+		f.start(f.plan(text, Request{}), nil).Wait()
+		close(stop)
+		<-ended
+	}
+	if now := changed(); now != before {
+		t.Errorf("the file the link leads to was changed:\n%s\n%s", before, now)
+	}
 }
 
 func TestFilesStayInTheFolder(t *testing.T) {

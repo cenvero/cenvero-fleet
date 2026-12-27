@@ -6,10 +6,10 @@ name: tasks
 on:
   push:
     branches: ["**"]
-    paths: ["internal/tasks/**", "internal/playbook/**", "internal/serverwork/**", "internal/appapi/**", "internal/core/ports.go", ".github/scripts/test_real_server.py", ".github/workflows/tasks.yml"]
+    paths: ["internal/tasks/**", "internal/playbook/**", "internal/serverwork/**", "internal/drift/**", "internal/guards/**", "internal/appapi/**", "internal/core/ports.go", ".github/scripts/test_real_server.py", ".github/workflows/tasks.yml"]
   pull_request:
     branches: [main]
-    paths: ["internal/tasks/**", "internal/playbook/**", "internal/serverwork/**", "internal/appapi/**", "internal/core/ports.go", ".github/scripts/test_real_server.py", ".github/workflows/tasks.yml"]
+    paths: ["internal/tasks/**", "internal/playbook/**", "internal/serverwork/**", "internal/drift/**", "internal/guards/**", "internal/appapi/**", "internal/core/ports.go", ".github/scripts/test_real_server.py", ".github/workflows/tasks.yml"]
 
 permissions:
   contents: read

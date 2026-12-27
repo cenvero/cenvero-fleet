@@ -114,9 +114,21 @@ Undoing removes what this step installed, but not what came with it.
 The content is `text`, or a file beside the playbook: `from: files/shop.conf`. It has to be in
 the playbook's folder; a link that leads out of it is refused. With `values: true`,
 `{{name}}` in it is replaced (see [Inputs](#inputs)). Without `mode`, `owner` and `group`, a
-file that is there keeps its own. The new file takes the place of the old one in one piece.
-The folder has to exist. A file can have up to 8 MB. Undoing brings the former file back,
-or deletes the new one; a file that was changed by something else since is left alone.
+file that is there keeps its own. The new file takes the place of the old one in one piece,
+and has its content, its owner and its permissions from its first moment.
+The folder has to exist. A file can have up to 8 MB. Undoing brings the former file back
+with the owner and the permissions it had, or deletes the new one; a file that was changed by
+something else since is left alone.
+
+- `owner` and `group` are names or numbers the server knows. One that it does not know
+  changes nothing. Another owner takes the set-uid and set-gid bits off, unless `mode` sets
+  them, and does not keep an access list (ACL) that the former one made.
+- With any of `mode`, `owner` and `group`, the path cannot lead through a link that belongs to
+  another user than root and the agent's, or that is in a folder such a user can write to:
+  name the real path.
+- Setting them on a file that is there, or an owner on a new one, needs an agent of this
+  release. With an older one the step says so and changes nothing (update it with
+  `fleet agent update <server>`).
 
 ### A service (Linux with systemd, Windows)
 

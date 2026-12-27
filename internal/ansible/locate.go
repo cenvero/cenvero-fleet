@@ -102,10 +102,82 @@ func findProgram(name string) string {
 	return ""
 }
 
+// place is where a program of Ansible is started. Every one of them, even one
+// that only says its version, obeys the ansible.cfg of that folder and loads
+// what is named in it. So for a run that somebody else has asked for, nothing
+// is started in the project's folder: only in the copy of it that is what was
+// approved.
+type place struct {
+	dir string
+	// original is the folder that dir is a copy of, "" when dir is no copy.
+	original string
+}
+
+// environment is childEnvironment for this place. What the user's own settings
+// name in the project is meant in the copy.
+func (at place) environment(set map[string]string) []string {
+	env := childEnvironment(set)
+	if at.original == "" {
+		return env
+	}
+	for i, entry := range env {
+		name, value, _ := strings.Cut(entry, "=")
+		setting, own := strings.CutPrefix(name, "ANSIBLE_")
+		if _, given := set[name]; given || !own && name != "PATH" && name != "PYTHONPATH" || harmlessPaths[strings.ToLower(setting)] {
+			continue
+		}
+		paths := filepath.SplitList(value)
+		for j, path := range paths {
+			if rel, ok := within(at.original, path); ok {
+				paths[j] = filepath.Join(at.dir, rel)
+			}
+		}
+		env[i] = name + "=" + strings.Join(paths, string(filepath.ListSeparator))
+	}
+	return env
+}
+
+// within returns where in dir a path is that Ansible is given in a setting,
+// which may begin with ~ or have variables in it. A relative path is none, as
+// it means something else for each place.
+func within(dir, path string) (rel string, ok bool) {
+	path = os.ExpandEnv(strings.TrimSpace(path))
+	if rest, home := strings.CutPrefix(path, "~"); home && (rest == "" || rest[0] == '/') {
+		folder, _ := os.UserHomeDir()
+		path = folder + rest
+	}
+	if !filepath.IsAbs(path) {
+		return "", false
+	}
+	real := func(path string) string {
+		if resolved, err := filepath.EvalSymlinks(path); err == nil {
+			return resolved
+		}
+		return filepath.Clean(path)
+	}
+	for _, spelling := range [][2]string{{dir, path}, {real(dir), path}, {real(dir), real(path)}} {
+		if rel, err := filepath.Rel(spelling[0], spelling[1]); err == nil && filepath.IsLocal(rel) {
+			return rel, true
+		}
+	}
+	return "", false
+}
+
+// asking says whether what is known of an installation from earlier is enough.
+type asking int
+
+const (
+	askIfUnknown asking = iota
+	askAgain
+	// askOnce neither looks at what is known nor adds to it: for a place that
+	// is there for one run only.
+	askOnce
+)
+
 // find locates ansible-playbook: the private environment if the user has asked
-// for one, else what is on the PATH. dir is where it will run, which decides
-// what collections it sees. fresh asks again what is already known.
-func (e *Engine) find(ctx context.Context, dir string, fresh bool) (Installation, error) {
+// for one, else what is on the PATH. at is where it will run, which decides
+// what collections it sees.
+func (e *Engine) find(ctx context.Context, at place, how asking) (Installation, error) {
 	if !supported() {
 		return Installation{}, ErrUnsupported
 	}
@@ -116,7 +188,12 @@ func (e *Engine) find(ctx context.Context, dir string, fresh bool) (Installation
 	if found.Path == "" {
 		return Installation{}, ErrNotInstalled
 	}
-	probed, err := e.probe(ctx, found.Path, dir, fresh)
+	if at.original != "" {
+		if _, inside := within(at.original, found.Path); inside {
+			return Installation{}, fmt.Errorf("%s is in the playbook's folder, where an approval cannot cover it. `fleet ansible install` sets Ansible up for Fleet only", found.Path)
+		}
+	}
+	probed, err := e.probe(ctx, found.Path, at, how)
 	if err != nil {
 		return Installation{}, err
 	}
@@ -149,19 +226,19 @@ const maxProbes = 32
 
 var versionPattern = regexp.MustCompile(`^ansible-playbook (?:\[core )?([0-9]+\.[0-9]+[^\s\]]*)`)
 
-func (e *Engine) probe(ctx context.Context, path, dir string, fresh bool) (probe, error) {
+func (e *Engine) probe(ctx context.Context, path string, at place, how asking) (probe, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return probe{}, err
 	}
-	key := strings.Join([]string{path, info.ModTime().UTC().String(), strconv.FormatInt(info.Size(), 10), dir,
+	key := strings.Join([]string{path, info.ModTime().UTC().String(), strconv.FormatInt(info.Size(), 10), at.dir,
 		os.Getenv("ANSIBLE_CONFIG"), os.Getenv("ANSIBLE_COLLECTIONS_PATH"), os.Getenv("ANSIBLE_COLLECTIONS_PATHS")}, "\n")
 	cache := filepath.Join(e.dir, "probes.json")
 	var known []probe
 	if data, err := os.ReadFile(cache); err == nil { // #nosec G304 -- a file in the config dir
 		_ = json.Unmarshal(data, &known)
 	}
-	if !fresh {
+	if how == askIfUnknown {
 		for _, p := range known {
 			if p.Key == key && time.Since(p.At) < probeAge && time.Since(p.At) >= 0 {
 				return p, nil
@@ -170,7 +247,7 @@ func (e *Engine) probe(ctx context.Context, path, dir string, fresh bool) (probe
 	}
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
-	out, errOut, err := runIn(ctx, dir, path, "--version")
+	out, errOut, err := runIn(ctx, at, path, "--version")
 	if err != nil {
 		return probe{}, fmt.Errorf("%s does not work: %s", path, firstLine(errOut, err.Error()))
 	}
@@ -185,11 +262,14 @@ func (e *Engine) probe(ctx context.Context, path, dir string, fresh bool) (probe
 		doc = findProgram("ansible-doc")
 	}
 	if doc != "" {
-		out, _, err := runIn(ctx, dir, doc, "--type", "callback", "--json", jsonCallback)
+		out, _, err := runIn(ctx, at, doc, "--type", "callback", "--json", jsonCallback)
 		var described map[string]struct {
 			Doc json.RawMessage `json:"doc"`
 		}
 		p.Structured = err == nil && json.Unmarshal([]byte(out), &described) == nil && len(described[jsonCallback].Doc) > 0
+	}
+	if how == askOnce {
+		return p, nil
 	}
 	known = slices.DeleteFunc(known, func(old probe) bool { return old.Key == key })
 	known = append([]probe{p}, known...)
@@ -218,10 +298,10 @@ func writePrivate(path string, data []byte) error {
 }
 
 // runIn runs a helper program of Ansible or Python and returns its output.
-func runIn(ctx context.Context, dir, path string, args ...string) (stdout, stderr string, err error) {
+func runIn(ctx context.Context, at place, path string, args ...string) (stdout, stderr string, err error) {
 	cmd := exec.CommandContext(ctx, path, args...) // #nosec G204 -- the user's ansible or python, with fixed arguments
-	cmd.Dir = dir
-	cmd.Env = childEnvironment(nil)
+	cmd.Dir = at.dir
+	cmd.Env = at.environment(nil)
 	cmd.WaitDelay = time.Second
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut

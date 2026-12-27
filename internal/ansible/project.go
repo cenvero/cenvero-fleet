@@ -88,7 +88,82 @@ func (p project) contains(path string) bool {
 	return err == nil && filepath.IsLocal(rel)
 }
 
-// readSmall reads a file with variables.
+// standsAlone refuses a project whose settings name a place in it by its whole
+// path: a copy of it would go on using the original there, which an approval
+// does not cover. dir is the project's folder or a copy of it.
+func (p project) standsAlone(dir string) error {
+	files := []string{filepath.Join(dir, "ansible.cfg")}
+	if config := p.config; config != "" {
+		if !filepath.IsAbs(config) {
+			config = filepath.Join(dir, config)
+		} else if rel, ok := within(p.dir, config); ok {
+			config = filepath.Join(dir, rel)
+		}
+		if info, err := os.Stat(config); err == nil && info.IsDir() {
+			config = filepath.Join(config, "ansible.cfg")
+		}
+		if config != files[0] {
+			files = append(files, config)
+		}
+	}
+	for _, file := range files {
+		data, err := readSmall(file)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		if setting := namesPlaceIn(p.dir, string(data)); setting != "" {
+			return fmt.Errorf("the setting %s in %s names a place in the playbook's folder by its whole path, where an approval cannot cover it; write it relative to ansible.cfg, like ./roles", setting, filepath.Base(file))
+		}
+	}
+	return nil
+}
+
+// harmlessPaths are settings that name what Ansible writes, or what Fleet
+// replaces, and not what it loads.
+var harmlessPaths = map[string]bool{"log_path": true, "retry_files_save_path": true, "local_tmp": true, "remote_tmp": true, "control_path": true, "control_path_dir": true, "inventory": true}
+
+// namesPlaceIn returns the first setting of an ansible.cfg that names a place
+// in dir by its whole path.
+func namesPlaceIn(dir, config string) string {
+	setting := ""
+	for line := range strings.Lines(config) {
+		value := strings.TrimSpace(line)
+		if value == "" || value[0] == '#' || value[0] == ';' || value[0] == '[' {
+			continue
+		}
+		if line[0] != ' ' && line[0] != '\t' { // else it goes on with the value before
+			end := strings.IndexAny(value, "=:")
+			if end < 0 {
+				continue
+			}
+			setting, value = strings.ToLower(strings.TrimSpace(value[:end])), value[end+1:]
+		}
+		if harmlessPaths[setting] {
+			continue
+		}
+		for _, path := range strings.FieldsFunc(value, func(r rune) bool { return r == ':' || r == ',' }) {
+			path = path[strings.LastIndex(path, "@")+1:] // name@file, of a vault password
+			if _, ok := within(dir, strings.Trim(path, " \t\r\n\"'")); ok {
+				return setting
+			}
+		}
+	}
+	return ""
+}
+
+// writeNew writes a file that is not there yet, and through no link.
+func writeNew(path string, data []byte) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- a new file in the private copy
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(data)
+	return errors.Join(err, file.Close())
+}
+
+// readSmall reads a file with variables or settings.
 func readSmall(path string) ([]byte, error) {
 	file, err := os.Open(path) // #nosec G304 -- a file the user names on the command line
 	if err != nil {

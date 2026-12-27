@@ -41,7 +41,11 @@ func (e *Engine) Doctor(ctx context.Context, fresh bool) Report {
 	interpreter, pythonErr := findPython(ctx)
 	r.Installable = pythonErr == nil
 
-	found, err := e.find(ctx, "/", fresh)
+	how := askIfUnknown
+	if fresh {
+		how = askAgain
+	}
+	found, err := e.find(ctx, place{dir: "/"}, how)
 	switch {
 	case err == nil:
 		r.Ready, r.Ansible = true, &found

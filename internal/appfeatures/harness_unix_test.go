@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cenvero/fleet/internal/agent"
 	"github.com/cenvero/fleet/internal/appapi"
 	"github.com/cenvero/fleet/internal/appsock"
 	"github.com/cenvero/fleet/internal/core"
@@ -32,6 +33,12 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "undo-edit" { // the test binary stands in for the agent
+		if agent.NewRootCommand().Execute() != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	_, cleanup, err := testutil.IsolateUserEnvironment()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "isolate the test environment:", err)

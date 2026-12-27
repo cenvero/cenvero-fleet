@@ -49,7 +49,7 @@ var programs = map[string]string{
 	"systemd-run": "exit 1",
 	"cat":         `case "$1" in */boot_id) exec /bin/cat "$BOX/boot" ;; esac; exec /bin/cat "$@"`,
 	"shutdown":    `echo restart >> "$BOX/did"; if [ ! -e "$BOX/hangs" ]; then echo "boot-$(wc -l < "$BOX/did")" > "$BOX/boot"; fi`,
-	"chown":       `echo "chown $*" >> "$BOX/did"; if [ -e "$BOX/chown-once" ]; then rm "$BOX/chown-once"; echo no >&2; exit 1; fi; case "$*" in *nobody-there*) echo "chown: invalid user" >&2; exit 1 ;; esac`,
+	"chown":       `echo "chown $*" >> "$BOX/did"`,
 	"dpkg-query": `case "$*" in *' apt') exit 0 ;; esac
 for p; do :; done
 if [ -s "$BOX/pkg-$p" ]; then echo "installed $(/bin/cat "$BOX/pkg-$p")"; else exit 1; fi`,
