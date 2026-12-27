@@ -290,6 +290,9 @@ func runPersistentShell(channel ssh.Channel, requests <-chan *ssh.Request, shell
 			// Anything else is refused rather than acknowledged and ignored.
 			replyReq(req, ok)
 		}
+		// The requests end with the channel. Its reader may not notice that: it
+		// waits while the shell does not take the input.
+		session.detach(attachment, globalStore, sessionID)
 	}()
 
 	// Block until the session ends or the channel disconnects.

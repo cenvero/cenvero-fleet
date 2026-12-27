@@ -55,17 +55,17 @@ func endedShell(t *testing.T, id string, output []byte, change ...func(*persiste
 	if err != nil {
 		t.Fatal(err)
 	}
+	select {
+	case <-session.exited:
+	case <-time.After(shellTestWait):
+		t.Fatal("the shell did not exit")
+	}
 	written := make(chan struct{})
 	go func() {
 		defer close(written)
 		_, _ = terminal.Write(output)
 		_ = terminal.Close()
 	}()
-	select {
-	case <-session.exited:
-	case <-time.After(shellTestWait):
-		t.Fatal("the shell did not exit")
-	}
 	waitUntil(t, "the output to stop", func() bool {
 		select {
 		case <-written:
@@ -212,6 +212,165 @@ func TestAnEndedShellIsNotKeptForEver(t *testing.T) {
 			t.Error("its terminal is still read")
 		}
 	})
+}
+
+// floodedShell is a session whose program prints output from now on, and closes
+// printed when it is through. The shell exits with 7 when end is called.
+func floodedShell(t *testing.T, id string) (session *persistentSession, flood func(output []byte) (printed <-chan struct{}), end func()) {
+	t.Helper()
+	ptm, terminal, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stay, leave := io.Pipe()
+	t.Cleanup(func() { _ = leave.Close(); _ = terminal.Close(); _ = ptm.Close() })
+	session, _, err = globalStore.getOrCreate(id, func() (*persistentSession, error) {
+		cmd := exec.Command("/bin/sh", "-c", "read line; exit 7")
+		cmd.Stdin = stay
+		if err := cmd.Start(); err != nil {
+			return nil, err
+		}
+		return &persistentSession{ptm: ptm, cmd: cmd, replay: &replayBuffer{}, done: make(chan struct{}), exited: make(chan struct{})}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	flood = func(output []byte) <-chan struct{} {
+		printed := make(chan struct{})
+		go func() {
+			defer close(printed)
+			_, _ = terminal.Write(output)
+		}()
+		return printed
+	}
+	return session, flood, func() {
+		_ = terminal.Close()
+		_ = leave.Close()
+	}
+}
+
+func waitClosed(t *testing.T, what string, done <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(shellTestWait):
+		t.Fatalf("waited too long for %s", what)
+	}
+}
+
+// placeIn returns where in numbered output got is, and requires that nothing is
+// missing inside it.
+func placeIn(t *testing.T, got, all []byte) int {
+	t.Helper()
+	for skip := range 8 {
+		if len(got) < skip+8 {
+			break
+		}
+		at := binary.BigEndian.Uint64(got[skip:])
+		if at%8 != 0 || at > uint64(len(all)) {
+			continue
+		}
+		from := int(at) - skip // #nosec G115 -- checked above
+		if from >= 0 && from+len(got) <= len(all) && bytes.Equal(got, all[from:from+len(got)]) {
+			return from
+		}
+	}
+	t.Fatalf("%d bytes are not one piece of the output", len(got))
+	return 0
+}
+
+// While nobody is there a program goes on, however much it prints. Who comes back
+// gets the newest part of it.
+func TestAProgramGoesOnWhileItsClientIsAway(t *testing.T) {
+	id := newTestSessionID(t)
+	session, flood, end := floodedShell(t, id)
+	first := newShellTestChannel(t)
+	_, returned := startTestShell(t, first, newRequests(t), id)
+	_ = first.inW.Close() // the connection is lost
+	waitClosed(t, "the lost connection to be noticed", returned)
+
+	want := numbered(3 * replayBufCap)
+	waitClosed(t, "the program to go on", flood(want))
+	waitUntil(t, "the output to be read", func() bool {
+		session.replay.mu.Lock()
+		defer session.replay.mu.Unlock()
+		return session.replay.end == uint64(len(want))
+	})
+	second := newShellTestChannel(t)
+	_, _ = startTestShell(t, second, newRequests(t), id)
+	end()
+	if status := second.waitStatus(t, "the client that came back"); status != 7 {
+		t.Errorf("exit status %d, want 7", status)
+	}
+	got := second.output()
+	if from := placeIn(t, got, want); from+len(got) != len(want) || len(got) != replayBufCap {
+		t.Errorf("got bytes %d to %d of %d, want the last %d", from, from+len(got), len(want), replayBufCap)
+	}
+}
+
+// A client that stops reading holds a program up only as long as it is there: also
+// when its connection ends while the shell does not take what was typed.
+func TestAProgramGoesOnOnceASilentClientIsGone(t *testing.T) {
+	for name, drop := range map[string]func(ch *shellTestChannel, requests chan *ssh.Request){
+		"its input ends":  func(ch *shellTestChannel, _ chan *ssh.Request) { _ = ch.inW.Close() },
+		"its requests do": func(_ *shellTestChannel, requests chan *ssh.Request) { close(requests) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			id := newTestSessionID(t)
+			session, flood, _ := floodedShell(t, id)
+			ch := newShellTestChannel(t)
+			ch.gate = make(chan struct{})
+			t.Cleanup(func() { close(ch.gate) })
+			requests := make(chan *ssh.Request)
+			_, _ = startTestShell(t, ch, requests, id)
+			printed := flood(numbered(3 * replayBufCap))
+			waitUntil(t, "the program to wait", func() bool { return len(session.replay.snapshot()) >= replayBufCap })
+			select {
+			case <-printed:
+				t.Fatal("the program did not wait for its client")
+			case <-time.After(100 * time.Millisecond):
+			}
+			drop(ch, requests)
+			waitClosed(t, "the program to go on", printed)
+		})
+	}
+}
+
+// Clients come and go while a program prints. Each gets one piece without a gap,
+// and the last one everything from there to the end.
+func TestClientsThatComeAndGoDuringAFlood(t *testing.T) {
+	id := newTestSessionID(t)
+	_, flood, end := floodedShell(t, id)
+	want := numbered(12 * replayBufCap)
+	var printed <-chan struct{}
+	began := 0
+	for i := range 12 {
+		ch := &brokenTestChannel{newShellTestChannel(t), (i%4 + 1) << 19}
+		_, returned := startTestShell(t, ch, newRequests(t), id)
+		if printed == nil {
+			printed = flood(want)
+		}
+		waitClosed(t, "the connection to break", returned)
+		got := ch.output()
+		if len(got) == 0 {
+			continue
+		}
+		from := placeIn(t, got, want)
+		if from < began {
+			t.Errorf("client %d began before the one before it", i)
+		}
+		began = from
+	}
+	last := newShellTestChannel(t)
+	_, _ = startTestShell(t, last, newRequests(t), id)
+	waitClosed(t, "the program to end", printed)
+	end()
+	if status := last.waitStatus(t, "the last client"); status != 7 {
+		t.Errorf("exit status %d, want 7", status)
+	}
+	if got := last.output(); placeIn(t, got, want)+len(got) != len(want) {
+		t.Errorf("the end is missing")
+	}
 }
 
 // silentTestChannel takes the output, but answers no request.

@@ -38,7 +38,7 @@ func TestReplayBufferWaitsForRoom(t *testing.T) {
 	}
 	r.write(make([]byte, replayBufCap))
 	go func() { wrote <- r.write([]byte("last")) }()
-	r.kill()
+	r.set(&r.killed, true)
 	<-wrote
 	if got := r.snapshot(); len(got) != replayBufCap || string(got[len(got)-4:]) != "last" {
 		t.Fatalf("a killed session kept %d bytes", len(got))

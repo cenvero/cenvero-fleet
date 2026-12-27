@@ -24,9 +24,10 @@ import (
 
 const (
 	// replayBufCap is how much output of a session is kept in memory until its
-	// client has it. A program that prints more waits, as it does for a terminal
-	// that is not read, so that nothing is lost: while the client reads slowly, and
-	// also while it is disconnected.
+	// client has it. While a client is attached, a program that prints more waits,
+	// as it does for any terminal that is read slowly, and so does what an exited
+	// shell has left. While none is, the program goes on, and the oldest output
+	// gives way: a long build must not stop because a laptop went to sleep.
 	replayBufCap = 4 << 20
 
 	// shellChunk is how much output is sent at once.
@@ -88,8 +89,11 @@ type replayBuffer struct {
 	end  uint64 // the session's output so far, in bytes; data is the tail of it
 	// over: there will be no more output.
 	over bool
-	// killed: nobody is waited for any more, so the oldest output gives way.
-	killed  bool
+	// detached: no client is there. Before the first one it is false, as that is
+	// on its way. exited: the shell has, so nothing but its output is left. killed:
+	// nobody is waited for any more. See waitsLocked.
+	detached, exited, killed bool
+
 	changed chan struct{} // closed at the next change; nil while nobody waits
 }
 
@@ -108,40 +112,37 @@ func (r *replayBuffer) notifyLocked() {
 	}
 }
 
-// write appends output, once there is room for it, and returns the position after
-// it.
+// waitsLocked reports whether output waits for room. Otherwise the oldest gives
+// way. The caller holds r.mu.
+func (r *replayBuffer) waitsLocked() bool { return !r.killed && (!r.detached || r.exited) }
+
+// set changes one of the states that waitsLocked goes by. A write that waits looks
+// again at once.
+func (r *replayBuffer) set(state *bool, on bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	*state = on
+	r.notifyLocked()
+}
+
+// write appends output and returns the position after it. See waitsLocked for
+// when there is no room.
 func (r *replayBuffer) write(p []byte) uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for len(r.data) >= replayBufCap && !r.killed {
+	for len(r.data) >= replayBufCap && r.waitsLocked() {
 		changed := r.changedLocked()
 		r.mu.Unlock()
 		<-changed
 		r.mu.Lock()
 	}
 	r.data = append(r.data, p...)
-	if r.killed && len(r.data) > replayBufCap {
+	if !r.waitsLocked() && len(r.data) > replayBufCap {
 		r.data = r.data[len(r.data)-replayBufCap:]
 	}
 	r.end += uint64(len(p))
 	r.notifyLocked()
 	return r.end
-}
-
-// finish says that there will be no more output.
-func (r *replayBuffer) finish() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.over = true
-	r.notifyLocked()
-}
-
-// kill lets go of whoever waits for room.
-func (r *replayBuffer) kill() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.killed = true
-	r.notifyLocked()
 }
 
 // next returns some of the output after position pos, or after the oldest that is
@@ -426,6 +427,7 @@ func (s *persistentSession) attach(channel ssh.Channel, cols, rows uint32, store
 		s.idleTimer = nil
 	}
 	s.active = a
+	s.replay.set(&s.replay.detached, false)
 	s.mu.Unlock()
 
 	if old != nil {
@@ -439,7 +441,7 @@ func (s *persistentSession) attach(channel ssh.Channel, cols, rows uint32, store
 	s.resize(rows, cols)
 
 	// First what the client may have missed: the output since the last delivery it
-	// confirmed (see confirmDelivery), so that the user sees what happened while
+	// confirmed (see confirmDelivery), as far as it is left, so that the user sees what happened while
 	// disconnected. The session id holds the client's random resume identity, so
 	// this is the client that was here before, and it may see again the little it
 	// had not confirmed yet. Then live output in order.
@@ -526,7 +528,8 @@ func (s *persistentSession) isActive(a *shellAttachment) bool {
 }
 
 // detach is called when the channel closes (user disconnected / network drop).
-// The shell keeps running; an idle timer is started.
+// The shell keeps running, also one that waited for the client to read; an idle
+// timer is started.
 func (s *persistentSession) detach(a *shellAttachment, store *sessionStore, id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -535,6 +538,7 @@ func (s *persistentSession) detach(a *shellAttachment, store *sessionStore, id s
 		return // already replaced by a newer connection
 	}
 	s.active = nil
+	s.replay.set(&s.replay.detached, true)
 	if s.ended {
 		return // nothing left to keep alive
 	}
@@ -590,6 +594,7 @@ func (s *persistentSession) reap() {
 		}
 	}
 	s.exitCode = code
+	s.replay.set(&s.replay.exited, true)
 	close(s.exited)
 
 	drain := shellDrainWait
@@ -613,7 +618,7 @@ func (s *persistentSession) reap() {
 // finish says once that there will be no more output.
 func (s *persistentSession) finish() {
 	s.finishOnce.Do(func() {
-		s.replay.finish()
+		s.replay.set(&s.replay.over, true)
 		close(s.done)
 	})
 }
@@ -841,7 +846,7 @@ func (st *sessionStore) killSession(id string, s *persistentSession) bool {
 			}()
 		}
 	}
-	s.replay.kill()
+	s.replay.set(&s.replay.killed, true)
 	s.closePTM()
 	return true
 }
