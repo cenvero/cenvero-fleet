@@ -496,10 +496,39 @@ func (s *ApprovalStore) StagePlaybook(run ApprovalRun, ttl time.Duration, origin
 	return s.stage(Approval{Server: ApprovalPlaybookServer, Command: command, Playbook: &run}, ttl, origin)
 }
 
+// MaxApprovalText bounds what a request is made of besides a script, in bytes.
+// Whoever decides about it is shown all of that, never a part.
+const MaxApprovalText = 128 << 10
+
+// ErrApprovalTooLong: nobody could look through the request.
+var ErrApprovalTooLong = fmt.Errorf("the request cannot be approved: its command, options, variables and inputs have more than %d KiB of text, which nobody could look through; put the text into a file that the command or the playbook uses", MaxApprovalText>>10)
+
+// textSize is how much there is to read, besides a script.
+func (a Approval) textSize() int {
+	texts := []string{a.Command}
+	if e := a.Exec; e != nil {
+		texts = append(append(append(append(texts, e.OnFail, e.Shell, e.IdempotencyKey), e.Env...), e.ScriptArgs...), e.Secrets...)
+	}
+	if run := a.PlaybookRun(); run != nil {
+		texts = append(texts, run.Options...)
+		for _, d := range run.Shown {
+			texts = append(texts, d.Label, d.Value)
+		}
+	}
+	n := 0
+	for _, text := range texts {
+		n += len(text)
+	}
+	return n
+}
+
 // stage adds approval, with an id and its times filled in, as a pending one.
 func (s *ApprovalStore) stage(approval Approval, ttl time.Duration, origin ApprovalOrigin) (string, error) {
 	if ttl <= 0 {
 		ttl = DefaultApprovalTTL
+	}
+	if approval.textSize() > MaxApprovalText {
+		return "", ErrApprovalTooLong
 	}
 	err := s.withWriteLock(func() error {
 		id, err := newApprovalID(s.entropy)

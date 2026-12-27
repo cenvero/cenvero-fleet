@@ -45,7 +45,9 @@ type approvalInfo struct {
 type condition = webui.Condition
 
 // approvalConditions puts the options of a request into words. Whoever decides
-// has to see all of them, so a new option needs a line here.
+// has to see all of them, so a new option needs a line here. Every variable,
+// argument and option is a condition of its own, on one line: joined, one with a
+// line break in it would look like several.
 func approvalConditions(approval core.Approval) []condition {
 	var out []condition
 	add := func(label, value string, code bool) {
@@ -56,6 +58,12 @@ func approvalConditions(approval core.Approval) []condition {
 			value, code = strconv.Quote(value), true // with what does not show
 		}
 		out = append(out, condition{Label: label, Value: value, Code: code})
+	}
+	one := func(label, value string) {
+		if value == "" || !onOneLine(value) {
+			value = strconv.Quote(value)
+		}
+		out = append(out, condition{Label: label, Value: value, Code: true})
 	}
 	if run := approval.PlaybookRun(); run != nil {
 		add("Playbook", run.Title, false)
@@ -69,17 +77,28 @@ func approvalConditions(approval core.Approval) []condition {
 			}
 			return out
 		}
-		add("Options", strings.Join(run.Options, "\n"), true)
+		for i := 0; i < len(run.Options); i++ {
+			if option := run.Options[i]; i+1 < len(run.Options) && slices.Contains(ansibleOptions, option) {
+				i++
+				one("Option "+option, run.Options[i])
+			} else {
+				one("Option", option)
+			}
+		}
 		return out
 	}
 	if e := approval.Exec; e != nil {
 		add("The script", e.Script, true)
-		add("Given to the script", strings.Join(e.ScriptArgs, "\n"), true)
+		for i, arg := range e.ScriptArgs {
+			one("Argument "+strconv.Itoa(i+1), arg)
+		}
 		add("Run by", e.Shell, true)
 		if e.Login {
 			add("Signs in first", "With the user's own settings on the server", false)
 		}
-		add("Variables", strings.Join(e.Env, "\n"), true)
+		for _, variable := range e.Env {
+			one("Variable", variable)
+		}
 		for _, spec := range e.Secrets {
 			name, from, _ := strings.Cut(spec, "=")
 			if stored, ok := strings.CutPrefix(from, "@"); ok {
@@ -117,6 +136,13 @@ func approvalConditions(approval core.Approval) []condition {
 	}
 	return out
 }
+
+// onOneLine reports whether a text shows as what it is, on a line of its own.
+func onOneLine(s string) bool { return safetext.Terminal(s, false) == s }
+
+// ansibleOptions are those of a playbook's run that a value follows; see
+// ansible.Request.
+var ansibleOptions = []string{"--limit", "--tags", "--skip-tags", "-e", "--become-user", "--forks", "--start-at-task", "--vault-password-file", "--become-pass-secret", "--vault-pass-secret"}
 
 func plural(n int, what string) string {
 	if n == 1 {
@@ -157,12 +183,25 @@ func approvalTask(approval core.Approval) (tasks.Task, bool) {
 
 func describeApproval(approval core.Approval) approvalInfo {
 	texts := []string{approval.Server, approval.Command, approval.RequestedBy}
+	lines := []string{} // these have no line break either
 	if e := approval.Exec; e != nil {
-		texts = append(texts, e.OnFail, e.Shell, strings.ReplaceAll(e.Script, "\t", " "))
-		texts = append(append(append(texts, e.Env...), e.ScriptArgs...), e.Secrets...)
+		texts = append(texts, e.OnFail, strings.ReplaceAll(e.Script, "\t", " "))
+		lines = append(append(append(lines, e.Shell, e.IdempotencyKey), e.Env...), e.ScriptArgs...)
+		lines = append(lines, e.Secrets...)
+	}
+	if run := approval.PlaybookRun(); run != nil {
+		texts = append(texts, run.Title)
+		for _, d := range run.Shown {
+			texts = append(texts, d.Label, d.Value)
+		}
+		if approval.Ansible != nil {
+			lines = append(lines, run.Options...)
+		}
 	}
 	task, _ := approvalTask(approval)
-	return approvalInfo{Approval: approval, Task: task.ID, Conditions: approvalConditions(approval), Unusual: slices.ContainsFunc(texts, func(s string) bool { return safetext.Terminal(s, true) != s })}
+	unusual := slices.ContainsFunc(texts, func(s string) bool { return safetext.Terminal(s, true) != s }) ||
+		slices.ContainsFunc(lines, func(s string) bool { return !onOneLine(s) })
+	return approvalInfo{Approval: approval, Task: task.ID, Conditions: approvalConditions(approval), Unusual: unusual}
 }
 
 func (a *API) handleApprovals(w http.ResponseWriter, _ *http.Request) {

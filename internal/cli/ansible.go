@@ -330,7 +330,7 @@ func approveAnsibleRun(cmd *cobra.Command, configDir string, pending core.Approv
 			notes = cmd.ErrOrStderr()
 		}
 		options := slices.Clone(pending.Ansible.Options)
-		if run.Diff {
+		if run.Diff && !slices.Contains(options, "--diff") { // staged by an older fleet
 			options = append([]string{"--diff"}, options...)
 		}
 		mode := "makes changes"

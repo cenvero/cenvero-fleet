@@ -483,8 +483,10 @@ Newest first, at most 200. `status` is `pending`, `approved`, `rejected`, `expir
 requested; if that has changed, approving fails. `exec` holds the options it will run with
 (`timeout`, `retry`, `backoff`, `guard`, `guard_warn`, `confirm`, `on_fail`, `idempotency_key`, `secrets` by reference, `shell`,
 `login`, `env`, `script`, `script_args`). `conditions` says the same in words, as a list of `{"label": "Stopped after", "value": "30 seconds"}`;
-with `"code": true` the value is text for a computer. Show all of it before the user decides: a request can come from an AI agent. `unusual_characters` is
-true when the text holds control or invisible characters; show it escaped then. `task` (optional) is the id of the [task](#tasks) that `command` is, unchanged; its
+with `"code": true` the value is text for a computer. Every variable (`Variable`), argument of a script (`Argument 1`, …) and option of an Ansible run
+(`Option -e`) is one of its own; a value with a line break or characters that do not show is quoted there. Nothing is cut: a request with more
+text than somebody could look through is refused when it is made. Show all of it before the user decides: a request can come from an AI agent. `unusual_characters` is
+true when the text holds control or invisible characters, or a variable, argument or option a line break; show it escaped then. `task` (optional) is the id of the [task](#tasks) that `command` is, unchanged; its
 title says more to a person than the script.
 
 ### POST /api/app/approvals
