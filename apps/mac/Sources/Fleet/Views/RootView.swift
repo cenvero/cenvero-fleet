@@ -39,11 +39,13 @@ struct RootView: View {
             VStack(spacing: 0) {
                 ForEach(model.features.guards.filter(\.isWaiting)) { GuardBanner(change: $0).transition(.move(edge: .top).combined(with: .opacity)) }
                 ZStack {
-                    // A page keeps its place while a server is open on top of it.
-                    page.transition(.opacity.combined(with: .offset(y: still ? 0 : 6))).id(model.page)
-                        .opacity(model.path.isEmpty ? 1 : 0).allowsHitTesting(model.path.isEmpty).accessibilityHidden(!model.path.isEmpty)
+                    // What was there goes at once and only the new page fades in: two
+                    // pages of text through each other cannot be read. A page keeps its
+                    // place while a server is open on top of it.
+                    page.transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: still ? 0 : 6)), removal: .identity)).id(model.page)
+                        .opacity(model.path.isEmpty ? 1 : 0).animation(model.path.isEmpty ? Motion.page.animation : nil, value: model.path.isEmpty).allowsHitTesting(model.path.isEmpty).accessibilityHidden(!model.path.isEmpty)
                     // Every server has a page of its own: nothing of the last one may stay when one follows the other.
-                    if let name = model.path.last { ServerView(name: name).id(name).background(Ink.ground).transition(.opacity.combined(with: .offset(x: still ? 0 : 12))) }
+                    if let name = model.path.last { ServerView(name: name).id(name).background(Ink.ground).transition(.asymmetric(insertion: .opacity.combined(with: .offset(x: still ? 0 : 12)), removal: .identity)) }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
                 .moves(.page, model.page).moves(.slide, model.path)
