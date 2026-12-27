@@ -25,6 +25,10 @@ const CapabilityFileEdit = "file.edit"
 // word, so they are only sent to agents that advertise it.
 const CapabilityFileEditAttributes = "file.edit-attributes"
 
+// CapabilityFileEditUndo is advertised by agents that honour UndoID of
+// FileEditPayload.
+const CapabilityFileEditUndo = "file.edit-undo"
+
 // MaxEditFileBytes bounds the size of a file file.edit loads. The agent holds
 // the original and the edited copy in memory, and the original can travel back
 // in the reply for the controller's undo history.
@@ -102,6 +106,13 @@ type FileEditPayload struct {
 	Owner   string `json:"owner,omitempty"`
 	Group   string `json:"group,omitempty"`
 	SetMode bool   `json:"set_mode,omitempty"`
+	// UndoID has the agent keep, under this name on its host, the file as it is
+	// when the edit replaces it, or that there was none. FileEditResult.Undo is
+	// the command that brings it back, also when there is no controller by then.
+	// A dry run keeps nothing, but says what the command will be; without an edit
+	// after it, that command does nothing. It needs Replace. See
+	// CapabilityFileEditUndo.
+	UndoID string `json:"undo_id,omitempty"`
 	// Binary asks for the reply's bulk bytes (Original) as a binary frame.
 	Binary bool `json:"binary,omitempty"`
 }
@@ -142,6 +153,11 @@ type FileEditResult struct {
 	Mode  uint32 `json:"mode"`
 	Owner string `json:"owner,omitempty"`
 	Group string `json:"group,omitempty"`
+	// OldMode, OldOwner and OldGroup describe the file that was replaced, as it was
+	// when its content was read. Agents up to v2.7 leave them out.
+	OldMode  uint32 `json:"old_mode,omitempty"`
+	OldOwner string `json:"old_owner,omitempty"`
+	OldGroup string `json:"old_group,omitempty"`
 	// Attributes says that the agent has read Owner, Group and SetMode of the
 	// request. OwnerChanged and ModeChanged: the file got another owner or group,
 	// or other permissions, because the request asked for them (or would, for a
@@ -149,6 +165,9 @@ type FileEditResult struct {
 	Attributes   bool `json:"attributes,omitempty"`
 	OwnerChanged bool `json:"owner_changed,omitempty"`
 	ModeChanged  bool `json:"mode_changed,omitempty"`
+	// Undo is the program on the agent's host, with its arguments, that takes an
+	// edit with an UndoID back.
+	Undo []string `json:"undo,omitempty"`
 	// Preserved lists the metadata carried over from the original
 	// ("owner", "mode", "xattrs", "acl", "symlink").
 	Preserved []string `json:"preserved,omitempty"`

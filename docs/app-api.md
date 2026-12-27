@@ -1306,7 +1306,11 @@ new ones are captured now, and the others are let go. `[]` ends it. 502 `failed`
 ### POST /api/app/drift/restore
 
 `{"server", "path", "minutes": 3}` writes the file as it was captured. It [goes back by itself](#changes-that-go-back) unless it is kept. Answer: `{"changed": true, "guard": {...}}`, or
-`{"changed": false}` when it was so already. What was there stays on the server for two days, in `/var/lib/cenvero-fleet-agent/replaced`. 409 `conflict` when only a part of the file is known, or the agent may not read it.
+`{"changed": false}` when it was so already. 409 `conflict` when only a part of the file is known, or the agent may not read it.
+
+The agent keeps what was there for two days, in a folder of its own in `/var/lib/cenvero-fleet-agent/replaced` that only root can open, and brings it back itself, with its owner and
+permissions; what was in the file by then stays in that folder too. A file whose place something else than a file has taken by then is left alone. 502 `failed`, and nothing is changed,
+when the agent is too old for that, or when the path leads through a link that belongs to another user than root and the agent's or is in a folder such a user can write to.
 
 ## Comparing folders
 

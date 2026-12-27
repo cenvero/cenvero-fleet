@@ -244,8 +244,9 @@ editor does. It is built to be safe to hand to an AI agent:
   `--undo` writes an in-place edit back in place.
 - **Undo.** The previous version of every edited file is kept on the controller
   (`data/edit-history`, 10 versions per file by default — `fleet config set
-  edit-backups N`, 0 turns it off). `--undo` restores it, but only while the file is
-  still exactly what that edit produced (`--undo --force` restores it anyway);
+  edit-backups N`, 0 turns it off). `--undo` restores it with the owner and the permissions
+  it had, but only while the file still has the content that edit produced
+  (`--undo --force` restores it anyway);
   `--history` lists what is kept. The kept
   versions are plain copies in the controller's owner-only config directory (and so
   in `fleet config backup` archives): if the files you edit hold secrets you do not

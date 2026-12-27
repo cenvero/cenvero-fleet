@@ -138,6 +138,7 @@ var knownTransferCapabilities = []string{
 	proto.CapabilityFileTree,
 	proto.CapabilityFileModeSet,
 	proto.CapabilityFileEditAttributes,
+	proto.CapabilityFileEditUndo,
 }
 
 // sessionCapabilities reports the transfer capabilities a pooled session learned

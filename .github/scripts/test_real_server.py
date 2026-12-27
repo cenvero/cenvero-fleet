@@ -367,7 +367,38 @@ def beside_others(api):
         attack.wait()
     check("a link swapped in gives them nothing", state(victim) == untouched, state(victim))
 
-    root("rm", "-f", victim)
+    # Restored files go back by the timer of the server, with nobody of Fleet there.
+    paths = {name: f"{home}/{name}.conf" for name in ("link", "own", "folder/file", "gone")}
+    paths["plain"] = "/etc/fleet-drift.conf"
+    must("sudo", "-u", "mallory", "mkdir", f"{home}/folder")
+    for path in paths.values():
+        file(path, "as captured\n")
+    status, answer = api.ask("POST", "/api/app/drift/capture", {"server": "real", "paths": sorted(paths.values())})
+    check("files are captured", status == 200, answer)
+    file(paths["link"], "* * * * * root touch /run/fleet-evil\n", "mallory:mallory", "644")
+    file(paths["own"], "TOP-SECRET\n")
+    file(paths["folder/file"], "theirs\n", "mallory:mallory", "644")
+    file(paths["plain"], "changed\n", "root:adm", "640")
+    root("rm", "-f", paths["gone"])
+    for name, path in paths.items():
+        status, answer = api.ask("POST", "/api/app/drift/restore", {"server": "real", "path": path, "minutes": 1})
+        check(f"{name}: restored", status == 200 and answer.get("changed") is True and state(path)[1] == "as captured", answer)
+    evil = "/etc/cron.d/fleet-evil"
+    mallory(f"cd {home}; rm -f link.conf; ln -s {evil} link.conf; mv own.conf away; echo mine > own.conf; chmod 666 own.conf; mv folder was; mkdir other; ln -s /etc folder")
+    file("/etc/file.conf", "not theirs either\n")
+    code, text = fleet("stop")
+    check("the daemon stops", code == 0, text)
+    time.sleep(80)
+    check("nothing is written through a link", root("test", "-e", evil)[0] != 0 and root("test", "-L", paths["link"])[0] == 0, state(paths["link"]))
+    check("nor through one for the folder", state("/etc/file.conf") == ("regular file root root 600", "not theirs either"), state("/etc/file.conf"))
+    seen = mallory(f"cat {home}/own.conf {home}/away 2>&1")
+    check("what only root could read stays so", "TOP-SECRET" not in seen and state(paths["own"]) == ("regular file root root 600", "TOP-SECRET"), (seen, state(paths["own"])))
+    check("a file goes back with its owner and permissions", state(paths["plain"]) == ("regular file root adm 640", "changed"), state(paths["plain"]))
+    check("one that was not there goes", root("test", "-e", paths["gone"])[0] != 0)
+    kept = root("stat", "-c", "%U %a", "/var/lib/cenvero-fleet-agent/replaced")[1]
+    check("what is kept is only the agent's", kept == "root 700", kept)
+    root("rm", "-f", "/etc/file.conf", paths["plain"], victim)
+    return API()
 
 
 def updates(api):
@@ -486,7 +517,7 @@ def main():
     check("the system has a name", r["state"] == "done" and r["value"]["text"].startswith("Ubuntu "), r)
     services_and_ports(api)
     playbooks(api)
-    beside_others(api)
+    api = beside_others(api)
     updates(api)
     history = [f"{e['title']} {e['detail']}" for e in API().ask("GET", "/api/app/history?hours=1")[1]["events"]]
     check("the history speaks of it in plain words", any("nstalled updates" in e for e in history) and not any("fleet:" in e or "apt-get" in e for e in history), history)

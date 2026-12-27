@@ -20,7 +20,8 @@ import (
 	"time"
 )
 
-// editsSetOwner: an edit can give a file to somebody.
+// editsSetOwner: an edit can give a file to somebody, and can be taken back
+// without a controller.
 const editsSetOwner = true
 
 // chownFile gives the open file f to a user and a group; a variable so that a

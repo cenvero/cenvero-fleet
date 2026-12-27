@@ -40,6 +40,12 @@ type editHistoryEntry struct {
 	OldSHA256    string    `json:"old_sha256"`
 	NewSHA256    string    `json:"new_sha256"`
 	OldSize      int64     `json:"old_size"`
+	// Mode, Owner and Group are those the version had, if the agent has said so.
+	// Undo gives them back with the content: by then another file can have its
+	// name, with the same content but for other people to read.
+	Mode  uint32 `json:"mode,omitempty"`
+	Owner string `json:"owner,omitempty"`
+	Group string `json:"group,omitempty"`
 	// InPlace marks a version saved before an in-place write; undo writes it
 	// back in place too.
 	InPlace bool `json:"in_place,omitempty"`

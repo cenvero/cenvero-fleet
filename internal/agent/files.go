@@ -72,7 +72,7 @@ func fileCapabilities() []string {
 		proto.CapabilityFileModeSet,
 	}
 	if editsSetOwner {
-		caps = append(caps, proto.CapabilityFileEditAttributes)
+		caps = append(caps, proto.CapabilityFileEditAttributes, proto.CapabilityFileEditUndo)
 	}
 	return caps
 }
@@ -278,6 +278,8 @@ type fileManager struct {
 	now func() time.Time
 	// sweep, while uploads are open, runs evictIdleUploads.
 	sweep *time.Timer
+	// kept is the folder for the files that edits keep for an undo.
+	kept string
 }
 
 func (m *fileManager) clock() time.Time {
@@ -361,7 +363,13 @@ func defaultFileManager() FileManager {
 // process-wide singleton (defaultFileManager); tests use this to get isolated
 // upload state.
 func NewFileManager() FileManager {
-	return &fileManager{active: make(map[string]*activeUpload), opening: make(map[string]struct{})}
+	return NewFileManagerKeeping(keptEditsFolder)
+}
+
+// NewFileManagerKeeping is NewFileManager with another folder for the files that
+// its edits keep for an undo.
+func NewFileManagerKeeping(folder string) FileManager {
+	return &fileManager{active: make(map[string]*activeUpload), opening: make(map[string]struct{}), kept: folder}
 }
 
 // ---- buffers ----

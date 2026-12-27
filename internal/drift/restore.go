@@ -23,10 +23,6 @@ var (
 	ErrUnreadable = errors.New("the agent may not read this file, so it is left alone")
 )
 
-// keepDir is where the version that was replaced stays on the server for two
-// days, so that the change can go back without fleet.
-const keepDir = "/var/lib/cenvero-fleet-agent/replaced"
-
 // Restore writes a file as it was captured. The change goes back by itself
 // unless somebody keeps it. There is no item when the file was so already.
 func Restore(ctx context.Context, app *core.App, k *guards.Keeper, server, path string, entry core.BaselineEntry, after time.Duration) (*guards.Item, error) {
@@ -37,50 +33,34 @@ func Restore(ctx context.Context, app *core.App, k *guards.Keeper, server, path 
 	if err != nil || now.State == Unchanged {
 		return nil, err
 	}
+	edit := core.EditRequest{Path: path, Replace: true, Content: []byte(entry.Content), BaseSHA256: now.Sum, UndoID: strings.ToLower(rand.Text()), AuditAs: "drift.restore"}
+	if now.State == Missing {
+		edit.Create, edit.Mode, edit.BaseSHA256 = true, 0o644, ""
+	}
 	request := guards.Request{Server: server, Title: "Restored " + path, Command: "write " + path + " as it was captured", After: after}
 	return k.Around(ctx, request, func(before func(undo string) error) error {
-		// Whatever is there when it goes back is kept as well: somebody may have
-		// changed the file meanwhile.
-		file, kept := core.ShellQuote(path), keepDir+"/"+strings.ToLower(rand.Text())
-		prepare := "umask 077; mkdir -p " + keepDir + " && find " + keepDir + " -type f -mtime +2 -exec rm -f {} +; "
-		undo := undoCreation(path, kept)
-		if now.State == Missing {
-			prepare += "if [ -e " + file + " ] || [ -L " + file + " ]; then exit 9; fi; [ -w " + keepDir + " ]"
-		} else {
-			prepare += "cp -- " + file + " " + kept
-			undo = undoChange(path, kept)
-		}
-		result, err := app.ExecCommandContext(ctx, server, prepare)
+		// The agent keeps what is there when it writes the file, and brings it back
+		// itself when the timer of the server says so. Until it has kept something
+		// that command does nothing.
+		look := edit
+		look.DryRun = true
+		would, err := app.EditRemoteFile(server, look)
 		switch {
-		case err != nil:
-			return err
-		case result.ExitCode == 9:
+		case core.EditErrorCode(err) == "exists":
 			return ErrUnreadable
-		case result.ExitCode != 0:
-			return &guards.NotMadeError{Reason: "the version from before could not be kept", Details: strings.TrimSpace(result.Stderr)}
+		case errors.Is(err, core.ErrEditUndoUnsupported), errors.Is(err, core.ErrEditUnsupported):
+			return &guards.NotMadeError{Reason: "Fleet's agent on the server is too old to take it back by itself; update the agent first", Details: err.Error()}
+		case core.EditErrorCode(err) == "cannot_keep":
+			return &guards.NotMadeError{Reason: "the version from before could not be kept", Details: err.Error()}
+		case err != nil:
+			return fmt.Errorf("%s was not written: %w", path, err)
 		}
-		if err := before(undo); err != nil {
+		if err := before(would.UndoCommand()); err != nil {
 			return err
-		}
-		edit := core.EditRequest{Path: path, Replace: true, Content: []byte(entry.Content), BaseSHA256: now.Sum, AuditAs: "drift.restore"}
-		if now.State == Missing {
-			edit.Create, edit.Mode, edit.BaseSHA256 = true, 0o644, ""
 		}
 		if _, err := app.EditRemoteFile(server, edit); err != nil {
 			return fmt.Errorf("%s was not written: %w", path, err)
 		}
 		return nil
 	})
-}
-
-// undoCreation is the command that takes a file away that was not there, and
-// undoChange the one that writes the version from before into it, which leaves
-// its owner and its rights alone.
-func undoCreation(path, kept string) string {
-	return "mv -f -- " + core.ShellQuote(path) + " " + core.ShellQuote(kept)
-}
-
-func undoChange(path, kept string) string {
-	file, before := core.ShellQuote(path), core.ShellQuote(kept)
-	return "cp -- " + file + " " + core.ShellQuote(kept+".later") + "; cat -- " + before + " > " + file
 }

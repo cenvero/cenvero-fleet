@@ -15,8 +15,11 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/cenvero/fleet/pkg/proto"
 )
 
 // The tests here have a real second user of the server, so they need root. See
@@ -186,4 +189,54 @@ func TestANewOwnerIsTheOnlyOwnerAsRoot(t *testing.T) {
 		t.Errorf("a link of root in their folder: %v", err)
 	}
 	u.hasNot("links")
+}
+
+func TestTheUndoWhileAnotherUserSwapsAsRoot(t *testing.T) {
+	u := newSecondUser(t)
+	r := &undoRig{t: t, kept: filepath.Join(filepath.Dir(u.folder), "state"), file: u.file}
+	r.files = NewFileManagerKeeping(r.kept).(*fileManager)
+	saved := undoPause
+	undoPause = time.Millisecond
+	t.Cleanup(func() { undoPause = saved })
+
+	// A file that is not theirs in a folder of theirs: they can move it out of
+	// the way, and put one of their own there, but not read it.
+	writeTestFile(t, u.file, "TOP-SECRET", 0o600)
+	command := r.replace("secret", "as captured")
+	u.does("mv app.conf away; echo mine > app.conf; chmod 666 app.conf")
+	r.want(command, "back as it was")
+	u.ownerIs(u.file, 0, 0o600)
+	if out := u.does("cat app.conf away 2>&1 || true"); strings.Contains(out, "TOP-SECRET") {
+		t.Errorf("they read %q", out)
+	}
+	u.does("rm -f app.conf away")
+
+	// They swap the file, and the folder above it, all the time.
+	stop := u.keepsDoing(swapForALink + `; rm -f app.conf; echo evil > app.conf`)
+	stopFolder := u.keepsDoing(`mkdir -p conf; rm -rf conf; ln -sfn .. conf; rm -f conf`)
+	made, undone := 0, 0
+	for i := range 300 {
+		path := u.file
+		if i%2 == 1 {
+			path = filepath.Join(u.folder, "conf", "not-theirs")
+		}
+		p := proto.FileEditPayload{Path: path, Replace: true, Content: []byte("as captured"), ContentSHA256: sha256Hex([]byte("as captured")), UndoID: fmt.Sprint("edit-", i), Create: i%4 > 1}
+		if res, err := r.edit(p); err == nil {
+			made++
+			if _, err := r.undo(res.Undo); err == nil {
+				undone++
+			}
+		}
+		u.hasNot("the undo")
+	}
+	stop()
+	stopFolder()
+	if made == 0 {
+		t.Error("not one edit was made")
+	}
+	t.Logf("%d edits were made and %d taken back", made, undone)
+	entries, err := os.ReadDir(filepath.Dir(u.folder))
+	if err != nil || len(entries) != 3 {
+		t.Errorf("beside their folder there are now %v (%v)", entries, err)
+	}
 }

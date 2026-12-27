@@ -5,11 +5,30 @@
 
 package agent
 
-import "os"
+import (
+	"os"
 
-// editsSetOwner: a file has no owner, group and permissions as an edit could
-// set them here, so Edit refuses that before anything below is asked.
+	"github.com/spf13/cobra"
+
+	"github.com/cenvero/fleet/pkg/proto"
+)
+
+// editsSetOwner: a file has no owner, group and permissions as an edit could set
+// them here, nor is there a timer that could take an edit back, so Edit refuses
+// both before anything below is asked.
 const editsSetOwner = false
+
+const keptEditsFolder = ""
+
+func (m *fileManager) undoCommand(string) ([]string, *RPCError) { return nil, unknownOwner("") }
+
+func (m *fileManager) keepEdit(proto.FileEditPayload, string, *os.File, os.FileInfo, []byte) *RPCError {
+	return unknownOwner("")
+}
+
+func (m *fileManager) forgetEdit(string) {}
+
+func newUndoEditCommand() *cobra.Command { return nil }
 
 func ownedAs(os.FileInfo, newAttributes) bool { return true }
 

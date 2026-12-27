@@ -103,6 +103,12 @@ type EditRequest struct {
 	Owner, Group string
 	SetMode      bool
 
+	// UndoID has the agent keep what the edit replaces on the server, so that the
+	// command EditResult.UndoCommand returns brings it back there, without this
+	// controller. It needs Replace, a name that was not used before, and an agent
+	// that can do it (ErrEditUndoUnsupported otherwise).
+	UndoID string
+
 	// AuditAs is the action the change is in the audit log as; "" is file.edit.
 	AuditAs string
 
@@ -121,12 +127,25 @@ type EditResult struct {
 	BackupWarning string `json:"backup_warning,omitempty"`
 }
 
+// UndoCommand is the shell command for the server that takes an edit with an
+// UndoID back. A dry run says what it will be.
+func (r EditResult) UndoCommand() string {
+	words := make([]string, len(r.Undo))
+	for i, word := range r.Undo {
+		words[i] = shellQuote(word)
+	}
+	return strings.Join(words, " ")
+}
+
 // ErrEditUnsupported reports an agent too old to edit files in place.
 var ErrEditUnsupported = errors.New("this server's agent does not support safe in-place editing yet")
 
 // ErrEditAttributesUnsupported reports an agent too old to set the owner, the
 // group or the permissions of a file in the same step as its content.
 var ErrEditAttributesUnsupported = errors.New("this server's agent cannot set the owner or permissions of a file safely yet")
+
+// ErrEditUndoUnsupported reports an agent too old to keep what an edit replaces.
+var ErrEditUndoUnsupported = errors.New("this server's agent cannot bring a file back by itself yet")
 
 // EditErrorCode returns the agent's error code for a failed edit (for example
 // "edit_conflict", "old_not_found", "old_not_unique"), or "".
@@ -175,6 +194,7 @@ func (a *App) EditRemoteFile(serverName string, req EditRequest) (EditResult, er
 		return EditResult{}, err
 	}
 	defer conn.closeFn()
+	undoUnsupported := fmt.Errorf("%w: update it with `fleet agent update %s`", ErrEditUndoUnsupported, serverName)
 	attributesUnsupported := fmt.Errorf("%w: update it with `fleet agent update %s`", ErrEditAttributesUnsupported, serverName)
 	payload := &proto.FileEditPayload{
 		Path:           req.Path,
@@ -191,10 +211,14 @@ func (a *App) EditRemoteFile(serverName string, req EditRequest) (EditResult, er
 		Owner:          req.Owner,
 		Group:          req.Group,
 		SetMode:        req.SetMode,
+		UndoID:         req.UndoID,
 		Binary:         conn.binaryFrames,
 	}
 	if payload.Attributes() && !conn.supports(proto.CapabilityFileEditAttributes) {
 		return EditResult{}, attributesUnsupported
+	}
+	if req.UndoID != "" && !conn.supports(proto.CapabilityFileEditUndo) {
+		return EditResult{}, undoUnsupported
 	}
 	var contentSum string
 	if req.Replace {
@@ -228,6 +252,13 @@ func (a *App) EditRemoteFile(serverName string, req EditRequest) (EditResult, er
 		}
 		return EditResult{}, attributesUnsupported
 	}
+	if req.UndoID != "" && (len(res.Undo) == 0 || !strings.HasPrefix(res.Undo[0], "/")) {
+		if !req.DryRun {
+			undoUnsupported = fmt.Errorf("%w; the file was written all the same", undoUnsupported)
+			a.auditEdit(serverName, req, out, undoUnsupported)
+		}
+		return EditResult{}, undoUnsupported
+	}
 	if res.Applied() && !res.DryRun {
 		switch {
 		case backups == 0 || req.Create || !res.Changed:
@@ -242,6 +273,9 @@ func (a *App) EditRemoteFile(serverName string, req EditRequest) (EditResult, er
 				OldSHA256:    res.OldSHA256,
 				NewSHA256:    res.NewSHA256,
 				OldSize:      res.OldSize,
+				Mode:         res.OldMode & 0o7777,
+				Owner:        res.OldOwner,
+				Group:        res.OldGroup,
 			}, res.Original, backups)
 			if err != nil {
 				out.BackupWarning = "the previous version could not be kept for undo: " + err.Error()
@@ -571,7 +605,15 @@ func (a *App) UndoRemoteEdit(serverName, remotePath string, force bool) (EditRes
 	if !force {
 		req.BaseSHA256 = latest.NewSHA256
 	}
+	if latest.Owner != "" && !latest.InPlace {
+		req.Owner, req.Group, req.Mode, req.SetMode = latest.Owner, latest.Group, latest.Mode, true
+	}
 	res, err := a.EditRemoteFile(serverName, req)
+	if errors.Is(err, ErrEditAttributesUnsupported) {
+		// The agent was newer when the edit was made.
+		req.Owner, req.Group, req.Mode, req.SetMode = "", "", 0, false
+		res, err = a.EditRemoteFile(serverName, req)
+	}
 	if err != nil {
 		if EditErrorCode(err) == "edit_conflict" {
 			return EditResult{}, fmt.Errorf("%s:%s changed after that edit, so undoing it would discard the newer change; view the file and edit it instead, or restore the saved version anyway with --undo --force (%v)", serverName, remotePath, err)
