@@ -1284,6 +1284,14 @@ type agentSockets struct {
 	ports  []int       // conns[i]'s local and remote port: [2*i], [2*i+1]
 }
 
+// maxAgentConns bounds the different connections of an agent, by their addresses,
+// that rules are compared with, and maxAgentDials the different ports it dials.
+// The server says what these are. With more, nothing counts as known.
+const (
+	maxAgentConns = 256
+	maxAgentDials = 16
+)
+
 // parseAgentSockets reads the agent section: `ss -tanp` or `netstat -tanp`
 // lines of the agent's process.
 func parseAgentSockets(text string) agentSockets {
@@ -1309,6 +1317,9 @@ func parseAgentSockets(text string) agentSockets {
 		switch {
 		case listening && len(addrs) > 0:
 			if p := int(addrs[0].Port()); !slices.Contains(s.listen, p) {
+				if len(s.listen) == maxAgentConns {
+					return agentSockets{} // no agent does that: nothing is known
+				}
 				s.listen = append(s.listen, p)
 			}
 		case !listening && len(addrs) >= 2 && (slices.Contains(f, "ESTAB") || slices.Contains(f, "ESTABLISHED")):
@@ -1348,15 +1359,29 @@ func hostAgentPort(recordPort int, s agentSockets) int {
 // their destination (the controller), iface the interface the route to the
 // controller leaves through.
 func (s agentSockets) outbound(routes map[[2]netip.Addr]string) map[int]agentPeers {
+	type dial struct {
+		port int
+		conn agentConn
+	}
 	out := map[int]agentPeers{}
+	seen := map[dial]bool{}
 	for i, c := range s.conns {
 		if slices.Contains(s.listen, s.ports[2*i]) {
 			continue
 		}
-		p := out[s.ports[2*i+1]]
+		d := dial{s.ports[2*i+1], agentConn{local: c.remote, remote: c.local, iface: routes[[2]netip.Addr{c.local, c.remote}]}}
+		if seen[d] {
+			continue
+		}
+		if seen[d] = true; len(seen) > maxAgentConns {
+			return map[int]agentPeers{}
+		}
+		p := out[d.port]
 		p.known = true
-		p.conns = append(p.conns, agentConn{local: c.remote, remote: c.local, iface: routes[[2]netip.Addr{c.local, c.remote}]})
-		out[s.ports[2*i+1]] = p
+		p.conns = append(p.conns, d.conn)
+		if out[d.port] = p; len(out) > maxAgentDials {
+			return map[int]agentPeers{}
+		}
 	}
 	return out
 }
@@ -1415,7 +1440,8 @@ func parseAgentPeers(peersText, addrsText string, routes map[[2]netip.Addr]strin
 		}
 	}
 	var peers agentPeers
-	for _, line := range strings.Split(peersText, "\n") {
+	seen := map[agentConn]bool{}
+	for line := range strings.SplitSeq(peersText, "\n") {
 		var addrs []netip.AddrPort
 		for _, tok := range strings.Fields(line) {
 			if ap, ok := parseAddrPortToken(tok); ok {
@@ -1434,7 +1460,14 @@ func parseAgentPeers(peersText, addrsText string, routes map[[2]netip.Addr]strin
 		if dev, ok := routes[[2]netip.Addr{la, ra}]; ok && dev == ifaceOf[la] {
 			iface = dev
 		}
-		peers.conns = append(peers.conns, agentConn{local: la, remote: ra, iface: iface})
+		conn := agentConn{local: la, remote: ra, iface: iface}
+		if seen[conn] {
+			continue
+		}
+		if seen[conn] = true; len(seen) > maxAgentConns {
+			return agentPeers{}
+		}
+		peers.conns = append(peers.conns, conn)
 	}
 	// Only a listing that shows the connection fleet is checking over counts.
 	peers.known = len(peers.conns) > 0

@@ -282,9 +282,10 @@ func TestAgentPeersAreReadFromSSAndNetstat(t *testing.T) {
 		t.Fatalf("ss: %+v", p.conns)
 	}
 	netstat := "tcp        0      0 10.0.0.5:2222           203.0.113.7:51514       ESTABLISHED\n" +
-		"tcp6       0      0 ::ffff:10.0.0.5:2222    ::ffff:203.0.113.7:51515 ESTABLISHED\n"
+		"tcp6       0      0 ::ffff:10.0.0.5:2222    ::ffff:203.0.113.8:51515 ESTABLISHED\n" +
+		"tcp        0      0 10.0.0.5:2222           203.0.113.7:51516       ESTABLISHED\n" // rules see no difference to the first
 	p = peersFrom(t, netstat)
-	if len(p.conns) != 2 || p.conns[1].remote.String() != "203.0.113.7" {
+	if len(p.conns) != 2 || p.conns[1].remote.String() != "203.0.113.8" {
 		t.Fatalf("netstat: %+v", p.conns)
 	}
 	v6 := "0 0 [2001:db8::5]:2222 [2001:db8:1::7]:51514\n"

@@ -682,3 +682,22 @@ func TestWhatIsCompleteHasEverything(t *testing.T) {
 		}
 	}
 }
+
+// The time for a server goes for looking through its answer, too, so that one
+// with an endless answer does not keep the others from being asked.
+func TestAskingEndsInTime(t *testing.T) {
+	busy := make(chan struct{})
+	a := newAsked(t.Context(), "", func(context.Context, core.ServerRecord) (int, error) { <-busy; return 1, nil }, func(err error) string { return err.Error() }, func() {})
+	a.limit = 10 * time.Millisecond
+	server := core.ServerRecord{Name: "web"}
+	a.refresh([]core.ServerRecord{server}, 0)
+	a.nextAnswer(t.Context(), "web", 20*time.Second)
+	if row, asking := a.look("web"); asking || !strings.Contains(row.Error, "deadline") {
+		t.Errorf("%+v, still asked: %t", row, asking)
+	}
+	if len(a.slots) != 0 {
+		t.Error("its place is not free")
+	}
+	close(busy)
+	a.wait()
+}

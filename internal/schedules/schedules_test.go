@@ -4,9 +4,15 @@
 package schedules
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/testutil"
+	"github.com/cenvero/fleet/pkg/proto"
 )
 
 func TestSchedulesInWords(t *testing.T) {
@@ -99,7 +105,7 @@ func TestTheNextTimes(t *testing.T) {
 }
 
 func TestEverythingInACrontab(t *testing.T) {
-	entries := Entries(`# notes
+	entries, err := Entries(`# notes
 MAILTO=ada
 PATH = "/opt/bin:/usr/bin"
 */5 * * * * /usr/local/bin/check --all
@@ -112,6 +118,9 @@ CRON_TZ=Asia/Tokyo
 # >>> fleet:open >>>
 0 3 * * * never closed
 `)
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := []Entry{
 		{Name: "check", Schedule: "*/5 * * * *", Command: "/usr/local/bin/check --all"},
 		{Name: "backup", Schedule: "0 2 * * *", Command: "tar czf /b/$(date +%F).tgz /srv", Managed: true},
@@ -135,5 +144,49 @@ CRON_TZ=Asia/Tokyo
 	job := entries[1].Job("db-01")
 	if job.Name != "backup" || job.Command != want[1].Command || job.Input.Env["PATH"] == "" || len(job.Input.Env) != 1 || job.Input.Shell != "" {
 		t.Errorf("%+v", job)
+	}
+}
+
+// A server decides what is in its crontab. However that looks, reading it does
+// not take the daemon's time.
+func TestAHugeCrontabIsReadInTime(t *testing.T) {
+	testutil.Within(t, 20*time.Second, func() {
+		open := strings.Repeat("# >>> fleet:a >>>\n", 400_000)
+		if jobs := core.ParseManagedCron(open); len(jobs) != 400_000 {
+			t.Errorf("%d jobs", len(jobs))
+		}
+		if _, err := core.RemoveManagedCron(open, "a"); err == nil {
+			t.Error("a block without an end was removed")
+		}
+		if _, err := Entries(open); !errors.Is(err, ErrTooLong) {
+			t.Errorf("blocks without an end: %v", err)
+		}
+		var blocks, variables, usual strings.Builder
+		for i := range maxCrontab / 100 {
+			fmt.Fprintf(&blocks, "# >>> fleet:%d >>>\n* * * * * x\n# <<< fleet:%d <<<\n", i, i)
+			fmt.Fprintf(&variables, "V%d=x\n* * * * * x\n", i)
+		}
+		for i := range maxEntries {
+			fmt.Fprintf(&usual, "0 1 * * * /opt/%d\n", i)
+		}
+		if _, err := Entries(blocks.String()); !errors.Is(err, ErrTooLong) {
+			t.Errorf("many blocks: %v", err)
+		}
+		if _, err := Entries(variables.String()); !errors.Is(err, ErrTooLong) {
+			t.Errorf("many variables: %v", err)
+		}
+		if entries, err := Entries(usual.String()); err != nil || len(entries) != maxEntries {
+			t.Errorf("as many as there may be: %d, %v", len(entries), err)
+		}
+	})
+	if _, err := readResult("web", proto.ExecResult{Stdout: strings.Repeat("#", maxCrontab+1)}); !errors.Is(err, ErrTooLong) {
+		t.Errorf("a large one: %v", err)
+	}
+}
+
+func TestAStepPastTheEnd(t *testing.T) {
+	got, err := Parse("1/9223372036854775807 0 * * *")
+	if err != nil || got.minutes != 1<<1 {
+		t.Errorf("%+v, %v", got, err)
 	}
 }

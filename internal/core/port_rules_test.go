@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/cenvero/fleet/internal/testutil"
 	"github.com/cenvero/fleet/internal/transport"
 )
 
@@ -76,7 +78,7 @@ func TestWhichPortsUFWOpens(t *testing.T) {
 		t.Fatalf("%+v", view)
 	}
 	requireAdmits(t, view, map[string]string{"22": Anywhere, "443": Anywhere, "5432": "10.0.0.0/8", "5432/udp": "", "6379": "192.0.2.7", "8443": "eth1", "53/udp": Anywhere, "53": "", "60005/udp": Anywhere, "25": "", "3306": ""})
-	if got := fmt.Sprint(view.Opened()); got != "[{22 22 tcp} {80 80 tcp} {443 443 tcp} {5432 5432 tcp} {6379 6379 tcp} {8443 8443 tcp} {53 53 udp} {60000 60010 udp}]" {
+	if got := fmt.Sprint(view.Opened()); got != "[{22 22 tcp} {80 80 tcp} {443 443 tcp} {5432 5432 tcp} {6379 6379 tcp} {8443 8443 tcp} {53 53 udp} {60000 60010 udp}] <nil>" {
 		t.Errorf("ports named by rules: %s", got)
 	}
 	off := viewOf(t, map[string]string{"ufw": `case "$*" in "status verbose") echo "Status: inactive" ;; "show added") echo "Added user rules:"; echo "ufw allow 22/tcp" ;; esac`})
@@ -269,5 +271,68 @@ func TestEnableSafeWithATimerOfTheCaller(t *testing.T) {
 	}
 	if result, err := engine.EnableSafe(FirewallBackendUFW, false, 60); err != nil || !result.UndoScheduled || undo != "ufw --force disable" || len(ran) != 1 || ran[0] != "ufw --force enable" {
 		t.Errorf("%+v, %v; undo %q, ran %q", result, err, undo, ran)
+	}
+}
+
+// A server decides which rules its firewall has. However many these are, looking
+// through them does not take the controller's time.
+func TestHugeFirewallsAreReadInTime(t *testing.T) {
+	view := func(rules string) (FirewallView, error) {
+		engine := &FirewallEngine{Server: "web", Mode: transport.ModeDirect, AgentPort: 2222, Exec: func(command string) (string, int, error) {
+			switch {
+			case strings.HasPrefix(command, "nft list ruleset"):
+				return rules, 0, nil
+			case strings.HasPrefix(command, "command -v") && strings.Contains(command, "nft"):
+				return "yes\n", 0, nil
+			}
+			return "no\n", 0, nil
+		}}
+		return engine.view()
+	}
+	many := func(line func(i int) string, limit int) string {
+		var b strings.Builder
+		for i := 0; b.Len() < limit; i++ {
+			b.WriteString(line(i))
+		}
+		return b.String()
+	}
+	const head = "chain input {\ntype filter hook input priority 0; policy drop;\n"
+	testutil.Within(t, 60*time.Second, func() {
+		// Rules that name very many ports.
+		named := head + many(func(i int) string { return fmt.Sprintf("tcp dport %d accept\n", 1+i%65535) }, maxFirewallRules/2)
+		v, err := view(named)
+		if err != nil {
+			t.Error(err)
+		}
+		if _, err := v.Opened(); !errors.Is(err, ErrTooManyRules) {
+			t.Errorf("rules for all ports: %v", err)
+		}
+		if v.CanCheck(1000) {
+			t.Error("a thousand ports against all of these")
+		}
+		// Chains that never end.
+		if _, err := view(many(func(int) string { return head }, maxFirewallRules-len(head))); err != nil {
+			t.Error(err)
+		}
+		// Sections that begin again and again, and connections from everywhere.
+		sections := guardSections(many(func(i int) string { return fmt.Sprintf("%speers\n%sx\n", guardMarker, guardMarker) }, 8<<20))
+		if len(sections) != 3 {
+			t.Errorf("%d sections", len(sections))
+		}
+		from := many(func(i int) string {
+			return fmt.Sprintf("0 0 10.0.0.1:2222 10.%d.%d.%d:5000\n", i>>16&255, i>>8&255, i&255)
+		}, 8<<20)
+		if peers := parseAgentPeers(from, "", nil, 2222); peers.known || len(peers.conns) != 0 {
+			t.Errorf("%d connections", len(peers.conns))
+		}
+		dials := many(func(i int) string {
+			return fmt.Sprintf("ESTAB 0 0 10.0.0.1:%d 10.0.0.2:%d fleet-agent\n", 1+i%65535, 1+i%65535)
+		}, 8<<20)
+		if out := parseAgentSockets(dials).outbound(nil); len(out) != 0 {
+			t.Errorf("%d ports", len(out))
+		}
+	})
+	if _, err := view(strings.Repeat("x", maxFirewallRules+1)); !errors.Is(err, ErrTooManyRules) {
+		t.Errorf("more than it reads: %v", err)
 	}
 }

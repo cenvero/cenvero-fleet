@@ -91,6 +91,7 @@ func (u unit) read(field string) (uint64, error) {
 			if step, err = strconv.Atoi(stepText); err != nil || step < 1 {
 				return bad()
 			}
+			step = min(step, u.max+1) // the next one is past the end either way
 		}
 		first, last := u.min, u.max
 		if span != "*" {

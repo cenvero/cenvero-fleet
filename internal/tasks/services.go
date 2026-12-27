@@ -3,10 +3,7 @@
 
 package tasks
 
-import (
-	"slices"
-	"strings"
-)
+import "strings"
 
 // FailedServices is the command that lists the services of a server that have
 // failed; ReadFailedServices reads it. Without systemd it lists none.
@@ -30,6 +27,4 @@ func ReadFailedServices(stdout string) (units []string, ok bool) {
 }
 
 // NewlyFailed returns those of now that were not among before.
-func NewlyFailed(before, now []string) []string {
-	return slices.DeleteFunc(slices.Clone(now), func(unit string) bool { return slices.Contains(before, unit) })
-}
+func NewlyFailed(before, now []string) []string { return notAmong(now, before) }

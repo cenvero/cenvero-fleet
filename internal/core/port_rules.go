@@ -107,6 +107,9 @@ func (e *FirewallEngine) view() (FirewallView, error) {
 			break
 		}
 		listing, err := e.run(openRulesCommand(backend))
+		if err == nil && len(listing) > maxFirewallRules {
+			err = ErrTooManyRules
+		}
 		if err != nil {
 			return v, err
 		}
@@ -275,6 +278,7 @@ func (v FirewallView) Admits(spec PortSpec) (from string, open bool) {
 
 func (c ruleChain) admits(spec PortSpec, classify func(string, int) ruleMatch) (from string, open bool) {
 	var some []string
+	seen := map[string]bool{}
 	drops := c.drops
 decide:
 	for _, line := range c.rules {
@@ -285,8 +289,8 @@ decide:
 		switch where := m.where(); {
 		case m.verdict == vAccept && where == Anywhere:
 			return Anywhere, true
-		case m.verdict == vAccept && !slices.Contains(some, where):
-			some = append(some, where)
+		case m.verdict == vAccept && !seen[where]:
+			some, seen[where] = append(some, where), true
 		case m.verdict == vBlock && !m.restricted():
 			drops = true
 			break decide
@@ -324,10 +328,39 @@ func (m ruleMatch) where() string {
 // namedPorts finds the ports a rule is about, in the syntax of every firewall.
 var namedPorts = regexp.MustCompile(`(?:\bdports?|\bport|^ports:)[= ]+"?(\{[^}]*\}|[0-9][0-9,:/a-z -]*)`)
 
+// maxRuleBytes bounds how much text Admits reads for all ports that somebody
+// wants to know about: that takes a few seconds.
+const maxRuleBytes = 64 << 20
+
+// CanCheck reports whether Admits can be asked about so many ports. It looks
+// through all rules for each, and both are what the server says.
+func (v FirewallView) CanCheck(ports int) bool {
+	size := 0
+	for _, chain := range v.chains {
+		for _, line := range chain.rules {
+			size += len(line) + 16
+		}
+	}
+	return ports <= maxRuleBytes/max(size, 1)
+}
+
 // Opened lists the ports that rules name and that are open, in the order of the
-// rules.
-func (v FirewallView) Opened() []PortRange {
+// rules. It fails with ErrTooManyRules when CanCheck does.
+func (v FirewallView) Opened() ([]PortRange, error) {
+	named := v.namedPorts()
+	if !v.CanCheck(len(named)) {
+		return nil, ErrTooManyRules
+	}
+	return slices.DeleteFunc(named, func(r PortRange) bool {
+		_, open := v.Admits(PortSpec{Port: r.First, Proto: r.Proto})
+		return !open
+	}), nil
+}
+
+// namedPorts lists the ports that rules name, each once.
+func (v FirewallView) namedPorts() []PortRange {
 	var out []PortRange
+	seen := map[PortRange]bool{}
 	if !v.Active {
 		return nil
 	}
@@ -350,8 +383,8 @@ func (v FirewallView) Opened() []PortRange {
 							break
 						}
 					}
-					if _, open := v.Admits(PortSpec{Port: r.First, Proto: r.Proto}); open && !slices.Contains(out, r) {
-						out = append(out, r)
+					if !seen[r] {
+						out, seen[r] = append(out, r), true
 					}
 				}
 			}
