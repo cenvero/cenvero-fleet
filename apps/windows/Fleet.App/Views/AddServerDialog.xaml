@@ -15,6 +15,8 @@
     SecondaryButtonClick="GoBack">
     <StackPanel Width="480">
         <TextBlock x:Name="Intro" Style="{StaticResource Reading}" Text="Fleet signs in and puts a small agent on the server. After that they talk to each other directly" />
+        <ContentControl x:Name="Reach" Margin="0,14,0,0" IsTabStop="False" Visibility="Collapsed" />
+        <ContentControl x:Name="Far" HorizontalContentAlignment="Stretch" IsTabStop="False" Visibility="Collapsed" />
         <InfoBar x:Name="Problem" Margin="0,14,0,0" IsClosable="False" IsOpen="True" Severity="Error" Visibility="Collapsed" />
         <Grid x:Name="Form" Margin="0,16,0,0" ColumnSpacing="12" RowSpacing="14">
             <Grid.ColumnDefinitions>

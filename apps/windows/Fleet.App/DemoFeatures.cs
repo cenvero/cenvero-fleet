@@ -4,7 +4,7 @@
 namespace Fleet.App;
 
 /// <summary>The features of the made-up fleet, as the daemon would tell them.</summary>
-internal static class DemoFeatures
+internal static partial class DemoFeatures
 {
     private static T Read<T>(string json, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> type) => System.Text.Json.JsonSerializer.Deserialize(json, type)!;
     private static string At(double hours) => Demo.Now.AddHours(hours).ToString("o", System.Globalization.CultureInfo.InvariantCulture);

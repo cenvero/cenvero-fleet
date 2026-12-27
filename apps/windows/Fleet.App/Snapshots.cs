@@ -109,7 +109,29 @@ internal static class Snapshots
                 ("32d-access-light", false, () => Do(() => window.Go("access"))),
                 ("33g-rules-light", false, () => Do(() => window.Go("rules"))),
                 ("33h-log-light", false, () => Do(() => window.Go("log"))),
-                ("6-search", true, () => Do(() => { window.Go("home"); window.Find("db"); })),
+                ("37-scripts", true, () => Do(() => window.Go("scripts"))),
+                ("37b-new-script", true, () => Do(() => ((window.Page as TabsPage)?.Now as IPart)?.Make())),
+                ("37c-templates", true, () => Do(() => window.Go("templates"))),
+                ("37d-template-plan", true, () => Do(() => { window.Go("templates"); ((window.Page as TabsPage)?.Now as TemplatesView)?.Pretend("stage-01"); })),
+                ("37e-change-template", true, () => Do(() => ((window.Page as TabsPage)?.Now as TemplatesView)?.Edit("web"))),
+                ("38-notifications", true, () => Do(() => window.Go("settings:notifications"))),
+                ("38b-new-place", true, () => Do(() => _ = window.Present(new NoticeDialog(null, DemoFeatures.Notices.Events!)))),
+                ("38c-warnings", true, async () => { await Closed(window); window.Go("settings:warnings"); }),
+                ("38d-backup", true, () => Do(() => window.Go("settings:backup"))),
+                ("38e-updates", true, () => Do(() => window.Go("settings:updates"))),
+                ("38f-helpers", true, () => Do(() => window.Go("settings:helpers"))),
+                ("38g-fleet", true, () => Do(() => window.Go("settings:fleet"))),
+                ("38h-fleet-light", false, () => Do(() => window.Go("settings:fleet"))),
+                ("38i-notifications-light", false, () => Do(() => window.Go("settings:notifications"))),
+                ("38j-backup-light", false, () => Do(() => window.Go("settings:backup"))),
+                ("37f-scripts-light", false, () => Do(() => window.Go("scripts"))),
+                ("37g-templates-light", false, () => Do(() => window.Go("templates"))),
+                ("39-firewall", true, async () => { await Closed(window); window.Go("home"); window.AddServer(); await Task.Delay(500); (window.open as AddServerDialog)?.Pretend(withCode: false); }),
+                ("39b-code", true, () => Do(() => (window.open as AddServerDialog)?.Pretend(withCode: true))),
+                ("39c-code-light", false, () => Do(() => { })),
+                ("39d-agents", true, async () => { await Closed(window); jobs.Show(Demo.Offers, [.. Demo.Jobs.Where(j => j.Task != "install-updates")]); window.Go("updates"); }),
+                ("39e-updating-agents", true, () => Do(() => (window.Page as UpdatesPage)?.Agents.Pretend(new Step { Stage = "agents", StateName = "running", Summary = "Updating backup-02", Done = 0, Total = 1 }))),
+                ("6-search", true, async () => { jobs.Show(Demo.Offers, Demo.Jobs); await Closed(window); window.Go("home"); window.Find("db"); }),
                 ("7-overview-light", false, () => Do(() => { window.EndSearch(); model.Playbooks.Show(Demo.Library, Demo.Run); window.Go("home"); })),
                 ("7b-overview-picked-light", false, () => Do(() => model.Mark(["db-01"]))),
                 ("7c-servers-light", false, () => Do(() => Pick("servers", "db-01"))),
@@ -127,7 +149,7 @@ internal static class Snapshots
                 ("11b-ready", true, () => Do(() => model.Setup = new(SetupKind.Fresh))),
                 ("12-approvals-light", false, () => Do(() => { model.Setup = new(SetupKind.Ready); window.Go("approvals"); })),
                 ("12b-approvals", true, () => Do(() => window.Go("approvals"))),
-                ("13-settings", true, () => Do(() => window.Go("settings"))),
+                ("13-settings", true, () => Do(() => window.Go("settings:general"))),
                 ("16-activity-light", false, () => Do(() => window.Go("activity"))),
                 ("17-books-light", false, () => Do(() => { window.Preferences.Playbooks = "fleet"; window.Go("playbooks"); })),
                 ("17b-book-light", false, () => Do(() => window.OpenBook(model.Books, "/fleet/playbooks/release-the-shop.yaml"))),
@@ -148,7 +170,7 @@ internal static class Snapshots
             if (again is not null)
             {
                 Stand(window, 1240, 690);
-                scenes = [.. scenes.Where(s => s.Name is "1-overview" or "1b-overview-picked" or "1d-servers" or "2-server" or "2b-files" or "2d-services" or "3-activity" or "4-updates" or "4b-compare" or "4d-answers" or "5-books" or "5d-asking" or "5e-run" or "5g-step" or "12b-approvals" or "13-settings" or "30-tunnels" or "31-schedules" or "32-access" or "33c-rules" or "34-guard" or "35-network" or "35d-changed" or "7-overview-light" or "8b-marked" or "8c-question" or "9-server-light")];
+                scenes = [.. scenes.Where(s => s.Name is "1-overview" or "1b-overview-picked" or "1d-servers" or "2-server" or "2b-files" or "2d-services" or "3-activity" or "4-updates" or "4b-compare" or "4d-answers" or "5-books" or "5d-asking" or "5e-run" or "5g-step" or "12b-approvals" or "13-settings" or "30-tunnels" or "31-schedules" or "32-access" or "33c-rules" or "34-guard" or "35-network" or "35d-changed" or "37-scripts" or "37d-template-plan" or "38-notifications" or "38b-new-place" or "38c-warnings" or "38d-backup" or "38g-fleet" or "39-firewall" or "39b-code" or "39d-agents" or "7-overview-light" or "8b-marked" or "8c-question" or "9-server-light")];
             }
             var silent = new SortedSet<string>();
             await Quick(window, silent);
@@ -380,6 +402,17 @@ internal static class Snapshots
         await Stays("commands");
         window.Go("approvals");
         await Stays("the approvals");
+        window.Go("scripts");
+        await Stays("the scripts");
+        for (var i = 0; i < 12 && Focused() is not ListViewItem; i++) await Press(tab);
+        await Press(down);
+        check(Focused() is ListViewItem && Name().Contains("renew-certificates", StringComparison.Ordinal), $"an arrow goes to the next script, but the focus is on {Name()}");
+        window.Go("settings:backup");
+        await Stays("the settings");
+        for (var i = 0; i < 6 && Focused() is not ComboBox; i++) await Press(tab);
+        check(Name() == "ComboBox Make them by themselves", $"Tab reaches the first setting, but the focus is on {Name()}");
+        for (var i = 0; i < 6 && !Name().Contains("Choose the folder", StringComparison.Ordinal); i++) await Press(tab);
+        check(Name().Contains("Choose the folder", StringComparison.Ordinal), $"and those below it, but the focus is on {Name()}");
         Console.WriteLine("ok   the first pages can be used with the keyboard alone");
         window.Go("home");
     }

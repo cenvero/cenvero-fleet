@@ -120,6 +120,7 @@ internal static partial class LiveTest
         await UseFiles(model, client, name);
         await UseTerminal(window);
         await UseFeatures(window, client);
+        await UseManaging(window, client);
 
         // The app's own update asks the real server.
         window.Go("settings");

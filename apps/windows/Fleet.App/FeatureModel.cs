@@ -10,7 +10,7 @@ namespace Fleet.App;
 public sealed partial class FeatureModel(AppModel app) : Observable
 {
     /// <summary>The features this looks after, as the daemon names them.</summary>
-    public static readonly IReadOnlyList<string> Names = ["glance", "now", "tunnels", "schedules", "jobs", "guards", "secrets", "tokens", "rules", "keys", "health", "drift", "syncs", "inventory"];
+    public static readonly IReadOnlyList<string> Names = ["glance", "now", "tunnels", "schedules", "jobs", "guards", "secrets", "tokens", "rules", "keys", "health", "drift", "syncs", "inventory", "scripts", "templates", "settings", "notify", "backups", "agents", "enroll", "helpers"];
 
     public Feature.Glance Glance { get; private set; } = new();
     public IReadOnlyList<Feature.Now> Now { get; private set; } = [];
@@ -64,7 +64,8 @@ public sealed partial class FeatureModel(AppModel app) : Observable
                     case "health": Health = await client.Health(stop); break;
                     case "drift": Watched = await client.Watched(stop); break;
                     case "syncs": Syncs = await client.Syncs(stop); break;
-                    default: Machines = (await client.Machines(stop)).Servers ?? []; break;
+                    case "inventory": Machines = (await client.Machines(stop)).Servers ?? []; break;
+                    default: await Arrange(topic, client, stop); break;
                 }
             }
             // The connection is gone then, not the feature.
@@ -81,6 +82,7 @@ public sealed partial class FeatureModel(AppModel app) : Observable
         Guards = withGuards ? DemoFeatures.Guards : [];
         (Secrets, Tokens, Rules, Keys) = (DemoFeatures.Secrets, DemoFeatures.Tokens, DemoFeatures.Rules, DemoFeatures.Keys);
         (Health, Watched, Syncs, Machines) = (DemoFeatures.Health, DemoFeatures.Watched, DemoFeatures.Syncs, DemoFeatures.Machines);
+        ShowArranged();
         foreach (var name in Names) Tell(name);
     }
 }

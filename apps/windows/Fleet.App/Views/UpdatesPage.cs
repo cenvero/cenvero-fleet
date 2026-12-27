@@ -17,6 +17,8 @@ public sealed partial class UpdatesPage : UserControl, IPlace, IDrawn
     private string shown = "";
     /// <summary>What the details show without a pick: the server that has its turn.</summary>
     private string? turn;
+    private readonly AgentsNote agents = new();
+    internal AgentsNote Agents => agents;
 
     public UpdatesPage()
     {
@@ -84,7 +86,7 @@ public sealed partial class UpdatesPage : UserControl, IPlace, IDrawn
     {
         if (shown != print) place.Content = Bars.Beginning(title, text, act);
         shown = print;
-        pane.Say("", print, () => []);
+        pane.Say("", print, () => [agents]);
     }
 
     private SheetRow Row(UpdateRow row, bool isChosen, List<UpdateRow> chosen)
@@ -151,6 +153,7 @@ public sealed partial class UpdatesPage : UserControl, IPlace, IDrawn
                     row is { IsInstalling: false, NeedsRestart: true } && Jobs.Can("restart", name) ? Pane.Act("Restart to finish", null, () => Jobs.Ask("restart", [name])) : null,
                     row is { IsInstalling: false, Count: > 0 } && Jobs.Can("install-updates", name) ? Pane.Act($"Install on {name}", null, () => Jobs.Ask("install-updates", [name])) : null,
                     behind.Count > 1 || behind is [var other] && other != name ? Pane.Act(going is null ? "Install all" : behind.Count == 1 ? $"Install on {behind[0]}" : $"Install on {behind.Count} other servers", null, () => Jobs.Ask("install-updates", behind), going is null ? "AccentButton" : "SoftButton") : null),
+                going is null ? agents : null,
             ];
         });
     }

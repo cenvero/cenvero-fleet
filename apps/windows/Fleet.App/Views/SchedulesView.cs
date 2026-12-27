@@ -15,6 +15,8 @@ public sealed partial class AutomationPage : TabsPage
         new("playbooks", "Playbooks", () => true, () => Model.Books.Library.Playbooks.Count() + Model.Playbooks.Library.Playbooks.Count(), () => new PlaybooksPage()),
         new("schedules", "Schedules", () => Model.Has("schedules"), () => Model.Features.Schedules.Schedules?.Count ?? 0, () => new SchedulesView()),
         new("jobs", "Background jobs", () => Model.Has("jobs"), () => Model.Features.Running.Count, () => new BackgroundJobsView()),
+        new("scripts", "Scripts", () => Model.Has("scripts"), () => Model.Features.Scripts.Count, () => new ScriptsView()),
+        new("templates", "Templates", () => Model.Has("templates"), () => Model.Features.Templates.Count, () => new TemplatesView()),
     ]) { }
 }
 

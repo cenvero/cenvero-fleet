@@ -22,6 +22,12 @@ public sealed partial class AddServerDialog : ContentDialog
         KeyFile.Text = new[] { "id_ed25519", "id_ecdsa", "id_rsa" }.Select(n => Path.Combine(ssh, n)).FirstOrDefault(File.Exists) ?? Path.Combine(ssh, "id_ed25519");
         if (main.Model.IsDemo) KeyFile.Text = @"C:\Users\ada\.ssh\id_ed25519";
         Closed += (_, _) => { closed.Cancel(); Password.Password = ""; };
+        Opened += (_, _) => Address.Focus(FocusState.Programmatic);
+        if (main.Model.Has("enroll"))
+        {
+            Reach.Content = Fields.Switch([new() { Id = "near", Title = "Fleet can reach it" }, new() { Id = "far", Title = "It is behind a firewall" }], "near", way => Turn(way == "far"), "How Fleet and the server find each other");
+            Reach.Visibility = Visibility.Visible;
+        }
         Check();
     }
 
@@ -54,6 +60,7 @@ public sealed partial class AddServerDialog : ContentDialog
     private void Check()
     {
         if (Sudo is null) return; // still being built
+        if (enroll is not null) { ShowEnroll(); return; }
         string name = ServerName.Text.Trim(), address = Address.Text.Trim(), user = User.Text.Trim();
         Sudo.Visibility = user is "root" or "" ? Visibility.Collapsed : Visibility.Visible;
         IsPrimaryButtonEnabled = !working && name.Length > 0 && !name.StartsWith('-') && address.Length > 0 && !address.StartsWith('-') && user.Length > 0 && Port.Value is >= 1 and <= 65535
@@ -72,7 +79,54 @@ public sealed partial class AddServerDialog : ContentDialog
     private async void Add(ContentDialog sender, ContentDialogButtonClickEventArgs args)
     {
         args.Cancel = true; // it closes when the server is there
-        await Add();
+        if (enroll is { HasArrived: true }) { Added = enroll.Server; Hide(); }
+        else if (enroll is not null) await enroll.Begin();
+        else await Add();
+    }
+
+    /// <summary>The way in for a server that connects by itself; null while Fleet is to sign in there.</summary>
+    private EnrollForm? enroll;
+
+    private Button? mainButton;
+
+    protected override void OnApplyTemplate()
+    {
+        base.OnApplyTemplate();
+        mainButton = GetTemplateChild("PrimaryButton") as Button;
+    }
+
+    private void Turn(bool isFar)
+    {
+        if (isFar == enroll is not null) return;
+        enroll = isFar ? new EnrollForm(ShowEnroll) : null;
+        Far.Content = enroll;
+        (Far.Visibility, Form.Visibility, Intro.Text) = isFar ? (Visibility.Visible, Visibility.Collapsed, EnrollForm.Intro) : (Visibility.Collapsed, Visibility.Visible, First);
+        (Title, PrimaryButtonText, CloseButtonText, DefaultButton) = ("Add a server", "Add server", "Cancel", ContentDialogButton.Primary);
+        Check();
+    }
+
+    /// <summary>The buttons belong to what can be done next: make the code, wait, or open the server.</summary>
+    private void ShowEnroll()
+    {
+        if (enroll is not { } form) return;
+        IsPrimaryButtonEnabled = form.CanGoOn;
+        PrimaryButtonText = form.Next;
+        if (!form.HasCode) return;
+        (Title, Intro.Text, CloseButtonText) = (form.Server, form.HasArrived ? "" : form.About, "Close");
+        Intro.Visibility = form.HasArrived ? Visibility.Collapsed : Visibility.Visible;
+        Reach.Visibility = Visibility.Collapsed;
+        // The button has come back, and only looks like the main one when it is told again.
+        // Now there is something to go on with.
+        if (form.HasArrived) DispatcherQueue.TryEnqueue(() => mainButton?.Focus(FocusState.Programmatic));
+    }
+
+    /// <summary>For the test and the pictures: a server behind a firewall.</summary>
+    internal EnrollForm Pretend(bool withCode)
+    {
+        Turn(true);
+        if (Reach.Content is Border { Child: SelectorBar both }) both.SelectedItem = both.Items[1];
+        if (withCode) enroll!.Present(DemoFeatures.Enrollment);
+        return enroll!;
     }
 
     private async Task Add()
@@ -117,6 +171,7 @@ public sealed partial class AddServerDialog : ContentDialog
         }
         (Form.Visibility, Progress.Visibility, Problem.Visibility) = (Visibility.Collapsed, Visibility.Visible, Visibility.Collapsed);
         PrimaryButtonText = now ? "Adding" : "Add server";
+        Reach.Visibility = Visibility.Collapsed;
         (Title, Intro.Text) = (ServerName.Text.Trim(), "This takes about a minute");
         Check();
     }
@@ -151,6 +206,7 @@ public sealed partial class AddServerDialog : ContentDialog
         args.Cancel = true;
         (Form.Visibility, Progress.Visibility, Problem.Visibility, SecondaryButtonText) = (Visibility.Visible, Visibility.Collapsed, Visibility.Collapsed, "");
         (Title, Intro.Text) = ("Add a server", First);
+        Reach.Visibility = Reach.Content is null ? Visibility.Collapsed : Visibility.Visible;
         Check();
     }
 }

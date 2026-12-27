@@ -513,7 +513,7 @@ public sealed partial class MainWindow : Window
 
     /// <summary>
     /// To one of the pages: home, servers, servers:problems, group:NAME, activity, updates, compare, run,
-    /// terminal, files, files:NAME, tunnels, tunnel:NAME, automation or one of its lists, security or one of its lists, approvals or settings.
+    /// terminal, files, files:NAME, tunnels, tunnel:NAME, automation or one of its lists, security or one of its lists, approvals, settings or settings:PART.
     /// </summary>
     public void Go(string page)
     {
@@ -523,9 +523,14 @@ public sealed partial class MainWindow : Window
             if (Page is TunnelsPage tunnels) tunnels.Begin(page[7..]); else To("tunnels", typeof(TunnelsPage), page[7..]);
             return;
         }
-        if (page is "playbooks" or "schedules" or "jobs" or "access" or "secrets" or "rules" or "keys" or "log")
+        if (page.StartsWith("settings:", StringComparison.Ordinal))
         {
-            var isWork = page is "playbooks" or "schedules" or "jobs";
+            if (Page is SettingsTabs parts) parts.Choose(page[9..]); else To("settings", typeof(SettingsTabs), page[9..]);
+            return;
+        }
+        if (page is "playbooks" or "schedules" or "jobs" or "scripts" or "templates" or "access" or "secrets" or "rules" or "keys" or "log")
+        {
+            var isWork = page is "playbooks" or "schedules" or "jobs" or "scripts" or "templates";
             if (Page is TabsPage tabs && shown == (isWork ? "automation" : "security")) tabs.Choose(page); else To(isWork ? "automation" : "security", isWork ? typeof(AutomationPage) : typeof(SecurityPage), page);
             return;
         }
@@ -548,7 +553,7 @@ public sealed partial class MainWindow : Window
             "automation" => (typeof(AutomationPage), null),
             "security" => (typeof(SecurityPage), null),
             "approvals" => (typeof(ApprovalsPage), null),
-            "settings" => (typeof(SettingsPage), null),
+            "settings" => (typeof(SettingsTabs), null),
             "servers:problems" => (typeof(ServersPage), ServersPage.Problems),
             _ => (typeof(ServersPage), page.StartsWith("group:", StringComparison.Ordinal) ? page[6..] : null),
         };
@@ -637,7 +642,7 @@ public sealed partial class MainWindow : Window
                 _ when type == typeof(AutomationPage) => new AutomationPage(),
                 _ when type == typeof(SecurityPage) => new SecurityPage(),
                 _ when type == typeof(BookPage) => new BookPage(),
-                _ => new SettingsPage(),
+                _ => new SettingsTabs(),
             };
             drawn[page] = drawing;
             if (type != typeof(ServerPage) && type != typeof(BookPage)) kept[type] = page;
@@ -938,6 +943,9 @@ public sealed partial class MainWindow : Window
             ("schedules", "Schedules", "Automation", "cron timer nightly", "\uE9F5", "schedules"), ("jobs", "Background jobs", "Automation", "nohup long running", "\uE9F5", "jobs"),
             ("access", "Access", "Security", "token permission agent", "\uEA18", "tokens"), ("secrets", "Secrets", "Security", "password credentials", "\uEA18", "secrets"), ("rules", "Rules", "Security", "policy forbid deny", "\uEA18", "rules"),
             ("keys", "Keys", "Security", "ssh rotate post-quantum", "\uEA18", "keys"), ("log", "Audit log", "Security", "who did what history", "\uEA18", "log"),
+            ("scripts", "Scripts", "Automation", "automation shell", "\uE9F5", "scripts"), ("templates", "Templates", "Automation", "kind of server", "\uE9F5", "templates"),
+            ("settings:notifications", "Tell a chat when something happens", "Settings", "slack webhook notification", "\uE713", "notify"), ("settings:warnings", "Change when Fleet warns", "Settings", "limit threshold alert", "\uE713", "alerts"),
+            ("settings:helpers", "Teach an AI helper to use Fleet", "Settings", "claude codex skill agent", "\uE713", "helpers"), ("settings:fleet", "All settings of Fleet", "Settings", "config", "\uE713", "settings"),
         }) if (Model.Has(feature)) yield return new(FindingKind.Else, glyph, title, about, () => Go(page)) { Also = also };
         foreach (var group in Model.Groups) yield return Else("\uE81E", group, "group", () => Go("group:" + group));
         foreach (var book in Model.Books.Library.Playbooks) yield return Else("\uE82D", book.Heading, "playbook", () => OpenBook(Model.Books, book.Path));
@@ -945,6 +953,8 @@ public sealed partial class MainWindow : Window
         foreach (var item in Model.Features.Schedules.Schedules ?? []) yield return new(FindingKind.Else, "\uE9F5", item.Name, $"schedule on {item.Server}", () => Go("schedules")) { Also = item.Command };
         foreach (var tunnel in Model.Features.Tunnels) yield return Else("\uE71B", tunnel.Name, $"tunnel to {tunnel.Server}:{tunnel.Port}", () => Go("tunnels"));
         foreach (var secret in Model.Features.Secrets) yield return Else("\uE72E", secret.Name, "secret", () => Go("secrets"));
+        foreach (var script in Model.Features.Scripts) yield return new(FindingKind.Else, "\uE943", script.Heading, "script", () => Go("scripts")) { Also = script.Name };
+        if (Model.Has("backups")) yield return new(FindingKind.Else, "\uE74E", "Back up Fleet now", "", () => Model.Attempt(async () => { if (Model.Client is { } client) await client.MakeBackup(); }, "Fleet is backed up")) { Also = "export save" };
         if (Model.Jobs.Offer("check-updates") is not null) yield return Else("\uE721", "Look for updates on all servers", "", () => { Go("updates"); LookForUpdates(); });
         if (Model.Jobs.Offer("compare") is not null) yield return Else("\uF57C", "Compare servers", "", () => Go("compare"));
         yield return Else("\uE943", "Run a command on several servers", "", () => Go("run"));
@@ -971,7 +981,7 @@ public sealed partial class MainWindow : Window
 
     private async Task<bool> Agree(FleetError wants, string about)
     {
-        var all = new StackPanel { Width = 440, Children = { new TextBlock { Text = Fields.Capital(wants.Message), Style = Controls.Paint.Style("Reading"), IsTextSelectionEnabled = true } } };
+        var all = new StackPanel { Width = 440, Children = { new TextBlock { Text = Model.Servers.Any(s => wants.Message.StartsWith(s.Name, StringComparison.Ordinal)) ? wants.Message : Fields.Capital(wants.Message), Style = Controls.Paint.Style("Reading"), IsTextSelectionEnabled = true } } };
         if (wants.Hint is { } hint) all.Children.Add(Inputs.About(hint, above: 6));
         foreach (var condition in wants.Conditions) all.Children.Add(Pane.Field(condition.Label, new TextBlock { Text = condition.Value, Style = Controls.Paint.Style(condition.Code ? "Code" : "Plain"), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true }, above: 12));
         if (about.Length > 0 && wants.Conditions.Count == 0) all.Children.Add(new TextBlock { Text = about, Style = Controls.Paint.Style("Code"), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, Margin = new Thickness(0, 12, 0, 0) });
@@ -1008,6 +1018,7 @@ public sealed partial class MainWindow : Window
             await Show(dialog);
             if (dialog.Added is not { } name) return;
             Model.Notice = new($"{name} is part of the fleet");
+            busyDialog = false; // or the focus would not go along
             Open(name);
         }
         finally { busyDialog = false; }

@@ -9,7 +9,7 @@ namespace Fleet.Core;
 /// What the daemon says about the features besides servers, files and playbooks. Fields the app
 /// does not use are left out; what the daemon does not know is null here.
 /// </summary>
-public static class Feature
+public static partial class Feature
 {
     // The frame of the app
 
