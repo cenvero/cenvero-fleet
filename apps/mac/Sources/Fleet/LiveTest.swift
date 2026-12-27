@@ -134,6 +134,15 @@ enum LiveTest {
         do { try await client.saveRules(before, before: before); check("nobody's change is overwritten", false) } catch let error as FleetError { check("nobody's change is overwritten", error.code == "conflict", "\(error)") }
         model.security = .rules
         await Snapshots.shoot(window, "\(folder)/live-15-rules.png")
+        do {
+            let opened = try await client.openTerminal("db-01", columns: 80, rows: 24)
+            try? await client.closeTerminal(opened.id)
+            check("a rule keeps shells closed", false)
+        } catch { check("a rule keeps shells closed", (error as? FleetError)?.code == "blocked", "\(error)") }
+        model.show(.terminal)
+        try? await Task.sleep(for: .seconds(1))
+        await Snapshots.shoot(window, "\(folder)/live-15b-no-shells.png")
+        model.show(.security)
         try await client.saveRules(before, before: features.rules)
 
         check("the key is known", features.keys?.keys.contains { $0.current && $0.postQuantum } == true, "\(String(describing: features.keys))")

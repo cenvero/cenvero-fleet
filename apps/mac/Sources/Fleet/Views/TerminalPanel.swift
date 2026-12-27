@@ -102,8 +102,10 @@ final class TerminalSession: NSObject {
                 }
             }
         } catch is CancellationError {
+        } catch let error as FleetError where error.code == "blocked" { ended = Self.ruled
         } catch { ended = error.localizedDescription }
     }
+    static let ruled = "Fleet opens no shell while there are rules for commands, because what is typed into it cannot be checked"
 
     private func tell() {
         guard !telling else { return }

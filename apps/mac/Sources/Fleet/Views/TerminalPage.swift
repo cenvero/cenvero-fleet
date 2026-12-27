@@ -44,6 +44,8 @@ struct TerminalPage: View {
     @Environment(AppModel.self) private var model
 
     private var possible: [Server] { model.servers.filter { $0.hasTerminal && $0.health != .offline } }
+    /// Nobody can check what is typed into a shell, so a rule for commands keeps all of them closed.
+    private var ruled: Bool { !model.isDemo && !(model.features.rules.never + model.features.rules.ask).isEmpty }
 
     var body: some View {
         if let tab = model.terminals.current {
@@ -75,7 +77,7 @@ struct TerminalPage: View {
                         .accessibilityElement(children: .contain).accessibilityAddTraits(on ? .isSelected : [])
                     }
                     Menu { ForEach(possible) { server in Button(server.name) { model.terminal(on: server.name) } } } label: { Image(systemName: "plus").font(.sized(12, .medium)).frame(width: 34, height: 34).contentShape(Rectangle()) }
-                        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).foregroundStyle(Ink.text2).help("New session").accessibilityLabel("New session")
+                        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).foregroundStyle(Ink.text2).disabled(ruled).help(ruled ? TerminalSession.ruled : "New session").accessibilityLabel("New session")
                 }
             }
             .scrollIndicators(.never)
@@ -88,7 +90,20 @@ struct TerminalPage: View {
     @Environment(\.colorScheme) private var scheme
 
     /// Before the first session: where to?
-    private var beginning: some View {
+    @ViewBuilder private var beginning: some View {
+        if ruled {
+            Beginning(title: "No shells while there are rules for commands", text: "What is typed into a shell cannot be checked against them. A command you run from here is checked, and shells open again when there is no rule for commands any more") {
+                Button("Run a command") { model.show(.run) }.buttonStyle(model.primary)
+                Button("See the rules") { model.security = .rules; model.show(.security) }.buttonStyle(.normal)
+            }
+        } else if possible.isEmpty {
+            Beginning(title: "No server to sign in to", text: "A shell needs a server that answers, that Fleet can connect to and that does not run Windows") {
+                if model.servers.isEmpty { Button("Add a server") { model.addingServer = true }.buttonStyle(model.primary) }
+            }
+        } else { servers }
+    }
+
+    private var servers: some View {
         VStack(alignment: .leading, spacing: 0) {
             Head(text: "Open a shell on", more: "", height: 48) { Button("Run on several servers") { model.show(.run) }.buttonStyle(.quiet) }
             Ink.line.frame(height: 1)

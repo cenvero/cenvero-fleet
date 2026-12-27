@@ -191,7 +191,7 @@ struct BackupSettings: View {
                         Spacer()
                         Button(backups.making == true || request.busy ? "Making one" : "Back up now") { request.send(model) { client, _ in try await client.makeBackup(); try await model.features.refresh(["backups"]) } }.buttonStyle(.strong).disabled(model.client == nil || backups.making == true || request.busy)
                     }
-                } header: { Text("What there is") } footer: { Text("To restore one, run \(Text("fleet config restore").font(.code(12))) and the file in a terminal. Fleet stops for it by itself").foregroundStyle(.secondary) }
+                } header: { Text("What there is") } footer: { Text("To restore one, quit this app. Then run \(Text("fleet stop").font(.code(12))) and \(Text("fleet config restore").font(.code(12))) with the file in a terminal").foregroundStyle(.secondary) }
             } else { Text("This Fleet cannot tell about its backups yet").foregroundStyle(.secondary) }
         }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { if case .success(let folder) = $0 { change(folder: folder.path(percentEncoded: false), model.features.backups?.schedule) } }

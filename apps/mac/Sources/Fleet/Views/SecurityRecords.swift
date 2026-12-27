@@ -45,7 +45,7 @@ struct RuleList: View {
         } details: {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Rules for commands").font(.title)
-                Text("Fleet holds every command against them, whoever wants it to run: you, a playbook, a script or an AI agent. What somebody types into a shell is not checked").foregroundStyle(Ink.text2).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+                Text("Fleet holds every command against them, whoever wants it to run: you, a playbook, a script or an AI agent. What is typed into a shell cannot be checked, so while there is a rule for what never runs or asks first, Fleet opens none").foregroundStyle(Ink.text2).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
             }
             Part(title: "Try a command") { TryRules() }
         }
