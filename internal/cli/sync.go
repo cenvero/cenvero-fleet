@@ -67,8 +67,12 @@ func newSyncCommand(configDir *string) *cobra.Command {
 			defer app.Close()
 
 			server, localDir, remoteDir := args[0], args[1], args[2]
+			limits, err := limitsOf(cmd, *configDir, app)
+			if err != nil {
+				return err
+			}
 			// Asked again before every change: a mirror goes on for long.
-			mayGoOn := func() error { return refuseScopedProtectedPath(cmd, *configDir, app, localDir, true) }
+			mayGoOn := func() error { return limits.checkPath(localDir, true) }
 			if err := mayGoOn(); err != nil {
 				return err
 			}
@@ -111,6 +115,7 @@ func newSyncCommand(configDir *string) *cobra.Command {
 				Parallel:        parallel,
 				From:            direction,
 				BeforeChange:    mayGoOn,
+				Local:           limits.access(),
 			}, printer.event)
 			if out.err != nil {
 				return out.err

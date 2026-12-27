@@ -48,10 +48,10 @@ func TestLocalSourceRefusesBackupsOfTheConfigDir(t *testing.T) {
 	if err := s.app.SetBackupSchedule("day", 3, scheduled); err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckLocalPath(s.app, scheduled, true); !IsProtected(err) {
+	if err := NewPathGuard(s.app).Check(scheduled, true); !IsProtected(err) {
 		t.Errorf("the folder of the schedule as a whole, before there is a backup in it: %v", err)
 	}
-	if err := CheckLocalPath(s.app, scheduled, false); err != nil {
+	if err := NewPathGuard(s.app).Check(scheduled, false); err != nil {
 		t.Errorf("a look into it: %v", err)
 	}
 	notListed := filepath.Join(scheduled, "fleet-backup-20260102-030405.tar.gz")
@@ -153,7 +153,7 @@ func TestLocalSourceRefusesBackupsOfTheConfigDir(t *testing.T) {
 	if err := os.WriteFile(core.BackupsPath(cfg), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckLocalPath(s.app, outside, false); !IsProtected(err) {
+	if err := NewPathGuard(s.app).Check(outside, false); !IsProtected(err) {
 		t.Errorf("without the list: %v", err)
 	}
 	s.guardMu.Lock()

@@ -6,6 +6,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/cenvero/fleet/internal/webui"
 	"github.com/spf13/cobra"
 )
@@ -32,48 +34,267 @@ var (
 	errBinaryFolder    = errors.New("it is, or contains, the folder that holds the fleet binary")
 )
 
-// refuseScopedProtectedPath stops a scoped RBAC token, and the web console's
-// Control view (token or not), from using the local side of a transfer to
-// read or write the controller's own protected files: its configuration
-// directory (token store, secrets, policies, automations, server records), the
-// backups of it, private keys, known_hosts, data, logs and databases, the controller user's
-// home dot-files (shell startup files, ~/.ssh, cloud credentials) and the
-// folder of the fleet binary. Uploading the controller key to an in-scope
-// server would hand out access to every server; downloading over tokens.json,
-// the secret store, ~/.bashrc or the fleet binary would rewrite the token's
-// own scope or run its code as the controller user. Invocations without a
-// token, or with an unscoped admin-equivalent token, at a terminal are
-// unaffected. With tree set, a directory that contains a protected location
-// is refused too, since its whole tree is read, written or mirrored.
-func refuseScopedProtectedPath(cmd *cobra.Command, configDir string, app *core.App, local string, tree bool) error {
+// localLimits stops a scoped RBAC token, and the web console's Control view
+// (token or not), from using the local side of a transfer to read or write the
+// controller's own protected files: its configuration directory (token store,
+// secrets, policies, automations, server records), the backups of it, private
+// keys, known_hosts, data, logs and databases, the controller user's home
+// dot-files (shell startup files, ~/.ssh, cloud credentials) and the folder of
+// the fleet binary. Uploading the controller key to an in-scope server would
+// hand out access to every server; downloading over tokens.json, the secret
+// store, ~/.bashrc or the fleet binary would rewrite the token's own scope or
+// run its code as the controller user.
+//
+// A path is checked before anything is done with it (checkPath). What it leads to
+// can change right after, so what was opened is checked too, by where it is and
+// not by its name: files before they are read (CheckSource), folders before
+// something is written in them (OpenParent, OpenTree). A nil *localLimits, as
+// for everybody else, allows everything.
+type localLimits struct {
+	guard     *webui.PathGuard
+	configDir string
+	command   string
+	operator  string // for the audit log
+	who       string
+}
+
+// limitsOf returns the limits of this run. Invocations without a token, or with
+// an unscoped admin-equivalent token, at a terminal have none.
+func limitsOf(cmd *cobra.Command, configDir string, app *core.App) (*localLimits, error) {
 	tok, err := currentVerifiedToken(cmd, configDir)
+	if err != nil {
+		return nil, err
+	}
+	scoped := tok != nil && tok.IsScoped()
+	if !scoped && !webConsoleRun() {
+		return nil, nil
+	}
+	l := &localLimits{guard: webui.NewPathGuard(app), configDir: configDir, command: commandSecurityPath(cmd), operator: "web-console", who: "the web console"}
+	if tok != nil {
+		l.operator = "token:" + tok.Name
+	}
+	if scoped {
+		l.who = "a scoped token"
+	}
+	return l, nil
+}
+
+// refuseScopedProtectedPath is localLimits.checkPath for a file that another
+// program opens.
+func refuseScopedProtectedPath(cmd *cobra.Command, configDir string, app *core.App, local string, tree bool) error {
+	l, err := limitsOf(cmd, configDir, app)
 	if err != nil {
 		return err
 	}
-	scoped := tok != nil && tok.IsScoped()
-	web := webConsoleRun()
-	if !scoped && !web {
+	return l.checkPath(local, tree)
+}
+
+// testHookPathChecked, when a test sets it, runs once a path was let through:
+// from here on it can lead somewhere else.
+var testHookPathChecked func(local string)
+
+// checkPath refuses a path that leads to a protected location. With tree set, a
+// folder that contains one is refused too, since its whole tree is read,
+// written or mirrored.
+func (l *localLimits) checkPath(local string, tree bool) error {
+	if l == nil {
 		return nil
 	}
-	if err := checkProtectedLocalPath(app, local, tree); err != nil {
-		operator, who := "web-console", "the web console"
-		if tok != nil {
-			operator = "token:" + tok.Name
-		}
-		if scoped {
-			who = "a scoped token"
-		}
-		core.AuditDeniedAccess(configDir, operator,
-			fmt.Sprintf("%s local path %q: protected controller location", commandSecurityPath(cmd), local))
-		return fmt.Errorf("denied: %s cannot read or write %s: %w", who, local, err)
+	if err := checkProtectedLocalPath(l.guard, local, tree); err != nil {
+		return l.refused(local, err)
+	}
+	if testHookPathChecked != nil {
+		testHookPathChecked(local)
 	}
 	return nil
 }
 
+func (l *localLimits) refused(local string, err error) error {
+	core.AuditDeniedAccess(l.configDir, l.operator, fmt.Sprintf("%s local path %q: protected controller location", l.command, local))
+	return fmt.Errorf("denied: %s cannot read or write %s: %w", l.who, local, err)
+}
+
+// checkOpened is checkPath for the entry name of the open folder dir, or for the
+// folder itself when name is empty. local is what the user calls it.
+func (l *localLimits) checkOpened(dir *os.Root, name, local string, tree bool) error {
+	where, err := fsx.PathOf(dir)
+	if err != nil {
+		return err
+	}
+	err = checkProtectedLocalPath(l.guard, filepath.Join(where, name), tree)
+	if err == nil && l.guard.CheckOpened(dir, name) != nil {
+		err = errControllerFiles
+	}
+	if err != nil {
+		return l.refused(local, err)
+	}
+	return nil
+}
+
+// access is the limits for a transfer.
+func (l *localLimits) access() core.LocalAccess {
+	if l == nil {
+		return nil
+	}
+	return l
+}
+
+// CheckSource refuses the open file info, which was opened as local, unless
+// local leads to that very file and it is not a protected one.
+func (l *localLimits) CheckSource(local string, info os.FileInfo) error {
+	if l == nil || !info.Mode().IsRegular() { // a pipe has nothing of the controller's
+		return nil
+	}
+	path, err := filepath.Abs(local)
+	if err != nil {
+		return err
+	}
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
+	dir, err := core.OpenLocalRoot(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	name := filepath.Base(path)
+	if err := l.checkOpened(dir, name, local, false); err != nil {
+		return err
+	}
+	// The file is still open, so nothing else can have its identity.
+	if there, err := dir.Lstat(name); err != nil || !os.SameFile(there, info) {
+		return fmt.Errorf("%s changed while it was opened; try again", local)
+	}
+	if l.guard.CheckFile(info) != nil {
+		return l.refused(local, errControllerFiles)
+	}
+	return nil
+}
+
+// OpenParent opens the folder the file local is written in, and makes it when it
+// is missing.
+func (l *localLimits) OpenParent(local string) (*os.Root, error) {
+	path, err := filepath.Abs(local)
+	if err != nil {
+		return nil, err
+	}
+	return l.openFolder(filepath.Dir(path), local, filepath.Base(path), 0o750, true, false)
+}
+
+// OpenTree opens the folder local with all that is in it.
+func (l *localLimits) OpenTree(local string, perm os.FileMode, create bool) (*os.Root, error) {
+	path, err := filepath.Abs(local)
+	if err != nil {
+		return nil, err
+	}
+	if create { // perm is for the folder itself
+		above, err := l.openFolder(filepath.Dir(path), local, filepath.Base(path), 0o750, true, false)
+		if err != nil {
+			return nil, err
+		}
+		_ = above.Close()
+	}
+	return l.openFolder(path, local, "", perm, create, true)
+}
+
+// openFolder opens the folder path for its entry name, or for all that is in it.
+func (l *localLimits) openFolder(path, local, name string, perm os.FileMode, create, tree bool) (*os.Root, error) {
+	dir, err := core.OpenLocalFolder(path, perm, create, func(parent *os.Root, name string) error { return l.checkOpened(parent, name, local, false) })
+	if err != nil {
+		return nil, err
+	}
+	if err := l.checkOpened(dir, name, local, tree); err != nil {
+		_ = dir.Close()
+		return nil, err
+	}
+	return dir, nil
+}
+
+// openToWrite opens the file local as os.WriteFile and O_APPEND do. Nothing is
+// made or emptied before what was opened is checked.
+func (l *localLimits) openToWrite(local string, appending bool) (*os.File, error) {
+	flags := os.O_WRONLY | os.O_CREATE | os.O_TRUNC
+	if appending {
+		flags = os.O_WRONLY | os.O_APPEND
+	}
+	if l == nil {
+		return os.OpenFile(local, flags, 0o600) // #nosec G304 -- an operator-selected path is the command's contract
+	}
+	if info, err := os.Stat(local); err == nil && !info.Mode().IsRegular() {
+		f, err := os.OpenFile(local, os.O_WRONLY, 0) // #nosec G304 -- a terminal or a pipe, which is checked next
+		if err != nil {
+			return nil, err
+		}
+		if info, err = f.Stat(); err == nil && info.Mode().IsRegular() {
+			err = fmt.Errorf("%s changed while it was opened; try again", local)
+		}
+		if err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+		return f, nil
+	}
+	path, err := filepath.Abs(local)
+	if err != nil {
+		return nil, err
+	}
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
+	dir, err := core.OpenLocalRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	name := filepath.Base(path)
+	if err := l.checkOpened(dir, name, local, false); err != nil {
+		return nil, err
+	}
+	// Security: name can be a link by now, which is not followed.
+	before, err := dir.Lstat(name)
+	var f *os.File
+	switch {
+	case errors.Is(err, fs.ErrNotExist) && !appending:
+		return dir.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	case err != nil:
+		return nil, err
+	case !before.Mode().IsRegular():
+		return nil, fmt.Errorf("%s is not a file", local)
+	}
+	if f, err = dir.OpenFile(name, flags&^(os.O_CREATE|os.O_TRUNC), 0); err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	switch {
+	case err != nil:
+	case !os.SameFile(before, info):
+		err = fmt.Errorf("%s changed while it was opened; try again", local)
+	case l.guard.CheckFile(info) != nil:
+		err = l.refused(local, errControllerFiles)
+	case !appending:
+		err = f.Truncate(0)
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// writeExport writes what a command exports to the file local.
+func (l *localLimits) writeExport(local string, data []byte, appending bool) error {
+	f, err := l.openToWrite(local, appending)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	return errors.Join(err, f.Close())
+}
+
 // checkProtectedLocalPath returns why local (resolved against this process's
 // working directory) is off limits, or nil.
-func checkProtectedLocalPath(app *core.App, local string, tree bool) error {
-	if err := webui.CheckLocalPath(app, local, tree); err != nil {
+func checkProtectedLocalPath(guard *webui.PathGuard, local string, tree bool) error {
+	if err := guard.Check(local, tree); err != nil {
 		return errControllerFiles
 	}
 	for _, home := range controllerHomes() {

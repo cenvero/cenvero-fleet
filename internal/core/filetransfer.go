@@ -108,8 +108,7 @@ type FileTransferOptions struct {
 
 	// localRoot/localRel are set only by recursive download and sync-pull
 	// primitives. They confine remote-derived relative paths beneath a single
-	// descriptor-backed local root. localDir is that root when the caller
-	// already holds it open.
+	// descriptor-backed local root: localDir, which the caller holds open.
 	localRoot string
 	localRel  string
 	localDir  *os.Root
@@ -127,11 +126,12 @@ type LocalAccess interface {
 	// OpenParent opens the folder the file path is written in, creating it
 	// when it is missing.
 	OpenParent(path string) (*os.Root, error)
-	// OpenTree opens the folder a tree is written into, creating it with perm
-	// when it is missing.
-	OpenTree(path string, perm os.FileMode) (*os.Root, error)
-	// CheckSource vets an opened file before any of it is sent.
-	CheckSource(info os.FileInfo) error
+	// OpenTree opens the folder a tree is read from or written into. With
+	// create it is made with perm when it is missing.
+	OpenTree(path string, perm os.FileMode, create bool) (*os.Root, error)
+	// CheckSource vets the file info, which is open and was opened as path,
+	// before any of it is sent.
+	CheckSource(path string, info os.FileInfo) error
 }
 
 // ProgressUpdate is emitted periodically during a transfer.
@@ -884,7 +884,7 @@ func (a *App) UploadFileContext(ctx context.Context, serverName, localPath, remo
 	}
 	defer lf.Close()
 	if opts.Local != nil {
-		if err := opts.Local.CheckSource(info); err != nil {
+		if err := opts.Local.CheckSource(localPath, info); err != nil {
 			return proto.FileFinalizeResult{}, err
 		}
 	}
@@ -1477,8 +1477,6 @@ func (a *App) downloadFile(ctx context.Context, serverName, remotePath, localPat
 	switch {
 	case opts.localDir != nil:
 		atomicDest, err = openAtomicLocalFileInRoot(opts.localDir, filepath.FromSlash(opts.localRel), downloadID, 0o600, false)
-	case opts.localRoot != "":
-		atomicDest, err = OpenAtomicLocalFileUnder(opts.localRoot, opts.localRel, downloadID, 0o600)
 	case opts.Local != nil:
 		var dir *os.Root
 		if dir, err = opts.Local.OpenParent(localPath); err == nil {

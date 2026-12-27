@@ -144,11 +144,11 @@ func TestSecretSpecsKeepValuesOffTheCommandLineAndOutOfErrors(t *testing.T) {
 	if strings.Contains(r.combined, secret) || !strings.Contains(r.stdout, "saw "+core.RedactPlaceholder) {
 		t.Fatalf("--secret-file value not scrubbed:\n%s", r.combined)
 	}
-	got, err := readSecretFiles([]string{"PW=-"}, strings.NewReader(" spaced value \r\n"))
+	got, err := readSecretFiles([]string{"PW=-"}, strings.NewReader(" spaced value \r\n"), nil)
 	if err != nil || len(got) != 1 || got[0].value != " spaced value " || got[0].display != "PW=***" {
 		t.Fatalf("stdin secret = %+v, %v", got, err)
 	}
-	if _, err := readSecretFiles([]string{"A=-", "B=-"}, strings.NewReader("x")); err == nil {
+	if _, err := readSecretFiles([]string{"A=-", "B=-"}, strings.NewReader("x"), nil); err == nil {
 		t.Fatal("two secrets from standard input were accepted")
 	}
 	r = runExecFleet(t, dir, "exec", "--require-approval", "--secret-file", "PW="+file, "web", "run")

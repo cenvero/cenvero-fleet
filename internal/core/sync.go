@@ -73,6 +73,9 @@ type SyncOptions struct {
 	// ends the sync with it: what may be read or written can have changed since it
 	// began.
 	BeforeChange func() error
+	// Local is as in FileTransferOptions: it opens the local folder every time
+	// something in it is listed or changed, and vets the files that are read.
+	Local LocalAccess
 	// MaxErrorWait, when set, lets the time between two attempts grow up to it
 	// while they fail.
 	MaxErrorWait time.Duration
@@ -545,31 +548,41 @@ func (p *syncPending) outstanding() bool {
 }
 
 func (a *App) makeSyncPlan(ctx context.Context, serverName, localDir, remoteDir string, opts SyncOptions, pull bool, style TargetPathStyle) syncPlan {
-	xfer := FileTransferOptions{Parallel: opts.Parallel}
+	xfer := FileTransferOptions{Parallel: opts.Parallel, Local: opts.Local}
 	caseInsensitive := new(bool)
 	if pull {
+		openReplica := func(create bool) (*os.Root, error) {
+			if opts.Local != nil {
+				return opts.Local.OpenTree(localDir, 0o750, create)
+			}
+			if !create {
+				return os.OpenRoot(localDir)
+			}
+			return openVerifiedLocalDir(localDir, 0o750)
+		}
 		return syncPlan{
 			scanWriter: func() (syncScan, error) { return a.scanRemoteForSync(serverName, remoteDir) },
 			scanReplica: func() (syncScan, error) {
-				return scanLocalTree(localDir, true)
+				return scanLocalFor(opts.Local, localDir, true)
 			},
 			copy: func(rel string, meta fileMeta) (int64, error) {
 				localRel := filepath.FromSlash(rel)
 				if _, err := SafeLocalJoin(localDir, localRel); err != nil {
 					return 0, err
 				}
+				root, err := openReplica(true)
+				if err != nil {
+					return 0, err
+				}
+				defer root.Close()
 				if meta.isDir() {
-					root, err := openVerifiedLocalDir(localDir, 0o750)
-					if err != nil {
-						return 0, err
-					}
-					defer root.Close()
 					return 0, root.MkdirAll(localRel, 0o750)
 				}
 				remotePath := style.Join(remoteDir, rel)
 				confined := xfer
 				confined.localRoot = localDir
 				confined.localRel = rel
+				confined.localDir = root
 				res, err := a.DownloadFileContext(ctx, serverName, remotePath, "", confined, nil)
 				return res.Entry.Size, err
 			},
@@ -578,21 +591,26 @@ func (a *App) makeSyncPlan(ctx context.Context, serverName, localDir, remoteDir 
 				if _, err := SafeLocalJoin(localDir, localRel); err != nil {
 					return err
 				}
-				err := RemoveLocalUnder(localDir, localRel, false)
+				root, err := openReplica(true)
+				if err != nil {
+					return err
+				}
+				defer root.Close()
+				err = root.Remove(localRel)
 				if errors.Is(err, fs.ErrNotExist) {
 					return errSyncAbsent
 				}
 				return err
 			},
 			ensureReplicaDir: func() error {
-				root, err := openVerifiedLocalDir(localDir, 0o750)
+				root, err := openReplica(true)
 				if err != nil {
 					return err
 				}
 				return root.Close()
 			},
 			same: func(rel string, meta fileMeta) (bool, error) {
-				root, err := os.OpenRoot(localDir)
+				root, err := openReplica(false)
 				if err != nil {
 					return false, err
 				}
@@ -613,7 +631,7 @@ func (a *App) makeSyncPlan(ctx context.Context, serverName, localDir, remoteDir 
 	}
 	return syncPlan{
 		scanWriter: func() (syncScan, error) {
-			scan, err := scanLocalTree(localDir, true)
+			scan, err := scanLocalFor(opts.Local, localDir, true)
 			if err != nil && errors.Is(err, fs.ErrNotExist) {
 				// Entries vanishing mid-walk are normal churn (retried quietly);
 				// a writer root that is gone is not.
@@ -643,12 +661,21 @@ func (a *App) makeSyncPlan(ctx context.Context, serverName, localDir, remoteDir 
 		ensureReplicaDir:   func() error { return a.RemoteMkdir(serverName, remoteDir) },
 		transientCopyError: func(err error) bool { return errors.Is(err, os.ErrNotExist) },
 		same: func(rel string, meta fileMeta) (bool, error) {
-			// #nosec G304 -- a file inside the operator-chosen writer directory
-			f, err := os.Open(filepath.Join(localDir, filepath.FromSlash(rel)))
+			path := filepath.Join(localDir, filepath.FromSlash(rel))
+			f, err := os.Open(path) // #nosec G304 -- a file inside the operator-chosen writer directory
 			if err != nil {
 				return false, err
 			}
 			defer f.Close()
+			if opts.Local != nil {
+				info, err := f.Stat()
+				if err == nil {
+					err = opts.Local.CheckSource(path, info)
+				}
+				if err != nil {
+					return false, err
+				}
+			}
 			return a.remoteFileMatches(serverName, style.Join(remoteDir, rel), f, meta.size)
 		},
 		probeCase: func() (bool, error) { return a.remoteDirCaseInsensitive(serverName, style, remoteDir) },
@@ -1177,27 +1204,54 @@ func scanLocalDir(root string) (map[string]fileMeta, error) {
 // skipped instead of failing the scan (and never followed), and .git entries
 // are skipped without being descended into.
 func scanLocalTree(root string, forSync bool) (syncScan, error) {
+	return scanTree(root, forSync, func(entry fs.WalkDirFunc) error {
+		return filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			rel, relErr := filepath.Rel(root, p)
+			if relErr != nil {
+				return fmt.Errorf("resolve relative path for %s: %w", p, relErr)
+			}
+			return entry(filepath.ToSlash(rel), d, err)
+		})
+	})
+}
+
+// scanLocalFor is scanLocalTree of the folder that local opens, if there is one.
+func scanLocalFor(local LocalAccess, path string, forSync bool) (syncScan, error) {
+	if local == nil {
+		return scanLocalTree(path, forSync)
+	}
+	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return syncScan{}, fmt.Errorf("refusing symlink in recursive tree: %s", path)
+	}
+	dir, err := local.OpenTree(path, 0, false)
+	if err != nil {
+		return syncScan{}, err
+	}
+	defer dir.Close()
+	return scanTree(path, forSync, func(entry fs.WalkDirFunc) error { return fs.WalkDir(dir.FS(), ".", entry) })
+}
+
+// scanTree collects what walk finds in the folder root. It is given the paths
+// relative to it, with slashes.
+func scanTree(root string, forSync bool, walk func(entry fs.WalkDirFunc) error) (syncScan, error) {
 	out := map[string]fileMeta{}
 	skipped := map[string]string{}
-	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+	err := walk(func(rel string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if forSync && p != root {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if forSync && rel != "." {
 			badName := !utf8.ValidString(d.Name())
 			if badName || isVCSName(d.Name()) || d.Type()&os.ModeSymlink != 0 {
-				rel, err := filepath.Rel(root, p)
-				if err != nil {
-					return fmt.Errorf("resolve relative path for %s: %w", p, err)
-				}
 				if badName {
-					skipped[filepath.ToSlash(rel)] = syncSkipName
+					skipped[rel] = syncSkipName
 					if d.IsDir() {
 						return filepath.SkipDir
 					}
 					return nil
 				}
-				key, err := cleanRelativeKey(filepath.ToSlash(rel))
+				key, err := cleanRelativeKey(rel)
 				if err != nil {
 					return fmt.Errorf("resolve safe relative path for %s: %w", p, err)
 				}
@@ -1222,17 +1276,13 @@ func scanLocalTree(root string, forSync bool) (syncScan, error) {
 		if info.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("refusing symlink in recursive tree: %s", p)
 		}
-		if p == root {
+		if rel == "." {
 			if !info.IsDir() {
 				return fmt.Errorf("%s is not a directory", root)
 			}
 			return nil
 		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			return fmt.Errorf("resolve relative path for %s: %w", p, err)
-		}
-		key, err := cleanRelativeKey(filepath.ToSlash(rel))
+		key, err := cleanRelativeKey(rel)
 		if err != nil {
 			return fmt.Errorf("resolve safe relative path for %s: %w", p, err)
 		}

@@ -25,7 +25,7 @@ func TestLogOutputNeutralisesControlSequences(t *testing.T) {
 	cmd := &cobra.Command{}
 	cmd.SetOut(&out)
 	result := proto.LogReadResult{Lines: []proto.LogLine{{Number: 7, Text: hostileLogLine}, {Number: 8, Text: "plain\tline"}}}
-	if err := writeLogOutput(cmd, result, ""); err != nil {
+	if err := writeLogOutput(cmd, result, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	got := out.String()
@@ -38,7 +38,7 @@ func TestLogOutputNeutralisesControlSequences(t *testing.T) {
 
 	// An --export file keeps the log's bytes exactly.
 	export := filepath.Join(t.TempDir(), "out.log")
-	if err := writeLogOutput(cmd, result, export); err != nil {
+	if err := writeLogOutput(cmd, result, export, nil); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(export)

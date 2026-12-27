@@ -840,10 +840,12 @@ A scoped token also cannot use the controller's own files as the local side of a
 configuration directory (token store, secrets, policies, server records), private keys,
 `known_hosts`, data, logs and databases, the backups of all that wherever they are, and what `fleet config
 restore` has put aside are refused as a source or destination for `file
-upload`/`download`, `sync`, `service logs --export` and `file edit --content/--edits`, as is a
+upload`/`download`, `sync`, `service logs --export`, `exec --script/--secret-file` and `file edit --content/--edits`, as is a
 directory tree that contains them. So are the dot-files and dot-folders of your home directory and the
 folder of the `fleet` binary. That stops, for example, uploading the controller key to an
-in-scope server or downloading over `tokens.json`. Refusals are audited as `rbac.denied`.
+in-scope server or downloading over `tokens.json`. What counts is the file or folder that was really
+opened, so a link that is put in the way in the meantime does not help. Refusals are audited as
+`rbac.denied`.
 
 Tokens bound what an automation — an AI agent, a CI job — can do **through `fleet`**. They are
 not an operating-system security boundary: a process running as the same OS user as the

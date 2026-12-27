@@ -752,8 +752,7 @@ const identityTTL = 10 * time.Second
 //
 // The key paths of every readable server record are always included. When a
 // record cannot be read its key path is unknown: the last complete list this
-// Server loaded stays protected, and if there never was one (a fresh process,
-// or CheckLocalPath) the returned error makes the guard refuse everything.
+// Server loaded stays protected, and if there never was one (a fresh process) the returned error makes the guard refuse everything.
 func (s *Server) protectedPaths() ([]string, error) {
 	cfg := s.app.Config
 	paths := []string{
@@ -822,37 +821,51 @@ func otherConfigDirs() []string {
 	return dirs
 }
 
-// CheckLocalPath applies the Local source's protected-location guard to a
-// controller-local path for callers outside the web UI (the CLI refuses a
-// scoped RBAC token the same locations). It returns an error when p is, lies
-// inside, resolves into or — with tree set — contains the controller's config
-// directory, a backup of it, or any key, known-hosts, data, log or database
-// location.
+// PathGuard is the Local source's protected-location guard for callers outside
+// the web UI: the CLI refuses a scoped RBAC token the same locations, which are
+// the controller's config directory, the backups of it, and any key,
+// known-hosts, data, log or database location.
+type PathGuard struct{ all, own *Server }
+
+// NewPathGuard returns the guard for a controller. It can be used for long: it
+// looks again at what is protected.
+func NewPathGuard(app *core.App) *PathGuard {
+	return &PathGuard{all: &Server{app: app}, own: &Server{app: app, ownPathsOnly: true}}
+}
+
+// Check returns an error when p is, lies inside, resolves into or, with tree
+// set, contains a protected location.
 //
 // A tree that contains the home folder is not refused for the default config
 // directories in it alone: the CLI refuses every such tree itself, and names
 // the home folder as the reason.
-func CheckLocalPath(app *core.App, p string, tree bool) error {
-	if app == nil {
-		return nil
-	}
+func (g *PathGuard) Check(p string, tree bool) error {
 	abs, err := filepath.Abs(p)
 	if err != nil {
 		return err
 	}
-	s := &Server{app: app}
-	if home, err := os.UserHomeDir(); tree && err == nil && home != "" {
-		rel, err := filepath.Rel(abs, home)
-		s.ownPathsOnly = err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	if !tree {
+		return g.all.pathGuard().check(abs)
 	}
-	g := s.pathGuard()
-	if tree {
-		return g.checkTree(abs)
+	s := g.all
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if rel, err := filepath.Rel(abs, home); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			s = g.own
+		}
 	}
-	return g.check(abs)
+	return s.pathGuard().checkTree(abs)
 }
 
-// CheckBackupPath is CheckLocalPath for a folder that backups go into: these are
+// CheckOpened is Check for the entry name of an open folder, or the folder
+// itself when name is empty, by what they are and not by a path.
+func (g *PathGuard) CheckOpened(dir *os.Root, name string) error {
+	return g.all.pathGuard().checkOpened(dir, name, false)
+}
+
+// CheckFile refuses an open file that is a protected one under another name.
+func (g *PathGuard) CheckFile(info os.FileInfo) error { return g.all.pathGuard().checkFile(info) }
+
+// CheckBackupPath is PathGuard.Check for a folder that backups go into: these are
 // not in the way, but everything else of the controller's is.
 func CheckBackupPath(app *core.App, p string) error {
 	abs, err := filepath.Abs(p)

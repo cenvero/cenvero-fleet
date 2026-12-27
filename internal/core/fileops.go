@@ -345,10 +345,11 @@ func (a *App) uploadDir(serverName, localDir, remoteDir string, opts FileTransfe
 	if err := ValidateTargetPath(style, remoteDir); err != nil {
 		return 0, err
 	}
-	entries, err := scanLocalDir(localDir)
+	scan, err := scanLocalFor(opts.Local, localDir, false)
 	if err != nil {
 		return 0, err
 	}
+	entries := scan.entries
 	if err := validateTreeForStyle(entries, style); err != nil {
 		return 0, err
 	}
@@ -402,7 +403,7 @@ func (a *App) DownloadDir(serverName, remoteDir, localDir string, opts FileTrans
 	}
 	open := openDownloadTree
 	if opts.Local != nil {
-		open = opts.Local.OpenTree
+		open = func(dir string, perm os.FileMode) (*os.Root, error) { return opts.Local.OpenTree(dir, perm, true) }
 	}
 	// Held open until the last file is in place, so all of them land in the
 	// folder that was opened, whatever takes its name meanwhile.

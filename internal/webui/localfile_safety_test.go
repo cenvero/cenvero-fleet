@@ -64,7 +64,7 @@ func readQuery(p string, extra url.Values) url.Values {
 // FND-0026: a hard link to a file inside the config dir that is not a
 // protected root of its own (an agent key, a server record, the secret store)
 // is the same file and must be refused like it, by every Local read and by
-// CheckLocalPath.
+// PathGuard.
 func TestHardLinkToFileInsideConfigDirIsRefused(t *testing.T) {
 	t.Parallel()
 	s, ts := newTestServer(t)
@@ -93,8 +93,8 @@ func TestHardLinkToFileInsideConfigDirIsRefused(t *testing.T) {
 	if code, body := postAPI(t, s, ts.URL, "/api/copy", url.Values{"srcPath": {link}, "dstPath": {filepath.Join(work, "copy.txt")}}, ts.URL); code != http.StatusForbidden {
 		t.Fatalf("copy of a hard link to a key in the config dir: %d %s, want 403", code, body)
 	}
-	if err := CheckLocalPath(s.app, link, false); !isProtectedErr(err) {
-		t.Fatalf("CheckLocalPath of a hard link to a key in the config dir: %v", err)
+	if err := NewPathGuard(s.app).Check(link, false); !isProtectedErr(err) {
+		t.Fatalf("PathGuard of a hard link to a key in the config dir: %v", err)
 	}
 	// An ordinary file beside it is still served.
 	plain := filepath.Join(work, "plain.txt")
@@ -108,7 +108,7 @@ func TestHardLinkToFileInsideConfigDirIsRefused(t *testing.T) {
 
 // FND-0028: while a server record cannot be read, the key paths of the
 // readable records stay protected, and a guard that never had a complete list
-// (a fresh process, CheckLocalPath) refuses everything instead of exposing the
+// (a fresh process, PathGuard) refuses everything instead of exposing the
 // unreadable record's key.
 func TestUnreadableServerRecordKeepsKeysProtected(t *testing.T) {
 	t.Parallel()
@@ -138,8 +138,8 @@ func TestUnreadableServerRecordKeepsKeysProtected(t *testing.T) {
 	if code != http.StatusForbidden || !strings.Contains(body, "server record") {
 		t.Fatalf("read with no complete key list: %d %s, want a 403 naming the unreadable record", code, body)
 	}
-	if err := CheckLocalPath(s.app, plain, false); !errors.Is(err, errGuardUnavailable) {
-		t.Fatalf("CheckLocalPath with an unreadable record: %v, want errGuardUnavailable", err)
+	if err := NewPathGuard(s.app).Check(plain, false); !errors.Is(err, errGuardUnavailable) {
+		t.Fatalf("PathGuard with an unreadable record: %v, want errGuardUnavailable", err)
 	}
 
 	// A server that read the records completely before one broke keeps

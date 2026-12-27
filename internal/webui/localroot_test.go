@@ -467,7 +467,7 @@ func TestServerTransfersCheckTheLocalSide(t *testing.T) {
 	if root, err := access.OpenParent(filepath.Join(link, "made", "deep", "new.txt")); !errors.Is(err, errProtectedPath) {
 		t.Fatalf("OpenParent of missing folders: %v %v, want errProtectedPath", root, err)
 	}
-	if root, err := access.OpenTree(filepath.Join(link, "made"), 0o700); !errors.Is(err, errProtectedPath) {
+	if root, err := access.OpenTree(filepath.Join(link, "made"), 0o700, true); !errors.Is(err, errProtectedPath) {
 		t.Fatalf("OpenTree: %v %v, want errProtectedPath", root, err)
 	}
 	expectAbsent(t, filepath.Join(f.cfg, "made"))
