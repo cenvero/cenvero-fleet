@@ -163,4 +163,16 @@ import Testing
         #expect(brief("/") == "/")
         #expect(brief("echo a\necho /b") == "echo a echo /b")
     }
+
+    /// The ends of the lines stay what they are when a file is changed.
+    @Test func aFileKeepsTheEndsOfItsLines() throws {
+        func file(_ content: String) throws -> API.TextFile { try API.decoder().decode(API.TextFile.self, from: JSONSerialization.data(withJSONObject: ["content": content, "sha256": "x"])) }
+        let windows = try file("a\r\nb\r\n")
+        #expect(windows.lines == "a\nb\n")
+        #expect(windows.written("a\nnew\nb\n") == "a\r\nnew\r\nb\r\n")
+        for other in ["a\nb\n", "a\r\nb\n", "one line", ""] {
+            let file = try file(other)
+            #expect(file.lines == other && file.written(other) == other)
+        }
+    }
 }

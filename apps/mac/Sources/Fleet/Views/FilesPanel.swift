@@ -326,7 +326,7 @@ private struct Reader: View {
     @State private var leaving = false
     @State private var replacing = false
 
-    private var changed: Bool { original.map { $0.content != text } ?? false }
+    private var changed: Bool { original.map { $0.lines != text } ?? false }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -375,7 +375,7 @@ private struct Reader: View {
         Task {
             (busy, trouble) = (true, nil)
             defer { busy = false }
-            do { let now = try await client.text(of: entry.path, server: server); (text, original) = (now.content, now) } catch { trouble = error.localizedDescription }
+            do { let now = try await client.text(of: entry.path, server: server); (text, original) = (now.lines, now) } catch { trouble = error.localizedDescription }
         }
     }
 
@@ -385,7 +385,7 @@ private struct Reader: View {
             (busy, trouble) = (true, nil)
             defer { busy = false }
             do {
-                try await client.write(text, to: entry.path, server: server, read: original.sha256, inPlace: inPlace)
+                try await client.write(original.written(text), to: entry.path, server: server, read: original.sha256, inPlace: inPlace)
                 self.original = nil
                 await read()
                 model.say("Saved on \(server.isEmpty ? "this Mac" : server)")

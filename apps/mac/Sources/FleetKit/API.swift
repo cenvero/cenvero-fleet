@@ -171,7 +171,16 @@ public enum API {
     }
 
     /// A text file, and by what to recognise it when it is written back.
-    public struct TextFile: Decodable, Sendable { public var content, sha256: String }
+    public struct TextFile: Decodable, Sendable {
+        public var content, sha256: String
+        /// Whether all its lines end as on Windows. Somebody who types makes other ends,
+        /// so such a file is changed without them and gets them back.
+        private var isFromWindows: Bool { content.contains("\r\n") && !content.replacing("\r\n", with: "").contains { $0 == "\n" || $0 == "\r" } }
+        /// What there is to change.
+        public var lines: String { isFromWindows ? content.replacing("\r\n", with: "\n") : content }
+        /// What is written for it.
+        public func written(_ text: String) -> String { isFromWindows ? text.replacing("\r\n", with: "\n").replacing("\n", with: "\r\n") : text }
+    }
     /// The beginning of a file as text.
     public struct Preview: Decodable, Sendable {
         public var content: String; public var size: Int64; public var truncated, binary: Bool
