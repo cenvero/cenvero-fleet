@@ -4,6 +4,7 @@
 package appapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,8 +13,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/testutil"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/pkg/proto"
 )
@@ -180,6 +183,29 @@ func TestLogLinesNobodyReadsAreDropped(t *testing.T) {
 	}
 	if lines, dropped := q.take(); len(lines) != 0 || dropped != 0 {
 		t.Errorf("a second time: %d lines, %d dropped", len(lines), dropped)
+	}
+}
+
+// Lines come in any pieces, and one large piece takes no longer than many small
+// ones.
+func TestLogLinesInAnyPieces(t *testing.T) {
+	t.Parallel()
+	q := &lineQueue{wake: make(chan struct{}, 1)}
+	long := strings.Repeat("x", 3*maxLogLineBytes)
+	for _, piece := range []string{"one\r\ntw", "o\n\n-- No ", "entries --\nth", "", "ree\n", long, long, "\nfour\nnot yet"} {
+		if n, err := q.Write([]byte(piece)); n != len(piece) || err != nil {
+			t.Fatal(n, err)
+		}
+	}
+	lines, _ := q.take()
+	if want := []string{"one", "two", "", "three", long[:maxLogLineBytes], "four"}; !slices.Equal(lines, want) {
+		t.Errorf("%d lines: %.100q", len(lines), lines)
+	}
+	testutil.Within(t, 20*time.Second, func() {
+		_, _ = q.Write(bytes.Repeat([]byte("\n"), 8<<20))
+	})
+	if lines, dropped := q.take(); len(lines)+dropped != 8<<20 {
+		t.Errorf("%d lines and %d dropped", len(lines), dropped)
 	}
 }
 
