@@ -6,22 +6,23 @@ The docs are written to match the current repository state and focus on the real
 ## Documentation Map
 
 - [Getting Started](getting-started.md)
+- [The apps for Mac and Windows](apps.md): first start, every page, shortcuts, updates, and what to do when something does not work
 - [Transport Modes](transport-modes.md)
 - [Configuration and Storage](configuration-and-storage.md)
 - [File Manager and Transfers](file-manager.md)
 - [Agentic Fleet (AI control)](agentic.md)
 - [Operations Guide](operations.md)
-- [The apps for Mac and Windows](apps.md): installing, updates and security
-- [App API](app-api.md)
+- [Playbooks](playbooks.md)
 - [Ansible Playbooks](ansible.md)
-- [Ansible API for the App](ansible-api.md)
 - [Releases and Updates](releases-and-updates.md)
+- For developers: [App API](app-api.md), [Playbooks API](playbooks-api.md), [Ansible API](ansible-api.md)
 - [Publishing Stable Releases to WinGet](winget-publishing.md)
 
 ## What These Docs Cover
 
 The documentation currently focuses on:
 
+- how to use the apps for Mac and Windows
 - how to build and initialize the controller
 - how to upgrade the config with `fleet adjust-init` after a fleet upgrade
 - how direct and reverse transport modes behave, including SSH reconnect and persistent shell sessions

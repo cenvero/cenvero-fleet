@@ -1,6 +1,8 @@
 # Getting Started
 
-This guide walks through the shortest path to a working Cenvero Fleet controller and agent.
+This guide walks through the shortest path to a working Cenvero Fleet controller and agent, on the command line.
+
+On a Mac or a Windows PC you can start with an app instead. It installs and sets up the controller for you: see [The apps for Mac and Windows](apps.md).
 
 ## Prerequisites
 

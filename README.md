@@ -22,7 +22,7 @@ Today the repository includes:
 - Live service, logs, metrics, firewall, and port RPCs
 - Secure file manager with chunked, parallel, checksummed, resumable transfers over the same SSH channel — CLI (`fleet file`), dual-pane TUI (`fleet files`), and a localhost web GUI (`fleet file ui`)
 - A localhost web console (`fleet console`, alias `fleet web`) that runs the whole fleet from the browser: files, a live Fleet overview with per-server actions, *Control*, which runs non-interactive `fleet` commands with live output under the same token, policy and audit as the CLI, and *Terminal*, with interactive shells on your servers. It can keep running in the background (`fleet console open|status|stop`); `fleet file ui` opens the same console on the file manager, with Control and Terminal opt-in (`--control`, `--terminal`)
-- Native apps for Mac and Windows ([docs](docs/apps.md)): your servers at a glance, updates, services, files, playbooks and approvals, with buttons instead of commands. They are user interface only and use the controller on the same computer, which they can install for you
+- Native apps for Mac and Windows ([guide](docs/apps.md)): the fleet at a glance, updates, services, terminals, files, tunnels, playbooks, schedules, access and the audit log, with buttons instead of commands. They are user interface only and use the controller on the same computer, which they can install for you
 - Structured remote execution (`fleet exec --json`) with timeouts, retries, dry-run, concurrent tag-group fan-out (`--parallel`), and output redaction
 - Unattended-operation guardrails: scoped RBAC tokens (`fleet token` / `--token`), named secrets (`fleet secret`), a dead-man's-switch (`fleet guard`/`confirm`/`revert`), command policy (`fleet cmd-policy`), and an approval queue (`fleet approvals`/`approve`, which runs the approved command)
 - [Playbooks](docs/playbooks.md) (`fleet run`) with steps for commands, packages, services, files, updates and restarts, which can be tried first, rolled out in groups and undone, plus tag-based grouping (`fleet tag`) and scheduled jobs (`fleet cron`)
@@ -36,7 +36,7 @@ Today the repository includes:
 - Managed database backends for SQLite, PostgreSQL, MySQL, and MariaDB
 - Controller key rotation with live verification and rollout for both direct and reverse fleets
 - Controller and agent update flow with rollback support, plus optional automatic agent updates (`updates.policy = "auto-update"`, `fleet sync-agent auto`)
-- Config backup and point-in-time restore (`fleet backup`, `fleet config restore`)
+- Config backup and point-in-time restore (`fleet backup`, `fleet config restore`); the Mac app can have backups made daily or weekly
 - Post-reinstall config recovery (`fleet recover`)
 - Versioned config migration wizard (`fleet adjust-init`)
 - Static release assets under `public/` for GitHub Pages distribution
@@ -44,7 +44,7 @@ Today the repository includes:
 
 ## Current Status
 
-**v2** is a major upgrade: it adds a secure, integrated **file manager** across CLI, a dual-pane terminal UI, and a localhost browser UI, plus **agentic control** so AI coding agents can drive the fleet. The codebase already includes the controller, agent, transport modes, TUI, release tooling, scale validation, and most of the operator workflows described in the project requirements.
+**v3** is the next release and is in this repository. It adds native **apps for Mac and Windows**, **playbooks** that can be tried first and undone, runs of existing **Ansible** playbooks, and **post-quantum** keys and signatures. Some commands and defaults behave differently: read [Upgrading](CHANGELOG.md#upgrading-to-this-release) first. v2 added the file manager and agentic control. The codebase already includes the controller, agent, transport modes, TUI, release tooling, scale validation, and most of the operator workflows described in the project requirements.
 
 Implemented now:
 
@@ -53,12 +53,15 @@ Implemented now:
 - **Secure file manager (new in v2):** `fleet file` (CLI), `fleet files <server>` (dual-pane drag-and-drop TUI), and `fleet file ui` (localhost web file manager) — chunked, parallel, checksummed, resumable transfers
 - **Live directory sync (new in v2):** `fleet sync` keeps a folder and a server directory mirrored — pick which side is the writer (`--from`); the replica is kept an exact copy (overwrite differing, delete extras) or `--no-delete` to keep extras — until you stop the command
 - **Agentic control (new in v2):** `fleet context` and `fleet skill` let Claude Code / Codex learn and operate the whole fleet
+- **Apps for Mac and Windows (new in v3):** servers, updates, files, terminals and the rest of the fleet without commands; see [the guide](docs/apps.md)
 - `fleet server`, `service`, `file`, `logs`, `firewall`, `port`, `alerts`, `database`, `template`, `key`, `update`, `backup`, `recover`, `adjust-init`, `config`, `ui`, `context`, and `skill` command groups are present
 - Reverse-mode reconnect resilience and queued metrics replay are implemented
 - Persistent shell sessions survive wifi drops and reconnect transparently
 - A 100-agent scale smoke test and release-readiness command are included locally
 
 ## Install
+
+To use an app, install the app: it installs the controller for you. See [The apps for Mac and Windows](docs/apps.md#first-start).
 
 For the public one-command installer entrypoint:
 
@@ -206,6 +209,7 @@ Controller lifecycle:
 Server management:
 
 - `fleet server add <name> <ip> [--login-user root --login-key ~/.ssh/id_ed25519]`
+- `fleet server enroll-token <name>` — a new one-time token for a server that connects to the controller
 - `fleet server list`
 - `fleet server show <name>`
 - `fleet server reconnect <name>`
@@ -249,6 +253,7 @@ Configuration, templates, and keys:
 - `fleet database show`
 - `fleet database shift --backend postgres --dsn-file <file>`
 - `fleet config show|validate|edit|export|import`
+- `fleet config set <key> <value>` — change one setting ([all keys](docs/configuration-and-storage.md#settings-you-can-change-with-a-command))
 - `fleet template list`
 - `fleet template apply <server> <template>`
 - `fleet key fingerprint`
@@ -310,7 +315,7 @@ Structured remote execution:
 
 Access and safety:
 
-- `fleet token create --name … [--servers … | --group EXPR] [--allow …] [--deny …] [--allow-secret <name>] [--read-only-default] [--destructive]` — mint a scoped RBAC token; present it with `--token <id>` or `FLEET_TOKEN`. Enforcement is controller-side and **fails closed**: a server-scoped token may run only an in-scope server command or a small safe-local set (controller management, fan-out reads, and cross-server transfers are denied), it can never mint or modify tokens, and it can inject only the secrets in its `--allow-secret` list. A token that may run commands (`exec`) needs `--destructive`. Token IDs are stored hashed at rest and denied attempts are audit-logged.
+- `fleet token create --name … [--servers … | --group EXPR] [--allow …] [--deny …] [--allow-secret <name>] [--read-only-default] [--destructive] [--expires 30d] [--kind person|script|agent]` — mint a scoped RBAC token; present it with `--token <id>` or `FLEET_TOKEN`. Enforcement is controller-side and **fails closed**: a server-scoped token may run only an in-scope server command or a small safe-local set (controller management, fan-out reads, and cross-server transfers are denied), it can never mint or modify tokens, and it can inject only the secrets in its `--allow-secret` list. A token that may run commands (`exec`) needs `--destructive`. Token IDs are stored hashed at rest and denied attempts are audit-logged.
 - `fleet secret set|list|rotate|rm <name>` — named secrets, never echoed; referenced as `@name` from `exec --secret`
 - `fleet guard <server> <cmd> --revert-after 2m --revert-cmd '<undo>'` — dead-man's-switch: auto-reverts unless you `fleet confirm <id>`; `fleet revert <id>` undoes now
 - `fleet cmd-policy set deny|confirm <patterns>` — deny or confirm-gate dangerous commands; a guard rail against mistakes, not a security boundary
@@ -484,12 +489,16 @@ Full documentation is available at **[fleet.cenvero.org/docs/](https://fleet.cen
 Markdown source lives under [`docs/`](docs/index.md):
 
 - [Getting Started](docs/getting-started.md)
+- [The Apps for Mac and Windows](docs/apps.md)
 - [Transport Modes](docs/transport-modes.md)
 - [Configuration and Storage](docs/configuration-and-storage.md)
 - [File Manager and Transfers](docs/file-manager.md)
 - [Agentic Fleet (AI control)](docs/agentic.md)
 - [Operations Guide](docs/operations.md)
+- [Playbooks](docs/playbooks.md)
+- [Ansible Playbooks](docs/ansible.md)
 - [Releases and Updates](docs/releases-and-updates.md)
+- [App API](docs/app-api.md), for developers
 
 ## Limitations and Scope Notes
 
@@ -497,7 +506,8 @@ A few boundaries are intentional in the current codebase:
 
 - Linux is the primary operational target for service management, firewall control, and remote bootstrap
 - macOS and Windows agents support transport, metrics, inventory, and update flows, but some ops commands return typed unsupported-capability errors
-- The web console (`fleet console`, `fleet file ui`) is localhost-only by design; there is no remote/hosted web console. Its opt-in Control view runs commands as the `fleet` CLI, so full-screen and editor commands (`fleet dashboard`, `fleet config edit`, the terminal file manager) still need a terminal, and `fleet ssh` runs in its opt-in Terminal tab (direct-mode servers, Linux or macOS controller)
+- The web console (`fleet console`, `fleet file ui`) is localhost-only by design; there is no remote/hosted web console. Its opt-in Control view runs commands as the `fleet` CLI, so full-screen and editor commands (`fleet dashboard`, `fleet config edit`, the terminal file manager) still need a terminal, and `fleet ssh` runs in its opt-in Terminal tab (direct-mode servers that don't run Windows)
+- The apps need macOS 26 or Windows 10 version 2004, or newer; Linux has the command line, the dashboard and the web console
 
 ## Contributing
 
