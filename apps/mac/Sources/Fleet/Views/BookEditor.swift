@@ -25,11 +25,11 @@ struct BookEditor: View {
                 if let mistake = books.mistake { Text(mistake.message).foregroundStyle(Ink.red).textSelection(.enabled) }
                 WorkSplit(tabs: false) {
                     Rows(items: draft.steps, selection: $books.openStep) {
-                        Head(text: draft.title, more: "\(draft.steps.count) steps") {
+                        Head(text: draft.title, more: draft.steps.count == 1 ? "1 step" : "\(draft.steps.count) steps") {
                             Button("Playbook settings") { books.openStep = nil; model.details = true }.buttonStyle(.quiet)
                             AddStep()
                         }
-                        Columns { Text("Step").column(); Text("Kind").column(170) }
+                        if draft.steps.isEmpty { FirstStep() } else { Columns { Text("Step").column(); Text("Kind").column(170) } }
                     } cells: { step in
                         let index = draft.steps.firstIndex { $0.id == step.id } ?? 0
                         StepLine(index: index, step: step)
@@ -40,7 +40,7 @@ struct BookEditor: View {
                     } else {
                         VStack(alignment: .leading, spacing: 12) {
                             Field(title: "Name") { TextField("Name", text: text(\.title)).typed(); problem(nil, "title") }
-                            Field(title: "About") { TextField("About", text: optional(\.about)).typed() }
+                            Field(title: "What it does") { TextField("What it does", text: optional(\.about), prompt: Text("In a sentence, for whoever runs it later")).typed() }
                             RunRules()
                             InputRules()
                         }
@@ -64,6 +64,31 @@ private struct Problem: View {
     var field: String
     var body: some View {
         if let mistake = model.books.mistake, mistake.step == step, mistake.field == field { Text(mistake.message).font(.reading).foregroundStyle(Ink.red).fixedSize(horizontal: false, vertical: true) }
+    }
+}
+
+/// While there are no steps: everything one can begin with, and what it is for.
+private struct FirstStep: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("What should happen first?").font(.title)
+                Text("A playbook does its steps one after the other, on every server you choose. Fleet looks first what is right already and leaves that alone").foregroundStyle(Ink.text2).lineSpacing(2).frame(maxWidth: 560, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+            }
+            .font(.reading).padding(Metrics.edge).padding(.bottom, 2)
+            Ink.line.frame(height: 1)
+            ForEach(model.books.catalog.steps) { kind in
+                Button { model.details = true; model.books.add(kind) } label: {
+                    Line(height: Metrics.tall) {
+                        Image(systemName: "plus").font(.sized(11, .semibold)).foregroundStyle(Ink.text3).frame(width: 21, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 1) { Text(kind.title).fontWeight(.medium); if let about = kind.about { Text(about).foregroundStyle(Ink.text3) } }
+                        Spacer(minLength: 0)
+                    }
+                }
+                .buttonStyle(.plain).accessibilityLabel("Begin with: \(kind.title)")
+            }
+        }
     }
 }
 
@@ -251,26 +276,67 @@ private struct FileField: View {
 private struct RunRules: View {
     @Environment(AppModel.self) private var model
 
-    var body: some View {
-        let books = model.books, rollout = books.draft?.rollout ?? Playbook.Rollout()
-        VStack(alignment: .leading, spacing: 0) {
-            Text("When it runs").font(.heading)
-            Text(rollout.words).foregroundStyle(Ink.text2).padding(.bottom, 12)
-            VStack(alignment: .leading, spacing: 12) {
-                Field(title: "On which servers") {
-                    TextField("Servers", text: Binding(get: { books.draft?.hosts ?? "" }, set: { books.draft?.hosts = $0 }), prompt: Text("Tags, such as role=web")).typed()
-                    Problem(step: nil, field: "hosts")
-                }
-                Stepper((rollout.first ?? 0) == 0 ? "No server goes ahead" : rollout.first == 1 ? "One server goes ahead" : "\(rollout.first ?? 0) servers go ahead", value: Binding(get: { rollout.first ?? 0 }, set: { n in change { $0.first = n == 0 ? nil : n } }), in: 0...50).font(.reading)
-                Field(title: "Then how many at once") {
-                    Switcher(options: [("1", "One"), ("25%", "A quarter"), ("50%", "Half"), ("100%", "All")], chosen: Binding(get: { rollout.atOnce.map(\.words).flatMap { $0.isEmpty ? nil : $0 } ?? "1" }, set: { n in change { $0.atOnce = .text(n) } }))
-                    Problem(step: nil, field: "rollout.at_once")
-                }
-                Toggle("Stop as soon as one server fails", isOn: Binding(get: { rollout.stopAfter == 1 }, set: { on in change { $0.stopAfter = on ? 1 : nil } })).toggleStyle(.switch).font(.reading)
-                Toggle("Take back what was done when a step fails", isOn: Binding(get: { books.draft?.onFail == "rollback" }, set: { books.draft?.onFail = $0 ? "rollback" : "stop" })).toggleStyle(.switch).font(.reading)
+    /// The ways that make sense for most; anything else is said by numbers.
+    private enum Way: Hashable, CaseIterable {
+        case each, firstThenAll, firstThenQuarter, all, own
+        var words: String {
+            switch self {
+            case .each: "One after the other"
+            case .firstThenAll: "One first, then all others"
+            case .firstThenQuarter: "One first, then a quarter at a time"
+            case .all: "All at once"
+            case .own: "Another way"
             }
-            .frame(maxWidth: 640, alignment: .leading)
         }
+        var about: String {
+            switch self {
+            case .each: "The slowest and safest way. The others go on working meanwhile"
+            case .firstThenAll: "If something is wrong, it shows on one server and not on all"
+            case .firstThenQuarter: "For many servers: three quarters go on working all the time"
+            case .all: "Fast, but a mistake is everywhere at once"
+            case .own: "As many as you say"
+            }
+        }
+        var numbers: (first: Int?, atOnce: String)? {
+            switch self { case .each: (nil, "1"); case .firstThenAll: (1, "100%"); case .firstThenQuarter: (1, "25%"); case .all: (nil, "100%"); case .own: nil }
+        }
+        init(_ rollout: Playbook.Rollout) {
+            let once = rollout.atOnce.map(\.words).flatMap { $0.isEmpty ? nil : $0 } ?? "1", first = rollout.first.flatMap { $0 > 0 ? $0 : nil }
+            self = Way.allCases.first { $0.numbers.map { $0.first == first && $0.atOnce == once } ?? false } ?? .own
+        }
+    }
+    @State private var own = false
+
+    var body: some View {
+        let books = model.books, rollout = books.draft?.rollout ?? Playbook.Rollout(), way = own ? Way.own : Way(rollout)
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Where and how it runs").font(.heading).padding(.top, 6)
+            Field(title: "On which servers") {
+                TextField("Servers", text: Binding(get: { books.draft?.hosts ?? "" }, set: { books.draft?.hosts = $0 }), prompt: Text("Tags, such as role=web")).typed()
+                Text("Left empty, you choose them each time").font(.quiet).foregroundStyle(Ink.text3)
+                Problem(step: nil, field: "hosts")
+            }
+            Field(title: "With several servers") {
+                Choice("With several servers", Way.allCases.map { ($0, $0.words) }, Binding(get: { way }, set: { new in
+                    own = new == .own
+                    if let numbers = new.numbers { change { $0.first = numbers.first; $0.atOnce = .text(numbers.atOnce) } }
+                }))
+                Text(way.about).font(.quiet).foregroundStyle(Ink.text3).fixedSize(horizontal: false, vertical: true)
+                if way == .own {
+                    Stepper((rollout.first ?? 0) == 0 ? "None goes first" : rollout.first == 1 ? "One goes first" : "\(rollout.first ?? 0) go first", value: Binding(get: { rollout.first ?? 0 }, set: { n in change { $0.first = n == 0 ? nil : n } }), in: 0...50).padding(.top, 4)
+                    Switcher(options: [("1", "Then one"), ("25%", "A quarter"), ("50%", "Half"), ("100%", "All")], chosen: Binding(get: { rollout.atOnce.map(\.words).flatMap { $0.isEmpty ? nil : $0 } ?? "1" }, set: { n in change { $0.atOnce = .text(n) } }))
+                }
+                Problem(step: nil, field: "rollout.at_once")
+            }
+            Field(title: "If something goes wrong") {
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle("Leave the other servers alone", isOn: Binding(get: { rollout.stopAfter == 1 }, set: { on in change { $0.stopAfter = on ? 1 : nil } }))
+                    Toggle("Take back what was done on that server", isOn: Binding(get: { books.draft?.onFail == "rollback" }, set: { books.draft?.onFail = $0 ? "rollback" : "stop" }))
+                }
+                .toggleStyle(.checkbox)
+            }
+        }
+        .font(.reading)
     }
 
     private func change(_ work: (inout Playbook.Rollout) -> Void) {
@@ -287,23 +353,27 @@ private struct InputRules: View {
     var body: some View {
         let books = model.books, inputs = books.draft?.inputs ?? []
         VStack(alignment: .leading, spacing: 0) {
-            Text("Questions").font(.heading).padding(.bottom, 12)
+            Text("What it asks before each run").font(.heading).padding(.top, 6)
+            Text("Such as the version to install. In a step, its name in double braces stands for the answer").foregroundStyle(Ink.text2).lineSpacing(2).fixedSize(horizontal: false, vertical: true).padding(.top, 2).padding(.bottom, 12)
             VStack(alignment: .leading, spacing: 16) {
                 ForEach(inputs.indices, id: \.self) { i in
                     VStack(alignment: .leading, spacing: 8) {
-                        Field(title: "Question") { TextField("Question", text: bind(i, { $0.label ?? $0.name }, { $0.label = $1 }), prompt: Text("Version")).typed() }
-                        Field(title: "Name in the steps") { TextField("Name", text: bind(i, { $0.name }, { $0.name = $1 }), prompt: Text("version")).typed() }
-                        if books.secrets.isEmpty || inputs[i].secret?.isEmpty != false { Field(title: "Usually") { TextField("Usually", text: bind(i, { $0.default ?? "" }, { $0.default = $1.isEmpty ? nil : $1; $0.required = $1.isEmpty })).typed() } }
+                        Field(title: "Question") { TextField("Question", text: bind(i, { $0.label ?? $0.name }, { $0.label = $1 }), prompt: Text("Which version?")).typed() }
+                        Field(title: "Name in the steps") {
+                            TextField("Name", text: bind(i, { $0.name }, { $0.name = $1 }), prompt: Text("version")).typed()
+                            if !inputs[i].name.isEmpty { HStack(spacing: 4) { Text(verbatim: "{{\(inputs[i].name)}}").font(.code(12)).foregroundStyle(Ink.text2); CopyValue(text: "{{\(inputs[i].name)}}", label: "Copy what stands for the answer") } }
+                        }
+                        if books.secrets.isEmpty || inputs[i].secret?.isEmpty != false { Field(title: "Usual answer") { TextField("Usual answer", text: bind(i, { $0.default ?? "" }, { $0.default = $1.isEmpty ? nil : $1; $0.required = $1.isEmpty })).typed() } }
                         if !books.secrets.isEmpty {
-                            Field(title: "Secret") {
-                                Choice("Secret", [("", "No")] + books.secrets.map { ($0, $0) }, bind(i, { $0.secret ?? "" }, { $0.secret = $1.isEmpty ? nil : $1; $0.required = $1.isEmpty && $0.default?.isEmpty != false }))
+                            Field(title: "Or take a stored secret") {
+                                Choice("Stored secret", [("", "No, ask me")] + books.secrets.map { ($0, $0) }, bind(i, { $0.secret ?? "" }, { $0.secret = $1.isEmpty ? nil : $1; $0.required = $1.isEmpty && $0.default?.isEmpty != false }))
                             }
                         }
                         Button { books.draft?.inputs?.remove(at: i) } label: { Text("Remove") }.buttonStyle(.quiet).accessibilityLabel("Remove")
                     }
                     Problem(step: nil, field: "inputs.\(i).label"); Problem(step: nil, field: "inputs.\(i).name")
                 }
-                Button { books.draft?.inputs = inputs + [Playbook.Input(name: "value\(inputs.count + 1)", label: "")] } label: { Text("Add question") }.buttonStyle(.normal)
+                Button { books.draft?.inputs = inputs + [Playbook.Input(name: "value\(inputs.count + 1)", label: "")] } label: { Text("Add a question") }.buttonStyle(.normal)
             }
         }
     }

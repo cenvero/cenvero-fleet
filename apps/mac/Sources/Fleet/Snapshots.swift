@@ -50,6 +50,8 @@ enum Snapshots {
         Scene(name: "5e-asking") { $0.books.show(library: Demo.books, book: Demo.book, catalog: Demo.catalog, run: Demo.asking) },
         Scene(name: "5f-editor") { $0.books.show(library: Demo.books, book: Demo.book, catalog: Demo.catalog, run: nil); $0.books.edit(); $0.books.openStep = $0.books.draft?.steps[1].id },
         Scene(name: "5f-editor-light", dark: false) { $0.show(.automation) },
+        Scene(name: "5k-playbook-settings") { $0.books.openStep = nil },
+        Scene(name: "5l-first-step-light", dark: false) { $0.books.draft?.steps = [] },
         Scene(name: "5b-ansible") { $0.books.close(); $0.remembered = .ansible; $0.playbooks.close() },
         Scene(name: "5c-ansible-run") { $0.playbooks.show(library: Demo.library, run: Demo.run) },
         Scene(name: "5c-ansible-run-light", dark: false) { $0.show(.automation) },
