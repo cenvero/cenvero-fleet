@@ -49,14 +49,15 @@ internal static partial class LiveTest
     private static async Task UseLimits(MainWindow window, FleetClient client)
     {
         var model = window.Model;
-        var before = await client.AlertLimits();
-        Check("readings are judged by what Fleet warns about", model.Limits == before.ToLimits(), $"{model.Limits}");
+        var before = await client.ReadLimits();
+        Check("readings are judged by what Fleet warns about", model.Limits == before, $"{model.Limits}");
         window.Go("servers");
-        await client.SetAlertLimits(new() { Cpu = before.Cpu, Memory = new() { Warning = 1, Critical = 99 }, Disk = new() { Warning = 1, Critical = 2 }, RepeatHours = before.RepeatHours });
-        await Until("other limits count at once", () => model.Limits is { Disk: { Warning: 0.01, Critical: 0.02 }, Memory: { Warning: 0.01, Critical: 0.99 } }, () => $"{model.Limits}");
+        var others = before with { Memory = new(1, 99), Disk = new(1, 2) };
+        await client.SaveLimits(others, before);
+        await Until("other limits count at once", () => model.Limits == others, () => $"{model.Limits}");
         await Look(window, "21-limits");
-        await client.SetAlertLimits(before);
-        await Until("and the old ones again", () => model.Limits == before.ToLimits(), () => $"{model.Limits}");
+        await client.SaveLimits(before, others);
+        await Until("and the old ones again", () => model.Limits == before, () => $"{model.Limits}");
     }
 
     private static async Task UseOneThatCallsHome(MainWindow window, FleetClient client)
@@ -245,6 +246,16 @@ internal static partial class LiveTest
         await Look(window, "15b-question");
         window.open?.Hide();
         try { await carried; Check("without a yes nothing runs", false); } catch (OperationCanceledException) { Check("without a yes nothing runs", features.Jobs.Count == 0, string.Join(" | ", features.Jobs)); }
+        Check("a rule keeps shells closed", await Refused(() => client.OpenTerminal(name, 80, 24)) == "blocked");
+        window.Go("terminal");
+        await Until("the terminal page says so", () => Texts(window.Content).Contains("No shells while there are rules for commands"), () => string.Join(", ", Texts(window.Content).Take(40)));
+        await Look(window, "15c-no-shells");
+        window.OpenTerminal(name);
+        await Until("a session says it, too", () => window.Terminals?.Panel(name)?.EndedBecause == TerminalPanel.Ruled, () => $"{window.Terminals?.Panel(name)?.EndedBecause}");
+        window.Terminals?.Close(name);
+        window.Go("terminal");
+        await Press(window, "See the rules");
+        await Until("and leads to the rules", () => (window.Page as SecurityPage)?.Chosen == "rules", () => $"{window.Page}");
         window.Go("rules");
         await Look(window, "15-rules");
         await Press(window, "Remove live-test-asks");

@@ -17,9 +17,9 @@ public sealed partial class FleetClient
     public async Task<bool> SaveSetting(Feature.Setting setting, JsonElement value, bool yes) =>
         (await Post("/api/app/settings/save", new Feature.SettingOrder(setting.Key, value, setting.Value, yes), Some.SettingOrder, Some.SettingAnswer)).Restart;
 
-    public Task<Feature.WarnLimits> WarnLimits(CancellationToken stop = default) => Get("/api/app/alerts/limits", Some.WarnLimits, stop);
-    public Task SaveWarnLimits(Feature.WarnLimits limits, Feature.WarnLimits before) =>
-        Post("/api/app/alerts/limits", new Feature.WarnLimitsOrder(limits.Cpu, limits.Memory, limits.Disk, limits.RepeatHours, before), Some.WarnLimitsOrder);
+    public Task<Limits> ReadLimits(CancellationToken stop = default) => Get("/api/app/alerts/limits", Some.Limits, stop);
+    public Task SaveLimits(Limits limits, Limits before) =>
+        Post("/api/app/alerts/limits", new LimitsOrder(limits.Cpu, limits.Memory, limits.Disk, limits.RepeatHours, before), Some.LimitsOrder);
 
     // Whom Fleet tells
 

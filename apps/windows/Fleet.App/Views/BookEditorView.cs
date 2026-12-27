@@ -56,11 +56,12 @@ public sealed partial class BookEditorView : UserControl, IDrawn
     private readonly TextBlock general = new() { Style = Paint.Style("FieldError"), Margin = new Thickness(20, 0, 20, 8), Visibility = Visibility.Collapsed };
     private readonly ContentControl head = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, IsTabStop = false };
     private readonly StackPanel side = new();
-    private readonly StackPanel nothing = Bars.Beginning("No steps yet", "“Add a step” shows everything a playbook can do. Each step asks for what it needs");
+    /// <summary>While there are no steps: everything one can begin with, and what it is for.</summary>
+    private readonly ScrollViewer nothing = new() { Style = Paint.Style("PageScroller") };
     private readonly TableHead names;
     private Dictionary<string, FieldError> errors = [];
     /// <summary>What is missing is only said once somebody has wanted to save; nobody likes red before they began.</summary>
-    private bool judges, showsOrder, showsOptions, filling;
+    private bool judges, showsOwnWay, showsOptions, filling;
     private int openInput = -1;
     private string shape = "";
 
@@ -95,7 +96,7 @@ public sealed partial class BookEditorView : UserControl, IDrawn
     /// <summary>The playbook has another name now.</summary>
     public event Action? Renamed;
 
-    public void Redraw() { shape = ""; ShowHead(); ShowSide(); }
+    public void Redraw() { (shape, nothing.Content) = ("", null); ShowHead(); ShowSide(); }
 
     /// <summary>Takes the focus to the steps, or to where the first one comes from.</summary>
     public bool Land() => rows.Count > 0 ? (list.ContainerFromItem(list.SelectedItem ?? rows[0]) as Control)?.Focus(FocusState.Programmatic) == true : adds?.Focus(FocusState.Programmatic) == true;
@@ -113,12 +114,39 @@ public sealed partial class BookEditorView : UserControl, IDrawn
     private void ShowHead()
     {
         (names.Visibility, nothing.Visibility) = rows.Count > 0 ? (Visibility.Visible, Visibility.Collapsed) : (Visibility.Collapsed, Visibility.Visible);
-        var add = Pane.Act("Add a step", null, () => { });
-        add.Flyout = Kinds();
-        adds = add;
-        List<FrameworkElement> acts = [Pane.Act("Playbook settings", null, () => list.SelectedItem = null, "BareButton"), add];
+        List<FrameworkElement> acts = [];
+        if (rows.Count > 0)
+        {
+            var add = Pane.Act("Add a step", null, () => { });
+            add.Flyout = Kinds();
+            acts = [Pane.Act("Playbook settings", null, () => list.SelectedItem = null, "BareButton"), add];
+            (adds, nothing.Content) = (add, null);
+        }
+        else nothing.Content ??= FirstStep();
         if (Editor.Removed is { } removed) acts.Insert(0, Pane.Act($"Bring “{removed.Name}” back", null, Restore, "BareButton"));
-        head.Content = Bars.Head("Steps", $"{rows.Count}", acts);
+        head.Content = Bars.Head("Steps", rows.Count > 0 ? $"{rows.Count}" : "", acts);
+    }
+
+    private StackPanel FirstStep()
+    {
+        var all = new StackPanel { Children = { new StackPanel { Margin = new Thickness(20, 16, 20, 18), MaxWidth = 560, HorizontalAlignment = HorizontalAlignment.Left, Spacing = 4, Children = { Pane.Title("What should happen first?"), Pane.Words("A playbook does its steps one after the other, on every server you choose. Fleet looks first what is right already and leaves that alone") } } } };
+        adds = null;
+        foreach (var kind in Books.Catalog?.Steps ?? [])
+        {
+            var words = new StackPanel { Children = { new TextBlock { Text = kind.Title, Style = Paint.Style("RowName") }, new TextBlock { Text = kind.About, Style = Paint.Style("Quiet"), TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.None } } };
+            Grid.SetColumn(words, 1);
+            var row = new Button
+            {
+                Style = Paint.Style("QuietButton"), CornerRadius = default, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(20, 8, 20, 9),
+                Content = new Grid { ColumnSpacing = 14, ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition() }, Children = { new FontIcon { Glyph = "\uE710", FontSize = 12, Foreground = Paint.Brush("InkText3") }, words } },
+            };
+            AutomationProperties.SetName(row, $"Begin with: {kind.Title}");
+            AutomationProperties.SetHelpText(row, kind.About);
+            row.Click += (_, _) => Add(kind.Kind);
+            adds ??= row;
+            all.Children.Add(new Border { BorderBrush = Paint.Brush("Line"), BorderThickness = new Thickness(0, 1, 0, 0), Child = row });
+        }
+        return all;
     }
 
     // Steps
@@ -151,11 +179,21 @@ public sealed partial class BookEditorView : UserControl, IDrawn
     {
         var row = new StepLine(this, Editor.Add(kind));
         rows.Add(row);
+        ShowHead();
         list.SelectedItem = row;
         Changed(row);
         main.ShowSide();
         DispatcherQueue.TryEnqueue(() => { list.ScrollIntoView(row); (FocusManager.FindFirstFocusableElement(side) as Control)?.Focus(FocusState.Programmatic); });
         return row;
+    }
+
+    /// <summary>For the pictures: the settings of the playbook, with a question.</summary>
+    internal void Settle(bool own)
+    {
+        (list.SelectedItem, showsOwnWay) = (null, own);
+        if (Editor.Inputs.Count == 0) Editor.Inputs.Add(new BookInput { Label = "Which version?", Name = "version", Required = true });
+        openInput = 0;
+        ShowSide();
     }
 
     /// <summary>For the pictures.</summary>
@@ -251,7 +289,7 @@ public sealed partial class BookEditorView : UserControl, IDrawn
             else
             {
                 list.SelectedItem = null;
-                if (first.Field.StartsWith("rollout.", StringComparison.Ordinal)) showsOrder = true;
+                if (first.Field.StartsWith("rollout.", StringComparison.Ordinal)) showsOwnWay = true;
                 if (first.Field.StartsWith("inputs.", StringComparison.Ordinal) && int.TryParse(first.Field.Split('.')[1], NumberStyles.None, CultureInfo.InvariantCulture, out var input)) openInput = input;
             }
             shape = "";
@@ -349,12 +387,11 @@ public sealed partial class BookEditorView : UserControl, IDrawn
         errors = [];
         side.Children.Add(new Border { Margin = new Thickness(0, 0, 0, 12), Child = Pane.Title("Playbook settings") });
         side.Children.Add(With("title", Pane.Field("Name", Fields.Text(Editor.Title, value => { Editor.Title = value; Tell("title"); Renamed?.Invoke(); }, "Name of the playbook"))));
-        side.Children.Add(With("about", Pane.Field("What it does", Fields.Text(Editor.About, value => { Editor.About = value; Tell("about"); }, "What it does", "One sentence"))));
-        side.Children.Add(With("hosts", Pane.Field("Servers it is meant for", Fields.Text(Editor.Hosts, value => { Editor.Hosts = value; Tell("hosts"); }, "Servers it is meant for", "role=web"), "Those with this tag are chosen at first. Empty: you choose before each run")));
+        var about = Fields.Text(Editor.About, value => { Editor.About = value; Tell("about"); }, "What it does", "In a sentence, for whoever runs it later");
+        (about.TextWrapping, about.MaxHeight) = (TextWrapping.Wrap, 120);
+        side.Children.Add(With("about", Pane.Field("What it does", about)));
+        ShowWhere();
         ShowInputs();
-        ShowOrder();
-        side.Children.Add(With("on_fail", Pane.Field("If a step fails", Fields.Switch([new OfferChoice { Id = "stop", Title = "Leave it" }, new OfferChoice { Id = "rollback", Title = "Take it back" }], Editor.OnFail, id => { Editor.OnFail = id; Tell("on_fail"); }, "If a step fails"),
-            "Taking back undoes what the run did on the servers where it failed, as far as that is possible")));
     }
 
     private void Tell(string field)
@@ -365,7 +402,9 @@ public sealed partial class BookEditorView : UserControl, IDrawn
 
     private void ShowInputs()
     {
-        var all = new StackPanel { Margin = new Thickness(0, 0, 0, 14), Spacing = 6, Children = { new TextBlock { Text = "What it asks before a run", Style = Paint.Style("Label") } } };
+        side.Children.Add(Heading("What it asks before each run"));
+        side.Children.Add(new Border { Margin = new Thickness(0, 0, 0, 10), Child = Pane.Words("Such as the version to install. In a step, its name in double braces stands for the answer") });
+        var all = new StackPanel { Margin = new Thickness(0, 0, 0, 14), Spacing = 6 };
         for (var i = 0; i < Editor.Inputs.Count; i++) all.Children.Add(Input(i));
         all.Children.Add(Pane.Act("Add a question", null, () => { Editor.Inputs.Add(new BookInput { Required = true }); openInput = Editor.Inputs.Count - 1; ShowSide(); }));
         side.Children.Add(all);
@@ -385,15 +424,26 @@ public sealed partial class BookEditorView : UserControl, IDrawn
 
         var form = new StackPanel { Margin = new Thickness(11, 4, 11, 8) };
         panel.Children.Add(form);
-        form.Children.Add(With(Field("label"), Pane.Field("Question", Fields.Text(input.Label, value => { input.Label = value; title.Text = input.Heading; Tell(Field("label")); }, "Question", "Version"))));
-        form.Children.Add(With(Field("name"), Pane.Field("Short name", Fields.Text(input.Name, value => { input.Name = value.Trim(); title.Text = input.Heading; Tell(Field("name")); }, "Short name", "version"),
-            input.Name.Length > 0 ? $"Write {{{{{input.Name}}}}} in a step, and the answer takes its place. In commands it is ${input.Name}" : "With it the steps find the answer")));
+        form.Children.Add(With(Field("label"), Pane.Field("Question", Fields.Text(input.Label, value => { input.Label = value; title.Text = input.Heading; Tell(Field("label")); }, "Question", "Which version?"))));
+        var stands = new ContentControl { IsTabStop = false };
+        void Stands()
+        {
+            if (input.Name.Length == 0) { stands.Content = null; return; }
+            var text = $"{{{{{input.Name}}}}}";
+            var copy = Inputs.Copy(text, "Copy", "BareButton");
+            AutomationProperties.SetName(copy, "Copy what stands for the answer");
+            var code = Pane.Code(text, "InkText2");
+            code.VerticalAlignment = VerticalAlignment.Center;
+            stands.Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { code, copy } };
+        }
+        Stands();
+        form.Children.Add(With(Field("name"), new StackPanel { Children = { Pane.Field("Name in the steps", Fields.Text(input.Name, value => { input.Name = value.Trim(); title.Text = input.Heading; Stands(); Tell(Field("name")); }, "Name in the steps", "version")), stands } }));
         if (Books.Secrets.Count > 0 || input.Secret.Length > 0)
-            form.Children.Add(With(Field("secret"), Pane.Field("The answer comes from", Fields.List([new OfferChoice { Id = "", Title = "Whoever starts it" }, .. Books.Secrets.Union(input.Secret.Length > 0 ? [input.Secret] : []).Select(s => new OfferChoice { Id = s, Title = $"The secret “{s}”" })], input.Secret, id => { input.From(id); Tell(Field("secret")); DispatcherQueue.TryEnqueue(ShowSide); }, "The answer comes from"))));
+            form.Children.Add(With(Field("secret"), Pane.Field("Or take a stored secret", Fields.List([new OfferChoice { Id = "", Title = "No, ask me" }, .. Books.Secrets.Union(input.Secret.Length > 0 ? [input.Secret] : []).Select(s => new OfferChoice { Id = s, Title = $"The secret “{s}”" })], input.Secret, id => { input.From(id); Tell(Field("secret")); DispatcherQueue.TryEnqueue(ShowSide); }, "Stored secret"))));
         if (input.Secret.Length == 0)
         {
             form.Children.Add(With(Field("choices"), Pane.Field("Only one of these", Fields.Text(string.Join(", ", input.Choices), value => { input.Choices = [.. value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)]; Tell(Field("choices")); }, "Only one of these", "stable, beta"))));
-            form.Children.Add(With(Field("default"), Pane.Field("What is there at first", Fields.Text(input.Default, value => { input.Usually(value); Tell(Field("default")); }, "What is there at first"), input.Default.Length > 0 || input.Required ? "Empty: it has to be answered before each run" : "Empty: it can stay unanswered")));
+            form.Children.Add(With(Field("default"), Pane.Field("Usual answer", Fields.Text(input.Default, value => { input.Usually(value); Tell(Field("default")); }, "Usual answer"), input.Default.Length > 0 || input.Required ? "Empty: it has to be answered before each run" : "Empty: it can stay unanswered")));
         }
         var remove = Pane.Act("Remove this question", null, () => { Editor.Inputs.RemoveAt(at); openInput = -1; ShowSide(); }, "BareButton");
         remove.Margin = new Thickness(-8, 0, 0, 0);
@@ -401,25 +451,63 @@ public sealed partial class BookEditorView : UserControl, IDrawn
         return box;
     }
 
-    /// <summary>In which order the servers take their turn: in words, and what they are made of on request.</summary>
-    private void ShowOrder()
-    {
-        var words = Pane.Words(BookWords.Order(Editor.Rollout), "InkText");
-        var change = Pane.Act(showsOrder ? "Close" : "Change", null, () => { showsOrder = !showsOrder; ShowSide(); });
-        var all = new StackPanel { Margin = new Thickness(0, 0, 0, 14), Spacing = 6, Children = { new TextBlock { Text = "One after the other, or all at once", Style = Paint.Style("Label") }, words, change } };
-        side.Children.Add(all);
-        if (!showsOrder) return;
+    private static TextBlock Heading(string text) => new() { Text = text, Style = Paint.Style("Section"), Margin = new Thickness(0, 6, 0, 10) };
 
-        void Say(string field) { words.Text = BookWords.Order(Editor.Rollout); Tell(field); }
-        var (at, isShare) = BookWords.AtOnce(Editor.Rollout.AtOnce);
-        void SetAtOnce() { Editor.Rollout.AtOnce = at == 1 && !isShare ? null : isShare ? JsonValue.Create($"{at}%") : JsonValue.Create(at); Say("rollout.at_once"); }
+    /// <summary>On which servers, in which order, and what happens when something fails there.</summary>
+    private void ShowWhere()
+    {
+        var order = Editor.Rollout;
+        // Once it is a way of one's own it stays that until somebody chooses another.
+        showsOwnWay |= order.Way() == RolloutWay.Own;
+        side.Children.Add(Heading("Where and how it runs"));
+        side.Children.Add(With("hosts", Pane.Field("On which servers", Fields.Text(Editor.Hosts, value => { Editor.Hosts = value; Tell("hosts"); }, "On which servers", "Tags, such as role=web"), "Left empty, you choose them each time")));
+
+        var about = new TextBlock { Style = Paint.Style("Quiet"), TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.None, Margin = new Thickness(0, 5, 0, 0) };
+        var numbers = new ContentControl { IsTabStop = false, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        void Show()
+        {
+            var way = showsOwnWay ? RolloutWay.Own : order.Way();
+            about.Text = way.About();
+            foreach (var field in new[] { "rollout.first", "rollout.pause" }) errors.Remove(field);
+            numbers.Content = way == RolloutWay.Own ? ByNumbers() : null;
+            Judge();
+        }
+        var list = Fields.List([.. RolloutWays.Known.Select(k => new OfferChoice { Id = $"{k.Way}", Title = k.Words })], $"{(showsOwnWay ? RolloutWay.Own : order.Way())}", id =>
+        {
+            var way = Enum.Parse<RolloutWay>(id);
+            showsOwnWay = way == RolloutWay.Own;
+            order.Go(way);
+            foreach (var field in new[] { "rollout.first", "rollout.at_once", "rollout.pause", "rollout.stop_after" }) Editor.Forgive(field);
+            Show();
+        }, "With several servers");
+        list.HorizontalAlignment = HorizontalAlignment.Stretch;
+        side.Children.Add(With("rollout.at_once", new StackPanel { Children = { Pane.Field("With several servers", list), about, numbers } }));
+
+        side.Children.Add(With("rollout.stop_after", Pane.Field("If something goes wrong", new StackPanel
+        {
+            Children =
+            {
+                Inputs.Tick("Leave the other servers alone", order.StopAfter == 1, on => { order.StopAfter = on ? 1 : null; Tell("rollout.stop_after"); Show(); }),
+                Inputs.Tick("Take back what was done on that server", Editor.OnFail == "rollback", on => { Editor.OnFail = on ? "rollback" : "stop"; Tell("on_fail"); }),
+            },
+        })));
+        Show();
+    }
+
+    /// <summary>Any order, by its numbers.</summary>
+    private StackPanel ByNumbers()
+    {
+        var order = Editor.Rollout;
+        var (at, isShare) = BookWords.AtOnce(order.AtOnce);
+        void SetAtOnce() { order.AtOnce = at == 1 && !isShare ? null : isShare ? JsonValue.Create($"{at}%") : JsonValue.Create(at); Tell("rollout.at_once"); }
         var unit = Fields.List([new() { Id = "servers", Title = "servers" }, new() { Id = "share", Title = "% of them" }], isShare ? "share" : "servers", id => { isShare = id == "share"; SetAtOnce(); }, "At once, unit");
         unit.MinWidth = 120;
-        var form = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
-        form.Children.Add(With("rollout.first", Pane.Field("These many first, alone", Fields.Number(Editor.Rollout.First, value => { Editor.Rollout.First = value is > 0 ? value : null; Say("rollout.first"); }, "These many first"))));
-        form.Children.Add(With("rollout.at_once", Pane.Field("Then at once", new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { Fields.Number(at, value => { at = Math.Max(1, value ?? 1); SetAtOnce(); }, "At once", 1), unit } })));
-        form.Children.Add(With("rollout.pause", Pane.Field("With a pause between them of", Fields.Duration(Editor.Rollout.Pause ?? "", value => { Editor.Rollout.Pause = value.Length > 0 ? value : null; Say("rollout.pause"); }, "Pause"))));
-        form.Children.Add(With("rollout.stop_after", Pane.Field("Stop when this many have failed", Fields.Number(Editor.Rollout.StopAfter, value => { Editor.Rollout.StopAfter = value is > 0 ? value : null; Say("rollout.stop_after"); }, "Stop when this many have failed"))));
-        all.Children.Add(form);
+        var form = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };
+        form.Children.Add(With("rollout.first", Pane.Field("These many first, alone", Fields.Number(order.First, value => { order.First = value is > 0 ? value : null; Tell("rollout.first"); }, "These many first"))));
+        form.Children.Add(new Border { Margin = new Thickness(0, 0, 0, 14), Child = Pane.Field("Then at once", new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { Fields.Number(at, value => { at = Math.Max(1, value ?? 1); SetAtOnce(); }, "At once", 1), unit } }) });
+        form.Children.Add(With("rollout.pause", Pane.Field("With a pause between them of", Fields.Duration(order.Pause ?? "", value => { order.Pause = value.Length > 0 ? value : null; Tell("rollout.pause"); }, "Pause"))));
+        // More than one that may fail is rare; whoever has written that down sees it here.
+        if (order.StopAfter > 1) form.Children.Add(Pane.Field("Stop when this many have failed", Fields.Number(order.StopAfter, value => { order.StopAfter = value is > 0 ? value : null; Tell("rollout.stop_after"); }, "Stop when this many have failed")));
+        return form;
     }
 }

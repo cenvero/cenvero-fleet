@@ -104,9 +104,9 @@ public sealed partial class Gauge : Grid, IDrawn
     public Gauge()
     {
         glide = new(Roll);
-        (ColumnSpacing, HorizontalAlignment) = (9, HorizontalAlignment.Right);
+        (ColumnSpacing, HorizontalAlignment) = (6, HorizontalAlignment.Right);
         ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });
+        ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(39) });
         AutomationProperties.SetAccessibilityView(this, AccessibilityView.Raw);
         Microsoft.UI.Xaml.Documents.Typography.SetNumeralAlignment(number, FontNumeralAlignment.Tabular);
         bar.Margin = new Thickness(0, 2, 0, 0);
@@ -134,7 +134,7 @@ public sealed partial class Gauge : Grid, IDrawn
         if (now.Value is null) return;
         (track.Fill, usual.Fill, limit.Fill) = (Paint.Brush("Track"), Paint.Brush("Track"), Paint.Brush("InkText3"));
         value.Fill = now.IsHigh ? ink : Paint.Brush("InkText2");
-        Canvas.SetLeft(limit, Math.Round(Math.Clamp(now.Limit.Warning, 0, 1) * Long));
+        Canvas.SetLeft(limit, Math.Round(Math.Clamp(now.Limit.Mark, 0, 1) * Long));
         usual.Visibility = now.Usual is null ? Visibility.Collapsed : Visibility.Visible;
         if (now.Usual is not { } range) return;
         Canvas.SetLeft(usual, range.Low * Long);
@@ -296,7 +296,7 @@ public sealed partial class Chart : Grid, IDrawn
         var ink = Paint.Brush(Reading.Ink("InkText2"));
         if (Reading.IsHigh)
         {
-            var y = Math.Round(High * (1 - Reading.Limit.Warning)) + 0.5;
+            var y = Math.Round(High * (1 - Reading.Limit.Mark)) + 0.5;
             plot.Children.Add(new Line { X2 = width, Y1 = y, Y2 = y, Stroke = ink, StrokeThickness = 1, StrokeDashArray = [3, 3], Opacity = 0.7 });
         }
         if (Series.Count > 1 && Series.Any(v => v is not null))

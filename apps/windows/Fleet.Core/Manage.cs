@@ -29,12 +29,6 @@ public static partial class Feature
     public sealed record SettingOrder(string Key, JsonElement Value, JsonElement Previous, bool Confirmed);
     public sealed record SettingAnswer(Setting? Setting, bool Restart);
 
-    /// <summary>From how many percent on a reading is worth a warning.</summary>
-    public sealed record WarnLimit(double Warning, double Critical);
-    /// <summary>The limits of all readings, and after how many hours a message about the same comes again; 0 is only once.</summary>
-    public sealed record WarnLimits(WarnLimit Cpu, WarnLimit Memory, WarnLimit Disk, double RepeatHours);
-    public sealed record WarnLimitsOrder(WarnLimit Cpu, WarnLimit Memory, WarnLimit Disk, double RepeatHours, WarnLimits Previous);
-
     // Whom Fleet tells
 
     /// <summary>A place that gets messages. Its address is never told, only what it looks like.</summary>
@@ -186,8 +180,8 @@ public static partial class Feature
 [JsonSerializable(typeof(Feature.SettingList))]
 [JsonSerializable(typeof(Feature.SettingOrder))]
 [JsonSerializable(typeof(Feature.SettingAnswer))]
-[JsonSerializable(typeof(Feature.WarnLimits))]
-[JsonSerializable(typeof(Feature.WarnLimitsOrder))]
+[JsonSerializable(typeof(Limits))]
+[JsonSerializable(typeof(LimitsOrder))]
 [JsonSerializable(typeof(Feature.NoticeList))]
 [JsonSerializable(typeof(Feature.NoticeOrder))]
 [JsonSerializable(typeof(Feature.NoticeTest))]

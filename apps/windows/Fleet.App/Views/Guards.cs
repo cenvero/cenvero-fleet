@@ -93,13 +93,13 @@ internal sealed partial class GuardDialog : FormDialog
     private string command = "", undo = "";
     private int minutes = 5;
 
-    public GuardDialog(string server) : base("New guarded change", $"It runs on {Wording.Where([server], MainWindow.Current.Model.Servers)} and is taken back by itself, unless you keep it. So a mistake cannot lock you out", $"Run on {server}")
+    public GuardDialog(string server) : base($"Try something risky on {server}", "The server runs your command. Unless you say in time that all is well, it takes it back by itself, even if you can no longer reach it", "Try it")
     {
         this.server = server;
-        var first = Fields.Text("", text => { command = text.Trim(); Check(); }, "Command", "ufw enable", isCode: true);
-        Form.Children.Add(Pane.Field("Command", first, above: 16));
-        Form.Children.Add(Pane.Field("Command that takes it back", Fields.Text("", text => { undo = text.Trim(); Check(); }, "Command that takes it back", "ufw disable", isCode: true), above: 14));
-        Form.Children.Add(Pane.Field("Take back after so many minutes", Fields.Number(minutes, now => { minutes = now ?? 5; Check(); }, "Take back after so many minutes", 1, 60), above: 14));
+        var first = Fields.Text("", text => { command = text.Trim(); Check(); }, "What you want to try", "ufw --force enable", isCode: true);
+        Form.Children.Add(Pane.Field("What you want to try", first, above: 16));
+        Form.Children.Add(Pane.Field("What takes it back", Fields.Text("", text => { undo = text.Trim(); Check(); }, "What takes it back", "ufw disable", isCode: true), above: 14));
+        Form.Children.Add(Pane.Field("Back by itself after so many minutes", Fields.Number(minutes, now => { minutes = now ?? 5; Check(); }, "Back by itself after so many minutes", 1, 60), above: 14));
         Opened += (_, _) => first.Focus(FocusState.Programmatic);
         Check();
     }

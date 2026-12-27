@@ -138,7 +138,7 @@ public sealed partial class RulesView : UserControl, IPart, IDrawn
             Children =
             {
                 Pane.Title("Rules for commands"),
-                Inputs.About("Fleet holds every command against them, whoever wants it to run: you, a playbook, a script or an AI agent. What somebody types into a shell is not checked"),
+                Inputs.About("Fleet holds every command against them, whoever wants it to run: you, a playbook, a script or an AI agent. What is typed into a shell cannot be checked, so while there is a rule for what never runs or asks first, Fleet opens none"),
                 Pane.Field("Try a command", new StackPanel
                 {
                     Children =

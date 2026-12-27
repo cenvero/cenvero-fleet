@@ -33,8 +33,6 @@ internal static partial class DemoFeatures
         {"key":"app.enabled","section":"This computer","title":"Apps may connect","help":"The apps on this computer talk to Fleet in the background. Nobody else can use that","kind":"switch","value":true,"default":true,"warning":"This app cannot connect any more then"}]}
         """, ManageJson.Default.SettingList).Settings!;
 
-    public static readonly Feature.WarnLimits WarnLimits = Read("""{"cpu":{"warning":85,"critical":95},"memory":{"warning":85,"critical":95},"disk":{"warning":85,"critical":95},"repeat_hours":6}""", ManageJson.Default.WarnLimits);
-
     public static readonly Feature.NoticeList Notices = Read("""
         {"targets":[{"id":"n1","kind":"slack","shown":"hooks.slack.com/…","events":["offline","job-failed"]},{"id":"n2","kind":"webhook","shown":"status.example.com/…","events":["offline","online"]}],
         "events":[{"id":"offline","title":"A server stops answering"},{"id":"online","title":"It answers again"},{"id":"job-failed","title":"A job fails"},{"id":"destructive","title":"Something is deleted or restarted"},{"id":"drift","title":"A configuration file changed"},{"id":"alert","title":"A reading is too high"}]}

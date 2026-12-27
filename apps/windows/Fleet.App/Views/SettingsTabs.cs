@@ -113,14 +113,13 @@ internal sealed partial class NoticeDialog : FormDialog
     private void Explain()
     {
         about.Text = kind == "slack" ? "The chat calls it an incoming webhook. Whoever has this address can write there, so Fleet never shows it again" : "Fleet sends what happened to this address";
-        inside.Visibility = kind == "slack" ? Visibility.Collapsed : Visibility.Visible;
     }
 
     protected override bool Ready => chosen.Count > 0 && (address.Length == 0 ? target is not null : address.StartsWith("http", StringComparison.OrdinalIgnoreCase));
 
     protected override async Task Do(FleetClient client, bool yes)
     {
-        await client.SaveNotice(new(target?.Id, kind, address.Length > 0 ? address : null, [.. events.Select(e => e.Id).Where(chosen.Contains)], isInside && kind != "slack"));
+        await client.SaveNotice(new(target?.Id, kind, address.Length > 0 ? address : null, [.. events.Select(e => e.Id).Where(chosen.Contains)], isInside));
         await Main.Model.Features.Refresh(["notify"]);
     }
 }
@@ -128,7 +127,7 @@ internal sealed partial class NoticeDialog : FormDialog
 /// <summary>From where on a reading is worth a warning.</summary>
 internal sealed partial class LimitSettings() : SettingsPart()
 {
-    private Feature.WarnLimits? before, now;
+    private Limits? before, now;
     private string problem = "";
     private Button? save;
 
@@ -145,7 +144,7 @@ internal sealed partial class LimitSettings() : SettingsPart()
     {
         try
         {
-            before = Model.IsDemo ? DemoFeatures.WarnLimits : Model.Client is { } client ? await client.WarnLimits() : throw new FleetError(0, "offline", "Connect to Fleet to do this");
+            before = Model.IsDemo ? Demo.Limits : Model.Client is { } client ? await client.ReadLimits() : throw new FleetError(0, "offline", "Connect to Fleet to do this");
             (now, problem) = (before, "");
         }
         catch (FleetError wrong) { problem = wrong.Message; }
@@ -157,9 +156,9 @@ internal sealed partial class LimitSettings() : SettingsPart()
         save = null;
         Rows.Section("Fleet warns from");
         if (now is not { } limits) { Rows.Row(problem.Length > 0 ? problem : "Asking Fleet", null, null); return; }
-        Limit("Processor", "Short peaks do not count", limits.Cpu, set => now = now! with { Cpu = set(now.Cpu) });
-        Limit("Memory", "Close to full makes a server slow", limits.Memory, set => now = now! with { Memory = set(now.Memory) });
-        Limit("Disk", "A full disk stops programs", limits.Disk, set => now = now! with { Disk = set(now.Disk) });
+        Share("Processor", "Short peaks do not count", limits.Cpu, set => now = now! with { Cpu = set(now.Cpu) });
+        Share("Memory", "Close to full makes a server slow", limits.Memory, set => now = now! with { Memory = set(now.Memory) });
+        Share("Disk", "A full disk stops programs", limits.Disk, set => now = now! with { Disk = set(now.Disk) });
         List<OfferChoice> times = [Time(0, "Never"), Time(1, "Every hour"), Time(6, "Every 6 hours"), Time(24, "Once a day")];
         if (!times.Exists(t => t.Id == Hours(limits.RepeatHours))) times.Add(Time(limits.RepeatHours, $"Every {limits.RepeatHours} hours"));
         Rows.Row("Say it again", "While the same problem goes on", Fields.List(times, Hours(limits.RepeatHours), id => { now = now! with { RepeatHours = double.Parse(id, CultureInfo.InvariantCulture) }; Check(); }, "Say it again"));
@@ -173,9 +172,9 @@ internal sealed partial class LimitSettings() : SettingsPart()
     private static string Hours(double hours) => hours.ToString(CultureInfo.InvariantCulture);
     private static OfferChoice Time(double hours, string title) => new() { Id = Hours(hours), Title = title };
 
-    private void Limit(string title, string about, Feature.WarnLimit limit, Action<Func<Feature.WarnLimit, Feature.WarnLimit>> set)
+    private void Share(string title, string about, Limit limit, Action<Func<Limit, Limit>> set)
     {
-        FrameworkElement Number(double value, string name, Func<Feature.WarnLimit, int, Feature.WarnLimit> change)
+        FrameworkElement Number(double value, string name, Func<Limit, int, Limit> change)
         {
             var box = Fields.Number(value, number => { if (number is { } share) set(l => change(l, share)); Check(); }, $"{name} for {title}", 1, 100);
             box.MinWidth = 76;
@@ -189,7 +188,7 @@ internal sealed partial class LimitSettings() : SettingsPart()
     private void Save() => Model.Attempt(async () =>
     {
         if (Model.Client is not { } client || now is not { } limits || before is not { } old) return;
-        try { await client.SaveWarnLimits(limits, old); }
+        try { await client.SaveLimits(limits, old); }
         catch (FleetError wrong)
         {
             // Somebody else has changed them: they are shown as they are now.
@@ -241,9 +240,12 @@ internal sealed partial class BackupSettings() : SettingsPart("backups")
         make = Pane.Act("Back up now", null, Back, Main.PrimaryStyle);
         Rows.Foot(make);
         var words = Rows.Remark("");
-        words.Inlines.Add(new Run { Text = "To restore one, run " });
-        words.Inlines.Add(new Run { Text = "fleet config restore", FontFamily = (Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources["Mono"] });
-        words.Inlines.Add(new Run { Text = " and the file in a terminal. Fleet stops for it by itself" });
+        words.Inlines.Add(new Run { Text = "To restore one, quit this app. Then run " });
+        Run Code(string text) => new() { Text = text, FontFamily = (Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources["Mono"] };
+        words.Inlines.Add(Code("fleet stop"));
+        words.Inlines.Add(new Run { Text = " and " });
+        words.Inlines.Add(Code("fleet config restore"));
+        words.Inlines.Add(new Run { Text = " with the file in a terminal" });
     }
 
     protected override void Fill()
@@ -506,7 +508,7 @@ internal sealed partial class RoundRows : UserControl
         filling = true;
         toggle.IsOn = rounds.Enabled;
         filling = false;
-        why.Text = string.IsNullOrEmpty(rounds.Why) ? "Every hour Fleet brings old agents to its own version" : rounds.Why;
+        why.Text = string.IsNullOrEmpty(rounds.Why) ? "Fleet looks every hour and brings old ones to its own version" : rounds.Why;
         last.Text = rounds.Last is { } round ? $"Last time {Wording.Ago(round.At, main.Model.Now)}: {round.Words}" : "";
     }
 

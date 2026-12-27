@@ -14,6 +14,9 @@ public sealed partial class TerminalPage : UserControl, IPlace, IDrawn
     private readonly TabView tabs = new() { IsAddTabButtonVisible = true, TabWidthMode = TabViewWidthMode.SizeToContent, CloseButtonOverlayMode = TabViewCloseButtonOverlayMode.Auto, VerticalAlignment = VerticalAlignment.Stretch };
     private readonly Sheet places = new() { Called = "Servers" };
     private readonly ContentControl side = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, IsTabStop = false };
+    /// <summary>Instead of the servers, when none of them could have a shell.</summary>
+    private readonly ContentControl closed = new() { IsTabStop = false, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Top };
+    private string why = "";
     private readonly Dictionary<TabViewItem, (string Server, TerminalPanel Panel)> sessions = [];
     private AboutServer? about;
 
@@ -32,7 +35,7 @@ public sealed partial class TerminalPage : UserControl, IPlace, IDrawn
         places.Columns = new(new("server", "Server", 160, 0.5, sorts: false), new("group", "Group", 110, 0.3, sorts: false), new("system", "System", 140, 1, leaves: 1, sorts: false));
         places.Above = Bars.Head("Open a shell on", "", Pane.Act("Run on several servers", null, () => main.Go("run"), "BareButton"));
         places.Clicked = name => main.OpenTerminal(name);
-        Content = new Grid { Children = { places, tabs } };
+        Content = new Grid { Children = { places, closed, tabs } };
         Show();
     }
 
@@ -43,6 +46,7 @@ public sealed partial class TerminalPage : UserControl, IPlace, IDrawn
     public void Come(object? what, bool isNew)
     {
         main.Model.PropertyChanged += Changed;
+        main.Model.Features.PropertyChanged += RulesChanged;
         main.Model.Facts.Read += Read;
         if (what is string { Length: > 0 } server) Open(server);
         Show();
@@ -51,23 +55,50 @@ public sealed partial class TerminalPage : UserControl, IPlace, IDrawn
     public void Leave()
     {
         main.Model.PropertyChanged -= Changed;
+        main.Model.Features.PropertyChanged -= RulesChanged;
         main.Model.Facts.Read -= Read;
     }
 
-    public void Redraw() => Show();
-    public bool Land() => tabs.SelectedItem is TabViewItem tab && sessions.TryGetValue(tab, out var session) ? session.Panel.Land() : places.Enter();
+    public void Redraw() { why = ""; Show(); }
+    public bool Land() => tabs.SelectedItem is TabViewItem tab && sessions.TryGetValue(tab, out var session) ? session.Panel.Land() : closed.Visibility == Visibility.Visible ? (FocusManager.FindFirstFocusableElement(closed) as Control)?.Focus(FocusState.Programmatic) == true : places.Enter();
     private void Changed(object? sender, System.ComponentModel.PropertyChangedEventArgs args) { if (args.PropertyName is nameof(AppModel.Servers) or nameof(AppModel.Insights)) Show(); }
+    private void RulesChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args) { if (args.PropertyName == "rules") Show(); }
     private void Read(string server) => about?.Show();
 
     private IEnumerable<Server> Possible => main.Model.Servers.Where(s => s.Health != Health.Offline && main.Model.HasTerminal(s.Name));
 
+    /// <summary>Nobody can check what is typed into a shell, so a rule for commands keeps all of them closed.</summary>
+    private bool IsRuled => (!main.Model.IsDemo || PretendsRules) && main.Model.Features.Rules is var rules && rules.Never.Count + rules.Ask.Count > 0;
+    /// <summary>For the pictures: the made-up fleet has rules and shells.</summary>
+    internal bool PretendsRules { get; set { field = value; Show(); } }
+
+    /// <summary>Why there is nothing to choose from, and what to do instead.</summary>
+    private void ShowClosed(bool none)
+    {
+        var now = !none ? "" : IsRuled ? "ruled" : !main.Model.Has("terminal") ? "old" : Possible.Any() ? "" : main.Model.Servers.Count == 0 ? "empty" : "none";
+        (places.Visibility, closed.Visibility) = (none && now.Length == 0 ? Visibility.Visible : Visibility.Collapsed, now.Length > 0 ? Visibility.Visible : Visibility.Collapsed);
+        if (now == why) return;
+        why = now;
+        const string title = "No server to sign in to", text = "A shell needs a server that answers, that Fleet can connect to and that does not run Windows";
+        closed.Content = now switch
+        {
+            "" => null,
+            "ruled" => Bars.Beginning("No shells while there are rules for commands", "What is typed into a shell cannot be checked against them. A command you run from here is checked, and shells open again when there is no rule for commands any more",
+                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { Pane.Act("Run a command", null, () => main.Go("run"), main.PrimaryStyle), Pane.Act("See the rules", null, () => main.Go("rules")) } }),
+            "old" => Bars.Beginning(title, "Update the Fleet controller in Settings, and terminals show up here"),
+            "empty" => Bars.Beginning(title, text, Pane.Act("Add a server", null, main.AddServer, main.PrimaryStyle)),
+            _ => Bars.Beginning(title, text),
+        };
+    }
+
     private void Show()
     {
         var none = sessions.Count == 0;
-        (places.Visibility, tabs.Visibility) = none ? (Visibility.Visible, Visibility.Collapsed) : (Visibility.Collapsed, Visibility.Visible);
+        tabs.Visibility = none ? Visibility.Collapsed : Visibility.Visible;
+        tabs.IsAddTabButtonVisible = !IsRuled;
+        ShowClosed(none);
         if (none)
         {
-            places.Empty = Bars.Beginning("No server has a shell to offer", main.Model.Has("terminal") ? "A shell opens on Linux servers that answer" : "Update the Fleet controller in Settings, and terminals show up here");
             places.Show([.. Possible.Select(s => new SheetRow(s.Name, $"{s.Health} {s.Group} {s.Platform}", $"{s.Name}, {s.Group}, {s.Platform}", () => [Cell.Named(new StatusSign { Health = s.Health }, s.Name), Cell.Text(s.Group), Cell.Text(s.Platform, "InkText3")]))]);
             places.Picked = null;
         }
@@ -89,6 +120,7 @@ public sealed partial class TerminalPage : UserControl, IPlace, IDrawn
 
     private void Ask()
     {
+        if (IsRuled) return;
         var menu = new MenuFlyout();
         foreach (var server in Possible)
         {

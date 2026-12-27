@@ -48,6 +48,15 @@ internal static class Snapshots
                 ("1g-servers-several", true, () => Do(() => { (window.Page as ServersPage)?.Servers.Head.Sort("name"); model.Mark(["web-01", "web-02", "web-03"]); })),
                 ("1h-servers-problems", true, () => Do(() => window.Go("servers:problems"))),
                 ("1i-group", true, () => Do(() => window.Go("group:Staging"))),
+                ("1k-there", true, async () =>
+                {
+                    // The page before is gone at once, and only the new one fades in.
+                    window.Go("activity");
+                    await Task.Delay(900);
+                    window.Go("updates");
+                    await Task.Delay(130);
+                    await Shoot(window.Handle, Path.Combine(folder, $"1j-between{again}.png"));
+                }),
                 ("2-server", true, () => Server(window, "db-01")),
                 ("2b-files", true, () => Server(window, "db-01", Part.Files)),
                 ("2c-network", true, () => Server(window, "db-01", Part.Network)),
@@ -68,6 +77,7 @@ internal static class Snapshots
                 ("5e-run", true, () => Do(() => { if (model.Books.Run is { } run) model.Books.Answer(run, true); })),
                 ("5f-editor", true, () => Do(() => { model.Books.Create("My web server", ""); window.ShowBook(model.Books); })),
                 ("5g-step", true, () => Do(() => Fill(window))),
+                ("5g2-settings", true, () => Do(() => (window.Page as BookPage)?.Editor?.Settle(own: true))),
                 ("5h-problem", true, () => Do(() => { var editor = (window.Page as BookPage)?.Editor; editor?.Add("wait"); editor?.ShowProblems(); })),
                 ("5i-ansible", true, () => Do(() => { model.Books.Discard(); model.Books.Delete(); window.Preferences.Playbooks = "ansible"; window.Go("playbooks"); })),
                 ("5j-ansible-run", true, () => Do(() => window.OpenBook(model.Playbooks, "/a/patch-debian.yml"))),
@@ -76,7 +86,7 @@ internal static class Snapshots
                 ("30-tunnels", true, () => Do(() => window.Go("tunnels"))),
                 ("30b-new-tunnel", true, () => Do(() => window.Go("tunnel:db-01"))),
                 ("30d-no-tunnel", true, () => Do(() => { model.Pretend([.. Demo.Servers.Select(s => s.Name == "stage-01" ? s with { CallsHome = true } : s)]); window.Go("tunnel:stage-01"); })),
-                ("30e-critical", true, () => Do(() => { model.Judge(new(new(0.5, 0.8), new(0.5, 0.7), new(0.8, 0.9))); window.Go("servers"); })),
+                ("30e-critical", true, () => Do(() => { model.Judge(new(new(50, 80), new(50, 70), new(80, 90), 6)); window.Go("servers"); })),
                 ("31-schedules", true, () => Do(() => { model.Pretend(Demo.Servers); model.Judge(Demo.Limits); window.Go("schedules"); })),
                 ("31b-new-schedule", true, () => Do(() => ((window.Page as TabsPage)?.Now as IPart)?.Make())),
                 ("31c-jobs", true, () => Do(() => window.Go("jobs"))),
@@ -107,7 +117,9 @@ internal static class Snapshots
                 ("30c-tunnels-light", false, () => Do(() => { model.Features.Show(withGuards: false); window.Go("tunnels"); })),
                 ("31e-schedules-light", false, () => Do(() => window.Go("schedules"))),
                 ("32d-access-light", false, () => Do(() => window.Go("access"))),
-                ("33g-rules-light", false, () => Do(() => window.Go("rules"))),
+                ("38b2-new-place-light", false, () => Do(() => _ = window.Present(new NoticeDialog(null, model.Features.Notices?.Events ?? [])))),
+                ("33g2-no-shells-light", false, async () => { await Closed(window); window.Go("terminal"); if (window.Page is TerminalPage page) page.PretendsRules = true; }),
+                ("33g-rules-light", false, () => Do(() => { if (window.Page is TerminalPage page) page.PretendsRules = false; window.Go("rules"); })),
                 ("33h-log-light", false, () => Do(() => window.Go("log"))),
                 ("37-scripts", true, () => Do(() => window.Go("scripts"))),
                 ("37b-new-script", true, () => Do(() => ((window.Page as TabsPage)?.Now as IPart)?.Make())),
@@ -149,11 +161,13 @@ internal static class Snapshots
                 ("11b-ready", true, () => Do(() => model.Setup = new(SetupKind.Fresh))),
                 ("12-approvals-light", false, () => Do(() => { model.Setup = new(SetupKind.Ready); window.Go("approvals"); })),
                 ("12b-approvals", true, () => Do(() => window.Go("approvals"))),
+                ("12c-approval-of-a-playbook", true, () => Do(() => (window.Page as ApprovalsPage)?.Pick("5"))),
                 ("13-settings", true, () => Do(() => window.Go("settings:general"))),
                 ("16-activity-light", false, () => Do(() => window.Go("activity"))),
                 ("17-books-light", false, () => Do(() => { window.Preferences.Playbooks = "fleet"; window.Go("playbooks"); })),
                 ("17b-book-light", false, () => Do(() => window.OpenBook(model.Books, "/fleet/playbooks/release-the-shop.yaml"))),
                 ("17c-editor-light", false, () => Do(() => { model.Books.Edit(); (window.Page as BookPage)?.Editor?.Open(1); })),
+                ("17c2-settings-light", false, () => Do(() => (window.Page as BookPage)?.Editor?.Settle(own: false))),
                 ("17d-files-light", false, () => Do(() => { model.Books.Discard(); window.Go("files"); })),
                 ("18-zoomed", true, () => Do(() => { window.Go("home"); window.Zoom(1); window.Zoom(1); window.Zoom(1); })),
                 ("19-group-problem", true, () => Do(() => { window.Zoom(0); window.Go("group:Staging"); model.Notice = new("backup-01 did not answer: connection refused", "Check that it is switched on and that its agent runs.", IsProblem: true); })),
@@ -182,6 +196,10 @@ internal static class Snapshots
                 await prepare();
                 Scene = $"at {name}";
                 await Task.Delay(900);
+                // On a busy machine a dialog takes longer.
+                var isLate = false;
+                for (var i = 0; i < 50 && window.open is { } dialog && !(dialog.IsLoaded && dialog.ActualHeight > 0); i++) { isLate = true; await Task.Delay(100); }
+                if (isLate || window.open is not null) await Task.Delay(500);
                 await Shoot(window.Handle, Path.Combine(folder, name + again + ".png"));
                 Listen(window.Content, name, silent);
                 Scene = $"after {name}";
@@ -202,7 +220,7 @@ internal static class Snapshots
                 window.Preferences.Theme = light ? "light" : "dark";
                 window.ApplyTheme();
                 if (!light) { window.OpenTerminal("web-01"); window.OpenTerminal("db-01"); }
-                await window.Terminals!.Panel("db-01")!.Size().WaitAsync(TimeSpan.FromSeconds(30));
+                await window.Terminals!.Panel("db-01")!.Size().WaitAsync(TimeSpan.FromSeconds(90));
                 await Task.Delay(1200);
                 await Shoot(window.Handle, Path.Combine(folder, light ? "15b-terminal-light.png" : "15-terminal.png"));
             }

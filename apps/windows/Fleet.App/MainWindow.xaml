@@ -8,10 +8,7 @@
     xmlns:c="using:Fleet.App.Controls"
     xmlns:v="using:Fleet.App.Views"
     Title="Fleet">
-    <Window.SystemBackdrop>
-        <MicaBackdrop Kind="Base" />
-    </Window.SystemBackdrop>
-    <Grid x:Name="Root" KeyboardAcceleratorPlacementMode="Hidden">
+    <Grid x:Name="Root" Background="{ThemeResource Frame}" KeyboardAcceleratorPlacementMode="Hidden">
         <Grid.RowDefinitions>
             <RowDefinition Height="48" />
             <RowDefinition Height="*" />
@@ -34,7 +31,7 @@
             <KeyboardAccelerator Key="Right" Invoked="ForwardKey" Modifiers="Menu" />
         </Grid.KeyboardAccelerators>
 
-        <!-- Only the title bar and the side bar let a little of the desktop through -->
+        <!-- The title bar and the side bar are one tone, whatever is behind the window -->
         <v:WelcomeView x:Name="Welcome" Grid.RowSpan="2" />
 
         <TitleBar x:Name="Bar" IsBackButtonVisible="False" IsPaneToggleButtonVisible="True" PaneToggleRequested="TogglePane">

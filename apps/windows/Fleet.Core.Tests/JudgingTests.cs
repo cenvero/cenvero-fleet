@@ -44,6 +44,12 @@ public sealed class JudgingTests
         Assert.Equal((true, $"Unreachable since {Wording.Clock(Now.AddMinutes(-169))}", "Restarted before.", "2 h 49 min"), (lines[0].IsLost, lines[0].Text, lines[0].Why, lines[0].Since));
         Assert.Equal((false, "Disk 91%, full in about 3 days"), (lines[1].IsLost, lines[1].Text));
         Assert.StartsWith("since ", lines[1].Since);
+        // How much is in use is said once.
+        Problem One(InsightKind kind, string title, string detail) => Assert.Single(Problem.Of([Insight("db-01", kind, title, detail)], servers, Events(), Now));
+        Assert.Equal(("Disk 91%", "9:10 AM: a command was run."), (One(InsightKind.DiskFull, "The disk of db-01 is nearly full", "91% in use. 9:10 AM: a command was run.").Text, One(InsightKind.DiskFull, "The disk of db-01 is nearly full", "91% in use. 9:10 AM: a command was run.").Why));
+        Assert.Equal(("Memory 50%", ""), (One(InsightKind.Memory, "The memory of db-01 is nearly full", "50% in use").Text, One(InsightKind.Memory, "The memory of db-01 is nearly full", "50% in use").Why));
+        Assert.Equal(("The CPU is busy", "98% in use"), (One(InsightKind.Alert, "The CPU of db-01 is busy", "98% in use").Text, One(InsightKind.Alert, "The CPU of db-01 is busy", "98% in use").Why));
+        Assert.Equal("The CPU is busy", Problem.Title(Insight("web-01", InsightKind.Alert, "The CPU of web-01 is busy"), Server("web-01")));
         Assert.Equal("Uses much memory", Problem.Title(Insight("web-01", InsightKind.Alert, "web-01 uses much memory"), Server("web-01")));
     }
 
@@ -74,9 +80,13 @@ public sealed class JudgingTests
         var (now, before) = News.Since(Events(
             Event("web-01", ActivityKind.Deploy, 500, "Release 4.12"), Event("web-02", ActivityKind.Deploy, 500, "Release 4.12"), Event("backup-01", ActivityKind.Offline, 169, "backup-01"),
             Event("db-01", ActivityKind.Playbook, 160, "Playbook failed", "patch-debian.yml"), Event("cache-01", ActivityKind.Reboot, 20, "cache-01")), Now.AddMinutes(-180));
-        Assert.Equal([("backup-01 stopped answering", "", true), ("Playbook failed", "patch-debian.yml", false), ("cache-01 restarted", "", false)], now.Select(n => (n.Text, n.Where, n.IsTrouble)));
+        Assert.Equal([("backup-01 stopped answering", "", true), ("Playbook failed", "db-01, patch-debian.yml", false), ("cache-01 restarted", "", false)], now.Select(n => (n.Text, n.Where, n.IsTrouble)));
         Assert.Equal(("Release 4.12", "2 servers"), (Assert.Single(before).Text, before[0].Where));
         Assert.Equal(["web-01", "web-02"], before[0].Servers);
+        // What an alert says stands once, and of a path only the end.
+        News One(string title, string detail) => Assert.Single(News.Since(Events(Event("web-01", ActivityKind.Alert, 5, title, detail)), Now.AddDays(-1)).New);
+        Assert.Equal(("The CPU is busy", "web-01, 98% in use"), (One("The CPU is busy", "98% in use").Text, One("The CPU is busy", "98% in use").Where));
+        Assert.Equal(("web-01, a.conf", "/srv/shop/a.conf"), (One("Changed a file", "/srv/shop/a.conf").Where, One("Changed a file", "/srv/shop/a.conf").Whole));
     }
 
     [Theory]
@@ -97,7 +107,7 @@ public sealed class JudgingTests
         // Ten minutes count from the first one, so that a long row of them does not become one.
         Assert.Equal([3, 1, 1], told.Select(t => t.Servers.Count));
         Assert.Equal(["db-01", "web-01", "web-02"], told[0].Servers);
-        Assert.Equal(("Playbook started", "patch.yml, 3 servers"), News.Since(Events([.. told[0].Servers.Select(s => Event(s, ActivityKind.Playbook, 100, "Playbook started", "patch.yml"))]), Now.AddDays(-1)).New.Select(n => (n.Text, n.Where)).Single());
+        Assert.Equal(("Playbook started", "3 servers, patch.yml"), News.Since(Events([.. told[0].Servers.Select(s => Event(s, ActivityKind.Playbook, 100, "Playbook started", "patch.yml"))]), Now.AddDays(-1)).New.Select(n => (n.Text, n.Where)).Single());
         Assert.Equal(("Added the server", "2 servers"), News.Since(Events([Event("db-01", ActivityKind.Config, 100, "Added the server", "10.0.0.5:2222"), Event("web-01", ActivityKind.Config, 99, "Added the server", "10.0.0.6:2222")]), Now.AddDays(-1)).New.Select(n => (n.Text, n.Where)).Single());
     }
 
@@ -115,7 +125,8 @@ public sealed class JudgingTests
         Assert.Equal(("One of your two servers is fine", "b needs a look"), Plainly.Fleet([Server("a"), Server("b", 0.4, Health.Attention)], []));
         // Lost without a word from the daemon counts, too, and nothing is counted twice.
         Assert.Equal(("Your server needs you", "backup-01 does not answer"), Plainly.Fleet(servers[1..2], []));
-        Assert.Equal(("None of your two servers is fine", both), Plainly.Fleet(servers[..2], problems));
+        Assert.Equal(("Both servers need you", both), Plainly.Fleet(servers[..2], problems));
+        Assert.Equal(["Your server needs you", "Both servers need you", "All three servers need you"], new[] { 1, 2, 3 }.Select(n => Plainly.Fine(0, n)));
         Assert.Equal("a is slow, and the CPU of b is busy", Plainly.Both(["a is slow", "The CPU of b is busy", "never said"]));
         Assert.All(new[] { InsightKind.Offline, InsightKind.DiskFull, InsightKind.Memory, InsightKind.ServiceFailed }, kind => Assert.NotNull(Advice.Of(kind)));
         Assert.Null(Advice.Of(InsightKind.Update));

@@ -46,7 +46,7 @@ internal static class Demo
     }.Select(s => s with { UpFor = s.Uptime.Split(' ') is [var days, _] ? double.Parse(days, System.Globalization.CultureInfo.InvariantCulture) * 86400 : null })];
 
     /// <summary>Somebody whose build server may be busy.</summary>
-    public static readonly Limits Limits = Limits.Usual with { Cpu = new(0.90, 0.95) };
+    public static readonly Limits Limits = Limits.Usual with { Cpu = new(90, 95) };
 
     private static List<double?> Course(params IEnumerable<double?>[] parts) => [.. parts.SelectMany(p => p)];
     private static IEnumerable<double?> Known(IEnumerable<double> values) => values.Select(v => (double?)v);
@@ -79,7 +79,7 @@ internal static class Demo
             ],
             [
                 .. new[] { "web-01", "web-02", "web-03" }.Select(s => new Activity(At(6, 5), ActivityKind.Deploy, s, "Release 4.12", "")),
-                new(At(9, 10), ActivityKind.Alert, "db-01", "Disk above 85%", ""),
+                new(At(9, 10), ActivityKind.Alert, "db-01", "The disk is nearly full", "86% in use"),
                 .. new[] { "db-01", "queue-01", "cache-01", "backup-01" }.Select(s => new Activity(At(11, 41), ActivityKind.Playbook, s, "Playbook started", "patch-debian.yml")),
                 new(At(11, 50), ActivityKind.Reboot, "backup-01", "Restarted for a new kernel", ""),
                 new(At(11, 52), ActivityKind.Offline, "backup-01", "Lost the connection", ""),
@@ -168,7 +168,7 @@ internal static class Demo
             Metrics = windows ? new() { DiskUsedBytes = 47L << 30, DiskTotalBytes = 127L << 30 } : new() { DiskUsedBytes = 146L << 30, DiskTotalBytes = 160L << 30 },
             Events =
             [
-                Event(47, "service", "Restarted a service", windows ? "W3SVC" : "postgresql"), Event(3, "playbook", "Playbook started", "patch-debian.yml"), .. windows ? [] : new[] { Event(5.5, "alert", "Disk above 85%", "") },
+                Event(47, "service", "Restarted a service", windows ? "W3SVC" : "postgresql"), Event(3, "playbook", "Playbook started", "patch-debian.yml"), .. windows ? [] : new[] { Event(5.5, "alert", "The disk is nearly full", "86% in use") },
             ],
         };
     }
@@ -247,6 +247,16 @@ internal static class Demo
     [
         new() { Id = "1", Server = "web-03", Command = "apt-mark unhold nginx && apt-get install -y nginx=1.30.2-1", Status = "pending", Requested = DateTimeOffset.Now.AddMinutes(-5), RequestedBy = "token:deploy", Conditions = [new() { Label = "If it fails, this runs", Value = "systemctl restart nginx" }, new() { Label = "Stopped after", Value = "5 minutes" }] },
         new() { Id = "4", Server = "queue-01", Command = "systemctl reboot", Task = "restart", Status = "pending", Requested = DateTimeOffset.Now.AddMinutes(-12), RequestedBy = "token:deploy" },
+        new()
+        {
+            Id = "5", Server = "(ansible)", Status = "pending", Requested = DateTimeOffset.Now.AddMinutes(-20), RequestedBy = "token:deploy", Ansible = new() { RunId = "wait", Playbook = "/a/patch-debian.yml" },
+            Conditions =
+            [
+                new() { Label = "Servers", Value = "web-01, web-02, web-03" }, new() { Label = "Variable", Value = "release=4.12.1", Code = true },
+                new() { Label = "Variable", Value = "allowed_keys=" + string.Join(',', Enumerable.Range(1, 24).Select(i => $"deploy-{i:00}@build-01:/srv/keys/shop/{i:00}.pub")), Code = true },
+                new() { Label = "Option -e", Value = "restart_services=true", Code = true },
+            ],
+        },
         new() { Id = "2", Server = "db-01", Command = "systemctl restart postgresql", Status = "executed", Requested = DateTimeOffset.Now.AddHours(-25), RequestedBy = "you" },
         new() { Id = "3", Server = "queue-01", Command = "rm -rf /var/tmp/spool", Status = "rejected", Requested = DateTimeOffset.Now.AddHours(-47), RequestedBy = "token:deploy" },
     ];

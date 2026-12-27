@@ -25,9 +25,9 @@ public sealed class FeatureTests
     [Fact]
     public void TheLimitsOfTheUserCount()
     {
-        var limits = Read("""{"cpu":{"warning":70,"critical":92.5},"memory":{"warning":85,"critical":95},"repeat_hours":6,"usual":{"cpu":{"warning":80,"critical":90}}}""", All.AlertLimits).ToLimits();
-        Assert.Equal(new Limits(new(0.7, 0.925), Limits.Usual.Memory, Limits.Usual.Disk), limits);
-        Assert.Equal(Limits.Usual, Read("{}", All.AlertLimits).ToLimits());
+        var limits = Read("""{"cpu":{"warning":70,"critical":92.5},"memory":{"warning":85,"critical":95},"disk":{"warning":85,"critical":95},"repeat_hours":6,"usual":{"cpu":{"warning":80,"critical":90}}}""", ManageJson.Default.Limits);
+        Assert.Equal(Limits.Usual with { Cpu = new(70, 92.5) }, limits);
+        Assert.Equal([false, true, false], new[] { new Reading(0.69, limits.Cpu).IsHigh, new Reading(0.70, limits.Cpu).IsHigh, new Reading(0.92, limits.Cpu).IsUrgent });
     }
 
     [Fact]

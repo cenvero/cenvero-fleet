@@ -317,6 +317,28 @@ public sealed class BookTests
     public void TheOrderInWords(string json, string words) => Assert.Equal(words, BookWords.Order(JsonSerializer.Deserialize(json, Json.Default.Rollout)));
 
     [Theory]
+    [InlineData("""{}""", RolloutWay.Each)]
+    [InlineData("""{"at_once":1}""", RolloutWay.Each)]
+    [InlineData("""{"first":1,"at_once":"100%","stop_after":1}""", RolloutWay.FirstThenAll)]
+    [InlineData("""{"first":1,"at_once":"25%"}""", RolloutWay.FirstThenQuarter)]
+    [InlineData("""{"at_once":"100%"}""", RolloutWay.All)]
+    [InlineData("""{"first":1}""", RolloutWay.Own)]
+    [InlineData("""{"at_once":"100%","pause":"30s"}""", RolloutWay.Own)]
+    [InlineData("""{"at_once":3,"stop_after":2}""", RolloutWay.Own)]
+    public void AnOrderIsOneOfTheUsualWaysOrOnesOwn(string json, RolloutWay way)
+    {
+        var order = JsonSerializer.Deserialize(json, Json.Default.Rollout)!;
+        Assert.Equal(way, order.Way());
+        order.Go(RolloutWay.Own);
+        Assert.Equal(way, order.Way());
+        foreach (var other in RolloutWays.Known.Select(k => k.Way).Where(w => w != RolloutWay.Own))
+        {
+            order.Go(other);
+            Assert.Equal(other, order.Way());
+        }
+    }
+
+    [Theory]
     [InlineData("5m", "5 minutes")]
     [InlineData("1h30m", "90 minutes")]
     [InlineData("120s", "2 minutes")]

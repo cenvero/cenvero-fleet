@@ -1,46 +1,36 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
+using System.Text.Json.Serialization;
+
 namespace Fleet.Core;
 
-/// <summary>From which share on Fleet warns about a reading, and from which it is urgent.</summary>
-public readonly record struct Limit(double Warning, double Critical);
-
-/// <summary>The limits somebody has set, or the ones that count until then.</summary>
-public sealed record Limits(Limit Cpu, Limit Memory, Limit Disk)
+/// <summary>From how many percent on Fleet warns about a reading, and from how many it is urgent.</summary>
+public readonly record struct Limit(double Warning, double Critical)
 {
-    public static Limits Usual { get; } = new(new(0.80, 0.90), new(0.85, 0.95), new(0.85, 0.95));
+    /// <summary>Where the warning begins, from 0 to 1.</summary>
+    [JsonIgnore] public double Mark => Warning / 100;
 }
 
-/// <summary>The limits as the daemon tells them, in percent.</summary>
-public sealed class AlertLimits
+/// <summary>
+/// The limits somebody has set, or the ones that count until then, and after how many hours a
+/// message about the same comes again; 0 is only once.
+/// </summary>
+public sealed record Limits(Limit Cpu, Limit Memory, Limit Disk, double RepeatHours)
 {
-    public sealed class Pair
-    {
-        public double Warning { get; set; }
-        public double Critical { get; set; }
-    }
-
-    public Pair? Cpu { get; set; }
-    public Pair? Memory { get; set; }
-    public Pair? Disk { get; set; }
-    /// <summary>After how many hours one is told again; 0 is never.</summary>
-    public int RepeatHours { get; set; }
-
-    public Limits ToLimits()
-    {
-        static Limit One(Pair? told, Limit usual) => told is { Warning: > 0, Critical: > 0 } ? new(told.Warning / 100, told.Critical / 100) : usual;
-        return new(One(Cpu, Limits.Usual.Cpu), One(Memory, Limits.Usual.Memory), One(Disk, Limits.Usual.Disk));
-    }
+    public static Limits Usual { get; } = new(new(80, 90), new(85, 95), new(85, 95), 6);
 }
+
+/// <summary>What the limits shall be, with what was read, so that nobody's change is lost.</summary>
+public sealed record LimitsOrder(Limit Cpu, Limit Memory, Limit Disk, double RepeatHours, Limits Previous);
 
 /// <summary>A reading with what one needs to judge it: where it usually is, and where the limit is. All from 0 to 1.</summary>
 public readonly record struct Reading(double? Value, Limit Limit, (double Low, double High)? Usual = null)
 {
     private const int Enough = 12;
 
-    public bool IsHigh => Value >= Limit.Warning;
-    public bool IsUrgent => Value >= Limit.Critical;
+    public bool IsHigh => Value >= Limit.Mark;
+    public bool IsUrgent => Value >= Limit.Critical / 100;
 
     /// <summary>Where eight of ten readings lie; null when there are too few to say.</summary>
     public static (double Low, double High)? Range(IEnumerable<double?>? series)
@@ -52,7 +42,7 @@ public readonly record struct Reading(double? Value, Limit Limit, (double Low, d
     public static Reading Of(double? value, Limit limit, IEnumerable<double?>? series) => new(value, limit, Range(series));
 
     /// <summary>For a screen reader and a tooltip.</summary>
-    public string Words => Value is null ? "no reading" : $"{Value.Percent()}{(IsHigh ? $", above the limit of {(IsUrgent ? Limit.Critical : Limit.Warning).Percent()}" : "")}{(Usual is { } usual ? $", usually {usual.Low.Percent()} to {usual.High.Percent()}" : "")}";
+    public string Words => Value is null ? "no reading" : $"{Value.Percent()}{(IsHigh ? $", above the limit of {((double?)(IsUrgent ? Limit.Critical : Limit.Warning) / 100).Percent()}" : "")}{(Usual is { } usual ? $", usually {usual.Low.Percent()} to {usual.High.Percent()}" : "")}";
 }
 
 /// <summary>
@@ -90,7 +80,7 @@ public sealed record Problem(IReadOnlyList<string> Servers, Insight Insight, boo
             lost.RemoveAt(0);
         }
         foreach (var (insight, server, at) in all.Where(p => p.Insight.Kind != InsightKind.Offline))
-            lines.Add(new([server.Name], insight, false, Title(insight, server), insight.Detail, at is null ? "" : $"since {Wording.Moment(at.Value, now)}") { At = at });
+            lines.Add(new([server.Name], insight, false, Title(insight, server), Besides(insight, server), at is null ? "" : $"since {Wording.Moment(at.Value, now)}") { At = at });
         return lines;
     }
 
@@ -108,6 +98,15 @@ public sealed record Problem(IReadOnlyList<string> Servers, Insight Insight, boo
         return past.Events.LastOrDefault(e => e.Server == insight.Server && e.Kind == ActivityKind.Alert && e.Title.Contains(word, StringComparison.OrdinalIgnoreCase))?.At;
     }
 
+    /// <summary>What there is to say besides: the reading stands in the title already.</summary>
+    private static string Besides(Insight insight, Server server)
+    {
+        const string InUse = "% in use";
+        var (text, reading) = (insight.Detail, insight.Kind switch { InsightKind.DiskFull => server.Disk, InsightKind.Memory => server.Memory, _ => null });
+        if (reading is null || text.IndexOf(InUse, StringComparison.Ordinal) is not (> 0 and var at) || !text[..at].All(char.IsAsciiDigit)) return text;
+        return text[(at + InUse.Length)..].TrimStart('.', ' ');
+    }
+
     /// <summary>What it is, without the name that stands beside it, and with the reading if there is one.</summary>
     public static string Title(Insight insight, Server server)
     {
@@ -118,6 +117,8 @@ public sealed record Problem(IReadOnlyList<string> Servers, Insight Insight, boo
             return $"Disk {disk.Percent()}{(at >= 0 ? ", " + text[at..] : "")}";
         }
         if (insight.Kind == InsightKind.Memory && server.Memory is { } memory) return $"Memory {memory.Percent()}";
+        // "The CPU of web-01 is busy", beside the name.
+        text = text.Replace($" of {server.Name} ", " ", StringComparison.Ordinal);
         return text.Length > 0 ? char.ToUpperInvariant(text[0]) + text[1..] : text;
     }
 }
@@ -151,23 +152,33 @@ public sealed record News(DateTimeOffset At, string Text, string Where, IReadOnl
     /// <summary>What happened since somebody last looked, oldest first, and a little of what was before, newest first.</summary>
     public static (List<News> New, List<News> Before) Since(Past past, DateTimeOffset looked, int most = 8, int before = 3)
     {
-        // Only of playbooks the detail is told here, so only there it makes two things of one.
-        List<News> all = [.. Told.All(past.Events.Select(e => e.Kind == ActivityKind.Playbook ? e : e with { Detail = "" })).Select(Of)];
-        return ([.. all.Where(n => n.At > looked).TakeLast(most)], [.. all.Where(n => n.At <= looked).Reverse().Take(before)]);
+        // Only of playbooks the detail makes two things of one.
+        var all = Told.All(past.Events.Select(e => e.Kind == ActivityKind.Playbook ? e : e with { Detail = "" }));
+        return ([.. all.Where(t => t.At > looked).TakeLast(most).Select(t => Of(t, past))], [.. all.Where(t => t.At <= looked).Reverse().Take(before).Select(t => Of(t, past))]);
     }
 
-    private static News Of(Told told)
+    /// <summary>All there is to say about it, for a tooltip: here a path is only its end.</summary>
+    public string Whole { get; private init; } = "";
+
+    private static News Of(Told told, Past past)
     {
         var (item, servers) = (told.Event, told.Servers);
+        // The detail is told when it is the same for all it happened to.
+        List<string> details = [.. past.Events.Where(e => e.Kind == item.Kind && e.Title == item.Title && e.At >= told.At && e.At - told.At < Told.Together && (servers.Count == 0 ? e.Server is null : servers.Contains(e.Server ?? "")) && (item.Detail.Length == 0 || e.Detail == item.Detail)).Select(e => e.Detail).Distinct().Take(2)];
+        var detail = details is [var one] ? one : "";
+        return Line(item, servers, Wording.Brief(detail)) with { Whole = detail };
+    }
+
+    private static News Line(Activity item, IReadOnlyList<string> servers, string detail)
+    {
         string name = servers.Count == 1 ? servers[0] : "", where = servers.Count > 1 ? $"{servers.Count} servers" : name;
         return item.Kind switch
         {
             ActivityKind.Offline when where.Length > 0 => new(item.At, $"{where} stopped answering", "", servers, true),
             ActivityKind.Online when where.Length > 0 => new(item.At, $"{where} answers again", "", servers, false),
             ActivityKind.Reboot when where.Length > 0 => new(item.At, $"{where} restarted", "", servers, false),
-            // For a playbook its name says more than where it ran, unless it was several.
-            ActivityKind.Playbook when item.Detail.Length > 0 => new(item.At, item.Title, servers.Count > 1 ? $"{item.Detail}, {where}" : item.Detail, servers, item.IsTrouble),
-            _ => new(item.At, item.Title, item.Title.Contains(where, StringComparison.Ordinal) ? "" : where, servers, item.IsTrouble),
+            // Where comes first: in a narrow column the end is cut off.
+            _ => new(item.At, item.Title, string.Join(", ", new[] { item.Title.Contains(where, StringComparison.Ordinal) ? "" : where, detail }.Where(t => t.Length > 0)), servers, item.IsTrouble),
         };
     }
 }
@@ -193,7 +204,8 @@ public static class Plainly
         (1, 1) => "Your server is fine",
         (2, 2) => "Both servers are fine",
         (0, 1) => "Your server needs you",
-        (0, _) => $"None of your {Low(all)} servers is fine",
+        (0, 2) => "Both servers need you",
+        (0, _) => $"All {Low(all)} servers need you",
         var (f, a) when f == a => $"All {Low(a)} servers are fine",
         _ => $"{Wording.Spelled(fine)} of your {Low(all)} servers {(fine == 1 ? "is" : "are")} fine",
     };

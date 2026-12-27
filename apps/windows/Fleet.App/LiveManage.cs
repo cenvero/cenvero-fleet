@@ -72,15 +72,15 @@ internal static partial class LiveTest
 
         window.Go("settings:warnings");
         await Until("the limits are there", () => Find<NumberBox>(window, "Alarm for Memory") is not null, () => string.Join(" | ", Texts(window.Content).TakeLast(20)));
-        var limits = await client.WarnLimits();
+        var limits = await client.ReadLimits();
         if (Find<NumberBox>(window, "Alarm for Memory") is { } alarm) alarm.Value = 97;
         await Press(window, "Save the limits");
         var now = limits;
-        for (var i = 0; i < 40 && now == limits; i++) { await Task.Delay(100); now = await client.WarnLimits(); }
+        for (var i = 0; i < 40 && now == limits; i++) { await Task.Delay(100); now = await client.ReadLimits(); }
         Check("limits are saved", now.Memory.Critical == 97 && now.Cpu == limits.Cpu && now.Disk == limits.Disk, $"{now}");
         await Look(window, "21c-warnings");
-        Check("limits changed meanwhile are not overwritten", await Refused(() => client.SaveWarnLimits(limits, limits)) == "conflict");
-        await client.SaveWarnLimits(limits, now);
+        Check("limits changed meanwhile are not overwritten", await Refused(() => client.SaveLimits(limits, limits)) == "conflict");
+        await client.SaveLimits(limits, now);
     }
 
     /// <summary>A small program of this PC gets the messages.</summary>

@@ -234,7 +234,7 @@ public sealed partial class AppModel : Observable
         if (Touched("config") && Has("alerts"))
         {
             // Without them the usual ones still help.
-            try { Judge((await client.AlertLimits(stop)).ToLimits()); }
+            try { Judge(await client.ReadLimits(stop)); }
             catch (FleetError problem) when (!problem.IsUnreachable) { Log.Write("limits", problem); }
         }
         if (Touched("history"))

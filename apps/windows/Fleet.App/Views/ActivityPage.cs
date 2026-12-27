@@ -92,10 +92,16 @@ public sealed partial class ActivityPage : UserControl, IPlace, IDrawn
     {
         var (item, time, words, servers) = (told.Event, Wording.Moment(told.At, main.Model.Now), Words(told.Event.Kind), string.Join(", ", told.Servers));
         // Whole paths and the text of commands are in the details.
-        var detail = item.IsCommand ? "" : item.Kind == ActivityKind.Transfer ? Wording.FileNames(item.Detail) : item.Detail.ReplaceLineEndings(" ");
+        var detail = item.IsCommand ? "" : item.Brief;
+        FrameworkElement Named()
+        {
+            var cell = Cell.Named(new StatusSign { Health = item.Kind == ActivityKind.Offline ? Health.Offline : item.Kind == ActivityKind.Alert ? Health.Attention : Health.Ok }, item.Title, detail);
+            if (item.Detail.Length > 0) ToolTipService.SetToolTip(cell, $"{item.Title} {item.Detail}");
+            return cell;
+        }
         return new(Id(told), $"{time} {servers}", $"{time}, {item.Title} {detail}, {servers}", () =>
         [
-            Cell.Text(time, "InkText3"), Cell.Named(new StatusSign { Health = item.Kind == ActivityKind.Offline ? Health.Offline : item.Kind == ActivityKind.Alert ? Health.Attention : Health.Ok }, item.Title, detail), Cell.Text(words), Cell.Text(servers),
+            Cell.Text(time, "InkText3"), Named(), Cell.Text(words), Cell.Text(servers),
         ]);
     }
 
