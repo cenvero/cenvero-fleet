@@ -1285,9 +1285,11 @@ fleet backup --output /backups/fleet-$(date +%Y%m%d).tar.gz
 
 The archive includes server records, keys, audit logs, and a consistent snapshot of the SQLite databases. Lock files, database journals and in-progress temp files are left out. Keep the archive private: it holds the controller's keys.
 
-Restore from a backup, with the daemon and the web console stopped:
+Restore from a backup. The restore refuses while the daemon or a web console in the background runs, so quit the Fleet app (it would start the daemon again) and stop both first:
 
 ```bash
+fleet stop
+fleet console stop
 fleet config restore /backups/fleet-20260417.tar.gz
 ```
 

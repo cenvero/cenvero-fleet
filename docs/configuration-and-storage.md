@@ -233,7 +233,7 @@ The apps can make backups by a schedule. The background helper makes them, besid
 - A PostgreSQL, MySQL or MariaDB database is not in the archive. Back it up with its own tools.
 - An archive holds at most 512 MiB per file, 2 GiB in all and 100,000 entries. `fleet backup` fails when it would exceed that, so every backup it completes can be restored.
 
-Restore from a backup:
+Restore from a backup. Quit the Fleet app first, if you use it: it starts the daemon again as soon as that is gone.
 
 ```bash
 fleet stop
@@ -241,7 +241,8 @@ fleet console stop
 fleet config restore /path/to/fleet-backup.tar.gz
 ```
 
-- The restore refuses to run while the daemon or a background console uses the directory; the background helper is stopped for it.
+- While the daemon or a background console uses the directory, the restore refuses, says so and changes nothing, on every system. It never stops them itself, as they may be in the middle of something. The background helper is stopped for it. Open the app or run `fleet start` afterwards.
+- On Windows it fails, and changes nothing, while another program has a file of the directory open. Close it and try again.
 - The archive is checked first. One that is not a fleet backup, or that was last used by a newer fleet, is refused and nothing changes.
 - The config directory it replaces is kept as `<config-dir>.pre-restore-<time>`, and the command prints the path. It holds keys too: delete it when the restored controller works.
 

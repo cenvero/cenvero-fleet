@@ -467,6 +467,28 @@ func TestShiftDatabaseRefusesWhileTheDaemonOrConsoleRuns(t *testing.T) {
 	locks.release()
 }
 
+// A restore does not stop the daemon, and says what to do: the apps would start it
+// again at once.
+func TestRestoreSaysHowToStopTheDaemon(t *testing.T) {
+	configDir := initConfigDir(t)
+	backup, err := Backup(configDir, BackupOptions{OutputPath: filepath.Join(t.TempDir(), "b.tar.gz")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, acquired, err := tryRestoreLock(daemonLockPath(configDir))
+	if err != nil || !acquired {
+		t.Fatal(acquired, err)
+	}
+	_, err = RestoreBackupKeepingPrevious(backup.OutputPath, configDir)
+	_ = held.Close()
+	if !errors.Is(err, ErrDaemonRunning) || !strings.Contains(err.Error(), "nothing was changed") || !strings.Contains(err.Error(), "Quit the Fleet app") || !strings.Contains(err.Error(), "`fleet stop`") {
+		t.Fatalf("%v", err)
+	}
+	if _, err := RestoreBackupKeepingPrevious(backup.OutputPath, configDir); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // FND-0713: the legacy directory is found on every platform; Linux, where the
 // other test cannot run, checks the rule for the rest.
 func TestResolveConfigDirFindsALegacyInstallOnOtherPlatforms(t *testing.T) {

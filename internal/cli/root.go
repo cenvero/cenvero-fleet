@@ -3084,6 +3084,13 @@ func newConfigCommand(configDir *string) *cobra.Command {
 	configCmd.AddCommand(&cobra.Command{
 		Use:   "restore <file>",
 		Short: "Restore the config directory from a backup archive",
+		Long: "Replace the config directory with what is in a backup.\n\n" +
+			"Nothing may use the directory meanwhile, so quit the Fleet app (it starts the\n" +
+			"daemon again by itself), then run `fleet stop` and `fleet console stop`. While one\n" +
+			"of them runs, the restore refuses and changes nothing. The background helper is\n" +
+			"stopped for it; the next fleet command starts it again.\n\n" +
+			"The archive is checked first. The directory it replaces is kept beside it, as\n" +
+			"<config-dir>.pre-restore-<time>.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			result, err := core.RestoreBackupKeepingPrevious(args[0], *configDir)

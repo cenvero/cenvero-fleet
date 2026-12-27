@@ -1419,7 +1419,8 @@ every hour. `making`: one is being made now.
 ### GET /api/app/backups/check
 
 `?file=PATH` looks into any file, without unpacking it: `{"created": "...", "bytes": 48000000, "version": "v3.0.0", "alias": "fleet", "servers": 12, "keys": true, "secrets": true}`.
-`problem` (optional) says why this Fleet cannot restore it. 400 `bad-request` when it is no backup, or damaged. To restore one, stop the daemon and run `fleet config restore`.
+`problem` (optional) says why this Fleet cannot restore it. 400 `bad-request` when it is no backup, or damaged. To restore one, the user quits the app (it would start the daemon again
+when the connection ends), then runs `fleet stop` and `fleet config restore FILE` in a terminal. While the daemon runs, that refuses and changes nothing.
 
 ### POST /api/app/backups/schedule
 

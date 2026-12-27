@@ -981,10 +981,12 @@ func claimRestoreLocks(configDir string) (*restoreLocks, error) {
 		refusal func() error
 	}{
 		{daemonLockPath(configDir), func() error {
+			// The apps start the daemon again as soon as it is gone.
+			const how = "nothing was changed. Quit the Fleet app if it is open, stop the daemon (`fleet stop`), then run the restore again"
 			if pid, err := ReadDaemonPID(configDir); err == nil {
-				return fmt.Errorf("%w for %s (pid %d); stop it first (`fleet stop`), then run the restore again", ErrDaemonRunning, configDir, pid)
+				return fmt.Errorf("%w for %s (pid %d); %s", ErrDaemonRunning, configDir, pid, how)
 			}
-			return fmt.Errorf("%w for %s; stop it first (`fleet stop`), then run the restore again", ErrDaemonRunning, configDir)
+			return fmt.Errorf("%w for %s; %s", ErrDaemonRunning, configDir, how)
 		}},
 		{consolePath(configDir, consoleLockFile), func() error {
 			return fmt.Errorf("%w for %s; stop it first (`fleet console stop`), then run the restore again", ErrConsoleRunning, configDir)
@@ -1235,6 +1237,9 @@ func commitRestore(stage, output, previous string, rename func(string, string) e
 	}
 	if hadOld {
 		if err := rename(output, previous); err != nil {
+			if runtime.GOOS == "windows" { // which keeps a folder whose files are open
+				return false, fmt.Errorf("move the present configuration aside: %w; nothing was changed. Close every other Fleet program, and every window that shows this folder, then run the restore again", err)
+			}
 			return false, fmt.Errorf("move live config aside for rollback: %w", err)
 		}
 	}
