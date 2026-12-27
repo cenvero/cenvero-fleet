@@ -32,15 +32,16 @@ func (c *breakingConn) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
-// gatedWriter is a reader of the output that begins once begin is closed.
+// gatedWriter is a reader of the output that begins once begin is closed. It does
+// not embed the buffer: io.Copy would fill that itself.
 type gatedWriter struct {
-	bytes.Buffer
+	got   bytes.Buffer
 	begin chan struct{}
 }
 
 func (w *gatedWriter) Write(p []byte) (int, error) {
 	<-w.begin
-	return w.Buffer.Write(p)
+	return w.got.Write(p)
 }
 
 // All output of a command and its exit code have arrived when the connection
@@ -115,7 +116,7 @@ func TestOutputThatHasArrivedOutlivesTheConnection(t *testing.T) {
 	if err != nil || code != 4 {
 		t.Errorf("exit code %d, %v", code, err)
 	}
-	if out.Len() != size {
-		t.Errorf("%d of %d bytes", out.Len(), size)
+	if out.got.Len() != size {
+		t.Errorf("%d of %d bytes", out.got.Len(), size)
 	}
 }
