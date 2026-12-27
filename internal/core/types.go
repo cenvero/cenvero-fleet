@@ -213,6 +213,8 @@ type DashboardSnapshot struct {
 	Templates         []string           `json:"templates"`
 	RollbackAvailable bool               `json:"rollback_available"`
 	GeneratedAt       time.Time          `json:"generated_at"`
+	// AlertLimits are the readings from which there is an alert.
+	AlertLimits AlertLimits `json:"alert_limits"`
 	// UnreadableServers lists the server records that could not be read and
 	// are therefore missing from Servers.
 	UnreadableServers []UnreadableServerInfo `json:"unreadable_servers,omitempty"`

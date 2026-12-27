@@ -118,3 +118,25 @@ func TestNotifyTargetsByID(t *testing.T) {
 		t.Errorf("%d left", len(left))
 	}
 }
+
+// A dashboard that is open shows the limits as they are now.
+func TestTheDashboardHasTheLimitsOfAlerts(t *testing.T) {
+	app := newBootstrapTestApp(t)
+	limits := func() AlertLimits {
+		t.Helper()
+		data, err := app.DashboardData(DashboardOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data.AlertLimits
+	}
+	if got := limits(); got != DefaultAlertLimits {
+		t.Errorf("%+v", got)
+	}
+	if _, err := ModifyConfig(app.ConfigDir, func(cfg *Config) error { cfg.Alerts.CPU = AlertLimit{Warning: 50, Critical: 70}; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got := limits(); got.CPU != (AlertLimit{Warning: 50, Critical: 70}) || got.Disk != DefaultAlertLimits.Disk {
+		t.Errorf("%+v", got)
+	}
+}

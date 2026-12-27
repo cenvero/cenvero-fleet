@@ -1080,9 +1080,9 @@ func (m *model) renderOverview(r *drctx, body drect) []string {
 			w1, w2 := W/3, W/3
 			w3 := W - w1 - w2
 			parts = append(parts,
-				dplaced{drect{0, y, w1, hotH}, m.hotBox(r, body, drect{0, y, w1, hotH}, 0, "Top CPU", f.topCPU, dashCPUOf, dashCPUWarn, dashCPUCrit)},
-				dplaced{drect{w1, y, w2, hotH}, m.hotBox(r, body, drect{w1, y, w2, hotH}, 1, "Top memory", f.topMem, dashMemOf, dashMemWarn, dashMemCrit)},
-				dplaced{drect{w1 + w2, y, w3, hotH}, m.hotBox(r, body, drect{w1 + w2, y, w3, hotH}, 2, "Top disk", f.topDisk, dashDiskOf, dashDiskWarn, dashDiskCrit)},
+				dplaced{drect{0, y, w1, hotH}, m.hotBox(r, body, drect{0, y, w1, hotH}, 0, "Top CPU", f.topCPU, dashCPUOf, m.base.limits.CPU.Warning, m.base.limits.CPU.Critical)},
+				dplaced{drect{w1, y, w2, hotH}, m.hotBox(r, body, drect{w1, y, w2, hotH}, 1, "Top memory", f.topMem, dashMemOf, m.base.limits.Memory.Warning, m.base.limits.Memory.Critical)},
+				dplaced{drect{w1 + w2, y, w3, hotH}, m.hotBox(r, body, drect{w1 + w2, y, w3, hotH}, 2, "Top disk", f.topDisk, dashDiskOf, m.base.limits.Disk.Warning, m.base.limits.Disk.Critical)},
 			)
 		} else {
 			parts = append(parts, dplaced{drect{0, y, W, hotH}, m.hotCombinedBox(r, body, drect{0, y, W, hotH})})
@@ -1340,9 +1340,9 @@ func (m *model) resourcesBox(r *drctx, w, h int) []string {
 		}
 		lines = append(lines, l.String())
 	}
-	row("CPU  ", f.avgCPU, f.p95CPU, dashCPUWarn, dashCPUCrit)
-	row("MEM  ", f.avgMem, f.p95Mem, dashMemWarn, dashMemCrit)
-	row("DISK ", f.avgDisk, f.p95Disk, dashDiskWarn, dashDiskCrit)
+	row("CPU  ", f.avgCPU, f.p95CPU, m.base.limits.CPU.Warning, m.base.limits.CPU.Critical)
+	row("MEM  ", f.avgMem, f.p95Mem, m.base.limits.Memory.Warning, m.base.limits.Memory.Critical)
+	row("DISK ", f.avgDisk, f.p95Disk, m.base.limits.Disk.Warning, m.base.limits.Disk.Critical)
 	l.reset(iw)
 	hotSegs := func(prefix string) []dseg {
 		one := func(n int, label string) []dseg {
@@ -1436,7 +1436,7 @@ func (m *model) hotCombinedBox(r *drctx, body, at drect) []string {
 			label      string
 			v          float64
 			warn, crit float64
-		}{{" cpu ", dashCPUOf(s), dashCPUWarn, dashCPUCrit}, {" mem ", dashMemOf(s), dashMemWarn, dashMemCrit}, {" disk ", dashDiskOf(s), dashDiskWarn, dashDiskCrit}} {
+		}{{" cpu ", dashCPUOf(s), m.base.limits.CPU.Warning, m.base.limits.CPU.Critical}, {" mem ", dashMemOf(s), m.base.limits.Memory.Warning, m.base.limits.Memory.Critical}, {" disk ", dashDiskOf(s), m.base.limits.Disk.Warning, m.base.limits.Disk.Critical}} {
 			l.put(sDim, mv.label)
 			l.textR(dashPctStyle(mv.v, mv.warn, mv.crit), dashPct(mv.v), 4)
 		}
@@ -1760,17 +1760,17 @@ func (m *model) serverCell(r *drctx, l *dline, c dcol, s *core.ServerRecord, sr 
 	case scMode:
 		dashCell(l, c, sMuted, string(s.Mode), sel)
 	case scCPUBar:
-		bar(dashCPUOf(s), dashCPUWarn, dashCPUCrit)
+		bar(dashCPUOf(s), m.base.limits.CPU.Warning, m.base.limits.CPU.Critical)
 	case scCPU:
-		pct(dashCPUOf(s), dashCPUWarn, dashCPUCrit)
+		pct(dashCPUOf(s), m.base.limits.CPU.Warning, m.base.limits.CPU.Critical)
 	case scMemBar:
-		bar(dashMemOf(s), dashMemWarn, dashMemCrit)
+		bar(dashMemOf(s), m.base.limits.Memory.Warning, m.base.limits.Memory.Critical)
 	case scMem:
-		pct(dashMemOf(s), dashMemWarn, dashMemCrit)
+		pct(dashMemOf(s), m.base.limits.Memory.Warning, m.base.limits.Memory.Critical)
 	case scDiskBar:
-		bar(dashDiskOf(s), dashDiskWarn, dashDiskCrit)
+		bar(dashDiskOf(s), m.base.limits.Disk.Warning, m.base.limits.Disk.Critical)
 	case scDisk:
-		pct(dashDiskOf(s), dashDiskWarn, dashDiskCrit)
+		pct(dashDiskOf(s), m.base.limits.Disk.Warning, m.base.limits.Disk.Critical)
 	case scLoad:
 		txt := "-"
 		if sr.hasMetrics {
@@ -1962,9 +1962,9 @@ func (m *model) serverInfoLines(r *drctx, s *core.ServerRecord, sr *dashSrvRow, 
 		}
 		emit()
 	}
-	metricRow("CPU   ", dashCPUOf(s), hist.cpu, dashCPUWarn, dashCPUCrit, "")
-	metricRow("MEM   ", dashMemOf(s), hist.mem, dashMemWarn, dashMemCrit, memExtra)
-	metricRow("DISK  ", dashDiskOf(s), hist.disk, dashDiskWarn, dashDiskCrit, diskExtra)
+	metricRow("CPU   ", dashCPUOf(s), hist.cpu, m.base.limits.CPU.Warning, m.base.limits.CPU.Critical, "")
+	metricRow("MEM   ", dashMemOf(s), hist.mem, m.base.limits.Memory.Warning, m.base.limits.Memory.Critical, memExtra)
+	metricRow("DISK  ", dashDiskOf(s), hist.disk, m.base.limits.Disk.Warning, m.base.limits.Disk.Critical, diskExtra)
 	l.put(sMuted, "LOAD  ")
 	if s.Metrics.LoadUnavailable {
 		l.put(sDim, "unknown")

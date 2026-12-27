@@ -628,13 +628,6 @@ func dashPctStyle(pct, warn, crit float64) dstyle {
 	}
 }
 
-// Metric alert thresholds (mirrors core.evaluateMetricAlerts).
-const (
-	dashCPUWarn, dashCPUCrit   = 80, 90
-	dashMemWarn, dashMemCrit   = 85, 95
-	dashDiskWarn, dashDiskCrit = 85, 95
-)
-
 func dashPct(v float64) string {
 	if math.IsNaN(v) {
 		return "-"
