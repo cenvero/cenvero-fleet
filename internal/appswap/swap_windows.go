@@ -52,7 +52,8 @@ var errNotOurs = errors.New("the update beside the app is not the one that was c
 // Replace unpacks archive, a zip with the content of the app's folder, beside
 // app. The archive was verified by the caller; here it must hold the app, of
 // the version that was announced. What was in it is noted in state, a private
-// folder of the user.
+// folder of the user. An app with a code signature is only replaced by one of
+// the same publisher.
 func Replace(ctx context.Context, app string, archive []byte, version, state string) error {
 	if state == "" {
 		return errors.New("a private folder for the record of the update is needed")
@@ -87,6 +88,9 @@ func Replace(ctx context.Context, app string, archive []byte, version, state str
 	}
 	if strings.TrimSpace(string(got)) != strings.TrimPrefix(version, "v") {
 		return fmt.Errorf("the update holds version %q, not %s", strings.TrimSpace(string(got)), version)
+	}
+	if err := samePublisher(app, fresh); err != nil {
+		return err
 	}
 	data, err := json.Marshal(record{App: app, Version: strings.TrimPrefix(version, "v"), Digest: holds.digest()})
 	if err != nil {
@@ -275,7 +279,8 @@ func Finish(ctx context.Context, app, state string, pid int) error {
 	if err := waitFor(ctx, pid); err != nil {
 		return err
 	}
-	if version, err := Prepared(app, state); err != nil || version == "" {
+	version, err := Prepared(app, state)
+	if err != nil || version == "" {
 		return err
 	}
 	next, old := nextFolder(app), oldFolder(app)
@@ -291,7 +296,7 @@ func Finish(ctx context.Context, app, state string, pid int) error {
 	}
 	_ = os.Remove(filepath.Join(state, recordFile))
 	_ = os.RemoveAll(old) // the next update tries again
-	return nil
+	return noteInstalled(entry, app, version)
 }
 
 func waitFor(ctx context.Context, pid int) error {
