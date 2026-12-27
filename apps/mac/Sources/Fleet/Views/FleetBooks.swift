@@ -7,23 +7,27 @@ import SwiftUI
 struct FleetBooks: View {
     @Environment(AppModel.self) private var model
     @State private var making = false
+    /// Where the playbooks are: looked at once in a while.
+    @State private var folders = false
     @State private var picking = false
     @State private var selected: String?
 
     var body: some View {
         let books = model.books, items = books.library.playbooks
-        WorkSplit {
+        WorkSplit(beside: making || folders || selected != nil, close: { making = false; folders = false; selected = nil }) {
             VStack(spacing: 0) {
                 ForEach(books.asking) { AskBanner(run: $0) }
                 LibraryBar {
-                    Button("Add a folder") { picking = true }.buttonStyle(.quiet)
+                    Menu {
+                        Button("Add a folder…") { picking = true }
+                        Button("Folders") { model.details = true; making = false; selected = nil; folders = true }
+                    } label: { Image(systemName: "ellipsis").frame(width: 26, height: 26).contentShape(Rectangle()) }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().foregroundStyle(Ink.text2).accessibilityLabel("Folders with playbooks")
                     Button("New playbook") { model.details = true; selected = nil; making = true }.buttonStyle(.normal)
                 }
                 Rows(items: items, selection: $selected, width: 660, open: { books.open($0.path, in: model) }) {
                     Columns {
-                        Text("Name").column(210)
+                        Text("Name").column(240)
                         Text("What it does").column()
-                        Text("Steps").column(66, end: true)
                         Text("Last run").column(180, end: true)
                     }
                     if items.isEmpty { Beginning(title: "No playbooks", text: "Add a folder or write a new playbook") { EmptyView() } }
@@ -42,15 +46,14 @@ struct FleetBooks: View {
                     }
                     Part(title: "File") { Text(item.path).font(.code()).textSelection(.enabled) }
                 }
-                Part(title: "Folders") {
+                if folders { Part(title: "Folders") {
                     ForEach(books.library.folders) { folder in
                         LibraryFolder(name: folder.name, path: folder.path, error: folder.error, remove: folder.own == true ? nil : { remove(folder.path) })
                     }
-                }
+                } }
             }
         }
-        .onAppear { selected = items.first?.id }
-        .onChange(of: selected) { if selected != nil { making = false } }
+        .onChange(of: selected) { if selected != nil { making = false; folders = false } }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { picked in
             if case .success(let folder) = picked { model.attempt { try await model.client?.addBooks(folder.path(percentEncoded: false)); try await books.refresh(["playbooks.library"]) } }
         }
@@ -62,9 +65,8 @@ struct FleetBooks: View {
         let bad = item.error != nil || ["failed", "error"].contains(item.lastRun?.state ?? "")
         let last = item.lastRun.map { ($0.check ? "Trial" : $0.state.capitalized) + " " + model.ago($0.createdAt) }
         Sign(kind: bad ? .failed : item.lastRun?.state == "running" ? .running : .fine).padding(.trailing, 9)
-        Text(item.title.isEmpty ? item.name : item.title).fontWeight(.medium).column(196).help(item.path)
+        Text(item.title.isEmpty ? item.name : item.title).fontWeight(.medium).column(226).help(item.path)
         Text(item.about ?? "").foregroundStyle(Ink.text2).column()
-        Text("\(item.steps)").column(66, end: true)
         Text(item.error ?? last ?? "Not run yet").foregroundStyle(bad ? Ink.red : Ink.text3).column(180, end: true)
     }
 }
@@ -129,7 +131,8 @@ struct FleetBook: View {
                 Button("All playbooks") { books.close() }.buttonStyle(.quiet).keyboardShortcut(.cancelAction)
                 if results {
                     if books.run?.isOver == false, books.run?.state != "asking" { Button("Stop") { books.stop(in: model) }.buttonStyle(.normal) }
-                    Button("Steps") { books.steps = true }.buttonStyle(.normal)
+                    Button("Steps") { books.steps = true }.buttonStyle(.quiet)
+                    if let run = books.run, run.isOver { Button(run.check ? "Run it for real" : "Run it again") { books.steps = true }.buttonStyle(.normal) }
                 } else {
                     if books.run != nil { Button("Last run") { books.steps = false }.buttonStyle(.normal) }
                     if !broken { Button("Edit") { books.edit() }.buttonStyle(.normal) }
@@ -141,19 +144,13 @@ struct FleetBook: View {
                 }
             }
             if let error = book.error, !results { Text(error).foregroundStyle(Ink.red).textSelection(.enabled) }
-            WorkSplit(tabs: false) {
+            WorkSplit(tabs: false, beside: !results && !broken) {
                 if results, let run = books.run { RunResults(run: run).id(run.id) }
                 else if broken { ScrollView { FileRepair(book: book).padding(Metrics.edge) } }
                 else if fileShown { ScrollView { Text(book.text ?? "").font(.code()).textSelection(.enabled).padding(Metrics.edge) } }
                 else { steps }
             } details: {
-                if results, let run = books.run {
-                    Part(title: "Servers") { ForEach(run.servers, id: \.self) { Fact(name: $0, value: model.server($0)?.group ?? "") } }
-                    VStack(alignment: .leading, spacing: 10) {
-                        Fact(name: run.check ? "Trial run" : "Run", value: model.ago(run.createdAt))
-                        if run.isOver { Button(run.check ? "Run it for real" : "Run it again") { books.steps = true }.buttonStyle(.normal) }
-                    }
-                } else if !broken {
+                if !broken {
                     Text(book.about ?? "").foregroundStyle(Ink.text2).padding(.bottom, 14)
                     RunForm(book: book)
                     if let step = book.steps.first(where: { $0.id == selected }) {
@@ -173,11 +170,10 @@ struct FleetBook: View {
 
     private var steps: some View {
         Rows(items: book.steps, selection: $selected, width: 620) {
-            Columns { Text("Step").column(220); Text("Action").column(); Text("Can undo").column(88, end: true) }
+            Columns { Text("Step").column(240); Text("What it does").column() }
         } cells: { step in
-            Text(step.name).fontWeight(.medium).column(220)
-            Text(step.summary ?? step.kind).foregroundStyle(Ink.text2).column()
-            Text(step.undo == true ? "Yes" : "–").foregroundStyle(Ink.text3).column(88, end: true)
+            Text(step.name).fontWeight(.medium).column(240)
+            Text(step.summary ?? step.kind).foregroundStyle(Ink.text2).column().help(step.undo == true ? "Can be taken back" : "Cannot be taken back")
         }
     }
 }

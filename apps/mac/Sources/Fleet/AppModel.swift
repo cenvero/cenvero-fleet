@@ -230,7 +230,10 @@ final class AppModel {
         ahead = []
         here = place
     }
-    func show(_ page: Page) { go(to: Place(page: page, path: [], part: .overview)) }
+    func show(_ page: Page) {
+        if page != self.page { marked = [] } // what was picked belongs to the list it was picked in
+        go(to: Place(page: page, path: [], part: .overview))
+    }
     /// Whose playbooks are shown.
     enum Kind: String { case fleet, ansible }
     var bothKinds: Bool { isDemo || hello?.features.contains("playbooks") == true }

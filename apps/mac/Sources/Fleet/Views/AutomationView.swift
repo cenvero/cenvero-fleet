@@ -9,16 +9,18 @@ struct AutomationTabs: View {
     /// What can be made on the chosen page.
     var new: (title: String, make: () -> Void)?
 
+    private static let usual: [AppModel.Automation] = [.playbooks, .schedules, .scripts]
+
     private func option(_ tab: AppModel.Automation) -> (AppModel.Automation, String, Int)? {
         let features = model.features
         switch tab {
         case .playbooks:
             guard features.has("playbooks") || features.has("ansible") || model.isDemo else { return nil }
-            return (tab, "Playbooks", model.books.library.playbooks.count + model.playbooks.library.playbooks.count)
+            return (tab, "Playbooks", 0)
         case .jobs: return features.has("jobs") ? (tab, "Background jobs", features.jobs.count { !$0.isOver }) : nil
-        case .schedules: return features.has("schedules") ? (tab, "Schedules", features.schedules.schedules.count) : nil
-        case .scripts: return features.has("scripts") ? (tab, "Scripts", features.scripts.count) : nil
-        case .templates: return features.has("templates") ? (tab, "Templates", features.templates.count) : nil
+        case .schedules: return features.has("schedules") ? (tab, "Schedules", 0) : nil
+        case .scripts: return features.has("scripts") ? (tab, "Scripts", 0) : nil
+        case .templates: return features.has("templates") ? (tab, "Templates", 0) : nil
         }
     }
 
@@ -26,7 +28,7 @@ struct AutomationTabs: View {
         @Bindable var model = model
         let tabs = AppModel.Automation.allCases.compactMap { option($0) }
         HStack(spacing: 0) {
-            Tabs(options: tabs, chosen: $model.automation)
+            Tabs(options: tabs.filter { Self.usual.contains($0.0) }, rest: tabs.filter { !Self.usual.contains($0.0) }, chosen: $model.automation)
             if let new { Button(new.title, action: new.make).buttonStyle(.normal).padding(.trailing, Metrics.edge) }
         }
         .overlay(alignment: .bottom) { Ink.line.frame(height: 1) }

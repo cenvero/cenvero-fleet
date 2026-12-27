@@ -106,17 +106,19 @@ enum Snapshots {
         guard let folder = ProcessInfo.processInfo.environment["FLEET_SNAPSHOTS"] else { return }
         // Started from a script: without this the window never becomes active, and
         // everything is drawn in its inactive look.
-        NSApp.setActivationPolicy(.regular)
+        NSApp.setActivationPolicy(quiet ? .accessory : .regular)
         allowTallWindows()
         try? await Task.sleep(for: .seconds(2))
-        NSApp.activate(ignoringOtherApps: true)
+        if !quiet { NSApp.activate(ignoringOtherApps: true) }
         guard let window = NSApp.windows.first(where: { $0.canBecomeMain }) else { return print("no window") }
         place(window)
         #if arch(arm64) // the Intel build machines never answer when they are asked for the icon
         saveIcon("\(folder)/0-icon.png")
         #endif
         model.features.show(DemoFeatures(), withGuards: false)
+        let wanted = ProcessInfo.processInfo.environment["FLEET_SCENES"]?.split(separator: ",").map(String.init)
         for scene in scenes {
+            if quiet, let wanted, !wanted.contains(scene.name) { scene.prepare(model); continue }
             let name: NSAppearance.Name = scene.dark ? .darkAqua : .aqua
             if NSApp.appearance?.name != name { NSApp.appearance = NSAppearance(named: name); try? await Task.sleep(for: .seconds(2)) }
             scene.prepare(model)
@@ -133,7 +135,7 @@ enum Snapshots {
             try? await Task.sleep(for: .milliseconds(700))
             await shoot(window, "\(folder)/\(scene.name).png")
         }
-        await many(model, window, folder)
+        if !quiet { await many(model, window, folder) }
         exit(0) // terminate would ask an open sheet first
     }
 
@@ -196,8 +198,26 @@ enum Snapshots {
     }
 
     /// A picture of the window, or of the sheet on it.
+    /// On somebody's own Mac: beside the display, without coming to the front, and
+    /// drawn by the app itself, which needs no permission.
+    static let quiet = ProcessInfo.processInfo.environment["FLEET_QUIET"] != nil
+
     static func shoot(_ window: NSWindow, _ file: String) async {
         try? await Task.sleep(for: .milliseconds(900)) // until what changed is drawn
+        if quiet {
+            let shown = window.attachedSheet ?? window
+            // The window system gives an app pictures of its own windows without asking anybody.
+            typealias Take = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+            if let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage"),
+               let image = unsafeBitCast(symbol, to: Take.self)(.null, 8, UInt32(shown.windowNumber), 1 | 8)?.takeRetainedValue(), image.width > 100 {
+                try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: URL(filePath: file))
+                return
+            }
+            guard let view = shown.contentView?.superview, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(filePath: file))
+            return
+        }
         // A popover is a window of its own.
         let popover = NSApp.windows.first { $0.isVisible && String(describing: type(of: $0)).contains("Popover") }
         let shot = Process()
@@ -215,7 +235,7 @@ enum Snapshots {
     /// cut off there; the bottom may hang out.
     static func place(_ window: NSWindow) {
         let top = (window.screen ?? NSScreen.main)?.visibleFrame.maxY ?? 940
-        window.setFrame(NSRect(x: 0, y: top - 940, width: 1440, height: 940), display: true)
+        window.setFrame(NSRect(x: quiet ? -6000 : 0, y: top - 940, width: 1440, height: 940), display: true)
     }
 
     /// The build machine has a small display, and AppKit shrinks windows to it.

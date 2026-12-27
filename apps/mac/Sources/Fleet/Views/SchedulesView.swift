@@ -17,7 +17,7 @@ struct SchedulesView: View {
     }
 
     var body: some View {
-        WorkSplit {
+        WorkSplit(beside: creating || selected != nil, close: { creating = false; selected = nil }) {
             Rows(items: list.schedules, selection: selection, width: 800) {
                 if list.refreshing == true { Head("Refreshing schedules") }
                 ForEach(list.servers ?? [], id: \.server) { result in
@@ -26,12 +26,9 @@ struct SchedulesView: View {
                     }
                 }
                 Columns {
-                    Text("Name").column(190)
-                    Text("Server").column()
-                    Text("When").column(190)
-                    Text("").column(112)
-                    Text("Next").column(78, end: true)
-                    Text("Last run").column(120, end: true)
+                    Text("What").column()
+                    Text("When").column(230)
+                    Text("Next").column(90, end: true)
                 }
                 if list.schedules.isEmpty { Beginning(title: "No schedules", text: "Schedule work on a server so it runs even when this Mac is off") {
                     Button("New schedule") { model.details = true; creating = true }.buttonStyle(.normal)
@@ -43,21 +40,15 @@ struct SchedulesView: View {
             }
         }
         .onChange(of: creating) { if creating { selected = nil } }
-        .onAppear {
-            if !creating && selected == nil { selected = list.schedules.first { $0.managed == true && (!model.isDemo || $0.server == "db-01") } ?? list.schedules.first }
-        }
     }
 
     @ViewBuilder private func row(_ item: Feature.Schedule) -> some View {
         let last = model.runs(for: item).first
         let now = model.isDemo ? Demo.now : Date.now
         Sign(kind: item.error != nil || last?.status == "failed" ? .failed : .fine).padding(.trailing, 9)
-        Text(item.name).fontWeight(.medium).column(190 - 21 / Metrics.zoom)
-        Text(item.server).foregroundStyle(Ink.text2).column()
-        Text(item.error ?? item.words.flatMap { $0.isEmpty ? nil : $0 } ?? Timing(item.schedule).words).foregroundStyle(item.error == nil ? Ink.text : Ink.red).column(190)
-        Text(item.schedule).font(.code()).foregroundStyle(Ink.text3).column(112)
-        Text(item.next?.first.map { "in " + span($0.timeIntervalSince(now)) } ?? "–").column(78, end: true)
-        Text(last?.outcome ?? "–").foregroundStyle(Ink.text3).column(120, end: true)
+        Text("\(Text(item.name).fontWeight(.medium))  \(Text(item.server).foregroundStyle(Ink.text3))").column()
+        Text(item.error ?? item.words.flatMap { $0.isEmpty ? nil : $0 } ?? Timing(item.schedule).words).foregroundStyle(item.error == nil ? Ink.text2 : Ink.red).column(230).help(item.schedule)
+        Text(item.next?.first.map { "in " + span($0.timeIntervalSince(now)) } ?? "–").foregroundStyle(Ink.text2).column(90, end: true).help(last.map { "Last time: \($0.outcome)" } ?? "")
     }
 }
 

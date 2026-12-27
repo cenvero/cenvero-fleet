@@ -13,6 +13,8 @@ struct ServerView: View {
     @State private var day: API.History.Row?
     @State private var detail: API.ServerDetail?
     @State private var services: [API.Service]?
+    /// What takes the room, what kind of machine it is, and what happened there.
+    @AppStorage("serverMore") private var more = false
 
     init(name: String) {
         self.name = name
@@ -22,7 +24,7 @@ struct ServerView: View {
     var body: some View {
         if let server = model.server(name) {
             VStack(spacing: 0) {
-                Tabs(options: parts, chosen: Binding(get: { model.part }, set: { model.part = $0 }))
+                Tabs(options: parts.filter { Self.usual.contains($0.value) }, rest: parts.filter { !Self.usual.contains($0.value) }, chosen: Binding(get: { model.part }, set: { model.part = $0 }))
                 switch model.part {
                 case .overview: summary(server)
                 case .services: ServicesPanel(server: name)
@@ -50,11 +52,12 @@ struct ServerView: View {
         }
     }
 
+    private static let usual: [AppModel.Part] = [.overview, .services, .files, .logs]
+    /// A figure only where something is wrong.
     private var parts: [(value: AppModel.Part, title: String, count: Int)] {
         AppModel.Part.allCases.filter { ($0 != .health || model.features.has("health")) && ($0 != .changes || model.features.has("drift")) }.map { part in
             let count = switch part {
-            case .services: services?.filter(\.matters).count ?? 0
-            case .network: detail?.record?.openPorts?.count ?? 0
+            case .services: services?.count { $0.matters && $0.failed } ?? 0
             case .health: model.features.health?.servers.first { $0.server == name }?.checks.count { $0.state == "problem" } ?? 0
             case .changes: model.features.drift?.servers.first { $0.server == name }?.files.count { !$0.isAsItWas && $0.state != "unknown" } ?? 0
             default: 0
@@ -68,34 +71,43 @@ struct ServerView: View {
     private func summary(_ server: Server) -> some View {
         let metrics = detail?.metrics ?? detail?.server.metrics
         let cpu = shares(day?.cpu) ?? server.cpuHistory, memory = shares(day?.memory) ?? demo(21, server.memory, 0.012), disk = shares(day?.disk) ?? model.insight(for: name)?.series ?? demo(9, server.disk, 0.002)
-        return Split {
+        let insight = model.insight(for: name), shown = (services ?? []).filter(\.matters), failed = shown.filter(\.failed)
+        return Split(beside: more, close: { more = false }) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(insight?.words ?? (server.health == .offline ? "It does not answer" : server.health == .pending ? "Waits for its first reading" : "It is fine")).font(.sized(23, .semibold)).tracking(-0.2).foregroundStyle(insight == nil && server.health != .offline ? Ink.text : server.health == .offline ? Ink.red : Ink.amber)
+                        if let insight {
+                            Text(insight.detail).foregroundStyle(Ink.text2).fixedSize(horizontal: false, vertical: true)
+                            if let advice = Advice(insight.kind) { Text(advice.helps).foregroundStyle(Ink.text2).fixedSize(horizontal: false, vertical: true) }
+                            HStack(spacing: 6) { ForEach(Array(insight.actions.filter { $0.title != "Open \(name)" }.prefix(2).enumerated()), id: \.element) { index, action in Button(action.title) { model.act(insight, action) }.buttonStyle(Press(kind: index == 0 ? .strong : .quiet)) } }.padding(.top, 9)
+                        } else { Text([server.doing, server.uptime.isEmpty || server.health == .offline ? "" : "runs for \(server.uptime)"].filter { !$0.isEmpty }.joined(separator: ", ")).foregroundStyle(Ink.text2) }
+                    }
+                    .font(.reading).lineSpacing(2).frame(maxWidth: 620, alignment: .leading).padding(.horizontal, Metrics.edge).padding(.top, 26).padding(.bottom, 24)
                     // Always in this order, so that the eye finds them without reading.
                     HStack(spacing: 0) {
                         Reading(title: "CPU", value: server.cpu, about: Course.processor.words(cpu.compactMap(\.self)), series: cpu, limit: model.features.limits.cpu)
-                        Ink.line.frame(width: 1)
                         Reading(title: "Memory", value: server.memory, about: amount(metrics?.memoryUsedBytes, metrics?.memoryTotalBytes) ?? "", series: memory, limit: model.features.limits.memory)
-                        Ink.line.frame(width: 1)
                         Reading(title: "Disk", value: server.disk, about: amount(metrics?.diskUsedBytes, metrics?.diskTotalBytes) ?? "", series: disk, limit: model.features.limits.disk)
                     }
                     .fixedSize(horizontal: false, vertical: true)
-                    Ink.line.frame(height: 1)
-                    let shown = (services ?? []).filter(\.matters).sorted { ($0.failed ? 0 : 1, $0.title.lowercased()) < ($1.failed ? 0 : 1, $1.title.lowercased()) }, failed = shown.count(where: \.failed)
-                    Head(text: "Services", more: services == nil ? "" : failed > 0 ? "\(failed) of \(shown.count) failed" : "\(shown.count)") { Button("All services") { model.part = .services }.buttonStyle(.quiet) }
-                    Ink.line.frame(height: 1)
-                    if services == nil { ProgressView().controlSize(.small).padding(Metrics.edge) }
-                    ForEach(shown.prefix(12)) { ServiceLine(server: name, service: $0) }
+                    if !failed.isEmpty {
+                        Head(text: failed.count == 1 ? "One service has failed" : "\(Wording.spelled(failed.count)) services have failed") { Button("All services") { model.part = .services }.buttonStyle(.quiet) }
+                        Ink.line.frame(height: 1)
+                        ForEach(failed) { ServiceLine(server: name, service: $0) }
+                    }
+                    HStack(spacing: 4) {
+                        if failed.isEmpty, !shown.isEmpty { Button(shown.count == 1 ? "One service runs" : "All \(shown.count) services run") { model.part = .services }.buttonStyle(.quiet) }
+                        if !more { Button("More about this server") { more = true }.buttonStyle(.quiet) }
+                    }
+                    .padding(.horizontal, Metrics.edge - 8).padding(.vertical, 18)
                 }
             }
+            .scrollBounceBehavior(.basedOnSize)
         } details: { beside(server, metrics) }
     }
 
     @ViewBuilder private func beside(_ server: Server, _ metrics: API.Metrics?) -> some View {
-        if let insight = model.insight(for: name) {
-            Text(insight.words).font(.heading).foregroundStyle(insight.kind == .offline ? Ink.red : Ink.amber).fixedSize(horizontal: false, vertical: true)
-            AdviceParts(insight: insight).font(.reading)
-        }
         let measured = model.jobs.last("disk-space", on: name), folders = measured?.result.value?.items ?? []
         if server.health != .offline {
             Part(title: "Largest folders") {

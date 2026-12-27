@@ -11,22 +11,18 @@ struct ScriptsView: View {
 
     var body: some View {
         let items = model.features.scripts
-        WorkSplit {
+        WorkSplit(beside: creating || selected != nil, close: { creating = false; selected = nil }) {
             Rows(items: items, selection: $selected, width: 640) {
                 Columns {
-                    Text("Name").column(200)
-                    Text("Title").column()
-                    Text("Lines").column(70, end: true)
-                    Text("Changed").column(160, end: true)
+                    Text("What it does").column()
+                    Text("Name").column(220, end: true)
                 }
                 if items.isEmpty { Beginning(title: "No scripts", text: "Save commands to run again on the servers you choose") {
                     Button("New script") { model.details = true; creating = true }.buttonStyle(.normal)
                 } }
             } cells: { item in
-                Text(item.name).font(.code()).column(200)
-                Text(item.title ?? "").foregroundStyle(Ink.text2).column()
-                Text(item.lines.map(String.init) ?? "–").column(70, end: true)
-                Text(item.changed.map { model.ago($0) } ?? "–").foregroundStyle(Ink.text3).column(160, end: true)
+                Text(item.title ?? item.name).fontWeight(.medium).column()
+                Text(item.name).font(.code()).foregroundStyle(Ink.text3).column(220, end: true).help(item.changed.map { "Changed \(model.ago($0))" } ?? "")
             }
         } details: {
             let item = items.first { $0.id == selected }
@@ -34,7 +30,6 @@ struct ScriptsView: View {
                 ScriptEditor(item: creating ? nil : item) { creating = false; selected = nil }.id(creating ? nil : selected)
             }
         }
-        .onAppear { if !creating { selected = items.first?.id } }
         .onChange(of: creating) { if creating { selected = nil } }
         .onChange(of: selected) { if selected != nil { creating = false } }
     }

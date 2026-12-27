@@ -11,13 +11,15 @@ struct Destination: Hashable {
     /// The feature the daemon has to offer for it.
     var needs: String?
 
-    static let watch = [Destination(title: "Overview", symbol: "square.grid.2x2", page: .home), Destination(title: "Servers", symbol: "server.rack", page: .servers),
-                        Destination(title: "Activity", symbol: "waveform.path.ecg", page: .activity), Destination(title: "Updates", symbol: "arrow.down.to.line", page: .updates),
-                        Destination(title: "Approvals", symbol: "checkmark.circle", page: .approvals)]
-    static let work = [Destination(title: "Terminal", symbol: "terminal", page: .terminal), Destination(title: "Files", symbol: "folder", page: .files),
-                       Destination(title: "Tunnels", symbol: "point.topleft.down.to.point.bottomright.curvepath", page: .tunnels, needs: "tunnels"), Destination(title: "Automation", symbol: "clock", page: .automation),
+    /// What everybody needs.
+    static let main = [Destination(title: "Overview", symbol: "square.grid.2x2", page: .home), Destination(title: "Servers", symbol: "server.rack", page: .servers),
+                       Destination(title: "Automation", symbol: "clock", page: .automation), Destination(title: "Activity", symbol: "waveform.path.ecg", page: .activity),
                        Destination(title: "Security", symbol: "shield", page: .security, needs: "tokens")]
-    static let all = watch + work
+    /// What one comes to from somewhere else most of the time: folded away in the side bar.
+    static let tools = [Destination(title: "Terminal", symbol: "terminal", page: .terminal), Destination(title: "Files", symbol: "folder", page: .files),
+                        Destination(title: "Tunnels", symbol: "point.topleft.down.to.point.bottomright.curvepath", page: .tunnels, needs: "tunnels"),
+                        Destination(title: "Updates", symbol: "arrow.down.to.line", page: .updates), Destination(title: "Approvals", symbol: "checkmark.circle", page: .approvals)]
+    static let all = main + tools
 }
 
 struct RootView: View {
@@ -86,7 +88,7 @@ struct RootView: View {
 
     private var title: String {
         if case .group(let name) = model.page { return name }
-        return model.page == .compare ? "Compare" : model.page == .run ? "Run on Several Servers" : Destination.all.first { $0.page == model.page }?.title ?? "Fleet"
+        return model.page == .compare ? "Compare" : model.page == .run ? "Run on several servers" : Destination.all.first { $0.page == model.page }?.title ?? "Fleet"
     }
     private var subtitle: String {
         guard let server = model.current else { return "" }
@@ -113,7 +115,6 @@ struct RootView: View {
                 if model.features.has("tunnels") { Button("Tunnel") { model.show(.tunnels) } }
             }
             .menuIndicator(.hidden).help("Add a server, a playbook or a tunnel")
-            Button("Details", systemImage: "sidebar.trailing") { model.details.toggle() }.help(model.details ? "Hide the details (⌥⌘I)" : "Show the details (⌥⌘I)").keyboardShortcut("i", modifiers: [.command, .option])
         }
     }
 
@@ -161,11 +162,13 @@ private struct SearchButton: View {
 }
 
 /// A list, and beside it the details of what is picked in it. All pages are
-/// built like this.
+/// built like this. While nothing is picked the page is the list alone.
 struct Split<List: View, Details: View>: View {
     @Environment(AppModel.self) private var model
     /// False while there is nothing to tell beside the list.
     var beside = true
+    /// Lets go of what is picked. Without it the details belong to the page.
+    var close: (() -> Void)?
     @ViewBuilder var list: List
     @ViewBuilder var details: Details
     @State private var narrow = false
@@ -175,28 +178,44 @@ struct Split<List: View, Details: View>: View {
             list.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             if model.details, beside, !narrow {
                 Ink.line.frame(width: 1)
-                ScrollView { Parts { details }.padding(18).frame(maxWidth: .infinity, alignment: .topLeading) }
-                    .scrollIndicators(.never).scrollBounceBehavior(.basedOnSize).frame(width: Metrics.details).transition(.move(edge: .trailing).combined(with: .opacity))
+                ScrollView { Parts { details }.padding(20).frame(maxWidth: .infinity, alignment: .topLeading) }
+                    .scrollIndicators(.never).scrollBounceBehavior(.basedOnSize)
+                    .overlay(alignment: .topTrailing) {
+                        if let close {
+                            Button(action: close) { Image(systemName: "xmark").font(.sized(10, .bold)).foregroundStyle(Ink.text3).frame(width: 24, height: 24).background(Ink.ground.opacity(0.9), in: Circle()).contentShape(Circle()) }
+                                .buttonStyle(.plain).help("Close (Esc)").accessibilityLabel("Close the details").padding(9)
+                        }
+                    }
+                    .frame(width: Metrics.details).transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
-        .moves(.slide, model.details)
+        .moves(.slide, model.details).moves(.slide, beside)
         .onGeometryChange(for: Bool.self) { $0.size.width < 780 } action: { narrow = $0 }
     }
 }
 
 private struct Sidebar: View {
     @Environment(AppModel.self) private var model
+    @AppStorage("tools") private var open = false
 
     var body: some View {
-        List(selection: Binding(get: { model.page }, set: { if let page = $0 { model.show(page) } })) {
-            Section { ForEach(Destination.watch, id: \.self) { row($0) } }
-            Section("Work") { ForEach(Destination.work.filter { $0.needs.map(model.features.has) ?? true }, id: \.self) { row($0) } }
-            if model.groups.count > 1 {
-                Section("Groups") { ForEach(model.groups, id: \.self) { row(Destination(title: $0, symbol: "square.stack.3d.up", page: .group($0))) } }
+        let offered = { (place: Destination) in place.needs.map(model.features.has) ?? true }
+        // What waits for somebody is never folded away, and neither is where one is.
+        let shown = Destination.tools.filter { offered($0) && (open || $0.page == model.page || $0.page == .approvals && count(.approvals) > 0) }
+        // A group is a part of the servers.
+        List(selection: Binding<AppModel.Page?>(get: { if case .group = model.page { return .servers }; return model.page }, set: { if let page = $0 { model.show(page) } })) {
+            Section { ForEach(Destination.main.filter(offered), id: \.self) { row($0) } }
+            Section {
+                ForEach(shown, id: \.self) { row($0) }
+            } header: {
+                Button { open.toggle() } label: {
+                    HStack(spacing: 5) { Text("Tools"); Image(systemName: "chevron.right").font(.sized(8.5, .bold)).rotationEffect(.degrees(open ? 90 : 0)) }.contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).accessibilityValue(open ? "Open" : "Closed").help("Terminal, files, tunnels, updates and approvals")
             }
         }
-        .listStyle(.sidebar)
-        .safeAreaInset(edge: .top, spacing: 0) { SearchButton().padding(.horizontal, 10).padding(.top, 4).padding(.bottom, 8) }
+        .listStyle(.sidebar).moves(.slide, open)
+        .safeAreaInset(edge: .top, spacing: 0) { SearchButton().padding(.horizontal, 10).padding(.top, 4).padding(.bottom, 10) }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             SettingsLink { Label("Settings", systemImage: "gearshape").font(.reading).foregroundStyle(Ink.text2).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()) }
                 .buttonStyle(.plain).padding(.horizontal, 19).frame(height: 40)
@@ -209,14 +228,11 @@ private struct Sidebar: View {
             .contentShape(Rectangle()).simultaneousGesture(TapGesture().onEnded { if model.page == place.page, !model.path.isEmpty { model.show(place.page) } })
     }
 
+    /// A number only where it asks for something.
     private func count(_ page: AppModel.Page) -> Int {
         switch page {
-        case .servers: model.servers.count
-        case .updates: model.waitingUpdates
         case .approvals: model.approvals.count { $0.status == "pending" }
         case .terminal: model.terminals.sessions.count
-        case .tunnels: model.features.tunnels.count(where: \.isOpen)
-        case .group(let name): model.servers.count { $0.group == name }
         default: 0
         }
     }
@@ -228,23 +244,25 @@ private struct StatusBar: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        let running = model.jobs.active.count + model.features.jobs.count { !$0.isOver }, tunnels = model.features.tunnels.count(where: \.isOpen)
-        let waiting = model.books.asking.count + model.approvals.count { $0.status == "pending" }
-        HStack(spacing: 0) {
-            part { Sign(kind: model.online ? .fine : .waiting); Text(model.online ? "Connected" : "Connecting again") }
-            if running > 0 { Button { model.jobs.listOpen.toggle() } label: { part { Text(running == 1 ? "1 running" : "\(running) running") } }.popover(isPresented: Binding(get: { model.jobs.listOpen }, set: { model.jobs.listOpen = $0 }), arrowEdge: .top) { JobList().environment(model) } }
-            if waiting > 0 { Button { if let run = model.books.asking.first { model.remembered = .fleet; model.show(.automation); model.books.open(run: run.id, in: model) } else { model.show(.approvals) } } label: { part { Text(waiting == 1 ? "1 waits for you" : "\(waiting) wait for you").foregroundStyle(Ink.amber) } } }
-            if let moving = model.moving.first { Button { model.show(.files) } label: { part { Text(moving.title); Text(moving.progress.percent).foregroundStyle(Ink.text3) } } }
-            if tunnels > 0 { Button { model.show(.tunnels) } label: { part { Text(tunnels == 1 ? "1 tunnel" : "\(tunnels) tunnels") } } }
-            Spacer()
-            Text("Readings from \(model.read, format: .dateTime.hour().minute().second())").foregroundStyle(Ink.text3).padding(.trailing, 16)
+        let running = model.jobs.active.count + model.features.jobs.count { !$0.isOver }
+        // The overview says so itself.
+        let waiting = model.page == .home && model.path.isEmpty ? 0 : model.books.asking.count + model.approvals.count { $0.status == "pending" }
+        if !model.online || running > 0 || waiting > 0 || !model.moving.isEmpty {
+            HStack(spacing: 0) {
+                if !model.online { part { Sign(kind: .waiting); Text("Connecting again") } }
+                if waiting > 0 { Button { if let run = model.books.asking.first { model.remembered = .fleet; model.show(.automation); model.books.open(run: run.id, in: model) } else { model.show(.approvals) } } label: { part { Text(waiting == 1 ? "1 waits for you" : "\(waiting) wait for you").foregroundStyle(Ink.amber) } } }
+                if running > 0 { Button { model.jobs.listOpen.toggle() } label: { part { Text(running == 1 ? "1 running" : "\(running) running") } }.popover(isPresented: Binding(get: { model.jobs.listOpen }, set: { model.jobs.listOpen = $0 }), arrowEdge: .top) { JobList().environment(model) } }
+                if let moving = model.moving.first { Button { model.show(.files) } label: { part { Text(moving.title); Text(moving.progress.percent).foregroundStyle(Ink.text3) } } }
+                Spacer()
+            }
+            .buttonStyle(.plain).font(.sized(12.5)).monospacedDigit().foregroundStyle(Ink.text2).lineLimit(1).padding(.leading, 9).frame(height: 28)
+            .overlay(alignment: .top) { Ink.line.frame(height: 1) }.help("Readings from \(model.read.formatted(date: .omitted, time: .standard))")
+            .transition(.move(edge: .bottom).combined(with: .opacity))
         }
-        .buttonStyle(.plain).font(.sized(12.5)).monospacedDigit().foregroundStyle(Ink.text2).lineLimit(1).padding(.leading, 9).frame(height: 28)
-        .overlay(alignment: .top) { Ink.line.frame(height: 1) }
     }
 
     private func part(@ViewBuilder _ content: () -> some View) -> some View {
-        HStack(spacing: 7) { content() }.padding(.horizontal, 11).frame(height: 27).overlay(alignment: .trailing) { Ink.line.frame(width: 1) }.contentShape(Rectangle())
+        HStack(spacing: 7) { content() }.padding(.horizontal, 11).frame(height: 27).contentShape(Rectangle())
     }
 }
 

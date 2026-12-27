@@ -15,28 +15,27 @@ struct ApprovalsView: View {
 
     var body: some View {
         let items = waiting + decided
-        WorkSplit {
+        WorkSplit(beside: selected != nil, close: { selected = nil }) {
             Rows(items: items, selection: $selected, width: 690, section: waiting.isEmpty ? nil : decided.first.map { ($0.id, "Decided", decided.count) }) {
                 if !items.isEmpty { Head(waiting.isEmpty ? "Decided" : "Waits for you", more: String(waiting.isEmpty ? decided.count : waiting.count)) }
                 Columns {
                     Text("Request").column()
                     Text("Asked by").column(150)
-                    Text("When").column(136)
-                    Text("State").column(174, end: true)
+                    Color.clear.column(174, end: true)
                 }
                 if items.isEmpty { Beginning(title: "No requests", text: "Commands that need approval appear here") { EmptyView() } }
             } cells: { item in
                 Sign(kind: item.status == "failed" ? .failed : item.status == "pending" ? .warning : item.status == "executed" ? .done : .fine).padding(.trailing, 9)
                 Text(title(item)).fontWeight(.medium).column()
                 Text(Wording.who(item.requestedBy)).foregroundStyle(Ink.text2).column(150)
-                Text(model.ago(item.requested)).foregroundStyle(Ink.text3).column(136)
-                Text(Self.outcome(item.status)).foregroundStyle(item.status == "failed" ? Ink.red : Ink.text2).column(174, end: true)
+                Text(item.status == "pending" ? model.ago(item.requested) : Self.outcome(item.status)).foregroundStyle(item.status == "failed" ? Ink.red : Ink.text3).column(174, end: true).help(model.ago(item.requested))
             }
         } details: {
             if let item = items.first(where: { $0.id == selected }) { request(item) }
         }
         .onChange(of: items.map(\.id), initial: true) { _, ids in
-            if !ids.contains(where: { $0 == selected }) { selected = ids.first }
+            // Whoever comes here because something waits sees at once what it is.
+            if !ids.contains(where: { $0 == selected }) { selected = waiting.first?.id }
         }
     }
 

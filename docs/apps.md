@@ -96,12 +96,16 @@ Such servers have no terminal and no tunnels in the app.
 
 Every page works the same way:
 
-- **Left:** the pages, then your groups. A group comes from a server's tags, such as `env=prod`.
+- **Left:** the pages. *Tools* unfolds to the terminal, files, tunnels, updates and approvals. Approvals stand there by themselves when
+  one waits for you.
 - **Middle:** a list. Pick something with a click. Pick several servers with ⌘-click (Ctrl-click), and actions are for
   all of them. A right-click shows what can be done.
-- **Right:** details of what you picked, with the actions that fit. Return or a double-click opens the full page.
-- **Bottom:** whether the app is connected, what is running, what waits for you, and how old the
-  readings are. Click a part to go there.
+- **Right:** only when you have picked something: its details, with the actions that fit. The cross closes them. Return or a double-click opens the full page.
+- **Bottom:** only when there is something to say: what is running, what waits for you, or that the app is not connected.
+  Click a part to go there.
+
+**The app shows little at first.** *More* beside the tabs has the parts that are needed less often, and buttons such as *Details*,
+*What else goes on* and *More about this server* show the rest.
 
 **Before something important happens, the app asks.** The question names the servers and says what will
 happen. *Show what runs* shows the exact command.
@@ -136,27 +140,30 @@ top, then the groups, then the servers. The ring around a server and the number 
 load. The orange dots that run along the lines are only a sign of life; they are faster for busy servers. The line to a lost server is
 red and broken. With more than 40 servers, each group is one circle.
 
-*Needs attention* lists each problem with its likely cause and what helps. The right side shows what happened since you last looked, what comes next, and one line about each
+Below the tree is a card for each thing that needs you, with its likely cause and what helps. *What else goes on* shows what happened since you last looked, what comes next, and one line about each
 other page.
 
 **Behind it:** the controller asks every server for its readings once a minute. It works out problems from them, for example when a disk will be full if it goes on growing like this.
 
 ### Servers
 
-**What it is for:** all servers in one table, to compare them.
+**What it is for:** finding a server, and comparing them.
 
-Click *CPU*, *Memory*, *Disk* or *Updates* to sort by it. The filter finds names, roles and systems.
-*Machines* shows what they are made of (processors, memory, disk, address), and *Save as* writes that table to a CSV or JSON file.
+Every server has one line that says how it is. The search finds names, roles and systems, and the buttons beside it show one group. A group comes from a
+server's tags, such as `env=prod`.
+
+The button at the right end has the rest: only servers with problems or with updates, *More columns* to sort by processor, memory, disk or updates, *Machines* (what they are made of), and
+saving that table as a CSV or JSON file.
 
 **Behind it:** the same data as `fleet server list` and `fleet inventory`.
 
 ### A server
 
-Double-click a server to open it.
+Double-click a server to open it. *Network*, *Health* and *Changed files* are under *More*.
 
 | Tab | What it is for |
 |---|---|
-| **Summary** | The last 24 hours, the services, what fills the disk, and what happened lately |
+| **Summary** | How the server is, in one sentence, and its last 24 hours. *More about this server* has its services, what fills the disk, and what happened lately |
 | **Services** | Programs that run in the background, such as a web server. Start, stop or restart one |
 | **Files** | [Files](#files) of this server |
 | **Logs** | What a service writes down, live. The place to look when it does not start |
@@ -173,8 +180,8 @@ manage their firewall or check their health yet.
 
 **What it is for:** finding out what happened when.
 
-Each server has a line that shows how busy it was, with a mark for every event. Move over it to see all
-servers at the same moment. Choose an hour, a day, a week or a month, and filter by kind or server.
+Choose an hour, a day, a week or a month. The button beside it shows only one kind of event or one server. *How busy the servers were*, in the same
+place, adds a line for each server: move over it to see all of them at the same moment.
 
 **Behind it:** the stored readings (30 days) and the audit log.
 
@@ -206,7 +213,7 @@ You see who asks, on which servers, and exactly what would run. **Approve** runs
 
 **What it is for:** typing commands on a server yourself.
 
-Every session has a tab and goes on while you look at another page. *Try something risky* takes a
+Every session has a tab and goes on while you look at another page. The *i* shows how the server is doing. *Try something risky* takes a
 command and one that undoes it; the server runs the second by itself unless you keep the change. *Run on
 several servers* sends one command to many servers and puts equal answers together.
 
@@ -272,7 +279,7 @@ closes. Anything with consequences still asks first.
 |---|---|---|
 | ⌘K | Ctrl+K | Search |
 | ⌘N | Ctrl+N | Add a server |
-| ⌘1 to ⌘9 | Ctrl+1 to Ctrl+9 | Overview, Servers, Activity, Updates, Approvals, Terminal, Files, Tunnels, Automation |
+| ⌘1 to ⌘9 | Ctrl+1 to Ctrl+9 | Overview, Servers, Automation, Activity, Security, Terminal, Files, Tunnels, Updates |
 | ⌘[ and ⌘] | Alt+Left and Alt+Right | Back and forward |
 | ⌘+, ⌘−, ⌘0 | Ctrl++, Ctrl+−, Ctrl+0 | Larger, smaller, usual size |
 | ⌥⌘I | | Show or hide the details |

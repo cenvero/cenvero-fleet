@@ -110,15 +110,18 @@ extension View {
 struct WorkSplit<List: View, Details: View>: View {
     @Environment(AppModel.self) private var model
     var tabs = true
+    /// See Split.
+    var beside = true
+    var close: (() -> Void)?
     @ViewBuilder var list: List
     @ViewBuilder var details: Details
 
     var body: some View {
         GeometryReader { box in
-            Split {
+            Split(beside: beside, close: close) {
                 VStack(spacing: 0) {
                     list.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    if box.size.width < 780 && model.details {
+                    if box.size.width < 780 && model.details && beside {
                         Ink.line.frame(height: 1)
                         ScrollView {
                             VStack(alignment: .leading, spacing: 0) { details }.padding(18).frame(maxWidth: .infinity, alignment: .leading)

@@ -7,6 +7,7 @@ import SwiftUI
 /// What never runs, what asks first and what is hidden.
 struct RuleList: View {
     @Environment(AppModel.self) private var model
+    @State private var trying = false
     /// The part that gets a new rule, and its text.
     @State private var adding: Section?
     @State private var text = ""
@@ -29,9 +30,16 @@ struct RuleList: View {
 
     var body: some View {
         let rules = model.features.rules
-        WorkSplit {
+        WorkSplit(beside: trying, close: { trying = false }) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
+                    HStack(alignment: .top, spacing: 16) {
+                        Text("Fleet holds every command against these, whoever wants it to run: you, a playbook, a script or an AI agent. While there is one for what never runs or asks first, no shell can be opened").font(.reading).foregroundStyle(Ink.text2).lineSpacing(2).frame(maxWidth: 560, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        if !trying { Button("Try a command") { model.details = true; trying = true }.buttonStyle(.normal) }
+                    }
+                    .padding(Metrics.edge)
+                    Ink.line.frame(height: 1)
                     ForEach(Section.allCases, id: \.self) { part($0, rules[keyPath: $0.path]) }
                     Line(height: Metrics.tall) {
                         VStack(alignment: .leading, spacing: 1) { Text("Usual secrets"); Text("Passwords, tokens and keys, as Fleet knows them").foregroundStyle(Ink.text3) }
@@ -43,11 +51,8 @@ struct RuleList: View {
             }
             .disabled(busy)
         } details: {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Rules for commands").font(.title)
-                Text("Fleet holds every command against them, whoever wants it to run: you, a playbook, a script or an AI agent. What is typed into a shell cannot be checked, so while there is a rule for what never runs or asks first, Fleet opens none").foregroundStyle(Ink.text2).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
-            }
-            Part(title: "Try a command") { TryRules() }
+            Text("Try a command").font(.title).padding(.bottom, 10)
+            TryRules()
         }
     }
 
@@ -134,37 +139,45 @@ struct KeyList: View {
     @State private var selected: String?
     @State private var changing: KeyChange.Kind?
     @State private var plan: Feature.KeyPlan?
+    @State private var whole = false
     private struct Holder: Identifiable { var id, state: String }
 
     var body: some View {
         let report = model.features.keys, items = (report?.servers ?? []).map { Holder(id: $0.server, state: $0.state) }, key = report?.keys.first { $0.current && $0.role != "identity" } ?? report?.keys.first { $0.current }
-        WorkSplit {
-            Rows(items: items, selection: $selected, open: { model.open($0.id) }) {
-                Columns { Text("Server").column(); Text("Knows").column(230, end: true) }
-                if items.isEmpty { Beginning(title: "No servers yet", text: "Every server you add learns the key with which Fleet signs in") { EmptyView() } }
-            } cells: { row in
-                let old = row.state == "old"
-                Sign(kind: old ? .warning : row.state == "moving" ? .running : .fine).padding(.trailing, 9)
-                Text(row.id).fontWeight(.medium).column()
-                Text(Self.words(row.state)).foregroundStyle(old ? Ink.amber : Ink.text2).column(230, end: true)
-            }
-        } details: {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("How Fleet signs in").font(.title)
-                Text("Every server lets in only who has this key. It never leaves this Mac").foregroundStyle(Ink.text2).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
-            }
-            if let key {
-                Part(title: "The key") {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) { Sign(kind: key.postQuantum ? .done : .warning); Text(key.postQuantum ? "Safe against quantum computers, too" : "Not safe against quantum computers").fixedSize(horizontal: false, vertical: true) }.padding(.bottom, 9)
-                    Facts(rows: [("Since", key.since?.formatted(date: .long, time: .omitted) ?? "", false), ("Kind", key.algorithm, true), ("Fingerprint", key.fingerprint, true)])
-                    CopyValue(text: key.fingerprint, label: "Copy the fingerprint", title: "Copy the fingerprint").padding(.leading, -8).padding(.top, 4)
+        let odd = items.filter { $0.state != "current" }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(key == nil ? "Fleet could not read its keys" : key?.postQuantum == true ? "Your key is safe" : "Your key could be safer").font(.sized(23, .semibold)).tracking(-0.2)
+                    Text("With it Fleet signs in to your servers, and only this Mac has it. \(key?.postQuantum == true ? "Not even a quantum computer could break it" : "A quantum computer could break this kind one day")").foregroundStyle(Ink.text2).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+                    if let key {
+                        HStack(spacing: 6) {
+                            if plan?.canMove == true { Button("Change to a quantum-safe key") { changing = .move }.buttonStyle(model.primary) }
+                            Button("Make a new key") { changing = .new }.buttonStyle(.normal).help("If somebody could have seen the present one, or once a year")
+                            Button(whole ? "Less" : "Details") { whole.toggle() }.buttonStyle(.quiet)
+                        }
+                        .disabled(model.client == nil && !model.isDemo).padding(.top, 10)
+                        if whole {
+                            Facts(rows: [("Since", key.since?.formatted(date: .long, time: .omitted) ?? "", false), ("Kind", key.algorithm, true), ("Fingerprint", key.fingerprint, true)]).padding(.top, 14)
+                            CopyValue(text: key.fingerprint, label: "Copy the fingerprint", title: "Copy the fingerprint").padding(.leading, -8)
+                        }
+                    }
                 }
-                VStack(alignment: .leading, spacing: 6) {
-                    if plan?.canMove == true { Button("Change to a quantum-safe key") { changing = .move }.buttonStyle(model.primary) }
-                    Button("Make a new key") { changing = .new }.buttonStyle(.normal).help("If somebody could have seen the present one, or once a year")
+                .font(.reading).frame(maxWidth: 560, alignment: .leading).padding(.horizontal, Metrics.edge).padding(.top, 26).padding(.bottom, 24)
+                if !odd.isEmpty {
+                    Ink.line.frame(height: 1)
+                    ForEach(odd) { row in
+                        let old = row.state == "old"
+                        Line {
+                            Sign(kind: old ? .warning : row.state == "moving" ? .running : .fine).padding(.trailing, 9)
+                            Text(row.id).fontWeight(.medium).column()
+                            Text(Self.words(row.state)).foregroundStyle(old ? Ink.amber : Ink.text2).column(260, end: true)
+                        }
+                        .onTapGesture(count: 2) { model.open(row.id) }
+                    }
                 }
-                .disabled(model.client == nil)
-            } else { Text("Fleet could not read its keys").foregroundStyle(Ink.text2) }
+                if !items.isEmpty { Text(odd.isEmpty ? "Every server knows it" : items.count == odd.count ? "" : "The other \(items.count - odd.count) servers know it").font(.reading).foregroundStyle(Ink.text3).padding(Metrics.edge) }
+            }
         }
         .task(id: report?.keys.first?.fingerprint) { plan = try? await model.client?.keyPlan() }
         .sheet(item: $changing) { KeyChange(kind: $0).environment(model) }
@@ -269,7 +282,7 @@ struct AuditLog: View {
     private static let kinds = [("", "Everything"), ("access", "Access"), ("exec", "Commands"), ("playbook", "Playbooks"), ("transfer", "Files"), ("service", "Services"), ("deploy", "Deploys"), ("config", "Settings")]
 
     var body: some View {
-        WorkSplit {
+        WorkSplit(beside: selected != nil, close: { selected = nil }) {
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
                     FilterField(prompt: "Search who, what or where", text: $query).frame(maxWidth: 270)
@@ -346,7 +359,7 @@ struct AuditLog: View {
             guard asked == query + "/" + kind else { return }
             var seen = Set(entries.map(\.id))
             entries += answer.entries.filter { seen.insert($0.id).inserted }
-            if first { selected = entries.first?.id }
+            if first { selected = nil }
             next = answer.more == true ? answer.next : nil
         } catch { if !Task.isCancelled && asked == query + "/" + kind { problem = error.localizedDescription } }
     }

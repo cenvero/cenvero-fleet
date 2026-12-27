@@ -144,12 +144,11 @@ struct SecretsList: View {
 
     var body: some View {
         let items = model.features.secrets
-        WorkSplit {
+        WorkSplit(beside: creating || selected != nil, close: { creating = false; selected = nil }) {
             Rows(items: items, selection: $selected) {
                 Columns {
                     Text("Name").column(190)
                     Text("Used by").column()
-                    Text("Created").column(150, end: true)
                 }
                 if items.isEmpty {
                     Beginning(title: "No secrets", text: "Store a value so playbooks can use it by name") {
@@ -159,7 +158,6 @@ struct SecretsList: View {
             } cells: { secret in
                 Text(secret.name).font(.code()).column(190)
                 Text(secret.usedBy?.map(\.name).joined(separator: ", ") ?? "–").foregroundStyle(Ink.text2).column()
-                Text(model.ago(secret.created)).foregroundStyle(Ink.text3).column(150, end: true)
             }
         } details: {
             if creating { SecretEditor { creating = false } }
@@ -167,7 +165,7 @@ struct SecretsList: View {
                 if replacing { SecretEditor(secret: secret) { replacing = false }.id(secret.id) }
                 else {
                     Text(secret.name).font(.title)
-                    Text("Fleet never shows the value").foregroundStyle(Ink.text2).padding(.bottom, 16)
+                    Text("Stored \(model.ago(secret.created)). Fleet never shows the value").foregroundStyle(Ink.text2).padding(.bottom, 16)
                     Part(title: "Used by") {
                         ForEach(secret.usedBy ?? [], id: \.self) { Fact(name: $0.name, value: $0.kind) }
                     }
@@ -178,7 +176,6 @@ struct SecretsList: View {
                 }
             }
         }
-        .onAppear { selected = items.first?.id }
         .onChange(of: creating) { if creating { selected = nil; replacing = false } }
         .onChange(of: selected) { if selected != nil { creating = false }; replacing = false }
         .alert("Remove \(removing?.name ?? "")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { secret in

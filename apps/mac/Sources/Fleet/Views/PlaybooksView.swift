@@ -27,7 +27,7 @@ struct PlaybooksView: View {
 
     private var ansible: some View {
         let books = model.playbooks, items = books.library.playbooks
-        return WorkSplit {
+        return WorkSplit(beside: selected != nil, close: { selected = nil }) {
             VStack(spacing: 0) {
                 LibraryBar { Button("Add a folder") { picking = true }.buttonStyle(.normal) }
                 if !model.isDemo && !model.features.has("ansible") {
@@ -66,7 +66,7 @@ struct PlaybooksView: View {
                     }
                 }
             }
-        }.onAppear { selected = items.first?.id }
+        }
     }
 
     private func hosts(_ book: Ansible.Library.Entry) -> String {

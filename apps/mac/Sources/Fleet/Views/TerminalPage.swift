@@ -43,13 +43,16 @@ final class TerminalCenter {
 struct TerminalPage: View {
     @Environment(AppModel.self) private var model
 
+    /// Whether what belongs to the server stands beside its terminal.
+    @AppStorage("terminalAbout") private var about = false
+
     private var possible: [Server] { model.servers.filter { $0.hasTerminal && $0.health != .offline } }
     /// Nobody can check what is typed into a shell, so a rule for commands keeps all of them closed.
     private var ruled: Bool { !model.isDemo && !(model.features.rules.never + model.features.rules.ask).isEmpty }
 
     var body: some View {
         if let tab = model.terminals.current {
-            Split {
+            Split(beside: about, close: { about = false }) {
                 VStack(spacing: 0) {
                     tabs(tab)
                     TerminalFace(tab: tab)
@@ -81,7 +84,8 @@ struct TerminalPage: View {
                 }
             }
             .scrollIndicators(.never)
-            Button("Run on several servers") { model.show(.run) }.buttonStyle(.quiet)
+            Button { about.toggle() } label: { Image(systemName: "info.circle").font(.sized(13)).frame(width: 30, height: 30).contentShape(Rectangle()) }
+                .buttonStyle(.plain).foregroundStyle(about ? Ink.text : Ink.text2).help("About \(current.server)").accessibilityLabel("About \(current.server)")
             Button { model.openTerminal(current.server) } label: { Image(systemName: "macwindow.badge.plus").font(.sized(12.5)).frame(width: 30, height: 30).contentShape(Rectangle()) }
                 .buttonStyle(.plain).foregroundStyle(Ink.text2).help("A session in a window of its own").accessibilityLabel("Open a window").padding(.trailing, 8)
         }

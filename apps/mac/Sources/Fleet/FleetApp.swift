@@ -37,6 +37,7 @@ struct FleetApp: App {
                 Button("Larger") { model.zoom(by: 0.1) }.keyboardShortcut("+")
                 Button("Smaller") { model.zoom(by: -0.1) }.keyboardShortcut("-")
                 Button("Actual Size") { model.zoom(by: 0) }.keyboardShortcut("0")
+                Toggle("Details of What Is Picked", isOn: Binding(get: { model.details }, set: { model.details = $0 })).keyboardShortcut("i", modifiers: [.command, .option])
                 Divider()
                 Button("Back") { model.goBack() }.keyboardShortcut("[").disabled(!model.canGoBack)
                 Button("Forward") { model.goForward() }.keyboardShortcut("]").disabled(!model.canGoForward)

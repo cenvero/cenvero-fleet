@@ -28,7 +28,7 @@ struct SyncList: View {
 
     var body: some View {
         let items = model.features.syncs
-        WorkSplit {
+        WorkSplit(beside: selected != nil, close: { selected = nil }) {
             Rows(items: items, selection: $selected, width: 720) {
                 Columns {
                     Text("Name").column(150)
@@ -49,7 +49,7 @@ struct SyncList: View {
                 Text(item.files.map(String.init) ?? "–").column(70, end: true)
             }
         } details: { if let item = items.first(where: { $0.id == selected }) { about(item) } }
-        .onChange(of: items.map(\.id), initial: true) { _, ids in if !ids.contains(where: { $0 == selected }) { selected = ids.first } }
+        .onChange(of: items.map(\.id), initial: true) { _, ids in if !ids.contains(where: { $0 == selected }) { selected = nil } }
         .alert("Stop keeping them the same?", isPresented: Binding(get: { stopping != nil }, set: { if !$0 { stopping = nil } }), presenting: stopping) { item in
             Button("Stop") { change(item, "stop") }
             Button("Cancel", role: .cancel) {}

@@ -13,22 +13,18 @@ struct TemplatesView: View {
 
     var body: some View {
         let items = model.features.templates
-        WorkSplit {
+        WorkSplit(beside: creating || selected != nil, close: { creating = false; selected = nil }) {
             Rows(items: items, selection: $selected) {
                 Columns {
-                    Text("Name").column(140)
-                    Text("Description").column()
-                    Text("Services").column(90, end: true)
-                    Text("Ports").column(120, end: true)
+                    Text("Name").column(200)
+                    Text("What for").column()
                 }
                 if items.isEmpty {
                     Beginning(title: "No templates", text: "A template says which services and ports a kind of server has, such as a web server. Then a new one is set up like the others") { Button("New template") { model.details = true; creating = true }.buttonStyle(.normal) }
                 }
             } cells: { item in
-                Text(item.name).fontWeight(.medium).column(140)
+                Text(item.name).fontWeight(.medium).column(200)
                 Text(item.description ?? "").foregroundStyle(Ink.text2).column()
-                Text(item.services.map(String.init) ?? "–").column(90, end: true)
-                Text((item.ports ?? []).map(String.init).joined(separator: ", ")).font(.code()).column(120, end: true)
             }
         } details: {
             if creating { TemplateEditor(name: nil) { creating = false } }
@@ -36,7 +32,6 @@ struct TemplatesView: View {
                 if editing { TemplateEditor(name: item.name) { editing = false }.id(item.id) } else { TemplateDetails(item: item) { editing = true }.id(item.id) }
             }
         }
-        .onAppear { if !creating { selected = items.first?.id } }
         .onChange(of: creating) { if creating { selected = nil; editing = false } }
         .onChange(of: selected) { if selected != nil { creating = false }; editing = false }
     }

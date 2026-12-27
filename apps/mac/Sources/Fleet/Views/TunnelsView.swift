@@ -17,21 +17,20 @@ struct TunnelsView: View {
     private var names: [String] { Set(tunnels.filter(\.isOpen).map(\.server) + [server]).subtracting([""]).sorted() }
 
     var body: some View {
-        WorkSplit {
+        WorkSplit(beside: making || selected != nil, close: { making = false; selected = nil }) {
             VStack(spacing: 0) {
-                Head(text: "Tunnels", more: "\(tunnels.count)") { Button("New tunnel") { model.details = true; making = true }.buttonStyle(.normal).disabled(model.servers.isEmpty) }
+                Head(text: "Tunnels", more: "", height: 54) { Button("New tunnel") { model.details = true; making = true }.buttonStyle(.normal).disabled(model.servers.isEmpty) }
                 Rows(items: tunnels, selection: Binding(get: { selected }, set: { selected = $0; making = false }), width: 750) {
                     Columns {
                         Text("Name").column(150)
                         Text("On this Mac").column(156)
                         Text("Leads to").column(150)
-                        Text("Open for").column()
-                        Text("Traffic").column(100, end: true)
+                        Spacer(minLength: 0)
                         Color.clear.column(84)
                     }
                     if tunnels.isEmpty {
                         Beginning(title: "No tunnels", text: "Reach something that only a server can reach, such as its database, from this Mac. Only this Mac can use it") {
-                            if model.servers.isEmpty { Button("Add a server") { model.addingServer = true }.buttonStyle(model.primary) }
+                            if model.servers.isEmpty { Button("Add a server") { model.addingServer = true }.buttonStyle(model.primary) } else { Button("New tunnel") { model.details = true; making = true }.buttonStyle(model.primary) }
                         }
                     }
                 } cells: { item in
@@ -41,19 +40,18 @@ struct TunnelsView: View {
             }
         } details: {
             if !making, let item = tunnels.first(where: { $0.id == selected }) { about(item) }
-            else if !model.servers.isEmpty {
+            else if making, !model.servers.isEmpty {
                 TunnelForm(server: $server, services: services[server], problem: errors[server], refresh: {
                     services[server] = nil
                     errors[server] = nil
                     reload += 1
-                }, close: tunnels.isEmpty ? nil : { making = false }, opened: { selected = $0; making = false }).id(server)
+                }, close: { making = false }, opened: { selected = $0; making = false }).id(server)
             }
         }
         .onChange(of: model.tunnelTo, initial: true) { _, name in
             if let name { server = name; model.tunnelTo = nil; model.details = true; making = true }
             else if server.isEmpty { server = (model.servers.first(where: \.hasTunnels) ?? model.servers.first)?.name ?? "" }
         }
-        .onAppear { selected = tunnels.first?.id }
         .task(id: names + [String(reload)]) { await load() }
     }
 
@@ -67,8 +65,7 @@ struct TunnelsView: View {
         Text(address).font(.code()).column(156)
         Text(verbatim: "\(item.server):\(item.port)").font(.code()).foregroundStyle(Ink.text2).column(150)
         if item.isOpen {
-            Text(item.since.map { span((model.isDemo ? Demo.now : Date.now).timeIntervalSince($0)) } ?? "–").foregroundStyle(Ink.text3).column()
-            Text(((item.sent ?? 0) + (item.received ?? 0)).size).foregroundStyle(Ink.text2).column(100, end: true)
+            Spacer(minLength: 0)
         } else {
             let state = item.error ?? (item.keep == true && item.state == "closed" ? "Closed, opens after restart" : item.state.capitalized)
             Text(state).foregroundStyle(failed ? Ink.red : Ink.text3).column(end: true).help(state)

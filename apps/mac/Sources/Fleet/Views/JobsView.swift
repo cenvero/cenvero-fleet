@@ -12,13 +12,12 @@ struct JobsView: View {
 
     var body: some View {
         let jobs = model.features.jobs.sorted { (!$0.isOver && $1.isOver) || ($0.isOver == $1.isOver && $0.started > $1.started) }
-        WorkSplit {
+        WorkSplit(beside: creating || selected != nil, close: { creating = false; selected = nil }) {
             Rows(items: jobs, selection: $selected, width: 650) {
                 Columns {
                     Text("Name").column()
                     Text("Server").column(140)
-                    Text("State").column(120)
-                    Text("Started").column(160, end: true)
+                    Text("State").column(120, end: true)
                 }
                 if jobs.isEmpty { Beginning(title: "No jobs", text: "Start work on a server and come back to the results") {
                     Button("New job") { model.details = true; creating = true }.buttonStyle(.normal)
@@ -27,14 +26,12 @@ struct JobsView: View {
                 Sign(kind: !job.isOver ? .running : job.failed ? .failed : job.status == "stopped" ? .fine : .done).padding(.trailing, 9)
                 Text(job.title).fontWeight(.medium).column()
                 Text(job.server).foregroundStyle(Ink.text2).column(140)
-                Text(job.words).foregroundStyle(job.failed ? Ink.red : Ink.text2).column(120)
-                Text(model.ago(job.started)).foregroundStyle(Ink.text3).column(160, end: true)
+                Text(job.words).foregroundStyle(job.failed ? Ink.red : Ink.text2).column(120, end: true).help("Started \(model.ago(job.started))")
             }
         } details: {
             if creating { NewJob { creating = false } }
             else if let job = jobs.first(where: { $0.id == selected }) { JobDetails(job: job).id(job.id) }
         }
-        .onAppear { selected = jobs.first?.id }
         .onChange(of: creating) { if creating { selected = nil } }
         .onChange(of: selected) { if selected != nil { creating = false } }
     }

@@ -53,7 +53,7 @@ enum Metrics {
     /// From the edge of a page or list to its content.
     static let edge: CGFloat = 20
     static let radius: CGFloat = 8
-    static var row: CGFloat { 38 * zoom }
+    static var row: CGFloat { 42 * zoom }
     static var compact: CGFloat { 30 * zoom }
     static var tall: CGFloat { 54 * zoom }
     static var details: CGFloat { 306 * zoom }
@@ -282,12 +282,14 @@ struct Choice<Value: Hashable>: View {
 /// The words between which one chooses; the chosen one is underlined.
 struct Tabs<Value: Hashable>: View {
     var options: [(value: Value, title: String, count: Int)]
+    /// Those that are seldom needed, behind "More" until one of them is chosen.
+    var rest: [(value: Value, title: String, count: Int)] = []
     @Binding var chosen: Value
     @Namespace private var space
 
     var body: some View {
         HStack(spacing: 22) {
-            ForEach(options, id: \.value) { option in
+            ForEach(options + rest.filter { $0.value == chosen }, id: \.value) { option in
                 let on = option.value == chosen
                 Button { chosen = option.value } label: {
                     HStack(spacing: 6) {
@@ -297,6 +299,13 @@ struct Tabs<Value: Hashable>: View {
                     .font(.reading).frame(height: 39 * Metrics.zoom).overlay(alignment: .bottom) { if on { Ink.text.frame(height: 1.5).matchedGeometryEffect(id: "line", in: space) } }.contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
+            }
+            let others = rest.filter { $0.value != chosen }
+            if !others.isEmpty {
+                Menu { ForEach(others, id: \.value) { option in Button(option.count > 0 ? "\(option.title) (\(option.count))" : option.title) { chosen = option.value } } } label: {
+                    HStack(spacing: 4) { Text("More"); Image(systemName: "chevron.down").font(.sized(8.5, .bold)).foregroundStyle(Ink.text3) }.font(.reading).foregroundStyle(Ink.text2).frame(height: 39 * Metrics.zoom).contentShape(Rectangle())
+                }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
             }
             Spacer(minLength: 0)
         }

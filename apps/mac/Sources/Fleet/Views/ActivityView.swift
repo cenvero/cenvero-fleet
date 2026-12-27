@@ -9,6 +9,8 @@ struct ActivityView: View {
     @Environment(AppModel.self) private var model
     /// The moment that is looked at, as a share of the time line.
     @State private var focus: Double?
+    /// How busy every server was over the time shown.
+    @AppStorage("activityLoad") private var load = false
 
     @State private var server = ""
     @State private var kind = ""
@@ -16,18 +18,16 @@ struct ActivityView: View {
 
     var body: some View {
         let history = model.history, events = told(history)
-        WorkSplit {
+        WorkSplit(beside: events.contains { $0.id == selected }, close: { selected = nil }) {
             VStack(spacing: 0) {
                 filters
                 Rows(items: events, selection: $selected, width: 690, open: { item in
                     if let name = item.servers.first, item.servers.count == 1 { model.open(name) }
                 }) {
-                    Timeline(history: history, hours: model.hours, focus: $focus).padding(.horizontal, Metrics.edge)
-                    legend
+                    if load { Timeline(history: history, hours: model.hours, focus: $focus).padding(.horizontal, Metrics.edge); legend }
                     Columns {
-                        Text("Time").column(148)
+                        Text("When").column(148)
                         Text("Event").column()
-                        Text("Kind").column(106)
                         Text("Server").column(170)
                     }
                     if events.isEmpty {
@@ -38,7 +38,7 @@ struct ActivityView: View {
                 } cells: { item in row(item) }
             }
         } details: {
-            if let item = events.first(where: { $0.id == selected }) ?? events.first { details(item) }
+            if let item = events.first(where: { $0.id == selected }) { details(item) }
         }
     }
 
@@ -49,8 +49,14 @@ struct ActivityView: View {
             HStack(spacing: 10) {
                 Switcher(options: [(1, "Hour"), (24, "Day"), (168, "Week"), (720, "Month")],
                          chosen: Binding(get: { model.hours }, set: { focus = nil; model.showHours($0) }))
-                Choice("Kind", [("", "All kinds")] + kinds.map { ($0, Self.words($0)) }, $kind)
-                Choice("Server", [("", "All servers")] + names.map { ($0, $0) }, $server)
+                if !kind.isEmpty { Button { kind = "" } label: { HStack(spacing: 6) { Text(Self.words(kind)); Image(systemName: "xmark").font(.sized(9, .bold)) } }.buttonStyle(.normal).accessibilityLabel("Show all kinds again") }
+                if !server.isEmpty { Button { server = "" } label: { HStack(spacing: 6) { Text(server); Image(systemName: "xmark").font(.sized(9, .bold)) } }.buttonStyle(.normal).accessibilityLabel("Show all servers again") }
+                Menu {
+                    Picker("Kind", selection: $kind) { Text("Everything").tag(""); ForEach(kinds, id: \.self) { Text(Self.words($0)).tag($0) } }.pickerStyle(.inline)
+                    Toggle("How busy the servers were", isOn: Binding(get: { load }, set: { load = $0; focus = nil }))
+                    Picker("Server", selection: $server) { Text("All servers").tag(""); ForEach(names, id: \.self) { Text($0).tag($0) } }.pickerStyle(.menu)
+                } label: { Label("Filter", systemImage: "line.3.horizontal.decrease").labelStyle(.iconOnly).font(.sized(13.5)).frame(width: 30, height: 27 * Metrics.zoom).contentShape(Rectangle()) }
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().foregroundStyle(Ink.text2).help("Only some kinds, or one server").accessibilityLabel("Filter")
             }.padding(.horizontal, Metrics.edge)
         }.frame(height: 48 * Metrics.zoom)
     }
@@ -72,10 +78,10 @@ struct ActivityView: View {
 
     @ViewBuilder private func row(_ item: Told) -> some View {
         let event = item.event
-        Text(event.at.formatted(.dateTime.day().month().hour().minute())).foregroundStyle(Ink.text3).column(148)
+        let today = Calendar.current.isDate(event.at, inSameDayAs: model.isDemo ? Demo.now : .now)
+        Text(today ? event.at.formatted(date: .omitted, time: .shortened) : event.at.formatted(.dateTime.day().month().hour().minute())).foregroundStyle(Ink.text3).column(148).help(event.at.formatted(date: .long, time: .standard))
         Sign(kind: event.kind == .offline ? .failed : event.kind == .alert ? .warning : .fine).padding(.trailing, 9)
         Text("\(Text(event.title).fontWeight(.medium)) \(Text(event.brief).foregroundStyle(Ink.text2))").column()
-        Text(Self.words(event.kind.rawValue)).foregroundStyle(Ink.text2).column(106)
         Text(item.servers.joined(separator: ", ")).foregroundStyle(Ink.text2).column(170)
     }
 

@@ -4,14 +4,16 @@
 import FleetKit
 import SwiftUI
 
-/// What is wrong, then every server on one scale. Beside it what runs, what
-/// comes next and what happened.
+/// How the fleet is, in one look: a sentence, the tree, and what needs somebody.
+/// Everything else is one click away.
 struct OverviewView: View {
     @Environment(AppModel.self) private var model
     @State private var width: CGFloat = 900
+    /// Beside it what runs, what comes next and what happened.
+    @AppStorage("overviewMore") private var more = false
 
     var body: some View {
-        Split(beside: !model.servers.isEmpty) {
+        Split(beside: !model.servers.isEmpty && (model.taken != nil || more), close: { if model.taken != nil { model.marked = [] } else { more = false } }) {
             if model.servers.isEmpty {
                 VStack(spacing: 0) {
                     Sprout().padding(.bottom, 26)
@@ -22,14 +24,15 @@ struct OverviewView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
+                    VStack(spacing: 0) {
                         greeting
-                        if width >= 560 { FleetTree(servers: model.servers).moves(.value, model.servers.map(\.name)) }
-                        if !model.visibleInsights.isEmpty || !model.generalInsights.isEmpty { Problems() }
-                        Head("All servers", more: "\(model.servers.count)")
-                        ServerTable(servers: model.servers)
+                        if width >= 560 { FleetTree(servers: model.servers).moves(.value, model.servers.map(\.name)).padding(.top, 10) }
+                        Needs().frame(maxWidth: 680).padding(.horizontal, Metrics.edge).padding(.top, 22)
+                        if !more || model.taken != nil { Button("What else goes on") { model.marked = []; more = true }.buttonStyle(.quiet).padding(.top, 14) }
                     }
+                    .frame(maxWidth: .infinity).padding(.bottom, 34)
                 }
+                .scrollBounceBehavior(.basedOnSize)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             }
         } details: {
@@ -40,44 +43,64 @@ struct OverviewView: View {
     /// How things are, for everyone: one sentence, and one about what is not fine.
     private var greeting: some View {
         let troubled = Set(model.insights.map(\.server)).union(model.servers.filter { $0.health != .ok }.map(\.name)).subtracting([""])
-        let why = model.visibleInsights.sorted { ($0.kind == .offline ? 0 : 1) < ($1.kind == .offline ? 0 : 1) }.prefix(2).map(\.title)
-        let lost = model.servers.count { $0.health == .offline }
-        return VStack(alignment: .leading, spacing: 2) {
-            Text(Wording.fine(model.servers.count { !troubled.contains($0.name) }, of: model.servers.count)).font(.sized(22, .semibold)).contentTransition(.opacity).accessibilityAddTraits(.isHeader)
-            Text(!why.isEmpty ? Wording.both(why) : lost > 0 ? Wording.lost(lost) : troubled.isEmpty ? "Nothing needs you right now" : "The others wait for their first reading").font(.reading).foregroundStyle(Ink.text2).lineLimit(2)
+        let lost = model.servers.count { $0.health == .offline && model.insight(for: $0.name) == nil }
+        return VStack(spacing: 5) {
+            Text(Wording.fine(model.servers.count { !troubled.contains($0.name) }, of: model.servers.count)).font(.sized(27, .semibold)).tracking(-0.3).foregroundStyle(Ink.text).contentTransition(.opacity).accessibilityAddTraits(.isHeader)
+            if troubled.isEmpty { Text("Nothing needs you right now") } else if lost > 0 { Text(Wording.lost(lost)) } else if model.insights.isEmpty { Text("The others wait for their first reading") }
         }
-        .padding(.horizontal, Metrics.edge).padding(.top, 20)
+        .font(.sized(15)).foregroundStyle(Ink.text2).multilineTextAlignment(.center).padding(.horizontal, Metrics.edge).padding(.top, 34)
     }
 }
 
-/// What needs a person: where, what, since when, and what helps.
-private struct Problems: View {
+/// What needs a person: one card for each, in a sentence, with the one thing
+/// that helps most.
+private struct Needs: View {
     @Environment(AppModel.self) private var model
+    @State private var all = false
 
     var body: some View {
-        let insights = model.visibleInsights.sorted { ($0.kind == .offline ? 0 : 1, $0.server) < ($1.kind == .offline ? 0 : 1, $1.server) } + model.generalInsights
-        VStack(alignment: .leading, spacing: 0) {
-            Head("Needs attention", more: "\(insights.count)")
-            Ink.line.frame(height: 1)
-            ForEach(insights) { insight in
-                Line(picked: !insight.server.isEmpty && model.marked == [insight.server], height: Metrics.tall) {
-                    Sign(kind: insight.kind == .offline || insight.kind == .serviceFailed ? .failed : insight.server.isEmpty ? .fine : .warning).padding(.trailing, 9)
-                    Text(insight.server.isEmpty ? "Fleet" : insight.server).fontWeight(.medium).frame(width: 119 * Metrics.zoom, alignment: .leading)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(insight.words)
-                        Text(insight.detail).foregroundStyle(Ink.text3).truncationMode(.tail).help(insight.detail)
-                    }
-                    Spacer(minLength: 16)
-                    HStack(spacing: 4) {
-                        ForEach(Array(insight.actions.prefix(2).enumerated()), id: \.element) { index, action in
-                            Button(action.title) { model.act(insight, action) }.buttonStyle(Press(kind: index == 0 ? .normal : .quiet))
-                        }
+        let insights = model.insights.sorted { ($0.kind == .offline ? 0 : 1, $0.server) < ($1.kind == .offline ? 0 : 1, $1.server) }
+        let waiting = model.approvals.count { $0.status == "pending" }, asking = model.books.asking, updates = model.waitingUpdates
+        VStack(spacing: 8) {
+            ForEach(insights.prefix(all ? .max : 3)) { insight in
+                Card(kind: insight.kind == .offline || insight.kind == .serviceFailed ? .failed : insight.server.isEmpty ? .fine : .warning, title: insight.title, detail: insight.detail) {
+                    if let first = insight.actions.first { Button(first.title) { model.act(insight, first) }.buttonStyle(.normal) }
+                    if insight.actions.count > 1 {
+                        Menu { ForEach(insight.actions.dropFirst(), id: \.self) { action in Button(action.title) { model.act(insight, action) } } } label: { Image(systemName: "ellipsis").frame(width: 26, height: 26).contentShape(Rectangle()) }
+                            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().foregroundStyle(Ink.text2).accessibilityLabel("More for \(insight.title)")
                     }
                 }
                 .onTapGesture { if !insight.server.isEmpty { model.pick(insight.server) } }
-                .accessibilityElement(children: .contain)
             }
+            if insights.count > 3 && !all { Button("\(insights.count - 3) more") { all = true }.buttonStyle(.quiet) }
+            ForEach(asking) { run in Card(kind: .warning, title: "A playbook has a question", detail: run.title ?? "") { Button("Answer") { model.remembered = .fleet; model.show(.automation); model.books.open(run: run.id, in: model) }.buttonStyle(.normal) } }
+            if waiting > 0 { Card(kind: .warning, title: waiting == 1 ? "One request waits for your yes" : "\(Wording.spelled(waiting)) requests wait for your yes", detail: "Somebody, a script or an AI agent wants to do something") { Button("Look at them") { model.show(.approvals) }.buttonStyle(.normal) } }
+            if updates > 0 { Card(kind: .fine, title: updates == 1 ? "One update is ready" : "\(updates) updates are ready", detail: model.securityUpdates > 0 ? "\(model.securityUpdates) of them for security" : "") { Button("Show them") { model.show(.updates) }.buttonStyle(.normal) } }
         }
+        .moves(.slide, insights.map(\.id)).moves(.slide, all)
+    }
+}
+
+/// A calm box with one thing in it.
+private struct Card<Actions: View>: View {
+    var kind: Sign.Kind
+    var title, detail: String
+    @ViewBuilder var actions: Actions
+    @State private var over = false
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        HStack(spacing: 13) {
+            Sign(kind: kind)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.sized(14.5, .medium))
+                if !detail.isEmpty { Text(detail).font(.reading).foregroundStyle(Ink.text2).lineLimit(2) }
+            }
+            .help(detail)
+            Spacer(minLength: 12)
+            HStack(spacing: 4) { actions }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12).frame(maxWidth: .infinity, minHeight: 58 * Metrics.zoom, alignment: .leading)
+        .background(over ? Ink.picked : Ink.hover, in: shape).contentShape(shape).onHover { over = $0 }.accessibilityElement(children: .contain)
     }
 }
 

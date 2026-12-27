@@ -37,11 +37,15 @@ struct UpdatesView: View {
         let chosen = names.compactMap { name in all.first { $0.id == name } }
         let others = all.filter { !names.contains($0.id) && (current == nil || $0.found != nil) }
         let first = chosen.first { $0.installed?.state == .running } ?? chosen.first ?? others.first
-        WorkSplit {
+        WorkSplit(beside: selected != nil, close: { selected = nil }) {
             if model.jobs.offer("check-updates") == nil {
                 Beginning(title: "Updates unavailable", text: "Update the Fleet controller on this Mac") { Button("Settings") { model.settings() }.buttonStyle(.normal) }
             } else if let last = model.jobs.last("check-updates") {
                 table(chosen, others, last)
+                if active == nil, let agents = model.features.agents, agents.agents.contains(where: { $0.state != "current" && $0.state != "newer" && $0.state != "unknown" }) {
+                    Ink.line.frame(height: 1)
+                    AgentsNote(agents: agents).padding(Metrics.edge).frame(maxWidth: 620, alignment: .leading).frame(maxWidth: .infinity, alignment: .leading)
+                }
             } else {
                 Beginning(title: "No update check yet", text: "Check which updates are available on each server") {
                     Button("Look for updates") { look() }.buttonStyle(model.primary).disabled(model.servers.isEmpty)
@@ -58,19 +62,25 @@ struct UpdatesView: View {
         let section = chosen.isEmpty ? nil : others.first.map { ($0.id, "Other servers", others.count) }
         let started = chosen.count { $0.installed?.state != .pending }
         return Rows(items: chosen + others, selection: $selected, width: 720, open: { model.open($0.id) }, section: section) {
-            if !chosen.isEmpty { Head("Installing", more: "\(started) of \(chosen.count) servers", height: 48) }
+            if !chosen.isEmpty {
+                Head(text: "Installing", more: "\(started) of \(chosen.count) servers\(active?.atOnce == 1 ? ", one after the other" : "")", height: 54) {
+                    if let active, active.canStop {
+                        let running = active.results?.filter { $0.state == .running } ?? []
+                        Button(running.count == 1 ? "Stop after \(running[0].server)" : "Stop") { model.jobs.stop(active, in: model) }.buttonStyle(.normal).help("Those that have not begun are left alone")
+                    }
+                }
+            }
             else {
                 Head(text: last.isOver ? "Available updates" : "Looking for updates", more: model.ago(last.startedAt), height: 48) {
-                    Button("Look again") { look() }.buttonStyle(.normal).disabled(!last.isOver)
+                    Button("Look again") { look() }.buttonStyle(.quiet).disabled(!last.isOver)
+                    let ready = others.filter { $0.count > 0 && $0.installed?.state.isOver != false }.map(\.id)
+                    if last.isOver, !ready.isEmpty { Button("Install all") { model.jobs.ask("install-updates", on: ready, in: model) }.buttonStyle(model.primary) }
                 }
             }
             Ink.line.frame(height: 1)
             Columns {
-                Text("Server").column(160)
-                Text("Updates").column(80, end: true)
-                Text("Security").column(90, end: true)
-                Text("Restart").padding(.leading, 20).column(110)
-                Text("State").column()
+                Text("Server").column(190)
+                Text(chosen.isEmpty ? "What is ready" : "How far it is").column()
             }
         } cells: { row in line(row, chosen.contains { $0.id == row.id }) }
     }
@@ -82,13 +92,12 @@ struct UpdatesView: View {
         let failed = result?.state == .failed || result?.state == .refused || row.server.health == .offline
         let state = result?.state
         let sign: Sign.Kind = failed ? .failed : state == .running ? .running : state == .pending ? .waiting : chosen && state == .done ? .done : .fine
-        HStack(spacing: 9) { Sign(kind: sign); Text(row.id).fontWeight(.medium) }.column(160)
-        Text(count == 0 ? "–" : "\(count)").column(80, end: true)
-        Text(security == 0 ? "–" : "\(security)").foregroundStyle(security == 0 ? Ink.text3 : Ink.text).column(90, end: true)
-        Text(row.restart ? "Yes" : count > 0 ? "No" : "").foregroundStyle(Ink.text2).padding(.leading, 20).column(110)
+        HStack(spacing: 9) { Sign(kind: sign); Text(row.id).fontWeight(.medium) }.column(190)
+        let ready = count == 0 ? "" : ([count == 1 ? "1 update" : "\(count) updates", security > 0 ? "\(security) for security" : "", row.restart ? "needs a restart" : ""].filter { !$0.isEmpty }.joined(separator: ", "))
         HStack(spacing: 8) {
             if state == .running, let progress = result?.progress { Track(value: progress, width: 120) }
-            Text(stateText(row, result)).foregroundStyle(failed ? Ink.red : chosen && state != .pending ? Ink.text : Ink.text3)
+            let said = stateText(row, result)
+            Text(!chosen && said == "Available" ? ready : said).help(ready).foregroundStyle(failed ? Ink.red : chosen && state != .pending ? Ink.text : Ink.text3)
         }.column()
     }
 
@@ -102,37 +111,24 @@ struct UpdatesView: View {
     @ViewBuilder private func details(_ row: Row, _ others: [Row]) -> some View {
         let names = (row.found?.value?.names ?? []).filter { !$0.isEmpty }
         let behind = others.filter { $0.count > 0 && $0.installed?.state.isOver != false }.map(\.id)
-        if let active, active.atOnce == 1 {
-            Text("One after the other").font(.title)
-            Text("Fleet looks at each server after its updates. If something is wrong, the next one waits.")
-                .foregroundStyle(Ink.text2).padding(.top, 3).padding(.bottom, 16)
-        } else if let active {
-            Text("Installing updates").font(.title)
-            Fact(name: "Servers", value: "\(active.total)")
-            Track(value: active.progress, width: 120).padding(.bottom, 16)
-        }
-        Part(title: row.id) {
+        Text(row.id).font(.title).padding(.bottom, 12)
+        if let active, active.atOnce == 1, names.isEmpty == false { Text("Fleet looks at each server after its updates. If something is wrong, the next one waits").foregroundStyle(Ink.text2).padding(.bottom, 14) }
+        Part(title: "What is ready") {
             let versions = Dictionary((row.found?.value?.packages ?? []).map { ($0.name, $0.version ?? "") }, uniquingKeysWith: { a, _ in a })
             ForEach(names, id: \.self) { name in Fact(name: name, value: versions[name] ?? "", code: true) }
             if row.count > names.count { Text("\(row.count - names.count) more").foregroundStyle(Ink.text2) }
             if let detail = (row.installed ?? row.found)?.details { Text(detail).font(.code()).textSelection(.enabled) }
         }
         VStack(alignment: .leading, spacing: 8) {
-            if let active, active.canStop {
-                let running = active.results?.filter { $0.state == .running } ?? []
-                let stop = running.count == 1 ? "Stop after \(running[0].server)" : "Stop pending installs"
-                Button(stop) { model.jobs.stop(active, in: model) }.buttonStyle(.normal)
-            }
             if row.installed?.state.isOver != false {
                 if row.restart { Button("Restart to finish") { model.jobs.ask("restart", on: [row.id], in: model) }.buttonStyle(.normal) }
                 if row.count > 0 { Button("Install on \(row.id)") { model.jobs.ask("install-updates", on: [row.id], in: model) }.buttonStyle(.normal) }
             }
-            if !behind.isEmpty {
-                Button(active == nil ? "Install all" : "Install on \(behind.count) other servers") {
+            if active != nil, !behind.isEmpty {
+                Button("Install on \(behind.count) other servers") {
                     model.jobs.ask("install-updates", on: behind, in: model)
-                }.buttonStyle(active == nil ? model.primary : .normal)
+                }.buttonStyle(.normal)
             }
-            if active == nil, let agents = model.features.agents, agents.agents.contains(where: { $0.state != "current" && $0.state != "newer" && $0.state != "unknown" }) { AgentsNote(agents: agents) }
             if active != nil { Button("Look again") { look() }.buttonStyle(.quiet).disabled(model.jobs.last("check-updates")?.isOver == false) }
         }
     }

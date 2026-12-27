@@ -12,11 +12,11 @@ struct SecurityTabs: View {
         @Bindable var model = model
         let f = model.features, rules = f.rules
         let options: [(AppModel.Security, String, Int)] = [
-            (.access, "Access", f.tokens.count), (.secrets, "Secrets", f.secrets.count),
-            (.rules, "Rules", rules.never.count + rules.ask.count + rules.hide.count), (.keys, "Keys", 0), (.log, "Audit log", 0)
+            (.access, "Access", 0), (.secrets, "Secrets", 0), (.rules, "Rules", 0), (.keys, "Keys", 0), (.log, "Audit log", 0)
         ]
         HStack(spacing: 0) {
-            Tabs(options: options.filter { f.has($0.0.rawValue) || ($0.0 == .log && model.isDemo) }, chosen: $model.security)
+            let offered = options.filter { f.has($0.0.rawValue) || ($0.0 == .log && model.isDemo) }, usual: [AppModel.Security] = [.access, .secrets, .rules]
+            Tabs(options: offered.filter { usual.contains($0.0) }, rest: offered.filter { !usual.contains($0.0) }, chosen: $model.security)
             if let new { Button(new.title, action: new.make).buttonStyle(.normal).padding(.trailing, Metrics.edge) }
         }
         .overlay(alignment: .bottom) { Ink.line.frame(height: 1) }
@@ -58,17 +58,14 @@ private struct AccessList: View {
     }
 
     var body: some View {
-        WorkSplit {
+        WorkSplit(beside: selected != nil, close: { selected = nil }) {
             VStack(spacing: 0) {
                 if model.features.tokens.count > 8 { FilterField(prompt: "Filter by name", text: $query).frame(maxWidth: 260).padding(.horizontal, Metrics.edge).frame(maxWidth: .infinity, alignment: .leading).frame(height: 48) }
                 Rows(items: tokens, selection: $selected, width: 790) {
                     Columns {
-                        Text("Name").column(160)
-                        Text("For").column(84)
+                        Text("Who").column(230)
                         Text("May").column()
-                        Text("Servers").column(170)
-                        Text("Expires").column(94, end: true)
-                        Text("Last used").column(106, end: true)
+                        Text("Ends").column(110, end: true)
                     }
                     if model.features.tokens.isEmpty {
                         Beginning(title: "No access granted", text: "Give access to selected servers and commands") {
@@ -81,18 +78,15 @@ private struct AccessList: View {
             if let token = tokens.first(where: { $0.id == selected }) { PassDetail(token: token).id(token.id) }
         }
         .onChange(of: tokens.map(\.id), initial: true) { _, ids in
-            if !ids.contains(where: { $0 == selected }) { selected = ids.first }
+            if !ids.contains(where: { $0 == selected }) { selected = nil }
         }
     }
 
     @ViewBuilder private func row(_ token: Feature.Token) -> some View {
         let now = model.isDemo ? Demo.now : Date.now
-        Text(token.name).fontWeight(.medium).column(160)
-        Text(token.who).foregroundStyle(Ink.text2).column(84)
-        Text(token.rights.short).help(token.rights.may.joined(separator: "\n")).padding(.trailing, 14).column()
-        Text(token.whereNames).foregroundStyle(Ink.text2).help(token.whereNames).padding(.trailing, 10).column(170)
-        Text(token.expiry(now)).foregroundStyle((token.expires ?? .distantPast) <= now ? Ink.amber : Ink.text).column(94, end: true)
-        Text(token.use?.last.map(model.ago) ?? "never").foregroundStyle(Ink.text3).column(106, end: true)
+        Text("\(Text(token.name).fontWeight(.medium))  \(Text(token.who).foregroundStyle(Ink.text3))").column(230)
+        Text("\(token.rights.short), on \(token.whereNames == "All servers" ? "all servers" : token.whereNames)").foregroundStyle(Ink.text2).help(token.rights.may.joined(separator: "\n")).padding(.trailing, 14).column()
+        Text(token.expiry(now)).foregroundStyle((token.expires ?? .distantPast) <= now ? Ink.amber : Ink.text).column(110, end: true)
     }
 }
 
