@@ -5,18 +5,20 @@ package cli
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/helpers"
+	"github.com/cenvero/fleet/internal/userfile"
 	"github.com/spf13/cobra"
 )
 
 // newSkillCommand installs agent integrations that teach an AI coding agent how
 // to drive Cenvero Fleet. Each integration is thin: it tells the agent to run
 // `fleet context` to load the full, always-current reference, then operate.
-func newSkillCommand() *cobra.Command {
+func newSkillCommand(configDir *string) *cobra.Command {
 	skillCmd := &cobra.Command{
 		Use:   "skill",
 		Short: "Install agent integrations (Claude, Codex, AGENTS.md) for driving fleet",
@@ -25,17 +27,17 @@ func newSkillCommand() *cobra.Command {
 			"which prints the complete, up-to-date command reference and concepts.",
 	}
 
-	skillCmd.AddCommand(newSkillTargetCommand(
+	skillCmd.AddCommand(newSkillTargetCommand(configDir,
 		"claude", []string{"cloud"},
 		"Install a global Claude Code skill + /fleet slash command",
 		installClaudeSkill,
 	))
-	skillCmd.AddCommand(newSkillTargetCommand(
+	skillCmd.AddCommand(newSkillTargetCommand(configDir,
 		"codex", nil,
 		"Install a global Codex /fleet prompt",
 		installCodexSkill,
 	))
-	skillCmd.AddCommand(newSkillTargetCommand(
+	skillCmd.AddCommand(newSkillTargetCommand(configDir,
 		"agents", nil,
 		"Write a portable AGENTS.md (defaults to the current directory)",
 		installAgentsFile,
@@ -58,7 +60,7 @@ func newSkillCommand() *cobra.Command {
 	return skillCmd
 }
 
-func newSkillTargetCommand(name string, aliases []string, short string, install func(opts skillInstallOptions) (skillResult, error)) *cobra.Command {
+func newSkillTargetCommand(configDir *string, name string, aliases []string, short string, install func(opts skillInstallOptions) (skillResult, error)) *cobra.Command {
 	var dir string
 	var printOnly bool
 	cmd := &cobra.Command{
@@ -67,7 +69,7 @@ func newSkillTargetCommand(name string, aliases []string, short string, install 
 		Short:   short,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cmd.SilenceUsage = true
-			res, err := install(skillInstallOptions{dir: dir, printOnly: printOnly, out: cmd.OutOrStdout()})
+			res, err := install(skillInstallOptions{dir: dir, printOnly: printOnly, out: cmd.OutOrStdout(), configDir: skillConfigDir(*configDir)})
 			if err != nil {
 				return err
 			}
@@ -94,7 +96,19 @@ func newSkillTargetCommand(name string, aliases []string, short string, install 
 	return cmd
 }
 
+// skillConfigDir is the controller that remembers what was written, or "".
+func skillConfigDir(configDir string) string {
+	if configDir == "" {
+		configDir = core.DefaultConfigDir("")
+	}
+	if !core.IsInitialized(configDir) {
+		return ""
+	}
+	return configDir
+}
+
 type skillInstallOptions struct {
+	configDir string
 	dir       string
 	printOnly bool
 	out       interface{ Write([]byte) (int, error) }
@@ -108,56 +122,46 @@ type skillResult struct {
 	message string
 }
 
-func installClaudeSkill(opts skillInstallOptions) (skillResult, error) {
-	base := opts.dir
-	if base == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return skillResult{}, err
-		}
-		base = filepath.Join(home, ".claude")
+// installProgram writes the files of a coding agent. Those that are not Fleet's
+// are replaced too, and a copy is kept.
+func installProgram(id string, opts skillInstallOptions) (files []helpers.File, copies []string, err error) {
+	program, _ := helpers.Find(id)
+	if files, err = program.Files(opts.dir); err != nil {
+		return nil, nil, err
 	}
-	skillPath := filepath.Join(base, "skills", "cenvero-fleet", "SKILL.md")
-	cmdPath := filepath.Join(base, "commands", "fleet.md")
-
 	if opts.printOnly {
-		fmt.Fprintf(opts.out, "# %s\n\n%s\n# %s\n\n%s", skillPath, claudeSkillMarkdown(), cmdPath, claudeSlashCommandMarkdown())
-		return skillResult{}, nil
+		for i, file := range slices.Backward(files) {
+			fmt.Fprintf(opts.out, "# %s\n\n%s", file.Path, file.Text)
+			if i > 0 {
+				fmt.Fprintln(opts.out)
+			}
+		}
+		return files, nil, nil
 	}
-	// Re-running just refreshes the files (no --force, no error).
-	backup, err := installSharedSkillFile(cmdPath, claudeSlashCommandMarkdown())
-	if err != nil {
+	_, copies, err = program.Install(opts.configDir, opts.dir, true)
+	return files, copies, err
+}
+
+func installClaudeSkill(opts skillInstallOptions) (skillResult, error) {
+	files, copies, err := installProgram("claude", opts)
+	if err != nil || opts.printOnly {
 		return skillResult{}, err
 	}
-	if err := writeSkillFile(skillPath, claudeSkillMarkdown()); err != nil {
-		return skillResult{}, err
-	}
+	cmdPath, skillPath := files[0].Path, files[1].Path
 	msg := "✓ /fleet slash command added:\n    " + cmdPath +
-		"\n  Cenvero Fleet skill added:\n    " + skillPath + replacedNote(cmdPath, backup) +
+		"\n  Cenvero Fleet skill added:\n    " + skillPath + replacedNote(copies) +
 		"\n\nRestart Claude — or launch `claude` — then type /fleet to load the full" +
 		"\nCenvero Fleet CLI and manage your servers for the rest of the session."
 	return skillResult{paths: []string{cmdPath, skillPath}, message: msg}, nil
 }
 
 func installCodexSkill(opts skillInstallOptions) (skillResult, error) {
-	base := opts.dir
-	if base == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return skillResult{}, err
-		}
-		base = filepath.Join(home, ".codex")
-	}
-	promptPath := filepath.Join(base, "prompts", "fleet.md")
-	if opts.printOnly {
-		fmt.Fprintf(opts.out, "# %s\n\n%s", promptPath, codexPromptMarkdown())
-		return skillResult{}, nil
-	}
-	backup, err := installSharedSkillFile(promptPath, codexPromptMarkdown())
-	if err != nil {
+	files, copies, err := installProgram("codex", opts)
+	if err != nil || opts.printOnly {
 		return skillResult{}, err
 	}
-	msg := "✓ /fleet prompt added:\n    " + promptPath + replacedNote(promptPath, backup) +
+	promptPath := files[0].Path
+	msg := "✓ /fleet prompt added:\n    " + promptPath + replacedNote(copies) +
 		"\n\nRestart Codex, then run /fleet to load the Cenvero Fleet CLI for the session."
 	return skillResult{paths: []string{promptPath}, message: msg}, nil
 }
@@ -168,152 +172,40 @@ func installAgentsFile(opts skillInstallOptions) (skillResult, error) {
 		dir = "."
 	}
 	target := filepath.Join(dir, "AGENTS.md")
-	content := agentsMarkdown()
+	content := helpers.AgentsText()
 	if opts.printOnly {
 		fmt.Fprintf(opts.out, "# %s\n\n%s", target, content)
 		return skillResult{}, nil
 	}
 	// AGENTS.md is commonly shared — append our section idempotently rather than
 	// clobbering an existing file.
-	existing, exists, err := readUserFile(target)
+	existing, exists, err := userfile.Read(target)
 	if err != nil {
 		return skillResult{}, fmt.Errorf("%s was left unchanged: %w", target, err)
 	}
 	if exists {
-		if strings.Contains(string(existing), agentsMarker) {
+		if strings.Contains(string(existing), helpers.AgentsMarker) {
 			return skillResult{message: fmt.Sprintf("%s already contains the Cenvero Fleet section; nothing to do", target)}, nil
 		}
 		merged := strings.TrimRight(string(existing), "\n") + "\n\n" + content
-		backup, err := rewriteUserFile(target, existing, []byte(merged))
+		backup, err := userfile.Rewrite(target, existing, []byte(merged))
 		if err != nil {
 			return skillResult{}, err
 		}
 		return skillResult{paths: []string{target}, backup: backup}, nil
 	}
-	if err := writeSkillFile(target, content); err != nil {
+	if err := userfile.Write(target, []byte(content)); err != nil {
 		return skillResult{}, err
 	}
 	return skillResult{paths: []string{target}}, nil
 }
 
-// installSharedSkillFile writes content to path, in a folder where the user
-// keeps files of their own and under a name they may have used too. A file
-// already there with other content (theirs, or an older Fleet's) is replaced,
-// and the name of the copy kept of it returned.
-func installSharedSkillFile(path, content string) (backup string, err error) {
-	existing, exists, err := readUserFile(path)
-	switch {
-	case err != nil:
-		return "", fmt.Errorf("%s was left unchanged: %w", path, err)
-	case !exists:
-		return "", writeSkillFile(path, content)
-	case string(existing) == content:
-		return "", nil
+// replacedNote tells the user that a file held something else before.
+func replacedNote(copies []string) string {
+	note := ""
+	for _, kept := range copies {
+		name, _, _ := strings.Cut(filepath.Base(kept), ".fleet-backup-")
+		note += "\n\n" + name + " already existed with other content. The previous version is in\n    " + kept
 	}
-	return rewriteUserFile(path, existing, []byte(content))
-}
-
-// replacedNote tells the user that path held something else before.
-func replacedNote(path, backup string) string {
-	if backup == "" {
-		return ""
-	}
-	return "\n\n" + filepath.Base(path) + " already existed with other content. The previous version is in\n    " + backup
-}
-
-// writeSkillFile writes content to path, creating parents and overwriting any
-// existing file (skill installs are idempotent — re-running just refreshes).
-func writeSkillFile(path, content string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-		return err
-	}
-	out, err := core.CreateAtomicLocalFile(path, 0o600)
-	if err != nil {
-		return err
-	}
-	defer out.Abort()
-	if _, err := out.File().Write([]byte(content)); err != nil {
-		return err
-	}
-	return out.Commit()
-}
-
-// ---- content ----
-
-const agentsMarker = "<!-- cenvero-fleet -->"
-
-// skillCoreBody is the shared guidance every integration embeds.
-func skillCoreBody() string {
-	return "Cenvero Fleet (`fleet`) is a self-hosted fleet manager for Linux, macOS, and Windows\n" +
-		"servers, operated over an authenticated SSH transport.\n\n" +
-		"**Before doing anything, run:**\n\n" +
-		"```bash\nfleet context\n```\n\n" +
-		"That prints the complete, always-current command reference, concepts, and workflows\n" +
-		"(generated from the installed binary). Use `fleet context --json` for a structured\n" +
-		"command tree. If it is too long for your tool output, run `fleet context --summary`\n" +
-		"and then `fleet context --section <group>` for the command groups you need. Use\n" +
-		"`fleet ai <command>` (e.g. `fleet ai file upload`, add `--json`)\n" +
-		"to get the full help for any single command. Then operate with\n" +
-		"`fleet <group> <subcommand> ...`.\n\n" +
-		"Guidance:\n" +
-		"- Most commands print JSON to stdout — parse it.\n" +
-		"- Check state first: `fleet status` and `fleet server list`.\n" +
-		"- Add `--config-dir <path>` for a non-default controller location.\n" +
-		"- Confirm before destructive actions: `server remove`, `file rm`, `key rotate`,\n" +
-		"  `update apply`, `self-uninstall`, `config restore`.\n" +
-		"- Edit files on a server in place: `fleet file view <server> <path>` (numbered\n" +
-		"  lines + sha256), then `fleet file edit <server> <path> --old '<exact text>'\n" +
-		"  --new '<text>' --expect-sha256 <sha256>` (or --insert-after N --text, --edits,\n" +
-		"  --dry-run, --undo). Never download/re-upload a file to change it, and never\n" +
-		"  rewrite files with `fleet exec` + sed/echo — `file edit` keeps owner, mode,\n" +
-		"  ACLs and SELinux labels and never leaves a half-written file.\n" +
-		"- If an edit fails with `cannot_replace` (e.g. a file bind-mounted into a\n" +
-		"  container), nothing changed: repeat it with `--in-place`. That is not atomic;\n" +
-		"  Fleet saves the current version first, and `--undo --force` restores it if\n" +
-		"  the write was interrupted (`write_incomplete`).\n" +
-		"- Move files with `fleet file upload|download|list`; interactive UIs are\n" +
-		"  `fleet files <server>` (terminal) and `fleet file ui` (browser).\n"
-}
-
-func claudeSkillMarkdown() string {
-	return "---\n" +
-		"name: cenvero-fleet\n" +
-		"description: Operate Cenvero Fleet — a self-hosted SSH-based fleet manager (servers, services, logs, metrics, firewall, files and transfers) via the `fleet` CLI. Use whenever the user mentions Cenvero Fleet, the `fleet` command, or managing their fleet of servers.\n" +
-		"---\n\n" +
-		"# Cenvero Fleet\n\n" +
-		skillCoreBody()
-}
-
-func claudeSlashCommandMarkdown() string {
-	return "---\n" +
-		"description: Load the Cenvero Fleet CLI and operate the user's fleet for this session\n" +
-		"---\n\n" +
-		"Run `fleet context` now (with the Bash tool) and read its full output. It is the\n" +
-		"complete, self-describing reference for the Cenvero Fleet CLI — every command,\n" +
-		"concept, and safety rule — generated live from the installed binary. Keep it in\n" +
-		"mind for the rest of this session; you do not need to reload it unless the context\n" +
-		"is compacted. If it is too long for your tool output, run `fleet context --summary`\n" +
-		"and then `fleet context --section <group>` for the command groups you need.\n\n" +
-		"You are now the user's fleet operator:\n\n" +
-		"- Inspect and control their servers with `fleet <group> <subcommand> ...`; most\n" +
-		"  commands print JSON to stdout — parse it.\n" +
-		"- For the full help of any one command, run `fleet ai <command>` (add `--json`).\n" +
-		"- Check state first (`fleet status`, `fleet server list`). Confirm before\n" +
-		"  destructive or outward-facing actions (`server remove`, `file rm`, `key rotate`,\n" +
-		"  `update apply`, `self-uninstall`).\n\n" +
-		"Then help with this request — if it is empty, summarize the fleet's current state\n" +
-		"and suggest next steps:\n\n" +
-		"$ARGUMENTS\n"
-}
-
-func codexPromptMarkdown() string {
-	return "Run `fleet context` to load the full Cenvero Fleet command reference and concepts,\n" +
-		"then help with the request below.\n\n" +
-		"$ARGUMENTS\n\n" +
-		"---\n\n" +
-		skillCoreBody()
-}
-
-func agentsMarkdown() string {
-	return agentsMarker + "\n# Cenvero Fleet\n\n" + skillCoreBody()
+	return note
 }

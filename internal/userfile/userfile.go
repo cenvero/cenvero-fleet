@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
-package cli
+// Package userfile changes files that belong to the user and that Fleet writes
+// something into: a shell rc file, AGENTS.md, an agent command.
+package userfile
 
 import (
 	"bytes"
@@ -15,13 +17,12 @@ import (
 	"github.com/cenvero/fleet/internal/fsx"
 )
 
-// rewriteUserFile replaces the content of a file that belongs to the user (a
-// shell rc file, AGENTS.md, an agent command), which held before when the
-// caller read it. A copy of before is kept beside path first and its name
+// Rewrite replaces the content of a file, which held before when the caller
+// read it. A copy of before is kept beside path first and its name
 // returned. The new content is written to a temp file and renamed into
 // place, so a crash or a full disk never leaves the file cut short. A symlink
 // is followed, not replaced, and the file keeps its mode and owner.
-func rewriteUserFile(path string, before, after []byte) (backup string, err error) {
+func Rewrite(path string, before, after []byte) (backup string, err error) {
 	target, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return "", err
@@ -33,7 +34,7 @@ func rewriteUserFile(path string, before, after []byte) (backup string, err erro
 	if !info.Mode().IsRegular() {
 		return "", fmt.Errorf("%s is not a regular file", path)
 	}
-	backup, err = backupUserFile(path, before, info)
+	backup, err = keepCopy(path, before, info)
 	if err != nil {
 		return "", fmt.Errorf("keep a copy of %s: %w", path, err)
 	}
@@ -46,7 +47,7 @@ func rewriteUserFile(path string, before, after []byte) (backup string, err erro
 		return fail(err)
 	}
 	defer os.Remove(tmp.Name()) // gone already after a successful rename
-	if err := fillUserFile(tmp, after, info); err != nil {
+	if err := fill(tmp, after, info); err != nil {
 		return fail(err)
 	}
 	if now, err := os.ReadFile(target); err != nil || !bytes.Equal(now, before) { // #nosec G304 -- the user's own file, resolved above
@@ -58,10 +59,40 @@ func rewriteUserFile(path string, before, after []byte) (backup string, err erro
 	return backup, nil
 }
 
-// backupUserFile writes content to a new file beside path, never over an
+// Remove deletes a file that held content when the caller read it. With keep, a
+// copy is kept beside it and its name returned.
+func Remove(path string, content []byte, keep bool) (backup string, err error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is not a regular file", path)
+	}
+	if now, err := os.ReadFile(path); err != nil || !bytes.Equal(now, content) { // #nosec G304 -- the user's own file
+		return "", fmt.Errorf("%s changed meanwhile, so it was left alone; try again", path)
+	}
+	if keep {
+		if backup, err = keepCopy(path, content, info); err != nil {
+			return "", fmt.Errorf("keep a copy of %s: %w", path, err)
+		}
+	}
+	return backup, os.Remove(path)
+}
+
+// Keep writes what a file holds to a new one beside it, and returns its name.
+func Keep(path string, content []byte) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	return keepCopy(path, content, info)
+}
+
+// keepCopy writes content to a new file beside path, never over an
 // existing one. The name does not end like the original, so no program that
 // loads *.md or *.zsh picks it up.
-func backupUserFile(path string, content []byte, like os.FileInfo) (string, error) {
+func keepCopy(path string, content []byte, like os.FileInfo) (string, error) {
 	base := path + ".fleet-backup-" + time.Now().Format("20060102-150405")
 	for n := 1; ; n++ {
 		name := base
@@ -75,7 +106,7 @@ func backupUserFile(path string, content []byte, like os.FileInfo) (string, erro
 		if err != nil {
 			return "", err
 		}
-		if err := fillUserFile(f, content, like); err != nil {
+		if err := fill(f, content, like); err != nil {
 			_ = os.Remove(name)
 			return "", err
 		}
@@ -83,9 +114,9 @@ func backupUserFile(path string, content []byte, like os.FileInfo) (string, erro
 	}
 }
 
-// fillUserFile writes content to f, gives it the mode and owner of like, and
+// fill writes content to f, gives it the mode and owner of like, and
 // closes it.
-func fillUserFile(f *os.File, content []byte, like os.FileInfo) error {
+func fill(f *os.File, content []byte, like os.FileInfo) error {
 	_, err := f.Write(content)
 	if err == nil {
 		err = matchOwner(f, like)
@@ -102,10 +133,19 @@ func fillUserFile(f *os.File, content []byte, like os.FileInfo) error {
 	return err
 }
 
-// readUserFile reads a file that may not exist yet. Only a path with nothing
+// Write makes a file that holds content, with its folder, or replaces one that is
+// Fleet's own.
+func Write(path string, content []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return err
+	}
+	return fsx.WritePrivate(path, content)
+}
+
+// Read reads a file that may not exist yet. Only a path with nothing
 // there counts as missing: a file that cannot be read, or a symlink to
 // nowhere, is an error, never a reason to write a new file over it.
-func readUserFile(path string) (content []byte, exists bool, err error) {
+func Read(path string) (content []byte, exists bool, err error) {
 	content, err = os.ReadFile(path) // #nosec G304 -- operator-selected file
 	if err == nil {
 		return content, true, nil

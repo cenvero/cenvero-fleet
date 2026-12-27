@@ -768,6 +768,12 @@ func helperRegistry() []HelperTask {
 			Name: "job-log-prune", Interval: 24 * time.Hour, StartDelay: 2 * time.Minute,
 			Timeout: 5 * time.Minute, Run: helperPruneJobLogs,
 		},
+		{
+			// Makes the backups of the schedule (see backup_index.go). Idle
+			// without one.
+			Name: "backup", Interval: 5 * time.Minute, StartDelay: time.Minute,
+			Timeout: 30 * time.Minute, Pending: scheduledBackupDue, Run: helperBackup,
+		},
 	}
 }
 

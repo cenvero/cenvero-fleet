@@ -93,6 +93,7 @@ func driftFeature(s *shared) appapi.Extension {
 			d.checks = newAsked(r.Context(), filepath.Join(app.ConfigDir, "data", "drift.json"), d.look, noAnswer(r), func() { r.Notify("drift") })
 			d.checks.limit = driftLimit
 			r.Watch("drift", core.BaselinesDir(app.ConfigDir))
+			r.WatchNames("drift", core.ServersPath(app.ConfigDir))
 			r.ShowGlance(d.glance)
 			r.Handle(http.MethodGet, "/list", func(w http.ResponseWriter, req *http.Request) {
 				if servers, found := serversOf(r, w, req); found {

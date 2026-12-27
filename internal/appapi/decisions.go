@@ -264,7 +264,7 @@ func (a *API) handleAlertAction(w http.ResponseWriter, r *http.Request) {
 	switch req.Action {
 	case "ack":
 		act = a.app.AckAlert
-	case "suppress":
+	case "suppress", "later":
 		if req.Minutes < 1 || req.Minutes > maxSuppressMinutes {
 			badRequest(w, fmt.Sprintf("minutes must be a number from 1 to %d", maxSuppressMinutes))
 			return
@@ -273,7 +273,7 @@ func (a *API) handleAlertAction(w http.ResponseWriter, r *http.Request) {
 	case "unsuppress":
 		act = a.app.UnsuppressAlert
 	default:
-		badRequest(w, "action must be ack, suppress or unsuppress")
+		badRequest(w, "action must be ack, later or unsuppress")
 		return
 	}
 	for _, id := range req.IDs {

@@ -501,7 +501,7 @@ func (a *App) runSSHOnce(ctx context.Context, at sshAttempt) (established bool, 
 	// its default grace, so this is backward-compatible.
 	_, _ = channel.SendRequest("env", false, ssh.Marshal(envRequestPayload{
 		Name:  transport.ShellGraceEnvVar,
-		Value: sessionGraceValue(a.Config.SessionReconnectGraceDuration()),
+		Value: sessionGraceValue(a.liveConfig().SessionReconnectGraceDuration()),
 	}))
 
 	ok, err := channel.SendRequest("shell", true, nil)

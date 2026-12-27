@@ -23,7 +23,8 @@ func Extensions(ensureHelper func(configDir string)) []appapi.Extension {
 	s := &shared{}
 	return []appapi.Extension{guardsFeature(s), portsFeature(s), tunnelsFeature(s), jobsFeature(ensureHelper), schedulesFeature(ensureHelper),
 		secretsFeature(), tokensFeature(), rulesFeature(), keysFeature(), tagsFeature(),
-		healthFeature(), inventoryFeature(), driftFeature(s), copiesFeature(), syncsFeature()}
+		healthFeature(), inventoryFeature(), driftFeature(s), copiesFeature(), syncsFeature(),
+		notifyFeature(), backupsFeature(ensureHelper), templatesFeature(s), scriptsFeature(), agentsFeature(), enrollFeature(), settingsFeature(), helpersFeature()}
 }
 
 type shared struct {

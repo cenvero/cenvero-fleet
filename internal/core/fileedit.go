@@ -71,7 +71,7 @@ func (s FileEditSettings) Validate() error {
 }
 
 // FileEditSettings returns the controller's editing settings.
-func (a *App) FileEditSettings() FileEditSettings { return a.Config.Runtime.FileEdit }
+func (a *App) FileEditSettings() FileEditSettings { return a.liveConfig().Runtime.FileEdit }
 
 // EditRequest is one edit of a file on a managed server. Either Ops, or
 // Replace with Content, describes the change.

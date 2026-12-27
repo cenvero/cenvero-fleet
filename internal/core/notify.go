@@ -5,8 +5,10 @@ package core
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -88,6 +90,9 @@ func ValidNotifyEvent(event string) bool {
 
 // NotifyTarget is a single delivery destination plus the set of events it wants.
 type NotifyTarget struct {
+	// ID names the target for as long as it exists, whatever becomes of its URL.
+	// It is random. Targets from before it get one with EnsureIDs.
+	ID     string     `json:"id,omitempty"`
 	Kind   NotifyKind `json:"kind"`
 	URL    string     `json:"url"`
 	Events []string   `json:"events"`
@@ -298,9 +303,97 @@ func (s *NotifyStore) Add(target NotifyTarget) error {
 				return s.write(doc)
 			}
 		}
+		normalized.ID = newNotifyID()
 		doc.Targets = append(doc.Targets, normalized)
 		return s.write(doc)
 	})
+}
+
+func newNotifyID() string { return strings.ToLower(rand.Text()[:12]) }
+
+// EnsureIDs returns all targets, each with an ID.
+func (s *NotifyStore) EnsureIDs() ([]NotifyTarget, error) {
+	targets, err := s.List()
+	if err != nil || !slices.ContainsFunc(targets, func(t NotifyTarget) bool { return t.ID == "" }) {
+		return targets, err
+	}
+	err = s.change(func(doc *notifyDocument) error {
+		for i := range doc.Targets {
+			if doc.Targets[i].ID == "" {
+				doc.Targets[i].ID = newNotifyID()
+			}
+		}
+		targets = slices.Clone(doc.Targets)
+		return nil
+	})
+	return targets, err
+}
+
+func (s *NotifyStore) change(do func(doc *notifyDocument) error) error {
+	return s.withWriteLock(func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		doc, err := s.read()
+		if err == nil {
+			err = do(&doc)
+		}
+		if err != nil {
+			return err
+		}
+		return s.write(doc)
+	})
+}
+
+var (
+	// ErrNoNotifyTarget: there is none with that ID.
+	ErrNoNotifyTarget = errors.New("there is no such notification any more")
+	// ErrNotifyTargetExists: another target has the same address.
+	ErrNotifyTargetExists = errors.New("this address gets notifications already")
+)
+
+// Put adds a target without an ID, or replaces the one with its ID. In that case
+// an empty URL stays what it is, and so does an empty Secret unless dropSecret.
+func (s *NotifyStore) Put(target NotifyTarget, dropSecret bool) (NotifyTarget, error) {
+	err := s.change(func(doc *notifyDocument) error {
+		at := len(doc.Targets)
+		if target.ID != "" {
+			if at = slices.IndexFunc(doc.Targets, func(t NotifyTarget) bool { return t.ID == target.ID }); at < 0 {
+				return ErrNoNotifyTarget
+			}
+			old := doc.Targets[at]
+			target.Kind, target.URL = old.Kind, cmp.Or(strings.TrimSpace(target.URL), old.URL)
+			if target.Secret == "" && !dropSecret {
+				target.Secret = old.Secret
+			}
+		} else {
+			target.ID = newNotifyID()
+			doc.Targets = append(doc.Targets, NotifyTarget{})
+		}
+		var err error
+		if target, err = normalizeTarget(target); err != nil {
+			return err
+		}
+		if slices.ContainsFunc(doc.Targets, func(t NotifyTarget) bool { return t.ID != target.ID && t.Kind == target.Kind && t.URL == target.URL }) {
+			return ErrNotifyTargetExists
+		}
+		doc.Targets[at] = target
+		return nil
+	})
+	return target, err
+}
+
+// RemoveID deletes the target with that ID.
+func (s *NotifyStore) RemoveID(id string) (removed NotifyTarget, err error) {
+	err = s.change(func(doc *notifyDocument) error {
+		i := slices.IndexFunc(doc.Targets, func(t NotifyTarget) bool { return t.ID != "" && t.ID == id })
+		if i < 0 {
+			return ErrNoNotifyTarget
+		}
+		removed = doc.Targets[i]
+		doc.Targets = slices.Delete(doc.Targets, i, i+1)
+		return nil
+	})
+	return removed, err
 }
 
 // List returns a copy of all configured targets.

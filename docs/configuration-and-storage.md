@@ -54,6 +54,8 @@ Typical layout (shown for `~/.cenvero-fleet`):
 │   ├── agent-sync.json    ← schedule and last result of the automatic agent sync
 │   ├── key-rotation.json  ← only while a key rotation is unfinished
 │   ├── key-rotation-skipped.json ← servers `key rotate --skip-unreachable` left out
+│   ├── backups.json       ← which backups were made, and the schedule for more
+│   ├── helpers.json       ← sums of the files `fleet skill` has written, to tell when somebody changed one
 │   ├── edit-history/      ← earlier versions of files changed with `file edit`
 │   ├── ansible/           ← `fleet ansible`: runs/ (the last 200), library.json, live/ (only during a run) and, after `ansible install`, a private Python environment in env-*/
 │   ├── control.token      ← per-run secret for the daemon's mutually authenticated control socket (removed when the daemon stops)
@@ -115,6 +117,9 @@ fleet config export
   release stored still means days.
 - `app.enabled` (on by default) says whether the daemon serves the Mac and Windows apps on a local socket
   that only you can use: `fleet config set app.enabled off`. See [App API](app-api.md#security).
+- `[alerts.cpu]`, `[alerts.memory]` and `[alerts.disk]` say from how many percent on there is an alert: `warning` and
+  `critical`. Left out, they are 80 and 90 for the processor, and 85 and 95 for memory and disk.
+- The daemon follows a change of most settings at once. Only `metrics-interval` and `listen-address` need a restart.
 - `updates.policy` is `notify-only`, `auto-update` or `disabled`; anything else is read as `notify-only`,
   with a warning. See [Update Model](releases-and-updates.md#update-model).
 
@@ -220,6 +225,9 @@ fleet backup --output /path/to/fleet-backup.tar.gz
 ```
 
 The archive includes server records, keys, audit logs, and a consistent snapshot of the SQLite databases. Lock files, database journals and in-progress temp files are left out. A backup holds the controller's private keys, so treat it like one.
+
+The apps can make backups by a schedule. The background helper makes them, beside the controller's folder (its name with
+`-backups` at the end) unless you choose another one, and keeps the newest 7 or as many as you say.
 
 - A SQLite database that you configured outside the config directory is saved under `external-databases/` in the archive. Restore does not write outside the config directory: copy that file back to its place yourself.
 - A PostgreSQL, MySQL or MariaDB database is not in the archive. Back it up with its own tools.

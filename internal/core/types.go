@@ -4,6 +4,8 @@
 package core
 
 import (
+	"cmp"
+	"fmt"
 	"io"
 	"time"
 
@@ -42,6 +44,47 @@ type Config struct {
 	Database        store.DatabaseConfig `toml:"database" json:"database"`
 	Runtime         RuntimeConfig        `toml:"runtime" json:"runtime"`
 	App             AppConfig            `toml:"app,omitempty" json:"app,omitzero"`
+	Alerts          AlertLimits          `toml:"alerts,omitempty" json:"alerts,omitzero"`
+}
+
+// AlertLimits are the readings, in percent, from which a metric is an alert.
+type AlertLimits struct {
+	CPU    AlertLimit `toml:"cpu,omitempty" json:"cpu,omitzero"`
+	Memory AlertLimit `toml:"memory,omitempty" json:"memory,omitzero"`
+	Disk   AlertLimit `toml:"disk,omitempty" json:"disk,omitzero"`
+}
+
+// AlertLimit is that of one metric. A zero stands for Fleet's own limit.
+type AlertLimit struct {
+	Warning  float64 `toml:"warning,omitempty" json:"warning,omitempty"`
+	Critical float64 `toml:"critical,omitempty" json:"critical,omitempty"`
+}
+
+// DefaultAlertLimits are Fleet's own.
+var DefaultAlertLimits = AlertLimits{CPU: AlertLimit{80, 90}, Memory: AlertLimit{85, 95}, Disk: AlertLimit{85, 95}}
+
+func (l AlertLimit) or(own AlertLimit) AlertLimit {
+	return AlertLimit{Warning: cmp.Or(l.Warning, own.Warning), Critical: cmp.Or(l.Critical, own.Critical)}
+}
+
+// Whole returns the limits with Fleet's own in the place of zeros.
+func (l AlertLimits) Whole() AlertLimits {
+	return AlertLimits{CPU: l.CPU.or(DefaultAlertLimits.CPU), Memory: l.Memory.or(DefaultAlertLimits.Memory), Disk: l.Disk.or(DefaultAlertLimits.Disk)}
+}
+
+// Validate says what is wrong with limits.
+func (l AlertLimits) Validate() error {
+	whole := l.Whole()
+	for _, one := range []struct {
+		name  string
+		limit AlertLimit
+	}{{"cpu", whole.CPU}, {"memory", whole.Memory}, {"disk", whole.Disk}} {
+		// Written so that NaN is refused as well.
+		if !(one.limit.Warning >= 1 && one.limit.Critical <= 100 && one.limit.Warning <= one.limit.Critical) {
+			return fmt.Errorf("the limits for %s must be from 1 to 100, and a warning comes before what is critical", one.name)
+		}
+	}
+	return nil
 }
 
 // AppConfig is about the local endpoint the Mac and Windows apps use (see

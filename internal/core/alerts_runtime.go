@@ -312,10 +312,14 @@ func (a *App) clearCriticalAlert(id string) error {
 }
 
 func (a *App) alertNotifyCooldown() (time.Duration, error) {
-	if a == nil || strings.TrimSpace(a.Config.Runtime.AlertNotifyCooldown) == "" {
+	if a == nil {
 		return 0, nil
 	}
-	return time.ParseDuration(a.Config.Runtime.AlertNotifyCooldown)
+	cooldown := strings.TrimSpace(a.liveConfig().Runtime.AlertNotifyCooldown)
+	if cooldown == "" {
+		return 0, nil
+	}
+	return time.ParseDuration(cooldown)
 }
 
 func severityRank(severity alerts.Severity) int {

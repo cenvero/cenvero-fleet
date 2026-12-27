@@ -198,16 +198,7 @@ func splitPatterns(value string) []string {
 }
 
 // parseOnOff parses on/off/true/false/yes/no/1/0.
-func parseOnOff(value string) (bool, error) {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "on", "true", "yes", "1", "enable", "enabled":
-		return true, nil
-	case "off", "false", "no", "0", "disable", "disabled":
-		return false, nil
-	default:
-		return false, fmt.Errorf("invalid value %q: expected on or off", value)
-	}
-}
+func parseOnOff(value string) (bool, error) { return core.ParseOnOff(value) }
 
 // onOff renders a bool as "on"/"off".
 func onOff(b bool) string {

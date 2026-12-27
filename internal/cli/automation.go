@@ -5,11 +5,9 @@ package cli
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -19,40 +17,12 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// automationDir holds named shell scripts that `fleet shell-init` loads into new
-// shells. It lives under the config dir so it travels with the controller config.
-func automationDir(configDir string) string { return filepath.Join(configDir, "automations") }
+func automationDir(configDir string) string { return core.AutomationsPath(configDir) }
 
-// validAutomationName keeps a name confined to the store directory AND safe to
-// interpolate into the shell-init rc snippet. The name is emitted unescaped into
-// `eval "$(fleet automation get <name>)"`, so it must contain no shell
-// metacharacters whatsoever. We allow only a strict charset — [A-Za-z0-9._-] —
-// and forbid a leading '.' or '-' (no hidden files, no traversal, no leading
-// dash that an argv parser could mistake for an option). This makes both the
-// on-disk path and the generated rc snippet safe.
-func validAutomationName(name string) error {
-	if name == "" {
-		return fmt.Errorf("invalid automation name: must not be empty")
-	}
-	if name[0] == '.' || name[0] == '-' {
-		return fmt.Errorf("invalid automation name %q: must not start with '.' or '-'", name)
-	}
-	for _, r := range name {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
-		case r == '.', r == '_', r == '-':
-		default:
-			return fmt.Errorf("invalid automation name %q: only letters, digits, '.', '_', '-' are allowed", name)
-		}
-	}
-	return nil
-}
+func validAutomationName(name string) error { return core.ValidateAutomationName(name) }
 
 func automationPath(configDir, name string) (string, error) {
-	if err := validAutomationName(name); err != nil {
-		return "", err
-	}
-	return filepath.Join(automationDir(configDir), name+".sh"), nil
+	return core.AutomationPath(configDir, name)
 }
 
 func newAutomationCommand(configDir *string) *cobra.Command {
@@ -82,11 +52,11 @@ func newAutomationSetCommand(configDir *string) *cobra.Command {
 			"  echo 'alias k=kubectl' | fleet automation set default",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			path, err := automationPath(*configDir, args[0])
-			if err != nil {
+			if err := validAutomationName(args[0]); err != nil {
 				return err
 			}
 			var body []byte
+			var err error
 			if file != "" && file != "-" {
 				body, err = os.ReadFile(file) // #nosec G304 -- operator-chosen file
 			} else {
@@ -101,24 +71,12 @@ func newAutomationSetCommand(configDir *string) *cobra.Command {
 			if len(bytes.TrimSpace(body)) == 0 {
 				return fmt.Errorf("the script is empty, so automation %q was not changed; to delete it run: fleet automation rm %s", args[0], args[0])
 			}
-			_, statErr := os.Lstat(path)
-			if err := os.MkdirAll(automationDir(*configDir), 0o700); err != nil {
-				return err
-			}
-			out, err := core.CreateAtomicLocalFile(path, 0o600)
+			details, err := core.SaveAutomation(*configDir, args[0], body)
 			if err != nil {
 				return err
 			}
-			defer out.Abort()
-			if _, err := out.File().Write(body); err != nil {
-				return err
-			}
-			if err := out.Commit(); err != nil {
-				return err
-			}
-			// New shells run this script, so its changes are on record: by
-			// checksum, since the text may hold secrets.
-			auditLocal(*configDir, "automation.set", args[0], fmt.Sprintf("bytes=%d sha256=%x replaced=%t", len(body), sha256.Sum256(body), statErr == nil))
+			// New shells run this script, so its changes are on record.
+			auditLocal(*configDir, "automation.set", args[0], details)
 			fmt.Fprintf(cmd.OutOrStdout(), "stored automation %q (%d bytes)\n", args[0], len(body))
 			return nil
 		},
@@ -202,11 +160,7 @@ func newAutomationRemoveCommand(configDir *string) *cobra.Command {
 		Short:   "Delete a stored automation script",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			path, err := automationPath(*configDir, args[0])
-			if err != nil {
-				return err
-			}
-			if err := os.Remove(path); err != nil {
+			if err := core.RemoveAutomation(*configDir, args[0]); err != nil {
 				if os.IsNotExist(err) {
 					return fmt.Errorf("no automation named %q", args[0])
 				}

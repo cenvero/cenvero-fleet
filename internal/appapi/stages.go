@@ -278,7 +278,7 @@ func (a *API) handleServerAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Name, req.Address, req.User = strings.TrimSpace(req.Name), strings.TrimSpace(req.Address), cmp.Or(strings.TrimSpace(req.User), "root")
 	req.Port = cmp.Or(req.Port, 22)
-	agentPort := cmp.Or(a.app.Config.Runtime.DefaultAgentPort, 2222)
+	agentPort := a.app.DefaultAgentPort()
 	switch {
 	case req.Name == "" || req.Address == "":
 		badRequest(w, "a name and an address are required")
@@ -412,7 +412,7 @@ func (a *API) addServer(ctx context.Context, s *staged, req addRequest, isNew bo
 		}
 	}
 	e := &webui.AppError{Code: "no-answer", Message: "The agent was installed, but cannot be reached",
-		Hint: fmt.Sprintf("Allow port %d for this computer in the server's firewall, and in that of its provider.", cmp.Or(a.app.Config.Runtime.DefaultAgentPort, 2222))}
+		Hint: fmt.Sprintf("Allow port %d for this computer in the server's firewall, and in that of its provider.", a.app.DefaultAgentPort())}
 	if strings.Contains(strings.ToLower(err.Error()), "host key") {
 		e = &webui.AppError{Code: "host-key-changed", Message: "Another agent than the one before answers there", Hint: "Remove the server and add it again if you have set it up anew."}
 	}

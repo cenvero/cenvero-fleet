@@ -9,6 +9,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/cenvero/fleet/internal/helpers"
+	"github.com/cenvero/fleet/internal/userfile"
 )
 
 const legacyCompletionRC = "export A=1\n\n# cenvero-fleet:completion\nsource <(fleet completion bash)\nalias ll='ls -l'\n"
@@ -90,7 +93,7 @@ func TestRewriteUserFileKeepsACopyTheModeAndTheSymlink(t *testing.T) {
 		}
 	}
 	// A second rewrite in the same second does not replace the first copy.
-	if _, err := rewriteUserFile(rc, []byte(mustRead(t, rc)), []byte("x\n")); err != nil {
+	if _, err := userfile.Rewrite(rc, []byte(mustRead(t, rc)), []byte("x\n")); err != nil {
 		t.Fatal(err)
 	}
 	if kept := backupsOf(t, rc); len(kept) != 2 || mustRead(t, backup) != legacyCompletionRC {
@@ -105,7 +108,7 @@ func TestRewriteUserFileKeepsACopyTheModeAndTheSymlink(t *testing.T) {
 func TestRewriteUserFileLeavesAChangedFileAlone(t *testing.T) {
 	path := filepath.Join(t.TempDir(), ".zshrc")
 	mustWrite(t, path, "newer\n", 0o600)
-	if _, err := rewriteUserFile(path, []byte("older\n"), []byte("ours\n")); err == nil || !strings.Contains(err.Error(), "changed while") {
+	if _, err := userfile.Rewrite(path, []byte("older\n"), []byte("ours\n")); err == nil || !strings.Contains(err.Error(), "changed while") {
 		t.Fatalf("err = %v", err)
 	}
 	if got := mustRead(t, path); got != "newer\n" {
@@ -199,7 +202,7 @@ func TestSkillAgentsKeepsACopyModeAndSymlink(t *testing.T) {
 	if err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o644) {
 		t.Fatalf("mode %v, %v; want 0644", info.Mode(), err)
 	}
-	if got := mustRead(t, real); !strings.HasPrefix(got, "# Team rules\n\n"+agentsMarker) {
+	if got := mustRead(t, real); !strings.HasPrefix(got, "# Team rules\n\n"+helpers.AgentsMarker) {
 		t.Fatalf("rules.md = %q", got)
 	}
 	if kept := backupsOf(t, target); len(kept) != 1 || kept[0] != "# Team rules\n" {

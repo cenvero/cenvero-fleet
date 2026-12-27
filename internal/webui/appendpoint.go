@@ -395,6 +395,10 @@ func (s *Server) RedactPaths(servers []core.ServerRecord) func(string) string {
 // and holds none of them.
 func (s *Server) LocalFolder(path string) (string, error) { return s.cleanLocalTree(path) }
 
+// LocalPath checks a single file or folder of this computer: it is not one of the
+// controller's own.
+func (s *Server) LocalPath(path string) (string, error) { return s.cleanLocalWrite(path) }
+
 // IsProtected reports whether an error refuses a path because of what the
 // controller keeps there.
 func IsProtected(err error) bool { return err != nil && isProtectedErr(err) }

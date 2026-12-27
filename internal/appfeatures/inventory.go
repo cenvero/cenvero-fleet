@@ -73,7 +73,8 @@ func inventoryFeature() appapi.Extension {
 					return core.MergeInventory(inv, fresh)
 				})
 			}
-			r.Watch("inventory", core.InventoryPath(app.ConfigDir))
+			r.Watch("inventory", core.InventoryPath(app.ConfigDir), core.TagsPath(app.ConfigDir))
+			r.WatchNames("inventory", core.ServersPath(app.ConfigDir))
 			rows := func(servers []core.ServerRecord) []inventoryRow {
 				// A cache that is missing or broken is made anew.
 				if inv, err := core.LoadInventory(app.ConfigDir); err == nil {

@@ -303,19 +303,20 @@ func UpdateNotice(configDir, manifestURL, channel string, policy update.Policy, 
 // CLI command (or the next dashboard render) can surface the yellow update
 // notice even with no interactive activity. It logs once per newly-seen version.
 func (a *App) runUpdateChecker(ctx context.Context) {
-	if a.Config.Updates.Policy == update.PolicyDisabled {
-		return
-	}
 	var lastSeen string
 	check := func() {
-		latest := updateAvailable(a.ConfigDir, a.Config.ManifestURL, a.Config.Updates.Channel, a.Config.Updates.Policy, true)
+		cfg := a.liveConfig()
+		if cfg.Updates.Policy == update.PolicyDisabled {
+			return
+		}
+		latest := updateAvailable(a.ConfigDir, cfg.ManifestURL, cfg.Updates.Channel, cfg.Updates.Policy, true)
 		if latest != "" && latest != lastSeen {
 			lastSeen = latest
 			_ = a.AuditLog.Append(logs.AuditEntry{
 				Action:   "update.available",
 				Target:   "controller",
 				Operator: a.operator(),
-				Details:  fmt.Sprintf("%s available on channel %q (running %s); upgrade: %s", latest, a.Config.Updates.Channel, version.Version, UpgradeCommand()),
+				Details:  fmt.Sprintf("%s available on channel %q (running %s); upgrade: %s", latest, cfg.Updates.Channel, version.Version, UpgradeCommand()),
 			})
 		}
 	}
@@ -338,6 +339,9 @@ func isNewerVersion(candidate, current string) bool {
 	comparison, err := update.CompareSemVer(candidate, current)
 	return err == nil && comparison > 0
 }
+
+// OlderVersion reports whether a is an older version than b.
+func OlderVersion(a, b string) bool { return isNewerVersion(b, a) }
 
 // UpdateAgents is the stage of UpdateProgress after those of update.Apply, in
 // which the agents are updated.

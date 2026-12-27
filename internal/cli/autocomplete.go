@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/cenvero/fleet/internal/userfile"
 	"github.com/spf13/cobra"
 )
 
@@ -261,7 +262,7 @@ func dirIsWritable(dir string) bool {
 // removeMarkedBlock strips a `# <marker>` comment line plus the fleet lines that
 // follow it (the shape appendOnce writes), collapsing the surrounding blank
 // lines. When there was something to remove, it returns the name of the copy
-// kept of the file as it was (see rewriteUserFile).
+// kept of the file as it was (see userfile.Rewrite).
 //
 // The marker line must match exactly: "cenvero-fleet:completion" is a prefix of
 // the current "cenvero-fleet:completion-file" marker, and a substring match
@@ -269,7 +270,7 @@ func dirIsWritable(dir string) bool {
 // wrote are removed (each one mentions fleet), never the operator's own lines
 // that happen to follow without a blank line in between.
 func removeMarkedBlock(path, marker string) (backup string, err error) {
-	data, exists, err := readUserFile(path)
+	data, exists, err := userfile.Read(path)
 	if err != nil || !exists {
 		return "", err
 	}
@@ -305,5 +306,5 @@ func removeMarkedBlock(path, marker string) (backup string, err error) {
 	if strings.HasSuffix(string(data), "\n") && result != "" && !strings.HasSuffix(result, "\n") {
 		result += "\n"
 	}
-	return rewriteUserFile(path, data, []byte(result))
+	return userfile.Rewrite(path, data, []byte(result))
 }

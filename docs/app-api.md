@@ -11,6 +11,7 @@ interface only: everything they show and do goes through the fleet daemon on the
 - [Tasks](#tasks): `/api/app/tasks/...`
 - [Now and glance](#now-and-glance): what goes on, and the first page
 - [Tunnels](#tunnels), [Background jobs](#background-jobs), [Changes that go back](#changes-that-go-back), [Schedules](#schedules), [Ports](#ports)
+- [Notifications](#notifications), [Backups](#backups), [Templates](#templates), [Scripts](#scripts), [Agents](#agents), [New servers that connect to Fleet](#new-servers-that-connect-to-fleet), [Settings](#settings), [Helpers](#helpers)
 - [Shared endpoints](#shared-endpoints): the web console's handlers, `/api/...`
 - [Adding endpoints](#adding-endpoints)
 
@@ -151,7 +152,7 @@ Who answers, and what it can do.
   "os": "darwin",
   "arch": "arm64",
   "config_dir": "/Users/ada/Library/Application Support/Cenvero Fleet",
-  "features": ["alerts", "approvals", "copies", "drift", "events", "exec", "files", "glance", "guards", "health", "history", "insights", "inventory", "jobs", "keys", "log", "logs", "now", "overview", "ports", "rules", "runs", "schedules", "secrets", "server", "services", "syncs", "tags", "tasks", "terminal", "tokens", "transfers", "tunnels", "updates"],
+  "features": ["agents", "alerts", "approvals", "backups", "copies", "drift", "enroll", "events", "exec", "files", "glance", "guards", "health", "helpers", "history", "insights", "inventory", "jobs", "keys", "log", "logs", "notify", "now", "overview", "ports", "rules", "runs", "schedules", "scripts", "secrets", "server", "services", "settings", "syncs", "tags", "tasks", "templates", "terminal", "tokens", "transfers", "tunnels", "updates"],
   "controller": {"alias": "fleet", "default_mode": "direct", "metrics_poll_seconds": 60},
   "update": {"available": true, "current": "v3.0.0", "latest": "v3.1.0", "checked_at": "2026-12-26T09:50:00Z"},
   "busy": {"transfers": 0, "runs": 0, "terminals": 1, "exec": 0, "tasks": 0, "calls": 0}
@@ -187,7 +188,7 @@ second. A change made by another fleet process (a command in a terminal) shows u
 | `overview` | `/api/overview`, `/api/servers`, `/api/app/server` |
 | `insights` | `/api/app/insights` |
 | `history` | `/api/app/history` |
-| `alerts` | `/api/overview` (it lists the open alerts) |
+| `alerts` | `/api/app/alerts/list`, and `/api/overview` (it lists the open alerts) |
 | `approvals` | `/api/app/approvals` |
 | `runs` | `/api/runs` |
 | `exec` | `/api/app/exec` |
@@ -195,7 +196,7 @@ second. A change made by another fleet process (a command in a terminal) shows u
 | `transfers` | `/api/transfers` (progress itself comes from `/api/transfers/stream`) |
 | `terminals` | `/api/term` |
 | `updates` | `/api/app/updates` |
-| `config` | `/api/app/hello` |
+| `config` | `/api/app/hello`, `/api/app/alerts/limits` |
 | `now` | `/api/app/now` |
 | `glance` | `/api/app/glance`. At most once a second |
 | `tunnels` | `/api/app/tunnels/list`. Not when only the numbers of bytes change |
@@ -206,6 +207,8 @@ second. A change made by another fleet process (a command in a terminal) shows u
 | `secrets`, `tokens`, `rules`, `keys`, `tags` | `/list` of that feature. How often a token was used changes with `log` |
 | `log` | `/api/app/log/list` |
 | `health`, `inventory`, `drift`, `syncs` | `/list` of that feature, and `/api/app/health/doctor` |
+| `notify`, `backups`, `templates`, `scripts`, `settings`, `enroll` | `/list` of that feature |
+| `agents`, `helpers` | `/api/app/agents/list` and `/api/app/agents/auto`; `/api/app/helpers/agents` |
 
 Extensions add topics; ignore the ones you do not know.
 
@@ -398,12 +401,14 @@ Runs a command on several servers.
 | `timeout_s` | Optional, 1 to 86400. Without it the agent's own limit (10 minutes) applies |
 | `confirm` | Optional: the user agreed to a command the policy asks about |
 | `require_approval` | Optional: stage it for approval instead of running it |
+| `secrets` | Optional: `["TOKEN=@deploy-token"]` gives the command a [stored secret](#secrets) as a variable. A value itself is refused. It is hidden in the output |
+| `script` | Instead of `command`: the name of a [stored script](#scripts). The status has it as `script` |
 
 Answer: `{"id": "6f1c2a9e7d4b1f0c", "servers": ["web-01", "web-02"]}`.
 
 The command runs through `fleet exec`, one per server and up to 8 at once, so policy, approvals, redaction and audit are the same. Before anything
 starts: 403 `blocked` or 409 `confirm-required` (ask, then send it again with `"confirm": true`), 400 `unknown-server`, 429 `busy`
-when 8 of these are running already. Do not put secrets into `command`: it is recorded in the audit log, and other
+when 8 of these are running already. Do not put secrets into `command`, but name them in `secrets`: `command` is recorded in the audit log, and other
 accounts on this machine can see it while it runs.
 
 ### GET /api/app/exec
@@ -501,10 +506,28 @@ A request with an `ansible` member is for an Ansible run. It can be rejected her
 ### POST /api/app/alerts
 
 ```json
-{"ids": ["metrics-web-01-disk-warning"], "action": "suppress", "minutes": 120}
+{"ids": ["metrics-web-01-disk-warning"], "action": "later", "minutes": 120}
 ```
 
-`action` is `ack`, `suppress` (needs `minutes`, 1 to 43200) or `unsuppress`. Answer: `{"status": "ok"}`. 404 `not-found`.
+`action` is `ack`, `later` (needs `minutes`, 1 to 43200; also called `suppress`) or `unsuppress`. Answer: `{"status": "ok"}`. 404 `not-found`.
+
+### GET /api/app/alerts/list
+
+```json
+{"alerts": [{"id": "metrics-web-01-disk-warning", "server": "web-01", "severity": "warning", "metric": "disk", "title": "The disk of web-01 is nearly full", "detail": "86% used", "since": "2026-12-26T08:00:00Z", "last": "2026-12-26T09:58:00Z", "count": 118}]}
+```
+
+All of them, the urgent ones first and those put aside last. `metric` is `cpu`, `memory`, `disk` or `answer` (the server does not answer). `count` says how often it was seen, `seen` (optional)
+when somebody acknowledged it, and `until` (optional) when one that was put off comes back.
+
+### GET /api/app/alerts/limits, POST /api/app/alerts/limits
+
+```json
+{"cpu": {"warning": 80, "critical": 90}, "memory": {"warning": 85, "critical": 95}, "disk": {"warning": 85, "critical": 95}, "repeat_hours": 6, "usual": {"cpu": {"warning": 80, "critical": 90}}}
+```
+
+From how many percent on there is an alert, and after how many hours a [notification](#notifications) about the same alert comes again (0: never). `usual` has Fleet's own values for all four. `POST` needs the
+first four fields, and optionally `previous`: 409 `conflict` when they are others by now. They count from the next reading on.
 
 ### GET /api/app/updates
 
@@ -813,6 +836,7 @@ cannot be read, or about which nothing is known yet, is left out.
   "tokens": {"total": 3},
   "rules": {"never": 4, "ask": 3, "hide": 2},
   "keys": {"algorithm": "mldsa44-ed25519", "post_quantum": true, "since": "2026-11-02T08:00:00Z"},
+  "backup": {"last": "2026-12-26T02:00:00Z", "bytes": 48000000},
   "notify": {"targets": 1},
   "templates": {"total": 4},
   "scripts": {"total": 5},
@@ -820,7 +844,7 @@ cannot be read, or about which nothing is known yet, is left out.
 }
 ```
 
-`tags` counts the servers for each value of a tag. `as_of` of `schedules` is the oldest answer of a server.
+`tags` counts the servers for each value of a tag. `as_of` of `schedules` is the oldest answer of a server. `backup` is `{}` before the first one, and has `error` when the last scheduled one could not be made.
 
 ## Tunnels
 
@@ -1349,6 +1373,184 @@ Deletions come first, at most 500 files are listed. `held` (optional): why the d
 
 `?id=ID`. `allow` lets the deletions through that are held now, once; 409 `conflict` when there are none. `stop` ends it for good and leaves all files as they are: `{"status": "ok"}`. The others answer `{"sync": {...}}`.
 
+## Notifications
+
+Where Fleet sends a message when something happens (`fleet notify`). An address lets anybody who has it write there, so it can be replaced, but no endpoint gives it back.
+
+### GET /api/app/notify/list
+
+```json
+{"targets": [{"id": "k3v9q2mxw7ab", "kind": "slack", "shown": "hooks.slack.com/…", "events": ["offline", "job-failed"], "internal": false, "signed": false}],
+ "events": [{"id": "offline", "title": "A server stops answering"}]}
+```
+
+`kind` is `slack` or `webhook`. `internal`: the address may be inside your own network. `signed`: messages carry a signature. `events` at the end are all there are, in the order to show them.
+
+### POST /api/app/notify/save
+
+`{"kind": "webhook", "url": "https://...", "events": ["offline"], "internal": false, "secret": "..."}` adds one; with `id` it changes that one. Then `url` and `secret` stay what they are when they are left out,
+`kind` cannot change, and `"unsigned": true` takes the secret away. A secret has 16 characters or more and is for `webhook` only. Answer: `{"target": {...}}`. 409 `exists` when the address has messages already.
+
+### POST /api/app/notify/test, POST /api/app/notify/remove
+
+`?id=ID`. `test` sends a message now and answers `{"arrived": true}`, or `{"arrived": false, "error": "..."}`.
+
+## Backups
+
+A backup holds the whole controller, with its keys and secrets. Its file can be read by you alone.
+
+### GET /api/app/backups/list
+
+```json
+{"backups": [{"file": "/Users/ada/.cenvero-fleet-backups/fleet-backup-20261226-020000.tar.gz", "created": "2026-12-26T02:00:00Z", "bytes": 48000000, "scheduled": true}],
+ "schedule": {"every": "day", "keep": 7, "folder": "/Users/ada/.cenvero-fleet-backups", "next": "2026-12-27T02:00:00Z"}, "making": false}
+```
+
+The newest first: those Fleet has made, also with `fleet backup`, and whose file is there. A restore keeps the list. `schedule.every` is `day`, `week` or empty for never, and `error` (optional) says why the last one could not be made; it is tried again
+every hour. `making`: one is being made now.
+
+### POST /api/app/backups/make
+
+`{"folder": "/Users/ada/Backups"}`, or `{}` for the usual folder beside the controller's. Answer: `{"backup": {...}}`, or `{"making": true}` when it takes longer than 25 seconds; the list has it in the end.
+409 `conflict` while one is being made, 403 `forbidden` for a folder of the controller itself.
+
+### GET /api/app/backups/check
+
+`?file=PATH` looks into any file, without unpacking it: `{"created": "...", "bytes": 48000000, "version": "v3.0.0", "alias": "fleet", "servers": 12, "keys": true, "secrets": true}`.
+`problem` (optional) says why this Fleet cannot restore it. 400 `bad-request` when it is no backup, or damaged. To restore one, stop the daemon and run `fleet config restore`.
+
+### POST /api/app/backups/schedule
+
+`{"every": "day", "keep": 7, "folder": ""}`. The background helper makes them, whether or not the daemon runs, and deletes its own oldest ones beyond `keep`. It never deletes one that a person made. A folder on a disk that is not
+connected is an `error`, and is not made anew in its place.
+
+### POST /api/app/backups/remove
+
+`?file=PATH` deletes a backup of the list. 404 `not-found` for every other file.
+
+## Templates
+
+What a kind of server needs: open ports, firewall rules and services to look after (`fleet template`).
+
+### GET /api/app/templates/list, GET /api/app/templates/template
+
+`{"templates": [{"name": "web", "description": "Web server basics", "services": 2, "ports": [80, 443], "rules": 0, "used_by": ["web-01"]}]}`. `error` (optional) says why one cannot be read.
+
+`template?name=web` answers `{"template": {"name": "web", "description": "...", "services": [{"name": "nginx", "critical": true, "log_path": "/var/log/nginx/access.log", "action": "restart"}], "ports": [80, 443], "rules": [], "firewall": true}}`.
+`firewall` switches it on or off, and is left out when it stays as it is. `action` is `start`, `stop` or `restart`.
+
+### POST /api/app/templates/save, POST /api/app/templates/remove
+
+`save` takes these fields, and `"new": true` (409 `exists` instead of replacing one) or `previous`, the template as the app read it (409 `conflict` when it is another by now). `remove?name=web` leaves the servers as they are.
+
+### POST /api/app/templates/plan, POST /api/app/templates/apply
+
+`{"name": "web", "server": "web-01"}`. `plan` asks the server what it has, and changes nothing: `{"steps": [{"title": "Open port 80", "state": "same"}, {"title": "Look after the service nginx", "state": "new"}], "changes": 1}`.
+
+`apply` asks first with what changes in `conditions`; send `"confirmed": true` after the user agreed. 409 `lockout` when Fleet would lose the server; 502 `failed` when a step fails. What was done before stays.
+
+## Scripts
+
+What `fleet automation` keeps.
+
+### GET /api/app/scripts/list, GET /api/app/scripts/script
+
+`{"scripts": [{"name": "backup-postgres", "title": "Back up PostgreSQL", "lines": 14, "changed": "2026-12-20T09:00:00Z"}]}`. `title` is the first comment, if there is one. `script?name=` answers `{"script": {...}}` with its `text`.
+
+### POST /api/app/scripts/save, POST /api/app/scripts/remove
+
+`{"name": "backup-postgres", "text": "...", "new": true}`, at most 256 KiB. `new` never replaces one: 409 `exists`. `previous` is the text as the app read it: 409 `conflict` when it is another by now. `remove` takes `{"name"}`.
+
+### POST /api/app/scripts/run
+
+`{"name": "backup-postgres", "servers": ["db-01"], "secrets": ["PGPASSWORD=@db-password"]}`, also with `expr`, `all`, `timeout_s` and `confirmed`. It is started like [a command](#post-apiappexec), with the same answer and refusals, and followed with
+`/api/app/exec/stream`. At most 16 KiB, for `sh` or, with such a first line, `bash`; 501 `unsupported` for another language.
+
+## Agents
+
+The agents on the servers, and whether they have this Fleet's version.
+
+### GET /api/app/agents/list
+
+`{"version": "v3.0.0", "agents": [{"server": "web-01", "version": "v2.7.0", "state": "old", "seen": "2026-12-26T09:58:00Z"}]}`. `state` is `current`, `old`, `newer`, `waiting` (the new one is there, and runs once somebody starts it again) or `unknown`.
+`offline` is true for a server that does not answer.
+
+### POST /api/app/agents/update
+
+`{"servers": ["web-01", "web-02"], "at_once": 1}`, or `"all": true`. It asks first; send `"confirmed": true`. Answer: `{"id"}`, and `GET /api/app/agents/stream?id=ID` or `GET /api/app/agents/update?id=ID` say how far it is, in one of the [stages](#stages), `agents`.
+
+- One server after the other, or up to 8 with `at_once`. The next ones follow when those before are back with the new version. After the first failure the rest is left alone: the result is `partial`, and `details` says what became of each.
+- A server that does not answer stops nothing. An agent that is newer than this Fleet stays.
+- 409 `conflict` while one runs. A round that was started in a terminal, or by itself, ends it with `conflict` too. 501 `unsupported` in a development build.
+
+### GET /api/app/agents/auto, POST /api/app/agents/auto
+
+`{"enabled": true, "updates": true, "running": false, "next": "2026-12-26T11:00:00Z", "last": {"at": "2026-12-26T10:00:00Z", "updated": 2, "current": 10, "failed": 0, "left": 0, "failed_on": []}}`: what Fleet does by itself every hour.
+With `updates` false it does not update, and `why` (optional) says why. `POST` takes `{"enabled": false}` and answers the same.
+
+## New servers that connect to Fleet
+
+For a server that Fleet cannot reach, such as one behind a firewall: it connects to Fleet, and shows a code the first time.
+
+### POST /api/app/enroll/start
+
+`{"name": "web-09", "address": "fleet.example.com", "hours": 24}`. `address` is where the server finds this computer, with or without a port; left out, it is an address of this computer.
+
+```json
+{"server": "web-09", "code": "...", "until": "2026-12-27T10:00:00Z", "controller": "fleet.example.com:9443", "fingerprint": "SHA256:...",
+ "line": "f=$(mktemp) && echo H4sI... | base64 -d | gzip -d >\"$f\" && $(command -v sudo) sh \"$f\"; rm -f \"$f\"", "script": "#!/bin/sh\n...", "by_hand": "sudo fleet-agent reverse ..."}
+```
+
+- **`code` is shown once, and good once.** It is in none of the other fields: `line` asks for it on the terminal of the new server. So it is in no history, no list of processes and no address.
+- `line` is `script`, packed. It is for Linux with systemd: it downloads the agent of this version, compares it with the sum from the signed list of releases, and installs it. When there is none, `note` says why, and only
+  `by_hand` is left: for a computer that has the agent already, with the code in the file it names.
+- For a server of the list whose agent was here before it asks first: 409 `confirm-required`, then `"confirmed": true`. A new code replaces the last one. 409 `exists` for a server that Fleet connects to.
+- 409 `conflict` when only this computer can reach Fleet: change the setting `listen-address`, and start the daemon again.
+
+### GET /api/app/enroll/list, POST /api/app/enroll/cancel
+
+`{"servers": [{"server": "web-09", "state": "waiting", "until": "2026-12-27T10:00:00Z"}], "listening": true, "port": 9443, "addresses": ["192.0.2.10"]}`. `state` is `waiting`, `expired` or `arrived`, with `arrived` as the time, for a day.
+`addresses` are those of this computer, for `start`; `listening` is false when others cannot reach it.
+
+`cancel?name=web-09` takes the code back. A server that was never here leaves the list of servers too.
+
+## Settings
+
+The settings of `config.toml` that a person may want to change, those of `fleet config set`.
+
+### GET /api/app/settings/list
+
+```json
+{"settings": [{"key": "metrics-interval", "section": "Servers", "title": "Measure servers", "help": "How often Fleet asks every server ...", "kind": "choice", "value": "1m", "default": "1m",
+  "choices": [{"value": "30s", "title": "Every 30 seconds"}, {"value": "1m", "title": "Every minute"}], "restart": true}]}
+```
+
+- They are in the order to show, those of a `section` together. `kind` is `switch` (`value` is true or false), `number` (with `min` and `max`), `text` or `choice`.
+- `restart` (optional): it counts only once the daemon has been started again. All others count at once.
+- `warning` (optional): what to know before it is changed.
+
+Rules, limits of alerts, notifications and the schedule of backups are not in it: they have endpoints of their own.
+
+### POST /api/app/settings/save
+
+`{"key": "metrics-interval", "value": "5m", "previous": "1m"}`. Answer: `{"setting": {...}, "restart": true}`; `restart` says that this change needs one.
+
+- 400 `bad-request` for a value it cannot have, 409 `conflict` when it is not `previous` any more.
+- 409 `confirm-required` with the warning before `app.enabled` is switched off, after which no app can connect, and before `listen-address` lets other computers in. Send `"confirmed": true` after the user agreed.
+
+## Helpers
+
+Coding agents on this computer, and whether they know how to use Fleet (`fleet skill`).
+
+### GET /api/app/helpers/agents
+
+`{"agents": [{"id": "claude", "name": "Claude Code", "found": true, "state": "current", "files": ["/Users/ada/.claude/commands/fleet.md"]}]}`. `found`: the program is on this computer. `state` is `none`, `current`, `old` (as an earlier Fleet has written it)
+or `changed` (somebody has changed a file, or it is not Fleet's).
+
+### POST /api/app/helpers/install, POST /api/app/helpers/remove
+
+`{"id": "claude"}` writes or deletes `files`, and nothing else. When somebody has changed one, nothing is done and it is 409 `confirm-required`; with `"confirmed": true` a copy is kept beside each. Answer: `{"status": "ok", "copies": []}`.
+
 ## Shared endpoints
 
 These are the web console's own handlers. Parameters are in the query string unless stated otherwise. All
@@ -1600,8 +1802,11 @@ appapi.Extension{
 ```
 
 `Extension.Wanted` says that something is to go on before an app connects, such as tunnels that are kept. `Registrar.ShowNow` and
-`ShowGlance` add to [now and glance](#now-and-glance); `follows` in `events.go` lists the topics that stand for them. `Registrar.Refused` and `Policy`
+`ShowGlance` (or `ShowGlanceAs`, under another name) add to [now and glance](#now-and-glance); `follows` in `events.go` lists the topics that stand for them. `Registrar.Refused` and `Policy`
 apply the command policy, `Failed` answers with an error.
+
+`Watch` looks at files, or at all of a folder. `WatchNames` only at which files a folder has: the records of the servers are written with every reading, so a list
+that shows their names uses that.
 
 `Registrar.Notify` reports a change made in the daemon itself, `Registrar.Context` ends when the daemon stops, and
 `Registrar.FleetCommand` builds a fleet command whose audit entries name the app. `appapi.WriteError`, `ReadJSON` and

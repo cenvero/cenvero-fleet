@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/cenvero/fleet/internal/core"
@@ -61,6 +62,8 @@ func TestChangesByOtherProcessesAreSeen(t *testing.T) {
 	h.addServer(t, core.ServerRecord{Name: "web"})
 	extra := filepath.Join(t.TempDir(), "extension.json")
 	h.events.watch("extension", extra)
+	names := t.TempDir()
+	h.events.watchNames("names", names)
 	stream, _, ok := h.events.join()
 	if !ok {
 		t.Fatal("could not join")
@@ -101,6 +104,21 @@ func TestChangesByOtherProcessesAreSeen(t *testing.T) {
 	}
 	if got := look(); !slices.Equal(got, []string{"extension"}) {
 		t.Errorf("an extension's file: %v", got)
+	}
+	one := filepath.Join(names, "one")
+	for i, want := range [][]string{{"names"}, nil, {"names"}} { // it comes, is written again, and goes
+		var err error
+		if i < 2 {
+			err = os.WriteFile(one, []byte(strings.Repeat("x", i+1)), 0o600)
+		} else {
+			err = os.Remove(one)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := look(); !slices.Equal(got, want) {
+			t.Errorf("names, step %d: %v", i, got)
+		}
 	}
 	h.events.leave(stream)
 	if h.events.look() {
