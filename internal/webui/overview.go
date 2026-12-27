@@ -84,10 +84,12 @@ type overviewAlert struct {
 }
 
 type overviewPayload struct {
-	GeneratedAt      time.Time        `json:"generated_at"`
-	Summary          overviewSummary  `json:"summary"`
-	Servers          []overviewServer `json:"servers"`
-	Alerts           []overviewAlert  `json:"alerts"`
+	GeneratedAt time.Time        `json:"generated_at"`
+	Summary     overviewSummary  `json:"summary"`
+	Servers     []overviewServer `json:"servers"`
+	Alerts      []overviewAlert  `json:"alerts"`
+	// AlertLimits are the readings from which a metric is an alert.
+	AlertLimits      core.AlertLimits `json:"alert_limits"`
 	AlertsRestricted bool             `json:"alerts_restricted,omitempty"`
 	TagsRestricted   bool             `json:"tags_restricted,omitempty"`
 	// AlertsError and TagsError say why alerts or tags are missing although
@@ -188,7 +190,7 @@ func (s *Server) buildOverview() (overviewPayload, int, error) {
 	}
 	redact := s.pathRedactor(servers)
 	now := time.Now().UTC()
-	out := overviewPayload{GeneratedAt: now, Servers: make([]overviewServer, 0, len(servers)), Alerts: []overviewAlert{}}
+	out := overviewPayload{GeneratedAt: now, Servers: make([]overviewServer, 0, len(servers)), Alerts: []overviewAlert{}, AlertLimits: s.app.AlertLimits()}
 
 	var tags map[string]map[string]string
 	if s.authorize("tag") == nil {

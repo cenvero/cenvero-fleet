@@ -149,6 +149,15 @@ type DashboardLogSource struct {
 	LogPath string `json:"log_path"`
 }
 
+// AlertLimits are the readings from which there is an alert, as config.toml has
+// them now: a dashboard stays open while they change.
+func (a *App) AlertLimits() AlertLimits {
+	if cfg, ok := a.diskConfigNow(); ok {
+		return cfg.Alerts.Whole()
+	}
+	return a.Config.Alerts.Whole()
+}
+
 // DashboardSnapshot returns the classic dashboard snapshot with the default
 // bounds.
 func (a *App) DashboardSnapshot() (DashboardSnapshot, error) {
@@ -219,13 +228,9 @@ func (a *App) DashboardData(opts DashboardOptions) (DashboardData, error) {
 		summary.OfflineServers++
 	}
 
-	cfg, ok := a.diskConfigNow() // a dashboard stays open while limits change
-	if !ok {
-		cfg = a.Config
-	}
 	return DashboardData{
 		DashboardSnapshot: DashboardSnapshot{
-			AlertLimits:       cfg.Alerts.Whole(),
+			AlertLimits:       a.AlertLimits(),
 			Status:            status,
 			Summary:           summary,
 			Servers:           servers,

@@ -4070,12 +4070,16 @@ function renderAlertBadge() {
   $("#tab-overview").setAttribute("aria-label", "Fleet" + (n ? ", " + plural(n, "open alert") : ""));
 }
 
-function metricClass(v) { return v >= 90 ? "crit" : v >= 75 ? "warn" : ""; }
+// metricClass colours a reading by the limits of its alerts (cpu, memory or disk).
+function metricClass(v, metric) {
+  const limit = ov.data && ov.data.alert_limits && ov.data.alert_limits[metric];
+  return !limit ? "" : v >= limit.critical ? "crit" : v >= limit.warning ? "warn" : "";
+}
 
-function meter(label, value) {
+function meter(label, metric, value) {
   if (value === undefined || value === null || isNaN(value)) return h("span", { class: "muted", text: "—" });
   const v = Math.max(0, Math.min(100, value));
-  const fill = h("span", { class: "bar-fill " + metricClass(v) });
+  const fill = h("span", { class: "bar-fill " + metricClass(value, metric) });
   fill.style.width = v.toFixed(1) + "%";
   return h("div", { class: "meter", role: "meter", "aria-label": label, "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.round(v)), "aria-valuetext": Math.round(v) + "%" },
     h("div", { class: "bar" }, fill), h("span", { class: "meter-val", text: Math.round(v) + "%" }));
@@ -4205,9 +4209,9 @@ function renderOverview() {
         h("span", { class: "srv-sub", text: [s.address, s.agent_version ? "agent " + s.agent_version : ""].filter(Boolean).join(" · ") || "—", title: s.last_error || "" }))),
       h("td", { class: "c-mode", "data-label": "Mode", text: s.mode || "—" }),
       h("td", { class: "c-os", "data-label": "OS", text: s.os ? s.os + (s.arch ? "/" + s.arch : "") : "—" }),
-      h("td", { class: "c-metric", "data-label": "CPU" }, meter(s.name + " CPU", m ? m.cpu_percent : null)),
-      h("td", { class: "c-metric", "data-label": "Memory" }, meter(s.name + " memory", m ? m.memory_percent : null)),
-      h("td", { class: "c-metric", "data-label": "Disk" }, meter(s.name + " disk", m ? m.disk_percent : null)),
+      h("td", { class: "c-metric", "data-label": "CPU" }, meter(s.name + " CPU", "cpu", m ? m.cpu_percent : null)),
+      h("td", { class: "c-metric", "data-label": "Memory" }, meter(s.name + " memory", "memory", m ? m.memory_percent : null)),
+      h("td", { class: "c-metric", "data-label": "Disk" }, meter(s.name + " disk", "disk", m ? m.disk_percent : null)),
       h("td", { class: "c-seen", "data-label": "Last seen", title: fmtDateFull(s.last_seen) + (s.last_error ? "\n" + s.last_error : ""), text: fmtRelative(s.last_seen) }),
       h("td", { class: "c-tags", "data-label": "Tags" }, tags.length ? h("div", { class: "tags" }, tags.map(([k, v]) => h("span", { class: "tag" }, h("b", { text: k }), "=" + v))) : h("span", { class: "muted", text: d.tags_restricted || d.tags_error ? "—" : "No tags" })),
       alertsCell,
@@ -4277,7 +4281,7 @@ function openServerInFiles(name) {
 const NO_METRICS = "No metrics yet. The daemon (fleet start) collects them.";
 const NO_READING = "The agent could not read this value.";
 
-function ring(label, value, noValue = NO_READING) {
+function ring(label, metric, value, noValue = NO_READING) {
   const has = value !== undefined && value !== null && !isNaN(value);
   const v = has ? Math.max(0, Math.min(100, value)) : 0;
   const r = 21, c = 2 * Math.PI * r;
@@ -4291,7 +4295,7 @@ function ring(label, value, noValue = NO_READING) {
     return el;
   };
   const track = mk("ring-track");
-  const fill = mk("ring-fill " + metricClass(v));
+  const fill = mk("ring-fill " + metricClass(value, metric));
   fill.setAttribute("stroke-dasharray", c.toFixed(2));
   fill.setAttribute("stroke-dashoffset", (c * (1 - v / 100)).toFixed(2));
   fill.setAttribute("transform", "rotate(-90 26 26)");
@@ -4319,7 +4323,7 @@ function serverCard(s, d) {
     h("div", { class: "srv-card-title" },
       h("h3", { text: s.name }),
       h("p", { class: "srv-card-sub", title: s.last_error || null, text: [s.address, s.os ? s.os + (s.arch ? "/" + s.arch : "") : "", s.mode].filter(Boolean).join(" · ") })),
-    h("div", { class: "rings" }, [["CPU", m.cpu_percent], ["Memory", m.memory_percent], ["Disk", m.disk_percent]].map(([k, v]) => ring(k, v, s.metrics ? NO_READING : NO_METRICS))),
+    h("div", { class: "rings" }, [["CPU", "cpu", m.cpu_percent], ["Memory", "memory", m.memory_percent], ["Disk", "disk", m.disk_percent]].map(([k, metric, v]) => ring(k, metric, v, s.metrics ? NO_READING : NO_METRICS))),
     tags.length ? h("div", { class: "tags" }, tags.map(([k, v]) => h("span", { class: "tag" }, h("b", { text: k }), "=" + v))) : null,
     h("footer", { class: "srv-card-foot" },
       h("span", { class: "srv-seen", title: fmtDateFull(s.last_seen), text: s.last_seen ? "Seen " + fmtRelative(s.last_seen) : "Never seen" }),
@@ -6795,7 +6799,7 @@ function renderServerPage(name) {
     s.last_error ? callout("warn", "alert", h("p", { text: s.last_error })) : null,
     h("div", { class: "srv-detail" + (s.metrics ? " with-rings" : "") },
       h("dl", { class: "kv" }, facts.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", null, v)])),
-      s.metrics ? h("div", { class: "rings" }, ring("CPU", m.cpu_percent), ring("Memory", m.memory_percent), ring("Disk", m.disk_percent)) : null),
+      s.metrics ? h("div", { class: "rings" }, ring("CPU", "cpu", m.cpu_percent), ring("Memory", "memory", m.memory_percent), ring("Disk", "disk", m.disk_percent)) : null),
     tags.length ? h("div", { class: "tags" }, tags.map(([k, v]) => h("span", { class: "tag" }, h("b", { text: k }), "=" + v))) : null,
     h("section", { class: "block" }, h("h2", { class: "block-title", text: "Manage" }), h("div", { class: "srv-actions" }, actions))));
 }

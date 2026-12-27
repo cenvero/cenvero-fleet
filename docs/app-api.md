@@ -1589,7 +1589,8 @@ The fleet as last seen by the daemon. It contacts no server.
   ],
   "alerts": [
     {"id": "metrics-web-02-collect-failed", "server": "web-02", "severity": "critical", "code": "metrics.collect.failed", "message": "metrics collection failed for web-02: connection refused", "created_at": "2026-12-26T09:42:00Z", "updated_at": "2026-12-26T10:00:00Z", "occurrences": 18}
-  ]
+  ],
+  "alert_limits": {"cpu": {"warning": 80, "critical": 90}, "memory": {"warning": 85, "critical": 95}, "disk": {"warning": 85, "critical": 95}}
 }
 ```
 
@@ -1598,6 +1599,7 @@ The fleet as last seen by the daemon. It contacts no server.
   Agents before v3 do not send it.
 - `mode`: `direct` or `reverse`. Optional: `address`, `os`, `arch`, `node`, `agent_version`, `last_seen`, `last_error`, `metrics`, `tags`.
 - In `metrics` a missing percentage means "unknown", not 0.
+- `alert_limits` are the readings, in percent, from which there is an alert; colour a reading by them.
 - `alerts` are the open ones: neither acknowledged nor suppressed. `alerts_error` and `tags_error` (optional) say why alerts or tags are missing.
 
 ### GET /api/servers
@@ -1795,7 +1797,8 @@ seconds, and what is typed meanwhile can be lost.
 ### GET /api/term/stream (stream)
 
 `?id=ID&after=SEQ`. `event: data`: `data:` is the output in base64 (not JSON), `id:` the position to go on from. `event: exit` with the session comes last. A session keeps the last 1 MiB of what it has sent, for a
-stream that comes back. What is not sent yet is never dropped: when 1 MiB of that waits, also because nobody watches, the program on the server waits too. A session
+stream that comes back. While somebody watches, nothing is dropped: when 1 MiB waits to be sent, the program on the
+server waits too. While nobody does, the program goes on, and who comes back gets what was not sent yet, at most the newest 8 MiB. A session
 that nobody watches is closed after 15 minutes. At most 4 streams per session.
 
 ### POST /api/term/input, POST /api/term/resize, POST /api/term/close

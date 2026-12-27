@@ -57,10 +57,17 @@ const errTerminalOff = "the Terminal view is off in this console. To turn it on,
 const (
 	maxTermSessions = 8
 	// maxTermScrollback is how many bytes of the output that was sent are kept for
-	// streams that come back, and how many may wait to be sent: beyond that the
-	// program waits, as for a terminal that is not read, so that nothing is lost.
-	maxTermScrollback  = 1 << 20
-	maxTermChunks      = 20000    // and at most this many chunks of either
+	// streams that come back, and how many may wait to be sent while somebody
+	// watches: beyond that the program waits, as for any terminal that is read
+	// slowly, so that nothing is lost.
+	maxTermScrollback = 1 << 20
+	maxTermChunks     = 20000 // and at most this many chunks of either
+	// maxTermUnwatched is how many bytes wait while nobody watches. The program goes
+	// on then, and the oldest gives way: a long build must not stop because somebody
+	// closed a window. It is more than can be on its way from a shell that has
+	// exited (4 MiB with the agent, 2 with the connection, 1 here), so of that
+	// nothing is lost.
+	maxTermUnwatched   = 8 << 20
 	maxTermFrame       = 64 << 10 // bytes of output in one event
 	maxTermInputBytes  = 64 << 10
 	termDefaultCols    = 120
@@ -125,6 +132,9 @@ type termSession struct {
 	watchers  map[*termWatcher]struct{}
 	unwatched time.Time
 	seen      uint64
+	// watched: somebody has been here. The first one is on its way, so output waits
+	// for that too.
+	watched bool
 	// taken is the last chunk that any stream has begun to send. It does not change
 	// any more, nor do those before it.
 	taken uint64
@@ -225,15 +235,16 @@ func (t *termSession) sentLocked() (chunks, bytes int) {
 	return chunks, bytes
 }
 
-// appendOutput adds output for the streams, once they have sent enough of what was
-// there before. When stop is closed the session ends, and nobody is waited for.
+// appendOutput adds output for the streams. While somebody watches, it waits until
+// enough of what was there before has been sent; otherwise the oldest gives way.
+// When stop is closed the session ends, and nobody is waited for.
 func (h *termHub) appendOutput(t *termSession, p []byte, stop <-chan struct{}) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	var sent, sentBytes int
 	for waiting := true; waiting; {
 		sent, sentBytes = t.sentLocked()
-		if t.bytes-sentBytes < maxTermScrollback && len(t.chunks)-sent < maxTermChunks {
+		if t.watched && len(t.watchers) == 0 || t.bytes-sentBytes < maxTermScrollback && len(t.chunks)-sent < maxTermChunks {
 			break
 		}
 		changed := t.changed
@@ -252,9 +263,12 @@ func (h *termHub) appendOutput(t *termSession, p []byte, stop <-chan struct{}) {
 		t.chunks = append(t.chunks, termChunk{seq: t.nextSeq, data: append([]byte(nil), p...)})
 	}
 	t.bytes += len(p)
-	for sent > 0 && (sentBytes > maxTermScrollback || sent > maxTermChunks) || t.bytes > 2*maxTermScrollback+len(p) {
+	for sent > 0 && (sentBytes > maxTermScrollback || sent > maxTermChunks) || t.bytes-sentBytes > maxTermUnwatched {
 		n := len(t.chunks[0].data)
-		t.bytes, sentBytes, sent = t.bytes-n, sentBytes-n, sent-1
+		t.bytes -= n
+		if sent > 0 {
+			sent, sentBytes = sent-1, sentBytes-n
+		}
 		t.chunks[0] = termChunk{}
 		t.chunks = t.chunks[1:]
 	}
@@ -662,7 +676,7 @@ func (s *Server) handleTermStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	watcher := &termWatcher{after: after}
-	t.watchers[watcher] = struct{}{}
+	t.watchers[watcher], t.watched = struct{}{}, true
 	h.mu.Unlock()
 	defer func() {
 		h.mu.Lock()

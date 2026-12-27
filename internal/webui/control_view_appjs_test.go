@@ -244,3 +244,35 @@ done();
 		t.Fatal("the wizard must decide whether to offer removal with wizardCreatedServer")
 	}
 }
+
+// A reading is amber from the warning of its alerts on, and red from what is
+// critical, for each metric by its own limits.
+func TestAppJSMetersFollowTheLimitsOfAlerts(t *testing.T) {
+	t.Parallel()
+	src := appJSSource(t)
+	stubs := `
+const ov = { data: { alert_limits: { cpu: { warning: 40, critical: 60 }, disk: { warning: 95, critical: 98 } } } };
+const NO_READING = "", SVGNS = "";
+const drawn = [];
+function h(tag, attrs) { if (attrs && attrs.class) drawn.push(attrs.class); return { style: {} }; }
+const document = { createElementNS() { return { setAttribute(k, v) { if (k === "class") drawn.push(v); }, append() {} }; } };
+const has = (name) => drawn.splice(0).map((c) => c.trim()).includes(name);
+`
+	scenario := `
+check([39.9, 40, 59.9, 60].map((v) => metricClass(v, "cpu")), ["", "warn", "warn", "crit"], "the processor");
+check([90, 95, 98].map((v) => metricClass(v, "disk")), ["", "warn", "crit"], "the disk");
+check([metricClass(99, "memory"), metricClass(null, "cpu"), metricClass(undefined, "cpu")], ["", "", ""], "nothing known");
+meter("a", "cpu", 61); check(has("bar-fill crit"), true, "a bar");
+meter("a", "disk", 61); check(has("bar-fill"), true, "a bar below its limits");
+ring("a", "cpu", 41); check(has("ring-fill warn"), true, "a ring");
+ov.data = null;
+check(metricClass(99, "cpu"), "", "before anything is loaded");
+done();
+`
+	runAppJSScenario(t, "meters", appJSCheckHelpers, stubs, appJSFunction(t, src, "metricClass"), appJSFunction(t, src, "meter"), appJSFunction(t, src, "ring"), scenario)
+	for _, use := range regexp.MustCompile(`\b(?:meter|ring)\((?:s\.name \+ )?"[^)]*`).FindAllString(src, -1) {
+		if !regexp.MustCompile(`"(cpu|memory|disk)"`).MatchString(use) {
+			t.Errorf("no limits for %s", use)
+		}
+	}
+}
