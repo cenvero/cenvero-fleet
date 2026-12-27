@@ -142,15 +142,23 @@ public static class Mapping
 public static class Wording
 {
     /// <summary>
-    /// What happened to files, with their names instead of whole paths:
-    /// "/srv/a.txt -> /srv/b.txt" is "a.txt to b.txt". The reason of a failure, after a colon, is left out.
+    /// A detail for one line. Of a path only the end says something there: "/srv/shop/a.conf" is
+    /// "a.conf", and of a copy it is where the file is now. The reason of a failure stays.
     /// </summary>
-    public static string FileNames(string detail)
+    public static string Brief(string detail)
     {
-        var end = detail.IndexOf(": ", StringComparison.Ordinal);
-        var paths = end < 0 ? detail : detail[..end];
-        static string Name(string path) => path.TrimEnd('/', '\\') is { Length: > 0 } whole ? whole[(whole.LastIndexOfAny(['/', '\\']) + 1)..] : path;
-        return string.Join(" to ", paths.Split(" -> ").Select(Name).Distinct());
+        var line = detail.ReplaceLineEndings(" ");
+        static bool OnDrive(string text) => text.Length > 2 && char.IsAsciiLetter(text[0]) && text[1] == ':' && (text[2] is '\\' or '/');
+        static bool IsPath(string text) => text.StartsWith('/') || OnDrive(text);
+        if (!IsPath(line)) return line;
+        const string To = " -> ";
+        if (line.IndexOf(To, StringComparison.Ordinal) is >= 0 and var at && IsPath(line[(at + To.Length)..])) return Brief(line[(at + To.Length)..]);
+        // What follows a path that failed is the reason, which can have paths, too.
+        var isDrive = OnDrive(line);
+        var end = line.IndexOf(':', isDrive ? 2 : 0);
+        var path = end < 0 ? line : line[..end];
+        var parts = path.Split(isDrive ? ['/', '\\'] : ['/'], StringSplitOptions.RemoveEmptyEntries);
+        return (parts.Length > 0 ? parts[^1] : path) + line[path.Length..];
     }
 
     /// <summary>Who has asked, in words: "token:deploy" is the token of that name, "PC\ada (app)" is ada in the app.</summary>

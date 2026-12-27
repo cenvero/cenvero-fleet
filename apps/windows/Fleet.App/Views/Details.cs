@@ -80,7 +80,7 @@ internal static class Pane
     }
 
     /// <summary>Something that happened, whole, also when it takes a second line.</summary>
-    public static Button Event(string text, string more, string end, StatusSign? sign, Action go)
+    public static Button Event(string text, string more, string end, StatusSign? sign, Action go, string whole = "")
     {
         var words = new TextBlock { Style = Paint.Style("Plain"), TextWrapping = TextWrapping.Wrap, MaxLines = 3, TextTrimming = TextTrimming.CharacterEllipsis };
         words.Inlines.Add(new Run { Text = text });
@@ -97,6 +97,7 @@ internal static class Pane
         line.Children.Add(last);
         var button = new Button { Content = line, Style = Paint.Style("QuietButton"), Padding = new Thickness(8, 3, 8, 4), Margin = new Thickness(-8, 0, -8, 0), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
         AutomationProperties.SetName(button, string.Join(", ", new[] { text, more, end }.Where(t => t.Length > 0)));
+        if (whole.Length > 0 && !more.EndsWith(whole, StringComparison.Ordinal)) ToolTipService.SetToolTip(button, whole);
         button.Click += (_, _) => go();
         return button;
     }
@@ -241,7 +242,7 @@ public sealed partial class OverviewDetails : DetailsPane
                 before.Count > 0 ? new TextBlock { Text = "Before", Style = Paint.Style("Label"), Margin = new Thickness(0, 12, 0, 5) } : null,
                 .. before.Select(Line),
             ]),
-            Pane.Part("At a glance", glance.Select(g => Pane.Line(g.Name, g.More, g.Value, endInk: g.Ink, go: g.Go))),
+            glance.Count == 0 ? null : Pane.Part("At a glance", glance.Select(g => Pane.Line(g.Name, g.More, g.Value, endInk: g.Ink, go: g.Go))),
             active.Count + others.Count == 0 ? null : Pane.Part("Running", [.. active.Select(run => (UIElement?)Pane.Line(run.Words, run.Total == 1 ? run.Results.FirstOrDefault()?.Server ?? "" : $"{run.Total} servers", run.Total > 1 ? run.Progress.Percent() : Wording.Span(model.Now - run.StartedAt), go: Main.ShowJobs)),
                 .. others.Select(o => Pane.Line(o.Title, o.Kind == "transfer" && !string.IsNullOrEmpty(o.Detail) ? o.Detail : o.Servers is { Count: > 1 } some ? $"{some.Count} servers" : o.Server ?? "", o.Progress is { } share ? share.Percent() : For(o.Started), go: () => Main.Go(o.Kind switch { "job" => "jobs", "transfer" => "files", "playbook" => "playbooks", _ => "servers" })))]),
             next.Count == 0 ? null : Pane.Part("Next", next.Select(s => Pane.Line(s.Name, s.Server, Timing.When(s.Next![0], model.Now) is var at && at.StartsWith("Today ", StringComparison.Ordinal) ? at[6..] : at, go: () => Main.Go("schedules")))),
@@ -257,19 +258,20 @@ public sealed partial class OverviewDetails : DetailsPane
         var rows = model.Servers.Select(s => UpdateRow.Of(s, model.Jobs.Runs)).ToList();
         int updates = rows.Sum(r => r.Count), security = rows.Sum(r => r.Security), restarts = rows.Count(r => r.NeedsRestart);
         List<(string, string, string, string, Action)> all = [];
-        if (rows.Exists(r => r.Newest is not null)) all.Add(("Updates", "", updates == 0 ? "None" : security > 0 ? $"{updates}, {security} for security" : $"{updates}", "InkText2", () => go("updates")));
+        if (updates > 0) all.Add(("Updates", "", security > 0 ? $"{updates}, {security} for security" : $"{updates}", "InkText2", () => go("updates")));
         if (restarts > 0) all.Add(("Need a restart", "", $"{restarts}", "InkText2", () => go("updates")));
-        all.Add(("Wait for approval", "", model.Waiting == 0 ? "None" : $"{model.Waiting}", "InkText2", () => go("approvals")));
+        if (model.Waiting > 0) all.Add(("Wait for approval", "", $"{model.Waiting}", "InkText2", () => go("approvals")));
         var known = model.Features.Glance;
         if (known.Health is { Problems: > 0 and var ill } && model.Features.Health.Servers?.Find(s => s.State == "problem" && string.IsNullOrEmpty(s.Error)) is { } first) all.Add(("Checks", "", ill == 1 ? "1 server" : $"{ill} servers", "InkText2", () => Main.Open(first.Server, Part.Health)));
         if (known.Drift is { Changed: > 0 and var other } && model.Features.Watched.Servers?.Find(s => s.Files?.Exists(f => !f.IsAsItWas && f.State != "unknown") == true) is { } where) all.Add(("Changed files", "", $"{other}", "InkText2", () => Main.Open(where.Server, Part.Changes)));
         if (known.Schedules is { Total: > 0 and var schedules }) all.Add(("Schedules", "", $"{schedules}", "InkText2", () => go("schedules")));
         if (known.Tokens is { Total: > 0 and var tokens }) all.Add(("Access", "people, scripts, agents", $"{tokens}", "InkText2", () => go("access")));
         if (known.Secrets is { Total: > 0 and var secrets }) all.Add(("Secrets", "", $"{secrets}", "InkText2", () => go("secrets")));
+        if (known.Backup?.Last is { } last) all.Add(("Backup of Fleet", "", Wording.Ago(last, model.Now), "InkText2", () => go("settings:backup")));
         return all;
     }
 
-    private Button Line(News item) => Pane.Event(item.Text, item.Where, Wording.Moment(item.At, Main.Model.Now), item.IsTrouble ? new StatusSign { Health = item.IsBad ? Health.Offline : Health.Attention } : null, () => { if (item.Servers is [var one] && Main.Model.Server(one) is not null) Main.Open(one); else Main.Go("activity"); });
+    private Button Line(News item) => Pane.Event(item.Text, item.Where, Wording.Moment(item.At, Main.Model.Now), item.IsTrouble ? new StatusSign { Health = item.IsBad ? Health.Offline : Health.Attention } : null, () => { if (item.Servers is [var one] && Main.Model.Server(one) is not null) Main.Open(one); else Main.Go("activity"); }, item.Whole);
 }
 
 /// <summary>Beside a list of servers: the one that was picked, or what can be done with several.</summary>

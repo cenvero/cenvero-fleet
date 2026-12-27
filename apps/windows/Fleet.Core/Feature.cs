@@ -25,6 +25,7 @@ public static partial class Feature
         public GlanceKeys? Keys { get; init; }
         public GlanceHealth? Health { get; init; }
         public GlanceDrift? Drift { get; init; }
+        public GlanceBackup? Backup { get; init; }
     }
     public sealed record GlanceTunnels(int Open, FirstTunnel? First);
     public sealed record FirstTunnel(string Name, string Server, int Port, int LocalPort);
@@ -36,6 +37,7 @@ public static partial class Feature
     public sealed record GlanceKeys(string? Algorithm, bool PostQuantum, DateTimeOffset? Since);
     public sealed record GlanceHealth(int Ok, int Problems);
     public sealed record GlanceDrift(int Servers, int Changed);
+    public sealed record GlanceBackup(DateTimeOffset? Last);
 
     /// <summary>Something that goes on or waits.</summary>
     public sealed record Now(string Id, string Kind, string Title, string State)
@@ -357,7 +359,6 @@ public static partial class Feature
 
 /// <summary>Reads and writes the JSON of the features. Apart from the rest, as some names are the same.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.SnakeCaseLower, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
-[JsonSerializable(typeof(AlertLimits))]
 [JsonSerializable(typeof(Feature.Glance))]
 [JsonSerializable(typeof(Feature.NowList))]
 [JsonSerializable(typeof(Feature.TunnelList))]

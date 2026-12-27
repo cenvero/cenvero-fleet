@@ -67,15 +67,22 @@ public sealed partial class ApprovalsPage : UserControl, IPlace, IDrawn
 
     private static string State(string status) => status switch { "" => "", "pending" => "Waits for you", "executed" => "Approved and done", "failed" => "Approved, but it failed", var other => char.ToUpperInvariant(other[0]) + other[1..] };
 
+    /// <summary>A run of a playbook has its servers among the conditions; where a server would stand is only what kind it is.</summary>
+    private static bool IsBook(Api.Approval item) => item.Server.StartsWith('(');
+
     /// <summary>What is asked, as one would say it.</summary>
     private string Title(Api.Approval item)
     {
         if ((item.Playbook ?? item.Ansible) is { } run) return run.Title.Length > 0 ? $"Run “{run.Title}”" : run.Playbook.Length > 0 ? $"Run the playbook {run.Playbook[(run.Playbook.LastIndexOfAny(['/', '\\']) + 1)..]}" : "Run a playbook";
+        if (IsBook(item)) return "Run a playbook";
         return Job(item) is not { } job ? $"Run a command on {item.Server}" : job.Id == "restart" ? $"Restart {item.Server}" : $"{job.Title} on {item.Server}";
     }
 
     /// <summary>One of Fleet's own jobs, unless something is odd about the command.</summary>
     private Offer? Job(Api.Approval item) => item is { Task: { } task, UnusualCharacters: false } ? main.Model.Jobs.Offer(task) : null;
+
+    /// <summary>For the pictures.</summary>
+    internal void Pick(string id) { sheet.Picked = id; pane.Show(); }
 
     private void ShowDetails()
     {
@@ -86,7 +93,7 @@ public sealed partial class ApprovalsPage : UserControl, IPlace, IDrawn
             return
             [
                 Pane.Title(Title(item)),
-                new TextBlock { Text = item.Server.Length > 0 ? Wording.Where([item.Server], main.Model.Servers) : "", Style = Paint.Style("Quiet"), Margin = new Thickness(0, 1, 0, 14) },
+                new TextBlock { Text = IsBook(item) ? "A playbook" : item.Server.Length > 0 ? Wording.Where([item.Server], main.Model.Servers) : "", Style = Paint.Style("Quiet"), Margin = new Thickness(0, 1, 0, 14) },
                 Pane.Part("What exactly runs",
                     Job(item)?.About is { Length: > 0 } about ? new Border { Margin = new Thickness(0, 0, 0, 7), Child = Pane.Words(about) } : null,
                     (item.Playbook ?? item.Ansible)?.Playbook is { Length: > 0 } file ? Pane.Code(file) : null,
@@ -95,7 +102,7 @@ public sealed partial class ApprovalsPage : UserControl, IPlace, IDrawn
                     command.Length > 0 ? Pane.Code(command) : null),
                 item.Conditions.Count == 0 && item.Expires is null ? null : Pane.Part("Conditions",
                 [
-                    .. item.Conditions.Select(c => Pane.Field(c.Label, Pane.Code(c.Value), above: 4)),
+                    .. item.Conditions.Select(c => Pane.Field(c.Label, Pane.Code(item.UnusualCharacters ? Wording.Escaped(c.Value) : c.Value), above: 4)),
                     Waits(item) && item.Expires is { } end ? Pane.Line("Expires", "", Wording.Moment(end, DateTimeOffset.Now)) : null,
                 ]),
                 Waits(item) ? Pane.Acts(Pane.Act("Approve", null, () => Decide(item, true), "AccentButton"), Pane.Act("Reject", null, () => Decide(item, false))) : Pane.Words(State(item.Status)),

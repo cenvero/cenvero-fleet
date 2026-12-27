@@ -13,7 +13,8 @@
     -->
     <ResourceDictionary.ThemeDictionaries>
         <ResourceDictionary x:Key="Default">
-            <!-- The window: a little of the desktop shows through, no more than keeps the text readable -->
+            <!-- The window: its frame with the side bar, and the page in it. Nothing behind it shows through -->
+            <SolidColorBrush x:Key="Frame" Color="#202020" />
             <SolidColorBrush x:Key="Canvas" Color="#1C1C1D" />
             <!-- What one can open or decide about -->
             <SolidColorBrush x:Key="Tile" Color="Transparent" />
@@ -145,14 +146,15 @@
             <SolidColorBrush x:Key="ContentDialogBackground" Color="#262628" />
             <!-- The sidebar lies on the canvas itself -->
             <SolidColorBrush x:Key="NavigationViewExpandedPaneBackground" Color="Transparent" />
-            <SolidColorBrush x:Key="NavigationViewDefaultPaneBackground" Color="Transparent" />
+            <StaticResource x:Key="NavigationViewDefaultPaneBackground" ResourceKey="Frame" />
             <SolidColorBrush x:Key="NavigationViewSelectionIndicatorForeground" Color="Transparent" />
             <SolidColorBrush x:Key="HyperlinkButtonBackgroundPointerOver" Color="Transparent" />
             <SolidColorBrush x:Key="HyperlinkButtonBackgroundPressed" Color="Transparent" />
         </ResourceDictionary>
 
         <ResourceDictionary x:Key="Light">
-            <!-- The window: a little of the desktop shows through, no more than keeps the text readable -->
+            <!-- The window: its frame with the side bar, and the page in it. Nothing behind it shows through -->
+            <SolidColorBrush x:Key="Frame" Color="#F3F3F3" />
             <SolidColorBrush x:Key="Canvas" Color="#FFFFFF" />
             <!-- What one can open or decide about -->
             <SolidColorBrush x:Key="Tile" Color="Transparent" />
@@ -284,14 +286,15 @@
             <SolidColorBrush x:Key="ContentDialogBackground" Color="#FFFFFF" />
             <!-- The sidebar lies on the canvas itself -->
             <SolidColorBrush x:Key="NavigationViewExpandedPaneBackground" Color="Transparent" />
-            <SolidColorBrush x:Key="NavigationViewDefaultPaneBackground" Color="Transparent" />
+            <StaticResource x:Key="NavigationViewDefaultPaneBackground" ResourceKey="Frame" />
             <SolidColorBrush x:Key="NavigationViewSelectionIndicatorForeground" Color="Transparent" />
             <SolidColorBrush x:Key="HyperlinkButtonBackgroundPointerOver" Color="Transparent" />
             <SolidColorBrush x:Key="HyperlinkButtonBackgroundPressed" Color="Transparent" />
         </ResourceDictionary>
 
         <ResourceDictionary x:Key="HighContrast">
-            <!-- The window: a little of the desktop shows through, no more than keeps the text readable -->
+            <!-- The window: its frame with the side bar, and the page in it. Nothing behind it shows through -->
+            <SolidColorBrush x:Key="Frame" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="Canvas" Color="{ThemeResource SystemColorWindowColor}" />
             <!-- What one can open or decide about -->
             <SolidColorBrush x:Key="Tile" Color="{ThemeResource SystemColorWindowColor}" />
@@ -520,9 +523,71 @@
         <Setter Property="Padding" Value="{StaticResource PadField}" />
     </Style>
 
-    <!-- With the round corners of buttons a box to tick would look like a circle. -->
+    <!-- The usual box to tick moves its tick, and in light colors that is as dark as the box. This one stands still and is always seen. -->
     <Style TargetType="CheckBox" BasedOn="{StaticResource DefaultCheckBoxStyle}">
         <Setter Property="CornerRadius" Value="4" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="CheckBox">
+                    <Grid Background="Transparent">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid x:Name="Box" Width="20" Height="20" Margin="0,5,0,5" VerticalAlignment="{TemplateBinding VerticalContentAlignment}">
+                            <Border x:Name="Empty" Background="{ThemeResource Field}" BorderBrush="{ThemeResource CheckBoxCheckBackgroundStrokeUnchecked}" BorderThickness="1" CornerRadius="{TemplateBinding CornerRadius}" />
+                            <Border x:Name="Full" Background="{ThemeResource AccentFill}" CornerRadius="{TemplateBinding CornerRadius}" Opacity="0">
+                                <Path Data="M 5.5,10.3 L 8.7,13.5 L 14.7,7" Stroke="{ThemeResource OnAccent}" StrokeEndLineCap="Round" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeThickness="1.5" />
+                            </Border>
+                        </Grid>
+                        <ContentPresenter x:Name="Words" Grid.Column="1" Margin="{TemplateBinding Padding}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}" Foreground="{TemplateBinding Foreground}" TextWrapping="Wrap" />
+                        <VisualStateManager.VisualStateGroups>
+                            <VisualStateGroup x:Name="CombinedStates">
+                                <VisualState x:Name="UncheckedNormal"></VisualState>
+                                <VisualState x:Name="UncheckedPointerOver">
+                                    <VisualState.Setters>
+                                        <Setter Target="Empty.Background" Value="{ThemeResource FieldOver}" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="UncheckedPressed">
+                                    <VisualState.Setters>
+                                        <Setter Target="Empty.Background" Value="{ThemeResource FieldOver}" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="UncheckedDisabled">
+                                    <VisualState.Setters>
+                                        <Setter Target="Box.Opacity" Value="0.4" />
+                                        <Setter Target="Words.Foreground" Value="{ThemeResource InkText3}" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="CheckedNormal">
+                                    <VisualState.Setters>
+                                        <Setter Target="Full.Opacity" Value="1" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="CheckedPointerOver">
+                                    <VisualState.Setters>
+                                        <Setter Target="Full.Opacity" Value="1" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="CheckedPressed">
+                                    <VisualState.Setters>
+                                        <Setter Target="Full.Opacity" Value="1" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="CheckedDisabled">
+                                    <VisualState.Setters>
+                                        <Setter Target="Full.Opacity" Value="1" />
+                                        <Setter Target="Box.Opacity" Value="0.4" />
+                                        <Setter Target="Words.Foreground" Value="{ThemeResource InkText3}" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                            </VisualStateGroup>
+                        </VisualStateManager.VisualStateGroups>
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
     </Style>
     <!-- Buttons are round at their ends. -->
     <Style TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">

@@ -49,6 +49,8 @@ public sealed record Activity(DateTimeOffset At, ActivityKind Kind, string? Serv
     public string? Task { get; init; }
     /// <summary>A command somebody typed.</summary>
     public bool IsCommand => Kind == ActivityKind.Exec && Task is null && Server is not null;
+    /// <summary>The detail for one line. Of a long path only the end says something there.</summary>
+    public string Brief => Wording.Brief(Detail);
     public bool IsTrouble => Kind is ActivityKind.Offline or ActivityKind.Alert;
 }
 

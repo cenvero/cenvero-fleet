@@ -74,6 +74,8 @@ public sealed partial class TerminalPanel : UserControl, Controls.IDrawn
         return true;
     }
 
+    internal const string Ruled = "Fleet opens no shell while there are rules for commands, because what is typed into it cannot be checked";
+
     /// <summary>Opens a shell; without a client it shows the demo.</summary>
     public async void Open(string name, FleetClient? daemon)
     {
@@ -85,6 +87,7 @@ public sealed partial class TerminalPanel : UserControl, Controls.IDrawn
             await Work();
         }
         catch (Exception) when (closed) { /* the page was left */ }
+        catch (FleetError refused) when (refused.Code == "blocked") { End(Ruled); }
         catch (Exception problem)
         {
             Log.Write("terminal", problem);
@@ -134,7 +137,7 @@ public sealed partial class TerminalPanel : UserControl, Controls.IDrawn
         core.WebMessageReceived += (_, args) => { if (Ours(args.Source)) Receive(args.WebMessageAsJson); };
         core.SetVirtualHostNameToFolderMapping(Host, Path.Combine(AppContext.BaseDirectory, "Assets", "terminal"), CoreWebView2HostResourceAccessKind.Deny);
         core.Navigate($"https://{Host}/index.html");
-        await ready.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        await ready.Task.WaitAsync(TimeSpan.FromSeconds(60));
         Redraw();
         if (AutomationPeer.ListenerExists(AutomationEvents.AutomationFocusChanged)) Send(new() { Type = "reader", On = true });
     }

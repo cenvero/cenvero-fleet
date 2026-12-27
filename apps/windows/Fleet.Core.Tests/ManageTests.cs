@@ -34,12 +34,12 @@ public sealed class ManageTests
     [Fact]
     public void LimitsGoWithThoseThatWereRead()
     {
-        var limits = Read("""{"cpu":{"warning":80,"critical":90},"memory":{"warning":85,"critical":95},"disk":{"warning":85,"critical":95},"repeat_hours":6,"usual":{"cpu":{"warning":80,"critical":90}}}""", All.WarnLimits);
+        var limits = Read("""{"cpu":{"warning":80,"critical":90},"memory":{"warning":85,"critical":95},"disk":{"warning":85,"critical":95},"repeat_hours":6,"usual":{"cpu":{"warning":80,"critical":90}}}""", All.Limits);
         var now = limits with { Disk = limits.Disk with { Warning = 71 } };
         Assert.NotEqual(limits, now);
         Assert.Equal(limits, now with { Disk = limits.Disk with { } });
         Assert.Equal("""{"cpu":{"warning":80,"critical":90},"memory":{"warning":85,"critical":95},"disk":{"warning":71,"critical":95},"repeat_hours":6,"previous":{"cpu":{"warning":80,"critical":90},"memory":{"warning":85,"critical":95},"disk":{"warning":85,"critical":95},"repeat_hours":6}}""",
-            Write(new(now.Cpu, now.Memory, now.Disk, now.RepeatHours, limits), All.WarnLimitsOrder));
+            Write(new(now.Cpu, now.Memory, now.Disk, now.RepeatHours, limits), All.LimitsOrder));
     }
 
     [Fact]

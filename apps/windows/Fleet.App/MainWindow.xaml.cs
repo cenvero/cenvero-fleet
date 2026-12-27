@@ -930,6 +930,7 @@ public sealed partial class MainWindow : Window
             if (Model.HasTerminal(name)) yield return On("\uE756", "Open a shell", "", () => OpenTerminal(name));
             yield return On("\uE8B7", "Browse files", "", () => Go("files:" + name));
             if (Model.HasTunnels(name)) yield return On("\uE71B", "Open a tunnel", "", () => Go("tunnel:" + name));
+            if (Model.Has("guards") && !server.IsWindows) yield return new(FindingKind.OnServer, "\uE72E", "Try something risky", "goes back by itself", () => _ = Present(new GuardDialog(name)), server: name) { Also = "guard undo dead man" };
             yield return On("\uE8A5", "Read logs", "", () => Open(name, Part.Logs));
             var updates = UpdateRow.Of(server, Model.Jobs.Runs).Count;
             if (Model.Jobs.Can("install-updates", name) && updates > 0) yield return On("\uE896", updates == 1 ? "Install one update" : $"Install {updates} updates", "asks first", () => Model.Jobs.Ask("install-updates", [name]));

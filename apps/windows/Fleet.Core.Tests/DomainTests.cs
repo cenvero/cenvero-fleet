@@ -32,6 +32,20 @@ public sealed class DomainTests
     }
 
     [Theory]
+    [InlineData("/srv/shop/a.conf", "a.conf")]
+    [InlineData("/tmp/from.bin -> /srv/a & b/copy 1.bin (3 MB)", "copy 1.bin (3 MB)")]
+    [InlineData(@"/srv/log.txt -> C:\Users\ada\log 1.txt", "log 1.txt")]
+    [InlineData(@"C:\up\from.bin -> /srv/to.bin", "to.bin")]
+    [InlineData("/srv/nothing: open /srv/nothing: no such file", "nothing: open /srv/nothing: no such file")]
+    [InlineData(@"C:\x\nothing: no such file", "nothing: no such file")]
+    [InlineData("/srv/shop/", "shop")]
+    [InlineData("/", "/")]
+    [InlineData("echo a\necho /b", "echo a echo /b")]
+    [InlineData("98% in use", "98% in use")]
+    [InlineData("", "")]
+    public void ALongPathIsShortInAList(string detail, string brief) => Assert.Equal(brief, new Activity(DateTimeOffset.UnixEpoch, ActivityKind.Transfer, null, "", detail).Brief);
+
+    [Theory]
     [InlineData("direct", "linux", true, true)]
     [InlineData("direct", "windows", false, true)]
     [InlineData("reverse", "linux", false, false)]
@@ -133,8 +147,7 @@ public sealed class DomainTests
         Assert.Equal(@"C:\a", new PathStyle(true).Child(@"C:\", "a"));
         Assert.Equal("/srv/a", new PathStyle(false).Child("/srv", "a"));
         Assert.Equal("ada in the app", Wording.Who(@"PC\ada (app)"));
-        Assert.Equal(("a.txt to b.txt", "from.bin", "a & b", "nothing", "the token “deploy”", "ada"),
-            (Wording.FileNames("/srv/a.txt -> /srv/b.txt"), Wording.FileNames(@"C:\up\from.bin -> /srv/from.bin"), Wording.FileNames(@"C:\x y\a & b"), Wording.FileNames(@"C:\x\nothing: no such file"), Wording.Who("token:deploy"), Wording.Who("ada")));
+        Assert.Equal(("the token “deploy”", "ada"), (Wording.Who("token:deploy"), Wording.Who("ada")));
         Assert.Equal(("/srv", "/", @"C:\a", @"C:\"), (new PathStyle(false).Parent("/srv/a"), new PathStyle(false).Parent("/srv"), new PathStyle(true).Parent(@"C:\a\b"), new PathStyle(true).Parent(@"C:\a")));
     }
 

@@ -130,7 +130,7 @@ public sealed partial class AboutServer(string name, Action<string> openFolder, 
             .. insight is null && !lost ? [] : Pane.Advised(Main, insight?.Kind ?? InsightKind.Offline, insight),
             lost || measured is null && !jobs.Can("disk-space", name) ? null : Pane.Explained("Largest folders", Glossary.Folders, Folders(measured)),
             Pane.Part("Server", Pane.Pairs(ServerDetails.About(server, facts, row)), Updates(row, lost)),
-            events.Count == 0 ? null : Pane.Part("Recent", events.Select(e => Pane.Event(e.Title, e.Kind == "transfer" ? Wording.FileNames(e.Detail) : e.Kind == "exec" && e.Task is null ? "" : e.Detail, Wording.Moment(e.At, model.Now), e.Kind is "offline" ? new StatusSign { Health = Health.Offline } : null, () => Main.Go("activity")))),
+            events.Count == 0 ? null : Pane.Part("Recent", events.Select(e => Pane.Event(e.Title, e.Kind == "exec" && e.Task is null ? "" : Wording.Brief(e.Detail), Wording.Moment(e.At, model.Now), e.Kind is "offline" ? new StatusSign { Health = Health.Offline } : null, () => Main.Go("activity"), e.Detail))),
         ]);
     }
 
