@@ -104,18 +104,9 @@ func (e *Engine) open(p *Plan) (map[string]string, func(string) string, error) {
 	}
 	var masked []string
 	for _, value := range secrets {
-		// A program may print it without the end of its line, or only a part
-		// of one with several lines.
 		masked = append(masked, value, strings.TrimSpace(value))
-		if lines := strings.Split(value, "\n"); len(lines) > 1 {
-			for _, line := range lines {
-				if line = strings.TrimSpace(line); len(line) >= 8 {
-					masked = append(masked, line)
-				}
-			}
-		}
 	}
-	clean, err := runs.Redactor(e.app.ConfigDir, masked...)
+	clean, err := runs.Redactor(e.app.ConfigDir, core.SecretParts(masked)...)
 	return secrets, clean, err
 }
 
