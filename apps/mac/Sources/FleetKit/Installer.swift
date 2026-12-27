@@ -27,9 +27,9 @@ public struct Installer: Sendable {
         var error: String?
     }
 
-    /// Installs the current release and returns where it is.
-    public func install(stage: @escaping @Sendable (Stage) async -> Void) async throws -> URL {
-        guard let path = try await run(["install"], stage).result?.path else { throw Controller.Problem.failed("The installation ended without a result.") }
+    /// Installs the release that fits this version of the app and returns where it is.
+    public func install(for app: String, stage: @escaping @Sendable (Stage) async -> Void) async throws -> URL {
+        guard let path = try await run(["install", "--for", app], stage).result?.path else { throw Controller.Problem.failed("The installation ended without a result.") }
         return URL(filePath: path)
     }
 

@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Cenvero / Shubhdeep Singh
-# build.ps1 -Architecture x64|arm64 -Output FOLDER [-Version X.Y.Z[-beta.N]] [-Tools FOLDER]:
+# build.ps1 -Architecture x64|arm64 -Output FOLDER [-Version X.Y.Z[-alpha.N|-beta.N|-rc.N]] [-Tools FOLDER]:
 # the app with all it needs in one folder, and its version in version.txt. With
 # -Tools also fleet and its agent, for the live test.
 param(
   [ValidateSet("x64", "arm64")][string]$Architecture = "x64",
   [Parameter(Mandatory)][string]$Output,
-  [ValidatePattern("^(\d+\.\d+\.\d+(-beta\.\d+)?)?$")][string]$Version,
+  [ValidatePattern("^(\d+\.\d+\.\d+(-(alpha|beta|rc)\.\d+)?)?$")][string]$Version,
   [string]$Tools
 )
 $ErrorActionPreference = "Stop"

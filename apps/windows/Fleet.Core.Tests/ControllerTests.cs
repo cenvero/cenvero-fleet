@@ -118,7 +118,7 @@ const string yes = """(echo {"app":{"version":"v1.1.0","available":true}})""", n
         Assert.Equal(("v1.1.0", true), (release.Version, release.Available));
         Assert.True(Directory.Exists(state));
         await Assert.ThrowsAsync<ControllerProblem>(() => helper.CheckApp("2.0.0", state));
-        await Assert.ThrowsAsync<ControllerProblem>(() => new Installer(Script("silent.cmd", "")).Install(_ => { }));
+        await Assert.ThrowsAsync<ControllerProblem>(() => new Installer(Script("silent.cmd", "")).Install("1.0.0", _ => { }));
     }
 
     [Fact]

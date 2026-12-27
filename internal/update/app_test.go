@@ -21,6 +21,11 @@ const testAppTarget = "darwin-universal"
 // fetch it. change can alter what the server delivers, by URL.
 func appRelease(t *testing.T, version string, archive []byte, change func(files map[string][]byte, archiveURL string)) func(ApplyOptions) ApplyOptions {
 	t.Helper()
+	return appReleaseIn(t, "stable", version, archive, change)
+}
+
+func appReleaseIn(t *testing.T, channel, version string, archive []byte, change func(files map[string][]byte, archiveURL string)) func(ApplyOptions) ApplyOptions {
+	t.Helper()
 	key := newTestMinisignKey(t)
 	pqKey, pqTrusted := newTestPQKey(t, KeyStatusCurrent)
 	canonical := mustCanonicalTestVersion(t, version)
@@ -39,7 +44,7 @@ func appRelease(t *testing.T, version string, archive []byte, change func(files 
 	sum := sha256.Sum256(archive)
 	body, err := json.Marshal(Manifest{
 		Channels:    map[string]ChannelInfo{"stable": {Version: "v3.0.0"}},
-		AppChannels: map[string]ChannelInfo{"stable": {Version: version, ReleaseNotes: "https://example.invalid/notes"}},
+		AppChannels: map[string]ChannelInfo{channel: {Version: version, ReleaseNotes: "https://example.invalid/notes"}},
 		Apps: map[string]map[string]BinaryInfo{version: {testAppTarget: {
 			URL: archiveURL, SHA256: hex.EncodeToString(sum[:]), Size: int64(len(archive)), Signature: archiveURL + ".minisig",
 		}}},
@@ -153,5 +158,42 @@ func TestAnotherSignedArchiveIsNotTheApp(t *testing.T) {
 	}
 	if err := verifyReleaseArchive(trust, archive, minisig, pq, "fleet-app", "v1.2.0", "windows-amd64", true); err == nil {
 		t.Error("fleet's archive was accepted as the app")
+	}
+}
+
+func TestAVersionFollowsItsChannels(t *testing.T) {
+	t.Parallel()
+	channels := func(stable, beta, alpha string) map[string]ChannelInfo {
+		return map[string]ChannelInfo{"stable": {Version: stable}, "beta": {Version: beta}, "alpha": {Version: alpha}}
+	}
+	for _, test := range []struct {
+		current  string
+		channels map[string]ChannelInfo
+		want     string
+	}{
+		{"1.0.0", channels("v1.0.0", "v1.1.0-beta.1", "v1.2.0-alpha.1"), "stable"}, // nobody gets a trial version unasked
+		{"1.1.0-beta.1", channels("v1.0.0", "v1.1.0-beta.2", "v1.2.0-alpha.1"), "beta"},
+		{"1.1.0-rc.1", channels("v1.0.0", "v1.1.0-rc.2", ""), "beta"},
+		{"1.1.0-beta.2", channels("v1.1.0", "v1.1.0-beta.2", ""), "stable"}, // and back when that is newer
+		{"1.2.0-alpha.1", channels("v1.0.0", "v1.1.0-beta.2", "v1.2.0-alpha.2"), "alpha"},
+		{"1.1.0-beta.1", channels("", "", ""), "stable"},
+		{"", channels("v1.0.0", "v1.1.0-beta.2", ""), "stable"},
+		{"1.1.0-beta.1", nil, "stable"},
+	} {
+		if got := newestChannel(test.channels, followedChannels(test.current)); got != test.want {
+			t.Errorf("%q looks into %s, want %s", test.current, got, test.want)
+		}
+	}
+}
+
+func TestATrialVersionOfTheAppFindsTheNextOne(t *testing.T) {
+	t.Parallel()
+	prepare := appReleaseIn(t, "beta", "v1.2.0-beta.2", []byte("an app"), nil)
+	release, got, err := DownloadApp(context.Background(), appOptions(t, "1.2.0-beta.1", prepare))
+	if err != nil || !release.Available || release.Version != "v1.2.0-beta.2" || string(got) != "an app" {
+		t.Errorf("from a beta: %+v %q %v", release, got, err)
+	}
+	if release, err := CheckApp(context.Background(), appOptions(t, "1.1.0", prepare)); err != nil || release.Available {
+		t.Errorf("a stable version was offered a beta: %+v %v", release, err)
 	}
 }

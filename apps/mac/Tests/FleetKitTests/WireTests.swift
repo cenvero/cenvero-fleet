@@ -126,7 +126,7 @@ import Testing
         let script = #"""
         #!/bin/sh
         case "$1" in
-          install) echo '{"stage":"download"}'; echo '{"stage":"verify"}'; echo '{"result":{"path":"/x/fleet"}}';;
+          install) [ "$2 $3" = "--for 1.0.0" ] || exit 1; echo '{"stage":"download"}'; echo '{"stage":"verify"}'; echo '{"result":{"path":"/x/fleet"}}';;
           app-check) [ "$2 $3 $4" = "--current 1.0.0 --state" ] && echo '{"app":{"version":"v1.1.0","available":true}}';;
           *) echo '{"stage":"download"}'; echo '{"error":"signature is wrong"}'; exit 1;;
         esac
@@ -134,7 +134,7 @@ import Testing
         try Data(script.utf8).write(to: file)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
         let helper = Installer(program: file), seen = Stages()
-        #expect(try await helper.install { await seen.add($0) }.path == "/x/fleet")
+        #expect(try await helper.install(for: "1.0.0") { await seen.add($0) }.path == "/x/fleet")
         #expect(await seen.all == [.download, .verify])
         #expect(try await helper.checkApp(current: "1.0.0", state: folder.appending(path: "state")) == .init(version: "v1.1.0", available: true))
         await #expect(throws: Controller.Problem.failed("signature is wrong")) {

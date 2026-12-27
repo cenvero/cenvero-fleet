@@ -5,7 +5,7 @@
 # app's updater expects it.
 param(
   [Parameter(Mandatory)][string]$Folder,
-  [Parameter(Mandatory)][ValidatePattern("^\d+\.\d+\.\d+(-beta\.\d+)?$")][string]$Version,
+  [Parameter(Mandatory)][ValidatePattern("^\d+\.\d+\.\d+(-(alpha|beta|rc)\.\d+)?$")][string]$Version,
   [Parameter(Mandatory)][ValidateSet("x64", "arm64")][string]$Architecture,
   [Parameter(Mandatory)][string]$Output
 )

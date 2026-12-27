@@ -20,7 +20,8 @@ import (
 // have versions of their own, in the same signed manifest as fleet's.
 type AppOptions struct {
 	ManifestURL string
-	Channel     string
+	// Channel is where to look; empty means the channels CurrentVersion follows.
+	Channel string
 	// CurrentVersion is the running app's version.
 	CurrentVersion string
 	// Target is what the app was built for: darwin-universal, windows-amd64 or
@@ -121,9 +122,6 @@ func findApp(ctx context.Context, opts AppOptions) (AppRelease, BinaryInfo, Appl
 	fail := func(err error) (AppRelease, BinaryInfo, ApplyOptions, error) {
 		return AppRelease{}, BinaryInfo{}, ApplyOptions{}, err
 	}
-	if opts.Channel == "" {
-		opts.Channel = "stable"
-	}
 	current, err := canonicalSemVersion(opts.CurrentVersion)
 	if err != nil {
 		return fail(fmt.Errorf("invalid version of the app %q: %w", opts.CurrentVersion, err))
@@ -138,6 +136,9 @@ func findApp(ctx context.Context, opts AppOptions) (AppRelease, BinaryInfo, Appl
 	manifest, _, _, err := fetchApplyManifest(ctx, fetch, fetch.trustSet(), opts.StateDir)
 	if err != nil {
 		return fail(err)
+	}
+	if opts.Channel == "" {
+		opts.Channel = newestChannel(manifest.AppChannels, followedChannels(current))
 	}
 	channel, ok := manifest.AppChannels[opts.Channel]
 	if !ok || strings.TrimSpace(channel.Version) == "" {
@@ -157,4 +158,33 @@ func findApp(ctx context.Context, opts AppOptions) (AppRelease, BinaryInfo, Appl
 		return fail(fmt.Errorf("version %s of the app is not available for %s", channel.Version, opts.Target))
 	}
 	return release, binary, fetch, nil
+}
+
+// followedChannels are the channels in which a version looks for newer ones. A
+// trial version follows its own kind too, and goes back to stable as soon as
+// that is the newest.
+func followedChannels(version string) []string {
+	canonical, err := canonicalSemVersion(version)
+	pre := semver.Prerelease(canonical)
+	switch {
+	case err != nil || pre == "":
+		return []string{"stable"}
+	case strings.HasPrefix(pre, "-alpha"):
+		return []string{"stable", "beta", "alpha"}
+	default:
+		return []string{"stable", "beta"}
+	}
+}
+
+// newestChannel is the one of names that has the newest version. Of equals, and
+// when none has a version, it is the first.
+func newestChannel(channels map[string]ChannelInfo, names []string) string {
+	best, newest := names[0], ""
+	for _, name := range names {
+		version, err := canonicalSemVersion(channels[name].Version)
+		if err == nil && (newest == "" || semver.Compare(version, newest) > 0) {
+			best, newest = name, version
+		}
+	}
+	return best
 }

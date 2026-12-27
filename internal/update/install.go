@@ -18,7 +18,11 @@ import (
 // InstallOptions says where fleet is installed for the first time.
 type InstallOptions struct {
 	ManifestURL string
-	Channel     string
+	// Channel is where to look; empty means the channels the version For follows.
+	Channel string
+	// For is the version of the app that needs fleet. A trial version of the app
+	// can need a trial version of fleet.
+	For string
 	// Dir is the folder the program goes into; empty means DefaultInstallDir.
 	Dir string
 	// Stage, when set, is told what happens now (see ApplyOptions.Stage).
@@ -90,6 +94,17 @@ func Install(ctx context.Context, opts InstallOptions) (result InstallResult, er
 	apply := ApplyOptions{ManifestURL: opts.ManifestURL, Channel: opts.Channel, ConfigDir: state, ExecutablePath: staged, Stage: opts.Stage}
 	if opts.prepare != nil {
 		apply = opts.prepare(apply)
+	}
+	if apply.Channel == "" {
+		apply.Channel = "stable"
+		if names := followedChannels(opts.For); len(names) > 1 {
+			// Apply reads and checks the same manifest again.
+			manifest, _, _, err := fetchApplyManifest(ctx, apply, apply.trustSet(), state)
+			if err != nil {
+				return InstallResult{}, err
+			}
+			apply.Channel = newestChannel(manifest.Channels, names)
+		}
 	}
 	applied, err := Apply(ctx, apply)
 	if err != nil {

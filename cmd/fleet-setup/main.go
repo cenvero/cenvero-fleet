@@ -6,10 +6,13 @@
 // prints one JSON object per line: the stage it is in, then the result or an
 // error.
 //
-//	fleet-setup install [--dir FOLDER] [--channel stable|beta]
+//	fleet-setup install [--dir FOLDER] [--for VERSION] [--channel stable|beta]
 //	fleet-setup app-check --current VERSION --state FOLDER [--channel ...]
 //	fleet-setup app-update --current VERSION --state FOLDER --app PATH [--channel ...]
 //	fleet-setup app-finish --app PATH --pid PID [--start PROGRAM]
+//
+// Without --channel a stable version looks for stable ones only, and a trial
+// version (1.2.0-beta.1, given with --current or --for) for the newest of both.
 //
 // app-update leaves the new version ready. On macOS it is in place at once; on
 // Windows app-finish, started from a copy outside the app's folder, puts it
@@ -67,11 +70,12 @@ func run(args []string) int {
 func install(ctx context.Context, args []string, say func(line)) (line, error) {
 	flags := flag.NewFlagSet("fleet-setup install", flag.ContinueOnError)
 	dir := flags.String("dir", "", "folder for the program (default: /usr/local/bin if you may write there, else ~/.local/bin)")
-	channel := flags.String("channel", "stable", "release channel")
+	app := flags.String("for", "", "version of the app that needs fleet")
+	channel := flags.String("channel", "", "release channel (default: what the version follows)")
 	if err := flags.Parse(args); err != nil {
 		return line{}, err
 	}
-	result, err := update.Install(ctx, update.InstallOptions{Dir: *dir, Channel: *channel, Stage: func(stage string) { say(line{Stage: stage}) }})
+	result, err := update.Install(ctx, update.InstallOptions{Dir: *dir, Channel: *channel, For: *app, Stage: func(stage string) { say(line{Stage: stage}) }})
 	return line{Result: &result}, err
 }
 
@@ -84,7 +88,7 @@ func appFlags(name string, say func(line)) (*flag.FlagSet, *update.AppOptions) {
 	flags := flag.NewFlagSet("fleet-setup "+name, flag.ContinueOnError)
 	flags.StringVar(&opts.CurrentVersion, "current", "", "version of the running app")
 	flags.StringVar(&opts.StateDir, "state", "", "private folder that remembers the newest list of releases seen")
-	flags.StringVar(&opts.Channel, "channel", "stable", "release channel")
+	flags.StringVar(&opts.Channel, "channel", "", "release channel (default: what the version follows)")
 	return flags, opts
 }
 

@@ -7,18 +7,26 @@
 # and APPLE_CERTIFICATE_PASSWORD, and has Apple notarize the result with the
 # App Store Connect key APPLE_NOTARY_KEY (.p8 text), APPLE_NOTARY_KEY_ID and
 # APPLE_NOTARY_ISSUER. Only a beta or alpha can be built without them.
+#
+# release-app.sh --check builds nothing: it tries the certificate and the
+# notary key, so that a wrong one is found before a release.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-version=${1#v}; channel=$2; mkdir -p "$3"; out="$(cd "$3" && pwd)"
+check=
+if [ "${1:-}" = --check ]; then check=1; channel=check; else version=${1#v}; channel=$2; mkdir -p "$3"; out="$(cd "$3" && pwd)"; fi
 work="$(mktemp -d)"; keychain="$work/release.keychain-db"
 cleanup() { security delete-keychain "$keychain" >/dev/null 2>&1 || true; rm -rf "$work"; }
 trap cleanup EXIT
 
-signed=1
+signed=1; given=
 for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_NOTARY_KEY APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER; do
-  [ -n "${!name:-}" ] || { signed=; missing="${missing:-} $name"; }
+  if [ -n "${!name:-}" ]; then given=1; else signed=; missing="${missing:-} $name"; fi
 done
-if [ -z "$signed" ]; then
+if [ -z "$signed" ] && [ -n "$check" ]; then
+  [ -z "$given" ] || { echo "::error::some Apple secrets are missing:$missing" >&2; exit 1; }
+  echo "::notice::no Apple secrets yet: the app can only be released as a beta that macOS blocks on other computers"
+  exit 0
+elif [ -z "$signed" ]; then
   [ "$channel" != stable ] || { echo "::error::a stable app must be signed and notarized; missing:$missing" >&2; exit 1; }
   echo "::warning::not signed for other Macs; missing:$missing"
 else
@@ -38,6 +46,16 @@ fi
 notarize() { # FILE
   xcrun notarytool submit "$1" --key "$work/notary.p8" --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_ISSUER" --wait --timeout 30m
 }
+
+if [ -n "$check" ]; then
+  cp /usr/bin/true "$work/probe"
+  codesign --force --timestamp --options runtime --sign "$APP_IDENTITY" "$work/probe" 2>/dev/null || { echo "::error::the certificate does not sign" >&2; exit 1; }
+  # What was notarized before is nobody's business in a public log.
+  xcrun notarytool history --key "$work/notary.p8" --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_ISSUER" >/dev/null 2>&1 \
+    || { echo "::error::Apple does not accept APPLE_NOTARY_KEY with its key ID and issuer" >&2; exit 1; }
+  echo "the certificate signs, and the notary service accepts the key"
+  exit 0
+fi
 
 APP_VERSION="$version" APP_UNIVERSAL=1 scripts/build-app.sh "$work/app"
 app="$work/app/Fleet.app"

@@ -48,9 +48,9 @@ public sealed class Installer(string program)
     /// <summary>The step a stage belongs to: download, verify, install.</summary>
     public static int Step(string stage) => stage switch { "download" => 0, "verify" => 1, _ => 2 };
 
-    /// <summary>Installs the current release of fleet and returns where it is.</summary>
-    public async Task<string> Install(Action<string> stage, CancellationToken stop = default) =>
-        (await Run(["install"], stage, stop)).Result?.Path ?? throw new ControllerProblem(ProblemKind.Failed, "The installation ended without a result.");
+    /// <summary>Installs the release of fleet that fits this version of the app and returns where it is.</summary>
+    public async Task<string> Install(string app, Action<string> stage, CancellationToken stop = default) =>
+        (await Run(["install", "--for", app], stage, stop)).Result?.Path ?? throw new ControllerProblem(ProblemKind.Failed, "The installation ended without a result.");
 
     /// <summary>Whether there is a newer version of this app. State is a private folder that remembers the newest list of releases seen.</summary>
     public Task<AppRelease> CheckApp(string current, string state, CancellationToken stop = default) =>

@@ -418,7 +418,7 @@ final class AppModel {
                     try await controller.update()
                 } else {
                     guard let installer = Installer.bundled else { throw Controller.Problem.failed("This copy of the app has no installer. Download the app again.") }
-                    _ = try await installer.install { stage in
+                    _ = try await installer.install(for: self.updater.current) { stage in
                         await MainActor.run { self.setup = .installing(step: stage == .download ? 0 : stage == .verify ? 1 : 2) }
                     }
                 }

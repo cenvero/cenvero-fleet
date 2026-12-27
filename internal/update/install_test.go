@@ -5,12 +5,15 @@ package update
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 	"time"
+
+	"aead.dev/minisign"
 )
 
 // testInstall installs a release of version, signed with both keys, into dir.
@@ -90,5 +93,39 @@ func TestInstallRefusesARelativeFolder(t *testing.T) {
 	t.Parallel()
 	if _, err := Install(context.Background(), InstallOptions{Dir: "bin"}); err == nil {
 		t.Fatal("a relative folder was accepted")
+	}
+}
+
+// Before fleet v3 is stable only its beta knows the app, so a trial version of
+// the app installs that, and any other app never does.
+func TestATrialVersionOfTheAppInstallsATrialFleet(t *testing.T) {
+	t.Parallel()
+	key := newTestMinisignKey(t)
+	pqKey, pqTrusted := newTestPQKey(t, KeyStatusCurrent)
+	const beta = "v3.0.0-beta.2"
+	release := newTestRelease(t, key, beta, 1, testManifestNow, time.Hour)
+	release.manifest.Channels = map[string]ChannelInfo{"stable": {Version: "v2.7.0"}, "beta": {Version: beta}}
+	var err error
+	if release.body, err = json.Marshal(release.manifest); err != nil {
+		t.Fatal(err)
+	}
+	release.files[testManifestURL+".minisig"] = minisign.SignWithComments(key.private, release.body, manifestTrustedComment, "test")
+	release = release.withPQ(t, pqKey, beta)
+	install := func(app string) (InstallResult, error) {
+		return Install(context.Background(), InstallOptions{
+			ManifestURL: testManifestURL, Dir: t.TempDir(), For: app,
+			prepare: func(opts ApplyOptions) ApplyOptions {
+				opts.DownloadURL, opts.manifestBody = release.download, release.manifestBody
+				opts.Now = func() time.Time { return testManifestNow }
+				opts.trust = &trustSet{minisign: []string{key.public}, mldsa87: []TrustedKey{pqTrusted}}
+				return opts
+			},
+		})
+	}
+	if result, err := install("1.0.0-beta.1"); err != nil || result.Version != beta {
+		t.Errorf("for a beta of the app: %+v, %v", result, err)
+	}
+	if result, err := install("1.0.0"); err == nil { // this manifest has no files of v2.7.0
+		t.Errorf("for a stable app %s was installed", result.Version)
 	}
 }

@@ -292,7 +292,7 @@ public sealed partial class AppModel : Observable
         else
         {
             var installer = Installer.Bundled(AppContext.BaseDirectory) ?? throw new ControllerProblem(ProblemKind.Failed, "This copy of the app has no installer. Download the app again.");
-            try { await installer.Install(stage => Setup = new(SetupKind.Installing, "", Installer.Step(stage))); }
+            try { await installer.Install(Updater.Current, stage => Setup = new(SetupKind.Installing, "", Installer.Step(stage))); }
             catch (ControllerProblem problem)
             {
                 Log.Write("install", problem);
