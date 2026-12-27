@@ -399,6 +399,25 @@ func (s *Server) LocalFolder(path string) (string, error) { return s.cleanLocalT
 // controller's own.
 func (s *Server) LocalPath(path string) (string, error) { return s.cleanLocalWrite(path) }
 
+// LocalBackupPath is LocalPath for what makes, looks into and lists backups of the
+// controller, which are among its own files otherwise.
+func (s *Server) LocalBackupPath(path string) (string, error) {
+	if err := validateLocalMutationPath(path); err != nil {
+		return "", err
+	}
+	clean, err := cleanLocalPath(path)
+	if err != nil {
+		return "", err
+	}
+	s.guardMu.Lock()
+	g := s.newGuard(false)
+	s.guardMu.Unlock()
+	if err := g.check(clean); err != nil {
+		return "", err
+	}
+	return clean, nil
+}
+
 // IsProtected reports whether an error refuses a path because of what the
 // controller keeps there.
 func IsProtected(err error) bool { return err != nil && isProtectedErr(err) }

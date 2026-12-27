@@ -233,6 +233,12 @@ func (r *Registrar) LocalPath(path string) (string, error) {
 	return r.local(path, r.api.web.LocalPath)
 }
 
+// BackupPath is LocalPath for a backup of the controller, or the folder for these.
+// Everything else refuses them, as they hold its keys and secrets.
+func (r *Registrar) BackupPath(path string) (string, error) {
+	return r.local(path, r.api.web.LocalBackupPath)
+}
+
 // CountSyncs tells the first page how many folders are kept the same.
 func (r *Registrar) CountSyncs(count func() int) { r.api.syncs = count }
 
@@ -304,6 +310,7 @@ type API struct {
 	times   taskTimes
 	// adding and updating follow servers/add and updates/apply.
 	adding, updating *stageHub
+	installedBy      func() core.InstallManager
 
 	features    []string
 	extensions  []Extension
@@ -314,7 +321,7 @@ type API struct {
 
 // New builds the API. What it starts ends with ctx.
 func New(ctx context.Context, opts Options) *API {
-	a := &API{ctx: ctx, opts: opts, app: opts.App, web: opts.Web}
+	a := &API{ctx: ctx, opts: opts, app: opts.App, web: opts.Web, installedBy: core.RuntimeInstallManager}
 	a.events = newEvents(ctx, opts.App.ConfigDir)
 	a.audit = newEventLog(core.AuditLogPath(opts.App.ConfigDir))
 	a.uses.scan = logs.NewAuditScanner(core.AuditLogPath(opts.App.ConfigDir))

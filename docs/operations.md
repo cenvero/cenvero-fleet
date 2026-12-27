@@ -122,7 +122,7 @@ the work that should happen without anyone asking:
 | `key-migration` | While a [move to the post-quantum controller key](#moving-to-the-post-quantum-controller-key) is unfinished, re-runs it (servers whose agents were updated since get the new key) and retires the old key once every server has the new one. Idle otherwise. | Hourly. |
 | `key-catch-up` | Moves servers that [`key rotate --skip-unreachable`](#rotating-the-controller-key) left out to the current key, once they are back. Idle otherwise. | Hourly. |
 | `job-log-prune` | Removes job records and remote job logs older than `job-log-retention`. | Daily. |
-| `backup` | Makes the [backups by schedule](configuration-and-storage.md#backups-by-schedule) and deletes its own oldest ones. Idle without a schedule. | Checks every 5 minutes whether one is due; tries again after an hour when one failed. |
+| `backup` | Makes the backups of [`fleet backup schedule`](configuration-and-storage.md#backups-by-a-schedule) and deletes its own oldest ones. Idle without a schedule. | Checks every 5 minutes whether one is due; tries again after an hour when one failed. |
 
 **It starts itself and there is nothing to turn on or off.** Every `fleet` command checks whether
 the helper is running (one lock probe; it costs nothing measurable) and starts it when it isn't.
@@ -827,7 +827,8 @@ unscoped admin token is unrestricted). Token IDs are stored hashed at rest.
 
 A scoped token also cannot use the controller's own files as the local side of a command: the
 configuration directory (token store, secrets, policies, server records), private keys,
-`known_hosts`, data, logs and databases are refused as a source or destination for `file
+`known_hosts`, data, logs and databases, the backups of all that wherever they are, and what `fleet config
+restore` has put aside are refused as a source or destination for `file
 upload`/`download`, `sync`, `service logs --export` and `file edit --content/--edits`, as is a
 directory tree that contains them. So are the dot-files and dot-folders of your home directory and the
 folder of the `fleet` binary. That stops, for example, uploading the controller key to an
@@ -992,7 +993,10 @@ fleet approve <id>                             # review, confirm and run it; or:
 
 A pattern matches anywhere in the command, whatever its spacing and quoting. The policy covers `exec`,
 `job run`, `cron add`, `guard` (with its `--revert-cmd`), playbook steps of every kind and `chmod` from the file
-managers, and while one is set `fleet ssh` is refused. For `--script` and `--stdin` it also looks at the
+managers. While there is any pattern, of either kind, no shell is opened: `fleet ssh`, `s` in `fleet dashboard`, the
+Terminal view of `fleet console` and the terminals of the apps are refused for every server, since what is typed in a shell cannot
+be checked. Run single commands with `fleet exec`, or clear both lists (`fleet cmd-policy set deny ''`, and the same for
+`confirm`) to open shells again. For `--script` and `--stdin` it also looks at the
 text of the script and of the input, as `--guard` does.
 
 **It is a guard rail against mistakes, not a security boundary.** The controller checks it before it
@@ -1299,13 +1303,16 @@ Create a timestamped backup of the entire config directory:
 ```bash
 fleet backup
 fleet backup --output /backups/fleet-$(date +%Y%m%d).tar.gz
+fleet backup schedule day     # one every day by itself; week, off, --keep, --folder
 ```
 
 The archive includes server records, keys, audit logs, and a consistent snapshot of the SQLite databases. Lock files, database journals and in-progress temp files are left out. Keep the archive private: it holds the controller's keys.
 
-Restore from a backup, with the daemon and the web console stopped:
+Restore from a backup. The restore refuses while the daemon or a web console in the background runs, so quit the Fleet app (it would start the daemon again) and stop both first:
 
 ```bash
+fleet stop
+fleet console stop
 fleet config restore /backups/fleet-20260417.tar.gz
 ```
 

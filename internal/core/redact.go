@@ -261,10 +261,35 @@ func (s *RedactStore) Redact(text string) string {
 	return text
 }
 
+// minMaskedLine is the length of the shortest line of a secret that is masked by
+// itself: a shorter one would be found in ordinary text.
+const minMaskedLine = 8
+
+// SecretParts returns the values, secrets, and what else of them must not show:
+// a program may print one without the space around it, and one with several
+// lines, such as a private key, in part only, or in pieces that are looked
+// through one by one.
+func SecretParts(values []string) []string {
+	parts := make([]string, 0, len(values))
+	for _, value := range values {
+		parts = append(parts, value)
+		if !strings.Contains(value, "\n") {
+			continue
+		}
+		parts = append(parts, strings.TrimSpace(value))
+		for line := range strings.SplitSeq(value, "\n") {
+			if line = strings.TrimSpace(line); len(line) >= minMaskedLine {
+				parts = append(parts, line)
+			}
+		}
+	}
+	return parts
+}
+
 // MaskValues replaces every occurrence of the values, secrets that were given to
-// a command, with RedactPlaceholder.
+// a command, with RedactPlaceholder. See SecretParts.
 func MaskValues(text string, values []string) string {
-	values = slices.DeleteFunc(slices.Clone(values), func(v string) bool { return v == "" })
+	values = slices.DeleteFunc(SecretParts(values), func(v string) bool { return v == "" })
 	if len(values) == 0 {
 		return text
 	}

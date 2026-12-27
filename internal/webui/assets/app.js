@@ -170,7 +170,7 @@ function friendlyError(err, server) {
   if (/\bpath is too long for the web UI\b/i.test(words)) return "That path is too long for the web UI to open on this machine.";
   if (/\boutside the agent's allowed file roots\b/i.test(words)) return "That location is outside " + where + "'s allowed file roots.";
   if (/\bcontains the controller's configuration directory\b/i.test(words)) return "That folder contains the controller's configuration directory or SSH keys, so the web UI won't copy, move, rename, archive or delete it as a whole, or change its permissions. Select the items you need inside it instead.";
-  if (/\bconfiguration directory\b/i.test(words)) return "The controller's configuration directory and key files (keys, tokens, secrets) aren't available in the web UI.";
+  if (/\bconfiguration directory\b/i.test(words)) return "The controller's configuration directory, its backups and key files (keys, tokens, secrets) aren't available in the web UI.";
   if (/\baccess to .* is not permitted\b/i.test(words)) return "The agent on " + where + " doesn't allow access to that location.";
   if (/\bpermission denied\b/i.test(words)) return "Permission denied.";
   if (/\b(?:no such file|not found|does not exist|cannot find)\b/i.test(words)) return "It no longer exists — it may have been moved or deleted.";

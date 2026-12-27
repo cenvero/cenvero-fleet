@@ -6,6 +6,7 @@ package core
 import (
 	"archive/tar"
 	"cmp"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -157,6 +158,9 @@ func (a *App) RemoveBackup(file string) error {
 		if i < 0 {
 			return ErrNoBackup
 		}
+		if !beginsLikeBackup(file) {
+			return fmt.Errorf("%s does not look like a backup of Fleet, so it was not deleted; look at it, and delete it yourself if it can go", file)
+		}
 		if err := os.Remove(file); err != nil {
 			return fmt.Errorf("delete the backup: %w", err)
 		}
@@ -181,7 +185,7 @@ func (a *App) MakeBackup(folder string, scheduled bool) (BackupRecord, error) {
 		return BackupRecord{}, err
 	}
 	folder = cmp.Or(folder, BackupFolder(a.ConfigDir))
-	name := filepath.Join(folder, "fleet-backup-"+time.Now().UTC().Format("20060102-150405"))
+	name := filepath.Join(folder, backupNameBeginning+time.Now().UTC().Format("20060102-150405"))
 	result, err := a.backupTo(name+".tar.gz", scheduled)
 	for i := 2; errors.Is(err, os.ErrExist) && i < 10; i++ { // two within a second
 		result, err = a.backupTo(fmt.Sprintf("%s-%d.tar.gz", name, i), scheduled)
@@ -275,6 +279,14 @@ func helperBackup(ctx context.Context, app *App) error {
 			index.Schedule.Error = truncateHelperText(err.Error())
 			return nil
 		}
+		// The list came with a backup when the controller was restored from one, so
+		// what it says is made by the schedule need not be. Such an entry is not
+		// counted, and its file is left alone, now and later.
+		for i := range index.Backups {
+			if b := &index.Backups[i]; b.Scheduled && b.there && !madeBySchedule(b.File) {
+				b.Scheduled = false
+			}
+		}
 		kept := 0
 		index.Backups = slices.DeleteFunc(index.Backups, func(b BackupRecord) bool {
 			if !b.Scheduled || !b.there {
@@ -292,6 +304,43 @@ func helperBackup(ctx context.Context, app *App) error {
 	}
 	helperSay(ctx, "made %s", record.File)
 	return saved
+}
+
+// scheduledName is what MakeBackup calls a backup.
+var scheduledName = regexp.MustCompile(`^` + backupNameBeginning + `\d{8}-\d{6}(-\d)?\.tar\.gz$`)
+
+// madeBySchedule reports whether a file is one that the helper may delete: it has
+// the name of a scheduled backup and is a backup.
+func madeBySchedule(file string) bool {
+	return filepath.IsAbs(file) && scheduledName.MatchString(filepath.Base(file)) && beginsLikeBackup(file)
+}
+
+// backupMembers are the files and folders of a controller, one of which a backup
+// begins with: the keys, as they are put in first, or what comes first by name.
+var backupMembers = []string{"keys", "secrets.json", "alerts", "backups", "config.toml", "data", "logs", "servers", "templates", "tmp"}
+
+// beginsLikeBackup looks at the beginning of a file only: a backup can be large,
+// and one that is damaged further on may still be deleted.
+func beginsLikeBackup(file string) bool {
+	if info, err := os.Lstat(file); err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	f, err := os.Open(file) // #nosec G304 -- a file on the list of backups; only its beginning is read
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	z, err := gzip.NewReader(f)
+	if err != nil {
+		return false
+	}
+	defer z.Close()
+	header, err := tar.NewReader(io.LimitReader(z, 1<<20)).Next()
+	if err != nil {
+		return false
+	}
+	first, _, _ := strings.Cut(path.Clean(header.Name), "/")
+	return slices.Contains(backupMembers, first)
 }
 
 // backupTo makes a backup, records it and puts it into the audit log.

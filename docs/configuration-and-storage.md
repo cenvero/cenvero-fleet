@@ -260,24 +260,31 @@ fleet backup --output /path/to/fleet-backup.tar.gz
 
 The archive includes server records, keys, audit logs, and a consistent snapshot of the SQLite databases. Lock files, database journals and in-progress temp files are left out. A backup holds the controller's private keys, so treat it like one.
 
-### Backups by schedule
-
-The controller can make a backup every day or every week. You turn that on in the Mac app, under Settings, *Backup*; there is no
-command for it yet.
-
-- The [background helper](operations.md#background-helper) makes them, whether or not the daemon runs. The computer has to be on.
-- They go beside the controller's folder, into one of the same name with `-backups` at the end, unless you choose another folder. A
-  folder on another disk also helps when this one breaks.
-- The newest 7 are kept, or as many as you say. Fleet deletes only backups the schedule has made, never one that you made.
-- One that could not be made is tried again after an hour. The app and `fleet errors` say why it failed.
-- `fleet config restore` restores them like any other backup.
-
-
 - A SQLite database that you configured outside the config directory is saved under `external-databases/` in the archive. Restore does not write outside the config directory: copy that file back to its place yourself.
 - A PostgreSQL, MySQL or MariaDB database is not in the archive. Back it up with its own tools.
 - An archive holds at most 512 MiB per file, 2 GiB in all and 100,000 entries. `fleet backup` fails when it would exceed that, so every backup it completes can be restored.
 
-Restore from a backup:
+### Backups by a schedule
+
+```bash
+fleet backup schedule                          # show it (--json for scripts)
+fleet backup schedule day                      # one every day
+fleet backup schedule week --keep 8            # one every week, the newest 8 are kept
+fleet backup schedule day --folder /mnt/disk/fleet
+fleet backup schedule --folder default         # Fleet's own folder again
+fleet backup schedule off                      # none any more; what there is stays
+```
+
+It is the same schedule as in the apps. The [background helper](operations.md#background-helper) makes them, whether or not the
+daemon runs, but the computer has to be on. They go beside the controller's folder (its name with `-backups` at the end) unless you
+choose another one; one on another disk also helps when this one breaks. The newest 7 are kept, or as many as you say. It
+deletes only files that the schedule made and that are Fleet's backups, never one you made. While a folder you chose is not
+there, such as on a disk that is not connected, none is made, and it is tried again every hour. The apps and `fleet errors` say
+why one could not be made. The file managers, folder sync and scoped tokens cannot open the backups, as little as the controller's own folder.
+
+### Restoring
+
+Restore from a backup. Quit the Fleet app first, if you use it: it starts the daemon again as soon as that is gone.
 
 ```bash
 fleet stop
@@ -285,7 +292,8 @@ fleet console stop
 fleet config restore /path/to/fleet-backup.tar.gz
 ```
 
-- The restore refuses to run while the daemon or a background console uses the directory; the background helper is stopped for it.
+- While the daemon or a background console uses the directory, the restore refuses, says so and changes nothing, on every system. It never stops them itself, as they may be in the middle of something. The background helper is stopped for it. Open the app or run `fleet start` afterwards.
+- On Windows it fails, and changes nothing, while another program has a file of the directory open. Close it and try again.
 - The archive is checked first. One that is not a fleet backup, or that was last used by a newer fleet, is refused and nothing changes.
 - The config directory it replaces is kept as `<config-dir>.pre-restore-<time>`, and the command prints the path. It holds keys too: delete it when the restored controller works.
 

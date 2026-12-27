@@ -5,11 +5,14 @@ package tasks
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cenvero/fleet/internal/testutil"
 )
 
 func num(n int) *int { return &n }
@@ -427,4 +430,30 @@ func TestFailedServices(t *testing.T) {
 	if got := NewlyFailed([]string{"old.service"}, []string{"old.service", "new.service"}); !reflect.DeepEqual(got, []string{"new.service"}) {
 		t.Errorf("%v", got)
 	}
+}
+
+// A server decides what it answers. However many packages it names, reading that
+// does not take the daemon's time.
+func TestAHugeReportIsReadInTime(t *testing.T) {
+	const n = 200_000
+	lines := func(format string) string {
+		var b strings.Builder
+		for i := range n {
+			fmt.Fprintf(&b, format+"\n", i)
+		}
+		return b.String()
+	}
+	table := func(format string) string { return "S | Name | Available Version\n" + lines(format) }
+	testutil.Within(t, 60*time.Second, func() {
+		for manager, list := range map[string]string{"apt": lines("Inst p%d [1] (2 x)") + lines("Conf q%d (2 x)"), "dnf": lines("p%d.noarch 2 updates"), "zypper": table("v | p%d | 2")} {
+			got := Read(CheckUpdates, "linux", nil, Output{Stdout: updatesOutput(manager, "", "0", list, "0", "", "0")})
+			if value, ok := got.Value.(Updates); !ok || value.Count < n {
+				t.Errorf("%s: %s %.200q", manager, got.State, got.Summary)
+			}
+		}
+		units := strings.Split(lines("u%d.service"), "\n")
+		if left := NewlyFailed(units, units); len(left) != 0 {
+			t.Errorf("%d units", len(left))
+		}
+	})
 }

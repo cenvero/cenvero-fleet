@@ -173,6 +173,24 @@ func (r Request) options() []string {
 	return args
 }
 
+// asked are all options, for whoever has to approve the run.
+func (r Request) asked() []string {
+	args := r.options()
+	if r.Diff {
+		args = append(args, "--diff")
+	}
+	if r.Pipelining {
+		args = append(args, "--pipelining")
+	}
+	if r.BecomePasswordSecret != "" {
+		args = append(args, "--become-pass-secret", r.BecomePasswordSecret)
+	}
+	if r.VaultPasswordSecret != "" {
+		args = append(args, "--vault-pass-secret", r.VaultPasswordSecret)
+	}
+	return args
+}
+
 // checkPolicy applies the command policy to what can be judged beforehand: the
 // run as a command line, and the text of the playbook itself. What roles and
 // modules do is not in there; that is what approvals and the digest are for.
@@ -323,11 +341,20 @@ func (e *Engine) Stage(p *Plan, origin core.ApprovalOrigin) (Run, error) {
 	if err != nil {
 		return Run{}, err
 	}
+	// Whoever decides sees all of it, however long it is and whatever is in it.
+	asked := p.Request.asked()
+	for i := range asked {
+		asked[i] = clean(asked[i])
+	}
+	run.Options = p.Request.options()
+	for i := range run.Options {
+		run.Options[i] = safetext.Terminal(clean(run.Options[i]), false)
+	}
 	request := p.Request
 	request.Servers, request.Group, request.All = p.Servers, "", false
 	return e.Keeper.Stage(run, func(store *core.ApprovalStore, targets map[string]string) (string, error) {
 		return store.StageAnsible(core.ApprovalRun{
-			RunID: run.ID, Playbook: run.Playbook, Digest: p.inventory.covered(digest), Targets: targets, Check: run.Check, Options: run.Options, Request: mustJSON(request),
+			RunID: run.ID, Playbook: run.Playbook, Digest: p.inventory.covered(digest), Targets: targets, Check: run.Check, Options: asked, Request: mustJSON(request),
 		}, core.DefaultApprovalTTL, origin)
 	})
 }

@@ -595,11 +595,12 @@ func TestApprovalConditions(t *testing.T) {
 	want := `The script: set -e
 	id
 
-Given to the script: one
-two words
+Argument 1: one
+Argument 2: two words
 Run by: /bin/bash
 Signs in first: With the user's own settings on the server
-Variables: "PATH=/tmp\nA=b\u202ec"
+Variable: PATH=/tmp
+Variable: "A=b\u202ec"
 Secret: DB_PASSWORD, from the stored secret db
 If it fails, this runs: systemctl start nginx
 If the connection fails: It is tried up to 2 more times, waiting 5 seconds
@@ -639,8 +640,41 @@ Address: 10.0.0.1:2222
 	if len(run) != 3 || run[0].Value != "db, web" || run[1].Label != "Trial run" || !run[2].Code {
 		t.Errorf("a playbook: %+v", run)
 	}
+	run = approvalConditions(core.Approval{Ansible: &core.ApprovalAnsible{Options: []string{"--limit", "web", "-e", "a=1\n--become", "--become", "-e", ""}}})
+	if want := []condition{{Label: "Option --limit", Value: "web", Code: true}, {Label: "Option -e", Value: `"a=1\n--become"`, Code: true},
+		{Label: "Option", Value: "--become", Code: true}, {Label: "Option -e", Value: `""`, Code: true}}; !slices.Equal(run, want) {
+		t.Errorf("the options of a playbook: %+v", run)
+	}
 	run = approvalConditions(core.Approval{Playbook: &core.ApprovalRun{Title: "Shop", Targets: map[string]string{"web": ""}, Options: []string{"--set", "v=1"}, Shown: []core.ApprovalDetail{{Label: "Version", Value: "1"}}}})
 	if want := []condition{{Label: "Playbook", Value: "Shop"}, {Label: "Servers", Value: "web"}, {Label: "Version", Value: "1"}}; !slices.Equal(run, want) {
 		t.Errorf("one of fleet's playbooks: %+v", run)
+	}
+}
+
+// One variable or argument with a line break is not shown as several, and is
+// marked.
+func TestApprovalShowsOneVariableAsOne(t *testing.T) {
+	two := describeApproval(core.Approval{Command: "x", Exec: &core.ApprovalExec{Env: []string{"DRY_RUN=1", "MODE=safe"}}})
+	one := describeApproval(core.Approval{Command: "x", Exec: &core.ApprovalExec{Env: []string{"A=x\nDRY_RUN=1\nMODE=safe"}}})
+	if len(two.Conditions) != 2 || two.Unusual {
+		t.Errorf("two variables: %+v", two)
+	}
+	if len(one.Conditions) != 1 || one.Conditions[0].Value != `"A=x\nDRY_RUN=1\nMODE=safe"` || !one.Unusual {
+		t.Errorf("one variable: %+v", one)
+	}
+	arg := describeApproval(core.Approval{Command: "x", Exec: &core.ApprovalExec{Script: "x", ScriptArgs: []string{"--delete\n--dry-run", ""}}})
+	if len(arg.Conditions) != 3 || arg.Conditions[1].Value != `"--delete\n--dry-run"` || arg.Conditions[2].Value != `""` || !arg.Unusual {
+		t.Errorf("arguments: %+v", arg)
+	}
+	for name, approval := range map[string]core.Approval{
+		"an option": {Ansible: &core.ApprovalRun{Options: []string{"-e", "a=1\nb=2"}}},
+		"an input":  {Playbook: &core.ApprovalRun{Shown: []core.ApprovalDetail{{Label: "Note", Value: "a\u202eb"}}}},
+	} {
+		if !describeApproval(approval).Unusual {
+			t.Errorf("%s is not marked", name)
+		}
+	}
+	if describeApproval(core.Approval{Playbook: &core.ApprovalRun{Shown: []core.ApprovalDetail{{Label: "Note", Value: "two\nlines"}}}}).Unusual {
+		t.Error("an input may have several lines")
 	}
 }

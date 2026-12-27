@@ -114,6 +114,9 @@ func TestHelperNotStartedForSkippedCommandsTokensOrDevBuilds(t *testing.T) {
 			t.Fatalf("%v: %v", args, err)
 		}
 	}
+	if skipHelperFor(leaf("backup schedule")) {
+		t.Error("`fleet backup schedule` does not start the helper, which makes the backups")
+	}
 	for _, path := range []string{"init", "adjust-init", "backup", "config import", "update check", "update channel", core.HelperCommand, "helper restart"} {
 		ensureHelper(leaf(path), configDir, "")
 	}

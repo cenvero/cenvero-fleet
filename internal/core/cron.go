@@ -154,31 +154,33 @@ func unescapeCronPercent(command string) string {
 	return b.String()
 }
 
-// ParseManagedCron extracts fleet-managed jobs from raw crontab content.
+// ParseManagedCron extracts fleet-managed jobs from raw crontab content. It looks
+// at every line once: a server decides what is in there. A block without its end
+// marker ends where the next one begins.
 func ParseManagedCron(crontab string) []CronJob {
-	lines := strings.Split(crontab, "\n")
 	var jobs []CronJob
-	for i := 0; i < len(lines); i++ {
-		name, ok := matchCronStart(lines[i])
-		if !ok {
-			continue
+	inside, end, entry := false, "", ""
+	finish := func() {
+		if inside {
+			// The entry line is the last one before the end marker.
+			job := &jobs[len(jobs)-1]
+			schedule, command := splitCronEntry(entry)
+			job.Schedule, job.Command = schedule, unescapeCronPercent(command)
 		}
-		// The entry line is the next non-marker line; the end marker follows.
-		job := CronJob{Name: name}
-		for j := i + 1; j < len(lines); j++ {
-			if lines[j] == cronEndMarker(name) {
-				i = j
-				break
-			}
-			if strings.TrimSpace(lines[j]) == "" {
-				continue
-			}
-			schedule, command := splitCronEntry(lines[j])
-			job.Schedule = schedule
-			job.Command = unescapeCronPercent(command)
-		}
-		jobs = append(jobs, job)
+		inside = false
 	}
+	for line := range strings.SplitSeq(crontab, "\n") {
+		if name, ok := matchCronStart(line); ok {
+			finish()
+			jobs = append(jobs, CronJob{Name: name})
+			inside, end, entry = true, cronEndMarker(name), ""
+		} else if inside && line == end {
+			finish()
+		} else if strings.TrimSpace(line) != "" {
+			entry = line
+		}
+	}
+	finish()
 	return jobs
 }
 

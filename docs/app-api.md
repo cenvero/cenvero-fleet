@@ -483,8 +483,10 @@ Newest first, at most 200. `status` is `pending`, `approved`, `rejected`, `expir
 requested; if that has changed, approving fails. `exec` holds the options it will run with
 (`timeout`, `retry`, `backoff`, `guard`, `guard_warn`, `confirm`, `on_fail`, `idempotency_key`, `secrets` by reference, `shell`,
 `login`, `env`, `script`, `script_args`). `conditions` says the same in words, as a list of `{"label": "Stopped after", "value": "30 seconds"}`;
-with `"code": true` the value is text for a computer. Show all of it before the user decides: a request can come from an AI agent. `unusual_characters` is
-true when the text holds control or invisible characters; show it escaped then. `task` (optional) is the id of the [task](#tasks) that `command` is, unchanged; its
+with `"code": true` the value is text for a computer. Every variable (`Variable`), argument of a script (`Argument 1`, …) and option of an Ansible run
+(`Option -e`) is one of its own; a value with a line break or characters that do not show is quoted there. Nothing is cut: a request with more
+text than somebody could look through is refused when it is made. Show all of it before the user decides: a request can come from an AI agent. `unusual_characters` is
+true when the text holds control or invisible characters, or a variable, argument or option a line break; show it escaped then. `task` (optional) is the id of the [task](#tasks) that `command` is, unchanged; its
 title says more to a person than the script.
 
 ### POST /api/app/approvals
@@ -1417,7 +1419,8 @@ every hour. `making`: one is being made now.
 ### GET /api/app/backups/check
 
 `?file=PATH` looks into any file, without unpacking it: `{"created": "...", "bytes": 48000000, "version": "v3.0.0", "alias": "fleet", "servers": 12, "keys": true, "secrets": true}`.
-`problem` (optional) says why this Fleet cannot restore it. 400 `bad-request` when it is no backup, or damaged. To restore one, stop the daemon and run `fleet config restore`.
+`problem` (optional) says why this Fleet cannot restore it. 400 `bad-request` when it is no backup, or damaged. To restore one, the user quits the app (it would start the daemon again
+when the connection ends), then runs `fleet stop` and `fleet config restore FILE` in a terminal. While the daemon runs, that refuses and changes nothing.
 
 ### POST /api/app/backups/schedule
 
@@ -1617,7 +1620,8 @@ The places the file manager can show.
 
 - `type`: `file`, `directory`, `symlink` or `other`; old agents leave it out. `is_symlink` is set for links. `mode & 0777` are the permission bits.
 - A name that is not valid UTF-8 also has `name_b64` and `path_b64`; such an entry can be shown but not opened by its `name`.
-- 403 `forbidden` for the controller's own config directory and key files.
+- 403 `forbidden` for the controller's own config directory, the backups of it and key files. A folder you chose for backups opens, without
+  the backups in it, but cannot be copied, moved, deleted or kept the same as a whole. The [Backups](#backups) endpoints do work with them.
 
 ### GET /api/read
 
@@ -1766,6 +1770,11 @@ Answer: `{"run": {...}}` as below. `stdin` only for commands that have `stdin`. 
 
 `?server=NAME&cols=120&rows=32`. Opens a shell through `fleet ssh`. Answer: `{"session": {...}}`. Only servers in direct mode (400); 429 `busy`
 beyond 8; 501 `unsupported`.
+
+403 `blocked` while the user has any rule for commands (`rules/list`), whether it is one for what never runs or for what asks first: what is
+typed in a shell cannot be checked, so none is opened, for any server, and nothing lifts that but taking all rules away. `message` says why and
+`hint` what one can do instead. The same goes for `fleet ssh`, for `s` in `fleet dashboard` and for the Terminal view of `fleet console`. A shell
+that is open already stays open when a rule is added. When the file with the rules is damaged, it is `blocked` as well.
 
 The app is the terminal: like xterm it has to answer what programs ask it. `fleet ssh` itself asks for the background
 colour (`ESC ] 11 ; ? ESC \`) and the cursor position (`ESC [ 6 n`) when it starts. Without an answer it waits up to 5

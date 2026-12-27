@@ -76,7 +76,7 @@ func backupsFeature(ensureHelper func(configDir string)) appapi.Extension {
 				if given == "" {
 					return "", true
 				}
-				path, err := r.LocalPath(given)
+				path, err := r.BackupPath(given)
 				if err != nil {
 					folderFailed(r, w, err)
 				}
@@ -134,7 +134,7 @@ func backupsFeature(ensureHelper func(configDir string)) appapi.Extension {
 				}
 			})
 			r.Handle(http.MethodGet, "/check", func(w http.ResponseWriter, req *http.Request) {
-				file, err := r.LocalPath(req.URL.Query().Get("file"))
+				file, err := r.BackupPath(req.URL.Query().Get("file"))
 				if err != nil {
 					folderFailed(r, w, err)
 					return

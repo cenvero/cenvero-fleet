@@ -5,9 +5,12 @@ package ports
 
 import (
 	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/testutil"
 )
 
 func TestWhatListens(t *testing.T) {
@@ -33,7 +36,7 @@ Web\x20App 700  ada    9u  IPv4 0x1234567890abcdef      0t0  TCP *:8080 (LISTEN)
 		"windows": {"windows tcp 0.0.0.0 3389 svchost\r\nwindows tcp :: 3389 svchost\r\nwindows udp 127.0.0.1 1900 svchost\r\nwindows tcp 127.0.0.1 5000 \r\n",
 			"[{3389 tcp svchost false } {1900 udp svchost true } {5000 tcp  true }]"},
 	} {
-		if got := fmt.Sprint(parseListeners(c.output)); got != c.want {
+		if got := fmt.Sprint(parseListeners(c.output)); got != c.want+" <nil>" {
 			t.Errorf("%s:\n got %s\nwant %s", name, got, c.want)
 		}
 	}
@@ -67,5 +70,23 @@ func TestNamesOfPrograms(t *testing.T) {
 		if name, web := Name(c.port, c.program); name != c.name || web != c.web {
 			t.Errorf("%d %s: %q, %t", c.port, c.program, name, web)
 		}
+	}
+}
+
+// A server decides what it answers. However long its list is, looking through it
+// does not take the daemon's time.
+func TestAHugeListOfPortsIsReadInTime(t *testing.T) {
+	var b strings.Builder
+	for i := range 65535 {
+		fmt.Fprintf(&b, "windows tcp 10.0.0.%d %d x\nwindows udp :: %d\n", i%200, i+1, i+1)
+	}
+	testutil.Within(t, 20*time.Second, func() {
+		listeners, err := parseListeners(b.String())
+		if err != nil || len(listeners) != 2*65535 {
+			t.Errorf("%d, %v", len(listeners), err)
+		}
+	})
+	if _, err := parseListeners(strings.Repeat("x", maxListing+1)); err == nil {
+		t.Error("a longer one was read")
 	}
 }

@@ -82,7 +82,7 @@ func (e *Engine) Start(ctx context.Context, p *Plan, each func(runs.Event)) (*ru
 	if err != nil {
 		return nil, err
 	}
-	run, err := e.newRun(p, clean)
+	run, err := e.newRun(p, clean, false)
 	if err != nil {
 		return nil, err
 	}
@@ -104,18 +104,9 @@ func (e *Engine) open(p *Plan) (map[string]string, func(string) string, error) {
 	}
 	var masked []string
 	for _, value := range secrets {
-		// A program may print it without the end of its line, or only a part
-		// of one with several lines.
 		masked = append(masked, value, strings.TrimSpace(value))
-		if lines := strings.Split(value, "\n"); len(lines) > 1 {
-			for _, line := range lines {
-				if line = strings.TrimSpace(line); len(line) >= 8 {
-					masked = append(masked, line)
-				}
-			}
-		}
 	}
-	clean, err := runs.Redactor(e.app.ConfigDir, masked...)
+	clean, err := runs.Redactor(e.app.ConfigDir, core.SecretParts(masked)...)
 	return secrets, clean, err
 }
 
@@ -793,7 +784,7 @@ func (e *Engine) Stage(p *Plan, origin core.ApprovalOrigin) (runs.Run, error) {
 	if err != nil {
 		return runs.Run{}, err
 	}
-	run, err := e.newRun(p, clean)
+	run, err := e.newRun(p, clean, true)
 	if err != nil {
 		return runs.Run{}, err
 	}
@@ -806,18 +797,25 @@ func (e *Engine) Stage(p *Plan, origin core.ApprovalOrigin) (runs.Run, error) {
 	}
 	return e.Keeper.Stage(run, func(store *core.ApprovalStore, targets map[string]string) (string, error) {
 		return store.StagePlaybook(core.ApprovalRun{
-			RunID: run.ID, Playbook: run.Playbook, Title: run.Title, Digest: p.covered(), Targets: targets, Check: run.Check, Options: run.Options, Shown: p.shown(run), Request: data,
+			RunID: run.ID, Playbook: run.Playbook, Title: run.Title, Digest: p.covered(), Targets: targets, Check: run.Check, Options: run.Options, Shown: p.shown(run, clean), Request: data,
 		}, core.DefaultApprovalTTL, origin)
 	})
 }
 
 // shown is everything besides the content of the playbook that decides what a
 // run does, for whoever has to approve it.
-func (p *Plan) shown(run runs.Run) []core.ApprovalDetail {
+//
+// Nothing is left out or cut. Characters that do not show are as they are: those
+// who show the request mark them.
+func (p *Plan) shown(run runs.Run, clean func(string) string) []core.ApprovalDetail {
 	shown := []core.ApprovalDetail{}
 	add := func(label, value string) { shown = append(shown, core.ApprovalDetail{Label: label, Value: value}) }
-	for _, in := range run.Inputs {
-		add(in.Label, cmp.Or(in.Value, "(empty)"))
+	for _, in := range p.Playbook.Inputs {
+		value := cmp.Or(clean(p.values[in.Name]), "(empty)")
+		if in.Secret != "" {
+			value = "from " + in.Secret
+		}
+		add(clean(in.Label), value)
 	}
 	if run.Check {
 		return shown
@@ -832,8 +830,9 @@ func (p *Plan) shown(run runs.Run) []core.ApprovalDetail {
 		for _, g := range groups[:min(len(groups), 5)] {
 			sizes = append(sizes, fmt.Sprint(len(g)))
 		}
+		// After the first group all are of one size, but for what is left at the end.
 		if len(groups) > 5 {
-			sizes = append(sizes, "…")
+			sizes = []string{fmt.Sprint(len(groups[0])), fmt.Sprintf("%d at a time", len(groups[1]))}
 		}
 		add("Servers at once", strings.Join(sizes, ", then "))
 	}
@@ -892,7 +891,6 @@ func (p *Plan) uses(tag string) bool {
 
 // tagValues says which of the servers have which value: "prod on web-01, web-02".
 func (p *Plan) tagValues(tag string) string {
-	const named = 5
 	servers := map[string][]string{}
 	for _, t := range p.targets {
 		if value, ok := t.tags[tag]; ok {
@@ -901,11 +899,7 @@ func (p *Plan) tagValues(tag string) string {
 	}
 	parts := make([]string, 0, len(servers))
 	for _, value := range slices.Sorted(maps.Keys(servers)) {
-		where := strings.Join(servers[value], ", ")
-		if n := len(servers[value]); n > named {
-			where = fmt.Sprintf("%d servers", n)
-		}
-		parts = append(parts, value+" on "+where)
+		parts = append(parts, value+" on "+strings.Join(servers[value], ", "))
 	}
 	return strings.Join(parts, "; ")
 }

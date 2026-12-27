@@ -602,8 +602,8 @@ Security: in addition to the loopback bind, per-process token and strict CSP, ev
 mutating request (including starting or cancelling a command) must be a same-origin
 `POST` (another localhost port is refused),
 extra isolation headers are sent, and the *Local* source refuses paths inside the
-controller's config directory (keys, tokens, databases), including through symlinks. It
-reads regular files only.
+controller's config directory (keys, tokens, databases), the backups of it and what `fleet
+config restore` has put aside, including through symlinks. It reads regular files only.
 With `--control` or `--terminal` on, the session token is the boundary: it can run
 fleet commands and open shells with the authority of the `fleet file ui` invocation, so
 start the UI with a scoped `--token` to bound it, and keep the printed URL private.

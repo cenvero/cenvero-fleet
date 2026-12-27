@@ -30,6 +30,12 @@ import (
 // are asked for in English, for noCrontab.
 const ReadCommand = "command -v crontab >/dev/null 2>&1 || exit 127; LC_ALL=C crontab -l"
 
+const (
+	maxCrontab   = 1 << 20
+	maxEntries   = 1000
+	maxVariables = 200
+)
+
 var (
 	// ErrNoCron: the server has no crontab command, so there is nothing fleet
 	// could manage.
@@ -38,6 +44,9 @@ var (
 	ErrChanged = errors.New("it was changed meanwhile")
 	// ErrExists: there is one of that name already.
 	ErrExists = errors.New("there is a schedule of that name already")
+	// ErrTooLong: what a server answers is its own affair, but nobody has such a
+	// crontab.
+	ErrTooLong = fmt.Errorf("is larger than Fleet looks through (%d MiB, %d entries, %d variables)", maxCrontab>>20, maxEntries, maxVariables)
 	// ErrGone: there is none of that name.
 	ErrGone = errors.New("no managed job")
 )
@@ -56,6 +65,8 @@ func Read(ctx context.Context, app *core.App, server string) (string, error) {
 
 func readResult(server string, result proto.ExecResult) (string, error) {
 	switch {
+	case result.ExitCode == 0 && len(result.Stdout) > maxCrontab:
+		return "", fmt.Errorf("the crontab on %s %w", server, ErrTooLong)
 	case result.ExitCode == 0:
 		return result.Stdout, nil
 	case result.ExitCode == 127:
@@ -247,7 +258,7 @@ type Entry struct {
 	// Zone is the time zone the crontab sets for it, "" for the server's.
 	Zone string `json:"zone,omitempty"`
 
-	env map[string]string // what the crontab sets for it
+	env map[string]string // what the crontab sets for it; shared by those with the same
 }
 
 // Table is what a server does at set times.
@@ -290,7 +301,9 @@ func Ask(ctx context.Context, app *core.App, server string) (Table, error) {
 	if err != nil {
 		return Table{}, err
 	}
-	t.Entries = Entries(crontab)
+	if t.Entries, err = Entries(crontab); err != nil {
+		return Table{}, fmt.Errorf("the crontab on %s %w", server, err)
+	}
 	return t, nil
 }
 
@@ -299,26 +312,34 @@ var (
 	envPattern  = regexp.MustCompile(`^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$`)
 )
 
-// Entries reads all entries of a crontab, fleet's and the others.
-func Entries(crontab string) []Entry {
+// Entries reads all entries of a crontab, fleet's and the others. It fails with
+// ErrTooLong when there are more than anybody has.
+func Entries(crontab string) ([]Entry, error) {
+	if len(crontab) > maxCrontab {
+		return nil, ErrTooLong
+	}
 	out := []Entry{}
-	env := map[string]string{}
+	env, shared := map[string]string{}, false
 	names := map[string]int{}
 	add := func(e Entry) {
-		if e.env = maps.Clone(env); env["CRON_TZ"] != "" {
-			e.Zone = env["CRON_TZ"]
-		}
+		e.env, e.Zone, shared = env, env["CRON_TZ"], true
 		out = append(out, e)
 	}
+	jobs := map[string]core.CronJob{}
 	for _, job := range core.ParseManagedCron(crontab) {
-		names[job.Name] = 1
+		if _, twice := jobs[job.Name]; !twice {
+			names[job.Name], jobs[job.Name] = 1, job
+		}
 	}
 	inside, seen := "", map[string]bool{}
 	for line := range strings.Lines(crontab) {
+		if len(out) > maxEntries || len(env) > maxVariables {
+			return nil, ErrTooLong
+		}
 		line = strings.TrimRight(line, "\r\n")
 		if name, ok := core.CronBlockStart(line); ok {
 			if inside = name; !seen[name] {
-				if job := managed(crontab, name); job != nil {
+				if job, ok := jobs[name]; ok {
 					add(Entry{Name: name, Schedule: job.Schedule, Command: job.Command, Managed: true})
 				}
 			}
@@ -334,6 +355,9 @@ func Entries(crontab string) []Entry {
 			continue
 		}
 		if m := envPattern.FindStringSubmatch(line); m != nil {
+			if shared {
+				env, shared = maps.Clone(env), false
+			}
 			env[m[1]] = strings.Trim(m[2], `"'`)
 			continue
 		}
@@ -343,7 +367,7 @@ func Entries(crontab string) []Entry {
 		}
 		add(Entry{Name: nameOf(job.Command, names), Schedule: job.Schedule, Command: job.Command})
 	}
-	return out
+	return out, nil
 }
 
 // nameOf makes a name for a command that nobody gave one: the program's, and a
@@ -392,7 +416,10 @@ func Find(ctx context.Context, app *core.App, server, name string) (Entry, error
 	if err != nil {
 		return Entry{}, err
 	}
-	entries := Entries(crontab)
+	entries, err := Entries(crontab)
+	if err != nil {
+		return Entry{}, fmt.Errorf("the crontab on %s %w", server, err)
+	}
 	i := slices.IndexFunc(entries, func(e Entry) bool { return e.Name == name })
 	if i < 0 {
 		return Entry{}, ErrGone

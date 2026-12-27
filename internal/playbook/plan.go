@@ -554,14 +554,24 @@ func (p *Plan) groups() [][]*target {
 	return groups
 }
 
-// newRun fills in what is known of a run before it starts.
-func (e *Engine) newRun(p *Plan, clean func(string) string) (runs.Run, error) {
+// maxKeptValue bounds what the record of a run has of the value of an input.
+const maxKeptValue = 1000
+
+// newRun fills in what is known of a run before it starts. whole: long values
+// are not cut, as somebody has to decide about the run.
+func (e *Engine) newRun(p *Plan, clean func(string) string, whole bool) (runs.Run, error) {
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	id, err := runs.NewID(now)
 	if err != nil {
 		return runs.Run{}, err
 	}
-	show := func(s string) string { return safetext.Bound(safetext.Terminal(clean(s), true), 1000) }
+	show := func(s string) string {
+		s = safetext.Terminal(clean(s), true)
+		if cut := safetext.Bound(s, maxKeptValue); !whole && cut != s {
+			return cut + "…"
+		}
+		return s
+	}
 	inputs := []runs.Input{}
 	options := []string{}
 	for _, in := range p.Playbook.Inputs {

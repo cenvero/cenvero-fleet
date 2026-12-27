@@ -456,7 +456,7 @@ func installError(err error, req addRequest) *webui.AppError {
 // ---- updating fleet ----
 
 func (a *API) handleUpdateApply(w http.ResponseWriter, _ *http.Request) {
-	if manager := core.RuntimeInstallManager(); manager.ManagesController() {
+	if manager := a.installedBy(); manager.ManagesController() {
 		WriteError(w, http.StatusConflict, "managed", manager.DisplayName()+" installed fleet, so it has to update it", manager.UpgradeCommand())
 		return
 	}

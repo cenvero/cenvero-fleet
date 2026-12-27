@@ -782,3 +782,35 @@ func TestSweepGates(t *testing.T) {
 		t.Error("the folder in the temporary directory is still there")
 	}
 }
+
+// Whoever approves a run sees all of its options, to their end.
+func TestTheApprovalHasWholeOptions(t *testing.T) {
+	f := newFixture(t)
+	path := f.playbook("true\n")
+	stage := func(req Request) (Run, error) {
+		req.Playbook, req.Servers = path, []string{"web-01"}
+		plan, err := f.engine.Plan(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f.engine.Stage(plan, core.ApprovalOrigin{Operator: "token:bot"})
+	}
+	run, err := stage(Request{ExtraVars: []string{"note=" + strings.Repeat("x", 600) + "\u202e cmd=the-end"}, Diff: true, Pipelining: true, BecomePasswordSecret: "sudo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approval, err := core.NewApprovalStore(f.app.ConfigDir).Get(run.ApprovalID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := approval.Ansible.Options
+	if len(options) != 6 || !strings.HasSuffix(options[1], "xx\u202e cmd=the-end") || !slices.Equal(options[2:], []string{"--diff", "--pipelining", "--become-pass-secret", "sudo"}) {
+		t.Errorf("%q", options)
+	}
+	if !strings.HasSuffix(run.Options[1], `xx\u202e cmd=the-end`) { // on the page of the run
+		t.Errorf("%q", run.Options)
+	}
+	if _, err := stage(Request{ExtraVars: []string{"note=" + strings.Repeat("x", core.MaxApprovalText)}}); !errors.Is(err, core.ErrApprovalTooLong) {
+		t.Errorf("more than anybody could look through: %v", err)
+	}
+}

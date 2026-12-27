@@ -4,6 +4,7 @@
 package appapi
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -230,7 +231,7 @@ type lineQueue struct {
 	lines   []string
 	dropped int
 	wake    chan struct{} // has room for one
-	partial []byte
+	partial []byte        // of the line that has not ended, as much as is shown
 }
 
 func (q *lineQueue) add(line string) {
@@ -251,17 +252,18 @@ func (q *lineQueue) add(line string) {
 
 // Write takes text in any pieces and queues its complete lines.
 func (q *lineQueue) Write(p []byte) (int, error) {
-	q.partial = append(q.partial, p...)
-	for {
-		line, rest, found := strings.Cut(string(q.partial), "\n")
-		if !found {
-			return len(p), nil
+	for rest := p; len(rest) > 0; {
+		piece, after, ended := bytes.Cut(rest, []byte("\n"))
+		q.partial = append(q.partial, piece[:min(len(piece), maxLogLineBytes+1-len(q.partial))]...)
+		if rest = after; !ended {
+			break
 		}
-		if line != "-- No entries --" { // what journalctl says of an empty journal
+		if line := string(q.partial); line != "-- No entries --" { // what journalctl says of an empty journal
 			q.add(strings.TrimSuffix(line, "\r"))
 		}
-		q.partial = []byte(rest)
+		q.partial = q.partial[:0]
 	}
+	return len(p), nil
 }
 
 func (q *lineQueue) take() ([]string, int) {

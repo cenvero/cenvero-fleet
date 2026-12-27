@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"regexp"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -278,8 +277,22 @@ func (e *FirewallEngine) dumpRuleset(backend FirewallBackend) (string, error) {
 	// Also list the controller's connections to the agent port, so rules
 	// restricted to its address, network or interface can be checked.
 	out, _, err := e.Exec(cmd + "; " + agentPeersCommand)
-	return out, err
+	if err != nil {
+		return out, err
+	}
+	// Connections can be many on a busy server; they are read line by line.
+	if rules, _, _ := strings.Cut(out, guardMarker+"peers"); len(rules) > maxFirewallRules {
+		return "", ErrTooManyRules
+	}
+	return out, nil
 }
+
+// maxFirewallRules bounds the rules of a server, in bytes, that fleet reads: the
+// server decides what it answers.
+const maxFirewallRules = 4 << 20
+
+// ErrTooManyRules: looking through the rules of the firewall would take too long.
+var ErrTooManyRules = errors.New("the firewall has more rules than Fleet looks through")
 
 // AllowPort builds and applies the backend-native command that opens a port for
 // the given protocol. Opening a port never reduces reachability, and none of
@@ -1409,18 +1422,18 @@ const guardMarker = "#fleet-guard:"
 // marker is under "". Text after a marker's name on the same line starts that
 // marker's section.
 func guardSections(dump string) map[string]string {
-	out := map[string]string{}
-	name := ""
-	var b strings.Builder
-	flush := func() {
-		out[name] += b.String()
-		b.Reset()
+	sections := map[string]*strings.Builder{}
+	section := func(name string) *strings.Builder {
+		if sections[name] == nil {
+			sections[name] = &strings.Builder{}
+		}
+		return sections[name]
 	}
+	b := section("")
 	for _, line := range strings.Split(strings.ReplaceAll(dump, "\r\n", "\n"), "\n") {
 		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), guardMarker); ok {
-			flush()
-			var value string
-			name, value, _ = strings.Cut(rest, " ")
+			name, value, _ := strings.Cut(rest, " ")
+			b = section(name)
 			if value = strings.TrimSpace(value); value != "" {
 				b.WriteString(value + "\n")
 			}
@@ -1428,7 +1441,10 @@ func guardSections(dump string) map[string]string {
 		}
 		b.WriteString(line + "\n")
 	}
-	flush()
+	out := make(map[string]string, len(sections))
+	for name, b := range sections {
+		out[name] = b.String()
+	}
 	return out
 }
 
@@ -1602,12 +1618,16 @@ func parseFirewalldGuard(st *firewallGuardState, dump string, port int) {
 		if !listed("permanent zones", listing) {
 			return
 		}
+		here := map[string]bool{}
+		for _, r := range inForce {
+			here[r.name] = true
+		}
 		var used, also []firewalldZoneInfo
 		for _, z := range parseFirewalldZones(firewalldZoneBlocks(listing)) {
 			switch {
 			case z.name == permanentDefault.name || len(z.sources) > 0 || len(z.interfaces) > 0:
 				used = append(used, z)
-			case slices.ContainsFunc(inForce, func(r firewalldZoneInfo) bool { return r.name == z.name }):
+			case here[z.name]:
 				// Bound from elsewhere (NetworkManager), or only for now.
 				also = append(also, z)
 			}
@@ -1813,30 +1833,39 @@ type nftInputChain struct {
 // output.
 func nftInputChains(ruleset string) []nftInputChain {
 	var chains []nftInputChain
-	lines := strings.Split(ruleset, "\n")
-	for i, line := range lines {
-		header := strings.TrimSpace(line)
-		if !strings.HasPrefix(header, "chain ") || !strings.HasSuffix(header, "{") {
-			continue
-		}
-		body, _ := nftBlock(strings.Join(lines[i:], "\n"), header)
-		var c nftInputChain
-		hooked := false
-		for _, raw := range strings.Split(body, "\n") {
-			switch rule := strings.TrimSpace(raw); {
-			case strings.HasPrefix(rule, "type ") && strings.Contains(rule, " hook "):
-				hooked = strings.Contains(rule, "type filter hook input ")
-				c.drop = strings.Contains(rule, "policy drop")
-			case rule == "" || strings.HasPrefix(rule, "#") || strings.HasPrefix(rule, "comment "):
-			default:
-				c.rules++
-				c.lines = append(c.lines, rule)
-			}
-		}
-		if hooked {
+	var c nftInputChain
+	inside, hooked, depth := false, false, 0
+	finish := func() {
+		if inside && hooked {
 			chains = append(chains, c)
 		}
+		c, inside, hooked, depth = nftInputChain{}, false, false, 1
 	}
+	for line := range strings.SplitSeq(ruleset, "\n") {
+		rule := strings.TrimSpace(line)
+		if strings.HasPrefix(rule, "chain ") && strings.HasSuffix(rule, "{") {
+			finish() // also a chain without an end: they are never in each other
+			inside = true
+			continue
+		}
+		if !inside {
+			continue
+		}
+		if depth += strings.Count(line, "{") - strings.Count(line, "}"); depth <= 0 {
+			finish()
+			continue
+		}
+		switch {
+		case strings.HasPrefix(rule, "type ") && strings.Contains(rule, " hook "):
+			hooked = strings.Contains(rule, "type filter hook input ")
+			c.drop = strings.Contains(rule, "policy drop")
+		case rule == "" || strings.HasPrefix(rule, "#") || strings.HasPrefix(rule, "comment "):
+		default:
+			c.rules++
+			c.lines = append(c.lines, rule)
+		}
+	}
+	finish()
 	return chains
 }
 

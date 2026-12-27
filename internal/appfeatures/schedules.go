@@ -95,6 +95,8 @@ func (a *scheduleAPI) explain(err error) string {
 		return "Not available on Windows servers yet"
 	case errors.Is(err, schedules.ErrNoCron):
 		return "It has no cron, which runs schedules"
+	case errors.Is(err, schedules.ErrTooLong):
+		return "Its list of schedules is larger than Fleet looks through"
 	case strings.Contains(err.Error(), "read crontab on"):
 		return "Fleet's agent may not read the schedules there"
 	}
@@ -343,11 +345,12 @@ func (a *scheduleAPI) change(w http.ResponseWriter, servers []string, done strin
 		}
 		if known, _ := a.tables.look(server); !known.AsOf.IsZero() {
 			table := known.Value // its time zone stays
-			table.Entries = schedules.Entries(crontab)
-			a.tables.learn(server, table)
-		} else {
-			a.tables.again(record)
+			if table.Entries, err = schedules.Entries(crontab); err == nil {
+				a.tables.learn(server, table)
+				return
+			}
 		}
+		a.tables.again(record)
 	})
 	a.r.Notify("schedules")
 	if len(failed) == 0 {

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -24,24 +25,27 @@ import (
 // errProtectedPath is returned for any Local-source request that would read,
 // list, write or delete inside a protected controller location: the
 // configuration directory (SSH private keys, RBAC token hashes, the secret
-// store, enrollment secrets, server records, automations and the audit log) and
-// the key and known-hosts files the controller uses even when they live
-// elsewhere. A browser tab must never be able to list or exfiltrate them (or
+// store, enrollment secrets, server records, automations and the audit log), the
+// backups of it, and the key and known-hosts files the controller uses even when
+// they live elsewhere. A browser tab must never be able to list or exfiltrate them (or
 // plant files in them), even though the operator running `fleet file ui` could
 // read them from a shell.
-var errProtectedPath = errors.New("access denied: the controller's configuration directory and key files (keys, tokens, secrets) are not available in the web UI")
+var errProtectedPath = errors.New("access denied: the controller's configuration directory, its backups and key files (keys, tokens, secrets) are not available in the web UI")
 
 // errContainsProtected is returned when an operation would act on a whole tree
 // (recursive copy, move, rename, delete, archive, extraction target), or change
 // the mode of a directory, that contains a protected location. Acting on the
 // ancestor would copy, archive, relocate, overwrite, lock away or open up the
 // protected files without ever naming them.
-var errContainsProtected = errors.New("access denied: this location contains the controller's configuration directory or key files, so the web UI will not copy, move, rename, archive or delete it as a whole, or change its permissions")
+var errContainsProtected = errors.New("access denied: this location contains the controller's configuration directory, a backup of it or key files, so the web UI will not copy, move, rename, archive or delete it as a whole, or change its permissions")
 
 // errGuardUnavailable is returned for every Local-source request while the
 // guard cannot tell which key files to protect: a server record could not be
 // read and no complete list of the servers' key paths was ever loaded.
 var errGuardUnavailable = errors.New("access denied: a server record could not be read, so the web UI cannot tell which SSH key files to keep out of the Local source")
+
+// errBackupsUnknown is the same for the list of the controller's backups.
+var errBackupsUnknown = errors.New("access denied: the list of the controller's backups could not be read, so the web UI cannot tell which files to keep out of the Local source")
 
 // errPathTooLong is returned for a path longer or deeper than the guard checks
 // (see maxGuardPathBytes). No supported filesystem opens such a path.
@@ -54,7 +58,7 @@ var errNotRegular = errors.New("not a regular file")
 // isProtectedErr reports whether err is one of the guard's refusals.
 func isProtectedErr(err error) bool {
 	return errors.Is(err, errProtectedPath) || errors.Is(err, errContainsProtected) ||
-		errors.Is(err, errGuardUnavailable) || errors.Is(err, errPathTooLong)
+		errors.Is(err, errGuardUnavailable) || errors.Is(err, errBackupsUnknown) || errors.Is(err, errPathTooLong)
 }
 
 // localGuard confines the Local source away from protected locations. It is
@@ -89,6 +93,13 @@ type localGuard struct {
 	// inside is the identity of every entry inside a protected root, built on
 	// first use.
 	inside *identitySet
+	// kept are folders with backups of the config dir among other things. What
+	// is there when the guard is made is among the roots; these say how the
+	// name of one that is made since begins (see nameKey).
+	kept []keptNames
+	// chosen are the folders of the backup schedule, as ids are: they count for
+	// the tree checks also while no backup is in them.
+	chosen [][]pathLink
 	// unavailable, when set, refuses every path (see errGuardUnavailable).
 	unavailable error
 	// stat is os.Stat, except in tests that play a filesystem which treats
@@ -103,6 +114,18 @@ type pathLink struct {
 	path string
 	info os.FileInfo
 	rest []string
+}
+
+// keptNames is a folder in which entries whose names begin like one of
+// beginnings are protected.
+type keptNames struct {
+	folder     os.FileInfo
+	beginnings []string
+}
+
+// has reports whether the name of an entry begins like that.
+func (k keptNames) has(name string) bool {
+	return slices.ContainsFunc(k.beginnings, func(b string) bool { return strings.HasPrefix(nameKey(name), nameKey(b)) })
 }
 
 func newLocalGuard(paths ...string) localGuard { return newLocalGuardStat(os.Stat, paths...) }
@@ -389,6 +412,20 @@ func (g localGuard) matchesLinks(chain []pathLink, tree bool) bool {
 		if g.protectsIdentity(q.info) {
 			return true
 		}
+		for _, k := range g.kept {
+			if len(q.rest) > 0 && k.has(q.rest[0]) && os.SameFile(q.info, k.folder) {
+				return true
+			}
+		}
+	}
+	if tree {
+		for _, folder := range g.chosen {
+			for _, q := range chain {
+				if slices.ContainsFunc(folder, func(a pathLink) bool { return os.SameFile(q.info, a.info) && g.hasPrefix(a.rest, q.rest) }) {
+					return true
+				}
+			}
+		}
 	}
 	for _, rootChain := range g.ids {
 		for _, q := range chain {
@@ -610,7 +647,7 @@ func linkTarget(link, target string) string {
 const guardTTL = time.Second
 
 // pathGuard returns the current protected-path guard: the controller's config dir
-// plus every key, known-hosts, data and log location the controller is
+// and the backups of it, plus every key, known-hosts, data and log location the controller is
 // configured to use, including each managed server's SSH key.
 func (s *Server) pathGuard() localGuard {
 	if s.app == nil {
@@ -618,12 +655,14 @@ func (s *Server) pathGuard() localGuard {
 	}
 	s.guardMu.Lock()
 	defer s.guardMu.Unlock()
-	if !s.guardAt.IsZero() && time.Since(s.guardAt) < guardTTL {
+	// A new schedule or backup counts at once: a folder that is kept the same is
+	// copied right after a change in it.
+	list, _ := os.Stat(core.BackupsPath(s.app.ConfigDir))
+	if !s.guardAt.IsZero() && time.Since(s.guardAt) < guardTTL && sameList(list, s.guardList) {
 		return s.guardSnap
 	}
-	paths, unavailable := s.protectedPaths()
-	g := newLocalGuard(paths...)
-	g.unavailable = unavailable
+	s.guardList = list
+	g := s.newGuard(true)
 	// Walking the protected trees for their identities costs more than the
 	// rest of the guard, so the walk is reused for identityTTL while the
 	// roots stay the same.
@@ -636,6 +675,70 @@ func (s *Server) pathGuard() localGuard {
 	s.guardSnap = g
 	s.guardAt = time.Now()
 	return s.guardSnap
+}
+
+// sameList reports whether two looks at the list of backups, nil without one, found
+// the same.
+func sameList(a, b os.FileInfo) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return os.SameFile(a, b) && a.ModTime().Equal(b.ModTime()) && a.Size() == b.Size()
+}
+
+// newGuard makes a guard for what is protected now. Without backups it lets
+// these through, for what is about them. Caller holds guardMu.
+func (s *Server) newGuard(backups bool) localGuard {
+	paths, unavailable := s.protectedPaths()
+	places, err := s.copiesOfConfig(backups)
+	g := newLocalGuard(append(paths, places.Paths...)...)
+	for folder, beginnings := range places.Beginnings {
+		if info, err := os.Stat(folder); err == nil {
+			g.kept = append(g.kept, keptNames{info, beginnings})
+		}
+	}
+	for _, folder := range places.Chosen {
+		if resolved := resolveExistingPrefix(folder); resolved != "" { // as with the roots
+			g.chosen = append(g.chosen, existingChainStat(resolved, g.stat))
+		}
+	}
+	if g.unavailable = unavailable; unavailable == nil {
+		g.unavailable = err
+	}
+	return g
+}
+
+// copiesOfConfig returns where copies of the config dir are that have the same
+// keys and secrets: what a restore has put aside and, with backups, those. When
+// the list of these cannot be read, it is as with a server record (see
+// protectedPaths): the last list stays protected, or everything is refused.
+func (s *Server) copiesOfConfig(backups bool) (core.KeptPlaces, error) {
+	places := core.RestorePlaces(s.app.ConfigDir)
+	others := []string{}
+	if !s.ownPathsOnly {
+		others = otherConfigDirs()
+	}
+	for _, dir := range others {
+		places.Join(core.RestorePlaces(dir))
+	}
+	if !backups {
+		return places, nil
+	}
+	for _, dir := range others { // of these, as many as can be found
+		theirs, _ := core.BackupPlaces(dir)
+		places.Join(theirs)
+	}
+	own, err := core.BackupPlaces(s.app.ConfigDir)
+	if err == nil {
+		s.backupPlaces, s.backupPlacesLoaded = own, true
+	} else if own.Join(s.backupPlaces); s.backupPlacesLoaded {
+		err = nil
+	}
+	places.Join(own)
+	if err != nil {
+		err = fmt.Errorf("%w (%v); restore or remove that file, then retry", errBackupsUnknown, err)
+	}
+	return places, err
 }
 
 // identityTTL bounds how long the identities collected inside the protected
@@ -723,7 +826,8 @@ func otherConfigDirs() []string {
 // controller-local path for callers outside the web UI (the CLI refuses a
 // scoped RBAC token the same locations). It returns an error when p is, lies
 // inside, resolves into or — with tree set — contains the controller's config
-// directory or any key, known-hosts, data, log or database location.
+// directory, a backup of it, or any key, known-hosts, data, log or database
+// location.
 //
 // A tree that contains the home folder is not refused for the default config
 // directories in it alone: the CLI refuses every such tree itself, and names
@@ -746,6 +850,17 @@ func CheckLocalPath(app *core.App, p string, tree bool) error {
 		return g.checkTree(abs)
 	}
 	return g.check(abs)
+}
+
+// CheckBackupPath is CheckLocalPath for a folder that backups go into: these are
+// not in the way, but everything else of the controller's is.
+func CheckBackupPath(app *core.App, p string) error {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return err
+	}
+	_, err = (&Server{app: app}).LocalBackupPath(abs)
+	return err
 }
 
 // cleanLocal validates a controller-side path exactly like cleanLocalPath and

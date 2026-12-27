@@ -330,7 +330,7 @@ On Windows, use the command line for these:
 | Adding a server behind a firewall | `fleet server add shop-pc unknown --mode reverse`, see [Reverse Mode](transport-modes.md#reverse-mode) |
 | Notifications to a chat or program | `fleet notify add` |
 | Limits for warnings | `[alerts]` in `config.toml`, see [Alerts](operations.md#alerts) |
-| Backups | `fleet backup` |
+| Backups | `fleet backup`, `fleet backup schedule` |
 | Updating agents | `fleet sync-agent` |
 | Scripts and templates | `fleet automation`, `fleet template` |
 | AI helpers | `fleet skill` |

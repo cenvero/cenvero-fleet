@@ -119,7 +119,7 @@ func (a *asked[T]) askOne(server core.ServerRecord, row *answer[T], turn int) {
 		select {
 		case a.slots <- struct{}{}:
 			ctx, cancel := context.WithTimeout(a.ctx, a.limit)
-			value, err = a.ask(ctx, server)
+			value, err = a.askInTime(ctx, server)
 			cancel()
 			<-a.slots
 		case <-a.ctx.Done():
@@ -132,6 +132,35 @@ func (a *asked[T]) askOne(server core.ServerRecord, row *answer[T], turn int) {
 		}
 		a.answered(row, turn, value, err)
 		return
+	}
+}
+
+// lastWord is how long an answer that was cut short may take to say why.
+const lastWord = 500 * time.Millisecond
+
+// askInTime asks a server within the time of ctx, which goes for looking through
+// its answer, too: a server decides what that is.
+func (a *asked[T]) askInTime(ctx context.Context, server core.ServerRecord) (T, error) {
+	type result struct {
+		value T
+		err   error
+	}
+	got := make(chan result, 1)
+	a.wg.Go(func() {
+		value, err := a.ask(ctx, server)
+		got <- result{value, err}
+	})
+	select {
+	case r := <-got:
+		return r.value, r.err
+	case <-ctx.Done():
+	}
+	select {
+	case r := <-got:
+		return r.value, r.err
+	case <-time.After(lastWord):
+		var none T
+		return none, ctx.Err()
 	}
 }
 

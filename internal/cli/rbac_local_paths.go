@@ -27,7 +27,7 @@ const webConsoleRunEnv = "FLEET_WEB_CONSOLE_RUN"
 func webConsoleRun() bool { return os.Getenv(webConsoleRunEnv) == "1" }
 
 var (
-	errControllerFiles = errors.New("it is, or contains, the controller's configuration directory or key files")
+	errControllerFiles = errors.New("it is, or contains, the controller's configuration directory or key files, or a backup of them")
 	errHomeSettings    = errors.New("it is, or contains, the controller user's settings in their home folder (dot-files and dot-folders such as .ssh, .bashrc or .profile, and ~/Library on macOS or AppData on Windows, where only files in its Temp folder other than fleet's own are open)")
 	errBinaryFolder    = errors.New("it is, or contains, the folder that holds the fleet binary")
 )
@@ -35,8 +35,8 @@ var (
 // refuseScopedProtectedPath stops a scoped RBAC token, and the web console's
 // Control view (token or not), from using the local side of a transfer to
 // read or write the controller's own protected files: its configuration
-// directory (token store, secrets, policies, automations, server records),
-// private keys, known_hosts, data, logs and databases, the controller user's
+// directory (token store, secrets, policies, automations, server records), the
+// backups of it, private keys, known_hosts, data, logs and databases, the controller user's
 // home dot-files (shell startup files, ~/.ssh, cloud credentials) and the
 // folder of the fleet binary. Uploading the controller key to an in-scope
 // server would hand out access to every server; downloading over tokens.json,

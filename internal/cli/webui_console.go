@@ -51,6 +51,7 @@ var webUnavailable = map[string]string{ // #nosec G101 -- command names and refu
 	// guardrails that hold unattended runs back. These commands do exactly
 	// that, so they stay terminal-only even with the Control view on.
 	"backup":              webCredentialReason,
+	"backup schedule":     webCredentialReason,
 	"config backup":       webCredentialReason,
 	"config restore":      webCredentialReason,
 	"config import":       webCredentialReason,
@@ -631,6 +632,11 @@ func webTerminalLauncher(configDir, tokenID string) webui.TerminalLauncher {
 		}
 		if configDir == "" {
 			return nil, errors.New("the controller config dir is unknown")
+		}
+		// The child looks again. Said before it starts, the refusal is an answer
+		// rather than the output of a terminal that has ended.
+		if err := refuseSSHUnderCmdPolicy(configDir); err != nil {
+			return nil, err
 		}
 		exe, err := os.Executable()
 		if err != nil {

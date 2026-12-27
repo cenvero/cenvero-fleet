@@ -6,6 +6,7 @@ package tasks
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -235,10 +236,10 @@ func parseList(manager string, lines, security []string, advisories bool) pendin
 	switch manager {
 	case "apt":
 		n := 0
-		var unpacked []string
+		unpacked := map[string]bool{}
 		for _, line := range lines {
 			if m := aptInst.FindStringSubmatch(line); m != nil {
-				unpacked = append(unpacked, m[1])
+				unpacked[m[1]] = true
 			}
 			// Without a version in [] it is a new package that an update needs.
 			if m := aptLine.FindStringSubmatch(line); m != nil && m[2] != "" {
@@ -251,7 +252,7 @@ func parseList(manager string, lines, security []string, advisories bool) pendin
 		}
 		// Set up without being unpacked: an installation that was not finished.
 		for _, line := range lines {
-			if m := aptConf.FindStringSubmatch(line); m != nil && !slices.Contains(unpacked, m[1]) {
+			if m := aptConf.FindStringSubmatch(line); m != nil && !unpacked[m[1]] {
 				p.names = append(p.names, m[1])
 			}
 		}
@@ -267,14 +268,25 @@ func parseList(manager string, lines, security []string, advisories bool) pendin
 			p.security = &n
 		}
 	case "zypper":
-		p.names = tableColumn(lines, "Name", nil)
-		for _, name := range p.names {
-			if v := tableColumn(lines, "Available Version", map[string]string{"Name": name}); len(v) > 0 {
-				p.versions[name] = v[0]
+		for _, row := range tableRows(lines, "Name", "Available Version") {
+			name, version := row[0], row[1]
+			if have, twice := p.versions[name]; !twice {
+				p.names = append(p.names, name)
+				p.versions[name] = version
+			} else if have == "" {
+				p.versions[name] = version
 			}
 		}
-		if patches := tableColumn(security, "Name", nil); len(patches) > 0 {
-			n := len(tableColumn(security, "Name", map[string]string{"Category": "security"}))
+		maps.DeleteFunc(p.versions, func(_, version string) bool { return version == "" })
+		patches, closing := map[string]bool{}, map[string]bool{}
+		for _, row := range tableRows(security, "Name", "Category") {
+			patches[row[0]] = true
+			if row[1] == "security" {
+				closing[row[0]] = true
+			}
+		}
+		if len(patches) > 0 {
+			n := len(closing)
 			p.security = &n
 		}
 	case "pacman":
@@ -316,7 +328,7 @@ func parseRPM(lines []string) (names []string, versions map[string]string) {
 			line, carried = carried+" "+line, ""
 		}
 		if m := rpmLine.FindStringSubmatch(line); m != nil {
-			if !slices.Contains(names, m[1]) {
+			if _, twice := versions[m[1]]; !twice {
 				names, versions[m[1]] = append(names, m[1]), m[3]
 			}
 		} else if rpmStart.MatchString(line) {
@@ -326,32 +338,30 @@ func parseRPM(lines []string) (names []string, versions map[string]string) {
 	return names, versions
 }
 
-// tableColumn reads a column of a table as zypper prints it, of the rows that
-// have what is wanted in others.
-func tableColumn(lines []string, name string, wanted map[string]string) []string {
-	var head, values []string
+// tableRows reads two columns of a table as zypper prints it, of the rows that
+// have something in the first one. The second is "" where there is none.
+func tableRows(lines []string, name, other string) (rows [][2]string) {
+	var head []string
+	first, second := -1, -1
 	for _, line := range lines {
 		cells := strings.Split(line, "|")
 		for i := range cells {
 			cells[i] = strings.TrimSpace(cells[i])
 		}
 		if slices.Contains(cells, name) {
-			head = cells
+			head, first, second = cells, slices.Index(cells, name), slices.Index(cells, other)
 			continue
 		}
-		if head == nil || len(cells) != len(head) {
+		if head == nil || len(cells) != len(head) || cells[first] == "" {
 			continue
 		}
-		fits := true
-		for column, want := range wanted {
-			i := slices.Index(head, column)
-			fits = fits && i >= 0 && cells[i] == want
+		row := [2]string{cells[first]}
+		if second >= 0 {
+			row[1] = cells[second]
 		}
-		if value := cells[slices.Index(head, name)]; fits && value != "" && !slices.Contains(values, value) {
-			values = append(values, value)
-		}
+		rows = append(rows, row)
 	}
-	return values
+	return rows
 }
 
 // parseMac reads `softwareupdate -l`. macOS 10.15 and later put the readable
@@ -469,7 +479,7 @@ func readInstall(res *Result, goos string, r report, out Output) {
 	} else if r.fields["after-listed"] == "0" {
 		after := r.pending("after")
 		left = len(after.names)
-		installed.names = slices.DeleteFunc(slices.Clone(before.names), func(name string) bool { return slices.Contains(after.names, name) })
+		installed.names = notAmong(before.names, after.names)
 	} else if out.ExitCode != 0 {
 		installed.names = nil // nobody knows
 	}
@@ -510,6 +520,15 @@ func readInstall(res *Result, goos string, r report, out Output) {
 	if restart {
 		res.Summary += ", restart needed"
 	}
+}
+
+// notAmong returns those of names that are not among others.
+func notAmong(names, others []string) []string {
+	there := make(map[string]bool, len(others))
+	for _, name := range others {
+		there[name] = true
+	}
+	return slices.DeleteFunc(slices.Clone(names), func(name string) bool { return there[name] })
 }
 
 // Installing returns how many updates an installation that still runs has

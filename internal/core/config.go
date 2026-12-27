@@ -825,7 +825,7 @@ func restoreBackupWithLimits(inputPath, outputDir string, limits restoreLimits, 
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return RestoreResult{}, fmt.Errorf("create restore parent: %w", err)
 	}
-	txnDir, err := os.MkdirTemp(parent, ".fleet-restore-*")
+	txnDir, err := os.MkdirTemp(parent, restoreStageBeginning+"*")
 	if err != nil {
 		return RestoreResult{}, fmt.Errorf("create restore staging directory: %w", err)
 	}
@@ -909,11 +909,19 @@ func checkRestoreVersion(cfg Config, binaryVersion string) error {
 	return nil
 }
 
+// preRestoreMark comes between the name of the config directory and the time in
+// the name of a copy that a restore keeps; a new one is unpacked in a folder
+// whose name begins with restoreStageBeginning.
+const (
+	preRestoreMark        = ".pre-restore-"
+	restoreStageBeginning = ".fleet-restore-"
+)
+
 // preRestorePath picks the free sibling name the replaced config directory
 // is kept under: <output>.pre-restore-<UTC time>, with a counter if a restore
 // in the same second already used it.
 func preRestorePath(output string, now time.Time) (string, error) {
-	base := output + ".pre-restore-" + now.Format("20060102T150405Z")
+	base := output + preRestoreMark + now.Format("20060102T150405Z")
 	for i := 0; i < 100; i++ {
 		candidate := base
 		if i > 0 {
@@ -973,10 +981,12 @@ func claimRestoreLocks(configDir string) (*restoreLocks, error) {
 		refusal func() error
 	}{
 		{daemonLockPath(configDir), func() error {
+			// The apps start the daemon again as soon as it is gone.
+			const how = "nothing was changed. Quit the Fleet app if it is open, stop the daemon (`fleet stop`), then run the restore again"
 			if pid, err := ReadDaemonPID(configDir); err == nil {
-				return fmt.Errorf("%w for %s (pid %d); stop it first (`fleet stop`), then run the restore again", ErrDaemonRunning, configDir, pid)
+				return fmt.Errorf("%w for %s (pid %d); %s", ErrDaemonRunning, configDir, pid, how)
 			}
-			return fmt.Errorf("%w for %s; stop it first (`fleet stop`), then run the restore again", ErrDaemonRunning, configDir)
+			return fmt.Errorf("%w for %s; %s", ErrDaemonRunning, configDir, how)
 		}},
 		{consolePath(configDir, consoleLockFile), func() error {
 			return fmt.Errorf("%w for %s; stop it first (`fleet console stop`), then run the restore again", ErrConsoleRunning, configDir)
@@ -1227,6 +1237,9 @@ func commitRestore(stage, output, previous string, rename func(string, string) e
 	}
 	if hadOld {
 		if err := rename(output, previous); err != nil {
+			if runtime.GOOS == "windows" { // which keeps a folder whose files are open
+				return false, fmt.Errorf("move the present configuration aside: %w; nothing was changed. Close every other Fleet program, and every window that shows this folder, then run the restore again", err)
+			}
 			return false, fmt.Errorf("move live config aside for rollback: %w", err)
 		}
 	}

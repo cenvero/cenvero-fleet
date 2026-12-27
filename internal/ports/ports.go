@@ -73,18 +73,26 @@ func Ask(ctx context.Context, app *core.App, server core.ServerRecord) (State, e
 	if result.ExitCode != 0 {
 		return State{}, errors.New("the server has no program that lists open ports")
 	}
-	listeners := parseListeners(result.Stdout)
+	listeners, err := parseListeners(result.Stdout)
+	if err != nil {
+		return State{}, err
+	}
 	view := core.FirewallView{Backend: core.FirewallBackendUnknown}
 	readable := goos != "windows" && goos != "darwin" // whose own firewalls fleet does not know
 	if server.Mode != transport.ModeReverse {
 		view.AgentPort = server.Port
 	}
 	if readable {
-		if view, err = app.ReadFirewall(ctx, server.Name); err != nil {
-			return State{}, err
-		}
+		view, err = app.ReadFirewall(ctx, server.Name)
 	}
-	return describe(listeners, view, readable), nil
+	if err != nil && !errors.Is(err, core.ErrTooManyRules) {
+		return State{}, err
+	}
+	state := describe(listeners, view, readable && err == nil)
+	if err != nil {
+		state.Firewall.Error = tooManyRules
+	}
+	return state, nil
 }
 
 type listener struct {
@@ -94,6 +102,8 @@ type listener struct {
 	local   bool
 	address string // "" for all, and for the server's own
 }
+
+const tooManyRules = "It has more rules than Fleet looks through"
 
 // describe puts together what listens and what the firewall does about it.
 func describe(listeners []listener, view core.FirewallView, known bool) State {
@@ -108,7 +118,11 @@ func describe(listeners []listener, view core.FirewallView, known bool) State {
 		known = false
 		state.Firewall.Error = "Fleet's agent may not read the firewall there"
 	}
-	opened := view.Opened()
+	opened, err := view.Opened()
+	if err != nil || !view.CanCheck(len(listeners)+len(opened)) {
+		opened, known = nil, false
+		state.Firewall.Error = tooManyRules
+	}
 	for _, l := range listeners {
 		spec := core.PortSpec{Port: l.port, Proto: l.proto}
 		named := slices.ContainsFunc(opened, func(r core.PortRange) bool { return r.Proto == l.proto && r.First <= l.port && l.port <= r.Last })
@@ -167,9 +181,16 @@ var (
 	netstatProgram = regexp.MustCompile(`\s[0-9]+/([^\s:]+)`)
 )
 
+// maxListing bounds the listing of a server, in bytes.
+const maxListing = 4 << 20
+
 // parseListeners reads the output of ss, netstat, lsof or listenWindows.
-func parseListeners(output string) []listener {
+func parseListeners(output string) ([]listener, error) {
+	if len(output) > maxListing {
+		return nil, errors.New("the server's list of open ports is larger than Fleet looks through")
+	}
 	var out []listener
+	at := map[core.PortSpec]int{}
 	add := func(proto, address, program string) {
 		i := strings.LastIndex(address, ":")
 		if i < 0 {
@@ -184,16 +205,17 @@ func parseListeners(output string) []listener {
 		if strings.HasPrefix(proto, "udp") {
 			l.proto = core.ProtoUDP
 		}
-		for j := range out {
-			if have := &out[j]; have.port == l.port && have.proto == l.proto {
-				if have.address != l.address {
-					have.address = ""
-				}
-				have.local = have.local && l.local
-				have.program = cmp.Or(have.program, l.program)
-				return
+		spec := core.PortSpec{Port: l.port, Proto: l.proto}
+		if j, twice := at[spec]; twice {
+			have := &out[j]
+			if have.address != l.address {
+				have.address = ""
 			}
+			have.local = have.local && l.local
+			have.program = cmp.Or(have.program, l.program)
+			return
 		}
+		at[spec] = len(out)
 		out = append(out, l)
 	}
 	for line := range strings.Lines(output) {
@@ -215,7 +237,7 @@ func parseListeners(output string) []listener {
 			add(f[0], f[3], first(netstatProgram))
 		}
 	}
-	return out
+	return out, nil
 }
 
 // bound says what listening on an address means: on one that others reach, or

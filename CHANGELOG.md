@@ -130,8 +130,8 @@ or older. If something is missing afterwards, restore the backup from step 1.
   have single spaces.
 - **Limits for alerts.** `[alerts.cpu]`, `[alerts.memory]` and `[alerts.disk]` in `config.toml` say from how many percent
   on Fleet warns.
-- **Backups by schedule,** daily or weekly, with the newest ones kept. They are turned on in the Mac app; the background helper makes
-  them.
+- **Backups by schedule.** `fleet backup schedule day` (or `week`, `off`, `--keep`, `--folder`) has backups made by themselves, with
+  the newest ones kept. The Mac app has the same setting.
 - **More settings for `fleet config set`:** `metrics-interval`, `agent-port`, `update-policy`, `update-channel`,
   `transfer-streams`, `listen-address` and `app.enabled`. A running daemon follows most changes of
   `config.toml` without a restart.
@@ -185,6 +185,9 @@ Read this list before you upgrade if scripts call `fleet`.
 - **`fleet config restore`** refuses while the daemon or a background console runs, and an
   archive from a newer release. It keeps the replaced directory as
   `<config-dir>.pre-restore-<time>`.
+- **`fleet backup`** refuses arguments it does not know.
+- **Shells and rules.** While there are rules for commands, `fleet ssh`, the console and the apps say why no shell opens, and
+  what to do instead.
 - **`fleet database shift`** refuses while the daemon or a background console runs.
 - **`fleet recover`** fails when it can't connect to the database.
 - **`fleet run`** refuses to start when the redaction policy can't be read, like `fleet exec`.
@@ -392,6 +395,13 @@ Read this list before you upgrade if scripts call `fleet`.
   which can hold a PowerShell profile. Other names of the home folder are recognised on every system.
 - **Uploads to a Windows server** are installed only while the temporary file is still the one the agent
   wrote. Another user of that server who may change files in the folder could swap it before.
+- **Backups of the controller,** and what a restore puts aside, are closed to the file managers, folder sync and scoped
+  tokens, like the controller's own folder. Only files that are Fleet's backups are deleted as such.
+- **Approvals** show all of a request, each variable, argument and option by itself. One that is too long to read is
+  refused when it is made.
+- **What a server answers** can't keep the controller busy: lists of ports, firewall rules, schedules and updates are read once and
+  have limits.
+- **Secrets with several lines** are hidden line by line in all output.
 - **Weak SSH algorithms.** SHA-1 key exchange and SHA-1 signatures are refused.
 - **Archives.** Extraction honours the umask and refuses links, special files, paths outside the
   folder and archives over its limits.

@@ -731,3 +731,35 @@ func TestApprovalShowsTheTagsThatMatter(t *testing.T) {
 		t.Errorf("%+v, %v", approval, err)
 	}
 }
+
+// Whoever approves a run sees the inputs to their end, and which servers a tag's
+// value is on.
+func TestTheApprovalHasWholeInputs(t *testing.T) {
+	f := newFixture(t)
+	const text = "inputs: {note: {default: \"\"}, more: {default: \"\"}, rest: {default: \"\"}, last: {default: \"\"}, end: {default: \"\"}}\nsteps:\n- {name: a, apply: 'printf %s \"$note\" > \"$BOX/ran\"'}\n"
+	value := "a harmless text\n" + strings.Repeat("x", 1000) + "\u202e and the end"
+	run, err := f.engine.Stage(f.plan(text, Request{Inputs: map[string]string{"note": value}}), core.ApprovalOrigin{Operator: "bot"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approval, err := core.NewApprovalStore(f.app.ConfigDir).Get(run.ApprovalID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(approval.Playbook.Shown, func(d core.ApprovalDetail) bool { return d.Value == value }) {
+		t.Errorf("%+v", approval.Playbook.Shown)
+	}
+	if !strings.HasSuffix(run.Inputs[0].Value, `\u202e and the end`) { // on the page of the run
+		t.Errorf("%q", run.Inputs[0].Value)
+	}
+	long := strings.Repeat("x", maxInput)
+	_, err = f.engine.Stage(f.plan(text, Request{Inputs: map[string]string{"note": long, "more": long, "rest": long, "last": long, "end": long}}), core.ApprovalOrigin{Operator: "bot"})
+	if !errors.Is(err, core.ErrApprovalTooLong) {
+		t.Errorf("more than anybody could look through: %v", err)
+	}
+	// The record of a run that nobody has to approve is cut, and says so.
+	kept, err := f.engine.newRun(f.plan(text, Request{Inputs: map[string]string{"note": value}}), func(s string) string { return s }, false)
+	if err != nil || !strings.HasSuffix(kept.Inputs[0].Value, "xx…") {
+		t.Errorf("%q, %v", kept.Inputs[0].Value, err)
+	}
+}

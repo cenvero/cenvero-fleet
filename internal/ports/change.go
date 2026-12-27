@@ -95,6 +95,9 @@ func (c Changer) Switch(ctx context.Context, server core.ServerRecord, on, confi
 		if err != nil {
 			return nil, err
 		}
+		if !view.SwitchedOn().CanCheck(len(state.Items)) {
+			return nil, core.ErrTooManyRules
+		}
 		if programs := cutOff(state, view); len(programs) > 0 {
 			return nil, &CutOffError{Programs: programs}
 		}

@@ -597,6 +597,28 @@ func TestFoldersAreKeptTheSame(t *testing.T) {
 	d.refused("POST", "syncs/start", m{"server": "web-01", "local": filepath.Join(d.core.ConfigDir, "keys"), "remote": away, "confirmed": true}, 403, "forbidden")
 }
 
+// Backups of the controller that somebody has made in a folder that is kept the same
+// do not go to the server with it.
+func TestBackupsAreNotCopiedToAServer(t *testing.T) {
+	d := newDaemon(t)
+	d.realAgent("web-01")
+	here, away := t.TempDir(), t.TempDir()
+	put(t, here, "a.txt", "a")
+	d.post("syncs/start", m{"server": "web-01", "local": here, "remote": away, "confirmed": true})
+	d.until("syncs/list", func(a m) bool { return list(a, "syncs")[0]["state"] == "watching" })
+	d.post("backups/schedule", m{"every": "day", "folder": filepath.Join(here, "backups")})
+	d.post("backups/make", m{"folder": filepath.Join(here, "backups")})
+	put(t, here, "b.txt", "b")
+	item := list(d.until("syncs/list", func(a m) bool { return list(a, "syncs")[0]["state"] == "failed" }), "syncs")[0]
+	if !strings.Contains(item["error"].(string), "own files") {
+		t.Errorf("%v", item)
+	}
+	files, err := filepath.Glob(filepath.Join(away, "backups", "*"))
+	if err != nil || len(files) != 0 {
+		t.Errorf("the server has %v, %v", files, err)
+	}
+}
+
 // The server's folder is copied here, without deleting anything.
 func TestAFolderOfAServerIsKeptHere(t *testing.T) {
 	d := newDaemon(t)
@@ -681,4 +703,23 @@ func TestWhatIsCompleteHasEverything(t *testing.T) {
 			}
 		}
 	}
+}
+
+// The time for a server goes for looking through its answer, too, so that one
+// with an endless answer does not keep the others from being asked.
+func TestAskingEndsInTime(t *testing.T) {
+	busy := make(chan struct{})
+	a := newAsked(t.Context(), "", func(context.Context, core.ServerRecord) (int, error) { <-busy; return 1, nil }, func(err error) string { return err.Error() }, func() {})
+	a.limit = 10 * time.Millisecond
+	server := core.ServerRecord{Name: "web"}
+	a.refresh([]core.ServerRecord{server}, 0)
+	a.nextAnswer(t.Context(), "web", 20*time.Second)
+	if row, asking := a.look("web"); asking || !strings.Contains(row.Error, "deadline") {
+		t.Errorf("%+v, still asked: %t", row, asking)
+	}
+	if len(a.slots) != 0 {
+		t.Error("its place is not free")
+	}
+	close(busy)
+	a.wait()
 }

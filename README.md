@@ -36,7 +36,7 @@ Today the repository includes:
 - Managed database backends for SQLite, PostgreSQL, MySQL, and MariaDB
 - Controller key rotation with live verification and rollout for both direct and reverse fleets
 - Controller and agent update flow with rollback support, plus optional automatic agent updates (`updates.policy = "auto-update"`, `fleet sync-agent auto`)
-- Config backup and point-in-time restore (`fleet backup`, `fleet config restore`); the Mac app can have backups made daily or weekly
+- Config backup and point-in-time restore (`fleet backup`, `fleet config restore`), also by themselves every day or week (`fleet backup schedule`)
 - Post-reinstall config recovery (`fleet recover`)
 - Versioned config migration wizard (`fleet adjust-init`)
 - Static release assets under `public/` for GitHub Pages distribution
@@ -244,6 +244,7 @@ Fleet visibility and control:
 Backup, restore, and recovery:
 
 - `fleet backup` — create a timestamped `.tar.gz` of the config directory
+- `fleet backup schedule day` — have one made every day (or `week`), and only the newest kept
 - `fleet recover --from-dir <path>` — re-attach to a config directory after reinstall or migration
 - `fleet config backup` — alias into config subcommand
 - `fleet config restore <file>`
