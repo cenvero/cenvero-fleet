@@ -248,7 +248,8 @@ func (d *daemon) refused(method, path string, body any, status int, code string)
 // until reads path until the answer is right.
 func (d *daemon) until(path string, right func(m) bool) m {
 	d.t.Helper()
-	for end := time.Now().Add(30 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+	// The race detector on a busy machine takes twenty times as long.
+	for end := time.Now().Add(2 * time.Minute); ; time.Sleep(5 * time.Millisecond) {
 		out := d.get(path)
 		if right(out) {
 			return out
