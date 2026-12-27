@@ -250,8 +250,8 @@ func (d *driftAPI) list(w http.ResponseWriter, servers []core.ServerRecord, age 
 			}
 		}
 		d.mu.Unlock()
-		if stale {
-			again = 0
+		if stale && again > 0 {
+			again = unlessAsked
 		}
 		d.checks.refresh([]core.ServerRecord{server}, again)
 	}
@@ -322,7 +322,7 @@ func (d *driftAPI) checkedNow(ctx context.Context, server core.ServerRecord, pat
 	if f, ok := find(); ok {
 		return f, ""
 	}
-	d.checks.refresh([]core.ServerRecord{server}, 0)
+	d.checks.refresh([]core.ServerRecord{server}, unlessAsked)
 	d.checks.nextAnswer(ctx, server.Name, askLimit)
 	f, _ := find()
 	known, _ := d.checks.look(server.Name)

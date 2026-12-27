@@ -21,6 +21,8 @@ const (
 	// askAgain is the age from which an answer is refreshed when somebody looks
 	// at it.
 	askAgain = 15 * time.Minute
+	// unlessAsked asks a server whatever its last answer is, unless it is being asked.
+	unlessAsked time.Duration = -1
 	// tellEvery is the shortest time between two notifications while many
 	// servers answer.
 	tellEvery = time.Second
@@ -62,8 +64,9 @@ type answer[T any] struct {
 	Tried time.Time `json:"tried,omitzero"`
 
 	asking bool
+	begun  bool          // it was its turn, so the answer may be from before now
 	turn   int           // counts what was learned; an answer from before is not used
-	stale  bool          // something changed while it was asked, so it is asked again
+	stale  bool          // somebody wants to know how it is since then, so it is asked again
 	ended  chan struct{} // closed when the server is not being asked any more
 }
 
@@ -92,7 +95,9 @@ func (a *asked[T]) row(server string) *answer[T] {
 }
 
 // refresh asks the servers whose last answer is older than age, in the
-// background.
+// background. With age 0 it is about how they are from now on, because of a change
+// or because somebody wants to know: an answer on its way may be from before that,
+// so such a server is asked once more.
 func (a *asked[T]) refresh(servers []core.ServerRecord, age time.Duration) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -103,9 +108,10 @@ func (a *asked[T]) refresh(servers []core.ServerRecord, age time.Duration) {
 		row := a.row(server.Name)
 		// A time in the future is from before the clock was set back.
 		if old := time.Since(row.Tried); row.asking || old >= 0 && old < age {
+			row.stale = row.stale || age == 0 && row.asking && row.begun
 			continue
 		}
-		row.asking, row.ended = true, make(chan struct{})
+		row.asking, row.begun, row.ended = true, false, make(chan struct{})
 		a.busy++
 		turn := row.turn
 		a.wg.Go(func() { a.askOne(server, row, turn) })
@@ -118,6 +124,9 @@ func (a *asked[T]) askOne(server core.ServerRecord, row *answer[T], turn int) {
 		var err error
 		select {
 		case a.slots <- struct{}{}:
+			a.mu.Lock()
+			row.begun = true
+			a.mu.Unlock()
 			ctx, cancel := context.WithTimeout(a.ctx, a.limit)
 			value, err = a.askInTime(ctx, server)
 			cancel()
@@ -126,7 +135,7 @@ func (a *asked[T]) askOne(server core.ServerRecord, row *answer[T], turn int) {
 		}
 		a.mu.Lock()
 		if row.stale && a.ctx.Err() == nil {
-			row.stale, turn = false, row.turn
+			row.stale, row.begun, turn = false, false, row.turn
 			a.mu.Unlock()
 			continue
 		}
@@ -199,15 +208,8 @@ func (a *asked[T]) answered(row *answer[T], turn int, value T, err error) {
 	}
 }
 
-// again asks a server after a change to it. An answer on its way may be from
-// before the change.
-func (a *asked[T]) again(server core.ServerRecord) {
-	a.mu.Lock()
-	row := a.row(server.Name)
-	row.stale = row.asking
-	a.mu.Unlock()
-	a.refresh([]core.ServerRecord{server}, 0)
-}
+// again asks a server after a change to it.
+func (a *asked[T]) again(server core.ServerRecord) { a.refresh([]core.ServerRecord{server}, 0) }
 
 // learn records what is known without asking, such as after a change.
 func (a *asked[T]) learn(server string, value T) {

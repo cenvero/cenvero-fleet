@@ -792,6 +792,57 @@ func TestAnAnswerFromTheFutureIsOld(t *testing.T) {
 	}
 }
 
+// Whoever wants to know how it is now gets an answer from after that, also when
+// the server is being asked already. One that has not had its turn is asked once.
+func TestNowIsNotBefore(t *testing.T) {
+	var state, times atomic.Int32
+	began, goOn := make(chan struct{}, 9), make(chan struct{}, 9)
+	a := newAsked(t.Context(), "", func(context.Context, core.ServerRecord) (int32, error) {
+		was := state.Load()
+		times.Add(1)
+		began <- struct{}{}
+		<-goOn
+		return was, nil
+	}, func(err error) string { return err.Error() }, func() {})
+	server := []core.ServerRecord{{Name: "web-01"}}
+	a.refresh(server, time.Minute)
+	<-began
+	state.Store(1)
+	a.refresh(server, time.Minute)
+	a.refresh(server, unlessAsked)
+	goOn <- struct{}{}
+	a.wait()
+	if row, _ := a.look("web-01"); row.Value != 0 || times.Load() != 1 {
+		t.Errorf("looking at what is known: %d, asked %d times", row.Value, times.Load())
+	}
+
+	a.refresh(server, 0)
+	<-began
+	state.Store(2)
+	a.refresh(server, 0)
+	a.refresh(server, 0)
+	goOn <- struct{}{}
+	goOn <- struct{}{}
+	a.wait()
+	if row, _ := a.look("web-01"); row.Value != 2 || times.Load() != 3 {
+		t.Errorf("asking anew: %d, asked %d times", row.Value, times.Load())
+	}
+
+	for range cap(a.slots) {
+		a.slots <- struct{}{}
+	}
+	a.refresh(server, 0)
+	a.refresh(server, 0)
+	goOn <- struct{}{}
+	for range cap(a.slots) {
+		<-a.slots
+	}
+	a.wait()
+	if times.Load() != 4 {
+		t.Errorf("before its turn: asked %d times", times.Load())
+	}
+}
+
 // An answer that says that nothing is asked for any more has all there is.
 func TestWhatIsCompleteHasEverything(t *testing.T) {
 	d := newDaemon(t)
