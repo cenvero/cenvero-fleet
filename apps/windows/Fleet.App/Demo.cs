@@ -45,6 +45,9 @@ internal static class Demo
         new("backup-02", "Backups", "Debian 13", "", Health.Ok, 0.08, 0.26, 0.64, "31 days", [], Os: "linux"),
     }.Select(s => s with { UpFor = s.Uptime.Split(' ') is [var days, _] ? double.Parse(days, System.Globalization.CultureInfo.InvariantCulture) * 86400 : null })];
 
+    /// <summary>Somebody whose build server may be busy.</summary>
+    public static readonly Limits Limits = Limits.Usual with { Cpu = new(0.90, 0.95) };
+
     private static List<double?> Course(params IEnumerable<double?>[] parts) => [.. parts.SelectMany(p => p)];
     private static IEnumerable<double?> Known(IEnumerable<double> values) => values.Select(v => (double?)v);
 

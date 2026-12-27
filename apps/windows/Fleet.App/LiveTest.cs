@@ -48,9 +48,27 @@ internal static partial class LiveTest
 
     private static Task Picture(MainWindow window, string name) => Snapshots.Shoot(window.Handle, Path.Combine(folder, $"live-{name}.png"));
 
+    /// <summary>A program that does not know the app and whose update changes nothing.</summary>
+    private static async Task FromBeforeTheApp(AppModel model)
+    {
+        const string variable = "FLEET_PROGRAM";
+        var real = Environment.GetEnvironmentVariable(variable) ?? "";
+        var old = Path.Combine(Path.GetDirectoryName(real)!, "old.cmd");
+        File.WriteAllText(old, "@if \"%1\"==\"update\" exit /b 0\r\n@echo Error: unknown command \"%1\" for \"fleet\" 1>&2\r\n@exit /b 1\r\n");
+        Environment.SetEnvironmentVariable(variable, old);
+        model.Reconnect();
+        await Until("a fleet from before the app is noticed", () => model.Setup is { Kind: SetupKind.TooOld, Command: null, Button: "Update Fleet" }, () => $"{model.Setup}");
+        model.Continue();
+        await Until("an update that changes nothing is said plainly", () => model.Setup.Kind == SetupKind.Failed && model.Setup.Text.Contains("still a version from before the app", StringComparison.Ordinal), () => $"{model.Setup}");
+        Environment.SetEnvironmentVariable(variable, real);
+        File.Delete(old);
+        model.Continue();
+    }
+
     private static async Task Use(MainWindow window)
     {
         var model = window.Model;
+        await FromBeforeTheApp(model);
         await Until("a fresh computer asks to be set up", () => model.Setup.Kind == SetupKind.Fresh, () => $"{model.Setup}");
         await Task.Delay(700);
         await Picture(window, "1-fresh");
@@ -65,7 +83,8 @@ internal static partial class LiveTest
         await Until("servers added elsewhere appear", () => model.Servers.Count == 3, Names, 90);
         await Until("their readings arrive", () => model.Servers.All(s => s is { Cpu: not null, Memory: not null, Disk: not null }), Names, 60);
         await Until("tags make groups", () => model.Groups.Order().SequenceEqual(["Production", "Staging"]), () => string.Join(' ', model.Groups));
-        Check("connected again after the restart", model.Online && model.Setup.Kind == SetupKind.Ready);
+        // The servers come first, and it says so once everything else is read, too.
+        await Until("connected again after the restart", () => model.Online && model.Setup.Kind == SetupKind.Ready, () => $"online {model.Online}, {model.Setup}");
         await Task.Delay(700);
         await Picture(window, "3-fleet");
         if (model.Client is not { } client || model.Servers.Count == 0) return;

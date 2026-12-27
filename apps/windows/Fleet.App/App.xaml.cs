@@ -56,6 +56,7 @@ public sealed partial class App : Application
     {
         window.Activate();
         await Task.Delay(1500);
+        await window.Updater.Resume();
         File.AppendAllText(file, $"{Updater.InFolder} {window.Updater.Phase}\n");
         if (window.Updater.Phase == UpdatePhase.Installed) window.Restart(); else window.Quit();
     }

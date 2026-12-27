@@ -3,18 +3,44 @@
 
 namespace Fleet.Core;
 
-/// <summary>From which share on a reading is a worry.</summary>
-public static class Limits
+/// <summary>From which share on Fleet warns about a reading, and from which it is urgent.</summary>
+public readonly record struct Limit(double Warning, double Critical);
+
+/// <summary>The limits somebody has set, or the ones that count until then.</summary>
+public sealed record Limits(Limit Cpu, Limit Memory, Limit Disk)
 {
-    public const double Cpu = 0.95, Memory = 0.92, Disk = 0.85;
+    public static Limits Usual { get; } = new(new(0.80, 0.90), new(0.85, 0.95), new(0.85, 0.95));
+}
+
+/// <summary>The limits as the daemon tells them, in percent.</summary>
+public sealed class AlertLimits
+{
+    public sealed class Pair
+    {
+        public double Warning { get; set; }
+        public double Critical { get; set; }
+    }
+
+    public Pair? Cpu { get; set; }
+    public Pair? Memory { get; set; }
+    public Pair? Disk { get; set; }
+    /// <summary>After how many hours one is told again; 0 is never.</summary>
+    public int RepeatHours { get; set; }
+
+    public Limits ToLimits()
+    {
+        static Limit One(Pair? told, Limit usual) => told is { Warning: > 0, Critical: > 0 } ? new(told.Warning / 100, told.Critical / 100) : usual;
+        return new(One(Cpu, Limits.Usual.Cpu), One(Memory, Limits.Usual.Memory), One(Disk, Limits.Usual.Disk));
+    }
 }
 
 /// <summary>A reading with what one needs to judge it: where it usually is, and where the limit is. All from 0 to 1.</summary>
-public readonly record struct Reading(double? Value, double Limit, (double Low, double High)? Usual = null)
+public readonly record struct Reading(double? Value, Limit Limit, (double Low, double High)? Usual = null)
 {
     private const int Enough = 12;
 
-    public bool IsHigh => Value >= Limit;
+    public bool IsHigh => Value >= Limit.Warning;
+    public bool IsUrgent => Value >= Limit.Critical;
 
     /// <summary>Where eight of ten readings lie; null when there are too few to say.</summary>
     public static (double Low, double High)? Range(IEnumerable<double?>? series)
@@ -23,10 +49,10 @@ public readonly record struct Reading(double? Value, double Limit, (double Low, 
         return known.Count < Enough ? null : (known[(int)Math.Round((known.Count - 1) * 0.1)], known[(int)Math.Round((known.Count - 1) * 0.9)]);
     }
 
-    public static Reading Of(double? value, double limit, IEnumerable<double?>? series) => new(value, limit, Range(series));
+    public static Reading Of(double? value, Limit limit, IEnumerable<double?>? series) => new(value, limit, Range(series));
 
     /// <summary>For a screen reader and a tooltip.</summary>
-    public string Words => Value is null ? "no reading" : $"{Value.Percent()}{(IsHigh ? $", above the limit of {Limit.Percent()}" : "")}{(Usual is { } usual ? $", usually {usual.Low.Percent()} to {usual.High.Percent()}" : "")}";
+    public string Words => Value is null ? "no reading" : $"{Value.Percent()}{(IsHigh ? $", above the limit of {(IsUrgent ? Limit.Critical : Limit.Warning).Percent()}" : "")}{(Usual is { } usual ? $", usually {usual.Low.Percent()} to {usual.High.Percent()}" : "")}";
 }
 
 /// <summary>

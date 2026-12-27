@@ -75,7 +75,9 @@ internal static class Snapshots
                 ("5l-run-of-one", true, () => Do(() => { model.Playbooks.Show(Demo.Library, Demo.RunOn(1)); })),
                 ("30-tunnels", true, () => Do(() => window.Go("tunnels"))),
                 ("30b-new-tunnel", true, () => Do(() => window.Go("tunnel:db-01"))),
-                ("31-schedules", true, () => Do(() => window.Go("schedules"))),
+                ("30d-no-tunnel", true, () => Do(() => { model.Pretend([.. Demo.Servers.Select(s => s.Name == "stage-01" ? s with { CallsHome = true } : s)]); window.Go("tunnel:stage-01"); })),
+                ("30e-critical", true, () => Do(() => { model.Judge(new(new(0.5, 0.8), new(0.5, 0.7), new(0.8, 0.9))); window.Go("servers"); })),
+                ("31-schedules", true, () => Do(() => { model.Pretend(Demo.Servers); model.Judge(Demo.Limits); window.Go("schedules"); })),
                 ("31b-new-schedule", true, () => Do(() => ((window.Page as TabsPage)?.Now as IPart)?.Make())),
                 ("31c-jobs", true, () => Do(() => window.Go("jobs"))),
                 ("31d-new-job", true, () => Do(() => ((window.Page as TabsPage)?.Now as IPart)?.Make())),
@@ -120,6 +122,7 @@ internal static class Snapshots
                 ("9-server-light", false, () => { window.open?.Hide(); return Server(window, "db-01"); }),
                 ("9b-compare-light", false, () => Do(() => window.Go("compare"))),
                 ("10-welcome", true, () => Do(() => model.Setup = new(SetupKind.Missing))),
+                ("10b-winget", true, () => Do(() => model.Setup = new(SetupKind.TooOld, WinGet.Upgrade))),
                 ("11-installing", true, () => Do(() => model.Setup = new(SetupKind.Installing, "", 1))),
                 ("11b-ready", true, () => Do(() => model.Setup = new(SetupKind.Fresh))),
                 ("12-approvals-light", false, () => Do(() => { model.Setup = new(SetupKind.Ready); window.Go("approvals"); })),
@@ -324,6 +327,12 @@ internal static class Snapshots
         check(Focused() is ListViewItem && Name().Contains(picked ?? "-", StringComparison.Ordinal), $"the focus is back on {picked}, but it is on {Name()}");
         await Press((byte)'2', control);
         check(window.Page is ServersPage, $"Ctrl+2 are the servers, but the page is {window.Page}");
+        foreach (var (at, page) in new[] { typeof(OverviewPage), typeof(ServersPage), typeof(ActivityPage), typeof(UpdatesPage), typeof(ApprovalsPage), typeof(TerminalPage), typeof(FilesPage), typeof(TunnelsPage), typeof(AutomationPage) }.Index())
+        {
+            await Press((byte)('1' + at), control);
+            check(page.IsInstanceOfType(window.Page), $"Ctrl+{at + 1} is {page.Name}, but the page is {window.Page}");
+        }
+        await Press((byte)'2', control);
         await Press((byte)'F', control);
         check(Focused() is TextBox, $"Ctrl+F is the filter, but the focus is on {Name()}");
         await Press(down);
@@ -335,6 +344,32 @@ internal static class Snapshots
             for (var i = 0; i < 20 && !InPage(); i++) await Task.Delay(80);
             check(InPage(), $"the focus stays in the page of {where}, but it is on {Name()}");
         }
+        // A list stays open although what it is in would be drawn anew, and that is done once it is shut.
+        model.Playbooks.Show(Demo.Library, Demo.RunOn(14));
+        window.OpenBook(model.Playbooks, "/a/patch-debian.yml");
+        await Task.Delay(500);
+        ComboBox? List(DependencyObject item)
+        {
+            // The pages that are not shown are still there.
+            if (item is UIElement { Visibility: Visibility.Collapsed }) return null;
+            if (item is ComboBox { ActualWidth: > 0 } list && AutomationProperties.GetName(list) == "Server") return list;
+            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(item); i++) if (List(VisualTreeHelper.GetChild(item, i)) is { } found) return found;
+            return null;
+        }
+        if (List(window.Content) is { } servers)
+        {
+            servers.IsDropDownOpen = true;
+            await Task.Delay(300);
+            Controls.Paint.Redraw(window.Content);
+            await Task.Delay(300);
+            check(servers is { IsLoaded: true, IsDropDownOpen: true }, "a list that is open is not taken away");
+            var next = (servers.Items[(servers.SelectedIndex + 1) % servers.Items.Count] as ComboBoxItem)?.Tag;
+            servers.SelectedIndex = (servers.SelectedIndex + 1) % servers.Items.Count;
+            servers.IsDropDownOpen = false;
+            await Task.Delay(800);
+            check(!servers.IsLoaded && (List(window.Content)?.SelectedItem as ComboBoxItem)?.Tag as string == next as string, "what is chosen in it counts once it is shut");
+        }
+        else check(false, "there is no list of servers in the run");
         window.OpenBook(model.Books, "/fleet/playbooks/release-the-shop.yaml");
         await Stays("a playbook");
         model.Books.Edit();
@@ -388,6 +423,8 @@ internal static class Snapshots
         Collect(window.Content);
         foreach (var opener in openers.DistinctBy(o => $"{o.GetType().Name} {FrameworkElementAutomationPeer.CreatePeerForElement(o)?.GetName()}").Take(5))
         {
+            // Something that was replaced meanwhile cannot be opened by anybody, and Windows fails at it later.
+            if (!opener.IsLoaded) continue;
             if (opener is ComboBox list) list.IsDropDownOpen = true; else (opener as Button)?.Flyout.ShowAt(opener);
             await Task.Delay(140);
             foreach (var popup in Popups()) See(popup, Controls.Paint.Color("Raise"), $"what {FrameworkElementAutomationPeer.CreatePeerForElement(opener)?.GetName()} opens");

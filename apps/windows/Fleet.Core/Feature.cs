@@ -357,6 +357,7 @@ public static class Feature
 
 /// <summary>Reads and writes the JSON of the features. Apart from the rest, as some names are the same.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.SnakeCaseLower, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+[JsonSerializable(typeof(AlertLimits))]
 [JsonSerializable(typeof(Feature.Glance))]
 [JsonSerializable(typeof(Feature.NowList))]
 [JsonSerializable(typeof(Feature.TunnelList))]

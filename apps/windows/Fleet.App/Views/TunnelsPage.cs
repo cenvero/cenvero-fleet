@@ -37,7 +37,7 @@ public sealed partial class TunnelsPage : FeaturePart
     public override void Redraw() { shown = ""; base.Redraw(); }
 
     /// <summary>A form for a new one, to this server if one is named.</summary>
-    public void Begin(string server) => Fill(new TunnelForm(server.Length > 0 ? server : Model.Servers.FirstOrDefault(s => s.Health != Health.Offline)?.Name ?? "", id => Close(id)));
+    public void Begin(string server) => Fill(new TunnelForm(server.Length > 0 ? server : (Model.Servers.FirstOrDefault(s => s.Health != Health.Offline && s.HasTunnels) ?? Model.Servers.FirstOrDefault(s => s.Health != Health.Offline))?.Name ?? "", id => Close(id)));
 
     protected override void Show()
     {
@@ -144,7 +144,7 @@ internal sealed partial class TunnelForm : UserControl, IDrawn
     private readonly MainWindow main = MainWindow.Current;
     private readonly Action<string?> done;
     private readonly StackPanel services = new();
-    private readonly Note problem = new(ink: "InkRed"), wrong = new(ink: "InkAmber", above: 5);
+    private readonly Note problem = new(ink: "InkRed"), wrong = new(ink: "InkAmber", above: 5), cannot = new(ink: "InkAmber", above: 14);
     private readonly TextBlock listening = new() { Style = Paint.Style("Label"), Margin = new Thickness(0, 14, 0, 5) };
     private readonly TextBox port, local, name;
     private readonly StackPanel options;
@@ -171,7 +171,7 @@ internal sealed partial class TunnelForm : UserControl, IDrawn
             {
                 Pane.Title("New tunnel"), Inputs.About("A port on this PC that leads to something only the server can reach"),
                 Pane.Field("Server", Inputs.Server(server, chosen => { this.server = chosen; isManual = false; port.Text = local.Text = ""; Look(); }), above: 14),
-                listening, new ScrollViewer { MaxHeight = 246, Content = services }, problem, port,
+                cannot, listening, new ScrollViewer { MaxHeight = 246, Content = services }, problem, port,
                 new Expander { Header = "Options", Content = options, Margin = new Thickness(0, 8, 0, 0), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch },
                 Pane.Field("Port on this PC", local, above: 14), wrong,
                 new Border { Margin = new Thickness(0, 10, 0, 0), Child = Inputs.Tick("Open again after a restart", false, on => keep = on) },
@@ -184,6 +184,8 @@ internal sealed partial class TunnelForm : UserControl, IDrawn
 
     public void Redraw() => Show();
 
+    /// <summary>Fleet cannot reach a server that connects by itself, and so a tunnel cannot either.</summary>
+    private bool IsReachable => main.Model.Server(server) is not { HasTunnels: false };
     private int Port => int.TryParse(port.Text, NumberStyles.None, CultureInfo.InvariantCulture, out var number) ? number : 0;
     private int Local => local.Text.Trim().Length == 0 ? 0 : int.TryParse(local.Text, NumberStyles.None, CultureInfo.InvariantCulture, out var number) ? number : -1;
     private Feature.Listener? Chosen => isManual ? null : found?.FirstOrDefault(l => l.Port == Port);
@@ -195,7 +197,8 @@ internal sealed partial class TunnelForm : UserControl, IDrawn
         var mine = ++asking;
         (found, problem.Text) = (null, "");
         Show();
-        if (server.Length == 0) return;
+        Check();
+        if (server.Length == 0 || !IsReachable) return;
         try
         {
             IReadOnlyList<Feature.Listener> now;
@@ -219,13 +222,15 @@ internal sealed partial class TunnelForm : UserControl, IDrawn
 
     private void Show()
     {
+        cannot.Text = IsReachable ? "" : $"{server} connects to Fleet by itself. A tunnel needs a server that Fleet can connect to";
+        listening.Visibility = IsReachable ? Visibility.Visible : Visibility.Collapsed;
         listening.Text = server.Length > 0 ? $"Listening on {server}" : "Port on the server";
         services.Children.Clear();
-        if (found is null && server.Length > 0) services.Children.Add(Inputs.About("Looking for services"));
+        if (found is null && server.Length > 0 && IsReachable) services.Children.Add(Inputs.About("Looking for services"));
         foreach (var item in found ?? [])
         {
             var isIt = Chosen == item;
-            var number = new TextBlock { Text = $"{item.Port}", Style = Paint.Style("Code"), VerticalAlignment = VerticalAlignment.Center };
+            var number = new TextBlock { Text = $"{item.Port}", Style = Paint.Style("Code"), Margin = new Thickness(0, 3, 0, 0), VerticalAlignment = VerticalAlignment.Center };
             var what = new TextBlock { Text = item.What, Style = Paint.Style("Plain"), Foreground = Paint.Brush(isIt ? "InkText" : "InkText2"), VerticalAlignment = VerticalAlignment.Center };
             Grid.SetColumn(what, 1);
             var line = new Button
@@ -239,7 +244,7 @@ internal sealed partial class TunnelForm : UserControl, IDrawn
             line.Click += (_, _) => Pick(item);
             services.Children.Add(line);
         }
-        port.Visibility = isManual || found is { Count: 0 } ? Visibility.Visible : Visibility.Collapsed;
+        port.Visibility = IsReachable && (isManual || found is { Count: 0 }) ? Visibility.Visible : Visibility.Collapsed;
         name.PlaceholderText = Port > 0 ? Called : "Database";
     }
 
@@ -264,7 +269,7 @@ internal sealed partial class TunnelForm : UserControl, IDrawn
     {
         var good = Port is > 0 and < 65536 && Local is >= 0 and < 65536;
         wrong.Text = !good && port.Text.Length > 0 ? "Choose a port from 1 to 65535" : "";
-        open.IsEnabled = good && server.Length > 0;
+        open.IsEnabled = good && server.Length > 0 && IsReachable;
     }
 
     private async void Open()

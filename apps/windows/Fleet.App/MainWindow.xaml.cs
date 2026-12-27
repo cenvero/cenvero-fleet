@@ -878,10 +878,17 @@ public sealed partial class MainWindow : Window
     private void ForwardKey(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args) { args.Handled = true; Forward(); }
     private void JobsKey(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args) { args.Handled = true; ShowJobs(); }
     private void FilterKey(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args) { if (Page is ServersPage page) { args.Handled = true; page.Find(); } }
+    /// <summary>The places with a number key, in the order of the side bar.</summary>
+    private static readonly (string Page, string Title, string Glyph, string Also)[] Places =
+    [
+        ("home", "Overview", "\uF0E2", ""), ("servers", "Servers", "\uE977", ""), ("activity", "Activity", "\uE9D9", ""), ("updates", "Updates", "\uE896", ""), ("approvals", "Approvals", "\uE930", ""),
+        ("terminal", "Terminal", "\uE756", ""), ("files", "Files", "\uE8B7", ""), ("tunnels", "Tunnels", "\uE71B", "port forward ssh"), ("automation", "Automation", "\uE9F5", ""),
+    ];
+
     private void PageKey(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         args.Handled = true;
-        if (Model.Setup.Kind == SetupKind.Ready) Go(new[] { "home", "servers", "activity", "updates", "approvals", "automation" }[sender.Key - VirtualKey.Number1]);
+        if (Model.Setup.Kind == SetupKind.Ready) Go(Places[sender.Key - VirtualKey.Number1].Page);
     }
 
     // Search
@@ -917,20 +924,18 @@ public sealed partial class MainWindow : Window
             if (health == Health.Offline) { yield return On("\uE72C", "Reconnect", "", () => Model.Reconnect(name)); continue; }
             if (Model.HasTerminal(name)) yield return On("\uE756", "Open a shell", "", () => OpenTerminal(name));
             yield return On("\uE8B7", "Browse files", "", () => Go("files:" + name));
-            if (Model.Has("tunnels")) yield return On("\uE71B", "Open a tunnel", "", () => Go("tunnel:" + name));
+            if (Model.HasTunnels(name)) yield return On("\uE71B", "Open a tunnel", "", () => Go("tunnel:" + name));
             yield return On("\uE8A5", "Read logs", "", () => Open(name, Part.Logs));
             var updates = UpdateRow.Of(server, Model.Jobs.Runs).Count;
             if (Model.Jobs.Can("install-updates", name) && updates > 0) yield return On("\uE896", updates == 1 ? "Install one update" : $"Install {updates} updates", "asks first", () => Model.Jobs.Ask("install-updates", [name]));
             if (Model.Jobs.Can("service", name)) yield return On("\uE9F5", "Restart a service", "asks which", () => Model.Jobs.Ask("service", [name], ("action", "restart")));
             if (Model.Jobs.Can("restart", name)) yield return On("\uE777", "Restart", "asks first", () => Model.Jobs.Ask("restart", [name]));
         }
-        foreach (var (at, (page, title, glyph)) in new[] { ("home", "Overview", "\uF0E2"), ("servers", "Servers", "\uE977"), ("activity", "Activity", "\uE9D9"), ("updates", "Updates", "\uE896"), ("approvals", "Approvals", "\uE930"), ("automation", "Automation", "\uE9F5") }.Index()) yield return Else(glyph, title, "", () => Go(page), $"Ctrl+{at + 1}");
-        yield return Else("\uE756", "Terminal", "", () => Go("terminal"));
-        yield return Else("\uE8B7", "Files", "", () => Go("files"));
         // Other words that people look for it with come after what is shown.
+        foreach (var (at, (page, title, glyph, also)) in Places.Index()) if (page != "tunnels" || Model.Has("tunnels")) yield return new(FindingKind.Else, glyph, title, "", () => Go(page), $"Ctrl+{at + 1}") { Also = also };
         foreach (var (page, title, about, also, glyph, feature) in new[]
         {
-            ("tunnels", "Tunnels", "", "port forward ssh", "\uE71B", "tunnels"), ("schedules", "Schedules", "Automation", "cron timer nightly", "\uE9F5", "schedules"), ("jobs", "Background jobs", "Automation", "nohup long running", "\uE9F5", "jobs"),
+            ("schedules", "Schedules", "Automation", "cron timer nightly", "\uE9F5", "schedules"), ("jobs", "Background jobs", "Automation", "nohup long running", "\uE9F5", "jobs"),
             ("access", "Access", "Security", "token permission agent", "\uEA18", "tokens"), ("secrets", "Secrets", "Security", "password credentials", "\uEA18", "secrets"), ("rules", "Rules", "Security", "policy forbid deny", "\uEA18", "rules"),
             ("keys", "Keys", "Security", "ssh rotate post-quantum", "\uEA18", "keys"), ("log", "Audit log", "Security", "who did what history", "\uEA18", "log"),
         }) if (Model.Has(feature)) yield return new(FindingKind.Else, glyph, title, about, () => Go(page)) { Also = also };

@@ -306,12 +306,12 @@ public sealed partial class ServerDetails : DetailsPane
         var services = facts?.Telling ?? [];
         var lost = server.Health == Health.Offline;
         var problem = model.Trouble(server);
-        var what = $"{name} {problem} {server.Health} {server.Cpu.Percent()} {server.Memory.Percent()} {server.Disk.Percent()} {server.Doing} {insight?.Id} {insight?.Title} {facts?.ReadAt} {facts?.Problem} {services.Count} {row.Count} {row.Newest?.StateName} {model.Jobs.Offers.Count} {day?.Load.Count}";
+        var what = $"{name} {problem} {server.Health} {server.Cpu.Percent()} {server.Memory.Percent()} {server.Disk.Percent()} {server.Doing} {insight?.Id} {insight?.Title} {facts?.ReadAt} {facts?.Problem} {services.Count} {row.Count} {row.Newest?.StateName} {model.Jobs.Offers.Count} {day?.Load.Count} {model.Limits}";
         Fill(name, what, () =>
         [
             Head(server, lost),
             .. problem is null ? [] : Pane.Advised(Main, insight?.Kind ?? (lost ? InsightKind.Offline : null), insight, "reconnect"),
-            lost ? null : Pane.Part("Readings", Load("CPU", server.Cpu, Limits.Cpu, day?.Load), Load("Memory", server.Memory, Limits.Memory, day?.Memory), Load("Disk", server.Disk, Limits.Disk, day?.Disk)),
+            lost ? null : Pane.Part("Readings", Load("CPU", server.Cpu, model.Limits.Cpu, day?.Load), Load("Memory", server.Memory, model.Limits.Memory, day?.Memory), Load("Disk", server.Disk, model.Limits.Disk, day?.Disk)),
             lost || facts?.Services is null ? null : Pane.Explained("Services", Glossary.Services, services.Count == 0 ? [Pane.Words("None that Fleet watches")] : services.Take(MostServices).Select(s => Service(name, s))),
             Pane.Part("Server", Pane.Pairs(About(server, facts, row))),
         ]);
@@ -348,12 +348,12 @@ public sealed partial class ServerDetails : DetailsPane
         return all;
     }
 
-    private static Grid Load(string name, double? value, double limit, IReadOnlyList<double?>? series)
+    private static Grid Load(string name, double? value, Limit limit, IReadOnlyList<double?>? series)
     {
         var reading = Reading.Of(value, limit, series);
-        var ink = reading.IsHigh ? "InkAmber" : "InkText2";
+        var ink = reading.Ink("InkText2");
         var line = new FineLine { Series = series, Ink = ink, Filled = true, Height = 18, VerticalAlignment = VerticalAlignment.Center };
-        var number = new TextBlock { Text = value.Percent(), Style = Paint.Style("Plain"), Foreground = Paint.Brush(reading.IsHigh ? "InkAmber" : "InkText"), HorizontalTextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+        var number = new TextBlock { Text = value.Percent(), Style = Paint.Style("Plain"), Foreground = Paint.Brush(reading.Ink("InkText")), HorizontalTextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
         Typography.SetNumeralAlignment(number, FontNumeralAlignment.Tabular);
         Grid.SetColumn(line, 1);
         Grid.SetColumn(number, 2);

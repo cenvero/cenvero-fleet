@@ -13,6 +13,7 @@
             <TextBlock x:Name="BodyText" MaxWidth="440" Margin="0,8,0,0" HorizontalAlignment="Center" HorizontalTextAlignment="Center" Style="{StaticResource Lead}" FontSize="15" LineHeight="22" IsTextSelectionEnabled="True" />
             <Grid Height="150" Margin="0,22,0,0">
                 <StackPanel Spacing="14">
+                    <ContentControl x:Name="CommandPlace" HorizontalAlignment="Center" IsTabStop="False" />
                     <Button x:Name="MainButton" HorizontalAlignment="Center" Click="Continue" Style="{StaticResource MainButton}" />
                     <TextBlock x:Name="NoteText" HorizontalAlignment="Center" Style="{StaticResource Quiet}" Text="Fleet runs on this PC. There is no account to make" />
                 </StackPanel>

@@ -14,6 +14,10 @@ public sealed partial class FleetClient
     public Task<Feature.Glance> Glance(CancellationToken stop = default) => Get("/api/app/glance", All.Glance, stop);
     public async Task<List<Feature.Now>> Now(CancellationToken stop = default) => (await Get("/api/app/now", All.NowList, stop)).Items ?? [];
 
+    /// <summary>From where on Fleet warns about a reading.</summary>
+    public Task<AlertLimits> AlertLimits(CancellationToken stop = default) => Get("/api/app/alerts/limits", All.AlertLimits, stop);
+    public Task SetAlertLimits(AlertLimits limits) => Post("/api/app/alerts/limits", limits, All.AlertLimits);
+
     // Tunnels
 
     public async Task<List<Feature.Tunnel>> Tunnels(CancellationToken stop = default) => (await Get("/api/app/tunnels/list", All.TunnelList, stop)).Tunnels ?? [];

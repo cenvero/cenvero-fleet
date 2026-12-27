@@ -45,7 +45,11 @@ internal static class Fields
         var list = new ComboBox { PlaceholderText = "Choose", MinWidth = 160 };
         foreach (var choice in choices) list.Items.Add(new ComboBoxItem { Content = choice.Title, Tag = choice.Id });
         list.SelectedItem = list.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == now);
-        list.SelectionChanged += (_, _) => { if (list.SelectedItem is ComboBoxItem { Tag: string id }) set(id); };
+        // What is chosen may replace the list itself, so it has to be shut by then.
+        var picked = false;
+        void Tell() { picked = false; if (list.SelectedItem is ComboBoxItem { Tag: string id }) set(id); }
+        list.SelectionChanged += (_, _) => { if (list.IsDropDownOpen) picked = true; else Tell(); };
+        list.DropDownClosed += (_, _) => { if (picked) Tell(); };
         AutomationProperties.SetName(list, name);
         return list;
     }

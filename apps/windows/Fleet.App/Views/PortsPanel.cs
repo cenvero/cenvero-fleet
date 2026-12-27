@@ -112,7 +112,7 @@ public sealed partial class PortsPanel : UserControl, IDrawn
             var name = port.What.Length > 0 ? port.What : Known.Port(port.Number) is var usual && usual.StartsWith("Port ", StringComparison.Ordinal) ? "" : usual;
             var who = !port.Listening ? "Open, but nothing answers here" : port.Open != true || string.IsNullOrEmpty(port.From) ? "" : port.From == "anywhere" ? "For everybody" : $"Only from {port.From}";
             var acts = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            if (main.Model.Has("tunnels") && port is { Listening: true, Protocol: "tcp", Yours: false })
+            if (main.Model.HasTunnels(server) && port is { Listening: true, Protocol: "tcp", Yours: false })
             {
                 var tunnel = Pane.Act("Tunnel", null, () => main.Go("tunnel:" + server), "BareButton");
                 ToolTipService.SetToolTip(tunnel, "Reach it from this PC without opening it to others");

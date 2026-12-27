@@ -39,9 +39,41 @@ internal static partial class LiveTest
         await UseGuards(window, client, name);
         await UseSafety(window, client, name);
         await UseUpkeep(window, client, name);
+        await UseLimits(window, client);
+        await UseOneThatCallsHome(window, client);
         window.Go("home");
         await Look(window, "20-overview");
         Check("the focus is not left at the lower edge", !window.IsAdrift);
+    }
+
+    private static async Task UseLimits(MainWindow window, FleetClient client)
+    {
+        var model = window.Model;
+        var before = await client.AlertLimits();
+        Check("readings are judged by what Fleet warns about", model.Limits == before.ToLimits(), $"{model.Limits}");
+        window.Go("servers");
+        await client.SetAlertLimits(new() { Cpu = before.Cpu, Memory = new() { Warning = 1, Critical = 99 }, Disk = new() { Warning = 1, Critical = 2 }, RepeatHours = before.RepeatHours });
+        await Until("other limits count at once", () => model.Limits is { Disk: { Warning: 0.01, Critical: 0.02 }, Memory: { Warning: 0.01, Critical: 0.99 } }, () => $"{model.Limits}");
+        await Look(window, "21-limits");
+        await client.SetAlertLimits(before);
+        await Until("and the old ones again", () => model.Limits == before.ToLimits(), () => $"{model.Limits}");
+    }
+
+    private static async Task UseOneThatCallsHome(MainWindow window, FleetClient client)
+    {
+        const string name = "home-01";
+        var model = window.Model;
+        var (code, said) = await Fleet("", ["server", "add", name, "192.0.2.7", "--mode", "reverse"]);
+        Check("a server that connects by itself can be added", code == 0, code == 0 ? "" : said);
+        await Until("it is known as one", () => model.Server(name) is { CallsHome: true }, () => $"{model.Server(name)}");
+        Check("it is offered no shell and no tunnel", !model.HasTerminal(name) && !model.HasTunnels(name));
+        Check("Fleet would refuse a tunnel", await Refused(() => client.OpenTunnel(new("x", name, "localhost", 80, 0, Keep: false))) is { Length: > 0 });
+        window.Go("tunnel:" + name);
+        await Until("the form says why", () => Texts(window.Content).Any(t => t.StartsWith(name + " connects to Fleet by itself", StringComparison.Ordinal)), () => string.Join(", ", Texts(window.Content).TakeLast(30)));
+        Check("and opens none", Find<Button>(window, "Open tunnel") is { IsEnabled: false });
+        await Look(window, "22-calls-home");
+        (code, said) = await Fleet("", ["server", "remove", name, "--force"]);
+        await Until("it can be removed", () => model.Server(name) is null, () => $"{code} {(code == 0 ? "" : said)}");
     }
 
     private static async Task UseTunnelsAndJobs(MainWindow window, FleetClient client, string name)

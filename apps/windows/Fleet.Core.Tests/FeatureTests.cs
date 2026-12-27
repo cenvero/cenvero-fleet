@@ -23,6 +23,14 @@ public sealed class FeatureTests
     }
 
     [Fact]
+    public void TheLimitsOfTheUserCount()
+    {
+        var limits = Read("""{"cpu":{"warning":70,"critical":92.5},"memory":{"warning":85,"critical":95},"repeat_hours":6,"usual":{"cpu":{"warning":80,"critical":90}}}""", All.AlertLimits).ToLimits();
+        Assert.Equal(new Limits(new(0.7, 0.925), Limits.Usual.Memory, Limits.Usual.Disk), limits);
+        Assert.Equal(Limits.Usual, Read("{}", All.AlertLimits).ToLimits());
+    }
+
+    [Fact]
     public void WhatHappensNow()
     {
         var items = Read("""{"items":[{"id":"a","kind":"guard","title":"New firewall rules","server":"web-02","state":"waiting","until":"2026-12-26T10:04:32Z"},{"id":"7","kind":"job","title":"Import","servers":["a","b"],"state":"running","started":"2026-12-26T10:00:00Z"}]}""", All.NowList).Items!;

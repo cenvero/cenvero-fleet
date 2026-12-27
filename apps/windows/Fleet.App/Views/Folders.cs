@@ -224,7 +224,7 @@ internal sealed partial class CompareDialog : ContentDialog
         if (counts.Different + counts.Unsure == 0) shown = counts.OnlyA > 0 ? "a" : counts.OnlyB > 0 ? "b" : "same";
         parts.Content = Fields.Switch(
         [
-            new() { Id = "different", Title = $"Different {counts.Different + counts.Unsure}" }, new() { Id = "a", Title = $"Only on {a.Spoken} {counts.OnlyA}" }, new() { Id = "b", Title = $"Only on {b.Spoken} {counts.OnlyB}" }, new() { Id = "same", Title = $"The same {counts.Same}" },
+            new() { Id = "different", Title = $"Different {counts.Different + counts.Unsure}" }, new() { Id = "a", Title = $"Only on {a.Spoken}: {counts.OnlyA}" }, new() { Id = "b", Title = $"Only on {b.Spoken}: {counts.OnlyB}" }, new() { Id = "same", Title = $"The same {counts.Same}" },
         ], shown, id => { shown = id; Show(); }, "What is shown");
         status.Text = result.More ? "Only the first 5000 are listed" : "";
         sheet.Visibility = Visibility.Visible;

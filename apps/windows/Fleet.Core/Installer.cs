@@ -60,17 +60,21 @@ public sealed class Installer(string program)
     public Task<AppRelease> UpdateApp(string current, string state, string folder, Action<string> stage, CancellationToken stop = default) =>
         App(["app-update", "--current", current, "--state", state, "--app", folder], state, stage, stop);
 
+    /// <summary>Which version waits beside the one in folder. An error when it is not exactly what UpdateApp has put there.</summary>
+    public Task<AppRelease> ReadyApp(string folder, string state, CancellationToken stop = default) =>
+        App(["app-ready", "--app", folder, "--state", state], state, _ => { }, stop);
+
     /// <summary>
     /// Has the version that is ready take the place of the one in folder as
     /// soon as this process has ended. A program cannot replace the folder it
     /// runs from, so a copy of the helper does it from the private folder work.
     /// </summary>
-    public void FinishApp(string folder, string work, string? start)
+    public void FinishApp(string folder, string state, string work, string? start)
     {
         Directory.CreateDirectory(work);
         var copy = Path.Combine(work, FileName);
         File.Copy(program, copy);
-        List<string> arguments = ["app-finish", "--app", folder, "--pid", Environment.ProcessId.ToString(CultureInfo.InvariantCulture)];
+        List<string> arguments = ["app-finish", "--app", folder, "--state", state, "--pid", Environment.ProcessId.ToString(CultureInfo.InvariantCulture)];
         if (start is not null) arguments.AddRange(["--start", start]);
         using var process = Process.Start(new ProcessStartInfo(copy, arguments) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = work });
     }

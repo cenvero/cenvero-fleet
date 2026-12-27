@@ -31,6 +31,17 @@ public sealed class DomainTests
         });
     }
 
+    [Theory]
+    [InlineData("direct", "linux", true, true)]
+    [InlineData("direct", "windows", false, true)]
+    [InlineData("reverse", "linux", false, false)]
+    [InlineData("", "linux", true, true)]
+    public void AServerThatConnectsByItselfHasNoShellAndNoTunnels(string mode, string os, bool terminal, bool tunnels)
+    {
+        var server = Read($$"""{"name":"a","status":"online","mode":"{{mode}}","os":"{{os}}"}""");
+        Assert.Equal((terminal, tunnels), (server.HasTerminal, server.HasTunnels));
+    }
+
     private static Server Read(string json) => JsonSerializer.Deserialize(json, Json.Default.ServerRow)!.ToServer();
 
     [Fact]

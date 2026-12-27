@@ -15,7 +15,10 @@ import (
 var errNoApp = errors.New("there is no desktop app for this system")
 
 // Replace has nothing to do here.
-func Replace(context.Context, string, []byte, string) error { return errNoApp }
+func Replace(context.Context, string, []byte, string, string) error { return errNoApp }
 
 // Finish has nothing to do here.
-func Finish(context.Context, string, int) error { return errNoApp }
+func Finish(context.Context, string, string, int) error { return errNoApp }
+
+// Prepared has nothing to tell here.
+func Prepared(string, string) (string, error) { return "", errNoApp }

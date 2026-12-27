@@ -27,6 +27,9 @@
             <KeyboardAccelerator Key="Number4" Invoked="PageKey" Modifiers="Control" />
             <KeyboardAccelerator Key="Number5" Invoked="PageKey" Modifiers="Control" />
             <KeyboardAccelerator Key="Number6" Invoked="PageKey" Modifiers="Control" />
+            <KeyboardAccelerator Key="Number7" Invoked="PageKey" Modifiers="Control" />
+            <KeyboardAccelerator Key="Number8" Invoked="PageKey" Modifiers="Control" />
+            <KeyboardAccelerator Key="Number9" Invoked="PageKey" Modifiers="Control" />
             <KeyboardAccelerator Key="Left" Invoked="BackKey" Modifiers="Menu" />
             <KeyboardAccelerator Key="Right" Invoked="ForwardKey" Modifiers="Menu" />
         </Grid.KeyboardAccelerators>

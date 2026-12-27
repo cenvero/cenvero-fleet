@@ -35,18 +35,22 @@ public sealed record Setup(SetupKind Kind, string Detail = "", int Step = 0)
         SetupKind.Installing => "This takes about a minute. Nothing on your servers changes.",
         SetupKind.Fresh => "Fleet is installed. One click creates its keys and settings on this PC, and you can start.",
         SetupKind.Untrusted => $"Other users of this PC can change {Detail}. Repair its permissions or install Fleet again.",
+        SetupKind.TooOld when Detail.Length > 0 => "The version on this PC is from before the app. WinGet installed it, so WinGet updates it: run this in a terminal, then look again.",
         SetupKind.TooOld => "The version on this PC is from before the app. Update it once, and everything you have set up stays.",
         SetupKind.Disabled => "Someone turned off app.enabled in Fleet’s settings on this PC.",
         SetupKind.Failed => Detail,
         _ => " ",
     };
 
+    /// <summary>What somebody has to run in a terminal, as only WinGet can update what it has installed.</summary>
+    public string? Command => Kind == SetupKind.TooOld && Detail.Length > 0 ? Detail : null;
+
     /// <summary>What the one button does; null while there is nothing to click.</summary>
     public string? Button => Kind switch
     {
         SetupKind.Looking or SetupKind.Installing or SetupKind.Ready => null,
         SetupKind.Missing or SetupKind.Untrusted => "Install Fleet",
-        SetupKind.TooOld => "Update Fleet",
+        SetupKind.TooOld => Command is null ? "Update Fleet" : "Look again",
         SetupKind.Fresh => "Set up Fleet",
         _ => "Try again",
     };
@@ -73,6 +77,7 @@ public sealed partial class AppModel : Observable
         Facts = new FactBook(this);
         Features = new FeatureModel(this);
         if (!demo) return;
+        Limits = Demo.Limits;
         (Looked, ReadingsAt) = (new(DateTime.Today.AddHours(11).AddMinutes(30)), Demo.Now.AddSeconds(7));
         (Setup, Servers, told, Past, Approvals) = (new Setup(SetupKind.Ready), Demo.Servers, Demo.Insights, Demo.Past, Demo.Approvals);
         Speak();
@@ -120,6 +125,8 @@ public sealed partial class AppModel : Observable
 
     public IReadOnlyList<Server> Servers { get; private set => Set(ref field, value); } = [];
     public IReadOnlyList<Insight> Insights { get; private set => Set(ref field, value); } = [];
+    /// <summary>From where on Fleet warns about a reading.</summary>
+    public Limits Limits { get; private set; } = Limits.Usual;
     public Past Past { get; private set => Set(ref field, value); } = Past.Empty;
     public IReadOnlyList<Api.Approval> Approvals { get; private set => Set(ref field, value); } = [];
     public Api.Hello? Hello { get; private set => Set(ref field, value); }
@@ -129,7 +136,8 @@ public sealed partial class AppModel : Observable
     public event Action<IReadOnlyList<Insight>>? InsightsRead;
 
     public bool Has(string feature) => IsDemo || Hello?.Features.Contains(feature) == true;
-    public bool HasTerminal(string server) => Has("terminal") && Server(server) is not { IsWindows: true };
+    public bool HasTerminal(string server) => Has("terminal") && Server(server) is not { HasTerminal: false };
+    public bool HasTunnels(string server) => Has("tunnels") && Server(server) is not { HasTunnels: false };
     public Server? Server(string name) => Servers.FirstOrDefault(s => s.Name == name);
     public Insight? Insight(string server) => Insights.FirstOrDefault(i => i.Server == server);
     public IReadOnlyList<string> Groups => [.. Servers.Select(s => s.Group).Distinct()];
@@ -173,7 +181,7 @@ public sealed partial class AppModel : Observable
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { return; }
             catch (ControllerProblem problem) when (problem.Kind == ProblemKind.Untrusted) { Setup = new(SetupKind.Untrusted, problem.Message); return; }
-            catch (ControllerProblem problem) when (problem.Kind == ProblemKind.TooOld) { Setup = new(SetupKind.TooOld); return; }
+            catch (ControllerProblem problem) when (problem.Kind == ProblemKind.TooOld) { Setup = new(SetupKind.TooOld, new Controller(problem.Message).UpdatedWith ?? ""); return; }
             catch (Exception problem)
             {
                 if (problem is not (FleetError or ControllerProblem)) Log.Write("connection", problem);
@@ -223,6 +231,12 @@ public sealed partial class AppModel : Observable
     {
         if (Client is not { } client) return;
         bool Touched(params string[] some) => some.Any(t => topics.Contains(t));
+        if (Touched("config") && Has("alerts"))
+        {
+            // Without them the usual ones still help.
+            try { Judge((await client.AlertLimits(stop)).ToLimits()); }
+            catch (FleetError problem) when (!problem.IsUnreachable) { Log.Write("limits", problem); }
+        }
         if (Touched("history"))
         {
             var asked = Hours;
@@ -242,6 +256,14 @@ public sealed partial class AppModel : Observable
         }
         if (Touched("approvals")) Approvals = await client.Approvals(stop);
         if (Touched("config", "updates")) Hello = await client.Hello(stop);
+    }
+
+    /// <summary>Every place that shows the readings of servers judges them anew.</summary>
+    internal void Judge(Limits limits)
+    {
+        if (limits == Limits) return;
+        Limits = limits;
+        Tell(nameof(Servers));
     }
 
     /// <summary>For the pictures: another fleet, to see how many servers and long names look.</summary>
@@ -268,7 +290,7 @@ public sealed partial class AppModel : Observable
     /// <summary>What the button on the welcome screen does.</summary>
     public async void Continue()
     {
-        var now = Setup.Kind;
+        var (now, byHand) = (Setup.Kind, Setup.Command is not null);
         try
         {
             switch (now)
@@ -278,7 +300,7 @@ public sealed partial class AppModel : Observable
                     Setup = new(SetupKind.Installing, "", 3);
                     if (await found.SetUp() is { Status: "error" } refused) throw new ControllerProblem(ProblemKind.Failed, refused.Message ?? "Fleet could not create its settings.");
                     break;
-                case SetupKind.Missing or SetupKind.Untrusted or SetupKind.TooOld:
+                case SetupKind.Missing or SetupKind.Untrusted or SetupKind.TooOld when !byHand:
                     await Install(now == SetupKind.TooOld);
                     break;
                 default:
@@ -287,6 +309,8 @@ public sealed partial class AppModel : Observable
             }
             StayConnected();
         }
+        catch (ControllerProblem problem) when (problem.Kind == ProblemKind.TooOld) { Setup = new(SetupKind.Failed, $"{problem.Message} is still a version from before the app. Update it the way you installed it, then try again."); }
+        catch (ControllerProblem problem) when (problem.Kind == ProblemKind.Untrusted) { Setup = new(SetupKind.Untrusted, problem.Message); }
         catch (Exception problem) { Setup = new(SetupKind.Failed, problem.Message); }
     }
 

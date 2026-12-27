@@ -36,16 +36,19 @@ public sealed partial class ServerLine(Columns columns) : Observable
     public Brush UpdatesInk => Paint.Brush(Behind > 0 ? "InkText2" : "InkText3");
     public string Spoken => Health == Health.Offline ? $"{Name}, {Role}" : $"{Name}, {Role}, CPU {Cpu.Words}, memory {Memory.Words}, disk {Disk.Words}, {(Behind is { } n ? $"{n} updates" : "updates unknown")}";
 
+    private Limits limits = Limits.Usual;
+
     /// <summary>Takes over what is known now; false when it says the same as before.</summary>
     public bool Take(AppModel model, Server server, int? behind)
     {
         var day = model.Day(server.Name);
         var health = server.Health == Health.Ok && model.Insight(server.Name) is not null ? Health.Attention : server.Health;
         if (health == Health.Offline) behind = null;
-        if (server == Server && health == Health && behind == Behind && ReferenceEquals(day?.Load, Day)) return false;
+        if (server == Server && health == Health && behind == Behind && ReferenceEquals(day?.Load, Day) && ReferenceEquals(model.Limits, limits)) return false;
+        limits = model.Limits;
         (Name, Server, Health, Behind, Day) = (server.Name, server, health, behind, day?.Load);
         Role = health == Health.Offline ? model.Trouble(server) ?? "" : server.Doing;
-        (Cpu, Memory, Disk) = (Reading.Of(server.Cpu, Limits.Cpu, day?.Load), Reading.Of(server.Memory, Limits.Memory, day?.Memory), Reading.Of(server.Disk, Limits.Disk, day?.Disk));
+        (Cpu, Memory, Disk) = (Reading.Of(server.Cpu, limits.Cpu, day?.Load), Reading.Of(server.Memory, limits.Memory, day?.Memory), Reading.Of(server.Disk, limits.Disk, day?.Disk));
         Tell("");
         return true;
     }
