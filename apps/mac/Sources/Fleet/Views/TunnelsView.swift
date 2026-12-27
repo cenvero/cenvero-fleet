@@ -51,7 +51,7 @@ struct TunnelsView: View {
         }
         .onChange(of: model.tunnelTo, initial: true) { _, name in
             if let name { server = name; model.tunnelTo = nil; model.details = true; making = true }
-            else if server.isEmpty { server = model.servers.first?.name ?? "" }
+            else if server.isEmpty { server = (model.servers.first(where: \.hasTunnels) ?? model.servers.first)?.name ?? "" }
         }
         .onAppear { selected = tunnels.first?.id }
         .task(id: names + [String(reload)]) { await load() }
@@ -156,12 +156,12 @@ private struct TunnelForm: View {
                 Text("A port on this Mac that leads to something only the server can reach").foregroundStyle(Ink.text2)
             }
             ServerField(title: "Server", name: $server)
-            listeners
+            if model.server(server)?.hasTunnels == false { Text("\(server) connects to Fleet by itself. A tunnel needs a server that Fleet can connect to").foregroundStyle(Ink.amber).fixedSize(horizontal: false, vertical: true) } else { listeners }
             Field(title: "Port on this Mac") { TextField("Automatic", text: $local).font(.code()).typed().accessibilityLabel("Port on this Mac") }
             if !valid && !port.isEmpty { Text("Choose a port from 1 to 65535").foregroundStyle(Ink.amber) }
             Toggle("Open again after a restart", isOn: $keep)
             HStack {
-                Button("Open tunnel") { open() }.buttonStyle(model.primary).disabled(!valid || model.server(server) == nil)
+                Button("Open tunnel") { open() }.buttonStyle(model.primary).disabled(!valid || model.server(server)?.hasTunnels != true)
                 if let close { Button("Cancel", action: close).buttonStyle(.quiet).keyboardShortcut(.cancelAction) }
             }
         }

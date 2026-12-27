@@ -12,7 +12,8 @@ enum Setup: Equatable {
     /// Installed, but never set up.
     case fresh
     case untrusted(String)
-    case tooOld
+    /// The command that updates it, when a package manager looks after it.
+    case tooOld(command: String?)
     case disabled
     case failed(String)
     case ready
@@ -39,6 +40,7 @@ enum Setup: Equatable {
         case .installing: "This takes about a minute. Nothing on your servers changes."
         case .fresh: "Fleet is installed. One click creates its keys and settings on this Mac, and you can start."
         case .untrusted(let path): "Other users of this Mac can change \(path). Repair its permissions or install Fleet again."
+        case .tooOld(command: _?): "The version on this Mac is from before the app. Homebrew installed it, so Homebrew updates it: run this in a terminal, then look again."
         case .tooOld: "The version on this Mac is from before the app. Update it once, and everything you have set up stays."
         case .disabled: "Someone turned off app.enabled in Fleet’s settings on this Mac."
         case .failed(let message): message
@@ -313,7 +315,7 @@ final class AppModel {
                 default: throw Controller.Problem.failed(state.message ?? "")
                 }
             } catch Controller.Problem.untrusted(let path) { setup = .untrusted(path); return
-            } catch Controller.Problem.tooOld { setup = .tooOld; return
+            } catch Controller.Problem.tooOld(let path) { setup = .tooOld(command: Controller(program: URL(filePath: path)).updatedWith); return
             } catch Controller.Problem.failed(let message) { lost(message)
             } catch is CancellationError { return
             } catch { lost(error.localizedDescription) }
@@ -408,7 +410,7 @@ final class AppModel {
     }
     /// Installs fleet, or updates one from before the app, sets it up and connects.
     func install() {
-        let old = setup == .tooOld
+        let old = if case .tooOld = setup { true } else { false }
         setup = .installing(step: 0)
         Task {
             do {
@@ -426,6 +428,8 @@ final class AppModel {
                 if state.status == "not-initialized", try await controller.setUp().status == "error" { throw Controller.Problem.failed("Fleet could not create its settings.") }
                 await stayConnected()
             } catch Controller.Problem.failed(let message) { setup = .failed(message)
+            } catch Controller.Problem.tooOld(let path) { setup = .failed("\(path) is still a version from before the app. Update it the way you installed it, then try again.")
+            } catch Controller.Problem.untrusted(let path) { setup = .untrusted(path)
             } catch { setup = .failed(error.localizedDescription) }
         }
     }

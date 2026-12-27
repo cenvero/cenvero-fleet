@@ -31,22 +31,55 @@ public struct Controller: Sendable {
             + [home.appending(path: ".local/bin/fleet"), home.appending(path: "bin/fleet"), URL(filePath: "/usr/bin/fleet")]
     }
 
-    /// The first usable program, or nil when there is none.
-    /// chosen comes before all others; FLEET_PROGRAM can name it.
+    /// The first program that can be trusted, or nil when there is none at all.
+    /// One that others could have changed is passed over: a good one may come
+    /// after it. chosen comes before all others; FLEET_PROGRAM can name it.
     public static func find(chosen: URL? = ProcessInfo.processInfo.environment["FLEET_PROGRAM"].map { URL(filePath: $0) }, in places: [URL] = places()) throws -> Controller? {
+        var doubtful: URL?
         for place in (chosen.map { [$0] } ?? []) + places where FileManager.default.isExecutableFile(atPath: place.path) {
-            guard trusted(place) else { throw Problem.untrusted(place.path) }
-            return Controller(program: place)
+            if trusted(place) { return Controller(program: place) }
+            if place == chosen { throw Problem.untrusted(place.path) }
+            doubtful = doubtful ?? place
         }
+        if let doubtful { throw Problem.untrusted(doubtful.path) }
         return nil
     }
 
-    /// Whether only the user or root can have written the program.
+    /// How to update a program that a package manager put here; it would not
+    /// let the program replace itself.
+    public var updatedWith: String? {
+        program.resolvingSymlinksInPath().path.contains("/Cellar/") ? "brew update && brew upgrade cenvero-fleet" : nil
+    }
+
+    /// Whether only the user, root and the administrators of this Mac can have
+    /// put the program there: the file, and every folder on the way to it. A
+    /// link counts with the place it is in and with the file it leads to.
     static func trusted(_ place: URL) -> Bool {
-        let real = place.resolvingSymlinksInPath().path
+        let real = place.resolvingSymlinksInPath()
+        guard let file = Self.status(real.path), file.st_mode & S_IFMT == S_IFREG, ours(file) else { return false }
+        return Set([place.deletingLastPathComponent().resolvingSymlinksInPath().path, real.deletingLastPathComponent().path]).allSatisfy(safe(folder:))
+    }
+
+    private static func safe(folder: String) -> Bool {
+        var path = URL(filePath: folder)
+        while true {
+            guard let info = status(path.path), info.st_mode & S_IFMT == S_IFDIR else { return false }
+            // In a folder like /tmp everybody may add something, but not replace what is not theirs.
+            guard ours(info) || info.st_uid == 0 && info.st_mode & S_ISVTX != 0 else { return false }
+            if path.path == "/" { return true }
+            path = path.deletingLastPathComponent()
+        }
+    }
+
+    /// Administrators (group 80) and root's group can become root anyway;
+    /// package managers let them write.
+    private static func ours(_ info: stat) -> Bool {
+        (info.st_uid == getuid() || info.st_uid == 0) && info.st_mode & S_IWOTH == 0 && (info.st_mode & S_IWGRP == 0 || [0, 80].contains(info.st_gid))
+    }
+
+    private static func status(_ path: String) -> stat? {
         var info = stat()
-        guard stat(real, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return false }
-        return (info.st_uid == getuid() || info.st_uid == 0) && info.st_mode & 0o002 == 0
+        return stat(path, &info) == 0 ? info : nil
     }
 
     /// Makes sure the daemon runs, and says where to reach it.

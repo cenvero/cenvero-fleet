@@ -16,6 +16,7 @@ public extension Server {
         self.init(name: row.name, group: Self.group(tags), system: Self.system(row), doing: Self.doing(row, tags), health: health,
                   cpu: share(row.metrics?.cpuPercent), memory: share(row.metrics?.memoryPercent), disk: share(row.metrics?.diskPercent),
                   uptime: health == .offline ? "–" : Self.duration(row.metrics?.uptimeSeconds), cpuHistory: history.compactMap { $0.map { $0 / 100 } }, os: row.os ?? "")
+        callsHome = row.mode == "reverse"
     }
 
     /// The tag env (or environment, group) sorts servers into groups.

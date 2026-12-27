@@ -22,8 +22,11 @@ public struct Server: Identifiable, Hashable, Sendable {
     public var cpuHistory: [Double]
     /// "linux", "darwin" or "windows"; empty while it is not known.
     public var os: String
-    /// The agent has no terminal on Windows.
-    public var hasTerminal: Bool { os != "windows" }
+    /// It connects to Fleet, not Fleet to it.
+    public var callsHome = false
+    /// The agent has no terminal on Windows, and none for a server that connects by itself.
+    public var hasTerminal: Bool { os != "windows" && !callsHome }
+    public var hasTunnels: Bool { !callsHome }
 
     public init(name: String, group: String, system: String, doing: String, health: Health = .ok,
                 cpu: Double?, memory: Double?, disk: Double?, uptime: String, cpuHistory: [Double] = [], os: String = "") {

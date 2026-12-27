@@ -140,9 +140,9 @@ private struct ServerLine: View {
             Text(server.name).fontWeight(.medium).frame(width: 119 * Metrics.zoom, alignment: .leading)
             Text(server.doing).foregroundStyle(server.health == .offline ? Ink.red : Ink.text2)
             Spacer(minLength: 8)
-            Gauge(value: server.cpu, limit: 0.95, usual: server.cpuHistory.usual, name: "CPU").frame(width: ServerTable.gauge, alignment: .trailing)
-            Gauge(value: server.memory, limit: 0.92, name: "Memory").frame(width: ServerTable.gauge, alignment: .trailing)
-            Gauge(value: server.disk, limit: 0.85, name: "Disk").frame(width: ServerTable.gauge, alignment: .trailing)
+            Gauge(value: server.cpu, limit: model.features.limits.cpu, usual: server.cpuHistory.usual, name: "CPU").frame(width: ServerTable.gauge, alignment: .trailing)
+            Gauge(value: server.memory, limit: model.features.limits.memory, name: "Memory").frame(width: ServerTable.gauge, alignment: .trailing)
+            Gauge(value: server.disk, limit: model.features.limits.disk, name: "Disk").frame(width: ServerTable.gauge, alignment: .trailing)
             if width > 780 { Spark(series: server.cpuHistory.isEmpty ? [] : server.cpuHistory + (server.health == .offline ? [nil] : [])).frame(width: 128, height: 18).padding(.leading, 20) }
             if width > 640 { Text(updates > 0 ? "\(updates)" : "–").monospacedDigit().foregroundStyle(updates > 0 ? Ink.text2 : Ink.text3).frame(width: 74, alignment: .trailing) }
         }
@@ -185,14 +185,14 @@ struct ServerDetails: View {
                 if offline { Button("Reconnect") { model.reconnect(server.name) }.buttonStyle(.strong) } else {
                     if server.hasTerminal { Button("Shell") { model.terminal(on: server.name) } }
                     Button("Files") { model.files.begin(server.name); model.show(.files) }
-                    if model.features.has("tunnels") { Button("Tunnel") { model.tunnelTo = server.name; model.show(.tunnels) } }
+                    if model.features.has("tunnels") && server.hasTunnels { Button("Tunnel") { model.tunnelTo = server.name; model.show(.tunnels) } }
                 }
                 Button("Open") { model.open(server.name) }
             }
             .buttonStyle(.normal).padding(.top, 13)
             if let insight { AdviceParts(insight: insight, skip: ["reconnect"]) }
             if !offline {
-                Part(title: "Load, 24 hours") { load("CPU", server.cpuHistory, server.cpu, 0.95); load("Memory", shares(day?.memory), server.memory, 0.92); load("Disk", day == nil && insight?.kind == .diskFull ? insight?.series ?? [] : shares(day?.disk), server.disk, 0.85) }
+                Part(title: "Load, 24 hours") { load("CPU", server.cpuHistory, server.cpu, model.features.limits.cpu); load("Memory", shares(day?.memory), server.memory, model.features.limits.memory); load("Disk", day == nil && insight?.kind == .diskFull ? insight?.series ?? [] : shares(day?.disk), server.disk, model.features.limits.disk) }
             }
             let services = (detail?.services ?? []).filter(\.matters).sorted { ($0.failed ? 0 : 1, $0.title) < ($1.failed ? 0 : 1, $1.title) }.prefix(5)
             if !services.isEmpty {
@@ -223,12 +223,12 @@ struct ServerDetails: View {
     }
     private func shares(_ percents: [Double?]?) -> [Double?] { (percents ?? []).map { $0.map { $0 / 100 } } }
 
-    private func load(_ title: String, _ series: [Double?], _ value: Double?, _ limit: Double) -> some View {
-        let much = (value ?? 0) >= limit
+    private func load(_ title: String, _ series: [Double?], _ value: Double?, _ limit: Feature.Limits.Limit) -> some View {
+        let tint = limit.tint(value)
         return HStack(spacing: 10) {
             Text(title).foregroundStyle(Ink.text2).frame(width: 58, alignment: .leading).help(Glossary.explain(title))
-            Spark(series: series, tint: much ? Ink.amber : Ink.text2, filled: true).frame(height: 18)
-            Text(value?.percent ?? "–").monospacedDigit().foregroundStyle(much ? Ink.amber : Ink.text).frame(width: 40, alignment: .trailing)
+            Spark(series: series, tint: tint ?? Ink.text2, filled: true).frame(height: 18)
+            Text(value?.percent ?? "–").monospacedDigit().foregroundStyle(tint ?? Ink.text).frame(width: 40, alignment: .trailing)
         }
         .frame(height: 26)
     }

@@ -132,7 +132,7 @@ struct DemoFeatures {
     """#)
     let backups: Feature.Backups = decoded(#"{"backups":[{"file":"/Users/you/Fleet/fleet-2026-12-26.tar.gz","created":"\#(at(-12.5))","bytes":48000000}],"schedule":{"every":"day","keep":7}}"#)
     let notices: Feature.Notices = decoded(#"{"targets":[{"id":"n1","kind":"slack","shown":"\u0023ops on Slack","events":["offline","job-failed"]}],"events":[{"id":"offline","title":"A server stops answering"},{"id":"online","title":"It answers again"},{"id":"job-failed","title":"A job fails"},{"id":"destructive","title":"Something is deleted or restarted"},{"id":"drift","title":"A configuration file changed"},{"id":"alert","title":"A reading is too high"}]}"#)
-    let limits: Feature.Limits = decoded(#"{"cpu":{"warning":85,"critical":95},"memory":{"warning":85,"critical":95},"disk":{"warning":85,"critical":95},"repeat_hours":6}"#)
+    let limits: Feature.Limits = decoded(#"{"cpu":{"warning":90,"critical":95},"memory":{"warning":85,"critical":95},"disk":{"warning":85,"critical":95},"repeat_hours":6}"#)
     let agents: Feature.Agents = decoded(#"{"version":"v3.0.0","agents":[{"server":"web-01","state":"current","version":"v3.0.0"},{"server":"backup-02","state":"old","version":"v2.7.0"}]}"#)
     let rounds: Feature.AgentRounds = decoded(#"{"enabled":true,"updates":true,"running":false,"last":{"at":"\#(at(-9))","updated":2,"current":9,"failed":0,"left":0,"failed_on":[]}}"#)
     let enrolling: Feature.Enrolling = decoded(#"{"servers":[],"listening":true,"port":9443,"addresses":["192.168.1.20","fleet.example.com"]}"#)

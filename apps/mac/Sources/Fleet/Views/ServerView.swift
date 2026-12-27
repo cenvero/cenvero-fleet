@@ -73,11 +73,11 @@ struct ServerView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     // Always in this order, so that the eye finds them without reading.
                     HStack(spacing: 0) {
-                        Reading(title: "CPU", value: server.cpu, about: Course.processor.words(cpu.compactMap(\.self)), series: cpu, limit: 0.95)
+                        Reading(title: "CPU", value: server.cpu, about: Course.processor.words(cpu.compactMap(\.self)), series: cpu, limit: model.features.limits.cpu)
                         Ink.line.frame(width: 1)
-                        Reading(title: "Memory", value: server.memory, about: amount(metrics?.memoryUsedBytes, metrics?.memoryTotalBytes) ?? "", series: memory, limit: 0.92)
+                        Reading(title: "Memory", value: server.memory, about: amount(metrics?.memoryUsedBytes, metrics?.memoryTotalBytes) ?? "", series: memory, limit: model.features.limits.memory)
                         Ink.line.frame(width: 1)
-                        Reading(title: "Disk", value: server.disk, about: amount(metrics?.diskUsedBytes, metrics?.diskTotalBytes) ?? "", series: disk, limit: 0.85)
+                        Reading(title: "Disk", value: server.disk, about: amount(metrics?.diskUsedBytes, metrics?.diskTotalBytes) ?? "", series: disk, limit: model.features.limits.disk)
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     Ink.line.frame(height: 1)
@@ -128,18 +128,18 @@ private struct Reading: View {
     var value: Double?
     var about: String
     var series: [Double?]
-    var limit: Double
+    var limit: Feature.Limits.Limit
 
     var body: some View {
-        let much = (value ?? 0) >= limit
+        let tint = limit.tint(value)
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(title).fontWeight(.medium)
-                Text(value?.percent ?? "–").font(.sized(17, .semibold)).tracking(-0.3).monospacedDigit().foregroundStyle(much ? Ink.amber : Ink.text)
+                Text(value?.percent ?? "–").font(.sized(17, .semibold)).tracking(-0.3).monospacedDigit().foregroundStyle(tint ?? Ink.text)
                 Text(about).foregroundStyle(Ink.text3)
             }
             .font(.reading).lineLimit(1)
-            Spark(series: series, tint: much ? Ink.amber : Ink.text2, filled: true, limit: much ? limit : nil, ruled: true).moves(.value, series).frame(height: 96).padding(.top, 9)
+            Spark(series: series, tint: tint ?? Ink.text2, filled: true, limit: tint == nil ? nil : limit.warning / 100, ruled: true).moves(.value, series).frame(height: 96).padding(.top, 9)
             HStack { Text("24 h ago"); Spacer(); Text("12 h"); Spacer(); Text("now") }.font(.sized(11)).foregroundStyle(Ink.text3).padding(.top, 5)
         }
         .padding(.horizontal, Metrics.edge).padding(.top, 14).padding(.bottom, 11).frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)

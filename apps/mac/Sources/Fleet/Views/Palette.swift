@@ -32,7 +32,7 @@ struct Palette: View {
         if server.health == .offline { all.append(Entry(group: group, symbol: "arrow.clockwise", title: "Reconnect") { model.reconnect(server.name) }) } else {
             if server.hasTerminal { all.append(Entry(group: group, symbol: "terminal", title: "Open a shell", keys: "⌘T") { model.terminal(on: server.name) }) }
             all.append(Entry(group: group, symbol: "folder", title: "Browse files", keys: "⇧⌘F") { model.files.begin(server.name); model.show(.files) })
-            if model.features.has("tunnels") { all.append(Entry(group: group, symbol: "point.topleft.down.to.point.bottomright.curvepath", title: "Open a tunnel") { model.tunnelTo = server.name; model.show(.tunnels) }) }
+            if model.features.has("tunnels") && server.hasTunnels { all.append(Entry(group: group, symbol: "point.topleft.down.to.point.bottomright.curvepath", title: "Open a tunnel") { model.tunnelTo = server.name; model.show(.tunnels) }) }
             all.append(Entry(group: group, symbol: "text.alignleft", title: "Read logs") { model.open(server.name, .logs) })
             if model.features.has("ports") { all.append(Entry(group: group, symbol: "network", title: "See its ports and firewall", also: "ufw open close port") { model.open(server.name, .network) }) }
             if model.features.has("health") { all.append(Entry(group: group, symbol: "checklist", title: "Check it thoroughly", also: "health doctor") { model.open(server.name, .health) }) }

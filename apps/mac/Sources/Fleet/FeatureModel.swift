@@ -31,6 +31,7 @@ final class FeatureModel {
     private(set) var helpers: [Feature.Helper] = []
     private(set) var backups: Feature.Backups?
     private(set) var notices: Feature.Notices?
+    private(set) var limits = Feature.Limits.usual
     /// What the connected daemon can do.
     private(set) var offered: Set<String> = []
     /// Changes with every word that the ports of some server are different now.
@@ -39,21 +40,22 @@ final class FeatureModel {
     @ObservationIgnored var client: FleetClient?
 
     /// The features this looks after, as the daemon names them.
-    static let names = ["glance", "now", "tunnels", "schedules", "jobs", "guards", "scripts", "templates", "secrets", "tokens", "rules", "keys", "health", "drift", "syncs", "inventory", "backups", "notify", "settings", "agents", "enroll", "helpers"]
+    static let names = ["glance", "now", "tunnels", "schedules", "jobs", "guards", "scripts", "templates", "secrets", "tokens", "rules", "keys", "health", "drift", "syncs", "inventory", "backups", "notify", "settings", "agents", "enroll", "helpers", "alerts"]
 
     func has(_ name: String) -> Bool { offered.contains(name) }
 
     /// Reads the features the daemon offers.
     func start(offering features: [String]) async throws {
         offered = Set(features)
-        try await refresh(Set(Self.names))
+        try await refresh(Set(Self.names + ["config"]))
     }
 
     /// Reads what changed. One feature that fails does not hide the others.
     func refresh(_ topics: Set<String>) async throws {
         if topics.contains("ports") { portsStamp += 1 }
         guard let client else { return }
-        for topic in Self.names where topics.contains(topic) && has(topic) {
+        // Of the alerts only their limits are kept here, and those are a setting.
+        for topic in Self.names where topics.contains(topic == "alerts" ? "config" : topic) && has(topic) {
             do {
                 switch topic {
                 case "glance": glance = try await client.glance()
@@ -77,6 +79,7 @@ final class FeatureModel {
                 case "enroll": enrolling = try await client.enrolling()
                 case "helpers": helpers = try await client.helpers()
                 case "backups": backups = try await client.backups()
+                case "alerts": limits = try await client.limits()
                 default: notices = try await client.notices()
                 }
             } catch let error as FleetError where error.isUnreachable { throw error // the connection is gone, not the feature
@@ -92,6 +95,7 @@ final class FeatureModel {
         (scripts, templates, secrets, tokens, rules, keys) = (demo.scripts, demo.templates, demo.secrets, demo.tokens, demo.rules, demo.keys)
         (health, drift, syncs, backups, notices) = (demo.health, demo.drift, demo.syncs, demo.backups, demo.notices)
         machines = demo.machines
+        limits = demo.limits
         (settings, agents, rounds, enrolling, helpers) = (demo.settings, demo.agents, demo.rounds, demo.enrolling, demo.helpers)
         offered = Set(Self.names + ["ports", "copies", "alerts"])
     }

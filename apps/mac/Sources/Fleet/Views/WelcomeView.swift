@@ -18,6 +18,11 @@ struct WelcomeView: View {
                 case .looking, .ready: ProgressView().controlSize(.small)
                 case .installing(let step): steps(step)
                 case .missing, .untrusted: Button("Install Fleet") { model.install() }
+                case .tooOld(let command?):
+                    VStack(spacing: 18) {
+                        HStack(spacing: 8) { Text(verbatim: command).font(.code()).textSelection(.enabled); CopyValue(text: command, label: "Copy the command") }.padding(.horizontal, 12).padding(.vertical, 8).background(Ink.picked, in: .rect(cornerRadius: 7))
+                        Button("Look again") { model.tryAgain() }
+                    }
                 case .tooOld: Button("Update Fleet") { model.install() }
                 case .fresh: Button("Set up Fleet") { model.setUp() }
                 case .disabled, .failed: Button("Try again") { model.tryAgain() }

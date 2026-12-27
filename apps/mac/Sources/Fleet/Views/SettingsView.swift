@@ -97,7 +97,7 @@ struct SettingsView: View {
             }
             if let rounds = model.features.rounds {
                 Section("Agents on your servers") {
-                    Explained("Update them by themselves", rounds.why ?? "Once a day Fleet brings old agents to its own version") {
+                    Explained("Update them by themselves", rounds.why ?? "Fleet looks every hour and brings old ones to its own version") {
                         Toggle("Update them by themselves", isOn: Binding(get: { rounds.enabled }, set: { on in model.attempt { _ = try await model.client?.setAgentRounds(on); try await model.features.refresh(["agents"]) } })).labelsHidden()
                     }
                     if let last = rounds.last {

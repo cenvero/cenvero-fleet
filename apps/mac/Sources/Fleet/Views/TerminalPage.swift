@@ -151,9 +151,9 @@ private struct TerminalDetails: View {
             }
             .buttonStyle(.normal).padding(.top, 13)
             if let row, row.cpu != nil {
-                Part(title: "Load") { HStack { Text("CPU").foregroundStyle(Ink.text2); Spacer(); Gauge(value: row.cpu, limit: 0.95, usual: row.cpuHistory.usual, width: 110, name: "CPU") }.frame(height: 27 * Metrics.zoom)
-                    HStack { Text("Memory").foregroundStyle(Ink.text2); Spacer(); Gauge(value: row.memory, limit: 0.92, width: 110, name: "Memory") }.frame(height: 27 * Metrics.zoom)
-                    HStack { Text("Disk").foregroundStyle(Ink.text2); Spacer(); Gauge(value: row.disk, limit: 0.85, width: 110, name: "Disk") }.frame(height: 27 * Metrics.zoom) }
+                Part(title: "Load") { HStack { Text("CPU").foregroundStyle(Ink.text2); Spacer(); Gauge(value: row.cpu, limit: model.features.limits.cpu, usual: row.cpuHistory.usual, width: 110, name: "CPU") }.frame(height: 27 * Metrics.zoom)
+                    HStack { Text("Memory").foregroundStyle(Ink.text2); Spacer(); Gauge(value: row.memory, limit: model.features.limits.memory, width: 110, name: "Memory") }.frame(height: 27 * Metrics.zoom)
+                    HStack { Text("Disk").foregroundStyle(Ink.text2); Spacer(); Gauge(value: row.disk, limit: model.features.limits.disk, width: 110, name: "Disk") }.frame(height: 27 * Metrics.zoom) }
             }
             if !listeners.isEmpty {
                 Part(title: "Listening") {

@@ -79,7 +79,7 @@ private struct PortList: View {
                     Text(port.what.isEmpty ? KnownPort.name(port.port) : port.what).frame(width: 190 * Metrics.zoom, alignment: .leading)
                     Text(about(port)).foregroundStyle(Ink.text2)
                     Spacer(minLength: 12)
-                    if model.features.has("tunnels"), port.listening, port.protocol == "tcp" { Button("Tunnel") { model.tunnelTo = server; model.show(.tunnels) }.buttonStyle(.quiet).help("Reach it from this Mac without opening it to others") }
+                    if model.features.has("tunnels"), model.server(server)?.hasTunnels != false, port.listening, port.protocol == "tcp" { Button("Tunnel") { model.tunnelTo = server; model.show(.tunnels) }.buttonStyle(.quiet).help("Reach it from this Mac without opening it to others") }
                     action(port)
                 }
             }
@@ -202,7 +202,7 @@ private struct KnownPorts: View {
             Text(verbatim: "\(port)").font(.code()).frame(width: 90, alignment: .leading)
             Text(name)
             Spacer(minLength: 12)
-            if model.features.has("tunnels") { Button("Tunnel") { model.tunnelTo = server; model.show(.tunnels) }.buttonStyle(.quiet) }
+            if model.features.has("tunnels") && model.server(server)?.hasTunnels != false { Button("Tunnel") { model.tunnelTo = server; model.show(.tunnels) }.buttonStyle(.quiet) }
             if let action { Button(action.title, action: action.run).buttonStyle(.quiet) }
         }
     }

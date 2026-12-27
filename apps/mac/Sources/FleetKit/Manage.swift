@@ -27,6 +27,8 @@ public extension Feature {
         /// How often a message about the same comes again; 0 is only once.
         public var repeatHours: Double
         public init(cpu: Limit, memory: Limit, disk: Limit, repeatHours: Double) { (self.cpu, self.memory, self.disk, self.repeatHours) = (cpu, memory, disk, repeatHours) }
+        /// What counts while nobody has said anything else.
+        public static let usual = Limits(cpu: .init(warning: 80, critical: 90), memory: .init(warning: 85, critical: 95), disk: .init(warning: 85, critical: 95), repeatHours: 6)
     }
 
     struct BackupContents: Decodable, Sendable {

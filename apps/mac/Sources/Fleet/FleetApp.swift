@@ -50,6 +50,7 @@ struct FleetApp: App {
                 let names = model.chosen
                 Group {
                     Button("Open a Shell") { if let name = names.first { model.terminal(on: name) } }.keyboardShortcut("t").disabled(names.count != 1 || model.server(names.first ?? "")?.hasTerminal == false)
+                    Button("Browse Files") { if let name = names.first { model.files.begin(name); model.show(.files) } }.keyboardShortcut("f", modifiers: [.command, .shift]).disabled(names.count != 1)
                     Divider()
                     Button("Look for Updates") { model.jobs.ask("check-updates", on: names, in: model) }.keyboardShortcut("u")
                     Button("Install Updates…") { model.jobs.ask("install-updates", on: names, in: model) }

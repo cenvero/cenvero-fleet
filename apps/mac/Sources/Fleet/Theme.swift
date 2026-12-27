@@ -129,7 +129,8 @@ extension Sign {
 /// A share as a short bar with a mark where it gets too much, and the figure.
 struct Gauge: View {
     var value: Double?
-    var limit = 0.85
+    /// From where on Fleet warns.
+    var limit: Feature.Limits.Limit
     /// Where it usually is, if enough is known.
     var usual: ClosedRange<Double>?
     var width: CGFloat = 52
@@ -138,22 +139,30 @@ struct Gauge: View {
 
     var body: some View {
         if let value {
-            let much = value >= limit
+            let tint = limit.tint(value), mark = limit.warning / 100
             HStack(spacing: 9) {
                 ZStack(alignment: .leading) {
                     Capsule().fill(Ink.track).frame(height: 4)
                     if let usual { RoundedRectangle(cornerRadius: 1.5).fill(Ink.track).frame(width: max(3, width * (usual.upperBound - usual.lowerBound)), height: 9).offset(x: width * usual.lowerBound) }
-                    Capsule().fill(much ? Ink.amber : Ink.text2).frame(width: max(2, width * min(1, value)), height: 4)
-                    if limit < 1 { Ink.text3.frame(width: 1, height: 8).offset(x: width * limit) }
+                    Capsule().fill(tint ?? Ink.text2).frame(width: max(2, width * min(1, value)), height: 4)
+                    if mark < 1 { Ink.text3.frame(width: 1, height: 8).offset(x: width * mark) }
                 }
                 .frame(width: width, height: 4)
-                Text(value.percent).monospacedDigit().foregroundStyle(much ? Ink.amber : Ink.text).frame(width: 38 * Metrics.zoom, alignment: .trailing)
+                Text(value.percent).monospacedDigit().foregroundStyle(tint ?? Ink.text).frame(width: 38 * Metrics.zoom, alignment: .trailing)
             }
             .contentTransition(.numericText(value: value)).moves(.value, value)
-            .font(.reading).accessibilityElement(children: .ignore).accessibilityLabel("\(name) \(value.percent)\(much ? ", too much" : "")")
+            .font(.reading).accessibilityElement(children: .ignore).accessibilityLabel("\(name) \(value.percent)\(tint == nil ? "" : ", too much")")
         } else {
             Text("–").font(.reading).foregroundStyle(Ink.text3).accessibilityLabel("\(name) unknown")
         }
+    }
+}
+
+extension Feature.Limits.Limit {
+    /// The colour of a reading (a share from 0 to 1) that is worth a warning.
+    func tint(_ value: Double?) -> Color? {
+        guard let value else { return nil }
+        return value * 100 >= critical ? Ink.red : value * 100 >= warning ? Ink.amber : nil
     }
 }
 

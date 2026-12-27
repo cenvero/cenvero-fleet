@@ -156,12 +156,10 @@ extension TerminalSession: @preconcurrency TerminalViewDelegate {
         if let url = URL(string: link), ["http", "https"].contains(url.scheme) { NSWorkspace.shared.open(url) }
     }
     func bell(source: TerminalView) { NSSound.beep() }
-    func clipboardCopy(source: TerminalView, content: Data) {
-        guard let text = String(data: content, encoding: .utf8) else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-    }
-    /// A server may not read what is on the clipboard.
+    /// This is a program on the server asking, not somebody pressing Copy. It
+    /// could put a command there that is pasted somewhere else later.
+    func clipboardCopy(source: TerminalView, content: Data) {}
+    /// Nor may a server read what is on the clipboard.
     func clipboardRead(source: TerminalView) -> Data? { nil }
     func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {}
     func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}

@@ -89,6 +89,32 @@ import Testing
         #expect(try Controller.find(in: [program])?.program == program)
         try FileManager.default.setAttributes([.posixPermissions: 0o757], ofItemAtPath: program.path)
         #expect(throws: Controller.Problem.untrusted(program.path)) { _ = try Controller.find(in: [program]) }
+
+        // A good one further on is taken, unless this very one was asked for.
+        let good = folder.appending(path: "good")
+        try Data("#!/bin/sh\n".utf8).write(to: good)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: good.path)
+        #expect(try Controller.find(in: [program, good])?.program == good)
+        #expect(throws: Controller.Problem.untrusted(program.path)) { _ = try Controller.find(chosen: program, in: [good]) }
+
+        // Who can write to the folder can replace the program, also through a link.
+        let open = folder.appending(path: "open"), link = open.appending(path: "fleet")
+        try FileManager.default.createDirectory(at: open, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: good)
+        #expect(try Controller.find(in: [link])?.program == link)
+        try FileManager.default.setAttributes([.posixPermissions: 0o777], ofItemAtPath: open.path)
+        #expect(throws: Controller.Problem.untrusted(link.path)) { _ = try Controller.find(in: [link]) }
+    }
+
+    /// The group of new files is often one that every user of the Mac is in.
+    @Test func aProgramItsGroupCanWriteIsNotStarted() throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let program = folder.appending(path: "fleet")
+        try Data("#!/bin/sh\n".utf8).write(to: program)
+        try FileManager.default.setAttributes([.posixPermissions: 0o775, .groupOwnerAccountID: 20], ofItemAtPath: program.path)
+        #expect(throws: Controller.Problem.untrusted(program.path)) { _ = try Controller.find(in: [program]) }
     }
 
     /// A stand-in for the helper in the bundle.
