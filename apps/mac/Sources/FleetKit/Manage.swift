@@ -140,8 +140,9 @@ public extension FleetClient {
     }
 
     /// Without an address the one there is stays. No answer ever has it.
-    func saveNotice(_ id: String?, kind: String, address: String, events: [String]) async throws {
-        try await post("/api/app/notify/save", json: ["id": .text(id ?? ""), "kind": .text(kind), "url": .text(address), "events": .list(events)])
+    /// inside: the address may be in the user's own network. Without it Fleet sends nothing to one that is.
+    func saveNotice(_ id: String?, kind: String, address: String, events: [String], inside: Bool) async throws {
+        try await post("/api/app/notify/save", json: ["id": .text(id ?? ""), "kind": .text(kind), "url": .text(address), "events": .list(events), "internal": .flag(inside)])
     }
     func removeNotice(_ id: String) async throws { try await post("/api/app/notify/remove", [("id", id)]) }
     /// Sends one message now. Nil when it arrived, otherwise why not.

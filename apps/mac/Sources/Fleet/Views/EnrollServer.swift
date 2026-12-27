@@ -54,11 +54,17 @@ struct EnrollServer: View {
         }
     }
 
+    /// "tomorrow, 2:41 PM"
+    private static func when(_ date: Date) -> String {
+        let time = date.formatted(date: .omitted, time: .shortened)
+        return Calendar.current.isDateInToday(date) ? time : Calendar.current.isDateInTomorrow(date) ? "tomorrow, \(time)" : date.formatted(.dateTime.weekday(.wide).hour().minute())
+    }
+
     @ViewBuilder private func given(_ enrollment: Feature.Enrollment) -> some View {
         if arrived {
             HStack(spacing: 10) { Sign(kind: .done); Text("\(enrollment.server) has connected").font(.heading) }
         } else {
-            Text("Paste this into a terminal on \(enrollment.server). It asks for the code").foregroundStyle(Ink.text2)
+            Text(enrollment.line != nil ? "Paste this into a terminal on \(enrollment.server). It asks for the code" : "This works when Fleet’s agent is on \(enrollment.server) already: put the code into the file that is named here, then run it there").foregroundStyle(Ink.text2).fixedSize(horizontal: false, vertical: true)
             HStack(alignment: .top, spacing: 10) {
                 Text(verbatim: enrollment.line ?? enrollment.byHand).font(.code(12)).lineLimit(4).truncationMode(.middle).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                 CopyValue(text: enrollment.line ?? enrollment.byHand, label: "Copy the line", style: .strong)
@@ -70,7 +76,7 @@ struct EnrollServer: View {
                 CopyValue(text: enrollment.code, label: "Copy the code")
                 Spacer()
             }
-            HStack(spacing: 9) { ProgressView().controlSize(.small); Text("Waits for \(enrollment.server) until \(enrollment.until.formatted(date: .omitted, time: .shortened)). Fleet shows the code only this once").foregroundStyle(Ink.text2).fixedSize(horizontal: false, vertical: true) }
+            HStack(spacing: 9) { ProgressView().controlSize(.small); Text("Waits for \(enrollment.server) until \(Self.when(enrollment.until)). Fleet shows the code only this once").foregroundStyle(Ink.text2).fixedSize(horizontal: false, vertical: true) }
             if let note = enrollment.note, !note.isEmpty { Text(note).foregroundStyle(Ink.text2).fixedSize(horizontal: false, vertical: true) }
             if let text = enrollment.script { DisclosureGroup("What the line does", isExpanded: $script) { ScrollView { Text(verbatim: text).font(.code(11.5)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(height: 150) } }
         }

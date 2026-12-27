@@ -244,10 +244,15 @@ enum LiveTest {
         check("limits are saved", read.disk.warning == 71 && read.cpu == limits.cpu, "\(read)")
         try await client.saveLimits(limits, before: other)
 
-        try await client.saveNotice(nil, kind: "slack", address: "https://hooks.example.com/services/live-secret", events: ["offline"])
+        try await client.saveNotice(nil, kind: "slack", address: "https://hooks.example.com/services/live-secret", events: ["offline"], inside: true)
         await until("somebody else is told", "\(String(describing: features.notices))") { features.notices?.targets.count == 1 }
         check("the address is not given back", !"\(String(describing: features.notices))".contains("live-secret"), "\(String(describing: features.notices))")
-        if let id = features.notices?.targets.first?.id { try await client.removeNotice(id) }
+        if let target = features.notices?.targets.first {
+            try await client.saveNotice(target.id, kind: target.kind, address: "", events: ["offline", "online"], inside: target.internal == true)
+            await until("a place can be changed without its address", "\(String(describing: features.notices))") { features.notices?.targets.first?.events.count == 2 }
+            check("one in the user's own network stays that", features.notices?.targets.first?.internal == true, "\(String(describing: features.notices))")
+            try await client.removeNotice(target.id)
+        }
         await until("and no more", "\(String(describing: features.notices))") { features.notices?.targets.isEmpty == true }
 
         try await client.makeBackup()

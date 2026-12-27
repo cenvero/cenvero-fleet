@@ -49,12 +49,13 @@ private struct NoticeEditor: View {
     @State private var kind: String
     @State private var address = ""
     @State private var chosen: Set<String>
+    @State private var inside: Bool
     @State private var removing = false
     @State private var request = WorkRequest()
 
     init(target: Feature.Notices.Target?, events: [Feature.Notices.Kind]) {
         self.target = target; self.events = events
-        _kind = State(initialValue: target?.kind ?? "slack"); _chosen = State(initialValue: Set(target?.events ?? ["offline", "job-failed", "alert"]))
+        _kind = State(initialValue: target?.kind ?? "slack"); _chosen = State(initialValue: Set(target?.events ?? ["offline", "job-failed", "alert"])); _inside = State(initialValue: target?.internal == true)
     }
 
     var body: some View {
@@ -63,6 +64,10 @@ private struct NoticeEditor: View {
             if target == nil { Field(title: "What it is") { Switcher(options: [("slack", "A chat channel"), ("webhook", "My own program")], chosen: $kind) } }
             Field(title: target == nil ? "Its address" : "Another address, if it has changed") { TextField("Address", text: $address, prompt: Text(verbatim: "https://…")).font(.code()).typed().privacySensitive() }
             Text(kind == "slack" ? "The chat calls it an incoming webhook. Whoever has this address can write there, so Fleet never shows it again" : "Fleet sends what happened to this address").font(.quiet).foregroundStyle(Ink.text2).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 3) {
+                Toggle("It is in my own network", isOn: $inside).toggleStyle(.checkbox)
+                Text("Otherwise Fleet sends nothing to such an address").font(.quiet).foregroundStyle(Ink.text3).padding(.leading, 20)
+            }
             Field(title: "Tell it when") {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(events) { event in Toggle(event.title, isOn: Binding(get: { chosen.contains(event.id) }, set: { if $0 { chosen.insert(event.id) } else { chosen.remove(event.id) } })).toggleStyle(.checkbox) }
@@ -82,7 +87,7 @@ private struct NoticeEditor: View {
                 Button("Save") {
                     let words = address.trimmingCharacters(in: .whitespaces), picked = events.map(\.id).filter(chosen.contains)
                     request.send(model) { client, _ in
-                        try await client.saveNotice(target?.id, kind: kind, address: words, events: picked)
+                        try await client.saveNotice(target?.id, kind: kind, address: words, events: picked, inside: inside)
                         try await model.features.refresh(["notify"])
                         dismiss()
                     }

@@ -191,7 +191,7 @@ public enum Feature {
         public var making: Bool?
     }
     public struct Notices: Decodable, Sendable {
-        public struct Target: Decodable, Sendable, Identifiable, Hashable { public var id, kind, shown: String; public var events: [String]; public var signed: Bool? }
+        public struct Target: Decodable, Sendable, Identifiable, Hashable { public var id, kind, shown: String; public var events: [String]; public var signed, `internal`: Bool? }
         public struct Kind: Decodable, Sendable, Identifiable, Hashable { public var id, title: String }
         public var targets: [Target]
         public var events: [Kind]
