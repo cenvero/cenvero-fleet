@@ -34,6 +34,10 @@ struct Palette: View {
             all.append(Entry(group: group, symbol: "folder", title: "Browse files", keys: "⇧⌘F") { model.files.begin(server.name); model.show(.files) })
             if model.features.has("tunnels") { all.append(Entry(group: group, symbol: "point.topleft.down.to.point.bottomright.curvepath", title: "Open a tunnel") { model.tunnelTo = server.name; model.show(.tunnels) }) }
             all.append(Entry(group: group, symbol: "text.alignleft", title: "Read logs") { model.open(server.name, .logs) })
+            if model.features.has("ports") { all.append(Entry(group: group, symbol: "network", title: "See its ports and firewall", also: "ufw open close port") { model.open(server.name, .network) }) }
+            if model.features.has("health") { all.append(Entry(group: group, symbol: "checklist", title: "Check it thoroughly", also: "health doctor") { model.open(server.name, .health) }) }
+            if model.features.has("drift") { all.append(Entry(group: group, symbol: "doc.badge.clock", title: "Watch files on it", also: "drift changed configuration") { model.open(server.name, .changes) }) }
+            if model.features.has("guards") { all.append(Entry(group: group, symbol: "arrow.uturn.backward", title: "Try something risky", about: "goes back by itself", also: "guard undo dead man") { model.guardedServer = server.name }) }
             if jobs.can("install-updates", [server]) { all.append(Entry(group: group, symbol: "arrow.down.to.line", title: updates > 0 ? "Install \(updates) updates" : "Install updates", about: "asks first") { jobs.ask("install-updates", on: [server.name], in: model) }) }
             if jobs.can("restart", [server]) { all.append(Entry(group: group, symbol: "power", title: "Restart", about: "asks first", keys: "⇧⌘R") { jobs.ask("restart", on: [server.name], in: model) }) }
         }
@@ -53,11 +57,19 @@ struct Palette: View {
         all.append(Entry(group: "Do", symbol: "square.split.2x1", title: "Compare servers", also: "diff version package") { model.show(.compare) })
         all.append(Entry(group: "Do", symbol: "arrow.down.to.line", title: "Look for updates on all servers", also: "apt patch upgrade") { model.show(.updates); model.jobs.ask("check-updates", on: model.servers.filter { $0.health != .offline }.map(\.name), in: model) })
         if model.features.has("backups") { all.append(Entry(group: "Do", symbol: "externaldrive", title: "Back up Fleet now", also: "export save") { model.attempt("Fleet is backed up") { try await model.client?.makeBackup() } }) }
+        if model.features.has("tokens") { all.append(Entry(group: "Do", symbol: "person.badge.key", title: "Give somebody access", also: "token permission script agent") { model.security = .access; model.show(.security); model.newAccess = true }) }
+        if model.features.has("syncs") { all.append(Entry(group: "Do", symbol: "arrow.triangle.2.circlepath", title: "Keep a folder the same", also: "sync mirror rsync") { model.files.same = true; model.show(.files); model.files.beginning = FilesModel.Pair.empty }) }
+        if model.features.has("inventory") { all.append(Entry(group: "Do", symbol: "tablecells", title: "Save a table of all servers", also: "inventory csv export") { MachineTable.save("csv", model) }) }
+        for (tab, feature, title, also) in [(1, "notify", "Tell a chat when something happens", "slack webhook notification"), (5, "alerts", "Change when Fleet warns", "limit threshold alert"), (6, "helpers", "Teach an AI helper to use Fleet", "claude codex skill agent"), (4, "settings", "All settings of Fleet", "config")] where model.features.has(feature) {
+            all.append(Entry(group: "Do", symbol: "gearshape", title: title, about: "Settings", also: also) { model.settingsTab = tab; model.settings() })
+        }
         for book in model.books.library.playbooks { all.append(Entry(group: "Playbooks", symbol: "list.bullet.rectangle", title: book.title, about: book.name) { model.remembered = .fleet; model.books.open(book.path, in: model); model.show(.automation) }) }
         for book in model.playbooks.library.playbooks { all.append(Entry(group: "Playbooks", symbol: "list.bullet.rectangle", title: book.name, about: "Ansible") { model.remembered = .ansible; model.playbooks.choose(book.path, in: model); model.show(.automation) }) }
         for item in model.features.schedules.schedules { all.append(Entry(group: "Elsewhere", symbol: "clock", title: item.name, about: "schedule on \(item.server)", also: item.command) { model.automation = .schedules; model.show(.automation) }) }
         for tunnel in model.features.tunnels { all.append(Entry(group: "Elsewhere", symbol: "point.topleft.down.to.point.bottomright.curvepath", title: tunnel.name, about: "tunnel to \(tunnel.server):\(tunnel.port)") { model.show(.tunnels) }) }
         for secret in model.features.secrets { all.append(Entry(group: "Elsewhere", symbol: "lock", title: secret.name, about: "secret") { model.security = .secrets; model.show(.security) }) }
+        for script in model.features.scripts { all.append(Entry(group: "Elsewhere", symbol: "text.alignleft", title: script.title ?? script.name, about: "script", also: script.name) { model.automation = .scripts; model.show(.automation) }) }
+        for sync in model.features.syncs { all.append(Entry(group: "Elsewhere", symbol: "arrow.triangle.2.circlepath", title: sync.name ?? sync.local, about: "folder kept the same", also: sync.server) { model.files.same = true; model.show(.files) }) }
         return all
     }
 

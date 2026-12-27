@@ -51,6 +51,7 @@ struct SettingsView: View {
             if model.features.has("helpers") { Tab(value: 6) { HelperSettings() } label: { Label("AI helpers", systemImage: "sparkles") } }
             Tab(value: 4) { FleetSettings() } label: { Label("Fleet", systemImage: "point.3.connected.trianglepath.dotted") }
         }
+        .onChange(of: model.settingsTab, initial: true) { _, wanted in if let wanted { tab = wanted; model.settingsTab = nil } }
         .formStyle(.grouped).toggleStyle(.switch).font(.reading).monospacedDigit().tint(Ink.text2)
         .frame(width: 660 * Metrics.zoom, height: 500 * Metrics.zoom)
     }

@@ -108,6 +108,8 @@ final class AppModel {
     private(set) var read = Date.now
     var remembered = Kind(rawValue: UserDefaults.standard.string(forKey: "playbooks") ?? "") ?? .fleet { didSet { automation = .playbooks; UserDefaults.standard.set(remembered.rawValue, forKey: "playbooks") } }
     var paletteOpen = false
+    /// The page of the settings something wants to show.
+    var settingsTab: Int?
     var query = ""
     var addingServer = false
     /// The server that is about to be removed, after a question.
