@@ -24,6 +24,8 @@ public struct Server: Identifiable, Hashable, Sendable {
     public var os: String
     /// It connects to Fleet, not Fleet to it.
     public var callsHome = false
+    /// Labels of the person's own; one of them says which group it is in.
+    public var tags: [String: String] = [:]
     /// The agent has no terminal on Windows, and none for a server that connects by itself.
     public var hasTerminal: Bool { os != "windows" && !callsHome }
     public var hasTunnels: Bool { !callsHome }

@@ -19,7 +19,7 @@ struct TunnelsView: View {
     var body: some View {
         WorkSplit(beside: making || selected != nil, close: { making = false; selected = nil }) {
             VStack(spacing: 0) {
-                Head(text: "Tunnels", more: "", height: 54) { Button("New tunnel") { model.details = true; making = true }.buttonStyle(.normal).disabled(model.servers.isEmpty) }
+                Intro(text: "Something only a server can reach, such as its database, at an address on this Mac") { Button("New tunnel") { model.details = true; making = true }.buttonStyle(.normal).disabled(model.servers.isEmpty) }
                 Rows(items: tunnels, selection: Binding(get: { selected }, set: { selected = $0; making = false }), width: 750) {
                     Columns {
                         Text("Name").column(150)

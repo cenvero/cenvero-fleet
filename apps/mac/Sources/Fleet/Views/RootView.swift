@@ -4,22 +4,60 @@
 import FleetKit
 import SwiftUI
 
-/// The places in the side bar, in the order of the View menu.
+/// The places in the side bar: every feature is one of them, in plain sight.
 struct Destination: Hashable {
     var title, symbol: String
     var page: AppModel.Page
+    var automation: AppModel.Automation?
+    var security: AppModel.Security?
     /// The feature the daemon has to offer for it.
     var needs: String?
+    /// With ⌘.
+    var key: Character?
+    /// Other words for it, for the search.
+    var also = ""
 
-    /// What everybody needs.
-    static let main = [Destination(title: "Overview", symbol: "square.grid.2x2", page: .home), Destination(title: "Servers", symbol: "server.rack", page: .servers),
-                       Destination(title: "Automation", symbol: "clock", page: .automation), Destination(title: "Activity", symbol: "waveform.path.ecg", page: .activity),
-                       Destination(title: "Security", symbol: "shield", page: .security, needs: "tokens")]
-    /// What one comes to from somewhere else most of the time: folded away in the side bar.
-    static let tools = [Destination(title: "Terminal", symbol: "terminal", page: .terminal), Destination(title: "Files", symbol: "folder", page: .files),
-                        Destination(title: "Tunnels", symbol: "point.topleft.down.to.point.bottomright.curvepath", page: .tunnels, needs: "tunnels"),
-                        Destination(title: "Updates", symbol: "arrow.down.to.line", page: .updates), Destination(title: "Approvals", symbol: "checkmark.circle", page: .approvals)]
-    static let all = main + tools
+    struct Group: Hashable { var title: String; var places: [Destination] }
+
+    static let main = [Destination(title: "Overview", symbol: "square.grid.2x2", page: .home, key: "1"), Destination(title: "Servers", symbol: "server.rack", page: .servers, key: "2"),
+                       Destination(title: "Activity", symbol: "waveform.path.ecg", page: .activity, key: "3", also: "history events"),
+                       Destination(title: "Approvals", symbol: "checkmark.circle", page: .approvals, key: "4", also: "requests allow reject")]
+    static let sections = [
+        Group(title: "Tools", places: [
+            Destination(title: "Terminal", symbol: "terminal", page: .terminal, key: "5", also: "shell ssh"), Destination(title: "Files", symbol: "folder", page: .files, key: "6", also: "sftp upload download edit"),
+            Destination(title: "Tunnels", symbol: "point.topleft.down.to.point.bottomright.curvepath", page: .tunnels, needs: "tunnels", key: "7", also: "port forward"),
+            Destination(title: "Run a command", symbol: "chevron.right.square", page: .run, also: "exec several all"), Destination(title: "Compare", symbol: "square.split.2x1", page: .compare, also: "diff version package")]),
+        Group(title: "Maintenance", places: [
+            Destination(title: "Health", symbol: "stethoscope", page: .health, needs: "health", also: "checks doctor"), Destination(title: "Updates", symbol: "arrow.down.to.line", page: .updates, key: "8", also: "apt patch upgrade"),
+            Destination(title: "Watched files", symbol: "doc.badge.clock", page: .watched, needs: "drift", also: "drift changed configuration"), Destination(title: "Backups", symbol: "externaldrive", page: .backups, needs: "backups", also: "export restore"),
+            Destination(title: "Notifications", symbol: "bell", page: .notices, needs: "notify", also: "slack webhook chat")]),
+        Group(title: "Automation", places: [
+            Destination(title: "Playbooks", symbol: "list.bullet.rectangle", page: .automation, automation: .playbooks, key: "9", also: "ansible"),
+            Destination(title: "Schedules", symbol: "clock", page: .automation, automation: .schedules, needs: "schedules", also: "cron timer nightly"),
+            Destination(title: "Scripts", symbol: "text.alignleft", page: .automation, automation: .scripts, needs: "scripts", also: "shell"),
+            Destination(title: "Background jobs", symbol: "hourglass", page: .automation, automation: .jobs, needs: "jobs", also: "nohup long running"),
+            Destination(title: "Templates", symbol: "square.on.square", page: .automation, automation: .templates, needs: "templates"),
+            Destination(title: "AI helpers", symbol: "sparkles", page: .helpers, needs: "helpers", also: "skill agent assistant")]),
+        Group(title: "Security", places: [
+            Destination(title: "Access", symbol: "person.badge.key", page: .security, security: .access, needs: "tokens", also: "token permission agent"),
+            Destination(title: "Secrets", symbol: "lock", page: .security, security: .secrets, needs: "secrets", also: "password credentials"),
+            Destination(title: "Rules", symbol: "shield", page: .security, security: .rules, needs: "rules", also: "policy forbid deny"),
+            Destination(title: "Keys", symbol: "key", page: .security, security: .keys, needs: "keys", also: "ssh rotate post-quantum"),
+            Destination(title: "Audit log", symbol: "text.book.closed", page: .security, security: .log, needs: "log", also: "who did what")])
+    ]
+    static let all = main + sections.flatMap(\.places)
+}
+
+extension AppModel {
+    func visit(_ place: Destination) {
+        if let part = place.automation { show(automation: part) } else if let part = place.security { show(security: part) } else { show(place.page) }
+    }
+    func offers(_ place: Destination) -> Bool { isDemo || place.needs.map(features.has) ?? true }
+    /// The place in the side bar one is at.
+    var place: Destination? {
+        if case .group(let name) = page { return Destination(title: name, symbol: "folder", page: page) }
+        return Destination.all.first { $0.page == page && ($0.automation == nil || $0.automation == automation) && ($0.security == nil || $0.security == security) }
+    }
 }
 
 struct RootView: View {
@@ -44,13 +82,13 @@ struct RootView: View {
                     // What was there goes at once and only the new page fades in: two
                     // pages of text through each other cannot be read. A page keeps its
                     // place while a server is open on top of it.
-                    page.transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: still ? 0 : 6)), removal: .identity)).id(model.page)
+                    page.transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: still ? 0 : 6)), removal: .identity)).id(model.spot)
                         .opacity(model.path.isEmpty ? 1 : 0).animation(model.path.isEmpty ? Motion.page.animation : nil, value: model.path.isEmpty).allowsHitTesting(model.path.isEmpty).accessibilityHidden(!model.path.isEmpty)
                     // Every server has a page of its own: nothing of the last one may stay when one follows the other.
                     if let name = model.path.last { ServerView(name: name).id(name).background(Ink.ground).transition(.asymmetric(insertion: .opacity.combined(with: .offset(x: still ? 0 : 12)), removal: .identity)) }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
-                .moves(.page, model.page).moves(.slide, model.path)
+                .moves(.page, model.spot).moves(.slide, model.path)
                 .overlay(alignment: .bottom) { if let notice = model.notice { NoticeView(notice: notice).padding(.bottom, 14).transition(.opacity.combined(with: .offset(y: still ? 0 : 10))) } }
                 .moves(.slide, model.notice)
                 StatusBar()
@@ -62,6 +100,8 @@ struct RootView: View {
         }
         .foregroundStyle(Ink.text)
         .sheet(isPresented: $model.addingServer) { AddServer().environment(model) }
+        .sheet(item: $model.grouping) { GroupEditor(draft: $0).id($0.id).environment(model) }
+        .sheet(item: $model.tagging) { TagEditor(server: $0).environment(model) }
         .sheet(item: $jobs.question) { JobQuestion(question: $0).environment(model) }
         .alert(model.removing.map { $0.problem == nil ? "Remove \($0.server) from Fleet?" : "The agent on \($0.server) could not be removed" } ?? "",
                isPresented: Binding(get: { model.removing != nil }, set: { if !$0 { model.removing = nil } }), presenting: model.removing) { removal in
@@ -87,8 +127,7 @@ struct RootView: View {
     }
 
     private var title: String {
-        if case .group(let name) = model.page { return name }
-        return model.page == .compare ? "Compare" : model.page == .run ? "Run on several servers" : Destination.all.first { $0.page == model.page }?.title ?? "Fleet"
+        model.place?.title ?? "Fleet"
     }
     private var subtitle: String {
         guard let server = model.current else { return "" }
@@ -111,10 +150,14 @@ struct RootView: View {
         ToolbarItemGroup(placement: .primaryAction) {
             Menu("Add", systemImage: "plus") {
                 Button("Server…") { model.addingServer = true }
-                Button("Playbook") { model.remembered = .fleet; model.show(.automation) }
+                Button("Group…") { model.newGroup(with: model.chosen) }
+                Divider()
+                Button("Playbook") { model.remembered = .fleet; model.show(automation: .playbooks) }
+                if model.features.has("schedules") { Button("Schedule") { model.show(automation: .schedules) } }
                 if model.features.has("tunnels") { Button("Tunnel") { model.show(.tunnels) } }
+                if model.features.has("tokens") { Button("Access…") { model.show(security: .access); model.newAccess = true } }
             }
-            .menuIndicator(.hidden).help("Add a server, a playbook or a tunnel")
+            .menuIndicator(.hidden).help("Add a server, a group and more")
         }
     }
 
@@ -132,6 +175,11 @@ struct RootView: View {
         case .security: SecurityView()
         case .compare: CompareView()
         case .run: RunView()
+        case .health: HealthPage()
+        case .watched: WatchedPage()
+        case .backups: SettingsPage(text: "What Fleet itself knows: your servers, keys, settings and playbooks. Not what is on the servers") { BackupSettings() }
+        case .notices: SettingsPage(text: "Fleet tells a chat or another program when something happens, also while this app is closed") { NoticeSettings() }
+        case .helpers: SettingsPage(text: "Teaches an AI helper on this Mac what Fleet can do, so that you can ask it in your own words") { HelperSettings() }
         }
     }
 }
@@ -196,45 +244,114 @@ struct Split<List: View, Details: View>: View {
 
 private struct Sidebar: View {
     @Environment(AppModel.self) private var model
-    @AppStorage("tools") private var open = false
+    /// The sections somebody has folded; all are open at first.
+    @AppStorage("folded") private var folded = ""
+    @FocusState private var focused: Bool
+
+    private func isOpen(_ title: String) -> Bool { !folded.split(separator: ",").contains { $0 == title } }
+    private func fold(_ title: String) {
+        let names = folded.split(separator: ",").map(String.init)
+        folded = (names.contains(title) ? names.filter { $0 != title } : names + [title]).joined(separator: ",")
+    }
+    private var groups: [Destination] { model.grouped.map { Destination(title: $0.name, symbol: "folder", page: .group($0.name)) } }
 
     var body: some View {
-        let offered = { (place: Destination) in place.needs.map(model.features.has) ?? true }
-        // What waits for somebody is never folded away, and neither is where one is.
-        let shown = Destination.tools.filter { offered($0) && (open || $0.page == model.page || $0.page == .approvals && count(.approvals) > 0) }
-        // A group is a part of the servers.
-        List(selection: Binding<AppModel.Page?>(get: { if case .group = model.page { return .servers }; return model.page }, set: { if let page = $0 { model.show(page) } })) {
-            Section { ForEach(Destination.main.filter(offered), id: \.self) { row($0) } }
-            Section {
-                ForEach(shown, id: \.self) { row($0) }
-            } header: {
-                Button { open.toggle() } label: {
-                    HStack(spacing: 5) { Text("Tools"); Image(systemName: "chevron.right").font(.sized(8.5, .bold)).rotationEffect(.degrees(open ? 90 : 0)) }.contentShape(Rectangle())
+        VStack(spacing: 0) {
+            SearchButton().padding(.horizontal, 10).padding(.top, 4).padding(.bottom, 8)
+            ScrollViewReader { reader in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Destination.main, id: \.self) { row($0) }
+                        header("Groups")
+                        if isOpen("Groups") {
+                            ForEach(groups, id: \.self) { group in row(group).contextMenu { GroupActions(name: group.title) } }
+                            Button { model.newGroup() } label: { PlaceLine(symbol: "plus", title: "New group", quiet: true) }.buttonStyle(.plain).help("Put servers together that belong together (⇧⌘N)")
+                        }
+                        ForEach(Destination.sections, id: \.title) { section in
+                            let places = section.places.filter(model.offers)
+                            if !places.isEmpty { header(section.title); if isOpen(section.title) { ForEach(places, id: \.self) { row($0) } } }
+                        }
+                    }
+                    .padding(.horizontal, 10).padding(.bottom, 8)
                 }
-                .buttonStyle(.plain).accessibilityValue(open ? "Open" : "Closed").help("Terminal, files, tunnels, updates and approvals")
+                .scrollIndicators(.never).scrollBounceBehavior(.basedOnSize)
+                .focusable().focused($focused).focusEffectDisabled().onMoveCommand(perform: move)
+                .onChange(of: model.place) { _, now in if let now { reader.scrollTo(now) } }
             }
+            .moves(.slide, folded).moves(.slide, model.grouped.map(\.name))
+            Ink.line.frame(height: 1)
+            SettingsLink { PlaceLine(symbol: "gearshape", title: "Settings", quiet: true) }.buttonStyle(.plain).padding(.horizontal, 10).padding(.vertical, 5)
         }
-        .listStyle(.sidebar).moves(.slide, open)
-        .safeAreaInset(edge: .top, spacing: 0) { SearchButton().padding(.horizontal, 10).padding(.top, 4).padding(.bottom, 10) }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            SettingsLink { Label("Settings", systemImage: "gearshape").font(.reading).foregroundStyle(Ink.text2).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()) }
-                .buttonStyle(.plain).padding(.horizontal, 19).frame(height: 40)
+    }
+
+    private func header(_ title: String) -> some View {
+        Button { fold(title) } label: {
+            HStack(spacing: 5) {
+                Text(title)
+                Image(systemName: "chevron.right").font(.sized(8, .bold)).rotationEffect(.degrees(isOpen(title) ? 90 : 0)).opacity(isOpen(title) ? 0.45 : 1)
+                Spacer(minLength: 0)
+            }
+            .font(.sized(11, .semibold)).foregroundStyle(Ink.text3).padding(.horizontal, 8).padding(.bottom, 3).frame(height: 27 * Metrics.zoom, alignment: .bottomLeading).contentShape(Rectangle())
         }
+        .buttonStyle(.plain).accessibilityAddTraits(.isHeader).accessibilityValue(isOpen(title) ? "Open" : "Folded")
     }
 
     private func row(_ place: Destination) -> some View {
-        Label(place.title, systemImage: place.symbol).badge(count(place.page)).tag(place.page)
-            // The place that is chosen leads back from a server to its list.
-            .contentShape(Rectangle()).simultaneousGesture(TapGesture().onEnded { if model.page == place.page, !model.path.isEmpty { model.show(place.page) } })
+        let here = model.place == place
+        return Button { focused = true; model.visit(place) } label: { PlaceLine(symbol: place.symbol, title: place.title, count: count(place), picked: here) }
+            .buttonStyle(.plain).id(place).accessibilityAddTraits(here ? .isSelected : [])
     }
 
-    /// A number only where it asks for something.
-    private func count(_ page: AppModel.Page) -> Int {
-        switch page {
+    /// The arrow keys go through what is shown.
+    private func move(_ direction: MoveCommandDirection) {
+        guard direction == .up || direction == .down else { return }
+        let all = Destination.main + (isOpen("Groups") ? groups : []) + Destination.sections.filter { isOpen($0.title) }.flatMap(\.places).filter(model.offers)
+        let now = model.place.flatMap { all.firstIndex(of: $0) } ?? 0
+        model.visit(all[min(all.count - 1, max(0, now + (direction == .down ? 1 : -1)))])
+    }
+
+    /// A number only where it asks for something, and how large a group is.
+    private func count(_ place: Destination) -> Int {
+        switch place.page {
         case .approvals: model.approvals.count { $0.status == "pending" }
         case .terminal: model.terminals.sessions.count
+        case .group(let name): model.servers.count { $0.group == name }
         default: 0
         }
+    }
+}
+
+/// One line of the side bar.
+private struct PlaceLine: View {
+    var symbol, title: String
+    var count = 0
+    var picked = false
+    var quiet = false
+    @State private var over = false
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol).font(.sized(12)).foregroundStyle(picked ? Ink.text : Ink.text2).frame(width: 18)
+            Text(title).fontWeight(picked ? .medium : .regular).foregroundStyle(quiet ? Ink.text2 : Ink.text)
+            Spacer(minLength: 6)
+            if count > 0 { Text("\(count)").font(.sized(11.5)).foregroundStyle(Ink.text3).monospacedDigit() }
+        }
+        .font(.sized(13)).lineLimit(1).padding(.horizontal, 8).frame(height: 23 * Metrics.zoom)
+        .background(picked ? Ink.picked : over ? Ink.hover : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous)).contentShape(Rectangle()).onHover { over = $0 }
+    }
+}
+
+/// What can be done with a group.
+struct GroupActions: View {
+    @Environment(AppModel.self) private var model
+    var name: String
+    var body: some View {
+        let servers = model.servers.filter { $0.group == name }, names = servers.map(\.name)
+        Button("Change the Group…") { model.editGroup(name) }
+        Divider()
+        Button("Run a Command…") { model.show(.run); model.runner.targets = Set(names) }
+        if model.jobs.can("check-updates", servers) { Button("Look for Updates") { model.jobs.ask("check-updates", on: names, in: model) } }
+        if model.jobs.can("install-updates", servers) { Button("Install Updates…") { model.jobs.ask("install-updates", on: names, in: model) } }
+        if model.jobs.can("restart", servers) { Button("Restart \(names.count == 1 ? names[0] : "\(names.count) Servers")…") { model.jobs.ask("restart", on: names, in: model) } }
     }
 }
 

@@ -45,19 +45,18 @@ struct Palette: View {
     }
 
     private var things: [Entry] {
-        var all = Destination.all.filter { $0.needs.map(model.features.has) ?? true }.map { place in Entry(group: "Pages", symbol: place.symbol, title: place.title) { model.show(place.page) } }
-        for part in [("Schedules", AppModel.Automation.schedules, "cron timer nightly"), ("Background jobs", .jobs, "nohup long running"), ("Scripts", .scripts, "automation shell"), ("Templates", .templates, "")] where model.features.has(part.1.rawValue) {
-            all.append(Entry(group: "Pages", symbol: "clock", title: part.0, about: "Automation", also: part.2) { model.automation = part.1; model.show(.automation) })
+        var all = Destination.main.map { place in Entry(group: "Pages", symbol: place.symbol, title: place.title, also: place.also) { model.visit(place) } }
+        for section in Destination.sections {
+            for place in section.places where model.offers(place) { all.append(Entry(group: "Pages", symbol: place.symbol, title: place.title, about: section.title, also: place.also) { model.visit(place) }) }
         }
-        for part in [("Access", AppModel.Security.access, "token permission agent"), ("Secrets", .secrets, "password credentials"), ("Rules", .rules, "policy forbid deny"), ("Keys", .keys, "ssh rotate post-quantum"), ("Audit log", .log, "who did what history")] where model.features.has(part.1.rawValue) {
-            all.append(Entry(group: "Pages", symbol: "shield", title: part.0, about: "Security", also: part.2) { model.security = part.1; model.show(.security) })
-        }
+        for group in model.grouped { all.append(Entry(group: "Pages", symbol: "folder", title: group.name, about: group.servers.count == 1 ? "group with 1 server" : "group with \(group.servers.count) servers", also: group.tag.expression) { model.show(.group(group.name)) }) }
         all.append(Entry(group: "Do", symbol: "plus", title: "Add a server", keys: "⌘N", also: "new host enroll") { model.addingServer = true })
+        all.append(Entry(group: "Do", symbol: "folder.badge.plus", title: "Make a group", keys: "⇧⌘N", also: "new group tag servers together") { model.newGroup() })
         all.append(Entry(group: "Do", symbol: "square.stack", title: "Run a command on several servers", also: "exec ssh all") { model.show(.run) })
         all.append(Entry(group: "Do", symbol: "square.split.2x1", title: "Compare servers", also: "diff version package") { model.show(.compare) })
         all.append(Entry(group: "Do", symbol: "arrow.down.to.line", title: "Look for updates on all servers", also: "apt patch upgrade") { model.show(.updates); model.jobs.ask("check-updates", on: model.servers.filter { $0.health != .offline }.map(\.name), in: model) })
         if model.features.has("backups") { all.append(Entry(group: "Do", symbol: "externaldrive", title: "Back up Fleet now", also: "export save") { model.attempt("Fleet is backed up") { try await model.client?.makeBackup() } }) }
-        if model.features.has("tokens") { all.append(Entry(group: "Do", symbol: "person.badge.key", title: "Give somebody access", also: "token permission script agent") { model.security = .access; model.show(.security); model.newAccess = true }) }
+        if model.features.has("tokens") { all.append(Entry(group: "Do", symbol: "person.badge.key", title: "Give somebody access", also: "token permission script agent") { model.show(security: .access); model.newAccess = true }) }
         if model.features.has("syncs") { all.append(Entry(group: "Do", symbol: "arrow.triangle.2.circlepath", title: "Keep a folder the same", also: "sync mirror rsync") { model.files.same = true; model.show(.files); model.files.beginning = FilesModel.Pair.empty }) }
         if model.features.has("inventory") { all.append(Entry(group: "Do", symbol: "tablecells", title: "Save a table of all servers", also: "inventory csv export") { MachineTable.save("csv", model) }) }
         for (tab, feature, title, also) in [(1, "notify", "Tell a chat when something happens", "slack webhook notification"), (5, "alerts", "Change when Fleet warns", "limit threshold alert"), (6, "helpers", "Teach an AI helper to use Fleet", "claude codex skill agent"), (4, "settings", "All settings of Fleet", "config")] where model.features.has(feature) {
@@ -65,10 +64,10 @@ struct Palette: View {
         }
         for book in model.books.library.playbooks { all.append(Entry(group: "Playbooks", symbol: "list.bullet.rectangle", title: book.title, about: book.name) { model.remembered = .fleet; model.books.open(book.path, in: model); model.show(.automation) }) }
         for book in model.playbooks.library.playbooks { all.append(Entry(group: "Playbooks", symbol: "list.bullet.rectangle", title: book.name, about: "Ansible") { model.remembered = .ansible; model.playbooks.choose(book.path, in: model); model.show(.automation) }) }
-        for item in model.features.schedules.schedules { all.append(Entry(group: "Elsewhere", symbol: "clock", title: item.name, about: "schedule on \(item.server)", also: item.command) { model.automation = .schedules; model.show(.automation) }) }
+        for item in model.features.schedules.schedules { all.append(Entry(group: "Elsewhere", symbol: "clock", title: item.name, about: "schedule on \(item.server)", also: item.command) { model.show(automation: .schedules) }) }
         for tunnel in model.features.tunnels { all.append(Entry(group: "Elsewhere", symbol: "point.topleft.down.to.point.bottomright.curvepath", title: tunnel.name, about: "tunnel to \(tunnel.server):\(tunnel.port)") { model.show(.tunnels) }) }
-        for secret in model.features.secrets { all.append(Entry(group: "Elsewhere", symbol: "lock", title: secret.name, about: "secret") { model.security = .secrets; model.show(.security) }) }
-        for script in model.features.scripts { all.append(Entry(group: "Elsewhere", symbol: "text.alignleft", title: script.title ?? script.name, about: "script", also: script.name) { model.automation = .scripts; model.show(.automation) }) }
+        for secret in model.features.secrets { all.append(Entry(group: "Elsewhere", symbol: "lock", title: secret.name, about: "secret") { model.show(security: .secrets) }) }
+        for script in model.features.scripts { all.append(Entry(group: "Elsewhere", symbol: "text.alignleft", title: script.title ?? script.name, about: "script", also: script.name) { model.show(automation: .scripts) }) }
         for sync in model.features.syncs { all.append(Entry(group: "Elsewhere", symbol: "arrow.triangle.2.circlepath", title: sync.name ?? sync.local, about: "folder kept the same", also: sync.server) { model.files.same = true; model.show(.files) }) }
         return all
     }

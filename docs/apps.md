@@ -96,16 +96,15 @@ Such servers have no terminal and no tunnels in the app.
 
 Every page works the same way:
 
-- **Left:** the pages. *Tools* unfolds to the terminal, files, tunnels, updates and approvals. Approvals stand there by themselves when
-  one waits for you.
+- **Left:** everything Fleet can do, in sections: your groups, *Tools*, *Maintenance*, *Automation* and *Security*. A click on the title of a
+  section folds it.
 - **Middle:** a list. Pick something with a click. Pick several servers with ⌘-click (Ctrl-click), and actions are for
   all of them. A right-click shows what can be done.
 - **Right:** only when you have picked something: its details, with the actions that fit. The cross closes them. Return or a double-click opens the full page.
 - **Bottom:** only when there is something to say: what is running, what waits for you, or that the app is not connected.
   Click a part to go there.
 
-**The app shows little at first.** *More* beside the tabs has the parts that are needed less often, and buttons such as *Details*,
-*What else goes on* and *More about this server* show the rest.
+Buttons such as *Details*, *What happened lately* and *More about this server* show more about the page you are on.
 
 **Before something important happens, the app asks.** The question names the servers and says what will
 happen. *Show what runs* shows the exact command.
@@ -140,8 +139,8 @@ top, then the groups, then the servers. The ring around a server and the number 
 load. The orange dots that run along the lines are only a sign of life; they are faster for busy servers. The line to a lost server is
 red and broken. With more than 40 servers, each group is one circle.
 
-Below the tree is a card for each thing that needs you, with its likely cause and what helps. *What else goes on* shows what happened since you last looked, what comes next, and one line about each
-other page.
+Below the tree is a card for each thing that needs you, with its likely cause and what helps. Below the cards is everything Fleet can do, each with how it stands there.
+*What happened lately* shows what happened since you last looked, and what comes next.
 
 **Behind it:** the controller asks every server for its readings once a minute. It works out problems from them, for example when a disk will be full if it goes on growing like this.
 
@@ -149,21 +148,20 @@ other page.
 
 **What it is for:** finding a server, and comparing them.
 
-Every server has one line that says how it is. The search finds names, roles and systems, and the buttons beside it show one group. A group comes from a
-server's tags, such as `env=prod`.
+Every server has one line that says how it is. The search finds names, roles and systems, and the buttons beside it show one group.
 
-The button at the right end has the rest: only servers with problems or with updates, *More columns* to sort by processor, memory, disk or updates, *Machines* (what they are made of), and
+*View* has the rest: only servers with problems or with updates, *More columns* to sort by processor, memory, disk or updates, *Machines* (what they are made of), and
 saving that table as a CSV or JSON file.
 
 **Behind it:** the same data as `fleet server list` and `fleet inventory`.
 
 ### A server
 
-Double-click a server to open it. *Network*, *Health* and *Changed files* are under *More*.
+Double-click a server to open it.
 
 | Tab | What it is for |
 |---|---|
-| **Summary** | How the server is, in one sentence, and its last 24 hours. *More about this server* has its services, what fills the disk, and what happened lately |
+| **Summary** | How the server is, in one sentence, and its last 24 hours. *More about this server* has what fills the disk, its group and tags, and what happened lately |
 | **Services** | Programs that run in the background, such as a web server. Start, stop or restart one |
 | **Files** | [Files](#files) of this server |
 | **Logs** | What a service writes down, live. The place to look when it does not start |
@@ -176,12 +174,24 @@ The menu of a server has *Remove from Fleet*. That removes the agent and the ent
 **Behind it:** `fleet service`, `fleet port`, `fleet firewall`, `fleet doctor` and `fleet drift`. Windows servers have fewer tabs that work: Fleet can't
 manage their firewall or check their health yet.
 
+### Groups
+
+**What it is for:** servers that belong together, such as those of one shop. You see them together, and can update them or run something on all of
+them at once.
+
+Choose **New group** at the left, give it a name and tick its servers. *Change group* on its page changes its name and its servers, or
+deletes it; the servers stay in Fleet. A right-click on a server puts it into another group.
+
+**Behind it:** a tag of the server, `group=NAME` (`fleet tag`). Without that tag a server is in the group of its tag `env` or
+`environment`: `env=prod` is *Production*. Such a group can't get another name in the app, because playbooks and access may go by its tag. *Tags* in the
+menu of a server shows and changes all its tags.
+
 ### Activity
 
 **What it is for:** finding out what happened when.
 
-Choose an hour, a day, a week or a month. The button beside it shows only one kind of event or one server. *How busy the servers were*, in the same
-place, adds a line for each server: move over it to see all of them at the same moment.
+Choose an hour, a day, a week or a month. *Filter* shows only one kind of event or one server. *How busy they were*
+adds a line for each server: move over it to see all of them at the same moment.
 
 **Behind it:** the stored readings (30 days) and the audit log.
 
@@ -213,7 +223,7 @@ You see who asks, on which servers, and exactly what would run. **Approve** runs
 
 **What it is for:** typing commands on a server yourself.
 
-Every session has a tab and goes on while you look at another page. The *i* shows how the server is doing. *Try something risky* takes a
+Every session has a tab and goes on while you look at another page. *Details* shows how the server is doing. *Try something risky* takes a
 command and one that undoes it; the server runs the second by itself unless you keep the change. *Run on
 several servers* sends one command to many servers and puts equal answers together.
 
@@ -226,7 +236,7 @@ typed into them.
 **What it is for:** moving files between your computer and your servers, or from one server to another.
 
 Open a folder on each side and drag files across. Files of your own computer can be dropped in as well.
-*Download* puts a copy into your Downloads folder. A double-click shows the beginning of a text file. **There is no
+*Download* puts a copy into your Downloads folder. A double-click shows a text file, and *Change* edits it there (up to 2 MB). A file that somebody else has changed meanwhile is not overwritten. **There is no
 trash on a server:** what you delete is gone.
 
 - *Compare both folders* shows what is different, by content and not by date.
@@ -244,6 +254,20 @@ Choose a server and one of the services Fleet finds there, then **Open tunnel**.
 
 **Behind it:** the same as `fleet tunnel`, held open by the controller. Only your own computer can use it,
 and it connects again by itself.
+
+### Health
+
+**What it is for:** seeing the checks of all servers in one list. Those with something to look at come first. A click opens the checks of that server. *When
+Fleet warns* leads to the limits in the settings.
+
+**Behind it:** `fleet health` and `fleet doctor`.
+
+### Watched files
+
+**What it is for:** all servers with files that are watched, and whether they are as they were. A click shows what has changed. *Watch
+files* chooses a server and then its files.
+
+**Behind it:** `fleet drift`.
 
 ### Automation
 
@@ -279,7 +303,8 @@ closes. Anything with consequences still asks first.
 |---|---|---|
 | ⌘K | Ctrl+K | Search |
 | ⌘N | Ctrl+N | Add a server |
-| ⌘1 to ⌘9 | Ctrl+1 to Ctrl+9 | Overview, Servers, Automation, Activity, Security, Terminal, Files, Tunnels, Updates |
+| ⇧⌘N | Ctrl+Shift+N | Make a group |
+| ⌘1 to ⌘9 | Ctrl+1 to Ctrl+9 | Overview, Servers, Activity, Approvals, Terminal, Files, Tunnels, Updates, Playbooks |
 | ⌘[ and ⌘] | Alt+Left and Alt+Right | Back and forward |
 | ⌘+, ⌘−, ⌘0 | Ctrl++, Ctrl+−, Ctrl+0 | Larger, smaller, usual size |
 | ⌥⌘I | | Show or hide the details |

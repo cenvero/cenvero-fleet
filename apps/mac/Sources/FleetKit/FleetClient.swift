@@ -134,13 +134,21 @@ public struct FleetClient: Sendable {
     public func delete(_ path: String, isFolder: Bool, server: String) async throws {
         try await post("/api/rm", [("server", server), ("path", path)] + (isFolder ? [("recursive", "true")] : []))
     }
+    /// Unpacks an archive into the folder it is in.
+    public func unpack(_ path: String, server: String) async throws { try await post("/api/extract", [("server", server), ("path", path)]) }
+    /// A whole text file, to change it.
+    public func text(of path: String, server: String) async throws -> API.TextFile { try await get("/api/read", [("server", server), ("path", path)]) }
+    /// Writes it, unless it has changed since it was read.
+    public func write(_ content: String, to path: String, server: String, read: String, inPlace: Bool = false) async throws {
+        try await send("POST", "/api/write", [("server", server), ("path", path), ("base", read)] + (inPlace ? [("in_place", "1")] : []), body: Data(content.utf8), type: "application/octet-stream")
+    }
     public func compress(_ names: [String], in folder: String, archive: String, server: String) async throws {
         try await post("/api/compress", [("server", server), ("dir", folder), ("archive", archive), ("format", "tar.gz")] + names.map { ("name", $0) })
     }
     /// Copies between two places; "" is this Mac.
-    public func copy(from: (server: String, path: String), to: (server: String, path: String), isFolder: Bool) async throws -> String {
+    public func copy(from: (server: String, path: String), to: (server: String, path: String), isFolder: Bool, moving: Bool = false) async throws -> String {
         struct Answer: Decodable { var id: String }
-        let answer: Answer = try await post("/api/copy", [("srcServer", from.server), ("srcPath", from.path), ("dstServer", to.server), ("dstPath", to.path)] + (isFolder ? [("recursive", "1")] : []))
+        let answer: Answer = try await post(moving ? "/api/move" : "/api/copy", [("srcServer", from.server), ("srcPath", from.path), ("dstServer", to.server), ("dstPath", to.path)] + (isFolder ? [("recursive", "1")] : []))
         return answer.id
     }
 

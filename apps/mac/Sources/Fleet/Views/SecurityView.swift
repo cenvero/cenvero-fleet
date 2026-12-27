@@ -4,25 +4,6 @@
 import FleetKit
 import SwiftUI
 
-struct SecurityTabs: View {
-    @Environment(AppModel.self) private var model
-    /// What can be made on the chosen page.
-    var new: (title: String, make: () -> Void)?
-    var body: some View {
-        @Bindable var model = model
-        let f = model.features, rules = f.rules
-        let options: [(AppModel.Security, String, Int)] = [
-            (.access, "Access", 0), (.secrets, "Secrets", 0), (.rules, "Rules", 0), (.keys, "Keys", 0), (.log, "Audit log", 0)
-        ]
-        HStack(spacing: 0) {
-            let offered = options.filter { f.has($0.0.rawValue) || ($0.0 == .log && model.isDemo) }, usual: [AppModel.Security] = [.access, .secrets, .rules]
-            Tabs(options: offered.filter { usual.contains($0.0) }, rest: offered.filter { !usual.contains($0.0) }, chosen: $model.security)
-            if let new { Button(new.title, action: new.make).buttonStyle(.normal).padding(.trailing, Metrics.edge) }
-        }
-        .overlay(alignment: .bottom) { Ink.line.frame(height: 1) }
-    }
-}
-
 struct SecurityView: View {
     @Environment(AppModel.self) private var model
     @State private var creating = false
@@ -31,7 +12,8 @@ struct SecurityView: View {
         @Bindable var model = model
         let tabs = AppModel.Security.allCases.filter { model.features.has($0.rawValue) || ($0 == .log && model.isDemo) }
         VStack(spacing: 0) {
-            SecurityTabs(new: model.security == .access ? ("New access", { model.newAccess = true }) : model.security == .secrets && !creating ? ("New secret", { model.details = true; creating = true }) : nil)
+            if model.security == .access { Intro(text: "Lets another person, a script or an AI agent use Fleet, with only what you tick") { Button("New access") { model.newAccess = true }.buttonStyle(.normal) } }
+            if model.security == .secrets { Intro(text: "Passwords and keys for playbooks and commands, used by name. Nobody can read a value back") { if !creating { Button("New secret") { model.details = true; creating = true }.buttonStyle(.normal) } } }
             switch model.security {
             case .access: AccessList()
             case .secrets: SecretsList(creating: $creating)
@@ -85,7 +67,8 @@ private struct AccessList: View {
     @ViewBuilder private func row(_ token: Feature.Token) -> some View {
         let now = model.isDemo ? Demo.now : Date.now
         Text("\(Text(token.name).fontWeight(.medium))  \(Text(token.who).foregroundStyle(Ink.text3))").column(230)
-        Text("\(token.rights.short), on \(token.whereNames == "All servers" ? "all servers" : token.whereNames)").foregroundStyle(Ink.text2).help(token.rights.may.joined(separator: "\n")).padding(.trailing, 14).column()
+        let place = token.place(model.grouped)
+        Text("\(token.rights.short), on \(place.isEmpty ? "all servers" : place)").foregroundStyle(Ink.text2).help(token.rights.may.joined(separator: "\n")).padding(.trailing, 14).column()
         Text(token.expiry(now)).foregroundStyle((token.expires ?? .distantPast) <= now ? Ink.amber : Ink.text).column(110, end: true)
     }
 }
@@ -94,9 +77,9 @@ private extension Feature.Token {
     var who: String {
         switch kind { case "person": "Person"; case "agent": "AI agent"; case "script": "Script"; default: "Access token" }
     }
-    var whereNames: String {
-        let names = (groups ?? []) + (servers ?? [])
-        return names.isEmpty ? "All servers" : names.joined(separator: ", ")
+    /// The servers and groups it is for, by the names people know; empty for all.
+    func place(_ groups: [(name: String, tag: GroupTag, servers: [Server])]) -> String {
+        ((self.groups ?? []).map { tags in groups.first { $0.tag.expression == tags }?.name ?? tags } + (servers ?? [])).joined(separator: ", ")
     }
     func expiry(_ now: Date) -> String {
         guard let expires else { return "never" }
@@ -128,7 +111,7 @@ private struct PassDetail: View {
                 if token.scoped != false, (token.allowSecrets ?? []).isEmpty { Fact(name: "Use stored secrets") }
             }.foregroundStyle(Ink.text2)
         }
-        Part(title: "Where") { Text(token.whereNames).textSelection(.enabled) }
+        Part(title: "Where") { let place = token.place(model.grouped); Text(place.isEmpty ? "All servers" : place).textSelection(.enabled) }
         if let use = token.use {
             Part(title: use.count == 1 ? "Used once" : "Used \(use.count) times") {
                 ForEach(entries.prefix(5)) { Noted(title: $0.action, detail: $0.server ?? "", time: $0.at.formatted(.dateTime.hour().minute())) }

@@ -170,8 +170,13 @@ public enum API {
         public var entries: [Entry]
     }
 
+    /// A text file, and by what to recognise it when it is written back.
+    public struct TextFile: Decodable, Sendable { public var content, sha256: String }
     /// The beginning of a file as text.
-    public struct Preview: Decodable, Sendable { public var content: String; public var size: Int64; public var truncated, binary: Bool }
+    public struct Preview: Decodable, Sendable {
+        public var content: String; public var size: Int64; public var truncated, binary: Bool
+        public init(content: String, size: Int64, truncated: Bool, binary: Bool) { (self.content, self.size, self.truncated, self.binary) = (content, size, truncated, binary) }
+    }
 
     public struct Transfer: Decodable, Sendable, Identifiable {
         public var id, kind, label: String

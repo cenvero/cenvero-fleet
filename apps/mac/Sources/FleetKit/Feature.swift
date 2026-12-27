@@ -159,8 +159,6 @@ public enum Feature {
     public struct LogEntry: Decodable, Sendable, Identifiable, Hashable { public var id: String; public var at: Date; public var who, action: String; public var server, target, kind, detail: String? }
     public struct LogPage: Decodable, Sendable { public var entries: [LogEntry]; public var more: Bool?; public var next: String?; public init(entries: [LogEntry]) { self.entries = entries } }
     public struct LogProof: Decodable, Sendable { public var supported, intact: Bool; public var entries, unchecked: Int?; public var problems: [String]? }
-    /// Servers that belong together by their tags; also those that join later.
-    public struct TagGroup: Decodable, Sendable, Identifiable, Hashable { public var id: String { expr }; public var name, expr: String; public var servers: [String]? }
 
     // MARK: Looking after things
 
@@ -284,7 +282,6 @@ public extension FleetClient {
     }
     /// Returns the value, which the daemon never tells again.
     func createToken(_ token: NewToken) async throws -> String { struct Answer: Decodable { var value: String }; let answer: Answer = try await post("/api/app/tokens/create", encoded: token); return answer.value }
-    func tagGroups() async throws -> [Feature.TagGroup] { struct Answer: Decodable { var groups: [Feature.TagGroup]? }; let answer: Answer = try await get("/api/app/tags/list"); return answer.groups ?? [] }
 
     func keyPlan() async throws -> Feature.KeyPlan { try await get("/api/app/keys/plan") }
     /// Gives all servers a new key, or moves them to one that is safe against quantum computers.

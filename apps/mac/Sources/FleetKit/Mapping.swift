@@ -13,17 +13,11 @@ public extension Server {
         default: .pending
         }
         func share(_ percent: Double?) -> Double? { health == .offline ? nil : percent.map { min(1, max(0, $0 / 100)) } }
-        self.init(name: row.name, group: Self.group(tags), system: Self.system(row), doing: Self.doing(row, tags), health: health,
+        self.init(name: row.name, group: GroupTag(tags)?.name ?? Self.withoutGroup, system: Self.system(row), doing: Self.doing(row, tags), health: health,
                   cpu: share(row.metrics?.cpuPercent), memory: share(row.metrics?.memoryPercent), disk: share(row.metrics?.diskPercent),
                   uptime: health == .offline ? "–" : Self.duration(row.metrics?.uptimeSeconds), cpuHistory: history.compactMap { $0.map { $0 / 100 } }, os: row.os ?? "")
         callsHome = row.mode == "reverse"
-    }
-
-    /// The tag env (or environment, group) sorts servers into groups.
-    static func group(_ tags: [String: String]) -> String {
-        guard let name = ["env", "environment", "group"].lazy.compactMap({ tags[$0] }).first(where: { !$0.isEmpty }) else { return "Servers" }
-        let known = ["prod": "Production", "production": "Production", "stage": "Staging", "staging": "Staging", "dev": "Development", "development": "Development", "test": "Test"]
-        return known[name.lowercased()] ?? name.prefix(1).uppercased() + name.dropFirst()
+        self.tags = tags
     }
 
     private static func system(_ row: API.ServerRow) -> String {
@@ -41,7 +35,7 @@ public extension Server {
         case "pending": return "Waiting for first contact"
         default: break
         }
-        let telling = tags.filter { !["env", "environment", "group"].contains($0.key) }.sorted { $0.key < $1.key }
+        let telling = tags.filter { !GroupTag.keys.contains($0.key) }.sorted { $0.key < $1.key }
         if let role = tags["role"], !role.isEmpty { return role }
         return telling.isEmpty ? system(row) : telling.prefix(2).map(\.value).joined(separator: ", ")
     }

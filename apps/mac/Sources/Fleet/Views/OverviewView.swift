@@ -4,8 +4,8 @@
 import FleetKit
 import SwiftUI
 
-/// How the fleet is, in one look: a sentence, the tree, and what needs somebody.
-/// Everything else is one click away.
+/// How the fleet is, in one look: a sentence, the tree, what needs somebody, and
+/// everything there is to do.
 struct OverviewView: View {
     @Environment(AppModel.self) private var model
     @State private var width: CGFloat = 900
@@ -27,8 +27,9 @@ struct OverviewView: View {
                     VStack(spacing: 0) {
                         greeting
                         if width >= 560 { FleetTree(servers: model.servers).moves(.value, model.servers.map(\.name)).padding(.top, 10) }
-                        Needs().frame(maxWidth: 680).padding(.horizontal, Metrics.edge).padding(.top, 22)
-                        if !more || model.taken != nil { Button("What else goes on") { model.marked = []; more = true }.buttonStyle(.quiet).padding(.top, 14) }
+                        Needs(wide: width >= 1040).padding(.horizontal, Metrics.edge + 8).padding(.top, 18)
+                        Button("What happened lately") { model.marked = []; more = true }.buttonStyle(.quiet).padding(.top, 10).opacity(more && model.taken == nil ? 0 : 1)
+                        Everything().padding(.horizontal, Metrics.edge + 8).padding(.top, 14)
                     }
                     .frame(maxWidth: .infinity).padding(.bottom, 34)
                 }
@@ -56,12 +57,15 @@ struct OverviewView: View {
 /// that helps most.
 private struct Needs: View {
     @Environment(AppModel.self) private var model
+    /// Whether two cards fit beside each other.
+    var wide: Bool
     @State private var all = false
 
     var body: some View {
         let insights = model.insights.sorted { ($0.kind == .offline ? 0 : 1, $0.server) < ($1.kind == .offline ? 0 : 1, $1.server) }
         let waiting = model.approvals.count { $0.status == "pending" }, asking = model.books.asking, updates = model.waitingUpdates
-        VStack(spacing: 8) {
+        let cards = min(insights.count, 3) + asking.count + (waiting > 0 ? 1 : 0) + (updates > 0 ? 1 : 0), two = wide && cards > 1
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: two ? 2 : 1), spacing: 8) {
             ForEach(insights.prefix(all ? .max : 3)) { insight in
                 Card(kind: insight.kind == .offline || insight.kind == .serviceFailed ? .failed : insight.server.isEmpty ? .fine : .warning, title: insight.title, detail: insight.detail) {
                     if let first = insight.actions.first { Button(first.title) { model.act(insight, first) }.buttonStyle(.normal) }
@@ -77,14 +81,19 @@ private struct Needs: View {
             if waiting > 0 { Card(kind: .warning, title: waiting == 1 ? "One request waits for your yes" : "\(Wording.spelled(waiting)) requests wait for your yes", detail: "Somebody, a script or an AI agent wants to do something") { Button("Look at them") { model.show(.approvals) }.buttonStyle(.normal) } }
             if updates > 0 { Card(kind: .fine, title: updates == 1 ? "One update is ready" : "\(updates) updates are ready", detail: model.securityUpdates > 0 ? "\(model.securityUpdates) of them for security" : "") { Button("Show them") { model.show(.updates) }.buttonStyle(.normal) } }
         }
-        .moves(.slide, insights.map(\.id)).moves(.slide, all)
+        .environment(\.besideAnother, two).frame(maxWidth: two ? 1240 : 680).moves(.slide, insights.map(\.id)).moves(.slide, all)
     }
 }
+
+/// Two cards beside each other are of one height.
+private struct BesideAnother: EnvironmentKey { static let defaultValue = false }
+private extension EnvironmentValues { var besideAnother: Bool { get { self[BesideAnother.self] } set { self[BesideAnother.self] = newValue } } }
 
 /// A calm box with one thing in it.
 private struct Card<Actions: View>: View {
     var kind: Sign.Kind
     var title, detail: String
+    @Environment(\.besideAnother) private var besideAnother
     @ViewBuilder var actions: Actions
     @State private var over = false
     var body: some View {
@@ -99,7 +108,7 @@ private struct Card<Actions: View>: View {
             Spacer(minLength: 12)
             HStack(spacing: 4) { actions }
         }
-        .padding(.horizontal, 16).padding(.vertical, 12).frame(maxWidth: .infinity, minHeight: 58 * Metrics.zoom, alignment: .leading)
+        .padding(.horizontal, 16).padding(.vertical, 12).frame(maxWidth: .infinity, minHeight: (besideAnother ? 76 : 58) * Metrics.zoom, alignment: .leading)
         .background(over ? Ink.picked : Ink.hover, in: shape).contentShape(shape).onHover { over = $0 }.accessibilityElement(children: .contain)
     }
 }
@@ -125,7 +134,6 @@ private struct FleetDetails: View {
         // First what one has missed: on a live display most changes go unseen.
         if !new.isEmpty { Part(title: "Since you last looked, \(model.looked.formatted(.dateTime.hour().minute()))") { ForEach(Array(new)) { Happened(what: $0) } } }
         let running = features.jobs.filter { !$0.isOver }, next = features.schedules.schedules.compactMap { item in item.next?.first.map { (item, $0) } }.sorted { $0.1 < $1.1 }.prefix(4)
-        glance
         if !model.jobs.active.isEmpty || !running.isEmpty || !model.moving.isEmpty {
             Part(title: "Running") {
                 ForEach(model.jobs.active) { Fact(name: $0.words, about: $0.total == 1 ? $0.results?.first?.server ?? "" : "\($0.total) servers", value: $0.total > 1 ? $0.progress.percent : "") }
@@ -145,25 +153,92 @@ private struct FleetDetails: View {
     }
 }
 
-private extension FleetDetails {
-    /// What else there is to know in one look, each a way to its page.
-    @ViewBuilder var glance: some View {
-        let glance = model.features.glance, updates = model.waitingUpdates
-        let counts = [updates, glance.health?.problems, glance.drift?.changed, glance.schedules?.total, glance.tokens?.total, glance.secrets?.total]
-        if glance.backup?.last != nil || counts.contains(where: { ($0 ?? 0) > 0 }) {
-            Part(title: "At a glance") {
-                if updates > 0 { lead("Updates", model.securityUpdates > 0 ? "\(model.securityUpdates) for security" : "", "\(updates)") { model.show(.updates) } }
-                if let health = glance.health, health.problems > 0 { lead("Checks", health.problems == 1 ? "one server has something" : "\(health.problems) servers have something", "") { if let first = model.features.health?.servers.first(where: { $0.state == "problem" && $0.error == nil }) { model.open(first.server, .health) } } }
-                if let drift = glance.drift, drift.changed > 0 { lead("Changed files", "", "\(drift.changed)") { if let first = model.features.drift?.servers.first(where: { $0.files.contains { !$0.isAsItWas && $0.state != "unknown" } }) { model.open(first.server, .changes) } } }
-                if let schedules = glance.schedules, schedules.total > 0 { lead("Schedules", "", "\(schedules.total)") { model.automation = .schedules; model.show(.automation) } }
-                if let tokens = glance.tokens, tokens.total > 0 { lead("Access", "people, scripts, agents", "\(tokens.total)") { model.security = .access; model.show(.security) } }
-                if let secrets = glance.secrets, secrets.total > 0 { lead("Secrets", "", "\(secrets.total)") { model.security = .secrets; model.show(.security) } }
-                if let last = glance.backup?.last { lead("Backup of Fleet", "", model.ago(last)) { model.settings() } }
+/// All of Fleet in the order of the side bar, each with how it stands.
+private struct Everything: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 200 * Metrics.zoom), spacing: 0, alignment: .topLeading)], alignment: .leading, spacing: 24) {
+            column("Servers") {
+                ForEach(Destination.main.dropFirst(), id: \.self) { place($0) }
+                Entry(symbol: "plus", title: "Add a server") { model.addingServer = true }
+                Entry(symbol: "folder.badge.plus", title: "New group") { model.newGroup() }
+            }
+            ForEach(Destination.sections, id: \.title) { section in
+                column(section.title) { ForEach(section.places.filter(model.offers), id: \.self) { place($0) } }
             }
         }
+        .padding(.top, 20).overlay(alignment: .top) { Ink.line.frame(height: 1) }
     }
-    func lead(_ name: String, _ about: String, _ value: String, _ go: @escaping () -> Void) -> some View {
-        Button(action: go) { Fact(name: name, about: about, value: value).contentShape(Rectangle()) }.buttonStyle(.plain)
+
+    private func column(_ title: String, @ViewBuilder _ entries: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title).font(.label).foregroundStyle(Ink.text3).padding(.leading, 8).padding(.bottom, 5).accessibilityAddTraits(.isHeader)
+            entries()
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+
+    private func place(_ place: Destination) -> some View {
+        let state = state(place)
+        return Entry(symbol: place.symbol, title: place.title, state: state.words, asks: state.asks) { model.visit(place) }
+    }
+
+    /// How it stands there, in a word or two; nothing where there is nothing to say.
+    private func state(_ place: Destination) -> (words: String, asks: Bool) {
+        let f = model.features, glance = f.glance
+        func count(_ n: Int?, _ word: String = "") -> (String, Bool) { ((n ?? 0) == 0 ? "" : word.isEmpty ? "\(n!)" : "\(n!) \(word)", false) }
+        switch place.page {
+        case .servers: return count(model.servers.count)
+        case .approvals: let n = model.approvals.count { $0.status == "pending" }; return (n == 0 ? "" : "\(n) waiting", n > 0)
+        case .terminal: return count(model.terminals.sessions.count, "open")
+        case .files: return count(model.moving.count, "copying")
+        case .tunnels: return count(f.tunnels.count(where: \.isOpen), "open")
+        case .health: guard let health = glance.health else { return ("", false) }; return health.problems > 0 ? ("\(health.problems) to look at", true) : (health.ok > 0 ? "Fine" : "", false)
+        case .updates: return count(model.waitingUpdates, "ready")
+        case .watched: guard let drift = glance.drift else { return ("", false) }; return drift.changed > 0 ? ("\(drift.changed) changed", true) : (drift.servers > 0 ? "As they were" : "", false)
+        case .backups: return (glance.backup?.last.map { model.ago($0) } ?? "None yet", false)
+        case .notices: return count(f.notices?.targets.count)
+        case .automation:
+            switch place.automation {
+            case .playbooks: return model.books.asking.isEmpty ? count(model.books.library.playbooks.count + model.playbooks.library.playbooks.count) : ("Asks you", true)
+            case .schedules: return count(f.schedules.schedules.count)
+            case .scripts: return count(f.scripts.count)
+            case .jobs: return count(f.jobs.count { !$0.isOver }, "active")
+            case .templates: return count(f.templates.count)
+            case nil: return ("", false)
+            }
+        case .security:
+            switch place.security {
+            case .access: return count(f.tokens.count)
+            case .secrets: return count(f.secrets.count)
+            case .rules: return count(f.rules.never.count + f.rules.ask.count + f.rules.hide.count)
+            case .keys: return (glance.keys?.postQuantum == true ? "Quantum-safe" : "", false)
+            default: return ("", false)
+            }
+        default: return ("", false)
+        }
+    }
+
+    private struct Entry: View {
+        var symbol, title: String
+        var state = ""
+        var asks = false
+        var go: () -> Void
+        @State private var over = false
+        var body: some View {
+            Button(action: go) {
+                HStack(spacing: 9) {
+                    Image(systemName: symbol).font(.sized(12)).foregroundStyle(Ink.text3).frame(width: 18)
+                    Text(title).layoutPriority(1)
+                    Spacer(minLength: 6)
+                    Text(state).foregroundStyle(asks ? Ink.amber : Ink.text3).monospacedDigit()
+                }
+                .font(.reading).lineLimit(1).padding(.leading, 8).padding(.trailing, 12).frame(height: 29 * Metrics.zoom)
+                .background(over ? Ink.hover : .clear, in: RoundedRectangle(cornerRadius: Metrics.radius, style: .continuous)).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).onHover { over = $0 }
+        }
     }
 }
 

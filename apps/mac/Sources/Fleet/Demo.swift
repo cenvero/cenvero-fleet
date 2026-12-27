@@ -32,7 +32,12 @@ enum Demo {
         }
     }
 
-    static let servers: [Server] = [
+    static let servers: [Server] = plain.map { server in
+        var server = server
+        server.tags = switch server.group { case "Production": ["env": "prod"]; case "Staging": ["env": "staging"]; default: ["group": server.group] }
+        return server
+    }
+    private static let plain: [Server] = [
         Server(name: "db-01", group: "Production", system: "Debian 13", doing: "PostgreSQL", health: .attention, cpu: 0.42, memory: 0.78, disk: 0.91, uptime: "48 days", cpuHistory: wave(seed: 4, base: 0.44, swing: 0.08, bursts: [(27..<31, 0.86), (38..<46, 0.7)])),
         Server(name: "web-01", group: "Production", system: "Ubuntu 26.04", doing: "Serving the shop", cpu: 0.38, memory: 0.52, disk: 0.41, uptime: "18 days", cpuHistory: wave(seed: 1, base: 0.36, swing: 0.08)),
         Server(name: "web-02", group: "Production", system: "Ubuntu 26.04", doing: "Serving the shop", cpu: 0.35, memory: 0.49, disk: 0.40, uptime: "18 days", cpuHistory: wave(seed: 2, base: 0.34, swing: 0.08)),
@@ -43,8 +48,8 @@ enum Demo {
         Server(name: "stage-01", group: "Staging", system: "Ubuntu 26.04", doing: "Idle", cpu: 0.06, memory: 0.21, disk: 0.33, uptime: "18 days", cpuHistory: wave(seed: 12, base: 0.06, swing: 0.02)),
         Server(name: "stage-02", group: "Staging", system: "Ubuntu 26.04", doing: "Idle", cpu: 0.07, memory: 0.22, disk: 0.35, uptime: "18 days", cpuHistory: wave(seed: 13, base: 0.07, swing: 0.02)),
         Server(name: "stage-win", group: "Staging", system: "Windows Server 2025", doing: "IIS", cpu: 0.18, memory: 0.48, disk: 0.37, uptime: "5 days", cpuHistory: wave(seed: 14, base: 0.17, swing: 0.05), os: "windows"),
-        Server(name: "backup-01", group: "Backups", system: "Debian 13", doing: "No answer", health: .offline, cpu: nil, memory: nil, disk: nil, uptime: "–", cpuHistory: wave(seed: 16, base: 0.1, swing: 0.04, count: 42)),
-        Server(name: "backup-02", group: "Backups", system: "Debian 13", doing: "Next backup at 02:00", cpu: 0.08, memory: 0.26, disk: 0.64, uptime: "31 days", cpuHistory: wave(seed: 15, base: 0.08, swing: 0.03)),
+        Server(name: "backup-01", group: "Storage", system: "Debian 13", doing: "No answer", health: .offline, cpu: nil, memory: nil, disk: nil, uptime: "–", cpuHistory: wave(seed: 16, base: 0.1, swing: 0.04, count: 42)),
+        Server(name: "backup-02", group: "Storage", system: "Debian 13", doing: "Next backup at 02:00", cpu: 0.08, memory: 0.26, disk: 0.64, uptime: "31 days", cpuHistory: wave(seed: 15, base: 0.08, swing: 0.03)),
     ]
 
     static let insights: [Insight] = [
@@ -231,6 +236,7 @@ enum Demo {
                 service("cron", "Regular jobs"), service("fleet-agent", "Fleet agent"), service("apt-daily", "Daily package lists", "dead")]
     }()
 
+    static let logText = API.Preview(content: "2026-12-26 14:41:07 UTC [812] LOG:  checkpoint starting: time\n2026-12-26 14:41:12 UTC [812] LOG:  checkpoint complete: wrote 184 buffers\n", size: 142, truncated: false, binary: false)
     static let logFiles: [FileEntry] = [
         ("21.log", 11_800, "Mon 23:59"), ("22.log", 12_100, "Tue 23:59"), ("23.log", 12_400, "Wed 23:59"), ("24.log", 12_200, "Thu 23:59"), ("25.log", 12_600, "Fri 23:59"),
         ("26.log", 1_900, "14:41"), ("20.log.gz", 38, "Sun 00:10"), ("19.log.gz", 41, "Sat 00:10"), ("18.log.gz", 40, "Fri 00:10"), ("17.log.gz", 39, "Thu 00:10"),

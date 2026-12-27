@@ -73,7 +73,7 @@ enum LiveTest {
         if let job = features.jobs.first {
             try await client.stopBackgroundJob(job.id)
             await until("a job can be stopped", "\(features.jobs)") { features.jobs.first?.status == "stopped" }
-            model.automation = .jobs; model.show(.automation)
+            model.show(automation: .jobs)
             await Snapshots.shoot(window, "\(folder)/live-13-jobs.png")
             try await client.forgetBackgroundJob(job.id)
             await until("and forgotten", "\(features.jobs)") { features.jobs.isEmpty }
@@ -117,7 +117,7 @@ enum LiveTest {
         ran = await fleet(["logs", name], as: worker)
         check("and nothing else", ran.code != 0 && ran.text.contains("denied"), ran.text)
         await until("its use is counted", "\(features.tokens)") { features.tokens.first { $0.name == "Runs commands" }?.use?.count ?? 0 > 0 }
-        model.security = .access; model.show(.security)
+        model.show(security: .access)
         await Snapshots.shoot(window, "\(folder)/live-14-access.png")
         if let token = features.tokens.first(where: { $0.name == "Runs commands" }) { try await client.revokeToken(token.prefix) }
         ran = await fleet(["exec", name, "echo no"], as: worker)
@@ -389,12 +389,24 @@ enum LiveTest {
         try Data("grüße\n".utf8).write(to: place.appending(path: "a & b/note.txt"))
         let note = try await client.preview(base + "/a & b/note.txt", server: name)
         check("a text file can be read", note.content == "grüße\n" && !note.binary, "\(note)")
+        let read = try await client.text(of: base + "/a & b/note.txt", server: name)
+        try await client.write(read.content + "zwei\n", to: base + "/a & b/note.txt", server: name, read: read.sha256)
+        check("a text file can be changed", (try? String(contentsOf: place.appending(path: "a & b/note.txt"), encoding: .utf8)) == "grüße\nzwei\n")
+        do { try await client.write("lost", to: base + "/a & b/note.txt", server: name, read: read.sha256); check("what somebody else changed is not overwritten", false) } catch let error as FleetError { check("what somebody else changed is not overwritten", error.code == "conflict", "\(error)") }
+        try await client.compress(["note.txt"], in: base + "/a & b", archive: "note.tar.gz", server: name)
         try FileManager.default.removeItem(at: place.appending(path: "a & b/note.txt"))
+        try await client.unpack(base + "/a & b/note.tar.gz", server: name)
+        check("an archive is unpacked where it is", (try? String(contentsOf: place.appending(path: "a & b/note.txt"), encoding: .utf8)) == "grüße\nzwei\n")
+        try await model.transfer(try await client.copy(from: (name, base + "/a & b/note.txt"), to: ("", base + "/moved.txt"), isFolder: false, moving: true))
+        check("a file moves", FileManager.default.fileExists(atPath: base + "/moved.txt") && !FileManager.default.fileExists(atPath: base + "/a & b/note.txt"))
+        try FileManager.default.removeItem(at: place.appending(path: "a & b/note.tar.gz"))
         try await client.rename(base + "/a & b/copy 1.bin", to: "copy 2.bin", server: name)
         check("the folder lists it", try await client.folder(name, base + "/a & b").entries.map(\.name) == ["copy 2.bin"])
         try await client.delete(base + "/a & b", isFolder: true, server: name)
         check("a deleted folder is gone", !FileManager.default.fileExists(atPath: base + "/a & b"))
         do { try await client.delete(base + "/nothing", isFolder: false, server: name); check("a mistake is reported", false) } catch let error as FleetError { check("a mistake is reported", !error.message.isEmpty && error.code != "internal", "\(error)") }
+
+        try await groups(model, window)
 
         model.show(.activity)
         await until("what happened is in the history", "\(model.history.events.map(\.title))") { model.history.events.contains { $0.kind == .exec } }
@@ -412,6 +424,26 @@ enum LiveTest {
             await until("and it comes first", "\(model.headline) \(model.insights)") { model.visibleInsights.first?.kind == .offline }
             await Snapshots.shoot(window, "\(folder)/live-7-offline.png")
         } else { check("the agents' process ids are known", false) }
+    }
+
+    /// Puts two servers into a group of their own, renames it, and lets it go again.
+    private static func groups(_ model: AppModel, _ window: NSWindow) async throws {
+        let names = model.servers.map(\.name).sorted().prefix(2).map(\.self), before = model.servers.map { ($0.name, $0.group, $0.tags) }
+        guard names.count == 2 else { return }
+        model.retag(GroupTag(value: "Live group").changes(in: model.servers, was: nil, members: Set(names)), "Made") { model.show(.group("Live group")) }
+        await until("two servers make a group", "\(model.grouped.map(\.name))") { model.grouped.first { $0.name == "Live group" }?.servers.map(\.name).sorted() == names }
+        await Snapshots.shoot(window, "\(folder)/live-21-group.png")
+        check("their other tags stay", before.allSatisfy { was in was.2.allSatisfy { model.server(was.0)?.tags[$0.key] == $0.value } })
+        model.retag(GroupTag(value: "Other group").changes(in: model.servers, was: "Live group", members: [names[0]]), "Renamed")
+        await until("it gets another name, and one server leaves it", "\(model.servers.map { "\($0.name) \($0.tags)" })") {
+            model.grouped.first { $0.name == "Other group" }?.servers.map(\.name) == [names[0]] && !model.groups.contains("Live group") && model.server(names[1])?.group == before.first { $0.0 == names[1] }?.1
+        }
+        model.retag(GroupTag(value: "Other group").changes(in: model.servers, was: "Other group", members: []), "Gone")
+        await until("without the group all is as it was", "\(model.servers.map { "\($0.name) \($0.tags)" })") { before.allSatisfy { was in model.server(was.0)?.tags == was.2 && model.server(was.0)?.group == was.1 } }
+        for place in Destination.all where model.offers(place) { model.visit(place); check("the side bar leads to \(place.title)", model.place == place, "\(model.spot)") }
+        model.show(.health)
+        await until("the health of all servers is on one page", "\(String(describing: model.features.health))") { (model.features.health?.servers.count ?? 0) >= before.count }
+        await Snapshots.shoot(window, "\(folder)/live-22-health.png")
     }
 
     /// Installs Ansible into fleet's own folder and runs a real playbook, first as

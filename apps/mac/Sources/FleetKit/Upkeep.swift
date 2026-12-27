@@ -101,10 +101,10 @@ public extension FleetClient {
         if let row = answer.servers?.first { return row }
         return answer.server.map { Feature.HealthReport.Row(server: $0, state: answer.state ?? "unknown", checks: answer.checks ?? [], asOf: answer.asOf, error: answer.error) }
     }
-    func checkHealth(_ server: String) async throws -> Feature.HealthReport { try await post("/api/app/health/run", [("server", server)]) }
+    @discardableResult func checkHealth(_ server: String? = nil) async throws -> Feature.HealthReport { try await post("/api/app/health/run", server.map { [("server", $0)] } ?? []) }
 
     func difference(of path: String, on server: String) async throws -> Feature.FileDiff { try await get("/api/app/drift/diff", [("server", server), ("path", path)]) }
-    func checkFiles(on server: String) async throws { try await post("/api/app/drift/check", [("server", server)]) }
+    func checkFiles(on server: String? = nil) async throws { try await post("/api/app/drift/check", server.map { [("server", $0)] } ?? []) }
     /// Sets all files that are watched there; none ends it.
     func watchFiles(_ paths: [String], on server: String) async throws { try await post("/api/app/drift/capture", json: ["server": .text(server), "paths": .list(paths)]) }
     func acceptFile(_ path: String, on server: String) async throws { try await post("/api/app/drift/accept", json: ["server": .text(server), "path": .text(path)]) }

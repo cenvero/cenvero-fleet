@@ -68,7 +68,7 @@ struct Notice: Identifiable, Equatable {
 
 @Observable
 final class AppModel {
-    enum Page: Hashable { case home, servers, activity, updates, approvals, terminal, files, tunnels, automation, security, compare, run, group(String) }
+    enum Page: Hashable { case home, servers, activity, updates, approvals, terminal, files, tunnels, automation, security, compare, run, health, watched, backups, notices, helpers, group(String) }
     /// The parts of a server's page.
     enum Part: String, CaseIterable { case overview = "Summary", services = "Services", files = "Files", logs = "Logs", network = "Network", health = "Health", changes = "Changed files" }
 
@@ -79,6 +79,10 @@ final class AppModel {
     var comparison: Set<String> = []
     var newAccess = false
     var guardedServer: String?
+    /// The group that is being made or changed.
+    var grouping: GroupDraft?
+    /// The server whose tags are being changed.
+    var tagging: Server?
     var setup: Setup = .looking
     /// False while a lost connection is being restored.
     var online = true
@@ -209,11 +213,11 @@ final class AppModel {
     // MARK: Going places
 
     /// Where one is, to come back to it.
-    private struct Place: Equatable { var page: Page; var path: [String]; var part: Part }
+    private struct Place: Equatable { var page: Page; var path: [String]; var part: Part; var automation: Automation?; var security: Security? }
     private var before: [Place] = []
     private var ahead: [Place] = []
     private var here: Place {
-        get { Place(page: page, path: path, part: part) }
+        get { Place(page: page, path: path, part: part, automation: page == .automation ? automation : nil, security: page == .security ? security : nil) }
         set {
             if newValue.page != page {
                 if newValue.page == .run && !marked.isEmpty && runner.phase != .running { runner.targets = marked }
@@ -221,6 +225,8 @@ final class AppModel {
                 marked = []
             }
             (page, path, part) = (newValue.page, newValue.path, newValue.part)
+            if let part = newValue.automation { automation = part }
+            if let part = newValue.security { security = part }
         }
     }
     private func go(to place: Place) {
@@ -232,8 +238,13 @@ final class AppModel {
     }
     func show(_ page: Page) {
         if page != self.page { marked = [] } // what was picked belongs to the list it was picked in
-        go(to: Place(page: page, path: [], part: .overview))
+        go(to: Place(page: page, path: [], part: .overview, automation: page == .automation ? automation : nil, security: page == .security ? security : nil))
     }
+    func show(automation part: Automation) { go(to: Place(page: .automation, path: [], part: .overview, automation: part)) }
+    func show(security part: Security) { go(to: Place(page: .security, path: [], part: .overview, security: part)) }
+    /// What is shown, with the part of automation or security: each is a page of its own.
+    struct Spot: Hashable { var page: Page; var automation: Automation?; var security: Security? }
+    var spot: Spot { Spot(page: page, automation: here.automation, security: here.security) }
     /// Whose playbooks are shown.
     enum Kind: String { case fleet, ansible }
     var bothKinds: Bool { isDemo || hello?.features.contains("playbooks") == true }
@@ -368,6 +379,9 @@ final class AppModel {
             }
         }
     }
+
+    /// Reads the servers again at once, after a change whose result is shown next.
+    func reread() async throws { try await refresh([.overview]) }
 
     enum Topic: String, CaseIterable { case overview, insights, history, alerts, approvals, updates, config }
 

@@ -25,11 +25,12 @@ struct FleetApp: App {
                 .task { await model.stayConnected() }
                 .task { if !model.isDemo { await model.updater.checkDaily() } }
         }
-        .defaultSize(width: 1440, height: 900)
+        .defaultSize(width: 1440, height: 940)
         .windowToolbarStyle(.unified).windowBackgroundDragBehavior(.enabled)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("Add Server…") { model.addingServer = true }.keyboardShortcut("n")
+                Button("New Group…") { model.newGroup(with: model.chosen) }.keyboardShortcut("n", modifiers: [.command, .shift])
             }
             SidebarCommands()
             CommandGroup(after: .toolbar) {
@@ -42,9 +43,8 @@ struct FleetApp: App {
                 Button("Back") { model.goBack() }.keyboardShortcut("[").disabled(!model.canGoBack)
                 Button("Forward") { model.goForward() }.keyboardShortcut("]").disabled(!model.canGoForward)
                 Divider()
-                ForEach(Array(Destination.all.enumerated()), id: \.element.title) { index, place in
-                    if index < 9 { Button(place.title) { model.show(place.page) }.keyboardShortcut(KeyEquivalent(Character("\(index + 1)"))) } else { Button(place.title) { model.show(place.page) } }
-                }
+                ForEach(Destination.main, id: \.self) { MenuPlace(place: $0).environment(model) }
+                ForEach(Destination.sections, id: \.title) { section in Section(section.title) { ForEach(section.places, id: \.self) { MenuPlace(place: $0).environment(model) } } }
             }
             CommandMenu("Server") {
                 // The open server, or the marked ones.
@@ -80,5 +80,14 @@ struct FleetApp: App {
             MenuBarView().environment(model)
         }
         .menuBarExtraStyle(.window)
+    }
+}
+
+/// A place in the View menu, with its key.
+private struct MenuPlace: View {
+    @Environment(AppModel.self) private var model
+    var place: Destination
+    var body: some View {
+        Button(place.title) { model.visit(place) }.keyboardShortcut(place.key.map { KeyboardShortcut(KeyEquivalent($0)) }).disabled(!model.offers(place))
     }
 }

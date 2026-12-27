@@ -84,6 +84,16 @@ struct ServerActions: View {
         Divider()
         if let name = names.first, names.count == 1, model.server(name)?.health == .offline { Button("Try to Reconnect") { model.reconnect(name) } }
         if jobs.can("restart", servers) { Button(names.count == 1 ? "Restart…" : "Restart \(names.count) Servers…") { jobs.ask("restart", on: names, in: model) } }
+        Divider()
+        Menu("Group") {
+            ForEach(model.grouped, id: \.name) { group in
+                Toggle(group.name, isOn: Binding(get: { servers.allSatisfy { $0.group == group.name } }, set: { _ in model.move(names, to: group.name) }))
+            }
+            Divider()
+            Button("New Group…") { model.newGroup(with: names) }
+            if servers.contains(where: { GroupTag($0.tags) != nil }) { Button("No Group") { model.move(names, to: nil) } }
+        }
+        if let server = servers.first, names.count == 1 { Button("Tags…") { model.tagging = server } }
         if let name = names.first, names.count == 1 {
             Divider()
             Button("Remove from Fleet…", role: .destructive) { model.removing = .init(server: name) }

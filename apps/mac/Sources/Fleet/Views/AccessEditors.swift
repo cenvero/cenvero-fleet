@@ -22,7 +22,6 @@ struct NewPass: View {
     @State private var place = Place.servers
     @State private var servers: Set<String> = []
     @State private var groups: Set<String> = []
-    @State private var known: [Feature.TagGroup] = []
     @State private var life = Life.month
     @State private var value = ""
     @State private var issue = ""
@@ -43,7 +42,6 @@ struct NewPass: View {
         }
         .font(.reading).monospacedDigit().tint(Ink.text2).padding(Metrics.edge).frame(width: 500 * Metrics.zoom).background(Ink.ground).interactiveDismissDisabled(busy || !value.isEmpty)
         .onDisappear { value = "" }
-        .task { if model.isDemo { known = DemoFeatures().groups } else { known = (try? await model.client?.tagGroups()) ?? [] } }
     }
 
     private var form: some View {
@@ -61,12 +59,12 @@ struct NewPass: View {
                 if extent == .all { Text("Also change and remove things. This is as much as you may").font(.quiet).foregroundStyle(Ink.amber) }
             }
             Field(title: "Where") {
-                Switcher(options: Place.allCases.filter { $0 != .groups || !known.isEmpty }.map { ($0, $0.rawValue) }, chosen: $place)
+                Switcher(options: Place.allCases.filter { $0 != .groups || !model.grouped.isEmpty }.map { ($0, $0.rawValue) }, chosen: $place)
                 if place == .servers {
                     HStack(spacing: 10) { ServerPicker(chosen: $servers); Text(servers.isEmpty ? "" : model.targets(servers.sorted())).font(.quiet).foregroundStyle(Ink.text2).lineLimit(2) }.padding(.top, 3)
                 }
                 if place == .groups {
-                    ForEach(known) { group in tick(group.name, about: "\((group.servers ?? []).count) servers, and those that join later", in: $groups, group.expr) }
+                    ForEach(model.grouped, id: \.name) { group in tick(group.name, about: "\(group.servers.count == 1 ? "1 server" : "\(group.servers.count) servers"), and those that join later", in: $groups, group.tag.expression) }
                 }
             }
             Field(title: "Ends") {

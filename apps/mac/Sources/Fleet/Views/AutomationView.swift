@@ -4,47 +4,17 @@
 import FleetKit
 import SwiftUI
 
-struct AutomationTabs: View {
-    @Environment(AppModel.self) private var model
-    /// What can be made on the chosen page.
-    var new: (title: String, make: () -> Void)?
-
-    private static let usual: [AppModel.Automation] = [.playbooks, .schedules, .scripts]
-
-    private func option(_ tab: AppModel.Automation) -> (AppModel.Automation, String, Int)? {
-        let features = model.features
-        switch tab {
-        case .playbooks:
-            guard features.has("playbooks") || features.has("ansible") || model.isDemo else { return nil }
-            return (tab, "Playbooks", 0)
-        case .jobs: return features.has("jobs") ? (tab, "Background jobs", features.jobs.count { !$0.isOver }) : nil
-        case .schedules: return features.has("schedules") ? (tab, "Schedules", 0) : nil
-        case .scripts: return features.has("scripts") ? (tab, "Scripts", 0) : nil
-        case .templates: return features.has("templates") ? (tab, "Templates", 0) : nil
-        }
-    }
-
-    var body: some View {
-        @Bindable var model = model
-        let tabs = AppModel.Automation.allCases.compactMap { option($0) }
-        HStack(spacing: 0) {
-            Tabs(options: tabs.filter { Self.usual.contains($0.0) }, rest: tabs.filter { !Self.usual.contains($0.0) }, chosen: $model.automation)
-            if let new { Button(new.title, action: new.make).buttonStyle(.normal).padding(.trailing, Metrics.edge) }
-        }
-        .overlay(alignment: .bottom) { Ink.line.frame(height: 1) }
-    }
-}
-
 struct AutomationView: View {
     @Environment(AppModel.self) private var model
     @State private var creating = false
 
-    private var newTitle: String? {
+    /// What the page is for, and what can be made on it. The playbooks have a line of their own.
+    private var intro: (text: String, new: String)? {
         switch model.automation {
-        case .schedules: "New schedule"
-        case .jobs: "New job"
-        case .scripts: "New script"
-        case .templates: "New template"
+        case .schedules: ("Commands that a server runs at set times, also while this Mac is off", "New schedule")
+        case .jobs: ("Long commands that go on when you disconnect. Come back later for what they said", "New job")
+        case .scripts: ("Commands you keep, to run them on servers you choose", "New script")
+        case .templates: ("What a kind of server needs, its services and open ports, to set up the next one like it", "New template")
         case .playbooks: nil
         }
     }
@@ -52,7 +22,7 @@ struct AutomationView: View {
     var body: some View {
         let offered = AppModel.Automation.allCases.filter { model.features.has($0.rawValue) || ($0 == .playbooks && (model.features.has("ansible") || model.isDemo)) }
         VStack(spacing: 0) {
-            AutomationTabs(new: creating ? nil : newTitle.map { title in (title, { model.details = true; creating = true }) })
+            if let intro { Intro(text: intro.text) { if !creating { Button(intro.new) { model.details = true; creating = true }.buttonStyle(.normal) } } }
             if offered.contains(model.automation) {
                 switch model.automation {
                 case .playbooks: PlaybooksView()

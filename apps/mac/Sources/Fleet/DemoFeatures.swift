@@ -87,7 +87,6 @@ struct DemoFeatures {
      "servers":[{"server":"backup-01","state":"old"},{"server":"backup-02","state":"current"},{"server":"build-01","state":"current"},{"server":"cache-01","state":"current"},{"server":"db-01","state":"current"},{"server":"queue-01","state":"current"},
      {"server":"stage-01","state":"current"},{"server":"stage-02","state":"current"},{"server":"stage-win","state":"own"},{"server":"web-01","state":"current"},{"server":"web-02","state":"current"},{"server":"web-03","state":"current"}]}
     """#)
-    let groups: [Feature.TagGroup] = decoded(#"[{"name":"Production","expr":"env=prod","servers":["db-01","web-01","web-02","web-03","queue-01","cache-01","build-01"]},{"name":"Staging","expr":"env=staging","servers":["stage-01","stage-02","stage-win"]},{"name":"Backups","expr":"env=backup","servers":["backup-01","backup-02"]}]"#)
     let log: [Feature.LogEntry] = decoded(#"""
     [{"id":"9","at":"\#(at(-0.0744))","who":"token:Build assistant","action":"Read a log","kind":"exec","server":"build-01","target":"build-01/runner","detail":"unit=runner lines=200"},
      {"id":"8","at":"\#(at(-0.0833))","who":"token:deploy","action":"Asked to run a command","kind":"exec","server":"web-03","target":"web-03","detail":"command=\"apt-mark unhold nginx && apt-get install -y nginx=1.30.2-1\" waits for a yes"},

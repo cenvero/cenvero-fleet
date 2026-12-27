@@ -38,6 +38,7 @@ struct ServersView: View {
                         Button { only = .all } label: { HStack(spacing: 6) { Text(only == .problems ? "With problems" : "With updates"); Image(systemName: "xmark").font(.sized(9, .bold)) } }.buttonStyle(.normal).accessibilityLabel("Show all again")
                     }
                     Spacer(minLength: 0)
+                    if case .group(let name) = model.page { Button("Change group") { model.editGroup(name) }.buttonStyle(.normal) } else { Button("New group") { model.newGroup(with: model.marked.sorted()) }.buttonStyle(.normal) }
                     look
                 }
                 .padding(.horizontal, Metrics.edge).frame(height: 54)
@@ -61,8 +62,8 @@ struct ServersView: View {
             if shown == "machines" {
                 Button("Save as a table (CSV)…") { MachineTable.save("csv", model) }; Button("Save as JSON…") { MachineTable.save("json", model) }
             } else { Toggle("More columns", isOn: $whole) }
-        } label: { Label("View", systemImage: "slider.horizontal.3").labelStyle(.iconOnly).font(.sized(13.5)).frame(width: 30, height: 27 * Metrics.zoom).contentShape(Rectangle()) }
-            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().foregroundStyle(Ink.text2).help("What the list shows").accessibilityLabel("What the list shows")
+        } label: { HStack(spacing: 7) { Text("View"); Image(systemName: "chevron.down").font(.sized(9, .bold)).foregroundStyle(Ink.text3) } }
+            .menuStyle(.button).buttonStyle(.normal).menuIndicator(.hidden).fixedSize().help("What the list shows").accessibilityLabel("What the list shows")
     }
 }
 

@@ -146,11 +146,14 @@ struct FilesPanel: View {
         .contextMenu(forSelectionType: String.self) { names in
             let entries = browser.entries.filter { names.contains($0.name) }
             if let entry = entries.first, entries.count == 1 {
-                if entry.isFolder { Button("Open") { open(entry.path) } } else { Button("Read") { reading = entry } }
+                if entry.isFolder { Button("Open") { open(entry.path) } } else { Button("Read or Change…") { reading = entry } }
                 Button("Rename…") { ask(.rename(entry), entry.name) }
+                if entry.isArchive { Button("Unpack Here") { change { try await $0.unpack(entry.path, server: server) } } }
             }
             if !entries.isEmpty {
                 if let other { Button("Copy to \(other.server.isEmpty ? "this Mac" : other.server)") { bring(entries.map { Carried(server: server, path: $0.path, name: $0.name, folder: $0.isFolder) }, to: other) } }
+                if let other { Button("Move to \(other.server.isEmpty ? "this Mac" : other.server)") { bring(entries.map { Carried(server: server, path: $0.path, name: $0.name, folder: $0.isFolder) }, to: other, moving: true) } }
+                Button("Pack into an Archive") { browser.selection = names; compress() }
                 if !server.isEmpty { Button("Download") { download(entries) } }
                 Button("Copy path") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(entries.map(\.path).joined(separator: "\n"), forType: .string) }
                 Divider()
@@ -271,19 +274,20 @@ struct FilesPanel: View {
 
     /// Copies things into the folder another browser shows, one after the other.
     @discardableResult
-    private func bring(_ things: [Carried], to target: Browser) -> Bool {
+    private func bring(_ things: [Carried], to target: Browser, moving: Bool = false) -> Bool {
         guard let client = model.client else { return false }
         let taken = Set(target.entries.map(\.name)), where_ = target.server.isEmpty ? "this Mac" : target.server
         if let clash = things.first(where: { taken.contains($0.name) }) {
             model.report(FleetError(code: "exists", message: "“\(clash.name)” is already in that folder on \(where_)", hint: "Rename or delete one of them first"))
             return false
         }
-        model.attempt("Copied to \(where_)") {
+        model.attempt("\(moving ? "Moved" : "Copied") to \(where_)") {
             for thing in things {
-                let id = try await client.copy(from: (thing.server, thing.path), to: (target.server, target.child(thing.name)), isFolder: thing.folder)
+                let id = try await client.copy(from: (thing.server, thing.path), to: (target.server, target.child(thing.name)), isFolder: thing.folder, moving: moving)
                 try await model.transfer(id, way: "\(thing.server.isEmpty ? "This Mac" : thing.server) to \(target.server.isEmpty ? "this Mac" : target.server)", to: target.server)
             }
             await target.load(target.path, client)
+            if moving { await browser.load(browser.path, client) }
         }
         return true
     }
@@ -302,7 +306,11 @@ struct FilesPanel: View {
     }
 }
 
-/// The beginning of a text file.
+private extension FileEntry {
+    var isArchive: Bool { !isFolder && [".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz"].contains { name.lowercased().hasSuffix($0) } }
+}
+
+/// A text file: its beginning to read, and all of it to change.
 private struct Reader: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -310,31 +318,80 @@ private struct Reader: View {
     var entry: FileEntry
     @State private var file: API.Preview?
     @State private var problem: String?
+    /// The file as it was read to change it, and what became of it.
+    @State private var original: API.TextFile?
+    @State private var text = ""
+    @State private var busy = false
+    @State private var trouble: String?
+    @State private var leaving = false
+    @State private var replacing = false
+
+    private var changed: Bool { original.map { $0.content != text } ?? false }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
+            HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(entry.name).font(.heading).lineLimit(1)
-                    Text("\(server.isEmpty ? "This Mac" : server), \(entry.size.size)" + (file?.truncated == true ? ", the first 256 KB" : "")).font(.quiet).foregroundStyle(Ink.text3)
+                    Text(original != nil ? "On \(server.isEmpty ? "this Mac" : server)\(changed ? ", not saved yet" : "")" : "\(server.isEmpty ? "This Mac" : server), \(entry.size.size)" + (file?.truncated == true ? ", the first 256 KB" : "")).font(.quiet).foregroundStyle(Ink.text3)
                 }
                 Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction).buttonStyle(.normal)
+                if busy { ProgressView().controlSize(.small) }
+                if original != nil {
+                    Button("Cancel") { if changed { leaving = true } else { original = nil } }.buttonStyle(.quiet).keyboardShortcut(.cancelAction)
+                    Button("Save") { save() }.buttonStyle(.strong).keyboardShortcut("s").disabled(!changed || busy)
+                } else {
+                    if let file, !file.binary { Button("Change") { edit() }.buttonStyle(.normal).disabled(busy || model.client == nil).help(entry.size > 2 << 20 ? "Files up to 2 MB can be changed here" : "Change this file") }
+                    Button("Done") { dismiss() }.keyboardShortcut(.defaultAction).buttonStyle(.normal)
+                }
             }
             .padding(16)
+            if let trouble { Text(trouble).font(.reading).foregroundStyle(Ink.red).padding(.horizontal, 16).padding(.bottom, 12).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }
             Group {
                 if let problem { ContentUnavailableView("This file can’t be shown", systemImage: "doc.questionmark", description: Text(problem)) }
                 else if file?.binary == true { ContentUnavailableView("Not a text file", systemImage: "doc", description: Text("Download it to open it on this Mac.")) }
+                else if original != nil {
+                    TextEditor(text: $text).font(.code(13)).lineSpacing(3).scrollContentBackground(.hidden).autocorrectionDisabled().padding(12)
+                }
                 else if let file {
                     ScrollView([.vertical, .horizontal]) { Text(file.content).font(.code(13)).lineSpacing(3).textSelection(.enabled).padding(18).frame(maxWidth: .infinity, alignment: .topLeading) }
                 } else { ProgressView() }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity).foregroundStyle(Ink.text).background(Ink.terminal).environment(\.colorScheme, .dark)
         }
-        .frame(width: 900, height: 660).background(Ink.raised)
-        .task {
-            guard let client = model.client else { return }
-            do { file = try await client.preview(entry.path, server: server) } catch { problem = error.localizedDescription }
+        .frame(width: 900, height: 660).background(Ink.raised).interactiveDismissDisabled(changed || busy)
+        .task { await read() }
+        .confirmationDialog("Leave without saving?", isPresented: $leaving) { Button("Leave", role: .destructive) { original = nil } } message: { Text("What you changed will be lost") }
+        .confirmationDialog("Write over the file itself?", isPresented: $replacing) { Button("Write over it") { save(inPlace: true) } } message: { Text("The server cannot swap this file in one go. If the connection breaks meanwhile, the file can be incomplete") }
+    }
+
+    private func read() async {
+        guard let client = model.client else { if model.isDemo { file = Demo.logText }; return }
+        do { file = try await client.preview(entry.path, server: server) } catch { problem = error.localizedDescription }
+    }
+
+    private func edit() {
+        guard let client = model.client else { return }
+        Task {
+            (busy, trouble) = (true, nil)
+            defer { busy = false }
+            do { let now = try await client.text(of: entry.path, server: server); (text, original) = (now.content, now) } catch { trouble = error.localizedDescription }
+        }
+    }
+
+    private func save(inPlace: Bool = false) {
+        guard let client = model.client, let original else { return }
+        Task {
+            (busy, trouble) = (true, nil)
+            defer { busy = false }
+            do {
+                try await client.write(text, to: entry.path, server: server, read: original.sha256, inPlace: inPlace)
+                self.original = nil
+                await read()
+                model.say("Saved on \(server.isEmpty ? "this Mac" : server)")
+            } catch let error as FleetError where error.code == "cannot_replace" { replacing = true
+            } catch let error as FleetError where error.code == "conflict" { trouble = "Somebody else has changed this file since you opened it, so nothing was saved. Copy what you need, and open it again"
+            } catch { trouble = error.localizedDescription }
         }
     }
 }

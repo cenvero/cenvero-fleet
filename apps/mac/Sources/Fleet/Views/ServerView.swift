@@ -24,7 +24,7 @@ struct ServerView: View {
     var body: some View {
         if let server = model.server(name) {
             VStack(spacing: 0) {
-                Tabs(options: parts.filter { Self.usual.contains($0.value) }, rest: parts.filter { !Self.usual.contains($0.value) }, chosen: Binding(get: { model.part }, set: { model.part = $0 }))
+                Tabs(options: parts, chosen: Binding(get: { model.part }, set: { model.part = $0 }))
                 switch model.part {
                 case .overview: summary(server)
                 case .services: ServicesPanel(server: name)
@@ -52,7 +52,6 @@ struct ServerView: View {
         }
     }
 
-    private static let usual: [AppModel.Part] = [.overview, .services, .files, .logs]
     /// A figure only where something is wrong.
     private var parts: [(value: AppModel.Part, title: String, count: Int)] {
         AppModel.Part.allCases.filter { ($0 != .health || model.features.has("health")) && ($0 != .changes || model.features.has("drift")) }.map { part in
@@ -119,6 +118,11 @@ struct ServerView: View {
             }
         }
         Part(title: "Server") { ServerFacts(server: server, row: detail?.server, ports: detail?.record?.openPorts ?? []) }
+        Part(title: "Group and tags") {
+            Fact(name: "Group", value: GroupTag(server.tags)?.name ?? "None")
+            ForEach(server.tags.sorted { $0.key < $1.key }, id: \.key) { Fact(name: $0.key, value: $0.value, code: true) }
+            Button("Change") { model.tagging = server }.buttonStyle(.normal).padding(.top, 6)
+        }
         let events = (detail?.events ?? []).suffix(6).reversed()
         if !events.isEmpty { Part(title: "Recent") { ForEach(Array(events.enumerated()), id: \.offset) { _, event in
                 Noted(title: event.title, detail: event.kind == "exec" ? "" : event.detail, time: model.ago(event.at))

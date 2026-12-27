@@ -18,10 +18,7 @@ struct FleetBooks: View {
             VStack(spacing: 0) {
                 ForEach(books.asking) { AskBanner(run: $0) }
                 LibraryBar {
-                    Menu {
-                        Button("Add a folder…") { picking = true }
-                        Button("Folders") { model.details = true; making = false; selected = nil; folders = true }
-                    } label: { Image(systemName: "ellipsis").frame(width: 26, height: 26).contentShape(Rectangle()) }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().foregroundStyle(Ink.text2).accessibilityLabel("Folders with playbooks")
+                    Button("Folders") { model.details = true; making = false; selected = nil; folders = true }.buttonStyle(.quiet).help("Where your playbooks are")
                     Button("New playbook") { model.details = true; selected = nil; making = true }.buttonStyle(.normal)
                 }
                 Rows(items: items, selection: $selected, width: 660, open: { books.open($0.path, in: model) }) {
@@ -50,6 +47,7 @@ struct FleetBooks: View {
                     ForEach(books.library.folders) { folder in
                         LibraryFolder(name: folder.name, path: folder.path, error: folder.error, remove: folder.own == true ? nil : { remove(folder.path) })
                     }
+                    Button("Add a folder") { picking = true }.buttonStyle(.normal).padding(.top, 8)
                 } }
             }
         }

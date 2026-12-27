@@ -84,8 +84,8 @@ struct TerminalPage: View {
                 }
             }
             .scrollIndicators(.never)
-            Button { about.toggle() } label: { Image(systemName: "info.circle").font(.sized(13)).frame(width: 30, height: 30).contentShape(Rectangle()) }
-                .buttonStyle(.plain).foregroundStyle(about ? Ink.text : Ink.text2).help("About \(current.server)").accessibilityLabel("About \(current.server)")
+            Button { about.toggle() } label: { Text("Details") }
+                .buttonStyle(.quiet).help("About \(current.server)").accessibilityLabel("About \(current.server)")
             Button { model.openTerminal(current.server) } label: { Image(systemName: "macwindow.badge.plus").font(.sized(12.5)).frame(width: 30, height: 30).contentShape(Rectangle()) }
                 .buttonStyle(.plain).foregroundStyle(Ink.text2).help("A session in a window of its own").accessibilityLabel("Open a window").padding(.trailing, 8)
         }
@@ -98,7 +98,7 @@ struct TerminalPage: View {
         if ruled {
             Beginning(title: "No shells while there are rules for commands", text: "What is typed into a shell cannot be checked against them. A command you run from here is checked, and shells open again when there is no rule for commands any more") {
                 Button("Run a command") { model.show(.run) }.buttonStyle(model.primary)
-                Button("See the rules") { model.security = .rules; model.show(.security) }.buttonStyle(.normal)
+                Button("See the rules") { model.show(security: .rules) }.buttonStyle(.normal)
             }
         } else if possible.isEmpty {
             Beginning(title: "No server to sign in to", text: "A shell needs a server that answers, that Fleet can connect to and that does not run Windows") {
