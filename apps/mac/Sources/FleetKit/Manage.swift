@@ -186,7 +186,7 @@ public extension FleetClient {
         struct Answer: Decodable {}
         let _: Answer = try await post("/api/app/templates/save", encoded: Order(name: text.name, description: text.description, services: text.services, ports: text.ports, rules: text.rules, firewall: text.firewall, new: before == nil, previous: before))
     }
-    func removeTemplate(_ name: String) async throws { try await post("/api/app/templates/remove", json: ["name": .text(name)]) }
+    func removeTemplate(_ name: String) async throws { try await post("/api/app/templates/remove", [("name", name)]) }
     func planTemplate(_ name: String, on server: String) async throws -> Feature.TemplatePlan { try await post("/api/app/templates/plan", json: ["name": .text(name), "server": .text(server)]) }
     func applyTemplate(_ name: String, on server: String, confirmed: Bool) async throws { try await post("/api/app/templates/apply", json: ["name": .text(name), "server": .text(server), "confirmed": .flag(confirmed)]) }
 }
