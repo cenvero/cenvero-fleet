@@ -119,6 +119,8 @@ fleet config export
   that only you can use: `fleet config set app.enabled off`. See [App API](app-api.md#security).
 - `[alerts.cpu]`, `[alerts.memory]` and `[alerts.disk]` say from how many percent on there is an alert: `warning` and
   `critical`. Left out, they are 80 and 90 for the processor, and 85 and 95 for memory and disk.
+- `desktop_notifications` in a file from an earlier release does nothing: Fleet shows no notifications on
+  the desktop. New files do not have it. Use [notifications](operations.md#notifications) instead.
 - The daemon follows a change of most settings at once. Only `metrics-interval` and `listen-address` need a restart.
 - `updates.policy` is `notify-only`, `auto-update` or `disabled`; anything else is read as `notify-only`,
   with a warning. See [Update Model](releases-and-updates.md#update-model).
