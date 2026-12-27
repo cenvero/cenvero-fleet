@@ -26,7 +26,9 @@ final class BookModel {
 
     /// What is being edited; nil while the playbook is only looked at.
     var draft: Playbook.Book?
-    var openStep: UUID?
+    var openStep: UUID? { didSet { if openStep != nil { settings = false } } }
+    /// Whether what goes for the whole playbook stands beside its steps.
+    var settings = false
     private(set) var mistake: FleetError?
     private(set) var saving = false
     var changed: Bool { draft.map { $0 != book } ?? false }
@@ -76,11 +78,11 @@ final class BookModel {
         }
     }
 
-    func close() { (book, draft, mistake, openStep, steps) = (nil, nil, nil, nil, false); watch.show(nil) }
+    func close() { (book, draft, mistake, openStep, steps, settings) = (nil, nil, nil, nil, false, false); watch.show(nil) }
 
     private func take(_ book: Playbook.Book, keeping: Bool = false) {
         self.book = book
-        (draft, mistake, openStep) = (nil, nil, nil)
+        (draft, mistake, openStep, settings) = (nil, nil, nil, false)
         if !keeping { targets = Set(book.servers ?? []); steps = false }
         var values: [String: String] = [:]
         for input in book.inputs ?? [] where input.secret?.isEmpty != false { values[input.name] = keeping ? inputs[input.name] ?? input.default ?? "" : input.default ?? "" }
@@ -139,8 +141,8 @@ final class BookModel {
 
     // MARK: Editing
 
-    func edit() { (draft, mistake, openStep) = (book, nil, nil) }
-    func discard() { (draft, mistake, openStep) = (nil, nil, nil) }
+    func edit() { (draft, mistake, openStep, settings) = (book, nil, nil, false) }
+    func discard() { (draft, mistake, openStep, settings) = (nil, nil, nil, false) }
 
     func create(_ title: String, from starter: String, in model: AppModel) {
         guard let client else { return }
@@ -166,7 +168,7 @@ final class BookModel {
                 model.say("Saved")
             } catch let error as FleetError where error.code == "bad-playbook" {
                 mistake = error
-                if let step = error.step, draft.steps.indices.contains(step) { openStep = draft.steps[step].id }
+                if let step = error.step, draft.steps.indices.contains(step) { openStep = draft.steps[step].id } else { (openStep, settings) = (nil, true) }
             } catch { model.report(error) }
         }
     }

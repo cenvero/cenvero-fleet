@@ -23,10 +23,10 @@ struct BookEditor: View {
                     }.buttonStyle(model.primary).keyboardShortcut("s").disabled(books.saving || draft.title.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
                 if let mistake = books.mistake { Text(mistake.message).foregroundStyle(Ink.red).textSelection(.enabled) }
-                WorkSplit(tabs: false) {
+                WorkSplit(tabs: false, beside: books.settings || books.openStep != nil, close: { (books.openStep, books.settings) = (nil, false) }) {
                     Rows(items: draft.steps, selection: $books.openStep) {
                         Head(text: draft.title, more: draft.steps.count == 1 ? "1 step" : "\(draft.steps.count) steps") {
-                            Button("Playbook settings") { books.openStep = nil; model.details = true }.buttonStyle(.quiet)
+                            Button("Playbook settings") { (books.openStep, books.settings, model.details) = (nil, true, true) }.buttonStyle(.quiet)
                             AddStep()
                         }
                         if draft.steps.isEmpty { FirstStep() } else { Columns { Text("Step").column(); Text("Kind").column(170) } }
@@ -38,6 +38,7 @@ struct BookEditor: View {
                     if let i = draft.steps.firstIndex(where: { $0.id == books.openStep }) {
                         StepForm(index: i, step: draft.steps[i]).id(draft.steps[i].id)
                     } else {
+                        Text("Playbook settings").font(.title).padding(.bottom, 12)
                         VStack(alignment: .leading, spacing: 12) {
                             Field(title: "Name") { TextField("Name", text: text(\.title)).typed(); problem(nil, "title") }
                             Field(title: "What it does") { TextField("What it does", text: optional(\.about), prompt: Text("In a sentence, for whoever runs it later"), axis: .vertical).lineLimit(1...5).typed() }
