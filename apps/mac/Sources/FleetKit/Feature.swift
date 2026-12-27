@@ -171,7 +171,22 @@ public enum Feature {
         public var refreshing: Bool?
     }
     public struct Drift: Decodable, Sendable {
-        public struct File: Decodable, Sendable, Identifiable, Hashable { public var id: String { path }; public var path, state: String; public var seen: Date?; public var why: String?; public var isAsItWas: Bool { state == "unchanged" } }
+        public struct File: Decodable, Sendable, Identifiable, Hashable {
+            public var id: String { path }
+            public var path, state: String
+            public var seen: Date?
+            /// Why it could not be looked at, or why it is not followed where it leads.
+            public var why: String?
+            /// What is different besides the content, in sentences without the file's name.
+            public var changes: [String]?
+            /// Where it leads, when it is a link.
+            public var link: String?
+            /// Captured by an older Fleet, without owner and permissions.
+            public var contentOnly: Bool?
+            public var isAsItWas: Bool { state == "unchanged" }
+            /// Only a person can put a link right that somebody else has made.
+            public var canBeDecided: Bool { state == "missing" || state == "changed" && why == nil }
+        }
         public struct Row: Decodable, Sendable, Identifiable, Hashable { public var id: String { server }; public var server: String; public var captured, checked: Date?; public var files: [File]; public var error: String? }
         public var servers: [Row]
     }

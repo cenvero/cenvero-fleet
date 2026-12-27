@@ -74,10 +74,13 @@ struct ChangesPanel: View {
                 Rows(items: files, selection: $selected, width: 420) { EmptyView() } cells: { file in
                     Sign(kind: file.isAsItWas ? .fine : file.state == "unknown" ? .waiting : .warning).padding(.trailing, 9)
                     Text(file.path).font(.code()).truncationMode(.middle)
+                    if let link = file.link { Text(verbatim: " → " + link).font(.code()).foregroundStyle(Ink.text3).truncationMode(.middle).help("A link. The file it leads to is watched with it") }
                     Spacer(minLength: 12)
                     Text(Self.words(file, model)).foregroundStyle(file.isAsItWas || file.state == "unknown" ? Ink.text3 : Ink.amber)
                 }
-                if let file = files.first(where: { $0.path == selected }), !file.isAsItWas, file.state != "unknown" { change(file) }
+                if let file = files.first(where: { $0.path == selected }) {
+                    if file.canBeDecided { change(file) } else if file.why != nil || file.contentOnly == true { note(file) }
+                }
             }
         }
         .onAppear { selected = files.first { !$0.isAsItWas }?.path }
@@ -88,9 +91,20 @@ struct ChangesPanel: View {
     private static func words(_ file: Feature.Drift.File, _ model: AppModel) -> String {
         switch file.state {
         case "unchanged": "As it was"
-        case "changed": "Changed\(file.seen.map { " " + model.ago($0) } ?? "")"
+        case "changed": file.why != nil ? "Another user’s link has its place" : file.changes?.count == 1 ? file.changes![0].prefix(1).uppercased() + file.changes![0].dropFirst() : "Changed\(file.seen.map { " " + model.ago($0) } ?? "")"
         case "missing": file.why ?? "Gone"
-        default: "Not looked at yet"
+        default: file.why == nil ? "Not looked at yet" : "Could not be looked at"
+        }
+    }
+
+    /// For a file about which there is something to know and little to do.
+    private func note(_ file: Feature.Drift.File) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Ink.line.frame(height: 1)
+            Head(text: file.isAsItWas ? "Only its content is watched" : "Why", height: 48) {
+                if file.isAsItWas { Button("Watch all of it") { model.attempt("Its owner and permissions are watched too now") { try await model.client?.acceptFile(file.path, on: server) } }.buttonStyle(.normal) }
+            }
+            Text(file.why ?? "It was captured by an earlier version of Fleet, without its owner and who may read or change it. So a change of these would not be noticed").font(.reading).foregroundStyle(Ink.text2).lineSpacing(2).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 560, alignment: .leading).padding(.horizontal, Metrics.edge).padding(.bottom, 16)
         }
     }
 
@@ -101,13 +115,16 @@ struct ChangesPanel: View {
                 Button("It is right like this") { model.attempt("Fleet compares with this version from now on") { try await model.client?.acceptFile(file.path, on: server) } }.buttonStyle(.quiet)
                 Button("Put the old one back") {
                     request.send(model) { client, confirmed in
-                        let changed = try await client.restoreFile(file.path, on: server, confirmed: confirmed)
+                        let note = try await client.restoreFile(file.path, on: server, confirmed: confirmed)
                         try await model.features.refresh(["guards", "drift"])
-                        if !changed { model.say("It was like that already") }
+                        if let note { if !note.isEmpty { model.say(note) } } else { model.say("It was like that already") }
                     }
                 }.buttonStyle(.normal).disabled(request.busy)
             }
             if request.speaks { WorkStatus(request: request).padding(.horizontal, Metrics.edge).padding(.bottom, 8) }
+            ForEach(file.changes ?? [], id: \.self) { said in
+                HStack(spacing: 9) { Sign(kind: .warning); Text(said.prefix(1).uppercased() + said.dropFirst()).textSelection(.enabled) }.font(.reading).padding(.horizontal, Metrics.edge).padding(.bottom, 8)
+            }
             if let problem { Text(problem).font(.reading).foregroundStyle(Ink.red).padding(.horizontal, Metrics.edge).padding(.bottom, 10) }
             else if let text = diff?.diff, diff?.path == file.path { DiffText(diff: text, more: diff?.truncated == true) }
             else if let note = diff?.note ?? file.why, diff?.path == file.path || diff == nil { Text(note).font(.reading).foregroundStyle(Ink.text2).padding(.horizontal, Metrics.edge).padding(.bottom, 14) }
@@ -116,7 +133,7 @@ struct ChangesPanel: View {
     }
 
     private func read(_ file: Feature.Drift.File?) async {
-        guard let file, !file.isAsItWas, file.state != "unknown" else { diff = nil; return }
+        guard let file, file.canBeDecided else { diff = nil; return }
         if model.isDemo { diff = DemoFeatures().difference; diff?.path = file.path; return }
         do { diff = try await model.client?.difference(of: file.path, on: server); problem = nil } catch is CancellationError {} catch { problem = error.localizedDescription }
     }

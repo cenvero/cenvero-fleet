@@ -108,10 +108,12 @@ public extension FleetClient {
     /// Sets all files that are watched there; none ends it.
     func watchFiles(_ paths: [String], on server: String) async throws { try await post("/api/app/drift/capture", json: ["server": .text(server), "paths": .list(paths)]) }
     func acceptFile(_ path: String, on server: String) async throws { try await post("/api/app/drift/accept", json: ["server": .text(server), "path": .text(path)]) }
-    /// Writes the file as it was. That goes back by itself unless it is kept.
-    func restoreFile(_ path: String, on server: String, confirmed: Bool) async throws -> Bool {
-        let answer: Feature.PortChange = try await post("/api/app/drift/restore", json: ["server": .text(server), "path": .text(path), "confirmed": .flag(confirmed)])
-        return answer.changed
+    /// Writes the file as it was. That goes back by itself unless it is kept. Returns
+    /// what there is to know about it, or nil when nothing had to be written.
+    func restoreFile(_ path: String, on server: String, confirmed: Bool) async throws -> String? {
+        struct Answer: Decodable { var changed: Bool; var note: String? }
+        let answer: Answer = try await post("/api/app/drift/restore", json: ["server": .text(server), "path": .text(path), "confirmed": .flag(confirmed)])
+        return answer.changed ? answer.note ?? "" : nil
     }
 
     func compareFolders(_ a: (server: String, path: String), _ b: (server: String, path: String)) async throws -> Feature.FolderDiff {

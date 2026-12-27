@@ -195,6 +195,10 @@ enum LiveTest {
         await Snapshots.shoot(window, "\(folder)/live-19-changed.png")
         try await client.acceptFile(base + "/watched.conf", on: name)
         await until("a change can be accepted", "\(String(describing: features.drift))") { features.drift?.servers.first?.files.first?.isAsItWas == true }
+        try FileManager.default.setAttributes([.posixPermissions: 0o666], ofItemAtPath: base + "/watched.conf")
+        try await client.checkFiles(on: name)
+        await until("everybody may write to it: that is noticed", "\(String(describing: features.drift))") { features.drift?.servers.first?.files.first?.changes?.contains { $0.contains("everybody may write") } == true }
+        await Snapshots.shoot(window, "\(folder)/live-19b-permissions.png")
         try await client.watchFiles([], on: name)
 
         try write("the same", "mac/same.txt"); try write("the same", "server/same.txt")

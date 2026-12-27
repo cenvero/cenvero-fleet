@@ -106,7 +106,7 @@ struct DemoFeatures {
      {"server":"backup-01","state":"unknown","checks":[],"error":"No answer"}],"refreshing":false}
     """#)
     let drift: Feature.Drift = decoded(#"""
-    {"servers":[{"server":"web-01","captured":"\#(at(-300))","checked":"\#(at(-0.2))","files":[{"path":"/etc/nginx/conf.d/shop.conf","state":"changed","seen":"\#(at(-17.6))"},{"path":"/etc/ssh/sshd_config","state":"unchanged"},{"path":"/etc/fstab","state":"unchanged"}]},
+    {"servers":[{"server":"web-01","captured":"\#(at(-300))","checked":"\#(at(-0.2))","files":[{"path":"/etc/nginx/conf.d/shop.conf","state":"changed","seen":"\#(at(-17.6))","changes":["everybody may write to it now (0666, before 0644)"]},{"path":"/etc/nginx/sites-enabled/shop","state":"unchanged","link":"/etc/nginx/sites-available/shop"},{"path":"/etc/ssh/sshd_config","state":"unchanged"},{"path":"/etc/fstab","state":"unchanged"}]},
      {"server":"web-02","captured":"\#(at(-300))","checked":"\#(at(-0.2))","files":[{"path":"/etc/nginx/nginx.conf","state":"changed","seen":"\#(at(-20))"}]}]}
     """#)
     let difference: Feature.FileDiff = decoded(#"""
