@@ -100,15 +100,32 @@ type watchedPath struct {
 	topics []string
 	path   string
 	names  bool // only which files there are counts
-	print  uint64
+	// said, when set, reads what counts of the files. It is asked only when they
+	// have changed, which files then says.
+	said  func() uint64
+	files uint64
+	print uint64
 }
 
-func (w watchedPath) look() uint64 {
-	if !w.names {
-		return fingerprint(w.path)
+// look reports whether anything that counts has changed since the last time.
+func (w *watchedPath) look() bool {
+	before := w.print
+	switch {
+	case w.said != nil:
+		if files := fingerprint(w.path); files != w.files || files == 0 {
+			w.files, w.print = files, w.said()
+		}
+	case w.names:
+		w.print = nameprint(w.path)
+	default:
+		w.print = fingerprint(w.path)
 	}
+	return w.print != before
+}
+
+func nameprint(path string) uint64 {
 	h := fnv.New64a()
-	entries, _ := os.ReadDir(w.path)
+	entries, _ := os.ReadDir(path)
 	for _, entry := range entries[:min(len(entries), maxWatchedEntries)] {
 		if name := entry.Name(); name[0] != '.' {
 			fmt.Fprintf(h, "%s\x00", name)
@@ -136,8 +153,11 @@ func newEvents(ctx context.Context, configDir string) *events {
 func (e *events) watch(topic string, paths ...string) { e.watchAll([]string{topic}, paths...) }
 
 func (e *events) watchNames(topic, folder string) {
-	w := watchedPath{topics: []string{topic}, path: folder, names: true}
-	w.print = w.look()
+	e.add(watchedPath{topics: []string{topic}, path: folder, names: true})
+}
+
+func (e *events) add(w watchedPath) {
+	w.look()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.watched = append(e.watched, w)
@@ -239,22 +259,16 @@ func (e *events) look() bool {
 
 	var changed []string
 	for i := range watched {
-		print := watched[i].look()
-		if print == watched[i].print {
-			continue
+		if watched[i].look() {
+			changed = append(changed, watched[i].topics...)
 		}
-		watched[i].print = print
-		changed = append(changed, watched[i].topics...)
-	}
-	if len(changed) == 0 {
-		return true
 	}
 	e.mu.Lock()
-	for i := range watched { // e.watched only ever grows at the end
-		e.watched[i].print = watched[i].print
-	}
+	copy(e.watched, watched) // it only ever grows at the end
 	e.mu.Unlock()
-	e.notify(changed...)
+	if len(changed) > 0 {
+		e.notify(changed...)
+	}
 	return true
 }
 

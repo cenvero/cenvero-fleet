@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cenvero/fleet/internal/core"
 	"github.com/cenvero/fleet/internal/helpers"
@@ -346,6 +347,69 @@ func TestANewServerCallsHome(t *testing.T) {
 	d.refused("POST", "enroll/cancel?name=web-09", nil, 404, "not-found")
 	if _, err := app.GetServer("web-09"); err == nil {
 		t.Error("it is still on the list")
+	}
+}
+
+// Templates and codes that are used in a terminal are noticed, readings are not.
+func TestListsFollowWhatATerminalChangesOnServers(t *testing.T) {
+	app := newController(t)
+	for _, name := range []string{"web-01", "web-02"} {
+		if err := app.SaveServer(core.ServerRecord{Name: name, Mode: transport.ModeReverse}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := startDaemon(t, app)
+	change := func(name string, do func(*core.ServerRecord)) {
+		t.Helper()
+		if err := d.core.UpdateServer(name, func(s *core.ServerRecord) error { do(s); return nil }); err != nil {
+			t.Error(err)
+		}
+	}
+	got := map[string]int{}
+	step := 0
+	secret, err := core.GenerateEnrollSecretTTL(time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps := []struct {
+		do   func()
+		want string // the topic; "" for none of these
+	}{
+		{func() { change("web-01", func(s *core.ServerRecord) { s.LastTemplate = "web" }) }, "templates"},
+		{func() { change("web-02", func(s *core.ServerRecord) { s.EnrollSecret = secret }) }, "enroll"},
+		{func() { change("web-02", func(s *core.ServerRecord) { s.Metrics.CPUPercent = 50 }) }, ""},
+		{func() { change("web-02", func(s *core.ServerRecord) { s.EnrollSecret = "" }) }, "enroll"},
+	}
+	began := false
+	d.stream("events", func(e event) bool {
+		if e.name != "changed" {
+			if !began {
+				began = true
+				steps[0].do()
+			}
+			return false
+		}
+		topics := text(e.data["topics"])
+		for _, topic := range []string{"templates", "enroll"} {
+			if strings.Contains(topics, `"`+topic+`"`) {
+				got[topic]++
+			}
+		}
+		// Every one of these changes a record, which "overview" says.
+		if !strings.Contains(topics, `"overview"`) {
+			return false
+		}
+		if want := steps[step].want; want != "" && !strings.Contains(topics, `"`+want+`"`) || want == "" && (strings.Contains(topics, `"templates"`) || strings.Contains(topics, `"enroll"`)) {
+			t.Errorf("step %d says %s, want %q", step, topics, want)
+		}
+		if step++; step == len(steps) {
+			return true
+		}
+		steps[step].do()
+		return false
+	})
+	if got["templates"] != 1 || got["enroll"] != 2 {
+		t.Errorf("%v", got)
 	}
 }
 

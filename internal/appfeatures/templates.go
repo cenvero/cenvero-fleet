@@ -63,6 +63,7 @@ func templatesFeature(s *shared) appapi.Extension {
 		Register: func(r *appapi.Registrar) error {
 			app := r.App()
 			r.Watch("templates", core.TemplatesPath(app.ConfigDir))
+			r.WatchServers("templates", func(s core.ServerRecord) string { return s.LastTemplate })
 			r.Handle(http.MethodGet, "/list", func(w http.ResponseWriter, _ *http.Request) {
 				names, err := app.ListTemplates()
 				if err != nil && !errors.Is(err, fs.ErrNotExist) {

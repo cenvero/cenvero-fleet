@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"net/http"
 	"os"
@@ -90,6 +91,21 @@ func (r *Registrar) Watch(topic string, paths ...string) { r.api.events.watch(to
 // WatchNames makes the endpoint notify topic when a file appears in a folder or
 // goes, but not when one is only written again.
 func (r *Registrar) WatchNames(topic, folder string) { r.api.events.watchNames(topic, folder) }
+
+// WatchServers makes the endpoint notify topic when what about says of the servers
+// changes. Their records are written with every reading, so a list that shows
+// something of them uses this.
+func (r *Registrar) WatchServers(topic string, about func(core.ServerRecord) string) {
+	app := r.api.app
+	r.api.events.add(watchedPath{topics: []string{topic}, path: core.ServersPath(app.ConfigDir), said: func() uint64 {
+		servers, _ := app.ListServers() // one that cannot be read is not on the list either
+		h := fnv.New64a()
+		for _, server := range servers {
+			fmt.Fprintf(h, "%s\x00%s\x00", server.Name, about(server))
+		}
+		return h.Sum64()
+	}})
+}
 
 // ShowNow adds to the list of what is going on. list must not wait for a server.
 // The topic for it is one of those that stand for "now" too (see follows).

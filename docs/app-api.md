@@ -1807,7 +1807,7 @@ appapi.Extension{
 apply the command policy, `Failed` answers with an error.
 
 `Watch` looks at files, or at all of a folder. `WatchNames` only at which files a folder has: the records of the servers are written with every reading, so a list
-that shows their names uses that.
+that shows their names uses that. `WatchServers` asks what a list shows of each record, for one that shows more.
 
 `Registrar.Notify` reports a change made in the daemon itself, `Registrar.Context` ends when the daemon stops, and
 `Registrar.FleetCommand` builds a fleet command whose audit entries name the app. `appapi.WriteError`, `ReadJSON` and
