@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -118,6 +119,68 @@ func TestBackupsBySchedule(t *testing.T) {
 	}
 	if _, err := os.Stat(byHand.File); !errors.Is(err, os.ErrNotExist) || len(backupsOf(t, app).Backups) != 2 {
 		t.Errorf("not deleted: %v", err)
+	}
+}
+
+// The list of backups comes along when a controller is restored from one, and can
+// say anything. Nothing but Fleet's own backups is deleted for it.
+func TestTheScheduleDeletesOnlyBackups(t *testing.T) {
+	app := newBootstrapTestApp(t)
+	folder := t.TempDir()
+	if err := app.SetBackupSchedule("day", 1, folder); err != nil {
+		t.Fatal(err)
+	}
+	made, err := app.MakeBackup(t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backup, err := os.ReadFile(made.File)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-30 * 24 * time.Hour)
+	write := func(name string, data []byte) string {
+		file := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(file, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
+	keep := []string{
+		write("letter.txt", []byte("dear")),                          // neither
+		write("fleet-backup-20260102-030405.tar.gz", []byte("dear")), // only the name
+		write("my-only-copy.tar.gz", backup),                         // only the content
+		write("fleet-backup-20260102-030405.tar.gz.old", backup),     // nearly
+	}
+	gone := write("fleet-backup-20260102-030405-2.tar.gz", backup)
+	if err := changeBackups(app.ConfigDir, func(index *BackupIndex) error {
+		for _, file := range append(slices.Clone(keep), gone) {
+			index.Backups = append(index.Backups, BackupRecord{File: file, Created: old, Scheduled: true})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := helperBackup(context.Background(), app); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range keep {
+		if _, err := os.Stat(file); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := os.Stat(gone); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the old backup of the schedule: %v", err)
+	}
+	// Nor when somebody asks for it by what the list says.
+	if err := app.RemoveBackup(keep[0]); err == nil {
+		t.Error("a letter was deleted")
+	}
+	if err := app.RemoveBackup(keep[2]); err != nil { // whatever its name
+		t.Error(err)
+	}
+	if _, err := os.Stat(keep[0]); err != nil {
+		t.Error(err)
 	}
 }
 
