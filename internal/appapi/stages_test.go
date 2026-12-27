@@ -21,6 +21,7 @@ import (
 	"github.com/cenvero/fleet/internal/tasks"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/internal/update"
+	"github.com/cenvero/fleet/internal/webui"
 )
 
 // awaitStages follows a stream of stages. It returns each change as
@@ -243,6 +244,36 @@ func TestUpdateStages(t *testing.T) {
 	steps, end = h.awaitStages(t, path, start())
 	if !end.OK || steps[len(steps)-1] != "install done: Installed" {
 		t.Errorf("without agents: %q, %+v", steps, end)
+	}
+}
+
+// Where a package manager has installed fleet, nothing begins, and the answer has
+// the command that updates it.
+func TestUpdateWhereAPackageManagerHasInstalledFleet(t *testing.T) {
+	t.Parallel()
+	for _, manager := range []core.InstallManager{core.InstallManagerHomebrew, core.InstallManagerWinGet} {
+		h := newHarness(t)
+		h.installedBy = func() core.InstallManager { return manager }
+		h.app.ControllerUpdater = func(context.Context, update.ApplyOptions) (update.ApplyResult, error) {
+			t.Error("fleet updated itself")
+			return update.ApplyResult{}, nil
+		}
+		code, body := h.do(t, "POST", "/api/app/updates/apply", nil)
+		var answer struct{ Error webui.AppError }
+		if err := json.Unmarshal(body, &answer); err != nil {
+			t.Fatal(err)
+		}
+		if e := answer.Error; code != 409 || e.Code != "managed" || !strings.Contains(e.Message, manager.DisplayName()) || e.Hint != manager.UpgradeCommand() {
+			t.Errorf("%s: %d %s", manager, code, body)
+		}
+		got := want[struct {
+			ManagedBy string `json:"managed_by"`
+			Command   string `json:"command"`
+			CanApply  bool   `json:"can_apply"`
+		}](t, h, "GET", "/api/app/updates", nil)
+		if got.ManagedBy != manager.DisplayName() || got.Command != manager.UpgradeCommand() || got.CanApply {
+			t.Errorf("%s: %+v", manager, got)
+		}
 	}
 }
 

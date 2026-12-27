@@ -340,7 +340,7 @@ func (a *API) handleUpdates(w http.ResponseWriter, r *http.Request) {
 		core.UpdateAvailable(a.app.ConfigDir, cfg.ManifestURL, cfg.Updates.Channel, cfg.Updates.Policy)
 	}
 	known := core.ReadKnownUpdate(a.app.ConfigDir)
-	manager := core.RuntimeInstallManager()
+	manager := a.installedBy()
 	out := struct {
 		Current   string    `json:"current"`
 		Latest    string    `json:"latest,omitempty"`

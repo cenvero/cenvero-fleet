@@ -310,6 +310,7 @@ type API struct {
 	times   taskTimes
 	// adding and updating follow servers/add and updates/apply.
 	adding, updating *stageHub
+	installedBy      func() core.InstallManager
 
 	features    []string
 	extensions  []Extension
@@ -320,7 +321,7 @@ type API struct {
 
 // New builds the API. What it starts ends with ctx.
 func New(ctx context.Context, opts Options) *API {
-	a := &API{ctx: ctx, opts: opts, app: opts.App, web: opts.Web}
+	a := &API{ctx: ctx, opts: opts, app: opts.App, web: opts.Web, installedBy: core.RuntimeInstallManager}
 	a.events = newEvents(ctx, opts.App.ConfigDir)
 	a.audit = newEventLog(core.AuditLogPath(opts.App.ConfigDir))
 	a.uses.scan = logs.NewAuditScanner(core.AuditLogPath(opts.App.ConfigDir))
