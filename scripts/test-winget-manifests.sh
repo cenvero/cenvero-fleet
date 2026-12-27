@@ -120,4 +120,25 @@ if "${ROOT_DIR}/scripts/generate-winget-manifests.sh" \
   exit 1
 fi
 
+# The Windows app is a package of its own, made from its installers.
+mkdir -p "${TMP_DIR}/setup"
+printf 'x64\n' >"${TMP_DIR}/setup/Fleet-1.2.3-setup-x64.exe"
+printf 'arm64\n' >"${TMP_DIR}/setup/Fleet-1.2.3-setup-arm64.exe"
+app_manifests() { "${ROOT_DIR}/scripts/generate-winget-app-manifests.sh" "$1" "${TMP_DIR}/setup/$2" "${TMP_DIR}/setup/$3" "${TMP_DIR}/app" 2026-09-05 >/dev/null 2>&1; }
+app_manifests v1.2.3 Fleet-1.2.3-setup-x64.exe Fleet-1.2.3-setup-arm64.exe
+app_installer="${TMP_DIR}/app/Cenvero.FleetApp.installer.yaml"
+[ "$(grep -c '^PackageVersion: 1\.2\.3$' "${TMP_DIR}"/app/*.yaml | grep -c ':1$')" -eq 3 ]
+for architecture in x64 arm64; do
+  grep -Fx "    InstallerUrl: https://github.com/cenvero/cenvero-fleet/releases/download/app-v1.2.3/Fleet-1.2.3-setup-${architecture}.exe" "${app_installer}" >/dev/null
+done
+[ "$(grep -Ec '^    InstallerSha256: [0-9A-F]{64}$' "${app_installer}")" -eq 2 ]
+# The installer and the updater of the app know its entry under installed apps by the same name.
+app_id="$(sed -n "s/^ProductCode: '\(.*\)_is1'\$/\1/p" "${app_installer}")"
+grep -F "AppId={${app_id}" "${ROOT_DIR}/apps/windows/installer/Fleet.iss" >/dev/null
+grep -F "${app_id}_is1" "${ROOT_DIR}/internal/appswap/installed_windows.go" >/dev/null
+if app_manifests v1.2.3-beta.1 Fleet-1.2.3-setup-x64.exe Fleet-1.2.3-setup-arm64.exe || app_manifests v1.2.3 Fleet-1.2.3-setup-arm64.exe Fleet-1.2.3-setup-x64.exe; then
+  echo "WinGet manifests of the app were made from the wrong files" >&2
+  exit 1
+fi
+
 echo "WinGet manifest generation checks passed"

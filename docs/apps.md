@@ -25,9 +25,10 @@ You need macOS 26 or newer (Apple or Intel processor), or Windows 10 version 200
 1. Get the app from the project's [releases on GitHub](https://github.com/cenvero/cenvero-fleet/releases).
    Its releases have a tag that begins with `app-v`.
    - **Mac:** open `Fleet-<version>.dmg` and drag Fleet to Applications.
-   - **Windows:** unpack `fleet-app_<version>_windows_amd64.zip` (`arm64` for ARM) into a folder of your own,
-     and start `FleetApp.exe`. The app is not signed with a certificate for Windows yet, so Windows
-     can warn about an unknown publisher.
+   - **Windows:** start `Fleet-<version>-setup-x64.exe` (`arm64` for ARM) and choose **Install**. It is only for
+     you, needs no administrator, and brings all it needs. Fleet is in the Start menu afterwards. The app is not
+     signed with a certificate for Windows yet, so Windows can say that it protected your PC. Then choose
+     **More info**, **Run anyway**, if you have the file from the page above.
 2. If the controller is not on the computer yet, the app offers **Install Fleet**. It downloads the
    current release, checks both of its signatures (proof that the project made it), and puts it into
    `/usr/local/bin` if you may write there, otherwise into `.local/bin` in your home folder. It never asks for
@@ -37,6 +38,17 @@ You need macOS 26 or newer (Apple or Intel processor), or Windows 10 version 200
 
 If the controller is there already, the app uses it, with all your servers. It looks where Homebrew,
 WinGet and the installers put it. If it was installed but never set up, the button is **Set up Fleet**.
+
+### Other ways on Windows
+
+- **Without an installer:** unpack `fleet-app_<version>_windows_amd64.zip` (`arm64` for ARM) into a folder of your own,
+  and start `FleetApp.exe`. It updates itself there, too.
+- **On many PCs:** `Fleet-<version>-setup-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART` asks nothing. Run it as the
+  user who gets the app. An open app ends and comes back. The status is 0 when it worked; nothing is changed when
+  the app has work that is not saved, or when a newer version is installed (`/ALLOWOLDER` installs the older one).
+- **Removing it:** Windows *Settings*, *Apps*, *Installed apps*, **Fleet**, *Uninstall*. Only the app goes: the controller, its
+  configuration and your servers stay as they are. It asks whether the app's own settings go, too. Without questions:
+  `"%LOCALAPPDATA%\Programs\FleetApp\uninstall\unins000.exe" /VERYSILENT`, with `/DELETESETTINGS` for the settings.
 
 ## Adding a server
 
@@ -327,7 +339,7 @@ The app keeps no keys, no passwords and no list of your servers. All of that is 
 
 On Windows the settings also have the problems you asked to be reminded of later, which name their servers.
 
-To remove everything: delete the app and these files. `fleet self-uninstall` removes the controller with all it
+To remove everything: delete the app and these files; on Windows, [uninstall it](#other-ways-on-windows). `fleet self-uninstall` removes the controller with all it
 knows. Remove your servers from Fleet first, or their agents stay on them.
 
 ## Why the connection is safe
@@ -375,7 +387,8 @@ programs may use it as well.
 | **A server does not answer** | Is it switched on, and is port 2222 open for you? Try *Reconnect*. The server may still work for others: only Fleet can't see it |
 | **Adding a server stops at "Signing in"** | Check address, user, port and key. Try the same with `ssh` in a terminal |
 | **Adding a server stops at "Waiting for its first answer"** | A firewall, often the provider's, blocks port 2222 |
-| **A terminal does not open** | See [Terminal](#terminal): the server calls home, or there is a rule for commands. On Windows, terminals also need Microsoft Edge WebView2 |
+| **A terminal does not open** | See [Terminal](#terminal): the server calls home, or there is a rule for commands. On Windows, terminals also need Microsoft Edge WebView2, which some PCs with Windows 10 don't have: [get it from Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/consumer/) |
+| **"Fleet is still open"** when you install or remove the app | It waits for your answer about changes that are not saved. Answer it, or choose *Quit* at its icon in the notification area |
 | **The app can't update itself** (Windows) | You may not change the folder it is in. Move it to a folder of your own |
 | **A setting has no effect** | *Measure servers* and *Where servers that call home reach Fleet* count after `fleet stop`; the app starts the controller again |
 

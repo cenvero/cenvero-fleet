@@ -281,9 +281,11 @@ The weekly `resign-manifest` job in `release.yml` renews the manifest's 30 days 
 
 The [apps](apps.md) have versions of their own. The tag `app-v1.2.3` starts `release-apps.yml`, which builds the Mac app and the Windows app, signs every archive twice like fleet's, publishes them, and adds them to the same signed manifest as `app_channels` and `apps`. Nothing about fleet changes, and a release of fleet changes nothing about the apps. The channel follows from the tag by the same rule (`app-v1.2.3-beta.1` is a beta).
 
-A stable Mac app must be signed with a Developer ID and notarized by Apple, or macOS refuses to open it. That needs these secrets in the `release` environment: `APPLE_CERTIFICATE` (the certificate as a base64 `.p12`), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_NOTARY_KEY` (the text of an App Store Connect `.p8` key), `APPLE_NOTARY_KEY_ID` and `APPLE_NOTARY_ISSUER`. The Windows app has no code signing certificate yet, so Windows warns about an unknown publisher when it is first started.
+A stable Mac app must be signed with a Developer ID and notarized by Apple, or macOS refuses to open it. That needs these secrets in the `release` environment: `APPLE_CERTIFICATE` (the certificate as a base64 `.p12`), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_NOTARY_KEY` (the text of an App Store Connect `.p8` key), `APPLE_NOTARY_KEY_ID` and `APPLE_NOTARY_ISSUER`. The Windows app has no code signing certificate yet, so Windows warns about an unknown publisher when it is first started. The workflow signs it as soon as one is configured (`apps/windows/scripts/sign.ps1`): it uses Microsoft's signing service with `ARTIFACT_SIGNING_ENDPOINT`, `ARTIFACT_SIGNING_ACCOUNT`, `ARTIFACT_SIGNING_PROFILE`, `AZURE_TENANT_ID` and `AZURE_CLIENT_ID` in the same environment. With the variable `WINDOWS_SIGNING_REQUIRED` set to `true` a stable version without a signature is stopped. A signed app accepts only updates of the same publisher.
 
-Release fleet before the first app: *Install Fleet* in an app installs the newest stable fleet, and that one has to know the command `fleet app`, which v2.7.0 and older do not. For a beta tag of the apps use the form `app-v1.2.3-beta.1`: the scripts that build the Windows app refuse `-rc.1` and `-alpha.1`.
+People download the disk image and the installers (`Fleet-1.2.3.dmg`, `Fleet-1.2.3-setup-x64.exe`, `Fleet-1.2.3-setup-arm64.exe`). The apps update themselves with the zip archives, so only those have the project's two signatures and are in the manifest; all of them have a build provenance record.
+
+Release fleet before the first app: *Install Fleet* in an app installs the newest stable fleet, and that one has to know the command `fleet app`, which v2.7.0 and older do not.
 
 ## Practical Release Sequence
 
