@@ -13,7 +13,7 @@ fleet skill list        # show targets and where they install
 
 Flags: `--dir` (override the install directory), `--print` (print instead of writing).
 
-Re-running an install just **overwrites** the existing files (no `--force`, no error) and prints where they went and a reminder to restart Claude — so you can refresh the integration any time. After installing the Claude target, **restart Claude (or launch `claude`) and type `/fleet`**: the agent runs `fleet context`, learns the whole CLI, and operates your fleet for the rest of the session (until the context is compacted).
+Run an install again at any time to refresh the integration: it replaces the files and prints where they are. When you have changed one of them, your version stays next to it as `<file>.fleet-backup-<time>`. An `AGENTS.md` that is already there keeps its content; Fleet's section is added once. After installing the Claude target, **restart Claude (or launch `claude`) and type `/fleet`**: the agent runs `fleet context`, learns the whole CLI, and operates your fleet for the rest of the session (until the context is compacted).
 
 The installed skill is deliberately tiny. It does not hard-code a command list (which would go stale); it tells the agent to run `fleet context` first.
 
@@ -72,7 +72,8 @@ documented in [Operations → Operating Safely and Unattended](operations.md#ope
 
 - **Scope the credential** — run inside a token's scope with `--token <id>` / `FLEET_TOKEN`; the
   controller denies out-of-scope calls and fails closed. Running commands counts as destructive, so a
-  token for `exec` needs `--destructive` when you create it.
+  token for `exec` needs `--destructive` when you create it. Let it end by itself with `--expires 30d`;
+  `--kind agent` marks it in lists.
 - **Never inline secrets** — `fleet secret set <name>`, then `fleet exec ... --secret VAR=@name`;
   exact copies of the value are masked in the output and the audit log. That guards against accidents:
   a command that encodes or splits the value still shows it.

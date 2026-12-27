@@ -92,6 +92,13 @@ The check is cached, so it never hammers the CDN, and it is skipped entirely for
 
 WinGet does not run background package upgrades merely because its source metadata refreshes. For unattended controller upgrades, schedule `winget upgrade --id Cenvero.Fleet --exact --source winget --silent --accept-source-agreements --accept-package-agreements --disable-interactivity` under the same Windows user that installed the portable package. Stop any long-running `fleet daemon` process first so the in-use executable can be replaced.
 
+### The apps update separately
+
+The [Mac and Windows apps](apps.md#the-two-updates) have versions and updates of their own. An app looks once a day in the same signed manifest and shows a new version in its settings; it installs one only when you ask. It
+checks both signatures of the archive, and nothing can turn that off. *Update Fleet* in an app does what `fleet update apply` does.
+
+The apps follow the stable channel only. A beta of an app doesn't offer the next beta.
+
 ## Signature and Integrity Model
 
 The release design uses:
@@ -275,6 +282,8 @@ The weekly `resign-manifest` job in `release.yml` renews the manifest's 30 days 
 The [apps](apps.md) have versions of their own. The tag `app-v1.2.3` starts `release-apps.yml`, which builds the Mac app and the Windows app, signs every archive twice like fleet's, publishes them, and adds them to the same signed manifest as `app_channels` and `apps`. Nothing about fleet changes, and a release of fleet changes nothing about the apps. The channel follows from the tag by the same rule (`app-v1.2.3-beta.1` is a beta).
 
 A stable Mac app must be signed with a Developer ID and notarized by Apple, or macOS refuses to open it. That needs these secrets in the `release` environment: `APPLE_CERTIFICATE` (the certificate as a base64 `.p12`), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_NOTARY_KEY` (the text of an App Store Connect `.p8` key), `APPLE_NOTARY_KEY_ID` and `APPLE_NOTARY_ISSUER`. The Windows app has no code signing certificate yet, so Windows warns about an unknown publisher when it is first started.
+
+Release fleet before the first app: *Install Fleet* in an app installs the newest stable fleet, and that one has to know the command `fleet app`, which v2.7.0 and older do not. For a beta tag of the apps use the form `app-v1.2.3-beta.1`: the scripts that build the Windows app refuse `-rc.1` and `-alpha.1`.
 
 ## Practical Release Sequence
 
