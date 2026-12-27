@@ -2,7 +2,8 @@ name: installer-smoke
 
 on:
   push:
-    branches: ["**"]
+    # On a branch that ends in -test one app is tried, with a workflow of its own.
+    branches: ["**", "!*-test"]
   pull_request:
     branches: [main]
   workflow_dispatch:

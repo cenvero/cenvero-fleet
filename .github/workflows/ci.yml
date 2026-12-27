@@ -2,7 +2,8 @@ name: ci
 
 on:
   push:
-    branches: ["**"]
+    # On a branch that ends in -test one app is tried, with a workflow of its own.
+    branches: ["**", "!*-test"]
     # The apps have a workflow of their own (apps.yml).
     paths-ignore: ["apps/**", ".github/workflows/apps.yml", ".github/workflows/apps-windows.yml"]
   pull_request:

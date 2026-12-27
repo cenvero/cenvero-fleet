@@ -2,7 +2,8 @@ name: apps
 
 on:
   push:
-    branches: ["**"]
+    # On a branch that ends in -test one app is tried, with a workflow of its own.
+    branches: ["**", "!*-test"]
     # The live test uses the daemon, too.
     paths: ["apps/mac/**", ".github/workflows/apps.yml", "internal/appapi/**", "internal/appsock/**", "internal/ansible/**", "docs/ansible-api.md", "internal/webui/**", "docs/app-api.md"]
   pull_request:
