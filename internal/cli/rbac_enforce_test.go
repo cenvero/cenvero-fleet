@@ -1097,7 +1097,7 @@ func TestSSHRefusedUnderCmdPolicy(t *testing.T) {
 	// With NO cmd-policy, ssh must not be refused for a policy reason (the refusal
 	// message is specific to the policy gate).
 	out, _ := run("ssh", "web-01")
-	if strings.Contains(out, "cannot be command-policy-constrained") {
+	if strings.Contains(out, "nobody could check what is typed") {
 		t.Errorf("ssh was policy-refused with no cmd-policy configured: %q", out)
 	}
 	assertPastRBAC(t, "ssh web-01 without a cmd-policy", out)
@@ -1114,7 +1114,7 @@ func TestSSHRefusedUnderCmdPolicy(t *testing.T) {
 	if code == 0 {
 		t.Errorf("ssh ran despite a configured cmd-policy (bypass!); output: %q", out)
 	}
-	if !strings.Contains(out, "cannot be command-policy-constrained") {
+	if !strings.Contains(out, "nobody could check what is typed") {
 		t.Errorf("ssh refusal %q does not explain the cmd-policy interactive-shell denial", out)
 	}
 }

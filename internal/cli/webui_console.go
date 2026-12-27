@@ -632,6 +632,11 @@ func webTerminalLauncher(configDir, tokenID string) webui.TerminalLauncher {
 		if configDir == "" {
 			return nil, errors.New("the controller config dir is unknown")
 		}
+		// The child looks again. Said before it starts, the refusal is an answer
+		// rather than the output of a terminal that has ended.
+		if err := refuseSSHUnderCmdPolicy(configDir); err != nil {
+			return nil, err
+		}
 		exe, err := os.Executable()
 		if err != nil {
 			return nil, fmt.Errorf("locate the fleet binary: %w", err)

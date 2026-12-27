@@ -31,6 +31,12 @@ import (
 // must use exec.CommandContext(ctx, …) so the session can be ended.
 type TerminalLauncher func(ctx context.Context, server string) (*exec.Cmd, error)
 
+// TerminalBlockedError is the launcher's refusal because of a rule of the
+// controller: Message says why, Hint what somebody can do.
+type TerminalBlockedError struct{ Message, Hint string }
+
+func (e *TerminalBlockedError) Error() string { return e.Message + ". " + e.Hint }
+
 // SetTerminal enables the Terminal view.
 func (s *Server) SetTerminal(launch TerminalLauncher) {
 	if launch == nil {
@@ -118,9 +124,7 @@ type termSession struct {
 }
 
 // Audit actions of the Terminal view: a session that started, one that was
-// refused, and how and when a started one ended. `fleet ssh` itself writes no
-// entry, so a session it refuses (a command policy) shows as one that ended at
-// once with a non-zero exit.
+// refused, and how and when a started one ended.
 const (
 	auditTermOpened  = "webui.terminal"
 	auditTermRefused = "webui.terminal.refused"
@@ -409,6 +413,17 @@ func (s *Server) handleTermOpen(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithCancel(base) // #nosec G118 -- session lifetime outlives the request by design
 	cmd, err := h.launch(ctx, server)
+	var blocked *TerminalBlockedError
+	if errors.As(err, &blocked) {
+		cancel()
+		s.auditTerminalRefused(server, "command policy")
+		if s.forApp {
+			WriteAppError(w, http.StatusForbidden, AppError{Code: "blocked", Message: blocked.Message, Hint: blocked.Hint})
+		} else {
+			writeJSONStatus(w, http.StatusForbidden, map[string]string{"error": blocked.Error(), "code": "blocked"})
+		}
+		return
+	}
 	if err != nil {
 		cancel()
 		s.auditTerminalRefused(server, "launcher refused")

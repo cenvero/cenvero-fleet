@@ -1769,6 +1769,11 @@ Answer: `{"run": {...}}` as below. `stdin` only for commands that have `stdin`. 
 `?server=NAME&cols=120&rows=32`. Opens a shell through `fleet ssh`. Answer: `{"session": {...}}`. Only servers in direct mode (400); 429 `busy`
 beyond 8; 501 `unsupported`.
 
+403 `blocked` while the user has any rule for commands (`rules/list`), whether it is one for what never runs or for what asks first: what is
+typed in a shell cannot be checked, so none is opened, for any server, and nothing lifts that but taking all rules away. `message` says why and
+`hint` what one can do instead. The same goes for `fleet ssh`, for `s` in `fleet dashboard` and for the Terminal view of `fleet console`. A shell
+that is open already stays open when a rule is added. When the file with the rules is damaged, it is `blocked` as well.
+
 The app is the terminal: like xterm it has to answer what programs ask it. `fleet ssh` itself asks for the background
 colour (`ESC ] 11 ; ? ESC \`) and the cursor position (`ESC [ 6 n`) when it starts. Without an answer it waits up to 5
 seconds, and what is typed meanwhile can be lost.

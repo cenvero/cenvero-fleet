@@ -39,6 +39,7 @@ import (
 	"github.com/cenvero/fleet/internal/tui"
 	"github.com/cenvero/fleet/internal/update"
 	"github.com/cenvero/fleet/internal/version"
+	"github.com/cenvero/fleet/internal/webui"
 	"github.com/cenvero/fleet/pkg/proto"
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
@@ -5557,18 +5558,24 @@ func sshEndedExitCode(err error) int {
 // so a configured deny/confirm policy — the operator's intent to constrain what
 // may run — must not be bypassable by opening a shell. A MISSING policy allows ssh
 // (returns nil); a CORRUPT policy fails closed (refuses) via the fail-closed load.
+// The refusal is a *webui.TerminalBlockedError, for the terminals of the console
+// and the apps.
 func refuseSSHUnderCmdPolicy(configDir string) error {
 	policy, err := loadCmdPolicyOrFailClosed(configDir)
 	if err != nil {
-		return err
+		return &webui.TerminalBlockedError{Message: "No shell is opened, because the rules for commands cannot be read", Hint: err.Error()}
 	}
 	if policy == nil {
 		return nil
 	}
-	if len(policy.DenyPatterns()) > 0 || len(policy.ConfirmPatterns()) > 0 {
-		return fmt.Errorf("refusing to open an interactive shell: a cmd-policy is configured and `ssh` cannot be command-policy-constrained (use `fleet exec`/`guard`, which are gated)")
+	deny, confirm := len(policy.DenyPatterns()), len(policy.ConfirmPatterns())
+	if deny+confirm == 0 {
+		return nil
 	}
-	return nil
+	return &webui.TerminalBlockedError{
+		Message: fmt.Sprintf("No shell is opened while there are rules for commands (%d that never run, %d that ask first), because nobody could check what is typed in it", deny, confirm),
+		Hint:    "Run single commands instead (`fleet exec`), which are checked. `fleet cmd-policy show` lists the rules; without any, shells open again.",
+	}
 }
 
 func newRecoverCommand(configDir *string) *cobra.Command {

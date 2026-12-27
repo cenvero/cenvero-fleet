@@ -971,7 +971,10 @@ fleet approve <id>                             # review, confirm and run it; or:
 
 A pattern matches anywhere in the command, whatever its spacing and quoting. The policy covers `exec`,
 `job run`, `cron add`, `guard` (with its `--revert-cmd`), playbook steps of every kind and `chmod` from the file
-managers, and while one is set `fleet ssh` is refused. For `--script` and `--stdin` it also looks at the
+managers. While there is any pattern, of either kind, no shell is opened: `fleet ssh`, `s` in `fleet dashboard`, the
+Terminal view of `fleet console` and the terminals of the apps are refused for every server, since what is typed in a shell cannot
+be checked. Run single commands with `fleet exec`, or clear both lists (`fleet cmd-policy set deny ''`, and the same for
+`confirm`) to open shells again. For `--script` and `--stdin` it also looks at the
 text of the script and of the input, as `--guard` does.
 
 **It is a guard rail against mistakes, not a security boundary.** The controller checks it before it
