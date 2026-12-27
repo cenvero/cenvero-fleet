@@ -131,11 +131,11 @@ or older. If something is missing afterwards, restore the backup from step 1.
 - **Limits for alerts.** `[alerts.cpu]`, `[alerts.memory]` and `[alerts.disk]` in `config.toml` say from how many percent
   on Fleet warns.
 - **Backups by schedule.** `fleet backup schedule day` (or `week`, `off`, `--keep`, `--folder`) has backups made by themselves, with
-  the newest ones kept. The Mac app has the same setting.
+  the newest ones kept. The apps have the same setting.
 - **More settings for `fleet config set`:** `metrics-interval`, `agent-port`, `update-policy`, `update-channel`,
   `transfer-streams`, `listen-address` and `app.enabled`. A running daemon follows most changes of
   `config.toml` without a restart.
-- **A server behind a firewall in one line.** The Mac app makes a line to paste on a Linux server. It
+- **A server behind a firewall in one line.** The apps make a line to paste on a Linux server. It
   installs the agent, which then connects to your computer.
 
 ### Changed

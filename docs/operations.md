@@ -520,7 +520,7 @@ An alert opens when a reading reaches a limit:
 | Memory | 85% | 95% |
 | Disk | 85% | 95% |
 
-Change them in `config.toml` (`fleet config edit`) or, in the Mac app, under Settings, *Warnings*. What you leave out
+Change them in `config.toml` (`fleet config edit`) or, in the apps, under Settings, *Warnings*. What you leave out
 keeps the value above. A warning can't be higher than critical.
 
 ```toml

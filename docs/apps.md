@@ -12,7 +12,6 @@ You need no account. Nothing about your servers goes to anybody else, unless you
 - [The window](#the-window), [what the signs mean](#what-the-signs-mean) and [the pages](#the-pages), one by one
 - [Search and keyboard](#search-and-keyboard)
 - [Settings](#settings) and [the two updates](#the-two-updates)
-- [What is only in the Mac app so far](#what-is-only-in-the-mac-app-so-far)
 - [What the app stores](#what-the-app-stores) and [why the connection is safe](#why-the-connection-is-safe)
 - [Logs](#logs) and [when something does not work](#when-something-does-not-work)
 
@@ -63,14 +62,13 @@ If a firewall stands before the server, port 2222 has to be open for your comput
 ### A server behind a firewall
 
 A computer in a shop or at home often can't be reached from outside. Then the server connects to
-your computer instead, so nothing has to be opened in its firewall. (In the Mac app. On Windows,
-[use the command line](transport-modes.md#reverse-mode).)
+your computer instead, so nothing has to be opened in its firewall.
 
 1. Fleet has to accept such connections. In Settings, *Fleet*, set *Where servers that call home reach
    Fleet* to `0.0.0.0:9443`. This counts after the controller has started again: run `fleet stop`
    in a terminal, and the app starts it again by itself.
 2. Choose **Add a server**, *It is behind a firewall*. Enter a name and the address at which the server finds this
-   Mac. If this Mac is behind a router, that is the router's address, and the router has to pass port 9443 on.
+   computer. If it is behind a router, that is the router's address, and the router has to pass port 9443 on.
 3. **Make the code.** Copy the line into a terminal on the server. It asks for the code there. The server needs
    Linux with systemd, and root or `sudo`.
 4. The app says when the server has connected.
@@ -262,9 +260,7 @@ closes. Anything with consequences still asks first.
 |---|---|---|
 | ⌘K | Ctrl+K | Search |
 | ⌘N | Ctrl+N | Add a server |
-| ⌘1 to ⌘5 | Ctrl+1 to Ctrl+5 | Overview, Servers, Activity, Updates, Approvals |
-| ⌘6 to ⌘9 | | Terminal, Files, Tunnels, Automation |
-| | Ctrl+6 | Automation |
+| ⌘1 to ⌘9 | Ctrl+1 to Ctrl+9 | Overview, Servers, Activity, Updates, Approvals, Terminal, Files, Tunnels, Automation |
 | ⌘[ and ⌘] | Alt+Left and Alt+Right | Back and forward |
 | ⌘+, ⌘−, ⌘0 | Ctrl++, Ctrl+−, Ctrl+0 | Larger, smaller, usual size |
 | ⌥⌘I | | Show or hide the details |
@@ -284,19 +280,17 @@ Delete deletes, F5 reads the folder again, Backspace goes back and Ctrl+C copies
 
 ## Settings
 
-On the Mac (⌘,), Settings has these parts:
+Settings (⌘, on the Mac) has these parts:
 
 | Part | What it is for |
 |---|---|
-| **General** | Light or dark, text size, notifications on this Mac, the menu bar, opening at login |
+| **General** | Light or dark, text size, notifications on this computer, opening at login, and the menu bar (Mac) or the notification area (Windows, where closing the window leaves the app there) |
 | **Notifications** | Messages to a chat channel or your own program, also while the app is closed (`fleet notify`) |
 | **Warnings** | From how many percent of processor, memory and disk Fleet warns, and how often it says so again |
 | **Backup** | Copies of everything the controller knows, daily or weekly. **Whoever has such a file can sign in to your servers**, so keep it safe |
 | **Updates** | [Both updates](#the-two-updates), and whether the agents update by themselves |
-| **AI helpers** | Teaches coding agents on this Mac to use Fleet (`fleet skill`) |
+| **AI helpers** | Teaches coding agents on this computer to use Fleet (`fleet skill`) |
 | **Fleet** | The controller's own settings, the same as [`fleet config set`](configuration-and-storage.md#settings-you-can-change-with-a-command) |
-
-On Windows, Settings has the look, the text size, notifications, the notification area (closing the window leaves the app there), and both updates.
 
 **To restore a backup**, stop the controller and run one command in a terminal. The app starts the controller again, so quit the app first:
 
@@ -320,21 +314,6 @@ is safe against quantum computers. Neither accepts an older version in the place
 [Releases and Updates](releases-and-updates.md).
 
 The updates of your servers' own software are something else. They are on the page [Updates](#updates).
-
-## What is only in the Mac app so far
-
-On Windows, use the command line for these:
-
-| In the Mac app | On Windows |
-|---|---|
-| Adding a server behind a firewall | `fleet server add shop-pc unknown --mode reverse`, see [Reverse Mode](transport-modes.md#reverse-mode) |
-| Notifications to a chat or program | `fleet notify add` |
-| Limits for warnings | `[alerts]` in `config.toml`, see [Alerts](operations.md#alerts) |
-| Backups | `fleet backup`, `fleet backup schedule` |
-| Updating agents | `fleet sync-agent` |
-| Scripts and templates | `fleet automation`, `fleet template` |
-| AI helpers | `fleet skill` |
-| Settings of the controller | `fleet config set` |
 
 ## What the app stores
 
