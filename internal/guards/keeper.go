@@ -212,13 +212,29 @@ func (k *Keeper) watch(rec core.GuardRecord, w *watch) {
 	until := rec.CreatedAt.Add(rec.After())
 	pause := k.times.FirstPause
 	for {
-		now, ok := k.store.Get(rec.ID)
-		if !ok || now.Status != core.GuardPending {
+		now, ok, err := k.store.Look(rec.ID)
+		if err == nil && (!ok || now.Status != core.GuardPending) {
 			return
 		}
-		state, age, aged, err := k.look(rec)
+		var state core.GuardHostState
+		var age time.Duration
+		var aged bool
+		if err == nil {
+			state, age, aged, err = k.look(rec)
+		}
 		if k.ctx.Err() != nil {
 			return
+		}
+		if status := afterLook(state); err == nil && status != "" {
+			err = k.store.Update(rec.ID, func(r *core.GuardRecord) {
+				if r.Status == core.GuardPending { // nobody decided meanwhile
+					r.Status = status
+				}
+			})
+			if err == nil {
+				k.changed()
+				return
+			}
 		}
 		wait := pause
 		if err != nil {
@@ -229,15 +245,6 @@ func (k *Keeper) watch(rec core.GuardRecord, w *watch) {
 			}
 		} else {
 			pause = k.times.FirstPause
-			if status := afterLook(state); status != "" {
-				_ = k.store.Update(rec.ID, func(r *core.GuardRecord) {
-					if r.Status == core.GuardPending { // nobody decided meanwhile
-						r.Status = status
-					}
-				})
-				k.changed()
-				return
-			}
 			if aged {
 				until = time.Now().Add(rec.After() - age)
 				k.mu.Lock()

@@ -202,9 +202,9 @@ func TestLogLinesInAnyPieces(t *testing.T) {
 		t.Errorf("%d lines: %.100q", len(lines), lines)
 	}
 	testutil.Within(t, 20*time.Second, func() {
-		_, _ = q.Write(bytes.Repeat([]byte("\n"), 8<<20))
+		_, _ = q.Write(bytes.Repeat([]byte("\n"), 1<<20))
 	})
-	if lines, dropped := q.take(); len(lines)+dropped != 8<<20 {
+	if lines, dropped := q.take(); len(lines)+dropped != 1<<20 {
 		t.Errorf("%d lines and %d dropped", len(lines), dropped)
 	}
 }

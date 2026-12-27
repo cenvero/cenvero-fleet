@@ -125,7 +125,8 @@ func TestSettingsForTheProjectMeanTheCopy(t *testing.T) {
 	for i, line := range settings {
 		_, copied, _ := strings.Cut(f.noted("starts")[i], " in ")
 		want := copied + "/ansible.cfg " + copied + "/collections:/usr/share/ansible/collections:" + f.dir + "-other " + copied + "/roles:" + copied + " " + f.dir + "/ansible.log " + copied + "/own-tools"
-		if line != want {
+		// On a Mac the shell names the folder for temporary files by its real path.
+		if real := strings.NewReplacer("/private/var/", "/var/"); real.Replace(line) != real.Replace(want) {
 			t.Errorf("settings %q\nwant     %q", line, want)
 		}
 	}

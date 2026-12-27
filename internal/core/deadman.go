@@ -282,17 +282,23 @@ func (s *GuardStore) Put(rec GuardRecord) error {
 
 // Get returns the guard record for an id (ok=false if not found).
 func (s *GuardStore) Get(id string) (GuardRecord, bool) {
+	rec, ok, _ := s.Look(id)
+	return rec, ok
+}
+
+// Look is Get for a caller that has to tell a record that is not there from one
+// that cannot be read, such as while another process saves the file on Windows.
+func (s *GuardStore) Look(id string) (rec GuardRecord, ok bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	doc, err := s.read()
 	if err != nil {
-		return GuardRecord{}, false
+		return GuardRecord{}, false, err
 	}
-	rec, ok := doc.Guards[id]
-	if !ok || rec == nil {
-		return GuardRecord{}, false
+	if found := doc.Guards[id]; found != nil {
+		return *found, true, nil
 	}
-	return *rec, true
+	return GuardRecord{}, false, nil
 }
 
 // SetStatus updates the status of a guard record. It returns an error if the id
@@ -729,7 +735,7 @@ func (l guardLayout) stateCommand(id string) (string, error) {
 	return "if [ -d " + shellQuote(l.dir(id)) + " ]; then\n" +
 		"  fg_state=$(readlink " + shellQuote(l.claim(id)) + " 2>/dev/null)\n" +
 		"  echo \"" + guardMarkerState + "${fg_state:-" + string(GuardHostArmed) + "}\"\n" +
-		"  fg_from=$(stat -c %Y " + shellQuote(l.script(id)) + " 2>/dev/null) || exit 0\n" +
+		"  fg_from=$(stat -c %Y " + shellQuote(l.script(id)) + " 2>/dev/null || stat -f %m " + shellQuote(l.script(id)) + " 2>/dev/null) || exit 0\n" +
 		"  fg_now=$(date +%s)\n" +
 		"  if read -r fg_up fg_idle < /proc/uptime 2>/dev/null; then\n" +
 		"    fg_boot=$((fg_now - ${fg_up%%.*}))\n" +

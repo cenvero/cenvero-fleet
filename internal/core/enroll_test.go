@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -92,6 +93,9 @@ func TestANewServerGetsItsAgentFromAScript(t *testing.T) {
 		writeExecutable(t, filepath.Join(s.fakeBin, "id"), "#!/bin/sh\necho 0\n")
 		writeExecutable(t, filepath.Join(s.fakeBin, "uname"), "#!/bin/sh\necho x86_64\n")
 		writeExecutable(t, filepath.Join(s.fakeBin, "curl"), "#!/bin/sh\necho \"$*\" >> \"$HOME/curl.log\"\nwhile [ \"$1\" != -o ]; do shift; done\ncp \"$HOME/download\" \"$2\"\n")
+		if runtime.GOOS == "darwin" { // the script is for Linux, where it is always there
+			writeExecutable(t, filepath.Join(s.fakeBin, "sha256sum"), "#!/bin/sh\nexec /usr/bin/shasum -a 256 \"$@\"\n")
+		}
 		// The agent has shown the code, or not.
 		writeExecutable(t, filepath.Join(s.fakeBin, "sleep"), "#!/bin/sh\n"+enrolled+"\nexit 0\n")
 		script := e.Script

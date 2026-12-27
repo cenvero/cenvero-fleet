@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/cenvero/fleet/internal/testutil"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/internal/update"
@@ -276,6 +278,34 @@ func TestAServerThatIsAway(t *testing.T) {
 	if list, _ := k.List(); len(list) != 1 {
 		t.Errorf("a change that was not made is on the list: %+v", list)
 	}
+}
+
+// While something else saves the records they cannot be read on Windows. That
+// must not end the wait for the server.
+func TestRecordsThatCannotBeReadForAMoment(t *testing.T) {
+	h := newHost(t)
+	h.down = true
+	h.record("web-01-1", time.Hour, time.Minute, core.GuardHostFired)
+	k := h.keeper()
+	if _, err := k.List(); err != nil {
+		t.Fatal(err)
+	}
+	records := core.GuardsPath(h.app.ConfigDir)
+	good, err := os.ReadFile(records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, content := range [][]byte{[]byte("{"), good} {
+		if err := os.WriteFile(records+".new", content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := fsx.Replace(records+".new", records); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(60 * time.Millisecond) // many looks
+	}
+	h.set(func() { h.down = false })
+	h.until(k, "web-01-1", state(StateUndone))
 }
 
 func TestAChangeThatCannotGoBackIsNotMade(t *testing.T) {
