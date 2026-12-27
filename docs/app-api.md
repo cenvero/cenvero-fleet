@@ -1620,7 +1620,8 @@ The places the file manager can show.
 
 - `type`: `file`, `directory`, `symlink` or `other`; old agents leave it out. `is_symlink` is set for links. `mode & 0777` are the permission bits.
 - A name that is not valid UTF-8 also has `name_b64` and `path_b64`; such an entry can be shown but not opened by its `name`.
-- 403 `forbidden` for the controller's own config directory and key files.
+- 403 `forbidden` for the controller's own config directory, the backups of it and key files. A folder you chose for backups opens, without
+  the backups in it, but cannot be copied, moved, deleted or kept the same as a whole. The [Backups](#backups) endpoints do work with them.
 
 ### GET /api/read
 
