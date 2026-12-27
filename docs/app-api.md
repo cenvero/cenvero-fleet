@@ -1581,7 +1581,8 @@ The fleet as last seen by the daemon. It contacts no server.
   ],
   "alerts": [
     {"id": "metrics-web-02-collect-failed", "server": "web-02", "severity": "critical", "code": "metrics.collect.failed", "message": "metrics collection failed for web-02: connection refused", "created_at": "2026-12-26T09:42:00Z", "updated_at": "2026-12-26T10:00:00Z", "occurrences": 18}
-  ]
+  ],
+  "alert_limits": {"cpu": {"warning": 80, "critical": 90}, "memory": {"warning": 85, "critical": 95}, "disk": {"warning": 85, "critical": 95}}
 }
 ```
 

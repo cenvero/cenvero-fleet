@@ -9,12 +9,15 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -54,20 +57,24 @@ func TestTermHelperProcess(t *testing.T) {
 			fmt.Printf("size=%dx%d\r\n", w, h)
 		case "exit":
 			os.Exit(7)
-		case "a lot":
-			for i := range termTestLines {
-				fmt.Printf("%07d\n", i)
-			}
-			os.Exit(7)
 		default:
+			if lines, err := strconv.Atoi(strings.TrimPrefix(line, "print ")); err == nil {
+				out := bufio.NewWriterSize(os.Stdout, 4096)
+				for i := range lines {
+					fmt.Fprintf(out, "%07d%s\n", i, strings.Repeat(".", termTestLine-9))
+				}
+				_ = out.Flush()
+				os.Exit(7)
+			}
 			fmt.Printf("got:%s\r\n", line)
 		}
 	}
 	os.Exit(0)
 }
 
-// termTestLines of 9 bytes are more than every buffer on the way.
-const termTestLines = 600000
+// termTestLine is the length of the lines that the helper prints, as they arrive:
+// with "\\r\\n" at the end.
+const termTestLine = 64
 
 func newTermServer(t *testing.T) (*Server, string, *[]string) {
 	t.Helper()
@@ -228,122 +235,224 @@ func TestTerminalSessionRoundTrip(t *testing.T) {
 	}
 }
 
-// A program prints more than is kept, and exits. Whoever reads slowly, or comes back
-// later, gets every line before the end; while nobody does, the program waits.
-func TestTerminalLosesNoOutputToASlowReader(t *testing.T) {
-	s, base, _ := newTermServer(t)
-	id := openTerm(t, s, base, "web")
-	tr := followTerm(t, s, base, id)
-	tr.waitFor(t, "ready on web")
-	tr.cancel()
-	if code, body := termPost(t, s, base, "/api/term/input", url.Values{"id": {id}}, "a lot\r"); code != http.StatusNoContent {
-		t.Fatalf("input: %d %s", code, body)
-	}
-	term, _ := s.terminal.get(id)
-	held := func() (waiting int) {
-		s.terminal.mu.Lock()
-		defer s.terminal.mu.Unlock()
-		if term.state != "running" {
-			t.Fatal("the program did not wait for a reader")
-		}
-		_, sent := term.sentLocked()
-		if term.bytes > 2*maxTermScrollback+termOutputChunkMax {
-			t.Fatalf("%d bytes are kept", term.bytes)
-		}
-		return term.bytes - sent
-	}
+// termStream is a stream that is read by hand, from the socket of the apps. That
+// holds little of what a slow reader has not read; a TCP connection can hold several
+// MiB.
+type termStream struct {
+	t     *testing.T
+	body  io.ReadCloser
+	lines *bufio.Scanner
+	event string
+	after string // the position of what was read last
+}
 
-	// Each stream reads a little, more slowly than the program prints, and breaks.
+func openTermStream(t *testing.T, s *Server, id, after string) *termStream {
+	t.Helper()
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://fleet/api/term/stream?id="+id+"&after="+after, nil)
+	res, err := serveApp(t, s).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("stream: %d", res.StatusCode)
+	}
+	t.Cleanup(func() { _ = res.Body.Close() })
+	r := &termStream{t: t, body: res.Body, lines: bufio.NewScanner(res.Body), after: after}
+	r.lines.Buffer(nil, 4<<20)
+	return r
+}
+
+// read returns some output of the stream, at least limit bytes unless it ends
+// before, and whether the session has.
+func (r *termStream) read(limit int) (out string, ended bool) {
+	r.t.Helper()
 	var got strings.Builder
-	after, broken := "0", 0
-	read := func(limit int) (done bool) {
-		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-		defer cancel()
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/term/stream?id="+id+"&after="+after, nil)
-		req.Header.Set("X-Fleet-Token", s.Token())
-		res, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer res.Body.Close()
-		sc := bufio.NewScanner(res.Body)
-		sc.Buffer(nil, 4<<20)
-		event, position := "", ""
-		for size := 0; sc.Scan(); {
-			if v, ok := strings.CutPrefix(sc.Text(), "id: "); ok {
-				position = v
-			} else if v, ok := strings.CutPrefix(sc.Text(), "event: "); ok {
-				event = v
-			} else if v, ok := strings.CutPrefix(sc.Text(), "data: "); ok {
-				if event == "exit" {
-					return true
-				}
-				raw, err := base64.StdEncoding.DecodeString(v)
-				if err != nil || len(raw) > maxTermFrame {
-					t.Fatalf("an event of %d bytes, %v", len(raw), err)
-				}
-				got.Write(raw)
-				after = position
-				if size += len(raw); limit > 0 && size >= limit {
-					return false
-				}
+	position := ""
+	for r.lines.Scan() {
+		if v, ok := strings.CutPrefix(r.lines.Text(), "id: "); ok {
+			position = v
+		} else if v, ok := strings.CutPrefix(r.lines.Text(), "event: "); ok {
+			r.event = v
+		} else if v, ok := strings.CutPrefix(r.lines.Text(), "data: "); ok {
+			if r.event == "exit" {
+				return got.String(), true
 			}
-		}
-		t.Fatalf("the stream ended without the end of the session: %v", sc.Err())
-		return false
-	}
-	for ; broken < 3; broken++ {
-		if read(300 << 10) {
-			t.Fatal("it ended before everything was read")
-		}
-		// Nobody reads for a while: until the program has to wait.
-		for end := time.Now().Add(15 * time.Second); held() < maxTermScrollback; time.Sleep(5 * time.Millisecond) {
-			if time.Now().After(end) {
-				t.Fatal("the output does not go on")
+			raw, err := base64.StdEncoding.DecodeString(v)
+			if err != nil || len(raw) > maxTermFrame {
+				r.t.Fatalf("an event of %d bytes, %v", len(raw), err)
+			}
+			got.Write(raw)
+			if r.after = position; got.Len() >= limit {
+				return got.String(), false
 			}
 		}
 	}
-	if !read(0) {
-		t.Fatal("no end")
-	}
-	_, lines, _ := strings.Cut(got.String(), "a lot\r\n")
-	for i := range termTestLines {
-		line := fmt.Sprintf("%07d\r\n", i)
-		if !strings.HasPrefix(lines, line) {
-			t.Fatalf("line %d is missing: %.40q", i, lines)
+	r.t.Fatalf("the stream ended without the end of the session: %v", r.lines.Err())
+	return "", false
+}
+
+// waiting returns the state of a session and how much of its output waits.
+func waiting(s *Server, id string) (state string, unsent, kept, watchers int) {
+	term, _ := s.terminal.get(id)
+	s.terminal.mu.Lock()
+	defer s.terminal.mu.Unlock()
+	_, sent := term.sentLocked()
+	return term.state, term.bytes - sent, term.bytes, len(term.watchers)
+}
+
+func eventually(t *testing.T, what string, done func() bool) {
+	t.Helper()
+	for end := time.Now().Add(60 * time.Second); !done(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("waited too long for %s", what)
 		}
-		lines = lines[len(line):]
 	}
 }
 
-// A session that nobody reads can still be closed.
-func TestTerminalThatWaitsForAReaderCanBeClosed(t *testing.T) {
-	s, base, _ := newTermServer(t)
-	id := openTerm(t, s, base, "web")
+// startFlood starts a program that prints that many lines and exits, once a first
+// stream has been there.
+func startFlood(t *testing.T, s *Server, base string, lines int) (id string) {
+	t.Helper()
+	id = openTerm(t, s, base, "web")
 	tr := followTerm(t, s, base, id)
 	tr.waitFor(t, "ready on web")
-	tr.cancel()
-	termPost(t, s, base, "/api/term/input", url.Values{"id": {id}}, "a lot\r")
-	term, _ := s.terminal.get(id)
-	state := func() (waiting int, state string) {
-		s.terminal.mu.Lock()
-		defer s.terminal.mu.Unlock()
-		_, sent := term.sentLocked()
-		return term.bytes - sent, term.state
+	if code, body := termPost(t, s, base, "/api/term/input", url.Values{"id": {id}}, fmt.Sprintf("print %d\r", lines)); code != http.StatusNoContent {
+		t.Fatalf("input: %d %s", code, body)
 	}
-	for end := time.Now().Add(30 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		waiting, now := state()
-		if now == "exited" && waiting >= maxTermScrollback {
+	tr.cancel()
+	eventually(t, "the first stream to go", func() bool { _, _, _, n := waiting(s, id); return n == 0 })
+	return id
+}
+
+// lineEnd is how a line of a terminal ends. When the terminal is full in the middle
+// of a line ending, macOS writes the \r again when it goes on.
+var lineEnd = regexp.MustCompile(`\r+\n`)
+
+// linesOf returns the first and the last number of what a program of startFlood has
+// printed, and requires that none between them is missing. The first line and the
+// last may be cut.
+func linesOf(t *testing.T, out string) (first, last int) {
+	t.Helper()
+	out = lineEnd.ReplaceAllString(out, "\r\n")
+	if _, printed, ok := strings.Cut(out, "print "); ok { // the echo of the input
+		_, out, _ = strings.Cut(printed, "\r\n")
+	} else if i := strings.Index(out, "\r\n"); i != termTestLine-2 {
+		out = out[i+2:]
+	}
+	first = -1
+	out = out[:strings.LastIndex(out, "\r\n")+2]
+	for line := range strings.Lines(out) {
+		if len(line) != termTestLine {
+			t.Fatalf("after line %d comes %q", last, line)
+		}
+		n, err := strconv.Atoi(line[:7])
+		if err != nil || first >= 0 && n != last+1 {
+			t.Fatalf("after line %d comes %q", last, line)
+		}
+		if last = n; first < 0 {
+			first = n
+		}
+	}
+	return first, last
+}
+
+// While somebody watches, however slowly, a program that prints more than is kept
+// waits, and nothing is lost.
+func TestTerminalLosesNoOutputToASlowReader(t *testing.T) {
+	const lines = 12 << 20 / termTestLine // more than every buffer on the way
+	s, base, _ := newTermServer(t)
+	id := startFlood(t, s, base, lines)
+	r := openTermStream(t, s, id, "0")
+	eventually(t, "the program to wait", func() bool {
+		state, unsent, _, _ := waiting(s, id)
+		return state == "running" && unsent >= maxTermScrollback
+	})
+	var got strings.Builder
+	for ended := false; !ended; {
+		out := ""
+		out, ended = r.read(1 << 20)
+		got.WriteString(out)
+		if _, unsent, kept, _ := waiting(s, id); kept > unsent+2*maxTermScrollback+termOutputChunkMax {
+			t.Fatalf("%d bytes are kept that were sent", kept-unsent)
+		}
+	}
+	if first, last := linesOf(t, got.String()); first != 0 || last != lines-1 {
+		t.Errorf("got lines %d to %d of %d", first, last, lines)
+	}
+}
+
+// While nobody watches, a program goes on, however much it prints. Who comes back
+// gets the newest part of it, up to the end.
+func TestTerminalGoesOnWhileNobodyWatches(t *testing.T) {
+	const lines = 3 * maxTermUnwatched / termTestLine
+	s, base, _ := newTermServer(t)
+	id := startFlood(t, s, base, lines)
+	eventually(t, "the program to end by itself", func() bool {
+		state, unsent, _, _ := waiting(s, id)
+		if unsent > maxTermUnwatched {
+			t.Fatalf("%d bytes wait", unsent)
+		}
+		return state == "exited"
+	})
+	out, ended := openTermStream(t, s, id, "0").read(1 << 30)
+	if first, last := linesOf(t, out); !ended || last != lines-1 || len(out) < maxTermUnwatched-termOutputChunkMax {
+		t.Errorf("got %d bytes, lines %d to %d of %d", len(out), first, last, lines)
+	}
+}
+
+// Somebody watches slowly, so the program waits. It goes on as soon as they leave,
+// and what waited for them is still there when they come back after its end.
+func TestTerminalKeepsWhatASlowReaderLeft(t *testing.T) {
+	const lines = 6 << 20 / termTestLine
+	s, base, _ := newTermServer(t)
+	id := startFlood(t, s, base, lines)
+	r := openTermStream(t, s, id, "0")
+	before, _ := r.read(300 << 10)
+	eventually(t, "the program to wait", func() bool {
+		state, unsent, _, _ := waiting(s, id)
+		return state == "running" && unsent >= maxTermScrollback
+	})
+	_ = r.body.Close()
+	eventually(t, "the program to end", func() bool { state, _, _, _ := waiting(s, id); return state == "exited" })
+	after, ended := openTermStream(t, s, id, r.after).read(1 << 30)
+	if first, last := linesOf(t, before+after); !ended || first != 0 || last != lines-1 {
+		t.Errorf("got lines %d to %d of %d", first, last, lines)
+	}
+}
+
+// Streams come and go while a program prints. Each gets one piece without a gap.
+func TestTerminalStreamsThatComeAndGoDuringAFlood(t *testing.T) {
+	const lines = 2 * maxTermUnwatched / termTestLine
+	s, base, _ := newTermServer(t)
+	id := startFlood(t, s, base, lines)
+	after, reached := "0", -1
+	for i := range 12 {
+		r := openTermStream(t, s, id, after)
+		out, ended := r.read((i%4 + 1) << 18)
+		_ = r.body.Close()
+		if ended {
 			break
 		}
-		if waiting >= maxTermScrollback {
-			termPost(t, s, base, "/api/term/close", url.Values{"id": {id}}, "")
+		first, last := linesOf(t, out)
+		if first < reached {
+			t.Errorf("stream %d began at line %d, after line %d", i, first, reached)
 		}
-		if time.Now().After(end) {
-			t.Fatalf("%s, with %d bytes waiting", now, waiting)
-		}
+		after, reached = r.after, last
 	}
+	out, ended := openTermStream(t, s, id, after).read(1 << 30)
+	if _, last := linesOf(t, out); !ended || last != lines-1 {
+		t.Errorf("the end is missing: line %d of %d", last, lines)
+	}
+}
+
+// A session whose reader has stopped can still be closed.
+func TestTerminalThatWaitsForAReaderCanBeClosed(t *testing.T) {
+	s, base, _ := newTermServer(t)
+	id := startFlood(t, s, base, 12<<20/termTestLine)
+	openTermStream(t, s, id, "0") // and never read
+	eventually(t, "the program to wait", func() bool { _, unsent, _, _ := waiting(s, id); return unsent >= maxTermScrollback })
+	termPost(t, s, base, "/api/term/close", url.Values{"id": {id}}, "")
+	eventually(t, "the session to end", func() bool { state, _, _, _ := waiting(s, id); return state == "exited" })
 }
 
 func TestTerminalCloseEndsSession(t *testing.T) {
