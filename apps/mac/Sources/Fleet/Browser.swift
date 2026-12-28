@@ -151,13 +151,31 @@ final class IconStore {
     private static let folder = plain("folder.fill"), file = plain("doc")
     private static func plain(_ name: String) -> NSImage { NSImage(systemSymbolName: name, accessibilityDescription: nil) ?? NSImage() }
 
+    private struct Drawn: @unchecked Sendable { let image: NSImage }
+    /// What the system hands out is only the promise of a picture: it is drawn when it
+    /// is shown, and whoever shows it waits. So it is drawn here, in the sizes of the app.
+    nonisolated private static func draw(_ icon: NSImage) -> Drawn {
+        let side = 128.0, image = NSImage(size: NSSize(width: side, height: side))
+        for points in [16.0, 18, 32, 64, 128] {
+            let pixels = Int(points * 2)
+            guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { continue }
+            bitmap.size = NSSize(width: points, height: points)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+            icon.draw(in: NSRect(x: 0, y: 0, width: points, height: points))
+            NSGraphicsContext.restoreGraphicsState()
+            image.addRepresentation(bitmap)
+        }
+        return Drawn(image: image)
+    }
+
     func has(_ type: UTType) -> Bool { known[type] != nil }
     func icon(_ type: UTType) -> NSImage {
         if let icon = known[type] { return icon }
         if asked.insert(type).inserted {
             queue.async {
-                nonisolated(unsafe) let icon = NSWorkspace.shared.icon(for: type)
-                DispatchQueue.main.async { IconStore.shared.known[type] = icon }
+                let icon = Self.draw(NSWorkspace.shared.icon(for: type))
+                DispatchQueue.main.async { IconStore.shared.known[type] = icon.image }
             }
         }
         return type == .folder ? Self.folder : Self.file

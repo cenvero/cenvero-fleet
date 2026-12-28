@@ -317,14 +317,9 @@ enum Snapshots {
         check("back leads to the folder before", web.canGoBack && model.canGoBack)
         model.pasteFiles(into: web)
         await wait("two files are pasted into another folder", "\(web.entries.map(\.name))") { Set(web.entries.map(\.name)) == ["shop.css", "print.css", "app.js", "config.yaml"] }
-        #if arch(arm64)
         model.pasteFiles(into: web)
         await wait("names that are taken lead to a question", "\(String(describing: files.clash?.clashes))") { files.clash?.clashes == ["app.js", "config.yaml"] }
         if let errand = files.clash { files.clash = nil; model.carry(errand, .both) }
-        #else
-        // A question of the system shows an icon. The Intel build machines have nobody who draws one, and it would wait for ever.
-        if let held = files.clipboard { model.carry(Errand(things: held.things, browser: web, folder: web.path, moving: false, taken: Set(web.entries.map(\.name))), .both) }
-        #endif
         await wait("both are kept under names of their own", "\(web.entries.map(\.name))") { web.entries.contains { $0.name == "app 2.js" } && web.entries.contains { $0.name == "config 2.yaml" } }
         web.selection = ["app 2.js"]
         _ = model.copyFiles(web, cut: true)
