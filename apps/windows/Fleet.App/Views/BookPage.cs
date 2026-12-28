@@ -88,6 +88,14 @@ public sealed partial class BookPage : UserControl, IPlace, IDrawn
 
     private void Show()
     {
+        // The steps, a run and the editor take each other's place.
+        var (before, turned) = (body.Content, main.Turning(this));
+        ShowBody();
+        if (!ReferenceEquals(before, body.Content)) turned();
+    }
+
+    private void ShowBody()
+    {
         if (Own?.Editor is { } changing) { ShowEditor(changing); return; }
         if (editor is not null) (editor, side.Content, shownHead) = (null, pane, "");
         var results = ShowsRun;

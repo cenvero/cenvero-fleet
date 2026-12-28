@@ -1091,7 +1091,7 @@ internal static class Snapshots
             {
                 if (ReferenceEquals(args, last)) return;
                 last = args;
-                moves.Add($"{Of(args.OldFocusedElement)} -> {Of(args.NewFocusedElement)} ({args.FocusState}, {args.Direction}, {args.InputDevice})");
+                moves.Add($"{Of(args.OldFocusedElement)} -> {Of(args.NewFocusedElement)} ({args.FocusState}, {args.Direction}{(window.IsGone(args.OldFocusedElement) ? ", the old one is gone" : "")})");
             }
             void Got(object sender, RoutedEventArgs args) => moves.Add($"got {Of(args.OriginalSource)}");
             window.Content.GettingFocus += Moves;
@@ -1134,6 +1134,42 @@ internal static class Snapshots
         for (var i = 0; i < 12 && Focused() is not ListViewItem; i++) await Press(tab);
         await Press(down);
         check(Focused() is ListViewItem && Name().Contains("renew-certificates", StringComparison.Ordinal), $"an arrow goes to the next script, but the focus is on {Name()}");
+        // What has the focus goes away or is switched off, and nothing else on the page changes.
+        foreach (var hides in new[] { true, false })
+        {
+            if (Microsoft.UI.Xaml.Input.FocusManager.FindLastFocusableElement(window.Page) is not Control end) { check(false, "the page of the scripts has nothing for the focus"); break; }
+            end.Focus(FocusState.Programmatic);
+            await Task.Delay(100);
+            check(ReferenceEquals(Focused(), end), $"the last thing of the page can have the focus, but it is on {Name()}");
+            if (hides) end.Visibility = Visibility.Collapsed; else end.IsEnabled = false;
+            await Stays($"the scripts when what has it is {(hides ? "hidden" : "switched off")}");
+            if (hides) end.Visibility = Visibility.Visible; else end.IsEnabled = true;
+            await Task.Delay(100);
+        }
+        // But whoever goes out of the page stays there: with a screen reader, and with Tab.
+        Button? Running(DependencyObject item)
+        {
+            if (item is UIElement { Visibility: Visibility.Collapsed }) return null;
+            if (item is Button { ActualWidth: > 0 } found && AutomationProperties.GetName(found) == "2 running") return found;
+            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(item); i++) if (Running(VisualTreeHelper.GetChild(item, i)) is { } below) return below;
+            return null;
+        }
+        (window.Page as IPlace)?.Land();
+        await Task.Delay(100);
+        if (Running(window.Content) is { } running)
+        {
+            FrameworkElementAutomationPeer.CreatePeerForElement(running)?.SetFocus();
+            await Task.Delay(400);
+            check(ReferenceEquals(Focused(), running), $"a screen reader can go to what is running, but the focus is on {Name()}");
+        }
+        else check(false, "nothing says what is running");
+        (window.Page as IPlace)?.Land();
+        await Task.Delay(100);
+        for (var i = 0; i < 40 && InPage(); i++) await Press(tab);
+        await Task.Delay(400);
+        check(!InPage(), "Tab leads out of the page");
+        (window.Page as IPlace)?.Land();
+        await Task.Delay(100);
         window.Go("settings:backup");
         await Stays("the settings");
         for (var i = 0; i < 6 && Focused() is not ComboBox; i++) await Press(tab);

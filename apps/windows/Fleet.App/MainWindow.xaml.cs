@@ -93,6 +93,7 @@ public sealed partial class MainWindow : Window
         }), handledEventsToo: true);
         Welcome.Continued += Model.Continue;
         Root.GotFocus += Focused;
+        Root.GettingFocus += Moving;
         Model.PropertyChanged += Changed;
         Search.Asked = Findings;
         Controls.Bars.Opens(AddButton, Additions);
@@ -732,24 +733,45 @@ public sealed partial class MainWindow : Window
     }
 
     private bool wasInside;
+    /// <summary>The page is still to get the focus. Whatever comes in its place until then gets it instead.</summary>
+    private bool lands;
 
     /// <summary>Whether the focus of the keyboard goes away with the page, or is on something that stays, such as the side bar.</summary>
-    private void Leaving()
-    {
-        var item = Focus;
-        wasInside = item is null || IsAdrift || IsPart(item);
-    }
+    private void Leaving() => wasInside = IsInside;
+    private bool IsInside => lands || Focus is not { } item || IsAdrift || IsPart(item);
 
     /// <summary>The focus goes on in the page that has come, once it is there.</summary>
-    private void Land()
+    private void Land() => Land(null);
+
+    /// <summary>With something of the page that had the focus: it keeps it when it is still there.</summary>
+    private void Land(DependencyObject? had)
     {
-        if (!wasInside || busyDialog || Page is not { } page) return;
+        if (!wasInside || busyDialog || Page is not { } page) { lands = false; return; }
+        lands = true;
         DispatcherQueue.TryEnqueue(() =>
         {
-            if (!ReferenceEquals(Page, page) || busyDialog || Focus is { } now && Within(now, page) && Shows(now)) return;
+            // Another page has come, which gets it.
+            if (!ReferenceEquals(Page, page)) return;
+            lands = false;
+            if (busyDialog) return;
+            // What has the focus may only go away while the page is laid out.
             page.UpdateLayout();
+            if (Focus is { } now && !IsGone(now) && (had is null ? Within(now, page) : ReferenceEquals(now, had))) return;
             Enter();
         });
+    }
+
+    /// <summary>
+    /// For a page that is about to show something else in the same place, such as a playbook and
+    /// its editor. What comes back is to be called after that: when what had the focus went away
+    /// with it, the focus goes on in what has come.
+    /// </summary>
+    internal Action Turning(UserControl page)
+    {
+        if (!ReferenceEquals(Page, page) || !IsInside) return () => { };
+        // On its way already, or out of the page without anybody's doing: then there is nothing to keep.
+        var had = !lands && Focus is { } item && IsPart(item) ? item : null;
+        return () => { wasInside = true; Land(had ?? Pages); };
     }
 
     private void Enter()
@@ -758,9 +780,11 @@ public sealed partial class MainWindow : Window
         (FocusManager.FindFirstFocusableElement(page) as Control)?.Focus(FocusState.Programmatic);
     }
 
+    /// <summary>What has the focus, and whether that is the page, its details, or what they have opened.</summary>
     private DependencyObject? focused;
-    /// <summary>What had the focus last belongs to the page or to its details.</summary>
     private bool wasPart;
+    /// <summary>Where Windows has put the focus by itself, and what in the page has lost it just now.</summary>
+    private DependencyObject? strayed, lost;
 
     private DependencyObject? Focus => Root.XamlRoot is { } root ? FocusManager.GetFocusedElement(root) as DependencyObject : null;
 
@@ -781,26 +805,45 @@ public sealed partial class MainWindow : Window
         return false;
     }
 
+    /// <summary>It cannot have the focus any more.</summary>
+    internal bool IsGone(DependencyObject? item) => !Shows(item) || item is Control { IsEnabled: false };
+
     /// <summary>
-    /// The focus was moved out of the page while the window was in the background, which nobody is
-    /// told: what had it is gone, and nobody went there.
+    /// The focus is out of the page and nobody went there: what had it is gone. While the window is
+    /// in the background, nobody is told of that.
     /// </summary>
-    internal bool IsAdrift => wasPart && !Shows(focused) && IsElsewhere(Focus);
+    internal bool IsAdrift => wasPart && Focus is { } now && (ReferenceEquals(now, strayed) || IsElsewhere(now) && !Shows(focused));
 
     /// <summary>In the window, but neither in the page nor in what is open above it.</summary>
     private bool IsElsewhere(DependencyObject? item) => Within(item, Root) && !IsPart(item);
 
+    /// <summary>A key is down that walks from one thing to the next.</summary>
+    private static bool Walks => new[] { VirtualKey.Tab, VirtualKey.Left, VirtualKey.Up, VirtualKey.Right, VirtualKey.Down }.Any(k => Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(k).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down));
+
     /// <summary>
-    /// What had the focus is gone, and Windows gives it to the next thing, often outside of the page.
-    /// Nobody wanted to go there, so it goes on in the page.
+    /// When what has the focus is hidden, taken away or switched off, Windows gives it to the next
+    /// thing, often outside of the page. That is known here, while it happens: what is told
+    /// afterwards comes late, when the page may have changed once more and the same thing is back.
     /// </summary>
+    private void Moving(UIElement sender, GettingFocusEventArgs args)
+    {
+        // A list or a menu that opens belongs to whatever has opened it.
+        if (args.NewFocusedElement is not { } now || !Within(now, Root)) return;
+        var (old, was) = (args.OldFocusedElement, wasPart && !Walks);
+        (focused, strayed, lost, wasPart) = (now, null, null, IsPart(now));
+        if (!was || old is null || wasPart && !Within(now, SideClose)) return;
+        if (IsGone(old)) (strayed, wasPart) = (now, true); else lost = old;
+    }
+
+    /// <summary>Nobody wanted to go where Windows has put the focus, so it goes on in the page.</summary>
     private void Focused(object sender, RoutedEventArgs args)
     {
-        var (before, was) = (focused, wasPart);
-        focused = args.OriginalSource as DependencyObject;
-        // A list or a menu that opens belongs to whatever has opened it.
-        wasPart = IsPart(focused) || was && !Within(focused, Root);
-        if (!was || Shows(before) || !IsElsewhere(focused) && !Within(focused, SideClose)) return;
+        // This comes later than the move, and may tell of one that is over.
+        if (Focus is not { } now || !ReferenceEquals(now, args.OriginalSource) || !ReferenceEquals(now, focused)) return;
+        // Some things only go away just after they have lost it.
+        if (lost is not null && IsGone(lost)) (strayed, wasPart) = (now, true);
+        lost = null;
+        if (!ReferenceEquals(now, strayed)) return;
         wasInside = true;
         Land();
     }
