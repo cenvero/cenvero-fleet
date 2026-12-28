@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (C) 2026 Cenvero / Shubhdeep Singh -->
+<UserControl
+    x:Class="Fleet.App.Views.PlacesTree"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:c="using:Fleet.App.Controls"
+    xmlns:v="using:Fleet.App.Views">
+    <ListView x:Name="List" Padding="0,6,0,16" IsItemClickEnabled="True" ItemClick="Again" DoubleTapped="OpenTapped" PreviewKeyDown="Key" SelectionChanged="Chosen" SelectionMode="Single" AutomationProperties.Name="Places">
+        <ListView.ItemContainerStyle>
+            <Style TargetType="ListViewItem" BasedOn="{StaticResource FileItem}">
+                <Setter Property="MinHeight" Value="0" />
+            </Style>
+        </ListView.ItemContainerStyle>
+        <ListView.ItemContainerTransitions>
+            <TransitionCollection />
+        </ListView.ItemContainerTransitions>
+        <ListView.ItemTemplate>
+            <DataTemplate x:DataType="v:PlaceRow">
+                <Grid Height="{x:Bind High}" Padding="{x:Bind Room}" AllowDrop="True" Background="Transparent" ColumnSpacing="6" DragLeave="NoDrop" DragOver="OverDrop" Drop="Dropped" Opacity="{x:Bind Dim}" AutomationProperties.Name="{x:Bind Spoken}" ToolTipService.ToolTip="{x:Bind Spoken}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="16" />
+                        <ColumnDefinition Width="16" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Button Width="18" MinWidth="0" Height="22" Margin="-1,0" Padding="0" Click="Turn" IsTabStop="False" Opacity="{x:Bind Arrow, Mode=OneWay}" Style="{StaticResource FileButton}" AutomationProperties.Name="{x:Bind ArrowName, Mode=OneWay}">
+                        <FontIcon FontSize="8" Glyph="{x:Bind Turn, Mode=OneWay}" />
+                    </Button>
+                    <Image Grid.Column="1" Width="16" Height="16" Source="{x:Bind Icon, Mode=OneWay}" />
+                    <FontIcon Grid.Column="1" FontSize="14" Glyph="{x:Bind Glyph}" Visibility="{x:Bind HasGlyph}" />
+                    <TextBlock Grid.Column="2" Style="{StaticResource FileText}" Text="{x:Bind Title}" />
+                    <c:StatusSign Grid.Column="3" Margin="0,2,6,0" Health="{x:Bind Health}" Visibility="{x:Bind IsTroubled}" />
+                </Grid>
+            </DataTemplate>
+        </ListView.ItemTemplate>
+    </ListView>
+</UserControl>

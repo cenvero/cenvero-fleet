@@ -92,6 +92,7 @@ public sealed partial class MainWindow : Window
         Root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, args) =>
         {
             var buttons = args.GetCurrentPoint(Root).Properties;
+            if (args.GetCurrentPoint(Root).Timestamp == FilesPanel.Took) return;
             if (buttons.IsXButton1Pressed) { Back(); args.Handled = true; }
             if (buttons.IsXButton2Pressed) { Forward(); args.Handled = true; }
         }), handledEventsToo: true);
@@ -1300,11 +1301,11 @@ public sealed partial class MainWindow : Window
     /// <summary>Shows a text file, which can be changed there. True when it was.</summary>
     public async Task<bool> Read(string server, FileEntry entry)
     {
-        if (busyDialog || Model.Client is not { } client) return false;
+        if (busyDialog || Model.Files is not { } files) return false;
         busyDialog = true;
         try
         {
-            var dialog = new ReaderDialog(client, server, entry) { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme };
+            var dialog = new ReaderDialog(files, server, entry) { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme };
             await Show(dialog);
             return dialog.HasSaved;
         }

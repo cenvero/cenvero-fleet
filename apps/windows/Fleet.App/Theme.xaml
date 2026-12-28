@@ -72,6 +72,13 @@
             <SolidColorBrush x:Key="RowOver" Color="#0AFFFFFF" />
             <SolidColorBrush x:Key="RowChosen" Color="#16FFFFFF" />
             <SolidColorBrush x:Key="RowEdge" Color="Transparent" />
+            <!-- Files, as the system shows them -->
+            <SolidColorBrush x:Key="FileOver" Color="#0FFFFFFF" />
+            <SolidColorBrush x:Key="FileChosen" Color="#24FFFFFF" />
+            <SolidColorBrush x:Key="FileChosenOver" Color="#2EFFFFFF" />
+            <StaticResource x:Key="FileInk" ResourceKey="InkText" />
+            <StaticResource x:Key="FileChosenInk" ResourceKey="InkText" />
+            <SolidColorBrush x:Key="FileFrame" Color="#1FFFFFFF" />
             <!-- The accent color of the system takes its place when the app starts -->
             <SolidColorBrush x:Key="Focus" Color="#B9B9BF" />
             <SolidColorBrush x:Key="Marker" Color="#5A5A60" />
@@ -213,6 +220,13 @@
             <SolidColorBrush x:Key="RowOver" Color="#06000000" />
             <SolidColorBrush x:Key="RowChosen" Color="#0F000000" />
             <SolidColorBrush x:Key="RowEdge" Color="Transparent" />
+            <!-- Files, as the system shows them -->
+            <SolidColorBrush x:Key="FileOver" Color="#0A000000" />
+            <SolidColorBrush x:Key="FileChosen" Color="#1A000000" />
+            <SolidColorBrush x:Key="FileChosenOver" Color="#22000000" />
+            <StaticResource x:Key="FileInk" ResourceKey="InkText" />
+            <StaticResource x:Key="FileChosenInk" ResourceKey="InkText" />
+            <SolidColorBrush x:Key="FileFrame" Color="#14000000" />
             <!-- The accent color of the system takes its place when the app starts -->
             <SolidColorBrush x:Key="Focus" Color="#5C5C61" />
             <SolidColorBrush x:Key="Marker" Color="#6B6B70" />
@@ -354,6 +368,12 @@
             <SolidColorBrush x:Key="RowOver" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="RowChosen" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="RowEdge" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="FileOver" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="FileChosen" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="FileChosenOver" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="FileInk" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="FileChosenInk" Color="{ThemeResource SystemColorHighlightTextColor}" />
+            <SolidColorBrush x:Key="FileFrame" Color="Transparent" />
             <SolidColorBrush x:Key="Focus" Color="{ThemeResource SystemColorHighlightColor}" />
             <SolidColorBrush x:Key="CountBack" Color="{ThemeResource SystemColorHighlightColor}" />
             <SolidColorBrush x:Key="CountInk" Color="{ThemeResource SystemColorHighlightTextColor}" />
@@ -924,6 +944,94 @@
             </Setter.Value>
         </Setter>
     </Style>
+    <!-- Files have the measures of the system's own file manager: small letters, low lines, a rounded ground for what is chosen. -->
+    <Style x:Key="FileItem" TargetType="ListViewItem">
+        <Setter Property="MinHeight" Value="30" />
+        <Setter Property="MinWidth" Value="0" />
+        <Setter Property="Margin" Value="4,0" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Foreground" Value="{ThemeResource FileInk}" />
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="VerticalContentAlignment" Value="Stretch" />
+        <Setter Property="UseSystemFocusVisuals" Value="True" />
+        <Setter Property="FocusVisualMargin" Value="0" />
+        <Setter Property="FocusVisualPrimaryThickness" Value="1" />
+        <Setter Property="FocusVisualSecondaryThickness" Value="0" />
+        <Setter Property="AllowDrop" Value="False" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ListViewItem">
+                    <Grid x:Name="Root" Background="{TemplateBinding Background}" CornerRadius="4">
+                        <VisualStateManager.VisualStateGroups>
+                            <VisualStateGroup x:Name="CommonStates">
+                                <VisualState x:Name="Normal" />
+                                <VisualState x:Name="PointerOver">
+                                    <VisualState.Setters>
+                                        <Setter Target="Root.Background" Value="{ThemeResource FileOver}" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="Pressed">
+                                    <VisualState.Setters>
+                                        <Setter Target="Root.Background" Value="{ThemeResource FileOver}" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="Selected">
+                                    <VisualState.Setters>
+                                        <Setter Target="Root.Background" Value="{ThemeResource FileChosen}" />
+                                        <Setter Target="Words.Foreground" Value="{ThemeResource FileChosenInk}" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="PointerOverSelected">
+                                    <VisualState.Setters>
+                                        <Setter Target="Root.Background" Value="{ThemeResource FileChosenOver}" />
+                                        <Setter Target="Words.Foreground" Value="{ThemeResource FileChosenInk}" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="PressedSelected">
+                                    <VisualState.Setters>
+                                        <Setter Target="Root.Background" Value="{ThemeResource FileChosen}" />
+                                        <Setter Target="Words.Foreground" Value="{ThemeResource FileChosenInk}" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                            </VisualStateGroup>
+                        </VisualStateManager.VisualStateGroups>
+                        <ContentPresenter x:Name="Words" Margin="{TemplateBinding Padding}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}" FontSize="{TemplateBinding FontSize}" Foreground="{TemplateBinding Foreground}" />
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="FileText" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <!-- Everything but the name is a little quieter, in whatever color the line has. -->
+    <Style x:Key="FileFact" TargetType="TextBlock" BasedOn="{StaticResource FileText}">
+        <Setter Property="Opacity" Value="0.76" />
+        <Setter Property="Margin" Value="8,0" />
+    </Style>
+    <Style x:Key="FileLine" TargetType="Border">
+        <Setter Property="Background" Value="{ThemeResource Line2}" />
+    </Style>
+    <Style x:Key="AddressBox" TargetType="Border">
+        <Setter Property="Background" Value="{ThemeResource Field}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource Line2}" />
+    </Style>
+    <!-- A button of the bar above the files. -->
+    <Style x:Key="FileButton" TargetType="Button" BasedOn="{StaticResource QuietButton}">
+        <Setter Property="Foreground" Value="{ThemeResource InkText}" />
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="MinWidth" Value="32" />
+        <Setter Property="Height" Value="32" />
+        <Setter Property="Padding" Value="9,0" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="CornerRadius" Value="4" />
+        <Setter Property="FocusVisualMargin" Value="0" />
+    </Style>
+
     <!-- The name of a group between the lines. -->
     <Style x:Key="GroupRow" TargetType="ListViewHeaderItem">
         <Setter Property="Padding" Value="20,0" />

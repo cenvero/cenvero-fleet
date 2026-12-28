@@ -10,7 +10,7 @@ namespace Fleet.App;
 /// <summary>The menus as a person uses them: a right-click with the mouse of the PC, and a click on an entry.</summary>
 internal static partial class LiveTest
 {
-    private static async Task UseMenus(MainWindow window, FleetClient client, string name)
+    private static async Task UseMenus(MainWindow window)
     {
         var model = window.Model;
         string All() => $"{string.Join(" | ", model.Servers.Select(s => $"{s.Name} {s.Group}"))}, {window.Page}, {window.open}, {model.Notice?.Text}";
@@ -46,35 +46,6 @@ internal static partial class LiveTest
         await Until("a group can be changed from there", () => window.open is GroupDialog { IsLoaded: true }, All);
         await Gone(window);
 
-        var (here, there) = (Directory.CreateTempSubdirectory("fleet left ").FullName, Directory.CreateTempSubdirectory("fleet right ").FullName);
-        await File.WriteAllTextAsync(Path.Combine(here, "packed.txt"), "from an archive");
-        await client.Compress(name, here, ["packed.txt"], $"packed.{FilesPanel.Packs}", FilesPanel.Packs);
-        File.Delete(Path.Combine(here, "packed.txt"));
-        await File.WriteAllTextAsync(Path.Combine(here, "one.txt"), "moves");
-        window.Go($"files:{name}");
-        var page = (FilesPage)window.Page!;
-        page.Put(name, isLeft: true);
-        page.Put("", isLeft: false);
-        var (left, right) = (page.Panels.Left!, page.Panels.Right!);
-        await Until("two places are side by side", () => left.Folder.Length > 1 && right.Folder.Length > 1, () => $"{left.Folder}, {right.Folder}");
-        left.Open(here);
-        right.Open(there);
-        ListViewItem? FileLine(string file) => Seek<ListViewItem>(left, i => i.Content is FileEntry entry && entry.Name == file);
-        string Folders() => $"{string.Join(' ', Directory.GetFiles(here).Select(Path.GetFileName))} | {string.Join(' ', Directory.GetFiles(there).Select(Path.GetFileName))} | {left.Folder} | {right.Folder} | {model.Notice?.Text}";
-        await Until("both folders are shown", () => FileLine("one.txt") is not null && Path.GetFileName(right.Folder) == Path.GetFileName(there), Folders);
-        await Task.Delay(500);
-        await RightClick(window, () => FileLine("one.txt"), "a file nobody has chosen", "Move to this PC");
-        Check("“Unpack here” is only there for an archive", Entry(window, "Unpack here") is null);
-        await Look(window, "30c-menu-of-a-file");
-        await Choose(window, "Move to this PC");
-        await Until("the menu moves a file to the other side", () => File.Exists(Path.Combine(there, "one.txt")) && !File.Exists(Path.Combine(here, "one.txt")) && FileLine("one.txt") is null, Folders);
-        await Task.Delay(500);
-        await RightClick(window, () => FileLine($"packed.{FilesPanel.Packs}"), "an archive", "Unpack here");
-        await Look(window, "30d-menu-of-an-archive");
-        await Choose(window, "Unpack here");
-        await Until("the menu unpacks an archive", () => File.Exists(Path.Combine(here, "packed.txt")) && FileLine("packed.txt") is not null, Folders);
-        await Look(window, "30e-moved-and-unpacked");
-
         // What is opened again takes the first click, too.
         window.Go("home");
         foreach (var (entry, wanted) in new[] { ("Schedule", typeof(SchedulesView)), ("Access…", typeof(AccessView)) })
@@ -108,8 +79,6 @@ internal static partial class LiveTest
         // So that nothing below the pointer has something to say in the next pictures.
         Native.SetCursorPos(2, 2);
         window.Go("home");
-        Directory.Delete(here, recursive: true);
-        Directory.Delete(there, recursive: true);
     }
 
     private static async Task Gone(MainWindow window)

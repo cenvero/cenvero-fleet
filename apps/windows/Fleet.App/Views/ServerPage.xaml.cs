@@ -37,7 +37,7 @@ public sealed partial class ServerPage : UserControl, IPlace
 
     /// <summary>For the test and the pictures.</summary>
     internal string Server => place.Name;
-    internal FilesPanel? Files => parts.GetValueOrDefault(Part.Files) as FilesPanel;
+    internal FilesView? Files => parts.GetValueOrDefault(Part.Files) as FilesView;
     internal void Choose(Part part) => Parts.SelectedItem = Parts.Items[(int)part];
 
     public FrameworkElement Details => about;
@@ -180,7 +180,7 @@ public sealed partial class ServerPage : UserControl, IPlace
             var name = place.Name;
             parts[part] = view = part switch
             {
-                Part.Files => new FilesPanel(name, left.Token, place.Folder),
+                Part.Files => new FilesView(name, left.Token, place.Folder, hasTree: false),
                 Part.Services => new ServicesPanel(name, left.Token, OpenLog),
                 Part.Logs => new LogsPanel(name, left.Token, log),
                 // An older Fleet only knows what it has opened itself.

@@ -92,8 +92,21 @@ internal static class Snapshots
                 ("4b-compare", true, () => Do(() => window.Go("compare"))),
                 ("4c-run", true, () => Do(() => window.Go("run"))),
                 ("4d-answers", true, () => Do(() => model.Runner.Pretend("uname -r", new(["web-01", "web-02"], "ok", 0, "6.14.0"), new(["web-03"], "ok", 0, "6.12.0"), new(["db-01"], "failed", 127, "sh: uname: not found")))),
-                ("4e-files", true, () => Do(() => window.Go("files:build-01"))),
-                ("4f-files-both", true, () => Do(() => (window.Page as FilesPage)?.Put("web-01", isLeft: false))),
+                ("4e-files", true, () => Files(window, "web-01", "/srv/shop")),
+                ("4e2-files-preview", true, async () => { View(window).TogglePreview(); await Files(window, "web-01", "/srv/shop", "index.html"); }),
+                ("4e3-files-rename", true, async () => { View(window).TogglePreview(); await Files(window, "web-01", "/srv/shop", "shop.css"); View(window).Panels.Active.Rename(); }),
+                ("4f-files-both", true, async () => { await Files(window, "web-01", "/srv/shop", "index.html", "shop.css"); View(window).Beside("", DemoFiles.Home + @"\Desktop\site"); }),
+                ("4f2-this-pc", true, async () => { View(window).Toggle(); await Files(window, "", ""); View(window).Places!.Unfold("db-01"); }),
+                ("4f3-files-icons", true, async () => { View(window).Look("icons"); await Files(window, "", DemoFiles.Home + @"\Desktop\site\images", "logo.png"); }),
+                ("4f4-files-list", true, async () => { View(window).Look("list"); await Files(window, "db-01", "/var/log/postgresql"); }),
+                ("4f5-files-taken", true, async () => { View(window).Look("details"); await Files(window, "web-01", "/srv/shop"); _ = model.Moving.Bring("", [.. (await DemoList(DemoFiles.Home + @"\Desktop\site"))], "web-01", "/srv/shop", false); }),
+                ("4f6-files-properties", true, async () => { await Closed(window); await Files(window, "web-01", "/srv/shop", "index.html"); View(window).Panels.Active.ShowProperties(); }),
+                ("4f7-files-on-their-way", true, async () => { await Closed(window); await Files(window, "db-01", "/var/log/postgresql", "postgresql-2026-12-25.log", "postgresql-2026-12-24.log"); _ = model.Moving.Bring("db-01", View(window).Panels.Active.Chosen, "backup-02", "/srv", false); }),
+                ("4f8-files-windows", true, () => Files(window, "stage-win", @"C:\inetpub\logs\LogFiles")),
+                ("4h-files-light", false, async () => { View(window).TogglePreview(); await Files(window, "web-01", "/srv/shop", "robots.txt"); }),
+                ("4h2-files-icons-light", false, async () => { View(window).TogglePreview(); View(window).Look("icons"); await Files(window, "", DemoFiles.Home + @"\Documents"); }),
+                ("4h3-files-taken-light", false, async () => { View(window).Look("details"); await Files(window, "web-01", "/srv/shop"); _ = model.Moving.Bring("", [.. (await DemoList(DemoFiles.Home + @"\Desktop\site"))], "web-01", "/srv/shop", false); }),
+                ("4h4-files-both-light", false, async () => { await Closed(window); await Files(window, "web-01", "/srv/shop"); View(window).Beside("", DemoFiles.Home + @"\Desktop\site"); }),
                 ("5-books", true, () => Do(() => { window.Preferences.Playbooks = "fleet"; window.Go("playbooks"); })),
                 ("5a-book-picked", true, () => Do(() => Choose(window))),
                 ("5a2-folders", true, () => Do(() => (window.Page as PlaybooksPage)?.ShowFolders())),
@@ -228,7 +241,7 @@ internal static class Snapshots
             if (again is not null)
             {
                 Stand(window, 1240, 690);
-                scenes = [.. scenes.Where(s => s.Name is "1-overview" or "1a-overview-else" or "1b-overview-picked" or "1d0-server-picked" or "1l-group" or "1m-new-group" or "1n-change-group" or "1p-tags" or "2b3-change-a-file" or "4a1-health" or "4a2-watched" or "4a3-backups" or "2a-server-more" or "4a-update-picked" or "1d-servers" or "2-server" or "2b-files" or "2d-services" or "3-activity" or "4-updates" or "4b-compare" or "4d-answers" or "5-books" or "5d-asking" or "5e-run" or "5g-step" or "12b-approvals" or "13-settings" or "30-tunnels" or "31-schedules" or "32-access" or "33c-rules" or "34-guard" or "35-network" or "35d-changed" or "37-scripts" or "37d-template-plan" or "38-notifications" or "38b-new-place" or "38c-warnings" or "38d-backup" or "38g-fleet" or "39-firewall" or "39b-code" or "39d-agents" or "7-overview-light" or "8b-marked" or "8c-question" or "9-server-light")];
+                scenes = [.. scenes.Where(s => s.Name is "1-overview" or "1a-overview-else" or "1b-overview-picked" or "1d0-server-picked" or "1l-group" or "1m-new-group" or "1n-change-group" or "1p-tags" or "2b3-change-a-file" or "4a1-health" or "4a2-watched" or "4a3-backups" or "2a-server-more" or "4a-update-picked" or "1d-servers" or "2-server" or "2b-files" or "2d-services" or "3-activity" or "4-updates" or "4b-compare" or "4e-files" or "4e2-files-preview" or "4e3-files-rename" or "4f3-files-icons" or "4f4-files-list" or "4h4-files-both-light" or "4d-answers" or "5-books" or "5d-asking" or "5e-run" or "5g-step" or "12b-approvals" or "13-settings" or "30-tunnels" or "31-schedules" or "32-access" or "33c-rules" or "34-guard" or "35-network" or "35d-changed" or "37-scripts" or "37d-template-plan" or "38-notifications" or "38b-new-place" or "38c-warnings" or "38d-backup" or "38g-fleet" or "39-firewall" or "39b-code" or "39d-agents" or "7-overview-light" or "8b-marked" or "8c-question" or "9-server-light")];
             }
             var silent = new SortedSet<string>();
             await Quick(window, silent);
@@ -246,7 +259,7 @@ internal static class Snapshots
                 var isLate = false;
                 for (var i = 0; i < 50 && window.open is { } dialog && !(dialog.IsLoaded && dialog.ActualHeight > 0); i++) { isLate = true; await Task.Delay(100); }
                 if (isLate || window.open is not null) await Task.Delay(500);
-                await Shoot(window.Handle, Path.Combine(folder, name + again + ".png"), name, silent, (picture, frame) => RowsInSight.Judge(window, picture, frame, name, silent));
+                await Shoot(window.Handle, Path.Combine(folder, name + again + ".png"), name, silent, Icons(window), (picture, frame) => RowsInSight.Judge(window, picture, frame, name, silent));
                 Listen(window.Content, name, silent);
                 Scene = $"after {name}";
                 if (scenes.Index().First(s => s.Item.Name == name).Index % 8 == 0)
@@ -882,11 +895,45 @@ internal static class Snapshots
 
     private static Task Do(Action work) { work(); return Task.CompletedTask; }
 
+    private static FilesView View(MainWindow window) => ((FilesPage)window.Page!).View;
+    private static async Task<IEnumerable<FileEntry>> DemoList(string folder) => (await ((IFiles)DemoFiles.All).Folder("", folder)).Entries.Select(e => e.ToEntry(Demo.Now));
+
+    /// <summary>A folder in the files, with some of it chosen.</summary>
+    private static async Task Files(MainWindow window, string server, string folder, params string[] chosen)
+    {
+        if (window.Page is not FilesPage) { window.Go("files"); await Task.Delay(400); }
+        await View(window).Panels.Active.To(server, folder);
+        View(window).Panels.Active.Choose(chosen);
+        await Task.Delay(100);
+    }
+
     private static async Task Server(MainWindow window, string name, Part part = Part.Summary)
     {
         if ((window.Page as ServerPage)?.Server != name) window.Go("home");
         await Task.Delay(100);
         window.Open(name, part);
+    }
+
+    /// <summary>Where the icons of the system and other pictures are on the screen. They have the colors they have.</summary>
+    private static List<Native.Rect> Icons(MainWindow window)
+    {
+        List<Native.Rect> all = [];
+        var corner = default(Native.Point);
+        Native.ClientToScreen(window.Handle, ref corner);
+        var scale = window.Content.XamlRoot.RasterizationScale;
+        void Walk(DependencyObject item)
+        {
+            if (item is UIElement { Visibility: Visibility.Collapsed }) return;
+            if (item is Image { ActualWidth: > 0 } picture)
+            {
+                var at = picture.TransformToVisual(window.Content).TransformBounds(new(0, 0, picture.ActualWidth, picture.ActualHeight));
+                all.Add(new() { Left = corner.X + (int)(at.Left * scale) - 2, Top = corner.Y + (int)(at.Top * scale) - 2, Right = corner.X + (int)(at.Right * scale) + 2, Bottom = corner.Y + (int)(at.Bottom * scale) + 2 });
+            }
+            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(item); i++) Walk(VisualTreeHelper.GetChild(item, i));
+        }
+        Walk(window.Content);
+        foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(window.Content.XamlRoot)) if (popup.Child is { } child) Walk(child);
+        return all;
     }
 
     /// <summary>In front of everything, in the same place and size every time.</summary>
@@ -899,21 +946,21 @@ internal static class Snapshots
     }
 
     /// <summary>What the screen shows where the window is, menus and backdrop included.</summary>
-    public static async Task Shoot(nint window, string file, string scene = "", SortedSet<string>? wrong = null, Action<byte[], Native.Rect>? look = null)
+    public static async Task Shoot(nint window, string file, string scene = "", SortedSet<string>? wrong = null, IReadOnlyList<Native.Rect>? icons = null, Action<byte[], Native.Rect>? look = null)
     {
         const uint copyWithLayers = 0x40CC0020, frame = 9;
         Native.DwmGetWindowAttribute(window, frame, out var at, 16);
         int width = at.Right - at.Left, height = at.Bottom - at.Top;
         var bytes = Copy(at.Left, at.Top, width, height, copyWithLayers);
         // Color is for problems only: no blue of the system anywhere, whatever is picked, chosen or typed in.
-        if (wrong is not null && !Controls.Paint.HighContrast && Blue(bytes, width, height) is > 20 and var count) wrong.Add($"{scene}: {count} blue points");
+        if (wrong is not null && !Controls.Paint.HighContrast && Blue(bytes, width, height, at, icons ?? []) is > 20 and var count) wrong.Add($"{scene}: {count} blue points");
         look?.Invoke(bytes, at);
         using var picture = CanvasBitmap.CreateFromBytes(CanvasDevice.GetSharedDevice(), bytes, width, height, DirectXPixelFormat.B8G8R8A8UIntNormalized);
         await picture.SaveAsync(file, CanvasBitmapFileFormat.Png);
         Console.WriteLine($"{Path.GetFileName(file)}: {width}x{height}");
     }
 
-    private static int Blue(byte[] picture, int width, int height)
+    private static int Blue(byte[] picture, int width, int height, Native.Rect frame, IReadOnlyList<Native.Rect> icons)
     {
         // The desktop shines through at the very edge.
         const int edge = 12;
@@ -923,7 +970,7 @@ internal static class Snapshots
             {
                 var at = 4 * (y * width + x);
                 int blue = picture[at], green = picture[at + 1], red = picture[at + 2];
-                if (blue > red + 60 && blue > green + 15) count++;
+                if (blue > red + 60 && blue > green + 15 && !icons.Any(i => x + frame.Left >= i.Left && x + frame.Left <= i.Right && y + frame.Top >= i.Top && y + frame.Top <= i.Bottom)) count++;
             }
         return count;
     }
