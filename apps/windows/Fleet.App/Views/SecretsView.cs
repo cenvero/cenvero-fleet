@@ -185,7 +185,7 @@ public sealed partial class RulesView : UserControl, IPart, IDrawn
         var attempts = Pane.Act("Try a command", null, () => Try(true));
         (attempts.VerticalAlignment, attempts.Visibility) = (VerticalAlignment.Top, isTrying ? Visibility.Collapsed : Visibility.Visible);
         Grid.SetColumn(attempts, 1);
-        list.Children.Add(new Border { BorderBrush = Paint.Brush("Line"), BorderThickness = new Thickness(0, 0, 0, 1), Child = new Grid { Padding = new Thickness(20, 16, 12, 18), ColumnSpacing = 16, ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { words, attempts } } });
+        list.Children.Add(new Border { BorderBrush = Paint.Brush("Line"), BorderThickness = new Thickness(0, 0, 0, 1), Child = new Grid { Padding = new Thickness(32, 16, 24, 18), ColumnSpacing = 16, ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { words, attempts } } });
         foreach (var (id, title, about, example) in Parts)
         {
             var add = Pane.Act("Add", null, () => { (adding, typed) = (id, ""); Show(); });
@@ -211,7 +211,7 @@ public sealed partial class RulesView : UserControl, IPart, IDrawn
 
     private static Border Row(FrameworkElement what, FrameworkElement? act = null, double height = 38)
     {
-        var line = new Grid { Padding = new Thickness(20, 0, act is ToggleSwitch ? 12 : 4, 0), ColumnSpacing = 12, ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { what } };
+        var line = new Grid { Padding = new Thickness(32, 0, act is ToggleSwitch ? 12 : 4, 0), ColumnSpacing = 12, ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { what } };
         if (act is not null)
         {
             act.VerticalAlignment = VerticalAlignment.Center;

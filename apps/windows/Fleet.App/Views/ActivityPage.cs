@@ -13,8 +13,8 @@ public sealed partial class ActivityPage : UserControl, IPlace, IDrawn
     private const double Reach = 0.03;
     private const int Most = 300;
     private readonly MainWindow main = MainWindow.Current;
-    private readonly Timeline line = new() { Margin = new Thickness(20, 0, 20, 0) };
-    private readonly Grid legend = new() { Height = 38, Padding = new Thickness(20, 0, 20, 0) };
+    private readonly Timeline line = new() { Margin = new Thickness(32, 0, 32, 0) };
+    private readonly Grid legend = new() { Height = 50, Padding = new Thickness(32, 0, 32, 0) };
     private readonly StackPanel load, chosen = new() { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
     private readonly Button filter, busy;
     private string BusyWords => main.Preferences.ActivityLoad ? "Hide how busy they were" : "How busy they were";
@@ -32,7 +32,7 @@ public sealed partial class ActivityPage : UserControl, IPlace, IDrawn
         busy = Pane.Act(BusyWords, null, () => ShowLoad(!main.Preferences.ActivityLoad), "BareButton");
         ToolTipService.SetToolTip(busy, "Every server over the time shown");
         foreach (var (column, item) in new FrameworkElement[] { spans, filter, chosen, busy }.Index()) Grid.SetColumn(item, column);
-        var filters = new Grid { ColumnSpacing = 10, Height = 48, Padding = new Thickness(20, 0, 12, 0), ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { spans, filter, chosen, busy } };
+        var filters = new Grid { ColumnSpacing = 10, Height = 60, Padding = new Thickness(32, 0, 24, 0), ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { spans, filter, chosen, busy } };
         load = new StackPanel { Children = { line, legend } };
         line.FocusMoved += to => { focus = to; ShowEvents(); };
         sheet.Columns = new(new("when", "When", 128, sorts: false), new("event", "Event", 260, 1, sorts: false), new("server", "Server", 150, 0.25, leaves: 1, sorts: false));

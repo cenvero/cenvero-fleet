@@ -15,7 +15,7 @@ internal sealed partial class SettingRows : StackPanel, IDrawn
     public SettingRows(bool isFirst = true)
     {
         first = isFirst ? 10 : 28;
-        if (isFirst) Margin = new Thickness(20, 8, 20, 28);
+        if (isFirst) Margin = new Thickness(32, 8, 32, 28);
     }
 
     /// <summary>A page of its own, in the middle and never wider than one can read well.</summary>

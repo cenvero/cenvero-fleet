@@ -60,7 +60,6 @@ public sealed partial class MainWindow : Window
         Updater = new Updater(Preferences);
         Updater.PropertyChanged += (_, _) => ShowUpdate();
         InitializeComponent();
-        MakePlaces();
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(Bar);
         foreach (var (key, by) in new[] { (VirtualKey.Add, 1), ((VirtualKey)187, 1), (VirtualKey.Subtract, -1), ((VirtualKey)189, -1), (VirtualKey.Number0, 0), (VirtualKey.NumberPad0, 0) })
@@ -300,6 +299,7 @@ public sealed partial class MainWindow : Window
         {
             case "guards": Guards.Show(this); break;
             case "jobs": ShowProgress(); break;
+            default: Rail.Show(); break;
         }
     }
 
@@ -336,24 +336,15 @@ public sealed partial class MainWindow : Window
     private void ShowStatus()
     {
         static Visibility See(bool yes) => yes ? Visibility.Visible : Visibility.Collapsed;
-        // The overview says itself that something waits.
-        var waits = Model.Waiting + Model.Books.Questions.Count > 0 && shown != "home";
         var runs = Model.Jobs.Active.Any() || Model.Features.Running.Count > 0 || showsJobs;
-        (StateButton.Visibility, WaitingButton.Visibility, JobsButton.Visibility, ProgressText.Visibility) = (See(!Model.Online), See(waits), See(runs), See(ProgressText.Text.Length > 0));
-        StatusBar.Visibility = See(!Model.Online || waits || runs || ProgressText.Text.Length > 0);
+        (StateButton.Visibility, JobsButton.Visibility, ProgressText.Visibility) = (See(!Model.Online), See(runs), See(ProgressText.Text.Length > 0));
+        StatusBar.Visibility = See(!Model.Online || runs || ProgressText.Text.Length > 0);
     }
 
-    // The side bar: every feature in plain sight
+    // The side bar
 
-    /// <summary>The place in the side bar that belongs to what is shown.</summary>
+    /// <summary>The page or the place of the side bar that belongs to what is shown.</summary>
     private string entry = "home";
-    private readonly Dictionary<string, NavigationViewItem> entries = [];
-    private readonly Dictionary<string, (NavigationViewItem Item, FontIcon Sign)> titles = [];
-    /// <summary>One entry for each group. Those that are not needed are hidden and not taken away.</summary>
-    private readonly List<NavigationViewItem> slots = [];
-    private NavigationViewItem newGroup = null!;
-    private const string GroupsTitle = "Groups", Folds = "fold:", NewGroupTag = "new-group";
-    private const int Slots = 12;
 
     /// <summary>Two units of a rack, as in the app's icon.</summary>
     private const string Rack = "F0 M2,1 H14 A1.5,1.5 0 0 1 15.5,2.5 V5.5 A1.5,1.5 0 0 1 14,7 H2 A1.5,1.5 0 0 1 0.5,5.5 V2.5 A1.5,1.5 0 0 1 2,1 M2,2 A0.5,0.5 0 0 0 1.5,2.5 V5.5 A0.5,0.5 0 0 0 2,6 H14 A0.5,0.5 0 0 0 14.5,5.5 V2.5 A0.5,0.5 0 0 0 14,2 Z M3,3.5 H4.5 V4.5 H3 Z M2,9 H14 A1.5,1.5 0 0 1 15.5,10.5 V13.5 A1.5,1.5 0 0 1 14,15 H2 A1.5,1.5 0 0 1 0.5,13.5 V10.5 A1.5,1.5 0 0 1 2,9 M2,10 A0.5,0.5 0 0 0 1.5,10.5 V13.5 A0.5,0.5 0 0 0 2,14 H14 A0.5,0.5 0 0 0 14.5,13.5 V10.5 A0.5,0.5 0 0 0 14,10 Z M3,11.5 H4.5 V12.5 H3 Z";
@@ -361,155 +352,11 @@ public sealed partial class MainWindow : Window
     /// <summary>The sign of a place, the same wherever it stands.</summary>
     internal static IconElement Sign(string place, string glyph, double size) => place == "servers" ? new PathIcon { Data = Controls.Paint.Shape(Rack) } : new FontIcon { Glyph = glyph, FontSize = size };
 
-    private static NavigationViewItem Entry(string title, string glyph, string tag) => new()
-    {
-        Content = title, Tag = tag, FontSize = 13,
-        Icon = Sign(tag, glyph, 14),
-    };
-
-    private void MakePlaces()
-    {
-        void Add(Place place) => Nav.MenuItems.Add(entries[place.Id] = Entry(place.Title, place.Glyph, place.Id));
-        void Title(string title)
-        {
-            var sign = new FontIcon { FontSize = 8, Opacity = 0.7, Margin = new Thickness(0, 2, 0, 0) };
-            var words = new TextBlock { Text = title, Style = Controls.Paint.Style("Label"), VerticalAlignment = VerticalAlignment.Center };
-            var item = new NavigationViewItem { Tag = Folds + title, SelectsOnInvoked = false, Margin = new Thickness(0, 5, 0, 0), Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { words, sign } } };
-            AutomationProperties.SetHeadingLevel(item, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level2);
-            titles[title] = (item, sign);
-            Nav.MenuItems.Add(item);
-        }
-        foreach (var place in Places.Main) Add(place);
-        Title(GroupsTitle);
-        for (var i = 0; i < Slots; i++) AddSlot(Nav.MenuItems.Count);
-        newGroup = Entry("New group", "\uE710", NewGroupTag);
-        newGroup.SelectsOnInvoked = false;
-        ToolTipService.SetToolTip(newGroup, "Put servers together that belong together (Ctrl+Shift+N)");
-        Nav.MenuItems.Add(newGroup);
-        foreach (var section in Places.Sections)
-        {
-            Title(section.Title);
-            foreach (var place in section.Places) Add(place);
-        }
-    }
-
-    private void AddSlot(int at)
-    {
-        var item = Entry("", "\uE81E", "");
-        item.Visibility = Visibility.Collapsed;
-        item.ContextRequested += (_, args) =>
-        {
-            if (item.Tag is not string { Length: > 6 } tag) return;
-            args.Handled = true;
-            GroupMenu.For(this, tag[6..]).ShowAt(item);
-        };
-        slots.Add(item);
-        Nav.MenuItems.Insert(at, item);
-    }
-
-    private bool IsOpen(string title) => !Nav.IsPaneOpen || !Preferences.Folded.Contains(title);
-
-    /// <summary>
-    /// What stands in the side bar: all that this Fleet knows, without what somebody has folded.
-    /// Where one is stays in sight.
-    /// </summary>
-    private void ShowPlaces()
-    {
-        static Visibility See(bool yes) => yes ? Visibility.Visible : Visibility.Collapsed;
-        ShowGroups();
-        newGroup.Visibility = See(IsOpen(GroupsTitle) && Model.Has("tags"));
-        foreach (var place in Places.Main) entries[place.Id].Visibility = Visibility.Visible;
-        foreach (var section in Places.Sections)
-            foreach (var place in section.Places) entries[place.Id].Visibility = See(place.IsOffered(Model) && (IsOpen(section.Title) || place.Id == entry));
-        foreach (var (title, (item, sign)) in titles)
-        {
-            var isThere = title == GroupsTitle ? Model.Has("tags") || slots.Exists(s => s.Visibility == Visibility.Visible) : Places.Sections.First(s => s.Title == title).Places.Any(p => p.IsOffered(Model));
-            // In a narrow window only the signs stand there, and a title would be cut off.
-            item.Visibility = See(isThere && Nav.IsPaneOpen);
-            sign.Glyph = Preferences.Folded.Contains(title) ? "\uE76C" : "\uE70D";
-            AutomationProperties.SetName(item, $"{title}, {(Preferences.Folded.Contains(title) ? "folded" : "open")}");
-        }
-    }
-
-    /// <summary>
-    /// The groups with how many servers each has. Windows moves the mark from the entry that was
-    /// chosen to the next one, and can end the app when either is not there. So nothing is chosen
-    /// while groups come, go or change their places.
-    /// </summary>
-    private void ShowGroups()
-    {
-        var groups = Model.Grouped;
-        List<string> tags = [.. groups.Select(g => "group:" + g.Name)];
-        var isOpen = IsOpen(GroupsTitle);
-        bool Shows(string tag) => isOpen || tag == entry;
-        var isSame = slots.Count >= tags.Count && slots.Index().All(s => s.Index < tags.Count ? (string)s.Item.Tag == tags[s.Index] && s.Item.Visibility == Visibility.Visible == Shows(tags[s.Index]) : s.Item.Visibility == Visibility.Collapsed);
-        if (!isSame)
-        {
-            var isChosen = Nav.SelectedItem is NavigationViewItem now && slots.Contains(now) || slots.Count < tags.Count;
-            if (isChosen) Nav.SelectedItem = null;
-            while (slots.Count < tags.Count) AddSlot(Nav.MenuItems.IndexOf(newGroup));
-            foreach (var (at, slot) in slots.Index())
-            {
-                var isThere = at < tags.Count;
-                (slot.Tag, slot.Content) = isThere ? (tags[at], groups[at].Name) : ("", "");
-                slot.Visibility = isThere && Shows(tags[at]) ? Visibility.Visible : Visibility.Collapsed;
-            }
-            if (isChosen) { Nav.UpdateLayout(); Nav.SelectedItem = Chosen; }
-        }
-        foreach (var (slot, group) in slots.Zip(groups))
-        {
-            Count(slot, group.Servers.Count);
-            AutomationProperties.SetName(slot, $"{group.Name}, group with {(group.Servers.Count == 1 ? "1 server" : $"{group.Servers.Count} servers")}");
-        }
-    }
-
-    /// <summary>The entry of what is shown. A group without one is a part of the servers.</summary>
-    private object? Chosen => entry == "settings" ? Nav.SettingsItem : entries.GetValueOrDefault(entry) ?? slots.Find(s => (string)s.Tag == entry) ?? (entry.StartsWith("group:", StringComparison.Ordinal) ? entries["servers"] : null);
-
-    /// <summary>Folds a section of the side bar, or opens it again.</summary>
-    internal void Fold(string title)
-    {
-        if (!Preferences.Folded.Remove(title)) Preferences.Folded.Add(title);
-        if (!Script.Active) Preferences.Save();
-        ShowPlaces();
-    }
-
-    /// <summary>A number stands only where it asks for something, and how large a group is.</summary>
+    /// <summary>What waits, and how much there is of everything.</summary>
     private void ShowBadges()
     {
-        int troubled = Model.About(Model.Servers).Count, waiting = Model.Waiting, asking = Model.Books.Questions.Count, both = waiting + asking;
-        ShowPlaces();
-        Count(entries["playbooks"], asking);
-        Count(entries["approvals"], waiting);
-        ShowTerminals();
-        AutomationProperties.SetName(entries["playbooks"], asking > 0 ? $"Playbooks, {(asking == 1 ? "one waits" : $"{asking} wait")} for your answer" : "Playbooks");
-        AutomationProperties.SetName(entries["home"], troubled > 0 ? $"Overview, {Model.Headline.Title}" : "Overview");
-        AutomationProperties.SetName(entries["approvals"], waiting > 0 ? $"Approvals, {waiting} waiting" : "Approvals");
-        WaitingText.Text = both == 1 ? "1 waits for you" : $"{both} wait for you";
-        AutomationProperties.SetName(WaitingButton, WaitingText.Text);
+        Rail.Show();
         ShowStatus();
-    }
-
-    /// <summary>
-    /// A number at the end of an entry, as long as there is room for it. Its place is there from the
-    /// start: an entry that gets one while it is chosen forgets to look chosen.
-    /// </summary>
-    private void Count(NavigationViewItem item, int count)
-    {
-        var badge = item.InfoBadge ??= new InfoBadge { Style = Controls.Paint.Style("CountBadge") };
-        (badge.Value, badge.Visibility) = (count, count > 0 && Nav.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed);
-    }
-
-    private void NavLoaded(object sender, RoutedEventArgs args)
-    {
-        if (Nav.SettingsItem is NavigationViewItem settings) settings.FontSize = 13;
-        ShowUpdate();
-        ShowBadges();
-    }
-    private void PaneChanged(NavigationView sender, object args)
-    {
-        ShowBadges();
-        FitBar();
     }
 
     // What goes on
@@ -589,13 +436,10 @@ public sealed partial class MainWindow : Window
     /// <summary>For the test and the pictures.</summary>
     internal TerminalPage? Terminals => kept.GetValueOrDefault(typeof(TerminalPage)) as TerminalPage;
     /// <summary>How many shells are open has changed.</summary>
-    public void ShowTerminals() => Count(entries["terminal"], Terminals?.Count ?? 0);
+    public void ShowTerminals() => Rail.Show();
 
     /// <summary>A dot on Settings while there is a new version of the app.</summary>
-    private void ShowUpdate()
-    {
-        if (Nav.SettingsItem is NavigationViewItem settings) settings.InfoBadge = Updater.HasNews ? new InfoBadge { Style = Controls.Paint.Style("AttentionDotInfoBadgeStyle") } : null;
-    }
+    private void ShowUpdate() => Rail.HasNews = Updater.HasNews;
 
     private void ShowTray() => tray?.Show(Model.Setup.Kind == SetupKind.Ready ? $"Fleet: {Model.Headline.Title}" : $"Fleet: {Model.Setup.Title}", Model.Setup.Kind == SetupKind.Ready && Model.About(Model.Servers).Count > 0);
 
@@ -678,6 +522,8 @@ public sealed partial class MainWindow : Window
             "log" => (typeof(LogView), null),
             "settings" => (typeof(SettingsTabs), null),
             "servers:problems" => (typeof(ServersPage), ServersPage.Problems),
+            "everything" => (typeof(RoomPage), null),
+            _ when Places.Open.FirstOrDefault(r => r.Id == page) is { } room => (typeof(RoomPage), room),
             _ => (typeof(ServersPage), page.StartsWith("group:", StringComparison.Ordinal) ? page[6..] : null),
         };
         if (shown != page) To(page, place.Item1, place.Item2);
@@ -789,6 +635,7 @@ public sealed partial class MainWindow : Window
             page = type switch
             {
                 _ when type == typeof(OverviewPage) => new OverviewPage(),
+                _ when type == typeof(RoomPage) => new RoomPage(),
                 _ when type == typeof(ServersPage) => new ServersPage(),
                 _ when type == typeof(ServerPage) => new ServerPage(),
                 _ when type == typeof(ActivityPage) => new ActivityPage(),
@@ -916,20 +763,15 @@ public sealed partial class MainWindow : Window
             "book:ansible" => ("Playbooks", "playbooks", "Ansible playbook"),
             var now when now.StartsWith("group:", StringComparison.Ordinal) => ("", now, now[6..]),
             var now when isServer => (home == "servers" ? "Servers" : home[6..], home, now[7..]),
-            var now => ("", now, Places.Of(now)?.Title ?? now),
+            var now => ("", now, Places.Of(now)?.Title ?? (now is "servers" or "activity" ? Places.RoomOf(now)!.Title : "")),
         };
         (ParentText.Text, PlaceText.Text) = (parent, title);
         ParentButton.Visibility = Slash.Visibility = parent.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         AutomationProperties.SetName(ParentButton, $"To {parent}");
         ShowSign();
         entry = place;
-        if (Chosen is NavigationViewItem item) item.Visibility = Visibility.Visible;
-        // The mark moves to where the entry stands, so it has to stand there already.
-        Nav.UpdateLayout();
-        Nav.SelectedItem = Chosen;
+        Rail.Mark(entry);
         ShowStatus();
-        // In a folded section, what one has left is folded away again once the mark has moved on.
-        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, ShowPlaces);
         var page = Page as IPlace;
         PlaceTools.Content = page?.Tools;
         PlaceTools.Visibility = page?.Tools is null ? Visibility.Collapsed : Visibility.Visible;
@@ -959,30 +801,24 @@ public sealed partial class MainWindow : Window
         if (server is not null) PlaceSign.Health = server.Health == Health.Ok && Model.Insight(server.Name) is not null ? Health.Attention : server.Health;
     }
 
-    private void Navigate(NavigationView sender, NavigationViewItemInvokedEventArgs args)
-    {
-        var place = args.IsSettingsInvoked ? "settings" : (string)args.InvokedItemContainer.Tag;
-        if (place.StartsWith(Folds, StringComparison.Ordinal)) Fold(place[Folds.Length..]);
-        else if (place == NewGroupTag) NewGroup(Model.Marked);
-        else Go(place);
-    }
-
-    /// <summary>For the test: the places in the side bar now, the one that is chosen, and whether something stands beside the page.</summary>
-    internal IEnumerable<string> Entries => Nav.MenuItems.OfType<NavigationViewItem>().Where(i => i.Visibility == Visibility.Visible).Select(i => (string)i.Tag);
-    internal void OpenPane(bool on) => Nav.IsPaneOpen = on;
-    internal string? ChosenEntry => (Nav.SelectedItem as NavigationViewItem)?.Tag as string;
+    /// <summary>For the test: what stands in the side bar now, what is marked in it, and whether something stands beside the page.</summary>
+    internal IEnumerable<string> Entries => Rail.Entries;
+    internal void OpenPane(bool on) { isNarrow = !on; Fit(); }
+    internal string? ChosenEntry => Rail.Chosen;
     internal bool ShowsSide => showsSide;
 
-    private void TogglePane(TitleBar sender, object args) => Nav.IsPaneOpen = !Nav.IsPaneOpen;
+    /// <summary>Whether somebody wants only the signs of the side bar; null leaves it to the room there is.</summary>
+    private bool? isNarrow;
+    private const double RoomForPlaces = 860, SideWidth = 264;
+    private void TogglePane(TitleBar sender, object args) { isNarrow = !Rail.IsNarrow; Fit(); }
     private void BackClicked(object sender, RoutedEventArgs args) => Back();
     private void ForwardClicked(object sender, RoutedEventArgs args) => Forward();
     private void ParentClicked(object sender, RoutedEventArgs args) => Go(ParentText.Text == "Playbooks" ? "playbooks" : behind.FirstOrDefault(s => s.Page == typeof(ServersPage))?.Place ?? "servers");
     private void ShowController(object sender, RoutedEventArgs args) => Go("settings");
-    private void ShowWaiting(object sender, RoutedEventArgs args) { if (Model.Books.Questions is [var one, ..]) OpenRun(one.Id); else Go("approvals"); }
 
     // Room
 
-    private const double RoomForSide = 1080, RoomForSearch = 1060;
+    private const double RoomForSide = 1240, RoomForSearch = 1060;
 
     private void Fit(object sender, SizeChangedEventArgs args) => Fit();
 
@@ -992,6 +828,8 @@ public sealed partial class MainWindow : Window
         var zoom = Math.Clamp(Preferences.Zoom, 0.85, 1.4);
         Stage.RenderTransform = new Microsoft.UI.Xaml.Media.ScaleTransform { ScaleX = zoom, ScaleY = zoom };
         (Stage.Width, Stage.Height) = (Math.Max(0, Room.ActualWidth / zoom), Math.Max(0, Room.ActualHeight / zoom));
+        Rail.IsNarrow = isNarrow ?? Stage.Width < RoomForPlaces;
+        if (!Rail.IsNarrow) Rail.Width = SideWidth;
         FitSide(moves: false);
         FitBar();
     }
@@ -1081,13 +919,13 @@ public sealed partial class MainWindow : Window
     /// <summary>The name of the page stands where the page begins; in a narrow window the search is only its sign.</summary>
     private void FitBar()
     {
-        var wide = Nav.IsPaneOpen && Nav.DisplayMode == NavigationViewDisplayMode.Expanded;
+        var wide = !Rail.IsNarrow;
         BrandText.Visibility = wide ? Visibility.Visible : Visibility.Collapsed;
-        Brand.Width = wide ? Math.Max(120, 222 * Preferences.Zoom - 48) : 28;
+        Brand.Width = wide ? Math.Max(120, SideWidth * Preferences.Zoom - 48) : 28;
         var roomy = Room.ActualWidth >= RoomForSearch;
-        SearchButton.Width = roomy ? 220 : 34;
+        SearchButton.Width = roomy ? 270 : 34;
         SearchText.Visibility = SearchKeyText.Visibility = roomy ? Visibility.Visible : Visibility.Collapsed;
-        PlaceText.MaxWidth = Math.Max(120, Room.ActualWidth - (wide ? 222 : 76) - (roomy ? 700 : 460));
+        PlaceText.MaxWidth = Math.Max(120, Room.ActualWidth - (wide ? SideWidth : 76) - (roomy ? 750 : 460));
     }
 
     private DateTimeOffset left = DateTimeOffset.Now;
@@ -1131,7 +969,7 @@ public sealed partial class MainWindow : Window
     private void PageKey(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         args.Handled = true;
-        if (Model.Setup.Kind == SetupKind.Ready) { if (Places.All.First(p => p.Key == sender.Key - VirtualKey.Number0) is var place && place.IsOffered(Model)) Go(place.Id); }
+        if (Model.Setup.Kind == SetupKind.Ready) { Go(Places.Rooms.First(r => r.Key == sender.Key - VirtualKey.Number0).Id); }
     }
 
     // Search
@@ -1192,8 +1030,12 @@ public sealed partial class MainWindow : Window
             if (Model.Jobs.Can("restart", name)) yield return On("\uE777", "Restart", "asks first", () => Model.Jobs.Ask("restart", [name]));
         }
         // Other words that people look for it with come after what is shown.
-        foreach (var place in Places.All.Where(p => p.IsOffered(Model)))
-            yield return new(FindingKind.Else, place.Glyph, place.Title, Places.Sections.FirstOrDefault(s => s.Places.Contains(place))?.Title ?? "", () => Go(place.Id), place.Key > 0 ? $"Ctrl+{place.Key}" : "") { Also = place.Also };
+        foreach (var room in Places.Rooms)
+            yield return new(FindingKind.Else, room.Glyph, room.Title, room.Inside, () => Go(room.Id), $"Ctrl+{room.Key}") { Also = room.Also };
+        foreach (var room in Places.Open)
+            foreach (var place in room.Pages.Where(p => p.IsOffered(Model)))
+                yield return new(FindingKind.Else, place.Glyph, place.Title, room.Title, () => Go(place.Id)) { Also = place.Also };
+        yield return new(FindingKind.Else, "\uE8A9", "Everything Fleet can do", "", () => Go("everything")) { Also = "all features help" };
         yield return new(FindingKind.Else, "\uE823", "What the servers were asked to do", "", ShowJobs, "Ctrl+J") { Also = "jobs running" };
         foreach (var (page, title, about, also, glyph, feature) in new[]
         {

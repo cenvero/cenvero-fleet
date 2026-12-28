@@ -53,7 +53,7 @@ public sealed partial class BookEditorView : UserControl, IDrawn
     private readonly MainWindow main = MainWindow.Current;
     private readonly ObservableCollection<StepLine> rows = [];
     private readonly ListView list = new() { CanDragItems = true, CanReorderItems = true, AllowDrop = true, SelectionMode = ListViewSelectionMode.Single, ItemContainerStyle = Paint.Style("OpenRow"), ItemContainerTransitions = [] };
-    private readonly TextBlock general = new() { Style = Paint.Style("FieldError"), Margin = new Thickness(20, 0, 20, 8), Visibility = Visibility.Collapsed };
+    private readonly TextBlock general = new() { Style = Paint.Style("FieldError"), Margin = new Thickness(32, 0, 32, 8), Visibility = Visibility.Collapsed };
     private readonly ContentControl head = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, IsTabStop = false };
     private readonly StackPanel side = new();
     /// <summary>While there are no steps: everything one can begin with, and what it is for.</summary>
@@ -149,7 +149,7 @@ public sealed partial class BookEditorView : UserControl, IDrawn
 
     private StackPanel FirstStep()
     {
-        var all = new StackPanel { Children = { new StackPanel { Margin = new Thickness(20, 16, 20, 18), MaxWidth = 560, HorizontalAlignment = HorizontalAlignment.Left, Spacing = 4, Children = { Pane.Title("What should happen first?"), Pane.Words("A playbook does its steps one after the other, on every server you choose. Fleet looks first what is right already and leaves that alone") } } } };
+        var all = new StackPanel { Children = { new StackPanel { Margin = new Thickness(32, 16, 32, 18), MaxWidth = 560, HorizontalAlignment = HorizontalAlignment.Left, Spacing = 4, Children = { Pane.Title("What should happen first?"), Pane.Words("A playbook does its steps one after the other, on every server you choose. Fleet looks first what is right already and leaves that alone") } } } };
         adds = null;
         foreach (var kind in Books.Catalog?.Steps ?? [])
         {
@@ -157,7 +157,7 @@ public sealed partial class BookEditorView : UserControl, IDrawn
             Grid.SetColumn(words, 1);
             var row = new Button
             {
-                Style = Paint.Style("QuietButton"), CornerRadius = default, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(20, 8, 20, 9),
+                Style = Paint.Style("QuietButton"), CornerRadius = default, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(32, 8, 32, 9),
                 Content = new Grid { ColumnSpacing = 14, ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition() }, Children = { new FontIcon { Glyph = "\uE710", FontSize = 12, Foreground = Paint.Brush("InkText3") }, words } },
             };
             AutomationProperties.SetName(row, $"Begin with: {kind.Title}");

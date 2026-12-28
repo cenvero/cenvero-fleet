@@ -20,7 +20,7 @@ public sealed partial class ServerLine(Columns columns) : Observable
     /// <summary>Those of the short table or of the whole one.</summary>
     public Columns Columns { get; private set; } = columns;
     public bool IsSimple { get; private set; }
-    public double High => IsSimple ? 45 : 41;
+    public double High => IsSimple ? 64 : 56;
     public Server? Server { get; private set; }
     public string Platform => Server?.Platform ?? "";
     public string Uptime => Server?.Uptime ?? "";

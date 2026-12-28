@@ -27,7 +27,7 @@ public sealed partial class SheetRow(string id, string print, string spoken, Fun
     public int Reach { get; private set; } = 1;
     public int Over { init => Reach = value; }
     internal Columns? Columns { get; set; }
-    internal double High { get; set; } = 41;
+    internal double High { get; set; } = 54;
 
     internal void Become(SheetRow now)
     {
@@ -107,7 +107,7 @@ public sealed partial class Sheet : UserControl
     public string Called { set => AutomationProperties.SetName(List, value); }
     public Columns Columns { get => columns; set { columns = value; head.Columns = value; } }
     public TableHead Head => head;
-    public double RowHeight { get; set; } = 41;
+    public double RowHeight { get; set; } = 54;
     public event Action? Sorted;
     /// <summary>Another line was picked, by whatever means.</summary>
     public event Action? Picks;
@@ -272,7 +272,7 @@ internal static class Bars
     /// <summary>The name of what follows and how much of it there is; at the end what can be done.</summary>
     public static Grid Head(string title, string more = "", params IReadOnlyList<FrameworkElement> acts)
     {
-        var bar = new Grid { Height = 48, Padding = new Thickness(20, 0, 12, 0), ColumnSpacing = 12, ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } } };
+        var bar = new Grid { Height = 60, Padding = new Thickness(32, 0, 24, 0), ColumnSpacing = 12, ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } } };
         bar.Children.Add(new SectionTitle { Title = title, More = more, VerticalAlignment = VerticalAlignment.Center });
         if (acts.Count == 0) return bar;
         var all = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
@@ -292,7 +292,7 @@ internal static class Bars
         Grid.SetColumn(all, 1);
         return new Border
         {
-            MinHeight = 52, Padding = new Thickness(20, 8, 12, 8), BorderBrush = Paint.Brush("Line"), BorderThickness = new Thickness(0, 0, 0, 1),
+            MinHeight = 66, Padding = new Thickness(32, 8, 24, 8), BorderBrush = Paint.Brush("Line"), BorderThickness = new Thickness(0, 0, 0, 1),
             Child = new Grid { ColumnSpacing = 16, ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { words, all } },
         };
     }
@@ -333,7 +333,7 @@ internal static class Bars
     /// <summary>What something is for, and the one thing with which it begins.</summary>
     public static StackPanel Beginning(string title, string text, FrameworkElement? act = null)
     {
-        var all = new StackPanel { Margin = new Thickness(20, 16, 20, 0), MaxWidth = 460, HorizontalAlignment = HorizontalAlignment.Left, Spacing = 2, Children = { new TextBlock { Text = title, Style = Paint.Style("Section") }, new TextBlock { Text = text, Style = Paint.Style("Reading") } } };
+        var all = new StackPanel { Margin = new Thickness(32, 16, 32, 0), MaxWidth = 460, HorizontalAlignment = HorizontalAlignment.Left, Spacing = 2, Children = { new TextBlock { Text = title, Style = Paint.Style("Section") }, new TextBlock { Text = text, Style = Paint.Style("Reading") } } };
         if (act is null) return all;
         act.Margin = new Thickness(0, 12, 0, 0);
         act.HorizontalAlignment = HorizontalAlignment.Left;
@@ -351,7 +351,7 @@ internal static class Bars
         Grid.SetColumn(words, 1);
         Grid.SetColumn(all, 2);
         var line = new Grid { ColumnSpacing = 9, ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { new StatusSign { Health = Health.Attention }, words, all } };
-        var banner = new Border { MinHeight = 44, Padding = new Thickness(20, 7, 12, 8), Background = Paint.Brush("AmberWash"), BorderBrush = Paint.Brush("Line"), BorderThickness = new Thickness(0, 0, 0, 1), Child = line };
+        var banner = new Border { MinHeight = 44, Padding = new Thickness(32, 7, 24, 8), Background = Paint.Brush("AmberWash"), BorderBrush = Paint.Brush("Line"), BorderThickness = new Thickness(0, 0, 0, 1), Child = line };
         AutomationProperties.SetName(banner, $"{title}. {more}");
         return banner;
     }

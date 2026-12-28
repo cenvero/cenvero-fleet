@@ -28,8 +28,8 @@ public sealed class Preferences
     public string Playbooks { get; set; } = "fleet";
     /// <summary>Whether the details stand beside the list.</summary>
     public bool Details { get; set; } = true;
-    /// <summary>The sections of the side bar that somebody has folded; all are open at first.</summary>
-    public List<string> Folded { get; set; } = [];
+    /// <summary>What was suggested on the first page and is not wanted.</summary>
+    public List<string> HintsGone { get; set; } = [];
     /// <summary>Whether what happened lately stands beside the overview.</summary>
     public bool OverviewMore { get; set; }
     /// <summary>Whether everything about a server stands beside its summary.</summary>

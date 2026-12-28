@@ -247,19 +247,25 @@ typed into them.
 
 **What it is for:** the files of your computer and of your servers, as in the file manager you know.
 
-At the side are the folders of your computer and your servers. A folder is shown as icons, in a list or in columns; a click on the head of a column of the list sorts
-by it. The lower edge says where you are: click a part to go there.
+It looks and works like the file manager of the system you use, on the Mac as well as on Windows. At the side are the folders of your computer
+and your servers; things can be dropped there, too. A folder is shown in detail, as a list or as icons (on the Mac also in columns), and a click on
+the head of a column sorts by it. Where you are stands at the lower edge on the Mac, and in the address bar above on Windows: click a part to go
+there, or type a path after Ctrl+L.
 
-- **Copy and paste** works between any two places, also with other programs. Dragging does, too: within a server things
-  move (with ⌥ they are copied), to another place they are copied.
-- **When a name is taken,** the app asks: keep both, replace, or skip.
-- **The space bar** shows a file. A text file can be changed there (up to 2 MB); one that somebody else has changed meanwhile is not overwritten.
-- **Return** renames, *Get Info* shows size, date and who may do what, and lets you change that.
-- **There is no trash on a server:** what you delete is gone.
-- *Open a second folder beside it* (in the menu with the dots) shows two at once. Then *Compare both folders* shows what is different, by
-  content and not by date.
+- **Copy and paste** works between any two places, also with other programs. A file of a server is fetched at the moment in which you paste it there.
+  Dragging does the same: within a server things move (with ⌥ or Ctrl they are copied), to another place they are copied.
+- **When a name is taken,** the app asks: replace, keep both, or skip. On Windows it can also ask for each one.
+- **Copies on their way** stand at the lower edge, and can be stopped.
+- **Text files** can be changed in the app (up to 2 MB); one that somebody else has changed meanwhile is not overwritten. On the Mac the space bar
+  shows a file. On Windows a double-click on a file of a server shows it, and *Preview* (Alt+P, or the space bar) shows what is in a file beside the list.
+  Files of your own computer open in their own programs. The Windows app only reads a file whose lines end in more than one way, because changing it there would change them all.
+- *Get Info* (Mac) or *Properties* (Windows) shows size, date and who may do what, and lets you change that on servers that are not Windows ones.
+- **There is no trash on a server:** what you delete is gone, and the app asks first. On your own Windows computer it goes to the recycle bin without a question.
+- *Second folder* (on the Mac *Open a second folder beside it*, in the menu with the dots) shows two at once. Then *Compare both folders* shows what
+  is different, by content and not by date.
 - *Kept the same* copies every change from one side to the other as long as the controller runs. One side leads.
   When a lot would be deleted at once, it waits for your yes.
+- The menu with the dots also packs files into an archive, unpacks one, and downloads. **Download** puts a copy into your Downloads folder.
 
 **Behind it:** `fleet file` and `fleet sync`. Copies are checked, and go on where they stopped after a break.
 
@@ -297,7 +303,7 @@ files* chooses a server and then its files.
 | **Scripts** | Commands you keep, to run on servers you choose (`fleet automation`) |
 | **Templates** | What a kind of server needs: its services and open ports. Set up a new one like the others (`fleet template`) |
 
-A playbook can stop and ask you something. The app then sends a notification, and the bottom bar shows that something waits for you.
+A playbook can stop and ask you something. The app then sends a notification, and a number beside *Automate* shows that something waits for you.
 
 ### Security
 
@@ -321,11 +327,15 @@ closes. Anything with consequences still asks first.
 |---|---|---|
 | ⌘K | Ctrl+K | Search |
 | ⌘N | Ctrl+N | Add a server |
-| ⇧⌘N | Ctrl+Shift+N | Make a group |
+| ⇧⌘N | Ctrl+Shift+N | Make a group (in files on Windows: a new folder) |
 | ⌘1 to ⌘7 | Ctrl+1 to Ctrl+7 | Home, Servers, Connect, Automate, Maintain, Protect, Activity |
 | ⌘↑ and ⌘↓ | Alt+Up and Enter | In files: to the folder above, and into the one you picked |
 | Space | Space | In files: look at the one you picked |
 | ⌥⌘N | Ctrl+Shift+N | In files: a new folder |
+| Return | F2 | In files: another name |
+| ⌘C, ⌘X, ⌘V | Ctrl+C, Ctrl+X, Ctrl+V | In files: copy, cut and paste, also with other programs |
+| | Ctrl+L, Ctrl+F | In files: type where to go, and search in the folder |
+| | Alt+Enter | In files: size, date and who may do what |
 | ⇧⌘. | | In files: show hidden ones |
 | ⌘[ and ⌘] | Alt+Left and Alt+Right | Back and forward |
 | ⌘+, ⌘−, ⌘0 | Ctrl++, Ctrl+−, Ctrl+0 | Larger, smaller, usual size |
@@ -341,8 +351,8 @@ closes. Anything with consequences still asks first.
 | ⌘S | Ctrl+S | Save a playbook or a text file. On the Mac also a script or a template |
 | ⌘Return | Return | Run the command under *Run on several servers* |
 
-In lists, Up and Down move, Return opens and Escape lets go. In the files of the Windows app, F2 renames,
-Delete deletes, F5 reads the folder again, Backspace goes back and Ctrl+C copies the path.
+In lists, Up and Down move, Return opens and Escape lets go. In the files of the Windows app, Delete deletes, F5 reads the folder again,
+Backspace goes back, Ctrl+Shift+C copies the path, and typing letters jumps to a name.
 
 ## Settings
 

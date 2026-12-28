@@ -172,7 +172,7 @@ internal sealed partial class FilePreview : UserControl
     private readonly MainWindow main = MainWindow.Current;
     private readonly TextBlock name = new() { TextWrapping = TextWrapping.Wrap, FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, IsTextSelectionEnabled = true };
     private readonly TextBlock facts = new() { Style = Paint.Style("FileFact"), Margin = default, TextWrapping = TextWrapping.Wrap };
-    private readonly Image picture = new() { MaxHeight = 320, Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform, StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Left };
+    private readonly Image picture = new() { MaxHeight = 320, Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Left };
     private readonly Image sign = new() { Width = 72, Height = 72, HorizontalAlignment = HorizontalAlignment.Left };
     private readonly TextBlock words = new() { Style = Paint.Style("Code"), FontSize = 11.5, LineHeight = 17, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
     private readonly TextBlock nothing = new() { Style = Paint.Style("FileFact"), Margin = default, TextWrapping = TextWrapping.Wrap };

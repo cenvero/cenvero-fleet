@@ -72,6 +72,11 @@
             <SolidColorBrush x:Key="RowOver" Color="#0AFFFFFF" />
             <SolidColorBrush x:Key="RowChosen" Color="#16FFFFFF" />
             <SolidColorBrush x:Key="RowEdge" Color="Transparent" />
+            <!-- The seven places, and tiles -->
+            <SolidColorBrush x:Key="SideChosen" Color="#16FFFFFF" />
+            <SolidColorBrush x:Key="SideEdge" Color="Transparent" />
+            <SolidColorBrush x:Key="SignGround" Color="#16FFFFFF" />
+            <SolidColorBrush x:Key="TileRing" Color="Transparent" />
             <!-- Files, as the system shows them -->
             <SolidColorBrush x:Key="FileOver" Color="#0FFFFFFF" />
             <SolidColorBrush x:Key="FileChosen" Color="#24FFFFFF" />
@@ -103,8 +108,6 @@
             <StaticResource x:Key="TextControlBorderBrushFocused" ResourceKey="Focus" />
             <StaticResource x:Key="SystemControlFocusVisualPrimaryBrush" ResourceKey="Focus" />
             <StaticResource x:Key="FocusStrokeColorOuterBrush" ResourceKey="Focus" />
-            <StaticResource x:Key="NavigationViewContentBackground" ResourceKey="Canvas" />
-            <StaticResource x:Key="NavigationViewContentGridBorderBrush" ResourceKey="Line" />
             <StaticResource x:Key="HyperlinkButtonForeground" ResourceKey="InkText2" />
             <StaticResource x:Key="HyperlinkButtonForegroundPointerOver" ResourceKey="InkText" />
             <StaticResource x:Key="HyperlinkButtonForegroundPressed" ResourceKey="InkText3" />
@@ -123,13 +126,6 @@
             <StaticResource x:Key="TextControlPlaceholderForeground" ResourceKey="InkText3" />
             <StaticResource x:Key="TextControlPlaceholderForegroundPointerOver" ResourceKey="InkText3" />
             <StaticResource x:Key="TextControlPlaceholderForegroundFocused" ResourceKey="InkText3" />
-            <StaticResource x:Key="NavigationViewItemForeground" ResourceKey="InkText2" />
-            <StaticResource x:Key="NavigationViewItemForegroundPointerOver" ResourceKey="InkText" />
-            <StaticResource x:Key="NavigationViewItemForegroundSelected" ResourceKey="InkChosen" />
-            <StaticResource x:Key="NavigationViewItemForegroundSelectedPointerOver" ResourceKey="InkChosen" />
-            <StaticResource x:Key="NavigationViewItemBackgroundSelected" ResourceKey="Chosen" />
-            <StaticResource x:Key="NavigationViewItemBackgroundSelectedPointerOver" ResourceKey="Chosen" />
-            <StaticResource x:Key="NavigationViewItemHeaderForeground" ResourceKey="InkText3" />
             <StaticResource x:Key="ExpanderHeaderBackground" ResourceKey="Field" />
             <StaticResource x:Key="ExpanderContentBackground" ResourceKey="Field" />
             <StaticResource x:Key="AccentButtonForeground" ResourceKey="OnAccent" />
@@ -153,9 +149,6 @@
             <SolidColorBrush x:Key="ContentDialogSeparatorBorderBrush" Color="Transparent" />
             <SolidColorBrush x:Key="ContentDialogBackground" Color="#262628" />
             <!-- The sidebar lies on the canvas itself -->
-            <SolidColorBrush x:Key="NavigationViewExpandedPaneBackground" Color="Transparent" />
-            <StaticResource x:Key="NavigationViewDefaultPaneBackground" ResourceKey="Frame" />
-            <SolidColorBrush x:Key="NavigationViewSelectionIndicatorForeground" Color="Transparent" />
             <SolidColorBrush x:Key="HyperlinkButtonBackgroundPointerOver" Color="Transparent" />
             <SolidColorBrush x:Key="HyperlinkButtonBackgroundPressed" Color="Transparent" />
         </ResourceDictionary>
@@ -220,6 +213,11 @@
             <SolidColorBrush x:Key="RowOver" Color="#06000000" />
             <SolidColorBrush x:Key="RowChosen" Color="#0F000000" />
             <SolidColorBrush x:Key="RowEdge" Color="Transparent" />
+            <!-- The seven places, and tiles -->
+            <SolidColorBrush x:Key="SideChosen" Color="#0F000000" />
+            <SolidColorBrush x:Key="SideEdge" Color="Transparent" />
+            <SolidColorBrush x:Key="SignGround" Color="#0F000000" />
+            <SolidColorBrush x:Key="TileRing" Color="Transparent" />
             <!-- Files, as the system shows them -->
             <SolidColorBrush x:Key="FileOver" Color="#0A000000" />
             <SolidColorBrush x:Key="FileChosen" Color="#1A000000" />
@@ -251,8 +249,6 @@
             <StaticResource x:Key="TextControlBorderBrushFocused" ResourceKey="Focus" />
             <StaticResource x:Key="SystemControlFocusVisualPrimaryBrush" ResourceKey="Focus" />
             <StaticResource x:Key="FocusStrokeColorOuterBrush" ResourceKey="Focus" />
-            <StaticResource x:Key="NavigationViewContentBackground" ResourceKey="Canvas" />
-            <StaticResource x:Key="NavigationViewContentGridBorderBrush" ResourceKey="Line" />
             <StaticResource x:Key="HyperlinkButtonForeground" ResourceKey="InkText2" />
             <StaticResource x:Key="HyperlinkButtonForegroundPointerOver" ResourceKey="InkText" />
             <StaticResource x:Key="HyperlinkButtonForegroundPressed" ResourceKey="InkText3" />
@@ -271,13 +267,6 @@
             <StaticResource x:Key="TextControlPlaceholderForeground" ResourceKey="InkText3" />
             <StaticResource x:Key="TextControlPlaceholderForegroundPointerOver" ResourceKey="InkText3" />
             <StaticResource x:Key="TextControlPlaceholderForegroundFocused" ResourceKey="InkText3" />
-            <StaticResource x:Key="NavigationViewItemForeground" ResourceKey="InkText2" />
-            <StaticResource x:Key="NavigationViewItemForegroundPointerOver" ResourceKey="InkText" />
-            <StaticResource x:Key="NavigationViewItemForegroundSelected" ResourceKey="InkChosen" />
-            <StaticResource x:Key="NavigationViewItemForegroundSelectedPointerOver" ResourceKey="InkChosen" />
-            <StaticResource x:Key="NavigationViewItemBackgroundSelected" ResourceKey="Chosen" />
-            <StaticResource x:Key="NavigationViewItemBackgroundSelectedPointerOver" ResourceKey="Chosen" />
-            <StaticResource x:Key="NavigationViewItemHeaderForeground" ResourceKey="InkText3" />
             <StaticResource x:Key="ExpanderHeaderBackground" ResourceKey="Field" />
             <StaticResource x:Key="ExpanderContentBackground" ResourceKey="Field" />
             <StaticResource x:Key="AccentButtonForeground" ResourceKey="OnAccent" />
@@ -301,9 +290,6 @@
             <SolidColorBrush x:Key="ContentDialogSeparatorBorderBrush" Color="Transparent" />
             <SolidColorBrush x:Key="ContentDialogBackground" Color="#FFFFFF" />
             <!-- The sidebar lies on the canvas itself -->
-            <SolidColorBrush x:Key="NavigationViewExpandedPaneBackground" Color="Transparent" />
-            <StaticResource x:Key="NavigationViewDefaultPaneBackground" ResourceKey="Frame" />
-            <SolidColorBrush x:Key="NavigationViewSelectionIndicatorForeground" Color="Transparent" />
             <SolidColorBrush x:Key="HyperlinkButtonBackgroundPointerOver" Color="Transparent" />
             <SolidColorBrush x:Key="HyperlinkButtonBackgroundPressed" Color="Transparent" />
         </ResourceDictionary>
@@ -368,6 +354,10 @@
             <SolidColorBrush x:Key="RowOver" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="RowChosen" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="RowEdge" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="SideChosen" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="SideEdge" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="SignGround" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="TileRing" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="FileOver" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="FileChosen" Color="{ThemeResource SystemColorHighlightColor}" />
             <SolidColorBrush x:Key="FileChosenOver" Color="{ThemeResource SystemColorHighlightColor}" />
@@ -395,18 +385,17 @@
     <CornerRadius x:Key="FieldCorner">8</CornerRadius>
     <CornerRadius x:Key="ControlCornerRadius">8</CornerRadius>
     <CornerRadius x:Key="OverlayCornerRadius">10</CornerRadius>
-    <CornerRadius x:Key="NavigationViewContentGridCornerRadius">10,0,0,0</CornerRadius>
 
     <!-- Sizes: type -->
-    <x:Double x:Key="TypeSentence">16</x:Double>
-    <x:Double x:Key="TypeFigure">17</x:Double>
-    <x:Double x:Key="TypeSection">14</x:Double>
-    <x:Double x:Key="TypeCard">14</x:Double>
-    <x:Double x:Key="TypeName">14</x:Double>
-    <x:Double x:Key="TypeRow">14</x:Double>
-    <x:Double x:Key="TypeText">14</x:Double>
-    <x:Double x:Key="TypeQuiet">13</x:Double>
-    <x:Double x:Key="TypeSmall">12</x:Double>
+    <x:Double x:Key="TypeSentence">18</x:Double>
+    <x:Double x:Key="TypeFigure">19</x:Double>
+    <x:Double x:Key="TypeSection">16</x:Double>
+    <x:Double x:Key="TypeCard">16</x:Double>
+    <x:Double x:Key="TypeName">15</x:Double>
+    <x:Double x:Key="TypeRow">15</x:Double>
+    <x:Double x:Key="TypeText">15</x:Double>
+    <x:Double x:Key="TypeQuiet">14</x:Double>
+    <x:Double x:Key="TypeSmall">13</x:Double>
 
     <!-- Sizes: rows and space -->
     <x:Double x:Key="RowHeight">44</x:Double>
@@ -417,24 +406,17 @@
     <x:Double x:Key="ContentDialogMaxWidth">700</x:Double>
     <x:Double x:Key="ContentDialogMaxHeight">900</x:Double>
     <Thickness x:Key="ContentDialogPadding">24,22,24,22</Thickness>
-    <x:Double x:Key="TextControlThemeMinHeight">28</x:Double>
-    <Thickness x:Key="TextControlThemePadding">9,4,8,5</Thickness>
+    <x:Double x:Key="TextControlThemeMinHeight">34</x:Double>
+    <Thickness x:Key="TextControlThemePadding">11,6,10,7</Thickness>
     <Thickness x:Key="TextControlBorderThemeThicknessFocused">2</Thickness>
-    <x:Double x:Key="ComboBoxMinHeight">28</x:Double>
-    <Thickness x:Key="ComboBoxPadding">10,3,0,4</Thickness>
-    <x:Double x:Key="ControlContentThemeFontSize">14</x:Double>
-    <!-- So low that every feature fits into a usual window -->
-    <x:Double x:Key="NavigationViewItemOnLeftMinHeight">23</x:Double>
-    <x:Double x:Key="NavigationViewItemOnLeftIconBoxHeight">16</x:Double>
-    <Thickness x:Key="NavigationViewItemButtonMargin">8,0.5</Thickness>
-    <x:Double x:Key="NavigationViewCompactPaneLength">48</x:Double>
+    <x:Double x:Key="ComboBoxMinHeight">34</x:Double>
+    <Thickness x:Key="ComboBoxPadding">12,5,0,6</Thickness>
+    <x:Double x:Key="ControlContentThemeFontSize">15</x:Double>
     <CornerRadius x:Key="ListViewItemCornerRadius">0</CornerRadius>
     <x:Double x:Key="ProgressBarMinHeight">4</x:Double>
     <x:Double x:Key="ProgressBarTrackHeight">4</x:Double>
     <CornerRadius x:Key="ProgressBarCornerRadius">2</CornerRadius>
     <CornerRadius x:Key="ProgressBarTrackCornerRadius">2</CornerRadius>
-    <Thickness x:Key="NavigationViewContentMargin">0</Thickness>
-    <Thickness x:Key="NavigationViewContentGridBorderThickness">1,1,0,0</Thickness>
     <ThemeShadow x:Key="SoftShadow" />
 
     <!-- Text -->
@@ -621,28 +603,28 @@
         <Setter Property="FontWeight" Value="Medium" />
     </Style>
     <Style x:Key="SoftButton" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
-        <Setter Property="Padding" Value="11,3,11,5" />
-        <Setter Property="MinHeight" Value="27" />
+        <Setter Property="Padding" Value="14,5,14,7" />
+        <Setter Property="MinHeight" Value="34" />
         <Setter Property="CornerRadius" Value="8" />
-        <Setter Property="FontSize" Value="13" />
+        <Setter Property="FontSize" Value="14" />
         <Setter Property="FontWeight" Value="Medium" />
     </Style>
     <Style x:Key="AccentButton" TargetType="Button" BasedOn="{StaticResource AccentButtonStyle}">
-        <Setter Property="Padding" Value="11,3,11,5" />
-        <Setter Property="MinHeight" Value="27" />
+        <Setter Property="Padding" Value="14,5,14,7" />
+        <Setter Property="MinHeight" Value="34" />
         <Setter Property="CornerRadius" Value="8" />
-        <Setter Property="FontSize" Value="13" />
+        <Setter Property="FontSize" Value="14" />
         <Setter Property="FontWeight" Value="Medium" />
     </Style>
     <Style x:Key="MainButton" TargetType="Button" BasedOn="{StaticResource AccentButton}">
-        <Setter Property="MinHeight" Value="32" />
-        <Setter Property="Padding" Value="16,5,16,7" />
-        <Setter Property="FontSize" Value="14" />
+        <Setter Property="MinHeight" Value="44" />
+        <Setter Property="Padding" Value="22,9,22,11" />
+        <Setter Property="FontSize" Value="16" />
     </Style>
     <Style x:Key="ChipButton" TargetType="Button" BasedOn="{StaticResource SoftButton}">
-        <Setter Property="MinHeight" Value="24" />
-        <Setter Property="Padding" Value="8,1,8,3" />
-        <Setter Property="FontSize" Value="13" />
+        <Setter Property="MinHeight" Value="30" />
+        <Setter Property="Padding" Value="11,3,11,5" />
+        <Setter Property="FontSize" Value="14" />
         <Setter Property="FontWeight" Value="Medium" />
         <Setter Property="MinWidth" Value="0" />
     </Style>
@@ -651,7 +633,7 @@
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="BorderBrush" Value="Transparent" />
         <Setter Property="Foreground" Value="{ThemeResource InkText2}" />
-        <Setter Property="Padding" Value="8,3,8,5" />
+        <Setter Property="Padding" Value="10,5,10,7" />
     </Style>
     <!-- What cannot be taken back. -->
     <Style x:Key="GraveButton" TargetType="Button" BasedOn="{StaticResource SoftButton}">
@@ -662,6 +644,7 @@
     <!-- Only its content until the pointer is on it. -->
     <Style x:Key="QuietButton" TargetType="Button">
         <Setter Property="Background" Value="{ThemeResource SubtleFillColorTransparentBrush}" />
+        <Setter Property="BorderThickness" Value="0" />
         <Setter Property="Foreground" Value="{ThemeResource InkText2}" />
         <Setter Property="Padding" Value="8" />
         <Setter Property="HorizontalAlignment" Value="Left" />
@@ -673,7 +656,7 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
-                    <Grid x:Name="Root" Background="{TemplateBinding Background}" CornerRadius="{TemplateBinding CornerRadius}">
+                    <Grid x:Name="Root" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{TemplateBinding CornerRadius}">
                         <VisualStateManager.VisualStateGroups>
                             <VisualStateGroup x:Name="CommonStates">
                                 <VisualState x:Name="Normal" />
@@ -701,6 +684,78 @@
             </Setter.Value>
         </Setter>
     </Style>
+    <!-- The side bar: a place or a page of it, and the one where one is. -->
+    <Style x:Key="SideButton" TargetType="Button" BasedOn="{StaticResource QuietButton}">
+        <Setter Property="HorizontalAlignment" Value="Stretch" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="FontSize" Value="14" />
+        <Setter Property="CornerRadius" Value="10" />
+        <Setter Property="FocusVisualMargin" Value="0" />
+    </Style>
+    <Style x:Key="SideButtonOn" TargetType="Button" BasedOn="{StaticResource SideButton}">
+        <Setter Property="Background" Value="{ThemeResource SideChosen}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource SideEdge}" />
+        <Setter Property="BorderThickness" Value="2" />
+        <Setter Property="Foreground" Value="{ThemeResource InkText}" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style x:Key="SideTitle" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="15" />
+        <Setter Property="FontWeight" Value="Medium" />
+        <Setter Property="Foreground" Value="{ThemeResource InkText}" />
+    </Style>
+    <Style x:Key="SideAbout" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="FontWeight" Value="Normal" />
+        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        <Setter Property="Foreground" Value="{ThemeResource InkText3}" />
+    </Style>
+    <Style x:Key="AskBadge" TargetType="InfoBadge" BasedOn="{StaticResource DefaultInfoBadgeStyle}">
+        <Setter Property="Background" Value="{ThemeResource InkAmber}" />
+        <Setter Property="Foreground" Value="{ThemeResource Canvas}" />
+        <Setter Property="FontSize" Value="12" />
+    </Style>
+    <!-- Something to do, large. -->
+    <Style x:Key="TileButton" TargetType="Button" BasedOn="{StaticResource QuietButton}">
+        <Setter Property="Background" Value="{ThemeResource Field}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource TileRing}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="Foreground" Value="{ThemeResource InkText}" />
+        <Setter Property="HorizontalAlignment" Value="Stretch" />
+        <Setter Property="VerticalAlignment" Value="Stretch" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="VerticalContentAlignment" Value="Stretch" />
+        <Setter Property="Padding" Value="20,18,20,18" />
+        <Setter Property="CornerRadius" Value="14" />
+    </Style>
+    <Style x:Key="TileSign" TargetType="Border">
+        <Setter Property="Background" Value="{ThemeResource SignGround}" />
+    </Style>
+    <Style x:Key="TileTitle" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="17" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        <Setter Property="Foreground" Value="{ThemeResource InkText}" />
+    </Style>
+    <Style x:Key="TileState" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="FontWeight" Value="Normal" />
+        <Setter Property="Foreground" Value="{ThemeResource InkText3}" />
+    </Style>
+    <Style x:Key="TileAsks" TargetType="TextBlock" BasedOn="{StaticResource TileState}">
+        <Setter Property="Foreground" Value="{ThemeResource InkAmber}" />
+    </Style>
+    <Style x:Key="PageTitle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource Display}" />
+        <Setter Property="FontSize" Value="32" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+        <Setter Property="Foreground" Value="{ThemeResource InkText}" />
+    </Style>
+    <Style x:Key="PartTitle" TargetType="TextBlock" BasedOn="{StaticResource PageTitle}">
+        <Setter Property="FontSize" Value="21" />
+    </Style>
+
     <!-- A small way to more, at the end of a panel's title. -->
     <Style x:Key="LinkButton" TargetType="HyperlinkButton" BasedOn="{StaticResource DefaultHyperlinkButtonStyle}">
         <Setter Property="FontSize" Value="13" />
@@ -888,7 +943,7 @@
 
     <!-- A line of a table, from edge to edge. What was picked is picked at once, its ground glides there. -->
     <Style x:Key="OpenRow" TargetType="ListViewItem">
-        <Setter Property="MinHeight" Value="38" />
+        <Setter Property="MinHeight" Value="50" />
         <Setter Property="Padding" Value="0" />
         <Setter Property="BorderThickness" Value="0,0,0,1" />
         <Setter Property="Background" Value="Transparent" />
@@ -1035,7 +1090,7 @@
     <!-- The name of a group between the lines. -->
     <Style x:Key="GroupRow" TargetType="ListViewHeaderItem">
         <Setter Property="Padding" Value="20,0" />
-        <Setter Property="Height" Value="31" />
+        <Setter Property="Height" Value="40" />
         <Setter Property="Margin" Value="0" />
         <Setter Property="MinHeight" Value="0" />
         <Setter Property="HorizontalContentAlignment" Value="Stretch" />

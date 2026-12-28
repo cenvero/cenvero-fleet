@@ -31,7 +31,7 @@ public sealed partial class NetworkPanel : UserControl
         shown = now;
         list.Children.Clear();
         var title = new SectionTitle { Title = "Reachable ports", More = record is null ? "asking" : $"{ports.Count}, firewall {(isOn ? "on" : "off")}", VerticalAlignment = VerticalAlignment.Center };
-        var top = new Grid { Height = 48, Padding = new Thickness(20, 0, 12, 0), ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { title } };
+        var top = new Grid { Height = 60, Padding = new Thickness(32, 0, 24, 0), ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { title } };
         if (can)
         {
             var open = Pane.Act("Open a port", null, () => main.Model.Jobs.Ask("open-port", [server]));
@@ -47,8 +47,8 @@ public sealed partial class NetworkPanel : UserControl
             AutomationProperties.SetName(close, $"Close port {port}");
             list.Children.Add(Row(38, Paint.Style("Plain"), $"{port}", Known.Port(port) is var name && name.StartsWith("Port ", StringComparison.Ordinal) ? "" : name, can ? close : null));
         }
-        if (record is not null && ports.Count == 0) list.Children.Add(new TextBlock { Text = "Fleet has opened no ports here", Style = Paint.Style("Reading"), Margin = new Thickness(20, 12, 20, 0) });
-        if (record is not null && !can) list.Children.Add(new TextBlock { Text = "Fleet changes the firewall of Linux servers only", Style = Paint.Style("Quiet"), Margin = new Thickness(20, 12, 20, 0) });
+        if (record is not null && ports.Count == 0) list.Children.Add(new TextBlock { Text = "Fleet has opened no ports here", Style = Paint.Style("Reading"), Margin = new Thickness(32, 12, 32, 0) });
+        if (record is not null && !can) list.Children.Add(new TextBlock { Text = "Fleet changes the firewall of Linux servers only", Style = Paint.Style("Quiet"), Margin = new Thickness(32, 12, 32, 0) });
     }
 
     private static Grid Row(double height, Style look, string port, string service, FrameworkElement? end, bool isHead = false)
@@ -59,7 +59,7 @@ public sealed partial class NetworkPanel : UserControl
         Grid.SetColumn(name, 1);
         var row = new Grid
         {
-            Height = height, Padding = new Thickness(20, 0, 12, 0), ColumnSpacing = 20, BorderBrush = Paint.Brush("Line"), BorderThickness = new Thickness(0, isHead ? 1 : 0, 0, 1),
+            Height = height, Padding = new Thickness(32, 0, 24, 0), ColumnSpacing = 20, BorderBrush = Paint.Brush("Line"), BorderThickness = new Thickness(0, isHead ? 1 : 0, 0, 1),
             ColumnDefinitions = { new ColumnDefinition { Width = new GridLength(70) }, new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { number, name },
         };
         if (end is null) return row;

@@ -29,7 +29,7 @@ public sealed class Column(string id, string title, double least, double part = 
 /// <summary>The columns of a table, for its head and all its rows, so that everything stands exactly below each other.</summary>
 public sealed class Columns(params Column[] all)
 {
-    public const double Edge = 20, Between = 20;
+    public const double Edge = 32, Between = 22;
     private readonly Dictionary<double, double[]> known = [];
 
     public IReadOnlyList<Column> All { get; } = all;
@@ -147,7 +147,7 @@ public sealed partial class TableHead : Grid, IDrawn
 
     public TableHead()
     {
-        Height = 28;
+        Height = 34;
         BorderThickness = new Thickness(0, 0, 0, 1);
         Children.Add(cells);
         Loaded += (_, _) => Redraw();

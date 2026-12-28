@@ -14,7 +14,7 @@ public sealed partial class HealthPanel : UserControl, IDrawn
     private readonly MainWindow main = MainWindow.Current;
     private readonly string server;
     private readonly CancellationToken left;
-    private readonly Sheet sheet = new() { Called = "Checks", RowHeight = 54, Columns = new(new("check", "Check", 260, 1, sorts: false), new("act", "", 150, right: true, sorts: false)) };
+    private readonly Sheet sheet = new() { Called = "Checks", RowHeight = 66, Columns = new(new("check", "Check", 260, 1, sorts: false), new("act", "", 150, right: true, sorts: false)) };
     private readonly ContentControl head = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, IsTabStop = false };
     private Feature.HealthRow? thorough;
     private DateTimeOffset? asked = DateTimeOffset.MinValue;
@@ -70,7 +70,7 @@ public sealed partial class HealthPanel : UserControl, IDrawn
             shown = now;
             var act = Pane.Act("Check now", null, () => Look(again: true));
             act.IsEnabled = !isBusy;
-            head.Content = new StackPanel { Children = { Bars.Head(title, more, act), new Note(said, "InkRed") { Margin = new Thickness(20, 0, 20, 10) } } };
+            head.Content = new StackPanel { Children = { Bars.Head(title, more, act), new Note(said, "InkRed") { Margin = new Thickness(32, 0, 32, 10) } } };
         }
         sheet.Empty = checks.Count == 0 && said.Length == 0 ? Bars.Beginning(row is null ? "Asking the server" : "Nothing was checked yet", "Whether the disk has room, the clock is right, and so on") : null;
         sheet.Show([.. checks.Select(check =>
@@ -99,7 +99,7 @@ public sealed partial class ChangesPanel : UserControl, IDrawn
     private readonly Sheet sheet = new() { Called = "Watched files", Columns = new(new("path", "File", 220, 1, sorts: false), new("state", "State", 250, 0.6, right: true, sorts: false)) };
     private readonly ContentControl head = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, IsTabStop = false };
     private readonly Border below = new() { BorderThickness = new Thickness(0, 1, 0, 0), Visibility = Visibility.Collapsed };
-    private readonly Sending status = new(above: 0) { Margin = new Thickness(20, 0, 20, 10) };
+    private readonly Sending status = new(above: 0) { Margin = new Thickness(32, 0, 32, 10) };
     private Feature.FileDiff? diff;
     private string problem = "", shownHead = "-", shownBelow = "-", read = "";
 
@@ -137,7 +137,7 @@ public sealed partial class ChangesPanel : UserControl, IDrawn
         if (now != shownHead)
         {
             shownHead = now;
-            head.Content = files.Count == 0 ? null : new StackPanel { Children = { Bars.Head("Watched files", more, Pane.Act("Look now", null, Look, "BareButton"), Pane.Act("Choose files", null, Choose)), new Note(Watched?.Error ?? "", "InkRed") { Margin = new Thickness(20, 0, 20, 10) } } };
+            head.Content = files.Count == 0 ? null : new StackPanel { Children = { Bars.Head("Watched files", more, Pane.Act("Look now", null, Look, "BareButton"), Pane.Act("Choose files", null, Choose)), new Note(Watched?.Error ?? "", "InkRed") { Margin = new Thickness(32, 0, 32, 10) } } };
         }
         sheet.Empty ??= Bars.Beginning("No files are watched here", "Choose files that should stay as they are, such as those of the web server. Fleet tells you when one changes, shows what changed and can put it back", Pane.Act("Choose files", null, Choose, "AccentButton"));
         sheet.Show([.. files.Select(file => new SheetRow(file.Path, $"{Words(file)} {file.Link}", $"{file.Path}, {Words(file)}", () =>
@@ -190,14 +190,14 @@ public sealed partial class ChangesPanel : UserControl, IDrawn
             Children =
             {
                 Bars.Head("What has changed", "", Pane.Act("It is right like this", null, () => Accept(file), "BareButton"), Pane.Act("Put the old one back", null, () => Restore(file))), status,
-                new Note(problem.Length > 0 ? problem : diff?.Note ?? (diff?.Diff is null ? file.Why ?? "" : ""), problem.Length > 0 ? "InkRed" : "InkText2") { Margin = new Thickness(20, 0, 20, 14) },
+                new Note(problem.Length > 0 ? problem : diff?.Note ?? (diff?.Diff is null ? file.Why ?? "" : ""), problem.Length > 0 ? "InkRed" : "InkText2") { Margin = new Thickness(32, 0, 32, 14) },
             },
         };
         foreach (var (at, said) in (file.Changes ?? []).Index())
         {
             var words = Pane.Words(Fields.Capital(said), "InkText");
             Grid.SetColumn(words, 1);
-            all.Children.Insert(2 + at, new Grid { Margin = new Thickness(20, 0, 20, 8), ColumnSpacing = 9, ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition() }, Children = { new StatusSign { Health = Health.Attention }, words } });
+            all.Children.Insert(2 + at, new Grid { Margin = new Thickness(32, 0, 32, 8), ColumnSpacing = 9, ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition() }, Children = { new StatusSign { Health = Health.Attention }, words } });
         }
         if (diff?.Diff is { Length: > 0 } text) all.Children.Add(new ScrollViewer { MaxHeight = 270, HorizontalScrollMode = ScrollMode.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, Content = Difference(text, diff.Truncated) });
         below.Child = all;
@@ -209,7 +209,7 @@ public sealed partial class ChangesPanel : UserControl, IDrawn
         Children =
         {
             file.IsAsItWas ? Bars.Head("Only its content is watched", "", Pane.Act("Watch all of it", null, () => Accept(file, "Its owner and permissions are watched, too, from now on"))) : Bars.Head("Why"),
-            new Border { Margin = new Thickness(20, 0, 20, 16), MaxWidth = 560, HorizontalAlignment = HorizontalAlignment.Left, Child = Pane.Words(file.HasWhy ? file.Why! : "It was captured by an earlier version of Fleet, without its owner and who may read or change it. So a change of these would not be noticed") },
+            new Border { Margin = new Thickness(32, 0, 32, 16), MaxWidth = 560, HorizontalAlignment = HorizontalAlignment.Left, Child = Pane.Words(file.HasWhy ? file.Why! : "It was captured by an earlier version of Fleet, without its owner and who may read or change it. So a change of these would not be noticed") },
         },
     };
 
@@ -223,7 +223,7 @@ public sealed partial class ChangesPanel : UserControl, IDrawn
             AutomationProperties.SetName(words, line.Kind switch { '+' => $"Added: {line.Text}", '-' => $"Removed: {line.Text}", _ => line.Text });
             lines.Children.Add(new Border { Padding = new Thickness(20, line.Kind == '@' ? 6 : 1, 20, line.Kind == '@' ? 6 : 1), Background = line.Kind == '+' ? Paint.Brush("RowChosen") : null, Child = words });
         }
-        if (isMore) lines.Children.Add(new TextBlock { Text = "There is more", Style = Paint.Style("Quiet"), Margin = new Thickness(20, 8, 20, 0) });
+        if (isMore) lines.Children.Add(new TextBlock { Text = "There is more", Style = Paint.Style("Quiet"), Margin = new Thickness(32, 8, 32, 0) });
         return lines;
     }
 

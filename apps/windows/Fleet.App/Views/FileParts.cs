@@ -19,7 +19,7 @@ public sealed record FileSpot(string Title, string Path, string Type, Func<doubl
         List<FileSpot> all =
         [
             Known(Controls.ShellIcons.Desktop, "Desktop", Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory)), Known(Controls.ShellIcons.Documents, "Documents", Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)),
-            Known(Controls.ShellIcons.Downloads, "Downloads", Windows.Storage.UserDataPaths.GetDefault().Downloads),
+            Known(Controls.ShellIcons.Downloads, "Downloads", global::Windows.Storage.UserDataPaths.GetDefault().Downloads),
         ];
         foreach (var drive in DriveInfo.GetDrives())
         {
@@ -35,7 +35,8 @@ public sealed record FileSpot(string Title, string Path, string Type, Func<doubl
 public sealed partial class FileRow(FileEntry entry, FileColumns columns, double scale, FileSpot? spot = null) : Observable
 {
     private double scale = scale;
-    public FileEntry Entry { get; private set; } = entry;
+    /// <summary>Not public: the markup would want to write to it.</summary>
+    internal FileEntry Entry { get; private set; } = entry;
     public FileColumns Columns { get; } = columns;
     public string Name => Entry.Name;
     public string Type => spot?.Type ?? Controls.ShellIcons.Type(Entry);

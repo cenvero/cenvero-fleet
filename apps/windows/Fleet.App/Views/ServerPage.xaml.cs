@@ -45,7 +45,7 @@ public sealed partial class ServerPage : UserControl, IPlace
     public bool HasDetails => main.Preferences.ServerMore && Now == Part.Summary && about is not null;
     public void LetGo() => TellMore(false);
     /// <summary>How high the tabs are, see ServerPage.xaml. What lies over the page begins below them.</summary>
-    internal const double Tabs = 40;
+    internal const double Tabs = 46;
     private Part Now => Parts.SelectedItem is { } item ? (Part)Parts.Items.IndexOf(item) : Part.Summary;
 
     internal void TellMore(bool now)
@@ -187,7 +187,7 @@ public sealed partial class ServerPage : UserControl, IPlace
                 Part.Network => main.Model.Has("ports") ? new PortsPanel(name, left.Token) : new NetworkPanel(name),
                 Part.Health => new HealthPanel(name, left.Token),
                 Part.Changes => new ChangesPanel(name, left.Token),
-                _ => new SummaryPanel(name, OpenLog, () => Choose(Part.Services), () => TellMore(true)),
+                _ => new SummaryPanel(name, OpenLog, Choose, part => (IsThere(part), Bad(part)), () => TellMore(true)),
             };
             Place.Children.Add(view);
             Show();

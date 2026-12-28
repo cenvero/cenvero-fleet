@@ -128,9 +128,9 @@ public sealed partial class FilesPanel : UserControl
     public int Count => rows.Count;
     /// <summary>In the order in which they are shown, for the test.</summary>
     internal List<string> Names => [.. rows.Select(r => r.Name)];
-    public List<FileEntry> Chosen => [.. Now.SelectedItems.OfType<FileRow>().Select(r => r.Entry)];
+    internal List<FileEntry> Chosen => [.. Now.SelectedItems.OfType<FileRow>().Select(r => r.Entry)];
     public FilesPanel? Beside { get; set { field = value; ShowTitle(); } }
-    public FileOrder Order => new(Preferences.FilesBy, Preferences.FilesDown);
+    internal FileOrder Order => new(Preferences.FilesBy, Preferences.FilesDown);
     public ImageSource? PlaceIcon => Server.Length > 0 ? ShellIcons.Stock(ShellIcons.Server, 16, Sharp) : ShellIcons.Place(ShellIcons.Computer, 16, Sharp).Icon;
     internal double Sharp => XamlRoot?.RasterizationScale ?? 1;
 
@@ -138,8 +138,8 @@ public sealed partial class FilesPanel : UserControl
     private FileWork Work => main.Model.Moving;
     private Preferences Preferences => main.Preferences;
     private void Keep() { if (!Script.Active) Preferences.Save(); }
-    private ListView[] Lists => [Details, Small, Icons];
-    private ListView Now => Small.Visibility == Visibility.Visible ? Small : Icons.Visibility == Visibility.Visible ? Icons : Details;
+    private ListView[] Lists => [InDetails, InSmall, InIcons];
+    private ListView Now => InSmall.Visibility == Visibility.Visible ? InSmall : InIcons.Visibility == Visibility.Visible ? InIcons : InDetails;
 
     private void ShowTitle()
     {
@@ -172,7 +172,17 @@ public sealed partial class FilesPanel : UserControl
     public async void Ahead() { if (ahead.TryPeek(out var to)) await Load(to, How.Ahead); }
     public bool CanBack => back.Count > 0;
     public async void Up() { if (Above is { } above) { var from = Paths.Name(now.Path); if (await Load(above, How.New)) Choose([from]); } }
-    private Stop? Above => IsTop ? null : Paths.Parts(now.Path) is var parts && parts.Count > 1 ? new(now.Server, Paths.Parent(now.Path)) : now.Server.Length == 0 ? new("", "") : parts.Count == 1 && !Paths.Windows ? new(now.Server, "/") : null;
+    private Stop? Above
+    {
+        get
+        {
+            if (IsTop) return null;
+            var parts = Paths.Parts(now.Path);
+            if (parts.Count > 1) return new(now.Server, Paths.Parent(now.Path));
+            if (now.Server.Length == 0) return new("", "");
+            return parts.Count == 1 && !Paths.Windows ? new Stop(now.Server, "/") : null;
+        }
+    }
     public Task<bool> Refresh() => Load(now, How.Again);
     private async void Reload(object sender, RoutedEventArgs args) => await Refresh();
     private async void Heard(string server, string folder) { if (server == now.Server && !IsTop && Paths.IsSame(folder, now.Path)) await Refresh(); }
@@ -294,14 +304,14 @@ public sealed partial class FilesPanel : UserControl
     {
         var chosen = Chosen.Select(f => f.Name).ToHashSet();
         var before = Now;
-        foreach (var (list, id) in new[] { (Details, "details"), (Small, "list"), (Icons, "icons") }) list.Visibility = id == view || id == "details" && view is not ("list" or "icons") ? Visibility.Visible : Visibility.Collapsed;
-        Head.Visibility = Now == Details ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var (list, id) in new[] { (InDetails, "details"), (InSmall, "list"), (InIcons, "icons") }) list.Visibility = id == view || id == "details" && view is not ("list" or "icons") ? Visibility.Visible : Visibility.Collapsed;
+        Head.Visibility = Now == InDetails ? Visibility.Visible : Visibility.Collapsed;
         if (before != Now) before.ItemsSource = null;
         Now.ItemsSource = rows;
         if (chosen.Count > 0) { Now.UpdateLayout(); Choose(chosen); }
     }
 
-    public void SortBy(FileOrder order)
+    internal void SortBy(FileOrder order)
     {
         (Preferences.FilesBy, Preferences.FilesDown) = (order.By, order.IsDown);
         Keep();
@@ -453,8 +463,8 @@ public sealed partial class FilesPanel : UserControl
         if (Now.ContainerFromItem(row) is not ListViewItem line || Word(line) is not { } word) return;
         var at = word.TransformToVisual(Over).TransformPoint(default);
         naming = row;
-        var isIcon = Now == Icons;
-        var room = Now == Details ? columns.Place(Now.ActualWidth - 8)[0].Width - 30 : isIcon ? 108 : 226;
+        var isIcon = Now == InIcons;
+        var room = Now == InDetails ? columns.Place(Now.ActualWidth - 8)[0].Width - 30 : isIcon ? 108 : 226;
         (NameBox.Width, NameBox.TextAlignment, NameBox.Text) = (isIcon ? room : Math.Clamp(word.ActualWidth + 40, Math.Min(140, room), Math.Max(60, room)), isIcon ? TextAlignment.Center : TextAlignment.Left, row.Name);
         Canvas.SetLeft(NameBox, isIcon ? line.TransformToVisual(Over).TransformPoint(default).X : at.X - 6);
         Canvas.SetTop(NameBox, at.Y - 4);
@@ -492,7 +502,7 @@ public sealed partial class FilesPanel : UserControl
     private void NameChanging(TextBox sender, TextBoxBeforeTextChangingEventArgs args)
     {
         // The name it has already may be one that could not be given here.
-        if (naming is null || args.NewText == naming.Name || args.NewText.IndexOfAny(Paths.Windows ? [.. FileNames.Forbidden] : ['/']) < 0) return;
+        if (naming is null || args.NewText == naming.Name || !args.NewText.Any(c => Paths.Windows ? FileNames.Forbidden.Contains(c) : c == '/')) return;
         args.Cancel = true;
         Say(FileNames.Problem(args.NewText, Paths) ?? "");
     }
@@ -571,7 +581,7 @@ public sealed partial class FilesPanel : UserControl
     {
         var chosen = Chosen;
         if (chosen.Count == 0 || Server.Length == 0) return;
-        var folder = main.Model.IsDemo ? DemoFiles.Home + @"\Downloads" : Windows.Storage.UserDataPaths.GetDefault().Downloads;
+        var folder = main.Model.IsDemo ? DemoFiles.Home + @"\Downloads" : global::Windows.Storage.UserDataPaths.GetDefault().Downloads;
         var server = Server;
         // Never over a file that is there already.
         main.Model.Attempt(async () => { if (await Work.Bring(server, chosen, "", folder, false, Clash.Both)) main.Model.Notice = new(chosen.Count == 1 ? "Saved to Downloads" : $"{chosen.Count} items saved to Downloads"); });
@@ -682,7 +692,7 @@ public sealed partial class FilesPanel : UserControl
         var (path, name, line) = Below(args);
         if (path.Length == 0 || !FileClip.Over(args, Server, path, Paths, name)) { NoDrop(sender, args); return; }
         var at = line?.TransformToVisual(Room).TransformPoint(default);
-        (Target.Margin, Target.Width, Target.Height, Target.HorizontalAlignment, Target.VerticalAlignment) = line is null ? (new(2), double.NaN, double.NaN, HorizontalAlignment.Stretch, VerticalAlignment.Stretch) : (new(at!.Value.X, at.Value.Y, 0, 0), line.ActualWidth, line.ActualHeight, HorizontalAlignment.Left, VerticalAlignment.Top);
+        (Target.Margin, Target.Width, Target.Height, Target.HorizontalAlignment, Target.VerticalAlignment) = line is null ? (new Thickness(2), double.NaN, double.NaN, HorizontalAlignment.Stretch, VerticalAlignment.Stretch) : (new Thickness(at!.Value.X, at.Value.Y, 0, 0), line.ActualWidth, line.ActualHeight, HorizontalAlignment.Left, VerticalAlignment.Top);
         Target.Visibility = Visibility.Visible;
     }
 
@@ -691,7 +701,8 @@ public sealed partial class FilesPanel : UserControl
     private void Dropped(object sender, DragEventArgs args)
     {
         NoDrop(sender, args);
-        if (Below(args) is { Path.Length: > 0 } to) FileClip.Drop(args, Server, to.Path, Paths);
+        var (path, _, _) = Below(args);
+        if (path.Length > 0) FileClip.Drop(args, Server, path, Paths);
     }
 
     // The frame of the mouse
@@ -751,8 +762,8 @@ public sealed partial class FilesPanel : UserControl
     /// <summary>Where the files are in what can be scrolled.</summary>
     private (FileGrid Grid, double X, double Y) Shape()
     {
-        if (Now == Small) return (new(270, 30, Math.Max(1, (int)((Now.ActualHeight - 12) / 30)), true), 0, 4);
-        if (Now == Icons) return (new(112, 128, Math.Max(1, (int)((Now.ActualWidth - 8) / 112)), false), 4, 4);
+        if (Now == InSmall) return (new(270, 30, Math.Max(1, (int)((Now.ActualHeight - 12) / 30)), true), 0, 4);
+        if (Now == InIcons) return (new(112, 128, Math.Max(1, (int)((Now.ActualWidth - 8) / 112)), false), 4, 4);
         var high = Enumerable.Range(0, rows.Count).Select(i => Now.ContainerFromIndex(i) as ListViewItem).FirstOrDefault(c => c is { ActualHeight: > 0 })?.ActualHeight ?? 30;
         return (new(Now.ActualWidth, high, 1, false), 0, 4);
     }

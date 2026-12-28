@@ -8,21 +8,28 @@
     xmlns:c="using:Fleet.App.Controls">
     <Grid>
         <ScrollViewer x:Name="Whole" Style="{StaticResource PageScroller}">
-            <StackPanel Padding="0,0,0,34">
-                <TextBlock x:Name="Hello" Margin="20,34,20,0" HorizontalAlignment="Center" FontSize="27" LineHeight="34" Style="{StaticResource Sentence}" TextAlignment="Center" TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level2" AutomationProperties.LiveSetting="Polite" />
-                <TextBlock x:Name="More" Margin="20,3,20,0" HorizontalAlignment="Center" FontSize="15" Style="{StaticResource Reading}" TextAlignment="Center" TextWrapping="Wrap" />
-                <c:FleetTree x:Name="Tree" Margin="0,12,0,0" />
-                <c:EvenPanel x:Name="Cards" Margin="28,20,28,0" Least="500" Most="2" Widest="680" />
-                <Button x:Name="Else" Margin="0,10,0,0" HorizontalAlignment="Center" Click="ShowElse" Content="What happened lately" Style="{StaticResource BareButton}" />
-                <!-- Everything Fleet can do, each with how it stands -->
-                <Border Margin="28,14,28,0" Padding="0,18,0,0" BorderBrush="{ThemeResource Line}" BorderThickness="0,1,0,0">
-                    <c:EvenPanel x:Name="All" Gap="0" Least="200" Most="5" RowGap="22" />
-                </Border>
+            <StackPanel Padding="0,0,0,48">
+                <TextBlock x:Name="Hello" Margin="32,40,32,0" HorizontalAlignment="Center" FontSize="33" LineHeight="42" Style="{StaticResource PageTitle}" TextAlignment="Center" AutomationProperties.HeadingLevel="Level1" AutomationProperties.LiveSetting="Polite" />
+                <TextBlock x:Name="More" Margin="32,4,32,0" HorizontalAlignment="Center" FontSize="16" Style="{StaticResource Reading}" TextAlignment="Center" TextWrapping="Wrap" />
+                <c:FleetTree x:Name="Tree" Margin="0,14,0,0" />
+                <StackPanel MaxWidth="988" Padding="44,0">
+                    <!-- The one thing that matters most, and the others behind it -->
+                    <ContentControl x:Name="Next" Margin="0,30,0,0" HorizontalContentAlignment="Stretch" IsTabStop="False" />
+                    <Button x:Name="Rest" Margin="0,10,0,0" HorizontalAlignment="Center" Click="ShowRest" Style="{StaticResource BareButton}" />
+                    <StackPanel x:Name="Others" Margin="0,8,0,0" Spacing="8" />
+                    <TextBlock Margin="0,40,0,0" Style="{StaticResource PartTitle}" Text="What do you want to do?" AutomationProperties.HeadingLevel="Level2" />
+                    <c:EvenPanel x:Name="Wishes" Margin="0,16,0,0" Gap="16" Least="248" Most="3" RowGap="16" />
+                    <ContentControl x:Name="Hint" HorizontalContentAlignment="Stretch" IsTabStop="False" />
+                    <StackPanel Margin="-10,20,0,0" Orientation="Horizontal" Spacing="6">
+                        <Button Click="ShowEverything" Content="Everything Fleet can do" Style="{StaticResource BareButton}" />
+                        <Button x:Name="Else" Click="ShowElse" Content="What happened lately" Style="{StaticResource BareButton}" />
+                    </StackPanel>
+                </StackPanel>
             </StackPanel>
         </ScrollViewer>
-        <StackPanel x:Name="First" MaxWidth="520" Margin="20,17,20,0" HorizontalAlignment="Left" VerticalAlignment="Top" Visibility="Collapsed">
+        <StackPanel x:Name="First" MaxWidth="520" Margin="32,17,32,0" HorizontalAlignment="Left" VerticalAlignment="Top" Visibility="Collapsed">
             <c:Sprout x:Name="Sprout" Margin="0,6,0,18" HorizontalAlignment="Left" Grown="1" />
-            <TextBlock Style="{StaticResource Sentence}" FontSize="22" LineHeight="28" Text="No servers yet" AutomationProperties.HeadingLevel="Level2" />
+            <TextBlock Style="{StaticResource Sentence}" FontSize="28" LineHeight="36" Text="No servers yet" AutomationProperties.HeadingLevel="Level2" />
             <TextBlock Style="{StaticResource Reading}" Text="The first one is here in three steps" />
             <Grid Margin="0,18,0,20" ColumnSpacing="12" RowSpacing="8">
                 <Grid.ColumnDefinitions>
@@ -41,7 +48,7 @@
                 <TextBlock Grid.Row="2" Style="{StaticResource Plain}" Foreground="{ThemeResource InkText3}" Text="3" />
                 <TextBlock Grid.Row="2" Grid.Column="1" Style="{StaticResource Plain}" Text="The server appears here, and Fleet watches it from then on" TextWrapping="Wrap" />
             </Grid>
-            <Button Click="AddServer" Content="Add a server" Style="{StaticResource AccentButton}" />
+            <Button Click="AddServer" Content="Add a server" Style="{StaticResource MainButton}" />
         </StackPanel>
     </Grid>
 </UserControl>

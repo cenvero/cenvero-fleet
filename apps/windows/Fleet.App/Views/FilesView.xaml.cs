@@ -314,7 +314,7 @@ public sealed partial class FilesView : UserControl, IDrawn
         var width = ActualWidth;
         if (width == 0) return;
         foreach (var (_, words, _) in acts) if (words is not null) words.Visibility = width >= 960 || words.Text is "New" or "Sort" or "View" && width >= 600 ? Visibility.Visible : Visibility.Collapsed;
-        if (tree is not null) (TreeColumn.Width, TreePlace.Visibility) = width >= 660 ? (new(width >= 1000 ? 206 : 176), Visibility.Visible) : (new(0), Visibility.Collapsed);
+        if (tree is not null) (TreeColumn.Width, TreePlace.Visibility) = width >= 660 ? (new GridLength(width >= 1000 ? 206 : 176), Visibility.Visible) : (new GridLength(0), Visibility.Collapsed);
         PreviewPlace.Width = width >= 1000 ? 300 : 230;
     }
 

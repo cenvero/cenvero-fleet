@@ -180,5 +180,9 @@ public readonly record struct FileRights(uint Mode)
         }
     }
 
-    public override string ToString() => string.Concat(Enumerable.Range(0, 9).Select(i => this[i / 3, i % 3] ? "rwx"[i % 3] : '-'));
+    public override string ToString()
+    {
+        var rights = this;
+        return string.Concat(Enumerable.Range(0, 9).Select(i => rights[i / 3, i % 3] ? "rwx"[i % 3] : '-'));
+    }
 }

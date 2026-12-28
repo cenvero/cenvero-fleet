@@ -57,7 +57,7 @@ public sealed partial class PlacesTree : UserControl
         InitializeComponent();
         Spoken.Follow(List);
         List.ItemsSource = rows;
-        Loaded += (_, _) => { main.Model.PropertyChanged += Changed; main.Model.Features.PropertyChanged += Changed; Show(); Scale(); };
+        Loaded += (_, _) => { main.Model.PropertyChanged += Changed; main.Model.Features.PropertyChanged += Changed; Show(); Sharpen(); };
         Unloaded += (_, _) => { main.Model.PropertyChanged -= Changed; main.Model.Features.PropertyChanged -= Changed; };
     }
 
@@ -67,7 +67,7 @@ public sealed partial class PlacesTree : UserControl
 
     private void Changed(object? sender, System.ComponentModel.PropertyChangedEventArgs args) => Show();
     private double Sharp => XamlRoot?.RasterizationScale ?? 1;
-    private void Scale() { foreach (var row in rows) row.Scale(Sharp); }
+    private void Sharpen() { foreach (var row in rows) row.Scale(Sharp); }
 
     /// <summary>Servers come and go; what is open stays open.</summary>
     private void Show()
@@ -189,7 +189,7 @@ public sealed partial class PlacesTree : UserControl
 
     private void OverDrop(object sender, DragEventArgs args)
     {
-        if ((sender as FrameworkElement)?.DataContext is not PlaceRow { Glyph: "", Health: not Health.Offline, IsPc: false } row) { args.AcceptedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.None; return; }
+        if ((sender as FrameworkElement)?.DataContext is not PlaceRow { Glyph: "", Health: not Health.Offline, IsPc: false } row) { args.AcceptedOperation = global::Windows.ApplicationModel.DataTransfer.DataPackageOperation.None; return; }
         if (main.Model.Moving.Known(row.Server) is not { } there) return;
         if (FileClip.Over(args, row.Server, row.Path ?? there.InitialRoot, FileWork.Style(there), row.Title) && Spoken.Row(sender) is { } line) line.Background = Paint.Brush("FileChosen");
     }

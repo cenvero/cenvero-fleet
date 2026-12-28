@@ -26,8 +26,6 @@
             <KeyboardAccelerator Key="Number5" Invoked="PageKey" Modifiers="Control" />
             <KeyboardAccelerator Key="Number6" Invoked="PageKey" Modifiers="Control" />
             <KeyboardAccelerator Key="Number7" Invoked="PageKey" Modifiers="Control" />
-            <KeyboardAccelerator Key="Number8" Invoked="PageKey" Modifiers="Control" />
-            <KeyboardAccelerator Key="Number9" Invoked="PageKey" Modifiers="Control" />
             <KeyboardAccelerator Key="P" Invoked="DetailsKey" Modifiers="Menu,Shift" />
             <KeyboardAccelerator Key="Left" Invoked="BackKey" Modifiers="Menu" />
             <KeyboardAccelerator Key="Right" Invoked="ForwardKey" Modifiers="Menu" />
@@ -60,7 +58,7 @@
             <TitleBar.RightHeader>
                 <StackPanel x:Name="Tools" Margin="0,0,8,0" Orientation="Horizontal" Spacing="4">
                     <ContentPresenter x:Name="PlaceTools" Margin="0,0,8,0" VerticalAlignment="Center" />
-                    <Button x:Name="SearchButton" Width="220" Height="28" Padding="9,0,9,1" VerticalAlignment="Center" HorizontalContentAlignment="Stretch" Background="{ThemeResource Field}" BorderBrush="{ThemeResource TileEdge}" Click="OpenSearch" AutomationProperties.Name="Search or run" ToolTipService.ToolTip="Find a server or something to do (Ctrl+K)">
+                    <Button x:Name="SearchButton" Width="220" Height="28" Padding="9,0,9,1" VerticalAlignment="Center" HorizontalContentAlignment="Stretch" Background="{ThemeResource Field}" BorderBrush="{ThemeResource TileEdge}" Click="OpenSearch" AutomationProperties.Name="Search: what do you want to do?" ToolTipService.ToolTip="Find a server or something to do (Ctrl+K)">
                         <Grid ColumnSpacing="8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
@@ -68,7 +66,7 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <FontIcon FontSize="13" Foreground="{ThemeResource InkText2}" Glyph="&#xE721;" />
-                            <TextBlock x:Name="SearchText" Grid.Column="1" VerticalAlignment="Center" Foreground="{ThemeResource InkText3}" Style="{StaticResource Plain}" Text="Search or run" />
+                            <TextBlock x:Name="SearchText" Grid.Column="1" VerticalAlignment="Center" Foreground="{ThemeResource InkText3}" Style="{StaticResource Plain}" Text="What do you want to do?" />
                             <TextBlock x:Name="SearchKeyText" Grid.Column="2" VerticalAlignment="Center" Style="{StaticResource Quiet}" FontSize="11" Text="Ctrl+K" />
                         </Grid>
                     </Button>
@@ -81,18 +79,12 @@
 
         <Grid x:Name="Room" Grid.Row="1" SizeChanged="Fit">
             <Grid x:Name="Stage" HorizontalAlignment="Left" VerticalAlignment="Top">
-                <NavigationView
-                    x:Name="Nav"
-                    CompactModeThresholdWidth="0"
-                    ExpandedModeThresholdWidth="760"
-                    IsBackButtonVisible="Collapsed"
-                    IsPaneToggleButtonVisible="False"
-                    IsTitleBarAutoPaddingEnabled="False"
-                    ItemInvoked="Navigate"
-                    Loaded="NavLoaded"
-                    OpenPaneLength="222"
-                    PaneClosed="PaneChanged"
-                    PaneOpened="PaneChanged">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <v:SideBar x:Name="Rail" Width="264" />
+                <Border Grid.Column="1" Background="{ThemeResource Canvas}" BorderBrush="{ThemeResource Line}" BorderThickness="1,1,0,0" CornerRadius="10,0,0,0">
                     <Grid>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
@@ -105,7 +97,7 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.ColumnSpan="2">
                             <v:GuardBars x:Name="Guards" />
-                            <Border x:Name="Banner" Height="40" Padding="20,0,16,0" Background="{ThemeResource AmberWash}" BorderBrush="{ThemeResource Line}" BorderThickness="0,0,0,1" Visibility="Collapsed">
+                            <Border x:Name="Banner" Height="40" Padding="32,0,24,0" Background="{ThemeResource AmberWash}" BorderBrush="{ThemeResource Line}" BorderThickness="0,0,0,1" Visibility="Collapsed">
                                 <StackPanel Orientation="Horizontal" Spacing="9">
                                     <c:StatusSign Health="Attention" />
                                     <TextBlock x:Name="BannerText" VerticalAlignment="Center" Style="{StaticResource Plain}" AutomationProperties.LiveSetting="Polite" />
@@ -114,9 +106,9 @@
                         </StackPanel>
                         <!-- All pages that were shown stay here, and one of them is seen -->
                         <Grid x:Name="Pages" Grid.Row="1" KeyDown="SideKey" />
-                        <Border x:Name="Side" KeyDown="SideKey" Grid.Row="1" Grid.Column="1" Width="306" Background="{ThemeResource Canvas}" BorderBrush="{ThemeResource Line}" BorderThickness="1,0,0,0">
+                        <Border x:Name="Side" KeyDown="SideKey" Grid.Row="1" Grid.Column="1" Width="350" Background="{ThemeResource Canvas}" BorderBrush="{ThemeResource Line}" BorderThickness="1,0,0,0">
                             <Grid>
-                                <ScrollViewer x:Name="SideScroller" Padding="18,18,18,4" Style="{StaticResource PageScroller}" IsTabStop="False">
+                                <ScrollViewer x:Name="SideScroller" Padding="24,24,24,8" Style="{StaticResource PageScroller}" IsTabStop="False">
                                     <ContentPresenter x:Name="SidePlace" HorizontalContentAlignment="Stretch" />
                                 </ScrollViewer>
                                 <Button x:Name="SideClose" Width="28" Height="28" Margin="0,12,10,0" Padding="0" HorizontalAlignment="Right" VerticalAlignment="Top" HorizontalContentAlignment="Center" Background="{ThemeResource Canvas}" Click="CloseSide" Style="{StaticResource QuietButton}" AutomationProperties.Name="Close the details" ToolTipService.ToolTip="Close (Esc)">
@@ -124,7 +116,7 @@
                                 </Button>
                             </Grid>
                         </Border>
-                        <Border x:Name="MessageFrame" Grid.Row="1" Grid.ColumnSpan="2" MaxWidth="620" Margin="20,20,20,14" HorizontalAlignment="Center" VerticalAlignment="Bottom" CornerRadius="10" Shadow="{StaticResource SoftShadow}" Translation="0,0,32" Visibility="Collapsed">
+                        <Border x:Name="MessageFrame" Grid.Row="1" Grid.ColumnSpan="2" MaxWidth="620" Margin="32,20,32,14" HorizontalAlignment="Center" VerticalAlignment="Bottom" CornerRadius="10" Shadow="{StaticResource SoftShadow}" Translation="0,0,32" Visibility="Collapsed">
                             <InfoBar x:Name="Message" Background="{ThemeResource Raise}" Closed="MessageClosed" CornerRadius="10" IsOpen="False" />
                         </Border>
                         <!-- Only while there is something to say -->
@@ -136,9 +128,6 @@
                                         <TextBlock x:Name="StateText" Style="{StaticResource Plain}" Foreground="{ThemeResource InkText2}" FontSize="12.5" />
                                     </StackPanel>
                                 </Button>
-                                <Button x:Name="WaitingButton" Height="27" Padding="12,0" Click="ShowWaiting" CornerRadius="0" Style="{StaticResource QuietButton}">
-                                    <TextBlock x:Name="WaitingText" Style="{StaticResource Plain}" Foreground="{ThemeResource InkAmber}" FontSize="12.5" />
-                                </Button>
                                 <Button x:Name="JobsButton" Height="27" Padding="12,0" Click="ToggleJobs" CornerRadius="0" Style="{StaticResource QuietButton}">
                                     <TextBlock x:Name="JobsText" Style="{StaticResource Plain}" Foreground="{ThemeResource InkText2}" FontSize="12.5" />
                                 </Button>
@@ -146,7 +135,7 @@
                             </StackPanel>
                         </Border>
                     </Grid>
-                </NavigationView>
+                </Border>
             </Grid>
         </Grid>
         <v:SearchView x:Name="Search" Grid.RowSpan="2" Visibility="Collapsed" />

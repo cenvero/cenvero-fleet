@@ -61,7 +61,7 @@ public sealed partial class GuardBars : StackPanel, IDrawn
         bars.Add((change, words, keep));
         return new Border
         {
-            MinHeight = 44, Padding = new Thickness(20, 7, 12, 8), Background = Paint.Brush("AmberWash"), BorderBrush = Paint.Brush("Line"), BorderThickness = new Thickness(0, 0, 0, 1),
+            MinHeight = 44, Padding = new Thickness(32, 7, 24, 8), Background = Paint.Brush("AmberWash"), BorderBrush = Paint.Brush("Line"), BorderThickness = new Thickness(0, 0, 0, 1),
             Child = new Grid { ColumnSpacing = 9, ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { new StatusSign { Health = Health.Attention }, words, acts } },
         };
     }

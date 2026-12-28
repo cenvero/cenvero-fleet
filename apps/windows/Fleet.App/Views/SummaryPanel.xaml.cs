@@ -12,11 +12,15 @@ public sealed partial class SummaryPanel : UserControl, IDrawn
     private readonly string name;
     private readonly Action<string> openLog;
     private readonly Action openServices, openMore;
-    private string shown = "", said = "";
+    private readonly Action<Part> openPart;
+    private readonly Func<Part, (bool IsThere, int Bad)> stands;
+    private readonly Dictionary<string, Tile> tiles = [];
+    private string shown = "", said = "", offered = "";
 
-    public SummaryPanel(string name, Action<string> openLog, Action openServices, Action openMore)
+    public SummaryPanel(string name, Action<string> openLog, Action<Part> openPart, Func<Part, (bool IsThere, int Bad)> stands, Action openMore)
     {
-        (this.name, this.openLog, this.openServices, this.openMore) = (name, openLog, openServices, openMore);
+        (this.name, this.openLog, this.openPart, this.stands, this.openMore) = (name, openLog, openPart, stands, openMore);
+        openServices = () => openPart(Part.Services);
         InitializeComponent();
         Title.Followed += openServices;
         // In a narrow window the charts stand below each other.
@@ -57,6 +61,7 @@ public sealed partial class SummaryPanel : UserControl, IDrawn
         Draw(Memory, server?.Memory, limits.Memory, day?.Memory, server?.Memory is null ? "" : Wording.Course(day?.Memory, server.Memory));
 
         ShowWords(server);
+        ShowTiles(server);
         More.Visibility = main.Preferences.ServerMore ? Visibility.Collapsed : Visibility.Visible;
 
         var all = facts?.Services;
@@ -73,6 +78,30 @@ public sealed partial class SummaryPanel : UserControl, IDrawn
         None.Visibility = See(None.Text.Length > 0);
         Services.Children.Clear();
         foreach (var service in failed) Services.Children.Add(Row(service));
+    }
+
+    /// <summary>Everything one can do here, each with what needs a look.</summary>
+    private void ShowTiles(Server? server)
+    {
+        if (server is null) return;
+        var model = main.Model;
+        (Part Part, string Glyph, string Title)[] parts = [(Part.Services, "\uE9F5", "Services"), (Part.Files, "\uE8B7", "Files"), (Part.Logs, "\uE8E4", "Logs"), (Part.Network, "\uE968", "Network"), (Part.Health, "\uE95E", "Health"), (Part.Changes, "\uE7B3", "Changed files")];
+        var now = $"{model.HasTerminal(name)} {model.HasTunnels(name)} {string.Join(' ', parts.Select(p => stands(p.Part).IsThere))}";
+        if (now != offered)
+        {
+            offered = now;
+            tiles.Clear();
+            Tiles.Children.Clear();
+            void Add(string id, string glyph, string title, Action go) => Tiles.Children.Add(tiles[id] = new(glyph, title, "", go, isSmall: true));
+            if (model.HasTerminal(name)) Add("terminal", "\uE756", "Terminal", () => main.OpenTerminal(name));
+            foreach (var (part, glyph, title) in parts) if (stands(part).IsThere) Add($"{part}", glyph, title, () => openPart(part));
+            if (model.HasTunnels(name)) Add("tunnel", "\uE71B", "Tunnel", () => main.Go("tunnel:" + name));
+            Add("updates", "\uE896", "Updates", () => main.Go("updates"));
+        }
+        foreach (var (part, _, _) in parts)
+            if (tiles.TryGetValue($"{part}", out var tile)) tile.Say(stands(part).Bad is > 0 and var bad ? part switch { Part.Services => $"{bad} failed", Part.Changes => $"{bad} changed", _ => $"{bad} to look at" } : "", true);
+        var updates = UpdateRow.Of(server, model.Jobs.Runs).Count;
+        tiles["updates"].Say(updates > 0 ? $"{updates} ready" : "", false);
     }
 
     /// <summary>One sentence for how it is. When something is wrong also why, what helps, and the buttons that do.</summary>
@@ -97,7 +126,7 @@ public sealed partial class SummaryPanel : UserControl, IDrawn
         List<(string Title, Action Do)> steps = [.. (insight?.Steps ?? []).Where(s => s.Title != $"Open {name}").Take(2).Select(step => (step.Title, (Action)(() => main.Act(insight!, step))))];
         if (lost && insight is null) steps.Add(("Reconnect", () => main.Model.Reconnect(name)));
         if (steps.Count == 0) { Steps.Content = null; return; }
-        var acts = Pane.Acts([.. steps.Select((s, i) => Pane.Act(s.Title, null, s.Do, i == 0 ? main.PrimaryStyle : "BareButton"))]);
+        var acts = Pane.Acts([.. steps.Select((s, i) => Pane.Act(s.Title, null, s.Do, i == 0 ? main.PrimaryStyle == "AccentButton" ? "MainButton" : "SoftButton" : "BareButton"))]);
         acts.Margin = new Thickness(0, 14, 0, 0);
         Steps.Content = acts;
     }
@@ -122,7 +151,7 @@ public sealed partial class SummaryPanel : UserControl, IDrawn
         };
         var row = new Grid
         {
-            Height = 38, Padding = new Thickness(20, 0, 12, 0), ColumnSpacing = 9, BorderBrush = Paint.Brush("Line"), BorderThickness = new Thickness(0, 0, 0, 1),
+            Height = 50, Padding = new Thickness(32, 0, 24, 0), ColumnSpacing = 9, BorderBrush = Paint.Brush("Line"), BorderThickness = new Thickness(0, 0, 0, 1),
             ColumnDefinitions = { new ColumnDefinition { Width = new GridLength(12) }, new ColumnDefinition { Width = new GridLength(190) }, new ColumnDefinition { Width = new GridLength(110) }, new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } },
         };
         foreach (var (column, cell) in cells.Index())

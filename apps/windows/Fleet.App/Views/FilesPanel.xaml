@@ -64,12 +64,12 @@
         </Grid>
         <v:FileHead x:Name="Head" Grid.Row="1" BorderBrush="{ThemeResource Line}" />
         <Grid Grid.Row="2" x:Name="Room" Background="Transparent" ContextRequested="ShowContext" DoubleTapped="OpenTapped" CharacterReceived="Typed">
-            <ListView x:Name="Details" Padding="0,4,0,24" ItemTemplate="{StaticResource Details}" ItemContainerStyle="{StaticResource FileItem}" SelectionChanged="Selected" SelectionMode="Extended" AutomationProperties.Name="Files">
+            <ListView x:Name="InDetails" Padding="0,4,0,24" ItemTemplate="{StaticResource Details}" ItemContainerStyle="{StaticResource FileItem}" SelectionChanged="Selected" SelectionMode="Extended" AutomationProperties.Name="Files">
                 <ListView.ItemContainerTransitions>
                     <TransitionCollection />
                 </ListView.ItemContainerTransitions>
             </ListView>
-            <ListView x:Name="Small" Padding="0,4,0,8" ItemTemplate="{StaticResource List}" SelectionChanged="Selected" SelectionMode="Extended" Visibility="Collapsed" AutomationProperties.Name="Files" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollMode="Enabled" ScrollViewer.VerticalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollMode="Disabled">
+            <ListView x:Name="InSmall" Padding="0,4,0,8" ItemTemplate="{StaticResource List}" SelectionChanged="Selected" SelectionMode="Extended" Visibility="Collapsed" AutomationProperties.Name="Files" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollMode="Enabled" ScrollViewer.VerticalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollMode="Disabled">
                 <ListView.ItemContainerStyle>
                     <Style TargetType="ListViewItem" BasedOn="{StaticResource FileItem}">
                         <Setter Property="Height" Value="30" />
@@ -85,7 +85,7 @@
                     </ItemsPanelTemplate>
                 </ListView.ItemsPanel>
             </ListView>
-            <ListView x:Name="Icons" Padding="4,4,4,24" ItemTemplate="{StaticResource Icons}" SelectionChanged="Selected" SelectionMode="Extended" Visibility="Collapsed" AutomationProperties.Name="Files">
+            <ListView x:Name="InIcons" Padding="4,4,4,24" ItemTemplate="{StaticResource Icons}" SelectionChanged="Selected" SelectionMode="Extended" Visibility="Collapsed" AutomationProperties.Name="Files">
                 <ListView.ItemContainerStyle>
                     <Style TargetType="ListViewItem" BasedOn="{StaticResource FileItem}">
                         <Setter Property="Margin" Value="2" />

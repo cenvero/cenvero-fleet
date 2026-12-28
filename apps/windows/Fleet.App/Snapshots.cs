@@ -58,12 +58,17 @@ internal static class Snapshots
                 ("1o-change-group-light", false, async () => { await Closed(window); window.EditGroup("Storage"); }),
                 ("1p-tags", true, async () => { await Closed(window); window.EditTags("db-01"); }),
                 ("1q-group-of-a-server", true, async () => { await Closed(window); ServerMenu.For(window, ["db-01"]).ShowAt(window.Page); }),
-                ("1r-folded", true, () => Do(() => { Hidden(window); window.Fold("Maintenance"); window.Fold("Groups"); })),
+                ("1r-things", true, () => Do(() => { Hidden(window); window.Go("home"); (window.Page as OverviewPage)?.ShowRest(null, null); })),
+                ("1s-connect", true, () => Do(() => { (window.Page as OverviewPage)?.ShowRest(null, null); window.Go("connect"); })),
+                ("1s2-protect", true, () => Do(() => window.Go("protect"))),
+                ("1s3-automate-light", false, () => Do(() => window.Go("automate"))),
+                ("1s4-everything", true, () => Do(() => window.Go("everything"))),
+                ("1s5-tall", true, () => Do(() => { window.Go("home"); Stand(window, 1300, 1040); })),
+                ("1s6-only-signs", true, () => Do(() => { Stand(window, 1440, 940); window.OpenPane(false); window.Go("maintain"); })),
                 ("1k-there", true, async () =>
                 {
                     // The page before is gone at once, and only the new one fades in.
-                    window.Fold("Maintenance");
-                    window.Fold("Groups");
+                    window.OpenPane(true);
                     window.Go("activity");
                     await Task.Delay(900);
                     window.Go("updates");
@@ -241,7 +246,7 @@ internal static class Snapshots
             if (again is not null)
             {
                 Stand(window, 1240, 690);
-                scenes = [.. scenes.Where(s => s.Name is "1-overview" or "1a-overview-else" or "1b-overview-picked" or "1d0-server-picked" or "1l-group" or "1m-new-group" or "1n-change-group" or "1p-tags" or "2b3-change-a-file" or "4a1-health" or "4a2-watched" or "4a3-backups" or "2a-server-more" or "4a-update-picked" or "1d-servers" or "2-server" or "2b-files" or "2d-services" or "3-activity" or "4-updates" or "4b-compare" or "4e-files" or "4e2-files-preview" or "4e3-files-rename" or "4f3-files-icons" or "4f4-files-list" or "4h4-files-both-light" or "4d-answers" or "5-books" or "5d-asking" or "5e-run" or "5g-step" or "12b-approvals" or "13-settings" or "30-tunnels" or "31-schedules" or "32-access" or "33c-rules" or "34-guard" or "35-network" or "35d-changed" or "37-scripts" or "37d-template-plan" or "38-notifications" or "38b-new-place" or "38c-warnings" or "38d-backup" or "38g-fleet" or "39-firewall" or "39b-code" or "39d-agents" or "7-overview-light" or "8b-marked" or "8c-question" or "9-server-light")];
+                scenes = [.. scenes.Where(s => s.Name is "1-overview" or "1a-overview-else" or "1b-overview-picked" or "1d0-server-picked" or "1l-group" or "1s-connect" or "1s4-everything" or "1s6-only-signs" or "1k-there" or "1m-new-group" or "1n-change-group" or "1p-tags" or "2b3-change-a-file" or "4a1-health" or "4a2-watched" or "4a3-backups" or "2a-server-more" or "4a-update-picked" or "1d-servers" or "2-server" or "2b-files" or "2d-services" or "3-activity" or "4-updates" or "4b-compare" or "4e-files" or "4e2-files-preview" or "4e3-files-rename" or "4f3-files-icons" or "4f4-files-list" or "4h4-files-both-light" or "4d-answers" or "5-books" or "5d-asking" or "5e-run" or "5g-step" or "12b-approvals" or "13-settings" or "30-tunnels" or "31-schedules" or "32-access" or "33c-rules" or "34-guard" or "35-network" or "35d-changed" or "37-scripts" or "37d-template-plan" or "38-notifications" or "38b-new-place" or "38c-warnings" or "38d-backup" or "38g-fleet" or "39-firewall" or "39b-code" or "39d-agents" or "7-overview-light" or "8b-marked" or "8c-question" or "9-server-light")];
             }
             var silent = new SortedSet<string>();
             await Quick(window, silent);
@@ -392,29 +397,61 @@ internal static class Snapshots
         window.Go("approvals");
         await Task.Delay(250);
         Check(window.ShowsSide, "the first request that waits is not shown");
-        // Every feature stands in the side bar, and each entry leads to its page.
+        // Seven places stand in the side bar, and only the one where one is shows its pages. Every page is at most two clicks away.
         window.Go("home");
         await Task.Delay(300);
-        List<string> wanted = ["home", "servers", "activity", "approvals", "fold:Groups", .. model.Grouped.Select(g => "group:" + g.Name), "new-group", .. Places.Sections.SelectMany(s => (IEnumerable<string>)[$"fold:{s.Title}", .. s.Places.Select(p => p.Id)])];
-        Check(window.Entries.SequenceEqual(wanted), $"the side bar has {string.Join(' ', window.Entries)}");
-        foreach (var place in window.Entries.Where(e => e != "new-group" && !e.StartsWith("fold:", StringComparison.Ordinal)).Append("settings").ToList())
+        string[] seven = ["home", "servers", "connect", "automate", "maintain", "protect", "activity"];
+        Check(window.Entries.SequenceEqual(seven) && window.ChosenEntry == "home", $"on the first page the side bar has {string.Join(' ', window.Entries)}, and {window.ChosenEntry} is marked");
+        async Task Press(string name)
         {
-            window.Go(place);
+            // The one in the side bar comes first; the page that is shown has the others.
+            if (Shown<Button>(window.Content, b => b.IsEnabled && b.ActualHeight > 0 && AutomationProperties.GetName(b).Split(',')[0] == name) is { } button) ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
+            else Check(false, $"there is no button {name}");
             await Task.Delay(120);
-            Check(window.ChosenEntry == place || place == "settings" && window.ChosenEntry != "log", $"{place} is not marked in the side bar, but {window.ChosenEntry}");
         }
-        // Somebody can fold a section, but where one is stays in sight.
-        window.Go("scripts");
-        window.Fold("Automation");
-        await Task.Delay(300);
-        Check(window.Entries.Contains("scripts") && !window.Entries.Contains("jobs"), $"with Automation folded the side bar has {string.Join(' ', window.Entries)}");
+        foreach (var room in Places.Rooms)
+        {
+            window.Go("home");
+            await Task.Delay(60);
+            await Press(room.Title);
+            Check(window.ChosenEntry == room.Id, $"one click does not lead to {room.Title}, but to {window.ChosenEntry}");
+            Check(window.Entries.Where(e => seven.Contains(e)).SequenceEqual(seven), $"at {room.Title} a place is gone: {string.Join(' ', window.Entries)}");
+            var below = window.Entries.Except(seven).ToList();
+            List<string> pages = room.Id == "servers" ? [.. model.Grouped.Select(g => "group:" + g.Name), "new-group"] : [.. room.Pages.Select(p => p.Id)];
+            Check(below.SequenceEqual(pages), $"below {room.Title} stand {string.Join(' ', below)}");
+            foreach (var page in room.Pages)
+            {
+                // Once with the line in the side bar, once with the tile.
+                window.Go(room.Id);
+                await Task.Delay(80);
+                Check((window.Page as RoomPage)?.Pages.Contains(page.Id) == true, $"{room.Title} has no tile for {page.Title}");
+                await Press(page.Title);
+                Check(window.ChosenEntry == page.Id, $"two clicks do not lead to {page.Title}, but to {window.ChosenEntry}");
+                window.Go(room.Id);
+                await Task.Delay(80);
+                if (Shown<Tile>(window.Page, t => AutomationProperties.GetName(t).StartsWith(page.Title + ",", StringComparison.Ordinal)) is { } tile) ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new ButtonAutomationPeer(tile).GetPattern(PatternInterface.Invoke)).Invoke();
+                await Task.Delay(80);
+                Check(window.ChosenEntry == page.Id, $"the tile of {page.Title} leads to {window.ChosenEntry}");
+            }
+        }
+        window.Go("everything");
+        await Task.Delay(200);
+        Check((window.Page as RoomPage)?.Pages.SequenceEqual(Places.All.Select(p => p.Id)) == true, "something is missing in everything Fleet can do");
+        window.Go("servers");
+        await Task.Delay(200);
+        List<string> wanted = [.. window.Entries];
+        // The first page has the one thing that matters most, and six things people come for.
         window.Go("home");
-        await Task.Delay(300);
-        Check(!window.Entries.Contains("scripts"), "a folded section keeps what one has left");
-        window.Fold("Automation");
-        Check(window.Entries.SequenceEqual(wanted), "a section does not open again");
-        // The first page has them all, too, each with a word on how it stands.
-        Check(Places.All.Skip(1).All(p => Shown<Button>(window.Page, b => AutomationProperties.GetName(b).StartsWith(p.Title, StringComparison.Ordinal)) is not null), "something is missing on the first page");
+        await Task.Delay(200);
+        Check(Shown<Tile>(window.Page, t => AutomationProperties.GetName(t).StartsWith("Update my servers", StringComparison.Ordinal)) is not null && Shown<Button>(window.Page, b => b.Content is string text && text.EndsWith("more things", StringComparison.Ordinal)) is not null, "the first page does not say what there is to do");
+        if (Shown<Button>(window.Page, b => AutomationProperties.GetName(b) == "Do not suggest this again") is { } gone)
+        {
+            var before = window.Preferences.HintsGone.Count;
+            ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new ButtonAutomationPeer(gone).GetPattern(PatternInterface.Invoke)).Invoke();
+            await Task.Delay(100);
+            Check(window.Preferences.HintsGone.Count == before + 1, "a suggestion cannot be sent away");
+        }
+        else Check(false, "nothing is suggested");
         // Groups are made, get other names, change their places and go, also while one looks at them.
         Scene = "with groups that come and go";
         var plain = model.Servers;
@@ -442,6 +479,8 @@ internal static class Snapshots
             await Task.Delay(i * 200 + 1);
         }
         await Task.Delay(300);
+        window.Go("servers");
+        await Task.Delay(200);
         Check(window.Entries.SequenceEqual(wanted), $"after all that the side bar has {string.Join(' ', window.Entries)}");
         // A new playbook begins with its first step, and with nothing beside it.
         window.Preferences.Playbooks = "fleet";
@@ -466,14 +505,12 @@ internal static class Snapshots
         foreach (var place in new[] { "servers", "terminal", "home", "tunnels", "updates", "activity", "files" })
             foreach (var wait in new[] { 0, 40, 250 })
             {
-                window.Fold("Tools");
                 window.Go(place);
                 await Task.Delay(1 + wait);
-                window.Fold("Maintenance");
+                window.OpenPane(false);
                 window.Go(place == "home" ? "log" : "home");
                 await Task.Delay(1 + wait);
-                window.Fold("Tools");
-                window.Fold("Maintenance");
+                window.OpenPane(true);
             }
         Scene = "with the keyboard";
         window.Go("activity");
@@ -535,7 +572,7 @@ internal static class Snapshots
         }
         Scene = "with colors that change";
         Stand(window, 1440, 940);
-        foreach (var place in window.Entries.Where(e => e != "new-group" && !e.StartsWith("fold:", StringComparison.Ordinal)).Append("settings").ToList())
+        foreach (var place in Places.Rooms.Select(r => r.Id).Concat(Places.All.Select(p => p.Id)).Concat(window.Model.Grouped.Select(g => "group:" + g.Name)).Append("everything").Append("settings").ToList())
         {
             window.Go(place);
             await Look(place);
@@ -676,7 +713,7 @@ internal static class Snapshots
         await Press(escape);
         for (var i = 0; i < 20 && Focused() is not ListViewItem; i++) await Task.Delay(80);
         check(model.Marked.Count == 0 && !window.ShowsSide && Focused() is ListViewItem && Name().Contains(picked ?? "-", StringComparison.Ordinal), $"Escape closes the details and goes back to {picked}, but {model.Marked.Count} are picked and the focus is on {Name()}");
-        foreach (var (at, page) in new[] { typeof(OverviewPage), typeof(ServersPage), typeof(ActivityPage), typeof(ApprovalsPage), typeof(TerminalPage), typeof(FilesPage), typeof(TunnelsPage), typeof(UpdatesPage), typeof(PlaybooksPage) }.Index())
+        foreach (var (at, page) in new[] { typeof(OverviewPage), typeof(ServersPage), typeof(RoomPage), typeof(RoomPage), typeof(RoomPage), typeof(RoomPage), typeof(ActivityPage) }.Index())
         {
             await Press((byte)('1' + at), control);
             check(page.IsInstanceOfType(window.Page), $"Ctrl+{at + 1} is {page.Name}, but the page is {window.Page}");

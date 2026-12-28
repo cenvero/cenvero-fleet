@@ -93,7 +93,7 @@ public sealed partial class PlaybooksPage : UserControl, IPart, IDrawn
         foreach (var run in asking)
             bar.Children.Add(Bars.Banner(run.Question!.Text, $"{run.Heading}, on {Wording.Where(run.Question.Servers, Model.Servers)}",
                 Pane.Act("Open", null, () => main.OpenRun(run.Id), "BareButton"), Pane.Act("Stop here", null, () => Model.Books.Answer(run, false)), Pane.Act("Go on", null, () => Model.Books.Answer(run, true))));
-        var line = new Grid { Height = 48, Padding = new Thickness(20, 0, 12, 0) };
+        var line = new Grid { Height = 60, Padding = new Thickness(32, 0, 24, 0) };
         if (Model.Books.IsThere) line.Children.Add(Fields.Switch([new() { Id = "fleet", Title = "Fleet" }, new() { Id = "ansible", Title = "Ansible" }], IsFleet ? "fleet" : "ansible", ChooseSide, "Which playbooks"));
         if (usable)
         {
@@ -245,8 +245,8 @@ public sealed partial class PlaybooksPage : UserControl, IPart, IDrawn
         {
             all.Children.Add(Bars.Head("Installing Ansible"));
             // About as many lines as the installation prints.
-            all.Children.Add(new ProgressBar { Maximum = 1, Value = Math.Min(0.96, status.Install.Log.Count / 34.0), Margin = new Thickness(20, 4, 20, 12), MaxWidth = 420, HorizontalAlignment = HorizontalAlignment.Left, Width = 420 });
-            if (status.Install.Log.Count > 0) all.Children.Add(new Border { Margin = new Thickness(20, 0, 20, 0), Child = ServerMenu.Details(string.Join('\n', status.Install.Log)) });
+            all.Children.Add(new ProgressBar { Maximum = 1, Value = Math.Min(0.96, status.Install.Log.Count / 34.0), Margin = new Thickness(32, 4, 32, 12), MaxWidth = 420, HorizontalAlignment = HorizontalAlignment.Left, Width = 420 });
+            if (status.Install.Log.Count > 0) all.Children.Add(new Border { Margin = new Thickness(32, 0, 32, 0), Child = ServerMenu.Details(string.Join('\n', status.Install.Log)) });
             return;
         }
         all.Children.Add(Bars.Head("Before Ansible can work"));
@@ -256,7 +256,7 @@ public sealed partial class PlaybooksPage : UserControl, IPart, IDrawn
             all.Children.Add(Line(new StatusSign { State = check.Ok ? JobState.Done : JobState.Pending }, title, more));
         }
         if (status.Install.Error is { Length: > 0 } error) all.Children.Add(Line(new StatusSign { Health = Health.Offline }, "The installation did not work", error));
-        if (status.Installable) all.Children.Add(new Border { Margin = new Thickness(20, 16, 20, 0), Child = Pane.Act("Install Ansible", null, Model.Playbooks.Install, "AccentButton") });
+        if (status.Installable) all.Children.Add(new Border { Margin = new Thickness(32, 16, 32, 0), Child = Pane.Act("Install Ansible", null, Model.Playbooks.Install, "AccentButton") });
     }
 
     private bool IsThereFleet => Model.Books.IsThere;
@@ -266,7 +266,7 @@ public sealed partial class PlaybooksPage : UserControl, IPart, IDrawn
         var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { new TextBlock { Text = text, Style = Paint.Style("Plain"), TextWrapping = TextWrapping.Wrap } } };
         if (!string.IsNullOrEmpty(more)) words.Children.Add(Pane.Words(more));
         Grid.SetColumn(words, 1);
-        return new Border { MinHeight = 38, Padding = new Thickness(20, 8, 20, 9), BorderBrush = Paint.Brush("Line"), BorderThickness = new Thickness(0, 0, 0, 1), Child = new Grid { ColumnSpacing = 9, ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition() }, Children = { sign, words } } };
+        return new Border { MinHeight = 50, Padding = new Thickness(32, 8, 32, 9), BorderBrush = Paint.Brush("Line"), BorderThickness = new Thickness(0, 0, 0, 1), Child = new Grid { ColumnSpacing = 9, ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition() }, Children = { sign, words } } };
     }
 
     private async void AddFolder()
